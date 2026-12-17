@@ -860,7 +860,9 @@ export function useNotificationController({
       if (!opts?.skipToast) {
         // 非表示タブではバックグラウンド重複音を抑止するため、同期再生は可視タブのみで行う
         const shouldPlaySyncSound = !isHidden && wantsSound;
-        addToast(message, toastKind, { title, clickable: true, sound: shouldPlaySyncSound });
+        addToast(message, toastKind, {
+          title, clickable: true, sound: shouldPlaySyncSound, periodic: opts?.periodic,
+        });
       }
 
       if (!isHidden && !opts?.read) {

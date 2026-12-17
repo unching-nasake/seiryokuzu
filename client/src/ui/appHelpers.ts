@@ -19,6 +19,7 @@ export interface ToastItem {
   kind: 'info' | 'success' | 'error' | 'war';
   title?: string;
   clickable?: boolean;
+  periodicCount?: number;
 }
 
 export interface PendingWarAction {

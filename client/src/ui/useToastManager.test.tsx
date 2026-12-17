@@ -47,6 +47,20 @@ describe('useToastManager', () => {
 
     render(<Harness />, host);
 
+    api.addToast('開戦', 'war');
+    api.addToast('失敗', 'error');
+    for (let i = 0; i < 10; i++) api.addToast(String(i));
+    api.addToast('Tick', 'success', { periodic: true });
+    api.addToast('自動塗り', 'success', { periodic: true });
+    expect(api.toasts.map((t) => t.text)).toEqual(['開戦', '失敗', '8', '9', '自動塗り']);
+    expect(api.toasts[4].periodicCount).toBe(2);
+    for (let i = 0; i < 3; i++) api.addToast('重要', 'error');
+    api.addToast('通常');
+    expect(api.toasts.every((t) => t.kind === 'war' || t.kind === 'error')).toBe(true);
+    expect(vi.getTimerCount()).toBe(5);
+    vi.advanceTimersByTime(7000);
+    expect(api.toasts).toEqual([]);
+
     // 6件追加 → 最新5件のみ保持される
     for (let i = 1; i <= 6; i++) {
       api.addToast(`msg-${i}`, 'info', { sound: false });

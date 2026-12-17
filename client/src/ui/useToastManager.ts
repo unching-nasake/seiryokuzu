@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { playErrorSound, playNoticeSound } from '../shared/sound';
+import type { AddToastFn } from './hooks/notification/notificationHelpers';
 import { ToastItem } from './appHelpers';
 
 interface ToastTimerEntry {
@@ -111,12 +112,8 @@ export function useToastManager(unmountedRef?: { current: boolean }) {
     [scheduleToastDismiss]
   );
 
-  const addToast = useCallback(
-    (
-      text: string,
-      kind: 'info' | 'success' | 'error' | 'war' = 'info',
-      opts?: { title?: string; clickable?: boolean; sound?: boolean }
-    ) => {
+  const addToast = useCallback<AddToastFn>(
+    (text, kind = 'info', opts) => {
       if (unmountedRef?.current) return;
       const isHidden = typeof document !== 'undefined' && document.hidden;
       if (opts?.sound !== false && !isHidden) {
@@ -127,25 +124,24 @@ export function useToastManager(unmountedRef?: { current: boolean }) {
         }
       }
       const id = ++nextToastIdRef.current;
-      setToasts((prev) => {
-        // 表示上限(5件)を超えて押し出されるトーストのタイマーを先に解除する
-        if (prev.length >= 5) {
-          for (const dropped of prev.slice(0, prev.length - 4)) {
-            const droppedTimer = toastTimersRef.current.get(dropped.id);
-            if (droppedTimer) {
-              if (droppedTimer.timerId !== null) {
-                window.clearTimeout(droppedTimer.timerId);
-              }
-              toastTimersRef.current.delete(dropped.id);
-            }
-          }
-        }
-        return [
-          ...prev.slice(-4),
-          { id, text, kind, title: opts?.title, clickable: opts?.clickable },
-        ];
-      });
       scheduleToastDismiss(id, kind === 'error' || kind === 'war' ? 7000 : 5000);
+      setToasts((prev) => {
+        const next = [...prev];
+        const group = opts?.periodic ? next.find((t) => t.periodicCount) : undefined;
+        const item: ToastItem = { id, text, kind, title: opts?.title, clickable: opts?.clickable };
+        if (opts?.periodic) item.periodicCount = (group?.periodicCount ?? 0) + 1;
+        next.push(item);
+
+        // 全枠が重要通知なら、新着の通常通知自身を除外する。
+        if (group || next.length > 5) {
+          const dropped = group ?? next.find((t) => t.kind !== 'war' && t.kind !== 'error') ?? next[0];
+          next.splice(next.indexOf(dropped), 1);
+          const timer = toastTimersRef.current.get(dropped.id);
+          if (timer?.timerId != null) window.clearTimeout(timer.timerId);
+          toastTimersRef.current.delete(dropped.id);
+        }
+        return next;
+      });
     },
     [scheduleToastDismiss, unmountedRef]
   );

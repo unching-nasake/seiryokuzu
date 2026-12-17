@@ -2132,6 +2132,7 @@ describe('netWorkerHandler', () => {
       setUser: vi.fn(),
       setFactionRefreshSeq: vi.fn(),
       addToast: vi.fn(),
+      pushNotification: vi.fn(),
     });
     const dispatchServerEvent = createServerEventDispatcher(deps);
     const handler = createNetWorkerMessageHandler(deps, dispatchServerEvent);

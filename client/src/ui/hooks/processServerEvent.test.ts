@@ -1403,9 +1403,9 @@ describe('processServerEvent', () => {
       deps
     );
     expect(clearCellMetaCacheSpy).toHaveBeenCalledTimes(1);
-    expect(deps.addToast).toHaveBeenCalledWith(
-      '定期Tick (#12): AP配布・中核昇格 2マス・包囲陥落 4マス',
-      'success'
+    expect(deps.pushNotification).toHaveBeenCalledWith(
+      'info', '定期Tick', '(#12): AP配布・中核昇格 2マス・包囲陥落 4マス', 'success',
+      expect.objectContaining({ localOnly: true, read: true, periodic: true })
     );
 
     processServerEvent(
@@ -2234,9 +2234,9 @@ describe('processServerEvent', () => {
       },
       deps
     );
-    expect(deps.addToast).toHaveBeenLastCalledWith(
-      '定期Tick (#14): AP配布・中核昇格 2マス',
-      'success'
+    expect(deps.pushNotification).toHaveBeenLastCalledWith(
+      'info', '定期Tick', '(#14): AP配布・中核昇格 2マス', 'success',
+      expect.objectContaining({ localOnly: true, read: true, periodic: true })
     );
   });
 
