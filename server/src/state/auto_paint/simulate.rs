@@ -537,6 +537,7 @@ impl AppState {
 
             let mut user_updates: Vec<AutoPaintUserUpdate> = Vec::new();
             let mut core_increments: HashMap<i64, i64> = HashMap::new();
+            let mut stats_changed = false;
             let mut painted_factions: HashSet<i64> = HashSet::new();
 
             let mut rng = rand::thread_rng();
@@ -694,6 +695,9 @@ impl AppState {
                     }
                 }
 
+                // 色合わせ・重ね塗りだけなら盤面ティックの勢力集計をそのまま使える。
+                stats_changed |= !turn.acquired_cells.is_empty() || turn.core_added > 0
+                    || !turn.extinct_cleared_events.is_empty();
                 propagate_turn_events_to_other_factions(
                     &cfg,
                     &world,
@@ -738,6 +742,7 @@ impl AppState {
                 .map(|(k, v)| (k, (v.cells, v.total_count)))
                 .collect();
             AutoPaintSimulation {
+                stats_changed,
                 updated_cells: world.board.cells,
                 updated_painters: world.board.cell_painters,
                 updated_encirclement: Some(world.board.cell_encirclement),

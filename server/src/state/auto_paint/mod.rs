@@ -103,6 +103,7 @@ pub(super) struct AutoPaintUserUpdate {
 
 /// 自動塗りシミュレーション結果（DB・盤面反映前）
 pub(super) struct AutoPaintSimulation {
+    pub(super) stats_changed: bool,
     pub(super) updated_cells: Vec<crate::board::Cell>,
     pub(super) updated_painters: Vec<u32>,
     pub(super) updated_encirclement: Option<HashMap<usize, crate::board::CellEncirclement>>,
@@ -123,6 +124,7 @@ impl AutoPaintSimulation {
         updated_painters: Vec<u32>,
     ) -> Self {
         Self {
+            stats_changed: false,
             updated_cells,
             updated_painters,
             updated_encirclement: None,

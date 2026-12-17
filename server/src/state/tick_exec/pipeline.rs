@@ -4,7 +4,7 @@ use super::super::*;
 struct PreparedTickPayloads {
     final_cells: Vec<crate::board::Cell>,
     final_painters: Vec<u32>,
-    changed_chunk_ids: Vec<usize>,
+    index_chunk_ids: Vec<usize>,
     saved_chunk_ids: Vec<usize>,
     saved_painter_chunk_ids: Vec<usize>,
     chunk_payloads: Vec<(usize, Vec<u8>)>,
@@ -774,7 +774,7 @@ impl AppState {
 
         let mut final_cells = auto_sim.updated_cells;
         let mut stats_recalc_ms = 0u128;
-        if !auto_sim.changed_cells.is_empty() {
+        if auto_sim.stats_changed {
             let stats_started = Instant::now();
             let (cells_back, updated_stats) = tokio::task::spawn_blocking(move || {
                 let stats = crate::tick::collect_faction_stats(&final_cells, board_width);
@@ -887,6 +887,7 @@ impl AppState {
         let auto_updated_encirclement = auto_sim.updated_encirclement;
         let auto_changed_cells = auto_sim.changed_cells;
         let auto_sim_for_tx = AutoPaintSimulation {
+            stats_changed: auto_sim.stats_changed,
             updated_cells: Vec::new(),
             updated_painters: Vec::new(),
             updated_encirclement: None,
@@ -1011,7 +1012,7 @@ impl AppState {
         let PreparedTickPayloads {
             final_cells,
             final_painters,
-            changed_chunk_ids,
+            index_chunk_ids,
             saved_chunk_ids,
             saved_painter_chunk_ids,
             tl_snapshot_gz,
@@ -1041,7 +1042,7 @@ impl AppState {
             if let Some(topo) = updated_topology {
                 board.set_terrain_topology(topo);
             }
-            board.mark_index_dirty_ids(&changed_chunk_ids);
+            board.mark_index_dirty_ids(&index_chunk_ids);
             board.clear_chunk_dirty_ids(&saved_chunk_ids);
             board.clear_painter_chunk_dirty_ids(&saved_painter_chunk_ids);
             let start_ver = if !report.changed_cells.is_empty() {
@@ -1051,7 +1052,9 @@ impl AppState {
                     } else {
                         report.changed_cells.chunks(4000).len().max(1) as u64
                     };
-                self.bump_encirclement_port_seas_version();
+                if !index_chunk_ids.is_empty() {
+                    self.bump_encirclement_port_seas_version();
+                }
                 Some(self.bump_board_version_n(chunk_count).0)
             } else {
                 if report.encirclement_changed || !cleared_enc_ids.is_empty() {
@@ -1311,8 +1314,9 @@ impl AppState {
             painter_dirty_set.extend(board.painter_dirty_chunk_ids());
             board.dirty_chunk_ids()
         };
+        let previous = Arc::clone(&self.board);
         let (final_cells, final_painters, chunk_payloads, painter_chunk_payloads, tl_snapshot_gz,
-            changed_cells, changed_chunk_ids, saved_chunk_ids, saved_painter_chunk_ids) =
+            changed_cells, index_chunk_ids, saved_chunk_ids, saved_painter_chunk_ids) =
             tokio::task::spawn_blocking(move || -> Result<_, String> {
                 if !auto_changed_cells.is_empty() || !fallback_cleared.is_empty() {
                     let existing = std::mem::take(&mut changed_cells);
@@ -1336,14 +1340,24 @@ impl AppState {
                 let chunks_x = board_width / CHUNK_SIZE;
                 let chunks_y = board_height / CHUNK_SIZE;
                 let mut changed_cids_set = std::collections::BTreeSet::new();
-                for &(x, y, _) in changed_cells.iter() {
+                let mut index_cids = std::collections::BTreeSet::new();
+                let original = previous.read();
+                for &(x, y, next) in changed_cells.iter() {
                     let ux = x as usize;
                     let uy = y as usize;
                     if ux < board_width && uy < board_height {
-                        changed_cids_set.insert((uy / CHUNK_SIZE) * chunks_x + (ux / CHUNK_SIZE));
+                        let cid = (uy / CHUNK_SIZE) * chunks_x + (ux / CHUNK_SIZE);
+                        changed_cids_set.insert(cid);
+                        let old = original.cells[uy * board_width + ux];
+                        if old.is_land() != next.is_land() || old.faction_id != next.faction_id
+                            || old.is_core() != next.is_core()
+                        {
+                            index_cids.insert(cid);
+                        }
                     }
                 }
-                let changed_chunk_ids: Vec<usize> = changed_cids_set.iter().copied().collect();
+                drop(original);
+                let index_chunk_ids: Vec<usize> = index_cids.into_iter().collect();
                 changed_cids_set.extend(dirty_ids);
                 let saved_chunk_ids: Vec<usize> = changed_cids_set.into_iter().collect();
                 let saved_painter_chunk_ids: Vec<usize> = painter_dirty_set.into_iter().collect();
@@ -1385,7 +1399,7 @@ impl AppState {
                     chunk_payloads,
                     painter_chunk_payloads,
                     tl_snapshot_gz,
-                    changed_cells, changed_chunk_ids, saved_chunk_ids, saved_painter_chunk_ids,
+                    changed_cells, index_chunk_ids, saved_chunk_ids, saved_painter_chunk_ids,
                 ))
             })
             .await
@@ -1395,7 +1409,7 @@ impl AppState {
         Ok(PreparedTickPayloads {
             final_cells,
             final_painters,
-            changed_chunk_ids,
+            index_chunk_ids,
             saved_chunk_ids,
             saved_painter_chunk_ids,
             chunk_payloads,

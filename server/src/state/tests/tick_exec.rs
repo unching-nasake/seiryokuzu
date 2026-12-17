@@ -208,8 +208,10 @@ async fn execute_tick_assigns_strictly_increasing_versions_across_4000_cell_chun
     }
     let state = AppState::new(test_config(), pool, board, params, 1);
     let mut rx = state.broadcast_diff_tx.subscribe();
+    let ports = state.faction_port_seas_global_version.load(Ordering::Acquire);
 
     let summary = state.execute_hourly_tick(true).await.unwrap();
+    assert_eq!(state.faction_port_seas_global_version.load(Ordering::Acquire), ports);
     assert_eq!(summary.changed_cell_count, 4500);
     assert_eq!(summary.expired_old_cores, 4500);
     {
