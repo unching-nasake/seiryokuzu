@@ -70,6 +70,8 @@ pub(in crate::state) fn compute_adjacent_tier_and_count(
 
 /// 範囲指定自動塗りの飛び地候補から、中核距離しきい値内または最寄り中核に近いマスを優先して取り出す
 #[allow(clippy::too_many_arguments)]
+pub(super) const ENCLAVE_FULL_SCAN_LIMIT: usize = 256;
+
 pub(in crate::state) fn pick_best_enclave_candidate(
     board: &Board,
     fid: u16,
@@ -110,7 +112,7 @@ pub(in crate::state) fn pick_best_enclave_candidate(
         let mut best_dist = usize::MAX;
         let mut far_count = 0usize;
 
-        if enclave_expand.len() <= 256 {
+        if enclave_expand.len() <= ENCLAVE_FULL_SCAN_LIMIT {
             for (idx, &pos) in enclave_expand.iter().enumerate() {
                 if expired(start) { return None; }
                 if !is_valid(&pos) {
@@ -1245,6 +1247,34 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enclave_shortcut_requires_an_exhaustive_minimum() {
+        let mut board = Board::from_terrain(100, 100, &vec![1; 10000]);
+        board.cells[0].faction_id = 1;
+        board.cells[0].set_core(true);
+        board.mark_chunk_dirty(0, 0);
+        let cost = CostConfig { core_distance_rate: 10.0, core_distance_threshold: 1, ..Default::default() };
+        let run = |size: usize, shortcut: bool| {
+            let mut cells: Vec<_> = (0..size).map(|i| (50 + i % 40, 50 + i / 40)).collect();
+            let mut attempts = 0;
+            let start = std::time::Instant::now();
+            while !cells.is_empty() {
+                let full = cells.len() <= ENCLAVE_FULL_SCAN_LIMIT;
+                let (x, y) = pick_best_enclave_candidate(
+                    &board, 1, &cost, &mut cells, &FactionCandidates::default(),
+                    &HashSet::new(), &HashSet::new(), start, &mut rand::thread_rng(),
+                ).unwrap();
+                assert!(board.evaluate_action_with_all(x, y, 1, ActionMode::Paint, 1, &cost, &Default::default()).unwrap().cost > 1);
+                attempts += 1;
+                if shortcut && full { break; }
+            }
+            attempts
+        };
+        assert_eq!(run(16, false), 16);
+        assert_eq!(run(16, true), 1);
+        assert_eq!(run(257, true), 2);
+    }
 
     #[test]
     fn allied_core_mask_ignores_empty_partners_when_another_has_cores() {

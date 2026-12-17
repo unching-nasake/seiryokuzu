@@ -369,6 +369,7 @@ fn run_targeted_expand(
     let mut deferred_overseas_enemy_expand: Vec<(usize, usize)> = Vec::new();
     let mut adj_attempts = 0usize;
     let mut enclave_attempts = 0usize;
+    let mut enclave_blocked = false;
     let mut overseas_enemy_attempts = 0usize;
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -394,6 +395,7 @@ fn run_targeted_expand(
         let claim_cost_i64 = cfg.cost_cfg.claim_cost as i64;
         let enemy_only = turn.budget < claim_cost_i64 || turn.remaining_ap < claim_cost_i64;
         // 隣接候補 → 空き地飛び地 → 海越え敵沿岸 の順にフォールバックする
+        let mut full_enclave_scan = false;
         let mut picked_candidate: Option<(usize, usize, TargetedExpandSource)> = None;
         if adj_attempts < 2000 {
             let adj_popped = if enemy_only {
@@ -409,11 +411,13 @@ fn run_targeted_expand(
         }
         if picked_candidate.is_none()
             && !enemy_only
+            && !enclave_blocked
             && !scan.enclave_expand.is_empty()
             && enclave_attempts < 500
             && turn.budget >= cfg.min_enclave_cost
             && turn.remaining_ap >= cfg.min_enclave_cost
         {
+            full_enclave_scan = scan.enclave_expand.len() <= super::candidates::ENCLAVE_FULL_SCAN_LIMIT;
             if let Some((x, y)) = pick_best_enclave_candidate(
                 &world.board,
                 user.fid,
@@ -592,6 +596,8 @@ fn run_targeted_expand(
                     }
                 }
                 TargetedExpandSource::Enclave => {
+                    // 全件の最短距離が払えなければ、中核追加か候補追加まで残りも払えない。
+                    enclave_blocked = full_enclave_scan && eval.target_faction == 0;
                     if tried_enclave_expand.insert((tx, ty)) {
                         deferred_enclave_expand.push((tx, ty));
                     }
@@ -666,6 +672,7 @@ fn run_targeted_expand(
                         scan.adj_expand
                             .upsert((ux, uy), 0, actual_tier, actual_adj);
                     } else if !scan.adj_expand.contains(&(ux, uy)) {
+                        enclave_blocked = false;
                         scan.enclave_expand.push((ux, uy));
                     }
                 }
@@ -739,6 +746,7 @@ fn run_targeted_expand(
             }
         }
         if outcome.newly_cored {
+            enclave_blocked = false;
             if !deferred_adj_expand.is_empty() {
                 scan.adj_expand.restore_deferred(
                     &world.board,
