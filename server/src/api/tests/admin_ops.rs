@@ -1214,6 +1214,9 @@ async fn admin_db_backup_endpoints_validate_auth_memory_db_and_cooldown() {
 
     let second_resp = admin_create_db_backup(ConnectInfo(addr), State(file_state.clone()), file_headers.clone()).await;
     assert_eq!(second_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    let body = axum::body::to_bytes(second_resp.into_body(), 4096).await.unwrap();
+    let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(error["error"].as_str().unwrap().starts_with("DBバックアップの作成は30秒に1回までです"), "{error}");
 
     // 世代整理のみ再試行するエンドポイントは30秒コピー用クールダウン中でも新規コピーを増やさず整理だけ実行できる
     let owner_id = crate::db::load_backup_owner_id(&file_state.pool).await.unwrap().unwrap();
@@ -1353,17 +1356,25 @@ async fn admin_db_backup_endpoints_validate_auth_memory_db_and_cooldown() {
     assert!(old_extra.exists(), "最終同期失敗時は旧コピーを削除してはいけません");
 
     // 直後に手動整理 API や別プロセスの整理再試行を呼んでも、保護未確認のため削除されないこと
+    // 先行10件の共通IP制限が、ここからの整理と公開後エラーの検証に干渉しないようにする。
+    let addr = SocketAddr::from(([127, 0, 0, 2], addr.port()));
+    let before_rotate = crate::db::list_backups(&file_state.config.backup_dir).unwrap();
     let rotate_after_sync_fail = admin_rotate_db_backups(
         ConnectInfo(addr),
         State(file_state.clone()),
         auth_headers("adm_bk_file"),
     )
     .await;
-    assert_eq!(rotate_after_sync_fail.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(
-        old_extra.exists(),
-        "保護記録の最終同期失敗後に手動整理 API で旧コピーが削除されてはいけません"
-    );
+    let status = rotate_after_sync_fail.status();
+    let body = axum::body::to_bytes(rotate_after_sync_fail.into_body(), 4096).await.unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{}", String::from_utf8_lossy(&body));
+    // APIの500本文は汎用メッセージのため、同じ状態で整理処理の失敗理由も確認する。
+    let reason = file_state.retry_db_backup_rotation().await.unwrap_err();
+    assert!(reason.contains("未確定"), "{reason}");
+    assert!(old_extra.exists());
+    for backup in before_rotate {
+        assert!(file_state.config.backup_dir.join(&backup.filename).is_file(), "{}", backup.filename);
+    }
     let ext_rotate_err = crate::db::rotate_backups_with_committed_protection(
         &file_state.config.backup_dir,
         &file_state.config.db_path,
