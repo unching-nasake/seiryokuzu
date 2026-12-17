@@ -25,7 +25,6 @@ export function ApTab({ season }: { season: SeasonStatus }) {
     effRefillMin >= effRefillMax
       ? `${formatAp(effRefillMin)} AP`
       : `${formatAp(effRefillMin)}〜${formatAp(effRefillMax)} AP`;
-  const freqLabel = `毎Tick（${tickFmt.everyLabel}）`;
   const boostPct = apCfg?.endgame_threshold_pct ?? 20;
   const boostMult = apCfg?.endgame_ap_multiplier ?? 2;
   const normal = apCfg && computeEffectiveApBounds(apCfg, false);
@@ -54,10 +53,11 @@ export function ApTab({ season }: { season: SeasonStatus }) {
             / 最大 <strong>{formatAp(displayMaxAp)} AP</strong>
           </li>
           <li>
-            <strong>定期補充</strong>:{' '}
-            <strong>{freqLabel}</strong>
-            に <strong>{refillLabel}</strong> が自動付与されます
-            {effBounds?.boostApplied ? `（終盤ブースト ×${boostMult}倍）` : ''}。
+            <strong>定期補充</strong>　通常のTick（{tickFmt.everyLabel}）では <strong>{refillLabel}</strong> を補充します
+            {effBounds?.boostApplied ? `（終盤ブースト ×${boostMult}倍）` : ''}。その後、自動塗りを実行します。
+          </li>
+          <li>
+            <strong>自動スケジュールの例外</strong>　開幕時と、凍結に移る最終Tickには、AP補充も自動塗りも行いません。
           </li>
           {boostPct > 0 && boostMult > 1 && (
             <li>
@@ -145,22 +145,20 @@ export function ApTab({ season }: { season: SeasonStatus }) {
                     <strong>中核距離コスト（遠征ペナルティ）</strong>:{' '}
                     {coreRate > 0 ? (
                       <>
-                        空き地では全同盟国、敵地では同じ戦争で対象勢力と交戦中の同盟国の中核も使えます。自勢力を含む最寄りの中核マスから（上下左右・斜めの距離で） <strong>{coreThreshold} マス</strong> を超えると、空き地（飛び地含む）は塗り基本コスト、敵地奪取は上記の奪取コストに対して{' '}
-                        <code>
-                          対象コスト + ceil((距離 - {coreThreshold}) ÷ {coreStep}) × {coreRate} AP
-                        </code>{' '}
-                        になります（例: 空き地で {coreExample.dist}マス離れ={formatAp(coreExample.cost)} AP。海越え沿岸奪取時は、対象に最も近い同一海域の自領または支援可能な同盟国の沿岸とその最寄り中核を経由した合計距離で計算されます）。
+                        空き地では全同盟国、敵地では同じ戦争で対象勢力と交戦中の同盟国の中核も使えます。自勢力を含む最寄りの中核から上下左右・斜めに数えて <strong>{coreThreshold} マス</strong> を超えると、超えた分を {coreStep} マスごとに区切り、端数を切り上げます。
+                        1区切りにつき {coreRate} AP を、空き地（飛び地を含む）は塗り基本コストに、敵地は奪取コストに加えます。例として、{coreExample.dist}マス先の空き地は {formatAp(coreExample.cost)} AP です。
+                        海越え奪取では、同じ海域で対象に最も近い自領または支援可能な同盟国の沿岸を使い、その沿岸の最寄り中核から沿岸までと、沿岸から対象までの距離を合計します。
                       </>
                     ) : (
                       <>現在は無効（中核距離による追加コストなし）です。</>
                     )}
                   </li>
                   <li>
-                    <strong>包囲ボーナス（包囲クラスタへの攻撃割引）</strong>:{' '}
+                    <strong>包囲ボーナス（包囲した領土への攻撃割引）</strong>:{' '}
                     {encDiscountPct > 0 ? (
                       (rulesCfg?.encirclement_capture_ticks ?? 5) > 1 ? (
                         <>
-                          包囲判定されている戦争中の敵勢力の非中核クラスタを攻撃する場合、包囲 1 Tick 後から最大{' '}
+                          交戦相手の中核を含まない領土のまとまりを包囲し、その中のマスを攻撃する場合、包囲 1 Tick 後から最大{' '}
                           <strong>-{encDiscountPct}%</strong> まで段階的に消費コストが軽減されます（設定 Tick 数 - 1 で按分・四捨五入・最小 1 AP。包囲直後の 0 Tick 時は 0%。複数選択・自動塗り時は対象マスの AP 合計に適用）。
                         </>
                       ) : (rulesCfg?.encirclement_capture_ticks ?? 5) === 1 ? (
@@ -169,7 +167,7 @@ export function ApTab({ season }: { season: SeasonStatus }) {
                         </>
                       ) : (
                         <>
-                          包囲判定されている戦争中の敵勢力の非中核クラスタを攻撃する場合、消費コストが{' '}
+                          交戦相手の中核を含まない領土のまとまりを包囲し、その中のマスを攻撃する場合、消費コストが{' '}
                           <strong>-{encDiscountPct}%</strong> されます（包囲陥落無効時は一律適用・四捨五入・最小 1 AP。複数選択・自動塗り時は対象マスの AP 合計に適用）。
                         </>
                       )

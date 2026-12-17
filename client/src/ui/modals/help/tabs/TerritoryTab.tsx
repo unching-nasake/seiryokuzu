@@ -71,7 +71,8 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
         <h4>海越え自然中核化</h4>
         <BoardExample rows={['..~~~..','CP~~~A.','..~~~..']} arrow={[1.5,1,4.5,1]}
           label="★ とつながる発進港から同じ海域を挟んだ飛び地の ● が候補。沿岸は上下左右で海に接する陸地です。" />
-        <p>発進港側の中核からの距離制限は {seaLimit ? seaLimit + ' マス' : 'なし'}。条件を {assimilationReq} Tick 維持します。</p>
+        <p>発進港も対岸の対象マスも、上下左右のどこかで同じ海域に接している必要があります。斜めに海があるだけでは沿岸になりません。</p>
+        <p>距離は、発進港とつながる中核から、対岸の対象マスまでを測ります。{seaLimit ? `上限は${seaLimit}マスです。` : '距離制限はありません。'}条件を {assimilationReq} Tick 維持すると中核になります。</p>
         <h4>旧中核の復活</h4>
         {ttl > 0 ? (
           <>
@@ -81,9 +82,11 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
         ) : <p>旧中核履歴は無効です。</p>}
         <Details>
           <ul class="help-list">
-            <li>
-              <strong>初期中核枠</strong>: 各勢力は最初の <strong>{rulesCfg?.initial_core_quota ?? 500} マス</strong>まで、自勢力の中核マスに隣接する空き地（中核がまだない場合は最初の空き地）を塗ると即座に中核マスになります。また、塗抹により新たに中核マスが増えた際に、そのマスから陸続き（8近傍）で連結している自勢力の占領地も残りの初期中核枠の範囲で即座に中核マスへ昇格します（敵領土の奪取・中核マスに隣接していない空き地や飛び地・第三勢力の旧中核履歴が残るマスは対象外で、自然中核化で昇格します）。
-            </li>
+            {quota > 0 && (
+              <li>
+                <strong>初期中核枠</strong>　中核がないときは最初の空き地、その後は中核に隣接する空き地を塗るとすぐに中核になります。塗って増えた中核から上下左右・斜めにつながる自勢力の占領地も、残りの枠内で中核になります。敵地の奪取、中核に接しない空き地や飛び地の取得、第三勢力の旧中核履歴が残るマスは即時昇格の対象外です。条件を満たすと自然中核化します。
+              </li>
+            )}
             <li>
               <strong>自然中核化（同化）</strong>:{' '}
               {(rulesCfg?.assimilation_max_distance ?? 5) === 0 ? (
@@ -101,18 +104,8 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
               維持すると、自動で中核に昇格します（中核との陸続きが断たれたり範囲外になると進行カウントはリセットされます）。
             </li>
             <li>
-              <strong>海越え自然中核化</strong>: 自勢力の中核マス、または中核と陸続きの沿岸占領地（上下左右で海に接するマス＝発進港。発進港までの距離制限はありません）があり、同じ海域を隔てた別の拠点（まだその発進港と陸続きでない飛び地）の沿岸占領地（上下左右で海に接するマス。同じ大陸・島内の飛び地も含む
-              {(rulesCfg?.overseas_assimilation_max_distance ?? 50) > 0 && (
-                <>
-                  ・発進港側の中核マスから{' '}
-                  <strong>{rulesCfg?.overseas_assimilation_max_distance ?? 50} マス以内</strong>
-                </>
-              )}
-              ）を維持している場合も、同様に{' '}
-              <strong>
-                {assimilationReq} Tick（{tickFmt.perTickLabel}）
-              </strong>{' '}
-              維持すると対岸の沿岸マスが中核へ昇格します（発進港や陸続きの接続が途切れるとリセットされます。発進港側の中核と陸続きで接続された領土は通常の陸続き同化のみに従います）。
+              <strong>海越え自然中核化</strong>　自領の沿岸のうち、中核そのものか、中核から自領が上下左右・斜めにつながるマスが発進港です。中核から発進港までの距離に制限はありません。
+              対象は同じ海域に面し、発進港と陸続きでない自勢力の占領地です。同じ大陸や島の飛び地も含みます。発進港を失ったり、中核とのつながりが切れたりすると進行はリセットされます。発進港側の中核と陸続きなら、通常の陸続きの条件だけを使います。
             </li>
             <li>
               <strong>旧中核履歴</strong>:{' '}
@@ -144,19 +137,19 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
               <strong>包囲による領土陥落</strong>:{' '}
               {(rulesCfg?.encirclement_capture_ticks ?? 5) > 0 ? (
                 <>
-                  中核マスを含まない孤立した占領地クラスタの周囲（上下左右・斜め）の陸地がすべて戦争中の敵勢力で塞がれ、かつ自勢力や参戦同盟の発進港からの海上補給線もない状態が{' '}
+                  中核マスを含まない孤立した占領地のまとまりの周囲（上下左右・斜め）の陸地がすべて戦争中の敵勢力で塞がれ、かつ自勢力や参戦同盟の発進港からの海上補給線もない状態が{' '}
                   <strong>{rulesCfg?.encirclement_capture_ticks ?? 5} Tick</strong>{' '}
                   連続すると、最も多く接している敵勢力の領土へ陥落します（包囲状況はマス情報パネルで確認できます
                   {(costCfg?.encirclement_attack_discount_pct ?? DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT) > 0 &&
                     (rulesCfg?.encirclement_capture_ticks ?? 5) > 1 &&
-                    `。また包囲中の敵クラスタへの攻撃は 1 Tick 後から最大 -${costCfg?.encirclement_attack_discount_pct ?? DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT}% まで段階的にコスト軽減されます`}
+                    `。また包囲中の敵の領土への攻撃は 1 Tick 後から最大 -${costCfg?.encirclement_attack_discount_pct ?? DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT}% まで段階的にコスト軽減されます`}
                   ）。
                 </>
               ) : (
                 <>
                   現在は無効（包囲による自動陥落は発生しません
                   {(costCfg?.encirclement_attack_discount_pct ?? DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT) > 0 &&
-                    `。ただし包囲攻撃ボーナスは有効なため、包囲中の敵クラスタへの攻撃はコスト -${costCfg?.encirclement_attack_discount_pct ?? DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT}% されます`}
+                    `。ただし包囲攻撃ボーナスは有効なため、包囲中の敵の領土への攻撃はコスト -${costCfg?.encirclement_attack_discount_pct ?? DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT}% されます`}
                   ）です。
                 </>
               )}

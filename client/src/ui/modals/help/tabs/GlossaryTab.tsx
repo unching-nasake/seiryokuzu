@@ -32,16 +32,18 @@ export function glossary(season: SeasonStatus): Term[] {
   const enemyNormMult = costCfg?.enemy_normal_multiplier ?? 1;
   const enemyCoreMult = costCfg?.enemy_core_multiplier ?? 1.5;
   const coreThreshold = costCfg?.core_distance_threshold ?? 15;
+  const distanceEnabled = Math.round(costCfg?.core_distance_rate ?? 1) > 0;
+  const grace = rulesCfg?.ceasefire_grace_ticks ?? 10;
   const maxLayers = rulesCfg?.max_layers ?? 10;
   const initialCoreQuota = rulesCfg?.initial_core_quota ?? 500;
   return [
     {
       category: '基本・時間・行動', title: 'Tick（ティック）', link: 'guide-ap-refill',
-      text: `開催中に定期実行されるゲーム内ターンです（現在 ${tickFmt.everyLabel}）。AP 補充・自然中核化・旧中核履歴の減算・包囲判定・自動塗り・停戦や保護期間のカウントダウンが Tick 単位で進みます。`,
+      text: `定期実行されるゲーム内のターンです（現在 ${tickFmt.everyLabel}）。通常のTickではAP補充の後に自動塗りを行います。自然中核化、旧中核履歴の残り時間、包囲判定、停戦や保護期間もTick単位で進みます。`,
     },
     {
       category: '基本・時間・行動', title: 'AP（アクションポイント）', link: 'guide-ap-refill',
-      text: `空き地塗り・重ね塗り・敵地奪取などのアクションに消費する行動ポイントです。毎 Tick 自動補充され、上限まで貯められます。マス色変更や外交操作は AP を消費しません。`,
+      text: `空き地塗り・重ね塗り・敵地奪取などのアクションに消費する行動ポイントです。通常のTickで自動補充され、上限まで貯められます。マス色変更や外交操作は AP を消費しません。`,
     },
     {
       category: '基本・時間・行動', title: 'シーズンフェーズ（準備・開催中・凍結）', link: 'guide-basics-start',
@@ -58,7 +60,7 @@ export function glossary(season: SeasonStatus): Term[] {
     },
     {
       category: '領土・中核', title: '初期中核枠', link: 'guide-territory-core',
-      text: `勢力設立後、最初の一定マス数（現在 ${initialCoreQuota} マス）まで、自勢力の中核マスに隣接する空き地を塗ると即座に中核マスになる枠です。`,
+      text: !initialCoreQuota ? '今季は初期中核枠がありません。' : `勢力設立後、最初の一定マス数（現在 ${initialCoreQuota} マス）まで、自勢力の中核マスに隣接する空き地を塗ると即座に中核マスになる枠です。`,
     },
     {
       category: '領土・中核', title: '自然中核化（同化）', link: 'guide-territory-core',
@@ -66,11 +68,11 @@ export function glossary(season: SeasonStatus): Term[] {
     },
     {
       category: '領土・中核', title: '旧中核（旧中核履歴）', link: 'guide-territory-core',
-      text: `奪われた中核マスに残る履歴です。履歴が残る間に奪還すると即座に中核が復活します。他勢力の中核になるか、元の勢力が滅亡すると、期限前でも履歴は消えます。他勢力の旧中核履歴が残る空き地には新規勢力を設立できません。`,
+      text: rulesCfg?.old_core_ttl_ticks === 0 ? '旧中核履歴は無効です。' : `奪われた中核マスに残る履歴です。履歴が残る間に奪還すると即座に中核が復活します。他勢力の中核になるか、元の勢力が滅亡すると、期限前でも履歴は消えます。他勢力の旧中核履歴が残る空き地には新規勢力を設立できません。`,
     },
     {
       category: '領土・中核', title: '飛び地', link: 'guide-territory-types',
-      text: `自勢力の既存領土と上下左右・斜め（8近傍）で隣接していない離れた領土です。初期中核枠の対象外となり、最寄り中核からの距離に応じた遠征ペナルティが掛かります。`,
+      text: `自領と上下左右・斜めのどの方向でも接していない領土です。直接塗っても初期中核にはなりません。${distanceEnabled ? '中核からの距離に応じて追加APがかかります。' : '現在は距離による追加APはありません。'}`,
       rows: ['.CA..A'],
     },
     {
@@ -83,17 +85,17 @@ export function glossary(season: SeasonStatus): Term[] {
     },
     {
       category: '海・包囲・戦闘', title: '沿岸・発進港（海越え）', link: 'guide-territory-core',
-      text: `上下左右（4方向）で海に接する陸地マスを「沿岸」と呼びます。自勢力の中核、または中核と陸続きの沿岸マスは「発進港」となり、同じ海域を挟んだ対岸の沿岸の自然中核化や、自勢力・参戦同盟への海上補給に使えます。海越え奪取には同じ海域の自領または同じ戦争でその相手と交戦中の同盟国の沿岸が必要です。`,
+      text: `上下左右のどこかで海に接する陸地が沿岸です。自領の沿岸で、中核そのものか、中核と上下左右・斜めにつながるマスが発進港です。海越え同化の距離は、発進港とつながる中核から同じ海域に面した対岸の対象マスまでを測ります。発進港は自勢力・参戦同盟への海上補給にも使えます。海越え奪取には同じ海域の自領または同じ戦争で相手と交戦中の同盟国の沿岸が必要です。`,
       rows: ['CP~~A'],
     },
     {
       category: '海・包囲・戦闘', title: '包囲（包囲クラスタ）・海上補給線', link: 'guide-territory-siege',
-      text: `中核を含まない孤立した占領地クラスタの周囲の陸地がすべて戦争中の敵に塞がれ、自勢力や参戦同盟の発進港からの海上補給線もない状態です。設定に応じて、包囲された敵クラスタは攻撃コスト割引（包囲ボーナス）の対象になり、一定 Tick 連続すると最多隣接の敵勢力へ自動陥落します。`,
+      text: `中核を含まない占領地のまとまりが、周囲の陸地をすべて交戦相手に塞がれ、自勢力や参戦同盟の発進港から海上補給も受けられない状態です。設定に応じて攻撃コストが割り引かれます。${rulesCfg?.encirclement_capture_ticks === 0 ? '現在は自動陥落しません。' : '包囲が一定期間続くと、最も多く隣接する敵勢力に陥落します。'}`,
       rows: siege.closed,
     },
     {
       category: '海・包囲・戦闘', title: '中核距離コスト（遠征ペナルティ）', link: 'guide-ap-cost',
-      text: `自勢力と支援可能な同盟国のうち最寄りの中核マスから一定距離（現在 ${coreThreshold} マス）を超えて空き地塗りや敵地奪取を行う際に加算される追加 AP です（重ね塗りは対象外）。`,
+      text: !distanceEnabled ? '現在は無効で、距離による追加APはありません。' : `自勢力と支援可能な同盟国のうち最寄りの中核マスから一定距離（現在 ${coreThreshold} マス）を超えて空き地塗りや敵地奪取を行う際に加算される追加 AP です（重ね塗りは対象外）。`,
     },
     {
       category: '海・包囲・戦闘', title: '侵略側 / 防衛側', link: 'guide-diplomacy-war',
@@ -105,15 +107,19 @@ export function glossary(season: SeasonStatus): Term[] {
     },
     {
       category: '勢力・外交・見た目', title: '停戦期間 / 設立後保護期間', link: 'guide-diplomacy-war',
-      text: `停戦期間中は停戦した双方の攻撃・再宣戦ができません。設立後保護期間中は新設勢力が他勢力から攻撃されません（ただし開戦・参戦すると即座に解除されます）。`,
+      text: `期限内に承認された停戦は、提案の回答期限${grace ? `から${grace} Tick後に` : 'に'}発効します。早く承認しても早まらず、発効まで交戦が続きます。${rulesCfg?.ceasefire_duration_ticks === 0 ? '現在は停戦期間がありません。' : '停戦期間中は双方とも攻撃・再宣戦できません。'}${rulesCfg?.faction_protection_ticks === 0 ? '現在は設立後の保護がありません。' : '設立後の保護期間中は攻撃されませんが、開戦・参戦で保護は解除されます。'}`,
     },
     {
-      category: '勢力・外交・見た目', title: '部分割譲 / 併合 / 分離独立', link: 'guide-diplomacy-transfer',
-      text: `「部分割譲」は自勢力に最低1領土・1中核を残して領土を譲る外交操作、「併合」は全領土と全メンバーを受取勢力へ移して消滅する全領土割譲、「分離独立」は勢力主以外のメンバーが自分の塗り記録マスの一部を持ち出して新勢力として独立する操作です。`,
+      category: '勢力・外交・見た目', title: '部分割譲 / 併合', link: 'guide-diplomacy-transfer',
+      text: '部分割譲は最低1領土・1中核を残して領土を譲ります。併合では全領土と全メンバーが受取勢力に移り、元勢力は消滅します。',
+    },
+    {
+      category: '勢力・外交・見た目', title: '分離独立', link: 'guide-diplomacy-secession',
+      text: '勢力主以外のメンバーが自分の塗り記録のあるマスの一部で新勢力を作ります。残りの自分の塗り記録は消え、保護期間なしで元勢力と自動開戦します。',
     },
     {
       category: '基本・時間・行動', title: '自動塗り', link: 'guide-autopaint-settings',
-      text: '毎 Tick のAP補充後、設定した予算の範囲で自動的に領土の拡張や重ね塗り、色合わせを行います。',
+      text: '通常のTickでAPを補充した後、設定した予算の範囲で自動的に領土の拡張や重ね塗り、色合わせを行います。',
     },
   ];
 }

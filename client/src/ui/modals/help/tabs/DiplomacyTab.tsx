@@ -10,6 +10,9 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
   const apCost = rulesCfg?.secession_ap_cost ?? 500;
   const protection = rulesCfg?.faction_protection_ticks ?? 20;
   const ceasefire = rulesCfg?.ceasefire_duration_ticks ?? 20;
+  const grace = rulesCfg?.ceasefire_grace_ticks ?? 10;
+  const retry = rulesCfg?.ceasefire_expiry_cooldown_ticks ?? 0;
+  const cooldown = rulesCfg?.faction_create_cooldown_ticks ?? 20;
   return (
     <>
       <div class="help-section">
@@ -59,13 +62,13 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
         <Flow steps={['設立', protection ? protection + ' Tick 保護' : '保護なし', '通常状態']} />
         <Flow steps={['開戦確認', '交戦中', '承認・発効待ち', '停戦発効', ceasefire ? ceasefire + ' Tick 攻撃・再宣戦不可' : '待機期間なし']} />
         <p class="guide-warning">他勢力のマスを奪う際に開戦を確定すると、勢力全体が交戦状態になります。設立後の保護も解除されます。</p>
+        <p>期限内に承認された停戦は、<strong>提案の回答期限{grace ? `から${grace} Tick後` : ''}</strong>に発効します。早く承認しても発効は早まりません。承認は取り消せず、発効までは交戦が続きます。</p>
         <Details>
           <ul class="help-list">
             <li>
               <strong>開戦・停戦</strong>: 非戦争状態の勢力マスを奪うと開戦確認ダイアログが出て宣戦布告となります（開戦権限が必要）。停戦や領土割譲は「勢力」画面（所属中は上部バーの自勢力名ボタン）から操作でき、全勢力の交戦状況・停戦状況・保護期間は「情勢」画面で確認できます。
-              停戦提案は {rulesCfg?.ceasefire_proposal_ticks ?? 20} Tick で自動失効します。期限内に承認すると、回答期限の
-              {rulesCfg?.ceasefire_grace_ticks ?? 10} Tick 後に発効します。承認後は取り消せず、発効まで交戦が続きます。
-              自動失効後の再提案待ちは {rulesCfg?.ceasefire_expiry_cooldown_ticks ?? 0} Tick です。
+              提案から {rulesCfg?.ceasefire_proposal_ticks ?? 20} Tick 以内に承認されないと自動失効します。
+              {retry ? `失効から${retry} Tick後に再提案できます。` : '失効後はすぐに再提案できます。'}
               {(rulesCfg?.ceasefire_duration_ticks ?? 20) > 0
                 ? ` 停戦発効後は ${rulesCfg?.ceasefire_duration_ticks ?? 20} Tick の間、双方とも攻撃・再宣戦できません。`
                 : ' 現在は停戦期間なしの設定です。'}
@@ -102,7 +105,7 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
         </Details>
       </div>
       <div class="help-section">
-        <h3>移譲・解散・脱退・分離独立・参加申請</h3>
+        <h3>移譲・解散・脱退・参加申請</h3>
         <table>
           <thead><tr><th>操作</th><th>主な結果</th></tr></thead>
           <tbody>
@@ -111,33 +114,38 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
             <tr><td>解散</td><td>全員が無所属になり、全領土が空き地に戻る</td></tr>
           </tbody>
         </table>
-        <Flow steps={['分離独立　A のメンバー', '一部の領土で B を設立', 'A と B は自動開戦']} />
         <p class="guide-warning">勢力主は直接脱退できません。勢力を残す場合は、解散する前に移譲を検討してください。</p>
         <Details>
           <ul class="help-list">
             <li>
-              <strong>勢力主の移譲・解散・脱退</strong>: 無人勢力の発生を防ぐため、勢力主はそのまま脱退できません。「勢力」画面のメンバー一覧から別メンバーへ移譲するか、勢力自体を解散してください（移譲元と解散実行者には設立・独立インターバルが付与され、解散すると全領土が空き地に戻り全員が無所属となります）。脱退・追放されたメンバーの塗り記録はマップ上およびプレイヤーランキングから消去されます。
-            </li>
-            <li>
-              <strong>分離独立</strong>は、自分の塗り記録がある勢力主以外のメンバーが実行できます。
-              {minTicks > 0 && <>加入から{minTicks} Tickの経過が必要です。</>}
-              {minCluster > 0 && <>自分の塗り記録が縦・横・斜めに{minCluster}マス以上つながっている必要があります。</>}
-              {apCost > 0 && <>独立時に{apCost} APを消費します。</>}
-              8近傍の塊を優先して、自分の塗り記録の{' '}
-              <strong>
-                {rulesCfg?.secession_territory_min_pct ?? 25}〜{rulesCfg?.secession_territory_max_pct ?? 75}%
-              </strong>{' '}
-              をランダムに持ち出して<strong>分離独立</strong>できます（元勢力には最低1領土・1中核が必ず残るため滅亡せず、残りの塗り記録は消去されます。持ち出したマスは層数1・新勢力色へリセットされ、元勢力中核は引き継ぎ、それ以外の第三勢力旧中核履歴がないマスから 20〜50% が1つの塊として中核化されます。保護期間なし・初期中核枠使用済み・設立・独立インターバル適用となり、元勢力とは自動開戦します。元勢力の同盟国も停戦中を除き防衛参戦し、参戦勢力の設立保護は解除されます）。
+              <strong>勢力主の移譲・解散・脱退</strong>: 無人勢力の発生を防ぐため、勢力主はそのまま脱退できません。「勢力」画面のメンバー一覧から別メンバーへ移譲するか、勢力自体を解散してください（{cooldown > 0 && <>移譲元と解散実行者には設立・独立インターバルが付与され、</>}解散すると全領土が空き地に戻り全員が無所属となります）。脱退・追放されたメンバーの塗り記録はマップ上およびプレイヤーランキングから消去されます。
             </li>
             <li>
               <strong>勢力設立・参加申請ルール</strong>: 参加許可制の勢力へ同時に申請できるのは 1 勢力のみです（取り下げ可能）。インターバルは「勢力設立・分離独立（
-              {(rulesCfg?.faction_create_cooldown_ticks ?? 20) > 0
-                ? `${rulesCfg?.faction_create_cooldown_ticks ?? 20} Tick`
-                : 'なし'}
+              {cooldown ? `${cooldown} Tick` : 'なし'}
               ）」と「同一勢力への参加申請（60分）」のみで、脱退・追放後の別勢力参加や自由参加勢力への再参加に制限はありません（参加許可制勢力への再申請は同一勢力禁止期間の対象で、承認加入や参加方式変更による取り消し時は解除されます）。
             </li>
           </ul>
         </Details>
+      </div>
+      <div class="help-section">
+        <h3 id="guide-diplomacy-secession">分離独立</h3>
+        <Flow steps={['分離独立　A のメンバー', '一部の領土で B を設立', 'A と B は自動開戦']} />
+        <h4>条件</h4>
+        <p>勢力主以外で、自分の塗り記録があるメンバーが独立できます。
+          {minTicks > 0 && <>加入から{minTicks} Tickの経過が必要です。</>}
+          {minCluster > 0 && <>自分の塗り記録が上下左右・斜めに{minCluster}マス以上つながっている必要があります。</>}
+          {apCost > 0 && <>独立時に{apCost} APを消費します。</>}
+        </p>
+        <h4>持ち出せるもの・失うもの</h4>
+        <p>自分の塗り記録があるマスのうち、上下左右・斜めにつながるまとまりを優先し、{rulesCfg?.secession_territory_min_pct ?? 25}〜{rulesCfg?.secession_territory_max_pct ?? 75}%をランダムに持ち出します。元勢力には最低1領土・1中核が残ります。</p>
+        <p class="guide-warning">持ち出さなかったマスの自分の塗り記録は消えます。持ち出したマスはすべて1層になり、新勢力の色に変わります。</p>
+        <p>元勢力の中核は引き継ぎます。それ以外で第三勢力の旧中核履歴がないマスのうち、20〜50%がひとまとまりの中核になります。</p>
+        <h4>独立後</h4>
+        <p class="guide-warning">元勢力と自動開戦します。新勢力に保護期間はありません。</p>
+        <p>元勢力の同盟国も停戦中を除いて防衛に参戦し、参戦勢力の設立保護は解除されます。初期中核枠は使用済みです。
+          {cooldown > 0 && <>次の設立・独立まで{cooldown} Tickの待機期間があります。</>}
+        </p>
       </div>
     </>
   );
