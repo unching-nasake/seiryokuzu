@@ -451,7 +451,7 @@ export function formatPhaseControlSummary(status: AdminStatus): {
     return {
       modeKey: 'frozen',
       shortLabel: '手動固定',
-      detailText: '手動固定（凍結フェーズ固定中 / 「JST 自動判定」または「準備フェーズ」へ戻すまで自動開幕しません）',
+      detailText: '手動固定（凍結フェーズ固定中 / 「日程どおりに戻す」または「準備に切替」を選ぶまで自動開幕しません）',
     };
   }
   return {

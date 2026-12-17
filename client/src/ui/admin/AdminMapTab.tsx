@@ -1,3 +1,4 @@
+import { PHASE_LABELS } from '../appHelpers';
 import { RefObject } from 'preact';
 import { Dispatch, StateUpdater } from 'preact/hooks';
 import { DbBackupInfo, DbBackupsResponse } from '../../shared/api';
@@ -365,7 +366,10 @@ export function AdminMapTab({
         </div>
         <div class="admin-phase-mode">
           <div>
-            制御モード: <strong>{phaseControl.detailText}</strong>
+            現在のフェーズ: <strong>{PHASE_LABELS[status.phase] ?? status.phase}</strong>
+          </div>
+          <div>
+            制御方法: <strong>{phaseControl.detailText}</strong>
           </div>
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
@@ -374,28 +378,28 @@ export function AdminMapTab({
             disabled={busy}
             onClick={() => void onPhase('preparation')}
           >
-            準備フェーズ
+            準備に切替（予定時刻に自動開幕）
           </button>
           <button
             class={`btn btn-primary btn-sm ${phaseControl.modeKey === 'active' ? 'phase-btn-active' : ''}`}
             disabled={busy}
             onClick={() => void onPhase('active')}
           >
-            開催フェーズ
+            開催に固定
           </button>
           <button
             class={`btn btn-gold btn-sm ${phaseControl.modeKey === 'frozen' ? 'phase-btn-active' : ''}`}
             disabled={busy}
             onClick={() => void onPhase('frozen')}
           >
-            凍結・結果発表
+            凍結に固定
           </button>
           <button
             class={`btn btn-sm ${phaseControl.modeKey === 'auto' ? 'phase-btn-active' : ''}`}
             disabled={busy}
             onClick={() => void onPhase('auto')}
           >
-            JST 自動判定
+            日程どおりに戻す
           </button>
         </div>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -512,7 +516,7 @@ export function AdminMapTab({
             )}
             {(phaseControl.modeKey === 'active' || phaseControl.modeKey === 'frozen') && (
               <div class="field-hint" style={{ color: '#fcd34d' }}>
-                ※ 現在「{phaseControl.modeKey === 'active' ? '開催' : '凍結'}フェーズ」に手動固定されているため、指定時刻になっても自動遷移しません。スケジュール通りに進行させるには「JST 自動判定」または「準備フェーズ」を選択してください。
+                ※ 現在「{phaseControl.modeKey === 'active' ? '開催' : '凍結'}フェーズ」に手動固定されているため、指定時刻になっても自動遷移しません。スケジュール通りに進行させるには「日程どおりに戻す」または「準備に切替」を選択してください。
               </div>
             )}
             {phaseControl.modeKey === 'preparation' && (
