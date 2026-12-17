@@ -3,7 +3,7 @@ export function confirmMapReset(userCount: number | undefined) {
   if (!window.confirm(
     '【警告】マップを再生成すると、現在の全ユーザーアカウント・全セッション・全勢力・領土・戦争状態・行動ログ・今期のタイムラプスが完全に削除されます。過去のタイムラプスは残ります。本当に続行しますか？'
   )) return null;
-  const input = window.prompt('全データを削除してマップを再生成するには「RESET」と入力してください');
+  const input = window.prompt('今期のデータと全アカウントを削除してマップを再生成するには「RESET」と入力してください');
   return input === 'RESET' ? { require_empty_users: false } : null;
 }
 

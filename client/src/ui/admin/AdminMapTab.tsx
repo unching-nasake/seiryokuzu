@@ -150,7 +150,7 @@ export function AdminMapTab({
 
   return (
     <div class="admin-grid">
-      {/* 左: マップ再生成設定 */}
+      {/* 左: マップ再生成設定（データ削除あり） */}
       <section class="admin-card">
         <div
           style={{
@@ -281,26 +281,29 @@ export function AdminMapTab({
             />
           </div>
 
-          <p class="field-hint" style={{ marginBottom: '12px', color: '#fcd34d' }}>
-            {status.user_count === 0
-              ? '※ 現在の登録アカウントが 0 件のため、確認入力（RESET）なしで即座に再生成されます。マップを再生成すると、地形・行動ログ・今期のタイムラプスがリセットされ、全クライアントへ即時反映されます。過去のタイムラプスは残ります。'
-              : '※ マップを再生成すると、現在の全ユーザーアカウント・全セッション・全勢力・領土・戦争状態・行動ログ・今期のタイムラプスが完全に削除され、全クライアントへ即時反映されます。過去のタイムラプスは残ります。'}
-          </p>
+          <div class="admin-alert admin-alert-warn">
+            <div><strong>削除されるもの</strong>　現在の地形・全アカウント・全セッション・全勢力・領土・戦争状態・行動ログ・今期のタイムラプス</div>
+            <div><strong>残るもの</strong>　過去のシーズンのタイムラプス</div>
+            <div>全クライアントに即時反映されます。</div>
+            {status.user_count === 0 && (
+              <strong>登録アカウントが0件のため、RESETの確認入力なしで直ちに実行します。</strong>
+            )}
+          </div>
 
           <button
             type="submit"
-            class="btn btn-primary"
+            class="btn btn-danger"
             style={{ width: '100%', padding: '10px' }}
             disabled={busy}
           >
-            {busy ? '生成中...' : 'マップを再生成する'}
+            {busy ? '生成中...' : 'データを削除してマップを再生成する'}
           </button>
         </form>
       </section>
 
       {/* 右: 現在のマッププレビュー & シーズン制御 */}
       <section class="admin-card">
-        <h2 style={{ marginBottom: '10px' }}>現在のマッププレビュー</h2>
+        <h2 style={{ marginBottom: '10px' }}>稼働中のマップ。入力中の設定は反映されません</h2>
         <div class="preview-wrap">
           <canvas
             ref={previewCanvasRef}
