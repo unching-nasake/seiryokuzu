@@ -92,6 +92,11 @@ it('集計中の更新はまとめて処理し、地形変更後に旧Workerの�
   act(() => first.onmessage({ data: result }));
   expect(snapshot).toBe(result);
   vi.advanceTimersByTime(1000);
+  expect(first.postMessage).toHaveBeenCalledOnce();
+  if (buf.ctrl) Atomics.add(buf.ctrl, 0, 2);
+  else buf.fallbackRev = (buf.fallbackRev ?? 0) + 1;
+  update(0);
+  vi.advanceTimersByTime(0);
   expect(first.postMessage).toHaveBeenCalledTimes(2);
   update(4);
   expect(workers).toHaveLength(1);

@@ -191,6 +191,7 @@ pub struct CachedDiplomacyPublic {
 
 /// 盤面スナップショットのインメモリ gzip キャッシュ
 pub struct CachedSnapshot {
+    pub map_generation: u64,
     pub version: u64,
     pub cache_epoch: u64,
     pub board_width: usize,

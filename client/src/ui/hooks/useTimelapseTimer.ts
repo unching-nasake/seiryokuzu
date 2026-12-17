@@ -38,18 +38,31 @@ export function useTimelapseTimer(
     const scheduledGen = playbackGenRef?.current ?? 0;
     const scheduledIndex = index;
     // 読込時間は再生間隔に含め、一時停止中の時間は含めない。
-    const elapsed = performance.now() - Math.max(loaded.startedAt, resumedAt.current);
-    const delay = Math.max(0, getTimelapseIntervalMs(speed) - elapsed);
-    const timer = setTimeout(() => {
-      if (cancelled) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      clearTimeout(timer);
+      if (cancelled || document.hidden) return;
+      const elapsed = performance.now() - Math.max(loaded.startedAt, resumedAt.current);
+      const delay = Math.max(0, getTimelapseIntervalMs(speed) - elapsed);
+      timer = setTimeout(advance, delay);
+    };
+    const advance = () => {
+      if (cancelled || document.hidden) return;
       if (playbackGenRef && playbackGenRef.current !== scheduledGen) return;
       const latest = latestRef.current;
       if (!latest.playing || latest.index !== scheduledIndex || latest.frameId !== currentFrameId) {
         return;
       }
       setIndex(scheduledIndex + 1);
-    }, delay);
+    };
+    const visibility = () => {
+      if (!document.hidden) resumedAt.current = performance.now();
+      schedule();
+    };
+    document.addEventListener?.('visibilitychange', visibility);
+    schedule();
     return () => {
+      document.removeEventListener?.('visibilitychange', visibility);
       cancelled = true;
       clearTimeout(timer);
     };

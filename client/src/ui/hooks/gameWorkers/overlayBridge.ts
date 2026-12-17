@@ -98,9 +98,11 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
   renderer.hasExternalAnimation = () =>
     deps.fxListRef.current.length > 0 ||
     (!deps.timelapseModeRef.current &&
-      (deps.highlightedLogAreaRef.current !== null ||
-        deps.cessionEditActiveRef.current ||
-        deps.cessionPreviewRef.current !== null) &&
+      ((deps.highlightedLogAreaRef.current?.cells?.length ?? 0) > 0 ||
+        (deps.highlightedLogAreaRef.current?.spans?.length ?? 0) > 0 ||
+        (deps.cessionEditActiveRef.current
+          ? deps.cessionSelectedSpansRef.current.length
+          : (deps.cessionPreviewRef.current?.active_spans.length ?? 0)) > 0) &&
       !deps.reducedMotionRef.current);
 
   renderer.onAfterRender = () => {

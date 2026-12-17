@@ -30,6 +30,16 @@ impl AutoPaintAttackDiscountState {
         self.0.min_next_enemy_step_cost(min_raw, max_discount_pct)
     }
 
+    /// 海越え距離を含む評価済み費用に、累積丸め込みの最大割引を適用する。
+    pub(super) fn minimum_capture_cost(self, eval: &EvaluatedAction, max_pct: u8) -> i64 {
+        let raw = i64::from(eval.cost);
+        if eval.kind == ActionKind::CaptureEnemyNormal {
+            self.min_next_enemy_step_cost(eval.cost, max_pct).min(raw)
+        } else {
+            raw
+        }
+    }
+
     /// 次の隣接拡張ステップで取り得る最小消費APを算出する
     pub(super) fn min_adj_cost(
         self,
@@ -94,8 +104,7 @@ impl SimConfig {
 
     /// ティックの処理時間バジェット上限に達したか判定する
     pub(super) fn is_tick_budget_exceeded(&self) -> bool {
-        self.sim_started.elapsed()
-            >= std::time::Duration::from_millis(MAX_AUTO_PAINT_TICK_DURATION_MS)
+        super::candidates::expired(self.sim_started)
     }
 }
 

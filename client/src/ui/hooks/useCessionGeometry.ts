@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { CessionDirection } from '../../shared/protocol';
-import type { SharedBoardBuffers } from '../../shared/sab';
+import { sabLoadSeq, type SharedBoardBuffers } from '../../shared/sab';
 import { analyzeCession, type AnalysisInput } from './cessionAnalysis';
 
 type Result = ReturnType<typeof analyzeCession>;
@@ -21,6 +21,9 @@ export function useCessionGeometry(
       return;
     }
     const { rawCells, ctrl, boardWidth, boardHeight } = buf;
+    const revision = () => ctrl ? sabLoadSeq(ctrl) : buf.fallbackRev;
+    let completed: { key: typeof key; rev: number } | undefined;
+    let sentRev: number | undefined;
     let latest = key;
     let sent = key;
     function input(): AnalysisInput {
@@ -46,6 +49,8 @@ export function useCessionGeometry(
       if (timer !== undefined) return;
       timer = setTimeout(() => {
         timer = undefined;
+        sentRev = revision();
+        if (completed?.key === latest && sentRev === completed.rev) return;
         running = true;
         next = Date.now() + 1000;
         sent = latest;
@@ -59,7 +64,12 @@ export function useCessionGeometry(
       if (result) {
         if (regions === undefined) regions = result.seaCache.seaRegionIds;
         result.seaCache.seaRegionIds = regions;
-        if (sent === latest) setSnapshot({ key: sent, result });
+        if (sent === latest) {
+          if (sentRev !== undefined && (!ctrl || !(sentRev & 1)) && revision() === sentRev) {
+            completed = { key: sent, rev: sentRev };
+          } else completed = undefined;
+          setSnapshot({ key: sent, result });
+        }
       } else {
         next = Date.now() + 16;
       }

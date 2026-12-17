@@ -70,6 +70,8 @@ pub(in crate::state) fn compute_adjacent_tier_and_count(
 
 /// 範囲指定自動塗りの飛び地候補から、中核距離しきい値内または最寄り中核に近いマスを優先して取り出す
 #[allow(clippy::too_many_arguments)]
+pub(super) const ENCLAVE_FULL_SCAN_LIMIT: usize = 256;
+
 pub(in crate::state) fn pick_best_enclave_candidate(
     board: &Board,
     fid: u16,
@@ -78,6 +80,7 @@ pub(in crate::state) fn pick_best_enclave_candidate(
     adj_expand: &FactionCandidates,
     tried_adj: &HashSet<(usize, usize)>,
     tried_enclave: &HashSet<(usize, usize)>,
+    start: std::time::Instant,
     rng: &mut impl Rng,
 ) -> Option<(usize, usize)> {
     if enclave_expand.is_empty() {
@@ -88,6 +91,7 @@ pub(in crate::state) fn pick_best_enclave_candidate(
     };
     if cost_cfg.core_distance_rate <= 0.0 {
         while !enclave_expand.is_empty() {
+                if expired(start) { return None; }
             let pick = rng.gen_range(0..enclave_expand.len());
             let pos = enclave_expand.swap_remove(pick);
             if is_valid(&pos) {
@@ -108,8 +112,9 @@ pub(in crate::state) fn pick_best_enclave_candidate(
         let mut best_dist = usize::MAX;
         let mut far_count = 0usize;
 
-        if enclave_expand.len() <= 256 {
+        if enclave_expand.len() <= ENCLAVE_FULL_SCAN_LIMIT {
             for (idx, &pos) in enclave_expand.iter().enumerate() {
+                if expired(start) { return None; }
                 if !is_valid(&pos) {
                     continue;
                 }
@@ -148,6 +153,7 @@ pub(in crate::state) fn pick_best_enclave_candidate(
         let mut sampled = 0usize;
         let mut attempts = 0usize;
         while attempts < 128 && sampled < 64 {
+            if expired(start) { return None; }
             attempts += 1;
             let idx = rng.gen_range(0..enclave_expand.len());
             if !seen.insert(idx) {
@@ -621,20 +627,26 @@ impl SeaCoastalLandIndex {
 }
 
 /// 指定勢力が4近傍で接している海域IDごとに、自勢力沿岸マス座標一覧を収集する
+pub(super) fn expired(start: std::time::Instant) -> bool {
+    start.elapsed() >= std::time::Duration::from_millis(MAX_AUTO_PAINT_TICK_DURATION_MS)
+}
+
 fn collect_faction_sea_ports(
     board: &Board,
     owned_cells: &[(usize, usize)],
     fid: u16,
-) -> HashMap<u32, Vec<(usize, usize)>> {
+    start: std::time::Instant,
+) -> Option<HashMap<u32, Vec<(usize, usize)>>> {
     let mut ports_by_sea: HashMap<u32, Vec<(usize, usize)>> = HashMap::new();
     let topo = board.get_or_build_terrain_topology();
     if !topo.has_sea || topo.sea_region_id.len() != board.cells.len() {
-        return ports_by_sea;
+        return Some(ports_by_sea);
     }
     let w = board.width;
     let h = board.height;
     let mut seen: HashSet<usize> = HashSet::new();
-    for &(x, y) in owned_cells {
+    for (i, &(x, y)) in owned_cells.iter().enumerate() {
+        if i % 64 == 0 && expired(start) { return None; }
         if x >= w || y >= h {
             continue;
         }
@@ -658,7 +670,7 @@ fn collect_faction_sea_ports(
             ports_by_sea.entry(sid).or_default().push((x, y));
         }
     }
-    ports_by_sea
+    Some(ports_by_sea)
 }
 
 const PORT_GRID_CHUNK_SIZE: usize = 16;
@@ -674,23 +686,24 @@ enum PortDistanceIndex {
 }
 
 impl PortDistanceIndex {
-    fn from_ports(ports: Vec<(usize, usize)>, board_width: usize, board_height: usize) -> Self {
+    fn from_ports(ports: Vec<(usize, usize)>, board_width: usize, board_height: usize, start: std::time::Instant) -> Option<Self> {
         if ports.len() <= PORT_GRID_THRESHOLD || board_width == 0 || board_height == 0 {
-            return Self::Linear(ports);
+            return Some(Self::Linear(ports));
         }
         let chunks_x = board_width.div_ceil(PORT_GRID_CHUNK_SIZE);
         let chunks_y = board_height.div_ceil(PORT_GRID_CHUNK_SIZE);
         let mut buckets = vec![Vec::new(); chunks_x * chunks_y];
-        for (px, py) in ports {
+        for (i, (px, py)) in ports.into_iter().enumerate() {
+            if i % 64 == 0 && expired(start) { return None; }
             let cx = (px / PORT_GRID_CHUNK_SIZE).min(chunks_x - 1);
             let cy = (py / PORT_GRID_CHUNK_SIZE).min(chunks_y - 1);
             buckets[cy * chunks_x + cx].push((px, py));
         }
-        Self::Grid {
+        Some(Self::Grid {
             chunks_x,
             chunks_y,
             buckets,
-        }
+        })
     }
 
     /// `(x, y)` から最も近い港までのチェビシェフ距離を返す（`dist_cap` 超は打ち切り）
@@ -824,12 +837,14 @@ impl OverseasPortCache {
     pub(super) fn prepare_allies(
         &mut self, board: &Board, fid: u16,
         owned: &HashMap<u16, Vec<(usize, usize)>>, revisions: &HashMap<u16, u64>,
-    ) {
+        start: std::time::Instant,
+    ) -> bool {
         for &ally in board.support_ids(&fid, 0) {
             if ally == fid { continue; }
             let cells = owned.get(&ally).map(Vec::as_slice).unwrap_or_default();
-            self.get_or_build_ports(board, cells, ally, revisions.get(&ally).copied().unwrap_or(0));
+            if self.get_or_build_ports(board, cells, ally, revisions.get(&ally).copied().unwrap_or(0), start).is_none() { return false; }
         }
+        true
     }
 
     fn ports(&self, fid: u16, sea: u32) -> Option<&PortDistanceIndex> {
@@ -842,26 +857,29 @@ impl OverseasPortCache {
         owned_cells: &[(usize, usize)],
         fid: u16,
         fid_rev: u64,
-    ) -> (&[u32], &HashMap<u32, PortDistanceIndex>) {
+        start: std::time::Instant,
+    ) -> Option<(&[u32], &HashMap<u32, PortDistanceIndex>)> {
+        if expired(start) { return None; }
         let needs_rebuild = self
             .ports_by_faction
             .get(&fid)
             .map_or(true, |(rev, _, _)| *rev != fid_rev);
         if needs_rebuild {
-            let own_ports_by_sea = collect_faction_sea_ports(board, owned_cells, fid);
+            let own_ports_by_sea = collect_faction_sea_ports(board, owned_cells, fid, start)?;
             let mut sea_ids: Vec<u32> = own_ports_by_sea.keys().copied().collect();
             sea_ids.sort_unstable();
             let w = board.width;
-    let h = board.height;
-            let port_index_by_sea: HashMap<u32, PortDistanceIndex> = own_ports_by_sea
-                .into_iter()
-                .map(|(sid, ports)| (sid, PortDistanceIndex::from_ports(ports, w, h)))
-                .collect();
+            let h = board.height;
+            let mut port_index_by_sea = HashMap::new();
+            for (sid, ports) in own_ports_by_sea {
+                if expired(start) { return None; }
+                port_index_by_sea.insert(sid, PortDistanceIndex::from_ports(ports, w, h, start)?);
+            }
             self.ports_by_faction
                 .insert(fid, (fid_rev, sea_ids, port_index_by_sea));
         }
         let (_, sea_ids, port_index_by_sea) = &self.ports_by_faction[&fid];
-        (sea_ids.as_slice(), port_index_by_sea)
+        Some((sea_ids.as_slice(), port_index_by_sea))
     }
 }
 
@@ -920,7 +938,7 @@ where
     if !sea_index.has_sea {
         return None;
     }
-    port_cache.get_or_build_ports(board, owned_cells, fid, fid_rev);
+    port_cache.get_or_build_ports(board, owned_cells, fid, fid_rev, sim_started)?;
     let mut all_seas = Vec::new();
     let own_seas = &port_cache.ports_by_faction[&fid].1;
     let sea_ids = if board.support.contains_key(&(fid, 0)) {
@@ -1131,7 +1149,7 @@ where
         return None;
     }
     let (_, port_index_by_sea) =
-        port_cache.get_or_build_ports(board, owned_cells, fid, fid_rev);
+        port_cache.get_or_build_ports(board, owned_cells, fid, fid_rev, sim_started)?;
     if port_index_by_sea.is_empty() && !board.support.contains_key(&(fid,0)) {
         return None;
     }
@@ -1142,15 +1160,13 @@ where
     let mut best_idx: Option<usize> = None;
     let mut best_cost: i64 = i64::MAX;
     let mut tie_count: usize = 0;
-    let mut checked: usize = 0;
     let mut eval_calls: usize = 0;
     let mut eval_calls_after_found: usize = 0;
 
     let mut idx = 0usize;
     while idx < overseas_enemy_expand.len() {
-        checked += 1;
-        if checked % 64 == 0 && sim_started.elapsed() >= duration_limit {
-            break;
+        if sim_started.elapsed() >= duration_limit {
+            return None;
         }
         let (x, y) = overseas_enemy_expand[idx];
         let invalid_or_done = if adj_expand.contains(&(x, y))
@@ -1233,6 +1249,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overseas_minimum_preserves_zero_steps_and_capture_choices() {
+        use crate::board::{ActionKind, EvaluatedAction};
+        let state = AutoPaintAttackDiscountState::default().preview_step(1, 75).1;
+        let mut ev = EvaluatedAction {
+            kind: ActionKind::CaptureEnemyNormal, cost: 1, is_enclave: true,
+            target_faction: 2, custom_color: None,
+        };
+        assert_eq!(state.minimum_capture_cost(&ev, 75), 0);
+        let mut searches = 0;
+        for raw in [1, 2, 10, 100] {
+            ev.cost = raw;
+            let exact = state.preview_step(raw, 50).0;
+            let possible = state.minimum_capture_cost(&ev, 75) <= 1;
+            searches += usize::from(possible);
+            assert_eq!(possible && exact <= 1, exact <= 1);
+        }
+        assert!(searches < 4);
+        ev.kind = ActionKind::CaptureEnemyCore;
+        assert_eq!(state.minimum_capture_cost(&ev, 75), 100);
+    }
+
+    #[test]
+    fn enclave_shortcut_requires_an_exhaustive_minimum() {
+        let mut board = Board::from_terrain(100, 100, &vec![1; 10000]);
+        board.cells[0].faction_id = 1;
+        board.cells[0].set_core(true);
+        board.mark_chunk_dirty(0, 0);
+        let cost = CostConfig { core_distance_rate: 10.0, core_distance_threshold: 1, ..Default::default() };
+        let run = |size: usize, shortcut: bool| {
+            let mut cells: Vec<_> = (0..size).map(|i| (50 + i % 40, 50 + i / 40)).collect();
+            let mut attempts = 0;
+            let start = std::time::Instant::now();
+            while !cells.is_empty() {
+                let full = cells.len() <= ENCLAVE_FULL_SCAN_LIMIT;
+                let (x, y) = pick_best_enclave_candidate(
+                    &board, 1, &cost, &mut cells, &FactionCandidates::default(),
+                    &HashSet::new(), &HashSet::new(), start, &mut rand::thread_rng(),
+                ).unwrap();
+                assert!(board.evaluate_action_with_all(x, y, 1, ActionMode::Paint, 1, &cost, &Default::default()).unwrap().cost > 1);
+                attempts += 1;
+                if shortcut && full { break; }
+            }
+            attempts
+        };
+        assert_eq!(run(16, false), 16);
+        assert_eq!(run(16, true), 1);
+        assert_eq!(run(257, true), 2);
+    }
+
+    #[test]
     fn allied_core_mask_ignores_empty_partners_when_another_has_cores() {
         use super::super::preprocess::CoreProximityMask;
         let mut board = Board::from_terrain(50, 50, &vec![1; 2500]);
@@ -1260,7 +1326,7 @@ mod tests {
         board.support.insert((1, 0), vec![1, 3].into());
         let mut ports = OverseasPortCache::default();
         let mut pick = |board: &Board| {
-            ports.prepare_allies(board, 1, &HashMap::from([(3, vec![(5, 5)])]), &HashMap::new());
+            ports.prepare_allies(board, 1, &HashMap::from([(3, vec![(5, 5)])]), &HashMap::new(), std::time::Instant::now());
             pick_best_overseas_enemy_candidate(
                 board, &mut ports, &[], 1, 0, &HashSet::from([war_pair(1, 2)]),
                 &mut vec![(10, 5)], &FactionCandidates::default(), &HashSet::new(),
@@ -1272,6 +1338,17 @@ mod tests {
         assert_eq!(pick(&board), None);
         board.support.insert((1, 2), vec![1, 3].into());
         assert_eq!(pick(&board), Some((10, 5)));
+        let mut calls = 0;
+        let expired = std::time::Instant::now() - std::time::Duration::from_millis(MAX_AUTO_PAINT_TICK_DURATION_MS);
+        let result = pick_best_overseas_enemy_candidate(
+            &board, &mut ports, &[], 1, 0, &HashSet::from([war_pair(1, 2)]),
+            &mut vec![(10, 5)], &FactionCandidates::default(), &HashSet::new(),
+            &HashSet::new(), 100, &CostConfig::default(), 0,
+            AutoPaintAttackDiscountState::default(), expired,
+            |_, _| { calls += 1; Some(1) }, &mut rand::thread_rng(),
+        );
+        assert_eq!(calls, 0);
+        assert_eq!(result, None);
     }
 
     #[test]
@@ -1287,7 +1364,7 @@ mod tests {
         let mut ports = OverseasPortCache::default();
         let mut coast = SeaCoastalLandIndex::default();
         let mut pick = |board: &Board, revision| {
-            ports.prepare_allies(board, 1, &HashMap::from([(3, vec![(5, 5)])]), &HashMap::from([(3, revision)]));
+            ports.prepare_allies(board, 1, &HashMap::from([(3, vec![(5, 5)])]), &HashMap::from([(3, revision)]), std::time::Instant::now());
             pick_best_overseas_candidate(board, &mut coast, &mut ports, &[], 1, 0,
                 revision, 0, &HashSet::from([war_pair(1, 2)]), true, true, None,
                 &HashSet::new(), 100, 100, &CostConfig::default(), 0,
@@ -1639,7 +1716,7 @@ mod tests {
             let y = (i * 29 + 7) % board_size;
             ports.push((x, y));
         }
-        let grid = PortDistanceIndex::from_ports(ports.clone(), board_size, board_size);
+        let grid = PortDistanceIndex::from_ports(ports.clone(), board_size, board_size, std::time::Instant::now()).unwrap();
         assert!(matches!(grid, PortDistanceIndex::Grid { .. }));
 
         for &(qx, qy) in &[(0, 0), (50, 50), (100, 100), (199, 199), (12, 180), (170, 3)] {

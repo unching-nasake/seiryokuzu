@@ -208,10 +208,19 @@ async fn execute_tick_assigns_strictly_increasing_versions_across_4000_cell_chun
     }
     let state = AppState::new(test_config(), pool, board, params, 1);
     let mut rx = state.broadcast_diff_tx.subscribe();
+    let ports = state.faction_port_seas_global_version.load(Ordering::Acquire);
 
     let summary = state.execute_hourly_tick(true).await.unwrap();
+    assert_eq!(state.faction_port_seas_global_version.load(Ordering::Acquire), ports);
     assert_eq!(summary.changed_cell_count, 4500);
     assert_eq!(summary.expired_old_cores, 4500);
+    {
+        let cache = state.snapshot_cache.read();
+        let snapshot = cache.as_ref().unwrap();
+        assert_eq!(snapshot.version, 2);
+        let raw = crate::timelapse::reconstruct_frame_raw_from_chain(100, 100, &snapshot.gz_bytes, &[]).unwrap();
+        assert_eq!(raw, state.board.read().as_bytes_le().as_ref());
+    }
 
     let mut diff_versions = Vec::new();
     while let Ok(frame) = rx.try_recv() {

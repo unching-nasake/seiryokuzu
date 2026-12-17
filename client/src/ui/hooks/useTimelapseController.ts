@@ -1,3 +1,4 @@
+import { enqueueSnapshotLabels, labelOwners, type SnapshotLabelJob } from '../../timelapse-standalone/playback';
 import { useTimelapseTimer } from './useTimelapseTimer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { BoardGLRenderer } from '../../renderer/glRenderer';
@@ -301,7 +302,7 @@ export function useTimelapseController({
   showTimelapseLeaderboardRef.current = showTimelapseLeaderboard;
   const lastTimelapseFrameIdRef = useRef<number | null>(null);
   const inFlightTimelapseLabelsRef = useRef<
-    Map<number, { frameId: number; deferApply: boolean }>
+    Map<number, SnapshotLabelJob>
   >(new Map());
   const timelapseLabelWaiterRef = useRef<{
     labelGen: number;
@@ -378,21 +379,26 @@ export function useTimelapseController({
         return Promise.resolve();
       }
       resolveTimelapseLabelWaiter();
-      const copy = cached.raw.slice();
-      const labelGen = ++labelGenRef.current;
-      inFlightTimelapseLabelsRef.current.set(labelGen, { frameId, deferApply });
-      const bw = cached.boardWidth;
-      const bh = cached.boardHeight;
-      logicWorkerRef.current.postMessage(
-        {
-          type: 'computeLabelsFromSnapshot',
-          boardWidth: bw,
-          boardHeight: bh,
-          rawCellsBuffer: copy.buffer,
-          labelGen,
-        },
-        [copy.buffer]
-      );
+      const jobs = inFlightTimelapseLabelsRef.current;
+      const existing = jobs.get(labelGenRef.current);
+      const raw = cached.raw;
+      let labelGen = labelGenRef.current;
+      if (existing && existing.frameId === frameId && existing.raw === raw) {
+        existing.deferApply = deferApply;
+      } else {
+        labelGen = ++labelGenRef.current;
+        const worker = logicWorkerRef.current;
+        enqueueSnapshotLabels(jobs, labelGen, {
+          frameId, deferApply, raw,
+          start: () => {
+            const owners = labelOwners(raw);
+            worker.postMessage({
+              type: 'computeLabelsFromSnapshot', boardWidth: cached.boardWidth,
+              boardHeight: cached.boardHeight, owners, labelGen,
+            }, [owners.buffer]);
+          },
+        });
+      }
       if (waitMaxMs <= 0) {
         return Promise.resolve();
       }

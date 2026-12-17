@@ -1,13 +1,26 @@
 import { expect, it, vi } from 'vitest';
 import { computeFactionLabelAnchors } from '../shared/factionLabels';
 import { LAYER_HEATMAP_VALUE_MIN_ZOOM as threshold } from '../shared/layerHeatmap';
-import { createLabelQueue, labelOwners, needsLayerData, restoreFrame } from './playback';
+import { enqueueSnapshotLabels, finishSnapshotLabels, createLabelQueue, labelOwners, needsLayerData, restoreFrame } from './playback';
+
+it('実行中と最新の保留だけを残し、旧応答で二重送信しない', () => {
+  const jobs = new Map();
+  const sent: number[] = [];
+  for (const id of [1, 2, 3]) {
+    enqueueSnapshotLabels(jobs, id, { frameId: id, deferApply: true, start: () => sent.push(id) });
+  }
+  expect([...jobs.keys()]).toEqual([1, 3]);
+  finishSnapshotLabels(jobs, 1, 3);
+  finishSnapshotLabels(jobs, 1, 3);
+  expect(sent).toEqual([1, 3]);
+});
 
 it('連続シークでは最後だけを待機し、破棄時に実行中の要求も解除する', async () => {
   const worker = { postMessage: vi.fn(), terminate: vi.fn() } as unknown as Worker;
   const queue = createLabelQueue(() => worker);
   const raw = new Uint8Array(8);
-  const first = queue.run(raw, 1, 1);
+  const first = queue.run(raw, 1, 1, 10);
+  expect(queue.run(raw, 1, 1, 10)).toBe(first);
   const skipped = queue.run(raw, 1, 1);
   const last = queue.run(raw, 1, 1);
   expect(await first).toBeNull();
@@ -27,6 +40,7 @@ it('海と16ビット勢力IDを含む長方形のラベルが生盤面と一致
   const raw = new Uint8Array(32 * 16 * 8);
   for (let i = 0; i < raw.length; i += 8) raw.set([i % 40 ? 1 : 0, 0, 0, 0, 2, 1], i);
   const expected = computeFactionLabelAnchors(raw, 32, undefined, undefined, 16);
+  expect(labelOwners(raw).byteLength).toBe(raw.byteLength / 4);
   expect(expected.length).toBeGreaterThan(0);
   expect(computeFactionLabelAnchors(labelOwners(raw), 32, undefined, undefined, 16)).toEqual(expected);
 });

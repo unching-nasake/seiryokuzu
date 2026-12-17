@@ -142,6 +142,7 @@ function StandaloneTimelapseApp({
   const setCachedLabelAnchors = (frameId: number, anchors: FactionClusterAnchor[]) =>
     putTimelapseCacheEntry(labelAnchorsCacheRef.current, frameId, anchors, MAX_LABEL_ANCHOR_CACHE_ENTRIES);
   const computeAnchorsFromRaw = async (
+    frameId: number,
     raw: Uint8Array,
     boardWidth: number,
     boardHeight = boardWidth
@@ -150,7 +151,7 @@ function StandaloneTimelapseApp({
     if (total >= 250_000 && typeof Worker !== 'undefined') {
       const generation = loadGenRef.current;
       try {
-        return await labels.run(raw, boardWidth, boardHeight);
+        return await labels.run(raw, boardWidth, boardHeight, frameId);
       } catch {
         if (generation !== loadGenRef.current) return null;
         // Worker を使用できない環境では同期計算に戻す。
@@ -453,7 +454,7 @@ function StandaloneTimelapseApp({
 
       let anchors = getCachedLabelAnchors(frameMeta.id);
       if (!anchors && showFactionNamesRef.current && rawForLabels) {
-        const result = await computeAnchorsFromRaw(rawForLabels, cached.boardWidth, cached.boardHeight);
+        const result = await computeAnchorsFromRaw(frameMeta.id, rawForLabels, cached.boardWidth, cached.boardHeight);
         if (!result || gen !== loadGenRef.current) return false;
         anchors = result;
         setCachedLabelAnchors(frameMeta.id, anchors);

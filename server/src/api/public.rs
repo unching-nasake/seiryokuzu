@@ -336,7 +336,7 @@ pub async fn list_online_users(
     ([(header::CONTENT_TYPE, "application/json")], json_bytes).into_response()
 }
 
-/// 盤面バイナリを gzip 圧縮して高速配信（2秒キャッシュ＋spawn_blocking圧縮＋スタンピード防止）
+/// 盤面バイナリを gzip 圧縮して高速配信（版別キャッシュ＋spawn_blocking圧縮＋スタンピード防止）
 pub async fn board_snapshot(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,
@@ -347,51 +347,25 @@ pub async fn board_snapshot(
         return r;
     }
 
-    const SNAPSHOT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
     const SNAPSHOT_MIN_REBUILD_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
-    let req_ver = state.snapshot_version.load(Ordering::Acquire);
-    let current_cache_epoch = state.snapshot_cache_epoch.load(Ordering::Acquire);
-    let cached_hit = {
-        let guard = state.snapshot_cache.read();
-        if let Some(c) = guard.as_ref() {
-            if c.cached_at.elapsed() < SNAPSHOT_CACHE_TTL
-                && c.cache_epoch == current_cache_epoch
-                && c.version >= req_ver
-            {
-                Some((c.version, c.board_width, c.board_height, c.gz_bytes.clone()))
-            } else {
-                None
-            }
-        } else {
-            None
-        }
+    let lookup = || {
+        let board = state.board.read();
+        let cache = state.snapshot_cache.read();
+        let c = cache.as_ref()?;
+        (c.cache_epoch == state.snapshot_cache_epoch.load(Ordering::Acquire)
+            && c.map_generation == state.map_generation.load(Ordering::Acquire)
+            && c.version == state.snapshot_version.load(Ordering::Acquire)
+            && (c.board_width, c.board_height) == (board.width, board.height))
+            .then(|| (c.version, c.board_width, c.board_height, c.gz_bytes.clone()))
     };
-
-    let (snapshot_version, board_width, board_height, compressed) = if let Some(hit) = cached_hit {
+    let (snapshot_version, board_width, board_height, compressed) = if let Some(hit) = lookup() {
         hit
     } else {
-        // キャッシュミス時はリフレッシュロックを取得して再確認し、キャッシュスタンピードを防止
         let _refresh_guard = state.snapshot_refresh_lock.lock().await;
-        let recheck_cache_epoch = state.snapshot_cache_epoch.load(Ordering::Acquire);
-        let recheck_hit = {
-            let guard = state.snapshot_cache.read();
-            if let Some(c) = guard.as_ref() {
-                if c.cached_at.elapsed() < SNAPSHOT_CACHE_TTL
-                    && c.cache_epoch == recheck_cache_epoch
-                    && c.version >= req_ver
-                {
-                    Some((c.version, c.board_width, c.board_height, c.gz_bytes.clone()))
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        };
-
-        if let Some(hit) = recheck_hit {
-            hit
-        } else {
+        let mut retries = 0;
+        loop {
+            if let Some(hit) = lookup() { break hit; }
+            let recheck_cache_epoch = state.snapshot_cache_epoch.load(Ordering::Acquire);
             // 連続塗抹バースト時の再圧縮連発を防ぐため、直近の再構築から最小間隔が未経過なら残時間だけ統合待機する
             let coalesce_wait = {
                 let guard = state.snapshot_cache.read();
@@ -406,14 +380,16 @@ pub async fn board_snapshot(
             if let Some(wait) = coalesce_wait {
                 if !wait.is_zero() {
                     tokio::time::sleep(wait).await;
+                    if let Some(hit) = lookup() { break hit; }
                 }
             }
             // 盤面内容とスナップショットバージョンの不整合を防ぐため同一 board.read() ロック内で一括取得する
-            let (ver, cache_epoch, bw, bh, raw_bytes): (u64, u64, usize, usize, Vec<u8>) = {
+            let (ver, cache_epoch, map_generation, bw, bh, raw_bytes) = {
                 let board = state.board.read();
                 (
                     state.snapshot_version.load(Ordering::Acquire),
                     state.snapshot_cache_epoch.load(Ordering::Acquire),
+                    state.map_generation.load(Ordering::Acquire),
                     board.width,
                     board.height,
                     board.as_bytes_le().into_owned(),
@@ -436,19 +412,27 @@ pub async fn board_snapshot(
                     Err(e) => return api_internal_err("盤面圧縮タスク失敗", e),
                 };
 
+            let board = state.board.read();
             let mut guard = state.snapshot_cache.write();
-            let gz_bytes = Bytes::from(compressed);
-            if state.snapshot_cache_epoch.load(Ordering::Acquire) == cache_epoch {
-                *guard = Some(crate::state::CachedSnapshot {
-                    version: ver,
-                    cache_epoch,
-                    board_width: bw,
-                    board_height: bh,
-                    gz_bytes: gz_bytes.clone(),
-                    cached_at: std::time::Instant::now(),
-                });
+            if state.snapshot_cache_epoch.load(Ordering::Acquire) != cache_epoch
+                || state.map_generation.load(Ordering::Acquire) != map_generation
+                || state.snapshot_version.load(Ordering::Acquire) != ver
+                || (board.width, board.height) != (bw, bh)
+            {
+                retries += 1;
+                if retries >= 3 {
+                    return api_err(StatusCode::SERVICE_UNAVAILABLE, "盤面更新中です。再取得してください");
+                }
+                continue;
             }
-            (ver, bw, bh, gz_bytes)
+            let gz_bytes = Bytes::from(compressed);
+            *guard = Some(crate::state::CachedSnapshot {
+                version: ver, cache_epoch, map_generation,
+                board_width: bw, board_height: bh,
+                gz_bytes: gz_bytes.clone(),
+                cached_at: std::time::Instant::now(),
+            });
+            break (ver, bw, bh, gz_bytes);
         }
     };
 
@@ -582,7 +566,7 @@ pub struct PlayerRankingEntry {
     pub faction_color_id: Option<i64>,
 }
 
-/// 盤面上に記録されている保有マス数に基づくプレイヤーランキングを返す（公開・レート制限・2秒キャッシュ）
+/// 盤面上に記録されている保有マス数に基づくプレイヤーランキングを返す（公開・レート制限・版別キャッシュ）
 pub async fn get_player_rankings(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,
@@ -1012,7 +996,7 @@ pub async fn get_board_cell(
     .into_response()
 }
 
-/// 盤面上の包囲経過 Tick 疎マップを取得する（クライアントの段階割引計算同期用・2秒キャッシュ）
+/// 盤面上の包囲経過 Tick 疎マップを取得する（クライアントの段階割引計算同期用・版別キャッシュ）
 pub async fn get_board_encirclement(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,
