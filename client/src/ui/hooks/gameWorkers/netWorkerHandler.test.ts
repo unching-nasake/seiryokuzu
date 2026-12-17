@@ -263,6 +263,23 @@ describe('netWorkerHandler', () => {
     expect(syncUserAp).toHaveBeenCalledWith(49);
   });
 
+  it('色のみ・画面外の差分では層数を描き直さず世代欠落時は再描画する', () => {
+    const { deps } = makeDeps();
+    Object.assign(deps.renderer, {
+      camera: { zoom: 20, cx: 0.5, cy: 0.5 }, overlayMode: 2,
+      getCssSize: () => ({ width: 16, height: 16 }), lastCommittedSabSeq: 2,
+    });
+    const handler = createNetWorkerMessageHandler(deps, vi.fn());
+    function dirty(layerBounds: number[] | null, writtenSeq?: number) {
+      deps.params.labelDirtyRef.current = false;
+      handler({ data: { type: 'dirtyRect', minX: 0, minY: 0, maxX: 3, maxY: 3,
+        hasFactionChange: false, layerBounds, writtenSeq } } as MessageEvent);
+      return deps.params.labelDirtyRef.current;
+    }
+    expect([dirty(null), dirty([3, 3, 3, 3]), dirty([0, 0, 0, 0]), dirty(null, 8)])
+      .toEqual([false, false, true, true]);
+  });
+
   it('レイヤー数値の表示倍率以上でだけ差分による再描画を要求する', () => {
     const { deps } = makeDeps();
     const camera = { zoom: LAYER_HEATMAP_VALUE_MIN_ZOOM - 1 };

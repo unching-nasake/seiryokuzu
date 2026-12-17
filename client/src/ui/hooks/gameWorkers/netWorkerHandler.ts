@@ -250,6 +250,7 @@ function finalizeDirtyRectUpdate(
     maxY: number;
     writtenSeq?: number;
     hasFactionChange?: boolean;
+    layerBounds?: [number, number, number, number] | null;
     changedFactionIds?: number[];
     hasTerritoryLogChange?: boolean;
   }
@@ -279,12 +280,27 @@ function finalizeDirtyRectUpdate(
     );
   }
   params.notifyMinimapListeners();
+  const needsLayerRedraw = () => {
+    if (renderer.overlayMode !== 2 || renderer.camera.zoom < LAYER_HEATMAP_VALUE_MIN_ZOOM) return false;
+    // 旧形式・世代欠落では差分範囲だけで表示の一致を保証できない。
+    const seq = renderer.lastCommittedSabSeq;
+    if (msg.layerBounds === undefined || (buf.sabEnabled && msg.writtenSeq === undefined) ||
+        (msg.writtenSeq !== undefined && (seq == null || ((seq + 2) | 0) !== msg.writtenSeq))) return true;
+    if (!msg.layerBounds) return false;
+    const [x1, y1, x2, y2] = msg.layerBounds;
+    const { width, height } = renderer.getCssSize();
+    const { cx, cy, zoom } = renderer.camera;
+    const dx = Math.max(1, width) / (2 * zoom);
+    const dy = Math.max(1, height) / (2 * zoom);
+    return x1 <= Math.floor(cx + dx) && x2 >= Math.floor(cx - dx) &&
+      y1 <= Math.floor(cy + dy) && y2 >= Math.floor(cy - dy);
+  };
   const isCaptureRectDragging =
     params.autoPaintEditActiveRef.current &&
     params.autoPaintRectDragRef?.current?.active &&
     params.autoPaintRectDragRef.current.kind === 'capture';
   if (
-    (renderer.overlayMode === 2 && renderer.camera.zoom >= LAYER_HEATMAP_VALUE_MIN_ZOOM) ||
+    needsLayerRedraw() ||
     params.cessionEditActiveRef.current ||
     Boolean(params.cessionPreviewRef.current) ||
     (isCaptureRectDragging && msg.hasFactionChange !== false)

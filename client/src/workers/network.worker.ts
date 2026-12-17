@@ -943,6 +943,7 @@ function handleBinaryMessage(
       let dirtyTilesOverflow = false;
       let hasTerritoryLogChange = false;
       let hasFactionChange = false;
+      let layerBounds: [number, number, number, number] | null = null;
       const MAX_TRACKED_CHANGED_FACTIONS = 32;
       const changedFactionSet = new Set<number>();
       let changedFactionsOverflow = false;
@@ -990,6 +991,15 @@ function handleBinaryMessage(
           const newFid = newFacLo | (newFacHi << 8);
           const oldCore = rawCells[rawOff + 3] & 1;
           const newFlagsCore = bytes[cellOffset + 4 + 3] & 1;
+          if (oldLand !== newLand || oldFid !== newFid || rawCells[rawOff + 2] !== bytes[cellOffset + 6]) {
+            if (!layerBounds) layerBounds = [x, y, x, y];
+            else {
+              layerBounds[0] = Math.min(layerBounds[0], x);
+              layerBounds[1] = Math.min(layerBounds[1], y);
+              layerBounds[2] = Math.max(layerBounds[2], x);
+              layerBounds[3] = Math.max(layerBounds[3], y);
+            }
+          }
           if (!hasFactionChange && (oldLand !== newLand || oldFid !== newFid)) {
             hasFactionChange = true;
           }
@@ -1102,7 +1112,7 @@ function handleBinaryMessage(
                 maxY,
                 ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
                 hasTerritoryLogChange,
-                hasFactionChange,
+                hasFactionChange, layerBounds,
                 changedFactionIds,
                 encirclementInvalidatedCells,
                 encirclementInvalidatedOverflow,
@@ -1124,7 +1134,7 @@ function handleBinaryMessage(
               maxY,
               ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
               hasTerritoryLogChange,
-              hasFactionChange,
+              hasFactionChange, layerBounds,
               changedFactionIds,
               writtenSeq,
               encirclementInvalidatedCells,
@@ -1153,7 +1163,7 @@ function handleBinaryMessage(
               assimilationRequiredTicks,
               maxLayers,
               hasTerritoryLogChange,
-              hasFactionChange,
+              hasFactionChange, layerBounds,
               changedFactionIds,
               encirclementInvalidatedCells,
               encirclementInvalidatedOverflow,
