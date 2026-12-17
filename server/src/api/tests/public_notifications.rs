@@ -1478,7 +1478,7 @@ async fn unsubscribe_push_matches_normalized_uppercase_and_default_443_endpoint(
 }
 
 #[tokio::test]
-async fn board_snapshot_cache_survives_version_bump_during_compression_and_serves_concurrent_waiter() {
+async fn board_snapshot_rejects_stale_version_and_reuses_current_bytes_after_ttl() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(2);
     let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
@@ -1492,12 +1492,13 @@ async fn board_snapshot_cache_survives_version_bump_during_compression_and_serve
         board_snapshot(ConnectInfo(addr), State(state_bg), HeaderMap::new()).await
     });
     tokio::task::yield_now().await;
-    // 先行ロック保持者相当が圧縮・格納している間に別ペイントで版が進んでも epoch 不変ならキャッシュ保存されること
+    // 待機中に旧版の圧縮が遅れて完了した場合も現在版だけを返す。
     state.bump_board_version_n(1);
     {
         let mut cache = state.snapshot_cache.write();
         *cache = Some(crate::state::CachedSnapshot {
             version: 0,
+            map_generation: 0,
             cache_epoch: state.snapshot_cache_epoch.load(Ordering::Acquire),
             board_width: 100, board_height: 100,
             gz_bytes: axum::body::Bytes::from_static(b"cached-gz"),
@@ -1510,11 +1511,15 @@ async fn board_snapshot_cache_survives_version_bump_during_compression_and_serve
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(
         resp.headers().get("x-snapshot-version").unwrap().to_str().unwrap(),
-        "0",
-        "リクエスト開始時 req_ver=0 に対して version >= req_ver のキャッシュが共有されるべき"
+        "1"
     );
     let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    assert_eq!(body.as_ref(), b"cached-gz");
+    assert_ne!(body.as_ref(), b"cached-gz");
+    let old = std::time::Instant::now() - std::time::Duration::from_secs(5);
+    state.snapshot_cache.write().as_mut().unwrap().cached_at = old;
+    let second = board_snapshot(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+    assert_eq!(axum::body::to_bytes(second.into_body(), usize::MAX).await.unwrap(), body);
+    assert_eq!(state.snapshot_cache.read().as_ref().unwrap().cached_at, old);
 }
 
 #[tokio::test]

@@ -1014,6 +1014,7 @@ impl AppState {
             changed_chunk_ids,
             saved_chunk_ids,
             saved_painter_chunk_ids,
+            tl_snapshot_gz,
             ..
         } = payloads;
         let db_commit_ms = db_commit_started.elapsed().as_millis();
@@ -1058,11 +1059,21 @@ impl AppState {
                 }
                 None
             };
+            // TX 確定済みの最終盤面を、再同期通知より先に最終版へ結び付ける。
+            if self.map_generation.load(Ordering::Acquire) == expected_gen {
+                let mut cache = self.snapshot_cache.write();
+                *cache = Some(crate::state::CachedSnapshot {
+                    version: self.snapshot_version.load(Ordering::Acquire),
+                    map_generation: expected_gen,
+                    cache_epoch: self.snapshot_cache_epoch.load(Ordering::Acquire),
+                    board_width: board.width,
+                    board_height: board.height,
+                    gz_bytes: tl_snapshot_gz.into(),
+                    cached_at: std::time::Instant::now(),
+                });
+            }
             start_ver
         };
-        if start_ver.is_some() {
-            self.clear_snapshot_cache();
-        }
         self.invalidate_factions_cache();
 
         if let Some(next_offset) = next_offset_to_save {
