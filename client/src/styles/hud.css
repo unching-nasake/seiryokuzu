@@ -458,6 +458,14 @@
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
 }
 
+.bottom-hud .tool-panel.viewer-bar {
+  display: flex;
+  align-self: flex-end;
+  width: fit-content;
+  gap: 6px;
+  padding: 6px;
+}
+
 .mode-switch {
   display: grid;
   grid-template-columns: repeat(2, 1fr);

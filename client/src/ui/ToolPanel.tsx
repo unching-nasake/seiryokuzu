@@ -37,6 +37,7 @@ export interface ToolPanelProps {
   onToggleEyedropper: () => void;
   onSelectPaintColor: (colorId: number) => void;
   onSelectRecolorColor: (colorId: number) => void;
+  onOpenAuthModal: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onToggleConfirmTapMode: (checked: boolean) => void;
@@ -47,6 +48,16 @@ export interface ToolPanelProps {
 export function ToolPanel(props: ToolPanelProps) {
   const { isMobile, isTouchUi } = useCompactViewport();
   const [collapsed, setCollapsed] = useState(false);
+  if (!props.user) {
+    return (
+      <aside class="tool-panel viewer-bar" aria-label="盤面の閲覧">
+        <ZoomButtons {...props} isTouchUi={isTouchUi} />
+        <button type="button" class="btn btn-primary btn-sm" onClick={props.onOpenAuthModal}>
+          ログイン / 登録
+        </button>
+      </aside>
+    );
+  }
   const folded = isMobile && collapsed;
 
   return (
@@ -95,8 +106,6 @@ function ToolPanelContents(props: ToolPanelProps & { isTouchUi: boolean }) {
     onToggleEyedropper,
     onSelectPaintColor,
     onSelectRecolorColor,
-    onZoomIn,
-    onZoomOut,
     onToggleConfirmTapMode,
     onEnterMultiSelect,
   } = props;
@@ -272,24 +281,7 @@ function ToolPanelContents(props: ToolPanelProps & { isTouchUi: boolean }) {
 
       <div class="tool-footer">
         <div class="tool-footer-controls">
-          <button
-            type="button"
-            class="btn btn-sm"
-            title={isTouchUi ? 'マップを拡大' : 'マップを拡大 (+)'}
-            aria-label="マップを拡大"
-            onClick={onZoomIn}
-          >
-            ＋
-          </button>
-          <button
-            type="button"
-            class="btn btn-sm"
-            title={isTouchUi ? 'マップを縮小' : 'マップを縮小 (-)'}
-            aria-label="マップを縮小"
-            onClick={onZoomOut}
-          >
-            －
-          </button>
+          <ZoomButtons {...props} isTouchUi={isTouchUi} />
           {!isTouchUi && (
             <>
               <span class="tool-footer-sep" aria-hidden="true" />
@@ -343,6 +335,33 @@ function ToolPanelContents(props: ToolPanelProps & { isTouchUi: boolean }) {
           </button>
         </div>
       </div>
+    </>
+  );
+}
+
+function ZoomButtons({
+  onZoomIn, onZoomOut, isTouchUi,
+}: Pick<ToolPanelProps, 'onZoomIn' | 'onZoomOut'> & { isTouchUi: boolean }) {
+  return (
+    <>
+      <button
+        type="button"
+        class="btn btn-sm"
+        title={isTouchUi ? 'マップを拡大' : 'マップを拡大 (+)'}
+        aria-label="マップを拡大"
+        onClick={onZoomIn}
+      >
+        ＋
+      </button>
+      <button
+        type="button"
+        class="btn btn-sm"
+        title={isTouchUi ? 'マップを縮小' : 'マップを縮小 (-)'}
+        aria-label="マップを縮小"
+        onClick={onZoomOut}
+      >
+        －
+      </button>
     </>
   );
 }

@@ -1,3 +1,4 @@
+import type { UserProfile } from '../shared/protocol';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { expect, it, vi } from 'vitest';
@@ -12,10 +13,10 @@ it('スマホ幅で操作パネルを開閉でき、畳んだままPC幅にし�
   const root = doc.body as unknown as Element;
   const noop = vi.fn();
   try {
-    act(() => {
+    const show = (user: UserProfile | null) => act(() => {
       render(
         <ToolPanel
-          actionMode={0} availableAp={10} phase="active" user={null}
+          actionMode={0} availableAp={10} phase="active" user={user} onOpenAuthModal={noop}
           canRecolor={false} effectivePaintColorId={null} myFactionColorId={null}
           paintPaletteOpen={false} eyedropperActive={false} selectedColorId={0}
           recentColors={[]} isAutoPaintRunning={false} hasAutoPaintDraft={false}
@@ -29,6 +30,15 @@ it('スマホ幅で操作パネルを開閉でき、畳んだままPC幅にし�
         root
       );
     });
+    const checkRoles = () => {
+      show(null);
+      expect(doc.body.textContent).toBe('＋－ログイン / 登録');
+      show({ faction_id: 0 } as UserProfile);
+      expect(doc.body.textContent).toContain('複数選択');
+      show({ faction_id: 1 } as UserProfile);
+      expect(doc.body.textContent).toContain('塗る');
+    };
+    checkRoles();
     const toggle = doc.body.findAll((el) => el.className.includes('tool-panel-toggle'))[0];
     expect(doc.body.textContent).toContain('複数選択');
     act(() => toggle.click());
@@ -50,6 +60,7 @@ it('スマホ幅で操作パネルを開閉でき、畳んだままPC幅にし�
     });
     expect(doc.body.textContent).toContain('複数選択');
     expect(doc.body.textContent).not.toContain('畳む');
+    checkRoles();
   } finally {
     render(null, root);
     vi.unstubAllGlobals();

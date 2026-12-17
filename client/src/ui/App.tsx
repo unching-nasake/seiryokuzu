@@ -1810,7 +1810,6 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           onClearLogArea={() => setHighlightedLogArea(null)}
           onOpenRankingModal={() => setModal('ranking')}
           onOpenHelpModal={() => setModal('help')}
-          onOpenAuthModal={() => setModal('auth')}
           onOpenFactionModal={() => setModal('faction')}
           onDismissOnboarding={() => setOnboardingDismissed(true)}
         />
@@ -1865,6 +1864,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
 
       {/* 下部 HUD（タイムラプス中は再生バー、通常時はセル情報＋ツール） */}
       <BottomHudHost
+        onOpenAuthModal={() => setModal('auth')}
         user={user}
         season={season}
         factions={factions}
