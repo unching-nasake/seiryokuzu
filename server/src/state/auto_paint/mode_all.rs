@@ -151,7 +151,7 @@ pub(super) fn run_all_mode_for_user(
                 let port_seas_cache = &mut caches.port_seas_cache;
                 let sea_coastal_index = &mut caches.sea_coastal_index;
                 let overseas_port_cache = &mut caches.overseas_port_cache;
-                overseas_port_cache.prepare_allies(board_ref, user.fid, &world.owned_cells_by_faction, &caches.faction_ownership_rev);
+                if !overseas_port_cache.prepare_allies(board_ref, user.fid, &world.owned_cells_by_faction, &caches.faction_ownership_rev, cfg.sim_started) { break; }
                 let discount_state = turn.attack_discount_state;
                 let picked_overseas = pick_best_overseas_candidate(
                     board_ref,

@@ -94,8 +94,7 @@ impl SimConfig {
 
     /// ティックの処理時間バジェット上限に達したか判定する
     pub(super) fn is_tick_budget_exceeded(&self) -> bool {
-        self.sim_started.elapsed()
-            >= std::time::Duration::from_millis(MAX_AUTO_PAINT_TICK_DURATION_MS)
+        super::candidates::expired(self.sim_started)
     }
 }
 

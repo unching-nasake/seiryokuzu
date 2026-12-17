@@ -44,6 +44,7 @@ pub(super) fn run_targeted_mode_for_user(
         total_targeted_scanned_cells,
     );
 
+    if cfg.is_tick_budget_exceeded() { return; }
     run_targeted_expand(
         cfg,
         world,
@@ -56,6 +57,7 @@ pub(super) fn run_targeted_mode_for_user(
         rng,
     );
 
+    if cfg.is_tick_budget_exceeded() { return; }
     run_targeted_reinforce(
         cfg,
         world,
@@ -67,7 +69,7 @@ pub(super) fn run_targeted_mode_for_user(
         rng,
     );
 
-    run_targeted_recolor(world, user, scan.target_recolor, turn);
+    run_targeted_recolor(cfg, world, user, scan.target_recolor, turn);
 }
 
 /// 指定範囲（個別マス・逆順矩形）を公平配分＆ラウンドロビンで走査し、候補カテゴリ別に分類する
@@ -172,6 +174,7 @@ fn scan_targeted_cells(
     if !user.targets.cells.is_empty() {
         cell_color_overrides.reserve(cells_len);
         for c in &user.targets.cells {
+            if cfg.is_tick_budget_exceeded() { break; }
             let x = c.x as usize;
             let y = c.y as usize;
             if x < w && y < h {
@@ -184,6 +187,7 @@ fn scan_targeted_cells(
         Vec::with_capacity(user.targets.rects.len());
     let mut total_rect_cells: usize = 0;
     for rect in user.targets.rects.iter().rev() {
+        if cfg.is_tick_budget_exceeded() { break; }
         if w == 0 || h == 0 {
             break;
         }
@@ -221,6 +225,7 @@ fn scan_targeted_cells(
         };
         let cell_steps = cells_len.min(cell_budget);
         for step in 0..cell_steps {
+            if cfg.is_tick_budget_exceeded() { break; }
             if scanned_user_cells >= user_scan_limit
                 || *total_targeted_scanned_cells >= MAX_AUTO_PAINT_TICK_TOTAL_SCAN_CELLS
                 || recolor_limit_reached
@@ -269,6 +274,7 @@ fn scan_targeted_cells(
             }
             let mut cur_base = 0usize;
             for &(rx1, ry1, ex2, _ey2, rect_color_id, area) in &norm_rects {
+                if cfg.is_tick_budget_exceeded() { break; }
                 if scanned_user_cells >= user_scan_limit
                     || *total_targeted_scanned_cells >= MAX_AUTO_PAINT_TICK_TOTAL_SCAN_CELLS
                     || recolor_limit_reached
@@ -289,6 +295,7 @@ fn scan_targeted_cells(
                 let mut x = rx1 + (local_start % w);
                 let mut y = ry1 + (local_start / w);
                 for _ in local_start..local_end {
+                    if cfg.is_tick_budget_exceeded() { break; }
                     if scanned_user_cells >= user_scan_limit
                         || *total_targeted_scanned_cells >= MAX_AUTO_PAINT_TICK_TOTAL_SCAN_CELLS
                         || recolor_limit_reached
@@ -305,6 +312,7 @@ fn scan_targeted_cells(
                         } else {
                             let mut found_c = rect_color_id;
                             for &(prx1, pry1, pex2, pey2, pcid, _) in &norm_rects {
+                                if cfg.is_tick_budget_exceeded() { break; }
                                 if x >= prx1 && x <= pex2 && y >= pry1 && y <= pey2 {
                                     found_c = pcid;
                                     break;
@@ -370,7 +378,6 @@ fn run_targeted_expand(
         OverseasEnemy,
     }
 
-    let mut attempts = 0usize;
     while {
         let step_min_adj_cost = turn.attack_discount_state.min_adj_cost(
             false,
@@ -381,8 +388,7 @@ fn run_targeted_expand(
         );
         turn.budget >= step_min_adj_cost && turn.remaining_ap >= step_min_adj_cost
     } {
-        attempts += 1;
-        if attempts % 64 == 0 && cfg.is_tick_budget_exceeded() {
+        if cfg.is_tick_budget_exceeded() {
             break;
         }
         let claim_cost_i64 = cfg.cost_cfg.claim_cost as i64;
@@ -416,6 +422,7 @@ fn run_targeted_expand(
                 &scan.adj_expand,
                 &tried_adj_expand,
                 &tried_enclave_expand,
+                cfg.sim_started,
                 rng,
             ) {
                 picked_candidate = Some((x, y, TargetedExpandSource::Enclave));
@@ -440,7 +447,7 @@ fn run_targeted_expand(
             let extinct_rev = caches.extinct_rev;
             let port_seas_cache = &mut caches.port_seas_cache;
             let overseas_port_cache = &mut caches.overseas_port_cache;
-            overseas_port_cache.prepare_allies(board_ref, user.fid, &world.owned_cells_by_faction, &caches.faction_ownership_rev);
+            if !overseas_port_cache.prepare_allies(board_ref, user.fid, &world.owned_cells_by_faction, &caches.faction_ownership_rev, cfg.sim_started) { break; }
             let desired_color_map = &scan.desired_color_map;
             let discount_state = turn.attack_discount_state;
             if let Some((x, y)) = pick_best_overseas_enemy_candidate(
@@ -481,6 +488,7 @@ fn run_targeted_expand(
                     {
                         return None;
                     }
+                    if cfg.is_tick_budget_exceeded() { return None; }
                     let _ = maybe_apply_auto_paint_attack_discount(
                         board_ref,
                         cx,
@@ -502,6 +510,7 @@ fn run_targeted_expand(
                 picked_candidate = Some((x, y, TargetedExpandSource::OverseasEnemy));
             }
         }
+        if cfg.is_tick_budget_exceeded() { break; }
         let Some((tx, ty, expand_source)) = picked_candidate else {
             break;
         };
@@ -557,6 +566,7 @@ fn run_targeted_expand(
         {
             continue;
         }
+        if cfg.is_tick_budget_exceeded() { break; }
         let (pending_discount_state, was_encircled_non_core) =
             maybe_apply_auto_paint_attack_discount(
                 &world.board,
@@ -572,6 +582,7 @@ fn run_targeted_expand(
                 turn.attack_discount_state,
                 &mut eval,
             );
+        if cfg.is_tick_budget_exceeded() { break; }
         let cost_i64 = eval.cost as i64;
         if cost_i64 > turn.budget || cost_i64 > turn.remaining_ap {
             match expand_source {
@@ -767,15 +778,13 @@ fn run_targeted_reinforce(
 ) {
     let reinforce_cost_i64 = cfg.cost_cfg.reinforce_cost as i64;
     let mut failed_attempts = 0usize;
-    let mut total_attempts = 0usize;
     while user_reinforce_limit > 1
         && turn.budget >= reinforce_cost_i64
         && turn.remaining_ap >= reinforce_cost_i64
         && failed_attempts < 2000
         && !target_reinforce.is_empty()
     {
-        total_attempts += 1;
-        if total_attempts % 64 == 0 && cfg.is_tick_budget_exceeded() {
+        if cfg.is_tick_budget_exceeded() {
             break;
         }
         let pick = rng.gen_range(0..target_reinforce.len());
@@ -805,6 +814,7 @@ fn run_targeted_reinforce(
             target_reinforce.swap_remove(pick);
             continue;
         }
+        if cfg.is_tick_budget_exceeded() { break; }
         let cost_i64 = eval.cost as i64;
         if cost_i64 <= 0 || cost_i64 > turn.budget || cost_i64 > turn.remaining_ap {
             break;
@@ -844,6 +854,7 @@ fn run_targeted_reinforce(
 
 /// 既存の自勢力マスに明示的な指定色があり現在の色と異なる場合、AP消費0で最大200マスまで色合わせする
 fn run_targeted_recolor(
+    cfg: &SimConfig,
     world: &mut SimWorld,
     user: &AutoPaintUser,
     target_recolor: Vec<(usize, usize, u8)>,
@@ -853,7 +864,7 @@ fn run_targeted_recolor(
         return;
     }
     for (tx, ty, dc) in target_recolor {
-        if turn.recolored >= MAX_AUTO_RECOLOR_PER_TICK {
+        if cfg.is_tick_budget_exceeded() || turn.recolored >= MAX_AUTO_RECOLOR_PER_TICK {
             break;
         }
         let idx = world.board.idx(tx, ty);
