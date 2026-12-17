@@ -224,6 +224,17 @@ describe('drawLogHighlightOverlay', () => {
     vi.unstubAllGlobals();
   });
 
+  it('途切れた隣接行と画面端でも露出した境界だけを描く', () => {
+    const { ctx } = createMockCtx();
+    drawLogHighlightOverlay(ctx, { cx: 4, cy: 4, zoom: 10 }, 80, 80, 8, null,
+      [[0, 0, 7], [1, 0, 1], [1, 3, 4], [1, 6, 7]], 0, true, 'default');
+    expect(ctx.moveTo).toHaveBeenCalledWith(20, 10);
+    expect(ctx.lineTo).toHaveBeenCalledWith(30, 10);
+    expect(ctx.moveTo).toHaveBeenCalledWith(50, 10);
+    expect(ctx.lineTo).toHaveBeenCalledWith(60, 10);
+    expect(ctx.lineTo).toHaveBeenCalledTimes(14);
+  });
+
   it('spans入力＋defaultトーンでシアン半透明塗りと暗色下地付き発光輪郭線を描画する', () => {
     const { ctx, fillRectCalls, strokeCalls } = createMockCtx();
     drawLogHighlightOverlay(

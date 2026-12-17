@@ -375,11 +375,10 @@ export function useCessionController({
   const requestAdjacentFactionIdSetRef = useRef<Set<number>>(new Set());
   requestAdjacentFactionIdSetRef.current = new Set(requestAdjacentFactionIds);
 
+  const isRequest = cessionEditDirection === 'request';
+  const subjectFaction = isRequest ? factionMapRef.current.get(cessionTargetFactionId) : myFaction;
+  const subjectFactionId = isRequest ? cessionTargetFactionId : factionId;
   const cessionSummary = useMemo(() => {
-    const isRequest = cessionEditDirection === 'request';
-    const subjectFaction = isRequest
-      ? factionMapRef.current.get(cessionTargetFactionId)
-      : myFaction;
     const empty: CessionSelectionSummary = {
       selectedCount: 0,
       selectedCoreCount: 0,
@@ -390,13 +389,12 @@ export function useCessionController({
       bbox: null,
       adjacentFactionIds: [],
     };
-    if (!cessionEditActive || !user || user.faction_id <= 0) {
+    if (!cessionEditActive || factionId <= 0) {
       if (cessionSelectedKeys.size === 0) {
         cessionSelectedSpansRef.current = [];
       }
       return empty;
     }
-    const subjectFactionId = isRequest ? cessionTargetFactionId : user.faction_id;
     if (subjectFactionId <= 0) {
       if (cessionSelectedKeys.size === 0) {
         cessionSelectedSpansRef.current = [];
@@ -418,16 +416,11 @@ export function useCessionController({
   }, [
     buffersRef,
     cessionEditActive,
-    cessionEditDirection,
-    cessionTargetFactionId,
+    factionId,
+    subjectFactionId,
     cessionSelectedKeys,
-    factionMapRef,
-    factions,
-    user,
-    myFaction,
-    boardLoaded,
-    boardSummarySeq,
-    actionSeq,
+    cessionGeoState ? undefined : subjectFaction?.territory_count,
+    cessionGeoState ? undefined : subjectFaction?.core_count,
     cessionGeoState,
   ]);
   cessionIsAnnexationRef.current = cessionSummary.isAnnexation;

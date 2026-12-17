@@ -1007,7 +1007,7 @@ function strokeSpansOutline(
   if (byRow.size === 0) return;
 
   // 指定行 y の区間 [x1, x2] から隣接行 neighY の被覆区間を引いた残り（露出境界）を描画する
-  const drawExposedHorizontal = (x1: number, x2: number, edgeY: number, neighY: number) => {
+  const drawExposedHorizontal = (x1: number, x2: number, edgeY: number, neighY: number, cursor: number) => {
     const neigh = byRow.get(neighY);
     const sy = (edgeY - cam.cy) * cam.zoom + cssH * 0.5;
     if (!neigh || neigh.length === 0) {
@@ -1015,10 +1015,13 @@ function strokeSpansOutline(
       const sx2 = (x2 + 1 - cam.cx) * cam.zoom + cssW * 0.5;
       ctx.moveTo(sx1, sy);
       ctx.lineTo(sx2, sy);
-      return;
+      return cursor;
     }
+    // 次の区間でも重なる長い隣接スパンは読み飛ばさない。
+    while (cursor < neigh.length && neigh[cursor][1] < x1) cursor++;
     let cur = x1;
-    for (const [nx1, nx2] of neigh) {
+    for (let j = cursor; j < neigh.length; j++) {
+      const [nx1, nx2] = neigh[j];
       if (nx2 < cur) continue;
       if (nx1 > x2) break;
       if (nx1 > cur) {
@@ -1036,11 +1039,13 @@ function strokeSpansOutline(
       ctx.moveTo(sx1, sy);
       ctx.lineTo(sx2, sy);
     }
+    return cursor;
   };
 
   ctx.beginPath();
   for (const [y, list] of byRow.entries()) {
     if (y < minVisY || y > maxVisY) continue;
+    let above = 0, below = 0;
     const syTop = (y - cam.cy) * cam.zoom + cssH * 0.5;
     const syBot = (y + 1 - cam.cy) * cam.zoom + cssH * 0.5;
     for (let i = 0; i < list.length; i++) {
@@ -1064,8 +1069,8 @@ function strokeSpansOutline(
       }
 
       // 上下境界（隣接行の被覆区間との差分のみ）
-      drawExposedHorizontal(cx1, cx2, y, y - 1);
-      drawExposedHorizontal(cx1, cx2, y + 1, y + 1);
+      above = drawExposedHorizontal(cx1, cx2, y, y - 1, above);
+      below = drawExposedHorizontal(cx1, cx2, y + 1, y + 1, below);
     }
   }
   ctx.lineCap = 'square';
