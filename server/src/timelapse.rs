@@ -290,6 +290,66 @@ pub fn decompress_gzip_bounded(gz: &[u8], max_bytes: usize) -> Result<Vec<u8>, S
     Ok(out)
 }
 
+// 同じ ID を再利用した DB 復元にも対応するため、圧縮データ全体の接頭辞を照合する。
+type FrameKey = [u8; 32];
+type FrameCache = parking_lot::Mutex<Vec<(FrameKey, std::sync::Arc<[u8]>)>>;
+pub static FRAME_CACHE: FrameCache = parking_lot::Mutex::new(Vec::new());
+
+pub fn reconstruct_cached(
+    cache: &FrameCache, season: i64, ids: &[i64], width: usize, height: usize,
+    keyframe: &[u8], deltas: &[Vec<u8>],
+) -> Result<(Vec<u8>, usize), String> {
+    use sha2::{Digest, Sha256};
+    if deltas.len() > MAX_TIMELAPSE_DELTA_CHAIN_LEN || ids.len() != deltas.len() + 1 {
+        return Err("タイムラプス差分チェイン長が不正です".into());
+    }
+    let expected = expected_board_raw_bytes(width, height)?;
+    let max_delta = max_delta_raw_bytes(width, height)?;
+    let mut hash = Sha256::new();
+    hash.update(season.to_le_bytes());
+    hash.update(width.to_le_bytes());
+    hash.update(height.to_le_bytes());
+    let mut keys = Vec::<FrameKey>::with_capacity(ids.len());
+    for (id, data) in ids.iter().zip(std::iter::once(keyframe).chain(deltas.iter().map(Vec::as_slice))) {
+        hash.update(id.to_le_bytes());
+        hash.update(data.len().to_le_bytes());
+        hash.update(data);
+        keys.push(hash.clone().finalize().into());
+    }
+    let hit = {
+        let entries = cache.lock();
+        keys.iter().enumerate().rev().find_map(|(seq, key)| {
+            entries.iter().find(|(k, _)| k == key).map(|(_, data)| (seq, data.clone()))
+        })
+    };
+    let (mut raw, start, mut decoded) = match hit {
+        Some((seq, data)) => (data.to_vec(), seq, 0),
+        None => (reconstruct_frame_raw_from_chain(width, height, keyframe, &[])?, 0, 1),
+    };
+    let mut reusable = true;
+    for (idx, delta) in deltas.iter().enumerate().skip(start) {
+        let bytes = decompress_gzip_bounded(delta, max_delta)?;
+        decoded += 1;
+        reusable &= bytes.starts_with(TIMELAPSE_DELTA_MAGIC_V2);
+        apply_timelapse_delta_with_seq(&mut raw, &bytes, width, height, Some((idx + 1) as u32))?;
+    }
+    // 連番のない旧形式は欠損を判別できないため後続も含めて保存しない。
+    const LIMIT: usize = 64 * 1024 * 1024;
+    if reusable && decoded > 0 && expected <= LIMIT {
+        let key = keys[deltas.len()];
+        let data = std::sync::Arc::from(raw.as_slice());
+        let mut entries = cache.lock();
+        if !entries.iter().any(|(k, _)| *k == key) {
+            let mut used = entries.iter().map(|(_, v)| v.len()).sum::<usize>();
+            while entries.len() >= 16 || used + expected > LIMIT {
+                used -= entries.remove(0).1.len();
+            }
+            entries.push((key, data));
+        }
+    }
+    Ok((raw, decoded))
+}
+
 /// キーフレームと後続差分フレーム群 (すべて gzip 圧縮済み) から対象フレームのフルスナップショット生バイト列を復元する
 pub fn reconstruct_frame_raw_from_chain(
     board_width: usize,
@@ -332,6 +392,28 @@ mod tests {
     fn set_cell(raw: &mut [u8], idx: usize, bytes: [u8; 8]) {
         let off = idx * TIMELAPSE_CELL_BYTES;
         raw[off..off + TIMELAPSE_CELL_BYTES].copy_from_slice(&bytes);
+    }
+
+    #[test]
+    fn cached_seek_checks_prefix_and_sequence() {
+        let cache = FrameCache::default();
+        let mut raw = make_raw(10, 0);
+        let key = compress_gzip_fast(&raw).unwrap();
+        let mut deltas = Vec::new();
+        let ids: Vec<_> = (1..=11).collect();
+        for seq in 1..=10 {
+            let mut next = raw.clone();
+            next[0] = seq as u8;
+            deltas.push(compress_gzip_fast(&encode_delta_if_compact_with_seq(&raw, &next, seq).unwrap()).unwrap());
+            raw = next;
+        }
+        for (n, count) in [(1, 2), (2, 1), (10, 8), (2, 0)] {
+            let expected = reconstruct_frame_raw_from_chain(10, 10, &key, &deltas[..n]).unwrap();
+            assert_eq!(reconstruct_cached(&cache, 1, &ids[..=n], 10, 10, &key, &deltas[..n]).unwrap(), (expected, count));
+        }
+        assert!(reconstruct_cached(&cache, 1, &ids[..2], 10, 10, &key, &deltas[1..2]).is_err());
+        assert!(reconstruct_cached(&cache, 1, &ids, 10, 10, &[0], &deltas).is_err());
+        assert_eq!(reconstruct_cached(&cache, 2, &ids, 10, 10, &key, &deltas).unwrap(), (raw, 11));
     }
 
     #[test]

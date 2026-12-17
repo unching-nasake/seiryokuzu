@@ -537,9 +537,11 @@ pub async fn get_timelapse_frame(
             );
         }
 
+        let ids: Vec<i64> = chain_rows.iter().map(|row| row.get("id")).collect();
         match tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, String), String> {
             let _frame_permit = frame_permit;
-            let raw = crate::timelapse::reconstruct_frame_raw_from_chain(
+            let (raw, _) = crate::timelapse::reconstruct_cached(
+                &crate::timelapse::FRAME_CACHE, season_id, &ids,
                 board_width_usize,
                 board_height_usize,
                 &kf_gz,
