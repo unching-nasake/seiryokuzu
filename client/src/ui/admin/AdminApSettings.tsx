@@ -38,8 +38,9 @@ export function AdminApSettings({
           <div class="admin-grid">
             <div>
               <div class="form-field">
-                <label>初期AP（0〜AP上限 / 標準: 100 / 新規登録・リセット時）</label>
+                <label htmlFor="rule-initial_ap">初期AP（0〜AP上限 / 標準: 100 / 新規登録・リセット時）</label>
                 <input
+                  id="rule-initial_ap"
                   type="number"
                   class="input"
                   min={0}
@@ -60,8 +61,9 @@ export function AdminApSettings({
                 />
               </div>
               <div class="form-field">
-                <label>AP上限（1〜10000）</label>
+                <label htmlFor="rule-max_ap">AP上限（1〜10000）</label>
                 <input
+                  id="rule-max_ap"
                   type="number"
                   class="input"
                   min={1}
@@ -82,47 +84,54 @@ export function AdminApSettings({
                 />
               </div>
               <div class="form-field">
-                <label>毎Tick補充のランダム範囲（最小 〜 最大）</label>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <input
-                    type="number"
-                    class="input"
-                    min={0}
-                    max={apConfig.max_ap}
-                    value={numVal(apConfig.refill_min)}
-                    onInput={(e) =>
-                      setApConfig((prev) => ({
-                        ...prev,
-                        refill_min: parseNumInput((e.target as HTMLInputElement).value),
-                      }))
-                    }
-                    onBlur={() =>
-                      setApConfig((prev) => ({
-                        ...prev,
-                        refill_min: Math.max(0, fallbackNum(prev.refill_min, 0)),
-                      }))
-                    }
-                  />
-                  <span>〜</span>
-                  <input
-                    type="number"
-                    class="input"
-                    min={0}
-                    max={apConfig.max_ap}
-                    value={numVal(apConfig.refill_max)}
-                    onInput={(e) =>
-                      setApConfig((prev) => ({
-                        ...prev,
-                        refill_max: parseNumInput((e.target as HTMLInputElement).value),
-                      }))
-                    }
-                    onBlur={() =>
-                      setApConfig((prev) => ({
-                        ...prev,
-                        refill_max: Math.max(0, fallbackNum(prev.refill_max, 0)),
-                      }))
-                    }
-                  />
+                <div>毎Tick補充のランダム範囲</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '8px' }}>
+                  <div>
+                    <label htmlFor="rule-refill_min">最小補充AP</label>
+                    <input
+                      id="rule-refill_min"
+                      type="number"
+                      class="input"
+                      min={0}
+                      max={apConfig.max_ap}
+                      value={numVal(apConfig.refill_min)}
+                      onInput={(e) =>
+                        setApConfig((prev) => ({
+                          ...prev,
+                          refill_min: parseNumInput((e.target as HTMLInputElement).value),
+                        }))
+                      }
+                      onBlur={() =>
+                        setApConfig((prev) => ({
+                          ...prev,
+                          refill_min: Math.max(0, fallbackNum(prev.refill_min, 0)),
+                        }))
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="rule-refill_max">最大補充AP</label>
+                    <input
+                      id="rule-refill_max"
+                      type="number"
+                      class="input"
+                      min={0}
+                      max={apConfig.max_ap}
+                      value={numVal(apConfig.refill_max)}
+                      onInput={(e) =>
+                        setApConfig((prev) => ({
+                          ...prev,
+                          refill_max: parseNumInput((e.target as HTMLInputElement).value),
+                        }))
+                      }
+                      onBlur={() =>
+                        setApConfig((prev) => ({
+                          ...prev,
+                          refill_max: Math.max(0, fallbackNum(prev.refill_max, 0)),
+                        }))
+                      }
+                    />
+                  </div>
                 </div>
                 <div class="field-hint">
                   各Tick進行時に補充されます（Tick間隔はルール設定で変更）
@@ -132,8 +141,9 @@ export function AdminApSettings({
 
             <div>
               <div class="form-field">
-                <label>終盤APブースト発動ライン（残り%: 0〜100 / 0で無効 / 標準: 20%）</label>
+                <label htmlFor="rule-endgame_threshold_pct">終盤APブースト発動ライン（残り%: 0〜100 / 0で無効 / 標準: 20%）</label>
                 <input
+                  id="rule-endgame_threshold_pct"
                   type="number"
                   class="input"
                   min={0}
@@ -159,8 +169,9 @@ export function AdminApSettings({
                 />
               </div>
               <div class="form-field">
-                <label>終盤APブースト倍率（補充量倍率: 1.0〜10.0倍 / 標準: 2.0倍）</label>
+                <label htmlFor="rule-endgame_ap_multiplier">終盤APブースト倍率（補充量倍率: 1.0〜10.0倍 / 標準: 2.0倍）</label>
                 <input
+                  id="rule-endgame_ap_multiplier"
                   type="number"
                   class="input"
                   min={1.0}
