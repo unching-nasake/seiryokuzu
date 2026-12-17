@@ -211,6 +211,19 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('勢力色の重複転送を省き同じ配列内の色変更も反映する', () => {
+    const mock = createMockGl();
+    const renderer = new BoardGLRenderer(createMockCanvas(mock.gl).canvas, 100);
+    const factions = [{ id: 2, color_id: 4 }];
+    mock.texSubImage2D.mockClear();
+    renderer.updateFactionMetadata(factions, 0, new Set());
+    renderer.updateFactionMetadata([...factions], 0, new Set());
+    factions[0].color_id++;
+    renderer.updateFactionMetadata(factions, 0, new Set());
+    expect(mock.texSubImage2D).toHaveBeenCalledTimes(2);
+    renderer.dispose();
+  });
+
   it('同盟モードだけで加盟勢力に同盟名を表示し、改名・脱退を反映する', () => {
     const { canvas } = createMockCanvas(createMockGl().gl);
     const renderer = new BoardGLRenderer(canvas, 100);

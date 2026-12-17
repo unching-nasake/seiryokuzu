@@ -24,6 +24,7 @@ export class BoardGLRenderer {
   private boardTex!: WebGLTexture;
   private factionTex!: WebGLTexture;
   private paletteTex!: WebGLTexture;
+  private plainFactionColors: Map<number, number> | null = null;
   private factionMetaBuf = new Uint8Array(256 * 256 * 4);
   private readonly allianceNamesByFaction = new Map<number, string>();
 
@@ -1171,6 +1172,15 @@ export class BoardGLRenderer {
     alliances: import('../shared/protocol').Alliance[] = []
   ): void {
     if (this.disposed) return;
+    // タイムラプスではフレーム切替と表示同期の両方から同じ配色が届く。
+    if (myFactionId === 0 && !warFactionIds.size && !alliances.length) {
+      const prev = this.plainFactionColors;
+      if (prev && prev.size === factions.length &&
+          factions.every(f => prev.get(f.id) === f.color_id)) return;
+      this.plainFactionColors = new Map(factions.map(f => [f.id, f.color_id]));
+    } else {
+      this.plainFactionColors = null;
+    }
     this.hasWarFactions = myFactionId > 0 && warFactionIds.size > 0;
     this.factionMetaBuf.fill(0);
     this.allianceNamesByFaction.clear();

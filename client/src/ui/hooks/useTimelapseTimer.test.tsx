@@ -5,7 +5,8 @@ import { useTimelapseTimer } from './useTimelapseTimer';
 
 it('一時停止中は進まず、再開後は現在のフレームを1間隔表示する', () => {
   vi.useFakeTimers();
-  vi.stubGlobal('document', {});
+  const doc = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal('document', doc);
   const raf = options.requestAnimationFrame;
   options.requestAnimationFrame = (cb) => cb();
   const host = { nodeType: 1, childNodes: [], firstChild: null } as unknown as Element;
@@ -23,6 +24,12 @@ it('一時停止中は進まず、再開後は現在のフレームを1間隔表
     render(<Player playing={false} />, host);
     vi.advanceTimersByTime(5000);
     render(<Player playing />, host);
+    doc.hidden = true;
+    doc.dispatchEvent(new Event('visibilitychange'));
+    vi.advanceTimersByTime(5000);
+    expect(setIndex).not.toHaveBeenCalled();
+    doc.hidden = false;
+    doc.dispatchEvent(new Event('visibilitychange'));
     vi.advanceTimersByTime(899);
     expect(setIndex).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
@@ -37,7 +44,8 @@ it('一時停止中は進まず、再開後は現在のフレームを1間隔表
 
 it('停止やシークの直後にクリーンアップより先に古いタイマーが発火しても上書きされない', () => {
   vi.useFakeTimers();
-  vi.stubGlobal('document', {});
+  const doc = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal('document', doc);
   const raf = options.requestAnimationFrame;
   options.requestAnimationFrame = (cb) => cb();
   const host = { nodeType: 1, childNodes: [], firstChild: null } as unknown as Element;
@@ -86,7 +94,8 @@ it('停止やシークの直後にクリーンアップより先に古いタイ�
 
 it('WebGL 喪失・復元失敗中は再生位置が進まず、復旧・再描画確認後に再開する', () => {
   vi.useFakeTimers();
-  vi.stubGlobal('document', {});
+  const doc = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal('document', doc);
   const raf = options.requestAnimationFrame;
   options.requestAnimationFrame = (cb) => cb();
   const host = { nodeType: 1, childNodes: [], firstChild: null } as unknown as Element;
@@ -112,6 +121,12 @@ it('WebGL 喪失・復元失敗中は再生位置が進まず、復旧・再描�
 
     // 復旧・再描画完了 (glReady=true) 後に1フレーム間隔を経て再開する
     render(<Player playing glReady={true} />, host);
+    doc.hidden = true;
+    doc.dispatchEvent(new Event('visibilitychange'));
+    vi.advanceTimersByTime(5000);
+    expect(setIndex).not.toHaveBeenCalled();
+    doc.hidden = false;
+    doc.dispatchEvent(new Event('visibilitychange'));
     vi.advanceTimersByTime(899);
     expect(setIndex).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
