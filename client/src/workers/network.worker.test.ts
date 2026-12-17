@@ -455,7 +455,7 @@ describe('network.worker snapshot & cell diff sync', () => {
   });
 
   it('SAB有効時に setAssimilationReq で maxLayers を30へ変更すると gpuTex を再量子化し全盤面 dirtyRect を通知する', async () => {
-    const size = 16;
+    const size = 128;
     const snapshotBytes = new Uint8Array(size * size * CELL_BYTES);
     // (1,1): 15層、(2,1): 30層
     const idx15 = 1 * size + 1;
@@ -540,6 +540,15 @@ describe('network.worker snapshot & cell diff sync', () => {
       repackOnly: true,
       writtenSeq: expect.any(Number),
     });
+
+    // Tick の通常分割サイズは部分更新し、上限超過時は全体へ戻す。
+    const patchSize = (version: bigint, count: number) => {
+      const cells = Array.from({ length: count }, (_, i) =>
+        ({ x: i % size, y: Math.floor(i / size), colorId: 3, factionId: 1 }));
+      getSocket()!.onmessage!({ data: buildCellDiffFrame(version, cells) } as MessageEvent);
+      return (posted.at(-1) as { dirtyCells?: ArrayBuffer }).dirtyCells?.byteLength ?? 0;
+    };
+    expect([patchSize(2n, 4000), patchSize(3n, 4097)]).toEqual([48000, 0]);
 
     // 同値再送時は不要な再パック・通知を行わない
     posted.length = 0;

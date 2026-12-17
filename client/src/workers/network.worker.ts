@@ -960,7 +960,7 @@ function handleBinaryMessage(
         }
       };
 
-      const MAX_SAB_DIRTY_COORDS = 1024;
+      const MAX_SAB_DIRTY_COORDS = 4096; // Tick の 4000 マス分割を収め、最大 48 KiB
       const dirtyCells =
         sabEnabled && count > 0 && count <= MAX_SAB_DIRTY_COORDS
           ? new ArrayBuffer(count * 12)

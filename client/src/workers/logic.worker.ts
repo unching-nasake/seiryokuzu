@@ -1385,7 +1385,7 @@ if (typeof self !== 'undefined') {
             );
           }
         } else {
-          // 1,024 マス超の SAB 大差分（空バッファ通知）時は個別セルの枝刈りができないため古い包囲経過 Tick を破棄する
+          // 4,096 マス超の SAB 大差分（空バッファ通知）時は個別セルの枝刈りができないため古い包囲経過 Tick を破棄する
           encirclementTicksMap.clear();
           encirclementTicksBoardVersion = null;
         }
@@ -1394,7 +1394,8 @@ if (typeof self !== 'undefined') {
       if (
         lastSnapshotSeq < 0 ||
         cachedSnapshot.length !== expectedBytes ||
-        typeof msg.writtenSeq !== 'number'
+        typeof msg.writtenSeq !== 'number' ||
+        count === 0 || count > 4096 || bytes.byteLength !== count * 12 || !view
       ) {
         lastSnapshotSeq = -1;
         chunkIndex.invalidate();
@@ -1408,7 +1409,6 @@ if (typeof self !== 'undefined') {
         clearEncirclementFactionCaches(encirclementCache);
         break;
       }
-      if (count <= 0 || !view) break;
       const chunksX = Math.ceil(boardWidth / CHUNK_SIZE);
       const canUpdateIndex =
         chunkIndex.valid &&
@@ -1419,9 +1419,13 @@ if (typeof self !== 'undefined') {
         const recOff = i * 12;
         const x = view.getUint16(recOff, true);
         const y = view.getUint16(recOff + 2, true);
-        if (!isValidCoord(x, y, boardWidth, boardHeight)) continue;
+        if (!isValidCoord(x, y, boardWidth, boardHeight)) {
+          lastSnapshotSeq = -1;
+          chunkIndex.invalidate();
+          clearEncirclementFactionCaches(encirclementCache);
+          return;
+        }
         const off = (y * boardWidth + x) * CELL_BYTES;
-        if (off + CELL_BYTES > cachedSnapshot.length) continue;
         const cellOff = recOff + 4;
         const oldLand = cachedSnapshot[off] & 0x01;
         const oldCore = cachedSnapshot[off + 3] & 0x01;
@@ -1432,9 +1436,9 @@ if (typeof self !== 'undefined') {
         if (oldLand !== newLand || oldCore !== newCore || oldFid !== newFid) {
           if (oldFid > 0) dirtyFactions.add(oldFid);
           if (newFid > 0) dirtyFactions.add(newFid);
-        }
-        if (canUpdateIndex) {
-          chunkIndex.applyCellDelta(x, y, chunksX, cachedSnapshot, off, bytes, cellOff);
+          if (canUpdateIndex) {
+            chunkIndex.applyCellDelta(x, y, chunksX, cachedSnapshot, off, bytes, cellOff);
+          }
         }
         for (let j = 0; j < CELL_BYTES; j++) cachedSnapshot[off + j] = bytes[cellOff + j];
       }

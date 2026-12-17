@@ -19,7 +19,7 @@ export function syncSeaSupplySupport(worker: Worker, support: SeaSupplySupport |
 
 /**
  * SAB の dirtyRect 受信時に、メインスレッドの包囲経過 Tick マップと LogicWorker へ送るパッチを整合させる純粋ヘルパ。
- * 1,024 マス超の SAB 大差分（dirtyCells 省略）時は古い包囲経過 Tick を破棄し、再同期要求フラグを返す。
+ * 4,096 マス超の SAB 大差分（dirtyCells 省略）時は古い包囲経過 Tick を破棄し、再同期要求フラグを返す。
  */
 export function reconcileSabDirtyRectEncirclement(
   encirclementTicksMap: EncirclementTicksMap,
