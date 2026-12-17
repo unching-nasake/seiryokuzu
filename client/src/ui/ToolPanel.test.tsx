@@ -19,7 +19,7 @@ it('スマホ幅で操作パネルを開閉でき、畳んだままPC幅にし�
           actionMode={0} availableAp={10} phase="active" user={user} onOpenAuthModal={noop}
           canRecolor={false} effectivePaintColorId={null} myFactionColorId={null}
           paintPaletteOpen={false} eyedropperActive={false} selectedColorId={0}
-          recentColors={[]} isAutoPaintRunning={false} hasAutoPaintDraft={false}
+          recentColors={[]} isAutoPaintRunning={user?.faction_id === 1} hasAutoPaintDraft={user?.faction_id === 1}
           autoPaintButtonTitle="" confirmTapMode={true}
           subscribeInspect={() => noop} getActiveInfo={() => null}
           onSelectPaintMode={noop} onSelectRecolorMode={noop} onOpenAutoPaintModal={noop}
@@ -35,8 +35,12 @@ it('スマホ幅で操作パネルを開閉でき、畳んだままPC幅にし�
       expect(doc.body.textContent).toBe('＋－ログイン / 登録');
       show({ faction_id: 0 } as UserProfile);
       expect(doc.body.textContent).toContain('複数選択');
+      expect(doc.body.textContent).toContain('自動 OFF');
       show({ faction_id: 1 } as UserProfile);
       expect(doc.body.textContent).toContain('塗る');
+      expect(doc.body.textContent).toContain('自動 ON下書きあり');
+      const auto = doc.body.findAll((el) => el.className.includes('mode-btn-autopaint-draft'))[0];
+      expect(auto.getAttribute('aria-label')).toContain('稼働中、未保存の下書きあり');
     };
     checkRoles();
     const toggle = doc.body.findAll((el) => el.className.includes('tool-panel-toggle'))[0];

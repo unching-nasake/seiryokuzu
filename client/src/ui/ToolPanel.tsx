@@ -323,15 +323,14 @@ function ToolPanelContents(props: ToolPanelProps & { isTouchUi: boolean }) {
                   : ''
             }`}
             title={isTouchUi ? autoPaintButtonTitle : `${autoPaintButtonTitle} (A)`}
-            aria-label="自動塗り設定を開く"
+            aria-label={`自動塗り設定を開く、${isAutoPaintRunning ? '稼働中' : '停止中'}${hasAutoPaintDraft ? '、未保存の下書きあり' : ''}`}
             onClick={onOpenAutoPaintModal}
           >
-            {isAutoPaintRunning || hasAutoPaintDraft ? (
-              <span class="autopaint-dot" aria-hidden="true" />
-            ) : (
-              <IconAuto class="ui-icon-sm" />
-            )}
-            <span>自動</span>
+            {!isAutoPaintRunning && !hasAutoPaintDraft && <IconAuto class="ui-icon-sm" />}
+            <span class="autopaint-status">
+              自動 {isAutoPaintRunning ? 'ON' : 'OFF'}
+              {hasAutoPaintDraft && <small>下書きあり</small>}
+            </span>
           </button>
         </div>
       </div>
