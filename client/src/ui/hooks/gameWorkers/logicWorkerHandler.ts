@@ -1,3 +1,4 @@
+import { finishSnapshotLabels } from '../../../timelapse-standalone/playback';
 import { Dispatch, StateUpdater } from 'preact/hooks';
 import { BoardGLRenderer } from '../../../renderer/glRenderer';
 import { formatAp } from '../../../shared/apFormat';
@@ -238,7 +239,7 @@ export function createLogicWorkerMessageHandler(
           ? deps.inFlightTimelapseLabelsRef.current.get(msg.labelGen)
           : undefined;
       if (msg.labelGen !== undefined) {
-        deps.inFlightTimelapseLabelsRef.current.delete(msg.labelGen);
+        finishSnapshotLabels(deps.inFlightTimelapseLabelsRef.current, msg.labelGen, deps.labelGenRef.current);
       }
       if (deps.timelapseModeRef.current && inFlightTl) {
         const entry = deps.timelapseCacheRef.current.get(inFlightTl.frameId);
@@ -299,7 +300,7 @@ export function createLogicWorkerMessageHandler(
       }
     } else if (msg.type === 'factionLabelsFailed') {
       if (msg.labelGen !== undefined) {
-        deps.inFlightTimelapseLabelsRef.current.delete(msg.labelGen);
+        finishSnapshotLabels(deps.inFlightTimelapseLabelsRef.current, msg.labelGen, deps.labelGenRef.current);
       }
       if (msg.labelGen !== undefined && msg.labelGen !== deps.labelGenRef.current) return;
       deps.resolveTimelapseLabelWaiter(msg.labelGen);

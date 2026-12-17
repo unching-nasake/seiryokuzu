@@ -125,9 +125,10 @@ interface RecomputeLabelsMsg {
 
 interface ComputeLabelsFromSnapshotMsg {
   type: 'computeLabelsFromSnapshot';
+  owners?: Uint16Array;
   boardWidth: number;
   boardHeight: number;
-  rawCellsBuffer: ArrayBuffer;
+  rawCellsBuffer?: ArrayBuffer;
   labelGen?: number;
 }
 
@@ -1485,7 +1486,7 @@ if (typeof self !== 'undefined') {
       const snapW = msg.boardWidth;
       const snapH = msg.boardHeight;
       if (
-        !msg.rawCellsBuffer ||
+        (!msg.rawCellsBuffer && !msg.owners) ||
         !Number.isFinite(snapW) ||
         !Number.isInteger(snapW) ||
         snapW < 1 ||
@@ -1502,8 +1503,9 @@ if (typeof self !== 'undefined') {
         });
         break;
       }
-      const tmp = new Uint8Array(msg.rawCellsBuffer);
-      const labels = computeFactionLabels(tmp, snapW, snapH);
+      const labels = msg.owners instanceof Uint16Array && msg.owners.length === snapW * snapH
+        ? computeFactionLabelAnchors(msg.owners, snapW, undefined, undefined, snapH)
+        : msg.rawCellsBuffer ? computeFactionLabels(new Uint8Array(msg.rawCellsBuffer), snapW, snapH) : [];
       self.postMessage({
         type: 'factionLabels',
         labels: labels ?? [],

@@ -14,9 +14,46 @@ export function labelOwners(raw: Uint8Array) {
   return owners;
 }
 
+export interface SnapshotLabelJob {
+  frameId: number;
+  deferApply: boolean;
+  start?: () => void;
+  raw?: Uint8Array;
+}
+
+export function enqueueSnapshotLabels(
+  jobs: Map<number, SnapshotLabelJob>, gen: number, job: SnapshotLabelJob
+) {
+  for (const [id, old] of jobs) if (old.start) jobs.delete(id);
+  const busy = jobs.size > 0;
+  jobs.set(gen, job);
+  if (!busy) {
+    const start = job.start;
+    job.start = undefined;
+    start?.();
+  }
+}
+
+export function finishSnapshotLabels(
+  jobs: Map<number, SnapshotLabelJob>, gen: number, latest: number
+) {
+  if (!jobs.delete(gen)) return;
+  for (const [id, job] of jobs) {
+    if (!job.start) continue;
+    const start = job.start;
+    if (id !== latest) jobs.delete(id);
+    else {
+      job.start = undefined;
+      start();
+    }
+    break;
+  }
+}
+
 export function createLabelQueue(create: () => Worker) {
   let worker: Worker | undefined;
   let busy = false;
+  let latest: { id: number; result: Promise<FactionClusterAnchor[] | null> } | undefined;
   let pending: (() => void) | undefined;
   let cancel: (() => void) | undefined;
   function finish() {
@@ -27,16 +64,18 @@ export function createLabelQueue(create: () => Worker) {
     start?.();
   }
   return {
-    cancel() { cancel?.(); },
+    cancel() { latest = undefined; cancel?.(); },
     dispose() {
+      latest = undefined;
       cancel?.();
       worker?.terminate();
       worker = undefined;
       busy = false;
     },
-    run(raw: Uint8Array, width: number, height: number) {
+    run(raw: Uint8Array, width: number, height: number, id?: number) {
+      if (id !== undefined && latest?.id === id) return latest.result;
       cancel?.();
-      return new Promise<FactionClusterAnchor[] | null>((resolve, reject) => {
+      const result = new Promise<FactionClusterAnchor[] | null>((resolve, reject) => {
         const start = () => {
           busy = true;
           const fail = (err: unknown) => {
@@ -66,6 +105,10 @@ export function createLabelQueue(create: () => Worker) {
         if (busy) pending = start;
         else start();
       });
+      latest = id === undefined ? undefined : { id, result };
+      const clear = () => { if (latest?.result === result) latest = undefined; };
+      result.then(clear, clear);
+      return result;
     },
   };
 }
