@@ -1484,8 +1484,9 @@ async fn regenerate_and_rollover_clear_last_tick_minute_and_faction_sequence() {
         .store(current_target.saturating_sub(1), Ordering::Release);
     assert!(state.check_season_rollover().await.unwrap());
     assert_eq!(load_setting(&state.pool, "last_tick_minute").await, None);
-    assert_eq!(load_setting(&state.pool, "map_regenerated_at").await, None);
-    assert!(state.map_regenerated_at.read().is_none());
+    let reset = state.map_regenerated_at.read().unwrap();
+    assert_eq!(state.tick_number_at(reset), 0);
+    assert_eq!(load_setting(&state.pool, "map_regenerated_at").await, Some(reset.timestamp().to_string()));
 }
 
 #[tokio::test]

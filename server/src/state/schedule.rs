@@ -1105,7 +1105,7 @@ impl AppState {
             .await
             .map_err(|e| format!("シーズン切替前の未確定タイムラプス確定失敗: {}", e))?;
         // 新規盤面永続化・エンティティ削除・設定初期化・初期フレーム記録を単一 BEGIN IMMEDIATE トランザクションで原子的にコミットする
-        let (catchup_min_minute, start_phase, initial_frame_id) = {
+        let (rollover_now, catchup_min_minute, start_phase, initial_frame_id) = {
             let mut tx = begin_immediate(&self.pool)
                 .await
                 .map_err(|e| format!("新シーズン切替TX開始失敗: {}", e))?;
@@ -1130,6 +1130,7 @@ impl AppState {
                 target_season,
                 target_cycle,
                 start_phase,
+                rollover_now,
                 catchup_min_minute,
             )
                 .await?;
@@ -1154,7 +1155,7 @@ impl AppState {
                     current, recovered_prev_logs
                 );
             }
-            (catchup_min_minute, start_phase, initial_frame_id)
+            (rollover_now, catchup_min_minute, start_phase, initial_frame_id)
         };
 
         // timelapse_write_lock 保持中に map_generation を進め、確定済み初期フレームを直前状態へ登録して
@@ -1199,7 +1200,7 @@ impl AppState {
         *self.phase_override.write() = None;
         self.prep_auto_start_at.store(0, Ordering::Release);
         *self.manual_tick_offset.write() = 0;
-        *self.map_regenerated_at.write() = None;
+        *self.map_regenerated_at.write() = Some(rollover_now);
         *self.tick_catchup_min_minute.write() = Some(catchup_min_minute);
         self.auto_frozen_season_id.store(0, Ordering::Release);
         self.endgame_boost_active.store(false, Ordering::Release);

@@ -3223,7 +3223,7 @@ async fn issue2_resumed_existing_db_crossing_natural_end_on_first_iteration_exec
         .await
         .unwrap()
         .expect("自然終了境界Tickが実行されるべきです");
-    assert_eq!(summary.tick_number, schedule.max_ticks(1));
+    assert_eq!(summary.tick_number, (end_dt - t_init).num_hours() as u32);
     ws.record_tick_succeeded(&ctx2.state, slot_mk, hk).await;
 
     // すでに処理済みの終了枠は繰り返されないこと
@@ -3266,7 +3266,7 @@ async fn issue3_expired_final_tick_accelerated_by_manual_offset_does_not_run_at_
     let (temp_dir, cfg) = temp_bootstrap_config("issue3_manual_offset_expired_limit");
     let jst = crate::season::jst_offset();
     let t_init = jst
-        .with_ymd_and_hms(2026, 11, 2, 12, 0, 0)
+        .with_ymd_and_hms(2026, 11, 1, 0, 0, 0)
         .unwrap()
         .with_timezone(&Utc);
     let ctx = bootstrap_server_with_clock(cfg.clone(), move || t_init)

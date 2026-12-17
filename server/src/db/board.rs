@@ -809,6 +809,7 @@ pub async fn finalize_season_rollover_in_tx(
     season_id: i64,
     cycle_id: i64,
     start_phase: crate::season::SeasonPhase,
+    rollover_now: chrono::DateTime<chrono::Utc>,
     catchup_min_minute: i64,
 ) -> Result<(), String> {
     reset_season_entities_in_tx(tx).await?;
@@ -854,16 +855,18 @@ pub async fn finalize_season_rollover_in_tx(
         .await
         .map_err(|e| format!("新シーズンフェーズ上書き解除失敗: {}", e))?;
 
-    sqlx::query("DELETE FROM game_settings WHERE key IN ('last_tick_hour', 'last_tick_minute', 'map_regenerated_at')")
+    sqlx::query("DELETE FROM game_settings WHERE key IN ('last_tick_hour', 'last_tick_minute')")
         .execute(&mut **tx)
         .await
         .map_err(|e| format!("新シーズン last_tick_hour / last_tick_minute リセット失敗: {}", e))?;
 
     let season_id_str = season_id.to_string();
     let cycle_id_str = cycle_id.to_string();
+    let reset_str = rollover_now.timestamp().to_string();
     let catchup_min_str = catchup_min_minute.to_string();
     let synced_phase_str = crate::season::format_synced_phase_setting(season_id, start_phase);
     for (key, val) in [
+        ("map_regenerated_at", reset_str.as_str()),
         ("manual_tick_offset", "0"),
         ("auto_frozen_season_id", "0"),
         ("last_active_season_id", season_id_str.as_str()),

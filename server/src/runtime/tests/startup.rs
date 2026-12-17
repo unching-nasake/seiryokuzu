@@ -455,7 +455,13 @@ async fn regenerated_season(
     db::save_setting(&pool, "game_rules", &serde_json::to_string(&rules).unwrap()).await.unwrap();
     pool.close().await;
 
+    let created = reset - chrono::Duration::hours(2);
+    let fresh = bootstrap_server_with_clock(cfg.clone(), || created).await.unwrap();
+    assert_eq!(fresh.state.tick_number_at(created), 0);
+    fresh.state.pool.close().await;
+    drop(fresh);
     let state = bootstrap_server_with_clock(cfg.clone(), || reset).await.unwrap().state;
+    assert_eq!(state.tick_number_at(reset), 2);
     state.regenerate_map_with_clock(MapGenParams::default_with_seed(2), false, || reset)
         .await.unwrap();
     assert_eq!(state.tick_number_at(reset), 0);
@@ -786,7 +792,9 @@ async fn bootstrap_server_cross_season_rollover_resets_entities_and_advances_sea
     ctx.state.pool.close().await;
     drop(ctx);
 
-    let ctx2 = bootstrap_server(cfg).await.expect("シーズン跨ぎ起動が成功すること");
+    let rollover = season::cycle_start_utc(target_cycle, schedule) + chrono::Duration::days(3);
+    let ctx2 = bootstrap_server_with_clock(cfg, || rollover).await.expect("シーズン跨ぎ起動が成功すること");
+    assert_eq!(ctx2.state.tick_number_at(rollover), 0);
     assert!(!ctx2.is_resumed_existing_season);
     let expected = schedule.max_ticks(target_cycle);
     assert_eq!(ctx2.state.current_game_rules().max_ticks, expected);

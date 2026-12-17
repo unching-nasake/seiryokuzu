@@ -291,6 +291,7 @@ pub(super) async fn bootstrap_server_with_clock(
                 season_id,
                 season_cycle_id,
                 start_phase,
+                rollover_now,
                 catchup_min_minute,
             )
                 .await?;
@@ -329,7 +330,7 @@ pub(super) async fn bootstrap_server_with_clock(
                 );
             }
             *state.manual_tick_offset.write() = 0;
-            *state.map_regenerated_at.write() = None;
+            *state.map_regenerated_at.write() = Some(rollover_now);
             *state.tick_catchup_min_minute.write() = Some(catchup_min_minute);
             state.auto_frozen_season_id.store(0, Ordering::Release);
             state.endgame_boost_active.store(false, Ordering::Release);
@@ -375,6 +376,10 @@ pub(super) async fn bootstrap_server_with_clock(
                 db::save_game_rules_tx(&mut tx, &game_rules).await?;
             }
             let init_now = clock();
+            // 初回盤面の生成前に経過した分は終盤判定にも含めない。
+            *state.map_regenerated_at.write() = Some(init_now);
+            *state.manual_tick_offset.write() = 0;
+            let reset_str = init_now.timestamp().to_string();
             let init_boost = state.is_endgame_ap_boost_active_at(init_now);
             let init_boost_str = if init_boost { "1" } else { "0" };
             let init_phase = state.phase_at(init_now);
@@ -384,6 +389,8 @@ pub(super) async fn bootstrap_server_with_clock(
             for (key, val) in [
                 ("last_active_season_id", season_id_str.as_str()),
                 ("last_active_cycle_id", cycle_id_str.as_str()),
+                ("map_regenerated_at", reset_str.as_str()),
+                ("manual_tick_offset", "0"),
                 ("endgame_boost_active", init_boost_str),
                 ("last_synced_phase", synced_phase_str.as_str()),
                 ("tick_catchup_min_minute", catchup_min_str.as_str()),
