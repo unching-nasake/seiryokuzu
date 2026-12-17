@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { accessWindow } from './AdminAccessTab';
+import { accessPeriods, accessTicks, accessWindow, summarize } from './AdminAccessTab';
 
 it('停止中の未計測と接続0人を別々の分として保持する', () => {
   const rows = accessWindow({ start_unix: 60, peaks: [2, null, 0] }, null);
@@ -13,4 +13,27 @@ it('最新60分とそれ以前を重複なく分け、更新中も過去の表�
   expect(latest[0]).toEqual({ unix: 120, count: 2, label: '01/01 09:02' });
   stats.peaks.push(62);
   expect(accessWindow(stats, latest[0].unix).map(row => row.count)).toEqual([0, 1]);
+});
+
+it('計測分だけで最大と同率件数を求め、全欠測と全0を区別する', () => {
+  const peaks = Array(60).fill(null);
+  expect(summarize(peaks)).toEqual({ peak: null, ties: 0, coverage: '0/60分' });
+  peaks[12] = 0;
+  expect(summarize(peaks)).toEqual({ peak: 0, ties: 1, coverage: '1/60分' });
+  expect(summarize(peaks.fill(0))).toEqual({ peak: 0, ties: 60, coverage: '60/60分' });
+  expect(summarize([2, null, 1, 2]).ties).toBe(2);
+});
+
+it('24区間の両端を同じ整数尺度で比較し、記録開始前は含めない', () => {
+  const peaks = Array(1440).fill(null);
+  peaks[0] = 2;
+  peaks[1439] = 15;
+  const periods = accessPeriods({ start_unix: 0, peaks });
+  expect(periods).toHaveLength(24);
+  expect(periods[0].label).toContain('最大15人　計測1/60分');
+  expect(periods[23]).toEqual({ end: 3600, label: '01/01 09:00〜09:59　最大2人　計測1/60分' });
+  expect(accessPeriods({ start_unix: 0, peaks: peaks.slice(0, 61) })[1].label).toContain('計測1/1分');
+  expect(accessTicks(peaks)).toEqual([16, 12, 8, 4, 0]);
+  expect(accessTicks([null])).toEqual([1, 0]);
+  expect(accessTicks([0])).toEqual([1, 0]);
 });
