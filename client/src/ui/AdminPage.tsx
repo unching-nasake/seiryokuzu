@@ -108,6 +108,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
   const [costConfig, setCostConfig] = useState<CostConfig>(DEFAULT_COST_CONFIG);
   const [gameRules, setGameRules] = useState<GameRulesConfig>(DEFAULT_GAME_RULES);
   const [gameTitleInput, setGameTitleInput] = useState<string>(DEFAULT_GAME_TITLE);
+  const [listState, setListState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [factions, setFactions] = useState<FactionSummary[]>([]);
   const [renameInputs, setRenameInputs] = useState<Record<number, string>>({});
 
@@ -207,6 +208,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
     setLoginId('');
     setLoginPass('');
     setDebugAccounts([]);
+    setListState('loading');
     setFactions([]);
     entityGenerationRef.current = null;
     entitySeasonIdRef.current = null;
@@ -261,6 +263,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
   }, [clearAdminSession]);
 
   const loadDebugAccounts = useCallback(async () => {
+    setListState('loading');
     const seq = ++accountsSeqRef.current;
     const session = logoutIdRef.current;
     const sseSeqBefore = latestOnlineSnapshotRef.current.seq;
@@ -268,7 +271,9 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
     const result = await loadAdminAndPublic(
       api.adminDebugListAccounts(), api.listFactions(), current, clearAdminSession
     );
-    if (result && current() && seq === accountsSeqRef.current) {
+    if (!current() || seq !== accountsSeqRef.current) return;
+    setListState(result ? 'ready' : 'failed');
+    if (result) {
       const [accRes, facRes] = result;
       const nextFactions = Array.isArray(accRes.factions) ? accRes.factions : facRes;
       const prevEntityGen = entityGenerationRef.current;
@@ -557,6 +562,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
           accountsSeqRef.current += 1;
           entityGenerationRef.current = null;
           setDebugAccounts([]);
+          setListState('failed');
           setFactions([]);
           setPlayerFactionFilter('all');
           setRenameInputs({});
@@ -1279,14 +1285,14 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
             class={`admin-tab ${activeTab === 'factions' ? 'active' : ''}`}
             onClick={() => setActiveTab('factions')}
           >
-            勢力 ({factions.length})
+            勢力 {listState === 'ready' && (<>({factions.length})</>)}
           </button>
           <button
             type="button"
             class={`admin-tab ${activeTab === 'players' ? 'active' : ''}`}
             onClick={() => setActiveTab('players')}
           >
-            プレイヤー ({debugAccounts.length})
+            プレイヤー {listState === 'ready' && (<>({debugAccounts.length})</>)}
           </button>
           <button
             type="button"
@@ -1382,7 +1388,19 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
         )}
 
         {/* プレイヤータブ */}
-        {activeTab === 'players' && (
+        {(activeTab === 'players' || activeTab === 'factions') && listState !== 'ready' && (
+          <section class="admin-card" role="status">
+            {listState === 'loading' ? '一覧を読み込み中…' : (
+              <>
+                一覧の取得に失敗しました。再試行してください。{' '}
+                <button type="button" class="btn btn-sm" onClick={() => void loadDebugAccounts()}>
+                  再試行
+                </button>
+              </>
+            )}
+          </section>
+        )}
+        {activeTab === 'players' && listState === 'ready' && (
           <AdminPlayersTab
             clearAdminSession={clearAdminSession}
             debugAccounts={debugAccounts}
@@ -1414,7 +1432,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
         )}
 
         {/* 勢力タブ */}
-        {activeTab === 'factions' && (
+        {activeTab === 'factions' && listState === 'ready' && (
           <AdminFactionsTab
             factions={factions}
             factionNameMaxLen={status.faction_name_max_len ?? 16}
