@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { accessPeriods, accessTicks, accessWindow, summarize } from './AdminAccessTab';
+import { accessPeriods, accessTicks, accessWindow, historyNotice, summarize } from './AdminAccessTab';
 
 it('停止中の未計測と接続0人を別々の分として保持する', () => {
   const rows = accessWindow({ start_unix: 60, peaks: [2, null, 0] }, null);
@@ -24,7 +24,7 @@ it('計測分だけで最大と同率件数を求め、全欠測と全0を区別
   expect(summarize([2, null, 1, 2]).ties).toBe(2);
 });
 
-it('24区間の両端を同じ整数尺度で比較し、記録開始前は含めない', () => {
+it('24区間の両端を同じ整数尺度で比較し、履歴の範囲外は含めない', () => {
   const peaks = Array(1440).fill(null);
   peaks[0] = 2;
   peaks[1439] = 15;
@@ -36,4 +36,11 @@ it('24区間の両端を同じ整数尺度で比較し、記録開始前は含�
   expect(accessTicks(peaks)).toEqual([16, 12, 8, 4, 0]);
   expect(accessTicks([null])).toEqual([1, 0]);
   expect(accessTicks([0])).toEqual([1, 0]);
+});
+
+it('長時間停止後に現在の1分しかない場合は履歴の範囲だけを案内する', () => {
+  const stats = { start_unix: 86400, peaks: [0] };
+  expect(historyNotice(stats)).toBe('01/02 09:00 より前のデータはありません。');
+  expect(accessPeriods(stats)[0].label).toContain('最大0人　計測1/1分');
+  expect(historyNotice({ ...stats, peaks: Array(1440).fill(0) })).toBeNull();
 });

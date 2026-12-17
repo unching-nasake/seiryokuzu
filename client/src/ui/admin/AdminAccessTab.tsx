@@ -23,6 +23,10 @@ export function accessWindow(stats: Stats, endUnix: number | null) {
 
 const time = (unix: number) => formatter.format(unix * 1000);
 
+export function historyNotice(stats: Stats) {
+  return stats.peaks.length < 1440 ? `${time(stats.start_unix)} より前のデータはありません。` : null;
+}
+
 export function summarize(counts: Stats['peaks']) {
   const measured = counts.filter((n): n is number => n !== null);
   const peak = measured.length ? Math.max(...measured) : null;
@@ -82,6 +86,7 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
     };
   }, [clearAdminSession]);
 
+  const notice = stats && historyNotice(stats);
   const periods = stats ? accessPeriods(stats) : [];
   const oldest = periods.at(-1)?.end;
   const outside = stats && end !== null && end <= stats.start_unix;
@@ -114,7 +119,7 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
       {stats && first && last && (
         <>
           <p class="admin-sub">最終取得：{stats.fetched} JST</p>
-          {stats.peaks.length < 1440 && <p class="admin-sub">{time(stats.start_unix)} より前は記録開始前です。</p>}
+          {notice && <p class="admin-sub">{notice}</p>}
           {expired && <p role="status">表示期間が24時間の保持期限を過ぎたため、最古の閲覧可能区間に移動しました。</p>}
           <label>直近24時間の概要（新しい順）
             <select class="admin-tab" value={selected ?? ''} onChange={e => choose(Number(e.currentTarget.value) || null)}>
