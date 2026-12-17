@@ -1385,7 +1385,8 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
         (params.cessionOverlay.lostSpans?.length ?? 0) > 0 ||
         params.cessionOverlay.rectDrag?.active)
   );
-  const animateOverlay = (hasLogHighlight || hasCessionOverlay) && !params.reducedMotion;
+  const pulseCession = hasCessionOverlay && (params.cessionOverlay?.activeSpans.length ?? 0) > 0;
+  const animateOverlay = (hasLogHighlight || pulseCession) && !params.reducedMotion;
 
   const { width: targetW, height: targetH } = computeOverlayBackingSize(cssW, cssH, dpr);
   const resized = canvas.width !== targetW || canvas.height !== targetH;

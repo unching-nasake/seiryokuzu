@@ -191,6 +191,26 @@ describe('BoardGLRenderer', () => {
     vi.unstubAllGlobals();
   });
 
+  it('2D 点滅中は盤面の描画要求があるフレームだけ WebGL を更新する', () => {
+    const { gl } = createMockGl();
+    const renderer = new BoardGLRenderer(createMockCanvas(gl).canvas, 100);
+    const overlay = vi.fn();
+    renderer.hasExternalAnimation = () => true;
+    renderer.onAfterRender = overlay;
+    renderer.requestRender();
+    flushFrames(0);
+    flushFrames(16);
+    flushFrames(32);
+    expect(overlay).toHaveBeenCalledTimes(3);
+    expect(gl.drawArrays).toHaveBeenCalledTimes(1);
+    const done = vi.fn();
+    renderer.onceBoardRendered(done);
+    flushFrames(48);
+    expect(done).toHaveBeenCalledOnce();
+    expect(gl.drawArrays).toHaveBeenCalledTimes(2);
+    renderer.dispose();
+  });
+
   it('同盟モードだけで加盟勢力に同盟名を表示し、改名・脱退を反映する', () => {
     const { canvas } = createMockCanvas(createMockGl().gl);
     const renderer = new BoardGLRenderer(canvas, 100);

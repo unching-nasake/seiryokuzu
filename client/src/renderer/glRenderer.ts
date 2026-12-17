@@ -1304,7 +1304,6 @@ export class BoardGLRenderer {
   /** 点滅や波紋エフェクト等の連続アニメーションが必要か判定 */
   private needsContinuousAnimation(): boolean {
     if (
-      Boolean(this.hasExternalAnimation?.()) ||
       this.pendingUpload !== null ||
       this.pendingDirtyRects.length > 0
     ) {
@@ -1344,7 +1343,7 @@ export class BoardGLRenderer {
     ) {
       return;
     }
-    if (!this.needsRender && !this.needsContinuousAnimation()) {
+    if (!this.needsRender && !this.needsContinuousAnimation() && !this.hasExternalAnimation?.()) {
       return;
     }
     this.rafRunning = true;
@@ -1379,6 +1378,8 @@ export class BoardGLRenderer {
             notifyRestoreRendered = true;
           }
         }
+      } else if (this.hasExternalAnimation?.()) {
+        this.onAfterRender?.();
       }
     } finally {
       this.renderingFrame = false;
