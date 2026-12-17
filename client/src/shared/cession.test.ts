@@ -13,11 +13,32 @@ import {
   computeSpansBoundsAndCount,
   countFactionTerritoryAndCores,
   filterActiveFactionSpans,
+  formatAnnexationMembers,
+  formatDraftAnnexationMembers,
   hasCoastalCellInKeys,
   isIncomingCessionForFaction,
   isOutgoingCessionForFaction,
   summarizeCessionSelection,
 } from './cession';
+
+describe('併合人数の確認', () => {
+  it('提案は相手が受取側、要求は自勢力が受取側になる', () => {
+    expect(formatDraftAnnexationMembers('offer', 2, 1, 3)).toBe('受取1人＋移籍2人＝3人／上限3人');
+    expect(formatDraftAnnexationMembers('request', 2, 1, 2)).toBe('受取2人＋移籍1人＝3人／上限2人（1人超過）');
+  });
+
+  it('人数や上限が不明なら補完しない', () => {
+    expect(formatDraftAnnexationMembers('request', 2, undefined, 0)).toBe('受取2人＋移籍未確認＝未確認／上限無制限');
+    expect(formatAnnexationMembers({ member_count: 1 })).toBe('受取未確認＋移籍1人＝未確認／上限未確認');
+  });
+
+  it('再確認では詳細の最新人数と上限を使う', () => {
+    const detail = { member_count: 2, to_member_count: 1, faction_max_members: 0 };
+    expect(formatAnnexationMembers(detail)).toBe('受取1人＋移籍2人＝3人／上限無制限');
+    expect(formatAnnexationMembers({ ...detail, to_member_count: 2, faction_max_members: 3 }))
+      .toBe('受取2人＋移籍2人＝4人／上限3人（1人超過）');
+  });
+});
 
 function createRawBoard(size: number): Uint8Array {
   const buf = new Uint8Array(size * size * CELL_BYTES);

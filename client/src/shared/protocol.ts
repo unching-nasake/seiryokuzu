@@ -796,6 +796,8 @@ export interface CessionProposalDetail {
   from_total_territory: number;
   from_total_cores?: number;
   member_count: number;
+  to_member_count?: number | null;
+  faction_max_members?: number;
   would_lose_all_on_partial: boolean;
   would_lose_all_cores_on_partial?: boolean;
   not_adjacent_to_target?: boolean;

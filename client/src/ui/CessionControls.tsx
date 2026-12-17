@@ -4,6 +4,7 @@ import {
   canManageOutgoingCession,
   CessionEditTool,
   CessionSelectionSummary,
+  formatAnnexationMembers,
   isIncomingCessionForFaction,
   isOutgoingCessionForFaction,
   normalizeCessionDirection,
@@ -61,7 +62,7 @@ interface CessionEditorBarProps {
   targetFactionId: number;
   requestAdjacentFactionIds?: number[];
   isLeader: boolean;
-  memberCount: number | null;
+  annexationMembers: string | null;
   maxLayers: number;
   tool: CessionEditTool;
   spacePanning: boolean;
@@ -92,7 +93,7 @@ export function CessionEditorBar({
   targetFactionId,
   requestAdjacentFactionIds = [],
   isLeader,
-  memberCount,
+  annexationMembers,
   maxLayers,
   tool,
   spacePanning,
@@ -162,9 +163,6 @@ export function CessionEditorBar({
     ? summary.selectedCount > 0 && !summary.adjacentFactionIds.includes(myFaction.id)
     : summary.selectedCount > 0 && adjacentFactions.length === 0;
   const alreadyProposedToTarget = targetFaction !== null && alreadyProposedSet.has(targetFaction.id);
-  const effectiveMemberCount = isRequest
-    ? (targetFaction?.member_count ?? memberCount)
-    : memberCount;
 
   const canPropose =
     !busy &&
@@ -336,6 +334,9 @@ export function CessionEditorBar({
         </div>
       </div>
 
+      {collapsed && annexationMembers && (
+        <div class="multi-select-chip chip-capture">{annexationMembers}</div>
+      )}
       {collapsed ? (
         <div class="toolbar-collapsed-actions">
           <div class="toolbar-collapsed-tools" role="group" aria-label="選択ツール">
@@ -432,8 +433,7 @@ export function CessionEditorBar({
               </span>
               {summary.isAnnexation && (
                 <span class="multi-select-chip chip-capture">
-                  ⚠️ 全領土{isRequest ? '要求（併合' : '割譲（併合'}
-                  {effectiveMemberCount !== null ? ` · ${effectiveMemberCount}人移籍` : ''}）
+                  ⚠️ {isRequest ? '併合要求' : '併合提案'} · {annexationMembers}
                 </span>
               )}
             </div>
@@ -723,7 +723,7 @@ export function CessionPreviewBar({
           )}
           {isAnnex && (
             <span class="multi-select-chip chip-capture">
-              移籍メンバー {detail.member_count}人（一般メンバーとして移籍）
+              {formatAnnexationMembers(detail)}
             </span>
           )}
         </div>
@@ -834,7 +834,7 @@ interface CessionConfirmModalProps {
   toColorId: number;
   cellCount: number;
   coreCount: number;
-  memberCount: number | null;
+  annexationMembers: string | null;
   isExpired?: boolean;
   busy: boolean;
   onCancel: () => void;
@@ -852,7 +852,7 @@ export function CessionConfirmModal({
   toColorId,
   cellCount,
   coreCount,
-  memberCount,
+  annexationMembers,
   isExpired = false,
   busy,
   onCancel,
@@ -979,13 +979,14 @@ export function CessionConfirmModal({
             <strong>
               ⚠️ {isRequest && kind === 'accept' ? '併合受け入れ（自勢力消滅）の重要注意' : '併合（全領土割譲）の重要注意'}
             </strong>
+            <div><strong>{annexationMembers}</strong></div>
+            <div>人数と上限は確認時点の情報です。送信時・承認時にサーバーで再判定します。</div>
             <ul>
               <li>
                 承認されると「{fromFactionName}」は<strong>消滅</strong>します（この操作は取り消せません）。
               </li>
               <li>
                 「{fromFactionName}」の全メンバー
-                {memberCount !== null ? `（${memberCount}人）` : ''}
                 が「{toFactionName}」の<strong>一般メンバー（権限なし）</strong>として移籍します。
               </li>
               <li>移籍メンバーの自動塗り設定は安全のため無効化・リセットされます。</li>

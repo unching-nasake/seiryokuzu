@@ -8,6 +8,7 @@ import {
   CessionSelectionSummary,
   collectAllFactionCellKeys,
   filterActiveFactionSpans,
+  formatAnnexationMembers,
   normalizeCessionDirection,
   summarizeCessionSelection,
 } from '../../shared/cession';
@@ -65,7 +66,7 @@ export type CessionConfirmState =
       spans: CessionSpan[];
       cellCount: number;
       coreCount: number;
-      memberCount: number | null;
+      annexationMembers: string | null;
     }
   | {
       kind: 'accept';
@@ -78,7 +79,7 @@ export type CessionConfirmState =
       mode: CessionMode;
       cellCount: number;
       coreCount: number;
-      memberCount: number | null;
+      annexationMembers: string | null;
     }
   | {
       kind: 'reject';
@@ -90,7 +91,6 @@ export type CessionConfirmState =
       mode: CessionMode;
       cellCount: number;
       coreCount: number;
-      memberCount: number | null;
       isExpired: boolean;
     }
   | null;
@@ -855,7 +855,7 @@ export function useCessionController({
             mode: detail.mode,
             cellCount: detail.active_cell_count,
             coreCount: detail.active_core_count,
-            memberCount: detail.member_count,
+            annexationMembers: detail.mode === 'all' ? formatAnnexationMembers(detail) : null,
           });
         } catch (err) {
           if (!currentOfficer() || !cessionFetchGuardRef.current.isCurrent(proposal.id, fetchGen)) return;
@@ -890,7 +890,6 @@ export function useCessionController({
           mode: detail.mode,
           cellCount: detail.active_cell_count,
           coreCount: detail.active_core_count,
-          memberCount: detail.member_count,
           isExpired: detail.active_cell_count === 0,
         });
       } catch (err) {

@@ -82,6 +82,15 @@ pub async fn get_cession_proposal(
         Err(e) => return api_internal_err("割譲元勢力メンバー数取得失敗", e),
     };
 
+    let to_member_count = if mode == "all" {
+        match super::member_count(&mut *tx, to_fid).await {
+            Ok(cnt) => Some(cnt),
+            Err(e) => return api_internal_err("受取勢力メンバー数取得失敗", e),
+        }
+    } else {
+        None
+    };
+
     if let Err(e) = tx.commit().await {
         return api_internal_err("読み取り終了失敗", e);
     }
@@ -144,6 +153,8 @@ pub async fn get_cession_proposal(
         "from_total_territory": eval.from_total_territory,
         "from_total_cores": eval.from_total_cores,
         "member_count": member_count,
+        "to_member_count": to_member_count,
+        "faction_max_members": state.current_game_rules().faction_max_members,
         "would_lose_all_on_partial": would_lose_all_on_partial,
         "would_lose_all_cores_on_partial": would_lose_all_cores_on_partial,
         "not_adjacent_to_target": not_adjacent_to_target,

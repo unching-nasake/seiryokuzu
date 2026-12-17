@@ -808,7 +808,7 @@ export function GameModalsHost({
               toColorId={isRequest ? myFaction.color_id : targetColor}
               cellCount={cessionConfirm.cellCount}
               coreCount={cessionConfirm.coreCount}
-              memberCount={cessionConfirm.memberCount}
+              annexationMembers={cessionConfirm.annexationMembers}
               busy={cessionBusy}
               onCancel={() => setCessionConfirm(null)}
               onConfirm={() => void confirmCessionAction()}
@@ -829,7 +829,7 @@ export function GameModalsHost({
               toColorId={toFac?.color_id ?? 0}
               cellCount={cessionConfirm.cellCount}
               coreCount={cessionConfirm.coreCount}
-              memberCount={cessionConfirm.memberCount}
+              annexationMembers={cessionConfirm.kind === 'accept' ? cessionConfirm.annexationMembers : null}
               isExpired={cessionConfirm.kind === 'reject' ? cessionConfirm.isExpired : undefined}
               busy={cessionBusy}
               onCancel={() => setCessionConfirm(null)}
