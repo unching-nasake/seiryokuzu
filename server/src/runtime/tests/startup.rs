@@ -438,6 +438,48 @@ async fn bootstrap_and_reopen_preserves_single_initial_timelapse_frame() {
     drop(ctx3);
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+#[tokio::test]
+async fn custom_limit_freezes_on_the_fourth_slot_after_board_creation() {
+    let (dir, cfg) = temp_bootstrap_config("created_tick_limit");
+    let pool = db::init_db(&cfg.db_path).await.unwrap();
+    let mut rules = db::load_game_rules(&pool).await.unwrap();
+    rules.season_origin_month = 202611;
+    rules.season_months = 1;
+    rules.season_start_day = 1;
+    rules.season_start_hour = 0;
+    rules.season_start_minute = 0;
+    rules.tick_interval_minutes = 60;
+    let schedule = SeasonSchedule::from_rules(rules);
+    rules.max_ticks = schedule.max_ticks(1);
+    db::save_setting(&pool, "game_rules", &serde_json::to_string(&rules).unwrap()).await.unwrap();
+    pool.close().await;
+
+    let start = season::cycle_start_utc(1, schedule);
+    let created = start + chrono::Duration::hours(10);
+    let end = start + chrono::Duration::hours(14);
+    let ctx = bootstrap_server_with_clock(cfg.clone(), || created).await.unwrap();
+    assert_eq!(ctx.state.tick_number_at(created), 0);
+    rules.max_ticks = 4;
+    crate::api::apply_rules_config_change_with_clock(&ctx.state, rules, move || created).await.unwrap();
+    assert_eq!(db::load_game_rules(&ctx.state.pool).await.unwrap().max_ticks, 4);
+    assert_eq!(ctx.state.season_end_unix_at(created), end.timestamp());
+    ctx.state.pool.close().await;
+    drop(ctx);
+
+    let before = end - chrono::Duration::minutes(1);
+    let ctx = bootstrap_server_with_clock(cfg, || before).await.unwrap();
+    assert_eq!(ctx.state.tick_number_at(before), 3);
+    assert_eq!(ctx.state.phase_at(before), SeasonPhase::Active);
+    assert_eq!(ctx.state.season_end_unix_at(before), end.timestamp());
+    let tick = ctx.state.execute_scheduled_tick(false, end.timestamp() / 60, None, end)
+        .await.unwrap().unwrap();
+    assert_eq!(tick.tick_number, 4);
+    assert_eq!(ctx.state.phase_at(end), SeasonPhase::Frozen);
+    ctx.state.pool.close().await;
+    drop(ctx);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 async fn regenerated_season(
     label: &str,
 ) -> (PathBuf, Config, Arc<AppState>, chrono::DateTime<Utc>, chrono::DateTime<Utc>) {

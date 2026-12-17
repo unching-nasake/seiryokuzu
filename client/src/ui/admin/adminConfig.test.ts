@@ -4,6 +4,7 @@ import {
   applyOnlineUserIdsToAccounts,
   buildRulesConfigPatch,
   calcMaxTicksFromEndDateTime,
+  tickSchedule, tickEndMs, ticksForEnd,
   DEFAULT_AP_CONFIG,
   DEFAULT_COST_CONFIG,
   DEFAULT_GAME_RULES,
@@ -41,6 +42,44 @@ const BASE_ADMIN_STATUS: AdminStatus = {
   map_params: { width: 250, height: 250, land_ratio_pct: 40, continent_ratio_pct: 80, seed: 12345 },
   size_limits: [],
 };
+
+describe('管理画面の終了予定枠', () => {
+  const start = Date.parse('2026-11-01T00:00:00+09:00');
+  const hour = 3600000;
+  const rules = { ...DEFAULT_GAME_RULES, season_origin_month: 202611, season_months: 1,
+    season_start_day: 1, season_start_hour: 0, season_start_minute: 0, tick_interval_minutes: 60 };
+  const status = { ...BASE_ADMIN_STATUS, season_number: 1, game_rules: rules,
+    server_now_unix: (start + 11 * hour) / 1000, map_regenerated_unix: (start + 10 * hour) / 1000 };
+  const target = '2026-11-01T14:00';
+
+  it('途中生成・再起動後も14時の指定は4 Tickとして保存し、同じ予定枠を表示する', () => {
+    const schedule = tickSchedule({ ...rules, season_start_hour: 3 }, status)!;
+    const max_ticks = ticksForEnd(schedule, target)!;
+    expect(buildRulesConfigPatch(rules, { ...rules, max_ticks }, ['tick']).changes).toEqual({ max_ticks: 4 });
+    expect(tickEndMs(schedule, max_ticks)).toBe(start + 14 * hour);
+  });
+
+  it('遅れた切替や再生成が枠の途中でも次の正時から数え、手動分を加算する', () => {
+    const shifted = { ...status, map_regenerated_unix: status.map_regenerated_unix + 1800, manual_tick_offset: 2 };
+    const schedule = tickSchedule(rules, shifted)!;
+    expect(ticksForEnd(schedule, target)).toBe(6);
+    expect(tickEndMs(schedule, 6)).toBe(start + 14 * hour);
+    expect(tickEndMs(schedule, 4)).toBe(start + 12 * hour);
+    expect(ticksForEnd(schedule, '2026-11-01T14:01')).toBe(7);
+    expect(ticksForEnd(tickSchedule({ ...rules, tick_interval_minutes: 30 }, shifted)!, target)).toBe(7);
+  });
+
+  it('端数の最終枠は自然終了で打ち切り、開催固定中は次の予定枠から数える', () => {
+    const schedule = tickSchedule({ ...rules, tick_interval_minutes: 61 }, status)!;
+    const last = ticksForEnd(schedule, '2026-12-01T00:00')!;
+    expect(tickEndMs(schedule, last - 1)).toBeLessThan(schedule.end);
+    expect(tickEndMs(schedule, last)).toBe(start + 29 * 24 * hour);
+    expect(tickEndMs(schedule, last + 10)).toBe(schedule.end);
+    const manual = tickSchedule(rules, { ...status, phase_override: 'active', tick_number: 5 })!;
+    expect(ticksForEnd(manual, target)).toBe(8);
+    expect(tickEndMs(manual, 8)).toBe(start + 14 * hour);
+  });
+});
 
 describe('adminConfig', () => {
   it('デフォルト設定がバリデーションを通過する', () => {

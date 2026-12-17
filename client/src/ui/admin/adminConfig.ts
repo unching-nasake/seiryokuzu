@@ -374,7 +374,7 @@ export function checkSeasonFrameLimit(rules: GameRulesConfig): string | null {
 }
 
 /** 月末補正と準備開始の境界をサーバーの暦月計算に合わせる。 */
-export function previewSeason(rules: GameRulesConfig, now = Date.now()) {
+export function previewSeason(rules: GameRulesConfig, now = Date.now(), cycle?: number) {
   const ym = rules.season_origin_month;
   const year = Math.floor(ym / 100);
   const origin = ym % 100 - 1;
@@ -390,6 +390,7 @@ export function previewSeason(rules: GameRulesConfig, now = Date.now()) {
   const diff = (jst.getUTCFullYear() - year) * 12 + jst.getUTCMonth() - origin;
   let index = Math.max(0, Math.floor(diff / months));
   if (index > 0 && opening < start(index)) index--;
+  if (cycle !== undefined) index = cycle - 1;
   const from = start(index);
   const next = start(index + 1);
   const end = next - 86400000;
@@ -402,6 +403,44 @@ export { formatJstDateTime };
 
 export function formatJstDateTimeLocal(ms: number): string {
   return new Date(ms + 9 * 3600000).toISOString().slice(0, 16);
+}
+
+/** 盤面生成時刻を直前の予定枠に切り下げ、保存時に引き継ぐ手動分を別に扱う。 */
+export function tickSchedule(rules: GameRulesConfig, status: AdminStatus) {
+  const saved = status.game_rules;
+  // Tick単独保存・ルール一括保存ともに、マップタブの未保存日程は適用されない。
+  const effective = saved ? mergeGameRulesSection(saved, rules, 'tick') : rules;
+  const now = status.server_now_unix === undefined ? Date.now() : status.server_now_unix * 1000;
+  const season = previewSeason(effective, now, status.season_number);
+  if (!season) return null;
+  const step = rules.tick_interval_minutes * 60000;
+  const manual = status.phase_override === 'active';
+  const reset = status.map_regenerated_unix == null ? season.from : status.map_regenerated_unix * 1000;
+  const deducted = manual
+    ? Math.floor((now - season.from) / step)
+    : reset >= season.end ? season.maxTicks : Math.max(0, Math.floor((reset - season.from) / step));
+  const clearOffset = (saved && saved.tick_interval_minutes !== rules.tick_interval_minutes)
+    || status.phase_override === 'preparation';
+  const offset = manual ? status.tick_number : clearOffset ? 0 : status.manual_tick_offset ?? 0;
+  const base = season.from + deducted * step;
+  const end = manual ? Infinity : season.end;
+  return { base, step, offset, end, maxTicks: season.maxTicks, now };
+}
+
+type TickSchedule = NonNullable<ReturnType<typeof tickSchedule>>;
+
+export function tickEndMs(schedule: TickSchedule, ticks: number): number | null {
+  if (!Number.isFinite(ticks) || ticks < 1) return null;
+  const { base, step, offset, end, now } = schedule;
+  return Math.min(end, Math.max(now, base + (ticks - offset) * step));
+}
+
+export function ticksForEnd(schedule: TickSchedule, input: string): number | null {
+  const { base, step, offset, end } = schedule;
+  const count = calcMaxTicksFromEndDateTime(base, input, step / 60000);
+  if (!count) return count;
+  const available = Math.ceil((end - base) / step);
+  return available <= 0 ? 0 : offset + Math.min(count, available);
 }
 
 export function calcMaxTicksFromEndDateTime(

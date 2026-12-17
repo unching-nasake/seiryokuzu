@@ -1399,6 +1399,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
         {/* ルール・バランスタブ */}
         {activeTab === 'rules' && (
           <AdminRulesTab
+            status={status}
             busy={busy}
             apConfig={apConfig}
             setApConfig={setApConfig}

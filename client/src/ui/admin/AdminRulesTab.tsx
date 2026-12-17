@@ -1,5 +1,5 @@
 import { Dispatch, StateUpdater } from 'preact/hooks';
-import { ApConfig, CostConfig, GameRulesConfig } from '../../shared/protocol';
+import { AdminStatus, ApConfig, CostConfig, GameRulesConfig } from '../../shared/protocol';
 import { GameRulesSection } from './adminConfig';
 import { AdminApSettings } from './AdminApSettings';
 import { AdminCostSettings } from './AdminCostSettings';
@@ -9,6 +9,7 @@ import { AdminDiplomacySettings } from './AdminDiplomacySettings';
 import { AdminRateSettings } from './AdminRateSettings';
 
 export interface AdminRulesTabProps {
+  status: AdminStatus;
   busy: boolean;
   apConfig: ApConfig;
   setApConfig: Dispatch<StateUpdater<ApConfig>>;

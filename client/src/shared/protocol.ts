@@ -539,6 +539,9 @@ export interface AdminStatus {
   entity_generation?: string;
   season_number?: number;
   season_start_unix?: number;
+  map_regenerated_unix?: number | null;
+  manual_tick_offset?: number;
+  server_now_unix?: number;
   phase: SeasonPhase;
   phase_override?: SeasonPhase | null;
   prep_auto_start_at?: number | null;
