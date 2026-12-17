@@ -284,7 +284,17 @@ export function AdminAuditLogsTab({
           gap: '8px',
         }}
       >
-        <h2>行動ログ（管理者監査ビュー）</h2>
+        <div>
+          <h2>行動ログ（管理者監査ビュー）</h2>
+          <div class="admin-sub" role="status">
+            {resultConsistent && (
+              <>
+                CSV保存・テキストコピーの対象は読み込み済みの{auditLogs.length}件です。
+                {auditHasMore && '続きがあります。必要な範囲まで読み込んでから保存してください。'}
+              </>
+            )}
+          </div>
+        </div>
         <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
           <button
             type="button"
