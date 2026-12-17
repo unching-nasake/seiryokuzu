@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" lang="ja" width="640" height="532" viewBox="0 0 640 532"
+     font-family="Noto Sans JP, Meiryo, sans-serif" font-size="20" fill="#eef6ff" text-anchor="middle">
+  <title>包囲の成立と不成立を分ける空き地と海上補給</title>
+  <defs>
+    <g id="E"><rect x="1" y="1" width="34" height="34" rx="5" fill="#f08a7b"/><text x="18" y="26" font-size="23" font-weight="bold" fill="#0a2438">×</text></g>
+    <g id="A"><rect x="1" y="1" width="34" height="34" rx="5" fill="#45b7ca"/><text x="18" y="26" font-size="23" font-weight="bold" fill="#0a2438">●</text></g>
+    <g id="C"><rect x="1" y="1" width="34" height="34" rx="5" fill="#2488ac"/><text x="18" y="26" font-size="23" font-weight="bold" fill="#ffe38a">★</text></g>
+    <g id="O"><rect x="1" y="1" width="34" height="34" rx="5" fill="#d7c4a0"/></g>
+    <g id="S"><rect x="1" y="1" width="34" height="34" rx="5" fill="#18456b"/><text x="18" y="26" font-size="23" font-weight="bold" fill="#99dcff">≈</text></g>
+    <g id="ring">
+      <use href="#E" x="36" y="0"/><use href="#E" x="72" y="0"/>
+      <use href="#E" x="0" y="36"/><use href="#A" x="36" y="36"/><use href="#E" x="72" y="36"/>
+      <use href="#E" x="0" y="72"/><use href="#E" x="36" y="72"/><use href="#E" x="72" y="72"/>
+    </g>
+    <g id="coast">
+      <use href="#O" x="0" y="0"/><use href="#O" x="36" y="0"/><use href="#O" x="72" y="0"/><use href="#O" x="108" y="0"/><use href="#O" x="144" y="0"/>
+      <use href="#O" x="0" y="36"/><use href="#O" x="36" y="36"/><use href="#O" x="108" y="36"/><use href="#O" x="144" y="36"/>
+      <use href="#S" x="0" y="72"/><use href="#S" x="36" y="72"/><use href="#S" x="72" y="72"/><use href="#S" x="108" y="72"/><use href="#S" x="144" y="72"/>
+      <use href="#O" x="0" y="108"/><use href="#E" x="36" y="108"/><use href="#A" x="72" y="108"/><use href="#E" x="108" y="108"/><use href="#O" x="144" y="108"/>
+      <use href="#O" x="0" y="144"/><use href="#E" x="36" y="144"/><use href="#E" x="72" y="144"/><use href="#E" x="108" y="144"/><use href="#O" x="144" y="144"/>
+    </g>
+  </defs>
+  <rect width="640" height="532" rx="12" fill="#0b1729"/>
+  <path d="M320 22V475M20 228H620M20 475H620" stroke="#29425b" stroke-width="2"/>
+  <g font-weight="bold" font-size="24">
+    <text x="160" y="39" fill="#f6a895">包囲成立</text>
+    <text x="480" y="39" fill="#90ebd6">包囲不成立</text>
+  </g>
+  <use href="#ring" x="106" y="62"/>
+  <use href="#ring" x="426" y="62"/>
+  <use href="#E" x="106" y="62"/>
+  <use href="#O" x="426" y="62"/>
+  <text x="160" y="206">周囲 8 マスすべてが敵領</text>
+  <text x="480" y="206">左上に空き地が 1 マス</text>
+  <use href="#coast" x="70" y="246"/>
+  <use href="#coast" x="390" y="246"/>
+  <use href="#O" x="142" y="282"/>
+  <use href="#C" x="462" y="282"/>
+  <text x="160" y="455">同じ海域に発進港がない</text>
+  <text x="480" y="455">対岸の中核から補給が届く</text>
+  <text x="320" y="510" fill="#b1c2d9">★ 自勢力の中核　　● 自勢力の占領地　　× 交戦中の敵領</text>
+</svg>

@@ -1,0 +1,853 @@
+use super::*;
+use super::candidates::{compute_adjacent_tier_and_count, FactionCandidates};
+use super::mode_all::run_all_mode_for_user;
+use super::mode_targeted::run_targeted_mode_for_user;
+use super::preprocess::{preprocess_auto_paint_board, AutoPaintPreprocessResult};
+use super::sim_context::{AutoPaintUser, SimCaches, SimConfig, SimWorld, UserTurnState};
+use crate::board::{
+    compute_auto_paint_budget, normalize_auto_paint_pct,
+    AutoPaintApMode, MAX_AUTO_PAINT_RESERVE_AP,
+};
+
+/// 同一ティック内の滅亡・戦争状況に応じてユーザーの実効方針と対象勢力を解決する（範囲モードでは方針を適用しない）
+fn resolve_effective_strategy(
+    cfg: &SimConfig,
+    extinct_set: &HashSet<u16>,
+    user: &AutoPaintUser,
+) -> (AutoPaintStrategy, Option<u16>) {
+    if user.mode == AutoPaintMode::Targeted {
+        return (AutoPaintStrategy::Default, None);
+    }
+    match user.strategy {
+        AutoPaintStrategy::Default => (AutoPaintStrategy::Default, None),
+        AutoPaintStrategy::Invade => {
+            if !cfg.has_live_war(user.fid, extinct_set) {
+                (AutoPaintStrategy::Default, None)
+            } else {
+                let target = if user.strategy_faction_id != 0
+                    && !extinct_set.contains(&user.strategy_faction_id)
+                    && cfg
+                        .wars
+                        .contains(&war_pair(user.fid, user.strategy_faction_id))
+                {
+                    Some(user.strategy_faction_id)
+                } else {
+                    None
+                };
+                (AutoPaintStrategy::Invade, target)
+            }
+        }
+        AutoPaintStrategy::Defend => {
+            let target = if user.strategy_faction_id != 0
+                && user.strategy_faction_id != user.fid
+                && !extinct_set.contains(&user.strategy_faction_id)
+            {
+                Some(user.strategy_faction_id)
+            } else {
+                None
+            };
+            (AutoPaintStrategy::Defend, target)
+        }
+    }
+}
+
+/// Phase E: 1ユーザーの滅亡イベントと獲得マスを他の生存中・全体モード勢力の候補へ即時伝播する
+fn propagate_turn_events_to_other_factions(
+    cfg: &SimConfig,
+    world: &SimWorld,
+    user_fid: u16,
+    extinct_cleared_events: Vec<(u16, Vec<(usize, usize)>)>,
+    acquired_cells: Vec<(usize, usize)>,
+    candidates_by_faction: &mut HashMap<u16, FactionCandidates>,
+) {
+    let w = world.board.width;
+    let h = world.board.height;
+
+    // 滅亡により空き地化した領域・敵候補を生存中の全体モード勢力候補へ即時反映する
+    for (extinct_fid, cleared_coords) in extinct_cleared_events {
+        candidates_by_faction.remove(&extinct_fid);
+        for (&other_fid, other_cand) in candidates_by_faction.iter_mut() {
+            if other_fid != user_fid {
+                other_cand.remove_enemy_faction(extinct_fid);
+            }
+        }
+        for (ux, uy) in cleared_coords {
+            let mut updated_nfids: Vec<u16> = Vec::new();
+            for (dx, dy) in AUTO_PAINT_DIRS_8 {
+                let nx = ux as isize + dx;
+                let ny = uy as isize + dy;
+                if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                    let nidx = world.board.idx(nx as usize, ny as usize);
+                    let nc = world.board.cells[nidx];
+                    let nfid = nc.faction_id;
+                    if nfid != 0
+                        && nfid != user_fid
+                        && !world.extinct_set.contains(&nfid)
+                        && cfg.active_all_factions.contains(&nfid)
+                        && !updated_nfids.contains(&nfid)
+                    {
+                        updated_nfids.push(nfid);
+                        if let Some((actual_tier, actual_adj)) = compute_adjacent_tier_and_count(
+                            &world.board,
+                            &world.is_core_connected,
+                            ux,
+                            uy,
+                            nfid,
+                            &cfg.cost_cfg,
+                            &world.core_proximity_by_faction,
+                        ) {
+                            candidates_by_faction
+                                .entry(nfid)
+                                .or_default()
+                                .upsert((ux, uy), 0, actual_tier, actual_adj);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 同盟共同参戦の逆引きマップを構築する（影響する対敵ペアの共同参戦国のみ対象にし、無関係勢力は走査しない）
+    // 1) user_fid の前進で敵勢力 enemy に隣接した場合に、user_fid を拠点として enemy を攻撃できる同盟国
+    let mut joint_allies_by_enemy: HashMap<u16, Vec<u16>> = HashMap::new();
+    // 2) user_fid（敵）の前進で味方勢力 helper に隣接した場合に、helper を拠点として user_fid を攻撃できる同盟国
+    let mut joint_allies_against_user_by_helper: HashMap<u16, Vec<u16>> = HashMap::new();
+    for (&(actor, enemy), ids) in &world.board.support {
+        if enemy == 0
+            || actor == user_fid
+            || world.extinct_set.contains(&actor)
+            || !cfg.active_all_factions.contains(&actor)
+            || !cfg.wars.contains(&war_pair(actor, enemy))
+        {
+            continue;
+        }
+        if ids.contains(&user_fid) {
+            let list = joint_allies_by_enemy.entry(enemy).or_default();
+            if !list.contains(&actor) {
+                list.push(actor);
+            }
+        }
+        if enemy == user_fid {
+            for &helper in ids.iter() {
+                if helper != actor && helper != user_fid {
+                    let list = joint_allies_against_user_by_helper.entry(helper).or_default();
+                    if !list.contains(&actor) {
+                        list.push(actor);
+                    }
+                }
+            }
+        }
+    }
+
+    // 獲得・奪取したマスの8近傍に交戦中の全体モード勢力または共同参戦国がいる場合、後続勢力候補へ即座に追加・更新する
+    for (tx, ty) in acquired_cells {
+        let mut updated_nfids: Vec<u16> = Vec::new();
+        for (dx, dy) in AUTO_PAINT_DIRS_8 {
+            let nx = tx as isize + dx;
+            let ny = ty as isize + dy;
+            if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                let ux = nx as usize;
+                let uy = ny as usize;
+                let nidx = world.board.idx(ux, uy);
+                let nc = world.board.cells[nidx];
+                let nfid = nc.faction_id;
+                if !nc.is_land() || nfid == 0 || nfid == user_fid || world.extinct_set.contains(&nfid)
+                {
+                    continue;
+                }
+                if cfg.active_all_factions.contains(&nfid)
+                    && cfg.wars.contains(&war_pair(nfid, user_fid))
+                    && !updated_nfids.contains(&nfid)
+                {
+                    updated_nfids.push(nfid);
+                    if let Some((actual_tier, actual_adj)) = compute_adjacent_tier_and_count(
+                        &world.board,
+                        &world.is_core_connected,
+                        tx,
+                        ty,
+                        nfid,
+                        &cfg.cost_cfg,
+                        &world.core_proximity_by_faction,
+                    ) {
+                        candidates_by_faction
+                            .entry(nfid)
+                            .or_default()
+                            .upsert((tx, ty), user_fid, actual_tier, actual_adj);
+                    }
+                }
+                if let Some(allies) = joint_allies_by_enemy.get(&nfid) {
+                    for &ally_fid in allies {
+                        if let Some((actual_tier, actual_adj)) = compute_adjacent_tier_and_count(
+                            &world.board,
+                            &world.is_core_connected,
+                            ux,
+                            uy,
+                            ally_fid,
+                            &cfg.cost_cfg,
+                            &world.core_proximity_by_faction,
+                        ) {
+                            candidates_by_faction
+                                .entry(ally_fid)
+                                .or_default()
+                                .upsert((ux, uy), nfid, actual_tier, actual_adj);
+                        }
+                    }
+                }
+                if let Some(allies) = joint_allies_against_user_by_helper.get(&nfid) {
+                    for &ally_fid in allies {
+                        if !updated_nfids.contains(&ally_fid) {
+                            updated_nfids.push(ally_fid);
+                            if let Some((actual_tier, actual_adj)) = compute_adjacent_tier_and_count(
+                                &world.board,
+                                &world.is_core_connected,
+                                tx,
+                                ty,
+                                ally_fid,
+                                &cfg.cost_cfg,
+                                &world.core_proximity_by_faction,
+                            ) {
+                                candidates_by_faction
+                                    .entry(ally_fid)
+                                    .or_default()
+                                    .upsert((tx, ty), user_fid, actual_tier, actual_adj);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl AppState {
+    /// 全ユーザーの AP 補充量を算出する（DB 書き込みは行わない）
+    pub(in crate::state) async fn compute_ap_refill_gains(
+        &self,
+        refill_min: i64,
+        refill_max: i64,
+    ) -> Result<Vec<(i64, i64)>, String> {
+        let user_rows = sqlx::query("SELECT id FROM users")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| format!("ユーザー取得失敗: {}", e))?;
+
+        // ThreadRng は !Send のため .await 前に一括算出してドロップする
+        let ap_gains: Vec<(i64, i64)> = {
+            let mut rng = rand::thread_rng();
+            user_rows
+                .into_iter()
+                .map(|row| {
+                    let uid: i64 = row.get("id");
+                    let gain = if refill_min >= refill_max {
+                        refill_min
+                    } else {
+                        rng.gen_range(refill_min..=refill_max)
+                    };
+                    (uid, gain)
+                })
+                .collect()
+        };
+        Ok(ap_gains)
+    }
+
+    /// クローン盤面上で自動塗りシミュレーションを実行する（DB・実盤面はまだ変更しない）
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::state) async fn simulate_auto_paint(
+        &self,
+        season_id: i64,
+        board_width: usize,
+        board_height: usize,
+        cells_clone: Vec<crate::board::Cell>,
+        painters_clone: Vec<u32>,
+        encirclement_snapshot: &HashMap<usize, crate::board::CellEncirclement>,
+        ap_bonus_by_user: Option<(&HashMap<i64, i64>, i64)>,
+        pre_extinct_factions: &HashSet<u16>,
+    ) -> Result<AutoPaintSimulation, String> {
+        self.simulate_auto_paint_with_topology(
+            season_id,
+            board_width,
+            board_height,
+            cells_clone,
+            painters_clone,
+            encirclement_snapshot,
+            ap_bonus_by_user,
+            pre_extinct_factions,
+            None,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// 計算済み地形トポロジーを引き継いで自動塗りシミュレーションを実行する
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::state) async fn simulate_auto_paint_with_topology(
+        &self,
+        season_id: i64,
+        board_width: usize,
+        board_height: usize,
+        cells_clone: Vec<crate::board::Cell>,
+        painters_clone: Vec<u32>,
+        encirclement_snapshot: &HashMap<usize, crate::board::CellEncirclement>,
+        ap_bonus_by_user: Option<(&HashMap<i64, i64>, i64)>,
+        pre_extinct_factions: &HashSet<u16>,
+        cached_topology: Option<Arc<crate::board::TerrainTopology>>,
+        war_rows: Option<Vec<(i64, i64)>>,
+        tick_support: Option<crate::db::support::Support>,
+    ) -> Result<AutoPaintSimulation, String> {
+        let rows = sqlx::query(
+            r#"
+            SELECT u.id AS user_id, u.username, u.ap, u.auto_paint_pct,
+                   u.auto_paint_ap_mode, u.auto_paint_reserve_ap,
+                   u.auto_paint_mode, u.auto_paint_target_layers, u.auto_paint_targets,
+                   u.auto_paint_strategy, u.auto_paint_strategy_faction_id,
+                   u.faction_id, f.color_id, f.initial_core_used,
+                   f.leader_user_id, f.allow_member_recolor,
+                   COALESCE(fm.is_vice_leader, 0) AS is_vice_leader
+            FROM users u
+            JOIN factions f ON f.id = u.faction_id AND f.season_id = ?
+            LEFT JOIN faction_members fm ON fm.faction_id = f.id AND fm.user_id = u.id
+            WHERE u.auto_paint_enabled = 1 AND f.allow_auto_paint = 1 AND f.is_extinct = 0
+            "#,
+        )
+        .bind(season_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| format!("自動塗り対象ユーザー取得失敗: {}", e))?;
+
+        if rows.is_empty() {
+            return Ok(AutoPaintSimulation::empty(cells_clone, painters_clone));
+        }
+
+        let war_rows = match war_rows {
+            Some(rows) => rows,
+            None => crate::db::wars::load_pairs(&self.pool, season_id).await
+                .map_err(|e| format!("自動塗り戦争状態取得失敗: {e}"))?,
+        };
+        let mut wars = HashSet::new();
+        for (a, b) in war_rows {
+            if let (Ok(a), Ok(b)) = (u16::try_from(a), u16::try_from(b)) {
+                // Tick 時点で滅亡確定した勢力との戦争は除外し、消滅予定の残留マスへ自動塗りが AP を浪費しないようにする
+                if a != 0
+                    && b != 0
+                    && !pre_extinct_factions.contains(&a)
+                    && !pre_extinct_factions.contains(&b)
+                {
+                    wars.insert(war_pair(a, b));
+                }
+            }
+        }
+
+        let cost_cfg = self.current_cost_config();
+        let rules_cfg = self.current_game_rules();
+
+        let mut active_all_factions = HashSet::new();
+        let mut active_auto_paint_factions = HashSet::new();
+        let mut faction_core_used: HashMap<i64, u32> = HashMap::new();
+        let mut users = Vec::with_capacity(rows.len());
+        for row in rows {
+            let uid: i64 = row.get("user_id");
+            let base_ap: i64 = row.get("ap");
+            let cur_ap = if let Some((bonus_map, max_ap)) = ap_bonus_by_user {
+                (base_ap + bonus_map.get(&uid).copied().unwrap_or(0))
+                    .min(max_ap)
+                    .max(base_ap)
+            } else {
+                base_ap
+            };
+
+            let fid_i64: i64 = row.get("faction_id");
+            let used = row.get::<i64, _>("initial_core_used").max(0) as u32;
+            faction_core_used.entry(fid_i64).or_insert(used);
+
+            let Ok(fid) = u16::try_from(fid_i64) else {
+                continue;
+            };
+            if fid == 0 || pre_extinct_factions.contains(&fid) {
+                continue;
+            }
+            let mode = AutoPaintMode::from_db(row.get::<String, _>("auto_paint_mode").as_str());
+            let target_layers = row
+                .get::<i64, _>("auto_paint_target_layers")
+                .clamp(0, crate::board::MAX_LAYERS_LIMIT as i64)
+                as u8;
+            let targets = AutoPaintTargets::parse_from_db(
+                row.get::<String, _>("auto_paint_targets").as_str(),
+            );
+            let strategy = AutoPaintStrategy::from_db(
+                row.get::<String, _>("auto_paint_strategy").as_str(),
+            );
+            let strategy_faction_id =
+                u16::try_from(row.get::<i64, _>("auto_paint_strategy_faction_id").max(0))
+                    .unwrap_or(0);
+            let leader_user_id: i64 = row.get("leader_user_id");
+            let allow_member_recolor = row.get::<i64, _>("allow_member_recolor") != 0;
+            let is_vice_leader = row.get::<i64, _>("is_vice_leader") != 0;
+            let can_recolor = leader_user_id == uid || is_vice_leader || allow_member_recolor;
+            let can_zero_ap_recolor =
+                mode == AutoPaintMode::Targeted && can_recolor && targets.has_any_custom_color();
+            let pct = normalize_auto_paint_pct(row.get::<i64, _>("auto_paint_pct"));
+            let ap_mode =
+                AutoPaintApMode::from_db(row.get::<String, _>("auto_paint_ap_mode").as_str());
+            let reserve_ap = row
+                .get::<i64, _>("auto_paint_reserve_ap")
+                .clamp(0, MAX_AUTO_PAINT_RESERVE_AP);
+            let initial_budget = compute_auto_paint_budget(cur_ap, ap_mode, pct, reserve_ap);
+
+            if initial_budget <= 0 && !can_zero_ap_recolor {
+                continue;
+            }
+            if mode == AutoPaintMode::Targeted && targets.is_empty() {
+                continue;
+            }
+            if mode == AutoPaintMode::All {
+                active_all_factions.insert(fid);
+            }
+            active_auto_paint_factions.insert(fid);
+            users.push(AutoPaintUser {
+                uid,
+                uname: row.get("username"),
+                cur_ap,
+                initial_budget,
+                mode,
+                target_layers,
+                targets,
+                strategy,
+                strategy_faction_id,
+                can_recolor,
+                fid,
+                fid_i64,
+                color_id: row
+                    .get::<i64, _>("color_id")
+                    .clamp(0, crate::palette::MAX_COLOR_ID as i64) as u8,
+            });
+        }
+
+        let prev_deferred = self.auto_paint_deferred_user_ids.lock().clone();
+        if users.is_empty() {
+            return Ok(AutoPaintSimulation::empty(cells_clone, painters_clone));
+        }
+        prioritize_deferred_users(&mut users, &prev_deferred, |u| u.uid);
+        let scan_round = self.auto_paint_scan_round.fetch_add(1, Ordering::Relaxed) as usize;
+        let deferred_id_set: HashSet<i64> = prev_deferred.iter().copied().collect();
+        let deferred_prefix_len = users
+            .iter()
+            .take_while(|u| deferred_id_set.contains(&u.uid))
+            .count();
+
+        // 包囲陥落で滅亡が生じた場合は支援グループを除外条件付きで再構築する。
+        let support = match tick_support {
+            Some(snapshot) if pre_extinct_factions.is_empty() => snapshot,
+            _ => crate::db::support::load(&self.pool, season_id, pre_extinct_factions)
+                .await.map_err(|e| format!("自動塗り同盟支援取得失敗: {e}"))?,
+        };
+        let pre_extinct_set = pre_extinct_factions.clone();
+        let encirclement_clone = encirclement_snapshot.clone();
+        let sim = tokio::task::spawn_blocking(move || {
+            let mut tmp_board =
+                Board::for_simulation(board_width, board_height, cells_clone, painters_clone, encirclement_clone);
+            // 中立マスでは平時の同盟国、敵領土では共同参戦国の索引を使う。
+            let allies: HashSet<_> = support.iter()
+                .filter(|&(&(fid, _), _)| active_auto_paint_factions.contains(&fid))
+                .flat_map(|(_, ids)| ids.iter().copied())
+                .collect();
+            active_auto_paint_factions.extend(allies);
+            tmp_board.support=support;
+            if let Some(topo) = cached_topology {
+                tmp_board.set_terrain_topology(topo);
+            }
+
+            let sim_started = Instant::now();
+            let mut total_targeted_scanned_cells: usize = 0;
+
+            let min_enemy_normal_raw = (((cost_cfg.claim_cost as f64)
+                * cost_cfg.enemy_normal_multiplier
+                - 1e-9)
+                .ceil()
+                .max(1.0) as i64)
+                .min(i64::from(u16::MAX)) as u16;
+            let max_normal_discount_pct = cost_cfg.encirclement_attack_discount_pct;
+            let min_enemy_core_raw = (((cost_cfg.claim_cost as f64)
+                * cost_cfg.enemy_core_multiplier
+                - 1e-9)
+                .ceil()
+                .max(1.0) as i64)
+                .min(i64::from(u16::MAX)) as u16;
+            let min_enclave_cost = (cost_cfg.claim_cost as i64).max(1);
+
+            // 1パスで全勢力の既存領土有無・中核数・自動塗り対象勢力の中核連結元・全体モード隣接候補を一括構築（O(盤面サイズ)）
+            let AutoPaintPreprocessResult {
+                mut candidates_by_faction,
+                owned_cells_by_faction,
+                factions_with_territory,
+                territory_counts,
+                core_counts,
+                is_core_connected,
+                core_proximity_by_faction,
+            } = preprocess_auto_paint_board(
+                &tmp_board,
+                &active_auto_paint_factions,
+                &active_all_factions,
+                &wars,
+                &cost_cfg,
+                true,
+            );
+
+            let mut war_adj_by_faction: HashMap<u16, HashSet<u16>> = HashMap::new();
+            for &(fa, fb) in &wars {
+                if let (Ok(a), Ok(b)) = (u16::try_from(fa), u16::try_from(fb)) {
+                    if a != 0 && b != 0 && a != b {
+                        war_adj_by_faction.entry(a).or_default().insert(b);
+                        war_adj_by_faction.entry(b).or_default().insert(a);
+                    }
+                }
+            }
+
+            let cfg = SimConfig {
+                cost_cfg,
+                rules_cfg,
+                wars,
+                war_adj_by_faction,
+                active_all_factions,
+                active_auto_paint_factions,
+                sim_started,
+                scan_round,
+                min_enemy_normal_raw,
+                max_normal_discount_pct,
+                min_enemy_core_raw,
+                min_enclave_cost,
+            };
+            let mut world = SimWorld {
+                board: tmp_board,
+                is_core_connected,
+                core_proximity_by_faction,
+                dirty_connectivity_factions: HashSet::new(),
+                faction_core_used,
+                owned_cells_by_faction,
+                factions_with_territory,
+                territory_counts,
+                core_counts,
+                extinct_set: pre_extinct_set,
+                extinct_factions: Vec::new(),
+                changed_cells: Vec::new(),
+                captured_enemy_cells: HashMap::new(),
+            };
+            let mut caches = SimCaches::default();
+
+            let mut user_updates: Vec<AutoPaintUserUpdate> = Vec::new();
+            let mut core_increments: HashMap<i64, i64> = HashMap::new();
+            let mut painted_factions: HashSet<i64> = HashSet::new();
+
+            let mut rng = rand::thread_rng();
+            // 前回時間打ち切り繰越ユーザーは先頭順を維持し、非繰越ユーザーのみ全体シャッフルしてから各グループ内の同一勢力を目標層数昇順に保つ
+            if deferred_prefix_len < users.len() {
+                users[deferred_prefix_len..].shuffle(&mut rng);
+            }
+            let mut indices_by_faction: HashMap<u16, Vec<usize>> = HashMap::new();
+            for (idx, u) in users.iter().enumerate() {
+                indices_by_faction.entry(u.fid).or_default().push(idx);
+            }
+            for idxs in indices_by_faction.values() {
+                if idxs.len() <= 1 {
+                    continue;
+                }
+                // 繰越グループ・非繰越グループごとに O(k log k) 安定ソートし、サイクル分解でインプレース配置する
+                let split = idxs.partition_point(|&i| i < deferred_prefix_len);
+                for grp in [&idxs[..split], &idxs[split..]] {
+                    if grp.len() <= 1 {
+                        continue;
+                    }
+                    let mut order: Vec<usize> = (0..grp.len()).collect();
+                    order.sort_by_key(|&pos| {
+                        let u = &users[grp[pos]];
+                        (
+                            u.mode == AutoPaintMode::All && u.strategy == AutoPaintStrategy::Defend,
+                            effective_auto_paint_reinforce_limit(
+                                u.target_layers,
+                                cfg.rules_cfg.max_layers,
+                            ),
+                        )
+                    });
+                    let mut visited = vec![false; grp.len()];
+                    for start in 0..grp.len() {
+                        if visited[start] || order[start] == start {
+                            visited[start] = true;
+                            continue;
+                        }
+                        let mut cur = start;
+                        visited[cur] = true;
+                        loop {
+                            let next = order[cur];
+                            if next == start {
+                                break;
+                            }
+                            users.swap(grp[cur], grp[next]);
+                            cur = next;
+                            visited[cur] = true;
+                        }
+                    }
+                }
+            }
+
+            // 抽選の先頭と勢力内の優先順位を維持し、近い順番の同勢力だけをまとめる。
+            // 繰越ユーザーの順番は変更しない。
+            for group in users[deferred_prefix_len..].chunks_mut(4) {
+                let mut first = [0u16; 4];
+                for (i, user) in group.iter().enumerate() {
+                    first[i] = user.fid;
+                }
+                group.sort_by_key(|u| first.iter().position(|&fid| fid == u.fid));
+            }
+
+            let mut remaining_targeted_users: usize = users
+                .iter()
+                .filter(|u| u.mode == AutoPaintMode::Targeted)
+                .count();
+
+            let mut deferred_next: Vec<i64> = Vec::new();
+            let mut user_iter = users.into_iter();
+            while let Some(user) = user_iter.next() {
+                if cfg.is_tick_budget_exceeded() {
+                    tracing::warn!(
+                        "自動塗りティックが処理時間バジェット上限に到達したため残りのユーザーを次回へ見送りました (elapsed_ms={}, scanned_cells={})",
+                        cfg.sim_started.elapsed().as_millis(),
+                        total_targeted_scanned_cells
+                    );
+                    deferred_next.push(user.uid);
+                    deferred_next.extend(user_iter.map(|u| u.uid));
+                    break;
+                }
+                let targeted_divisor = if user.mode == AutoPaintMode::Targeted {
+                    let d = remaining_targeted_users.max(1);
+                    remaining_targeted_users = remaining_targeted_users.saturating_sub(1);
+                    d
+                } else {
+                    1
+                };
+                // 同一ティック内の先行メンバーによって滅亡済みとなった勢力はスキップ
+                if world.extinct_set.contains(&user.fid) {
+                    continue;
+                }
+
+                // 同一ティック内で他勢力に領土を奪われていた場合、中核連結性と候補優先度を再計算する
+                if world.dirty_connectivity_factions.remove(&user.fid) {
+                    let rebuild = if cfg.active_all_factions.contains(&user.fid) {
+                        Some(candidates_by_faction.entry(user.fid).or_default())
+                    } else {
+                        None
+                    };
+                    if !cfg.is_tick_budget_exceeded() {
+                        world.recompute_faction_core_connectivity(&cfg, user.fid, rebuild);
+                    }
+                    if cfg.is_tick_budget_exceeded() {
+                        deferred_next.push(user.uid);
+                        deferred_next.extend(user_iter.map(|u| u.uid));
+                        break;
+                    }
+                }
+
+                let user_reinforce_limit = effective_auto_paint_reinforce_limit(
+                    user.target_layers,
+                    cfg.rules_cfg.max_layers,
+                );
+                let (effective_strategy, effective_target_fid) =
+                    resolve_effective_strategy(&cfg, &world.extinct_set, &user);
+
+                let mut turn = UserTurnState::new(user.initial_budget, user.cur_ap);
+
+                match user.mode {
+                    AutoPaintMode::All => {
+                        // 同一勢力のメンバー間で候補リスト・優先度管理を共有する
+                        let candidates = candidates_by_faction.entry(user.fid).or_default();
+                        run_all_mode_for_user(
+                            &cfg,
+                            &mut world,
+                            &mut caches,
+                            &user,
+                            user_reinforce_limit,
+                            effective_strategy,
+                            effective_target_fid,
+                            candidates,
+                            &mut turn,
+                            &mut rng,
+                        );
+                    }
+                    AutoPaintMode::Targeted => {
+                        let shared_candidates = if cfg.active_all_factions.contains(&user.fid) {
+                            Some(candidates_by_faction.entry(user.fid).or_default())
+                        } else {
+                            None
+                        };
+                        run_targeted_mode_for_user(
+                            &cfg,
+                            &mut world,
+                            &mut caches,
+                            &user,
+                            user_reinforce_limit,
+                            targeted_divisor,
+                            &mut total_targeted_scanned_cells,
+                            shared_candidates,
+                            &mut turn,
+                            &mut rng,
+                        );
+                    }
+                }
+
+                propagate_turn_events_to_other_factions(
+                    &cfg,
+                    &world,
+                    user.fid,
+                    turn.extinct_cleared_events,
+                    turn.acquired_cells,
+                    &mut candidates_by_faction,
+                );
+
+                if turn.remaining_ap != user.cur_ap || turn.recolored > 0 {
+                    let enemy_captured_cells = turn
+                        .enemy_captured_collectors
+                        .into_iter()
+                        .map(|(fid, col)| (fid, col.cells))
+                        .collect();
+                    user_updates.push(AutoPaintUserUpdate {
+                        uid: user.uid,
+                        username: user.uname,
+                        faction_id: user.fid_i64,
+                        used_ap: user.cur_ap - turn.remaining_ap,
+                        painted: turn.painted,
+                        reinforced: turn.reinforced,
+                        recolored: turn.recolored,
+                        enemy_captures: turn.enemy_captures,
+                        painted_cells: turn.painted_collector.cells,
+                        recolored_cells: turn.recolored_collector.cells,
+                        enemy_captured_cells,
+                    });
+                }
+                if turn.painted > 0 {
+                    painted_factions.insert(user.fid_i64);
+                }
+                if turn.core_added > 0 {
+                    *core_increments.entry(user.fid_i64).or_insert(0) += turn.core_added;
+                }
+            }
+
+            let painter_dirty_cids = world.board.take_painter_dirty_chunks();
+            let captured_enemy_cells = world
+                .captured_enemy_cells
+                .into_iter()
+                .map(|(k, v)| (k, (v.cells, v.total_count)))
+                .collect();
+            AutoPaintSimulation {
+                updated_cells: world.board.cells,
+                updated_painters: world.board.cell_painters,
+                updated_encirclement: Some(world.board.cell_encirclement),
+                painter_dirty_cids,
+                changed_cells: world.changed_cells,
+                user_updates,
+                core_increments,
+                painted_factions,
+                captured_enemy_cells,
+                extinct_factions: world.extinct_factions,
+                deferred_user_ids: deferred_next,
+            }
+        })
+        .await
+        .map_err(|e| format!("自動塗り計算タスク失敗: {}", e))?;
+
+        Ok(sim)
+    }
+
+    /// 自動塗りを有効にしているプレイヤーのAPを割合消費して隣接マスを自動塗抹する
+    #[cfg(test)]
+    pub(in crate::state) async fn run_auto_paint_tick(
+        &self,
+        season_id: i64,
+    ) -> Result<Vec<(u16, u16, crate::board::Cell)>, String> {
+        let (board_width, board_height, cells_clone, painters_clone, encirclement_clone) = {
+            let board = self.board.read();
+            (
+                board.width,
+                board.height,
+                board.cells.clone(),
+                board.cell_painters.clone(),
+                board.cell_encirclement.clone(),
+            )
+        };
+        let empty_pre_extinct = HashSet::new();
+        let sim = self
+            .simulate_auto_paint(
+                season_id,
+                board_width,
+                board_height,
+                cells_clone,
+                painters_clone,
+                &encirclement_clone,
+                None,
+                &empty_pre_extinct,
+            )
+            .await?;
+
+        let extinct_set: HashSet<i64> = sim
+            .extinct_factions
+            .iter()
+            .map(|&(d, _, _)| d as i64)
+            .collect();
+
+        if !sim.user_updates.is_empty()
+            || !sim.core_increments.is_empty()
+            || !sim.painted_factions.is_empty()
+            || !sim.extinct_factions.is_empty()
+        {
+            let mut tx = begin_immediate(&self.pool)
+                .await
+                .map_err(|e| format!("自動塗りDB更新開始失敗: {}", e))?;
+            Self::persist_auto_paint_in_tx(&mut tx, season_id, &sim, &HashMap::new(), &extinct_set)
+                .await?;
+            for &fid in &sim.painted_factions {
+                if extinct_set.contains(&fid) {
+                    continue;
+                }
+                sqlx::query("UPDATE factions SET ever_had_territory = 1 WHERE id = ?")
+                    .bind(fid)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| format!("自動塗り領土履歴更新失敗: {}", e))?;
+            }
+            for &(def_fid, _, _) in &sim.extinct_factions {
+                dissolve_faction_in_tx(&mut tx, season_id, def_fid as i64)
+                    .await
+                    .map_err(|e| format!("自動塗り滅亡勢力解散失敗: {}", e))?;
+            }
+            tx.commit()
+                .await
+                .map_err(|e| format!("自動塗りDBコミット失敗: {}", e))?;
+        }
+        *self.auto_paint_deferred_user_ids.lock() = sim.deferred_user_ids;
+
+        // DB コミット成功後にメモリ上の盤面へ反映する（DB失敗時は盤面を変更しない）
+        if !sim.changed_cells.is_empty() || !sim.painter_dirty_cids.is_empty() {
+            let mut board = self.board.write();
+            board.apply_cell_diffs_in_place(&sim.changed_cells);
+            let mut dirty_cids = std::collections::BTreeSet::new();
+            for &(x, y, _) in &sim.changed_cells {
+                board.mark_chunk_dirty(x as usize, y as usize);
+                dirty_cids.insert(board.chunk_id(x as usize, y as usize));
+            }
+            board.cell_painters = sim.updated_painters;
+            if let Some(updated_enc) = sim.updated_encirclement {
+                board.cell_encirclement = updated_enc;
+            }
+            board.record_painted_user_ids(
+                sim.user_updates
+                    .iter()
+                    .filter(|u| u.painted > 0 || u.reinforced > 0 || u.recolored > 0)
+                    .filter_map(|u| u32::try_from(u.uid).ok()),
+            );
+            board.mark_painter_chunk_dirty_ids(&sim.painter_dirty_cids);
+            let cids: Vec<usize> = dirty_cids.into_iter().collect();
+            board.mark_index_dirty_ids(&cids);
+        }
+
+        Ok(sim.changed_cells)
+    }
+}

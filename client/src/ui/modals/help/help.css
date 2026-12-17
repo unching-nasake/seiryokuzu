@@ -1,0 +1,107 @@
+.modal-card.guide {
+  display: flex;
+  flex-direction: column;
+  max-width: 900px;
+  height: 90dvh;
+  max-height: 90dvh;
+  overflow: hidden;
+}
+.guide .help-body { max-height: none; min-height: 0; overscroll-behavior: contain; overflow-wrap: anywhere; }
+.guide .help-section { font-size: 14px; padding: 16px; }
+.guide h3 { font-size: 16px; scroll-margin-top: 12px; }
+.guide-index { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0 0 14px; }
+.guide-index button, .guide-link {
+  background: none;
+  border: none;
+  color: #7dd3fc;
+  cursor: pointer;
+  text-align: left;
+  font-size: 13px;
+  padding: 4px 0;
+}
+.guide-index button:hover, .guide-link:hover { text-decoration: underline; }
+.guide :focus-visible { outline: 2px solid #67e8f9; outline-offset: -2px; }
+@media (max-width: 640px) {
+  .modal-backdrop:has(.guide) { padding: 5px; }
+  .modal-card.guide { padding: 10px; }
+  .guide .help-tabs { gap: 4px; }
+  .guide .help-tabs button { padding: 6px; font-size: 12px; }
+  .guide .help-section { padding: 10px; }
+}
+
+.guide-details { margin-top: 14px; border-top: 1px solid #334155; }
+.guide-details summary { padding: 10px 0 4px; color: #94dafa; cursor: pointer; font-weight: 600; }
+.guide-details[open] summary { margin-bottom: 8px; }
+.guide-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin: 12px 0; }
+.guide-pair > *, .guide-demo { padding: 12px; background: #0b1729; border: 1px solid #29425b; border-radius: 10px; min-width: 0; }
+.guide h4, .guide-pair strong { color: #90ebd6; }
+.guide-flow { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; padding: 0; margin: 12px 0; }
+.guide-flow li { border-radius: 6px; background: #13403f; color: #affae9; padding: 6px 10px; }
+.guide-flow li:not(:last-child)::after { content: " →"; }
+.guide-shot { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 14px; margin: 12px 0; }
+.guide-shot > button { position: relative; width: min(100%,480px); background: none; border: none; cursor: zoom-in; padding: 0; }
+.guide-shot > button:has(img[width="390"]) { max-width: 210px; }
+.guide-shot > button:has(img[width="352"]) { max-width: 320px; }
+.guide-shot > button > span:last-child { position: absolute; bottom: 4px; left: 50%; transform: translateX(-50%); color: white; background: #0b1729ed; padding: 3px 8px; border-radius: 8px; }
+.guide-shot figcaption { flex: 1 1 190px; }
+.guide-shot ol { padding-left: 22px; }
+.guide-shot li { padding: 5px 0; }
+.guide-shot li::marker { font-weight: bold; color: #60eed2; }
+.guide-frame { position: relative; display: block; width: fit-content; }
+.guide-frame img { display: block; max-width: 100%; height: auto; border-radius: 8px; }
+.guide-frame b { position: absolute; transform: translate(-50%,-50%); border-radius: 50%; background: #5eead4; color: #05152b; font: bold 13px/21px sans-serif; width: 21px; text-align: center; box-shadow: 0 0 0 2px #082032; }
+.guide-shot dialog { margin: auto; padding: 8px; max-width: 96vw; max-height: 94dvh; border: 1px solid #41617d; border-radius: 12px; background: #0b1729; }
+.guide-shot dialog::backdrop { background: #020917e6; }
+.guide-shot dialog button { position: sticky; top: 0; left: 0; z-index: 1; margin-bottom: 8px; background: #1b394c; }
+.guide-shot dialog .guide-frame { width: max-content; }
+.guide .ui-icon-sm { vertical-align: middle; margin-right: 6px; }
+@media (max-width: 640px) {
+  .guide-pair { grid-template-columns: minmax(0,1fr); }
+  .guide-pair > * { padding: 8px; }
+}
+.guide .help-subtabs [aria-pressed="true"] { background: #115e59; color: white; }
+
+.guide-board { display: block; width: 100%; margin: 12px auto; }
+.guide figure { margin: 10px 0; }
+.guide figcaption { font-size: 13px; line-height: 1.6; }
+.guide-demo { margin: 12px 0; }
+.guide-pair .guide-demo { margin: 0; }
+.guide-buttons { display: flex; gap: 6px; align-items: center; justify-content: center; flex-wrap: wrap; }
+.guide-demo ol { padding-left: 24px; margin: 10px 0 0; font-size: 13px; color: #b1c2d9; }
+.guide-demo [aria-current] { color: #70f5d5; font-weight: bold; }
+.guide-pointer, .guide-board rect { transition: transform .55s ease, fill .35s; }
+.guide kbd { display: inline-block; padding: 1px 5px; background: #233853; color: white; border: 1px solid #536984; border-bottom-width: 3px; border-radius: 4px; }
+@media (prefers-reduced-motion: reduce) {
+  .guide *, .guide *::after { transition: none !important; animation: none !important; }
+}
+
+.guide-gauge { margin: 10px 0; font-variant-numeric: tabular-nums; }
+.guide-gauge svg { display: block; width: 100%; max-width: 420px; margin: 5px 0; }
+.guide-gauge rect { transition: width .6s; }
+.guide table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 13px; }
+.guide th, .guide td { padding: 7px 5px; border-bottom: 1px solid #30425c; text-align: left; }
+.guide th { color: #96e3d9; background: #102035; }
+.guide-distance { display: flex; margin: 12px 0; text-align: center; font-size: 13px; gap: 3px; }
+.guide-distance span { flex: 1; padding: 8px 2px; border-radius: 4px; color: #122137; }
+.guide-warning { background: #392b20; border-left: 3px solid #fbbf24; color: #ffe0ad; padding: 10px; }
+
+.guide-search { display: flex; align-items: center; gap: 10px; margin: 10px 0 16px; }
+.guide-search input { flex: 1; min-width: 0; border: 1px solid #466380; border-radius: 8px; background: #08162a; color: white; font-size: 16px; padding: 9px; }
+.guide .help-glossary dd { font-size: 14px; }
+.guide .help-glossary .guide-board { float: right; width: 98px; margin: 0 0 6px 12px; }
+.guide .help-glossary > div { display: flow-root; }
+
+.guide-highlights { display: grid; gap: 8px; }
+.guide-highlights span { display: flex; align-items: center; gap: 12px; }
+.guide-highlights i {
+  flex: 0 0 25px;
+  margin: 0 26px;
+  box-shadow: -26px 0 #cfbf9c, 26px 0 #4a8eac;
+  border: 1px solid white;
+  border-radius: 3px;
+  color: #051429;
+  text-align: center;
+  font: bold 14px/23px sans-serif;
+}
+.guide-details table { table-layout: fixed; }
+.guide-details table th:first-child { width: 38%; }

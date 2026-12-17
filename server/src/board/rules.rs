@@ -1,0 +1,434 @@
+use serde::{Deserialize, Serialize};
+
+pub const MAX_LAYERS: u8 = 10;
+/// ルール設定で許可される重ね塗り最大層数の上限値
+pub const MAX_LAYERS_LIMIT: u8 = 100;
+pub const INITIAL_CORE_QUOTA: u32 = 500;
+/// ルール設定で許可される初期中核付与枠の上限値
+pub const MAX_INITIAL_CORE_QUOTA: u32 = 1000;
+pub const ASSIMILATION_REQUIRED_TICKS: u8 = 10;
+pub const DEFAULT_ASSIMILATION_MAX_DISTANCE: u16 = 5;
+pub const DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE: u16 = 50;
+pub const OLD_CORE_TTL_TICKS: u8 = 10;
+/// 包囲された非中核クラスタが敵領土へ陥落するまでのデフォルト Tick 数（0 で無効）
+pub const DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS: u8 = 5;
+/// 包囲陥落までの必要 Tick 数の上限
+pub const MAX_ENCIRCLEMENT_CAPTURE_TICKS: u8 = 100;
+/// 自然中核化に必要な Tick 数の上限（Cell 内 7bit 格納に収まる値）
+pub const MAX_ASSIMILATION_REQUIRED_TICKS: u8 = 100;
+/// 旧中核履歴の保持 Tick 数の上限（Cell 内 7bit 格納に収まる値）
+pub const MAX_OLD_CORE_TTL_TICKS: u8 = 100;
+pub const DEFAULT_TICK_INTERVAL_MINUTES: u32 = 5;
+/// ルール設定で許可されるゲーム終了 Tick 数の上限値
+pub const MAX_TICKS_LIMIT: u32 = 100_000;
+pub const DEFAULT_SEASON_START_HOUR: u8 = 0;
+pub const DEFAULT_SEASON_START_MINUTE: u8 = 0;
+/// 停戦成立後の不可侵期間デフォルト（Tick）
+pub const DEFAULT_CEASEFIRE_DURATION_TICKS: u16 = 20;
+/// 勢力設立後の保護期間デフォルト（Tick）
+pub const DEFAULT_FACTION_PROTECTION_TICKS: u16 = 20;
+/// 勢力設立（分離独立含む）のインターバルデフォルト（Tick）
+pub const DEFAULT_FACTION_CREATE_COOLDOWN_TICKS: u16 = 20;
+/// 同一勢力への参加申請再送禁止期間（秒、固定60分）
+pub const JOIN_REQUEST_COOLDOWN_SECS: i64 = 60 * 60;
+/// 分離独立時の持ち出し領土最小割合デフォルト（%）
+pub const DEFAULT_SECESSION_TERRITORY_MIN_PCT: u8 = 25;
+/// 分離独立時の持ち出し領土最大割合デフォルト（%）
+pub const DEFAULT_SECESSION_TERRITORY_MAX_PCT: u8 = 75;
+/// 通常塗りのユーザー別レート上限デフォルト（回/秒）
+pub const DEFAULT_PAINT_MAX_PER_SEC: u16 = 20;
+/// 通常塗りのユーザー別バースト上限デフォルト（回）
+pub const DEFAULT_PAINT_BURST: u16 = 20;
+/// マス色変更のユーザー別レート上限デフォルト（回/秒）
+pub const DEFAULT_RECOLOR_MAX_PER_SEC: u16 = 20;
+/// マス色変更のユーザー別バースト上限デフォルト（回）
+pub const DEFAULT_RECOLOR_BURST: u16 = 20;
+/// 盤面操作レート制限（通常塗り・色変更）の個別設定上限
+pub const MAX_ACTION_RATE_LIMIT: u16 = 200;
+/// マス色変更のユーザー別制限強化しきい値デフォルト（回数、0 で無効）
+pub const DEFAULT_RECOLOR_PENALTY_THRESHOLD: u32 = 1000;
+/// マス色変更のカウント対象時間デフォルト（分）
+pub const DEFAULT_RECOLOR_PENALTY_WINDOW_MINUTES: u16 = 10;
+/// マス色変更のサーバー全体上限デフォルト（回/秒、0 で無制限）
+pub const DEFAULT_RECOLOR_GLOBAL_MAX_PER_SEC: u16 = 100;
+
+fn default_secession_min_cluster() -> u32 {
+    100
+}
+
+fn default_secession_ap_cost() -> u32 {
+    500
+}
+
+fn default_secession_min_ticks() -> u32 {
+    30
+}
+
+/// 管理者コンソールから動的に変更可能な領土・中核バランス設定
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GameRulesConfig {
+    pub max_layers: u8,
+    pub initial_core_quota: u32,
+    pub assimilation_required_ticks: u8,
+    pub assimilation_max_distance: u16,
+    pub overseas_assimilation_max_distance: u16,
+    pub old_core_ttl_ticks: u8,
+    pub encirclement_capture_ticks: u8,
+    pub tick_interval_minutes: u32,
+    pub max_ticks: u32,
+    /// max_ticks が暦に追従する自動設定かどうか（旧データでは None となり現行サイクルとの一致で補完する）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ticks_auto: Option<bool>,
+    /// JSTの起点年月（YYYYMM）
+    pub season_origin_month: u32,
+    pub season_months: u32,
+    /// 終了済みの保存数。0は無制限。
+    pub timelapse_retention: u32,
+    pub season_start_day: u8,
+    pub season_start_hour: u8,
+    pub season_start_minute: u8,
+    #[serde(default)]
+    pub faction_max_members: u16,
+    pub alliance_max_members: u16,
+    pub alliance_rejoin_cooldown_ticks: u16,
+    #[serde(default = "default_ceasefire_proposal_ticks")]
+    pub ceasefire_proposal_ticks: u16,
+    #[serde(default = "default_ceasefire_grace_ticks")]
+    pub ceasefire_grace_ticks: u16,
+    #[serde(default = "default_ceasefire_expiry_cooldown_ticks")]
+    pub ceasefire_expiry_cooldown_ticks: u16,
+    pub ceasefire_duration_ticks: u16,
+    pub faction_protection_ticks: u16,
+    pub faction_create_cooldown_ticks: u16,
+    #[serde(default = "default_secession_min_cluster")]
+    pub secession_min_cluster: u32,
+    #[serde(default = "default_secession_ap_cost")]
+    pub secession_ap_cost: u32,
+    #[serde(default = "default_secession_min_ticks")]
+    pub secession_min_ticks: u32,
+    pub secession_territory_min_pct: u8,
+    pub secession_territory_max_pct: u8,
+    pub paint_max_per_sec: u16,
+    pub paint_burst: u16,
+    pub recolor_max_per_sec: u16,
+    pub recolor_burst: u16,
+    pub recolor_penalty_threshold: u32,
+    pub recolor_penalty_window_minutes: u16,
+    pub recolor_global_max_per_sec: u16,
+}
+
+fn default_ceasefire_proposal_ticks() -> u16 { 20 }
+fn default_ceasefire_grace_ticks() -> u16 { 10 }
+fn default_ceasefire_expiry_cooldown_ticks() -> u16 { 0 }
+
+impl Default for GameRulesConfig {
+    fn default() -> Self {
+        use chrono::Datelike;
+        let now = chrono::Utc::now().with_timezone(&crate::season::jst_offset());
+        let mut rules = Self {
+            max_layers: MAX_LAYERS,
+            initial_core_quota: INITIAL_CORE_QUOTA,
+            assimilation_required_ticks: ASSIMILATION_REQUIRED_TICKS,
+            assimilation_max_distance: DEFAULT_ASSIMILATION_MAX_DISTANCE,
+            overseas_assimilation_max_distance: DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE,
+            old_core_ttl_ticks: OLD_CORE_TTL_TICKS,
+            encirclement_capture_ticks: DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS,
+            tick_interval_minutes: DEFAULT_TICK_INTERVAL_MINUTES,
+            max_ticks: 0,
+            max_ticks_auto: None,
+            season_origin_month: now.year() as u32 * 100 + now.month(),
+            season_months: 1,
+            timelapse_retention: 0,
+            season_start_day: 1,
+            season_start_hour: DEFAULT_SEASON_START_HOUR,
+            season_start_minute: DEFAULT_SEASON_START_MINUTE,
+            faction_max_members: 0,
+            alliance_max_members: 0,
+            alliance_rejoin_cooldown_ticks: 0,
+            ceasefire_proposal_ticks: default_ceasefire_proposal_ticks(),
+            ceasefire_grace_ticks: default_ceasefire_grace_ticks(),
+            ceasefire_expiry_cooldown_ticks: default_ceasefire_expiry_cooldown_ticks(),
+            ceasefire_duration_ticks: DEFAULT_CEASEFIRE_DURATION_TICKS,
+            faction_protection_ticks: DEFAULT_FACTION_PROTECTION_TICKS,
+            faction_create_cooldown_ticks: DEFAULT_FACTION_CREATE_COOLDOWN_TICKS,
+            secession_min_cluster: default_secession_min_cluster(),
+            secession_ap_cost: default_secession_ap_cost(),
+            secession_min_ticks: default_secession_min_ticks(),
+            secession_territory_min_pct: DEFAULT_SECESSION_TERRITORY_MIN_PCT,
+            secession_territory_max_pct: DEFAULT_SECESSION_TERRITORY_MAX_PCT,
+            paint_max_per_sec: DEFAULT_PAINT_MAX_PER_SEC,
+            paint_burst: DEFAULT_PAINT_BURST,
+            recolor_max_per_sec: DEFAULT_RECOLOR_MAX_PER_SEC,
+            recolor_burst: DEFAULT_RECOLOR_BURST,
+            recolor_penalty_threshold: DEFAULT_RECOLOR_PENALTY_THRESHOLD,
+            recolor_penalty_window_minutes: DEFAULT_RECOLOR_PENALTY_WINDOW_MINUTES,
+            recolor_global_max_per_sec: DEFAULT_RECOLOR_GLOBAL_MAX_PER_SEC,
+        };
+        rules.max_ticks = crate::season::SeasonSchedule::from_rules(rules).max_ticks(1);
+        rules
+    }
+}
+
+impl GameRulesConfig {
+    /// 指定サイクル時点で max_ticks が暦追従設定かどうかを返す。
+    /// 明示保存済み (`max_ticks_auto`) を優先し、旧データ (`None`) は現行サイクルの暦上限との一致で判定する。
+    pub fn is_max_ticks_auto_for_cycle(&self, cycle_id: i64) -> bool {
+        match self.max_ticks_auto {
+            Some(auto) => auto,
+            None => {
+                let schedule = crate::season::SeasonSchedule::from_rules(*self);
+                self.max_ticks == 0 || self.max_ticks == schedule.max_ticks(cycle_id)
+            }
+        }
+    }
+
+    /// 暦に追従する上限だけを更新し、管理者指定の固定上限は引き継ぐ。
+    pub fn for_cycle(self, previous: i64, next: i64) -> Self {
+        if self.is_max_ticks_auto_for_cycle(previous) {
+            let schedule = crate::season::SeasonSchedule::from_rules(self);
+            Self {
+                max_ticks: schedule.max_ticks(next),
+                max_ticks_auto: Some(true),
+                ..self
+            }
+        } else {
+            Self {
+                max_ticks_auto: Some(false),
+                ..self
+            }
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=MAX_LAYERS_LIMIT).contains(&self.max_layers) {
+            return Err(format!(
+                "重ね塗り最大層数は 1〜{} で指定してください",
+                MAX_LAYERS_LIMIT
+            ));
+        }
+        if !(1..=MAX_INITIAL_CORE_QUOTA).contains(&self.initial_core_quota) {
+            return Err("初期中核付与枠は 1〜1000 で指定してください".into());
+        }
+        if !(1..=MAX_ASSIMILATION_REQUIRED_TICKS).contains(&self.assimilation_required_ticks) {
+            return Err("自然中核化までの時間は 1〜100 Tick で指定してください".into());
+        }
+        if self.assimilation_max_distance > 50 {
+            return Err("自然中核化の範囲は 0（無制限）または 1〜50 マスで指定してください".into());
+        }
+        if self.overseas_assimilation_max_distance > 1000 {
+            return Err("海越え自然中核化の範囲は 0（無制限）または 1〜1000 マスで指定してください".into());
+        }
+        if self.old_core_ttl_ticks > MAX_OLD_CORE_TTL_TICKS {
+            return Err("旧中核履歴の保持時間は 0〜100 Tick で指定してください".into());
+        }
+        if self.encirclement_capture_ticks > MAX_ENCIRCLEMENT_CAPTURE_TICKS {
+            return Err("包囲陥落までの必要Tickは 0（無効）または 1〜100 Tick で指定してください".into());
+        }
+        if !(1..=1440).contains(&self.tick_interval_minutes) {
+            return Err("Tick間隔は 1〜1440 分の範囲で指定してください".into());
+        }
+        if !(1..=MAX_TICKS_LIMIT).contains(&self.max_ticks) {
+            return Err("ゲーム終了Tick数は 1〜100000 の範囲で指定してください".into());
+        }
+        if !(1000..=9999).contains(&(self.season_origin_month / 100))
+            || !(1..=12).contains(&(self.season_origin_month % 100)) {
+            return Err("起点年月が不正です".into());
+        }
+        if self.season_months == 0 || !(1..=31).contains(&self.season_start_day) {
+            return Err("期間は1か月以上、開幕日は1〜31日で指定してください".into());
+        }
+        if self.season_start_hour >= 24 {
+            return Err("開幕時（JST）は 0〜23 の範囲で指定してください".into());
+        }
+        if self.season_start_minute >= 60 {
+            return Err("開幕分（JST）は 0〜59 の範囲で指定してください".into());
+        }
+        crate::season::SeasonSchedule::from_rules(*self).check_frame_limit()?;
+        if self.alliance_rejoin_cooldown_ticks > 1000 {
+            return Err("同盟再加盟の待機期間は 0〜1000 Tick の範囲で指定してください".into());
+        }
+        if !(1..=1000).contains(&self.ceasefire_proposal_ticks) {
+            return Err("停戦提案の有効期限は 1〜1000 Tick の範囲で指定してください".into());
+        }
+        if !(0..=1000).contains(&self.ceasefire_grace_ticks) {
+            return Err("停戦発効猶予は 0〜1000 Tick の範囲で指定してください".into());
+        }
+        if !(0..=1000).contains(&self.ceasefire_expiry_cooldown_ticks) {
+            return Err("自動失効後の再提案制限は 0〜1000 Tick の範囲で指定してください".into());
+        }
+        if self.ceasefire_duration_ticks > 1000 {
+            return Err("停戦期間は 0〜1000 Tick の範囲で指定してください".into());
+        }
+        if self.faction_protection_ticks > 1000 {
+            return Err("勢力設立後の保護期間は 0〜1000 Tick の範囲で指定してください".into());
+        }
+        if self.faction_create_cooldown_ticks > 1000 {
+            return Err("勢力設立のインターバルは 0〜1000 Tick の範囲で指定してください".into());
+        }
+        if self.secession_min_cluster > 1_000_000 || self.secession_ap_cost > 10_000 || self.secession_min_ticks > 1000 {
+            return Err("分離独立の地盤は100万マス、消費APは10000、所属期間は1000 Tickまでです".into());
+        }
+        if !(1..=100).contains(&self.secession_territory_min_pct) {
+            return Err("分離独立の持ち出し最小割合は 1〜100% で指定してください".into());
+        }
+        if !(1..=100).contains(&self.secession_territory_max_pct) {
+            return Err("分離独立の持ち出し最大割合は 1〜100% で指定してください".into());
+        }
+        if self.secession_territory_min_pct > self.secession_territory_max_pct {
+            return Err("分離独立の持ち出し最小割合は最大割合以下で指定してください".into());
+        }
+        if !(1..=MAX_ACTION_RATE_LIMIT).contains(&self.paint_max_per_sec) {
+            return Err(format!(
+                "通常塗りの上限は 1〜{} 回/秒で指定してください",
+                MAX_ACTION_RATE_LIMIT
+            ));
+        }
+        if !(1..=MAX_ACTION_RATE_LIMIT).contains(&self.paint_burst) {
+            return Err(format!(
+                "通常塗りのバースト上限は 1〜{} 回で指定してください",
+                MAX_ACTION_RATE_LIMIT
+            ));
+        }
+        if !(1..=MAX_ACTION_RATE_LIMIT).contains(&self.recolor_max_per_sec) {
+            return Err(format!(
+                "色変更の上限は 1〜{} 回/秒で指定してください",
+                MAX_ACTION_RATE_LIMIT
+            ));
+        }
+        if !(1..=MAX_ACTION_RATE_LIMIT).contains(&self.recolor_burst) {
+            return Err(format!(
+                "色変更のバースト上限は 1〜{} 回で指定してください",
+                MAX_ACTION_RATE_LIMIT
+            ));
+        }
+        if self.recolor_penalty_threshold > 100_000 {
+            return Err("色変更の制限強化しきい値は 0（無効）または 1〜100000 回で指定してください".into());
+        }
+        if !(1..=1440).contains(&self.recolor_penalty_window_minutes) {
+            return Err("色変更のカウント対象時間は 1〜1440 分の範囲で指定してください".into());
+        }
+        if self.recolor_global_max_per_sec > 1000 {
+            return Err("色変更のサーバー全体上限は 0（無制限）または 1〜1000 回/秒で指定してください".into());
+        }
+        Ok(())
+    }
+
+}
+
+pub const DEFAULT_CORE_DISTANCE_THRESHOLD: u16 = 15;
+pub const DEFAULT_CORE_DISTANCE_STEP: u16 = 10;
+pub const DEFAULT_CORE_DISTANCE_RATE: f64 = 1.0;
+/// 包囲中の敵クラスタへの攻撃ボーナス割引率デフォルト（%、0 で無効）
+pub const DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT: u8 = 45;
+/// 包囲攻撃ボーナス割引率の上限（%）
+pub const MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT: u8 = 90;
+
+/// 管理者コンソールから動的に変更可能なアクションコスト・中核距離設定
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct CostConfig {
+    pub claim_cost: u16,
+    pub reinforce_cost: u16,
+    pub enemy_normal_multiplier: f64,
+    pub enemy_core_multiplier: f64,
+    pub core_distance_threshold: u16,
+    pub core_distance_step: u16,
+    pub core_distance_rate: f64,
+    pub encirclement_attack_discount_pct: u8,
+}
+
+impl Default for CostConfig {
+    fn default() -> Self {
+        Self {
+            claim_cost: 1,
+            reinforce_cost: 1,
+            enemy_normal_multiplier: 1.0,
+            enemy_core_multiplier: 1.5,
+            core_distance_threshold: DEFAULT_CORE_DISTANCE_THRESHOLD,
+            core_distance_step: DEFAULT_CORE_DISTANCE_STEP,
+            core_distance_rate: DEFAULT_CORE_DISTANCE_RATE,
+            encirclement_attack_discount_pct: DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT,
+        }
+    }
+}
+
+impl CostConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        self.validate_for_max_layers(MAX_LAYERS_LIMIT)
+    }
+
+    /// 既存 DB に保存済みの旧上限（最大中核距離 999 マス）基準の設定との読み込み互換性を検証する
+    pub fn validate_legacy_persisted(&self) -> Result<(), String> {
+        self.validate_legacy_for_max_layers(MAX_LAYERS_LIMIT)
+    }
+
+    /// 既存 DB に保存済みの旧上限（最大中核距離 999 マス）基準で指定層数上限との整合性を検証する
+    pub fn validate_legacy_for_max_layers(&self, max_layers_cap: u8) -> Result<(), String> {
+        self.validate_for_max_layers_with_max_core_dist(max_layers_cap, 999)
+    }
+
+    pub fn validate_for_max_layers(&self, max_layers_cap: u8) -> Result<(), String> {
+        // 1000×1000 盤面で海越え経由を含む最大中核距離 1,998 マスを上限として検証する
+        self.validate_for_max_layers_with_max_core_dist(max_layers_cap, 1998)
+    }
+
+    fn validate_for_max_layers_with_max_core_dist(
+        &self,
+        max_layers_cap: u8,
+        max_core_dist: usize,
+    ) -> Result<(), String> {
+        if !(1..=50).contains(&self.claim_cost) {
+            return Err("塗り基本コストは 1〜50 AP で指定してください".into());
+        }
+        if !(1..=50).contains(&self.reinforce_cost) {
+            return Err("重ね塗り基本コストは 1〜50 AP で指定してください".into());
+        }
+        if !(0.1..=50.0).contains(&self.enemy_normal_multiplier) || !self.enemy_normal_multiplier.is_finite() {
+            return Err("敵地塗りコスト倍率は 0.1〜50.0 で指定してください".into());
+        }
+        if !(0.1..=50.0).contains(&self.enemy_core_multiplier) || !self.enemy_core_multiplier.is_finite() {
+            return Err("敵地中核塗りコスト倍率は 0.1〜50.0 で指定してください".into());
+        }
+        if self.core_distance_threshold > 500 {
+            return Err("中核距離適用開始閾値は 0〜500 マスで指定してください".into());
+        }
+        if !(1..=500).contains(&self.core_distance_step) {
+            return Err("中核距離ステップは 1〜500 マスで指定してください".into());
+        }
+        if !(0.0..=10.0).contains(&self.core_distance_rate)
+            || !self.core_distance_rate.is_finite()
+            || self.core_distance_rate.fract() != 0.0
+        {
+            return Err("中核距離コスト増加数は 0〜10 の整数で指定してください".into());
+        }
+        if self.encirclement_attack_discount_pct > MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT {
+            return Err(format!(
+                "包囲攻撃ボーナス割引率は 0〜{}% で指定してください",
+                MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT
+            ));
+        }
+        // 最大設定値組み合わせ（最大中核距離時の空き地塗り、または最大層数敵地奪取＋最大中核距離）が u16 上限内に収まるか検証
+        let max_enemy_mult = self.enemy_normal_multiplier.max(self.enemy_core_multiplier);
+        let max_base_raw = (max_layers_cap as f64) * (self.claim_cost as f64) * max_enemy_mult;
+        let max_base_cost = (max_base_raw - 1e-9).ceil().max(1.0);
+        let max_core_excess = max_core_dist.saturating_sub(self.core_distance_threshold as usize);
+        let max_core_steps = if max_core_excess == 0 {
+            0usize
+        } else {
+            max_core_excess.div_ceil(self.core_distance_step.max(1) as usize)
+        };
+        let max_core_added_ap = (max_core_steps as f64) * self.core_distance_rate.round();
+        let max_claim_cost = (self.claim_cost as f64) + max_core_added_ap;
+        let max_enemy_capture_cost = max_base_cost + max_core_added_ap;
+        let max_total_cost = max_claim_cost.max(max_enemy_capture_cost);
+        if !max_claim_cost.is_finite()
+            || !max_enemy_capture_cost.is_finite()
+            || max_total_cost > u16::MAX as f64
+        {
+            return Err(format!(
+                "最大想定コスト（{}層敵地奪取または空き地塗り＋中核距離）が上限 65,535 AP を超えるため設定値を見直してください",
+                max_layers_cap
+            ));
+        }
+        Ok(())
+    }
+}

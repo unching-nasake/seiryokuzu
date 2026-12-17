@@ -1,0 +1,3763 @@
+use super::super::*;
+use super::helpers::*;
+use crate::board::Board;
+use crate::db::init_memory_db;
+
+async fn advance_ceasefires(state: &AppState, ticks: i64) -> Vec<crate::db::ceasefires::Notice> {
+    let mut tx = state.pool.begin().await.unwrap();
+    sqlx::query("UPDATE membership_clock SET ticks=ticks+?").bind(ticks).execute(&mut *tx).await.unwrap();
+    let notices = crate::db::ceasefires::advance(&mut tx, 1, state.current_game_rules()).await.unwrap();
+    tx.commit().await.unwrap();
+    state.invalidate_diplomacy_cache();
+    notices
+}
+
+async fn two_leaders() -> (Arc<AppState>, SocketAddr) {
+    let state = Arc::new(AppState::new(test_config(),init_memory_db().await.unwrap(),
+        Board::from_terrain(100,100,&vec![1;10000]),MapGenParams::default_with_seed(1),1));
+    *state.phase_override.write()=Some(SeasonPhase::Active);
+    let addr="127.0.0.1:12345".parse().unwrap();
+    for (i,token) in [(1,"tok_x"),(2,"tok_y")] {
+        insert_test_user(&state.pool,token,token).await;
+        assert!(create_faction(ConnectInfo(addr),State(state.clone()),auth_headers(token),
+            Json(CreateFactionPayload{name:token.into(),color_id:i,x:Some(1),y:Some(i),expected_ap_cost:None})).await.status().is_success());
+    }
+    (state, addr)
+}
+
+#[tokio::test]
+async fn ceasefire_expiry_cooldown_and_late_acceptance() {
+    let (state, addr) = two_leaders().await;
+    sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'2026')")
+        .execute(&state.pool).await.unwrap();
+    let propose = || propose_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"),
+        Json(CeasefireProposePayload { target_faction_id: 2 }));
+    let accept = |id| respond_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers("tok_y"),
+        Path(id), Json(CeasefireRespondPayload { accept: true }));
+    assert_eq!(propose().await.status(), StatusCode::OK);
+    let expired = advance_ceasefires(&state, 20).await;
+    assert_eq!(expired[0].expired_offer, Some((1, 2)));
+    assert_eq!(accept(1).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(propose().await.status(), StatusCode::OK);
+    state.game_rules.write().ceasefire_expiry_cooldown_ticks = 2;
+    advance_ceasefires(&state, 20).await;
+    assert_eq!(propose().await.status(), StatusCode::TOO_MANY_REQUESTS);
+    advance_ceasefires(&state, 2).await;
+    assert_eq!(propose().await.status(), StatusCode::OK);
+    state.game_rules.write().ceasefire_grace_ticks = 0;
+    advance_ceasefires(&state, 19).await;
+    assert_eq!(accept(3).await.status(), StatusCode::OK);
+    assert_eq!(propose().await.status(), StatusCode::CONFLICT);
+    let scheduled: i64 = sqlx::query_scalar("SELECT effective_tick-ticks FROM ceasefire_schedules CROSS JOIN membership_clock")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(scheduled, 11);
+    let active = advance_ceasefires(&state, 11).await;
+    assert_eq!(active[0].expired_offer, None);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT remaining_ticks FROM diplomacy_truces")
+        .fetch_one(&state.pool).await.unwrap(),20);
+}
+
+#[tokio::test]
+async fn caller_alliance_data_tracks_invites_and_membership_without_cache_delay() {
+    let (state, addr) = two_leaders().await;
+    insert_test_user(&state.pool, "tok_z", "tok_z").await;
+    let created = create_faction(
+        ConnectInfo(addr), State(state.clone()), auth_headers("tok_z"),
+        Json(CreateFactionPayload { name: "tok_z".into(), color_id: 3, x: Some(1), y: Some(3), expected_ap_cost: None }),
+    ).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let pool = &state.pool;
+    sqlx::query("INSERT INTO alliances(id, season_id, name, color_id) VALUES(1,1,'同盟',1)")
+        .execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id, alliance_id, faction_id) VALUES(1,1,1),(1,1,3)")
+        .execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO alliance_invites(season_id, alliance_id, faction_id) VALUES(1,1,2)")
+        .execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO alliance_cooldowns(season_id, faction_id, remaining_ticks) VALUES(1,2,3)")
+        .execute(pool).await.unwrap();
+    let read = |uid| crate::api::alliances::caller_alliance_data(pool, 1, uid);
+    let (fid, remaining, sent) = read(1).await.unwrap();
+    assert_eq!((fid, remaining, sent.len()), (1, 0, 1));
+    assert_eq!(read(3).await.unwrap().2, sent);
+    assert_eq!(read(2).await.unwrap(), (2, 3, sent));
+    sqlx::query("DELETE FROM alliance_members WHERE faction_id = 1").execute(pool).await.unwrap();
+    assert!(read(1).await.unwrap().2.is_empty());
+    assert_eq!(read(2).await.unwrap().2.len(), 1);
+    assert_eq!(read(999).await.unwrap(), (0, 0, Vec::new()));
+}
+#[tokio::test]
+async fn alliance_and_campaign_require_faction_management_role() {
+    let (state, addr) = two_leaders().await;
+    let uid = insert_test_user(&state.pool, "candidate", "tok_candidate").await;
+    let alliance = || change_alliance(
+        ConnectInfo(addr), State(state.clone()), auth_headers("tok_candidate"),
+        Json(AllianceAction::Create { name: "同盟".into(), color_id: 1 }),
+    );
+    let campaign = |war| change_campaign(
+        ConnectInfo(addr), State(state.clone()), auth_headers("tok_candidate"),
+        Path(war), Json(WarAction::Propose),
+    );
+    assert_eq!(alliance().await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(campaign(1).await.status(), StatusCode::FORBIDDEN);
+
+    sqlx::query("UPDATE users SET faction_id=1 WHERE id=?")
+        .bind(uid).execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO faction_members(faction_id,user_id,is_vice_leader,joined_at) VALUES(1,?,0,?)")
+        .bind(uid).bind(crate::db::now_rfc3339()).execute(&state.pool).await.unwrap();
+    assert_eq!(alliance().await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(campaign(1).await.status(), StatusCode::FORBIDDEN);
+
+    sqlx::query("UPDATE faction_members SET is_vice_leader=1 WHERE user_id=?")
+        .bind(uid).execute(&state.pool).await.unwrap();
+    assert_eq!(alliance().await.status(), StatusCode::OK);
+    let war = {
+        let mut db = state.pool.acquire().await.unwrap();
+        crate::db::wars::declare(&mut db, 1, 1, 2, "2026").await.unwrap()
+    };
+    assert_eq!(campaign(war).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn campaign_rejection_limits_only_sender_and_allows_reverse_offer() {
+    let (state, addr) = two_leaders().await;
+    let created = change_alliance(
+        ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"),
+        Json(AllianceAction::Create { name: "同盟".into(), color_id: 1 }),
+    ).await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let war = {
+        let mut db = state.pool.acquire().await.unwrap();
+        crate::db::wars::declare(&mut db, 1, 1, 2, "2026").await.unwrap()
+    };
+    let run = |token: &str, action| change_campaign(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
+    );
+    use WarAction::*;
+    assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: false }).await.status(), StatusCode::OK);
+    let offers: i64 = sqlx::query_scalar("SELECT count(*) FROM war_offers")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(offers, 0);
+    assert_eq!(run("tok_x", Propose).await.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(run("tok_y", Propose).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Cancel { offer_id: 2 }).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn invited_ally_can_join_and_representatives_can_end_joint_war() {
+    let (state, addr) = two_leaders().await;
+    insert_test_user(&state.pool, "tok_z", "tok_z").await;
+    let resp = create_faction(
+        ConnectInfo(addr), State(state.clone()), auth_headers("tok_z"),
+        Json(CreateFactionPayload { name: "tok_z".into(), color_id: 3, x: Some(1), y: Some(3), expected_ap_cost: None }),
+    ).await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let war = {
+        let mut db = state.pool.acquire().await.unwrap();
+        sqlx::query("INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'同盟',1)")
+            .execute(&mut *db).await.unwrap();
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,1),(1,1,3)")
+            .execute(&mut *db).await.unwrap();
+        crate::db::wars::declare(&mut db, 1, 1, 2, "2026").await.unwrap()
+    };
+    let run = |token: &str, action| change_campaign(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
+    );
+    use WarAction::*;
+    assert_eq!(run("tok_z", Join).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_z", Propose).await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(crate::db::wars::list(&state.pool,1).await.unwrap()[0]["effective_in"],30);
+    assert_eq!(run("tok_x", Propose).await.status(), StatusCode::CONFLICT);
+    advance_ceasefires(&state, 30).await;
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM diplomacy_wars WHERE war_id=?")
+        .bind(war).fetch_one(&state.pool).await.unwrap();
+    assert_eq!(remaining, 0);
+}
+
+#[tokio::test]
+async fn alliance_decline_and_cancel_log_both_parties() {
+    use AllianceAction::*;
+    let (state, addr) = two_leaders().await;
+    let run = |token: &str, action| change_alliance(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token), Json(action),
+    );
+    assert_eq!(run("tok_x", Create { name: "同盟".into(), color_id: 1 }).await.status(), StatusCode::OK);
+    let epoch = || state.diplomacy_cache_epoch.load(std::sync::atomic::Ordering::Acquire);
+    let before = epoch();
+    for (actor, action, expected) in [
+        ("tok_y", Respond { invite_id: 1, accept: false }, (2, 1)),
+        ("tok_x", Cancel { invite_id: 2 }, (1, 2)),
+    ] {
+        assert_eq!(run("tok_x", Invite { alliance_id: 1, faction_id: 2 }).await.status(), StatusCode::OK);
+        assert_eq!(run(actor, action).await.status(), StatusCode::OK);
+        let row: (i64, i64) = sqlx::query_as(
+            "SELECT faction_id, target_faction_id FROM player_logs WHERE category='diplomacy' AND visibility=? ORDER BY id DESC LIMIT 1",
+        ).bind(LOG_VISIBILITY_DIPLOMACY_PARTIES).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(row, expected);
+        assert_eq!(epoch(), before);
+    }
+}
+
+#[tokio::test]
+async fn alliance_management_preserves_seats_and_checks_capacity() {
+    let (state, addr) = two_leaders().await;
+    let run = |token: &str, action| change_alliance(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token), Json(action),
+    );
+    use AllianceAction::*;
+    assert!(run("tok_x", Create { name: "同盟".into(), color_id: 1 }).await.status().is_success());
+    assert!(run("tok_x", Invite { alliance_id: 1, faction_id: 2 }).await.status().is_success());
+    state.game_rules.write().alliance_max_members = 1;
+    assert_eq!(run("tok_y", Respond { invite_id: 1, accept: true }).await.status(), StatusCode::CONFLICT);
+    state.game_rules.write().alliance_max_members = 2;
+    assert!(run("tok_y", Respond { invite_id: 1, accept: true }).await.status().is_success());
+    assert!(run("tok_x", Transfer { alliance_id: 1, faction_id: 2 }).await.status().is_success());
+    assert_eq!(run("tok_x", Update { alliance_id: 1, name: "旧".into(), color_id: 3 }).await.status(), StatusCode::FORBIDDEN);
+    assert!(run("tok_y", Update { alliance_id: 1, name: "新".into(), color_id: 4 }).await.status().is_success());
+    let list = alliances::list(&state.pool, 1).await.unwrap();
+    assert_eq!(list[0], serde_json::json!({"id":1,"name":"新","color_id":4,"members":[2,1]}));
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT id FROM alliance_members WHERE faction_id=2")
+        .fetch_one(&state.pool).await.unwrap(), 2);
+}
+
+#[tokio::test]
+async fn voluntary_leave_blocks_immediate_alliance_creation() {
+    let (state, addr) = two_leaders().await;
+    let run = |token: &str, action| change_alliance(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token), Json(action),
+    );
+    use AllianceAction::*;
+    assert!(run("tok_y", Create { name: "同盟".into(), color_id: 1 }).await.status().is_success());
+    state.game_rules.write().alliance_rejoin_cooldown_ticks = 2;
+    assert!(run("tok_y", Leave { alliance_id: 1 }).await.status().is_success());
+    assert!(run("tok_x", Create { name: "解散用".into(), color_id: 2 }).await.status().is_success());
+    assert!(run("tok_x", Disband { alliance_id: 2 }).await.status().is_success());
+    assert_eq!(run("tok_x", Create { name: "待機".into(), color_id: 5 }).await.status(), StatusCode::CONFLICT);
+    assert_eq!(run("tok_y", Create { name: "待機".into(), color_id: 5 }).await.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn alliance_invitation_checks_enemies_and_transfers_leadership() {
+    let (state, addr) = two_leaders().await;
+    let run=|token:&str,action|change_alliance(ConnectInfo(addr),State(state.clone()),auth_headers(token),Json(action));
+    use AllianceAction::*;
+    assert!(run("tok_x",Create{name:"同盟".into(),color_id:1}).await.status().is_success());
+    assert!(run("tok_x",Invite{alliance_id:1,faction_id:2}).await.status().is_success());
+    sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'2026')").execute(&state.pool).await.unwrap();
+    assert_eq!(run("tok_y",Respond{invite_id:1,accept:true}).await.status(),StatusCode::CONFLICT);
+    sqlx::query("DELETE FROM diplomacy_wars").execute(&state.pool).await.unwrap();
+    assert!(run("tok_y",Respond{invite_id:1,accept:true}).await.status().is_success());
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM user_notifications WHERE title='同盟招待' AND user_id=2")
+        .fetch_one(&state.pool).await.unwrap(), 1);
+    assert_eq!(run("tok_y",Disband{alliance_id:1}).await.status(),StatusCode::FORBIDDEN);
+    assert!(run("tok_x",Leave{alliance_id:1}).await.status().is_success());
+    assert!(run("tok_y",Disband{alliance_id:1}).await.status().is_success());
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM user_notifications WHERE title IN ('盟主交代','同盟解散') AND user_id=2")
+        .fetch_one(&state.pool).await.unwrap(), 2);
+    assert!(alliances::list(&state.pool,1).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn respond_ceasefire_records_diplomacy_log_and_get_diplomacy_returns_500_on_db_error() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+
+    let _u1 = insert_test_user(&state.pool, "cf_u1", "tok_cf1").await;
+    let _u2 = insert_test_user(&state.pool, "cf_u2", "tok_cf2").await;
+    let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+
+    create_faction(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_cf1"),
+        Json(CreateFactionPayload { name: "CF1".into(), color_id: 1, x: Some(99), y: Some(1), expected_ap_cost: None }),
+    )
+    .await;
+    create_faction(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_cf2"),
+        Json(CreateFactionPayload { name: "CF2".into(), color_id: 2, x: Some(99), y: Some(2), expected_ap_cost: None }),
+    )
+    .await;
+    let fid1: i64 = sqlx::query_scalar("SELECT id FROM factions WHERE name = 'CF1'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let fid2: i64 = sqlx::query_scalar("SELECT id FROM factions WHERE name = 'CF2'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let now = Utc::now().to_rfc3339();
+    let (fa, fb) = war_pair(fid1 as u16, fid2 as u16);
+    sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, ?, ?, ?)")
+        .bind(fa)
+        .bind(fb)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        propose_ceasefire(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_cf1"),
+            Json(CeasefireProposePayload {
+                target_faction_id: fid2,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let prop_id: i64 = sqlx::query_scalar("SELECT id FROM ceasefire_proposals WHERE from_faction_id = ?")
+        .bind(fid1)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+
+    sqlx::query("DELETE FROM diplomacy_wars WHERE season_id=1")
+        .execute(&state.pool).await.unwrap();
+    let stale = respond_ceasefire(
+        ConnectInfo(addr), State(state.clone()), auth_headers("tok_cf2"), Path(prop_id),
+        Json(CeasefireRespondPayload { accept: true }),
+    ).await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, ?, ?, ?)")
+        .bind(fa).bind(fb).bind(&now).execute(&state.pool).await.unwrap();
+
+    assert_eq!(
+        respond_ceasefire(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_cf2"),
+            Path(prop_id),
+            Json(CeasefireRespondPayload { accept: true }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+
+    let log_cnt: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM player_logs WHERE category = 'diplomacy' AND faction_id = ?",
+    )
+    .bind(fid2)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(log_cnt, 1, "停戦応答も diplomacy ログへ記録されるべきです");
+
+    state.pool.close().await;
+    let dip_err = get_diplomacy(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+    assert_eq!(dip_err.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn ceasefire_events_notify_parties_with_names() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+
+    let u_a = insert_test_user(&state.pool, "u_cf_a", "tok_cf_a").await;
+    let u_b = insert_test_user(&state.pool, "u_cf_b", "tok_cf_b").await;
+    let u_c = insert_test_user(&state.pool, "u_cf_c", "tok_cf_c").await;
+    let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+
+    for (tok, name, cid) in [
+        ("tok_cf_a", "停戦国A", 1),
+        ("tok_cf_b", "停戦国B", 2),
+        ("tok_cf_c", "第三国C", 3),
+    ] {
+        assert_eq!(
+            create_faction(
+                ConnectInfo(addr),
+                State(state.clone()),
+                auth_headers(tok),
+                Json(CreateFactionPayload { name: name.into(), color_id: cid, x: Some(99), y: Some(cid), expected_ap_cost: None }),
+            )
+            .await
+            .status(),
+            StatusCode::CREATED
+        );
+    }
+    let fid_a: i64 = sqlx::query_scalar("SELECT id FROM factions WHERE name = '停戦国A'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let fid_b: i64 = sqlx::query_scalar("SELECT id FROM factions WHERE name = '停戦国B'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+
+    let (fa, fb) = war_pair(fid_a as u16, fid_b as u16);
+    sqlx::query(
+        "INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, ?, ?, ?)",
+    )
+    .bind(fa)
+    .bind(fb)
+    .bind(Utc::now().to_rfc3339())
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    let (tx_a, mut rx_a) = tokio::sync::mpsc::channel(16);
+    let (tx_b, mut rx_b) = tokio::sync::mpsc::channel(16);
+    let (tx_c, mut rx_c) = tokio::sync::mpsc::channel(16);
+    state.register_ws_user_sender(u_a, "tok_cf_a".to_string(), tx_a);
+    state.register_ws_user_sender(u_b, "tok_cf_b".to_string(), tx_b);
+    state.register_ws_user_sender(u_c, "tok_cf_c".to_string(), tx_c);
+    let mut bcast_rx = state.broadcast_tx.subscribe();
+
+    // 1) 停戦提案 -> 当事者 A, B にのみ送信され、第三者 C および全体ブロードキャストには流れない
+    assert_eq!(
+        propose_ceasefire(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_cf_a"),
+            Json(CeasefireProposePayload {
+                target_faction_id: fid_b,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    for rx in [&mut rx_a, &mut rx_b] {
+        let f = rx.try_recv().expect("当事者に停戦提案通知が届くべきです");
+        let ev: serde_json::Value = serde_json::from_slice(&f[1..]).unwrap();
+        assert_eq!(ev["type"], "ceasefire_proposed");
+        assert_eq!(ev["from_faction_name"], "停戦国A");
+        assert_eq!(ev["to_faction_name"], "停戦国B");
+        assert_eq!(ev["actor_user_id"], u_a);
+    }
+    assert!(rx_c.try_recv().is_err(), "第三者には停戦提案通知が届かない");
+    let f_pub_prop = bcast_rx
+        .try_recv()
+        .expect("停戦提案時は公開ログ更新シグナルのみ全体ブロードキャストされるべきです");
+    let ev_pub_prop: serde_json::Value = serde_json::from_slice(&f_pub_prop[1..]).unwrap();
+    assert_eq!(ev_pub_prop["type"], "public_log_updated");
+    assert!(bcast_rx.try_recv().is_err(), "ceasefire_proposed は全体ブロードキャストされない");
+
+    let prop_id: i64 =
+        sqlx::query_scalar("SELECT id FROM ceasefire_proposals WHERE from_faction_id = ?")
+            .bind(fid_a)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+
+    // 2) 停戦却下 -> 当事者 A, B にのみ送信され、第三者 C には届かない
+    assert_eq!(
+        respond_ceasefire(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_cf_b"),
+            Path(prop_id),
+            Json(CeasefireRespondPayload { accept: false }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    for rx in [&mut rx_a, &mut rx_b] {
+        let f = rx.try_recv().expect("当事者に停戦却下通知が届くべきです");
+        let ev: serde_json::Value = serde_json::from_slice(&f[1..]).unwrap();
+        assert_eq!(ev["type"], "ceasefire_rejected");
+        assert_eq!(ev["from_faction_name"], "停戦国A");
+        assert_eq!(ev["to_faction_name"], "停戦国B");
+        assert_eq!(ev["actor_user_id"], u_b);
+    }
+    assert!(rx_c.try_recv().is_err(), "第三者には停戦却下通知が届かない");
+    let f_pub_rej = bcast_rx
+        .try_recv()
+        .expect("停戦却下時は公開ログ更新シグナルのみ全体ブロードキャストされるべきです");
+    let ev_pub_rej: serde_json::Value = serde_json::from_slice(&f_pub_rej[1..]).unwrap();
+    assert_eq!(ev_pub_rej["type"], "public_log_updated");
+    assert!(bcast_rx.try_recv().is_err(), "ceasefire_rejected は全体ブロードキャストされない");
+
+    // 3) 再提案して停戦成立 -> ceasefire_scheduled が全体ブロードキャストされ両勢力名を含む
+    // テスト内で停戦却下直後の再提案を検証するため、却下クールダウンをリセットする
+    state.ceasefire_reject_cooldown.clear();
+    assert_eq!(
+        propose_ceasefire(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_cf_a"),
+            Json(CeasefireProposePayload {
+                target_faction_id: fid_b,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    while bcast_rx.try_recv().is_ok() {}
+    let prop_id2: i64 =
+        sqlx::query_scalar("SELECT id FROM ceasefire_proposals WHERE from_faction_id = ?")
+            .bind(fid_a)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        respond_ceasefire(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_cf_b"),
+            Path(prop_id2),
+            Json(CeasefireRespondPayload { accept: true }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let f_acc = bcast_rx.try_recv().expect("停戦成立は全体ブロードキャストされるべきです");
+    let ev_acc: serde_json::Value = serde_json::from_slice(&f_acc[1..]).unwrap();
+    assert_eq!(ev_acc["type"], "ceasefire_scheduled");
+    assert_eq!(ev_acc["from_faction_name"], "停戦国A");
+    assert_eq!(ev_acc["to_faction_name"], "停戦国B");
+    assert_eq!(ev_acc["actor_user_id"], u_b);
+}
+
+#[tokio::test]
+async fn preparation_phase_blocks_all_faction_and_diplomacy_mutations() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+
+    let _l1 = insert_test_user(&state.pool, "prep_l1", "tok_prep_l1").await;
+    let _l2 = insert_test_user(&state.pool, "prep_l2", "tok_prep_l2").await;
+    let m1 = insert_test_user(&state.pool, "prep_m1", "tok_prep_m1").await;
+    let solo = insert_test_user(&state.pool, "prep_solo", "tok_prep_solo").await;
+    let addr_for = |last_octet: u8| -> SocketAddr {
+        format!("127.0.0.{}:12345", last_octet).parse().unwrap()
+    };
+
+    create_faction(
+        ConnectInfo(addr_for(1)),
+        State(state.clone()),
+        auth_headers("tok_prep_l1"),
+        Json(CreateFactionPayload { name: "準備制限国A".into(), color_id: 1, x: Some(99), y: Some(1), expected_ap_cost: None }),
+    )
+    .await;
+    create_faction(
+        ConnectInfo(addr_for(2)),
+        State(state.clone()),
+        auth_headers("tok_prep_l2"),
+        Json(CreateFactionPayload { name: "準備制限国B".into(), color_id: 2, x: Some(99), y: Some(2), expected_ap_cost: None }),
+    )
+    .await;
+    let fid_a: i64 = sqlx::query_scalar("SELECT id FROM factions WHERE name = '準備制限国A'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let fid_b: i64 = sqlx::query_scalar("SELECT id FROM factions WHERE name = '準備制限国B'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    join_faction(
+        ConnectInfo(addr_for(3)),
+        State(state.clone()),
+        auth_headers("tok_prep_m1"),
+        Path(fid_a),
+    )
+    .await;
+
+    let now = crate::db::now_rfc3339();
+    sqlx::query("INSERT INTO faction_join_requests (faction_id, user_id, created_at) VALUES (?, ?, ?)")
+        .bind(fid_a)
+        .bind(solo)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let req_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM faction_join_requests WHERE faction_id = ? AND user_id = ?",
+    )
+    .bind(fid_a)
+    .bind(solo)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, ?, ?, ?)",
+    )
+    .bind(fid_a.min(fid_b))
+    .bind(fid_a.max(fid_b))
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO ceasefire_proposals (season_id, from_faction_id, to_faction_id, proposed_by, created_at) VALUES (1, ?, ?, ?, ?)",
+    )
+    .bind(fid_b)
+    .bind(fid_a)
+    .bind(_l2)
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    let prop_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM ceasefire_proposals WHERE from_faction_id = ? AND to_faction_id = ?",
+    )
+    .bind(fid_b)
+    .bind(fid_a)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+
+    // 準備フェーズへ移行すると、全勢力・外交操作が 403 Forbidden になること
+    *state.phase_override.write() = Some(SeasonPhase::Preparation);
+
+    assert_eq!(
+        create_faction(
+            ConnectInfo(addr_for(10)),
+            State(state.clone()),
+            auth_headers("tok_prep_solo"),
+            Json(CreateFactionPayload { name: "準備作成不可国".into(), color_id: 9, x: Some(99), y: Some(9), expected_ap_cost: None }),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        join_faction(
+            ConnectInfo(addr_for(11)),
+            State(state.clone()),
+            auth_headers("tok_prep_solo"),
+            Path(fid_a),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request_join_faction(
+            ConnectInfo(addr_for(12)),
+            State(state.clone()),
+            auth_headers("tok_prep_solo"),
+            Path(fid_a),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        accept_join_request(
+            ConnectInfo(addr_for(13)),
+            State(state.clone()),
+            auth_headers("tok_prep_l1"),
+            Path((fid_a, req_id)),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        reject_join_request(
+            ConnectInfo(addr_for(14)),
+            State(state.clone()),
+            auth_headers("tok_prep_l1"),
+            Path((fid_a, req_id)),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        leave_faction(
+            ConnectInfo(addr_for(15)),
+            State(state.clone()),
+            auth_headers("tok_prep_m1"),
+            Path(fid_a),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        kick_member(
+            ConnectInfo(addr_for(16)),
+            State(state.clone()),
+            auth_headers("tok_prep_l1"),
+            Path(fid_a),
+            Json(KickPayload { user_id: m1 }),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        update_member_permissions(
+            ConnectInfo(addr_for(17)),
+            State(state.clone()),
+            auth_headers("tok_prep_l1"),
+            Path((fid_a, m1)),
+            Json(UpdatePermissionsPayload {
+                is_vice_leader: true,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        update_faction_settings(
+            ConnectInfo(addr_for(19)),
+            State(state.clone()),
+            auth_headers("tok_prep_l1"),
+            Path(fid_a),
+            Json(FactionSettingsPayload {
+                allow_auto_paint: Some(false),
+                allow_member_declare_war: None,
+                allow_member_recolor: None,
+                join_policy: None,
+                color_id: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        update_auto_paint(
+            ConnectInfo(addr_for(20)),
+            State(state.clone()),
+            auth_headers("tok_prep_m1"),
+            Json(AutoPaintConfigPayload {
+                enabled: Some(true),
+                pct: Some(50),
+                ap_mode: None,
+                reserve_ap: None,
+                mode: None,
+                target_layers: None,
+                targets: None,
+                strategy: None,
+                strategy_faction_id: None,
+                expected_faction_id: Some(1),
+                base_version: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        propose_ceasefire(
+            ConnectInfo(addr_for(21)),
+            State(state.clone()),
+            auth_headers("tok_prep_l1"),
+            Json(CeasefireProposePayload {
+                target_faction_id: fid_b,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        respond_ceasefire(
+            ConnectInfo(addr_for(22)),
+            State(state.clone()),
+            auth_headers("tok_prep_l1"),
+            Path(prop_id),
+            Json(CeasefireRespondPayload { accept: true }),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn dissolve_faction_clears_board_chunks_diplomacy_and_notifies_members() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+
+    let u_leader = insert_test_user(&state.pool, "ds_leader", "tok_ds_leader").await;
+    let u_member = insert_test_user(&state.pool, "ds_member", "tok_ds_member").await;
+    let u_enemy = insert_test_user(&state.pool, "ds_enemy", "tok_ds_enemy").await;
+    let u_other = insert_test_user(&state.pool, "ds_other", "tok_ds_other").await;
+    let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+
+    assert_eq!(
+        create_faction(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_ds_leader"),
+            Json(CreateFactionPayload {
+                name: "解散テスト藩".into(),
+                color_id: 33,
+                x: Some(10),
+                y: Some(10),
+                expected_ap_cost: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let fid: i64 = sqlx::query_scalar("SELECT id FROM factions WHERE name = '解散テスト藩'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        join_faction(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_ds_member"),
+            Path(fid),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        create_faction(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_ds_enemy"),
+            Json(CreateFactionPayload {
+                name: "交戦相手藩".into(),
+                color_id: 34,
+                x: Some(20),
+                y: Some(20),
+                expected_ap_cost: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let fid_enemy: i64 = sqlx::query_scalar("SELECT id FROM factions WHERE name = '交戦相手藩'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+
+    // 領土・旧中核・戦争状態を設定する
+    {
+        let mut b = state.board.write();
+        let idx2 = b.idx(11, 10);
+        b.cells[idx2].faction_id = fid as u16;
+        b.cells[idx2].color_id = 33;
+        b.cells[idx2].layers = 2;
+        let idx_old = b.idx(12, 10);
+        b.cells[idx_old].old_core_faction = fid as u16;
+        b.cells[idx_old].set_old_core_ttl(5);
+    }
+    let now = Utc::now().to_rfc3339();
+    let (fa, fb) = if fid < fid_enemy {
+        (fid, fid_enemy)
+    } else {
+        (fid_enemy, fid)
+    };
+    sqlx::query(
+        "INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, ?, ?, ?)",
+    )
+    .bind(fa)
+    .bind(fb)
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    // 非勢力主による解散は 403 で拒否される
+    assert_eq!(
+        dissolve_faction(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_ds_member"),
+            Path(fid),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let mut bcast_rx = state.broadcast_tx.subscribe();
+    let res = dissolve_faction(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_ds_leader"),
+        Path(fid),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // 1) DB の勢力・メンバー・戦争がクリアされ、タイムラプス履歴は残る
+    let f_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM factions WHERE id = ?")
+        .bind(fid)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(f_cnt, 0);
+    let hist_cnt: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM faction_history WHERE faction_id = ?")
+            .bind(fid)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(hist_cnt, 1);
+    let war_cnt: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM diplomacy_wars WHERE faction_a = ? OR faction_b = ?",
+    )
+    .bind(fid)
+    .bind(fid)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(war_cnt, 0);
+    let l_fid: i64 = sqlx::query_scalar("SELECT faction_id FROM users WHERE id = ?")
+        .bind(u_leader)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let m_fid: i64 = sqlx::query_scalar("SELECT faction_id FROM users WHERE id = ?")
+        .bind(u_member)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(l_fid, 0);
+    assert_eq!(m_fid, 0);
+
+    // 2) 盤面と DB チャンクが両方クリアされる
+    {
+        let b = state.board.read();
+        assert_eq!(b.cells[b.idx(10, 10)].faction_id, 0);
+        assert_eq!(b.cells[b.idx(11, 10)].faction_id, 0);
+        assert_eq!(b.cells[b.idx(12, 10)].old_core_faction, 0);
+    }
+    let reloaded_chunks: Vec<(i64, Vec<u8>)> =
+        sqlx::query_as("SELECT chunk_id, data FROM chunks WHERE season_id = 1")
+            .fetch_all(&state.pool)
+            .await
+            .unwrap();
+    let mut reloaded_board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    for (cid, bytes) in reloaded_chunks {
+        reloaded_board.load_chunk_bytes(cid as usize, &bytes).unwrap();
+    }
+    assert_eq!(reloaded_board.cells[reloaded_board.idx(10, 10)].faction_id, 0);
+    assert_eq!(reloaded_board.cells[reloaded_board.idx(11, 10)].faction_id, 0);
+    assert_eq!(reloaded_board.cells[reloaded_board.idx(12, 10)].old_core_faction, 0);
+
+    // 3) メンバー通知は非操作者のみに保存され、イベントに dissolved / actor_user_id が含まれる
+    let m_notif_cnt: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE user_id = ? AND title = '勢力解散'",
+    )
+    .bind(u_member)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    let l_notif_cnt: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE user_id = ? AND title = '勢力解散'",
+    )
+    .bind(u_leader)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(m_notif_cnt, 1);
+    assert_eq!(l_notif_cnt, 0);
+
+    let f_ev = bcast_rx.try_recv().unwrap();
+    let ev: serde_json::Value = serde_json::from_slice(&f_ev[1..]).unwrap();
+    assert_eq!(ev["type"], "faction_deleted");
+    assert_eq!(ev["reason"], "dissolved");
+    assert_eq!(ev["actor_user_id"], u_leader);
+
+    // 4) 解放された色枠・勢力名を別ユーザーが再利用できる
+    let _ = u_enemy;
+    let _ = u_other;
+    assert_eq!(
+        create_faction(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_ds_other"),
+            Json(CreateFactionPayload {
+                name: "解散テスト藩".into(),
+                color_id: 33,
+                x: Some(10),
+                y: Some(10),
+                expected_ap_cost: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+}
+
+#[tokio::test]
+async fn ceasefire_duration_rules_validation_and_truce_creation() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+
+    // デフォルト停戦期間は 20 Tick
+    assert_eq!(state.current_game_rules().ceasefire_duration_ticks, 20);
+
+    // GameRulesConfig バリデーション確認 (0..=1000)
+    let mut valid_zero = crate::board::GameRulesConfig::default();
+    valid_zero.ceasefire_duration_ticks = 0;
+    assert!(valid_zero.validate().is_ok());
+
+    let mut valid_max = crate::board::GameRulesConfig::default();
+    valid_max.ceasefire_duration_ticks = 1000;
+    assert!(valid_max.validate().is_ok());
+
+    let mut invalid_over = crate::board::GameRulesConfig::default();
+    invalid_over.ceasefire_duration_ticks = 1001;
+    assert!(invalid_over.validate().is_err());
+
+    // 管理者 API で停戦期間を変更できること（不正値 1001 は 400、有効値 5 は 200）
+    state.cache_admin_session(
+        "adm_truce_tok".to_string(),
+        "admin".to_string(),
+        Utc::now().timestamp() + 3600,
+    ).await;
+    let mut adm_headers = HeaderMap::new();
+    adm_headers.insert("x-admin-token", HeaderValue::from_static("adm_truce_tok"));
+    let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+
+    let bad_resp = admin_update_rules_config(
+        ConnectInfo(addr),
+        State(state.clone()),
+        adm_headers.clone(),
+        Json(invalid_over),
+    )
+    .await;
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+
+    let mut rules_5 = crate::board::GameRulesConfig::default();
+    rules_5.ceasefire_duration_ticks = 5;
+    let ok_resp = admin_update_rules_config(
+        ConnectInfo(addr),
+        State(state.clone()),
+        adm_headers.clone(),
+        Json(rules_5),
+    )
+    .await;
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    assert_eq!(state.current_game_rules().ceasefire_duration_ticks, 5);
+
+    // 2勢力を作成し、戦争 → 停戦提案 → 承認で残り 5 Tick の停戦期間が作成される
+    let _u1 = insert_test_user(&state.pool, "truce_u1", "tok_truce_1").await;
+    let _u2 = insert_test_user(&state.pool, "truce_u2", "tok_truce_2").await;
+    assert_eq!(
+        create_faction(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_truce_1"),
+            Json(CreateFactionPayload { name: "停戦国A".into(), color_id: 1, x: Some(90), y: Some(1), expected_ap_cost: None }),
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        create_faction(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_truce_2"),
+            Json(CreateFactionPayload { name: "停戦国B".into(), color_id: 2, x: Some(90), y: Some(2), expected_ap_cost: None }),
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let f1: i64 = sqlx::query_scalar("SELECT id FROM factions WHERE name = '停戦国A'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let f2: i64 = sqlx::query_scalar("SELECT id FROM factions WHERE name = '停戦国B'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let (fa, fb) = crate::db::war_pair(f1 as u16, f2 as u16);
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, ?, ?, ?)")
+        .bind(fa)
+        .bind(fb)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let prop_resp = propose_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_truce_1"),
+        Json(CeasefireProposePayload { target_faction_id: f2 }),
+    )
+    .await;
+    assert_eq!(prop_resp.status(), StatusCode::OK);
+    let prop_id: i64 = sqlx::query_scalar("SELECT id FROM ceasefire_proposals WHERE from_faction_id = ? AND to_faction_id = ?")
+        .bind(f1)
+        .bind(f2)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+
+    let mut bcast_rx = state.broadcast_tx.subscribe();
+    let resp_acc = respond_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_truce_2"),
+        Path(prop_id),
+        Json(CeasefireRespondPayload { accept: true }),
+    )
+    .await;
+    assert_eq!(resp_acc.status(), StatusCode::OK);
+
+    let ev: serde_json::Value = serde_json::from_slice(&bcast_rx.try_recv().unwrap()[1..]).unwrap();
+    assert_eq!(ev["type"], "ceasefire_scheduled");
+    assert_eq!(ev["effective_in"], 30);
+    advance_ceasefires(&state, 29).await;
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM diplomacy_wars").fetch_one(&state.pool).await.unwrap(),1);
+    state.execute_manual_tick().await.unwrap();
+
+    let dip_resp = get_diplomacy(
+        ConnectInfo(addr),
+        State(state.clone()),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(dip_resp.status(), StatusCode::OK);
+    let dip_bytes = axum::body::to_bytes(dip_resp.into_body(), usize::MAX).await.unwrap();
+    let dip_json: serde_json::Value = serde_json::from_slice(&dip_bytes).unwrap();
+    let truces = dip_json["truces"].as_array().unwrap();
+    assert_eq!(truces.len(), 1);
+    assert_eq!(truces[0]["faction_a"], fa);
+    assert_eq!(truces[0]["faction_b"], fb);
+    assert_eq!(truces[0]["remaining_ticks"], 5);
+
+    // 停戦期間を 0 に設定した場合は新規停戦に truces が登録されないこと
+    state.ceasefire_accept_cooldown.clear();
+    let mut rules_0 = crate::board::GameRulesConfig::default();
+    rules_0.ceasefire_duration_ticks = 0;
+    assert_eq!(
+        admin_update_rules_config(
+            ConnectInfo(addr),
+            State(state.clone()),
+            adm_headers,
+            Json(rules_0),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    sqlx::query("DELETE FROM diplomacy_truces")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, ?, ?, ?)")
+        .bind(fa)
+        .bind(fb)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        propose_ceasefire(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_truce_1"),
+            Json(CeasefireProposePayload { target_faction_id: f2 }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let prop_id2: i64 = sqlx::query_scalar("SELECT id FROM ceasefire_proposals WHERE from_faction_id = ? AND to_faction_id = ?")
+        .bind(f1)
+        .bind(f2)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        respond_ceasefire(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_truce_2"),
+            Path(prop_id2),
+            Json(CeasefireRespondPayload { accept: true }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    advance_ceasefires(&state, 30).await;
+    let truce_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_truces")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(truce_cnt, 0, "ceasefire_duration_ticks=0 の場合は停戦期間レコードが作られないべきです");
+}
+
+#[tokio::test]
+async fn get_diplomacy_resolves_attacker_defender_and_handles_unknown_or_invalid() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+
+    let base = Utc::now();
+    let ts1 = (base - chrono::Duration::seconds(10)).to_rfc3339();
+    let ts2 = (base - chrono::Duration::seconds(20)).to_rfc3339();
+    let ts3 = (base - chrono::Duration::seconds(30)).to_rfc3339();
+    let ts4 = (base - chrono::Duration::seconds(40)).to_rfc3339();
+
+    // 1. attacker = faction_a (10)
+    // 2. attacker = faction_b (21)
+    // 3. attacker = NULL（判定不能）
+    // 4. attacker = 999（不整合値 -> NULL フォールバック）
+    for (fa, fb, att, a_cap, b_cap, ts) in [
+        (10i64, 11i64, Some(10i64), 12i64, 3i64, ts1),
+        (20, 21, Some(21), 4, 9, ts2),
+        (30, 31, None, 7, 2, ts3),
+        (40, 41, Some(999), 0, 0, ts4),
+    ] {
+        sqlx::query(
+            "INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, attacker_faction_id, faction_a_captures, faction_b_captures, started_at) VALUES (1, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(fa)
+        .bind(fb)
+        .bind(att)
+        .bind(a_cap)
+        .bind(b_cap)
+        .bind(&ts)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+
+    let resp = get_diplomacy(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let wars = json["wars"].as_array().unwrap();
+    assert_eq!(wars.len(), 4);
+
+    assert_eq!(wars[0]["faction_a"], 10);
+    assert_eq!(wars[0]["faction_b"], 11);
+    assert_eq!(wars[0]["attacker_faction_id"], 10);
+    assert_eq!(wars[0]["defender_faction_id"], 11);
+    assert_eq!(wars[0]["faction_a_captures"], 12);
+    assert_eq!(wars[0]["faction_b_captures"], 3);
+
+    assert_eq!(wars[1]["faction_a"], 20);
+    assert_eq!(wars[1]["faction_b"], 21);
+    assert_eq!(wars[1]["attacker_faction_id"], 21);
+    assert_eq!(wars[1]["defender_faction_id"], 20);
+    assert_eq!(wars[1]["faction_a_captures"], 4);
+    assert_eq!(wars[1]["faction_b_captures"], 9);
+
+    assert_eq!(wars[2]["faction_a"], 30);
+    assert_eq!(wars[2]["faction_b"], 31);
+    assert!(wars[2]["attacker_faction_id"].is_null());
+    assert!(wars[2]["defender_faction_id"].is_null());
+    assert_eq!(wars[2]["faction_a_captures"], 7);
+    assert_eq!(wars[2]["faction_b_captures"], 2);
+
+    assert_eq!(wars[3]["faction_a"], 40);
+    assert_eq!(wars[3]["faction_b"], 41);
+    assert!(wars[3]["attacker_faction_id"].is_null());
+    assert!(wars[3]["defender_faction_id"].is_null());
+    assert_eq!(wars[3]["faction_a_captures"], 0);
+    assert_eq!(wars[3]["faction_b_captures"], 0);
+}
+
+#[tokio::test]
+async fn update_auto_paint_strategy_validation_and_war_end_resets() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+
+    let uid_a = insert_test_user(&state.pool, "st_a", "tok_st_a").await;
+    let uid_a2 = insert_test_user(&state.pool, "st_a2", "tok_st_a2").await;
+    let _uid_b = insert_test_user(&state.pool, "st_b", "tok_st_b").await;
+    let _uid_c = insert_test_user(&state.pool, "st_c", "tok_st_c").await;
+    let mut ip_seq = 1u16;
+    let mut next_addr = || -> SocketAddr {
+        ip_seq += 1;
+        SocketAddr::from(([127, 0, 1, (ip_seq & 0xff) as u8], 10000))
+    };
+
+    for (tok, name, cid, x) in [
+        ("tok_st_a", "StratA", 1, 10),
+        ("tok_st_b", "StratB", 2, 40),
+        ("tok_st_c", "StratC", 3, 70),
+    ] {
+        assert_eq!(
+            create_faction(
+                ConnectInfo(next_addr()),
+                State(state.clone()),
+                auth_headers(tok),
+                Json(CreateFactionPayload {
+                    name: name.into(),
+                    color_id: cid,
+                    x: Some(x),
+                    y: Some(10),
+                    expected_ap_cost: None,
+                }),
+            )
+            .await
+            .status(),
+            StatusCode::CREATED
+        );
+    }
+    let fid_a: i64 = sqlx::query_scalar("SELECT id FROM factions WHERE name = 'StratA'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let fid_b: i64 = sqlx::query_scalar("SELECT id FROM factions WHERE name = 'StratB'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let fid_c: i64 = sqlx::query_scalar("SELECT id FROM factions WHERE name = 'StratC'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        join_faction(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_st_a2"),
+            Path(fid_a),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+
+    // 1. 平時: invade は 400、defend の自勢力/不存在勢力指定は 400、他勢力指定は 200
+    assert_eq!(
+        update_auto_paint(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_st_a"),
+            Json(AutoPaintConfigPayload {
+                enabled: Some(true),
+                pct: Some(50),
+                ap_mode: None,
+                reserve_ap: None,
+                mode: Some(crate::board::AutoPaintMode::All),
+                target_layers: Some(0),
+                targets: None,
+                strategy: Some(crate::board::AutoPaintStrategy::Invade),
+                strategy_faction_id: Some(0),
+                expected_faction_id: Some(fid_a),
+                base_version: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        update_auto_paint(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_st_a2"),
+            Json(AutoPaintConfigPayload {
+                enabled: Some(true),
+                pct: Some(50),
+                ap_mode: None,
+                reserve_ap: None,
+                mode: Some(crate::board::AutoPaintMode::All),
+                target_layers: Some(0),
+                targets: None,
+                strategy: Some(crate::board::AutoPaintStrategy::Defend),
+                strategy_faction_id: Some(fid_a),
+                expected_faction_id: Some(fid_a),
+                base_version: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        update_auto_paint(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_st_a2"),
+            Json(AutoPaintConfigPayload {
+                enabled: Some(true),
+                pct: Some(50),
+                ap_mode: None,
+                reserve_ap: None,
+                mode: Some(crate::board::AutoPaintMode::All),
+                target_layers: Some(0),
+                targets: None,
+                strategy: Some(crate::board::AutoPaintStrategy::Defend),
+                strategy_faction_id: Some(9999),
+                expected_faction_id: Some(fid_a),
+                base_version: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        update_auto_paint(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_st_a2"),
+            Json(AutoPaintConfigPayload {
+                enabled: Some(true),
+                pct: Some(50),
+                ap_mode: None,
+                reserve_ap: None,
+                mode: Some(crate::board::AutoPaintMode::All),
+                target_layers: Some(0),
+                targets: None,
+                strategy: Some(crate::board::AutoPaintStrategy::Defend),
+                strategy_faction_id: Some(fid_b),
+                expected_faction_id: Some(fid_a),
+                base_version: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+
+    // 2. A-B 開戦（1国戦争）: invade で B を指定しても単一相手のため strategy_faction_id は 0 に正規化
+    let now = Utc::now().to_rfc3339();
+    let (fa, fb) = crate::db::war_pair(fid_a as u16, fid_b as u16);
+    sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, attacker_faction_id, started_at) VALUES (1, ?, ?, ?, ?)")
+        .bind(fa).bind(fb).bind(fid_a).bind(&now).execute(&state.pool).await.unwrap();
+
+    assert_eq!(
+        update_auto_paint(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_st_a"),
+            Json(AutoPaintConfigPayload {
+                enabled: Some(true),
+                pct: Some(50),
+                ap_mode: None,
+                reserve_ap: None,
+                mode: Some(crate::board::AutoPaintMode::All),
+                target_layers: Some(1),
+                targets: None,
+                strategy: Some(crate::board::AutoPaintStrategy::Invade),
+                strategy_faction_id: Some(fid_c),
+                expected_faction_id: Some(fid_a),
+                base_version: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let one_war_res = update_auto_paint(
+        ConnectInfo(next_addr()),
+        State(state.clone()),
+        auth_headers("tok_st_a"),
+        Json(AutoPaintConfigPayload {
+            enabled: Some(true),
+            pct: Some(50),
+            ap_mode: None,
+            reserve_ap: None,
+            mode: Some(crate::board::AutoPaintMode::All),
+            target_layers: Some(1),
+            targets: None,
+            strategy: Some(crate::board::AutoPaintStrategy::Invade),
+            strategy_faction_id: Some(fid_b),
+            expected_faction_id: Some(fid_a),
+            base_version: None,
+        }),
+    )
+    .await;
+    assert_eq!(one_war_res.status(), StatusCode::OK);
+    let one_war_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(one_war_res.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(one_war_json["auto_paint_strategy"], "invade");
+    assert_eq!(one_war_json["auto_paint_strategy_faction_id"], 0);
+
+    // 3. A-C 開戦（2国戦争）: invade + fid_b 指定がそのまま保存され get_me に反映される
+    let (fa2, fc2) = crate::db::war_pair(fid_a as u16, fid_c as u16);
+    sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, attacker_faction_id, started_at) VALUES (1, ?, ?, ?, ?)")
+        .bind(fa2).bind(fc2).bind(fid_a).bind(&now).execute(&state.pool).await.unwrap();
+
+    let two_war_res = update_auto_paint(
+        ConnectInfo(next_addr()),
+        State(state.clone()),
+        auth_headers("tok_st_a"),
+        Json(AutoPaintConfigPayload {
+            enabled: Some(true),
+            pct: Some(50),
+            ap_mode: None,
+            reserve_ap: None,
+            mode: Some(crate::board::AutoPaintMode::All),
+            target_layers: Some(1),
+            targets: None,
+            strategy: Some(crate::board::AutoPaintStrategy::Invade),
+            strategy_faction_id: Some(fid_b),
+            expected_faction_id: Some(fid_a),
+            base_version: None,
+        }),
+    )
+    .await;
+    assert_eq!(two_war_res.status(), StatusCode::OK);
+    let me_res = get_me(ConnectInfo(next_addr()), State(state.clone()), auth_headers("tok_st_a")).await;
+    let me_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(me_res.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(me_json["auto_paint_strategy"], "invade");
+    assert_eq!(me_json["auto_paint_strategy_faction_id"], fid_b);
+
+    // 4. B と停戦承諾 → st_a は C との戦争が残るため invade 維持 + 対象のみ 0 にクリア、st_a2 の defend は維持
+    assert_eq!(
+        propose_ceasefire(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_st_a"),
+            Json(CeasefireProposePayload { target_faction_id: fid_b }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let prop_ab: i64 = sqlx::query_scalar(
+        "SELECT id FROM ceasefire_proposals WHERE from_faction_id = ? AND to_faction_id = ?",
+    )
+    .bind(fid_a)
+    .bind(fid_b)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        respond_ceasefire(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_st_b"),
+            Path(prop_ab),
+            Json(CeasefireRespondPayload { accept: true }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    advance_ceasefires(&state, 30).await;
+    let (st_after_ab, tgt_after_ab): (String, i64) = sqlx::query_as(
+        "SELECT auto_paint_strategy, auto_paint_strategy_faction_id FROM users WHERE id = ?",
+    )
+    .bind(uid_a)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(st_after_ab, "invade");
+    assert_eq!(tgt_after_ab, 0);
+
+    let (def_st_ab, def_tgt_ab): (String, i64) = sqlx::query_as(
+        "SELECT auto_paint_strategy, auto_paint_strategy_faction_id FROM users WHERE id = ?",
+    )
+    .bind(uid_a2)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(def_st_ab, "defend");
+    assert_eq!(def_tgt_ab, fid_b);
+
+    // 5. C とも停戦承諾 → 戦争相手 0 になり st_a は default / 0 へ自動リセット（st_a2 の defend は維持）
+    assert_eq!(
+        propose_ceasefire(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_st_a"),
+            Json(CeasefireProposePayload { target_faction_id: fid_c }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let prop_ac: i64 = sqlx::query_scalar(
+        "SELECT id FROM ceasefire_proposals WHERE from_faction_id = ? AND to_faction_id = ?",
+    )
+    .bind(fid_a)
+    .bind(fid_c)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        respond_ceasefire(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_st_c"),
+            Path(prop_ac),
+            Json(CeasefireRespondPayload { accept: true }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    advance_ceasefires(&state, 30).await;
+    let (st_after_ac, tgt_after_ac): (String, i64) = sqlx::query_as(
+        "SELECT auto_paint_strategy, auto_paint_strategy_faction_id FROM users WHERE id = ?",
+    )
+    .bind(uid_a)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(st_after_ac, "default");
+    assert_eq!(tgt_after_ac, 0);
+
+    // 6. B と再戦・invade 設定中に B を解散滅亡させる → st_a は default / 0 へ、st_a2 の defend は維持しつつ target=0 へクリア
+    sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, attacker_faction_id, started_at) VALUES (1, ?, ?, ?, ?)")
+        .bind(fa).bind(fb).bind(fid_a).bind(&now).execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE users SET auto_paint_strategy = 'invade', auto_paint_strategy_faction_id = ? WHERE id = ?")
+        .bind(fid_b).bind(uid_a).execute(&state.pool).await.unwrap();
+    {
+        let mut tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+        crate::db::dissolve_faction_in_tx(&mut tx, 1, fid_b).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    let (st_after_dis, tgt_after_dis): (String, i64) = sqlx::query_as(
+        "SELECT auto_paint_strategy, auto_paint_strategy_faction_id FROM users WHERE id = ?",
+    )
+    .bind(uid_a)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(st_after_dis, "default");
+    assert_eq!(tgt_after_dis, 0);
+
+    let (def_st_dis, def_tgt_dis): (String, i64) = sqlx::query_as(
+        "SELECT auto_paint_strategy, auto_paint_strategy_faction_id FROM users WHERE id = ?",
+    )
+    .bind(uid_a2)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(def_st_dis, "defend");
+    assert_eq!(def_tgt_dis, 0);
+
+    // 7. C と再戦・invade/defend 設定中に C を併合消滅させる → st_a は default / 0 へ、st_a2 の defend は維持しつつ target=0 へクリア
+    sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, attacker_faction_id, started_at) VALUES (1, ?, ?, ?, ?)")
+        .bind(fa2).bind(fc2).bind(fid_a).bind(&now).execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE users SET auto_paint_strategy = 'invade', auto_paint_strategy_faction_id = ? WHERE id = ?")
+        .bind(fid_c).bind(uid_a).execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE users SET auto_paint_strategy = 'defend', auto_paint_strategy_faction_id = ? WHERE id = ?")
+        .bind(fid_c).bind(uid_a2).execute(&state.pool).await.unwrap();
+    {
+        let mut tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+        crate::db::annex_faction_in_tx(&mut tx, 1, fid_c, fid_a)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let (st_after_anx, tgt_after_anx): (String, i64) = sqlx::query_as(
+        "SELECT auto_paint_strategy, auto_paint_strategy_faction_id FROM users WHERE id = ?",
+    )
+    .bind(uid_a)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(st_after_anx, "default");
+    assert_eq!(tgt_after_anx, 0);
+
+    let (def_st_anx, def_tgt_anx): (String, i64) = sqlx::query_as(
+        "SELECT auto_paint_strategy, auto_paint_strategy_faction_id FROM users WHERE id = ?",
+    )
+    .bind(uid_a2)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(def_st_anx, "defend");
+    assert_eq!(def_tgt_anx, 0);
+
+    // 8. 2国戦争（B・C）で「侵攻: B」を設定中、Cと停戦してBのみ（1勢力）になった際に strategy_faction_id が 0 へ正規化されること
+    sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, attacker_faction_id, started_at) VALUES (1, ?, ?, ?, ?)")
+        .bind(fa).bind(fb).bind(fid_a).bind(&now).execute(&state.pool).await.unwrap();
+    // 解散済みの C の代わりに新勢力 D を立てて A-D 開戦
+    let uid_d = insert_test_user(&state.pool, "st_d", "tok_st_d").await;
+    assert_eq!(
+        create_faction(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_st_d"),
+            Json(CreateFactionPayload {
+                name: "StratD".into(),
+                color_id: 4,
+                x: Some(80),
+                y: Some(10),
+                expected_ap_cost: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let fid_d: i64 = sqlx::query_scalar("SELECT id FROM factions WHERE name = 'StratD'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let (fa_d, fd_a) = crate::db::war_pair(fid_a as u16, fid_d as u16);
+    sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, attacker_faction_id, started_at) VALUES (1, ?, ?, ?, ?)")
+        .bind(fa_d).bind(fd_a).bind(fid_a).bind(&now).execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE users SET auto_paint_strategy = 'invade', auto_paint_strategy_faction_id = ? WHERE id = ?")
+        .bind(fid_b).bind(uid_a).execute(&state.pool).await.unwrap();
+    // A-D 停戦 → Aの残存戦争は B のみ（1件）になるため strategy='invade' 維持で strategy_faction_id=0 に正規化
+    assert_eq!(
+        propose_ceasefire(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_st_a"),
+            Json(CeasefireProposePayload { target_faction_id: fid_d }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let prop_ad: i64 = sqlx::query_scalar(
+        "SELECT id FROM ceasefire_proposals WHERE from_faction_id = ? AND to_faction_id = ?",
+    )
+    .bind(fid_a)
+    .bind(fid_d)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        respond_ceasefire(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_st_d"),
+            Path(prop_ad),
+            Json(CeasefireRespondPayload { accept: true }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    advance_ceasefires(&state, 30).await;
+    let (st_one_war, tgt_one_war): (String, i64) = sqlx::query_as(
+        "SELECT auto_paint_strategy, auto_paint_strategy_faction_id FROM users WHERE id = ?",
+    )
+    .bind(uid_a)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(st_one_war, "invade");
+    assert_eq!(tgt_one_war, 0);
+
+    // 9. 無所属ユーザーは enabled: false でも strategy: Defend を保存すると 400 になること
+    let _uid_unaff = insert_test_user(&state.pool, "st_unaff", "tok_st_unaff").await;
+    let _ = uid_d;
+    assert_eq!(
+        update_auto_paint(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_st_unaff"),
+            Json(AutoPaintConfigPayload {
+                enabled: Some(false),
+                pct: Some(50),
+                ap_mode: None,
+                reserve_ap: None,
+                mode: Some(crate::board::AutoPaintMode::All),
+                target_layers: Some(0),
+                targets: None,
+                strategy: Some(crate::board::AutoPaintStrategy::Defend),
+                strategy_faction_id: Some(fid_a),
+                expected_faction_id: Some(0),
+                base_version: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // 10. 通常モードで defend（対象勢力指定あり）を保存した後、範囲モード（targeted）へ切替・保存しても通常用方針が保持され、
+    //     さらに範囲モードのリクエスト内に strategy 指定が含まれていても既存方針は上書きされないこと
+    sqlx::query("UPDATE users SET auto_paint_strategy = 'defend', auto_paint_strategy_faction_id = ? WHERE id = ?")
+        .bind(fid_d).bind(uid_a).execute(&state.pool).await.unwrap();
+    let targeted_res = update_auto_paint(
+        ConnectInfo(next_addr()),
+        State(state.clone()),
+        auth_headers("tok_st_a"),
+        Json(AutoPaintConfigPayload {
+            enabled: Some(true),
+            pct: Some(50),
+            ap_mode: None,
+            reserve_ap: None,
+            mode: Some(crate::board::AutoPaintMode::Targeted),
+            target_layers: Some(0),
+            targets: Some((crate::board::AutoPaintTargets {
+                rects: vec![crate::board::AutoPaintRect {
+                    x1: 10,
+                    y1: 10,
+                    x2: 11,
+                    y2: 11,
+                    color_id: None,
+                }],
+                cells: vec![],
+            }).into()),
+            strategy: None,
+            strategy_faction_id: None,
+            expected_faction_id: Some(fid_a),
+            base_version: None,
+        }),
+    )
+    .await;
+    assert_eq!(targeted_res.status(), StatusCode::OK);
+    let targeted_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(targeted_res.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(targeted_json["auto_paint_mode"], "targeted");
+    assert_eq!(targeted_json["auto_paint_strategy"], "defend");
+    assert_eq!(targeted_json["auto_paint_strategy_faction_id"], fid_d);
+
+    let targeted_override_attempt = update_auto_paint(
+        ConnectInfo(next_addr()),
+        State(state.clone()),
+        auth_headers("tok_st_a"),
+        Json(AutoPaintConfigPayload {
+            enabled: Some(true),
+            pct: Some(50),
+            ap_mode: None,
+            reserve_ap: None,
+            mode: Some(crate::board::AutoPaintMode::Targeted),
+            target_layers: Some(0),
+            targets: None,
+            strategy: Some(crate::board::AutoPaintStrategy::Default),
+            strategy_faction_id: Some(0),
+            expected_faction_id: Some(fid_a),
+            base_version: None,
+        }),
+    )
+    .await;
+    assert_eq!(targeted_override_attempt.status(), StatusCode::OK);
+    let (kept_st, kept_fid): (String, i64) = sqlx::query_as(
+        "SELECT auto_paint_strategy, auto_paint_strategy_faction_id FROM users WHERE id = ?",
+    )
+    .bind(uid_a)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(kept_st, "defend");
+    assert_eq!(kept_fid, fid_d);
+}
+
+#[tokio::test]
+async fn secede_from_faction_creates_new_faction_updates_board_starts_war_and_enforces_guards() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+
+    let leader = insert_test_user(&state.pool, "sec_leader", "tok_sec_l").await;
+    let rebel = insert_test_user(&state.pool, "sec_rebel", "tok_sec_r").await;
+    let bystander = insert_test_user(&state.pool, "sec_bystander", "tok_sec_b").await;
+    let addr_l: SocketAddr = "198.51.100.11:12345".parse().unwrap();
+    let addr_r: SocketAddr = "198.51.100.12:12345".parse().unwrap();
+    let addr_b: SocketAddr = "198.51.100.13:12345".parse().unwrap();
+
+    // 勢力設立 (10,10)
+    assert_eq!(
+        create_faction(
+            ConnectInfo(addr_l),
+            State(state.clone()),
+            auth_headers("tok_sec_l"),
+            Json(CreateFactionPayload {
+                name: "本国藩".into(),
+                color_id: 2,
+                x: Some(10),
+                y: Some(10),
+                expected_ap_cost: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let orig_fid: i64 = sqlx::query_scalar("SELECT faction_id FROM users WHERE id = ?")
+        .bind(leader)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        join_faction(
+            ConnectInfo(addr_r),
+            State(state.clone()),
+            auth_headers("tok_sec_r"),
+            Path(orig_fid),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        join_faction(
+            ConnectInfo(addr_b),
+            State(state.clone()),
+            auth_headers("tok_sec_b"),
+            Path(orig_fid),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+
+    // rebel 用に中核1マス(11,10, 層4)＋非中核5マス(12..=16, 10, 層3)を配置
+    {
+        let mut b = state.board.write();
+        let idx_c = b.idx(11, 10);
+        b.cells[idx_c].faction_id = orig_fid as u16;
+        b.cells[idx_c].color_id = 2;
+        b.cells[idx_c].layers = 4;
+        b.cells[idx_c].set_core(true);
+        b.set_painter_in_place(11, 10, rebel as u32);
+        b.mark_chunk_dirty(11, 10);
+        for x in 12usize..=16 {
+            let idx = b.idx(x, 10);
+            b.cells[idx].faction_id = orig_fid as u16;
+            b.cells[idx].color_id = 2;
+            b.cells[idx].layers = 3;
+            b.set_painter_in_place(x, 10, rebel as u32);
+            b.mark_chunk_dirty(x, 10);
+        }
+    }
+    state.flush_dirty_chunks().await.unwrap();
+    sqlx::query("UPDATE factions SET territory_count = 7, core_count = 2 WHERE id = ?")
+        .bind(orig_fid)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let sid = state.current_season_id();
+    let (min_pct, max_pct) = {
+        let rules = state.current_game_rules();
+        (rules.secession_territory_min_pct, rules.secession_territory_max_pct)
+    };
+    let confirm_l = crate::api::secession::secession_confirmation_token("tok_sec_l", sid, leader, orig_fid, min_pct, max_pct);
+    let confirm_b = crate::api::secession::secession_confirmation_token("tok_sec_b", sid, bystander, orig_fid, min_pct, max_pct);
+    let confirm_r = crate::api::secession::secession_confirmation_token("tok_sec_r", sid, rebel, orig_fid, min_pct, max_pct);
+
+    // 1) 勢力主は独立拒否 (400)
+    assert_eq!(
+        secede_from_faction(
+            ConnectInfo(addr_l),
+            State(state.clone()),
+            auth_headers("tok_sec_l"),
+            Path(orig_fid),
+            Json(SecedePayload {
+                name: "違法独立".into(),
+                expected_ap_cost: Some(500),
+                color_id: 9,
+                confirmation_token: Some(confirm_l),
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // キャッシュだけに残ったセッションでは別利用者のAPを返さない。
+    let preview_uid = state.resolve_active_user_session("tok_sec_b").await.unwrap();
+    state.cache_user_session("stale_preview".into(), preview_uid, Utc::now().timestamp() + 3600);
+    let stale = preview_secession(
+        ConnectInfo(addr_b), State(state.clone()), auth_headers("stale_preview"), Path(orig_fid),
+    ).await;
+    assert_eq!(stale.status(), StatusCode::UNAUTHORIZED);
+    {
+        let _writing = state.action_mutex.lock().await;
+        let unstable = preview_secession(
+            ConnectInfo(addr_b), State(state.clone()), auth_headers("tok_sec_b"), Path(orig_fid),
+        ).await;
+        assert_eq!(unstable.status(), StatusCode::CONFLICT);
+    }
+
+    // 評価が盤面読み取りを待つ間に、盤面世代を変えず領土割合だけを更新する。
+    {
+        let board = state.board.clone();
+        let (ready, locked) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let hold = tokio::task::spawn_blocking(move || {
+            let _guard = board.write();
+            ready.send(()).unwrap();
+            wait.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        });
+        locked.await.unwrap();
+        let permits = state.encirclement_diag_sem.available_permits();
+        let before = state.current_game_rules().secession_territory_min_pct;
+        let preview = preview_secession(
+            ConnectInfo(addr_b), State(state.clone()), auth_headers("tok_sec_b"), Path(orig_fid),
+        );
+        let change = async {
+            while state.encirclement_diag_sem.available_permits() == permits {
+                tokio::task::yield_now().await;
+            }
+            state.game_rules.write().secession_territory_min_pct = before + 1;
+            release.send(()).unwrap();
+        };
+        let (response, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(preview, change)
+        }).await.unwrap();
+        hold.await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        state.game_rules.write().secession_territory_min_pct = before;
+    }
+
+    // 2) 記録マス0の bystander はプレビュー不可・実行 400
+    let prev_b = preview_secession(
+        ConnectInfo(addr_b),
+        State(state.clone()),
+        auth_headers("tok_sec_b"),
+        Path(orig_fid),
+    )
+    .await;
+    assert_eq!(prev_b.status(), StatusCode::OK);
+    let prev_b_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(prev_b.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(prev_b_json["can_secede"], false);
+    assert_eq!(prev_b_json["secedable_cells"], 0);
+
+    assert_eq!(
+        secede_from_faction(
+            ConnectInfo(addr_b),
+            State(state.clone()),
+            auth_headers("tok_sec_b"),
+            Path(orig_fid),
+            Json(SecedePayload {
+                name: "無マス独立".into(),
+                expected_ap_cost: Some(500),
+                color_id: 9,
+                confirmation_token: Some(confirm_b.clone()),
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // 3) 既存色重複は 409 Conflict
+    assert_eq!(
+        secede_from_faction(
+            ConnectInfo(addr_r),
+            State(state.clone()),
+            auth_headers("tok_sec_r"),
+            Path(orig_fid),
+            Json(SecedePayload {
+                name: "反乱軍".into(),
+                expected_ap_cost: Some(500),
+                color_id: 2,
+                confirmation_token: Some(confirm_r.clone()),
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+
+    // 4) rebel プレビュー確認 & 正常分離独立（分離独立前に自動塗り設定を入れておき、独立後にリセットされることも検証）
+    sqlx::query(
+        "UPDATE users SET auto_paint_enabled = 1, auto_paint_mode = 'targeted', auto_paint_targets = '{\"rects\":[{\"x1\":10,\"y1\":10,\"x2\":12,\"y2\":12}],\"cells\":[]}', auto_paint_strategy = 'invade', auto_paint_strategy_faction_id = 99 WHERE id = ?",
+    )
+    .bind(rebel)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    // 地盤・期間を満たしてもAP不足なら直接実行できず、所属と残高は維持される。
+    state.game_rules.write().secession_min_cluster = 6;
+    sqlx::query("UPDATE membership_clock SET ticks = ticks + 30")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE users SET ap = 499 WHERE id = ?")
+        .bind(rebel).execute(&state.pool).await.unwrap();
+    let denied = secede_from_faction(
+        ConnectInfo(addr_r),
+        State(state.clone()),
+        auth_headers("tok_sec_r"),
+        Path(orig_fid),
+        Json(SecedePayload {
+            name: "独立連邦".into(),
+            expected_ap_cost: Some(500),
+            color_id: 18,
+            confirmation_token: Some(confirm_r.clone()),
+        }),
+    ).await;
+    assert_eq!(denied.status(), StatusCode::CONFLICT);
+    let unchanged: (i64, i64) = sqlx::query_as("SELECT faction_id, ap FROM users WHERE id = ?")
+        .bind(rebel).fetch_one(&state.pool).await.unwrap();
+    assert_eq!(unchanged, (orig_fid, 499));
+
+    // 独立後の塗り検証用に100 AP残す。
+    sqlx::query("UPDATE users SET ap = 600 WHERE id = ?")
+        .bind(rebel).execute(&state.pool).await.unwrap();
+    let prev_r = preview_secession(
+        ConnectInfo(addr_r),
+        State(state.clone()),
+        auth_headers("tok_sec_r"),
+        Path(orig_fid),
+    )
+    .await;
+    assert_eq!(prev_r.status(), StatusCode::OK);
+    let prev_r_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(prev_r.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(prev_r_json["largest_cluster"], 6);
+    assert_eq!(prev_r_json["membership_ticks"], 30);
+    assert_eq!(prev_r_json["can_secede"], true);
+    assert_eq!(prev_r_json["secedable_cells"], 6);
+    assert_eq!(prev_r_json["secession_min_pct"], 25);
+    assert_eq!(prev_r_json["secession_max_pct"], 75);
+    assert_eq!(prev_r_json["estimated_min_secede_cells"], 2);
+    assert_eq!(prev_r_json["estimated_max_secede_cells"], 5);
+    assert_eq!(prev_r_json["fixed_core_count"], 1);
+    assert_eq!(prev_r_json["origin_would_extinct"], false);
+
+    // 残高は十分でも、表示後に消費APが変わった場合は再確認が必要。
+    assert_eq!(prev_r_json["secession_ap_cost"], 500);
+    let prev_r_token = prev_r_json["confirmation_token"].as_str().unwrap().to_string();
+    assert_eq!(prev_r_token, confirm_r);
+
+    state.game_rules.write().secession_ap_cost = 501;
+    for expected_ap_cost in [Some(500), None] {
+        let response = secede_from_faction(
+            ConnectInfo(addr_r), State(state.clone()), auth_headers("tok_sec_r"), Path(orig_fid),
+            Json(SecedePayload {
+                name: "独立連邦".into(),
+                color_id: 18,
+                expected_ap_cost,
+                confirmation_token: Some(prev_r_token.clone()),
+            }),
+        ).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let unchanged: (i64, i64) = sqlx::query_as("SELECT faction_id, ap FROM users WHERE id = ?")
+            .bind(rebel).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(unchanged, (orig_fid, 600));
+    }
+    state.game_rules.write().secession_ap_cost = 500;
+
+    // 非アクティブフェーズ中はプレビューAPIも can_secede=false と理由を返すこと
+    for (phase, expected_reason) in [
+        (SeasonPhase::Preparation, "準備フェーズ中は分離独立できません"),
+        (SeasonPhase::Frozen, "凍結フェーズ中は分離独立できません"),
+    ] {
+        *state.phase_override.write() = Some(phase);
+        let prev_locked = preview_secession(
+            ConnectInfo(addr_r),
+            State(state.clone()),
+            auth_headers("tok_sec_r"),
+            Path(orig_fid),
+        )
+        .await;
+        assert_eq!(prev_locked.status(), StatusCode::OK);
+        let prev_locked_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(prev_locked.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(prev_locked_json["can_secede"], false);
+        assert_eq!(prev_locked_json["block_reason"], expected_reason);
+    }
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+
+    let mut bcast_rx = state.broadcast_tx.subscribe();
+    let sec_resp = secede_from_faction(
+        ConnectInfo(addr_r),
+        State(state.clone()),
+        auth_headers("tok_sec_r"),
+        Path(orig_fid),
+        Json(SecedePayload {
+            name: "独立連邦".into(),
+            expected_ap_cost: Some(500),
+            color_id: 18,
+            confirmation_token: Some(prev_r_token),
+        }),
+    )
+    .await;
+    assert_eq!(sec_resp.status(), StatusCode::CREATED);
+    let sec_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(sec_resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let new_fid = sec_json["id"].as_i64().unwrap();
+    let remaining_ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = ?")
+        .bind(rebel).fetch_one(&state.pool).await.unwrap();
+    assert_eq!(remaining_ap, 100);
+    let seceded_cells = sec_json["seceded_cells"].as_i64().unwrap();
+    assert!((2..=5).contains(&seceded_cells), "seceded_cells={}", seceded_cells);
+    assert_eq!(sec_json["war_declared"], true);
+    assert_eq!(sec_json["origin_extinct"], false);
+
+    // 分離独立後は旧勢力の自動塗り設定がすべて安全にリセットされていること
+    let (ap_en, ap_mode, ap_targets, ap_strat, ap_sfid): (i64, String, String, String, i64) =
+        sqlx::query_as(
+            "SELECT auto_paint_enabled, auto_paint_mode, auto_paint_targets, auto_paint_strategy, auto_paint_strategy_faction_id FROM users WHERE id = ?",
+        )
+        .bind(rebel)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(ap_en, 0);
+    assert_eq!(ap_mode, "all");
+    assert_eq!(ap_targets, "{}");
+    assert_eq!(ap_strat, "default");
+    assert_eq!(ap_sfid, 0);
+
+    // 新勢力のパラメータ（初期中核使用済み・保護期間0）確認＆元勢力の防衛参戦で保護も解除されること
+    let (init_used, prot, terr, cores): (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT initial_core_used, protection_remaining_ticks, territory_count, core_count FROM factions WHERE id = ?",
+    )
+    .bind(new_fid)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        init_used,
+        state
+            .current_game_rules()
+            .initial_core_quota
+            .max(crate::board::MAX_INITIAL_CORE_QUOTA) as i64
+    );
+    assert_eq!(prot, 0);
+    assert_eq!(terr, seceded_cells);
+    assert!(cores >= 1);
+    let orig_prot: i64 = sqlx::query_scalar("SELECT protection_remaining_ticks FROM factions WHERE id = ?")
+        .bind(orig_fid)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(orig_prot, 0, "分離独立時は元勢力も防衛参戦により保護が解除される");
+
+    let faction_logs: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+        "SELECT user_id, target_faction_id, visibility, summary FROM player_logs
+         WHERE season_id = 1 AND category = 'faction' AND faction_id = ?",
+    )
+    .bind(new_fid)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        faction_logs,
+        vec![(
+            rebel,
+            orig_fid,
+            crate::db::LOG_VISIBILITY_PUBLIC,
+            "勢力「本国藩」から勢力「独立連邦」が独立した".into(),
+        )]
+    );
+
+    let sec_log_summary: String = sqlx::query_scalar(
+        "SELECT summary FROM player_logs WHERE category = 'diplomacy' AND faction_id = ? ORDER BY id DESC LIMIT 1",
+    )
+    .bind(new_fid)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        sec_log_summary,
+        format!(
+            "勢力「本国藩」から {} マスで分離独立し、勢力「独立連邦」を設立して開戦した",
+            seceded_cells
+        )
+    );
+    assert!(!sec_log_summary.contains("うち中核") && !sec_log_summary.contains("をもって"));
+
+    // 盤面反映確認（新勢力に持ち出されたマスは層数1へリセット＆塗りプレイヤー維持、残余分は塗り記録クリア）
+    {
+        let b = state.board.read();
+        let mut moved_cnt = 0;
+        let mut cleared_rem_cnt = 0;
+        for x in 11usize..=16 {
+            let c = b.cells[b.idx(x, 10)];
+            if c.faction_id == new_fid as u16 {
+                moved_cnt += 1;
+                assert_eq!(c.color_id, 18);
+                assert_eq!(c.layers, 1);
+                assert_eq!(b.painter_at(x, 10), rebel as u32);
+            } else {
+                assert_eq!(c.faction_id, orig_fid as u16);
+                assert_eq!(b.painter_at(x, 10), 0);
+                cleared_rem_cnt += 1;
+            }
+        }
+        assert_eq!(moved_cnt as i64, seceded_cells);
+        assert_eq!(cleared_rem_cnt as i64, 6 - seceded_cells);
+    }
+
+    // 元勢力との自動開戦レコード確認
+    let (fa, fb) = war_pair(new_fid as u16, orig_fid as u16);
+    let att_fid: i64 = sqlx::query_scalar(
+        "SELECT attacker_faction_id FROM diplomacy_wars WHERE season_id = 1 AND faction_a = ? AND faction_b = ?",
+    )
+    .bind(fa)
+    .bind(fb)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(att_fid, new_fid);
+
+    // イベント配信確認
+    let mut saw_seceded = false;
+    let mut saw_war = false;
+    while let Ok(frame) = bcast_rx.try_recv() {
+        if frame.first() == Some(&crate::protocol::OP_SERVER_EVENT_JSON) {
+            let ev: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+            if ev["type"] == "faction_seceded" {
+                saw_seceded = true;
+            } else if ev["type"] == "war_declared" && ev["attacker_faction_id"] == new_fid {
+                saw_war = true;
+            }
+        }
+    }
+    assert!(saw_seceded && saw_war);
+
+    // 管理者が後から initial_core_quota を最大値 (1000) へ引き上げても、分離独立勢力には初期中核枠が復活しないこと
+    {
+        let prev_rules = state.current_game_rules();
+        let mut raised_rules = prev_rules;
+        raised_rules.initial_core_quota = crate::board::MAX_INITIAL_CORE_QUOTA;
+        *state.game_rules.write() = raised_rules;
+
+        let core_x = {
+            let mut b = state.board.write();
+            let cx = (11usize..=16)
+                .find(|&x| {
+                    let c = b.cells[b.idx(x, 10)];
+                    c.faction_id == new_fid as u16 && c.is_core()
+                })
+                .expect("分離独立勢力の中核マスが見つかりません");
+            let target_idx = b.idx(cx, 11);
+            b.cells[target_idx].terrain = 1;
+            b.cells[target_idx].faction_id = 0;
+            b.cells[target_idx].set_core(false);
+            b.cells[target_idx].old_core_faction = 0;
+            b.cells[target_idx].set_old_core_ttl(0);
+            b.mark_chunk_dirty(cx, 11);
+            cx
+        };
+
+        let reply = crate::ws::process_cell_action_for_user(
+            &state,
+            "127.0.0.1",
+            rebel,
+            crate::protocol::ClientActionMsg {
+                x: core_x as u16,
+                y: 11,
+                mode: crate::board::ActionMode::Paint,
+                color_id: 18,
+                confirm_war: None, expected_faction_id: None, condition: None,
+            },
+        )
+        .await;
+        assert_eq!(reply.first().copied(), Some(crate::protocol::OP_SERVER_ACTION_RESULT));
+        assert_eq!(reply.get(1).copied(), Some(crate::protocol::STATUS_OK));
+
+        {
+            let b = state.board.read();
+            let painted = b.cells[b.idx(core_x, 11)];
+            assert_eq!(painted.faction_id, new_fid as u16);
+            assert!(
+                !painted.is_core(),
+                "initial_core_quota 引き上げ後でも分離独立勢力の中核隣接空き地は即時中核化されないべきです"
+            );
+        }
+        let used_after_paint: i64 =
+            sqlx::query_scalar("SELECT initial_core_used FROM factions WHERE id = ?")
+                .bind(new_fid)
+                .fetch_one(&state.pool)
+                .await
+                .unwrap();
+        assert_eq!(used_after_paint, crate::board::MAX_INITIAL_CORE_QUOTA as i64);
+
+        *state.game_rules.write() = prev_rules;
+    }
+
+    // クールダウン中は同ユーザーの新規勢力設立が 429 になること
+    let _ = dissolve_faction(
+        ConnectInfo(addr_r),
+        State(state.clone()),
+        auth_headers("tok_sec_r"),
+        Path(new_fid),
+    )
+    .await;
+    assert_eq!(
+        create_faction(
+            ConnectInfo(addr_r),
+            State(state.clone()),
+            auth_headers("tok_sec_r"),
+            Json(CreateFactionPayload {
+                name: "連続設立".into(),
+                color_id: 21,
+                x: Some(50),
+                y: Some(50),
+                expected_ap_cost: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
+async fn get_diplomacy_caches_public_data_and_invalidates_on_ceasefire_mutation() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(3);
+    let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let now = Utc::now().to_rfc3339();
+    let season_id = state.current_season_id();
+
+    for (uid, uname, tok, fid, fname, cid) in [
+        (1i64, "dip_a", "tok_dip_a", 1i64, "外交A", 1i64),
+        (2i64, "dip_b", "tok_dip_b", 2i64, "外交B", 2i64),
+    ] {
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, ap, faction_id, created_at) VALUES (?, ?, 'h', 30, ?, ?)",
+        )
+        .bind(uid)
+        .bind(uname)
+        .bind(fid)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sessions (token, user_id, expires_at_unix, created_at) VALUES (?, ?, unixepoch('2099-01-01T00:00:00Z'), ?)",
+        )
+        .bind(hash_session_token(tok))
+        .bind(uid)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(fid)
+        .bind(season_id)
+        .bind(fname)
+        .bind(cid)
+        .bind(uid)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at) VALUES (?, ?, 0, ?)",
+        )
+        .bind(fid)
+        .bind(uid)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, attacker_faction_id, started_at) VALUES (?, 1, 2, 1, ?)",
+    )
+    .bind(season_id)
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    let addr: SocketAddr = "127.0.0.1:12347".parse().unwrap();
+    let resp1 = get_diplomacy(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+    assert_eq!(resp1.status(), StatusCode::OK);
+    assert!(state.diplomacy_cache.read().is_some(), "初回取得後は外交公開キャッシュが保持されるべき");
+    let cached_at_1 = state.diplomacy_cache.read().as_ref().unwrap().cached_at;
+
+    let resp2 = get_diplomacy(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let cached_at_2 = state.diplomacy_cache.read().as_ref().unwrap().cached_at;
+    assert_eq!(cached_at_1, cached_at_2, "TTL 内の再取得はキャッシュを再利用するべき");
+
+    let prop_resp = propose_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_dip_a"),
+        Json(crate::api::diplomacy::CeasefireProposePayload {
+            target_faction_id: 2,
+        }),
+    )
+    .await;
+    assert_eq!(prop_resp.status(), StatusCode::OK);
+    assert!(
+        state.diplomacy_cache.read().is_none(),
+        "停戦提案コミット後は外交公開キャッシュが無効化されるべき"
+    );
+    let resp3 = get_diplomacy(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+    assert_eq!(resp3.status(), StatusCode::OK);
+    let body3: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp3.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(body3["ceasefire_proposals"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn respond_ceasefire_accept_marks_reverse_mutual_proposal_notification_read() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let now = Utc::now().to_rfc3339();
+    let exp = (Utc::now() + chrono::Duration::hours(24)).to_rfc3339();
+
+    sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, created_at) VALUES (1, 'cf_u1', 'h', 30, 1, ?), (2, 'cf_u2', 'h', 30, 2, ?)")
+        .bind(&now)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO sessions (token, user_id, created_at, expires_at_unix) VALUES (?, 1, ?, unixepoch(?)), (?, 2, ?, unixepoch(?))")
+        .bind(hash_session_token("tok_cf1"))
+        .bind(&now)
+        .bind(&exp)
+        .bind(hash_session_token("tok_cf2"))
+        .bind(&now)
+        .bind(&exp)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at) VALUES (1, 1, 'F1', 1, 1, ?), (2, 1, 'F2', 2, 2, ?)")
+        .bind(&now)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (1, 1, ?), (2, 2, ?)")
+        .bind(&now)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, 1, 2, ?)")
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // 1 -> 2, 2 -> 1 の双方から停戦提案を出す
+    sqlx::query("CREATE TRIGGER fail_notice BEFORE INSERT ON user_notifications BEGIN SELECT RAISE(ABORT, 'test'); END")
+        .execute(&state.pool).await.unwrap();
+    let failed = propose_ceasefire(
+        ConnectInfo("127.0.0.1:1001".parse().unwrap()),
+        State(state.clone()),
+        auth_headers("tok_cf1"),
+        Json(crate::api::diplomacy::CeasefireProposePayload { target_faction_id: 2 }),
+    )
+    .await;
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ceasefire_proposals")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(count, 0);
+    sqlx::query("DROP TRIGGER fail_notice").execute(&state.pool).await.unwrap();
+
+    let p1 = propose_ceasefire(
+        ConnectInfo("127.0.0.1:1001".parse().unwrap()),
+        State(state.clone()),
+        auth_headers("tok_cf1"),
+        Json(crate::api::diplomacy::CeasefireProposePayload { target_faction_id: 2 }),
+    )
+    .await;
+    assert_eq!(p1.status(), StatusCode::OK);
+    let p2 = propose_ceasefire(
+        ConnectInfo("127.0.0.1:1002".parse().unwrap()),
+        State(state.clone()),
+        auth_headers("tok_cf2"),
+        Json(crate::api::diplomacy::CeasefireProposePayload { target_faction_id: 1 }),
+    )
+    .await;
+    assert_eq!(p2.status(), StatusCode::OK);
+
+    let pid_1_to_2: i64 = sqlx::query_scalar(
+        "SELECT id FROM ceasefire_proposals WHERE season_id = 1 AND from_faction_id = 1 AND to_faction_id = 2",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+
+    let resp = respond_ceasefire(
+        ConnectInfo("127.0.0.1:1002".parse().unwrap()),
+        State(state.clone()),
+        auth_headers("tok_cf2"),
+        Path(pid_1_to_2),
+        Json(crate::api::diplomacy::CeasefireRespondPayload { accept: true }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let unread_offers: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE season_id = 1 AND action_kind = 'ceasefire_offer' AND is_read = 0",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        unread_offers, 0,
+        "相互停戦承諾時は送信側・受信側双方の ceasefire_offer 通知が既読化されるべきです"
+    );
+}
+
+#[tokio::test]
+async fn cancel_ceasefire_works_enforces_permissions_marks_notification_read_and_cooldown() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let now = Utc::now().to_rfc3339();
+    let exp = (Utc::now() + chrono::Duration::hours(24)).to_rfc3339();
+
+    // F1: 1(勢力主), 3(副主), 4(一般メンバー) / F2: 2(勢力主)
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, created_at) VALUES (1, 'cf_l1', 'h', 30, 1, ?), (2, 'cf_l2', 'h', 30, 2, ?), (3, 'cf_v1', 'h', 30, 1, ?), (4, 'cf_m1', 'h', 30, 1, ?)",
+    )
+    .bind(&now)
+    .bind(&now)
+    .bind(&now)
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO sessions (token, user_id, created_at, expires_at_unix) VALUES (?, 1, ?, unixepoch(?)), (?, 2, ?, unixepoch(?)), (?, 3, ?, unixepoch(?)), (?, 4, ?, unixepoch(?))",
+    )
+    .bind(hash_session_token("tok_l1"))
+    .bind(&now)
+    .bind(&exp)
+    .bind(hash_session_token("tok_l2"))
+    .bind(&now)
+    .bind(&exp)
+    .bind(hash_session_token("tok_v1"))
+    .bind(&now)
+    .bind(&exp)
+    .bind(hash_session_token("tok_m1"))
+    .bind(&now)
+    .bind(&exp)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at) VALUES (1, 1, '赤国', 1, 1, ?), (2, 1, '青国', 2, 2, ?)",
+    )
+    .bind(&now)
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at) VALUES (1, 1, 0, ?), (1, 3, 1, ?), (1, 4, 0, ?), (2, 2, 0, ?)",
+    )
+    .bind(&now)
+    .bind(&now)
+    .bind(&now)
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, 1, 2, ?)")
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let addr: SocketAddr = "127.0.0.1:1010".parse().unwrap();
+
+    // 1. 勢力1 -> 勢力2 へ停戦提案
+    let p_resp = propose_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_l1"),
+        Json(crate::api::diplomacy::CeasefireProposePayload { target_faction_id: 2 }),
+    )
+    .await;
+    assert_eq!(p_resp.status(), StatusCode::OK);
+
+    let pid: i64 = sqlx::query_scalar(
+        "SELECT id FROM ceasefire_proposals WHERE season_id = 1 AND from_faction_id = 1 AND to_faction_id = 2",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+
+    // 2. 権限・対象境界チェック: 一般メンバー(403) / 宛先勢力(403) / 存在しないID(404)
+    let r_member = cancel_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_m1"),
+        Path(pid),
+    )
+    .await;
+    assert_eq!(r_member.status(), StatusCode::FORBIDDEN);
+
+    let r_target = cancel_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_l2"),
+        Path(pid),
+    )
+    .await;
+    assert_eq!(r_target.status(), StatusCode::FORBIDDEN);
+
+    let r_missing = cancel_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_l1"),
+        Path(999_999),
+    )
+    .await;
+    assert_eq!(r_missing.status(), StatusCode::NOT_FOUND);
+
+    // 3. 副主による取り下げが成功し、DB削除・行動ログ記録・相手通知既読化が行われる
+    let r_cancel = cancel_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_v1"),
+        Path(pid),
+    )
+    .await;
+    assert_eq!(r_cancel.status(), StatusCode::OK);
+
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM ceasefire_proposals WHERE id = ?")
+            .bind(pid)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining, 0);
+
+    let unread_offers: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE season_id = 1 AND user_id = 2 AND action_kind = 'ceasefire_offer' AND is_read = 0",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(unread_offers, 0, "取り下げ後に相手側の ceasefire_offer 通知が既読化されるべきです");
+
+    let log_summary: String = sqlx::query_scalar(
+        "SELECT summary FROM player_logs WHERE season_id = 1 AND category = 'diplomacy' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert!(log_summary.contains("青国") && log_summary.contains("取り下げた"));
+
+    // 4. 取り下げ後に相手が応答しても 404
+    let r_respond = respond_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_l2"),
+        Path(pid),
+        Json(crate::api::diplomacy::CeasefireRespondPayload { accept: true }),
+    )
+    .await;
+    assert_eq!(r_respond.status(), StatusCode::NOT_FOUND);
+
+    // 5. 取り下げ直後の再提案はクールダウンで 429 になり、clear_faction_cooldowns で掃除される
+    let r_repropose = propose_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_l1"),
+        Json(crate::api::diplomacy::CeasefireProposePayload { target_faction_id: 2 }),
+    )
+    .await;
+    assert_eq!(r_repropose.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    state.clear_faction_cooldowns(1);
+    assert!(state.ceasefire_cancel_cooldown.is_empty());
+
+    let r_repropose_after = propose_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_l1"),
+        Json(crate::api::diplomacy::CeasefireProposePayload { target_faction_id: 2 }),
+    )
+    .await;
+    assert_eq!(r_repropose_after.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn alliance_and_campaign_changes_require_active_phase() {
+    let (state, addr) = two_leaders().await;
+    for phase in [SeasonPhase::Preparation, SeasonPhase::Frozen] {
+        *state.phase_override.write() = Some(phase);
+        let alliance = change_alliance(
+            ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"),
+            Json(AllianceAction::Create { name: "同盟".into(), color_id: 1 }),
+        ).await;
+        assert_eq!(alliance.status(), StatusCode::FORBIDDEN);
+        let campaign = change_campaign(
+            ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"), Path(1),
+            Json(WarAction::Propose),
+        ).await;
+        assert_eq!(campaign.status(), StatusCode::FORBIDDEN);
+    }
+}
+
+#[tokio::test]
+async fn get_diplomacy_reads_consistent_snapshot_across_wars_and_truces() {
+    let temp_dir = std::env::temp_dir().join(format!(
+        "seiryokuzu_diplomacy_snap_{}_{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let db_path = temp_dir.join("test.db");
+    let pool = crate::db::init_db(&db_path).await.unwrap();
+    let board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let state = Arc::new(AppState::new(
+        test_config(),
+        pool,
+        board,
+        MapGenParams::default_with_seed(1),
+        1,
+    ));
+
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, created_at) VALUES (1, 'a', 'h', 10, 1, ?), (2, 'b', 'h', 10, 2, ?)",
+    )
+    .bind(&now)
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at) VALUES (1, 1, 'F1', 1, 1, ?), (2, 1, 'F2', 2, 2, ?)",
+    )
+    .bind(&now)
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, attacker_faction_id, started_at) VALUES (1, 1, 2, 1, ?)",
+    )
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    // 並行で (戦争 <-> 停戦) を単一TXで切替えながら get_diplomacy を繰り返し呼び出し、
+    // 戦争と停戦が同時出現/同時欠落しない（同一読み取りTXから返る）ことを検証する
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_w = Arc::clone(&stop);
+    let pool_w = state.pool.clone();
+    let writer = tokio::spawn(async move {
+        let mut is_war = true;
+        while !stop_w.load(Ordering::Acquire) {
+            let mut tx = crate::db::begin_immediate(&pool_w).await.unwrap();
+            if is_war {
+                sqlx::query("DELETE FROM diplomacy_wars WHERE season_id = 1")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                sqlx::query(
+                    "INSERT INTO diplomacy_truces (season_id, faction_a, faction_b, remaining_ticks, started_at) VALUES (1, 1, 2, 10, ?)",
+                )
+                .bind(Utc::now().to_rfc3339())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            } else {
+                sqlx::query("DELETE FROM diplomacy_truces WHERE season_id = 1")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                sqlx::query(
+                    "INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, attacker_faction_id, started_at) VALUES (1, 1, 2, 1, ?)",
+                )
+                .bind(Utc::now().to_rfc3339())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            }
+            tx.commit().await.unwrap();
+            is_war = !is_war;
+            tokio::task::yield_now().await;
+        }
+    });
+
+    let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+    for _ in 0..40 {
+        state.invalidate_diplomacy_cache();
+        let resp = get_diplomacy(ConnectInfo(addr), State(Arc::clone(&state)), HeaderMap::new()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let wars_len = json["wars"].as_array().unwrap().len();
+        let truces_len = json["truces"].as_array().unwrap().len();
+        assert_eq!(
+            wars_len + truces_len,
+            1,
+            "戦争({})と停戦({})が別時点の読み取りで混在してはいけません",
+            wars_len,
+            truces_len
+        );
+    }
+
+    stop.store(true, Ordering::Release);
+    writer.await.unwrap();
+    state.pool.close().await;
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn secede_from_faction_rejects_mismatched_confirmation_token_and_preserves_state() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    {
+        let mut rules = state.game_rules.write();
+        rules.secession_min_cluster = 1;
+        rules.secession_min_ticks = 0;
+        rules.secession_ap_cost = 100;
+    }
+
+    let leader = insert_test_user(&state.pool, "sec_m_leader", "tok_sm_l").await;
+    let member_a = insert_test_user(&state.pool, "sec_m_a", "tok_sm_a").await;
+    let member_b = insert_test_user(&state.pool, "sec_m_b", "tok_sm_b").await;
+    for uid in [leader, member_a, member_b] {
+        sqlx::query("UPDATE users SET ap = 500 WHERE id = ?")
+            .bind(uid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+
+    let addr_l = SocketAddr::from(([127, 0, 0, 11], 12345));
+    let addr_a = SocketAddr::from(([127, 0, 0, 12], 12345));
+    let addr_b = SocketAddr::from(([127, 0, 0, 13], 12345));
+    assert_eq!(
+        create_faction(
+            ConnectInfo(addr_l),
+            State(state.clone()),
+            auth_headers("tok_sm_l"),
+            Json(CreateFactionPayload {
+                name: "共通母国".into(),
+                color_id: 2,
+                x: Some(10),
+                y: Some(10),
+                expected_ap_cost: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let sid = state.current_season_id();
+    let orig_fid: i64 = sqlx::query_scalar("SELECT faction_id FROM users WHERE id = ?")
+        .bind(leader)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+
+    for (addr, tok) in [(addr_a, "tok_sm_a"), (addr_b, "tok_sm_b")] {
+        assert_eq!(
+            join_faction(ConnectInfo(addr), State(state.clone()), auth_headers(tok), Path(orig_fid))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+    }
+
+    // 両メンバーとも分離独立可能な自塗りマスを所持させる
+    {
+        let mut b = state.board.write();
+        for (y, uid) in [(11usize, member_a), (12usize, member_b)] {
+            let idx_c = b.idx(10, y);
+            b.cells[idx_c].faction_id = orig_fid as u16;
+            b.cells[idx_c].color_id = 2;
+            b.cells[idx_c].layers = 4;
+            b.cells[idx_c].set_core(true);
+            b.set_painter_in_place(10, y, uid as u32);
+            b.mark_chunk_dirty(10, y);
+            for x in 11usize..=13 {
+                let idx = b.idx(x, y);
+                b.cells[idx].faction_id = orig_fid as u16;
+                b.cells[idx].color_id = 2;
+                b.cells[idx].layers = 3;
+                b.set_painter_in_place(x, y, uid as u32);
+                b.mark_chunk_dirty(x, y);
+            }
+        }
+    }
+    state.flush_dirty_chunks().await.unwrap();
+    sqlx::query("UPDATE factions SET territory_count = 9, core_count = 3 WHERE id = ?")
+        .bind(orig_fid)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // member_a がプレビューを確認してトークンを取得
+    let prev_a = preview_secession(
+        ConnectInfo(addr_a),
+        State(state.clone()),
+        auth_headers("tok_sm_a"),
+        Path(orig_fid),
+    )
+    .await;
+    assert_eq!(prev_a.status(), StatusCode::OK);
+    let prev_a_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(prev_a.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(prev_a_json["can_secede"], true);
+    let token_a = prev_a_json["confirmation_token"].as_str().unwrap().to_string();
+
+    // 同一勢力の別アカウント member_b が member_a の確認トークンで実行 -> 409 で拒否され、AP・領土・外交不変
+    let (min_pct, max_pct) = {
+        let rules = state.current_game_rules();
+        (rules.secession_territory_min_pct, rules.secession_territory_max_pct)
+    };
+    let other_sess_token = crate::api::secession::secession_confirmation_token("tok_sm_b_old", sid, member_b, orig_fid, min_pct, max_pct);
+    for bad_token in [None, Some(token_a.clone()), Some(other_sess_token)] {
+        let resp = secede_from_faction(
+            ConnectInfo(addr_b),
+            State(state.clone()),
+            auth_headers("tok_sm_b"),
+            Path(orig_fid),
+            Json(SecedePayload {
+                name: "誤独立国".into(),
+                color_id: 18,
+                expected_ap_cost: Some(100),
+                confirmation_token: bad_token,
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let unchanged: (i64, i64) = sqlx::query_as("SELECT faction_id, ap FROM users WHERE id = ?")
+            .bind(member_b)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(unchanged, (orig_fid, 500));
+        let wars_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = ?")
+            .bind(sid)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(wars_cnt, 0);
+        let b = state.board.read();
+        assert_eq!(b.cells[b.idx(10, 12)].faction_id, orig_fid as u16);
+    }
+
+    // 確認した本人 member_a の同一セッションなら通常どおり成立する
+    let ok_resp = secede_from_faction(
+        ConnectInfo(addr_a),
+        State(state.clone()),
+        auth_headers("tok_sm_a"),
+        Path(orig_fid),
+        Json(SecedePayload {
+            name: "正規独立国".into(),
+            color_id: 18,
+            expected_ap_cost: Some(100),
+            confirmation_token: Some(token_a),
+        }),
+    )
+    .await;
+    assert_eq!(ok_resp.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn freeze_during_write_lock_wait_rejects_dissolve_secession_settings_and_diplomacy() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    {
+        let mut rules = state.game_rules.write();
+        rules.secession_min_cluster = 1;
+        rules.secession_min_ticks = 0;
+        rules.secession_ap_cost = 100;
+    }
+
+    let leader_a = insert_test_user(&state.pool, "frz_la", "tok_frz_la").await;
+    let rebel_a = insert_test_user(&state.pool, "frz_ra", "tok_frz_ra").await;
+    let leader_b = insert_test_user(&state.pool, "frz_lb", "tok_frz_lb").await;
+    for uid in [leader_a, rebel_a, leader_b] {
+        sqlx::query("UPDATE users SET ap = 500 WHERE id = ?")
+            .bind(uid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+    let addr_la: SocketAddr = "198.51.100.41:12345".parse().unwrap();
+    let addr_ra: SocketAddr = "198.51.100.42:12345".parse().unwrap();
+    let addr_lb: SocketAddr = "198.51.100.43:12345".parse().unwrap();
+
+    assert_eq!(
+        create_faction(
+            ConnectInfo(addr_la),
+            State(state.clone()),
+            auth_headers("tok_frz_la"),
+            Json(CreateFactionPayload { name: "凍結検証A".into(), color_id: 2, x: Some(10), y: Some(10), expected_ap_cost: None }),
+        ).await.status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        create_faction(
+            ConnectInfo(addr_lb),
+            State(state.clone()),
+            auth_headers("tok_frz_lb"),
+            Json(CreateFactionPayload { name: "凍結検証B".into(), color_id: 3, x: Some(30), y: Some(30), expected_ap_cost: None }),
+        ).await.status(),
+        StatusCode::CREATED
+    );
+    let sid = state.current_season_id();
+    let fid_a: i64 = sqlx::query_scalar("SELECT faction_id FROM users WHERE id = ?")
+        .bind(leader_a).fetch_one(&state.pool).await.unwrap();
+    let fid_b: i64 = sqlx::query_scalar("SELECT faction_id FROM users WHERE id = ?")
+        .bind(leader_b).fetch_one(&state.pool).await.unwrap();
+    assert_eq!(
+        join_faction(ConnectInfo(addr_ra), State(state.clone()), auth_headers("tok_frz_ra"), Path(fid_a))
+            .await.status(),
+        StatusCode::OK
+    );
+
+    // rebel_a に分離独立可能な自塗りマスを付与し、A-B 間に戦争を設定
+    {
+        let mut b = state.board.write();
+        let idx_c = b.idx(11, 10);
+        b.cells[idx_c].faction_id = fid_a as u16;
+        b.cells[idx_c].color_id = 2;
+        b.cells[idx_c].layers = 4;
+        b.cells[idx_c].set_core(true);
+        b.set_painter_in_place(11, 10, rebel_a as u32);
+        b.mark_chunk_dirty(11, 10);
+        for x in 12usize..=14 {
+            let idx = b.idx(x, 10);
+            b.cells[idx].faction_id = fid_a as u16;
+            b.cells[idx].color_id = 2;
+            b.cells[idx].layers = 3;
+            b.set_painter_in_place(x, 10, rebel_a as u32);
+            b.mark_chunk_dirty(x, 10);
+        }
+    }
+    state.flush_dirty_chunks().await.unwrap();
+    sqlx::query("UPDATE factions SET territory_count = 5, core_count = 2 WHERE id = ?")
+        .bind(fid_a).execute(&state.pool).await.unwrap();
+    let (fa, fb) = if fid_a < fid_b { (fid_a, fid_b) } else { (fid_b, fid_a) };
+    sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, attacker_faction_id, started_at) VALUES (?, ?, ?, ?, ?)")
+        .bind(sid).bind(fa).bind(fb).bind(fid_a).bind(crate::db::now_rfc3339())
+        .execute(&state.pool).await.unwrap();
+
+    // 事前セットアップのログ件数を基準にする
+    let base_logs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM player_logs")
+        .fetch_one(&state.pool).await.unwrap();
+
+    // 1) 外交（停戦提案）: 書き込みロック待機中に凍結 -> 403 で拒否、提案・ログ不変
+    {
+        let hold_tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+        let st = Arc::clone(&state);
+        let h = tokio::spawn(async move {
+            propose_ceasefire(
+                ConnectInfo(addr_la),
+                State(st),
+                auth_headers("tok_frz_la"),
+                Json(CeasefireProposePayload { target_faction_id: fid_b }),
+            ).await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        *state.phase_override.write() = Some(SeasonPhase::Frozen);
+        drop(hold_tx);
+        assert_eq!(h.await.unwrap().status(), StatusCode::FORBIDDEN);
+        let props: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ceasefire_proposals WHERE season_id = ?")
+            .bind(sid).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(props, 0);
+        let logs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM player_logs")
+            .fetch_one(&state.pool).await.unwrap();
+        assert_eq!(logs, base_logs);
+    }
+
+    // 2) 勢力設定（代表色変更）: 書き込みロック待機中に凍結 -> 403 で拒否、色・ログ不変
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    {
+        let hold_tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+        let st = Arc::clone(&state);
+        let h = tokio::spawn(async move {
+            update_faction_settings(
+                ConnectInfo(addr_la),
+                State(st),
+                auth_headers("tok_frz_la"),
+                Path(fid_a),
+                Json(FactionSettingsPayload { color_id: Some(9), ..Default::default() }),
+            ).await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        *state.phase_override.write() = Some(SeasonPhase::Frozen);
+        drop(hold_tx);
+        assert_eq!(h.await.unwrap().status(), StatusCode::FORBIDDEN);
+        let cid: i64 = sqlx::query_scalar("SELECT color_id FROM factions WHERE id = ?")
+            .bind(fid_a).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(cid, 2);
+        let logs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM player_logs")
+            .fetch_one(&state.pool).await.unwrap();
+        assert_eq!(logs, base_logs);
+    }
+
+    // 3) 分離独立: 書き込みロック待機中に凍結 -> 403 で拒否、AP・盤面・外交・ログ不変
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let (min_pct_frz, max_pct_frz) = {
+        let rules = state.current_game_rules();
+        (rules.secession_territory_min_pct, rules.secession_territory_max_pct)
+    };
+    let confirm_ra = crate::api::secession::secession_confirmation_token("tok_frz_ra", sid, rebel_a, fid_a, min_pct_frz, max_pct_frz);
+    {
+        let hold_tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+        let st = Arc::clone(&state);
+        let tok = confirm_ra.clone();
+        let h = tokio::spawn(async move {
+            secede_from_faction(
+                ConnectInfo(addr_ra),
+                State(st),
+                auth_headers("tok_frz_ra"),
+                Path(fid_a),
+                Json(SecedePayload {
+                    name: "凍結後独立".into(),
+                    color_id: 15,
+                    expected_ap_cost: Some(100),
+                    confirmation_token: Some(tok),
+                }),
+            ).await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        *state.phase_override.write() = Some(SeasonPhase::Frozen);
+        drop(hold_tx);
+        assert_eq!(h.await.unwrap().status(), StatusCode::FORBIDDEN);
+        let (ufid, uap): (i64, i64) = sqlx::query_as("SELECT faction_id, ap FROM users WHERE id = ?")
+            .bind(rebel_a).fetch_one(&state.pool).await.unwrap();
+        assert_eq!((ufid, uap), (fid_a, 500));
+        let wars: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = ?")
+            .bind(sid).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(wars, 1);
+        let logs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM player_logs")
+            .fetch_one(&state.pool).await.unwrap();
+        assert_eq!(logs, base_logs);
+    }
+
+    // 4) 勢力解散: 書き込みロック待機中に凍結 -> 403 で拒否、勢力・盤面・ログ不変
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    {
+        let hold_tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+        let st = Arc::clone(&state);
+        let h = tokio::spawn(async move {
+            dissolve_faction(
+                ConnectInfo(addr_la),
+                State(st),
+                auth_headers("tok_frz_la"),
+                Path(fid_a),
+            ).await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        *state.phase_override.write() = Some(SeasonPhase::Frozen);
+        drop(hold_tx);
+        assert_eq!(h.await.unwrap().status(), StatusCode::FORBIDDEN);
+        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM factions WHERE id = ?")
+            .bind(fid_a).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(exists, 1);
+        let idx = state.board.read().idx(10, 10);
+        assert_eq!(state.board.read().cells[idx].faction_id, fid_a as u16);
+        let logs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM player_logs")
+            .fetch_one(&state.pool).await.unwrap();
+        assert_eq!(logs, base_logs);
+    }
+}
+
+#[tokio::test]
+async fn secession_rejects_pct_rule_change_and_legacy_token() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    {
+        let mut rules = state.game_rules.write();
+        rules.secession_min_cluster = 1;
+        rules.secession_min_ticks = 0;
+        rules.secession_ap_cost = 100;
+        rules.secession_territory_min_pct = 75;
+        rules.secession_territory_max_pct = 75;
+    }
+
+    let sid = state.current_season_id();
+    let leader = insert_test_user(&state.pool, "pct_leader", "tok_pct_l").await;
+    let rebel = insert_test_user(&state.pool, "pct_rebel", "tok_pct_r").await;
+    for uid in [leader, rebel] {
+        sqlx::query("UPDATE users SET ap = 500 WHERE id = ?")
+            .bind(uid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+    let addr_l: SocketAddr = "127.0.0.1:41900".parse().unwrap();
+    let addr: SocketAddr = "127.0.0.1:41901".parse().unwrap();
+    assert_eq!(
+        create_faction(
+            ConnectInfo(addr_l),
+            State(state.clone()),
+            auth_headers("tok_pct_l"),
+            Json(CreateFactionPayload {
+                name: "元勢力PCT".into(),
+                color_id: 3,
+                x: Some(10),
+                y: Some(10),
+                expected_ap_cost: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let orig_fid: i64 = sqlx::query_scalar("SELECT faction_id FROM users WHERE id = ?")
+        .bind(leader)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        join_faction(ConnectInfo(addr), State(state.clone()), auth_headers("tok_pct_r"), Path(orig_fid))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    // 元勢力の中核 (leader が塗った 2 マス) + rebel が塗った 8 マス
+    {
+        let mut b = state.board.write();
+        for x in 10usize..12 {
+            let idx = b.idx(x, 10);
+            b.cells[idx].faction_id = orig_fid as u16;
+            b.cells[idx].color_id = 3;
+            b.cells[idx].layers = 1;
+            b.cells[idx].set_core(true);
+            b.set_painter_in_place(x, 10, leader as u32);
+            b.mark_chunk_dirty(x, 10);
+        }
+        for x in 12usize..20 {
+            let idx = b.idx(x, 10);
+            b.cells[idx].faction_id = orig_fid as u16;
+            b.cells[idx].color_id = 3;
+            b.cells[idx].layers = 1;
+            b.set_painter_in_place(x, 10, rebel as u32);
+            b.mark_chunk_dirty(x, 10);
+        }
+    }
+    state.flush_dirty_chunks().await.unwrap();
+    sqlx::query("UPDATE factions SET territory_count = 10, core_count = 2 WHERE id = ?")
+        .bind(orig_fid)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // 1) 75% 固定の状態でプレビュー取得
+    let prev_75 = preview_secession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_pct_r"),
+        Path(orig_fid),
+    )
+    .await;
+    assert_eq!(prev_75.status(), StatusCode::OK);
+    let prev_75_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(prev_75.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(prev_75_json["can_secede"], true);
+    assert_eq!(prev_75_json["secession_min_pct"], 75);
+    assert_eq!(prev_75_json["secession_max_pct"], 75);
+    let token_75 = prev_75_json["confirmation_token"].as_str().unwrap().to_string();
+
+    // 旧形式の確認トークン（持ち出し率を含まない v1 形式）は 409 で拒否される
+    let legacy_token = crate::api::hash_session_token(&format!(
+        "secede:tok_pct_r:{sid}:{rebel}:{orig_fid}"
+    ));
+    let legacy_resp = secede_from_faction(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_pct_r"),
+        Path(orig_fid),
+        Json(SecedePayload {
+            name: "旧トークン独立".into(),
+            color_id: 19,
+            expected_ap_cost: Some(100),
+            confirmation_token: Some(legacy_token),
+        }),
+    )
+    .await;
+    assert_eq!(legacy_resp.status(), StatusCode::CONFLICT);
+
+    // 2) AP消費は 100 のまま、持ち出し率だけ 75% 固定 -> 25% 固定へ変更
+    {
+        let mut rules = state.game_rules.write();
+        rules.secession_territory_min_pct = 25;
+        rules.secession_territory_max_pct = 25;
+    }
+
+    // 通知遅延などで 75% 見積もり時のトークンのまま確定送信 -> 409 で拒否され、AP・領土・塗り記録・戦争状態は不変
+    let stale_resp = secede_from_faction(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_pct_r"),
+        Path(orig_fid),
+        Json(SecedePayload {
+            name: "遅延独立".into(),
+            color_id: 19,
+            expected_ap_cost: Some(100),
+            confirmation_token: Some(token_75.clone()),
+        }),
+    )
+    .await;
+    assert_eq!(stale_resp.status(), StatusCode::CONFLICT);
+
+    let (ufid, uap): (i64, i64) = sqlx::query_as("SELECT faction_id, ap FROM users WHERE id = ?")
+        .bind(rebel)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!((ufid, uap), (orig_fid, 500));
+    let wars_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = ?")
+        .bind(sid)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(wars_cnt, 0);
+    {
+        let b = state.board.read();
+        for x in 12..20 {
+            let idx = b.idx(x, 10);
+            assert_eq!(b.cells[idx].faction_id, orig_fid as u16);
+            assert_eq!(b.cell_painters[idx], rebel as u32);
+        }
+    }
+
+    // 3) 書き込み TX 待機中に 25% -> 50% へ変更された場合も確定直前に 409 で拒否され状態不変
+    let prev_25 = preview_secession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_pct_r"),
+        Path(orig_fid),
+    )
+    .await;
+    assert_eq!(prev_25.status(), StatusCode::OK);
+    let prev_25_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(prev_25.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap();
+    let token_25 = prev_25_json["confirmation_token"].as_str().unwrap().to_string();
+    assert_ne!(token_25, token_75);
+    {
+        let hold_tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+        let st = Arc::clone(&state);
+        let tok = token_25.clone();
+        let h = tokio::spawn(async move {
+            secede_from_faction(
+                ConnectInfo(addr),
+                State(st),
+                auth_headers("tok_pct_r"),
+                Path(orig_fid),
+                Json(SecedePayload {
+                    name: "競合独立".into(),
+                    color_id: 19,
+                    expected_ap_cost: Some(100),
+                    confirmation_token: Some(tok),
+                }),
+            )
+            .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        {
+            let mut rules = state.game_rules.write();
+            rules.secession_territory_min_pct = 50;
+            rules.secession_territory_max_pct = 50;
+        }
+        drop(hold_tx);
+        assert_eq!(h.await.unwrap().status(), StatusCode::CONFLICT);
+        let (ufid2, uap2): (i64, i64) = sqlx::query_as("SELECT faction_id, ap FROM users WHERE id = ?")
+            .bind(rebel)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!((ufid2, uap2), (orig_fid, 500));
+        let wars_cnt2: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = ?")
+            .bind(sid)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(wars_cnt2, 0);
+        let b = state.board.read();
+        for x in 12..20 {
+            let idx = b.idx(x, 10);
+            assert_eq!(b.cells[idx].faction_id, orig_fid as u16);
+            assert_eq!(b.cell_painters[idx], rebel as u32);
+        }
+    }
+
+    // 4) 25% 固定に戻して再確認済みトークンで確定すれば 25% (8マス中2マス) で成立する
+    {
+        let mut rules = state.game_rules.write();
+        rules.secession_territory_min_pct = 25;
+        rules.secession_territory_max_pct = 25;
+    }
+    let ok_resp = secede_from_faction(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_pct_r"),
+        Path(orig_fid),
+        Json(SecedePayload {
+            name: "正規25独立".into(),
+            color_id: 19,
+            expected_ap_cost: Some(100),
+            confirmation_token: Some(token_25),
+        }),
+    )
+    .await;
+    assert_eq!(ok_resp.status(), StatusCode::CREATED);
+    let ok_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(ok_resp.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ok_json["seceded_cells"], 2);
+}
+
+#[tokio::test]
+async fn get_diplomacy_auth_reads_alliances_and_invites_from_same_snapshot_ignoring_stale_cache() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+
+    let _u_a = insert_test_user(&state.pool, "u_dip_a", "tok_dip_a").await;
+    let _u_b = insert_test_user(&state.pool, "u_dip_b", "tok_dip_b").await;
+    let addr: SocketAddr = "127.0.0.1:12347".parse().unwrap();
+
+    for (tok, name, cid) in [("tok_dip_a", "同盟国A", 1), ("tok_dip_b", "招待国B", 2)] {
+        assert_eq!(
+            create_faction(
+                ConnectInfo(addr),
+                State(state.clone()),
+                auth_headers(tok),
+                Json(CreateFactionPayload {
+                    name: name.into(),
+                    color_id: cid,
+                    x: Some(99),
+                    y: Some(cid),
+                    expected_ap_cost: None,
+                }),
+            )
+            .await
+            .status(),
+            StatusCode::CREATED
+        );
+    }
+    let fid_a: i64 = sqlx::query_scalar("SELECT id FROM factions WHERE name = '同盟国A'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let fid_b: i64 = sqlx::query_scalar("SELECT id FROM factions WHERE name = '招待国B'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+
+    // 同盟を作成し、Bへ招待を送った時点の公開外交を共有キャッシュへ載せる
+    let alliance_id: i64 = sqlx::query_scalar(
+        "INSERT INTO alliances (season_id, name, color_id) VALUES (1, '北方同盟', 1) RETURNING id",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO alliance_members (season_id, alliance_id, faction_id) VALUES (1, ?, ?)")
+        .bind(alliance_id)
+        .bind(fid_a)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alliance_invites (season_id, alliance_id, faction_id) VALUES (1, ?, ?)")
+        .bind(alliance_id)
+        .bind(fid_b)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // 匿名リクエストで承認前の共有キャッシュをウォーム化する
+    let warm = get_diplomacy(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+    assert_eq!(warm.status(), StatusCode::OK);
+    assert!(state
+        .read_diplomacy_cache(1, std::time::Duration::from_secs(60))
+        .is_ok());
+
+    // キャッシュ無効化前にDB上で招待が承認された状態（同盟加入済み・招待なし）を作る
+    sqlx::query("INSERT INTO alliance_members (season_id, alliance_id, faction_id) VALUES (1, ?, ?)")
+        .bind(alliance_id)
+        .bind(fid_b)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM alliance_invites WHERE season_id = 1 AND alliance_id = ? AND faction_id = ?")
+        .bind(alliance_id)
+        .bind(fid_b)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // 認証済みユーザー(B)の応答は、古い共有キャッシュ(未加入)とDB(招待なし)を混在させず、
+    // 同一読み取りTXから「加入済み かつ 招待なし」を一貫して返す
+    let resp_b = get_diplomacy(ConnectInfo(addr), State(state.clone()), auth_headers("tok_dip_b")).await;
+    assert_eq!(resp_b.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp_b.into_body(), usize::MAX).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["alliance_invites"].as_array().unwrap().len(), 0);
+    let members = json["alliances"][0]["members"].as_array().unwrap();
+    assert!(
+        members.iter().any(|m| m.as_i64() == Some(fid_b)),
+        "認証済み応答は同盟メンバーと本人招待を同一時点に揃えるべきです"
+    );
+}
+
+#[tokio::test]
+async fn get_diplomacy_preserves_503_on_session_lookup_error_with_and_without_cache() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    let addr: SocketAddr = "127.0.0.1:12348".parse().unwrap();
+
+    // sessions テーブルを一時リネームし、TX開始は成功するがセッション照会だけDB障害になる状態を作る
+    sqlx::query("ALTER TABLE sessions RENAME TO sessions_disabled_for_test")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // 1. キャッシュなし（コールド）でのセッション照会失敗 -> 503 を維持
+    let cold_resp =
+        get_diplomacy(ConnectInfo(addr), State(state.clone()), auth_headers("tok_any")).await;
+    assert_eq!(cold_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // 2. 匿名リクエストで共有キャッシュをウォーム化した後、キャッシュありでのセッション照会失敗 -> 503 を維持
+    let warm_resp = get_diplomacy(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+    assert_eq!(warm_resp.status(), StatusCode::OK);
+    assert!(state
+        .read_diplomacy_cache(1, std::time::Duration::from_secs(60))
+        .is_ok());
+
+    let hot_resp =
+        get_diplomacy(ConnectInfo(addr), State(state.clone()), auth_headers("tok_any")).await;
+    assert_eq!(hot_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // 3. TX開始自体の失敗（プールクローズ）は 500 を返す
+    state.invalidate_diplomacy_cache();
+    state.pool.close().await;
+    let tx_err_resp =
+        get_diplomacy(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+    assert_eq!(tx_err_resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn get_diplomacy_auth_aligns_season_with_session_snapshot_across_season_rollover() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+
+    let _u_a = insert_test_user(&state.pool, "u_roll_a", "tok_roll_a").await;
+    let addr: SocketAddr = "127.0.0.1:12349".parse().unwrap();
+    assert_eq!(
+        create_faction(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_roll_a"),
+            Json(CreateFactionPayload {
+                name: "旧シーズン国".into(),
+                color_id: 1,
+                x: Some(99),
+                y: Some(1),
+                expected_ap_cost: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let fid_a: i64 = sqlx::query_scalar("SELECT id FROM factions WHERE name = '旧シーズン国'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let alliance_id: i64 = sqlx::query_scalar(
+        "INSERT INTO alliances (season_id, name, color_id) VALUES (1, '旧同盟', 1) RETURNING id",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO alliance_members (season_id, alliance_id, faction_id) VALUES (1, ?, ?)")
+        .bind(alliance_id)
+        .bind(fid_a)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // 1. season_lifecycle_lock.write（シーズン切替）の進行中に認証済み get_diplomacy が到着した場合、
+    //    切替完了まで待機し、切替後の新シーズン(2)で旧本人情報を混ぜずに一貫した匿名応答を返す
+    let write_guard = state.season_lifecycle_lock.write().await;
+    let dip_fut = get_diplomacy(ConnectInfo(addr), State(state.clone()), auth_headers("tok_roll_a"));
+    tokio::pin!(dip_fut);
+    assert!(futures_util::poll!(&mut dip_fut).is_pending());
+
+    // シーズン2へ切替（旧セッション削除＋season_id=2）
+    sqlx::query("DELETE FROM sessions").execute(&state.pool).await.unwrap();
+    state.season_id.store(2, std::sync::atomic::Ordering::Release);
+    drop(write_guard);
+
+    let resp = dip_fut.await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(
+        json["viewer_user_id"].is_null(),
+        "シーズン切替後は旧本人情報と新シーズン空一覧を混在させてはいけない"
+    );
+    assert_eq!(json["viewer_faction_id"], 0);
+    assert_eq!(json["alliances"].as_array().unwrap().len(), 0);
+}

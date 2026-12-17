@@ -1,0 +1,349 @@
+import { Dispatch, StateUpdater, useEffect } from 'preact/hooks';
+import { BoardGLRenderer } from '../../../renderer/glRenderer';
+import { AutoPaintEditTool } from '../../../shared/autoPaint';
+import {
+  AutoPaintDraft,
+  CELL_BYTES,
+  FactionClusterAnchor,
+  FactionSummary,
+  MAX_LAYERS,
+  OverlayMode,
+  packAllCellsToRgba8ui,
+  UserProfile,
+} from '../../../shared/protocol';
+import { isLiveBoardBufferReady, SharedBoardBuffers } from '../../../shared/sab';
+import { saveBoolPref } from '../../appHelpers';
+import { RefBox } from '../useNotificationController';
+import { TimelapseCacheEntry } from '../useTimelapseController';
+
+const EMPTY_WAR_SET = new Set<number>();
+
+/** 非SABのルール変更時に現行バッファがスナップショット受理済みなら再パック＋全量転送する */
+export function syncNonSabDisplayRulesToBoard(
+  curBuf: SharedBoardBuffers | null | undefined,
+  renderer: BoardGLRenderer | null | undefined,
+  timelapseMode: boolean,
+  assimilationRequiredTicks: number,
+  maxLayers: number
+): boolean {
+  if (
+    !isLiveBoardBufferReady(curBuf) ||
+    curBuf.sabEnabled ||
+    curBuf.rawCells.byteLength !== curBuf.boardWidth * curBuf.boardHeight * CELL_BYTES
+  ) {
+    return false;
+  }
+  const curW = curBuf.boardWidth;
+  const curH = curBuf.boardHeight;
+  packAllCellsToRgba8ui(
+    curBuf.rawCells,
+    curBuf.gpuTex,
+    curW,
+    assimilationRequiredTicks,
+    maxLayers,
+    curH
+  );
+  if (!timelapseMode) {
+    renderer?.uploadFullBoard(curBuf.gpuTex, curW, undefined, curH);
+  }
+  return true;
+}
+
+export interface UseRendererDisplaySyncParams {
+  rendererRef: RefBox<BoardGLRenderer | null>;
+  buffersRef: RefBox<SharedBoardBuffers | null>;
+  netWorkerRef: RefBox<Worker | null>;
+  logicWorkerRef: RefBox<Worker | null>;
+  labelDirtyRef: RefBox<boolean>;
+  labelsStaleRef: RefBox<boolean>;
+  boardLabelVersionRef: RefBox<number>;
+  inFlightLabelBoardVersionRef: RefBox<number>;
+  labelRecomputeInFlightRef: RefBox<boolean>;
+  labelFailRetryCountRef: RefBox<number>;
+  labelGenRef: RefBox<number>;
+  recomputeTimerRef: RefBox<number | null>;
+  labelFailRetryTimerRef: RefBox<number | null>;
+  factionLabelsRef: RefBox<FactionClusterAnchor[]>;
+  timelapseModeRef: RefBox<boolean>;
+  timelapseCacheRef: RefBox<Map<number, TimelapseCacheEntry>>;
+  lastTimelapseFrameIdRef: RefBox<number | null>;
+  lastTimelapseGpuRef: RefBox<{
+    gpu: Uint8Array;
+    raw?: Uint8Array;
+    boardWidth: number;
+    boardHeight: number;
+  } | null>;
+  effectiveFactionsForRender: Pick<FactionSummary, 'id' | 'color_id'>[];
+  factions: FactionSummary[];
+  timelapseMode: boolean;
+  user: UserProfile | null;
+  myWarSet: Set<number>;
+  alliances?: import("../../../shared/protocol").Alliance[];
+  pinnedFactionId: number;
+  setPinnedFactionId: Dispatch<StateUpdater<number>>;
+  modal: string | null;
+  showFactionNames: boolean;
+  effectiveOverlayMode: OverlayMode;
+  showCoreMarker: boolean;
+  showGrid: boolean;
+  showAutoPaintTargets: boolean;
+  autoPaintEditActive: boolean;
+  autoPaintEditTool: AutoPaintEditTool;
+  autoPaintDraft: AutoPaintDraft | null;
+  autoPaintSelectedRectIndex: number | null;
+  highlightedLogArea: unknown;
+  seasonMaxLayers?: number;
+  seasonAssimilationRequiredTicks?: number;
+  clearScheduledLabelRecompute: () => void;
+  clearLabelFailRetry: () => void;
+  requestTimelapseLabels: (
+    frameId: number,
+    entry: TimelapseCacheEntry,
+    waitMaxMs?: number
+  ) => Promise<void>;
+  requestOverlayRedraw: () => void;
+}
+
+/** 勢力メタデータ・表示設定・ラベル再計算・ルール変更時の非 SAB 再パックをレンダラーへ同期する */
+export function useRendererDisplaySync({
+  rendererRef,
+  buffersRef,
+  netWorkerRef,
+  logicWorkerRef,
+  labelDirtyRef,
+  labelsStaleRef,
+  boardLabelVersionRef,
+  inFlightLabelBoardVersionRef,
+  labelRecomputeInFlightRef,
+  labelFailRetryCountRef,
+  labelGenRef,
+  recomputeTimerRef,
+  labelFailRetryTimerRef,
+  factionLabelsRef,
+  timelapseModeRef,
+  timelapseCacheRef,
+  lastTimelapseFrameIdRef,
+  lastTimelapseGpuRef,
+  effectiveFactionsForRender,
+  factions,
+  timelapseMode,
+  user,
+  myWarSet,
+  alliances,
+  pinnedFactionId,
+  setPinnedFactionId,
+  modal,
+  showFactionNames,
+  effectiveOverlayMode,
+  showCoreMarker,
+  showGrid,
+  showAutoPaintTargets,
+  autoPaintEditActive,
+  autoPaintEditTool,
+  autoPaintDraft,
+  autoPaintSelectedRectIndex,
+  highlightedLogArea,
+  seasonMaxLayers,
+  seasonAssimilationRequiredTicks,
+  clearScheduledLabelRecompute,
+  clearLabelFailRetry,
+  requestTimelapseLabels,
+  requestOverlayRedraw,
+}: UseRendererDisplaySyncParams): void {
+  useEffect(() => {
+    rendererRef.current?.updateFactionMetadata(
+      effectiveFactionsForRender,
+      timelapseMode ? 0 : (user?.faction_id ?? 0),
+      timelapseMode ? EMPTY_WAR_SET : myWarSet,
+      timelapseMode ? undefined : alliances
+    );
+    labelDirtyRef.current = true;
+    rendererRef.current?.requestRender();
+    // 勢力削除後などに存在しない勢力のハイライトが残らないようクリアする（タイムラプス再生中は維持）
+    if (!timelapseMode && pinnedFactionId > 0 && !factions.some((f) => f.id === pinnedFactionId)) {
+      setPinnedFactionId(0);
+    }
+  }, [
+    effectiveFactionsForRender,
+    factions,
+    timelapseMode,
+    user?.faction_id,
+    myWarSet,
+    alliances,
+    pinnedFactionId,
+    labelDirtyRef,
+    rendererRef,
+    setPinnedFactionId,
+  ]);
+
+  useEffect(() => {
+    saveBoolPref('seiryokuzu_show_faction_names', showFactionNames);
+    labelDirtyRef.current = true;
+    rendererRef.current?.requestRender();
+    if (!showFactionNames) {
+      if (recomputeTimerRef.current !== null) {
+        clearScheduledLabelRecompute();
+        labelsStaleRef.current = true;
+      }
+      if (factionLabelsRef.current.length > 0 && labelFailRetryTimerRef.current !== null) {
+        clearLabelFailRetry();
+        labelsStaleRef.current = true;
+      }
+      return;
+    }
+    if (timelapseModeRef.current) {
+      const frameId = lastTimelapseFrameIdRef.current;
+      const entry =
+        frameId !== null
+          ? (timelapseCacheRef.current.get(frameId) ?? lastTimelapseGpuRef.current)
+          : null;
+      if (frameId !== null && entry) {
+        void requestTimelapseLabels(frameId, entry, 0);
+      }
+      return;
+    }
+    if (labelsStaleRef.current && logicWorkerRef.current) {
+      clearScheduledLabelRecompute();
+      clearLabelFailRetry();
+      labelFailRetryCountRef.current = 0;
+      labelsStaleRef.current = false;
+      labelRecomputeInFlightRef.current = true;
+      inFlightLabelBoardVersionRef.current = boardLabelVersionRef.current;
+      const labelGen = ++labelGenRef.current;
+      logicWorkerRef.current.postMessage({ type: 'recomputeLabels', labelGen });
+    }
+  }, [
+    showFactionNames,
+    boardLabelVersionRef,
+    clearLabelFailRetry,
+    clearScheduledLabelRecompute,
+    factionLabelsRef,
+    inFlightLabelBoardVersionRef,
+    labelDirtyRef,
+    labelFailRetryCountRef,
+    labelFailRetryTimerRef,
+    labelGenRef,
+    labelRecomputeInFlightRef,
+    labelsStaleRef,
+    lastTimelapseFrameIdRef,
+    lastTimelapseGpuRef,
+    logicWorkerRef,
+    recomputeTimerRef,
+    rendererRef,
+    requestTimelapseLabels,
+    timelapseCacheRef,
+    timelapseModeRef,
+  ]);
+
+  useEffect(() => {
+    if (
+      modal === 'ranking' &&
+      labelsStaleRef.current &&
+      !timelapseModeRef.current &&
+      logicWorkerRef.current
+    ) {
+      clearScheduledLabelRecompute();
+      clearLabelFailRetry();
+      labelFailRetryCountRef.current = 0;
+      labelsStaleRef.current = false;
+      labelRecomputeInFlightRef.current = true;
+      inFlightLabelBoardVersionRef.current = boardLabelVersionRef.current;
+      const labelGen = ++labelGenRef.current;
+      logicWorkerRef.current.postMessage({ type: 'recomputeLabels', labelGen });
+    }
+  }, [
+    modal,
+    boardLabelVersionRef,
+    clearLabelFailRetry,
+    clearScheduledLabelRecompute,
+    inFlightLabelBoardVersionRef,
+    labelFailRetryCountRef,
+    labelGenRef,
+    labelRecomputeInFlightRef,
+    labelsStaleRef,
+    logicWorkerRef,
+    timelapseModeRef,
+  ]);
+
+  useEffect(() => {
+    if (rendererRef.current) {
+      rendererRef.current.overlayMode = effectiveOverlayMode;
+      labelDirtyRef.current = true;
+      rendererRef.current.requestRender();
+    }
+  }, [effectiveOverlayMode, labelDirtyRef, rendererRef]);
+
+  useEffect(() => {
+    saveBoolPref('seiryokuzu_show_core_marker', showCoreMarker);
+    if (rendererRef.current) {
+      rendererRef.current.showCoreMarker = showCoreMarker;
+    }
+  }, [showCoreMarker, rendererRef]);
+
+  useEffect(() => {
+    saveBoolPref('seiryokuzu_show_grid', showGrid);
+  }, [showGrid]);
+
+  useEffect(() => {
+    if (rendererRef.current) {
+      rendererRef.current.showGrid = showGrid && !timelapseMode;
+    }
+  }, [showGrid, timelapseMode, rendererRef]);
+
+  useEffect(() => {
+    saveBoolPref('seiryokuzu_show_auto_paint_targets', showAutoPaintTargets);
+    requestOverlayRedraw();
+  }, [showAutoPaintTargets, requestOverlayRedraw]);
+
+  useEffect(() => {
+    requestOverlayRedraw();
+  }, [
+    autoPaintEditActive,
+    autoPaintEditTool,
+    autoPaintDraft,
+    autoPaintSelectedRectIndex,
+    user?.auto_paint_enabled,
+    user?.auto_paint_mode,
+    user?.auto_paint_targets,
+    user?.faction_id,
+    user?.faction_allow_auto_paint,
+    requestOverlayRedraw,
+  ]);
+
+  useEffect(() => {
+    requestOverlayRedraw();
+  }, [highlightedLogArea, requestOverlayRedraw]);
+
+  useEffect(() => {
+    if (rendererRef.current && !timelapseMode) {
+      rendererRef.current.maxLayers = seasonMaxLayers ?? MAX_LAYERS;
+      rendererRef.current.assimilationRequiredTicks = seasonAssimilationRequiredTicks ?? 10;
+    }
+  }, [rendererRef, timelapseMode, seasonMaxLayers, seasonAssimilationRequiredTicks]);
+
+  useEffect(() => {
+    const nextReq = seasonAssimilationRequiredTicks ?? 10;
+    const nextMaxLayers = seasonMaxLayers ?? MAX_LAYERS;
+    netWorkerRef.current?.postMessage({
+      type: 'setAssimilationReq',
+      assimilationRequiredTicks: nextReq,
+      maxLayers: nextMaxLayers,
+    });
+    if (!timelapseModeRef.current) timelapseCacheRef.current.clear();
+    syncNonSabDisplayRulesToBoard(
+      buffersRef.current,
+      rendererRef.current,
+      timelapseModeRef.current,
+      nextReq,
+      nextMaxLayers
+    );
+  }, [
+    seasonMaxLayers,
+    seasonAssimilationRequiredTicks,
+    buffersRef,
+    netWorkerRef,
+    rendererRef,
+    timelapseCacheRef,
+    timelapseModeRef,
+  ]);
+}

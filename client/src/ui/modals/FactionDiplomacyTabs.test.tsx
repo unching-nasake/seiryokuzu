@@ -1,0 +1,188 @@
+import type { ComponentChildren, VNode } from 'preact';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { api, ApiError } from '../../shared/api';
+import type { FactionSummary } from '../../shared/protocol';
+import { FactionWarTab, type FactionWarTabProps } from './FactionDiplomacyTabs';
+
+vi.mock('../../shared/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../shared/api')>();
+  return {
+    ...actual,
+    api: {
+      ...actual.api,
+      proposeCeasefire: vi.fn(),
+      cancelCeasefire: vi.fn(),
+    },
+  };
+});
+
+function collectText(node: ComponentChildren): string {
+  if (node == null || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(collectText).join('');
+  if (typeof node === 'object' && 'props' in node) {
+    return collectText((node as VNode<{ children?: ComponentChildren }>).props.children);
+  }
+  return '';
+}
+
+function findButtons(node: ComponentChildren): Array<VNode<{ disabled?: boolean; onClick?: () => unknown; children?: ComponentChildren }>> {
+  const out: Array<VNode<{ disabled?: boolean; onClick?: () => unknown; children?: ComponentChildren }>> = [];
+  const walk = (cur: ComponentChildren) => {
+    if (cur == null || typeof cur === 'boolean' || typeof cur === 'string' || typeof cur === 'number') {
+      return;
+    }
+    if (Array.isArray(cur)) {
+      for (const item of cur) walk(item);
+      return;
+    }
+    if (typeof cur === 'object' && 'type' in cur) {
+      const vnode = cur as VNode<{ disabled?: boolean; onClick?: () => unknown; children?: ComponentChildren }>;
+      if (vnode.type === 'button') {
+        out.push(vnode);
+      }
+      walk(vnode.props?.children);
+    }
+  };
+  walk(node);
+  return out;
+}
+
+function createProps(overrides: Partial<FactionWarTabProps> = {}): FactionWarTabProps {
+  const f1: FactionSummary = {
+    id: 1,
+    name: '赤国',
+    color_id: 1,
+    leader_user_id: 10,
+    leader_name: 'L1',
+    initial_core_used: 1,
+    member_count: 2,
+    territory_count: 10,
+    core_count: 1,
+    join_policy: 0,
+    protection_remaining_ticks: 0,
+  };
+  const f2: FactionSummary = {
+    ...f1,
+    id: 2,
+    name: '青国',
+    color_id: 2,
+    leader_user_id: 20,
+    leader_name: 'L2',
+  };
+  return {
+    myFactionId: 1,
+    myFactionSummary: f1,
+    factionMap: new Map<number, FactionSummary>([
+      [1, f1],
+      [2, f2],
+    ]),
+    myWars: [
+      {
+        faction_a: 1,
+        faction_b: 2,
+        attacker_faction_id: 1,
+        defender_faction_id: 2,
+        faction_a_captures: 3,
+        faction_b_captures: 1,
+        started_at: '2026-12-07T00:00:00Z',
+      },
+    ],
+    myTruces: [],
+    incomingProposals: [],
+    outgoingProposals: [],
+    ceasefireDurationTicks: 10,
+    isPhaseLocked: false,
+    wsConnected: true,
+    busy: false,
+    busyRef: { current: false },
+    mountedRef: { current: true },
+    setBusy: vi.fn(),
+    onRefresh: vi.fn().mockResolvedValue(undefined),
+    onToast: vi.fn(),
+    ...overrides,
+  };
+}
+
+describe('FactionWarTab', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('承認後は発効までの残り時間を表示し再提案できない', () => {
+    const props = createProps();
+    props.myWars[0].effective_in = 11;
+    const tree = FactionWarTab(props);
+    expect(collectText(tree)).toContain('停戦発効まであと 11 Tick');
+    expect(collectText(tree)).not.toContain('停戦を提案');
+  });
+
+  it('未提案の戦争中勢力には「停戦を提案」ボタンが表示される', () => {
+    const tree = FactionWarTab(createProps());
+    const buttons = findButtons(tree);
+    const labels = buttons.map((b) => collectText(b.props.children));
+    expect(labels).toContain('停戦を提案');
+    expect(labels).not.toContain('提案を取り下げ');
+  });
+
+  it('送信済みの停戦提案がある場合は「提案を取り下げ」ボタンが表示され、クリックで取り下げAPIを呼ぶ', async () => {
+    vi.mocked(api.cancelCeasefire).mockResolvedValueOnce({ ok: true });
+    const props = createProps({
+      outgoingProposals: [
+        {
+          id: 77,
+          expires_in: 42,
+          effective_in: 52,
+          from_faction_id: 1,
+          to_faction_id: 2,
+          created_at: '2026-12-07T01:00:00Z',
+        },
+      ],
+    });
+    const tree = FactionWarTab(props);
+    expect(collectText(tree)).toContain('停戦提案中（回答期限まで 42 Tick ／ 発効まで 52 Tick）');
+    const cancelBtn = findButtons(tree).find(
+      (b) => collectText(b.props.children) === '提案を取り下げ'
+    );
+    expect(cancelBtn).toBeDefined();
+    expect(cancelBtn?.props.disabled).toBe(false);
+
+    await cancelBtn?.props.onClick?.();
+
+    expect(api.cancelCeasefire).toHaveBeenCalledWith(77);
+    expect(props.onToast).toHaveBeenCalledWith('停戦提案を取り下げました', 'info');
+    expect(props.onRefresh).toHaveBeenCalledTimes(1);
+    expect(props.busyRef.current).toBe(false);
+  });
+
+  it('取り下げAPIが404で失敗した場合はエラー通知と一覧再取得を行い操作ロックを解除する', async () => {
+    vi.mocked(api.cancelCeasefire).mockRejectedValueOnce(
+      new ApiError(404, '停戦提案が見つかりません')
+    );
+    const props = createProps({
+      outgoingProposals: [
+        {
+          id: 77,
+          expires_in: 42,
+          effective_in: 52,
+          from_faction_id: 1,
+          to_faction_id: 2,
+          created_at: '2026-12-07T01:00:00Z',
+        },
+      ],
+    });
+    const tree = FactionWarTab(props);
+    const cancelBtn = findButtons(tree).find(
+      (b) => collectText(b.props.children) === '提案を取り下げ'
+    );
+    expect(cancelBtn).toBeDefined();
+
+    await cancelBtn?.props.onClick?.();
+
+    expect(api.cancelCeasefire).toHaveBeenCalledWith(77);
+    expect(props.onToast).toHaveBeenCalledWith('停戦提案が見つかりません', 'error');
+    expect(props.onRefresh).toHaveBeenCalledTimes(1);
+    expect(props.busyRef.current).toBe(false);
+    expect(props.setBusy).toHaveBeenLastCalledWith(false);
+  });
+});

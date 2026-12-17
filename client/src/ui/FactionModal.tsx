@@ -1,0 +1,788 @@
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { useModalFocusTrap } from './useModalFocusTrap';
+import { campaignStats, pendingDiplomacy, warCount } from '../shared/diplomacy';
+import { Campaigns } from './modals/Campaigns';
+import { AlliancePanel } from './modals/AlliancePanel';
+import { FactionCessionTab, FactionWarTab } from './modals/FactionDiplomacyTabs';
+import { FactionCreateJoinView } from './modals/faction/FactionCreateJoinView';
+import { FactionMembersTab } from './modals/faction/FactionMembersTab';
+import { FactionPolicyTab, FactionSettingsUpdate } from './modals/faction/FactionPolicyTab';
+import { FactionSecessionPanel } from './modals/faction/FactionSecessionPanel';
+import { api, ApiError } from '../shared/api';
+import {
+  isIncomingCessionForFaction,
+  isOutgoingCessionForFaction,
+} from '../shared/cession';
+import {
+  CessionDirection,
+  CessionProposalSummary,
+  DiplomacyState,
+  FactionDetail,
+  FactionSummary,
+  PALETTE_HEX,
+  SeasonPhase,
+  UserProfile,
+} from '../shared/protocol';
+import { ColorPaletteGrid } from './ColorPaletteGrid';
+
+export type FactionModalTab = 'policy' | 'color' | 'members' | 'war' | 'cession' | 'alliance';
+
+function canOpenTabWithPerms(
+  t: FactionModalTab | undefined,
+  perms: { isLeader: boolean; canManageWar: boolean; canManageCession: boolean }
+): t is FactionModalTab {
+  if (!t) return false;
+  if (t === 'color') return perms.isLeader;
+  if (t === 'war') return perms.canManageWar;
+  if (t === 'cession') return perms.canManageCession;
+  return true;
+}
+
+export interface FactionModalProps {
+  user: UserProfile | null;
+  factions: FactionSummary[];
+  diplomacy: DiplomacyState;
+  ceasefireDurationTicks?: number;
+  ceasefireProposalTicks?: number;
+  ceasefireGraceTicks?: number;
+  phase: SeasonPhase;
+  wsConnected?: boolean;
+  timelapseMode?: boolean;
+  initialTab?: FactionModalTab;
+  refreshSeq: number;
+  maxNameLen: number;
+  initialCoreQuota: number;
+  factionProtectionTicks?: number;
+  spawnCell: { x: number; y: number } | null;
+  claimCost: number;
+  initialDraft?: { name: string; colorId: number } | null;
+  onStartPickSpawnCell: (draft: { name: string; colorId: number }) => void;
+  onFactionCreated?: () => void;
+  onClose: () => void;
+  onRefresh: () => Promise<void>;
+  onJoinRequestResolved?: (applicantUserId: number) => void;
+  onStartCessionEdit?: (direction: CessionDirection) => void;
+  onInspectCession?: (proposalId: number) => void;
+  onCancelCessionPreview?: () => void;
+  onRequestRespondCession?: (proposal: CessionProposalSummary, accept: boolean) => void;
+  onCancelCession?: (proposalId: number, direction?: CessionDirection) => void;
+  onCeasefireAcceptStart?: (fromFactionId: number) => number | null;
+  onCeasefireAcceptCancel?: (token: number | null) => void;
+  onCeasefireAcceptConfirmed?: (
+    token: number | null,
+    fallbackMessage?: string,
+    immediate?: boolean
+  ) => void;
+  onCeasefireResponded?: (fromFactionId: number, accept: boolean) => void;
+  onToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
+}
+
+export function FactionModal({
+  user,
+  factions,
+  diplomacy,
+  ceasefireDurationTicks = 20,
+  ceasefireProposalTicks = 20,
+  ceasefireGraceTicks = 10,
+  phase,
+  wsConnected,
+  timelapseMode = false,
+  initialTab,
+  refreshSeq,
+  maxNameLen,
+  initialCoreQuota,
+  factionProtectionTicks = 5,
+  spawnCell,
+  claimCost,
+  initialDraft,
+  onStartPickSpawnCell,
+  onFactionCreated,
+  onClose,
+  onRefresh,
+  onJoinRequestResolved,
+  onStartCessionEdit,
+  onInspectCession,
+  onCancelCessionPreview,
+  onRequestRespondCession,
+  onCancelCession,
+  onCeasefireAcceptStart,
+  onCeasefireAcceptCancel,
+  onCeasefireAcceptConfirmed,
+  onCeasefireResponded,
+  onToast,
+}: FactionModalProps) {
+  const [detail, setDetail] = useState<FactionDetail | null>(null);
+  const detailRef = useRef<FactionDetail | null>(null);
+  detailRef.current = detail;
+  const [detailLoading, setDetailLoading] = useState<boolean>((user?.faction_id ?? 0) > 0);
+  const [detailFailure, setDetailFailure] = useState<{ factionId: number; message: string } | null>(null);
+  const detailGenRef = useRef(0);
+  const myFactionId = user?.faction_id ?? 0;
+  // 切替直後は取得開始の effect よりも先に描画される。
+  const detailError = detailFailure?.factionId === myFactionId ? detailFailure.message : null;
+  const currentFactionRef = useRef(myFactionId);
+  currentFactionRef.current = myFactionId;
+  const isLeader = Boolean(user?.permissions.is_leader);
+  const isVice = Boolean(user?.permissions.is_vice_leader);
+  const canEditPerms = Boolean(user && (isLeader || isVice));
+  const canManageWar = Boolean(user && myFactionId > 0 && user.permissions.can_ceasefire);
+  const canManageCession = Boolean(user && myFactionId > 0 && (isLeader || isVice));
+  const tabPermsRef = useRef({ isLeader, canManageWar, canManageCession });
+  tabPermsRef.current = { isLeader, canManageWar, canManageCession };
+  const [factionTab, setFactionTab] = useState<FactionModalTab>(
+    canOpenTabWithPerms(initialTab, tabPermsRef.current) ? initialTab : 'policy'
+  );
+  const [confirmDissolve, setConfirmDissolve] = useState(false);
+  const [secedeOpen, setSecedeOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  // Preact state の非同期反映による連打・重複送信を防ぐための同期排他フラグ
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  const isFrozen = phase === 'frozen';
+  const isPreparation = phase === 'preparation';
+  const isPhaseLocked = isFrozen || isPreparation;
+
+  useEffect(() => {
+    setConfirmDissolve(false);
+  }, [myFactionId, factionTab]);
+
+  useEffect(() => {
+    setSecedeOpen(false);
+  }, [myFactionId]);
+
+  // 勢力詳細取得に世代番号を導入し、factions 更新ごとの不要な再フェッチとレース上書きを防止する
+  const loadFactionDetail = useCallback(async (fid: number, silent = false) => {
+    if (!mountedRef.current || currentFactionRef.current !== fid) return;
+    const gen = ++detailGenRef.current;
+    const current = () => mountedRef.current && gen === detailGenRef.current && currentFactionRef.current === fid;
+    if (fid <= 0) {
+      setDetail(null);
+      setDetailLoading(false);
+      setDetailFailure(null);
+      return;
+    }
+    const showLoading = !silent || detailRef.current?.id !== fid;
+    if (showLoading) {
+      setDetailLoading(true);
+      setDetailFailure(null);
+    }
+    try {
+      for (let attempt = 0; current(); attempt++) {
+        try {
+          const d = await api.getFactionDetail(fid);
+          if (!current()) return;
+          setDetail(d);
+          setDetailFailure(null);
+          return;
+        } catch (err) {
+          if (!current()) return;
+          if (err instanceof ApiError && err.status === 409 && attempt < 2) {
+            // 盤面更新と重なった場合だけ、間隔を延ばしながら再取得する。
+            await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
+            continue;
+          }
+          if (showLoading || (err instanceof ApiError && [401, 403, 404].includes(err.status))) {
+            setDetail(null);
+          }
+          setDetailFailure({
+            factionId: fid,
+            message: err instanceof Error && err.message ? err.message : '勢力詳細の取得に失敗しました',
+          });
+          return;
+        }
+      }
+    } finally {
+      // 最新世代の完了時は silent 割り込み競合に関わらずローディング表示を確実に解除する
+      if (current()) {
+        setDetailLoading(false);
+      }
+    }
+  }, []);
+
+  const prevFactionIdRef = useRef<number>(-1);
+  const prevRefreshSeqRef = useRef<number>(refreshSeq);
+  useEffect(() => {
+    if (prevFactionIdRef.current !== myFactionId) {
+      prevFactionIdRef.current = myFactionId;
+      prevRefreshSeqRef.current = refreshSeq;
+      void loadFactionDetail(myFactionId, false);
+      return;
+    }
+    if (prevRefreshSeqRef.current !== refreshSeq) {
+      prevRefreshSeqRef.current = refreshSeq;
+      if (myFactionId > 0) {
+        void loadFactionDetail(myFactionId, true);
+      }
+    }
+  }, [loadFactionDetail, myFactionId, refreshSeq]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      detailGenRef.current++;
+    };
+  }, []);
+
+  const handleLeave = async () => {
+    if (busyRef.current || isPhaseLocked || !myFactionId || !user) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      await api.leaveFaction(myFactionId, {
+        logout_id: user.logout_id,
+        faction_id: myFactionId,
+      });
+      onToast('勢力から脱退しました', 'info');
+      await onRefresh();
+    } catch (err) {
+      onToast((err as Error).message, 'error');
+      if ((err instanceof ApiError && err.status === 409) || !user.logout_id) {
+        await onRefresh().catch(() => {});
+      }
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+
+  const handleDissolve = async () => {
+    if (busyRef.current || isPhaseLocked || !myFactionId) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      await api.dissolveFaction(myFactionId);
+      if (mountedRef.current) {
+        setConfirmDissolve(false);
+      }
+      onToast('勢力を解散しました', 'info');
+      await onRefresh();
+    } catch (err) {
+      onToast((err as Error).message, 'error');
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+
+  const handleUpdateFactionSettings = async (
+    settings: FactionSettingsUpdate
+  ): Promise<boolean> => {
+    if (busyRef.current || isPhaseLocked || !myFactionId) return false;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      try {
+        await api.updateFactionSettings(myFactionId, settings);
+        onToast(
+          settings.color_id !== undefined ? '勢力カラーを変更しました' : '勢力設定を更新しました',
+          'success'
+        );
+      } catch (err) {
+        onToast((err as Error).message, 'error');
+        return false;
+      }
+      try {
+        if (mountedRef.current) await loadFactionDetail(myFactionId, true);
+        await onRefresh();
+      } catch {
+        // 操作成功後の再取得失敗は操作失敗として扱わない
+      }
+      return true;
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+
+  const handleDetailNameUpdated = useCallback((factionId: number, nextName: string) => {
+    setDetail((prev) => (prev && prev.id === factionId ? { ...prev, name: nextName } : prev));
+  }, []);
+
+  useEffect(() => {
+    if (canOpenTabWithPerms(initialTab, tabPermsRef.current)) {
+      setFactionTab(initialTab);
+    }
+  }, [initialTab]);
+
+  // 役職・権限を失った場合に権限限定タブが開かれたまま空表示にならないよう戻す
+  useEffect(() => {
+    if (
+      (factionTab === 'color' && !isLeader) ||
+      (factionTab === 'war' && !canManageWar) ||
+      (factionTab === 'cession' && !canManageCession)
+    ) {
+      setFactionTab('policy');
+    }
+  }, [isLeader, canManageWar, canManageCession, factionTab]);
+
+  const fMap = new Map(factions.map((f) => [f.id, f]));
+  const myFactionSummary = fMap.get(myFactionId) ?? null;
+  const otherFactionsCount = factions.filter((f) => f.id !== myFactionId).length;
+
+  const myWars = diplomacy.wars.filter(
+    (w) => w.faction_a === myFactionId || w.faction_b === myFactionId
+  );
+  const joint = new Set((diplomacy.campaigns ?? []).flatMap(c => [...campaignStats(c, diplomacy.wars).joint]));
+  const myTruces = (diplomacy.truces ?? []).filter(
+    (t) => t.faction_a === myFactionId || t.faction_b === myFactionId
+  );
+  const incomingProposals = diplomacy.ceasefire_proposals.filter(
+    (p) => p.to_faction_id === myFactionId
+  );
+  const pending = pendingDiplomacy(diplomacy, myFactionId);
+  const warActions = incomingProposals.length + pending.campaigns.length;
+  const outgoingProposals = diplomacy.ceasefire_proposals.filter(
+    (p) => p.from_faction_id === myFactionId
+  );
+  const allCessions = diplomacy.cession_proposals ?? [];
+  const incomingCessions = allCessions.filter((p) => isIncomingCessionForFaction(p, myFactionId));
+  const outgoingCessions = allCessions.filter((p) => isOutgoingCessionForFaction(p, myFactionId));
+
+  const cardRef = useRef<HTMLDivElement>(null);
+  useModalFocusTrap(cardRef);
+
+  return (
+    <div class="modal-backdrop" onClick={onClose}>
+      <div
+        ref={cardRef}
+        class="modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="faction-modal-title"
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div class="modal-header">
+          <h2 id="faction-modal-title">勢力管理</h2>
+          <button class="btn btn-sm btn-exit" onClick={onClose}>
+            閉じる
+          </button>
+        </div>
+
+        {isPhaseLocked && (
+          <div
+            style={{
+              padding: '8px 12px',
+              marginBottom: '10px',
+              borderRadius: '8px',
+              background: isFrozen ? 'rgba(239,68,68,0.14)' : 'rgba(245,158,11,0.14)',
+              border: isFrozen
+                ? '1px solid rgba(239,68,68,0.35)'
+                : '1px solid rgba(245,158,11,0.35)',
+              color: isFrozen ? '#fca5a5' : '#fcd34d',
+              fontSize: '12px',
+            }}
+          >
+            {isFrozen
+              ? '現在は凍結（結果発表）フェーズのため、勢力の設立・参加・脱退・設定変更・停戦・領土割譲などの操作はできません。'
+              : '現在は準備フェーズのため、勢力の設立・参加・脱退・設定変更・停戦・領土割譲などの操作はできません（開催開始後に利用できます）。'}
+          </div>
+        )}
+
+        {!user && (
+          <p style={{ color: 'var(--text-muted)', fontSize: '13px' }}>
+            勢力の設立・参加にはログインが必要です。
+          </p>
+        )}
+
+        {user && myFactionId > 0 && (!detail || detail.id !== myFactionId) && (
+          <div style={{ padding: '16px 0', fontSize: '13px', color: 'var(--text-muted)' }}>
+            {/* 初回マウント時や勢力切替直後にエラー表示が一瞬フラッシュするのを防ぐため detailError の有無で分岐 */}
+            {detailLoading || !detailError ? (
+              '勢力情報を読み込み中...'
+            ) : (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <span style={{ color: '#fca5a5' }}>
+                  {detailError}
+                </span>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  onClick={() => void loadFactionDetail(myFactionId)}
+                >
+                  再試行
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {user && myFactionId > 0 && detail && detail.id === myFactionId && (
+          <div>
+            {detailError && (
+              <div role="alert" style={{ color: '#fcd34d', marginBottom: '10px' }}>
+                更新できなかったため、前回取得した勢力情報を表示しています。{detailError}
+                <button type="button" class="btn btn-sm" onClick={() => void loadFactionDetail(myFactionId, true)}>
+                  再試行
+                </button>
+              </div>
+            )}
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '10px',
+                padding: '10px 12px',
+                background: 'rgba(15,23,42,0.7)',
+                borderRadius: '10px',
+                border: '1px solid var(--border-glass)',
+              }}
+            >
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    minWidth: 0,
+                    fontSize: '16px',
+                    fontWeight: 700,
+                  }}
+                >
+                  <span
+                    class="color-dot"
+                    style={{ background: PALETTE_HEX[detail.color_id], flexShrink: 0, marginRight: 0 }}
+                  />
+                  <span style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                    {detail.name}
+                  </span>
+                </div>
+                <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                  領土: {detail.territory_count.toLocaleString()} / 中核:{' '}
+                  {detail.core_count.toLocaleString()} / 初期中核残り:{' '}
+                  {Math.max(0, initialCoreQuota - detail.initial_core_used)} マス
+                </div>
+                {(detail.protection_remaining_ticks ?? 0) > 0 && (
+                  <div style={{ marginTop: '6px' }}>
+                    <span
+                      class="mini-badge badge-protection"
+                      title="設立後の保護期間中は他勢力から攻撃されません（開戦・参戦で即時解除）"
+                    >
+                      保護期間中 残{detail.protection_remaining_ticks} Tick
+                    </span>
+                  </div>
+                )}
+              </div>
+              {isLeader ? (
+                <button
+                  type="button"
+                  class="btn btn-danger btn-sm"
+                  style={{ flexShrink: 0 }}
+                  disabled={busy || isPhaseLocked}
+                  onClick={() => setConfirmDissolve((v) => !v)}
+                >
+                  解散
+                </button>
+              ) : (
+                <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    class={`btn btn-sm ${secedeOpen ? 'btn-primary' : ''}`}
+                    disabled={busy || isPhaseLocked}
+                    onClick={() => setSecedeOpen((v) => !v)}
+                    title="自分が塗ったマスをもって新しい勢力として分離独立します"
+                  >
+                    分離独立
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-danger btn-sm"
+                    disabled={busy || isPhaseLocked}
+                    onClick={handleLeave}
+                  >
+                    脱退
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {!isLeader && secedeOpen && (
+              <FactionSecessionPanel
+                myFactionId={myFactionId}
+                factions={factions}
+                refreshSeq={refreshSeq}
+                maxNameLen={maxNameLen}
+                isPhaseLocked={isPhaseLocked}
+                busy={busy}
+                busyRef={busyRef}
+                mountedRef={mountedRef}
+                setBusy={setBusy}
+                onClose={() => setSecedeOpen(false)}
+                onRefresh={onRefresh}
+                onToast={onToast}
+              />
+            )}
+
+            {isLeader && detail.members.length > 1 && (
+              <div class="field-hint" style={{ marginTop: '6px' }}>
+                ※ 勢力主は直接脱退できません。脱退するには「メンバー・役職」タブから他のメンバーへ勢力主を移譲してください。
+              </div>
+            )}
+
+            {isLeader && confirmDissolve && (
+              <div
+                class="notif-inline-box"
+                style={{
+                  marginTop: '10px',
+                  borderColor: 'rgba(239, 68, 68, 0.45)',
+                  background: 'rgba(127, 29, 29, 0.22)',
+                }}
+              >
+                <div style={{ fontWeight: 700, fontSize: '13px', color: '#fecaca', marginBottom: '4px' }}>
+                  勢力「{detail.name}」を解散しますか？
+                </div>
+                <div style={{ fontSize: '12px', color: 'var(--text-main)', marginBottom: '6px' }}>
+                  現在 領土 <strong>{detail.territory_count.toLocaleString()}</strong> マス（中核{' '}
+                  <strong>{detail.core_count.toLocaleString()}</strong> マス）・メンバー{' '}
+                  <strong>{detail.members.length}</strong> 人 が所属しています。
+                  解散すると全領土は空き地に戻り、メンバー全員が無所属になります（取り消し不可）。
+                </div>
+                {myWars.length > 0 && (
+                  <div style={{ fontSize: '12px', color: '#fcd34d', marginBottom: '6px' }}>
+                    ※ 現在 {warCount(myWars)} 件の戦争中です。解散すると全領土が空き地に戻り、戦争状態も終了します。
+                  </div>
+                )}
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    class="btn btn-danger btn-sm"
+                    disabled={busy || isPhaseLocked}
+                    onClick={() => void handleDissolve()}
+                  >
+                    解散を実行する
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    disabled={busy}
+                    onClick={() => setConfirmDissolve(false)}
+                  >
+                    キャンセル
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div class="help-tabs" style={{ marginTop: '12px' }}>
+              <button
+                type="button"
+                class={`btn btn-sm ${factionTab === 'policy' ? 'btn-primary' : ''}`}
+                onClick={() => setFactionTab('policy')}
+              >
+                方針・設定
+              </button>
+              {isLeader && (
+                <button
+                  type="button"
+                  class={`btn btn-sm ${factionTab === 'color' ? 'btn-primary' : ''}`}
+                  onClick={() => setFactionTab('color')}
+                >
+                  勢力色
+                </button>
+              )}
+              <button
+                type="button"
+                class={`btn btn-sm ${factionTab === 'members' ? 'btn-primary' : ''}`}
+                onClick={() => setFactionTab('members')}
+              >
+                メンバー・役職 ({detail.members.length})
+                {user.permissions.can_manage_members &&
+                  (user.incoming_join_requests?.length ?? 0) > 0 && (
+                    <span class="nav-badge" style={{ marginLeft: '6px' }}>
+                      {user.incoming_join_requests.length}
+                    </span>
+                  )}
+              </button>
+              <button type="button" class={`btn btn-sm ${factionTab === 'alliance' ? 'btn-primary' : ''}`}
+                onClick={() => setFactionTab('alliance')}>同盟
+                {canManageWar && pending.invites > 0 && <span class="nav-badge">{pending.invites}</span>}
+              </button>
+              {canManageWar && (
+                <button
+                  type="button"
+                  class={`btn btn-sm ${factionTab === 'war' ? 'btn-primary' : ''}`}
+                  onClick={() => setFactionTab('war')}
+                >
+                  戦争・停戦
+                  {warActions > 0 && (
+                    <span class="nav-badge" style={{ marginLeft: '6px' }}>
+                      {warActions}
+                    </span>
+                  )}
+                </button>
+              )}
+              {canManageCession && (
+                <button
+                  type="button"
+                  class={`btn btn-sm ${factionTab === 'cession' ? 'btn-primary' : ''}`}
+                  onClick={() => setFactionTab('cession')}
+                >
+                  領土割譲
+                  {incomingCessions.length > 0 && (
+                    <span class="nav-badge" style={{ marginLeft: '6px' }}>
+                      {incomingCessions.length}
+                    </span>
+                  )}
+                </button>
+              )}
+            </div>
+
+            {factionTab === 'policy' && (
+              <FactionPolicyTab
+                detail={detail}
+                myFactionId={myFactionId}
+                isLeader={isLeader}
+                canEditPerms={canEditPerms}
+                maxNameLen={maxNameLen}
+                isPhaseLocked={isPhaseLocked}
+                busy={busy}
+                busyRef={busyRef}
+                mountedRef={mountedRef}
+                setBusy={setBusy}
+                onDetailNameUpdated={handleDetailNameUpdated}
+                onReloadDetail={loadFactionDetail}
+                onRefresh={onRefresh}
+                onUpdateFactionSettings={handleUpdateFactionSettings}
+                onToast={onToast}
+              />
+            )}
+
+            {factionTab === 'color' && isLeader && (
+              <div class="form-field" style={{ marginTop: '10px' }}>
+                <label>
+                  勢力カラー変更（他勢力と重複不可）:{' '}
+                  <span
+                    class="color-dot"
+                    style={{ background: PALETTE_HEX[detail.color_id] }}
+                  />
+                  ID #{detail.color_id}
+                </label>
+                <div class="field-hint" style={{ marginBottom: '8px' }}>
+                  勢力カラーを変更すると、独自に色変更（マス色変更）していない自勢力マスも新しい勢力色に自動で切り替わります。
+                </div>
+                <ColorPaletteGrid
+                  compact
+                  selectedColorId={detail.color_id}
+                  // 自勢力を除外して他勢力の使用色を判定し、リスト更新遅延による旧色の誤ブロックを防ぐ
+                  usedColors={new Set(factions.filter((f) => f.id !== detail.id).map((f) => f.color_id))}
+                  usedLabel="他勢力が使用中"
+                  disabled={busy || isPhaseLocked}
+                  onSelect={(idx) => {
+                    if (idx === detail.color_id) return;
+                    void handleUpdateFactionSettings({
+                      color_id: idx,
+                    });
+                  }}
+                />
+              </div>
+            )}
+
+            {factionTab === 'members' && (
+              <FactionMembersTab
+                user={user}
+                detail={detail}
+                myFactionId={myFactionId}
+                isLeader={isLeader}
+                canEditPerms={canEditPerms}
+                isPhaseLocked={isPhaseLocked}
+                busy={busy}
+                busyRef={busyRef}
+                mountedRef={mountedRef}
+                setBusy={setBusy}
+                onReloadDetail={loadFactionDetail}
+                onRefresh={onRefresh}
+                onJoinRequestResolved={onJoinRequestResolved}
+                onToast={onToast}
+              />
+            )}
+
+            {factionTab === 'alliance' && (
+              <AlliancePanel diplomacy={diplomacy} factions={factions} fid={myFactionId}
+                logoutId={user?.logout_id}
+                manage={canManageWar} locked={busy || isPhaseLocked} maxNameLen={maxNameLen}
+                onRefresh={onRefresh} onToast={onToast} />
+            )}
+            {factionTab === 'war' && canManageWar && (
+              <>
+              <p class="muted-note">
+                新しい停戦提案の回答期限は {ceasefireProposalTicks} Tick 後です。承認すると提案から
+                {ceasefireProposalTicks + ceasefireGraceTicks} Tick 後に発効します。承認後は取り消せず、発効まで交戦が続きます。
+              </p>
+              <Campaigns diplomacy={diplomacy} fid={myFactionId} locked={busy || isPhaseLocked} onRefresh={onRefresh} onToast={onToast} />
+              <FactionWarTab
+                myFactionId={myFactionId}
+                myFactionSummary={myFactionSummary}
+                factionMap={fMap}
+                myWars={myWars.filter(w => !joint.has(w))}
+                myTruces={myTruces}
+                incomingProposals={incomingProposals}
+                outgoingProposals={outgoingProposals}
+                ceasefireDurationTicks={ceasefireDurationTicks}
+                isPhaseLocked={isPhaseLocked}
+                wsConnected={wsConnected}
+                busy={busy}
+                busyRef={busyRef}
+                mountedRef={mountedRef}
+                setBusy={setBusy}
+                onRefresh={onRefresh}
+                onCeasefireAcceptStart={onCeasefireAcceptStart}
+                onCeasefireAcceptCancel={onCeasefireAcceptCancel}
+                onCeasefireAcceptConfirmed={onCeasefireAcceptConfirmed}
+                onCeasefireResponded={onCeasefireResponded}
+                onToast={onToast}
+              />
+              </>
+            )}
+
+            {factionTab === 'cession' && canManageCession && (
+              <FactionCessionTab
+                myFactionSummary={myFactionSummary}
+                otherFactionsCount={otherFactionsCount}
+                factionMap={fMap}
+                incomingCessions={incomingCessions}
+                outgoingCessions={outgoingCessions}
+                isLeader={isLeader}
+                isVice={isVice}
+                busy={busy}
+                isPhaseLocked={isPhaseLocked}
+                onStartCessionEdit={onStartCessionEdit}
+                timelapseMode={timelapseMode}
+                onInspectCession={onInspectCession}
+                onCancelCessionPreview={onCancelCessionPreview}
+                onRequestRespondCession={onRequestRespondCession}
+                onCancelCession={onCancelCession}
+              />
+            )}
+          </div>
+        )}
+
+        {user && myFactionId === 0 && (
+          <FactionCreateJoinView
+            user={user}
+            factions={factions}
+            isPreparation={isPreparation}
+            isPhaseLocked={isPhaseLocked}
+            maxNameLen={maxNameLen}
+            initialCoreQuota={initialCoreQuota}
+            factionProtectionTicks={factionProtectionTicks}
+            spawnCell={spawnCell}
+            claimCost={claimCost}
+            initialDraft={initialDraft}
+            busy={busy}
+            busyRef={busyRef}
+            mountedRef={mountedRef}
+            setBusy={setBusy}
+            onStartPickSpawnCell={onStartPickSpawnCell}
+            timelapseMode={timelapseMode}
+            onFactionCreated={onFactionCreated}
+            onRefresh={onRefresh}
+            onToast={onToast}
+          />
+        )}
+      </div>
+    </div>
+  );
+}

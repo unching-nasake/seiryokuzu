@@ -1,0 +1,729 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  AutoPaintRect,
+  CELL_BYTES,
+  DiplomacyState,
+  FactionSummary,
+  HoverInfo,
+  SeasonStatus,
+  UserProfile,
+} from '../../../shared/protocol';
+import { resolveTransformedAutoPaintRectCommit } from './autoPaintPointer';
+import { buildCessionHud } from '../../editorHud';
+import {
+  findMajorityAdjacentFactionKeysInRect,
+  handleCessionPointerDown,
+  interruptCessionForPinch,
+  type CessionPointerDeps,
+} from './cessionPointer';
+import {
+  resolveMultiSelectCellStrokeMode,
+  shouldRollbackMultiSelectStrokeOnPinch,
+} from './multiSelectPointer';
+import {
+  computeHudClearanceShift,
+  executeSingleCellAction,
+  ExecuteSingleCellActionDeps,
+  resolveWireAction,
+} from './singleCellAction';
+import { buildInspectPayload, CanvasInspectStateSnapshot } from './useCanvasInspect';
+
+function makeUser(overrides: Partial<UserProfile> = {}): UserProfile {
+  return {
+    id: 1,
+    username: 'tester',
+    faction_id: 2,
+    auto_paint_enabled: false,
+    auto_paint_pct: 0,
+    permissions: {
+      is_leader: false,
+      is_vice_leader: false,
+      can_declare_war: true,
+      can_ceasefire: false,
+      can_manage_members: false,
+      can_recolor: true,
+    },
+    incoming_join_requests: [],
+    outgoing_join_request_faction_ids: [],
+    ap: 50,
+    max_ap: 100,
+    ...overrides,
+  } as UserProfile;
+}
+
+function makeSeason(overrides: Partial<SeasonStatus> = {}): SeasonStatus {
+  return {
+    season_id: 1,
+    phase: 'active',
+    board_width: 16, board_height: 16,
+    tick_number: 100,
+    cost_config: {
+      claim_cost: 1,
+      reinforce_cost: 1,
+      enemy_normal_multiplier: 1,
+      enemy_core_multiplier: 2,
+      core_distance_threshold: 0,
+      core_distance_step: 1,
+      core_distance_rate: 0,
+    },
+    game_rules: {
+      max_layers: 10,
+      encirclement_capture_ticks: 12,
+    },
+    ...overrides,
+  } as SeasonStatus;
+}
+
+function makeFaction(id: number, protectionRemainingTicks = 0): FactionSummary {
+  return {
+    id,
+    name: `F${id}`,
+    color_id: id,
+    member_count: 1,
+    territory_count: 10,
+    core_count: 1,
+    protection_remaining_ticks: protectionRemainingTicks,
+  } as FactionSummary;
+}
+
+describe('buildInspectPayload', () => {
+  it('期限切れ停戦と自勢力保護を除外し、pendingWar時はmode=0を強制する', () => {
+    const diplomacy: DiplomacyState = {
+      wars: [
+        { faction_a: 2, faction_b: 5, attacker_faction_id: 5, defender_faction_id: 2 },
+        { faction_a: 3, faction_b: 4, attacker_faction_id: 3, defender_faction_id: 4 },
+      ],
+      truces: [
+        { faction_a: 2, faction_b: 6, remaining_ticks: 0 },
+        { faction_a: 7, faction_b: 2, remaining_ticks: 15 },
+        { faction_a: 3, faction_b: 4, remaining_ticks: 20 },
+      ],
+      alliances: [],
+    } as unknown as DiplomacyState;
+
+    const snap: CanvasInspectStateSnapshot = {
+      boardWidth: 16, boardHeight: 16,
+      user: makeUser({ faction_id: 2 }),
+      factions: [makeFaction(2, 30), makeFaction(5, 0), makeFaction(8, 12)],
+      diplomacy,
+      season: makeSeason(),
+      actionMode: 1,
+      selectedColorId: 9,
+      selectedCell: null,
+    };
+
+    const hoverPayload = buildInspectPayload(snap, 3, 4, 'hover', 42);
+    expect(hoverPayload.mode).toBe(1);
+    expect(hoverPayload.warFactionIds).toEqual([5]);
+    expect(hoverPayload.truceFactions).toEqual([{ factionId: 7, remainingTicks: 15 }]);
+    expect(hoverPayload.protectedFactions).toEqual([{ factionId: 8, remainingTicks: 12 }]);
+    expect(hoverPayload.allWarPairs).toEqual([
+      [2, 5],
+      [3, 4],
+    ]);
+
+    const pendingWarPayload = buildInspectPayload(snap, 3, 4, 'pendingWar', 43);
+    expect(pendingWarPayload.mode).toBe(0);
+    expect(pendingWarPayload.slot).toBe('pendingWar');
+    expect(pendingWarPayload.requestId).toBe(43);
+  });
+});
+
+describe('resolveWireAction', () => {
+  it('塗り・色変更・色指定付き塗りを権限に応じて解決する', () => {
+    expect(resolveWireAction(0, true, 5, null)).toEqual({ wireMode: 0, wireColorId: 0 });
+    expect(resolveWireAction(0, true, 5, 12)).toEqual({ wireMode: 2, wireColorId: 12 });
+    expect(resolveWireAction(0, false, 5, 12)).toEqual({ wireMode: 0, wireColorId: 0 });
+    expect(resolveWireAction(1, true, 7, 12)).toEqual({ wireMode: 1, wireColorId: 7 });
+  });
+});
+
+describe('computeHudClearanceShift', () => {
+  it('HUD と重ならない場合は 0、重なる場合は topBar 余白内に収まる最小シフト量を返す', () => {
+    // 重なりなし
+    expect(
+      computeHudClearanceShift({
+        canvasTop: 0,
+        canvasHeight: 600,
+        cameraCy: 10,
+        cameraZoom: 20,
+        targetCellY: 5,
+        hudTop: 500,
+        topBarBottom: 50,
+      })
+    ).toBe(0);
+
+    // cellCenterY = 300 + (15.5 - 10) * 20 = 410, cellBottomY = 420
+    // overlap = 420 - (400 - 24) = 44, safeTop = 74, maxShift = 336 -> shift = 44
+    expect(
+      computeHudClearanceShift({
+        canvasTop: 0,
+        canvasHeight: 600,
+        cameraCy: 10,
+        cameraZoom: 20,
+        targetCellY: 15,
+        hudTop: 400,
+        topBarBottom: 50,
+      })
+    ).toBe(44);
+
+    // topBar に近くて maxShift が小さい場合は maxShift でクランプ
+    expect(
+      computeHudClearanceShift({
+        canvasTop: 0,
+        canvasHeight: 600,
+        cameraCy: 10,
+        cameraZoom: 20,
+        targetCellY: 1,
+        hudTop: 150,
+        topBarBottom: 100,
+      })
+    ).toBe(6);
+
+    // シフト量が 2px 以下なら無視（0）
+    expect(
+      computeHudClearanceShift({
+        canvasTop: 0,
+        canvasHeight: 600,
+        cameraCy: 10,
+        cameraZoom: 20,
+        targetCellY: 10,
+        hudTop: 342,
+        topBarBottom: 50,
+      })
+    ).toBe(0);
+  });
+});
+
+describe('resolveTransformedAutoPaintRectCommit', () => {
+  it('未変更時は unchanged を返す', () => {
+    const r0: AutoPaintRect = { x1: 1, y1: 1, x2: 3, y2: 3 };
+    expect(resolveTransformedAutoPaintRectCommit([r0], 0, r0, { ...r0 })).toEqual({
+      kind: 'unchanged',
+    });
+  });
+
+  it('重複矩形へ重なった場合に統合し選択インデックスを正しく補正する', () => {
+    const rects: AutoPaintRect[] = [
+      { x1: 0, y1: 0, x2: 2, y2: 2 },
+      { x1: 4, y1: 4, x2: 6, y2: 6 },
+      { x1: 8, y1: 8, x2: 10, y2: 10 },
+    ];
+    // index 2 を index 0 と同じ座標へ移動 -> dupIdx(0) < rectIndex(2) なので新 index は 1
+    const res1 = resolveTransformedAutoPaintRectCommit(rects, 2, rects[2], {
+      x1: 2,
+      y1: 2,
+      x2: 0,
+      y2: 0,
+      color_id: 5,
+    });
+    expect(res1).toEqual({
+      kind: 'commit',
+      nextRects: [
+        { x1: 4, y1: 4, x2: 6, y2: 6 },
+        { x1: 0, y1: 0, x2: 2, y2: 2, color_id: 5 },
+      ],
+      mergedDuplicate: true,
+      newSelectedIndex: 1,
+    });
+
+    // index 0 を index 2 と同じ座標へ移動 -> dupIdx(2) > rectIndex(0) なので新 index は 0
+    const res2 = resolveTransformedAutoPaintRectCommit(rects, 0, rects[0], {
+      x1: 8,
+      y1: 8,
+      x2: 10,
+      y2: 10,
+    });
+    expect(res2.kind).toBe('commit');
+    if (res2.kind === 'commit') {
+      expect(res2.mergedDuplicate).toBe(true);
+      expect(res2.newSelectedIndex).toBe(0);
+      expect(res2.nextRects).toHaveLength(2);
+    }
+  });
+
+  it('合計面積上限を超過した場合は area_exceeded を返す', () => {
+    const rects: AutoPaintRect[] = [{ x1: 0, y1: 0, x2: 1, y2: 1 }];
+    const res = resolveTransformedAutoPaintRectCommit(
+      rects,
+      0,
+      rects[0],
+      { x1: 0, y1: 0, x2: 9, y2: 9 },
+      50
+    );
+    expect(res).toEqual({ kind: 'area_exceeded' });
+  });
+
+  it('ドラッグ中にUndo等で rectIndex が範囲外になった場合は unchanged を返し別矩形を消さない', () => {
+    const rects: AutoPaintRect[] = [{ x1: 0, y1: 0, x2: 2, y2: 2 }];
+    const origRect: AutoPaintRect = { x1: 4, y1: 4, x2: 6, y2: 6 };
+    expect(
+      resolveTransformedAutoPaintRectCommit(rects, 1, origRect, { x1: 0, y1: 0, x2: 2, y2: 2 })
+    ).toEqual({ kind: 'unchanged' });
+    expect(
+      resolveTransformedAutoPaintRectCommit(rects, -1, origRect, { x1: 0, y1: 0, x2: 2, y2: 2 })
+    ).toEqual({ kind: 'unchanged' });
+  });
+});
+
+describe('findMajorityAdjacentFactionKeysInRect', () => {
+  function buildRawBoard(size: number, cells: Array<{ x: number; y: number; terrain: number; fid: number }>) {
+    const raw = new Uint8Array(size * size * CELL_BYTES);
+    for (const c of cells) {
+      const off = (c.y * size + c.x) * CELL_BYTES;
+      raw[off] = c.terrain & 1;
+      raw[off + 4] = c.fid & 0xff;
+      raw[off + 5] = (c.fid >> 8) & 0xff;
+    }
+    return raw;
+  }
+
+  it('隣接勢力の中で最多マスを持つ勢力を選び、海・自勢力・非隣接勢力を除外する', () => {
+    const raw = buildRawBoard(4, [
+      { x: 0, y: 0, terrain: 1, fid: 1 }, // 自勢力（除外）
+      { x: 1, y: 0, terrain: 0, fid: 2 }, // 海（除外）
+      { x: 2, y: 0, terrain: 1, fid: 9 }, // 非隣接（除外）
+      { x: 0, y: 1, terrain: 1, fid: 3 },
+      { x: 1, y: 1, terrain: 1, fid: 5 },
+      { x: 2, y: 1, terrain: 1, fid: 5 },
+    ]);
+    const res = findMajorityAdjacentFactionKeysInRect(raw, 4, 0, 0, 2, 1, 1, new Set([2, 3, 5]));
+    expect(res).toEqual({ keys: [5, 6], autoFid: 5 });
+  });
+
+  it('同数の場合は最小の勢力 ID を優先する', () => {
+    const raw = buildRawBoard(4, [
+      { x: 0, y: 0, terrain: 1, fid: 7 },
+      { x: 1, y: 0, terrain: 1, fid: 7 },
+      { x: 0, y: 1, terrain: 1, fid: 3 },
+      { x: 1, y: 1, terrain: 1, fid: 3 },
+    ]);
+    const res = findMajorityAdjacentFactionKeysInRect(raw, 4, 1, 1, 0, 0, 1, new Set([3, 7]));
+    expect(res).toEqual({ keys: [4, 5], autoFid: 3 });
+  });
+});
+
+describe('multiSelectPointer pure helpers', () => {
+  it('shouldRollbackMultiSelectStrokeOnPinch は未移動かつ 400ms 未満のみ true を返す', () => {
+    expect(shouldRollbackMultiSelectStrokeOnPinch(false, 1000, 1399)).toBe(true);
+    expect(shouldRollbackMultiSelectStrokeOnPinch(false, 1000, 1400)).toBe(false);
+    expect(shouldRollbackMultiSelectStrokeOnPinch(true, 1000, 1100)).toBe(false);
+  });
+
+  it('resolveMultiSelectCellStrokeMode は既存セルと色一致に応じて add/remove を返す', () => {
+    expect(resolveMultiSelectCellStrokeMode(undefined, 0, null)).toBe('add');
+    expect(resolveMultiSelectCellStrokeMode({ x: 1, y: 1, colorId: null }, 0, null)).toBe('remove');
+    expect(resolveMultiSelectCellStrokeMode({ x: 1, y: 1, colorId: 4 }, 0, 4)).toBe('remove');
+    expect(resolveMultiSelectCellStrokeMode({ x: 1, y: 1, colorId: 4 }, 0, 5)).toBe('add');
+    expect(resolveMultiSelectCellStrokeMode({ x: 1, y: 1, colorId: 4 }, 1, 5)).toBe('remove');
+  });
+});
+
+describe('executeSingleCellAction', () => {
+  function makeDeps(
+    overrides: Partial<ExecuteSingleCellActionDeps> = {},
+    stateOverrides: Partial<ExecuteSingleCellActionDeps['stateRef']['current']> = {}
+  ) {
+    const postMessage = vi.fn();
+    const setPendingWar = vi.fn();
+    const addToast = vi.fn();
+    const deps: ExecuteSingleCellActionDeps = {
+      netWorkerRef: { current: { postMessage } as unknown as Worker },
+      stateRef: {
+        current: {
+          user: makeUser(),
+          factions: [makeFaction(2), makeFaction(5)],
+          season: makeSeason(),
+          actionMode: 0,
+          selectedColorId: 3,
+          paintColorId: null,
+          eyedropperActive: false,
+          selectedCell: null,
+          confirmTapMode: false,
+          ...stateOverrides,
+        },
+      },
+      nextActionIdRef: { current: 10 },
+      wsGenRef: { current: 7 },
+      sentActionQueueRef: { current: [] },
+      readCellOwnerAndTerrain: () => null,
+      readLiveCellForBatch: () => null,
+      checkLiveOverseasCoastalAccess: () => false,
+      openAuthModal: vi.fn(),
+      openFactionModal: vi.fn(),
+      setFactionSpawnCell: vi.fn(),
+      setPendingJoinFactionId: vi.fn(),
+      setPendingWar,
+      setSelectedCell: vi.fn(),
+      addToast,
+      ...overrides,
+    };
+    return { deps, postMessage, setPendingWar, addToast };
+  }
+
+  it('needsWarConfirm が true のときは送信せず setPendingWar のみ呼ぶ', () => {
+    const { deps, postMessage, setPendingWar } = makeDeps({}, { paintColorId: 12 });
+    const info = {
+      x: 4,
+      y: 5,
+      terrain: 1,
+      factionId: 5,
+      canExecute: true,
+      costAp: 2,
+      needsWarConfirm: true,
+    } as unknown as HoverInfo;
+
+    executeSingleCellAction(deps, 4, 5, info);
+
+    expect(setPendingWar).toHaveBeenCalledWith({
+      x: 4,
+      y: 5,
+      mode: 2,
+      colorId: 12,
+      targetFactionId: 5,
+      actorFactionId: 2,
+      costAp: 2,
+    });
+    expect(postMessage).not.toHaveBeenCalled();
+    expect(deps.sentActionQueueRef.current).toHaveLength(0);
+  });
+
+  it('古い HoverInfo の needsWarConfirm が true でも最新 diplomacy.wars で交戦中なら確認なしで送信する', () => {
+    const { deps, postMessage, setPendingWar } = makeDeps(
+      {},
+      {
+        diplomacy: {
+          wars: [
+            {
+              faction_a: 2,
+              faction_b: 5,
+              attacker_faction_id: 2,
+              defender_faction_id: 5,
+              started_at: '2026-12-14T00:00:00Z',
+            },
+          ],
+          ceasefire_proposals: [],
+          truces: [],
+        },
+      }
+    );
+    const info = {
+      x: 4,
+      y: 5,
+      terrain: 1,
+      factionId: 5,
+      canExecute: true,
+      costAp: 2,
+      needsWarConfirm: true,
+    } as unknown as HoverInfo;
+
+    executeSingleCellAction(deps, 4, 5, info);
+
+    expect(setPendingWar).not.toHaveBeenCalled();
+    expect(postMessage).toHaveBeenCalledWith({
+      type: 'sendAction',
+      actionId: 11,
+      x: 4,
+      y: 5,
+      mode: 0,
+      colorId: 0,
+      confirmWar: false,
+      expectedFactionId: 2,
+      expectedUserId: 1,
+      wsGen: 7,
+    });
+  });
+
+  it('matchedInfo がないフォールバック時に海・重ね塗り上限・非隣接敵マスを弾く', () => {
+    // 海マス
+    const sea = makeDeps({
+      readLiveCellForBatch: () => ({ terrain: 0, factionId: 0, colorId: 0, layers: 0, adjacent: true }),
+    });
+    executeSingleCellAction(sea.deps, 1, 1, null);
+    expect(sea.postMessage).not.toHaveBeenCalled();
+    expect(sea.addToast).toHaveBeenCalledWith('海マスは塗れません', 'error');
+
+    // 重ね塗り上限
+    const maxLayer = makeDeps({
+      readLiveCellForBatch: () => ({ terrain: 1, factionId: 2, colorId: 2, layers: 10, adjacent: true }),
+    });
+    executeSingleCellAction(maxLayer.deps, 1, 1, null);
+    expect(maxLayer.postMessage).not.toHaveBeenCalled();
+    expect(maxLayer.addToast).toHaveBeenCalledWith('重ね塗りは最大10層までです', 'error');
+
+    // 非隣接かつ海上侵攻不可の敵マス
+    const coastal = vi.fn(() => false);
+    const enemy = makeDeps({
+      readLiveCellForBatch: () => ({ terrain: 1, factionId: 5, colorId: 5, layers: 1, adjacent: false }),
+      checkLiveOverseasCoastalAccess: coastal,
+    });
+    executeSingleCellAction(enemy.deps, 1, 1, null);
+    expect(coastal).toHaveBeenCalledWith(1, 1, 2, 5);
+    expect(enemy.postMessage).not.toHaveBeenCalled();
+    expect(enemy.addToast).toHaveBeenCalledTimes(1);
+  });
+
+  it('実行可能なマスで送信キュー登録と netWorker への sendAction 送信を行う', () => {
+    const { deps, postMessage } = makeDeps();
+    const info = {
+      x: 2,
+      y: 3,
+      terrain: 1,
+      factionId: 0,
+      canExecute: true,
+      costAp: 3,
+      needsWarConfirm: false,
+    } as unknown as HoverInfo;
+
+    executeSingleCellAction(deps, 2, 3, info);
+
+    expect(deps.sentActionQueueRef.current).toEqual([
+      {
+        id: 11,
+        x: 2,
+        y: 3,
+        mode: 0,
+        colorId: 0,
+        costAp: 3,
+        costKnown: true,
+      },
+    ]);
+    expect(postMessage).toHaveBeenCalledWith({
+      type: 'sendAction',
+      actionId: 11,
+      x: 2,
+      y: 3,
+      mode: 0,
+      colorId: 0,
+      confirmWar: false,
+      expectedFactionId: 2,
+      expectedUserId: 1,
+      wsGen: 7,
+    });
+  });
+
+  it('割譲の矩形ツールで1本目が申請先勢力を自動選択してもピンチ移行時に元の申請先へ戻す', () => {
+    const targetFactionIdRef = { current: 0 };
+    const onAutoSelect = vi.fn((fid: number) => {
+      targetFactionIdRef.current = fid;
+    });
+    const deps = {
+      rendererRef: { current: { screenToBoard: () => ({ x: 3, y: 4 }) } },
+      buffersRef: { current: null },
+      stateRef: { current: { boardWidth: 16, boardHeight: 16, user: makeUser({ faction_id: 2 }) } },
+      timelapseModeRef: { current: false },
+      autoPaintEditActiveRef: { current: false },
+      cessionEditActiveRef: { current: true },
+      cessionEditDirectionRef: { current: 'request' },
+      cessionTargetFactionIdRef: targetFactionIdRef,
+      requestAdjacentFactionIdSetRef: { current: new Set([5]) },
+      cessionEditToolRef: { current: 'rect' },
+      cessionSpacePanRef: { current: false },
+      cessionSelectedKeysRef: { current: new Set<number>() },
+      cessionRectDragRef: { current: null },
+      cessionCellStrokeRef: { current: null },
+      readRawCellsSnapshot: vi.fn(),
+      syncCessionSelectedKeys: vi.fn(),
+      onAutoSelectRequestSourceFaction: onAutoSelect,
+      readCellOwnerAndTerrain: vi.fn(() => ({ terrain: 1, factionId: 5, hasOldCore: false })),
+      requestOverlayRedraw: vi.fn(),
+      addToast: vi.fn(),
+    } as unknown as CessionPointerDeps;
+
+    const handled = handleCessionPointerDown(
+      deps,
+      { pointerId: 1, pointerType: 'touch', clientX: 30, clientY: 40, altKey: false } as PointerEvent,
+      false
+    );
+    expect(handled).toBe(true);
+    expect(targetFactionIdRef.current).toBe(5);
+    expect(deps.cessionRectDragRef.current?.prevTargetFactionId).toBe(0);
+
+    interruptCessionForPinch(deps);
+    expect(deps.cessionRectDragRef.current).toBeNull();
+    expect(targetFactionIdRef.current).toBe(0);
+    expect(onAutoSelect).toHaveBeenLastCalledWith(0);
+
+    // ケース2: 自動選択なし → 手動で相手勢力を変更 → ピンチでも手動変更を巻き戻さない
+    onAutoSelect.mockClear();
+    targetFactionIdRef.current = 0;
+    (deps.readCellOwnerAndTerrain as ReturnType<typeof vi.fn>).mockReturnValue({
+      terrain: 1,
+      factionId: 0,
+      hasOldCore: false,
+    });
+    expect(
+      handleCessionPointerDown(
+        deps,
+        { pointerId: 2, pointerType: 'touch', clientX: 30, clientY: 40, altKey: false } as PointerEvent,
+        false
+      )
+    ).toBe(true);
+    expect(deps.cessionRectDragRef.current?.autoSelectedTargetFactionId).toBeUndefined();
+    targetFactionIdRef.current = 7; // 手動変更
+    interruptCessionForPinch(deps);
+    expect(targetFactionIdRef.current).toBe(7);
+    expect(onAutoSelect).not.toHaveBeenCalled();
+
+    // ケース3: 自動選択(0→5)後に手動変更(5→7) → ピンチでも手動変更(7)を巻き戻さない
+    onAutoSelect.mockClear();
+    targetFactionIdRef.current = 0;
+    (deps.readCellOwnerAndTerrain as ReturnType<typeof vi.fn>).mockReturnValue({
+      terrain: 1,
+      factionId: 5,
+      hasOldCore: false,
+    });
+    expect(
+      handleCessionPointerDown(
+        deps,
+        { pointerId: 3, pointerType: 'touch', clientX: 30, clientY: 40, altKey: false } as PointerEvent,
+        false
+      )
+    ).toBe(true);
+    expect(targetFactionIdRef.current).toBe(5);
+    onAutoSelect.mockClear();
+    targetFactionIdRef.current = 7; // 手動変更
+    interruptCessionForPinch(deps);
+    expect(targetFactionIdRef.current).toBe(7);
+    expect(onAutoSelect).not.toHaveBeenCalled();
+
+    // ケース4: 譲渡側(offer)でドラッグ中に手動変更 → ピンチでも手動変更を巻き戻さない
+    onAutoSelect.mockClear();
+    deps.cessionEditDirectionRef.current = 'offer';
+    targetFactionIdRef.current = 3;
+    expect(
+      handleCessionPointerDown(
+        deps,
+        { pointerId: 4, pointerType: 'touch', clientX: 30, clientY: 40, altKey: false } as PointerEvent,
+        false
+      )
+    ).toBe(true);
+    targetFactionIdRef.current = 6; // 手動変更
+    interruptCessionForPinch(deps);
+    expect(targetFactionIdRef.current).toBe(6);
+    expect(onAutoSelect).not.toHaveBeenCalled();
+  });
+
+  it('手動で要求先を変更（別勢力経由で同じIDへ戻すケースを含む）した後のピンチで旧選択・要求先が巻き戻らない', () => {
+    const targetFactionIdRef = { current: 0 };
+    const selectedKeysRef = { current: new Set<number>() };
+    const editEpochRef = { current: 0 };
+    const syncSelected = vi.fn((next: Set<number>) => {
+      selectedKeysRef.current = next;
+    });
+    const onAutoSelect = vi.fn((fid: number) => {
+      targetFactionIdRef.current = fid;
+    });
+    const rectDragRef: CessionPointerDeps['cessionRectDragRef'] = { current: null };
+    const cellStrokeRef: CessionPointerDeps['cessionCellStrokeRef'] = { current: null };
+    const directionRef: CessionPointerDeps['cessionEditDirectionRef'] = { current: 'request' };
+
+    const deps = {
+      rendererRef: { current: { screenToBoard: () => ({ x: 3, y: 4 }) } },
+      buffersRef: { current: null },
+      stateRef: { current: { boardWidth: 16, boardHeight: 16, user: makeUser({ faction_id: 2 }) } },
+      timelapseModeRef: { current: false },
+      autoPaintEditActiveRef: { current: false },
+      cessionEditActiveRef: { current: true },
+      cessionEditDirectionRef: directionRef,
+      cessionTargetFactionIdRef: targetFactionIdRef,
+      requestAdjacentFactionIdSetRef: { current: new Set([5, 7]) },
+      cessionEditToolRef: { current: 'cell' },
+      cessionSpacePanRef: { current: false },
+      cessionSelectedKeysRef: selectedKeysRef,
+      cessionRectDragRef: rectDragRef,
+      cessionCellStrokeRef: cellStrokeRef,
+      cessionEditEpochRef: editEpochRef,
+      readRawCellsSnapshot: vi.fn(),
+      syncCessionSelectedKeys: syncSelected,
+      onAutoSelectRequestSourceFaction: onAutoSelect,
+      readCellOwnerAndTerrain: vi.fn(() => ({ terrain: 1, factionId: 5, hasOldCore: false })),
+      requestOverlayRedraw: vi.fn(),
+      addToast: vi.fn(),
+    } as unknown as CessionPointerDeps;
+
+    const hudProps = buildCessionHud(
+      {
+        cessionEditActive: true,
+        cessionEditDirection: 'request',
+        cessionEditDirectionRef: directionRef,
+        cessionTargetFactionId: 0,
+        cessionTargetFactionIdRef: targetFactionIdRef,
+        setCessionTargetFactionId: vi.fn(),
+        requestAdjacentFactionIds: [5, 7],
+        cessionEditTool: 'cell',
+        setCessionEditTool: vi.fn(),
+        cessionSpacePan: false,
+        cessionSummary: null,
+        cessionSelectedSpansRef: { current: [] },
+        cessionRectDragRef: rectDragRef,
+        cessionCellStrokeRef: cellStrokeRef,
+        cessionEditEpochRef: editEpochRef,
+        cessionBusy: false,
+        cessionPreview: null,
+        syncCessionSelectedKeys: syncSelected,
+        selectAllCessionTerritory: vi.fn(),
+        focusCessionSelectionOrFaction: vi.fn(),
+        exitCessionMode: vi.fn(),
+        openCessionProposeConfirm: vi.fn(),
+        handleRespondCessionDirect: vi.fn(),
+        handleCancelCession: vi.fn(),
+        resetCessionState: vi.fn(),
+      } as unknown as Parameters<typeof buildCessionHud>[0],
+      vi.fn(),
+      vi.fn(),
+      vi.fn()
+    );
+
+    // 1. タッチ1本目で自動選択 (0 → 5) が発生し、旧選択 [10] を含むストロークが開始される
+    expect(
+      handleCessionPointerDown(
+        deps,
+        { pointerId: 1, pointerType: 'touch', clientX: 30, clientY: 40, altKey: false } as PointerEvent,
+        false
+      )
+    ).toBe(true);
+    expect(targetFactionIdRef.current).toBe(5);
+    expect(cellStrokeRef.current).not.toBeNull();
+    const savedStaleStroke = cellStrokeRef.current;
+
+    // 2. 手動で要求先を 5 → 7 に変更（旧選択クリア＋ストローク失効＋編集世代進行）
+    onAutoSelect.mockClear();
+    syncSelected.mockClear();
+    hudProps.onChangeCessionTargetFaction(7);
+    expect(targetFactionIdRef.current).toBe(7);
+    expect(selectedKeysRef.current.size).toBe(0);
+    expect(cellStrokeRef.current).toBeNull();
+
+    // 3. さらに手動で 7 → 5（元の自動選択先と同じ ID）に戻す
+    hudProps.onChangeCessionTargetFaction(5);
+    expect(targetFactionIdRef.current).toBe(5);
+    syncSelected.mockClear();
+
+    // 4. ピンチ移行（仮に旧世代ストロークが残っていたとしても editEpoch 不一致で復元されない）
+    cellStrokeRef.current = savedStaleStroke;
+    interruptCessionForPinch(deps);
+    expect(targetFactionIdRef.current).toBe(5);
+    expect(selectedKeysRef.current.size).toBe(0);
+    expect(syncSelected).not.toHaveBeenCalled();
+    expect(onAutoSelect).not.toHaveBeenCalled();
+
+    // 5. 既存選択 [10] を持つ状態でストローク開始 → 手動で要求先を 5 → 7 に変更 → ピンチしても旧勢力の選択 [10] が戻らない
+    selectedKeysRef.current = new Set<number>([10]);
+    expect(
+      handleCessionPointerDown(
+        deps,
+        { pointerId: 2, pointerType: 'touch', clientX: 30, clientY: 40, altKey: false } as PointerEvent,
+        false
+      )
+    ).toBe(true);
+    const strokeWithPrevCells = cellStrokeRef.current;
+    hudProps.onChangeCessionTargetFaction(7);
+    expect(selectedKeysRef.current.size).toBe(0);
+    syncSelected.mockClear();
+    cellStrokeRef.current = strokeWithPrevCells;
+    interruptCessionForPinch(deps);
+    expect(selectedKeysRef.current.size).toBe(0);
+    expect(syncSelected).not.toHaveBeenCalled();
+  });
+});

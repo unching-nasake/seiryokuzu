@@ -1,0 +1,90 @@
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import type { CessionDirection } from '../../shared/protocol';
+import type { SharedBoardBuffers } from '../../shared/sab';
+import { analyzeCession, type AnalysisInput } from './cessionAnalysis';
+
+type Result = ReturnType<typeof analyzeCession>;
+
+export function useCessionGeometry(
+  buf: SharedBoardBuffers | null, faction: number,
+  direction: CessionDirection, summarySeq: number, actionSeq: number
+) {
+  const terrain = useMemo(() => ({ buf }),
+    [buf, buf?.terrainRev, buf?.boardWidth, buf?.boardHeight]);
+  const key = useMemo(() => ({ terrain, faction, direction }), [terrain, faction, direction]);
+  const [snapshot, setSnapshot] = useState<{ key: typeof key; result: Result } | null>(null);
+  const refresh = useRef<((request: typeof key) => void) | null>(null);
+
+  useEffect(() => {
+    if (!buf) {
+      setSnapshot(null);
+      return;
+    }
+    const { rawCells, ctrl, boardWidth, boardHeight } = buf;
+    let latest = key;
+    let sent = key;
+    function input(): AnalysisInput {
+      return { rawCells, ctrl, boardWidth, boardHeight, faction: sent.faction, direction: sent.direction };
+    }
+    let worker: Worker | undefined;
+    let regions: Uint32Array | null | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let running = false;
+    let pending = false;
+    let closed = false;
+    let next = 0;
+    // 更新中の再要求は一つにまとめる。選択変更だけでは再計算しない。
+    function schedule(request = latest) {
+      if (closed) return;
+      if (latest !== request) {
+        latest = request;
+        clearTimeout(timer);
+        timer = undefined;
+        next = 0;
+      }
+      if (running) { pending = true; return; }
+      if (timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        running = true;
+        next = Date.now() + 1000;
+        sent = latest;
+        if (worker) worker.postMessage(input());
+        else finish(analyzeCession(input(), regions));
+      }, Math.max(0, next - Date.now()));
+    }
+    function finish(result: Result) {
+      if (closed) return;
+      running = false;
+      if (result) {
+        if (regions === undefined) regions = result.seaCache.seaRegionIds;
+        result.seaCache.seaRegionIds = regions;
+        if (sent === latest) setSnapshot({ key: sent, result });
+      } else {
+        next = Date.now() + 16;
+      }
+      if (pending || !result) schedule();
+      pending = false;
+    }
+    try {
+      worker = new Worker(new URL('./cession.worker.ts', import.meta.url), { type: 'module' });
+      worker.onmessage = (event: MessageEvent<Result>) => finish(event.data);
+      worker.onerror = () => {
+        worker?.terminate();
+        worker = undefined;
+        if (!closed && running) finish(analyzeCession(input(), regions));
+      };
+    } catch {
+      // Worker を生成できない環境では従来どおり同期計算する。
+    }
+    refresh.current = schedule;
+    return () => {
+      closed = true;
+      refresh.current = null;
+      clearTimeout(timer);
+      worker?.terminate();
+    };
+  }, [terrain]);
+  useEffect(() => refresh.current?.(key), [key, summarySeq, actionSeq]);
+  return snapshot?.key === key ? snapshot.result : null;
+}

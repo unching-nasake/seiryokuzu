@@ -1,0 +1,998 @@
+use super::*;
+use crate::db::{insert_player_log, PlayerLogInput};
+use factions::{
+    dispatch_invalidated_join_requests_db, dispatch_invalidated_join_requests_ws,
+    get_faction_create_cooldown_ticks_ex,
+    invalidate_pending_join_requests_on_join_tx, set_faction_create_cooldown_tx,
+};
+
+// ============================================================
+// 分離独立（自記録マスからの新勢力樹立・自動開戦）API
+// ============================================================
+
+#[derive(Deserialize)]
+pub struct SecedePayload {
+    pub name: String,
+    pub color_id: i64,
+    pub expected_ap_cost: Option<u32>,
+    #[serde(default)]
+    pub confirmation_token: Option<String>,
+}
+
+/// 分離独立の持ち出し率レンジを盤面計算と同じ規則（1..=100、昇順）に正規化する。
+pub(crate) fn normalized_secession_pct(min_pct: u8, max_pct: u8) -> (u8, u8) {
+    let p1 = min_pct.clamp(1, 100);
+    let p2 = max_pct.clamp(1, 100);
+    (p1.min(p2), p1.max(p2))
+}
+
+/// プレビュー確認をセッション・シーズン・本人・所属勢力・持ち出し率上下限にひもづける検証トークンを生成する。
+pub(crate) fn secession_confirmation_token(
+    session_token: &str,
+    season_id: i64,
+    uid: i64,
+    faction_id: i64,
+    min_pct: u8,
+    max_pct: u8,
+) -> String {
+    let (lo_pct, hi_pct) = normalized_secession_pct(min_pct, max_pct);
+    hash_session_token(&format!(
+        "secede:v2:{session_token}:{season_id}:{uid}:{faction_id}:{lo_pct}:{hi_pct}"
+    ))
+}
+
+fn matches_secession_confirmation(
+    provided: Option<&str>,
+    session_token: &str,
+    season_id: i64,
+    uid: i64,
+    faction_id: i64,
+    min_pct: u8,
+    max_pct: u8,
+) -> bool {
+    provided.is_some_and(|p| {
+        p.as_bytes()
+            == secession_confirmation_token(
+                session_token,
+                season_id,
+                uid,
+                faction_id,
+                min_pct,
+                max_pct,
+            )
+            .as_bytes()
+    })
+}
+
+fn unmet_requirement(
+    rules: &crate::board::GameRulesConfig,
+    largest_cluster: u32,
+    membership_ticks: Option<i64>,
+    ap: i64,
+) -> Option<String> {
+    if largest_cluster < rules.secession_min_cluster {
+        return Some(format!("自分の塗り記録が8方向で{}マス以上つながっている必要があります", rules.secession_min_cluster));
+    }
+    if let Some(elapsed) = membership_ticks {
+        let remaining = i64::from(rules.secession_min_ticks) - elapsed;
+        if remaining > 0 {
+            return Some(format!("加入からの所属期間が不足しています（あと{remaining} Tick）"));
+        }
+    }
+    if ap < i64::from(rules.secession_ap_cost) {
+        return Some(format!("分離独立には{} APが必要です", rules.secession_ap_cost));
+    }
+    None
+}
+
+/// 分離独立の事前見積もりと実行可否を返す
+pub async fn preview_secession(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(faction_id): Path<i64>,
+) -> Response {
+    let uid = match authenticate_user_with_rate_limit(&state, addr, &headers).await {
+        Ok(id) => id,
+        Err(r) => return r,
+    };
+    let Some(session_token) = extract_token(&headers) else {
+        return api_err(StatusCode::UNAUTHORIZED, "ログインが必要です");
+    };
+    let orig_fid_u16 = match validate_faction_id_u16(faction_id) {
+        Ok(id) => id,
+        Err(r) => return r,
+    };
+    let Ok(uid_u32) = u32::try_from(uid) else {
+        return api_err(StatusCode::BAD_REQUEST, "ユーザーIDが範囲外です");
+    };
+
+    let _lifecycle = state.season_lifecycle_lock.read().await;
+    let version = FactionReadVersion::capture(&state);
+    let season_id = version.season_id;
+    // レート制限時のキャッシュと照合し、見積もりの全条件を同一時点で読む。
+    let mut tx = match faction_read_session(&state, &headers).await {
+        Ok((verified, tx)) if verified == uid => tx,
+        Ok(_) => return api_err(StatusCode::UNAUTHORIZED, "再ログインしてください"),
+        Err(r) => return r,
+    };
+    let row = match sqlx::query(
+        r#"
+        SELECT u.faction_id AS user_faction_id, f.id AS faction_exists_id, f.leader_user_id,
+               u.ap, CASE WHEN fm.user_id IS NULL THEN 0 ELSE clock.ticks - fm.joined_tick END AS membership_ticks
+        FROM users u
+        LEFT JOIN factions f ON f.id = ? AND f.season_id = ?
+        LEFT JOIN faction_members fm ON fm.user_id = u.id AND fm.faction_id = u.faction_id
+        JOIN membership_clock clock ON clock.id = 1
+        WHERE u.id = ?
+        "#,
+    )
+    .bind(faction_id)
+    .bind(season_id)
+    .bind(uid)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(Some(r)) => r,
+        Ok(None) => return api_err(StatusCode::UNAUTHORIZED, "認証エラー"),
+        Err(e) => return api_internal_err("分離独立プレビュー確認失敗", e),
+    };
+
+    let user_fid: i64 = row.get("user_faction_id");
+    let faction_exists_id: Option<i64> = row.try_get("faction_exists_id").ok();
+    let leader_opt: Option<i64> = row.try_get("leader_user_id").ok();
+    if faction_exists_id.is_none() {
+        return api_err(StatusCode::NOT_FOUND, "指定された勢力が見つかりません");
+    }
+    if user_fid != faction_id {
+        return api_err(StatusCode::FORBIDDEN, "この勢力に所属していません");
+    }
+
+    let cooldown_remaining_ticks =
+        match get_faction_create_cooldown_ticks_ex(&mut *tx, season_id, uid).await {
+            Ok(rem) => rem,
+            Err(r) => return r,
+        };
+
+    if let Err(e) = tx.commit().await {
+        return api_internal_err("分離独立見積もりの読み取り終了失敗", e);
+    }
+    drop(_lifecycle);
+
+    let rules_cfg = state.current_game_rules();
+    let Ok(diag_permit) = state.encirclement_diag_sem.clone().try_acquire_owned() else {
+        return api_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "盤面評価処理が混雑しています。少し待ってから再試行してください",
+        );
+    };
+    let is_leader = leader_opt == Some(uid);
+    let board_lock = Arc::clone(&state.board);
+    let preview = match tokio::task::spawn_blocking(move || {
+        let _diag_permit = diag_permit;
+        board_lock.read().preview_secession(
+            orig_fid_u16,
+            uid_u32,
+            rules_cfg.secession_territory_min_pct,
+            rules_cfg.secession_territory_max_pct,
+        )
+    })
+    .await
+    {
+        Ok(p) => p,
+        Err(e) => return api_internal_err("分離独立プレビュー計算タスク失敗", e),
+    };
+    let membership_ticks: Option<i64> = row.get("membership_ticks");
+    let ap: i64 = row.get("ap");
+    let phase = state.current_phase();
+    let (can_secede, block_reason): (bool, Option<String>) = match phase {
+        SeasonPhase::Preparation => (
+            false,
+            Some("準備フェーズ中は分離独立できません".to_string()),
+        ),
+        SeasonPhase::Frozen => (
+            false,
+            Some("凍結フェーズ中は分離独立できません".to_string()),
+        ),
+        SeasonPhase::Active => {
+            if is_leader {
+                (
+                    false,
+                    Some("勢力主は分離独立できません（移譲後に実行してください）".to_string()),
+                )
+            } else if preview.secedable_cells == 0 {
+                (
+                    false,
+                    Some("この勢力内に自分が塗ったマスがありません".to_string()),
+                )
+            } else if !preview.can_secede {
+                let reason = if preview.protected_third_party_core_count > 0
+                    && preview.fixed_core_count == 0
+                    && preview.random_core_candidate_count == 0
+                {
+                    "第三勢力の旧中核履歴が残っているマスしかなく、中核化できないため分離独立できません"
+                } else {
+                    "元勢力に最低1領土・1中核を残しつつ新勢力の中核を確保できないため分離独立できません"
+                };
+                (false, Some(reason.to_string()))
+            } else if cooldown_remaining_ticks > 0 {
+                (
+                    false,
+                    Some(format!(
+                        "勢力設立・分離独立のインターバル中のため、あと{} Tick お待ちください",
+                        cooldown_remaining_ticks
+                    )),
+                )
+            } else if let Some(reason) = unmet_requirement(&rules_cfg, preview.largest_cluster, membership_ticks, ap) {
+                (false, Some(reason))
+            } else {
+                (true, None)
+            }
+        }
+    };
+
+    // ルールだけの更新では盤面の世代は進まない。見積もりに使った条件を照合する。
+    let current = state.game_rules.read();
+    if current.secession_territory_min_pct != rules_cfg.secession_territory_min_pct
+        || current.secession_territory_max_pct != rules_cfg.secession_territory_max_pct
+        || current.secession_min_cluster != rules_cfg.secession_min_cluster
+        || current.secession_min_ticks != rules_cfg.secession_min_ticks
+        || current.secession_ap_cost != rules_cfg.secession_ap_cost
+    {
+        return api_err(StatusCode::CONFLICT, "分離独立のルールが更新されました。再取得してください");
+    }
+    if !version.unchanged(&state) {
+        return api_err(StatusCode::CONFLICT, "盤面が更新されました。再取得してください");
+    }
+    let confirmation_token = secession_confirmation_token(
+        &session_token,
+        season_id,
+        uid,
+        faction_id,
+        preview.secession_min_pct,
+        preview.secession_max_pct,
+    );
+    Json(serde_json::json!({
+        "confirmation_token": confirmation_token,
+        "largest_cluster": preview.largest_cluster,
+        "membership_ticks": membership_ticks,
+        "ap": ap,
+        "secession_min_cluster": rules_cfg.secession_min_cluster,
+        "secession_min_ticks": rules_cfg.secession_min_ticks,
+        "secession_ap_cost": rules_cfg.secession_ap_cost,
+        "is_leader": is_leader,
+        "secedable_cells": preview.secedable_cells,
+        "secession_min_pct": preview.secession_min_pct,
+        "secession_max_pct": preview.secession_max_pct,
+        "estimated_min_secede_cells": preview.estimated_min_secede_cells,
+        "estimated_max_secede_cells": preview.estimated_max_secede_cells,
+        "fixed_core_count": preview.fixed_core_count,
+        "random_core_candidate_count": preview.random_core_candidate_count,
+        "protected_third_party_core_count": preview.protected_third_party_core_count,
+        "max_cluster_random_candidates": preview.max_cluster_random_candidates,
+        "origin_remaining_territory": preview.origin_remaining_territory,
+        "origin_remaining_cores": preview.origin_remaining_cores,
+        "origin_had_cores": preview.origin_had_cores,
+        "origin_would_extinct": preview.origin_would_extinct,
+        "cooldown_remaining_ticks": cooldown_remaining_ticks,
+        "can_secede": can_secede,
+        "block_reason": block_reason,
+    }))
+    .into_response()
+}
+
+/// 自分の記録マスをもって現勢力から分離独立し、元勢力と自動開戦する
+pub async fn secede_from_faction(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(faction_id): Path<i64>,
+    Json(payload): Json<SecedePayload>,
+) -> Response {
+    let uid = match authenticate_user_with_rate_limit(&state, addr, &headers).await {
+        Ok(id) => id,
+        Err(r) => return r,
+    };
+    let Some(session_token) = extract_token(&headers) else {
+        return api_err(StatusCode::UNAUTHORIZED, "ログインが必要です");
+    };
+    let orig_fid_u16 = match validate_faction_id_u16(faction_id) {
+        Ok(id) => id,
+        Err(r) => return r,
+    };
+    let Ok(uid_u32) = u32::try_from(uid) else {
+        return api_err(StatusCode::BAD_REQUEST, "ユーザーIDが範囲外です");
+    };
+
+    let max_len = state.current_faction_name_max_len();
+    let name = match validate_display_name(&payload.name, 1, max_len, "勢力名") {
+        Ok(n) => n,
+        Err(msg) => return api_err(StatusCode::BAD_REQUEST, msg),
+    };
+    if !(0..crate::palette::PALETTE_SIZE as i64).contains(&payload.color_id) {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "勢力カラーIDは 0..255 で指定してください",
+        );
+    }
+    let color_id_u8 = payload.color_id as u8;
+
+    super::run_uncancellable_mutation(async move {
+    // 塗り履歴のない一般メンバーは盤面計画や全操作の直列化を避ける。
+    if !state.board.read().has_painted_user(uid_u32) {
+        let season = state.current_season_id();
+        let fast_rules = state.current_game_rules();
+        if let Ok(role) = fetch_user_faction_role_ex(&state.pool, season, uid).await {
+            if role.faction_id == faction_id && !role.is_leader
+                && state.current_phase() == SeasonPhase::Active
+                && payload.expected_ap_cost == Some(fast_rules.secession_ap_cost)
+                && matches_secession_confirmation(
+                    payload.confirmation_token.as_deref(),
+                    &session_token,
+                    season,
+                    uid,
+                    faction_id,
+                    fast_rules.secession_territory_min_pct,
+                    fast_rules.secession_territory_max_pct,
+                )
+                && !state.board.read().has_painted_user(uid_u32)
+            {
+                return api_err(StatusCode::BAD_REQUEST, "この勢力内に自分が塗ったマスがないため分離独立できません");
+            }
+        }
+    }
+    let action_guard = state.action_mutex.lock().await;
+    if let Err(r) = ensure_active_phase(state.current_phase(), "分離独立") {
+        return r;
+    }
+
+    let rules_cfg = state.current_game_rules();
+    if payload.expected_ap_cost != Some(rules_cfg.secession_ap_cost) {
+        return api_err(StatusCode::CONFLICT, "分離独立の消費APを再確認してから実行してください");
+    }
+    let season_id = state.current_season_id();
+    let (planned_min_pct, planned_max_pct) = normalized_secession_pct(
+        rules_cfg.secession_territory_min_pct,
+        rules_cfg.secession_territory_max_pct,
+    );
+    if !matches_secession_confirmation(
+        payload.confirmation_token.as_deref(),
+        &session_token,
+        season_id,
+        uid,
+        faction_id,
+        planned_min_pct,
+        planned_max_pct,
+    ) {
+        return api_err(
+            StatusCode::CONFLICT,
+            "確認時の条件・アカウント・セッション・所属が一致しないため、分離独立の条件を再確認してから実行してください",
+        );
+    }
+    let now = crate::db::now_rfc3339();
+
+    let auth_row = match sqlx::query(
+        r#"
+        SELECT u.username, u.faction_id AS user_faction_id,
+               f.id AS faction_exists_id, f.name AS orig_faction_name, f.leader_user_id,
+               u.ap, CASE WHEN fm.user_id IS NULL THEN 0 ELSE clock.ticks - fm.joined_tick END AS membership_ticks
+        FROM users u
+        LEFT JOIN factions f ON f.id = ? AND f.season_id = ?
+        LEFT JOIN faction_members fm ON fm.user_id = u.id AND fm.faction_id = u.faction_id
+        JOIN membership_clock clock ON clock.id = 1
+        WHERE u.id = ?
+        "#,
+    )
+    .bind(faction_id)
+    .bind(season_id)
+    .bind(uid)
+    .fetch_optional(&state.pool)
+    .await
+    {
+        Ok(Some(r)) => r,
+        Ok(None) => return api_err(StatusCode::UNAUTHORIZED, "ユーザーが見つかりません"),
+        Err(e) => return api_internal_err("分離独立所属確認失敗", e),
+    };
+
+    let username: String = auth_row.get("username");
+    let user_fid: i64 = auth_row.get("user_faction_id");
+    let faction_exists_id: Option<i64> = auth_row.try_get("faction_exists_id").ok();
+    let orig_faction_name: String = auth_row
+        .try_get::<Option<String>, _>("orig_faction_name")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| format!("勢力#{}", faction_id));
+    let leader_opt: Option<i64> = auth_row.try_get("leader_user_id").ok();
+
+    if faction_exists_id.is_none() {
+        return api_err(StatusCode::NOT_FOUND, "指定された勢力が見つかりません");
+    }
+    if user_fid != faction_id {
+        return api_err(StatusCode::FORBIDDEN, "この勢力に所属していません");
+    }
+    if leader_opt == Some(uid) {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "勢力主は分離独立できません（移譲後に実行してください）",
+        );
+    }
+    let create_cooldown_remain =
+        match get_faction_create_cooldown_ticks_ex(&state.pool, season_id, uid).await {
+            Ok(rem) => rem,
+            Err(r) => return r,
+        };
+    if create_cooldown_remain > 0 {
+        return api_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!(
+                "勢力設立・分離独立のインターバル中のため、あと{} Tick お待ちください",
+                create_cooldown_remain
+            ),
+        );
+    }
+
+    if !state.secede_attempt_limiter.check_and_consume(&uid.to_string()) {
+        return api_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "短時間に分離独立の試行が多すぎます。しばらく待ってから再試行してください",
+        );
+    }
+    let conflict_exists: bool = match sqlx::query_scalar::<_, i64>(
+        "SELECT 1 FROM factions WHERE season_id = ? AND (name = ? OR color_id = ?) LIMIT 1",
+    )
+    .bind(season_id)
+    .bind(&name)
+    .bind(payload.color_id)
+    .fetch_optional(&state.pool)
+    .await
+    {
+        Ok(opt) => opt.is_some(),
+        Err(e) => return api_internal_err("分離独立勢力名重複確認失敗", e),
+    };
+    if conflict_exists {
+        return api_err(
+            StatusCode::CONFLICT,
+            "勢力名または勢力カラーが他の勢力と重複しています",
+        );
+    }
+
+    // DB 書き込みロック (BEGIN IMMEDIATE) を保持したまま計算しないよう、先にブロッキングプールで盤面計画と塗りプレイヤーチャンク抽出を済ませる
+    let placeholder_fid = if orig_fid_u16 == u16::MAX {
+        u16::MAX - 1
+    } else {
+        u16::MAX
+    };
+    let board_lock = Arc::clone(&state.board);
+    let membership_ticks = auth_row.get("membership_ticks");
+    let ap = auth_row.get("ap");
+    let plan_task = tokio::task::spawn_blocking(move || {
+        let board = board_lock.read();
+        let analysis = board.analyze_secession(orig_fid_u16, uid_u32);
+        let preview = crate::board::Board::build_secession_preview(
+            &analysis,
+            rules_cfg.secession_territory_min_pct,
+            rules_cfg.secession_territory_max_pct,
+        );
+        if preview.secedable_cells == 0 {
+            return Err(api_err(
+                StatusCode::BAD_REQUEST,
+                "この勢力内に自分が塗ったマスがないため分離独立できません",
+            ));
+        }
+        if !preview.can_secede {
+            let reason = if preview.protected_third_party_core_count > 0
+                && preview.fixed_core_count == 0
+                && preview.random_core_candidate_count == 0
+            {
+                "第三勢力の旧中核履歴が残っているマスしかなく、中核化できないため分離独立できません"
+            } else {
+                "元勢力に最低1領土・1中核を残しつつ新勢力の中核を確保できないため分離独立できません"
+            };
+            return Err(api_err(StatusCode::CONFLICT, reason));
+        }
+        if let Some(reason) = unmet_requirement(&rules_cfg, preview.largest_cluster, membership_ticks, ap) {
+            return Err(api_err(StatusCode::CONFLICT, reason));
+        }
+        let mut rng = rand::thread_rng();
+        board
+            .plan_secession_from_analysis(
+                &analysis,
+                orig_fid_u16,
+                placeholder_fid,
+                color_id_u8,
+                rules_cfg.secession_territory_min_pct,
+                rules_cfg.secession_territory_max_pct,
+                &mut rng,
+            )
+            .map(|plan| {
+                let p_payloads = if plan.cleared_painter_diffs.is_empty() {
+                    Vec::new()
+                } else {
+                    board.extract_painter_chunks_bytes_with_diffs(&plan.cleared_painter_diffs)
+                };
+                let p_cids: Vec<usize> = p_payloads.iter().map(|(c, _)| *c).collect();
+                let payloads = board.extract_chunks_bytes_with_diffs(&plan.diffs);
+                let cids: Vec<_> = payloads.iter().map(|(cid, _)| *cid).collect();
+                // 仮IDの全体検索を避け、独立対象セルの書き込み位置だけを記録する。
+                let mut positions = vec![0; board.total_chunks];
+                for (i, &cid) in cids.iter().enumerate() {
+                    positions[cid] = i;
+                }
+                let patches: Vec<_> = plan.diffs.iter().map(|&(x, y, _)| {
+                    use crate::board::CHUNK_SIZE;
+                    let (x, y) = (x as usize, y as usize);
+                    let local = (y % CHUNK_SIZE) * CHUNK_SIZE + x % CHUNK_SIZE;
+                    (positions[board.chunk_id(x, y)], local * 8 + 4)
+                }).collect();
+                (plan, p_payloads, p_cids, payloads, cids, patches)
+            })
+            .map_err(|msg| api_err(StatusCode::CONFLICT, msg))
+    })
+    .await;
+    let plan_res = match plan_task {
+        Ok(res) => res,
+        Err(e) => return api_internal_err("分離独立計画タスク失敗", e),
+    };
+    let (mut plan, painter_payloads, saved_painter_cids, mut chunk_payloads, saved_cids, patches) = match plan_res {
+        Ok(res) => res,
+        Err(resp) => return resp,
+    };
+
+    // ルール上の最大設定値以上を記録し、後から initial_core_quota を引き上げても初期中核枠が復活しないようにする
+    let initial_core_used = rules_cfg
+        .initial_core_quota
+        .max(crate::board::MAX_INITIAL_CORE_QUOTA) as i64;
+    let mut tx = match crate::db::begin_immediate(&state.pool).await {
+        Ok(t) => t,
+        Err(e) => return api_internal_err("分離独立TX開始失敗", e),
+    };
+    if let Err(response) = verify_write_session(&mut tx, &headers, uid).await {
+        return response;
+    }
+    if let Err(r) = ensure_active_phase(state.current_phase(), "分離独立") {
+        return r;
+    }
+    // プレビュー確認時の持ち出し率・消費AP・ユーザー・セッション・所属との一致を書き込みTX内で再照合する
+    let current_season_id = state.current_season_id();
+    let current_rules = state.current_game_rules();
+    if current_rules.secession_ap_cost != rules_cfg.secession_ap_cost
+        || payload.expected_ap_cost != Some(current_rules.secession_ap_cost)
+    {
+        return api_err(StatusCode::CONFLICT, "分離独立の消費APを再確認してから実行してください");
+    }
+    let (current_min_pct, current_max_pct) = normalized_secession_pct(
+        current_rules.secession_territory_min_pct,
+        current_rules.secession_territory_max_pct,
+    );
+    if current_season_id != season_id
+        || current_min_pct != planned_min_pct
+        || current_max_pct != planned_max_pct
+        || !matches_secession_confirmation(
+            payload.confirmation_token.as_deref(),
+            &session_token,
+            current_season_id,
+            uid,
+            faction_id,
+            current_min_pct,
+            current_max_pct,
+        )
+    {
+        return api_err(
+            StatusCode::CONFLICT,
+            "確認時の条件・アカウント・セッション・所属が一致しないため、分離独立の条件を再確認してから実行してください",
+        );
+    }
+    let tx_member_row = match sqlx::query(
+        r#"
+        SELECT u.faction_id AS user_faction_id, f.id AS faction_exists_id, f.leader_user_id
+        FROM users u
+        LEFT JOIN factions f ON f.id = ? AND f.season_id = ?
+        WHERE u.id = ?
+        "#,
+    )
+    .bind(faction_id)
+    .bind(current_season_id)
+    .bind(uid)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(Some(r)) => r,
+        Ok(None) => return api_err(StatusCode::UNAUTHORIZED, "ユーザーが見つかりません"),
+        Err(e) => return api_internal_err("分離独立TX内所属確認失敗", e),
+    };
+    let tx_user_fid: i64 = tx_member_row.get("user_faction_id");
+    let tx_faction_exists: Option<i64> = tx_member_row.try_get("faction_exists_id").ok();
+    let tx_leader: Option<i64> = tx_member_row.try_get("leader_user_id").ok();
+    if tx_faction_exists.is_none() || tx_user_fid != faction_id || tx_leader == Some(uid) {
+        return api_err(
+            StatusCode::CONFLICT,
+            "確認時のアカウント・セッション・所属が一致しないため、分離独立の条件を再確認してから実行してください",
+        );
+    }
+    let ins_res = sqlx::query(
+        r#"
+        INSERT INTO factions (
+            season_id, name, color_id, leader_user_id,
+            initial_core_used, territory_count, core_count, ever_had_territory, allow_member_recolor, protection_remaining_ticks, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 0, ?)
+        "#,
+    )
+    .bind(season_id)
+    .bind(&name)
+    .bind(payload.color_id)
+    .bind(uid)
+    .bind(initial_core_used)
+    .bind(plan.seceded_cell_count as i64)
+    .bind(plan.new_core_count as i64)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await;
+
+    let new_fid = match ins_res {
+        Ok(r) => r.last_insert_rowid(),
+        Err(e) => {
+            if e.to_string().contains("UNIQUE") {
+                return api_err(
+                    StatusCode::CONFLICT,
+                    "勢力名または勢力カラーが他の勢力と重複しています",
+                );
+            }
+            return api_internal_err("分離独立勢力作成失敗", e);
+        }
+    };
+    let Ok(new_fid_u16) = u16::try_from(new_fid) else {
+        let _ = tx.rollback().await;
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "勢力IDの上限に達したため分離独立できません",
+        );
+    };
+    if new_fid_u16 == 0 || new_fid_u16 > crate::board::MAX_FACTION_ID {
+        let _ = tx.rollback().await;
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "勢力IDの上限に達したため分離独立できません",
+        );
+    }
+
+    plan.remap_new_faction_id(new_fid_u16);
+    let fid_bytes = new_fid_u16.to_le_bytes();
+    for (i, offset) in patches {
+        chunk_payloads[i].1[offset..offset + 2].copy_from_slice(&fid_bytes);
+    }
+
+    if let Err(e) =
+        crate::db::upsert_faction_history_tx(&mut tx, season_id, new_fid, &name, payload.color_id)
+            .await
+    {
+        return api_internal_err("分離独立勢力履歴登録失敗", e);
+    }
+
+    // 元勢力からの脱退と新勢力への参加・リーダー登録
+    if let Err(e) =
+        sqlx::query("DELETE FROM faction_members WHERE faction_id = ? AND user_id = ?")
+            .bind(faction_id)
+            .bind(uid)
+            .execute(&mut *tx)
+            .await
+    {
+        return api_internal_err("元勢力メンバー削除失敗", e);
+    }
+
+    if let Err(e) = sqlx::query(
+        r#"
+        INSERT INTO faction_members
+        (faction_id, user_id, is_vice_leader, joined_at)
+        VALUES (?, ?, 0, ?)
+        "#,
+    )
+    .bind(new_fid)
+    .bind(uid)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await
+    {
+        return api_internal_err("新勢力メンバー登録失敗", e);
+    }
+
+    let cost = i64::from(rules_cfg.secession_ap_cost);
+    match sqlx::query(
+        "UPDATE users SET faction_id = ?, ap = ap - ?, auto_paint_enabled = 0, auto_paint_mode = 'all', auto_paint_targets = '{}', auto_paint_strategy = 'default', auto_paint_strategy_faction_id = 0 WHERE id = ? AND faction_id = ? AND ap >= ?",
+    )
+    .bind(new_fid)
+    .bind(cost)
+    .bind(uid)
+    .bind(faction_id)
+    .bind(cost)
+    .execute(&mut *tx)
+    .await
+    {
+        Ok(result) if result.rows_affected() == 1 => {}
+        Ok(_) => return api_err(StatusCode::CONFLICT, "分離独立に必要なAPが不足しています"),
+        Err(e) => return api_internal_err("ユーザー勢力更新失敗", e),
+    }
+
+    if let Err(e) =
+        crate::db::mark_user_action_notifications_read_in_tx(&mut tx, season_id, uid).await
+    {
+        return api_internal_err("分離独立に伴う通知既読化失敗", e);
+    }
+
+    let invalidated_notices = match invalidate_pending_join_requests_on_join_tx(
+        &mut tx,
+        uid,
+        &username,
+        new_fid,
+        &name,
+        season_id,
+    )
+    .await
+    {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
+
+    if let Err(resp) = set_faction_create_cooldown_tx(
+        &mut tx,
+        season_id,
+        uid,
+        rules_cfg.faction_create_cooldown_ticks,
+    )
+    .await
+    {
+        return resp;
+    }
+
+    if let Err(e) = sqlx::query(
+        "UPDATE factions SET territory_count = ?, core_count = ? WHERE id = ? AND season_id = ?",
+    )
+    .bind(plan.origin_remaining_territory as i64)
+    .bind(plan.origin_remaining_cores as i64)
+    .bind(faction_id)
+    .bind(season_id)
+    .execute(&mut *tx)
+    .await
+    {
+        return api_internal_err("元勢力統計更新失敗", e);
+    }
+
+    let war = match crate::db::wars::declare(&mut tx,season_id,new_fid,faction_id,&now).await {
+        Ok(w)=>w,Err(e)=>return api_internal_err("分離独立自動開戦登録失敗",e),
+    };
+    let orig_member_uids = match sqlx::query_scalar::<_,i64>(
+        "SELECT DISTINCT user_id FROM faction_members WHERE faction_id = ?",
+    )
+        .bind(faction_id)
+        .fetch_all(&mut *tx)
+        .await
+    {
+        Ok(u) => u,
+        Err(e) => return api_internal_err("分離独立通知先取得失敗", e),
+    };
+    let defense_ally_uids = match sqlx::query_scalar::<_,i64>(
+        "SELECT DISTINCT user_id FROM faction_members WHERE faction_id IN (SELECT fid FROM war_members WHERE war_id = ? AND attacking = 0 AND fid != ?)",
+    )
+        .bind(war)
+        .bind(faction_id)
+        .fetch_all(&mut *tx)
+        .await
+    {
+        Ok(u) => u,
+        Err(e) => return api_internal_err("分離独立防衛同盟通知先取得失敗", e),
+    };
+
+    let faction_summary = format!("勢力「{}」から勢力「{}」が独立した", orig_faction_name, name);
+    if let Err(e) = insert_player_log(
+        &mut *tx,
+        PlayerLogInput::new(season_id, uid, &username, new_fid, "faction", &faction_summary)
+            .with_target(faction_id),
+    )
+    .await
+    {
+        return api_internal_err("分離独立の勢力ログ記録失敗", e);
+    }
+
+    let log_summary = format!(
+        "勢力「{}」から {} マスで分離独立し、勢力「{}」を設立して開戦した",
+        orig_faction_name, plan.seceded_cell_count, name
+    );
+    let hl_cells: Vec<[u16; 2]> = plan
+        .seceded_coords
+        .iter()
+        .take(crate::db::MAX_LOG_HIGHLIGHT_CELLS)
+        .map(|&(x, y)| [x, y])
+        .collect();
+    let hl_json = crate::db::serialize_highlight_cells(&hl_cells);
+    if let Err(e) = insert_player_log(
+        &mut *tx,
+        PlayerLogInput::new(season_id, uid, &username, new_fid, "diplomacy", &log_summary).with_target(faction_id).with_visibility(crate::db::LOG_VISIBILITY_PUBLIC).with_cells(hl_json.as_deref()),
+    )
+    .await
+    {
+        return api_internal_err("分離独立行動ログ記録失敗", e);
+    }
+
+    if let Err(e) = crate::db::save_chunks_in_tx(&mut tx, season_id, &chunk_payloads).await {
+        return api_internal_err("分離独立チャンク保存失敗", e);
+    }
+    if let Err(e) =
+        crate::db::save_painter_chunks_in_tx(&mut tx, season_id, &painter_payloads).await
+    {
+        return api_internal_err("分離独立塗りプレイヤーチャンク保存失敗", e);
+    }
+
+    // 分離独立で元勢力から新勢力へ領土が移ったことにより、進行中割譲提案・要求の対象領土がすべて失われた場合は自動解消する
+    let has_pending_cessions = if !plan.seceded_coords.is_empty() {
+        match crate::api::has_pending_cessions(&mut *tx, season_id, Some(faction_id)).await {
+            Ok(v) => v,
+            Err(e) => return api_internal_err("分離独立に伴う割譲提案確認失敗", e),
+        }
+    } else {
+        false
+    };
+    let auto_cancelled_cessions = if has_pending_cessions {
+        match crate::api::invalidate_transferred_cessions(
+            &mut tx, season_id, &state, orig_fid_u16, &plan.seceded_coords, false,
+        )
+        .await
+        {
+            Ok(list) => list,
+            Err(e) => return api_internal_err("分離独立に伴う割譲提案自動解消失敗", e),
+        }
+    } else {
+        Vec::new()
+    };
+
+    // DB確定前からメモリ盤面反映完了までをランキング更新中として扱い、途中状態の混在を防ぐ
+    let _rankings_mutation_guard = state.begin_player_rankings_mutation();
+    if let Err(e) = tx.commit().await {
+        return api_internal_err("分離独立TXコミット失敗", e);
+    }
+
+    // コミット成功後にインメモリ盤面へ反映し、バージョン進行・キャッシュ無効化・差分/イベント配信を実行
+    let start_ver = apply_cleared_faction_board_with_painters_in_memory(
+        &state,
+        &plan.diffs,
+        &saved_cids,
+        &plan.cleared_painter_diffs,
+        &saved_painter_cids,
+    );
+    drop(_rankings_mutation_guard);
+
+    dispatch_invalidated_join_requests_ws(&state, uid, &username, &name, &invalidated_notices);
+
+    let secede_event = serde_json::json!({
+        "type": "faction_seceded",
+        "faction_id": new_fid,
+        "name": name,
+        "color_id": payload.color_id,
+        "leader_user_id": uid,
+        "leader_name": username,
+        "origin_faction_id": faction_id,
+        "origin_faction_name": orig_faction_name,
+        "seceded_cells": plan.seceded_cell_count,
+        "core_count": plan.new_core_count,
+        "fixed_core_count": plan.fixed_core_count,
+        "random_core_count": plan.random_core_count,
+        "origin_extinct": false,
+        "war_declared": true,
+    });
+    state.broadcast_event_frame(encode_event_json(&secede_event.to_string()));
+
+    let mut pending_notifications: Vec<crate::db::NewUserNotification> = Vec::new();
+    let war_event = serde_json::json!({
+        "type": "war_declared",
+        "attacker_faction_id": new_fid,
+        "attacker_name": name,
+        "defender_faction_id": faction_id,
+        "defender_name": orig_faction_name,
+        "attacker_protection_broken": false,
+        "by_user": username,
+        "actor_user_id": uid,
+        "from_secession": true,
+    });
+    state.broadcast_event_frame(encode_event_json(&war_event.to_string()));
+    if !orig_member_uids.is_empty() {
+        let war_msg = format!(
+            "{} が「{}」として分離独立し、「{}」と開戦しました",
+            username, name, orig_faction_name
+        );
+        state.enqueue_push_to_users(
+            &orig_member_uids,
+            "分離独立・開戦！",
+            war_msg.clone(),
+            "war",
+            format!("secede-war-{}-{}", new_fid, faction_id),
+        );
+        pending_notifications.extend(AppState::build_bulk_user_notifications(
+            &orig_member_uids,
+            "war",
+            "分離独立・開戦！",
+            &war_msg,
+            None,
+            None,
+            None,
+        ));
+    }
+    if !defense_ally_uids.is_empty() {
+        let ally_msg = format!(
+            "{} が侵略されました。停戦中の相手を除き自動参戦します。",
+            orig_faction_name
+        );
+        state.enqueue_push_to_users(
+            &defense_ally_uids,
+            "同盟国の防衛",
+            ally_msg.clone(),
+            "war",
+            format!("secede-ally-def-{}-{}", new_fid, faction_id),
+        );
+        pending_notifications.extend(AppState::build_bulk_user_notifications(
+            &defense_ally_uids,
+            "war",
+            "同盟国の防衛",
+            &ally_msg,
+            None,
+            None,
+            None,
+        ));
+    }
+
+    broadcast_cleared_faction_board(&state, &plan.diffs, start_ver);
+    crate::api::dispatch_auto_cancelled_cessions(
+        &state,
+        &auto_cancelled_cessions,
+        &mut pending_notifications,
+    );
+    let expected_map_gen = state.map_generation.load(Ordering::Acquire);
+    drop(action_guard);
+
+    dispatch_invalidated_join_requests_db(
+        &state,
+        season_id,
+        Some(expected_map_gen),
+        &username,
+        &name,
+        &invalidated_notices,
+    )
+    .await;
+    if !pending_notifications.is_empty() {
+        state
+            .persist_user_notifications_for_season_with_gen(
+                season_id,
+                Some(expected_map_gen),
+                &pending_notifications,
+            )
+            .await;
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "id": new_fid,
+            "name": name,
+            "color_id": payload.color_id,
+            "origin_faction_id": faction_id,
+            "seceded_cells": plan.seceded_cell_count,
+            "core_count": plan.new_core_count,
+            "fixed_core_count": plan.fixed_core_count,
+            "random_core_count": plan.random_core_count,
+            "origin_extinct": false,
+            "war_declared": true,
+        })),
+    )
+        .into_response()
+    })
+    .await
+}
+
+#[cfg(test)]
+#[test]
+fn secession_requirement_boundaries() {
+    let rules = crate::board::GameRulesConfig::default();
+    assert!(unmet_requirement(&rules, 99, Some(30), 500).is_some());
+    assert!(unmet_requirement(&rules, 100, Some(29), 500).is_some());
+    assert!(unmet_requirement(&rules, 100, Some(30), 499).is_some());
+    assert!(unmet_requirement(&rules, 100, Some(30), 500).is_none());
+    assert!(unmet_requirement(&rules, 100, None, 500).is_none());
+}

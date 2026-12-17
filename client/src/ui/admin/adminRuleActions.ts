@@ -1,0 +1,317 @@
+import { clearIfUnauthorized } from './adminSession';
+import { confirmExpiredSeasons } from './confirmations';
+import type { Dispatch, StateUpdater } from 'preact/hooks';
+import { api } from '../../shared/api';
+import type { AdminStatus, ApConfig, CostConfig, GameRulesConfig } from '../../shared/protocol';
+import {
+  buildObjectConfigPatch, buildRulesConfigPatch, GameRulesSection, mergeGameRulesSection,
+  syncRulesAfterSave, syncRulesBaseAfterSave,
+  validateApConfig, validateCostConfig, validateGameRulesConfig,
+} from './adminConfig';
+
+type Setter<T> = Dispatch<StateUpdater<T>>;
+
+interface RuleActionParams {
+  apConfig: ApConfig;
+  costConfig: CostConfig;
+  gameRules: GameRulesConfig;
+  apBaseRef?: { current: ApConfig };
+  costBaseRef?: { current: CostConfig };
+  rulesBaseRef: { current: GameRulesConfig };
+  busyRef: { current: boolean };
+  statusGenRef: { current: number };
+  clearAdminSession: () => void;
+  matchesSession: (me: AdminStatus) => boolean;
+  isCurrent: (generation: number) => boolean;
+  beginBusy: () => boolean;
+  endBusy: () => void;
+  setApConfig: Setter<ApConfig>;
+  setCostConfig: Setter<CostConfig>;
+  setGameRules: Setter<GameRulesConfig>;
+  setStatus: Setter<AdminStatus | null>;
+  setNotice: Setter<{ text: string; kind: 'ok' | 'warn' | 'err' } | null>;
+  setSeedInitialAp: Setter<number>;
+  loadDebugAccounts: () => Promise<void>;
+}
+
+export function createAdminRuleActions({
+  apConfig, costConfig, gameRules, apBaseRef, costBaseRef, rulesBaseRef, busyRef, statusGenRef, isCurrent, clearAdminSession, matchesSession,
+  beginBusy, endBusy, setApConfig, setCostConfig, setGameRules, setStatus,
+  setNotice, setSeedInitialAp, loadDebugAccounts,
+}: RuleActionParams) {
+  // 保存失敗時は未保存の下書きを消さず、サーバー側の確定値（status）のみ再同期する
+  const syncConfirmedStatusFromAdminMe = async () => {
+    const generation = statusGenRef.current;
+    try {
+      const me = await api.adminMe();
+      if (!isCurrent(generation) || !matchesSession(me)) return;
+      setStatus(me);
+      if (me.ap_config) {
+        setSeedInitialAp((prev) => Math.min(prev, me.effective_max_ap ?? me.ap_config!.max_ap));
+      }
+    } catch (err) {
+      if (!isCurrent(generation) || clearIfUnauthorized(err, clearAdminSession)) return;
+      // 再同期失敗時は既存の通知のみ維持
+    }
+  };
+
+  const handleSaveApConfig = async (e: Event) => {
+    e.preventDefault();
+    if (busyRef.current) return;
+    const validationErr = validateApConfig(apConfig);
+    if (validationErr) {
+      setNotice({ text: validationErr, kind: 'err' });
+      return;
+    }
+    if (!beginBusy()) return;
+    const generation = statusGenRef.current;
+    const safeAp: ApConfig = {
+      ...apConfig,
+    };
+    setNotice(null);
+    try {
+      const res = await api.adminUpdateApConfig(safeAp);
+      if (!isCurrent(generation)) return;
+      if (apBaseRef) apBaseRef.current = res.ap_config;
+      setApConfig(res.ap_config);
+      const nextEffMax = res.effective_max_ap ?? res.ap_config.max_ap;
+      setStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              ap_config: res.ap_config,
+              ...(res.effective_max_ap !== undefined ? { effective_max_ap: res.effective_max_ap } : {}),
+              ...(res.endgame_boost_active !== undefined
+                ? { endgame_boost_active: res.endgame_boost_active }
+                : {}),
+            }
+          : prev
+      );
+      setSeedInitialAp((prev) => Math.min(prev, nextEffMax));
+      setNotice({
+        text: `AP設定を保存しました（初期 ${res.ap_config.initial_ap} / 上限 ${res.ap_config.max_ap} / 毎Tick補充 ${res.ap_config.refill_min}〜${res.ap_config.refill_max}）`,
+        kind: 'ok',
+      });
+      await loadDebugAccounts();
+    } catch (err) {
+      if (!isCurrent(generation) || clearIfUnauthorized(err, clearAdminSession)) return;
+      await syncConfirmedStatusFromAdminMe();
+      if (!isCurrent(generation)) return;
+      setNotice({ text: err instanceof Error ? err.message : String(err), kind: 'err' });
+    } finally {
+      endBusy();
+    }
+  };
+
+  const handleSaveCostConfig = async (e: Event) => {
+    e.preventDefault();
+    if (busyRef.current) return;
+    const validationErr = validateCostConfig(costConfig);
+    if (validationErr) {
+      setNotice({ text: validationErr, kind: 'err' });
+      return;
+    }
+    if (!beginBusy()) return;
+    const generation = statusGenRef.current;
+    setNotice(null);
+    try {
+      const res = await api.adminUpdateCostConfig(costConfig);
+      if (!isCurrent(generation)) return;
+      if (costBaseRef) costBaseRef.current = res.cost_config;
+      setCostConfig(res.cost_config);
+      setStatus((prev) => (prev ? { ...prev, cost_config: res.cost_config } : prev));
+      setNotice({
+        text: `コスト設定を保存しました（塗り基本 ${res.cost_config.claim_cost} / 重ね塗り ${res.cost_config.reinforce_cost} / 敵地（占領地）倍率 ${res.cost_config.enemy_normal_multiplier}倍 / 敵地中核倍率 ${res.cost_config.enemy_core_multiplier}倍 / 中核距離 ${res.cost_config.core_distance_threshold}マス超 ${res.cost_config.core_distance_step}マスごと +${res.cost_config.core_distance_rate} AP / 包囲攻撃ボーナス ${(res.cost_config.encirclement_attack_discount_pct) === 0 ? '無効' : `-${res.cost_config.encirclement_attack_discount_pct}%`}）`,
+        kind: 'ok',
+      });
+    } catch (err) {
+      if (!isCurrent(generation) || clearIfUnauthorized(err, clearAdminSession)) return;
+      setNotice({ text: (err as Error).message, kind: 'err' });
+    } finally {
+      endBusy();
+    }
+  };
+
+  const handleSaveRulesConfig = async (e: Event, section: GameRulesSection) => {
+    e.preventDefault();
+    if (busyRef.current) return;
+    // 編集元スナップショットとの差分だけを送り、別タブの日程や無関係セクションを巻き戻さない
+    const editBase = rulesBaseRef.current;
+    const retentionEdited = section === 'schedule' && gameRules.timelapse_retention !== editBase.timelapse_retention;
+    const payload = mergeGameRulesSection(editBase, gameRules, section);
+
+    const validationErr = validateGameRulesConfig(payload);
+    if (validationErr) {
+      setNotice({ text: validationErr, kind: 'err' });
+      return;
+    }
+    const patch = buildRulesConfigPatch(editBase, gameRules, [section]);
+    if (!beginBusy()) return;
+    const generation = statusGenRef.current;
+    setNotice(null);
+    try {
+      const keep = payload.timelapse_retention;
+      let confirmedIds: number[] = [];
+      if (retentionEdited && keep > 0 && (!editBase.timelapse_retention || keep < editBase.timelapse_retention)) {
+        const { seasons } = await api.listTimelapseSeasons();
+        if (!isCurrent(generation)) return;
+        const ids = confirmExpiredSeasons(seasons, keep);
+        if (!ids) return;
+        confirmedIds = ids;
+      }
+      const res = await api.adminUpdateRulesConfig(
+        patch,
+        confirmedIds,
+        section === 'tick',
+        retentionEdited
+          ? { expectedTimelapseRetention: editBase.timelapse_retention }
+          : { preserveTimelapseRetention: true }
+      );
+      if (!isCurrent(generation)) return;
+      // 別セクションの未保存編集を消さないよう該当セクションのフィールドのみ同期する
+      const prevBase = rulesBaseRef.current;
+      rulesBaseRef.current = syncRulesBaseAfterSave(prevBase, gameRules, res.game_rules, section);
+      setGameRules((prev) => syncRulesAfterSave(prev, prevBase, res.game_rules, section));
+      // max_ticks 変更に伴う自動凍結の発動・解除（phase 変更）を含めて status を最新化する
+      try {
+        const me = await api.adminMe();
+        if (!isCurrent(generation) || !matchesSession(me)) return;
+        setStatus(me);
+      } catch (err) {
+        if (!isCurrent(generation) || clearIfUnauthorized(err, clearAdminSession)) return;
+        setStatus((prev) => (prev ? { ...prev, game_rules: res.game_rules } : prev));
+      }
+      const paintMax = res.game_rules.paint_max_per_sec;
+      const paintBurst = res.game_rules.paint_burst;
+      const recolorMax = res.game_rules.recolor_max_per_sec;
+      const recolorBurst = res.game_rules.recolor_burst;
+      const recolorThresh = res.game_rules.recolor_penalty_threshold;
+      const recolorWindow = res.game_rules.recolor_penalty_window_minutes;
+      const recolorGlobal = res.game_rules.recolor_global_max_per_sec;
+      const savedText =
+        section === 'schedule'
+          ? `シーズン設定を保存しました（${res.game_rules.season_months}か月ごと・${res.game_rules.season_start_day}日 ${String(res.game_rules.season_start_hour).padStart(2, '0')}:${String(res.game_rules.season_start_minute).padStart(2, '0')} JST）`
+          : section === 'territory'
+            ? `領土設定を保存しました（最大層数 ${res.game_rules.max_layers} / 初期中核枠 ${res.game_rules.initial_core_quota} / 同化 ${res.game_rules.assimilation_required_ticks}Tick / 同化範囲 ${res.game_rules.assimilation_max_distance === 0 ? '無制限' : `${res.game_rules.assimilation_max_distance}マス`} / 海越え同化範囲 ${(res.game_rules.overseas_assimilation_max_distance) === 0 ? '無制限' : `${res.game_rules.overseas_assimilation_max_distance}マス`} / 旧中核保持 ${res.game_rules.old_core_ttl_ticks}Tick / 包囲陥落 ${(res.game_rules.encirclement_capture_ticks) === 0 ? '無効' : `${res.game_rules.encirclement_capture_ticks}Tick`}）`
+            : section === 'tick'
+              ? `Tick設定を保存しました（間隔 ${res.game_rules.tick_interval_minutes}分 / 終了 ${res.game_rules.max_ticks}Tick）`
+              : section === 'diplomacy'
+                ? `外交・勢力設定を保存しました（停戦期間 ${res.game_rules.ceasefire_duration_ticks} Tick / 設立後保護期間 ${res.game_rules.faction_protection_ticks} Tick / 設立間隔 ${res.game_rules.faction_create_cooldown_ticks} Tick / 独立持出 ${res.game_rules.secession_territory_min_pct}〜${res.game_rules.secession_territory_max_pct}%）`
+                : `操作レート設定を保存しました（通常塗り ${paintMax}回/秒・バースト${paintBurst} / 色変更 ${recolorMax}回/秒・バースト${recolorBurst} / しきい値 ${recolorThresh === 0 ? '無効' : `${recolorThresh}回 / ${recolorWindow}分`} / 全体上限 ${recolorGlobal === 0 ? '無制限' : `${recolorGlobal}回/秒`}）`;
+      setNotice({ text: savedText, kind: 'ok' });
+    } catch (err) {
+      if (!isCurrent(generation) || clearIfUnauthorized(err, clearAdminSession)) return;
+      setNotice({ text: (err as Error).message, kind: 'err' });
+    } finally {
+      endBusy();
+    }
+  };
+
+  const handleSaveAllRules = async () => {
+    if (busyRef.current) return;
+    // 送信前にすべての設定を検証し、1つでも不正があれば部分適用を防ぐため一切送信しない
+    const apErr = validateApConfig(apConfig);
+    if (apErr) {
+      setNotice({ text: apErr, kind: 'err' });
+      return;
+    }
+    const costErr = validateCostConfig(costConfig);
+    if (costErr) {
+      setNotice({ text: costErr, kind: 'err' });
+      return;
+    }
+    const mergeRulesTabSections = (base: GameRulesConfig, source: GameRulesConfig): GameRulesConfig =>
+      (['territory', 'tick', 'diplomacy', 'recolor'] as const).reduce(
+        (acc, section) => mergeGameRulesSection(acc, source, section),
+        base
+      );
+    const editBase = rulesBaseRef.current;
+    const rulesPayload = mergeRulesTabSections(editBase, gameRules);
+    const rulesErr = validateGameRulesConfig(rulesPayload);
+    if (rulesErr) {
+      setNotice({ text: rulesErr, kind: 'err' });
+      return;
+    }
+    const rulesPatch = buildRulesConfigPatch(editBase, gameRules, [
+      'territory',
+      'tick',
+      'diplomacy',
+      'recolor',
+    ]);
+    if (!beginBusy()) return;
+    const generation = statusGenRef.current;
+    const safeAp: ApConfig = {
+      ...apConfig,
+    };
+    const apPatch = apBaseRef ? buildObjectConfigPatch(apBaseRef.current, safeAp) : undefined;
+    const costPatch = costBaseRef ? buildObjectConfigPatch(costBaseRef.current, costConfig) : undefined;
+    setNotice(null);
+    try {
+      const allRes = await api.adminUpdateAllConfig(
+        {
+          ap_config: safeAp,
+          cost_config: costConfig,
+          game_rules: rulesPayload,
+          ...(apPatch ? { ap_config_patch: apPatch } : {}),
+          ...(costPatch ? { cost_config_patch: costPatch } : {}),
+          game_rules_patch: rulesPatch,
+        },
+        [],
+        true,
+        { preserveTimelapseRetention: true }
+      );
+      if (!isCurrent(generation)) return;
+
+      if (apBaseRef) apBaseRef.current = allRes.ap_config;
+      if (costBaseRef) costBaseRef.current = allRes.cost_config;
+      setApConfig(allRes.ap_config);
+      setCostConfig(allRes.cost_config);
+      // マップタブの未保存開幕スケジュールを消さないようルールタブの項目のみ同期する
+      rulesBaseRef.current = mergeRulesTabSections(rulesBaseRef.current, allRes.game_rules);
+      setGameRules((prev) => mergeRulesTabSections(prev, allRes.game_rules));
+      let nextSeedMax = allRes.effective_max_ap ?? allRes.ap_config.max_ap;
+      try {
+        const me = await api.adminMe();
+        if (!isCurrent(generation) || !matchesSession(me)) return;
+        setStatus(me);
+        if (me.effective_max_ap !== undefined) {
+          nextSeedMax = me.effective_max_ap;
+        }
+      } catch (err) {
+        if (!isCurrent(generation) || clearIfUnauthorized(err, clearAdminSession)) return;
+        setStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                ap_config: allRes.ap_config,
+                ...(allRes.effective_max_ap !== undefined
+                  ? { effective_max_ap: allRes.effective_max_ap }
+                  : {}),
+                ...(allRes.endgame_boost_active !== undefined
+                  ? { endgame_boost_active: allRes.endgame_boost_active }
+                  : {}),
+                cost_config: allRes.cost_config,
+                game_rules: allRes.game_rules,
+              }
+            : prev
+        );
+      }
+      setSeedInitialAp((prev) => Math.min(prev, nextSeedMax));
+      setNotice({
+        text: 'AP・コスト・ルールのすべての設定を一括保存しました',
+        kind: 'ok',
+      });
+      await loadDebugAccounts();
+    } catch (err) {
+      if (!isCurrent(generation) || clearIfUnauthorized(err, clearAdminSession)) return;
+      await syncConfirmedStatusFromAdminMe();
+      if (!isCurrent(generation)) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      setNotice({ text: msg, kind: 'err' });
+    } finally {
+      endBusy();
+    }
+  };
+
+  return { handleSaveApConfig, handleSaveCostConfig, handleSaveRulesConfig, handleSaveAllRules };
+}

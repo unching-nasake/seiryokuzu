@@ -1,0 +1,2096 @@
+import { buildAutoPaintHud, buildCessionHud } from './editorHud';
+import { useBoardViewState } from './hooks/useBoardViewState';
+import { useMapPreferences } from './hooks/useMapPreferences';
+import { useLiveSignal } from './hooks/useLiveSignal';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { warCount } from '../shared/diplomacy';
+import { isIosNonStandaloneBrowser } from '../shared/notifications';
+import {
+  ActionMode,
+  CessionSpan,
+  DiplomacyState,
+  FactionSummary,
+  UserProfile,
+  WireActionMode,
+} from '../shared/protocol';
+import { isSoundMuted } from '../shared/sound';
+import { setPreloadReloadBlocker } from '../shared/preloadRecovery';
+import { LazyAdminPage, LazyDebugPanel } from './HudSubcomponents';
+import type { FactionModalTab } from './FactionModal';
+import { BoardViewportOverlays, WebGlUnsupportedView } from './BoardViewportOverlays';
+import { BottomHudHost } from './BottomHudHost';
+import { GameModalsHost } from './GameModalsHost';
+import { Minimap } from './Minimap';
+import { TimelapseLeaderboard } from './lazyControls';
+import { HighlightedLogArea, TopBannerStack } from './TopBannerStack';
+import {
+  isAdminPath,
+  loadRecentColorsPref,
+  PendingWarAction,
+} from './appHelpers';
+import { ToastStack } from './ToastStack';
+import { TopNavBar } from './TopNavBar';
+import { useCompactViewport } from './useCompactViewport';
+import { useMultiSelectController } from './useMultiSelectController';
+import { useToastManager } from './useToastManager';
+import { useNotificationController } from './hooks/useNotificationController';
+import { useAutoPaintEditor } from './hooks/useAutoPaintEditor';
+import { useBoardNavigation } from './hooks/useBoardNavigation';
+import { useCanvasInteraction } from './hooks/useCanvasInteraction';
+import { AppModal, useGameSessionActions } from './hooks/useGameSessionActions';
+import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import { useMetadataSync } from './hooks/useMetadataSync';
+import { useCessionController } from './hooks/useCessionController';
+import { useGameWorkers } from './hooks/useGameWorkers';
+import type { WsAuthIdentity, WsSessionIdentityState } from './hooks/gameWorkers/types';
+import { GlContextStatus } from './hooks/glContextGuard';
+import { useTimelapseController } from './hooks/useTimelapseController';
+import { useInspectBridge } from './hooks/useInspectBridge';
+import {
+  getBoardCanvasClassName,
+  handleBoardContextMenu,
+} from './hooks/canvasInteraction/boardContextMenu';
+import { useAppViewCallbacks } from './hooks/useAppViewCallbacks';
+
+export function App() {
+  const [routeAdmin, setRouteAdmin] = useState<boolean>(isAdminPath);
+
+  useEffect(() => {
+    const onPop = () => setRouteAdmin(isAdminPath());
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const navigateTo = useCallback((path: '/' | '/admin') => {
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, '', path);
+    }
+    setRouteAdmin(path === '/admin');
+  }, []);
+
+  if (routeAdmin) {
+    return <LazyAdminPage onBackToMap={() => navigateTo('/')} />;
+  }
+
+  return <GameView onOpenAdmin={() => navigateTo('/admin')} />;
+}
+
+function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
+  // マップ画面の起動後は追加モーダル・編集バーの読込失敗を各UIの再試行・戻るで扱い、自動再読込で編集状態を消さない
+  useEffect(() => {
+    setPreloadReloadBlocker('game-view', true);
+    return () => setPreloadReloadBlocker('game-view', false);
+  }, []);
+  const { isTouchUi } = useCompactViewport();
+  const {
+    canvasRef, labelCanvasRef, labelCtxRef, rendererRef, buffersRef,
+    encirclementTicksMapRef, netWorkerRef, logicWorkerRef, nextInspectReqIdRef,
+    hoverInspectReqIdRef, hoverInspectFailedRef, selectInspectReqIdRef, pendingWarInspectReqIdRef,
+    nextActionIdRef, bufferGenRef, labelGenRef, refreshActiveInspectRef,
+    refreshHoverFromLastMouseRef, factionLabelsRef, labelDirtyRef, boardLabelVersionRef,
+    labelRecomputeInFlightRef, pendingFocusFactionRef, focusFactionAnchorRef,
+    labelFailRetryCountRef, fxListRef, hoverInfoRef, selectedInfoRef, season, setSeason,
+    boardWidth, setBoardWidth, boardHeight, setBoardHeight,
+  } = useBoardViewState();
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [factions, setFactions] = useState<FactionSummary[]>([]);
+  const [factionRefreshSeq, setFactionRefreshSeq] = useState<number>(0);
+  const [diplomacy, setDiplomacy] = useState<DiplomacyState>({
+    wars: [],
+    ceasefire_proposals: [],
+    truces: [],
+    cession_proposals: [],
+  });
+  const [factionInitialTab, setFactionInitialTab] = useState<FactionModalTab | undefined>(
+    undefined
+  );
+  const showFactionNamesRef = useRef(true);
+  const [mapSettingsOpen, setMapSettingsOpen] = useState<boolean>(false);
+  const mapMenuRef = useRef<HTMLDivElement | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const [actionMode, setActionMode] = useState<ActionMode>(0);
+  const [selectedColorId, setSelectedColorId] = useState<number>(0);
+  const [paintColorId, setPaintColorId] = useState<number | null>(null);
+  const [paintPaletteOpen, setPaintPaletteOpen] = useState<boolean>(false);
+  const [eyedropperActive, setEyedropperActive] = useState<boolean>(false);
+  const [recentColors, setRecentColors] = useState<number[]>(loadRecentColorsPref);
+  const [boardLoaded, setBoardLoaded] = useState<boolean>(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(false);
+  const [selectedCell, setSelectedCell] = useState<{ x: number; y: number } | null>(null);
+  const [factionSpawnCell, setFactionSpawnCell] = useState<{ x: number; y: number } | null>(null);
+  const [factionSpawnPickActive, setFactionSpawnPickActive] = useState<boolean>(false);
+  const factionSpawnPickActiveRef = useRef<boolean>(false);
+  factionSpawnPickActiveRef.current = factionSpawnPickActive;
+  const [factionCreateDraft, setFactionCreateDraft] = useState<{
+    name: string;
+    colorId: number;
+  } | null>(null);
+  const [pinnedFactionId, setPinnedFactionId] = useState<number>(0);
+  const [highlightedLogArea, setHighlightedLogArea] = useState<HighlightedLogArea | null>(null);
+  const highlightedLogAreaRef = useRef<HighlightedLogArea | null>(null);
+  highlightedLogAreaRef.current = highlightedLogArea;
+  const reducedMotionRef = useRef<boolean>(
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false
+  );
+  const {
+    confirmTapMode, setConfirmTapMode, showMinimap, handleToggleShowMinimap,
+    showTimelapseLeaderboard, handleToggleTimelapseLeaderboard, toggleTimelapseLeaderboard,
+  } = useMapPreferences();
+  const [timelapseShortcutsOpen, setTimelapseShortcutsOpen] = useState<boolean>(false);
+  const [soundMuted, setSoundMutedState] = useState<boolean>(isSoundMuted);
+  const iosPwaHint = isIosNonStandaloneBrowser();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+  const [subscribeSummary, notifySummary] = useLiveSignal();
+  const [cessionActionSeq, setCessionActionSeq] = useState(0);
+  const [boardSummarySeq, setBoardSummarySeq] = useState(0);
+  const boardSummaryTimerRef = useRef<number | null>(null);
+  const scheduleAutoPaintSummaryRefreshRef = useRef<() => void>(() => {});
+  const [subscribeLogsLive, setLogsLiveSignal] = useLiveSignal();
+  const [logsResetSignal, setLogsResetSignal] = useState(0);
+  const [subscribeOnlineUsersLive, setOnlineUsersLiveSignal] = useLiveSignal();
+  const [wsConnected, setWsConnected] = useState(false);
+  const wsConnectedRef = useRef(false);
+  wsConnectedRef.current = wsConnected;
+  const glContextStatusRef = useRef<GlContextStatus>('ok');
+  const glContextLossSeqRef = useRef<number>(0);
+  const liveViewGenRef = useRef<number>(0);
+  const [onlineUserCount, setOnlineUserCount] = useState<number | null>(null);
+  const onlineCountFromWsRef = useRef(false);
+  const onlineCountWsGenRef = useRef(0);
+  const hasWsConnectedOnceRef = useRef(false);
+  const wsDisconnectToastShownRef = useRef(false);
+  const wsDisconnectTimerRef = useRef<number | null>(null);
+  const appliedDiplomacySeqRef = useRef(-1);
+  const appliedUserSeqRef = useRef(-1);
+  const onNeedActionableListRefreshRef = useRef<
+    ((kinds: { joinRequest: boolean; diplomacy: boolean }) => void) | null
+  >(null);
+  const onBrowserNotifClickRef = useRef<() => void>(() => {});
+  const unmountedRef = useRef(false);
+  const [logoutBusy, setLogoutBusy] = useState(false);
+  const [logoutUnconfirmed, setLogoutUnconfirmed] = useState(false);
+  const logoutBusyRef = useRef(false);
+  const pendingLogoutIdRef = useRef<string | null>(null);
+  const authGenRef = useRef(0);
+  const userInitializedRef = useRef(false);
+  const apVersionRef = useRef(0);
+  const discountDebtVersionRef = useRef(0);
+  const autoPaintVersionRef = useRef(0);
+  const factionRoleVersionRef = useRef(0);
+  const autoPaintModalDirtyRef = useRef(false);
+  const clientInstanceIdRef = useRef<string>(
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  );
+  const syncUserAutoPaintRef = useRef<(payload: unknown) => UserProfile | null>(() => null);
+  const syncUserAutoPaintStable = useCallback(
+    (payload: unknown) => syncUserAutoPaintRef.current(payload),
+    []
+  );
+  const resetPrivateStateOnAuthLossRef = useRef<() => void>(() => {});
+  const preReloadFactionIdRef = useRef<number>(0);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const pendingUserEventsRef = useRef<Array<{ event: any; wsGen?: number; queuedAtMs: number }>>([]);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const processServerEventRef = useRef<(e: any, wsGen?: number) => void>(() => {});
+  const seasonInitializedRef = useRef(false);
+  const wsGenRef = useRef(1);
+
+  const [modal, setModal] = useState<AppModal>(null);
+  const modalRef = useRef(modal);
+  modalRef.current = modal;
+  const autoPaintModalCloseRef = useRef<(() => void) | null>(null);
+  const receivedInitialTickSyncWsGenRef = useRef<number | null>(null);
+  const [pendingWar, setPendingWar] = useState<PendingWarAction | null>(null);
+  const pendingWarRef = useRef<PendingWarAction | null>(null);
+  pendingWarRef.current = pendingWar;
+  const [pendingJoinFactionId, setPendingJoinFactionId] = useState<number | null>(null);
+  // 送信アクションとサーバー応答 (STATUS_WAR_CONFIRM / OK / ERROR) のレースを防ぐ FIFO キュー
+  const sentActionQueueRef = useRef<
+    Array<{
+      id: number;
+      x: number;
+      y: number;
+      mode: WireActionMode;
+      colorId: number;
+      costAp: number;
+      costKnown: boolean;
+      warTargetFactionId?: number;
+      batchActionId?: number;
+      wasBatch?: boolean;
+      timedOut?: boolean;
+      batchSelectionGen?: number;
+      batchTargetLayer?: number | null;
+      batchExpectedNextLayer?: number;
+      batchMaxLayers?: number;
+    }>
+  >([]);
+
+  const activeWarCount = useMemo(() => warCount(diplomacy.wars), [diplomacy.wars]);
+  const myWarSet = useMemo(() => {
+    const set = new Set<number>();
+    const myFid = user?.faction_id ?? 0;
+    if (myFid <= 0) return set;
+    for (const w of diplomacy.wars) {
+      if (w.faction_a === myFid) set.add(w.faction_b);
+      if (w.faction_b === myFid) set.add(w.faction_a);
+    }
+    return set;
+  }, [diplomacy.wars, user?.faction_id]);
+
+  const myInitialCoreRemaining = useMemo(() => {
+    const myFid = user?.faction_id ?? 0;
+    if (myFid <= 0) return 0;
+    const myFaction = factions.find((f) => f.id === myFid);
+    if (!myFaction) return 0;
+    const quota = season.game_rules?.initial_core_quota ?? 500;
+    return Math.max(0, quota - (myFaction.initial_core_used ?? 0));
+  }, [factions, user?.faction_id, season.game_rules?.initial_core_quota]);
+
+  const stateRef = useRef({
+    boardWidth,
+    boardHeight,
+    boardLoaded,
+    user,
+    factions,
+    diplomacy,
+    myWarSet,
+    season,
+    actionMode,
+    selectedColorId,
+    paintColorId,
+    eyedropperActive,
+    selectedCell,
+    pinnedFactionId,
+    confirmTapMode,
+  });
+  stateRef.current = {
+    boardWidth,
+    boardHeight,
+    boardLoaded,
+    user,
+    factions,
+    diplomacy,
+    myWarSet,
+    season,
+    actionMode,
+    selectedColorId,
+    paintColorId,
+    eyedropperActive,
+    selectedCell,
+    pinnedFactionId,
+    confirmTapMode,
+  };
+
+  const viewingArchiveRef = useRef(false);
+  const {
+    subscribeInspect,
+    subscribeBoardChange,
+    notifyMinimapListeners,
+    getActiveInfo,
+    syncRendererHoverVisuals,
+    notifyInspectListeners,
+    clearHoverState,
+  } = useInspectBridge({
+    rendererRef,
+    viewingArchiveRef,
+    stateRef,
+    hoverInfoRef,
+    selectedInfoRef,
+    nextInspectReqIdRef,
+    hoverInspectReqIdRef,
+  });
+
+  const {
+    toasts,
+    addToast,
+    dismissToast,
+    clearToasts,
+    pauseToastTimer,
+    resumeToastTimer,
+    pauseAllToastTimersForHidden,
+    resumeAllToastTimersFromHidden,
+  } = useToastManager(unmountedRef);
+
+  const requestOverlayRedrawRef = useRef<() => void>(() => {});
+  const onGlContextLostRef = useRef<() => void>(() => {});
+  const boardSyncedRef = useRef<boolean>(false);
+  const boardSyncConnSeqRef = useRef<number | null>(null);
+  const autoPaintEditActiveRef = useRef<boolean>(false);
+  const resetAutoPaintEditSessionRef = useRef<() => void>(() => {});
+  const resetCessionStateRef = useRef<() => void>(() => {});
+  const forceRefreshMetadataRef = useRef<() => Promise<void>>(async () => {});
+  const focusLogAreaSpansRef = useRef<(spans: ReadonlyArray<CessionSpan>) => boolean>(() => false);
+  const focusFactionRef = useRef<(fid: number) => void>(() => {});
+
+  const factionMap = useMemo(() => new Map(factions.map((f) => [f.id, f])), [factions]);
+  const factionMapRef = useRef(factionMap);
+  factionMapRef.current = factionMap;
+  const myFaction = user && user.faction_id > 0 ? factionMap.get(user.faction_id) : undefined;
+  const maxLayers = season.game_rules?.max_layers ?? 10;
+
+  const recordRecentColor = useCallback((cid: number) => {
+    const clean = cid & 0xff;
+    setRecentColors((prev) => [clean, ...prev.filter((c) => c !== clean)].slice(0, 8));
+  }, []);
+  const clearScheduledLabelRecomputeRef = useRef<() => void>(() => {});
+  const clearLabelFailRetryRef = useRef<() => void>(() => {});
+  const reallocateForBoardSizeRef = useRef<(nextWidth: number, nextHeight?: number) => void>(() => {});
+  const onBeforeEnterTimelapseRef = useRef<() => void>(() => {});
+  const closeNotificationsModalIfOpen = useCallback(() => {
+    if (modalRef.current === 'notifications') {
+      setModal(null);
+    }
+  }, []);
+  const clearPendingUserEvents = useCallback(() => {
+    pendingUserEventsRef.current = [];
+  }, []);
+
+  const buildWsUrl = useCallback(() => {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${location.host}/ws`;
+  }, []);
+
+  // 意図的な再接続・認証切替前に WS 切断警告タイマーと過去接続フラグをリセットする
+  const resetWsDisconnectState = useCallback(() => {
+    if (wsDisconnectTimerRef.current !== null) {
+      window.clearTimeout(wsDisconnectTimerRef.current);
+      wsDisconnectTimerRef.current = null;
+    }
+    wsDisconnectToastShownRef.current = false;
+    hasWsConnectedOnceRef.current = false;
+    onlineCountFromWsRef.current = false;
+  }, []);
+
+  const {
+    notifications,
+    setNotifications,
+    onNotificationsRead,
+    browserNotifEnabled,
+    browserNotifEnabledRef,
+    browserNotifPermission,
+    browserNotifUnsupported,
+    webPushSubscribed,
+    webPushSyncedUserIdRef,
+    incomingJoinRequestCount,
+    ceasefireOfferCount,
+    allianceActionCount,
+    cessionOfferCount,
+    notificationBadgeCount,
+    notifSeqRef,
+    notifServerSyncedKeyRef,
+    resolvedJoinReqSeqRef,
+    joinPermRevokedSeqRef,
+    notifModalBusyRef,
+    recentSelfAcceptedCeasefireRef,
+    knownPhaseRef,
+    knownSeasonIdRef,
+    knownEndgameBoostRef,
+    knownEndgameSeasonIdRef,
+    syncWebPushSubscriptionRef,
+    fetchServerNotificationsRef,
+    closeActiveBrowserNotifs,
+    clearNotifReconnectTimer,
+    scheduleNotifReconnectFetch,
+    clearNotifications,
+    handleClearNotificationHistory,
+    hydrateNotificationsIfReady,
+    syncBrowserNotifPermission,
+    markActionNotificationsRead,
+    markAllNotificationsRead,
+    markNotificationsReadByIds,
+    reconcileJoinRequestNotifications,
+    reconcileCeasefireNotifications,
+    reconcileCessionNotifications,
+    clearSelfAcceptCeasefireEntries,
+    beginSelfAcceptCeasefire,
+    cancelSelfAcceptCeasefire,
+    confirmSelfAcceptCeasefire,
+    pushNotification,
+    handleCeasefireResponded,
+    handleJoinRequestResolved,
+    preparePushLogout,
+    toggleBrowserNotif,
+    syncPhaseAndNotify,
+    syncEndgameBoostAndNotify,
+    clearSeasonNotificationsState,
+    resetNotifOnAuthLossStart,
+    restoreBrowserNotifOnAuth,
+    resetNotifOnLoggedOut,
+    resetNotifOnAuthSuccess,
+    resetNotifOnMapRegenerated,
+  } = useNotificationController({
+    setLogoutUnconfirmed,
+    pendingLogoutIdRef,
+    logoutBusyRef,
+    stateRef,
+    user,
+    seasonId: season.season_id,
+    seasonPhase: season.phase,
+    diplomacy,
+    unmountedRef,
+    seasonInitializedRef,
+    appliedDiplomacySeqRef,
+    appliedUserSeqRef,
+    onNeedActionableListRefreshRef,
+    preReloadFactionIdRef,
+    addToast,
+    pauseAllToastTimersForHidden,
+    resumeAllToastTimersFromHidden,
+    resetPrivateStateOnAuthLossRef,
+    onBrowserNotifClickRef,
+    closeNotificationsModalIfOpen,
+    onClearPendingUserEvents: clearPendingUserEvents,
+  });
+
+  const requestOverlayRedrawStable = useCallback(() => requestOverlayRedrawRef.current(), []);
+  const resetAutoPaintEditSessionStable = useCallback(
+    () => resetAutoPaintEditSessionRef.current(),
+    []
+  );
+
+  const [glPlaybackReady, setGlPlaybackReady] = useState(true);
+
+  const isMultiSelectRunningForTimelapseRef = useRef<() => boolean>(() => false);
+  const {
+    timelapseMode,
+    timelapseSeasonControls,
+    timelapseFrames,
+    timelapseFactions,
+    timelapseDisplayedIndex,
+    timelapsePlaying,
+    timelapseControls,
+    timelapseSpeed,
+    setTimelapseSpeed,
+    timelapseLoading,
+    timelapseLoadFailed,
+    timelapseDownloading,
+    timelapseDownloadProgress,
+    timelapseLeaderboard,
+    timelapseModeRef,
+    timelapseCacheRef,
+    lastTimelapseFrameIdRef,
+    inFlightTimelapseLabelsRef,
+    timelapsePendingBoardSizeRef,
+    lastTimelapseGpuRef,
+    resolveTimelapseLabelWaiter,
+    requestTimelapseLabels,
+    openTimelapse,
+    closeTimelapse,
+    resetTimelapseOnLifecycleReset,
+    cleanupTimelapseOnUnmount,
+    downloadTimelapseHtml,
+    cancelTimelapseDownload,
+  } = useTimelapseController({
+    rendererRef,
+    logicWorkerRef,
+    stateRef,
+    showFactionNamesRef,
+    showTimelapseLeaderboard,
+    factionLabelsRef,
+    labelDirtyRef,
+    labelGenRef,
+    labelRecomputeInFlightRef,
+    labelFailRetryCountRef,
+    pendingFocusFactionRef,
+    clearScheduledLabelRecomputeRef,
+    clearLabelFailRetryRef,
+    reallocateForBoardSizeRef,
+    onBeforeEnterTimelapseRef,
+    isMultiSelectRunningRef: isMultiSelectRunningForTimelapseRef,
+    setMobileMenuOpen,
+    setHighlightedLogArea,
+    addToast,
+    glPlaybackReady,
+  });
+
+  const viewingArchive = timelapseMode &&
+    timelapseSeasonControls.selectedSeasonId !== timelapseSeasonControls.seasons[0]?.season_id;
+  viewingArchiveRef.current = viewingArchive;
+  useEffect(() => {
+    syncRendererHoverVisuals();
+  }, [viewingArchive, syncRendererHoverVisuals]);
+
+  const timelapseFactionMap = useMemo(
+    () => new Map(timelapseFactions.map((f) => [f.id, f])),
+    [timelapseFactions]
+  );
+
+  const refreshFactionsNowRef = useRef<() => void>(() => {});
+  const refreshFactionsNowStable = useCallback(() => {
+    refreshFactionsNowRef.current();
+  }, []);
+  const scheduleUserRefreshRef = useRef<() => void>(() => {});
+  const refreshUserOnlyRef = useRef<() => Promise<UserProfile | null>>(async () => null);
+  const wsConnIdRef = useRef<number | null>(null);
+  const wsAuthIdentityRef = useRef<WsAuthIdentity | null>(null);
+  const wsSessionIdentityRef = useRef<WsSessionIdentityState | null>(null);
+  const wsSubscribedKeyRef = useRef<string | null>(null);
+  const lastRefreshStartedSubscribedKeyRef = useRef<string | null>(null);
+
+  const {
+    multiSelectActive,
+    multiSelectActiveRef,
+    multiSelectTool,
+    setMultiSelectTool,
+    multiSelectToolRef,
+    multiSelectTargetLayers,
+    setMultiSelectTargetLayers,
+    multiSelectCells,
+    setMultiSelectCells,
+    multiSelectCellsRef,
+    multiSelectSelectionGenRef,
+    multiSelectPlan,
+    multiSelectPlanRef,
+    multiSelectPlanPending,
+    multiSelectPlanPendingRef,
+    multiSelectRectDragRef,
+    multiSelectCellStrokeRef,
+    multiSelectSpacePan,
+    setMultiSelectSpacePan,
+    multiSelectSpacePanRef,
+    multiSelectRunning,
+    multiSelectRunningRef,
+    multiSelectProgress,
+    multiSelectCurrentCellRef,
+    pendingBatchWar,
+    setPendingBatchWar,
+    batchActionWaitersRef,
+    rejectAllBatchWaitersRef,
+    scheduleMultiSelectPlanRef,
+    updateBatchDiscountDebtRef,
+    resetBatchDiscountDebtRef,
+    onBatchEndSendFailedRef,
+    removeMultiSelectCellsRef,
+    restoreMultiSelectCellsRef,
+    unknownBatchCellsRef,
+    exitMultiSelectModeRef,
+    applyMultiSelectPlanResult,
+    applyMultiSelectPlanFailed,
+    invalidateMultiSelectPlan,
+    addMultiSelectCells,
+    removeMultiSelectCells,
+    removeSkippedFromMultiSelect,
+    applyCurrentPaintColorToAllMultiSelect,
+    clearMultiSelectCells,
+    exitMultiSelectMode,
+    enterMultiSelectMode,
+    readLiveCellForBatch,
+    checkLiveOverseasCoastalAccess,
+    runMultiSelectBatch,
+    handleRequestExecuteMultiSelect,
+    handleCancelMultiSelectRun,
+  } = useMultiSelectController({
+    buffersRef,
+    encirclementTicksMapRef,
+    logicWorkerRef,
+    netWorkerRef,
+    glContextStatusRef,
+    glContextLossSeqRef,
+    discountDebtVersionRef,
+    stateRef,
+    wsConnectedRef,
+    boardSyncedRef,
+    boardSyncConnSeqRef,
+    wsGenRef,
+    wsConnIdRef,
+    sentActionQueueRef,
+    nextActionIdRef,
+    timelapseModeRef,
+    autoPaintEditActiveRef,
+    unmountedRef,
+    selectedInfoRef,
+    addToast,
+    notifyInspectListeners,
+    requestOverlayRedraw: requestOverlayRedrawStable,
+    resetAutoPaintEditSession: resetAutoPaintEditSessionStable,
+    refreshFactionsNow: refreshFactionsNowStable,
+    scheduleUserRefreshRef,
+    refreshUserOnlyRef,
+    setModal,
+    setSelectedCell,
+    setPaintPaletteOpen,
+    setEyedropperActive,
+    actionMode,
+    selectedColorId,
+    user,
+    factions,
+    diplomacyWars: diplomacy.wars,
+    diplomacyAlliances: diplomacy.alliances,
+    campaigns: diplomacy.campaigns,
+    diplomacyTruces: diplomacy.truces,
+    seasonPhase: season.phase,
+    seasonCostConfig: season.cost_config,
+    maxLayers: season.game_rules?.max_layers,
+    oldCoreTtlTicks: season.game_rules?.old_core_ttl_ticks,
+    encirclementCaptureTicks: season.game_rules?.encirclement_capture_ticks,
+    myInitialCoreRemaining,
+    timelapseMode,
+  });
+  isMultiSelectRunningForTimelapseRef.current = () => multiSelectRunningRef.current;
+
+  const closeModalCallback = useCallback(() => setModal(null), []);
+  useEffect(() => {
+    if (modal !== 'faction' && factionInitialTab !== undefined) {
+      setFactionInitialTab(undefined);
+    }
+  }, [modal, factionInitialTab]);
+  const openAutoPaintModalCallback = useCallback(() => setModal('autopaint'), []);
+  const openFactionCessionModalCallback = useCallback(() => {
+    setFactionInitialTab('cession');
+    setModal('faction');
+  }, []);
+
+  const autoPaintEditor = useAutoPaintEditor({
+    stateRef,
+    buffersRef,
+    canvasRef,
+    rendererRef,
+    user,
+    seasonPhase: season.phase,
+    boardWidth,
+    boardHeight,
+    boardLoaded,
+    myWarSet,
+    maxLayers,
+    autoPaintEditActiveRef,
+    timelapseModeRef,
+    resetAutoPaintEditSessionRef,
+    resetCessionStateRef,
+    exitMultiSelectModeRef,
+    multiSelectRunningRef,
+    scheduleAutoPaintSummaryRefreshRef,
+    forceRefreshMetadataRef,
+    clientInstanceIdRef,
+    syncUserAutoPaint: syncUserAutoPaintStable,
+    requestOverlayRedraw: requestOverlayRedrawStable,
+    closeModal: closeModalCallback,
+    openAutoPaintModal: openAutoPaintModalCallback,
+    addToast,
+    recordRecentColor,
+  });
+  const {
+    showAutoPaintTargets,
+    setShowAutoPaintTargets,
+    showAutoPaintTargetsRef,
+    autoPaintEditActive,
+    setAutoPaintEditActive,
+    autoPaintEditTool,
+    setAutoPaintEditTool,
+    autoPaintEditToolRef,
+    autoPaintPrevDrawToolRef,
+    autoPaintBrushColorRef,
+    autoPaintCaptureColorModeRef,
+    autoPaintCaptureMergeModeRef,
+    autoPaintCaptureSelectModeRef,
+    autoPaintDraft,
+    setAutoPaintDraft,
+    autoPaintDraftRef,
+    autoPaintDraftFactionIdRef,
+    autoPaintDraftRevRef,
+    autoPaintModalSaveIdRef,
+    autoPaintSavingRef,
+    autoPaintEditFromModalRef,
+    autoPaintUndoStackRef,
+    autoPaintRedoStackRef,
+    autoPaintSelectedRectIndex,
+    setAutoPaintSelectedRectIndex,
+    autoPaintSelectedRectIndexRef,
+    autoPaintSpacePan,
+    setAutoPaintSpacePan,
+    autoPaintSpacePanRef,
+    autoPaintHoverHandle,
+    setAutoPaintHoverHandle,
+    autoPaintRectDragRef,
+    autoPaintRectTransformRef,
+    autoPaintCellStrokeRef,
+    syncAutoPaintHistoryCounts,
+    commitAutoPaintTargetsChange,
+    handleAutoPaintUndo,
+    handleAutoPaintRedo,
+    resetAutoPaintEditSession,
+    exitAutoPaintEditMode,
+    startAutoPaintEditFromModal,
+    hitTestSelectedAutoPaintRectHandle,
+    computeTransformedAutoPaintRect,
+    applyAutoPaintCellStrokeBatch,
+    finishAutoPaintCellStroke,
+    pickAutoPaintBrushAt,
+    applyAutoPaintEraseAt,
+    summarizeAutoPaintTargetsSafely,
+    changeEditorTool,
+  } = autoPaintEditor;
+
+  const cessionController = useCessionController({
+    stateRef,
+    buffersRef,
+    factionMapRef,
+    user,
+    factions,
+    diplomacy,
+    myFaction,
+    seasonPhase: season.phase,
+    boardLoaded,
+    boardSummarySeq,
+    actionSeq: cessionActionSeq,
+    unmountedRef,
+    timelapseModeRef,
+    multiSelectRunningRef,
+    autoPaintEditActiveRef,
+    selectedInfoRef,
+    resetCessionStateRef,
+    exitMultiSelectModeRef,
+    focusLogAreaSpansRef,
+    focusFactionRef,
+    forceRefreshMetadataRef,
+    notifyInspectListeners,
+    exitAutoPaintEditMode,
+    requestOverlayRedraw: requestOverlayRedrawStable,
+    closeModal: closeModalCallback,
+    openFactionCessionModal: openFactionCessionModalCallback,
+    setPinnedFactionId,
+    setSelectedCell,
+    addToast,
+  });
+  const {
+    cessionEditActive,
+    cessionEditActiveRef,
+    cessionEditDirectionRef,
+    setCessionTargetFactionId,
+    cessionTargetFactionIdRef,
+    requestAdjacentFactionIdSetRef,
+    cessionEditTool,
+    setCessionEditTool,
+    cessionEditToolRef,
+    cessionSpacePan,
+    setCessionSpacePan,
+    cessionSpacePanRef,
+    cessionSelectedKeysRef,
+    cessionSelectedSpansRef,
+    cessionRectDragRef,
+    cessionCellStrokeRef,
+    cessionEditEpochRef,
+    cessionPreview,
+    setCessionPreview,
+    cessionPreviewRef,
+    cessionBusy,
+    cessionBusyRef,
+    cessionConfirm,
+    setCessionConfirm,
+    invalidateCessionProposal,
+    cessionIsAnnexationRef,
+    readRawCellsSnapshot,
+    syncCessionSelectedKeys,
+    resetCessionState,
+    exitCessionMode,
+    startCessionEdit,
+    inspectCessionProposal,
+    cancelPendingCessionPreview,
+    handleRespondCessionDirect,
+    handleCancelCession,
+    confirmCessionAction,
+  } = cessionController;
+
+  const {
+    metadataError,
+    registrationPolicyStatus,
+    diplomacyLoaded,
+    refreshMetadata,
+    forceRefreshMetadata,
+    cancelPendingMetadataRefresh,
+    clearPrivateDiplomacy,
+    syncFactionViewer,
+    clearUserInitRetry,
+    updateSeasonState,
+    resetPrivateStateOnAuthLoss,
+    applyFetchedUserProfile,
+    syncUserAp,
+    isAutoPaintSessionCurrent,
+    syncUserAutoPaint,
+    refreshUserOnly,
+    clearMetadataRetry,
+    cleanupMetadataRetryTimer,
+    scheduleJitteredMetadataRefresh,
+    refreshFactionsNow,
+    scheduleListFactions,
+    scheduleUserRefresh,
+    scheduleDiplomacyRefreshNow,
+    scheduleJitteredDiplomacyRefresh,
+    replayContextRef,
+    replayItemQueuedAtRef,
+    lastRefreshAtRef,
+    seasonStatusGenRef,
+    userGenRef,
+    appliedUserGenRef,
+    joinCheckGenRef,
+    listFactionsGenRef,
+    inFlightListFactionsCountRef,
+    diplomacyGenRef,
+    inFlightRefreshRef,
+  } = useMetadataSync({
+    stateRef,
+    modal,
+    diplomacyWarsCount: diplomacy.wars.length,
+    canViewFactionDiplomacy: Boolean(
+      user &&
+        user.faction_id > 0 &&
+        (user.permissions.can_ceasefire ||
+          user.permissions.is_leader ||
+          user.permissions.is_vice_leader)
+    ),
+    canPollFactionWar: Boolean(
+      user && user.faction_id > 0 && user.permissions.can_ceasefire && myWarSet.size > 0
+    ),
+    unmountedRef,
+    seasonInitializedRef,
+    appliedDiplomacySeqRef,
+    appliedUserSeqRef,
+    userInitializedRef,
+    apVersionRef,
+    autoPaintVersionRef,
+    factionRoleVersionRef,
+    discountDebtVersionRef,
+    hasWsConnectedOnceRef,
+    updateBatchDiscountDebtRef,
+    authGenRef,
+    wsGenRef,
+    wsAuthIdentityRef,
+    wsSessionIdentityRef,
+    wsSubscribedKeyRef,
+    lastRefreshStartedSubscribedKeyRef,
+    onlineCountFromWsRef,
+    preReloadFactionIdRef,
+    processServerEventRef,
+    pendingUserEventsRef,
+    sentActionQueueRef,
+    nextInspectReqIdRef,
+    hoverInspectReqIdRef,
+    selectInspectReqIdRef,
+    netWorkerRef,
+    resetCessionStateRef,
+    rejectAllBatchWaitersRef,
+    exitMultiSelectModeRef,
+    resetPrivateStateOnAuthLossRef,
+    forceRefreshMetadataRef,
+    notifSeqRef,
+    notifServerSyncedKeyRef,
+    webPushSyncedUserIdRef,
+    browserNotifEnabledRef,
+    knownEndgameBoostRef,
+    knownEndgameSeasonIdRef,
+    knownSeasonIdRef,
+    syncWebPushSubscriptionRef,
+    fetchServerNotificationsRef,
+    hydrateNotificationsIfReady,
+    reconcileJoinRequestNotifications,
+    reconcileCeasefireNotifications,
+    reconcileCessionNotifications,
+    syncPhaseAndNotify,
+    syncEndgameBoostAndNotify,
+    clearSeasonNotificationsState,
+    resetNotifOnAuthLossStart,
+    restoreBrowserNotifOnAuth,
+    resetNotifOnLoggedOut,
+    resetWsDisconnectState,
+    clearToasts,
+    addToast,
+    buildWsUrl,
+    setUser,
+    setSeason,
+    setFactions,
+    setDiplomacy,
+    setPendingWar,
+    setPendingJoinFactionId,
+    setPinnedFactionId,
+    setOnlineUserCount,
+  });
+  // WSで先に所属が変わった場合も、描画前に旧勢力の案と外交情報を破棄する。
+  useLayoutEffect(syncFactionViewer, [syncFactionViewer, user?.id, user?.logout_id, user?.faction_id]);
+  useLayoutEffect(() => {
+    if (!userInitializedRef.current) return;
+    netWorkerRef.current?.postMessage({
+      type: 'syncScreenIdentity',
+      initialized: true,
+      userId: user?.id ?? null,
+      logoutId: user?.logout_id ?? null,
+    });
+  }, [user?.id, user?.logout_id]);
+  syncUserAutoPaintRef.current = syncUserAutoPaint;
+  refreshFactionsNowRef.current = refreshFactionsNow;
+  scheduleUserRefreshRef.current = scheduleUserRefresh;
+  refreshUserOnlyRef.current = refreshUserOnly;
+  useEffect(() => {
+    if (modal === 'ranking' && !timelapseMode) {
+      scheduleListFactions(true);
+    }
+  }, [modal, timelapseMode, scheduleListFactions]);
+  onNeedActionableListRefreshRef.current = (kinds) => {
+    if (kinds.joinRequest || kinds.diplomacy) {
+      void refreshMetadata();
+    }
+  };
+
+  const clearAutoPaintDraft = useCallback(() => {
+    autoPaintDraftFactionIdRef.current = null;
+    autoPaintDraftRef.current = null;
+    setAutoPaintDraft(null);
+    requestOverlayRedrawRef.current();
+  }, [autoPaintDraftFactionIdRef, autoPaintDraftRef, setAutoPaintDraft]);
+
+  const {
+    overlayMode,
+    effectiveOverlayMode,
+    setOverlayMode,
+    showCoreMarker,
+    setShowCoreMarker,
+    showFactionNames,
+    setShowFactionNames,
+    showGrid,
+    setShowGrid,
+    glError,
+    workerStartupError,
+    glContextStatus,
+    labelsStaleRef,
+    inFlightLabelBoardVersionRef,
+    recomputeTimerRef,
+    clearScheduledLabelRecompute,
+    clearLabelFailRetry,
+    requestOverlayRedraw,
+  } = useGameWorkers({
+    canvasRef,
+    labelCanvasRef,
+    labelCtxRef,
+    rendererRef,
+    glContextStatusRef,
+    glContextLossSeqRef,
+    liveViewGenRef,
+    onGlContextLostRef,
+    buffersRef,
+    encirclementTicksMapRef,
+    netWorkerRef,
+    logicWorkerRef,
+    stateRef,
+    user,
+    factions,
+    myWarSet,
+    alliances: diplomacy.alliances,
+    pinnedFactionId,
+    modal,
+    modalRef,
+    unmountedRef,
+    seasonInitializedRef,
+    userInitializedRef,
+    appliedDiplomacySeqRef,
+    appliedUserSeqRef,
+    authGenRef,
+    apVersionRef,
+    autoPaintVersionRef,
+    factionRoleVersionRef,
+    clientInstanceIdRef,
+    autoPaintModalDirtyRef,
+    wsGenRef,
+    wsConnIdRef,
+    wsAuthIdentityRef,
+    wsSessionIdentityRef,
+    wsSubscribedKeyRef,
+    lastRefreshStartedSubscribedKeyRef,
+    boardSyncedRef,
+    boardSyncConnSeqRef,
+    bufferGenRef,
+    labelGenRef,
+    nextInspectReqIdRef,
+    hoverInspectReqIdRef,
+    hoverInspectFailedRef,
+    selectInspectReqIdRef,
+    pendingWarInspectReqIdRef,
+    pendingWarRef,
+    hoverInfoRef,
+    selectedInfoRef,
+    factionLabelsRef,
+    labelDirtyRef,
+    boardLabelVersionRef,
+    labelRecomputeInFlightRef,
+    labelFailRetryCountRef,
+    pendingFocusFactionRef,
+    focusFactionAnchorRef,
+    refreshActiveInspectRef,
+    clearScheduledLabelRecomputeRef,
+    clearLabelFailRetryRef,
+    reallocateForBoardSizeRef,
+    onBeforeEnterTimelapseRef,
+    requestOverlayRedrawRef,
+    fxListRef,
+    reducedMotionRef,
+    receivedInitialTickSyncWsGenRef,
+    boardSummaryTimerRef,
+    scheduleAutoPaintSummaryRefreshRef,
+    wsDisconnectTimerRef,
+    wsDisconnectToastShownRef,
+    hasWsConnectedOnceRef,
+    onlineCountFromWsRef,
+    onlineCountWsGenRef,
+    sentActionQueueRef,
+    pendingUserEventsRef,
+    processServerEventRef,
+    batchActionWaitersRef,
+    rejectAllBatchWaitersRef,
+    removeMultiSelectCellsRef,
+    restoreMultiSelectCellsRef,
+    unknownBatchCellsRef,
+    scheduleMultiSelectPlanRef,
+    updateBatchDiscountDebtRef,
+    resetBatchDiscountDebtRef,
+    onBatchEndSendFailedRef,
+    exitMultiSelectModeRef,
+    multiSelectActiveRef,
+    multiSelectCellsRef,
+    multiSelectSelectionGenRef,
+    multiSelectPlanRef,
+    multiSelectCurrentCellRef,
+    multiSelectRectDragRef,
+    applyMultiSelectPlanResult,
+    applyMultiSelectPlanFailed,
+    timelapseMode,
+    timelapseFactions,
+    timelapseDisplayedFrameId: timelapseFrames[timelapseDisplayedIndex]?.id ?? null,
+    timelapseModeRef,
+    timelapseCacheRef,
+    lastTimelapseFrameIdRef,
+    inFlightTimelapseLabelsRef,
+    timelapsePendingBoardSizeRef,
+    lastTimelapseGpuRef,
+    resolveTimelapseLabelWaiter,
+    requestTimelapseLabels,
+    resetTimelapseOnLifecycleReset,
+    cleanupTimelapseOnUnmount,
+    setGlPlaybackReady,
+    showAutoPaintTargets,
+    showAutoPaintTargetsRef,
+    autoPaintEditActive,
+    autoPaintEditActiveRef,
+    autoPaintEditTool,
+    autoPaintEditToolRef,
+    autoPaintDraft,
+    autoPaintDraftRef,
+    autoPaintBrushColorRef,
+    autoPaintSelectedRectIndex,
+    autoPaintSelectedRectIndexRef,
+    autoPaintRectTransformRef,
+    autoPaintRectDragRef,
+    autoPaintCellStrokeRef,
+    autoPaintEditFromModalRef,
+    autoPaintSpacePanRef,
+    setAutoPaintSpacePan,
+    setAutoPaintHoverHandle,
+    setAutoPaintEditActive,
+    showFactionNamesRef,
+    resetAutoPaintEditSession,
+    cessionEditActiveRef,
+    cessionEditDirectionRef,
+    cessionTargetFactionIdRef,
+    cessionSelectedSpansRef,
+    cessionIsAnnexationRef,
+    cessionRectDragRef,
+    cessionPreviewRef,
+    resetCessionStateRef,
+    setCessionPreview,
+    setCessionConfirm,
+    invalidateCessionProposal,
+    factionMapRef,
+    highlightedLogArea,
+    highlightedLogAreaRef,
+    setHighlightedLogArea,
+    factionSpawnPickActiveRef,
+    setFactionSpawnPickActive,
+    setFactionSpawnCell,
+    setFactionCreateDraft,
+    seasonMaxLayers: season.game_rules?.max_layers,
+    seasonAssimilationRequiredTicks: season.game_rules?.assimilation_required_ticks,
+    notifSeqRef,
+    resolvedJoinReqSeqRef,
+    joinPermRevokedSeqRef,
+    recentSelfAcceptedCeasefireRef,
+    onNotificationsRead,
+    knownPhaseRef,
+    knownSeasonIdRef,
+    knownEndgameBoostRef,
+    knownEndgameSeasonIdRef,
+    pushNotification,
+    markActionNotificationsRead,
+    reconcileJoinRequestNotifications,
+    closeActiveBrowserNotifs,
+    clearSelfAcceptCeasefireEntries,
+    clearNotifications,
+    clearNotifReconnectTimer,
+    scheduleNotifReconnectFetch,
+    resetNotifOnMapRegenerated,
+    hydrateNotificationsIfReady,
+    syncPhaseAndNotify,
+    syncEndgameBoostAndNotify,
+    clearSeasonNotificationsState,
+    replayContextRef,
+    replayItemQueuedAtRef,
+    lastRefreshAtRef,
+    seasonStatusGenRef,
+    userGenRef,
+    appliedUserGenRef,
+    joinCheckGenRef,
+    listFactionsGenRef,
+    inFlightListFactionsCountRef,
+    diplomacyGenRef,
+    inFlightRefreshRef,
+    updateSeasonState,
+    applyFetchedUserProfile,
+    syncUserAp,
+    syncUserAutoPaint,
+    clearAutoPaintDraft,
+    resetPrivateStateOnAuthLoss,
+    refreshMetadata,
+    scheduleJitteredMetadataRefresh,
+    scheduleListFactions,
+    scheduleUserRefresh,
+    scheduleDiplomacyRefreshNow,
+    scheduleJitteredDiplomacyRefresh,
+    cancelPendingMetadataRefresh,
+    clearUserInitRetry,
+    cleanupMetadataRetryTimer,
+    buildWsUrl,
+    resetWsDisconnectState,
+    clearHoverState,
+    notifyInspectListeners,
+    notifyMinimapListeners,
+    recordRecentColor,
+    addToast,
+    clearToasts,
+    setWsConnected,
+    setOnlineUserCount,
+    setBoardWidth,
+    setBoardHeight,
+    setBoardLoaded,
+    setSelectedCell,
+    setPendingWar,
+    setPendingBatchWar,
+    setPendingJoinFactionId,
+    onActionApplied: () => {
+      refreshActiveInspectRef.current();
+      if (cessionEditActiveRef.current) setCessionActionSeq(n => n + 1);
+      if (autoPaintEditActiveRef.current || modalRef.current === 'autopaint') notifySummary(0);
+    },
+    setUser,
+    setFactions,
+    setDiplomacy,
+    setSeason,
+    setNotifications,
+    setPinnedFactionId,
+    setFactionRefreshSeq,
+    setLogsLiveSignal,
+    setLogsResetSignal,
+    setOnlineUsersLiveSignal,
+  });
+
+  const {
+    focusFaction,
+    focusLogAreaCells,
+    focusLogAreaSpans,
+    readCellOwnerAndTerrain,
+    pickColorAt,
+    copyCoordLink,
+    getMinimapGpuTex,
+    getMinimapCtrl,
+    getMinimapViewport,
+    handleMinimapJumpTo,
+  } = useBoardNavigation({
+    rendererRef,
+    buffersRef,
+    logicWorkerRef,
+    stateRef,
+    timelapseModeRef,
+    factionLabelsRef,
+    labelsStaleRef,
+    labelRecomputeInFlightRef,
+    recomputeTimerRef,
+    pendingFocusFactionRef,
+    focusFactionAnchorRef,
+    focusFactionRef,
+    focusLogAreaSpansRef,
+    labelFailRetryCountRef,
+    boardLabelVersionRef,
+    inFlightLabelBoardVersionRef,
+    labelGenRef,
+    refreshHoverFromLastMouseRef,
+    clearScheduledLabelRecompute,
+    clearLabelFailRetry,
+    setPaintColorId,
+    setPaintPaletteOpen,
+    setSelectedColorId,
+    setEyedropperActive,
+    addToast,
+  });
+
+  const enterMultiSelectWithReset = useCallback(() => {
+    resetCessionState();
+    enterMultiSelectMode();
+  }, [enterMultiSelectMode, resetCessionState]);
+
+  const openAuthModalCallback = useCallback(() => setModal('auth'), []);
+  const openFactionModalCallback = useCallback(() => setModal('faction'), []);
+  const clearHighlightedLogAreaCallback = useCallback(() => setHighlightedLogArea(null), []);
+
+  const {
+    isDragging,
+    cancelAllGestures,
+    refreshHoverFromLastMouse,
+    executeActionAt,
+    handlePointerDown,
+    handlePointerMove,
+    handlePointerUp,
+    handlePointerCancel,
+    handlePointerLeave,
+    handleWheel,
+  } = useCanvasInteraction({
+    canvasRef,
+    rendererRef,
+    buffersRef,
+    logicWorkerRef,
+    netWorkerRef,
+    glContextStatus,
+    glContextStatusRef,
+    glContextLossSeqRef,
+    liveViewGenRef,
+    boardSyncedRef,
+    boardSyncConnSeqRef,
+    stateRef,
+    user,
+    factions,
+    diplomacy,
+    season,
+    actionMode,
+    selectedColorId,
+    selectedCell,
+    pinnedFactionId,
+    pendingWar,
+    pendingWarRef,
+    hoverInfoRef,
+    selectedInfoRef,
+    nextInspectReqIdRef,
+    hoverInspectReqIdRef,
+    hoverInspectFailedRef,
+    selectInspectReqIdRef,
+    pendingWarInspectReqIdRef,
+    nextActionIdRef,
+    wsGenRef,
+    sentActionQueueRef,
+    refreshHoverFromLastMouseRef,
+    refreshActiveInspectRef,
+    timelapseModeRef,
+    autoPaintEditActiveRef,
+    autoPaintSavingRef,
+    autoPaintEditToolRef,
+    autoPaintSpacePanRef,
+    autoPaintDraftRef,
+    autoPaintBrushColorRef,
+    autoPaintCaptureColorModeRef,
+    autoPaintCaptureMergeModeRef,
+    autoPaintCaptureSelectModeRef,
+    autoPaintSelectedRectIndexRef,
+    autoPaintRectDragRef,
+    autoPaintRectTransformRef,
+    autoPaintCellStrokeRef,
+    autoPaintUndoStackRef,
+    autoPaintRedoStackRef,
+    setAutoPaintSelectedRectIndex,
+    setAutoPaintHoverHandle,
+    syncAutoPaintHistoryCounts,
+    commitAutoPaintTargetsChange,
+    hitTestSelectedAutoPaintRectHandle,
+    computeTransformedAutoPaintRect,
+    applyAutoPaintCellStrokeBatch,
+    finishAutoPaintCellStroke,
+    pickAutoPaintBrushAt,
+    applyAutoPaintEraseAt,
+    cessionEditActiveRef,
+    cessionEditDirectionRef,
+    cessionTargetFactionIdRef,
+    requestAdjacentFactionIdSetRef,
+    cessionEditToolRef,
+    cessionSpacePanRef,
+    cessionSelectedKeysRef,
+    cessionRectDragRef,
+    cessionCellStrokeRef,
+    cessionEditEpochRef,
+    cessionPreviewRef,
+    readRawCellsSnapshot,
+    syncCessionSelectedKeys,
+    onAutoSelectRequestSourceFaction: (fid) => {
+      cessionTargetFactionIdRef.current = fid;
+      setCessionTargetFactionId(fid);
+      requestOverlayRedraw();
+    },
+    multiSelectActiveRef,
+    multiSelectRunningRef,
+    multiSelectToolRef,
+    multiSelectSpacePanRef,
+    multiSelectCellsRef,
+    multiSelectRectDragRef,
+    multiSelectCellStrokeRef,
+    setMultiSelectCells,
+    invalidateMultiSelectPlan,
+    addMultiSelectCells,
+    removeMultiSelectCells,
+    readLiveCellForBatch,
+    checkLiveOverseasCoastalAccess,
+    factionSpawnPickActiveRef,
+    setFactionSpawnPickActive,
+    setFactionSpawnCell,
+    readCellOwnerAndTerrain,
+    pickColorAt,
+    clearHoverState,
+    notifyInspectListeners,
+    syncRendererHoverVisuals,
+    requestOverlayRedraw,
+    openAuthModal: openAuthModalCallback,
+    openFactionModal: openFactionModalCallback,
+    setPendingJoinFactionId,
+    setPendingWar,
+    setSelectedCell,
+    setPinnedFactionId,
+    addToast,
+  });
+  onGlContextLostRef.current = cancelAllGestures;
+
+  const { openModalSafely, handleLogout, handleAuthSuccess } = useGameSessionActions({
+    user,
+    seasonPhase: season.phase,
+    factionMap,
+    timelapseMode,
+    pinnedFactionId,
+    pendingJoinFactionId,
+    pendingWar,
+    factionSpawnPickActive,
+    factionSpawnCell,
+    factionCreateDraft,
+    confirmTapMode,
+    recentColors,
+    mobileMenuOpen,
+    mapSettingsOpen,
+    modalRef,
+    headerRef,
+    mapMenuRef,
+    unmountedRef,
+    logoutBusyRef,
+    authGenRef,
+    apVersionRef,
+    autoPaintVersionRef,
+    userInitializedRef,
+    pendingUserEventsRef,
+    selectedInfoRef,
+    sentActionQueueRef,
+    nextInspectReqIdRef,
+    hoverInspectReqIdRef,
+    selectInspectReqIdRef,
+    wsGenRef,
+    wsAuthIdentityRef,
+    netWorkerRef,
+    autoPaintEditActiveRef,
+    cessionEditActiveRef,
+    cessionPreviewRef,
+    factionSpawnPickActiveRef,
+    highlightedLogAreaRef,
+    resetCessionStateRef,
+    rejectAllBatchWaitersRef,
+    exitMultiSelectModeRef,
+    fetchServerNotificationsRef,
+    stateRef,
+    setSoundMutedState,
+    setHighlightedLogArea,
+    setPendingJoinFactionId,
+    setPendingWar,
+    setModal,
+    setLogoutBusy,
+    pendingLogoutIdRef,
+    setLogoutUnconfirmed,
+    setMobileMenuOpen,
+    setMapSettingsOpen,
+    setFactionSpawnPickActive,
+    setFactionSpawnCell,
+    setFactionCreateDraft,
+    setUser,
+    setSelectedCell,
+    setPinnedFactionId,
+    exitAutoPaintEditMode,
+    resetAutoPaintEditSession,
+    resetCessionState,
+    resetPrivateStateOnAuthLoss,
+    cancelPendingMetadataRefresh,
+    clearPrivateDiplomacy,
+    clearUserInitRetry,
+    clearToasts,
+    resetNotifOnAuthSuccess,
+    clearHoverState,
+    notifyInspectListeners,
+    resetWsDisconnectState,
+    preparePushLogout,
+    buildWsUrl,
+    refreshMetadata,
+    addToast,
+  });
+
+  const canRecolor = Boolean(user?.permissions.can_recolor);
+  const effectivePaintColorId = canRecolor ? paintColorId : null;
+  const myFactionColorId = myFaction ? myFaction.color_id : null;
+  const assimilationReq = season.game_rules?.assimilation_required_ticks ?? 10;
+  const assimilationMaxDist = season.game_rules?.assimilation_max_distance ?? 5;
+  const overseasAssimilationMaxDist = season.game_rules?.overseas_assimilation_max_distance ?? 50;
+  const tickIntervalMin = Math.max(1, season.game_rules?.tick_interval_minutes ?? 5);
+  const tickUnit = tickIntervalMin === 60 ? '時間' : ' Tick';
+  const tickShortUnit = tickIntervalMin === 60 ? 'h' : ' Tick';
+  const enemyNormalMult = season.cost_config?.enemy_normal_multiplier ?? 1;
+  const enemyCoreMult = season.cost_config?.enemy_core_multiplier ?? 1.5;
+  const pinnedFaction = pinnedFactionId > 0 ? factionMap.get(pinnedFactionId) : undefined;
+  const availableAp = user?.ap ?? 0;
+  const scheduleAutoPaintSummaryRefresh = useCallback(() => {
+    if (boardSummaryTimerRef.current !== null) return;
+    boardSummaryTimerRef.current = window.setTimeout(() => {
+      boardSummaryTimerRef.current = null;
+      if (!unmountedRef.current) {
+        notifySummary(0);
+        if (cessionEditActiveRef.current) setBoardSummarySeq((n) => n + 1);
+      }
+    }, 150);
+  }, []);
+  scheduleAutoPaintSummaryRefreshRef.current = scheduleAutoPaintSummaryRefresh;
+
+  const {
+    isAutoPaintRunning,
+    hasAutoPaintDraft,
+    autoPaintButtonTitle,
+    zoomInCenter,
+    zoomOutCenter,
+    hasConfirmModal,
+    openNotificationsModal,
+    openModalByShortcut,
+    toggleTimelapse,
+    toggleShowCoreMarker,
+    toggleShowFactionNames,
+    toggleShowGrid,
+    toggleShowMinimap,
+    toggleSoundMuted,
+    executeSelectedCellByShortcut,
+    clearCessionSelection,
+    togglePaintPalette,
+    closePaintPalette,
+  } = useAppViewCallbacks({
+    user,
+    factionMap,
+    isTouchUi,
+    autoPaintDraft,
+    pendingWar,
+    pendingBatchWar,
+    cessionConfirm,
+    pendingJoinFactionId,
+    timelapseMode,
+    showCoreMarker,
+    showFactionNames,
+    showGrid,
+    showMinimap,
+    soundMuted,
+    rendererRef,
+    stateRef,
+    modalRef,
+    notifModalBusyRef,
+    multiSelectRunningRef,
+    selectedInfoRef,
+    fetchServerNotificationsRef,
+    onBrowserNotifClickRef,
+    setShowCoreMarker,
+    setShowFactionNames,
+    setShowGrid,
+    setSoundMutedState,
+    setMobileMenuOpen,
+    setTimelapseShortcutsOpen,
+    setPaintPaletteOpen,
+    handleToggleShowMinimap,
+    refreshHoverFromLastMouse,
+    syncBrowserNotifPermission,
+    closeActiveBrowserNotifs,
+    openModalSafely,
+    refreshMetadata,
+    openTimelapse,
+    closeTimelapse,
+    executeActionAt,
+    syncCessionSelectedKeys,
+  });
+
+  useKeyboardShortcuts({
+    rendererRef,
+    glContextStatusRef,
+    reducedMotionRef,
+    stateRef,
+    user,
+    modal,
+    pendingWar,
+    pendingJoinFactionId,
+    pendingBatchWar,
+    cessionConfirm,
+    mapSettingsOpen,
+    mobileMenuOpen,
+    paintPaletteOpen,
+    eyedropperActive,
+    selectedCell,
+    pinnedFactionId,
+    timelapseMode,
+    timelapseShortcutsOpen,
+    timelapseControls,
+    notifModalBusyRef,
+    autoPaintModalCloseRef,
+    multiSelectActiveRef,
+    multiSelectRunningRef,
+    multiSelectSpacePanRef,
+    multiSelectCellsRef,
+    multiSelectPlanRef,
+    multiSelectPlanPendingRef,
+    autoPaintEditActiveRef,
+    autoPaintSavingRef,
+    autoPaintEditToolRef,
+    autoPaintPrevDrawToolRef,
+    autoPaintSpacePanRef,
+    autoPaintSelectedRectIndexRef,
+    autoPaintDraftRef,
+    cessionEditActiveRef,
+    cessionSpacePanRef,
+    cessionBusyRef,
+    cessionPreviewRef,
+    cessionSelectedKeysRef,
+    factionSpawnPickActiveRef,
+    highlightedLogAreaRef,
+    selectedInfoRef,
+    refreshHoverFromLastMouseRef,
+    setCessionConfirm,
+    setPendingBatchWar,
+    setAutoPaintEditTool,
+    changeAutoPaintEditorTool: changeEditorTool,
+    closeModal: closeModalCallback,
+    openFactionModal: openFactionModalCallback,
+    openModalByShortcut,
+    toggleTimelapse,
+    toggleShowCoreMarker,
+    toggleShowFactionNames,
+    toggleShowGrid,
+    toggleShowMinimap,
+    toggleSoundMuted,
+    executeSelectedCell: executeSelectedCellByShortcut,
+    setPendingWar,
+    setPendingJoinFactionId,
+    setMapSettingsOpen,
+    setMobileMenuOpen,
+    setEyedropperActive,
+    setFactionSpawnPickActive,
+    setSelectedCell,
+    setPinnedFactionId,
+    clearHighlightedLogArea: clearHighlightedLogAreaCallback,
+    setTimelapseSpeed,
+    toggleTimelapseLeaderboard,
+    setTimelapseShortcutsOpen,
+    setShowFactionNames,
+    setAutoPaintSpacePan,
+    setAutoPaintSelectedRectIndex,
+    setCessionEditTool,
+    setCessionSpacePan,
+    setMultiSelectTool,
+    setMultiSelectSpacePan,
+    setOverlayMode,
+    setPaintPaletteOpen,
+    setActionMode,
+    setConfirmTapMode,
+    clearHoverState,
+    notifyInspectListeners,
+    requestOverlayRedraw,
+    closeTimelapse,
+    focusFaction,
+    exitAutoPaintEditMode,
+    handleAutoPaintUndo,
+    handleAutoPaintRedo,
+    commitAutoPaintTargetsChange,
+    enterMultiSelectWithReset,
+    exitMultiSelectMode,
+    clearMultiSelectCells,
+    removeSkippedFromMultiSelect,
+    handleRequestExecuteMultiSelect,
+    handleCancelMultiSelectRun,
+    exitCessionMode,
+    clearCessionSelection,
+    resetCessionState,
+    addToast,
+  });
+
+  if (glError) {
+    return <WebGlUnsupportedView glError={glError} />;
+  }
+
+  return (
+    <div class="viewport">
+      <canvas
+        ref={canvasRef}
+        class={getBoardCanvasClassName({
+          isDragging,
+          actionMode,
+          canRecolor,
+          eyedropperActive,
+          timelapseMode,
+          autoPaintEditActive,
+          autoPaintEditTool,
+          autoPaintSpacePan,
+          autoPaintHoverHandle,
+          cessionEditActive,
+          cessionEditTool,
+          cessionSpacePan,
+          cessionPreview,
+          multiSelectActive,
+          multiSelectTool,
+          multiSelectSpacePan,
+          multiSelectRunning,
+        })}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handlePointerCancel}
+        onPointerLeave={handlePointerLeave}
+        onWheel={handleWheel}
+        onContextMenu={(e) =>
+          handleBoardContextMenu(e, {
+            timelapseModeRef,
+            cessionEditActiveRef,
+            cessionPreviewRef,
+            rendererRef,
+            autoPaintEditActiveRef,
+            autoPaintSavingRef,
+            multiSelectActiveRef,
+            multiSelectRunningRef,
+            multiSelectCellsRef,
+            stateRef,
+            applyAutoPaintEraseAt,
+            removeMultiSelectCells,
+            pickColorAt,
+          })
+        }
+      />
+      <canvas ref={labelCanvasRef} class="label-canvas" />
+      <BoardViewportOverlays
+        glContextStatus={glContextStatus}
+        workerStartupError={workerStartupError}
+        boardLoaded={boardLoaded}
+        timelapseMode={timelapseMode}
+        metadataError={metadataError}
+        onRetryMetadata={() => {
+          clearMetadataRetry();
+          void refreshMetadata(true);
+        }}
+      />
+
+      {/* トップ HUD バー（PCは1行、スマホはコンパクトヘッダー＋開閉メニュー） */}
+      <TopNavBar
+        headerRef={headerRef}
+        mapMenuRef={mapMenuRef}
+        season={season}
+        tickIntervalMin={tickIntervalMin}
+        wsConnected={wsConnected}
+        onlineUserCount={onlineUserCount}
+        user={user}
+        myFaction={myFaction}
+        diplomacyWarCount={activeWarCount}
+        incomingJoinRequestCount={incomingJoinRequestCount}
+        ceasefireOfferCount={ceasefireOfferCount}
+        allianceActionCount={allianceActionCount}
+        cessionOfferCount={cessionOfferCount}
+        notificationBadgeCount={notificationBadgeCount}
+        isAutoPaintRunning={isAutoPaintRunning}
+        multiSelectRunning={multiSelectRunning}
+        timelapseMode={timelapseMode}
+        soundMuted={soundMuted}
+        logoutBusy={logoutBusy}
+        logoutUnconfirmed={logoutUnconfirmed}
+        mobileMenuOpen={mobileMenuOpen}
+        mapSettingsOpen={mapSettingsOpen}
+        overlayMode={effectiveOverlayMode}
+        showCoreMarker={showCoreMarker}
+        showFactionNames={showFactionNames}
+        showGrid={showGrid}
+        showMinimap={showMinimap}
+        onOpenOnlineModal={() => {
+          openModalSafely('online');
+          setMobileMenuOpen(false);
+        }}
+        onScheduleJitteredMetadataRefresh={scheduleJitteredMetadataRefresh}
+        onOpenAutoPaintModal={() => {
+          if (multiSelectRunningRef.current) return;
+          openModalSafely('autopaint');
+          setMobileMenuOpen(false);
+        }}
+        onOpenHelpModal={() => openModalSafely('help')}
+        onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
+        onToggleMapSettings={() => setMapSettingsOpen((prev) => !prev)}
+        onSelectOverlayMode={(mode) => {
+          if (timelapseMode && mode >= 4) return;
+          if (!(timelapseMode && overlayMode >= 4 && mode === 0)) {
+            setOverlayMode(mode);
+          }
+          setMapSettingsOpen(false);
+        }}
+        onToggleShowCoreMarker={setShowCoreMarker}
+        onToggleShowFactionNames={setShowFactionNames}
+        onToggleShowGrid={setShowGrid}
+        onToggleShowMinimap={handleToggleShowMinimap}
+        onOpenFactionModal={() => {
+          openModalSafely('faction');
+          setMobileMenuOpen(false);
+        }}
+        onOpenDiplomacyModal={() => {
+          openModalSafely('diplomacy');
+          setMobileMenuOpen(false);
+        }}
+        onOpenRankingModal={() => {
+          openModalSafely('ranking');
+          setMobileMenuOpen(false);
+        }}
+        onOpenLogsModal={() => {
+          openModalSafely('logs');
+          setMobileMenuOpen(false);
+        }}
+        onOpenNotificationsModal={openNotificationsModal}
+        onToggleTimelapse={toggleTimelapse}
+        onToggleSoundMuted={toggleSoundMuted}
+        onOpenAuthModal={() => {
+          openModalSafely('auth');
+          setMobileMenuOpen(false);
+        }}
+        onLogout={() => void handleLogout()}
+      />
+
+      <div class="hud-messages">
+        <TopBannerStack
+          alliances={diplomacy.alliances}
+          isTouchUi={isTouchUi}
+          timelapseMode={timelapseMode}
+          season={season}
+          user={user}
+          actionMode={actionMode}
+          canRecolor={canRecolor}
+          overlayMode={effectiveOverlayMode}
+          eyedropperActive={eyedropperActive}
+          autoPaintEditActive={autoPaintEditActive}
+          autoPaintEditTool={autoPaintEditTool}
+          factionSpawnPickActive={factionSpawnPickActive}
+          onboardingDismissed={onboardingDismissed}
+          pinnedFaction={pinnedFaction}
+          highlightedLogArea={highlightedLogArea}
+          onDisableEyedropper={() => setEyedropperActive(false)}
+          onDisableAutoPaintEyedropper={() => setAutoPaintEditTool(autoPaintPrevDrawToolRef.current)}
+          onBackToFactionModalFromSpawnPick={() => {
+            factionSpawnPickActiveRef.current = false;
+            setFactionSpawnPickActive(false);
+            setModal('faction');
+          }}
+          onCancelSpawnPick={() => {
+            factionSpawnPickActiveRef.current = false;
+            setFactionSpawnPickActive(false);
+          }}
+          onFocusPinnedFaction={focusFaction}
+          onClearPinnedFaction={() => setPinnedFactionId(0)}
+          onFocusLogArea={(area) => {
+            if (area.spans) {
+              focusLogAreaSpans(area.spans);
+            } else if (area.cells) {
+              focusLogAreaCells(area.cells);
+            }
+          }}
+          onClearLogArea={() => setHighlightedLogArea(null)}
+          onOpenRankingModal={() => setModal('ranking')}
+          onOpenHelpModal={() => setModal('help')}
+          onOpenAuthModal={() => setModal('auth')}
+          onOpenFactionModal={() => setModal('faction')}
+          onDismissOnboarding={() => setOnboardingDismissed(true)}
+        />
+        <ToastStack
+          toasts={toasts}
+          canOpenNotifications={modal === null && !hasConfirmModal}
+          onPauseTimer={pauseToastTimer}
+          onResumeTimer={resumeToastTimer}
+          onDismiss={dismissToast}
+          onOpenNotifications={openNotificationsModal}
+        />
+      </div>
+
+      {/* ミニマップ */}
+      {!timelapseMode && showMinimap && (
+        <Minimap
+          boardWidth={boardWidth}
+          boardHeight={boardHeight}
+          getGpuTex={getMinimapGpuTex}
+          getCtrl={getMinimapCtrl}
+          getViewport={getMinimapViewport}
+          onJumpTo={handleMinimapJumpTo}
+          subscribeBoardChange={subscribeBoardChange}
+        />
+      )}
+
+      {/* タイムラプス用 勢力リーダーボード */}
+      {timelapseMode && showTimelapseLeaderboard && (
+        <TimelapseLeaderboard
+          current={timelapseLeaderboard?.current ?? null}
+          prev={timelapseLeaderboard?.prev ?? null}
+          factionMap={timelapseFactionMap}
+          frameId={timelapseLeaderboard?.frameId ?? null}
+          tickNumber={timelapseLeaderboard?.tickNumber}
+          onClose={() => handleToggleTimelapseLeaderboard(false)}
+        />
+      )}
+
+      {season.dev_mode && (
+        <LazyDebugPanel
+          currentUser={user}
+          currentPhase={season.phase}
+          devMode={season.dev_mode}
+          maxAp={season.effective_max_ap ?? season.ap_config?.max_ap}
+          wsConnected={wsConnected}
+          onSwitchUser={handleAuthSuccess}
+          onRefresh={forceRefreshMetadata}
+          onOpenAdmin={onOpenAdmin}
+          onToast={addToast}
+        />
+      )}
+
+      {/* 下部 HUD（タイムラプス中は再生バー、通常時はセル情報＋ツール） */}
+      <BottomHudHost
+        user={user}
+        season={season}
+        factions={factions}
+        factionMap={factionMap}
+        myFaction={myFaction}
+        diplomacy={diplomacy}
+        availableAp={availableAp}
+        maxLayers={maxLayers}
+        canRecolor={canRecolor}
+        recentColors={recentColors}
+        selectedCell={selectedCell}
+        subscribeInspect={subscribeInspect}
+        getActiveInfo={getActiveInfo}
+        onZoomIn={zoomInCenter}
+        onZoomOut={zoomOutCenter}
+        timelapse={{
+          timelapseMode,
+          timelapseSeasonControls,
+          timelapseFrames,
+          timelapseIndex: timelapseDisplayedIndex,
+          timelapsePlaying,
+          timelapseSpeed,
+          timelapseLoading,
+          timelapseLoadFailed,
+          timelapseDownloading,
+          timelapseDownloadProgress,
+          showTimelapseLeaderboard,
+          onToggleTimelapseLeaderboard: handleToggleTimelapseLeaderboard,
+          timelapseShortcutsOpen,
+          onToggleTimelapseShortcuts: setTimelapseShortcutsOpen,
+          onCloseTimelapse: closeTimelapse,
+          timelapseControls,
+          onSetTimelapseSpeed: setTimelapseSpeed,
+          onDownloadTimelapse: () =>
+            void downloadTimelapseHtml({
+              overlayMode: effectiveOverlayMode,
+              showFactionNames,
+              showLeaderboard: showTimelapseLeaderboard,
+            }),
+          onCancelTimelapseDownload: cancelTimelapseDownload,
+        }}
+        autoPaint={buildAutoPaintHud(autoPaintEditor, subscribeSummary)}
+        cession={buildCessionHud(cessionController, requestOverlayRedraw, clearCessionSelection, focusLogAreaSpans)}
+        multiSelect={{
+          multiSelectActive,
+          multiSelectTool,
+          multiSelectTargetLayers,
+          multiSelectSpacePan,
+          multiSelectCount: multiSelectCells.size,
+          multiSelectPlan,
+          multiSelectPlanPending,
+          multiSelectRunning,
+          multiSelectProgress,
+          onApplyPaintColorToAllMultiSelect: applyCurrentPaintColorToAllMultiSelect,
+          onChangeMultiSelectTool: setMultiSelectTool,
+          onChangeMultiSelectTargetLayers: setMultiSelectTargetLayers,
+          onClearMultiSelectCells: clearMultiSelectCells,
+          onExitMultiSelectMode: exitMultiSelectMode,
+          onExecuteMultiSelect: handleRequestExecuteMultiSelect,
+          onCancelMultiSelectRun: handleCancelMultiSelectRun,
+          onRemoveSkippedMultiSelect: removeSkippedFromMultiSelect,
+        }}
+        tools={{
+          actionMode,
+          selectedColorId,
+          paintColorId,
+          effectivePaintColorId,
+          myFactionColorId,
+          paintPaletteOpen,
+          eyedropperActive,
+          isAutoPaintRunning,
+          hasAutoPaintDraft,
+          autoPaintButtonTitle,
+          confirmTapMode,
+          assimilationReq,
+          assimilationMaxDist,
+          overseasAssimilationMaxDist,
+          tickUnit,
+          tickShortUnit,
+          enemyNormalMult,
+          enemyCoreMult,
+          onChangeActionMode: setActionMode,
+          onSelectColorId: setSelectedColorId,
+          onSelectPaintColorId: setPaintColorId,
+          onTogglePaintPalette: togglePaintPalette,
+          onClosePaintPalette: closePaintPalette,
+          onSetEyedropperActive: setEyedropperActive,
+          onCopyCoordLink: copyCoordLink,
+          onClearSelectedCell: () => {
+            setSelectedCell(null);
+            selectedInfoRef.current = null;
+            clearHoverState();
+            notifyInspectListeners();
+          },
+          onTogglePinFaction: (fid) => setPinnedFactionId((prev) => (prev === fid ? 0 : fid)),
+          onExecuteSelectedCell: executeActionAt,
+          onOpenAutoPaintModal: () => setModal('autopaint'),
+          onToggleConfirmTapMode: (checked) => {
+            setConfirmTapMode(checked);
+            if (!checked) {
+              setSelectedCell(null);
+              selectedInfoRef.current = null;
+              notifyInspectListeners();
+            }
+          },
+          onEnterMultiSelect: enterMultiSelectWithReset,
+        }}
+      />
+
+      <GameModalsHost
+        key={user?.id ?? 0}
+        modal={modal}
+        setModal={setModal}
+        user={user}
+        season={season}
+        registrationPolicyStatus={registrationPolicyStatus}
+        factions={factions}
+        factionMap={factionMap}
+        myFaction={myFaction}
+        diplomacy={diplomacy}
+        diplomacyLoaded={diplomacyLoaded}
+        factionInitialTab={factionInitialTab}
+        wsConnected={wsConnected}
+        boardWidth={boardWidth}
+        boardHeight={boardHeight}
+        maxLayers={maxLayers}
+        availableAp={availableAp}
+        onlineUserCount={onlineUserCount}
+        onlineCountWsGenRef={onlineCountWsGenRef}
+        setOnlineUserCount={setOnlineUserCount}
+        factionRefreshSeq={factionRefreshSeq}
+        subscribeLogsLive={subscribeLogsLive}
+        logsResetSignal={logsResetSignal}
+        subscribeOnlineUsersLive={subscribeOnlineUsersLive}
+        factionSpawnCell={factionSpawnCell}
+        setFactionSpawnCell={setFactionSpawnCell}
+        selectedCell={selectedCell}
+        setSelectedCell={setSelectedCell}
+        factionCreateDraft={factionCreateDraft}
+        setFactionCreateDraft={setFactionCreateDraft}
+        factionSpawnPickActiveRef={factionSpawnPickActiveRef}
+        setFactionSpawnPickActive={setFactionSpawnPickActive}
+        selectedInfoRef={selectedInfoRef}
+        buffersRef={buffersRef}
+        rendererRef={rendererRef}
+        glContextStatusRef={glContextStatusRef}
+        glContextLossSeqRef={glContextLossSeqRef}
+        liveViewGenRef={liveViewGenRef}
+        netWorkerRef={netWorkerRef}
+        boardSyncedRef={boardSyncedRef}
+        boardSyncConnSeqRef={boardSyncConnSeqRef}
+        stateRef={stateRef}
+        timelapseMode={timelapseMode}
+        timelapseModeRef={timelapseModeRef}
+        refreshHoverFromLastMouseRef={refreshHoverFromLastMouseRef}
+        nextActionIdRef={nextActionIdRef}
+        wsGenRef={wsGenRef}
+        sentActionQueueRef={sentActionQueueRef}
+        showAutoPaintTargets={showAutoPaintTargets}
+        setShowAutoPaintTargets={setShowAutoPaintTargets}
+        autoPaintDraft={autoPaintDraft}
+        setAutoPaintDraft={setAutoPaintDraft}
+        autoPaintDraftRef={autoPaintDraftRef}
+        autoPaintDraftFactionIdRef={autoPaintDraftFactionIdRef}
+        autoPaintDraftRevRef={autoPaintDraftRevRef}
+        autoPaintModalSaveIdRef={autoPaintModalSaveIdRef}
+        autoPaintEditActiveRef={autoPaintEditActiveRef}
+        autoPaintModalCloseRef={autoPaintModalCloseRef}
+        autoPaintModalDirtyRef={autoPaintModalDirtyRef}
+        clientInstanceId={clientInstanceIdRef.current}
+        recentColors={recentColors}
+        notifications={notifications}
+        browserNotifEnabled={browserNotifEnabled}
+        browserNotifPermission={browserNotifPermission}
+        browserNotifUnsupported={browserNotifUnsupported}
+        webPushSubscribed={webPushSubscribed}
+        iosPwaHint={iosPwaHint}
+        notifModalBusyRef={notifModalBusyRef}
+        pendingJoinFactionId={pendingJoinFactionId}
+        setPendingJoinFactionId={setPendingJoinFactionId}
+        pendingWar={pendingWar}
+        setPendingWar={setPendingWar}
+        pendingBatchWar={pendingBatchWar}
+        setPendingBatchWar={setPendingBatchWar}
+        multiSelectPlan={multiSelectPlan}
+        multiSelectPlanRef={multiSelectPlanRef}
+        multiSelectPlanPendingRef={multiSelectPlanPendingRef}
+        multiSelectPlanPending={multiSelectPlanPending}
+        cessionConfirm={cessionConfirm}
+        setCessionConfirm={setCessionConfirm}
+        cessionBusy={cessionBusy}
+        readCellOwnerAndTerrain={readCellOwnerAndTerrain}
+        notifyInspectListeners={notifyInspectListeners}
+        requestOverlayRedraw={requestOverlayRedraw}
+        addToast={addToast}
+        handleAuthSuccess={handleAuthSuccess}
+        authGenRef={authGenRef}
+        isAutoPaintSessionCurrent={isAutoPaintSessionCurrent}
+        onAutoPaintSaved={syncUserAutoPaint}
+        forceRefreshMetadata={forceRefreshMetadata}
+        handleJoinRequestResolved={handleJoinRequestResolved}
+        startAutoPaintEditFromModal={startAutoPaintEditFromModal}
+        recordRecentColor={recordRecentColor}
+        subscribeSummary={subscribeSummary}
+        summarizeAutoPaintTargetsSafely={summarizeAutoPaintTargetsSafely}
+        startCessionEdit={startCessionEdit}
+        inspectCessionProposal={inspectCessionProposal}
+        cancelPendingCessionPreview={cancelPendingCessionPreview}
+        handleRespondCessionDirect={handleRespondCessionDirect}
+        handleCancelCession={handleCancelCession}
+        confirmCessionAction={confirmCessionAction}
+        beginSelfAcceptCeasefire={beginSelfAcceptCeasefire}
+        cancelSelfAcceptCeasefire={cancelSelfAcceptCeasefire}
+        confirmSelfAcceptCeasefire={confirmSelfAcceptCeasefire}
+        handleCeasefireResponded={handleCeasefireResponded}
+        setPinnedFactionId={setPinnedFactionId}
+        focusFaction={focusFaction}
+        setHighlightedLogArea={setHighlightedLogArea}
+        focusLogAreaCells={focusLogAreaCells}
+        focusLogAreaSpans={focusLogAreaSpans}
+        toggleBrowserNotif={toggleBrowserNotif}
+        markAllNotificationsRead={markAllNotificationsRead}
+        markNotificationsReadByIds={markNotificationsReadByIds}
+        handleClearNotificationHistory={handleClearNotificationHistory}
+        runMultiSelectBatch={runMultiSelectBatch}
+      />
+    </div>
+  );
+}

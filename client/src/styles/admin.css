@@ -1,0 +1,651 @@
+/* 管理者ページ (/admin) */
+.admin-shell {
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 100dvh;
+  overflow-y: auto;
+  background: radial-gradient(circle at top, #172740 0%, #0b1422 70%);
+  padding: 28px 20px;
+  user-select: text;
+}
+
+.admin-login-card {
+  max-width: 420px;
+  margin: 80px auto;
+  background: var(--bg-card);
+  border: 1px solid var(--border-glass);
+  border-radius: 14px;
+  padding: 22px;
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.55);
+}
+
+.admin-container {
+  max-width: 1040px;
+  margin: 0 auto;
+}
+
+.admin-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+  padding: 16px 20px;
+  background: var(--bg-glass);
+  border: 1px solid var(--border-glass);
+  border-radius: 14px;
+}
+
+.admin-header h1 {
+  font-size: 20px;
+  color: #fef3c7;
+  margin-bottom: 4px;
+}
+
+.admin-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.admin-online-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: inherit;
+  line-height: 1.4;
+  background: rgba(30, 41, 59, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #e2e8f0;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.admin-online-btn:hover {
+  background: rgba(51, 65, 85, 0.85);
+  border-color: rgba(148, 163, 184, 0.6);
+  color: #f8fafc;
+}
+
+.admin-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.admin-tab {
+  padding: 8px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--border-glass);
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.admin-tab:hover {
+  color: var(--text-main);
+  border-color: rgba(148, 163, 184, 0.45);
+}
+.admin-tab.active {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: #10b981;
+  color: #ecfdf5;
+}
+
+.admin-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 18px;
+}
+
+.admin-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-glass);
+  border-radius: 14px;
+  padding: 20px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+}
+
+.admin-access {
+  display: grid;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.access-chart {
+  height: 180px;
+  display: flex;
+  gap: 1px;
+  border-bottom: 1px solid var(--text-muted);
+  background: repeating-linear-gradient(var(--border-glass) 0 1px, transparent 1px 25%);
+}
+
+.access-chart > div {
+  flex: 1;
+  display: flex;
+  align-items: end;
+}
+
+.access-chart .access-gap {
+  background: repeating-linear-gradient(135deg, var(--border-glass) 0 3px, transparent 3px 7px);
+}
+.access-chart > div:hover { background: var(--border-glass); }
+.access-chart span { width: 100%; background: #5eead4; border-radius: 3px 3px 0 0; }
+.access-axis { justify-content: space-between; }
+.admin-access summary { cursor: pointer; }
+.admin-access table { width: 100%; text-align: right; font-size: 13px; }
+.admin-access :is(td, th) { padding: 6px; border-bottom: 1px solid var(--border-glass); }
+.admin-access :is(td, th):first-child { text-align: left; }
+
+.admin-card h2 {
+  font-size: 16px;
+  color: #fef3c7;
+}
+
+.size-selector {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.size-pill {
+  padding: 7px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-glass);
+  background: rgba(15, 23, 42, 0.8);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.size-pill.active {
+  background: rgba(16, 185, 129, 0.25);
+  border-color: #10b981;
+  color: #ecfdf5;
+}
+
+.slider {
+  width: 100%;
+  accent-color: #10b981;
+  margin-top: 4px;
+}
+
+.admin-alert {
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 12px;
+  margin-bottom: 14px;
+}
+.admin-alert-ok {
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  color: #a7f3d0;
+}
+.admin-alert-warn {
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  color: #fde68a;
+}
+.admin-alert-err {
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fecaca;
+}
+
+.admin-phase-mode {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.65);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  margin-bottom: 10px;
+}
+
+.admin-phase-mode strong {
+  color: var(--text-main);
+}
+
+.phase-btn-active {
+  box-shadow: 0 0 0 2px #38bdf8;
+  border-color: #38bdf8;
+}
+
+.preview-wrap {
+  width: 100%;
+  max-width: 380px;
+  margin: 0 auto 12px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: #0d1828;
+}
+
+.preview-canvas {
+  width: 100%;
+  height: auto;
+  display: block;
+  image-rendering: pixelated;
+}
+
+.preview-meta {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+  background: rgba(15, 23, 42, 0.6);
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+.preview-meta strong,
+.preview-meta code {
+  color: var(--text-main);
+}
+
+/* 管理者画面内 プレイヤー一覧プレビュー */
+.admin-account-preview {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.55);
+  padding: 6px 8px;
+}
+
+.admin-account-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 5px 4px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  font-size: 12px;
+}
+.admin-account-row:last-child {
+  border-bottom: none;
+}
+
+.admin-player-item {
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  padding: 2px 0;
+}
+.admin-player-item:last-child {
+  border-bottom: none;
+}
+.admin-player-item > .admin-account-row {
+  border-bottom: none;
+  padding-bottom: 2px;
+}
+
+.admin-account-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 4px 5px 16px;
+  font-size: 11px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.admin-account-meta:hover {
+  color: var(--text-main);
+}
+
+.admin-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  word-break: break-all;
+}
+
+.admin-ua-summary {
+  opacity: 0.9;
+}
+
+.admin-ip-dup-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: rgba(251, 191, 36, 0.14);
+  color: #fcd34d;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.admin-ip-dup-badge:hover {
+  background: rgba(251, 191, 36, 0.26);
+}
+
+.admin-account-detail {
+  margin: 2px 4px 6px 16px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(2, 6, 23, 0.48);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.admin-account-detail-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+.admin-account-detail-label {
+  min-width: 78px;
+  color: var(--text-muted);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.admin-account-detail-value {
+  color: var(--text-main);
+  flex: 1;
+  min-width: 0;
+}
+
+.admin-host-label {
+  color: #93c5fd;
+  word-break: break-all;
+}
+
+.admin-player-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+.admin-player-status.online {
+  color: #6ee7b7;
+}
+
+.admin-player-status.offline {
+  color: var(--text-muted);
+}
+
+.admin-players-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-main);
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.admin-merge-panel {
+  margin-bottom: 14px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(15, 23, 42, 0.72);
+}
+
+.admin-merge-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.admin-merge-box {
+  margin-bottom: 10px;
+}
+
+.admin-merge-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.admin-merge-target-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.6);
+  font-size: 12px;
+}
+
+.admin-merge-candidates {
+  max-height: 180px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.55);
+}
+
+.admin-merge-candidate {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.admin-merge-candidate:hover:not(:disabled) {
+  background: rgba(51, 65, 85, 0.45);
+}
+
+.admin-merge-candidate.selected {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.16);
+}
+
+.admin-merge-summary {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  background: rgba(251, 191, 36, 0.08);
+  font-size: 12px;
+  line-height: 1.55;
+  margin-bottom: 10px;
+}
+
+.admin-merge-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* ゲーム画面 左上フローティング 管理者デバッグパネル */
+.debug-panel {
+  position: fixed;
+  /* ヘッダー折り返し時の重なりを防ぐため実測オフセットに連動させる */
+  top: var(--hud-top-offset, 66px);
+  left: 12px;
+  z-index: 30;
+  width: 300px;
+  max-height: max(42dvh, 100dvh - var(--hud-top-offset, 66px) - 180px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  padding: 0 12px 10px;
+  background: rgba(15, 23, 42, 0.88);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  border-radius: 12px;
+  font-size: 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+}
+
+.debug-panel-collapsed {
+  width: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+}
+
+.debug-player-summary {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.debug-panel-collapsed > :is(.btn, .debug-badge) {
+  flex-shrink: 0;
+}
+
+.debug-panel-header {
+  position: sticky;
+  top: 0;
+  background: #0f172a;
+  padding-top: 8px;
+  flex-wrap: wrap;
+  gap: 4px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.debug-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.5);
+}
+
+.debug-section {
+  padding: 7px 0;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.debug-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+.debug-label strong {
+  color: var(--text-main);
+}
+
+.debug-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.debug-account-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 190px;
+  overflow-y: auto;
+}
+
+.debug-account-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(30, 41, 59, 0.7);
+  color: var(--text-main);
+  font-size: 11px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s;
+}
+.debug-account-item:hover:not(:disabled) {
+  border-color: rgba(148, 163, 184, 0.55);
+  background: rgba(51, 65, 85, 0.75);
+}
+.debug-account-item.active {
+  border-color: #10b981;
+  background: rgba(16, 185, 129, 0.2);
+}
+
+.debug-account-main {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.debug-account-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.debug-role-tag {
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 9px;
+  background: rgba(245, 158, 11, 0.25);
+  color: #fde68a;
+}
+
+.debug-account-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 10px;
+  max-width: 60%;
+}
+
+.debug-account-meta > :first-child {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.debug-ap-tag {
+  white-space: nowrap;
+  color: #93c5fd;
+  font-weight: 700;
+}

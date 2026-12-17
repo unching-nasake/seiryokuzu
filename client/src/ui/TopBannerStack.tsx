@@ -1,0 +1,322 @@
+import { AutoPaintEditTool } from '../shared/autoPaint';
+import {
+  ActionMode,
+  CessionSpan,
+  FactionSummary,
+  PALETTE_HEX,
+  SeasonStatus,
+  UserProfile,
+} from '../shared/protocol';
+import { formatJstShortDateTime } from './appHelpers';
+
+export type HighlightedLogTone = 'default' | 'danger';
+
+export interface HighlightedLogArea {
+  cells?: Array<[number, number]>;
+  spans?: CessionSpan[];
+  label: string;
+  tone?: HighlightedLogTone;
+}
+
+export interface TopBannerStackProps {
+  isTouchUi: boolean;
+  timelapseMode: boolean;
+  season: SeasonStatus;
+  user: UserProfile | null;
+  actionMode: ActionMode;
+  canRecolor: boolean;
+  overlayMode: number;
+  alliances?: import('../shared/protocol').Alliance[];
+  eyedropperActive: boolean;
+  autoPaintEditActive: boolean;
+  autoPaintEditTool: AutoPaintEditTool;
+  factionSpawnPickActive: boolean;
+  onboardingDismissed: boolean;
+  pinnedFaction: FactionSummary | undefined;
+  highlightedLogArea: HighlightedLogArea | null;
+  onDisableEyedropper: () => void;
+  onDisableAutoPaintEyedropper: () => void;
+  onBackToFactionModalFromSpawnPick: () => void;
+  onCancelSpawnPick: () => void;
+  onFocusPinnedFaction: (fid: number) => void;
+  onClearPinnedFaction: () => void;
+  onFocusLogArea: (area: HighlightedLogArea) => void;
+  onClearLogArea: () => void;
+  onOpenRankingModal: () => void;
+  onOpenHelpModal: () => void;
+  onOpenAuthModal: () => void;
+  onOpenFactionModal: () => void;
+  onDismissOnboarding: () => void;
+}
+
+/** マップ上部に重ならないよう縦積みで表示する通知・状態バナー群 */
+export function TopBannerStack({
+  isTouchUi,
+  timelapseMode,
+  season,
+  user,
+  actionMode,
+  canRecolor,
+  overlayMode,
+  alliances = [],
+  eyedropperActive,
+  autoPaintEditActive,
+  autoPaintEditTool,
+  factionSpawnPickActive,
+  onboardingDismissed,
+  pinnedFaction,
+  highlightedLogArea,
+  onDisableEyedropper,
+  onDisableAutoPaintEyedropper,
+  onBackToFactionModalFromSpawnPick,
+  onCancelSpawnPick,
+  onFocusPinnedFaction,
+  onClearPinnedFaction,
+  onFocusLogArea,
+  onClearLogArea,
+  onOpenRankingModal,
+  onOpenHelpModal,
+  onOpenAuthModal,
+  onOpenFactionModal,
+  onDismissOnboarding,
+}: TopBannerStackProps) {
+  const showNormalEyedropper =
+    eyedropperActive &&
+    (actionMode === 1 || canRecolor) &&
+    !timelapseMode &&
+    !autoPaintEditActive;
+  const showAutoPaintEyedropper =
+    autoPaintEditActive && autoPaintEditTool === 'eyedropper' && !timelapseMode;
+  const showSpawnPick = factionSpawnPickActive && !timelapseMode;
+  const showLogArea = Boolean(highlightedLogArea && !timelapseMode);
+  const showFrozenBanner = season.phase === 'frozen' && !timelapseMode;
+  const showOnboarding =
+    !timelapseMode &&
+    season.phase !== 'frozen' &&
+    !onboardingDismissed &&
+    !factionSpawnPickActive &&
+    (!user || user.faction_id <= 0);
+  const showOverlayLegend = overlayMode !== 0;
+
+  if (
+    !pinnedFaction &&
+    !showLogArea &&
+    !showFrozenBanner &&
+    !showOverlayLegend &&
+    !showNormalEyedropper &&
+    !showAutoPaintEyedropper &&
+    !showSpawnPick &&
+    !showOnboarding
+  ) {
+    return null;
+  }
+
+  return (
+    <div class="top-banner-stack">
+      {showNormalEyedropper && (
+        <div class="eyedropper-banner">
+          <span>
+            💧 スポイトモード中: マスを{isTouchUi ? 'タップ' : 'クリック'}して
+            {actionMode === 0 ? '塗る色' : '色'}を取得
+          </span>
+          <button class="btn btn-sm" onClick={onDisableEyedropper}>
+            解除
+          </button>
+        </div>
+      )}
+      {showAutoPaintEyedropper && (
+        <div class="eyedropper-banner">
+          <span>
+            💧 スポイトモード中: マスや範囲を{isTouchUi ? 'タップ' : 'クリック'}してブラシ色を取得
+          </span>
+          <button type="button" class="btn btn-sm" onClick={onDisableAutoPaintEyedropper}>
+            解除
+          </button>
+        </div>
+      )}
+      {showSpawnPick && (
+        <div class="eyedropper-banner spawn-pick-banner">
+          <span>
+            📍 勢力の設立地点を選択中: マップ上の空き地（陸地）を
+            {isTouchUi ? 'タップ' : 'クリック'}
+          </span>
+          <div style={{ display: 'flex', gap: '6px', flexShrink: 0, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              class="btn btn-sm btn-primary"
+              onClick={onBackToFactionModalFromSpawnPick}
+            >
+              勢力画面へ戻る
+            </button>
+            <button type="button" class="btn btn-sm" onClick={onCancelSpawnPick}>
+              キャンセル
+            </button>
+          </div>
+        </div>
+      )}
+      {pinnedFaction && (
+        <div class="highlight-banner">
+          <span>
+            <button
+              type="button"
+              class="faction-link-btn highlight-faction-btn"
+              title={`${pinnedFaction.name}（${isTouchUi ? 'タップ' : 'クリック'}で領土へカメラ移動）`}
+              onClick={() => onFocusPinnedFaction(pinnedFaction.id)}
+            >
+              <span
+                class="color-dot"
+                style={{ background: PALETTE_HEX[pinnedFaction.color_id] }}
+              />
+              <strong class="faction-link-btn-name">{pinnedFaction.name}</strong>
+            </button>{' '}
+            <span class="highlight-banner-suffix">を点滅ハイライト中</span>
+          </span>
+          <button class="btn btn-sm" onClick={onClearPinnedFaction}>
+            解除
+          </button>
+        </div>
+      )}
+      {highlightedLogArea && !timelapseMode && (
+        <div class="highlight-banner">
+          <span>
+            <button
+              type="button"
+              class="faction-link-btn highlight-faction-btn"
+              title={`${isTouchUi ? 'タップ' : 'クリック'}でハイライト範囲へカメラ移動`}
+              onClick={() => onFocusLogArea(highlightedLogArea)}
+            >
+              <strong class="faction-link-btn-name">{highlightedLogArea.label}</strong>
+            </button>{' '}
+            <span class="highlight-banner-suffix">をハイライト中</span>
+          </span>
+          <button class="btn btn-sm" onClick={onClearLogArea}>
+            解除
+          </button>
+        </div>
+      )}
+      {showFrozenBanner && (
+        <div class="frozen-banner">
+          <span>
+            シーズン #{season.season_number ?? season.season_id} 盤面凍結中
+            {season.next_season_start_unix
+              ? ` — 次回開催: ${formatJstShortDateTime(season.next_season_start_unix)}`
+              : ''}
+          </span>
+          <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
+            <button
+              type="button"
+              class="btn btn-sm"
+              style={{
+                background: 'rgba(15, 23, 42, 0.5)',
+                color: '#fff',
+                borderColor: 'rgba(255, 255, 255, 0.35)',
+              }}
+              onClick={onOpenRankingModal}
+            >
+              最終結果を見る
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              style={{
+                background: 'rgba(15, 23, 42, 0.35)',
+                color: '#fff',
+                borderColor: 'rgba(255, 255, 255, 0.3)',
+              }}
+              onClick={onOpenHelpModal}
+            >
+              遊び方
+            </button>
+          </div>
+        </div>
+      )}
+      {showOnboarding && (
+        <div class="onboarding-banner">
+          <span>
+            {!user
+              ? 'ステップ 1: ログインまたは新規登録して勢力図に参加しよう'
+              : 'ステップ 2: 既存の勢力に参加するか、新しい勢力を設立して領土を塗ろう'}
+          </span>
+          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            {!user ? (
+              <button type="button" class="btn btn-primary btn-sm" onClick={onOpenAuthModal}>
+                ログイン / 登録
+              </button>
+            ) : (
+              <button type="button" class="btn btn-primary btn-sm" onClick={onOpenFactionModal}>
+                勢力を選ぶ / 設立
+              </button>
+            )}
+            <button
+              type="button"
+              class="btn btn-sm"
+              title="ガイドを閉じる"
+              onClick={onDismissOnboarding}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
+      {showOverlayLegend && (
+        <div class={`overlay-legend${overlayMode === 5 ? ' alliance-legend' : ''}`}>
+          {overlayMode === 1 && (
+            <>
+              <span class="legend-title">勢力色モード:</span>
+              <span>各勢力の代表色で領土を表示</span>
+            </>
+          )}
+          {overlayMode === 2 && (
+            <>
+              <span class="legend-title">層数:</span>
+              <span>
+                <span class="color-dot" style={{ background: '#33b87a' }} /> 1層 →{' '}
+                <span class="color-dot" style={{ background: '#f5d633' }} /> 中間 →{' '}
+                <span class="color-dot" style={{ background: '#e6145c' }} /> 最大層
+              </span>
+            </>
+          )}
+          {overlayMode === 3 && (
+            <>
+              <span class="legend-title">中核/同化:</span>
+              <span>
+                <span class="color-dot" style={{ background: '#facc15' }} /> 中核
+              </span>
+              <span>
+                <span class="color-dot" style={{ background: '#22d3ee' }} /> 同化中
+              </span>
+              <span>
+                <span class="color-dot" style={{ background: '#64748b' }} /> 占領地
+              </span>
+              <span>
+                <span class="color-dot" style={{ background: '#c084fc' }} /> 旧中核
+              </span>
+            </>
+          )}
+          {overlayMode === 5 && (
+            <>
+              <span class="legend-title">同盟</span>
+              {alliances.map(a => <span key={a.id}><span class="color-dot" style={{background: PALETTE_HEX[a.color_id]}} /> {a.name}（{a.members.length}）</span>)}
+              <span>未加盟は暗い勢力色</span>
+            </>
+          )}
+          {overlayMode === 4 && (
+            <>
+              <span class="legend-title">外交</span>
+              <span><span class="color-dot" style={{background:'#3b8cff'}} /> 同盟国</span>
+              <span>
+                <span class="color-dot" style={{ background: '#22c55e' }} /> 自勢力
+              </span>
+              <span>
+                <span class="color-dot" style={{ background: '#ef4444' }} /> 戦争中
+              </span>
+              <span>
+                <span class="color-dot" style={{ background: '#94a3b8' }} /> その他
+              </span>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

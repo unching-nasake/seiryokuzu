@@ -1,0 +1,307 @@
+import { batchWarTargetIds, sameBatchWarTargets } from './multiSelect/types';
+import { options, render } from 'preact';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FakeDocument, type FakeEvent, FakeHTMLElement } from './testFakeDom';
+import { MultiSelectBar } from './MultiSelectControls';
+
+type MultiSelectBarProps = Parameters<typeof MultiSelectBar>[0];
+
+describe('MultiSelectBar', () => {
+  let doc: FakeDocument;
+  let container: FakeHTMLElement;
+  let rafQueue: Array<() => void>;
+  let prevRaf: typeof options.requestAnimationFrame;
+
+  const flushEffects = async () => {
+    for (let i = 0; i < 4; i += 1) {
+      await Promise.resolve();
+    }
+    while (rafQueue.length > 0) {
+      const batch = rafQueue.splice(0, rafQueue.length);
+      for (const cb of batch) cb();
+      for (let i = 0; i < 4; i += 1) {
+        await Promise.resolve();
+      }
+    }
+  };
+
+  beforeEach(() => {
+    doc = new FakeDocument();
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', {
+      innerWidth: 1280,
+      innerHeight: 800,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      matchMedia: vi.fn(() => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+    container = doc.createElement('div');
+    doc.body.appendChild(container);
+    rafQueue = [];
+    prevRaf = options.requestAnimationFrame;
+    options.requestAnimationFrame = (cb: () => void) => {
+      rafQueue.push(cb);
+    };
+  });
+
+  afterEach(() => {
+    render(null, container as unknown as Element);
+    options.requestAnimationFrame = prevRaf;
+    vi.unstubAllGlobals();
+  });
+
+  function renderBar(overrides: Partial<MultiSelectBarProps> = {}) {
+    const props: MultiSelectBarProps = {
+      actionMode: 1,
+      onChangeActionMode: vi.fn(),
+      selectedColorId: 10,
+      onSelectColor: vi.fn(),
+      paintColorId: null,
+      onSelectPaintColor: vi.fn(),
+      paletteOpen: true,
+      onTogglePalette: vi.fn(),
+      onClosePalette: vi.fn(),
+      myFactionColorId: 42,
+      onApplyPaintColorToAll: vi.fn(),
+      recentColors: [],
+      eyedropperActive: false,
+      onToggleEyedropper: vi.fn(),
+      selectedCount: 1,
+      maxCells: 100,
+      plan: null,
+      planPending: false,
+      availableAp: 10,
+      canRecolor: true,
+      tool: 'cell',
+      targetLayers: null,
+      maxLayers: 10,
+      onChangeTool: vi.fn(),
+      onChangeTargetLayers: vi.fn(),
+      running: false,
+      progress: null,
+      onClear: vi.fn(),
+      onExit: vi.fn(),
+      onExecute: vi.fn(),
+      onCancelRun: vi.fn(),
+      ...overrides,
+    };
+    render(<MultiSelectBar {...props} />, container as unknown as Element);
+    return props;
+  }
+
+  it('塊選択ボタンからツールを切り替える', () => {
+    const props = renderBar();
+    container.findButtons().find(b => b.textContent.includes('塊選択'))!.click();
+    expect(props.onChangeTool).toHaveBeenCalledWith('cluster');
+  });
+
+  it('層数設定のEscapeは複数選択終了まで伝播しない', async () => {
+    const props = renderBar({ actionMode: 0, paletteOpen: false });
+    await flushEffects();
+    const toggle = container.findButtons().find(b => b.textContent.includes('+1層 (通常)'))!;
+    toggle.click();
+    await flushEffects();
+    Object.assign(doc, { querySelector: () => null });
+    const stopPropagation = vi.fn();
+    const event = { key: 'Escape', stopPropagation } as unknown as FakeEvent;
+    for (const listener of doc.getListeners('keydown')) listener(event);
+    await flushEffects();
+    expect(stopPropagation).toHaveBeenCalledOnce();
+    expect(toggle.textContent).toContain('▾');
+    expect(props.onExit).not.toHaveBeenCalled();
+    expect(doc.getListeners('keydown')).toHaveLength(0);
+  });
+
+  it('256色のうち選択中の色だけがTab移動の対象になる', async () => {
+    renderBar({ selectedColorId: 10 });
+    await flushEffects();
+    const colors = container.findButtons().filter(b => b.className.startsWith('swatch'));
+    expect(colors).toHaveLength(256);
+    expect(colors.filter(b => b.getAttribute('tabIndex') === '0').map(b => b.getAttribute('aria-label')))
+      .toEqual(['変更カラー #10']);
+  });
+
+  it('パレット内の「勢力色」ボタン押下で自勢力代表色を選択してパレットを閉じる', async () => {
+    const props = renderBar({ selectedColorId: 10, myFactionColorId: 42, paletteOpen: true });
+    await flushEffects();
+
+    const factionColorBtn = container.findAll(
+      (el) => el.tagName === 'BUTTON' && el.textContent.trim() === '勢力色'
+    )[0];
+    expect(factionColorBtn).toBeDefined();
+    expect(factionColorBtn.className).not.toContain('ms-toggle-active');
+
+    factionColorBtn.click();
+    await flushEffects();
+
+    expect(props.onSelectColor).toHaveBeenCalledWith(42);
+    expect(props.onClosePalette).toHaveBeenCalledTimes(1);
+  });
+
+  it('選択中の変更色が勢力代表色と一致するときラベルとアクティブ状態を表示する', async () => {
+    renderBar({ selectedColorId: 42, myFactionColorId: 42, paletteOpen: true });
+    await flushEffects();
+
+    const toggleBtn = container.findAll(
+      (el) => el.tagName === 'BUTTON' && el.textContent.includes('勢力色 (#42)')
+    )[0];
+    expect(toggleBtn).toBeDefined();
+
+    const factionColorBtn = container.findAll(
+      (el) => el.tagName === 'BUTTON' && el.textContent.trim() === '勢力色'
+    )[0];
+    expect(factionColorBtn).toBeDefined();
+    expect(factionColorBtn.className).toContain('ms-toggle-active');
+  });
+
+  it('選択中の変更色が勢力代表色と異なるときは従来通り「色 #N」を表示する', async () => {
+    renderBar({ selectedColorId: 10, myFactionColorId: 42, paletteOpen: false });
+    await flushEffects();
+
+    const toggleBtn = container.findAll(
+      (el) => el.tagName === 'BUTTON' && el.textContent.includes('色 #10')
+    )[0];
+    expect(toggleBtn).toBeDefined();
+  });
+
+  it('勢力未所属（myFactionColorId === null）のときは「勢力色」ボタンを表示しない', async () => {
+    renderBar({ selectedColorId: 10, myFactionColorId: null, paletteOpen: true });
+    await flushEffects();
+
+    const factionColorButtons = container.findAll(
+      (el) => el.tagName === 'BUTTON' && el.textContent.trim() === '勢力色'
+    );
+    expect(factionColorButtons).toHaveLength(0);
+  });
+
+  it('既存の見積がある状態で再計算中になってもチップ行・見積表示を消さずレイアウトを維持する', async () => {
+    const plan = {
+      executable: [
+        {
+          x: 1,
+          y: 1,
+          key: 11,
+          kind: 'claim' as const,
+          colorId: null,
+          costAp: 2,
+          actionCount: 1,
+          isEnclave: false,
+          coreDistance: 0,
+          coreDistanceAddedAp: 0,
+          targetFactionId: 0,
+          needsWarConfirm: false,
+          order: 1,
+        },
+      ],
+      alreadySatisfied: [],
+      skipped: [{ x: 2, y: 2, key: 22, reason: '隣接なし' }],
+      totalCostAp: 2,
+      totalActionCount: 1,
+      targetLayers: null,
+      insufficientAp: false,
+      counts: { claim: 1, reinforce: 0, capture: 0, recolor: 0 },
+      warTargets: [],
+      enclaveCount: 0,
+      coreDistancePenaltyCount: 0,
+      reorderedForAdjacency: false,
+    };
+    renderBar({
+      actionMode: 0,
+      paletteOpen: false,
+      selectedCount: 2,
+      plan,
+      planPending: true,
+      onRemoveSkipped: vi.fn(),
+    });
+    await flushEffects();
+
+    expect(container.textContent).not.toContain('見積計算中...');
+    expect(container.findAll((el) => el.className === 'multi-select-chips')).toHaveLength(1);
+    expect(container.textContent).toContain('空き地 1');
+    expect(container.textContent).toContain('除外 1');
+    const removeSkippedBtn = container.findButtons().find((b) =>
+      b.textContent.includes('塗れないマスを一括解除')
+    );
+    expect(removeSkippedBtn).toBeDefined();
+    expect(removeSkippedBtn!.disabled).toBe(true);
+  });
+
+  it('初回見積（結果なし）の計算中は「見積計算中...」を表示し空のチップ行を出さない', async () => {
+    renderBar({
+      actionMode: 0,
+      paletteOpen: false,
+      selectedCount: 1,
+      plan: null,
+      planPending: true,
+    });
+    await flushEffects();
+
+    expect(container.textContent).toContain('見積計算中...');
+    expect(container.findAll((el) => el.className === 'multi-select-chips')).toHaveLength(0);
+  });
+
+  it('実行ボタンにフォーカスした状態のリピート Enter は既定動作を止め、初回 Enter とクリックは維持する', async () => {
+    const props = renderBar({
+      actionMode: 0,
+      paletteOpen: false,
+      selectedCount: 1,
+      plan: {
+        executable: [
+          {
+            x: 1,
+            y: 1,
+            key: 11,
+            kind: 'claim',
+            costAp: 1,
+            targetFactionId: 0,
+            needsWarConfirm: false,
+            colorId: null,
+            isEnclave: false,
+            coreDistance: 1,
+            coreDistanceAddedAp: 0,
+            order: 1,
+          },
+        ],
+        skipped: [],
+        totalCostAp: 1,
+        targetLayers: null,
+        insufficientAp: false,
+        counts: { claim: 1, reinforce: 0, capture: 0, recolor: 0 },
+        warTargets: [],
+        enclaveCount: 0,
+        coreDistancePenaltyCount: 0,
+        reorderedForAdjacency: false,
+      },
+    });
+    await flushEffects();
+
+    const execBtn = container.findButtons().find((b) =>
+      b.textContent.includes('実行') && !b.disabled
+    );
+    expect(execBtn).toBeDefined();
+
+    const firstEnter = execBtn!.triggerKeyDown({ key: 'Enter', repeat: false });
+    expect(firstEnter.defaultPrevented).toBe(false);
+
+    const repeatEnter = execBtn!.triggerKeyDown({ key: 'Enter', repeat: true });
+    expect(repeatEnter.defaultPrevented).toBe(true);
+
+    execBtn!.click();
+    expect(props.onExecute).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('一括開戦は確認を開いた時の相手集合だけを承認する', () => {
+  const targets = [{ factionId: 2 }, { factionId: 4 }];
+  const ids = batchWarTargetIds(targets);
+  expect(sameBatchWarTargets(ids, targets.reverse())).toBe(true);
+  targets[0].factionId = 3;
+  expect(sameBatchWarTargets(ids, targets)).toBe(false);
+  expect(sameBatchWarTargets(ids, [{ factionId: 2 }])).toBe(false);
+  expect(sameBatchWarTargets(ids, [...targets, { factionId: 4 }])).toBe(false);
+  expect(sameBatchWarTargets(ids, [])).toBe(false);
+});

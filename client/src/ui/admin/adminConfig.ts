@@ -1,0 +1,792 @@
+import { DEFAULT_COST_CONFIG } from '../../shared/multiPaint';
+import {
+  LOG_CATEGORY_BADGE_CLASS,
+  LOG_CATEGORY_LABELS,
+  formatLogDateTime,
+} from '../modals/logFormatters';
+import {
+  AdminDebugAccount,
+  AdminStatus,
+  ApConfig,
+  CostConfig,
+  DEFAULT_PAINT_BURST,
+  DEFAULT_PAINT_MAX_PER_SEC,
+  DEFAULT_RECOLOR_BURST,
+  DEFAULT_RECOLOR_MAX_PER_SEC,
+  formatJstDateTime,
+  GameRulesConfig,
+  MapSizeLimits,
+  MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT,
+  MAX_LAYERS_LIMIT,
+  PlayerLogCategory,
+  SeasonPhase,
+} from '../../shared/protocol';
+
+export type AdminTab = 'map' | 'rules' | 'factions' | 'players' | 'access' | 'logs' | 'debug';
+
+export const FALLBACK_LIMITS: MapSizeLimits[] = [
+  { width: 250, height: 250, min_land_ratio_pct: 15, max_land_ratio_pct: 70, min_continent_ratio_pct: 40, max_continent_ratio_pct: 100, min_island_count_limit: 1, max_island_count_limit: 30, max_lake_count_limit: 30 },
+  { width: 500, height: 500, min_land_ratio_pct: 15, max_land_ratio_pct: 70, min_continent_ratio_pct: 40, max_continent_ratio_pct: 100, min_island_count_limit: 1, max_island_count_limit: 30, max_lake_count_limit: 30 },
+  { width: 1000, height: 500, min_land_ratio_pct: 15, max_land_ratio_pct: 70, min_continent_ratio_pct: 40, max_continent_ratio_pct: 100, min_island_count_limit: 1, max_island_count_limit: 30, max_lake_count_limit: 30 },
+  { width: 1000, height: 1000, min_land_ratio_pct: 15, max_land_ratio_pct: 70, min_continent_ratio_pct: 40, max_continent_ratio_pct: 100, min_island_count_limit: 1, max_island_count_limit: 30, max_lake_count_limit: 30 },
+];
+
+/** 島・湖の数の上限 (null = 制限なし) をスライダー位置 (min..=max+1) へ変換する */
+export function countLimitToSliderValue(
+  limit: number | null | undefined,
+  minLimit: number,
+  maxLimit: number
+): number {
+  if (limit === null || limit === undefined) {
+    return maxLimit + 1;
+  }
+  return Math.max(minLimit, Math.min(Math.round(limit), maxLimit));
+}
+
+/** スライダー位置 (min..=max+1) を島・湖の数の上限 (max+1 なら null = 制限なし) へ変換する */
+export function sliderValueToCountLimit(
+  sliderValue: number,
+  minLimit: number,
+  maxLimit: number
+): number | null {
+  if (!Number.isFinite(sliderValue) || sliderValue > maxLimit) {
+    return null;
+  }
+  return Math.max(minLimit, Math.round(sliderValue));
+}
+
+/** 空文字入力中は NaN を保持して 2 桁以上の打ち直しを妨げない */
+export const parseNumInput = (raw: string): number => (raw.trim() === '' ? Number.NaN : Number(raw));
+export const numVal = (v: number): string | number => (Number.isFinite(v) ? v : '');
+export const fallbackNum = (v: number, def: number): number => (Number.isFinite(v) ? v : def);
+
+export const ADMIN_LOG_TABS: Array<{ key: PlayerLogCategory; label: string }> = [
+  { key: 'all', label: 'すべて' },
+  { key: 'territory', label: '領土' },
+  { key: 'war', label: '戦争' },
+  { key: 'diplomacy', label: '外交' },
+  { key: 'faction', label: '勢力' },
+  { key: 'ap', label: 'AP' },
+  { key: 'system', label: 'システム' },
+];
+
+export const ADMIN_LOG_CATEGORY_LABELS = LOG_CATEGORY_LABELS;
+export const ADMIN_LOG_BADGE_CLASS = LOG_CATEGORY_BADGE_CLASS;
+export const formatAdminLogDateTime = formatLogDateTime;
+
+export const DEFAULT_AP_CONFIG: ApConfig = {
+  initial_ap: 100,
+  max_ap: 10000,
+  refill_min: 10,
+  refill_max: 50,
+  endgame_threshold_pct: 20,
+  endgame_ap_multiplier: 2.0,
+};
+
+export { DEFAULT_COST_CONFIG };
+
+export const DEFAULT_RECOLOR_PENALTY_THRESHOLD = 1000;
+export {
+  DEFAULT_PAINT_MAX_PER_SEC,
+  DEFAULT_PAINT_BURST,
+  DEFAULT_RECOLOR_MAX_PER_SEC,
+  DEFAULT_RECOLOR_BURST,
+};
+export const MAX_ACTION_RATE_LIMIT = 200;
+export const DEFAULT_RECOLOR_PENALTY_WINDOW_MINUTES = 10;
+export const DEFAULT_RECOLOR_GLOBAL_MAX_PER_SEC = 100;
+const DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE = 50;
+export const DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS = 5;
+
+export type GameRulesSection = 'schedule' | 'territory' | 'tick' | 'diplomacy' | 'recolor';
+
+const DEFAULT_TICK_INTERVAL_MINUTES = 5;
+const jstToday = new Date(Date.now() + 9 * 3600000);
+export const SECESSION_FIELDS = [
+  { key: 'secession_min_cluster', label: '分離独立に必要な地盤（マス）', max: 1_000_000 },
+  { key: 'secession_ap_cost', label: '分離独立の消費AP', max: 10_000 },
+  { key: 'secession_min_ticks', label: '分離独立に必要な所属期間（Tick）', max: 1000 },
+] as const;
+
+export const DEFAULT_GAME_RULES: GameRulesConfig = {
+  max_layers: 10,
+  initial_core_quota: 500,
+  assimilation_required_ticks: 10,
+  assimilation_max_distance: 5,
+  overseas_assimilation_max_distance: DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE,
+  old_core_ttl_ticks: 10,
+  encirclement_capture_ticks: DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS,
+  tick_interval_minutes: DEFAULT_TICK_INTERVAL_MINUTES,
+  max_ticks: (new Date(Date.UTC(jstToday.getUTCFullYear(), jstToday.getUTCMonth() + 1, 0)).getUTCDate() - 1) * (1440 / DEFAULT_TICK_INTERVAL_MINUTES),
+  season_origin_month: jstToday.getUTCFullYear() * 100 + jstToday.getUTCMonth() + 1,
+  season_months: 1,
+  timelapse_retention: 0,
+  season_start_day: 1,
+  season_start_hour: 0,
+  season_start_minute: 0,
+  faction_max_members: 0,
+  alliance_max_members: 0,
+  alliance_rejoin_cooldown_ticks: 0,
+  ceasefire_proposal_ticks: 20,
+  ceasefire_grace_ticks: 10,
+  ceasefire_expiry_cooldown_ticks: 0,
+  ceasefire_duration_ticks: 20,
+  faction_protection_ticks: 20,
+  faction_create_cooldown_ticks: 20,
+  secession_min_cluster: 100,
+  secession_ap_cost: 500,
+  secession_min_ticks: 30,
+  secession_territory_min_pct: 25,
+  secession_territory_max_pct: 75,
+  paint_max_per_sec: DEFAULT_PAINT_MAX_PER_SEC,
+  paint_burst: DEFAULT_PAINT_BURST,
+  recolor_max_per_sec: DEFAULT_RECOLOR_MAX_PER_SEC,
+  recolor_burst: DEFAULT_RECOLOR_BURST,
+  recolor_penalty_threshold: DEFAULT_RECOLOR_PENALTY_THRESHOLD,
+  recolor_penalty_window_minutes: DEFAULT_RECOLOR_PENALTY_WINDOW_MINUTES,
+  recolor_global_max_per_sec: DEFAULT_RECOLOR_GLOBAL_MAX_PER_SEC,
+};
+
+/** 指定セクションの項目だけを source から base へ上書き合成する */
+export function mergeGameRulesSection(
+  base: GameRulesConfig,
+  source: GameRulesConfig,
+  section: GameRulesSection
+): GameRulesConfig {
+  switch (section) {
+    case 'schedule':
+      return {
+        ...base,
+        season_origin_month: source.season_origin_month,
+        season_months: source.season_months,
+        timelapse_retention: source.timelapse_retention,
+        season_start_day: source.season_start_day,
+        season_start_hour: source.season_start_hour,
+        season_start_minute: source.season_start_minute,
+      };
+    case 'territory':
+      return {
+        ...base,
+        max_layers: source.max_layers,
+        initial_core_quota: source.initial_core_quota,
+        assimilation_required_ticks: source.assimilation_required_ticks,
+        assimilation_max_distance: source.assimilation_max_distance,
+        overseas_assimilation_max_distance: source.overseas_assimilation_max_distance,
+        old_core_ttl_ticks: source.old_core_ttl_ticks,
+        encirclement_capture_ticks: source.encirclement_capture_ticks,
+      };
+    case 'tick':
+      return {
+        ...base,
+        tick_interval_minutes: source.tick_interval_minutes,
+        max_ticks: source.max_ticks,
+      };
+    case 'diplomacy':
+      return {
+        ...base,
+        faction_max_members: source.faction_max_members,
+        alliance_max_members: source.alliance_max_members,
+        alliance_rejoin_cooldown_ticks: source.alliance_rejoin_cooldown_ticks,
+        ceasefire_proposal_ticks: source.ceasefire_proposal_ticks,
+        ceasefire_grace_ticks: source.ceasefire_grace_ticks,
+        ceasefire_expiry_cooldown_ticks: source.ceasefire_expiry_cooldown_ticks,
+        ceasefire_duration_ticks: source.ceasefire_duration_ticks,
+        faction_protection_ticks: source.faction_protection_ticks,
+        faction_create_cooldown_ticks: source.faction_create_cooldown_ticks,
+        secession_min_cluster: source.secession_min_cluster,
+        secession_ap_cost: source.secession_ap_cost,
+        secession_min_ticks: source.secession_min_ticks,
+        secession_territory_min_pct: source.secession_territory_min_pct,
+        secession_territory_max_pct: source.secession_territory_max_pct,
+      };
+    case 'recolor':
+      return {
+        ...base,
+        paint_max_per_sec: source.paint_max_per_sec,
+        paint_burst: source.paint_burst,
+        recolor_max_per_sec: source.recolor_max_per_sec,
+        recolor_burst: source.recolor_burst,
+        recolor_penalty_threshold: source.recolor_penalty_threshold,
+        recolor_penalty_window_minutes: source.recolor_penalty_window_minutes,
+        recolor_global_max_per_sec: source.recolor_global_max_per_sec,
+      };
+  }
+}
+
+export const GAME_RULES_SECTION_KEYS: Record<GameRulesSection, readonly (keyof GameRulesConfig)[]> = {
+  schedule: [
+    'season_origin_month',
+    'season_months',
+    'timelapse_retention',
+    'season_start_day',
+    'season_start_hour',
+    'season_start_minute',
+  ],
+  territory: [
+    'max_layers',
+    'initial_core_quota',
+    'assimilation_required_ticks',
+    'assimilation_max_distance',
+    'overseas_assimilation_max_distance',
+    'old_core_ttl_ticks',
+    'encirclement_capture_ticks',
+  ],
+  tick: ['tick_interval_minutes', 'max_ticks'],
+  diplomacy: [
+    'faction_max_members',
+    'alliance_max_members',
+    'alliance_rejoin_cooldown_ticks',
+    'ceasefire_proposal_ticks',
+    'ceasefire_grace_ticks',
+    'ceasefire_expiry_cooldown_ticks',
+    'ceasefire_duration_ticks',
+    'faction_protection_ticks',
+    'faction_create_cooldown_ticks',
+    'secession_min_cluster',
+    'secession_ap_cost',
+    'secession_min_ticks',
+    'secession_territory_min_pct',
+    'secession_territory_max_pct',
+  ],
+  recolor: [
+    'paint_max_per_sec',
+    'paint_burst',
+    'recolor_max_per_sec',
+    'recolor_burst',
+    'recolor_penalty_threshold',
+    'recolor_penalty_window_minutes',
+    'recolor_global_max_per_sec',
+  ],
+};
+
+/** 編集元の値と現在入力値から、変更された項目だけを差分パッチとして抽出する */
+export function buildObjectConfigPatch<T extends object>(
+  base: T,
+  draft: T
+): { changes: Partial<T>; base: Partial<T> } {
+  const changes: Partial<T> = {};
+  const baseValues: Partial<T> = {};
+  for (const key of Object.keys(draft) as Array<keyof T>) {
+    if (draft[key] !== base[key]) {
+      changes[key] = draft[key];
+      baseValues[key] = base[key];
+    }
+  }
+  return { changes, base: baseValues };
+}
+
+/** 編集元の値と現在入力値から、対象セクションで実際に変更された項目だけを差分パッチとして抽出する */
+export function buildRulesConfigPatch(
+  base: GameRulesConfig,
+  draft: GameRulesConfig,
+  sections: readonly GameRulesSection[]
+): { changes: Partial<GameRulesConfig>; base: Partial<GameRulesConfig> } {
+  const changes: Partial<GameRulesConfig> = {};
+  const baseValues: Partial<GameRulesConfig> = {};
+  for (const section of sections) {
+    for (const key of GAME_RULES_SECTION_KEYS[section]) {
+      if (draft[key] !== base[key]) {
+        (changes as Record<string, unknown>)[key] = draft[key];
+        (baseValues as Record<string, unknown>)[key] = base[key];
+      }
+    }
+  }
+  return { changes, base: baseValues };
+}
+
+/**
+ * ルール保存成功時に対象セクションだけを確定値へ同期し、他セクションの未保存下書きを維持する。
+ * schedule 保存時は max_ticks が未編集のときのみサーバー側の自動追従値を取り込む。
+ */
+export function syncRulesAfterSave(
+  prevDraft: GameRulesConfig,
+  prevBase: GameRulesConfig,
+  serverRules: GameRulesConfig,
+  section: GameRulesSection
+): GameRulesConfig {
+  const next = mergeGameRulesSection(prevDraft, serverRules, section);
+  if (section === 'schedule' && prevDraft.max_ticks === prevBase.max_ticks) {
+    next.max_ticks = serverRules.max_ticks;
+  }
+  return next;
+}
+
+/**
+ * ルール保存成功時の編集元スナップショットを同期する。
+ * schedule 保存時に未送信の max_ticks 下書きが残っている場合は編集元の max_ticks も維持し、
+ * 後続の tick 保存で別タブの max_ticks 変更との 409 競合検知が失われないようにする。
+ */
+export function syncRulesBaseAfterSave(
+  prevBase: GameRulesConfig,
+  prevDraft: GameRulesConfig,
+  serverRules: GameRulesConfig,
+  section: GameRulesSection
+): GameRulesConfig {
+  const next = mergeGameRulesSection(prevBase, serverRules, section);
+  if (section === 'schedule' && prevDraft.max_ticks === prevBase.max_ticks) {
+    next.max_ticks = serverRules.max_ticks;
+  }
+  return next;
+}
+
+/** サーバー (SeasonSchedule::check_frame_limit) と同一のグレゴリオ暦400年周期でフレーム上限を検証する */
+export function checkSeasonFrameLimit(rules: GameRulesConfig): string | null {
+  const MAX_TICKS_LIMIT = 100000;
+  const ym = rules.season_origin_month;
+  const year = Math.floor(ym / 100);
+  const originMonth0 = (ym % 100) - 1;
+  const origin = year * 12 + originMonth0;
+  const months = rules.season_months;
+  const interval = rules.tick_interval_minutes;
+  const budget = (MAX_TICKS_LIMIT - 1) * interval;
+  if ((months * 31 - 1) * 1440 <= budget) {
+    return null;
+  }
+  const errMsg =
+    '初期フレームを含めて10万枚を超えるシーズンがあります。月数を減らすかTick間隔を長くしてください';
+  if ((months * 28 - 1) * 1440 > budget) {
+    return errMsg;
+  }
+  const cycleStartMs = (baseOrigin: number, cycleOffset: number) => {
+    const totalMonth = baseOrigin + cycleOffset * months;
+    const y = Math.floor(totalMonth / 12);
+    const m = totalMonth - y * 12;
+    const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    return Date.UTC(
+      y,
+      m,
+      Math.min(lastDay, rules.season_start_day),
+      rules.season_start_hour - 9,
+      rules.season_start_minute
+    );
+  };
+  for (let id = 1; id <= 4800; id++) {
+    const cycleOrigin = origin + (((id - 1) * months) % 4800);
+    const startMs = cycleStartMs(cycleOrigin, 0);
+    const nextStartMs = cycleStartMs(cycleOrigin, 1);
+    const minutes = Math.round((nextStartMs - 86400000 - startMs) / 60000);
+    const maxTicks = Math.ceil(minutes / interval);
+    if (!Number.isFinite(maxTicks) || maxTicks <= 0 || maxTicks >= MAX_TICKS_LIMIT) {
+      return errMsg;
+    }
+  }
+  return null;
+}
+
+/** 月末補正と準備開始の境界をサーバーの暦月計算に合わせる。 */
+export function previewSeason(rules: GameRulesConfig, now = Date.now()) {
+  const ym = rules.season_origin_month;
+  const year = Math.floor(ym / 100);
+  const origin = ym % 100 - 1;
+  const months = rules.season_months;
+  const start = (index: number) => {
+    const month = origin + index * months;
+    const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    return Date.UTC(year, month, Math.min(last, rules.season_start_day),
+      rules.season_start_hour - 9, rules.season_start_minute);
+  };
+  const opening = now + 12 * 3600000;
+  const jst = new Date(opening + 9 * 3600000);
+  const diff = (jst.getUTCFullYear() - year) * 12 + jst.getUTCMonth() - origin;
+  let index = Math.max(0, Math.floor(diff / months));
+  if (index > 0 && opening < start(index)) index--;
+  const from = start(index);
+  const next = start(index + 1);
+  const end = next - 86400000;
+  const maxTicks = Math.ceil((end - from) / (60000 * rules.tick_interval_minutes));
+  if (!Number.isFinite(maxTicks) || maxTicks <= 0) return null;
+  return { number: index + 1, from, end, prep: next - 12 * 3600000, next, maxTicks };
+}
+
+export { formatJstDateTime };
+
+export function formatJstDateTimeLocal(ms: number): string {
+  return new Date(ms + 9 * 3600000).toISOString().slice(0, 16);
+}
+
+export function calcMaxTicksFromEndDateTime(
+  startMs: number,
+  endJstLocal: string,
+  tickIntervalMinutes: number
+): number | null {
+  if (!Number.isFinite(startMs) || !Number.isFinite(tickIntervalMinutes) || tickIntervalMinutes < 1) {
+    return null;
+  }
+  const trimmed = endJstLocal.trim();
+  if (!trimmed) return null;
+  const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)
+    ? `${trimmed}:00+09:00`
+    : `${trimmed}+09:00`;
+  const endMs = Date.parse(iso);
+  if (!Number.isFinite(endMs)) return null;
+  if (endMs <= startMs) return 0;
+  return Math.ceil((endMs - startMs) / (60000 * tickIntervalMinutes));
+}
+
+export function formatPhaseControlSummary(status: AdminStatus): {
+  modeKey: 'auto' | SeasonPhase;
+  shortLabel: string;
+  detailText: string;
+} {
+  const ov = status.phase_override ?? null;
+  if (ov === 'preparation') {
+    const dueStr =
+      typeof status.prep_auto_start_at === 'number' && status.prep_auto_start_at > 0
+        ? formatJstDateTime(status.prep_auto_start_at)
+        : '次回開幕時刻';
+    return {
+      modeKey: 'preparation',
+      shortLabel: '手動・自動開幕予約',
+      detailText: `準備フェーズ（指定時刻 ${dueStr} に自動で「開催フェーズ」へ移行します）`,
+    };
+  }
+  if (ov === 'active') {
+    return {
+      modeKey: 'active',
+      shortLabel: '手動固定',
+      detailText: '手動固定（開催フェーズ固定中 / 最大 Tick 到達または手動変更まで自動遷移しません）',
+    };
+  }
+  if (ov === 'frozen') {
+    return {
+      modeKey: 'frozen',
+      shortLabel: '手動固定',
+      detailText: '手動固定（凍結フェーズ固定中 / 「JST 自動判定」または「準備フェーズ」へ戻すまで自動開幕しません）',
+    };
+  }
+  return {
+    modeKey: 'auto',
+    shortLabel: 'JST 自動判定',
+    detailText: 'JST 自動判定（開幕スケジュールに沿って自動で準備→開催→凍結へ遷移します）',
+  };
+}
+
+export function validateApConfig(ap: ApConfig): string | null {
+  if (!Number.isInteger(ap.max_ap) || ap.max_ap < 1 || ap.max_ap > 10000) {
+    return 'AP上限は 1〜10000 の整数で指定してください';
+  }
+  if (!Number.isInteger(ap.initial_ap) || ap.initial_ap < 0 || ap.initial_ap > ap.max_ap) {
+    return `初期APは 0〜${ap.max_ap}（AP上限）の整数で指定してください`;
+  }
+  if (
+    !Number.isInteger(ap.refill_min) ||
+    !Number.isInteger(ap.refill_max) ||
+    ap.refill_min < 0 ||
+    ap.refill_max > ap.max_ap ||
+    ap.refill_min > ap.refill_max
+  ) {
+    return 'AP補充ランダム範囲は 0 <= 最小 <= 最大 <= AP上限 の整数で指定してください';
+  }
+  if (
+    !Number.isInteger(ap.endgame_threshold_pct) ||
+    ap.endgame_threshold_pct < 0 ||
+    ap.endgame_threshold_pct > 100
+  ) {
+    return '終盤APブースト発動ライン（残り%）は 0〜100 の整数で指定してください';
+  }
+  if (
+    !Number.isFinite(ap.endgame_ap_multiplier) ||
+    ap.endgame_ap_multiplier < 1.0 ||
+    ap.endgame_ap_multiplier > 10.0
+  ) {
+    return '終盤APブースト倍率は 1.0〜10.0 の数値で指定してください';
+  }
+  return null;
+}
+
+export function validateCostConfig(cost: CostConfig): string | null {
+  if (!Number.isInteger(cost.claim_cost) || cost.claim_cost < 1 || cost.claim_cost > 50) {
+    return '塗り基本コストは 1〜50 AP の整数で指定してください';
+  }
+  if (!Number.isInteger(cost.reinforce_cost) || cost.reinforce_cost < 1 || cost.reinforce_cost > 50) {
+    return '重ね塗り基本コストは 1〜50 AP の整数で指定してください';
+  }
+  if (
+    !Number.isFinite(cost.enemy_normal_multiplier) ||
+    cost.enemy_normal_multiplier < 0.1 ||
+    cost.enemy_normal_multiplier > 50.0
+  ) {
+    return '敵地（占領地）塗りコスト倍率は 0.1〜50.0 で指定してください';
+  }
+  if (
+    !Number.isFinite(cost.enemy_core_multiplier) ||
+    cost.enemy_core_multiplier < 0.1 ||
+    cost.enemy_core_multiplier > 50.0
+  ) {
+    return '敵地中核塗りコスト倍率は 0.1〜50.0 で指定してください';
+  }
+  if (
+    !Number.isInteger(cost.core_distance_threshold) ||
+    cost.core_distance_threshold < 0 ||
+    cost.core_distance_threshold > 500
+  ) {
+    return '中核距離適用開始閾値は 0〜500 マスの整数で指定してください';
+  }
+  if (
+    !Number.isInteger(cost.core_distance_step) ||
+    cost.core_distance_step < 1 ||
+    cost.core_distance_step > 500
+  ) {
+    return '中核距離ステップは 1〜500 マスの整数で指定してください';
+  }
+  if (
+    !Number.isInteger(cost.core_distance_rate) ||
+    cost.core_distance_rate < 0 ||
+    cost.core_distance_rate > 10
+  ) {
+    return '中核距離コスト増加数は 0〜10 の整数で指定してください';
+  }
+  const encDiscount = cost.encirclement_attack_discount_pct;
+  if (
+    !Number.isInteger(encDiscount) ||
+    encDiscount < 0 ||
+    encDiscount > MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT
+  ) {
+    return `包囲攻撃ボーナス割引率は 0〜${MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT}% の整数で指定してください`;
+  }
+  // サーバー側 CostConfig::validate と同様に 1000×1000 盤面（海越え経由を含む最大中核距離 1,998 マス）で発生し得る2パターンが u16 上限内に収まるか検証
+  const maxEnemyMult = Math.max(cost.enemy_normal_multiplier, cost.enemy_core_multiplier);
+  const maxBaseRaw = MAX_LAYERS_LIMIT * cost.claim_cost * maxEnemyMult;
+  const maxBaseCost = Math.max(1.0, Math.ceil(maxBaseRaw - 1e-9));
+  const maxCoreExcess = Math.max(0, 1998 - cost.core_distance_threshold);
+  const maxCoreSteps = maxCoreExcess === 0 ? 0 : Math.ceil(maxCoreExcess / cost.core_distance_step);
+  const maxCoreAddedAp = maxCoreSteps * cost.core_distance_rate;
+  const maxClaimCost = cost.claim_cost + maxCoreAddedAp;
+  const maxEnemyCaptureCost = maxBaseCost + maxCoreAddedAp;
+  const maxTotalCost = Math.max(maxClaimCost, maxEnemyCaptureCost);
+  if (
+    !Number.isFinite(maxClaimCost) ||
+    !Number.isFinite(maxEnemyCaptureCost) ||
+    maxTotalCost > 65535
+  ) {
+    return `最大想定コスト（${MAX_LAYERS_LIMIT}層敵地奪取または空き地塗り＋中核距離）が上限 65,535 AP を超えるため設定値を見直してください`;
+  }
+  return null;
+}
+
+export function validateGameRulesConfig(rules: GameRulesConfig): string | null {
+  if (
+    !Number.isInteger(rules.max_layers) ||
+    rules.max_layers < 1 ||
+    rules.max_layers > MAX_LAYERS_LIMIT
+  ) {
+    return `重ね塗り最大層数は 1〜${MAX_LAYERS_LIMIT} の整数で指定してください`;
+  }
+  if (
+    !Number.isInteger(rules.initial_core_quota) ||
+    rules.initial_core_quota < 1 ||
+    rules.initial_core_quota > 1000
+  ) {
+    return '初期中核付与枠は 1〜1000 の整数で指定してください';
+  }
+  if (
+    !Number.isInteger(rules.assimilation_required_ticks) ||
+    rules.assimilation_required_ticks < 1 ||
+    rules.assimilation_required_ticks > 100
+  ) {
+    return '自然中核化までの時間は 1〜100 Tick の整数で指定してください';
+  }
+  if (
+    !Number.isInteger(rules.assimilation_max_distance) ||
+    rules.assimilation_max_distance < 0 ||
+    rules.assimilation_max_distance > 50
+  ) {
+    return '自然中核化の範囲は 0（無制限）または 1〜50 マスの整数で指定してください';
+  }
+  const overseasMaxDist = rules.overseas_assimilation_max_distance;
+  if (!Number.isInteger(overseasMaxDist) || overseasMaxDist < 0 || overseasMaxDist > 1000) {
+    return '海越え自然中核化の範囲は 0（無制限）または 1〜1000 マスの整数で指定してください';
+  }
+  if (
+    !Number.isInteger(rules.old_core_ttl_ticks) ||
+    rules.old_core_ttl_ticks < 0 ||
+    rules.old_core_ttl_ticks > 100
+  ) {
+    return '旧中核履歴の保持時間は 0〜100 Tick の整数で指定してください';
+  }
+  const encirclementTicks = rules.encirclement_capture_ticks;
+  if (
+    !Number.isInteger(encirclementTicks) ||
+    encirclementTicks < 0 ||
+    encirclementTicks > 100
+  ) {
+    return '包囲陥落までの必要Tickは 0（無効）または 1〜100 Tick の整数で指定してください';
+  }
+  if (
+    !Number.isInteger(rules.tick_interval_minutes) ||
+    rules.tick_interval_minutes < 1 ||
+    rules.tick_interval_minutes > 1440
+  ) {
+    return 'Tick間隔は 1〜1440 分の整数で指定してください';
+  }
+  if (!Number.isInteger(rules.max_ticks) || rules.max_ticks < 1 || rules.max_ticks > 100000) {
+    return 'ゲーム終了Tick数は 1〜100000 の整数で指定してください';
+  }
+  if (!/^[1-9]\d{3}(0[1-9]|1[0-2])$/.test(String(rules.season_origin_month))) {
+    return '起点年月を指定してください';
+  }
+  if (!Number.isInteger(rules.timelapse_retention) || rules.timelapse_retention < 0 || rules.timelapse_retention > 0xffffffff) {
+    return '保存数は0（無制限）または正の整数で指定してください';
+  }
+  if (!Number.isInteger(rules.season_months) || rules.season_months < 1) {
+    return '期間は1か月以上の整数で指定してください';
+  }
+  if (!Number.isInteger(rules.season_start_day) || rules.season_start_day < 1 || rules.season_start_day > 31) {
+    return '開幕日は1〜31日で指定してください';
+  }
+  const frameLimitErr = checkSeasonFrameLimit(rules);
+  if (frameLimitErr) {
+    return frameLimitErr;
+  }
+  if (
+    !Number.isInteger(rules.season_start_hour) ||
+    rules.season_start_hour < 0 ||
+    rules.season_start_hour > 23
+  ) {
+    return '開幕時（JST）は 0〜23 の整数で指定してください';
+  }
+  if (
+    !Number.isInteger(rules.season_start_minute) ||
+    rules.season_start_minute < 0 ||
+    rules.season_start_minute > 59
+  ) {
+    return '開幕分（JST）は 0〜59 の整数で指定してください';
+  }
+  if (!Number.isInteger(rules.faction_max_members) || rules.faction_max_members < 0 || rules.faction_max_members > 65535) {
+    return '勢力の人数上限は0〜65535の整数で指定してください';
+  }
+  if (!Number.isInteger(rules.alliance_max_members) || rules.alliance_max_members < 0 || rules.alliance_max_members > 65535) {
+    return '同盟の加盟上限は0〜65535で指定してください';
+  }
+  if (!Number.isInteger(rules.alliance_rejoin_cooldown_ticks) ||
+      rules.alliance_rejoin_cooldown_ticks < 0 || rules.alliance_rejoin_cooldown_ticks > 1000) {
+    return '同盟再加盟の待機期間は0〜1000 Tickで指定してください';
+  }
+  if (!Number.isInteger(rules.ceasefire_proposal_ticks) || rules.ceasefire_proposal_ticks < 1 || rules.ceasefire_proposal_ticks > 1000) {
+    return '停戦提案の有効期限は 1〜1000 Tick の整数で指定してください';
+  }
+  if (!Number.isInteger(rules.ceasefire_grace_ticks) || rules.ceasefire_grace_ticks < 0 || rules.ceasefire_grace_ticks > 1000) {
+    return '停戦発効猶予は 0〜1000 Tick の整数で指定してください';
+  }
+  if (!Number.isInteger(rules.ceasefire_expiry_cooldown_ticks) || rules.ceasefire_expiry_cooldown_ticks < 0 || rules.ceasefire_expiry_cooldown_ticks > 1000) {
+    return '自動失効後の再提案制限は 0〜1000 Tick の整数で指定してください';
+  }
+  if (
+    !Number.isInteger(rules.ceasefire_duration_ticks) ||
+    rules.ceasefire_duration_ticks < 0 ||
+    rules.ceasefire_duration_ticks > 1000
+  ) {
+    return '停戦期間は 0〜1000 Tick の整数で指定してください';
+  }
+  if (
+    !Number.isInteger(rules.faction_protection_ticks) ||
+    rules.faction_protection_ticks < 0 ||
+    rules.faction_protection_ticks > 1000
+  ) {
+    return '勢力設立後の保護期間は 0〜1000 Tick の整数で指定してください';
+  }
+  if (
+    !Number.isInteger(rules.faction_create_cooldown_ticks) ||
+    rules.faction_create_cooldown_ticks < 0 ||
+    rules.faction_create_cooldown_ticks > 1000
+  ) {
+    return '勢力設立インターバルは 0〜1000 Tick の整数で指定してください';
+  }
+  for (const { key, label, max } of SECESSION_FIELDS) {
+    const value = rules[key];
+    if (!Number.isInteger(value) || value < 0 || value > max) {
+      return label + 'は 0〜' + max + ' の整数で指定してください';
+    }
+  }
+  const minSecede = rules.secession_territory_min_pct;
+  const maxSecede = rules.secession_territory_max_pct;
+  if (!Number.isInteger(minSecede) || minSecede < 1 || minSecede > 100) {
+    return '分離独立の持ち出し最小割合は 1〜100% の整数で指定してください';
+  }
+  if (!Number.isInteger(maxSecede) || maxSecede < 1 || maxSecede > 100) {
+    return '分離独立の持ち出し最大割合は 1〜100% の整数で指定してください';
+  }
+  if (minSecede > maxSecede) {
+    return '分離独立の持ち出し最小割合は最大割合以下で指定してください';
+  }
+  const paintMax = rules.paint_max_per_sec;
+  const paintBurst = rules.paint_burst;
+  const recolorMax = rules.recolor_max_per_sec;
+  const recolorBurst = rules.recolor_burst;
+  if (!Number.isInteger(paintMax) || paintMax < 1 || paintMax > MAX_ACTION_RATE_LIMIT) {
+    return `通常塗りの上限は 1〜${MAX_ACTION_RATE_LIMIT} 回/秒の整数で指定してください`;
+  }
+  if (!Number.isInteger(paintBurst) || paintBurst < 1 || paintBurst > MAX_ACTION_RATE_LIMIT) {
+    return `通常塗りのバースト上限は 1〜${MAX_ACTION_RATE_LIMIT} 回の整数で指定してください`;
+  }
+  if (!Number.isInteger(recolorMax) || recolorMax < 1 || recolorMax > MAX_ACTION_RATE_LIMIT) {
+    return `色変更の上限は 1〜${MAX_ACTION_RATE_LIMIT} 回/秒の整数で指定してください`;
+  }
+  if (
+    !Number.isInteger(recolorBurst) ||
+    recolorBurst < 1 ||
+    recolorBurst > MAX_ACTION_RATE_LIMIT
+  ) {
+    return `色変更のバースト上限は 1〜${MAX_ACTION_RATE_LIMIT} 回の整数で指定してください`;
+  }
+  const recolorThreshold = rules.recolor_penalty_threshold;
+  const recolorWindowMin = rules.recolor_penalty_window_minutes;
+  const recolorGlobalMax = rules.recolor_global_max_per_sec;
+  if (!Number.isInteger(recolorThreshold) || recolorThreshold < 0 || recolorThreshold > 100000) {
+    return '色変更の制限強化しきい値は 0（無効）または 1〜100000 回の整数で指定してください';
+  }
+  if (!Number.isInteger(recolorWindowMin) || recolorWindowMin < 1 || recolorWindowMin > 1440) {
+    return '色変更のカウント対象時間は 1〜1440 分の整数で指定してください';
+  }
+  if (!Number.isInteger(recolorGlobalMax) || recolorGlobalMax < 0 || recolorGlobalMax > 1000) {
+    return '色変更のサーバー全体上限は 0（無制限）または 1〜1000 回/秒の整数で指定してください';
+  }
+  return null;
+}
+
+export interface AdminOnlineSyncResult {
+  accounts: AdminDebugAccount[];
+  changed: boolean;
+  hasUnknownOnlineUser: boolean;
+}
+
+/**
+ * SSE で受信したオンライン中ユーザー ID 集合を既存のアカウント一覧へ即時差分反映する。
+ * 変化がない場合は元の配列参照をそのまま返す。
+ */
+export function applyOnlineUserIdsToAccounts(
+  accounts: AdminDebugAccount[],
+  onlineUserIds: ReadonlySet<number>,
+  nowUnix: number
+): AdminOnlineSyncResult {
+  const knownIds = new Set<number>();
+  let changed = false;
+
+  const next = accounts.map((acc) => {
+    knownIds.add(acc.id);
+    const nextOnline = onlineUserIds.has(acc.id);
+    if (acc.is_online === nextOnline) {
+      return acc;
+    }
+    changed = true;
+    return {
+      ...acc,
+      is_online: nextOnline,
+      last_disconnected_at: nextOnline ? null : nowUnix,
+    };
+  });
+
+  let hasUnknownOnlineUser = false;
+  for (const id of onlineUserIds) {
+    if (!knownIds.has(id)) {
+      hasUnknownOnlineUser = true;
+      break;
+    }
+  }
+
+  return {
+    accounts: changed ? next : accounts,
+    changed,
+    hasUnknownOnlineUser,
+  };
+}

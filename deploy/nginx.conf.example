@@ -1,0 +1,122 @@
+# 勢力図（Seiryokuzu）向け Nginx リバースプロキシ設定例
+# - Slowloris 対策（タイムアウト・接続数上限）
+# - HTTPS 終端 + WebSocket プロキシ
+# - 実 IP ヘッダの安全な引き渡し（クライアント偽装 XFF の排除）
+# - 管理者画面 / 管理 API の IP 制限隔離
+# 前段で X-Real-IP を上書きするため、サーバーへ環境変数（systemd EnvironmentFile・コンテナ環境変数等。`.env` は自動読込されません）として以下をセットで注入する。
+#   SEIRYOKUZU_TRUST_PROXY=1
+#   SEIRYOKUZU_TRUSTED_PROXIES=127.0.0.1/32,::1/128  # 別ホスト配置時は実際のプロキシ IP/CIDR
+#   SEIRYOKUZU_PROXY_IP_HEADER=x-real-ip
+# （SEIRYOKUZU_TRUST_PROXY=1 が未設定だと全員がプロキシ IP 扱いとなり、11本目以降の同時 WebSocket 接続が拒否されます）
+
+limit_conn_zone $binary_remote_addr zone=seiryokuzu_conn_per_ip:10m;
+
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+# 未知の SNI は TLS 接続時に、未知の Host は HTTP 受信時に拒否する。
+server {
+    listen 443 ssl http2 default_server;
+    server_name _;
+    ssl_reject_handshake on;
+    return 444;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name game.example.com;
+    if ($host != $server_name) { return 444; }
+
+    # TLS 証明書パスを環境に合わせて設定
+    ssl_certificate     /etc/letsencrypt/live/game.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/game.example.com/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+    # Slowloris / 帯域枯渇対策
+    client_header_timeout 10s;
+    client_body_timeout   15s;
+    send_timeout          30s;
+    keepalive_timeout     65s;
+    client_max_body_size  64k;
+    limit_conn seiryokuzu_conn_per_ip 40;
+
+    # 管理者画面・管理 API は信頼できる管理元 IP / VPN のみに制限する（merge_slashes on 前提）
+    location ~ ^/(admin|api/admin)(/|$) {
+        allow 127.0.0.1;
+        allow ::1;
+        # allow 203.0.113.0/24; # 運用者の固定 IP / VPN CIDR を追加
+        deny all;
+
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header CF-Connecting-IP  "";
+        # /api/admin/online/stream (SSE) の遅延を防ぎ、/api/admin/db/backup の 180s タイムアウトに合わせて 190s を確保する
+        proxy_buffering    off;
+        proxy_read_timeout 190s;
+    }
+
+    # 監視・ヘルスチェックエンドポイントは管理元 / 監視サーバーのみに制限する
+    location ~ ^/(metrics|readyz|healthz)$ {
+        allow 127.0.0.1;
+        allow ::1;
+        # allow 203.0.113.10/32; # 監視サーバー IP を追加
+        deny all;
+
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header CF-Connecting-IP  "";
+    }
+
+    # WebSocket エンドポイント
+    location = /ws {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        $connection_upgrade;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header CF-Connecting-IP  "";
+
+        proxy_read_timeout 90s;
+        proxy_send_timeout 90s;
+    }
+
+    # タイムラプス一括エクスポート（大容量ストリーミング送信）
+    # アプリ側の TIMELAPSE_BUNDLE_STREAM_TIMEOUT_SECS (300s) に合わせて 310s を確保し、プロキシバッファリングを無効化する
+    location = /api/timelapse/bundle {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header CF-Connecting-IP  "";
+
+        proxy_buffering    off;
+        proxy_read_timeout 310s;
+    }
+
+    # 通常 HTTP / 静的アセット（アプリ側が COOP/COEP/CSP/Cache-Control を付与）
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header CF-Connecting-IP  "";
+        proxy_read_timeout 70s;
+    }
+}

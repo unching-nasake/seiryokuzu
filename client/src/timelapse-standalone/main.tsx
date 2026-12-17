@@ -1,0 +1,799 @@
+import {
+  computeOverlayBackingSize,
+  computePinchState,
+  movePinch,
+  prepareOverlay,
+  type PinchState,
+} from '../shared/boardViewport';
+import { createLabelQueue, needsLayerData, restoreFrame } from './playback';
+import LabelWorker from './labels.worker?worker&inline';
+import { render } from 'preact';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { BoardGLRenderer } from '../renderer/glRenderer';
+import {
+  type ClusterScanScratch,
+  computeFactionLabelAnchors,
+  renderFactionLabels2d,
+} from '../shared/factionLabels';
+import {
+  drawLayerHeatmapValuesFromRaw,
+  LAYER_HEATMAP_VALUE_MIN_ZOOM,
+} from '../shared/layerHeatmap';
+import {
+  DEFAULT_BOARD_SIZE,
+  FactionClusterAnchor,
+  packAllCellsToRgba8ui,
+} from '../shared/protocol';
+import {
+  createTimelapseControls,
+  findNextKeyframeIndex,
+  getTimelapseCacheLimit,
+  loadStandaloneTimelapseFromDocument,
+  putTimelapseCacheEntry,
+  touchTimelapseCacheEntry,
+  resolveTimelapseFactionsForFrame,
+  resolveTimelapseFactionName,
+  resolveTimelapseFrameRenderRules,
+  resolveTimelapseKeyAction,
+  resolveTimelapseLeaderboardState,
+  STANDALONE_TIMELAPSE_VIEWER_SPLIT_FORMAT_MARKER,
+  StandaloneOverlayMode,
+  StandaloneTimelapseMeta,
+  stepTimelapseSpeed,
+  TimelapseFrameReconstructor,
+  TimelapseLeaderboardSnapshot,
+  TimelapseLeaderboardState,
+} from '../shared/timelapse';
+import { computeWheelZoomFactor } from '../shared/wheelZoom';
+import { BoardViewportOverlays, WebGlUnsupportedView } from '../ui/BoardViewportOverlays';
+import { useTimelapseTimer } from '../ui/hooks/useTimelapseTimer';
+import { TimelapseBar } from '../ui/TimelapseBar';
+import { TimelapseLeaderboard } from '../ui/TimelapseLeaderboard';
+import standaloneCss from './standalone.css?inline';
+
+const MAX_LABEL_ANCHOR_CACHE_ENTRIES = 500;
+
+interface StandaloneCacheEntry {
+  gpu: Uint8Array;
+  boardWidth: number;
+  boardHeight: number;
+}
+
+function injectStandaloneStyles(): void {
+  if (document.getElementById('seiryokuzu-timelapse-standalone-style')) return;
+  const style = document.createElement('style');
+  style.id = 'seiryokuzu-timelapse-standalone-style';
+  style.dataset.timelapseViewerFormat = STANDALONE_TIMELAPSE_VIEWER_SPLIT_FORMAT_MARKER;
+  style.textContent = standaloneCss;
+  document.head.appendChild(style);
+}
+
+function loadEmbeddedData(): { meta: StandaloneTimelapseMeta; frameBase64List: string[] } {
+  return loadStandaloneTimelapseFromDocument(document);
+}
+
+function UnsupportedEnvironmentView({ message }: { message: string }) {
+  return (
+    <div class="admin-shell">
+      <div class="admin-login-card" style={{ textAlign: 'center' }}>
+        <h2 style={{ marginBottom: '12px', color: '#fca5a5' }}>タイムラプスを開けません</h2>
+        <p style={{ fontSize: '13px', color: 'var(--text-muted)', lineHeight: 1.7, marginBottom: '16px' }}>
+          {message}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function StandaloneTimelapseApp({
+  meta,
+  frameBase64List,
+}: {
+  meta: StandaloneTimelapseMeta;
+  frameBase64List: string[];
+}) {
+  const initialOverlay = meta.initial_settings?.overlayMode ?? 0;
+  const safeInitialOverlay: StandaloneOverlayMode =
+    initialOverlay === 1 || initialOverlay === 2 ? initialOverlay : 0;
+
+  const [index, setIndex] = useState(0);
+  const [playing, setPlaying] = useState(meta.frames.length > 1);
+  const [speed, setSpeed] = useState(1);
+  const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [retrySeq, setRetrySeq] = useState(0);
+  const [loadedState, setLoadedState] = useState<{ key: string; startedAt: number } | null>(null);
+
+  const [overlayMode, setOverlayMode] = useState<StandaloneOverlayMode>(safeInitialOverlay);
+  const [showFactionNames, setShowFactionNames] = useState<boolean>(
+    meta.initial_settings?.showFactionNames ?? true
+  );
+  const [showLeaderboard, setShowLeaderboard] = useState<boolean>(
+    meta.initial_settings?.showLeaderboard ??
+      (typeof window !== 'undefined' ? window.innerWidth > 640 : true)
+  );
+  const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
+  const [leaderboardState, setLeaderboardState] = useState<TimelapseLeaderboardState | null>(null);
+  const [glError, setGlError] = useState<string | null>(null);
+  const [glContextStatus, setGlContextStatus] = useState<'ok' | 'lost' | 'failed'>('ok');
+  const [glRenderReady, setGlRenderReady] = useState(true);
+  const playbackGenRef = useRef(0);
+  const invalidatePlayback = useCallback(() => {
+    playbackGenRef.current += 1;
+  }, []);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const labelCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const labelCtxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const rendererRef = useRef<BoardGLRenderer | null>(null);
+
+  const frameCacheRef = useRef<Map<number, StandaloneCacheEntry>>(new Map());
+  const leaderboardCacheRef = useRef<Map<number, TimelapseLeaderboardSnapshot>>(new Map());
+  const showLeaderboardRef = useRef<boolean>(showLeaderboard);
+  showLeaderboardRef.current = showLeaderboard;
+  const labels = useMemo(() => createLabelQueue(() => new LabelWorker()), []);
+  useEffect(() => () => labels.dispose(), [labels]);
+  const labelAnchorsCacheRef = useRef<Map<number, FactionClusterAnchor[]>>(new Map());
+  const labelScratchRef = useRef<ClusterScanScratch | null>(null);
+  const getCachedLabelAnchors = (frameId: number) =>
+    touchTimelapseCacheEntry(labelAnchorsCacheRef.current, frameId);
+  const setCachedLabelAnchors = (frameId: number, anchors: FactionClusterAnchor[]) =>
+    putTimelapseCacheEntry(labelAnchorsCacheRef.current, frameId, anchors, MAX_LABEL_ANCHOR_CACHE_ENTRIES);
+  const computeAnchorsFromRaw = async (
+    raw: Uint8Array,
+    boardWidth: number,
+    boardHeight = boardWidth
+  ): Promise<FactionClusterAnchor[] | null> => {
+    const total = boardWidth * boardHeight;
+    if (total >= 250_000 && typeof Worker !== 'undefined') {
+      const generation = loadGenRef.current;
+      try {
+        return await labels.run(raw, boardWidth, boardHeight);
+      } catch {
+        if (generation !== loadGenRef.current) return null;
+        // Worker を使用できない環境では同期計算に戻す。
+      }
+    }
+    let scratch = labelScratchRef.current;
+    if (!scratch || scratch.visited.length !== total) {
+      scratch = { visited: new Uint8Array(total), queue: new Int32Array(total) };
+      labelScratchRef.current = scratch;
+    }
+    return computeFactionLabelAnchors(raw, boardWidth, scratch, undefined, boardHeight);
+  };
+  const currentFrameIdRef = useRef<number | null>(null);
+  const currentGpuRef = useRef<{ gpu: Uint8Array; boardWidth: number; boardHeight: number } | null>(null);
+  const currentAnchorsRef = useRef<FactionClusterAnchor[]>([]);
+  const labelDirtyRef = useRef(true);
+  const showFactionNamesRef = useRef(showFactionNames);
+  showFactionNamesRef.current = showFactionNames;
+  const overlayModeRef = useRef<StandaloneOverlayMode>(overlayMode);
+  overlayModeRef.current = overlayMode;
+  const loadGenRef = useRef(0);
+  const rawRetryFrameIdRef = useRef<number | null>(null);
+  const isLoadingFrameRef = useRef(false);
+
+  // 差分フレームの連続再生を O(変更セル数) に保つため、直前に復元した生盤面バッファを 1 枚のみ保持する
+  const reconstructor = useMemo(
+    () => new TimelapseFrameReconstructor(meta.frames, frameBase64List),
+    [meta.frames, frameBase64List]
+  );
+
+  const factionMap = useMemo(
+    () => new Map(meta.factions.map((f) => [f.id, f])),
+    [meta.factions]
+  );
+  const factionMapRef = useRef(factionMap);
+  factionMapRef.current = factionMap;
+
+  // WebGL2 レンダラー & 2D 勢力名オーバーレイ初期化
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const firstFrame = meta.frames[0];
+    const initialWidth = firstFrame?.board_width || DEFAULT_BOARD_SIZE;
+    const initialHeight = firstFrame?.board_height || DEFAULT_BOARD_SIZE;
+
+    let renderer: BoardGLRenderer;
+    try {
+      renderer = new BoardGLRenderer(canvas, initialWidth, initialHeight);
+    } catch (err) {
+      setGlError(err instanceof Error ? err.message : 'お使いのブラウザは WebGL2 に対応していません');
+      return;
+    }
+    rendererRef.current = renderer;
+    renderer.showGrid = false;
+    renderer.overlayMode = overlayMode;
+    renderer.showCoreMarker = false;
+    renderer.maxLayers = meta.max_layers;
+    renderer.assimilationRequiredTicks = meta.assimilation_required_ticks;
+    renderer.updateFactionMetadata(meta.factions, 0, new Set());
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      renderer.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    }
+
+    let pendingRestoreRender = false;
+    renderer.onContextLost = () => {
+      pendingRestoreRender = false;
+      playbackGenRef.current += 1;
+      setGlRenderReady(false);
+      setGlContextStatus('lost');
+    };
+    renderer.onContextRestoreFailed = () => {
+      pendingRestoreRender = false;
+      playbackGenRef.current += 1;
+      setGlRenderReady(false);
+      setGlContextStatus('failed');
+    };
+    renderer.onContextRestored = () => {
+      setGlContextStatus('ok');
+      const frameId = currentFrameIdRef.current;
+      const resolvedFactions = resolveTimelapseFactionsForFrame(meta.factions, frameId);
+      restoreFrame(renderer, currentGpuRef.current, resolvedFactions, labelDirtyRef);
+      pendingRestoreRender = true;
+      renderer.requestRender();
+    };
+
+    const overlayCache = {
+      lastCx: Number.NaN,
+      lastCy: Number.NaN,
+      lastZoom: Number.NaN,
+      lastW: 0,
+      lastH: 0,
+      labelWidthCache: new Map<string, number>(),
+    };
+
+    renderer.onAfterRender = () => {
+      if (pendingRestoreRender) {
+        pendingRestoreRender = false;
+        setGlRenderReady(true);
+      }
+      const overlayCanvas = labelCanvasRef.current;
+      if (!overlayCanvas) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const { width: rawW, height: rawH } = renderer.getCssSize();
+      const cssW = Math.max(1, rawW);
+      const cssH = Math.max(1, rawH);
+      const cam = renderer.camera;
+
+      const { width: targetW, height: targetH } = computeOverlayBackingSize(cssW, cssH, dpr);
+      const resized = overlayCanvas.width !== targetW || overlayCanvas.height !== targetH;
+      const camMoved =
+        cam.cx !== overlayCache.lastCx ||
+        cam.cy !== overlayCache.lastCy ||
+        cam.zoom !== overlayCache.lastZoom;
+
+      if (
+        !resized &&
+        !camMoved &&
+        !labelDirtyRef.current &&
+        cssW === overlayCache.lastW &&
+        cssH === overlayCache.lastH
+      ) {
+        return;
+      }
+      labelDirtyRef.current = false;
+      if (resized) {
+        overlayCanvas.width = targetW;
+        overlayCanvas.height = targetH;
+      }
+      overlayCache.lastCx = cam.cx;
+      overlayCache.lastCy = cam.cy;
+      overlayCache.lastZoom = cam.zoom;
+      overlayCache.lastW = cssW;
+      overlayCache.lastH = cssH;
+
+      const ctx = prepareOverlay(overlayCanvas, labelCtxRef.current, dpr, cssW, cssH);
+      labelCtxRef.current = ctx;
+      if (!ctx) return;
+
+      if (overlayModeRef.current === 2 && cam.zoom >= LAYER_HEATMAP_VALUE_MIN_ZOOM) {
+        const curRaw = reconstructor.getCurrent();
+        const curFrameId = currentFrameIdRef.current;
+        if (curRaw && curRaw.frameId === curFrameId) {
+          rawRetryFrameIdRef.current = null;
+          drawLayerHeatmapValuesFromRaw(
+            ctx,
+            cam,
+            cssW,
+            cssH,
+            curRaw.raw,
+            curRaw.boardWidth,
+            curRaw.boardHeight
+          );
+        } else if (
+          curFrameId !== null &&
+          !isLoadingFrameRef.current &&
+          rawRetryFrameIdRef.current !== curFrameId
+        ) {
+          // ズームアウト中にキャッシュ表示したフレームへ拡大したときのみ生盤面を遅延復元する
+          rawRetryFrameIdRef.current = curFrameId;
+          setRetrySeq((n) => n + 1);
+        }
+      }
+
+      if (showFactionNamesRef.current) {
+        renderFactionLabels2d({
+          ctx,
+          cam,
+          cssW,
+          cssH,
+          anchors: currentAnchorsRef.current,
+          resolveFactionName: (fid) =>
+            resolveTimelapseFactionName(
+              factionMapRef.current.get(fid),
+              currentFrameIdRef.current
+            ),
+          overlayMode: overlayModeRef.current,
+          labelWidthCache: overlayCache.labelWidthCache,
+        });
+      }
+    };
+
+    return () => {
+      renderer.dispose();
+      rendererRef.current = null;
+    };
+    // 初期化はマウント時のみ
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    labelDirtyRef.current = true;
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    renderer.overlayMode = overlayMode;
+    if (overlayMode === 2 && renderer.camera.zoom >= LAYER_HEATMAP_VALUE_MIN_ZOOM) {
+      const fid = currentFrameIdRef.current;
+      if (fid !== null) {
+        const curRaw = reconstructor.getCurrent();
+        if (!curRaw || curRaw.frameId !== fid) {
+          rawRetryFrameIdRef.current = fid;
+          setRetrySeq((n) => n + 1);
+        }
+      }
+    }
+    renderer.requestRender();
+  }, [overlayMode, reconstructor]);
+
+  useEffect(() => {
+    labelDirtyRef.current = true;
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    if (showFactionNames) {
+      const fid = currentFrameIdRef.current;
+      if (fid !== null) {
+        const cachedAnchors = getCachedLabelAnchors(fid);
+        if (cachedAnchors) {
+          currentAnchorsRef.current = cachedAnchors;
+        } else {
+          setRetrySeq((n) => n + 1);
+        }
+      }
+    }
+    renderer.requestRender();
+  }, [reconstructor, showFactionNames]);
+
+  const showFrameAt = useCallback(
+    async (idx: number): Promise<boolean> => {
+      const frameMeta = meta.frames[idx];
+      const b64 = frameBase64List[idx];
+      const renderer = rendererRef.current;
+      if (!frameMeta || !b64 || !renderer) return false;
+
+      const gen = ++loadGenRef.current;
+      const cache = frameCacheRef.current;
+      let cached = touchTimelapseCacheEntry(cache, frameMeta.id);
+      let rawForLabels: Uint8Array | null = null;
+
+      if (cached) {
+        const needRawForLabels = showFactionNamesRef.current && !getCachedLabelAnchors(frameMeta.id);
+        const needRawForLayers = needsLayerData(
+          overlayModeRef.current, renderer.camera.zoom, frameMeta.id, reconstructor.getCurrent()?.frameId
+        );
+        if (needRawForLabels || needRawForLayers) {
+          isLoadingFrameRef.current = true;
+          setLoading(true);
+          try {
+            rawForLabels = await reconstructor.reconstructAt(idx, () => gen !== loadGenRef.current);
+            if (!rawForLabels || gen !== loadGenRef.current) return false;
+          } catch (err) {
+            if (gen === loadGenRef.current) {
+              setLoadError(err instanceof Error ? err.message : 'フレームの展開に失敗しました');
+            }
+            return false;
+          } finally {
+            if (gen === loadGenRef.current) {
+              isLoadingFrameRef.current = false;
+              setLoading(false);
+            }
+          }
+        } else {
+          isLoadingFrameRef.current = false;
+          setLoading(false);
+        }
+      } else {
+        isLoadingFrameRef.current = true;
+        setLoading(true);
+        try {
+          const raw = await reconstructor.reconstructAt(idx, () => gen !== loadGenRef.current);
+          if (!raw || gen !== loadGenRef.current) return false;
+          rawForLabels = raw;
+          const bw = frameMeta.board_width;
+          const bh = frameMeta.board_height;
+          const gpu = new Uint8Array(bw * bh * 4);
+          const frameRules = resolveTimelapseFrameRenderRules(frameMeta, meta);
+          packAllCellsToRgba8ui(
+            raw,
+            gpu,
+            bw,
+            frameRules.assimilationRequiredTicks,
+            frameRules.maxLayers,
+            bh
+          );
+          cached = { gpu, boardWidth: bw, boardHeight: bh };
+
+          putTimelapseCacheEntry(cache, frameMeta.id, cached, getTimelapseCacheLimit(bw, bh));
+        } catch (err) {
+          if (gen === loadGenRef.current) {
+            setLoadError(err instanceof Error ? err.message : 'フレームの展開に失敗しました');
+          }
+          return false;
+        } finally {
+          if (gen === loadGenRef.current) {
+            isLoadingFrameRef.current = false;
+            setLoading(false);
+          }
+        }
+      }
+
+      if (gen !== loadGenRef.current) return false;
+
+      let anchors = getCachedLabelAnchors(frameMeta.id);
+      if (!anchors && showFactionNamesRef.current && rawForLabels) {
+        const result = await computeAnchorsFromRaw(rawForLabels, cached.boardWidth, cached.boardHeight);
+        if (!result || gen !== loadGenRef.current) return false;
+        anchors = result;
+        setCachedLabelAnchors(frameMeta.id, anchors);
+      }
+
+      currentFrameIdRef.current = frameMeta.id;
+      currentGpuRef.current = {
+        gpu: cached.gpu,
+        boardWidth: cached.boardWidth,
+        boardHeight: cached.boardHeight,
+      };
+      currentAnchorsRef.current = showFactionNamesRef.current ? (anchors ?? []) : [];
+      labelDirtyRef.current = true;
+      setLoadError(null);
+      const frameRules = resolveTimelapseFrameRenderRules(frameMeta, meta);
+      renderer.maxLayers = frameRules.maxLayers;
+      renderer.assimilationRequiredTicks = frameRules.assimilationRequiredTicks;
+      renderer.updateFactionMetadata(
+        resolveTimelapseFactionsForFrame(meta.factions, frameMeta.id),
+        0,
+        new Set()
+      );
+      renderer.uploadFullBoard(cached.gpu, cached.boardWidth, undefined, cached.boardHeight);
+
+      if (showLeaderboardRef.current) {
+        setLeaderboardState(
+          resolveTimelapseLeaderboardState(
+            leaderboardCacheRef.current,
+            meta.frames,
+            idx,
+            cached.gpu,
+            cached.boardWidth,
+            cached.boardHeight
+          )
+        );
+      }
+      return true;
+    },
+    [frameBase64List, meta.assimilation_required_ticks, meta.frames, meta.max_layers, reconstructor]
+  );
+
+  useEffect(() => {
+    const frameKey = `${meta.frames[index]?.id ?? 'none'}:${index}`;
+    let cancelled = false;
+    const startedAt = performance.now();
+    setLoadedState(null);
+    setLoadFailed(false);
+
+    void (async () => {
+      const ok = await showFrameAt(index);
+      if (cancelled) return;
+      if (!ok) {
+        setLoadFailed(true);
+        setPlaying(false);
+        return;
+      }
+      setLoadFailed(false);
+      setLoadedState({ key: frameKey, startedAt });
+    })();
+
+    return () => {
+      cancelled = true;
+      loadGenRef.current++;
+      labels.cancel();
+    };
+  }, [index, retrySeq, meta.frames, showFrameAt]);
+
+  // リーダーボードを非表示→表示へ切り替えた際、現在表示中フレームの集計を遅延反映する
+  useEffect(() => {
+    if (!showLeaderboard) return;
+    const gpuEntry = currentGpuRef.current;
+    const frameId = currentFrameIdRef.current;
+    if (!gpuEntry || frameId === null) return;
+    const idx = meta.frames.findIndex((f) => f.id === frameId);
+    if (idx < 0) return;
+    setLeaderboardState(
+      resolveTimelapseLeaderboardState(
+        leaderboardCacheRef.current,
+        meta.frames,
+        idx,
+        gpuEntry.gpu,
+        gpuEntry.boardWidth,
+        gpuEntry.boardHeight
+      )
+    );
+  }, [showLeaderboard, meta.frames]);
+
+  useTimelapseTimer(
+    playing && glContextStatus === 'ok' && glRenderReady,
+    speed,
+    meta.frames,
+    index,
+    loadedState,
+    setPlaying,
+    setIndex,
+    playbackGenRef
+  );
+
+  const controls = useMemo(
+    () => createTimelapseControls(
+      meta.frames.length, index, playing, loadFailed, setIndex, setPlaying,
+      () => setRetrySeq((n) => n + 1),
+      invalidatePlayback
+    ),
+    [meta.frames.length, index, playing, loadFailed, invalidatePlayback]
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (shortcutsOpen) {
+          setShortcutsOpen(false);
+        }
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      const action = resolveTimelapseKeyAction(e, { standaloneMode: true });
+      if (!action) return;
+      if (controls.handleKey(action)) {
+        e.preventDefault();
+        return;
+      }
+      switch (action.type) {
+        case 'stepSpeed':
+          e.preventDefault();
+          setSpeed((s) => stepTimelapseSpeed(s, action.delta));
+          break;
+        case 'toggleLeaderboard':
+          e.preventDefault();
+          setShowLeaderboard((v) => !v);
+          break;
+        case 'toggleFactionNames':
+          e.preventDefault();
+          setShowFactionNames((v) => !v);
+          break;
+        case 'toggleShortcuts':
+          e.preventDefault();
+          setShortcutsOpen((v) => !v);
+          break;
+        case 'fitBoard':
+          rendererRef.current?.fitBoard();
+          break;
+        case 'zoom':
+          e.preventDefault();
+          rendererRef.current?.zoomAt(window.innerWidth / 2, window.innerHeight / 2, action.factor);
+          break;
+        case 'selectOverlayMode':
+          if (action.mode === 0 || action.mode === 1 || action.mode === 2) {
+            setOverlayMode(action.mode);
+          }
+          break;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [controls, shortcutsOpen]);
+
+  // ポインタ / ピンチ / ホイールによるカメラ操作
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const dragPointerRef = useRef<{ pointerId: number; lastX: number; lastY: number } | null>(null);
+  const pinchRef = useRef<PinchState | null>(null);
+
+  const handlePointerDown = (e: PointerEvent) => {
+    if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) return;
+    if (e.pointerType === 'mouse' && e.button === 1) {
+      e.preventDefault();
+    }
+    try {
+      (e.currentTarget as HTMLElement | null)?.setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore
+    }
+    const pointers = activePointersRef.current;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) {
+      pinchRef.current = computePinchState(pointers);
+      dragPointerRef.current = null;
+      setIsDragging(true);
+      return;
+    }
+    if (pointers.size === 1) {
+      dragPointerRef.current = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
+      setIsDragging(true);
+    }
+  };
+
+  const handlePointerMove = (e: PointerEvent) => {
+    const pointers = activePointersRef.current;
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+
+    if (pointers.size >= 2 && pinchRef.current) {
+      pinchRef.current = movePinch(renderer, pointers, pinchRef.current);
+      return;
+    }
+
+    const drag = dragPointerRef.current;
+    if (drag && drag.pointerId === e.pointerId) {
+      renderer.panBy(e.clientX - drag.lastX, e.clientY - drag.lastY);
+      drag.lastX = e.clientX;
+      drag.lastY = e.clientY;
+    }
+  };
+
+  const handlePointerEnd = (e: PointerEvent) => {
+    const pointers = activePointersRef.current;
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) {
+      pinchRef.current = null;
+    }
+    if (pointers.size === 1) {
+      const [remainId, pt] = Array.from(pointers.entries())[0];
+      dragPointerRef.current = { pointerId: remainId, lastX: pt.x, lastY: pt.y };
+    } else if (pointers.size === 0) {
+      dragPointerRef.current = null;
+      setIsDragging(false);
+    }
+  };
+
+  const handleWheel = (e: WheelEvent) => {
+    e.preventDefault();
+    const factor = computeWheelZoomFactor(e.deltaY, e.deltaMode, e.ctrlKey);
+    if (factor === null) return;
+    rendererRef.current?.zoomAt(e.clientX, e.clientY, factor);
+  };
+
+  if (glError) {
+    return <WebGlUnsupportedView glError={glError} />;
+  }
+
+  return (
+    <div class="viewport">
+      <canvas
+        ref={canvasRef}
+        class={`board-canvas ${isDragging ? 'dragging' : ''}`}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
+        onLostPointerCapture={handlePointerEnd}
+        onWheel={handleWheel}
+        onContextMenu={(e) => e.preventDefault()}
+      />
+      <canvas ref={labelCanvasRef} class="label-canvas" />
+      <BoardViewportOverlays
+        glContextStatus={glContextStatus}
+        boardLoaded={true}
+        timelapseMode={true}
+        metadataError={loadError}
+        allowToolbarInteraction={true}
+        onRetryMetadata={() => setRetrySeq((n) => n + 1)}
+        onSkipToNextKeyframe={(() => {
+          const nextKf = findNextKeyframeIndex(meta.frames, index);
+          return nextKf !== null
+            ? () => {
+                setLoadError(null);
+                controls.bar.onSeekIndex(nextKf);
+              }
+            : null;
+        })()}
+      />
+
+      {overlayMode === 2 && (
+        <div class="standalone-overlay-legend" aria-label="重ね塗り層数凡例">
+          <span class="legend-title">層数:</span>
+          <span>
+            <span class="color-dot" style={{ background: '#33b87a' }} /> 1層 →{' '}
+            <span class="color-dot" style={{ background: '#f5d633' }} /> 中間 →{' '}
+            <span class="color-dot" style={{ background: '#e6145c' }} /> 最大層
+          </span>
+        </div>
+      )}
+
+      {showLeaderboard && (
+        <TimelapseLeaderboard
+          standaloneMode={true}
+          current={leaderboardState?.current ?? null}
+          prev={leaderboardState?.prev ?? null}
+          factionMap={factionMap}
+          frameId={leaderboardState?.frameId ?? null}
+          tickNumber={leaderboardState?.tickNumber}
+          onClose={() => setShowLeaderboard(false)}
+        />
+      )}
+
+      <TimelapseBar
+        standaloneMode={true}
+        seasonId={meta.season_number ?? meta.season_id}
+        timelapseFrames={meta.frames}
+        timelapseIndex={index}
+        timelapsePlaying={playing}
+        timelapseSpeed={speed}
+        timelapseLoading={loading}
+        timelapseLoadFailed={loadFailed}
+        {...controls.bar}
+        overlayMode={overlayMode}
+        showFactionNames={showFactionNames}
+        showLeaderboard={showLeaderboard}
+        shortcutsOpen={shortcutsOpen}
+        onSelectOverlayMode={(mode) => setOverlayMode(mode)}
+        onToggleShowFactionNames={setShowFactionNames}
+        onToggleShowLeaderboard={setShowLeaderboard}
+        onToggleShortcuts={setShortcutsOpen}
+        onFitBoard={() => rendererRef.current?.fitBoard()}
+        onSelectSpeed={setSpeed}
+      />
+    </div>
+  );
+}
+
+function bootstrap() {
+  injectStandaloneStyles();
+  const root = document.getElementById('app');
+  if (!root) return;
+
+  if (typeof DecompressionStream === 'undefined') {
+    render(
+      <UnsupportedEnvironmentView message="このタイムラプスの再生には DecompressionStream (gzip) に対応したモダンブラウザ（Chrome / Edge / Firefox / Safari の最新版）が必要です。" />,
+      root
+    );
+    return;
+  }
+
+  try {
+    const { meta, frameBase64List } = loadEmbeddedData();
+    render(<StandaloneTimelapseApp meta={meta} frameBase64List={frameBase64List} />, root);
+  } catch (err) {
+    render(
+      <UnsupportedEnvironmentView
+        message={err instanceof Error ? err.message : 'タイムラプスデータの読み込みに失敗しました'}
+      />,
+      root
+    );
+  }
+}
+
+bootstrap();

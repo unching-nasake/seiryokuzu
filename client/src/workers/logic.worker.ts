@@ -1,0 +1,1543 @@
+import { captureAutoPaint, type CaptureRequest } from './captureAutoPaint';
+import {
+  applyAttackDiscount,
+  buildEncirclementTicksMap,
+  buildWarAdjacencyMap,
+  clearEncirclementFactionCache,
+  clearEncirclementFactionCaches,
+  computeEffectiveEncirclementDiscountPct,
+  createEncirclementScanCache,
+  EncirclementScanCache,
+  EncirclementTicksMap,
+  findNearestOverseasCoastalCells,
+  getCellEncirclementTicks,
+  isCellEncircled,
+  pruneEncirclementTicksOnCellBytes,
+} from '../shared/encirclement';
+import { AllianceSupport, SeaSupplySupport, supportedDistance } from '../shared/diplomacy';
+import { computeFactionLabelAnchors } from '../shared/factionLabels';
+
+let cachedInspectWarPairsKey = '';
+let cachedInspectWarAdjMap: Map<number, Set<number>> = new Map();
+
+function getCachedWarAdjacencyMap(pairs: Array<[number, number]>): Map<number, Set<number>> {
+  let key = `${pairs.length}:`;
+  for (let i = 0; i < pairs.length; i++) {
+    key += `${pairs[i][0]},${pairs[i][1]};`;
+  }
+  if (key !== cachedInspectWarPairsKey) {
+    cachedInspectWarPairsKey = key;
+    cachedInspectWarAdjMap = buildWarAdjacencyMap(pairs);
+  }
+  return cachedInspectWarAdjMap;
+}
+import {
+  computeActionCost,
+  computeCoreDistanceAddedAp,
+  computeEnemyCaptureCost,
+  computeOverseasCoastalCoreDistance,
+  DEFAULT_COST_CONFIG,
+  ENEMY_REQUIRES_ADJACENCY_REASON,
+  MultiSelectCell,
+  MultiSelectPlan,
+  planMultiSelectExecution,
+} from '../shared/multiPaint';
+import {
+  ActionMode,
+  CELL_BYTES,
+  CostConfig,
+  DEFAULT_BOARD_SIZE,
+  DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS,
+  FactionClusterAnchor,
+  FALLBACK_PATCH_STRIDE,
+  HoverInfo,
+  MAX_LAYERS,
+  PALETTE_SIZE,
+  readCellAssimilationTicks,
+  readCellOldCoreTtl,
+} from '../shared/protocol';
+import { MAX_BOARD_SIZE, sabLoadSeq, sabTrySnapshotRead } from '../shared/sab';
+import {
+  CHUNK_SIZE,
+  findNearestOwnedDistanceInChunks,
+  LogicChunkIndex,
+} from './logicChunkIndex';
+
+interface InitMsg {
+  type: 'init';
+  boardWidth: number;
+  boardHeight: number;
+  rawCellsBuffer?: SharedArrayBuffer | ArrayBuffer;
+  ctrlBuffer?: SharedArrayBuffer;
+  skipInitialLabels?: boolean;
+  labelGen?: number;
+}
+
+interface PatchFallbackMsg {
+  type: 'patchFallback';
+  boardWidth: number;
+  boardHeight: number;
+  count: number;
+  patchBytes: ArrayBuffer;
+  boardVersion?: number;
+  preserveEncirclementTicks?: boolean;
+}
+
+interface PatchSabDirtyMsg {
+  type: 'patchSabDirty';
+  boardWidth: number;
+  boardHeight: number;
+  dirtyCells: ArrayBuffer;
+  writtenSeq?: number;
+  boardVersion?: number;
+  preserveEncirclementTicks?: boolean;
+}
+
+interface InspectMsg {
+  type: 'inspect';
+  requestId: number;
+  slot?: 'hover' | 'selected' | 'pendingWar';
+  x: number;
+  y: number;
+  myFactionId: number;
+  isLoggedIn?: boolean;
+  mode: ActionMode;
+  selectedColorId: number;
+  support?: AllianceSupport;
+  seaSupplySupport?: SeaSupplySupport;
+  allianceGroups?: number[][];
+  warFactionIds: number[];
+  allWarPairs?: Array<[number, number]>;
+  encirclementCaptureTicks?: number;
+  truceFactions?: Array<{ factionId: number; remainingTicks: number }>;
+  protectedFactions?: Array<{ factionId: number; remainingTicks: number }>;
+  canDeclareWar: boolean;
+  canRecolor: boolean;
+  phase: 'preparation' | 'active' | 'frozen';
+  costConfig?: CostConfig;
+  maxLayers?: number;
+}
+
+interface RecomputeLabelsMsg {
+  type: 'recomputeLabels';
+  labelGen?: number;
+}
+
+interface ComputeLabelsFromSnapshotMsg {
+  type: 'computeLabelsFromSnapshot';
+  boardWidth: number;
+  boardHeight: number;
+  rawCellsBuffer: ArrayBuffer;
+  labelGen?: number;
+}
+
+interface PlanMultiSelectMsg {
+  type: 'planMultiSelect';
+  requestId: number;
+  cells: MultiSelectCell[];
+  myFactionId: number;
+  isLoggedIn?: boolean;
+  mode: ActionMode;
+  selectedColorId: number;
+  support?: AllianceSupport;
+  seaSupplySupport?: SeaSupplySupport;
+  allianceGroups?: number[][];
+  warFactionIds: number[];
+  allWarPairs?: Array<[number, number]>;
+  encirclementCaptureTicks?: number;
+  truceFactions?: Array<{ factionId: number; remainingTicks: number }>;
+  protectedFactions?: Array<{ factionId: number; remainingTicks: number }>;
+  canDeclareWar: boolean;
+  canRecolor: boolean;
+  phase: 'preparation' | 'active' | 'frozen';
+  costConfig?: CostConfig;
+  maxLayers?: number;
+  targetLayers?: number | null;
+  initialCoreRemaining?: number;
+  oldCoreTtlTicks?: number;
+  availableAp: number;
+  initialDiscountDebtX100?: number;
+  discountDebtKnown?: boolean;
+}
+
+interface InvalidateSabCacheMsg {
+  type: 'invalidateSabCache';
+  resetTerrain?: boolean;
+  clearEncirclementTicks?: boolean;
+}
+
+interface SetEncirclementTicksMsg {
+  type: 'setEncirclementTicks';
+  cells: Array<[number, number, number]>;
+  boardVersion?: number;
+}
+
+type LogicInbound =
+  | { type: 'captureAutoPaint'; params: CaptureRequest; reply: MessagePort }
+  | InitMsg
+  | { type: 'setSeaSupplySupport'; support: SeaSupplySupport | undefined }
+  | PatchFallbackMsg
+  | { type: 'repackOnly'; writtenSeq: number }
+  | PatchSabDirtyMsg
+  | InvalidateSabCacheMsg
+  | SetEncirclementTicksMsg
+  | InspectMsg
+  | RecomputeLabelsMsg
+  | ComputeLabelsFromSnapshotMsg
+  | PlanMultiSelectMsg;
+
+// 送信側は Worker 単位で同期するため、盤面の再初期化でも維持する。
+let seaSupplySupport: SeaSupplySupport | undefined;
+let boardWidth = DEFAULT_BOARD_SIZE;
+let boardHeight = DEFAULT_BOARD_SIZE;
+let rawCells: Uint8Array<ArrayBufferLike> | null = null;
+let ctrl: Int32Array | undefined;
+let cachedSnapshot = new Uint8Array(0);
+let spareSnapshot = new Uint8Array(0);
+let lastSnapshotSeq = -1;
+const chunkIndex = new LogicChunkIndex(CHUNK_SIZE);
+let encirclementCache: EncirclementScanCache | null = null;
+let encirclementTicksMap: EncirclementTicksMap = new Map();
+let encirclementTicksBoardVersion: number | null = null;
+let cachedVisited = new Uint8Array(0);
+let cachedQueue = new Int32Array(0);
+
+function shouldPreserveEncirclementTicks(
+  preserveFlag?: boolean,
+  diffBoardVersion?: number
+): boolean {
+  if (preserveFlag) return true;
+  if (
+    encirclementTicksBoardVersion !== null &&
+    typeof diffBoardVersion === 'number' &&
+    Number.isFinite(diffBoardVersion) &&
+    diffBoardVersion <= encirclementTicksBoardVersion
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function getEncirclementCache(bw: number, bh: number = bw): EncirclementScanCache {
+  if (
+    !encirclementCache ||
+    encirclementCache.boardWidth !== bw ||
+    encirclementCache.boardHeight !== bh
+  ) {
+    encirclementCache = createEncirclementScanCache(bw, bh);
+    encirclementCache.resolveChunkIndex = (cells, width, height) => {
+      chunkIndex.ensure(cells, width, height);
+      return {
+        chunkSize: CHUNK_SIZE,
+        chunksX: Math.ceil(width / CHUNK_SIZE),
+        factionChunks: chunkIndex.factionChunks,
+        factionCoreChunks: chunkIndex.factionCoreChunks,
+      };
+    };
+  }
+  return encirclementCache;
+}
+
+/** 盤面座標が有効な整数範囲内か判定 */
+function isValidCoord(
+  x: number,
+  y: number,
+  bw: number = boardWidth,
+  bh: number = boardHeight
+): boolean {
+  return Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < bw && y < bh;
+}
+
+/** SAB モード時は SeqLock 下でローカルバッファへスナップショットコピーを取得する（更新がなければキャッシュ再利用、失敗時は null） */
+function acquireReadableCells(
+  targetCells: Uint8Array<ArrayBufferLike>,
+  expectedBytes: number,
+  allowRecentCache = false
+): Uint8Array<ArrayBufferLike> | null {
+  if (targetCells.length < expectedBytes) return null;
+  if (!ctrl || targetCells !== rawCells) {
+    return targetCells;
+  }
+  const curSeq = sabLoadSeq(ctrl);
+  if ((curSeq & 1) === 0 && curSeq === lastSnapshotSeq && cachedSnapshot.length === targetCells.length) {
+    return cachedSnapshot;
+  }
+  // 高頻度差分下の inspect では直近のキャッシュ（patchSabDirty で逐次同期中）を再利用し、8MB全コピーと索引全再構築の連発を防ぐ
+  if (
+    allowRecentCache &&
+    lastSnapshotSeq >= 0 &&
+    cachedSnapshot.length === targetCells.length &&
+    curSeq >= lastSnapshotSeq &&
+    curSeq - lastSnapshotSeq <= 16
+  ) {
+    return cachedSnapshot;
+  }
+  if (spareSnapshot.length !== targetCells.length) {
+    spareSnapshot = new Uint8Array(targetCells.length);
+  }
+  const res = sabTrySnapshotRead(ctrl, () => {
+    const seq = sabLoadSeq(ctrl);
+    spareSnapshot.set(targetCells);
+    return seq;
+  }, 4);
+  if (!res.ok) return null;
+  const previous = cachedSnapshot;
+  cachedSnapshot = spareSnapshot;
+  spareSnapshot = previous;
+  lastSnapshotSeq = res.value;
+  chunkIndex.valid = false;
+  clearEncirclementFactionCaches(encirclementCache);
+  return cachedSnapshot;
+}
+
+interface CellSnapshot {
+  terrain: number;
+  colorId: number;
+  layers: number;
+  isCore: boolean;
+  assimilationTicks: number;
+  oldCoreTtl: number;
+  factionId: number;
+  oldCoreFaction: number;
+  adjacent: boolean;
+  adjacentCore: boolean;
+}
+
+/** 対象セルと8近傍のみを軽量に読み取る（SeqLock 内での呼び出し用） */
+function readCellSnapshot(
+  cells: Uint8Array<ArrayBufferLike>,
+  bw: number,
+  bh: number,
+  x: number,
+  y: number,
+  myFactionId: number,
+  support?: AllianceSupport
+): CellSnapshot | null {
+  if (!isValidCoord(x, y, bw, bh)) return null;
+  const off = (y * bw + x) * CELL_BYTES;
+  if (off < 0 || off + CELL_BYTES > cells.length) return null;
+
+  const terrain = cells[off] & 0x01;
+  const colorId = cells[off + 1];
+  const layers = cells[off + 2];
+  const flags = cells[off + 3];
+  const isCore = (flags & 0x01) !== 0;
+  const assimilationTicks = readCellAssimilationTicks(cells, off);
+  const oldCoreTtl = readCellOldCoreTtl(cells, off);
+  const factionId = cells[off + 4] | (cells[off + 5] << 8);
+  const oldCoreFaction = cells[off + 6] | (cells[off + 7] << 8);
+
+  let adjacent = false;
+  let adjacentCore = false;
+  if (myFactionId > 0) {
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = x + dx;
+        const ny = y + dy;
+        if (!isValidCoord(nx, ny, bw, bh)) continue;
+        const nOff = (ny * bw + nx) * CELL_BYTES;
+        if (nOff < 0 || nOff + CELL_BYTES > cells.length) continue;
+        const owner = cells[nOff + 4] | (cells[nOff + 5] << 8);
+        if (owner === myFactionId || (factionId !== 0 && support?.allies[factionId]?.includes(owner))) {
+          adjacent = true;
+          if ((cells[nOff] & 0x01) === 1 && (cells[nOff + 3] & 0x01) !== 0) {
+            adjacentCore = true;
+            break;
+          }
+        }
+      }
+      if (adjacentCore) break;
+    }
+  }
+
+  return {
+    terrain,
+    colorId,
+    layers,
+    isCore,
+    assimilationTicks,
+    oldCoreTtl,
+    factionId,
+    oldCoreFaction,
+    adjacent,
+    adjacentCore,
+  };
+}
+
+/** 対象勢力が盤面上に1マス以上の領土を保有しているか (O(1)) */
+function hasAnyFactionCell(
+  cells: Uint8Array<ArrayBufferLike>,
+  bw: number,
+  bh: number,
+  fid: number
+): boolean {
+  if (fid <= 0 || cells.length < bw * bh * CELL_BYTES) return false;
+  chunkIndex.ensure(cells, bw, bh);
+  const ownedChunks = chunkIndex.factionChunks.get(fid);
+  return Boolean(ownedChunks && ownedChunks.size > 0);
+}
+
+/** 指定セルから最も近い自勢力マス／中核マスまでのチェビシェフ距離（保有チャンクのみ距離順走査＋枝刈り、なしは -1） */
+function nearestOwnedDistance(
+  cells: Uint8Array<ArrayBufferLike>,
+  bw: number,
+  bh: number,
+  x: number,
+  y: number,
+  fid: number,
+  coreOnly: boolean,
+  cutoff?: number
+): number {
+  if (fid <= 0 || cells.length < bw * bh * CELL_BYTES) return -1;
+  chunkIndex.ensure(cells, bw, bh);
+  const ownedChunks = coreOnly
+    ? chunkIndex.factionCoreChunks.get(fid)
+    : chunkIndex.factionChunks.get(fid);
+  return findNearestOwnedDistanceInChunks(
+    cells,
+    bw,
+    x,
+    y,
+    fid,
+    ownedChunks,
+    coreOnly,
+    CHUNK_SIZE,
+    cutoff,
+    bh
+  );
+}
+
+/** 指定セルから最も近い自勢力マスまでのチェビシェフ距離 */
+function nearestFactionDistance(
+  cells: Uint8Array<ArrayBufferLike>,
+  bw: number,
+  bh: number,
+  x: number,
+  y: number,
+  fid: number
+): number {
+  return nearestOwnedDistance(cells, bw, bh, x, y, fid, false);
+}
+
+/** 指定セルから最も近い自勢力中核マスまでのチェビシェフ距離 */
+function nearestCoreDistance(
+  cells: Uint8Array<ArrayBufferLike>,
+  bw: number,
+  bh: number,
+  x: number,
+  y: number,
+  fid: number,
+  cutoff?: number
+): number {
+  return nearestOwnedDistance(cells, bw, bh, x, y, fid, true, cutoff);
+}
+
+function computeCoreDistancePenalty(
+  cells: Uint8Array<ArrayBufferLike>,
+  bw: number,
+  bh: number,
+  x: number,
+  y: number,
+  fid: number,
+  cfg: CostConfig,
+  allies?: number[]
+): { addedAp: number; distance: number } {
+  const rate = cfg.core_distance_rate ?? DEFAULT_COST_CONFIG.core_distance_rate;
+  const threshold = cfg.core_distance_threshold ?? DEFAULT_COST_CONFIG.core_distance_threshold;
+  if (rate <= 0) {
+    return { addedAp: 0, distance: 0 };
+  }
+  const nearest = supportedDistance(fid, allies, id => nearestCoreDistance(cells, bw, bh, x, y, id, threshold));
+  return computeCoreDistanceAddedAp(nearest, cfg);
+}
+
+type InspectCellResult =
+  | { status: 'ok'; info: HoverInfo | null }
+  | { status: 'busy' };
+
+function inspectCell(msg: InspectMsg): InspectCellResult {
+  if (!rawCells) return { status: 'ok', info: null };
+  const { x, y, myFactionId, isLoggedIn, mode, selectedColorId, warFactionIds, canDeclareWar, canRecolor, phase } = msg;
+  const bw = boardWidth;
+  const bh = boardHeight;
+  if (!Number.isInteger(bw) || bw < 1 || !Number.isInteger(bh) || bh < 1 || !isValidCoord(x, y, bw, bh)) {
+    return { status: 'ok', info: null };
+  }
+  const expectedBoardBytes = bw * bh * CELL_BYTES;
+
+  const cellsRef = rawCells;
+  // 対象セルと8近傍のみを軽量に SeqLock 下で読み取る
+  const snapRes = sabTrySnapshotRead(ctrl, () =>
+    readCellSnapshot(cellsRef, bw, bh, x, y, myFactionId, msg.support)
+  );
+  // SeqLock 競合時は前回表示を維持するため busy として通知する
+  if (!snapRes.ok) return { status: 'busy' };
+  if (!snapRes.value) return { status: 'ok', info: null };
+
+  let snap = snapRes.value;
+  const allies = msg.support?.allies[snap.factionId];
+  const cfg: CostConfig = { ...DEFAULT_COST_CONFIG, ...(msg.costConfig ?? {}) };
+  let isEnclave = myFactionId > 0 && snap.factionId !== myFactionId && !snap.adjacent;
+
+  let canExecute = false;
+  let actionLabel = '閲覧のみ';
+  let costAp = 0;
+  let coreDistance = 0;
+  let coreDistanceAddedAp = 0;
+  let encirclementBonusPct = 0;
+  let costBeforeDiscount = 0;
+  let needsWarConfirm = false;
+  let blockedReason = '';
+
+  if (snap.terrain === 0) {
+    actionLabel = '海域';
+    blockedReason = '海マスは塗れません';
+  } else if (phase !== 'active') {
+    actionLabel = phase === 'preparation' ? '準備フェーズ' : '凍結フェーズ';
+    blockedReason = phase === 'preparation' ? '開催開始まで塗れません' : 'シーズン終了・閲覧専用';
+  } else if (myFactionId <= 0) {
+    if (isLoggedIn === false) {
+      actionLabel = 'ログインが必要です';
+      blockedReason = 'ログインして勢力を設立または参加してください';
+    } else if (snap.factionId === 0) {
+      if (snap.oldCoreFaction > 0 && snap.oldCoreTtl > 0) {
+        actionLabel = '他勢力の旧中核跡';
+        blockedReason = '旧中核履歴が残っている空き地には勢力を設立できません';
+        isEnclave = false;
+        canExecute = false;
+      } else {
+        // 勢力設立時の最初の1マス目は飛び地判定せず通常の塗り基本コストで塗れる
+        actionLabel = '空き地に勢力を設立';
+        costAp = cfg.claim_cost;
+        isEnclave = false;
+        canExecute = true;
+      }
+    } else {
+      actionLabel = '既存勢力の領土';
+      blockedReason = 'この勢力に参加、または空き地を選んで勢力を設立できます';
+    }
+  } else if (mode === 1) {
+    actionLabel = 'マス色変更';
+    if (!canRecolor) {
+      blockedReason = '所属勢力でマス色変更権限がありません';
+    } else if (!Number.isInteger(selectedColorId) || selectedColorId < 0 || selectedColorId >= PALETTE_SIZE) {
+      blockedReason = '無効な色が選択されています';
+    } else if (snap.factionId !== myFactionId) {
+      blockedReason = '自勢力のマスのみ色変更可能です';
+    } else if (snap.colorId === selectedColorId) {
+      blockedReason = '現在と同じ色です';
+    } else {
+      canExecute = true;
+      costAp = 0;
+    }
+  } else {
+    if (snap.factionId === 0) {
+      actionLabel = isEnclave ? '空き地を塗る（飛び地）' : '空き地を塗る';
+      const needsCoreScan =
+        cfg.core_distance_rate > 0 && !(cfg.core_distance_threshold >= 1 && snap.adjacentCore);
+      if (isEnclave || needsCoreScan) {
+        // 領土0勢力判定・中核距離計算は SeqLock 外のローカルスナップショット上で実行する
+        let scanCells = acquireReadableCells(cellsRef, expectedBoardBytes, true);
+        if (!scanCells) {
+          return cellsRef.length < expectedBoardBytes
+            ? { status: 'ok', info: null }
+            : { status: 'busy' };
+        }
+        let snap2 = readCellSnapshot(scanCells, bw, bh, x, y, myFactionId, msg.support);
+        if (
+          !snap2 ||
+          snap2.terrain === 0 ||
+          snap2.factionId !== 0 ||
+          snap2.adjacent !== snap.adjacent ||
+          snap2.oldCoreFaction !== snap.oldCoreFaction ||
+          snap2.oldCoreTtl !== snap.oldCoreTtl
+        ) {
+          // 直近キャッシュが古い可能性があるため、1回だけ強制再読込して再検証する
+          scanCells = acquireReadableCells(cellsRef, expectedBoardBytes, false);
+          if (!scanCells) {
+            return cellsRef.length < expectedBoardBytes
+              ? { status: 'ok', info: null }
+              : { status: 'busy' };
+          }
+          snap2 = readCellSnapshot(scanCells, bw, bh, x, y, myFactionId, msg.support);
+          if (
+            !snap2 ||
+            snap2.terrain === 0 ||
+            snap2.factionId !== 0 ||
+            snap2.adjacent !== snap.adjacent ||
+            snap2.oldCoreFaction !== snap.oldCoreFaction ||
+            snap2.oldCoreTtl !== snap.oldCoreTtl
+          ) {
+            return { status: 'busy' };
+          }
+        }
+        snap = snap2;
+        isEnclave = !snap.adjacent && hasAnyFactionCell(scanCells, bw, bh, myFactionId);
+        if (!isEnclave) {
+          actionLabel = '空き地を塗る';
+        }
+        const coreRes = computeCoreDistancePenalty(scanCells, bw, bh, x, y, myFactionId, cfg, allies);
+        coreDistance = coreRes.distance;
+        const costWithoutCore = computeActionCost(cfg.claim_cost, 0);
+        costAp = computeActionCost(cfg.claim_cost, coreRes.addedAp);
+        coreDistanceAddedAp = Math.max(0, costAp - costWithoutCore);
+      } else {
+        costAp = cfg.claim_cost;
+      }
+      canExecute = true;
+    } else if (snap.factionId === myFactionId) {
+      const maxLayers = msg.maxLayers ?? MAX_LAYERS;
+      actionLabel = '重ね塗り';
+      if (snap.layers >= maxLayers) {
+        blockedReason = `最大${maxLayers}層に到達しています`;
+      } else {
+        costAp = cfg.reinforce_cost;
+        canExecute = true;
+      }
+    } else if (msg.support?.allies[0].includes(snap.factionId)) {
+      blockedReason = '同盟国は攻撃できません';
+    } else if (msg.support?.invitations.includes(snap.factionId) && !warFactionIds.includes(snap.factionId)) {
+      blockedReason = '勢力主・副主が「戦争・停戦」から参戦できます';
+    } else {
+      actionLabel = snap.isCore ? '相手の中核を奪う' : '相手の占領地を奪う';
+      const slot = resolveInspectSlot(msg);
+      const requireFreshOverseas = slot === 'selected' || slot === 'pendingWar';
+      let preloadedScanCells: Uint8Array | null = null;
+      let canCaptureEnemy = snap.adjacent;
+      let overseasPortsInfo: { dist: number; ports: Array<{ x: number; y: number }> } | null = null;
+      if (!canCaptureEnemy) {
+        const scanCells = acquireReadableCells(
+          cellsRef,
+          expectedBoardBytes,
+          !requireFreshOverseas
+        );
+        if (!scanCells) {
+          return cellsRef.length < expectedBoardBytes
+            ? { status: 'ok', info: null }
+            : { status: 'busy' };
+        }
+        preloadedScanCells = scanCells;
+        overseasPortsInfo = findNearestOverseasCoastalCells(
+          scanCells,
+          bw,
+          x,
+          y,
+          myFactionId,
+          getEncirclementCache(bw, bh),
+          undefined,
+          bh, allies
+        );
+        // 直前の港取得が未反映の古いキャッシュで非到達と出た場合は最新スナップショットで 1 回再確認する
+        if (
+          !requireFreshOverseas &&
+          overseasPortsInfo === null &&
+          ctrl &&
+          sabLoadSeq(ctrl) !== lastSnapshotSeq
+        ) {
+          const freshCells = acquireReadableCells(cellsRef, expectedBoardBytes, false);
+          if (!freshCells) {
+            return { status: 'busy' };
+          }
+          preloadedScanCells = freshCells;
+          overseasPortsInfo = findNearestOverseasCoastalCells(
+            freshCells,
+            bw,
+            x,
+            y,
+            myFactionId,
+            getEncirclementCache(bw, bh),
+            undefined,
+            bh, allies
+          );
+        }
+        // 対象セルと港判定を同一の確定スナップショット上で一致させる
+        if (requireFreshOverseas || (ctrl && preloadedScanCells !== null)) {
+          const snapFromScan = readCellSnapshot(
+            preloadedScanCells,
+            bw,
+            bh,
+            x,
+            y,
+            myFactionId,
+            msg.support
+          );
+          const snapChanged =
+            !snapFromScan ||
+            snapFromScan.terrain === 0 ||
+            snapFromScan.factionId === 0 ||
+            snapFromScan.factionId === myFactionId ||
+            snapFromScan.factionId !== snap.factionId ||
+            snapFromScan.layers !== snap.layers ||
+            snapFromScan.isCore !== snap.isCore ||
+            snapFromScan.adjacent !== snap.adjacent;
+          if (snapChanged) {
+            if (!requireFreshOverseas && ctrl && sabLoadSeq(ctrl) !== lastSnapshotSeq) {
+              const freshCells = acquireReadableCells(cellsRef, expectedBoardBytes, false);
+              if (!freshCells) {
+                return { status: 'busy' };
+              }
+              preloadedScanCells = freshCells;
+              const freshSnap = readCellSnapshot(
+                freshCells,
+                bw,
+                bh,
+                x,
+                y,
+                myFactionId,
+                msg.support
+              );
+              if (
+                !freshSnap ||
+                freshSnap.terrain === 0 ||
+                freshSnap.factionId === 0 ||
+                freshSnap.factionId === myFactionId ||
+                freshSnap.factionId !== snap.factionId ||
+                freshSnap.layers !== snap.layers ||
+                freshSnap.isCore !== snap.isCore ||
+                freshSnap.adjacent !== snap.adjacent
+              ) {
+                return { status: 'busy' };
+              }
+              snap = freshSnap;
+              overseasPortsInfo = findNearestOverseasCoastalCells(
+                freshCells,
+                bw,
+                x,
+                y,
+                myFactionId,
+                getEncirclementCache(bw, bh),
+                undefined,
+                bh, allies
+              );
+            } else {
+              return { status: 'busy' };
+            }
+          } else {
+            snap = snapFromScan;
+          }
+        }
+        canCaptureEnemy = overseasPortsInfo !== null;
+      }
+      if (!canCaptureEnemy) {
+        isEnclave = false;
+        costAp = 0;
+        needsWarConfirm = false;
+        canExecute = false;
+        blockedReason = ENEMY_REQUIRES_ADJACENCY_REASON;
+      } else {
+        isEnclave = !snap.adjacent;
+        const needsCoreScan =
+          cfg.core_distance_rate > 0 && !(cfg.core_distance_threshold >= 1 && snap.adjacentCore);
+        const atWar = warFactionIds.includes(snap.factionId);
+        const encDiscountPct = Math.max(
+          0,
+          Math.trunc(cfg.encirclement_attack_discount_pct)
+        );
+        const encCaptureTicks = msg.encirclementCaptureTicks ?? DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS;
+        const preEncPct =
+          atWar && !snap.isCore && encDiscountPct > 0 && Boolean(msg.allWarPairs && msg.allWarPairs.length > 0)
+            ? computeEffectiveEncirclementDiscountPct(
+                encDiscountPct,
+                getCellEncirclementTicks(encirclementTicksMap, y * bw + x, snap.factionId),
+                encCaptureTicks
+              )
+            : 0;
+        const needsEncirclementScan = preEncPct > 0;
+        let appliedEncPct = 0;
+        if (needsCoreScan || needsEncirclementScan) {
+          // 中核距離計算・包囲判定は SeqLock 外のローカルスナップショット上で実行する
+          let scanCells = preloadedScanCells ?? acquireReadableCells(cellsRef, expectedBoardBytes, true);
+          if (!scanCells) {
+            return cellsRef.length < expectedBoardBytes
+              ? { status: 'ok', info: null }
+              : { status: 'busy' };
+          }
+          let snap2 = readCellSnapshot(scanCells, bw, bh, x, y, myFactionId, msg.support);
+          if (
+            !snap2 ||
+            snap2.terrain === 0 ||
+            snap2.factionId === 0 ||
+            snap2.factionId === myFactionId ||
+            snap2.factionId !== snap.factionId ||
+            snap2.layers !== snap.layers ||
+            snap2.isCore !== snap.isCore ||
+            snap2.adjacent !== snap.adjacent
+          ) {
+            // 直近キャッシュが古い可能性があるため、1回だけ強制再読込して再検証する
+            scanCells = acquireReadableCells(cellsRef, expectedBoardBytes, false);
+            if (!scanCells) {
+              return cellsRef.length < expectedBoardBytes
+                ? { status: 'ok', info: null }
+                : { status: 'busy' };
+            }
+            snap2 = readCellSnapshot(scanCells, bw, bh, x, y, myFactionId, msg.support);
+            if (
+              !snap2 ||
+              snap2.terrain === 0 ||
+              snap2.factionId === 0 ||
+              snap2.factionId === myFactionId ||
+              snap2.factionId !== snap.factionId ||
+              snap2.layers !== snap.layers ||
+              snap2.isCore !== snap.isCore ||
+              snap2.adjacent !== snap.adjacent
+            ) {
+              return { status: 'busy' };
+            }
+          }
+          snap = snap2;
+          actionLabel = snap.isCore ? '相手の中核を奪う' : '相手の占領地を奪う';
+          const effectiveLayers = Math.max(1, snap.layers);
+          const base = snap.isCore
+            ? computeEnemyCaptureCost(effectiveLayers, cfg.claim_cost, cfg.enemy_core_multiplier)
+            : computeEnemyCaptureCost(effectiveLayers, cfg.claim_cost, cfg.enemy_normal_multiplier);
+          if (needsCoreScan) {
+            let coreRes: { addedAp: number; distance: number };
+            if (overseasPortsInfo) {
+              const latestOverseas =
+                scanCells === preloadedScanCells
+                  ? overseasPortsInfo
+                  : findNearestOverseasCoastalCells(
+                      scanCells,
+                      bw,
+                      x,
+                      y,
+                      myFactionId,
+                      getEncirclementCache(bw, bh),
+                      undefined,
+                      bh, allies
+                    );
+              if (latestOverseas) {
+                const threshold =
+                  cfg.core_distance_threshold ?? DEFAULT_COST_CONFIG.core_distance_threshold;
+                const portCutoff =
+                  latestOverseas.dist <= threshold ? threshold - latestOverseas.dist : 0;
+                const totalDist = computeOverseasCoastalCoreDistance(
+                  latestOverseas.dist,
+                  latestOverseas.ports,
+                  (px, py) => supportedDistance(myFactionId, allies, id => nearestCoreDistance(scanCells, bw, bh, px, py, id, portCutoff)),
+                  portCutoff
+                );
+                coreRes = computeCoreDistanceAddedAp(totalDist, cfg);
+              } else {
+                return { status: 'busy' };
+              }
+            } else {
+              coreRes = computeCoreDistancePenalty(scanCells, bw, bh, x, y, myFactionId, cfg, allies);
+            }
+            coreDistance = coreRes.distance;
+            const costWithoutCore = computeActionCost(base, 0);
+            costAp = computeActionCost(base, coreRes.addedAp);
+            coreDistanceAddedAp = Math.max(0, costAp - costWithoutCore);
+          } else {
+            costAp = base;
+          }
+          if (
+            !snap.isCore &&
+            warFactionIds.includes(snap.factionId) &&
+            encDiscountPct > 0 &&
+            msg.allWarPairs &&
+            msg.allWarPairs.length > 0
+          ) {
+            const elapsedTicks = getCellEncirclementTicks(
+              encirclementTicksMap,
+              y * bw + x,
+              snap.factionId
+            );
+            const candidateEncPct = computeEffectiveEncirclementDiscountPct(
+              encDiscountPct,
+              elapsedTicks,
+              encCaptureTicks
+            );
+            if (candidateEncPct > 0) {
+              const warAdjMap = getCachedWarAdjacencyMap(msg.allWarPairs);
+              if (
+                isCellEncircled(
+                  scanCells,
+                  bw,
+                  x,
+                  y,
+                  warAdjMap,
+                  getEncirclementCache(bw, bh),
+                  undefined,
+                  bh,
+                  msg.seaSupplySupport
+                )
+              ) {
+                appliedEncPct = candidateEncPct;
+              }
+            }
+          }
+        } else {
+          const effectiveLayers = Math.max(1, snap.layers);
+          costAp = snap.isCore
+            ? computeEnemyCaptureCost(effectiveLayers, cfg.claim_cost, cfg.enemy_core_multiplier)
+            : computeEnemyCaptureCost(effectiveLayers, cfg.claim_cost, cfg.enemy_normal_multiplier);
+        }
+        const atWarFinal = warFactionIds.includes(snap.factionId);
+        if (appliedEncPct > 0) {
+          costBeforeDiscount = costAp;
+          costAp = applyAttackDiscount(costAp, appliedEncPct);
+          encirclementBonusPct = appliedEncPct;
+        }
+        if (!atWarFinal) {
+          const prot = (msg.protectedFactions ?? []).find((p) => p.factionId === snap.factionId);
+          const truce = (msg.truceFactions ?? []).find((t) => t.factionId === snap.factionId);
+          if (prot && prot.remainingTicks > 0) {
+            blockedReason = `設立後保護期間中（残り ${prot.remainingTicks} Tick）`;
+            canExecute = false;
+            needsWarConfirm = false;
+          } else if (truce && truce.remainingTicks > 0) {
+            blockedReason = `停戦期間中（残り ${truce.remainingTicks} Tick）`;
+            canExecute = false;
+            needsWarConfirm = false;
+          } else if (!canDeclareWar) {
+            blockedReason = '非戦争勢力（開戦権限がありません）';
+            canExecute = false;
+          } else {
+            needsWarConfirm = true;
+            canExecute = true;
+          }
+        } else {
+          canExecute = true;
+        }
+      }
+    }
+  }
+
+  return {
+    status: 'ok',
+    info: {
+      x,
+      y,
+      terrain: snap.terrain,
+      colorId: snap.colorId,
+      layers: snap.layers,
+      isCore: snap.isCore,
+      assimilationTicks: snap.assimilationTicks,
+      oldCoreFaction: snap.oldCoreFaction,
+      oldCoreTtl: snap.oldCoreTtl,
+      factionId: snap.factionId,
+      isEnclave,
+      adjacent: snap.adjacent,
+      adjacentCore: snap.adjacentCore,
+      coreDistance,
+      coreDistanceAddedAp,
+      ...(encirclementBonusPct > 0 ? { encirclementBonusPct } : {}),
+      ...(encirclementBonusPct > 0
+        ? { costBeforeDiscount }
+        : {}),
+      canExecute,
+      actionLabel,
+      costAp,
+      needsWarConfirm,
+      blockedReason,
+    },
+  };
+}
+
+/** 各勢力のメイン領土および大きめの飛び地クラスタの重心とサイズを算出（SeqLock 競合時は null） */
+function computeFactionLabels(
+  targetCells: Uint8Array<ArrayBufferLike> | null = rawCells,
+  targetWidth: number = boardWidth,
+  targetHeight: number = boardHeight
+): FactionClusterAnchor[] | null {
+  if (
+    !targetCells ||
+    !Number.isFinite(targetWidth) ||
+    !Number.isInteger(targetWidth) ||
+    targetWidth <= 0 ||
+    targetWidth > MAX_BOARD_SIZE ||
+    !Number.isFinite(targetHeight) ||
+    !Number.isInteger(targetHeight) ||
+    targetHeight <= 0 ||
+    targetHeight > MAX_BOARD_SIZE
+  ) {
+    return [];
+  }
+  const total = targetWidth * targetHeight;
+  const cells = acquireReadableCells(targetCells, total * CELL_BYTES, lastSnapshotSeq >= 0);
+  // 盤面データが存在する状態で読み取りに失敗した場合は競合として null を返す
+  if (!cells) return null;
+  if (cachedVisited.length !== total) {
+    cachedVisited = new Uint8Array(total);
+    cachedQueue = new Int32Array(total);
+  }
+  return computeFactionLabelAnchors(
+    cells,
+    targetWidth,
+    {
+      visited: cachedVisited,
+      queue: cachedQueue,
+    },
+    undefined,
+    targetHeight
+  );
+}
+
+type InspectSlot = 'hover' | 'selected' | 'pendingWar';
+let labelRetryTimer: number | null = null;
+let pendingLabelGen: number | undefined;
+const pendingInspectRetries = new Map<
+  InspectSlot,
+  { msg: Extract<LogicInbound, { type: 'inspect' }>; timer: number }
+>();
+let multiPlanRetryTimer: number | null = null;
+let pendingMultiPlanMsg: Extract<LogicInbound, { type: 'planMultiSelect' }> | null = null;
+const MAX_SEQLOCK_RETRIES = 6;
+
+function resolveInspectSlot(msg: Extract<LogicInbound, { type: 'inspect' }>): InspectSlot {
+  return msg.slot ?? 'hover';
+}
+
+function clearLabelRetry(): void {
+  if (labelRetryTimer !== null) {
+    clearTimeout(labelRetryTimer);
+    labelRetryTimer = null;
+  }
+  pendingLabelGen = undefined;
+}
+
+function scheduleLabelRetry(labelGen: number | undefined, attempt = 1): void {
+  clearLabelRetry();
+  if (attempt > MAX_SEQLOCK_RETRIES) {
+    self.postMessage({
+      type: 'factionLabelsFailed',
+      labelGen,
+    });
+    return;
+  }
+  pendingLabelGen = labelGen;
+  const delay = 16 * Math.min(4, attempt);
+  labelRetryTimer = setTimeout(() => {
+    labelRetryTimer = null;
+    const targetGen = pendingLabelGen;
+    pendingLabelGen = undefined;
+    const labels = computeFactionLabels();
+    if (labels !== null) {
+      self.postMessage({
+        type: 'factionLabels',
+        labels,
+        labelGen: targetGen,
+      });
+    } else {
+      scheduleLabelRetry(targetGen, attempt + 1);
+    }
+  }, delay) as unknown as number;
+}
+
+function clearInspectRetry(slot?: InspectSlot): void {
+  if (slot === undefined) {
+    for (const entry of pendingInspectRetries.values()) {
+      clearTimeout(entry.timer);
+    }
+    pendingInspectRetries.clear();
+    return;
+  }
+  const entry = pendingInspectRetries.get(slot);
+  if (entry) {
+    clearTimeout(entry.timer);
+    pendingInspectRetries.delete(slot);
+  }
+}
+
+function clearMultiPlanRetry(): void {
+  if (multiPlanRetryTimer !== null) {
+    clearTimeout(multiPlanRetryTimer);
+    multiPlanRetryTimer = null;
+  }
+  pendingMultiPlanMsg = null;
+}
+
+function buildEmptyMultiPlan(): MultiSelectPlan {
+  return {
+    executable: [],
+    alreadySatisfied: [],
+    skipped: [],
+    totalCostAp: 0,
+    totalActionCount: 0,
+    targetLayers: null,
+    insufficientAp: false,
+    counts: { claim: 0, reinforce: 0, capture: 0, recolor: 0 },
+    warTargets: [],
+    enclaveCount: 0,
+    coreDistancePenaltyCount: 0,
+    reorderedForAdjacency: false,
+  };
+}
+
+function executePlanMultiSelect(
+  msg: Extract<LogicInbound, { type: 'planMultiSelect' }>
+): { status: 'ok'; plan: MultiSelectPlan } | { status: 'busy' } {
+  if (!rawCells) return { status: 'ok', plan: buildEmptyMultiPlan() };
+  const bw = boardWidth;
+  const bh = boardHeight;
+  if (!Number.isInteger(bw) || bw < 1 || !Number.isInteger(bh) || bh < 1) {
+    return { status: 'ok', plan: buildEmptyMultiPlan() };
+  }
+  const expectedBytes = bw * bh * CELL_BYTES;
+  const scanCells = acquireReadableCells(rawCells, expectedBytes);
+  if (!scanCells) {
+    return rawCells.length < expectedBytes
+      ? { status: 'ok', plan: buildEmptyMultiPlan() }
+      : { status: 'busy' };
+  }
+  const warSet = new Set<number>(msg.warFactionIds);
+  const truceMap = new Map<number, number>();
+  for (const t of msg.truceFactions ?? []) {
+    if (t.remainingTicks > 0) {
+      truceMap.set(t.factionId, t.remainingTicks);
+    }
+  }
+  const protectedMap = new Map<number, number>();
+  for (const p of msg.protectedFactions ?? []) {
+    if (p.remainingTicks > 0) {
+      protectedMap.set(p.factionId, p.remainingTicks);
+    }
+  }
+  const plan = planMultiSelectExecution(
+    scanCells,
+    bw,
+    msg.cells,
+    {
+      myFactionId: msg.myFactionId,
+      isLoggedIn: msg.isLoggedIn,
+      mode: msg.mode,
+      selectedColorId: msg.selectedColorId,
+      support: msg.support,
+      seaSupplySupport: msg.seaSupplySupport,
+      allianceGroups: msg.allianceGroups,
+      warFactionIds: warSet,
+      allWarPairs: msg.allWarPairs,
+      encirclementCaptureTicks: msg.encirclementCaptureTicks,
+      truceFactionTicks: truceMap,
+      protectedFactionTicks: protectedMap,
+      canDeclareWar: msg.canDeclareWar,
+      canRecolor: msg.canRecolor,
+      phase: msg.phase,
+      costConfig: msg.costConfig,
+      maxLayers: msg.maxLayers,
+      targetLayers: msg.targetLayers,
+      initialCoreRemaining: msg.initialCoreRemaining,
+      oldCoreTtlTicks: msg.oldCoreTtlTicks,
+      getFactionCounts: (fid) => {
+        chunkIndex.ensure(scanCells, bw, bh);
+        let territory = 0;
+        let cores = 0;
+        for (const cid of chunkIndex.factionChunks.get(fid) ?? []) {
+          territory += chunkIndex.chunkFactions[cid].get(fid) ?? 0;
+          cores += chunkIndex.chunkCores[cid].get(fid) ?? 0;
+        }
+        return { territory, cores };
+      },
+      availableAp: msg.availableAp,
+      initialDiscountDebtX100: msg.initialDiscountDebtX100,
+      discountDebtKnown: msg.discountDebtKnown,
+      encirclementCache: getEncirclementCache(bw, bh),
+      encirclementTicksMap,
+    },
+    (x, y, fid) => nearestFactionDistance(scanCells, bw, bh, x, y, fid),
+    (x, y, fid) => nearestCoreDistance(scanCells, bw, bh, x, y, fid),
+    bh
+  );
+  return { status: 'ok', plan };
+}
+
+function scheduleMultiPlanRetry(
+  msg: Extract<LogicInbound, { type: 'planMultiSelect' }>,
+  attempt = 1
+): void {
+  clearMultiPlanRetry();
+  if (attempt > MAX_SEQLOCK_RETRIES) {
+    self.postMessage({
+      type: 'multiSelectPlanFailed',
+      requestId: msg.requestId,
+    });
+    return;
+  }
+  pendingMultiPlanMsg = msg;
+  const delay = 16 * Math.min(4, attempt);
+  multiPlanRetryTimer = setTimeout(() => {
+    multiPlanRetryTimer = null;
+    const targetMsg = pendingMultiPlanMsg;
+    pendingMultiPlanMsg = null;
+    if (!targetMsg) return;
+    const res = executePlanMultiSelect(targetMsg);
+    if (res.status === 'ok') {
+      self.postMessage({
+        type: 'multiSelectPlanResult',
+        requestId: targetMsg.requestId,
+        plan: res.plan,
+      });
+    } else {
+      scheduleMultiPlanRetry(targetMsg, attempt + 1);
+    }
+  }, delay) as unknown as number;
+}
+
+function scheduleInspectRetry(
+  msg: Extract<LogicInbound, { type: 'inspect' }>,
+  attempt = 1
+): void {
+  const slot = resolveInspectSlot(msg);
+  clearInspectRetry(slot);
+  if (attempt > MAX_SEQLOCK_RETRIES) {
+    self.postMessage({ type: 'inspectFailed', requestId: msg.requestId, slot });
+    return;
+  }
+  const delay = 16 * Math.min(4, attempt);
+  const timer = setTimeout(() => {
+    pendingInspectRetries.delete(slot);
+    const res = inspectCell(msg);
+    if (res.status === 'ok') {
+      self.postMessage({
+        type: 'inspectResult',
+        requestId: msg.requestId,
+        info: res.info,
+      });
+    } else {
+      scheduleInspectRetry(msg, attempt + 1);
+    }
+  }, delay) as unknown as number;
+  pendingInspectRetries.set(slot, { msg, timer });
+}
+
+if (typeof self !== 'undefined') {
+  self.onmessage = (ev: MessageEvent<LogicInbound>) => {
+  const msg = ev.data;
+  switch (msg.type) {
+    case 'captureAutoPaint': {
+      try {
+        msg.reply.postMessage(captureAutoPaint(msg.params));
+      } catch {
+        msg.reply.postMessage(null);
+      } finally {
+        msg.reply.close();
+      }
+      break;
+    }
+    case 'setSeaSupplySupport':
+      seaSupplySupport = msg.support;
+      break;
+    case 'init': {
+      clearLabelRetry();
+      clearInspectRetry();
+      clearMultiPlanRetry();
+      lastSnapshotSeq = -1;
+      chunkIndex.invalidate();
+      encirclementCache = null;
+      encirclementTicksMap.clear();
+      encirclementTicksBoardVersion = null;
+      const nextWidth = msg.boardWidth;
+      const nextHeight = msg.boardHeight;
+      if (
+        !Number.isFinite(nextWidth) ||
+        !Number.isInteger(nextWidth) ||
+        nextWidth < 1 ||
+        nextWidth > MAX_BOARD_SIZE ||
+        !Number.isFinite(nextHeight) ||
+        !Number.isInteger(nextHeight) ||
+        nextHeight < 1 ||
+        nextHeight > MAX_BOARD_SIZE
+      ) {
+        rawCells = null;
+        ctrl = undefined;
+        break;
+      }
+      if (
+        msg.ctrlBuffer !== undefined &&
+        (msg.ctrlBuffer.byteLength < 4 || msg.ctrlBuffer.byteLength % 4 !== 0)
+      ) {
+        rawCells = null;
+        ctrl = undefined;
+        break;
+      }
+      if (msg.rawCellsBuffer !== undefined) {
+        const expectedCellsLen = nextWidth * nextHeight;
+        const expectedBytes = expectedCellsLen * CELL_BYTES;
+        if (msg.rawCellsBuffer.byteLength < expectedBytes) {
+          rawCells = null;
+          ctrl = undefined;
+          break;
+        }
+        boardWidth = nextWidth;
+        boardHeight = nextHeight;
+        ctrl = msg.ctrlBuffer ? new Int32Array(msg.ctrlBuffer) : undefined;
+        rawCells = new Uint8Array(msg.rawCellsBuffer);
+        // 盤面サイズ縮小時は古いキャッシュバッファを解放する
+        if (spareSnapshot.length > rawCells.length) spareSnapshot = new Uint8Array(0);
+        if (cachedSnapshot.length > rawCells.length) {
+          cachedSnapshot = new Uint8Array(0);
+        }
+        if (cachedVisited.length > expectedCellsLen) {
+          cachedVisited = new Uint8Array(0);
+        }
+        if (cachedQueue.length > expectedCellsLen) {
+          cachedQueue = new Int32Array(0);
+        }
+        if (!msg.skipInitialLabels) {
+          clearLabelRetry();
+          const labels = computeFactionLabels();
+          if (labels !== null) {
+            self.postMessage({
+              type: 'factionLabels',
+              labels,
+              labelGen: msg.labelGen,
+            });
+          } else {
+            scheduleLabelRetry(msg.labelGen);
+          }
+        }
+      } else {
+        // 非 SAB モードの再確保時などバッファ未指定の場合は旧盤面参照とキャッシュを破棄する
+        clearLabelRetry();
+        clearInspectRetry();
+        clearMultiPlanRetry();
+        boardWidth = nextWidth;
+        boardHeight = nextHeight;
+        ctrl = msg.ctrlBuffer ? new Int32Array(msg.ctrlBuffer) : undefined;
+        rawCells = null;
+        spareSnapshot = new Uint8Array(0);
+        cachedSnapshot = new Uint8Array(0);
+        cachedVisited = new Uint8Array(0);
+        cachedQueue = new Int32Array(0);
+      }
+      break;
+    }
+    case 'patchFallback': {
+      const msgW = msg.boardWidth;
+      const msgH = msg.boardHeight;
+      if (!rawCells || msgW !== boardWidth || msgH !== boardHeight) break;
+      if (!Number.isInteger(msg.count) || msg.count <= 0) break;
+      const view = new DataView(msg.patchBytes);
+      const patchU8 = new Uint8Array(msg.patchBytes);
+      const maxCount = Math.min(
+        msg.count,
+        Math.floor(msg.patchBytes.byteLength / FALLBACK_PATCH_STRIDE)
+      );
+      const chunksX = Math.ceil(boardWidth / CHUNK_SIZE);
+      const canUpdateIndex =
+        chunkIndex.valid &&
+        chunkIndex.boardWidth === boardWidth &&
+        chunkIndex.boardHeight === boardHeight;
+      const dirtyFactions = new Set<number>();
+      for (let i = 0; i < maxCount; i++) {
+        const pOff = i * FALLBACK_PATCH_STRIDE;
+        const x = view.getUint16(pOff, true);
+        const y = view.getUint16(pOff + 2, true);
+        if (!isValidCoord(x, y, boardWidth, boardHeight)) continue;
+        const cellIdx = y * boardWidth + x;
+        const off = cellIdx * CELL_BYTES;
+        if (off + CELL_BYTES > rawCells.length) continue;
+        const oldLand = rawCells[off] & 0x01;
+        const oldCore = rawCells[off + 3] & 0x01;
+        const oldFid = rawCells[off + 4] | (rawCells[off + 5] << 8);
+        const newLand = patchU8[pOff + 4] & 0x01;
+        const newCore = patchU8[pOff + 7] & 0x01;
+        const newFid = patchU8[pOff + 8] | (patchU8[pOff + 9] << 8);
+        if (oldLand !== newLand || oldCore !== newCore || oldFid !== newFid) {
+          if (oldFid > 0) dirtyFactions.add(oldFid);
+          if (newFid > 0) dirtyFactions.add(newFid);
+        }
+        if (canUpdateIndex) {
+          chunkIndex.applyCellDelta(x, y, chunksX, rawCells, off, patchU8, pOff + 4);
+        }
+        for (let j = 0; j < CELL_BYTES; j++) rawCells[off + j] = patchU8[pOff + 4 + j];
+        if (!shouldPreserveEncirclementTicks(msg.preserveEncirclementTicks, msg.boardVersion)) {
+          pruneEncirclementTicksOnCellBytes(encirclementTicksMap, cellIdx, patchU8, pOff + 4);
+        }
+      }
+      for (const fid of dirtyFactions) {
+        clearEncirclementFactionCache(encirclementCache, fid);
+      }
+      break;
+    }
+    case 'repackOnly':
+      // 連続している場合だけ進める。欠落した盤面差分は次の読み取りで再同期する。
+      if (lastSnapshotSeq >= 0 && msg.writtenSeq === lastSnapshotSeq + 2) {
+        lastSnapshotSeq = msg.writtenSeq;
+      }
+      break;
+    case 'patchSabDirty': {
+      const msgW = msg.boardWidth;
+      const msgH = msg.boardHeight;
+      if (msgW !== boardWidth || msgH !== boardHeight) break;
+      const bytes = new Uint8Array(msg.dirtyCells);
+      const count = Math.floor(bytes.byteLength / 12);
+      const view = count > 0 ? new DataView(msg.dirtyCells) : null;
+      const preserveTicks = shouldPreserveEncirclementTicks(
+        msg.preserveEncirclementTicks,
+        msg.boardVersion
+      );
+      if (!preserveTicks && encirclementTicksMap.size > 0) {
+        if (view) {
+          for (let i = 0; i < count; i++) {
+            const recOff = i * 12;
+            const x = view.getUint16(recOff, true);
+            const y = view.getUint16(recOff + 2, true);
+            if (!isValidCoord(x, y, boardWidth, boardHeight)) continue;
+            pruneEncirclementTicksOnCellBytes(
+              encirclementTicksMap,
+              y * boardWidth + x,
+              bytes,
+              recOff + 4
+            );
+          }
+        } else {
+          // 1,024 マス超の SAB 大差分（空バッファ通知）時は個別セルの枝刈りができないため古い包囲経過 Tick を破棄する
+          encirclementTicksMap.clear();
+          encirclementTicksBoardVersion = null;
+        }
+      }
+      const expectedBytes = boardWidth * boardHeight * CELL_BYTES;
+      if (
+        lastSnapshotSeq < 0 ||
+        cachedSnapshot.length !== expectedBytes ||
+        typeof msg.writtenSeq !== 'number'
+      ) {
+        lastSnapshotSeq = -1;
+        chunkIndex.invalidate();
+        clearEncirclementFactionCaches(encirclementCache);
+        break;
+      }
+      if (msg.writtenSeq <= lastSnapshotSeq) break;
+      if (msg.writtenSeq !== lastSnapshotSeq + 2) {
+        lastSnapshotSeq = -1;
+        chunkIndex.invalidate();
+        clearEncirclementFactionCaches(encirclementCache);
+        break;
+      }
+      if (count <= 0 || !view) break;
+      const chunksX = Math.ceil(boardWidth / CHUNK_SIZE);
+      const canUpdateIndex =
+        chunkIndex.valid &&
+        chunkIndex.boardWidth === boardWidth &&
+        chunkIndex.boardHeight === boardHeight;
+      const dirtyFactions = new Set<number>();
+      for (let i = 0; i < count; i++) {
+        const recOff = i * 12;
+        const x = view.getUint16(recOff, true);
+        const y = view.getUint16(recOff + 2, true);
+        if (!isValidCoord(x, y, boardWidth, boardHeight)) continue;
+        const off = (y * boardWidth + x) * CELL_BYTES;
+        if (off + CELL_BYTES > cachedSnapshot.length) continue;
+        const cellOff = recOff + 4;
+        const oldLand = cachedSnapshot[off] & 0x01;
+        const oldCore = cachedSnapshot[off + 3] & 0x01;
+        const oldFid = cachedSnapshot[off + 4] | (cachedSnapshot[off + 5] << 8);
+        const newLand = bytes[cellOff] & 0x01;
+        const newCore = bytes[cellOff + 3] & 0x01;
+        const newFid = bytes[cellOff + 4] | (bytes[cellOff + 5] << 8);
+        if (oldLand !== newLand || oldCore !== newCore || oldFid !== newFid) {
+          if (oldFid > 0) dirtyFactions.add(oldFid);
+          if (newFid > 0) dirtyFactions.add(newFid);
+        }
+        if (canUpdateIndex) {
+          chunkIndex.applyCellDelta(x, y, chunksX, cachedSnapshot, off, bytes, cellOff);
+        }
+        for (let j = 0; j < CELL_BYTES; j++) cachedSnapshot[off + j] = bytes[cellOff + j];
+      }
+      lastSnapshotSeq = msg.writtenSeq;
+      for (const fid of dirtyFactions) {
+        clearEncirclementFactionCache(encirclementCache, fid);
+      }
+      break;
+    }
+    case 'setEncirclementTicks': {
+      encirclementTicksMap = buildEncirclementTicksMap(msg.cells);
+      encirclementTicksBoardVersion =
+        typeof msg.boardVersion === 'number' && Number.isFinite(msg.boardVersion)
+          ? msg.boardVersion
+          : null;
+      break;
+    }
+    case 'invalidateSabCache': {
+      lastSnapshotSeq = -1;
+      chunkIndex.invalidate();
+      if (msg.resetTerrain) {
+        encirclementCache = null;
+        encirclementTicksMap.clear();
+        encirclementTicksBoardVersion = null;
+      } else {
+        clearEncirclementFactionCaches(encirclementCache);
+        if (msg.clearEncirclementTicks) {
+          encirclementTicksMap.clear();
+          encirclementTicksBoardVersion = null;
+        }
+      }
+      break;
+    }
+    case 'recomputeLabels': {
+      clearLabelRetry();
+      const labels = computeFactionLabels();
+      if (labels !== null) {
+        self.postMessage({
+          type: 'factionLabels',
+          labels,
+          labelGen: msg.labelGen,
+        });
+      } else {
+        scheduleLabelRetry(msg.labelGen);
+      }
+      break;
+    }
+    case 'computeLabelsFromSnapshot': {
+      const snapW = msg.boardWidth;
+      const snapH = msg.boardHeight;
+      if (
+        !msg.rawCellsBuffer ||
+        !Number.isFinite(snapW) ||
+        !Number.isInteger(snapW) ||
+        snapW < 1 ||
+        snapW > MAX_BOARD_SIZE ||
+        !Number.isFinite(snapH) ||
+        !Number.isInteger(snapH) ||
+        snapH < 1 ||
+        snapH > MAX_BOARD_SIZE
+      ) {
+        self.postMessage({
+          type: 'factionLabels',
+          labels: [],
+          labelGen: msg.labelGen,
+        });
+        break;
+      }
+      const tmp = new Uint8Array(msg.rawCellsBuffer);
+      const labels = computeFactionLabels(tmp, snapW, snapH);
+      self.postMessage({
+        type: 'factionLabels',
+        labels: labels ?? [],
+        labelGen: msg.labelGen,
+      });
+      break;
+    }
+    case 'inspect': {
+      // 再試行でも要求受信時の交戦ペアと補給情報を組み合わせる。
+      msg.seaSupplySupport = seaSupplySupport;
+      clearInspectRetry(resolveInspectSlot(msg));
+      const res = inspectCell(msg);
+      if (res.status === 'ok') {
+        self.postMessage({ type: 'inspectResult', requestId: msg.requestId, info: res.info });
+      } else {
+        scheduleInspectRetry(msg);
+      }
+      break;
+    }
+    case 'planMultiSelect': {
+      msg.seaSupplySupport = seaSupplySupport;
+      clearMultiPlanRetry();
+      const res = executePlanMultiSelect(msg);
+      if (res.status === 'ok') {
+        self.postMessage({
+          type: 'multiSelectPlanResult',
+          requestId: msg.requestId,
+          plan: res.plan,
+        });
+      } else {
+        scheduleMultiPlanRetry(msg);
+      }
+      break;
+    }
+  }
+  };
+}

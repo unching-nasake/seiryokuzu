@@ -1,0 +1,106 @@
+/* タイムラプス用ショートカット一覧ポップオーバー（アプリ内・スタンドアロン共通） */
+.timelapse-shortcuts-wrap {
+  position: relative;
+}
+
+.timelapse-shortcuts-btn {
+  padding-left: 7px;
+  padding-right: 7px;
+}
+
+.timelapse-shortcuts-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  z-index: 42;
+  width: min(340px, calc(100vw - 24px));
+  max-height: 60dvh;
+  overflow-y: auto;
+  padding: 10px 12px;
+  background: rgba(15, 23, 42, 0.96);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--border-glass);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  color: var(--text-main);
+}
+
+.timelapse-shortcuts-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.timelapse-shortcuts-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.timelapse-shortcuts-close {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+.timelapse-shortcuts-close:hover {
+  color: var(--text-main);
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.timelapse-shortcuts-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.timelapse-shortcuts-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.timelapse-shortcuts-keys {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.tl-kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  color: #f8fafc;
+  background: rgba(51, 65, 85, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 5px;
+  white-space: nowrap;
+}
+
+.timelapse-shortcuts-desc {
+  color: var(--text-muted);
+  text-align: right;
+}
+
+@media (max-width: 768px), (pointer: coarse), (hover: none) {
+  .timelapse-shortcuts-wrap {
+    display: none;
+  }
+}

@@ -1,0 +1,569 @@
+import { h, render } from 'preact';
+import { act } from 'preact/test-utils';
+import { FakeDocument } from '../testFakeDom';
+import { api } from '../../shared/api';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  getTimelapseCacheLimit,
+  putTimelapseCacheEntry,
+  touchTimelapseCacheEntry,
+} from '../../shared/timelapse';
+import { fetchTimelapseFrame, useTimelapseController, type TimelapseCacheEntry, type UseTimelapseControllerParams } from './useTimelapseController';
+
+describe('タイムラプスフレーム取得', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it.each([false, true])('初回タイムアウト=%s では先頭フレーム確認後に切替し、切替先の404では元のシーズンを維持する', async timeout => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc);
+    const container = doc.body as unknown as Element;
+    const seasons = [2, 1].map(season_id => ({
+      season_id, season_number: 1, start_unix: 0, end_unix: 1, max_layers: 10, assimilation_required_ticks: 10,
+    }));
+    vi.spyOn(api, 'listTimelapseSeasons').mockResolvedValueOnce({ seasons: [] }).mockResolvedValue({ seasons });
+    vi.spyOn(api, 'listTimelapseFrames').mockImplementation(async id => ({
+      season: seasons.find(s => s.season_id === id)!,
+      frames: [{ id, board_width: 100, board_height: 100, tick_number: 0, created_at: '' }],
+      factions: [{ id: 1, name: String(id), color_id: id }],
+    }));
+    const frame = () => new Response(new Uint8Array(80000));
+    const fetch = vi.fn();
+    if (timeout) fetch.mockResolvedValueOnce({ ok: true, arrayBuffer: () => new Promise(() => {}) });
+    fetch.mockResolvedValueOnce(frame()).mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(frame());
+    vi.stubGlobal('fetch', fetch);
+    const params = {
+      rendererRef: { current: { invalidateRestoreUpload: vi.fn(), requestRender: vi.fn(), uploadFullBoard: vi.fn(), updateFactionMetadata: vi.fn() } },
+      labelGenRef: { current: 0 }, labelDirtyRef: {}, labelFailRetryCountRef: {}, factionLabelsRef: {},
+      labelRecomputeInFlightRef: {}, pendingFocusFactionRef: {}, showFactionNamesRef: { current: false },
+      clearScheduledLabelRecomputeRef: { current: vi.fn() }, clearLabelFailRetryRef: { current: vi.fn() },
+      onBeforeEnterTimelapseRef: { current: vi.fn() }, setMobileMenuOpen: vi.fn(),
+      setHighlightedLogArea: vi.fn(), addToast: vi.fn(),
+    };
+    let controller!: ReturnType<typeof useTimelapseController>;
+    function Host() {
+      controller = useTimelapseController(params as unknown as UseTimelapseControllerParams);
+      return null;
+    }
+    try {
+      act(() => render(h(Host, {}), container));
+      await act(() => controller.openTimelapse());
+      expect(params.addToast).toHaveBeenCalledWith('まだタイムラプス履歴がありません', 'info');
+      expect(api.listTimelapseFrames).not.toHaveBeenCalled();
+      if (timeout) {
+        vi.useFakeTimers();
+        const openPromise = controller.openTimelapse();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(15_000);
+          await openPromise;
+        });
+        // 先頭フレームがタイムアウトした場合はタイムラプスモードへ切り替わらない
+        expect(controller.timelapseMode).toBe(false);
+        expect(controller.timelapseLoading).toBe(false);
+        expect(controller.timelapseCacheRef.current.size).toBe(0);
+        vi.useRealTimers();
+      }
+      await act(() => controller.openTimelapse());
+      await vi.waitFor(() => expect(controller.lastTimelapseFrameIdRef.current).toBe(2));
+      expect(controller.timelapseMode).toBe(true);
+      expect(controller.timelapseDisplayedIndex).toBe(0);
+      await act(() => controller.openTimelapse(1));
+      expect(controller.timelapseSeasonControls.selectedSeasonId).toBe(2);
+      expect(controller.timelapseFactions[0].color_id).toBe(2);
+      expect(controller.lastTimelapseFrameIdRef.current).toBe(2);
+      await act(() => controller.openTimelapse(1));
+      await vi.waitFor(() => expect(controller.lastTimelapseFrameIdRef.current).toBe(1));
+      expect(controller.timelapseSeasonControls.selectedSeasonId).toBe(1);
+      expect(fetch).toHaveBeenCalledTimes(timeout ? 4 : 3);
+    } finally {
+      render(null, container);
+    }
+  });
+
+  it.each(['404', 'timeout'] as const)('先頭フレームの %s で切替せず、末尾フレームの %s でも確定表示の盤面・配色・バーが乖離しない', async mode => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc);
+    const container = doc.body as unknown as Element;
+    const season = {
+      season_id: 1, season_number: 1, start_unix: 0, end_unix: 1, max_layers: 10, assimilation_required_ticks: 10,
+    };
+    vi.spyOn(api, 'listTimelapseSeasons').mockResolvedValue({ seasons: [season] });
+    vi.spyOn(api, 'listTimelapseFrames').mockResolvedValue({
+      season,
+      frames: [
+        { id: 10, board_width: 4, board_height: 4, tick_number: 0, created_at: 't0' },
+        { id: 20, board_width: 4, board_height: 4, tick_number: 5, created_at: 't5' },
+      ],
+      factions: [
+        {
+          id: 1,
+          name: '勢力A',
+          color_id: 9,
+          color_history: [
+            { from_frame_id: 10, color_id: 2 },
+            { from_frame_id: 20, color_id: 9 },
+          ],
+        },
+      ],
+    });
+    const makeFrame = () => new Response(new Uint8Array(4 * 4 * 8));
+    const failResp = () =>
+      mode === '404'
+        ? new Response(null, { status: 404 })
+        : ({ ok: true, arrayBuffer: () => new Promise(() => {}) } as unknown as Response);
+
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(failResp()) // 1回目: 先頭フレーム失敗
+      .mockResolvedValueOnce(makeFrame()) // 2回目: 先頭フレーム成功
+      .mockResolvedValueOnce(failResp()); // 3回目: 末尾フレーム失敗
+    vi.stubGlobal('fetch', fetchMock);
+
+    const updateFactionMetadata = vi.fn();
+    const uploadFullBoard = vi.fn();
+    const params = {
+      rendererRef: { current: { invalidateRestoreUpload: vi.fn(), requestRender: vi.fn(), uploadFullBoard, updateFactionMetadata } },
+      labelGenRef: { current: 0 }, labelDirtyRef: {}, labelFailRetryCountRef: {}, factionLabelsRef: {},
+      labelRecomputeInFlightRef: {}, pendingFocusFactionRef: {}, showFactionNamesRef: { current: false },
+      clearScheduledLabelRecomputeRef: { current: vi.fn() }, clearLabelFailRetryRef: { current: vi.fn() },
+      onBeforeEnterTimelapseRef: { current: vi.fn() }, setMobileMenuOpen: vi.fn(),
+      setHighlightedLogArea: vi.fn(), addToast: vi.fn(),
+    };
+    let controller!: ReturnType<typeof useTimelapseController>;
+    function Host() {
+      controller = useTimelapseController(params as unknown as UseTimelapseControllerParams);
+      return null;
+    }
+
+    try {
+      act(() => render(h(Host, {}), container));
+      // 先頭フレーム失敗時はタイムラプスへ切り替わらない
+      if (mode === 'timeout') {
+        vi.useFakeTimers();
+        const p = controller.openTimelapse();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(15_000);
+          await p;
+        });
+        vi.useRealTimers();
+      } else {
+        await act(() => controller.openTimelapse());
+      }
+      expect(controller.timelapseMode).toBe(false);
+      expect(uploadFullBoard).not.toHaveBeenCalled();
+
+      // 先頭フレーム成功で入室し、インデックス0の盤面・配色・バーが同期される
+      await act(() => controller.openTimelapse());
+      await vi.waitFor(() => expect(controller.lastTimelapseFrameIdRef.current).toBe(10));
+      expect(controller.timelapseMode).toBe(true);
+      expect(controller.timelapseDisplayedIndex).toBe(0);
+      expect(updateFactionMetadata).toHaveBeenLastCalledWith([{ id: 1, color_id: 2 }], 0, new Set());
+
+      // 末尾フレーム (index 1) へシークして失敗しても、確定表示 (displayedIndex)・盤面・配色は index 0 のまま維持される
+      if (mode === 'timeout') vi.useFakeTimers();
+      act(() => {
+        controller.timelapseControls.bar.onSeekIndex(1);
+      });
+      if (mode === 'timeout') {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(15_000);
+        });
+        vi.useRealTimers();
+      }
+      await vi.waitFor(() => expect(controller.timelapseLoadFailed).toBe(true));
+      expect(controller.timelapseIndex).toBe(1);
+      expect(controller.timelapseDisplayedIndex).toBe(0);
+      expect(controller.lastTimelapseFrameIdRef.current).toBe(10);
+      expect(updateFactionMetadata).toHaveBeenLastCalledWith([{ id: 1, color_id: 2 }], 0, new Set());
+    } finally {
+      render(null, container);
+    }
+  });
+
+  it.each([[503, 200, 2], [503, 503, 3], [404, 404, 1]])(
+    '初回 %i、最終 %i のときリクエストは %i 回',
+    async (first, last, count) => {
+      vi.useFakeTimers();
+      const fetch = vi.fn().mockResolvedValueOnce({ status: first }).mockResolvedValue({ status: last });
+      vi.stubGlobal('fetch', fetch);
+      const result = fetchTimelapseFrame(7, new AbortController().signal, 42);
+      await vi.runAllTimersAsync();
+      expect((await result).status).toBe(last);
+      expect(fetch).toHaveBeenCalledTimes(count);
+      expect(fetch.mock.calls.every(([url]) => url === '/api/timelapse/frames/7?season_id=42')).toBe(true);
+    }
+  );
+
+  it.each([[404, 1], [503, 3]])('HTTP %i の未使用本文は最終応答まで破棄しステータスを保つ', async (status, count) => {
+    vi.useFakeTimers();
+    const cancel = vi.fn().mockRejectedValueOnce(new Error('cancel failed'))
+      .mockReturnValue(new Promise(() => {}));
+    const fetch = vi.fn(async () => new Response(new ReadableStream({ cancel }), { status }));
+    vi.stubGlobal('fetch', fetch);
+    const result = fetchTimelapseFrame(7, new AbortController().signal, 42);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(await result).toMatchObject({ status, raw: null });
+    expect(cancel).toHaveBeenCalledTimes(count);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('503後の待機と成功応答の本文を最初のリクエストから15秒で打ち切る', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const read = vi.fn(() => new Promise(() => {}));
+    const fetch = vi.fn().mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: read });
+    vi.stubGlobal('fetch', fetch);
+    const controller = new AbortController();
+    const result = fetchTimelapseFrame(7, controller.signal, 42);
+    const failed = expect(result).rejects.toMatchObject({ name: 'TimeoutError' });
+    await vi.advanceTimersByTimeAsync(249);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read).toHaveBeenCalledOnce();
+    const signal = fetch.mock.calls[1][1].signal;
+    await vi.advanceTimersByTimeAsync(14_749);
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await failed;
+    expect(signal.aborted).toBe(true);
+    expect(controller.signal.aborted).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['headers', 'body', 'cancel'])('%s 待ちで期限と手動中断を区別し再試行できる', async stage => {
+    vi.useFakeTimers();
+    const stalled = new Promise<never>(() => {});
+    const fetch = vi.fn().mockReturnValueOnce(stage === 'headers'
+      ? stalled : Promise.resolve({ ok: true, arrayBuffer: () => stalled }))
+      .mockResolvedValue(new Response(new Uint8Array([1])));
+    vi.stubGlobal('fetch', fetch);
+    const controller = new AbortController();
+    const result = fetchTimelapseFrame(7, controller.signal, 42);
+    const failure = expect(result).rejects.toMatchObject({ name: stage === 'cancel' ? 'AbortError' : 'TimeoutError' });
+    await vi.advanceTimersByTimeAsync(1);
+    if (stage === 'cancel') controller.abort();
+    else await vi.advanceTimersByTimeAsync(15_000);
+    await failure;
+    expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(controller.signal.aborted).toBe(stage === 'cancel');
+    expect(vi.getTimerCount()).toBe(0);
+    const retry = await fetchTimelapseFrame(7, new AbortController().signal, 42);
+    expect(retry.raw?.byteLength).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('再試行待ちの中断でタイマーを解除する', async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn().mockResolvedValue({ status: 503 });
+    vi.stubGlobal('fetch', fetch);
+    const controller = new AbortController();
+    const result = fetchTimelapseFrame(7, controller.signal, 42);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(vi.getTimerCount()).toBe(2);
+    controller.abort();
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+function makeEntry(boardSize: number): TimelapseCacheEntry {
+  return { gpu: new Uint8Array(4), boardWidth: boardSize, boardHeight: boardSize };
+}
+
+describe('timelapse LRU cache helpers', () => {
+  it('1000x1000 マップ時の上限を超えると最古の未使用フレームから退避し、参照済みフレームを保持する', () => {
+    const boardSize = 1000;
+    const limit = getTimelapseCacheLimit(boardSize);
+    expect(limit).toBeGreaterThanOrEqual(2);
+
+    const cache = new Map<number, TimelapseCacheEntry>();
+    for (let id = 1; id <= limit; id++) {
+      putTimelapseCacheEntry(cache, id, makeEntry(boardSize), limit);
+    }
+    expect(cache.size).toBe(limit);
+
+    // フレーム 1 を参照して最新化すると、次に追加したときに退避されるのはフレーム 2 になる
+    expect(touchTimelapseCacheEntry(cache, 1)).toBeDefined();
+    putTimelapseCacheEntry(cache, limit + 1, makeEntry(boardSize), limit);
+
+    expect(cache.size).toBe(limit);
+    expect(cache.has(1)).toBe(true);
+    expect(cache.has(2)).toBe(false);
+    expect(cache.has(limit + 1)).toBe(true);
+  });
+
+  it('未登録フレームの touch は undefined を返しキャッシュを変更しない', () => {
+    const cache = new Map<number, TimelapseCacheEntry>();
+    expect(touchTimelapseCacheEntry(cache, 999)).toBeUndefined();
+    expect(cache.size).toBe(0);
+  });
+
+  it('DB復元後に同じID・寸法で内容識別子が変わると別URLになり古いHTTPキャッシュをバイパスする', async () => {
+    const urls: string[] = [];
+    const cacheModes: Array<RequestCache | undefined> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        urls.push(String(input));
+        cacheModes.push(init?.cache);
+        return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 });
+      })
+    );
+
+    const ac = new AbortController();
+    await fetchTimelapseFrame(1, ac.signal, 1, 'hash-before-restore');
+    await fetchTimelapseFrame(1, ac.signal, 1, 'hash-after-restore');
+    await fetchTimelapseFrame(1, ac.signal, 1);
+
+    expect(urls[0]).toBe('/api/timelapse/frames/1?season_id=1&v=hash-before-restore');
+    expect(urls[1]).toBe('/api/timelapse/frames/1?season_id=1&v=hash-after-restore');
+    expect(urls[0]).not.toBe(urls[1]);
+    expect(cacheModes[0]).toBe('force-cache');
+    expect(cacheModes[1]).toBe('force-cache');
+    expect(urls[2]).toBe('/api/timelapse/frames/1?season_id=1');
+    expect(cacheModes[2]).toBe('no-store');
+  });
+
+  it('通常版のフレーム取得で寸法不整合と展開上限超過を本文読み切り前に打ち切る', async () => {
+    const cancelMismatch = vi.fn().mockResolvedValue(undefined);
+    const cancelOversize = vi.fn().mockResolvedValue(undefined);
+    let readCount = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(new ReadableStream({ cancel: cancelMismatch }), {
+            status: 200,
+            headers: { 'x-board-width': '8', 'x-board-height': '8' },
+          })
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              pull(controller) {
+                readCount++;
+                // 4x4 * 8 = 128 bytes が上限。1チャンク目で 200 bytes 送出
+                controller.enqueue(new Uint8Array(200));
+              },
+              cancel: cancelOversize,
+            }),
+            {
+              status: 200,
+              headers: { 'x-board-width': '4', 'x-board-height': '4' },
+            }
+          )
+        )
+    );
+
+    const ac = new AbortController();
+    // 寸法不一致（一覧は 4x4 だがヘッダが 8x8）
+    await expect(
+      fetchTimelapseFrame(1, ac.signal, 1, 'v1', { boardWidth: 4, boardHeight: 4 })
+    ).rejects.toThrow('盤面寸法');
+    expect(cancelMismatch).toHaveBeenCalledTimes(1);
+
+    // 盤面寸法から算出した上限 (128B) を超えた時点でストリーム読み取りを打ち切る
+    await expect(
+      fetchTimelapseFrame(2, ac.signal, 1, 'v2', { boardWidth: 4, boardHeight: 4 })
+    ).rejects.toThrow('上限');
+    expect(readCount).toBeLessThanOrEqual(2);
+    expect(cancelOversize).toHaveBeenCalledTimes(1);
+  });
+
+  it('通常版のフレーム取得で総バイト数が合っていても片辺が MAX_BOARD_SIZE (2048) を超える場合は本文取得・GPU転送前に拒否する', async () => {
+    const cancelOverside = vi.fn().mockResolvedValue(undefined);
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(new ReadableStream({ cancel: cancelOverside }), {
+        status: 200,
+        headers: { 'x-board-width': '1', 'x-board-height': '2049' },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const ac = new AbortController();
+    // 一覧メタの時点で片辺超過なら fetch すら実行しない
+    await expect(
+      fetchTimelapseFrame(1, ac.signal, 1, 'v1', { boardWidth: 1, boardHeight: 2049 })
+    ).rejects.toThrow('上限外');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // レスポンスヘッダで片辺超過 (1 x 2049) が返った場合は本文読み取り前にキャンセル・拒否する
+    await expect(fetchTimelapseFrame(2, ac.signal, 1, 'v2')).rejects.toThrow('上限外');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(cancelOverside).toHaveBeenCalledTimes(1);
+  });
+
+  it('シーク直後にシーズン切替しても旧フレーム読込が新シーズン取得を中断せず切替中表示が解除される', async () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc);
+    const container = doc.body as unknown as Element;
+    const seasons = [2, 1].map((season_id) => ({
+      season_id,
+      season_number: season_id,
+      start_unix: 0,
+      end_unix: 1,
+      max_layers: 10,
+      assimilation_required_ticks: 10,
+    }));
+
+    let resolveSwitchSeasons: ((v: { seasons: typeof seasons }) => void) | null = null;
+    vi.spyOn(api, 'listTimelapseSeasons')
+      .mockResolvedValueOnce({ seasons })
+      .mockImplementationOnce(
+        (signal?: AbortSignal) =>
+          new Promise((resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+            resolveSwitchSeasons = resolve;
+          })
+      );
+
+    vi.spyOn(api, 'listTimelapseFrames').mockImplementation(async (id) => ({
+      season: seasons.find((s) => s.season_id === id)!,
+      frames:
+        id === 2
+          ? [
+              { id: 201, board_width: 4, board_height: 4, tick_number: 0, created_at: '' },
+              { id: 202, board_width: 4, board_height: 4, tick_number: 1, created_at: '' },
+            ]
+          : [{ id: 101, board_width: 4, board_height: 4, tick_number: 0, created_at: '' }],
+      factions: [{ id: 1, name: `S${id}`, color_id: id }],
+    }));
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array(4 * 4 * 8), { status: 200 }))
+    );
+
+    const params = {
+      rendererRef: { current: { invalidateRestoreUpload: vi.fn(), requestRender: vi.fn(), uploadFullBoard: vi.fn(), updateFactionMetadata: vi.fn() } },
+      labelGenRef: { current: 0 },
+      labelDirtyRef: { current: false },
+      labelFailRetryCountRef: { current: 0 },
+      factionLabelsRef: { current: [] },
+      labelRecomputeInFlightRef: { current: false },
+      pendingFocusFactionRef: { current: null },
+      showFactionNamesRef: { current: false },
+      clearScheduledLabelRecomputeRef: { current: vi.fn() },
+      clearLabelFailRetryRef: { current: vi.fn() },
+      onBeforeEnterTimelapseRef: { current: vi.fn() },
+      setMobileMenuOpen: vi.fn(),
+      setHighlightedLogArea: vi.fn(),
+      addToast: vi.fn(),
+    };
+
+    let controller!: ReturnType<typeof useTimelapseController>;
+    function Host() {
+      controller = useTimelapseController(params as unknown as UseTimelapseControllerParams);
+      return null;
+    }
+
+    try {
+      act(() => render(h(Host, {}), container));
+      await act(() => controller.openTimelapse(2));
+      expect(controller.timelapseSeasonControls.selectedSeasonId).toBe(2);
+      expect(controller.timelapseSeasonControls.switching).toBe(false);
+
+      // シークして旧effectをスケジュールしつつ、直後にシーズン 1 へ切替を開始する
+      let switchPromise!: Promise<void>;
+      act(() => {
+        controller.timelapseControls.bar.onSeekIndex(1);
+        switchPromise = controller.openTimelapse(1);
+      });
+      expect(controller.timelapseSeasonControls.switching).toBe(true);
+
+      // シーズン切替の応答を完了させる（旧effectに中断されていなければ正常完了し switching が false になる）
+      await act(async () => {
+        resolveSwitchSeasons?.({ seasons });
+        await switchPromise;
+      });
+      expect(controller.timelapseSeasonControls.switching).toBe(false);
+      expect(controller.timelapseSeasonControls.selectedSeasonId).toBe(1);
+      expect(params.addToast).not.toHaveBeenCalled();
+    } finally {
+      render(null, container);
+    }
+  });
+
+  it('先頭フレーム取得保留中に一括操作が開始された場合、取得成功しても再生へ切り替えず処理・選択を中断しない', async () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc);
+    const container = doc.createElement('div') as unknown as Element;
+
+    const seasons = [{ season_id: 2, season_number: 2, is_current: true, frame_count: 1 }];
+    vi.spyOn(api, 'listTimelapseSeasons').mockResolvedValue({ seasons } as never);
+    vi.spyOn(api, 'listTimelapseFrames').mockResolvedValue({
+      season: seasons[0],
+      frames: [{ id: 201, board_width: 4, board_height: 4, tick_number: 0, created_at: '' }],
+      factions: [{ id: 1, name: 'S2', color_id: 1 }],
+    } as never);
+
+    let resolveFrame!: (res: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise<Response>((resolve) => { resolveFrame = resolve; }))
+    );
+
+    let batchRunning = false;
+    const onBeforeEnter = vi.fn();
+    const addToast = vi.fn();
+    const params = {
+      rendererRef: { current: { invalidateRestoreUpload: vi.fn(), requestRender: vi.fn(), uploadFullBoard: vi.fn(), updateFactionMetadata: vi.fn() } },
+      labelGenRef: { current: 0 },
+      labelDirtyRef: { current: false },
+      labelFailRetryCountRef: { current: 0 },
+      factionLabelsRef: { current: [] },
+      labelRecomputeInFlightRef: { current: false },
+      pendingFocusFactionRef: { current: null },
+      showFactionNamesRef: { current: false },
+      clearScheduledLabelRecomputeRef: { current: vi.fn() },
+      clearLabelFailRetryRef: { current: vi.fn() },
+      onBeforeEnterTimelapseRef: { current: onBeforeEnter },
+      isMultiSelectRunningRef: { current: () => batchRunning },
+      setMobileMenuOpen: vi.fn(),
+      setHighlightedLogArea: vi.fn(),
+      addToast,
+    };
+
+    let controller!: ReturnType<typeof useTimelapseController>;
+    function Host() {
+      controller = useTimelapseController(params as unknown as UseTimelapseControllerParams);
+      return null;
+    }
+
+    try {
+      act(() => render(h(Host, {}), container));
+
+      // 1) 再生開始を押下し先頭フレーム取得が保留中になる
+      let openPromise!: Promise<void>;
+      act(() => {
+        openPromise = controller.openTimelapse(2);
+      });
+      await vi.waitFor(() => expect(resolveFrame).toBeTypeOf('function'));
+
+      // 2) 先頭フレーム到着前に一括処理を開始する
+      batchRunning = true;
+
+      // 3) 先頭フレーム取得が成功しても、一括実行中のため再生へ切り替わらず中断も起きない
+      await act(async () => {
+        resolveFrame(new Response(new Uint8Array(4 * 4 * 8), { status: 200 }));
+        await openPromise;
+      });
+      expect(controller.timelapseMode).toBe(false);
+      expect(controller.timelapseModeRef.current).toBe(false);
+      expect(onBeforeEnter).not.toHaveBeenCalled();
+      expect(addToast).toHaveBeenCalledWith(
+        '一括操作の実行中はタイムラプス再生へ切り替えできません',
+        'info'
+      );
+    } finally {
+      render(null, container);
+    }
+  });
+});

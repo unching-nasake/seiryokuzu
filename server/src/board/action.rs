@@ -1,0 +1,1353 @@
+use super::{Board, Cell, CostConfig, GameRulesConfig, CHUNK_SIZE};
+use std::collections::VecDeque;
+use std::sync::atomic::Ordering;
+
+/// クライアントからのセル操作モード
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionMode {
+    /// 打設・重ね塗り・敵マス上書き（対象マスの状態に応じて自動判定・勢力色）
+    Paint = 0,
+    /// 自勢力マスの色変更（AP不要・囲い込み制限なし）
+    Recolor = 1,
+    /// 指定色での打設・重ね塗り・敵マス上書き（色変更権限必須）
+    PaintColored = 2,
+}
+
+impl ActionMode {
+    pub fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Paint),
+            1 => Some(Self::Recolor),
+            2 => Some(Self::PaintColored),
+            _ => None,
+        }
+    }
+}
+
+/// セル操作の種別
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ActionKind {
+    ClaimNeutral,
+    Reinforce,
+    Recolor,
+    CaptureEnemyNormal,
+    CaptureEnemyCore,
+}
+
+/// セル操作の評価結果
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EvaluatedAction {
+    pub kind: ActionKind,
+    pub cost: u16,
+    pub is_enclave: bool,
+    pub target_faction: u16,
+    /// 指定色塗り時のパレットID（None の場合は通常ルール通り勢力色／既存色維持）
+    pub custom_color: Option<u8>,
+}
+
+/// セル操作のエラー種別
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActionError {
+    OutOfBounds,
+    SeaTile,
+    MaxLayersReached,
+    NotOwnedForRecolor,
+    SameColor,
+    EnemyRequiresAdjacency,
+    /// 一括塗り等の目標層条件に既に到達している
+    TargetLayersReached(u8),
+    /// 重ね塗り限定条件の操作だが対象マスが自勢力所有ではなくなっている
+    NotOwnedForReinforce,
+}
+
+/// 包囲経過 Tick 数に応じた実効包囲攻撃ボーナス割引率（%）を算出する
+/// - `capture_ticks == 0`（包囲陥落無効）時は経過 Tick が進まないため、従来通り一律で設定値を適用する
+/// - `capture_ticks <= 1` または `elapsed_ticks == 0`（包囲直後）は 0%（1 Tick 後から適用）
+/// - `1 <= elapsed_ticks < capture_ticks - 1` は `max_pct * elapsed_ticks / (capture_ticks - 1)` を四捨五入
+pub fn effective_encirclement_discount_pct(
+    max_discount_pct: u8,
+    elapsed_ticks: u8,
+    capture_ticks: u8,
+) -> u8 {
+    let max_pct = max_discount_pct.min(super::MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT);
+    if max_pct == 0 {
+        return 0;
+    }
+    if capture_ticks == 0 {
+        return max_pct;
+    }
+    if capture_ticks <= 1 || elapsed_ticks == 0 {
+        return 0;
+    }
+    let denom = u32::from(capture_ticks - 1);
+    if u32::from(elapsed_ticks) >= denom {
+        return max_pct;
+    }
+    let scaled = (u32::from(max_pct) * u32::from(elapsed_ticks) + denom / 2) / denom;
+    (scaled as u8).min(max_pct)
+}
+
+/// 割引対象マスの生コスト合計と加重合計（Σ raw_cost * (100 - pct)）から割引後合計 AP を算出する（0 は 0、1 以上は最小 1 AP）
+pub fn apply_weighted_attack_discount_total(raw_cost_sum: u32, net_cost_x100_sum: u64) -> u32 {
+    if raw_cost_sum == 0 {
+        return 0;
+    }
+    let rounded = net_cost_x100_sum.saturating_add(50) / 100;
+    rounded.clamp(1, u64::from(u32::MAX)) as u32
+}
+
+/// 連続攻撃（WS バッチ塗り / 自動塗り 1 ティック）における包囲ボーナス割引の累積計算状態
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttackDiscountAccumulator {
+    pub raw_cost_sum: u32,
+    pub net_cost_x100_sum: u64,
+    pub discounted_cost_sum: u32,
+}
+
+impl AttackDiscountAccumulator {
+    /// 指定された生コスト・割引率を 1 マス追加した場合の `(ステップ消費 AP, 更新後状態)` を試算する
+    pub fn preview_step(self, raw_cost: u16, discount_pct: u8) -> (u16, Self) {
+        let next_raw = self.raw_cost_sum.saturating_add(u32::from(raw_cost));
+        let next_net_x100 = self
+            .net_cost_x100_sum
+            .saturating_add(u64::from(raw_cost).saturating_mul(u64::from(100 - discount_pct)));
+        let next_disc = apply_weighted_attack_discount_total(next_raw, next_net_x100);
+        let step_cost = next_disc
+            .saturating_sub(self.discounted_cost_sum)
+            .min(u32::from(u16::MAX)) as u16;
+        (
+            step_cost,
+            Self {
+                raw_cost_sum: next_raw,
+                net_cost_x100_sum: next_net_x100,
+                discounted_cost_sum: next_disc,
+            },
+        )
+    }
+
+    /// 現在状態から、生コスト `min_raw`・最大割引率 `max_discount_pct` の敵マスを 1 マス追加したときの最小ステップ AP
+    pub fn min_next_enemy_step_cost(self, min_raw: u16, max_discount_pct: u8) -> i64 {
+        if min_raw == 0 {
+            return 0;
+        }
+        if max_discount_pct == 0 {
+            return i64::from(min_raw);
+        }
+        i64::from(self.preview_step(min_raw, max_discount_pct).0)
+    }
+}
+
+/// 攻撃ボーナス（コスト割引%）を合計消費 AP に適用する（0 は 0、1 以上は最小 1 AP）
+pub fn apply_attack_discount_total(total_cost: u32, discount_pct: u8) -> u32 {
+    let pct = discount_pct.min(super::MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT);
+    if total_cost == 0 || pct == 0 || total_cost <= 1 {
+        return total_cost;
+    }
+    let net_x100 = u64::from(total_cost).saturating_mul(u64::from(100 - pct));
+    apply_weighted_attack_discount_total(total_cost, net_x100)
+}
+
+/// 攻撃ボーナス（コスト割引%）を単一マスの消費 AP に適用する（最小 1 AP）
+pub fn apply_attack_discount(cost: u16, discount_pct: u8) -> u16 {
+    apply_attack_discount_total(u32::from(cost), discount_pct).min(u32::from(u16::MAX)) as u16
+}
+
+/// 包囲中の敵クラスタへの攻撃ボーナス（コスト割引%）を合計消費 AP に適用する（0 は 0、1 以上は最小 1 AP）
+#[cfg(test)]
+pub fn apply_encirclement_discount_total(total_cost: u32, discount_pct: u8) -> u32 {
+    apply_attack_discount_total(
+        total_cost,
+        discount_pct.min(super::MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT),
+    )
+}
+
+/// 包囲中の敵クラスタへの攻撃ボーナス（コスト割引%）を単一マスの消費 AP に適用する（最小 1 AP）
+#[cfg(test)]
+pub fn apply_encirclement_discount(cost: u16, discount_pct: u8) -> u16 {
+    apply_encirclement_discount_total(u32::from(cost), discount_pct).min(u32::from(u16::MAX)) as u16
+}
+
+impl Board {
+    /// 上下左右および斜め（8近傍）のいずれかに指定勢力のドットが隣接しているか判定
+    pub fn has_adjacent_faction(&self, x: usize, y: usize, faction_id: u16) -> bool {
+        if faction_id == 0 {
+            return false;
+        }
+        let min_x = x.saturating_sub(1);
+        let max_x = (x + 1).min(self.width.saturating_sub(1));
+        let min_y = y.saturating_sub(1);
+        let max_y = (y + 1).min(self.height.saturating_sub(1));
+        for ny in min_y..=max_y {
+            for nx in min_x..=max_x {
+                if nx == x && ny == y {
+                    continue;
+                }
+                if self.cells[self.idx(nx, ny)].faction_id == faction_id {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 候補チャンク一覧を指定座標 (x, y) からの最小チェビシェフ距離昇順で返す
+    fn sorted_chunks_by_chebyshev_dist(
+        &self,
+        candidate_chunks: Vec<usize>,
+        x: usize,
+        y: usize,
+    ) -> Vec<(usize, usize, usize, usize, usize)> {
+        let w = self.width;
+        let h = self.height;
+        let cx_chunks = self.chunks_x;
+        let mut chunk_order = Vec::with_capacity(candidate_chunks.len());
+        for cid in candidate_chunks {
+            let cx_chunk = cid % cx_chunks;
+            let cy_chunk = cid / cx_chunks;
+            let y0 = cy_chunk * CHUNK_SIZE;
+            let y1 = (y0 + CHUNK_SIZE).min(h);
+            let min_dy = if y < y0 {
+                y0 - y
+            } else if y >= y1 {
+                y - (y1 - 1)
+            } else {
+                0
+            };
+            let x0 = cx_chunk * CHUNK_SIZE;
+            let x1 = (x0 + CHUNK_SIZE).min(w);
+            let min_dx = if x < x0 {
+                x0 - x
+            } else if x >= x1 {
+                x - (x1 - 1)
+            } else {
+                0
+            };
+            chunk_order.push((min_dx.max(min_dy), x0, x1, y0, y1));
+        }
+        chunk_order.sort_unstable_by_key(|item| item.0);
+        chunk_order
+    }
+
+    /// 指定セルが 4 近傍で海に接する沿岸であり、かつ自勢力が同じ海域に 4 近傍で接する沿岸マスを持つ場合、
+    /// 対象セルからのチェビシェフ距離が最小となる自勢力沿岸マス群と、その距離を返す
+    pub(crate) fn find_nearest_overseas_coastal_cells(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+    ) -> Option<(usize, Vec<(usize, usize)>)> {
+        if faction_id == 0
+            || self.width == 0
+            || self.height == 0
+            || x >= self.width
+            || y >= self.height
+            || self.cells.len() != self.width * self.height
+        {
+            return None;
+        }
+        let w = self.width;
+        let h = self.height;
+        if !super::cession::is_cell_coastal_4(&self.cells, w, h, x, y) {
+            return None;
+        }
+        let topo = self.get_or_build_terrain_topology();
+        if !topo.has_sea || topo.sea_region_id.len() != self.cells.len() {
+            return None;
+        }
+        let mut target_seas = [0u32; 4];
+        let mut target_sea_len = 0usize;
+        super::cession::for_each_adjacent_sea_region(&topo.sea_region_id, w, h, x, y, |sid| {
+            if !target_seas[..target_sea_len].contains(&sid) {
+                target_seas[target_sea_len] = sid;
+                target_sea_len += 1;
+            }
+        });
+        if target_sea_len == 0 {
+            return None;
+        }
+        let seas = &target_seas[..target_sea_len];
+
+        self.sync_dirty_index_chunks();
+        let candidate_chunks: Vec<usize> = {
+            let idx = self.faction_index.read();
+            match idx.faction_chunks.get(&faction_id) {
+                Some(chunks) if !chunks.is_empty() => chunks.keys().copied()
+                    .filter(|&chunk| {
+                        let regions = &topo.coastal_regions[chunk];
+                        seas.iter().any(|id| regions.binary_search(id).is_ok())
+                    })
+                    .collect(),
+                _ => return None,
+            }
+        };
+        let chunk_order = self.sorted_chunks_by_chebyshev_dist(candidate_chunks, x, y);
+
+        let mut best_dist: Option<usize> = None;
+        let mut nearest_ports: Vec<(usize, usize)> = Vec::new();
+        for (min_chunk_dist, x0, x1, y0, y1) in chunk_order {
+            if let Some(b) = best_dist {
+                // 同率最短の沿岸マスをすべて収集するため、厳密に大きい場合のみ枝刈りする
+                if min_chunk_dist > b {
+                    break;
+                }
+            }
+            for cy in y0..y1 {
+                let dy = cy.abs_diff(y);
+                if let Some(b) = best_dist {
+                    if dy > b {
+                        continue;
+                    }
+                }
+                let row = cy * w;
+                for cx in x0..x1 {
+                    let c = self.cells[row + cx];
+                    if c.is_land()
+                        && c.faction_id == faction_id
+                        && super::cession::cell_touches_any_sea_region(
+                            &topo.sea_region_id,
+                            w,
+                            h,
+                            cx,
+                            cy,
+                            |sid| seas.contains(&sid),
+                        )
+                    {
+                        let d = cx.abs_diff(x).max(dy);
+                        match best_dist {
+                            None => {
+                                best_dist = Some(d);
+                                nearest_ports.clear();
+                                nearest_ports.push((cx, cy));
+                            }
+                            Some(b) if d < b => {
+                                best_dist = Some(d);
+                                nearest_ports.clear();
+                                nearest_ports.push((cx, cy));
+                            }
+                            Some(b) if d == b => {
+                                nearest_ports.push((cx, cy));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        best_dist.map(|d| (d, nearest_ports))
+    }
+
+    /// 指定セルから最も近い自勢力中核マスまでのチェビシェフ距離を返す（中核保有チャンクのみ距離順ソート＋枝刈り付き）
+    #[cfg(test)]
+    pub fn nearest_core_distance(&self, x: usize, y: usize, faction_id: u16) -> Option<usize> {
+        self.nearest_core_distance_with_cutoff(x, y, faction_id, None)
+    }
+
+    /// 指定セルが最寄り自勢力中核マスから threshold マス以内（または中核なし）かを返す
+    pub fn is_within_core_distance(&self, x: usize, y: usize, faction_id: u16, threshold: usize) -> bool {
+        match self.lookup_nearest_core_distance(x, y, faction_id, Some(threshold), Some(threshold)) {
+            CoreDistanceLookup::NoCoreOrInvalid => true,
+            CoreDistanceLookup::Found(d) => d <= threshold,
+            CoreDistanceLookup::BeyondMaxSearchDist => false,
+        }
+    }
+
+    /// 指定セルから最も近い自勢力中核マスまでのチェビシェフ距離を返す（cutoff 以下検出時は即時打ち切り）
+    pub(crate) fn nearest_core_distance_with_cutoff(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        cutoff: Option<usize>,
+    ) -> Option<usize> {
+        match self.lookup_nearest_core_distance(x, y, faction_id, cutoff, None) {
+            CoreDistanceLookup::Found(d) => Some(d),
+            CoreDistanceLookup::NoCoreOrInvalid | CoreDistanceLookup::BeyondMaxSearchDist => None,
+        }
+    }
+
+    fn lookup_nearest_core_distance(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        cutoff: Option<usize>,
+        max_search_dist: Option<usize>,
+    ) -> CoreDistanceLookup {
+        if faction_id == 0 || x >= self.width || y >= self.height {
+            return CoreDistanceLookup::NoCoreOrInvalid;
+        }
+        // 指定セル自身が対象勢力の中核陸地マスであれば最短距離は 0
+        let self_cell = self.cells[self.idx(x, y)];
+        if self_cell.faction_id == faction_id && self_cell.is_land() && self_cell.is_core() {
+            return CoreDistanceLookup::Found(0);
+        }
+
+        self.sync_dirty_index_chunks();
+
+        let candidate_chunks: Vec<usize> = {
+            let idx = self.faction_index.read();
+            match idx.faction_core_chunks.get(&faction_id) {
+                Some(chunks) if !chunks.is_empty() => chunks.keys().copied().collect(),
+                _ => return CoreDistanceLookup::NoCoreOrInvalid,
+            }
+        };
+
+        let w = self.width;
+
+        // 対象勢力の中核が存在するチャンクのみ (x, y) からの最小チェビシェフ距離順にソート
+        let chunk_order = self.sorted_chunks_by_chebyshev_dist(candidate_chunks, x, y);
+
+        let mut best: Option<usize> = None;
+        for (min_chunk_dist, x0, x1, y0, y1) in chunk_order {
+            if max_search_dist.is_some_and(|lim| min_chunk_dist > lim) {
+                break;
+            }
+            if let Some(b) = best {
+                if min_chunk_dist >= b {
+                    break;
+                }
+            }
+            for cy in y0..y1 {
+                let dy = cy.abs_diff(y);
+                if max_search_dist.is_some_and(|lim| dy > lim) {
+                    continue;
+                }
+                if let Some(b) = best {
+                    if dy >= b {
+                        continue;
+                    }
+                }
+                let row_start = cy * w;
+                for cx in x0..x1 {
+                    let c = self.cells[row_start + cx];
+                    if c.faction_id == faction_id && c.is_land() && c.is_core() {
+                        let d = cx.abs_diff(x).max(dy);
+                        if best.is_none_or(|b| d < b) {
+                            best = Some(d);
+                            if d <= 1 || cutoff.is_some_and(|lim| d <= lim) {
+                                return CoreDistanceLookup::Found(d);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        match best {
+            Some(d) => CoreDistanceLookup::Found(d),
+            None => {
+                if max_search_dist.is_some() {
+                    CoreDistanceLookup::BeyondMaxSearchDist
+                } else {
+                    CoreDistanceLookup::NoCoreOrInvalid
+                }
+            }
+        }
+    }
+
+    /// 敵マス奪取時の基本コスト計算（層数 × 塗り基本コスト × 倍率、小数点切り上げ）
+    fn compute_enemy_capture_cost(layers: u16, claim_cost: u16, multiplier: f64) -> u16 {
+        let raw = (layers as f64) * (claim_cost as f64) * multiplier;
+        // 浮動小数点誤差による意図しない切り上げを防ぐため微小値を引いてから ceil する
+        (raw - 1e-9).ceil().max(1.0) as u16
+    }
+
+    /// 距離値から中核距離超過による加算 AP を計算する（ステップ切り上げ）
+    fn compute_core_distance_added_ap_from_dist(dist: usize, cfg: &CostConfig) -> u16 {
+        let rate = cfg.core_distance_rate.round().clamp(0.0, 10.0) as usize;
+        if rate == 0 {
+            return 0;
+        }
+        let threshold = cfg.core_distance_threshold as usize;
+        let excess = dist.saturating_sub(threshold);
+        if excess == 0 {
+            0
+        } else {
+            let step = cfg.core_distance_step.max(1) as usize;
+            let steps = excess.div_ceil(step);
+            steps.saturating_mul(rate).min(u16::MAX as usize) as u16
+        }
+    }
+
+    /// 最寄り自勢力中核マスからのチェビシェフ距離超過による加算 AP を計算する（ステップ切り上げ）
+    pub(crate) fn support_ids<'a>(&'a self, fid: &'a u16, target:u16) -> &'a [u16] {
+        self.support.get(&(*fid,target)).map(|v| v.as_ref()).unwrap_or_else(|| std::slice::from_ref(fid))
+    }
+
+    pub(crate) fn nearest_supported_core(&self,x:usize,y:usize,ids:&[u16],threshold:usize)->Option<usize>{
+        let mut best=None;
+        for &id in ids {
+            if let Some(d)=self.nearest_core_distance_with_cutoff(x,y,id,Some(threshold)) {
+                if d<=threshold {return Some(d);}
+                best=Some(best.map_or(d,|prev:usize|prev.min(d)));
+            }
+        }
+        best
+    }
+
+    fn compute_core_distance_added_ap(
+        &self,
+        x: usize,
+        y: usize,
+        ids: &[u16],
+        cfg: &CostConfig,
+    ) -> u16 {
+        let rate = cfg.core_distance_rate.round().clamp(0.0, 10.0) as usize;
+        if rate == 0 {
+            return 0;
+        }
+        let threshold = cfg.core_distance_threshold as usize;
+        let Some(dist) = self.nearest_supported_core(x, y, ids, threshold) else {
+            return 0;
+        };
+        Self::compute_core_distance_added_ap_from_dist(dist, cfg)
+    }
+
+    /// 海越え沿岸奪取時の経由合計中核距離（最寄り同一海域自領土沿岸 P → 最寄り中核 C + P → 対象 T）から加算 AP を計算する
+    fn compute_overseas_coastal_core_distance_added_ap(
+        &self,
+        ids: &[u16],
+        sea_dist: usize,
+        nearest_ports: &[(usize, usize)],
+        cfg: &CostConfig,
+    ) -> u16 {
+        let rate = cfg.core_distance_rate.round().clamp(0.0, 10.0) as usize;
+        if rate == 0 || nearest_ports.is_empty() {
+            return 0;
+        }
+        let threshold = cfg.core_distance_threshold as usize;
+        // 合計距離 <= threshold となる P が 1 つでも見つかれば加算 AP 0 が確定するため即時打ち切りできる
+        let port_cutoff = threshold.saturating_sub(sea_dist);
+        let mut best_port_core_dist: Option<usize> = None;
+        'ports: for &(px, py) in nearest_ports {
+            for &id in ids {
+                // 既知の最短距離を改善できるチャンクだけを調べる。
+                let limit = best_port_core_dist.map(|d| d - 1);
+                if let CoreDistanceLookup::Found(d) =
+                    self.lookup_nearest_core_distance(px, py, id, Some(port_cutoff), limit)
+                {
+                    best_port_core_dist = Some(best_port_core_dist.map_or(d, |prev| prev.min(d)));
+                    if d <= port_cutoff {
+                        break 'ports;
+                    }
+                }
+            }
+        }
+        let Some(min_d_cp) = best_port_core_dist else {
+            return 0;
+        };
+        Self::compute_core_distance_added_ap_from_dist(sea_dist.saturating_add(min_d_cp), cfg)
+    }
+
+    /// 中核距離超過による加算 AP を加味した最終アクションコストを計算する
+    fn compute_action_cost(
+        &self,
+        x: usize,
+        y: usize,
+        ids: &[u16],
+        base_cost: u16,
+        cfg: &CostConfig,
+    ) -> u16 {
+        let added_ap = self.compute_core_distance_added_ap(x, y, ids, cfg);
+        base_cost.saturating_add(added_ap).max(1)
+    }
+
+    /// 指定セルに対する操作の種別・APコスト・飛び地判定を評価する（標準設定）
+    #[cfg(test)]
+    pub fn evaluate_action(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        mode: ActionMode,
+        requested_color_id: u8,
+    ) -> Result<EvaluatedAction, ActionError> {
+        self.evaluate_action_with_config(x, y, faction_id, mode, requested_color_id, &CostConfig::default())
+    }
+
+    /// 指定セルに対する操作の種別・APコスト・飛び地判定をコスト設定に基づいて評価する
+    #[cfg(test)]
+    pub fn evaluate_action_with_config(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        mode: ActionMode,
+        requested_color_id: u8,
+        cfg: &CostConfig,
+    ) -> Result<EvaluatedAction, ActionError> {
+        self.evaluate_action_with_all(
+            x,
+            y,
+            faction_id,
+            mode,
+            requested_color_id,
+            cfg,
+            &GameRulesConfig::default(),
+        )
+    }
+
+    /// コスト設定とルール設定の両方に基づいてアクションを評価する
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_action_with_all(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        mode: ActionMode,
+        requested_color_id: u8,
+        cfg: &CostConfig,
+        rules: &GameRulesConfig,
+    ) -> Result<EvaluatedAction, ActionError> {
+        if x >= self.width || y >= self.height {
+            return Err(ActionError::OutOfBounds);
+        }
+        let ids = self.support_ids(&faction_id,self.cells[self.idx(x,y)].faction_id);
+        self.evaluate_supported(x,y,faction_id,mode,requested_color_id,cfg,rules,ids)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn evaluate_supported(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        mode: ActionMode,
+        requested_color_id: u8,
+        cfg: &CostConfig,
+        rules: &GameRulesConfig,
+        ids: &[u16],
+    ) -> Result<EvaluatedAction, ActionError> {
+        self.evaluate_supported_with_condition(
+            x,
+            y,
+            faction_id,
+            mode,
+            requested_color_id,
+            cfg,
+            rules,
+            ids,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn evaluate_supported_with_condition(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        mode: ActionMode,
+        requested_color_id: u8,
+        cfg: &CostConfig,
+        rules: &GameRulesConfig,
+        ids: &[u16],
+        condition: Option<crate::protocol::PaintCondition>,
+    ) -> Result<EvaluatedAction, ActionError> {
+        if x>=self.width || y>=self.height {return Err(ActionError::OutOfBounds);}
+        let cell = self.cells[self.idx(x, y)];
+        if !cell.is_land() {
+            return Err(ActionError::SeaTile);
+        }
+
+        match mode {
+            ActionMode::Recolor => {
+                if faction_id == 0 {
+                    return Err(ActionError::NotOwnedForRecolor);
+                }
+                if cell.faction_id != faction_id {
+                    return Err(ActionError::NotOwnedForRecolor);
+                }
+                if cell.color_id == requested_color_id {
+                    return Err(ActionError::SameColor);
+                }
+                Ok(EvaluatedAction {
+                    kind: ActionKind::Recolor,
+                    cost: 0,
+                    is_enclave: false,
+                    target_faction: faction_id,
+                    custom_color: None,
+                })
+            }
+            ActionMode::Paint | ActionMode::PaintColored => {
+                if faction_id == 0 {
+                    return Err(ActionError::NotOwnedForRecolor);
+                }
+                let custom_color = if matches!(mode, ActionMode::PaintColored) {
+                    Some(requested_color_id)
+                } else {
+                    None
+                };
+                if let Some(cond) = condition {
+                    if cond.reinforce_only && cell.faction_id != faction_id {
+                        return Err(ActionError::NotOwnedForReinforce);
+                    }
+                    if cell.faction_id == faction_id
+                        && cond.target_layers > 0
+                        && cell.layers >= cond.target_layers
+                    {
+                        return Err(ActionError::TargetLayersReached(cond.target_layers));
+                    }
+                }
+                if cell.faction_id == 0 {
+                    // 空き地を塗る（領土0勢力の最初の1マス目は非飛び地として扱う）
+                    let is_enclave = !self.has_adjacent_faction(x, y, faction_id)
+                        && self.has_any_territory_cell(faction_id);
+                    let cost = self.compute_action_cost(x, y, ids, cfg.claim_cost, cfg);
+                    Ok(EvaluatedAction {
+                        kind: ActionKind::ClaimNeutral,
+                        cost,
+                        is_enclave,
+                        target_faction: 0,
+                        custom_color,
+                    })
+                } else if cell.faction_id == faction_id {
+                    // 自勢力マスへの重ね塗り
+                    if cell.layers >= rules.max_layers {
+                        return Err(ActionError::MaxLayersReached);
+                    }
+                    Ok(EvaluatedAction {
+                        kind: ActionKind::Reinforce,
+                        cost: cfg.reinforce_cost,
+                        is_enclave: false,
+                        target_faction: faction_id,
+                        custom_color,
+                    })
+                } else {
+                    // 他勢力マスを奪う（自勢力マスとの8近傍隣接、または同一海域の沿岸同士が必要）
+                    let is_adjacent = ids.iter().any(|&id|self.has_adjacent_faction(x,y,id));
+                    let overseas_ports = if !is_adjacent {
+                        let mut best: Option<(usize, Vec<(usize,usize)>)> = None;
+                        for &id in ids {
+                            if let Some((dist,ports))=self.find_nearest_overseas_coastal_cells(x,y,id) {
+                                match &mut best {
+                                    Some((d,list)) if dist==*d => list.extend(ports),
+                                    Some((d,_)) if dist>*d => (),
+                                    _ => best=Some((dist,ports)),
+                                }
+                            }
+                        }
+                        Some(best.ok_or(ActionError::EnemyRequiresAdjacency)?)
+                    } else {None};
+                    let layers = cell.layers.max(1) as u16;
+                    let (kind, base_cost) = if cell.is_core() {
+                        (
+                            ActionKind::CaptureEnemyCore,
+                            Self::compute_enemy_capture_cost(layers, cfg.claim_cost, cfg.enemy_core_multiplier),
+                        )
+                    } else {
+                        (
+                            ActionKind::CaptureEnemyNormal,
+                            Self::compute_enemy_capture_cost(layers, cfg.claim_cost, cfg.enemy_normal_multiplier),
+                        )
+                    };
+                    let cost = if let Some((sea_dist, nearest_ports)) = overseas_ports {
+                        let added_ap = self.compute_overseas_coastal_core_distance_added_ap(
+                            ids,
+                            sea_dist,
+                            &nearest_ports,
+                            cfg,
+                        );
+                        base_cost.saturating_add(added_ap).max(1)
+                    } else {
+                        self.compute_action_cost(x, y, ids, base_cost, cfg)
+                    };
+                    Ok(EvaluatedAction {
+                        kind,
+                        cost,
+                        is_enclave: !is_adjacent,
+                        target_faction: cell.faction_id,
+                        custom_color,
+                    })
+                }
+            }
+        }
+    }
+
+    /// 評価済みアクションを盤面へ適用し、変更後のセルと初期中核消費の有無を返す
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_evaluated_action(
+        &mut self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        faction_color_id: u8,
+        requested_color_id: u8,
+        eval: EvaluatedAction,
+        initial_core_remaining: bool,
+    ) -> (Cell, bool) {
+        self.apply_evaluated_action_with_rules(
+            x,
+            y,
+            faction_id,
+            faction_color_id,
+            requested_color_id,
+            eval,
+            initial_core_remaining,
+            &GameRulesConfig::default(),
+        )
+    }
+
+    /// 評価済みアクション適用後のセルと初期中核消費の有無を計算する（盤面自体は変更しない）
+    #[allow(clippy::too_many_arguments)]
+    pub fn compute_evaluated_action_with_rules(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        faction_color_id: u8,
+        requested_color_id: u8,
+        eval: EvaluatedAction,
+        initial_core_remaining: bool,
+        rules: &GameRulesConfig,
+    ) -> (Cell, bool) {
+        let idx = self.idx(x, y);
+        let old = self.cells[idx];
+        let mut next = old;
+        let mut consumed_initial_core = false;
+
+        match eval.kind {
+            ActionKind::ClaimNeutral => {
+                next.faction_id = faction_id;
+                next.color_id = eval.custom_color.unwrap_or(faction_color_id);
+                next.layers = 1;
+                next.set_assimilation_ticks(0);
+                let has_other_old_core =
+                    old.old_core_faction != 0 && old.old_core_faction != faction_id && old.old_core_ttl() > 0;
+                // 自勢力の旧中核復帰を先に判定し、第三勢力の有効な旧中核履歴が残っているセルは保護する
+                if old.old_core_faction == faction_id && old.old_core_ttl() > 0 {
+                    next.set_core(true);
+                    next.old_core_faction = 0;
+                    next.set_old_core_ttl(0);
+                } else if !has_other_old_core && initial_core_remaining {
+                    // 第三勢力の旧中核履歴がなく、初期中核枠が残っていれば即時中核化
+                    next.set_core(true);
+                    next.old_core_faction = 0;
+                    next.set_old_core_ttl(0);
+                    consumed_initial_core = true;
+                } else {
+                    next.set_core(false);
+                }
+            }
+            ActionKind::Reinforce => {
+                // 破損データ等で layers == 255 の場合でもパニック・ラップアラウンドしないよう飽和加算
+                next.layers = old.layers.saturating_add(1).min(rules.max_layers);
+                if let Some(cid) = eval.custom_color {
+                    next.color_id = cid;
+                }
+            }
+            ActionKind::Recolor => {
+                next.color_id = requested_color_id;
+            }
+            ActionKind::CaptureEnemyNormal | ActionKind::CaptureEnemyCore => {
+                next.faction_id = faction_id;
+                next.color_id = eval.custom_color.unwrap_or(faction_color_id);
+                next.layers = 1;
+                next.set_assimilation_ticks(0);
+
+                // 旧中核履歴の判定
+                if old.is_core() {
+                    // 敵の中核ドットを奪取 → 保持時間が1以上の場合のみ元の勢力の中核履歴を保持
+                    next.set_core(false);
+                    if rules.old_core_ttl_ticks > 0 {
+                        next.old_core_faction = old.faction_id;
+                        next.set_old_core_ttl(rules.old_core_ttl_ticks);
+                    } else {
+                        next.old_core_faction = 0;
+                        next.set_old_core_ttl(0);
+                    }
+                } else if old.old_core_faction == faction_id && old.old_core_ttl() > 0 {
+                    // 旧中核履歴が有効な間に元の勢力が奪還すると即時復活する。
+                    next.set_core(true);
+                    next.old_core_faction = 0;
+                    next.set_old_core_ttl(0);
+                } else {
+                    // 敵領土奪取は初期中核枠の対象外（第三国の旧中核履歴が残っていればそのまま引き継ぐ）
+                    next.set_core(false);
+                }
+            }
+        }
+
+        (next, consumed_initial_core)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_evaluated_action_with_rules(
+        &mut self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        faction_color_id: u8,
+        requested_color_id: u8,
+        eval: EvaluatedAction,
+        initial_core_remaining: bool,
+        rules: &GameRulesConfig,
+    ) -> (Cell, bool) {
+        let idx = self.idx(x, y);
+        let old = self.cells[idx];
+        let (next, consumed_initial_core) = self.compute_evaluated_action_with_rules(
+            x,
+            y,
+            faction_id,
+            faction_color_id,
+            requested_color_id,
+            eval,
+            initial_core_remaining,
+            rules,
+        );
+
+        self.cells[idx] = next;
+        if (old.faction_id != next.faction_id || !next.is_land() || next.is_core())
+            && self.cell_encirclement.remove(&idx).is_some()
+        {
+            self.record_encirclement_cleared(idx);
+        }
+        let cid = self.chunk_id(x, y);
+        if cid < self.total_chunks && !self.index_dirty_chunks[cid].load(Ordering::Acquire) {
+            let old_fid = if old.is_land() { old.faction_id } else { 0 };
+            let new_fid = if next.is_land() { next.faction_id } else { 0 };
+            let old_core_fid = if old.is_land() && old.is_core() {
+                old.faction_id
+            } else {
+                0
+            };
+            let new_core_fid = if next.is_land() && next.is_core() {
+                next.faction_id
+            } else {
+                0
+            };
+            if old_fid != new_fid || old_core_fid != new_core_fid {
+                let mut faction_idx = self.faction_index.write();
+                if old_fid != new_fid {
+                    if old_fid != 0 {
+                        faction_idx.adjust_cell(cid, old_fid, -1);
+                    }
+                    if new_fid != 0 {
+                        faction_idx.adjust_cell(cid, new_fid, 1);
+                    }
+                }
+                if old_core_fid != new_core_fid {
+                    if old_core_fid != 0 {
+                        faction_idx.adjust_core(cid, old_core_fid, -1);
+                    }
+                    if new_core_fid != 0 {
+                        faction_idx.adjust_core(cid, new_core_fid, 1);
+                    }
+                }
+            }
+        }
+        self.mark_chunk_dirty_internal(x, y);
+        (next, consumed_initial_core)
+    }
+
+    /// 塗抹操作で初期中核枠を消費して即時中核化できるかを判定する
+    /// （自勢力の中核マスに8近傍隣接する空き地、または自勢力の中核が盤面上に0個のときの空き地のみ対象）
+    pub fn should_consume_initial_core_for_action(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        eval: EvaluatedAction,
+        remaining_quota: u32,
+    ) -> bool {
+        if remaining_quota == 0
+            || faction_id == 0
+            || x >= self.width
+            || y >= self.height
+            || eval.kind != ActionKind::ClaimNeutral
+        {
+            return false;
+        }
+
+        let old = self.cells[self.idx(x, y)];
+        let is_reclaiming_old_core =
+            !old.is_core() && old.old_core_faction == faction_id && old.old_core_ttl() > 0;
+        let has_other_old_core = old.old_core_faction != 0
+            && old.old_core_faction != faction_id
+            && old.old_core_ttl() > 0;
+        if old.is_core() || is_reclaiming_old_core || has_other_old_core {
+            return false;
+        }
+
+        let min_x = x.saturating_sub(1);
+        let max_x = (x + 1).min(self.width.saturating_sub(1));
+        let min_y = y.saturating_sub(1);
+        let max_y = (y + 1).min(self.height.saturating_sub(1));
+        for ny in min_y..=max_y {
+            for nx in min_x..=max_x {
+                if nx == x && ny == y {
+                    continue;
+                }
+                let c = self.cells[self.idx(nx, ny)];
+                if c.is_land() && c.faction_id == faction_id && c.is_core() {
+                    return true;
+                }
+            }
+        }
+
+        // 自勢力の中核が盤面上に0個（初回打設・割譲受領直後など）のときのみ初期中核獲得を許可
+        self.sync_dirty_index_chunks();
+        self.faction_index.read().core_count(faction_id) == 0
+    }
+
+    /// 新たに中核化したセル `(origin_x, origin_y)` から 8 近傍で陸続きの自勢力非中核マスを
+    /// 残り初期中核枠 `remaining_quota` の上限まで BFS 順（近い順）で収集する。
+    /// 既存中核と第三勢力の有効な旧中核履歴が残るマスは、枠を使わずに通過する。
+    pub fn collect_connected_initial_core_promotions(
+        &self,
+        origin_x: usize,
+        origin_y: usize,
+        faction_id: u16,
+        remaining_quota: u32,
+    ) -> Vec<(u16, u16, Cell)> {
+        if remaining_quota == 0
+            || faction_id == 0
+            || origin_x >= self.width
+            || origin_y >= self.height
+        {
+            return Vec::new();
+        }
+
+        let (territory, cores) = self.count_faction_territory_and_cores(faction_id);
+        let quota = remaining_quota.min(territory.saturating_sub(cores)) as usize;
+        if quota == 0 {
+            return Vec::new();
+        }
+        let mut promotions: Vec<(u16, u16, Cell)> = Vec::new();
+        let eligible = |cell: Cell| {
+            !cell.is_core() && (cell.old_core_faction == 0
+                || cell.old_core_faction == faction_id
+                || cell.old_core_ttl() == 0)
+        };
+        // 最初の昇格候補は起点・既存中核・保護中の旧中核のいずれかに隣接する。
+        // 大勢力で非中核が少ない場合だけ、非中核を含むチャンクから逆に確認する。
+        if territory > 10_000 && territory - cores <= 64 {
+            let index = self.faction_index.read();
+            let core_chunks = index.faction_core_chunks.get(&faction_id);
+            let possible = index.faction_chunks[&faction_id].iter().any(|(&id, &count)| {
+                if core_chunks.and_then(|m| m.get(&id)) == Some(&count) {
+                    return false;
+                }
+                let x0 = id % self.chunks_x * CHUNK_SIZE;
+                let y0 = id / self.chunks_x * CHUNK_SIZE;
+                for y in y0..y0 + CHUNK_SIZE {
+                    for x in x0..x0 + CHUNK_SIZE {
+                        let cell = self.cells[self.idx(x, y)];
+                        if !cell.is_land() || cell.faction_id != faction_id || !eligible(cell) {
+                            continue;
+                        }
+                        for ny in y.saturating_sub(1)..=(y + 1).min(self.height - 1) {
+                            for nx in x.saturating_sub(1)..=(x + 1).min(self.width - 1) {
+                                let n = self.cells[self.idx(nx, ny)];
+                                if (nx, ny) == (origin_x, origin_y)
+                                    || (n.is_land() && n.faction_id == faction_id && !eligible(n))
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+                false
+            });
+            if !possible {
+                return promotions;
+            }
+        }
+        let mut visited = vec![0u64; self.cells.len().div_ceil(64)];
+        let mut visit = |idx: usize| {
+            let word = &mut visited[idx / 64];
+            let mask = 1u64 << (idx % 64);
+            let first = *word & mask == 0;
+            *word |= mask;
+            first
+        };
+        let mut queue: VecDeque<(usize, usize)> = VecDeque::new();
+
+        let origin_idx = self.idx(origin_x, origin_y);
+        visit(origin_idx);
+        queue.push_back((origin_x, origin_y));
+
+        while let Some((cx, cy)) = queue.pop_front() {
+            let min_x = cx.saturating_sub(1);
+            let max_x = (cx + 1).min(self.width.saturating_sub(1));
+            let min_y = cy.saturating_sub(1);
+            let max_y = (cy + 1).min(self.height.saturating_sub(1));
+
+            for ny in min_y..=max_y {
+                for nx in min_x..=max_x {
+                    if nx == cx && ny == cy {
+                        continue;
+                    }
+                    let nidx = self.idx(nx, ny);
+                    if !visit(nidx) {
+                        continue;
+                    }
+                    let cell = self.cells[nidx];
+                    if !cell.is_land() || cell.faction_id != faction_id {
+                        continue;
+                    }
+
+                    if eligible(cell) {
+                        let mut promoted = cell;
+                        promoted.set_core(true);
+                        promoted.set_assimilation_ticks(0);
+                        promoted.old_core_faction = 0;
+                        promoted.set_old_core_ttl(0);
+                        promotions.push((nx as u16, ny as u16, promoted));
+                        if promotions.len() >= quota {
+                            return promotions;
+                        }
+                    }
+
+                    queue.push_back((nx, ny));
+                }
+            }
+        }
+
+        promotions
+    }
+
+    /// 連結による初期中核昇格セルをインメモリ盤面へ反映し、包囲経過状態とチャンク索引を整合更新する。
+    /// 包囲経過状態のクリアが発生した場合は `true` を返す。
+    pub fn apply_initial_core_promotions_in_place(
+        &mut self,
+        promotions: &[(u16, u16, Cell)],
+        faction_id: u16,
+    ) -> bool {
+        if promotions.is_empty() {
+            return false;
+        }
+        let mut encirclement_removed = false;
+        let mut faction_idx = self.faction_index.write();
+        for &(x, y, promoted) in promotions {
+            let ux = x as usize;
+            let uy = y as usize;
+            if ux >= self.width || uy >= self.height {
+                continue;
+            }
+            let idx = self.idx(ux, uy);
+            let old = self.cells[idx];
+            self.cells[idx] = promoted;
+            if self.cell_encirclement.remove(&idx).is_some() {
+                self.record_encirclement_cleared(idx);
+                encirclement_removed = true;
+            }
+            let cid = self.chunk_id(ux, uy);
+            if cid < self.total_chunks
+                && !self.index_dirty_chunks[cid].load(Ordering::Acquire)
+                && old.is_land()
+                && old.faction_id == faction_id
+                && !old.is_core()
+                && promoted.is_land()
+                && promoted.faction_id == faction_id
+                && promoted.is_core()
+            {
+                faction_idx.adjust_core(cid, faction_id, 1);
+            }
+            self.mark_chunk_dirty_internal(ux, uy);
+        }
+        encirclement_removed
+    }
+
+    /// 指定座標以外に、指定勢力が所有する中核マスが存在するかを返す (O(1))
+    pub fn has_other_core_cell(&self, faction_id: u16, exclude_x: usize, exclude_y: usize) -> bool {
+        if faction_id == 0 || exclude_x >= self.width || exclude_y >= self.height {
+            return false;
+        }
+        self.sync_dirty_index_chunks();
+        let excluded = self.cells[self.idx(exclude_x, exclude_y)];
+        let excluded_count =
+            u32::from(excluded.is_land() && excluded.faction_id == faction_id && excluded.is_core());
+        self.faction_index.read().core_count(faction_id) > excluded_count
+    }
+
+    /// 指定座標以外に、指定勢力が所有する領土マス（中核・非中核問わず）が存在するかを返す (O(1))
+    pub fn has_other_territory_cell(
+        &self,
+        faction_id: u16,
+        exclude_x: usize,
+        exclude_y: usize,
+    ) -> bool {
+        if faction_id == 0 || exclude_x >= self.width || exclude_y >= self.height {
+            return false;
+        }
+        self.sync_dirty_index_chunks();
+        let excluded = self.cells[self.idx(exclude_x, exclude_y)];
+        let excluded_count = u32::from(excluded.is_land() && excluded.faction_id == faction_id);
+        self.faction_index.read().territory_count(faction_id) > excluded_count
+    }
+
+    /// 指定勢力が盤面上に1マスでも領土を所有しているかを返す (O(1))
+    pub fn has_any_territory_cell(&self, faction_id: u16) -> bool {
+        if faction_id == 0 {
+            return false;
+        }
+        self.sync_dirty_index_chunks();
+        self.faction_index.read().territory_count(faction_id) > 0
+    }
+
+    pub fn faction_color_diffs(&self, fid: u16, old: u8, new: u8) -> Vec<(u16, u16, Cell)> {
+        self.sync_dirty_index_chunks();
+        let mut chunks: Vec<_> = {
+            let index = self.faction_index.read();
+            let Some(owned) = index.faction_chunks.get(&fid) else { return Vec::new() };
+            owned.keys().copied().collect()
+        };
+        chunks.sort_unstable();
+        let mut diffs = Vec::new();
+        for chunk in chunks {
+            let x0 = chunk % self.chunks_x * CHUNK_SIZE;
+            let y0 = chunk / self.chunks_x * CHUNK_SIZE;
+            for y in y0..y0 + CHUNK_SIZE {
+                for x in x0..x0 + CHUNK_SIZE {
+                    let mut cell = self.cells[self.idx(x, y)];
+                    if cell.faction_id == fid && cell.color_id == old {
+                        cell.color_id = new;
+                        diffs.push((x as u16, y as u16, cell));
+                    }
+                }
+            }
+        }
+        diffs
+    }
+
+    /// 指定勢力の残存領土（空き地化）および塗り記録と旧中核履歴クリアの差分を収集する（盤面自体は変更しない）
+    pub fn collect_clear_faction_diffs(
+        &self,
+        faction_id: u16,
+        exclude: Option<(usize, usize)>,
+    ) -> (Vec<(u16, u16, Cell)>, Vec<(u16, u16, u32)>) {
+        if faction_id == 0 {
+            return Default::default();
+        }
+        let w = self.width;
+        let h = self.height;
+        let mut painters = Vec::new();
+        let mut diffs = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                if exclude == Some((x, y)) {
+                    continue;
+                }
+                let mut cell = self.cells[self.idx(x, y)];
+                let mut changed = false;
+                if cell.faction_id == faction_id {
+                    if self.painter_at(x, y) != 0 {
+                        painters.push((x as u16, y as u16, 0));
+                    }
+                    cell.faction_id = 0;
+                    cell.color_id = 0;
+                    cell.layers = 0;
+                    cell.set_core(false);
+                    cell.set_assimilation_ticks(0);
+                    changed = true;
+                }
+                if cell.old_core_faction == faction_id {
+                    cell.old_core_faction = 0;
+                    cell.set_old_core_ttl(0);
+                    changed = true;
+                }
+                if changed {
+                    diffs.push((x as u16, y as u16, cell));
+                }
+            }
+        }
+        (diffs, painters)
+    }
+
+    /// 指定勢力の領土および旧中核履歴を盤面上で直接クリアし、変更セル一覧を返す
+    pub fn clear_faction_cells_in_place(&mut self, faction_id: u16) -> Vec<(u16, u16, Cell)> {
+        if faction_id == 0 {
+            return Vec::new();
+        }
+        let mut fids = std::collections::HashSet::with_capacity(1);
+        fids.insert(faction_id);
+        self.clear_factions_cells_in_place(&fids)
+    }
+
+    /// 複数勢力の領土および旧中核履歴を 1 パスで盤面上で直接クリアし、変更セル一覧を返す
+    pub fn clear_factions_cells_in_place(
+        &mut self,
+        fids: &std::collections::HashSet<u16>,
+    ) -> Vec<(u16, u16, Cell)> {
+        if fids.is_empty() {
+            return Vec::new();
+        }
+        let w = self.width;
+        let h = self.height;
+        let mut diffs = Vec::new();
+        let mut dirty_cids = std::collections::BTreeSet::new();
+        for y in 0..h {
+            for x in 0..w {
+                let idx = self.idx(x, y);
+                let mut cell = self.cells[idx];
+                let mut changed = false;
+                if cell.faction_id != 0 && fids.contains(&cell.faction_id) {
+                    cell.faction_id = 0;
+                    cell.color_id = 0;
+                    cell.layers = 0;
+                    cell.set_core(false);
+                    cell.set_assimilation_ticks(0);
+                    if self.cell_painters[idx] != 0 {
+                        self.cell_painters[idx] = 0;
+                        self.mark_painter_chunk_dirty_internal(x, y);
+                    }
+                    if self.cell_encirclement.remove(&idx).is_some() {
+                        self.record_encirclement_cleared(idx);
+                    }
+                    changed = true;
+                }
+                if cell.old_core_faction != 0 && fids.contains(&cell.old_core_faction) {
+                    cell.old_core_faction = 0;
+                    cell.set_old_core_ttl(0);
+                    changed = true;
+                }
+                if changed {
+                    self.cells[idx] = cell;
+                    self.mark_chunk_dirty_internal(x, y);
+                    dirty_cids.insert(self.chunk_id(x, y));
+                    diffs.push((x as u16, y as u16, cell));
+                }
+            }
+        }
+        if !dirty_cids.is_empty() {
+            let cids: Vec<usize> = dirty_cids.into_iter().collect();
+            self.mark_index_dirty_ids(&cids);
+        }
+        diffs
+    }
+
+    /// 盤面上に残る旧中核履歴の残り Tick を新しいルール上限へクランプ（0 指定時は全消去）する差分を収集する
+    pub fn collect_clamp_old_core_ttl_diffs(&self, max_ttl: u8) -> Vec<(u16, u16, Cell)> {
+        let w = self.width;
+        let h = self.height;
+        let mut diffs = Vec::new();
+        for y in 0..h {
+            let row_start = y * w;
+            for x in 0..w {
+                let mut cell = self.cells[row_start + x];
+                if !cell.is_land() {
+                    continue;
+                }
+                if max_ttl == 0 {
+                    if cell.old_core_faction != 0 || cell.old_core_ttl() != 0 {
+                        cell.old_core_faction = 0;
+                        cell.set_old_core_ttl(0);
+                        diffs.push((x as u16, y as u16, cell));
+                    }
+                } else if cell.old_core_ttl() > max_ttl {
+                    cell.set_old_core_ttl(max_ttl);
+                    diffs.push((x as u16, y as u16, cell));
+                }
+            }
+        }
+        diffs
+    }
+}
+
+enum CoreDistanceLookup {
+    NoCoreOrInvalid,
+    Found(usize),
+    BeyondMaxSearchDist,
+}

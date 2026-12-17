@@ -1,0 +1,57 @@
+import { useEffect, useRef } from 'preact/hooks';
+import { getTimelapseIntervalMs } from '../../shared/timelapse';
+
+export function useTimelapseTimer(
+  playing: boolean,
+  speed: number,
+  frames: readonly { id: number }[],
+  index: number,
+  loaded: { key: string; startedAt: number } | null,
+  setPlaying: (playing: boolean) => void,
+  setIndex: (index: number) => void,
+  playbackGenRef?: { current: number }
+) {
+  const resumedAt = useRef(0);
+  const latestRef = useRef({
+    playing,
+    index,
+    frameId: frames[index]?.id ?? null,
+  });
+  latestRef.current = {
+    playing,
+    index,
+    frameId: frames[index]?.id ?? null,
+  };
+
+  useEffect(() => {
+    if (playing) resumedAt.current = performance.now();
+  }, [playing]);
+
+  useEffect(() => {
+    const currentFrameId = frames[index]?.id ?? null;
+    if (!playing || !loaded || loaded.key !== `${currentFrameId ?? 'none'}:${index}`) return;
+    if (index + 1 >= frames.length) {
+      setPlaying(false);
+      return;
+    }
+    let cancelled = false;
+    const scheduledGen = playbackGenRef?.current ?? 0;
+    const scheduledIndex = index;
+    // 読込時間は再生間隔に含め、一時停止中の時間は含めない。
+    const elapsed = performance.now() - Math.max(loaded.startedAt, resumedAt.current);
+    const delay = Math.max(0, getTimelapseIntervalMs(speed) - elapsed);
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      if (playbackGenRef && playbackGenRef.current !== scheduledGen) return;
+      const latest = latestRef.current;
+      if (!latest.playing || latest.index !== scheduledIndex || latest.frameId !== currentFrameId) {
+        return;
+      }
+      setIndex(scheduledIndex + 1);
+    }, delay);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [playing, speed, frames, index, loaded, setPlaying, setIndex, playbackGenRef]);
+}

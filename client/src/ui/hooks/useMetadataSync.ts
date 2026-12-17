@@ -1,0 +1,1528 @@
+import { Dispatch, StateUpdater, useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { api, ApiError } from '../../shared/api';
+import { applyAutoPaintSyncToUser } from '../../shared/autoPaint';
+import { isWebPushSupported } from '../../shared/notifications';
+import {
+  AP_UNCHANGED,
+  DiplomacyState,
+  FactionSummary,
+  SeasonPhase,
+  SeasonStatus,
+  UserProfile,
+} from '../../shared/protocol';
+import {
+  PendingWarAction,
+  PUBLIC_DIPLOMACY_REFRESH_EVENT_TYPES,
+  PUBLIC_FACTION_REFRESH_EVENT_TYPES,
+} from '../appHelpers';
+import type { BatchDiscountDebtMeta } from '../multiSelect/types';
+import {
+  decideMetadataRefresh,
+  decideTrailingRefreshAfterComplete,
+} from './metadataThrottle';
+import { RefBox } from './useNotificationController';
+import type { WsAuthIdentity, WsSessionIdentityState } from './gameWorkers/types';
+import { matchesScreenIdentity } from './gameWorkers/netWorkerHandler';
+import {
+  evaluateUserSyncDecision,
+  isUserFetchContextCurrent,
+  mergeFetchedUserProfile,
+  resolveAuthoritativeDiplomacySeq,
+  type UserFetchContext,
+} from './userSyncHelpers';
+
+export type { UserFetchContext } from './userSyncHelpers';
+
+// HTTP 待機中に tickSync が進めた時刻と、その間に WS が変更した設定を優先する。
+export function mergeSeasonAfterSync(
+  start: SeasonStatus,
+  current: SeasonStatus,
+  response: SeasonStatus
+): SeasonStatus {
+  if (response.season_id !== current.season_id) return current;
+  const merged = { ...current };
+  for (const key of Object.keys(response) as (keyof SeasonStatus)[]) {
+    if (key === 'phase' || key === 'tick_number' || key === 'next_tick_unix' || key === 'season_id') continue;
+    if (response.phase !== current.phase && (key === 'season_end_unix' || key === 'next_season_start_unix')) continue;
+    if (current[key] === start[key] && response[key] !== undefined) {
+      Object.assign(merged, { [key]: response[key] });
+    }
+  }
+  return merged;
+}
+
+export interface ReplayContext {
+  seqOverride: number;
+  userSeqAtStart?: number;
+  diplomacySeqAtStart?: number;
+  hasItemSeq?: boolean;
+  userFetchStartMs: number;
+  diplomacyFetchStartMs: number;
+  preReloadFactionId: number;
+}
+
+export interface PendingUserEventItem {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  event: any;
+  wsGen?: number;
+  queuedAtMs: number;
+  queuedSeq?: number;
+}
+
+/**
+ * 保留中のユーザー依存 WS イベントを初期ユーザー状態確定後に順番に再生する純粋ヘルパ。
+ * wsGen 不一致の古いイベントをスキップし、unmount 中断やハンドラ例外時でも
+ * replayContext / replayItemQueuedAt / preReloadFactionId を確実にリセットする。
+ */
+export function replayPendingUserEvents(params: {
+  clearUserInitRetry: () => void;
+  userInitializedRef: RefBox<boolean>;
+  pendingUserEventsRef: RefBox<PendingUserEventItem[]>;
+  replayContextRef: RefBox<ReplayContext | null>;
+  replayItemQueuedAtRef: RefBox<number>;
+  preReloadFactionIdRef: RefBox<number>;
+  unmountedRef: RefBox<boolean>;
+  wsGenRef: RefBox<number>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  processServerEvent: (event: any, wsGen?: number) => void;
+  ctx?: {
+    seqOverride: number;
+    userSeqAtStart?: number;
+    diplomacySeqAtStart?: number;
+    userFetchStartMs: number;
+    diplomacyFetchStartMs: number;
+  };
+}): void {
+  params.clearUserInitRetry();
+  params.userInitializedRef.current = true;
+  const queued = params.pendingUserEventsRef.current;
+  if (queued.length === 0) {
+    params.preReloadFactionIdRef.current = 0;
+    return;
+  }
+  params.pendingUserEventsRef.current = [];
+  const baseSeqOverride = params.ctx?.seqOverride ?? 0;
+  params.replayContextRef.current = params.ctx
+    ? {
+        seqOverride: baseSeqOverride,
+        userSeqAtStart: params.ctx.userSeqAtStart ?? baseSeqOverride,
+        diplomacySeqAtStart: params.ctx.diplomacySeqAtStart ?? baseSeqOverride,
+        hasItemSeq: false,
+        userFetchStartMs: params.ctx.userFetchStartMs,
+        diplomacyFetchStartMs: params.ctx.diplomacyFetchStartMs,
+        preReloadFactionId: params.preReloadFactionIdRef.current,
+      }
+    : null;
+  try {
+    for (const item of queued) {
+      if (params.unmountedRef.current) break;
+      if (item.wsGen !== undefined && item.wsGen !== params.wsGenRef.current) continue;
+      params.replayItemQueuedAtRef.current = item.queuedAtMs;
+      if (params.replayContextRef.current) {
+        params.replayContextRef.current.hasItemSeq = item.queuedSeq !== undefined;
+        params.replayContextRef.current.seqOverride = item.queuedSeq ?? baseSeqOverride;
+      }
+      params.processServerEvent(item.event, item.wsGen);
+    }
+  } finally {
+    params.replayContextRef.current = null;
+    params.replayItemQueuedAtRef.current = 0;
+    params.preReloadFactionIdRef.current = 0;
+  }
+}
+
+function publicDiplomacy(data: DiplomacyState): DiplomacyState {
+  return { ...data, viewer_user_id: null, viewer_faction_id: 0, alliance_invites: [], alliance_rejoin_remaining_ticks: 0, cession_proposals: [] };
+}
+
+export type RegistrationPolicyStatus = 'loading' | 'ready' | 'error';
+
+export interface AutoPaintSyncExpectation {
+  userId: number;
+  logoutId?: string;
+  factionId: number;
+  authGen?: number;
+}
+
+export interface UseMetadataSyncParams {
+  stateRef: RefBox<{
+    user: UserProfile | null;
+    season: SeasonStatus;
+    diplomacy: DiplomacyState;
+  }>;
+  modal: string | null;
+  diplomacyWarsCount: number;
+  canViewFactionDiplomacy: boolean;
+  canPollFactionWar: boolean;
+  unmountedRef: RefBox<boolean>;
+  seasonInitializedRef: RefBox<boolean>;
+  appliedDiplomacySeqRef: RefBox<number>;
+  appliedUserSeqRef?: RefBox<number>;
+  userInitializedRef: RefBox<boolean>;
+  apVersionRef: RefBox<number>;
+  autoPaintVersionRef: RefBox<number>;
+  factionRoleVersionRef?: RefBox<number>;
+  discountDebtVersionRef?: RefBox<number>;
+  hasWsConnectedOnceRef?: RefBox<boolean>;
+  updateBatchDiscountDebtRef?: RefBox<
+    (debtX100: number, ttlMs: number, meta?: BatchDiscountDebtMeta) => void
+  >;
+  authGenRef: RefBox<number>;
+  wsGenRef: RefBox<number>;
+  wsAuthIdentityRef?: RefBox<WsAuthIdentity | null>;
+  wsSessionIdentityRef?: RefBox<WsSessionIdentityState | null>;
+  wsSubscribedKeyRef?: RefBox<string | null>;
+  lastRefreshStartedSubscribedKeyRef?: RefBox<string | null>;
+  onlineCountFromWsRef: RefBox<boolean>;
+  preReloadFactionIdRef: RefBox<number>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  processServerEventRef: RefBox<(e: any, wsGen?: number) => void>;
+  pendingUserEventsRef: RefBox<PendingUserEventItem[]>;
+  sentActionQueueRef: RefBox<unknown[]>;
+  nextInspectReqIdRef: RefBox<number>;
+  hoverInspectReqIdRef: RefBox<number>;
+  selectInspectReqIdRef: RefBox<number>;
+  netWorkerRef: RefBox<Worker | null>;
+  resetCessionStateRef: RefBox<() => void>;
+  rejectAllBatchWaitersRef: RefBox<(reason: string) => void>;
+  exitMultiSelectModeRef: RefBox<() => void>;
+  resetPrivateStateOnAuthLossRef: RefBox<() => void>;
+  forceRefreshMetadataRef: RefBox<() => Promise<void>>;
+  notifSeqRef: RefBox<number>;
+  notifServerSyncedKeyRef: RefBox<string | null>;
+  webPushSyncedUserIdRef: RefBox<number | null>;
+  browserNotifEnabledRef: RefBox<boolean>;
+  knownEndgameBoostRef: RefBox<boolean | null>;
+  knownEndgameSeasonIdRef: RefBox<number | null>;
+  knownSeasonIdRef: RefBox<number | null>;
+  syncWebPushSubscriptionRef: RefBox<
+    (createIfMissing: boolean, force?: boolean) => Promise<boolean>
+  >;
+  fetchServerNotificationsRef: RefBox<(opts?: { force?: boolean }) => Promise<void>>;
+  hydrateNotificationsIfReady: (userId: number | null, seasonId: number) => void;
+  reconcileJoinRequestNotifications: (me: UserProfile, seqAtStart: number) => void;
+  reconcileCeasefireNotifications: (
+    d: DiplomacyState,
+    myFactionId: number,
+    canCeasefire: boolean,
+    diplomacySeqAtStart: number,
+    permSeqAtStart?: number
+  ) => void;
+  reconcileCessionNotifications: (
+    d: DiplomacyState,
+    myFactionId: number,
+    canManageCession: boolean,
+    diplomacySeqAtStart: number,
+    permSeqAtStart?: number
+  ) => void;
+  syncPhaseAndNotify: (nextPhase: SeasonPhase, nextSeasonId: number) => void;
+  syncEndgameBoostAndNotify: (
+    nextBoost: boolean | undefined,
+    nextSeasonId: number,
+    nextMultiplier?: number
+  ) => void;
+  clearSeasonNotificationsState: () => void;
+  resetNotifOnAuthLossStart: () => void;
+  restoreBrowserNotifOnAuth: () => void;
+  resetNotifOnLoggedOut: () => void;
+  resetWsDisconnectState: () => void;
+  clearToasts: () => void;
+  addToast?: (text: string, kind?: 'info' | 'error' | 'success') => void;
+  buildWsUrl: () => string;
+  setUser: Dispatch<StateUpdater<UserProfile | null>>;
+  setSeason: Dispatch<StateUpdater<SeasonStatus>>;
+  setFactions: Dispatch<StateUpdater<FactionSummary[]>>;
+  setDiplomacy: Dispatch<StateUpdater<DiplomacyState>>;
+  setPendingWar: Dispatch<StateUpdater<PendingWarAction | null>>;
+  setPendingJoinFactionId: Dispatch<StateUpdater<number | null>>;
+  setPinnedFactionId: Dispatch<StateUpdater<number>>;
+  setOnlineUserCount: Dispatch<StateUpdater<number | null>>;
+}
+
+/**
+ * シーズン・勢力・外交・ユーザー情報の同期、スロットル、リトライ、保留WSイベント再生を担うフック
+ */
+export function useMetadataSync({
+  stateRef,
+  modal,
+  diplomacyWarsCount,
+  canViewFactionDiplomacy,
+  canPollFactionWar,
+  unmountedRef,
+  seasonInitializedRef,
+  appliedDiplomacySeqRef,
+  appliedUserSeqRef,
+  userInitializedRef,
+  apVersionRef,
+  autoPaintVersionRef,
+  factionRoleVersionRef,
+  discountDebtVersionRef,
+  hasWsConnectedOnceRef,
+  updateBatchDiscountDebtRef,
+  authGenRef,
+  wsGenRef,
+  wsAuthIdentityRef,
+  wsSessionIdentityRef,
+  wsSubscribedKeyRef,
+  lastRefreshStartedSubscribedKeyRef,
+  onlineCountFromWsRef,
+  preReloadFactionIdRef,
+  processServerEventRef,
+  pendingUserEventsRef,
+  sentActionQueueRef,
+  nextInspectReqIdRef,
+  hoverInspectReqIdRef,
+  selectInspectReqIdRef,
+  netWorkerRef,
+  resetCessionStateRef,
+  rejectAllBatchWaitersRef,
+  exitMultiSelectModeRef,
+  resetPrivateStateOnAuthLossRef,
+  forceRefreshMetadataRef,
+  notifSeqRef,
+  notifServerSyncedKeyRef,
+  webPushSyncedUserIdRef,
+  browserNotifEnabledRef,
+  knownEndgameBoostRef,
+  knownEndgameSeasonIdRef,
+  knownSeasonIdRef,
+  syncWebPushSubscriptionRef,
+  fetchServerNotificationsRef,
+  hydrateNotificationsIfReady,
+  reconcileJoinRequestNotifications,
+  reconcileCeasefireNotifications,
+  reconcileCessionNotifications,
+  syncPhaseAndNotify,
+  syncEndgameBoostAndNotify,
+  clearSeasonNotificationsState,
+  resetNotifOnAuthLossStart,
+  restoreBrowserNotifOnAuth,
+  resetNotifOnLoggedOut,
+  resetWsDisconnectState,
+  clearToasts,
+  addToast,
+  buildWsUrl,
+  setUser,
+  setSeason,
+  setFactions,
+  setDiplomacy,
+  setPendingWar,
+  setPendingJoinFactionId,
+  setPinnedFactionId,
+  setOnlineUserCount,
+}: UseMetadataSyncParams) {
+  const [metadataError, setMetadataError] = useState<string | null>(null);
+  const [registrationPolicyStatus, setRegistrationPolicyStatus] =
+    useState<RegistrationPolicyStatus>('loading');
+  const registrationPolicyReadyRef = useRef(false);
+  const [diplomacyLoaded, setDiplomacyLoaded] = useState(false);
+  const diplomacyLoadedRef = useRef(false);
+  const metadataRetryTimerRef = useRef<number | null>(null);
+  const metadataRetryCountRef = useRef(0);
+  const userInitRetryTimerRef = useRef<number | null>(null);
+  const refreshUserOnlyRef = useRef<() => Promise<UserProfile | null>>(async () => null);
+  const executeRefreshMetadataRef = useRef<() => Promise<void>>(async () => {});
+
+  const replayContextRef = useRef<ReplayContext | null>(null);
+  const replayItemQueuedAtRef = useRef<number>(0);
+
+  const refreshTimerRef = useRef<number | null>(null);
+  const lastRefreshAtRef = useRef(0);
+  const refreshGenRef = useRef(0);
+  const seasonStatusGenRef = useRef(0);
+  const userGenRef = useRef(0);
+  const appliedUserGenRef = useRef(0);
+  const joinCheckGenRef = useRef(0);
+  const listFactionsGenRef = useRef(0);
+  const inFlightListFactionsCountRef = useRef(0);
+  const diplomacyGenRef = useRef(0);
+  const refreshDiplomacyRef = useRef<() => Promise<void>>(async () => {});
+  const refreshFactionsNowLocalRef = useRef<() => void>(() => {});
+  const inFlightRefreshRef = useRef<Promise<void> | null>(null);
+  const pendingRefreshRef = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
+  const listFactionsTimerRef = useRef<number | null>(null);
+  const diplomacyTimerRef = useRef<number | null>(null);
+  const userRefreshTimerRef = useRef<number | null>(null);
+  const diplomacyNowTimerRef = useRef<number | null>(null);
+  const wsIdentityMismatchReconnectCountRef = useRef(0);
+  const wsIdentityMismatchNoticeShownRef = useRef(false);
+  const MAX_WS_IDENTITY_MISMATCH_RECONNECTS = 2;
+  const jitteredTickRefreshTimerRef = useRef<number | null>(null);
+
+  const cancelPendingMetadataRefresh = useCallback(() => {
+    refreshGenRef.current += 1;
+    seasonStatusGenRef.current += 1;
+    userGenRef.current += 1;
+    joinCheckGenRef.current += 1;
+    listFactionsGenRef.current += 1;
+    diplomacyGenRef.current += 1;
+    if (refreshTimerRef.current !== null) {
+      window.clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = null;
+    }
+    if (listFactionsTimerRef.current !== null) {
+      window.clearTimeout(listFactionsTimerRef.current);
+      listFactionsTimerRef.current = null;
+    }
+    if (diplomacyTimerRef.current !== null) {
+      window.clearTimeout(diplomacyTimerRef.current);
+      diplomacyTimerRef.current = null;
+    }
+    if (userRefreshTimerRef.current !== null) {
+      window.clearTimeout(userRefreshTimerRef.current);
+      userRefreshTimerRef.current = null;
+    }
+    if (diplomacyNowTimerRef.current !== null) {
+      window.clearTimeout(diplomacyNowTimerRef.current);
+      diplomacyNowTimerRef.current = null;
+    }
+    if (jitteredTickRefreshTimerRef.current !== null) {
+      window.clearTimeout(jitteredTickRefreshTimerRef.current);
+      jitteredTickRefreshTimerRef.current = null;
+    }
+    pendingRefreshRef.current?.resolve();
+    pendingRefreshRef.current = null;
+  }, []);
+
+  const clearUserInitRetry = useCallback(() => {
+    if (userInitRetryTimerRef.current !== null) {
+      window.clearTimeout(userInitRetryTimerRef.current);
+      userInitRetryTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleUserInitRetry = useCallback((retryInitialized = false) => {
+    if (
+      unmountedRef.current ||
+      (userInitializedRef.current && !retryInitialized) ||
+      userInitRetryTimerRef.current !== null
+    ) {
+      return;
+    }
+    const generation = userGenRef.current;
+    userInitRetryTimerRef.current = window.setTimeout(() => {
+      userInitRetryTimerRef.current = null;
+      if (!unmountedRef.current && (!userInitializedRef.current || (retryInitialized && generation === userGenRef.current))) {
+        void refreshUserOnlyRef.current();
+      }
+    }, 3000);
+  }, [unmountedRef, userInitializedRef]);
+
+  const updateSeasonState = useCallback(
+    (updater: (prev: SeasonStatus) => SeasonStatus) => {
+      const next = updater(stateRef.current.season);
+      stateRef.current = { ...stateRef.current, season: next };
+      setSeason(next);
+    },
+    [setSeason, stateRef]
+  );
+
+  // 保留中のユーザー依存 WS イベントを初期ユーザー状態確定後に順番に再生する
+  const flushPendingUserEvents = useCallback(
+    (ctx?: {
+      seqOverride: number;
+      userSeqAtStart?: number;
+      diplomacySeqAtStart?: number;
+      userFetchStartMs: number;
+      diplomacyFetchStartMs: number;
+    }) => {
+      replayPendingUserEvents({
+        clearUserInitRetry,
+        userInitializedRef,
+        pendingUserEventsRef,
+        replayContextRef,
+        replayItemQueuedAtRef,
+        preReloadFactionIdRef,
+        unmountedRef,
+        wsGenRef,
+        processServerEvent: (event, wsGen) => processServerEventRef.current(event, wsGen),
+        ctx,
+      });
+    },
+    [
+      clearUserInitRetry,
+      pendingUserEventsRef,
+      preReloadFactionIdRef,
+      processServerEventRef,
+      unmountedRef,
+      userInitializedRef,
+      wsGenRef,
+    ]
+  );
+
+  const clearPrivateDiplomacy = useCallback(() => {
+    diplomacyGenRef.current++;
+    if (appliedDiplomacySeqRef) appliedDiplomacySeqRef.current = -1;
+    const diplomacy = publicDiplomacy(stateRef.current.diplomacy);
+    stateRef.current = { ...stateRef.current, diplomacy };
+    setDiplomacy(diplomacy);
+  }, [appliedDiplomacySeqRef, stateRef, setDiplomacy]);
+
+  const lastViewer = useRef(stateRef.current.user);
+  const syncFactionViewer = useCallback(() => {
+    const prev = lastViewer.current;
+    const next = stateRef.current.user;
+    lastViewer.current = next;
+    if (!prev || !next || prev.id !== next.id || prev.logout_id !== next.logout_id ||
+        prev.faction_id === next.faction_id) return;
+    resetCessionStateRef.current();
+    clearPrivateDiplomacy();
+    void refreshDiplomacyRef.current();
+  }, [stateRef, resetCessionStateRef, clearPrivateDiplomacy]);
+
+  const syncScreenIdentityToWorker = useCallback(() => {
+    const curUser = stateRef.current.user;
+    netWorkerRef?.current?.postMessage({
+      type: 'syncScreenIdentity',
+      initialized: userInitializedRef.current,
+      userId: curUser?.id ?? null,
+      logoutId: curUser?.logout_id ?? null,
+    });
+  }, [netWorkerRef, stateRef, userInitializedRef]);
+
+  // ゲスト（未ログイン）の 401 確定時: 進行中の公開情報取得（勢力一覧・公開外交・シーズン設定）は破棄せず、
+  // ユーザー固有の未確定状態と予約タイマーだけをクリアする。
+  const confirmUnauthenticatedGuest = useCallback(() => {
+    userGenRef.current += 1;
+    joinCheckGenRef.current += 1;
+    if (userRefreshTimerRef.current !== null) {
+      window.clearTimeout(userRefreshTimerRef.current);
+      userRefreshTimerRef.current = null;
+    }
+    resetNotifOnAuthLossStart();
+    clearUserInitRetry();
+    apVersionRef.current += 1;
+    autoPaintVersionRef.current += 1;
+    if (discountDebtVersionRef) {
+      discountDebtVersionRef.current += 1;
+    }
+    stateRef.current = { ...stateRef.current, user: null };
+    if (appliedUserSeqRef) appliedUserSeqRef.current = -1;
+    if (appliedDiplomacySeqRef) appliedDiplomacySeqRef.current = -1;
+    userInitializedRef.current = true;
+    const queued = pendingUserEventsRef.current;
+    pendingUserEventsRef.current = [];
+    let needsPublicFactions = false;
+    let needsPublicDiplomacy = false;
+    for (const item of queued) {
+      if (item.wsGen !== undefined && item.wsGen !== wsGenRef.current) continue;
+      const t = item.event?.type;
+      if (typeof t !== 'string') continue;
+      if (PUBLIC_FACTION_REFRESH_EVENT_TYPES.has(t)) needsPublicFactions = true;
+      if (PUBLIC_DIPLOMACY_REFRESH_EVENT_TYPES.has(t)) needsPublicDiplomacy = true;
+    }
+    setUser(null);
+    setPendingWar(null);
+    setPendingJoinFactionId(null);
+    resetCessionStateRef.current();
+    syncScreenIdentityToWorker();
+    if (needsPublicFactions) {
+      refreshFactionsNowLocalRef.current();
+    }
+    if (needsPublicDiplomacy) {
+      void refreshDiplomacyRef.current();
+    }
+  }, [
+    apVersionRef,
+    appliedDiplomacySeqRef,
+    appliedUserSeqRef,
+    autoPaintVersionRef,
+    clearUserInitRetry,
+    discountDebtVersionRef,
+    pendingUserEventsRef,
+    resetCessionStateRef,
+    resetNotifOnAuthLossStart,
+    setPendingJoinFactionId,
+    setPendingWar,
+    setUser,
+    stateRef,
+    syncScreenIdentityToWorker,
+    userInitializedRef,
+    wsGenRef,
+  ]);
+
+  // 失効とアカウント切替の両方で、旧セッションの応答を無効化する。
+  const resetPrivateStateOnAuthLoss = useCallback(() => {
+    cancelPendingMetadataRefresh();
+    clearPrivateDiplomacy();
+    const wasLoggedIn = stateRef.current.user !== null;
+    // 並列リクエストの連続 401 で二重リセットが走らないよう即座に同期クリアする
+    resetNotifOnAuthLossStart();
+    clearUserInitRetry();
+    apVersionRef.current += 1;
+    autoPaintVersionRef.current += 1;
+    if (discountDebtVersionRef) {
+      discountDebtVersionRef.current += 1;
+    }
+    stateRef.current = { ...stateRef.current, user: null };
+    if (appliedUserSeqRef) appliedUserSeqRef.current = -1;
+    if (appliedDiplomacySeqRef) appliedDiplomacySeqRef.current = -1;
+    userInitializedRef.current = true;
+    pendingUserEventsRef.current = [];
+    setUser(null);
+    setPendingWar(null);
+    setPendingJoinFactionId(null);
+    resetCessionStateRef.current();
+    syncScreenIdentityToWorker();
+    if (wasLoggedIn) {
+      authGenRef.current += 1;
+      clearToasts();
+      resetNotifOnLoggedOut();
+      setPinnedFactionId(0);
+      rejectAllBatchWaitersRef.current('セッションが終了しました');
+      exitMultiSelectModeRef.current();
+      sentActionQueueRef.current = [];
+      const inv = ++nextInspectReqIdRef.current;
+      hoverInspectReqIdRef.current = inv;
+      selectInspectReqIdRef.current = inv;
+      resetWsDisconnectState();
+      wsIdentityMismatchReconnectCountRef.current = 0;
+      wsIdentityMismatchNoticeShownRef.current = false;
+      const nextWsGen = ++wsGenRef.current;
+      if (wsAuthIdentityRef) {
+        wsAuthIdentityRef.current = { wsGen: nextWsGen, userId: null, logoutId: null };
+      }
+      netWorkerRef.current?.postMessage({
+        type: 'reconnect',
+        wsUrl: buildWsUrl(),
+        wsGen: nextWsGen,
+      });
+    }
+  }, [
+    cancelPendingMetadataRefresh,
+    clearPrivateDiplomacy,
+    apVersionRef,
+    authGenRef,
+    autoPaintVersionRef,
+    buildWsUrl,
+    clearToasts,
+    clearUserInitRetry,
+    exitMultiSelectModeRef,
+    hoverInspectReqIdRef,
+    netWorkerRef,
+    nextInspectReqIdRef,
+    pendingUserEventsRef,
+    rejectAllBatchWaitersRef,
+    resetCessionStateRef,
+    resetNotifOnAuthLossStart,
+    resetNotifOnLoggedOut,
+    resetWsDisconnectState,
+    selectInspectReqIdRef,
+    sentActionQueueRef,
+    setPendingJoinFactionId,
+    setPendingWar,
+    setPinnedFactionId,
+    setUser,
+    stateRef,
+    syncScreenIdentityToWorker,
+    userInitializedRef,
+    wsGenRef,
+  ]);
+  resetPrivateStateOnAuthLossRef.current = resetPrivateStateOnAuthLoss;
+
+  const applyFetchedUserProfile = useCallback(
+    (
+      me: UserProfile,
+      apVerAtStart: number,
+      autoPaintVerAtStart?: number,
+      factionRoleVerAtStart?: number
+    ): UserProfile =>
+      mergeFetchedUserProfile(
+        me,
+        {
+          apVerAtStart,
+          autoPaintVerAtStart: autoPaintVerAtStart ?? autoPaintVersionRef.current,
+          factionRoleVerAtStart,
+        },
+        {
+          currentUser: stateRef.current.user,
+          apVersion: apVersionRef.current,
+          autoPaintVersion: autoPaintVersionRef.current,
+          factionRoleVersion: factionRoleVersionRef?.current,
+        }
+      ),
+    [apVersionRef, autoPaintVersionRef, factionRoleVersionRef, stateRef]
+  );
+
+  const isAutoPaintSessionCurrent = useCallback(
+    (expected: AutoPaintSyncExpectation): boolean => {
+      const curUser = stateRef.current.user;
+      if (!curUser) return false;
+      if (curUser.id !== expected.userId || curUser.faction_id !== expected.factionId) {
+        return false;
+      }
+      if (expected.logoutId !== undefined && curUser.logout_id !== expected.logoutId) {
+        return false;
+      }
+      if (expected.authGen !== undefined && authGenRef.current !== expected.authGen) {
+        return false;
+      }
+      return true;
+    },
+    [authGenRef, stateRef]
+  );
+
+  const syncUserAutoPaint = useCallback(
+    (payload: unknown, expected?: AutoPaintSyncExpectation): UserProfile | null => {
+      const curUser = stateRef.current.user;
+      if (!curUser) return null;
+      if (expected && !isAutoPaintSessionCurrent(expected)) {
+        return null;
+      }
+      const next = applyAutoPaintSyncToUser(curUser, payload);
+      if (!next) return null;
+      autoPaintVersionRef.current += 1;
+      stateRef.current = { ...stateRef.current, user: next };
+      setUser((prev) => {
+        if (!prev || prev.id !== curUser.id || prev.faction_id !== curUser.faction_id) {
+          return prev;
+        }
+        if (expected?.logoutId !== undefined && prev.logout_id !== expected.logoutId) {
+          return prev;
+        }
+        return applyAutoPaintSyncToUser(prev, payload) ?? prev;
+      });
+      return next;
+    },
+    [autoPaintVersionRef, isAutoPaintSessionCurrent, setUser, stateRef]
+  );
+
+  const syncUserAp = useCallback(
+    (nextAp: number) => {
+      if (
+        typeof nextAp !== 'number' ||
+        !Number.isFinite(nextAp) ||
+        nextAp < 0 ||
+        nextAp === AP_UNCHANGED
+      ) {
+        return;
+      }
+      const val = Math.round(nextAp);
+      apVersionRef.current += 1;
+      if (stateRef.current.user) {
+        stateRef.current = {
+          ...stateRef.current,
+          user: { ...stateRef.current.user, ap: val },
+        };
+      }
+      setUser((prev) => (prev ? { ...prev, ap: val } : prev));
+    },
+    [apVersionRef, setUser, stateRef]
+  );
+
+  const captureUserFetchContext = useCallback(
+    (opts: {
+      userGen: number;
+      refreshGen?: number;
+      seqAtStart?: number;
+      diplomacySeqAtStart?: number;
+      userFetchStartMs?: number;
+      diplomacyFetchStartMs?: number;
+    }): UserFetchContext => {
+      const nowMs = opts.userFetchStartMs ?? Date.now();
+      return {
+        userGen: opts.userGen,
+        ...(opts.refreshGen !== undefined ? { refreshGen: opts.refreshGen } : {}),
+        apVerAtStart: apVersionRef.current,
+        autoPaintVerAtStart: autoPaintVersionRef.current,
+        factionRoleVerAtStart: factionRoleVersionRef?.current,
+        discountDebtVerAtStart: discountDebtVersionRef?.current,
+        startedBeforeWsConnect: hasWsConnectedOnceRef ? !hasWsConnectedOnceRef.current : false,
+        seqAtStart: opts.seqAtStart ?? notifSeqRef.current,
+        ...(opts.diplomacySeqAtStart !== undefined
+          ? { diplomacySeqAtStart: opts.diplomacySeqAtStart }
+          : {}),
+        userFetchStartMs: nowMs,
+        diplomacyFetchStartMs: opts.diplomacyFetchStartMs ?? 0,
+      };
+    },
+    [
+      apVersionRef,
+      autoPaintVersionRef,
+      discountDebtVersionRef,
+      factionRoleVersionRef,
+      hasWsConnectedOnceRef,
+      notifSeqRef,
+    ]
+  );
+
+  const applyUserSyncResponse = useCallback(
+    (me: UserProfile, ctx: UserFetchContext): UserProfile | null => {
+      const previous = stateRef.current.user;
+      const decision = evaluateUserSyncDecision(me, ctx, {
+        userGen: userGenRef.current,
+        refreshGen: refreshGenRef.current,
+        currentUser: previous,
+        apVersion: apVersionRef.current,
+        autoPaintVersion: autoPaintVersionRef.current,
+        factionRoleVersion: factionRoleVersionRef?.current,
+        wsGen: wsGenRef?.current ?? 0,
+        wsAuthIdentity: wsAuthIdentityRef?.current,
+        wsIdentityMismatchReconnectCount: wsIdentityMismatchReconnectCountRef.current,
+        wsIdentityMismatchNoticeShown: wsIdentityMismatchNoticeShownRef.current,
+        maxWsIdentityMismatchReconnects: MAX_WS_IDENTITY_MISMATCH_RECONNECTS,
+      });
+      if (!decision.valid) return null;
+
+      clearUserInitRetry();
+      const { switched, wasGuest, nextUser, wsIdentityAction, discountDebtUpdate } = decision;
+      if (switched) resetPrivateStateOnAuthLoss();
+      appliedUserGenRef.current = userGenRef.current;
+      stateRef.current = { ...stateRef.current, user: nextUser };
+      setUser(nextUser);
+
+      if (wsIdentityAction === 'reset_to_new_user') {
+        wsIdentityMismatchReconnectCountRef.current = 0;
+        wsIdentityMismatchNoticeShownRef.current = false;
+        if (wsAuthIdentityRef) {
+          wsAuthIdentityRef.current = {
+            wsGen: wsGenRef.current,
+            userId: nextUser.id,
+            logoutId: nextUser.logout_id ?? null,
+          };
+        }
+      } else if (wsIdentityAction === 'reconnect') {
+        wsIdentityMismatchReconnectCountRef.current += 1;
+        const nextWsGen = ++wsGenRef.current;
+        if (wsAuthIdentityRef) {
+          wsAuthIdentityRef.current = {
+            wsGen: nextWsGen,
+            userId: nextUser.id,
+            logoutId: nextUser.logout_id ?? null,
+          };
+        }
+        resetWsDisconnectState();
+        netWorkerRef.current?.postMessage({
+          type: 'reconnect',
+          wsUrl: buildWsUrl(),
+          wsGen: nextWsGen,
+        });
+      } else if (wsIdentityAction === 'show_mismatch_notice') {
+        wsIdentityMismatchNoticeShownRef.current = true;
+        addToast?.(
+          'セッションの同期を完了できませんでした。ページを再読み込みしてください',
+          'error'
+        );
+      } else if (wsIdentityAction === 'clear_mismatch') {
+        wsIdentityMismatchReconnectCountRef.current = 0;
+        wsIdentityMismatchNoticeShownRef.current = false;
+      }
+
+      if (discountDebtUpdate) {
+        updateBatchDiscountDebtRef?.current(
+          discountDebtUpdate.debtX100,
+          discountDebtUpdate.ttlMs,
+          discountDebtUpdate.meta
+        );
+      }
+      syncFactionViewer();
+      if (wasGuest) {
+        restoreBrowserNotifOnAuth();
+        if (switched || (previous === null && userInitializedRef.current)) {
+          void refreshDiplomacyRef.current();
+        }
+      } else if (!browserNotifEnabledRef.current) {
+        void syncWebPushSubscriptionRef.current(false);
+      } else if (
+        isWebPushSupported() &&
+        Notification.permission === 'granted' &&
+        webPushSyncedUserIdRef.current !== nextUser.id
+      ) {
+        void syncWebPushSubscriptionRef.current(true);
+      }
+      if (appliedUserSeqRef) {
+        appliedUserSeqRef.current = switched
+          ? ctx.seqAtStart
+          : Math.max(appliedUserSeqRef.current, ctx.seqAtStart);
+      }
+      if (seasonInitializedRef.current) {
+        hydrateNotificationsIfReady(nextUser.id, stateRef.current.season.season_id);
+        const syncKey = `${nextUser.id}:${stateRef.current.season.season_id}`;
+        if (notifServerSyncedKeyRef.current !== syncKey) {
+          void fetchServerNotificationsRef.current();
+        }
+      }
+      if (!userInitializedRef.current) {
+        flushPendingUserEvents({
+          seqOverride: ctx.seqAtStart,
+          userSeqAtStart: ctx.seqAtStart,
+          diplomacySeqAtStart: ctx.diplomacySeqAtStart ?? -1,
+          userFetchStartMs: ctx.userFetchStartMs,
+          diplomacyFetchStartMs: ctx.diplomacyFetchStartMs,
+        });
+      }
+      syncScreenIdentityToWorker();
+      reconcileJoinRequestNotifications(nextUser, ctx.seqAtStart);
+      // 所属変更時の初期化（clearPrivateDiplomacy）や保留イベント再生後の最新外交一覧と適用済み版番号を一緒に取得して照合する
+      const dip = stateRef.current.diplomacy;
+      const dipSeq = resolveAuthoritativeDiplomacySeq(
+        dip,
+        nextUser,
+        ctx.seqAtStart,
+        appliedDiplomacySeqRef?.current ?? -1
+      );
+      reconcileCeasefireNotifications(
+        dip,
+        nextUser.faction_id,
+        Boolean(nextUser.permissions.can_ceasefire),
+        dipSeq,
+        ctx.seqAtStart
+      );
+      reconcileCessionNotifications(
+        dip,
+        nextUser.faction_id,
+        Boolean(nextUser.permissions.is_leader || nextUser.permissions.is_vice_leader),
+        dipSeq,
+        ctx.seqAtStart
+      );
+      return nextUser;
+    },
+    [
+      addToast,
+      apVersionRef,
+      appliedDiplomacySeqRef,
+      appliedUserGenRef,
+      appliedUserSeqRef,
+      autoPaintVersionRef,
+      browserNotifEnabledRef,
+      buildWsUrl,
+      clearUserInitRetry,
+      factionRoleVersionRef,
+      fetchServerNotificationsRef,
+      flushPendingUserEvents,
+      hydrateNotificationsIfReady,
+      netWorkerRef,
+      notifServerSyncedKeyRef,
+      reconcileCeasefireNotifications,
+      reconcileCessionNotifications,
+      reconcileJoinRequestNotifications,
+      resetPrivateStateOnAuthLoss,
+      resetWsDisconnectState,
+      restoreBrowserNotifOnAuth,
+      seasonInitializedRef,
+      setUser,
+      stateRef,
+      syncFactionViewer,
+      syncScreenIdentityToWorker,
+      syncWebPushSubscriptionRef,
+      updateBatchDiscountDebtRef,
+      userGenRef,
+      userInitializedRef,
+      webPushSyncedUserIdRef,
+      wsAuthIdentityRef,
+      wsGenRef,
+    ]
+  );
+
+  const applyUserSyncError = useCallback(
+    (err: unknown, ctx: UserFetchContext): null => {
+      if (
+        !isUserFetchContextCurrent(ctx, {
+          userGen: userGenRef.current,
+          refreshGen: refreshGenRef.current,
+        })
+      ) {
+        return null;
+      }
+      if (err instanceof ApiError && err.status === 401) {
+        clearUserInitRetry();
+        const wasLoggedIn = stateRef.current.user !== null;
+        if (wasLoggedIn) {
+          resetPrivateStateOnAuthLoss();
+        } else {
+          confirmUnauthenticatedGuest();
+          if (seasonInitializedRef.current) {
+            hydrateNotificationsIfReady(null, stateRef.current.season.season_id);
+          }
+        }
+      } else if (err instanceof ApiError && err.status === 503) {
+        clearUserInitRetry();
+        scheduleUserInitRetry(true);
+      } else if (
+        !userInitializedRef.current ||
+        (wsSessionIdentityRef?.current &&
+          !matchesScreenIdentity(wsSessionIdentityRef.current, true, stateRef.current.user))
+      ) {
+        scheduleUserInitRetry(userInitializedRef.current);
+      }
+      return null;
+    },
+    [
+      clearUserInitRetry,
+      confirmUnauthenticatedGuest,
+      hydrateNotificationsIfReady,
+      resetPrivateStateOnAuthLoss,
+      scheduleUserInitRetry,
+      seasonInitializedRef,
+      stateRef,
+      userGenRef,
+      userInitializedRef,
+      wsSessionIdentityRef,
+    ]
+  );
+
+  const applyUserRequest = useCallback(
+    async (
+      request: ReturnType<typeof api.getMe>,
+      ctx: UserFetchContext
+    ): Promise<UserProfile | null> => {
+      try {
+        const me = await request;
+        return applyUserSyncResponse(me, ctx);
+      } catch (err) {
+        return applyUserSyncError(err, ctx);
+      }
+    },
+    [applyUserSyncError, applyUserSyncResponse]
+  );
+  const refreshUserOnly = useCallback(async (): Promise<UserProfile | null> => {
+    const ctx = captureUserFetchContext({ userGen: ++userGenRef.current });
+    return applyUserRequest(api.getMe(), ctx);
+  }, [applyUserRequest, captureUserFetchContext, userGenRef]);
+  refreshUserOnlyRef.current = refreshUserOnly;
+
+  // 取得した外交レスポンスの任意配列を正規化し、世代一致時のみ state・通知整合へ反映する
+  const applyDiplomacyResponse = useCallback(
+    (raw: DiplomacyState, gen: number, seqAtStart: number, publicPreviewOnly = false) => {
+      if (gen !== diplomacyGenRef.current) return;
+      const viewer = stateRef.current.user;
+      const isAuthoritativeForViewer = Boolean(
+        !publicPreviewOnly &&
+          viewer &&
+          (raw.viewer_user_id === undefined || raw.viewer_user_id === viewer.id) &&
+          (raw.viewer_faction_id === undefined || raw.viewer_faction_id === viewer.faction_id)
+      );
+      if (!isAuthoritativeForViewer) {
+        raw = publicDiplomacy(raw);
+      }
+      const d: DiplomacyState = {
+        ...raw,
+        truces: raw.truces ?? [],
+        cession_proposals: raw.cession_proposals ?? [],
+      };
+      appliedDiplomacySeqRef.current = isAuthoritativeForViewer ? seqAtStart : -1;
+      stateRef.current = { ...stateRef.current, diplomacy: d };
+      setDiplomacy(d);
+      if (!diplomacyLoadedRef.current) {
+        diplomacyLoadedRef.current = true;
+        setDiplomacyLoaded(true);
+      }
+      if (!isAuthoritativeForViewer || !viewer) return;
+      const permSeqAtStart = appliedUserSeqRef
+        ? Math.min(seqAtStart, appliedUserSeqRef.current)
+        : seqAtStart;
+      reconcileCeasefireNotifications(
+        d,
+        viewer.faction_id,
+        Boolean(viewer.permissions.can_ceasefire),
+        seqAtStart,
+        permSeqAtStart
+      );
+      reconcileCessionNotifications(
+        d,
+        viewer.faction_id,
+        Boolean(viewer.permissions.is_leader || viewer.permissions.is_vice_leader),
+        seqAtStart,
+        permSeqAtStart
+      );
+    },
+    [
+      appliedDiplomacySeqRef,
+      appliedUserSeqRef,
+      reconcileCeasefireNotifications,
+      reconcileCessionNotifications,
+      setDiplomacy,
+      stateRef,
+    ]
+  );
+
+  const clearMetadataRetry = useCallback(() => {
+    if (metadataRetryTimerRef.current !== null) {
+      window.clearTimeout(metadataRetryTimerRef.current);
+      metadataRetryTimerRef.current = null;
+    }
+    metadataRetryCountRef.current = 0;
+    setMetadataError(null);
+  }, []);
+
+  const scheduleMetadataRetry = useCallback(() => {
+    if (
+      unmountedRef.current ||
+      (seasonInitializedRef.current && registrationPolicyReadyRef.current) ||
+      metadataRetryTimerRef.current !== null ||
+      metadataRetryCountRef.current >= 4
+    ) {
+      return;
+    }
+    const attempt = metadataRetryCountRef.current;
+    metadataRetryCountRef.current += 1;
+    const baseMs = Math.min(16_000, 1_500 * 2 ** attempt);
+    const delayMs = Math.floor(baseMs / 2 + Math.random() * (baseMs / 2));
+    metadataRetryTimerRef.current = window.setTimeout(() => {
+      metadataRetryTimerRef.current = null;
+      if (!unmountedRef.current && (!seasonInitializedRef.current || !registrationPolicyReadyRef.current)) {
+        void executeRefreshMetadataRef.current();
+      }
+    }, delayMs);
+  }, [seasonInitializedRef, unmountedRef]);
+
+  const executeRefreshMetadata = useCallback(
+    async (forceMe = false) => {
+      const gen = ++refreshGenRef.current;
+      const sGen = ++seasonStatusGenRef.current;
+      const seasonAtStart = stateRef.current.season;
+      const shouldFetchMe = forceMe || !userInitializedRef.current || stateRef.current.user !== null;
+      const uGen = shouldFetchMe ? ++userGenRef.current : userGenRef.current;
+      const fGen = ++listFactionsGenRef.current;
+      const dGen = ++diplomacyGenRef.current;
+      const seqAtStart = notifSeqRef.current;
+      const diplomacyFetchStartMs = Date.now();
+      const userFetchContext = captureUserFetchContext({
+        userGen: uGen,
+        refreshGen: gen,
+        seqAtStart,
+        diplomacySeqAtStart: seqAtStart,
+        userFetchStartMs: diplomacyFetchStartMs,
+        diplomacyFetchStartMs,
+      });
+      const startedSubscribedKey = wsSubscribedKeyRef?.current ?? null;
+      if (lastRefreshStartedSubscribedKeyRef) {
+        lastRefreshStartedSubscribedKeyRef.current = startedSubscribedKey;
+      }
+      lastRefreshAtRef.current = diplomacyFetchStartMs;
+      // WS 先行到着時のユーザー通知欠落を防ぐため、公開メタデータ取得と並列で /api/me を開始する（未ログイン確定済み通常更新時は省略）
+      const mePromise = shouldFetchMe ? api.getMe() : null;
+      mePromise?.catch(() => {});
+      inFlightListFactionsCountRef.current += 1;
+      let listFactionsTracked = true;
+      const releaseListFactionsTracking = () => {
+        if (!listFactionsTracked) return;
+        listFactionsTracked = false;
+        inFlightListFactionsCountRef.current = Math.max(0, inFlightListFactionsCountRef.current - 1);
+      };
+      try {
+      const [seasonRes, factionsRes, diplomacyRes] = await Promise.allSettled([
+        api.getSeasonStatus(),
+        api.listFactions(),
+        api.getDiplomacy(),
+      ]);
+      if (gen !== refreshGenRef.current) return;
+
+      let anyCriticalFailure = false;
+      if (seasonRes.status === 'fulfilled') {
+        const s = seasonRes.value;
+        registrationPolicyReadyRef.current = true;
+        setRegistrationPolicyStatus('ready');
+        if (
+          !onlineCountFromWsRef.current &&
+          typeof s.online_user_count === 'number' &&
+          Number.isFinite(s.online_user_count)
+        ) {
+          setOnlineUserCount(Math.max(0, Math.floor(s.online_user_count)));
+        }
+        if (sGen === seasonStatusGenRef.current) {
+          const seasonChanged =
+            knownSeasonIdRef.current !== null && knownSeasonIdRef.current !== s.season_id;
+          if (seasonChanged) {
+            clearSeasonNotificationsState();
+            diplomacyLoadedRef.current = false;
+            setDiplomacyLoaded(false);
+          }
+          seasonInitializedRef.current = true;
+          stateRef.current = { ...stateRef.current, season: s };
+          setSeason(s);
+          if (userInitializedRef.current) {
+            hydrateNotificationsIfReady(stateRef.current.user?.id ?? null, s.season_id);
+            const curUid = stateRef.current.user?.id;
+            if (curUid !== undefined) {
+              const syncKey = `${curUid}:${s.season_id}`;
+              if (notifServerSyncedKeyRef.current !== syncKey) {
+                void fetchServerNotificationsRef.current();
+              }
+            }
+          }
+          syncPhaseAndNotify(s.phase, s.season_id);
+          syncEndgameBoostAndNotify(
+            s.endgame_boost_active,
+            s.season_id,
+            s.ap_config?.endgame_ap_multiplier
+          );
+        } else {
+          // 同一シーズンで後着した設定を補完する。
+          if (
+            knownEndgameBoostRef.current === null &&
+            typeof s.endgame_boost_active === 'boolean' &&
+            (knownSeasonIdRef.current === null || knownSeasonIdRef.current === s.season_id)
+          ) {
+            knownEndgameBoostRef.current = s.endgame_boost_active;
+            knownEndgameSeasonIdRef.current = s.season_id;
+          }
+          updateSeasonState((prev) => mergeSeasonAfterSync(seasonAtStart, prev, s));
+        }
+      } else {
+        anyCriticalFailure = true;
+        if (!registrationPolicyReadyRef.current) {
+          setRegistrationPolicyStatus('error');
+        }
+      }
+
+      if (factionsRes.status === 'fulfilled') {
+        if (fGen === listFactionsGenRef.current) {
+          setFactions(factionsRes.value);
+        }
+      } else {
+        anyCriticalFailure = true;
+      }
+      // 勢力一覧の反映・破棄が確定した時点で未反映追跡を解除する（HTTP単体完了時の空白を防ぐ）
+      releaseListFactionsTracking();
+
+      if (anyCriticalFailure && (!seasonInitializedRef.current || !registrationPolicyReadyRef.current)) {
+        if (!seasonInitializedRef.current) {
+          const errReason =
+            seasonRes.status === 'rejected'
+              ? seasonRes.reason
+              : factionsRes.status === 'rejected'
+                ? factionsRes.reason
+                : null;
+          const msg =
+            errReason instanceof Error && errReason.message
+              ? errReason.message
+              : 'サーバー情報の取得に失敗しました';
+          setMetadataError(msg);
+        }
+        scheduleMetadataRetry();
+      } else if (seasonRes.status === 'fulfilled' && factionsRes.status === 'fulfilled') {
+        clearMetadataRetry();
+      }
+
+      // 匿名の初回 /me が401でも公開分を表示できるよう先に反映する（公開版は解決判定に使わない）。
+      if (mePromise && !stateRef.current.user && diplomacyRes.status === 'fulfilled') {
+        applyDiplomacyResponse(publicDiplomacy(diplomacyRes.value), dGen, seqAtStart, true);
+      }
+      if (mePromise) {
+        await applyUserRequest(mePromise, userFetchContext);
+      }
+      if (anyCriticalFailure || diplomacyRes.status !== 'fulfilled') {
+        if (
+          lastRefreshStartedSubscribedKeyRef &&
+          lastRefreshStartedSubscribedKeyRef.current === startedSubscribedKey
+        ) {
+          lastRefreshStartedSubscribedKeyRef.current = null;
+        }
+      }
+      if (diplomacyRes.status === 'fulfilled') {
+        applyDiplomacyResponse(diplomacyRes.value, dGen, seqAtStart);
+      }
+      } finally {
+        releaseListFactionsTracking();
+      }
+    },
+    [
+      applyUserRequest,
+      captureUserFetchContext,
+      apVersionRef,
+      appliedDiplomacySeqRef,
+      applyFetchedUserProfile,
+      autoPaintVersionRef,
+      browserNotifEnabledRef,
+      clearMetadataRetry,
+      clearSeasonNotificationsState,
+      clearUserInitRetry,
+      fetchServerNotificationsRef,
+      flushPendingUserEvents,
+      hydrateNotificationsIfReady,
+      knownEndgameBoostRef,
+      knownEndgameSeasonIdRef,
+      knownSeasonIdRef,
+      lastRefreshStartedSubscribedKeyRef,
+      notifSeqRef,
+      notifServerSyncedKeyRef,
+      onlineCountFromWsRef,
+      reconcileCeasefireNotifications,
+      reconcileCessionNotifications,
+      reconcileJoinRequestNotifications,
+      resetPrivateStateOnAuthLoss,
+      scheduleMetadataRetry,
+      scheduleUserInitRetry,
+      seasonInitializedRef,
+      setDiplomacy,
+      setFactions,
+      setOnlineUserCount,
+      setSeason,
+      setUser,
+      stateRef,
+      syncEndgameBoostAndNotify,
+      syncPhaseAndNotify,
+      syncWebPushSubscriptionRef,
+      updateSeasonState,
+      userInitializedRef,
+      webPushSyncedUserIdRef,
+      wsSubscribedKeyRef,
+    ]
+  );
+  executeRefreshMetadataRef.current = executeRefreshMetadata;
+
+  // 連続イベント受信時の過剰リクエストを防ぐ 300ms スロットル（force=true で即時実行、通信中の要求は trailing で再取得）
+  const refreshMetadata = useCallback(
+    async (force = false): Promise<void> => {
+      const runNow = (forceMe: boolean): Promise<void> => {
+        const p = executeRefreshMetadata(forceMe).finally(() => {
+          const trailing = decideTrailingRefreshAfterComplete({
+            isLatestInFlight: inFlightRefreshRef.current === p,
+            hasPending: Boolean(pendingRefreshRef.current),
+            hasTimer: refreshTimerRef.current !== null,
+            nowMs: Date.now(),
+            lastRefreshAtMs: lastRefreshAtRef.current,
+          });
+          if (trailing.kind === 'ignore') return;
+          inFlightRefreshRef.current = null;
+          if (trailing.kind === 'idle') return;
+          if (trailing.kind === 'run_now') {
+            const nextPending = pendingRefreshRef.current;
+            pendingRefreshRef.current = null;
+            void runNow(false).finally(() => {
+              nextPending?.resolve();
+            });
+            return;
+          }
+          refreshTimerRef.current = window.setTimeout(() => {
+            refreshTimerRef.current = null;
+            const nextPending = pendingRefreshRef.current;
+            pendingRefreshRef.current = null;
+            void runNow(false).finally(() => {
+              nextPending?.resolve();
+            });
+          }, trailing.delayMs);
+        });
+        inFlightRefreshRef.current = p;
+        return p;
+      };
+
+      const decision = decideMetadataRefresh({
+        force,
+        nowMs: Date.now(),
+        lastRefreshAtMs: lastRefreshAtRef.current,
+        hasInFlight: inFlightRefreshRef.current !== null,
+        hasPending: pendingRefreshRef.current !== null,
+        hasTimer: refreshTimerRef.current !== null,
+      });
+
+      if (decision.kind === 'run_now') {
+        if (refreshTimerRef.current !== null) {
+          window.clearTimeout(refreshTimerRef.current);
+          refreshTimerRef.current = null;
+        }
+        const pending = pendingRefreshRef.current;
+        pendingRefreshRef.current = null;
+        try {
+          await runNow(decision.forceMe);
+        } finally {
+          pending?.resolve();
+        }
+        return;
+      }
+
+      if (decision.kind === 'reuse_pending') {
+        return pendingRefreshRef.current!.promise;
+      }
+
+      let resolveFn!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        resolveFn = resolve;
+      });
+      pendingRefreshRef.current = { promise, resolve: resolveFn };
+
+      if (decision.scheduleDelayMs !== null) {
+        refreshTimerRef.current = window.setTimeout(() => {
+          refreshTimerRef.current = null;
+          const pending = pendingRefreshRef.current;
+          pendingRefreshRef.current = null;
+          void runNow(false).finally(() => {
+            pending?.resolve();
+          });
+        }, decision.scheduleDelayMs);
+      }
+
+      return promise;
+    },
+    [executeRefreshMetadata]
+  );
+
+  const forceRefreshMetadata = useCallback(() => refreshMetadata(true), [refreshMetadata]);
+  forceRefreshMetadataRef.current = forceRefreshMetadata;
+
+  // ティック同期・定期補充時の Thundering Herd を防ぐため 0〜2,000ms のジッター付きで 1 回に統合して再取得する
+  const scheduleJitteredMetadataRefresh = useCallback(() => {
+    if (jitteredTickRefreshTimerRef.current !== null) return;
+    const delay = Math.floor(Math.random() * 2000);
+    jitteredTickRefreshTimerRef.current = window.setTimeout(() => {
+      jitteredTickRefreshTimerRef.current = null;
+      void refreshMetadata();
+    }, delay);
+  }, [refreshMetadata]);
+
+  const refreshFactionsNow = useCallback(() => {
+    if (listFactionsTimerRef.current !== null) {
+      window.clearTimeout(listFactionsTimerRef.current);
+      listFactionsTimerRef.current = null;
+    }
+    const gen = ++listFactionsGenRef.current;
+    inFlightListFactionsCountRef.current += 1;
+    api
+      .listFactions()
+      .then((list) => {
+        if (gen === listFactionsGenRef.current) {
+          setFactions(list);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        inFlightListFactionsCountRef.current = Math.max(0, inFlightListFactionsCountRef.current - 1);
+      });
+  }, [setFactions]);
+  refreshFactionsNowLocalRef.current = refreshFactionsNow;
+
+  const scheduleListFactions = useCallback(
+    (fast = false) => {
+      if (fast) {
+        if (listFactionsTimerRef.current !== null) {
+          window.clearTimeout(listFactionsTimerRef.current);
+          listFactionsTimerRef.current = null;
+        }
+        listFactionsTimerRef.current = window.setTimeout(() => {
+          listFactionsTimerRef.current = null;
+          refreshFactionsNow();
+        }, 150);
+        return;
+      }
+      if (listFactionsTimerRef.current !== null) return;
+      const delay = 300 + Math.floor(Math.random() * 1700);
+      listFactionsTimerRef.current = window.setTimeout(() => {
+        listFactionsTimerRef.current = null;
+        refreshFactionsNow();
+      }, delay);
+    },
+    [refreshFactionsNow]
+  );
+
+  // 短時間に連続したイベント（権限変更＋faction_updated 等）による /api/auth/me の二重発行を抑止する
+  const scheduleUserRefresh = useCallback(() => {
+    if (userRefreshTimerRef.current !== null) return;
+    userRefreshTimerRef.current = window.setTimeout(() => {
+      userRefreshTimerRef.current = null;
+      void refreshUserOnly();
+    }, 80);
+  }, [refreshUserOnly]);
+
+  // 当事者限定の停戦提案・却下はトースト即クリック時に空表示にならないよう即時再取得する
+  const refreshDiplomacyNow = useCallback(async () => {
+    if (diplomacyTimerRef.current !== null) {
+      window.clearTimeout(diplomacyTimerRef.current);
+      diplomacyTimerRef.current = null;
+    }
+    const gen = ++diplomacyGenRef.current;
+    const seqAtStart = notifSeqRef.current;
+    try {
+      const d = await api.getDiplomacy();
+      applyDiplomacyResponse(d, gen, seqAtStart);
+    } catch {
+      // 一時エラーは無視
+    }
+  }, [applyDiplomacyResponse, notifSeqRef]);
+  refreshDiplomacyRef.current = refreshDiplomacyNow;
+
+  // 短時間内の連続外交イベントによる /api/diplomacy の二重発行を抑止する
+  const scheduleDiplomacyRefreshNow = useCallback(() => {
+    if (diplomacyTimerRef.current !== null) {
+      window.clearTimeout(diplomacyTimerRef.current);
+      diplomacyTimerRef.current = null;
+    }
+    if (diplomacyNowTimerRef.current !== null) return;
+    diplomacyNowTimerRef.current = window.setTimeout(() => {
+      diplomacyNowTimerRef.current = null;
+      void refreshDiplomacyNow();
+    }, 80);
+  }, [refreshDiplomacyNow]);
+
+  // 外交イベント集中時の Thundering Herd を防ぐため 0〜2,000ms のジッター付きで /api/diplomacy のみ再取得する
+  const scheduleJitteredDiplomacyRefresh = useCallback(() => {
+    if (diplomacyTimerRef.current !== null) return;
+    const delay = Math.floor(Math.random() * 2000);
+    diplomacyTimerRef.current = window.setTimeout(() => {
+      diplomacyTimerRef.current = null;
+      void refreshDiplomacyNow();
+    }, delay);
+  }, [refreshDiplomacyNow]);
+
+  // 世界情勢モーダル、外交・割譲タブを表示可能な勢力モーダル、または自動塗り設定モーダルを開いた直後に最新戦況を取得する
+  const shouldFetchDiplomacyOnOpen =
+    modal === 'diplomacy' ||
+    modal === 'autopaint' ||
+    (modal === 'faction' && canViewFactionDiplomacy);
+  useEffect(() => {
+    if (!shouldFetchDiplomacyOnOpen) return;
+    void refreshDiplomacyNow();
+  }, [shouldFetchDiplomacyOnOpen, refreshDiplomacyNow]);
+
+  // 上記モーダル表示中かつ該当戦争が進行中のみ 15 秒間隔で戦況を自動同期する
+  const shouldPollDiplomacy =
+    (modal === 'diplomacy' && diplomacyWarsCount > 0) ||
+    (modal === 'faction' && canPollFactionWar);
+  useEffect(() => {
+    if (!shouldPollDiplomacy) return;
+    const id = window.setInterval(() => {
+      if (!document.hidden) {
+        void refreshDiplomacyNow();
+      }
+    }, 15_000);
+    return () => window.clearInterval(id);
+  }, [shouldPollDiplomacy, refreshDiplomacyNow]);
+
+  const cleanupMetadataRetryTimer = useCallback(() => {
+    if (metadataRetryTimerRef.current !== null) {
+      window.clearTimeout(metadataRetryTimerRef.current);
+      metadataRetryTimerRef.current = null;
+    }
+  }, []);
+
+  return {
+    metadataError,
+    registrationPolicyStatus,
+    diplomacyLoaded,
+    refreshMetadata,
+    forceRefreshMetadata,
+    cancelPendingMetadataRefresh,
+    clearUserInitRetry,
+    scheduleUserInitRetry,
+    updateSeasonState,
+    flushPendingUserEvents,
+    resetPrivateStateOnAuthLoss,
+    clearPrivateDiplomacy,
+    syncFactionViewer,
+    applyFetchedUserProfile,
+    syncUserAp,
+    isAutoPaintSessionCurrent,
+    syncUserAutoPaint,
+    refreshUserOnly,
+    clearMetadataRetry,
+    cleanupMetadataRetryTimer,
+    scheduleJitteredMetadataRefresh,
+    refreshFactionsNow,
+    scheduleListFactions,
+    scheduleUserRefresh,
+    refreshDiplomacyNow,
+    scheduleDiplomacyRefreshNow,
+    scheduleJitteredDiplomacyRefresh,
+    replayContextRef,
+    replayItemQueuedAtRef,
+    lastRefreshAtRef,
+    seasonStatusGenRef,
+    userGenRef,
+    appliedUserGenRef,
+    joinCheckGenRef,
+    listFactionsGenRef,
+    inFlightListFactionsCountRef,
+    diplomacyGenRef,
+    inFlightRefreshRef,
+  };
+}

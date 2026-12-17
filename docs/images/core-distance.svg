@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" lang="ja" width="640" height="314" viewBox="0 0 640 314"
+     font-family="Noto Sans JP, Meiryo, sans-serif" font-size="20" fill="#eef6ff" text-anchor="middle">
+  <title>中核からの距離と海越え奪取の計算例</title>
+  <defs>
+    <g id="C"><rect x="1" y="1" width="34" height="34" rx="5" fill="#2488ac"/><text x="18" y="26" font-size="23" font-weight="bold" fill="#ffe38a">★</text></g>
+    <g id="A"><rect x="1" y="1" width="38" height="38" rx="5" fill="#45b7ca"/><text x="20" y="28" font-size="23" font-weight="bold" fill="#0a2438">●</text></g>
+    <g id="S"><rect x="1" y="1" width="38" height="38" rx="5" fill="#18456b"/><text x="20" y="28" font-size="23" font-weight="bold" fill="#99dcff">≈</text></g>
+    <g id="E"><rect x="1" y="1" width="38" height="38" rx="5" fill="#f08a7b"/><text x="20" y="28" font-size="23" font-weight="bold" fill="#0a2438">×</text></g>
+    <g id="d1"><rect x="1" y="1" width="34" height="34" rx="5" fill="#89e0ce"/><text x="18" y="25" fill="#0a2438">1</text></g>
+    <g id="d2"><rect x="1" y="1" width="34" height="34" rx="5" fill="#f8da91"/><text x="18" y="25" fill="#0a2438">2</text></g>
+    <g id="d3"><rect x="1" y="1" width="34" height="34" rx="5" fill="#f6a895"/><text x="18" y="25" fill="#0a2438">3</text></g>
+  </defs>
+  <rect width="640" height="314" rx="12" fill="#0b1729"/>
+  <path d="M238 18V237" stroke="#29425b" stroke-width="2"/>
+  <g font-weight="bold" fill="#90ebd6" font-size="23">
+    <text x="119" y="37">★ からの距離</text>
+    <text x="439" y="37">海越えの敵地奪取</text>
+  </g>
+  <g transform="translate(47 55)">
+    <use href="#C" x="0" y="0"/><use href="#d1" x="36" y="0"/><use href="#d2" x="72" y="0"/><use href="#d3" x="108" y="0"/>
+    <use href="#d1" x="0" y="36"/><use href="#d1" x="36" y="36"/><use href="#d2" x="72" y="36"/><use href="#d3" x="108" y="36"/>
+    <use href="#d2" x="0" y="72"/><use href="#d2" x="36" y="72"/><use href="#d2" x="72" y="72"/><use href="#d3" x="108" y="72"/>
+    <use href="#d3" x="0" y="108"/><use href="#d3" x="36" y="108"/><use href="#d3" x="72" y="108"/><use href="#d3" x="108" y="108"/>
+  </g>
+  <text x="119" y="229">斜めも 1 マス</text>
+  <text x="349" y="79" fill="#ffe38a">3 マス</text>
+  <text x="489" y="79" fill="#99dcff">4 マス</text>
+  <path d="M289 103v-9h120v9" stroke="#ffe38a" stroke-width="3" fill="none"/>
+  <path d="M409 103v-9h160v9" stroke="#99dcff" stroke-width="3" fill="none"/>
+  <g transform="translate(269 110)">
+    <use href="#C" x="2" y="2"/><use href="#A" x="40" y="0"/><use href="#A" x="80" y="0"/><use href="#A" x="120" y="0"/><use href="#S" x="160" y="0"/><use href="#S" x="200" y="0"/><use href="#S" x="240" y="0"/><use href="#E" x="280" y="0"/>
+  </g>
+  <text x="429" y="181">★ 中核 → ● 自領沿岸 → × 敵沿岸</text>
+  <text x="429" y="226" font-size="24" font-weight="bold">3 ＋ 4 ＝ 7 マス</text>
+  <rect x="14" y="253" width="612" height="47" rx="7" fill="#13403f"/>
+  <text x="320" y="284" fill="#affae9">デフォルトの加算例　15 マスで +0 AP、16 マスで +1 AP</text>
+</svg>

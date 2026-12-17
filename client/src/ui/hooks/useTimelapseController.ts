@@ -1,0 +1,991 @@
+import { useTimelapseTimer } from './useTimelapseTimer';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { BoardGLRenderer } from '../../renderer/glRenderer';
+import { api } from '../../shared/api';
+import { MAX_BOARD_SIZE } from '../../shared/sab';
+import {
+  CELL_BYTES,
+  FactionClusterAnchor,
+  TimelapseSeason,
+  OverlayMode,
+  packAllCellsToRgba8ui,
+  SeasonStatus,
+  TimelapseFactionMeta,
+  TimelapseFrameMeta,
+} from '../../shared/protocol';
+import {
+  buildStandaloneTimelapseHtml,
+  buildStandaloneTimelapseHtmlFromStream,
+  createTimelapseControls,
+  formatTimelapseExportFilename,
+  getTimelapseCacheLimit,
+  parseTimelapseBundle,
+  putTimelapseCacheEntry,
+  touchTimelapseCacheEntry,
+  resolveTimelapseFactionsForFrame,
+  resolveTimelapseFrameRenderRules,
+  resolveTimelapseLeaderboardState,
+  StandaloneOverlayMode,
+  TimelapseLeaderboardSnapshot,
+  TimelapseLeaderboardState,
+  viewerSupportsSplitTimelapseFormat,
+} from '../../shared/timelapse';
+
+const FRAME_TIMEOUT_MS = 15_000;
+
+/** レスポンス本文を上限バイト数以内で逐次読み取り、上限超過時は即座にストリームを打ち切る */
+async function readResponseBytesBounded(
+  res: Response,
+  maxBytes: number,
+  stopped: Promise<never>
+): Promise<ArrayBuffer> {
+  const contentLengthHeader = res.headers?.get?.('content-length');
+  if (contentLengthHeader) {
+    const cl = Number(contentLengthHeader);
+    if (Number.isFinite(cl) && cl > maxBytes) {
+      void res.body?.cancel().catch(() => {});
+      throw new Error('タイムラプスフレームのデータサイズが上限を超えています');
+    }
+  }
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const buf = await Promise.race([res.arrayBuffer(), stopped]);
+    if (buf.byteLength > maxBytes) {
+      throw new Error('タイムラプスフレームのデータサイズが上限を超えています');
+    }
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await Promise.race([reader.read(), stopped]);
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          void reader.cancel().catch(() => {});
+          throw new Error('タイムラプスフレームのデータサイズが上限を超えています');
+        }
+        chunks.push(value);
+      }
+    }
+  } catch (err) {
+    void reader.cancel().catch(() => {});
+    throw err;
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out.buffer;
+}
+
+function isValidTimelapseBoardDim(value: number): boolean {
+  return Number.isInteger(value) && value >= 1 && value <= MAX_BOARD_SIZE;
+}
+
+// 503 の待機と本文の読み取りも含めて、1 フレームの取得全体に期限を設ける。
+export async function fetchTimelapseFrame(
+  id: number,
+  signal: AbortSignal,
+  seasonId: number,
+  cacheKey?: string,
+  expectedDimensions?: { boardWidth: number; boardHeight: number }
+) {
+  signal.throwIfAborted();
+  if (
+    expectedDimensions &&
+    (!isValidTimelapseBoardDim(expectedDimensions.boardWidth) ||
+      !isValidTimelapseBoardDim(expectedDimensions.boardHeight))
+  ) {
+    throw new Error('タイムラプスフレームの盤面寸法が上限外または不正です');
+  }
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal.reason);
+  signal.addEventListener('abort', abort, { once: true });
+  const timer = setTimeout(() => controller.abort(
+    new DOMException('フレームの取得がタイムアウトしました。再試行してください', 'TimeoutError')
+  ), FRAME_TIMEOUT_MS);
+  const stopped = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+  });
+  try {
+    const res = await Promise.race([requestFrame(id, controller.signal, seasonId, cacheKey), stopped]);
+    if (!res.ok) {
+      controller.signal.throwIfAborted();
+      return { status: res.status, headers: res.headers, raw: null };
+    }
+    const rawHeaderW = res.headers?.get?.('x-board-width');
+    const rawHeaderH = res.headers?.get?.('x-board-height');
+    const hasHeaderW = rawHeaderW !== null && rawHeaderW !== undefined && rawHeaderW !== '';
+    const hasHeaderH = rawHeaderH !== null && rawHeaderH !== undefined && rawHeaderH !== '';
+    const headerW = hasHeaderW ? Number(rawHeaderW) : 0;
+    const headerH = hasHeaderH ? Number(rawHeaderH) : 0;
+    if ((hasHeaderW && !isValidTimelapseBoardDim(headerW)) || (hasHeaderH && !isValidTimelapseBoardDim(headerH))) {
+      void res.body?.cancel().catch(() => {});
+      throw new Error('タイムラプスフレームの盤面寸法が上限外または不正です');
+    }
+    if (expectedDimensions) {
+      if (
+        (hasHeaderW && headerW !== expectedDimensions.boardWidth) ||
+        (hasHeaderH && headerH !== expectedDimensions.boardHeight)
+      ) {
+        void res.body?.cancel().catch(() => {});
+        throw new Error('タイムラプスフレームの盤面寸法が一覧と一致しません');
+      }
+    }
+    const effectiveW = hasHeaderW ? headerW : (expectedDimensions?.boardWidth ?? 0);
+    const effectiveH = hasHeaderH ? headerH : (expectedDimensions?.boardHeight ?? 0);
+    const expectedBytes =
+      isValidTimelapseBoardDim(effectiveW) && isValidTimelapseBoardDim(effectiveH)
+        ? effectiveW * effectiveH * CELL_BYTES
+        : null;
+    const raw =
+      expectedBytes !== null
+        ? await readResponseBytesBounded(res, expectedBytes, stopped)
+        : await Promise.race([res.arrayBuffer(), stopped]);
+    controller.signal.throwIfAborted();
+    return { status: res.status, headers: res.headers, raw };
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
+  }
+}
+
+async function requestFrame(
+  id: number,
+  signal: AbortSignal,
+  seasonId: number,
+  cacheKey?: string
+): Promise<Response> {
+  const versionParam = cacheKey ? `&v=${encodeURIComponent(cacheKey)}` : '';
+  const url = `/api/timelapse/frames/${id}?season_id=${seasonId}${versionParam}`;
+  const cacheMode: RequestCache = cacheKey ? 'force-cache' : 'no-store';
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    const res = await fetch(url, { cache: cacheMode, signal });
+    // 最終エラーも本文を使わない。破棄の遅延や失敗で HTTP ステータスを失わないようにする。
+    if (!res.ok) void res.body?.cancel().catch(() => {});
+    if (res.status !== 503 || attempt >= 2) return res;
+    signal.throwIfAborted();
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', abort);
+        resolve();
+      }, 250 * (attempt + 1) + Math.random() * 150);
+      function abort() {
+        clearTimeout(timer);
+        reject(signal.reason);
+      }
+      signal.addEventListener('abort', abort, { once: true });
+    });
+  }
+}
+
+export interface TimelapseCacheEntry {
+  gpu: Uint8Array;
+  raw?: Uint8Array;
+  boardWidth: number;
+  boardHeight: number;
+  labels?: FactionClusterAnchor[];
+}
+
+async function loadTimelapseFrame(meta: TimelapseFrameMeta, season: TimelapseSeason, signal: AbortSignal) {
+  if (!isValidTimelapseBoardDim(meta.board_width) || !isValidTimelapseBoardDim(meta.board_height)) {
+    throw new Error('タイムラプスフレームの盤面寸法が上限外または不正です');
+  }
+  const res = await fetchTimelapseFrame(meta.id, signal, season.season_id, meta.content_hash, {
+    boardWidth: meta.board_width,
+    boardHeight: meta.board_height,
+  });
+  if (!res.raw) throw new Error(`タイムラプスフレームの取得に失敗しました (HTTP ${res.status})`);
+  const raw = new Uint8Array(res.raw);
+  signal.throwIfAborted();
+  const width = Number(res.headers.get('x-board-width'));
+  const height = Number(res.headers.get('x-board-height'));
+  const boardWidth = isValidTimelapseBoardDim(width) ? width : meta.board_width;
+  const boardHeight = isValidTimelapseBoardDim(height) ? height : meta.board_height;
+  if (
+    !isValidTimelapseBoardDim(boardWidth) ||
+    !isValidTimelapseBoardDim(boardHeight) ||
+    raw.byteLength === 0 ||
+    boardWidth * boardHeight * CELL_BYTES !== raw.byteLength
+  ) {
+    throw new Error('タイムラプスフレームのデータサイズが不正です');
+  }
+  const gpu = new Uint8Array(boardWidth * boardHeight * 4);
+  const rules = resolveTimelapseFrameRenderRules(meta, season);
+  packAllCellsToRgba8ui(raw, gpu, boardWidth, rules.assimilationRequiredTicks, rules.maxLayers, boardHeight);
+  return { raw, gpu, boardWidth, boardHeight };
+}
+
+export interface UseTimelapseControllerParams {
+  rendererRef: { current: BoardGLRenderer | null };
+  logicWorkerRef: { current: Worker | null };
+  stateRef: {
+    current: { boardWidth: number; boardHeight: number; season: SeasonStatus };
+  };
+  showFactionNamesRef: { current: boolean };
+  showTimelapseLeaderboard: boolean;
+  factionLabelsRef: { current: FactionClusterAnchor[] };
+  labelDirtyRef: { current: boolean };
+  labelGenRef: { current: number };
+  labelRecomputeInFlightRef: { current: boolean };
+  labelFailRetryCountRef: { current: number };
+  pendingFocusFactionRef: { current: number | null };
+  clearScheduledLabelRecomputeRef: { current: () => void };
+  clearLabelFailRetryRef: { current: () => void };
+  reallocateForBoardSizeRef: { current: (nextWidth: number, nextHeight?: number) => void };
+  onBeforeEnterTimelapseRef: { current: () => void };
+  isMultiSelectRunningRef?: { current: () => boolean };
+  setMobileMenuOpen: (open: boolean) => void;
+  setHighlightedLogArea: (area: null) => void;
+  addToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
+  glPlaybackReady?: boolean;
+}
+
+export function useTimelapseController({
+  rendererRef,
+  logicWorkerRef,
+  stateRef,
+  showFactionNamesRef,
+  showTimelapseLeaderboard,
+  factionLabelsRef,
+  labelDirtyRef,
+  labelGenRef,
+  labelRecomputeInFlightRef,
+  labelFailRetryCountRef,
+  pendingFocusFactionRef,
+  clearScheduledLabelRecomputeRef,
+  clearLabelFailRetryRef,
+  reallocateForBoardSizeRef,
+  onBeforeEnterTimelapseRef,
+  isMultiSelectRunningRef,
+  setMobileMenuOpen,
+  setHighlightedLogArea,
+  addToast,
+  glPlaybackReady = true,
+}: UseTimelapseControllerParams) {
+  const [seasons, setSeasons] = useState<TimelapseSeason[]>([]);
+  const [selected, setSelected] = useState<TimelapseSeason | null>(null);
+  const [switching, setSwitching] = useState(false);
+  const [timelapseMode, setTimelapseMode] = useState<boolean>(false);
+  const [timelapseFrames, setTimelapseFrames] = useState<TimelapseFrameMeta[]>([]);
+  const [timelapseFactions, setTimelapseFactions] = useState<TimelapseFactionMeta[]>([]);
+  const timelapseFactionsRef = useRef<TimelapseFactionMeta[]>([]);
+  timelapseFactionsRef.current = timelapseFactions;
+  const [timelapseIndex, setTimelapseIndex] = useState<number>(0);
+  const [timelapseDisplayedIndex, setTimelapseDisplayedIndex] = useState<number>(0);
+  const [timelapsePlaying, setTimelapsePlaying] = useState<boolean>(false);
+  const [timelapseSpeed, setTimelapseSpeed] = useState<number>(1);
+  const [timelapseLoading, setTimelapseLoading] = useState<boolean>(false);
+  const [timelapseLoadFailed, setTimelapseLoadFailed] = useState<boolean>(false);
+  const [timelapseRetrySeq, setTimelapseRetrySeq] = useState<number>(0);
+  const [timelapseLoadedState, setTimelapseLoadedState] = useState<{
+    key: string;
+    startedAt: number;
+  } | null>(null);
+  const [timelapseDownloading, setTimelapseDownloading] = useState<boolean>(false);
+  const [timelapseDownloadProgress, setTimelapseDownloadProgress] = useState<number | null>(null);
+  const [timelapseLeaderboard, setTimelapseLeaderboard] =
+    useState<TimelapseLeaderboardState | null>(null);
+
+  const timelapseCacheRef = useRef<Map<number, TimelapseCacheEntry>>(new Map());
+  const timelapseLeaderboardCacheRef = useRef<Map<number, TimelapseLeaderboardSnapshot>>(new Map());
+  const showTimelapseLeaderboardRef = useRef<boolean>(showTimelapseLeaderboard);
+  showTimelapseLeaderboardRef.current = showTimelapseLeaderboard;
+  const lastTimelapseFrameIdRef = useRef<number | null>(null);
+  const inFlightTimelapseLabelsRef = useRef<
+    Map<number, { frameId: number; deferApply: boolean }>
+  >(new Map());
+  const timelapseLabelWaiterRef = useRef<{
+    labelGen: number;
+    frameId: number;
+    resolve: () => void;
+    timerId: number;
+  } | null>(null);
+  const timelapseModeRef = useRef<boolean>(false);
+  timelapseModeRef.current = timelapseMode;
+  // 個別フレーム読込とシーズン切替の中断・世代を分離し、旧effectが新シーズン取得を中断しないようにする
+  const timelapseAbortRef = useRef<AbortController | null>(null);
+  const timelapseSwitchAbortRef = useRef<AbortController | null>(null);
+  const timelapseDownloadAbortRef = useRef<AbortController | null>(null);
+  const timelapseDownloadingRef = useRef<boolean>(false);
+  const timelapseGenRef = useRef(0);
+  const timelapseSwitchGenRef = useRef(0);
+  const switchingRef = useRef<boolean>(false);
+  const timelapsePendingBoardSizeRef = useRef<{ width: number; height: number } | null>(null);
+  const lastTimelapseGpuRef = useRef<{
+    gpu: Uint8Array;
+    raw?: Uint8Array;
+    boardWidth: number;
+    boardHeight: number;
+  } | null>(null);
+
+  const resolveTimelapseLabelWaiter = useCallback((onlyForGen?: number) => {
+    const cur = timelapseLabelWaiterRef.current;
+    if (!cur) return;
+    if (onlyForGen !== undefined && cur.labelGen !== onlyForGen) return;
+    window.clearTimeout(cur.timerId);
+    timelapseLabelWaiterRef.current = null;
+    cur.resolve();
+  }, []);
+
+  const requestTimelapseLabels = useCallback(
+    (
+      frameId: number,
+      cached: {
+        raw?: Uint8Array;
+        boardWidth: number;
+        boardHeight: number;
+        labels?: FactionClusterAnchor[];
+      },
+      waitMaxMs = 0,
+      deferApply = false
+    ): Promise<void> => {
+      // 新しいシーク先フレームのラベル計算を待機中の場合、勢力名再表示などからの別フレーム要求で待機を解除・上書きしない
+      const activeWaiter = timelapseLabelWaiterRef.current;
+      if (activeWaiter && !deferApply && waitMaxMs <= 0 && activeWaiter.frameId !== frameId) {
+        return Promise.resolve();
+      }
+      if (cached.labels) {
+        resolveTimelapseLabelWaiter();
+        labelGenRef.current++;
+        if (!deferApply) {
+          factionLabelsRef.current = cached.labels;
+          labelDirtyRef.current = true;
+          rendererRef.current?.requestRender();
+        }
+        return Promise.resolve();
+      }
+      if (!showFactionNamesRef.current) {
+        resolveTimelapseLabelWaiter();
+        labelGenRef.current++;
+        if (!deferApply) {
+          factionLabelsRef.current = [];
+          labelDirtyRef.current = true;
+          rendererRef.current?.requestRender();
+        }
+        return Promise.resolve();
+      }
+      if (!logicWorkerRef.current || !cached.raw) {
+        resolveTimelapseLabelWaiter();
+        return Promise.resolve();
+      }
+      resolveTimelapseLabelWaiter();
+      const copy = cached.raw.slice();
+      const labelGen = ++labelGenRef.current;
+      inFlightTimelapseLabelsRef.current.set(labelGen, { frameId, deferApply });
+      const bw = cached.boardWidth;
+      const bh = cached.boardHeight;
+      logicWorkerRef.current.postMessage(
+        {
+          type: 'computeLabelsFromSnapshot',
+          boardWidth: bw,
+          boardHeight: bh,
+          rawCellsBuffer: copy.buffer,
+          labelGen,
+        },
+        [copy.buffer]
+      );
+      if (waitMaxMs <= 0) {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        const timerId = window.setTimeout(() => {
+          resolveTimelapseLabelWaiter(labelGen);
+        }, waitMaxMs);
+        timelapseLabelWaiterRef.current = { labelGen, frameId, resolve, timerId };
+      });
+    },
+    [
+      factionLabelsRef,
+      labelDirtyRef,
+      labelGenRef,
+      logicWorkerRef,
+      rendererRef,
+      resolveTimelapseLabelWaiter,
+      showFactionNamesRef,
+    ]
+  );
+
+  const showTimelapseFrameAt = useCallback(
+    async (frames: TimelapseFrameMeta[], idx: number, expectedSwitchGen?: number): Promise<boolean> => {
+      // シーズン切替中または旧シーズン世代からの呼び出しは開始前に拒否する
+      if (
+        switchingRef.current ||
+        (expectedSwitchGen !== undefined && expectedSwitchGen !== timelapseSwitchGenRef.current)
+      ) {
+        return false;
+      }
+      const meta = frames[idx];
+      const renderer = rendererRef.current;
+      if (!meta || !renderer || !selected) return false;
+
+      timelapseAbortRef.current?.abort();
+      const controller = new AbortController();
+      timelapseAbortRef.current = controller;
+      const gen = ++timelapseGenRef.current;
+      const isStale = () =>
+        switchingRef.current ||
+        gen !== timelapseGenRef.current ||
+        !timelapseModeRef.current ||
+        (expectedSwitchGen !== undefined && expectedSwitchGen !== timelapseSwitchGenRef.current);
+
+      const cache = timelapseCacheRef.current;
+      let cached = touchTimelapseCacheEntry(cache, meta.id);
+      if (cached) {
+        setTimelapseLoading(false);
+      } else {
+        setTimelapseLoading(true);
+        try {
+          cached = await loadTimelapseFrame(meta, selected, controller.signal);
+          if (isStale()) return false;
+          // 盤面サイズに応じてキャッシュ上限を調整（1000x1000時のメモリ圧迫防止）
+          putTimelapseCacheEntry(cache, meta.id, cached, getTimelapseCacheLimit(cached.boardWidth, cached.boardHeight));
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            return false;
+          }
+          if (!isStale()) {
+            addToast(err instanceof Error ? err.message : 'タイムラプスフレームの読込に失敗しました', 'error');
+          }
+          return false;
+        } finally {
+          if (gen === timelapseGenRef.current && !switchingRef.current) {
+            setTimelapseLoading(false);
+          }
+        }
+      }
+
+      if (isStale()) return false;
+      clearScheduledLabelRecomputeRef.current();
+      clearLabelFailRetryRef.current();
+      labelFailRetryCountRef.current = 0;
+      // 初回は旧シーズンの盤面を残さず、ラベルだけ後から反映する。
+      await requestTimelapseLabels(meta.id, cached, lastTimelapseFrameIdRef.current === null ? 0 : 1200, true);
+      if (isStale()) return false;
+      // タイムアウトで未完了の場合は、遅れて到着した計算結果をそのまま画面へ反映できるよう deferApply を解除する
+      const pendingTl = inFlightTimelapseLabelsRef.current.get(labelGenRef.current);
+      if (pendingTl && pendingTl.frameId === meta.id) {
+        pendingTl.deferApply = false;
+      }
+      const cachedW = cached.boardWidth;
+      const cachedH = cached.boardHeight;
+      lastTimelapseFrameIdRef.current = meta.id;
+      lastTimelapseGpuRef.current = {
+        gpu: cached.gpu,
+        raw: cached.raw,
+        boardWidth: cachedW,
+        boardHeight: cachedH,
+      };
+      factionLabelsRef.current = showFactionNamesRef.current ? (cached.labels ?? []) : [];
+      labelDirtyRef.current = true;
+      const rules = resolveTimelapseFrameRenderRules(meta, selected);
+      renderer.maxLayers = rules.maxLayers;
+      renderer.assimilationRequiredTicks = rules.assimilationRequiredTicks;
+      renderer.updateFactionMetadata(
+        resolveTimelapseFactionsForFrame(timelapseFactionsRef.current, meta.id),
+        0,
+        new Set()
+      );
+      renderer.uploadFullBoard(cached.gpu, cachedW, undefined, cachedH);
+      setTimelapseDisplayedIndex(idx);
+
+      // 勢力リーダーボード集計（表示中のみフレームID単位LRUキャッシュで集計）
+      if (showTimelapseLeaderboardRef.current) {
+        setTimelapseLeaderboard(
+          resolveTimelapseLeaderboardState(
+            timelapseLeaderboardCacheRef.current,
+            frames,
+            idx,
+            cached.gpu,
+            cachedW,
+            cachedH
+          )
+        );
+      }
+      return true;
+    },
+    [
+      addToast,
+      clearLabelFailRetryRef,
+      clearScheduledLabelRecomputeRef,
+      factionLabelsRef,
+      labelDirtyRef,
+      labelFailRetryCountRef,
+      labelGenRef,
+      rendererRef,
+      requestTimelapseLabels,
+      showFactionNamesRef,
+      selected,
+    ]
+  );
+
+  const openTimelapse = useCallback(async (seasonId?: number) => {
+    if (!timelapseModeRef.current && isMultiSelectRunningRef?.current()) {
+      addToast('一括操作の実行中はタイムラプス再生へ切り替えできません', 'info');
+      return;
+    }
+    timelapseSwitchAbortRef.current?.abort();
+    timelapseAbortRef.current?.abort();
+    timelapseDownloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    timelapseSwitchAbortRef.current = controller;
+    const openGen = ++timelapseSwitchGenRef.current;
+    timelapseGenRef.current++;
+    switchingRef.current = true;
+    setMobileMenuOpen(false);
+    setSwitching(true);
+    setTimelapsePlaying(false);
+    setTimelapseLoading(true);
+    let keepLoadingForFirstFrame = false;
+    try {
+      const { seasons: choices } = await api.listTimelapseSeasons(controller.signal);
+      if (openGen !== timelapseSwitchGenRef.current) return;
+      const selected = seasonId ?? choices[0]?.season_id;
+      if (selected === undefined) {
+        addToast('まだタイムラプス履歴がありません', 'info');
+        return;
+      }
+      let res = await api.listTimelapseFrames(selected, controller.signal);
+      if (openGen !== timelapseSwitchGenRef.current) return;
+      if (seasonId === undefined && !res.frames.length && choices.length > 1) {
+        res = await api.listTimelapseFrames(choices[1].season_id, controller.signal);
+        if (openGen !== timelapseSwitchGenRef.current) return;
+        addToast('現在のシーズンは未撮影のため、直近のアーカイブを開きました', 'info');
+      }
+      if (!res.frames.length) {
+        addToast('このシーズンにはまだタイムラプス履歴がありません', 'info');
+        return;
+      }
+      // 初回入室・シーズン切替のいずれでも、先頭フレームの取得成功を確認してからタイムラプス表示へ切り替える
+      const first = await loadTimelapseFrame(res.frames[0], res.season, controller.signal);
+      if (openGen !== timelapseSwitchGenRef.current) return;
+      if (!timelapseModeRef.current && isMultiSelectRunningRef?.current()) {
+        addToast('一括操作の実行中はタイムラプス再生へ切り替えできません', 'info');
+        return;
+      }
+      setSeasons(choices);
+      timelapseCacheRef.current.clear();
+      timelapseCacheRef.current.set(res.frames[0].id, first);
+      lastTimelapseGpuRef.current = null;
+      setTimelapseLoadedState(null);
+      setTimelapseLoadFailed(false);
+      setSelected(res.season);
+      clearScheduledLabelRecomputeRef.current();
+      clearLabelFailRetryRef.current();
+      labelFailRetryCountRef.current = 0;
+      resolveTimelapseLabelWaiter();
+      inFlightTimelapseLabelsRef.current.clear();
+      lastTimelapseFrameIdRef.current = null;
+      labelGenRef.current++;
+      factionLabelsRef.current = [];
+      if (!timelapseModeRef.current) onBeforeEnterTimelapseRef.current();
+      labelRecomputeInFlightRef.current = false;
+      pendingFocusFactionRef.current = null;
+      keepLoadingForFirstFrame = true;
+      setTimelapseFrames(res.frames);
+      setTimelapseFactions(res.factions ?? []);
+      timelapseFactionsRef.current = res.factions ?? [];
+      timelapseLeaderboardCacheRef.current.clear();
+      setTimelapseLeaderboard(null);
+      setTimelapseDisplayedIndex(0);
+      setTimelapseIndex(0);
+      setTimelapseMode(true);
+      setHighlightedLogArea(null);
+      setTimelapsePlaying(res.frames.length > 1);
+      timelapseModeRef.current = true;
+      labelDirtyRef.current = true;
+      rendererRef.current?.invalidateRestoreUpload();
+      rendererRef.current?.requestRender();
+    } catch (err) {
+      if (openGen === timelapseSwitchGenRef.current) {
+        addToast((err as Error).message, 'error');
+      }
+    } finally {
+      if (openGen === timelapseSwitchGenRef.current) {
+        switchingRef.current = false;
+        setSwitching(false);
+        if (!keepLoadingForFirstFrame) setTimelapseLoading(false);
+      }
+    }
+  }, [
+    addToast,
+    clearLabelFailRetryRef,
+    clearScheduledLabelRecomputeRef,
+    factionLabelsRef,
+    labelDirtyRef,
+    labelFailRetryCountRef,
+    labelGenRef,
+    labelRecomputeInFlightRef,
+    onBeforeEnterTimelapseRef,
+  isMultiSelectRunningRef,
+    pendingFocusFactionRef,
+    rendererRef,
+    resolveTimelapseLabelWaiter,
+    setHighlightedLogArea,
+    setMobileMenuOpen,
+  ]);
+
+  const closeTimelapse = useCallback(() => {
+    clearScheduledLabelRecomputeRef.current();
+    clearLabelFailRetryRef.current();
+    labelFailRetryCountRef.current = 0;
+    resolveTimelapseLabelWaiter();
+    inFlightTimelapseLabelsRef.current.clear();
+    lastTimelapseFrameIdRef.current = null;
+    labelRecomputeInFlightRef.current = false;
+    pendingFocusFactionRef.current = null;
+    timelapseSwitchAbortRef.current?.abort();
+    timelapseAbortRef.current?.abort();
+    timelapseDownloadAbortRef.current?.abort();
+    timelapseSwitchGenRef.current++;
+    timelapseGenRef.current++;
+    switchingRef.current = false;
+    labelGenRef.current++;
+    setTimelapseLoading(false);
+    setTimelapsePlaying(false);
+    setTimelapseMode(false);
+    setSelected(null);
+    setSwitching(false);
+    setTimelapseFactions([]);
+    setTimelapseLeaderboard(null);
+    timelapseModeRef.current = false;
+    labelDirtyRef.current = true;
+    lastTimelapseGpuRef.current = null;
+    timelapseCacheRef.current.clear();
+    timelapseLeaderboardCacheRef.current.clear();
+    const pending = timelapsePendingBoardSizeRef.current;
+    const nextW = pending?.width ?? stateRef.current.boardWidth;
+    const nextH = pending?.height ?? stateRef.current.boardHeight;
+    timelapsePendingBoardSizeRef.current = null;
+    reallocateForBoardSizeRef.current(nextW, nextH);
+  }, [
+    clearLabelFailRetryRef,
+    clearScheduledLabelRecomputeRef,
+    labelDirtyRef,
+    labelFailRetryCountRef,
+    labelGenRef,
+    labelRecomputeInFlightRef,
+    pendingFocusFactionRef,
+    reallocateForBoardSizeRef,
+    resolveTimelapseLabelWaiter,
+    stateRef,
+  ]);
+
+  /** シーズンリセット・マップ再生成時にタイムラプス読込と再生状態を無条件リセットする */
+  const resetTimelapseOnLifecycleReset = useCallback(() => {
+    timelapseSwitchGenRef.current++;
+    timelapseGenRef.current++;
+    switchingRef.current = false;
+    setSelected(null);
+    setSwitching(false);
+    timelapseSwitchAbortRef.current?.abort();
+    timelapseAbortRef.current?.abort();
+    timelapseDownloadAbortRef.current?.abort();
+    setTimelapseLoading(false);
+    clearScheduledLabelRecomputeRef.current();
+    clearLabelFailRetryRef.current();
+    labelFailRetryCountRef.current = 0;
+    resolveTimelapseLabelWaiter();
+    inFlightTimelapseLabelsRef.current.clear();
+    lastTimelapseFrameIdRef.current = null;
+    setTimelapseFactions([]);
+    setTimelapseLeaderboard(null);
+    timelapseLeaderboardCacheRef.current.clear();
+    if (timelapseModeRef.current) {
+      setTimelapsePlaying(false);
+      setTimelapseMode(false);
+      timelapseModeRef.current = false;
+      timelapsePendingBoardSizeRef.current = null;
+      lastTimelapseGpuRef.current = null;
+      labelGenRef.current++;
+      timelapseCacheRef.current.clear();
+    }
+  }, [
+    clearLabelFailRetryRef,
+    clearScheduledLabelRecomputeRef,
+    labelFailRetryCountRef,
+    labelGenRef,
+    resolveTimelapseLabelWaiter,
+  ]);
+
+  /** アンマウント時のタイムラプス関連リソース解放 */
+  const cleanupTimelapseOnUnmount = useCallback(() => {
+    resolveTimelapseLabelWaiter();
+    inFlightTimelapseLabelsRef.current.clear();
+    timelapseSwitchGenRef.current++;
+    timelapseGenRef.current++;
+    switchingRef.current = false;
+    timelapseSwitchAbortRef.current?.abort();
+    timelapseAbortRef.current?.abort();
+    timelapseDownloadAbortRef.current?.abort();
+    timelapseDownloadAbortRef.current = null;
+    timelapseCacheRef.current.clear();
+    timelapseLeaderboardCacheRef.current.clear();
+  }, [resolveTimelapseLabelWaiter]);
+
+  // タイムラプスフレームの読込・描画（再生状態・速度変化では再読込しない）
+  useEffect(() => {
+    if (!timelapseMode || switching || switchingRef.current || timelapseFrames.length === 0) {
+      setTimelapseLoadedState(null);
+      setTimelapseLoadFailed(false);
+      return;
+    }
+    const switchGen = timelapseSwitchGenRef.current;
+    const frameKey = `${timelapseFrames[timelapseIndex]?.id ?? 'none'}:${timelapseIndex}`;
+    let cancelled = false;
+    const startedAt = performance.now();
+    setTimelapseLoadedState(null);
+    setTimelapseLoadFailed(false);
+
+    void (async () => {
+      const ok = await showTimelapseFrameAt(timelapseFrames, timelapseIndex, switchGen);
+      if (cancelled || switchingRef.current || switchGen !== timelapseSwitchGenRef.current) return;
+      if (!ok) {
+        setTimelapseLoadFailed(true);
+        setTimelapsePlaying(false);
+        return;
+      }
+      setTimelapseLoadFailed(false);
+      setTimelapseLoadedState({ key: frameKey, startedAt });
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [timelapseMode, switching, timelapseIndex, timelapseFrames, timelapseRetrySeq, showTimelapseFrameAt]);
+
+  // リーダーボードを非表示→表示へ切り替えた際、現在表示中フレームの集計を遅延反映する
+  useEffect(() => {
+    if (!timelapseMode || !showTimelapseLeaderboard) return;
+    const gpuEntry = lastTimelapseGpuRef.current;
+    const frameId = lastTimelapseFrameIdRef.current;
+    if (!gpuEntry || frameId === null) return;
+    const idx = timelapseFrames.findIndex((f) => f.id === frameId);
+    if (idx < 0) return;
+    setTimelapseLeaderboard(
+      resolveTimelapseLeaderboardState(
+        timelapseLeaderboardCacheRef.current,
+        timelapseFrames,
+        idx,
+        gpuEntry.gpu,
+        gpuEntry.boardWidth,
+        gpuEntry.boardHeight
+      )
+    );
+  }, [timelapseMode, showTimelapseLeaderboard, timelapseFrames]);
+
+  const timelapsePlaybackGenRef = useRef(0);
+  const invalidateTimelapsePlayback = useCallback(() => {
+    timelapsePlaybackGenRef.current += 1;
+  }, []);
+
+  useEffect(() => {
+    if (!glPlaybackReady) {
+      timelapsePlaybackGenRef.current += 1;
+    }
+  }, [glPlaybackReady]);
+
+  useTimelapseTimer(
+    timelapseMode && timelapsePlaying && glPlaybackReady,
+    timelapseSpeed,
+    timelapseFrames,
+    timelapseIndex,
+    timelapseLoadedState,
+    setTimelapsePlaying,
+    setTimelapseIndex,
+    timelapsePlaybackGenRef
+  );
+
+  const retryTimelapseFrame = useCallback(() => {
+    setTimelapseRetrySeq((n) => n + 1);
+  }, []);
+
+  const cancelTimelapseDownload = useCallback(() => {
+    timelapseDownloadAbortRef.current?.abort();
+  }, []);
+
+  const downloadTimelapseHtml = useCallback(
+    async (initialSettings: {
+      overlayMode: OverlayMode;
+      showFactionNames: boolean;
+      showLeaderboard?: boolean;
+    }) => {
+      if (timelapseDownloadingRef.current || !selected || switching) return;
+      timelapseDownloadingRef.current = true;
+      setTimelapseDownloading(true);
+      setTimelapseDownloadProgress(null);
+
+      const controller = new AbortController();
+      timelapseDownloadAbortRef.current = controller;
+
+      try {
+        // 先に軽量なビューアスクリプトを取得・検証し、失敗時にバンドル送信とレート枠を消費しない
+        const viewerRes = await fetch('/timelapse-viewer.iife.js?v=2', {
+          cache: 'no-cache',
+          signal: controller.signal,
+        });
+        controller.signal.throwIfAborted();
+        if (!viewerRes.ok) {
+          addToast(
+            `ローカル再生ビューアの取得に失敗しました (HTTP ${viewerRes.status})`,
+            'error'
+          );
+          return;
+        }
+
+        const viewerContentType = viewerRes.headers.get('content-type') ?? '';
+        const viewerScript = await viewerRes.text();
+        controller.signal.throwIfAborted();
+        if (
+          viewerContentType.includes('text/html') ||
+          viewerScript.trimStart().startsWith('<')
+        ) {
+          addToast('ローカル再生ビューアのスクリプト形式が不正です', 'error');
+          return;
+        }
+        // 更新混在やキャッシュ不整合で旧ビューアが返った場合は互換形式へ切り替え、開けないHTMLを保存しない
+        const htmlFormat = viewerSupportsSplitTimelapseFormat(viewerScript) ? 'split' : 'legacy';
+
+        const bundleRes = await fetch(`/api/timelapse/bundle?season_id=${selected.season_id}`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+
+        controller.signal.throwIfAborted();
+        if (!bundleRes.ok) {
+          let errMsg = `タイムラプスの取得に失敗しました (HTTP ${bundleRes.status})`;
+          try {
+            const errJson = (await bundleRes.json()) as { error?: string };
+            if (errJson?.error) errMsg = errJson.error;
+          } catch {
+            // JSON 以外はデフォルト文言を維持
+          }
+          controller.signal.throwIfAborted();
+          addToast(errMsg, 'error');
+          return;
+        }
+
+        const safeOverlay: StandaloneOverlayMode =
+          initialSettings.overlayMode === 1 || initialSettings.overlayMode === 2
+            ? initialSettings.overlayMode
+            : 0;
+        const standaloneSettings = {
+          overlayMode: safeOverlay,
+          showFactionNames: initialSettings.showFactionNames,
+          showLeaderboard: initialSettings.showLeaderboard,
+          gameTitle: stateRef.current.season.game_title,
+        };
+
+        let headerSeasonId: number;
+        let headerFrames: TimelapseFrameMeta[];
+        let blob: Blob;
+        if (bundleRes.body) {
+          const totalBytes = Number(bundleRes.headers.get('content-length') || 0);
+          const streamed = await buildStandaloneTimelapseHtmlFromStream(
+            bundleRes.body,
+            viewerScript,
+            standaloneSettings,
+            {
+              totalBytes,
+              format: htmlFormat,
+              onProgress: (progress) => {
+                if (!controller.signal.aborted) setTimelapseDownloadProgress(progress);
+              },
+              signal: controller.signal,
+            }
+          );
+          headerSeasonId = streamed.header.season_number ?? streamed.header.season_id;
+          headerFrames = streamed.header.frames;
+          blob = streamed.blob;
+        } else {
+          const bundleBuf = await bundleRes.arrayBuffer();
+          if (controller.signal.aborted) return;
+          const parsed = parseTimelapseBundle(bundleBuf);
+          headerSeasonId = parsed.header.season_number ?? parsed.header.season_id;
+          headerFrames = parsed.header.frames;
+          blob = buildStandaloneTimelapseHtml(parsed, viewerScript, standaloneSettings, {
+            format: htmlFormat,
+          });
+        }
+        if (controller.signal.aborted) return;
+
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = formatTimelapseExportFilename(headerSeasonId, headerFrames);
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+        addToast(
+          'タイムラプスを保存しました（HTMLをブラウザで開くとオフラインで再生できます）',
+          'success'
+        );
+      } catch (err) {
+        if (timelapseDownloadAbortRef.current !== controller) return;
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          addToast('タイムラプスの保存をキャンセルしました', 'info');
+          return;
+        }
+        addToast(
+          err instanceof Error ? err.message : 'タイムラプスの保存に失敗しました',
+          'error'
+        );
+      } finally {
+        if (timelapseDownloadAbortRef.current === controller) {
+          timelapseDownloadAbortRef.current = null;
+          timelapseDownloadingRef.current = false;
+          setTimelapseDownloading(false);
+          setTimelapseDownloadProgress(null);
+        }
+      }
+    },
+    [addToast, stateRef, selected, switching]
+  );
+
+  return {
+    timelapseSeasonControls: {
+      seasons, selectedSeasonId: selected?.season_id, switching, onSelectSeason: openTimelapse,
+    },
+    timelapseMode,
+    timelapseFrames,
+    timelapseFactions,
+    timelapseIndex,
+    timelapseDisplayedIndex,
+    timelapsePlaying,
+    timelapseControls: useMemo(() => createTimelapseControls(
+      timelapseFrames.length, timelapseDisplayedIndex, timelapsePlaying, timelapseLoadFailed,
+      setTimelapseIndex, setTimelapsePlaying, retryTimelapseFrame, invalidateTimelapsePlayback
+    ), [timelapseFrames.length, timelapseDisplayedIndex, timelapsePlaying, timelapseLoadFailed, retryTimelapseFrame, invalidateTimelapsePlayback]),
+    timelapseSpeed,
+    setTimelapseSpeed,
+    timelapseLoading,
+    timelapseLoadFailed,
+    timelapseDownloading,
+    timelapseDownloadProgress,
+    timelapseLeaderboard,
+    timelapseModeRef,
+    timelapseCacheRef,
+    lastTimelapseFrameIdRef,
+    inFlightTimelapseLabelsRef,
+    timelapsePendingBoardSizeRef,
+    lastTimelapseGpuRef,
+    resolveTimelapseLabelWaiter,
+    requestTimelapseLabels,
+    openTimelapse,
+    closeTimelapse,
+    resetTimelapseOnLifecycleReset,
+    cleanupTimelapseOnUnmount,
+    downloadTimelapseHtml,
+    cancelTimelapseDownload,
+  };
+}

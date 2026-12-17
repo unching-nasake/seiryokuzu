@@ -1,0 +1,988 @@
+use super::*;
+
+#[derive(Serialize, sqlx::FromRow)]
+struct TimelapseSeason {
+    season_id: i64,
+    season_number: i64,
+    start_unix: i64,
+    end_unix: i64,
+    max_layers: u8,
+    assimilation_required_ticks: u8,
+}
+
+impl TimelapseSeason {
+    fn current(state: &AppState) -> Self {
+        let rules = state.current_game_rules();
+        let schedule = crate::season::SeasonSchedule::from_rules(rules);
+        let cycle = state.current_cycle_id();
+        Self {
+            season_id: state.current_season_id(),
+            season_number: cycle,
+            start_unix: crate::season::cycle_start_utc(cycle, schedule).timestamp(),
+            end_unix: crate::season::cycle_end_utc(cycle, schedule).timestamp(),
+            max_layers: rules.max_layers,
+            assimilation_required_ticks: rules.assimilation_required_ticks,
+        }
+    }
+}
+
+pub async fn list_timelapse_seasons(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_read_rate_limit(&state, &ip) {
+        return r;
+    }
+    let _guard = state.season_lifecycle_lock.read().await;
+    let mut seasons = vec![TimelapseSeason::current(&state)];
+    match sqlx::query_as::<_, TimelapseSeason>(
+        "SELECT * FROM timelapse_archives WHERE retained = 1 ORDER BY season_id DESC"
+    ).fetch_all(&state.pool).await {
+        Ok(archives) => seasons.extend(archives),
+        Err(e) => return api_internal_err("アーカイブ一覧取得失敗", e),
+    }
+    Json(serde_json::json!({ "seasons": seasons })).into_response()
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct TimelapseFrameMeta {
+    pub id: i64,
+    pub tick_number: i64,
+    pub board_width: i64,
+    pub board_height: i64,
+    pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_layers: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assimilation_required_ticks: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct TimelapseFactionNameEntry {
+    from_frame_id: i64,
+    name: String,
+}
+
+#[derive(Serialize)]
+pub(super) struct TimelapseFactionColorEntry {
+    from_frame_id: i64,
+    color_id: i64,
+}
+
+#[derive(Serialize)]
+pub(super) struct TimelapseFactionMeta {
+    id: i64,
+    name: String,
+    color_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name_history: Option<Vec<TimelapseFactionNameEntry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color_history: Option<Vec<TimelapseFactionColorEntry>>,
+}
+
+#[derive(Serialize)]
+struct TimelapseBundleFrameMeta {
+    id: i64,
+    tick_number: i64,
+    board_width: i64,
+    board_height: i64,
+    created_at: String,
+    gz_len: u32,
+    encoding: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keyframe_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_layers: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assimilation_required_ticks: Option<u8>,
+}
+
+#[derive(Serialize)]
+struct TimelapseBundleHeader {
+    version: u8,
+    season_id: i64,
+    season_number: i64,
+    exported_at: String,
+    max_layers: u8,
+    assimilation_required_ticks: u8,
+    factions: Vec<TimelapseFactionMeta>,
+    frames: Vec<TimelapseBundleFrameMeta>,
+}
+
+/// シーズン内の滅亡勢力履歴と生存勢力をマージしてタイムラプス用勢力メタデータ一覧を返す
+async fn fetch_timelapse_factions(
+    conn: &mut sqlx::SqliteConnection,
+    season_id: i64,
+) -> Result<Vec<TimelapseFactionMeta>, sqlx::Error> {
+    let faction_rows = sqlx::query(
+        r#"
+        SELECT faction_id AS id, name, color_id, 0 AS is_live
+        FROM faction_history
+        WHERE season_id = ?
+        UNION ALL
+        SELECT id, name, color_id, 1 AS is_live
+        FROM factions
+        WHERE season_id = ?
+        ORDER BY id ASC, is_live ASC
+        "#,
+    )
+    .bind(season_id)
+    .bind(season_id)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let name_history_rows = sqlx::query(
+        r#"
+        SELECT faction_id, frame_id, name
+        FROM timelapse_faction_names
+        WHERE season_id = ?
+        ORDER BY faction_id ASC, frame_id ASC
+        "#,
+    )
+    .bind(season_id)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut history_by_faction: std::collections::HashMap<i64, Vec<TimelapseFactionNameEntry>> =
+        std::collections::HashMap::new();
+    for r in name_history_rows {
+        let fid: i64 = r.get("faction_id");
+        history_by_faction
+            .entry(fid)
+            .or_default()
+            .push(TimelapseFactionNameEntry {
+                from_frame_id: r.get("frame_id"),
+                name: r.get("name"),
+            });
+    }
+
+    let color_history_rows = sqlx::query(
+        r#"
+        SELECT faction_id, frame_id, color_id
+        FROM timelapse_faction_colors
+        WHERE season_id = ?
+        ORDER BY faction_id ASC, frame_id ASC
+        "#,
+    )
+    .bind(season_id)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut color_history_by_faction: std::collections::HashMap<i64, Vec<TimelapseFactionColorEntry>> =
+        std::collections::HashMap::new();
+    for r in color_history_rows {
+        let fid: i64 = r.get("faction_id");
+        color_history_by_faction
+            .entry(fid)
+            .or_default()
+            .push(TimelapseFactionColorEntry {
+                from_frame_id: r.get("frame_id"),
+                color_id: r.get("color_id"),
+            });
+    }
+
+    let mut merged: std::collections::BTreeMap<i64, TimelapseFactionMeta> =
+        std::collections::BTreeMap::new();
+    for r in faction_rows {
+        let id: i64 = r.get("id");
+        let name: String = r.get("name");
+        merged.insert(
+            id,
+            TimelapseFactionMeta {
+                id,
+                name,
+                color_id: r.get("color_id"),
+                name_history: None,
+                color_history: None,
+            },
+        );
+    }
+    for (id, meta) in &mut merged {
+        if let Some(entries) = history_by_faction.remove(id) {
+            // 改名が一度も起きていない勢力（1件のみで現行名と一致）はペイロード削減のため省略する
+            let unchanged = entries.len() == 1 && entries[0].name == meta.name;
+            if !entries.is_empty() && !unchanged {
+                meta.name_history = Some(entries);
+            }
+        }
+        if let Some(entries) = color_history_by_faction.remove(id) {
+            // 色変更が一度も起きていない勢力（1件のみで現行色と一致）はペイロード削減のため省略する
+            let unchanged = entries.len() == 1 && entries[0].color_id == meta.color_id;
+            if !entries.is_empty() && !unchanged {
+                meta.color_history = Some(entries);
+            }
+        }
+    }
+    Ok(merged.into_values().collect())
+}
+
+#[derive(Default, Deserialize)]
+pub struct TimelapseQuery {
+    pub season_id: Option<i64>,
+    pub v: Option<String>,
+}
+
+// フレーム・差分チェイン・勢力履歴をシーズン切替や分割削除と整合する同じ時点から読む。
+async fn timelapse_snapshot(
+    state: &AppState, query: TimelapseQuery,
+) -> Result<(sqlx::Transaction<'static, sqlx::Sqlite>, TimelapseSeason), Response> {
+    let _guard = state.season_lifecycle_lock.read().await;
+    let current = TimelapseSeason::current(state);
+    let sid = query.season_id.unwrap_or(current.season_id);
+    if sid <= 0 {
+        return Err(api_err(StatusCode::BAD_REQUEST, "シーズンIDが不正です"));
+    }
+    let mut tx = state.pool.begin().await
+        .map_err(|e| api_internal_err("タイムラプス読み取り開始失敗", e))?;
+    let archive = sqlx::query_as::<_, TimelapseSeason>(
+        "SELECT * FROM timelapse_archives WHERE season_id = ? AND retained = 1"
+    ).bind(sid).fetch_optional(&mut *tx).await
+        .map_err(|e| api_internal_err("アーカイブ取得失敗", e))?;
+    let season = if sid == current.season_id {
+        current
+    } else {
+        archive.ok_or_else(|| api_err(StatusCode::NOT_FOUND, "保存されたシーズンが見つかりません"))?
+    };
+    Ok((tx, season))
+}
+
+pub async fn list_timelapse_frames(
+    axum::extract::Query(query): axum::extract::Query<TimelapseQuery>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_read_rate_limit(&state, &ip) {
+        return r;
+    }
+    if query.season_id.is_some_and(|id| id <= 0) {
+        return api_err(StatusCode::BAD_REQUEST, "シーズンIDが不正です");
+    }
+    let cached = || {
+        let current = state.current_season_id();
+        let id = query.season_id.unwrap_or(current);
+        let ttl = std::time::Duration::from_secs(if id == current { 3 } else { 60 });
+        let cache = state.timelapse_frames_cache.read();
+        let (at, payload) = cache.get(&id)?;
+        (at.elapsed() < ttl).then(|| {
+            ([(header::CONTENT_TYPE, "application/json")], payload.clone()).into_response()
+        })
+    };
+    if let Some(response) = cached() {
+        return response;
+    }
+    let _refresh = state.timelapse_frames_refresh_lock.lock().await;
+    if let Some(response) = cached() {
+        return response;
+    }
+    let epoch = state.timelapse_frames_epoch.load(std::sync::atomic::Ordering::Acquire);
+    let (mut snapshot, season) = match timelapse_snapshot(&state, query).await {
+        Ok(result) => result,
+        Err(r) => return r,
+    };
+    let season_id = season.season_id;
+    let rows = match sqlx::query_as::<_, TimelapseFrameMeta>(
+        r#"
+        SELECT id, tick_number, board_width, board_height, created_at, max_layers, assimilation_required_ticks,
+               COALESCE(content_hash, hex(substr(snapshot_gz, 1, 16)) || '-' || LENGTH(snapshot_gz) || '-' || created_at) AS content_hash
+        FROM timelapse_frames
+        WHERE season_id = ?
+        ORDER BY id ASC
+        "#,
+    )
+    .bind(season_id)
+    .fetch_all(&mut *snapshot)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(e) => return api_internal_err("タイムラプスフレーム一覧取得失敗", e),
+    };
+
+    let factions = match fetch_timelapse_factions(&mut snapshot, season_id).await {
+        Ok(factions) => factions,
+        Err(e) => return api_internal_err("タイムラプス勢力履歴取得失敗", e),
+    };
+
+    drop(snapshot);
+    #[derive(Serialize)]
+    struct FrameList {
+        season: TimelapseSeason,
+        frames: Vec<TimelapseFrameMeta>,
+        factions: Vec<TimelapseFactionMeta>,
+    }
+    let list = FrameList { season, frames: rows, factions };
+    let serialized = if list.frames.len() > 2_000 {
+        match tokio::task::spawn_blocking(move || serde_json::to_vec(&list)).await {
+            Ok(result) => result,
+            Err(e) => return api_internal_err("タイムラプス一覧生成タスク失敗", e),
+        }
+    } else {
+        serde_json::to_vec(&list)
+    };
+    let body_bytes = match serialized {
+        Ok(v) => Bytes::from(v),
+        Err(e) => return api_internal_err("タイムラプス一覧JSON生成失敗", e),
+    };
+    {
+        let mut cache = state.timelapse_frames_cache.write();
+        // 読み取り中にフレーム追加や保存期間変更があれば古い一覧を再登録しない。
+        if state.timelapse_frames_epoch.load(std::sync::atomic::Ordering::Acquire) == epoch {
+            if cache.len() >= 4 && !cache.contains_key(&season_id) {
+                if let Some((&oldest, _)) = cache.iter().min_by_key(|(_, (at, _))| *at) {
+                    cache.remove(&oldest);
+                }
+            }
+            cache.insert(season_id, (std::time::Instant::now(), body_bytes.clone()));
+        }
+    }
+    ([(header::CONTENT_TYPE, "application/json")], body_bytes).into_response()
+}
+
+pub async fn get_timelapse_frame(
+    axum::extract::Query(query): axum::extract::Query<TimelapseQuery>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(frame_id): Path<i64>,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_read_rate_limit(&state, &ip) {
+        return r;
+    }
+    let req_version = query
+        .v
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let (mut snapshot, season) = match timelapse_snapshot(&state, query).await {
+        Ok(result) => result,
+        Err(r) => return r,
+    };
+    let season_id = season.season_id;
+    let row = match sqlx::query(
+        "SELECT board_width, board_height, encoding, keyframe_id, content_hash,
+                hex(substr(snapshot_gz, 1, 16)) || '-' || LENGTH(snapshot_gz) || '-' || created_at AS fallback_hash,
+                CASE WHEN encoding = ? THEN snapshot_gz END AS snapshot_gz
+         FROM timelapse_frames WHERE id = ? AND season_id = ?",
+    )
+    .bind(crate::timelapse::TIMELAPSE_ENCODING_FULL)
+    .bind(frame_id)
+    .bind(season_id)
+    .fetch_optional(&mut *snapshot)
+    .await
+    {
+        Ok(Some(r)) => r,
+        Ok(None) => return api_err(StatusCode::NOT_FOUND, "タイムラプスフレームが見つかりません"),
+        Err(e) => return api_internal_err("タイムラプスフレーム取得失敗", e),
+    };
+
+    let board_width: i64 = row.get("board_width");
+    let board_height: i64 = row.get("board_height");
+    let (Ok(board_width_usize), Ok(board_height_usize)) =
+        (usize::try_from(board_width), usize::try_from(board_height))
+    else {
+        return api_internal_err(
+            "タイムラプス盤面サイズ不正",
+            format!("{}x{}", board_width, board_height),
+        );
+    };
+    if let Err(e) = crate::timelapse::expected_board_raw_bytes(board_width_usize, board_height_usize) {
+        return api_internal_err("タイムラプス盤面サイズ不正", e);
+    }
+    let encoding: i64 = row.get("encoding");
+    let keyframe_id: Option<i64> = row.get("keyframe_id");
+    let stored_hash: Option<String> = row.get("content_hash");
+    let fallback_hash: String = row.get("fallback_hash");
+    let stored_is_strong = stored_hash
+        .as_deref()
+        .is_some_and(crate::state::is_strong_timelapse_content_hash);
+    let listed_hash = stored_hash.as_deref().unwrap_or(fallback_hash.as_str());
+
+    let version_mismatch_resp = |msg: &'static str| -> Response {
+        let mut resp = api_err(StatusCode::CONFLICT, msg);
+        resp.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        resp
+    };
+    if let Some(req_v) = req_version.as_deref() {
+        if req_v != listed_hash {
+            return version_mismatch_resp(
+                "タイムラプスフレームの版が一致しません。タイムラプス一覧を再取得してください",
+            );
+        }
+    }
+
+    let gz: Vec<u8> = if encoding == crate::timelapse::TIMELAPSE_ENCODING_FULL {
+        let data: Vec<u8> = row.get("snapshot_gz");
+        if data.is_empty() {
+            return api_internal_err(
+                "タイムラプスフレームのデータが空です",
+                format!("frame_id={}", frame_id),
+            );
+        }
+        data
+    } else if encoding == crate::timelapse::TIMELAPSE_ENCODING_DELTA {
+        let Some(kf_id) = keyframe_id.filter(|&id| id > 0 && id < frame_id) else {
+            return api_internal_err(
+                "タイムラプス差分フレームのキーフレーム参照が不正です",
+                format!("frame_id={}, keyframe_id={:?}", frame_id, keyframe_id),
+            );
+        };
+        // 復元用の圧縮データを読み込む前に同時実行数を制限する。
+        let Ok(frame_permit) = state.timelapse_frame_sem.clone().try_acquire_owned() else {
+            return api_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "タイムラプス復元処理が混雑しています。少し待ってから再試行してください",
+            );
+        };
+        let chain_limit = (crate::timelapse::MAX_TIMELAPSE_DELTA_CHAIN_LEN as i64) + 2;
+        let chain_rows = match sqlx::query(
+            r#"
+            SELECT id, board_width, board_height, encoding, keyframe_id, snapshot_gz
+            FROM timelapse_frames
+            WHERE season_id = ? AND id >= ? AND id <= ?
+            ORDER BY id ASC
+            LIMIT ?
+            "#,
+        )
+        .bind(season_id)
+        .bind(kf_id)
+        .bind(frame_id)
+        .bind(chain_limit)
+        .fetch_all(&mut *snapshot)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(e) => return api_internal_err("タイムラプス差分チェイン取得失敗", e),
+        };
+
+        drop(snapshot);
+        if chain_rows.len() < 2
+            || chain_rows.len() > crate::timelapse::MAX_TIMELAPSE_DELTA_CHAIN_LEN + 1
+        {
+            return api_internal_err(
+                "タイムラプス差分チェイン長が不正です",
+                format!("frame_id={}, len={}", frame_id, chain_rows.len()),
+            );
+        }
+
+        let first = &chain_rows[0];
+        let first_id: i64 = first.get("id");
+        let first_width: i64 = first.get("board_width");
+        let first_height: i64 = first.get("board_height");
+        let first_enc: i64 = first.get("encoding");
+        if first_id != kf_id
+            || first_width != board_width
+            || first_height != board_height
+            || first_enc != crate::timelapse::TIMELAPSE_ENCODING_FULL
+        {
+            return api_internal_err(
+                "タイムラプス基準キーフレームが欠損または不整合です",
+                format!(
+                    "expected_kf={}, got_id={}, enc={}",
+                    kf_id, first_id, first_enc
+                ),
+            );
+        }
+        let kf_gz: Vec<u8> = first.get("snapshot_gz");
+        if kf_gz.is_empty() {
+            return api_internal_err(
+                "タイムラプス基準キーフレームのデータが空です",
+                format!("frame_id={}, kf_id={}", frame_id, kf_id),
+            );
+        }
+
+        let mut delta_gz_chain = Vec::with_capacity(chain_rows.len() - 1);
+        for r in &chain_rows[1..] {
+            let r_width: i64 = r.get("board_width");
+            let r_height: i64 = r.get("board_height");
+            let r_enc: i64 = r.get("encoding");
+            let r_kf: Option<i64> = r.get("keyframe_id");
+            if r_width != board_width
+                || r_height != board_height
+                || r_enc != crate::timelapse::TIMELAPSE_ENCODING_DELTA
+                || r_kf != Some(kf_id)
+            {
+                return api_internal_err(
+                    "タイムラプス差分チェインに不整合なフレームが含まれています",
+                    format!(
+                        "frame_id={}, row_id={}, enc={}, row_kf={:?}",
+                        frame_id,
+                        r.get::<i64, _>("id"),
+                        r_enc,
+                        r_kf
+                    ),
+                );
+            }
+            let delta_gz: Vec<u8> = r.get("snapshot_gz");
+            if delta_gz.is_empty() {
+                return api_internal_err(
+                    "タイムラプス差分フレームのデータが空です",
+                    format!("frame_id={}, row_id={}", frame_id, r.get::<i64, _>("id")),
+                );
+            }
+            delta_gz_chain.push(delta_gz);
+        }
+        let last_id: i64 = chain_rows.last().map(|r| r.get("id")).unwrap_or(0);
+        if last_id != frame_id {
+            return api_internal_err(
+                "タイムラプス差分チェインの末尾が要求フレームと一致しません",
+                format!("expected={}, got={}", frame_id, last_id),
+            );
+        }
+
+        match tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, String), String> {
+            let _frame_permit = frame_permit;
+            let raw = crate::timelapse::reconstruct_frame_raw_from_chain(
+                board_width_usize,
+                board_height_usize,
+                &kf_gz,
+                &delta_gz_chain,
+            )?;
+            let actual_strong_hash = crate::state::compute_timelapse_content_hash(
+                board_width_usize,
+                board_height_usize,
+                &raw,
+            );
+            let gz = crate::timelapse::compress_gzip_fast(&raw)?;
+            Ok((gz, actual_strong_hash))
+        })
+        .await
+        {
+            Ok(Ok((reconstructed_gz, actual_strong_hash))) => {
+                if stored_is_strong
+                    && stored_hash.as_deref() != Some(actual_strong_hash.as_str())
+                {
+                    return version_mismatch_resp(
+                        "タイムラプスフレームの復元内容が一覧の版と一致しません。タイムラプス一覧を再取得してください",
+                    );
+                }
+                if let Some(req_v) = req_version.as_deref() {
+                    if crate::state::is_strong_timelapse_content_hash(req_v)
+                        && req_v != actual_strong_hash
+                    {
+                        return version_mismatch_resp(
+                            "タイムラプスフレームの復元内容が指定の版と一致しません。タイムラプス一覧を再取得してください",
+                        );
+                    }
+                }
+                reconstructed_gz
+            }
+            Ok(Err(e)) => return api_internal_err("タイムラプス差分フレーム復元失敗", e),
+            Err(e) => return api_internal_err("タイムラプス差分復元タスク失敗", e),
+        }
+    } else {
+        return api_internal_err("未対応のタイムラプスエンコード形式です", encoding);
+    };
+
+    let allow_immutable = req_version.is_some() && stored_is_strong;
+    let mut resp = Response::new(axum::body::Body::from(gz));
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    resp.headers_mut().insert(
+        header::CONTENT_ENCODING,
+        HeaderValue::from_static("gzip"),
+    );
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(if allow_immutable {
+            "public, max-age=3600, immutable"
+        } else {
+            "no-cache"
+        }),
+    );
+    if let Ok(val) = HeaderValue::from_str(&board_width.to_string()) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("x-board-width"), val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&board_height.to_string()) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("x-board-height"), val);
+    }
+    resp
+}
+
+/// 指定シーズン（省略時は今期）のタイムラプス全フレームと勢力メタデータを TLB1 (v2) バイナリ形式でストリーミング出力する
+pub async fn export_timelapse_bundle(
+    axum::extract::Query(query): axum::extract::Query<TimelapseQuery>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    struct TimelapseExportIpGuard {
+        active_ips: Arc<dashmap::DashSet<String>>,
+        ip: String,
+    }
+    impl Drop for TimelapseExportIpGuard {
+        fn drop(&mut self) {
+            self.active_ips.remove(&self.ip);
+        }
+    }
+
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_timelapse_export_rate_limit(&state, &ip) {
+        return r;
+    }
+    // 同一 IP によるグローバル同時実行枠の独占を防ぐため、1 IP あたり同時 1 接続に制限する
+    if !state.timelapse_export_active_ips.insert(ip.clone()) {
+        return api_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "このIPからのタイムラプス保存が既に実行中です。完了後に再試行してください",
+        );
+    }
+    let ip_guard = TimelapseExportIpGuard {
+        active_ips: Arc::clone(&state.timelapse_export_active_ips),
+        ip,
+    };
+    let Ok(export_permit) = Arc::clone(&state.timelapse_export_semaphore).try_acquire_owned() else {
+        return api_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "タイムラプス保存が混み合っています。しばらく待ってから再試行してください",
+        );
+    };
+    let (mut snapshot, season) = match timelapse_snapshot(&state, query).await {
+        Ok(result) => result,
+        Err(r) => return r,
+    };
+    let season_id = season.season_id;
+    let rows = match sqlx::query(
+        r#"
+        SELECT id, tick_number, board_width, board_height, created_at, encoding, keyframe_id, max_layers, assimilation_required_ticks, LENGTH(snapshot_gz) AS gz_len
+        FROM timelapse_frames
+        WHERE season_id = ?
+        ORDER BY id ASC
+        "#,
+    )
+    .bind(season_id)
+    .fetch_all(&mut *snapshot)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(e) => return api_internal_err("タイムラプスバンドル一覧取得失敗", e),
+    };
+
+    if rows.is_empty() {
+        return api_err(StatusCode::NOT_FOUND, "タイムラプス履歴がありません");
+    }
+
+    let mut frames = Vec::with_capacity(rows.len());
+    let mut frame_ids_and_lens = Vec::with_capacity(rows.len());
+    let mut total_gz_bytes: u64 = 0;
+    let mut last_keyframe: Option<(i64, i64, i64)> = None;
+
+    for r in rows {
+        let id: i64 = r.get("id");
+        let board_width: i64 = r.get("board_width");
+        let board_height: i64 = r.get("board_height");
+        let (Ok(bw_usize), Ok(bh_usize)) =
+            (usize::try_from(board_width), usize::try_from(board_height))
+        else {
+            return api_internal_err(
+                "タイムラプス盤面サイズ不正",
+                format!("frame_id={}, {}x{}", id, board_width, board_height),
+            );
+        };
+        if let Err(e) = crate::timelapse::expected_board_raw_bytes(bw_usize, bh_usize) {
+            return api_internal_err(
+                "タイムラプス盤面サイズ不正",
+                format!("frame_id={}: {}", id, e),
+            );
+        }
+        let gz_len_i64: i64 = r.get("gz_len");
+        let Ok(gz_len) = u32::try_from(gz_len_i64) else {
+            return api_internal_err("タイムラプスフレーム長不正", gz_len_i64);
+        };
+        if gz_len == 0 {
+            return api_internal_err(
+                "タイムラプスフレームのデータが空です",
+                format!("frame_id={}", id),
+            );
+        }
+        let encoding_i64: i64 = r.get("encoding");
+        let encoding = match encoding_i64 {
+            crate::timelapse::TIMELAPSE_ENCODING_FULL => 0u8,
+            crate::timelapse::TIMELAPSE_ENCODING_DELTA => 1u8,
+            other => return api_internal_err("未対応のタイムラプスエンコード形式です", other),
+        };
+        let keyframe_id: Option<i64> = if encoding == 0 {
+            last_keyframe = Some((id, board_width, board_height));
+            None
+        } else {
+            let kf_id: Option<i64> = r.get("keyframe_id");
+            if !kf_id.is_some_and(|k| k > 0 && k < id && last_keyframe == Some((k, board_width, board_height))) {
+                return api_internal_err(
+                    "タイムラプス差分フレームのキーフレーム参照が不正です",
+                    format!(
+                        "frame_id={}, keyframe_id={:?}, board_width={}x{}, last_keyframe={:?}",
+                        id, kf_id, board_width, board_height, last_keyframe
+                    ),
+                );
+            }
+            kf_id
+        };
+        total_gz_bytes = total_gz_bytes.saturating_add(gz_len as u64);
+        if total_gz_bytes > crate::state::MAX_TIMELAPSE_BUNDLE_GZ_BYTES {
+            return api_err(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "このシーズンはHTML保存の上限（圧縮後512 MiB）を超えています。画面上では再生できます",
+            );
+        }
+        let max_layers: Option<u8> = r.get::<Option<i64>, _>("max_layers").and_then(|v| u8::try_from(v).ok());
+        let assimilation_required_ticks: Option<u8> = r
+            .get::<Option<i64>, _>("assimilation_required_ticks")
+            .and_then(|v| u8::try_from(v).ok());
+        frames.push(TimelapseBundleFrameMeta {
+            id,
+            tick_number: r.get("tick_number"),
+            board_width,
+            board_height,
+            created_at: r.get("created_at"),
+            gz_len,
+            encoding,
+            keyframe_id,
+            max_layers,
+            assimilation_required_ticks,
+        });
+        frame_ids_and_lens.push((id, gz_len as usize));
+    }
+
+    let factions = match fetch_timelapse_factions(&mut snapshot, season_id).await {
+        Ok(factions) => factions,
+        Err(e) => return api_internal_err("タイムラプス勢力履歴取得失敗", e),
+    };
+
+    // 配信待ちの間は WAL の読み取り位置を固定しない。
+    drop(snapshot);
+    let pool = state.pool.clone();
+    let header_obj = TimelapseBundleHeader {
+        version: 2,
+        season_id,
+        season_number: season.season_number,
+        exported_at: Utc::now().to_rfc3339(),
+        max_layers: season.max_layers,
+        assimilation_required_ticks: season.assimilation_required_ticks,
+        factions,
+        frames,
+    };
+    // 同じバッファに長さを後書きし、大きなヘッダの再コピーを避ける。
+    let encode = move || -> std::io::Result<Vec<u8>> {
+        let mut bytes = b"TLB1\0\0\0\0".to_vec();
+        serde_json::to_writer(&mut bytes, &header_obj)?;
+        let len = u32::try_from(bytes.len() - 8).map_err(std::io::Error::other)?;
+        bytes[4..8].copy_from_slice(&len.to_le_bytes());
+        Ok(bytes)
+    };
+    let result = if frame_ids_and_lens.len() > 2_000 {
+        tokio::task::spawn_blocking(encode).await.unwrap_or_else(|e| Err(std::io::Error::other(e)))
+    } else {
+        encode()
+    };
+    let prefix = match result {
+        Ok(bytes) => bytes,
+        Err(e) => return api_internal_err("タイムラプスヘッダ生成失敗", e),
+    };
+    let total_len = (prefix.len() as u64).saturating_add(total_gz_bytes);
+
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+
+    let mut shutdown_rx = state.subscribe_shutdown();
+    tokio::spawn(async move {
+        let _export_permit = export_permit;
+        // watch::Sender が drop されただけでシャットダウンと誤認しないよう、値が true になった時のみ完了する
+        async fn wait_for_shutdown(rx: &mut tokio::sync::watch::Receiver<bool>) {
+            if *rx.borrow() {
+                return;
+            }
+            while rx.changed().await.is_ok() {
+                if *rx.borrow() {
+                    return;
+                }
+            }
+            std::future::pending::<()>().await;
+        }
+        #[derive(Default)]
+        struct TransferRate {
+            wait: std::time::Duration,
+            bytes: u64,
+        }
+
+        async fn send_chunks(
+            rate: &mut TransferRate,
+            tx: &tokio::sync::mpsc::Sender<std::io::Result<Bytes>>,
+            shutdown_rx: &mut tokio::sync::watch::Receiver<bool>,
+            mut data: Bytes,
+        ) -> bool {
+            const MIN_BYTES_PER_SEC: u64 = 64 * 1024;
+            const CHUNK_SIZE: usize = 64 * 1024;
+            let timeout =
+                std::time::Duration::from_secs(crate::state::TIMELAPSE_BUNDLE_CHUNK_SEND_TIMEOUT_SECS);
+            while !data.is_empty() {
+                // 大きなフレームでも読み取りの進捗を検出できるよう、コピーせず分割する。
+                let chunk = data.split_to(data.len().min(CHUNK_SIZE));
+                let len = chunk.len() as u64;
+                // DB 取得やフレーム準備を除き、チャネルへの送信待ちだけを累積する。
+                let started = tokio::time::Instant::now();
+                tokio::select! {
+                    biased;
+                    _ = wait_for_shutdown(shutdown_rx) => return false,
+                    res = tokio::time::timeout(timeout, tx.send(Ok(chunk))) => match res {
+                        Ok(Ok(())) => {}
+                        Ok(Err(_)) => return false,
+                        Err(_) => {
+                            let _ = tx.try_send(Err(std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "タイムラプスバンドルの送信が停滞したため中断しました",
+                            )));
+                            return false;
+                        }
+                    }
+                }
+                rate.wait += started.elapsed();
+                rate.bytes += len;
+                if rate.wait >= timeout
+                    && u128::from(rate.bytes) * 1_000_000_000
+                        < rate.wait.as_nanos() * u128::from(MIN_BYTES_PER_SEC)
+                {
+                    let _ = tx.try_send(Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "タイムラプスバンドルの受信速度が下限を下回ったため中断しました",
+                    )));
+                    return false;
+                }
+            }
+            true
+        }
+
+        let mut rate = TransferRate::default();
+        let stream_res = tokio::time::timeout(
+            std::time::Duration::from_secs(crate::state::TIMELAPSE_BUNDLE_STREAM_TIMEOUT_SECS),
+            async {
+                if *shutdown_rx.borrow() {
+                    return;
+                }
+                if !send_chunks(&mut rate, &tx, &mut shutdown_rx, Bytes::from(prefix)).await {
+                    return;
+                }
+
+                let mut remaining = frame_ids_and_lens.as_slice();
+                while !remaining.is_empty() {
+                    let (chunk, rest) = remaining.split_at(export_batch_len(remaining));
+                    remaining = rest;
+                    if *shutdown_rx.borrow() {
+                        return;
+                    }
+                    let first_id = chunk[0].0;
+                    let last_id = chunk[chunk.len() - 1].0;
+                    let fetch_fut = sqlx::query(
+                        r#"
+                        SELECT id, snapshot_gz
+                        FROM timelapse_frames
+                        WHERE season_id = ? AND id >= ? AND id <= ?
+                        ORDER BY id ASC
+                        "#,
+                    )
+                    .bind(season_id)
+                    .bind(first_id)
+                    .bind(last_id)
+                    .fetch_all(&pool);
+                    let fetched_rows = tokio::select! {
+                        biased;
+                        _ = wait_for_shutdown(&mut shutdown_rx) => return,
+                        res = fetch_fut => match res {
+                            Ok(rows) => rows,
+                            Err(e) => {
+                                let _ = tx.send(Err(std::io::Error::other(e.to_string()))).await;
+                                return;
+                            }
+                        },
+                    };
+
+                    let mut row_iter = fetched_rows.into_iter().peekable();
+                    for &(frame_id, expected_len) in chunk {
+                        while row_iter
+                            .peek()
+                            .is_some_and(|r| r.get::<i64, _>("id") < frame_id)
+                        {
+                            row_iter.next();
+                        }
+                        let Some(r) = row_iter.next_if(|r| r.get::<i64, _>("id") == frame_id)
+                        else {
+                            let _ = tx
+                                .send(Err(std::io::Error::new(
+                                    std::io::ErrorKind::NotFound,
+                                    "タイムラプスフレームが送信途中で削除されました",
+                                )))
+                                .await;
+                            return;
+                        };
+                        let gz = r.get::<Vec<u8>, _>("snapshot_gz");
+                        if gz.len() != expected_len {
+                            let _ = tx
+                                .send(Err(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    "タイムラプスフレームのサイズが一致しません",
+                                )))
+                                .await;
+                            return;
+                        }
+                        if !send_chunks(&mut rate, &tx, &mut shutdown_rx, Bytes::from(gz)).await {
+                            return;
+                        }
+                    }
+                }
+            },
+        )
+        .await;
+
+        if stream_res.is_err() {
+            let _ = tx.try_send(Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "タイムラプスバンドルの送信がタイムアウトしました",
+            )));
+        }
+    });
+
+    let stream = futures_util::stream::unfold((rx, ip_guard), |(mut rx, guard)| async move {
+        rx.recv().await.map(|item| (item, (rx, guard)))
+    });
+    let mut resp = Response::new(axum::body::Body::from_stream(stream));
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/vnd.seiryokuzu.timelapse-bundle"),
+    );
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    if let Ok(val) = HeaderValue::from_str(&total_len.to_string()) {
+        resp.headers_mut().insert(header::CONTENT_LENGTH, val);
+    }
+    resp
+}
+
+// 予算を超える単独フレームも必ず1件ずつ送る。
+fn export_batch_len(frames: &[(i64, usize)]) -> usize {
+    let mut bytes = 0usize;
+    for (i, &(_, len)) in frames.iter().take(64).enumerate() {
+        bytes = bytes.saturating_add(len);
+        if i > 0 && bytes > 4 * 1024 * 1024 {
+            return i;
+        }
+    }
+    frames.len().min(64)
+}
+
+#[test]
+fn export_batch_respects_bytes_and_count() {
+    assert_eq!(export_batch_len(&[(1, 1); 65]), 64);
+    assert_eq!(export_batch_len(&[(1, 1 << 21); 3]), 2);
+    assert_eq!(export_batch_len(&[(1, 1 << 23); 2]), 1);
+}

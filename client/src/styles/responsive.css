@@ -1,0 +1,526 @@
+/* ============================================================
+ * 中幅タブレット・小型ノート向けレイアウト (769px〜1250px)
+ * ============================================================ */
+@media (max-width: 1250px) and (min-width: 769px) {
+  .top-bar {
+    padding: 6px 10px;
+    gap: 6px 8px;
+  }
+
+  .top-bar-nav {
+    gap: 6px;
+  }
+
+  .top-bar .nav-btn {
+    padding: 4px 7px;
+    gap: 4px;
+  }
+
+  .nav-divider {
+    margin: 0 1px;
+  }
+}
+
+@media (max-width: 1100px) {
+  .hud-messages {
+    position: absolute;
+    top: var(--hud-top-offset, 66px);
+    left: 12px;
+    right: 158px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    pointer-events: none;
+  }
+
+  .top-banner-stack,
+  .toast-stack {
+    position: static;
+    transform: none;
+    max-width: none;
+  }
+
+  .top-banner-stack {
+    align-items: flex-start;
+  }
+
+  .top-banner-stack .overlay-legend {
+    align-self: flex-start;
+  }
+}
+
+/* ============================================================
+ * スマホ・タブレット向けレスポンシブレイアウト (<= 768px)
+ * ============================================================ */
+@media (max-width: 768px) {
+  .top-bar {
+    top: max(6px, env(safe-area-inset-top));
+    left: 8px;
+    right: 8px;
+    padding: 6px 10px;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    align-items: stretch;
+    gap: 6px;
+    max-height: calc(100dvh - 16px - env(safe-area-inset-top));
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .top-bar-main {
+    width: 100%;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+    gap: 6px;
+  }
+
+  .brand-title,
+  .phase-badge,
+  .ap-pill-compact,
+  .mobile-quick-bar .btn {
+    white-space: nowrap;
+  }
+
+  .brand-title {
+    font-size: 14px;
+    max-width: 48vw;
+  }
+
+  .brand-group {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .online-users-pill {
+    padding: 2px 7px;
+    font-size: 11px;
+  }
+
+  .tick-info,
+  .desktop-only-ap,
+  .desktop-only-help,
+  .desktop-only-inline,
+  .confirm-tap-toggle,
+  .tool-footer-sep {
+    display: none;
+  }
+
+  .mobile-only-inline {
+    display: inline;
+  }
+
+  .mobile-quick-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .ap-pill-compact {
+    padding: 3px 8px;
+    font-size: 11px;
+  }
+
+  .top-bar-nav {
+    display: none;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+    align-items: stretch;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(148, 163, 184, 0.2);
+  }
+
+  .top-bar-nav.open {
+    display: flex;
+  }
+
+  .mobile-tick-row {
+    display: block;
+    font-size: 11px;
+    color: var(--text-muted);
+    text-align: center;
+  }
+
+  .map-settings-wrap {
+    width: 100%;
+  }
+
+  .map-settings-wrap > .btn {
+    width: 100%;
+  }
+
+  .map-settings-menu {
+    position: static;
+    margin-top: 6px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .nav-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    width: 100%;
+  }
+
+  .nav-divider {
+    display: none;
+  }
+
+  .nav-actions .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-align: center;
+    padding: 8px 6px;
+  }
+
+  .nav-faction-name {
+    max-width: 100%;
+  }
+
+  .nav-user-group {
+    grid-column: 1 / -1;
+    justify-content: space-between;
+    padding: 4px 6px 4px 10px;
+  }
+
+  .nav-user-name {
+    max-width: calc(100% - 96px);
+  }
+
+  .nav-user-group .btn {
+    width: auto;
+    padding: 6px 10px;
+  }
+
+  /* 下部統合ボトムドック（左右が絶対に重ならない縦積み配置） */
+  .bottom-hud {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: max(8px, env(safe-area-inset-bottom));
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    pointer-events: none;
+  }
+
+  .bottom-hud .hover-panel,
+  .bottom-hud .tool-panel {
+    position: static;
+    width: 100%;
+    pointer-events: auto;
+    padding: 9px 10px;
+  }
+
+  .bottom-hud .tool-panel.collapsed {
+    align-self: flex-end;
+    width: auto;
+    padding: 0;
+  }
+
+  .tool-panel-toggle {
+    min-height: 42px;
+  }
+
+  .tool-panel:not(.collapsed) .tool-panel-toggle {
+    float: right;
+    margin-left: 6px;
+  }
+
+  .bottom-hud .hover-panel {
+    max-height: 42dvh;
+    overflow-y: auto;
+  }
+
+  .bottom-hud .hover-close-btn {
+    min-width: 32px;
+    min-height: 28px;
+    padding: 3px 10px;
+    font-size: 13px;
+  }
+
+  .palette-grid {
+    grid-template-columns: repeat(8, 1fr);
+    gap: 5px;
+    max-height: 118px;
+    overflow-y: auto;
+  }
+
+  .palette-grid.palette-grid-compact {
+    grid-template-columns: repeat(8, 1fr);
+    gap: 5px;
+    max-height: 170px;
+    overflow-y: auto;
+  }
+
+  .input {
+    font-size: 16px;
+  }
+
+  .hud-messages {
+    top: var(--hud-top-offset, calc(56px + env(safe-area-inset-top)));
+    left: 8px;
+    right: 114px;
+  }
+
+  .toast-stack {
+    width: auto;
+  }
+
+  .frozen-banner {
+    text-align: left;
+    padding: 6px 12px;
+    font-size: 11.5px;
+    border-radius: 10px;
+  }
+
+  .admin-account-row {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .mode-btn {
+    padding: 9px 6px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .spawn-pick-banner {
+    flex-direction: column;
+    align-items: stretch;
+    white-space: normal;
+    border-radius: 10px;
+    gap: 6px;
+  }
+
+  .highlight-banner {
+    font-size: 11px;
+    padding: 5px 10px;
+    max-width: 100%;
+  }
+
+  .eyedropper-banner {
+    font-size: 11px;
+    padding: 5px 10px;
+    max-width: 100%;
+  }
+
+  .onboarding-banner {
+    font-size: 11px;
+    padding: 6px 10px;
+    max-width: 100%;
+  }
+
+  .overlay-legend,
+  .top-banner-stack .overlay-legend {
+    position: static;
+    top: auto;
+    bottom: auto;
+    align-self: flex-start;
+    border-radius: 10px;
+    padding: 4px 10px;
+    max-width: 100%;
+  }
+
+  .minimap-wrap {
+    top: var(--hud-top-offset, calc(56px + env(safe-area-inset-top)));
+    right: 8px;
+  }
+
+  .minimap-canvas {
+    width: 96px;
+    height: 96px;
+  }
+
+  .debug-panel {
+    top: var(--hud-top-offset, calc(56px + env(safe-area-inset-top)));
+    left: max(8px, env(safe-area-inset-left));
+    width: min(360px, 100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    max-height: 42dvh;
+    padding-inline: 8px;
+  }
+
+  .debug-panel.debug-panel-collapsed {
+    width: auto;
+    max-width: calc(100vw - 120px - env(safe-area-inset-left));
+  }
+
+  .modal-card {
+    width: calc(100vw - 16px);
+    max-height: 88dvh;
+    padding: 14px;
+  }
+
+  .table-scroll .list-table {
+    display: table;
+    min-width: 100%;
+    white-space: nowrap;
+  }
+
+  .logs-faction-select,
+  .logs-search-wrap {
+    flex: 1 1 100%;
+  }
+
+  .logs-table-wrap {
+    max-height: min(360px, 44dvh);
+  }
+
+  .admin-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .timelapse-bar,
+  .auto-paint-editor-bar,
+  .multi-select-bar {
+    left: 8px;
+    right: 8px;
+    bottom: max(8px, env(safe-area-inset-bottom));
+    width: auto;
+    max-width: none;
+    transform: none;
+    padding: 10px 12px;
+  }
+
+  .auto-paint-editor-bar,
+  .multi-select-bar {
+    max-height: min(
+      74dvh,
+      calc(100dvh - var(--hud-top-offset, calc(56px + env(safe-area-inset-top))) - 16px - env(safe-area-inset-bottom))
+    );
+    overflow-y: auto;
+  }
+
+  .auto-paint-palette-popover {
+    max-height: 240px;
+  }
+
+  .multi-select-tool-sep {
+    display: none;
+  }
+
+  .timelapse-controls,
+  .auto-paint-editor-tools {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  .nav-actions .btn.desktop-only-help {
+    display: none;
+  }
+
+  .mobile-quick-bar .btn {
+    min-height: 40px;
+    min-width: 40px;
+    padding: 6px 10px;
+  }
+
+  .mode-btn {
+    min-height: 42px;
+  }
+
+  .toast-close {
+    min-width: 40px;
+    min-height: 40px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .modal-header .btn-sm,
+  .tool-footer .btn-sm,
+  .auto-paint-editor-bar .btn-sm,
+  .multi-select-bar .btn-sm {
+    min-height: 40px;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  .toolbar-collapsed-tools .btn-sm {
+    min-height: 36px;
+    padding: 5px 8px;
+  }
+
+  .multi-select-bar .target-layer-preset-btn,
+  .multi-select-bar .target-layer-step-btn {
+    min-height: 36px;
+    padding: 4px 9px;
+  }
+
+  .multi-select-bar .target-layer-popover .palette-popover-header .btn-sm {
+    min-height: 32px;
+    padding: 3px 8px;
+  }
+
+  .target-layer-input {
+    min-height: 36px;
+    font-size: 13px;
+  }
+
+  .recent-swatch {
+    width: 32px;
+    height: 32px;
+  }
+
+  .timelapse-bar.toolbar-collapsed {
+    width: auto;
+    padding: 8px 10px;
+  }
+
+  .auto-paint-editor-bar.toolbar-collapsed,
+  .multi-select-bar.toolbar-collapsed {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+}
+
+/* タッチ主体・ホバー不可のスマホ幅では基本操作パネルとマス情報パネルを排他表示し、マップ領域を確保する */
+@media (max-width: 768px) and (pointer: coarse), (max-width: 768px) and (hover: none) {
+  .bottom-hud:not(.has-selected-cell) .hover-panel {
+    display: none;
+  }
+  .bottom-hud.has-selected-cell .tool-panel {
+    display: none;
+  }
+}
+
+@media (max-width: 768px), (pointer: coarse), (hover: none) {
+  .debug-panel .btn,
+  .debug-account-item {
+    min-height: 40px;
+    font-size: 13px;
+  }
+}
+
+@media (pointer: coarse), (hover: none) {
+  .desktop-only-inline {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .online-users-dot.offline,
+  .log-row-new {
+    animation: none !important;
+  }
+
+  .btn,
+  .mode-btn,
+  .swatch,
+  .recent-swatch,
+  .ap-bar-fill,
+  .multi-select-progress-fill,
+  .toast,
+  .modal-card {
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,401 @@
+import { formatAp } from '../../../shared/apFormat';
+import {
+  areAutoPaintDraftsEqual,
+  buildAutoPaintDraftFromUser,
+} from '../../../shared/autoPaint';
+import {
+  computeEffectiveApBounds,
+  DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS,
+  FactionSummary,
+} from '../../../shared/protocol';
+import { clampUserCooldowns, decrementUserCooldowns } from '../../appHelpers';
+import { clearCellMetaCache } from '../../HudSubcomponents';
+import { ServerEventDeps } from './types';
+
+function syncUserMaxAp(deps: ServerEventDeps, nextMaxAp: number | undefined): void {
+  if (typeof nextMaxAp !== 'number' || !Number.isFinite(nextMaxAp) || nextMaxAp <= 0) return;
+  const val = Math.round(nextMaxAp);
+  if (deps.stateRef.current.user) {
+    deps.stateRef.current = {
+      ...deps.stateRef.current,
+      user: { ...deps.stateRef.current.user, max_ap: val },
+    };
+  }
+  deps.setUser((prev) => (prev ? { ...prev, max_ap: val } : prev));
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boolean {
+  if (e.type === 'hourly_tick') {
+    clearCellMetaCache();
+    deps.refreshEncirclementTicks?.();
+    deps.seasonStatusGenRef.current += 1;
+    const isManual = e.is_manual === true;
+    const tickIntervalMin = Number(e.tick_interval_minutes ?? 5);
+    const tickTitle = isManual
+      ? '手動Tick'
+      : tickIntervalMin === 60
+        ? '毎時00分Tick'
+        : '定期Tick';
+    const refillPart = e.ap_refilled === false ? '' : 'AP配布・';
+    const encircledCaptures = Number(e.encircled_captures ?? 0);
+    const encirclementPart =
+      encircledCaptures > 0 ? `・包囲陥落 ${encircledCaptures}マス` : '';
+    deps.addToast(
+      `${tickTitle} (#${e.tick_number}): ${refillPart}中核昇格 ${e.promoted_cores}マス${encirclementPart}`,
+      'success'
+    );
+    if (typeof e.endgame_boost === 'boolean') {
+      const apCfgNow = deps.stateRef.current.season.ap_config;
+      const nextEffMax = apCfgNow
+        ? computeEffectiveApBounds(apCfgNow, e.endgame_boost).maxAp
+        : undefined;
+      deps.updateSeasonState((prev) => ({
+        ...prev,
+        endgame_boost_active: e.endgame_boost,
+        ...(nextEffMax !== undefined ? { effective_max_ap: nextEffMax } : {}),
+      }));
+      syncUserMaxAp(deps, nextEffMax);
+      if (deps.seasonInitializedRef.current) {
+        deps.syncEndgameBoostAndNotify(e.endgame_boost, deps.stateRef.current.season.season_id);
+      }
+    }
+    // 停戦残り Tick と設立後保護期間を楽観的に減算して表示を即時更新する（直後のメタデータ再同期で厳密一致）
+    const curTruces = deps.stateRef.current.diplomacy.truces ?? [];
+    if (curTruces.length > 0) {
+      const decTruces = curTruces
+        .map((t) => ({ ...t, remaining_ticks: t.remaining_ticks - 1 }))
+        .filter((t) => t.remaining_ticks > 0);
+      deps.stateRef.current = {
+        ...deps.stateRef.current,
+        diplomacy: { ...deps.stateRef.current.diplomacy, truces: decTruces },
+      };
+      deps.setDiplomacy((prev) => ({
+        ...prev,
+        truces: (prev.truces ?? [])
+          .map((t) => ({ ...t, remaining_ticks: t.remaining_ticks - 1 }))
+          .filter((t) => t.remaining_ticks > 0),
+      }));
+    }
+    const curFactions = deps.stateRef.current.factions;
+    if (curFactions.some((f) => (f.protection_remaining_ticks ?? 0) > 0)) {
+      const decFactions = (list: FactionSummary[]): FactionSummary[] =>
+        list.map((f) =>
+          (f.protection_remaining_ticks ?? 0) > 0
+            ? {
+                ...f,
+                protection_remaining_ticks: Math.max(0, (f.protection_remaining_ticks ?? 0) - 1),
+              }
+            : f
+        );
+      deps.stateRef.current = {
+        ...deps.stateRef.current,
+        factions: decFactions(curFactions),
+      };
+      deps.setFactions(decFactions);
+    }
+    const curUserForCd = deps.stateRef.current.user;
+    if (curUserForCd) {
+      const decUser = decrementUserCooldowns(curUserForCd);
+      if (decUser !== curUserForCd) {
+        deps.stateRef.current = { ...deps.stateRef.current, user: decUser };
+      }
+      deps.setUser((prev) => (prev ? decrementUserCooldowns(prev) : prev));
+    }
+    deps.setFactionRefreshSeq((n) => n + 1);
+    deps.scheduleJitteredMetadataRefresh();
+    return true;
+  }
+
+  if (e.type === 'auto_paint_executed') {
+    const painted = Number(e.painted_cells ?? 0);
+    const reinforced = Math.min(painted, Math.max(0, Number(e.reinforced_cells ?? 0)));
+    const expanded = Math.max(0, painted - reinforced);
+    const recolored = Math.max(0, Number(e.recolored_cells ?? 0));
+    const spent = Number(e.spent_ap ?? 0);
+    if (deps.stateRef.current.user !== null && (painted > 0 || recolored > 0)) {
+      const parts: string[] = [];
+      if (expanded > 0) parts.push(`${expanded}マス獲得`);
+      if (reinforced > 0) parts.push(`${reinforced}回重ね塗り`);
+      if (recolored > 0) parts.push(`${recolored}マス色変更`);
+      if (spent > 0) {
+        deps.addToast(`自動塗りを実行しました（-${formatAp(spent)} AP・${parts.join('・')}）`, 'success');
+      } else {
+        deps.addToast(`自動塗りで ${parts.join('・')} を行いました`, 'success');
+      }
+    }
+    return true;
+  }
+
+  if (e.type === 'cost_config_updated') {
+    if (e.cost_config) {
+      deps.seasonStatusGenRef.current += 1;
+      deps.updateSeasonState((prev) => ({ ...prev, cost_config: e.cost_config }));
+      if (typeof e.summary === 'string' && e.summary.trim().length > 0) {
+        deps.pushNotification('info', 'コスト設定変更', e.summary, 'info');
+      }
+    }
+    return true;
+  }
+
+  if (e.type === 'ap_config_updated') {
+    if (e.ap_config) {
+      deps.seasonStatusGenRef.current += 1;
+      const nextEffMax =
+        typeof e.effective_max_ap === 'number'
+          ? Number(e.effective_max_ap)
+          : typeof e.endgame_boost === 'boolean'
+            ? computeEffectiveApBounds(e.ap_config, e.endgame_boost).maxAp
+            : undefined;
+      deps.updateSeasonState((prev) => ({
+        ...prev,
+        ap_config: e.ap_config,
+        ...(nextEffMax !== undefined ? { effective_max_ap: nextEffMax } : {}),
+        ...(typeof e.endgame_boost === 'boolean' ? { endgame_boost_active: e.endgame_boost } : {}),
+      }));
+      syncUserMaxAp(deps, nextEffMax);
+      if (deps.seasonInitializedRef.current && typeof e.endgame_boost === 'boolean') {
+        deps.syncEndgameBoostAndNotify(
+          e.endgame_boost,
+          deps.stateRef.current.season.season_id,
+          e.ap_config.endgame_ap_multiplier
+        );
+      }
+      if (typeof e.summary === 'string' && e.summary.trim().length > 0) {
+        deps.pushNotification('info', 'AP設定変更', e.summary, 'info');
+      }
+    }
+    return true;
+  }
+
+  if (e.type === 'game_title_updated') {
+    if (typeof e.game_title === 'string' && e.game_title.trim().length > 0) {
+      deps.seasonStatusGenRef.current += 1;
+      deps.updateSeasonState((prev) => ({
+        ...prev,
+        game_title: e.game_title,
+      }));
+    }
+    return true;
+  }
+
+  if (e.type === 'rules_config_updated') {
+    if (
+      e.game_rules ||
+      e.faction_name_max_len !== undefined ||
+      e.effective_max_ap !== undefined ||
+      typeof e.endgame_boost === 'boolean'
+    ) {
+      const prevRules = deps.stateRef.current.season.game_rules;
+      const prevCaptureTicks =
+        prevRules?.encirclement_capture_ticks ??
+        DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS;
+      deps.seasonStatusGenRef.current += 1;
+      const nextEffMax =
+        typeof e.effective_max_ap === 'number' ? Number(e.effective_max_ap) : undefined;
+      deps.updateSeasonState((prev) => ({
+        ...prev,
+        ...(e.game_rules ? { game_rules: e.game_rules } : {}),
+        ...(typeof e.season_number === 'number' ? {
+          season_number: e.season_number,
+          season_start_unix: e.season_start_unix,
+          season_end_unix: e.season_end_unix,
+          next_season_start_unix: e.next_season_start_unix,
+        } : {}),
+        ...(e.faction_name_max_len !== undefined
+          ? { faction_name_max_len: Number(e.faction_name_max_len) }
+          : {}),
+        ...(e.game_rules?.max_ticks !== undefined
+          ? { max_ticks: Number(e.game_rules.max_ticks) }
+          : {}),
+        ...(nextEffMax !== undefined ? { effective_max_ap: nextEffMax } : {}),
+        ...(typeof e.endgame_boost === 'boolean' ? { endgame_boost_active: e.endgame_boost } : {}),
+      }));
+      syncUserMaxAp(deps, nextEffMax);
+      if (e.game_rules) {
+        const nextCaptureTicks = e.game_rules.encirclement_capture_ticks;
+        if (nextCaptureTicks !== prevCaptureTicks) {
+          if (nextCaptureTicks === 0) {
+            deps.refreshEncirclementTicks?.();
+          }
+          deps.refreshActiveInspect?.();
+          deps.scheduleMultiSelectPlan?.();
+        }
+        const secessionRulesChanged =
+          prevRules?.secession_territory_min_pct !== e.game_rules.secession_territory_min_pct ||
+          prevRules?.secession_territory_max_pct !== e.game_rules.secession_territory_max_pct ||
+          prevRules?.secession_min_cluster !== e.game_rules.secession_min_cluster ||
+          prevRules?.secession_min_ticks !== e.game_rules.secession_min_ticks ||
+          prevRules?.secession_ap_cost !== e.game_rules.secession_ap_cost;
+        if (secessionRulesChanged) {
+          deps.setFactionRefreshSeq((n) => n + 1);
+        }
+        const diplomacy = deps.stateRef.current.diplomacy;
+        if ((diplomacy.alliance_max_members ?? 0) !== (e.game_rules.alliance_max_members ?? 0) ||
+            (diplomacy.alliance_rejoin_cooldown_ticks ?? 0) !== (e.game_rules.alliance_rejoin_cooldown_ticks ?? 0)) {
+          deps.scheduleJitteredDiplomacyRefresh();
+        }
+        const maxCreate = Number(e.game_rules.faction_create_cooldown_ticks ?? 0);
+        const curUserForCd = deps.stateRef.current.user;
+        if (curUserForCd) {
+          const clampedUser = clampUserCooldowns(curUserForCd, maxCreate);
+          if (clampedUser !== curUserForCd) {
+            deps.stateRef.current = { ...deps.stateRef.current, user: clampedUser };
+          }
+          deps.setUser((prev) => (prev ? clampUserCooldowns(prev, maxCreate) : prev));
+          deps.scheduleUserRefresh();
+        }
+      }
+      if (deps.seasonInitializedRef.current && typeof e.endgame_boost === 'boolean') {
+        deps.syncEndgameBoostAndNotify(e.endgame_boost, deps.stateRef.current.season.season_id);
+      }
+      clearCellMetaCache();
+      if (typeof e.summary === 'string' && e.summary.trim().length > 0) {
+        deps.pushNotification('info', 'ゲームルール変更', e.summary, 'info');
+      }
+    }
+    return true;
+  }
+
+  if (e.type === 'endgame_boost_updated') {
+    deps.seasonStatusGenRef.current += 1;
+    const nextEffMax =
+      typeof e.effective_max_ap === 'number' ? Number(e.effective_max_ap) : undefined;
+    deps.updateSeasonState((prev) => ({
+      ...prev,
+      ...(nextEffMax !== undefined ? { effective_max_ap: nextEffMax } : {}),
+      ...(typeof e.endgame_boost === 'boolean' ? { endgame_boost_active: e.endgame_boost } : {}),
+    }));
+    syncUserMaxAp(deps, nextEffMax);
+    if (deps.seasonInitializedRef.current && typeof e.endgame_boost === 'boolean') {
+      deps.syncEndgameBoostAndNotify(e.endgame_boost, deps.stateRef.current.season.season_id);
+    }
+    return true;
+  }
+
+  if (e.type === 'auto_paint_updated') {
+    const replayCtx = deps.replayContextRef.current;
+    if (replayCtx && deps.replayItemQueuedAtRef.current <= replayCtx.userFetchStartMs) {
+      return true;
+    }
+    const prevUser = deps.stateRef.current.user;
+    if (prevUser === null) {
+      return true;
+    }
+    const nextUser = deps.syncUserAutoPaint?.(e) ?? null;
+    if (!nextUser) {
+      return true;
+    }
+    const clientId = deps.clientInstanceIdRef?.current;
+    const isSelfSource =
+      typeof e.source_client_id === 'string' &&
+      e.source_client_id.length > 0 &&
+      typeof clientId === 'string' &&
+      e.source_client_id === clientId;
+    if (!isSelfSource) {
+      const editActive = Boolean(deps.autoPaintEditActiveRef?.current);
+      const curDraft = deps.autoPaintDraftRef?.current ?? null;
+      if (
+        !editActive &&
+        curDraft !== null &&
+        (areAutoPaintDraftsEqual(curDraft, buildAutoPaintDraftFromUser(prevUser)) ||
+          areAutoPaintDraftsEqual(curDraft, buildAutoPaintDraftFromUser(nextUser)))
+      ) {
+        deps.clearAutoPaintDraft?.();
+        return true;
+      }
+      const hasUnsavedModalEdit =
+        deps.modalRef.current === 'autopaint' && Boolean(deps.autoPaintModalDirtyRef?.current);
+      if (editActive || curDraft !== null || hasUnsavedModalEdit) {
+        deps.addToast(
+          '他の端末で自動塗り設定が変更されました（現在の編集内容は保持しています）',
+          'info'
+        );
+      }
+    }
+    return true;
+  }
+
+  if (e.type === 'ap_synced') {
+    const replayCtx = deps.replayContextRef.current;
+    const isStaleReplay = Boolean(
+      replayCtx && deps.replayItemQueuedAtRef.current <= replayCtx.userFetchStartMs
+    );
+    if (isStaleReplay) {
+      return true;
+    }
+    const nextAp = Number(e.ap);
+    const apVer =
+      typeof e.ap_version === 'number' && Number.isFinite(e.ap_version) && e.ap_version > 0
+        ? e.ap_version
+        : null;
+    if (apVer !== null && deps.lastServerApSyncVersionRef) {
+      if (apVer <= deps.lastServerApSyncVersionRef.current) {
+        return true;
+      }
+      deps.lastServerApSyncVersionRef.current = apVer;
+    } else if (apVer === null && deps.lastServerApSyncVersionRef && deps.lastServerApSyncVersionRef.current > 0) {
+      // 版なしの互換通知で確定順が判定できない場合は古い値で上書きせず /me で再照合する
+      deps.scheduleUserRefresh();
+      return true;
+    }
+    if (deps.sentActionQueueRef.current.length > 0) {
+      // 別タブの AP 更新と自タブの未応答操作が交錯した場合は、旧応答による逆転を防ぎ最新 /me を再照合する
+      deps.apVersionRef.current += 1;
+      for (const queued of deps.sentActionQueueRef.current) {
+        if (queued && typeof queued === 'object') {
+          (queued as { needsApRefresh?: boolean }).needsApRefresh = true;
+        }
+      }
+      deps.scheduleUserRefresh();
+    } else if (Number.isFinite(nextAp) && nextAp >= 0) {
+      if (deps.apVersionRef) {
+        deps.apVersionRef.current += 1;
+      }
+      deps.syncUserAp?.(nextAp);
+      deps.scheduleMultiSelectPlan?.();
+    }
+    return true;
+  }
+
+  if (e.type === 'ap_granted') {
+    const replayCtx = deps.replayContextRef.current;
+    const isStaleReplay = Boolean(replayCtx && deps.replayItemQueuedAtRef.current <= replayCtx.userFetchStartMs);
+    const apVer =
+      typeof e.ap_version === 'number' && Number.isFinite(e.ap_version) && e.ap_version > 0
+        ? e.ap_version
+        : null;
+    if (apVer !== null && deps.lastServerApSyncVersionRef) {
+      if (apVer <= deps.lastServerApSyncVersionRef.current) {
+        return true;
+      }
+      deps.lastServerApSyncVersionRef.current = apVer;
+    }
+    if (!isStaleReplay) {
+      // 付与通知は後続の操作応答より遅れて届く場合も先着する場合もある。
+      // 取得中の旧残高を除外し、未応答操作にも AP 再照合印を付けて旧 AP の復活を防ぐ。
+      deps.apVersionRef.current += 1;
+      for (const queued of deps.sentActionQueueRef.current) {
+        if (queued && typeof queued === 'object') {
+          (queued as { needsApRefresh?: boolean }).needsApRefresh = true;
+        }
+      }
+      deps.scheduleJitteredMetadataRefresh();
+    }
+    if (deps.stateRef.current.user !== null) {
+      if (e.all === true && e.mode === 'add' && typeof e.delta === 'number') {
+        deps.addToast(
+          `管理者により全プレイヤーのAPが ${e.delta >= 0 ? '+' : ''}${formatAp(e.delta)} 調整されました`,
+          'info'
+        );
+      } else if (e.all === true && typeof e.ap === 'number' && Number.isFinite(e.ap)) {
+        deps.addToast(`管理者により全プレイヤーのAPが ${formatAp(Number(e.ap))} に設定されました`, 'info');
+      } else if (typeof e.ap === 'number' && Number.isFinite(e.ap)) {
+        deps.addToast(`管理者によりAPが ${formatAp(Number(e.ap))} AP に変更されました`, 'info');
+      }
+    }
+    return true;
+  }
+
+  return false;
+}

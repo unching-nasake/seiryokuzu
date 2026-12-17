@@ -1,0 +1,144 @@
+import { BoardExample } from '../HelpBoard';
+import { HelpComparison } from '../HelpComparison';
+import { Details, Flow } from '../HelpSection';
+import type { SeasonStatus } from '../../../../shared/protocol';
+
+export function DiplomacyTab({ season }: { season: SeasonStatus }) {
+  const rulesCfg = season.game_rules;
+  const minTicks = rulesCfg?.secession_min_ticks ?? 30;
+  const minCluster = rulesCfg?.secession_min_cluster ?? 100;
+  const apCost = rulesCfg?.secession_ap_cost ?? 500;
+  const protection = rulesCfg?.faction_protection_ticks ?? 20;
+  const ceasefire = rulesCfg?.ceasefire_duration_ticks ?? 20;
+  return (
+    <>
+      <div class="help-section">
+        <h3>役職と勢力方針の権限</h3>
+        <p>「勢力」から参加方式と方針を確認できます。所属後は自勢力名のボタンから開きます。</p>
+        <table>
+          <thead><tr><th>操作</th><th>勢力主</th><th>副主</th><th>一般</th></tr></thead>
+          <tbody>
+            <tr><td>役職の任命・移譲・解散</td><td>可</td><td>不可</td><td>不可</td></tr>
+            <tr><td>停戦・参加承認・部分割譲</td><td>可</td><td>可</td><td>不可</td></tr>
+            <tr><td>開戦・マス色変更</td><td>可</td><td>可</td><td>方針次第</td></tr>
+            <tr><td>自動塗り</td><td colSpan={3}>全員に勢力方針を適用</td></tr>
+          </tbody>
+        </table>
+        <h4>参加するには</h4>
+        <Flow steps={['勢力を選択', '自由参加なら即参加', '所属完了']} />
+        <Flow steps={['許可制なら申請', '勢力主・副主が承認', '所属完了']} />
+        {!!rulesCfg?.faction_max_members && (
+          <p>勢力主を含めて最大{rulesCfg.faction_max_members}人です。満員の勢力には参加・申請できません。併合後の人数にも上限が適用されます。</p>
+        )}
+        <p>参加禁止の勢力には加入できません。同時に申請できるのは1勢力です。</p>
+        <Details>
+          <ul class="help-list">
+            <li>
+              <strong>勢力主のみ可能</strong>: 勢力名変更、勢力色変更（旧勢力色のままのマスのみ一括更新、独自に塗った色は維持）、副主の任命/解任、副主の追放、勢力主の移譲、勢力の解散、自勢力が併合される側の割譲提案（・取り下げ）および併合要求の承認。
+            </li>
+            <li>
+              <strong>勢力主・副主が可能</strong>: 開戦・停戦・マス色変更・参加方式変更・参加承認・一般メンバー追放・部分割譲（提案/要求/応答）・相手勢力への併合要求・他勢力からの併合提案の承認・勢力方針変更。
+            </li>
+            <li>
+              <strong>一般メンバーの権限・勢力全体設定</strong>: 一般メンバーによる開戦・マス色変更の可否は勢力方針で切り替えます（初期設定ではマス色変更が許可されています）。自動塗りの可否は勢力主・副主を含む勢力全体の設定です（初期設定は許可）。
+            </li>
+          </ul>
+        </Details>
+      </div>
+      <div class="help-section">
+        <h3>同盟と参戦</h3>
+        <ul>
+          <li>「勢力」から同盟を設立するか、盟主からの招待を受けて加盟します。所属は一勢力につき一同盟です。{rulesCfg?.alliance_max_members ? `加盟は盟主を含めて最大${rulesCfg.alliance_max_members}勢力です。` : '加盟勢力数に上限はありません。'}交戦相手と同じ同盟には入れません。</li>
+          <li>盟主勢力の勢力主・副主は同盟名と色を変更したり、盟主を委譲したりできます。盟主が脱退した場合、加盟順で次の勢力が引き継ぎます。</li>
+          {!!rulesCfg?.alliance_rejoin_cooldown_ticks && <li>自主脱退した勢力と同盟を解散した盟主勢力は{rulesCfg.alliance_rejoin_cooldown_ticks} Tickの間、同盟の設立・加盟ができません。除名された勢力や、解散時に盟主以外だった勢力に待機期間はありません。</li>}
+          <li>同盟国が攻撃されると自動参戦します。停戦中の相手との交戦だけは見送り、停戦期間が終わっても防衛戦が続いていれば自動で参戦します。</li>
+          <li>同盟国が開戦した場合は通知が届きます。開戦時から同じ同盟に所属し続けていれば、防衛側に自同盟の勢力がいない場合に勢力主・副主が参戦できます。後から加盟した勢力は参加できません。</li>
+          <li>同盟に残る勢力の停戦は盟主がまとめて交渉します。脱退しても交戦は続き、脱退した勢力は相手ごとに停戦できます。</li>
+        </ul>
+        <h3 id="guide-diplomacy-war">開戦・停戦・保護期間</h3>
+        <Flow steps={['設立', protection ? protection + ' Tick 保護' : '保護なし', '通常状態']} />
+        <Flow steps={['開戦確認', '交戦中', '承認・発効待ち', '停戦発効', ceasefire ? ceasefire + ' Tick 攻撃・再宣戦不可' : '待機期間なし']} />
+        <p class="guide-warning">他勢力のマスを奪う際に開戦を確定すると、勢力全体が交戦状態になります。設立後の保護も解除されます。</p>
+        <Details>
+          <ul class="help-list">
+            <li>
+              <strong>開戦・停戦</strong>: 非戦争状態の勢力マスを奪うと開戦確認ダイアログが出て宣戦布告となります（開戦権限が必要）。停戦や領土割譲は「勢力」画面（所属中は上部バーの自勢力名ボタン）から操作でき、全勢力の交戦状況・停戦状況・保護期間は「情勢」画面で確認できます。
+              停戦提案は {rulesCfg?.ceasefire_proposal_ticks ?? 20} Tick で自動失効します。期限内に承認すると、回答期限の
+              {rulesCfg?.ceasefire_grace_ticks ?? 10} Tick 後に発効します。承認後は取り消せず、発効まで交戦が続きます。
+              自動失効後の再提案待ちは {rulesCfg?.ceasefire_expiry_cooldown_ticks ?? 0} Tick です。
+              {(rulesCfg?.ceasefire_duration_ticks ?? 20) > 0
+                ? ` 停戦発効後は ${rulesCfg?.ceasefire_duration_ticks ?? 20} Tick の間、双方とも攻撃・再宣戦できません。`
+                : ' 現在は停戦期間なしの設定です。'}
+            </li>
+            <li>
+              <strong>設立後保護期間</strong>:{' '}
+              {(rulesCfg?.faction_protection_ticks ?? 20) > 0
+                ? `勢力設立後 ${rulesCfg?.faction_protection_ticks ?? 20} Tick の間は他勢力から攻撃されません。開戦や同盟戦への参戦で、防衛側でも保護期間は即座に解除されます。`
+                : '現在は設立後保護期間なしの設定です。'}
+            </li>
+          </ul>
+        </Details>
+      </div>
+      <div class="help-section">
+        <h3 id="guide-diplomacy-transfer">領土割譲・併合</h3>
+        <HelpComparison>
+          <BoardExample rows={['CAABB']} label="部分割譲前　★ と ● が譲る側、■ が受取側" />
+          <BoardExample rows={['CABBB']} label="割譲後　境界の1マスは層数を保って ■ の占領地に" />
+        </HelpComparison>
+        <Flow steps={['併合　A が全領土を譲る', '全員が B に移籍', 'A は消滅']} />
+        <p>一部を譲るときは、元の勢力に最低1領土・1中核を残します。</p>
+        <Details>
+          <ul class="help-list">
+            <li>
+              <strong>提案と要求</strong>: 自勢力の領土を譲る「提案」と、相手領土を譲ってもらう「要求」の2通りがあり、未処理の提案・要求は1勢力あたり合算5件まで送信できます（対象範囲は受取勢力と上下左右・斜めで隣接しているか、双方が同じ海域の沿岸を含んでいる必要があります）。
+            </li>
+            <li>
+              <strong>部分割譲と併合（全領土割譲）</strong>: 部分割譲では、割譲元勢力に最低1領土・1中核を残す必要があります。全領土を対象にする「併合」では、割譲元の全領土が受取勢力へ移り、全メンバーが受取勢力の一般メンバーとして移籍して旧勢力は消滅します。
+            </li>
+            <li>
+              <strong>割譲・併合後のマス状態</strong>: 各マスの重ね塗り数は承認時のまま維持されます。すべて受取勢力の代表色に変わり、非中核マスになります（第三勢力の有効な旧中核履歴のみ保持されます）。
+            </li>
+          </ul>
+        </Details>
+      </div>
+      <div class="help-section">
+        <h3>移譲・解散・脱退・分離独立・参加申請</h3>
+        <table>
+          <thead><tr><th>操作</th><th>主な結果</th></tr></thead>
+          <tbody>
+            <tr><td>移譲</td><td>別メンバーが勢力主になり、勢力は存続</td></tr>
+            <tr><td>脱退</td><td>本人が無所属になり、塗り記録が消える</td></tr>
+            <tr><td>解散</td><td>全員が無所属になり、全領土が空き地に戻る</td></tr>
+          </tbody>
+        </table>
+        <Flow steps={['分離独立　A のメンバー', '一部の領土で B を設立', 'A と B は自動開戦']} />
+        <p class="guide-warning">勢力主は直接脱退できません。勢力を残す場合は、解散する前に移譲を検討してください。</p>
+        <Details>
+          <ul class="help-list">
+            <li>
+              <strong>勢力主の移譲・解散・脱退</strong>: 無人勢力の発生を防ぐため、勢力主はそのまま脱退できません。「勢力」画面のメンバー一覧から別メンバーへ移譲するか、勢力自体を解散してください（移譲元と解散実行者には設立・独立インターバルが付与され、解散すると全領土が空き地に戻り全員が無所属となります）。脱退・追放されたメンバーの塗り記録はマップ上およびプレイヤーランキングから消去されます。
+            </li>
+            <li>
+              <strong>分離独立</strong>は、自分の塗り記録がある勢力主以外のメンバーが実行できます。
+              {minTicks > 0 && <>加入から{minTicks} Tickの経過が必要です。</>}
+              {minCluster > 0 && <>自分の塗り記録が縦・横・斜めに{minCluster}マス以上つながっている必要があります。</>}
+              {apCost > 0 && <>独立時に{apCost} APを消費します。</>}
+              8近傍の塊を優先して、自分の塗り記録の{' '}
+              <strong>
+                {rulesCfg?.secession_territory_min_pct ?? 25}〜{rulesCfg?.secession_territory_max_pct ?? 75}%
+              </strong>{' '}
+              をランダムに持ち出して<strong>分離独立</strong>できます（元勢力には最低1領土・1中核が必ず残るため滅亡せず、残りの塗り記録は消去されます。持ち出したマスは層数1・新勢力色へリセットされ、元勢力中核は引き継ぎ、それ以外の第三勢力旧中核履歴がないマスから 20〜50% が1つの塊として中核化されます。保護期間なし・初期中核枠使用済み・設立・独立インターバル適用となり、元勢力とは自動開戦します。元勢力の同盟国も停戦中を除き防衛参戦し、参戦勢力の設立保護は解除されます）。
+            </li>
+            <li>
+              <strong>勢力設立・参加申請ルール</strong>: 参加許可制の勢力へ同時に申請できるのは 1 勢力のみです（取り下げ可能）。インターバルは「勢力設立・分離独立（
+              {(rulesCfg?.faction_create_cooldown_ticks ?? 20) > 0
+                ? `${rulesCfg?.faction_create_cooldown_ticks ?? 20} Tick`
+                : 'なし'}
+              ）」と「同一勢力への参加申請（60分）」のみで、脱退・追放後の別勢力参加や自由参加勢力への再参加に制限はありません（参加許可制勢力への再申請は同一勢力禁止期間の対象で、承認加入や参加方式変更による取り消し時は解除されます）。
+            </li>
+          </ul>
+        </Details>
+      </div>
+    </>
+  );
+}

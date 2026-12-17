@@ -1,0 +1,332 @@
+import { options, render } from 'preact';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { api } from '../../shared/api';
+import { FactionSummary, PlayerRankingEntry, SeasonPhase } from '../../shared/protocol';
+import { FakeDocument, FakeHTMLElement, FakeNode } from '../testFakeDom';
+import { RankingModal } from './RankingModal';
+
+vi.mock('../useModalFocusTrap', () => ({
+  useModalFocusTrap: () => {},
+}));
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makePlayer(userId: number, username: string, paintedCount: number): PlayerRankingEntry {
+  return {
+    user_id: userId,
+    username,
+    painted_count: paintedCount,
+    faction_id: 1,
+    faction_name: '青葉藩',
+    faction_color_id: 2,
+  };
+}
+
+const SAMPLE_FACTIONS: FactionSummary[] = [
+  {
+    id: 1,
+    name: '青葉藩',
+    color_id: 2,
+    leader_user_id: 1,
+    leader_name: 'Alice',
+    initial_core_used: 1,
+    territory_count: 10,
+    core_count: 1,
+    member_count: 2,
+  },
+];
+
+describe('RankingModal', () => {
+  let fakeDoc: FakeDocument;
+  let fakeWin: {
+    setInterval: typeof globalThis.setInterval;
+    clearInterval: typeof globalThis.clearInterval;
+  };
+  let container: FakeHTMLElement;
+  let rafQueue: Array<() => void>;
+  let prevRaf: typeof options.requestAnimationFrame;
+
+  // Preact のデフォルト debounceRendering (マイクロタスク) と rAF キューを仮想タイマー下で確実に消化する
+  const flushEffects = async () => {
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+    while (rafQueue.length > 0) {
+      const batch = rafQueue.splice(0, rafQueue.length);
+      for (const cb of batch) cb();
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+    }
+  };
+
+  const renderModal = (
+    props: { factions?: FactionSummary[]; phase?: SeasonPhase; seasonId?: number } = {}
+  ) => {
+    render(
+      <RankingModal
+        factions={props.factions ?? SAMPLE_FACTIONS}
+        phase={props.phase ?? 'active'}
+        seasonId={props.seasonId ?? 1}
+        onClose={() => {}}
+      />,
+      container as unknown as Element
+    );
+  };
+
+  const clickPlayersTab = async () => {
+    const playersBtn = container.findButtons().find((b) => b.textContent === 'プレイヤー');
+    expect(playersBtn).toBeDefined();
+    playersBtn!.click();
+    await flushEffects();
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    fakeDoc = new FakeDocument();
+    fakeWin = {
+      setInterval: (...args) => globalThis.setInterval(...args),
+      clearInterval: (id) => globalThis.clearInterval(id),
+    };
+    container = fakeDoc.createElement('div');
+    fakeDoc.body.appendChild(container);
+
+    rafQueue = [];
+    prevRaf = options.requestAnimationFrame;
+    options.requestAnimationFrame = (cb) => {
+      rafQueue.push(cb);
+    };
+
+    vi.stubGlobal('document', fakeDoc);
+    vi.stubGlobal('window', fakeWin);
+    vi.stubGlobal('HTMLElement', FakeHTMLElement);
+  });
+
+  afterEach(() => {
+    render(null, container as unknown as Element);
+    options.requestAnimationFrame = prevRaf;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('5秒ポーリング・通信中の重複抑止・非表示スキップ・復帰時再取得が正しく動作する', async () => {
+    const d1 = createDeferred<PlayerRankingEntry[]>();
+    const d2 = createDeferred<PlayerRankingEntry[]>();
+    const d3 = createDeferred<PlayerRankingEntry[]>();
+    const spy = vi
+      .spyOn(api, 'getPlayerRankings')
+      .mockReturnValueOnce(d1.promise)
+      .mockReturnValueOnce(d2.promise)
+      .mockReturnValueOnce(d3.promise);
+
+    renderModal({ phase: 'active', seasonId: 1 });
+    await flushEffects();
+    expect(spy).not.toHaveBeenCalled();
+
+    await clickPlayersTab();
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    d1.resolve([makePlayer(1, 'Alice', 10)]);
+    await flushEffects();
+    expect(container.textContent).toContain('Alice');
+
+    // 5秒後にサイレント再取得が発行される
+    vi.advanceTimersByTime(5_000);
+    await flushEffects();
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    // 2回目が通信中のままさらに5秒経過しても二重送信されない
+    vi.advanceTimersByTime(5_000);
+    await flushEffects();
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    d2.resolve([makePlayer(1, 'Alice', 15)]);
+    await flushEffects();
+
+    // タブ非表示中はポーリングをスキップし、可視復帰で即座に再取得する
+    fakeDoc.hidden = true;
+    vi.advanceTimersByTime(10_000);
+    await flushEffects();
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    fakeDoc.hidden = false;
+    fakeDoc.dispatchVisibilityChange();
+    await flushEffects();
+    expect(spy).toHaveBeenCalledTimes(3);
+
+    d3.resolve([makePlayer(1, 'Alice', 20)]);
+    await flushEffects();
+    expect(container.textContent).toContain('20');
+  });
+
+  it('通信中に active から frozen へ遷移しても最終取得をスキップせず、古い応答を破棄してポーリングを停止する', async () => {
+    const d1 = createDeferred<PlayerRankingEntry[]>();
+    const d2 = createDeferred<PlayerRankingEntry[]>();
+    const d3 = createDeferred<PlayerRankingEntry[]>();
+    const spy = vi
+      .spyOn(api, 'getPlayerRankings')
+      .mockReturnValueOnce(d1.promise)
+      .mockReturnValueOnce(d2.promise)
+      .mockReturnValueOnce(d3.promise);
+
+    renderModal({ phase: 'active', seasonId: 1 });
+    await flushEffects();
+    await clickPlayersTab();
+
+    d1.resolve([makePlayer(1, 'InitialUser', 10)]);
+    await flushEffects();
+
+    // 5秒ポーリングで2回目リクエストが通信中になる
+    vi.advanceTimersByTime(5_000);
+    await flushEffects();
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    // 2回目が未完了のまま frozen へ遷移しても3回目の最終取得がスキップされず実行される
+    renderModal({ phase: 'frozen', seasonId: 1 });
+    await flushEffects();
+    expect(spy).toHaveBeenCalledTimes(3);
+
+    // 古い2回目応答が後から返っても無視され、3回目応答のみ反映される
+    d2.resolve([makePlayer(2, 'StaleMidFlightUser', 50)]);
+    await flushEffects();
+    expect(container.textContent).not.toContain('StaleMidFlightUser');
+
+    d3.resolve([makePlayer(3, 'FinalFrozenUser', 99)]);
+    await flushEffects();
+    expect(container.textContent).toContain('FinalFrozenUser');
+    expect(container.textContent).toContain('99');
+
+    // frozen 移行後はタイマー経過やタブ復帰でも再取得しない
+    vi.advanceTimersByTime(15_000);
+    fakeDoc.dispatchVisibilityChange();
+    await flushEffects();
+    expect(spy).toHaveBeenCalledTimes(3);
+  });
+
+  it('初回ロード中に phase が frozen へ切り替わっても読み込み中状態が固まらない', async () => {
+    const d1 = createDeferred<PlayerRankingEntry[]>();
+    const d2 = createDeferred<PlayerRankingEntry[]>();
+    const d3 = createDeferred<PlayerRankingEntry[]>();
+    const spy = vi
+      .spyOn(api, 'getPlayerRankings')
+      .mockReturnValueOnce(d1.promise)
+      .mockReturnValueOnce(d2.promise)
+      .mockReturnValueOnce(d3.promise);
+
+    renderModal({ phase: 'active', seasonId: 1 });
+    await flushEffects();
+    await clickPlayersTab();
+    expect(container.textContent).toContain('読み込み中...');
+
+    // 初回完了前に frozen へ切り替わってエラーになった場合も再試行ボタンが有効化される
+    renderModal({ phase: 'frozen', seasonId: 1 });
+    await flushEffects();
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    d1.resolve([makePlayer(1, 'IgnoredFirst', 1)]);
+    d2.reject(new Error('一時エラー'));
+    await flushEffects();
+
+    expect(container.textContent).not.toContain('読み込み中...');
+    expect(container.textContent).toContain('一時エラー');
+    const retryBtn = container.findButtons().find((b) => b.textContent === '再試行');
+    expect(retryBtn).toBeDefined();
+    expect(retryBtn!.disabled).toBe(false);
+
+    retryBtn!.click();
+    await flushEffects();
+    expect(spy).toHaveBeenCalledTimes(3);
+
+    d3.resolve([makePlayer(4, 'RecoveredUser', 42)]);
+    await flushEffects();
+    expect(container.textContent).toContain('RecoveredUser');
+    expect(container.textContent).not.toContain('一時エラー');
+  });
+
+  it('seasonId 変更時は状態をリセットし、前シーズンの遅延応答を破棄する', async () => {
+    const d1 = createDeferred<PlayerRankingEntry[]>();
+    const d2 = createDeferred<PlayerRankingEntry[]>();
+    const spy = vi
+      .spyOn(api, 'getPlayerRankings')
+      .mockReturnValueOnce(d1.promise)
+      .mockReturnValueOnce(d2.promise);
+
+    renderModal({ phase: 'active', seasonId: 1 });
+    await flushEffects();
+    await clickPlayersTab();
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    // シーズン1の応答前にシーズン2へ切り替え
+    renderModal({ phase: 'active', seasonId: 2 });
+    await flushEffects();
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    d1.resolve([makePlayer(1, 'OldSeasonPlayer', 100)]);
+    await flushEffects();
+    expect(container.textContent).not.toContain('OldSeasonPlayer');
+
+    d2.resolve([makePlayer(2, 'NewSeasonPlayer', 25)]);
+    await flushEffects();
+    expect(container.textContent).toContain('NewSeasonPlayer');
+  });
+
+  it('大量勢力の一覧は100件ずつ段階描画し、検索は200msデバウンスして件数上限をリセットする', async () => {
+    vi.spyOn(api, 'getPlayerRankings').mockResolvedValue([]);
+    const manyFactions: FactionSummary[] = Array.from({ length: 130 }, (_, idx) => ({
+      id: idx + 1,
+      name: `Faction_${String(idx + 1).padStart(3, '0')}`,
+      color_id: idx % 256,
+      leader_user_id: idx + 1,
+      leader_name: `Leader_${idx + 1}`,
+      initial_core_used: 1,
+      territory_count: 200 - idx,
+      core_count: 1,
+      member_count: 1,
+    }));
+
+    renderModal({ factions: manyFactions, phase: 'active', seasonId: 1 });
+    await flushEffects();
+
+    expect(container.textContent).toContain('Faction_001');
+    expect(container.textContent).toContain('Faction_100');
+    expect(container.textContent).not.toContain('Faction_101');
+
+    const moreBtn = container
+      .findButtons()
+      .find((b) => b.textContent.includes('さらに表示（残り 30 件）'));
+    expect(moreBtn).toBeDefined();
+    moreBtn!.click();
+    await flushEffects();
+    expect(container.textContent).toContain('Faction_130');
+
+    // デバウンス時間 (200ms) 未満では絞り込まれず、200ms 経過後に一致項目のみ表示される
+    const searchInput = (function findInput(n: FakeNode): FakeHTMLElement | null {
+      if (n instanceof FakeHTMLElement && n.tagName === 'INPUT' && n.type === 'search') {
+        return n;
+      }
+      for (const ch of n.childNodes) {
+        const hit = findInput(ch);
+        if (hit) return hit;
+      }
+      return null;
+    })(container);
+    expect(searchInput).not.toBeNull();
+    searchInput!.triggerInput('Faction_125');
+    await flushEffects();
+    expect(container.textContent).toContain('Faction_001');
+
+    vi.advanceTimersByTime(200);
+    await flushEffects();
+    expect(container.textContent).not.toContain('Faction_001');
+    expect(container.textContent).toContain('Faction_125');
+  });
+});

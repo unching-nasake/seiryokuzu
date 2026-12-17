@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" lang="ja" width="640" height="334" viewBox="0 0 640 334"
+     font-family="Noto Sans JP, Meiryo, sans-serif" font-size="20" fill="#eef6ff" text-anchor="middle">
+  <title>部分割譲と分離独立で領土が移る例</title>
+  <defs>
+    <g id="C"><rect x="1" y="1" width="38" height="38" rx="5" fill="#2488ac"/><text x="20" y="28" font-size="23" font-weight="bold" fill="#ffe38a">★</text></g>
+    <g id="A"><rect x="1" y="1" width="38" height="38" rx="5" fill="#45b7ca"/><text x="20" y="28" font-size="23" font-weight="bold" fill="#0a2438">●</text></g>
+    <g id="B"><rect x="1" y="1" width="38" height="38" rx="5" fill="#da91bd"/><text x="20" y="28" font-size="23" font-weight="bold" fill="#0a2438">■</text></g>
+    <g id="D"><rect x="1" y="1" width="38" height="38" rx="5" fill="#da91bd"/><text x="20" y="28" font-size="23" font-weight="bold" fill="#0a2438">★</text></g>
+  </defs>
+  <rect width="640" height="334" rx="12" fill="#0b1729"/>
+  <g fill="#b1c2d9">
+    <text x="157" y="34">変更前</text>
+    <text x="483" y="34">変更後</text>
+  </g>
+  <g transform="translate(57 51)">
+    <use href="#C" x="0" y="0"/><use href="#A" x="40" y="0"/><use href="#A" x="80" y="0"/><use href="#B" x="120" y="0"/><use href="#B" x="160" y="0"/>
+  </g>
+  <g transform="translate(383 51)">
+    <use href="#C" x="0" y="0"/><use href="#A" x="40" y="0"/><use href="#B" x="80" y="0"/><use href="#B" x="120" y="0"/><use href="#B" x="160" y="0"/>
+  </g>
+  <path d="M274 71H365l-10 -8m10 8-10 8 M274 210H365l-10 -8m10 8-10 8" stroke="#99dcff" stroke-width="3" fill="none"/>
+  <g fill="none" stroke="#ffe38a" stroke-width="3">
+    <rect x="135" y="49" width="44" height="44" rx="6"/>
+    <rect x="461" y="49" width="44" height="44" rx="6"/>
+    <rect x="175" y="188" width="84" height="44" rx="6"/>
+    <rect x="501" y="188" width="84" height="44" rx="6"/>
+  </g>
+  <text x="320" y="127"><tspan fill="#90ebd6" font-weight="bold">部分割譲</tspan>　境界の 1 マスが層数を保って受取側の占領地に</text>
+  <path d="M20 156H620" stroke="#29425b" stroke-width="2"/>
+  <g transform="translate(57 190)">
+    <use href="#C" x="0" y="0"/><use href="#A" x="40" y="0"/><use href="#A" x="80" y="0"/><use href="#A" x="120" y="0"/><use href="#A" x="160" y="0"/>
+  </g>
+  <g transform="translate(383 190)">
+    <use href="#C" x="0" y="0"/><use href="#A" x="40" y="0"/><use href="#A" x="80" y="0"/><use href="#D" x="120" y="0"/><use href="#B" x="160" y="0"/>
+  </g>
+  <text x="320" y="269"><tspan fill="#90ebd6" font-weight="bold">分離独立</tspan>　右端の 2 マスで新勢力を設立し、元勢力と開戦</text>
+  <text x="320" y="310" fill="#b1c2d9">★ 中核　　● 元勢力の占領地　　■ 移転先の占領地</text>
+</svg>

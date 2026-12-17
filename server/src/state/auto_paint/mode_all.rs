@@ -1,0 +1,439 @@
+use super::*;
+use super::candidates::{
+    compute_adjacent_tier_and_count, pick_best_overseas_candidate, FactionCandidates,
+};
+use super::defense::DefenseBorderTarget;
+use super::sim_context::{
+    maybe_apply_auto_paint_attack_discount, AutoPaintUser, SimCaches, SimConfig, SimWorld,
+    UserTurnState,
+};
+
+/// 全体モード（`AutoPaintMode::All`）の1ユーザー分シミュレーションを実行する
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_all_mode_for_user(
+    cfg: &SimConfig,
+    world: &mut SimWorld,
+    caches: &mut SimCaches,
+    user: &AutoPaintUser,
+    user_reinforce_limit: u8,
+    effective_strategy: AutoPaintStrategy,
+    mut effective_target_fid: Option<u16>,
+    candidates: &mut FactionCandidates,
+    turn: &mut UserTurnState,
+    rng: &mut impl Rng,
+) {
+    if effective_strategy == AutoPaintStrategy::Defend {
+        let border_target = effective_target_fid.map_or(
+            DefenseBorderTarget::AllOuter,
+            DefenseBorderTarget::SingleFaction,
+        );
+        world.run_defense_reinforce_for_user(
+            cfg,
+            caches,
+            user,
+            user_reinforce_limit,
+            border_target,
+            turn,
+            rng,
+        );
+        return;
+    }
+
+    let w = world.board.width;
+    let h = world.board.height;
+    let mut is_invade = effective_strategy == AutoPaintStrategy::Invade;
+    let balanced_default = !is_invade && user_reinforce_limit > 1;
+    let initial_budget = turn.budget;
+    let expand_budget_cap = if balanced_default {
+        initial_budget - (initial_budget / 2)
+    } else {
+        initial_budget
+    };
+    let mut seed_tried = false;
+    // デフォルト方針（重ね塗り有効時）は Phase 1(拡張基本枠50%) -> Phase 2(外周/交戦国境優先防衛) -> Phase 3(拡張余剰フォールバック) で実行する
+    let total_passes = if balanced_default { 2 } else { 1 };
+    for pass in 0..total_passes {
+        let (phase_budget_limit, allow_first_over_cap) = if balanced_default && pass == 0 {
+            (expand_budget_cap, true)
+        } else {
+            (turn.budget, false)
+        };
+        let mut phase_budget_rem = phase_budget_limit;
+        let mut expanded_in_phase = 0usize;
+        let mut failed_attempts = 0usize;
+        // 予算不足でスキップした候補は後続フェーズ・同一勢力の後続メンバーのためループ終了後に戻す
+        let mut deferred_candidates: Vec<(usize, usize)> = Vec::new();
+        let mut deferred_set: HashSet<(usize, usize)> = HashSet::new();
+
+        let mut attempts = 0usize;
+        while {
+            let step_min_adj_cost = turn.attack_discount_state.min_adj_cost(
+                is_invade,
+                cfg.cost_cfg.claim_cost as i64,
+                cfg.min_enemy_normal_raw,
+                cfg.max_normal_discount_pct,
+                cfg.min_enemy_core_raw,
+            );
+            turn.budget >= step_min_adj_cost
+                && turn.remaining_ap >= step_min_adj_cost
+                && (phase_budget_rem >= step_min_adj_cost
+                    || (allow_first_over_cap && expanded_in_phase == 0))
+                && failed_attempts < 2000
+        } {
+            attempts += 1;
+            if attempts % 64 == 0 && cfg.is_tick_budget_exceeded() {
+                break;
+            }
+            failed_attempts += 1;
+            let has_territory = world.factions_with_territory.contains(&user.fid);
+            let claim_cost_i64 = cfg.cost_cfg.claim_cost as i64;
+            let max_cost_for_step = if allow_first_over_cap && expanded_in_phase == 0 {
+                turn.budget
+            } else {
+                phase_budget_rem.min(turn.budget)
+            };
+            // 空き地の最小コスト未満しか残っていない場合は敵候補のみを対象にし、空き地の空振りを防ぐ
+            let enemy_only = is_invade
+                || max_cost_for_step < claim_cost_i64
+                || turn.remaining_ap < claim_cost_i64;
+            let mut from_overseas = false;
+            let popped = if enemy_only {
+                if candidates.has_enemy_for(effective_target_fid) {
+                    candidates.pop_weighted_invade(effective_target_fid, rng)
+                } else {
+                    None
+                }
+            } else {
+                if candidates.is_empty() && !has_territory && !seed_tried {
+                    // 領土0勢力は1ユーザーあたり最大1回のみシード探索
+                    seed_tried = true;
+                    let mut found_seed: Option<(usize, usize)> = None;
+                    for _ in 0..400 {
+                        let rx = rng.gen_range(0..w);
+                        let ry = rng.gen_range(0..h);
+                        let c = world.board.cells[world.board.idx(rx, ry)];
+                        if c.is_land()
+                            && c.faction_id == 0
+                            && (c.old_core_faction == 0
+                                || c.old_core_faction == user.fid
+                                || c.old_core_ttl() == 0)
+                            && !candidates.contains(&(rx, ry))
+                        {
+                            found_seed = Some((rx, ry));
+                            break;
+                        }
+                    }
+                    if let Some(pos) = found_seed {
+                        candidates.upsert(pos, 0, 2, 0);
+                    }
+                }
+                let prefer_tier0_neutral = world.prefer_tier0_neutral(cfg, user.fid_i64);
+                candidates.pop_weighted_default(prefer_tier0_neutral, rng)
+            };
+            let ((tx, ty), popped_tier, popped_adj) = if let Some(item) = popped {
+                item
+            } else if has_territory || world.board.support.contains_key(&(user.fid, 0)) {
+                // 隣接候補がない場合、同一海域の対岸沿岸（空き地・交戦敵地）への海越え飛び地塗りを試みる
+                let owned_list = world
+                    .owned_cells_by_faction
+                    .get(&user.fid)
+                    .map(|v| v.as_slice())
+                    .unwrap_or(&[]);
+                let fid_rev = caches
+                    .faction_ownership_rev
+                    .get(&user.fid)
+                    .copied()
+                    .unwrap_or(0);
+                let board_ref = &world.board;
+                let faction_port_rev = &caches.faction_port_rev;
+                let extinct_rev = caches.extinct_rev;
+                let board_mut_rev = caches.board_mut_rev;
+                let port_seas_cache = &mut caches.port_seas_cache;
+                let sea_coastal_index = &mut caches.sea_coastal_index;
+                let overseas_port_cache = &mut caches.overseas_port_cache;
+                overseas_port_cache.prepare_allies(board_ref, user.fid, &world.owned_cells_by_faction, &caches.faction_ownership_rev);
+                let discount_state = turn.attack_discount_state;
+                let picked_overseas = pick_best_overseas_candidate(
+                    board_ref,
+                    sea_coastal_index,
+                    overseas_port_cache,
+                    owned_list,
+                    user.fid,
+                    fid_rev,
+                    board_mut_rev,
+                    cfg.scan_round,
+                    &cfg.wars,
+                    is_invade,
+                    enemy_only,
+                    effective_target_fid,
+                    &deferred_set,
+                    max_cost_for_step,
+                    turn.remaining_ap,
+                    &cfg.cost_cfg,
+                    cfg.max_normal_discount_pct,
+                    discount_state,
+                    cfg.sim_started,
+                    |cx, cy| {
+                        let Ok(mut ev) = board_ref.evaluate_action_with_all(
+                            cx,
+                            cy,
+                            user.fid,
+                            ActionMode::Paint,
+                            user.color_id,
+                            &cfg.cost_cfg,
+                            &cfg.rules_cfg,
+                        ) else {
+                            return None;
+                        };
+                        if ev.target_faction == user.fid {
+                            return None;
+                        }
+                        let _ = maybe_apply_auto_paint_attack_discount(
+                            board_ref,
+                            cx,
+                            cy,
+                            user.fid,
+                            &cfg.war_adj_by_faction,
+                            faction_port_rev,
+                            extinct_rev,
+                            port_seas_cache,
+                            &cfg.cost_cfg,
+                            &cfg.rules_cfg,
+                            discount_state,
+                            &mut ev,
+                        );
+                        Some(ev.cost as i64)
+                    },
+                    rng,
+                );
+                if let Some(pos) = picked_overseas {
+                    from_overseas = true;
+                    (pos, 3, 0)
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            };
+
+            let cur_owner_fid = world.board.cells[world.board.idx(tx, ty)].faction_id;
+            if has_territory && !from_overseas {
+                match compute_adjacent_tier_and_count(
+                    &world.board,
+                    &world.is_core_connected,
+                    tx,
+                    ty,
+                    user.fid,
+                    &cfg.cost_cfg,
+                    &world.core_proximity_by_faction,
+                ) {
+                    Some((actual_tier, actual_adj))
+                        if actual_tier > popped_tier
+                            || (actual_tier == popped_tier && actual_adj < popped_adj) =>
+                    {
+                        if cur_owner_fid != user.fid
+                            && (cur_owner_fid == 0
+                                || cfg.wars.contains(&war_pair(user.fid, cur_owner_fid)))
+                        {
+                            candidates.upsert((tx, ty), cur_owner_fid, actual_tier, actual_adj);
+                        }
+                        continue;
+                    }
+                    None => {
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+
+            let Ok(mut eval) = world.board.evaluate_action_with_all(
+                tx,
+                ty,
+                user.fid,
+                ActionMode::Paint,
+                user.color_id,
+                &cfg.cost_cfg,
+                &cfg.rules_cfg,
+            ) else {
+                continue;
+            };
+            // 既に別メンバーが塗った空き地・他勢力マスで重ね塗りになった場合はスキップ
+            if eval.target_faction == user.fid {
+                continue;
+            }
+            // 既存領土あり勢力が同一ティック内で他勢力に拠点を奪われた直後に意図せず飛び地を掘らない（海越え探索で明示選択した候補を除く）
+            if has_territory && eval.is_enclave && !from_overseas {
+                continue;
+            }
+            if eval.target_faction != 0
+                && !cfg.wars.contains(&war_pair(user.fid, eval.target_faction))
+            {
+                continue;
+            }
+            let (pending_discount_state, was_encircled_non_core) =
+                maybe_apply_auto_paint_attack_discount(
+                    &world.board,
+                    tx,
+                    ty,
+                    user.fid,
+                    &cfg.war_adj_by_faction,
+                    &caches.faction_port_rev,
+                    caches.extinct_rev,
+                    &mut caches.port_seas_cache,
+                    &cfg.cost_cfg,
+                    &cfg.rules_cfg,
+                    turn.attack_discount_state,
+                    &mut eval,
+                );
+            // 侵攻方針中に相手滅亡等で空き地に変わっていた場合は空き地バケットへ戻して別敵地を探す
+            if is_invade
+                && (eval.target_faction == 0
+                    || effective_target_fid.is_some_and(|tf| eval.target_faction != tf))
+            {
+                if let Some((actual_tier, actual_adj)) = compute_adjacent_tier_and_count(
+                    &world.board,
+                    &world.is_core_connected,
+                    tx,
+                    ty,
+                    user.fid,
+                    &cfg.cost_cfg,
+                    &world.core_proximity_by_faction,
+                ) {
+                    candidates.upsert((tx, ty), eval.target_faction, actual_tier, actual_adj);
+                }
+                continue;
+            }
+            let cost_i64 = eval.cost as i64;
+            if cost_i64 > max_cost_for_step || cost_i64 > turn.remaining_ap {
+                if deferred_set.insert((tx, ty)) {
+                    deferred_candidates.push((tx, ty));
+                }
+                continue;
+            }
+
+            let outcome = world.commit_acquisition(
+                cfg,
+                caches,
+                user,
+                tx,
+                ty,
+                user.color_id,
+                eval,
+                pending_discount_state,
+                was_encircled_non_core,
+                turn,
+            );
+            phase_budget_rem = phase_budget_rem.saturating_sub(cost_i64);
+            expanded_in_phase += 1;
+            failed_attempts = failed_attempts.saturating_sub(1);
+
+            if let Some((extinct_fid, cleared_coords)) = outcome.extinct_ev {
+                candidates.remove_enemy_faction(extinct_fid);
+                let mut invalidated_deferred = false;
+                for &(ux, uy) in &cleared_coords {
+                    // 敵滅亡で空き地化・費用低下した候補のみ保留判定を失効させて再評価する
+                    if deferred_set.remove(&(ux, uy)) {
+                        invalidated_deferred = true;
+                    }
+                    if let Some((actual_tier, actual_adj)) = compute_adjacent_tier_and_count(
+                        &world.board,
+                        &world.is_core_connected,
+                        ux,
+                        uy,
+                        user.fid,
+                        &cfg.cost_cfg,
+                        &world.core_proximity_by_faction,
+                    ) {
+                        candidates.upsert((ux, uy), 0, actual_tier, actual_adj);
+                    }
+                }
+                if invalidated_deferred {
+                    deferred_candidates.retain(|pos| deferred_set.contains(pos));
+                }
+                turn.extinct_cleared_events
+                    .push((extinct_fid, cleared_coords));
+                if is_invade && effective_target_fid == Some(extinct_fid) {
+                    effective_target_fid = None;
+                    if !cfg.has_live_war(user.fid, &world.extinct_set) {
+                        is_invade = false;
+                    }
+                }
+            }
+
+            // 新規獲得マス・即中核化マス・中核連結へ昇格したマスの8近傍を最新の (Tier, 隣接数) で候補に追加・更新する
+            for (sx, sy) in outcome.propagate_sources {
+                for (dx, dy) in AUTO_PAINT_DIRS_8 {
+                    let nx = sx as isize + dx;
+                    let ny = sy as isize + dy;
+                    if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                        let ux = nx as usize;
+                        let uy = ny as usize;
+                        if deferred_set.contains(&(ux, uy)) {
+                            continue;
+                        }
+                        let nc = world.board.cells[world.board.idx(ux, uy)];
+                        if nc.is_land()
+                            && nc.faction_id != user.fid
+                            && (nc.faction_id == 0
+                                || cfg.wars.contains(&war_pair(user.fid, nc.faction_id)))
+                        {
+                            if let Some((actual_tier, actual_adj)) = compute_adjacent_tier_and_count(
+                                &world.board,
+                                &world.is_core_connected,
+                                ux,
+                                uy,
+                                user.fid,
+                                &cfg.cost_cfg,
+                                &world.core_proximity_by_faction,
+                            ) {
+                                candidates.upsert((ux, uy), nc.faction_id, actual_tier, actual_adj);
+                            }
+                        }
+                    }
+                }
+            }
+            if outcome.newly_cored && !deferred_candidates.is_empty() {
+                candidates.restore_deferred(
+                    &world.board,
+                    &world.is_core_connected,
+                    user.fid,
+                    &cfg.cost_cfg,
+                    &world.core_proximity_by_faction,
+                    &cfg.wars,
+                    std::mem::take(&mut deferred_candidates),
+                );
+                deferred_set.clear();
+            }
+        }
+
+        if !deferred_candidates.is_empty() {
+            candidates.restore_deferred(
+                &world.board,
+                &world.is_core_connected,
+                user.fid,
+                &cfg.cost_cfg,
+                &world.core_proximity_by_faction,
+                &cfg.wars,
+                deferred_candidates,
+            );
+        }
+
+        // Phase 1 終了後、Phase 2 として外周（戦争中は交戦国境）優先の防衛重ね塗りを実行する
+        if balanced_default && pass == 0 {
+            let border_target = if cfg.has_live_war(user.fid, &world.extinct_set) {
+                DefenseBorderTarget::AllWarOpponents
+            } else {
+                DefenseBorderTarget::AllOuter
+            };
+            world.run_defense_reinforce_for_user(
+                cfg,
+                caches,
+                user,
+                user_reinforce_limit,
+                border_target,
+                turn,
+                rng,
+            );
+        }
+    }
+}

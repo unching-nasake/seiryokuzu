@@ -1,0 +1,1204 @@
+import { useCessionGeometry } from './useCessionGeometry';
+import { Dispatch, StateUpdater, useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { api } from '../../shared/api';
+import {
+  canAcceptCession,
+  canManageOutgoingCession,
+  CessionEditTool,
+  CessionSelectionSummary,
+  collectAllFactionCellKeys,
+  filterActiveFactionSpans,
+  normalizeCessionDirection,
+  summarizeCessionSelection,
+} from '../../shared/cession';
+import {
+  CessionDirection,
+  CessionMode,
+  CessionProposalDetail,
+  CessionProposalSummary,
+  CessionSpan,
+  DiplomacyState,
+  FactionSummary,
+  SeasonPhase,
+  UserProfile,
+} from '../../shared/protocol';
+import { readCachedRawSnapshot, type RawSnapshot, type SharedBoardBuffers } from '../../shared/sab';
+import { playSelectSound } from '../../shared/sound';
+import { AddToastFn, RefBox } from './useNotificationController';
+
+export interface CessionRectDragState {
+  active: boolean;
+  pointerId: number;
+  mode: 'add' | 'remove';
+  startX: number;
+  startY: number;
+  curX: number;
+  curY: number;
+  prevTargetFactionId?: number;
+  autoSelectedTargetFactionId?: number;
+  editEpoch?: number;
+}
+
+export interface CessionCellStrokeState {
+  active: boolean;
+  pointerId: number;
+  mode: 'add' | 'remove';
+  visited: Set<number>;
+  lastX: number;
+  lastY: number;
+  isTouch?: boolean;
+  startedAt?: number;
+  movedCell?: boolean;
+  snapshotBefore?: Set<number>;
+  prevTargetFactionId?: number;
+  autoSelectedTargetFactionId?: number;
+  editEpoch?: number;
+}
+
+export type CessionConfirmState =
+  | {
+      kind: 'propose';
+      owner: CessionViewer;
+      direction: CessionDirection;
+      targetFactionId: number;
+      mode: CessionMode;
+      spans: CessionSpan[];
+      cellCount: number;
+      coreCount: number;
+      memberCount: number | null;
+    }
+  | {
+      kind: 'accept';
+      owner: CessionViewer;
+      confirmationToken: string;
+      direction: CessionDirection;
+      proposalId: number;
+      fromFactionId: number;
+      toFactionId: number;
+      mode: CessionMode;
+      cellCount: number;
+      coreCount: number;
+      memberCount: number | null;
+    }
+  | {
+      kind: 'reject';
+      owner: CessionViewer;
+      direction: CessionDirection;
+      proposalId: number;
+      fromFactionId: number;
+      toFactionId: number;
+      mode: CessionMode;
+      cellCount: number;
+      coreCount: number;
+      memberCount: number | null;
+      isExpired: boolean;
+    }
+  | null;
+
+export interface UseCessionControllerParams {
+  stateRef: RefBox<{
+    user: UserProfile | null;
+    boardWidth: number;
+    boardHeight: number;
+  }>;
+  buffersRef: RefBox<SharedBoardBuffers | null>;
+  factionMapRef: RefBox<Map<number, FactionSummary>>;
+  user: UserProfile | null;
+  factions: FactionSummary[];
+  diplomacy: DiplomacyState;
+  myFaction: FactionSummary | undefined;
+  seasonPhase: SeasonPhase;
+  boardLoaded: boolean;
+  boardSummarySeq: number;
+  actionSeq: number;
+  unmountedRef: RefBox<boolean>;
+  timelapseModeRef: RefBox<boolean>;
+  multiSelectRunningRef: RefBox<boolean>;
+  autoPaintEditActiveRef: RefBox<boolean>;
+  selectedInfoRef: RefBox<unknown>;
+  resetCessionStateRef: RefBox<() => void>;
+  exitMultiSelectModeRef: RefBox<() => void>;
+  focusLogAreaSpansRef: RefBox<(spans: ReadonlyArray<CessionSpan>) => boolean>;
+  focusFactionRef: RefBox<(factionId: number) => void>;
+  forceRefreshMetadataRef: RefBox<() => Promise<void>>;
+  notifyInspectListeners: () => void;
+  exitAutoPaintEditMode: (restoreModal: boolean) => void;
+  requestOverlayRedraw: () => void;
+  closeModal: () => void;
+  openFactionCessionModal: () => void;
+  setPinnedFactionId: Dispatch<StateUpdater<number>>;
+  setSelectedCell: Dispatch<StateUpdater<{ x: number; y: number } | null>>;
+  addToast: AddToastFn;
+}
+
+/**
+ * 領土割譲範囲エディタ・割譲提案プレビュー・承認確認フローを管理するフック
+ */
+/** 割譲詳細から承認ブロック理由メッセージを返す（承認可能なら null） */
+export function resolveCessionAcceptBlockReason(
+  detail: Pick<
+    CessionProposalDetail,
+    'would_lose_all_on_partial' | 'would_lose_all_cores_on_partial' | 'not_adjacent_to_target'
+  >,
+  direction: CessionDirection
+): string | null {
+  const isReq = direction === 'request';
+  if (detail.would_lose_all_on_partial) {
+    return isReq
+      ? '要求後に自勢力の他領土が減少したため、この部分割譲は承認できません'
+      : '提案後に割譲元の他領土が減少したため、この部分割譲は承認できません';
+  }
+  if (detail.would_lose_all_cores_on_partial) {
+    return isReq
+      ? '要求後に自勢力の中核マスが減少したため、この部分割譲は承認できません'
+      : '提案後に割譲元の中核マスが減少したため、この部分割譲は承認できません';
+  }
+  if (detail.not_adjacent_to_target) {
+    return isReq
+      ? '要求後の戦況変化により対象領土が要求元勢力と隣接・海越え沿岸で接続されなくなったため、この要求は承認できません'
+      : '提案後の戦況変化により割譲対象の領土が自勢力と隣接・海越え沿岸で接続されなくなったため、この提案は承認できません';
+  }
+  return null;
+}
+
+type CessionViewer = Pick<UserProfile, 'id' | 'logout_id' | 'faction_id'>;
+
+function cessionOwner({ id, faction_id, logout_id }: UserProfile): CessionViewer {
+  return { id, faction_id, logout_id };
+}
+
+export function sameCessionViewer(owner: CessionViewer | null, current: CessionViewer | null): boolean {
+  return !!owner && !!current && owner.id === current.id &&
+    owner.logout_id === current.logout_id && owner.faction_id === current.faction_id;
+}
+
+/** 提案ID単位で進行中の詳細取得を失効管理する */
+export class CessionProposalFetchGuard {
+  private nextGen = 0;
+  private invalidatedAllBefore = 0;
+  private invalidatedByProposal = new Map<number, number>();
+
+  begin(_proposalId: number): number {
+    return ++this.nextGen;
+  }
+
+  invalidateProposal(proposalId: number): void {
+    if (proposalId <= 0) return;
+    const g = ++this.nextGen;
+    this.invalidatedByProposal.set(proposalId, g);
+    if (this.invalidatedByProposal.size > 200) {
+      const oldest = this.invalidatedByProposal.keys().next().value;
+      if (oldest !== undefined) this.invalidatedByProposal.delete(oldest);
+    }
+  }
+
+  invalidateAll(): void {
+    this.invalidatedAllBefore = ++this.nextGen;
+    this.invalidatedByProposal.clear();
+  }
+
+  isCurrent(proposalId: number, gen: number): boolean {
+    if (gen <= this.invalidatedAllBefore) return false;
+    const inv = this.invalidatedByProposal.get(proposalId);
+    return inv === undefined || gen >= inv;
+  }
+}
+
+export function useCessionController({
+  stateRef,
+  buffersRef,
+  factionMapRef,
+  user,
+  factions,
+  diplomacy,
+  myFaction,
+  seasonPhase,
+  boardLoaded,
+  boardSummarySeq,
+  actionSeq,
+  unmountedRef,
+  timelapseModeRef,
+  multiSelectRunningRef,
+  autoPaintEditActiveRef,
+  selectedInfoRef,
+  resetCessionStateRef,
+  exitMultiSelectModeRef,
+  focusLogAreaSpansRef,
+  focusFactionRef,
+  forceRefreshMetadataRef,
+  notifyInspectListeners,
+  exitAutoPaintEditMode,
+  requestOverlayRedraw,
+  closeModal,
+  openFactionCessionModal,
+  setPinnedFactionId,
+  setSelectedCell,
+  addToast,
+}: UseCessionControllerParams) {
+  const [cessionEditActive, setCessionEditActive] = useState<boolean>(false);
+  const cessionEditActiveRef = useRef<boolean>(false);
+  cessionEditActiveRef.current = cessionEditActive;
+
+  const [cessionEditDirection, setCessionEditDirection] = useState<CessionDirection>('offer');
+  const cessionEditDirectionRef = useRef<CessionDirection>('offer');
+  cessionEditDirectionRef.current = cessionEditDirection;
+
+  const [cessionTargetFactionId, setCessionTargetFactionId] = useState<number>(0);
+  const cessionTargetFactionIdRef = useRef<number>(0);
+  cessionTargetFactionIdRef.current = cessionTargetFactionId;
+
+  const [cessionEditTool, setCessionEditTool] = useState<CessionEditTool>('cell');
+  const cessionEditToolRef = useRef<CessionEditTool>('cell');
+  cessionEditToolRef.current = cessionEditTool;
+
+  const [cessionSpacePan, setCessionSpacePan] = useState<boolean>(false);
+  const cessionSpacePanRef = useRef<boolean>(false);
+  cessionSpacePanRef.current = cessionSpacePan;
+
+  const [cessionSelectedKeys, setCessionSelectedKeys] = useState<Set<number>>(() => new Set());
+  const cessionSelectedKeysRef = useRef<Set<number>>(new Set());
+  const cessionSelectedSpansRef = useRef<CessionSpan[]>([]);
+  const cessionRectDragRef = useRef<CessionRectDragState | null>(null);
+  const cessionCellStrokeRef = useRef<CessionCellStrokeState | null>(null);
+  const cessionEditEpochRef = useRef<number>(0);
+
+  const [cessionPreview, setCessionPreview] = useState<CessionProposalDetail | null>(null);
+  const cessionPreviewRef = useRef<CessionProposalDetail | null>(null);
+  cessionPreviewRef.current = cessionPreview;
+
+  const [cessionBusy, setCessionBusy] = useState<boolean>(false);
+  const cessionBusyRef = useRef<boolean>(false);
+  const scratchRawCacheRef = useRef<RawSnapshot | null>(null);
+  const readRawCellsSnapshot = useCallback(
+    (buf: SharedBoardBuffers) => readCachedRawSnapshot(buf, scratchRawCacheRef), []
+  );
+  cessionBusyRef.current = cessionBusy;
+
+  const draftOwner = useRef<CessionViewer | null>(null);
+  const [cessionConfirm, setCessionConfirm] = useState<CessionConfirmState>(null);
+  const cessionIsAnnexationRef = useRef<boolean>(false);
+  const cessionFetchGuardRef = useRef(new CessionProposalFetchGuard());
+  const inspectPreviewGenRef = useRef(0);
+  const prevProposalIdsRef = useRef<Set<number> | null>(null);
+
+  const cancelPendingCessionPreview = useCallback(() => {
+    inspectPreviewGenRef.current += 1;
+  }, []);
+
+  const invalidateCessionProposal = useCallback((proposalId: number) => {
+    if (proposalId > 0) {
+      cessionFetchGuardRef.current.invalidateProposal(proposalId);
+    } else {
+      cessionFetchGuardRef.current.invalidateAll();
+      inspectPreviewGenRef.current += 1;
+    }
+  }, []);
+
+  // 最新の外交一覧から消えた提案はプレビュー・確認ダイアログを閉じ、取得中の詳細も失効させる
+  useEffect(() => {
+    const activeIds = new Set((diplomacy.cession_proposals ?? []).map((p) => p.id));
+    if (prevProposalIdsRef.current !== null) {
+      for (const prevId of prevProposalIdsRef.current) {
+        if (!activeIds.has(prevId)) {
+          cessionFetchGuardRef.current.invalidateProposal(prevId);
+        }
+      }
+    }
+    prevProposalIdsRef.current = activeIds;
+    if (cessionPreviewRef.current && !activeIds.has(cessionPreviewRef.current.id)) {
+      cessionFetchGuardRef.current.invalidateProposal(cessionPreviewRef.current.id);
+      cessionPreviewRef.current = null;
+      setCessionPreview(null);
+      requestOverlayRedraw();
+    }
+    setCessionConfirm((prev) => {
+      if (prev && prev.kind !== 'propose' && !activeIds.has(prev.proposalId)) {
+        cessionFetchGuardRef.current.invalidateProposal(prev.proposalId);
+        return null;
+      }
+      return prev;
+    });
+  }, [diplomacy.cession_proposals, requestOverlayRedraw]);
+
+  const syncCessionSelectedKeys = useCallback(
+    (nextSet: Set<number>) => {
+      cessionSelectedKeysRef.current = nextSet;
+      // 有効な領土だけを集計時に一度圧縮し、更新前の選択は送信しない。
+      cessionSelectedSpansRef.current = [];
+      setCessionSelectedKeys(nextSet);
+    },
+    []
+  );
+
+  const resetCessionState = useCallback(() => {
+    cessionFetchGuardRef.current.invalidateAll();
+    inspectPreviewGenRef.current += 1;
+    draftOwner.current = null;
+    cessionRectDragRef.current = null;
+    cessionCellStrokeRef.current = null;
+    cessionSpacePanRef.current = false;
+    setCessionSpacePan(false);
+    cessionEditActiveRef.current = false;
+    setCessionEditActive(false);
+    cessionEditDirectionRef.current = 'offer';
+    setCessionEditDirection('offer');
+    cessionTargetFactionIdRef.current = 0;
+    setCessionTargetFactionId(0);
+    cessionSelectedKeysRef.current = new Set();
+    cessionSelectedSpansRef.current = [];
+    scratchRawCacheRef.current = null;
+    setCessionSelectedKeys(new Set());
+    cessionPreviewRef.current = null;
+    setCessionPreview(null);
+    setCessionConfirm(null);
+    requestOverlayRedraw();
+  }, [requestOverlayRedraw]);
+  resetCessionStateRef.current = resetCessionState;
+
+  const exitCessionMode = useCallback(
+    (restoreFaction: boolean) => {
+      resetCessionState();
+      if (restoreFaction) {
+        openFactionCessionModal();
+      }
+    },
+    [openFactionCessionModal, resetCessionState]
+  );
+
+  const factionId = user?.faction_id ?? 0;
+  const cessionGeoState = useCessionGeometry(
+    cessionEditActive && boardLoaded && factionId > 0 ? buffersRef.current : null,
+    factionId,
+    cessionEditDirection, boardSummarySeq, actionSeq
+  );
+  const requestAdjacentFactionIds = cessionGeoState?.ids ?? [];
+  const requestAdjacentFactionIdSetRef = useRef<Set<number>>(new Set());
+  requestAdjacentFactionIdSetRef.current = new Set(requestAdjacentFactionIds);
+
+  const cessionSummary = useMemo(() => {
+    const isRequest = cessionEditDirection === 'request';
+    const subjectFaction = isRequest
+      ? factionMapRef.current.get(cessionTargetFactionId)
+      : myFaction;
+    const empty: CessionSelectionSummary = {
+      selectedCount: 0,
+      selectedCoreCount: 0,
+      totalTerritory: subjectFaction?.territory_count ?? 0,
+      totalCores: subjectFaction?.core_count ?? 0,
+      isAnnexation: false,
+      wouldLoseAllCoresOnPartial: false,
+      bbox: null,
+      adjacentFactionIds: [],
+    };
+    if (!cessionEditActive || !user || user.faction_id <= 0) {
+      if (cessionSelectedKeys.size === 0) {
+        cessionSelectedSpansRef.current = [];
+      }
+      return empty;
+    }
+    const subjectFactionId = isRequest ? cessionTargetFactionId : user.faction_id;
+    if (subjectFactionId <= 0) {
+      if (cessionSelectedKeys.size === 0) {
+        cessionSelectedSpansRef.current = [];
+      }
+      return empty;
+    }
+    const buf = buffersRef.current;
+    if (!buf) return empty;
+    if (!cessionGeoState) return empty;
+    const { cells, totalsByFaction, seaCache } = cessionGeoState;
+    const totals = totalsByFaction.get(subjectFactionId) ?? { totalTerritory: 0, totalCores: 0 };
+    const summary = summarizeCessionSelection(
+      cells, buf.boardWidth, cessionSelectedKeys, subjectFactionId, totals, seaCache, buf.boardHeight
+    );
+    cessionSelectedSpansRef.current = filterActiveFactionSpans(
+      cells, buf.boardWidth, cessionSelectedKeys, subjectFactionId, buf.boardHeight
+    );
+    return summary;
+  }, [
+    buffersRef,
+    cessionEditActive,
+    cessionEditDirection,
+    cessionTargetFactionId,
+    cessionSelectedKeys,
+    factionMapRef,
+    factions,
+    user,
+    myFaction,
+    boardLoaded,
+    boardSummarySeq,
+    actionSeq,
+    cessionGeoState,
+  ]);
+  cessionIsAnnexationRef.current = cessionSummary.isAnnexation;
+
+  useEffect(() => {
+    requestOverlayRedraw();
+  }, [
+    cessionEditActive,
+    cessionEditDirection,
+    cessionTargetFactionId,
+    cessionSelectedKeys,
+    cessionSummary,
+    cessionPreview,
+    requestOverlayRedraw,
+  ]);
+
+  useEffect(() => {
+    if (!cessionEditActive) return;
+    if (
+      !sameCessionViewer(draftOwner.current, user) || !user ||
+      user.faction_id <= 0 ||
+      seasonPhase !== 'active' ||
+      (!user.permissions.is_leader && !user.permissions.is_vice_leader)
+    ) {
+      resetCessionState();
+      return;
+    }
+    if (!cessionGeoState) return;
+    if (cessionEditDirection === 'request') {
+      const adjSet = new Set(requestAdjacentFactionIds);
+      const validFactions = factions.filter((f) => f.id !== user.faction_id && adjSet.has(f.id));
+      if (validFactions.length === 0) {
+        if (cessionTargetFactionId === 0) {
+          addToast('隣接または同一海域の沿岸で接続できる他勢力がありません', 'info');
+          exitCessionMode(true);
+        } else {
+          cessionTargetFactionIdRef.current = 0;
+          setCessionTargetFactionId(0);
+          syncCessionSelectedKeys(new Set());
+        }
+        return;
+      }
+      if (validFactions.some((f) => f.id === cessionTargetFactionId)) return;
+      const requestedSet = new Set<number>(
+        (diplomacy.cession_proposals ?? [])
+          .filter(
+            (p) =>
+              normalizeCessionDirection(p.direction) === 'request' &&
+              p.to_faction_id === user.faction_id
+          )
+          .map((p) => p.from_faction_id)
+      );
+      const nextTarget =
+        validFactions.find((f) => !requestedSet.has(f.id))?.id ?? validFactions[0].id;
+      if (nextTarget !== cessionTargetFactionId) {
+        cessionTargetFactionIdRef.current = nextTarget;
+        setCessionTargetFactionId(nextTarget);
+        syncCessionSelectedKeys(new Set());
+      }
+      return;
+    }
+    const adjacentIdSet = new Set(cessionSummary.adjacentFactionIds);
+    const adjacentFactions = factions.filter(
+      (f) => f.id !== user.faction_id && adjacentIdSet.has(f.id)
+    );
+    if (adjacentFactions.length === 0) {
+      if (cessionTargetFactionId !== 0) {
+        cessionTargetFactionIdRef.current = 0;
+        setCessionTargetFactionId(0);
+      }
+      return;
+    }
+    if (adjacentFactions.some((f) => f.id === cessionTargetFactionId)) return;
+    const proposedSet = new Set<number>(
+      (diplomacy.cession_proposals ?? [])
+        .filter(
+          (p) =>
+            normalizeCessionDirection(p.direction) === 'offer' &&
+            p.from_faction_id === user.faction_id
+        )
+        .map((p) => p.to_faction_id)
+    );
+    const nextTarget =
+      adjacentFactions.find((f) => !proposedSet.has(f.id))?.id ?? adjacentFactions[0].id;
+    if (nextTarget !== cessionTargetFactionId) {
+      cessionTargetFactionIdRef.current = nextTarget;
+      setCessionTargetFactionId(nextTarget);
+    }
+  }, [
+    cessionEditActive,
+    cessionEditDirection,
+    cessionSummary.adjacentFactionIds,
+    cessionGeoState,
+    addToast,
+    exitCessionMode,
+    requestAdjacentFactionIds,
+    cessionTargetFactionId,
+    diplomacy.cession_proposals,
+    factions,
+    user,
+    seasonPhase,
+    resetCessionState,
+    syncCessionSelectedKeys,
+  ]);
+
+  useEffect(() => {
+    if (!cessionConfirm) return;
+    const isLeader = Boolean(user?.permissions.is_leader);
+    const isVice = Boolean(user?.permissions.is_vice_leader);
+    if (!sameCessionViewer(cessionConfirm.owner, user) || !user || user.faction_id <= 0 || seasonPhase !== 'active') {
+      setCessionConfirm(null);
+      return;
+    }
+    if (cessionConfirm.kind === 'propose') {
+      if (
+        !canManageOutgoingCession(
+          { direction: cessionConfirm.direction, mode: cessionConfirm.mode },
+          isLeader,
+          isVice
+        )
+      ) {
+        setCessionConfirm(null);
+      }
+    } else if (cessionConfirm.kind === 'reject') {
+      if (!isLeader && !isVice) {
+        setCessionConfirm(null);
+      }
+    } else if (
+      !canAcceptCession(
+        { direction: cessionConfirm.direction, mode: cessionConfirm.mode },
+        isLeader,
+        isVice
+      )
+    ) {
+      setCessionConfirm(null);
+    }
+  }, [cessionConfirm, user, seasonPhase]);
+
+  useEffect(() => {
+    if (!cessionPreview) return;
+    const myFid = user?.faction_id ?? 0;
+    if (
+      !user ||
+      myFid <= 0 ||
+      (myFid !== cessionPreview.from_faction_id && myFid !== cessionPreview.to_faction_id)
+    ) {
+      cessionPreviewRef.current = null;
+      setCessionPreview(null);
+      requestOverlayRedraw();
+    }
+  }, [cessionPreview, user, requestOverlayRedraw]);
+
+  const startCessionEdit = useCallback(
+    (direction: CessionDirection = 'offer') => {
+      if (timelapseModeRef.current) {
+        addToast(
+          'タイムラプス再生中は割譲範囲エディタを開けません。再生を終了してから操作してください',
+          'info'
+        );
+        return;
+      }
+      const isRequest = direction === 'request';
+      const curUser = stateRef.current.user;
+      if (!curUser || curUser.faction_id <= 0) {
+        addToast('勢力に所属している必要があります', 'error');
+        return;
+      }
+      if (seasonPhase !== 'active') {
+        addToast(
+          seasonPhase === 'preparation'
+            ? isRequest
+              ? '準備フェーズ中は領土割譲を要求できません'
+              : '準備フェーズ中は領土割譲を提案できません'
+            : isRequest
+              ? '凍結フェーズ中は領土割譲を要求できません'
+              : '凍結フェーズ中は領土割譲を提案できません',
+          'info'
+        );
+        return;
+      }
+      if (!curUser.permissions.is_leader && !curUser.permissions.is_vice_leader) {
+        addToast(
+          isRequest
+            ? '領土割譲の要求は勢力主または副主のみ実行できます'
+            : '領土割譲の提案は勢力主または副主のみ実行できます',
+          'error'
+        );
+        return;
+      }
+      if (multiSelectRunningRef.current) {
+        addToast('一括実行中は割譲範囲エディタを開けません', 'info');
+        return;
+      }
+      const otherFactions = factions.filter((f) => f.id !== curUser.faction_id);
+      if (otherFactions.length === 0) {
+        addToast(
+          isRequest ? '要求先となる他の勢力が存在しません' : '割譲先となる他の勢力が存在しません',
+          'info'
+        );
+        return;
+      }
+
+      const initialTarget = 0;
+      if (isRequest && (!buffersRef.current || !boardLoaded)) {
+        addToast('盤面更新中のため接続可能勢力を確認できませんでした。再度お試しください', 'info');
+        return;
+      }
+
+      // 新規編集の開始で未完了の割譲プレビュー要求を失効させる
+      inspectPreviewGenRef.current += 1;
+      cessionFetchGuardRef.current.invalidateAll();
+      if (autoPaintEditActiveRef.current) {
+        exitAutoPaintEditMode(false);
+      }
+      exitMultiSelectModeRef.current();
+      cessionRectDragRef.current = null;
+      cessionCellStrokeRef.current = null;
+      cessionSpacePanRef.current = false;
+      setCessionSpacePan(false);
+      cessionPreviewRef.current = null;
+      setCessionPreview(null);
+      setCessionConfirm(null);
+      draftOwner.current = cessionOwner(curUser);
+      cessionEditDirectionRef.current = direction;
+      setCessionEditDirection(direction);
+      cessionTargetFactionIdRef.current = initialTarget;
+      setCessionTargetFactionId(initialTarget);
+      cessionEditToolRef.current = 'cell';
+      setCessionEditTool('cell');
+      syncCessionSelectedKeys(new Set());
+      closeModal();
+      cessionEditActiveRef.current = true;
+      setCessionEditActive(true);
+      requestOverlayRedraw();
+    },
+    [
+      addToast,
+      autoPaintEditActiveRef,
+      boardLoaded,
+      buffersRef,
+      closeModal,
+      exitAutoPaintEditMode,
+      exitMultiSelectModeRef,
+      factions,
+      multiSelectRunningRef,
+      requestOverlayRedraw,
+      seasonPhase,
+      stateRef,
+      syncCessionSelectedKeys,
+      timelapseModeRef,
+    ]
+  );
+
+  const inspectCessionProposal = useCallback(
+    async (proposalId: number) => {
+      if (cessionBusyRef.current) return;
+      const owner = stateRef.current.user;
+      if (timelapseModeRef.current) {
+        addToast('タイムラプス再生中は割譲提案のマップ確認を行えません', 'info');
+        return;
+      }
+      const previewGen = ++inspectPreviewGenRef.current;
+      const fetchGen = cessionFetchGuardRef.current.begin(proposalId);
+      try {
+        const detail = await api.getCessionProposal(proposalId);
+        if (
+          unmountedRef.current ||
+          timelapseModeRef.current ||
+          !sameCessionViewer(owner, stateRef.current.user) ||
+          previewGen !== inspectPreviewGenRef.current ||
+          !cessionFetchGuardRef.current.isCurrent(proposalId, fetchGen)
+        ) {
+          return;
+        }
+        const myFid = stateRef.current.user?.faction_id ?? 0;
+        if (myFid <= 0 || (myFid !== detail.from_faction_id && myFid !== detail.to_faction_id)) {
+          return;
+        }
+        if (autoPaintEditActiveRef.current) {
+          exitAutoPaintEditMode(false);
+        }
+        exitMultiSelectModeRef.current();
+        cessionRectDragRef.current = null;
+        cessionCellStrokeRef.current = null;
+        cessionSpacePanRef.current = false;
+        setCessionSpacePan(false);
+        cessionEditActiveRef.current = false;
+        setCessionEditActive(false);
+        setCessionConfirm(null);
+        cessionPreviewRef.current = detail;
+        setCessionPreview(detail);
+        closeModal();
+        setPinnedFactionId(0);
+        setSelectedCell(null);
+        selectedInfoRef.current = null;
+        notifyInspectListeners();
+        const spans = detail.active_spans.length > 0 ? detail.active_spans : detail.lost_spans;
+        if (spans.length > 0) {
+          focusLogAreaSpansRef.current(spans);
+        }
+        requestOverlayRedraw();
+      } catch (err) {
+        if (
+          unmountedRef.current ||
+          !sameCessionViewer(owner, stateRef.current.user) ||
+          previewGen !== inspectPreviewGenRef.current ||
+          !cessionFetchGuardRef.current.isCurrent(proposalId, fetchGen)
+        ) {
+          return;
+        }
+        addToast(err instanceof Error ? err.message : '割譲詳細の取得に失敗しました', 'error');
+        void forceRefreshMetadataRef.current();
+      }
+    },
+    [
+      addToast,
+      autoPaintEditActiveRef,
+      closeModal,
+      exitAutoPaintEditMode,
+      exitMultiSelectModeRef,
+      focusLogAreaSpansRef,
+      forceRefreshMetadataRef,
+      notifyInspectListeners,
+      requestOverlayRedraw,
+      selectedInfoRef,
+      setPinnedFactionId,
+      setSelectedCell,
+      stateRef,
+      timelapseModeRef,
+      unmountedRef,
+    ]
+  );
+
+  const handleRespondCessionDirect = useCallback(
+    async (proposal: CessionProposalSummary, accept: boolean) => {
+      if (cessionBusyRef.current) return;
+      const curUser = stateRef.current.user;
+      const dir = normalizeCessionDirection(proposal.direction);
+      const currentOfficer = () => {
+        const latest = stateRef.current.user;
+        if (unmountedRef.current || !latest || !sameCessionViewer(curUser, latest) ||
+            (!latest.permissions.is_leader && !latest.permissions.is_vice_leader)) return null;
+        return latest;
+      };
+      if (
+        accept &&
+        !canAcceptCession(
+          { direction: dir, mode: proposal.mode },
+          Boolean(curUser?.permissions.is_leader),
+          Boolean(curUser?.permissions.is_vice_leader)
+        )
+      ) {
+        addToast('全領土の割譲（併合）要求を承認できるのは勢力主のみです', 'error');
+        return;
+      }
+      if (
+        !accept &&
+        (!curUser ||
+          curUser.faction_id <= 0 ||
+          (!curUser.permissions.is_leader && !curUser.permissions.is_vice_leader))
+      ) {
+        addToast('割譲の却下は勢力主または副主のみ実行できます', 'error');
+        return;
+      }
+      cessionBusyRef.current = true;
+      setCessionBusy(true);
+      if (accept) {
+        const fetchGen = cessionFetchGuardRef.current.begin(proposal.id);
+        try {
+          const detail = await api.getCessionProposal(proposal.id);
+          const latest = currentOfficer();
+          if (!latest || !cessionFetchGuardRef.current.isCurrent(proposal.id, fetchGen)) return;
+          const detailDir = normalizeCessionDirection(detail.direction ?? dir);
+          const detailIsReq = detailDir === 'request';
+          if (
+            !canAcceptCession(
+              { direction: detailDir, mode: detail.mode },
+              Boolean(latest.permissions.is_leader),
+              Boolean(latest.permissions.is_vice_leader)
+            )
+          ) {
+            addToast('全領土の割譲（併合）要求を承認できるのは勢力主のみです', 'error');
+            return;
+          }
+          const preview = cessionPreviewRef.current;
+          if (preview?.id === proposal.id) {
+            cessionPreviewRef.current = detail;
+            setCessionPreview(detail);
+            requestOverlayRedraw();
+          }
+          if (detail.active_cell_count === 0) {
+            const res = await api.respondCession(proposal.id, { accept: false, expire_if_empty: true }, latest);
+            if (!currentOfficer()) return;
+            if (res.expired) {
+              addToast(
+                detailIsReq
+                  ? '要求対象の領土がすべて失われているため要求を取り消しました'
+                  : '割譲対象の領土がすべて失われているため提案を取り消しました',
+                'info'
+              );
+            }
+            if (cessionPreviewRef.current?.id === proposal.id) {
+              cessionPreviewRef.current = null;
+              setCessionPreview(null);
+              requestOverlayRedraw();
+            }
+            await forceRefreshMetadataRef.current();
+            return;
+          }
+          const blockReason = resolveCessionAcceptBlockReason(detail, detailDir);
+          if (blockReason) {
+            addToast(blockReason, 'error');
+            void forceRefreshMetadataRef.current();
+            return;
+          }
+          if (!detail.confirmation_token) {
+            addToast('割譲の確認情報を取得できませんでした。再読み込みしてください', 'error');
+            return;
+          }
+          if (preview?.id === proposal.id && preview.confirmation_token !== detail.confirmation_token) {
+            addToast('対象が変わったため表示を更新しました。内容を確認して再度承認してください', 'info');
+            return;
+          }
+          setCessionConfirm({
+            kind: 'accept',
+            owner: cessionOwner(latest),
+            confirmationToken: detail.confirmation_token,
+            direction: detailDir,
+            proposalId: detail.id,
+            fromFactionId: detail.from_faction_id,
+            toFactionId: detail.to_faction_id,
+            mode: detail.mode,
+            cellCount: detail.active_cell_count,
+            coreCount: detail.active_core_count,
+            memberCount: detail.member_count,
+          });
+        } catch (err) {
+          if (!currentOfficer() || !cessionFetchGuardRef.current.isCurrent(proposal.id, fetchGen)) return;
+          addToast(err instanceof Error ? err.message : '割譲詳細の取得に失敗しました', 'error');
+          void forceRefreshMetadataRef.current();
+        } finally {
+          cessionBusyRef.current = false;
+          if (!unmountedRef.current) {
+            setCessionBusy(false);
+          }
+        }
+        return;
+      }
+      const fetchGen = cessionFetchGuardRef.current.begin(proposal.id);
+      try {
+        const detail = await api.getCessionProposal(proposal.id);
+        const latest = currentOfficer();
+        if (!latest || !cessionFetchGuardRef.current.isCurrent(proposal.id, fetchGen)) return;
+        const detailDir = normalizeCessionDirection(detail.direction ?? dir);
+        if (cessionPreviewRef.current?.id === proposal.id) {
+          cessionPreviewRef.current = detail;
+          setCessionPreview(detail);
+          requestOverlayRedraw();
+        }
+        setCessionConfirm({
+          kind: 'reject',
+          owner: cessionOwner(latest),
+          direction: detailDir,
+          proposalId: detail.id,
+          fromFactionId: detail.from_faction_id,
+          toFactionId: detail.to_faction_id,
+          mode: detail.mode,
+          cellCount: detail.active_cell_count,
+          coreCount: detail.active_core_count,
+          memberCount: detail.member_count,
+          isExpired: detail.active_cell_count === 0,
+        });
+      } catch (err) {
+        if (!currentOfficer() || !cessionFetchGuardRef.current.isCurrent(proposal.id, fetchGen)) return;
+        addToast(err instanceof Error ? err.message : '割譲詳細の取得に失敗しました', 'error');
+        void forceRefreshMetadataRef.current();
+      } finally {
+        cessionBusyRef.current = false;
+        if (!unmountedRef.current) {
+          setCessionBusy(false);
+        }
+      }
+    },
+    [addToast, factionMapRef, forceRefreshMetadataRef, requestOverlayRedraw, stateRef, unmountedRef]
+  );
+
+  const handleCancelCession = useCallback(
+    async (proposalId: number, direction?: CessionDirection) => {
+      if (cessionBusyRef.current) return;
+      const owner = stateRef.current.user;
+      const isRequest = normalizeCessionDirection(direction) === 'request';
+      cessionBusyRef.current = true;
+      setCessionBusy(true);
+      try {
+        if (!owner) return;
+        cessionFetchGuardRef.current.invalidateProposal(proposalId);
+        await api.cancelCession(proposalId, owner);
+        if (unmountedRef.current || !sameCessionViewer(owner, stateRef.current.user)) return;
+        addToast(isRequest ? '割譲要求を取り下げました' : '割譲提案を取り下げました', 'info');
+        if (cessionPreviewRef.current?.id === proposalId) {
+          cessionPreviewRef.current = null;
+          setCessionPreview(null);
+          requestOverlayRedraw();
+        }
+        await forceRefreshMetadataRef.current();
+      } catch (err) {
+        if (unmountedRef.current || !sameCessionViewer(owner, stateRef.current.user)) return;
+        addToast(
+          err instanceof Error
+            ? err.message
+            : isRequest
+              ? '割譲要求の取り下げに失敗しました'
+              : '割譲提案の取り下げに失敗しました',
+          'error'
+        );
+        void forceRefreshMetadataRef.current();
+      } finally {
+        cessionBusyRef.current = false;
+        if (!unmountedRef.current) {
+          setCessionBusy(false);
+        }
+      }
+    },
+    [addToast, forceRefreshMetadataRef, requestOverlayRedraw, stateRef, unmountedRef]
+  );
+
+  const confirmCessionAction = useCallback(async () => {
+    const confirmTarget = cessionConfirm;
+    if (!confirmTarget || cessionBusyRef.current) return;
+    const officer = stateRef.current.user;
+    if (!sameCessionViewer(confirmTarget.owner, officer)) {
+      resetCessionState();
+      addToast('セッションまたは所属勢力が変わりました。割譲案を作り直してください', 'error');
+      return;
+    }
+    const leader = Boolean(officer?.permissions.is_leader);
+    const vice = Boolean(officer?.permissions.is_vice_leader);
+    const allowed = confirmTarget.kind === 'propose'
+      ? canManageOutgoingCession(confirmTarget, leader, vice)
+      : confirmTarget.kind === 'accept'
+        ? canAcceptCession(confirmTarget, leader, vice)
+        : leader || vice;
+    if (!allowed || !officer || (confirmTarget.kind !== 'propose' &&
+        officer.faction_id !== (confirmTarget.direction === 'request'
+          ? confirmTarget.fromFactionId : confirmTarget.toFactionId))) {
+      setCessionConfirm(null);
+      addToast('所属勢力または割譲の操作権限が変更されました', 'error');
+      return;
+    }
+    cessionBusyRef.current = true;
+    setCessionBusy(true);
+    try {
+      if (confirmTarget.kind === 'propose') {
+        const curUser = stateRef.current.user;
+        const targetId = confirmTarget.targetFactionId;
+        if (!curUser || curUser.faction_id <= 0 || targetId <= 0) {
+          setCessionConfirm(null);
+          return;
+        }
+        const mode: CessionMode = confirmTarget.mode;
+        const spans = mode === 'all' ? undefined : confirmTarget.spans;
+        const targetName = factionMapRef.current.get(targetId)?.name ?? `勢力 #${targetId}`;
+        if (confirmTarget.direction === 'request') {
+          const res = await api.requestCession({
+            from_faction_id: targetId,
+            mode,
+            spans,
+          }, confirmTarget.owner);
+          if (unmountedRef.current || !sameCessionViewer(officer, stateRef.current.user)) return;
+          addToast(
+            res.mode === 'all'
+              ? `${targetName} に全領土の割譲（併合・${res.cell_count}マス）を要求しました`
+              : `${targetName} に領土割譲（${res.cell_count}マス）を要求しました`,
+            'success'
+          );
+        } else {
+          const res = await api.proposeCession({
+            target_faction_id: targetId,
+            mode,
+            spans,
+          }, confirmTarget.owner);
+          if (unmountedRef.current || !sameCessionViewer(officer, stateRef.current.user)) return;
+          addToast(
+            res.mode === 'all'
+              ? `${targetName} に全領土割譲（併合・${res.cell_count}マス）を提案しました`
+              : `${targetName} に領土割譲（${res.cell_count}マス）を提案しました`,
+            'success'
+          );
+        }
+        resetCessionState();
+        openFactionCessionModal();
+        await forceRefreshMetadataRef.current();
+      } else if (confirmTarget.kind === 'reject') {
+        const isRequest = confirmTarget.direction === 'request';
+        const res = await api.respondCession(confirmTarget.proposalId, {
+          accept: false,
+          expire_if_empty: confirmTarget.isExpired,
+        }, confirmTarget.owner);
+        if (unmountedRef.current || !sameCessionViewer(officer, stateRef.current.user)) return;
+        const partnerId = isRequest ? confirmTarget.toFactionId : confirmTarget.fromFactionId;
+        const partnerName =
+          factionMapRef.current.get(partnerId)?.name ?? `勢力 #${partnerId}`;
+        if (res.expired) {
+          addToast(
+            isRequest
+              ? '対象領土がすべて失われていたため割譲要求を取り消しました'
+              : '対象領土がすべて失われていたため割譲提案を取り消しました',
+            'info'
+          );
+        } else {
+          addToast(
+            isRequest
+              ? `${partnerName} からの割譲要求を却下しました`
+              : `${partnerName} からの割譲提案を却下しました`,
+            'info'
+          );
+        }
+        setCessionConfirm(null);
+        cessionFetchGuardRef.current.invalidateProposal(confirmTarget.proposalId);
+        if (cessionPreviewRef.current?.id === confirmTarget.proposalId) {
+          cessionPreviewRef.current = null;
+          setCessionPreview(null);
+          requestOverlayRedraw();
+        }
+        await forceRefreshMetadataRef.current();
+      } else {
+        const res = await api.respondCession(confirmTarget.proposalId, {
+          accept: true,
+          confirmation_token: confirmTarget.confirmationToken,
+        }, confirmTarget.owner);
+        if (unmountedRef.current || !sameCessionViewer(officer, stateRef.current.user)) return;
+        if (confirmTarget.direction === 'request') {
+          const toName =
+            factionMapRef.current.get(confirmTarget.toFactionId)?.name ??
+            `勢力 #${confirmTarget.toFactionId}`;
+          addToast(
+            res.is_annexation
+              ? `${toName} への併合要求を承認しました（${res.ceded_cells ?? confirmTarget.cellCount}マス割譲・${res.transferred_members ?? 0}人が移籍）`
+              : `${toName} へ領土（${res.ceded_cells ?? confirmTarget.cellCount}マス）を割譲しました`,
+            'success'
+          );
+        } else {
+          const fromName =
+            factionMapRef.current.get(confirmTarget.fromFactionId)?.name ??
+            `勢力 #${confirmTarget.fromFactionId}`;
+          addToast(
+            res.is_annexation
+              ? `${fromName} を併合しました（${res.ceded_cells ?? confirmTarget.cellCount}マス獲得・${res.transferred_members ?? 0}人移籍）`
+              : `${fromName} からの割譲（${res.ceded_cells ?? confirmTarget.cellCount}マス）を受け取りました`,
+            'success'
+          );
+        }
+        setCessionConfirm(null);
+        cessionPreviewRef.current = null;
+        setCessionPreview(null);
+        closeModal();
+        requestOverlayRedraw();
+        await forceRefreshMetadataRef.current();
+      }
+    } catch (err) {
+      if (unmountedRef.current || !sameCessionViewer(officer, stateRef.current.user)) return;
+      const fallbackMsg =
+        confirmTarget.kind === 'reject'
+          ? confirmTarget.direction === 'request'
+            ? '割譲要求の却下に失敗しました'
+            : '割譲提案の却下に失敗しました'
+          : '割譲操作に失敗しました';
+      addToast(err instanceof Error ? err.message : fallbackMsg, 'error');
+      setCessionConfirm(null);
+      void forceRefreshMetadataRef.current();
+    } finally {
+      cessionBusyRef.current = false;
+      if (!unmountedRef.current) {
+        setCessionBusy(false);
+      }
+    }
+  }, [
+    addToast,
+    cessionConfirm,
+    closeModal,
+    factionMapRef,
+    forceRefreshMetadataRef,
+    openFactionCessionModal,
+    requestOverlayRedraw,
+    resetCessionState,
+    stateRef,
+    unmountedRef,
+  ]);
+
+  const selectAllCessionTerritory = useCallback(() => {
+    const buf = buffersRef.current;
+    const isRequest = cessionEditDirectionRef.current === 'request';
+    const subjectFid = isRequest ? cessionTargetFactionIdRef.current : (user?.faction_id ?? 0);
+    if (!buf || subjectFid <= 0) return;
+    const snap = readRawCellsSnapshot(buf);
+    if (!snap.ok) {
+      addToast('盤面更新中のため領土を取得できませんでした', 'info');
+      return;
+    }
+    const allKeys = collectAllFactionCellKeys(
+      snap.value,
+      buf.boardWidth,
+      subjectFid,
+      buf.boardHeight
+    );
+    if (allKeys.size === 0) {
+      addToast(isRequest ? '相手勢力の領土がありません' : '自勢力の領土がありません', 'info');
+      return;
+    }
+    syncCessionSelectedKeys(allKeys);
+    playSelectSound();
+  }, [addToast, buffersRef, syncCessionSelectedKeys, user?.faction_id]);
+
+  const focusCessionSelectionOrFaction = useCallback(() => {
+    if (cessionSelectedSpansRef.current.length > 0) {
+      focusLogAreaSpansRef.current(cessionSelectedSpansRef.current);
+    } else if (cessionEditDirectionRef.current === 'request' && cessionTargetFactionIdRef.current > 0) {
+      focusFactionRef.current(cessionTargetFactionIdRef.current);
+    } else if (myFaction) {
+      focusFactionRef.current(myFaction.id);
+    }
+  }, [focusFactionRef, focusLogAreaSpansRef, myFaction]);
+
+  return {
+    cessionEditActive,
+    cessionEditActiveRef,
+    cessionEditDirection,
+    cessionEditDirectionRef,
+    cessionTargetFactionId,
+    setCessionTargetFactionId,
+    cessionTargetFactionIdRef,
+    requestAdjacentFactionIds,
+    requestAdjacentFactionIdSetRef,
+    cessionEditTool,
+    setCessionEditTool,
+    cessionEditToolRef,
+    cessionSpacePan,
+    setCessionSpacePan,
+    cessionSpacePanRef,
+    cessionSelectedKeys,
+    cessionSelectedKeysRef,
+    cessionSelectedSpansRef,
+    cessionRectDragRef,
+    cessionCellStrokeRef,
+    cessionEditEpochRef,
+    cessionPreview,
+    setCessionPreview,
+    cessionPreviewRef,
+    cessionBusy,
+    cessionBusyRef,
+    cessionConfirm,
+    openCessionProposeConfirm: (draft: Omit<Extract<CessionConfirmState, { kind: 'propose' }>, 'owner'>) => {
+      const owner = draftOwner.current;
+      if (!owner || !sameCessionViewer(owner, stateRef.current.user)) return;
+      setCessionConfirm({ ...draft, owner });
+    },
+    setCessionConfirm,
+    cancelPendingCessionPreview,
+    invalidateCessionProposal,
+    cessionIsAnnexationRef,
+    cessionSummary,
+    readRawCellsSnapshot,
+    syncCessionSelectedKeys,
+    resetCessionState,
+    exitCessionMode,
+    startCessionEdit,
+    inspectCessionProposal,
+    handleRespondCessionDirect,
+    handleCancelCession,
+    confirmCessionAction,
+    selectAllCessionTerritory,
+    focusCessionSelectionOrFaction,
+  };
+}
