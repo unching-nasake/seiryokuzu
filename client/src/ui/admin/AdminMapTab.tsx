@@ -609,24 +609,32 @@ export function AdminMapTab({
             </button>
           </div>
         </div>
-        <div class="preview-meta" style={{ marginBottom: '10px' }}>
-          <div>
-            保存先: <code>{dbBackupsInfo?.backup_dir ?? '--'}</code>
-          </div>
-          <div>
-            自動間隔:{' '}
-            <strong>
-              {dbBackupsInfo && dbBackupsInfo.interval_hours > 0
-                ? `${dbBackupsInfo.interval_hours} 時間ごと`
-                : '無効（手動のみ）'}
-            </strong>{' '}
-            / 保持世代上限:{' '}
-            <strong>
-              {dbBackupsInfo?.keep_count ?? '--'}
-              {dbBackupsInfo?.auto_prune_enabled === false ? '（自動削除無効・手動整理が必要）' : ''}
-            </strong>
-          </div>
+        <div role="status">
+          {dbBackupsLoading ? 'バックアップ情報を取得中…'
+            : dbBackupsError ? 'バックアップ情報の取得に失敗しました。一覧を更新してください。'
+            : !dbBackupsInfo ? 'バックアップ情報は未取得です。' : null}
+          {dbBackupsInfo && (dbBackupsError || dbBackupsLoading) && ' 以下は前回取得した情報です。'}
         </div>
+        {dbBackupsInfo && (
+          <div class="preview-meta" style={{ marginBottom: '10px' }}>
+            <div>
+              保存先: <code>{dbBackupsInfo.backup_dir ?? '--'}</code>
+            </div>
+            <div>
+              自動間隔:{' '}
+              <strong>
+                {dbBackupsInfo.interval_hours === 0
+                  ? '無効（手動のみ）'
+                  : `${dbBackupsInfo.interval_hours} 時間ごと`}
+              </strong>{' '}
+              / 保持世代上限:{' '}
+              <strong>
+                {dbBackupsInfo.keep_count ?? '--'}
+                {dbBackupsInfo.auto_prune_enabled === false ? '（自動削除無効・手動整理が必要）' : ''}
+              </strong>
+            </div>
+          </div>
+        )}
         {dbBackupsInfo?.auto_prune_enabled === false && (
           <div class="admin-alert" style={{ marginBottom: '10px' }}>
             自動世代整理は無効です（設定された保持世代上限は自動適用されません）:{' '}
@@ -665,7 +673,7 @@ export function AdminMapTab({
           </div>
         )}
         {!dbBackupsLoading && dbBackupsInfo && dbBackupsInfo.backups.length === 0 && (
-          <div class="admin-sub">バックアップファイルはまだ作成されていません。</div>
+          <div class="admin-sub">この環境で確認済みのバックアップは0件です。</div>
         )}
         {dbBackupsInfo && dbBackupsInfo.backups.length > 0 && (
           <div style={{ maxHeight: '220px', overflowY: 'auto', display: 'grid', gap: '6px' }}>
