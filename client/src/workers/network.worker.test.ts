@@ -248,6 +248,9 @@ describe('network.worker snapshot & cell diff sync', () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
+    mockSelf.postMessage.mockImplementation((msg: unknown, transfer?: Transferable[]) => {
+      posted.push(structuredClone(msg, { transfer }));
+    });
     // sizeMismatch 〜 resizeBuffers の間に届いた差分も保持される
     getSocket()!.onmessage!({
       data: buildCellDiffFrame(6n, [{ x: 3, y: 4, colorId: 9, factionId: 2 }]),
@@ -269,6 +272,7 @@ describe('network.worker snapshot & cell diff sync', () => {
       | { type: string; boardWidth: number; boardHeight: number; rawBytes: ArrayBuffer }
       | undefined;
     expect(ready?.boardWidth).toBe(actualSize);
+    expect(snapshotBytes.buffer.byteLength).toBe(0);
     expect(new Uint8Array(ready!.rawBytes)[1]).toBe(7);
     const diffs = posted.filter((m) => (m as { type?: string }).type === 'dirtyRectFallback');
     expect(diffs).toHaveLength(1);

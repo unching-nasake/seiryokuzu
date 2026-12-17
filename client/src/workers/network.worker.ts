@@ -394,7 +394,10 @@ function applySnapshotBytesAndFlushDiffs(
       snapshotGen: expectedSnapshotGen,
     });
   } else {
-    const rawCopy = rawCells.slice();
+    // fetch または退避から引き取った専有バッファだけを転送し、差分適用用の rawCells は保持する。
+    const rawTransfer = bytes.buffer instanceof ArrayBuffer && bytes.buffer !== rawCells.buffer &&
+      bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+      ? bytes.buffer : rawCells.slice().buffer;
     const gpuCopy = gpuTex.slice();
     self.postMessage(
       {
@@ -406,12 +409,12 @@ function applySnapshotBytesAndFlushDiffs(
         wsConnSeq: myConnSeq,
         authoritative,
         snapshotGen: expectedSnapshotGen,
-        rawBytes: rawCopy.buffer,
+        rawBytes: rawTransfer,
         gpuBytes: gpuCopy.buffer,
         assimilationRequiredTicks,
         maxLayers,
       },
-      [rawCopy.buffer, gpuCopy.buffer]
+      [rawTransfer, gpuCopy.buffer]
     );
   }
 
