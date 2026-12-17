@@ -1249,6 +1249,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overseas_minimum_preserves_zero_steps_and_capture_choices() {
+        use crate::board::{ActionKind, EvaluatedAction};
+        let state = AutoPaintAttackDiscountState::default().preview_step(1, 75).1;
+        let mut ev = EvaluatedAction {
+            kind: ActionKind::CaptureEnemyNormal, cost: 1, is_enclave: true,
+            target_faction: 2, custom_color: None,
+        };
+        assert_eq!(state.minimum_capture_cost(&ev, 75), 0);
+        let mut searches = 0;
+        for raw in [1, 2, 10, 100] {
+            ev.cost = raw;
+            let exact = state.preview_step(raw, 50).0;
+            let possible = state.minimum_capture_cost(&ev, 75) <= 1;
+            searches += usize::from(possible);
+            assert_eq!(possible && exact <= 1, exact <= 1);
+        }
+        assert!(searches < 4);
+        ev.kind = ActionKind::CaptureEnemyCore;
+        assert_eq!(state.minimum_capture_cost(&ev, 75), 100);
+    }
+
+    #[test]
     fn enclave_shortcut_requires_an_exhaustive_minimum() {
         let mut board = Board::from_terrain(100, 100, &vec![1; 10000]);
         board.cells[0].faction_id = 1;

@@ -493,6 +493,11 @@ fn run_targeted_expand(
                         return None;
                     }
                     if cfg.is_tick_budget_exceeded() { return None; }
+                    if discount_state.minimum_capture_cost(&ev, cfg.max_normal_discount_pct)
+                        > turn.budget.min(turn.remaining_ap)
+                    {
+                        return None;
+                    }
                     let _ = maybe_apply_auto_paint_attack_discount(
                         board_ref,
                         cx,

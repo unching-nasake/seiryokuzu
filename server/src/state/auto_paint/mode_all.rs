@@ -188,6 +188,11 @@ pub(super) fn run_all_mode_for_user(
                         if ev.target_faction == user.fid {
                             return None;
                         }
+                        if discount_state.minimum_capture_cost(&ev, cfg.max_normal_discount_pct)
+                            > max_cost_for_step.min(turn.remaining_ap)
+                        {
+                            return None;
+                        }
                         let _ = maybe_apply_auto_paint_attack_discount(
                             board_ref,
                             cx,
