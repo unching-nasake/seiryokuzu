@@ -112,12 +112,22 @@
 
   .mobile-quick-bar {
     display: flex;
+    max-width: 100%;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
   }
 
+  .ap-refill-time {
+    font-variant-numeric: tabular-nums;
+    color: #fef3c7;
+  }
+
   .ap-pill-compact {
-    padding: 3px 8px;
+    max-width: 100%;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 3px 6px;
     font-size: 11px;
   }
 

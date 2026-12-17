@@ -309,11 +309,13 @@ export function TickCountdown({
   phase,
   nextTickUnix,
   prefix,
+  compact,
   onResyncNeeded,
 }: {
   phase: SeasonPhase;
   nextTickUnix: number;
   prefix: string;
+  compact?: boolean;
   onResyncNeeded?: () => void;
 }) {
   const [countdown, setCountdown] = useState('--:--');
@@ -351,6 +353,10 @@ export function TickCountdown({
   }, [phase, nextTickUnix, onResyncNeeded]);
 
   if (phase !== 'active' || nextTickUnix <= 0) return null;
+  if (compact) {
+    if (countdown === '--:--' || countdown === '00:00') return null;
+    return <span class="ap-refill-time" aria-label={`次回AP補充まで ${countdown}`}>あと{countdown}</span>;
+  }
   return (
     <>
       {prefix}

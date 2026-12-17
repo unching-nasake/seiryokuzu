@@ -88,6 +88,19 @@ export function formatPhaseBadgeLabel(season: SeasonStatus, nowUnixSec?: number)
   return `開催中 (残り ${formatRemainingDuration(Math.max(0, totalMinutes))})`;
 }
 
+/** 初期表示の仮時刻や補充のない最終Tickは使わない。 */
+export function lowApRefillTime(season: SeasonStatus, ap: number, maxAp: number, now: number) {
+  const next = season.next_tick_unix;
+  const limit = season.effective_max_ap ?? maxAp;
+  if (
+    season.phase !== 'active' || !(limit > 0 && ap >= 0 && ap <= limit * 0.2) ||
+    !season.ap_config || !(season.ap_config.refill_min > 0) ||
+    !Number.isSafeInteger(next) || next <= now || season.max_ticks - season.tick_number <= 1 ||
+    (season.season_end_unix && next >= season.season_end_unix)
+  ) return null;
+  return next;
+}
+
 /** APピル用の補充頻度ツールチップ文字列を生成する */
 export function formatApRefillTooltip(
   season: SeasonStatus,
