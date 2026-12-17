@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { accessPeriods, accessTicks, accessWindow, historyNotice, summarize } from './AdminAccessTab';
+import { accessPeriods, accessTicks, accessWindow, historyNotice, resolveAccessEnd, summarize } from './AdminAccessTab';
 
 it('停止中の未計測と接続0人を別々の分として保持する', () => {
   const rows = accessWindow({ start_unix: 60, peaks: [2, null, 0] }, null);
@@ -43,4 +43,23 @@ it('長時間停止後に現在の1分しかない場合は履歴の範囲だけ
   expect(historyNotice(stats)).toBe('01/02 09:00 より前のデータはありません。');
   expect(accessPeriods(stats)[0].label).toContain('最大0人　計測1/1分');
   expect(historyNotice({ ...stats, peaks: Array(1440).fill(0) })).toBeNull();
+});
+
+it('過去の選択が失効して最新区間だけになったら、その後の更新も追従する', () => {
+  const stats = { start_unix: 86400, peaks: [0] };
+  const end = resolveAccessEnd(3600, stats.start_unix, accessPeriods(stats));
+  expect(end).toBeNull();
+  expect(accessWindow(stats, end).map(row => row.count)).toEqual([0]);
+  stats.peaks.push(3);
+  expect(accessWindow(stats, end).map(row => row.count)).toEqual([0, 3]);
+});
+
+it('選択の終了時刻が履歴の先頭に達したら、残っている最古の過去区間へ移る', () => {
+  const stats = { start_unix: 3600, peaks: Array.from({ length: 121 }, (_, i) => i) };
+  const periods = accessPeriods(stats);
+  const end = resolveAccessEnd(3600, stats.start_unix, periods);
+  expect(end).toBe(periods[2].end);
+  expect(accessWindow(stats, end).map(row => row.count)).toEqual([0]);
+  expect(resolveAccessEnd(7200, stats.start_unix, periods)).toBe(7200);
+  expect(resolveAccessEnd(null, stats.start_unix, periods)).toBeNull();
 });

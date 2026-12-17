@@ -46,6 +46,11 @@ export function accessPeriods(stats: Stats) {
   return periods;
 }
 
+export function resolveAccessEnd(end: number | null, start: number, periods: ReturnType<typeof accessPeriods>) {
+  if (end === null || end > start) return end;
+  return periods.length > 1 ? periods[periods.length - 1].end : null;
+}
+
 export function accessTicks(peaks: Stats['peaks']) {
   const max = Math.max(1, ...peaks.map(n => n ?? 0));
   const step = Math.ceil(max / 4);
@@ -88,16 +93,13 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
 
   const notice = stats && historyNotice(stats);
   const periods = stats ? accessPeriods(stats) : [];
-  const oldest = periods.at(-1)?.end;
-  const outside = stats && end !== null && end <= stats.start_unix;
-  const selected = outside ? oldest ?? null : end;
+  const selected = stats ? resolveAccessEnd(end, stats.start_unix, periods) : end;
   useEffect(() => {
-    if (outside && oldest !== undefined) {
+    if (selected !== end) {
       setExpired(true);
-      setEnd(oldest);
+      setEnd(selected);
     }
-  }, [outside, oldest]);
-
+  }, [selected, end]);
   const rows = stats ? accessWindow(stats, selected) : [];
   const first = rows[0];
   const last = rows.at(-1);
@@ -120,7 +122,8 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
         <>
           <p class="admin-sub">最終取得：{stats.fetched} JST</p>
           {notice && <p class="admin-sub">{notice}</p>}
-          {expired && <p role="status">表示期間が24時間の保持期限を過ぎたため、最古の閲覧可能区間に移動しました。</p>}
+          {expired && <p role="status">表示期間が24時間の保持期限を過ぎたため、
+            {selected === null ? '最新の追従に戻りました。' : '最古の閲覧可能区間に移動しました。'}</p>}
           <label>直近24時間の概要（新しい順）
             <select class="admin-tab" value={selected ?? ''} onChange={e => choose(Number(e.currentTarget.value) || null)}>
               {selected !== null && !periods.some(p => p.end === selected) &&
