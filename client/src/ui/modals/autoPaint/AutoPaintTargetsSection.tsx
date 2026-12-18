@@ -1,5 +1,5 @@
 import { useLiveVersion, type SubscribeLive } from '../../hooks/useLiveSignal';
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   AutoPaintTargetsSummary,
   calcAutoPaintRectArea,
@@ -157,6 +157,24 @@ export function AutoPaintTargetsSection({
     ? filteredCells
     : filteredCells.slice(0, DEFAULT_VISIBLE_CELLS_LIMIT);
 
+  const pickerRef = useRef<HTMLDivElement>(null);
+  const pickerTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const allCellsRef = useRef<HTMLButtonElement>(null);
+
+  useLayoutEffect(() => {
+    if (colorPickerTarget) {
+      pickerRef.current?.focus({ preventScroll: true });
+      pickerRef.current?.scrollIntoView({ block: 'start' });
+    } else if (pickerTriggerRef.current) {
+      const trigger = pickerTriggerRef.current;
+      pickerTriggerRef.current = null;
+      // 色変更で絞り込み対象から外れた場合は一覧の操作に戻す。
+      const destination = trigger.isConnected ? trigger : allCellsRef.current;
+      destination?.focus({ preventScroll: true });
+      destination?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [colorPickerTarget]);
+
   const activePickerColor: number | null = (() => {
     if (!colorPickerTarget) return null;
     if (colorPickerTarget.kind === 'newRect') return rectColor;
@@ -233,7 +251,11 @@ export function AutoPaintTargetsSection({
         class={`btn btn-sm auto-paint-color-btn ${isActive ? 'active' : ''}`}
         disabled={busy || isPhaseLocked}
         title={title ?? '色を選択'}
-        onClick={onClick}
+        aria-expanded={isActive}
+        onClick={(event) => {
+          pickerTriggerRef.current = event.currentTarget;
+          onClick();
+        }}
       >
         <span
           class="color-dot"
@@ -503,7 +525,13 @@ export function AutoPaintTargetsSection({
 
       {/* 共有カラーピッカー（スクロール枠の外側に展開） */}
       {colorPickerTarget && (
-        <div class="auto-paint-modal-color-picker">
+        <div
+          ref={pickerRef}
+          class="auto-paint-modal-color-picker"
+          role="group"
+          aria-label={activePickerTitle}
+          tabIndex={-1}
+        >
           <div class="auto-paint-modal-color-picker-head">
             <span>{activePickerTitle}</span>
             <div style={{ display: 'flex', gap: '4px' }}>
@@ -776,6 +804,7 @@ export function AutoPaintTargetsSection({
         {autoPaintTargets.cells.length > 0 && (
           <div class="auto-paint-cell-filter-row">
             <button
+              ref={allCellsRef}
               type="button"
               class={`btn btn-sm ${cellColorFilter === 'all' ? 'btn-primary' : ''}`}
               style={{ padding: '1px 7px', fontSize: '11px' }}
@@ -842,13 +871,18 @@ export function AutoPaintTargetsSection({
                       class="auto-paint-chip-color-btn"
                       disabled={busy || isPhaseLocked}
                       title="色を変更"
-                      onClick={() =>
+                      aria-expanded={
+                        colorPickerTarget?.kind === 'cell' &&
+                        colorPickerTarget.x === c.x && colorPickerTarget.y === c.y
+                      }
+                      onClick={(event) => {
+                        pickerTriggerRef.current = event.currentTarget;
                         setColorPickerTarget((prev) =>
                           prev?.kind === 'cell' && prev.x === c.x && prev.y === c.y
                             ? null
                             : { kind: 'cell', x: c.x, y: c.y }
-                        )
-                      }
+                        );
+                      }}
                     >
                       <span
                         class="color-dot"
