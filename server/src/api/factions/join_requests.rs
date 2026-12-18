@@ -279,7 +279,7 @@ pub async fn cancel_join_request(
 
     let req_row = match sqlx::query(
         r#"
-        SELECT jr.id, f.name AS faction_name, u.username
+        SELECT jr.id, f.name AS faction_name, u.username, u.faction_id AS actor_fid
         FROM faction_join_requests jr
         JOIN factions f ON f.id = jr.faction_id
         JOIN users u ON u.id = jr.user_id
@@ -300,6 +300,17 @@ pub async fn cancel_join_request(
         Err(e) => return api_internal_err("参加申請確認失敗", e),
     };
     let req_id: i64 = req_row.get("id");
+    if let Err(r) = verify_confirmed_actor(&headers, uid, req_row.get("actor_fid")) {
+        return r;
+    }
+    // 旧クライアントは確認情報を一切送らない。
+    if headers.contains_key("x-expected-request-id") || headers.contains_key("x-logout-id") {
+        let expected = headers.get("x-expected-request-id")
+            .and_then(|v| v.to_str().ok()?.parse::<i64>().ok());
+        if expected != Some(req_id) || !headers.contains_key("x-expected-user-id") {
+            return api_err(StatusCode::CONFLICT, "参加申請が変わりました。再確認してください");
+        }
+    }
     let faction_name: String = req_row.get("faction_name");
     let username: String = req_row.get("username");
 

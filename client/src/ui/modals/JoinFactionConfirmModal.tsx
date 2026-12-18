@@ -72,7 +72,7 @@ export function JoinFactionConfirmModal({
     setBusy(true);
     try {
       if (needsRequest && hasRequested) {
-        await api.cancelJoinRequest(faction.id);
+        await api.cancelJoinRequest(faction.id, user);
         onToast(`「${faction.name}」への参加申請を取り下げました`, 'info');
       } else if (needsRequest) {
         await api.requestJoinFaction(faction.id);
@@ -88,7 +88,7 @@ export function JoinFactionConfirmModal({
       }
     } catch (err) {
       onToast((err as Error).message, 'error');
-      if (err instanceof ApiError && (err.status === 404 || err.status === 409)) {
+      if (err instanceof ApiError && ([401, 404, 409].includes(err.status))) {
         void onRefresh().catch(() => {});
       }
     } finally {

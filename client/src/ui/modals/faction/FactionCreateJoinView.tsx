@@ -168,12 +168,12 @@ export function FactionCreateJoinView({
     busyRef.current = true;
     setBusy(true);
     try {
-      await api.cancelJoinRequest(factionId);
+      await api.cancelJoinRequest(factionId, user);
       onToast('参加申請を取り下げました', 'info');
       await onRefresh();
     } catch (err) {
       onToast((err as Error).message, 'error');
-      if (err instanceof ApiError && (err.status === 404 || err.status === 409)) {
+      if (err instanceof ApiError && ([401, 404, 409].includes(err.status))) {
         void onRefresh().catch(() => {});
       }
     } finally {

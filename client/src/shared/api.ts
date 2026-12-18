@@ -253,6 +253,13 @@ function actorHeaders(owner: ActorContext, options?: { allowUnaffiliated?: boole
   return { 'X-Logout-Id': owner.logout_id, 'X-Expected-Faction-Id': String(owner.faction_id) };
 }
 
+type ConfirmedActor = ActorContext & Pick<UserProfile, 'id'>;
+
+function confirmedHeaders(actor: ConfirmedActor, allowUnaffiliated = false) {
+  if (!actor.logout_id || !actor.id) throw new ApiError(409, '本人情報を再取得してから再確認してください');
+  return { ...actorHeaders(actor, { allowUnaffiliated }), 'X-Expected-User-Id': String(actor.id) };
+}
+
 function cessionHeaders(owner: ActorContext) {
   if (!owner.logout_id || owner.faction_id <= 0) throw new Error('セッションと所属勢力を再確認してください');
   return { 'X-Logout-Id': owner.logout_id, 'X-Expected-Faction-Id': String(owner.faction_id) };
@@ -394,10 +401,14 @@ export const api = {
     request<{ ok: boolean }>(`/api/factions/${id}/join-request`, {
       method: 'POST',
     }),
-  cancelJoinRequest: (id: number) =>
-    request<{ ok: boolean }>(`/api/factions/${id}/join-request`, {
+  cancelJoinRequest: (id: number, user: UserProfile) => {
+    const requestId = user.outgoing_join_request_ids?.[id];
+    if (!requestId) throw new ApiError(409, '参加申請を再取得してから再確認してください');
+    return request<{ ok: boolean }>(`/api/factions/${id}/join-request`, {
       method: 'DELETE',
-    }),
+      headers: { ...confirmedHeaders(user, true), 'X-Expected-Request-Id': String(requestId) },
+    });
+  },
   acceptJoinRequest: (factionId: number, requestId: number) =>
     request<{ ok: boolean }>(`/api/factions/${factionId}/join-requests/${requestId}/accept`, {
       method: 'POST',
