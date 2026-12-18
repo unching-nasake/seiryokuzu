@@ -1,3 +1,4 @@
+import type { useManualTargets } from './useManualTargets';
 import { useLiveVersion, type SubscribeLive } from '../../hooks/useLiveSignal';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import {
@@ -9,7 +10,6 @@ import {
   MAX_AUTO_PAINT_RECTS,
   MAX_AUTO_PAINT_TOTAL_CELLS,
   reorderAutoPaintRect,
-  upsertAutoPaintRect,
 } from '../../../shared/autoPaint';
 import {
   AutoPaintDraft,
@@ -29,12 +29,6 @@ export type ColorPickerTarget =
 
 type CellColorFilter = 'all' | 'faction' | number;
 
-const parseIntInput = (raw: string): number | '' => {
-  if (raw === '') return '';
-  const n = Number(raw);
-  return Number.isFinite(n) ? Math.trunc(n) : '';
-};
-
 export interface AutoPaintTargetsSectionProps {
   autoPaintTargets: AutoPaintTargets;
   setAutoPaintTargets: (
@@ -51,8 +45,8 @@ export interface AutoPaintTargetsSectionProps {
   autoPaintTargetLayers: number;
   factionColorId: number;
   canRecolor: boolean;
-  boardWidth: number;
-  boardHeight: number;
+  manual: ReturnType<typeof useManualTargets>;
+  onBulkDelete: (targets: AutoPaintTargets) => void;
   recentColors: number[];
   busy: boolean;
   isPhaseLocked: boolean;
@@ -70,7 +64,6 @@ export interface AutoPaintTargetsSectionProps {
   onFocusAutoPaintRect?: (rect: AutoPaintRect, index?: number) => void;
   onFocusAutoPaintCell?: (cell: { x: number; y: number }) => void;
   onSyncDraftIfDirty: () => void;
-  onToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
 }
 
 /** 自動塗りモーダル内の範囲モード管理セクション（マップ選択・共有パレット・矩形/個別マス管理） */
@@ -83,8 +76,8 @@ export function AutoPaintTargetsSection({
   autoPaintTargetLayers,
   factionColorId,
   canRecolor,
-  boardWidth,
-  boardHeight,
+  manual,
+  onBulkDelete,
   recentColors,
   busy,
   isPhaseLocked,
@@ -96,19 +89,14 @@ export function AutoPaintTargetsSection({
   onFocusAutoPaintRect,
   onFocusAutoPaintCell,
   onSyncDraftIfDirty,
-  onToast,
+
 }: AutoPaintTargetsSectionProps) {
-  const [rectX1, setRectX1] = useState<number | ''>('');
-  const [rectY1, setRectY1] = useState<number | ''>('');
-  const [rectX2, setRectX2] = useState<number | ''>('');
-  const [rectY2, setRectY2] = useState<number | ''>('');
-  const [rectColor, setRectColor] = useState<number | null>(null);
-  const [cellX, setCellX] = useState<number | ''>('');
-  const [cellY, setCellY] = useState<number | ''>('');
-  const [cellColor, setCellColor] = useState<number | null>(null);
+  const { fields, setField, rectColor, cellColor, setRectColor, setCellColor,
+    pendingRect, pendingCell, add } = manual;
   const [cellColorFilter, setCellColorFilter] = useState<CellColorFilter>('all');
   const [showAllCells, setShowAllCells] = useState<boolean>(false);
 
+  const hasPending = pendingRect || pendingCell;
   const rectAreaTotal = useMemo(
     () => calcAutoPaintRectsArea(autoPaintTargets.rects),
     [autoPaintTargets.rects]
@@ -182,7 +170,7 @@ export function AutoPaintTargetsSection({
   })();
 
   const applyPickedColor = (cid: number | null) => {
-    if (!colorPickerTarget) return;
+    if (!colorPickerTarget || busy || isPhaseLocked) return;
     if (cid !== null) {
       onRecordRecentColor?.(cid);
     }
@@ -248,122 +236,6 @@ export function AutoPaintTargetsSection({
     );
   };
 
-  const maxCoordX = Math.max(0, boardWidth - 1);
-  const maxCoordY = Math.max(0, boardHeight - 1);
-
-  const handleAddManualRect = () => {
-    if (rectX1 === '' || rectY1 === '' || rectX2 === '' || rectY2 === '') {
-      onToast('矩形範囲の4座標（x1, y1, x2, y2）を入力してください', 'error');
-      return;
-    }
-    const x1 = Math.min(rectX1, rectX2);
-    const x2 = Math.max(rectX1, rectX2);
-    const y1 = Math.min(rectY1, rectY2);
-    const y2 = Math.max(rectY1, rectY2);
-    if (x1 < 0 || y1 < 0 || x2 > maxCoordX || y2 > maxCoordY) {
-      onToast(
-        maxCoordX === maxCoordY
-          ? `座標は 0〜${maxCoordX} の範囲で指定してください`
-          : `座標は X: 0〜${maxCoordX}, Y: 0〜${maxCoordY} の範囲で指定してください`,
-        'error'
-      );
-      return;
-    }
-    const newRect: AutoPaintRect = {
-      x1,
-      y1,
-      x2,
-      y2,
-      ...(rectColor !== null ? { color_id: rectColor } : {}),
-    };
-    const upsertRes = upsertAutoPaintRect(autoPaintTargets.rects, newRect);
-    if (upsertRes.status !== 'added') {
-      if (upsertRes.status === 'unchanged') {
-        onToast('同じ矩形範囲がすでに登録されています', 'info');
-        return;
-      }
-      setAutoPaintTargets((prev) => ({
-        ...prev,
-        rects: upsertRes.rects,
-      }));
-      if (upsertRes.movedToFront) {
-        setColorPickerTarget((prev) => (prev?.kind === 'rect' ? null : prev));
-      }
-      onToast(
-        upsertRes.movedToFront
-          ? '既存の矩形範囲を最前面へ移動し更新しました'
-          : '既存の矩形範囲の色を更新しました',
-        'success'
-      );
-      return;
-    }
-    if (autoPaintTargets.rects.length >= MAX_AUTO_PAINT_RECTS) {
-      onToast(`矩形範囲は最大 ${MAX_AUTO_PAINT_RECTS} 件まで指定できます`, 'error');
-      return;
-    }
-    const nextTotalArea = rectAreaTotal + (x2 - x1 + 1) * (y2 - y1 + 1);
-    if (nextTotalArea > MAX_AUTO_PAINT_TOTAL_CELLS) {
-      onToast(
-        `矩形範囲の合計面積は最大 ${MAX_AUTO_PAINT_TOTAL_CELLS.toLocaleString()} マスまで指定できます`,
-        'error'
-      );
-      return;
-    }
-    setAutoPaintTargets((prev) => ({
-      ...prev,
-      rects: [...prev.rects, newRect],
-    }));
-    setRectX1('');
-    setRectY1('');
-    setRectX2('');
-    setRectY2('');
-  };
-
-  const handleAddManualCell = () => {
-    if (cellX === '' || cellY === '') {
-      onToast('個別マスの座標（x, y）を入力してください', 'error');
-      return;
-    }
-    if (cellX < 0 || cellY < 0 || cellX > maxCoordX || cellY > maxCoordY) {
-      onToast(
-        maxCoordX === maxCoordY
-          ? `座標は 0〜${maxCoordX} の範囲で指定してください`
-          : `座標は X: 0〜${maxCoordX}, Y: 0〜${maxCoordY} の範囲で指定してください`,
-        'error'
-      );
-      return;
-    }
-    const newCell = {
-      x: cellX,
-      y: cellY,
-      ...(cellColor !== null ? { color_id: cellColor } : {}),
-    };
-    const existingIdx = autoPaintTargets.cells.findIndex((c) => c.x === cellX && c.y === cellY);
-    if (existingIdx >= 0) {
-      const prevColor = autoPaintTargets.cells[existingIdx].color_id ?? null;
-      if (prevColor === cellColor) {
-        onToast(`(${cellX}, ${cellY}) はすでに登録されています`, 'info');
-        return;
-      }
-      setAutoPaintTargets((prev) => ({
-        ...prev,
-        cells: prev.cells.map((c, i) => (i === existingIdx ? newCell : c)),
-      }));
-      onToast(`(${cellX}, ${cellY}) の色を更新しました`, 'success');
-      return;
-    }
-    if (autoPaintTargets.cells.length >= MAX_AUTO_PAINT_CELLS) {
-      onToast(`個別マスは最大 ${MAX_AUTO_PAINT_CELLS} 件まで指定できます`, 'error');
-      return;
-    }
-    setAutoPaintTargets((prev) => ({
-      ...prev,
-      cells: [...prev.cells, newCell],
-    }));
-    setCellX('');
-    setCellY('');
-  };
-
   const areaColor =
     rectAreaTotal > MAX_AUTO_PAINT_TOTAL_CELLS
       ? '#fca5a5'
@@ -380,7 +252,7 @@ export function AutoPaintTargetsSection({
           <button
             type="button"
             class="btn btn-sm btn-primary"
-            disabled={busy || isPhaseLocked || timelapseMode || !onStartMapSelectAutoPaint}
+            disabled={hasPending || busy || isPhaseLocked || timelapseMode || !onStartMapSelectAutoPaint}
             title={timelapseMode ? 'タイムラプス再生中はマップ上で範囲を編集できません（再生を終了してください）' : undefined}
             onClick={() => {
               onStartMapSelectAutoPaint?.({
@@ -395,7 +267,7 @@ export function AutoPaintTargetsSection({
           <button
             type="button"
             class="btn btn-sm"
-            disabled={busy || isPhaseLocked || timelapseMode || !onStartMapSelectAutoPaint}
+            disabled={hasPending || busy || isPhaseLocked || timelapseMode || !onStartMapSelectAutoPaint}
             title={
               timelapseMode
                 ? 'タイムラプス再生中はマップ上で範囲を編集できません（再生を終了してください）'
@@ -412,8 +284,10 @@ export function AutoPaintTargetsSection({
               );
             }}
           >
-            自領土をキャプチャ
+            自領土の範囲と色を取り込む
           </button>
+          {hasPending && <small>マップへ移動する前に、未追加の座標を追加するか空にしてください。</small>}
+          <small>選んだ範囲内の自領土だけを取り込みます。重ね塗りの層数は含みません。</small>
           <span style={{ fontSize: '11.5px', color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
             矩形 {autoPaintTargets.rects.length}/{MAX_AUTO_PAINT_RECTS} ·{' '}
             <span style={{ color: areaColor }}>
@@ -429,7 +303,7 @@ export function AutoPaintTargetsSection({
             disabled={busy || isPhaseLocked}
             onClick={() => {
               setColorPickerTarget(null);
-              setAutoPaintTargets({ rects: [], cells: [] });
+              onBulkDelete({ rects: [], cells: [] });
             }}
           >
             すべてクリア
@@ -636,6 +510,7 @@ export function AutoPaintTargetsSection({
                         type="button"
                         class="btn btn-sm"
                         style={{ padding: '2px 6px', fontSize: '11px' }}
+                        disabled={hasPending || busy}
                         onClick={() => {
                           onSyncDraftIfDirty();
                           onFocusAutoPaintRect(r, idx);
@@ -676,47 +551,48 @@ export function AutoPaintTargetsSection({
             矩形範囲は未指定です。
           </div>
         )}
+        <small>{pendingRect && <strong>未追加 · </strong>}「範囲追加」を押すまで対象に含まれません。</small>
         <div class="auto-paint-coord-row">
           <input
-            type="number"
+            type="text"
+            inputMode="numeric"
             class="input"
+            aria-label="範囲 x1"
             placeholder="x1"
-            min={0}
-            max={maxCoordX}
             disabled={busy || isPhaseLocked}
-            value={rectX1}
-            onInput={(e) => setRectX1(parseIntInput((e.target as HTMLInputElement).value))}
+            value={fields.x1}
+            onInput={(e) => setField('x1', e.currentTarget.value)}
           />
           <input
-            type="number"
+            type="text"
+            inputMode="numeric"
             class="input"
+            aria-label="範囲 y1"
             placeholder="y1"
-            min={0}
-            max={maxCoordY}
             disabled={busy || isPhaseLocked}
-            value={rectY1}
-            onInput={(e) => setRectY1(parseIntInput((e.target as HTMLInputElement).value))}
+            value={fields.y1}
+            onInput={(e) => setField('y1', e.currentTarget.value)}
           />
           <span>〜</span>
           <input
-            type="number"
+            type="text"
+            inputMode="numeric"
             class="input"
+            aria-label="範囲 x2"
             placeholder="x2"
-            min={0}
-            max={maxCoordX}
             disabled={busy || isPhaseLocked}
-            value={rectX2}
-            onInput={(e) => setRectX2(parseIntInput((e.target as HTMLInputElement).value))}
+            value={fields.x2}
+            onInput={(e) => setField('x2', e.currentTarget.value)}
           />
           <input
-            type="number"
+            type="text"
+            inputMode="numeric"
             class="input"
+            aria-label="範囲 y2"
             placeholder="y2"
-            min={0}
-            max={maxCoordY}
             disabled={busy || isPhaseLocked}
-            value={rectY2}
-            onInput={(e) => setRectY2(parseIntInput((e.target as HTMLInputElement).value))}
+            value={fields.y2}
+            onInput={(e) => setField('y2', e.currentTarget.value)}
           />
           {renderColorButton(
             rectColor,
@@ -731,7 +607,7 @@ export function AutoPaintTargetsSection({
             type="button"
             class="btn btn-sm"
             disabled={busy || isPhaseLocked}
-            onClick={handleAddManualRect}
+            onClick={() => add('rect')}
           >
             範囲追加
           </button>
@@ -757,14 +633,14 @@ export function AutoPaintTargetsSection({
               style={{ padding: '1px 6px', fontSize: '11px' }}
               disabled={busy || isPhaseLocked}
               onClick={() => {
-                setAutoPaintTargets((prev) => ({
-                  ...prev,
-                  cells: prev.cells.filter((c) =>
+                onBulkDelete({
+                  ...autoPaintTargets,
+                  cells: autoPaintTargets.cells.filter((c) =>
                     cellColorFilter === 'faction'
                       ? typeof c.color_id === 'number'
                       : c.color_id !== cellColorFilter
                   ),
-                }));
+                });
                 setColorPickerTarget((prev) => (prev?.kind === 'cell' ? null : prev));
               }}
             >
@@ -868,6 +744,7 @@ export function AutoPaintTargetsSection({
                         class="auto-paint-chip-focus-btn"
                         title={`(${c.x}, ${c.y}) へ移動`}
                         aria-label={`(${c.x},${c.y})へ移動`}
+                        disabled={hasPending || busy}
                         onClick={() => {
                           onSyncDraftIfDirty();
                           onFocusAutoPaintCell({ x: c.x, y: c.y });
@@ -920,26 +797,27 @@ export function AutoPaintTargetsSection({
             個別マスは未指定です。
           </div>
         )}
+        <small>{pendingCell && <strong>未追加 · </strong>}「マス追加」を押すまで対象に含まれません。</small>
         <div class="auto-paint-coord-row">
           <input
-            type="number"
+            type="text"
+            inputMode="numeric"
             class="input"
+            aria-label="マス x"
             placeholder="x"
-            min={0}
-            max={maxCoordX}
             disabled={busy || isPhaseLocked}
-            value={cellX}
-            onInput={(e) => setCellX(parseIntInput((e.target as HTMLInputElement).value))}
+            value={fields.x}
+            onInput={(e) => setField('x', e.currentTarget.value)}
           />
           <input
-            type="number"
+            type="text"
+            inputMode="numeric"
             class="input"
+            aria-label="マス y"
             placeholder="y"
-            min={0}
-            max={maxCoordY}
             disabled={busy || isPhaseLocked}
-            value={cellY}
-            onInput={(e) => setCellY(parseIntInput((e.target as HTMLInputElement).value))}
+            value={fields.y}
+            onInput={(e) => setField('y', e.currentTarget.value)}
           />
           {renderColorButton(
             cellColor,
@@ -954,7 +832,7 @@ export function AutoPaintTargetsSection({
             type="button"
             class="btn btn-sm"
             disabled={busy || isPhaseLocked}
-            onClick={handleAddManualCell}
+            onClick={() => add('cell')}
           >
             マス追加
           </button>

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useManualTargets } from './modals/autoPaint/useManualTargets';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useModalFocusTrap } from './useModalFocusTrap';
 import { TargetLayerPickerPanel } from './TargetLayerPicker';
 import { AutoPaintApSection } from './modals/autoPaint/AutoPaintApSection';
@@ -188,6 +189,49 @@ export function AutoPaintModal({
   const latestUserRef = useRef<UserProfile | null>(user);
   latestUserRef.current = user;
   useModalFocusTrap(cardRef);
+  const [undo, setUndo] = useState<{ before: AutoPaintTargets; after: AutoPaintTargets } | null>(null);
+  const [result, setResult] = useState<'success' | 'failure' | null>(null);
+  const [prompt, setPrompt] = useState<'保存' | '閉じる' | '通常に切替' | null>(null);
+  const manual = useManualTargets(autoPaintTargets, propBoardWidth, propBoardHeight, next => {
+    setColorPickerTarget(null);
+    setAutoPaintTargets(next);
+  }, onToast);
+  const pending = manual.pendingRect || manual.pendingCell;
+  const clearFeedback = () => {
+    setResult(null);
+    setPrompt(null);
+  };
+  const returnButtonRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (prompt) returnButtonRef.current?.focus?.();
+  }, [prompt]);
+  // サーバー同期で入力中の座標欄が閉じないようにする。
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
+
+  useEffect(() => {
+    // 対象編集は配列を直接変更しないので、削除直後の参照に限って復元できる。
+    if (undo && undo.after !== autoPaintTargets) setUndo(null);
+  }, [undo, autoPaintTargets]);
+
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    const backdrop = cardRef.current?.parentElement;
+    if (!viewport || !backdrop) return;
+    const adjust = () => {
+      backdrop.style.top = viewport.offsetTop + 'px';
+      backdrop.style.height = viewport.height + 'px';
+      const active = document.activeElement;
+      if (active && backdrop.contains(active)) active.scrollIntoView({ block: 'nearest' });
+    };
+    adjust();
+    viewport.addEventListener('resize', adjust);
+    viewport.addEventListener('scroll', adjust);
+    return () => {
+      viewport.removeEventListener('resize', adjust);
+      viewport.removeEventListener('scroll', adjust);
+    };
+  }, []);
 
   const myFactionId = user?.faction_id ?? 0;
   const factionColorId = myFaction?.color_id ?? 0;
@@ -335,7 +379,7 @@ export function AutoPaintModal({
       ) {
         setAutoPaintReserveAp(savedBaseline.reserve_ap);
       }
-      if (curForm.mode === prevBase.mode && !dirtyFieldsRef.current.has('mode')) {
+      if (!pendingRef.current && curForm.mode === prevBase.mode && !dirtyFieldsRef.current.has('mode')) {
         setAutoPaintMode(savedBaseline.mode);
       }
       if (
@@ -489,8 +533,8 @@ export function AutoPaintModal({
 
   useEffect(() => {
     if (!modalDirtyRef) return;
-    modalDirtyRef.current = hasUnsavedChanges || autoPaintReserveAp === '';
-  }, [modalDirtyRef, hasUnsavedChanges, autoPaintReserveAp]);
+    modalDirtyRef.current = pending || hasUnsavedChanges || autoPaintReserveAp === '';
+  }, [modalDirtyRef, pending, hasUnsavedChanges, autoPaintReserveAp]);
 
   useEffect(() => {
     return () => {
@@ -500,11 +544,11 @@ export function AutoPaintModal({
     };
   }, [modalDirtyRef]);
 
-  const snapshotDraft = (): AutoPaintDraft => ({
+  const snapshotDraft = (targets = currentDraft.targets): AutoPaintDraft => ({
     ...currentDraft,
     editBase: editBaseRef.current,
     baseVersion: editBaseVersionRef.current,
-    targets: cloneAutoPaintTargets(currentDraft.targets),
+    targets: cloneAutoPaintTargets(targets),
   });
 
   const syncDraftIfDirty = () => {
@@ -515,13 +559,13 @@ export function AutoPaintModal({
     }
   };
 
-  const handleCloseWithDraftProtection = () => {
+  const closeWithTargets = (targets: AutoPaintTargets) => {
     if (busy) {
       onClose();
       return;
     }
-    if (user && myFactionId > 0 && !isPhaseLocked && allowAutoPaint && hasUnsavedChanges) {
-      onSyncDraftAutoPaint?.(snapshotDraft());
+    if (user && myFactionId > 0 && !isPhaseLocked && allowAutoPaint && (hasUnsavedChanges || targets !== autoPaintTargets)) {
+      onSyncDraftAutoPaint?.(snapshotDraft(targets));
       onToast('未保存の自動塗り設定を下書きとして保持しました', 'info');
     } else if (!hasUnsavedChanges && draftAutoPaint) {
       onClearDraftAutoPaint?.();
@@ -529,8 +573,23 @@ export function AutoPaintModal({
     onClose();
   };
 
+  const handleCloseWithDraftProtection = () => {
+    if (pending) setPrompt('閉じる');
+    else closeWithTargets(autoPaintTargets);
+  };
+
+  const returnToInput = () => {
+    setPrompt(null);
+    const key = manual.focusKey();
+    cardRef.current?.querySelector?.<HTMLInputElement>('input[placeholder="' + key + '"]')?.focus();
+  };
+
   const latestEscapeHandlerRef = useRef<() => void>(() => {});
   latestEscapeHandlerRef.current = () => {
+    if (prompt && pending) {
+      returnToInput();
+      return;
+    }
     if (layerPickerOpen) {
       setLayerPickerOpen(false);
       return;
@@ -551,6 +610,11 @@ export function AutoPaintModal({
   }, [closeHandlerRef]);
 
   const handleDiscardChanges = () => {
+    setResult(null);
+    manual.clear();
+    manual.setCellColor(null);
+    manual.setRectColor(null);
+    setUndo(null);
     setAutoPaintEnabled(savedBaseline.enabled);
     setAutoPaintPct(savedBaseline.pct);
     setAutoPaintApMode(savedBaseline.ap_mode);
@@ -587,6 +651,7 @@ export function AutoPaintModal({
       targets.rects.length === 0 &&
       targets.cells.length === 0
     ) {
+      setResult('failure');
       onToast(
         '範囲モードで自動塗りを有効にするには、対象の範囲またはマスを1つ以上指定してください',
         'error'
@@ -676,6 +741,8 @@ export function AutoPaintModal({
       return true;
     };
     busyRef.current = true;
+    setUndo(null);
+    setResult(null);
     setBusy(true);
     try {
       const res = await api.updateAutoPaint(patchPayload, { clientId: clientInstanceId });
@@ -694,6 +761,7 @@ export function AutoPaintModal({
         !autoPaintModalSaveIdRef ||
         autoPaintModalSaveIdRef.current === saveId;
       if (mountedRef.current && isLatestModalSave && !isStaleResponse) {
+        setResult('success');
         setAutoPaintEnabled(res.auto_paint_enabled);
         setAutoPaintPct(normalizeAutoPaintPct(res.auto_paint_pct));
         setAutoPaintApMode(res.auto_paint_ap_mode === 'reserve' ? 'reserve' : 'ratio');
@@ -753,6 +821,7 @@ export function AutoPaintModal({
       if (!isSameSaveSession()) {
         return;
       }
+      if (mountedRef.current) setResult('failure');
       if (err instanceof ApiError && err.status === 409) {
         void onRefresh().catch(() => {});
       }
@@ -763,11 +832,36 @@ export function AutoPaintModal({
     }
   };
 
+  const save = (targets: AutoPaintTargets) => {
+    void handleSaveAutoPaint(autoPaintEnabled, autoPaintPct, autoPaintApMode,
+      effectiveReserveAp, autoPaintMode, autoPaintTargetLayers, targets);
+  };
+  const editable = Boolean(user && myFactionId > 0 && allowAutoPaint && !isPhaseLocked && !busy);
+  const switchToAll = () => {
+    setColorPickerTarget(null);
+    manual.setRectColor(null);
+    manual.setCellColor(null);
+    setAutoPaintMode('all');
+  };
+  const resolvePrompt = (add: boolean) => {
+    if (!editable && (add || prompt !== '閉じる')) return;
+    const targets = add ? manual.add('both') : autoPaintTargets;
+    if (!targets) {
+      returnToInput();
+      return;
+    }
+    if (!add) manual.clear();
+    setPrompt(null);
+    if (prompt === '保存') save(targets);
+    if (prompt === '閉じる') closeWithTargets(targets);
+    if (prompt === '通常に切替') switchToAll();
+  };
+
   return (
-    <div class="modal-backdrop" onClick={handleCloseWithDraftProtection}>
+    <div class="modal-backdrop auto-paint-backdrop" onClick={handleCloseWithDraftProtection}>
       <div
         ref={cardRef}
-        class="modal-card"
+        class="modal-card auto-paint-card"
         role="dialog"
         aria-modal="true"
         aria-labelledby="auto-paint-modal-title"
@@ -781,6 +875,7 @@ export function AutoPaintModal({
           </button>
         </div>
 
+        <div class="auto-paint-scroll" onInput={clearFeedback} onClick={() => setResult(null)}>
         {isPhaseLocked && (
           <div
             style={{
@@ -915,7 +1010,7 @@ export function AutoPaintModal({
                       <span class="auto-paint-enable-card-title">
                         <span>自動塗り</span>
                         <span class={`auto-paint-enable-pill ${autoPaintEnabled ? 'is-on' : 'is-off'}`}>
-                          {autoPaintEnabled ? 'ON' : 'OFF'}
+                          {autoPaintEnabled !== savedBaseline.enabled && '保存後 '}{autoPaintEnabled ? 'ON' : 'OFF'}
                         </span>
                       </span>
                       <span class="auto-paint-enable-card-desc">
@@ -987,7 +1082,7 @@ export function AutoPaintModal({
                         type="button"
                         class={`btn btn-sm ${autoPaintMode === 'all' ? 'btn-primary' : ''}`}
                         disabled={busy || isPhaseLocked}
-                        onClick={() => setAutoPaintMode('all')}
+                        onClick={() => pending ? setPrompt('通常に切替') : switchToAll()}
                       >
                         通常
                       </button>
@@ -997,7 +1092,7 @@ export function AutoPaintModal({
                         disabled={busy || isPhaseLocked}
                         onClick={() => setAutoPaintMode('targeted')}
                       >
-                        範囲
+                        指定範囲・マスだけ
                       </button>
                     </div>
                   </div>
@@ -1031,8 +1126,11 @@ export function AutoPaintModal({
                       autoPaintTargetLayers={autoPaintTargetLayers}
                       factionColorId={factionColorId}
                       canRecolor={Boolean(user.permissions.can_recolor)}
-                      boardWidth={propBoardWidth}
-                      boardHeight={propBoardHeight}
+                      manual={manual}
+                      onBulkDelete={after => {
+                        setUndo({ before: autoPaintTargets, after });
+                        setAutoPaintTargets(after);
+                      }}
                       recentColors={recentColors}
                       busy={busy}
                       isPhaseLocked={isPhaseLocked}
@@ -1046,7 +1144,6 @@ export function AutoPaintModal({
                       onFocusAutoPaintRect={onFocusAutoPaintRect}
                       onFocusAutoPaintCell={onFocusAutoPaintCell}
                       onSyncDraftIfDirty={syncDraftIfDirty}
-                      onToast={onToast}
                     />
                   )}
 
@@ -1080,58 +1177,47 @@ export function AutoPaintModal({
                         <span>マップ上に自動塗り範囲を表示</span>
                       </label>
                     )}
-                    <div
-                      style={{
-                        display: 'flex',
-                        gap: '8px',
-                        alignItems: 'center',
-                        flexWrap: 'wrap',
-                        marginLeft: 'auto',
-                      }}
-                    >
-                      {hasUnsavedChanges && (
-                        <>
-                          <span style={{ fontSize: '11px', color: '#fde047' }}>
-                            未保存の変更があります
-                          </span>
-                          <button
-                            type="button"
-                            class="btn btn-sm"
-                            disabled={busy}
-                            onClick={handleDiscardChanges}
-                          >
-                            変更を破棄
-                          </button>
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        class="btn btn-primary btn-sm"
-                        disabled={busy || isPhaseLocked}
-                        onClick={() => {
-                          const normalizedReserve = normalizeAutoPaintReserveAp(effectiveReserveAp);
-                          setAutoPaintReserveAp(normalizedReserve);
-                          void handleSaveAutoPaint(
-                            autoPaintEnabled,
-                            autoPaintPct,
-                            autoPaintApMode,
-                            normalizedReserve,
-                            autoPaintMode,
-                            autoPaintTargetLayers,
-                            autoPaintTargets,
-                            autoPaintStrategy,
-                            autoPaintStrategyFactionId
-                          );
-                        }}
-                      >
-                        設定保存
-                      </button>
-                    </div>
                   </div>
                 </div>
               )}
             </div>
           </>
+        )}
+        </div>
+        {prompt && pending ? (
+          <div class="auto-paint-footer" role="group" aria-label="未追加の座標">
+            <span role="alert">未追加の座標があります（{prompt}）</span>
+            <button type="button" class="btn btn-primary btn-sm" disabled={!editable}
+              onClick={() => resolvePrompt(true)}>追加して{prompt}</button>
+            <button type="button" class="btn btn-sm" ref={returnButtonRef} onClick={returnToInput}>入力に戻る</button>
+            <button type="button" class="btn btn-sm" disabled={!editable && prompt !== '閉じる'}
+              onClick={() => resolvePrompt(false)}>座標を破棄して{prompt}</button>
+          </div>
+        ) : user && myFactionId > 0 && allowAutoPaint && (
+          <div class="auto-paint-footer">
+            <span role="status">
+              {busy ? '保存中…' : result === 'failure' ? '保存失敗' : pending ? '座標が未追加です'
+                : result === 'success' ? '保存しました'
+                : hasUnsavedChanges || autoPaintReserveAp === '' ? '未保存の変更があります' : '保存済み'}
+            </span>
+            <button type="button" class="btn btn-primary btn-sm" disabled={!editable}
+              onClick={() => pending ? setPrompt('保存') : save(autoPaintTargets)}>
+              設定保存
+            </button>
+            {undo && undo.after === autoPaintTargets && (
+              <button type="button" class="btn btn-sm" disabled={!editable} onClick={() => {
+                setColorPickerTarget(null);
+                setAutoPaintTargets(undo.before);
+                setUndo(null);
+                setResult(null);
+              }}>一括削除を元に戻す</button>
+            )}
+            {hasUnsavedChanges && !pending && (
+              <button type="button" class="btn btn-sm" disabled={busy} onClick={handleDiscardChanges}>
+                変更を破棄
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>

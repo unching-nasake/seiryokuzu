@@ -444,3 +444,63 @@
 .auto-paint-cell-chip .auto-paint-chip-focus-btn:hover:not(:disabled) {
   color: #ffffff;
 }
+
+.auto-paint-backdrop {
+  padding: 8px;
+}
+
+.modal-card.auto-paint-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  max-height: min(90dvh, 100%);
+  min-width: 0;
+  padding: 12px;
+}
+
+.auto-paint-card .modal-header {
+  flex: none;
+  margin-bottom: 8px;
+}
+
+.auto-paint-scroll {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 8px;
+  padding: 3px;
+}
+
+.auto-paint-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-glass);
+  font-size: 12px;
+  max-height: 45%;
+  overflow: auto;
+  flex: none;
+}
+
+.auto-paint-footer span {
+  margin-right: auto;
+  color: #fde047;
+}
+
+.auto-paint-card .auto-paint-mode-switch {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 480px), (pointer: coarse) {
+  .auto-paint-card .btn,
+  .auto-paint-card .auto-paint-coord-row .input {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  .auto-paint-card .auto-paint-coord-row .input {
+    font-size: 16px;
+  }
+}

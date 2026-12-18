@@ -146,11 +146,11 @@ export function AutoPaintApSection({
             </label>
           </div>
           <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
-            TickのAP補充後、{formatAp(effectiveReserveAp)} APまでは温存し、余った分を自動塗りに使用します（現在の上限: {formatAp(maxAp)} AP）。
+            TickのAP補充後、{formatAp(effectiveReserveAp)} APまでは温存し、余った分まで自動塗りに使えます（現在の上限: {formatAp(maxAp)} AP）。
           </div>
           {effectiveReserveAp === 0 && (
             <div style={{ fontSize: '11.5px', color: '#93c5fd' }}>
-              0 AP温存のため、保有APをすべて自動塗りに使用します。
+              0 AP温存のため、自動塗りには保有APまで使えます。
             </div>
           )}
           {effectiveReserveAp >= maxAp && (
@@ -164,7 +164,7 @@ export function AutoPaintApSection({
                 fontSize: '11.5px',
               }}
             >
-              温存APが現在のAP上限（{formatAp(maxAp)} AP）以上のため、通常のTick補充では自動塗りが実行されません。
+              温存APが現在のAP上限（{formatAp(maxAp)} AP）以上のため、APを使う塗りは行いません。指定範囲・マスに色指定があり、色変更権限があれば、0 APの色合わせは行われます。完全に止めるにはOFFにして保存してください。
             </div>
           )}
         </div>
