@@ -120,16 +120,28 @@
 
 .admin-access {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   font-variant-numeric: tabular-nums;
 }
 
+.admin-access select { display: block; width: 100%; margin-top: 6px; padding: 10px 4px; }
+.access-plot { display: grid; grid-template-columns: auto 1fr; gap: 10px; margin-top: 10px; }
+.access-scale {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: right;
+  font-size: 12px;
+  line-height: 0;
+}
+.access-axis { grid-column: 2; }
 .access-chart {
   height: 180px;
   display: flex;
   gap: 1px;
   border-bottom: 1px solid var(--text-muted);
-  background: repeating-linear-gradient(var(--border-glass) 0 1px, transparent 1px 25%);
+  background: linear-gradient(var(--border-glass) 1px, transparent 1px);
 }
 
 .access-chart > div {
