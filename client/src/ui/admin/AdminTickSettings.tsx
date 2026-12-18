@@ -1,3 +1,4 @@
+import { SaveNotice, useFieldError } from './SaveNotice';
 import { useEffect, useState } from 'preact/hooks';
 import {
   DEFAULT_GAME_RULES,
@@ -47,6 +48,7 @@ export function AdminTickSettings({
     setMaxTicksMode(mode);
   };
 
+  const fieldError = useFieldError();
   return (
     <section class="admin-card" style={{ marginTop: '18px' }}>
       <div
@@ -97,6 +99,7 @@ export function AdminTickSettings({
               ))}
             </div>
             <input
+              {...fieldError('tick_interval_minutes')}
               type="number"
               class="input"
               min={1}
@@ -131,6 +134,7 @@ export function AdminTickSettings({
             {maxTicksMode === 'count' ? (
               <>
                 <input
+                  {...fieldError('max_ticks')}
                   type="number"
                   class="input"
                   min={1}
@@ -161,6 +165,7 @@ export function AdminTickSettings({
             ) : (
               <>
                 <input
+                  {...fieldError('max_ticks')}
                   type="datetime-local"
                   required
                   class="input"
@@ -196,6 +201,7 @@ export function AdminTickSettings({
         >
           {busy ? '保存中...' : 'Tick設定を保存して反映する'}
         </button>
+        <SaveNotice target="tick" />
       </form>
     </section>
   );

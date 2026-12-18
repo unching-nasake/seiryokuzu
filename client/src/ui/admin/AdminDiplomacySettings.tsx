@@ -1,3 +1,4 @@
+import { SaveNotice, useFieldError } from './SaveNotice';
 import { DEFAULT_GAME_RULES, SECESSION_FIELDS, fallbackNum, numVal, parseNumInput } from './adminConfig';
 import type { AdminRulesTabProps } from './AdminRulesTab';
 
@@ -7,6 +8,7 @@ export function AdminDiplomacySettings({
   setGameRules,
   onSaveRulesConfig: handleSaveRulesConfig,
 }: Pick<AdminRulesTabProps, 'busy' | 'gameRules' | 'setGameRules' | 'onSaveRulesConfig'>) {
+  const fieldError = useFieldError();
   return (
     <section class="admin-card" style={{ marginTop: '18px' }}>
       <div
@@ -60,7 +62,7 @@ export function AdminDiplomacySettings({
             ['ceasefire_expiry_cooldown_ticks', '自動失効後の再提案制限（Tick / 標準 0）', 1000, '提案元だけに適用されます。0で制限なし。', 0],
           ] as const).map(([key, label, max, hint, min = 0]) => <div class="form-field" key={key}>
             <label htmlFor={key}>{label}</label>
-            <input id={key} type="number" class="input" min={min} max={max} value={numVal(gameRules[key])}
+            <input {...fieldError(key)} id={key} type="number" class="input" min={min} max={max} value={numVal(gameRules[key])}
               onInput={e => {
                 const value = parseNumInput(e.currentTarget.value);
                 setGameRules(prev => ({ ...prev, [key]: value }));
@@ -70,6 +72,7 @@ export function AdminDiplomacySettings({
           <div class="form-field">
             <label>停戦期間（0〜1000 Tick / 標準: 20 Tick / 0で停戦期間なし）</label>
             <input
+              {...fieldError('ceasefire_duration_ticks')}
               type="number"
               class="input"
               min={0}
@@ -100,6 +103,7 @@ export function AdminDiplomacySettings({
           <div class="form-field">
             <label>勢力設立後の保護期間（0〜1000 Tick / 標準: 20 Tick / 0で保護期間なし）</label>
             <input
+              {...fieldError('faction_protection_ticks')}
               type="number"
               class="input"
               min={0}
@@ -124,12 +128,13 @@ export function AdminDiplomacySettings({
               }
             />
             <div class="field-hint">
-              勢力設立後、指定 Tick 数の間は他勢力から攻撃されなくなります。ただし自勢力から他勢力へ開戦すると保護は即時解除されます（変更後に設立される勢力から適用）。
+              勢力設立後、指定 Tick 数の間は他勢力から攻撃されなくなります。自勢力から開戦した場合や同盟戦に参戦した場合は、防衛側での参戦も含めて保護が即時終了します（変更後に設立される勢力から適用）。
             </div>
           </div>
           <div class="form-field">
             <label>勢力設立インターバル（0〜1000 Tick / 標準: 20 Tick / 0でなし）</label>
             <input
+              {...fieldError('faction_create_cooldown_ticks')}
               type="number"
               class="input"
               min={0}
@@ -161,6 +166,7 @@ export function AdminDiplomacySettings({
             <div class="form-field" key={key}>
               <label htmlFor={key}>{label}（0〜{max} / 標準 {DEFAULT_GAME_RULES[key]}）</label>
               <input
+                {...fieldError(key)}
                 id={key}
                 type="number"
                 class="input"
@@ -188,6 +194,7 @@ export function AdminDiplomacySettings({
             <label>分離独立の持ち出し割合のランダム範囲（最小 〜 最大 % / 1〜100% / 標準: 25〜75%）</label>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <input
+                {...fieldError('secession_territory_min_pct')}
                 type="number"
                 class="input"
                 min={1}
@@ -214,6 +221,7 @@ export function AdminDiplomacySettings({
               />
               <span>〜</span>
               <input
+                {...fieldError('secession_territory_max_pct')}
                 type="number"
                 class="input"
                 min={1}
@@ -253,6 +261,7 @@ export function AdminDiplomacySettings({
         >
           {busy ? '保存中...' : '外交・勢力設定を保存して反映する'}
         </button>
+        <SaveNotice target="diplomacy" />
       </form>
     </section>
   );

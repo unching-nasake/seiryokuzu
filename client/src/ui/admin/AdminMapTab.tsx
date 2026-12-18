@@ -1,3 +1,5 @@
+import { SaveNotice, useFieldError } from './SaveNotice';
+import { PHASE_LABELS } from '../appHelpers';
 import { RefObject } from 'preact';
 import { Dispatch, StateUpdater } from 'preact/hooks';
 import { DbBackupInfo, DbBackupsResponse } from '../../shared/api';
@@ -148,9 +150,10 @@ export function AdminMapTab({
   const dateLabel = (ms: number) => new Date(ms + 9 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
   const origin = String(gameRules.season_origin_month);
 
+  const fieldError = useFieldError();
   return (
     <div class="admin-grid">
-      {/* 左: マップ再生成設定 */}
+      {/* 左: マップ再生成設定（データ削除あり） */}
       <section class="admin-card">
         <div
           style={{
@@ -281,26 +284,29 @@ export function AdminMapTab({
             />
           </div>
 
-          <p class="field-hint" style={{ marginBottom: '12px', color: '#fcd34d' }}>
-            {status.user_count === 0
-              ? '※ 現在の登録アカウントが 0 件のため、確認入力（RESET）なしで即座に再生成されます。マップを再生成すると、地形・行動ログ・今期のタイムラプスがリセットされ、全クライアントへ即時反映されます。過去のタイムラプスは残ります。'
-              : '※ マップを再生成すると、現在の全ユーザーアカウント・全セッション・全勢力・領土・戦争状態・行動ログ・今期のタイムラプスが完全に削除され、全クライアントへ即時反映されます。過去のタイムラプスは残ります。'}
-          </p>
+          <div class="admin-alert admin-alert-warn">
+            <div><strong>削除されるもの</strong>　現在の地形・全アカウント・全セッション・全勢力・領土・戦争状態・行動ログ・今期のタイムラプス</div>
+            <div><strong>残るもの</strong>　過去のシーズンのタイムラプス</div>
+            <div>全クライアントに即時反映されます。</div>
+            {status.user_count === 0 && (
+              <strong>登録アカウントが0件のため、RESETの確認入力なしで直ちに実行します。</strong>
+            )}
+          </div>
 
           <button
             type="submit"
-            class="btn btn-primary"
+            class="btn btn-danger"
             style={{ width: '100%', padding: '10px' }}
             disabled={busy}
           >
-            {busy ? '生成中...' : 'マップを再生成する'}
+            {busy ? '生成中...' : 'データを削除してマップを再生成する'}
           </button>
         </form>
       </section>
 
       {/* 右: 現在のマッププレビュー & シーズン制御 */}
       <section class="admin-card">
-        <h2 style={{ marginBottom: '10px' }}>現在のマッププレビュー</h2>
+        <h2 style={{ marginBottom: '10px' }}>稼働中のマップ。入力中の設定は反映されません</h2>
         <div class="preview-wrap">
           <canvas
             ref={previewCanvasRef}
@@ -362,7 +368,10 @@ export function AdminMapTab({
         </div>
         <div class="admin-phase-mode">
           <div>
-            制御モード: <strong>{phaseControl.detailText}</strong>
+            現在のフェーズ: <strong>{PHASE_LABELS[status.phase] ?? status.phase}</strong>
+          </div>
+          <div>
+            制御方法: <strong>{phaseControl.detailText}</strong>
           </div>
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
@@ -371,28 +380,28 @@ export function AdminMapTab({
             disabled={busy}
             onClick={() => void onPhase('preparation')}
           >
-            準備フェーズ
+            準備に切替（予定時刻に自動開幕）
           </button>
           <button
             class={`btn btn-primary btn-sm ${phaseControl.modeKey === 'active' ? 'phase-btn-active' : ''}`}
             disabled={busy}
             onClick={() => void onPhase('active')}
           >
-            開催フェーズ
+            開催に固定
           </button>
           <button
             class={`btn btn-gold btn-sm ${phaseControl.modeKey === 'frozen' ? 'phase-btn-active' : ''}`}
             disabled={busy}
             onClick={() => void onPhase('frozen')}
           >
-            凍結・結果発表
+            凍結に固定
           </button>
           <button
             class={`btn btn-sm ${phaseControl.modeKey === 'auto' ? 'phase-btn-active' : ''}`}
             disabled={busy}
             onClick={() => void onPhase('auto')}
           >
-            JST 自動判定
+            日程どおりに戻す
           </button>
         </div>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -450,26 +459,26 @@ export function AdminMapTab({
         <form onSubmit={(e) => void onSaveScheduleRules(e)}>
           <div class="form-field">
             <label for="season-origin">起点年月（シーズン #1）</label>
-            <input id="season-origin" type="month" required class="input" min="1000-01" max="9999-12"
+            <input {...fieldError('season_origin_month')} id="season-origin" type="month" required class="input" min="1000-01" max="9999-12"
               value={origin.slice(0, 4) + '-' + origin.slice(4)}
               onInput={(e) => setGameRules({ ...gameRules, season_origin_month: Number(e.currentTarget.value.replace('-', '')) })} />
           </div>
           <div class="admin-grid">
             <div class="form-field">
               <label for="season-months">1シーズンの期間（か月）</label>
-              <input id="season-months" class="input" type="number" required min={1}
+              <input {...fieldError('season_months')} id="season-months" class="input" type="number" required min={1}
                 value={numVal(gameRules.season_months)}
                 onInput={(e) => setGameRules({ ...gameRules, season_months: e.currentTarget.valueAsNumber })} />
             </div>
             <div class="form-field">
               <label for="season-day">開幕日（該当日がない月は月末）</label>
-              <input id="season-day" class="input" type="number" required min={1} max={31}
+              <input {...fieldError('season_start_day')} id="season-day" class="input" type="number" required min={1} max={31}
                 value={numVal(gameRules.season_start_day)}
                 onInput={(e) => setGameRules({ ...gameRules, season_start_day: e.currentTarget.valueAsNumber })} />
             </div>
             <div class="form-field">
               <label for="season-time">開幕時刻（JST）</label>
-              <input id="season-time" class="input" type="time" required
+              <input {...fieldError('season_start_hour', 'season_start_minute')} id="season-time" class="input" type="time" required
                 value={[gameRules.season_start_hour, gameRules.season_start_minute].map(n => String(n).padStart(2, '0')).join(':')}
                 onInput={(e) => {
                   const [hour, minute] = e.currentTarget.value.split(':').map(Number);
@@ -491,7 +500,7 @@ export function AdminMapTab({
                 終了済みの直近分を保存
               </label>
               {gameRules.timelapse_retention !== 0 && (
-                <label>過去 <input aria-label="保存する過去シーズン数" class="input" type="number"
+                <label>過去 <input {...fieldError('timelapse_retention')} aria-label="保存する過去シーズン数" class="input" type="number"
                   style={{ width: '100px' }} min={1} required value={numVal(gameRules.timelapse_retention)}
                   onInput={(e) => setGameRules({ ...gameRules, timelapse_retention: e.currentTarget.valueAsNumber || NaN })} /> シーズン</label>
               )}
@@ -509,7 +518,7 @@ export function AdminMapTab({
             )}
             {(phaseControl.modeKey === 'active' || phaseControl.modeKey === 'frozen') && (
               <div class="field-hint" style={{ color: '#fcd34d' }}>
-                ※ 現在「{phaseControl.modeKey === 'active' ? '開催' : '凍結'}フェーズ」に手動固定されているため、指定時刻になっても自動遷移しません。スケジュール通りに進行させるには「JST 自動判定」または「準備フェーズ」を選択してください。
+                ※ 現在「{phaseControl.modeKey === 'active' ? '開催' : '凍結'}フェーズ」に手動固定されているため、指定時刻になっても自動遷移しません。スケジュール通りに進行させるには「日程どおりに戻す」または「準備に切替」を選択してください。
               </div>
             )}
             {phaseControl.modeKey === 'preparation' && (
@@ -528,6 +537,7 @@ export function AdminMapTab({
           >
             {busy ? '保存中...' : 'シーズン設定を保存して反映する'}
           </button>
+          <SaveNotice target="schedule" />
         </form>
       </section>
 
@@ -553,11 +563,13 @@ export function AdminMapTab({
         </div>
         <form onSubmit={onSaveGameTitle}>
           <div class="form-field">
-            <label>
+            <label htmlFor="game-title">
               ゲームタイトル（最大 {MAX_GAME_TITLE_LEN} 文字 / 現在{' '}
               {Array.from(gameTitleInput.trim()).length} 文字）
             </label>
             <input
+              id="game-title"
+              {...fieldError('game_title')}
               type="text"
               class="input"
               maxLength={MAX_GAME_TITLE_LEN}
@@ -572,6 +584,7 @@ export function AdminMapTab({
           <button type="submit" class="btn btn-primary" disabled={busy}>
             {busy ? '保存中...' : 'ゲームタイトルを保存して反映する'}
           </button>
+          <SaveNotice target="title" />
         </form>
       </section>
 
@@ -609,24 +622,32 @@ export function AdminMapTab({
             </button>
           </div>
         </div>
-        <div class="preview-meta" style={{ marginBottom: '10px' }}>
-          <div>
-            保存先: <code>{dbBackupsInfo?.backup_dir ?? '--'}</code>
-          </div>
-          <div>
-            自動間隔:{' '}
-            <strong>
-              {dbBackupsInfo && dbBackupsInfo.interval_hours > 0
-                ? `${dbBackupsInfo.interval_hours} 時間ごと`
-                : '無効（手動のみ）'}
-            </strong>{' '}
-            / 保持世代上限:{' '}
-            <strong>
-              {dbBackupsInfo?.keep_count ?? '--'}
-              {dbBackupsInfo?.auto_prune_enabled === false ? '（自動削除無効・手動整理が必要）' : ''}
-            </strong>
-          </div>
+        <div role="status">
+          {dbBackupsLoading ? 'バックアップ情報を取得中…'
+            : dbBackupsError ? 'バックアップ情報の取得に失敗しました。一覧を更新してください。'
+            : !dbBackupsInfo ? 'バックアップ情報は未取得です。' : null}
+          {dbBackupsInfo && (dbBackupsError || dbBackupsLoading) && ' 以下は前回取得した情報です。'}
         </div>
+        {dbBackupsInfo && (
+          <div class="preview-meta" style={{ marginBottom: '10px' }}>
+            <div>
+              保存先: <code>{dbBackupsInfo.backup_dir ?? '--'}</code>
+            </div>
+            <div>
+              自動間隔:{' '}
+              <strong>
+                {dbBackupsInfo.interval_hours === 0
+                  ? '無効（手動のみ）'
+                  : `${dbBackupsInfo.interval_hours} 時間ごと`}
+              </strong>{' '}
+              / 保持世代上限:{' '}
+              <strong>
+                {dbBackupsInfo.keep_count ?? '--'}
+                {dbBackupsInfo.auto_prune_enabled === false ? '（自動削除無効・手動整理が必要）' : ''}
+              </strong>
+            </div>
+          </div>
+        )}
         {dbBackupsInfo?.auto_prune_enabled === false && (
           <div class="admin-alert" style={{ marginBottom: '10px' }}>
             自動世代整理は無効です（設定された保持世代上限は自動適用されません）:{' '}
@@ -665,7 +686,7 @@ export function AdminMapTab({
           </div>
         )}
         {!dbBackupsLoading && dbBackupsInfo && dbBackupsInfo.backups.length === 0 && (
-          <div class="admin-sub">バックアップファイルはまだ作成されていません。</div>
+          <div class="admin-sub">この環境で確認済みのバックアップは0件です。</div>
         )}
         {dbBackupsInfo && dbBackupsInfo.backups.length > 0 && (
           <div style={{ maxHeight: '220px', overflowY: 'auto', display: 'grid', gap: '6px' }}>

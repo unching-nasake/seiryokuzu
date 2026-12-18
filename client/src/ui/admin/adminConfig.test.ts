@@ -23,6 +23,9 @@ import {
   parseNumInput,
   sliderValueToCountLimit,
   syncRulesAfterSave,
+  checkApConfig,
+  checkCostConfig,
+  checkGameRulesConfig,
   validateApConfig,
   validateCostConfig,
   validateGameRulesConfig,
@@ -82,6 +85,18 @@ describe('管理画面の終了予定枠', () => {
 });
 
 describe('adminConfig', () => {
+  it('入力エラーは表示文言と独立して対象の数値欄を特定できる', () => {
+    expect(checkApConfig({ ...DEFAULT_AP_CONFIG, refill_min: 5, refill_max: 4 })?.fields)
+      .toEqual(['refill_min', 'refill_max']);
+    expect(checkCostConfig({ ...DEFAULT_COST_CONFIG, core_distance_step: 0 })?.fields)
+      .toEqual(['core_distance_step']);
+    expect(checkGameRulesConfig({ ...DEFAULT_GAME_RULES, recolor_burst: 0 })?.fields)
+      .toEqual(['recolor_burst']);
+    expect(checkGameRulesConfig({ ...DEFAULT_GAME_RULES, season_start_minute: 60 })?.fields)
+      .toEqual(['season_start_minute']);
+  });
+
+
   it('デフォルト設定がバリデーションを通過する', () => {
     expect(DEFAULT_AP_CONFIG.initial_ap).toBe(100);
     expect(DEFAULT_GAME_RULES.initial_core_quota).toBe(500);

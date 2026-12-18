@@ -1,3 +1,4 @@
+import { SaveNotice, useFieldError } from './SaveNotice';
 import { useRef } from 'preact/hooks';
 import { MAX_LAYERS_LIMIT } from '../../shared/protocol';
 import { fallbackNum, numVal, parseNumInput } from './adminConfig';
@@ -20,6 +21,7 @@ export function AdminTerritorySettings({
   }
   const encirclementCaptureEnabled = curEncirclementCaptureTicks > 0;
 
+  const fieldError = useFieldError();
   return (
     <section class="admin-card" style={{ marginTop: '18px' }}>
       <div
@@ -60,6 +62,7 @@ export function AdminTerritorySettings({
           <div class="form-field">
             <label>重ね塗り最大層数（1〜{MAX_LAYERS_LIMIT} / 標準: 10層）</label>
             <input
+              {...fieldError('max_layers')}
               type="number"
               class="input"
               min={1}
@@ -82,6 +85,7 @@ export function AdminTerritorySettings({
           <div class="form-field">
             <label>初期中核付与枠（1〜1000 / 標準: 500マス）</label>
             <input
+              {...fieldError('initial_core_quota')}
               type="number"
               class="input"
               min={1}
@@ -104,6 +108,7 @@ export function AdminTerritorySettings({
           <div class="form-field">
             <label>自然中核化（同化）までの必要 Tick（1〜100 / 標準: 10）</label>
             <input
+              {...fieldError('assimilation_required_ticks')}
               type="number"
               class="input"
               min={1}
@@ -131,6 +136,7 @@ export function AdminTerritorySettings({
           <div class="form-field">
             <label>自然中核化の範囲（0=無制限 / 1〜50マス / 標準: 5マス）</label>
             <input
+              {...fieldError('assimilation_max_distance')}
               type="number"
               class="input"
               min={0}
@@ -161,6 +167,7 @@ export function AdminTerritorySettings({
           <div class="form-field">
             <label>海越え自然中核化の範囲（0=無制限 / 1〜1000マス / 標準: 50マス）</label>
             <input
+              {...fieldError('overseas_assimilation_max_distance')}
               type="number"
               class="input"
               min={0}
@@ -191,6 +198,7 @@ export function AdminTerritorySettings({
             <div class="form-field">
             <label>旧中核履歴の保持 Tick（0〜100 / 標準: 10）</label>
             <input
+              {...fieldError('old_core_ttl_ticks')}
               type="number"
               class="input"
               min={0}
@@ -244,6 +252,7 @@ export function AdminTerritorySettings({
               <div style={{ marginTop: '6px' }}>
                 <label>陥落までの必要 Tick（1〜100 / 標準: 5）</label>
                 <input
+                  {...fieldError('encirclement_capture_ticks')}
                   type="number"
                   class="input"
                   min={1}
@@ -285,6 +294,7 @@ export function AdminTerritorySettings({
         >
           {busy ? '保存中...' : '領土設定を保存して反映する'}
         </button>
+        <SaveNotice target="territory" />
       </form>
     </section>
   );

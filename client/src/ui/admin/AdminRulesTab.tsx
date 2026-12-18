@@ -1,3 +1,4 @@
+import { SaveNotice } from './SaveNotice';
 import { Dispatch, StateUpdater } from 'preact/hooks';
 import { AdminStatus, ApConfig, CostConfig, GameRulesConfig } from '../../shared/protocol';
 import { GameRulesSection } from './adminConfig';
@@ -23,10 +24,35 @@ export interface AdminRulesTabProps {
   onSaveRulesConfig: (e: Event, section: GameRulesSection) => void | Promise<void>;
 }
 
+const sections = [
+  ['ap', 'AP', AdminApSettings],
+  ['cost', 'コスト', AdminCostSettings],
+  ['territory', '領土', AdminTerritorySettings],
+  ['tick', 'Tick', AdminTickSettings],
+  ['diplomacy', '外交', AdminDiplomacySettings],
+  ['recolor', '操作制限', AdminRateSettings],
+] as const;
+
 export function AdminRulesTab(props: AdminRulesTabProps) {
   const { busy, onSaveAllRules: handleSaveAllRules } = props;
   return (
       <>
+        <nav class="admin-tabs" aria-label="ルール設定の目次">
+          {sections.map(([id, title]) => (
+            <button
+              key={id}
+              type="button"
+              class="admin-tab"
+              onClick={() => {
+                const target = document.getElementById('rules-' + id);
+                target?.focus({ preventScroll: true });
+                target?.scrollIntoView({ block: 'start' });
+              }}
+            >
+              {title}
+            </button>
+          ))}
+        </nav>
         <div
           style={{
             display: 'flex',
@@ -38,7 +64,7 @@ export function AdminRulesTab(props: AdminRulesTabProps) {
           }}
         >
           <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-            各設定を変更後、個別保存または右の「すべて一括保存」で即時反映できます。
+            各項目は個別にも保存できます。開幕日程とタイムラプス保持数は「マップ・進行」で別に保存してください。
           </span>
           <button
             type="button"
@@ -46,26 +72,16 @@ export function AdminRulesTab(props: AdminRulesTabProps) {
             disabled={busy}
             onClick={() => void handleSaveAllRules()}
           >
-            {busy ? '保存中...' : 'すべてのルール設定を一括保存'}
+            {busy ? '保存中...' : 'このタブの変更をまとめて保存'}
           </button>
         </div>
 
-        <AdminApSettings {...props} />
-
-        {/* アクションコスト・中核距離設定 */}
-        <AdminCostSettings {...props} />
-
-        {/* 領土設定 */}
-        <AdminTerritorySettings {...props} />
-
-        {/* Tick設定 */}
-        <AdminTickSettings {...props} />
-
-        {/* 外交・勢力設定 */}
-        <AdminDiplomacySettings {...props} />
-
-        {/* マス色変更レート制限 */}
-        <AdminRateSettings {...props} />
+        <SaveNotice target="all" />
+        {sections.map(([id, title, Settings]) => (
+          <div key={id} id={'rules-' + id} tabIndex={-1} style={{ marginBottom: '16px' }} role="group" aria-label={title}>
+            <Settings {...props} />
+          </div>
+        ))}
       </>
   );
 }

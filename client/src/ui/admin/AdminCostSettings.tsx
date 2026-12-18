@@ -1,3 +1,4 @@
+import { SaveNotice, useFieldError } from './SaveNotice';
 import { useRef } from 'preact/hooks';
 import { applyAttackDiscount } from '../../shared/encirclement';
 import { DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT, MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT } from '../../shared/protocol';
@@ -27,6 +28,7 @@ export function AdminCostSettings({
   const encirclementBonusEnabled = curEncirclementDiscountPct > 0;
 
   const curEncirclementCaptureTicks = fallbackNum(gameRules.encirclement_capture_ticks, 5);
+  const fieldError = useFieldError();
   return (
     <section class="admin-card" style={{ marginTop: '18px' }}>
       <div
@@ -58,8 +60,10 @@ export function AdminCostSettings({
         <div class="admin-grid">
           <div>
             <div class="form-field">
-              <label>塗り基本コスト（AP）</label>
+              <label htmlFor="rule-claim_cost">塗り基本コスト（AP）</label>
               <input
+                {...fieldError('claim_cost')}
+                id="rule-claim_cost"
                 type="number"
                 class="input"
                 min={1}
@@ -80,8 +84,10 @@ export function AdminCostSettings({
               />
             </div>
             <div class="form-field">
-              <label>重ね塗り基本コスト（AP）</label>
+              <label htmlFor="rule-reinforce_cost">重ね塗り基本コスト（AP）</label>
               <input
+                {...fieldError('reinforce_cost')}
+                id="rule-reinforce_cost"
                 type="number"
                 class="input"
                 min={1}
@@ -102,8 +108,10 @@ export function AdminCostSettings({
               />
             </div>
             <div class="form-field">
-              <label>敵地（占領地）塗りコスト倍率（塗り基本コストに対する倍率 / 標準: 1.0倍）</label>
+              <label htmlFor="rule-enemy_normal_multiplier">敵地（占領地）塗りコスト倍率（塗り基本コストに対する倍率 / 標準: 1.0倍）</label>
               <input
+                {...fieldError('enemy_normal_multiplier')}
+                id="rule-enemy_normal_multiplier"
                 type="number"
                 class="input"
                 min={0.1}
@@ -128,8 +136,10 @@ export function AdminCostSettings({
               />
             </div>
             <div class="form-field">
-              <label>敵地中核塗りコスト倍率（塗り基本コストに対する倍率 / 標準: 1.5倍）</label>
+              <label htmlFor="rule-enemy_core_multiplier">敵地中核塗りコスト倍率（塗り基本コストに対する倍率 / 標準: 1.5倍）</label>
               <input
+                {...fieldError('enemy_core_multiplier')}
+                id="rule-enemy_core_multiplier"
                 type="number"
                 class="input"
                 min={0.1}
@@ -157,8 +167,10 @@ export function AdminCostSettings({
 
           <div>
             <div class="form-field">
-              <label>中核距離 適用開始閾値（標準: 15マス / チェビシェフ距離）</label>
+              <label htmlFor="rule-core_distance_threshold">中核距離 適用開始閾値（標準: 15マス / チェビシェフ距離）</label>
               <input
+                {...fieldError('core_distance_threshold')}
+                id="rule-core_distance_threshold"
                 type="number"
                 class="input"
                 min={0}
@@ -182,8 +194,10 @@ export function AdminCostSettings({
               />
             </div>
             <div class="form-field">
-              <label>中核距離 ステップ（何マス超過ごとに増加するか / 標準: 10マス）</label>
+              <label htmlFor="rule-core_distance_step">中核距離 ステップ（何マス超過ごとに増加するか / 標準: 10マス）</label>
               <input
+                {...fieldError('core_distance_step')}
+                id="rule-core_distance_step"
                 type="number"
                 class="input"
                 min={1}
@@ -207,8 +221,10 @@ export function AdminCostSettings({
               />
             </div>
             <div class="form-field">
-              <label>中核距離 コスト増加数（1ステップごとの加算AP / 標準: +1 AP、0で無効）</label>
+              <label htmlFor="rule-core_distance_rate">中核距離 コスト増加数（1ステップごとの加算AP / 標準: +1 AP、0で無効）</label>
               <input
+                {...fieldError('core_distance_rate')}
+                id="rule-core_distance_rate"
                 type="number"
                 class="input"
                 min={0}
@@ -299,11 +315,13 @@ export function AdminCostSettings({
               </label>
               {encirclementBonusEnabled && (
                 <div style={{ marginTop: '6px' }}>
-                  <label>
+                  <label htmlFor="rule-encirclement_attack_discount_pct">
                     割引率 (%) (1〜{MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT} / 標準:{' '}
                     {DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT})
                   </label>
                   <input
+                    {...fieldError('encirclement_attack_discount_pct')}
+                    id="rule-encirclement_attack_discount_pct"
                     type="number"
                     class="input"
                     min={1}
@@ -379,6 +397,7 @@ export function AdminCostSettings({
         >
           {busy ? '保存中...' : 'コスト設定を保存して反映する'}
         </button>
+        <SaveNotice target="cost" />
       </form>
     </section>
   );

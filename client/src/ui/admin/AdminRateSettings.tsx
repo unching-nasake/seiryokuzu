@@ -1,3 +1,4 @@
+import { SaveNotice, useFieldError } from './SaveNotice';
 import { DEFAULT_PAINT_BURST, DEFAULT_PAINT_MAX_PER_SEC, DEFAULT_RECOLOR_BURST, DEFAULT_RECOLOR_GLOBAL_MAX_PER_SEC, DEFAULT_RECOLOR_MAX_PER_SEC, DEFAULT_RECOLOR_PENALTY_THRESHOLD, DEFAULT_RECOLOR_PENALTY_WINDOW_MINUTES, fallbackNum, MAX_ACTION_RATE_LIMIT, numVal, parseNumInput } from './adminConfig';
 import type { AdminRulesTabProps } from './AdminRulesTab';
 
@@ -7,6 +8,7 @@ export function AdminRateSettings({
   setGameRules,
   onSaveRulesConfig: handleSaveRulesConfig,
 }: Pick<AdminRulesTabProps, 'busy' | 'gameRules' | 'setGameRules' | 'onSaveRulesConfig'>) {
+  const fieldError = useFieldError();
   return (
     <section class="admin-card" style={{ marginTop: '18px' }}>
       <div
@@ -49,6 +51,7 @@ export function AdminRateSettings({
               通常塗り上限（1〜{MAX_ACTION_RATE_LIMIT} 回/秒 / 標準: {DEFAULT_PAINT_MAX_PER_SEC} 回/秒）
             </label>
             <input
+              {...fieldError('paint_max_per_sec')}
               type="number"
               class="input"
               min={1}
@@ -85,6 +88,7 @@ export function AdminRateSettings({
               通常塗りバースト上限（1〜{MAX_ACTION_RATE_LIMIT} 回 / 標準: {DEFAULT_PAINT_BURST} 回）
             </label>
             <input
+              {...fieldError('paint_burst')}
               type="number"
               class="input"
               min={1}
@@ -118,6 +122,7 @@ export function AdminRateSettings({
               マス色変更上限（1〜{MAX_ACTION_RATE_LIMIT} 回/秒 / 標準: {DEFAULT_RECOLOR_MAX_PER_SEC} 回/秒）
             </label>
             <input
+              {...fieldError('recolor_max_per_sec')}
               type="number"
               class="input"
               min={1}
@@ -154,6 +159,7 @@ export function AdminRateSettings({
               マス色変更バースト上限（1〜{MAX_ACTION_RATE_LIMIT} 回 / 標準: {DEFAULT_RECOLOR_BURST} 回）
             </label>
             <input
+              {...fieldError('recolor_burst')}
               type="number"
               class="input"
               min={1}
@@ -190,6 +196,7 @@ export function AdminRateSettings({
               制限強化しきい値（0〜100000 回 / 標準: {DEFAULT_RECOLOR_PENALTY_THRESHOLD} 回 / 0で無効）
             </label>
             <input
+              {...fieldError('recolor_penalty_threshold')}
               type="number"
               class="input"
               min={0}
@@ -230,6 +237,7 @@ export function AdminRateSettings({
               カウント対象時間（1〜1440 分 / 標準: {DEFAULT_RECOLOR_PENALTY_WINDOW_MINUTES} 分）
             </label>
             <input
+              {...fieldError('recolor_penalty_window_minutes')}
               type="number"
               class="input"
               min={1}
@@ -270,6 +278,7 @@ export function AdminRateSettings({
               サーバー全体上限（0〜1000 回/秒 / 標準: {DEFAULT_RECOLOR_GLOBAL_MAX_PER_SEC} 回/秒 / 0で無制限）
             </label>
             <input
+              {...fieldError('recolor_global_max_per_sec')}
               type="number"
               class="input"
               min={0}
@@ -314,6 +323,7 @@ export function AdminRateSettings({
         >
           {busy ? '保存中...' : '操作レート設定を保存して反映する'}
         </button>
+        <SaveNotice target="recolor" />
       </form>
     </section>
   );

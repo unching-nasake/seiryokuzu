@@ -1,3 +1,4 @@
+import { SaveNoticeContext } from './admin/SaveNotice';
 import {
   checkAdminSession,
   clearIfUnauthorized,
@@ -34,7 +35,7 @@ import {
   GameRulesConfig,
   MAX_GAME_TITLE_LEN,
 } from '../shared/protocol';
-import { createAdminRuleActions } from './admin/adminRuleActions';
+import { type AdminNotice, createAdminRuleActions } from './admin/adminRuleActions';
 import { useAdminMapPreview } from './admin/useAdminMapPreview';
 import { AdminAccessTab } from './admin/AdminAccessTab';
 import { AdminAuditLogsTab } from './admin/AdminAuditLogsTab';
@@ -86,7 +87,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
 
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
-  const [notice, setNotice] = useState<{ text: string; kind: 'ok' | 'warn' | 'err' } | null>(null);
+  const [notice, setNotice] = useState<AdminNotice | null>(null);
   // デバッグ勢力生成時の一時パスワード表示用（汎用通知バナーとは分離してログアウト時に確実に消去）
   const [generatedPassword, setGeneratedPassword] = useState<string | null>(null);
 
@@ -108,6 +109,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
   const [costConfig, setCostConfig] = useState<CostConfig>(DEFAULT_COST_CONFIG);
   const [gameRules, setGameRules] = useState<GameRulesConfig>(DEFAULT_GAME_RULES);
   const [gameTitleInput, setGameTitleInput] = useState<string>(DEFAULT_GAME_TITLE);
+  const [listState, setListState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [factions, setFactions] = useState<FactionSummary[]>([]);
   const [renameInputs, setRenameInputs] = useState<Record<number, string>>({});
 
@@ -207,6 +209,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
     setLoginId('');
     setLoginPass('');
     setDebugAccounts([]);
+    setListState('loading');
     setFactions([]);
     entityGenerationRef.current = null;
     entitySeasonIdRef.current = null;
@@ -261,6 +264,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
   }, [clearAdminSession]);
 
   const loadDebugAccounts = useCallback(async () => {
+    setListState('loading');
     const seq = ++accountsSeqRef.current;
     const session = logoutIdRef.current;
     const sseSeqBefore = latestOnlineSnapshotRef.current.seq;
@@ -268,7 +272,9 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
     const result = await loadAdminAndPublic(
       api.adminDebugListAccounts(), api.listFactions(), current, clearAdminSession
     );
-    if (result && current() && seq === accountsSeqRef.current) {
+    if (!current() || seq !== accountsSeqRef.current) return;
+    setListState(result ? 'ready' : 'failed');
+    if (result) {
       const [accRes, facRes] = result;
       const nextFactions = Array.isArray(accRes.factions) ? accRes.factions : facRes;
       const prevEntityGen = entityGenerationRef.current;
@@ -557,6 +563,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
           accountsSeqRef.current += 1;
           entityGenerationRef.current = null;
           setDebugAccounts([]);
+          setListState('failed');
           setFactions([]);
           setPlayerFactionFilter('all');
           setRenameInputs({});
@@ -621,12 +628,12 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
   const handlePhase = async (phase: 'preparation' | 'active' | 'frozen' | 'auto') => {
     const confirmMessage =
       phase === 'preparation'
-        ? 'シーズンフェーズを「準備フェーズ」に変更しますか？（開幕スケジュールで指定した時刻になると自動で「開催フェーズ」へ移行します）'
+        ? '準備に切り替えますか？（開幕スケジュールで指定した時刻になると自動で「開催フェーズ」へ移行します）'
         : phase === 'active'
-          ? 'シーズンフェーズを「開催フェーズ（手動固定）」に変更しますか？（最大 Tick 到達または手動解除まで自動終了しません）'
+          ? '開催に固定しますか？（最大 Tick 到達または手動解除まで自動終了しません）'
           : phase === 'frozen'
-            ? 'シーズンフェーズを「凍結・結果発表（手動固定）」に変更しますか？（「JST 自動判定」または「準備フェーズ」へ戻すまで自動開幕しません）'
-            : 'シーズンフェーズを「JST 自動判定」に変更しますか？（設定された開幕スケジュールに沿って自動遷移します）';
+            ? '凍結に固定しますか？（「日程どおりに戻す」または「準備に切替」を選ぶまで自動開幕しません）'
+            : '日程どおりに戻しますか？（設定された開幕スケジュールに沿って自動遷移します）';
     if (!window.confirm(confirmMessage)) return;
     if (!beginBusy()) return;
     const generation = statusGenRef.current;
@@ -1156,11 +1163,13 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
     e.preventDefault();
     const trimmed = gameTitleInput.trim();
     if (!trimmed) {
-      setNotice({ text: 'ゲームタイトルを入力してください', kind: 'err' });
+      setNotice({ target: 'title', fields: ['game_title'], text: 'ゲームタイトルを入力してください', kind: 'err' });
       return;
     }
     if (Array.from(trimmed).length > MAX_GAME_TITLE_LEN) {
       setNotice({
+        target: 'title',
+        fields: ['game_title'],
         text: `ゲームタイトルは ${MAX_GAME_TITLE_LEN} 文字以内で入力してください`,
         kind: 'err',
       });
@@ -1175,12 +1184,14 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
       setGameTitleInput(res.game_title);
       setStatus((prev) => (prev ? { ...prev, game_title: res.game_title } : prev));
       setNotice({
+        target: 'title',
         text: `ゲームタイトルを「${res.game_title}」に更新しました。`,
         kind: 'ok',
       });
     } catch (err) {
       if (!isCurrent(generation) || clearIfUnauthorized(err, clearAdminSession)) return;
       setNotice({
+        target: 'title',
         text: err instanceof Error ? err.message : 'ゲームタイトルの更新に失敗しました',
         kind: 'err',
       });
@@ -1189,15 +1200,20 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
     }
   };
 
+  const localNotice = notice?.target &&
+    activeTab === (notice.target === 'schedule' || notice.target === 'title' ? 'map' : 'rules')
+    ? notice : null;
+
   return (
-    <div class="admin-shell">
+    <div class="admin-shell" onInput={() => { if (localNotice) setNotice(null); }}>
+      <SaveNoticeContext.Provider value={localNotice}>
       <div class="admin-container">
         <header class="admin-header">
           <div>
             <h1>{currentGameTitle} — 管理者コンソール</h1>
             <div class="admin-sub">
               ログイン中: <strong>{status.admin_id}</strong> / シーズン #{status.season_number ?? status.season_id} /
-              フェーズ: <strong>{PHASE_LABELS[status.phase] ?? status.phase}</strong>（{phaseControl.shortLabel}） / Tick{' '}
+              現在のフェーズ: <strong>{PHASE_LABELS[status.phase] ?? status.phase}</strong> / 制御方法: {phaseControl.shortLabel} / Tick{' '}
               {status.tick_number}/
               {status.game_rules?.max_ticks ?? fallbackNum(gameRules.max_ticks, 100)} /{' '}
               <button
@@ -1221,8 +1237,9 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
           </div>
         </header>
 
-        {notice && (
+        {notice && !localNotice && (
           <div
+            role={notice.kind === 'err' ? 'alert' : 'status'}
             class={`admin-alert ${
               notice.kind === 'ok'
                 ? 'admin-alert-ok'
@@ -1279,14 +1296,14 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
             class={`admin-tab ${activeTab === 'factions' ? 'active' : ''}`}
             onClick={() => setActiveTab('factions')}
           >
-            勢力 ({factions.length})
+            勢力 {listState === 'ready' && (<>({factions.length})</>)}
           </button>
           <button
             type="button"
             class={`admin-tab ${activeTab === 'players' ? 'active' : ''}`}
             onClick={() => setActiveTab('players')}
           >
-            プレイヤー ({debugAccounts.length})
+            プレイヤー {listState === 'ready' && (<>({debugAccounts.length})</>)}
           </button>
           <button
             type="button"
@@ -1382,7 +1399,19 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
         )}
 
         {/* プレイヤータブ */}
-        {activeTab === 'players' && (
+        {(activeTab === 'players' || activeTab === 'factions') && listState !== 'ready' && (
+          <section class="admin-card" role="status">
+            {listState === 'loading' ? '一覧を読み込み中…' : (
+              <>
+                一覧の取得に失敗しました。再試行してください。{' '}
+                <button type="button" class="btn btn-sm" onClick={() => void loadDebugAccounts()}>
+                  再試行
+                </button>
+              </>
+            )}
+          </section>
+        )}
+        {activeTab === 'players' && listState === 'ready' && (
           <AdminPlayersTab
             clearAdminSession={clearAdminSession}
             debugAccounts={debugAccounts}
@@ -1415,7 +1444,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
         )}
 
         {/* 勢力タブ */}
-        {activeTab === 'factions' && (
+        {activeTab === 'factions' && listState === 'ready' && (
           <AdminFactionsTab
             factions={factions}
             factionNameMaxLen={status.faction_name_max_len ?? 16}
@@ -1439,6 +1468,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
           />
         )}
       </div>
+      </SaveNoticeContext.Provider>
       {onlineUsersOpen && (
         <LazyOnlineUsersModal
           liveCount={status.online_user_count ?? status.online_count}
