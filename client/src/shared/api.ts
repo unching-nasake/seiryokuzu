@@ -260,6 +260,14 @@ function confirmedHeaders(actor: ConfirmedActor, allowUnaffiliated = false) {
   return { ...actorHeaders(actor, { allowUnaffiliated }), 'X-Expected-User-Id': String(actor.id) };
 }
 
+function removalHeaders(actor: ConfirmedActor, username: string, faction: string) {
+  const encode = (name: string) => btoa(String.fromCharCode(...new TextEncoder().encode(name)));
+  return {
+    ...confirmedHeaders(actor),
+    'X-Confirmed-Names': encode(username) + '.' + encode(faction),
+  };
+}
+
 function cessionHeaders(owner: ActorContext) {
   if (!owner.logout_id || owner.faction_id <= 0) throw new Error('セッションと所属勢力を再確認してください');
   return { 'X-Logout-Id': owner.logout_id, 'X-Expected-Faction-Id': String(owner.faction_id) };
@@ -417,10 +425,10 @@ export const api = {
     request<{ ok: boolean }>(`/api/factions/${factionId}/join-requests/${requestId}/reject`, {
       method: 'POST',
     }),
-  leaveFaction: (id: number, actor: ActorContext) =>
+  leaveFaction: (id: number, actor: ConfirmedActor, username: string, faction: string) =>
     request<{ ok: boolean }>(`/api/factions/${id}/leave`, {
       method: 'POST',
-      headers: actorHeaders(actor),
+      headers: removalHeaders(actor, username, faction),
     }),
   transferLeader: (factionId: number, target_user_id: number) =>
     request<{ ok: boolean; new_leader_user_id: number }>(
@@ -447,9 +455,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ name, color_id, expected_ap_cost, confirmation_token }),
     }),
-  kickMember: (factionId: number, user_id: number) =>
+  kickMember: (factionId: number, user_id: number, actor: ConfirmedActor, username: string, faction: string) =>
     request<{ ok: boolean }>(`/api/factions/${factionId}/kick`, {
       method: 'POST',
+      headers: removalHeaders(actor, username, faction),
       body: JSON.stringify({ user_id }),
     }),
   updatePermissions: (

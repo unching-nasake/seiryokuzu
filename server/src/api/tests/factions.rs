@@ -3778,6 +3778,10 @@ async fn faction_create_leave_and_alliance_leave_verify_session_and_expected_fac
         join_faction(ConnectInfo(next_addr()), State(state.clone()), auth_headers("tok_actor_b"), Path(fid_a)).await.status(),
         StatusCode::OK
     );
+    let mut renamed = actor_headers("tok_actor_b", "tok_actor_b", fid_a);
+    renamed.insert("x-confirmed-names", HeaderValue::from_static("b2xk.bmFtZQ=="));
+    assert_eq!(leave_faction(ConnectInfo(next_addr()), State(state.clone()), renamed, Path(fid_a))
+        .await.status(), StatusCode::CONFLICT);
     let bad_leave_sess = leave_faction(
         ConnectInfo(next_addr()), State(state.clone()),
         actor_headers("tok_actor_b", "tok_actor_a", fid_a),

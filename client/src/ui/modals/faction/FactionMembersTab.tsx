@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { api, isResolvedJoinRequestError } from '../../../shared/api';
+import { api, ApiError, isResolvedJoinRequestError } from '../../../shared/api';
 import { FactionDetail, UserProfile } from '../../../shared/protocol';
 
 const MEMBER_PAGE_SIZE = 100;
@@ -185,14 +185,20 @@ export function FactionMembersTab({
   };
 
   const handleKick = async (targetUid: number) => {
-    if (busyRef.current || isPhaseLocked || !myFactionId) return;
+    if (busyRef.current || isPhaseLocked || detail.id !== myFactionId) return;
+    const target = detail.members.find((m) => m.user_id === targetUid);
+    if (!target || !window.confirm(`「${target.username}」を勢力「${detail.name}」から追放しますか？\nこのメンバーの塗り記録と自動塗り対象は削除され、再加入しても戻りません。`)) return;
     busyRef.current = true;
     setBusy(true);
     try {
       try {
-        await api.kickMember(myFactionId, targetUid);
+        await api.kickMember(myFactionId, targetUid, user, target.username, detail.name);
         onToast('メンバーを追放しました', 'info');
       } catch (err) {
+        if (err instanceof ApiError && [401, 404, 409].includes(err.status)) {
+          if (mountedRef.current) await onReloadDetail(myFactionId, true).catch(() => {});
+          await onRefresh().catch(() => {});
+        }
         onToast((err as Error).message, 'error');
         return;
       }

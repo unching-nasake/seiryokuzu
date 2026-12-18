@@ -226,19 +226,18 @@ export function FactionModal({
   }, []);
 
   const handleLeave = async () => {
-    if (busyRef.current || isPhaseLocked || !myFactionId || !user) return;
+    if (busyRef.current || isPhaseLocked || !user || !detail || detail.id !== myFactionId) return;
+    if (!window.confirm(`「${user.username}」が勢力「${detail.name}」から脱退しますか？\nこの勢力での塗り記録と自動塗り対象は削除され、再加入しても戻りません。`)) return;
     busyRef.current = true;
     setBusy(true);
     try {
-      await api.leaveFaction(myFactionId, {
-        logout_id: user.logout_id,
-        faction_id: myFactionId,
-      });
+      await api.leaveFaction(myFactionId, user, user.username, detail.name);
       onToast('勢力から脱退しました', 'info');
       await onRefresh();
     } catch (err) {
       onToast((err as Error).message, 'error');
-      if ((err instanceof ApiError && err.status === 409) || !user.logout_id) {
+      if ((err instanceof ApiError && [401, 409].includes(err.status)) || !user.logout_id) {
+        if (mountedRef.current) await loadFactionDetail(myFactionId, true).catch(() => {});
         await onRefresh().catch(() => {});
       }
     } finally {

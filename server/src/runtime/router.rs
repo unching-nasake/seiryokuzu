@@ -188,6 +188,7 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
                     HeaderName::from_static("x-expected-faction-id"),
                     HeaderName::from_static("x-expected-user-id"),
                     HeaderName::from_static("x-expected-request-id"),
+                    HeaderName::from_static("x-confirmed-names"),
                     HeaderName::from_static("x-confirmed-timelapse-ids"),
                     HeaderName::from_static("x-explicit-max-ticks"),
                     HeaderName::from_static("x-preserve-timelapse-retention"),
