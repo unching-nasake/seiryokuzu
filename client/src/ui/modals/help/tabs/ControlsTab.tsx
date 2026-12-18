@@ -70,12 +70,28 @@ export function ControlsTab({ season }: { season: SeasonStatus }) {
             { text: '長方形の領土が増える。', rows: ['..AA.','.CAA.','..AA~'] },
           ]} />
         </HelpComparison>
-        <p>例では選択上限とAPに余裕があります。現在の選択上限は {maxMultiSelectCells} マスです。</p>
+        <h4>複数選択　選ぶ → 合計APを確認 → 一括実行</h4>
+        <p>下部の「複数選択」を開き、最大{maxMultiSelectCells}マスを選べます。例では選択上限とAPに余裕があります。</p>
+        <p>「マス」でなぞるか、「矩形」で長方形を指定します。「塊」は上下左右・斜めにつながる同じ勢力の領土をまとめて選択・解除します。地図を動かすときは「移動」に切り替えます。</p>
+        {layers > 1 && <p>「目標層」を指定すると、その層まで重ね塗りします。到達済みのマスは飛ばします。</p>}
+        <p>一括塗りや一括色変更を終えたら「閉じる」で戻ります。</p>
+        {touch
+          ? <p>「塊」は領土をタップして選択・解除します。</p>
+          : <p><kbd>B</kbd> でも開閉でき、<kbd>Esc</kbd> で閉じます。<kbd>Alt</kbd>＋ドラッグで矩形を解除し、<kbd>Space</kbd> を押している間は一時的に移動できます。</p>}
       </div>
       <div class="help-section">
         <h3 id="guide-controls-colors">マス色変更とスポイト</h3>
         <HelpScreenshot src={palette} width={352} height={390} alt="マス色変更のパレット"
-          marks={[[48,17,'マス色変更を選択'],[44,57,'使いたい色を選ぶ'],[32,29,touch ? 'スポイトで色を拾う' : '右クリックや I キーでも取得可能']]} />
+          marks={[[48,17,'マス色変更を選択'],[44,57,'使いたい色を選ぶ'],[32,29,'スポイトボタン']]} />
+        <p>マス色変更権限があれば、「塗る」でもパレットの256色から選べます。複数選択ではマスごとに指定できます。勢力色以外を指定すると重ね塗りでも色を上書きします。</p>
+        <p>スポイトで拾えるのは領土の色です。海や空き地からは拾えません。</p>
+        {touch ? <p>パレットの「スポイト」を押してから、領土をタップします。</p> : (
+          <ul class="help-list">
+            <li><strong>右クリック</strong>　領土を右クリックすると、すぐに色を取得します。</li>
+            <li><strong>I キー</strong>　<kbd>I</kbd> でスポイトに切り替えてから、領土をクリックします。</li>
+            <li><strong>右クリックの例外</strong>　複数選択中の選択済みマスでは選択解除、自動塗りの範囲編集中は消しゴムになります。</li>
+          </ul>
+        )}
         <HelpComparison>
           <BoardExample rows={['.YA.','.AA.']} label="変更前　◆ の色をスポイトで取得" />
           <BoardExample rows={['.YA.','.AY.']} label="変更後　右下の自領に同じ色を適用" />
@@ -91,8 +107,6 @@ export function ControlsTab({ season }: { season: SeasonStatus }) {
                 <li><strong>拡大 / 縮小</strong>: マウスホイール、または右下操作パネルの <code>＋</code> / <code>－</code> ボタン</li>
                 <li><strong>マス・勢力の確認</strong>: カーソルを合わせると、対象マスがアクション色で光り、その勢力の領土全体が点滅ハイライトされます（マス情報の勢力名クリックでハイライト固定）。</li>
                 <li><strong>アクション実行</strong>: マスを左クリック（デフォルトで「確認操作」がONになっており、クリック選択→再クリックまたは実行ボタンの2段階で実行されます。1クリックで即座に実行したい場合は下部操作パネルの「確認操作」をOFFにしてください）。</li>
-                <li><strong>複数マス一括選択</strong>: 下部操作パネルの「複数選択」ボタン（または <code>B</code> キー）で複数選択バーに切り替え、最大{maxMultiSelectCells}マスをまとめて選択して合計消費APを確認してから一括塗り・一括色変更を実行できます。マス選択（なぞり選択/解除・選択済みマスの右クリック解除）・矩形選択（<code>Alt</code>+ドラッグで矩形解除）・塊選択（斜めを含む同一勢力の陸続きの領土を一括選択・解除）・移動ツール（<code>Space</code>長押しで一時移動）やマスごとの塗る色指定、さらに「目標層」指定（選んだマスがN層になるまで重ね塗りし、すでにN層以上のマスはスルー）が使え、「閉じる」ボタン（または <code>Esc</code> / <code>B</code> キー）で元の画面に戻ります。</li>
-                <li><strong>塗る色の指定 &amp; スポイト</strong>: マス色変更権限がある場合、「塗る」モードや複数塗りでもパレットから塗る色を指定できます（勢力色以外の指定時は重ね塗りでも指定色で上書きされます）。マップ上の塗られた領土マスを右クリック（または <code>I</code> キー）すると、そのマスの色をスポイト取得できます（海域・空き地からは拾えません。なお複数選択中の選択済みマス右クリックは選択解除、自動塗り範囲編集中の右クリックは消しゴムになります）。</li>
               </ul>
             </Details>
           </div>
@@ -119,21 +133,49 @@ export function ControlsTab({ season }: { season: SeasonStatus }) {
                 操作・カメラ
               </p>
               <table><thead><tr><th>キー</th><th>操作</th></tr></thead><tbody>
-                <tr><td><kbd>M</kbd> / <kbd>B</kbd> / <kbd>I</kbd> / <kbd>P</kbd></td><td>塗る・マス色変更切替 / 複数選択切替 / スポイト切替 / 塗る色パレット開閉</td></tr>
+                <tr><td><kbd>M</kbd> / <kbd>B</kbd></td><td>塗る・マス色変更の切替 / 複数選択の切替</td></tr>
+                <tr><td><kbd>I</kbd></td><td>スポイト切替（領土をクリックして色を取得）</td></tr>
+                <tr><td><kbd>P</kbd></td><td>塗る色パレットの開閉</td></tr>
                 <tr><td><kbd>C</kbd> / <kbd>Enter</kbd></td><td>確認操作の ON/OFF 切替 / 確認操作 ON 時の選択中マスを実行</td></tr>
                 <tr><td><kbd>H</kbd> / <kbd>F</kbd>（または <kbd>0</kbd>）</td><td>自勢力へ移動 / 全体表示</td></tr>
                 <tr><td><kbd>↑↓←→</kbd>（<kbd>Shift</kbd>併用で高速移動） / <kbd>+</kbd> <kbd>=</kbd> <kbd>;</kbd> <kbd>-</kbd></td><td>マップ移動 / 拡大・縮小</td></tr>
                 <tr><td><kbd>Esc</kbd></td><td>モーダル・メニュー・タイムラプス・各種編集を閉じる / 一括実行中断 / 選択・スポイト・ハイライト解除</td></tr>
               </tbody></table>
-              <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: '8px 0 6px' }}>
-                各種編集・タイムラプス中
-              </p>
+              <h4>複数選択中</h4>
               <table><thead><tr><th>キー</th><th>操作</th></tr></thead><tbody>
-                <tr><td><kbd>C</kbd> / <kbd>R</kbd> / <kbd>K</kbd> / <kbd>V</kbd> / <kbd>Space</kbd>長押し（複数選択中）</td><td>マス選択 / 矩形選択 / 塊選択 / 移動 / 一時移動（<kbd>P</kbd> で色パレット開閉、<kbd>X</kbd> で塗れないマス一括解除、<kbd>Delete</kbd>・<kbd>Backspace</kbd> で選択クリア、<kbd>Enter</kbd> で一括実行）</td></tr>
-                <tr><td><kbd>C</kbd> / <kbd>R</kbd> / <kbd>S</kbd> / <kbd>I</kbd> / <kbd>E</kbd> / <kbd>V</kbd> / <kbd>Space</kbd>長押し（自動塗り範囲編集中）</td><td>マス / 矩形 / キャプチャ / スポイト / 消しゴム / 移動 / 一時移動（<kbd>Ctrl+Z</kbd> で戻す、<kbd>Ctrl+Y</kbd>・<kbd>Ctrl+Shift+Z</kbd> でやり直し、<kbd>Delete</kbd>・<kbd>Backspace</kbd> で選択中の矩形削除）</td></tr>
-                <tr><td><kbd>K</kbd> / <kbd>R</kbd> / <kbd>C</kbd> / <kbd>E</kbd> / <kbd>V</kbd> / <kbd>Space</kbd>長押し（領土割譲編集中）</td><td>塊選択 / 矩形 / マス / 消しゴム / 移動 / 一時移動（<kbd>Delete</kbd>・<kbd>Backspace</kbd> で選択クリア）</td></tr>
-                <tr><td><kbd>Space</kbd> / <kbd>←</kbd> <kbd>→</kbd> / <kbd>Shift+←</kbd> <kbd>Shift+→</kbd> / <kbd>Home</kbd> <kbd>End</kbd>（タイムラプス中）</td><td>再生・一時停止 / 1コマ送り / 10コマ送り / 先頭・末尾へ移動</td></tr>
-                <tr><td><kbd>[</kbd> <kbd>]</kbd>（または <kbd>&lt;</kbd> <kbd>&gt;</kbd>） / <kbd>L</kbd> / <kbd>N</kbd> / <kbd>1〜4</kbd> / <kbd>F</kbd>（または <kbd>0</kbd>） / <kbd>+</kbd> <kbd>-</kbd> / <kbd>?</kbd> / <kbd>T</kbd>（タイムラプス中）</td><td>再生速度変更 / リーダーボード切替 / 勢力名表示切替 / 表示モード切替 / 全体表示 / 拡大・縮小 / ショートカット一覧表示 / タイムラプス終了</td></tr>
+                <tr><td><kbd>C</kbd> / <kbd>R</kbd> / <kbd>K</kbd></td><td>マス / 矩形 / 塊</td></tr>
+                <tr><td><kbd>V</kbd> / <kbd>Space</kbd></td><td>移動 / 長押しで一時移動</td></tr>
+                <tr><td><kbd>P</kbd> / <kbd>X</kbd></td><td>色パレット開閉 / 塗れないマスを一括解除</td></tr>
+                <tr><td><kbd>Delete</kbd> / <kbd>Backspace</kbd></td><td>選択クリア</td></tr>
+                <tr><td><kbd>Enter</kbd></td><td>一括実行</td></tr>
+              </tbody></table>
+              <h4>自動塗りの範囲編集中</h4>
+              <table><thead><tr><th>キー</th><th>操作</th></tr></thead><tbody>
+                <tr><td><kbd>C</kbd> / <kbd>R</kbd> / <kbd>S</kbd></td><td>マス / 矩形 / キャプチャ</td></tr>
+                <tr><td><kbd>I</kbd> / <kbd>E</kbd></td><td>スポイト / 消しゴム</td></tr>
+                <tr><td><kbd>V</kbd> / <kbd>Space</kbd></td><td>移動 / 長押しで一時移動</td></tr>
+                <tr><td><kbd>Ctrl+Z</kbd></td><td>戻す</td></tr>
+                <tr><td><kbd>Ctrl+Y</kbd> / <kbd>Ctrl+Shift+Z</kbd></td><td>やり直し</td></tr>
+                <tr><td><kbd>Delete</kbd> / <kbd>Backspace</kbd></td><td>選択中の矩形を削除</td></tr>
+              </tbody></table>
+              <h4>領土割譲の編集中</h4>
+              <table><thead><tr><th>キー</th><th>操作</th></tr></thead><tbody>
+                <tr><td><kbd>K</kbd> / <kbd>R</kbd> / <kbd>C</kbd></td><td>塊選択 / 矩形 / マス</td></tr>
+                <tr><td><kbd>E</kbd></td><td>消しゴム</td></tr>
+                <tr><td><kbd>V</kbd> / <kbd>Space</kbd></td><td>移動 / 長押しで一時移動</td></tr>
+                <tr><td><kbd>Delete</kbd> / <kbd>Backspace</kbd></td><td>選択クリア</td></tr>
+              </tbody></table>
+              <h4>タイムラプス中</h4>
+              <table><thead><tr><th>キー</th><th>操作</th></tr></thead><tbody>
+                <tr><td><kbd>Space</kbd></td><td>再生・一時停止</td></tr>
+                <tr><td><kbd>←</kbd> / <kbd>→</kbd></td><td>前後に1コマ移動（Shift併用で10コマ）</td></tr>
+                <tr><td><kbd>Home</kbd> / <kbd>End</kbd></td><td>先頭 / 末尾</td></tr>
+                <tr><td><kbd>[</kbd> / <kbd>]</kbd></td><td>再生速度変更（&lt; と &gt; でも変更可能）</td></tr>
+                <tr><td><kbd>L</kbd> / <kbd>N</kbd></td><td>リーダーボード切替 / 勢力名表示切替</td></tr>
+                <tr><td><kbd>1〜4</kbd></td><td>表示モード切替</td></tr>
+                <tr><td><kbd>F</kbd> / <kbd>0</kbd></td><td>全体表示</td></tr>
+                <tr><td><kbd>+</kbd> / <kbd>-</kbd></td><td>拡大 / 縮小</td></tr>
+                <tr><td><kbd>?</kbd> / <kbd>T</kbd></td><td>ショートカット一覧 / 終了</td></tr>
               </tbody></table>
             </Details>
           </div>
@@ -144,10 +186,8 @@ export function ControlsTab({ season }: { season: SeasonStatus }) {
           <Details label="タッチ操作の詳細">
             <ul class="help-list">
               <li><strong>マップ移動</strong>: 1本指でドラッグ</li>
-              <li><strong>拡大 / 縮小</strong>: 2本指でピンチイン / ピンチアウト、または画面下部の操作パネル内にある <code>＋</code> / <code>－</code> ボタン</li>
+              <li><strong>拡大 / 縮小</strong>　2本指を広げると拡大、閉じると縮小します。画面下の <code>＋</code> / <code>－</code> ボタンも使えます。</li>
               <li><strong>マス選択 &amp; 実行</strong>: マスを1回タップするとそのマスと所属勢力が点滅ハイライトされ、下部に詳細と消費APが表示されます。<strong>下部の実行ボタンをタップ</strong>（または同じマスをもう一度タップ）で確定実行されます（勢力名タップでハイライト固定）。</li>
-              <li><strong>塗る色の指定 &amp; スポイト</strong>: マス色変更権限がある場合、「塗る」モードのパレットから256色を指定できます（勢力色以外の指定時は重ね塗りでも指定色で上書き）。パレット内の「スポイト」ボタンから塗られた領土マスをタップすると、そのマスの色を拾えます（海域・空き地からは拾えません）。</li>
-              <li><strong>複数マス一括実行</strong>: 下部の「複数選択」ボタンから最大{maxMultiSelectCells}マスまで選択でき、ツールバーの「マス」「矩形」「塊」「移動」を切り替えられます。「塊」では同じ勢力の陸続きの領土をタップで一括選択・解除できます。色指定や「目標層」（N層まで重ね塗り・到達済みはスルー）も指定し、合計APを確認して実行したあと「閉じる」ボタンで元の画面に戻ります。</li>
             </ul>
           </Details>
         </div>
