@@ -238,6 +238,26 @@ export function AutoPaintTargetsSection({
     setColorPickerTarget(null);
   };
 
+  const renderCoordinate = (
+    label: string,
+    value: number | '',
+    max: number,
+    setValue: (value: number | '') => void
+  ) => (
+    <label>
+      {label}
+      <input
+        type="number"
+        class="input"
+        min={0}
+        max={max}
+        disabled={busy || isPhaseLocked}
+        value={value}
+        onInput={(event) => setValue(parseIntInput(event.currentTarget.value))}
+      />
+    </label>
+  );
+
   const renderColorButton = (
     colorId: number | null,
     isActive: boolean,
@@ -705,47 +725,10 @@ export function AutoPaintTargetsSection({
           </div>
         )}
         <div class="auto-paint-coord-row">
-          <input
-            type="number"
-            class="input"
-            placeholder="x1"
-            min={0}
-            max={maxCoordX}
-            disabled={busy || isPhaseLocked}
-            value={rectX1}
-            onInput={(e) => setRectX1(parseIntInput((e.target as HTMLInputElement).value))}
-          />
-          <input
-            type="number"
-            class="input"
-            placeholder="y1"
-            min={0}
-            max={maxCoordY}
-            disabled={busy || isPhaseLocked}
-            value={rectY1}
-            onInput={(e) => setRectY1(parseIntInput((e.target as HTMLInputElement).value))}
-          />
-          <span>〜</span>
-          <input
-            type="number"
-            class="input"
-            placeholder="x2"
-            min={0}
-            max={maxCoordX}
-            disabled={busy || isPhaseLocked}
-            value={rectX2}
-            onInput={(e) => setRectX2(parseIntInput((e.target as HTMLInputElement).value))}
-          />
-          <input
-            type="number"
-            class="input"
-            placeholder="y2"
-            min={0}
-            max={maxCoordY}
-            disabled={busy || isPhaseLocked}
-            value={rectY2}
-            onInput={(e) => setRectY2(parseIntInput((e.target as HTMLInputElement).value))}
-          />
+          {renderCoordinate('始点X', rectX1, maxCoordX, setRectX1)}
+          {renderCoordinate('始点Y', rectY1, maxCoordY, setRectY1)}
+          {renderCoordinate('終点X', rectX2, maxCoordX, setRectX2)}
+          {renderCoordinate('終点Y', rectY2, maxCoordY, setRectY2)}
           {renderColorButton(
             rectColor,
             colorPickerTarget?.kind === 'newRect',
@@ -955,26 +938,8 @@ export function AutoPaintTargetsSection({
           </div>
         )}
         <div class="auto-paint-coord-row">
-          <input
-            type="number"
-            class="input"
-            placeholder="x"
-            min={0}
-            max={maxCoordX}
-            disabled={busy || isPhaseLocked}
-            value={cellX}
-            onInput={(e) => setCellX(parseIntInput((e.target as HTMLInputElement).value))}
-          />
-          <input
-            type="number"
-            class="input"
-            placeholder="y"
-            min={0}
-            max={maxCoordY}
-            disabled={busy || isPhaseLocked}
-            value={cellY}
-            onInput={(e) => setCellY(parseIntInput((e.target as HTMLInputElement).value))}
-          />
+          {renderCoordinate('X座標', cellX, maxCoordX, setCellX)}
+          {renderCoordinate('Y座標', cellY, maxCoordY, setCellY)}
           {renderColorButton(
             cellColor,
             colorPickerTarget?.kind === 'newCell',
