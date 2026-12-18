@@ -223,7 +223,47 @@ describe('AutoPaintModal', () => {
     expect(sentPayload).not.toHaveProperty('targets');
   });
 
+  it('OFFのまま対象を保存したことを通知し、再表示でも保存対象を表示する', async () => {
+    const user = makeUser({ auto_paint_enabled: false, auto_paint_mode: 'targeted' });
+    const editBase = buildAutoPaintDraftFromUser(user);
+    const targets = { rects: [], cells: [{ x: 2, y: 3 }] };
+    const draft = { ...editBase, editBase, baseVersion: 3, targets };
+    const toast = vi.fn();
+    const saved = vi.fn();
+    vi.spyOn(api, 'updateAutoPaint').mockImplementation(async (patch) => ({
+      ok: true,
+      auto_paint_enabled: false,
+      auto_paint_pct: 50,
+      auto_paint_ap_mode: 'ratio',
+      auto_paint_reserve_ap: 0,
+      auto_paint_mode: 'targeted',
+      auto_paint_target_layers: 2,
+      auto_paint_targets: patch.targets ?? { rects: [], cells: [] },
+      auto_paint_strategy: 'invade',
+      auto_paint_strategy_faction_id: 2,
+      auto_paint_version: 4,
+    }));
+    const open = (profile: UserProfile, resume?: AutoPaintDraft) => render(
+      <AutoPaintModal user={profile} draftAutoPaint={resume} myFaction={FACTIONS[0]}
+        factions={FACTIONS} diplomacy={EMPTY_DIPLOMACY} phase="active"
+        boardWidth={50} boardHeight={50} maxLayers={10} showAutoPaintTargets={false}
+        onToggleShowAutoPaintTargets={() => {}} onClose={() => {}}
+        onRefresh={async () => {}} onToast={toast} onAutoPaintSaved={saved} />,
+      container as unknown as Element
+    );
+    open(user, draft);
+    await flushEffects();
+    findButtonsByText(container, '設定保存')[0].click();
+    await flushEffects();
+    expect(toast).toHaveBeenCalledWith('設定を保存しました（自動塗りはOFF）', 'success');
+    render(null, container as unknown as Element);
+    open({ ...user, ...saved.mock.calls[0][0] });
+    await flushEffects();
+    expect(findButtonsByText(container, '(2,3)')).toHaveLength(1);
+  });
+
   it('勢力方針で自動塗り禁止中のOFF専用ボタンは 所属確認と enabled: false のみ送信する', async () => {
+    const toast = vi.fn();
     const updateSpy = vi.spyOn(api, 'updateAutoPaint').mockResolvedValue({
       ok: true,
       auto_paint_enabled: false,
@@ -253,7 +293,7 @@ describe('AutoPaintModal', () => {
         onToggleShowAutoPaintTargets={() => {}}
         onClose={() => {}}
         onRefresh={async () => {}}
-        onToast={() => {}}
+        onToast={toast}
       />,
       container as unknown as Element
     );
@@ -265,6 +305,7 @@ describe('AutoPaintModal', () => {
     await flushEffects();
 
     expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledWith('自動塗りを OFF にしました', 'success');
     expect(updateSpy.mock.calls[0][0]).toEqual({ expected_faction_id: 1, enabled: false });
   });
 
