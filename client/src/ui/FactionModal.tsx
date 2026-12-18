@@ -710,8 +710,9 @@ export function FactionModal({
                 新しい停戦提案の回答期限は {ceasefireProposalTicks} Tick 後です。承認すると提案から
                 {ceasefireProposalTicks + ceasefireGraceTicks} Tick 後に発効します。承認後は取り消せず、発効まで交戦が続きます。
               </p>
-              <Campaigns diplomacy={diplomacy} fid={myFactionId} locked={busy || isPhaseLocked} onRefresh={onRefresh} onToast={onToast} />
+              <Campaigns diplomacy={diplomacy} actor={user} locked={busy || isPhaseLocked} onRefresh={onRefresh} onToast={onToast} />
               <FactionWarTab
+                actor={user}
                 myFactionId={myFactionId}
                 myFactionSummary={myFactionSummary}
                 factionMap={fMap}

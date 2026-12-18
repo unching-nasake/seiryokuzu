@@ -1,5 +1,5 @@
 import { useEffect } from 'preact/hooks';
-import { api, ApiError } from '../../shared/api';
+import { api, ApiError, type ConfirmedActor } from '../../shared/api';
 import {
   canAcceptCession,
   canManageOutgoingCession,
@@ -19,6 +19,7 @@ import { FactionLabel } from './FactionLabel';
 import { WarCaptureBar } from './WarCaptureBar';
 
 export interface FactionWarTabProps {
+  actor: ConfirmedActor;
   myFactionId: number;
   myFactionSummary: FactionSummary | null;
   factionMap: ReadonlyMap<number, FactionSummary>;
@@ -47,6 +48,7 @@ export interface FactionWarTabProps {
 
 /** 勢力モーダル内の「戦争・停戦」タブ（停戦権限を持つユーザー向け） */
 export function FactionWarTab({
+  actor,
   myFactionId,
   myFactionSummary,
   factionMap,
@@ -78,7 +80,7 @@ export function FactionWarTab({
       await onRefresh();
     } catch (err) {
       onToast((err as Error).message, 'error');
-      if (err instanceof ApiError && (err.status === 404 || err.status === 409)) {
+      if (err instanceof ApiError && ([401, 404, 409].includes(err.status))) {
         void onRefresh().catch(() => {});
       }
     } finally {
@@ -89,8 +91,11 @@ export function FactionWarTab({
     }
   };
 
-  const handleProposeCeasefire = (targetFid: number) =>
-    runCeasefireAction(() => api.proposeCeasefire(targetFid), '停戦提案を送信しました');
+  const handleProposeCeasefire = (targetFid: number) => {
+    const target = factionMap.get(targetFid)?.name ?? '#' + targetFid;
+    if (!window.confirm(`「${myFactionSummary?.name ?? '#' + myFactionId}」から「${target}」に個別停戦を提案しますか？`)) return;
+    return runCeasefireAction(() => api.proposeCeasefire(targetFid, actor), '停戦提案を送信しました');
+  };
 
   const handleCancelCeasefire = (proposalId: number) =>
     runCeasefireAction(() => api.cancelCeasefire(proposalId), '停戦提案を取り下げました');

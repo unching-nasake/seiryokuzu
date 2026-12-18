@@ -26,6 +26,25 @@ async fn two_leaders() -> (Arc<AppState>, SocketAddr) {
 }
 
 #[tokio::test]
+async fn stale_campaign_and_ceasefire_actor_is_rejected_before_mutation() {
+    let (state, addr) = two_leaders().await;
+    sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'2026')")
+        .execute(&state.pool).await.unwrap();
+    for (user, fid, session) in [(2, 1, "tok_x"), (1, 2, "tok_x"), (1, 1, "tok_y")] {
+        let mut h = auth_headers("tok_x");
+        h.insert("x-logout-id", hash_session_token(&format!("logout:{session}")).parse().unwrap());
+        h.insert("x-expected-user-id", user.to_string().parse().unwrap());
+        h.insert("x-expected-faction-id", fid.to_string().parse().unwrap());
+        let response = change_campaign(ConnectInfo(addr), State(state.clone()), h.clone(),
+            Path(1), Json(WarAction::Join)).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let response = propose_ceasefire(ConnectInfo(addr), State(state.clone()), h,
+            Json(CeasefireProposePayload { target_faction_id: 2 })).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+}
+
+#[tokio::test]
 async fn ceasefire_expiry_cooldown_and_late_acceptance() {
     let (state, addr) = two_leaders().await;
     sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'2026')")

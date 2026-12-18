@@ -253,7 +253,7 @@ function actorHeaders(owner: ActorContext, options?: { allowUnaffiliated?: boole
   return { 'X-Logout-Id': owner.logout_id, 'X-Expected-Faction-Id': String(owner.faction_id) };
 }
 
-type ConfirmedActor = ActorContext & Pick<UserProfile, 'id'>;
+export type ConfirmedActor = ActorContext & Pick<UserProfile, 'id'>;
 
 function confirmedHeaders(actor: ConfirmedActor, allowUnaffiliated = false) {
   if (!actor.logout_id || !actor.id) throw new ApiError(409, '本人情報を再取得してから再確認してください');
@@ -526,8 +526,8 @@ export const api = {
     });
   },
 
-  changeCampaign: (id: number, action: import('./protocol').WarAction) =>
-    request<{ ok: boolean }>(`/api/diplomacy/wars/${id}`, { method: 'POST', body: JSON.stringify(action) }),
+  changeCampaign: (id: number, action: import('./protocol').WarAction, actor: ConfirmedActor) =>
+    request<{ ok: boolean }>(`/api/diplomacy/wars/${id}`, { method: 'POST', headers: confirmedHeaders(actor), body: JSON.stringify(action) }),
   changeAlliance: (action: import('./protocol').AllianceAction, actor: ActorContext) =>
     request<{ ok: boolean }>('/api/diplomacy/alliances', {
       method: 'POST',
@@ -535,9 +535,10 @@ export const api = {
       body: JSON.stringify(action),
     }),
   getDiplomacy: () => request<DiplomacyState>('/api/diplomacy'),
-  proposeCeasefire: (target_faction_id: number) =>
+  proposeCeasefire: (target_faction_id: number, actor: ConfirmedActor) =>
     request<{ ok: boolean }>('/api/diplomacy/ceasefire/propose', {
       method: 'POST',
+      headers: confirmedHeaders(actor),
       body: JSON.stringify({ target_faction_id }),
     }),
   respondCeasefire: (proposalId: number, accept: boolean) =>

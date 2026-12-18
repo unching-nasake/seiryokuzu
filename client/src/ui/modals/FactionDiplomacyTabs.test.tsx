@@ -71,6 +71,7 @@ function createProps(overrides: Partial<FactionWarTabProps> = {}): FactionWarTab
     leader_name: 'L2',
   };
   return {
+    actor: { id: 3, faction_id: 1, logout_id: 'session' },
     myFactionId: 1,
     myFactionSummary: f1,
     factionMap: new Map<number, FactionSummary>([

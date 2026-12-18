@@ -1418,7 +1418,12 @@ async fn notifications_api_lifecycle_auth_validation_and_ws_sync() {
         propose_ceasefire(
             ConnectInfo(addr_for(9)),
             State(state.clone()),
-            auth_headers("tok_n_enemy"),
+            {
+                let mut h = auth_headers("tok_n_enemy");
+                h.insert("x-expected-user-id", u_enemy.to_string().parse().unwrap());
+                h.insert("x-expected-faction-id", HeaderValue::from_static("2"));
+                h
+            },
             Json(CeasefireProposePayload {
                 target_faction_id: 1,
             }),

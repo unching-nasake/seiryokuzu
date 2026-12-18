@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import { api } from '../../shared/api';
+import { api, type ConfirmedActor } from '../../shared/api';
 import { ceasefireTiming, campaignStats, hasJoinInvitation } from '../../shared/diplomacy';
 import { DiplomacyState, WarAction, WarParticipant } from '../../shared/protocol';
 import { WarCaptureBar } from './WarCaptureBar';
@@ -44,14 +44,15 @@ export function buildCampaignJoinConfirmMessage(
 
 interface Props {
   diplomacy: DiplomacyState;
-  fid?: number;
+  actor?: ConfirmedActor | null;
   locked?: boolean;
   onRefresh?: () => Promise<void>;
   onToast?: (message: string, kind: 'error' | 'success') => void;
 }
 
-export function Campaigns({diplomacy, fid, locked, onRefresh, onToast}: Props) {
+export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props) {
   const [busy, setBusy] = useState(false);
+  const fid = actor?.faction_id;
   const disabled = busy || locked;
   return <>{diplomacy.campaigns?.map(c => {
     const {members, roster, leaders, attack, defense} = campaignStats(c, diplomacy.wars);
@@ -62,10 +63,10 @@ export function Campaigns({diplomacy, fid, locked, onRefresh, onToast}: Props) {
     const outgoing = c.offers.find(p => p.from === fid);
     if (fid && !me && !leader) return null;
     const act = async (action: WarAction, warning?: string) => {
-      if (disabled || (warning && !window.confirm(warning))) return;
+      if (!actor || disabled || (warning && !window.confirm(warning))) return;
       setBusy(true);
       try {
-        await api.changeCampaign(c.id, action);
+        await api.changeCampaign(c.id, action, actor);
         onToast?.('戦況を更新しました', 'success');
       } catch (err) {
         onToast?.((err as Error).message, 'error');
