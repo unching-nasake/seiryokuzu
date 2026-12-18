@@ -368,9 +368,16 @@
 
 .auto-paint-coord-row {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   flex-wrap: wrap;
   gap: 4px;
+}
+
+.auto-paint-coord-row label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
 }
 
 .auto-paint-coord-row .input {

@@ -814,7 +814,9 @@ export function AutoPaintModal({
       onToast(
         res.auto_paint_enabled
           ? `自動塗りを ON（${modeAndStrategyLabel} / ${apLabel} / ${layerLabel}）に設定しました`
-          : '自動塗りを OFF にしました',
+          : savedBaseline.enabled && patchPayload.enabled === false
+            ? '自動塗りを OFF にしました'
+            : '設定を保存しました（自動塗りはOFF）',
         'success'
       );
     } catch (err) {

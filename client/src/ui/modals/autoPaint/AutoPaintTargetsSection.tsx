@@ -1,6 +1,6 @@
 import type { useManualTargets } from './useManualTargets';
 import { useLiveVersion, type SubscribeLive } from '../../hooks/useLiveSignal';
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   AutoPaintTargetsSummary,
   calcAutoPaintRectArea,
@@ -145,6 +145,24 @@ export function AutoPaintTargetsSection({
     ? filteredCells
     : filteredCells.slice(0, DEFAULT_VISIBLE_CELLS_LIMIT);
 
+  const pickerRef = useRef<HTMLDivElement>(null);
+  const pickerTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const allCellsRef = useRef<HTMLButtonElement>(null);
+
+  useLayoutEffect(() => {
+    if (colorPickerTarget) {
+      pickerRef.current?.focus({ preventScroll: true });
+      pickerRef.current?.scrollIntoView({ block: 'start' });
+    } else if (pickerTriggerRef.current) {
+      const trigger = pickerTriggerRef.current;
+      pickerTriggerRef.current = null;
+      // 色変更で絞り込み対象から外れた場合は一覧の操作に戻す。
+      const destination = trigger.isConnected ? trigger : allCellsRef.current;
+      destination?.focus({ preventScroll: true });
+      destination?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [colorPickerTarget]);
+
   const activePickerColor: number | null = (() => {
     if (!colorPickerTarget) return null;
     if (colorPickerTarget.kind === 'newRect') return rectColor;
@@ -208,6 +226,21 @@ export function AutoPaintTargetsSection({
     setColorPickerTarget(null);
   };
 
+  const renderCoordinate = (label: string, key: keyof typeof fields) => (
+    <label>
+      {label}
+      <input
+        type="text"
+        inputMode="numeric"
+        class="input"
+        placeholder={key}
+        disabled={busy || isPhaseLocked}
+        value={fields[key]}
+        onInput={(event) => setField(key, event.currentTarget.value)}
+      />
+    </label>
+  );
+
   const renderColorButton = (
     colorId: number | null,
     isActive: boolean,
@@ -221,7 +254,11 @@ export function AutoPaintTargetsSection({
         class={`btn btn-sm auto-paint-color-btn ${isActive ? 'active' : ''}`}
         disabled={busy || isPhaseLocked}
         title={title ?? '色を選択'}
-        onClick={onClick}
+        aria-expanded={isActive}
+        onClick={(event) => {
+          pickerTriggerRef.current = event.currentTarget;
+          onClick();
+        }}
       >
         <span
           class="color-dot"
@@ -377,7 +414,13 @@ export function AutoPaintTargetsSection({
 
       {/* 共有カラーピッカー（スクロール枠の外側に展開） */}
       {colorPickerTarget && (
-        <div class="auto-paint-modal-color-picker">
+        <div
+          ref={pickerRef}
+          class="auto-paint-modal-color-picker"
+          role="group"
+          aria-label={activePickerTitle}
+          tabIndex={-1}
+        >
           <div class="auto-paint-modal-color-picker-head">
             <span>{activePickerTitle}</span>
             <div style={{ display: 'flex', gap: '4px' }}>
@@ -553,47 +596,10 @@ export function AutoPaintTargetsSection({
         )}
         <small>{pendingRect && <strong>未追加 · </strong>}「範囲追加」を押すまで対象に含まれません。</small>
         <div class="auto-paint-coord-row">
-          <input
-            type="text"
-            inputMode="numeric"
-            class="input"
-            aria-label="範囲 x1"
-            placeholder="x1"
-            disabled={busy || isPhaseLocked}
-            value={fields.x1}
-            onInput={(e) => setField('x1', e.currentTarget.value)}
-          />
-          <input
-            type="text"
-            inputMode="numeric"
-            class="input"
-            aria-label="範囲 y1"
-            placeholder="y1"
-            disabled={busy || isPhaseLocked}
-            value={fields.y1}
-            onInput={(e) => setField('y1', e.currentTarget.value)}
-          />
-          <span>〜</span>
-          <input
-            type="text"
-            inputMode="numeric"
-            class="input"
-            aria-label="範囲 x2"
-            placeholder="x2"
-            disabled={busy || isPhaseLocked}
-            value={fields.x2}
-            onInput={(e) => setField('x2', e.currentTarget.value)}
-          />
-          <input
-            type="text"
-            inputMode="numeric"
-            class="input"
-            aria-label="範囲 y2"
-            placeholder="y2"
-            disabled={busy || isPhaseLocked}
-            value={fields.y2}
-            onInput={(e) => setField('y2', e.currentTarget.value)}
-          />
+          {renderCoordinate('始点X', 'x1')}
+          {renderCoordinate('始点Y', 'y1')}
+          {renderCoordinate('終点X', 'x2')}
+          {renderCoordinate('終点Y', 'y2')}
           {renderColorButton(
             rectColor,
             colorPickerTarget?.kind === 'newRect',
@@ -652,6 +658,7 @@ export function AutoPaintTargetsSection({
         {autoPaintTargets.cells.length > 0 && (
           <div class="auto-paint-cell-filter-row">
             <button
+              ref={allCellsRef}
               type="button"
               class={`btn btn-sm ${cellColorFilter === 'all' ? 'btn-primary' : ''}`}
               style={{ padding: '1px 7px', fontSize: '11px' }}
@@ -718,13 +725,18 @@ export function AutoPaintTargetsSection({
                       class="auto-paint-chip-color-btn"
                       disabled={busy || isPhaseLocked}
                       title="色を変更"
-                      onClick={() =>
+                      aria-expanded={
+                        colorPickerTarget?.kind === 'cell' &&
+                        colorPickerTarget.x === c.x && colorPickerTarget.y === c.y
+                      }
+                      onClick={(event) => {
+                        pickerTriggerRef.current = event.currentTarget;
                         setColorPickerTarget((prev) =>
                           prev?.kind === 'cell' && prev.x === c.x && prev.y === c.y
                             ? null
                             : { kind: 'cell', x: c.x, y: c.y }
-                        )
-                      }
+                        );
+                      }}
                     >
                       <span
                         class="color-dot"
@@ -799,26 +811,8 @@ export function AutoPaintTargetsSection({
         )}
         <small>{pendingCell && <strong>未追加 · </strong>}「マス追加」を押すまで対象に含まれません。</small>
         <div class="auto-paint-coord-row">
-          <input
-            type="text"
-            inputMode="numeric"
-            class="input"
-            aria-label="マス x"
-            placeholder="x"
-            disabled={busy || isPhaseLocked}
-            value={fields.x}
-            onInput={(e) => setField('x', e.currentTarget.value)}
-          />
-          <input
-            type="text"
-            inputMode="numeric"
-            class="input"
-            aria-label="マス y"
-            placeholder="y"
-            disabled={busy || isPhaseLocked}
-            value={fields.y}
-            onInput={(e) => setField('y', e.currentTarget.value)}
-          />
+          {renderCoordinate('X座標', 'x')}
+          {renderCoordinate('Y座標', 'y')}
           {renderColorButton(
             cellColor,
             colorPickerTarget?.kind === 'newCell',
