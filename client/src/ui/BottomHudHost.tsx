@@ -5,7 +5,7 @@ import {
   AutoPaintEditTool,
   AutoPaintTargetsSummary,
 } from '../shared/autoPaint';
-import { CessionEditTool, CessionSelectionSummary, MAX_CESSION_SPANS } from '../shared/cession';
+import { CessionEditTool, CessionSelectionSummary, formatDraftAnnexationMembers, MAX_CESSION_SPANS } from '../shared/cession';
 import { MultiSelectPlan, MultiSelectTool, resolveMultiSelectMaxCells } from '../shared/multiPaint';
 import {
   ActionMode,
@@ -262,8 +262,14 @@ export function BottomHudHost(props: BottomHudHostProps) {
 
   if (cession.cessionEditActive && props.myFaction) {
     const myFaction = props.myFaction;
-    const isRequest = cession.cessionEditDirection === 'request';
-    const targetFac = props.factions.find((f) => f.id === cession.cessionTargetFactionId) ?? null;
+    const annexationMembers = cession.cessionSummary.isAnnexation
+      ? formatDraftAnnexationMembers(
+          cession.cessionEditDirection,
+          myFaction.member_count,
+          props.factionMap.get(cession.cessionTargetFactionId)?.member_count,
+          props.season.game_rules?.faction_max_members
+        )
+      : null;
     return (
       <CessionEditorBar
         direction={cession.cessionEditDirection}
@@ -273,7 +279,7 @@ export function BottomHudHost(props: BottomHudHostProps) {
         targetFactionId={cession.cessionTargetFactionId}
         requestAdjacentFactionIds={cession.requestAdjacentFactionIds}
         isLeader={Boolean(props.user?.permissions.is_leader)}
-        memberCount={isRequest ? (targetFac?.member_count ?? null) : (myFaction.member_count ?? null)}
+        annexationMembers={annexationMembers}
         maxLayers={props.maxLayers}
         tool={cession.cessionEditTool}
         spacePanning={cession.cessionSpacePan}
@@ -299,9 +305,7 @@ export function BottomHudHost(props: BottomHudHostProps) {
             spans: [...cession.cessionSelectedSpansRef.current],
             cellCount: cession.cessionSummary.selectedCount,
             coreCount: cession.cessionSummary.selectedCoreCount,
-            memberCount: isRequest
-              ? (targetFac?.member_count ?? null)
-              : (myFaction.member_count ?? null),
+            annexationMembers,
           })
         }
         onZoomIn={props.onZoomIn}

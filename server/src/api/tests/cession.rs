@@ -486,16 +486,20 @@ async fn cession_all_annexes_faction_transfers_all_members_and_cleans_state() {
         StatusCode::FORBIDDEN
     );
 
-    let preview_token = || async {
+    let preview = || async {
         let detail = get_cession_proposal(
             ConnectInfo(addr), State(state.clone()), auth_headers("tok_anx_bl"), Path(prop_id),
         ).await;
         let detail: serde_json::Value = serde_json::from_slice(
             &axum::body::to_bytes(detail.into_body(), usize::MAX).await.unwrap(),
         ).unwrap();
-        detail["confirmation_token"].as_str().unwrap().to_owned()
+        detail
     };
-    let old_token = preview_token().await;
+    let initial = preview().await;
+    assert_eq!(initial["member_count"], 2);
+    assert_eq!(initial["to_member_count"], 1);
+    assert_eq!(initial["faction_max_members"], 3);
+    let old_token = initial["confirmation_token"].as_str().unwrap().to_owned();
     let newcomer = insert_test_user(&state.pool, "anx_new", "tok_anx_new").await;
     assert_eq!(
         join_faction(ConnectInfo(addr), State(state.clone()), auth_headers("tok_anx_new"), Path(fid_a)).await.status(),
@@ -510,7 +514,9 @@ async fn cession_all_annexes_faction_transfers_all_members_and_cleans_state() {
         ).await.status(),
         StatusCode::CONFLICT
     );
-    let token = preview_token().await;
+    let updated = preview().await;
+    assert_eq!(updated["member_count"], 3);
+    assert_eq!(updated["to_member_count"], 1);
     // 提案後に重ね塗りした分も併合時に引き継ぐ
     {
         let mut b = state.board.write();
@@ -536,6 +542,9 @@ async fn cession_all_annexes_faction_transfers_all_members_and_cleans_state() {
     ).await;
     assert_eq!(over_limit.status(), StatusCode::CONFLICT);
     state.game_rules.write().faction_max_members = 4;
+    let refreshed = preview().await;
+    assert_eq!(refreshed["faction_max_members"], 4);
+    let token = refreshed["confirmation_token"].as_str().unwrap().to_owned();
     // B が承認 -> 併合完了
     let acc_resp = respond_cession(
         ConnectInfo(addr), State(state.clone()), auth_headers("tok_anx_bl"),

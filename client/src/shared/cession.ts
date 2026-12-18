@@ -3,6 +3,34 @@ import { CELL_BYTES, CessionDirection, CessionMode, CessionSpan } from './protoc
 
 export const MAX_CESSION_SPANS = 4_000;
 
+type Count = number | null | undefined;
+
+export function formatAnnexationMembers({
+  member_count: incoming,
+  to_member_count: receiving,
+  faction_max_members: limit,
+}: {
+  member_count: Count;
+  to_member_count?: Count;
+  faction_max_members?: Count;
+}): string {
+  const people = (count: Count) => count == null ? '未確認' : `${count}人`;
+  const total = receiving == null || incoming == null ? null : receiving + incoming;
+  const excess = total != null && limit != null && limit > 0 && total > limit
+    ? `（${total - limit}人超過）` : '';
+  return `受取${people(receiving)}＋移籍${people(incoming)}＝${people(total)}／上限${limit === 0 ? '無制限' : people(limit)}${excess}`;
+}
+
+export function formatDraftAnnexationMembers(
+  direction: CessionDirection, own: Count, target: Count, limit: Count
+): string {
+  return formatAnnexationMembers({
+    member_count: direction === 'request' ? target : own,
+    to_member_count: direction === 'request' ? own : target,
+    faction_max_members: limit,
+  });
+}
+
 export function normalizeCessionDirection(dir?: string | null): CessionDirection {
   return dir === 'request' ? 'request' : 'offer';
 }
