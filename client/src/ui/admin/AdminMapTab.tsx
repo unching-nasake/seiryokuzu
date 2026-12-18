@@ -1,3 +1,4 @@
+import { SaveNotice, useFieldError } from './SaveNotice';
 import { PHASE_LABELS } from '../appHelpers';
 import { RefObject } from 'preact';
 import { Dispatch, StateUpdater } from 'preact/hooks';
@@ -149,6 +150,7 @@ export function AdminMapTab({
   const dateLabel = (ms: number) => new Date(ms + 9 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
   const origin = String(gameRules.season_origin_month);
 
+  const fieldError = useFieldError();
   return (
     <div class="admin-grid">
       {/* 左: マップ再生成設定（データ削除あり） */}
@@ -457,26 +459,26 @@ export function AdminMapTab({
         <form onSubmit={(e) => void onSaveScheduleRules(e)}>
           <div class="form-field">
             <label for="season-origin">起点年月（シーズン #1）</label>
-            <input id="season-origin" type="month" required class="input" min="1000-01" max="9999-12"
+            <input {...fieldError('season_origin_month')} id="season-origin" type="month" required class="input" min="1000-01" max="9999-12"
               value={origin.slice(0, 4) + '-' + origin.slice(4)}
               onInput={(e) => setGameRules({ ...gameRules, season_origin_month: Number(e.currentTarget.value.replace('-', '')) })} />
           </div>
           <div class="admin-grid">
             <div class="form-field">
               <label for="season-months">1シーズンの期間（か月）</label>
-              <input id="season-months" class="input" type="number" required min={1}
+              <input {...fieldError('season_months')} id="season-months" class="input" type="number" required min={1}
                 value={numVal(gameRules.season_months)}
                 onInput={(e) => setGameRules({ ...gameRules, season_months: e.currentTarget.valueAsNumber })} />
             </div>
             <div class="form-field">
               <label for="season-day">開幕日（該当日がない月は月末）</label>
-              <input id="season-day" class="input" type="number" required min={1} max={31}
+              <input {...fieldError('season_start_day')} id="season-day" class="input" type="number" required min={1} max={31}
                 value={numVal(gameRules.season_start_day)}
                 onInput={(e) => setGameRules({ ...gameRules, season_start_day: e.currentTarget.valueAsNumber })} />
             </div>
             <div class="form-field">
               <label for="season-time">開幕時刻（JST）</label>
-              <input id="season-time" class="input" type="time" required
+              <input {...fieldError('season_start_hour', 'season_start_minute')} id="season-time" class="input" type="time" required
                 value={[gameRules.season_start_hour, gameRules.season_start_minute].map(n => String(n).padStart(2, '0')).join(':')}
                 onInput={(e) => {
                   const [hour, minute] = e.currentTarget.value.split(':').map(Number);
@@ -498,7 +500,7 @@ export function AdminMapTab({
                 終了済みの直近分を保存
               </label>
               {gameRules.timelapse_retention !== 0 && (
-                <label>過去 <input aria-label="保存する過去シーズン数" class="input" type="number"
+                <label>過去 <input {...fieldError('timelapse_retention')} aria-label="保存する過去シーズン数" class="input" type="number"
                   style={{ width: '100px' }} min={1} required value={numVal(gameRules.timelapse_retention)}
                   onInput={(e) => setGameRules({ ...gameRules, timelapse_retention: e.currentTarget.valueAsNumber || NaN })} /> シーズン</label>
               )}
@@ -535,6 +537,7 @@ export function AdminMapTab({
           >
             {busy ? '保存中...' : 'シーズン設定を保存して反映する'}
           </button>
+          <SaveNotice target="schedule" />
         </form>
       </section>
 
@@ -560,11 +563,13 @@ export function AdminMapTab({
         </div>
         <form onSubmit={onSaveGameTitle}>
           <div class="form-field">
-            <label>
+            <label htmlFor="game-title">
               ゲームタイトル（最大 {MAX_GAME_TITLE_LEN} 文字 / 現在{' '}
               {Array.from(gameTitleInput.trim()).length} 文字）
             </label>
             <input
+              id="game-title"
+              {...fieldError('game_title')}
               type="text"
               class="input"
               maxLength={MAX_GAME_TITLE_LEN}
@@ -579,6 +584,7 @@ export function AdminMapTab({
           <button type="submit" class="btn btn-primary" disabled={busy}>
             {busy ? '保存中...' : 'ゲームタイトルを保存して反映する'}
           </button>
+          <SaveNotice target="title" />
         </form>
       </section>
 

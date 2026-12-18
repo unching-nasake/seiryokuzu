@@ -6,10 +6,18 @@ import type { AdminStatus, ApConfig, CostConfig, GameRulesConfig } from '../../s
 import {
   buildObjectConfigPatch, buildRulesConfigPatch, GameRulesSection, mergeGameRulesSection,
   syncRulesAfterSave, syncRulesBaseAfterSave,
-  validateApConfig, validateCostConfig, validateGameRulesConfig,
+  checkApConfig, checkCostConfig, checkGameRulesConfig,
 } from './adminConfig';
 
 type Setter<T> = Dispatch<StateUpdater<T>>;
+
+export type SaveTarget = 'ap' | 'cost' | 'all' | 'title' | GameRulesSection;
+export interface AdminNotice {
+  text: string;
+  kind: 'ok' | 'warn' | 'err';
+  target?: SaveTarget;
+  fields?: string[];
+}
 
 interface RuleActionParams {
   apConfig: ApConfig;
@@ -29,7 +37,7 @@ interface RuleActionParams {
   setCostConfig: Setter<CostConfig>;
   setGameRules: Setter<GameRulesConfig>;
   setStatus: Setter<AdminStatus | null>;
-  setNotice: Setter<{ text: string; kind: 'ok' | 'warn' | 'err' } | null>;
+  setNotice: Setter<AdminNotice | null>;
   setSeedInitialAp: Setter<number>;
   loadDebugAccounts: () => Promise<void>;
 }
@@ -58,9 +66,9 @@ export function createAdminRuleActions({
   const handleSaveApConfig = async (e: Event) => {
     e.preventDefault();
     if (busyRef.current) return;
-    const validationErr = validateApConfig(apConfig);
+    const validationErr = checkApConfig(apConfig);
     if (validationErr) {
-      setNotice({ text: validationErr, kind: 'err' });
+      setNotice({ target: 'ap', ...validationErr, kind: 'err' });
       return;
     }
     if (!beginBusy()) return;
@@ -89,6 +97,7 @@ export function createAdminRuleActions({
       );
       setSeedInitialAp((prev) => Math.min(prev, nextEffMax));
       setNotice({
+        target: 'ap',
         text: `AP設定を保存しました（初期 ${res.ap_config.initial_ap} / 上限 ${res.ap_config.max_ap} / 毎Tick補充 ${res.ap_config.refill_min}〜${res.ap_config.refill_max}）`,
         kind: 'ok',
       });
@@ -97,7 +106,7 @@ export function createAdminRuleActions({
       if (!isCurrent(generation) || clearIfUnauthorized(err, clearAdminSession)) return;
       await syncConfirmedStatusFromAdminMe();
       if (!isCurrent(generation)) return;
-      setNotice({ text: err instanceof Error ? err.message : String(err), kind: 'err' });
+      setNotice({ target: 'ap', text: err instanceof Error ? err.message : String(err), kind: 'err' });
     } finally {
       endBusy();
     }
@@ -106,9 +115,9 @@ export function createAdminRuleActions({
   const handleSaveCostConfig = async (e: Event) => {
     e.preventDefault();
     if (busyRef.current) return;
-    const validationErr = validateCostConfig(costConfig);
+    const validationErr = checkCostConfig(costConfig);
     if (validationErr) {
-      setNotice({ text: validationErr, kind: 'err' });
+      setNotice({ target: 'cost', ...validationErr, kind: 'err' });
       return;
     }
     if (!beginBusy()) return;
@@ -121,12 +130,13 @@ export function createAdminRuleActions({
       setCostConfig(res.cost_config);
       setStatus((prev) => (prev ? { ...prev, cost_config: res.cost_config } : prev));
       setNotice({
+        target: 'cost',
         text: `コスト設定を保存しました（塗り基本 ${res.cost_config.claim_cost} / 重ね塗り ${res.cost_config.reinforce_cost} / 敵地（占領地）倍率 ${res.cost_config.enemy_normal_multiplier}倍 / 敵地中核倍率 ${res.cost_config.enemy_core_multiplier}倍 / 中核距離 ${res.cost_config.core_distance_threshold}マス超 ${res.cost_config.core_distance_step}マスごと +${res.cost_config.core_distance_rate} AP / 包囲攻撃ボーナス ${(res.cost_config.encirclement_attack_discount_pct) === 0 ? '無効' : `-${res.cost_config.encirclement_attack_discount_pct}%`}）`,
         kind: 'ok',
       });
     } catch (err) {
       if (!isCurrent(generation) || clearIfUnauthorized(err, clearAdminSession)) return;
-      setNotice({ text: (err as Error).message, kind: 'err' });
+      setNotice({ target: 'cost', text: (err as Error).message, kind: 'err' });
     } finally {
       endBusy();
     }
@@ -140,9 +150,9 @@ export function createAdminRuleActions({
     const retentionEdited = section === 'schedule' && gameRules.timelapse_retention !== editBase.timelapse_retention;
     const payload = mergeGameRulesSection(editBase, gameRules, section);
 
-    const validationErr = validateGameRulesConfig(payload);
+    const validationErr = checkGameRulesConfig(payload);
     if (validationErr) {
-      setNotice({ text: validationErr, kind: 'err' });
+      setNotice({ target: section, ...validationErr, kind: 'err' });
       return;
     }
     const patch = buildRulesConfigPatch(editBase, gameRules, [section]);
@@ -198,10 +208,10 @@ export function createAdminRuleActions({
               : section === 'diplomacy'
                 ? `外交・勢力設定を保存しました（停戦期間 ${res.game_rules.ceasefire_duration_ticks} Tick / 設立後保護期間 ${res.game_rules.faction_protection_ticks} Tick / 設立間隔 ${res.game_rules.faction_create_cooldown_ticks} Tick / 独立持出 ${res.game_rules.secession_territory_min_pct}〜${res.game_rules.secession_territory_max_pct}%）`
                 : `操作レート設定を保存しました（通常塗り ${paintMax}回/秒・バースト${paintBurst} / 色変更 ${recolorMax}回/秒・バースト${recolorBurst} / しきい値 ${recolorThresh === 0 ? '無効' : `${recolorThresh}回 / ${recolorWindow}分`} / 全体上限 ${recolorGlobal === 0 ? '無制限' : `${recolorGlobal}回/秒`}）`;
-      setNotice({ text: savedText, kind: 'ok' });
+      setNotice({ target: section, text: savedText, kind: 'ok' });
     } catch (err) {
       if (!isCurrent(generation) || clearIfUnauthorized(err, clearAdminSession)) return;
-      setNotice({ text: (err as Error).message, kind: 'err' });
+      setNotice({ target: section, text: (err as Error).message, kind: 'err' });
     } finally {
       endBusy();
     }
@@ -210,14 +220,14 @@ export function createAdminRuleActions({
   const handleSaveAllRules = async () => {
     if (busyRef.current) return;
     // 送信前にすべての設定を検証し、1つでも不正があれば部分適用を防ぐため一切送信しない
-    const apErr = validateApConfig(apConfig);
+    const apErr = checkApConfig(apConfig);
     if (apErr) {
-      setNotice({ text: apErr, kind: 'err' });
+      setNotice({ target: 'all', ...apErr, kind: 'err' });
       return;
     }
-    const costErr = validateCostConfig(costConfig);
+    const costErr = checkCostConfig(costConfig);
     if (costErr) {
-      setNotice({ text: costErr, kind: 'err' });
+      setNotice({ target: 'all', ...costErr, kind: 'err' });
       return;
     }
     const mergeRulesTabSections = (base: GameRulesConfig, source: GameRulesConfig): GameRulesConfig =>
@@ -227,9 +237,9 @@ export function createAdminRuleActions({
       );
     const editBase = rulesBaseRef.current;
     const rulesPayload = mergeRulesTabSections(editBase, gameRules);
-    const rulesErr = validateGameRulesConfig(rulesPayload);
+    const rulesErr = checkGameRulesConfig(rulesPayload);
     if (rulesErr) {
-      setNotice({ text: rulesErr, kind: 'err' });
+      setNotice({ target: 'all', ...rulesErr, kind: 'err' });
       return;
     }
     const rulesPatch = buildRulesConfigPatch(editBase, gameRules, [
@@ -298,7 +308,8 @@ export function createAdminRuleActions({
       }
       setSeedInitialAp((prev) => Math.min(prev, nextSeedMax));
       setNotice({
-        text: 'AP・コスト・ルールのすべての設定を一括保存しました',
+        target: 'all',
+        text: 'このタブの変更をまとめて保存しました',
         kind: 'ok',
       });
       await loadDebugAccounts();
@@ -307,7 +318,7 @@ export function createAdminRuleActions({
       await syncConfirmedStatusFromAdminMe();
       if (!isCurrent(generation)) return;
       const msg = err instanceof Error ? err.message : String(err);
-      setNotice({ text: msg, kind: 'err' });
+      setNotice({ target: 'all', text: msg, kind: 'err' });
     } finally {
       endBusy();
     }

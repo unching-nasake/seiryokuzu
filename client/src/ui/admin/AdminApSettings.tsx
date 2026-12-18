@@ -1,3 +1,4 @@
+import { SaveNotice, useFieldError } from './SaveNotice';
 import { computeEffectiveApBounds } from '../../shared/protocol';
 import { DEFAULT_AP_CONFIG, fallbackNum, numVal, parseNumInput } from './adminConfig';
 import type { AdminRulesTabProps } from './AdminRulesTab';
@@ -8,6 +9,7 @@ export function AdminApSettings({
   setApConfig,
   onSaveApConfig: handleSaveApConfig,
 }: Pick<AdminRulesTabProps, 'busy' | 'apConfig' | 'setApConfig' | 'onSaveApConfig'>) {
+  const fieldError = useFieldError();
   return (
     <section class="admin-card">
       <div
@@ -40,6 +42,7 @@ export function AdminApSettings({
               <div class="form-field">
                 <label htmlFor="rule-initial_ap">初期AP（0〜AP上限 / 標準: 100 / 新規登録・リセット時）</label>
                 <input
+                  {...fieldError('initial_ap')}
                   id="rule-initial_ap"
                   type="number"
                   class="input"
@@ -63,6 +66,7 @@ export function AdminApSettings({
               <div class="form-field">
                 <label htmlFor="rule-max_ap">AP上限（1〜10000）</label>
                 <input
+                  {...fieldError('max_ap')}
                   id="rule-max_ap"
                   type="number"
                   class="input"
@@ -89,6 +93,7 @@ export function AdminApSettings({
                   <div>
                     <label htmlFor="rule-refill_min">最小補充AP</label>
                     <input
+                      {...fieldError('refill_min')}
                       id="rule-refill_min"
                       type="number"
                       class="input"
@@ -112,6 +117,7 @@ export function AdminApSettings({
                   <div>
                     <label htmlFor="rule-refill_max">最大補充AP</label>
                     <input
+                      {...fieldError('refill_max')}
                       id="rule-refill_max"
                       type="number"
                       class="input"
@@ -143,6 +149,7 @@ export function AdminApSettings({
               <div class="form-field">
                 <label htmlFor="rule-endgame_threshold_pct">終盤APブースト発動ライン（残り%: 0〜100 / 0で無効 / 標準: 20%）</label>
                 <input
+                  {...fieldError('endgame_threshold_pct')}
                   id="rule-endgame_threshold_pct"
                   type="number"
                   class="input"
@@ -171,6 +178,7 @@ export function AdminApSettings({
               <div class="form-field">
                 <label htmlFor="rule-endgame_ap_multiplier">終盤APブースト倍率（補充量倍率: 1.0〜10.0倍 / 標準: 2.0倍）</label>
                 <input
+                  {...fieldError('endgame_ap_multiplier')}
                   id="rule-endgame_ap_multiplier"
                   type="number"
                   class="input"
@@ -256,6 +264,7 @@ export function AdminApSettings({
         >
           {busy ? '保存中...' : 'AP設定を保存して反映する'}
         </button>
+        <SaveNotice target="ap" />
       </form>
     </section>
   );

@@ -146,6 +146,7 @@ describe('createAdminRuleActions (timelapse_retention polling & conflict)', () =
       { expectedTimelapseRetention: 3 }
     );
     expect(setNotice).toHaveBeenCalledWith({
+      target: 'schedule',
       text: 'タイムラプスの保存上限が別の画面で変更されました',
       kind: 'err',
     });
@@ -153,6 +154,7 @@ describe('createAdminRuleActions (timelapse_retention polling & conflict)', () =
   });
 
   it('一括保存ではAP・コストの編集元との差分パッチを送り、未編集項目は空パッチで最新値を維持する', async () => {
+    const setNotice = vi.fn();
     const apBaseRef = { current: { ...DEFAULT_AP_CONFIG, max_ap: 100 } };
     const costBaseRef = { current: { ...DEFAULT_COST_CONFIG, claim_cost: 1 } };
     const rulesBaseRef = { current: makeRules({ ceasefire_duration_ticks: 6 }) };
@@ -202,13 +204,14 @@ describe('createAdminRuleActions (timelapse_retention polling & conflict)', () =
       setCostConfig,
       setGameRules: vi.fn(),
       setStatus: vi.fn(),
-      setNotice: vi.fn(),
+      setNotice,
       setSeedInitialAp: vi.fn(),
       loadDebugAccounts: vi.fn(async () => {}),
     });
 
     await actions.handleSaveAllRules();
 
+    expect(setNotice).toHaveBeenLastCalledWith(expect.objectContaining({ target: 'all', kind: 'ok' }));
     expect(updateAllSpy).toHaveBeenCalledTimes(1);
     expect(updateAllSpy.mock.calls[0]?.[0]).toMatchObject({
       ap_config_patch: { changes: {}, base: {} },
@@ -303,6 +306,7 @@ describe('createAdminRuleActions (timelapse_retention polling & conflict)', () =
     });
     expect(serverMaxTicks).toBe(150);
     expect(setNotice).toHaveBeenLastCalledWith({
+      target: 'tick',
       text: '409: 設定が別の画面で変更されました',
       kind: 'err',
     });

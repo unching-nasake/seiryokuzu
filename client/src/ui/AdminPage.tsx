@@ -1,3 +1,4 @@
+import { SaveNoticeContext } from './admin/SaveNotice';
 import {
   checkAdminSession,
   clearIfUnauthorized,
@@ -34,7 +35,7 @@ import {
   GameRulesConfig,
   MAX_GAME_TITLE_LEN,
 } from '../shared/protocol';
-import { createAdminRuleActions } from './admin/adminRuleActions';
+import { type AdminNotice, createAdminRuleActions } from './admin/adminRuleActions';
 import { useAdminMapPreview } from './admin/useAdminMapPreview';
 import { AdminAccessTab } from './admin/AdminAccessTab';
 import { AdminAuditLogsTab } from './admin/AdminAuditLogsTab';
@@ -86,7 +87,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
 
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
-  const [notice, setNotice] = useState<{ text: string; kind: 'ok' | 'warn' | 'err' } | null>(null);
+  const [notice, setNotice] = useState<AdminNotice | null>(null);
   // デバッグ勢力生成時の一時パスワード表示用（汎用通知バナーとは分離してログアウト時に確実に消去）
   const [generatedPassword, setGeneratedPassword] = useState<string | null>(null);
 
@@ -1162,11 +1163,13 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
     e.preventDefault();
     const trimmed = gameTitleInput.trim();
     if (!trimmed) {
-      setNotice({ text: 'ゲームタイトルを入力してください', kind: 'err' });
+      setNotice({ target: 'title', fields: ['game_title'], text: 'ゲームタイトルを入力してください', kind: 'err' });
       return;
     }
     if (Array.from(trimmed).length > MAX_GAME_TITLE_LEN) {
       setNotice({
+        target: 'title',
+        fields: ['game_title'],
         text: `ゲームタイトルは ${MAX_GAME_TITLE_LEN} 文字以内で入力してください`,
         kind: 'err',
       });
@@ -1181,12 +1184,14 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
       setGameTitleInput(res.game_title);
       setStatus((prev) => (prev ? { ...prev, game_title: res.game_title } : prev));
       setNotice({
+        target: 'title',
         text: `ゲームタイトルを「${res.game_title}」に更新しました。`,
         kind: 'ok',
       });
     } catch (err) {
       if (!isCurrent(generation) || clearIfUnauthorized(err, clearAdminSession)) return;
       setNotice({
+        target: 'title',
         text: err instanceof Error ? err.message : 'ゲームタイトルの更新に失敗しました',
         kind: 'err',
       });
@@ -1195,8 +1200,13 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
     }
   };
 
+  const localNotice = notice?.target &&
+    activeTab === (notice.target === 'schedule' || notice.target === 'title' ? 'map' : 'rules')
+    ? notice : null;
+
   return (
-    <div class="admin-shell">
+    <div class="admin-shell" onInput={() => { if (localNotice) setNotice(null); }}>
+      <SaveNoticeContext.Provider value={localNotice}>
       <div class="admin-container">
         <header class="admin-header">
           <div>
@@ -1227,8 +1237,9 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
           </div>
         </header>
 
-        {notice && (
+        {notice && !localNotice && (
           <div
+            role={notice.kind === 'err' ? 'alert' : 'status'}
             class={`admin-alert ${
               notice.kind === 'ok'
                 ? 'admin-alert-ok'
@@ -1456,6 +1467,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
           />
         )}
       </div>
+      </SaveNoticeContext.Provider>
       {onlineUsersOpen && (
         <LazyOnlineUsersModal
           liveCount={status.online_user_count ?? status.online_count}

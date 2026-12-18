@@ -462,11 +462,15 @@ export function formatPhaseControlSummary(status: AdminStatus): {
 }
 
 export function validateApConfig(ap: ApConfig): string | null {
+  return checkApConfig(ap)?.text ?? null;
+}
+
+export function checkApConfig(ap: ApConfig): { fields: (keyof ApConfig)[]; text: string } | null {
   if (!Number.isInteger(ap.max_ap) || ap.max_ap < 1 || ap.max_ap > 10000) {
-    return 'AP上限は 1〜10000 の整数で指定してください';
+    return { fields: ['max_ap'], text: 'AP上限は 1〜10000 の整数で指定してください' };
   }
   if (!Number.isInteger(ap.initial_ap) || ap.initial_ap < 0 || ap.initial_ap > ap.max_ap) {
-    return `初期APは 0〜${ap.max_ap}（AP上限）の整数で指定してください`;
+    return { fields: ['initial_ap'], text: `初期APは 0〜${ap.max_ap}（AP上限）の整数で指定してください` };
   }
   if (
     !Number.isInteger(ap.refill_min) ||
@@ -475,66 +479,70 @@ export function validateApConfig(ap: ApConfig): string | null {
     ap.refill_max > ap.max_ap ||
     ap.refill_min > ap.refill_max
   ) {
-    return 'AP補充ランダム範囲は 0 <= 最小 <= 最大 <= AP上限 の整数で指定してください';
+    return { fields: ['refill_min', 'refill_max'], text: 'AP補充ランダム範囲は 0 <= 最小 <= 最大 <= AP上限 の整数で指定してください' };
   }
   if (
     !Number.isInteger(ap.endgame_threshold_pct) ||
     ap.endgame_threshold_pct < 0 ||
     ap.endgame_threshold_pct > 100
   ) {
-    return '終盤APブースト発動ライン（残り%）は 0〜100 の整数で指定してください';
+    return { fields: ['endgame_threshold_pct'], text: '終盤APブースト発動ライン（残り%）は 0〜100 の整数で指定してください' };
   }
   if (
     !Number.isFinite(ap.endgame_ap_multiplier) ||
     ap.endgame_ap_multiplier < 1.0 ||
     ap.endgame_ap_multiplier > 10.0
   ) {
-    return '終盤APブースト倍率は 1.0〜10.0 の数値で指定してください';
+    return { fields: ['endgame_ap_multiplier'], text: '終盤APブースト倍率は 1.0〜10.0 の数値で指定してください' };
   }
   return null;
 }
 
 export function validateCostConfig(cost: CostConfig): string | null {
+  return checkCostConfig(cost)?.text ?? null;
+}
+
+export function checkCostConfig(cost: CostConfig): { fields: (keyof CostConfig)[]; text: string } | null {
   if (!Number.isInteger(cost.claim_cost) || cost.claim_cost < 1 || cost.claim_cost > 50) {
-    return '塗り基本コストは 1〜50 AP の整数で指定してください';
+    return { fields: ['claim_cost'], text: '塗り基本コストは 1〜50 AP の整数で指定してください' };
   }
   if (!Number.isInteger(cost.reinforce_cost) || cost.reinforce_cost < 1 || cost.reinforce_cost > 50) {
-    return '重ね塗り基本コストは 1〜50 AP の整数で指定してください';
+    return { fields: ['reinforce_cost'], text: '重ね塗り基本コストは 1〜50 AP の整数で指定してください' };
   }
   if (
     !Number.isFinite(cost.enemy_normal_multiplier) ||
     cost.enemy_normal_multiplier < 0.1 ||
     cost.enemy_normal_multiplier > 50.0
   ) {
-    return '敵地（占領地）塗りコスト倍率は 0.1〜50.0 で指定してください';
+    return { fields: ['enemy_normal_multiplier'], text: '敵地（占領地）塗りコスト倍率は 0.1〜50.0 で指定してください' };
   }
   if (
     !Number.isFinite(cost.enemy_core_multiplier) ||
     cost.enemy_core_multiplier < 0.1 ||
     cost.enemy_core_multiplier > 50.0
   ) {
-    return '敵地中核塗りコスト倍率は 0.1〜50.0 で指定してください';
+    return { fields: ['enemy_core_multiplier'], text: '敵地中核塗りコスト倍率は 0.1〜50.0 で指定してください' };
   }
   if (
     !Number.isInteger(cost.core_distance_threshold) ||
     cost.core_distance_threshold < 0 ||
     cost.core_distance_threshold > 500
   ) {
-    return '中核距離適用開始閾値は 0〜500 マスの整数で指定してください';
+    return { fields: ['core_distance_threshold'], text: '中核距離適用開始閾値は 0〜500 マスの整数で指定してください' };
   }
   if (
     !Number.isInteger(cost.core_distance_step) ||
     cost.core_distance_step < 1 ||
     cost.core_distance_step > 500
   ) {
-    return '中核距離ステップは 1〜500 マスの整数で指定してください';
+    return { fields: ['core_distance_step'], text: '中核距離ステップは 1〜500 マスの整数で指定してください' };
   }
   if (
     !Number.isInteger(cost.core_distance_rate) ||
     cost.core_distance_rate < 0 ||
     cost.core_distance_rate > 10
   ) {
-    return '中核距離コスト増加数は 0〜10 の整数で指定してください';
+    return { fields: ['core_distance_rate'], text: '中核距離コスト増加数は 0〜10 の整数で指定してください' };
   }
   const encDiscount = cost.encirclement_attack_discount_pct;
   if (
@@ -542,7 +550,7 @@ export function validateCostConfig(cost: CostConfig): string | null {
     encDiscount < 0 ||
     encDiscount > MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT
   ) {
-    return `包囲攻撃ボーナス割引率は 0〜${MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT}% の整数で指定してください`;
+    return { fields: ['encirclement_attack_discount_pct'], text: `包囲攻撃ボーナス割引率は 0〜${MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT}% の整数で指定してください` };
   }
   // サーバー側 CostConfig::validate と同様に 1000×1000 盤面（海越え経由を含む最大中核距離 1,998 マス）で発生し得る2パターンが u16 上限内に収まるか検証
   const maxEnemyMult = Math.max(cost.enemy_normal_multiplier, cost.enemy_core_multiplier);
@@ -559,50 +567,54 @@ export function validateCostConfig(cost: CostConfig): string | null {
     !Number.isFinite(maxEnemyCaptureCost) ||
     maxTotalCost > 65535
   ) {
-    return `最大想定コスト（${MAX_LAYERS_LIMIT}層敵地奪取または空き地塗り＋中核距離）が上限 65,535 AP を超えるため設定値を見直してください`;
+    return { fields: ['claim_cost', 'enemy_normal_multiplier', 'enemy_core_multiplier', 'core_distance_threshold', 'core_distance_step', 'core_distance_rate'], text: `最大想定コスト（${MAX_LAYERS_LIMIT}層敵地奪取または空き地塗り＋中核距離）が上限 65,535 AP を超えるため設定値を見直してください` };
   }
   return null;
 }
 
 export function validateGameRulesConfig(rules: GameRulesConfig): string | null {
+  return checkGameRulesConfig(rules)?.text ?? null;
+}
+
+export function checkGameRulesConfig(rules: GameRulesConfig): { fields: (keyof GameRulesConfig)[]; text: string } | null {
   if (
     !Number.isInteger(rules.max_layers) ||
     rules.max_layers < 1 ||
     rules.max_layers > MAX_LAYERS_LIMIT
   ) {
-    return `重ね塗り最大層数は 1〜${MAX_LAYERS_LIMIT} の整数で指定してください`;
+    return { fields: ['max_layers'], text: `重ね塗り最大層数は 1〜${MAX_LAYERS_LIMIT} の整数で指定してください` };
   }
   if (
     !Number.isInteger(rules.initial_core_quota) ||
     rules.initial_core_quota < 1 ||
     rules.initial_core_quota > 1000
   ) {
-    return '初期中核付与枠は 1〜1000 の整数で指定してください';
+    return { fields: ['initial_core_quota'], text: '初期中核付与枠は 1〜1000 の整数で指定してください' };
   }
   if (
     !Number.isInteger(rules.assimilation_required_ticks) ||
     rules.assimilation_required_ticks < 1 ||
     rules.assimilation_required_ticks > 100
   ) {
-    return '自然中核化までの時間は 1〜100 Tick の整数で指定してください';
+    return { fields: ['assimilation_required_ticks'], text: '自然中核化までの時間は 1〜100 Tick の整数で指定してください' };
   }
   if (
     !Number.isInteger(rules.assimilation_max_distance) ||
     rules.assimilation_max_distance < 0 ||
     rules.assimilation_max_distance > 50
   ) {
-    return '自然中核化の範囲は 0（無制限）または 1〜50 マスの整数で指定してください';
+    return { fields: ['assimilation_max_distance'], text: '自然中核化の範囲は 0（無制限）または 1〜50 マスの整数で指定してください' };
   }
   const overseasMaxDist = rules.overseas_assimilation_max_distance;
   if (!Number.isInteger(overseasMaxDist) || overseasMaxDist < 0 || overseasMaxDist > 1000) {
-    return '海越え自然中核化の範囲は 0（無制限）または 1〜1000 マスの整数で指定してください';
+    return { fields: ['overseas_assimilation_max_distance'], text: '海越え自然中核化の範囲は 0（無制限）または 1〜1000 マスの整数で指定してください' };
   }
   if (
     !Number.isInteger(rules.old_core_ttl_ticks) ||
     rules.old_core_ttl_ticks < 0 ||
     rules.old_core_ttl_ticks > 100
   ) {
-    return '旧中核履歴の保持時間は 0〜100 Tick の整数で指定してください';
+    return { fields: ['old_core_ttl_ticks'], text: '旧中核履歴の保持時間は 0〜100 Tick の整数で指定してください' };
   }
   const encirclementTicks = rules.encirclement_capture_ticks;
   if (
@@ -610,136 +622,136 @@ export function validateGameRulesConfig(rules: GameRulesConfig): string | null {
     encirclementTicks < 0 ||
     encirclementTicks > 100
   ) {
-    return '包囲陥落までの必要Tickは 0（無効）または 1〜100 Tick の整数で指定してください';
+    return { fields: ['encirclement_capture_ticks'], text: '包囲陥落までの必要Tickは 0（無効）または 1〜100 Tick の整数で指定してください' };
   }
   if (
     !Number.isInteger(rules.tick_interval_minutes) ||
     rules.tick_interval_minutes < 1 ||
     rules.tick_interval_minutes > 1440
   ) {
-    return 'Tick間隔は 1〜1440 分の整数で指定してください';
+    return { fields: ['tick_interval_minutes'], text: 'Tick間隔は 1〜1440 分の整数で指定してください' };
   }
   if (!Number.isInteger(rules.max_ticks) || rules.max_ticks < 1 || rules.max_ticks > 100000) {
-    return 'ゲーム終了Tick数は 1〜100000 の整数で指定してください';
+    return { fields: ['max_ticks'], text: 'ゲーム終了Tick数は 1〜100000 の整数で指定してください' };
   }
   if (!/^[1-9]\d{3}(0[1-9]|1[0-2])$/.test(String(rules.season_origin_month))) {
-    return '起点年月を指定してください';
+    return { fields: ['season_origin_month'], text: '起点年月を指定してください' };
   }
   if (!Number.isInteger(rules.timelapse_retention) || rules.timelapse_retention < 0 || rules.timelapse_retention > 0xffffffff) {
-    return '保存数は0（無制限）または正の整数で指定してください';
+    return { fields: ['timelapse_retention'], text: '保存数は0（無制限）または正の整数で指定してください' };
   }
   if (!Number.isInteger(rules.season_months) || rules.season_months < 1) {
-    return '期間は1か月以上の整数で指定してください';
+    return { fields: ['season_months'], text: '期間は1か月以上の整数で指定してください' };
   }
   if (!Number.isInteger(rules.season_start_day) || rules.season_start_day < 1 || rules.season_start_day > 31) {
-    return '開幕日は1〜31日で指定してください';
+    return { fields: ['season_start_day'], text: '開幕日は1〜31日で指定してください' };
   }
   const frameLimitErr = checkSeasonFrameLimit(rules);
   if (frameLimitErr) {
-    return frameLimitErr;
+    return { fields: ['season_months', 'tick_interval_minutes'], text: frameLimitErr };
   }
   if (
     !Number.isInteger(rules.season_start_hour) ||
     rules.season_start_hour < 0 ||
     rules.season_start_hour > 23
   ) {
-    return '開幕時（JST）は 0〜23 の整数で指定してください';
+    return { fields: ['season_start_hour'], text: '開幕時（JST）は 0〜23 の整数で指定してください' };
   }
   if (
     !Number.isInteger(rules.season_start_minute) ||
     rules.season_start_minute < 0 ||
     rules.season_start_minute > 59
   ) {
-    return '開幕分（JST）は 0〜59 の整数で指定してください';
+    return { fields: ['season_start_minute'], text: '開幕分（JST）は 0〜59 の整数で指定してください' };
   }
   if (!Number.isInteger(rules.faction_max_members) || rules.faction_max_members < 0 || rules.faction_max_members > 65535) {
-    return '勢力の人数上限は0〜65535の整数で指定してください';
+    return { fields: ['faction_max_members'], text: '勢力の人数上限は0〜65535の整数で指定してください' };
   }
   if (!Number.isInteger(rules.alliance_max_members) || rules.alliance_max_members < 0 || rules.alliance_max_members > 65535) {
-    return '同盟の加盟上限は0〜65535で指定してください';
+    return { fields: ['alliance_max_members'], text: '同盟の加盟上限は0〜65535で指定してください' };
   }
   if (!Number.isInteger(rules.alliance_rejoin_cooldown_ticks) ||
       rules.alliance_rejoin_cooldown_ticks < 0 || rules.alliance_rejoin_cooldown_ticks > 1000) {
-    return '同盟再加盟の待機期間は0〜1000 Tickで指定してください';
+    return { fields: ['alliance_rejoin_cooldown_ticks'], text: '同盟再加盟の待機期間は0〜1000 Tickで指定してください' };
   }
   if (!Number.isInteger(rules.ceasefire_proposal_ticks) || rules.ceasefire_proposal_ticks < 1 || rules.ceasefire_proposal_ticks > 1000) {
-    return '停戦提案の有効期限は 1〜1000 Tick の整数で指定してください';
+    return { fields: ['ceasefire_proposal_ticks'], text: '停戦提案の有効期限は 1〜1000 Tick の整数で指定してください' };
   }
   if (!Number.isInteger(rules.ceasefire_grace_ticks) || rules.ceasefire_grace_ticks < 0 || rules.ceasefire_grace_ticks > 1000) {
-    return '停戦発効猶予は 0〜1000 Tick の整数で指定してください';
+    return { fields: ['ceasefire_grace_ticks'], text: '停戦発効猶予は 0〜1000 Tick の整数で指定してください' };
   }
   if (!Number.isInteger(rules.ceasefire_expiry_cooldown_ticks) || rules.ceasefire_expiry_cooldown_ticks < 0 || rules.ceasefire_expiry_cooldown_ticks > 1000) {
-    return '自動失効後の再提案制限は 0〜1000 Tick の整数で指定してください';
+    return { fields: ['ceasefire_expiry_cooldown_ticks'], text: '自動失効後の再提案制限は 0〜1000 Tick の整数で指定してください' };
   }
   if (
     !Number.isInteger(rules.ceasefire_duration_ticks) ||
     rules.ceasefire_duration_ticks < 0 ||
     rules.ceasefire_duration_ticks > 1000
   ) {
-    return '停戦期間は 0〜1000 Tick の整数で指定してください';
+    return { fields: ['ceasefire_duration_ticks'], text: '停戦期間は 0〜1000 Tick の整数で指定してください' };
   }
   if (
     !Number.isInteger(rules.faction_protection_ticks) ||
     rules.faction_protection_ticks < 0 ||
     rules.faction_protection_ticks > 1000
   ) {
-    return '勢力設立後の保護期間は 0〜1000 Tick の整数で指定してください';
+    return { fields: ['faction_protection_ticks'], text: '勢力設立後の保護期間は 0〜1000 Tick の整数で指定してください' };
   }
   if (
     !Number.isInteger(rules.faction_create_cooldown_ticks) ||
     rules.faction_create_cooldown_ticks < 0 ||
     rules.faction_create_cooldown_ticks > 1000
   ) {
-    return '勢力設立インターバルは 0〜1000 Tick の整数で指定してください';
+    return { fields: ['faction_create_cooldown_ticks'], text: '勢力設立インターバルは 0〜1000 Tick の整数で指定してください' };
   }
   for (const { key, label, max } of SECESSION_FIELDS) {
     const value = rules[key];
     if (!Number.isInteger(value) || value < 0 || value > max) {
-      return label + 'は 0〜' + max + ' の整数で指定してください';
+      return { fields: [key], text: label + 'は 0〜' + max + ' の整数で指定してください' };
     }
   }
   const minSecede = rules.secession_territory_min_pct;
   const maxSecede = rules.secession_territory_max_pct;
   if (!Number.isInteger(minSecede) || minSecede < 1 || minSecede > 100) {
-    return '分離独立の持ち出し最小割合は 1〜100% の整数で指定してください';
+    return { fields: ['secession_territory_min_pct'], text: '分離独立の持ち出し最小割合は 1〜100% の整数で指定してください' };
   }
   if (!Number.isInteger(maxSecede) || maxSecede < 1 || maxSecede > 100) {
-    return '分離独立の持ち出し最大割合は 1〜100% の整数で指定してください';
+    return { fields: ['secession_territory_max_pct'], text: '分離独立の持ち出し最大割合は 1〜100% の整数で指定してください' };
   }
   if (minSecede > maxSecede) {
-    return '分離独立の持ち出し最小割合は最大割合以下で指定してください';
+    return { fields: ['secession_territory_min_pct', 'secession_territory_max_pct'], text: '分離独立の持ち出し最小割合は最大割合以下で指定してください' };
   }
   const paintMax = rules.paint_max_per_sec;
   const paintBurst = rules.paint_burst;
   const recolorMax = rules.recolor_max_per_sec;
   const recolorBurst = rules.recolor_burst;
   if (!Number.isInteger(paintMax) || paintMax < 1 || paintMax > MAX_ACTION_RATE_LIMIT) {
-    return `通常塗りの上限は 1〜${MAX_ACTION_RATE_LIMIT} 回/秒の整数で指定してください`;
+    return { fields: ['paint_max_per_sec'], text: `通常塗りの上限は 1〜${MAX_ACTION_RATE_LIMIT} 回/秒の整数で指定してください` };
   }
   if (!Number.isInteger(paintBurst) || paintBurst < 1 || paintBurst > MAX_ACTION_RATE_LIMIT) {
-    return `通常塗りのバースト上限は 1〜${MAX_ACTION_RATE_LIMIT} 回の整数で指定してください`;
+    return { fields: ['paint_burst'], text: `通常塗りのバースト上限は 1〜${MAX_ACTION_RATE_LIMIT} 回の整数で指定してください` };
   }
   if (!Number.isInteger(recolorMax) || recolorMax < 1 || recolorMax > MAX_ACTION_RATE_LIMIT) {
-    return `色変更の上限は 1〜${MAX_ACTION_RATE_LIMIT} 回/秒の整数で指定してください`;
+    return { fields: ['recolor_max_per_sec'], text: `色変更の上限は 1〜${MAX_ACTION_RATE_LIMIT} 回/秒の整数で指定してください` };
   }
   if (
     !Number.isInteger(recolorBurst) ||
     recolorBurst < 1 ||
     recolorBurst > MAX_ACTION_RATE_LIMIT
   ) {
-    return `色変更のバースト上限は 1〜${MAX_ACTION_RATE_LIMIT} 回の整数で指定してください`;
+    return { fields: ['recolor_burst'], text: `色変更のバースト上限は 1〜${MAX_ACTION_RATE_LIMIT} 回の整数で指定してください` };
   }
   const recolorThreshold = rules.recolor_penalty_threshold;
   const recolorWindowMin = rules.recolor_penalty_window_minutes;
   const recolorGlobalMax = rules.recolor_global_max_per_sec;
   if (!Number.isInteger(recolorThreshold) || recolorThreshold < 0 || recolorThreshold > 100000) {
-    return '色変更の制限強化しきい値は 0（無効）または 1〜100000 回の整数で指定してください';
+    return { fields: ['recolor_penalty_threshold'], text: '色変更の制限強化しきい値は 0（無効）または 1〜100000 回の整数で指定してください' };
   }
   if (!Number.isInteger(recolorWindowMin) || recolorWindowMin < 1 || recolorWindowMin > 1440) {
-    return '色変更のカウント対象時間は 1〜1440 分の整数で指定してください';
+    return { fields: ['recolor_penalty_window_minutes'], text: '色変更のカウント対象時間は 1〜1440 分の整数で指定してください' };
   }
   if (!Number.isInteger(recolorGlobalMax) || recolorGlobalMax < 0 || recolorGlobalMax > 1000) {
-    return '色変更のサーバー全体上限は 0（無制限）または 1〜1000 回/秒の整数で指定してください';
+    return { fields: ['recolor_global_max_per_sec'], text: '色変更のサーバー全体上限は 0（無制限）または 1〜1000 回/秒の整数で指定してください' };
   }
   return null;
 }

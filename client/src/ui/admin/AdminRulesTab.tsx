@@ -1,3 +1,4 @@
+import { SaveNotice } from './SaveNotice';
 import { Dispatch, StateUpdater } from 'preact/hooks';
 import { ApConfig, CostConfig, GameRulesConfig } from '../../shared/protocol';
 import { GameRulesSection } from './adminConfig';
@@ -74,6 +75,7 @@ export function AdminRulesTab(props: AdminRulesTabProps) {
           </button>
         </div>
 
+        <SaveNotice target="all" />
         {sections.map(([id, title, Settings]) => (
           <div key={id} id={'rules-' + id} tabIndex={-1} style={{ marginBottom: '16px' }} role="group" aria-label={title}>
             <Settings {...props} />
