@@ -3806,6 +3806,7 @@ async fn conditional_batch_reinforce_respects_target_layers_and_never_turns_into
             confirm_war: None,
             expected_faction_id: Some(1),
             condition: Some(PaintCondition {
+                max_cost_ap: None,
                 target_layers: 3,
                 reinforce_only: true,
             }),
@@ -3828,6 +3829,7 @@ async fn conditional_batch_reinforce_respects_target_layers_and_never_turns_into
             confirm_war: None,
             expected_faction_id: Some(1),
             condition: Some(PaintCondition {
+                max_cost_ap: None,
                 target_layers: 3,
                 reinforce_only: true,
             }),
@@ -3864,6 +3866,7 @@ async fn conditional_batch_reinforce_respects_target_layers_and_never_turns_into
             confirm_war: None,
             expected_faction_id: Some(1),
             condition: Some(PaintCondition {
+                max_cost_ap: None,
                 target_layers: 3,
                 reinforce_only: true,
             }),

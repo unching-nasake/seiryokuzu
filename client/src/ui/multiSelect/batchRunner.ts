@@ -863,7 +863,7 @@ export async function executeMultiSelectBatch(
             maxLayers: maxLayersLimit,
           },
           startFactionId,
-          decision.confirmWar ? expectedCostAp : undefined,
+          expectedCostAp,
           opts.mode === 0
             ? { targetLayers: conditionTargetLayers, reinforceOnly }
             : undefined
@@ -966,6 +966,10 @@ export async function executeMultiSelectBatch(
             doneThisCell = true;
           } else if (isFatalBatchErrorMessage(outcome.message)) {
             abortedMessage = outcome.message;
+            doneThisCell = true;
+          } else if (outcome.message.includes('再見積もり')) {
+            abortedCellKeys.add(step.key);
+            skipped += 1;
             doneThisCell = true;
           } else if (outcome.message.includes('に到達済みです')) {
             // 味方の先行補強等でサーバー確定時に目標層へ到達済みなら無変更スキップとして完了扱い

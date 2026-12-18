@@ -1250,7 +1250,7 @@ describe('batchRunner helpers', () => {
     expect(plainSelected.size).toBe(0);
   });
 
-  it('旧サーバーの形式非対応（不正なバイナリ形式）は初回拒否で後続送信を止め、安全条件を外した再送を行わず案内を出す', async () => {
+  function createBatchFixture(reply: (msg: Record<string, unknown>) => BatchActionOutcome) {
     const buf = createBoardBuffers(6, 6);
     for (let i = 0; i < 36; i++) buf.rawCells[i * CELL_BYTES] = 1; // 陸地
     // (1,1) に自勢力1の中核を配置
@@ -1272,7 +1272,7 @@ describe('batchRunner helpers', () => {
       if (msg.type === 'sendAction') {
         const waiter = batchActionWaitersRef.current.get(msg.actionId as number);
         batchActionWaitersRef.current.delete(msg.actionId as number);
-        waiter?.({ kind: 'error', ap: 100, message: '不正なバイナリ形式' });
+        waiter?.(reply(msg));
       }
     });
 
@@ -1359,6 +1359,28 @@ describe('batchRunner helpers', () => {
       reorderedForAdjacency: false,
     };
 
+    return { ctx, plan, posted, addToast, buf };
+  }
+
+  it('開戦確認なしでも上限を送り、見積もり超過時は選択を残して再計画する', async () => {
+    const { ctx, plan, posted } = createBatchFixture(() => ({
+      kind: 'error', ap: 100, message: '消費APが見積もりを超えました。再見積もりしてください',
+    }));
+    plan.executable.length = 1;
+    await executeMultiSelectBatch(ctx, plan, {
+      mode: 0, colorId: 0, approvedWarFactionIds: new Set(),
+    });
+    expect(posted.find(m => m.type === 'sendAction')).toMatchObject({
+      confirmWar: false, warMaxCostAp: 1,
+    });
+    expect(ctx.removeMultiSelectCells).not.toHaveBeenCalled();
+    expect(ctx.scheduleMultiSelectPlan).toHaveBeenCalled();
+  });
+
+  it('旧サーバーの形式非対応（不正なバイナリ形式）は初回拒否で後続送信を止め、安全条件を外した再送を行わず案内を出す', async () => {
+    const { ctx, plan, posted, addToast } = createBatchFixture(() => ({
+      kind: 'error', ap: 100, message: '不正なバイナリ形式',
+    }));
     await executeMultiSelectBatch(ctx, plan, {
       mode: 0,
       colorId: 0,

@@ -2048,7 +2048,7 @@ describe('multiPaint', () => {
     expect(liveShifted).toEqual({
       action: 'send',
       confirmWar: false,
-      expectedCostAp: 1,
+      expectedCostAp: 0,
     });
 
     // 実行時に包囲攻撃ボーナスの割引率が計画時より下がった場合は必要AP増加としてスキップする

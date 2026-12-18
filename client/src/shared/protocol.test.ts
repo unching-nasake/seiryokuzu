@@ -247,6 +247,14 @@ describe('protocol binary helpers and converters', () => {
     expect(batchWithCond.getUint8(14)).toBe(3);
     expect(batchWithCond.getUint8(15)).toBe(1);
 
+    for (const cap of [0, 514]) {
+      const capped = new DataView(encodeClientBatchAction(10, 20, 0, 5, false, 99, undefined, 77, cap));
+      expect(capped.byteLength).toBe(18);
+      expect(capped.getUint8(7)).toBe(0);
+      expect(capped.getUint16(12, true)).toBe(77);
+      expect(capped.getUint16(14, true)).toBe(0);
+      expect(capped.getUint16(16, true)).toBe(cap);
+    }
     const endBuf = encodeClientBatchEnd(0x12345678);
     expect(endBuf.byteLength).toBe(5);
     const ev = new DataView(endBuf);

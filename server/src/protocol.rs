@@ -55,6 +55,8 @@ pub struct PaintCondition {
     pub target_layers: u8,
     /// true の場合、自勢力マスへの重ね塗り (Reinforce) のみ許可し、奪取・獲得に化けないようにする
     pub reinforce_only: bool,
+    /// 開戦確認なしの一括操作で許容する割引・端数精算後のAP
+    pub max_cost_ap: Option<u16>,
 }
 
 /// クライアントからのセル操作リクエスト
@@ -81,6 +83,7 @@ fn decode_paint_condition(target_layers: u8, flags: u8) -> Option<PaintCondition
     }
     Some(PaintCondition {
         target_layers,
+        max_cost_ap: None,
         reinforce_only: (flags & 1) != 0,
     })
 }
@@ -94,6 +97,12 @@ fn decode_action_tail(
         (0, [a_lo, a_hi]) => Some((None, Some(u16::from_le_bytes([*a_lo, *a_hi])), None)),
         (0, [a_lo, a_hi, target_layers, flags]) => {
             let cond = decode_paint_condition(*target_layers, *flags)?;
+            Some((None, Some(u16::from_le_bytes([*a_lo, *a_hi])), Some(cond)))
+        }
+        // 一括のみ、期待所属・条件の後ろにAP上限を追加できる。
+        (0, [a_lo, a_hi, layers, flags, lo, hi]) if base == 12 => {
+            let mut cond = decode_paint_condition(*layers, *flags)?;
+            cond.max_cost_ap = Some(u16::from_le_bytes([*lo, *hi]));
             Some((None, Some(u16::from_le_bytes([*a_lo, *a_hi])), Some(cond)))
         }
         (1, []) | (1, [_, _]) => Some((
@@ -495,6 +504,7 @@ mod tests {
             Some(PaintCondition {
                 target_layers: 5,
                 reinforce_only: true,
+                max_cost_ap: None,
             })
         );
         // 未知の条件フラグビットは不正フレームとして拒否する

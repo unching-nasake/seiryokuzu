@@ -1,5 +1,4 @@
 import {
-  applyAttackDiscount,
   computeEffectiveEncirclementDiscountPct,
 } from '../encirclement';
 import {
@@ -296,7 +295,8 @@ export function evaluateLiveBatchStep(
         : 0;
     if (liveEncPct > 0) {
       liveDiscountPct = liveEncPct;
-      expectedCostAp = applyAttackDiscount(rawExpectedCostAp, liveEncPct);
+      // 単独の丸めではなく、端数繰り越し込みで承認したこの手の金額を上限にする。
+      expectedCostAp = item.firstStepCostAp ?? item.costAp;
     }
   }
   const plannedFirstCost = item.firstStepCostAp ?? item.costAp;
