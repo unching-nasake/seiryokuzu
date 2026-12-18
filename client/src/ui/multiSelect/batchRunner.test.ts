@@ -1362,6 +1362,32 @@ describe('batchRunner helpers', () => {
     return { ctx, plan, posted, addToast, buf };
   }
 
+  it.each([true, false])('保護中の同盟員は先行開戦の参戦反映後だけ送信する（反映 %s）', async (joined) => {
+    const { ctx, plan, posted, buf } = createBatchFixture(() => ({
+      kind: 'ok', ap: 99, costAp: 1,
+    }));
+    for (const [i, item] of plan.executable.entries()) {
+      const fid = i + 2;
+      buf.rawCells[item.key * CELL_BYTES + 2] = 1;
+      buf.rawCells[item.key * CELL_BYTES + 4] = fid;
+      Object.assign(item, {
+        kind: 'capture', targetFactionId: fid, needsWarConfirm: i === 0, requiresAutoJoin: i === 1,
+      });
+    }
+    const run = executeMultiSelectBatch(ctx, plan, {
+      mode: 0, colorId: 0, approvedWarFactionIds: new Set([2]),
+    });
+    const actions = () => posted.filter(m => m.type === 'sendAction');
+    await vi.advanceTimersByTimeAsync(150);
+    expect(actions()).toHaveLength(1);
+    expect(actions()[0]).toMatchObject({ confirmWar: true, warTargetFactionId: 2 });
+    if (joined) ctx.stateRef.current.myWarSet = new Set([2, 3]);
+    await vi.runAllTimersAsync();
+    await run;
+    expect(actions()).toHaveLength(joined ? 2 : 1);
+    if (joined) expect(actions()[1]).toMatchObject({ x: 3, confirmWar: false });
+  });
+
   it('開戦確認なしでも上限を送り、見積もり超過時は選択を残して再計画する', async () => {
     const { ctx, plan, posted } = createBatchFixture(() => ({
       kind: 'error', ap: 100, message: '消費APが見積もりを超えました。再見積もりしてください',

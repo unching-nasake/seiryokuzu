@@ -72,6 +72,8 @@ export interface MultiSelectPlannedItem {
   expectedNewCoreCoords?: Array<{ x: number; y: number }>;
   targetFactionId: number;
   needsWarConfirm: boolean;
+  /** 保護解除を伴う防衛同盟の自動参戦が実際に反映されてから実行する */
+  requiresAutoJoin?: boolean;
   order: number;
 }
 
