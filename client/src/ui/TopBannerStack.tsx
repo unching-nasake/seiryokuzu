@@ -44,7 +44,6 @@ export interface TopBannerStackProps {
   onClearLogArea: () => void;
   onOpenRankingModal: () => void;
   onOpenHelpModal: () => void;
-  onOpenAuthModal: () => void;
   onOpenFactionModal: () => void;
   onDismissOnboarding: () => void;
 }
@@ -76,7 +75,6 @@ export function TopBannerStack({
   onClearLogArea,
   onOpenRankingModal,
   onOpenHelpModal,
-  onOpenAuthModal,
   onOpenFactionModal,
   onDismissOnboarding,
 }: TopBannerStackProps) {
@@ -95,7 +93,7 @@ export function TopBannerStack({
     season.phase !== 'frozen' &&
     !onboardingDismissed &&
     !factionSpawnPickActive &&
-    (!user || user.faction_id <= 0);
+    user && user.faction_id <= 0;
   const showOverlayLegend = overlayMode !== 0;
 
   if (
@@ -232,21 +230,11 @@ export function TopBannerStack({
       )}
       {showOnboarding && (
         <div class="onboarding-banner">
-          <span>
-            {!user
-              ? 'ステップ 1: ログインまたは新規登録して勢力図に参加しよう'
-              : 'ステップ 2: 既存の勢力に参加するか、新しい勢力を設立して領土を塗ろう'}
-          </span>
+          <span>既存の勢力に参加するか、新しい勢力を設立して領土を塗ろう</span>
           <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-            {!user ? (
-              <button type="button" class="btn btn-primary btn-sm" onClick={onOpenAuthModal}>
-                ログイン / 登録
-              </button>
-            ) : (
-              <button type="button" class="btn btn-primary btn-sm" onClick={onOpenFactionModal}>
-                勢力を選ぶ / 設立
-              </button>
-            )}
+            <button type="button" class="btn btn-primary btn-sm" onClick={onOpenFactionModal}>
+              勢力を選ぶ / 設立
+            </button>
             <button
               type="button"
               class="btn btn-sm"

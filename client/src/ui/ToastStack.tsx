@@ -22,6 +22,7 @@ export function ToastStack(props: ToastStackProps) {
     onOpenNotifications,
   } = props;
 
+  if (!toasts.length) return null;
   return (
     <div class="toast-stack" role="region" aria-label="通知" aria-live="polite">
       {toasts.map((t) => {
@@ -56,7 +57,7 @@ export function ToastStack(props: ToastStackProps) {
             }}
           >
             <div class="toast-body">
-              {t.title && <div class="toast-title">{t.title}</div>}
+              {t.title && <div class="toast-title">{t.title}{t.periodicCount && t.periodicCount > 1 ? `（ほか${t.periodicCount - 1}件）` : ''}</div>}
               <div>{t.text}</div>
               {canOpenNotif && (
                 <div class="toast-hint">

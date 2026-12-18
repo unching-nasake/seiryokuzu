@@ -114,13 +114,14 @@ export function useAppViewCallbacks({
     user?.auto_paint_ap_mode === 'reserve'
       ? `${formatAp(user.auto_paint_reserve_ap ?? 50)}AP温存・余剰消費`
       : `${formatAutoPaintApSummary('ratio', user?.auto_paint_pct ?? 50, 50)}消費`;
+  const autoPaintStatus = isAutoPaintRunning
+    ? `自動塗り稼働中（${user?.auto_paint_mode === 'targeted' ? '範囲' : '通常'}${autoPaintStrategyLabel} / ${autoPaintApLabel}）— ${isTouchUi ? 'タップ' : 'クリック'}して設定変更`
+    : user && user.faction_id > 0 && user.faction_allow_auto_paint === false
+      ? '自動塗り設定を開きます（現在、勢力方針により無効化されています）'
+      : 'Tickごとの自動塗り設定・範囲指定を開きます';
   const autoPaintButtonTitle = hasAutoPaintDraft
-    ? '自動塗り設定（未保存の範囲編集あり）を開きます'
-    : isAutoPaintRunning
-      ? `自動塗り稼働中（${user?.auto_paint_mode === 'targeted' ? '範囲' : '通常'}${autoPaintStrategyLabel} / ${autoPaintApLabel}）— ${isTouchUi ? 'タップ' : 'クリック'}して設定変更`
-      : user && user.faction_id > 0 && user.faction_allow_auto_paint === false
-        ? '自動塗り設定を開きます（現在、勢力方針により無効化されています）'
-        : 'Tickごとの自動塗り設定・範囲指定を開きます';
+    ? `${autoPaintStatus}（未保存の下書きあり）`
+    : autoPaintStatus;
 
   const zoomInCenter = useCallback(() => {
     rendererRef.current?.zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1.5);

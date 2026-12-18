@@ -92,7 +92,7 @@ export type ToastKind = 'info' | 'success' | 'error' | 'war';
 export type AddToastFn = (
   text: string,
   kind?: ToastKind,
-  opts?: { title?: string; clickable?: boolean; sound?: boolean }
+  opts?: { title?: string; clickable?: boolean; sound?: boolean; periodic?: boolean }
 ) => void;
 
 export interface PushNotificationOptions {
@@ -107,6 +107,7 @@ export interface PushNotificationOptions {
   sound?: boolean;
   seqOverride?: number;
   skipToast?: boolean;
+  periodic?: boolean;
   // このイベントで本人がサーバーの Push 配信対象に含まれるときだけ指定する。
   pushTarget?: boolean;
 }

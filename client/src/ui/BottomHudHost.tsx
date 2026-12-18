@@ -45,6 +45,7 @@ export interface BottomHudHostProps {
   selectedCell: { x: number; y: number } | null;
   subscribeInspect: (cb: () => void) => () => void;
   getActiveInfo: () => HoverInfo | null;
+  onOpenAuthModal: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
 
@@ -439,6 +440,7 @@ export function BottomHudHost(props: BottomHudHostProps) {
 
       {/* ツール & 256色パレット */}
       <ToolPanel
+        onOpenAuthModal={props.onOpenAuthModal}
         actionMode={tools.actionMode}
         availableAp={props.availableAp}
         phase={props.season.phase}

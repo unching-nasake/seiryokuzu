@@ -8,6 +8,7 @@ import {
   decrementUserCooldowns,
   getJoinRequestCooldownRemainingMinutes,
   formatApRefillTooltip,
+  lowApRefillTime,
   formatDisconnectDateTime,
   formatPhaseBadgeLabel,
   formatRelativeDisconnectTime,
@@ -234,6 +235,24 @@ describe('appHelpers pure utilities', () => {
     expect(
       formatPhaseBadgeLabel(makeSeason({ season_end_unix: endUnix }), endUnix - 360_000)
     ).toBe('開催中 (残り 4日 04:00)');
+  });
+
+  it('APが上限の2割以下で次回の補充が確定した場合だけ時刻を返す', () => {
+    const ap_config = {
+      initial_ap: 30, max_ap: 100, refill_min: 6, refill_max: 12,
+      endgame_threshold_pct: 20, endgame_ap_multiplier: 2,
+    };
+    const season = makeSeason({ next_tick_unix: 101, ap_config });
+    expect(lowApRefillTime(season, 20, 100, 100)).toBe(101);
+    expect(lowApRefillTime(season, 21, 100, 100)).toBeNull();
+    const invalid: Partial<SeasonStatus>[] = [
+      { phase: 'frozen' }, { next_tick_unix: 100 }, { next_tick_unix: NaN },
+      { season_end_unix: 101 }, { tick_number: 99 }, { ap_config: undefined },
+      { ap_config: { ...ap_config, refill_min: 0 } },
+    ];
+    for (const change of invalid) {
+      expect(lowApRefillTime({ ...season, ...change }, 0, 100, 100)).toBeNull();
+    }
   });
 
   it('formatApRefillTooltip handles missing ap_config, ranged, fixed, and endgame boost', () => {

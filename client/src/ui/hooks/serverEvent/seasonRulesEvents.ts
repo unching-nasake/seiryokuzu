@@ -41,10 +41,14 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
     const encircledCaptures = Number(e.encircled_captures ?? 0);
     const encirclementPart =
       encircledCaptures > 0 ? `・包囲陥落 ${encircledCaptures}マス` : '';
-    deps.addToast(
-      `${tickTitle} (#${e.tick_number}): ${refillPart}中核昇格 ${e.promoted_cores}マス${encirclementPart}`,
-      'success'
-    );
+    const summary = `(#${e.tick_number}): ${refillPart}中核昇格 ${e.promoted_cores}マス${encirclementPart}`;
+    if (isManual) {
+      deps.addToast(`${tickTitle} ${summary}`, 'success');
+    } else {
+      deps.pushNotification('info', tickTitle, summary, 'success', {
+        localOnly: true, read: true, periodic: true, sound: true,
+      });
+    }
     if (typeof e.endgame_boost === 'boolean') {
       const apCfgNow = deps.stateRef.current.season.ap_config;
       const nextEffMax = apCfgNow
@@ -118,11 +122,10 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
       if (expanded > 0) parts.push(`${expanded}マス獲得`);
       if (reinforced > 0) parts.push(`${reinforced}回重ね塗り`);
       if (recolored > 0) parts.push(`${recolored}マス色変更`);
-      if (spent > 0) {
-        deps.addToast(`自動塗りを実行しました（-${formatAp(spent)} AP・${parts.join('・')}）`, 'success');
-      } else {
-        deps.addToast(`自動塗りで ${parts.join('・')} を行いました`, 'success');
-      }
+      const cost = spent > 0 ? `-${formatAp(spent)} AP・` : '';
+      deps.pushNotification('info', '自動塗り', cost + parts.join('・'), 'success', {
+        localOnly: true, read: true, periodic: true, sound: true,
+      });
     }
     return true;
   }

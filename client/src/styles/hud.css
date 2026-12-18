@@ -458,6 +458,14 @@
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
 }
 
+.bottom-hud .tool-panel.viewer-bar {
+  display: flex;
+  align-self: flex-end;
+  width: fit-content;
+  gap: 6px;
+  padding: 6px;
+}
+
 .mode-switch {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -535,15 +543,14 @@
   background: rgba(234, 179, 8, 0.34);
   border-color: #facc15;
 }
-.autopaint-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #34d399;
-  flex-shrink: 0;
+.autopaint-status {
+  display: grid;
+  line-height: 1.2;
+  white-space: nowrap;
 }
-.mode-btn-autopaint-draft .autopaint-dot {
-  background: #facc15;
+.autopaint-status small {
+  color: #fde68a;
+  font-size: 11px;
 }
 
 /* スポイト・最近使った色ツール列 */

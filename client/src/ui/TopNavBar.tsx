@@ -10,6 +10,7 @@ import {
 } from '../shared/protocol';
 import {
   formatApRefillTooltip,
+  lowApRefillTime,
   OVERLAY_LABELS,
 } from './appHelpers';
 import { PhaseBadge, TickCountdown } from './HudSubcomponents';
@@ -126,6 +127,9 @@ export function TopNavBar(props: TopNavBarProps) {
     onOpenAuthModal,
     onLogout,
   } = props;
+  const refillTime = user && wsConnected
+    ? lowApRefillTime(season, user.ap, user.max_ap, Date.now() / 1000)
+    : null;
   const factionBadgeCount =
     incomingJoinRequestCount + ceasefireOfferCount + allianceActionCount + cessionOfferCount;
   const gameTitle = season.game_title?.trim() || DEFAULT_GAME_TITLE;
@@ -186,6 +190,9 @@ export function TopNavBar(props: TopNavBarProps) {
               title={formatApRefillTooltip(season, user.max_ap, user.ap)}
             >
               <span>AP {formatAp(user.ap)}/{formatAp(user.max_ap)}</span>
+              {refillTime !== null && (
+                <TickCountdown key={refillTime} phase={season.phase} nextTickUnix={refillTime} prefix="" compact />
+              )}
               {isAutoPaintRunning && (
                 <button
                   type="button"
