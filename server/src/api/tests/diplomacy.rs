@@ -3988,3 +3988,39 @@ async fn alliance_request_limit_and_disband_cleanup() {
     assert_eq!(run("tok_x", Disband { alliance_id: 1 }).await.status(), StatusCode::OK);
     assert_eq!(pending_alliance_count(&state).await, 0);
 }
+
+#[tokio::test]
+async fn alliance_request_logs_are_visible_only_to_both_factions() {
+    use AllianceAction::*;
+    let (state, addr, generation) = alliance_fixture().await;
+    let run = |t, a| alliance_op(&state, addr, &generation, t, a);
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+        .execute(&state.pool).await.unwrap();
+    for (actor, action) in [
+        ("tok_y", Apply { alliance_id: 1 }),
+        ("tok_y", Withdraw { request_id: 1 }),
+        ("tok_y", Apply { alliance_id: 1 }),
+        ("tok_x", Review { request_id: 2, approve: false }),
+    ] {
+        assert_eq!(run(actor, action).await.status(), StatusCode::OK);
+    }
+    let parties: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT faction_id,target_faction_id FROM player_logs WHERE category='diplomacy' AND visibility=? ORDER BY id")
+        .bind(LOG_VISIBILITY_DIPLOMACY_PARTIES).fetch_all(&state.pool).await.unwrap();
+    assert_eq!(parties, [(2, 1), (2, 1), (2, 1), (1, 2)]);
+    for (headers, count) in [(auth_headers("tok_x"), 4), (auth_headers("tok_y"), 4),
+                             (auth_headers("tok_z"), 0), (HeaderMap::new(), 0), (auth_headers("tok_z"), 0)] {
+        if headers.is_empty() {
+            // 同盟内の第三勢力と、脱退後の同じ勢力の両方で非表示を確認する。
+            sqlx::query("DELETE FROM alliance_members WHERE faction_id=3").execute(&state.pool).await.unwrap();
+        }
+        let response = get_player_logs(ConnectInfo(addr), State(state.clone()), headers,
+            axum::extract::Query(LogsQuery {
+                category: Some("diplomacy".into()), limit: Some(50), before_id: None,
+                after_id: None, scope: None, faction_id: None, q: None, order: None,
+            })).await;
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(data["logs"].as_array().unwrap().len(), count);
+    }
+}

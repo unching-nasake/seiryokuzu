@@ -595,9 +595,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
     if private {
         log = log.with_visibility(LOG_VISIBILITY_DIPLOMACY_PARTIES);
     }
-    if !private || !request_action {
-        insert_player_log(&mut *tx, log).await.map_err(db_err)?;
-    }
+    insert_player_log(&mut *tx, log).await.map_err(db_err)?;
     for (users, title, body) in &notices {
         // 申請通知は受信時の所属を履歴取得時にも照合する。
         let scope = if request_action { recipient } else { None };
