@@ -17,6 +17,7 @@ import { PhaseBadge, TickCountdown } from './HudSubcomponents';
 import {
   IconBell,
   IconFlag,
+  IconGitHub,
   IconHelp,
   IconHistory,
   IconScroll,
@@ -463,6 +464,19 @@ export function TopNavBar(props: TopNavBarProps) {
           >
             <IconHelp />
           </button>
+
+          <a
+            class="btn nav-btn btn-subtle"
+            style={{ textDecoration: 'none' }}
+            href="https://github.com/unching-nasake/seiryokuzu"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="GitHubで勢力図のリポジトリを開く（新しいタブ）"
+            aria-label="GitHubで勢力図のリポジトリを開く（新しいタブ）"
+          >
+            <IconGitHub />
+            <span class="mobile-only-inline">GitHub</span>
+          </a>
 
           <span class="nav-divider" aria-hidden="true" />
 
