@@ -1,5 +1,5 @@
 use super::super::schema::{create_schema, SCHEMA_VERSION};
-use super::super::{init_memory_db, load_game_rules, load_map_meta};
+use super::super::{init_memory_db, load_game_rules};
 
 #[tokio::test]
 async fn migrate_v7_creates_timelapse_pending_captures_table() {
@@ -749,16 +749,63 @@ async fn migrate_v12_creates_admin_ap_grant_ops_table() {
 }
 
 #[tokio::test]
-async fn v14_defaults_lake_area_and_preserves_map_metadata() {
+async fn v14_defaults_lake_area_and_preserves_saved_terrain() {
+    use super::super::{begin_immediate, load_existing_board_only, persist_board_in_tx};
+    use crate::{board::Board, map_gen::MapGenParams};
+
     let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams {
+        max_lake_count: Some(2),
+        ..MapGenParams::default_with_seed(123)
+    };
+    // 既定の5%を超える湖を持つ旧盤面。移行時に埋め戻されないこと。
+    let mut terrain = vec![0; 250 * 250];
+    for y in 10..110 {
+        terrain[y * 250 + 10..y * 250 + 110].fill(1);
+    }
+    for y in 40..70 {
+        terrain[y * 250 + 40..y * 250 + 70].fill(0);
+    }
+    let board = Board::from_terrain(250, 250, &terrain);
+    let mut tx = begin_immediate(&pool).await.unwrap();
+    persist_board_in_tx(&mut tx, 1, &params, &board).await.unwrap();
+    tx.commit().await.unwrap();
     for sql in [
         "ALTER TABLE season_map_meta DROP COLUMN max_lake_area_pct",
-        "INSERT INTO season_map_meta (season_id, board_width, board_height, land_ratio_pct, max_lake_count, seed, updated_at) VALUES (1,250,250,40,2,123,'now')",
         "PRAGMA user_version = 14",
     ] {
         sqlx::query(sql).execute(&pool).await.unwrap();
     }
     create_schema(&pool).await.unwrap();
-    let params = load_map_meta(&pool, 1).await.unwrap().unwrap();
-    assert_eq!((params.max_lake_area_pct, params.max_lake_count, params.seed), (5, Some(2), 123));
+    let (loaded, meta) = load_existing_board_only(&pool, 1).await.unwrap().unwrap();
+    assert_eq!(meta.max_lake_area_pct, 5);
+    assert_eq!(meta, params);
+    assert!(loaded.cells == board.cells);
+}
+
+#[tokio::test]
+async fn v15_rejects_missing_lake_area_before_wal() {
+    use sqlx::{sqlite::SqliteConnectOptions, Connection, SqliteConnection};
+
+    let path = std::env::temp_dir().join(format!("lake_preflight_{}.db", rand::random::<u64>()));
+    let pool = super::super::init_db(&path).await.unwrap();
+    pool.close().await;
+    let opts = SqliteConnectOptions::new().filename(&path);
+    let mut conn = SqliteConnection::connect_with(&opts).await.unwrap();
+    for sql in [
+        "PRAGMA journal_mode = DELETE",
+        "ALTER TABLE season_map_meta DROP COLUMN max_lake_area_pct",
+        "PRAGMA user_version = 15",
+    ] {
+        sqlx::query(sql).execute(&mut conn).await.unwrap();
+    }
+    conn.close().await.unwrap();
+
+    let before = std::fs::read(&path).unwrap();
+    let err = super::super::init_db(&path).await.unwrap_err().to_string();
+    let unchanged = std::fs::read(&path).unwrap() == before;
+    let wal = path.with_extension("db-wal").exists();
+    std::fs::remove_file(&path).unwrap();
+    assert!(err.contains("missing=season_map_meta.max_lake_area_pct"), "{err}");
+    assert!(unchanged && !wal);
 }

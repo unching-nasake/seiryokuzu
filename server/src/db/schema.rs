@@ -142,6 +142,9 @@ async fn validate_existing_db_structure(
             required_columns.push(("admin_ap_grant_ops", column));
         }
     }
+    if version >= 15 {
+        required_columns.push(("season_map_meta", "max_lake_area_pct"));
+    }
     let mut columns_by_table = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (table, column) in required_columns {
         columns_by_table.entry(table).or_default().push(column);
