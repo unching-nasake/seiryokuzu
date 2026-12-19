@@ -42,6 +42,17 @@ export function JoinFactionConfirmModal({
   const isJoinClosed = faction.join_policy === JOIN_POLICY_CLOSED;
   const outgoingIds = user.outgoing_join_request_faction_ids ?? [];
   const hasRequested = outgoingIds.includes(faction.id);
+  // 確認画面を開いたまま同じ勢力へ再申請されても、取り下げ先を差し替えない。
+  const requestId = hasRequested ? user.outgoing_join_request_ids?.[faction.id] : null;
+  const initial = useRef({ userId: user.id, logoutId: user.logout_id, factionId: faction.id, requestId });
+  const changed = initial.current.userId !== user.id || initial.current.logoutId !== user.logout_id ||
+    initial.current.factionId !== faction.id || initial.current.requestId !== requestId;
+  useEffect(() => {
+    if (!changed || submittingRef.current) return;
+    onCancel();
+    onToast('本人または参加申請が変わりました。最新の状態で再確認してください', 'info');
+    void onRefresh().catch(() => {});
+  }, [changed, onCancel, onToast, onRefresh]);
   const hasOtherPendingRequest = !hasRequested && outgoingIds.length > 0;
   const joinCooldownExpiresAt = user.join_request_cooldowns?.[String(faction.id)];
   const reqCooldownMins = getJoinRequestCooldownRemainingMinutes(
@@ -66,7 +77,7 @@ export function JoinFactionConfirmModal({
   }, [onJoinReqCooldown, joinCooldownExpiresAt]);
 
   const handleConfirm = async () => {
-    if (submittingRef.current || isJoinClosed || isPhaseLocked) return;
+    if (changed || submittingRef.current || isJoinClosed || isPhaseLocked) return;
     if (needsRequest && !hasRequested && (hasOtherPendingRequest || onJoinReqCooldown)) return;
     submittingRef.current = true;
     setBusy(true);
@@ -191,7 +202,7 @@ export function JoinFactionConfirmModal({
                   type="button"
                   class={`btn ${needsRequest && hasRequested ? 'btn-danger' : 'btn-primary'}`}
                   disabled={
-                    busy ||
+                    busy || changed ||
                     isPhaseLocked ||
                     (needsRequest &&
                       !hasRequested &&

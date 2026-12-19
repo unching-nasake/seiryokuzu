@@ -401,6 +401,7 @@ export function FactionCreateJoinView({
                       hasRequested ? (
                         <button
                           type="button"
+                          key={JSON.stringify([user.id, user.logout_id, user.outgoing_join_request_ids?.[f.id]])}
                           class="btn btn-sm btn-danger"
                           disabled={busy || isPhaseLocked}
                           onClick={() => void handleCancelJoinRequest(f.id)}

@@ -1,6 +1,7 @@
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
+import { JoinFactionConfirmModal, type JoinFactionConfirmModalProps } from './modals/JoinFactionConfirmModal';
 import { AlliancePanel } from './modals/AlliancePanel';
 import { api, ApiError } from '../shared/api';
 import type { FactionDetail } from '../shared/protocol';
@@ -19,6 +20,32 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it('取り下げ確認中に同じ勢力への申請が差し替わると、送信せず閉じて再取得する', async () => {
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  const root = doc.body as unknown as Element;
+  const onCancel = vi.fn();
+  const onRefresh = vi.fn(async () => {});
+  const cancel = vi.spyOn(api, 'cancelJoinRequest');
+  const draw = (id: number) => act(async () => {
+    render(h(JoinFactionConfirmModal, {
+      faction: { id: 4, name: '勢力', color_id: 1, join_policy: 1, territory_count: 1, member_count: 1 },
+      user: { id: 3, faction_id: 0, outgoing_join_request_faction_ids: [4], outgoing_join_request_ids: { 4: id } },
+      onCancel, onRefresh, onToast: vi.fn(),
+    } as unknown as JoinFactionConfirmModalProps), root);
+  });
+  try {
+    await draw(11);
+    expect(doc.body.textContent).toContain('申請を取り下げる');
+    await draw(12);
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(onRefresh).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
+  } finally {
+    act(() => render(null, root));
+  }
 });
 
 it('同盟色の更新では入力中の名前だけを保存し、名前の競合時はキャンセルできる', async () => {
