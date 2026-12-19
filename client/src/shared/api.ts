@@ -628,6 +628,7 @@ export const api = {
     continent_ratio_pct: number;
     max_island_count?: number | null;
     max_lake_count?: number | null;
+    max_lake_area_pct?: number;
     seed?: number | null;
     require_empty_users?: boolean;
   }) =>

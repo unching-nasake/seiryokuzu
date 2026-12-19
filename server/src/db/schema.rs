@@ -370,7 +370,7 @@ const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offer
          END";
 
 // 従来の未採番DBは user_version = 0。
-pub(super) const SCHEMA_VERSION: i64 = 14;
+pub(super) const SCHEMA_VERSION: i64 = 15;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -613,6 +613,15 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         )
         .execute(&mut *conn)
         .await?;
+    }
+    if version < 15 {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('season_map_meta') WHERE name = 'max_lake_area_pct')",
+        ).fetch_one(&mut *conn).await?;
+        if !exists {
+            sqlx::query("ALTER TABLE season_map_meta ADD COLUMN max_lake_area_pct INTEGER NOT NULL DEFAULT 5")
+                .execute(&mut *conn).await?;
+        }
     }
     if version < SCHEMA_VERSION {
         sqlx::query(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))

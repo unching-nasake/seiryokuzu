@@ -8,6 +8,8 @@ pub struct AdminRegenerateMapPayload {
     pub continent_ratio_pct: u32,
     pub max_island_count: Option<u32>,
     pub max_lake_count: Option<u32>,
+    #[serde(default = "crate::map_gen::default_lake_area_pct")]
+    pub max_lake_area_pct: u32,
     pub seed: Option<u64>,
     #[serde(default)]
     pub require_empty_users: bool,
@@ -44,6 +46,7 @@ pub async fn admin_regenerate_map(
         continent_ratio_pct: payload.continent_ratio_pct,
         max_island_count,
         max_lake_count: payload.max_lake_count,
+        max_lake_area_pct: payload.max_lake_area_pct,
         seed,
     };
 
@@ -63,7 +66,7 @@ pub async fn admin_regenerate_map(
             Ok(applied) => {
                 let (applied_w, applied_h) = (applied.width, applied.height);
                 tracing::warn!(
-                    "管理者監査ログ: admin_id={} がマップ再生成を実行 (size={}x{}, land_ratio_pct={}, continent_ratio_pct={}, max_island_count={:?}, max_lake_count={:?}, seed={})",
+                    "管理者監査ログ: admin_id={} がマップ再生成を実行 (size={}x{}, land_ratio_pct={}, continent_ratio_pct={}, max_island_count={:?}, max_lake_count={:?}, max_lake_area_pct={}, seed={})",
                     admin_id,
                     applied_w,
                     applied_h,
@@ -71,6 +74,7 @@ pub async fn admin_regenerate_map(
                     applied.continent_ratio_pct,
                     applied.max_island_count,
                     applied.max_lake_count,
+                    applied.max_lake_area_pct,
                     applied.seed
                 );
                 Json(serde_json::json!({

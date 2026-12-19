@@ -1988,6 +1988,7 @@ async fn rectangular_map_regenerate_snapshot_and_status_headers() {
             continent_ratio_pct: 80,
             max_island_count: Some(5),
             max_lake_count: None,
+            max_lake_area_pct: 5,
             seed: Some(98765),
             require_empty_users: false,
         }),

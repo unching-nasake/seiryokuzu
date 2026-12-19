@@ -83,6 +83,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
   const [continentRatioPct, setContinentRatioPct] = useState<number>(80);
   const [maxIslandCount, setMaxIslandCount] = useState<number | null>(null);
   const [maxLakeCount, setMaxLakeCount] = useState<number | null>(null);
+  const [maxLakeAreaPct, setMaxLakeAreaPct] = useState(5);
   const [seedInput, setSeedInput] = useState<string>('');
 
   const [busy, setBusy] = useState(false);
@@ -186,6 +187,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
     setContinentRatioPct(80);
     setMaxIslandCount(null);
     setMaxLakeCount(null);
+    setMaxLakeAreaPct(5);
     setSeedInput('');
   }, []);
 
@@ -334,6 +336,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
       setContinentRatioPct(me.map_params.continent_ratio_pct);
       setMaxIslandCount(me.map_params.max_island_count ?? null);
       setMaxLakeCount(me.map_params.max_lake_count ?? null);
+      setMaxLakeAreaPct(me.map_params.max_lake_area_pct ?? 5);
       if (typeof me.game_title === 'string' && me.game_title.trim().length > 0) {
         setGameTitleInput(me.game_title);
       } else {
@@ -541,6 +544,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
             continent_ratio_pct: continentRatioPct,
             max_island_count: effectiveMaxIslandCount,
             max_lake_count: maxLakeCount,
+            max_lake_area_pct: maxLakeAreaPct,
             seed: parsedSeed,
             ...confirmation,
           }),
@@ -558,7 +562,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
             res.map_params.max_lake_count == null
               ? '湖数制限なし'
               : `湖上限 ${res.map_params.max_lake_count}個`;
-          committedSummary = `マップを再生成しました（${resW}×${resH} / 陸地 ${res.map_params.land_ratio_pct}% / 大陸割合 ${res.map_params.continent_ratio_pct}%${islandNotice} / ${lakeNotice} / Seed ${res.map_params.seed}）`;
+          committedSummary = `マップを再生成しました（${resW}×${resH} / 陸地 ${res.map_params.land_ratio_pct}% / 大陸割合 ${res.map_params.continent_ratio_pct}%${islandNotice} / ${lakeNotice} / 1湖の上限 ${res.map_params.max_lake_area_pct ?? 5}% / Seed ${res.map_params.seed}）`;
           // 確定直後に旧一覧・選択・プレビューを失効し、再取得失敗時に旧情報が残るのを防ぐ
           accountsSeqRef.current += 1;
           entityGenerationRef.current = null;
@@ -1342,6 +1346,8 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
             continentRatioPct={continentRatioPct}
             maxIslandCount={maxIslandCount}
             maxLakeCount={maxLakeCount}
+            maxLakeAreaPct={maxLakeAreaPct}
+            onChangeMaxLakeAreaPct={setMaxLakeAreaPct}
             seedInput={seedInput}
             previewCanvasRef={previewCanvasRef}
             actualLandPct={actualLandPct}

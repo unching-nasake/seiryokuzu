@@ -1,5 +1,5 @@
 use super::super::schema::{create_schema, SCHEMA_VERSION};
-use super::super::{init_memory_db, load_game_rules};
+use super::super::{init_memory_db, load_game_rules, load_map_meta};
 
 #[tokio::test]
 async fn migrate_v7_creates_timelapse_pending_captures_table() {
@@ -746,4 +746,19 @@ async fn migrate_v12_creates_admin_ap_grant_ops_table() {
             "created_at_unix",
         ]
     );
+}
+
+#[tokio::test]
+async fn v14_defaults_lake_area_and_preserves_map_metadata() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "ALTER TABLE season_map_meta DROP COLUMN max_lake_area_pct",
+        "INSERT INTO season_map_meta (season_id, board_width, board_height, land_ratio_pct, max_lake_count, seed, updated_at) VALUES (1,250,250,40,2,123,'now')",
+        "PRAGMA user_version = 14",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    let params = load_map_meta(&pool, 1).await.unwrap().unwrap();
+    assert_eq!((params.max_lake_area_pct, params.max_lake_count, params.seed), (5, Some(2), 123));
 }

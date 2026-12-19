@@ -99,11 +99,17 @@ pub struct MapGenParams {
     /// 島の数の上限 (None = 制限なし, Some(1..=30) = 最大島数)
     #[serde(default)]
     pub max_island_count: Option<u32>,
-    /// 湖の数の上限（None は従来のランダム生成、0 は湖なし）
+    /// 湖の数の上限（None は面積に応じて抽選、0 は湖なし）
     #[serde(default)]
     pub max_lake_count: Option<u32>,
+    #[serde(default = "crate::map_gen::default_lake_area_pct")]
+    pub max_lake_area_pct: u32,
     /// 地形生成シード値
     pub seed: u64,
+}
+
+pub(crate) fn default_lake_area_pct() -> u32 {
+    5
 }
 
 impl MapGenParams {
@@ -115,6 +121,7 @@ impl MapGenParams {
             continent_ratio_pct: DEFAULT_CONTINENT_RATIO_PCT,
             max_island_count: None,
             max_lake_count: None,
+            max_lake_area_pct: default_lake_area_pct(),
             seed,
         }
     }
@@ -165,6 +172,9 @@ impl MapGenParams {
                 "サイズ {width}×{height} の湖数上限は 0〜{} または制限なしで指定してください",
                 lim.max_lake_count_limit
             ));
+        }
+        if !(1..=20).contains(&self.max_lake_area_pct) {
+            return Err("湖1つの最大面積は1〜20%で指定してください".into());
         }
         if self.seed > MAX_SAFE_SEED {
             return Err(format!(
@@ -276,23 +286,34 @@ pub fn generate_terrain(params: &MapGenParams) -> Vec<u8> {
     } else {
         Vec::new()
     };
-    if let Some(limit) = params.max_lake_count {
-        limit_lakes(width, &mut cont.terrain, &owners, limit as usize);
-    }
+    limit_lakes(
+        width,
+        &mut cont.terrain,
+        &owners,
+        params.max_lake_count.map_or(usize::MAX, |v| v as usize),
+        params.max_lake_area_pct.clamp(1, 20) as usize,
+    );
     cont.terrain
 }
 
-/// 海岸線や島の生成で自然に閉じた水域も数え、大きい湖から優先して残す。
-fn limit_lakes(width: usize, terrain: &mut [u8], owners: &[u16], limit: usize) {
+/// 外海島の生成・内陸島の除去が終わった時点で全ての閉水域を判定する。
+fn limit_lakes(
+    width: usize,
+    terrain: &mut [u8],
+    owners: &[u16],
+    limit: usize,
+    pct: usize,
+) {
     let regions =
         crate::board::compute_sea_region_ids(terrain, width, terrain.len() / width, |&v| v == 1);
     // 0 は陸、外周は必ず海なので 1 が外海。
     let last = regions.iter().copied().max().unwrap() as usize;
-    if last <= limit + 1 {
+    if last <= 1 {
         return;
     }
     // 島を生成しない場合は全陸地が大陸（ID 1）。
     let owner = |i: usize| owners.get(i).copied().unwrap_or(1) as usize;
+    let mut land = vec![0usize; owners.iter().copied().max().unwrap_or(1) as usize + 1];
     let mut sizes = vec![0usize; last + 1];
     let mut lakes = Vec::with_capacity(last - 1);
     for (i, &id) in regions.iter().enumerate() {
@@ -301,27 +322,64 @@ fn limit_lakes(width: usize, terrain: &mut [u8], owners: &[u16], limit: usize) {
         if id > 1 && sizes[id] == 0 {
             lakes.push((id, owner(i - width)));
         }
+        if id == 0 {
+            land[owner(i)] += 1;
+        }
         sizes[id] += 1;
     }
-    lakes.select_nth_unstable_by_key(limit, |&(id, _)| (Reverse(sizes[id]), id));
-    for &(id, _) in &lakes[..limit] {
-        sizes[id] = 0;
+    // 湖中島はまだないため、陸と残す水域の合計が外岸内の面積になる。
+    // 埋めた分は外岸で相殺する。大きい順に除外すれば縮小後の上限も判定できる。
+    lakes.sort_unstable_by_key(|&(id, _)| (Reverse(sizes[id]), id));
+    let mut area = land.clone();
+    for &(id, body) in &lakes {
+        area[body] += sizes[id];
     }
-    let mut filled = vec![0usize; lakes.iter().map(|&(_, body)| body).max().unwrap() + 1];
-    for &(id, body) in &lakes[limit..] {
-        filled[body] += sizes[id];
+    let mut kept = vec![false; last + 1];
+    let mut filled = vec![0usize; land.len()];
+    let mut remaining = limit;
+    for &(id, body) in &lakes {
+        if remaining > 0 && sizes[id] <= area[body] * pct / 100 {
+            kept[id] = true;
+            remaining -= 1;
+        } else {
+            area[body] -= sizes[id];
+            filled[body] += sizes[id];
+        }
     }
+    // 個数上限で小湖を埋めると、先に残した大湖も上限を超える場合がある。
+    for &(id, body) in &lakes {
+        if kept[id] && sizes[id] > area[body] * pct / 100 {
+            kept[id] = false;
+            area[body] -= sizes[id];
+            filled[body] += sizes[id];
+        }
+    }
+    if filled.iter().any(|&v| v > 0) {
+        compensate_lakes(width, terrain, &regions, &kept, &mut filled, owner);
+    }
+}
 
+fn compensate_lakes(
+    width: usize,
+    terrain: &mut [u8],
+    regions: &[u32],
+    kept: &[bool],
+    filled: &mut [usize],
+    owner: impl Fn(usize) -> usize,
+) {
     // 埋めた湖と同じ陸塊の外海側だけを削る。
     let mut coast = std::collections::VecDeque::new();
     for (i, &id) in regions.iter().enumerate() {
-        if id > 1 && sizes[id as usize] != 0 {
+        if id > 1 && !kept[id as usize] {
             terrain[i] = 1;
         }
         if id != 0 || filled.get(owner(i)).copied().unwrap_or(0) == 0 {
             continue;
         }
-        if [i - width, i + width, i - 1, i + 1].iter().any(|&j| regions[j] == 1) {
+        if [i - width, i + width, i - 1, i + 1]
+            .iter()
+            .any(|&j| regions[j] == 1)
+        {
             coast.push_back((i, owner(i)));
         }
     }
@@ -330,8 +388,8 @@ fn limit_lakes(width: usize, terrain: &mut [u8], owners: &[u16], limit: usize) {
         if filled[body] == 0 || terrain[i] == 0 {
             continue;
         }
-        let (up, down) = (i - width, i + width);
         if simple_coast(terrain, width, i) {
+            let (up, down) = (i - width, i + width);
             terrain[i] = 0;
             filled[body] -= 1;
             if filled[body] > 0 {

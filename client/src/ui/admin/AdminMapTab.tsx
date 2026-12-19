@@ -30,6 +30,8 @@ export interface AdminMapTabProps {
   continentRatioPct: number;
   maxIslandCount: number | null;
   maxLakeCount: number | null;
+  maxLakeAreaPct: number;
+  onChangeMaxLakeAreaPct: (value: number) => void;
   seedInput: string;
   previewCanvasRef: RefObject<HTMLCanvasElement>;
   actualLandPct: string;
@@ -108,6 +110,8 @@ export function AdminMapTab({
   continentRatioPct,
   maxIslandCount,
   maxLakeCount,
+  maxLakeAreaPct,
+  onChangeMaxLakeAreaPct,
   seedInput,
   previewCanvasRef,
   actualLandPct,
@@ -275,6 +279,23 @@ export function AdminMapTab({
           />
 
           <div class="form-field">
+            <label for="lake-area">湖1つの最大面積（囲む陸塊に対する割合） <strong>{maxLakeAreaPct}%</strong></label>
+            <input
+              id="lake-area"
+              type="range"
+              class="slider"
+              min={1}
+              max={20}
+              step={1}
+              value={maxLakeAreaPct}
+              onInput={(e) => onChangeMaxLakeAreaPct(Number(e.currentTarget.value))}
+            />
+            <div class="field-hint">
+              1〜20%（標準5%）。湖を埋めた陸塊の面積を基準に、水マス数の上限を小数点以下切り捨てで決めます。
+            </div>
+          </div>
+
+          <div class="form-field">
             <label>シード値（空欄にすると毎回ランダムな配置・形状で生成）</label>
             <input
               class="input"
@@ -352,6 +373,7 @@ export function AdminMapTab({
               {status.map_params.max_lake_count == null
                 ? '制限なし'
                 : `${status.map_params.max_lake_count}個`}
+              {' / '}湖1つの最大面積 {status.map_params.max_lake_area_pct ?? 5}%
             </strong>
           </div>
           <div>

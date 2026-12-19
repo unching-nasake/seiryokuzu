@@ -332,6 +332,7 @@ async fn load_existing_board_only_returns_none_when_missing_and_detects_orphan_c
         continent_ratio_pct: 75,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 42,
     };
     let board = build_new_board_in_memory(&params).unwrap();
@@ -363,6 +364,7 @@ async fn painter_chunks_persist_sparse_delete_and_startup_reconcile() {
         continent_ratio_pct: 80,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 1,
     };
     let mut terrain = vec![1u8; 250 * 250];
@@ -518,6 +520,7 @@ async fn rectangular_1000x500_board_persists_and_reloads() {
         continent_ratio_pct: 80,
         max_island_count: Some(5),
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 777,
     };
     let mut board = build_new_board_in_memory(&params).unwrap();
@@ -677,6 +680,7 @@ async fn persist_season_map_meta_island_and_lake_limits() {
         continent_ratio_pct: 75,
         max_island_count: Some(5),
         max_lake_count: Some(0),
+        max_lake_area_pct: 12,
         seed: 123,
     };
     let board = build_new_board_in_memory(&params_limited).unwrap();
@@ -694,6 +698,7 @@ async fn persist_season_map_meta_island_and_lake_limits() {
     let params_unlimited = MapGenParams {
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         ..params_limited
     };
     {
@@ -733,6 +738,7 @@ async fn cell_encirclement_persists_and_cleans_up() {
         continent_ratio_pct: 80,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 7,
     };
     let mut board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
@@ -866,6 +872,7 @@ async fn setting_and_board_type_mismatches_return_errors_instead_of_panicking() 
         continent_ratio_pct: 80,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 7,
     };
     let board = Board::from_terrain(size, size, &vec![1u8; size * size]);
@@ -917,6 +924,7 @@ async fn restore_rejects_land_cell_above_absolute_layer_limit_and_preserves_cell
         continent_ratio_pct: 80,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 7,
     };
     let mut board = Board::from_terrain(size, size, &vec![1u8; size * size]);

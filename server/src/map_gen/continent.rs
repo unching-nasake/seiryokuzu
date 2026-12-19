@@ -86,7 +86,8 @@ fn carve_lakes(
 ) -> Vec<usize> {
     let height = terrain.len() / width;
     let area = cont_cells.len();
-    if params.max_lake_count == Some(0) {
+    let cap = area * params.max_lake_area_pct.clamp(1, 20) as usize / 100;
+    if params.max_lake_count == Some(0) || cap == 0 {
         return Vec::new();
     }
     // 3×3 が陸の中心だけを一度収集し、細い半島などを配置余地から除く。
@@ -152,7 +153,7 @@ fn carve_lakes(
             terrain[idx] = 0;
             lakes.push(idx);
             let mut next = start;
-            while next < lakes.len() {
+            while next < lakes.len() && lakes.len() - start <= cap {
                 let i = lakes[next];
                 next += 1;
                 for j in [i - width, i + width, i - 1, i + 1] {
@@ -167,6 +168,12 @@ fn carve_lakes(
                         lakes.push(j);
                     }
                 }
+            }
+            if lakes.len() - start > cap {
+                for i in lakes.drain(start..) {
+                    terrain[i] = 1;
+                }
+                continue;
             }
             break;
         }

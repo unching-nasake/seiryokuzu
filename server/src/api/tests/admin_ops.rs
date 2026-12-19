@@ -907,6 +907,7 @@ async fn admin_delete_and_recolor_faction_persist_chunks_in_same_tx() {
         continent_ratio_pct: 100,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 12,
     };
     let mut board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
@@ -4134,6 +4135,7 @@ async fn admin_ops_reauthorize_after_lock_without_mutating_state() {
                 continent_ratio_pct: next_params.continent_ratio_pct,
                 max_island_count: next_params.max_island_count,
                 max_lake_count: next_params.max_lake_count,
+                max_lake_area_pct: next_params.max_lake_area_pct,
                 seed: Some(next_params.seed),
                 require_empty_users: false,
             }),

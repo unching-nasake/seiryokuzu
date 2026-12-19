@@ -824,6 +824,7 @@ async fn cell_action_persists_chunk_in_same_transaction_without_periodic_flush()
         continent_ratio_pct: 100,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 7,
     };
     let board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
@@ -2487,6 +2488,7 @@ async fn manual_capture_tracks_war_captures_from_first_strike_and_both_sides() {
         continent_ratio_pct: 80,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 1,
     };
     let mut board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
@@ -3275,6 +3277,7 @@ async fn paint_persists_ap_cell_painter_and_encirclement_clear_before_periodic_f
         continent_ratio_pct: 80,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 1,
     };
     let mut board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
@@ -3404,6 +3407,7 @@ async fn online_backup_after_flush_and_interleaved_paint_restores_consistent_sta
         continent_ratio_pct: 80,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 2,
     };
     let mut board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);

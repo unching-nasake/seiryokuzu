@@ -1825,6 +1825,7 @@ async fn encirclement_state_is_pruned_when_auto_paint_captures_encircled_cell_in
         continent_ratio_pct: 100,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 1,
     };
     let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);

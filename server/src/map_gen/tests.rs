@@ -46,6 +46,7 @@ fn limits_validate_size_land_ratio_and_continent_ratio() {
         continent_ratio_pct: 80,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 1,
     };
     assert!(ok.validate().is_ok());
@@ -86,6 +87,7 @@ fn limits_validate_size_land_ratio_and_continent_ratio() {
             continent_ratio_pct: 80,
             max_island_count: None,
             max_lake_count: None,
+            max_lake_area_pct: 5,
             seed: 1,
         };
         assert!(removed.validate().is_err());
@@ -160,6 +162,7 @@ fn generate_terrain_handles_invalid_and_overflow_inputs() {
         continent_ratio_pct: 80,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 1,
     };
     assert!(generate_terrain(&zero_size).is_empty());
@@ -206,6 +209,7 @@ fn continent_ratio_100_generates_single_continent_without_islands() {
             continent_ratio_pct: 100,
             max_island_count: None,
             max_lake_count: None,
+            max_lake_area_pct: 5,
             seed,
         };
         let t = generate_terrain(&params);
@@ -237,6 +241,7 @@ fn continent_ratio_controls_continent_share_accurately() {
                 continent_ratio_pct: cont_pct,
                 max_island_count: None,
                 max_lake_count: None,
+                max_lake_area_pct: 5,
                 seed,
             };
             let t = generate_terrain(&params);
@@ -320,7 +325,7 @@ fn filling_a_large_lake_can_remove_multiple_layers_of_coast() {
             }
         }
     }
-    limit_lakes(15, &mut terrain, &[], 0);
+    limit_lakes(15, &mut terrain, &[], 0, 5);
     assert_eq!(count_components_8(15, &terrain), [48]);
 }
 
@@ -382,6 +387,7 @@ fn minimum_island_size_one_cell_is_preserved_and_can_occur() {
             continent_ratio_pct: 75,
             max_island_count: None,
             max_lake_count: None,
+            max_lake_area_pct: 5,
             seed,
         };
         let t = generate_terrain(&params);
@@ -440,6 +446,7 @@ fn high_land_ratio_and_low_continent_ratio_avoid_border_clipping_and_preserve_ra
                 continent_ratio_pct: cont_pct,
                 max_island_count: None,
                 max_lake_count: None,
+                max_lake_area_pct: 5,
                 seed,
             };
             let t = generate_terrain(&p);
@@ -485,6 +492,7 @@ fn high_land_ratio_and_low_continent_ratio_avoid_border_clipping_and_preserve_ra
         continent_ratio_pct: 80,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 42,
     };
     let t500 = generate_terrain(&p500);
@@ -557,6 +565,7 @@ fn peninsulas_and_bays_create_non_circular_single_continent() {
             continent_ratio_pct: 100,
             max_island_count: None,
             max_lake_count: None,
+            max_lake_area_pct: 5,
             seed,
         };
         let t = generate_terrain(&params);
@@ -582,6 +591,7 @@ fn island_outlines_vary_at_equal_area() {
             continent_ratio_pct: 80,
             max_island_count: Some(1),
             max_lake_count: None,
+            max_lake_area_pct: 5,
             seed,
         };
         let mut terrain = generate_terrain(&params);
@@ -606,6 +616,7 @@ fn continent_shapes_stay_natural_without_extreme_distortion() {
             continent_ratio_pct: 100,
             max_island_count: None,
             max_lake_count: None,
+            max_lake_area_pct: 5,
             seed,
         };
         let t = generate_terrain(&params);
@@ -644,6 +655,7 @@ fn continent_feature_complexity_varies_naturally_across_seeds() {
             continent_ratio_pct: 100,
             max_island_count: None,
             max_lake_count: None,
+            max_lake_area_pct: 5,
             seed,
         };
         let t = generate_terrain(&params);
@@ -697,6 +709,7 @@ fn low_land_ratio_and_low_continent_ratio_do_not_panic_on_bay_generation() {
             continent_ratio_pct: 40,
             max_island_count: None,
             max_lake_count: None,
+            max_lake_area_pct: 5,
             seed,
         };
         assert!(params.validate().is_ok());
@@ -710,6 +723,7 @@ fn low_land_ratio_and_low_continent_ratio_do_not_panic_on_bay_generation() {
         continent_ratio_pct: 40,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 7,
     };
     assert!(p1000.validate().is_ok());
@@ -801,6 +815,7 @@ fn continent_is_placed_near_map_center_across_settings_and_seeds() {
                 continent_ratio_pct,
                 max_island_count: None,
                 max_lake_count: None,
+                max_lake_area_pct: 5,
                 seed,
             };
             let t = generate_terrain(&params);
@@ -855,6 +870,7 @@ fn continent_is_placed_near_map_center_across_settings_and_seeds() {
             continent_ratio_pct: 80,
             max_island_count: None,
             max_lake_count: None,
+            max_lake_area_pct: 5,
             seed,
         };
         let t = generate_terrain(&params);
@@ -918,6 +934,7 @@ fn max_island_count_one_generates_single_island_smaller_than_continent() {
                 continent_ratio_pct: cont_pct,
                 max_island_count: Some(1),
                 max_lake_count: None,
+                max_lake_area_pct: 5,
                 seed,
             };
             p.validate().unwrap();
@@ -952,6 +969,7 @@ fn max_island_count_caps_generated_islands_across_sizes_and_seeds() {
                 continent_ratio_pct: 75,
                 max_island_count: Some(limit),
                 max_lake_count: None,
+                max_lake_area_pct: 5,
                 seed,
             };
             let t = generate_terrain(&p);
@@ -974,6 +992,7 @@ fn max_island_count_caps_generated_islands_across_sizes_and_seeds() {
         continent_ratio_pct: 80,
         max_island_count: Some(4),
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 42,
     };
     let t500 = generate_terrain(&p500);
@@ -1049,6 +1068,7 @@ fn max_island_count_two_and_three_preserve_land_and_continent_ratio() {
                 continent_ratio_pct: 40,
                 max_island_count: Some(limit),
                 max_lake_count: None,
+                max_lake_area_pct: 5,
                 seed,
             };
             let t = generate_terrain(&p);
@@ -1110,6 +1130,7 @@ fn islands_avoid_border_hugging_around_centered_continent() {
                 continent_ratio_pct: cont_pct,
                 max_island_count: limit,
                 max_lake_count: None,
+                max_lake_area_pct: 5,
                 seed,
             };
             let t = generate_terrain(&p);
@@ -1148,6 +1169,7 @@ fn large_1000_map_respects_ratios_and_island_limits() {
             continent_ratio_pct: cont_pct,
             max_island_count: limit,
             max_lake_count: None,
+            max_lake_area_pct: 5,
             seed: 42,
         };
         let t = generate_terrain(&p);
@@ -1195,6 +1217,7 @@ fn rectangular_continents_follow_map_aspect_ratio() {
             continent_ratio_pct: 100,
             max_island_count: None,
             max_lake_count: None,
+            max_lake_area_pct: 5,
             seed,
         };
         let terrain = generate_terrain(&params);
@@ -1225,6 +1248,7 @@ fn rectangular_1000x500_map_generates_valid_terrain_and_validates() {
         continent_ratio_pct: 80,
         max_island_count: Some(6),
         max_lake_count: Some(2),
+        max_lake_area_pct: 5,
         seed: 12345,
     };
     assert!(params.validate().is_ok());
@@ -1273,6 +1297,7 @@ fn generate_terrain_handles_extreme_seeds_tiny_thin_rects_and_zero_island_limit(
             continent_ratio_pct: 75,
             max_island_count: Some(4),
             max_lake_count: Some(2),
+            max_lake_area_pct: 5,
             seed,
         };
         let t = generate_terrain(&params);
@@ -1288,6 +1313,7 @@ fn generate_terrain_handles_extreme_seeds_tiny_thin_rects_and_zero_island_limit(
             continent_ratio_pct: 70,
             max_island_count: None,
             max_lake_count: Some(1),
+            max_lake_area_pct: 5,
             seed: 42,
         };
         let t = generate_terrain(&params);
@@ -1303,6 +1329,7 @@ fn generate_terrain_handles_extreme_seeds_tiny_thin_rects_and_zero_island_limit(
         continent_ratio_pct: 60,
         max_island_count: Some(0),
         max_lake_count: Some(2),
+        max_lake_area_pct: 5,
         seed: 7,
     };
     let t = generate_terrain(&zero_islands);
@@ -1321,6 +1348,7 @@ fn generated_islands_always_border_outer_sea_not_inland_lakes() {
             continent_ratio_pct: 70,
             max_island_count: None,
             max_lake_count: None,
+            max_lake_area_pct: 5,
             seed,
         };
         let t = generate_terrain(&params);
@@ -1364,6 +1392,35 @@ fn generated_islands_always_border_outer_sea_not_inland_lakes() {
                 "seed={seed} で外海(sea_region_id=1)に接しない陸塊（湖中島）が生成されました"
             );
         }
+    }
+}
+
+#[test]
+fn natural_lakes_use_their_own_outer_shore() {
+    // 10×10 の外海島に5マスの湖。小島は1%で上限が0マスになる。
+    for pct in [1, 5, 20] {
+        let mut t = vec![0; 24 * 24];
+        let mut owners = vec![0; 24 * 24];
+        for y in 2..12 {
+            for x in 2..12 {
+                if y != 6 || !(4..9).contains(&x) {
+                    t[y * 24 + x] = 1;
+                    owners[y * 24 + x] = 2;
+                }
+            }
+        }
+        for y in 15..18 {
+            for x in 15..18 {
+                if (x, y) != (16, 16) {
+                    t[y * 24 + x] = 1;
+                    owners[y * 24 + x] = 1;
+                }
+            }
+        }
+        limit_lakes(24, &mut t, &owners, usize::MAX, pct);
+        assert_eq!(t[6 * 24 + 6], u8::from(pct < 5));
+        assert_eq!(t[16 * 24 + 16], u8::from(pct < 20));
+        assert_eq!(count_components_8(24, &t), [95, 8]);
     }
 }
 

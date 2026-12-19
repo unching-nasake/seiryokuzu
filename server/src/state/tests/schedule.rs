@@ -1754,6 +1754,7 @@ async fn check_season_rollover_inherits_map_params_derives_seed_and_emits_map_pa
         continent_ratio_pct: 65,
         max_island_count: Some(6),
         max_lake_count: Some(3),
+        max_lake_area_pct: 12,
         seed: 1,
     };
     let board = Board::from_terrain(500, 500, &vec![1u8; 500 * 500]);
@@ -1775,6 +1776,7 @@ async fn check_season_rollover_inherits_map_params_derives_seed_and_emits_map_pa
     assert_eq!(applied.continent_ratio_pct, 65);
     assert_eq!(applied.max_island_count, Some(6));
     assert_eq!(applied.max_lake_count, Some(3));
+    assert_eq!(applied.max_lake_area_pct, 12);
     assert_eq!(applied.seed, expected_seed);
     assert_ne!(applied.seed, 1);
 
@@ -1793,5 +1795,6 @@ async fn check_season_rollover_inherits_map_params_derives_seed_and_emits_map_pa
     assert_eq!(mp_ev["land_ratio_pct"], 45);
     assert_eq!(mp_ev["continent_ratio_pct"], 65);
     assert_eq!(mp_ev["max_lake_count"], 3);
+    assert_eq!(mp_ev["max_lake_area_pct"], 12);
     assert_eq!(mp_ev["seed"], expected_seed);
 }

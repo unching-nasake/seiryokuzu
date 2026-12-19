@@ -780,6 +780,7 @@ async fn admin_regenerate_map_validates_island_and_lake_limits() {
                 continent_ratio_pct: 75,
                 max_island_count: Some(4),
                 max_lake_count: Some(0),
+                max_lake_area_pct: 12,
                 seed: Some(42),
                 require_empty_users: false,
             }),
@@ -791,6 +792,11 @@ async fn admin_regenerate_map_validates_island_and_lake_limits() {
     assert_eq!(ok_body["map_params"]["max_island_count"], 4);
     assert_eq!(state.current_map_params().max_island_count, Some(4));
     assert_eq!(ok_body["map_params"]["max_lake_count"], 0);
+    assert_eq!(ok_body["map_params"]["max_lake_area_pct"], 12);
+    let legacy: AdminRegenerateMapPayload = serde_json::from_value(serde_json::json!({
+        "width":250, "height":250, "land_ratio_pct":40, "continent_ratio_pct":80
+    })).unwrap();
+    assert_eq!(legacy.max_lake_area_pct, 5);
     assert_eq!(state.current_map_params().max_lake_count, Some(0));
 
     // 2. 大陸割合 100% 時は max_island_count が None に正規化されること
@@ -805,6 +811,7 @@ async fn admin_regenerate_map_validates_island_and_lake_limits() {
                 continent_ratio_pct: 100,
                 max_island_count: Some(5),
                 max_lake_count: Some(30),
+                max_lake_area_pct: 5,
                 seed: Some(99),
                 require_empty_users: false,
             }),
@@ -819,7 +826,10 @@ async fn admin_regenerate_map_validates_island_and_lake_limits() {
     assert_eq!(state.current_map_params().max_lake_count, Some(30));
 
     // 3. 島または湖の上限が範囲外なら 400 Bad Request になること
-    for (max_island_count, max_lake_count) in [(Some(0), None), (Some(31), None), (None, Some(31))] {
+    for (max_island_count, max_lake_count, max_lake_area_pct) in [
+        (Some(0), None, 5), (Some(31), None, 5), (None, Some(31), 5),
+        (None, None, 0), (None, None, 21),
+    ] {
         let (err_status, _) = parse(
             admin_regenerate_map(
                 ConnectInfo(addr),
@@ -831,6 +841,7 @@ async fn admin_regenerate_map_validates_island_and_lake_limits() {
                     continent_ratio_pct: 80,
                     max_island_count,
                     max_lake_count,
+                    max_lake_area_pct,
                     seed: Some(10),
                     require_empty_users: false,
                 }),
@@ -887,6 +898,7 @@ async fn admin_me_returns_user_count_and_regenerate_map_enforces_require_empty_u
                 continent_ratio_pct: 80,
                 max_island_count: None,
                 max_lake_count: None,
+                max_lake_area_pct: 5,
                 seed: Some(111),
                 require_empty_users: true,
             }),
@@ -925,6 +937,7 @@ async fn admin_me_returns_user_count_and_regenerate_map_enforces_require_empty_u
                 continent_ratio_pct: 80,
                 max_island_count: None,
                 max_lake_count: None,
+                max_lake_area_pct: 5,
                 seed: Some(222),
                 require_empty_users: true,
             }),
@@ -952,6 +965,7 @@ async fn admin_me_returns_user_count_and_regenerate_map_enforces_require_empty_u
                 continent_ratio_pct: 80,
                 max_island_count: None,
                 max_lake_count: None,
+                max_lake_area_pct: 5,
                 seed: Some(333),
                 require_empty_users: false,
             }),

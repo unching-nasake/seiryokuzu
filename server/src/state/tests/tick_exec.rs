@@ -126,6 +126,7 @@ async fn regenerate_map_changes_size_and_resets_state() {
         continent_ratio_pct: 70,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 777,
     };
     state.regenerate_map(next_params).await.unwrap();
@@ -428,6 +429,7 @@ async fn regenerate_map_records_system_log_after_clearing_old_logs() {
         continent_ratio_pct: 75,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 42,
     };
     state.regenerate_map(next_params).await.unwrap();
@@ -866,6 +868,7 @@ async fn tick_persists_changed_chunks_in_same_transaction_with_clean_dirty_flags
         continent_ratio_pct: 100,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 22,
     };
     let mut board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
@@ -1352,6 +1355,7 @@ async fn execute_hourly_tick_persists_encirclement_and_captures_after_threshold(
         continent_ratio_pct: 100,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 1,
     };
     let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
@@ -1588,6 +1592,7 @@ async fn regenerate_map_rejects_zero_height() {
         continent_ratio_pct: 80,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 99,
     };
     assert!(state.regenerate_map(legacy_params).await.is_err());

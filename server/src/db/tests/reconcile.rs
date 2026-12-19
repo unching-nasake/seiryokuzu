@@ -12,6 +12,7 @@ async fn reconcile_board_and_db_on_startup_repairs_ghost_territory_stats_and_orp
         continent_ratio_pct: 100,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 55,
     };
     let mut board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
@@ -121,6 +122,7 @@ async fn reconcile_board_and_db_repairs_members_leaders_diplomacy_sea_and_preser
         continent_ratio_pct: 100,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 77,
     };
     let mut terrain = vec![1u8; 250 * 250];
@@ -305,6 +307,7 @@ async fn reconcile_board_and_db_repairs_corrupted_core_assimilation_and_old_core
         continent_ratio_pct: 100,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 1,
     };
     let mut board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
@@ -546,6 +549,7 @@ async fn reconcile_board_and_db_on_startup_purges_stale_and_ghost_cell_encirclem
         continent_ratio_pct: 100,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 7,
     };
     let mut terrain = vec![1u8; size * size];
@@ -688,6 +692,7 @@ async fn reconcile_rejects_out_of_range_active_faction_ids_before_repair() {
             continent_ratio_pct: 80,
             max_island_count: None,
             max_lake_count: None,
+            max_lake_area_pct: 5,
             seed: 1,
         };
         let mut tx = begin_immediate(&pool).await.unwrap();
@@ -738,6 +743,7 @@ async fn reconcile_still_repairs_orphan_cell_with_sea_sentinel_faction_id() {
         continent_ratio_pct: 80,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 1,
     };
     let mut tx = begin_immediate(&pool).await.unwrap();

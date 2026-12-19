@@ -826,6 +826,7 @@ fn bench_1000_tick_and_painter_scan() {
         continent_ratio_pct: 80,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 12345,
     };
     let terrain = crate::map_gen::generate_terrain(&params);

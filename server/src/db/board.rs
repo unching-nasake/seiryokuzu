@@ -13,7 +13,7 @@ pub async fn load_map_meta(
     season_id: i64,
 ) -> Result<Option<MapGenParams>, String> {
     let meta_row = sqlx::query(
-        "SELECT board_width, board_height, land_ratio_pct, continent_ratio_pct, max_island_count, max_lake_count, seed FROM season_map_meta WHERE season_id = ?",
+        "SELECT board_width, board_height, land_ratio_pct, continent_ratio_pct, max_island_count, max_lake_count, max_lake_area_pct, seed FROM season_map_meta WHERE season_id = ?",
     )
     .bind(season_id)
     .fetch_optional(pool)
@@ -78,6 +78,8 @@ pub async fn load_map_meta(
         max_island_count,
         max_lake_count: meta.try_get::<Option<u32>, _>("max_lake_count")
             .map_err(|e| format!("マップメタデータの湖数上限が不正です (season_id={season_id}): {e}"))?,
+        max_lake_area_pct: meta.try_get("max_lake_area_pct")
+            .map_err(|e| format!("湖の最大面積が不正です (season_id={season_id}): {e}"))?,
         seed: u64::try_from(raw_seed).map_err(|_| {
             format!(
                 "マップメタデータのシード値が不正です (season_id={}, seed={})",
@@ -313,8 +315,8 @@ pub async fn persist_board_chunks_in_tx(
     sqlx::query(
         r#"
         INSERT INTO season_map_meta
-        (season_id, board_width, board_height, land_ratio_pct, continent_ratio_pct, max_island_count, max_lake_count, seed, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (season_id, board_width, board_height, land_ratio_pct, continent_ratio_pct, max_island_count, max_lake_count, max_lake_area_pct, seed, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(season_id) DO UPDATE SET
             board_width = excluded.board_width,
             board_height = excluded.board_height,
@@ -322,6 +324,7 @@ pub async fn persist_board_chunks_in_tx(
             continent_ratio_pct = excluded.continent_ratio_pct,
             max_island_count = excluded.max_island_count,
             max_lake_count = excluded.max_lake_count,
+            max_lake_area_pct = excluded.max_lake_area_pct,
             seed = excluded.seed,
             updated_at = excluded.updated_at
         "#,
@@ -333,6 +336,7 @@ pub async fn persist_board_chunks_in_tx(
     .bind(params.continent_ratio_pct as i64)
     .bind(params.max_island_count.map(|v| v as i64))
     .bind(params.max_lake_count)
+    .bind(params.max_lake_area_pct)
     .bind(params.seed as i64)
     .bind(&now)
     .execute(&mut **tx)

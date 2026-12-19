@@ -27,6 +27,7 @@ async fn pending_recolor(pool: sqlx::SqlitePool) -> AppState {
         continent_ratio_pct: 100,
         max_island_count: None,
         max_lake_count: None,
+        max_lake_area_pct: 5,
         seed: 7,
     };
     let board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
