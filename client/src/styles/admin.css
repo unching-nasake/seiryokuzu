@@ -8,6 +8,7 @@
   background: radial-gradient(circle at top, #172740 0%, #0b1422 70%);
   padding: 28px 20px;
   user-select: text;
+  overflow-wrap: anywhere;
 }
 
 .admin-login-card {
@@ -108,6 +109,21 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
   gap: 18px;
+}
+
+.admin-grid > *,
+.admin-header > *,
+.admin-card-heading > * {
+  min-width: 0;
+}
+
+.admin-card-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
 }
 
 .admin-card {

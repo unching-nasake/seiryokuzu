@@ -1227,7 +1227,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
               </button>
             </div>
           </div>
-          <div style={{ display: 'flex', gap: '8px' }}>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
             <button class="btn btn-primary" onClick={onBackToMap}>
               ゲームマップへ戻る
             </button>

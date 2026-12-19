@@ -155,14 +155,7 @@ export function AdminMapTab({
     <div class="admin-grid">
       {/* 左: マップ再生成設定（データ削除あり） */}
       <section class="admin-card">
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginBottom: '12px',
-          }}
-        >
+        <div class="admin-card-heading">
           <h2>マップ再生成設定</h2>
           <button type="button" class="btn btn-sm" onClick={onApplyDefaults}>
             標準設定に戻す
@@ -425,16 +418,7 @@ export function AdminMapTab({
 
       {/* シーズン設定 */}
       <section class="admin-card">
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '10px',
-            marginBottom: '12px',
-          }}
-        >
+        <div class="admin-card-heading">
           <div>
             <h2>シーズン設定</h2>
           </div>
@@ -543,14 +527,7 @@ export function AdminMapTab({
 
       {/* データベースバックアップ */}
       <section class="admin-card">
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginBottom: '12px',
-          }}
-        >
+        <div class="admin-card-heading">
           <h2>ゲームタイトル設定</h2>
           <button
             type="button"
@@ -590,19 +567,8 @@ export function AdminMapTab({
 
       {/* データベースバックアップ */}
       <section class="admin-card">
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '10px',
-            marginBottom: '12px',
-          }}
-        >
-          <div>
-            <h2>データベースバックアップ</h2>
-          </div>
+        <div class="admin-card-heading">
+          <h2>データベースバックアップ</h2>
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
             <button
               type="button"
