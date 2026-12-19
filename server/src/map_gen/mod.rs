@@ -292,6 +292,8 @@ pub fn generate_terrain(params: &MapGenParams) -> Vec<u8> {
         &owners,
         params.max_lake_count.map_or(usize::MAX, |v| v as usize),
         params.max_lake_area_pct.clamp(1, 20) as usize,
+        params.max_island_count,
+        &mut rng,
     );
     cont.terrain
 }
@@ -303,6 +305,8 @@ fn limit_lakes(
     owners: &[u16],
     limit: usize,
     pct: usize,
+    island_limit: Option<u32>,
+    rng: &mut StdRng,
 ) {
     let regions =
         crate::board::compute_sea_region_ids(terrain, width, terrain.len() / width, |&v| v == 1);
@@ -356,6 +360,14 @@ fn limit_lakes(
     }
     if filled.iter().any(|&v| v > 0) {
         compensate_lakes(width, terrain, &regions, &kept, &mut filled, owner);
+    }
+    if !owners.is_empty() {
+        let slots = island_limit
+            .map_or(usize::MAX, |v| v as usize)
+            .saturating_sub(land.iter().skip(2).filter(|&&n| n > 0).count());
+        islands::place_lake_islands(
+            width, terrain, owners, &regions, &sizes, &kept, &land, &area, slots, rng,
+        );
     }
 }
 

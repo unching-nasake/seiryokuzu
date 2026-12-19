@@ -688,3 +688,79 @@ pub(super) fn prune_non_outer_sea_islands(
         }
     }
 }
+
+/// 外海島の岸から同数のマスを移す。湖を持つ島は面積上限を変えないよう対象外。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn place_lake_islands(
+    w: usize,
+    terrain: &mut [u8],
+    owners: &[u16],
+    regions: &[u32],
+    sizes: &[usize],
+    kept: &[bool],
+    land: &[usize],
+    area: &[usize],
+    mut slots: usize,
+    rng: &mut StdRng,
+) {
+    if slots == 0 {
+        return;
+    }
+    // 2×2 の島と周囲1マスの水の輪が同じ湖に収まれば、4近傍の水路は切れない。
+    let mut selected = vec![false; sizes.len()];
+    for id in 2..sizes.len() {
+        selected[id] = kept[id] && sizes[id] >= 36 && rng.gen_bool(0.25);
+    }
+    if !selected.iter().any(|&v| v) {
+        return;
+    }
+    let mut candidates = Vec::new();
+    let mut coast = Vec::new();
+    for (i, &id) in regions.iter().enumerate() {
+        let body = owners[i] as usize;
+        if body > 1
+            && terrain[i] == 1
+            && land[body] == area[body]
+            && [i - w, i + w, i - 1, i + 1]
+                .iter()
+                .any(|&j| regions[j] == 1)
+        {
+            coast.push(i);
+        }
+        if selected[id as usize]
+            && i % w + 2 < w
+            && i + 2 * w < terrain.len()
+            && [i - w, i, i + w, i + 2 * w]
+                .iter()
+                .all(|&j| regions[j - 1..=j + 2].iter().all(|&v| v == id))
+        {
+            candidates.push(i);
+            selected[id as usize] = false;
+        }
+    }
+    for i in candidates {
+        if slots == 0 {
+            break;
+        }
+        let mut removed = Vec::new();
+        while let Some(j) = coast.pop() {
+            if super::simple_coast(terrain, w, j) {
+                terrain[j] = 0;
+                removed.push(j);
+                if removed.len() == 4 {
+                    break;
+                }
+            }
+        }
+        if removed.len() < 4 {
+            for j in removed {
+                terrain[j] = 1;
+            }
+            break;
+        }
+        for j in [i, i + 1, i + w, i + w + 1] {
+            terrain[j] = 1;
+        }
+        slots -= 1;
+    }
+}

@@ -325,7 +325,7 @@ fn filling_a_large_lake_can_remove_multiple_layers_of_coast() {
             }
         }
     }
-    limit_lakes(15, &mut terrain, &[], 0, 5);
+    limit_lakes(15, &mut terrain, &[], 0, 5, None, &mut StdRng::seed_from_u64(1));
     assert_eq!(count_components_8(15, &terrain), [48]);
 }
 
@@ -1338,61 +1338,78 @@ fn generate_terrain_handles_extreme_seeds_tiny_thin_rects_and_zero_island_limit(
 }
 
 #[test]
-fn generated_islands_always_border_outer_sea_not_inland_lakes() {
-    // 大サイズ・多湖設定でも内陸湖内に孤立した「湖中島」が生成されないこと
-    for seed in [1u64, 7, 42, 123, 999] {
-        let params = MapGenParams {
-            width: 500,
-            height: 500,
-            land_ratio_pct: 45,
-            continent_ratio_pct: 70,
-            max_island_count: None,
-            max_lake_count: None,
-            max_lake_area_pct: 5,
-            seed,
-        };
-        let t = generate_terrain(&params);
-        let regions = crate::board::compute_sea_region_ids(&t, 500, 500, |&v| v == 1);
-        let mut visited = vec![false; t.len()];
-        let mut q = std::collections::VecDeque::new();
-        for start in 0..t.len() {
-            if t[start] != 1 || visited[start] {
-                continue;
-            }
-            visited[start] = true;
-            q.push_back(start);
-            let mut touches_outer_sea = false;
-            while let Some(idx) = q.pop_front() {
-                let x = idx % 500;
-                let y = idx / 500;
-                for &(dx, dy) in &[(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
-                    let nx = x as isize + dx;
-                    let ny = y as isize + dy;
-                    if nx >= 0 && nx < 500 && ny >= 0 && ny < 500 {
-                        let nidx = ny as usize * 500 + nx as usize;
-                        if regions[nidx] == 1 {
-                            touches_outer_sea = true;
+fn final_lakes_and_islands_respect_their_budgets() {
+    let mut saw_island = false;
+    let mut saw_empty = false;
+    for &(w, h) in ALLOWED_MAP_DIMENSIONS {
+        for (seed, pct, limit) in [(1, 1, None), (42, 20, Some(3))] {
+            let params = MapGenParams {
+                width: w,
+                height: h,
+                max_lake_area_pct: pct,
+                max_lake_count: limit,
+                max_island_count: Some(12),
+                ..MapGenParams::default_with_seed(seed)
+            };
+            let t = generate_terrain(&params);
+            assert_eq!(t, generate_terrain(&params));
+            let water = crate::board::compute_sea_region_ids(&t, w, h, |&v| v == 1);
+            let mut bodies = vec![0; t.len()];
+            let mut area = vec![0];
+            let mut inland = std::collections::HashSet::new();
+            for start in 0..t.len() {
+                if t[start] == 0 || bodies[start] != 0 {
+                    continue;
+                }
+                let body = area.len();
+                area.push(0);
+                let mut stack = vec![start];
+                bodies[start] = body;
+                let mut adjacent = std::collections::BTreeSet::new();
+                while let Some(i) = stack.pop() {
+                    area[body] += 1;
+                    for &(dx, dy) in DIRS8 {
+                        let j = (i as isize + dx + dy * w as isize) as usize;
+                        if t[j] == 1 && bodies[j] == 0 {
+                            bodies[j] = body;
+                            stack.push(j);
+                        } else if water[j] != 0 && (dx == 0 || dy == 0) {
+                            adjacent.insert(water[j]);
                         }
                     }
                 }
-                for &(dx, dy) in DIRS8 {
-                    let nx = x as isize + dx;
-                    let ny = y as isize + dy;
-                    if nx >= 0 && nx < 500 && ny >= 0 && ny < 500 {
-                        let nidx = ny as usize * 500 + nx as usize;
-                        if t[nidx] == 1 && !visited[nidx] {
-                            visited[nidx] = true;
-                            q.push_back(nidx);
+                if !adjacent.contains(&1) {
+                    assert_eq!(adjacent.len(), 1);
+                    assert_eq!(area[body], 4);
+                    let id = water[start - w];
+                    assert!(id > 1 && inland.insert(id));
+                    for j in [start - w, start, start + w, start + 2 * w] {
+                        for k in j - 1..=j + 2 {
+                            assert!(water[k] == id || bodies[k] == body);
                         }
                     }
                 }
             }
-            assert!(
-                touches_outer_sea,
-                "seed={seed} で外海(sea_region_id=1)に接しない陸塊（湖中島）が生成されました"
-            );
+            assert!(area.len() - 2 <= 12);
+            let mut lakes = std::collections::BTreeMap::new();
+            for (i, &id) in water.iter().enumerate() {
+                if id > 1 {
+                    let (_, n) = lakes.entry(id).or_insert_with(|| (bodies[i - w], 0usize));
+                    *n += 1;
+                }
+            }
+            assert!(limit.is_none_or(|n| lakes.len() <= n as usize));
+            for (&id, &(body, n)) in &lakes {
+                area[body] += n + if inland.contains(&id) { 4 } else { 0 };
+                saw_empty |= !inland.contains(&id) && n >= 36;
+            }
+            for &(body, n) in lakes.values() {
+                assert!(n <= area[body] * pct as usize / 100);
+            }
+            saw_island |= !inland.is_empty();
         }
     }
+    assert!(saw_island && saw_empty);
 }
 
 #[test]
@@ -1417,7 +1434,15 @@ fn natural_lakes_use_their_own_outer_shore() {
                 }
             }
         }
-        limit_lakes(24, &mut t, &owners, usize::MAX, pct);
+        limit_lakes(
+            24,
+            &mut t,
+            &owners,
+            usize::MAX,
+            pct,
+            None,
+            &mut StdRng::seed_from_u64(1),
+        );
         assert_eq!(t[6 * 24 + 6], u8::from(pct < 5));
         assert_eq!(t[16 * 24 + 16], u8::from(pct < 20));
         assert_eq!(count_components_8(24, &t), [95, 8]);
