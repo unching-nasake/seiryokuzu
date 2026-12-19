@@ -1128,6 +1128,7 @@ async fn ceasefire_duration_rules_validation_and_truce_creation() {
     assert_eq!(ev["effective_in"], 30);
     advance_ceasefires(&state, 29).await;
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM diplomacy_wars").fetch_one(&state.pool).await.unwrap(),1);
+    *state.tick_catchup_min_minute.write() = Some(i64::MAX);
     state.execute_manual_tick().await.unwrap();
 
     let dip_resp = get_diplomacy(

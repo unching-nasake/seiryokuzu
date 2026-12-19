@@ -1278,6 +1278,7 @@ async fn startup_recovery_syncs_capture_seq_after_both_max_seq_and_queue_fail_fo
             .execute(&state.pool)
             .await
             .unwrap();
+        *state.tick_catchup_min_minute.write() = Some(i64::MAX);
         let summary = state.execute_manual_tick_with_clock(Utc::now).await.unwrap();
 
         let ticks: Vec<i64> = sqlx::query_scalar(

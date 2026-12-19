@@ -34,7 +34,7 @@ async fn manual_reopening_after_natural_end_depends_on_ticks_lost_to_regeneratio
             state.regenerate_map_with_clock(params, false, || start + Duration::minutes(minutes))
                 .await.unwrap();
         }
-        state.execute_manual_tick_with_clock(|| start + Duration::hours(101)).await.unwrap();
+        state.execute_manual_tick_with_clock(|| start + Duration::hours(101) + Duration::minutes(30)).await.unwrap();
         let boundary = state.execute_scheduled_tick(true, end.timestamp() / 60, None, end)
             .await.unwrap();
         if reset_minutes == Some(6000) {
@@ -1239,6 +1239,7 @@ async fn admin_trigger_tick_checks_auth_and_phase_and_executes_when_active() {
 
     // 3) 開催フェーズは 200 でティック番号が進む
     *state.phase_override.write() = Some(SeasonPhase::Active);
+    *state.tick_catchup_min_minute.write() = Some(i64::MAX);
     let r_ok = admin_trigger_tick(
         ConnectInfo(addr),
         State(state.clone()),
