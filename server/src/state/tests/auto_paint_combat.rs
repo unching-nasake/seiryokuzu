@@ -2893,3 +2893,64 @@ async fn extinct_enemy_cleared_cells_invalidate_deferred_in_all_and_targeted_mod
         );
     }
 }
+
+#[tokio::test]
+async fn auto_paint_adjacent_attempt_limit_preserves_lower_tiers() {
+    for mode in ["all", "targeted"] {
+        let pool = init_memory_db().await.unwrap();
+        // 交互に並ぶ中核の列で、Tier 0 の敵中核を 70 × 30 マス用意する。
+        let mut terrain = vec![0; 100 * 100];
+        for y in 0..60 {
+            terrain[y * 100..y * 100 + 70].fill(1);
+        }
+        terrain[70..=71].fill(1);
+        let mut board = Board::from_terrain(100, 100, &terrain);
+        for y in 0..60 {
+            for x in 0..70 {
+                let c = &mut board.cells[y * 100 + x];
+                c.faction_id = 1 + (y % 2) as u16;
+                c.color_id = c.faction_id as u8;
+                c.layers = 1;
+                c.set_core(true);
+            }
+        }
+        // (71,0) は非中核の (70,0) だけに隣接する Tier 1 の空き地。
+        board.cells[70].faction_id = 1;
+        board.cells[70].color_id = 1;
+        board.cells[70].layers = 1;
+        let state = AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1);
+        *state.phase_override.write() = Some(SeasonPhase::Active);
+        {
+            let mut cost = state.cost_config.write();
+            cost.claim_cost = 1;
+            cost.enemy_core_multiplier = 2.0;
+            cost.core_distance_rate = 0.0;
+        }
+        let now = Utc::now().to_rfc3339();
+        sqlx::query("INSERT INTO factions (id, season_id, name, color_id, leader_user_id, allow_auto_paint, created_at, territory_count, core_count, ever_had_territory) VALUES (1, 1, 'F1', 1, 1, 1, ?, 2101, 2100, 1), (2, 1, 'F2', 2, 2, 1, ?, 2100, 2100, 1)")
+            .bind(&now).bind(&now).execute(&state.pool).await.unwrap();
+        sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, 1, 2, ?)")
+            .bind(&now).execute(&state.pool).await.unwrap();
+        let targets = serde_json::json!({
+            "rects": [{"x1": 0, "y1": 0, "x2": 71, "y2": 59}], "cells": []
+        });
+        sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at) VALUES (1, 'att', 'h', 2, 1, 1, 100, ?, 1, ?, ?)")
+            .bind(mode).bind(targets.to_string()).bind(&now).execute(&state.pool).await.unwrap();
+
+        for ap in [2, 1] {
+            sqlx::query("UPDATE users SET ap = ? WHERE id = 1")
+                .bind(ap).execute(&state.pool).await.unwrap();
+            let (cells, painters) = {
+                let b = state.board.read();
+                (b.cells.clone(), b.cell_painters.clone())
+            };
+            let sim = state
+                .simulate_auto_paint(1, 100, 100, cells, painters, &HashMap::new(), None, &HashSet::new())
+                .await
+                .unwrap();
+            let enemies = sim.updated_cells.iter().filter(|c| c.faction_id == 2).count();
+            assert_eq!(enemies, if ap == 2 { 2099 } else { 2100 }, "{mode} AP={ap}");
+            assert_eq!(sim.updated_cells[71].faction_id, u16::from(ap == 1), "{mode} AP={ap}");
+        }
+    }
+}
