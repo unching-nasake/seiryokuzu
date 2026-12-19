@@ -2187,6 +2187,11 @@ async fn secede_from_faction_creates_new_faction_updates_board_starts_war_and_en
     let prev_r_token = prev_r_json["confirmation_token"].as_str().unwrap().to_string();
     assert_eq!(prev_r_token, confirm_r);
 
+    let version_before = state.user_ap_sync_seq.load(std::sync::atomic::Ordering::Acquire);
+    let (tx1, mut rx1) = tokio::sync::mpsc::channel(32);
+    let (tx2, mut rx2) = tokio::sync::mpsc::channel(32);
+    state.register_ws_user_sender(rebel, "tok_sec_r".into(), tx1);
+    state.register_ws_user_sender(rebel, "tok_sec_r".into(), tx2);
     state.game_rules.write().secession_ap_cost = 501;
     for expected_ap_cost in [Some(500), None] {
         let response = secede_from_faction(
@@ -2203,6 +2208,8 @@ async fn secede_from_faction_creates_new_faction_updates_board_starts_war_and_en
             .bind(rebel).fetch_one(&state.pool).await.unwrap();
         assert_eq!(unchanged, (orig_fid, 600));
     }
+    assert_eq!(state.user_ap_sync_seq.load(std::sync::atomic::Ordering::Acquire), version_before);
+    assert!(rx1.try_recv().is_err() && rx2.try_recv().is_err());
     state.game_rules.write().secession_ap_cost = 500;
 
     // 非アクティブフェーズ中はプレビューAPIも can_secede=false と理由を返すこと
@@ -2255,6 +2262,13 @@ async fn secede_from_faction_creates_new_faction_updates_board_starts_war_and_en
     let remaining_ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = ?")
         .bind(rebel).fetch_one(&state.pool).await.unwrap();
     assert_eq!(remaining_ap, 100);
+    for rx in [&mut rx1, &mut rx2] {
+        let frame = rx.try_recv().unwrap();
+        let event: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+        assert_eq!(event["type"], "ap_synced");
+        assert_eq!(event["ap"], remaining_ap);
+        assert_eq!(event["ap_version"], version_before + 1);
+    }
     let seceded_cells = sec_json["seceded_cells"].as_i64().unwrap();
     assert!((2..=5).contains(&seceded_cells), "seceded_cells={}", seceded_cells);
     assert_eq!(sec_json["war_declared"], true);
