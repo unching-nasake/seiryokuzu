@@ -711,6 +711,12 @@ describe('notifications: 既読同期計画・WSイベント適用・バッジ�
       notifications,
     });
     expect(activeRes.badgeCount).toBe(4);
+    const oldInvitation = computeNotificationBadgeCount({
+      phase: 'active', user, diplomacy,
+      notifications: [...notifications, { ...notifications[1], kind: 'war', title: '参戦要請' }],
+    });
+    expect(oldInvitation.allianceActionCount).toBe(0);
+    expect(oldInvitation.badgeCount).toBe(activeRes.badgeCount);
     const invitations = { ...diplomacy, alliance_invites: [{ id: 1, alliance_id: 2, faction_id: 10 }] };
     for (const read of [false, true]) {
       const result = computeNotificationBadgeCount({

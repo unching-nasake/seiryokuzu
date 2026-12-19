@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks';
 import { api, type ConfirmedActor } from '../../shared/api';
-import { ceasefireTiming, campaignStats, hasJoinInvitation } from '../../shared/diplomacy';
+import { ceasefireTiming, campaignStats, campaignOpponents, hasJoinInvitation } from '../../shared/diplomacy';
 import { DiplomacyState, WarAction, WarParticipant } from '../../shared/protocol';
 import { WarCaptureBar } from './WarCaptureBar';
 
@@ -10,16 +10,7 @@ export function buildCampaignJoinConfirmMessage(
   fid: number,
   diplomacy: Pick<DiplomacyState, 'wars' | 'truces'>
 ): { immediate: string[]; deferred: string[]; message: string } | null {
-  const inTruce = new Set<number>();
-  for (const pair of diplomacy.truces) {
-    if (pair.faction_a === fid) inTruce.add(pair.faction_b);
-    if (pair.faction_b === fid) inTruce.add(pair.faction_a);
-  }
-  const atWar = new Set<number>();
-  for (const pair of diplomacy.wars) {
-    if (pair.faction_a === fid) atWar.add(pair.faction_b);
-    if (pair.faction_b === fid) atWar.add(pair.faction_a);
-  }
+  const { inTruce, atWar } = campaignOpponents(fid, diplomacy);
   const immediate = members
     .filter((m) => !m.attacking && m.alive && m.leader && !inTruce.has(m.id) && !atWar.has(m.id))
     .map((m) => m.name);
