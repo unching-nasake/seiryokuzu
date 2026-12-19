@@ -116,6 +116,33 @@ function makeDeps(overrides?: Partial<NetWorkerHandlerDeps['params']>) {
 }
 
 describe('netWorkerHandler', () => {
+  it('申請通知は本人確定まで保留し、旧接続から受信した通知本文は使わない', () => {
+    const scheduleNotifReconnectFetch = vi.fn();
+    const pushNotification = vi.fn();
+    const { deps } = makeDeps({
+      userInitializedRef: { current: false }, pendingUserEventsRef: { current: [] },
+      scheduleNotifReconnectFetch, pushNotification, requestOverlayRedrawRef: { current: vi.fn() },
+    });
+    const dispatch = createServerEventDispatcher(deps);
+    const handler = createNetWorkerMessageHandler(deps, dispatch);
+    const send = (wsConnSeq: number, event: object) =>
+      handler({ data: { type: 'serverEvent', wsGen: 3, wsConnSeq, event } } as MessageEvent);
+    const notice = { type: 'alliance_request_notice' };
+    send(1, notice);
+    expect(scheduleNotifReconnectFetch).not.toHaveBeenCalled();
+    const queued = deps.params.pendingUserEventsRef.current;
+    expect(queued).toHaveLength(1);
+    send(2, { type: 'ws_session_ready', user_id: 1, logout_id: 'current', conn_id: 2 });
+    Object.assign(deps.params.stateRef.current.user!, { logout_id: 'current' });
+    deps.params.userInitializedRef.current = true;
+    send(1, notice);
+    expect(scheduleNotifReconnectFetch).not.toHaveBeenCalled();
+    dispatch(queued[0].event, 3);
+    expect(scheduleNotifReconnectFetch).toHaveBeenCalledTimes(1);
+    send(2, { type: 'alliance_notice', title: '同盟加盟申請', message: '旧本文' });
+    expect(pushNotification).not.toHaveBeenCalled();
+  });
+
   it('再同期は受信バッファを直接転送し、包囲情報を遅延取得する', () => {
     const { deps, buffers, logicPostMessage } = makeDeps();
     Object.assign(deps.params, {

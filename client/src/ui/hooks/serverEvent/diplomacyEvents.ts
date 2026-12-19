@@ -54,7 +54,13 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     deps.scheduleJitteredMetadataRefresh();
     return true;
   }
+  if (e.type === 'alliance_request_notice') {
+    if (deps.stateRef.current.user?.logout_id) deps.scheduleNotifReconnectFetch();
+    return true;
+  }
   if (e.type === 'alliance_notice') {
+    // 旧サーバーからの申請本文も直接表示しない。
+    if (typeof e.title === 'string' && e.title.startsWith('同盟加盟申請')) return true;
     deps.pushNotification('faction', e.title, e.message, 'info', { pushTarget: true });
     return true;
   }

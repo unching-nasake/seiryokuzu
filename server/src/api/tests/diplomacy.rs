@@ -3859,6 +3859,11 @@ async fn alliance_requests_follow_current_leader_and_allow_reapplication() {
     sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
         .execute(&state.pool).await.unwrap();
     assert_eq!(run("tok_y", Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
+    let history = || crate::db::list_user_notifications(&state.pool, 1, 1, 50);
+    assert!(history().await.unwrap().0.iter().any(|n| n.title == "同盟加盟申請"));
+    sqlx::query("UPDATE users SET faction_id=3 WHERE id=1").execute(&state.pool).await.unwrap();
+    assert!(!history().await.unwrap().0.iter().any(|n| n.title == "同盟加盟申請"));
+    sqlx::query("UPDATE users SET faction_id=1 WHERE id=1").execute(&state.pool).await.unwrap();
     assert_eq!(run("tok_x", Invite { alliance_id: 1, faction_id: 2 }).await.status(), StatusCode::CONFLICT);
     assert_eq!(run("tok_z", Review { request_id: 1, approve: true }).await.status(), StatusCode::FORBIDDEN);
     for (headers, count) in [(auth_headers("tok_z"), 0), (HeaderMap::new(), 0),

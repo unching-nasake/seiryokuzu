@@ -599,7 +599,9 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
         insert_player_log(&mut *tx, log).await.map_err(db_err)?;
     }
     for (users, title, body) in &notices {
-        let rows = AppState::build_bulk_user_notifications(users, "faction", title, body, None, None, Some(uid));
+        // 申請通知は受信時の所属を履歴取得時にも照合する。
+        let scope = if request_action { recipient } else { None };
+        let rows = AppState::build_bulk_user_notifications(users, "faction", title, body, None, scope, Some(uid));
         crate::db::insert_user_notifications_in_tx(&mut tx, season, &rows).await.map_err(db_err)?;
     }
     // 申請の更新は申請元と現盟主のみ。従来の招待は送信同盟全体にも届ける。
@@ -618,6 +620,10 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
     if !private { state.invalidate_diplomacy_cache(); }
     for (mut users, title, body) in notices {
         users.retain(|&id| id != uid);
+        if request_action {
+            state.send_event_to_users(&users, encode_event_json(r#"{"type":"alliance_request_notice"}"#));
+            continue;
+        }
         state.send_event_to_users(&users, encode_event_json(&json!({
             "type":if invite { "alliance_invited" } else { "alliance_notice" },
             "invited":recipient,"title":title,"message":body
