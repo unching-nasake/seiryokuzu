@@ -71,6 +71,10 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     }
     return true;
   }
+  if (e.type === 'alliance_requests_changed') {
+    deps.scheduleJitteredDiplomacyRefresh();
+    return true;
+  }
   if (e.type === 'alliance_changed') {
     clearCellMetaCache();
     deps.setPendingWar(null);

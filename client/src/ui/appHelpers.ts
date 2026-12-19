@@ -147,6 +147,7 @@ export function resolveEffectiveOverlayMode(
 }
 
 export const USER_DEPENDENT_EVENT_TYPES = new Set([
+  'alliance_requests_changed',
   'alliance_request_notice',
   'alliance_invited',
   'war_declared',
