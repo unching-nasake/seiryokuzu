@@ -691,6 +691,28 @@ async fn v11_preserves_auto_paint_settings_and_initializes_versions() {
 }
 
 #[tokio::test]
+async fn migrate_v13_splits_pair_and_representative_invalidation() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP TRIGGER invalidate_leaving_pair",
+        "DROP TRIGGER invalidate_war_offers",
+        "CREATE TRIGGER invalidate_war_offers AFTER DELETE ON alliance_members BEGIN
+          DELETE FROM war_offers WHERE war_id IN (SELECT war_id FROM war_members WHERE seat=OLD.id);
+         END",
+        "PRAGMA user_version = 13",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN
+         ('invalidate_leaving_pair','invalidate_war_offers') AND sql LIKE '%war_joint%'"
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(count, 2);
+}
+
+#[tokio::test]
 async fn migrate_v12_creates_admin_ap_grant_ops_table() {
     let pool = init_memory_db().await.unwrap();
     for sql in [
