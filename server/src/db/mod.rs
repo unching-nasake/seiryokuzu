@@ -801,6 +801,21 @@ pub async fn init_db(db_path: &Path) -> Result<SqlitePool, sqlx::Error> {
     Ok(init_db_with_synchronous(db_path, false).await?.0)
 }
 
+/// WAL 切り替え前の起動検査用に、最初から DELETE モードでファイル DB を作る。
+#[cfg(test)]
+pub async fn init_delete_journal_db(db_path: &Path) -> Result<SqlitePool, sqlx::Error> {
+    let opts = SqliteConnectOptions::new()
+        .filename(db_path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Delete);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(opts)
+        .await?;
+    create_schema(&pool).await?;
+    Ok(pool)
+}
+
 /// インメモリ SQLite（ユニット・統合テスト用）を初期化
 #[cfg(test)]
 pub async fn init_memory_db() -> Result<SqlitePool, sqlx::Error> {

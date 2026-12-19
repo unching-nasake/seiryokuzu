@@ -1248,10 +1248,8 @@ async fn bootstrap_server_allows_retry_after_first_boot_failure_before_season_co
 }
 #[tokio::test]
 async fn pending_capture_alone_blocks_startup_before_wal_and_migration() {
-    use sqlx::{sqlite::SqliteConnectOptions, Connection, SqliteConnection};
-
     let (dir, cfg) = temp_bootstrap_config("pending_capture_without_season_id");
-    let pool = db::init_db(&cfg.db_path).await.unwrap();
+    let pool = db::init_delete_journal_db(&cfg.db_path).await.unwrap();
     assert!(!has_persistent_db_data(&pool).await.unwrap());
     sqlx::query(
         "INSERT INTO timelapse_pending_captures
@@ -1264,13 +1262,13 @@ async fn pending_capture_alone_blocks_startup_before_wal_and_migration() {
     .unwrap();
     // 読み取り専用の事前検査に加え、プール初期化後の検査でも検出する。
     let detected_after_init = has_persistent_db_data(&pool).await.unwrap();
+    sqlx::query("PRAGMA user_version = 10").execute(&pool).await.unwrap();
+    let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(mode, "delete");
     pool.close().await;
-
-    let opts = SqliteConnectOptions::new().filename(&cfg.db_path);
-    let mut conn = SqliteConnection::connect_with(&opts).await.unwrap();
-    sqlx::query("PRAGMA journal_mode = DELETE").execute(&mut conn).await.unwrap();
-    sqlx::query("PRAGMA user_version = 10").execute(&mut conn).await.unwrap();
-    conn.close().await.unwrap();
     let before = std::fs::read(&cfg.db_path).unwrap();
 
     let err = bootstrap_server(cfg.clone()).await.err()
