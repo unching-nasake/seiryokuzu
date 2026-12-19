@@ -2,6 +2,26 @@ use super::super::schema::{create_schema, SCHEMA_VERSION};
 use super::super::{init_memory_db, load_game_rules};
 
 #[tokio::test]
+async fn migrate_v15_adds_alliance_requests_and_preserves_invites() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP TRIGGER remove_applicant", "DROP TRIGGER remove_alliance_requests",
+        "DROP TABLE alliance_requests", "PRAGMA user_version = 15",
+        "INSERT INTO alliances(season_id,name,color_id) VALUES(1,'旧同盟',1)",
+        "INSERT INTO alliance_invites(season_id,alliance_id,faction_id) VALUES(1,1,2)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    sqlx::query("INSERT INTO alliance_requests(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+        .execute(&pool).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT faction_id FROM alliance_invites").fetch_one(&pool).await.unwrap(), 2);
+    sqlx::query("DELETE FROM alliances").execute(&pool).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM alliance_requests").fetch_one(&pool).await.unwrap(), 0);
+}
+
+#[tokio::test]
 async fn migrate_v7_creates_timelapse_pending_captures_table() {
     let pool = init_memory_db().await.unwrap();
     for sql in [

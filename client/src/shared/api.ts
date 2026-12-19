@@ -528,10 +528,10 @@ export const api = {
 
   changeCampaign: (id: number, action: import('./protocol').WarAction, actor: ConfirmedActor) =>
     request<{ ok: boolean }>(`/api/diplomacy/wars/${id}`, { method: 'POST', headers: confirmedHeaders(actor), body: JSON.stringify(action) }),
-  changeAlliance: (action: import('./protocol').AllianceAction, actor: ActorContext) =>
+  changeAlliance: (action: import('./protocol').AllianceAction, actor: ActorContext, generation?: string | null) =>
     request<{ ok: boolean }>('/api/diplomacy/alliances', {
       method: 'POST',
-      headers: actorHeaders(actor),
+      headers: { ...actorHeaders(actor), ...(generation && { 'X-Alliance-Generation': generation }) },
       body: JSON.stringify(action),
     }),
   getDiplomacy: () => request<DiplomacyState>('/api/diplomacy'),

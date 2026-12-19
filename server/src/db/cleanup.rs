@@ -78,6 +78,7 @@ pub async fn cleanup_old_data_with_shutdown(
                 OR EXISTS(SELECT 1 FROM factions WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM alliances WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM alliance_members WHERE season_id < ?1)
+                OR EXISTS(SELECT 1 FROM alliance_requests WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM alliance_invites WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM alliance_cooldowns WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM campaigns WHERE season_id < ?1)
@@ -560,6 +561,7 @@ pub async fn cleanup_old_data_with_shutdown(
                     "DELETE FROM user_notifications WHERE season_id < ?",
                     "DELETE FROM cell_encirclement WHERE season_id < ?",
                     "DELETE FROM alliance_cooldowns WHERE season_id < ?",
+                    "DELETE FROM alliance_requests WHERE season_id < ?",
                     "DELETE FROM alliance_invites WHERE season_id < ?",
                     "DELETE FROM alliance_members WHERE season_id < ?",
                     "DELETE FROM alliances WHERE season_id < ?",

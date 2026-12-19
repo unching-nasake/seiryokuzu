@@ -110,3 +110,47 @@ it('上限引き下げ後も同盟色だけの変更では名前を送らない'
     action: 'update', alliance_id: 1, color_id: 1, expected_color_id: 0,
   });
 });
+
+const pending = { alliance_generation: 'g', alliance_requests: [{ id: 7, alliance_id: 1, faction_id: 3 }] };
+const button = (name: string) => root.findAll(el => el.tagName === 'BUTTON' && el.textContent === name)[0];
+
+it('申請元と現盟主だけが申請を確認し、役職で操作を制限する', () => {
+  show(3, false, pending);
+  expect(root.textContent).toContain('X に申請中');
+  expect(button('取り下げ')).toBeUndefined();
+  show(3, true, pending);
+  expect(button('取り下げ').disabled).toBe(false);
+  show(2, true, pending);
+  expect(root.textContent).not.toContain('加盟申請');
+  show(1, false, pending);
+  expect(root.textContent).toContain('加盟申請');
+  expect(button('承認')).toBeUndefined();
+  show(1, true, pending);
+  expect(button('承認').disabled).toBe(false);
+  expect(root.findAll(el => el.tagName === 'OPTION').map(el => el.textContent)).not.toContain('勢力3');
+});
+
+it('満員・交戦中は承認だけを止め、却下は可能', () => {
+  show(1, true, { ...pending, alliance_max_members: 2 });
+  expect(button('承認').disabled).toBe(true);
+  expect(button('却下').disabled).toBe(false);
+  show(1, true, { ...pending, wars: [{ faction_a: 2, faction_b: 3, started_at: '' }] });
+  expect(root.textContent).toContain('同盟員と交戦中');
+  expect(button('承認').disabled).toBe(true);
+  expect(button('却下').disabled).toBe(false);
+});
+
+it('交差招待は承諾へ案内し、招待がなくなれば盤面世代付きで申請できる', async () => {
+  const change = vi.spyOn(api, 'changeAlliance').mockResolvedValue({ ok: true });
+  vi.stubGlobal('window', { confirm: () => true });
+  show(3, true, { alliance_generation: 'g', alliance_invites: pending.alliance_requests });
+  root.findAll(el => el.tagName === 'SELECT')[0].triggerInput('1');
+  await Promise.resolve();
+  expect(root.textContent).toContain('招待から加盟');
+  expect(button('加盟申請').disabled).toBe(true);
+  show(3, true, { alliance_generation: 'g' });
+  button('加盟申請').click();
+  expect(change).toHaveBeenCalledWith({ action: 'apply', alliance_id: 1 }, expect.objectContaining({ faction_id: 3 }), 'g');
+  await Promise.resolve();
+  await Promise.resolve();
+});

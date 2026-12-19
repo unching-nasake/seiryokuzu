@@ -316,6 +316,14 @@ pub async fn list_user_notifications(
     list_user_notifications_in_tx(&mut tx, season_id, user_id, limit).await
 }
 
+// 宛先勢力を記録していない旧申請通知も、所属を確認できないため返さない。
+macro_rules! visible_notification_sql {
+    () => {
+        " AND (kind != 'faction' OR title NOT IN ('同盟加盟申請','同盟加盟申請の結果','同盟加盟申請の取り下げ')
+          OR action_target_id = (SELECT faction_id FROM users WHERE id=user_notifications.user_id)) "
+    };
+}
+
 pub async fn list_user_notifications_in_tx(
     conn: &mut sqlx::SqliteConnection,
     season_id: i64,
@@ -329,7 +337,7 @@ pub async fn list_user_notifications_in_tx(
         "ROW_NUMBER() OVER (PARTITION BY ",
         notif_category_case_sql!(),
         " ORDER BY id DESC) AS rn ",
-        "FROM user_notifications WHERE user_id = ? AND season_id = ?) ",
+        "FROM user_notifications WHERE user_id = ? AND season_id = ?", visible_notification_sql!(), ") ",
         "WHERE rn <= ? ORDER BY id DESC",
     );
     let rows = sqlx::query(LIST_USER_NOTIFICATIONS_SQL)
@@ -355,7 +363,7 @@ pub async fn list_user_notifications_in_tx(
         .collect();
 
     let unread_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM user_notifications WHERE user_id = ? AND season_id = ? AND is_read = 0",
+        concat!("SELECT COUNT(*) FROM user_notifications WHERE user_id = ? AND season_id = ? AND is_read = 0", visible_notification_sql!()),
     )
     .bind(user_id)
     .bind(season_id)

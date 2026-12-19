@@ -68,6 +68,7 @@ describe('NotificationsModal', () => {
       onMarkAllRead: () => {},
       onMarkReadByIds: () => {},
       onClearHistory: () => {},
+      onOpenAlliance: vi.fn(),
       onClose: () => {},
       onRefresh: async () => {},
       onToast: () => {},
@@ -75,6 +76,19 @@ describe('NotificationsModal', () => {
     };
     render(<NotificationsModal {...props} />, container as unknown as Element);
   };
+
+  it('盟主勢力の副主に未処理の加盟申請から同盟タブへの導線を表示する', () => {
+    const onOpenAlliance = vi.fn();
+    const user = { faction_id: 1, permissions: { is_vice_leader: true, can_ceasefire: true } } as NotificationsModalProps['user'];
+    const diplomacy = { ...EMPTY_DIPLOMACY, alliances: [{ id: 4, name: 'X', color_id: 0, members: [1, 2] }],
+      alliance_requests: [{ id: 5, alliance_id: 4, faction_id: 3 }] };
+    renderModal({ user, diplomacy, onOpenAlliance });
+    expect(container.textContent).not.toContain('現在対応が必要な通知はありません');
+    container.findAll(el => el.tagName === 'BUTTON' && el.textContent.includes('同盟タブで確認'))[0].click();
+    expect(onOpenAlliance).toHaveBeenCalledOnce();
+    renderModal({ user: { ...user!, faction_id: 2 }, diplomacy });
+    expect(container.textContent).not.toContain('同盟タブで確認');
+  });
 
   it('排他非対応のログイン中だけ通知の停止範囲を案内する', () => {
     vi.stubGlobal('navigator', {});

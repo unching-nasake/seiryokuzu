@@ -316,6 +316,11 @@ pub async fn reconcile_board_and_db_on_startup(
             OR NOT EXISTS (SELECT 1 FROM alliances WHERE season_id = ?1 AND id = alliance_members.alliance_id))",
         "DELETE FROM alliances WHERE season_id = ?1 AND NOT EXISTS (
             SELECT 1 FROM alliance_members WHERE alliance_id = alliances.id)",
+        "DELETE FROM alliance_requests AS r WHERE season_id = ?1 AND (
+            NOT EXISTS (SELECT 1 FROM factions WHERE season_id=?1 AND id=r.faction_id)
+            OR NOT EXISTS (SELECT 1 FROM alliances WHERE season_id=?1 AND id=r.alliance_id)
+            OR EXISTS (SELECT 1 FROM alliance_members WHERE season_id=?1 AND faction_id=r.faction_id)
+            OR EXISTS (SELECT 1 FROM alliance_invites WHERE alliance_id=r.alliance_id AND faction_id=r.faction_id))",
         "DELETE FROM alliance_invites WHERE season_id = ?1 AND (
             NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = alliance_invites.faction_id)
             OR NOT EXISTS (SELECT 1 FROM alliances WHERE season_id = ?1 AND id = alliance_invites.alliance_id))",

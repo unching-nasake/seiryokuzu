@@ -670,6 +670,23 @@ describe('notifications: 既読同期計画・WSイベント適用・バッジ�
     expect(allRead.next.every((n) => n.read)).toBe(true);
   });
 
+  it('未処理の加盟申請は現盟主の主・副主だけに履歴と重複せず残る', () => {
+    const diplomacy = makeDiplomacy({ alliances: [{ id: 1, members: [10, 11], color_id: 1, name: 'A' }],
+      alliance_requests: [{ id: 1, alliance_id: 1, faction_id: 12 }] });
+    for (const read of [false, true]) {
+      const notifications: NotificationItem[] = [{ kind: 'faction', title: '同盟加盟申請', id: '1', read, createdAt: '', message: '' }];
+      const count = (user: UserProfile) => computeNotificationBadgeCount({ user, diplomacy, notifications, phase: 'active' });
+      const leader = makeUser();
+      const member = { ...leader.permissions, is_leader: false };
+      for (const user of [leader, makeUser({ permissions: { ...member, is_vice_leader: true } })]) {
+        expect(count(user)).toMatchObject({ allianceActionCount: 1, badgeCount: 1 });
+      }
+      for (const user of [makeUser({ permissions: member }), makeUser({ faction_id: 11 }), makeUser({ faction_id: 12 })]) {
+        expect(count(user).allianceActionCount).toBe(0);
+      }
+    }
+  });
+
   it('computeNotificationBadgeCount は active / preparation / frozen フェーズ別に正しく集計する', () => {
     const user = makeUser({
       incoming_join_requests: [

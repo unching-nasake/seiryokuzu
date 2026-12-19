@@ -1012,6 +1012,8 @@ export function createNetWorkerMessageHandler(
       case 'serverEvent': {
         if (msg.wsGen !== undefined && msg.wsGen !== params.wsGenRef.current) break;
         const e = msg.event;
+        if (e?.type === 'alliance_request_notice' && activeWsConnSeq !== null &&
+            msg.wsConnSeq !== activeWsConnSeq) break;
         if (e && e.type === 'ws_session_ready') {
           if (typeof msg.wsConnSeq === 'number') {
             if (activeWsConnSeq !== null && msg.wsConnSeq < activeWsConnSeq) break;

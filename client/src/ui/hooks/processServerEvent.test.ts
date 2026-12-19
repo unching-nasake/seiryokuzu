@@ -1379,6 +1379,18 @@ describe('processServerEvent', () => {
     expect(clearCellMetaCacheSpy).toHaveBeenCalledTimes(3);
   });
 
+  it('加盟申請の更新では開戦確認と盤面キャッシュを維持し、加盟成立で失効させる', () => {
+    const deps = createMockDeps();
+    clearCellMetaCacheSpy.mockClear();
+    processServerEvent({ type: 'alliance_requests_changed' }, deps);
+    expect(deps.scheduleJitteredDiplomacyRefresh).toHaveBeenCalledTimes(1);
+    expect(deps.setPendingWar).not.toHaveBeenCalled();
+    expect(clearCellMetaCacheSpy).not.toHaveBeenCalled();
+    processServerEvent({ type: 'alliance_changed' }, deps);
+    expect(deps.setPendingWar).toHaveBeenCalledWith(null);
+    expect(clearCellMetaCacheSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('同盟・戦況変更と停戦満了でセル情報を再取得し、ログ画面を更新する', () => {
     const deps = createMockDeps();
     deps.modalRef.current = 'logs';

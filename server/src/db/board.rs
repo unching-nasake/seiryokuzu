@@ -437,6 +437,7 @@ pub async fn reset_season_entities_in_tx(
         ("ceasefire_schedules", "停戦予定"),
         ("ceasefire_cooldowns", "停戦再提案制限"),
         ("alliance_cooldowns", "同盟再加盟待機"),
+        ("alliance_requests", "同盟加盟申請"),
         ("alliance_invites", "同盟招待"),
         ("alliance_members", "同盟加盟"),
         ("alliances", "同盟"),
@@ -474,7 +475,7 @@ pub async fn reset_season_entities_in_tx(
     // 配信中の旧購読や通知整理バッチとの ID 衝突を防ぐため push_subscriptions / user_notifications の採番は維持する。
     if has_seq_table.is_some() {
         sqlx::query(
-            "DELETE FROM sqlite_sequence WHERE name IN ('factions', 'users', 'faction_join_requests', 'ceasefire_proposals', 'cession_proposals', 'alliances', 'alliance_members', 'alliance_invites', 'campaigns', 'war_offers')",
+            "DELETE FROM sqlite_sequence WHERE name IN ('factions', 'users', 'faction_join_requests', 'ceasefire_proposals', 'cession_proposals', 'alliances', 'alliance_members', 'alliance_invites', 'alliance_requests', 'campaigns', 'war_offers')",
         )
         .execute(&mut **tx)
         .await

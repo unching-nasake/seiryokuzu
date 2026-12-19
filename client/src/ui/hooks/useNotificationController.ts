@@ -197,6 +197,10 @@ export interface UseNotificationControllerReturn {
 
 const GUEST_NOTIF_OFF_KEY = 'seiryokuzu_guest_notif_off';
 
+function isAllianceRequestNotice(n: { kind: string; title: string }) {
+  return n.kind === 'faction' && n.title.startsWith('同盟加盟申請');
+}
+
 /**
  * 通知履歴・ブラウザ通知・Web Push・要対応通知バッジを一元管理するフック
  */
@@ -287,7 +291,11 @@ export function useNotificationController({
   const prevUserFactionIdRef = useRef<number>(0);
 
   const notifModalBusyRef = useRef(false);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [history, setNotifications] = useState<NotificationItem[]>([]);
+  const historyOwner = useRef<string | null>(null);
+  const ownerKey = user?.logout_id ? JSON.stringify([user.id, user.logout_id, user.faction_id, seasonId]) : null;
+  const notifications = (ownerKey && historyOwner.current === ownerKey) || !history.some(isAllianceRequestNotice) ? history
+    : history.filter(n => !isAllianceRequestNotice(n));
   const notificationsRef = useRef<NotificationItem[]>(notifications);
   notificationsRef.current = notifications;
 
@@ -482,7 +490,8 @@ export function useNotificationController({
     saveStoredNotifications({
       userId: user?.id ?? null,
       seasonId,
-      items: notifications,
+      // 所属に依存する本文は認証済み履歴だけから復元する。
+      items: notifications.filter(n => !isAllianceRequestNotice(n)),
     });
     saveStoredLastFaction(user?.id ?? null, seasonId, user?.faction_id ?? 0);
   }, [notifications, seasonId, seasonInitializedRef, user?.id, user?.faction_id]);
@@ -1175,6 +1184,7 @@ export function useNotificationController({
       const curUser = stateRef.current.user;
       if (!curUser?.logout_id || !seasonInitializedRef.current || unmountedRef.current) return;
       const expectedUid = curUser.id;
+      const expectedFid = curUser.faction_id;
       const id = curUser.logout_id;
       const expectedSeasonId = stateRef.current.season.season_id;
       const syncKey = `${expectedUid}:${expectedSeasonId}`;
@@ -1205,6 +1215,7 @@ export function useNotificationController({
           gen !== notifFetchGenRef.current ||
           stateRef.current.user?.id !== expectedUid ||
           stateRef.current.user.logout_id !== id ||
+          stateRef.current.user.faction_id !== expectedFid ||
           stateRef.current.season.season_id !== expectedSeasonId ||
           res.season_id !== expectedSeasonId
         ) {
@@ -1223,7 +1234,9 @@ export function useNotificationController({
         }
         const { merged, removedIds, addedServerIds, syncReadIds, matchedPairs } = mergeServerNotifications(
           notificationsRef.current,
-          res.items,
+          // サーバーだけ所属が切り替わった時点では、新所属向けの本文も取り込まない。
+          res.items.filter(n => !isAllianceRequestNotice(n) ||
+            (expectedFid > 0 && n.action_target_id === expectedFid)),
           { pruneMissingPersisted: true, preserveUnmatchedIds }
         );
         const mergedIdSet = new Set(merged.map((m) => m.id));
@@ -1267,6 +1280,7 @@ export function useNotificationController({
           }
         }
 
+        historyOwner.current = JSON.stringify([expectedUid, id, expectedFid, expectedSeasonId]);
         notificationsRef.current = merged;
         setNotifications(merged);
         if (syncReadIds.length > 0) {
@@ -1341,6 +1355,7 @@ export function useNotificationController({
     const prevFid = prevUserFactionIdRef.current;
     prevUserFactionIdRef.current = curFid;
     if (prevFid > 0 && curFid !== prevFid) {
+      if (curFid > 0) void fetchServerNotificationsRef.current({ force: true });
       markActionNotificationsRead('join_request');
       markActionNotificationsRead('ceasefire_offer');
       markActionNotificationsRead('cession_offer');

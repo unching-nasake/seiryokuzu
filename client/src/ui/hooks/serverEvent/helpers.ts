@@ -67,6 +67,7 @@ export function filterDiplomacyWithoutFaction(prev: DiplomacyState, fid: number)
   );
   if (
     !prev.alliances?.some(a => a.members.includes(fid)) &&
+    !prev.alliance_requests?.some(i => i.faction_id === fid) &&
     !prev.alliance_invites?.some(i => i.faction_id === fid) &&
     !prev.campaigns?.some(c => c.members.some(m => m.id === fid || m.leader === fid)) &&
     nextWars.length === prev.wars.length &&
@@ -94,6 +95,8 @@ export function filterDiplomacyWithoutFaction(prev: DiplomacyState, fid: number)
     ...prev,
     ...(alliances && { alliances }),
     ...(campaigns && { campaigns }),
+    ...(prev.alliance_requests && { alliance_requests: prev.alliance_requests.filter(i =>
+      i.faction_id !== fid && (!alliances || leaders.has(i.alliance_id))) }),
     ...(prev.alliance_invites && { alliance_invites: prev.alliance_invites.filter(i =>
       i.faction_id !== fid && (!alliances || leaders.has(i.alliance_id))) }),
     wars: nextWars,

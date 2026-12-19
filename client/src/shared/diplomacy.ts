@@ -115,6 +115,12 @@ export function campaignOpponents(fid: number, diplomacy: Pick<DiplomacyState, '
   return { inTruce, atWar };
 }
 
+export function incomingAllianceRequests(d: DiplomacyState, fid: number) {
+  if (!fid || !d.alliance_requests?.length) return [];
+  const led = d.alliances?.find(a => a.members[0] === fid);
+  return led ? d.alliance_requests.filter(r => r.alliance_id === led.id && r.faction_id !== fid) : [];
+}
+
 export function pendingDiplomacy(d: DiplomacyState, fid: number) {
   const invites = d.alliance_invites?.filter(i => i.faction_id === fid).length ?? 0;
   let opponents: ReturnType<typeof campaignOpponents> | undefined;
