@@ -163,9 +163,11 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
         <p class="muted-note">申請は1件まで。加盟枠は予約されません。</p>
       </>}
       {manage && <>
-        <div class="section-title">同盟を設立</div>
         {remaining > 0 && <p>同盟の設立・加盟まであと{remaining} Tickです。</p>}
-        <AllianceForm alliances={alliances} maxNameLen={maxNameLen} disabled={disabled || remaining > 0} act={act} />
+        <details>
+          <summary class="section-title" tabIndex={0} style={{ cursor: 'pointer', padding: '8px 0' }}>同盟を設立</summary>
+          <AllianceForm alliances={alliances} maxNameLen={maxNameLen} disabled={disabled || remaining > 0} act={act} />
+        </details>
       </>}
     </>;
   }

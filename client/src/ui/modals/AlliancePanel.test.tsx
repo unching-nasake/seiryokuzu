@@ -29,6 +29,20 @@ function show(fid: number, manage: boolean, state: Partial<DiplomacyState>, maxN
     onRefresh={async () => {}} onToast={vi.fn()} />, root as unknown as Element);
 }
 
+it('設立フォームだけを初期状態で折りたたみ、加盟申請と待ち時間は外に表示する', () => {
+  show(3, true, { alliance_rejoin_remaining_ticks: 5 });
+  const [details] = root.findAll(el => el.tagName === 'DETAILS');
+  expect(details.getAttribute('open')).toBeNull();
+  expect(details.findAll(el => el.tagName === 'SUMMARY')[0].textContent).toBe('同盟を設立');
+  expect(details.textContent).toContain('同盟名');
+  expect(details.textContent).toContain('同盟色');
+  expect(details.textContent).toContain('設立する');
+  for (const text of ['同盟への加盟申請', 'あと5 Tick']) {
+    expect(root.textContent).toContain(text);
+    expect(details.textContent).not.toContain(text);
+  }
+});
+
 it('使用済みの色を避けて最初の空き色を選択する', () => {
   show(3, true, {});
   const selected = root.findAll(el => el.getAttribute('aria-pressed') === 'true');
