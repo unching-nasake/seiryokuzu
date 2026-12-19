@@ -15,6 +15,7 @@ import {
   formatAdminLogDateTime,
   formatJstDateTime,
   formatJstDateTimeLocal,
+  formatLakeAreaSetting,
   formatPhaseControlSummary,
   previewSeason,
   countLimitToSliderValue,
@@ -85,6 +86,13 @@ describe('管理画面の終了予定枠', () => {
 });
 
 describe('adminConfig', () => {
+  it('旧サーバーが返さない湖面積は標準値を補わず未確認と表示する', () => {
+    expect(formatLakeAreaSetting(undefined)).toBe('湖1つの最大面積は未確認');
+    for (const pct of [1, 5, 20]) {
+      expect(formatLakeAreaSetting(pct)).toBe(`湖1つの最大面積 ${pct}%`);
+    }
+  });
+
   it('入力エラーは表示文言と独立して対象の数値欄を特定できる', () => {
     expect(checkApConfig({ ...DEFAULT_AP_CONFIG, refill_min: 5, refill_max: 4 })?.fields)
       .toEqual(['refill_min', 'refill_max']);

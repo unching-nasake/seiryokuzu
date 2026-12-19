@@ -13,6 +13,7 @@ import {
 } from '../../shared/protocol';
 import {
   formatJstDateTime,
+  formatLakeAreaSetting,
   previewSeason,
   countLimitToSliderValue,
   numVal,
@@ -291,7 +292,11 @@ export function AdminMapTab({
               onInput={(e) => onChangeMaxLakeAreaPct(Number(e.currentTarget.value))}
             />
             <div class="field-hint">
+              次回のマップ生成に使う設定です。既存の地形には適用されません。
               1〜20%（標準5%）。湖を埋めた陸塊の面積を基準に、水マス数の上限を小数点以下切り捨てで決めます。
+            </div>
+            <div class="field-hint">
+              保存済みの生成設定　{formatLakeAreaSetting(status.map_params.max_lake_area_pct)}
             </div>
           </div>
 
@@ -373,7 +378,6 @@ export function AdminMapTab({
               {status.map_params.max_lake_count == null
                 ? '制限なし'
                 : `${status.map_params.max_lake_count}個`}
-              {' / '}湖1つの最大面積 {status.map_params.max_lake_area_pct ?? 5}%
             </strong>
           </div>
           <div>

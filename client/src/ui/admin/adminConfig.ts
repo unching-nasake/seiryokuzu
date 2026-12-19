@@ -31,6 +31,11 @@ export const FALLBACK_LIMITS: MapSizeLimits[] = [
   { width: 1000, height: 1000, min_land_ratio_pct: 15, max_land_ratio_pct: 70, min_continent_ratio_pct: 40, max_continent_ratio_pct: 100, min_island_count_limit: 1, max_island_count_limit: 30, max_lake_count_limit: 30 },
 ];
 
+/** 入力欄の標準値と、サーバーから確認できた設定を区別する。 */
+export function formatLakeAreaSetting(pct: number | undefined): string {
+  return pct == null ? '湖1つの最大面積は未確認' : `湖1つの最大面積 ${pct}%`;
+}
+
 /** 島・湖の数の上限 (null = 制限なし) をスライダー位置 (min..=max+1) へ変換する */
 export function countLimitToSliderValue(
   limit: number | null | undefined,
