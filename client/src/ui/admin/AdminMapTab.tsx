@@ -68,6 +68,24 @@ export interface AdminMapTabProps {
   onRotateDbBackups: () => void | Promise<void>;
 }
 
+function BackupList({ items, legacy = false }: { items: DbBackupInfo[]; legacy?: boolean }) {
+  return (
+    <div class={legacy ? 'backup-list backup-legacy' : 'backup-list'}>
+      {items.map(item => (
+        <div class="backup-file" key={item.filename}>
+          <code>{item.filename}</code>
+          <span class="admin-sub">
+            {legacy && '対象外 / '}{(item.size_bytes / 1024).toFixed(1)} KB /{' '}
+            {item.modified_unix > 0
+              ? new Date(item.modified_unix * 1000).toLocaleString('ja-JP')
+              : '--'}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function CountLimitSlider({ name, min, max, value, onChange, hint }: {
   name: '島' | '湖';
   min: number;
@@ -150,6 +168,7 @@ export function AdminMapTab({
   const dateLabel = (ms: number) => new Date(ms + 9 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
   const origin = String(gameRules.season_origin_month);
 
+  const previousBackup = dbBackupsInfo && (dbBackupsLoading || dbBackupsError);
   const fieldError = useFieldError();
   return (
     <div class="admin-grid">
@@ -592,33 +611,29 @@ export function AdminMapTab({
           {dbBackupsLoading ? 'バックアップ情報を取得中…'
             : dbBackupsError ? 'バックアップ情報の取得に失敗しました。一覧を更新してください。'
             : !dbBackupsInfo ? 'バックアップ情報は未取得です。' : null}
-          {dbBackupsInfo && (dbBackupsError || dbBackupsLoading) && ' 以下は前回取得した情報です。'}
+          {previousBackup && ' 以下は前回取得した情報です。'}
         </div>
         {dbBackupsInfo && (
-          <div class="preview-meta" style={{ marginBottom: '10px' }}>
-            <div>
-              保存先: <code>{dbBackupsInfo.backup_dir ?? '--'}</code>
+          <div class="backup-summary">
+            <div>自動作成：<strong>{dbBackupsInfo.interval_hours === 0
+              ? '手動のみ' : `${dbBackupsInfo.interval_hours}時間ごと`}</strong></div>
+            <div>自動整理：<strong>{dbBackupsInfo.auto_prune_enabled == null
+              ? '不明' : dbBackupsInfo.auto_prune_enabled ? '有効' : '無効'}</strong></div>
+            <div>{previousBackup && '前回の'}確認済み：<strong>{dbBackupsInfo.backups.length}件</strong></div>
+            <div>保持上限：<strong>{dbBackupsInfo.keep_count}世代</strong>
+              {dbBackupsInfo.auto_prune_enabled === false && '（自動適用なし）'}
             </div>
-            <div>
-              自動間隔:{' '}
-              <strong>
-                {dbBackupsInfo.interval_hours === 0
-                  ? '無効（手動のみ）'
-                  : `${dbBackupsInfo.interval_hours} 時間ごと`}
-              </strong>{' '}
-              / 保持世代上限:{' '}
-              <strong>
-                {dbBackupsInfo.keep_count ?? '--'}
-                {dbBackupsInfo.auto_prune_enabled === false ? '（自動削除無効・手動整理が必要）' : ''}
-              </strong>
-            </div>
+            <div class="backup-path">保存先：<code>{dbBackupsInfo.backup_dir ?? '--'}</code></div>
           </div>
         )}
         {dbBackupsInfo?.auto_prune_enabled === false && (
-          <div class="admin-alert" style={{ marginBottom: '10px' }}>
-            自動世代整理は無効です（設定された保持世代上限は自動適用されません）:{' '}
-            {dbBackupsInfo.auto_prune_disabled_reason ??
-              '現在の環境では公開名の永続化をOS APIで保証できないため、旧世代の自動削除を見送ります。不要な旧世代は手動で整理してください。'}
+          <div class="admin-alert">
+            不要な旧世代は手動で整理してください。
+            <details>
+              <summary>自動整理が無効な理由</summary>
+              {dbBackupsInfo.auto_prune_disabled_reason ??
+                '現在の環境では公開名の永続化をOS APIで保証できないため、旧世代の自動削除を見送ります。'}
+            </details>
           </div>
         )}
         {dbBackupRotationWarning && (
@@ -651,35 +666,11 @@ export function AdminMapTab({
             {dbBackupsError}
           </div>
         )}
-        {!dbBackupsLoading && dbBackupsInfo && dbBackupsInfo.backups.length === 0 && (
-          <div class="admin-sub">この環境で確認済みのバックアップは0件です。</div>
-        )}
         {dbBackupsInfo && dbBackupsInfo.backups.length > 0 && (
-          <div style={{ maxHeight: '220px', overflowY: 'auto', display: 'grid', gap: '6px' }}>
-            {dbBackupsInfo.backups.map((item: DbBackupInfo) => (
-              <div
-                key={item.filename}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: '12px',
-                  padding: '6px 10px',
-                  borderRadius: '6px',
-                  background: 'rgba(255,255,255,0.04)',
-                  fontSize: '0.88rem',
-                }}
-              >
-                <code>{item.filename}</code>
-                <span class="admin-sub" style={{ whiteSpace: 'nowrap' }}>
-                  {(item.size_bytes / 1024).toFixed(1)} KB /{' '}
-                  {item.modified_unix > 0
-                    ? new Date(item.modified_unix * 1000).toLocaleString('ja-JP')
-                    : '--'}
-                </span>
-              </div>
-            ))}
-          </div>
+          <>
+            <div class="admin-sub">確認済みバックアップ</div>
+            <BackupList items={dbBackupsInfo.backups} />
+          </>
         )}
         {dbBackupsInfo?.legacy_warning && (
           <div class="admin-alert admin-alert-warn">{dbBackupsInfo.legacy_warning}</div>
@@ -690,31 +681,7 @@ export function AdminMapTab({
               <div class="admin-sub" style={{ marginBottom: '6px' }}>
                 帰属未確認の旧形式バックアップ（自動整理・自動削除の対象外 / 手動管理）
               </div>
-              <div style={{ maxHeight: '160px', overflowY: 'auto', display: 'grid', gap: '6px' }}>
-                {dbBackupsInfo.unverified_legacy_backups.map((item: DbBackupInfo) => (
-                  <div
-                    key={item.filename}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: '12px',
-                      padding: '6px 10px',
-                      borderRadius: '6px',
-                      background: 'rgba(255,200,80,0.08)',
-                      fontSize: '0.85rem',
-                    }}
-                  >
-                    <code>{item.filename}</code>
-                    <span class="admin-sub" style={{ whiteSpace: 'nowrap' }}>
-                      対象外 / {(item.size_bytes / 1024).toFixed(1)} KB /{' '}
-                      {item.modified_unix > 0
-                        ? new Date(item.modified_unix * 1000).toLocaleString('ja-JP')
-                        : '--'}
-                    </span>
-                  </div>
-                ))}
-              </div>
+              <BackupList items={dbBackupsInfo.unverified_legacy_backups} legacy />
             </div>
           )}
       </section>
