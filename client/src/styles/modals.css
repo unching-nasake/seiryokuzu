@@ -417,6 +417,67 @@
   font-size: 13px;
 }
 
+select:not([multiple]) {
+  color-scheme: dark;
+  max-width: 100%;
+  border: 1px solid #475b73;
+  border-radius: 8px;
+  background-color: #101c2e;
+  color: var(--text-main);
+  font-family: inherit;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+@media (forced-colors: none) {
+  select:not([multiple]) {
+    appearance: none;
+    /* コンパクト表示用のインライン余白がある場合も矢印の幅を確保する */
+    padding-right: 32px !important;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpath d='M3 5l4 4 4-4' fill='none' stroke='%239fbad1' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+  }
+}
+
+select option {
+  background-color: #101c2e;
+  color: var(--text-main);
+}
+select:enabled:hover {
+  background-color: #192b40;
+  border-color: #6594aa;
+}
+select:enabled:focus {
+  border-color: var(--accent-sky);
+}
+select:disabled,
+select option:disabled {
+  background-color: #182336;
+  border-color: var(--border-glass);
+  color: var(--text-muted);
+  opacity: 1;
+  cursor: not-allowed;
+}
+
+.alliance-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+.alliance-action-row select {
+  flex: 1 1 11rem;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.alliance-action-row .btn {
+  flex: 0 0 auto;
+  min-height: 36px;
+}
+
 .table-scroll {
   width: 100%;
   overflow-x: auto;

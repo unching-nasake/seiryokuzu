@@ -152,13 +152,15 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
           onClick={() => act({action:'withdraw', request_id:pending.id})}>取り下げ</button>}
         {manage && unavailable && <p>{unavailable}</p>}
       </div> : manage && <>
-        <select aria-label="加盟申請先" value={selected?.id ?? 0} disabled={disabled || !alliances.length}
-          onInput={e => setDestination(Number(e.currentTarget.value))}>
-          <option value={0}>申請先を選択</option>
-          {alliances.map(a => <option key={a.id} value={a.id}>{a.name}（{a.members.length}勢力）</option>)}
-        </select>{' '}
-        <button class="btn" disabled={!!reason} onClick={() => selected && act({action:'apply', alliance_id:selected.id},
-          `「${selected.name}」に加盟申請しますか？承認されると加盟し、同盟国が侵略されると自動参戦して設立保護が解除されます。`)}>加盟申請</button>
+        <div class="alliance-action-row">
+          <select aria-label="加盟申請先" value={selected?.id ?? 0} disabled={disabled || !alliances.length}
+            onInput={e => setDestination(Number(e.currentTarget.value))}>
+            <option value={0}>申請先を選択</option>
+            {alliances.map(a => <option key={a.id} value={a.id}>{a.name}（{a.members.length}勢力）</option>)}
+          </select>
+          <button class="btn" disabled={!!reason} onClick={() => selected && act({action:'apply', alliance_id:selected.id},
+            `「${selected.name}」に加盟申請しますか？承認されると加盟し、同盟国が侵略されると自動参戦して設立保護が解除されます。`)}>加盟申請</button>
+        </div>
         {reason && <p>{reason}</p>}
         <p class="muted-note">申請は1件まで。加盟枠は予約されません。</p>
       </>}
@@ -227,12 +229,14 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
       <div class="section-title">勢力を招待</div>
       <p class="muted-note">未処理の招待 {outgoing.length} / {INVITE_LIMIT} 件（残り{Math.max(0, INVITE_LIMIT - outgoing.length)}件）</p>
       {full(mine) && <p>加盟上限に達しています。</p>}
-      <select aria-label="招待する勢力" value={validTarget ? target : 0} disabled={cannotInvite}
-        onChange={e => setTarget(Number(e.currentTarget.value))}>
-        <option value={0}>{candidates.length ? '未加盟の勢力を選択' : '招待できる勢力がありません'}</option>
-        {candidates.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
-      </select>{' '}
-      <button class="btn" disabled={cannotInvite || !validTarget} onClick={() => act({action:'invite', alliance_id, faction_id:target})}>招待</button>
+      <div class="alliance-action-row">
+        <select aria-label="招待する勢力" value={validTarget ? target : 0} disabled={cannotInvite}
+          onChange={e => setTarget(Number(e.currentTarget.value))}>
+          <option value={0}>{candidates.length ? '未加盟の勢力を選択' : '招待できる勢力がありません'}</option>
+          {candidates.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+        </select>
+        <button class="btn" disabled={cannotInvite || !validTarget} onClick={() => act({action:'invite', alliance_id, faction_id:target})}>招待</button>
+      </div>
     </>}
     {outgoing.map(i => <p key={i.id}>{map.get(i.faction_id)?.name} に招待中{' '}
       {leader && <button class="btn btn-sm" disabled={disabled} onClick={() => act({action:'cancel', invite_id:i.id})}>取消</button>}</p>)}
