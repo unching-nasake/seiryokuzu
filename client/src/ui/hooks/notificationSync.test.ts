@@ -1065,7 +1065,7 @@ it('別タブ削除ではローカル専用通知と削除後の新着を維持�
   expect(titles).not.toContain('切断前・未紐付け通知'); // 切断中の別タブ削除を反映
 });
 
-it.each(['本人', 'アカウント変更', '所属変更', '再ログイン'])('申請履歴は取得時の本人と所属が一致したときだけ反映する %s', async mode => {
+it.each(['本人', 'アカウント変更', '所属変更', '再ログイン', '宛先違い'])('申請履歴は取得時の本人と所属が一致したときだけ反映する %s', async mode => {
   const user = { id: 1, faction_id: 2, logout_id: 'session', permissions: {} };
   const stateRef = { current: { user, season: { season_id: 1 }, diplomacy: {} } };
   const c = setup({ stateRef: stateRef as UseNotificationControllerParams['stateRef'] });
@@ -1073,7 +1073,7 @@ it.each(['本人', 'アカウント変更', '所属変更', '再ログイン'])(
   vi.mocked(api.listNotifications).mockImplementationOnce(() => new Promise(resolve => {
     release = () => resolve({ season_id: 1, unread_count: 1, items: [{
       id: 3, kind: 'faction', title: '同盟加盟申請', message: '申請元', created_at: '2026-01-01T00:00:00Z',
-      read: false, action_kind: null, action_target_id: 2,
+      read: false, action_kind: null, action_target_id: mode === '宛先違い' ? 3 : 2,
     }] });
   }));
   const pending = c.fetchServerNotifications();
@@ -1083,5 +1083,6 @@ it.each(['本人', 'アカウント変更', '所属変更', '再ログイン'])(
   release();
   await pending;
   if (mode === '本人') expect(c.setNotifications).toHaveBeenCalledWith([expect.objectContaining({ message: '申請元' })]);
+  else if (mode === '宛先違い') expect(c.setNotifications).toHaveBeenCalledWith([]);
   else expect(c.setNotifications).not.toHaveBeenCalled();
 });

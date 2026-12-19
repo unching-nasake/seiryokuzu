@@ -197,7 +197,7 @@ export interface UseNotificationControllerReturn {
 
 const GUEST_NOTIF_OFF_KEY = 'seiryokuzu_guest_notif_off';
 
-function isAllianceRequestNotice(n: NotificationItem) {
+function isAllianceRequestNotice(n: { kind: string; title: string }) {
   return n.kind === 'faction' && n.title.startsWith('同盟加盟申請');
 }
 
@@ -1234,7 +1234,9 @@ export function useNotificationController({
         }
         const { merged, removedIds, addedServerIds, syncReadIds, matchedPairs } = mergeServerNotifications(
           notificationsRef.current,
-          res.items,
+          // サーバーだけ所属が切り替わった時点では、新所属向けの本文も取り込まない。
+          res.items.filter(n => !isAllianceRequestNotice(n) ||
+            (expectedFid > 0 && n.action_target_id === expectedFid)),
           { pruneMissingPersisted: true, preserveUnmatchedIds }
         );
         const mergedIdSet = new Set(merged.map((m) => m.id));
@@ -1353,6 +1355,7 @@ export function useNotificationController({
     const prevFid = prevUserFactionIdRef.current;
     prevUserFactionIdRef.current = curFid;
     if (prevFid > 0 && curFid !== prevFid) {
+      if (curFid > 0) void fetchServerNotificationsRef.current({ force: true });
       markActionNotificationsRead('join_request');
       markActionNotificationsRead('ceasefire_offer');
       markActionNotificationsRead('cession_offer');
