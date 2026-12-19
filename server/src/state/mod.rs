@@ -61,6 +61,20 @@ use auto_paint::*;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(crate) async fn remove_test_db(path: &std::path::Path) {
+    // Windows ではプールを閉じた直後も SQLite ワーカーがファイルを保持する場合がある。
+    for attempt in 0..=50 {
+        match std::fs::remove_file(path) {
+            Ok(()) => return,
+            Err(e) if e.raw_os_error() == Some(32) && attempt < 50 => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Err(e) => panic!("テストDB削除失敗: {e}"),
+        }
+    }
+}
+
 /// 先読み中に他の操作が割り込んだかを判定する。処理中の読み取りは再利用しない。
 #[derive(Default)]
 pub struct ActionMutex {

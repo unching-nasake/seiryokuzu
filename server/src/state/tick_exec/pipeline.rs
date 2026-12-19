@@ -53,6 +53,26 @@ struct TickWrite<'a> {
     changed_ownership: &'a [(u16, u16, u16, u16)],
 }
 
+struct TickAlert {
+    reservation: CoreAttackBatchNotifyReservation,
+    group: (Vec<i64>, Vec<[u16; 2]>, usize),
+    attacker_name: String,
+}
+
+// 通知履歴の保存失敗・キャンセル時はライブ配信と履歴の両方の予約を戻す。
+struct AlertGuard<'a> {
+    state: &'a AppState,
+    alerts: Vec<TickAlert>,
+}
+
+impl Drop for AlertGuard<'_> {
+    fn drop(&mut self) {
+        for alert in &self.alerts {
+            self.state.rollback_core_attack_batch_notify_all(alert.reservation);
+        }
+    }
+}
+
 struct TickEvents {
     extinct_member_uids: HashMap<i64, Vec<i64>>,
     encircled_victim_infos: Vec<super::tx::EncircledVictimInfo>,
@@ -60,7 +80,7 @@ struct TickEvents {
     expired_truce_infos: Vec<(i64, i64, String, String, Vec<i64>, bool)>,
     expired_protection_infos: Vec<(i64, String, Vec<i64>)>,
     auto_cancelled_cessions: Vec<crate::api::AutoCancelledCession>,
-    core_attack_defender_members: HashMap<u16, Vec<i64>>,
+    alerts: Vec<TickAlert>,
 }
 
 impl AppState {
@@ -523,6 +543,60 @@ impl AppState {
         .await
         .map_err(|e| format!("未確定タイムラプス記録失敗: {}", e))?;
 
+        // 確定時の宛先・本文を盤面と同時に保存する。WS と Push はコミット後だけ配信する。
+        let mut history = Vec::new();
+        for (fid, name, _, reason) in newly_extinct_logs {
+            if let Some(users) = extinct_member_uids.get(fid) {
+                history.extend(Self::build_bulk_user_notifications(
+                    users, "faction", "自勢力滅亡", &super::notify::extinct_message(name, reason), None, None, None,
+                ));
+            }
+        }
+        for notice in &ceasefires {
+            history.extend(Self::build_bulk_user_notifications(
+                &notice.users, "ceasefire", notice.title, &notice.body, None, None, None,
+            ));
+        }
+        for (_, _, a, b, users, resumed) in &expired_truce_infos {
+            let (kind, title, body) = super::notify::truce_message(a, b, *resumed);
+            history.extend(Self::build_bulk_user_notifications(users, kind, title, &body, None, None, None));
+        }
+        for (_, name, users) in &expired_protection_infos {
+            history.extend(Self::build_bulk_user_notifications(
+                users, "faction", "保護期間終了", &format!("自勢力「{}」の設立後保護期間が終了しました", name),
+                None, None, None,
+            ));
+        }
+        for item in &auto_cancelled_cessions {
+            item.append_notifications(&mut history);
+        }
+        for (_, _, name, count, coords, users) in &encircled_victim_infos {
+            history.extend(Self::build_bulk_user_notifications_with_cells(
+                users, "war", "包囲による領土陥落",
+                &format!("勢力「{}」の包囲により孤立領土 {} マスが陥落しました", name, count),
+                None, None, None, serialize_highlight_cells(coords).as_deref(),
+            ));
+        }
+        let mut guard = AlertGuard { state: self, alerts: Vec::new() };
+        for (&(defender, attacker), (cells, count)) in &auto_sim_for_tx.captured_enemy_cells {
+            let Some(users) = core_attack_defender_members.get(&defender) else { continue };
+            if cells.is_empty() || users.is_empty() {
+                continue;
+            }
+            if let Some((reservation, save_history)) = self.reserve_core_attack_notify(defender, attacker, true) {
+                let attacker_name = faction_names.get(&attacker).cloned()
+                    .unwrap_or_else(|| format!("勢力#{}", attacker));
+                let group = (users.clone(), cells.clone(), *count);
+                if save_history {
+                    history.extend(crate::ws::build_core_attack_notifications_for_groups(
+                        &attacker_name, std::slice::from_ref(&group),
+                    ));
+                }
+                guard.alerts.push(TickAlert { reservation, group, attacker_name });
+            }
+        }
+        crate::db::insert_user_notifications_in_tx(&mut tx, season_id, &history)
+            .await.map_err(|e| format!("ティック通知履歴保存失敗: {}", e))?;
         tx.commit()
             .await
             .map_err(|e| format!("ティック更新コミット失敗: {}", e))?;
@@ -533,7 +607,7 @@ impl AppState {
             expired_truce_infos,
             expired_protection_infos,
             auto_cancelled_cessions,
-            core_attack_defender_members,
+            alerts: std::mem::take(&mut guard.alerts),
         })
     }
 
@@ -981,7 +1055,7 @@ impl AppState {
             expired_truce_infos,
             expired_protection_infos,
             auto_cancelled_cessions,
-            core_attack_defender_members,
+            alerts,
         } = self
             .commit_tick(TickWrite {
                 season_id,
@@ -1096,7 +1170,7 @@ impl AppState {
 
         // イベント順序逆転を防ぐため、滅亡通知・分割差分・tick_sync・各種イベントのブロードキャストを action_mutex 解放前（タイムラプス保存前）に実行する
         // 1. 新たに滅亡（解散）した勢力のクールダウン削除・faction_extinct ブロードキャスト（cell_diff / hourly_tick より先行）
-        let pending_extinct_notifications = self.broadcast_extinct_factions(
+        self.broadcast_extinct_factions(
             newly_extinct_logs,
             &faction_names,
             &extinct_member_uids,
@@ -1124,8 +1198,7 @@ impl AppState {
         }
 
         // 4. ティック完了イベント・停戦期間満了・設立後保護期間満了通知
-        let (pending_truce_expired_notifications, pending_protection_expired_notifications) = self
-            .broadcast_tick_and_diplomacy_events(
+        self.broadcast_tick_and_diplomacy_events(
                 tick_num,
                 is_manual,
                 report.promoted_cores,
@@ -1140,11 +1213,10 @@ impl AppState {
                 tick_ap_version,
             );
 
-        let mut ceasefire_notifications = Vec::new();
         if !ceasefires.is_empty() {
             self.broadcast_event_frame(encode_event_json(r#"{"type":"campaign_changed"}"#));
         }
-        for notice in ceasefires {
+        for (index, notice) in ceasefires.into_iter().enumerate() {
             if let Some(pair) = notice.pair {
                 self.ceasefire_accept_cooldown.insert(pair, Instant::now());
             }
@@ -1154,57 +1226,24 @@ impl AppState {
                 "expired_offer_to":notice.expired_offer.map(|(_, to)| to),
             }).to_string()));
             self.enqueue_push_to_users(&notice.users, notice.title, notice.body.clone(), "ceasefire",
-                format!("cf-{tick_num}-{}", ceasefire_notifications.len()));
-            ceasefire_notifications.extend(Self::build_bulk_user_notifications(
-                &notice.users, "ceasefire", notice.title, &notice.body, None, None, None));
+                format!("cf-{tick_num}-{index}"));
         }
 
-        // 4.5. 包囲陥落の被害勢力メンバーへリアルタイム WS 通知と Web Push を配信する（DB永続化は解放後と文言一致）
+        // 4.5. 包囲陥落の被害勢力メンバーへリアルタイム WS 通知と Web Push を配信する
         self.dispatch_encirclement_captured_events(tick_num, &encircled_victim_infos);
 
         // 4.6. ティック内の盤面変化で対象領土がすべて失われた割譲提案・要求の自動解消イベントと権限持ち通知を配信する
-        let mut pending_auto_cancelled_cession_notifications: Vec<crate::db::NewUserNotification> =
-            Vec::new();
-        crate::api::dispatch_auto_cancelled_cessions(
-            self,
-            &auto_cancelled_cessions,
-            &mut pending_auto_cancelled_cession_notifications,
-        );
+        crate::api::dispatch_auto_cancelled_cessions_live(self, &auto_cancelled_cessions);
 
         // 5. 自動塗りで1回以上塗抹（拡張・重ね塗り・自動色合わせ）したプレイヤー本人へ実行結果を通知する（同一Tickで滅亡した勢力メンバーは除外）
         self.dispatch_auto_paint_executed_events(auto_sim_for_tx.user_updates, &extinct_fid_set);
 
-        let mut pending_core_alert_targets: Vec<(u16, u16, Vec<[u16; 2]>, usize, Vec<i64>)> = Vec::new();
-        for ((defender_fid, attacker_fid), (cells, total_count)) in
-            auto_sim_for_tx.captured_enemy_cells
-        {
-            if cells.is_empty() {
-                continue;
-            }
-            let Some(uids) = core_attack_defender_members.get(&defender_fid) else {
-                continue;
-            };
-            if uids.is_empty() {
-                continue;
-            }
-            let on_cooldown = self
-                .core_attack_alert_cooldown
-                .get(&(defender_fid, attacker_fid))
-                .is_some_and(|t| {
-                    t.elapsed() < std::time::Duration::from_secs(CORE_ATTACK_ALERT_COOLDOWN_SECS)
-                });
-            if !on_cooldown {
-                pending_core_alert_targets.push((
-                    defender_fid,
-                    attacker_fid,
-                    cells,
-                    total_count,
-                    uids.clone(),
-                ));
-            }
+        for alert in alerts {
+            self.dispatch_core_attacked_live_alert_with_reservation(
+                std::slice::from_ref(&alert.group), alert.reservation, &alert.attacker_name,
+            );
         }
 
-        let expected_map_gen = self.map_generation.load(Ordering::Acquire);
         let total_action_lock_ms = lock_started.elapsed().as_millis();
         tracing::info!(
             season_id,
@@ -1222,39 +1261,9 @@ impl AppState {
         );
         drop(action_guard);
 
-        // 6. action_mutex 解放後に、滅亡・停戦満了・保護満了・包囲陥落・自動塗り中核奪取通知を単一トランザクションで永続化する
-        let mut all_tick_notifications = pending_extinct_notifications;
-        all_tick_notifications.extend(ceasefire_notifications);
-        all_tick_notifications.extend(pending_truce_expired_notifications);
-        all_tick_notifications.extend(pending_protection_expired_notifications);
-        all_tick_notifications.extend(pending_auto_cancelled_cession_notifications);
-        for (_victim_fid, _capturer_fid, capturer_name, count, coords, uids) in
-            encircled_victim_infos
-        {
-            let body = format!(
-                "勢力「{}」の包囲により孤立領土 {} マスが陥落しました",
-                capturer_name, count
-            );
-            let highlight = serialize_highlight_cells(&coords);
-            all_tick_notifications.extend(Self::build_bulk_user_notifications_with_cells(
-                &uids,
-                "war",
-                "包囲による領土陥落",
-                &body,
-                None,
-                None,
-                None,
-                highlight.as_deref(),
-            ));
+        if let Err(e) = self.drain_pending_timelapse_captures().await {
+            tracing::error!("ティック後の未確定タイムラプス確定に失敗しました: {}", e);
         }
-        self.finalize_tick_notifications_and_timelapse(
-            season_id,
-            expected_map_gen,
-            &faction_names,
-            all_tick_notifications,
-            pending_core_alert_targets,
-        )
-        .await;
 
         Ok(TickSummary {
             tick_number: tick_num,

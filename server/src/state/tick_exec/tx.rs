@@ -204,11 +204,7 @@ impl AppState {
                     }
                     Ok(_) => {}
                     Err(e) => {
-                        tracing::warn!(
-                            "包囲陥落通知のメンバー一覧取得に失敗しました (faction_id={}): {}",
-                            victim_i64,
-                            e
-                        );
+                        return Err(format!("包囲陥落通知のメンバー取得失敗 ({victim_i64}): {e}"));
                     }
                 }
             }
@@ -238,7 +234,7 @@ impl AppState {
                     }
                 }
                 Err(e) => {
-                    tracing::warn!("滅亡勢力メンバー取得失敗 (faction_id={}): {}", fid, e);
+                    return Err(format!("滅亡勢力メンバー取得失敗 ({fid}): {e}"));
                 }
             }
             dissolve_faction_in_tx(tx, season_id, *fid)

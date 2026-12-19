@@ -399,7 +399,7 @@ impl ActivePaintBatch {
 }
 
 /// 宛先別侵略通知グループから DB 永続化用の通知レコードを構築する
-fn build_core_attack_notifications_for_groups(
+pub(crate) fn build_core_attack_notifications_for_groups(
     attacker_name: &str,
     groups: &[(Vec<i64>, Vec<[u16; 2]>, usize)],
 ) -> Vec<NewUserNotification> {

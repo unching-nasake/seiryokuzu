@@ -15,6 +15,43 @@ pub struct AutoCancelledCession {
     pub officer_uids: Vec<i64>,
 }
 
+impl AutoCancelledCession {
+    pub(crate) fn notification_text(&self) -> (&'static str, String) {
+        let is_request = is_request_direction(&self.direction);
+        let is_annex = self.mode == "all";
+        let kind_label = if is_annex {
+            "全領土割譲（併合）"
+        } else {
+            "領土割譲"
+        };
+        if is_request {
+            (
+                if is_annex {
+                    "併合要求自動解消"
+                } else {
+                    "割譲要求自動解消"
+                },
+                format!(
+                    "「{}」から「{}」への{}要求は対象領土がすべて失われたため自動解消されました",
+                    self.to_faction_name, self.from_faction_name, kind_label
+                ),
+            )
+        } else {
+            (
+                if is_annex {
+                    "併合提案自動解消"
+                } else {
+                    "割譲提案自動解消"
+                },
+                format!(
+                    "「{}」から「{}」への{}提案は対象領土がすべて失われたため自動解消されました",
+                    self.from_faction_name, self.to_faction_name, kind_label
+                ),
+            )
+        }
+    }
+}
+
 /// シーズン内（または特定の割譲元勢力）に進行中の割譲提案・要求が1件でも存在するか軽量確認する
 pub async fn has_pending_cessions<'e>(
     executor: impl sqlx::SqliteExecutor<'e>,
@@ -321,9 +358,25 @@ pub fn dispatch_auto_cancelled_cessions(
     cancelled: &[AutoCancelledCession],
     pending_notifications: &mut Vec<crate::db::NewUserNotification>,
 ) {
+    dispatch_auto_cancelled_cessions_live(state, cancelled);
     for item in cancelled {
-        let is_request = is_request_direction(&item.direction);
-        let is_annex = item.mode == "all";
+        item.append_notifications(pending_notifications);
+    }
+}
+
+impl AutoCancelledCession {
+    pub(crate) fn append_notifications(&self, pending: &mut Vec<crate::db::NewUserNotification>) {
+        if !self.officer_uids.is_empty() {
+            let (title, msg) = self.notification_text();
+            pending.extend(AppState::build_bulk_user_notifications(
+                &self.officer_uids, "cession", title, &msg, None, None, None,
+            ));
+        }
+    }
+}
+
+pub(crate) fn dispatch_auto_cancelled_cessions_live(state: &AppState, cancelled: &[AutoCancelledCession]) {
+    for item in cancelled {
         if !item.party_uids.is_empty() {
             let cancel_ev = serde_json::json!({
                 "type": "cession_cancelled",
@@ -341,36 +394,7 @@ pub fn dispatch_auto_cancelled_cessions(
             state.send_event_to_users(&item.party_uids, encode_event_json(&cancel_ev.to_string()));
         }
         if !item.officer_uids.is_empty() {
-            let kind_label = if is_annex {
-                "全領土割譲（併合）"
-            } else {
-                "領土割譲"
-            };
-            let (title, msg) = if is_request {
-                (
-                    if is_annex {
-                        "併合要求自動解消"
-                    } else {
-                        "割譲要求自動解消"
-                    },
-                    format!(
-                        "「{}」から「{}」への{}要求は対象領土がすべて失われたため自動解消されました",
-                        item.to_faction_name, item.from_faction_name, kind_label
-                    ),
-                )
-            } else {
-                (
-                    if is_annex {
-                        "併合提案自動解消"
-                    } else {
-                        "割譲提案自動解消"
-                    },
-                    format!(
-                        "「{}」から「{}」への{}提案は対象領土がすべて失われたため自動解消されました",
-                        item.from_faction_name, item.to_faction_name, kind_label
-                    ),
-                )
-            };
+            let (title, msg) = item.notification_text();
             state.enqueue_push_to_users(
                 &item.officer_uids,
                 title,
@@ -378,15 +402,6 @@ pub fn dispatch_auto_cancelled_cessions(
                 "cession",
                 format!("ces-auto-cancel-{}", item.proposal_id),
             );
-            pending_notifications.extend(AppState::build_bulk_user_notifications(
-                &item.officer_uids,
-                "cession",
-                title,
-                &msg,
-                None,
-                None,
-                None,
-            ));
         }
     }
 }
