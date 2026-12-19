@@ -1074,7 +1074,7 @@ export function encodeClientBatchAction(
   maxCostAp?: number,
   condition?: PaintConditionWire
 ): ArrayBuffer {
-  const hasMaxCost = confirmWar && typeof maxCostAp === 'number' && Number.isFinite(maxCostAp);
+  const hasMaxCost = typeof maxCostAp === 'number' && Number.isFinite(maxCostAp);
   const condTarget =
     typeof condition?.targetLayers === 'number' &&
     Number.isFinite(condition.targetLayers) &&
@@ -1082,14 +1082,14 @@ export function encodeClientBatchAction(
       ? Math.min(255, Math.floor(condition.targetLayers))
       : 0;
   const condFlags = condition?.reinforceOnly ? 1 : 0;
-  const hasCondition = condTarget > 0 || condFlags !== 0;
+  const hasCondition = (!confirmWar && hasMaxCost) || condTarget > 0 || condFlags !== 0;
   const hasExpectedActor =
     !confirmWar &&
     (hasCondition ||
       (typeof actorFaction === 'number' && Number.isFinite(actorFaction) && actorFaction > 0));
   const condBytes = hasCondition && (!confirmWar || hasMaxCost) ? 2 : 0;
   const baseLen = confirmWar ? (hasMaxCost ? 18 : 16) : hasExpectedActor ? 14 : 12;
-  const buf = new ArrayBuffer(baseLen + condBytes);
+  const buf = new ArrayBuffer(baseLen + condBytes + (!confirmWar && hasMaxCost ? 2 : 0));
   const view = new DataView(buf);
   if (confirmWar) {
     view.setUint16(12, target ?? 0, true);
@@ -1103,6 +1103,10 @@ export function encodeClientBatchAction(
   if (condBytes === 2) {
     view.setUint8(baseLen, condTarget);
     view.setUint8(baseLen + 1, condFlags);
+  }
+  // 開戦なしでも上限指定時は所属・条件を含め、末尾に上限を置く。
+  if (!confirmWar && hasMaxCost) {
+    view.setUint16(16, Math.max(0, Math.min(0xffff, Math.floor(maxCostAp))), true);
   }
   view.setUint8(0, OP_CLIENT_BATCH_ACTION);
   view.setUint16(1, x, true);

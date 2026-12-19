@@ -1,5 +1,4 @@
 import {
-  applyAttackDiscount,
   computeEffectiveEncirclementDiscountPct,
 } from '../encirclement';
 import {
@@ -232,6 +231,11 @@ export function evaluateLiveBatchStep(
     return { action: 'skip', reason: '先行マス変更により飛び地化するためスキップしました' };
   }
 
+  // 再読待ちや再試行中に交戦関係が変わった場合も、別の開戦には切り替えない。
+  if (item.requiresAutoJoin &&
+      (live.factionId !== item.targetFactionId || !opts.warFactionIds.has(live.factionId))) {
+    return { action: 'skip', reason: '防衛同盟の自動参戦を確認できません' };
+  }
   let confirmWar = false;
   if (live.factionId > 0 && live.factionId !== opts.myFactionId) {
     const isWarNow = opts.warFactionIds.has(live.factionId);
@@ -296,7 +300,8 @@ export function evaluateLiveBatchStep(
         : 0;
     if (liveEncPct > 0) {
       liveDiscountPct = liveEncPct;
-      expectedCostAp = applyAttackDiscount(rawExpectedCostAp, liveEncPct);
+      // 単独の丸めではなく、端数繰り越し込みで承認したこの手の金額を上限にする。
+      expectedCostAp = item.firstStepCostAp ?? item.costAp;
     }
   }
   const plannedFirstCost = item.firstStepCostAp ?? item.costAp;

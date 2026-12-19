@@ -106,6 +106,33 @@ function baseParams(overrides: Partial<MultiSelectPlanParams> = {}): MultiSelect
 }
 
 describe('multiPaint', () => {
+  it('先行開戦で自動参戦する場合だけ保護中の同盟員を後続候補に戻す', () => {
+    const buf = createLandBoard(6);
+    setCell(buf, 6, 1, 1, { factionId: 1, layers: 1, isCore: true });
+    setCell(buf, 6, 2, 1, { factionId: 2, layers: 1 });
+    setCell(buf, 6, 1, 2, { factionId: 3, layers: 1 });
+    const cells = [{ x: 1, y: 2 }, { x: 2, y: 1 }];
+    const plan = (options: Partial<MultiSelectPlanParams> = {}, selected = cells) =>
+      planMultiSelectExecution(buf, 6, selected, baseParams({
+        protectedFactionTicks: new Map([[3, 5]]),
+        allianceGroups: [[2, 3]],
+        ...options,
+      }), (x, y, fid) => naiveNearestOwnedDist(buf, 6, x, y, fid));
+
+    const joined = plan();
+    expect(joined.executable.map(c => c.targetFactionId)).toEqual([2, 3]);
+    expect(joined.executable[1]).toMatchObject({ needsWarConfirm: false, requiresAutoJoin: true });
+    expect(joined.warTargets.map(w => w.factionId)).toEqual([2]);
+    expect(joined.withoutWar?.executable).toHaveLength(0);
+    expect(plan({ truceFactionTicks: new Map([[3, 2]]) }).executable.map(c => c.targetFactionId)).toEqual([2]);
+    expect(plan({ warFactionIds: new Set([2]) }).executable.map(c => c.targetFactionId)).toEqual([2]);
+    expect(plan({ canDeclareWar: false }).executable).toHaveLength(0);
+    const alone = plan({}, cells.slice(0, 1));
+    expect(alone.executable).toHaveLength(0);
+    expect(alone.skipped[0].reason).toContain('保護期間中');
+  });
+
+
   it('同じ敵と交戦中の同盟国だけを攻撃の起点にし、同盟国内の攻撃は拒否する', () => {
     const size = 50;
     const buf = createLandBoard(size);
@@ -2048,7 +2075,7 @@ describe('multiPaint', () => {
     expect(liveShifted).toEqual({
       action: 'send',
       confirmWar: false,
-      expectedCostAp: 1,
+      expectedCostAp: 0,
     });
 
     // 実行時に包囲攻撃ボーナスの割引率が計画時より下がった場合は必要AP増加としてスキップする

@@ -54,6 +54,7 @@ interface PaintCandidate {
   startLayers: number;
   targetFactionId: number;
   needsWarConfirm: boolean;
+  requiresAutoJoin?: boolean;
 }
 
 /** 最小ヒープ（昇順）へ値を追加する */
@@ -267,6 +268,8 @@ export function planMultiSelectExecution(
   const warAdjMap = encirclementBonusEnabled
     ? buildWarAdjacencyMap(params.allWarPairs)
     : null;
+  // 保護中のマスは自動参戦が成立した勢力だけ後から探索対象に戻す。
+  const protectedIndices = new Map<number, number[]>();
   const declaredWars = new Set<number>();
   let virtualSeaSupplySupport: Record<string, readonly number[]> | undefined;
   let allianceMembersByFaction: Map<number, readonly number[]> | null = null;
@@ -365,7 +368,7 @@ export function planMultiSelectExecution(
         continue;
       }
       const protRem = !atWar ? (params.protectedFactionTicks?.get(factionId) ?? 0) : 0;
-      if (protRem > 0) {
+      if (protRem > 0 && (!params.canDeclareWar || !allianceMembersByFaction?.has(factionId))) {
         skipped.push({
           x: c.x,
           y: c.y,
@@ -393,6 +396,11 @@ export function planMultiSelectExecution(
         });
         continue;
       }
+      if (protRem > 0) {
+        const indices = protectedIndices.get(factionId) ?? [];
+        indices.push(candidates.length);
+        protectedIndices.set(factionId, indices);
+      }
       const effectiveLayers = Math.max(1, layers);
       const baseCost = isCore
         ? computeEnemyCaptureCost(effectiveLayers, cfg.claim_cost, cfg.enemy_core_multiplier)
@@ -407,7 +415,8 @@ export function planMultiSelectExecution(
         baseCost,
         startLayers: 0,
         targetFactionId: factionId,
-        needsWarConfirm: !atWar,
+        needsWarConfirm: !atWar && protRem <= 0,
+        requiresAutoJoin: protRem > 0,
       });
     }
   }
@@ -632,11 +641,13 @@ export function planMultiSelectExecution(
     for (let i = 0; i < candCount; i++) {
       if (processed[i]) continue;
       const c = candidates[i];
+      if (protectedIndices.has(c.targetFactionId)) continue;
       if (extinct.has(c.targetFactionId)) {
         c.kind = 'claim';
         c.targetFactionId = 0;
         c.baseCost = cfg.claim_cost;
         c.needsWarConfirm = false;
+        c.requiresAutoJoin = false;
         minCoreDistByCand[i] = -2;
       }
       if (c.kind === 'claim') remainingClaimIndices.push(i);
@@ -663,7 +674,7 @@ export function planMultiSelectExecution(
         const nIdx = candIdxByKey.get(cellKey(nx, ny, boardWidth));
         if (nIdx === undefined || processed[nIdx]) continue;
         const nc = candidates[nIdx];
-        if (nc.kind === 'reinforce') continue;
+        if (nc.kind === 'reinforce' || protectedIndices.has(nc.targetFactionId)) continue;
         const p = getCorePriorityIfChosen(nc);
         if (p === 2) minHeapPush(tier2Heap, nIdx);
         else if (p === 1) minHeapPush(tier1Heap, nIdx);
@@ -939,6 +950,17 @@ export function planMultiSelectExecution(
       }
       for (const defFid of autoDefenders) {
         declaredWars.add(defFid);
+        const waiting = protectedIndices.get(defFid);
+        if (waiting) {
+          protectedIndices.delete(defFid);
+          for (const idx of waiting) {
+            const c = candidates[idx];
+            if (isAdjacentToOwned(c.x, c.y, defFid)) {
+              const priority = getCorePriorityIfChosen(c);
+              minHeapPush(priority === 2 ? tier2Heap : priority === 1 ? tier1Heap : tier0Heap, idx);
+            }
+          }
+        }
         if (warAdjMap) {
           let myFoes = warAdjMap.get(params.myFactionId);
           if (!myFoes) {
@@ -1121,6 +1143,7 @@ export function planMultiSelectExecution(
         if (processed[i]) continue;
         const c = candidates[i];
         if (c.kind !== 'capture' && c.kind !== 'capture_core') continue;
+        if (protectedIndices.has(c.targetFactionId)) continue;
         const overseasInfo = getEffectiveOverseasInfo(i);
         if (overseasInfo) {
           evaluateBridgehead(i, overseasInfo);
@@ -1135,7 +1158,9 @@ export function planMultiSelectExecution(
             x: unreached.x,
             y: unreached.y,
             key: unreached.key,
-            reason: ENEMY_REQUIRES_ADJACENCY_REASON,
+            reason: protectedIndices.has(unreached.targetFactionId)
+              ? `設立後保護期間中（残り ${params.protectedFactionTicks?.get(unreached.targetFactionId)} Tick）`
+              : ENEMY_REQUIRES_ADJACENCY_REASON,
           });
         }
         break;
@@ -1283,6 +1308,7 @@ export function planMultiSelectExecution(
       ...(expectedNewCoreCoords ? { expectedNewCoreCoords } : {}),
       targetFactionId: chosen.targetFactionId,
       needsWarConfirm: chosen.needsWarConfirm,
+      ...(chosen.requiresAutoJoin ? { requiresAutoJoin: true } : {}),
       order: executable.length + 1,
     });
   }

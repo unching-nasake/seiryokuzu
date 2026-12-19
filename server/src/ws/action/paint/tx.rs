@@ -51,6 +51,16 @@ pub(super) async fn apply_paint_in_tx<'a>(
     // SQLite 書き込みロック取得後に現在時刻でフェーズを再確認し、凍結後の確定を防ぐ
     super::super::ensure_active_phase(state, current_ap_wire)?;
 
+    // 包囲割引と端数繰り越しを精算した実請求額で判定する。0 AP も有効な上限。
+    if msg.condition.and_then(|c| c.max_cost_ap).is_some_and(|max| eval.cost > max) {
+        return Err(encode_action_result(
+            STATUS_ERROR,
+            current_ap_wire,
+            eval.target_faction,
+            eval.cost,
+            "消費APが見積もりを超えました。再見積もりしてください",
+        ));
+    }
     // 期待所属または開戦確認付きの操作では、確定TX内で現在の所属勢力と承認AP上限を再確認する
     if let Some(war_confirm) = msg.confirm_war {
         let Some(max_cost_ap) = war_confirm.max_cost_ap else {

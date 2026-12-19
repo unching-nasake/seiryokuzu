@@ -429,6 +429,7 @@ export async function executeMultiSelectBatch(
   };
 
   try {
+    const waitedForAutoJoin = new Set<number>();
     let pendingRetries = 0;
     stepsLoop: for (let i = 0; i < steps.length; i++) {
       const retryCount = pendingRetries;
@@ -445,6 +446,25 @@ export async function executeMultiSelectBatch(
         skipped += 1;
         completed += 1;
         continue;
+      }
+      // 開戦操作の応答後も外交更新が遅れる場合がある。参戦未確認のまま開戦要求に切り替えない。
+      const defender = step.item.targetFactionId;
+      if (step.isFirstStepForCell && step.item.requiresAutoJoin && !ctx.stateRef.current.myWarSet.has(defender)) {
+        if (!waitedForAutoJoin.has(defender)) {
+          waitedForAutoJoin.add(defender);
+          for (let retry = 0; retry < 10 && !ctx.stateRef.current.myWarSet.has(defender); retry++) {
+            if (!(await sleep(50)) || isRunInactive()) {
+              captureWakeAbortReason();
+              break stepsLoop;
+            }
+          }
+        }
+        if (!ctx.stateRef.current.myWarSet.has(defender)) {
+          abortedCellKeys.add(step.key);
+          skipped += 1;
+          completed += 1;
+          continue;
+        }
       }
       const preErr = checkRunPreconditions(step.colorId);
       if (preErr) {
@@ -863,7 +883,7 @@ export async function executeMultiSelectBatch(
             maxLayers: maxLayersLimit,
           },
           startFactionId,
-          decision.confirmWar ? expectedCostAp : undefined,
+          expectedCostAp,
           opts.mode === 0
             ? { targetLayers: conditionTargetLayers, reinforceOnly }
             : undefined
@@ -966,6 +986,10 @@ export async function executeMultiSelectBatch(
             doneThisCell = true;
           } else if (isFatalBatchErrorMessage(outcome.message)) {
             abortedMessage = outcome.message;
+            doneThisCell = true;
+          } else if (outcome.message.includes('再見積もり')) {
+            abortedCellKeys.add(step.key);
+            skipped += 1;
             doneThisCell = true;
           } else if (outcome.message.includes('に到達済みです')) {
             // 味方の先行補強等でサーバー確定時に目標層へ到達済みなら無変更スキップとして完了扱い

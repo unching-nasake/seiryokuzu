@@ -513,6 +513,11 @@ async fn batch_encirclement_zero_cost_step_succeeds_at_zero_ap_and_expires_after
 
     let mut batch_discount: Option<BatchEncirclementDiscountState> = None;
 
+    // 送信時に無料と見積もった2マス目が補強され、端数精算後も有料になる。
+    let free = crate::protocol::ClientBatchActionMsg::decode(&[
+        crate::protocol::OP_CLIENT_BATCH_ACTION, 11, 0, 10, 0, 0, 1, 0,
+        201, 0, 0, 0, 1, 0, 0, 0, 0, 0,
+    ]).unwrap();
     // 1マス目: 1 AP 消費し残 AP 0 になる
     let (r1, _) = process_cell_action_batch_with_discount(
         &state,
@@ -523,7 +528,10 @@ async fn batch_encirclement_zero_cost_step_succeeds_at_zero_ap_and_expires_after
             y: 10,
             mode: ActionMode::Paint,
             color_id: 1,
-            confirm_war: None, expected_faction_id: None, condition: None,
+            confirm_war: None, expected_faction_id: None, condition: Some(crate::protocol::PaintCondition {
+                max_cost_ap: Some(1),
+                ..Default::default()
+            }),
         },
         false,
         201,
@@ -533,6 +541,22 @@ async fn batch_encirclement_zero_cost_step_succeeds_at_zero_ap_and_expires_after
     .await;
     assert_eq!(r1[1], STATUS_OK);
     assert_eq!(u16::from_le_bytes([r1[8], r1[9]]), 1);
+
+    let idx = state.board.read().idx(11, 10);
+    state.board.write().cells[idx].layers = 3;
+    sqlx::query("UPDATE users SET ap = 5 WHERE id = 1").execute(&state.pool).await.unwrap();
+    let (rejected, log) = process_cell_action_batch_with_discount(
+        &state, "127.0.0.1", 1, free.action, false, 201, &mut batch_discount, None,
+    ).await;
+    assert_eq!(rejected[1], STATUS_ERROR);
+    assert!(String::from_utf8_lossy(&rejected).contains("再見積もり"));
+    assert!(log.is_none());
+    assert_eq!(state.board.read().cells[idx].faction_id, 2);
+    assert_eq!(state.board.read().cells[idx].layers, 3);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT ap FROM users WHERE id = 1")
+        .fetch_one(&state.pool).await.unwrap(), 5);
+    sqlx::query("UPDATE users SET ap = 0 WHERE id = 1").execute(&state.pool).await.unwrap();
+    state.board.write().cells[idx].layers = 1;
 
     // 2マス目: 保有 AP 0 の状態でも累積差分 0 AP のため早期リターンされず成功する
     let (r2, _) = process_cell_action_batch_with_discount(
@@ -544,7 +568,10 @@ async fn batch_encirclement_zero_cost_step_succeeds_at_zero_ap_and_expires_after
             y: 10,
             mode: ActionMode::Paint,
             color_id: 1,
-            confirm_war: None, expected_faction_id: None, condition: None,
+            confirm_war: None, expected_faction_id: None, condition: Some(crate::protocol::PaintCondition {
+                max_cost_ap: Some(0),
+                ..Default::default()
+            }),
         },
         false,
         201,
