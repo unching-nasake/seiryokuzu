@@ -863,6 +863,34 @@ async fn backup_reports_partial_success_on_rotation_failure_and_retries_rotation
     let _ = std::fs::remove_dir_all(&base);
 }
 
+// 同じ絶対パスを再利用しつつ、SQLite の関連ファイルを旧 DB ごと隔離する。
+async fn replace_live_db_dir(dir: &Path) {
+    let archived = dir.with_file_name("archived_data");
+    // Windows ではプール終了直後のハンドル解放待ちに限り、退避だけを再試行する。
+    #[cfg(windows)]
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while let Err(e) = std::fs::rename(dir, &archived) {
+        #[cfg(windows)]
+        if matches!(e.raw_os_error(), Some(5 | 32)) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            continue;
+        }
+        panic!(
+            "DB ディレクトリ退避失敗 ({} -> {}): {e}",
+            dir.display(),
+            archived.display()
+        );
+    }
+    std::fs::create_dir(dir)
+        .unwrap_or_else(|e| panic!("DB ディレクトリ再作成失敗 ({}): {e}", dir.display()));
+}
+
+async fn init_container_db(path: &Path) -> SqlitePool {
+    init_db(path)
+        .await
+        .unwrap_or_else(|e| panic!("init_db 失敗 ({}): {e}", path.display()))
+}
+
 #[tokio::test]
 async fn identical_container_db_paths_sharing_backup_dir_do_not_collide() {
     let base = std::env::temp_dir().join(format!(
@@ -872,52 +900,62 @@ async fn identical_container_db_paths_sharing_backup_dir_do_not_collide() {
     let shared_backups = base.join("shared_backups");
     std::fs::create_dir_all(&shared_backups).unwrap();
     // コンテナ内で同一パス (/app/data/seiryokuzu.db 相当) を使う2つの別DBを模擬する
-    let same_db_path = base.join("seiryokuzu.db");
+    let data = base.join("data");
+    let same_db_path = data.join("seiryokuzu.db");
+    let deploy_id = "shared-env";
+    let deploy = Some(deploy_id);
 
-    // DB #1 を作成・バックアップし、一時ファイルも残す
-    let pool1 = init_db(&same_db_path).await.unwrap();
-    let bk1 = create_timestamped_backup(&pool1, &shared_backups, 5)
+    let pool1 = init_container_db(&same_db_path).await;
+    let bk1 = create_timestamped_backup_with_deploy_id(&pool1, &shared_backups, 1, deploy)
         .await
         .unwrap()
         .backup;
     let owner1 = load_backup_owner_id(&pool1).await.unwrap().unwrap();
-    let ns1 = backup_namespace_tag(&owner1, &same_db_path);
-    let tmp1 = shared_backups.join(format!(
-        ".seiryokuzu_backup_{ns1}_20260101_000000_000.db.tmp.99999.1"
-    ));
+    let ns1 = backup_namespace_tag_for_deploy(&owner1, deploy_id, &same_db_path);
+    let temp_path = |ns: &str| {
+        shared_backups.join(format!(
+            ".seiryokuzu_backup_{ns}_20260101_000000_000.db.tmp.99999.1"
+        ))
+    };
+    let tmp1 = temp_path(&ns1);
     std::fs::write(&tmp1, b"tmp1").unwrap();
     pool1.close().await;
-    // DB #1 を確実に削除し（Windows のファイルハンドル解放待ちを考慮して短時間リトライ）、同じパスに全く別の新規 DB #2 を作成する
-    for _ in 0..20 {
-        let _ = std::fs::remove_file(&same_db_path);
-        let _ = std::fs::remove_file(base.join("seiryokuzu.db-wal"));
-        let _ = std::fs::remove_file(base.join("seiryokuzu.db-shm"));
-        if !same_db_path.exists() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    assert!(!same_db_path.exists(), "DB #1 ファイルが削除されていること");
 
-    let pool2 = init_db(&same_db_path).await.unwrap();
-    let bk2 = create_timestamped_backup(&pool2, &shared_backups, 1)
+    // パスとデプロイ ID は固定し、新規 DB の所有元 ID だけを変える。
+    replace_live_db_dir(&data).await;
+    let pool2 = init_container_db(&same_db_path).await;
+    let first = create_timestamped_backup_with_deploy_id(&pool2, &shared_backups, 1, deploy)
         .await
-        .unwrap()
-        .backup;
+        .unwrap();
     let owner2 = load_backup_owner_id(&pool2).await.unwrap().unwrap();
-    assert_ne!(
-        owner1, owner2,
-        "同じファイルパスでも別DBなら異なる所有元IDが採番されるべきです"
-    );
+    let ns2 = backup_namespace_tag_for_deploy(&owner2, deploy_id, &same_db_path);
+    assert_ne!(owner1, owner2);
+    assert_ne!(ns1, ns2);
 
-    // DB #2 の一時ファイル掃除・世代整理が DB #1 の一時ファイル・世代を一切消さないこと
-    cleanup_stale_backup_temps_on_startup_for_owner(&shared_backups, &same_db_path, &owner2, None);
-    assert!(tmp1.exists(), "他DBの一時ファイルが消されてはいけません");
-    assert!(
-        shared_backups.join(&bk1.filename).exists(),
-        "同一パスの別DBのバックアップが世代整理で消されてはいけません"
-    );
-    assert!(shared_backups.join(&bk2.filename).exists());
+    let tmp2 = temp_path(&ns2);
+    std::fs::write(&tmp2, b"tmp2").unwrap();
+    cleanup_stale_backup_temps_on_startup_for_owner(&shared_backups, &same_db_path, &owner2, deploy);
+    assert!(!tmp2.try_exists().unwrap());
+    assert!(tmp1.is_file());
+
+    let old = shared_backups.join(&first.backup.filename);
+    assert!(old.is_file());
+    assert!(first.rotation_warning.is_none());
+    let latest = create_timestamped_backup_with_deploy_id(&pool2, &shared_backups, 1, deploy)
+        .await
+        .unwrap();
+    assert!(latest.rotation_warning.is_none());
+    assert_eq!(latest.auto_prune_removed_count, 1);
+    assert!(!old.try_exists().unwrap());
+    assert!(shared_backups.join(&latest.backup.filename).is_file());
+    assert!(shared_backups.join(&bk1.filename).is_file());
+    assert!(tmp1.is_file());
+
+    for (owner, expected) in [(&owner1, &bk1), (&owner2, &latest.backup)] {
+        let list = list_backups_for_owner(&shared_backups, &same_db_path, owner, deploy).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].filename, expected.filename);
+    }
 
     pool2.close().await;
     let _ = std::fs::remove_dir_all(&base);
@@ -1025,10 +1063,11 @@ async fn same_container_path_clone_uses_separate_deploy_namespace_and_missing_de
     let shared_backups = base.join("shared_backups");
     std::fs::create_dir_all(&shared_backups).unwrap();
     // コンテナ内の同一DBパス (/data/seiryokuzu.db 相当) を本番・ステージングで共有する状況を模擬
-    let same_container_db = base.join("data").join("seiryokuzu.db");
+    let data = base.join("data");
+    let same_container_db = data.join("seiryokuzu.db");
 
     // 1) 本番環境 (deploy_id = prod-env) でバックアップと一時ファイルを作成
-    let prod_pool = init_db(&same_container_db).await.unwrap();
+    let prod_pool = init_container_db(&same_container_db).await;
     let prod_bk = create_timestamped_backup_with_deploy_id(
         &prod_pool,
         &shared_backups,
@@ -1047,17 +1086,16 @@ async fn same_container_path_clone_uses_separate_deploy_namespace_and_missing_de
     prod_pool.close().await;
 
     // 2) 同じ DB パスへバックアップを複製し、別環境 (deploy_id = staging-env) として稼働
-    for _ in 0..20 {
-        let _ = std::fs::remove_file(&same_container_db);
-        let _ = std::fs::remove_file(same_container_db.with_extension("db-wal"));
-        let _ = std::fs::remove_file(same_container_db.with_extension("db-shm"));
-        if !same_container_db.exists() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    std::fs::copy(shared_backups.join(&prod_bk.filename), &same_container_db).unwrap();
-    let staging_pool = init_db(&same_container_db).await.unwrap();
+    replace_live_db_dir(&data).await;
+    let source = shared_backups.join(&prod_bk.filename);
+    std::fs::copy(&source, &same_container_db).unwrap_or_else(|e| {
+        panic!(
+            "DB 複製失敗 ({} -> {}): {e}",
+            source.display(),
+            same_container_db.display()
+        )
+    });
+    let staging_pool = init_container_db(&same_container_db).await;
     let staging_owner = load_backup_owner_id(&staging_pool).await.unwrap().unwrap();
     assert_eq!(owner_id, staging_owner);
 
