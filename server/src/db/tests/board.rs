@@ -67,6 +67,27 @@ async fn build_new_board_in_memory_and_persist_board_in_tx_roundtrip() {
 }
 
 #[tokio::test]
+async fn new_db_territory_defaults_do_not_override_saved_rules() {
+    let pool = init_memory_db().await.unwrap();
+    let defaults = load_game_rules(&pool).await.unwrap();
+    assert_eq!(defaults.max_layers, 100);
+    assert_eq!(defaults.initial_core_quota, 100);
+    assert_eq!(defaults.assimilation_max_distance, 1);
+    assert_eq!(defaults.overseas_assimilation_max_distance, 50);
+    assert_eq!(defaults.encirclement_capture_ticks, 10);
+
+    let existing = crate::board::GameRulesConfig {
+        max_layers: 10,
+        initial_core_quota: 500,
+        assimilation_max_distance: 5,
+        encirclement_capture_ticks: 5,
+        ..defaults
+    };
+    save_setting(&pool, "game_rules", &serde_json::to_string(&existing).unwrap()).await.unwrap();
+    assert_eq!(load_game_rules(&pool).await.unwrap(), existing);
+}
+
+#[tokio::test]
 async fn load_game_rules_rejects_each_missing_required_field() {
     let pool = init_memory_db().await.unwrap();
     let defaults = crate::board::GameRulesConfig::default();

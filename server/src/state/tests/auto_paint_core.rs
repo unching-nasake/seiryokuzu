@@ -625,6 +625,7 @@ async fn execute_tick_preserves_auto_paint_old_core_ttl_and_does_not_immediately
         let mut rules = state.game_rules.write();
         rules.initial_core_quota = 1;
         rules.assimilation_required_ticks = 1;
+        rules.assimilation_max_distance = 5;
         rules.old_core_ttl_ticks = 1;
     }
 

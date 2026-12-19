@@ -144,8 +144,8 @@ fn action_costs_enclave_recolor_and_recapture() {
         board.apply_evaluated_action(nx, ny, 1, 5, 5, e, true);
     }
 
-    // 3. 重ね塗り（1 AP, 最大10層）
-    for expected_layer in 2..=10 {
+    // 3. 重ね塗り（1 AP, 最大100層）
+    for expected_layer in 2..=100 {
         let e = board.evaluate_action(10, 10, 1, ActionMode::Paint, 0).unwrap();
         assert_eq!(e.cost, 1);
         let (c, _) = board.apply_evaluated_action(10, 10, 1, 5, 5, e, false);
@@ -161,18 +161,18 @@ fn action_costs_enclave_recolor_and_recapture() {
     assert_eq!(re.cost, 0);
     let (rc, _) = board.apply_evaluated_action(10, 10, 1, 5, 42, re, false);
     assert_eq!(rc.color_id, 42);
-    assert_eq!(rc.layers, 10);
+    assert_eq!(rc.layers, 100);
 
     // 囲まれていない自勢力マスでも色変更可能（AP不要）
     let re_edge = board.evaluate_action(9, 10, 1, ActionMode::Recolor, 42).unwrap();
     assert_eq!(re_edge.cost, 0);
 
-    // 5. 敵勢力2が自勢力マスを持たない状態で勢力1の10層中核ドットを飛び地で奪うことはできない
+    // 5. 敵勢力2が自勢力マスを持たない状態で勢力1の100層中核ドットを飛び地で奪うことはできない
     assert_eq!(
         board.evaluate_action(10, 10, 2, ActionMode::Paint, 0),
         Err(ActionError::EnemyRequiresAdjacency)
     );
-    // 勢力2が斜め隣接 (9, 9) に拠点を持っていれば隣接奪取できる: 10 * 1.5 = 15 AP
+    // 勢力2が斜め隣接 (9, 9) に拠点を持っていれば隣接奪取できる: 100 * 1.5 = 150 AP
     let adj2_idx = board.idx(9, 9);
     board.cells[adj2_idx].faction_id = 2;
     board.cells[adj2_idx].layers = 1;
@@ -180,7 +180,7 @@ fn action_costs_enclave_recolor_and_recapture() {
     let cap = board.evaluate_action(10, 10, 2, ActionMode::Paint, 0).unwrap();
     assert_eq!(cap.kind, ActionKind::CaptureEnemyCore);
     assert!(!cap.is_enclave);
-    assert_eq!(cap.cost, 15);
+    assert_eq!(cap.cost, 150);
     let (cc, consumed2) = board.apply_evaluated_action(10, 10, 2, 12, 12, cap, true);
     // 敵マス奪取は初期中核を消費しない
     assert!(!consumed2);
@@ -427,7 +427,7 @@ fn cost_config_validate_rejects_u16_overflow() {
 #[test]
 fn game_rules_config_validate_requires_at_least_one_initial_core_quota() {
     let def = GameRulesConfig::default();
-    assert_eq!(def.initial_core_quota, 500);
+    assert_eq!(def.initial_core_quota, 100);
     assert_eq!(def.max_ticks, crate::season::SeasonSchedule::from_rules(def).max_ticks(1));
     assert!(def.validate().is_ok());
 

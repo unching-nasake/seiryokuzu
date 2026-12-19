@@ -73,6 +73,7 @@ async fn paint_action_applies_realtime_encirclement_attack_discount() {
     board.clear_chunk_dirty_ids(&(0..board.total_chunks).collect::<Vec<_>>());
 
     let state = AppState::new(test_config(), pool, board, params, 1);
+    state.game_rules.write().encirclement_capture_ticks = 5;
     *state.phase_override.write() = Some(SeasonPhase::Active);
 
     let now = Utc::now().to_rfc3339();
@@ -825,6 +826,7 @@ async fn defender_pays_full_cost_except_for_encirclement() {
     board.clear_chunk_dirty_ids(&(0..board.total_chunks).collect::<Vec<_>>());
 
     let state = AppState::new(test_config(), pool, board, params, 1);
+    state.game_rules.write().encirclement_capture_ticks = 5;
     *state.phase_override.write() = Some(SeasonPhase::Active);
 
     let now = Utc::now().to_rfc3339();
@@ -1247,6 +1249,7 @@ async fn allied_sea_supply_consistent_across_tick_api_and_manual_attack_and_inva
     board.clear_chunk_dirty_ids(&(0..board.total_chunks).collect::<Vec<_>>());
 
     let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    state.game_rules.write().encirclement_capture_ticks = 5;
     *state.phase_override.write() = Some(SeasonPhase::Active);
 
     let now = Utc::now().to_rfc3339();

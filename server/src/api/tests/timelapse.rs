@@ -807,7 +807,7 @@ async fn export_timelapse_bundle_streams_valid_tlb1_without_recompression_and_en
         serde_json::from_slice(&body[8..8 + header_len]).unwrap();
     assert_eq!(header_json["version"], 2);
     assert_eq!(header_json["season_id"], 10);
-    assert_eq!(header_json["max_layers"], 10);
+    assert_eq!(header_json["max_layers"], 100);
     assert_eq!(header_json["assimilation_required_ticks"], 10);
 
     let factions = header_json["factions"].as_array().unwrap();

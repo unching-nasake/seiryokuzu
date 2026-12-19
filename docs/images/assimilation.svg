@@ -13,18 +13,18 @@
     <text x="160" y="36">陸続き</text>
     <text x="480" y="36">海越え</text>
   </g>
-  <g transform="translate(28 60)">
-    <use href="#C" x="0" y="0"/><use href="#A" x="44" y="0"/><use href="#A" x="88" y="0"/><use href="#A" x="132" y="0"/><use href="#A" x="176" y="0"/><use href="#A" x="220" y="0"/>
+  <g transform="translate(116 60)">
+    <use href="#C" x="0" y="0"/><use href="#A" x="44" y="0"/>
   </g>
   <g transform="translate(348 60)">
     <use href="#C" x="0" y="0"/><use href="#P" x="44" y="0"/><use href="#S" x="88" y="0"/><use href="#S" x="132" y="0"/><use href="#S" x="176" y="0"/><use href="#A" x="220" y="0"/>
   </g>
   <g stroke="#ffe38a" fill="none" stroke-width="3">
-    <rect x="246" y="58" width="48" height="48" rx="7"/>
+    <rect x="158" y="58" width="48" height="48" rx="7"/>
     <rect x="566" y="58" width="48" height="48" rx="7"/>
-    <path d="M50 114v9h220v-9 M370 114v9h220v-9"/>
+    <path d="M138 114v9h44v-9 M370 114v9h220v-9"/>
   </g>
-  <text x="160" y="154">★ から 5 マス以内</text>
+  <text x="160" y="154">★ から 1 マス以内</text>
   <text x="480" y="154">★ から 50 マス以内</text>
   <text x="160" y="185" fill="#b1c2d9">中核と自領でつながる</text>
   <text x="480" y="185" fill="#b1c2d9">発進港と同じ海域の対岸</text>

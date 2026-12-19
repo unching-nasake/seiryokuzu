@@ -2,7 +2,7 @@ import { SaveNotice, useFieldError } from './SaveNotice';
 import { useRef } from 'preact/hooks';
 import { applyAttackDiscount } from '../../shared/encirclement';
 import { DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT, MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT } from '../../shared/protocol';
-import { DEFAULT_COST_CONFIG, fallbackNum, numVal, parseNumInput } from './adminConfig';
+import { DEFAULT_COST_CONFIG, DEFAULT_GAME_RULES, fallbackNum, numVal, parseNumInput } from './adminConfig';
 import type { AdminRulesTabProps } from './AdminRulesTab';
 
 export function AdminCostSettings({
@@ -27,7 +27,7 @@ export function AdminCostSettings({
   }
   const encirclementBonusEnabled = curEncirclementDiscountPct > 0;
 
-  const curEncirclementCaptureTicks = fallbackNum(gameRules.encirclement_capture_ticks, 5);
+  const curEncirclementCaptureTicks = fallbackNum(gameRules.encirclement_capture_ticks, DEFAULT_GAME_RULES.encirclement_capture_ticks);
   const fieldError = useFieldError();
   return (
     <section class="admin-card" style={{ marginTop: '18px' }}>

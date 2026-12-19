@@ -1,7 +1,7 @@
 import { SaveNotice, useFieldError } from './SaveNotice';
 import { useRef } from 'preact/hooks';
 import { MAX_LAYERS_LIMIT } from '../../shared/protocol';
-import { fallbackNum, numVal, parseNumInput } from './adminConfig';
+import { DEFAULT_GAME_RULES, fallbackNum, numVal, parseNumInput } from './adminConfig';
 import type { AdminRulesTabProps } from './AdminRulesTab';
 
 export function AdminTerritorySettings({
@@ -13,9 +13,9 @@ export function AdminTerritorySettings({
   const lastEncirclementCaptureTicksRef = useRef<number>(
     gameRules.encirclement_capture_ticks > 0
       ? gameRules.encirclement_capture_ticks
-      : 5
+      : DEFAULT_GAME_RULES.encirclement_capture_ticks
   );
-  const curEncirclementCaptureTicks = fallbackNum(gameRules.encirclement_capture_ticks, 5);
+  const curEncirclementCaptureTicks = fallbackNum(gameRules.encirclement_capture_ticks, DEFAULT_GAME_RULES.encirclement_capture_ticks);
   if (curEncirclementCaptureTicks > 0) {
     lastEncirclementCaptureTicksRef.current = curEncirclementCaptureTicks;
   }
@@ -43,13 +43,13 @@ export function AdminTerritorySettings({
           onClick={() =>
             setGameRules((prev) => ({
               ...prev,
-              max_layers: 10,
-              initial_core_quota: 500,
+              max_layers: DEFAULT_GAME_RULES.max_layers,
+              initial_core_quota: DEFAULT_GAME_RULES.initial_core_quota,
               assimilation_required_ticks: 10,
-              assimilation_max_distance: 5,
+              assimilation_max_distance: DEFAULT_GAME_RULES.assimilation_max_distance,
               overseas_assimilation_max_distance: 50,
               old_core_ttl_ticks: 10,
-              encirclement_capture_ticks: 5,
+              encirclement_capture_ticks: DEFAULT_GAME_RULES.encirclement_capture_ticks,
             }))
           }
         >
@@ -60,7 +60,7 @@ export function AdminTerritorySettings({
       <form onSubmit={(e) => void handleSaveRulesConfig(e, 'territory')}>
         <div class="admin-grid">
           <div class="form-field">
-            <label>重ね塗り最大層数（1〜{MAX_LAYERS_LIMIT} / 標準: 10層）</label>
+            <label>重ね塗り最大層数（1〜{MAX_LAYERS_LIMIT} / 標準: {DEFAULT_GAME_RULES.max_layers}層）</label>
             <input
               {...fieldError('max_layers')}
               type="number"
@@ -77,13 +77,13 @@ export function AdminTerritorySettings({
               onBlur={() =>
                 setGameRules((prev) => ({
                   ...prev,
-                  max_layers: Math.max(1, fallbackNum(prev.max_layers, 10)),
+                  max_layers: Math.max(1, fallbackNum(prev.max_layers, DEFAULT_GAME_RULES.max_layers)),
                 }))
               }
             />
           </div>
           <div class="form-field">
-            <label>初期中核付与枠（1〜1000 / 標準: 500マス）</label>
+            <label>初期中核付与枠（1〜1000 / 標準: {DEFAULT_GAME_RULES.initial_core_quota}マス）</label>
             <input
               {...fieldError('initial_core_quota')}
               type="number"
@@ -100,7 +100,7 @@ export function AdminTerritorySettings({
               onBlur={() =>
                 setGameRules((prev) => ({
                   ...prev,
-                  initial_core_quota: Math.max(1, fallbackNum(prev.initial_core_quota, 500)),
+                  initial_core_quota: Math.max(1, fallbackNum(prev.initial_core_quota, DEFAULT_GAME_RULES.initial_core_quota)),
                 }))
               }
             />
@@ -134,7 +134,7 @@ export function AdminTerritorySettings({
             />
           </div>
           <div class="form-field">
-            <label>自然中核化の範囲（0=無制限 / 1〜50マス / 標準: 5マス）</label>
+            <label>自然中核化の範囲（0=無制限 / 1〜50マス / 標準: {DEFAULT_GAME_RULES.assimilation_max_distance}マス）</label>
             <input
               {...fieldError('assimilation_max_distance')}
               type="number"
@@ -155,7 +155,7 @@ export function AdminTerritorySettings({
                   ...prev,
                   assimilation_max_distance: Math.max(
                     0,
-                    fallbackNum(prev.assimilation_max_distance, 5)
+                    fallbackNum(prev.assimilation_max_distance, DEFAULT_GAME_RULES.assimilation_max_distance)
                   ),
                 }))
               }
@@ -250,7 +250,7 @@ export function AdminTerritorySettings({
             </label>
             {encirclementCaptureEnabled && (
               <div style={{ marginTop: '6px' }}>
-                <label>陥落までの必要 Tick（1〜100 / 標準: 5）</label>
+                <label>陥落までの必要 Tick（1〜100 / 標準: {DEFAULT_GAME_RULES.encirclement_capture_ticks}）</label>
                 <input
                   {...fieldError('encirclement_capture_ticks')}
                   type="number"
@@ -273,7 +273,7 @@ export function AdminTerritorySettings({
                         100,
                         Math.max(
                           1,
-                          Math.round(fallbackNum(prev.encirclement_capture_ticks, 5))
+                          Math.round(fallbackNum(prev.encirclement_capture_ticks, DEFAULT_GAME_RULES.encirclement_capture_ticks))
                         )
                       ),
                     }))

@@ -1681,7 +1681,7 @@ async fn get_board_cell_reports_encirclement_sea_supply_and_disabled_states() {
     assert!(pending["encirclement"].is_null());
     drop(permits);
 
-    // 内陸包囲マス: is_encircled=true, ticks=3, required_ticks=5, capturing_faction_id=1
+    // 内陸包囲マス: is_encircled=true, ticks=3, required_ticks=10, capturing_faction_id=1
     let resp1 = get_board_cell(
         ConnectInfo(ip),
         State(Arc::clone(&state)),
@@ -1695,7 +1695,7 @@ async fn get_board_cell_reports_encirclement_sea_supply_and_disabled_states() {
     assert_eq!(json1["encirclement"]["is_encircled"], true);
     assert_eq!(json1["encirclement_pending"], false);
     assert_eq!(json1["encirclement"]["ticks"], 3);
-    assert_eq!(json1["encirclement"]["required_ticks"], 5);
+    assert_eq!(json1["encirclement"]["required_ticks"], 10);
     assert_eq!(json1["encirclement"]["capturing_faction_id"], 1);
     assert_eq!(json1["encirclement"]["cluster_size"], 1);
     assert_eq!(json1["encirclement"]["has_sea_supply"], false);

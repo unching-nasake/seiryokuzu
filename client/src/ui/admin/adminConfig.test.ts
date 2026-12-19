@@ -107,7 +107,10 @@ describe('adminConfig', () => {
 
   it('デフォルト設定がバリデーションを通過する', () => {
     expect(DEFAULT_AP_CONFIG.initial_ap).toBe(100);
-    expect(DEFAULT_GAME_RULES.initial_core_quota).toBe(500);
+    expect(DEFAULT_GAME_RULES.max_layers).toBe(100);
+    expect(DEFAULT_GAME_RULES.initial_core_quota).toBe(100);
+    expect(DEFAULT_GAME_RULES.assimilation_max_distance).toBe(1);
+    expect(DEFAULT_GAME_RULES.encirclement_capture_ticks).toBe(10);
     expect(DEFAULT_GAME_RULES.overseas_assimilation_max_distance).toBe(50);
     expect(DEFAULT_GAME_RULES.max_ticks).toBeGreaterThan(1200);
 

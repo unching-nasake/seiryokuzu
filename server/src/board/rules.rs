@@ -1,17 +1,17 @@
 use serde::{Deserialize, Serialize};
 
-pub const MAX_LAYERS: u8 = 10;
+pub const MAX_LAYERS: u8 = 100;
 /// ルール設定で許可される重ね塗り最大層数の上限値
 pub const MAX_LAYERS_LIMIT: u8 = 100;
-pub const INITIAL_CORE_QUOTA: u32 = 500;
+pub const INITIAL_CORE_QUOTA: u32 = 100;
 /// ルール設定で許可される初期中核付与枠の上限値
 pub const MAX_INITIAL_CORE_QUOTA: u32 = 1000;
 pub const ASSIMILATION_REQUIRED_TICKS: u8 = 10;
-pub const DEFAULT_ASSIMILATION_MAX_DISTANCE: u16 = 5;
+pub const DEFAULT_ASSIMILATION_MAX_DISTANCE: u16 = 1;
 pub const DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE: u16 = 50;
 pub const OLD_CORE_TTL_TICKS: u8 = 10;
 /// 包囲された非中核クラスタが敵領土へ陥落するまでのデフォルト Tick 数（0 で無効）
-pub const DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS: u8 = 5;
+pub const DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS: u8 = 10;
 /// 包囲陥落までの必要 Tick 数の上限
 pub const MAX_ENCIRCLEMENT_CAPTURE_TICKS: u8 = 100;
 /// 自然中核化に必要な Tick 数の上限（Cell 内 7bit 格納に収まる値）

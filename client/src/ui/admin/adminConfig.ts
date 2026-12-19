@@ -101,7 +101,7 @@ export const MAX_ACTION_RATE_LIMIT = 200;
 export const DEFAULT_RECOLOR_PENALTY_WINDOW_MINUTES = 10;
 export const DEFAULT_RECOLOR_GLOBAL_MAX_PER_SEC = 100;
 const DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE = 50;
-export const DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS = 5;
+export const DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS = 10;
 
 export type GameRulesSection = 'schedule' | 'territory' | 'tick' | 'diplomacy' | 'recolor';
 
@@ -114,10 +114,10 @@ export const SECESSION_FIELDS = [
 ] as const;
 
 export const DEFAULT_GAME_RULES: GameRulesConfig = {
-  max_layers: 10,
-  initial_core_quota: 500,
+  max_layers: 100,
+  initial_core_quota: 100,
   assimilation_required_ticks: 10,
-  assimilation_max_distance: 5,
+  assimilation_max_distance: 1,
   overseas_assimilation_max_distance: DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE,
   old_core_ttl_ticks: 10,
   encirclement_capture_ticks: DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS,

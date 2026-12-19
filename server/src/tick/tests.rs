@@ -176,7 +176,7 @@ fn overseas_assimilation_promotes_coastal_territory_across_shared_sea() {
     board.cells[beach_b1].faction_id = 1;
 
     for tick in 1..=5 {
-        let r = run_board_tick(&mut board);
+        let r = run_board_tick_with_rules(&mut board, ASSIMILATION_REQUIRED_TICKS, 5, DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE);
         assert_eq!(r.promoted_cores, 0);
         assert_eq!(board.cells[beach_b1].assimilation_ticks(), tick);
     }
@@ -185,14 +185,14 @@ fn overseas_assimilation_promotes_coastal_territory_across_shared_sea() {
     let beach_b2 = board.idx(25, 4);
     board.cells[beach_b2].faction_id = 1;
     for tick in 6..=9 {
-        let r = run_board_tick(&mut board);
+        let r = run_board_tick_with_rules(&mut board, ASSIMILATION_REQUIRED_TICKS, 5, DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE);
         assert_eq!(r.promoted_cores, 0);
         assert_eq!(board.cells[beach_b1].assimilation_ticks(), tick);
         assert_eq!(board.cells[beach_b2].assimilation_ticks(), tick - 5);
     }
 
     // 10 Tick 目: 陸塊Aで中核と陸続きの全領土 (5..=8, 4) と海越え沿岸 (15,4) の計5マスが同時に中核へ昇格
-    let r10 = run_board_tick(&mut board);
+    let r10 = run_board_tick_with_rules(&mut board, ASSIMILATION_REQUIRED_TICKS, 5, DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE);
     assert_eq!(r10.promoted_cores, 5);
     for x in 5..=8 {
         assert!(board.cells[board.idx(x, 4)].is_core());
@@ -207,7 +207,7 @@ fn overseas_assimilation_promotes_coastal_territory_across_shared_sea() {
     let adj_b2 = board.idx(17, 4);
     board.cells[adj_b1].faction_id = 1;
     board.cells[adj_b2].faction_id = 1;
-    run_board_tick(&mut board);
+    run_board_tick_with_rules(&mut board, ASSIMILATION_REQUIRED_TICKS, 5, DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE);
     assert_eq!(board.cells[beach_b2].assimilation_ticks(), 6);
     assert_eq!(board.cells[adj_b1].assimilation_ticks(), 1);
     assert_eq!(board.cells[adj_b2].assimilation_ticks(), 1);
@@ -628,7 +628,7 @@ fn natural_assimilation_progresses_across_connected_cluster_and_resets_on_cut() 
 
     // 1〜3 Tick 目: 中核と陸続きの c1, c2, c3 はすべて同時に同化が進み、孤立マスは 0 のまま
     for tick in 1..=3 {
-        let r = run_board_tick(&mut board);
+        let r = run_board_tick_with_rules(&mut board, ASSIMILATION_REQUIRED_TICKS, 5, DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE);
         assert_eq!(r.promoted_cores, 0);
         assert_eq!(board.cells[c1].assimilation_ticks(), tick);
         assert_eq!(board.cells[c2].assimilation_ticks(), tick);
@@ -638,7 +638,7 @@ fn natural_assimilation_progresses_across_connected_cluster_and_resets_on_cut() 
 
     // 連結の中継点 c1 が奪われると、切り離された c2, c3 は同化カウントが 0 にリセットされる
     board.cells[c1].faction_id = 2;
-    run_board_tick(&mut board);
+    run_board_tick_with_rules(&mut board, ASSIMILATION_REQUIRED_TICKS, 5, DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE);
     assert_eq!(board.cells[c2].assimilation_ticks(), 0);
     assert_eq!(board.cells[c3].assimilation_ticks(), 0);
 
@@ -646,13 +646,13 @@ fn natural_assimilation_progresses_across_connected_cluster_and_resets_on_cut() 
     board.cells[c1].faction_id = 1;
     board.cells[c1].set_assimilation_ticks(0);
     for tick in 1..=9 {
-        let r = run_board_tick(&mut board);
+        let r = run_board_tick_with_rules(&mut board, ASSIMILATION_REQUIRED_TICKS, 5, DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE);
         assert_eq!(r.promoted_cores, 0);
         for idx in [c1, c2, c3] {
             assert_eq!(board.cells[idx].assimilation_ticks(), tick);
         }
     }
-    let r10 = run_board_tick(&mut board);
+    let r10 = run_board_tick_with_rules(&mut board, ASSIMILATION_REQUIRED_TICKS, 5, DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE);
     assert_eq!(r10.promoted_cores, 3);
     for idx in [c1, c2, c3] {
         assert!(board.cells[idx].is_core());
@@ -1096,7 +1096,7 @@ fn encirclement_captures_isolated_non_core_cluster_after_required_ticks() {
     }
     // 勢力1 の旧中核履歴を target_a に残しておく（陥落時に中核復活することを確認）
     board.cells[target_a].old_core_faction = 1;
-    board.cells[target_a].set_old_core_ttl(10);
+    board.cells[target_a].set_old_core_ttl(DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS + 1);
     board.set_painter_in_place(10, 10, 99);
     board.set_painter_in_place(11, 10, 88);
     let _ = board.take_painter_dirty_chunks();
@@ -1115,10 +1115,10 @@ fn encirclement_captures_isolated_non_core_cluster_after_required_ticks() {
         assert_eq!(board.cell_encirclement.get(&target_b).map(|e| e.ticks), Some(t));
     }
 
-    // 5 Tick 目: 勢力1 へ陥落し、代表色・層数1・塗りプレイヤー0・旧中核復活が適用される
-    let r5 = run_board_tick_with_encirclement(&mut board, 10, 5, 50, DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS, &wars, &colors);
-    assert_eq!(r5.encircled_captures, 2);
-    assert!(r5.encirclement_changed);
+    // 陥落 Tick: 勢力1 へ陥落し、代表色・層数1・塗りプレイヤー0・旧中核復活が適用される
+    let capture_report = run_board_tick_with_encirclement(&mut board, 10, 5, 50, DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS, &wars, &colors);
+    assert_eq!(capture_report.encircled_captures, 2);
+    assert!(capture_report.encirclement_changed);
     assert!(board.cell_encirclement.is_empty());
     assert_eq!(board.cells[target_a].faction_id, 1);
     assert_eq!(board.cells[target_a].color_id, 3);
@@ -1130,10 +1130,10 @@ fn encirclement_captures_isolated_non_core_cluster_after_required_ticks() {
     assert!(!board.cells[target_b].is_core());
     assert_eq!(board.painter_at(10, 10), 0);
     assert_eq!(board.painter_at(11, 10), 0);
-    assert_eq!(r5.encirclement_capture_details.len(), 1);
-    assert_eq!(r5.encirclement_capture_details[0].victim_faction_id, 2);
-    assert_eq!(r5.encirclement_capture_details[0].capturing_faction_id, 1);
-    assert_eq!(r5.encirclement_capture_details[0].coords.len(), 2);
+    assert_eq!(capture_report.encirclement_capture_details.len(), 1);
+    assert_eq!(capture_report.encirclement_capture_details[0].victim_faction_id, 2);
+    assert_eq!(capture_report.encirclement_capture_details[0].capturing_faction_id, 1);
+    assert_eq!(capture_report.encirclement_capture_details[0].coords.len(), 2);
 }
 
 #[test]

@@ -1272,7 +1272,7 @@ async fn admin_trigger_tick_checks_auth_and_phase_and_executes_when_active() {
 #[tokio::test]
 async fn admin_update_rules_config_validates_encirclement_capture_ticks() {
     let mut rules = crate::board::GameRulesConfig::default();
-    assert_eq!(rules.encirclement_capture_ticks, 5);
+    assert_eq!(rules.encirclement_capture_ticks, 10);
     assert!(rules.validate().is_ok());
 
     rules.encirclement_capture_ticks = 0;
