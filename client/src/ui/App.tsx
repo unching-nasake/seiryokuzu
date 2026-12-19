@@ -1986,6 +1986,10 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         myFaction={myFaction}
         diplomacy={diplomacy}
         diplomacyLoaded={diplomacyLoaded}
+        onOpenAlliance={() => {
+          setFactionInitialTab('alliance');
+          setModal('faction');
+        }}
         factionInitialTab={factionInitialTab}
         wsConnected={wsConnected}
         boardWidth={boardWidth}

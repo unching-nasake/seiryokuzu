@@ -69,6 +69,7 @@ export interface GameModalsHostProps {
   myFaction: FactionSummary | undefined;
   diplomacy: DiplomacyState;
   diplomacyLoaded?: boolean;
+  onOpenAlliance: () => void;
   factionInitialTab: FactionModalTab | undefined;
   wsConnected: boolean;
   boardWidth: number;
@@ -209,6 +210,7 @@ export function GameModalsHost({
   myFaction,
   diplomacy,
   diplomacyLoaded = true,
+  onOpenAlliance,
   factionInitialTab,
   wsConnected,
   boardWidth,
@@ -601,6 +603,7 @@ export function GameModalsHost({
       )}
       {modal === 'notifications' && (
         <LazyNotificationsModal
+          onOpenAlliance={onOpenAlliance}
           user={user}
           factions={factions}
           diplomacy={diplomacy}

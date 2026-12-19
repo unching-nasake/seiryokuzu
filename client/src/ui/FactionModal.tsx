@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { useModalFocusTrap } from './useModalFocusTrap';
-import { campaignStats, pendingDiplomacy, warCount } from '../shared/diplomacy';
+import { campaignStats, incomingAllianceRequests, pendingDiplomacy, warCount } from '../shared/diplomacy';
 import { Campaigns } from './modals/Campaigns';
 import { AlliancePanel } from './modals/AlliancePanel';
 import { FactionCessionTab, FactionWarTab } from './modals/FactionDiplomacyTabs';
@@ -331,6 +331,8 @@ export function FactionModal({
     (p) => p.to_faction_id === myFactionId
   );
   const pending = pendingDiplomacy(diplomacy, myFactionId);
+  const allianceCount = (canManageWar ? pending.invites : 0) +
+    (!isPhaseLocked && (isLeader || isVice) ? incomingAllianceRequests(diplomacy, myFactionId).length : 0);
   const warActions = incomingProposals.length + pending.campaigns.length;
   const outgoingProposals = diplomacy.ceasefire_proposals.filter(
     (p) => p.from_faction_id === myFactionId
@@ -597,7 +599,7 @@ export function FactionModal({
               </button>
               <button type="button" class={`btn btn-sm ${factionTab === 'alliance' ? 'btn-primary' : ''}`}
                 onClick={() => setFactionTab('alliance')}>同盟
-                {canManageWar && pending.invites > 0 && <span class="nav-badge">{pending.invites}</span>}
+                {allianceCount > 0 && <span class="nav-badge">{allianceCount}</span>}
               </button>
               {canManageWar && (
                 <button

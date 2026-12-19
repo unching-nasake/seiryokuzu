@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { incomingAllianceRequests } from '../../shared/diplomacy';
 import { api } from '../../shared/api';
 import { Alliance, AllianceAction, DiplomacyState, FactionSummary, PALETTE_HEX } from '../../shared/protocol';
 import { ColorPaletteGrid } from '../ColorPaletteGrid';
@@ -160,7 +161,7 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
     if (members.has(w.faction_a)) opponents.add(w.faction_b);
     if (members.has(w.faction_b)) opponents.add(w.faction_a);
   }
-  const received = mine.members[0] === fid ? requests.filter(r => r.alliance_id === mine.id) : [];
+  const received = incomingAllianceRequests(diplomacy, fid);
   for (const r of received) taken.add(r.faction_id);
   const outgoing = invites.filter(i => i.alliance_id === mine.id);
   const cannotInvite = disabled || full(mine) || outgoing.length >= INVITE_LIMIT;
