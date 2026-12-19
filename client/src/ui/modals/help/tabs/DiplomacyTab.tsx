@@ -51,7 +51,8 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
       <div class="help-section">
         <h3>同盟と参戦</h3>
         <ul>
-          <li>「勢力」から同盟を設立するか、盟主からの招待を受けて加盟します。所属は一勢力につき一同盟です。{rulesCfg?.alliance_max_members ? `加盟は盟主を含めて最大${rulesCfg.alliance_max_members}勢力です。` : '加盟勢力数に上限はありません。'}交戦相手と同じ同盟には入れません。</li>
+          <li>「勢力」→「同盟」で同盟を設立するか、招待の承諾・加盟申請の承認で加盟します。所属は一勢力につき一同盟です。{rulesCfg?.alliance_max_members ? `加盟は盟主を含めて最大${rulesCfg.alliance_max_members}勢力です。` : '加盟勢力数に上限はありません。'}交戦相手と同じ同盟には入れません。</li>
+          <li>未加盟勢力の勢力主・副主が申請・取り下げを、盟主勢力の勢力主・副主が承認・却下を行えます。申請は1勢力1件、同盟側は10件までです。加盟枠は予約されません。</li>
           <li>盟主勢力の勢力主・副主は同盟名と色を変更したり、盟主を委譲したりできます。盟主が脱退した場合、加盟順で次の勢力が引き継ぎます。</li>
           {!!rulesCfg?.alliance_rejoin_cooldown_ticks && <li>自主脱退した勢力と同盟を解散した盟主勢力は{rulesCfg.alliance_rejoin_cooldown_ticks} Tickの間、同盟の設立・加盟ができません。除名された勢力や、解散時に盟主以外だった勢力に待機期間はありません。</li>}
           <li>同盟国が攻撃されると自動参戦します。停戦中の相手との交戦だけは見送り、停戦期間が終わっても防衛戦が続いていれば自動で参戦します。</li>

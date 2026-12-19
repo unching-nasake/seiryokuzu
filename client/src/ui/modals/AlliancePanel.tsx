@@ -78,16 +78,20 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
     if (w.faction_b === fid) enemies.add(w.faction_a);
   }
   const [target, setTarget] = useState(0);
+  const [destination, setDestination] = useState(0);
   const alliances = diplomacy.alliances ?? [];
   const mine = alliances.find(a => a.members.includes(fid));
   const invites = diplomacy.alliance_invites ?? [];
+  const requests = diplomacy.alliance_requests ?? [];
+  const unavailable = locked ? '現在は同盟操作ができません' : busy ? '処理中です'
+    : !diplomacy.alliance_generation ? '同盟情報を再取得してください' : '';
   const map = new Map(factions.map(f => [f.id, f]));
   const disabled = locked || busy;
   const act = async (action: AllianceAction, warning?: string) => {
     if (disabled || !manage || (warning && !window.confirm(warning))) return;
     setBusy(true);
     try {
-      await api.changeAlliance(action, { logout_id: logoutId, faction_id: fid });
+      await api.changeAlliance(action, { logout_id: logoutId, faction_id: fid }, diplomacy.alliance_generation);
       setTarget(0);
       onToast('同盟情報を更新しました', 'success');
     } catch (err) {
@@ -113,9 +117,34 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
   });
   if (invitesOnly) return <>{incoming}</>;
   if (!mine) {
+    const pending = requests.find(r => r.faction_id === fid);
+    const selected = alliances.find(a => a.id === (pending?.alliance_id ?? destination));
+    const reason = unavailable || (!selected ? (alliances.length ? '申請先を選んでください' : '申請できる同盟がありません')
+      : invites.some(i => i.faction_id === fid && i.alliance_id === selected.id) ? '招待が届いています。招待から加盟してください'
+      : remaining > 0 ? `再加盟まであと${remaining} Tick` : full(selected) ? '加盟上限に達しています'
+      : selected.members.some(id => enemies.has(id)) ? '交戦相手が加盟しています' : '');
     return <>
       <div class="section-title">同盟未加盟</div>
       {incoming}
+      <div class="section-title">同盟への加盟申請</div>
+      {!manage && <p>申請・取り下げは勢力主・副主が行えます。</p>}
+      {pending ? <div class="notif-card">
+        <b>{selected?.name ?? '同盟'} に申請中</b>
+        <p>他の同盟に加盟するか、自ら同盟を設立すると申請は取り消されます。</p>
+        {manage && <button class="btn" disabled={!!unavailable}
+          onClick={() => act({action:'withdraw', request_id:pending.id})}>取り下げ</button>}
+        {manage && unavailable && <p>{unavailable}</p>}
+      </div> : manage && <>
+        <select aria-label="加盟申請先" value={selected?.id ?? 0} disabled={disabled || !alliances.length}
+          onInput={e => setDestination(Number(e.currentTarget.value))}>
+          <option value={0}>申請先を選択</option>
+          {alliances.map(a => <option key={a.id} value={a.id}>{a.name}（{a.members.length}勢力）</option>)}
+        </select>{' '}
+        <button class="btn" disabled={!!reason} onClick={() => selected && act({action:'apply', alliance_id:selected.id},
+          `「${selected.name}」に加盟申請しますか？承認されると加盟し、同盟国が侵略されると自動参戦して設立保護が解除されます。`)}>加盟申請</button>
+        {reason && <p>{reason}</p>}
+        <p class="muted-note">申請は1件まで。加盟枠は予約されません。</p>
+      </>}
       {manage && <>
         <div class="section-title">同盟を設立</div>
         {remaining > 0 && <p>同盟の設立・加盟まであと{remaining} Tickです。</p>}
@@ -126,13 +155,16 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
   const leader = manage && mine.members[0] === fid;
   const taken = new Set([...alliances.flatMap(a => a.members), ...invites.map(i => i.faction_id)]);
   const members = new Set(mine.members);
+  const opponents = new Set<number>();
   for (const w of diplomacy.wars) {
-    if (members.has(w.faction_a)) taken.add(w.faction_b);
-    if (members.has(w.faction_b)) taken.add(w.faction_a);
+    if (members.has(w.faction_a)) opponents.add(w.faction_b);
+    if (members.has(w.faction_b)) opponents.add(w.faction_a);
   }
+  const received = mine.members[0] === fid ? requests.filter(r => r.alliance_id === mine.id) : [];
+  for (const r of received) taken.add(r.faction_id);
   const outgoing = invites.filter(i => i.alliance_id === mine.id);
   const cannotInvite = disabled || full(mine) || outgoing.length >= INVITE_LIMIT;
-  const candidates = factions.filter(f => !taken.has(f.id));
+  const candidates = factions.filter(f => !taken.has(f.id) && !opponents.has(f.id));
   const validTarget = candidates.some(f => f.id === target);
   const alliance_id = mine.id;
   const cooldown = diplomacy.alliance_rejoin_cooldown_ticks ?? 0;
@@ -154,6 +186,24 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
       {leader && id !== fid && <button class="btn btn-sm" disabled={disabled}
         onClick={() => act({action:'remove', alliance_id, faction_id:id}, map.get(id)?.name + 'を除名しますか？' + warning)}>除名</button>}
     </div>)}
+    {received.length > 0 && <>
+      <div class="section-title">加盟申請（{received.length} / 10件）</div>
+      <p>{leader ? '申請中の勢力は招待せず、ここで承認してください。' : '承認・却下は盟主勢力の勢力主・副主が行えます。'}</p>
+      {received.map(r => {
+        const reason = unavailable || (full(mine) ? '加盟上限に達しています'
+          : opponents.has(r.faction_id) ? '同盟員と交戦中です' : '');
+        return <div key={r.id} class="notif-card">
+          <FactionLabel factionId={r.faction_id} factionMap={map} />
+          {leader && <>
+            <button class="btn btn-primary" disabled={!!reason}
+              onClick={() => act({action:'review', request_id:r.id, approve:true})}>承認</button>{' '}
+            <button class="btn" disabled={!!unavailable}
+              onClick={() => act({action:'review', request_id:r.id, approve:false})}>却下</button>
+            {reason && <p>{reason}</p>}
+          </>}
+        </div>;
+      })}
+    </>}
     {leader && <>
       <div class="section-title">勢力を招待</div>
       <p class="muted-note">未処理の招待 {outgoing.length} / {INVITE_LIMIT} 件（残り{Math.max(0, INVITE_LIMIT - outgoing.length)}件）</p>

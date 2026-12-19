@@ -3816,3 +3816,170 @@ async fn get_diplomacy_auth_aligns_season_with_session_snapshot_across_season_ro
     assert_eq!(json["viewer_faction_id"], 0);
     assert_eq!(json["alliances"].as_array().unwrap().len(), 0);
 }
+
+async fn alliance_fixture() -> (Arc<AppState>, SocketAddr, String) {
+    let (state, addr) = two_leaders().await;
+    insert_test_user(&state.pool, "tok_z", "tok_z").await;
+    let response = create_faction(
+        ConnectInfo(addr), State(state.clone()), auth_headers("tok_z"),
+        Json(CreateFactionPayload { name: "tok_z".into(), color_id: 3, x: Some(1), y: Some(3), expected_ap_cost: None }),
+    ).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    sqlx::query("INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'同盟',1)")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,1)")
+        .execute(&state.pool).await.unwrap();
+    let generation = state.current_entity_generation().await.unwrap();
+    (state, addr, generation)
+}
+
+fn alliance_op(state: &Arc<AppState>, addr: SocketAddr, generation: &str, token: &str, action: AllianceAction)
+    -> impl std::future::Future<Output = Response> + 'static
+{
+    // 別の利用者の操作を同一IPの連打として扱わない。
+    let addr = match token {
+        "tok_y" => "127.0.0.2:12345".parse().unwrap(),
+        "tok_z" => "127.0.0.3:12345".parse().unwrap(),
+        _ => addr,
+    };
+    let mut headers = auth_headers(token);
+    headers.insert("x-alliance-generation", generation.parse().unwrap());
+    change_alliance(ConnectInfo(addr), State(state.clone()), headers, Json(action))
+}
+
+async fn pending_alliance_count(state: &AppState) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM alliance_requests").fetch_one(&state.pool).await.unwrap()
+}
+
+#[tokio::test]
+async fn alliance_requests_follow_current_leader_and_allow_reapplication() {
+    use AllianceAction::*;
+    let (state, addr, generation) = alliance_fixture().await;
+    let run = |t, a| alliance_op(&state, addr, &generation, t, a);
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+        .execute(&state.pool).await.unwrap();
+    assert_eq!(run("tok_y", Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", Invite { alliance_id: 1, faction_id: 2 }).await.status(), StatusCode::CONFLICT);
+    assert_eq!(run("tok_z", Review { request_id: 1, approve: true }).await.status(), StatusCode::FORBIDDEN);
+    for (headers, count) in [(auth_headers("tok_z"), 0), (HeaderMap::new(), 0),
+                             (auth_headers("tok_x"), 1), (auth_headers("tok_y"), 1)] {
+        let response = get_diplomacy(ConnectInfo(addr), State(state.clone()), headers).await;
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(data["alliance_requests"].as_array().unwrap().len(), count);
+        if count == 1 { assert_eq!(data["alliance_generation"], generation); }
+    }
+    assert_eq!(run("tok_x", Transfer { alliance_id: 1, faction_id: 3 }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", Review { request_id: 1, approve: true }).await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(run("tok_z", Review { request_id: 1, approve: false }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Withdraw { request_id: 2 }).await.status(), StatusCode::OK);
+    assert_eq!(pending_alliance_count(&state).await, 0);
+    assert_eq!(run("tok_z", Invite { alliance_id: 1, faction_id: 2 }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Apply { alliance_id: 1 }).await.status(), StatusCode::CONFLICT);
+    assert_eq!(pending_alliance_count(&state).await, 0);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM user_notifications WHERE title LIKE '同盟加盟申請%'")
+        .fetch_one(&state.pool).await.unwrap(), 4);
+}
+
+#[tokio::test]
+async fn alliance_approval_rechecks_generation_role_war_and_cooldown() {
+    use AllianceAction::*;
+    let (state, addr, generation) = alliance_fixture().await;
+    let run = |t, a| alliance_op(&state, addr, &generation, t, a);
+    let approve = || run("tok_x", Review { request_id: 1, approve: true });
+    assert_eq!(run("tok_y", Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
+    for (setup, undo, status) in [
+        ("UPDATE factions SET leader_user_id=3 WHERE id=1", "UPDATE factions SET leader_user_id=1 WHERE id=1", StatusCode::FORBIDDEN),
+        ("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'2026')", "DELETE FROM diplomacy_wars", StatusCode::CONFLICT),
+        ("INSERT INTO alliance_cooldowns VALUES(1,2,3)", "DELETE FROM alliance_cooldowns", StatusCode::CONFLICT),
+    ] {
+        sqlx::query(setup).execute(&state.pool).await.unwrap();
+        assert_eq!(approve().await.status(), status);
+        assert_eq!(pending_alliance_count(&state).await, 1);
+        sqlx::query(undo).execute(&state.pool).await.unwrap();
+    }
+    state.map_generation.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(approve().await.status(), StatusCode::CONFLICT);
+    assert_eq!(pending_alliance_count(&state).await, 1);
+}
+
+#[tokio::test]
+async fn alliance_approval_and_withdrawal_are_serialized_in_both_orders() {
+    use AllianceAction::*;
+    for approve_first in [true, false] {
+        let (state, addr, generation) = alliance_fixture().await;
+        let run = |t, a| alliance_op(&state, addr, &generation, t, a);
+        assert_eq!(run("tok_y", Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
+        let guard = state.action_mutex.lock().await;
+        let approve = run("tok_x", Review { request_id: 1, approve: true });
+        let withdraw = run("tok_y", Withdraw { request_id: 1 });
+        let (first, second) = if approve_first { (approve, withdraw) } else { (withdraw, approve) };
+        tokio::pin!(first, second);
+        // 取得待ちを順に確認してから解放し、FIFO の順序を固定する。
+        for mut operation in [first.as_mut(), second.as_mut()] {
+            tokio::select! {
+                biased;
+                _ = state.action_mutex.wait_for_lock_attempt() => {}
+                _ = &mut operation => panic!("排他前に操作が終了"),
+            }
+        }
+        drop(guard);
+        let (winner, loser) = tokio::join!(first, second);
+        assert_eq!(winner.status(), StatusCode::OK);
+        assert_eq!(loser.status(), StatusCode::CONFLICT);
+        assert_eq!(pending_alliance_count(&state).await, 0);
+        assert_eq!(sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM alliance_members WHERE faction_id=2)")
+            .fetch_one(&state.pool).await.unwrap(), approve_first);
+    }
+}
+
+#[tokio::test]
+async fn alliance_requests_do_not_reserve_last_seat() {
+    use AllianceAction::*;
+    let (state, addr, generation) = alliance_fixture().await;
+    let run = |t, a| alliance_op(&state, addr, &generation, t, a);
+    state.game_rules.write().alliance_max_members = 2;
+    for token in ["tok_y", "tok_z"] {
+        assert_eq!(run(token, Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
+    }
+    assert_eq!(run("tok_x", Review { request_id: 2, approve: true }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", Review { request_id: 1, approve: true }).await.status(), StatusCode::CONFLICT);
+    assert_eq!(pending_alliance_count(&state).await, 1);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT faction_id FROM alliance_requests").fetch_one(&state.pool).await.unwrap(), 2);
+}
+
+#[tokio::test]
+async fn alliance_creation_or_accepting_another_invite_clears_pending_items() {
+    use AllianceAction::*;
+    for create in [true, false] {
+        let (state, addr, generation) = alliance_fixture().await;
+        let run = |t, a| alliance_op(&state, addr, &generation, t, a);
+        assert_eq!(run("tok_z", Create { name: "別".into(), color_id: 2 }).await.status(), StatusCode::OK);
+        assert_eq!(run("tok_y", Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
+        assert_eq!(run("tok_y", Apply { alliance_id: 2 }).await.status(), StatusCode::CONFLICT);
+        assert_eq!(run("tok_z", Invite { alliance_id: 2, faction_id: 2 }).await.status(), StatusCode::OK);
+        let action = if create { Create { name: "新".into(), color_id: 3 } } else { Respond { invite_id: 1, accept: true } };
+        assert_eq!(run("tok_y", action).await.status(), StatusCode::OK);
+        assert_eq!(pending_alliance_count(&state).await, 0);
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM alliance_invites").fetch_one(&state.pool).await.unwrap(), 0);
+    }
+}
+
+#[tokio::test]
+async fn alliance_request_limit_and_disband_cleanup() {
+    use AllianceAction::*;
+    let (state, addr, generation) = alliance_fixture().await;
+    let run = |t, a| alliance_op(&state, addr, &generation, t, a);
+    for id in 3..13 {
+        sqlx::query("INSERT INTO alliance_requests(season_id,alliance_id,faction_id) VALUES(1,1,?)")
+            .bind(id).execute(&state.pool).await.unwrap();
+    }
+    assert_eq!(run("tok_y", Apply { alliance_id: 1 }).await.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(pending_alliance_count(&state).await, 10);
+    sqlx::query("DELETE FROM factions WHERE id=3").execute(&state.pool).await.unwrap();
+    assert_eq!(pending_alliance_count(&state).await, 9);
+    assert_eq!(run("tok_y", Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", Disband { alliance_id: 1 }).await.status(), StatusCode::OK);
+    assert_eq!(pending_alliance_count(&state).await, 0);
+}

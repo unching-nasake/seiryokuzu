@@ -186,6 +186,7 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
                     HeaderName::from_static("x-admin-token"),
                     HeaderName::from_static("x-logout-id"),
                     HeaderName::from_static("x-expected-faction-id"),
+                    HeaderName::from_static("x-alliance-generation"),
                     HeaderName::from_static("x-expected-user-id"),
                     HeaderName::from_static("x-expected-request-id"),
                     HeaderName::from_static("x-confirmed-names"),

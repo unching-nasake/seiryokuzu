@@ -54,7 +54,7 @@ pub async fn get_diplomacy(
         None
     };
 
-    let (public_data, resolved_uid, caller_fid, mut remaining_ticks, invites, cession_rows) =
+    let (public_data, resolved_uid, caller_fid, mut remaining_ticks, invites, requests, generation, cession_rows) =
         if let Some((_lifecycle_guard, locked_season_id, uid, mut tx)) = auth_tx_and_uid {
             season_id = locked_season_id;
             let data = match load_diplomacy_public_in_tx(&mut tx, season_id).await {
@@ -66,6 +66,14 @@ pub async fn get_diplomacy(
                     Ok(d) => d,
                     Err(e) => return api_internal_err("ユーザー勢力と同盟情報の取得失敗", e),
                 };
+            let generation = match state.current_entity_generation_in_executor(&mut *tx).await {
+                Ok(g) => g,
+                Err(e) => return api_internal_err("盤面世代の取得失敗", e),
+            };
+            let requests = match super::alliances::visible_requests(&mut tx, season_id, caller_fid).await {
+                Ok(r) => r,
+                Err(e) => return api_internal_err("同盟加盟申請の取得失敗", e),
+            };
             let cession_rows = if caller_fid > 0 {
                 match sqlx::query(
                     "SELECT id, from_faction_id, to_faction_id, direction, mode, cell_count, core_count, bbox_json, created_at FROM cession_proposals WHERE season_id = ? AND (from_faction_id = ? OR to_faction_id = ?) ORDER BY id DESC",
@@ -85,7 +93,7 @@ pub async fn get_diplomacy(
             if let Err(e) = tx.commit().await {
                 return api_internal_err("外交情報読み取り終了失敗", e);
             }
-            (data, Some(uid), caller_fid, remaining_ticks, invites, cession_rows)
+            (data, Some(uid), caller_fid, remaining_ticks, invites, requests, Some(generation), cession_rows)
         } else {
             let data = if let Ok(cached) = state.read_diplomacy_cache(season_id, DIPLOMACY_CACHE_TTL) {
                 cached
@@ -117,7 +125,7 @@ pub async fn get_diplomacy(
                     }
                 }
             };
-            (data, None, 0, 0, Vec::new(), Vec::new())
+            (data, None, 0, 0, Vec::new(), Vec::new(), None, Vec::new())
         };
     if state.current_game_rules().alliance_rejoin_cooldown_ticks == 0 {
         remaining_ticks = 0;
@@ -150,6 +158,8 @@ pub async fn get_diplomacy(
         "campaigns": &public_data.campaigns,
         "alliances": &public_data.alliances,
         "alliance_invites": invites,
+        "alliance_requests": requests,
+        "alliance_generation": generation,
         "alliance_max_members": state.current_game_rules().alliance_max_members,
         "alliance_rejoin_cooldown_ticks": state.current_game_rules().alliance_rejoin_cooldown_ticks,
         "alliance_rejoin_remaining_ticks": remaining_ticks,

@@ -104,6 +104,11 @@ impl ActionMutex {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) async fn wait_for_lock_attempt(&self) {
+        self.lock_attempted.notified().await;
+    }
+
     pub fn idle_generation(&self) -> Option<u64> {
         let _guard = self.inner.try_lock().ok()?;
         Some(self.generation.load(Ordering::Relaxed))

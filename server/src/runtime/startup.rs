@@ -1063,6 +1063,7 @@ pub(super) async fn has_persistent_db_data(pool: &sqlx::SqlitePool) -> Result<bo
             OR EXISTS(SELECT 1 FROM alliances)
             OR EXISTS(SELECT 1 FROM alliance_members)
             OR EXISTS(SELECT 1 FROM alliance_invites)
+            OR EXISTS(SELECT 1 FROM alliance_requests)
             OR EXISTS(SELECT 1 FROM alliance_cooldowns)
             OR EXISTS(SELECT 1 FROM campaigns)
             OR EXISTS(SELECT 1 FROM war_members)

@@ -818,6 +818,9 @@ export interface Alliance {
 }
 
 export type AllianceAction =
+  | { action: 'apply'; alliance_id: number }
+  | { action: 'review'; request_id: number; approve: boolean }
+  | { action: 'withdraw'; request_id: number }
   | { action: 'create'; name: string; color_id: number }
   | { action: 'update'; alliance_id: number; name?: string; expected_name?: string;
       color_id?: number; expected_color_id?: number }
@@ -861,6 +864,8 @@ export interface DiplomacyState {
   alliance_max_members?: number;
   alliance_rejoin_cooldown_ticks?: number;
   alliance_rejoin_remaining_ticks?: number;
+  alliance_generation?: string | null;
+  alliance_requests?: { id: number; alliance_id: number; faction_id: number }[];
   alliance_invites?: { id: number; alliance_id: number; faction_id: number }[];
   wars: WarEntry[];
   ceasefire_proposals: CeasefireProposal[];

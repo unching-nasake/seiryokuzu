@@ -43,7 +43,7 @@ async fn validate_existing_db_structure(
     version: i64,
 ) -> Result<(), sqlx::Error> {
     let existing_objects: std::collections::HashSet<(String, String)> = sqlx::query_as(
-        "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view')",
+        "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view', 'trigger')",
     )
     .fetch_all(&mut *conn)
     .await?
@@ -86,6 +86,14 @@ async fn validate_existing_db_structure(
         missing.push("table:admin_ap_grant_ops".to_string());
     }
 
+    if version >= 16 {
+        for (kind, name) in [("table", "alliance_requests"), ("trigger", "remove_applicant"),
+                             ("trigger", "remove_alliance_requests")] {
+            if !existing_objects.contains(&(kind.to_string(), name.to_string())) {
+                missing.push(format!("{kind}:{name}"));
+            }
+        }
+    }
     if !missing.is_empty() {
         return Err(sqlx::Error::Protocol(format!(
             "DBの必須構造が不足しています (user_version={version}, missing={})。SEIRYOKUZU_DB_PATH に正常なDBまたは新規DBのパスを指定してください",
@@ -144,6 +152,11 @@ async fn validate_existing_db_structure(
     }
     if version >= 15 {
         required_columns.push(("season_map_meta", "max_lake_area_pct"));
+    }
+    if version >= 16 {
+        for column in ["id", "season_id", "alliance_id", "faction_id"] {
+            required_columns.push(("alliance_requests", column));
+        }
     }
     let mut columns_by_table = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (table, column) in required_columns {
@@ -235,6 +248,7 @@ const PERSISTENT_DATA_TABLES: &[&str] = &[
     "cession_proposals",
     "push_subscriptions",
     "user_notifications",
+    "alliance_requests",
     "alliances",
     "alliance_members",
     "alliance_invites",
@@ -373,7 +387,7 @@ const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offer
          END";
 
 // 従来の未採番DBは user_version = 0。
-pub(super) const SCHEMA_VERSION: i64 = 15;
+pub(super) const SCHEMA_VERSION: i64 = 16;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -624,6 +638,22 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         if !exists {
             sqlx::query("ALTER TABLE season_map_meta ADD COLUMN max_lake_area_pct INTEGER NOT NULL DEFAULT 5")
                 .execute(&mut *conn).await?;
+        }
+    }
+    if version < 16 {
+        for sql in [
+            "CREATE TABLE IF NOT EXISTS alliance_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, season_id INTEGER NOT NULL,
+                alliance_id INTEGER NOT NULL, faction_id INTEGER NOT NULL, UNIQUE(season_id,faction_id))",
+            "CREATE INDEX IF NOT EXISTS idx_alliance_requests ON alliance_requests(alliance_id,id)",
+            "CREATE TRIGGER IF NOT EXISTS remove_applicant AFTER DELETE ON factions BEGIN
+                DELETE FROM alliance_requests WHERE season_id=OLD.season_id AND faction_id=OLD.id;
+             END",
+            "CREATE TRIGGER IF NOT EXISTS remove_alliance_requests AFTER DELETE ON alliances BEGIN
+                DELETE FROM alliance_requests WHERE alliance_id=OLD.id;
+             END",
+        ] {
+            sqlx::query(sql).execute(&mut *conn).await?;
         }
     }
     if version < SCHEMA_VERSION {
