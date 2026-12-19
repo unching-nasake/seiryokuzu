@@ -1337,6 +1337,123 @@ fn generate_terrain_handles_extreme_seeds_tiny_thin_rects_and_zero_island_limit(
     assert_eq!(count_components_8(64, &t).len(), 1);
 }
 
+fn assert_connected_water(w: usize, cells: Vec<usize>) {
+    let mut remaining: std::collections::HashSet<_> = cells.into_iter().collect();
+    let mut stack = vec![*remaining.iter().next().unwrap()];
+    while let Some(i) = stack.pop() {
+        if remaining.remove(&i) {
+            stack.extend([i - w, i + w, i - 1, i + 1]);
+        }
+    }
+    assert!(remaining.is_empty());
+}
+
+// 右端の外海島は縦一列。最後の1マス以外を移せる。
+fn lake_fixture(seed: u64, side: usize, second: bool, channel: bool, donor: usize) -> Vec<usize> {
+    let w = 48;
+    let mut terrain = vec![0; w * 80];
+    let mut owners = vec![0; terrain.len()];
+    for y in 2..76 {
+        for x in 2..41 {
+            let lake = (5..5 + side).contains(&x)
+                && ((5..5 + side).contains(&y) || second && (41..41 + side).contains(&y));
+            if !lake || channel && x == 15 && y != 12 {
+                terrain[y * w + x] = 1;
+                owners[y * w + x] = 1;
+            }
+        }
+    }
+    for y in 3..3 + donor {
+        terrain[y * w + 44] = 1;
+        owners[y * w + 44] = 2;
+    }
+    let before = terrain.clone();
+    let regions = crate::board::compute_sea_region_ids(&terrain, w, 80, |&v| v == 1);
+    let mut sizes = [0; 4];
+    for &id in &regions {
+        sizes[id as usize] += 1;
+    }
+    let land = [0, sizes[0] - donor, donor];
+    let area = [0, land[1] + sizes[2] + sizes[3], donor];
+    islands::place_lake_islands(
+        w,
+        &mut terrain,
+        &owners,
+        &regions,
+        &sizes,
+        &[false, false, true, second],
+        &land,
+        &area,
+        1,
+        &mut StdRng::seed_from_u64(seed),
+    );
+    let added: Vec<_> = (0..terrain.len())
+        .filter(|&i| terrain[i] > before[i])
+        .collect();
+    assert_eq!(terrain.iter().filter(|&&v| v == 1).count(), sizes[0]);
+    assert!(added
+        .iter()
+        .all(|&i| regions[i] == regions[added[0]] && regions[i] > 1));
+    if added.is_empty() {
+        assert_eq!(terrain, before);
+    }
+    if channel {
+        assert_eq!(terrain[12 * w + 15], 0);
+        assert_connected_water(
+            w,
+            (0..terrain.len())
+                .filter(|&i| regions[i] == 2 && terrain[i] == 0)
+                .collect(),
+        );
+    }
+    added
+}
+
+#[test]
+fn lake_island_location_order_and_shape_vary() {
+    use rand::Rng;
+    let mut halves = [false; 2];
+    let mut lakes = [false; 2];
+    let mut shapes = std::collections::HashSet::new();
+    let mut sizes = std::collections::HashSet::new();
+    for seed in 0..512 {
+        let mut rng = StdRng::seed_from_u64(seed);
+        if !rng.gen_bool(0.25) {
+            continue;
+        }
+        let cells = lake_fixture(seed, 20, false, false, 40);
+        assert!((10..=16).contains(&cells.len()));
+        halves[usize::from(cells[0] / 48 >= 15)] = true;
+        sizes.insert(cells.len());
+        shapes.insert(cells.iter().map(|i| i - cells[0]).collect::<Vec<_>>());
+        if rng.gen_bool(0.25) {
+            let both = lake_fixture(seed, 20, true, false, 40);
+            lakes[usize::from(both[0] / 48 >= 41)] = true;
+        }
+        if halves == [true; 2] && lakes == [true; 2] && shapes.len() > 7 && sizes.len() > 1 {
+            return;
+        }
+    }
+    panic!(
+        "配置の偏り: {halves:?}, {lakes:?}, {sizes:?}, {}型",
+        shapes.len()
+    );
+}
+
+#[test]
+fn lake_island_size_channel_and_coast_rollback() {
+    use rand::Rng;
+    let seed = (0..100)
+        .find(|&s| StdRng::seed_from_u64(s).gen_bool(0.25))
+        .unwrap();
+    for (side, range) in [(6, 4..=4), (9, 4..=5), (12, 6..=8), (32, 16..=24)] {
+        assert!(range.contains(&lake_fixture(seed, side, false, false, 40).len()));
+    }
+    assert!(!lake_fixture(seed, 20, false, true, 40).is_empty());
+    assert!(lake_fixture(seed, 20, false, false, 4).is_empty());
+    assert_eq!(lake_fixture(seed, 20, false, false, 5).len(), 4);
+}
+
 #[test]
 fn final_lakes_and_islands_respect_their_budgets() {
     let mut saw_island = false;
@@ -1356,7 +1473,7 @@ fn final_lakes_and_islands_respect_their_budgets() {
             let water = crate::board::compute_sea_region_ids(&t, w, h, |&v| v == 1);
             let mut bodies = vec![0; t.len()];
             let mut area = vec![0];
-            let mut inland = std::collections::HashSet::new();
+            let mut inland = std::collections::HashMap::new();
             for start in 0..t.len() {
                 if t[start] == 0 || bodies[start] != 0 {
                     continue;
@@ -1366,6 +1483,7 @@ fn final_lakes_and_islands_respect_their_budgets() {
                 let mut stack = vec![start];
                 bodies[start] = body;
                 let mut adjacent = std::collections::BTreeSet::new();
+                let mut perimeter = Vec::new();
                 while let Some(i) = stack.pop() {
                     area[body] += 1;
                     for &(dx, dy) in DIRS8 {
@@ -1373,24 +1491,36 @@ fn final_lakes_and_islands_respect_their_budgets() {
                         if t[j] == 1 && bodies[j] == 0 {
                             bodies[j] = body;
                             stack.push(j);
-                        } else if water[j] != 0 && (dx == 0 || dy == 0) {
-                            adjacent.insert(water[j]);
+                        } else if water[j] != 0 {
+                            perimeter.push(j);
+                            if dx == 0 || dy == 0 {
+                                adjacent.insert(water[j]);
+                            }
                         }
                     }
                 }
                 if !adjacent.contains(&1) {
                     assert_eq!(adjacent.len(), 1);
-                    assert_eq!(area[body], 4);
+                    assert!((4..=24).contains(&area[body]));
                     let id = water[start - w];
-                    assert!(id > 1 && inland.insert(id));
-                    for j in [start - w, start, start + w, start + 2 * w] {
-                        for k in j - 1..=j + 2 {
-                            assert!(water[k] == id || bodies[k] == body);
-                        }
-                    }
+                    assert!(id > 1 && inland.insert(id, area[body]).is_none());
+                    assert!(perimeter.iter().all(|&j| water[j] == id));
+                    assert_connected_water(w, perimeter);
                 }
             }
             assert!(area.len() - 2 <= 12);
+            if w == 1000 {
+                let baseline = generate_terrain(&MapGenParams {
+                    max_lake_count: Some(0),
+                    ..params
+                });
+                let components = count_components_8(w, &baseline);
+                assert_eq!(area.iter().sum::<usize>(), components.iter().sum::<usize>());
+                assert_eq!(
+                    area.iter().sum::<usize>() - area.iter().max().unwrap(),
+                    components[1..].iter().sum::<usize>()
+                );
+            }
             let mut lakes = std::collections::BTreeMap::new();
             for (i, &id) in water.iter().enumerate() {
                 if id > 1 {
@@ -1400,8 +1530,10 @@ fn final_lakes_and_islands_respect_their_budgets() {
             }
             assert!(limit.is_none_or(|n| lakes.len() <= n as usize));
             for (&id, &(body, n)) in &lakes {
-                area[body] += n + if inland.contains(&id) { 4 } else { 0 };
-                saw_empty |= !inland.contains(&id) && n >= 36;
+                let island = inland.get(&id).copied().unwrap_or(0);
+                assert!(island <= (n + island) / 8);
+                area[body] += n + island;
+                saw_empty |= island == 0 && n >= 36;
             }
             for &(body, n) in lakes.values() {
                 assert!(n <= area[body] * pct as usize / 100);

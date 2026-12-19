@@ -689,6 +689,92 @@ pub(super) fn prune_non_outer_sea_islands(
     }
 }
 
+type Offset = (isize, isize);
+
+// 上から各行の開始位置と長さ。左に広がる行は前の行と重なる位置から伸ばす。
+const LAKE_SHAPES: &[&[(isize, isize)]] = &[
+    &[(2, 2), (1, 4), (0, 6), (0, 6), (1, 4), (2, 2)],
+    &[(0, 4), (0, 10), (0, 10)],
+    &[(0, 3), (0, 2), (0, 2), (0, 3), (0, 7), (0, 7)],
+];
+
+fn lake_shape(rows: &[(isize, isize)], size: usize, orientation: u8) -> Vec<Offset> {
+    rows.iter()
+        .enumerate()
+        .flat_map(|(y, &(x, len))| {
+            let start = if y == 0 { x } else { x.max(rows[y - 1].0) };
+            (start..x + len)
+                .chain(x..start)
+                .map(move |x| (x, y as isize))
+        })
+        .take(size)
+        .map(|(mut x, mut y)| {
+            if orientation & 1 != 0 {
+                x = -x;
+            }
+            if orientation & 2 != 0 {
+                y = -y;
+            }
+            if orientation & 4 != 0 {
+                (y, x)
+            } else {
+                (x, y)
+            }
+        })
+        .collect()
+}
+
+// 島を通っていた水路はすべてこの水帯を迂回できる。連結性は位置によらず型ごとに確認する。
+fn lake_ring(shape: &[Offset]) -> Option<Vec<Offset>> {
+    let mut ring = std::collections::BTreeSet::new();
+    for &(x, y) in shape {
+        for &(dx, dy) in DIRS8 {
+            let p = (x + dx, y + dy);
+            if !shape.contains(&p) {
+                ring.insert(p);
+            }
+        }
+    }
+    let mut connected = vec![ring.pop_first()?];
+    let mut i = 0;
+    while i < connected.len() {
+        let (x, y) = connected[i];
+        for &(dx, dy) in &DIRS8[..4] {
+            let p = (x + dx, y + dy);
+            if ring.remove(&p) {
+                connected.push(p);
+            }
+        }
+        i += 1;
+    }
+    ring.is_empty().then_some(connected)
+}
+
+// 失敗時は岸の候補順も保ち、同じ岸から小型の島に再挑戦できるようにする。
+fn take_coast(
+    terrain: &mut [u8],
+    w: usize,
+    coast: &mut Vec<usize>,
+    size: usize,
+) -> Result<(), usize> {
+    let mut removed = Vec::with_capacity(size);
+    for k in (0..coast.len()).rev() {
+        let j = coast[k];
+        if super::simple_coast(terrain, w, j) {
+            terrain[j] = 0;
+            removed.push(j);
+            if removed.len() == size {
+                coast.truncate(k);
+                return Ok(());
+            }
+        }
+    }
+    for &j in &removed {
+        terrain[j] = 1;
+    }
+    Err(removed.len())
+}
+
 /// 外海島の岸から同数のマスを移す。湖を持つ島は面積上限を変えないよう対象外。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn place_lake_islands(
@@ -706,15 +792,17 @@ pub(super) fn place_lake_islands(
     if slots == 0 {
         return;
     }
-    // 2×2 の島と周囲1マスの水の輪が同じ湖に収まれば、4近傍の水路は切れない。
-    let mut selected = vec![false; sizes.len()];
-    for id in 2..sizes.len() {
-        selected[id] = kept[id] && sizes[id] >= 36 && rng.gen_bool(0.25);
-    }
-    if !selected.iter().any(|&v| v) {
+    let mut selected: Vec<_> = (2..sizes.len())
+        .filter(|&id| kept[id] && sizes[id] >= 36 && rng.gen_bool(0.25))
+        .collect();
+    if selected.is_empty() {
         return;
     }
-    let mut candidates = Vec::new();
+    selected.shuffle(rng);
+    let mut lakes = vec![None; sizes.len()];
+    for &id in &selected {
+        lakes[id] = Some(Vec::with_capacity(sizes[id]));
+    }
     let mut coast = Vec::new();
     for (i, &id) in regions.iter().enumerate() {
         let body = owners[i] as usize;
@@ -727,40 +815,67 @@ pub(super) fn place_lake_islands(
         {
             coast.push(i);
         }
-        if selected[id as usize]
-            && i % w + 2 < w
-            && i + 2 * w < terrain.len()
-            && [i - w, i, i + w, i + 2 * w]
-                .iter()
-                .all(|&j| regions[j - 1..=j + 2].iter().all(|&v| v == id))
-        {
-            candidates.push(i);
-            selected[id as usize] = false;
+        if let Some(cells) = &mut lakes[id as usize] {
+            cells.push(i);
         }
     }
-    for i in candidates {
-        if slots == 0 {
+    // 外海島の上限緩和は使わず、大陸の半分までに抑える。
+    let mut budget = (land[1] / 2).min(coast.len());
+    let height = terrain.len() / w;
+    let mut positions = Vec::new();
+    for id in selected {
+        if slots == 0 || budget < 4 {
             break;
         }
-        let mut removed = Vec::new();
-        while let Some(j) = coast.pop() {
-            if super::simple_coast(terrain, w, j) {
-                terrain[j] = 0;
-                removed.push(j);
-                if removed.len() == 4 {
-                    break;
+        let range = match sizes[id] {
+            36..=99 => 4..=5,
+            100..=299 => 6..=8,
+            300..=999 => 10..=16,
+            _ => 16..=24,
+        };
+        let target = rng.gen_range(range).min(sizes[id] / 8).min(budget);
+        // 各サイズで1型、最後に2×2も試す。最大22回、走査対象は選んだ湖だけ。
+        for (size, square) in (4..=target).rev().map(|n| (n, false)).chain([(4, true)]) {
+            if size > budget {
+                continue;
+            }
+            let rows: &[_] = if square {
+                &[(0, 2), (0, 2)]
+            } else {
+                LAKE_SHAPES.choose(rng).unwrap()
+            };
+            let shape = lake_shape(rows, size, rng.gen_range(0..8));
+            let Some(ring) = lake_ring(&shape) else {
+                continue;
+            };
+            positions.clear();
+            let (ax, ay) = shape[0];
+            let index = |i: usize, (x, y): Offset| {
+                let x = (i % w).checked_add_signed(x - ax)?;
+                let y = (i / w).checked_add_signed(y - ay)?;
+                (x < w && y < height).then_some(y * w + x)
+            };
+            for &i in lakes[id].as_ref().unwrap() {
+                if shape
+                    .iter()
+                    .chain(&ring)
+                    .all(|&p| index(i, p).is_some_and(|j| regions[j] as usize == id))
+                {
+                    positions.push(i);
                 }
             }
-        }
-        if removed.len() < 4 {
-            for j in removed {
-                terrain[j] = 1;
+            let Some(&i) = positions.choose(rng) else {
+                continue;
+            };
+            if let Err(available) = take_coast(terrain, w, &mut coast, size) {
+                budget = available;
+                continue;
             }
+            for p in shape {
+                terrain[index(i, p).unwrap()] = 1;
+            }
+            slots -= 1;
             break;
         }
-        for j in [i, i + 1, i + w, i + w + 1] {
-            terrain[j] = 1;
-        }
-        slots -= 1;
     }
 }
