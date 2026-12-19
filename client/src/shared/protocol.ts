@@ -336,6 +336,7 @@ export interface UserProfile {
   auto_paint_version?: number;
   permissions: MemberPermissions;
   incoming_join_requests: JoinRequestInfo[];
+  outgoing_join_request_ids?: Record<string, number>;
   outgoing_join_request_faction_ids: number[];
   faction_create_cooldown_ticks?: number;
   /** 同一勢力への参加申請再送禁止期限（キー: faction_id、値: Unix タイムスタンプ秒） */
@@ -817,7 +818,8 @@ export interface Alliance {
 
 export type AllianceAction =
   | { action: 'create'; name: string; color_id: number }
-  | { action: 'update'; alliance_id: number; name: string; color_id: number }
+  | { action: 'update'; alliance_id: number; name?: string; expected_name?: string;
+      color_id?: number; expected_color_id?: number }
   | { action: 'invite' | 'remove' | 'transfer'; alliance_id: number; faction_id: number }
   | { action: 'respond'; invite_id: number; accept: boolean }
   | { action: 'cancel'; invite_id: number }

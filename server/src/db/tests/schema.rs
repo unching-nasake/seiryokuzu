@@ -350,6 +350,27 @@ async fn unrelated_alliance_leave_preserves_joint_war_offer_while_rep_leave_inva
         sqlx::query(sql).execute(&pool).await.unwrap();
     }
 
+    // 未参戦・非代表の離脱では、提案IDも期限も変わらない。
+    for sql in [
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(5,1,'E',5,5,'2026')",
+        "INSERT INTO alliance_members(id,season_id,alliance_id,faction_id) VALUES(30,1,1,5)",
+        "INSERT INTO war_members(war_id,fid,name,seat,attacking,joined) VALUES(1,5,'E',30,1,0)",
+        "DELETE FROM alliance_members WHERE id=30",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    let offer: (i64, i64, i64) = sqlx::query_as(
+        "SELECT id,expires_tick,effective_tick FROM war_offers WHERE war_id=1"
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(offer, (1, 20, 30));
+
+    // 代表が同じでも、交戦ペアの離脱なら失効する。
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM alliance_members WHERE id=11").execute(&mut *tx).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM war_offers")
+        .fetch_one(&mut *tx).await.unwrap(), 0);
+    tx.rollback().await.unwrap();
+
     // 無関係な同盟Zからの離脱では戦争1の提案は消えない
     sqlx::query("DELETE FROM alliance_members WHERE id = 20")
         .execute(&pool)

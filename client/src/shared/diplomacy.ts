@@ -101,10 +101,29 @@ export function hasJoinInvitation(c: Campaign, fid: number, d: DiplomacyState) {
   return defenders.length > 0 && !defenders.some(m => alliance.members.includes(m.id));
 }
 
+export function campaignOpponents(fid: number, diplomacy: Pick<DiplomacyState, 'wars' | 'truces'>) {
+  const inTruce = new Set<number>();
+  for (const pair of diplomacy.truces) {
+    if (pair.faction_a === fid) inTruce.add(pair.faction_b);
+    if (pair.faction_b === fid) inTruce.add(pair.faction_a);
+  }
+  const atWar = new Set<number>();
+  for (const pair of diplomacy.wars) {
+    if (pair.faction_a === fid) atWar.add(pair.faction_b);
+    if (pair.faction_b === fid) atWar.add(pair.faction_a);
+  }
+  return { inTruce, atWar };
+}
+
 export function pendingDiplomacy(d: DiplomacyState, fid: number) {
   const invites = d.alliance_invites?.filter(i => i.faction_id === fid).length ?? 0;
-  const campaigns = (d.campaigns ?? []).filter(c =>
-    c.offers.some(p => p.to === fid) || hasJoinInvitation(c, fid, d));
+  let opponents: ReturnType<typeof campaignOpponents> | undefined;
+  const campaigns = (d.campaigns ?? []).filter(c => {
+    if (c.offers.some(p => p.to === fid)) return true;
+    if (!hasJoinInvitation(c, fid, d)) return false;
+    const { inTruce, atWar } = opponents ??= campaignOpponents(fid, d);
+    return c.members.some(m => !m.attacking && m.alive && m.leader && !inTruce.has(m.id) && !atWar.has(m.id));
+  });
   return { invites, campaigns };
 }
 

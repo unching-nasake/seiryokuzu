@@ -348,10 +348,17 @@ const WAR_ROSTER: &str = "CREATE VIEW war_roster AS SELECT p.*,m.alliance_id,f.i
           LEFT JOIN alliance_members m ON p.seat=m.id
           LEFT JOIN factions f ON f.season_id=c.season_id AND f.id=p.fid";
 
+// 削除後は war_joint から対象ペアが消えるため、離脱する席と交戦ペアを先に照合する。
+const INVALIDATE_LEAVING_PAIR: &str = "CREATE TRIGGER invalidate_leaving_pair BEFORE DELETE ON alliance_members BEGIN
+          DELETE FROM war_offers WHERE war_id IN (
+            SELECT p.war_id FROM war_members p JOIN war_joint j ON j.war_id=p.war_id
+             WHERE p.seat=OLD.id AND p.fid IN (j.faction_a,j.faction_b)
+          );
+         END";
+
 const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offers AFTER DELETE ON alliance_members BEGIN
           DELETE FROM war_offers
-           WHERE war_id IN (SELECT war_id FROM war_members WHERE seat=OLD.id)
-              OR ((sender=OLD.faction_id OR recipient=OLD.faction_id)
+           WHERE ((sender=OLD.faction_id OR recipient=OLD.faction_id)
                   AND NOT EXISTS (
                       SELECT 1 FROM war_joint
                        WHERE war_id=war_offers.war_id
@@ -363,7 +370,7 @@ const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offer
          END";
 
 // 従来の未採番DBは user_version = 0。
-pub(super) const SCHEMA_VERSION: i64 = 13;
+pub(super) const SCHEMA_VERSION: i64 = 14;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -561,7 +568,13 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
                 .await?;
         }
     }
-    if version < 11 {
+    if version < 14 {
+        sqlx::query("DROP TRIGGER IF EXISTS invalidate_leaving_pair")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(INVALIDATE_LEAVING_PAIR)
+            .execute(&mut *conn)
+            .await?;
         sqlx::query("DROP TRIGGER IF EXISTS invalidate_war_offers")
             .execute(&mut *conn)
             .await?;
@@ -1006,6 +1019,7 @@ pub(super) async fn create_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> 
             AND NOT EXISTS(SELECT 1 FROM diplomacy_wars WHERE war_id=OLD.war_id AND attacker_faction_id=OLD.attacker_faction_id);
           DELETE FROM campaigns WHERE id=OLD.war_id AND NOT EXISTS(SELECT 1 FROM diplomacy_wars WHERE war_id=OLD.war_id);
          END",
+        INVALIDATE_LEAVING_PAIR,
         INVALIDATE_WAR_OFFERS_TRIGGER,
     ];
 

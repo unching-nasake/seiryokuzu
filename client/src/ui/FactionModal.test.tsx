@@ -1,6 +1,8 @@
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
+import { JoinFactionConfirmModal, type JoinFactionConfirmModalProps } from './modals/JoinFactionConfirmModal';
+import { AlliancePanel } from './modals/AlliancePanel';
 import { api, ApiError } from '../shared/api';
 import type { FactionDetail } from '../shared/protocol';
 import { FakeDocument } from './testFakeDom';
@@ -18,6 +20,69 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it('取り下げ確認中に同じ勢力への申請が差し替わると、送信せず閉じて再取得する', async () => {
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  const root = doc.body as unknown as Element;
+  const onCancel = vi.fn();
+  const onRefresh = vi.fn(async () => {});
+  const cancel = vi.spyOn(api, 'cancelJoinRequest');
+  const draw = (id: number) => act(async () => {
+    render(h(JoinFactionConfirmModal, {
+      faction: { id: 4, name: '勢力', color_id: 1, join_policy: 1, territory_count: 1, member_count: 1 },
+      user: { id: 3, faction_id: 0, outgoing_join_request_faction_ids: [4], outgoing_join_request_ids: { 4: id } },
+      onCancel, onRefresh, onToast: vi.fn(),
+    } as unknown as JoinFactionConfirmModalProps), root);
+  });
+  try {
+    await draw(11);
+    expect(doc.body.textContent).toContain('申請を取り下げる');
+    await draw(12);
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(onRefresh).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
+  } finally {
+    act(() => render(null, root));
+  }
+});
+
+it('同盟色の更新では入力中の名前だけを保存し、名前の競合時はキャンセルできる', async () => {
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal('window', { confirm });
+  const root = doc.body as unknown as Element;
+  const send = vi.spyOn(api, 'changeAlliance').mockResolvedValue({ ok: true });
+  const draw = (name: string, color_id: number) => act(async () => {
+    render(h(AlliancePanel, {
+      diplomacy: { wars: [], truces: [], ceasefire_proposals: [],
+        alliances: [{ id: 7, name, color_id, members: [1] }] },
+      factions: [], fid: 1, logoutId: 'session', manage: true, locked: false,
+      onRefresh: async () => {}, onToast: vi.fn(),
+    }), root);
+  });
+  const input = () => doc.body.findAll(el => el.tagName === 'INPUT')[0];
+  const save = () => act(async () => {
+    doc.body.findButtons().find(b => b.textContent === '変更を保存')!.click();
+  });
+  try {
+    await draw('元の名前', 1);
+    act(() => input().triggerInput('下書き'));
+    await draw('元の名前', 2);
+    expect(input().value).toBe('下書き');
+    await save();
+    expect(send.mock.calls[0][0]).toEqual({
+      action: 'update', alliance_id: 7, name: '下書き', expected_name: '元の名前',
+    });
+    await draw('別の名前', 2);
+    await save();
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledOnce();
+  } finally {
+    act(() => render(null, root));
+  }
 });
 
 it('勢力詳細の自動更新は409を2回まで再試行し、古い表示を明示して別勢力への遅着を無視する', async () => {

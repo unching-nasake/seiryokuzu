@@ -936,8 +936,9 @@ export function computeNotificationBadgeCount(params: {
     else if (n.actionKind === 'ceasefire_offer') unreadCeasefireAction++;
     else if (n.actionKind === 'cession_offer') unreadCessionAction++;
     else if (pending && n.kind === 'faction' && n.title === '同盟招待') unreadInvites++;
-    else if (pending && ((n.kind === 'war' && n.title === '参戦要請') ||
-      (n.kind === 'ceasefire' && n.title === '一括停戦提案'))) unreadCampaigns++;
+    // 参戦要請は履歴に残るため、現在実行できる戦役だけを pending から数える。
+    else if (pending && n.kind === 'war' && n.title === '参戦要請') continue;
+    else if (pending && n.kind === 'ceasefire' && n.title === '一括停戦提案') unreadCampaigns++;
     else unreadOther++;
   }
   const badgeCount =

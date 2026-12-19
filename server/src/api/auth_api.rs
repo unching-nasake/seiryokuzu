@@ -54,6 +54,7 @@ pub struct UserProfile {
     pub auto_paint_version: u64,
     pub permissions: MemberPermissions,
     pub incoming_join_requests: Vec<JoinRequestInfo>,
+    pub outgoing_join_request_ids: std::collections::BTreeMap<i64, i64>,
     pub outgoing_join_request_faction_ids: Vec<i64>,
     pub faction_create_cooldown_ticks: i64,
     pub join_request_cooldowns: std::collections::BTreeMap<i64, i64>,
@@ -154,6 +155,21 @@ pub(super) fn verify_expected_session_and_faction(
         ));
     }
     Ok(())
+}
+
+pub(super) fn verify_confirmed_actor(
+    headers: &HeaderMap,
+    uid: i64,
+    fid: i64,
+) -> Result<(), Response> {
+    if headers.contains_key("x-expected-user-id") {
+        let expected = headers.get("x-expected-user-id")
+            .and_then(|v| v.to_str().ok()?.parse::<i64>().ok());
+        if expected != Some(uid) || !headers.contains_key("x-logout-id") {
+            return Err(api_err(StatusCode::CONFLICT, "本人情報を再取得してから再確認してください"));
+        }
+    }
+    verify_expected_session_and_faction(headers, fid)
 }
 
 /// 既存の読み取りトランザクション内で任意セッションを解決する（失効済みは匿名扱い、DB障害は 503 を維持）
@@ -295,9 +311,9 @@ pub(super) async fn load_user_profile_in_tx(
         Vec::new()
     };
 
-    let outgoing_join_request_faction_ids = sqlx::query(
+    let outgoing_join_request_ids: std::collections::BTreeMap<i64, i64> = sqlx::query(
         r#"
-        SELECT jr.faction_id
+        SELECT jr.faction_id, jr.id
         FROM faction_join_requests jr
         JOIN factions f ON f.id = jr.faction_id
         WHERE jr.user_id = ? AND f.season_id = ? AND jr.invalidated_reason IS NULL
@@ -309,8 +325,9 @@ pub(super) async fn load_user_profile_in_tx(
     .await
     .map_err(profile_db_error)?
     .into_iter()
-    .map(|r| r.get::<i64, _>("faction_id"))
+    .map(|r| (r.get("faction_id"), r.get("id")))
     .collect();
+    let outgoing_join_request_faction_ids = outgoing_join_request_ids.keys().copied().collect();
 
     let faction_create_cooldown_ticks: i64 = sqlx::query_scalar::<_, i64>(
         "SELECT remaining_ticks FROM faction_create_cooldowns WHERE season_id = ? AND user_id = ?",
@@ -409,6 +426,7 @@ pub(super) async fn load_user_profile_in_tx(
             .map_err(profile_db_error)?.0.version,
         permissions,
         incoming_join_requests,
+        outgoing_join_request_ids,
         outgoing_join_request_faction_ids,
         faction_create_cooldown_ticks,
         join_request_cooldowns,

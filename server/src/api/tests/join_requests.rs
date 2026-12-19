@@ -1276,11 +1276,25 @@ async fn faction_create_and_join_request_tick_cooldowns_respect_rules_and_tick_d
         .status(),
         StatusCode::OK
     );
+    let rid: i64 = sqlx::query_scalar("SELECT id FROM faction_join_requests WHERE user_id = ?")
+        .bind(u_app).fetch_one(&state.pool).await.unwrap();
+    let confirmed = |user: i64, request: i64| {
+        let mut h = auth_headers("tok_tc_app");
+        h.insert("x-logout-id", hash_session_token("logout:tok_tc_app").parse().unwrap());
+        h.insert("x-expected-user-id", user.to_string().parse().unwrap());
+        h.insert("x-expected-faction-id", "0".parse().unwrap());
+        h.insert("x-expected-request-id", request.to_string().parse().unwrap());
+        h
+    };
+    for h in [confirmed(u_app, rid + 1), confirmed(u_app + 1, rid)] {
+        assert_eq!(cancel_join_request(ConnectInfo(addr_for(13)), State(state.clone()), h, Path(fid_a))
+            .await.status(), StatusCode::CONFLICT);
+    }
     assert_eq!(
         cancel_join_request(
             ConnectInfo(addr_for(13)),
             State(state.clone()),
-            auth_headers("tok_tc_app"),
+            confirmed(u_app, rid),
             Path(fid_a),
         )
         .await

@@ -50,6 +50,7 @@ async fn change(
     ensure_active_phase(state.current_phase(), "戦争操作")?;
     let role = fetch_user_faction_role_ex(&mut *tx, season, uid).await?;
     let fid = role.faction_id;
+    verify_confirmed_actor(headers, uid, fid)?;
     if fid <= 0 || (!role.is_leader && !role.is_vice_leader) {
         return Err(api_err(
             StatusCode::FORBIDDEN,

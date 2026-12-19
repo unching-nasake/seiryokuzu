@@ -1,5 +1,16 @@
 use super::*;
 
+fn verify_removal_names(headers: &HeaderMap, username: &str, faction: &str) -> Result<(), Response> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    if let Some(names) = headers.get("x-confirmed-names") {
+        let expected = format!("{}.{}", STANDARD.encode(username), STANDARD.encode(faction));
+        if names.as_bytes() != expected.as_bytes() {
+            return Err(api_err(StatusCode::CONFLICT, "対象者または勢力名が変わりました。再確認してください"));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 pub struct CreateFactionPayload {
     pub name: String,
@@ -882,7 +893,7 @@ pub async fn leave_faction(
         Ok(None) => return api_err(StatusCode::UNAUTHORIZED, "ユーザーが見つかりません"),
         Err(e) => return api_internal_err("ユーザー所属確認失敗", e),
     };
-    if let Err(response) = verify_expected_session_and_faction(&headers, actual_fid) {
+    if let Err(response) = verify_confirmed_actor(&headers, uid, actual_fid) {
         return response;
     }
 
@@ -940,6 +951,9 @@ pub async fn leave_faction(
         Ok(None) => return api_err(StatusCode::UNAUTHORIZED, "ユーザーが見つかりません"),
         Err(e) => return api_internal_err("ユーザー名取得失敗", e),
     };
+    if let Err(r) = verify_removal_names(&headers, &username, &faction_name) {
+        return r;
+    }
     // 短時間での参加・脱退連打による通知・行動ログスパムを抑止する（操作自体は許可）
     let suppress_leave_notify = remaining_cooldown_secs(
         &state.faction_membership_notify_cooldown,
@@ -1481,6 +1495,9 @@ pub async fn kick_member(
         Err(e) => return api_internal_err("権限確認失敗", e),
     };
     let op_fid: i64 = auth_row.get("user_faction_id");
+    if let Err(r) = verify_confirmed_actor(&headers, uid, op_fid) {
+        return r;
+    }
     let Some(faction_name) = auth_row.try_get::<String, _>("faction_name").ok() else {
         return api_err(StatusCode::NOT_FOUND, "勢力が見つかりません");
     };
@@ -1568,6 +1585,9 @@ pub async fn kick_member(
     };
     let target_username_str =
         target_username_opt.unwrap_or_else(|| format!("ユーザー#{}", payload.user_id));
+    if let Err(r) = verify_removal_names(&headers, &target_username_str, &faction_name) {
+        return r;
+    }
     if let Err(e) = insert_player_log(
         &mut *tx,
         PlayerLogInput::new(season_id, payload.user_id, &target_username_str, faction_id, "faction", &format!(

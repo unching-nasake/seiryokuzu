@@ -242,8 +242,11 @@ export function removeOutgoingJoinRequestFaction(prev: UserProfile, targetFid: n
   if (!prev.outgoing_join_request_faction_ids?.includes(targetFid)) {
     return prev;
   }
+  const requestIds = { ...prev.outgoing_join_request_ids };
+  delete requestIds[targetFid];
   return {
     ...prev,
+    outgoing_join_request_ids: requestIds,
     outgoing_join_request_faction_ids: prev.outgoing_join_request_faction_ids.filter(
       (id) => id !== targetFid
     ),

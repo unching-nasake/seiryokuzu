@@ -226,19 +226,18 @@ export function FactionModal({
   }, []);
 
   const handleLeave = async () => {
-    if (busyRef.current || isPhaseLocked || !myFactionId || !user) return;
+    if (busyRef.current || isPhaseLocked || !user || !detail || detail.id !== myFactionId) return;
+    if (!window.confirm(`「${user.username}」が勢力「${detail.name}」から脱退しますか？\nこの勢力での塗り記録と自動塗り対象は削除され、再加入しても戻りません。`)) return;
     busyRef.current = true;
     setBusy(true);
     try {
-      await api.leaveFaction(myFactionId, {
-        logout_id: user.logout_id,
-        faction_id: myFactionId,
-      });
+      await api.leaveFaction(myFactionId, user, user.username, detail.name);
       onToast('勢力から脱退しました', 'info');
       await onRefresh();
     } catch (err) {
       onToast((err as Error).message, 'error');
-      if ((err instanceof ApiError && err.status === 409) || !user.logout_id) {
+      if ((err instanceof ApiError && [401, 409].includes(err.status)) || !user.logout_id) {
+        if (mountedRef.current) await loadFactionDetail(myFactionId, true).catch(() => {});
         await onRefresh().catch(() => {});
       }
     } finally {
@@ -711,8 +710,9 @@ export function FactionModal({
                 新しい停戦提案の回答期限は {ceasefireProposalTicks} Tick 後です。承認すると提案から
                 {ceasefireProposalTicks + ceasefireGraceTicks} Tick 後に発効します。承認後は取り消せず、発効まで交戦が続きます。
               </p>
-              <Campaigns diplomacy={diplomacy} fid={myFactionId} locked={busy || isPhaseLocked} onRefresh={onRefresh} onToast={onToast} />
+              <Campaigns diplomacy={diplomacy} actor={user} locked={busy || isPhaseLocked} onRefresh={onRefresh} onToast={onToast} />
               <FactionWarTab
+                actor={user}
                 myFactionId={myFactionId}
                 myFactionSummary={myFactionSummary}
                 factionMap={fMap}

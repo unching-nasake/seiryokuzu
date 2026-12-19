@@ -697,21 +697,21 @@ pub async fn secede_from_faction(
     }
 
     let cost = i64::from(rules_cfg.secession_ap_cost);
-    match sqlx::query(
-        "UPDATE users SET faction_id = ?, ap = ap - ?, auto_paint_enabled = 0, auto_paint_mode = 'all', auto_paint_targets = '{}', auto_paint_strategy = 'default', auto_paint_strategy_faction_id = 0 WHERE id = ? AND faction_id = ? AND ap >= ?",
+    let remaining_ap = match sqlx::query_scalar::<_, i64>(
+        "UPDATE users SET faction_id = ?, ap = ap - ?, auto_paint_enabled = 0, auto_paint_mode = 'all', auto_paint_targets = '{}', auto_paint_strategy = 'default', auto_paint_strategy_faction_id = 0 WHERE id = ? AND faction_id = ? AND ap >= ? RETURNING ap",
     )
     .bind(new_fid)
     .bind(cost)
     .bind(uid)
     .bind(faction_id)
     .bind(cost)
-    .execute(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await
     {
-        Ok(result) if result.rows_affected() == 1 => {}
-        Ok(_) => return api_err(StatusCode::CONFLICT, "分離独立に必要なAPが不足しています"),
+        Ok(Some(balance)) => balance,
+        Ok(None) => return api_err(StatusCode::CONFLICT, "分離独立に必要なAPが不足しています"),
         Err(e) => return api_internal_err("ユーザー勢力更新失敗", e),
-    }
+    };
 
     if let Err(e) =
         crate::db::mark_user_action_notifications_read_in_tx(&mut tx, season_id, uid).await
@@ -859,6 +859,13 @@ pub async fn secede_from_faction(
         &saved_painter_cids,
     );
     drop(_rankings_mutation_guard);
+
+    // 塗り・Tick と同じ確定順で、独立を実行したタブを含む本人の全接続へ通知する。
+    let ap_version = state.user_ap_sync_seq.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+    let ap_event = serde_json::json!({
+        "type": "ap_synced", "ap": remaining_ap, "ap_version": ap_version,
+    });
+    state.send_event_to_user(uid, encode_event_json(&ap_event.to_string()));
 
     dispatch_invalidated_join_requests_ws(&state, uid, &username, &name, &invalidated_notices);
 

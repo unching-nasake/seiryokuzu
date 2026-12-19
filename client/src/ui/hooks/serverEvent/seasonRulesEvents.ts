@@ -324,9 +324,6 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
     const isStaleReplay = Boolean(
       replayCtx && deps.replayItemQueuedAtRef.current <= replayCtx.userFetchStartMs
     );
-    if (isStaleReplay) {
-      return true;
-    }
     const nextAp = Number(e.ap);
     const apVer =
       typeof e.ap_version === 'number' && Number.isFinite(e.ap_version) && e.ap_version > 0
@@ -337,7 +334,10 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
         return true;
       }
       deps.lastServerApSyncVersionRef.current = apVer;
-    } else if (apVer === null && deps.lastServerApSyncVersionRef && deps.lastServerApSyncVersionRef.current > 0) {
+    }
+    // /me 取得前の通知も版だけは記録し、後着した古い塗り通知を拒否する。
+    if (isStaleReplay) return true;
+    if (apVer === null && deps.lastServerApSyncVersionRef && deps.lastServerApSyncVersionRef.current > 0) {
       // 版なしの互換通知で確定順が判定できない場合は古い値で上書きせず /me で再照合する
       deps.scheduleUserRefresh();
       return true;

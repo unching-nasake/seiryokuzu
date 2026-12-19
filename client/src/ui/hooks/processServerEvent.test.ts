@@ -169,6 +169,23 @@ function createMockDeps(overrides?: Partial<ServerEventDeps>): ServerEventDeps {
 }
 
 describe('processServerEvent', () => {
+  it('独立後の /me で反映済みの AP 版を保持し、遅れた塗り通知を無視する', () => {
+    const syncUserAp = vi.fn();
+    const deps = createMockDeps({
+      syncUserAp, lastServerApSyncVersionRef: { current: 0 },
+      replayContextRef: { current: {
+        seqOverride: 1, userFetchStartMs: 1000, diplomacyFetchStartMs: 1000, preReloadFactionId: 1,
+      } },
+      replayItemQueuedAtRef: { current: 900 },
+    });
+    processServerEvent({ type: 'ap_synced', ap: 100, ap_version: 7 }, deps);
+    deps.replayContextRef.current = null;
+    processServerEvent({ type: 'ap_synced', ap: 600, ap_version: 6 }, deps);
+    expect(syncUserAp).not.toHaveBeenCalled();
+    processServerEvent({ type: 'ap_synced', ap: 99, ap_version: 8 }, deps);
+    expect(syncUserAp).toHaveBeenCalledExactlyOnceWith(99);
+  });
+
   it('個別通知の欠落時だけ通知履歴の強制再取得を予約する', () => {
     const deps = createMockDeps();
     processServerEvent({ type: 'resync_required' }, deps);

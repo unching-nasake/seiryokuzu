@@ -321,7 +321,7 @@ describe('api client', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     await api.createFaction('A', 1, 2, 3, { logout_id: 'lid-a', faction_id: 0 }, 15);
-    await api.leaveFaction(5, { logout_id: 'lid-b', faction_id: 5 });
+    await api.leaveFaction(5, { id: 2, logout_id: 'lid-b', faction_id: 5 }, '本人', '勢力');
     await api.changeAlliance({ action: 'leave', alliance_id: 9 }, { logout_id: 'lid-c', faction_id: 5 });
 
     const hCreate = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
@@ -340,7 +340,7 @@ describe('api client', () => {
     expect(() => api.createFaction('A', 1, 2, 3, { logout_id: undefined, faction_id: 0 })).toThrow(
       /セッションまたは所属勢力/
     );
-    expect(() => api.leaveFaction(5, { logout_id: 'lid-b', faction_id: 0 })).toThrow(
+    expect(() => api.leaveFaction(5, { id: 2, logout_id: 'lid-b', faction_id: 0 }, '本人', '勢力')).toThrow(
       /セッションまたは所属勢力/
     );
   });

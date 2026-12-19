@@ -26,6 +26,25 @@ async fn two_leaders() -> (Arc<AppState>, SocketAddr) {
 }
 
 #[tokio::test]
+async fn stale_campaign_and_ceasefire_actor_is_rejected_before_mutation() {
+    let (state, addr) = two_leaders().await;
+    sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'2026')")
+        .execute(&state.pool).await.unwrap();
+    for (user, fid, session) in [(2, 1, "tok_x"), (1, 2, "tok_x"), (1, 1, "tok_y")] {
+        let mut h = auth_headers("tok_x");
+        h.insert("x-logout-id", hash_session_token(&format!("logout:{session}")).parse().unwrap());
+        h.insert("x-expected-user-id", user.to_string().parse().unwrap());
+        h.insert("x-expected-faction-id", fid.to_string().parse().unwrap());
+        let response = change_campaign(ConnectInfo(addr), State(state.clone()), h.clone(),
+            Path(1), Json(WarAction::Join)).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let response = propose_ceasefire(ConnectInfo(addr), State(state.clone()), h,
+            Json(CeasefireProposePayload { target_faction_id: 2 })).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+}
+
+#[tokio::test]
 async fn ceasefire_expiry_cooldown_and_late_acceptance() {
     let (state, addr) = two_leaders().await;
     sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'2026')")
@@ -177,6 +196,27 @@ async fn invited_ally_can_join_and_representatives_can_end_joint_war() {
 }
 
 #[tokio::test]
+async fn alliance_independent_updates_preserve_other_fields_and_reject_stale_edits() {
+    use AllianceAction::*;
+    let (state, addr) = two_leaders().await;
+    let run = |action| change_alliance(
+        ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"), Json(action),
+    );
+    assert_eq!(run(Create { name: "旧名".into(), color_id: 1 }).await.status(), StatusCode::OK);
+    let rename = || Update { alliance_id: 1, name: Some("新名".into()), expected_name: Some("旧名".into()),
+        color_id: None, expected_color_id: None };
+    let recolor = || Update { alliance_id: 1, name: None, expected_name: None,
+        color_id: Some(2), expected_color_id: Some(1) };
+    assert_eq!(run(rename()).await.status(), StatusCode::OK);
+    assert_eq!(run(recolor()).await.status(), StatusCode::OK);
+    assert_eq!(run(rename()).await.status(), StatusCode::CONFLICT);
+    assert_eq!(run(recolor()).await.status(), StatusCode::CONFLICT);
+    let result: (String, i64) = sqlx::query_as("SELECT name,color_id FROM alliances WHERE id=1")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(result, ("新名".into(), 2));
+}
+
+#[tokio::test]
 async fn alliance_decline_and_cancel_log_both_parties() {
     use AllianceAction::*;
     let (state, addr) = two_leaders().await;
@@ -214,8 +254,8 @@ async fn alliance_management_preserves_seats_and_checks_capacity() {
     state.game_rules.write().alliance_max_members = 2;
     assert!(run("tok_y", Respond { invite_id: 1, accept: true }).await.status().is_success());
     assert!(run("tok_x", Transfer { alliance_id: 1, faction_id: 2 }).await.status().is_success());
-    assert_eq!(run("tok_x", Update { alliance_id: 1, name: "旧".into(), color_id: 3 }).await.status(), StatusCode::FORBIDDEN);
-    assert!(run("tok_y", Update { alliance_id: 1, name: "新".into(), color_id: 4 }).await.status().is_success());
+    assert_eq!(run("tok_x", Update { alliance_id: 1, name: Some("旧".into()), color_id: Some(3), expected_name: None, expected_color_id: None }).await.status(), StatusCode::FORBIDDEN);
+    assert!(run("tok_y", Update { alliance_id: 1, name: Some("新".into()), color_id: Some(4), expected_name: None, expected_color_id: None }).await.status().is_success());
     let list = alliances::list(&state.pool, 1).await.unwrap();
     assert_eq!(list[0], serde_json::json!({"id":1,"name":"新","color_id":4,"members":[2,1]}));
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT id FROM alliance_members WHERE faction_id=2")
@@ -2147,6 +2187,11 @@ async fn secede_from_faction_creates_new_faction_updates_board_starts_war_and_en
     let prev_r_token = prev_r_json["confirmation_token"].as_str().unwrap().to_string();
     assert_eq!(prev_r_token, confirm_r);
 
+    let version_before = state.user_ap_sync_seq.load(std::sync::atomic::Ordering::Acquire);
+    let (tx1, mut rx1) = tokio::sync::mpsc::channel(32);
+    let (tx2, mut rx2) = tokio::sync::mpsc::channel(32);
+    state.register_ws_user_sender(rebel, "tok_sec_r".into(), tx1);
+    state.register_ws_user_sender(rebel, "tok_sec_r".into(), tx2);
     state.game_rules.write().secession_ap_cost = 501;
     for expected_ap_cost in [Some(500), None] {
         let response = secede_from_faction(
@@ -2163,6 +2208,8 @@ async fn secede_from_faction_creates_new_faction_updates_board_starts_war_and_en
             .bind(rebel).fetch_one(&state.pool).await.unwrap();
         assert_eq!(unchanged, (orig_fid, 600));
     }
+    assert_eq!(state.user_ap_sync_seq.load(std::sync::atomic::Ordering::Acquire), version_before);
+    assert!(rx1.try_recv().is_err() && rx2.try_recv().is_err());
     state.game_rules.write().secession_ap_cost = 500;
 
     // 非アクティブフェーズ中はプレビューAPIも can_secede=false と理由を返すこと
@@ -2215,6 +2262,13 @@ async fn secede_from_faction_creates_new_faction_updates_board_starts_war_and_en
     let remaining_ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = ?")
         .bind(rebel).fetch_one(&state.pool).await.unwrap();
     assert_eq!(remaining_ap, 100);
+    for rx in [&mut rx1, &mut rx2] {
+        let frame = rx.try_recv().unwrap();
+        let event: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+        assert_eq!(event["type"], "ap_synced");
+        assert_eq!(event["ap"], remaining_ap);
+        assert_eq!(event["ap_version"], version_before + 1);
+    }
     let seceded_cells = sec_json["seceded_cells"].as_i64().unwrap();
     assert!((2..=5).contains(&seceded_cells), "seceded_cells={}", seceded_cells);
     assert_eq!(sec_json["war_declared"], true);

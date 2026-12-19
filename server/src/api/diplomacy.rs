@@ -223,6 +223,9 @@ pub async fn propose_ceasefire(
         Ok(role) => role,
         Err(resp) => return resp,
     };
+    if let Err(r) = verify_confirmed_actor(&headers, uid, op_fid) {
+        return r;
+    }
     if op_fid <= 0 || leader_opt.is_none() || (!is_leader && !is_vice_leader) {
         return api_err(StatusCode::FORBIDDEN, "停戦権限がありません");
     }

@@ -253,6 +253,21 @@ function actorHeaders(owner: ActorContext, options?: { allowUnaffiliated?: boole
   return { 'X-Logout-Id': owner.logout_id, 'X-Expected-Faction-Id': String(owner.faction_id) };
 }
 
+export type ConfirmedActor = ActorContext & Pick<UserProfile, 'id'>;
+
+function confirmedHeaders(actor: ConfirmedActor, allowUnaffiliated = false) {
+  if (!actor.logout_id || !actor.id) throw new ApiError(409, '本人情報を再取得してから再確認してください');
+  return { ...actorHeaders(actor, { allowUnaffiliated }), 'X-Expected-User-Id': String(actor.id) };
+}
+
+function removalHeaders(actor: ConfirmedActor, username: string, faction: string) {
+  const encode = (name: string) => btoa(String.fromCharCode(...new TextEncoder().encode(name)));
+  return {
+    ...confirmedHeaders(actor),
+    'X-Confirmed-Names': encode(username) + '.' + encode(faction),
+  };
+}
+
 function cessionHeaders(owner: ActorContext) {
   if (!owner.logout_id || owner.faction_id <= 0) throw new Error('セッションと所属勢力を再確認してください');
   return { 'X-Logout-Id': owner.logout_id, 'X-Expected-Faction-Id': String(owner.faction_id) };
@@ -394,10 +409,14 @@ export const api = {
     request<{ ok: boolean }>(`/api/factions/${id}/join-request`, {
       method: 'POST',
     }),
-  cancelJoinRequest: (id: number) =>
-    request<{ ok: boolean }>(`/api/factions/${id}/join-request`, {
+  cancelJoinRequest: (id: number, user: UserProfile) => {
+    const requestId = user.outgoing_join_request_ids?.[id];
+    if (!requestId) throw new ApiError(409, '参加申請を再取得してから再確認してください');
+    return request<{ ok: boolean }>(`/api/factions/${id}/join-request`, {
       method: 'DELETE',
-    }),
+      headers: { ...confirmedHeaders(user, true), 'X-Expected-Request-Id': String(requestId) },
+    });
+  },
   acceptJoinRequest: (factionId: number, requestId: number) =>
     request<{ ok: boolean }>(`/api/factions/${factionId}/join-requests/${requestId}/accept`, {
       method: 'POST',
@@ -406,10 +425,10 @@ export const api = {
     request<{ ok: boolean }>(`/api/factions/${factionId}/join-requests/${requestId}/reject`, {
       method: 'POST',
     }),
-  leaveFaction: (id: number, actor: ActorContext) =>
+  leaveFaction: (id: number, actor: ConfirmedActor, username: string, faction: string) =>
     request<{ ok: boolean }>(`/api/factions/${id}/leave`, {
       method: 'POST',
-      headers: actorHeaders(actor),
+      headers: removalHeaders(actor, username, faction),
     }),
   transferLeader: (factionId: number, target_user_id: number) =>
     request<{ ok: boolean; new_leader_user_id: number }>(
@@ -436,9 +455,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ name, color_id, expected_ap_cost, confirmation_token }),
     }),
-  kickMember: (factionId: number, user_id: number) =>
+  kickMember: (factionId: number, user_id: number, actor: ConfirmedActor, username: string, faction: string) =>
     request<{ ok: boolean }>(`/api/factions/${factionId}/kick`, {
       method: 'POST',
+      headers: removalHeaders(actor, username, faction),
       body: JSON.stringify({ user_id }),
     }),
   updatePermissions: (
@@ -506,8 +526,8 @@ export const api = {
     });
   },
 
-  changeCampaign: (id: number, action: import('./protocol').WarAction) =>
-    request<{ ok: boolean }>(`/api/diplomacy/wars/${id}`, { method: 'POST', body: JSON.stringify(action) }),
+  changeCampaign: (id: number, action: import('./protocol').WarAction, actor: ConfirmedActor) =>
+    request<{ ok: boolean }>(`/api/diplomacy/wars/${id}`, { method: 'POST', headers: confirmedHeaders(actor), body: JSON.stringify(action) }),
   changeAlliance: (action: import('./protocol').AllianceAction, actor: ActorContext) =>
     request<{ ok: boolean }>('/api/diplomacy/alliances', {
       method: 'POST',
@@ -515,9 +535,10 @@ export const api = {
       body: JSON.stringify(action),
     }),
   getDiplomacy: () => request<DiplomacyState>('/api/diplomacy'),
-  proposeCeasefire: (target_faction_id: number) =>
+  proposeCeasefire: (target_faction_id: number, actor: ConfirmedActor) =>
     request<{ ok: boolean }>('/api/diplomacy/ceasefire/propose', {
       method: 'POST',
+      headers: confirmedHeaders(actor),
       body: JSON.stringify({ target_faction_id }),
     }),
   respondCeasefire: (proposalId: number, accept: boolean) =>

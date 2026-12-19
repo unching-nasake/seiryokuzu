@@ -692,8 +692,18 @@ async fn handle_accept_cession(
         Vec::new()
     };
 
+    // 併合による所属変更と盤面上の塗り記録の消去を同じ世代として公開する。
+    let rankings_guard = is_annexation.then(|| state.begin_player_rankings_mutation());
     if let Err(resp) = ctx.commit_resolution(tx).await {
         return resp;
+    }
+    #[cfg(test)]
+    if is_annexation {
+        let hook = state.annexation_committed_hook.lock().take();
+        if let Some((committed, resume)) = hook {
+            committed.notify_one();
+            resume.notified().await;
+        }
     }
 
     // コミット成功後にインメモリ盤面とキャッシュを更新し全クライアントへブロードキャストする
@@ -710,7 +720,11 @@ async fn handle_accept_cession(
             .read()
             .remove_encirclement_cleared_cells(&cleared_encirclement_indices);
     }
-    state.invalidate_factions_cache();
+    if let Some(guard) = rankings_guard {
+        drop(guard); // キャッシュを無効化してから更新中フラグを解除
+    } else {
+        state.invalidate_factions_cache();
+    }
     if is_annexation {
         state.clear_faction_cooldowns(ctx.from_fid);
     } else {

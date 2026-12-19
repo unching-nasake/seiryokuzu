@@ -514,7 +514,7 @@ export function NotificationsModal({
             )}
           </div>
           <div class="section-title">要対応の通知</div>
-          {pendingCampaigns.length > 0 && <Campaigns diplomacy={{ ...diplomacy, campaigns: pendingCampaigns }} fid={myFid} locked={busy} onRefresh={onRefresh} onToast={onToast} />}
+          {pendingCampaigns.length > 0 && <Campaigns diplomacy={{ ...diplomacy, campaigns: pendingCampaigns }} actor={user} locked={busy} onRefresh={onRefresh} onToast={onToast} />}
           {canManageCeasefire && <AlliancePanel invitesOnly diplomacy={diplomacy} factions={factions}
             fid={myFid} logoutId={user?.logout_id} manage locked={busy} onRefresh={onRefresh} onToast={onToast} />}
           {!hasActionItems ? (
