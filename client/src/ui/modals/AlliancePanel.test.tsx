@@ -1,5 +1,7 @@
 import { render } from 'preact';
+import { act } from 'preact/test-utils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { api } from '../../shared/api';
 import type { DiplomacyState } from '../../shared/protocol';
 import { FakeDocument, FakeHTMLElement } from '../testFakeDom';
 import { AlliancePanel } from './AlliancePanel';
@@ -12,16 +14,17 @@ beforeEach(() => {
 });
 afterEach(() => {
   render(null, root as unknown as Element);
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 const alliance = { id: 1, name: 'X', members: [1, 2], color_id: 0 };
-function show(fid: number, manage: boolean, state: Partial<DiplomacyState>) {
+function show(fid: number, manage: boolean, state: Partial<DiplomacyState>, maxNameLen?: number) {
   const factions = [1, 2, 3, 4].map(id => ({
     id, name: `勢力${id}`, color_id: id, leader_user_id: id, leader_name: '主',
     initial_core_used: 0, territory_count: 1, core_count: 1, member_count: 1,
   }));
-  render(<AlliancePanel fid={fid} manage={manage} locked={false} factions={factions}
+  render(<AlliancePanel maxNameLen={maxNameLen} fid={fid} manage={manage} locked={false} factions={factions}
     diplomacy={{ alliances: [alliance], wars: [], truces: [], ceasefire_proposals: [], ...state }}
     onRefresh={async () => {}} onToast={vi.fn()} />, root as unknown as Element);
 }
@@ -50,4 +53,60 @@ it('同盟員と交戦中の勢力を候補から除き、未処理10件で招�
   show(1, true, { alliance_invites: Array.from({ length: 10 }, (_, id) => ({ id, alliance_id: 1, faction_id: id + 5 })) });
   expect(root.findAll(el => el.tagName === 'SELECT')[0].disabled).toBe(true);
   expect(root.textContent).toContain('残り0件');
+});
+
+it.each([
+  { mode: '設立', fid: 3, button: '設立する' },
+  { mode: '改名', fid: 1, button: '変更を保存' },
+])('「$mode」で同盟名の上限・重複を検証し、前後の空白を除いたコードポイント数で判定する', async ({ fid, button }) => {
+  const send = vi.spyOn(api, 'changeAlliance').mockResolvedValue({ ok: true });
+  const state = { alliances: [alliance, { ...alliance, id: 2, members: [4], name: '既存', color_id: 2 }] };
+  show(fid, true, state);
+  const input = root.findAll(el => el.tagName === 'INPUT')[0];
+  const label = root.findAll(el => el.tagName === 'LABEL')[0];
+  const save = root.findButtons().find(b => b.textContent === button)!;
+  const counter = () => root.findAll(el => el.className.includes('char-counter'))[0].textContent;
+  expect(label.textContent).toBe('同盟名');
+  expect(input.getAttribute('id')).toBeTruthy();
+  expect(label.getAttribute('for')).toBe(input.getAttribute('id'));
+  expect(input.getAttribute('maxLength')).toBeNull();
+  expect(counter()).toBe(fid === 3 ? '0文字' : '1文字');
+  expect(input.getAttribute('aria-invalid')).toBe('false');
+  expect(input.getAttribute('aria-describedby')).toBeNull();
+  expect(save.disabled).toBe(true);
+
+  show(fid, true, state, 2);
+  act(() => input.triggerInput(' 　'));
+  expect(save.disabled).toBe(true);
+  for (const [value, reason] of [[' 既存 ', '使用中'], [' 𠮷野山　', '2文字以内']]) {
+    act(() => input.triggerInput(value));
+    expect(input.value).toBe(value);
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    const error = root.findAll(el => el.className === 'form-error')[0];
+    expect(error.textContent).toContain(reason);
+    expect(input.getAttribute('aria-describedby')).toBe(error.getAttribute('id'));
+    expect(save.disabled).toBe(true);
+    save.click();
+  }
+  expect(send).not.toHaveBeenCalled();
+  expect(counter()).toBe('3 / 2文字');
+  show(fid, true, state, 3);
+  expect(counter()).toBe('3 / 3文字');
+  expect(input.getAttribute('aria-invalid')).toBe('false');
+  expect(input.getAttribute('aria-describedby')).toBeNull();
+  expect(save.disabled).toBe(false);
+  await act(async () => { save.click(); });
+  expect(send.mock.calls[0][0]).toEqual(fid === 3
+    ? { action: 'create', name: '𠮷野山', color_id: 1 }
+    : { action: 'update', alliance_id: 1, name: '𠮷野山', expected_name: 'X' });
+});
+
+it('上限引き下げ後も同盟色だけの変更では名前を送らない', async () => {
+  const send = vi.spyOn(api, 'changeAlliance').mockResolvedValue({ ok: true });
+  show(1, true, { alliances: [{ ...alliance, name: '旧同盟' }] }, 2);
+  act(() => root.findButtons().find(b => b.getAttribute('aria-label') === '同盟色 #1')!.click());
+  await act(async () => { root.findButtons().find(b => b.textContent === '変更を保存')!.click(); });
+  expect(send.mock.calls[0][0]).toEqual({
+    action: 'update', alliance_id: 1, color_id: 1, expected_color_id: 0,
+  });
 });

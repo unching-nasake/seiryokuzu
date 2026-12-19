@@ -50,7 +50,7 @@ export interface FactionModalProps {
   timelapseMode?: boolean;
   initialTab?: FactionModalTab;
   refreshSeq: number;
-  maxNameLen: number;
+  maxNameLen?: number;
   initialCoreQuota: number;
   factionProtectionTicks?: number;
   spawnCell: { x: number; y: number } | null;
@@ -89,7 +89,7 @@ export function FactionModal({
   timelapseMode = false,
   initialTab,
   refreshSeq,
-  maxNameLen,
+  maxNameLen: configuredMaxNameLen,
   initialCoreQuota,
   factionProtectionTicks = 5,
   spawnCell,
@@ -111,6 +111,7 @@ export function FactionModal({
   onCeasefireResponded,
   onToast,
 }: FactionModalProps) {
+  const maxNameLen = configuredMaxNameLen ?? 16;
   const [detail, setDetail] = useState<FactionDetail | null>(null);
   const detailRef = useRef<FactionDetail | null>(null);
   detailRef.current = detail;
@@ -701,7 +702,7 @@ export function FactionModal({
             {factionTab === 'alliance' && (
               <AlliancePanel diplomacy={diplomacy} factions={factions} fid={myFactionId}
                 logoutId={user?.logout_id}
-                manage={canManageWar} locked={busy || isPhaseLocked} maxNameLen={maxNameLen}
+                manage={canManageWar} locked={busy || isPhaseLocked} maxNameLen={configuredMaxNameLen}
                 onRefresh={onRefresh} onToast={onToast} />
             )}
             {factionTab === 'war' && canManageWar && (

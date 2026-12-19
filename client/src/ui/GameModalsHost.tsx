@@ -387,7 +387,7 @@ export function GameModalsHost({
             wsConnected={wsConnected}
             initialTab={factionInitialTab}
             refreshSeq={factionRefreshSeq}
-            maxNameLen={season.faction_name_max_len ?? 16}
+            maxNameLen={season.faction_name_max_len}
             initialCoreQuota={season.game_rules?.initial_core_quota ?? 500}
             factionProtectionTicks={season.game_rules?.faction_protection_ticks ?? 20}
             spawnCell={validSpawnCell}

@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useId, useState } from 'preact/hooks';
 import { api } from '../../shared/api';
 import { Alliance, AllianceAction, DiplomacyState, FactionSummary, PALETTE_HEX } from '../../shared/protocol';
+import { getCharCounterClass } from '../appHelpers';
 import { ColorPaletteGrid } from '../ColorPaletteGrid';
 import { FactionLabel } from './FactionLabel';
 
@@ -26,6 +27,7 @@ function AllianceForm({ mine, alliances, maxNameLen, disabled, act }: {
   disabled: boolean;
   act: (action: AllianceAction) => Promise<void>;
 }) {
+  const nameId = useId();
   const [nameDraft, setName] = useState<{ base?: string; value: string }>();
   const [colorDraft, setChoice] = useState<{ base?: number; value: number }>();
   const name = nameDraft?.value ?? mine?.name ?? '';
@@ -39,7 +41,11 @@ function AllianceForm({ mine, alliances, maxNameLen, disabled, act }: {
   const color = choice != null && (mine || !used.has(choice)) ? choice : PALETTE_HEX.findIndex((_, i) => !used.has(i));
   const trimmed = name.trim();
   const duplicate = alliances.some(a => a.id !== mine?.id && a.name === trimmed);
-  const unchanged = mine && mine.name === trimmed && mine.color_id === color;
+  const nameLen = Array.from(trimmed).length;
+  const overLimit = maxNameLen != null && nameLen > maxNameLen && trimmed !== mine?.name;
+  const nameError = overLimit ? `同盟名は${maxNameLen}文字以内で入力してください。`
+    : duplicate ? 'この同盟名は使用中です。' : '';
+  const unchanged = !!mine && mine.name === trimmed && mine.color_id === color;
   const save = () => {
     if (!mine) return act({ action: 'create', name: trimmed, color_id: color });
     const rename = trimmed !== mine.name;
@@ -55,14 +61,24 @@ function AllianceForm({ mine, alliances, maxNameLen, disabled, act }: {
     });
   };
   return <>
-    <input aria-label="同盟名" placeholder="同盟名" maxLength={maxNameLen} value={name}
-      disabled={disabled} onInput={e => setName({ base: nameDraft?.base ?? mine?.name, value: e.currentTarget.value })} />
+    <div class="form-field">
+      <div class="form-field-label-row">
+        <label for={nameId}>同盟名</label>
+        <span class={maxNameLen == null ? 'char-counter' : getCharCounterClass(nameLen, maxNameLen)} aria-live="polite">
+          {nameLen}{maxNameLen != null && ` / ${maxNameLen}`}文字
+        </span>
+      </div>
+      <input id={nameId} class="input" value={name} disabled={disabled}
+        aria-invalid={!!nameError} aria-describedby={nameError ? `${nameId}-error` : undefined}
+        onInput={e => setName({ base: nameDraft?.base ?? mine?.name, value: e.currentTarget.value })} />
+      {nameError && <div id={`${nameId}-error`} class="form-error" role="alert">{nameError}</div>}
+    </div>
+    <h3 class="section-title">同盟色</h3>
     <ColorPaletteGrid compact selectedColorId={color} onSelect={value => setChoice({ base: colorDraft?.base ?? mine?.color_id, value })} usedColors={used}
       disabled={disabled} ariaLabelPrefix="同盟色" />
     {color < 0 && <p>使用できる同盟色がありません。</p>}
     {used.has(color) && <p>この同盟色は使用中です。別の色を選んでください。</p>}
-    {duplicate && <p>この同盟名は使用中です。</p>}
-    <button class="btn btn-primary" disabled={disabled || !trimmed || duplicate || color < 0 || used.has(color) || unchanged}
+    <button type="button" class="btn btn-primary" disabled={disabled || !trimmed || !!nameError || color < 0 || used.has(color) || unchanged}
       onClick={save}>{mine ? '変更を保存' : '設立する'}</button>
   </>;
 }
