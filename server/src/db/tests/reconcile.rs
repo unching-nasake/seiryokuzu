@@ -299,6 +299,53 @@ async fn reconcile_board_and_db_repairs_members_leaders_diplomacy_sea_and_preser
 }
 
 #[tokio::test]
+async fn startup_discards_only_waiting_progress_and_persists_on_reopen() {
+    let path = std::env::temp_dir().join(format!("seiryokuzu_{}.db", rand::random::<u64>()));
+    let pool = init_db(&path).await.unwrap();
+    let params = MapGenParams {
+        width: 250,
+        height: 250,
+        ..MapGenParams::default_with_seed(1)
+    };
+    let mut board = Board::from_terrain(250, 250, &vec![1; 250 * 250]);
+    for (idx, fid) in [1, 1, 1, 2].into_iter().enumerate() {
+        let cell = &mut board.cells[idx];
+        cell.faction_id = fid;
+        cell.layers = 1;
+        cell.color_id = fid as u8;
+        cell.set_core(idx == 0 || idx == 3);
+    }
+    board.cells[1].old_core_faction = 2;
+    board.cells[1].set_old_core_ttl(3);
+    board.cells[1].set_assimilation_ticks(9);
+    board.cells[2].set_assimilation_ticks(8);
+    let mut tx = begin_immediate(&pool).await.unwrap();
+    persist_board_in_tx(&mut tx, 1, &params, &board).await.unwrap();
+    for id in [1, 2] {
+        sqlx::query("INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at) VALUES (?, 1, ?, ?, ?, ?)")
+            .bind(id).bind(format!("F{id}")).bind(id).bind(id).bind(now_rfc3339())
+            .execute(&mut *tx).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    pool.close().await;
+
+    let pool = init_db(&path).await.unwrap();
+    let (mut loaded, _) = load_or_init_board(&pool, 1, None).await.unwrap();
+    assert_eq!(loaded.cells[1].assimilation_ticks(), 9);
+    reconcile_board_and_db_on_startup(&pool, 1, &mut loaded, &crate::state::ApConfig::default())
+        .await.unwrap();
+    board.cells[1].set_assimilation_ticks(0);
+    assert_eq!(loaded.cells[..4], board.cells[..4]);
+    pool.close().await;
+
+    let pool = init_db(&path).await.unwrap();
+    let (saved, _) = load_or_init_board(&pool, 1, None).await.unwrap();
+    pool.close().await;
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(saved.cells[..4], board.cells[..4]);
+}
+
+#[tokio::test]
 async fn reconcile_board_and_db_repairs_corrupted_core_assimilation_and_old_core_flags() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams {

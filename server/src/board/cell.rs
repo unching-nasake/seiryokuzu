@@ -68,6 +68,19 @@ impl Cell {
         self.terrain = (self.terrain & !(0x07 << 5)) | (((clamped >> 4) & 0x07) << 5);
     }
 
+    pub fn has_old_core_history(&self) -> bool {
+        self.old_core_faction != 0 && self.old_core_ttl() > 0
+    }
+
+    /// 滅亡・併合・保持期間の無効化では、旧仕様の待機中の進捗も破棄する。
+    pub(super) fn clear_old_core_history(&mut self) {
+        if self.has_old_core_history() && !self.is_core() {
+            self.set_assimilation_ticks(0);
+        }
+        self.old_core_faction = 0;
+        self.set_old_core_ttl(0);
+    }
+
     /// セルを明示的なリトルエンディアン 8 バイト配列へシリアライズする
     #[inline]
     pub fn to_le_bytes(self) -> [u8; 8] {

@@ -64,11 +64,11 @@ export function glossary(season: SeasonStatus): Term[] {
     },
     {
       category: '領土・中核', title: '自然中核化（同化）', link: 'guide-territory-core',
-      text: `占領地が中核と陸続き（または発進港からの海越え沿岸）の状態を一定 Tick（現在 ${assimilationReq} Tick）連続で維持することで、自動的に中核マスへ昇格する仕組みです。`,
+      text: `旧中核履歴のない占領地が中核と陸続き（または発進港からの海越え沿岸）の状態を一定 Tick（現在 ${assimilationReq} Tick）連続で維持することで、自動的に中核マスへ昇格する仕組みです。`,
     },
     {
       category: '領土・中核', title: '旧中核（旧中核履歴）', link: 'guide-territory-core',
-      text: rulesCfg?.old_core_ttl_ticks === 0 ? '旧中核履歴は無効です。' : `奪われた中核マスに残る履歴です。履歴が残る間に奪還すると即座に中核が復活します。他勢力の中核になるか、元の勢力が滅亡すると、期限前でも履歴は消えます。他勢力の旧中核履歴が残る空き地には新規勢力を設立できません。`,
+      text: rulesCfg?.old_core_ttl_ticks === 0 ? '旧中核履歴は無効です。' : `奪われた中核マスに残る履歴です。履歴が残る間に奪還すると即座に中核が復活します。元の勢力が滅亡すると期限前でも履歴は消えます。旧中核履歴が消えた次のTickから、条件を満たすと自然中核化のカウントが始まります。他勢力の旧中核履歴が残る空き地には新規勢力を設立できません。`,
     },
     {
       category: '領土・中核', title: '飛び地', link: 'guide-territory-types',

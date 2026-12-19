@@ -766,8 +766,7 @@ impl Board {
                 } else if target_indices.contains(&idx) {
                     continue;
                 }
-                cell.old_core_faction = 0;
-                cell.set_old_core_ttl(0);
+                cell.clear_old_core_history();
                 diffs.push((x as u16, y as u16, cell));
             }
         }

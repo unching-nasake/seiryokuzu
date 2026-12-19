@@ -94,10 +94,12 @@ fn process_tick_rows_chunk(
             if cell.faction_id != 0 && !cell.is_core() {
                 let fid = cell.faction_id;
                 let idx = y * width + x;
-                let can_assimilate = assimilation_ctx.is_some_and(|ctx| {
-                    ctx.land_assimilatable[idx]
-                        || is_overseas_assimilatable(ctx, width, height, x, y, fid)
-                });
+                // 履歴が消える Tick も待機する。補給線や港の探索には影響させない。
+                let can_assimilate = !before.has_old_core_history()
+                    && assimilation_ctx.is_some_and(|ctx| {
+                        ctx.land_assimilatable[idx]
+                            || is_overseas_assimilatable(ctx, width, height, x, y, fid)
+                    });
                 if can_assimilate {
                     let next_ticks = cell.assimilation_ticks().saturating_add(1);
                     if next_ticks >= assimilation_required_ticks {

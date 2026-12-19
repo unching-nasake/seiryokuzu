@@ -663,6 +663,14 @@ pub async fn reconcile_board_and_db_on_startup(
             {
                 painter_repairs.push((x as u16, y as u16, 0));
             }
+            // 旧仕様では履歴の残存中にも同化が進んでいた。
+            if !repaired.is_core()
+                && repaired.has_old_core_history()
+                && repaired.assimilation_ticks() != 0
+            {
+                repaired.set_assimilation_ticks(0);
+                changed = true;
+            }
             if repaired.old_core_faction != 0
                 && (!valid_factions.contains_key(&repaired.old_core_faction)
                     || repaired.old_core_ttl() == 0)
@@ -687,7 +695,7 @@ pub async fn reconcile_board_and_db_on_startup(
             .await
             .map_err(|e| format!("起動時幽霊領土修復チャンク保存失敗: {}", e))?;
         tracing::warn!(
-            "起動時整合性リカバリ: 無効勢力の幽霊領土・旧中核履歴 {} マスを修復しました",
+            "起動時整合性リカバリ: 幽霊領土・旧中核履歴・同化進捗 {} マスを修復しました",
             ghost_diffs.len()
         );
         cids

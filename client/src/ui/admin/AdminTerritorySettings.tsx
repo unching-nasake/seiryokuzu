@@ -218,7 +218,7 @@ export function AdminTerritorySettings({
               }
             />
             <div class="field-hint">
-              0 で無効になります。他勢力の自然中核化が先に完了すると、その時点で旧中核履歴は消えます。
+              0 で無効になります。履歴が残る間に元の勢力が奪還すると、即座に中核が復活します。旧中核履歴が消えた次のTickから、条件を満たすと自然中核化のカウントが始まります。
             </div>
           </div>
           <div class="form-field">

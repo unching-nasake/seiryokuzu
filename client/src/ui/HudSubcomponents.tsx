@@ -671,6 +671,7 @@ export function HoverInspectorPanel({
   const hoverFaction =
     activeInfo && activeInfo.factionId > 0 ? factionMap.get(activeInfo.factionId) : undefined;
   const alliance = hoverFaction && alliances?.find(a => a.members.includes(hoverFaction.id));
+  const hasOldCoreHistory = activeInfo && activeInfo.oldCoreTtl > 0 && activeInfo.oldCoreFaction > 0;
   const hoverOldCoreFaction =
     activeInfo && activeInfo.oldCoreFaction > 0
       ? factionMap.get(activeInfo.oldCoreFaction)
@@ -793,7 +794,11 @@ export function HoverInspectorPanel({
             </div>
           )}
 
-          {activeInfo.assimilationTicks > 0 && !activeInfo.isCore && (
+          {hasOldCoreHistory ? (
+            activeInfo.factionId > 0 && !activeInfo.isCore && (
+              <div class="hover-row">自然中核化：旧中核履歴が消えるまで待機</div>
+            )
+          ) : activeInfo.assimilationTicks > 0 && !activeInfo.isCore && (
             <div
               class="hover-row"
               title={(() => {
@@ -815,7 +820,7 @@ export function HoverInspectorPanel({
             </div>
           )}
 
-          {activeInfo.oldCoreTtl > 0 && activeInfo.oldCoreFaction > 0 && (
+          {hasOldCoreHistory && (
             <div
               class="hover-row"
               title="この残り時間内に元の勢力が奪還すると即座に中核として復活します"

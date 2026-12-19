@@ -67,6 +67,7 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
           <BoardExample rows={['.C+..']} label="＋ は隣接する空き地。枠があれば初期中核の候補。" />
           <BoardExample rows={['.C..A']} label="飛び地を直接塗っても初期中核にはなりません。" />
         </HelpComparison>
+        {ttl > 0 && <p>陸続きでも海越えでも、旧中核履歴が消えた次のTickから条件を満たすと1ずつ数えます。待機中も発進港や補給線として使えます。</p>}
         <Flow steps={['範囲内で中核と陸続き', assimilationReq + ' Tick 維持', '● が ★ に昇格']} />
         <h4>海越え自然中核化</h4>
         <BoardExample rows={['..~~~..','CP~~~A.','..~~~..']} arrow={[1.5,1,4.5,1]}
@@ -77,7 +78,7 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
         {ttl > 0 ? (
           <>
             <Flow steps={['中核を失う', '履歴が残る間に奪還', '即時復活']} />
-            <p>履歴は最長 {ttl} Tick 残ります。他勢力の中核になった時点で、残り時間があっても履歴は消えます。</p>
+            <p>履歴は最長 {ttl} Tick 残ります。元の勢力が滅亡すると期限前でも消えます。</p>
           </>
         ) : <p>旧中核履歴は無効です。</p>}
         <Details>
@@ -90,12 +91,12 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
             <li>
               <strong>自然中核化（同化）</strong>:{' '}
               {(rulesCfg?.assimilation_max_distance ?? 5) === 0 ? (
-                <>自勢力の中核マスと陸続き（上下左右・斜め）に繋がっているすべての占領地で同時に進行し、接続を絶たれず連続{' '}</>
+                <>自勢力の中核マスと陸続き（上下左右・斜め）に繋がっている旧中核履歴のない占領地で同時に進行し、接続を絶たれず連続{' '}</>
               ) : (
                 <>
                   自勢力の中核マスから陸続き（上下左右・斜め）で{' '}
                   <strong>{rulesCfg?.assimilation_max_distance ?? 5} マス以内</strong>
-                  の占領地で同時に進行し、範囲外・接続遮断にならず連続{' '}
+                  の旧中核履歴のない占領地で同時に進行し、範囲外・接続遮断にならず連続{' '}
                 </>
               )}
               <strong>
@@ -111,7 +112,7 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
               <strong>旧中核履歴</strong>:{' '}
               {ttl > 0 ? (
                 <>
-                  奪還時に自勢力の履歴が残っていれば、初期中核枠を使わずに中核が復活します。占領した勢力が先に自然中核化を完了した場合や、元の勢力が滅亡した場合は履歴が消えます。
+                  奪還時に自勢力の履歴が残っていれば、初期中核枠を使わずに中核が復活します。元の勢力が滅亡すると期限前でも履歴は消えます。旧中核履歴が消えた次のTickから、条件を満たすと自然中核化のカウントが始まります。
                 </>
               ) : (
                 <>現在は無効（奪われた中核マスの旧中核履歴は保持されません）です。</>
