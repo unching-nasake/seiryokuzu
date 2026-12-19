@@ -436,6 +436,7 @@ async fn annexation_offer_by_vice_is_forbidden_even_for_missing_target() {
 #[tokio::test]
 async fn cession_all_annexes_faction_transfers_all_members_and_cleans_state() {
     let (state, addr, fid_a, fid_b, a_lead, a_vice) = setup_annexation().await;
+    state.board.write().set_painter_in_place(10, 10, a_lead as u32);
     // 自動塗り設定・Aへの申請インターバル・戦争・旧中核を設定して併合時のリセット・掃除を確認
     sqlx::query("UPDATE users SET auto_paint_enabled = 1, auto_paint_mode = 'targeted' WHERE id IN (?, ?)")
         .bind(a_lead).bind(a_vice).execute(&state.pool).await.unwrap();
@@ -545,12 +546,30 @@ async fn cession_all_annexes_faction_transfers_all_members_and_cleans_state() {
     let refreshed = preview().await;
     assert_eq!(refreshed["faction_max_members"], 4);
     let token = refreshed["confirmation_token"].as_str().unwrap().to_owned();
-    // B が承認 -> 併合完了
-    let acc_resp = respond_cession(
+    // 併合前の塗り記録がキャッシュにも盤面にも存在する状態で承認する。
+    let rankings = || get_player_rankings(ConnectInfo(addr), State(state.clone()), HeaderMap::new());
+    assert_eq!(rankings().await.status(), StatusCode::OK);
+    let committed = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    *state.annexation_committed_hook.lock() = Some((committed.clone(), resume.clone()));
+    let accept = respond_cession(
         ConnectInfo(addr), State(state.clone()), auth_headers("tok_anx_bl"),
         Path(prop_id), Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: Some(token) }),
-    ).await;
+    );
+    let check_boundary = async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), committed.notified()).await.unwrap();
+        assert_eq!(rankings().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(state.read_player_rankings_cache(1, std::time::Duration::from_secs(60)).is_err());
+        resume.notify_one();
+    };
+    let (acc_resp, ()) = tokio::join!(accept, check_boundary);
     assert_eq!(acc_resp.status(), StatusCode::OK);
+    let after = rankings().await;
+    assert_eq!(after.status(), StatusCode::OK);
+    let rows: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(after.into_body(), usize::MAX).await.unwrap(),
+    ).unwrap();
+    assert!(!rows.as_array().unwrap().iter().any(|r| r["user_id"] == a_lead));
     let acc_json: serde_json::Value = serde_json::from_slice(
         &axum::body::to_bytes(acc_resp.into_body(), usize::MAX).await.unwrap(),
     ).unwrap();
