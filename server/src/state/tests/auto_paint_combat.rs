@@ -2297,6 +2297,60 @@ async fn auto_paint_overseas_rotates_past_unaffordable_coasts() {
 }
 
 #[tokio::test]
+async fn invade_switches_for_both_the_last_attacker_and_next_member_only_after_last_war() {
+    for (target, distant_enemy) in [(0, false), (2, false), (0, true)] {
+        let mut board = Board::from_terrain(50, 50, &[1; 2500]);
+        for (fid, x) in [(1, 5), (2, 6), (3, 40)] {
+            let i = board.idx(x, 5);
+            board.cells[i].faction_id = fid;
+            board.cells[i].layers = 1;
+            board.cells[i].set_core(true);
+        }
+        let state = AppState::new(test_config(), init_memory_db().await.unwrap(), board,
+            MapGenParams::default_with_seed(1), 1);
+        {
+            let mut costs = state.cost_config.write();
+            costs.claim_cost = 1;
+            costs.enemy_core_multiplier = 2.0;
+            costs.encirclement_attack_discount_pct = 0;
+        }
+        let now = Utc::now().to_rfc3339();
+        for fid in 1..=3 {
+            sqlx::query("INSERT INTO factions (id,season_id,name,color_id,leader_user_id,initial_core_used,territory_count,core_count,allow_auto_paint,ever_had_territory,created_at)
+                         VALUES (?,1,?,?,?,100,1,1,1,1,?)")
+                .bind(fid).bind(format!("F{fid}")).bind(fid).bind(fid).bind(&now)
+                .execute(&state.pool).await.unwrap();
+            if fid == 2 || (fid == 3 && distant_enemy) {
+                sqlx::query("INSERT INTO diplomacy_wars (season_id,faction_a,faction_b,started_at) VALUES (1,1,?,?)")
+                    .bind(fid).bind(&now).execute(&state.pool).await.unwrap();
+            }
+        }
+        for uid in [1, 4] {
+            sqlx::query("INSERT INTO users (id,username,password_hash,ap,faction_id,auto_paint_enabled,auto_paint_pct,auto_paint_mode,auto_paint_strategy,auto_paint_strategy_faction_id,auto_paint_target_layers,created_at)
+                         VALUES (?,?,'h',6,1,1,100,'all','invade',?,1,?)")
+                .bind(uid).bind(format!("U{uid}")).bind(target).bind(&now)
+                .execute(&state.pool).await.unwrap();
+        }
+        // 繰越順を利用して、1 が最後の中核を奪い、直後に 4 が行動するよう固定する。
+        *state.auto_paint_deferred_user_ids.lock() = vec![1, 4];
+        state.run_auto_paint_tick(1).await.unwrap();
+        let aps: Vec<i64> = sqlx::query_scalar("SELECT ap FROM users ORDER BY id")
+            .fetch_all(&state.pool).await.unwrap();
+        let board = state.board.read();
+        assert_eq!(board.cell_painters[board.idx(6, 5)], 1);
+        if distant_enemy {
+            assert_eq!(aps, [4, 6]);
+        } else {
+            assert_eq!(aps, [0, 0]);
+            for uid in [1, 4] {
+                assert!(board.cell_painters.iter().enumerate()
+                    .any(|(i, &p)| p == uid && i != board.idx(6, 5)));
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn auto_paint_invade_continues_to_other_war_opponent_after_target_extinction() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);

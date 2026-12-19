@@ -1348,10 +1348,16 @@ async fn auto_paint_all_dissolves_faction_immediately_when_last_core_captured() 
     .execute(&state.pool)
     .await
     .unwrap();
-    // 勢力2メンバー (id=2) は補充なしで AP=1 のため、仮に先に動いても 10層中核(15AP) を奪えず、勢力1に滅亡させられる
-    // 両勢力とも侵攻方針にし、勢力2による旧中核(60,60)の海越え奪還や、滅亡後に空き地化した離島(50,50)の海越え再塗抹を防ぐ
+    // 滅亡後の離島の消去を観察できるよう、攻撃側の AP は最後の中核 1 マス分に限定する。
+    // 防衛側は先に動いても AP=1 では相手の中核を奪えない。
+    {
+        let mut cost = state.cost_config.write();
+        cost.claim_cost = 1;
+        cost.enemy_core_multiplier = 2.0;
+        cost.encirclement_attack_discount_pct = 0;
+    }
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_strategy, created_at) VALUES (1, 'att_u', 'h', 50, 1, 1, 100, 'all', 'invade', ?), (2, 'def_u', 'h', 1, 2, 1, 100, 'all', 'invade', ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_strategy, created_at) VALUES (1, 'att_u', 'h', 2, 1, 1, 100, 'all', 'invade', ?), (2, 'def_u', 'h', 1, 2, 1, 100, 'all', 'invade', ?)",
     )
     .bind(&now)
     .bind(&now)
