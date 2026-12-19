@@ -914,6 +914,28 @@ impl AppState {
         self.flush_dirty_chunks_locked().await
     }
 
+    pub(super) async fn save_recolor_logs_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        logs: &[PendingRecolorLog],
+    ) -> Result<(), sqlx::Error> {
+        for log in logs {
+            crate::db::insert_player_log(
+                &mut **tx,
+                crate::db::PlayerLogInput::new(
+                    log.season_id,
+                    log.user_id,
+                    &log.username,
+                    log.faction_id,
+                    "territory",
+                    &log.summary,
+                )
+                .with_visibility(crate::db::LOG_VISIBILITY_FACTION),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     /// action_mutex 保持状態でダーティチャンクと保留中の再着色ログを同一TXで保存し、失敗時・キャンセル時は復元する
     pub(crate) async fn flush_dirty_chunks_locked(&self) -> Result<usize, sqlx::Error> {
         struct DirtyRestoreGuard<'a> {
@@ -1009,21 +1031,7 @@ impl AppState {
         crate::db::save_chunks_in_tx(&mut tx, season_id, &payloads).await?;
         crate::db::save_painter_chunks_in_tx(&mut tx, season_id, &painter_payloads).await?;
         crate::db::delete_encirclement_cells_in_tx(&mut tx, season_id, &encirclement_cleared).await?;
-        for log in &guard.pending_recolor_logs {
-            crate::db::insert_player_log(
-                &mut *tx,
-                crate::db::PlayerLogInput::new(
-                    log.season_id,
-                    log.user_id,
-                    &log.username,
-                    log.faction_id,
-                    "territory",
-                    &log.summary,
-                )
-                .with_visibility(crate::db::LOG_VISIBILITY_FACTION),
-            )
-            .await?;
-        }
+        Self::save_recolor_logs_in_tx(&mut tx, &guard.pending_recolor_logs).await?;
         tx.commit().await?;
         guard.armed = false;
         Ok(count)

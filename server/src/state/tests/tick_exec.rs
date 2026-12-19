@@ -504,6 +504,7 @@ async fn sync_phase_transition_deduplicates_and_manual_tick_logs_admin_actor() {
     .unwrap();
     assert_eq!(phase_logs, vec!["開催フェーズへ移行した".to_string()]);
 
+    *state.tick_catchup_min_minute.write() = Some(i64::MAX);
     state.execute_manual_tick().await.unwrap();
     let manual_tick_rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT username, summary FROM player_logs WHERE category = 'system' AND summary LIKE '%Tick #%'",
@@ -1952,6 +1953,66 @@ async fn issue1_lock_wait_crossing_next_short_slot_resolves_once_without_duplica
 }
 
 #[tokio::test]
+async fn scheduled_99_precedes_manual_final_tick_in_both_orders() {
+    for manual_first in [true, false] {
+        let pool = init_memory_db().await.unwrap();
+        let mut board = Board::from_terrain(100, 100, &[1; 10000]);
+        let i = board.idx(10, 10);
+        board.cells[i].faction_id = 1;
+        board.cells[i].color_id = 1;
+        board.cells[i].layers = 1;
+        board.cells[i].set_core(true);
+        let state = AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1);
+        {
+            let mut rules = state.game_rules.write();
+            rules.tick_interval_minutes = 60;
+            rules.max_ticks = 100;
+            rules.max_ticks_auto = Some(false);
+        }
+        {
+            let mut ap = state.ap_config.write();
+            ap.refill_min = 10;
+            ap.refill_max = 10;
+            ap.endgame_ap_multiplier = 1.0;
+        }
+        let slot = crate::season::cycle_start_utc(1, state.current_schedule()) + chrono::Duration::hours(99);
+        let now = slot + chrono::Duration::seconds(30);
+        sqlx::query("INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, allow_auto_paint, ever_had_territory, created_at)
+                     VALUES (1,1,'f',1,1,1,1,1,1,?)")
+            .bind(now.to_rfc3339()).execute(&state.pool).await.unwrap();
+        sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, created_at)
+                     VALUES (1,'u1','h',0,1,1,100,'all',?), (2,'u2','h',0,0,0,50,'all',?)")
+            .bind(now.to_rfc3339()).bind(now.to_rfc3339()).execute(&state.pool).await.unwrap();
+        sqlx::query("INSERT INTO faction_members (faction_id,user_id,joined_at) VALUES (1,1,?)")
+            .bind(now.to_rfc3339()).execute(&state.pool).await.unwrap();
+        let manual = || state.execute_manual_tick_with_clock_and_op_id(|| now, Some("final".into()));
+        let scheduled = || state.execute_scheduled_tick_for_slot_with_clock(
+            false, slot.timestamp() / 60, None, slot, || now,
+        );
+        if manual_first {
+            assert_eq!(manual().await.unwrap_err(), crate::state::tick_exec::MANUAL_TICK_PENDING);
+            assert_eq!(*state.manual_tick_offset.read(), 0);
+        }
+        let regular = scheduled().await.unwrap().unwrap();
+        assert_eq!(regular.tick_number, 99);
+        assert!(regular.changed_cell_count > 0);
+        let aps = || sqlx::query_scalar::<_, i64>("SELECT ap FROM users ORDER BY id").fetch_all(&state.pool);
+        let after = aps().await.unwrap();
+        assert!(after[0] < 10);
+        assert_eq!(after[1], 10);
+        let final_tick = manual().await.unwrap();
+        assert_eq!(final_tick.tick_number, 100);
+        assert_eq!(state.phase_at(now), SeasonPhase::Frozen);
+        assert_eq!(manual().await.unwrap(), final_tick);
+        assert!(scheduled().await.unwrap().is_none());
+        assert_eq!(aps().await.unwrap(), after);
+        let ticks: Vec<i64> = sqlx::query_scalar("SELECT tick_number FROM timelapse_frames ORDER BY id")
+            .fetch_all(&state.pool).await.unwrap();
+        assert_eq!(ticks, [99, 100]);
+    }
+}
+
+#[tokio::test]
 async fn issue4_manual_tick_idempotency_key_deduplicates_retry_and_allows_new_key() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
@@ -1974,6 +2035,7 @@ async fn issue4_manual_tick_idempotency_key_deduplicates_retry_and_allows_new_ke
     .await
     .unwrap();
 
+    *state.tick_catchup_min_minute.write() = Some(i64::MAX);
     let fixed_now = Utc::now();
     // 1回目: 操作ID op-1 で Tick #1 を実行
     let s1 = state

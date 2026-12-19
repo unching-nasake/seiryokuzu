@@ -364,6 +364,17 @@ impl AppState {
         defender_faction_id: u16,
         attacker_faction_id: u16,
     ) -> Option<CoreAttackBatchNotifyReservation> {
+        self.reserve_core_attack_notify(defender_faction_id, attacker_faction_id, false)
+            .map(|(reservation, _)| reservation)
+    }
+
+    // Tick ではオフライン中に履歴だけ残した後、復帰直後の別の攻撃をライブ配信できる。
+    pub(super) fn reserve_core_attack_notify(
+        &self,
+        defender_faction_id: u16,
+        attacker_faction_id: u16,
+        allow_live_only: bool,
+    ) -> Option<(CoreAttackBatchNotifyReservation, bool)> {
         let cooldown_key = (defender_faction_id, attacker_faction_id);
         let now = Instant::now();
         let season_id = self.current_season_id();
@@ -410,7 +421,7 @@ impl AppState {
                 }
             }
         };
-        if !db_reserved {
+        if !db_reserved && !allow_live_only {
             // DB 枠が既にクールダウン中なら、直前に確保した自分のライブ通知枠だけを解放する
             if let dashmap::mapref::entry::Entry::Occupied(mut occ) =
                 self.core_attack_alert_cooldown.entry(cooldown_key)
@@ -425,14 +436,14 @@ impl AppState {
             }
             return None;
         }
-        Some(CoreAttackBatchNotifyReservation {
+        Some((CoreAttackBatchNotifyReservation {
             key: cooldown_key,
             reserved_at: now,
             prev_live_cooldown,
             prev_db_cooldown,
             season_id,
             map_generation,
-        })
+        }, db_reserved))
     }
 
     /// 一括塗り侵略通知の予約のうち、自分の DB 履歴枠だけを解放する（ライブ通知は継続するケース用）

@@ -696,6 +696,7 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
         StatusCode::OK
     );
     sqlx::query("UPDATE membership_clock SET ticks=ticks+29").execute(&state.pool).await.unwrap();
+    *state.tick_catchup_min_minute.write() = Some(i64::MAX);
     state.execute_manual_tick().await.unwrap();
     sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, ?, ?, '2026-01-01T00:00:00Z')")
         .bind(fa)

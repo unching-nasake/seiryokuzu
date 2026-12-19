@@ -222,6 +222,9 @@ pub async fn admin_trigger_tick(
                     "盤面またはシーズンが変更されているため手動ティックを中止しました。画面を再取得して状態を確認してください",
                 )
             }
+            Err(e) if e == crate::state::tick_exec::MANUAL_TICK_PENDING => {
+                api_err_with_code(StatusCode::CONFLICT, "scheduled_tick_pending", e)
+            }
             Err(e) if e.contains("凍結フェーズ") || e.contains("準備フェーズ") => {
                 api_err(StatusCode::FORBIDDEN, e)
             }

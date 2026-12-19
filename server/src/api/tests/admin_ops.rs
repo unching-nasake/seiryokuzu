@@ -4271,6 +4271,7 @@ async fn admin_tick_and_rename_reject_stale_board_generation_and_scope_idempoten
     // 1) 同一盤面での手動Tickは成功し、同一操作IDでの再試行は重複実行されず同一結果を返す
     let mut tick_hdrs = adm_headers.clone();
     tick_hdrs.insert("x-idempotency-key", HeaderValue::from_static("mtick-same-board"));
+    *state.tick_catchup_min_minute.write() = Some(i64::MAX);
     let t1 = admin_trigger_tick(
         ConnectInfo(addr),
         State(state.clone()),

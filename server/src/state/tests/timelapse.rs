@@ -560,67 +560,53 @@ async fn pending_tick_capture_survives_out_of_order_later_capture_and_discards_s
 }
 
 #[tokio::test]
-async fn finalize_tick_notifications_and_timelapse_isolates_notification_failure_from_timelapse() {
-    let pool = init_memory_db().await.unwrap();
+async fn tick_notification_is_atomic_and_survives_reopen_without_replaying_push() {
+    let path = std::env::temp_dir().join(format!("tick-notice-{}.db", rand::random::<u64>()));
+    let pool = crate::db::init_db(&path).await.unwrap();
     let params = MapGenParams::default_with_seed(1);
-    let board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
-    let state = AppState::new(test_config(), pool, board, params, 1);
-    let expected_gen = state.map_generation.load(Ordering::Acquire);
-    let raw = state.board.read().as_bytes_le().into_owned();
-    let gz = crate::timelapse::compress_gzip_fast(&raw).unwrap();
-    let seq = state.next_timelapse_capture_seq();
+    let state = AppState::new(test_config(), pool, Board::from_terrain(50, 50, &[1; 2500]), params, 1);
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    *state.tick_catchup_min_minute.write() = Some(i64::MAX);
+    state.init_vapid_keys().await.unwrap();
+    let mut pushes = state.take_push_receiver().unwrap();
+    let now = Utc::now();
+    sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, created_at)
+                 VALUES (1,'member','h',0,1,?)")
+        .bind(now.to_rfc3339()).execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, created_at)
+                 VALUES (1,1,'旧勢力',5,1,10,1,?)")
+        .bind(now.to_rfc3339()).execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO faction_members (faction_id,user_id,joined_at) VALUES (1,1,?)")
+        .bind(now.to_rfc3339()).execute(&state.pool).await.unwrap();
+    sqlx::query("CREATE TRIGGER fail_notice BEFORE INSERT ON user_notifications BEGIN SELECT RAISE(ABORT,'failed'); END")
+        .execute(&state.pool).await.unwrap();
+    let run = || state.execute_manual_tick_with_clock_and_op_id(|| now, Some("notice".into()));
+    assert!(run().await.unwrap_err().contains("通知履歴"));
+    assert_eq!(*state.manual_tick_offset.read(), 0);
+    assert!(pushes.try_recv().is_err());
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM faction_members")
+        .fetch_one(&state.pool).await.unwrap(), 1);
+    sqlx::query("DROP TRIGGER fail_notice").execute(&state.pool).await.unwrap();
+    let summary = run().await.unwrap();
+    assert_eq!(summary.newly_extinct_factions, [1]);
+    assert_eq!(run().await.unwrap(), summary);
+    let job = pushes.try_recv().unwrap();
+    assert_eq!(job.user_ids, [1]);
+    assert_eq!(job.generation.expected, state.map_generation.load(Ordering::Acquire));
+    assert!(pushes.try_recv().is_err());
+    state.pool.close().await;
+    drop(state);
 
-    // 通知テーブルへの INSERT を強制失敗させるトリガーを仕込む
-    sqlx::query(
-        "CREATE TRIGGER fail_notif_insert BEFORE INSERT ON user_notifications BEGIN SELECT RAISE(ABORT, 'simulated notification failure'); END",
-    )
-    .execute(&state.pool)
-    .await
-    .unwrap();
-
-    sqlx::query(
-        r#"
-        INSERT INTO timelapse_pending_captures
-            (season_id, map_generation, capture_seq, tick_number, board_width, board_height, snapshot_gz, faction_names_json, created_at)
-        VALUES (1, ?, ?, 5, 50, 50, ?, '[]', '2026-12-16T00:00:00Z')
-        "#,
-    )
-    .bind(expected_gen as i64)
-    .bind(seq as i64)
-    .bind(&gz)
-    .execute(&state.pool)
-    .await
-    .unwrap();
-
-    let failing_notifs = AppState::build_bulk_user_notifications_with_cells(
-        &[999],
-        "system",
-        "t",
-        "b",
-        None,
-        None,
-        None,
-        None,
-    );
-
-    // 通知永続化が失敗しても、未確定タイムラプス撮影は独立して確定される
-    state
-        .finalize_tick_notifications_and_timelapse(
-            1,
-            expected_gen,
-            &HashMap::new(),
-            failing_notifs,
-            Vec::new(),
-        )
-        .await;
-
-    let ticks: Vec<i64> = sqlx::query_scalar(
-        "SELECT tick_number FROM timelapse_frames WHERE season_id = 1 ORDER BY id ASC",
-    )
-    .fetch_all(&state.pool)
-    .await
-    .unwrap();
-    assert_eq!(ticks, vec![5]);
+    let reopened = crate::db::init_db(&path).await.unwrap();
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT user_id,title,message FROM user_notifications WHERE season_id=1",
+    ).fetch_all(&reopened).await.unwrap();
+    assert_eq!(rows, [(1, "自勢力滅亡".into(), job.payload.body)]);
+    assert!(rows[0].2.contains("旧勢力"));
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM timelapse_frames")
+        .fetch_one(&reopened).await.unwrap(), 1);
+    reopened.close().await;
+    remove_test_db(&path).await;
 }
 
 #[tokio::test]
@@ -1278,6 +1264,7 @@ async fn startup_recovery_syncs_capture_seq_after_both_max_seq_and_queue_fail_fo
             .execute(&state.pool)
             .await
             .unwrap();
+        *state.tick_catchup_min_minute.write() = Some(i64::MAX);
         let summary = state.execute_manual_tick_with_clock(Utc::now).await.unwrap();
 
         let ticks: Vec<i64> = sqlx::query_scalar(

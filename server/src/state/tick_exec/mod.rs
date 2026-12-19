@@ -16,6 +16,7 @@ pub(super) const MANUAL_TICK_IDEMPOTENCY_SETTING_KEY: &str = "manual_tick_idempo
 pub(super) const MANUAL_TICK_IDEMPOTENCY_MAX_ENTRIES: usize = 32;
 pub(crate) const ADMIN_WRITE_AUTH_UNAUTHORIZED_SENTINEL: &str = "__ADMIN_WRITE_AUTH_UNAUTHORIZED__";
 pub(crate) const ADMIN_WRITE_AUTH_UNAVAILABLE_SENTINEL: &str = "__ADMIN_WRITE_AUTH_UNAVAILABLE__";
+pub(crate) const MANUAL_TICK_PENDING: &str = "未処理の定期ティックがあります。定期更新後に再試行してください";
 pub(crate) const MANUAL_TICK_BOARD_MISMATCH_SENTINEL: &str = "__MANUAL_TICK_BOARD_MISMATCH__";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,6 +158,17 @@ impl AppState {
             SeasonPhase::Frozen => {
                 return Err("凍結フェーズ中はティックを実行できません".into());
             }
+        }
+        // 操作IDの再送は上で解決し、新規の手動加算だけを定期枠の確定まで待たせる。
+        let offset = *self.manual_tick_offset.read();
+        if self.has_pending_catchup_active_tick_at(
+            now,
+            self.current_game_rules(),
+            self.current_phase_override(),
+            offset,
+            self.current_cycle_id(),
+        ).await? {
+            return Err(MANUAL_TICK_PENDING.into());
         }
         self.execute_tick_locked_with_session(
             action_guard,

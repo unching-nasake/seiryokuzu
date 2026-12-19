@@ -10,7 +10,17 @@ use chrono::Utc;
 
 #[tokio::test]
 async fn recolor_action_marks_chunk_dirty_and_persists_on_flush() {
-    let pool = init_memory_db().await.unwrap();
+    let state = pending_recolor(init_memory_db().await.unwrap()).await;
+    // flush_dirty_chunks 後は dirty_chunks が空になり、DB にも 12 が永続化されていること
+    state.flush_dirty_chunks().await.unwrap();
+    assert!(state.board.read().dirty_chunk_ids().is_empty());
+    let (after_flush, _) = crate::db::load_or_init_board(&state.pool, 1, None)
+        .await
+        .unwrap();
+    assert_eq!(after_flush.cells[after_flush.idx(10, 11)].color_id, 12);
+}
+
+async fn pending_recolor(pool: sqlx::SqlitePool) -> AppState {
     let params = MapGenParams {
         width: 250, height: 250,
         land_ratio_pct: 50,
@@ -83,13 +93,43 @@ async fn recolor_action_marks_chunk_dirty_and_persists_on_flush() {
         .unwrap();
     assert_eq!(before_flush.cells[before_flush.idx(10, 11)].color_id, 9);
 
-    // flush_dirty_chunks 後は dirty_chunks が空になり、DB にも 12 が永続化されていること
-    state.flush_dirty_chunks().await.unwrap();
-    assert!(state.board.read().dirty_chunk_ids().is_empty());
-    let (after_flush, _) = crate::db::load_or_init_board(&state.pool, 1, None)
-        .await
-        .unwrap();
-    assert_eq!(after_flush.cells[after_flush.idx(10, 11)].color_id, 12);
+    state
+}
+
+#[tokio::test]
+async fn tick_saves_recolor_and_its_log_before_tick_logs_even_after_retry() {
+    for fail_once in [false, true] {
+        let path = std::env::temp_dir().join(format!("tick-recolor-{}.db", rand::random::<u64>()));
+        let state = pending_recolor(crate::db::init_db(&path).await.unwrap()).await;
+        let summary = "(10, 11) のマス色を変更した";
+        if fail_once {
+            sqlx::query("CREATE TRIGGER fail_tick BEFORE INSERT ON timelapse_pending_captures BEGIN SELECT RAISE(ABORT,'failed'); END")
+                .execute(&state.pool).await.unwrap();
+            assert!(state.execute_hourly_tick(true).await.is_err());
+            assert_eq!(state.pending_recolor_logs.lock().len(), 1);
+            let (board, _) = crate::db::load_or_init_board(&state.pool, 1, None).await.unwrap();
+            assert_eq!(board.cells[board.idx(10, 11)].color_id, 9);
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM player_logs WHERE summary=?")
+                .bind(summary).fetch_one(&state.pool).await.unwrap(), 0);
+            sqlx::query("DROP TRIGGER fail_tick").execute(&state.pool).await.unwrap();
+        }
+        state.execute_hourly_tick(true).await.unwrap();
+        assert!(state.pending_recolor_logs.lock().is_empty());
+        assert!(state.board.read().dirty_chunk_ids().is_empty());
+        state.pool.close().await;
+        drop(state);
+
+        let pool = crate::db::init_db(&path).await.unwrap();
+        let (board, _) = crate::db::load_or_init_board(&pool, 1, None).await.unwrap();
+        assert_eq!(board.cells[board.idx(10, 11)].color_id, 12);
+        let logs: Vec<String> = sqlx::query_scalar(
+            "SELECT summary FROM player_logs WHERE summary=? OR (category='system' AND summary LIKE '%Tick #%') ORDER BY id",
+        ).bind(summary).fetch_all(&pool).await.unwrap();
+        assert_eq!(logs.len(), 2);
+        assert_eq!(logs[0], summary);
+        pool.close().await;
+        crate::state::remove_test_db(&path).await;
+    }
 }
 
 #[tokio::test]

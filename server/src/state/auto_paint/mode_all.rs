@@ -358,8 +358,11 @@ pub(super) fn run_all_mode_for_user(
                 }
                 turn.extinct_cleared_events
                     .push((extinct_fid, cleared_coords));
-                if is_invade && effective_target_fid == Some(extinct_fid) {
-                    effective_target_fid = None;
+                if is_invade {
+                    if effective_target_fid == Some(extinct_fid) {
+                        effective_target_fid = None;
+                    }
+                    // 対象「自動」でも最後の交戦相手を失った時点で、今の拡張枠のまま空き地を許可する。
                     if !cfg.has_live_war(user.fid, &world.extinct_set) {
                         is_invade = false;
                     }
