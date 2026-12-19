@@ -1393,3 +1393,23 @@ fn prune_non_outer_sea_islands_removes_island_enclosed_in_another_island_lake() 
     assert_eq!(terrain[2 * w + 2], 1, "外海に接する島(owner=2)は維持されるべき");
     assert_eq!(owner[2 * w + 2], 2);
 }
+
+#[test]
+fn standard_lake_distribution() {
+    let mut counts = Vec::new();
+    let mut large = Vec::new();
+    for seed in 1..=21 {
+        let t = generate_terrain(&MapGenParams::default_with_seed(seed));
+        let ids = crate::board::compute_sea_region_ids(&t, 250, 250, |&v| v == 1);
+        let mut sizes = std::collections::BTreeMap::new();
+        for id in ids.into_iter().filter(|&id| id > 1) {
+            *sizes.entry(id).or_insert(0) += 1;
+        }
+        counts.push(sizes.len());
+        large.push(sizes.values().filter(|&&n| n >= 4).count());
+    }
+    counts.sort();
+    large.sort();
+    println!("counts={counts:?} large={large:?}");
+    assert!(counts[10] >= 6 && large[10] >= 3);
+}

@@ -81,35 +81,57 @@ fn carve_lakes(
     width: usize,
     terrain: &mut [u8],
     cont_cells: &mut Vec<usize>,
-    max_lake_count: Option<u32>,
+    params: &MapGenParams,
     rng: &mut StdRng,
 ) -> Vec<usize> {
-    let count = match max_lake_count {
-        Some(0) => return Vec::new(),
-        Some(limit) => rng.gen_range(1..=limit.min(super::MAX_LAKE_COUNT_LIMIT)) as usize,
-        None => sample_feature_count(rng),
-    };
     let height = terrain.len() / width;
-    let max_radius = ((cont_cells.len() as f64).sqrt() * 0.04).max(1.0);
+    let area = cont_cells.len();
+    if params.max_lake_count == Some(0) {
+        return Vec::new();
+    }
+    // 3×3 が陸の中心だけを一度収集し、細い半島などを配置余地から除く。
+    let centers: Vec<_> = cont_cells
+        .iter()
+        .copied()
+        .filter(|&i| {
+            [i - width, i, i + width]
+                .iter()
+                .all(|&j| !terrain[j - 1..=j + 1].contains(&0))
+        })
+        .collect();
+    if centers.is_empty() {
+        return Vec::new();
+    }
+    let count = match params.max_lake_count {
+        Some(limit) => rng.gen_range(1..=limit.min(super::MAX_LAKE_COUNT_LIMIT)) as usize,
+        None => {
+            let scale = (centers.len() as f64).sqrt() / 15.0;
+            (scale * rng.gen_range(0.8..=1.3)).round().max(1.0) as usize
+        }
+    };
+    // 大盤面でも湖の合計面積が陸塊に対して過大にならないよう半径を抑える。
+    let max_radius = ((area as f64 / count as f64).sqrt() * 0.12).max(1.5);
     let mut lakes = Vec::new();
     for _ in 0..count {
-        // 半径0.5なら輪郭の揺らぎを含めても中心の1マスだけになる。
-        let radius = if rng.gen_bool(0.25) {
+        let mut radius = if rng.gen_bool(0.10) {
             0.5
         } else {
-            rng.gen_range(1.0..=max_radius)
+            rng.gen_range(1.5..=max_radius)
         };
-        let reach = (radius * 2.0).floor() as usize;
-        let margin = reach + 1;
-        for _ in 0..16 {
-            let idx = cont_cells[rng.gen_range(0..cont_cells.len())];
+        for attempt in 0..32 {
+            if radius > 1.25 && attempt > 0 && attempt % 8 == 0 {
+                radius = (radius * 0.7).max(1.25);
+            }
+            let reach = (radius * 2.0).floor() as usize;
+            let margin = reach + 1;
+            let idx = centers[rng.gen_range(0..centers.len())];
             let (cx, cy) = (idx % width, idx / width);
             if cx < margin || cy < margin || cx + margin >= width || cy + margin >= height {
                 continue;
             }
-            if (cy - margin..=cy + margin).any(|y| {
-                terrain[y * width + cx - margin..=y * width + cx + margin].contains(&0)
-            }) {
+            if (cy - margin..=cy + margin)
+                .any(|y| terrain[y * width + cx - margin..=y * width + cx + margin].contains(&0))
+            {
                 continue;
             }
             let lake = LandBody::new(
@@ -125,12 +147,24 @@ fn carve_lakes(
                 ],
                 1.0,
             );
-            for y in cy - reach..=cy + reach {
-                for x in cx - reach..=cx + reach {
-                    if lake.evaluate(x as f64, y as f64) > 0.0 {
-                        let idx = y * width + x;
-                        terrain[idx] = 0;
-                        lakes.push(idx);
+            let start = lakes.len();
+            // 中心から4近傍で掘り進め、輪郭の離れた水マスや取り残された陸を作らない。
+            terrain[idx] = 0;
+            lakes.push(idx);
+            let mut next = start;
+            while next < lakes.len() {
+                let i = lakes[next];
+                next += 1;
+                for j in [i - width, i + width, i - 1, i + 1] {
+                    let (x, y) = (j % width, j / width);
+                    if terrain[j] == 1
+                        && x.abs_diff(cx) <= reach
+                        && y.abs_diff(cy) <= reach
+                        && lake.evaluate(x as f64, y as f64) > 0.0
+                        && super::simple_coast(terrain, width, j)
+                    {
+                        terrain[j] = 0;
+                        lakes.push(j);
                     }
                 }
             }
@@ -562,7 +596,7 @@ pub(super) fn generate_continent(
         cont_cells.push(best_idx);
     }
 
-    let lakes = carve_lakes(width, &mut terrain, &mut cont_cells, params.max_lake_count, rng);
+    let lakes = carve_lakes(width, &mut terrain, &mut cont_cells, params, rng);
 
     // 連結成分抽出で削られた分などがあれば、境界から高度降順に拡張して目標大陸面積へ精密一致させる
     if cont_cells.len() < target_cont_land {

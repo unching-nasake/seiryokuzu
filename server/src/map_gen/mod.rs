@@ -331,9 +331,7 @@ fn limit_lakes(width: usize, terrain: &mut [u8], owners: &[u16], limit: usize) {
             continue;
         }
         let (up, down) = (i - width, i + width);
-        let ring = [up, up + 1, i + 1, down + 1, down, down - 1, i - 1, up - 1, up];
-        let transitions = ring.windows(2).filter(|p| terrain[p[0]] != terrain[p[1]]).count();
-        if transitions == 2 {
+        if simple_coast(terrain, width, i) {
             terrain[i] = 0;
             filled[body] -= 1;
             if filled[body] > 0 {
@@ -345,4 +343,24 @@ fn limit_lakes(width: usize, terrain: &mut [u8], owners: &[u16], limit: usize) {
             }
         }
     }
+}
+
+// 周囲8マスで陸と水がそれぞれ一続きなら、削っても陸や水路は分断されない。
+fn simple_coast(terrain: &[u8], width: usize, i: usize) -> bool {
+    let (up, down) = (i - width, i + width);
+    let ring = [
+        up,
+        up + 1,
+        i + 1,
+        down + 1,
+        down,
+        down - 1,
+        i - 1,
+        up - 1,
+        up,
+    ];
+    ring.windows(2)
+        .filter(|p| terrain[p[0]] != terrain[p[1]])
+        .count()
+        == 2
 }
