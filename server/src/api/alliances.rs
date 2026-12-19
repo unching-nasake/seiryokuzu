@@ -63,7 +63,13 @@ pub(super) async fn caller_alliance_data<'e>(
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum AllianceAction {
     Create { name: String, color_id: u8 },
-    Update { alliance_id: i64, name: String, color_id: u8 },
+    Update {
+        alliance_id: i64,
+        name: Option<String>,
+        color_id: Option<u8>,
+        expected_name: Option<String>,
+        expected_color_id: Option<u8>,
+    },
     Transfer { alliance_id: i64, faction_id: i64 },
     Invite { alliance_id: i64, faction_id: i64 },
     Respond { invite_id: i64, accept: bool },
@@ -193,16 +199,34 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             .execute(&mut *tx).await.map_err(db_err)?;
     }
     let summary = match action {
-        AllianceAction::Update { alliance_id, name, color_id } => {
+        AllianceAction::Update { alliance_id, name, color_id, expected_name, expected_color_id } => {
             require_leader(alliance_id)?;
-            let name = validate_display_name(&name, 1, state.current_faction_name_max_len(), "同盟名")
-                .map_err(|msg| api_err(StatusCode::BAD_REQUEST, msg))?;
-            let changed = sqlx::query("UPDATE OR IGNORE alliances SET name=?,color_id=? WHERE id=? AND season_id=?")
+            // 従来の全項目送信のみ、比較値なしでも受け付ける。
+            let legacy = name.is_some() && color_id.is_some()
+                && expected_name.is_none() && expected_color_id.is_none();
+            if !legacy && ((name.is_none() && color_id.is_none())
+                || name.is_some() != expected_name.is_some()
+                || color_id.is_some() != expected_color_id.is_some()) {
+                return Err(conflict());
+            }
+            let (current_name, current_color): (String, u8) = sqlx::query_as(
+                "SELECT name,color_id FROM alliances WHERE id=? AND season_id=?")
+                .bind(alliance_id).bind(season).fetch_optional(&mut *tx).await.map_err(db_err)?
+                .ok_or_else(conflict)?;
+            if expected_name.is_some_and(|n| n != current_name)
+                || expected_color_id.is_some_and(|c| c != current_color) {
+                return Err(api_err(StatusCode::CONFLICT, "編集中の項目が更新されました。最新の値を再確認してください"));
+            }
+            let name = name.map(|n| validate_display_name(&n, 1, state.current_faction_name_max_len(), "同盟名"))
+                .transpose().map_err(|msg| api_err(StatusCode::BAD_REQUEST, msg))?;
+            let changed = sqlx::query("UPDATE OR IGNORE alliances SET name=COALESCE(?,name),color_id=COALESCE(?,color_id) WHERE id=? AND season_id=?")
                 .bind(&name).bind(color_id).bind(alliance_id).bind(season)
                 .execute(&mut *tx).await.map_err(db_err)?;
             if changed.rows_affected() == 0 {
                 return Err(api_err(StatusCode::CONFLICT, "同盟名または同盟色が重複しています"));
             }
+            let name = name.unwrap_or(current_name);
+            let color_id = color_id.unwrap_or(current_color);
             format!("同盟情報を「{name}」（色番号{color_id}）に変更した")
         }
         AllianceAction::Transfer { alliance_id, faction_id } => {

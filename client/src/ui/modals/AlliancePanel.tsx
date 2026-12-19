@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { api } from '../../shared/api';
 import { Alliance, AllianceAction, DiplomacyState, FactionSummary, PALETTE_HEX } from '../../shared/protocol';
 import { ColorPaletteGrid } from '../ColorPaletteGrid';
@@ -26,24 +26,44 @@ function AllianceForm({ mine, alliances, maxNameLen, disabled, act }: {
   disabled: boolean;
   act: (action: AllianceAction) => Promise<void>;
 }) {
-  const [name, setName] = useState(mine?.name ?? '');
-  const [choice, setChoice] = useState(mine?.color_id);
+  const [nameDraft, setName] = useState<{ base?: string; value: string }>();
+  const [colorDraft, setChoice] = useState<{ base?: number; value: number }>();
+  const name = nameDraft?.value ?? mine?.name ?? '';
+  const choice = colorDraft?.value ?? mine?.color_id;
+  // 保存結果が届いた項目だけを確定し、他の項目の下書きは残す。
+  useEffect(() => {
+    if (mine && nameDraft && (nameDraft.value === mine.name || (nameDraft.base !== mine.name && nameDraft.value.trim() === mine.name))) setName(undefined);
+    if (mine && colorDraft?.value === mine.color_id) setChoice(undefined);
+  }, [mine, nameDraft, colorDraft]);
   const used = new Set(alliances.filter(a => a.id !== mine?.id).map(a => a.color_id));
-  const color = choice != null && !used.has(choice) ? choice : PALETTE_HEX.findIndex((_, i) => !used.has(i));
+  const color = choice != null && (mine || !used.has(choice)) ? choice : PALETTE_HEX.findIndex((_, i) => !used.has(i));
   const trimmed = name.trim();
   const duplicate = alliances.some(a => a.id !== mine?.id && a.name === trimmed);
   const unchanged = mine && mine.name === trimmed && mine.color_id === color;
+  const save = () => {
+    if (!mine) return act({ action: 'create', name: trimmed, color_id: color });
+    const rename = trimmed !== mine.name;
+    const recolor = color !== mine.color_id;
+    const conflicts = [];
+    if (rename && nameDraft?.base !== mine.name) conflicts.push(`同盟名「${mine.name}」→「${trimmed}」`);
+    if (recolor && colorDraft?.base !== mine.color_id) conflicts.push(`同盟色 ${mine.color_id} → ${color}`);
+    if (conflicts.length && !window.confirm(`編集中に更新されました。最新の値を上書きしますか？\n${conflicts.join('\n')}`)) return;
+    return act({
+      action: 'update', alliance_id: mine.id,
+      ...(rename && { name: trimmed, expected_name: mine.name }),
+      ...(recolor && { color_id: color, expected_color_id: mine.color_id }),
+    });
+  };
   return <>
     <input aria-label="同盟名" placeholder="同盟名" maxLength={maxNameLen} value={name}
-      disabled={disabled} onInput={e => setName(e.currentTarget.value)} />
-    <ColorPaletteGrid compact selectedColorId={color} onSelect={setChoice} usedColors={used}
+      disabled={disabled} onInput={e => setName({ base: nameDraft?.base ?? mine?.name, value: e.currentTarget.value })} />
+    <ColorPaletteGrid compact selectedColorId={color} onSelect={value => setChoice({ base: colorDraft?.base ?? mine?.color_id, value })} usedColors={used}
       disabled={disabled} ariaLabelPrefix="同盟色" />
     {color < 0 && <p>使用できる同盟色がありません。</p>}
+    {used.has(color) && <p>この同盟色は使用中です。別の色を選んでください。</p>}
     {duplicate && <p>この同盟名は使用中です。</p>}
-    <button class="btn btn-primary" disabled={disabled || !trimmed || duplicate || color < 0 || unchanged}
-      onClick={() => act(mine
-        ? { action: 'update', alliance_id: mine.id, name: trimmed, color_id: color }
-        : { action: 'create', name: trimmed, color_id: color })}>{mine ? '変更を保存' : '設立する'}</button>
+    <button class="btn btn-primary" disabled={disabled || !trimmed || duplicate || color < 0 || used.has(color) || unchanged}
+      onClick={save}>{mine ? '変更を保存' : '設立する'}</button>
   </>;
 }
 
@@ -123,7 +143,7 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
     <p class="muted-note">防衛は自動参戦、侵略は任意参戦です。参戦時に設立保護が解除されます。</p>
     {leader && <details>
       <summary>同盟名・同盟色を変更</summary>
-      <AllianceForm key={JSON.stringify([mine.id, mine.name, mine.color_id])}
+      <AllianceForm key={JSON.stringify([mine.id, fid, logoutId])}
         mine={mine} alliances={alliances} maxNameLen={maxNameLen} disabled={disabled} act={act} />
     </details>}
     {mine.members.map((id, index) => <div key={id} class="notif-card">

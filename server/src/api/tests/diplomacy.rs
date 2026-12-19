@@ -196,6 +196,27 @@ async fn invited_ally_can_join_and_representatives_can_end_joint_war() {
 }
 
 #[tokio::test]
+async fn alliance_independent_updates_preserve_other_fields_and_reject_stale_edits() {
+    use AllianceAction::*;
+    let (state, addr) = two_leaders().await;
+    let run = |action| change_alliance(
+        ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"), Json(action),
+    );
+    assert_eq!(run(Create { name: "旧名".into(), color_id: 1 }).await.status(), StatusCode::OK);
+    let rename = || Update { alliance_id: 1, name: Some("新名".into()), expected_name: Some("旧名".into()),
+        color_id: None, expected_color_id: None };
+    let recolor = || Update { alliance_id: 1, name: None, expected_name: None,
+        color_id: Some(2), expected_color_id: Some(1) };
+    assert_eq!(run(rename()).await.status(), StatusCode::OK);
+    assert_eq!(run(recolor()).await.status(), StatusCode::OK);
+    assert_eq!(run(rename()).await.status(), StatusCode::CONFLICT);
+    assert_eq!(run(recolor()).await.status(), StatusCode::CONFLICT);
+    let result: (String, i64) = sqlx::query_as("SELECT name,color_id FROM alliances WHERE id=1")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(result, ("新名".into(), 2));
+}
+
+#[tokio::test]
 async fn alliance_decline_and_cancel_log_both_parties() {
     use AllianceAction::*;
     let (state, addr) = two_leaders().await;
@@ -233,8 +254,8 @@ async fn alliance_management_preserves_seats_and_checks_capacity() {
     state.game_rules.write().alliance_max_members = 2;
     assert!(run("tok_y", Respond { invite_id: 1, accept: true }).await.status().is_success());
     assert!(run("tok_x", Transfer { alliance_id: 1, faction_id: 2 }).await.status().is_success());
-    assert_eq!(run("tok_x", Update { alliance_id: 1, name: "旧".into(), color_id: 3 }).await.status(), StatusCode::FORBIDDEN);
-    assert!(run("tok_y", Update { alliance_id: 1, name: "新".into(), color_id: 4 }).await.status().is_success());
+    assert_eq!(run("tok_x", Update { alliance_id: 1, name: Some("旧".into()), color_id: Some(3), expected_name: None, expected_color_id: None }).await.status(), StatusCode::FORBIDDEN);
+    assert!(run("tok_y", Update { alliance_id: 1, name: Some("新".into()), color_id: Some(4), expected_name: None, expected_color_id: None }).await.status().is_success());
     let list = alliances::list(&state.pool, 1).await.unwrap();
     assert_eq!(list[0], serde_json::json!({"id":1,"name":"新","color_id":4,"members":[2,1]}));
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT id FROM alliance_members WHERE faction_id=2")
