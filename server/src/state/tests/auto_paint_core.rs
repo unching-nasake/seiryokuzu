@@ -684,13 +684,13 @@ async fn execute_tick_preserves_auto_paint_old_core_ttl_and_does_not_immediately
         assert_eq!(c_cap.old_core_ttl(), 1, "自動塗り奪取直後の旧中核TTLは同Tickで減算されないべきです");
     }
 
-    // 自動塗りをOFFにして2回目のTickを実行: 次のTickで自然中核化昇格と旧中核期限切れが正しく進行すること
+    // 2回目は履歴のない2マスだけが昇格し、奪取したマスは履歴が消える。
     sqlx::query("UPDATE users SET auto_paint_enabled = 0 WHERE id = 1")
         .execute(&state.pool)
         .await
         .unwrap();
     let s2 = state.execute_hourly_tick(true).await.unwrap();
-    assert_eq!(s2.promoted_cores, 3);
+    assert_eq!(s2.promoted_cores, 2);
     assert_eq!(s2.expired_old_cores, 1);
     let s2_tick_log: String = sqlx::query_scalar(
         "SELECT summary FROM player_logs WHERE category = 'system' AND summary LIKE 'Tick #2 %'",
@@ -700,7 +700,7 @@ async fn execute_tick_preserves_auto_paint_old_core_ttl_and_does_not_immediately
     .unwrap();
     assert_eq!(
         s2_tick_log,
-        "Tick #2 が完了した（自然中核化 3 マス / 旧中核消滅 1 マス）"
+        "Tick #2 が完了した（自然中核化 2 マス / 旧中核消滅 1 マス）"
     );
     {
         let b = state.board.read();
@@ -713,11 +713,23 @@ async fn execute_tick_preserves_auto_paint_old_core_ttl_and_does_not_immediately
         assert_eq!(c_front.assimilation_ticks(), 0);
 
         let c_cap = b.cells[idx_f2_target];
-        assert!(c_cap.is_core());
+        assert!(!c_cap.is_core());
         assert_eq!(c_cap.assimilation_ticks(), 0);
         assert_eq!(c_cap.old_core_faction, 0);
         assert_eq!(c_cap.old_core_ttl(), 0);
     }
+
+    let s3 = state.execute_hourly_tick(true).await.unwrap();
+    assert_eq!(s3.promoted_cores, 1);
+    assert_eq!(s3.expired_old_cores, 0);
+    assert!(state.board.read().cells[idx_f2_target].is_core());
+    let s3_tick_log: String = sqlx::query_scalar(
+        "SELECT summary FROM player_logs WHERE category = 'system' AND summary LIKE 'Tick #3 %'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(s3_tick_log, "Tick #3 が完了した（自然中核化 1 マス）");
 }
 
 #[tokio::test]

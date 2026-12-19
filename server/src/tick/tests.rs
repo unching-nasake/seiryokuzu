@@ -69,7 +69,7 @@ fn assimilation_and_old_core_ttl_support_up_to_100_ticks() {
 }
 
 #[test]
-fn natural_assimilation_clears_old_core_before_ttl_expires() {
+fn natural_assimilation_starts_after_old_core_expiry() {
     let mut board = Board::from_terrain(50, 50, &[1; 50 * 50]);
     board.cells[0].faction_id = 1;
     board.cells[0].set_core(true);
@@ -77,15 +77,44 @@ fn natural_assimilation_clears_old_core_before_ttl_expires() {
     board.cells[1].old_core_faction = 2;
     board.cells[1].set_old_core_ttl(10);
 
-    for _ in 0..4 {
-        run_board_tick_with_rules(&mut board, 5, 5, 50);
+    board.cells[1].set_assimilation_ticks(9);
+    for tick in 1..=20u8 {
+        let r = run_board_tick_with_rules(&mut board, 10, 5, 50);
+        let cell = board.cells[1];
+        assert_eq!(r.expired_old_cores, if tick == 10 { 1 } else { 0 });
+        assert_eq!(r.promoted_cores, if tick == 20 { 1 } else { 0 });
+        assert_eq!(cell.old_core_ttl(), 10u8.saturating_sub(tick));
+        assert_eq!(cell.old_core_faction, if tick < 10 { 2 } else { 0 });
+        assert_eq!(cell.assimilation_ticks(), tick.saturating_sub(10) % 10);
+        assert_eq!(cell.is_core(), tick == 20);
     }
-    assert_eq!(board.cells[1].old_core_faction, 2);
-    assert_eq!(board.cells[1].old_core_ttl(), 6);
-    run_board_tick_with_rules(&mut board, 5, 5, 50);
-    assert!(board.cells[1].is_core());
+}
+
+#[test]
+fn clearing_old_core_history_discards_progress_before_next_tick() {
+    let mut board = Board::from_terrain(50, 50, &[1; 50 * 50]);
+    board.cells[0].faction_id = 1;
+    board.cells[0].set_core(true);
+    board.cells[1].faction_id = 1;
+    board.cells[1].old_core_faction = 2;
+    board.cells[1].set_old_core_ttl(5);
+    board.cells[1].set_assimilation_ticks(9);
+
+    assert!(board.collect_clamp_old_core_ttl_diffs(10).is_empty());
+    assert_eq!(board.collect_clamp_old_core_ttl_diffs(3)[0].2.old_core_ttl(), 3);
+    let disabled = board.collect_clamp_old_core_ttl_diffs(0);
+    let (extinct, _) = board.collect_clear_faction_diffs(2, None);
+    let mut merged = Vec::new();
+    board.append_clear_old_cores_diffs_for_coords(2, "all", &[], &mut merged);
+    assert_eq!(disabled, merged);
+    assert_eq!(disabled, extinct);
+    assert_eq!(disabled, board.clear_faction_cells_in_place(2));
+    assert!(!board.cells[1].is_core());
+    assert_eq!(board.cells[1].assimilation_ticks(), 0);
     assert_eq!(board.cells[1].old_core_faction, 0);
     assert_eq!(board.cells[1].old_core_ttl(), 0);
+    run_board_tick(&mut board);
+    assert_eq!(board.cells[1].assimilation_ticks(), 1);
 }
 
 #[test]
@@ -239,10 +268,18 @@ fn overseas_assimilation_stops_when_port_or_supply_line_is_cut() {
     let target_b = board.idx(15, 4);
     board.cells[target_b].faction_id = 1;
 
-    for _ in 0..3 {
-        run_board_tick(&mut board);
+    // 待機中のマスも陸続き・補給線・発進港として使える。
+    for idx in [supply_a, port_a, target_b] {
+        board.cells[idx].old_core_faction = 2;
+        board.cells[idx].set_old_core_ttl(if idx == target_b { 1 } else { 10 });
     }
-    assert_eq!(board.cells[target_b].assimilation_ticks(), 3);
+    for tick in 1..=4 {
+        run_board_tick_with_rules(&mut board, ASSIMILATION_REQUIRED_TICKS, 5, DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE);
+        assert_eq!(board.cells[supply_a].assimilation_ticks(), 0);
+        assert_eq!(board.cells[port_a].assimilation_ticks(), 0);
+        assert_eq!(board.cells[board.idx(7, 4)].assimilation_ticks(), tick);
+        assert_eq!(board.cells[target_b].assimilation_ticks(), tick - 1);
+    }
 
     // 補給線の中間マスが敵に奪われると対岸カウントは 0 にリセットされる
     board.cells[supply_a].faction_id = 2;

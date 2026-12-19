@@ -1244,8 +1244,7 @@ impl Board {
                     changed = true;
                 }
                 if cell.old_core_faction == faction_id {
-                    cell.old_core_faction = 0;
-                    cell.set_old_core_ttl(0);
+                    cell.clear_old_core_history();
                     changed = true;
                 }
                 if changed {
@@ -1299,8 +1298,7 @@ impl Board {
                     changed = true;
                 }
                 if cell.old_core_faction != 0 && fids.contains(&cell.old_core_faction) {
-                    cell.old_core_faction = 0;
-                    cell.set_old_core_ttl(0);
+                    cell.clear_old_core_history();
                     changed = true;
                 }
                 if changed {
@@ -1332,8 +1330,7 @@ impl Board {
                 }
                 if max_ttl == 0 {
                     if cell.old_core_faction != 0 || cell.old_core_ttl() != 0 {
-                        cell.old_core_faction = 0;
-                        cell.set_old_core_ttl(0);
+                        cell.clear_old_core_history();
                         diffs.push((x as u16, y as u16, cell));
                     }
                 } else if cell.old_core_ttl() > max_ttl {

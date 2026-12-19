@@ -856,6 +856,32 @@ fn connected_initial_core_crosses_existing_cores_without_spending_quota_on_them(
 }
 
 #[test]
+fn old_core_reclaim_requires_unexpired_history() {
+    for ttl in [0, 1, 2] {
+        let mut board = flat_land_board(50);
+        let rules = GameRulesConfig {
+            old_core_ttl_ticks: ttl,
+            ..GameRulesConfig::default()
+        };
+        for (x, fid) in [(0, 1), (1, 2), (2, 2)] {
+            board.cells[x].faction_id = fid;
+            board.cells[x].layers = 1;
+            board.cells[x].set_core(true);
+        }
+        let attack = board.evaluate_action(1, 0, 1, ActionMode::Paint, 0).unwrap();
+        board.apply_evaluated_action_with_rules(1, 0, 1, 1, 1, attack, false, &rules);
+        crate::tick::run_board_tick(&mut board);
+        assert_eq!(board.cells[1].assimilation_ticks(), u8::from(ttl == 0));
+        let reclaim = board.evaluate_action(1, 0, 2, ActionMode::Paint, 0).unwrap();
+        let (cell, consumed) =
+            board.apply_evaluated_action_with_rules(1, 0, 2, 2, 2, reclaim, false, &rules);
+        assert_eq!(cell.is_core(), ttl == 2);
+        assert!(!consumed);
+        assert_eq!(cell.assimilation_ticks(), 0);
+    }
+}
+
+#[test]
 fn initial_core_excludes_enemy_captures_and_keeps_old_core_reclaim() {
     let mut board = flat_land_board(100);
     let rules = GameRulesConfig::default();
