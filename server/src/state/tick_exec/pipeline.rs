@@ -225,6 +225,14 @@ impl AppState {
         )
         .await?;
 
+        // 手動再着色は盤面ティックより前の操作。排他中は保留列が変わらないため成功時だけ消去する。
+        let recolor_logs: Vec<_> = self.pending_recolor_logs.lock().iter()
+            .filter(|log| log.season_id == season_id && log.map_generation == expected_gen)
+            .cloned()
+            .collect();
+        Self::save_recolor_logs_in_tx(&mut tx, &recolor_logs)
+            .await.map_err(|e| format!("再着色ログ保存失敗: {e}"))?;
+
         // 盤面ティック（包囲陥落）→ 自動塗りの実処理順で行動ログと戦争奪取数を同一TX内に記録する
         let encircled_victim_infos = Self::record_encirclement_captures_in_tx(
             &mut tx,
@@ -600,6 +608,11 @@ impl AppState {
         tx.commit()
             .await
             .map_err(|e| format!("ティック更新コミット失敗: {}", e))?;
+        if !recolor_logs.is_empty() {
+            self.pending_recolor_logs.lock().retain(|log| {
+                log.season_id != season_id || log.map_generation != expected_gen
+            });
+        }
         Ok(TickEvents {
             extinct_member_uids,
             encircled_victim_infos,

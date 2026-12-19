@@ -145,7 +145,7 @@ pub(super) async fn execute_recolor_fast_path(
 
     // 荒らし追跡用の簡易監査ログ（同一ユーザー・同一勢力につき 60 秒クールダウンで勢力内限定記録）
     // バックアップ内の盤面色とログが食い違わないよう、即時 DB 書き込みせず
-    // flush_dirty_chunks_locked の同一 SQLite トランザクションで盤面チャンクと同時に保存する。
+    // 定期保存や Tick の同一 SQLite トランザクションで盤面チャンクと同時に保存する。
     let cooldown_dur = std::time::Duration::from_secs(crate::state::RECOLOR_LOG_COOLDOWN_SECS);
     let should_record_recolor_log = {
         let now = std::time::Instant::now();
