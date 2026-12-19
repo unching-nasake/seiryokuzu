@@ -331,35 +331,51 @@ fn limit_lakes(
         }
         sizes[id] += 1;
     }
-    // 湖中島はまだないため、陸と残す水域の合計が外岸内の面積になる。
-    // 埋めた分は外岸で相殺する。大きい順に除外すれば縮小後の上限も判定できる。
+    // 外岸を削った後の面積は、元の陸と残す湖の和。湖中島はこの後に置く。
     lakes.sort_unstable_by_key(|&(id, _)| (Reverse(sizes[id]), id));
     let mut area = land.clone();
-    for &(id, body) in &lakes {
-        area[body] += sizes[id];
-    }
     let mut kept = vec![false; last + 1];
     let mut filled = vec![0usize; land.len()];
-    let mut remaining = limit;
-    for &(id, body) in &lakes {
-        if remaining > 0 && sizes[id] <= area[body] * pct / 100 {
-            kept[id] = true;
-            remaining -= 1;
-        } else {
-            area[body] -= sizes[id];
-            filled[body] += sizes[id];
-        }
+    let mut next = limit.min(lakes.len());
+    for &(id, body) in &lakes[..next] {
+        kept[id] = true;
+        area[body] += sizes[id];
     }
-    // 個数上限で小湖を埋めると、先に残した大湖も上限を超える場合がある。
+    // 大きい順なので、同じ陸塊で一度上限内になれば以降の小湖も収まる。
+    // 落選した分だけ次の候補を繰り上げ、各候補を一度だけ判定する。
     for &(id, body) in &lakes {
         if kept[id] && sizes[id] > area[body] * pct / 100 {
             kept[id] = false;
             area[body] -= sizes[id];
+            if let Some(&(other, parent)) = lakes.get(next) {
+                kept[other] = true;
+                area[parent] += sizes[other];
+                next += 1;
+            }
+        }
+        if !kept[id] {
             filled[body] += sizes[id];
         }
     }
     if filled.iter().any(|&v| v > 0) {
         compensate_lakes(width, terrain, &regions, &kept, &mut filled, owner);
+        if filled.iter().any(|&v| v > 0) {
+            // 環状湖などで岸を削れない陸塊だけ全湖を埋める。元の水域から一度だけ再構築。
+            for &(id, body) in &lakes {
+                if filled[body] > 0 {
+                    kept[id] = false;
+                    area[body] = land[body];
+                }
+            }
+            filled.fill(0);
+            for &(id, body) in &lakes {
+                if !kept[id] {
+                    filled[body] += sizes[id];
+                }
+            }
+            compensate_lakes(width, terrain, &regions, &kept, &mut filled, owner);
+            assert!(filled.iter().all(|&n| n == 0), "湖の陸地補正が未完了");
+        }
     }
     if !owners.is_empty() {
         let slots = island_limit
@@ -382,9 +398,7 @@ fn compensate_lakes(
     // 埋めた湖と同じ陸塊の外海側だけを削る。
     let mut coast = std::collections::VecDeque::new();
     for (i, &id) in regions.iter().enumerate() {
-        if id > 1 && !kept[id as usize] {
-            terrain[i] = 1;
-        }
+        terrain[i] = u8::from(id == 0 || (id > 1 && !kept[id as usize]));
         if id != 0 || filled.get(owner(i)).copied().unwrap_or(0) == 0 {
             continue;
         }
@@ -400,13 +414,33 @@ fn compensate_lakes(
         if filled[body] == 0 || terrain[i] == 0 {
             continue;
         }
-        if simple_coast(terrain, width, i) {
-            let (up, down) = (i - width, i + width);
+        let (up, down) = (i - width, i + width);
+        // 4近傍の水が周囲で一続きなら、陸の8連結と水の4連結を保てる。
+        // 斜めだけの水は削るマスに接続しないので数えない。
+        let sides = [up, i + 1, down, i - 1];
+        let corners = [up + 1, down + 1, down - 1, up - 1];
+        let mut arcs = 0;
+        for k in 0..4 {
+            if terrain[sides[k]] == 0
+                && (terrain[corners[k]] == 1 || terrain[sides[(k + 1) % 4]] == 1)
+            {
+                arcs += 1;
+            }
+        }
+        if arcs == 1 {
             terrain[i] = 0;
             filled[body] -= 1;
             if filled[body] > 0 {
-                for j in [up, down, i - 1, i + 1] {
+                // 斜めの変化で削れるようになった岸も再評価する。
+                for j in sides {
                     if terrain[j] == 1 {
+                        coast.push_back((j, body));
+                    }
+                }
+                for (k, j) in corners.into_iter().enumerate() {
+                    if terrain[j] == 1
+                        && (terrain[sides[k]] == 0 || terrain[sides[(k + 1) % 4]] == 0)
+                    {
                         coast.push_back((j, body));
                     }
                 }

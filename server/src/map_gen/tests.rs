@@ -1495,3 +1495,62 @@ fn standard_lake_distribution() {
     println!("counts={counts:?} large={large:?}");
     assert!(counts[10] >= 6 && large[10] >= 3);
 }
+
+fn check_lake_compensation(w: usize, original: &[u8], limit: usize, expected: &[usize]) {
+    let land = original.iter().filter(|&&v| v == 1).count();
+    let generate = || {
+        let mut t = original.to_vec();
+        limit_lakes(
+            w,
+            &mut t,
+            &[],
+            limit,
+            5,
+            None,
+            &mut StdRng::seed_from_u64(42),
+        );
+        t
+    };
+    let t = generate();
+    assert_eq!(t, generate());
+    assert_eq!(count_components_8(w, &t), [land]);
+    let ids = crate::board::compute_sea_region_ids(&t, w, t.len() / w, |&v| v == 1);
+    let mut sizes = vec![0; *ids.iter().max().unwrap() as usize + 1];
+    for id in ids {
+        sizes[id as usize] += 1;
+    }
+    let lakes = &sizes[2..];
+    assert_eq!(lakes, expected);
+    assert!(lakes.len() <= limit);
+    let area = land + lakes.iter().sum::<usize>();
+    assert!(lakes.iter().all(|&n| n <= area * 5 / 100));
+}
+
+#[test]
+fn lake_compensation_reuses_slot_after_shore_shrinks() {
+    let mut t = vec![0; 22 * 12];
+    for y in 1..=10 {
+        t[y * 22 + 1..=y * 22 + 20].fill(1);
+    }
+    t[4 * 22 + 3..4 * 22 + 13].fill(0);
+    t[7 * 22 + 8..7 * 22 + 12].fill(0);
+    check_lake_compensation(22, &t, 1, &[4]);
+}
+
+#[test]
+fn lake_compensation_retries_when_ring_blocks_coast() {
+    let mut t = vec![0; 102 * 102];
+    for y in 1..=100 {
+        for x in 1..=100 {
+            let ring = (2..=99).contains(&x)
+                && (2..=99).contains(&y)
+                && (x == 2 || x == 99 || y == 2 || y == 99)
+                && (x, y) != (50, 2);
+            let center = (40..63).contains(&x) && (40..63).contains(&y);
+            t[y * 102 + x] = u8::from(!ring && !center);
+        }
+    }
+    assert_eq!(count_components_8(102, &t), [10000 - 387 - 529]);
+    check_lake_compensation(102, &t, usize::MAX, &[]);
+    check_lake_compensation(102, &t, 0, &[]);
+}
