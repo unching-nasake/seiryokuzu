@@ -1,7 +1,7 @@
 use super::*;
 use super::candidates::{
     compute_adjacent_tier_and_count, overseas_scan_offset, pick_best_enclave_candidate,
-    pick_best_overseas_enemy_candidate, FactionCandidates,
+    pick_best_overseas_enemy_candidate, FactionCandidates, AdjacentAttempts,
 };
 use super::sim_context::{
     maybe_apply_auto_paint_attack_discount, AutoPaintUser, SimCaches, SimConfig, SimWorld,
@@ -367,7 +367,7 @@ fn run_targeted_expand(
     let mut deferred_adj_expand: Vec<(usize, usize)> = Vec::new();
     let mut deferred_enclave_expand: Vec<(usize, usize)> = Vec::new();
     let mut deferred_overseas_enemy_expand: Vec<(usize, usize)> = Vec::new();
-    let mut adj_attempts = 0usize;
+    let mut adj_attempts = AdjacentAttempts::default();
     let mut enclave_attempts = 0usize;
     let mut enclave_blocked = false;
     let mut overseas_enemy_attempts = 0usize;
@@ -397,13 +397,13 @@ fn run_targeted_expand(
         // 隣接候補 → 空き地飛び地 → 海越え敵沿岸 の順にフォールバックする
         let mut full_enclave_scan = false;
         let mut picked_candidate: Option<(usize, usize, TargetedExpandSource)> = None;
-        if adj_attempts < 2000 {
+        if adj_attempts.available() {
             let adj_popped = if enemy_only {
-                scan.adj_expand.pop_weighted_invade(None, rng)
+                scan.adj_expand.pop_weighted_invade(None, adj_attempts.tier_order(), rng)
             } else {
                 let prefer_tier0_neutral = world.prefer_tier0_neutral(cfg, user.fid_i64);
                 scan.adj_expand
-                    .pop_weighted_default(prefer_tier0_neutral, rng)
+                    .pop_weighted_default(prefer_tier0_neutral, adj_attempts.tier_order(), rng)
             };
             if let Some(((x, y), _tier, _adj)) = adj_popped {
                 picked_candidate = Some((x, y, TargetedExpandSource::Adj));
@@ -530,7 +530,7 @@ fn run_targeted_expand(
                 if tried_adj_expand.contains(&(tx, ty)) {
                     continue;
                 }
-                adj_attempts += 1;
+                adj_attempts.begin();
             }
             TargetedExpandSource::Enclave => {
                 if scan.adj_expand.contains(&(tx, ty))
@@ -634,7 +634,7 @@ fn run_targeted_expand(
         );
         match expand_source {
             TargetedExpandSource::Adj => {
-                adj_attempts = adj_attempts.saturating_sub(1);
+                adj_attempts.succeed();
             }
             TargetedExpandSource::Enclave => {
                 enclave_attempts = enclave_attempts.saturating_sub(1);

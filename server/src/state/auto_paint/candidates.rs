@@ -291,8 +291,17 @@ impl TieredCandidates {
         None
     }
 
+    #[cfg(test)]
     pub(in crate::state) fn pop_weighted<R: Rng>(&mut self, rng: &mut R) -> Option<((usize, usize), u8, u8)> {
-        for tier in 0usize..4 {
+        self.pop_weighted_in_order([0, 1, 2, 3], rng)
+    }
+
+    fn pop_weighted_in_order(
+        &mut self,
+        order: [usize; 4],
+        rng: &mut impl Rng,
+    ) -> Option<((usize, usize), u8, u8)> {
+        for tier in order {
             if let Some(found) = self.pop_weighted_in_tier(tier, rng) {
                 return Some(found);
             }
@@ -307,6 +316,45 @@ impl TieredCandidates {
 
     pub(in crate::state) fn is_empty(&self) -> bool {
         self.loc.is_empty()
+    }
+}
+
+const ADJ_ATTEMPT_LIMIT: usize = 2000;
+
+#[derive(Default)]
+pub(super) struct AdjacentAttempts {
+    failures: usize,
+    last_reserved: Option<usize>,
+}
+
+impl AdjacentAttempts {
+    pub(super) fn available(&self) -> bool {
+        self.failures < ADJ_ATTEMPT_LIMIT
+    }
+
+    // 最後の3枠は各下位 Tier を一度ずつ先に探す。成功で失敗数が据え置かれても
+    // 同じ優先枠は繰り返さず、新たに塗れるようになった上位候補を優先する。
+    pub(super) fn tier_order(&mut self) -> [usize; 4] {
+        let remaining = ADJ_ATTEMPT_LIMIT.saturating_sub(self.failures);
+        if self.last_reserved == Some(remaining) {
+            return [0, 1, 2, 3];
+        }
+        let order = match remaining {
+            3 => [1, 0, 2, 3],
+            2 => [2, 0, 1, 3],
+            1 => [3, 0, 1, 2],
+            _ => return [0, 1, 2, 3],
+        };
+        self.last_reserved = Some(remaining);
+        order
+    }
+
+    pub(super) fn begin(&mut self) {
+        self.failures += 1;
+    }
+
+    pub(super) fn succeed(&mut self) {
+        self.failures -= 1;
     }
 }
 
@@ -394,9 +442,10 @@ impl FactionCandidates {
     pub(in crate::state) fn pop_weighted_default<R: Rng>(
         &mut self,
         prefer_tier0_neutral: bool,
+        order: [usize; 4],
         rng: &mut R,
     ) -> Option<((usize, usize), u8, u8)> {
-        for tier in 0usize..4 {
+        for tier in order {
             let neutral_w = self.neutral.tier_total_weight(tier);
             if tier == 0 && prefer_tier0_neutral && neutral_w > 0 {
                 if let Some((pos, t, a)) = self.neutral.pop_weighted_in_tier(tier, rng) {
@@ -452,13 +501,14 @@ impl FactionCandidates {
     pub(in crate::state) fn pop_weighted_invade<R: Rng>(
         &mut self,
         target_enemy: Option<u16>,
+        order: [usize; 4],
         rng: &mut R,
     ) -> Option<((usize, usize), u8, u8)> {
         if let Some(tfid) = target_enemy {
             let res = self
                 .enemies
                 .get_mut(&tfid)
-                .and_then(|ec| ec.pop_weighted(rng));
+                .and_then(|ec| ec.pop_weighted_in_order(order, rng));
             if let Some((pos, t, a)) = res {
                 if self.enemies.get(&tfid).is_some_and(|ec| ec.is_empty()) {
                     self.enemies.remove(&tfid);
@@ -468,7 +518,7 @@ impl FactionCandidates {
             }
             return None;
         }
-        for tier in 0usize..4 {
+        for tier in order {
             let total_w: u64 = self
                 .enemies
                 .values()
@@ -1247,6 +1297,30 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adjacent_attempt_limit_reserves_each_lower_tier_for_invade() {
+        let mut rng = rand::thread_rng();
+        for target in [None, Some(2)] {
+            let mut candidates = FactionCandidates::default();
+            for tier in 0..4 {
+                candidates.upsert((tier, 0), 2, tier as u8, 1);
+            }
+            candidates.upsert((4, 0), 2, 0, 1);
+            let mut attempts = AdjacentAttempts { failures: ADJ_ATTEMPT_LIMIT - 4, ..Default::default() };
+            for i in 0..4 {
+                let (_, tier, _) = candidates.pop_weighted_invade(target, attempts.tier_order(), &mut rng).unwrap();
+                assert_eq!(tier, i);
+                attempts.begin();
+                if i == 1 {
+                    attempts.succeed();
+                    assert_eq!(attempts.tier_order(), [0, 1, 2, 3]);
+                    attempts.begin();
+                }
+            }
+            assert!(!attempts.available());
+        }
+    }
 
     #[test]
     fn overseas_minimum_preserves_zero_steps_and_capture_choices() {

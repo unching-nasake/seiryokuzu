@@ -1,6 +1,6 @@
 use super::*;
 use super::candidates::{
-    compute_adjacent_tier_and_count, pick_best_overseas_candidate, FactionCandidates,
+    compute_adjacent_tier_and_count, pick_best_overseas_candidate, FactionCandidates, AdjacentAttempts,
 };
 use super::defense::DefenseBorderTarget;
 use super::sim_context::{
@@ -60,7 +60,7 @@ pub(super) fn run_all_mode_for_user(
         };
         let mut phase_budget_rem = phase_budget_limit;
         let mut expanded_in_phase = 0usize;
-        let mut failed_attempts = 0usize;
+        let mut adj_attempts = AdjacentAttempts::default();
         // 予算不足でスキップした候補は後続フェーズ・同一勢力の後続メンバーのためループ終了後に戻す
         let mut deferred_candidates: Vec<(usize, usize)> = Vec::new();
         let mut deferred_set: HashSet<(usize, usize)> = HashSet::new();
@@ -78,13 +78,14 @@ pub(super) fn run_all_mode_for_user(
                 && turn.remaining_ap >= step_min_adj_cost
                 && (phase_budget_rem >= step_min_adj_cost
                     || (allow_first_over_cap && expanded_in_phase == 0))
-                && failed_attempts < 2000
+                && adj_attempts.available()
         } {
             attempts += 1;
             if attempts % 64 == 0 && cfg.is_tick_budget_exceeded() {
                 break;
             }
-            failed_attempts += 1;
+            let order = adj_attempts.tier_order();
+            adj_attempts.begin();
             let has_territory = world.factions_with_territory.contains(&user.fid);
             let claim_cost_i64 = cfg.cost_cfg.claim_cost as i64;
             let max_cost_for_step = if allow_first_over_cap && expanded_in_phase == 0 {
@@ -99,7 +100,7 @@ pub(super) fn run_all_mode_for_user(
             let mut from_overseas = false;
             let popped = if enemy_only {
                 if candidates.has_enemy_for(effective_target_fid) {
-                    candidates.pop_weighted_invade(effective_target_fid, rng)
+                    candidates.pop_weighted_invade(effective_target_fid, order, rng)
                 } else {
                     None
                 }
@@ -128,7 +129,7 @@ pub(super) fn run_all_mode_for_user(
                     }
                 }
                 let prefer_tier0_neutral = world.prefer_tier0_neutral(cfg, user.fid_i64);
-                candidates.pop_weighted_default(prefer_tier0_neutral, rng)
+                candidates.pop_weighted_default(prefer_tier0_neutral, order, rng)
             };
             let ((tx, ty), popped_tier, popped_adj) = if let Some(item) = popped {
                 item
@@ -330,7 +331,7 @@ pub(super) fn run_all_mode_for_user(
             );
             phase_budget_rem = phase_budget_rem.saturating_sub(cost_i64);
             expanded_in_phase += 1;
-            failed_attempts = failed_attempts.saturating_sub(1);
+            adj_attempts.succeed();
 
             if let Some((extinct_fid, cleared_coords)) = outcome.extinct_ev {
                 candidates.remove_enemy_faction(extinct_fid);
