@@ -384,8 +384,15 @@
     max-height: min(360px, 44dvh);
   }
 
+  .backup-file {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+
+  .backup-summary,
   .admin-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .timelapse-bar,
