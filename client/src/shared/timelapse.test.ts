@@ -23,6 +23,7 @@ import {
   buildTimelapseSeekbarEventMarkers,
   findFrameIndexForEvent,
   formatTimelapseEventSummary,
+  resolveInitialActiveCompactPanel,
   resolveStandaloneOverlayMode,
   resolveTimelapseAlliancesForFrame,
   resolveTimelapseDiplomacyState,
@@ -2104,5 +2105,93 @@ describe('timelapse shared helpers', () => {
     expect(formatTimelapseEventSummary(events[1], factionMap, legacyMap.get(2) ?? 20).text).toBe(
       '新帝国 が 青国 へ宣戦布告'
     );
+  });
+
+  it('buildStandaloneTimelapseHtml で activeCompactPanel を引き継ぎ、旧HTML既定と390px/広幅の表示を両立する', async () => {
+    const header: TimelapseBundleHeader = {
+      version: 2,
+      season_id: 1,
+      exported_at: '2026-01-01T00:00:00Z',
+      max_layers: 10,
+      assimilation_required_ticks: 3,
+      factions: [],
+      frames: [
+        {
+          id: 1,
+          tick_number: 0,
+          board_width: 2,
+          board_height: 2,
+          created_at: '2026-01-01T00:00:00Z',
+          gz_len: 1,
+          encoding: 0,
+        },
+      ],
+    };
+    const parseHtml = async (blob: Blob) => {
+      const html = await blob.text();
+      const metaMatch = html.match(
+        /<script id="seiryokuzu-timelapse-meta" type="application\/json">([\s\S]*?)<\/script>/
+      );
+      return parseStandaloneTimelapseEmbedded(metaMatch![1], extractStandaloneFrameElements(html));
+    };
+
+    // 390pxで情勢からログへ切り替えた状態（両方ON＋activeCompactPanel='eventLog'）をHTMLへ書き出し
+    const blobWithEventLog = buildStandaloneTimelapseHtml(
+      { header, frameGzList: [new Uint8Array([1])] },
+      'console.log("viewer");',
+      {
+        overlayMode: 0,
+        showFactionNames: true,
+        showLeaderboard: true,
+        showEventLog: true,
+        activeCompactPanel: 'eventLog',
+      }
+    );
+    const parsedEventLog = await parseHtml(blobWithEventLog);
+    expect(parsedEventLog.meta.initial_settings.showLeaderboard).toBe(true);
+    expect(parsedEventLog.meta.initial_settings.showEventLog).toBe(true);
+    expect(parsedEventLog.meta.initial_settings.activeCompactPanel).toBe('eventLog');
+
+    const restoredPanel = resolveInitialActiveCompactPanel(
+      parsedEventLog.meta.initial_settings.activeCompactPanel
+    );
+    // 390px相当（狭幅）ではログだけが開く
+    expect(
+      resolveTimelapsePanelVisibility({
+        isCompact: true,
+        showLeaderboard: Boolean(parsedEventLog.meta.initial_settings.showLeaderboard),
+        showEventLog: Boolean(parsedEventLog.meta.initial_settings.showEventLog),
+        activeCompactPanel: restoredPanel,
+      })
+    ).toEqual({ leaderboardVisible: false, eventLogVisible: true });
+    // 広幅では両方出せる
+    expect(
+      resolveTimelapsePanelVisibility({
+        isCompact: false,
+        showLeaderboard: Boolean(parsedEventLog.meta.initial_settings.showLeaderboard),
+        showEventLog: Boolean(parsedEventLog.meta.initial_settings.showEventLog),
+        activeCompactPanel: restoredPanel,
+      })
+    ).toEqual({ leaderboardVisible: true, eventLogVisible: true });
+
+    // null（狭幅で閉じた状態）も書き出し・復元できる
+    const blobClosed = buildStandaloneTimelapseHtml(
+      { header, frameGzList: [new Uint8Array([1])] },
+      'console.log("viewer");',
+      {
+        overlayMode: 0,
+        showFactionNames: true,
+        showLeaderboard: true,
+        showEventLog: true,
+        activeCompactPanel: null,
+      }
+    );
+    const parsedClosed = await parseHtml(blobClosed);
+    expect(parsedClosed.meta.initial_settings.activeCompactPanel).toBeNull();
+    expect(resolveInitialActiveCompactPanel(parsedClosed.meta.initial_settings.activeCompactPanel)).toBeNull();
+
+    // 旧HTML（activeCompactPanel 未設定）の既定動作を維持
+    expect(resolveInitialActiveCompactPanel(undefined)).toBe('leaderboard');
+    expect(resolveInitialActiveCompactPanel('invalid')).toBe('leaderboard');
   });
 });

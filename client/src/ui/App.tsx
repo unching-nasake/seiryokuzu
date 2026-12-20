@@ -26,7 +26,6 @@ import {
   buildTimelapseEventFrameIdMap,
   resolveTimelapseAlliancesForFrame,
   resolveTimelapsePanelVisibility,
-  type TimelapseCompactPanel,
 } from '../shared/timelapse';
 import { setPreloadReloadBlocker } from '../shared/preloadRecovery';
 import { LazyAdminPage, LazyDebugPanel } from './HudSubcomponents';
@@ -165,9 +164,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     confirmTapMode, setConfirmTapMode, showMinimap, handleToggleShowMinimap,
     showTimelapseLeaderboard, handleToggleTimelapseLeaderboard,
     showTimelapseEventLog, handleToggleTimelapseEventLog,
+    activeCompactTimelapsePanel, setActiveCompactTimelapsePanel,
   } = useMapPreferences();
-  const [activeCompactTimelapsePanel, setActiveCompactTimelapsePanel] =
-    useState<TimelapseCompactPanel>('leaderboard');
   const {
     leaderboardVisible: timelapseLeaderboardVisible,
     eventLogVisible: timelapseEventLogVisible,
@@ -187,7 +185,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         if (isMobile) setActiveCompactTimelapsePanel(null);
       }
     },
-    [handleToggleTimelapseLeaderboard, isMobile]
+    [handleToggleTimelapseLeaderboard, isMobile, setActiveCompactTimelapsePanel]
   );
   const handleToggleTimelapseEventLogPanel = useCallback(
     (checked: boolean) => {
@@ -199,7 +197,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         if (isMobile) setActiveCompactTimelapsePanel(null);
       }
     },
-    [handleToggleTimelapseEventLog, isMobile]
+    [handleToggleTimelapseEventLog, isMobile, setActiveCompactTimelapsePanel]
   );
   const toggleTimelapseLeaderboardPanel = useCallback(() => {
     handleToggleTimelapseLeaderboardPanel(!timelapseLeaderboardVisible);
@@ -2090,6 +2088,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
               showLeaderboard: showTimelapseLeaderboard,
               showWarLines: showTimelapseWarLines,
               showEventLog: showTimelapseEventLog,
+              activeCompactPanel: activeCompactTimelapsePanel,
             }),
           onCancelTimelapseDownload: cancelTimelapseDownload,
         }}

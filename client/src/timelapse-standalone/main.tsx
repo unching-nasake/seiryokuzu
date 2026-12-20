@@ -37,6 +37,7 @@ import {
   loadStandaloneTimelapseFromDocument,
   putTimelapseCacheEntry,
   touchTimelapseCacheEntry,
+  resolveInitialActiveCompactPanel,
   resolveStandaloneOverlayMode,
   resolveTimelapseAlliancesForFrame,
   resolveTimelapseDiplomacyState,
@@ -135,7 +136,9 @@ function StandaloneTimelapseApp({
     meta.initial_settings?.showEventLog ??
       (typeof window !== 'undefined' ? window.innerWidth > 768 : true)
   );
-  const [activeCompactPanel, setActiveCompactPanel] = useState<TimelapseCompactPanel>('leaderboard');
+  const [activeCompactPanel, setActiveCompactPanel] = useState<TimelapseCompactPanel>(() =>
+    resolveInitialActiveCompactPanel(meta.initial_settings?.activeCompactPanel)
+  );
   const { leaderboardVisible, eventLogVisible } = resolveTimelapsePanelVisibility({
     isCompact: isMobile,
     showLeaderboard,
