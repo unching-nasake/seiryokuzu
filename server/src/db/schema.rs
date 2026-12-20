@@ -101,6 +101,9 @@ async fn validate_existing_db_structure(
             }
         }
     }
+    if version >= 19 && !existing_objects.contains(&("table".to_string(), "campaign_history".to_string())) {
+        missing.push("table:campaign_history".to_string());
+    }
     if !missing.is_empty() {
         return Err(sqlx::Error::Protocol(format!(
             "DBの必須構造が不足しています (user_version={version}, missing={})。SEIRYOKUZU_DB_PATH に正常なDBまたは新規DBのパスを指定してください",
@@ -286,6 +289,7 @@ const PERSISTENT_DATA_TABLES: &[&str] = &[
     "alliance_invites",
     "alliance_cooldowns",
     "campaigns",
+    "campaign_history",
     "war_members",
     "war_wait",
     "war_offers",
@@ -419,7 +423,7 @@ const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offer
          END";
 
 // 従来の未採番DBは user_version = 0。
-pub(super) const SCHEMA_VERSION: i64 = 18;
+pub(super) const SCHEMA_VERSION: i64 = 19;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -789,6 +793,29 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         )
         .execute(&mut *conn)
         .await?;
+    }
+    if version < 19 {
+        // 終戦で campaigns が消えた後も、シーズン内の再戦・世界大戦の採番に使う。
+        for sql in [
+            "CREATE TABLE IF NOT EXISTS campaign_history (
+                id INTEGER PRIMARY KEY, season_id INTEGER NOT NULL, war_id INTEGER NOT NULL,
+                at TEXT, entrant INTEGER, attack_key INTEGER NOT NULL, defense_key INTEGER NOT NULL,
+                round INTEGER NOT NULL, peak INTEGER NOT NULL, world INTEGER NOT NULL
+            )",
+            "CREATE INDEX IF NOT EXISTS idx_history_war ON campaign_history(war_id,id)",
+            "CREATE INDEX IF NOT EXISTS idx_history_pair ON campaign_history(
+                season_id,min(attack_key,defense_key),max(attack_key,defense_key),round)",
+            "CREATE INDEX IF NOT EXISTS idx_history_world ON campaign_history(season_id,world)",
+        ] {
+            sqlx::query(sql).execute(&mut *conn).await?;
+        }
+        let wars = sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM campaigns c WHERE NOT EXISTS
+             (SELECT 1 FROM campaign_history h WHERE h.war_id=c.id) ORDER BY id",
+        ).fetch_all(&mut *conn).await?;
+        for war in wars {
+            super::wars::record_expansion(conn, war, None, None).await?;
+        }
     }
     if version < SCHEMA_VERSION {
         sqlx::query(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))

@@ -81,6 +81,7 @@ pub async fn cleanup_old_data_with_shutdown(
                 OR EXISTS(SELECT 1 FROM alliance_requests WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM alliance_invites WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM alliance_cooldowns WHERE season_id < ?1)
+                OR EXISTS(SELECT 1 FROM campaign_history WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM campaigns WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM diplomacy_wars WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM ceasefire_schedules WHERE season_id < ?1)
@@ -572,6 +573,7 @@ pub async fn cleanup_old_data_with_shutdown(
                     "DELETE FROM alliance_members WHERE season_id < ?",
                     "DELETE FROM alliances WHERE season_id < ?",
                     "DELETE FROM diplomacy_wars WHERE season_id < ?",
+                    "DELETE FROM campaign_history WHERE season_id < ?",
                     "DELETE FROM campaigns WHERE season_id < ?",
                     "DELETE FROM ceasefire_schedules WHERE season_id < ?",
                     "DELETE FROM ceasefire_cooldowns WHERE season_id < ?",

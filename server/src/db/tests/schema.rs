@@ -3,6 +3,42 @@ use super::super::*;
 use sqlx::Row;
 
 #[tokio::test]
+async fn campaign_history_tracks_real_participants_and_world_wars() {
+    let pool = init_memory_db().await.unwrap();
+    let mut db = pool.acquire().await.unwrap();
+    for sql in [
+        "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<12)
+         INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+         SELECT i,1,'F'||i,i,i,'2026' FROM ids",
+        "INSERT INTO alliances VALUES(1,1,'X',1),(2,1,'Y',2)",
+        "INSERT INTO alliance_members(season_id,alliance_id,faction_id)
+         SELECT 1,1+(id>3),id FROM factions WHERE id<=6",
+    ] {
+        sqlx::query(sql).execute(&mut *db).await.unwrap();
+    }
+    for round in 1..=2 {
+        let war = wars::declare(&mut db, 1, 1, 4, "2026").await.unwrap();
+        for fid in [2, 3] {
+            assert!(wars::join_invited(&mut db, 1, war, fid, "2027").await.unwrap());
+        }
+        sqlx::query("DELETE FROM diplomacy_wars WHERE faction_a=2").execute(&mut *db).await.unwrap();
+        let groups = wars::list(&mut *db, 1).await.unwrap();
+        let events = groups[0]["history"].as_array().unwrap();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0]["peak"], 4);
+        assert_eq!(events[0]["attack_alliance"], 0);
+        assert_eq!(events[0]["defense_alliance"], 1);
+        assert_eq!(events[1]["attack_alliance"], 1);
+        assert_eq!(events[1]["entrant"], 2);
+        assert_eq!(events[1]["world"], 0);
+        assert_eq!(events[2]["world"], round);
+        assert_eq!(events[2]["round"], round);
+        assert_eq!(events[2]["peak"], 6);
+        sqlx::query("DELETE FROM diplomacy_wars").execute(&mut *db).await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn scheduled_joint_peace_only_affects_remaining_participants() {
     for disband in [false, true] {
         let pool = init_memory_db().await.unwrap();

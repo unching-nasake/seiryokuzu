@@ -239,6 +239,7 @@ async fn join(
         sqlx::query("UPDATE factions SET protection_remaining_ticks=0 WHERE protection_remaining_ticks>0 AND id IN
              (SELECT faction_a FROM diplomacy_wars WHERE war_id=?1 UNION SELECT faction_b FROM diplomacy_wars WHERE war_id=?1)")
             .bind(war).execute(&mut *db).await?;
+        record_expansion(db, war, Some(now), Some(attacker)).await?;
         sqlx::query("DELETE FROM war_offers WHERE war_id=?")
             .bind(war)
             .execute(&mut *db)
@@ -264,16 +265,24 @@ pub async fn resume(
     .fetch_all(&mut *db)
     .await?;
     for (war, attacker) in pending {
+        let now = super::now_rfc3339();
         let n=sqlx::query("INSERT OR IGNORE INTO diplomacy_wars(season_id,faction_a,faction_b,attacker_faction_id,started_at,war_id)
             SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM war_roster d JOIN war_roster x ON x.war_id=d.war_id
             WHERE d.war_id=?6 AND d.fid IN (?2,?3) AND d.attacking=0 AND d.alive AND d.alliance_id IS NOT NULL
               AND x.fid=?4 AND x.alive AND x.joined
               AND NOT EXISTS(SELECT 1 FROM alliance_members WHERE alliance_id=d.alliance_id AND faction_id=x.fid)
               AND EXISTS(SELECT 1 FROM diplomacy_wars WHERE war_id=?6 AND attacker_faction_id=x.fid))")
-          .bind(season).bind(a).bind(b).bind(attacker).bind(super::now_rfc3339()).bind(war).execute(&mut *db).await?.rows_affected();
+          .bind(season).bind(a).bind(b).bind(attacker).bind(&now).bind(war).execute(&mut *db).await?.rows_affected();
         if n > 0 {
             sqlx::query("UPDATE factions SET protection_remaining_ticks=0 WHERE season_id=? AND id IN (?,?)")
               .bind(season).bind(a).bind(b).execute(&mut *db).await?;
+            let defender = if attacker == a { b } else { a };
+            let pairs: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM diplomacy_wars WHERE war_id=?1 AND ?2 IN (faction_a,faction_b)",
+            ).bind(war).bind(defender).fetch_one(&mut *db).await?;
+            if pairs == 1 {
+                record_expansion(db, war, Some(&now), Some(defender)).await?;
+            }
             // 再開ペアが実際に現同盟同士の一括停戦対象と代表を変える場合だけ該当提案を失効させる
             sqlx::query(
                 "DELETE FROM war_offers
@@ -298,6 +307,57 @@ pub async fn resume(
     Ok(false)
 }
 
+// 交戦ペアが増えた時だけ記録する。正のキーは勢力、負のキーは同盟。
+pub(super) async fn record_expansion(
+    db: &mut SqliteConnection,
+    war: i64,
+    at: Option<&str>,
+    entrant: Option<i64>,
+) -> Result<(), sqlx::Error> {
+    let Some((season, origin, target, attackers, defenders, attack_alliance, defense_alliance)) =
+        sqlx::query_as::<_, (i64, i64, i64, i64, i64, Option<i64>, Option<i64>)>(
+            "WITH active AS (
+                SELECT faction_a fid FROM diplomacy_wars WHERE war_id=?1
+                UNION SELECT faction_b FROM diplomacy_wars WHERE war_id=?1
+             )
+             SELECT c.season_id,c.origin,c.target,sum(r.attacking),sum(NOT r.attacking),
+                    max(CASE WHEN r.attacking THEN r.alliance_id END),
+                    max(CASE WHEN NOT r.attacking THEN r.alliance_id END)
+             FROM campaigns c JOIN war_roster r ON r.war_id=c.id JOIN active USING(fid)
+             WHERE c.id=?1 AND c.origin IS NOT NULL AND c.target IS NOT NULL GROUP BY c.id",
+        ).bind(war).fetch_optional(&mut *db).await?
+    else { return Ok(()) };
+    let previous = sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(
+        "SELECT attack_key,defense_key,round,peak,world FROM campaign_history
+         WHERE war_id=? ORDER BY id DESC LIMIT 1",
+    ).bind(war).fetch_optional(&mut *db).await?;
+    let (old_a, old_d, mut round, peak, mut world) = previous.unwrap_or((origin,target,0,0,0));
+    let side = |old: i64, count: i64, alliance: Option<i64>| {
+        if old > 0 && count > 1 { alliance.map_or(old, |id| -id) } else { old }
+    };
+    let a = side(old_a, attackers, attack_alliance);
+    let d = side(old_d, defenders, defense_alliance);
+    if round == 0 || (a,d) != (old_a,old_d) {
+        round = sqlx::query_scalar(
+            "SELECT coalesce(max(round),0)+1 FROM campaign_history WHERE season_id=?
+             AND min(attack_key,defense_key)=? AND max(attack_key,defense_key)=?",
+        ).bind(season).bind(a.min(d)).bind(a.max(d)).fetch_one(&mut *db).await?;
+    }
+    let active = attackers + defenders;
+    if world == 0 && active >= 6 {
+        world = sqlx::query_scalar(
+            "SELECT CASE WHEN 2*?2 >= (SELECT count(*) FROM factions WHERE season_id=?1 AND NOT is_extinct)
+             THEN coalesce(max(world),0)+1 ELSE 0 END FROM campaign_history WHERE season_id=?1",
+        ).bind(season).bind(active).fetch_one(&mut *db).await?;
+    }
+    sqlx::query(
+        "INSERT INTO campaign_history(season_id,war_id,at,entrant,attack_key,defense_key,round,peak,world)
+         VALUES(?,?,?,?,?,?,?,?,?)",
+    ).bind(season).bind(war).bind(at).bind(entrant.filter(|_| previous.is_some()))
+        .bind(a).bind(d).bind(round).bind(peak.max(active)).bind(world).execute(db).await?;
+    Ok(())
+}
+
 pub async fn list<'e>(
     exec: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
     season: i64,
@@ -305,6 +365,10 @@ pub async fn list<'e>(
     let rows=sqlx::query_scalar::<_,String>("SELECT json_object(
         'id',c.id,'attacker',c.origin,'defender',c.target,'started_at',c.started_at,
         'attack_name',c.attack_name,'defense_name',c.defense_name,
+        'history',(SELECT json_group_array(json_object(
+          'at',h.at,'entrant',h.entrant,'attack_alliance',h.attack_key<0,'defense_alliance',h.defense_key<0,
+          'round',h.round,'peak',h.peak,'world',h.world))
+          FROM (SELECT * FROM campaign_history WHERE war_id=c.id ORDER BY id) h),
         'members',(SELECT json_group_array(json_object('id',fid,'name',name,
           'current_name',COALESCE((SELECT f.name FROM factions f WHERE f.season_id=c.season_id AND f.id=war_roster.fid),name),
           'alliance_id',alliance_id,
@@ -315,7 +379,8 @@ pub async fn list<'e>(
           WHERE war_id=c.id AND EXISTS(SELECT 1 FROM war_joint WHERE war_id=c.id)),
         'offers',(SELECT json_group_array(json_object('id',war_offers.id,'from',sender,'to',recipient,
           'expires_in',expires_tick-ticks,'effective_in',effective_tick-ticks)) FROM war_offers CROSS JOIN membership_clock WHERE war_id=c.id))
-        FROM campaigns c WHERE c.season_id=? AND (attack_name IS NOT NULL OR defense_name IS NOT NULL) ORDER BY c.id DESC")
+        FROM campaigns c WHERE c.season_id=? AND (attack_name IS NOT NULL OR defense_name IS NOT NULL
+          OR EXISTS(SELECT 1 FROM campaign_history WHERE war_id=c.id)) ORDER BY c.id DESC")
         .bind(season).fetch_all(exec).await?;
     rows.into_iter()
         .map(|s| serde_json::from_str(&s).map_err(|e| sqlx::Error::Decode(Box::new(e))))

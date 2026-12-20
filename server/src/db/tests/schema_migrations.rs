@@ -2,6 +2,35 @@ use super::super::schema::{create_schema, SCHEMA_VERSION};
 use super::super::{init_memory_db, load_game_rules};
 
 #[tokio::test]
+async fn migrate_v18_records_active_campaign_once_and_numbers_reverse_rematch() {
+    use super::super::wars;
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+         VALUES(1,1,'A',1,1,'2026'),(2,1,'B',2,2,'2026')",
+        "INSERT INTO campaigns(id,season_id,origin,target,started_at) VALUES(1,1,1,2,'2026')",
+        "INSERT INTO war_members(war_id,fid,name,attacking,joined) VALUES(1,1,'A',1,1),(1,2,'B',0,1)",
+        "INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at,war_id) VALUES(1,1,2,'2026',1)",
+        "DROP TABLE campaign_history",
+        "PRAGMA user_version=18",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    let groups = wars::list(&pool, 1).await.unwrap();
+    let events = groups[0]["history"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert!(events[0]["at"].is_null());
+    assert_eq!(events[0]["peak"], 2);
+    sqlx::query("DELETE FROM diplomacy_wars").execute(&pool).await.unwrap();
+    let mut db = pool.acquire().await.unwrap();
+    wars::declare(&mut db, 1, 2, 1, "2027").await.unwrap();
+    let groups = wars::list(&mut *db, 1).await.unwrap();
+    assert_eq!(groups[0]["history"][0]["round"], 2);
+}
+
+#[tokio::test]
 async fn migrate_v15_adds_alliance_requests_and_preserves_invites() {
     let pool = init_memory_db().await.unwrap();
     for sql in [

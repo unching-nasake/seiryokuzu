@@ -848,7 +848,17 @@ export interface WarParticipant {
   captured: number;
   lost: number;
 }
+export interface CampaignEvent {
+  at: string | null;
+  entrant: number | null;
+  attack_alliance: number;
+  defense_alliance: number;
+  round: number;
+  peak: number;
+  world: number;
+}
 export interface Campaign {
+  history?: CampaignEvent[];
   id: number;
   attacker: number;
   defender: number;

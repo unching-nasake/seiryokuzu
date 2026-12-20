@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
 import { api, type ConfirmedActor } from '../../shared/api';
 import { ceasefireTiming, campaignStats, campaignOpponents, hasJoinInvitation } from '../../shared/diplomacy';
-import { DiplomacyState, WarAction, WarParticipant } from '../../shared/protocol';
+import { Campaign, CampaignEvent, DiplomacyState, WarAction, WarParticipant } from '../../shared/protocol';
 import { WarCaptureBar } from './WarCaptureBar';
 
 /** 任意参戦時の確認文言を「すぐ交戦する相手」と「停戦満了後に交戦し得る相手」に分けて構築する */
@@ -68,6 +68,34 @@ export function splitCampaignMembers<T extends Pick<WarParticipant, 'alive' | 'l
   return { visible, candidates };
 }
 
+export function campaignTitle(c: Campaign, event: CampaignEvent) {
+  const original = (id: number) => c.members.find(m => m.id === id)?.name ?? '#' + id;
+  const left = (event.attack_alliance && c.attack_name) || original(c.attacker);
+  const right = (event.defense_alliance && c.defense_name) || original(c.defender);
+  const prefix = event.round > 1 ? `第${event.round}次` : '';
+  const scale = event.peak >= 5 ? '大戦' : event.peak >= 3 ? '地域戦争' : '局地戦争';
+  const pair = event.attack_alliance || event.defense_alliance ? `${left}対${right}` : `${left}・${right}`;
+  const title = event.world ? `第${event.world}次世界大戦` : `${prefix}${pair}${scale}`;
+  return { left, right, title };
+}
+
+function CampaignTimeline({ campaign }: { campaign: Campaign }) {
+  return <details>
+    <summary>戦争の変遷</summary>
+    {campaign.history?.map((event, i) => {
+      const { title } = campaignTitle(campaign, event);
+      const previous = campaign.history?.[i - 1];
+      const promoted = previous && event.world > 0 && !previous.world;
+      const entrant = campaign.members.find(m => m.id === event.entrant);
+      return <div class="campaign-result" key={i}>
+        <span class="muted-note">{event.at ? new Date(event.at).toLocaleString('ja-JP') : '記録開始時点'}</span>
+        {' '}{entrant ? `${entrant.name}が参戦` : event.at ? '開戦' : ''}
+        <div>{title}{promoted && 'に発展'}</div>
+      </div>;
+    })}
+  </details>;
+}
+
 interface Props {
   diplomacy: DiplomacyState;
   actor?: ConfirmedActor | null;
@@ -80,8 +108,20 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
   const [busy, setBusy] = useState(false);
   const fid = actor?.faction_id;
   const disabled = busy || locked;
+  const pairs = new Map<number, DiplomacyState['wars']>();
+  for (const w of diplomacy.wars) {
+    if (w.war_id == null) continue;
+    const list = pairs.get(w.war_id);
+    if (list) list.push(w);
+    else pairs.set(w.war_id, [w]);
+  }
   return <>{diplomacy.campaigns?.map(c => {
-    const {members, roster, leaders, attack, defense} = campaignStats(c, diplomacy.wars);
+    // 勢力画面の単独戦は従来の個別停戦欄で扱う。
+    if (actor && c.attack_name == null && c.defense_name == null) return null;
+    const {members, roster, leaders, attack, defense} = campaignStats(c, pairs.get(c.id) ?? []);
+    const latest = c.history?.at(-1);
+    const heading = latest && campaignTitle(c, latest);
+    const active = members.filter(m => m.enemies.length > 0).length;
     const me = fid ? roster.get(fid) : undefined;
     const leader = !!fid && leaders.has(fid);
     const canJoin = !!fid && hasJoinInvitation(c, fid, diplomacy);
@@ -108,7 +148,8 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
     const joinPlan = canJoin && fid ? buildCampaignJoinConfirmMessage(members, fid, diplomacy) : null;
     const cease = '承認後も発効まで交戦は続きます。発効時に同盟に残る参戦勢力の交戦を一括で終了します。脱退済みの勢力との戦争は継続します。';
     const otherWars = new Set<number>();
-    for (const w of diplomacy.wars) {
+    const checkOtherWars = members.some(m => m.joined && !m.enemies.length);
+    for (const w of checkOtherWars ? diplomacy.wars : []) {
       if (w.war_id === c.id) continue;
       const a = roster.get(w.faction_a);
       const b = roster.get(w.faction_b);
@@ -140,12 +181,23 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
     };
     return <section class="campaign-card" key={c.id}>
       <div class="campaign-row">
-        <b>#{c.id}　<span class="war-col-attacker">{c.attack_name ?? name(c.attacker)}</span> vs <span class="war-col-defender">{c.defense_name ?? name(c.defender)}</span></b>
+        <b><span class="muted-note">#{c.id}</span>　{heading ? heading.title : <>
+          <span class="war-col-attacker">{c.attack_name ?? name(c.attacker)}</span> vs <span class="war-col-defender">{c.defense_name ?? name(c.defender)}</span>
+        </>}</b>
+        {heading && <strong>{active}か国参戦</strong>}
+      </div>
+      <div class="campaign-row">
+        {heading && <span>
+          <span class="war-col-attacker">{latest.attack_alliance ? heading.left + '（' + name(c.attacker) + '）' : name(c.attacker)}</span>
+          {' → '}
+          <span class="war-col-defender">{latest.defense_alliance ? heading.right + '（' + name(c.defender) + '）' : name(c.defender)}</span>
+        </span>}
         <span class="muted-note">{new Date(c.started_at).toLocaleString('ja-JP')} 開戦</span>
       </div>
       <WarCaptureBar variant="world" leftCount={attack} rightCount={defense}
         leftText={`侵略側 奪取 ${attack.toLocaleString()} マス`} rightText={`防衛側 奪取 ${defense.toLocaleString()} マス`} />
       <div class="campaign-sides">{side(true)}{side(false)}</div>
+      {heading && <CampaignTimeline campaign={c} />}
       <details>
         <summary>勢力別戦績・交戦相手</summary>
         {members.filter(m => m.joined).map(m => <div class="campaign-result" key={m.id}>
