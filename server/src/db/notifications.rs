@@ -446,6 +446,7 @@ pub async fn mark_user_notifications_read_up_to(
 }
 
 /// 指定ユーザーの現シーズン通知履歴を全削除する
+#[cfg(test)]
 pub async fn clear_user_notifications(
     conn: &mut sqlx::SqliteConnection,
     season_id: i64,

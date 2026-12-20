@@ -96,9 +96,9 @@ pub use logs::{
     LOG_VISIBILITY_FACTION_MANAGER_ONLY, LOG_VISIBILITY_PUBLIC, MAX_LOG_HIGHLIGHT_CELLS,
 };
 #[cfg(test)]
-pub use notifications::list_user_notifications;
+pub use notifications::{clear_user_notifications, list_user_notifications};
 pub use notifications::{
-    clear_user_notifications, clear_user_notifications_up_to, insert_user_notifications,
+    clear_user_notifications_up_to, insert_user_notifications,
     insert_user_notifications_for_all_users_in_tx, insert_user_notifications_in_tx,
     list_user_notifications_in_tx,
     mark_action_notifications_read_for_targets_in_tx, mark_action_notifications_read_in_tx,
