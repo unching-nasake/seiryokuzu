@@ -143,7 +143,7 @@ export const OVERLAY_LABELS: Array<{ mode: OverlayMode; label: string; desc: str
   { mode: 1, label: '勢力色', desc: '各勢力の代表色で領土を統一表示' },
   { mode: 2, label: '重ね塗り層数', desc: '防御力（層数）をヒートマップ表示' },
   { mode: 3, label: '中核/同化', desc: '中核(金)・同化中(水)・占領地(暗)・旧中核(紫)を表示' },
-  { mode: 4, label: '外交', desc: '自勢力(緑)・同盟国(青)・交戦中(赤)・その他(灰)を表示' },
+  { mode: 4, label: '外交', desc: '自勢力(緑)・同盟国(青)・停戦中(黄)・交戦中(赤)・その他(灰)を表示' },
   { mode: 5, label: '同盟', desc: '同盟ごとに領土を統一色で表示。未加盟勢力は暗い勢力色' },
 ];
 

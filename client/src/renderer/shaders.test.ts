@@ -182,6 +182,8 @@ describe('非標準表示モードでの点滅・ハイライト視認性シェ�
     expect(FRAGMENT_SHADER_SRC).toContain('fmeta.a == 1u ? samplePalette(fmeta.b)');
     expect(FRAGMENT_SHADER_SRC).toContain('else if (relation == 3u)');
     expect(FRAGMENT_SHADER_SRC).toContain('if (relation == 2u && u_overlayMode != 2 && u_overlayMode != 5)');
+    expect(FRAGMENT_SHADER_SRC).toContain('else if (relation == 4u) {');
+    expect(FRAGMENT_SHADER_SRC).toContain('color = vec3(0.92, 0.72, 0.18);');
     expect(FRAGMENT_SHADER_SRC).toContain('bool onInnerFactionBand =');
     expect(FRAGMENT_SHADER_SRC).toContain(
       'vec3 warBorderCol = mix(vec3(0.75, 0.08, 0.12), vec3(1.0, 0.52, 0.42), warPulse);'
@@ -227,6 +229,8 @@ describe('非標準表示モードでの点滅・ハイライト視認性シェ�
       { name: '中核(金)', color: [0.95, 0.86, 0.35] },
       { name: '同化中(水)', color: [0.35, 0.9, 1.0] },
       { name: '外交・自勢力(緑)', color: [0.16, 0.78, 0.52] },
+      { name: '外交・同盟国(青)', color: [0.23, 0.55, 1.0] },
+      { name: '外交・停戦中(黄)', color: [0.92, 0.72, 0.18] },
       { name: '外交・戦争中(赤)', color: [0.92, 0.18, 0.24] },
       { name: '外交・その他(灰)', color: [0.42, 0.48, 0.58] },
       { name: '標準・暗色', color: [0.1, 0.15, 0.25] },

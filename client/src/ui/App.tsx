@@ -250,6 +250,17 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     }
     return set;
   }, [diplomacy.wars, user?.faction_id]);
+  const myTruceSet = useMemo(() => {
+    const set = new Set<number>();
+    const myFid = user?.faction_id ?? 0;
+    if (myFid <= 0) return set;
+    for (const t of diplomacy.truces ?? []) {
+      if (t.remaining_ticks <= 0) continue;
+      if (t.faction_a === myFid) set.add(t.faction_b);
+      if (t.faction_b === myFid) set.add(t.faction_a);
+    }
+    return set;
+  }, [diplomacy.truces, user?.faction_id]);
 
   const stateRef = useRef({
     boardWidth,
@@ -259,6 +270,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     factions,
     diplomacy,
     myWarSet,
+    myTruceSet,
     season,
     actionMode,
     selectedColorId,
@@ -278,6 +290,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     factions,
     diplomacy,
     myWarSet,
+    myTruceSet,
     season,
     actionMode,
     selectedColorId,
@@ -994,6 +1007,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     user,
     factions,
     myWarSet,
+    myTruceSet,
     alliances: diplomacy.alliances,
     pinnedFactionId,
     modal,

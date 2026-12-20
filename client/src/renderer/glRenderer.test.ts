@@ -260,6 +260,44 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('外交メタデータで停戦勢力を relation=4 に設定し、自勢力・戦争・同盟より下位で停戦解除時に再転送する', () => {
+    const mock = createMockGl();
+    const { canvas } = createMockCanvas(mock.gl);
+    const renderer = new BoardGLRenderer(canvas, 100);
+    const factions = [1, 2, 3, 4, 5].map(id => ({ id, color_id: id } as import('../shared/protocol').FactionSummary));
+    mock.texSubImage2D.mockClear();
+
+    renderer.updateFactionMetadata(
+      factions,
+      1,
+      new Set([3]),
+      [{ id: 1, name: '同盟', members: [1, 2], color_id: 0 }],
+      new Set([1, 2, 3, 4])
+    );
+    expect(mock.texSubImage2D).toHaveBeenCalledTimes(1);
+    const data = mock.texSubImage2D.mock.calls[0][8] as Uint8Array;
+    // 1: 自勢力(1), 2: 同盟国(3), 3: 戦争中(2), 4: 停戦中(4), 5: その他(0)
+    expect([...data.slice(4, 24)]).toEqual([
+      1, 1, 0, 1,
+      3, 2, 0, 1,
+      2, 3, 0, 0,
+      4, 4, 0, 0,
+      0, 5, 0, 0,
+    ]);
+
+    // 停戦集合変更で再転送され relation=0 に戻る
+    renderer.updateFactionMetadata(
+      factions,
+      1,
+      new Set([3]),
+      [{ id: 1, name: '同盟', members: [1, 2], color_id: 0 }],
+      new Set()
+    );
+    expect(mock.texSubImage2D).toHaveBeenCalledTimes(2);
+    expect([...data.slice(16, 20)]).toEqual([0, 4, 0, 0]);
+    renderer.dispose();
+  });
+
   it('通常モードでも描画用の値が同じなら勢力テクスチャを再転送せず、色・外交・表示切替・GL復旧では再転送する', () => {
     const mock = createMockGl();
     const { canvas, emit } = createMockCanvas(mock.gl);
