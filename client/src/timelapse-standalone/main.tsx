@@ -243,7 +243,8 @@ function StandaloneTimelapseApp({
       setGlContextStatus('ok');
       const frameId = currentFrameIdRef.current;
       const resolvedFactions = resolveTimelapseFactionsForFrame(meta.factions, frameId);
-      restoreFrame(renderer, currentGpuRef.current, resolvedFactions, labelDirtyRef);
+      const resolvedAlliances = resolveTimelapseAlliancesForFrame(meta.alliance_history, frameId);
+      restoreFrame(renderer, currentGpuRef.current, resolvedFactions, labelDirtyRef, resolvedAlliances);
       pendingRestoreRender = true;
       renderer.requestRender();
     };
