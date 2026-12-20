@@ -155,6 +155,19 @@ export function resolveEffectiveOverlayMode(
   return timelapseMode && overlayMode === 4 ? 0 : overlayMode;
 }
 
+/** 設定メニューやキー入力による表示モード切替の遷移先を返す */
+export function resolveNextOverlayMode(
+  prev: OverlayMode,
+  next: OverlayMode,
+  timelapseMode: boolean
+): OverlayMode {
+  if (!timelapseMode) return next;
+  if (next === 4) return prev;
+  // ライブ外交表示がタイムラプス中だけ標準に見えている場合、再生終了時に外交へ戻せるよう維持する
+  if (prev === 4 && next === 0) return prev;
+  return next;
+}
+
 /** 同盟・戦役の個別通知のうち、WebSocket から受け取った本文を表示するもの。 */
 export const PRIVATE_DIPLOMACY_NOTICES = new Set([
   'alliance_notice',

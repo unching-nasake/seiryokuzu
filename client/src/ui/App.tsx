@@ -31,6 +31,7 @@ import {
   isAdminPath,
   loadRecentColorsPref,
   PendingWarAction,
+  resolveNextOverlayMode,
 } from './appHelpers';
 import { ToastStack } from './ToastStack';
 import { TopNavBar } from './TopNavBar';
@@ -967,7 +968,6 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   }, [autoPaintDraftFactionIdRef, autoPaintDraftRef, setAutoPaintDraft]);
 
   const {
-    overlayMode,
     effectiveOverlayMode,
     setOverlayMode,
     showCoreMarker,
@@ -1769,10 +1769,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
         onToggleMapSettings={() => setMapSettingsOpen((prev) => !prev)}
         onSelectOverlayMode={(mode) => {
-          if (timelapseMode && mode >= 4) return;
-          if (!(timelapseMode && overlayMode >= 4 && mode === 0)) {
-            setOverlayMode(mode);
-          }
+          setOverlayMode((prev) => resolveNextOverlayMode(prev, mode, timelapseMode));
           setMapSettingsOpen(false);
         }}
         onToggleShowCoreMarker={setShowCoreMarker}

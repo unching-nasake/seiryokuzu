@@ -12,7 +12,7 @@ import {
   UserProfile,
 } from '../../shared/protocol';
 import { resolveTimelapseKeyAction, stepTimelapseSpeed, type TimelapseControls } from '../../shared/timelapse';
-import { PendingWarAction } from '../appHelpers';
+import { PendingWarAction, resolveNextOverlayMode } from '../appHelpers';
 import { PendingBatchWar } from '../useMultiSelectController';
 import { resolveLiveKeyAction, resolveModalShortcutKey, ShortcutModalKind } from './keyboardShortcuts';
 import { GlContextStatus, isGlContextBlocked } from './glContextGuard';
@@ -412,7 +412,7 @@ export function useKeyboardShortcuts({
             refreshHoverFromLastMouseRef.current();
             break;
           case 'selectOverlayMode':
-            setOverlayMode((prev) => (prev >= 4 && action.mode === 0 ? prev : action.mode));
+            setOverlayMode((prev) => resolveNextOverlayMode(prev, action.mode, true));
             break;
         }
       } else if (
