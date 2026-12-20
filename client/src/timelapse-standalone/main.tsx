@@ -20,7 +20,7 @@ import {
   drawLayerHeatmapValuesFromRaw,
   LAYER_HEATMAP_VALUE_MIN_ZOOM,
 } from '../shared/layerHeatmap';
-import { renderTimelapseWarLines2d } from '../shared/timelapseWarLines';
+import { renderProtectorateLines2d, renderTimelapseWarLines2d } from '../shared/timelapseWarLines';
 import {
   DEFAULT_BOARD_SIZE,
   FactionClusterAnchor,
@@ -196,6 +196,37 @@ function StandaloneTimelapseApp({
   );
   const currentWarsRef = useRef(currentDiplomacySnapshot?.wars ?? []);
   currentWarsRef.current = currentDiplomacySnapshot?.wars ?? [];
+  const resolveProtectoratesForFrame = useCallback(
+    (frameId: number | null) =>
+      (resolveTimelapseDiplomacyState(meta.diplomacy_snapshots, frameId)?.protectorates ?? []).map(
+        (p) => ({
+          suzerain_faction_id: p.suzerain,
+          protectorate_faction_id: p.protectorate,
+        })
+      ),
+    [meta.diplomacy_snapshots]
+  );
+  const buildFrameFactionNames = useCallback(
+    (frameFactions: ReadonlyArray<{ id: number }>, frameId: number | null): Map<number, string> => {
+      const names = new Map<number, string>();
+      for (const f of frameFactions) {
+        const name = resolveTimelapseFactionName(factionMapRef.current.get(f.id), frameId);
+        if (name) names.set(f.id, name);
+      }
+      return names;
+    },
+    []
+  );
+  const currentProtectorates = useMemo(
+    () =>
+      (currentDiplomacySnapshot?.protectorates ?? []).map((p) => ({
+        suzerain_faction_id: p.suzerain,
+        protectorate_faction_id: p.protectorate,
+      })),
+    [currentDiplomacySnapshot]
+  );
+  const currentProtectoratesRef = useRef(currentProtectorates);
+  currentProtectoratesRef.current = currentProtectorates;
   const { frameEvents, cumulativeEvents } = useMemo(
     () =>
       displayedIndex === null
@@ -247,11 +278,17 @@ function StandaloneTimelapseApp({
     renderer.showCoreMarker = false;
     renderer.maxLayers = meta.max_layers;
     renderer.assimilationRequiredTicks = meta.assimilation_required_ticks;
+    const initialFrameId = meta.frames[0]?.id ?? null;
+    const initialFactions = resolveTimelapseFactionsForFrame(meta.factions, initialFrameId);
+    const initialNames = buildFrameFactionNames(initialFactions, initialFrameId);
     renderer.updateFactionMetadata(
-      meta.factions,
+      initialFactions,
       0,
       new Set(),
-      resolveTimelapseAlliancesForFrame(meta.alliance_history, meta.frames[0]?.id ?? null)
+      resolveTimelapseAlliancesForFrame(meta.alliance_history, initialFrameId),
+      undefined,
+      resolveProtectoratesForFrame(initialFrameId),
+      initialNames
     );
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
       renderer.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -275,7 +312,17 @@ function StandaloneTimelapseApp({
       const frameId = currentFrameIdRef.current;
       const resolvedFactions = resolveTimelapseFactionsForFrame(meta.factions, frameId);
       const resolvedAlliances = resolveTimelapseAlliancesForFrame(meta.alliance_history, frameId);
-      restoreFrame(renderer, currentGpuRef.current, resolvedFactions, labelDirtyRef, resolvedAlliances);
+      const resolvedProtectorates = resolveProtectoratesForFrame(frameId);
+      const resolvedNames = buildFrameFactionNames(resolvedFactions, frameId);
+      restoreFrame(
+        renderer,
+        currentGpuRef.current,
+        resolvedFactions,
+        labelDirtyRef,
+        resolvedAlliances,
+        resolvedProtectorates,
+        resolvedNames
+      );
       pendingRestoreRender = true;
       renderer.requestRender();
     };
@@ -368,6 +415,22 @@ function StandaloneTimelapseApp({
         });
       }
 
+      if (overlayModeRef.current === 6 && currentProtectoratesRef.current.length > 0) {
+        const frameFactions = resolveTimelapseFactionsForFrame(meta.factions, currentFrameIdRef.current);
+        const factionColorById = new Map<number, number>();
+        for (const f of frameFactions) {
+          factionColorById.set(f.id, f.color_id);
+        }
+        renderProtectorateLines2d(ctx, {
+          cam,
+          cssW,
+          cssH,
+          anchors: currentAnchorsRef.current,
+          protectorates: currentProtectoratesRef.current,
+          factionColorById,
+        });
+      }
+
       if (showFactionNamesRef.current) {
         renderFactionLabels2d({
           ctx,
@@ -416,7 +479,11 @@ function StandaloneTimelapseApp({
     labelDirtyRef.current = true;
     const renderer = rendererRef.current;
     if (!renderer) return;
-    if (showFactionNames || (hasDiplomacyData && showWarLines)) {
+    if (
+      showFactionNames ||
+      (hasDiplomacyData && showWarLines) ||
+      (overlayMode === 6 && currentProtectorates.length > 0)
+    ) {
       const fid = currentFrameIdRef.current;
       if (fid !== null) {
         const cachedAnchors = getCachedLabelAnchors(fid);
@@ -428,7 +495,7 @@ function StandaloneTimelapseApp({
       }
     }
     renderer.requestRender();
-  }, [reconstructor, showFactionNames, showWarLines, hasDiplomacyData, currentDiplomacySnapshot]);
+  }, [reconstructor, showFactionNames, showWarLines, hasDiplomacyData, currentDiplomacySnapshot, overlayMode, currentProtectorates]);
 
   const showFrameAt = useCallback(
     async (idx: number, refreshOverlay = false): Promise<boolean> => {
@@ -443,7 +510,11 @@ function StandaloneTimelapseApp({
         const cache = frameCacheRef.current;
         let cached = refreshOverlay ? currentGpuRef.current : touchTimelapseCacheEntry(cache, frameMeta.id);
         let anchors = getCachedLabelAnchors(frameMeta.id);
-        const needAnchors = showFactionNamesRef.current || (hasDiplomacyData && showWarLinesRef.current);
+        const frameProtectorates = resolveProtectoratesForFrame(frameMeta.id);
+        const needAnchors =
+          showFactionNamesRef.current ||
+          (hasDiplomacyData && showWarLinesRef.current) ||
+          (overlayModeRef.current === 6 && frameProtectorates.length > 0);
         const needRawForLabels = needAnchors && !anchors;
         const needRawForLayers = needsLayerData(
           overlayModeRef.current, renderer.camera.zoom, frameMeta.id, reconstructor.getCurrent()?.frameId
@@ -468,30 +539,32 @@ function StandaloneTimelapseApp({
             cached = { gpu, boardWidth, boardHeight, hasOldCore };
             putTimelapseCacheEntry(cache, frameMeta.id, cached, getTimelapseCacheLimit(boardWidth, boardHeight));
           }
-          if (!anchors && (showFactionNamesRef.current || (hasDiplomacyData && showWarLinesRef.current))) {
+          if (!anchors && needAnchors) {
             const result = await computeAnchorsFromRaw(frameMeta.id, raw, cached.boardWidth, cached.boardHeight);
             if (!result || cancelled()) return false;
             anchors = result;
             setCachedLabelAnchors(frameMeta.id, anchors);
           }
         }
-        currentAnchorsRef.current =
-          showFactionNamesRef.current || (hasDiplomacyData && showWarLinesRef.current)
-            ? (anchors ?? [])
-            : [];
+        currentAnchorsRef.current = needAnchors ? (anchors ?? []) : [];
         labelDirtyRef.current = true;
         if (refreshOverlay) {
           renderer.requestRender();
           return true;
         }
 
+        const frameFactions = resolveTimelapseFactionsForFrame(meta.factions, frameMeta.id);
+        const frameFactionNames = buildFrameFactionNames(frameFactions, frameMeta.id);
         renderer.maxLayers = rules.maxLayers;
         renderer.assimilationRequiredTicks = rules.assimilationRequiredTicks;
         renderer.updateFactionMetadata(
-          resolveTimelapseFactionsForFrame(meta.factions, frameMeta.id),
+          frameFactions,
           0,
           new Set(),
-          resolveTimelapseAlliancesForFrame(meta.alliance_history, frameMeta.id)
+          resolveTimelapseAlliancesForFrame(meta.alliance_history, frameMeta.id),
+          undefined,
+          frameProtectorates,
+          frameFactionNames
         );
         renderer.uploadFullBoard(
           cached.gpu,
@@ -501,6 +574,7 @@ function StandaloneTimelapseApp({
           cached.hasOldCore
         );
         currentFrameIdRef.current = frameMeta.id;
+        currentProtectoratesRef.current = frameProtectorates;
         currentGpuRef.current = cached;
         setDisplayedIndex(idx);
         if (showLeaderboardRef.current) {
@@ -794,6 +868,15 @@ function StandaloneTimelapseApp({
             </span>
           ))}
           <span>未加盟は暗い勢力色</span>
+        </div>
+      )}
+
+      {overlayMode === 6 && (
+        <div class="standalone-overlay-legend" aria-label="保護国凡例">
+          <span class="legend-title">保護国</span>
+          <span>宗主国＝実色</span>
+          <span>保護国＝宗主国色の斜線＋接続線</span>
+          <span>無関係な勢力＝暗色</span>
         </div>
       )}
 
