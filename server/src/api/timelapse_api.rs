@@ -59,6 +59,8 @@ pub struct TimelapseFrameMeta {
     pub assimilation_required_ticks: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_event_id: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -101,6 +103,8 @@ struct TimelapseBundleFrameMeta {
     max_layers: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assimilation_required_ticks: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_event_id: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -113,6 +117,10 @@ struct TimelapseBundleHeader {
     assimilation_required_ticks: u8,
     factions: Vec<TimelapseFactionMeta>,
     frames: Vec<TimelapseBundleFrameMeta>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diplomacy_snapshots: Option<Vec<crate::db::timelapse_diplomacy::TimelapseDiplomacySnapshotEntry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    events: Option<Vec<crate::db::timelapse_diplomacy::TimelapseEvent>>,
 }
 
 /// シーズン内の滅亡勢力履歴と生存勢力をマージしてタイムラプス用勢力メタデータ一覧を返す
@@ -291,7 +299,8 @@ pub async fn list_timelapse_frames(
     let rows = match sqlx::query_as::<_, TimelapseFrameMeta>(
         r#"
         SELECT id, tick_number, board_width, board_height, created_at, max_layers, assimilation_required_ticks,
-               COALESCE(content_hash, hex(substr(snapshot_gz, 1, 16)) || '-' || LENGTH(snapshot_gz) || '-' || created_at) AS content_hash
+               COALESCE(content_hash, hex(substr(snapshot_gz, 1, 16)) || '-' || LENGTH(snapshot_gz) || '-' || created_at) AS content_hash,
+               last_event_id
         FROM timelapse_frames
         WHERE season_id = ?
         ORDER BY id ASC
@@ -310,14 +319,32 @@ pub async fn list_timelapse_frames(
         Err(e) => return api_internal_err("タイムラプス勢力履歴取得失敗", e),
     };
 
+    let (diplomacy_snapshots, events) =
+        match crate::db::timelapse_diplomacy::fetch_timelapse_diplomacy_data(&mut snapshot, season_id)
+            .await
+        {
+            Ok(data) => data,
+            Err(e) => return api_internal_err("タイムラプス外交履歴取得失敗", e),
+        };
+
     drop(snapshot);
     #[derive(Serialize)]
     struct FrameList {
         season: TimelapseSeason,
         frames: Vec<TimelapseFrameMeta>,
         factions: Vec<TimelapseFactionMeta>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        diplomacy_snapshots: Option<Vec<crate::db::timelapse_diplomacy::TimelapseDiplomacySnapshotEntry>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        events: Option<Vec<crate::db::timelapse_diplomacy::TimelapseEvent>>,
     }
-    let list = FrameList { season, frames: rows, factions };
+    let list = FrameList {
+        season,
+        frames: rows,
+        factions,
+        diplomacy_snapshots: (!diplomacy_snapshots.is_empty()).then_some(diplomacy_snapshots),
+        events: (!events.is_empty()).then_some(events),
+    };
     let serialized = if list.frames.len() > 2_000 {
         match tokio::task::spawn_blocking(move || serde_json::to_vec(&list)).await {
             Ok(result) => result,
@@ -825,7 +852,7 @@ pub async fn export_timelapse_bundle(
     let rows = match sqlx::query(
         r#"
         SELECT id, tick_number, board_width, board_height, created_at, encoding, keyframe_id, content_hash,
-               max_layers, assimilation_required_ticks, LENGTH(snapshot_gz) AS gz_len
+               max_layers, assimilation_required_ticks, last_event_id, LENGTH(snapshot_gz) AS gz_len
         FROM timelapse_frames
         WHERE season_id = ?
         ORDER BY id ASC
@@ -931,6 +958,7 @@ pub async fn export_timelapse_bundle(
                 .filter(|hash| crate::state::is_strong_timelapse_content_hash(hash)),
             max_layers,
             assimilation_required_ticks,
+            last_event_id: r.get("last_event_id"),
         });
         frame_ids_and_lens.push((id, gz_len as usize));
     }
@@ -939,6 +967,14 @@ pub async fn export_timelapse_bundle(
         Ok(factions) => factions,
         Err(e) => return api_internal_err("タイムラプス勢力履歴取得失敗", e),
     };
+
+    let (diplomacy_snapshots, events) =
+        match crate::db::timelapse_diplomacy::fetch_timelapse_diplomacy_data(&mut snapshot, season_id)
+            .await
+        {
+            Ok(data) => data,
+            Err(e) => return api_internal_err("タイムラプス外交履歴取得失敗", e),
+        };
 
     // 配信待ちの間は WAL の読み取り位置を固定しない。
     drop(snapshot);
@@ -952,6 +988,8 @@ pub async fn export_timelapse_bundle(
         assimilation_required_ticks: season.assimilation_required_ticks,
         factions,
         frames,
+        diplomacy_snapshots: (!diplomacy_snapshots.is_empty()).then_some(diplomacy_snapshots),
+        events: (!events.is_empty()).then_some(events),
     };
     // 同じバッファに長さを後書きし、大きなヘッダの再コピーを避ける。
     let encode = move || -> std::io::Result<Vec<u8>> {
