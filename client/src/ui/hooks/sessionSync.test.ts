@@ -47,7 +47,14 @@ it('認証失効で旧世代のキュー・外交・遅延プロフィールを�
   me.mockRestore();
   expect(stateRef.current.user).toBeNull();
   expect(stateRef.current.diplomacy).toEqual({
-    wars: [1], viewer_user_id: null, viewer_faction_id: 0, cession_proposals: [], alliance_invites: [], alliance_rejoin_remaining_ticks: 0,
+    wars: [1],
+    viewer_user_id: null,
+    viewer_faction_id: 0,
+    cession_proposals: [],
+    alliance_invites: [],
+    alliance_rejoin_remaining_ticks: 0,
+    protectorate_proposals: [],
+    protectorate_rejoin_remaining_ticks: 0,
   });
   expect(pendingUserEventsRef.current).toEqual([]);
   expect(sentActionQueueRef.current).toEqual([]);

@@ -33,6 +33,9 @@ export function AdminDiplomacySettings({
               faction_max_members: DEFAULT_GAME_RULES.faction_max_members,
               alliance_max_members: DEFAULT_GAME_RULES.alliance_max_members,
               alliance_rejoin_cooldown_ticks: 0,
+              protectorate_ap_tribute_pct: DEFAULT_GAME_RULES.protectorate_ap_tribute_pct,
+              protectorate_max_subjects: DEFAULT_GAME_RULES.protectorate_max_subjects,
+              protectorate_rejoin_cooldown_ticks: DEFAULT_GAME_RULES.protectorate_rejoin_cooldown_ticks,
               ceasefire_proposal_ticks: DEFAULT_GAME_RULES.ceasefire_proposal_ticks,
               ceasefire_grace_ticks: DEFAULT_GAME_RULES.ceasefire_grace_ticks,
               ceasefire_expiry_cooldown_ticks: DEFAULT_GAME_RULES.ceasefire_expiry_cooldown_ticks,
@@ -57,12 +60,15 @@ export function AdminDiplomacySettings({
             ['faction_max_members', '勢力の人数上限（人）', 65535, '勢力主を含む人数。0で無制限。上限を下げても既存メンバーは残ります。'],
             ['alliance_max_members', '同盟の加盟上限（勢力数）', 65535, '盟主を含む勢力数。0で無制限。既存の加盟勢力は維持されます。'],
             ['alliance_rejoin_cooldown_ticks', '自主脱退・盟主による解散後の待機期間（Tick）', 1000, '0で待機なし。解散時は盟主勢力だけが対象です。待機中は同盟の設立・加盟ができません。'],
+            ['protectorate_ap_tribute_pct', '保護国の上納AP割合（% / 標準 30）', 90, '毎Tick、保護国メンバーの補充予定APから指定割合を徴収し宗主国メンバーへ均等分配します。0で上納なし。'],
+            ['protectorate_max_subjects', '保護国の最大保有数（勢力数 / 0で制限なし）', 50, '1つの宗主国が同時に持てる保護国の上限数。0で無制限。上限を下げても既存の保護国は維持されます。'],
+            ['protectorate_rejoin_cooldown_ticks', '保護国解除後の再締結待機期間（Tick / 標準 6）', 1000, '0で待機なし。解除を行った勢力に適用されます。'],
             ['ceasefire_proposal_ticks', '停戦提案の有効期限（Tick / 標準 20）', 1000, '期限までに承認されなければ自動失効します。', 1],
             ['ceasefire_grace_ticks', '停戦発効猶予（Tick / 標準 10）', 1000, '受付期限から発効までの期間です。早く承認しても発効は早まりません。', 0],
             ['ceasefire_expiry_cooldown_ticks', '自動失効後の再提案制限（Tick / 標準 0）', 1000, '提案元だけに適用されます。0で制限なし。', 0],
           ] as const).map(([key, label, max, hint, min = 0]) => <div class="form-field" key={key}>
             <label htmlFor={key}>{label}</label>
-            <input {...fieldError(key)} id={key} type="number" class="input" min={min} max={max} value={numVal(gameRules[key])}
+            <input {...fieldError(key)} id={key} type="number" class="input" min={min} max={max} value={numVal(gameRules[key] ?? DEFAULT_GAME_RULES[key] ?? 0)}
               onInput={e => {
                 const value = parseNumInput(e.currentTarget.value);
                 setGameRules(prev => ({ ...prev, [key]: value }));

@@ -1,0 +1,402 @@
+import { useState } from 'preact/hooks';
+import { api, ApiError, type ActorContext } from '../../shared/api';
+import {
+  getProtectorateIds,
+  getSuzerainId,
+  incomingProtectorateProposals,
+} from '../../shared/diplomacy';
+import {
+  DiplomacyState,
+  FactionSummary,
+  ProtectorateAction,
+} from '../../shared/protocol';
+import { FactionLabel } from './FactionLabel';
+
+export interface ProtectoratePanelProps {
+  diplomacy: DiplomacyState;
+  factions: FactionSummary[];
+  myFactionId: number;
+  canManage: boolean;
+  locked: boolean;
+  actor: ActorContext;
+  onRefresh: () => Promise<void>;
+  onToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
+}
+
+export function ProtectoratePanel({
+  diplomacy,
+  factions,
+  myFactionId,
+  canManage,
+  locked,
+  actor,
+  onRefresh,
+  onToast,
+}: ProtectoratePanelProps) {
+  const [busy, setBusy] = useState(false);
+  const [role, setRole] = useState<'suzerain' | 'protectorate'>('suzerain');
+  const [targetId, setTargetId] = useState<number>(0);
+
+  const fMap = new Map(factions.map((f) => [f.id, f]));
+  const suzerainId = getSuzerainId(diplomacy, myFactionId);
+  const protectorateIds = getProtectorateIds(diplomacy, myFactionId);
+  const myAlliance = diplomacy.alliances?.find((a) => a.members.includes(myFactionId));
+  const tributePct = diplomacy.protectorate_ap_tribute_pct ?? 30;
+  const maxSubjects = diplomacy.protectorate_max_subjects ?? 0;
+  const cooldownTicks = diplomacy.protectorate_rejoin_remaining_ticks ?? 0;
+  const atSubjectLimit = maxSubjects > 0 && protectorateIds.length >= maxSubjects;
+
+  const allProposals = diplomacy.protectorate_proposals ?? [];
+  const incoming = incomingProtectorateProposals(diplomacy, myFactionId);
+  const outgoing = allProposals.filter(
+    (p) =>
+      (p.initiated_by === 'suzerain' && p.suzerain_faction_id === myFactionId) ||
+      (p.initiated_by === 'protectorate' && p.protectorate_faction_id === myFactionId)
+  );
+
+  const runAction = async (action: ProtectorateAction, okMsg: string) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await api.changeProtectorate(action, actor);
+      onToast(okMsg, action.action === 'release' && suzerainId !== null ? 'war' : 'success');
+      await onRefresh();
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : '保護国操作に失敗しました';
+      onToast(msg, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // 提案候補リスト
+  const allySet = new Set(diplomacy.alliances?.flatMap((a) => a.members) ?? []);
+  const protSet = new Set(diplomacy.protectorates?.map((p) => p.protectorate_faction_id) ?? []);
+  const suzSet = new Set(diplomacy.protectorates?.map((p) => p.suzerain_faction_id) ?? []);
+  const candidates = factions.filter((f) => {
+    if (f.id === myFactionId) return false;
+    if (role === 'suzerain') {
+      // 相手を保護国にする: 相手は同盟未加盟かつ既存の保護関係なし
+      return !allySet.has(f.id) && !protSet.has(f.id) && !suzSet.has(f.id);
+    } else {
+      // 相手を宗主国にする: 相手は他国の保護国でないこと
+      return !protSet.has(f.id);
+    }
+  });
+
+  const canProposeAsSuzerain =
+    canManage && !locked && suzerainId === null && !atSubjectLimit && cooldownTicks <= 0;
+  const canProposeAsProtectorate =
+    canManage &&
+    !locked &&
+    suzerainId === null &&
+    protectorateIds.length === 0 &&
+    !myAlliance &&
+    cooldownTicks <= 0;
+  const canSubmitPropose =
+    role === 'suzerain' ? canProposeAsSuzerain : canProposeAsProtectorate;
+
+  const effectiveTargetId =
+    candidates.some((c) => c.id === targetId) ? targetId : (candidates[0]?.id ?? 0);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+      <div class="section-title">保護国関係</div>
+      <div style={{ fontSize: '0.86rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+        保護国の各プレイヤーは毎Tickの補充予定APの <strong>{tributePct}%</strong> を宗主国メンバーへ均等上納する代わりに、
+        保護国が宣戦されると宗主国が自動防衛参戦します（宗主国の同盟国は任意参戦可）。宗主国⇔保護国間では隣接支援塗り・海上補給も有効です。
+      </div>
+
+      {cooldownTicks > 0 && (
+        <div class="alert-box" style={{ fontSize: '0.85rem' }}>
+          保護国関係の再締結まであと <strong>{cooldownTicks} Tick</strong> の待機が必要です。
+        </div>
+      )}
+
+      {/* 現在の状態 */}
+      {suzerainId !== null ? (
+        <div class="card-box" style={{ padding: '10px 12px', border: '1px solid var(--border)', borderRadius: '8px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>現在の立場: 保護国（同盟加盟不可）</div>
+              <div style={{ marginTop: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span>宗主国:</span>
+                <FactionLabel factionId={suzerainId} factionMap={fMap} />
+              </div>
+              <div style={{ marginTop: '4px', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                毎Tick補充予定APの {tributePct}% を宗主国へ上納中
+              </div>
+            </div>
+            {canManage && !locked && (
+              <button
+                type="button"
+                class="btn btn-sm btn-danger"
+                disabled={busy}
+                onClick={() => {
+                  const suzName = fMap.get(suzerainId)?.name ?? `#${suzerainId}`;
+                  if (
+                    !window.confirm(
+                      `宗主国「${suzName}」からの保護を解除し、独立戦争を宣言しますか？\n即座に宗主国（およびその同盟国）との戦争が開始され、設立保護期間も解除されます。`
+                    )
+                  ) {
+                    return;
+                  }
+                  void runAction(
+                    { action: 'release', target_faction_id: suzerainId },
+                    `宗主国「${suzName}」からの保護を解除し、独立戦争を宣言しました`
+                  );
+                }}
+              >
+                保護解除（独立戦争）
+              </button>
+            )}
+          </div>
+        </div>
+      ) : protectorateIds.length > 0 ? (
+        <div class="card-box" style={{ padding: '10px 12px', border: '1px solid var(--border)', borderRadius: '8px' }}>
+          <div style={{ fontSize: '0.85rem', fontWeight: 600, marginBottom: '6px' }}>
+            保護中の勢力（{protectorateIds.length}
+            {maxSubjects > 0 ? ` / ${maxSubjects}` : ''}）
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            {protectorateIds.map((pid) => {
+              const pf = fMap.get(pid);
+              return (
+                <div
+                  key={pid}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '8px',
+                    padding: '4px 0',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <FactionLabel factionId={pid} factionMap={fMap} />
+                    {pf && (
+                      <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                        （{pf.member_count}人）
+                      </span>
+                    )}
+                  </div>
+                  {canManage && !locked && (
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      disabled={busy}
+                      onClick={() => {
+                        const pName = pf?.name ?? `#${pid}`;
+                        if (!window.confirm(`保護国「${pName}」の保護を解除しますか？（平和的に解除されます）`)) {
+                          return;
+                        }
+                        void runAction(
+                          { action: 'release', target_faction_id: pid },
+                          `保護国「${pName}」の保護を解除しました`
+                        );
+                      }}
+                    >
+                      保護解除
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+          現在、保護国・宗主国の関係はありません。
+        </div>
+      )}
+
+      {/* 届いている提案・要請 */}
+      {incoming.length > 0 && (
+        <div>
+          <div class="section-title">届いている保護国提案・要請（{incoming.length}）</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            {incoming.map((p) => {
+              const isOfferFromSuzerain = p.initiated_by === 'suzerain';
+              const senderId = isOfferFromSuzerain
+                ? p.suzerain_faction_id
+                : p.protectorate_faction_id;
+              return (
+                <div
+                  key={p.id}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '8px',
+                    flexWrap: 'wrap',
+                    padding: '8px 10px',
+                    border: '1px solid var(--border)',
+                    borderRadius: '6px',
+                  }}
+                >
+                  <div style={{ fontSize: '0.86rem' }}>
+                    <FactionLabel factionId={senderId} factionMap={fMap} />{' '}
+                    <span>
+                      {isOfferFromSuzerain
+                        ? 'から保護国化の提案（相手が宗主国）'
+                        : 'から保護要請（相手が保護国）'}
+                    </span>
+                  </div>
+                  {canManage && !locked && (
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-primary"
+                        disabled={busy}
+                        onClick={() =>
+                          void runAction(
+                            { action: 'respond', proposal_id: p.id, accept: true },
+                            '保護国関係を締結しました'
+                          )
+                        }
+                      >
+                        承諾
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled={busy}
+                        onClick={() =>
+                          void runAction(
+                            { action: 'respond', proposal_id: p.id, accept: false },
+                            '保護国提案を却下しました'
+                          )
+                        }
+                      >
+                        却下
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 送信中の提案・要請 */}
+      {outgoing.length > 0 && (
+        <div>
+          <div class="section-title">送信中の提案・要請（{outgoing.length}）</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            {outgoing.map((p) => {
+              const isAsSuzerain = p.initiated_by === 'suzerain';
+              const otherId = isAsSuzerain
+                ? p.protectorate_faction_id
+                : p.suzerain_faction_id;
+              return (
+                <div
+                  key={p.id}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '8px',
+                    padding: '6px 10px',
+                    border: '1px solid var(--border)',
+                    borderRadius: '6px',
+                  }}
+                >
+                  <div style={{ fontSize: '0.85rem' }}>
+                    <FactionLabel factionId={otherId} factionMap={fMap} />{' '}
+                    <span style={{ color: 'var(--text-muted)' }}>
+                      {isAsSuzerain ? 'へ保護国化を提案中' : 'へ保護を要請中'}
+                    </span>
+                  </div>
+                  {canManage && !locked && (
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      disabled={busy}
+                      onClick={() =>
+                        void runAction(
+                          { action: 'cancel', proposal_id: p.id },
+                          '提案を取り下げました'
+                        )
+                      }
+                    >
+                      取り下げ
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 新規提案フォーム */}
+      {canManage && !locked && suzerainId === null && (
+        <div style={{ borderTop: '1px solid var(--border)', paddingTop: '10px' }}>
+          <div class="section-title">保護国化の提案・要請</div>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' }}>
+            <button
+              type="button"
+              class={`btn btn-sm ${role === 'suzerain' ? 'btn-primary' : ''}`}
+              onClick={() => setRole('suzerain')}
+            >
+              宗主国として提案（保護国を受け入れる）
+            </button>
+            <button
+              type="button"
+              class={`btn btn-sm ${role === 'protectorate' ? 'btn-primary' : ''}`}
+              disabled={protectorateIds.length > 0 || Boolean(myAlliance)}
+              title={
+                myAlliance
+                  ? '同盟に加盟中は保護国になれません'
+                  : protectorateIds.length > 0
+                    ? '既に保護国を持つ宗主国は他国の保護国になれません'
+                    : ''
+              }
+              onClick={() => setRole('protectorate')}
+            >
+              保護国として要請（保護を求める）
+            </button>
+          </div>
+          {role === 'suzerain' && atSubjectLimit && (
+            <div style={{ fontSize: '0.83rem', color: 'var(--text-muted)', marginBottom: '6px' }}>
+              保護国の保有上限（{maxSubjects}勢力）に達しています。
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <select
+              class="input"
+              style={{ minWidth: '180px', flex: '1 1 auto' }}
+              value={effectiveTargetId}
+              disabled={!canSubmitPropose || candidates.length === 0}
+              onChange={(e) => setTargetId(Number((e.target as HTMLSelectElement).value))}
+            >
+              {candidates.length === 0 ? (
+                <option value={0}>対象となる勢力がありません</option>
+              ) : (
+                candidates.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}（{c.member_count}人 / 領土{c.territory_count}）
+                  </option>
+                ))
+              )}
+            </select>
+            <button
+              type="button"
+              class="btn btn-sm btn-primary"
+              disabled={busy || !canSubmitPropose || effectiveTargetId <= 0}
+              onClick={() =>
+                void runAction(
+                  { action: 'propose', target_faction_id: effectiveTargetId, role },
+                  role === 'suzerain' ? '保護国化を提案しました' : '保護を要請しました'
+                )
+              }
+            >
+              {role === 'suzerain' ? '提案を送信' : '要請を送信'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

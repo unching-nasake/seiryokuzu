@@ -2,6 +2,7 @@ import { RefObject } from 'preact';
 import { formatAp } from '../shared/apFormat';
 import {
   DEFAULT_GAME_TITLE,
+  DiplomacyState,
   FactionSummary,
   OverlayMode,
   PALETTE_HEX,
@@ -36,6 +37,8 @@ export interface TopNavBarProps {
   onlineUserCount: number | null;
   user: UserProfile | null;
   myFaction: FactionSummary | null | undefined;
+  diplomacy?: DiplomacyState;
+  factions?: FactionSummary[];
   diplomacyWarCount: number;
   incomingJoinRequestCount: number;
   ceasefireOfferCount: number;
@@ -88,6 +91,8 @@ export function TopNavBar(props: TopNavBarProps) {
     onlineUserCount,
     user,
     myFaction,
+    diplomacy,
+    factions,
     diplomacyWarCount,
     incomingJoinRequestCount,
     ceasefireOfferCount,
@@ -188,7 +193,11 @@ export function TopNavBar(props: TopNavBarProps) {
           {user && (
             <div
               class="ap-pill ap-pill-compact"
-              title={formatApRefillTooltip(season, user.max_ap, user.ap)}
+              title={formatApRefillTooltip(season, user.max_ap, user.ap, {
+                diplomacy,
+                factions,
+                myFactionId: user.faction_id,
+              })}
             >
               <span>AP {formatAp(user.ap)}/{formatAp(user.max_ap)}</span>
               {refillTime !== null && (
@@ -341,7 +350,11 @@ export function TopNavBar(props: TopNavBarProps) {
           {user && (
             <div
               class="ap-pill desktop-only-ap"
-              title={formatApRefillTooltip(season, user.max_ap, user.ap)}
+              title={formatApRefillTooltip(season, user.max_ap, user.ap, {
+                diplomacy,
+                factions,
+                myFactionId: user.faction_id,
+              })}
             >
               <span>
                 AP {formatAp(user.ap)}/{formatAp(user.max_ap)}
