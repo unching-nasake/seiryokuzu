@@ -431,10 +431,10 @@ body,
   left: 7px;
   right: 7px;
   top: 50%;
-  height: 10px;
+  height: 14px;
   transform: translateY(-50%);
   pointer-events: none;
-  z-index: 0;
+  z-index: 2;
 }
 
 .timelapse-event-marker {
@@ -444,7 +444,7 @@ body,
   width: 2px;
   transform: translateX(-50%);
   border-radius: 1px;
-  opacity: 0.78;
+  opacity: 0.85;
 }
 
 .timelapse-event-marker.kind-war {

@@ -300,6 +300,7 @@ export function useTimelapseController({
     TimelapseDiplomacySnapshotEntry[]
   >([]);
   const [timelapseEvents, setTimelapseEvents] = useState<TimelapseEvent[]>([]);
+  const hasTimelapseDiplomacyRef = useRef(false);
   const timelapseFactionsRef = useRef<TimelapseFactionMeta[]>([]);
   timelapseFactionsRef.current = timelapseFactions;
   const [timelapseIndex, setTimelapseIndex] = useState<number>(0);
@@ -387,7 +388,10 @@ export function useTimelapseController({
         }
         return Promise.resolve();
       }
-      if (!showFactionNamesRef.current && !showTimelapseWarLinesRef?.current) {
+      if (
+        !showFactionNamesRef.current &&
+        !(showTimelapseWarLinesRef?.current && hasTimelapseDiplomacyRef.current)
+      ) {
         resolveTimelapseLabelWaiter();
         labelGenRef.current++;
         if (!deferApply) {
@@ -520,7 +524,10 @@ export function useTimelapseController({
         boardHeight: cachedH,
       };
       factionLabelsRef.current =
-        showFactionNamesRef.current || showTimelapseWarLinesRef?.current ? (cached.labels ?? []) : [];
+        showFactionNamesRef.current ||
+        (showTimelapseWarLinesRef?.current && hasTimelapseDiplomacyRef.current)
+          ? (cached.labels ?? [])
+          : [];
       labelDirtyRef.current = true;
       const rules = resolveTimelapseFrameRenderRules(meta, selected);
       renderer.maxLayers = rules.maxLayers;
@@ -636,8 +643,11 @@ export function useTimelapseController({
       keepLoadingForFirstFrame = true;
       setTimelapseFrames(res.frames);
       setTimelapseFactions(res.factions ?? []);
-      setTimelapseDiplomacySnapshots(res.diplomacy_snapshots ?? []);
-      setTimelapseEvents(res.events ?? []);
+      const nextSnaps = res.diplomacy_snapshots ?? [];
+      const nextEvents = res.events ?? [];
+      hasTimelapseDiplomacyRef.current = nextSnaps.length > 0 || nextEvents.length > 0;
+      setTimelapseDiplomacySnapshots(nextSnaps);
+      setTimelapseEvents(nextEvents);
       timelapseFactionsRef.current = res.factions ?? [];
       timelapseLeaderboardCacheRef.current.clear();
       setTimelapseLeaderboard(null);
@@ -703,6 +713,7 @@ export function useTimelapseController({
     setSwitching(false);
     setTimelapseFrames([]);
     setTimelapseFactions([]);
+    hasTimelapseDiplomacyRef.current = false;
     setTimelapseDiplomacySnapshots([]);
     setTimelapseEvents([]);
     setTimelapseLeaderboard(null);
@@ -749,6 +760,7 @@ export function useTimelapseController({
     lastTimelapseFrameIdRef.current = null;
     setTimelapseFrames([]);
     setTimelapseFactions([]);
+    hasTimelapseDiplomacyRef.current = false;
     setTimelapseDiplomacySnapshots([]);
     setTimelapseEvents([]);
     setTimelapseLeaderboard(null);

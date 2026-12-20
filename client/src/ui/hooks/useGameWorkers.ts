@@ -582,12 +582,14 @@ export function useGameWorkers(params: UseGameWorkersParams) {
   useEffect(() => {
     if (!timelapseMode) return;
     if (showTimelapseWarLines && lastTimelapseFrameIdRef.current !== null) {
-      const cached = timelapseCacheRef.current.get(lastTimelapseFrameIdRef.current);
-      if (cached) {
-        if (cached.labels) {
+      const frameId = lastTimelapseFrameIdRef.current;
+      const cached = timelapseCacheRef.current.get(frameId);
+      const entry = cached ?? lastTimelapseGpuRef.current;
+      if (entry) {
+        if (cached?.labels) {
           factionLabelsRef.current = cached.labels;
         } else {
-          void requestTimelapseLabels(lastTimelapseFrameIdRef.current, cached);
+          void requestTimelapseLabels(frameId, entry, 0);
         }
       }
     }
@@ -600,6 +602,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     factionLabelsRef,
     labelDirtyRef,
     lastTimelapseFrameIdRef,
+    lastTimelapseGpuRef,
     rendererRef,
     requestTimelapseLabels,
     timelapseCacheRef,
