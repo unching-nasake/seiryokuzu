@@ -325,6 +325,77 @@ export function createServerEventDispatcher(deps: NetWorkerHandlerDeps) {
   };
 }
 
+interface CoreSyncTargetsCache {
+  factions: unknown;
+  diplomacy: unknown;
+  multiSupport: unknown;
+  myFid: number;
+  quota: number;
+  remaining: number;
+  trackedAllyIds: number[] | undefined;
+}
+
+const coreSyncTargetsCacheMap = new WeakMap<object, CoreSyncTargetsCache>();
+
+function getCoreSyncTargets(
+  stateRef: object,
+  cur: AppState
+): { myFid: number; remaining: number; trackedAllyIds: number[] | undefined } {
+  const myFid = cur.user?.faction_id ?? 0;
+  const quota = cur.season.game_rules?.initial_core_quota ?? DEFAULT_INITIAL_CORE_QUOTA;
+  const cached = coreSyncTargetsCacheMap.get(stateRef);
+  if (
+    cached &&
+    cached.factions === cur.factions &&
+    cached.diplomacy === cur.diplomacy &&
+    cached.multiSupport === cur.multiSupport &&
+    cached.myFid === myFid &&
+    cached.quota === quota
+  ) {
+    return {
+      myFid: cached.myFid,
+      remaining: cached.remaining,
+      trackedAllyIds: cached.trackedAllyIds,
+    };
+  }
+
+  let remaining = 0;
+  const support =
+    myFid > 0 && cur.diplomacy
+      ? resolveSupport(cur.diplomacy, myFid, cur.multiSupport)
+      : undefined;
+  const supportAllies = support?.allies[0];
+  const allySet =
+    supportAllies && supportAllies.length > 0 ? new Set(supportAllies) : null;
+  let trackedAllyIds: number[] | undefined;
+  if (myFid > 0) {
+    for (const f of cur.factions) {
+      if (f.id === myFid) {
+        remaining = Math.max(0, quota - (f.initial_core_used ?? 0));
+      }
+      if (
+        allySet &&
+        allySet.has(f.id) &&
+        f.initial_core_used >= 0 &&
+        quota - f.initial_core_used > 0
+      ) {
+        if (!trackedAllyIds) trackedAllyIds = [];
+        trackedAllyIds.push(f.id);
+      }
+    }
+  }
+  coreSyncTargetsCacheMap.set(stateRef, {
+    factions: cur.factions,
+    diplomacy: cur.diplomacy,
+    multiSupport: cur.multiSupport,
+    myFid,
+    quota,
+    remaining,
+    trackedAllyIds,
+  });
+  return { myFid, remaining, trackedAllyIds };
+}
+
 /** 差分矩形反映後の GPU アップロード・ラベル再計算・UI 再同期をまとめて実行する */
 function finalizeDirtyRectUpdate(
   deps: NetWorkerHandlerDeps,
@@ -338,7 +409,8 @@ function finalizeDirtyRectUpdate(
     writtenSeq?: number;
     hasFactionChange?: boolean;
     layerBounds?: [number, number, number, number] | null;
-    changedFactionIds?: number[];
+    changedFactionIds?: number[] | null;
+    coreQuotaFactionIds?: number[] | null;
     hasTerritoryLogChange?: boolean;
   }
 ): void {
@@ -397,29 +469,16 @@ function finalizeDirtyRectUpdate(
   renderer.requestRender();
   if (msg.hasFactionChange !== false) {
     deps.scheduleLabelRecompute();
-    const cur = params.stateRef.current;
-    const myFid = cur.user?.faction_id ?? 0;
-    const myFaction = myFid > 0 ? cur.factions.find((f) => f.id === myFid) : undefined;
-    const quota = cur.season.game_rules?.initial_core_quota ?? DEFAULT_INITIAL_CORE_QUOTA;
-    const remaining = myFaction ? Math.max(0, quota - (myFaction.initial_core_used ?? 0)) : 0;
-    const support =
-      myFid > 0 && cur.diplomacy
-        ? resolveSupport(cur.diplomacy, myFid, cur.multiSupport)
-        : undefined;
-    const supportAllies = support?.allies[0];
-    const trackedAllyIds =
-      supportAllies && supportAllies.length > 0
-        ? cur.factions
-            .filter(
-              (f) =>
-                supportAllies.includes(f.id) &&
-                f.initial_core_used >= 0 &&
-                quota - f.initial_core_used > 0
-            )
-            .map((f) => f.id)
-        : undefined;
+    const { myFid, remaining, trackedAllyIds } = getCoreSyncTargets(
+      params.stateRef,
+      params.stateRef.current
+    );
+    const coreSyncChangedIds =
+      msg.coreQuotaFactionIds !== undefined
+        ? msg.coreQuotaFactionIds
+        : msg.changedFactionIds;
     if (
-      shouldRefreshFactionsForCoreSync(myFid, remaining, msg.changedFactionIds, trackedAllyIds) ||
+      shouldRefreshFactionsForCoreSync(myFid, remaining, coreSyncChangedIds, trackedAllyIds) ||
       params.modalRef.current === 'ranking'
     ) {
       params.scheduleListFactions();

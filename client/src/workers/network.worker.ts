@@ -957,6 +957,8 @@ function handleBinaryMessage(
       const MAX_TRACKED_CHANGED_FACTIONS = 32;
       const changedFactionSet = new Set<number>();
       let changedFactionsOverflow = false;
+      const coreQuotaFactionSet = new Set<number>();
+      let coreQuotaFactionsOverflow = false;
       const encirclementInvalidatedCells: number[] = [];
       let encirclementInvalidatedOverflow = false;
       const trackChangedFaction = (fid: number) => {
@@ -964,6 +966,13 @@ function handleBinaryMessage(
         changedFactionSet.add(fid);
         if (changedFactionSet.size > MAX_TRACKED_CHANGED_FACTIONS) {
           changedFactionsOverflow = true;
+        }
+      };
+      const trackCoreQuotaFaction = (fid: number) => {
+        if (fid <= 0 || coreQuotaFactionsOverflow) return;
+        coreQuotaFactionSet.add(fid);
+        if (coreQuotaFactionSet.size > MAX_TRACKED_CHANGED_FACTIONS) {
+          coreQuotaFactionsOverflow = true;
         }
       };
 
@@ -1016,6 +1025,15 @@ function handleBinaryMessage(
           if (oldLand !== newLand || oldFid !== newFid || oldCore !== newFlagsCore) {
             trackChangedFaction(oldFid);
             trackChangedFaction(newFid);
+          }
+          // 初期中核枠は中核の新規獲得・復活・連鎖昇格でのみ消費されるため、非中核喪失と区別する
+          if (
+            newLand === 1 &&
+            newFid > 0 &&
+            newFlagsCore === 1 &&
+            (oldLand !== newLand || oldFid !== newFid || oldCore !== 1)
+          ) {
+            trackCoreQuotaFaction(newFid);
           }
           if (oldLand !== newLand || oldFid !== newFid || (!oldCore && newFlagsCore)) {
             if (!encirclementInvalidatedOverflow) {
@@ -1098,6 +1116,9 @@ function handleBinaryMessage(
         const changedFactionIds = changedFactionsOverflow
           ? null
           : Array.from(changedFactionSet);
+        const coreQuotaFactionIds = coreQuotaFactionsOverflow
+          ? null
+          : Array.from(coreQuotaFactionSet);
         const splitDirtyRects =
           !dirtyTilesOverflow && dirtyTileRects.size > 1
             ? Array.from(dirtyTileRects.values())
@@ -1124,6 +1145,7 @@ function handleBinaryMessage(
                 hasTerritoryLogChange,
                 hasFactionChange, layerBounds,
                 changedFactionIds,
+                coreQuotaFactionIds,
                 encirclementInvalidatedCells,
                 encirclementInvalidatedOverflow,
                 dirtyCells: cellsBuf,
@@ -1146,6 +1168,7 @@ function handleBinaryMessage(
               hasTerritoryLogChange,
               hasFactionChange, layerBounds,
               changedFactionIds,
+              coreQuotaFactionIds,
               writtenSeq,
               encirclementInvalidatedCells,
               encirclementInvalidatedOverflow: true,
@@ -1175,6 +1198,7 @@ function handleBinaryMessage(
               hasTerritoryLogChange,
               hasFactionChange, layerBounds,
               changedFactionIds,
+              coreQuotaFactionIds,
               encirclementInvalidatedCells,
               encirclementInvalidatedOverflow,
             },
@@ -1695,6 +1719,7 @@ if (typeof self !== 'undefined') {
           hasTerritoryLogChange: false,
           hasFactionChange: false,
           changedFactionIds: [],
+          coreQuotaFactionIds: [],
           repackOnly: true,
           writtenSeq: sabLoadSeq(ctrl),
         });

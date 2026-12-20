@@ -2847,6 +2847,124 @@ describe('netWorkerHandler', () => {
     expect(scheduleListFactions).toHaveBeenCalledTimes(1);
   });
 
+  it('非中核喪失では追加GETを行わず、中核獲得・上限超過・ランキング表示・非SABで適切に再取得する', () => {
+    const scheduleListFactions = vi.fn();
+    const modalRef = { current: null as string | null };
+    const state = {
+      boardWidth: 4,
+      boardHeight: 4,
+      user: { faction_id: 1 },
+      multiSupport: true,
+      factions: [
+        { id: 1, name: 'A', color_id: 1, territory_count: 2, initial_core_used: 4 },
+        { id: 2, name: 'B', color_id: 2, territory_count: 2, initial_core_used: 4 },
+      ] as never,
+      diplomacy: {
+        wars: [],
+        truces: [],
+        ceasefire_proposals: [],
+        alliances: [{ id: 10, members: [1, 2] }],
+        alliance_invites: [],
+      },
+      season: { season_id: 1, phase: 'active', game_rules: { initial_core_quota: 5 } } as never,
+    };
+    const { deps } = makeDeps({
+      modalRef: modalRef as never,
+      scheduleListFactions,
+      stateRef: { current: state } as never,
+    });
+    const handler = createNetWorkerMessageHandler(deps, vi.fn());
+
+    // 非中核喪失: changedFactionIds に自勢力・同盟が入っても coreQuotaFactionIds が空なら GET なし
+    handler({
+      data: {
+        type: 'dirtyRect',
+        wsGen: 3,
+        minX: 0,
+        minY: 0,
+        maxX: 0,
+        maxY: 0,
+        hasFactionChange: true,
+        changedFactionIds: [1, 2],
+        coreQuotaFactionIds: [],
+      },
+    } as MessageEvent);
+    expect(scheduleListFactions).not.toHaveBeenCalled();
+
+    // 実際の枠 1->0 や中核復活からの連鎖昇格: coreQuotaFactionIds=[2] で再取得
+    handler({
+      data: {
+        type: 'dirtyRect',
+        wsGen: 3,
+        minX: 0,
+        minY: 0,
+        maxX: 0,
+        maxY: 0,
+        hasFactionChange: true,
+        changedFactionIds: [2],
+        coreQuotaFactionIds: [2],
+      },
+    } as MessageEvent);
+    expect(scheduleListFactions).toHaveBeenCalledTimes(1);
+
+    // 上限超過 (null) は安全側で再取得
+    handler({
+      data: {
+        type: 'dirtyRect',
+        wsGen: 3,
+        minX: 0,
+        minY: 0,
+        maxX: 0,
+        maxY: 0,
+        hasFactionChange: true,
+        changedFactionIds: [3],
+        coreQuotaFactionIds: null,
+      },
+    } as MessageEvent);
+    expect(scheduleListFactions).toHaveBeenCalledTimes(2);
+
+    // 非SAB (dirtyRectFallback) でも非中核喪失は追加GETなし
+    handler({
+      data: {
+        type: 'dirtyRectFallback',
+        wsGen: 3,
+        boardWidth: 4,
+        boardHeight: 4,
+        minX: 0,
+        minY: 0,
+        maxX: 0,
+        maxY: 0,
+        count: 1,
+        patchBytes: new ArrayBuffer(16),
+        hasFactionChange: true,
+        changedFactionIds: [1],
+        coreQuotaFactionIds: [],
+      },
+    } as MessageEvent);
+    expect(scheduleListFactions).toHaveBeenCalledTimes(2);
+
+    // ランキング表示中は非中核喪失でも更新を維持
+    modalRef.current = 'ranking';
+    handler({
+      data: {
+        type: 'dirtyRectFallback',
+        wsGen: 3,
+        boardWidth: 4,
+        boardHeight: 4,
+        minX: 0,
+        minY: 0,
+        maxX: 0,
+        maxY: 0,
+        count: 1,
+        patchBytes: new ArrayBuffer(16),
+        hasFactionChange: true,
+        changedFactionIds: [1],
+        coreQuotaFactionIds: [],
+      },
+    } as MessageEvent);
+    expect(scheduleListFactions).toHaveBeenCalledTimes(3);
+  });
+
   it('他タブAの集約待ち旧通知より先に自タブBの後発操作が成功しても巻き戻らず、確定版逆転や版なし応答も安全に処理する', () => {
     const syncUserAp = vi.fn();
     const scheduleUserRefresh = vi.fn();

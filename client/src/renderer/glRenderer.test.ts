@@ -260,6 +260,67 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('通常モードでも描画用の値が同じなら勢力テクスチャを再転送せず、色・外交・表示切替・GL復旧では再転送する', () => {
+    const mock = createMockGl();
+    const { canvas, emit } = createMockCanvas(mock.gl);
+    const renderer = new BoardGLRenderer(canvas, 100);
+    const factions = [
+      { id: 1, color_id: 2, initial_core_used: 0 },
+      { id: 2, color_id: 4, initial_core_used: 1 },
+    ] as import('../shared/protocol').FactionSummary[];
+    mock.texSubImage2D.mockClear();
+
+    renderer.updateFactionMetadata(factions, 1, new Set([2]));
+    expect(mock.texSubImage2D).toHaveBeenCalledTimes(1);
+
+    // 初期中核枠だけ変化しても描画値（関係・色・同盟色）が同じなら転送しない
+    const quotaOnlyChanged = [
+      { id: 1, color_id: 2, initial_core_used: 5 },
+      { id: 2, color_id: 4, initial_core_used: 3 },
+    ] as import('../shared/protocol').FactionSummary[];
+    renderer.updateFactionMetadata(quotaOnlyChanged, 1, new Set([2]));
+    expect(mock.texSubImage2D).toHaveBeenCalledTimes(1);
+
+    // 色変更で転送される
+    renderer.updateFactionMetadata(
+      [{ id: 1, color_id: 3 }, { id: 2, color_id: 4 }],
+      1,
+      new Set([2])
+    );
+    expect(mock.texSubImage2D).toHaveBeenCalledTimes(2);
+
+    // 外交（戦争集合）変更で転送される
+    renderer.updateFactionMetadata(
+      [{ id: 1, color_id: 3 }, { id: 2, color_id: 4 }],
+      1,
+      new Set()
+    );
+    expect(mock.texSubImage2D).toHaveBeenCalledTimes(3);
+
+    // 表示切替（自勢力ID変更）で転送される
+    renderer.updateFactionMetadata(
+      [{ id: 1, color_id: 3 }, { id: 2, color_id: 4 }],
+      2,
+      new Set()
+    );
+    expect(mock.texSubImage2D).toHaveBeenCalledTimes(4);
+
+    // GLコンテキスト復旧時は一括転送され、以後の同一内容では二重転送しない
+    const texImageCallsBefore = mock.gl.texImage2D.mock.calls.length;
+    emit('webglcontextlost');
+    emit('webglcontextrestored');
+    expect(mock.gl.texImage2D.mock.calls.length).toBeGreaterThan(texImageCallsBefore);
+    mock.texSubImage2D.mockClear();
+    renderer.updateFactionMetadata(
+      [{ id: 1, color_id: 3 }, { id: 2, color_id: 4 }],
+      2,
+      new Set()
+    );
+    expect(mock.texSubImage2D).toHaveBeenCalledTimes(0);
+
+    renderer.dispose();
+  });
+
   it('WebGL2 非対応時と不正盤面サイズを拒否する', () => {
     const { canvas: noGlCanvas } = createMockCanvas(null);
     expect(() => new BoardGLRenderer(noGlCanvas, 100)).toThrow('WebGL2');
