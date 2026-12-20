@@ -1,5 +1,80 @@
 import { Campaign, CeasefireTiming, DiplomacyState, FactionSummary, WarEntry } from './protocol';
 
+export interface DiplomacyClock {
+  seasonId: number;
+  mapGeneration: number;
+  clockTicks: number;
+}
+
+/** 外交スナップショットまたは Tick 通知から確定 Tick 基準を抽出する */
+export function extractDiplomacyClock(
+  value:
+    | {
+        season_id?: unknown;
+        map_generation?: unknown;
+        clock_ticks?: unknown;
+      }
+    | null
+    | undefined
+): DiplomacyClock | null {
+  if (!value) return null;
+  const seasonId = Number(value.season_id);
+  const mapGeneration = Number(value.map_generation);
+  const clockTicks = Number(value.clock_ticks);
+  if (
+    !Number.isFinite(seasonId) ||
+    !Number.isFinite(mapGeneration) ||
+    !Number.isFinite(clockTicks) ||
+    seasonId <= 0 ||
+    mapGeneration < 0 ||
+    clockTicks < 0
+  ) {
+    return null;
+  }
+  return { seasonId, mapGeneration, clockTicks };
+}
+
+/** 現在の確定 Tick 基準に対して incoming が切替・同一世代・古いのどれかを判定する */
+export function compareDiplomacyClock(
+  current: DiplomacyClock | null,
+  incoming: DiplomacyClock
+): 'accept-switch' | 'accept-same' | 'stale' {
+  if (!current) return 'accept-switch';
+  if (incoming.seasonId < current.seasonId) return 'stale';
+  if (incoming.seasonId > current.seasonId) return 'accept-switch';
+  if (incoming.mapGeneration < current.mapGeneration) return 'stale';
+  if (incoming.mapGeneration > current.mapGeneration) return 'accept-switch';
+  if (incoming.clockTicks < current.clockTicks) return 'stale';
+  return 'accept-same';
+}
+
+/** 自勢力の有効な停戦相手 ID 集合を構築し、中身が同一なら前回の Set 参照を再利用する */
+export function resolveStableTrucePartnerSet(
+  prev: Set<number>,
+  truces: readonly { faction_a: number; faction_b: number; remaining_ticks: number }[] | undefined,
+  myFactionId: number
+): Set<number> {
+  const next = new Set<number>();
+  if (myFactionId > 0 && truces) {
+    for (const t of truces) {
+      if (t.remaining_ticks <= 0) continue;
+      if (t.faction_a === myFactionId) next.add(t.faction_b);
+      else if (t.faction_b === myFactionId) next.add(t.faction_a);
+    }
+  }
+  if (next.size === prev.size) {
+    let same = true;
+    for (const id of next) {
+      if (!prev.has(id)) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return prev;
+  }
+  return next;
+}
+
 export interface AllianceSupport {
   // 0 は空き地。自勢力を除いた支援元のみを保持する。
   allies: Record<number, number[]>;

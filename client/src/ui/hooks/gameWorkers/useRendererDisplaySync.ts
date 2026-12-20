@@ -78,6 +78,7 @@ export interface UseRendererDisplaySyncParams {
   timelapseMode: boolean;
   user: UserProfile | null;
   myWarSet: Set<number>;
+  myTruceSet?: ReadonlySet<number>;
   alliances?: import("../../../shared/protocol").Alliance[];
   pinnedFactionId: number;
   setPinnedFactionId: Dispatch<StateUpdater<number>>;
@@ -129,6 +130,7 @@ export function useRendererDisplaySync({
   timelapseMode,
   user,
   myWarSet,
+  myTruceSet,
   alliances,
   pinnedFactionId,
   setPinnedFactionId,
@@ -155,7 +157,8 @@ export function useRendererDisplaySync({
       effectiveFactionsForRender,
       timelapseMode ? 0 : (user?.faction_id ?? 0),
       timelapseMode ? EMPTY_WAR_SET : myWarSet,
-      timelapseMode ? undefined : alliances
+      timelapseMode ? undefined : alliances,
+      timelapseMode ? undefined : myTruceSet
     );
     labelDirtyRef.current = true;
     rendererRef.current?.requestRender();
@@ -169,6 +172,7 @@ export function useRendererDisplaySync({
     timelapseMode,
     user?.faction_id,
     myWarSet,
+    myTruceSet,
     alliances,
     pinnedFactionId,
     labelDirtyRef,

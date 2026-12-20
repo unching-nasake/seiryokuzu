@@ -64,6 +64,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     user,
     factions,
     myWarSet,
+    myTruceSet,
     alliances,
     pinnedFactionId,
     modal,
@@ -658,7 +659,8 @@ export function useGameWorkers(params: UseGameWorkersParams) {
         restoredFactions,
         isTimelapse ? 0 : (cur.user?.faction_id ?? 0),
         isTimelapse ? EMPTY_WAR_SET : cur.myWarSet,
-        isTimelapse ? undefined : cur.diplomacy.alliances
+        isTimelapse ? undefined : cur.diplomacy.alliances,
+        isTimelapse ? undefined : cur.myTruceSet
       );
       pendingRestoreRender = true;
       renderer.requestRender();
@@ -1059,6 +1061,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     timelapseMode,
     user,
     myWarSet,
+    myTruceSet,
     alliances,
     pinnedFactionId,
     setPinnedFactionId,

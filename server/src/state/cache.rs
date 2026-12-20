@@ -262,16 +262,20 @@ impl AppState {
         season_id: i64,
         ttl: std::time::Duration,
     ) -> Result<Arc<CachedDiplomacyPublic>, u64> {
+        let map_gen = self.map_generation.load(Ordering::Acquire);
         let guard = self.diplomacy_cache.read();
         if let Some(ref cached) = *guard {
-            if cached.season_id == season_id && cached.cached_at.elapsed() < ttl {
+            if cached.season_id == season_id
+                && cached.map_generation == map_gen
+                && cached.cached_at.elapsed() < ttl
+            {
                 return Ok(Arc::clone(cached));
             }
         }
         Err(self.diplomacy_cache_epoch.load(Ordering::Acquire))
     }
 
-    /// 読み取り開始前からキャッシュ無効化やシーズン切替が起きていない場合のみ外交公開情報キャッシュへ格納する
+    /// 読み取り開始前からキャッシュ無効化やシーズン・盤面切替が起きていない場合のみ外交公開情報キャッシュへ格納する
     pub fn store_diplomacy_cache_if_fresh(
         &self,
         season_id: i64,
@@ -281,6 +285,7 @@ impl AppState {
         let mut guard = self.diplomacy_cache.write();
         if self.diplomacy_cache_epoch.load(Ordering::Acquire) != epoch_before
             || self.current_season_id() != season_id
+            || self.map_generation.load(Ordering::Acquire) != data.map_generation
         {
             return false;
         }

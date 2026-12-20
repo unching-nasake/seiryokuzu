@@ -181,6 +181,8 @@ impl ApConfig {
 /// 外交公開情報のインメモリキャッシュエントリ
 pub struct CachedDiplomacyPublic {
     pub season_id: i64,
+    pub map_generation: u64,
+    pub clock_ticks: i64,
     pub cached_at: Instant,
     pub campaigns: Vec<serde_json::Value>,
     pub alliances: Vec<serde_json::Value>,

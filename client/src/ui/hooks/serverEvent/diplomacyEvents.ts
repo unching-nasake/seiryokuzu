@@ -1,3 +1,4 @@
+import { compareDiplomacyClock, extractDiplomacyClock } from '../../../shared/diplomacy';
 import { DiplomacyState, FactionSummary } from '../../../shared/protocol';
 import { clearCellMetaCache } from '../../HudSubcomponents';
 import { pruneSelfAcceptedCeasefireEntries } from '../useNotificationController';
@@ -593,6 +594,65 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
             ? `「${e.faction_a_name}」と「${e.faction_b_name}」の停戦期間が終了しました`
             : '停戦期間が終了しました';
         deps.pushNotification('ceasefire', '停戦期間終了', expMsg, 'info', { pushTarget: true });
+      }
+    }
+    if (fa > 0 && fb > 0) {
+      const incomingClock = extractDiplomacyClock(e);
+      const applyTruceExpired = (prev: DiplomacyState): DiplomacyState => {
+        const isTargetPair = (t: { faction_a: number; faction_b: number }) =>
+          (t.faction_a === fa && t.faction_b === fb) ||
+          (t.faction_a === fb && t.faction_b === fa);
+        if (incomingClock) {
+          const prevClock = extractDiplomacyClock(prev);
+          const cmp = compareDiplomacyClock(prevClock, incomingClock);
+          if (cmp === 'stale') return prev;
+          if (cmp === 'accept-switch') {
+            return prevClock === null
+              ? {
+                  ...prev,
+                  season_id: incomingClock.seasonId,
+                  map_generation: incomingClock.mapGeneration,
+                  clock_ticks: incomingClock.clockTicks,
+                  truces: (prev.truces ?? []).filter((t) => !isTargetPair(t)),
+                }
+              : {
+                  ...prev,
+                  season_id: incomingClock.seasonId,
+                  map_generation: incomingClock.mapGeneration,
+                  clock_ticks: incomingClock.clockTicks,
+                };
+          }
+          const nextClockTicks = prevClock
+            ? Math.max(prevClock.clockTicks, incomingClock.clockTicks)
+            : incomingClock.clockTicks;
+          const prevTruces = prev.truces ?? [];
+          const nextTruces = prevTruces.filter((t) => !isTargetPair(t));
+          if (
+            nextTruces.length === prevTruces.length &&
+            prevClock &&
+            nextClockTicks === prevClock.clockTicks
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            clock_ticks: nextClockTicks,
+            truces: nextTruces,
+          };
+        }
+        const prevTruces = prev.truces ?? [];
+        const nextTruces = prevTruces.filter((t) => !isTargetPair(t));
+        return nextTruces.length === prevTruces.length
+          ? prev
+          : { ...prev, truces: nextTruces };
+      };
+      const nextDiplomacy = applyTruceExpired(deps.stateRef.current.diplomacy);
+      if (nextDiplomacy !== deps.stateRef.current.diplomacy) {
+        deps.stateRef.current = {
+          ...deps.stateRef.current,
+          diplomacy: nextDiplomacy,
+        };
+        deps.setDiplomacy(applyTruceExpired);
       }
     }
     deps.scheduleJitteredDiplomacyRefresh();

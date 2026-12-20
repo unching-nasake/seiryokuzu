@@ -3,7 +3,11 @@ import { useBoardViewState } from './hooks/useBoardViewState';
 import { useMapPreferences } from './hooks/useMapPreferences';
 import { useLiveSignal } from './hooks/useLiveSignal';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { campaignStats, warCount } from '../shared/diplomacy';
+import {
+  campaignStats,
+  resolveStableTrucePartnerSet,
+  warCount,
+} from '../shared/diplomacy';
 import { isIosNonStandaloneBrowser } from '../shared/notifications';
 import {
   ActionMode,
@@ -250,6 +254,16 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     }
     return set;
   }, [diplomacy.wars, user?.faction_id]);
+  const myTruceSetRef = useRef<Set<number>>(new Set());
+  const myTruceSet = useMemo(() => {
+    const stable = resolveStableTrucePartnerSet(
+      myTruceSetRef.current,
+      diplomacy.truces,
+      user?.faction_id ?? 0
+    );
+    myTruceSetRef.current = stable;
+    return stable;
+  }, [diplomacy.truces, user?.faction_id]);
 
   const stateRef = useRef({
     boardWidth,
@@ -259,6 +273,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     factions,
     diplomacy,
     myWarSet,
+    myTruceSet,
     season,
     actionMode,
     selectedColorId,
@@ -278,6 +293,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     factions,
     diplomacy,
     myWarSet,
+    myTruceSet,
     season,
     actionMode,
     selectedColorId,
@@ -994,6 +1010,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     user,
     factions,
     myWarSet,
+    myTruceSet,
     alliances: diplomacy.alliances,
     pinnedFactionId,
     modal,

@@ -24,7 +24,7 @@ precision highp sampler2D;
 out vec4 fragColor;
 
 uniform usampler2D u_boardTex;    // boardWidth x boardHeight RGBA8UI (R: colorId, G: layers|state4<<4, BA: factionId / 0xFFFF=海)
-uniform usampler2D u_factionTex;  // 256x256 RGBA8UI (R: relation 0=他/1=自/2=戦争/3=同盟, G: 勢力色, B: 同盟色, A: 加盟フラグ)
+uniform usampler2D u_factionTex;  // 256x256 RGBA8UI (R: relation 0=他/1=自/2=戦争/3=同盟/4=停戦, G: 勢力色, B: 同盟色, A: 加盟フラグ)
 uniform sampler2D u_paletteTex;   // 256x1 RGBA8 パレット
 
 uniform vec2 u_resolution;        // キャンバス解像度 (CSS px)
@@ -164,6 +164,8 @@ void main() {
           color = vec3(0.92, 0.18, 0.24);
         } else if (relation == 3u) {
           color = vec3(0.23, 0.55, 1.0);
+        } else if (relation == 4u) {
+          color = vec3(0.92, 0.72, 0.18);
         } else {
           color = vec3(0.42, 0.48, 0.58);
         }

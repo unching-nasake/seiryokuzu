@@ -291,9 +291,12 @@ export function TopBannerStack({
           {overlayMode === 5 && (
             <>
               <span class="legend-title">外交</span>
-              <span><span class="color-dot" style={{background:'#3b8cff'}} /> 同盟国</span>
               <span>
                 <span class="color-dot" style={{ background: '#22c55e' }} /> 自勢力
+              </span>
+              <span><span class="color-dot" style={{background:'#3b8cff'}} /> 同盟国</span>
+              <span>
+                <span class="color-dot" style={{ background: '#eab308' }} /> 停戦中
               </span>
               <span>
                 <span class="color-dot" style={{ background: '#ef4444' }} /> 戦争中

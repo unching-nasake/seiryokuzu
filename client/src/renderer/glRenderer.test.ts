@@ -260,6 +260,55 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('外交メタデータで停戦勢力を relation=4 に設定し、自勢力・戦争・同盟より下位で停戦解除時に再転送する', () => {
+    const mock = createMockGl();
+    const { canvas } = createMockCanvas(mock.gl);
+    const renderer = new BoardGLRenderer(canvas, 100);
+    const factions = [1, 2, 3, 4, 5].map(id => ({ id, color_id: id } as import('../shared/protocol').FactionSummary));
+    const uploads: Uint8Array[] = [];
+    mock.texSubImage2D.mockClear();
+    mock.texSubImage2D.mockImplementation((...args: unknown[]) => {
+      uploads.push(new Uint8Array(args[8] as Uint8Array));
+    });
+
+    renderer.updateFactionMetadata(
+      factions,
+      1,
+      new Set([3]),
+      [{ id: 1, name: '同盟', members: [1, 2], color_id: 0 }],
+      new Set([1, 2, 3, 4])
+    );
+    expect(uploads).toHaveLength(1);
+    // 1: 自勢力(1), 2: 同盟国(3), 3: 戦争中(2), 4: 停戦中(4), 5: その他(0)
+    expect([...uploads[0].slice(4, 24)]).toEqual([
+      1, 1, 0, 1,
+      3, 2, 0, 1,
+      2, 3, 0, 0,
+      4, 4, 0, 0,
+      0, 5, 0, 0,
+    ]);
+
+    // 停戦集合変更で再転送され relation=0 に戻る（再利用バッファではなく2回目の転送スナップショットを検査）
+    renderer.updateFactionMetadata(
+      factions,
+      1,
+      new Set([3]),
+      [{ id: 1, name: '同盟', members: [1, 2], color_id: 0 }],
+      new Set()
+    );
+    expect(uploads).toHaveLength(2);
+    expect([...uploads[1].slice(4, 24)]).toEqual([
+      1, 1, 0, 1,
+      3, 2, 0, 1,
+      2, 3, 0, 0,
+      0, 4, 0, 0,
+      0, 5, 0, 0,
+    ]);
+    // 1回目のスナップショットは停戦中のまま汚染されていないこと
+    expect([...uploads[0].slice(16, 20)]).toEqual([4, 4, 0, 0]);
+    renderer.dispose();
+  });
+
   it('通常モードでも描画用の値が同じなら勢力テクスチャを再転送せず、色・外交・表示切替・GL復旧では再転送する', () => {
     const mock = createMockGl();
     const { canvas, emit } = createMockCanvas(mock.gl);

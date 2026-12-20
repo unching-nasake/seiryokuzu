@@ -280,6 +280,7 @@ impl AppState {
         (
             Vec<(i64, i64, String, String, Vec<i64>, bool)>,
             Vec<(i64, String, Vec<i64>)>,
+            i64,
         ),
         String,
     > {
@@ -312,10 +313,11 @@ impl AppState {
         sqlx::query("UPDATE alliance_cooldowns SET remaining_ticks=remaining_ticks-1 WHERE season_id=?")
             .bind(season_id).execute(&mut **tx).await.map_err(|e| format!("同盟再加盟待機更新失敗: {e}"))?;
 
-        sqlx::query("UPDATE membership_clock SET ticks = ticks + 1 WHERE id = 1")
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| format!("所属期間の更新失敗: {e}"))?;
+        let clock_ticks: i64 =
+            sqlx::query_scalar("UPDATE membership_clock SET ticks = ticks + 1 WHERE id = 1 RETURNING ticks")
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(|e| format!("所属期間の更新失敗: {e}"))?;
 
         // 勢力設立・同一勢力参加申請インターバルの残り Tick 減算および満了削除
         sqlx::query(
@@ -462,6 +464,6 @@ impl AppState {
         .await
         .map_err(|e| format!("行動ログ記録失敗: {}", e))?;
 
-        Ok((expired_truce_infos, expired_protection_infos))
+        Ok((expired_truce_infos, expired_protection_infos, clock_ticks))
     }
 }

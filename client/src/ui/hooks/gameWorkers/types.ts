@@ -103,6 +103,7 @@ export interface UseGameWorkersParams {
     factions: FactionSummary[];
     diplomacy: DiplomacyState;
     myWarSet: Set<number>;
+    myTruceSet?: ReadonlySet<number>;
     season: SeasonStatus;
     actionMode: ActionMode;
     selectedColorId: number;
@@ -114,6 +115,7 @@ export interface UseGameWorkersParams {
   user: UserProfile | null;
   factions: FactionSummary[];
   myWarSet: Set<number>;
+  myTruceSet?: ReadonlySet<number>;
   alliances?: DiplomacyState['alliances'];
   pinnedFactionId: number;
   modal: string | null;

@@ -1205,11 +1205,12 @@ export class BoardGLRenderer {
     factions: Pick<FactionSummary, 'id' | 'color_id'>[],
     myFactionId: number,
     warFactionIds: Set<number>,
-    alliances: import('../shared/protocol').Alliance[] = []
+    alliances: import('../shared/protocol').Alliance[] = [],
+    truceFactionIds?: ReadonlySet<number>
   ): void {
     if (this.disposed) return;
     // タイムラプスではフレーム切替と表示同期の両方から同じ配色が届く。
-    if (myFactionId === 0 && !warFactionIds.size && !alliances.length) {
+    if (myFactionId === 0 && !warFactionIds.size && !alliances.length && !truceFactionIds?.size) {
       const prev = this.plainFactionColors;
       if (prev && prev.size === factions.length &&
           factions.every(f => prev.get(f.id) === f.color_id)) return;
@@ -1239,6 +1240,8 @@ export class BoardGLRenderer {
         relation = 1;
       } else if (warFactionIds.has(f.id)) {
         relation = 2;
+      } else if (relation === 0 && truceFactionIds?.has(f.id)) {
+        relation = 4;
       }
       this.factionMetaBuf[off] = relation;
       this.factionMetaBuf[off + 1] = f.color_id & 0xff;

@@ -1,3 +1,4 @@
+import { compareDiplomacyClock, extractDiplomacyClock } from '../../../shared/diplomacy';
 import { formatAp } from '../../../shared/apFormat';
 import {
   areAutoPaintDraftsEqual,
@@ -66,22 +67,59 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
         deps.syncEndgameBoostAndNotify(e.endgame_boost, deps.stateRef.current.season.season_id);
       }
     }
-    // 停戦残り Tick と設立後保護期間を楽観的に減算して表示を即時更新する（直後のメタデータ再同期で厳密一致）
-    const curTruces = deps.stateRef.current.diplomacy.truces ?? [];
-    if (curTruces.length > 0) {
-      const decTruces = curTruces
-        .map((t) => ({ ...t, remaining_ticks: t.remaining_ticks - 1 }))
+    // 停戦残り Tick と設立後保護期間を確定 Tick 基準に沿って減算する（二重減算・別シーズン/盤面への誤減算を防ぐ）
+    const incomingClock = extractDiplomacyClock(e);
+    const applyTruceTick = (prev: typeof deps.stateRef.current.diplomacy) => {
+      const prevTruces = prev.truces ?? [];
+      if (!incomingClock) {
+        if (prevTruces.length === 0) return prev;
+        return {
+          ...prev,
+          truces: prevTruces
+            .map((t) => ({ ...t, remaining_ticks: t.remaining_ticks - 1 }))
+            .filter((t) => t.remaining_ticks > 0),
+        };
+      }
+      const prevClock = extractDiplomacyClock(prev);
+      const cmp = compareDiplomacyClock(prevClock, incomingClock);
+      if (cmp === 'stale') return prev;
+      if (cmp === 'accept-switch') {
+        // 初回（基準未設定）のみ既存停戦を1Tick減算し、別シーズン・別盤面への切替時は再同期に委ねる
+        const nextTruces =
+          prevClock === null
+            ? prevTruces
+                .map((t) => ({ ...t, remaining_ticks: t.remaining_ticks - 1 }))
+                .filter((t) => t.remaining_ticks > 0)
+            : prevTruces;
+        return {
+          ...prev,
+          season_id: incomingClock.seasonId,
+          map_generation: incomingClock.mapGeneration,
+          clock_ticks: incomingClock.clockTicks,
+          truces: nextTruces,
+        };
+      }
+      // 同一シーズン・盤面かつ同じ/古い Tick は二重減算しない
+      if (!prevClock || incomingClock.clockTicks <= prevClock.clockTicks) {
+        return prev;
+      }
+      const delta = incomingClock.clockTicks - prevClock.clockTicks;
+      const nextTruces = prevTruces
+        .map((t) => ({ ...t, remaining_ticks: t.remaining_ticks - delta }))
         .filter((t) => t.remaining_ticks > 0);
+      return {
+        ...prev,
+        clock_ticks: incomingClock.clockTicks,
+        truces: nextTruces,
+      };
+    };
+    const nextDiplomacy = applyTruceTick(deps.stateRef.current.diplomacy);
+    if (nextDiplomacy !== deps.stateRef.current.diplomacy) {
       deps.stateRef.current = {
         ...deps.stateRef.current,
-        diplomacy: { ...deps.stateRef.current.diplomacy, truces: decTruces },
+        diplomacy: nextDiplomacy,
       };
-      deps.setDiplomacy((prev) => ({
-        ...prev,
-        truces: (prev.truces ?? [])
-          .map((t) => ({ ...t, remaining_ticks: t.remaining_ticks - 1 }))
-          .filter((t) => t.remaining_ticks > 0),
-      }));
+      deps.setDiplomacy(applyTruceTick);
     }
     const curFactions = deps.stateRef.current.factions;
     if (curFactions.some((f) => (f.protection_remaining_ticks ?? 0) > 0)) {
