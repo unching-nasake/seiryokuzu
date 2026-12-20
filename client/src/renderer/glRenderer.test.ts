@@ -230,7 +230,7 @@ describe('BoardGLRenderer', () => {
     const alliance = { id: 7, name: '北部同盟', members: [1, 2], color_id: 3 };
     renderer.updateFactionMetadata([], 0, new Set(), [alliance]);
     expect(renderer.activeAllianceLabels).toBeUndefined();
-    renderer.overlayMode = 5;
+    renderer.overlayMode = 4;
     expect(renderer.activeAllianceLabels?.get(1)).toBe('北部同盟');
     expect(renderer.activeAllianceLabels?.get(2)).toBe('北部同盟');
     expect(renderer.activeAllianceLabels?.get(3)).toBeUndefined();
@@ -239,7 +239,7 @@ describe('BoardGLRenderer', () => {
     ]);
     expect(renderer.activeAllianceLabels?.get(1)).toBe('北部連合');
     expect(renderer.activeAllianceLabels?.get(2)).toBeUndefined();
-    renderer.overlayMode = 4;
+    renderer.overlayMode = 5;
     expect(renderer.activeAllianceLabels).toBeUndefined();
     renderer.dispose();
   });
@@ -512,7 +512,7 @@ describe('BoardGLRenderer', () => {
     flushFrames(baseNow + 620);
     expect(uniform1f.mock.calls.filter((c) => c[0] === 'u_time').length).toBeGreaterThanOrEqual(2);
 
-    renderer.overlayMode = 5;
+    renderer.overlayMode = 4;
     flushFrames(baseNow + 700);
     uniform1f.mockClear();
     flushFrames(baseNow + 800);

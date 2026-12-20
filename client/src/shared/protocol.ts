@@ -195,7 +195,7 @@ export type SeasonPhase = 'preparation' | 'active' | 'frozen';
 export type ActionMode = 0 | 1; // 0: 塗る/重ね塗り/奪う, 1: マス色変更
 /** WebSocket 送信用アクションモード (0: 塗る[勢力色], 1: マス色変更, 2: 塗る[指定色]) */
 export type WireActionMode = 0 | 1 | 2;
-export type OverlayMode = 0 | 1 | 2 | 3 | 4 | 5; // 0:通常, 1:勢力色, 2:層数, 3:中核/同化, 4:外交, 5:同盟
+export type OverlayMode = 0 | 1 | 2 | 3 | 4 | 5; // 0:通常, 1:勢力色, 2:層数, 3:中核/同化, 4:同盟, 5:外交
 
 export interface MapGenParams {
   width: number;

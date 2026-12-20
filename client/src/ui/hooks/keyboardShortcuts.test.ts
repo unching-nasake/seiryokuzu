@@ -68,7 +68,8 @@ describe('resolveLiveKeyAction', () => {
     });
   });
 
-  it('6 キーで同盟マップを表示する', () => {
+  it('5 キーで同盟マップ、6 キーで外交マップを表示する', () => {
+    expect(resolveLiveKeyAction(key('5'), BASE_CTX)).toEqual({ type: 'selectOverlayMode', mode: 4 });
     expect(resolveLiveKeyAction(key('6'), BASE_CTX)).toEqual({ type: 'selectOverlayMode', mode: 5 });
   });
 

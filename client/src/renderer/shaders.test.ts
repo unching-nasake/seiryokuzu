@@ -157,7 +157,7 @@ describe('非標準表示モードでの点滅・ハイライト視認性シェ�
     isBorderCell: boolean
   ): Vec3 {
     const redness = clamp(color[0] - Math.max(color[1], color[2]), 0, 1);
-    const redAdaptive = Math.max(overlayMode === 4 ? 1.0 : 0.0, smoothstep(0.25, 0.65, redness));
+    const redAdaptive = Math.max(overlayMode === 5 ? 1.0 : 0.0, smoothstep(0.25, 0.65, redness));
     const warSwing = mixVec3([0.36, 0.02, 0.06], [1.0, 0.48, 0.4], warPulse);
     const redStrength = isBorderCell ? 0.72 : 0.46;
     const baseStrength = isBorderCell ? 0.35 + 0.45 * warPulse : 0.08 + 0.14 * warPulse;
@@ -181,7 +181,7 @@ describe('非標準表示モードでの点滅・ハイライト視認性シェ�
     expect(FRAGMENT_SHADER_SRC).toContain('float hlBorderWeight = max(edgeWeight, lowZoomWeight);');
     expect(FRAGMENT_SHADER_SRC).toContain('fmeta.a == 1u ? samplePalette(fmeta.b)');
     expect(FRAGMENT_SHADER_SRC).toContain('else if (relation == 3u)');
-    expect(FRAGMENT_SHADER_SRC).toContain('if (relation == 2u && u_overlayMode != 2 && u_overlayMode != 5)');
+    expect(FRAGMENT_SHADER_SRC).toContain('if (relation == 2u && u_overlayMode != 2 && u_overlayMode != 4)');
     expect(FRAGMENT_SHADER_SRC).toContain('bool onInnerFactionBand =');
     expect(FRAGMENT_SHADER_SRC).toContain(
       'vec3 warBorderCol = mix(vec3(0.75, 0.08, 0.12), vec3(1.0, 0.52, 0.42), warPulse);'
@@ -189,7 +189,7 @@ describe('非標準表示モードでの点滅・ハイライト視認性シェ�
     expect(FRAGMENT_SHADER_SRC).toContain('float warBorderAlpha = max(warEdgeAlpha, warLowZoomAlpha);');
     expect(FRAGMENT_SHADER_SRC).toContain('float redness = clamp(color.r - max(color.g, color.b), 0.0, 1.0);');
     expect(FRAGMENT_SHADER_SRC).toContain(
-      'float redAdaptive = max(u_overlayMode == 4 ? 1.0 : 0.0, smoothstep(0.25, 0.65, redness));'
+      'float redAdaptive = max(u_overlayMode == 5 ? 1.0 : 0.0, smoothstep(0.25, 0.65, redness));'
     );
     expect(FRAGMENT_SHADER_SRC).toContain('vec3 warDark = vec3(0.36, 0.02, 0.06);');
     expect(FRAGMENT_SHADER_SRC).toContain('vec3 warBright = vec3(1.0, 0.48, 0.40);');
@@ -242,8 +242,8 @@ describe('非標準表示モードでの点滅・ハイライト視認性シェ�
   });
 
   it('外交モード・通常赤系セルでは戦争点滅の振幅が確保され、重ね塗りモードでは国境線点滅で振幅が確保される', () => {
-    const diplomacyWarLow = evalWarPulse([0.92, 0.18, 0.24], 0, 4, false);
-    const diplomacyWarHigh = evalWarPulse([0.92, 0.18, 0.24], 1, 4, false);
+    const diplomacyWarLow = evalWarPulse([0.92, 0.18, 0.24], 0, 5, false);
+    const diplomacyWarHigh = evalWarPulse([0.92, 0.18, 0.24], 1, 5, false);
     expect(colorDist(diplomacyWarLow, diplomacyWarHigh)).toBeGreaterThanOrEqual(0.35);
 
     const normalRedLow = evalWarPulse([0.9, 0.08, 0.36], 0, 0, false);

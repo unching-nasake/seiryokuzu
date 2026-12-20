@@ -142,7 +142,7 @@ export class BoardGLRenderer {
   }
 
   public get activeAllianceLabels(): ReadonlyMap<number, string> | undefined {
-    return this.overlayMode === 5 ? this.allianceNamesByFaction : undefined;
+    return this.overlayMode === 4 ? this.allianceNamesByFaction : undefined;
   }
 
   public get showCoreMarker(): boolean {
@@ -1426,7 +1426,7 @@ export class BoardGLRenderer {
       this.knownHasOldCore !== null ? this.knownHasOldCore : this.oldCoreCells.size > 0;
     return (
       (this._overlayMode === 3 && hasOldCore) ||
-      (this.hasWarFactions && this._overlayMode !== 5) ||
+      (this.hasWarFactions && this._overlayMode !== 4) ||
       this._highlightFactionId > 0 ||
       (this._selectedX >= 0 && this._selectedY >= 0)
     );

@@ -247,7 +247,7 @@ export function TopBannerStack({
         </div>
       )}
       {showOverlayLegend && (
-        <div class={`overlay-legend${overlayMode === 5 ? ' alliance-legend' : ''}`}>
+        <div class={`overlay-legend${overlayMode === 4 ? ' alliance-legend' : ''}`}>
           {overlayMode === 1 && (
             <>
               <span class="legend-title">勢力色モード:</span>
@@ -281,14 +281,14 @@ export function TopBannerStack({
               </span>
             </>
           )}
-          {overlayMode === 5 && (
+          {overlayMode === 4 && (
             <>
               <span class="legend-title">同盟</span>
               {alliances.map(a => <span key={a.id}><span class="color-dot" style={{background: PALETTE_HEX[a.color_id]}} /> {a.name}（{a.members.length}）</span>)}
               <span>未加盟は暗い勢力色</span>
             </>
           )}
-          {overlayMode === 4 && (
+          {overlayMode === 5 && (
             <>
               <span class="legend-title">外交</span>
               <span><span class="color-dot" style={{background:'#3b8cff'}} /> 同盟国</span>

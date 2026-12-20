@@ -32,7 +32,7 @@ uniform vec2 u_drawingBufferSize; // 描画バックバッファ解像度 (物�
 uniform vec2 u_camOffset;         // カメラ中心の盤面座標 (0..boardSize)
 uniform float u_zoom;             // 1盤面セルあたりの画面ピクセル数
 uniform float u_time;             // 経過秒数（点滅アニメーション用）
-uniform int u_overlayMode;        // 0:通常, 1:勢力カラー, 2:層数ヒートマップ, 3:中核/同化/旧中核, 4:外交, 5:同盟
+uniform int u_overlayMode;        // 0:通常, 1:勢力カラー, 2:層数ヒートマップ, 3:中核/同化/旧中核, 4:同盟, 5:外交
 uniform int u_showCoreMarker;     // 1: 中核マスの右上印を表示, 0: 非表示
 uniform int u_showGrid;           // 1: ズーム時に陸マスグリッド線を表示, 0: 非表示
 uniform ivec2 u_hoverCell;        // ホバー中セル座標（範囲外は -1,-1）
@@ -155,7 +155,7 @@ void main() {
         } else {
           color = base;
         }
-      } else if (u_overlayMode == 5) {
+      } else if (u_overlayMode == 4) {
         color = fmeta.a == 1u ? samplePalette(fmeta.b) : samplePalette(factionColorId) * 0.48;
       } else {
         if (relation == 1u) {
@@ -187,9 +187,9 @@ void main() {
       float warPulse = relation == 2u ? (0.5 + 0.5 * sin(u_time * 6.0)) : 0.0;
 
       // 重ね塗りモードではヒートマップ色を保護するため、セル内部の戦争点滅は行わず国境線側で表現する
-      if (relation == 2u && u_overlayMode != 2 && u_overlayMode != 5) {
+      if (relation == 2u && u_overlayMode != 2 && u_overlayMode != 4) {
         float redness = clamp(color.r - max(color.g, color.b), 0.0, 1.0);
-        float redAdaptive = max(u_overlayMode == 4 ? 1.0 : 0.0, smoothstep(0.25, 0.65, redness));
+        float redAdaptive = max(u_overlayMode == 5 ? 1.0 : 0.0, smoothstep(0.25, 0.65, redness));
         vec3 warDark = vec3(0.36, 0.02, 0.06);
         vec3 warBright = vec3(1.0, 0.48, 0.40);
         vec3 warSwing = mix(warDark, warBright, warPulse);
