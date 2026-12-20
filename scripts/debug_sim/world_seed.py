@@ -81,7 +81,7 @@ FACTION_GOVERNMENT_TYPES: list[str] = [
     "首長国",
     "教国",
     "騎士団国",
-    "都市国家",
+    "主権国",
     "自治領",
     "藩国"
 ]
