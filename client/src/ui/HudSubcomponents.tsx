@@ -737,14 +737,14 @@ export function HoverInspectorPanel({
                 <button
                   type="button"
                   class="faction-link-btn"
-                  title={`${hoverFaction.name}（選ぶとこの勢力の領土をハイライト固定）`}
+                  title={`${hoverFaction.name}${alliance ? ` · 同盟: ${alliance.name}` : ''}（選ぶとこの勢力の領土をハイライト固定）`}
                   onClick={() => onTogglePinFaction(hoverFaction.id)}
                 >
                   <span
                     class="color-dot"
                     style={{ background: PALETTE_HEX[hoverFaction.color_id] }}
                   />
-                  <span class="faction-link-btn-name">{hoverFaction.name}{alliance && ' ／ ' + alliance.name}</span>
+                  <span class="faction-link-btn-name">{hoverFaction.name}</span>
                 </button>
               ) : activeInfo.factionId > 0 ? (
                 `勢力 #${activeInfo.factionId}`
