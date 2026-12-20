@@ -1,13 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { hasJoinInvitation, pendingDiplomacy, resolveSupport } from '../../shared/diplomacy';
 import type { Campaign, DiplomacyState } from '../../shared/protocol';
-import { buildCampaignJoinConfirmMessage, campaignSideMembers } from './Campaigns';
+import { buildCampaignJoinConfirmMessage, campaignSideMembers, splitCampaignMembers } from './Campaigns';
 
 it('防衛側のみ被侵略国を先頭に移し、元の名簿と他の並び順を保つ', () => {
   const members = [1, 2, 3, 4].map(id => ({ id, attacking: Number(id === 2) }));
   expect(campaignSideMembers(members, false, 4).map(m => m.id)).toEqual([4, 1, 3]);
   expect(campaignSideMembers(members, true, 4)).toEqual([members[1]]);
   expect(members.map(m => m.id)).toEqual([1, 2, 3, 4]);
+});
+
+it('未参戦の候補だけを折りたたみ、参戦後は通常表示に戻す', () => {
+  const candidate = { alive: 1, leader: 1, joined: 0 };
+  const visible = [{ ...candidate, joined: 1 }, { ...candidate, alive: 0 }, { ...candidate, leader: null }];
+  expect(splitCampaignMembers([candidate, ...visible])).toEqual({ visible, candidates: [candidate] });
+  candidate.joined = 1;
+  expect(splitCampaignMembers([candidate])).toEqual({ visible: [candidate], candidates: [] });
 });
 
 describe('buildCampaignJoinConfirmMessage', () => {

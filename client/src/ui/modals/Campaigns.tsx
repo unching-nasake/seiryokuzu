@@ -58,6 +58,16 @@ export function campaignSideMembers<T extends Pick<WarParticipant, 'id' | 'attac
   return side;
 }
 
+export function splitCampaignMembers<T extends Pick<WarParticipant, 'alive' | 'leader' | 'joined'>>(side: T[]) {
+  const visible: T[] = [];
+  const candidates: T[] = [];
+  for (const m of side) {
+    if (m.alive && m.leader && !m.joined) candidates.push(m);
+    else visible.push(m);
+  }
+  return { visible, candidates };
+}
+
 interface Props {
   diplomacy: DiplomacyState;
   actor?: ConfirmedActor | null;
@@ -107,9 +117,9 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
         otherWars.add(b.id);
       }
     }
-    const side = (attacking: boolean) => <div class="campaign-side">
-      <b class={attacking ? 'war-col-attacker' : 'war-col-defender'}>{attacking ? '侵略側' : '防衛側'}</b>
-      {campaignSideMembers(members, attacking, c.defender).map(m => {
+    const side = (attacking: boolean) => {
+      const { visible, candidates } = splitCampaignMembers(campaignSideMembers(members, attacking, c.defender));
+      const row = (m: typeof members[number]) => {
         const wait = c.waiting.some(pair => pair.includes(m.id));
         const status = !m.alive ? '滅亡' : !m.leader ? '脱退済み' : !m.joined ? '未参戦'
           : !m.enemies.length ? (wait ? '停戦待機' : otherWars.has(m.id) ? '別の戦争で交戦中' : '停戦済み')
@@ -118,8 +128,16 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
         return <div class={target ? 'campaign-row campaign-target' : 'campaign-row'} key={m.id}>
           <span>{m.current_name ?? m.name}</span><small class="muted-note">{target && status !== '被侵略国' ? `被侵略国・${status}` : status}</small>
         </div>;
-      })}
-    </div>;
+      };
+      return <div class="campaign-side">
+        <b class={attacking ? 'war-col-attacker' : 'war-col-defender'}>{attacking ? '侵略側' : '防衛側'}</b>
+        {visible.map(row)}
+        {candidates.length > 0 && <details class="campaign-result">
+          <summary>参戦可能性国（{candidates.length}か国）</summary>
+          {candidates.map(row)}
+        </details>}
+      </div>;
+    };
     return <section class="campaign-card" key={c.id}>
       <div class="campaign-row">
         <b>#{c.id}　<span class="war-col-attacker">{c.attack_name ?? name(c.attacker)}</span> vs <span class="war-col-defender">{c.defense_name ?? name(c.defender)}</span></b>
