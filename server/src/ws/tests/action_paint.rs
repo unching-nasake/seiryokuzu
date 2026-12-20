@@ -4469,7 +4469,22 @@ async fn ally_support_capture_clears_old_painter_and_matches_ranking_and_db() {
 
 #[tokio::test]
 async fn manual_paint_extinction_records_timelapse_event_for_owner_faction_without_duplicates_or_rollback_leak() {
-    let pool = init_memory_db().await.unwrap();
+    struct TempDbCleanup(std::path::PathBuf);
+    impl Drop for TempDbCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "seiryokuzu_manual_extinct_{}",
+        rand::random::<u64>()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _cleanup = TempDbCleanup(tmp_dir.clone());
+    let db_path = tmp_dir.join("timelapse_extinct.db");
+
+    let pool = crate::db::init_db(&db_path).await.unwrap();
     let now = Utc::now().to_rfc3339();
 
     let mut board = Board::from_terrain(50, 50, &vec![1u8; 2500]);
@@ -4550,7 +4565,7 @@ async fn manual_paint_extinction_records_timelapse_event_for_owner_faction_witho
     *state.phase_override.write() = Some(SeasonPhase::Active);
     state.capture_timelapse_frame(0).await.unwrap();
 
-    // 1) TX 失敗・ロールバック時（max_cost_ap=0 で拒否）は faction_extinct が記録されないこと
+    // 1) AP上限拒否時（max_cost_ap=0）は faction_extinct が記録されないこと
     let fail_reply = process_cell_action_for_user(
         &state,
         "127.0.0.1",
@@ -4577,9 +4592,98 @@ async fn manual_paint_extinction_records_timelapse_event_for_owner_faction_witho
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(cnt_after_fail, 0, "失敗・ロールバック時は faction_extinct を記録しないこと");
+    assert_eq!(cnt_after_fail, 0, "AP上限拒否時は faction_extinct を記録しないこと");
 
-    // 2) 同盟支援による手動塗りで勢力3を滅亡させる
+    // 2) イベントINSERT後・コミット前に決定的に失敗させ、滅亡・セル・AP・イベントがすべてロールバックされること
+    sqlx::query(
+        "CREATE TRIGGER test_abort_after_extinct_event_insert
+         BEFORE INSERT ON chunks
+         WHEN EXISTS(SELECT 1 FROM timelapse_events WHERE season_id = 1 AND kind = 'faction_extinct')
+         BEGIN
+             SELECT RAISE(ABORT, 'injected_failure_after_timelapse_event_insert');
+         END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER test_abort_after_extinct_event_update
+         BEFORE UPDATE ON chunks
+         WHEN EXISTS(SELECT 1 FROM timelapse_events WHERE season_id = 1 AND kind = 'faction_extinct')
+         BEGIN
+             SELECT RAISE(ABORT, 'injected_failure_after_timelapse_event_update');
+         END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let post_insert_fail_reply = process_cell_action_for_user(
+        &state,
+        "127.0.0.1",
+        1,
+        ClientActionMsg {
+            x: 11,
+            y: 10,
+            mode: ActionMode::Paint,
+            color_id: 1,
+            confirm_war: None,
+            expected_faction_id: Some(1),
+            condition: Some(PaintCondition {
+                disable_alliance_support: false,
+                ..Default::default()
+            }),
+        },
+    )
+    .await;
+    assert_eq!(
+        post_insert_fail_reply[1], STATUS_ERROR,
+        "イベントINSERT後・コミット前エラーは失敗応答になること"
+    );
+
+    sqlx::query("DROP TRIGGER test_abort_after_extinct_event_insert")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP TRIGGER test_abort_after_extinct_event_update")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let defender_still_exists: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM factions WHERE id = 3 AND season_id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(defender_still_exists, 1, "ロールバック時は防衛勢力が滅亡していないこと");
+    let actor_ap_after_rollback: i64 =
+        sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(actor_ap_after_rollback, 100, "ロールバック時はAPが消費されていないこと");
+    {
+        let b = state.board.read();
+        assert_eq!(
+            b.cells[b.idx(11, 10)].faction_id, 3,
+            "ロールバック時はメモリ盤面のセル所有も変化しないこと"
+        );
+    }
+    let chunk_rows_after_rollback: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM chunks WHERE season_id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(chunk_rows_after_rollback, 0, "ロールバック時は盤面チャンクも確定していないこと");
+    let cnt_after_rollback: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM timelapse_events WHERE season_id = 1 AND kind = 'faction_extinct'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cnt_after_rollback, 0, "ロールバック時は faction_extinct が確定していないこと");
+
+    // 3) 同盟支援による手動塗りで勢力3を滅亡させる
     let mut rx = state.broadcast_tx.subscribe();
     let ok_reply = process_cell_action_for_user(
         &state,
@@ -4619,12 +4723,16 @@ async fn manual_paint_extinction_records_timelapse_event_for_owner_faction_witho
     let live_ev = live_extinct.expect("ライブ通知の faction_extinct が配信されるべき");
     assert_eq!(live_ev["destroyed_by_faction_id"], 2, "同盟支援時は領土帰属先(2)が攻撃勢力になること");
 
-    // 3) 次のタイムラプス撮影・再起動後の取得でも 1 件のみ・重複なしでライブ通知と一致すること
+    // 4) 次のタイムラプス撮影後、一時ファイルDBを閉じて再オープンしても攻撃勢力付きイベントを1件だけ取得できること
     state.capture_timelapse_frame(1).await.unwrap();
+    drop(rx);
+    drop(state);
+    pool.close().await;
 
+    let reopened_pool = crate::db::init_db(&db_path).await.unwrap();
     let restarted_state = AppState::new(
         test_config(),
-        pool.clone(),
+        reopened_pool.clone(),
         Board::from_terrain(50, 50, &vec![1u8; 2500]),
         MapGenParams::default_with_seed(1),
         1,
@@ -4651,4 +4759,7 @@ async fn manual_paint_extinction_records_timelapse_event_for_owner_faction_witho
     .await
     .unwrap();
     assert!(last_event_id.unwrap_or(0) >= ev.id);
+
+    drop(restarted_state);
+    reopened_pool.close().await;
 }
