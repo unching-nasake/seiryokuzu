@@ -106,6 +106,7 @@ export function RankingModal({
   const [allianceSnapshot, setAllianceSnapshot] = useState<AllianceSnapshot | null>(null);
   const [allianceLoading, setAllianceLoading] = useState(false);
   const [allianceError, setAllianceError] = useState<string | null>(null);
+  const [expandedAllianceIds, setExpandedAllianceIds] = useState<Set<number>>(() => new Set());
   const mountedRef = useRef(true);
   const playersFetchGenRef = useRef(0);
   const playersLoadedRef = useRef(false);
@@ -139,7 +140,20 @@ export function RankingModal({
     setAllianceSnapshot(null);
     setAllianceLoading(false);
     setAllianceError(null);
+    setExpandedAllianceIds(new Set());
   }, [seasonId, expectedApiSeasonId]);
+
+  const toggleAllianceExpanded = useCallback((allianceId: number) => {
+    setExpandedAllianceIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(allianceId)) {
+        next.delete(allianceId);
+      } else {
+        next.add(allianceId);
+      }
+      return next;
+    });
+  }, []);
 
   const loadPlayers = useCallback(async (options?: { silent?: boolean; skipIfInFlight?: boolean }) => {
     const silent = options?.silent ?? false;
@@ -544,26 +558,57 @@ export function RankingModal({
                   </td>
                 </tr>
               ) : rankedAlliances.length > 0 ? (
-                rankedAlliances.slice(0, visibleCount).map(({ alliance: a, rank, territoryCount, memberCount, memberNames }) => (
-                  <tr
-                    key={a.id}
-                    title={memberNames.length > 0 ? `加盟勢力: ${memberNames.join(' / ')}` : undefined}
-                  >
-                    <td style={{ fontWeight: 700, color: rank <= 3 ? '#fde047' : undefined }}>
-                      #{rank}
-                    </td>
-                    <td>
-                      <span
-                        class="color-dot"
-                        style={{ background: PALETTE_HEX[a.color_id] ?? '#94a3b8' }}
-                      />
-                      {a.name}
-                    </td>
-                    <td style={{ fontWeight: 700 }}>{territoryCount.toLocaleString()}</td>
-                    <td>{a.members.length}</td>
-                    <td>{memberCount}</td>
-                  </tr>
-                ))
+                rankedAlliances.slice(0, visibleCount).map(({ alliance: a, rank, territoryCount, memberCount, memberNames }) => {
+                  const isExpanded = expandedAllianceIds.has(a.id);
+                  const panelId = `ranking-alliance-members-${a.id}`;
+                  return (
+                    <tr key={a.id}>
+                      <td style={{ fontWeight: 700, color: rank <= 3 ? '#fde047' : undefined }}>
+                        #{rank}
+                      </td>
+                      <td class="ranking-alliance-name-cell">
+                        <div>
+                          <span
+                            class="color-dot"
+                            style={{ background: PALETTE_HEX[a.color_id] ?? '#94a3b8' }}
+                          />
+                          {a.name}
+                        </div>
+                        {memberNames.length > 0 && (
+                          <>
+                            <button
+                              type="button"
+                              class="ranking-alliance-toggle"
+                              aria-expanded={isExpanded}
+                              aria-controls={panelId}
+                              onClick={() => toggleAllianceExpanded(a.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  toggleAllianceExpanded(a.id);
+                                }
+                              }}
+                            >
+                              {isExpanded
+                                ? '加盟勢力を隠す'
+                                : `加盟勢力 (${memberNames.length})`}
+                            </button>
+                            {isExpanded && (
+                              <div id={panelId} class="ranking-alliance-members">
+                                {memberNames.map((name, idx) => (
+                                  <span key={`${a.id}-${idx}`}>{name}</span>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </td>
+                      <td style={{ fontWeight: 700 }}>{territoryCount.toLocaleString()}</td>
+                      <td>{a.members.length}</td>
+                      <td>{memberCount}</td>
+                    </tr>
+                  );
+                })
               ) : (
                 <tr>
                   <td colSpan={5} style={{ color: 'var(--text-muted)' }}>

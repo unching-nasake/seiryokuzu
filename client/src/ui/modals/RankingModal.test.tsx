@@ -546,4 +546,48 @@ describe('RankingModal', () => {
     expect(container.textContent).toContain('新シーズン同盟');
     expect(container.textContent).not.toContain('別シーズン同盟');
   });
+
+  it('同盟タブの加盟勢力名は展開ボタンのタップ相当・Enter・Spaceで開閉できる', async () => {
+    const f1: FactionSummary = { ...SAMPLE_FACTIONS[0], id: 1, name: '青葉藩', territory_count: 30, member_count: 2 };
+    const f2: FactionSummary = { ...SAMPLE_FACTIONS[0], id: 2, name: '赤城藩', territory_count: 50, member_count: 3 };
+    vi.spyOn(api, 'listFactions').mockResolvedValue([f1, f2]);
+    vi.spyOn(api, 'getDiplomacy').mockResolvedValue(
+      makeDiplomacy([{ id: 10, name: '青赤同盟', color_id: 1, members: [1, 2] }], 1)
+    );
+
+    renderModal({ factions: [f1, f2], phase: 'active', seasonId: 1 });
+    await flushEffects();
+    await clickAlliancesTab();
+
+    // 初期状態では折りたたまれている
+    expect(container.textContent).not.toContain('青葉藩');
+    expect(container.textContent).not.toContain('赤城藩');
+    const getToggle = () =>
+      container.findButtons().find((b) => b.className.includes('ranking-alliance-toggle'));
+
+    // タップ相当（click）で展開
+    let toggle = getToggle();
+    expect(toggle).toBeDefined();
+    expect(toggle!.getAttribute('aria-expanded')).toBe('false');
+    toggle!.click();
+    await flushEffects();
+    expect(container.textContent).toContain('青葉藩');
+    expect(container.textContent).toContain('赤城藩');
+    expect(getToggle()!.getAttribute('aria-expanded')).toBe('true');
+
+    // Enter で閉じる
+    const enterEv = getToggle()!.triggerKeyDown({ key: 'Enter' });
+    await flushEffects();
+    expect(enterEv.defaultPrevented).toBe(true);
+    expect(container.textContent).not.toContain('青葉藩');
+    expect(getToggle()!.getAttribute('aria-expanded')).toBe('false');
+
+    // Space で再び展開
+    const spaceEv = getToggle()!.triggerKeyDown({ key: ' ' });
+    await flushEffects();
+    expect(spaceEv.defaultPrevented).toBe(true);
+    expect(container.textContent).toContain('青葉藩');
+    expect(container.textContent).toContain('赤城藩');
+    expect(getToggle()!.getAttribute('aria-expanded')).toBe('true');
+  });
 });

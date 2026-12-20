@@ -533,6 +533,43 @@ select option:disabled {
   min-width: 0;
 }
 
+.ranking-alliance-name-cell {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ranking-alliance-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 2px 6px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.7);
+  border: 1px solid var(--border-glass);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.ranking-alliance-toggle:hover,
+.ranking-alliance-toggle:focus-visible {
+  color: #f8fafc;
+  border-color: rgba(148, 163, 184, 0.65);
+}
+
+.ranking-alliance-members {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .section-title {
   font-size: 13px;
   font-weight: 700;
