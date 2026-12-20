@@ -1964,8 +1964,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--max-factions",
         type=int,
-        default=10,
-        help="作成する勢力数の上限（既定: 10、min_factions..=min(max_factions, users) でランダム）",
+        default=None,
+        help="作成する勢力数の上限（未指定時は自動: min(users, max(10, users // 3))、1 以上）",
     )
     parser.add_argument(
         "--min-alliances",
@@ -2065,9 +2065,11 @@ def run_simulation(args: argparse.Namespace) -> int:
 
     if args.no_reset and args.db_path is None:
         raise SafetyError("--no-reset を使用する場合は再開対象の --db-path を明示指定してください。")
-    if args.users < 1 or args.min_factions < 1 or args.max_factions < 1:
-        raise ValueError("--users, --min-factions, --max-factions は 1 以上を指定してください。")
-    if args.min_factions > args.max_factions:
+    if args.users < 1 or args.min_factions < 1:
+        raise ValueError("--users, --min-factions は 1 以上を指定してください。")
+    if args.max_factions is not None and args.max_factions < 1:
+        raise ValueError("--max-factions は 1 以上を指定してください。")
+    if args.max_factions is not None and args.min_factions > args.max_factions:
         raise ValueError("--min-factions は --max-factions 以下にしてください。")
     if args.min_alliances < 0:
         raise ValueError("--min-alliances は 0 以上を指定してください。")
@@ -2253,7 +2255,12 @@ def run_simulation(args: argparse.Namespace) -> int:
                 season_id, entity_gen, cur_tick, max_ticks = fetch_admin_board_state(client, admin_cookies)
                 print(f"  開始状態確認: season_id={season_id}, tick={cur_tick}/{max_ticks}")
 
-                faction_upper = min(args.max_factions, args.users)
+                auto_max_factions = max(10, args.users // 3)
+                faction_upper = (
+                    min(args.users, auto_max_factions)
+                    if args.max_factions is None
+                    else min(args.max_factions, args.users)
+                )
                 faction_lower = min(args.min_factions, faction_upper)
                 faction_count = rng.randint(faction_lower, faction_upper)
                 print(

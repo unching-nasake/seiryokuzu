@@ -1051,6 +1051,10 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             sim.parse_args(["--factions", "5"])
 
+        default_args = sim.parse_args([])
+        self.assertIsNone(default_args.max_factions)
+        self.assertIsNone(default_args.max_alliances)
+
         args = sim.parse_args(
             [
                 "--min-factions", "3",
