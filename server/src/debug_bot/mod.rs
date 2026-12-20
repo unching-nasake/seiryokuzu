@@ -1055,4 +1055,137 @@ mod tests {
         assert!(kinds.contains(&"alliance_left".to_string()));
         assert!(kinds.contains(&"alliance_dissolved".to_string()));
     }
+
+    #[tokio::test]
+    async fn debug_bot_dynamic_war_restrains_overstretched_and_ceasefire_prefers_strained() {
+        // 1. 圧倒的優勢な Aggressive vs Aggressive の戦争は停戦せず、
+        //    多正面戦・Defensive の戦争は停戦スケジュールされること
+        let state = setup_multi_faction_state().await;
+        let season_id = state.current_season_id();
+
+        // 勢力1に領土の大半を与えて圧倒的優勢にする（1=7500, 2=500, 3=1000, 4=1000）
+        {
+            let mut board = state.board.write();
+            for y in 0..100 {
+                for x in 0..100 {
+                    let fid: u16 = if y < 75 {
+                        1
+                    } else if x < 20 {
+                        2
+                    } else if x < 60 {
+                        3
+                    } else {
+                        4
+                    };
+                    let cell = &mut board.cells[y * 100 + x];
+                    cell.faction_id = fid;
+                    cell.color_id = fid as u8;
+                    cell.set_core(false);
+                }
+            }
+            board.cells[10 * 100 + 10].set_core(true);
+            board.cells[90 * 100 + 10].set_core(true);
+            board.cells[90 * 100 + 40].set_core(true);
+            board.cells[90 * 100 + 80].set_core(true);
+        }
+
+        // 1(圧倒的優勢・Aggressive) vs 2(Aggressive) のみ交戦中 → 停戦スコアが負なので停戦されない
+        {
+            let mut db = state.pool.acquire().await.unwrap();
+            crate::db::wars::declare(&mut db, season_id, 1, 2, "2026")
+                .await
+                .unwrap();
+        }
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 404,
+                war_declare_prob: 0.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 1.0,
+                alliance_prob: 0.0,
+                alliance_join_prob: 0.0,
+                alliance_leave_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 0,
+                ..Default::default()
+            },
+        );
+        {
+            let mut rt = state.debug_bot.lock();
+            rt.personalities.insert(1, profile::BotPersonality::Aggressive);
+            rt.personalities.insert(2, profile::BotPersonality::Aggressive);
+            rt.personalities.insert(3, profile::BotPersonality::Defensive);
+            rt.personalities.insert(4, profile::BotPersonality::Defensive);
+        }
+        let rep_no_cf = run_step(&state).await.expect("step without ceasefire should succeed");
+        assert_eq!(rep_no_cf.strategy.ceasefires_scheduled, 0);
+
+        // 3(Defensive) vs 4(Defensive) を追加すると、こちらが優先的に停戦スケジュールされる
+        {
+            let mut db = state.pool.acquire().await.unwrap();
+            crate::db::wars::declare(&mut db, season_id, 3, 4, "2026")
+                .await
+                .unwrap();
+        }
+        let rep_cf = run_step(&state).await.expect("step with ceasefire should succeed");
+        assert_eq!(rep_cf.strategy.ceasefires_scheduled, 1);
+
+        let scheduled: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT sender, recipient FROM ceasefire_schedules WHERE season_id = ?",
+        )
+        .bind(season_id)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(scheduled, vec![(3, 4)]);
+
+        // 2. 隣接する未交戦ペアでも、双方が中核危機・多正面戦下なら宣戦を自制すること
+        //    (3 と 4 は 1・2 と交戦中で中核脅威下、1 と 4 の隣接ペアのみ未交戦)
+        {
+            let mut db = state.pool.acquire().await.unwrap();
+            crate::db::wars::declare(&mut db, season_id, 1, 3, "2026")
+                .await
+                .unwrap();
+            crate::db::wars::declare(&mut db, season_id, 2, 3, "2026")
+                .await
+                .unwrap();
+            crate::db::wars::declare(&mut db, season_id, 2, 4, "2026")
+                .await
+                .unwrap();
+        }
+        // 勢力1の中核 (10,10) の隣を敵3に、勢力4の中核 (80,90) の隣を敵2にして双方を中核危機にする
+        {
+            let mut board = state.board.write();
+            board.cells[10 * 100 + 11].faction_id = 3;
+            board.cells[10 * 100 + 11].color_id = 3;
+            board.cells[90 * 100 + 81].faction_id = 2;
+            board.cells[90 * 100 + 81].color_id = 2;
+        }
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 505,
+                war_declare_prob: 1.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 0.0,
+                alliance_prob: 0.0,
+                alliance_join_prob: 0.0,
+                alliance_leave_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 0,
+                ..Default::default()
+            },
+        );
+        {
+            let mut rt = state.debug_bot.lock();
+            rt.personalities.insert(1, profile::BotPersonality::Defensive);
+            rt.personalities.insert(4, profile::BotPersonality::Defensive);
+        }
+        // 1 と 4 は盤面上で隣接かつ未交戦だが、双方が多正面戦＋中核危機のため宣戦を自制する
+        let rep_restrain = run_step(&state).await.expect("restrain step should succeed");
+        assert_eq!(rep_restrain.strategy.wars_declared, 0);
+    }
 }

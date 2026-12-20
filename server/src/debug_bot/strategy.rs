@@ -402,143 +402,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         active_truces.insert(war_pair(r.get("faction_a"), r.get("faction_b")));
     }
 
-    // 1. 途中宣戦布告（盤面上で隣接する非同盟・非停戦・非交戦・非保護ペアから選出）
-    if config.war_declare_prob > 0.0 && rng.next_f64() < config.war_declare_prob {
-        let mut candidates: Vec<(i64, i64, f64)> = Vec::new();
-        for &att in &alive_fids {
-            if protected_fids.contains(&att) {
-                continue;
-            }
-            let Ok(att_u16) = u16::try_from(att) else {
-                continue;
-            };
-            let Some(adjs) = summary.adjacent_factions.get(&att_u16) else {
-                continue;
-            };
-            let p = personalities
-                .get(&att)
-                .copied()
-                .unwrap_or(BotPersonality::Expansionist);
-            for &def_u16 in adjs {
-                let def = i64::from(def_u16);
-                if def == att || !faction_names.contains_key(&def) || protected_fids.contains(&def)
-                {
-                    continue;
-                }
-                if alliance_of.get(&att).is_some() && alliance_of.get(&att) == alliance_of.get(&def)
-                {
-                    continue;
-                }
-                let pair = war_pair(att, def);
-                if active_wars.contains(&pair) || active_truces.contains(&pair) {
-                    continue;
-                }
-                candidates.push((att, def, p.aggression_weight()));
-            }
-        }
-        if !candidates.is_empty() {
-            rng.shuffle(&mut candidates);
-            // 好戦度の高い候補を優先して先頭数件から選ぶ
-            candidates.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
-            let pick_pool = candidates.len().min(4);
-            let (att, def, _) = candidates[rng.gen_range(pick_pool)];
-            let (immediate, _) =
-                crate::db::wars::preview_declare_opponents(&mut *tx, season_id, att, def).await?;
-            if !immediate.is_empty() {
-                let _war_id = crate::db::wars::declare(&mut *tx, season_id, att, def, &now).await?;
-                let att_name = faction_names.get(&att).cloned().unwrap_or_default();
-                let def_name = faction_names.get(&def).cloned().unwrap_or_default();
-                let _ = sqlx::query(
-                    "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
-                     VALUES (?, 0, 0, 'システム', ?, ?, 'war', ?, 0, ?)",
-                )
-                .bind(season_id)
-                .bind(att)
-                .bind(def)
-                .bind(format!("{} が {} に宣戦布告した", att_name, def_name))
-                .bind(&now)
-                .execute(&mut *tx)
-                .await;
-                active_wars.insert(war_pair(att, def));
-                report.wars_declared += 1;
-            }
-        }
-    }
-
-    // 2. 侵略側途中参戦
-    if config.ally_join_prob > 0.0 && rng.next_f64() < config.ally_join_prob {
-        let mut join_rows = sqlx::query(
-            "SELECT m.war_id, m.fid
-             FROM war_members m
-             JOIN campaigns c ON c.id = m.war_id
-             WHERE c.season_id = ? AND m.attacking = 1 AND m.joined = 0",
-        )
-        .bind(season_id)
-        .fetch_all(&mut *tx)
-        .await?;
-        rng.shuffle(&mut join_rows);
-        for r in join_rows.into_iter().take(5) {
-            let war_id: i64 = r.get("war_id");
-            let fid: i64 = r.get("fid");
-            if crate::db::wars::join_invited(&mut *tx, season_id, war_id, fid, &now).await? {
-                let fname = faction_names.get(&fid).cloned().unwrap_or_default();
-                let _ = sqlx::query(
-                    "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
-                     VALUES (?, 0, 0, 'システム', ?, 0, 'war', ?, 0, ?)",
-                )
-                .bind(season_id)
-                .bind(fid)
-                .bind(format!("{} が侵略側で途中参戦した", fname))
-                .bind(&now)
-                .execute(&mut *tx)
-                .await;
-                report.ally_joins += 1;
-                break;
-            }
-        }
-    }
-
-    // 3. 停戦スケジュール登録（次 Tick の ceasefires::advance() で正規発効させる）
-    if config.ceasefire_prob > 0.0
-        && !active_wars.is_empty()
-        && rng.next_f64() < config.ceasefire_prob
-    {
-        let mut war_list: Vec<(i64, i64)> = active_wars.iter().copied().collect();
-        rng.shuffle(&mut war_list);
-        for (fa, fb) in war_list.into_iter().take(3) {
-            let already_scheduled: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM ceasefire_schedules
-                 WHERE season_id = ? AND war_id = 0 AND sender IN (?, ?) AND recipient IN (?, ?))",
-            )
-            .bind(season_id)
-            .bind(fa)
-            .bind(fb)
-            .bind(fa)
-            .bind(fb)
-            .fetch_one(&mut *tx)
-            .await?;
-            if already_scheduled {
-                continue;
-            }
-            let delay = i64::from(state.current_game_rules().ceasefire_grace_ticks.max(1));
-            let res = sqlx::query(
-                "INSERT OR IGNORE INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick)
-                 VALUES (?, 0, ?, ?, ?)",
-            )
-            .bind(season_id)
-            .bind(fa)
-            .bind(fb)
-            .bind(cur_tick + delay)
-            .execute(&mut *tx)
-            .await?;
-            if res.rows_affected() > 0 {
-                report.ceasefires_scheduled += 1;
-                break;
-            }
-        }
-    }
-
-    // 状況判断用ヘルパ（最新 active_wars を反映）
+    // 状況判断用ヘルパ（盤面サマリ・同盟・交戦状態を集約）
     let mut enemies_by_fid: HashMap<i64, HashSet<i64>> = HashMap::new();
     for &(a, b) in &active_wars {
         enemies_by_fid.entry(a).or_default().insert(b);
@@ -573,6 +437,353 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             _ => false,
         }
     };
+    let bloc_territory = |fid: i64,
+                          alliance_of: &HashMap<i64, i64>,
+                          alliance_members_map: &BTreeMap<i64, Vec<i64>>|
+     -> usize {
+        if let Some(&aid) = alliance_of.get(&fid) {
+            if let Some(members) = alliance_members_map.get(&aid) {
+                return members.iter().map(|&m| territory_of(m)).sum();
+            }
+        }
+        territory_of(fid)
+    };
+
+    // 1. 途中宣戦布告（戦力比・相手の疲弊・自国の余力・性格による状況判断）
+    if config.war_declare_prob > 0.0 && rng.next_f64() < config.war_declare_prob {
+        let mut candidates: Vec<(i64, i64, f64)> = Vec::new();
+        for &att in &alive_fids {
+            if protected_fids.contains(&att) {
+                continue;
+            }
+            let Ok(att_u16) = u16::try_from(att) else {
+                continue;
+            };
+            let Some(adjs) = summary.adjacent_factions.get(&att_u16) else {
+                continue;
+            };
+            let p = personalities
+                .get(&att)
+                .copied()
+                .unwrap_or(BotPersonality::Expansionist);
+            let att_enemies_cnt = enemies_by_fid.get(&att).map_or(0, HashSet::len);
+            let att_threatened = summary.core_threatened_by.get(&att_u16).is_some_and(|set| {
+                set.iter()
+                    .any(|&tfid| active_wars.contains(&war_pair(att, i64::from(tfid))))
+            });
+            let att_bloc = bloc_territory(att, &alliance_of, &alliance_members_map).max(1) as f64;
+            let att_terr = territory_of(att) as f64;
+
+            for &def_u16 in adjs {
+                let def = i64::from(def_u16);
+                if def == att || !faction_names.contains_key(&def) || protected_fids.contains(&def)
+                {
+                    continue;
+                }
+                if alliance_of.get(&att).is_some() && alliance_of.get(&att) == alliance_of.get(&def)
+                {
+                    continue;
+                }
+                let pair = war_pair(att, def);
+                if active_wars.contains(&pair) || active_truces.contains(&pair) {
+                    continue;
+                }
+
+                let mut score = p.aggression_weight();
+
+                // 自陣営と相手陣営の戦力比
+                let def_bloc =
+                    bloc_territory(def, &alliance_of, &alliance_members_map).max(1) as f64;
+                let ratio = att_bloc / def_bloc;
+                if ratio >= 1.5 {
+                    score += 2.0;
+                } else if ratio >= 1.0 {
+                    score += 0.8;
+                } else if ratio < 0.65 {
+                    score -= 2.0;
+                }
+
+                // 相手がすでに他国と交戦中・中核危機なら漁夫の利を狙いやすい
+                let def_enemies_cnt = enemies_by_fid.get(&def).map_or(0, HashSet::len);
+                if def_enemies_cnt > 0 {
+                    score += match p {
+                        BotPersonality::Opportunist => 2.8,
+                        BotPersonality::Aggressive => 1.6,
+                        BotPersonality::Expansionist | BotPersonality::Defensive => 0.8,
+                    };
+                }
+                let def_threatened = summary.core_threatened_by.get(&def_u16).is_some_and(|set| {
+                    set.iter()
+                        .any(|&tfid| active_wars.contains(&war_pair(def, i64::from(tfid))))
+                });
+                if def_threatened {
+                    score += 1.5;
+                }
+
+                // 自国が中核危機・多正面戦中なら新規開戦を自制する
+                if att_threatened {
+                    score -= 4.0;
+                }
+                if att_enemies_cnt >= 2 {
+                    score -= 3.5;
+                } else if att_enemies_cnt == 1 {
+                    score -= 1.8;
+                } else if att_terr >= avg_territory {
+                    score += 0.6;
+                }
+
+                if score > 0.0 {
+                    let jitter = rng.next_f64() * 0.6;
+                    candidates.push((att, def, score + jitter));
+                }
+            }
+        }
+        if !candidates.is_empty() {
+            candidates.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+            let pick_pool = candidates.len().min(4);
+            let (att, def, _) = candidates[rng.gen_range(pick_pool)];
+            let (immediate, _) =
+                crate::db::wars::preview_declare_opponents(&mut *tx, season_id, att, def).await?;
+            if !immediate.is_empty() {
+                let _war_id = crate::db::wars::declare(&mut *tx, season_id, att, def, &now).await?;
+                let att_name = faction_names.get(&att).cloned().unwrap_or_default();
+                let def_name = faction_names.get(&def).cloned().unwrap_or_default();
+                let _ = sqlx::query(
+                    "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                     VALUES (?, 0, 0, 'システム', ?, ?, 'war', ?, 0, ?)",
+                )
+                .bind(season_id)
+                .bind(att)
+                .bind(def)
+                .bind(format!("{} が {} に宣戦布告した", att_name, def_name))
+                .bind(&now)
+                .execute(&mut *tx)
+                .await;
+                for opp in immediate {
+                    active_wars.insert(war_pair(att, opp));
+                    enemies_by_fid.entry(att).or_default().insert(opp);
+                    enemies_by_fid.entry(opp).or_default().insert(att);
+                }
+                report.wars_declared += 1;
+            }
+        }
+    }
+
+    // 2. 侵略側途中参戦（隣接・余力・防衛側の疲弊・性格による状況判断）
+    if config.ally_join_prob > 0.0 && rng.next_f64() < config.ally_join_prob {
+        let join_rows = sqlx::query(
+            "SELECT m.war_id, m.fid
+             FROM war_members m
+             JOIN campaigns c ON c.id = m.war_id
+             WHERE c.season_id = ? AND m.attacking = 1 AND m.joined = 0
+             ORDER BY m.war_id ASC, m.fid ASC",
+        )
+        .bind(season_id)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        if !join_rows.is_empty() {
+            let defender_rows = sqlx::query(
+                "SELECT m.war_id, m.fid
+                 FROM war_members m
+                 JOIN campaigns c ON c.id = m.war_id
+                 WHERE c.season_id = ? AND m.attacking = 0",
+            )
+            .bind(season_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            let mut defenders_by_war: HashMap<i64, Vec<i64>> = HashMap::new();
+            for r in defender_rows {
+                defenders_by_war
+                    .entry(r.get("war_id"))
+                    .or_default()
+                    .push(r.get("fid"));
+            }
+
+            let mut join_candidates: Vec<(i64, i64, f64)> = Vec::new();
+            for r in join_rows {
+                let war_id: i64 = r.get("war_id");
+                let fid: i64 = r.get("fid");
+                if !faction_names.contains_key(&fid) {
+                    continue;
+                }
+                let p = personalities
+                    .get(&fid)
+                    .copied()
+                    .unwrap_or(BotPersonality::Expansionist);
+                let mut score = p.aggression_weight();
+
+                let defenders = defenders_by_war
+                    .get(&war_id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let adj_to_defender = defenders.iter().any(|&dfid| is_adjacent(fid, dfid));
+                if adj_to_defender {
+                    score += 2.5;
+                } else {
+                    score -= 0.5;
+                }
+
+                // 防衛側が疲弊しているなら参戦メリットが高い
+                let defender_strained = defenders.iter().any(|&dfid| {
+                    enemies_by_fid.get(&dfid).map_or(0, HashSet::len) >= 2
+                        || u16::try_from(dfid).ok().is_some_and(|du| {
+                            summary.core_threatened_by.get(&du).is_some_and(|set| {
+                                set.iter().any(|&tfid| {
+                                    active_wars.contains(&war_pair(dfid, i64::from(tfid)))
+                                })
+                            })
+                        })
+                });
+                if defender_strained {
+                    score += if p == BotPersonality::Opportunist {
+                        2.5
+                    } else {
+                        1.5
+                    };
+                }
+
+                // 自国が中核危機・多正面戦中なら参戦を控える
+                let self_threatened = u16::try_from(fid).ok().is_some_and(|fu| {
+                    summary.core_threatened_by.get(&fu).is_some_and(|set| {
+                        set.iter()
+                            .any(|&tfid| active_wars.contains(&war_pair(fid, i64::from(tfid))))
+                    })
+                });
+                if self_threatened {
+                    score -= 3.5;
+                }
+                if enemies_by_fid.get(&fid).map_or(0, HashSet::len) >= 2 {
+                    score -= 2.0;
+                }
+
+                if score > 0.0 {
+                    let jitter = rng.next_f64() * 0.6;
+                    join_candidates.push((war_id, fid, score + jitter));
+                }
+            }
+
+            join_candidates
+                .sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+            for (war_id, fid, _) in join_candidates.into_iter().take(5) {
+                if crate::db::wars::join_invited(&mut *tx, season_id, war_id, fid, &now).await? {
+                    let fname = faction_names.get(&fid).cloned().unwrap_or_default();
+                    let _ = sqlx::query(
+                        "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                         VALUES (?, 0, 0, 'システム', ?, 0, 'war', ?, 0, ?)",
+                    )
+                    .bind(season_id)
+                    .bind(fid)
+                    .bind(format!("{} が侵略側で途中参戦した", fname))
+                    .bind(&now)
+                    .execute(&mut *tx)
+                    .await;
+                    if let Some(defenders) = defenders_by_war.get(&war_id) {
+                        for &dfid in defenders {
+                            if faction_names.contains_key(&dfid) {
+                                active_wars.insert(war_pair(fid, dfid));
+                                enemies_by_fid.entry(fid).or_default().insert(dfid);
+                                enemies_by_fid.entry(dfid).or_default().insert(fid);
+                            }
+                        }
+                    }
+                    report.ally_joins += 1;
+                    break;
+                }
+            }
+        }
+    }
+
+    // 3. 停戦スケジュール登録（多正面戦・中核危機・戦力差・性格による状況判断）
+    if config.ceasefire_prob > 0.0
+        && !active_wars.is_empty()
+        && rng.next_f64() < config.ceasefire_prob
+    {
+        let mut war_list: Vec<(i64, i64)> = active_wars.iter().copied().collect();
+        war_list.sort_unstable();
+
+        let desire_for_peace = |fid: i64, opp: i64| -> f64 {
+            let p = personalities
+                .get(&fid)
+                .copied()
+                .unwrap_or(BotPersonality::Expansionist);
+            let mut s = match p {
+                BotPersonality::Defensive => 1.5,
+                BotPersonality::Expansionist => 0.6,
+                BotPersonality::Opportunist => 0.4,
+                BotPersonality::Aggressive => -1.0,
+            };
+            let enemy_cnt = enemies_by_fid.get(&fid).map_or(0, HashSet::len);
+            if enemy_cnt >= 3 {
+                s += 3.2;
+            } else if enemy_cnt >= 2 {
+                s += 2.2;
+            }
+            let threatened = u16::try_from(fid).ok().is_some_and(|fu| {
+                summary.core_threatened_by.get(&fu).is_some_and(|set| {
+                    set.iter()
+                        .any(|&tfid| active_wars.contains(&war_pair(fid, i64::from(tfid))))
+                })
+            });
+            if threatened {
+                s += 2.5;
+            }
+            let my_terr = territory_of(fid);
+            let opp_terr = territory_of(opp).max(1);
+            if !threatened
+                && my_terr >= opp_terr.saturating_mul(2)
+                && matches!(p, BotPersonality::Aggressive | BotPersonality::Opportunist)
+            {
+                // 圧倒的優勢で押し切れるときは停戦しにくい
+                s -= 2.5;
+            }
+            s
+        };
+
+        let mut cf_candidates: Vec<(i64, i64, f64)> = Vec::new();
+        for (fa, fb) in war_list {
+            let score = desire_for_peace(fa, fb) + desire_for_peace(fb, fa);
+            if score > 0.0 {
+                let jitter = rng.next_f64() * 0.6;
+                cf_candidates.push((fa, fb, score + jitter));
+            }
+        }
+        cf_candidates
+            .sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+
+        for (fa, fb, _) in cf_candidates.into_iter().take(3) {
+            let already_scheduled: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM ceasefire_schedules
+                 WHERE season_id = ? AND war_id = 0 AND sender IN (?, ?) AND recipient IN (?, ?))",
+            )
+            .bind(season_id)
+            .bind(fa)
+            .bind(fb)
+            .bind(fa)
+            .bind(fb)
+            .fetch_one(&mut *tx)
+            .await?;
+            if already_scheduled {
+                continue;
+            }
+            let delay = i64::from(state.current_game_rules().ceasefire_grace_ticks.max(1));
+            let res = sqlx::query(
+                "INSERT OR IGNORE INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick)
+                 VALUES (?, 0, ?, ?, ?)",
+            )
+            .bind(season_id)
+            .bind(fa)
+            .bind(fb)
+            .bind(cur_tick + delay)
+            .execute(&mut *tx)
+            .await?;
+            if res.rows_affected() > 0 {
+                report.ceasefires_scheduled += 1;
+                break;
+            }
+        }
+    }
+
     let is_core_threatened = |fid: i64| -> bool {
         u16::try_from(fid).ok().is_some_and(|fu| {
             summary.core_threatened_by.get(&fu).is_some_and(|set| {
