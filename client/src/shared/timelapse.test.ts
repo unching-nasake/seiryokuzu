@@ -929,6 +929,33 @@ describe('timelapse shared helpers', () => {
     });
   });
 
+  it('buildTimelapseAllianceLeaderboardRows は加盟数・名簿を同盟定義から取り、領土は盤面から合算する', () => {
+    const curr: TimelapseLeaderboardSnapshot = {
+      totalLandCells: 10,
+      occupiedCells: 6,
+      entries: [{ factionId: 1, territoryCount: 6 }],
+    };
+    const factionMap = new Map([
+      [1, { id: 1, name: 'A国', color_id: 1 }],
+      [2, { id: 2, name: 'B国', color_id: 2 }],
+    ]);
+    const alliances = [
+      // B(2) は領土0だが名簿上は加盟している
+      { id: 10, name: '連合', color_id: 4, members: [1, 2] },
+      // B(2) が別同盟にも重複している場合、先頭同盟にのみ所属し領土0の同盟は行に出さない
+      { id: 20, name: '空同盟', color_id: 5, members: [2, 3] },
+    ];
+    const res = buildTimelapseAllianceLeaderboardRows(curr, null, factionMap, 1, alliances, null);
+    expect(res.totalAllianceCount).toBe(1);
+    expect(res.totalRowCount).toBe(1);
+    expect(res.rows[0]).toMatchObject({
+      key: 'alliance:10',
+      territoryCount: 6,
+      memberCount: 2,
+      memberIds: [1, 2],
+    });
+  });
+
   it('resolveTimelapseRankingAlliances がフレームごとに履歴を優先し、未記録と明示的空配列を区別する', () => {
     // 履歴がフレーム5から始まる録画（途中から開始）
     const history = [

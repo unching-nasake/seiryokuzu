@@ -882,13 +882,20 @@ function aggregateTimelapseLeaderboardByAlliance(
   alliances: readonly TimelapseAllianceSnapshotEntry[]
 ): AggregatedAllianceLeaderboardEntry[] {
   const allianceByFaction = new Map<number, TimelapseAllianceSnapshotEntry>();
+  const rosterByAllianceId = new Map<number, number[]>();
   for (let i = 0; i < alliances.length; i++) {
     const al = alliances[i];
+    let roster = rosterByAllianceId.get(al.id);
+    if (!roster) {
+      roster = [];
+      rosterByAllianceId.set(al.id, roster);
+    }
     for (let j = 0; j < al.members.length; j++) {
       const fid = al.members[j];
-      // 同一勢力が複数同盟に重複していた場合は先頭の同盟だけを採用し二重計上を防ぐ
+      // 同一勢力が複数同盟に重複していた場合は先頭の同盟だけを採用し、名簿と領土帰属を一致させて二重計上を防ぐ
       if (!allianceByFaction.has(fid)) {
         allianceByFaction.set(fid, al);
+        roster.push(fid);
       }
     }
   }
@@ -914,7 +921,6 @@ function aggregateTimelapseLeaderboardByAlliance(
     const existing = grouped.get(al.id);
     if (existing) {
       existing.territoryCount += entry.territoryCount;
-      existing.memberIds.push(entry.factionId);
     } else {
       const agg: AggregatedAllianceLeaderboardEntry = {
         key: `alliance:${al.id}`,
@@ -923,7 +929,7 @@ function aggregateTimelapseLeaderboardByAlliance(
         name: al.name,
         colorId: al.color_id,
         territoryCount: entry.territoryCount,
-        memberIds: [entry.factionId],
+        memberIds: rosterByAllianceId.get(al.id) ?? [],
       };
       grouped.set(al.id, agg);
       result.push(agg);

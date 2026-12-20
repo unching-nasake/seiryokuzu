@@ -252,3 +252,58 @@ it('同盟データ未記録(null)は外交同盟へフォールバックせず�
     vi.unstubAllGlobals();
   }
 });
+
+it('領土ゼロで交戦中の加盟勢力も含めて加盟数・加盟名・交戦バッジを表示する', () => {
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  const root = doc.body as unknown as Element;
+  const state = {
+    frameId: 5,
+    tickNumber: 20,
+    prev: null,
+    current: {
+      totalLandCells: 20,
+      occupiedCells: 6,
+      entries: [{ factionId: 1, territoryCount: 6 }],
+    },
+  };
+  const factionMap = new Map([
+    [1, { id: 1, name: 'A国', color_id: 1 }],
+    [2, { id: 2, name: 'B国', color_id: 2 }],
+    [3, { id: 3, name: 'C国', color_id: 3 }],
+  ]);
+  const alliances = [{ id: 10, name: '連合', color_id: 4, members: [1, 2] }];
+  // 領土0の B国(2) が交戦中
+  const diplomacySnapshot = {
+    wars: [{ a: 2, b: 3, attacker: 2, a_captures: 0, b_captures: 2 }],
+    alliances,
+  };
+
+  try {
+    const props = {
+      displayedFrameId: 5,
+      state,
+      factionMap,
+      hasDiplomacyData: true,
+      hasAllianceData: true,
+      alliances,
+      diplomacySnapshot,
+    };
+    render(<TimelapseLeaderboard {...props} />, root);
+    const scopeBtns = doc.body.findAll((el) => el.tagName === 'BUTTON' && el.className.includes('tl-lb-scope-btn'));
+    scopeBtns[1].click();
+    render(<TimelapseLeaderboard {...props} />, root);
+
+    // 領土合計はAのみ(6)、加盟数は2、交戦バッジあり、titleにA・B両方の名前
+    expect(doc.body.textContent).toContain('連合');
+    expect(doc.body.textContent).toContain('6');
+    expect(doc.body.textContent).toContain('⚔');
+    const memberCount = doc.body.findAll((el) => el.className.includes('tl-lb-member-count'));
+    expect(memberCount[0]?.textContent).toBe('2');
+    const nameEl = doc.body.findAll((el) => el.className.includes('tl-lb-name'));
+    expect(nameEl[0]?.getAttribute('title')).toContain('A国・B国');
+  } finally {
+    render(null, root);
+    vi.unstubAllGlobals();
+  }
+});
