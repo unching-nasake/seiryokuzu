@@ -48,13 +48,11 @@ export function buildCampaignJoinConfirmMessage(
 }
 
 export function campaignSideMembers<T extends Pick<WarParticipant, 'id' | 'attacking'>>(
-  members: T[], attacking: boolean, defender: number
+  members: T[], attacking: boolean, primary: number
 ) {
   const side = members.filter(m => !!m.attacking === attacking);
-  if (!attacking) {
-    const index = side.findIndex(m => m.id === defender);
-    if (index > 0) side.unshift(...side.splice(index, 1));
-  }
+  const index = side.findIndex(m => m.id === primary);
+  if (index > 0) side.unshift(...side.splice(index, 1));
   return side;
 }
 
@@ -214,18 +212,23 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
       }
     }
     const side = (attacking: boolean) => {
-      const { visible, candidates } = splitCampaignMembers(campaignSideMembers(members, attacking, c.defender));
-      if (!attacking && defenders.size > 1) {
-        visible.sort((a, b) => Number(defenders.has(b.id)) - Number(defenders.has(a.id)));
+      const primary = attacking ? c.attacker : c.defender;
+      const primaries = attacking ? attackers : defenders;
+      const { visible, candidates } = splitCampaignMembers(campaignSideMembers(members, attacking, primary));
+      if (primaries.size > 1) {
+        visible.sort((a, b) => Number(primaries.has(b.id)) - Number(primaries.has(a.id)));
       }
       const row = (m: typeof members[number]) => {
         const wait = c.waiting.some(pair => pair.includes(m.id));
         const status = !m.alive ? '滅亡' : !m.leader ? '脱退済み' : !m.joined ? '未参戦'
           : !m.enemies.length ? (wait ? '停戦待機' : otherWars.has(m.id) ? '別の戦争で交戦中' : '停戦済み')
           : attackers.has(m.id) ? '宣戦国' : defenders.has(m.id) ? '被侵略国' : attacking ? '途中参戦' : '自動参戦';
-        const target = !attacking && defenders.has(m.id);
-        return <div class={target ? 'campaign-row campaign-target' : 'campaign-row'} key={m.id}>
-          <span>{m.current_name ?? m.name}</span><small class="muted-note">{target && status !== '被侵略国' ? `被侵略国・${status}` : status}</small>
+        const isPrimary = primaries.has(m.id);
+        const primaryLabel = attacking ? '宣戦国' : '被侵略国';
+        const rowClass = !isPrimary ? 'campaign-row'
+          : attacking ? 'campaign-row campaign-declarer' : 'campaign-row campaign-target';
+        return <div class={rowClass} key={m.id}>
+          <span>{m.current_name ?? m.name}</span><small class="muted-note">{isPrimary && status !== primaryLabel ? `${primaryLabel}・${status}` : status}</small>
         </div>;
       };
       return <div class="campaign-side">
