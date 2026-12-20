@@ -427,6 +427,8 @@ async fn dev_mode_false_hides_admin_debug_seed_and_impersonate_routes() {
     for path in [
         "/api/admin/debug/seed_factions",
         "/api/admin/debug/impersonate",
+        "/api/admin/debug/bot/config",
+        "/api/admin/debug/bot/step",
     ] {
         let req = Request::builder()
             .method(Method::POST)

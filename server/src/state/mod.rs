@@ -288,6 +288,8 @@ pub struct AppState {
     pub season_lifecycle_lock: Arc<tokio::sync::RwLock<()>>,
     /// 自動塗りタイムアウト時に次回ティックへ優先繰り越しするユーザーID一覧
     pub auto_paint_deferred_user_ids: Mutex<Vec<i64>>,
+    /// dev_mode 限定のデバッグ Bot ランタイム状態（本番では未使用）
+    pub debug_bot: parking_lot::Mutex<crate::debug_bot::profile::DebugBotRuntime>,
     /// Targeted 自動塗りの走査開始位置を毎ティック巡回させるためのラウンドカウンタ
     pub auto_paint_scan_round: AtomicU64,
     pub timelapse_write_lock: tokio::sync::Mutex<Option<LastTimelapseState>>,
@@ -583,6 +585,7 @@ impl AppState {
             action_mutex: ActionMutex::default(),
             season_lifecycle_lock: Arc::default(),
             auto_paint_deferred_user_ids: Mutex::new(Vec::new()),
+            debug_bot: parking_lot::Mutex::new(crate::debug_bot::profile::DebugBotRuntime::default()),
             auto_paint_scan_round: AtomicU64::new(0),
             timelapse_write_lock: tokio::sync::Mutex::new(None),
             timelapse_capture_seq: AtomicU64::new(0),

@@ -1,0 +1,877 @@
+"""
+シミュレーション実行オーケストレーション（tick 進行・冪等照合・イベント実行・サマリー出力）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import random
+import secrets
+import signal
+import time
+from typing import Any, Callable
+
+from .events import (
+    try_random_alliance,
+    try_random_ally_join,
+    try_random_ceasefire,
+    try_random_secession,
+)
+from .http_client import ApiError, HttpClient, admin_login, fetch_admin_board_state
+from .presets import BOT_PRESETS, resolve_effective_probs
+from .safety import (
+    REPO_ROOT,
+    InstanceLock,
+    SafetyError,
+    load_source_db_config,
+    lock_path_for,
+    make_default_target_db,
+    remove_db_files_safely,
+    validate_db_target,
+    validate_loopback_bind,
+    write_managed_marker,
+)
+from .server_proc import (
+    ManagedServer,
+    build_server_command,
+    build_server_env,
+    resolve_server_binary,
+)
+from .world_seed import populate_world_in_db
+
+
+def _ensure_same_board(
+    expected_season_id: int,
+    expected_entity_gen: str,
+    actual_season_id: int,
+    actual_entity_gen: str,
+) -> None:
+    if actual_season_id != expected_season_id or actual_entity_gen != expected_entity_gen:
+        raise SafetyError(
+            f"盤面またはシーズンが変更されたため tick 進行を中止しました "
+            f"(expected={expected_season_id}/{expected_entity_gen}, actual={actual_season_id}/{actual_entity_gen})"
+        )
+
+
+def _lookup_manual_tick_outcome(
+    server: ManagedServer,
+    client: HttpClient,
+    admin_cookies: dict[str, str],
+    *,
+    op_id: str,
+    season_id: int,
+    entity_gen: str,
+    expected_tick_number: int,
+    max_ticks: int,
+    pending_timeout_secs: float,
+    pending_poll_secs: float,
+) -> dict[str, Any] | None:
+    """
+    応答が不明だった手動 Tick について、同一 X-Idempotency-Key + lookup_only=True で確定結果を照合する。
+    確定結果が見つかった場合はレスポンス dict、未実行 (tick_not_found) が確定した場合は None を返す。
+    """
+    deadline = time.monotonic() + pending_timeout_secs
+    while True:
+        server.ensure_alive()
+        try:
+            res, _ = client.request(
+                "POST",
+                "/api/admin/tick",
+                payload={
+                    "expected_season_id": season_id,
+                    "entity_generation": entity_gen,
+                    "expected_tick_number": expected_tick_number,
+                    "expected_max_ticks": max_ticks,
+                    "lookup_only": True,
+                },
+                cookies=admin_cookies,
+                headers={"X-Idempotency-Key": op_id},
+                retry_network_errors=False,
+            )
+            return res
+        except ApiError as e:
+            if e.code == "tick_not_found":
+                return None
+            if e.code == "scheduled_tick_pending":
+                if time.monotonic() >= deadline:
+                    raise SafetyError(
+                        f"定期 Tick の確定待ちがタイムアウトしました (lookup op_id={op_id})"
+                    ) from e
+                time.sleep(pending_poll_secs)
+                continue
+            raise
+        except RuntimeError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(pending_poll_secs)
+
+
+def derive_bot_seed_u64(seed: int) -> int:
+    """任意の Python 整数シードから Rust Bot 用の決定論的 u64 シードを派生する。"""
+    digest = hashlib.blake2b(str(seed).encode("utf-8"), digest_size=8).digest()
+    return int.from_bytes(digest, "big", signed=False)
+
+
+def configure_server_bot(
+    client: HttpClient,
+    admin_cookies: dict[str, str],
+    args: argparse.Namespace,
+    used_seed: int,
+    effective_probs: dict[str, float] | None = None,
+    bot_seed: int | None = None,
+) -> bool:
+    """
+    サーバー側 dev_mode 限定 debug_bot を設定する。
+    `bot_mode` が off / auto_only の場合や、旧サーバー/テスト用モックで 404 が返った場合は False を返す。
+    """
+    bot_mode = getattr(args, "bot_mode", "off")
+    if bot_mode in ("off", "auto_only"):
+        return False
+    probs = effective_probs if effective_probs is not None else resolve_effective_probs(args)
+    resolved_bot_seed = derive_bot_seed_u64(used_seed) if bot_seed is None else bot_seed
+    preset_name = getattr(args, "bot_preset", "balanced")
+    preset = BOT_PRESETS.get(preset_name, BOT_PRESETS["balanced"])
+    bot_interval = max(1, int(getattr(args, "bot_interval", 5)))
+    diplomacy_interval = int(getattr(args, "diplomacy_interval", 50))
+    diplomacy_interval_steps = (
+        max(1, diplomacy_interval // bot_interval) if diplomacy_interval > 0 else 10**9
+    )
+    payload: dict[str, Any] = {
+        "mode": bot_mode,
+        "seed": int(resolved_bot_seed),
+        "war_declare_prob": float(preset["war_declare_prob"]),
+        "ally_join_prob": float(probs["ally_join_prob"]),
+        "ceasefire_prob": float(probs["ceasefire_prob"]),
+        "alliance_prob": float(probs["alliance_prob"]),
+        "max_alliances": getattr(args, "max_alliances", None),
+        "step_budget_ms": int(getattr(args, "bot_budget_ms", 30)),
+        "max_tactical_actions_per_step": int(preset["max_tactical_actions_per_step"]),
+        "diplomacy_interval_steps": diplomacy_interval_steps,
+    }
+    try:
+        client.request(
+            "POST",
+            "/api/admin/debug/bot/config",
+            payload=payload,
+            cookies=admin_cookies,
+            retry_network_errors=False,
+        )
+        print(
+            f"  [Bot] サーバー側 debug_bot を有効化しました "
+            f"(mode={bot_mode}, preset={preset_name}, interval={bot_interval} tick, budget={payload['step_budget_ms']}ms)"
+        )
+        return True
+    except ApiError as e:
+        if e.status == 404:
+            return False
+        raise
+
+
+def advance_ticks(
+    server: ManagedServer,
+    client: HttpClient,
+    admin_cookies: dict[str, str],
+    *,
+    target_ticks: int,
+    season_id: int,
+    entity_gen: str,
+    cur_tick: int,
+    max_ticks: int,
+    pending_timeout_secs: float = 30.0,
+    pending_poll_secs: float = 0.15,
+    rng: random.Random | None = None,
+    secession_prob: float = 0.0,
+    secession_interval: int = 50,
+    ally_join_prob: float = 0.0,
+    ceasefire_prob: float = 0.0,
+    alliance_prob: float = 0.0,
+    diplomacy_interval: int = 50,
+    max_alliances: int | None = None,
+    verbose: bool = False,
+    event_stats: dict[str, int] | None = None,
+    bot_enabled: bool = False,
+    bot_interval: int = 5,
+    bot_mode: str = "off",
+    secession_fn: Callable[..., dict[str, Any] | None] | None = None,
+    ally_join_fn: Callable[..., dict[str, Any] | None] | None = None,
+    ceasefire_fn: Callable[..., dict[str, Any] | None] | None = None,
+    alliance_fn: Callable[..., dict[str, Any] | None] | None = None,
+) -> int:
+    if target_ticks <= 0:
+        print("[tick] --ticks 0 のため tick 進行をスキップします。")
+        return cur_tick
+
+    run_secession = secession_fn or try_random_secession
+    run_ally_join = ally_join_fn or try_random_ally_join
+    run_ceasefire = ceasefire_fn or try_random_ceasefire
+    run_alliance = alliance_fn or try_random_alliance
+
+    print(f"[tick] {target_ticks} tick 進めます (上限 max_ticks={max_ticks})...")
+    started_at = time.monotonic()
+    advanced = 0
+    stats = event_stats if event_stats is not None else {}
+    stats.setdefault("secessions", 0)
+    stats.setdefault("wars_declared", 0)
+    stats.setdefault("ally_joins", 0)
+    stats.setdefault("ceasefires", 0)
+    stats.setdefault("alliances_formed", 0)
+    stats.setdefault("tactical_actions", 0)
+    op_seq = 0
+    run_nonce = secrets.token_hex(6)
+    base_season_id = season_id
+    base_entity_gen = entity_gen
+    pending_deadline: float | None = None
+
+    while advanced < target_ticks and cur_tick < max_ticks:
+        server.ensure_alive()
+        loop_start = time.monotonic()
+        op_seq += 1
+        op_id = f"sim-{run_nonce}-{op_seq}"
+        expected_tick_for_op = cur_tick
+
+        try:
+            tick_res, _ = client.request(
+                "POST",
+                "/api/admin/tick",
+                payload={
+                    "expected_season_id": season_id,
+                    "entity_generation": entity_gen,
+                    "expected_tick_number": expected_tick_for_op,
+                    "expected_max_ticks": max_ticks,
+                    "lookup_only": False,
+                },
+                cookies=admin_cookies,
+                headers={"X-Idempotency-Key": op_id},
+                retry_network_errors=False,
+            )
+            pending_deadline = None
+            cur_tick = int(tick_res["tick_number"])
+            advanced += 1
+        except ApiError as e:
+            if e.code == "scheduled_tick_pending":
+                if pending_deadline is None:
+                    pending_deadline = time.monotonic() + pending_timeout_secs
+                elif time.monotonic() >= pending_deadline:
+                    raise SafetyError(
+                        f"定期 Tick の確定待ちがタイムアウトしました (timeout={pending_timeout_secs}s)"
+                    ) from e
+                time.sleep(pending_poll_secs)
+                next_sid, next_gen, cur_tick, max_ticks = fetch_admin_board_state(
+                    client, admin_cookies
+                )
+                _ensure_same_board(base_season_id, base_entity_gen, next_sid, next_gen)
+                season_id, entity_gen = next_sid, next_gen
+                continue
+            if e.code in ("entity_generation_mismatch", "tick_changed"):
+                pending_deadline = None
+                next_sid, next_gen, cur_tick, max_ticks = fetch_admin_board_state(
+                    client, admin_cookies
+                )
+                _ensure_same_board(base_season_id, base_entity_gen, next_sid, next_gen)
+                season_id, entity_gen = next_sid, next_gen
+                continue
+            if e.status >= 500:
+                resolved = _lookup_manual_tick_outcome(
+                    server,
+                    client,
+                    admin_cookies,
+                    op_id=op_id,
+                    season_id=season_id,
+                    entity_gen=entity_gen,
+                    expected_tick_number=expected_tick_for_op,
+                    max_ticks=max_ticks,
+                    pending_timeout_secs=pending_timeout_secs,
+                    pending_poll_secs=pending_poll_secs,
+                )
+                if resolved is not None:
+                    pending_deadline = None
+                    cur_tick = int(resolved["tick_number"])
+                    advanced += 1
+                else:
+                    next_sid, next_gen, cur_tick, max_ticks = fetch_admin_board_state(
+                        client, admin_cookies
+                    )
+                    _ensure_same_board(base_season_id, base_entity_gen, next_sid, next_gen)
+                    season_id, entity_gen = next_sid, next_gen
+                    continue
+            else:
+                raise
+        except RuntimeError:
+            resolved = _lookup_manual_tick_outcome(
+                server,
+                client,
+                admin_cookies,
+                op_id=op_id,
+                season_id=season_id,
+                entity_gen=entity_gen,
+                expected_tick_number=expected_tick_for_op,
+                max_ticks=max_ticks,
+                pending_timeout_secs=pending_timeout_secs,
+                pending_poll_secs=pending_poll_secs,
+            )
+            if resolved is not None:
+                pending_deadline = None
+                cur_tick = int(resolved["tick_number"])
+                advanced += 1
+            else:
+                next_sid, next_gen, cur_tick, max_ticks = fetch_admin_board_state(
+                    client, admin_cookies
+                )
+                _ensure_same_board(base_season_id, base_entity_gen, next_sid, next_gen)
+                season_id, entity_gen = next_sid, next_gen
+                continue
+
+        # 最終 Tick 到達後は Bot ステップを実行しない（間隔が最終 Tick と一致しても適用しない）
+        if (
+            bot_enabled
+            and bot_interval > 0
+            and advanced > 0
+            and advanced % bot_interval == 0
+            and cur_tick < max_ticks
+        ):
+            try:
+                bot_res, _ = client.request(
+                    "POST",
+                    "/api/admin/debug/bot/step",
+                    payload={
+                        "expected_season_id": season_id,
+                        "entity_generation": entity_gen,
+                        "expected_tick_number": cur_tick,
+                    },
+                    cookies=admin_cookies,
+                    retry_network_errors=False,
+                )
+                rep = (bot_res or {}).get("report") or {}
+                strat = rep.get("strategy") or {}
+                tact = int(rep.get("tactical_actions", 0))
+                w_dec = int(strat.get("wars_declared", 0))
+                a_join = int(strat.get("ally_joins", 0))
+                cf_cnt = int(strat.get("ceasefires_scheduled", 0))
+                al_cnt = int(strat.get("alliances_formed", 0))
+                stats["tactical_actions"] += tact
+                stats["wars_declared"] += w_dec
+                stats["ally_joins"] += a_join
+                stats["ceasefires"] += cf_cnt
+                stats["alliances_formed"] += al_cnt
+                if verbose and (tact > 0 or w_dec > 0 or a_join > 0 or cf_cnt > 0 or al_cnt > 0):
+                    print(
+                        f"  [Bot] tick={cur_tick}: 戦術={tact}, 宣戦={w_dec}, "
+                        f"参戦={a_join}, 停戦={cf_cnt}, 同盟={al_cnt} ({rep.get('elapsed_ms', 0)}ms)"
+                    )
+            except ApiError as e:
+                if e.status == 409:
+                    if verbose:
+                        print(f"  [Botデバッグ] 盤面/フェーズ不一致のため step スキップ: {e}")
+                    next_sid, next_gen, cur_tick, max_ticks = fetch_admin_board_state(
+                        client, admin_cookies
+                    )
+                    _ensure_same_board(base_season_id, base_entity_gen, next_sid, next_gen)
+                    season_id, entity_gen = next_sid, next_gen
+                elif verbose:
+                    print(f"  [Botデバッグ] step 実行スキップ: {e}")
+            except RuntimeError as e:
+                if verbose:
+                    print(f"  [Botデバッグ] step 実行スキップ: {e}")
+
+        if (
+            rng is not None
+            and secession_prob > 0.0
+            and secession_interval > 0
+            and advanced > 0
+            and advanced % secession_interval == 0
+            and rng.random() < secession_prob
+        ):
+            seceded = run_secession(client, admin_cookies, rng, verbose=verbose)
+            if seceded is not None:
+                stats["secessions"] += 1
+                print(
+                    f"  [分離独立] tick={cur_tick}: {seceded['username']} が "
+                    f"{seceded['old_faction_name']} から {seceded['new_faction_name']} として分離独立しました"
+                )
+
+        if (
+            not (bot_enabled and bot_mode == "full")
+            and rng is not None
+            and diplomacy_interval > 0
+            and advanced > 0
+            and advanced % diplomacy_interval == 0
+        ):
+            if ally_join_prob > 0.0 and rng.random() < ally_join_prob:
+                joined = run_ally_join(client, admin_cookies, rng, verbose=verbose)
+                if joined is not None:
+                    stats["ally_joins"] += 1
+                    print(
+                        f"  [途中参戦] tick={cur_tick}: {joined['faction_name']} が "
+                        f"戦役#{joined['war_id']} の侵略側に参戦しました"
+                    )
+            if ceasefire_prob > 0.0 and rng.random() < ceasefire_prob:
+                cf = run_ceasefire(client, admin_cookies, rng, verbose=verbose)
+                if cf is not None:
+                    stats["ceasefires"] += 1
+                    print(
+                        f"  [停戦] tick={cur_tick}: {cf['faction_a']} と {cf['faction_b']} が停戦を受諾しました"
+                    )
+            if alliance_prob > 0.0 and rng.random() < alliance_prob:
+                al = run_alliance(
+                    client,
+                    admin_cookies,
+                    rng,
+                    max_alliances=max_alliances,
+                    verbose=verbose,
+                )
+                if al is not None:
+                    stats["alliances_formed"] += 1
+                    print(
+                        f"  [同盟結成] tick={cur_tick}: {al['alliance_name']} ({', '.join(al['members'])}) が結成されました"
+                    )
+
+        if advanced % 100 == 0 or advanced == target_ticks or cur_tick >= max_ticks:
+            elapsed = time.monotonic() - started_at
+            extras: list[str] = []
+            if bot_enabled:
+                extras.append(f"戦術={stats['tactical_actions']}")
+                extras.append(f"宣戦={stats['wars_declared']}")
+            if secession_prob > 0.0:
+                extras.append(f"分離独立={stats['secessions']}")
+            if ally_join_prob > 0.0 or (bot_enabled and bot_mode == "full"):
+                extras.append(f"途中参戦={stats['ally_joins']}")
+            if ceasefire_prob > 0.0 or (bot_enabled and bot_mode == "full"):
+                extras.append(f"停戦={stats['ceasefires']}")
+            if alliance_prob > 0.0 or (bot_enabled and bot_mode == "full"):
+                extras.append(f"新規同盟={stats['alliances_formed']}")
+            extra_str = (", " + ", ".join(extras)) if extras else ""
+            print(
+                f"  tick 進捗: {advanced}/{target_ticks} "
+                f"(現在 tick={cur_tick}/{max_ticks}, 経過 {elapsed:.1f}s{extra_str})"
+            )
+        elapsed_step = time.monotonic() - loop_start
+        sleep_time = 0.105 - elapsed_step
+        if sleep_time > 0:
+            time.sleep(sleep_time)
+    return cur_tick
+
+
+def run_simulation(
+    args: argparse.Namespace,
+    *,
+    populate_world_fn: Callable[..., dict[str, Any]] | None = None,
+    advance_ticks_fn: Callable[..., int] | None = None,
+) -> int:
+    run_populate = populate_world_fn or populate_world_in_db
+    run_advance = advance_ticks_fn or advance_ticks
+
+    used_seed = args.seed if args.seed is not None else secrets.randbits(32)
+    bot_seed = derive_bot_seed_u64(used_seed)
+    rng = random.Random(used_seed)
+
+    _, _, normalized_bind = validate_loopback_bind(args.bind)
+    expected_base_url = f"http://{normalized_bind}"
+
+    source_db = args.source_db.resolve()
+    target_db = (args.db_path or make_default_target_db()).resolve()
+
+    if args.no_reset and args.db_path is None:
+        raise SafetyError("--no-reset を使用する場合は再開対象の --db-path を明示指定してください。")
+    if args.users < 1 or args.min_factions < 1:
+        raise ValueError("--users, --min-factions は 1 以上を指定してください。")
+    if args.max_factions is not None and args.max_factions < 1:
+        raise ValueError("--max-factions は 1 以上を指定してください。")
+    if args.max_factions is not None and args.min_factions > args.max_factions:
+        raise ValueError("--min-factions は --max-factions 以下にしてください。")
+    if args.min_alliances < 0:
+        raise ValueError("--min-alliances は 0 以上を指定してください。")
+    if args.max_alliances is not None and args.max_alliances < 0:
+        raise ValueError("--max-alliances は 0 以上を指定してください。")
+    if args.max_alliances is not None and args.min_alliances > args.max_alliances:
+        raise ValueError("--min-alliances は --max-alliances 以下にしてください。")
+    if args.max_wars is not None and args.max_wars < 0:
+        raise ValueError("--max-wars は 0 以上を指定してください。")
+    effective_probs = resolve_effective_probs(args)
+    for opt_name, val in (
+        ("--attacker-ally-join-prob", args.attacker_ally_join_prob),
+        ("--secession-prob", effective_probs["secession_prob"]),
+        ("--ally-join-prob", effective_probs["ally_join_prob"]),
+        ("--ceasefire-prob", effective_probs["ceasefire_prob"]),
+        ("--alliance-prob", effective_probs["alliance_prob"]),
+    ):
+        if not (0.0 <= val <= 1.0):
+            raise ValueError(f"{opt_name} は 0.0 から 1.0 の範囲で指定してください。")
+    if args.secession_interval < 0:
+        raise ValueError("--secession-interval は 0 以上を指定してください。")
+    if args.diplomacy_interval < 0:
+        raise ValueError("--diplomacy-interval は 0 以上を指定してください。")
+    if getattr(args, "bot_interval", 5) < 1:
+        raise ValueError("--bot-interval は 1 以上を指定してください。")
+    if getattr(args, "bot_budget_ms", 30) < 1:
+        raise ValueError("--bot-budget-ms は 1 以上を指定してください。")
+    if args.ticks < 0:
+        raise ValueError("--ticks は 0 以上を指定してください。")
+
+    static_dir = args.static_dir
+    if static_dir is None:
+        candidate_dist = REPO_ROOT / "client" / "dist"
+        if candidate_dist.is_dir():
+            static_dir = candidate_dist
+    backup_dir = target_db.parent / "debug-sim-backups"
+
+    with InstanceLock(lock_path_for(target_db)):
+        validate_db_target(source_db, target_db, reset=args.reset, no_reset=args.no_reset)
+
+        server_bin = resolve_server_binary(args.server_bin, auto_build=not args.no_build)
+        server_cmd = build_server_command(server_bin)
+        server_env = build_server_env(
+            db_path=target_db,
+            bind_addr=normalized_bind,
+            admin_id=args.admin_id,
+            admin_pass=args.admin_pass,
+            static_dir=static_dir,
+            backup_dir=backup_dir,
+        )
+
+        active_server: ManagedServer | None = None
+        prev_sigint = signal.getsignal(signal.SIGINT)
+        prev_sigterm = signal.getsignal(signal.SIGTERM) if hasattr(signal, "SIGTERM") else None
+
+        def handle_signal(signum: int, _frame: Any) -> None:
+            print(f"\n[終了] シグナル ({signum}) を受信したため子サーバーを安全に停止します...")
+            raise KeyboardInterrupt(f"signal {signum}")
+
+        signal.signal(signal.SIGINT, handle_signal)
+        if hasattr(signal, "SIGTERM"):
+            signal.signal(signal.SIGTERM, handle_signal)
+
+        try:
+            if args.no_reset:
+                print(f"[resume] 管理下 DB を非破壊で再開します: {target_db}")
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                active_server = ManagedServer(
+                    server_cmd,
+                    cwd=REPO_ROOT / "server",
+                    env=server_env,
+                    expected_base_url=expected_base_url,
+                    stop_timeout_secs=args.stop_timeout,
+                    startup_timeout_secs=args.startup_timeout,
+                )
+                active_server.start()
+                client = HttpClient(active_server.actual_base_url or expected_base_url)
+                active_server.ensure_alive()
+                admin_cookies = admin_login(client, args.admin_id, args.admin_pass)
+                season_id, entity_gen, cur_tick, max_ticks = fetch_admin_board_state(
+                    client, admin_cookies
+                )
+                target_ticks = args.ticks
+                if max_ticks > 0 and target_ticks > max_ticks - cur_tick:
+                    target_ticks = max(0, max_ticks - cur_tick)
+                    print(
+                        f"  [注意] --ticks {args.ticks} は残り上限 ({max_ticks - cur_tick}) を超えるため "
+                        f"{target_ticks} にクランプします。"
+                    )
+                bot_enabled = configure_server_bot(
+                    client,
+                    admin_cookies,
+                    args,
+                    used_seed,
+                    effective_probs=effective_probs,
+                    bot_seed=bot_seed,
+                )
+                event_stats: dict[str, int] = {}
+                cur_tick = run_advance(
+                    active_server,
+                    client,
+                    admin_cookies,
+                    target_ticks=target_ticks,
+                    season_id=season_id,
+                    entity_gen=entity_gen,
+                    cur_tick=cur_tick,
+                    max_ticks=max_ticks,
+                    rng=rng,
+                    secession_prob=effective_probs["secession_prob"],
+                    secession_interval=args.secession_interval,
+                    ally_join_prob=effective_probs["ally_join_prob"],
+                    ceasefire_prob=effective_probs["ceasefire_prob"],
+                    alliance_prob=effective_probs["alliance_prob"],
+                    diplomacy_interval=args.diplomacy_interval,
+                    max_alliances=args.max_alliances,
+                    verbose=args.verbose,
+                    event_stats=event_stats,
+                    bot_enabled=bot_enabled,
+                    bot_interval=getattr(args, "bot_interval", 5),
+                    bot_mode=getattr(args, "bot_mode", "off"),
+                )
+                print("\n=== シミュレーション再開完了 ===")
+                print(f"URL:        {active_server.actual_base_url}")
+                print(f"DB:         {target_db}")
+                print(f"管理者ID:   {args.admin_id}")
+                print(f"シード値:   {used_seed}")
+                print(f"現在 tick:  {cur_tick}/{max_ticks}")
+                print(
+                    f"イベント数: 戦術={event_stats.get('tactical_actions', 0)} / "
+                    f"宣戦={event_stats.get('wars_declared', 0)} / "
+                    f"分離独立={event_stats.get('secessions', 0)} / "
+                    f"途中参戦={event_stats.get('ally_joins', 0)} / "
+                    f"停戦={event_stats.get('ceasefires', 0)} / "
+                    f"新規同盟={event_stats.get('alliances_formed', 0)}"
+                )
+            else:
+                print(f"[1/6] 元 DB からマップ・ルール設定を読み取ります (RO): {source_db}")
+                cfg = load_source_db_config(source_db)
+                map_params = cfg["map_params"]
+                ap_config = cfg["ap_config"]
+                cost_config = cfg["cost_config"]
+                game_rules = cfg["game_rules"] or {}
+
+                max_ticks_rule = int(game_rules.get("max_ticks", 10000))
+                faction_max_members = int(game_rules.get("faction_max_members", 0))
+                alliance_max_members = int(game_rules.get("alliance_max_members", 0))
+                initial_ap = int((ap_config or {}).get("initial_ap", 100))
+
+                target_ticks = args.ticks
+                if max_ticks_rule > 0 and target_ticks > max_ticks_rule:
+                    print(
+                        f"  [注意] --ticks {target_ticks} は max_ticks ({max_ticks_rule}) を超えるため "
+                        f"{max_ticks_rule} にクランプします。"
+                    )
+                    target_ticks = max_ticks_rule
+
+                print(
+                    f"  マップ: {map_params['width']}x{map_params['height']} "
+                    f"(land={map_params['land_ratio_pct']}%, continent={map_params['continent_ratio_pct']}%, seed={map_params['seed']})"
+                )
+                print(
+                    f"  ルール上限: max_ticks={max_ticks_rule}, "
+                    f"faction_max_members={faction_max_members or '無制限'}, "
+                    f"alliance_max_members={alliance_max_members or '無制限'}"
+                )
+
+                if args.min_alliances > 0:
+                    if 0 < alliance_max_members < 2:
+                        raise ValueError(
+                            f"同盟加盟上限 ({alliance_max_members}) のため "
+                            f"--min-alliances {args.min_alliances} を満たせません。"
+                        )
+                    auto_max_factions_check = max(10, args.users // 3)
+                    check_upper = (
+                        min(args.users, auto_max_factions_check)
+                        if args.max_factions is None
+                        else min(args.max_factions, args.users)
+                    )
+                    if check_upper < args.min_alliances * 2:
+                        raise ValueError(
+                            f"勢力数上限 ({check_upper}) では最低 {args.min_alliances} 同盟 "
+                            f"(必要勢力数: {args.min_alliances * 2}) を結成できません。"
+                        )
+
+                target_db.parent.mkdir(parents=True, exist_ok=True)
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                if args.reset:
+                    remove_db_files_safely(target_db)
+                write_managed_marker(target_db)
+
+                print(
+                    f"[2/6] デバッグモードでサーバーを起動します: {expected_base_url} (db={target_db})"
+                )
+                active_server = ManagedServer(
+                    server_cmd,
+                    cwd=REPO_ROOT / "server",
+                    env=server_env,
+                    expected_base_url=expected_base_url,
+                    stop_timeout_secs=args.stop_timeout,
+                    startup_timeout_secs=args.startup_timeout,
+                )
+                active_server.start()
+                first_boot_epoch = active_server.boot_epoch
+                client = HttpClient(active_server.actual_base_url or expected_base_url)
+                active_server.ensure_alive()
+                admin_cookies = admin_login(client, args.admin_id, args.admin_pass)
+
+                print("[3/6] マップ・ルール設定を適用し、0 tick の開催フェーズへ切り替えます...")
+                client.request(
+                    "POST", "/api/admin/phase", payload={"phase": "active"}, cookies=admin_cookies
+                )
+                if ap_config:
+                    client.request(
+                        "POST", "/api/admin/ap_config", payload=ap_config, cookies=admin_cookies
+                    )
+                if cost_config:
+                    client.request(
+                        "POST", "/api/admin/cost_config", payload=cost_config, cookies=admin_cookies
+                    )
+                if game_rules:
+                    client.request(
+                        "POST",
+                        "/api/admin/rules_config",
+                        payload=game_rules,
+                        cookies=admin_cookies,
+                    )
+                client.request(
+                    "POST",
+                    "/api/admin/map/regenerate",
+                    payload={**map_params, "require_empty_users": False},
+                    cookies=admin_cookies,
+                )
+                client.request(
+                    "POST", "/api/admin/phase", payload={"phase": "active"}, cookies=admin_cookies
+                )
+                season_id, entity_gen, cur_tick, max_ticks = fetch_admin_board_state(
+                    client, admin_cookies
+                )
+                print(f"  開始状態確認: season_id={season_id}, tick={cur_tick}/{max_ticks}")
+
+                auto_max_factions = max(10, args.users // 3)
+                faction_upper = (
+                    min(args.users, auto_max_factions)
+                    if args.max_factions is None
+                    else min(args.max_factions, args.users)
+                )
+                faction_lower = min(args.min_factions, faction_upper)
+                if args.min_alliances > 0:
+                    faction_lower = max(faction_lower, args.min_alliances * 2)
+                faction_count = rng.randint(faction_lower, faction_upper)
+                print(
+                    f"[4/6] 初期中核付き {faction_count} 勢力 ({faction_lower}..={faction_upper}, seed={used_seed}) を生成し、"
+                    f"{args.users} 人・同盟・戦争を構築します..."
+                )
+                seed_res, _ = client.request(
+                    "POST",
+                    "/api/admin/debug/seed_factions",
+                    payload={
+                        "entity_generation": entity_gen,
+                        "faction_count": faction_count,
+                        "members_per_faction": 1,
+                        "initial_ap": initial_ap,
+                        "place_initial_core": True,
+                    },
+                    cookies=admin_cookies,
+                )
+                generated_user_pass = seed_res.get(
+                    "generated_password",
+                    "(管理画面の代理ログインを利用してください)",
+                )
+
+                active_server.require_clean_stop()
+                active_server = None
+
+                summary = run_populate(
+                    db_path=target_db,
+                    season_id=season_id,
+                    total_users=args.users,
+                    faction_max_members=faction_max_members,
+                    alliance_max_members=alliance_max_members,
+                    initial_ap=initial_ap,
+                    enable_auto_paint=not args.no_auto_paint,
+                    rng=rng,
+                    attacker_ally_join_prob=args.attacker_ally_join_prob,
+                    max_alliances=args.max_alliances,
+                    min_alliances=args.min_alliances,
+                    max_wars=args.max_wars,
+                )
+                print(
+                    f"  勢力構成: {summary['faction_count']} 勢力 "
+                    f"(構成人数={summary['member_counts']}, 無所属={summary['unassigned_count']})"
+                )
+                print(f"  同盟結成: {len(summary['alliances'])} 同盟")
+                for a in summary["alliances"]:
+                    print(
+                        f"    - {a['name']} ({len(a['members'])} 勢力): {', '.join(a['members'])}"
+                    )
+                print(f"  戦争開戦: {len(summary['wars'])} 件")
+                war_attacker_allies = summary.get("war_attacker_allies", [])
+                for idx, (att_name, def_name) in enumerate(summary["wars"]):
+                    allies = war_attacker_allies[idx] if idx < len(war_attacker_allies) else []
+                    if allies:
+                        print(f"    - {att_name} vs {def_name} (侵略側参戦: {', '.join(allies)})")
+                    else:
+                        print(f"    - {att_name} vs {def_name}")
+
+                print("[5/6] サーバーを再起動して 0 tick 状態を読み込みます...")
+                active_server = ManagedServer(
+                    server_cmd,
+                    cwd=REPO_ROOT / "server",
+                    env=server_env,
+                    expected_base_url=expected_base_url,
+                    previous_boot_epoch=first_boot_epoch,
+                    stop_timeout_secs=args.stop_timeout,
+                    startup_timeout_secs=args.startup_timeout,
+                )
+                active_server.start()
+                client = HttpClient(active_server.actual_base_url or expected_base_url)
+                active_server.ensure_alive()
+                admin_cookies = admin_login(client, args.admin_id, args.admin_pass)
+                season_id, entity_gen, cur_tick, max_ticks = fetch_admin_board_state(
+                    client, admin_cookies
+                )
+                print(f"  再起動確認: season_id={season_id}, tick={cur_tick}/{max_ticks}")
+
+                bot_enabled = configure_server_bot(
+                    client,
+                    admin_cookies,
+                    args,
+                    used_seed,
+                    effective_probs=effective_probs,
+                    bot_seed=bot_seed,
+                )
+                event_stats = {}
+                cur_tick = run_advance(
+                    active_server,
+                    client,
+                    admin_cookies,
+                    target_ticks=target_ticks,
+                    season_id=season_id,
+                    entity_gen=entity_gen,
+                    cur_tick=cur_tick,
+                    max_ticks=max_ticks,
+                    rng=rng,
+                    secession_prob=effective_probs["secession_prob"],
+                    secession_interval=args.secession_interval,
+                    ally_join_prob=effective_probs["ally_join_prob"],
+                    ceasefire_prob=effective_probs["ceasefire_prob"],
+                    alliance_prob=effective_probs["alliance_prob"],
+                    diplomacy_interval=args.diplomacy_interval,
+                    max_alliances=args.max_alliances,
+                    verbose=args.verbose,
+                    event_stats=event_stats,
+                    bot_enabled=bot_enabled,
+                    bot_interval=getattr(args, "bot_interval", 5),
+                    bot_mode=getattr(args, "bot_mode", "off"),
+                )
+
+                print("\n=== シミュレーション準備完了 ===")
+                print(f"URL:        {active_server.actual_base_url}")
+                print(f"DB:         {target_db}")
+                print(f"管理者ID:   {args.admin_id}")
+                print(f"管理者PW:   {args.admin_pass}")
+                print(f"一般共通PW: {generated_user_pass}")
+                print(f"シード値:   {used_seed}")
+                print(f"現在 tick:  {cur_tick}/{max_ticks}")
+                print(
+                    f"ユーザー数: {summary['total_users']} 人 / 勢力数: {summary['faction_count']} / "
+                    f"同盟数: {len(summary['alliances'])} / 戦争数: {len(summary['wars'])}"
+                )
+                print(
+                    f"イベント数: 戦術={event_stats.get('tactical_actions', 0)} / "
+                    f"宣戦={event_stats.get('wars_declared', 0)} / "
+                    f"分離独立={event_stats.get('secessions', 0)} / "
+                    f"途中参戦={event_stats.get('ally_joins', 0)} / "
+                    f"停戦={event_stats.get('ceasefires', 0)} / "
+                    f"新規同盟={event_stats.get('alliances_formed', 0)}"
+                )
+
+            if args.no_serve:
+                active_server.require_clean_stop()
+                active_server = None
+                print("--no-serve が指定されたためサーバーを正常停止して終了しました。")
+                return 0
+
+            print("サーバーを実行中です。終了するには Ctrl+C を押してください。")
+            assert active_server is not None and active_server.proc is not None
+            rc = active_server.proc.wait()
+            active_server.stop_gracefully()
+            active_server = None
+            return rc
+        finally:
+            if active_server is not None:
+                active_server.stop_gracefully()
+            signal.signal(signal.SIGINT, prev_sigint)
+            if prev_sigterm is not None and hasattr(signal, "SIGTERM"):
+                signal.signal(signal.SIGTERM, prev_sigterm)

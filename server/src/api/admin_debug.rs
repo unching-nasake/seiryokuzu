@@ -1379,3 +1379,61 @@ pub async fn admin_debug_grant_ap(
     }
     }).await
 }
+
+/// `dev_mode` 限定: サーバー内デバッグ Bot の設定を更新する
+pub async fn admin_debug_bot_config(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<crate::debug_bot::profile::DebugBotConfig>,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_rate_limit(&state, &ip) {
+        return r;
+    }
+    if !state.config.dev_mode {
+        return api_err(StatusCode::FORBIDDEN, "開発モードが無効です");
+    }
+    if let Err(response) = resolve_admin_session(&state, &headers).await {
+        return response;
+    }
+    let applied = crate::debug_bot::update_config(&state, payload);
+    Json(serde_json::json!({
+        "ok": true,
+        "config": applied,
+    }))
+    .into_response()
+}
+
+/// `dev_mode` 限定: サーバー内デバッグ Bot を 1 ステップ実行する
+pub async fn admin_debug_bot_step(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    payload: Option<Json<crate::debug_bot::DebugBotStepRequest>>,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_rate_limit(&state, &ip) {
+        return r;
+    }
+    if !state.config.dev_mode {
+        return api_err(StatusCode::FORBIDDEN, "開発モードが無効です");
+    }
+    if let Err(response) = resolve_admin_session(&state, &headers).await {
+        return response;
+    }
+    let req = payload.map(|Json(p)| p).unwrap_or_default();
+    match crate::debug_bot::run_step_checked(&state, &req).await {
+        Ok(report) => Json(serde_json::json!({
+            "ok": true,
+            "report": report,
+        }))
+        .into_response(),
+        Err(crate::debug_bot::DebugBotStepError::Conflict(msg)) => {
+            api_err(StatusCode::CONFLICT, msg)
+        }
+        Err(crate::debug_bot::DebugBotStepError::Internal(msg)) => {
+            api_err(StatusCode::INTERNAL_SERVER_ERROR, msg)
+        }
+    }
+}

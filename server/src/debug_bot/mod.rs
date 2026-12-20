@@ -1,0 +1,758 @@
+//! `dev_mode` 限定のサーバー内戦略・戦術デバッグ Bot。
+//!
+//! 本番 (`SEIRYOKUZU_DEVMODE=0`) ではエンドポイント自体が登録されず、
+//! DB スキーマ・プロトコル・本番 tick パイプラインに影響しない。
+
+pub mod profile;
+pub mod strategy;
+pub mod tactics;
+
+use profile::{DebugBotConfig, DebugBotMode};
+use serde::Serialize;
+use sqlx::Row;
+use std::collections::HashSet;
+use std::time::Instant;
+use strategy::{
+    apply_auto_paint_strategy_updates, run_dynamic_diplomacy_step, BoardSummary,
+    StrategyStepReport,
+};
+use tactics::{run_tactical_step, TacticalPlan, TacticalStepReport};
+
+use crate::state::AppState;
+
+/// `POST /api/admin/debug/bot/step` のリクエスト（期待する盤面・フェーズ・Tick の照合用）
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct DebugBotStepRequest {
+    pub expected_season_id: Option<i64>,
+    pub entity_generation: Option<String>,
+    pub expected_tick_number: Option<u32>,
+}
+
+/// ステップ実行エラー（409 競合と 500 内部エラーを区別する）
+#[derive(Debug)]
+pub enum DebugBotStepError {
+    Conflict(String),
+    Internal(String),
+}
+
+impl std::fmt::Display for DebugBotStepError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Conflict(msg) | Self::Internal(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+/// `POST /api/admin/debug/bot/step` の実行結果サマリ
+#[derive(Default, Debug, Serialize)]
+pub struct DebugBotStepReport {
+    pub mode: DebugBotMode,
+    pub step: u64,
+    pub strategy: StrategyStepReport,
+    pub tactics: TacticalStepReport,
+    pub tactical_actions: usize,
+    pub elapsed_ms: u64,
+}
+
+/// 1 ステップ分の戦略・外交・戦術塗りを実行する（後方互換ラッパー）。
+#[cfg(test)]
+pub async fn run_step(state: &AppState) -> Result<DebugBotStepReport, String> {
+    run_step_checked(state, &DebugBotStepRequest::default())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 排他取得後にフェーズ・シーズン・盤面世代・Tick を照合してから 1 ステップ実行する。
+/// 準備・凍結中や不一致の場合は盤面・AP・外交・Bot 進捗 (`step_count` / `rng` / `personalities`) を変更しない。
+pub async fn run_step_checked(
+    state: &AppState,
+    req: &DebugBotStepRequest,
+) -> Result<DebugBotStepReport, DebugBotStepError> {
+    let started = Instant::now();
+    let _action_guard = state.action_mutex.lock().await;
+
+    // 排他取得後にフェーズ・シーズンを確認
+    if state.current_phase() != crate::season::SeasonPhase::Active {
+        return Err(DebugBotStepError::Conflict(
+            "開催フェーズ中でないため Bot ステップを実行できません".to_string(),
+        ));
+    }
+    let season_id = state.current_season_id();
+    if let Some(exp_sid) = req.expected_season_id {
+        if exp_sid != season_id {
+            return Err(DebugBotStepError::Conflict(format!(
+                "シーズンが一致しません (expected={exp_sid}, actual={season_id})"
+            )));
+        }
+    }
+    if let Some(exp_tick) = req.expected_tick_number {
+        let cur_tick = state.tick_number_at(chrono::Utc::now());
+        if cur_tick != exp_tick {
+            return Err(DebugBotStepError::Conflict(format!(
+                "Tick が一致しません (expected={exp_tick}, actual={cur_tick})"
+            )));
+        }
+    }
+
+    let mut tx = crate::db::begin_immediate(&state.pool)
+        .await
+        .map_err(|e| DebugBotStepError::Internal(format!("debug_bot TX開始失敗: {e}")))?;
+
+    if let Some(ref exp_gen) = req.entity_generation {
+        let cur_gen = state
+            .current_entity_generation_in_executor(&mut *tx)
+            .await
+            .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 盤面世代取得失敗: {e}")))?;
+        if cur_gen != *exp_gen {
+            return Err(DebugBotStepError::Conflict(
+                "盤面世代が変更されたため Bot ステップを中止しました".to_string(),
+            ));
+        }
+    }
+
+    let (config, mut rng, mut personalities, next_step) = {
+        let rt = state.debug_bot.lock();
+        if !rt.config.mode.strategy_enabled() {
+            return Ok(DebugBotStepReport {
+                mode: rt.config.mode,
+                step: rt.step_count,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                ..Default::default()
+            });
+        }
+        (
+            rt.config.clone(),
+            rt.rng.clone(),
+            rt.personalities.clone(),
+            rt.step_count.saturating_add(1),
+        )
+    };
+    let step = next_step;
+    let max_ap = state.current_ap_config().max_ap as i64;
+
+    // 盤面の 1 パス軽量要約（read ロックは即解放する）
+    let summary = {
+        let board = state.board.read();
+        BoardSummary::from_board(&board)
+    };
+
+    // 生存勢力すべてに決定論的な性格プロファイルを割り当て
+    let mut alive_fids: Vec<i64> = summary.territory.keys().map(|&f| i64::from(f)).collect();
+    alive_fids.sort_unstable();
+    for fid in alive_fids {
+        personalities
+            .entry(fid)
+            .or_insert_with(|| profile::BotPersonality::from_index(rng.gen_range(4)));
+    }
+
+    let mut strategy_report = StrategyStepReport::default();
+
+    if config.mode.diplomacy_enabled() && step % config.diplomacy_interval_steps == 0 {
+        run_dynamic_diplomacy_step(
+            state,
+            &mut tx,
+            season_id,
+            &summary,
+            &config,
+            &personalities,
+            &mut rng,
+            &mut strategy_report,
+        )
+        .await
+        .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 外交ステップ失敗: {e}")))?;
+    }
+
+    // 最新の戦争一覧を読んで自動塗り方針を切り替え
+    let war_rows = sqlx::query(
+        "SELECT faction_a, faction_b FROM diplomacy_wars WHERE season_id = ?",
+    )
+    .bind(season_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 戦争取得失敗: {e}")))?;
+    let mut active_wars: HashSet<(i64, i64)> = HashSet::with_capacity(war_rows.len());
+    for r in war_rows {
+        let a: i64 = r.get("faction_a");
+        let b: i64 = r.get("faction_b");
+        active_wars.insert((a.min(b), a.max(b)));
+    }
+
+    strategy_report.strategy_updates = apply_auto_paint_strategy_updates(
+        &mut tx,
+        &summary,
+        &personalities,
+        &active_wars,
+        max_ap,
+        &mut rng,
+    )
+    .await
+    .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 自動塗り方針更新失敗: {e}")))?;
+
+    let tactical_plan = if config.mode.tactics_enabled() {
+        run_tactical_step(
+            state,
+            &mut tx,
+            season_id,
+            &summary,
+            &active_wars,
+            &config,
+            &personalities,
+            &mut rng,
+        )
+        .await
+        .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 戦術ステップ失敗: {e}")))?
+    } else {
+        TacticalPlan::default()
+    };
+
+    tx.commit()
+        .await
+        .map_err(|e| DebugBotStepError::Internal(format!("debug_bot TXコミット失敗: {e}")))?;
+
+    // TX コミット後にのみ、同一の盤面ライトロック内で盤面・塗り主・版を更新し、解放後に WS 配信する
+    if !tactical_plan.cell_diffs.is_empty() {
+        let chunk_count = tactical_plan.cell_diffs.chunks(4000).len() as u64;
+        let start_ver = {
+            let mut board = state.board.write();
+            board.apply_cell_diffs_in_place(&tactical_plan.cell_diffs);
+            board.apply_painter_diffs_in_place(&tactical_plan.painter_diffs, &[]);
+            state.bump_board_version_n(chunk_count).0
+        };
+        for (i, chunk) in tactical_plan.cell_diffs.chunks(4000).enumerate() {
+            let ver = start_ver + i as u64;
+            state.broadcast_diff_frame(crate::protocol::encode_cell_diff_batch(ver, chunk));
+        }
+    }
+
+    // AP を消費した本人の AP 版を更新し、既存 ap_granted イベントで残高を同期する
+    for &(uid, next_ap) in &tactical_plan.updated_user_aps {
+        let ap_version = state.next_user_ap_version(uid);
+        let ap_event = serde_json::json!({
+            "type": "ap_granted",
+            "ap": next_ap,
+            "ap_version": ap_version,
+            "mode": "set",
+            "delta": Option::<i64>::None,
+            "applied_delta": Option::<i64>::None,
+        });
+        state.send_event_to_user(
+            uid,
+            crate::protocol::encode_event_json(&ap_event.to_string()),
+        );
+    }
+
+    // 外交変更があった場合は公開外交キャッシュを失効させ、既存イベントで再取得を促す
+    let war_or_ceasefire_changed = strategy_report.wars_declared > 0
+        || strategy_report.ally_joins > 0
+        || strategy_report.ceasefires_scheduled > 0;
+    let alliance_changed = strategy_report.alliances_formed > 0;
+    if war_or_ceasefire_changed || alliance_changed {
+        state.invalidate_diplomacy_cache();
+        if war_or_ceasefire_changed {
+            state.broadcast_event_frame(crate::protocol::encode_event_json(
+                r#"{"type":"campaign_changed"}"#,
+            ));
+        }
+        if alliance_changed {
+            state.broadcast_event_frame(crate::protocol::encode_event_json(
+                r#"{"type":"alliance_changed"}"#,
+            ));
+        }
+    }
+
+    // 乱数・性格マップ・ステップ番号は TX コミット成功後にだけ進める
+    {
+        let mut rt = state.debug_bot.lock();
+        rt.step_count = step;
+        rt.rng = rng;
+        rt.personalities = personalities;
+    }
+
+    let tactical_actions = tactical_plan.report.actions_applied;
+    Ok(DebugBotStepReport {
+        mode: config.mode,
+        step,
+        strategy: strategy_report,
+        tactics: tactical_plan.report,
+        tactical_actions,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+pub fn update_config(state: &AppState, config: DebugBotConfig) -> DebugBotConfig {
+    let mut rt = state.debug_bot.lock();
+    rt.configure(config);
+    rt.config.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::Board;
+    use crate::config::Config;
+    use crate::db;
+    use crate::map_gen::MapGenParams;
+    use std::path::PathBuf;
+
+    async fn setup_test_state() -> AppState {
+        let pool = db::init_memory_db().await.unwrap();
+        let mut cfg = Config::from_env();
+        cfg.dev_mode = true;
+        cfg.static_dir = PathBuf::new();
+
+        // 100x100 陸地盤面で勢力 1 (左半分) と勢力 2 (右半分) を隣接配置
+        let mut board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+        for y in 0..100 {
+            for x in 0..100 {
+                let cell = &mut board.cells[y * 100 + x];
+                if x < 50 {
+                    cell.faction_id = 1;
+                    cell.color_id = 1;
+                    if x == 49 && y == 50 {
+                        cell.set_core(true);
+                    }
+                } else {
+                    cell.faction_id = 2;
+                    cell.color_id = 2;
+                    if x == 52 && y == 50 {
+                        cell.set_core(true);
+                    }
+                }
+            }
+        }
+        AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1)
+    }
+
+    #[tokio::test]
+    async fn debug_bot_strategy_updates_auto_paint_and_declares_war() {
+        let state = setup_test_state().await;
+        let season_id = state.current_season_id();
+        for (fid, name) in [(1i64, "王国A"), (2i64, "帝国B")] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, '2026')",
+            )
+            .bind(fid)
+            .bind(season_id)
+            .bind(name)
+            .bind(fid)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', 100, ?, 1, '2026')",
+            )
+            .bind(fid)
+            .bind(format!("u{}", fid))
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at, joined_tick, joined_gen)
+                 VALUES (?, ?, 0, '2026', 0, 0)",
+            )
+            .bind(fid)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 42,
+                war_declare_prob: 1.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 0.0,
+                alliance_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                ..Default::default()
+            },
+        );
+
+        let report = run_step(&state).await.expect("bot step should succeed");
+        assert_eq!(report.mode, DebugBotMode::Full);
+        assert_eq!(report.step, 1);
+        assert_eq!(report.strategy.wars_declared, 1);
+        assert!(report.strategy.strategy_updates >= 1);
+
+        let war_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = ?")
+            .bind(season_id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(war_count, 1);
+
+        // 勢力1は中核が (4,5) で敵 (5,5) に隣接しているため defend、勢力2は invade または targeted に切り替わる
+        let strategies: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT id, auto_paint_mode, auto_paint_strategy FROM users ORDER BY id",
+        )
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(strategies[0].2, "defend");
+        assert!(strategies[1].2 == "invade" || strategies[1].1 == "targeted");
+        // 戦術層が中核防衛または前線攻撃を実行し、APが消費されていること
+        assert!(report.tactical_actions >= 1);
+        assert!(report.tactics.core_defenses >= 1);
+    }
+
+    #[tokio::test]
+    async fn debug_bot_tactics_respects_max_actions_cap() {
+        let state = setup_test_state().await;
+        let season_id = state.current_season_id();
+        for (fid, name) in [(1i64, "王国A"), (2i64, "帝国B")] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, '2026')",
+            )
+            .bind(fid)
+            .bind(season_id)
+            .bind(name)
+            .bind(fid)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', 500, ?, 1, '2026')",
+            )
+            .bind(fid)
+            .bind(format!("u{}", fid))
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+        {
+            let mut db = state.pool.acquire().await.unwrap();
+            crate::db::wars::declare(&mut db, season_id, 1, 2, "2026")
+                .await
+                .unwrap();
+        }
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Tactical,
+                seed: 7,
+                max_tactical_actions_per_step: 3,
+                step_budget_ms: 1000,
+                ..Default::default()
+            },
+        );
+        let report = run_step(&state).await.expect("tactical step should succeed");
+        assert!(report.tactical_actions >= 1);
+        assert!(report.tactical_actions <= 3);
+    }
+
+    #[tokio::test]
+    async fn debug_bot_db_failure_leaves_board_painter_ap_version_and_broadcast_unchanged() {
+        let state = setup_test_state().await;
+        let season_id = state.current_season_id();
+        for (fid, name) in [(1i64, "王国A"), (2i64, "帝国B")] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, '2026')",
+            )
+            .bind(fid)
+            .bind(season_id)
+            .bind(name)
+            .bind(fid)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', 500, ?, 1, '2026')",
+            )
+            .bind(fid)
+            .bind(format!("u{}", fid))
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+        {
+            let mut db = state.pool.acquire().await.unwrap();
+            crate::db::wars::declare(&mut db, season_id, 1, 2, "2026")
+                .await
+                .unwrap();
+        }
+
+        // chunks への書き込みを意図的に失敗させるトリガを設置
+        sqlx::query(
+            "CREATE TRIGGER fail_chunks_write
+             BEFORE INSERT ON chunks
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected chunk write failure');
+             END;",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        let before_cells = state.board.read().cells.clone();
+        let before_painters = state.board.read().cell_painters.clone();
+        let before_dirty = state.board.read().dirty_chunk_ids();
+        let before_ver = state.snapshot_version.load(std::sync::atomic::Ordering::Acquire);
+        let mut rx = state.broadcast_diff_tx.subscribe();
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Tactical,
+                seed: 7,
+                max_tactical_actions_per_step: 5,
+                step_budget_ms: 1000,
+                ..Default::default()
+            },
+        );
+
+        let err = run_step(&state).await.expect_err("chunk save failure should return Err");
+        assert!(err.contains("戦術ステップ失敗"), "unexpected error: {err}");
+
+        let after_board = state.board.read();
+        assert_eq!(after_board.cells, before_cells);
+        assert_eq!(after_board.cell_painters, before_painters);
+        assert_eq!(after_board.dirty_chunk_ids(), before_dirty);
+        drop(after_board);
+        assert_eq!(state.snapshot_version.load(std::sync::atomic::Ordering::Acquire), before_ver);
+        assert!(rx.try_recv().is_err(), "失敗時に差分配信してはならない");
+
+        let aps: Vec<(i64, i64)> =
+            sqlx::query_as("SELECT id, ap FROM users ORDER BY id")
+                .fetch_all(&state.pool)
+                .await
+                .unwrap();
+        assert_eq!(aps, vec![(1, 500), (2, 500)]);
+
+        let caps: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT faction_a_captures, faction_b_captures FROM diplomacy_wars WHERE season_id = ?",
+        )
+        .bind(season_id)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(caps, vec![(0, 0)]);
+        assert_eq!(state.debug_bot.lock().step_count, 0, "失敗時に step_count を進めてはならない");
+    }
+
+    #[tokio::test]
+    async fn debug_bot_step_rejects_frozen_phase_and_stale_generation_or_season_without_mutation() {
+        let state = setup_test_state().await;
+        let season_id = state.current_season_id();
+        let cur_gen = state
+            .current_entity_generation_in_executor(&mut *state.pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        let cur_tick = state.tick_number_at(chrono::Utc::now());
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 9,
+                war_declare_prob: 1.0,
+                diplomacy_interval_steps: 1,
+                ..Default::default()
+            },
+        );
+
+        // 1. 準備フェーズでは 409 相当 Conflict で拒否し、step_count を進めない
+        *state.phase_override.write() = Some(crate::season::SeasonPhase::Preparation);
+        let err = run_step_checked(
+            &state,
+            &DebugBotStepRequest {
+                expected_season_id: Some(season_id),
+                entity_generation: Some(cur_gen.clone()),
+                expected_tick_number: Some(cur_tick),
+            },
+        )
+        .await
+        .expect_err("preparation phase must be rejected");
+        assert!(matches!(err, DebugBotStepError::Conflict(_)));
+        assert_eq!(state.debug_bot.lock().step_count, 0);
+
+        // 2. 凍結フェーズも拒否
+        *state.phase_override.write() = Some(crate::season::SeasonPhase::Frozen);
+        let err = run_step_checked(
+            &state,
+            &DebugBotStepRequest {
+                expected_season_id: Some(season_id),
+                entity_generation: Some(cur_gen.clone()),
+                expected_tick_number: Some(cur_tick),
+            },
+        )
+        .await
+        .expect_err("frozen phase must be rejected");
+        assert!(matches!(err, DebugBotStepError::Conflict(_)));
+        assert_eq!(state.debug_bot.lock().step_count, 0);
+
+        // 3. 開催中でも盤面世代 / シーズン / Tick 不一致は拒否
+        *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
+        for req in [
+            DebugBotStepRequest {
+                expected_season_id: Some(season_id + 1),
+                entity_generation: Some(cur_gen.clone()),
+                expected_tick_number: Some(cur_tick),
+            },
+            DebugBotStepRequest {
+                expected_season_id: Some(season_id),
+                entity_generation: Some("stale-gen".to_string()),
+                expected_tick_number: Some(cur_tick),
+            },
+            DebugBotStepRequest {
+                expected_season_id: Some(season_id),
+                entity_generation: Some(cur_gen),
+                expected_tick_number: Some(cur_tick + 99),
+            },
+        ] {
+            let err = run_step_checked(&state, &req)
+                .await
+                .expect_err("mismatched request must be rejected");
+            assert!(matches!(err, DebugBotStepError::Conflict(_)));
+            assert_eq!(state.debug_bot.lock().step_count, 0);
+        }
+    }
+
+    #[test]
+    fn debug_bot_tactical_collection_respects_candidate_cap_and_deadline() {
+        // 300x300 の大盤面で中央に長い国境（多数の候補）を作る
+        let w = 300usize;
+        let h = 300usize;
+        let mut board = Board::from_terrain(w, h, &vec![1u8; w * h]);
+        for y in 0..h {
+            for x in 0..w {
+                let cell = &mut board.cells[y * w + x];
+                if x < w / 2 {
+                    cell.faction_id = 1;
+                    cell.color_id = 1;
+                    if x == 10 && y % 5 == 0 {
+                        cell.set_core(true);
+                    }
+                } else {
+                    cell.faction_id = 2;
+                    cell.color_id = 2;
+                    if x == w / 2 + 1 && y % 5 == 0 {
+                        cell.set_core(true);
+                    }
+                }
+            }
+        }
+        let summary = BoardSummary::from_board(&board);
+        let mut wars = HashSet::new();
+        wars.insert((1i64, 2i64));
+        let personalities = std::collections::HashMap::new();
+        let mut rng = profile::BotRng::new(123);
+
+        // 件数上限 16 で打ち切られ、全セル走査 (90,000) より少なく終わること
+        let (cands, stats) = tactics::collect_tactical_candidates_with_budget(
+            &board,
+            &summary,
+            &wars,
+            &personalities,
+            &mut rng,
+            Instant::now() + std::time::Duration::from_secs(5),
+            16,
+        );
+        assert!(stats.truncated, "候補数上限で打ち切られるべき");
+        assert!(cands.len() <= 16);
+        assert!(
+            stats.visited_cells < w * h,
+            "全走査前に打ち切られるべき: visited={}",
+            stats.visited_cells
+        );
+
+        // 期限切れ (過去時刻) を渡すと 0 セル訪問で即打ち切られること
+        let (expired_cands, expired_stats) = tactics::collect_tactical_candidates_with_budget(
+            &board,
+            &summary,
+            &wars,
+            &personalities,
+            &mut rng,
+            Instant::now() - std::time::Duration::from_millis(1),
+            100,
+        );
+        assert!(expired_stats.truncated);
+        assert_eq!(expired_stats.visited_cells, 0);
+        assert!(expired_cands.is_empty());
+    }
+
+    #[tokio::test]
+    async fn debug_bot_commit_syncs_ap_version_and_diplomacy_events() {
+        let state = setup_test_state().await;
+        let season_id = state.current_season_id();
+        for (fid, name) in [(1i64, "王国A"), (2i64, "帝国B")] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, '2026')",
+            )
+            .bind(fid)
+            .bind(season_id)
+            .bind(name)
+            .bind(fid)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', 500, ?, 1, '2026')",
+            )
+            .bind(fid)
+            .bind(format!("u{}", fid))
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+
+        let mut ev_rx = state.broadcast_tx.subscribe();
+        let before_ap_ver_1 = state.user_ap_sync_versions.get(&1).map(|v| *v).unwrap_or(0);
+        let before_ap_ver_2 = state.user_ap_sync_versions.get(&2).map(|v| *v).unwrap_or(0);
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 42,
+                war_declare_prob: 1.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 0.0,
+                alliance_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 4,
+                step_budget_ms: 1000,
+                ..Default::default()
+            },
+        );
+
+        let report = run_step(&state).await.expect("bot step should succeed");
+        assert_eq!(report.strategy.wars_declared, 1);
+        assert!(report.tactical_actions >= 1);
+
+        let after_ap_ver_1 = state.user_ap_sync_versions.get(&1).map(|v| *v).unwrap_or(0);
+        let after_ap_ver_2 = state.user_ap_sync_versions.get(&2).map(|v| *v).unwrap_or(0);
+        assert!(
+            after_ap_ver_1 > before_ap_ver_1 || after_ap_ver_2 > before_ap_ver_2,
+            "消費したユーザーの AP 版が更新されるべき"
+        );
+
+        let mut saw_campaign_changed = false;
+        while let Ok(frame) = ev_rx.try_recv() {
+            if String::from_utf8_lossy(&frame).contains("campaign_changed") {
+                saw_campaign_changed = true;
+            }
+        }
+        assert!(saw_campaign_changed, "外交変更後に campaign_changed が配信されるべき");
+    }
+}
