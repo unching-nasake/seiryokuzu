@@ -31,6 +31,7 @@ import {
   resolveTimelapseFrameRenderRules,
   resolveTimelapseKeyAction,
   resolveTimelapseLeaderboardState,
+  resolveTimelapsePanelVisibility,
   stepTimelapseSpeed,
   TIMELAPSE_SKIP_STEP,
   TimelapseLeaderboardSnapshot,
@@ -1990,5 +1991,50 @@ describe('timelapse shared helpers', () => {
     ).toEqual({ type: 'toggleEventLog' });
     expect(getTimelapseShortcutGuide(false).some((item) => item.keys.includes('E'))).toBe(true);
     expect(getTimelapseShortcutGuide(true).some((item) => item.keys.includes('E'))).toBe(true);
+  });
+
+  it('resolveTimelapsePanelVisibility は狭い画面では2パネルを重ねず排他切替し、広い画面では同時表示を維持する', () => {
+    expect(
+      resolveTimelapsePanelVisibility({
+        isCompact: false,
+        showLeaderboard: true,
+        showEventLog: true,
+        activeCompactPanel: 'leaderboard',
+      })
+    ).toEqual({ leaderboardVisible: true, eventLogVisible: true });
+
+    expect(
+      resolveTimelapsePanelVisibility({
+        isCompact: true,
+        showLeaderboard: true,
+        showEventLog: true,
+        activeCompactPanel: 'leaderboard',
+      })
+    ).toEqual({ leaderboardVisible: true, eventLogVisible: false });
+    expect(
+      resolveTimelapsePanelVisibility({
+        isCompact: true,
+        showLeaderboard: true,
+        showEventLog: true,
+        activeCompactPanel: 'eventLog',
+      })
+    ).toEqual({ leaderboardVisible: false, eventLogVisible: true });
+    expect(
+      resolveTimelapsePanelVisibility({
+        isCompact: true,
+        showLeaderboard: true,
+        showEventLog: true,
+        activeCompactPanel: null,
+      })
+    ).toEqual({ leaderboardVisible: false, eventLogVisible: false });
+
+    expect(
+      resolveTimelapsePanelVisibility({
+        isCompact: true,
+        showLeaderboard: false,
+        showEventLog: true,
+        activeCompactPanel: 'leaderboard',
+      })
+    ).toEqual({ leaderboardVisible: false, eventLogVisible: true });
   });
 });

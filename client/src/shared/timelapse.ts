@@ -60,6 +60,31 @@ export interface StandaloneTimelapseInitialSettings {
   gameTitle?: string;
 }
 
+export type TimelapseCompactPanel = 'leaderboard' | 'eventLog' | null;
+
+/** 画面幅に応じたタイムラプス2パネル（情勢・流れるログ）の同時表示／排他表示を解決する */
+export function resolveTimelapsePanelVisibility(options: {
+  isCompact: boolean;
+  showLeaderboard: boolean;
+  showEventLog: boolean;
+  activeCompactPanel: TimelapseCompactPanel;
+}): { leaderboardVisible: boolean; eventLogVisible: boolean } {
+  const { isCompact, showLeaderboard, showEventLog, activeCompactPanel } = options;
+  if (!isCompact) {
+    return { leaderboardVisible: showLeaderboard, eventLogVisible: showEventLog };
+  }
+  if (showLeaderboard && showEventLog) {
+    if (activeCompactPanel === 'eventLog') {
+      return { leaderboardVisible: false, eventLogVisible: true };
+    }
+    if (activeCompactPanel === 'leaderboard') {
+      return { leaderboardVisible: true, eventLogVisible: false };
+    }
+    return { leaderboardVisible: false, eventLogVisible: false };
+  }
+  return { leaderboardVisible: showLeaderboard, eventLogVisible: showEventLog };
+}
+
 export interface TimelapseFactionCountEntry {
   factionId: number;
   territoryCount: number;

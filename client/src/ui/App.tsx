@@ -22,7 +22,11 @@ import {
   WireActionMode,
 } from '../shared/protocol';
 import { isSoundMuted } from '../shared/sound';
-import { resolveTimelapseAlliancesForFrame } from '../shared/timelapse';
+import {
+  resolveTimelapseAlliancesForFrame,
+  resolveTimelapsePanelVisibility,
+  type TimelapseCompactPanel,
+} from '../shared/timelapse';
 import { setPreloadReloadBlocker } from '../shared/preloadRecovery';
 import { LazyAdminPage, LazyDebugPanel } from './HudSubcomponents';
 import type { FactionModalTab } from './FactionModal';
@@ -101,7 +105,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     setPreloadReloadBlocker('game-view', true);
     return () => setPreloadReloadBlocker('game-view', false);
   }, []);
-  const { isTouchUi } = useCompactViewport();
+  const { isMobile, isTouchUi } = useCompactViewport();
   const {
     canvasRef, labelCanvasRef, labelCtxRef, rendererRef, buffersRef,
     encirclementTicksMapRef, encirclementActiveMapRef, encirclementVersionRef, netWorkerRef, logicWorkerRef, nextInspectReqIdRef,
@@ -158,9 +162,50 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   );
   const {
     confirmTapMode, setConfirmTapMode, showMinimap, handleToggleShowMinimap,
-    showTimelapseLeaderboard, handleToggleTimelapseLeaderboard, toggleTimelapseLeaderboard,
-    showTimelapseEventLog, handleToggleTimelapseEventLog, toggleTimelapseEventLog,
+    showTimelapseLeaderboard, handleToggleTimelapseLeaderboard,
+    showTimelapseEventLog, handleToggleTimelapseEventLog,
   } = useMapPreferences();
+  const [activeCompactTimelapsePanel, setActiveCompactTimelapsePanel] =
+    useState<TimelapseCompactPanel>('leaderboard');
+  const {
+    leaderboardVisible: timelapseLeaderboardVisible,
+    eventLogVisible: timelapseEventLogVisible,
+  } = resolveTimelapsePanelVisibility({
+    isCompact: isMobile,
+    showLeaderboard: showTimelapseLeaderboard,
+    showEventLog: showTimelapseEventLog,
+    activeCompactPanel: activeCompactTimelapsePanel,
+  });
+  const handleToggleTimelapseLeaderboardPanel = useCallback(
+    (checked: boolean) => {
+      if (checked) {
+        setActiveCompactTimelapsePanel('leaderboard');
+        handleToggleTimelapseLeaderboard(true);
+      } else {
+        handleToggleTimelapseLeaderboard(false);
+        if (isMobile) setActiveCompactTimelapsePanel(null);
+      }
+    },
+    [handleToggleTimelapseLeaderboard, isMobile]
+  );
+  const handleToggleTimelapseEventLogPanel = useCallback(
+    (checked: boolean) => {
+      if (checked) {
+        setActiveCompactTimelapsePanel('eventLog');
+        handleToggleTimelapseEventLog(true);
+      } else {
+        handleToggleTimelapseEventLog(false);
+        if (isMobile) setActiveCompactTimelapsePanel(null);
+      }
+    },
+    [handleToggleTimelapseEventLog, isMobile]
+  );
+  const toggleTimelapseLeaderboardPanel = useCallback(() => {
+    handleToggleTimelapseLeaderboardPanel(!timelapseLeaderboardVisible);
+  }, [handleToggleTimelapseLeaderboardPanel, timelapseLeaderboardVisible]);
+  const toggleTimelapseEventLogPanel = useCallback(() => {
+    handleToggleTimelapseEventLogPanel(!timelapseEventLogVisible);
+  }, [handleToggleTimelapseEventLogPanel, timelapseEventLogVisible]);
   const [timelapseShortcutsOpen, setTimelapseShortcutsOpen] = useState<boolean>(false);
   const [soundMuted, setSoundMutedState] = useState<boolean>(isSoundMuted);
   const iosPwaHint = isIosNonStandaloneBrowser();
@@ -527,7 +572,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     stateRef,
     showFactionNamesRef,
     showTimelapseWarLinesRef,
-    showTimelapseLeaderboard,
+    showTimelapseLeaderboard: timelapseLeaderboardVisible,
     factionLabelsRef,
     labelDirtyRef,
     labelGenRef,
@@ -1695,8 +1740,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     setPinnedFactionId,
     clearHighlightedLogArea: clearHighlightedLogAreaCallback,
     setTimelapseSpeed,
-    toggleTimelapseLeaderboard,
-    toggleTimelapseEventLog,
+    toggleTimelapseLeaderboard: toggleTimelapseLeaderboardPanel,
+    toggleTimelapseEventLog: toggleTimelapseEventLogPanel,
     toggleTimelapseWarLines,
     setTimelapseShortcutsOpen,
     setShowFactionNames,
@@ -1942,7 +1987,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       )}
 
       {/* タイムラプス用 流れるイベントログ */}
-      {timelapseMode && showTimelapseEventLog && (
+      {timelapseMode && timelapseEventLogVisible && (
         <TimelapseEventFeed
           displayedFrameId={timelapseDisplayedFrameId}
           factionMap={timelapseFactionMap}
@@ -1950,12 +1995,12 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           cumulativeEvents={timelapseCumulativeEvents}
           hasAnyEvents={hasTimelapseDiplomacyData}
           onSeekToEvent={handleSeekToTimelapseEvent}
-          onClose={() => handleToggleTimelapseEventLog(false)}
+          onClose={() => handleToggleTimelapseEventLogPanel(false)}
         />
       )}
 
       {/* タイムラプス用 勢力リーダーボード・情勢 */}
-      {timelapseMode && showTimelapseLeaderboard && (
+      {timelapseMode && timelapseLeaderboardVisible && (
         <TimelapseLeaderboard
           state={timelapseLeaderboard}
           displayedFrameId={timelapseDisplayedFrameId}
@@ -1965,7 +2010,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           frameEvents={timelapseFrameEvents}
           cumulativeEvents={timelapseCumulativeEvents}
           onSeekToEvent={handleSeekToTimelapseEvent}
-          onClose={() => handleToggleTimelapseLeaderboard(false)}
+          onClose={() => handleToggleTimelapseLeaderboardPanel(false)}
         />
       )}
 
@@ -2017,10 +2062,10 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           timelapseLoadFailed,
           timelapseDownloading,
           timelapseDownloadProgress,
-          showTimelapseLeaderboard,
-          onToggleTimelapseLeaderboard: handleToggleTimelapseLeaderboard,
-          showTimelapseEventLog,
-          onToggleTimelapseEventLog: handleToggleTimelapseEventLog,
+          showTimelapseLeaderboard: timelapseLeaderboardVisible,
+          onToggleTimelapseLeaderboard: handleToggleTimelapseLeaderboardPanel,
+          showTimelapseEventLog: timelapseEventLogVisible,
+          onToggleTimelapseEventLog: handleToggleTimelapseEventLogPanel,
           showTimelapseWarLines,
           hasTimelapseDiplomacyData,
           onToggleTimelapseWarLines: setShowTimelapseWarLines,

@@ -15,7 +15,7 @@ export function useMapPreferences() {
   const [showTimelapseLeaderboard, setShowTimelapseLeaderboard] = useState<boolean>(() =>
     loadBoolPref(
       'seiryokuzu_timelapse_leaderboard',
-      typeof window !== 'undefined' ? window.innerWidth > 640 : true
+      typeof window !== 'undefined' ? window.innerWidth > 768 : true
     )
   );
   const handleToggleTimelapseLeaderboard = useCallback((checked: boolean) => {
@@ -32,7 +32,7 @@ export function useMapPreferences() {
   const [showTimelapseEventLog, setShowTimelapseEventLog] = useState<boolean>(() =>
     loadBoolPref(
       'seiryokuzu_timelapse_event_log',
-      typeof window !== 'undefined' ? window.innerWidth > 640 : true
+      typeof window !== 'undefined' ? window.innerWidth > 768 : true
     )
   );
   const handleToggleTimelapseEventLog = useCallback((checked: boolean) => {

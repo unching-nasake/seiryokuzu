@@ -58,6 +58,7 @@
 
 .tl-feed-filters {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 5px 8px 4px;
   border-bottom: 1px solid rgba(148, 163, 184, 0.12);
@@ -113,15 +114,18 @@
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 768px) {
   .timelapse-event-feed {
     top: var(--hud-top-offset, calc(56px + env(safe-area-inset-top)));
     left: 8px;
-    width: min(240px, calc(100vw - 16px));
-    max-height: 30dvh;
+    right: 8px;
+    width: auto;
+    max-width: min(340px, calc(100vw - 16px));
+    max-height: min(34dvh, calc(100dvh - 180px));
   }
 
   .timelapse-event-feed.is-standalone {
     top: max(8px, env(safe-area-inset-top));
+    max-height: min(36dvh, calc(100dvh - 150px));
   }
 }
