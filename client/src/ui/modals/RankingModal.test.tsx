@@ -1,7 +1,7 @@
 import { options, render } from 'preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../shared/api';
-import { FactionSummary, PlayerRankingEntry, SeasonPhase } from '../../shared/protocol';
+import { Alliance, FactionSummary, PlayerRankingEntry, SeasonPhase } from '../../shared/protocol';
 import { FakeDocument, FakeHTMLElement, FakeNode } from '../testFakeDom';
 import { RankingModal } from './RankingModal';
 
@@ -69,11 +69,17 @@ describe('RankingModal', () => {
   };
 
   const renderModal = (
-    props: { factions?: FactionSummary[]; phase?: SeasonPhase; seasonId?: number } = {}
+    props: {
+      factions?: FactionSummary[];
+      alliances?: Alliance[];
+      phase?: SeasonPhase;
+      seasonId?: number;
+    } = {}
   ) => {
     render(
       <RankingModal
         factions={props.factions ?? SAMPLE_FACTIONS}
+        alliances={props.alliances}
         phase={props.phase ?? 'active'}
         seasonId={props.seasonId ?? 1}
         onClose={() => {}}
@@ -82,12 +88,15 @@ describe('RankingModal', () => {
     );
   };
 
-  const clickPlayersTab = async () => {
-    const playersBtn = container.findButtons().find((b) => b.textContent === 'プレイヤー');
-    expect(playersBtn).toBeDefined();
-    playersBtn!.click();
+  const clickTab = async (label: string) => {
+    const btn = container.findButtons().find((b) => b.textContent === label);
+    expect(btn).toBeDefined();
+    btn!.click();
     await flushEffects();
   };
+
+  const clickPlayersTab = () => clickTab('プレイヤー');
+  const clickAlliancesTab = () => clickTab('同盟');
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -328,5 +337,91 @@ describe('RankingModal', () => {
     await flushEffects();
     expect(container.textContent).not.toContain('Faction_001');
     expect(container.textContent).toContain('Faction_125');
+  });
+
+  it('同盟タブは加盟勢力の領土数・メンバー数を合算して並べ替え、加盟勢力名でも検索でき全体順位を保持する', async () => {
+    const spy = vi.spyOn(api, 'getPlayerRankings').mockResolvedValue([]);
+    const factions: FactionSummary[] = [
+      {
+        id: 1,
+        name: '青葉藩',
+        color_id: 2,
+        leader_user_id: 1,
+        leader_name: 'Alice',
+        initial_core_used: 1,
+        territory_count: 30,
+        core_count: 1,
+        member_count: 2,
+      },
+      {
+        id: 2,
+        name: '赤城藩',
+        color_id: 4,
+        leader_user_id: 2,
+        leader_name: 'Bob',
+        initial_core_used: 1,
+        territory_count: 50,
+        core_count: 1,
+        member_count: 3,
+      },
+      {
+        id: 3,
+        name: '白雪藩',
+        color_id: 6,
+        leader_user_id: 3,
+        leader_name: 'Carol',
+        initial_core_used: 1,
+        territory_count: 80,
+        core_count: 1,
+        member_count: 6,
+      },
+    ];
+    const alliances: Alliance[] = [
+      { id: 10, name: '小規模同盟', color_id: 1, members: [1, 999] },
+      { id: 20, name: '大連合', color_id: 3, members: [2, 3] },
+    ];
+
+    renderModal({ factions, alliances, phase: 'active', seasonId: 1 });
+    await flushEffects();
+    await clickAlliancesTab();
+
+    expect(spy).not.toHaveBeenCalled();
+
+    const text = container.textContent;
+    expect(text).toContain('大連合');
+    expect(text).toContain('130');
+    expect(text).toContain('小規模同盟');
+    expect(text).toContain('30');
+    expect(text.indexOf('大連合')).toBeLessThan(text.indexOf('小規模同盟'));
+
+    // 加盟勢力名で検索しても一致し、全体順位 (#2) が保持される
+    const searchInput = (function findInput(n: FakeNode): FakeHTMLElement | null {
+      if (n instanceof FakeHTMLElement && n.tagName === 'INPUT' && n.type === 'search') {
+        return n;
+      }
+      for (const ch of n.childNodes) {
+        const hit = findInput(ch);
+        if (hit) return hit;
+      }
+      return null;
+    })(container);
+    expect(searchInput).not.toBeNull();
+    searchInput!.triggerInput('青葉藩');
+    await flushEffects();
+    vi.advanceTimersByTime(200);
+    await flushEffects();
+
+    expect(container.textContent).not.toContain('大連合');
+    expect(container.textContent).toContain('小規模同盟');
+    expect(container.textContent).toContain('#2');
+  });
+
+  it('同盟が存在しない場合は空状態メッセージを表示する', async () => {
+    vi.spyOn(api, 'getPlayerRankings').mockResolvedValue([]);
+    renderModal({ factions: SAMPLE_FACTIONS, alliances: [], phase: 'active', seasonId: 1 });
+    await flushEffects();
+    await clickAlliancesTab();
+
+    expect(container.textContent).toContain('現在、結成されている同盟はありません。');
   });
 });

@@ -612,6 +612,7 @@ export function GameModalsHost({
       {modal === 'ranking' && (
         <LazyRankingModal
           factions={factions}
+          alliances={diplomacy.alliances}
           phase={season.phase}
           seasonId={season.season_number ?? season.season_id}
           onHighlightFaction={(fid) => {

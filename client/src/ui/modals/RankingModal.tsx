@@ -1,12 +1,14 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'preact/hooks';
 import { useModalFocusTrap } from '../useModalFocusTrap';
 import { api } from '../../shared/api';
 import {
+  Alliance,
   FactionSummary,
   PALETTE_HEX,
   PlayerRankingEntry,
@@ -15,8 +17,20 @@ import {
 
 const PLAYER_RANKINGS_POLL_MS = 5_000;
 
+type RankingTab = 'factions' | 'alliances' | 'players';
+
+interface RankedAllianceRow {
+  alliance: Alliance;
+  rank: number;
+  territoryCount: number;
+  memberCount: number;
+  memberNames: string[];
+  searchText: string;
+}
+
 export interface RankingModalProps {
   factions: FactionSummary[];
+  alliances?: Alliance[];
   phase: SeasonPhase;
   seasonId: number;
   onHighlightFaction?: (factionId: number) => void;
@@ -25,6 +39,7 @@ export interface RankingModalProps {
 
 export function RankingModal({
   factions,
+  alliances = [],
   phase,
   seasonId,
   onHighlightFaction,
@@ -32,7 +47,7 @@ export function RankingModal({
 }: RankingModalProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   useModalFocusTrap(cardRef);
-  const [activeTab, setActiveTab] = useState<'factions' | 'players'>('factions');
+  const [activeTab, setActiveTab] = useState<RankingTab>('factions');
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [visibleCount, setVisibleCount] = useState(100);
@@ -121,6 +136,42 @@ export function RankingModal({
   const topFactions = factions.slice(0, 10).filter((f) => f.territory_count > 0);
   const otherTerritory = factions.slice(10).reduce((sum, f) => sum + f.territory_count, 0);
 
+  // 同盟ランキングは加盟勢力の領土数・メンバー数を合算し、降順で順位付けする
+  const allianceRows = useMemo<RankedAllianceRow[]>(() => {
+    const factionById = new Map(factions.map((f) => [f.id, f]));
+    const aggregated = alliances.map((alliance) => {
+      let territoryCount = 0;
+      let memberCount = 0;
+      const memberNames: string[] = [];
+      for (const fid of alliance.members) {
+        const f = factionById.get(fid);
+        if (!f) continue;
+        territoryCount += f.territory_count;
+        memberCount += f.member_count;
+        memberNames.push(f.name);
+      }
+      return {
+        alliance,
+        territoryCount,
+        memberCount,
+        memberNames,
+        searchText: `${alliance.name}\n${memberNames.join('\n')}`.toLowerCase(),
+      };
+    });
+    aggregated.sort((a, b) => {
+      if (b.territoryCount !== a.territoryCount) return b.territoryCount - a.territoryCount;
+      if (b.memberCount !== a.memberCount) return b.memberCount - a.memberCount;
+      if (b.alliance.members.length !== a.alliance.members.length) {
+        return b.alliance.members.length - a.alliance.members.length;
+      }
+      return a.alliance.id - b.alliance.id;
+    });
+    return aggregated.map((entry, idx) => ({ ...entry, rank: idx + 1 }));
+  }, [alliances, factions]);
+  const topAlliances = allianceRows.slice(0, 10).filter((row) => row.territoryCount > 0);
+  const topAllianceTerritory = topAlliances.reduce((sum, row) => sum + row.territoryCount, 0);
+  const otherAllianceTerritory = Math.max(0, totalTerritory - topAllianceTerritory);
+
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedSearch(search);
@@ -137,6 +188,10 @@ export function RankingModal({
   const rankedFactions = factions
     .map((faction, idx) => ({ faction, rank: idx + 1 }))
     .filter(({ faction }) => !query || faction.name.toLowerCase().includes(query));
+  const rankedAlliances = useMemo(
+    () => (!query ? allianceRows : allianceRows.filter((row) => row.searchText.includes(query))),
+    [allianceRows, query]
+  );
   const rankedPlayers = players
     .map((player, idx) => ({ player, rank: idx + 1 }))
     .filter(
@@ -169,6 +224,15 @@ export function RankingModal({
             onClick={() => setActiveTab('factions')}
           >
             勢力
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'alliances'}
+            class={`btn btn-sm ${activeTab === 'alliances' ? 'btn-primary' : ''}`}
+            onClick={() => setActiveTab('alliances')}
+          >
+            同盟
           </button>
           <button
             type="button"
@@ -207,6 +271,32 @@ export function RankingModal({
           </div>
         )}
 
+        {activeTab === 'alliances' && totalTerritory > 0 && topAlliances.length > 0 && (
+          <div class="ranking-share-bar" aria-label="同盟別領土占有率">
+            {topAlliances.map(({ alliance: a, territoryCount }) => {
+              const pct = (territoryCount / totalTerritory) * 100;
+              return (
+                <div
+                  key={a.id}
+                  class="ranking-share-seg"
+                  style={{ width: `${pct}%`, background: PALETTE_HEX[a.color_id] ?? '#94a3b8' }}
+                  title={`${a.name}: ${pct.toFixed(1)}%`}
+                />
+              );
+            })}
+            {otherAllianceTerritory > 0 && (
+              <div
+                class="ranking-share-seg"
+                style={{
+                  width: `${(otherAllianceTerritory / totalTerritory) * 100}%`,
+                  background: '#64748b',
+                }}
+                title={`その他・無所属勢力: ${((otherAllianceTerritory / totalTerritory) * 100).toFixed(1)}%`}
+              />
+            )}
+          </div>
+        )}
+
         <div class="ranking-search-row">
           <input
             class="input"
@@ -214,7 +304,9 @@ export function RankingModal({
             placeholder={
               activeTab === 'factions'
                 ? '勢力名で検索...'
-                : 'プレイヤー名・所属勢力で検索...'
+                : activeTab === 'alliances'
+                  ? '同盟名・加盟勢力で検索...'
+                  : 'プレイヤー名・所属勢力で検索...'
             }
             value={search}
             onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
@@ -298,6 +390,64 @@ export function RankingModal({
                 onClick={() => setVisibleCount((n) => n + 100)}
               >
                 さらに表示（残り {rankedFactions.length - visibleCount} 件）
+              </button>
+            </div>
+          )}
+          </>
+        ) : activeTab === 'alliances' ? (
+          <>
+          <div class="table-scroll">
+          <table class="list-table">
+            <thead>
+              <tr>
+                <th>順位</th>
+                <th>同盟名</th>
+                <th>領土数</th>
+                <th>勢力数</th>
+                <th>メンバー</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rankedAlliances.slice(0, visibleCount).map(({ alliance: a, rank, territoryCount, memberCount, memberNames }) => (
+                <tr
+                  key={a.id}
+                  title={memberNames.length > 0 ? `加盟勢力: ${memberNames.join(' / ')}` : undefined}
+                >
+                  <td style={{ fontWeight: 700, color: rank <= 3 ? '#fde047' : undefined }}>
+                    #{rank}
+                  </td>
+                  <td>
+                    <span
+                      class="color-dot"
+                      style={{ background: PALETTE_HEX[a.color_id] ?? '#94a3b8' }}
+                    />
+                    {a.name}
+                  </td>
+                  <td style={{ fontWeight: 700 }}>{territoryCount.toLocaleString()}</td>
+                  <td>{a.members.length}</td>
+                  <td>{memberCount}</td>
+                </tr>
+              ))}
+              {rankedAlliances.length === 0 && (
+                <tr>
+                  <td colSpan={5} style={{ color: 'var(--text-muted)' }}>
+                    {alliances.length === 0
+                      ? '現在、結成されている同盟はありません。'
+                      : '一致する同盟が見つかりません。'}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+          </div>
+          {rankedAlliances.length > visibleCount && (
+            <div style={{ textAlign: 'center', marginTop: '8px' }}>
+              <button
+                type="button"
+                class="btn btn-sm"
+                onClick={() => setVisibleCount((n) => n + 100)}
+              >
+                さらに表示（残り {rankedAlliances.length - visibleCount} 件）
               </button>
             </div>
           )}
