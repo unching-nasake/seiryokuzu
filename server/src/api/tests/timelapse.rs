@@ -1406,3 +1406,134 @@ async fn timelapse_api_rejects_full_frame_and_bundle_when_one_side_exceeds_max_e
     .await;
     assert_eq!(bundle_res.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+#[tokio::test]
+async fn regenerate_map_clears_alliance_history_for_current_season_only() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(5);
+    let board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 2));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+
+    // 別シーズン (season_id=1) の保存済みアーカイブと同盟履歴を用意
+    sqlx::query(
+        "INSERT INTO timelapse_archives (season_id, season_number, start_unix, end_unix, max_layers, assimilation_required_ticks, retained)
+         VALUES (1, 1, 100, 200, 10, 10, 1)",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO timelapse_alliances (season_id, frame_id, alliances_json)
+         VALUES (1, 1, '[{\"id\":99,\"name\":\"過去盟\",\"color_id\":7,\"members\":[100,101]}]')",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    // 現行シーズン (season_id=2) で旧同盟を作成して撮影
+    sqlx::query("INSERT INTO alliances (id, season_id, name, color_id) VALUES (1, 2, '旧北盟', 3)")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO alliance_members (season_id, alliance_id, faction_id, designated) VALUES (2, 1, 10, 1), (2, 1, 20, 0)",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    state.capture_timelapse_frame(1).await.unwrap();
+    let before_cnt: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM timelapse_alliances WHERE season_id = 2")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(before_cnt, 1);
+
+    // 同一シーズンでマップを再生成
+    state
+        .regenerate_map(MapGenParams::default_with_seed(6))
+        .await
+        .unwrap();
+
+    // 当該シーズンの旧同盟履歴は削除され、別シーズンの保存済み履歴は保持される
+    let cur_after_regen: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM timelapse_alliances WHERE season_id = 2")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(cur_after_regen, 0);
+    let other_after_regen: String =
+        sqlx::query_scalar("SELECT alliances_json FROM timelapse_alliances WHERE season_id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert!(other_after_regen.contains("過去盟"));
+
+    // 未加盟の新勢力を作成して再撮影（Tick 0 + 直後フレーム）
+    let _u1 = insert_test_user(&state.pool, "regen_al_u1", "tok_regen_al_u1").await;
+    let (fx, fy) = {
+        let board = state.board.read();
+        let mut found = None;
+        'search: for y in 0..board.height {
+            for x in 0..board.width {
+                if let Some(cell) = board.cells.get(y * board.width + x) {
+                    if cell.is_land() && cell.faction_id == 0 {
+                        found = Some((x as i64, y as i64));
+                        break 'search;
+                    }
+                }
+            }
+        }
+        found.expect("再生成後の盤面に空き陸マスがあること")
+    };
+    let create_res = create_faction(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_regen_al_u1"),
+        Json(CreateFactionPayload {
+            name: "新勢力".into(),
+            color_id: 2,
+            x: Some(fx),
+            y: Some(fy),
+            expected_ap_cost: None,
+        }),
+    )
+    .await;
+    assert_eq!(create_res.status(), StatusCode::CREATED);
+    state.capture_timelapse_frame(1).await.unwrap();
+
+    // 一覧 API に旧同盟が出ないこと
+    let list_res = list_timelapse_frames(
+        axum::extract::Query(TimelapseQuery::default()),
+        ConnectInfo(addr),
+        State(state.clone()),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(list_res.status(), StatusCode::OK);
+    let list_bytes = axum::body::to_bytes(list_res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let list_json: serde_json::Value = serde_json::from_slice(&list_bytes).unwrap();
+    assert!(list_json.get("alliance_history").is_none());
+
+    // バンドルヘッダにも旧同盟が出ないこと
+    let bundle_res = export_timelapse_bundle(
+        axum::extract::Query(TimelapseQuery::default()),
+        ConnectInfo(addr),
+        State(state),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(bundle_res.status(), StatusCode::OK);
+    let bundle_bytes = axum::body::to_bytes(bundle_res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&bundle_bytes[0..4], b"TLB1");
+    let header_len = u32::from_le_bytes(bundle_bytes[4..8].try_into().unwrap()) as usize;
+    let header_json: serde_json::Value =
+        serde_json::from_slice(&bundle_bytes[8..8 + header_len]).unwrap();
+    assert!(header_json.get("alliance_history").is_none());
+}

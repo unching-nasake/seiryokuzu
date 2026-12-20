@@ -741,6 +741,12 @@ impl AppState {
             .await
             .map_err(|e| format!("タイムラプス勢力色履歴削除失敗: {}", e))?;
 
+        sqlx::query("DELETE FROM timelapse_alliances WHERE season_id = ?")
+            .bind(season_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("タイムラプス同盟履歴削除失敗: {}", e))?;
+
         sqlx::query("DELETE FROM timelapse_pending_captures WHERE season_id = ?")
             .bind(season_id)
             .execute(&mut *tx)
