@@ -119,6 +119,7 @@ export interface UseGameWorkersParams {
   myWarSet: Set<number>;
   myTruceSet?: ReadonlySet<number>;
   alliances?: DiplomacyState['alliances'];
+  protectorates?: ReadonlyArray<{ suzerain_faction_id: number; protectorate_faction_id: number }>;
   pinnedFactionId: number;
   modal: string | null;
   modalRef: RefBox<string | null>;
@@ -203,6 +204,7 @@ export interface UseGameWorkersParams {
   timelapseAllianceHistory?: TimelapseAllianceHistoryEntry[];
   showTimelapseWarLines?: boolean;
   timelapseWars?: readonly TimelapseWarSnapshotEntry[];
+  timelapseProtectorates?: ReadonlyArray<{ suzerain_faction_id: number; protectorate_faction_id: number }>;
   timelapseDisplayedFrameId?: number | null;
   timelapseModeRef: RefBox<boolean>;
   timelapseCacheRef: RefBox<Map<number, TimelapseCacheEntry>>;

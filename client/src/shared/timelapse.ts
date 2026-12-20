@@ -632,6 +632,22 @@ export function formatTimelapseEventSummary(
       const newName = typeof p.new_name === 'string' ? p.new_name : '';
       return { badge: '同盟改名', tone: 'alliance', text: `同盟「${oldName}」→「${newName}」` };
     }
+    case 'protectorate_formed': {
+      const suz = fname(p.suzerain_faction_id ?? event.faction_a);
+      const sub = fname(p.protectorate_faction_id ?? event.faction_b);
+      return { badge: '保護国成立', tone: 'alliance', text: `${sub} が ${suz} の保護国となった` };
+    }
+    case 'protectorate_ended': {
+      const suz = fname(p.suzerain_faction_id ?? event.faction_a);
+      const sub = fname(p.protectorate_faction_id ?? event.faction_b);
+      const reason =
+        p.reason === 'independence'
+          ? '独立戦争を宣言'
+          : p.reason === 'extinct'
+            ? '滅亡により終了'
+            : '保護解除';
+      return { badge: '保護国終了', tone: 'alliance', text: `${suz}・${sub} の保護国関係が${reason}` };
+    }
     case 'cession': {
       const fromName = fname(p.from_faction_id ?? event.faction_a);
       const toName = fname(p.to_faction_id ?? event.faction_b);

@@ -32,7 +32,7 @@ uniform vec2 u_drawingBufferSize; // 描画バックバッファ解像度 (物�
 uniform vec2 u_camOffset;         // カメラ中心の盤面座標 (0..boardSize)
 uniform float u_zoom;             // 1盤面セルあたりの画面ピクセル数
 uniform float u_time;             // 経過秒数（点滅アニメーション用）
-uniform int u_overlayMode;        // 0:通常, 1:勢力カラー, 2:層数ヒートマップ, 3:中核/同化/旧中核, 4:同盟, 5:外交
+uniform int u_overlayMode;        // 0:通常, 1:勢力カラー, 2:層数ヒートマップ, 3:中核/同化/旧中核, 4:同盟, 5:外交, 6:保護国
 uniform int u_showCoreMarker;     // 1: 中核マスの右上印を表示, 0: 非表示
 uniform int u_showGrid;           // 1: ズーム時に陸マスグリッド線を表示, 0: 非表示
 uniform ivec2 u_hoverCell;        // ホバー中セル座標（範囲外は -1,-1）
@@ -156,7 +156,20 @@ void main() {
           color = base;
         }
       } else if (u_overlayMode == 4) {
-        color = fmeta.a == 1u ? samplePalette(fmeta.b) : samplePalette(factionColorId) * 0.48;
+        color = (fmeta.a & 1u) != 0u ? samplePalette(fmeta.b) : samplePalette(factionColorId) * 0.48;
+      } else if (u_overlayMode == 6) {
+        bool isSuzerain = (fmeta.a & 2u) != 0u;
+        bool isProtectorate = (fmeta.a & 4u) != 0u;
+        if (isProtectorate) {
+          vec3 suzCol = samplePalette(fmeta.b);
+          vec3 ownCol = samplePalette(factionColorId);
+          int stripe = (cellCoord.x + cellCoord.y) & 3;
+          color = stripe < 2 ? suzCol : mix(suzCol * 0.42, ownCol, 0.45);
+        } else if (isSuzerain) {
+          color = samplePalette(factionColorId);
+        } else {
+          color = samplePalette(factionColorId) * 0.34 + vec3(0.06);
+        }
       } else {
         if (relation == 1u) {
           color = vec3(0.16, 0.78, 0.52);
@@ -166,6 +179,10 @@ void main() {
           color = vec3(0.23, 0.55, 1.0);
         } else if (relation == 4u) {
           color = vec3(0.92, 0.72, 0.18);
+        } else if (relation == 5u) {
+          color = vec3(0.66, 0.36, 0.96);
+        } else if (relation == 6u) {
+          color = vec3(0.12, 0.80, 0.88);
         } else {
           color = vec3(0.42, 0.48, 0.58);
         }
@@ -188,8 +205,8 @@ void main() {
       bool isBorderCell = (fLeft != fid) || (fRight != fid) || (fUp != fid) || (fDown != fid);
       float warPulse = relation == 2u ? (0.5 + 0.5 * sin(u_time * 6.0)) : 0.0;
 
-      // 重ね塗りモードではヒートマップ色を保護するため、セル内部の戦争点滅は行わず国境線側で表現する
-      if (relation == 2u && u_overlayMode != 2 && u_overlayMode != 4) {
+      // 重ね塗り・同盟・保護国モードでは色分けを見やすく保つためセル内部の戦争点滅を行わない
+      if (relation == 2u && u_overlayMode != 2 && u_overlayMode != 4 && u_overlayMode != 6) {
         float redness = clamp(color.r - max(color.g, color.b), 0.0, 1.0);
         float redAdaptive = max(u_overlayMode == 5 ? 1.0 : 0.0, smoothstep(0.25, 0.65, redness));
         vec3 warDark = vec3(0.36, 0.02, 0.06);

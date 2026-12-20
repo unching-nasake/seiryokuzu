@@ -30,6 +30,7 @@ export class BoardGLRenderer {
   private factionMetaBuf = new Uint8Array(256 * 256 * 4);
   private lastUploadedFactionMeta: Uint8Array | null = null;
   private readonly allianceNamesByFaction = new Map<number, string>();
+  private readonly protectorateNamesByFaction = new Map<number, string>();
   private readonly oldCoreCells = new Set<number>();
   /** 再生用の不変フレームなどで事前に旧中核有無が確定している場合のみ保持し、全量転送時の再走査を避ける */
   private knownHasOldCore: boolean | null = null;
@@ -142,7 +143,9 @@ export class BoardGLRenderer {
   }
 
   public get activeAllianceLabels(): ReadonlyMap<number, string> | undefined {
-    return this.overlayMode === 4 ? this.allianceNamesByFaction : undefined;
+    if (this.overlayMode === 4) return this.allianceNamesByFaction;
+    if (this.overlayMode === 6) return this.protectorateNamesByFaction;
+    return undefined;
   }
 
   public get showCoreMarker(): boolean {
@@ -1206,11 +1209,19 @@ export class BoardGLRenderer {
     myFactionId: number,
     warFactionIds: Set<number>,
     alliances: import('../shared/protocol').Alliance[] = [],
-    truceFactionIds?: ReadonlySet<number>
+    truceFactionIds?: ReadonlySet<number>,
+    protectorates: ReadonlyArray<{ suzerain_faction_id: number; protectorate_faction_id: number }> = [],
+    factionNamesById?: ReadonlyMap<number, string>
   ): void {
     if (this.disposed) return;
     // タイムラプスではフレーム切替と表示同期の両方から同じ配色が届く。
-    if (myFactionId === 0 && !warFactionIds.size && !alliances.length && !truceFactionIds?.size) {
+    if (
+      myFactionId === 0 &&
+      !warFactionIds.size &&
+      !alliances.length &&
+      !truceFactionIds?.size &&
+      !protectorates.length
+    ) {
       const prev = this.plainFactionColors;
       if (prev && prev.size === factions.length &&
           factions.every(f => prev.get(f.id) === f.color_id)) return;
@@ -1221,6 +1232,15 @@ export class BoardGLRenderer {
     this.hasWarFactions = myFactionId > 0 && warFactionIds.size > 0;
     this.factionMetaBuf.fill(0);
     this.allianceNamesByFaction.clear();
+    this.protectorateNamesByFaction.clear();
+
+    const colorById = new Map<number, number>();
+    for (const f of factions) {
+      if (f.id > 0 && f.id <= MAX_FACTION_ID) {
+        colorById.set(f.id, f.color_id & 0xff);
+      }
+    }
+
     for (const alliance of alliances) {
       const friendly = alliance.members.includes(myFactionId);
       for (const id of alliance.members) {
@@ -1229,9 +1249,45 @@ export class BoardGLRenderer {
         const off = id * 4;
         if (friendly) this.factionMetaBuf[off] = 3;
         this.factionMetaBuf[off + 2] = alliance.color_id;
-        this.factionMetaBuf[off + 3] = 1;
+        this.factionMetaBuf[off + 3] |= 1;
       }
     }
+
+    const suzerainIds = new Set<number>();
+    const suzerainOf = new Map<number, number>();
+    for (const rel of protectorates) {
+      const suz = rel.suzerain_faction_id;
+      const sub = rel.protectorate_faction_id;
+      if (suz <= 0 || suz > MAX_FACTION_ID || sub <= 0 || sub > MAX_FACTION_ID) continue;
+      suzerainIds.add(suz);
+      suzerainOf.set(sub, suz);
+      const suzOff = suz * 4;
+      const subOff = sub * 4;
+      this.factionMetaBuf[suzOff + 3] |= 2;
+      this.factionMetaBuf[subOff + 3] |= 4;
+      // 保護国は同盟非加盟のため fmeta.b に宗主国の勢力カラーIDを格納する
+      const suzColor = colorById.get(suz) ?? 0;
+      this.factionMetaBuf[subOff + 2] = suzColor;
+      if (myFactionId > 0) {
+        if (sub === myFactionId) this.factionMetaBuf[suzOff] = 5;
+        if (suz === myFactionId) this.factionMetaBuf[subOff] = 6;
+      }
+    }
+
+    if (factionNamesById && protectorates.length > 0) {
+      for (const suzId of suzerainIds) {
+        const name = factionNamesById.get(suzId);
+        if (name) this.protectorateNamesByFaction.set(suzId, `${name} [宗主]`);
+      }
+      for (const [subId, suzId] of suzerainOf) {
+        const subName = factionNamesById.get(subId);
+        const suzName = factionNamesById.get(suzId);
+        if (subName && suzName) {
+          this.protectorateNamesByFaction.set(subId, `${subName}（宗主:${suzName}）`);
+        }
+      }
+    }
+
     for (const f of factions) {
       if (f.id <= 0 || f.id > MAX_FACTION_ID) continue;
       const off = f.id * 4;
@@ -1429,7 +1485,7 @@ export class BoardGLRenderer {
       this.knownHasOldCore !== null ? this.knownHasOldCore : this.oldCoreCells.size > 0;
     return (
       (this._overlayMode === 3 && hasOldCore) ||
-      (this.hasWarFactions && this._overlayMode !== 4) ||
+      (this.hasWarFactions && this._overlayMode !== 4 && this._overlayMode !== 6) ||
       this._highlightFactionId > 0 ||
       (this._selectedX >= 0 && this._selectedY >= 0)
     );

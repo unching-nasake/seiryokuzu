@@ -570,6 +570,14 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     [timelapseDiplomacySnapshots, timelapseDisplayedFrameId]
   );
   const currentTimelapseWars = currentTimelapseDiplomacySnapshot?.wars ?? [];
+  const currentTimelapseProtectorates = useMemo(
+    () =>
+      (currentTimelapseDiplomacySnapshot?.protectorates ?? []).map((p) => ({
+        suzerain_faction_id: p.suzerain,
+        protectorate_faction_id: p.protectorate,
+      })),
+    [currentTimelapseDiplomacySnapshot]
+  );
   const { frameEvents: timelapseFrameEvents, cumulativeEvents: timelapseCumulativeEvents } =
     useMemo(
       () => resolveTimelapseFrameEvents(timelapseEvents, timelapseFrames, timelapseDisplayedIndex),
@@ -1073,6 +1081,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     myWarSet,
     myTruceSet,
     alliances: diplomacy.alliances,
+    protectorates: diplomacy.protectorates,
     pinnedFactionId,
     modal,
     modalRef,
@@ -1155,6 +1164,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     timelapseAllianceHistory,
     showTimelapseWarLines: hasTimelapseDiplomacyData && showTimelapseWarLines,
     timelapseWars: currentTimelapseWars,
+    timelapseProtectorates: currentTimelapseProtectorates,
     timelapseDisplayedFrameId,
     timelapseModeRef,
     timelapseCacheRef,

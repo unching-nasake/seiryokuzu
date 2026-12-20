@@ -8,7 +8,7 @@ import {
   MAX_AUTO_PAINT_TOTAL_CELLS,
 } from '../shared/autoPaint';
 import { renderFactionLabels2d } from '../shared/factionLabels';
-import { renderTimelapseWarLines2d } from '../shared/timelapseWarLines';
+import { renderProtectorateLines2d, renderTimelapseWarLines2d } from '../shared/timelapseWarLines';
 import {
   collectLayerHeatmapCells,
   drawLayerHeatmapValuesFromRaw,
@@ -268,6 +268,7 @@ export interface OverlayRenderParams {
   timelapseMode: boolean;
   showTimelapseWarLines?: boolean;
   timelapseWars?: readonly TimelapseWarSnapshotEntry[];
+  protectorates?: ReadonlyArray<{ suzerain_faction_id: number; protectorate_faction_id: number }>;
   showAutoPaintTargets: boolean;
   autoPaintEditActive: boolean;
   autoPaintDraft: AutoPaintDraft | null;
@@ -1678,6 +1679,31 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
       cssH,
       anchors: params.factionLabels,
       wars: params.timelapseWars,
+    });
+  }
+
+  if (
+    params.overlayMode === 6 &&
+    params.protectorates &&
+    params.protectorates.length > 0
+  ) {
+    const factionColorById = new Map<number, number>();
+    if (params.timelapseMode) {
+      for (const [id, meta] of params.timelapseFactionMap) {
+        factionColorById.set(id, meta.color_id);
+      }
+    } else {
+      for (const [id, f] of params.factionMap) {
+        factionColorById.set(id, f.color_id);
+      }
+    }
+    renderProtectorateLines2d(ctx, {
+      cam,
+      cssW,
+      cssH,
+      anchors: params.factionLabels,
+      protectorates: params.protectorates,
+      factionColorById,
     });
   }
 
