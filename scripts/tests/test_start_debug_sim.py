@@ -1403,6 +1403,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "ally_joins": 1,
                 "ceasefires": 1,
                 "alliances_formed": 1,
+                "alliances_joined": 0,
+                "alliances_left": 0,
                 "tactical_actions": 0,
             },
         )
@@ -1452,6 +1454,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                                 "ally_joins": 1,
                                 "ceasefires_scheduled": 0,
                                 "alliances_formed": 1,
+                                "alliances_joined": 2,
+                                "alliances_left": 1,
                             },
                         },
                     }, {}
@@ -1479,6 +1483,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         self.assertEqual(stats["wars_declared"], 2)
         self.assertEqual(stats["ally_joins"], 2)
         self.assertEqual(stats["alliances_formed"], 2)
+        self.assertEqual(stats["alliances_joined"], 4)
+        self.assertEqual(stats["alliances_left"], 2)
 
         # 最終 Tick と Bot 間隔が一致しても最終 Tick 到達後は bot/step を呼ばない
         client_final = FakeClient()
@@ -1536,6 +1542,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "ally_join_prob": 0.30,
                 "ceasefire_prob": 0.10,
                 "alliance_prob": 0.10,
+                "alliance_join_prob": 0.12,
+                "alliance_leave_prob": 0.10,
             },
         )
 
@@ -1546,6 +1554,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "--bot-preset", "chaos",
                 "--ally-join-prob", "0.0",
                 "--secession-prob", "0.5",
+                "--alliance-join-prob", "0.0",
+                "--alliance-leave-prob", "0.25",
             ]
         )
         self.assertEqual(
@@ -1555,8 +1565,29 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "ally_join_prob": 0.0,
                 "ceasefire_prob": 0.10,
                 "alliance_prob": 0.10,
+                "alliance_join_prob": 0.0,
+                "alliance_leave_prob": 0.25,
             },
         )
+
+        # configure_server_bot が同盟参加・離反確率もそのまま送信すること
+        sent_payloads: list[dict[str, object]] = []
+
+        class CaptureClient:
+            def request(self, method, path, payload=None, cookies=None, **kwargs):
+                sent_payloads.append(dict(payload or {}))
+                return {"ok": True}, {}
+
+        ok = sim.configure_server_bot(
+            CaptureClient(),
+            {"seiryokuzu_admin_session": "adm"},
+            override_args,
+            used_seed=42,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(len(sent_payloads), 1)
+        self.assertEqual(sent_payloads[0]["alliance_join_prob"], 0.0)
+        self.assertEqual(sent_payloads[0]["alliance_leave_prob"], 0.25)
 
         # Bot なし (off / auto_only) では既存の既定値を維持すること
         for mode in ("off", "auto_only"):

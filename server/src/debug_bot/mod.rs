@@ -243,10 +243,14 @@ pub async fn run_step_checked(
     }
 
     // 外交変更があった場合は公開外交キャッシュを失効させ、既存イベントで再取得を促す
+    let alliance_changed = strategy_report.alliances_formed > 0
+        || strategy_report.alliances_joined > 0
+        || strategy_report.alliances_left > 0;
     let war_or_ceasefire_changed = strategy_report.wars_declared > 0
         || strategy_report.ally_joins > 0
-        || strategy_report.ceasefires_scheduled > 0;
-    let alliance_changed = strategy_report.alliances_formed > 0;
+        || strategy_report.ceasefires_scheduled > 0
+        || strategy_report.alliances_formed > 0
+        || strategy_report.alliances_joined > 0;
     if war_or_ceasefire_changed || alliance_changed {
         state.invalidate_diplomacy_cache();
         if war_or_ceasefire_changed {
@@ -371,7 +375,10 @@ mod tests {
                 ally_join_prob: 0.0,
                 ceasefire_prob: 0.0,
                 alliance_prob: 0.0,
+                alliance_join_prob: 0.0,
+                alliance_leave_prob: 0.0,
                 diplomacy_interval_steps: 1,
+                step_budget_ms: 1000,
                 ..Default::default()
             },
         );
@@ -754,5 +761,298 @@ mod tests {
             }
         }
         assert!(saw_campaign_changed, "外交変更後に campaign_changed が配信されるべき");
+    }
+
+    async fn setup_multi_faction_state() -> AppState {
+        let pool = db::init_memory_db().await.unwrap();
+        let mut cfg = Config::from_env();
+        cfg.dev_mode = true;
+        cfg.static_dir = PathBuf::new();
+
+        // 100x100 陸地盤面に 4 勢力を配置:
+        //   勢力1: 左上 (x<50, y<50)
+        //   勢力2: 左下 (x<50, y>=50)  ※勢力1と隣接
+        //   勢力3: 右上 (x>=50, y<50)  ※勢力1と隣接
+        //   勢力4: 右下 (x>=50, y>=50) ※勢力2・3と隣接
+        let mut board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+        for y in 0..100 {
+            for x in 0..100 {
+                let fid: u16 = match (x < 50, y < 50) {
+                    (true, true) => 1,
+                    (true, false) => 2,
+                    (false, true) => 3,
+                    (false, false) => 4,
+                };
+                let cell = &mut board.cells[y * 100 + x];
+                cell.faction_id = fid;
+                cell.color_id = fid as u8;
+            }
+        }
+        board.cells[25 * 100 + 25].set_core(true);
+        board.cells[75 * 100 + 25].set_core(true);
+        board.cells[25 * 100 + 75].set_core(true);
+        board.cells[75 * 100 + 75].set_core(true);
+
+        let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+        let season_id = state.current_season_id();
+        for (fid, name) in [(1i64, "王国A"), (2, "帝国B"), (3, "覇権C"), (4, "共和国D")] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, '2026')",
+            )
+            .bind(fid)
+            .bind(season_id)
+            .bind(name)
+            .bind(fid)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', 100, ?, 1, '2026')",
+            )
+            .bind(fid)
+            .bind(format!("u{}", fid))
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+        state
+    }
+
+    #[tokio::test]
+    async fn debug_bot_dynamic_alliance_form_and_join_respects_situation_and_rules() {
+        let state = setup_multi_faction_state().await;
+        let season_id = state.current_season_id();
+
+        // 1 と 2 が共通の敵 3 と交戦中、4 は再加盟クールダウン中
+        {
+            let mut db = state.pool.acquire().await.unwrap();
+            crate::db::wars::declare(&mut db, season_id, 1, 3, "2026")
+                .await
+                .unwrap();
+            crate::db::wars::declare(&mut db, season_id, 2, 3, "2026")
+                .await
+                .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO alliance_cooldowns(season_id, faction_id, remaining_ticks) VALUES (?, 4, 10)",
+        )
+        .bind(season_id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 101,
+                war_declare_prob: 0.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 0.0,
+                alliance_prob: 1.0,
+                alliance_join_prob: 0.0,
+                alliance_leave_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 0,
+                ..Default::default()
+            },
+        );
+
+        let report = run_step(&state).await.expect("alliance form step should succeed");
+        assert_eq!(report.strategy.alliances_formed, 1);
+        assert_eq!(report.strategy.alliances_joined, 0);
+        assert_eq!(report.strategy.alliances_left, 0);
+
+        // クールダウン中の 4 は除外され、共通の敵 3 を持つ 1 と 2 が結成する
+        let members: Vec<i64> = sqlx::query_scalar(
+            "SELECT faction_id FROM alliance_members WHERE season_id = ? ORDER BY faction_id",
+        )
+        .bind(season_id)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(members, vec![1, 2]);
+
+        let kinds: Vec<String> = sqlx::query_scalar(
+            "SELECT kind FROM timelapse_events WHERE season_id = ? ORDER BY id",
+        )
+        .bind(season_id)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        assert!(kinds.contains(&"alliance_formed".to_string()));
+        assert!(kinds.contains(&"alliance_joined".to_string()));
+
+        // クールダウン解除後、4 も 3 と交戦中なら既存同盟へ途中参加する（敵の 3 は参加不可）
+        sqlx::query("DELETE FROM alliance_cooldowns WHERE season_id = ? AND faction_id = 4")
+            .bind(season_id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        {
+            let mut db = state.pool.acquire().await.unwrap();
+            crate::db::wars::declare(&mut db, season_id, 4, 3, "2026")
+                .await
+                .unwrap();
+        }
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 202,
+                war_declare_prob: 0.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 0.0,
+                alliance_prob: 0.0,
+                alliance_join_prob: 1.0,
+                alliance_leave_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 0,
+                ..Default::default()
+            },
+        );
+
+        let report2 = run_step(&state).await.expect("alliance join step should succeed");
+        assert_eq!(report2.strategy.alliances_joined, 1);
+
+        let members2: Vec<i64> = sqlx::query_scalar(
+            "SELECT faction_id FROM alliance_members WHERE season_id = ? ORDER BY faction_id",
+        )
+        .bind(season_id)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(members2, vec![1, 2, 4]);
+    }
+
+    #[tokio::test]
+    async fn debug_bot_dynamic_alliance_leave_applies_cooldown_and_dissolves_empty() {
+        let state = setup_test_state().await;
+        let season_id = state.current_season_id();
+        for (fid, name) in [(1i64, "王国A"), (2i64, "帝国B")] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, '2026')",
+            )
+            .bind(fid)
+            .bind(season_id)
+            .bind(name)
+            .bind(fid)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', 100, ?, 1, '2026')",
+            )
+            .bind(fid)
+            .bind(format!("u{}", fid))
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+
+        // 1 と 2 が同盟中かつ互いにしか隣接していない（拡張詰まり）
+        let aid = sqlx::query("INSERT INTO alliances(season_id, name, color_id) VALUES (?, '旧同盟', 120)")
+            .bind(season_id)
+            .execute(&state.pool)
+            .await
+            .unwrap()
+            .last_insert_rowid();
+        sqlx::query(
+            "INSERT INTO alliance_members(season_id, alliance_id, faction_id, designated)
+             VALUES (?, ?, 1, 1), (?, ?, 2, 0)",
+        )
+        .bind(season_id)
+        .bind(aid)
+        .bind(season_id)
+        .bind(aid)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        let mut ev_rx = state.broadcast_tx.subscribe();
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 303,
+                war_declare_prob: 0.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 0.0,
+                alliance_prob: 1.0,
+                alliance_join_prob: 1.0,
+                alliance_leave_prob: 1.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 0,
+                ..Default::default()
+            },
+        );
+        {
+            let mut rt = state.debug_bot.lock();
+            rt.personalities.insert(1, profile::BotPersonality::Aggressive);
+            rt.personalities.insert(2, profile::BotPersonality::Defensive);
+        }
+
+        // 1 ステップ目: 拡張詰まりの Aggressive (1) が離反し、同ステップでの即再加盟は起きない
+        let rep1 = run_step(&state).await.expect("leave step 1 should succeed");
+        assert_eq!(rep1.strategy.alliances_left, 1);
+        assert_eq!(rep1.strategy.alliances_joined, 0);
+        assert_eq!(rep1.strategy.alliances_formed, 0);
+
+        let remaining: Vec<i64> = sqlx::query_scalar(
+            "SELECT faction_id FROM alliance_members WHERE alliance_id = ? ORDER BY faction_id",
+        )
+        .bind(aid)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining, vec![2]);
+
+        let expected_cd = i64::from(state.current_game_rules().alliance_rejoin_cooldown_ticks);
+        if expected_cd > 0 {
+            let cd: Option<i64> = sqlx::query_scalar(
+                "SELECT remaining_ticks FROM alliance_cooldowns WHERE season_id = ? AND faction_id = 1",
+            )
+            .bind(season_id)
+            .fetch_optional(&state.pool)
+            .await
+            .unwrap();
+            assert_eq!(cd, Some(expected_cd));
+        }
+
+        let mut saw_alliance_changed = false;
+        while let Ok(frame) = ev_rx.try_recv() {
+            if String::from_utf8_lossy(&frame).contains("alliance_changed") {
+                saw_alliance_changed = true;
+            }
+        }
+        assert!(saw_alliance_changed, "離反後に alliance_changed が配信されるべき");
+
+        // 2 ステップ目: 単独残存となった 2 も脱退し、空になった同盟が解散される
+        let rep2 = run_step(&state).await.expect("leave step 2 should succeed");
+        assert_eq!(rep2.strategy.alliances_left, 1);
+        let alliance_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM alliances WHERE season_id = ?")
+            .bind(season_id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(alliance_count, 0);
+
+        let kinds: Vec<String> = sqlx::query_scalar(
+            "SELECT kind FROM timelapse_events WHERE season_id = ? ORDER BY id",
+        )
+        .bind(season_id)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        assert!(kinds.contains(&"alliance_left".to_string()));
+        assert!(kinds.contains(&"alliance_dissolved".to_string()));
     }
 }

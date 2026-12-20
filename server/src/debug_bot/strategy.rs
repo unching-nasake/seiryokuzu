@@ -88,6 +88,8 @@ pub struct StrategyStepReport {
     pub ally_joins: usize,
     pub ceasefires_scheduled: usize,
     pub alliances_formed: usize,
+    pub alliances_joined: usize,
+    pub alliances_left: usize,
 }
 
 const BOT_ALLIANCE_NAMES: &[&str] = &[
@@ -335,18 +337,21 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         }
     }
 
-    // 既存同盟・所属マップ
+    // 既存同盟・所属マップ（決定論のため BTreeMap を使用）
     let ally_rows = sqlx::query(
         "SELECT a.id, a.name, a.color_id, m.faction_id
          FROM alliances a
          JOIN alliance_members m ON m.alliance_id = a.id
-         WHERE a.season_id = ?",
+         WHERE a.season_id = ?
+         ORDER BY a.id ASC, m.designated DESC, m.id ASC",
     )
     .bind(season_id)
     .fetch_all(&mut *tx)
     .await?;
     let mut alliance_of: HashMap<i64, i64> = HashMap::new();
-    let mut existing_alliance_ids: HashSet<i64> = HashSet::new();
+    let mut alliance_members_map: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+    let mut alliance_names: HashMap<i64, String> = HashMap::new();
+    let mut alliance_colors: HashMap<i64, i64> = HashMap::new();
     let mut used_alliance_names: HashSet<String> = HashSet::new();
     let mut used_alliance_colors: HashSet<i64> = HashSet::new();
     for r in ally_rows {
@@ -354,10 +359,24 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         let aname: String = r.get("name");
         let acolor: i64 = r.get("color_id");
         let fid: i64 = r.get("faction_id");
-        existing_alliance_ids.insert(aid);
+        alliance_members_map.entry(aid).or_default().push(fid);
+        alliance_names.entry(aid).or_insert_with(|| aname.clone());
+        alliance_colors.entry(aid).or_insert(acolor);
         used_alliance_names.insert(aname);
         used_alliance_colors.insert(acolor);
         alliance_of.insert(fid, aid);
+    }
+
+    // 同盟再加盟クールダウン中の勢力
+    let cooldown_rows = sqlx::query(
+        "SELECT faction_id FROM alliance_cooldowns WHERE season_id = ? AND remaining_ticks > 0",
+    )
+    .bind(season_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut alliance_cooldown_fids: HashSet<i64> = HashSet::with_capacity(cooldown_rows.len());
+    for r in cooldown_rows {
+        alliance_cooldown_fids.insert(r.get("faction_id"));
     }
 
     // 既存戦争・停戦期間
@@ -519,61 +538,633 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         }
     }
 
-    // 4. 新規同盟結成（未加盟の非交戦 2 勢力）
+    // 状況判断用ヘルパ（最新 active_wars を反映）
+    let mut enemies_by_fid: HashMap<i64, HashSet<i64>> = HashMap::new();
+    for &(a, b) in &active_wars {
+        enemies_by_fid.entry(a).or_default().insert(b);
+        enemies_by_fid.entry(b).or_default().insert(a);
+    }
+    let total_territory: usize = alive_fids
+        .iter()
+        .map(|&fid| {
+            u16::try_from(fid)
+                .ok()
+                .and_then(|u| summary.territory.get(&u).copied())
+                .unwrap_or(0)
+        })
+        .sum();
+    let avg_territory = if alive_fids.is_empty() {
+        0.0
+    } else {
+        (total_territory as f64) / (alive_fids.len() as f64)
+    };
+    let territory_of = |fid: i64| -> usize {
+        u16::try_from(fid)
+            .ok()
+            .and_then(|u| summary.territory.get(&u).copied())
+            .unwrap_or(0)
+    };
+    let is_adjacent = |a: i64, b: i64| -> bool {
+        match (u16::try_from(a), u16::try_from(b)) {
+            (Ok(au), Ok(bu)) => summary
+                .adjacent_factions
+                .get(&au)
+                .is_some_and(|s| s.contains(&bu)),
+            _ => false,
+        }
+    };
+    let is_core_threatened = |fid: i64| -> bool {
+        u16::try_from(fid).ok().is_some_and(|fu| {
+            summary.core_threatened_by.get(&fu).is_some_and(|set| {
+                set.iter()
+                    .any(|&tfid| active_wars.contains(&war_pair(fid, i64::from(tfid))))
+            })
+        })
+    };
+
+    let rules = state.current_game_rules();
+    let ev_tick = i64::from(state.current_tick_number());
+    let mut left_this_step: HashSet<i64> = HashSet::new();
+
+    // 4. 同盟離反・脱退（状況判断ベース）
+    if config.alliance_leave_prob > 0.0
+        && !alliance_of.is_empty()
+        && rng.next_f64() < config.alliance_leave_prob
+    {
+        let mut leave_candidates: Vec<(i64, i64, f64)> = Vec::new();
+        for &fid in &alive_fids {
+            let Some(&aid) = alliance_of.get(&fid) else {
+                continue;
+            };
+            let Some(members) = alliance_members_map.get(&aid) else {
+                continue;
+            };
+            let personality = personalities
+                .get(&fid)
+                .copied()
+                .unwrap_or(BotPersonality::Expansionist);
+            let my_terr = territory_of(fid);
+            let alliance_terr: usize = members.iter().map(|&m| territory_of(m)).sum();
+            let other_members: Vec<i64> = members.iter().copied().filter(|&m| m != fid).collect();
+
+            let mut score = 0.0f64;
+
+            if other_members.is_empty() {
+                // 1 勢力だけ残った空洞化同盟は解散・再編を促す
+                score += 4.0;
+            } else {
+                // 周囲の隣接勢力がすべて同盟国で拡張先がない場合（拡張詰まり）
+                let adj_non_allies = u16::try_from(fid)
+                    .ok()
+                    .and_then(|fu| summary.adjacent_factions.get(&fu))
+                    .map(|adjs| {
+                        adjs.iter()
+                            .filter(|&&nf| {
+                                let nfid = i64::from(nf);
+                                faction_names.contains_key(&nfid)
+                                    && alliance_of.get(&nfid) != Some(&aid)
+                            })
+                            .count()
+                    })
+                    .unwrap_or(0);
+                let adj_allies = other_members.iter().filter(|&&m| is_adjacent(fid, m)).count();
+
+                if adj_allies > 0 && adj_non_allies == 0 {
+                    score += match personality {
+                        BotPersonality::Aggressive => 3.8,
+                        BotPersonality::Opportunist => 3.0,
+                        BotPersonality::Expansionist => 1.5,
+                        BotPersonality::Defensive => 0.0,
+                    };
+                }
+
+                // 自国が同盟内で圧倒的な覇権を握った場合（単独行動への転向）
+                if alliance_terr > 0
+                    && (my_terr as f64) / (alliance_terr as f64) >= 0.65
+                    && (my_terr as f64) >= avg_territory
+                {
+                    score += match personality {
+                        BotPersonality::Aggressive => 2.5,
+                        BotPersonality::Opportunist => 2.0,
+                        BotPersonality::Expansionist => 0.8,
+                        BotPersonality::Defensive => 0.0,
+                    };
+                }
+
+                // 共通の敵と共闘中か確認
+                let my_enemies = enemies_by_fid.get(&fid);
+                let shared_enemy_allies = my_enemies
+                    .map(|es| {
+                        other_members
+                            .iter()
+                            .filter(|&&m| {
+                                enemies_by_fid
+                                    .get(&m)
+                                    .is_some_and(|mes| !mes.is_disjoint(es))
+                            })
+                            .count()
+                    })
+                    .unwrap_or(0);
+
+                // 交戦中・中核危機で同盟国の助けが得られていない場合（沈む船・孤立からの見切り）
+                let in_war = my_enemies.is_some_and(|es| !es.is_empty());
+                let threatened = is_core_threatened(fid);
+                if (in_war || threatened) && shared_enemy_allies == 0 {
+                    score += match personality {
+                        BotPersonality::Opportunist => 3.2,
+                        BotPersonality::Aggressive => 1.6,
+                        BotPersonality::Expansionist => 0.8,
+                        BotPersonality::Defensive => -1.5,
+                    };
+                } else if shared_enemy_allies > 0 {
+                    // 共闘中は結束が強く離反しにくい
+                    score -= 3.0;
+                }
+
+                // 地理的に孤立しており共通の敵もいない（同盟メリットが薄い）
+                if adj_allies == 0 && shared_enemy_allies == 0 {
+                    score += match personality {
+                        BotPersonality::Opportunist | BotPersonality::Aggressive => 2.0,
+                        BotPersonality::Expansionist => 1.2,
+                        BotPersonality::Defensive => 0.4,
+                    };
+                }
+
+                // 防衛型で弱小・脅威下なら同盟に留まりやすい
+                if personality == BotPersonality::Defensive
+                    && (threatened || (my_terr as f64) < avg_territory)
+                {
+                    score -= 2.5;
+                }
+            }
+
+            if score > 0.5 {
+                let jitter = rng.next_f64() * 0.75;
+                leave_candidates.push((fid, aid, score + jitter));
+            }
+        }
+
+        if !leave_candidates.is_empty() {
+            leave_candidates
+                .sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+            let pick_pool = leave_candidates.len().min(4);
+            let (fid, aid, _) = leave_candidates[rng.gen_range(pick_pool)];
+            let aname = alliance_names.get(&aid).cloned().unwrap_or_default();
+            let fname = faction_names.get(&fid).cloned().unwrap_or_default();
+
+            if rules.alliance_rejoin_cooldown_ticks > 0 {
+                sqlx::query(
+                    "INSERT OR REPLACE INTO alliance_cooldowns(season_id, faction_id, remaining_ticks)
+                     VALUES (?, ?, ?)",
+                )
+                .bind(season_id)
+                .bind(fid)
+                .bind(rules.alliance_rejoin_cooldown_ticks)
+                .execute(&mut *tx)
+                .await?;
+                alliance_cooldown_fids.insert(fid);
+            }
+
+            let del = sqlx::query(
+                "DELETE FROM alliance_members WHERE alliance_id = ? AND faction_id = ?",
+            )
+            .bind(aid)
+            .bind(fid)
+            .execute(&mut *tx)
+            .await?;
+
+            if del.rows_affected() > 0 {
+                let left_payload = serde_json::json!({
+                    "alliance_id": aid,
+                    "name": aname,
+                    "faction_id": fid,
+                    "reason": "leave",
+                });
+                let _ = crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                    &mut *tx,
+                    season_id,
+                    ev_tick,
+                    "alliance_left",
+                    Some(fid),
+                    None,
+                    &left_payload,
+                    &now,
+                )
+                .await;
+
+                let successor: Option<i64> = sqlx::query_scalar(
+                    "SELECT faction_id FROM alliance_members WHERE alliance_id = ? ORDER BY designated DESC, id LIMIT 1",
+                )
+                .bind(aid)
+                .fetch_optional(&mut *tx)
+                .await?;
+
+                if successor.is_none() {
+                    let disband_payload = serde_json::json!({
+                        "alliance_id": aid,
+                        "name": aname,
+                    });
+                    let _ = crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                        &mut *tx,
+                        season_id,
+                        ev_tick,
+                        "alliance_dissolved",
+                        Some(fid),
+                        None,
+                        &disband_payload,
+                        &now,
+                    )
+                    .await;
+                    alliance_members_map.remove(&aid);
+                    if let Some(old_name) = alliance_names.remove(&aid) {
+                        used_alliance_names.remove(&old_name);
+                    }
+                    if let Some(old_color) = alliance_colors.remove(&aid) {
+                        used_alliance_colors.remove(&old_color);
+                    }
+                } else if let Some(members) = alliance_members_map.get_mut(&aid) {
+                    members.retain(|&m| m != fid);
+                }
+
+                let _ = sqlx::query(
+                    "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                     VALUES (?, 0, 0, 'システム', ?, 0, 'diplomacy', ?, 0, ?)",
+                )
+                .bind(season_id)
+                .bind(fid)
+                .bind(format!("{} が同盟「{}」から脱退した", fname, aname))
+                .bind(&now)
+                .execute(&mut *tx)
+                .await;
+
+                alliance_of.remove(&fid);
+                left_this_step.insert(fid);
+                report.alliances_left += 1;
+            }
+        }
+    }
+
+    // 5. 新規同盟結成（状況判断ベース: 未加盟・非クールダウン・非交戦の 2 勢力）
     let max_alliances_ok = config
         .max_alliances
-        .is_none_or(|limit| existing_alliance_ids.len() < limit);
-    let alliance_max_members = state.current_game_rules().alliance_max_members;
+        .is_none_or(|limit| alliance_members_map.len() < limit);
+    let alliance_max_members = rules.alliance_max_members;
     if config.alliance_prob > 0.0
         && max_alliances_ok
         && (alliance_max_members == 0 || alliance_max_members >= 2)
         && rng.next_f64() < config.alliance_prob
     {
-        let mut free: Vec<i64> = alive_fids
+        let free: Vec<i64> = alive_fids
             .iter()
             .copied()
-            .filter(|fid| !alliance_of.contains_key(fid))
+            .filter(|fid| {
+                !alliance_of.contains_key(fid)
+                    && !alliance_cooldown_fids.contains(fid)
+                    && !left_this_step.contains(fid)
+            })
             .collect();
-        rng.shuffle(&mut free);
-        'pair_search: for i in 0..free.len() {
+
+        let mut pair_candidates: Vec<(i64, i64, f64)> = Vec::new();
+        for i in 0..free.len() {
             for j in (i + 1)..free.len() {
                 let fa = free[i];
                 let fb = free[j];
                 if active_wars.contains(&war_pair(fa, fb)) {
                     continue;
                 }
-                let aname = BOT_ALLIANCE_NAMES
-                    .iter()
-                    .find(|&&n| !used_alliance_names.contains(n))
-                    .map(|&s| s.to_string())
-                    .unwrap_or_else(|| format!("新同盟{}", existing_alliance_ids.len() + 1));
-                let acolor = (100i64..256)
-                    .find(|c| !used_alliance_colors.contains(c))
-                    .unwrap_or(100);
-                let aid = sqlx::query(
-                    "INSERT INTO alliances(season_id, name, color_id) VALUES (?, ?, ?)",
+                let mut score = 0.5f64;
+
+                // 共通の敵と交戦中（反覇権・共同戦線）
+                if let (Some(ea), Some(eb)) = (enemies_by_fid.get(&fa), enemies_by_fid.get(&fb)) {
+                    let shared = ea.intersection(eb).count();
+                    score += (shared as f64) * 5.0;
+                }
+
+                // 共通の隣接大国（平均以上の領土を持つ隣国）に挟まれている
+                if let (Ok(au), Ok(bu)) = (u16::try_from(fa), u16::try_from(fb)) {
+                    if let (Some(adja), Some(adjb)) = (
+                        summary.adjacent_factions.get(&au),
+                        summary.adjacent_factions.get(&bu),
+                    ) {
+                        let shared_big_neighbor = adja.intersection(adjb).any(|&nu| {
+                            let nfid = i64::from(nu);
+                            nfid != fa
+                                && nfid != fb
+                                && (territory_of(nfid) as f64) >= avg_territory * 1.2
+                        });
+                        if shared_big_neighbor {
+                            score += 3.0;
+                        }
+                    }
+                }
+
+                // 互いに隣接していれば防衛連携しやすい
+                if is_adjacent(fa, fb) {
+                    score += 1.5;
+                }
+
+                // 中核危機または弱小勢力は同盟を求めやすい
+                if is_core_threatened(fa) || is_core_threatened(fb) {
+                    score += 1.5;
+                }
+                if (territory_of(fa) as f64) < avg_territory
+                    && (territory_of(fb) as f64) < avg_territory
+                {
+                    score += 1.2;
+                }
+
+                for fid in [fa, fb] {
+                    let p = personalities
+                        .get(&fid)
+                        .copied()
+                        .unwrap_or(BotPersonality::Expansionist);
+                    score += match p {
+                        BotPersonality::Defensive => 1.2,
+                        BotPersonality::Expansionist => 0.6,
+                        BotPersonality::Opportunist => 0.4,
+                        BotPersonality::Aggressive => -0.5,
+                    };
+                }
+
+                let jitter = rng.next_f64() * 0.75;
+                pair_candidates.push((fa, fb, score + jitter));
+            }
+        }
+
+        if !pair_candidates.is_empty() {
+            pair_candidates
+                .sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+            let pick_pool = pair_candidates.len().min(4);
+            let (fa, fb, _) = pair_candidates[rng.gen_range(pick_pool)];
+
+            let aname = BOT_ALLIANCE_NAMES
+                .iter()
+                .find(|&&n| !used_alliance_names.contains(n))
+                .map(|&s| s.to_string())
+                .unwrap_or_else(|| {
+                    let mut seq = alliance_members_map.len() + 1;
+                    loop {
+                        let cand = format!("新同盟{seq}");
+                        if !used_alliance_names.contains(&cand) {
+                            break cand;
+                        }
+                        seq += 1;
+                    }
+                });
+            let acolor = (100i64..256)
+                .chain(0i64..100)
+                .find(|c| !used_alliance_colors.contains(c));
+
+            if let Some(acolor) = acolor {
+                let res = sqlx::query(
+                    "INSERT OR IGNORE INTO alliances(season_id, name, color_id) VALUES (?, ?, ?)",
                 )
                 .bind(season_id)
                 .bind(&aname)
                 .bind(acolor)
                 .execute(&mut *tx)
-                .await?
-                .last_insert_rowid();
-                sqlx::query(
-                    "INSERT INTO alliance_members(season_id, alliance_id, faction_id, designated)
-                     VALUES (?, ?, ?, 1), (?, ?, ?, 0)",
-                )
+                .await?;
+                if res.rows_affected() > 0 {
+                    let aid = res.last_insert_rowid();
+                    sqlx::query(
+                        "INSERT INTO alliance_members(season_id, alliance_id, faction_id, designated)
+                         VALUES (?, ?, ?, 1), (?, ?, ?, 0)",
+                    )
+                    .bind(season_id)
+                    .bind(aid)
+                    .bind(fa)
+                    .bind(season_id)
+                    .bind(aid)
+                    .bind(fb)
+                    .execute(&mut *tx)
+                    .await?;
+                    crate::db::wars::merge_related(&mut *tx, season_id, Some(&now), Some(aid))
+                        .await?;
+                    for fid in [fa, fb] {
+                        sqlx::query(
+                            "DELETE FROM alliance_invites WHERE season_id = ? AND faction_id = ?",
+                        )
+                        .bind(season_id)
+                        .bind(fid)
+                        .execute(&mut *tx)
+                        .await?;
+                        sqlx::query(
+                            "DELETE FROM alliance_requests WHERE season_id = ? AND faction_id = ?",
+                        )
+                        .bind(season_id)
+                        .bind(fid)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+
+                    let formed_payload = serde_json::json!({
+                        "alliance_id": aid,
+                        "name": aname,
+                        "color_id": acolor,
+                        "founder_id": fa,
+                    });
+                    let _ = crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                        &mut *tx,
+                        season_id,
+                        ev_tick,
+                        "alliance_formed",
+                        Some(fa),
+                        None,
+                        &formed_payload,
+                        &now,
+                    )
+                    .await;
+                    let joined_payload = serde_json::json!({
+                        "alliance_id": aid,
+                        "name": aname,
+                        "faction_id": fb,
+                    });
+                    let _ = crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                        &mut *tx,
+                        season_id,
+                        ev_tick,
+                        "alliance_joined",
+                        Some(fb),
+                        None,
+                        &joined_payload,
+                        &now,
+                    )
+                    .await;
+
+                    let fa_name = faction_names.get(&fa).cloned().unwrap_or_default();
+                    let fb_name = faction_names.get(&fb).cloned().unwrap_or_default();
+                    let _ = sqlx::query(
+                        "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                         VALUES (?, 0, 0, 'システム', ?, ?, 'diplomacy', ?, 0, ?)",
+                    )
+                    .bind(season_id)
+                    .bind(fa)
+                    .bind(fb)
+                    .bind(format!("{} と {} が同盟「{}」を結成した", fa_name, fb_name, aname))
+                    .bind(&now)
+                    .execute(&mut *tx)
+                    .await;
+
+                    alliance_of.insert(fa, aid);
+                    alliance_of.insert(fb, aid);
+                    alliance_members_map.insert(aid, vec![fa, fb]);
+                    alliance_names.insert(aid, aname.clone());
+                    alliance_colors.insert(aid, acolor);
+                    used_alliance_names.insert(aname);
+                    used_alliance_colors.insert(acolor);
+                    report.alliances_formed += 1;
+                }
+            }
+        }
+    }
+
+    // 6. 既存同盟への途中参加（状況判断ベース）
+    if config.alliance_join_prob > 0.0
+        && !alliance_members_map.is_empty()
+        && rng.next_f64() < config.alliance_join_prob
+    {
+        let free: Vec<i64> = alive_fids
+            .iter()
+            .copied()
+            .filter(|fid| {
+                !alliance_of.contains_key(fid)
+                    && !alliance_cooldown_fids.contains(fid)
+                    && !left_this_step.contains(fid)
+            })
+            .collect();
+
+        let mut join_candidates: Vec<(i64, i64, f64)> = Vec::new();
+        for &fid in &free {
+            let my_terr = territory_of(fid);
+            let my_enemies = enemies_by_fid.get(&fid);
+            let threatened = is_core_threatened(fid);
+            let personality = personalities
+                .get(&fid)
+                .copied()
+                .unwrap_or(BotPersonality::Expansionist);
+
+            for (&aid, members) in &alliance_members_map {
+                if alliance_max_members > 0 && members.len() >= usize::from(alliance_max_members) {
+                    continue;
+                }
+                // 交戦相手が加盟している同盟には参加不可（正規ルール準拠）
+                if members
+                    .iter()
+                    .any(|&m| active_wars.contains(&war_pair(fid, m)))
+                {
+                    continue;
+                }
+
+                let mut score = 0.0f64;
+
+                // 共通の敵と戦っている同盟メンバー数
+                if let Some(es) = my_enemies {
+                    let shared_enemy_members = members
+                        .iter()
+                        .filter(|&&m| {
+                            enemies_by_fid
+                                .get(&m)
+                                .is_some_and(|mes| !mes.is_disjoint(es))
+                        })
+                        .count();
+                    score += (shared_enemy_members as f64) * 5.0;
+                }
+
+                // 盤面上で隣接している同盟メンバー
+                let adj_members = members.iter().filter(|&&m| is_adjacent(fid, m)).count();
+                if adj_members > 0 {
+                    score += 2.0 + ((adj_members - 1).min(2) as f64) * 0.6;
+                }
+
+                // 同盟の後ろ盾効果（特に弱小・中核危機時）
+                let alliance_terr: usize = members.iter().map(|&m| territory_of(m)).sum();
+                let strong_backing =
+                    alliance_terr > my_terr && (alliance_terr as f64) >= avg_territory * 1.5;
+                if strong_backing && (threatened || (my_terr as f64) < avg_territory) {
+                    score += 2.5;
+                } else if strong_backing {
+                    score += 0.8;
+                }
+
+                score += match personality {
+                    BotPersonality::Defensive => 1.5,
+                    BotPersonality::Expansionist => 0.8,
+                    BotPersonality::Opportunist => {
+                        if strong_backing {
+                            1.2
+                        } else {
+                            -0.5
+                        }
+                    }
+                    BotPersonality::Aggressive => -0.8,
+                };
+
+                if score > 0.5 {
+                    let jitter = rng.next_f64() * 0.75;
+                    join_candidates.push((fid, aid, score + jitter));
+                }
+            }
+        }
+
+        if !join_candidates.is_empty() {
+            join_candidates
+                .sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+            let pick_pool = join_candidates.len().min(4);
+            let (fid, aid, _) = join_candidates[rng.gen_range(pick_pool)];
+
+            sqlx::query(
+                "INSERT INTO alliance_members(season_id, alliance_id, faction_id) VALUES (?, ?, ?)",
+            )
+            .bind(season_id)
+            .bind(aid)
+            .bind(fid)
+            .execute(&mut *tx)
+            .await?;
+            crate::db::wars::merge_related(&mut *tx, season_id, Some(&now), Some(aid)).await?;
+            sqlx::query("DELETE FROM alliance_invites WHERE season_id = ? AND faction_id = ?")
                 .bind(season_id)
-                .bind(aid)
-                .bind(fa)
-                .bind(season_id)
-                .bind(aid)
-                .bind(fb)
+                .bind(fid)
                 .execute(&mut *tx)
                 .await?;
-                report.alliances_formed += 1;
-                break 'pair_search;
-            }
+            sqlx::query("DELETE FROM alliance_requests WHERE season_id = ? AND faction_id = ?")
+                .bind(season_id)
+                .bind(fid)
+                .execute(&mut *tx)
+                .await?;
+
+            let aname = alliance_names.get(&aid).cloned().unwrap_or_default();
+            let fname = faction_names.get(&fid).cloned().unwrap_or_default();
+            let join_payload = serde_json::json!({
+                "alliance_id": aid,
+                "name": aname,
+                "faction_id": fid,
+            });
+            let _ = crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                &mut *tx,
+                season_id,
+                ev_tick,
+                "alliance_joined",
+                Some(fid),
+                None,
+                &join_payload,
+                &now,
+            )
+            .await;
+
+            let _ = sqlx::query(
+                "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                 VALUES (?, 0, 0, 'システム', ?, 0, 'diplomacy', ?, 0, ?)",
+            )
+            .bind(season_id)
+            .bind(fid)
+            .bind(format!("{} が同盟「{}」に加盟した", fname, aname))
+            .bind(&now)
+            .execute(&mut *tx)
+            .await;
+
+            alliance_of.insert(fid, aid);
+            alliance_members_map.entry(aid).or_default().push(fid);
+            report.alliances_joined += 1;
         }
     }
 
