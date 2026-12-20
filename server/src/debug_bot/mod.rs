@@ -1,0 +1,263 @@
+//! `dev_mode` 限定のサーバー内戦略・戦術デバッグ Bot。
+//!
+//! 本番 (`SEIRYOKUZU_DEVMODE=0`) ではエンドポイント自体が登録されず、
+//! DB スキーマ・プロトコル・本番 tick パイプラインに影響しない。
+
+pub mod profile;
+pub mod strategy;
+
+use profile::{DebugBotConfig, DebugBotMode};
+use serde::Serialize;
+use sqlx::Row;
+use std::collections::HashSet;
+use std::time::Instant;
+use strategy::{apply_auto_paint_strategy_updates, run_dynamic_diplomacy_step, BoardSummary, StrategyStepReport};
+
+use crate::state::AppState;
+
+/// `POST /api/admin/debug/bot/step` の実行結果サマリ
+#[derive(Default, Debug, Serialize)]
+pub struct DebugBotStepReport {
+    pub mode: DebugBotMode,
+    pub step: u64,
+    pub strategy: StrategyStepReport,
+    pub tactical_actions: usize,
+    pub elapsed_ms: u64,
+}
+
+/// 1 ステップ分の戦略・外交（および Phase 3 で戦術塗り）を実行する。
+pub async fn run_step(state: &AppState) -> Result<DebugBotStepReport, String> {
+    let started = Instant::now();
+    let (config, mut rng, mut personalities, step) = {
+        let mut rt = state.debug_bot.lock();
+        if !rt.config.mode.strategy_enabled() {
+            return Ok(DebugBotStepReport {
+                mode: rt.config.mode,
+                step: rt.step_count,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                ..Default::default()
+            });
+        }
+        rt.step_count = rt.step_count.saturating_add(1);
+        (
+            rt.config.clone(),
+            rt.rng.clone(),
+            rt.personalities.clone(),
+            rt.step_count,
+        )
+    };
+
+    let _action_guard = state.action_mutex.lock().await;
+    let season_id = state.current_season_id();
+    let max_ap = state.current_ap_config().max_ap as i64;
+
+    // 盤面の 1 パス軽量要約（read ロックは即解放する）
+    let summary = {
+        let board = state.board.read();
+        BoardSummary::from_board(&board)
+    };
+
+    // 生存勢力すべてに決定論的な性格プロファイルを割り当て
+    let mut alive_fids: Vec<i64> = summary.territory.keys().map(|&f| i64::from(f)).collect();
+    alive_fids.sort_unstable();
+    for fid in alive_fids {
+        personalities.entry(fid).or_insert_with(|| {
+            profile::BotPersonality::from_index(rng.gen_range(4))
+        });
+    }
+
+    let mut strategy_report = StrategyStepReport::default();
+    let mut tx = crate::db::begin_immediate(&state.pool)
+        .await
+        .map_err(|e| format!("debug_bot TX開始失敗: {}", e))?;
+
+    if config.mode.diplomacy_enabled() && step % config.diplomacy_interval_steps == 0 {
+        run_dynamic_diplomacy_step(
+            state,
+            &mut tx,
+            season_id,
+            &summary,
+            &config,
+            &personalities,
+            &mut rng,
+            &mut strategy_report,
+        )
+        .await
+        .map_err(|e| format!("debug_bot 外交ステップ失敗: {}", e))?;
+    }
+
+    // 最新の戦争一覧を読んで自動塗り方針を切り替え
+    let war_rows = sqlx::query(
+        "SELECT faction_a, faction_b FROM diplomacy_wars WHERE season_id = ?",
+    )
+    .bind(season_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| format!("debug_bot 戦争取得失敗: {}", e))?;
+    let mut active_wars: HashSet<(i64, i64)> = HashSet::with_capacity(war_rows.len());
+    for r in war_rows {
+        let a: i64 = r.get("faction_a");
+        let b: i64 = r.get("faction_b");
+        active_wars.insert((a.min(b), a.max(b)));
+    }
+
+    strategy_report.strategy_updates = apply_auto_paint_strategy_updates(
+        &mut tx,
+        &summary,
+        &personalities,
+        &active_wars,
+        max_ap,
+        &mut rng,
+    )
+    .await
+    .map_err(|e| format!("debug_bot 自動塗り方針更新失敗: {}", e))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| format!("debug_bot TXコミット失敗: {}", e))?;
+
+    // 外交変更があった場合は公開外交キャッシュを無効化
+    if strategy_report.wars_declared > 0
+        || strategy_report.ally_joins > 0
+        || strategy_report.ceasefires_scheduled > 0
+        || strategy_report.alliances_formed > 0
+    {
+        state.invalidate_diplomacy_cache();
+    }
+
+    // 乱数・性格マップを書き戻す
+    {
+        let mut rt = state.debug_bot.lock();
+        rt.rng = rng;
+        rt.personalities = personalities;
+    }
+
+    Ok(DebugBotStepReport {
+        mode: config.mode,
+        step,
+        strategy: strategy_report,
+        tactical_actions: 0,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+pub fn update_config(state: &AppState, config: DebugBotConfig) -> DebugBotConfig {
+    let mut rt = state.debug_bot.lock();
+    rt.configure(config);
+    rt.config.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::Board;
+    use crate::config::Config;
+    use crate::db;
+    use crate::map_gen::MapGenParams;
+    use std::path::PathBuf;
+
+    async fn setup_test_state() -> AppState {
+        let pool = db::init_memory_db().await.unwrap();
+        let mut cfg = Config::from_env();
+        cfg.dev_mode = true;
+        cfg.static_dir = PathBuf::new();
+
+        // 100x100 陸地盤面で勢力 1 (左半分) と勢力 2 (右半分) を隣接配置
+        let mut board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+        for y in 0..100 {
+            for x in 0..100 {
+                let cell = &mut board.cells[y * 100 + x];
+                if x < 50 {
+                    cell.faction_id = 1;
+                    cell.color_id = 1;
+                    if x == 49 && y == 50 {
+                        cell.set_core(true);
+                    }
+                } else {
+                    cell.faction_id = 2;
+                    cell.color_id = 2;
+                    if x == 52 && y == 50 {
+                        cell.set_core(true);
+                    }
+                }
+            }
+        }
+        AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1)
+    }
+
+    #[tokio::test]
+    async fn debug_bot_strategy_updates_auto_paint_and_declares_war() {
+        let state = setup_test_state().await;
+        let season_id = state.current_season_id();
+        for (fid, name) in [(1i64, "王国A"), (2i64, "帝国B")] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, '2026')",
+            )
+            .bind(fid)
+            .bind(season_id)
+            .bind(name)
+            .bind(fid)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', 100, ?, 1, '2026')",
+            )
+            .bind(fid)
+            .bind(format!("u{}", fid))
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at, joined_tick, joined_gen)
+                 VALUES (?, ?, 0, '2026', 0, 0)",
+            )
+            .bind(fid)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 42,
+                war_declare_prob: 1.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 0.0,
+                alliance_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                ..Default::default()
+            },
+        );
+
+        let report = run_step(&state).await.expect("bot step should succeed");
+        assert_eq!(report.mode, DebugBotMode::Full);
+        assert_eq!(report.step, 1);
+        assert_eq!(report.strategy.wars_declared, 1);
+        assert!(report.strategy.strategy_updates >= 1);
+
+        let war_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = ?")
+            .bind(season_id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(war_count, 1);
+
+        // 勢力1は中核が (4,5) で敵 (5,5) に隣接しているため defend、勢力2は invade または targeted に切り替わる
+        let strategies: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT id, auto_paint_mode, auto_paint_strategy FROM users ORDER BY id",
+        )
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(strategies[0].2, "defend");
+        assert!(strategies[1].2 == "invade" || strategies[1].1 == "targeted");
+    }
+}

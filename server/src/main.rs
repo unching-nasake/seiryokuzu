@@ -3,6 +3,7 @@ mod auth;
 mod board;
 mod config;
 mod db;
+mod debug_bot;
 mod map_gen;
 mod palette;
 mod protocol;

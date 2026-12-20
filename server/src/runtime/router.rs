@@ -129,11 +129,13 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/logs", get(api::admin_get_logs))
         .route("/ws", get(ws::ws_handler));
 
-    // 開発用デバッグ勢力生成・代理ログインは dev_mode 有効時のみ登録する
+    // 開発用デバッグ勢力生成・代理ログイン・Bot制御は dev_mode 有効時のみ登録する
     if state.config.dev_mode {
         api_router = api_router
             .route("/api/admin/debug/seed_factions", post(api::admin_debug_seed_factions))
-            .route("/api/admin/debug/impersonate", post(api::admin_debug_impersonate));
+            .route("/api/admin/debug/impersonate", post(api::admin_debug_impersonate))
+            .route("/api/admin/debug/bot/config", post(api::admin_debug_bot_config))
+            .route("/api/admin/debug/bot/step", post(api::admin_debug_bot_step));
     }
 
     // 未定義の /api/* パスが静的ファイルフォールバック(index.html)に流れないよう 404 JSON を返す

@@ -1,0 +1,581 @@
+//! デバッグ Bot の戦略層（盤面 1 パス要約・自動塗り方針切替・動的ランダム外交）。
+
+use super::profile::{BotPersonality, BotRng, DebugBotConfig};
+use crate::board::Board;
+use crate::state::AppState;
+use serde::Serialize;
+use sqlx::{Row, SqliteConnection};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// 1 パスの盤面走査で構築する勢力別軽量サマリ
+#[derive(Default, Debug)]
+pub(crate) struct BoardSummary {
+    pub width: usize,
+    pub height: usize,
+    pub territory: HashMap<u16, usize>,
+    pub cores: HashMap<u16, Vec<(u16, u16)>>,
+    /// 盤面上で隣接している勢力ペア（双方向で登録）
+    pub adjacent_factions: HashMap<u16, BTreeSet<u16>>,
+    /// 自国中核の近傍（4近傍）に敵領土がある勢力集合
+    pub core_threatened_by: HashMap<u16, BTreeSet<u16>>,
+}
+
+impl BoardSummary {
+    /// 盤面全体を 1 パス O(W*H) で走査し、勢力ごとの領土・中核・隣接勢力・中核脅威を抽出する。
+    pub(crate) fn from_board(board: &Board) -> Self {
+        let width = board.width;
+        let height = board.height;
+        let mut summary = Self {
+            width,
+            height,
+            ..Default::default()
+        };
+        let cells = &board.cells;
+        for y in 0..height {
+            let row_off = y * width;
+            for x in 0..width {
+                let cell = cells[row_off + x];
+                if !cell.is_land() {
+                    continue;
+                }
+                let fid = cell.faction_id;
+                if fid == 0 {
+                    continue;
+                }
+                *summary.territory.entry(fid).or_default() += 1;
+                let is_core = cell.is_core();
+                if is_core {
+                    summary
+                        .cores
+                        .entry(fid)
+                        .or_default()
+                        .push((x as u16, y as u16));
+                }
+                // 4近傍の他勢力を隣接として記録（右・下だけでも双方向登録で十分だが、中核脅威は全4方向見る）
+                let neighbors = [
+                    (x.wrapping_sub(1), y, x > 0),
+                    (x + 1, y, x + 1 < width),
+                    (x, y.wrapping_sub(1), y > 0),
+                    (x, y + 1, y + 1 < height),
+                ];
+                for (nx, ny, ok) in neighbors {
+                    if !ok {
+                        continue;
+                    }
+                    let ncell = cells[ny * width + nx];
+                    if !ncell.is_land() {
+                        continue;
+                    }
+                    let nfid = ncell.faction_id;
+                    if nfid == 0 || nfid == fid {
+                        continue;
+                    }
+                    summary.adjacent_factions.entry(fid).or_default().insert(nfid);
+                    if is_core {
+                        summary.core_threatened_by.entry(fid).or_default().insert(nfid);
+                    }
+                }
+            }
+        }
+        summary
+    }
+}
+
+#[derive(Default, Debug, Serialize)]
+pub struct StrategyStepReport {
+    pub strategy_updates: usize,
+    pub wars_declared: usize,
+    pub ally_joins: usize,
+    pub ceasefires_scheduled: usize,
+    pub alliances_formed: usize,
+}
+
+const BOT_ALLIANCE_NAMES: &[&str] = &[
+    "北方防衛同盟",
+    "中央協調機構",
+    "黎明盟約",
+    "黄金商業同盟",
+    "星辰連合",
+    "蒼海条約機構",
+    "鉄壁防衛条約",
+    "翡翠協調同盟",
+    "暁光同盟",
+    "極東安全保障条約",
+];
+
+fn war_pair(a: i64, b: i64) -> (i64, i64) {
+    (a.min(b), a.max(b))
+}
+
+/// 勢力別の自動塗り設定（方針・対象勢力・範囲・AP温存）を戦況と性格に応じて更新する。
+pub(crate) async fn apply_auto_paint_strategy_updates(
+    tx: &mut SqliteConnection,
+    summary: &BoardSummary,
+    personalities: &HashMap<i64, BotPersonality>,
+    active_wars: &HashSet<(i64, i64)>,
+    max_ap: i64,
+    rng: &mut BotRng,
+) -> Result<usize, sqlx::Error> {
+    // 勢力ごとの敵一覧をまとめる
+    let mut enemies_by_fid: HashMap<i64, Vec<i64>> = HashMap::new();
+    for &(a, b) in active_wars {
+        enemies_by_fid.entry(a).or_default().push(b);
+        enemies_by_fid.entry(b).or_default().push(a);
+    }
+
+    // 所属かつ自動塗り有効なユーザーを取得
+    let user_rows = sqlx::query(
+        "SELECT id, faction_id, ap FROM users
+         WHERE faction_id > 0 AND auto_paint_enabled = 1
+         ORDER BY faction_id ASC, id ASC",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let mut members_by_fid: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
+    for row in user_rows {
+        let uid: i64 = row.get("id");
+        let fid: i64 = row.get("faction_id");
+        let ap: i64 = row.get("ap");
+        members_by_fid.entry(fid).or_default().push((uid, ap));
+    }
+
+    let mut updated = 0usize;
+    let reserve_level = (max_ap / 3).clamp(10, 150);
+
+    for (fid, members) in members_by_fid {
+        let Ok(fid_u16) = u16::try_from(fid) else {
+            continue;
+        };
+        let personality = personalities
+            .get(&fid)
+            .copied()
+            .unwrap_or(BotPersonality::Expansionist);
+
+        let enemies = enemies_by_fid.get(&fid);
+        let has_war = enemies.is_some_and(|e| !e.is_empty());
+
+        if !has_war {
+            // 平時: default + all に戻しつつ、好戦系は一定確率で AP を少し温存する
+            let want_reserve = matches!(
+                personality,
+                BotPersonality::Aggressive | BotPersonality::Opportunist
+            ) && rng.next_f64() < 0.35;
+            for (uid, _ap) in members {
+                let (ap_mode, reserve_ap) = if want_reserve {
+                    ("reserve", reserve_level)
+                } else {
+                    ("ratio", 0)
+                };
+                let res = sqlx::query(
+                    "UPDATE users
+                     SET auto_paint_mode = 'all',
+                         auto_paint_targets = '{}',
+                         auto_paint_strategy = 'default',
+                         auto_paint_strategy_faction_id = 0,
+                         auto_paint_ap_mode = ?,
+                         auto_paint_reserve_ap = ?
+                     WHERE id = ?
+                       AND (auto_paint_mode != 'all'
+                            OR auto_paint_strategy != 'default'
+                            OR auto_paint_strategy_faction_id != 0
+                            OR auto_paint_ap_mode != ?)",
+                )
+                .bind(ap_mode)
+                .bind(reserve_ap)
+                .bind(uid)
+                .bind(ap_mode)
+                .execute(&mut *tx)
+                .await?;
+                if res.rows_affected() > 0 {
+                    updated += 1;
+                }
+            }
+            continue;
+        }
+
+        let enemy_list = enemies.unwrap();
+        // 最も領土が少ない（落としやすい）隣接敵を優先標的、なければ先頭敵
+        let adj_set = summary.adjacent_factions.get(&fid_u16);
+        let focus_enemy = enemy_list
+            .iter()
+            .copied()
+            .min_by_key(|&efid| {
+                let eu16 = u16::try_from(efid).unwrap_or(0);
+                let is_adj = adj_set.is_some_and(|s| s.contains(&eu16));
+                let terr = summary.territory.get(&eu16).copied().unwrap_or(usize::MAX);
+                (if is_adj { 0u8 } else { 1u8 }, terr, efid)
+            })
+            .unwrap_or(enemy_list[0]);
+
+        // 自国中核が交戦中の敵に隣接されているか
+        let under_core_threat = summary.core_threatened_by.get(&fid_u16).is_some_and(|set| {
+            set.iter()
+                .any(|&tfid| active_wars.contains(&war_pair(fid, i64::from(tfid))))
+        });
+
+        let defend_count = if under_core_threat {
+            ((members.len() as f64) * personality.defense_member_ratio()).ceil() as usize
+        } else if personality == BotPersonality::Defensive && members.len() >= 2 {
+            1
+        } else {
+            0
+        };
+
+        // 重点標的の敵中核があれば、攻撃役のうち 1 人だけ targeted で中核周辺 7x7 を集中攻略
+        let target_core_rect_json = u16::try_from(focus_enemy)
+            .ok()
+            .and_then(|eu16| summary.cores.get(&eu16))
+            .and_then(|cores| cores.first().copied())
+            .map(|(cx, cy)| {
+                let x1 = cx.saturating_sub(3);
+                let y1 = cy.saturating_sub(3);
+                let x2 = (usize::from(cx) + 3).min(summary.width.saturating_sub(1)) as u16;
+                let y2 = (usize::from(cy) + 3).min(summary.height.saturating_sub(1)) as u16;
+                format!(
+                    "{{\"rects\":[{{\"x1\":{},\"y1\":{},\"x2\":{},\"y2\":{}}}],\"cells\":[]}}",
+                    x1, y1, x2, y2
+                )
+            });
+
+        let mut assigned_targeted = false;
+        for (idx, (uid, _ap)) in members.into_iter().enumerate() {
+            let (mode, targets, strategy, strategy_fid) = if idx < defend_count {
+                ("all", "{}".to_string(), "defend", 0i64)
+            } else if !assigned_targeted
+                && personality == BotPersonality::Aggressive
+                && target_core_rect_json.is_some()
+            {
+                assigned_targeted = true;
+                (
+                    "targeted",
+                    target_core_rect_json.clone().unwrap(),
+                    "default",
+                    0i64,
+                )
+            } else {
+                ("all", "{}".to_string(), "invade", focus_enemy)
+            };
+
+            let res = sqlx::query(
+                "UPDATE users
+                 SET auto_paint_mode = ?,
+                     auto_paint_targets = ?,
+                     auto_paint_strategy = ?,
+                     auto_paint_strategy_faction_id = ?,
+                     auto_paint_ap_mode = 'ratio',
+                     auto_paint_reserve_ap = 0
+                 WHERE id = ?
+                   AND (auto_paint_mode != ?
+                        OR auto_paint_strategy != ?
+                        OR auto_paint_strategy_faction_id != ?
+                        OR auto_paint_ap_mode != 'ratio')",
+            )
+            .bind(mode)
+            .bind(&targets)
+            .bind(strategy)
+            .bind(strategy_fid)
+            .bind(uid)
+            .bind(mode)
+            .bind(strategy)
+            .bind(strategy_fid)
+            .execute(&mut *tx)
+            .await?;
+            if res.rows_affected() > 0 {
+                updated += 1;
+            }
+        }
+    }
+
+    Ok(updated)
+}
+
+/// 動的ランダム外交（途中宣戦・侵略側途中参戦・停戦スケジュール・新規同盟結成）を実行する。
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_dynamic_diplomacy_step(
+    state: &AppState,
+    tx: &mut SqliteConnection,
+    season_id: i64,
+    summary: &BoardSummary,
+    config: &DebugBotConfig,
+    personalities: &HashMap<i64, BotPersonality>,
+    rng: &mut BotRng,
+    report: &mut StrategyStepReport,
+) -> Result<(), sqlx::Error> {
+    let now = crate::db::now_rfc3339();
+    let cur_tick: i64 = sqlx::query_scalar("SELECT ticks FROM membership_clock")
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or(0);
+
+    // 生存勢力・名前・保護期間を取得
+    let faction_rows = sqlx::query(
+        "SELECT id, name, protection_remaining_ticks FROM factions
+         WHERE season_id = ? AND is_extinct = 0 ORDER BY id ASC",
+    )
+    .bind(season_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let mut alive_fids: Vec<i64> = Vec::with_capacity(faction_rows.len());
+    let mut faction_names: HashMap<i64, String> = HashMap::with_capacity(faction_rows.len());
+    let mut protected_fids: HashSet<i64> = HashSet::new();
+    for r in faction_rows {
+        let fid: i64 = r.get("id");
+        let name: String = r.get("name");
+        let prot: i64 = r.get("protection_remaining_ticks");
+        let fid_u16 = u16::try_from(fid).unwrap_or(0);
+        if summary.territory.get(&fid_u16).copied().unwrap_or(0) == 0 {
+            continue;
+        }
+        alive_fids.push(fid);
+        faction_names.insert(fid, name);
+        if prot > 0 {
+            protected_fids.insert(fid);
+        }
+    }
+
+    // 既存同盟・所属マップ
+    let ally_rows = sqlx::query(
+        "SELECT a.id, a.name, a.color_id, m.faction_id
+         FROM alliances a
+         JOIN alliance_members m ON m.alliance_id = a.id
+         WHERE a.season_id = ?",
+    )
+    .bind(season_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut alliance_of: HashMap<i64, i64> = HashMap::new();
+    let mut existing_alliance_ids: HashSet<i64> = HashSet::new();
+    let mut used_alliance_names: HashSet<String> = HashSet::new();
+    let mut used_alliance_colors: HashSet<i64> = HashSet::new();
+    for r in ally_rows {
+        let aid: i64 = r.get("id");
+        let aname: String = r.get("name");
+        let acolor: i64 = r.get("color_id");
+        let fid: i64 = r.get("faction_id");
+        existing_alliance_ids.insert(aid);
+        used_alliance_names.insert(aname);
+        used_alliance_colors.insert(acolor);
+        alliance_of.insert(fid, aid);
+    }
+
+    // 既存戦争・停戦期間
+    let war_rows = sqlx::query(
+        "SELECT faction_a, faction_b FROM diplomacy_wars WHERE season_id = ?",
+    )
+    .bind(season_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut active_wars: HashSet<(i64, i64)> = HashSet::new();
+    for r in war_rows {
+        active_wars.insert(war_pair(r.get("faction_a"), r.get("faction_b")));
+    }
+
+    let truce_rows = sqlx::query(
+        "SELECT faction_a, faction_b FROM diplomacy_truces WHERE season_id = ? AND remaining_ticks > 0",
+    )
+    .bind(season_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut active_truces: HashSet<(i64, i64)> = HashSet::new();
+    for r in truce_rows {
+        active_truces.insert(war_pair(r.get("faction_a"), r.get("faction_b")));
+    }
+
+    // 1. 途中宣戦布告（盤面上で隣接する非同盟・非停戦・非交戦・非保護ペアから選出）
+    if config.war_declare_prob > 0.0 && rng.next_f64() < config.war_declare_prob {
+        let mut candidates: Vec<(i64, i64, f64)> = Vec::new();
+        for &att in &alive_fids {
+            if protected_fids.contains(&att) {
+                continue;
+            }
+            let Ok(att_u16) = u16::try_from(att) else {
+                continue;
+            };
+            let Some(adjs) = summary.adjacent_factions.get(&att_u16) else {
+                continue;
+            };
+            let p = personalities
+                .get(&att)
+                .copied()
+                .unwrap_or(BotPersonality::Expansionist);
+            for &def_u16 in adjs {
+                let def = i64::from(def_u16);
+                if def == att || !faction_names.contains_key(&def) || protected_fids.contains(&def)
+                {
+                    continue;
+                }
+                if alliance_of.get(&att).is_some() && alliance_of.get(&att) == alliance_of.get(&def)
+                {
+                    continue;
+                }
+                let pair = war_pair(att, def);
+                if active_wars.contains(&pair) || active_truces.contains(&pair) {
+                    continue;
+                }
+                candidates.push((att, def, p.aggression_weight()));
+            }
+        }
+        if !candidates.is_empty() {
+            rng.shuffle(&mut candidates);
+            // 好戦度の高い候補を優先して先頭数件から選ぶ
+            candidates.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+            let pick_pool = candidates.len().min(4);
+            let (att, def, _) = candidates[rng.gen_range(pick_pool)];
+            let (immediate, _) =
+                crate::db::wars::preview_declare_opponents(&mut *tx, season_id, att, def).await?;
+            if !immediate.is_empty() {
+                let _war_id = crate::db::wars::declare(&mut *tx, season_id, att, def, &now).await?;
+                let att_name = faction_names.get(&att).cloned().unwrap_or_default();
+                let def_name = faction_names.get(&def).cloned().unwrap_or_default();
+                let _ = sqlx::query(
+                    "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                     VALUES (?, 0, 0, 'システム', ?, ?, 'war', ?, 0, ?)",
+                )
+                .bind(season_id)
+                .bind(att)
+                .bind(def)
+                .bind(format!("{} が {} に宣戦布告した", att_name, def_name))
+                .bind(&now)
+                .execute(&mut *tx)
+                .await;
+                active_wars.insert(war_pair(att, def));
+                report.wars_declared += 1;
+            }
+        }
+    }
+
+    // 2. 侵略側途中参戦
+    if config.ally_join_prob > 0.0 && rng.next_f64() < config.ally_join_prob {
+        let mut join_rows = sqlx::query(
+            "SELECT m.war_id, m.fid
+             FROM war_members m
+             JOIN campaigns c ON c.id = m.war_id
+             WHERE c.season_id = ? AND m.attacking = 1 AND m.joined = 0",
+        )
+        .bind(season_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        rng.shuffle(&mut join_rows);
+        for r in join_rows.into_iter().take(5) {
+            let war_id: i64 = r.get("war_id");
+            let fid: i64 = r.get("fid");
+            if crate::db::wars::join_invited(&mut *tx, season_id, war_id, fid, &now).await? {
+                let fname = faction_names.get(&fid).cloned().unwrap_or_default();
+                let _ = sqlx::query(
+                    "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                     VALUES (?, 0, 0, 'システム', ?, 0, 'war', ?, 0, ?)",
+                )
+                .bind(season_id)
+                .bind(fid)
+                .bind(format!("{} が侵略側で途中参戦した", fname))
+                .bind(&now)
+                .execute(&mut *tx)
+                .await;
+                report.ally_joins += 1;
+                break;
+            }
+        }
+    }
+
+    // 3. 停戦スケジュール登録（次 Tick の ceasefires::advance() で正規発効させる）
+    if config.ceasefire_prob > 0.0
+        && !active_wars.is_empty()
+        && rng.next_f64() < config.ceasefire_prob
+    {
+        let mut war_list: Vec<(i64, i64)> = active_wars.iter().copied().collect();
+        rng.shuffle(&mut war_list);
+        for (fa, fb) in war_list.into_iter().take(3) {
+            let already_scheduled: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM ceasefire_schedules
+                 WHERE season_id = ? AND war_id = 0 AND sender IN (?, ?) AND recipient IN (?, ?))",
+            )
+            .bind(season_id)
+            .bind(fa)
+            .bind(fb)
+            .bind(fa)
+            .bind(fb)
+            .fetch_one(&mut *tx)
+            .await?;
+            if already_scheduled {
+                continue;
+            }
+            let delay = i64::from(state.current_game_rules().ceasefire_grace_ticks.max(1));
+            let res = sqlx::query(
+                "INSERT OR IGNORE INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick)
+                 VALUES (?, 0, ?, ?, ?)",
+            )
+            .bind(season_id)
+            .bind(fa)
+            .bind(fb)
+            .bind(cur_tick + delay)
+            .execute(&mut *tx)
+            .await?;
+            if res.rows_affected() > 0 {
+                report.ceasefires_scheduled += 1;
+                break;
+            }
+        }
+    }
+
+    // 4. 新規同盟結成（未加盟の非交戦 2 勢力）
+    let max_alliances_ok = config
+        .max_alliances
+        .is_none_or(|limit| existing_alliance_ids.len() < limit);
+    let alliance_max_members = state.current_game_rules().alliance_max_members;
+    if config.alliance_prob > 0.0
+        && max_alliances_ok
+        && (alliance_max_members == 0 || alliance_max_members >= 2)
+        && rng.next_f64() < config.alliance_prob
+    {
+        let mut free: Vec<i64> = alive_fids
+            .iter()
+            .copied()
+            .filter(|fid| !alliance_of.contains_key(fid))
+            .collect();
+        rng.shuffle(&mut free);
+        'pair_search: for i in 0..free.len() {
+            for j in (i + 1)..free.len() {
+                let fa = free[i];
+                let fb = free[j];
+                if active_wars.contains(&war_pair(fa, fb)) {
+                    continue;
+                }
+                let aname = BOT_ALLIANCE_NAMES
+                    .iter()
+                    .find(|&&n| !used_alliance_names.contains(n))
+                    .map(|&s| s.to_string())
+                    .unwrap_or_else(|| format!("新同盟{}", existing_alliance_ids.len() + 1));
+                let acolor = (100i64..256)
+                    .find(|c| !used_alliance_colors.contains(c))
+                    .unwrap_or(100);
+                let aid = sqlx::query(
+                    "INSERT INTO alliances(season_id, name, color_id) VALUES (?, ?, ?)",
+                )
+                .bind(season_id)
+                .bind(&aname)
+                .bind(acolor)
+                .execute(&mut *tx)
+                .await?
+                .last_insert_rowid();
+                sqlx::query(
+                    "INSERT INTO alliance_members(season_id, alliance_id, faction_id, designated)
+                     VALUES (?, ?, ?, 1), (?, ?, ?, 0)",
+                )
+                .bind(season_id)
+                .bind(aid)
+                .bind(fa)
+                .bind(season_id)
+                .bind(aid)
+                .bind(fb)
+                .execute(&mut *tx)
+                .await?;
+                report.alliances_formed += 1;
+                break 'pair_search;
+            }
+        }
+    }
+
+    Ok(())
+}
