@@ -2547,3 +2547,126 @@ async fn issue10_same_tick_truce_expiry_and_joint_ceasefire_suppresses_war_start
     .unwrap();
     assert_eq!(war_start_notifs, 0, "確定時に交戦していない相手へ交戦開始通知を出してはいけません");
 }
+
+#[tokio::test]
+async fn protectorate_ap_tribute_splits_30pct_equally_across_suzerain_members_and_clamps_max_ap() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let mut board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    for (fid, x) in [(1u16, 10usize), (2, 20), (3, 30), (4, 40)] {
+        let idx = board.idx(x, 10);
+        board.cells[idx].faction_id = fid;
+        board.cells[idx].color_id = fid as u8;
+        board.cells[idx].layers = 1;
+        board.cells[idx].set_core(true);
+    }
+    let state = AppState::new(test_config(), pool, board, params, 1);
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    {
+        let mut ap_cfg = state.ap_config.write();
+        ap_cfg.refill_min = 100;
+        ap_cfg.refill_max = 100;
+        ap_cfg.max_ap = 250;
+    }
+    {
+        let mut rules = state.game_rules.write();
+        rules.protectorate_ap_tribute_pct = 30;
+    }
+    let now = crate::db::now_rfc3339();
+
+    // 勢力1(宗主国: メンバー2人 u1, u2), 勢力2(保護国A: メンバー2人 u3, u4),
+    // 勢力3(保護国B: メンバー1人 u5), 勢力4(第三国: メンバー1人 u6), 無所属 u7
+    for (uid, name, fid, start_ap) in [
+        (1, "suz_1", 1, 100),
+        (2, "suz_2", 1, 230), // max_ap=250 クランプ検証用
+        (3, "protA_1", 2, 0),
+        (4, "protA_2", 2, 0),
+        (5, "protB_1", 3, 0),
+        (6, "third_1", 4, 0),
+        (7, "solo_1", 0, 0),
+    ] {
+        sqlx::query(
+            "INSERT INTO users(id,username,password_hash,ap,faction_id,created_at) VALUES(?,?,'x',?,?,?)",
+        )
+        .bind(uid)
+        .bind(name)
+        .bind(start_ap)
+        .bind(fid)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+    for (fid, name, leader) in [(1, "宗主", 1), (2, "保護A", 3), (3, "保護B", 5), (4, "第三", 6)] {
+        sqlx::query(
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,territory_count,core_count,created_at)
+             VALUES(?,1,?,?,?,1,1,?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(fid)
+        .bind(leader)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+    for (fid, uid) in [(1, 1), (1, 2), (2, 3), (2, 4), (3, 5), (4, 6)] {
+        sqlx::query(
+            "INSERT INTO faction_members(faction_id,user_id,is_vice_leader,joined_at) VALUES(?,?,0,?)",
+        )
+        .bind(fid)
+        .bind(uid)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at)
+         VALUES(1,1,2,?),(1,1,3,?)",
+    )
+    .bind(&now)
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO protectorate_cooldowns(season_id,faction_id,remaining_ticks) VALUES(1,4,2)")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // Tick実行:
+    // 保護国3人(u3,u4,u5)は各100の30%=30を上納 → 各自70 AP補充、合計90 APを宗主国2人(u1,u2)へ均等割(45 APずつ)
+    // u1: 100 + 100 + 45 = 245
+    // u2: 230 + 100 + 45 = 375 → max_ap(250)クランプで 250
+    // u3,u4,u5: 0 + 70 = 70
+    // u6,u7: 0 + 100 = 100
+    state.execute_hourly_tick(true).await.unwrap();
+
+    let aps: Vec<(i64, i64)> = sqlx::query_as("SELECT id, ap FROM users ORDER BY id ASC")
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        aps,
+        vec![
+            (1, 245),
+            (2, 250),
+            (3, 70),
+            (4, 70),
+            (5, 70),
+            (6, 100),
+            (7, 100),
+        ]
+    );
+
+    // protectorate_cooldowns も 2 -> 1 へ減算される
+    let rem_cd: i64 = sqlx::query_scalar(
+        "SELECT remaining_ticks FROM protectorate_cooldowns WHERE season_id=1 AND faction_id=4",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(rem_cd, 1);
+}
