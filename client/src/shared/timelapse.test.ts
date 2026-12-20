@@ -19,6 +19,7 @@ import {
   loadStandaloneTimelapseFromDocument,
   parseStandaloneTimelapseEmbedded,
   parseTimelapseBundle,
+  resolveTimelapseAlliancesForFrame,
   resolveTimelapseFactionColorId,
   resolveTimelapseFactionName,
   resolveTimelapseFrameRenderRules,
@@ -1032,6 +1033,14 @@ describe('timelapse shared helpers', () => {
       mode: 3,
     });
     expect(resolveTimelapseKeyAction(keyEvent('5'), { standaloneMode: false })).toBeNull();
+    expect(resolveTimelapseKeyAction(keyEvent('6'), { standaloneMode: false })).toEqual({
+      type: 'selectOverlayMode',
+      mode: 5,
+    });
+    expect(resolveTimelapseKeyAction(keyEvent('6'), { standaloneMode: true })).toEqual({
+      type: 'selectOverlayMode',
+      mode: 5,
+    });
 
     // Ctrl / Meta / Alt 併用は無視
     expect(resolveTimelapseKeyAction(keyEvent('l', { ctrlKey: true }), { standaloneMode: false })).toBeNull();
@@ -1753,5 +1762,28 @@ describe('timelapse shared helpers', () => {
         { format: 'legacy', maxLegacyFramesChars: 10 }
       )
     ).rejects.toThrow('旧版');
+  });
+
+  it('resolveTimelapseAlliancesForFrame resolves alliance snapshots by frame id', () => {
+    const history = [
+      {
+        from_frame_id: 10,
+        alliances: [{ id: 1, name: '北盟', color_id: 3, members: [1, 2] }],
+      },
+      {
+        from_frame_id: 25,
+        alliances: [{ id: 1, name: '北盟', color_id: 4, members: [1, 2, 3] }],
+      },
+      {
+        from_frame_id: 40,
+        alliances: [],
+      },
+    ];
+    expect(resolveTimelapseAlliancesForFrame(undefined, 10)).toEqual([]);
+    expect(resolveTimelapseAlliancesForFrame(history, 9)).toEqual([]);
+    expect(resolveTimelapseAlliancesForFrame(history, 10)).toEqual(history[0].alliances);
+    expect(resolveTimelapseAlliancesForFrame(history, 24)).toEqual(history[0].alliances);
+    expect(resolveTimelapseAlliancesForFrame(history, 25)).toEqual(history[1].alliances);
+    expect(resolveTimelapseAlliancesForFrame(history, 40)).toEqual([]);
   });
 });

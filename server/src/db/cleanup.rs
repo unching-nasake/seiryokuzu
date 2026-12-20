@@ -95,6 +95,7 @@ pub async fn cleanup_old_data_with_shutdown(
                 OR EXISTS(SELECT 1 FROM faction_history WHERE season_id < ?1 AND season_id NOT IN (SELECT season_id FROM timelapse_archives WHERE retained = 1))
                 OR EXISTS(SELECT 1 FROM timelapse_faction_names WHERE season_id < ?1 AND season_id NOT IN (SELECT season_id FROM timelapse_archives WHERE retained = 1))
                 OR EXISTS(SELECT 1 FROM timelapse_faction_colors WHERE season_id < ?1 AND season_id NOT IN (SELECT season_id FROM timelapse_archives WHERE retained = 1))
+                OR EXISTS(SELECT 1 FROM timelapse_alliances WHERE season_id < ?1 AND season_id NOT IN (SELECT season_id FROM timelapse_archives WHERE retained = 1))
             )
             "#,
         )
@@ -444,6 +445,7 @@ pub async fn cleanup_old_data_with_shutdown(
          AND (EXISTS(SELECT 1 FROM timelapse_frames WHERE season_id = a.season_id)
            OR EXISTS(SELECT 1 FROM timelapse_faction_names WHERE season_id = a.season_id)
            OR EXISTS(SELECT 1 FROM timelapse_faction_colors WHERE season_id = a.season_id)
+           OR EXISTS(SELECT 1 FROM timelapse_alliances WHERE season_id = a.season_id)
            OR NOT EXISTS(SELECT 1 FROM player_logs WHERE season_id = a.season_id))"
     ).bind(current_season_id).fetch_one(pool).await;
     match expired {
@@ -462,11 +464,13 @@ pub async fn cleanup_old_data_with_shutdown(
                             .bind(last).execute(&mut *tx).await?;
                         let colors = sqlx::query("DELETE FROM timelapse_faction_colors WHERE season_id <= ? AND season_id IN (SELECT season_id FROM timelapse_archives WHERE retained = 0)")
                             .bind(last).execute(&mut *tx).await?;
+                        let alliances = sqlx::query("DELETE FROM timelapse_alliances WHERE season_id <= ? AND season_id IN (SELECT season_id FROM timelapse_archives WHERE retained = 0)")
+                            .bind(last).execute(&mut *tx).await?;
                         let archives = sqlx::query("DELETE FROM timelapse_archives WHERE retained = 0 AND season_id <= ?
                             AND NOT EXISTS(SELECT 1 FROM player_logs WHERE season_id = timelapse_archives.season_id)")
                             .bind(last).execute(&mut *tx).await?;
                         tx.commit().await?;
-                        Ok::<_, sqlx::Error>(names.rows_affected() > 0 || colors.rows_affected() > 0 || archives.rows_affected() > 0)
+                        Ok::<_, sqlx::Error>(names.rows_affected() > 0 || colors.rows_affected() > 0 || alliances.rows_affected() > 0 || archives.rows_affected() > 0)
                     }.await;
                     match cleanup {
                         Ok(changed) => deleted_any |= changed,
@@ -586,6 +590,7 @@ pub async fn cleanup_old_data_with_shutdown(
                     "DELETE FROM faction_history WHERE season_id < ? AND season_id NOT IN (SELECT season_id FROM timelapse_archives WHERE retained = 1)",
                     "DELETE FROM timelapse_faction_names WHERE season_id < ? AND season_id NOT IN (SELECT season_id FROM timelapse_archives WHERE retained = 1)",
                     "DELETE FROM timelapse_faction_colors WHERE season_id < ? AND season_id NOT IN (SELECT season_id FROM timelapse_archives WHERE retained = 1)",
+                    "DELETE FROM timelapse_alliances WHERE season_id < ? AND season_id NOT IN (SELECT season_id FROM timelapse_archives WHERE retained = 1)",
                     "DELETE FROM factions WHERE season_id < ?",
                 ] {
                     match sqlx::query(sql).bind(cutoff_season).execute(&mut *tx).await {

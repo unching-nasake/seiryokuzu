@@ -5,7 +5,7 @@ mod tx;
 
 pub(crate) use timelapse::{
     compress_initial_timelapse_frame, insert_initial_timelapse_frame_in_tx,
-    is_strong_timelapse_content_hash,
+    is_strong_timelapse_content_hash, TimelapseAllianceSnapshot,
 };
 #[cfg(test)]
 pub(crate) use timelapse::compute_timelapse_content_hash;

@@ -194,6 +194,92 @@ pub(crate) async fn insert_initial_timelapse_frame_in_tx(
     Ok(res.last_insert_rowid())
 }
 
+/// タイムラプス記録用の同盟スナップショット 1 件
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TimelapseAllianceSnapshot {
+    pub id: i64,
+    pub name: String,
+    pub color_id: i64,
+    pub members: Vec<i64>,
+}
+
+/// 指定シーズンの現在の同盟一覧を正規化 JSON 文字列として取得する
+pub(in crate::state) async fn fetch_alliances_snapshot_json<'e>(
+    exec: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+    season_id: i64,
+) -> Result<String, String> {
+    let rows = sqlx::query_as::<_, (i64, String, i64, i64)>(
+        "SELECT a.id, a.name, a.color_id, m.faction_id
+         FROM alliances a
+         JOIN alliance_members m ON a.id = m.alliance_id
+         WHERE a.season_id = ?
+         ORDER BY a.id ASC, m.designated DESC, m.id ASC",
+    )
+    .bind(season_id)
+    .fetch_all(exec)
+    .await
+    .map_err(|e| format!("タイムラプス同盟情報取得失敗: {}", e))?;
+
+    let mut alliances: Vec<TimelapseAllianceSnapshot> = Vec::new();
+    for (id, name, color_id, fid) in rows {
+        if alliances.last().is_none_or(|a| a.id != id) {
+            alliances.push(TimelapseAllianceSnapshot {
+                id,
+                name,
+                color_id,
+                members: Vec::new(),
+            });
+        }
+        alliances.last_mut().unwrap().members.push(fid);
+    }
+    serde_json::to_string(&alliances)
+        .map_err(|e| format!("タイムラプス同盟情報シリアライズ失敗: {}", e))
+}
+
+async fn record_timelapse_alliances_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    frame_id: i64,
+    cached_latest_json: Option<String>,
+    alliances_json: &str,
+) -> Result<String, String> {
+    let latest = match cached_latest_json {
+        Some(json) => json,
+        None => sqlx::query_scalar::<_, String>(
+            r#"
+            SELECT alliances_json
+            FROM timelapse_alliances
+            WHERE season_id = ?
+            ORDER BY frame_id DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(season_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| format!("タイムラプス同盟履歴取得失敗: {}", e))?
+        .unwrap_or_else(|| "[]".to_string()),
+    };
+
+    if latest != alliances_json {
+        sqlx::query(
+            r#"
+            INSERT OR REPLACE INTO timelapse_alliances (season_id, frame_id, alliances_json)
+            VALUES (?, ?, ?)
+            "#,
+        )
+        .bind(season_id)
+        .bind(frame_id)
+        .bind(alliances_json)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| format!("タイムラプス同盟履歴保存失敗: {}", e))?;
+        Ok(alliances_json.to_string())
+    } else {
+        Ok(latest)
+    }
+}
+
 async fn record_timelapse_faction_colors_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
@@ -273,6 +359,7 @@ impl AppState {
             last_raw_bytes: raw_arc,
             latest_faction_names: HashMap::new(),
             latest_faction_colors: HashMap::new(),
+            latest_alliances_json: Some("[]".to_string()),
         });
     }
 
@@ -293,7 +380,7 @@ impl AppState {
             let rows = sqlx::query(
                 r#"
                 SELECT id, season_id, map_generation, capture_seq, tick_number, board_width, board_height,
-                       snapshot_gz, faction_names_json, faction_colors_json, max_layers, assimilation_required_ticks, created_at
+                       snapshot_gz, faction_names_json, faction_colors_json, alliances_json, max_layers, assimilation_required_ticks, created_at
                 FROM timelapse_pending_captures
                 WHERE season_id = ?
                 ORDER BY capture_seq ASC, id ASC
@@ -321,6 +408,7 @@ impl AppState {
             let snapshot_gz: Vec<u8> = row.get("snapshot_gz");
             let faction_names_json: String = row.get("faction_names_json");
             let faction_colors_json: String = row.get("faction_colors_json");
+            let alliances_json: String = row.get("alliances_json");
             let max_layers_i64: i64 = row.get("max_layers");
             let assimilation_required_ticks_i64: i64 = row.get("assimilation_required_ticks");
             let created_at: String = row.get("created_at");
@@ -464,6 +552,10 @@ impl AppState {
                 .as_ref()
                 .filter(|prev| prev.season_id == row_season_id && prev.map_generation == effective_gen)
                 .map(|prev| prev.latest_faction_colors.clone());
+            let cached_latest_alliances: Option<String> = tl_guard
+                .as_ref()
+                .filter(|prev| prev.season_id == row_season_id && prev.map_generation == effective_gen)
+                .and_then(|prev| prev.latest_alliances_json.clone());
 
             let mut tx = begin_immediate(&self.pool)
                 .await
@@ -548,6 +640,15 @@ impl AppState {
             )
             .await?;
 
+            let latest_alliances_json = record_timelapse_alliances_in_tx(
+                &mut tx,
+                row_season_id,
+                inserted_id,
+                cached_latest_alliances,
+                &alliances_json,
+            )
+            .await?;
+
             prune_excess_timelapse_frames_in_tx(
                 &mut tx,
                 row_season_id,
@@ -584,6 +685,7 @@ impl AppState {
                     last_raw_bytes: raw_arc,
                     latest_faction_names: latest_names,
                     latest_faction_colors: latest_colors,
+                    latest_alliances_json: Some(latest_alliances_json),
                 });
             }
             committed += 1;
@@ -758,6 +860,7 @@ impl AppState {
             raw_bytes,
             faction_names_snapshot,
             faction_colors_snapshot,
+            "[]",
             max_layers,
             assimilation_required_ticks,
             None,
@@ -780,6 +883,7 @@ impl AppState {
         raw_bytes: Vec<u8>,
         faction_names_snapshot: &[(i64, String)],
         faction_colors_snapshot: &[(i64, i64)],
+        alliances_json: &str,
         max_layers: u8,
         assimilation_required_ticks: u8,
         admin_session: Option<&crate::api::admin::AdminSessionGuard>,
@@ -874,8 +978,12 @@ impl AppState {
                 .as_ref()
                 .filter(|prev| prev.season_id == season_id && prev.map_generation == expected_gen)
                 .map(|prev| prev.latest_faction_colors.clone());
+            let cached_latest_alliances: Option<String> = tl_guard
+                .as_ref()
+                .filter(|prev| prev.season_id == season_id && prev.map_generation == expected_gen)
+                .and_then(|prev| prev.latest_alliances_json.clone());
 
-            let res: Result<(i64, u32, bool, HashMap<i64, String>, HashMap<i64, i64>), String> = async {
+            let res: Result<(i64, u32, bool, HashMap<i64, String>, HashMap<i64, i64>, String), String> = async {
                 let now = now_rfc3339();
                 let mut tx = begin_immediate(&self.pool)
                     .await
@@ -904,7 +1012,7 @@ impl AppState {
                         if saved_admin != req_admin || req_gen_mismatch {
                             return Err("409:同じ操作IDが異なる内容・世代・管理者の撮影に既に使用されています".to_string());
                         }
-                        return Ok((0, saved_tick.max(0) as u32, true, HashMap::new(), HashMap::new()));
+                        return Ok((0, saved_tick.max(0) as u32, true, HashMap::new(), HashMap::new(), String::new()));
                     }
                 }
 
@@ -988,6 +1096,15 @@ impl AppState {
                 )
                 .await?;
 
+                let latest_alliances_json = record_timelapse_alliances_in_tx(
+                    &mut tx,
+                    season_id,
+                    inserted_id,
+                    cached_latest_alliances,
+                    alliances_json,
+                )
+                .await?;
+
                 // 安全弁上限を超えた場合のみ、初期フレームと最新キーフレーム群を保護して GOP 単位で削除する
                 prune_excess_timelapse_frames_in_tx(
                     &mut tx,
@@ -1019,15 +1136,15 @@ impl AppState {
                 tx.commit()
                     .await
                     .map_err(|e| format!("タイムラプス保存TXコミット失敗: {}", e))?;
-                Ok((inserted_id, tick_number, false, latest_names, latest_colors))
+                Ok((inserted_id, tick_number, false, latest_names, latest_colors, latest_alliances_json))
             }
             .await;
 
             match res {
-                Ok((_, recorded_tick, true, _, _)) => {
+                Ok((_, recorded_tick, true, _, _, _)) => {
                     return Ok(Some((recorded_tick, true)));
                 }
-                Ok((inserted_id, recorded_tick, false, latest_names, latest_colors)) => {
+                Ok((inserted_id, recorded_tick, false, latest_names, latest_colors, latest_alliances_json)) => {
                     self.invalidate_timelapse_frames(Some(season_id));
                     let effective_kf_id = keyframe_id_opt.unwrap_or(inserted_id);
                     *tl_guard = Some(LastTimelapseState {
@@ -1041,6 +1158,7 @@ impl AppState {
                         last_raw_bytes: raw_arc,
                         latest_faction_names: latest_names,
                         latest_faction_colors: latest_colors,
+                        latest_alliances_json: Some(latest_alliances_json),
                     });
                     return Ok(Some((recorded_tick, false)));
                 }
@@ -1097,7 +1215,7 @@ impl AppState {
         expected_generation: Option<&str>,
         operation_id: Option<&str>,
     ) -> Result<Option<(u32, bool)>, String> {
-        let (season_id, tick_num, expected_gen, capture_seq, board_width, board_height, raw_bytes, faction_names, faction_colors, max_layers, assimilation_required_ticks) = {
+        let (season_id, tick_num, expected_gen, capture_seq, board_width, board_height, raw_bytes, faction_names, faction_colors, alliances_json, max_layers, assimilation_required_ticks) = {
             #[cfg(test)]
             self.record_admin_lock_wait();
             let _action_guard = self.action_mutex.lock().await;
@@ -1138,6 +1256,7 @@ impl AppState {
                 faction_names.push((fid, name));
                 faction_colors.push((fid, color_id));
             }
+            let alliances_json = fetch_alliances_snapshot_json(&self.pool, season_id).await?;
             (
                 season_id,
                 tick_num,
@@ -1148,6 +1267,7 @@ impl AppState {
                 raw_bytes,
                 faction_names,
                 faction_colors,
+                alliances_json,
                 rules.max_layers,
                 rules.assimilation_required_ticks,
             )
@@ -1162,6 +1282,7 @@ impl AppState {
             raw_bytes,
             &faction_names,
             &faction_colors,
+            &alliances_json,
             max_layers,
             assimilation_required_ticks,
             admin_session,

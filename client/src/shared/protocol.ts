@@ -491,6 +491,11 @@ export interface TimelapseFactionMeta {
   color_history?: TimelapseFactionColorEntry[];
 }
 
+export interface TimelapseAllianceHistoryEntry {
+  from_frame_id: number;
+  alliances: Alliance[];
+}
+
 export interface SeasonStatus {
   season_id: number;
   season_number?: number;

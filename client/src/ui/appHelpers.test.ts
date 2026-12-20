@@ -111,7 +111,7 @@ describe('appHelpers pure utilities', () => {
     vi.unstubAllGlobals();
   });
 
-  it('resolveEffectiveOverlayMode falls back diplomacy and alliance modes to standard only during timelapse', () => {
+  it('resolveEffectiveOverlayMode falls back diplomacy mode to standard only during timelapse while keeping alliance mode enabled', () => {
     expect(resolveEffectiveOverlayMode(0, false)).toBe(0);
     expect(resolveEffectiveOverlayMode(1, false)).toBe(1);
     expect(resolveEffectiveOverlayMode(2, false)).toBe(2);
@@ -124,7 +124,7 @@ describe('appHelpers pure utilities', () => {
     expect(resolveEffectiveOverlayMode(2, true)).toBe(2);
     expect(resolveEffectiveOverlayMode(3, true)).toBe(3);
     expect(resolveEffectiveOverlayMode(4, true)).toBe(0);
-    expect(resolveEffectiveOverlayMode(5, true)).toBe(0);
+    expect(resolveEffectiveOverlayMode(5, true)).toBe(5);
   });
 
   it('formatRemainingDuration and formatPhaseBadgeLabel format remaining time', () => {

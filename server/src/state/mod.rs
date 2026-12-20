@@ -55,6 +55,7 @@ pub(crate) use tick_exec::compute_timelapse_content_hash;
 pub(crate) use tick_exec::{
     compress_initial_timelapse_frame,
     insert_initial_timelapse_frame_in_tx, is_strong_timelapse_content_hash,
+    TimelapseAllianceSnapshot,
 };
 pub use types::*;
 

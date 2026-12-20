@@ -147,12 +147,12 @@ export const OVERLAY_LABELS: Array<{ mode: OverlayMode; label: string; desc: str
   { mode: 5, label: '同盟', desc: '同盟ごとに領土を統一色で表示。未加盟勢力は暗い勢力色' },
 ];
 
-/** タイムラプス再生時は外交・同盟モードを無効化し標準(0)へフォールバックした実効表示モードを返す */
+/** タイムラプス再生時は外交モード(4)のみ無効化し標準(0)へフォールバックした実効表示モードを返す */
 export function resolveEffectiveOverlayMode(
   overlayMode: OverlayMode,
   timelapseMode: boolean
 ): OverlayMode {
-  return timelapseMode && overlayMode >= 4 ? 0 : overlayMode;
+  return timelapseMode && overlayMode === 4 ? 0 : overlayMode;
 }
 
 /** 同盟・戦役の個別通知のうち、WebSocket から受け取った本文を表示するもの。 */

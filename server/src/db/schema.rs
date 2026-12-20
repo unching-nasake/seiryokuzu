@@ -101,6 +101,9 @@ async fn validate_existing_db_structure(
             }
         }
     }
+    if version >= 19 && !existing_objects.contains(&("table".to_string(), "timelapse_alliances".to_string())) {
+        missing.push("table:timelapse_alliances".to_string());
+    }
     if !missing.is_empty() {
         return Err(sqlx::Error::Protocol(format!(
             "DBの必須構造が不足しています (user_version={version}, missing={})。SEIRYOKUZU_DB_PATH に正常なDBまたは新規DBのパスを指定してください",
@@ -143,6 +146,12 @@ async fn validate_existing_db_structure(
     }
     if version >= 10 {
         required_columns.push(("timelapse_frames", "content_hash"));
+    }
+    if version >= 19 {
+        required_columns.push(("timelapse_pending_captures", "alliances_json"));
+        for column in ["season_id", "frame_id", "alliances_json"] {
+            required_columns.push(("timelapse_alliances", column));
+        }
     }
     if version >= 13 {
         for column in [
@@ -271,6 +280,7 @@ const PERSISTENT_DATA_TABLES: &[&str] = &[
     "timelapse_frames",
     "timelapse_faction_names",
     "timelapse_faction_colors",
+    "timelapse_alliances",
     "timelapse_archives",
     "diplomacy_wars",
     "ceasefire_proposals",
@@ -419,7 +429,7 @@ const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offer
          END";
 
 // 従来の未採番DBは user_version = 0。
-pub(super) const SCHEMA_VERSION: i64 = 18;
+pub(super) const SCHEMA_VERSION: i64 = 19;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -790,6 +800,32 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         .execute(&mut *conn)
         .await?;
     }
+    if version < 19 {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('timelapse_pending_captures') WHERE name = 'alliances_json')",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if !exists {
+            sqlx::query(
+                "ALTER TABLE timelapse_pending_captures ADD COLUMN alliances_json TEXT NOT NULL DEFAULT '[]'",
+            )
+            .execute(&mut *conn)
+            .await?;
+        }
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS timelapse_alliances (
+                season_id INTEGER NOT NULL,
+                frame_id INTEGER NOT NULL,
+                alliances_json TEXT NOT NULL,
+                PRIMARY KEY (season_id, frame_id)
+            )
+            "#,
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
     if version < SCHEMA_VERSION {
         sqlx::query(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
             .execute(conn)
@@ -944,6 +980,14 @@ pub(super) async fn create_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> 
         );
         "#,
         r#"
+        CREATE TABLE timelapse_alliances (
+            season_id INTEGER NOT NULL,
+            frame_id INTEGER NOT NULL,
+            alliances_json TEXT NOT NULL,
+            PRIMARY KEY (season_id, frame_id)
+        );
+        "#,
+        r#"
         CREATE TABLE timelapse_pending_captures (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             season_id INTEGER NOT NULL,
@@ -955,6 +999,7 @@ pub(super) async fn create_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> 
             snapshot_gz BLOB NOT NULL,
             faction_names_json TEXT NOT NULL,
             faction_colors_json TEXT NOT NULL DEFAULT '[]',
+            alliances_json TEXT NOT NULL DEFAULT '[]',
             max_layers INTEGER NOT NULL DEFAULT 10,
             assimilation_required_ticks INTEGER NOT NULL DEFAULT 10,
             created_at TEXT NOT NULL

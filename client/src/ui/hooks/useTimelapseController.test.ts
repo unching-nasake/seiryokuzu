@@ -180,7 +180,7 @@ describe('タイムラプスフレーム取得', () => {
       await vi.waitFor(() => expect(controller.lastTimelapseFrameIdRef.current).toBe(10));
       expect(controller.timelapseMode).toBe(true);
       expect(controller.timelapseDisplayedIndex).toBe(0);
-      expect(updateFactionMetadata).toHaveBeenLastCalledWith([{ id: 1, color_id: 2 }], 0, new Set());
+      expect(updateFactionMetadata).toHaveBeenLastCalledWith([{ id: 1, color_id: 2 }], 0, new Set(), []);
 
       // 末尾フレーム (index 1) へシークして失敗しても、確定表示 (displayedIndex)・盤面・配色は index 0 のまま維持される
       if (mode === 'timeout') vi.useFakeTimers();
@@ -197,7 +197,7 @@ describe('タイムラプスフレーム取得', () => {
       expect(controller.timelapseIndex).toBe(1);
       expect(controller.timelapseDisplayedIndex).toBe(0);
       expect(controller.lastTimelapseFrameIdRef.current).toBe(10);
-      expect(updateFactionMetadata).toHaveBeenLastCalledWith([{ id: 1, color_id: 2 }], 0, new Set());
+      expect(updateFactionMetadata).toHaveBeenLastCalledWith([{ id: 1, color_id: 2 }], 0, new Set(), []);
     } finally {
       render(null, container);
     }

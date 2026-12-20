@@ -17,6 +17,7 @@ import {
   WireActionMode,
 } from '../shared/protocol';
 import { isSoundMuted } from '../shared/sound';
+import { resolveTimelapseAlliancesForFrame } from '../shared/timelapse';
 import { setPreloadReloadBlocker } from '../shared/preloadRecovery';
 import { LazyAdminPage, LazyDebugPanel } from './HudSubcomponents';
 import type { FactionModalTab } from './FactionModal';
@@ -465,6 +466,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     timelapseSeasonControls,
     timelapseFrames,
     timelapseFactions,
+    timelapseAllianceHistory,
     timelapseDisplayedIndex,
     timelapsePlaying,
     timelapseControls,
@@ -522,6 +524,14 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   const timelapseFactionMap = useMemo(
     () => new Map(timelapseFactions.map((f) => [f.id, f])),
     [timelapseFactions]
+  );
+  const timelapseDisplayedFrameId = timelapseFrames[timelapseDisplayedIndex]?.id ?? null;
+  const effectiveTopBannerAlliances = useMemo(
+    () =>
+      timelapseMode
+        ? resolveTimelapseAlliancesForFrame(timelapseAllianceHistory, timelapseDisplayedFrameId)
+        : diplomacy.alliances,
+    [timelapseMode, timelapseAllianceHistory, timelapseDisplayedFrameId, diplomacy.alliances]
   );
 
   const refreshFactionsNowRef = useRef<() => void>(() => {});
@@ -1074,7 +1084,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     applyMultiSelectPlanFailed,
     timelapseMode,
     timelapseFactions,
-    timelapseDisplayedFrameId: timelapseFrames[timelapseDisplayedIndex]?.id ?? null,
+    timelapseAllianceHistory,
+    timelapseDisplayedFrameId,
     timelapseModeRef,
     timelapseCacheRef,
     lastTimelapseFrameIdRef,
@@ -1796,7 +1807,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
 
       <div class="hud-messages">
         <TopBannerStack
-          alliances={diplomacy.alliances}
+          alliances={effectiveTopBannerAlliances}
           isTouchUi={isTouchUi}
           timelapseMode={timelapseMode}
           season={season}

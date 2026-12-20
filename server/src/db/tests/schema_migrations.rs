@@ -1057,3 +1057,40 @@ async fn migrate_v17_bulk_backfills_mixed_same_timestamp_thousands_and_preserves
     .unwrap();
     assert_eq!(rejoined, next_gen);
 }
+
+#[tokio::test]
+async fn migrate_v18_adds_timelapse_alliances_table_and_pending_column() {
+    let pool = init_memory_db().await.unwrap();
+    sqlx::query("DROP TABLE IF EXISTS timelapse_alliances")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 18")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    create_schema(&pool).await.unwrap();
+
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+
+    let has_table: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'timelapse_alliances')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(has_table);
+
+    let has_col: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('timelapse_pending_captures') WHERE name = 'alliances_json')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(has_col);
+}

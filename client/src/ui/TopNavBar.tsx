@@ -248,14 +248,14 @@ export function TopNavBar(props: TopNavBarProps) {
               <div class="map-settings-title">表示モード</div>
               <div class="map-settings-modes">
                 {OVERLAY_LABELS.map((item) => {
-                  const isDisabled = timelapseMode && item.mode >= 4;
+                  const isDisabled = timelapseMode && item.mode === 4;
                   return (
                     <button
                       key={item.mode}
                       type="button"
                       disabled={isDisabled}
                       class={`map-settings-option ${overlayMode === item.mode ? 'active' : ''}`}
-                      title={isDisabled ? 'タイムラプス再生中は外交・同盟モードを利用できません' : item.desc}
+                      title={isDisabled ? 'タイムラプス再生中は外交モードを利用できません' : item.desc}
                       onClick={() => {
                         if (!isDisabled) {
                           onSelectOverlayMode(item.mode);
