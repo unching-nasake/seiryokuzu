@@ -419,6 +419,7 @@ class HttpClient:
         cookies: dict[str, str] | None = None,
         headers: dict[str, str] | None = None,
         max_retries: int = 6,
+        retry_network_errors: bool = True,
     ) -> tuple[Any, dict[str, str]]:
         url = f"{self.base_url}{path}"
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
@@ -462,7 +463,7 @@ class HttpClient:
                     continue
                 raise ApiError(e.code, msg, code, parsed) from None
             except urllib.error.URLError as e:
-                if attempt < max_retries:
+                if retry_network_errors and attempt < max_retries:
                     time.sleep(0.25 * (attempt + 1))
                     continue
                 raise RuntimeError(f"接続エラー ({method} {path}): {e}") from e
@@ -684,50 +685,93 @@ class ManagedServer:
 
 
 def load_source_db_config(source_db: Path) -> dict[str, Any]:
-    """元の DB を読み取り専用 (?mode=ro) で開き、マップ・ルール設定を取得する。"""
+    """
+    元の DB を読み取り専用 (?mode=ro) で開き、単一の読み取りトランザクション内で
+    現在のシーズン ID・そのシーズンの盤面設定・ルール設定を同一時点から取得する。
+    """
     if not source_db.exists():
         raise FileNotFoundError(f"設定読み取り元 DB が見つかりません: {source_db}")
 
     ro_uri = f"file:{source_db.resolve().as_posix()}?mode=ro"
-    conn = sqlite3.connect(ro_uri, uri=True)
+    conn = sqlite3.connect(ro_uri, uri=True, isolation_level=None)
     conn.row_factory = sqlite3.Row
     try:
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT key, value FROM game_settings WHERE key IN ('ap_config', 'cost_config', 'game_rules')"
-        )
-        settings = {row["key"]: json.loads(row["value"]) for row in cur.fetchall()}
+        conn.execute("BEGIN")
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT key, value FROM game_settings
+                WHERE key IN ('last_active_season_id', 'ap_config', 'cost_config', 'game_rules')
+                """
+            )
+            raw_settings = {row["key"]: row["value"] for row in cur.fetchall()}
 
-        cur.execute(
-            """
-            SELECT season_id, board_width, board_height, land_ratio_pct,
-                   continent_ratio_pct, max_island_count, max_lake_count,
-                   seed, max_lake_area_pct
-            FROM season_map_meta
-            ORDER BY season_id DESC
-            LIMIT 1
-            """
-        )
-        meta = cur.fetchone()
-        if meta is None:
-            raise RuntimeError(f"season_map_meta が空です: {source_db}")
+            season_id: int | None = None
+            raw_sid = raw_settings.get("last_active_season_id")
+            if raw_sid is not None:
+                try:
+                    parsed_sid = int(str(raw_sid).strip())
+                    if parsed_sid > 0:
+                        season_id = parsed_sid
+                except ValueError:
+                    season_id = None
 
-        map_params = {
-            "width": int(meta["board_width"]),
-            "height": int(meta["board_height"]),
-            "land_ratio_pct": int(meta["land_ratio_pct"]),
-            "continent_ratio_pct": int(meta["continent_ratio_pct"]),
-            "max_island_count": meta["max_island_count"],
-            "max_lake_count": meta["max_lake_count"],
-            "max_lake_area_pct": int(meta["max_lake_area_pct"]) if meta["max_lake_area_pct"] is not None else 20,
-            "seed": int(meta["seed"]),
-        }
-        return {
-            "map_params": map_params,
-            "ap_config": settings.get("ap_config"),
-            "cost_config": settings.get("cost_config"),
-            "game_rules": settings.get("game_rules"),
-        }
+            if season_id is not None:
+                cur.execute(
+                    """
+                    SELECT season_id, board_width, board_height, land_ratio_pct,
+                           continent_ratio_pct, max_island_count, max_lake_count,
+                           seed, max_lake_area_pct
+                    FROM season_map_meta
+                    WHERE season_id = ?
+                    """,
+                    (season_id,),
+                )
+                meta = cur.fetchone()
+            else:
+                cur.execute(
+                    """
+                    SELECT season_id, board_width, board_height, land_ratio_pct,
+                           continent_ratio_pct, max_island_count, max_lake_count,
+                           seed, max_lake_area_pct
+                    FROM season_map_meta
+                    ORDER BY season_id DESC
+                    LIMIT 1
+                    """
+                )
+                meta = cur.fetchone()
+
+            if meta is None:
+                if season_id is not None:
+                    raise RuntimeError(
+                        f"現在シーズン (season_id={season_id}) の season_map_meta が見つかりません: {source_db}"
+                    )
+                raise RuntimeError(f"season_map_meta が空です: {source_db}")
+
+            map_params = {
+                "width": int(meta["board_width"]),
+                "height": int(meta["board_height"]),
+                "land_ratio_pct": int(meta["land_ratio_pct"]),
+                "continent_ratio_pct": int(meta["continent_ratio_pct"]),
+                "max_island_count": meta["max_island_count"],
+                "max_lake_count": meta["max_lake_count"],
+                "max_lake_area_pct": int(meta["max_lake_area_pct"]) if meta["max_lake_area_pct"] is not None else 20,
+                "seed": int(meta["seed"]),
+            }
+            result = {
+                "season_id": int(meta["season_id"]),
+                "map_params": map_params,
+                "ap_config": json.loads(raw_settings["ap_config"]) if "ap_config" in raw_settings else None,
+                "cost_config": json.loads(raw_settings["cost_config"]) if "cost_config" in raw_settings else None,
+                "game_rules": json.loads(raw_settings["game_rules"]) if "game_rules" in raw_settings else None,
+            }
+            conn.execute("COMMIT")
+            return result
+        except Exception:
+            with contextlib.suppress(sqlite3.Error):
+                conn.execute("ROLLBACK")
+            raise
     finally:
         conn.close()
 
@@ -880,6 +924,9 @@ def populate_world_in_db(
     initial_ap: int,
     enable_auto_paint: bool,
     rng: random.Random,
+    *,
+    forced_alliance_groups: list[list[int]] | None = None,
+    forced_war_pairs: list[tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
     """
     サーバー正常停止後に SQLite を更新する:
@@ -966,7 +1013,11 @@ def populate_world_in_db(
                     (assigned_fid, uid, now),
                 )
 
-        alliance_groups = choose_alliance_groups(rng, faction_ids, alliance_max_members)
+        alliance_groups = (
+            forced_alliance_groups
+            if forced_alliance_groups is not None
+            else choose_alliance_groups(rng, faction_ids, alliance_max_members)
+        )
         alliance_names = build_names(rng, len(alliance_groups), ALLIANCE_NAMES, "同盟")
         alliance_colors = list(range(100, 256))
         rng.shuffle(alliance_colors)
@@ -996,9 +1047,15 @@ def populate_world_in_db(
                 }
             )
 
-        war_pairs = pick_random_war_pairs(rng, faction_ids, alliance_groups)
+        war_pairs = (
+            forced_war_pairs
+            if forced_war_pairs is not None
+            else pick_random_war_pairs(rng, faction_ids, alliance_groups)
+        )
         created_wars: list[tuple[str, str]] = []
-        for attacker, defender in war_pairs:
+        for war_idx, (attacker, defender) in enumerate(war_pairs):
+            savepoint = f"sp_war_{war_idx}"
+            conn.execute(f"SAVEPOINT {savepoint}")
             cur_w = conn.execute(
                 """
                 INSERT INTO campaigns(season_id, origin, target, started_at, attack_name, defense_name)
@@ -1059,7 +1116,11 @@ def populate_world_in_db(
                     """,
                     (season_id, attacker, defender, f"{att_name} が {def_name} に宣戦布告した", now),
                 )
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
                 created_wars.append((att_name, def_name))
+            else:
+                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
 
         conn.commit()
         return {
@@ -1102,6 +1163,72 @@ def admin_login(client: HttpClient, admin_id: str, admin_pass: str) -> dict[str,
     return cookies
 
 
+def _ensure_same_board(
+    expected_season_id: int,
+    expected_entity_gen: str,
+    actual_season_id: int,
+    actual_entity_gen: str,
+) -> None:
+    if actual_season_id != expected_season_id or actual_entity_gen != expected_entity_gen:
+        raise SafetyError(
+            f"盤面またはシーズンが変更されたため tick 進行を中止しました "
+            f"(expected={expected_season_id}/{expected_entity_gen}, actual={actual_season_id}/{actual_entity_gen})"
+        )
+
+
+def _lookup_manual_tick_outcome(
+    server: ManagedServer,
+    client: HttpClient,
+    admin_cookies: dict[str, str],
+    *,
+    op_id: str,
+    season_id: int,
+    entity_gen: str,
+    expected_tick_number: int,
+    max_ticks: int,
+    pending_timeout_secs: float,
+    pending_poll_secs: float,
+) -> dict[str, Any] | None:
+    """
+    応答が不明だった手動 Tick について、同一 X-Idempotency-Key + lookup_only=True で確定結果を照合する。
+    確定結果が見つかった場合はレスポンス dict、未実行 (tick_not_found) が確定した場合は None を返す。
+    """
+    deadline = time.monotonic() + pending_timeout_secs
+    while True:
+        server.ensure_alive()
+        try:
+            res, _ = client.request(
+                "POST",
+                "/api/admin/tick",
+                payload={
+                    "expected_season_id": season_id,
+                    "entity_generation": entity_gen,
+                    "expected_tick_number": expected_tick_number,
+                    "expected_max_ticks": max_ticks,
+                    "lookup_only": True,
+                },
+                cookies=admin_cookies,
+                headers={"X-Idempotency-Key": op_id},
+                retry_network_errors=False,
+            )
+            return res
+        except ApiError as e:
+            if e.code == "tick_not_found":
+                return None
+            if e.code == "scheduled_tick_pending":
+                if time.monotonic() >= deadline:
+                    raise SafetyError(
+                        f"定期 Tick の確定待ちがタイムアウトしました (lookup op_id={op_id})"
+                    ) from e
+                time.sleep(pending_poll_secs)
+                continue
+            raise
+        except RuntimeError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(pending_poll_secs)
+
+
 def advance_ticks(
     server: ManagedServer,
     client: HttpClient,
@@ -1112,6 +1239,8 @@ def advance_ticks(
     entity_gen: str,
     cur_tick: int,
     max_ticks: int,
+    pending_timeout_secs: float = 30.0,
+    pending_poll_secs: float = 0.15,
 ) -> int:
     if target_ticks <= 0:
         print("[tick] --ticks 0 のため tick 進行をスキップします。")
@@ -1120,9 +1249,19 @@ def advance_ticks(
     print(f"[tick] {target_ticks} tick 進めます (上限 max_ticks={max_ticks})...")
     started_at = time.monotonic()
     advanced = 0
+    op_seq = 0
+    run_nonce = secrets.token_hex(6)
+    base_season_id = season_id
+    base_entity_gen = entity_gen
+    pending_deadline: float | None = None
+
     while advanced < target_ticks and cur_tick < max_ticks:
         server.ensure_alive()
         loop_start = time.monotonic()
+        op_seq += 1
+        op_id = f"sim-{run_nonce}-{op_seq}"
+        expected_tick_for_op = cur_tick
+
         try:
             tick_res, _ = client.request(
                 "POST",
@@ -1130,24 +1269,89 @@ def advance_ticks(
                 payload={
                     "expected_season_id": season_id,
                     "entity_generation": entity_gen,
-                    "expected_tick_number": cur_tick,
+                    "expected_tick_number": expected_tick_for_op,
                     "expected_max_ticks": max_ticks,
+                    "lookup_only": False,
                 },
                 cookies=admin_cookies,
+                headers={"X-Idempotency-Key": op_id},
+                retry_network_errors=False,
             )
+            pending_deadline = None
             cur_tick = int(tick_res["tick_number"])
             advanced += 1
-            if advanced % 100 == 0 or advanced == target_ticks or cur_tick >= max_ticks:
-                elapsed = time.monotonic() - started_at
-                print(
-                    f"  tick 進捗: {advanced}/{target_ticks} "
-                    f"(現在 tick={cur_tick}/{max_ticks}, 経過 {elapsed:.1f}s)"
-                )
         except ApiError as e:
-            if e.code in ("entity_generation_mismatch", "tick_changed"):
-                season_id, entity_gen, cur_tick, max_ticks = fetch_admin_board_state(client, admin_cookies)
+            if e.code == "scheduled_tick_pending":
+                if pending_deadline is None:
+                    pending_deadline = time.monotonic() + pending_timeout_secs
+                elif time.monotonic() >= pending_deadline:
+                    raise SafetyError(
+                        f"定期 Tick の確定待ちがタイムアウトしました (timeout={pending_timeout_secs}s)"
+                    ) from e
+                time.sleep(pending_poll_secs)
+                next_sid, next_gen, cur_tick, max_ticks = fetch_admin_board_state(client, admin_cookies)
+                _ensure_same_board(base_season_id, base_entity_gen, next_sid, next_gen)
+                season_id, entity_gen = next_sid, next_gen
                 continue
-            raise
+            if e.code in ("entity_generation_mismatch", "tick_changed"):
+                pending_deadline = None
+                next_sid, next_gen, cur_tick, max_ticks = fetch_admin_board_state(client, admin_cookies)
+                _ensure_same_board(base_season_id, base_entity_gen, next_sid, next_gen)
+                season_id, entity_gen = next_sid, next_gen
+                continue
+            if e.status >= 500:
+                resolved = _lookup_manual_tick_outcome(
+                    server,
+                    client,
+                    admin_cookies,
+                    op_id=op_id,
+                    season_id=season_id,
+                    entity_gen=entity_gen,
+                    expected_tick_number=expected_tick_for_op,
+                    max_ticks=max_ticks,
+                    pending_timeout_secs=pending_timeout_secs,
+                    pending_poll_secs=pending_poll_secs,
+                )
+                if resolved is not None:
+                    pending_deadline = None
+                    cur_tick = int(resolved["tick_number"])
+                    advanced += 1
+                else:
+                    next_sid, next_gen, cur_tick, max_ticks = fetch_admin_board_state(client, admin_cookies)
+                    _ensure_same_board(base_season_id, base_entity_gen, next_sid, next_gen)
+                    season_id, entity_gen = next_sid, next_gen
+                    continue
+            else:
+                raise
+        except RuntimeError:
+            resolved = _lookup_manual_tick_outcome(
+                server,
+                client,
+                admin_cookies,
+                op_id=op_id,
+                season_id=season_id,
+                entity_gen=entity_gen,
+                expected_tick_number=expected_tick_for_op,
+                max_ticks=max_ticks,
+                pending_timeout_secs=pending_timeout_secs,
+                pending_poll_secs=pending_poll_secs,
+            )
+            if resolved is not None:
+                pending_deadline = None
+                cur_tick = int(resolved["tick_number"])
+                advanced += 1
+            else:
+                next_sid, next_gen, cur_tick, max_ticks = fetch_admin_board_state(client, admin_cookies)
+                _ensure_same_board(base_season_id, base_entity_gen, next_sid, next_gen)
+                season_id, entity_gen = next_sid, next_gen
+                continue
+
+        if advanced % 100 == 0 or advanced == target_ticks or cur_tick >= max_ticks:
+            elapsed = time.monotonic() - started_at
+            print(
+                f"  tick 進捗: {advanced}/{target_ticks} "
+                f"(現在 tick={cur_tick}/{max_ticks}, 経過 {elapsed:.1f}s)"
+            )
         elapsed_step = time.monotonic() - loop_start
         sleep_time = 0.105 - elapsed_step
         if sleep_time > 0:

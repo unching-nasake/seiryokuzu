@@ -565,6 +565,290 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         for pid in pids:
             self.assertFalse(is_pid_alive(pid), f"再起動失敗後に子プロセスが残っています: pid={pid}")
 
+    # (5) scheduled_tick_pending と応答不明時の同一操作ID照合
+    def test_5_scheduled_tick_pending_and_idempotent_lookup(self) -> None:
+        calls: list[dict] = []
+        tick_state = {"cur": 0, "step": 0}
+
+        class FakeServer:
+            def ensure_alive(self) -> None:
+                return
+
+        class FakeClient:
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                calls.append({"method": method, "path": path, "payload": payload, "headers": headers})
+                if path == "/api/admin/debug/accounts":
+                    return {"season_id": 1, "entity_generation": "gen-1"}, {}
+                if path == "/api/season/status":
+                    return {"tick_number": tick_state["cur"], "max_ticks": 10}, {}
+                if path == "/api/admin/tick":
+                    tick_state["step"] += 1
+                    s = tick_state["step"]
+                    if s == 1:
+                        raise sim.ApiError(409, "pending", "scheduled_tick_pending")
+                    if s == 2:
+                        # サーバー側では実行されたが応答だけ 500 で不明になったケースを模擬
+                        tick_state["cur"] = 1
+                        raise sim.ApiError(500, "ambiguous", None)
+                    if s == 3:
+                        assert payload and payload.get("lookup_only") is True
+                        return {"tick_number": 1, "replayed": True}, {}
+                    if s == 4:
+                        tick_state["cur"] = 2
+                        return {"tick_number": 2, "replayed": False}, {}
+                raise AssertionError(f"unexpected call: {method} {path}")
+
+        final_tick = sim.advance_ticks(
+            FakeServer(),
+            FakeClient(),
+            {"seiryokuzu_admin_session": "tok"},
+            target_ticks=2,
+            season_id=1,
+            entity_gen="gen-1",
+            cur_tick=0,
+            max_ticks=10,
+            pending_timeout_secs=2.0,
+            pending_poll_secs=0.0,
+        )
+        self.assertEqual(final_tick, 2)
+        tick_calls = [c for c in calls if c["path"] == "/api/admin/tick"]
+        self.assertEqual(len(tick_calls), 4)
+        # 2回目の実行と3回目の照合が同一 X-Idempotency-Key を使用していること
+        self.assertEqual(
+            tick_calls[1]["headers"]["X-Idempotency-Key"],
+            tick_calls[2]["headers"]["X-Idempotency-Key"],
+        )
+        self.assertTrue(tick_calls[2]["payload"]["lookup_only"])
+        self.assertFalse(tick_calls[3]["payload"]["lookup_only"])
+
+    def test_5_scheduled_tick_pending_aborts_if_board_changes(self) -> None:
+        class FakeServer:
+            def ensure_alive(self) -> None:
+                return
+
+        class FakeClient:
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/debug/accounts":
+                    return {"season_id": 1, "entity_generation": "gen-2"}, {}
+                if path == "/api/season/status":
+                    return {"tick_number": 0, "max_ticks": 10}, {}
+                if path == "/api/admin/tick":
+                    raise sim.ApiError(409, "pending", "scheduled_tick_pending")
+                raise AssertionError(path)
+
+        with self.assertRaises(sim.SafetyError):
+            sim.advance_ticks(
+                FakeServer(),
+                FakeClient(),
+                {"seiryokuzu_admin_session": "tok"},
+                target_ticks=1,
+                season_id=1,
+                entity_gen="gen-1",
+                cur_tick=0,
+                max_ticks=10,
+                pending_timeout_secs=2.0,
+                pending_poll_secs=0.0,
+            )
+
+    # (6) 重複交戦ペアで空の戦役・名簿が残らない
+    def test_6_duplicate_war_pair_leaves_no_empty_campaign(self) -> None:
+        db_path = self.tmp / "dup_war.db"
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    ap INTEGER NOT NULL DEFAULT 100,
+                    faction_id INTEGER NOT NULL DEFAULT 0,
+                    auto_paint_enabled INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE factions (
+                    id INTEGER PRIMARY KEY,
+                    season_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    color_id INTEGER NOT NULL,
+                    leader_user_id INTEGER NOT NULL,
+                    is_extinct INTEGER NOT NULL DEFAULT 0,
+                    protection_remaining_ticks INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE faction_history (
+                    season_id INTEGER NOT NULL,
+                    faction_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    color_id INTEGER NOT NULL
+                );
+                CREATE TABLE faction_members (
+                    faction_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    is_vice_leader INTEGER NOT NULL DEFAULT 0,
+                    joined_at TEXT NOT NULL,
+                    joined_tick INTEGER,
+                    joined_gen INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE alliances (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    season_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    color_id INTEGER NOT NULL
+                );
+                CREATE TABLE alliance_members (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    season_id INTEGER NOT NULL,
+                    alliance_id INTEGER NOT NULL,
+                    faction_id INTEGER NOT NULL,
+                    designated INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE campaigns (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    season_id INTEGER NOT NULL,
+                    origin INTEGER NOT NULL,
+                    target INTEGER NOT NULL,
+                    started_at TEXT NOT NULL,
+                    attack_name TEXT,
+                    defense_name TEXT
+                );
+                CREATE TABLE war_members (
+                    war_id INTEGER NOT NULL,
+                    fid INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    seat INTEGER,
+                    attacking INTEGER NOT NULL,
+                    joined INTEGER NOT NULL
+                );
+                CREATE TABLE diplomacy_wars (
+                    season_id INTEGER NOT NULL,
+                    faction_a INTEGER NOT NULL,
+                    faction_b INTEGER NOT NULL,
+                    attacker_faction_id INTEGER,
+                    started_at TEXT NOT NULL,
+                    war_id INTEGER NOT NULL,
+                    PRIMARY KEY (season_id, faction_a, faction_b)
+                );
+                CREATE TABLE diplomacy_truces (
+                    season_id INTEGER NOT NULL,
+                    faction_a INTEGER NOT NULL,
+                    faction_b INTEGER NOT NULL
+                );
+                CREATE TABLE player_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    season_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    actor_user_id INTEGER NOT NULL,
+                    username TEXT NOT NULL,
+                    faction_id INTEGER NOT NULL,
+                    target_faction_id INTEGER NOT NULL,
+                    category TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    visibility INTEGER NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE VIEW war_roster AS
+                SELECT
+                    m.war_id,
+                    m.fid,
+                    m.attacking,
+                    m.joined,
+                    1 AS alive,
+                    m.fid AS representative
+                FROM war_members m;
+                """
+            )
+            for fid in (1, 2, 3, 4):
+                conn.execute(
+                    "INSERT INTO factions(id, season_id, name, color_id, leader_user_id) VALUES (?, 1, ?, ?, ?)",
+                    (fid, f"F{fid}", fid, fid),
+                )
+                conn.execute(
+                    "INSERT INTO faction_history VALUES (1, ?, ?, ?)",
+                    (fid, f"F{fid}", fid),
+                )
+                conn.execute(
+                    "INSERT INTO users(id, username, password_hash, faction_id, created_at) VALUES (?, ?, 'hash', ?, '2026')",
+                    (fid, f"u{fid}", fid),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        # 同盟 [1, 2] と [3, 4] に対し、(1, 3) で (1,3) と (1,4) が同時開戦済みになるため (1, 4) は重複で 0 件
+        summary = sim.populate_world_in_db(
+            db_path=db_path,
+            season_id=1,
+            total_users=4,
+            faction_max_members=6,
+            alliance_max_members=6,
+            initial_ap=100,
+            enable_auto_paint=False,
+            rng=sim.random.Random(1),
+            forced_alliance_groups=[[1, 2], [3, 4]],
+            forced_war_pairs=[(1, 3), (1, 4)],
+        )
+        self.assertEqual(len(summary["wars"]), 1)
+
+        conn = sqlite3.connect(str(db_path))
+        try:
+            campaign_ids = [r[0] for r in conn.execute("SELECT id FROM campaigns").fetchall()]
+            self.assertEqual(len(campaign_ids), 1)
+            orphan_war_members = conn.execute(
+                "SELECT COUNT(*) FROM war_members WHERE war_id NOT IN (SELECT war_id FROM diplomacy_wars)"
+            ).fetchone()[0]
+            self.assertEqual(orphan_war_members, 0)
+            war_pair_count = conn.execute("SELECT COUNT(*) FROM diplomacy_wars").fetchone()[0]
+            self.assertEqual(war_pair_count, 2)
+        finally:
+            conn.close()
+
+    # (7) 元 DB のルールと盤面設定を単一トランザクションで同一シーズンから読む
+    def test_7_load_source_db_config_uses_single_consistent_snapshot(self) -> None:
+        db_path = self.tmp / "multi_season.db"
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.execute("CREATE TABLE game_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            conn.execute(
+                """
+                CREATE TABLE season_map_meta (
+                    season_id INTEGER PRIMARY KEY,
+                    board_width INTEGER,
+                    board_height INTEGER,
+                    land_ratio_pct INTEGER,
+                    continent_ratio_pct INTEGER,
+                    max_island_count INTEGER,
+                    max_lake_count INTEGER,
+                    seed INTEGER,
+                    max_lake_area_pct INTEGER
+                )
+                """
+            )
+            conn.execute("INSERT INTO game_settings VALUES ('last_active_season_id', '1')")
+            conn.execute(
+                "INSERT INTO game_settings VALUES ('ap_config', ?)",
+                (json.dumps({"initial_ap": 100}),),
+            )
+            conn.execute(
+                "INSERT INTO game_settings VALUES ('cost_config', ?)",
+                (json.dumps({"claim_cost": 1}),),
+            )
+            conn.execute(
+                "INSERT INTO game_settings VALUES ('game_rules', ?)",
+                (json.dumps({"max_ticks": 500}),),
+            )
+            # シーズン 1 が現在シーズン、シーズン 2 は別データとして共存させる
+            conn.execute("INSERT INTO season_map_meta VALUES (1, 100, 100, 35, 95, 5, 5, 111, 20)")
+            conn.execute("INSERT INTO season_map_meta VALUES (2, 200, 200, 40, 80, 9, 9, 222, 30)")
+            conn.commit()
+        finally:
+            conn.close()
+
+        cfg = sim.load_source_db_config(db_path)
+        self.assertEqual(cfg["season_id"], 1)
+        self.assertEqual(cfg["map_params"]["width"], 100)
+        self.assertEqual(cfg["map_params"]["seed"], 111)
+        self.assertEqual(cfg["game_rules"]["max_ticks"], 500)
+
 
 if __name__ == "__main__":
     unittest.main()
