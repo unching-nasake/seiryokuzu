@@ -8,6 +8,7 @@ import {
   MAX_AUTO_PAINT_TOTAL_CELLS,
 } from '../shared/autoPaint';
 import { renderFactionLabels2d } from '../shared/factionLabels';
+import { renderTimelapseWarLines2d } from '../shared/timelapseWarLines';
 import {
   collectLayerHeatmapCells,
   drawLayerHeatmapValuesFromRaw,
@@ -38,6 +39,7 @@ import {
   OverlayMode,
   PALETTE_HEX,
   TimelapseFactionMeta,
+  TimelapseWarSnapshotEntry,
   UserProfile,
 } from '../shared/protocol';
 import {
@@ -264,6 +266,8 @@ export interface OverlayRenderParams {
   paintColorId: number | null;
   pinnedFactionId: number;
   timelapseMode: boolean;
+  showTimelapseWarLines?: boolean;
+  timelapseWars?: readonly TimelapseWarSnapshotEntry[];
   showAutoPaintTargets: boolean;
   autoPaintEditActive: boolean;
   autoPaintDraft: AutoPaintDraft | null;
@@ -1661,6 +1665,21 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
         params.timelapseRawCells.boardHeight
       );
     }
+  }
+
+  if (
+    params.timelapseMode &&
+    params.showTimelapseWarLines &&
+    params.timelapseWars &&
+    params.timelapseWars.length > 0
+  ) {
+    renderTimelapseWarLines2d(ctx, {
+      cam,
+      cssW,
+      cssH,
+      anchors: params.factionLabels,
+      wars: params.timelapseWars,
+    });
   }
 
   if (params.showFactionNames) {

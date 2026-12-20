@@ -798,7 +798,7 @@ pub async fn secede_from_faction(
         return api_internal_err("元勢力統計更新失敗", e);
     }
 
-    let war = match crate::db::wars::declare(&mut tx,season_id,new_fid,faction_id,&now).await {
+    let war = match crate::db::wars::declare_at_tick(&mut tx,season_id,new_fid,faction_id,&now,i64::from(state.current_tick_number())).await {
         Ok(w)=>w,Err(e)=>return api_internal_err("分離独立自動開戦登録失敗",e),
     };
     let recipients = match crate::db::wars::declaration_recipients(

@@ -19,6 +19,44 @@ async fn cleanup_timelapse_colors_preserves_retained_and_recent_seasons() {
 }
 
 #[tokio::test]
+async fn cleanup_timelapse_diplomacy_preserves_retained_and_recent_seasons() {
+    let pool = init_memory_db().await.unwrap();
+    sqlx::query("INSERT INTO timelapse_archives VALUES (2, 2, 0, 1, 5, 8, 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO timelapse_diplomacy_snapshots (season_id, frame_id, state_json)
+         VALUES (1, 1, '{}'), (2, 2, '{}'), (3, 3, '{}')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO timelapse_events (season_id, tick_number, kind, payload_json, created_at)
+         VALUES (1, 1, 'war_declared', '{}', '2026'), (2, 1, 'war_declared', '{}', '2026'), (3, 1, 'war_declared', '{}', '2026')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    cleanup_old_data(&pool, 6).await;
+    let remaining_snaps: Vec<i64> = sqlx::query_scalar(
+        "SELECT season_id FROM timelapse_diplomacy_snapshots ORDER BY season_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let remaining_events: Vec<i64> = sqlx::query_scalar(
+        "SELECT season_id FROM timelapse_events ORDER BY season_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(remaining_snaps, [2, 3]);
+    assert_eq!(remaining_events, [2, 3]);
+}
+
+#[tokio::test]
 async fn cleanup_finds_standalone_alliance_cooldowns() {
     let pool = init_memory_db().await.unwrap();
     sqlx::query("INSERT INTO alliance_cooldowns VALUES(1,1,3),(2,1,3)").execute(&pool).await.unwrap();

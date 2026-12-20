@@ -1061,8 +1061,9 @@ impl AppState {
                     .await
                     .map_err(|e| format!("自動塗り領土履歴更新失敗: {}", e))?;
             }
+            let extinct_tick = i64::from(self.current_tick_number());
             for &(def_fid, _, _) in &sim.extinct_factions {
-                dissolve_faction_in_tx(&mut tx, season_id, def_fid as i64)
+                crate::db::dissolve_faction_in_tx_at_tick(&mut tx, season_id, def_fid as i64, extinct_tick)
                     .await
                     .map_err(|e| format!("自動塗り滅亡勢力解散失敗: {}", e))?;
             }

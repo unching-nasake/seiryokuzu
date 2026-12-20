@@ -162,6 +162,18 @@ pub async fn declare(
     defender: i64,
     now: &str,
 ) -> Result<i64, sqlx::Error> {
+    let tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut *db, season).await;
+    declare_at_tick(db, season, attacker, defender, now, tick).await
+}
+
+pub async fn declare_at_tick(
+    db: &mut SqliteConnection,
+    season: i64,
+    attacker: i64,
+    defender: i64,
+    now: &str,
+    tick: i64,
+) -> Result<i64, sqlx::Error> {
     let war=sqlx::query("INSERT INTO campaigns(season_id,origin,target,started_at,attack_name,defense_name)
         SELECT ?,?,?,?,
           (SELECT name FROM alliances WHERE id=(SELECT alliance_id FROM alliance_members WHERE season_id=?1 AND faction_id=?2)),
@@ -174,7 +186,48 @@ pub async fn declare(
             WHERE f.season_id=?4 AND (f.id=?3 OR m.alliance_id=(SELECT alliance_id FROM alliance_members WHERE season_id=?4 AND faction_id=?3))")
             .bind(war).bind(attack).bind(fid).bind(season).execute(&mut *db).await?;
     }
-    if join(db, war, attacker, now).await? > 0 {
+    let joined_count = join(db, war, attacker, now).await?;
+    let (attack_name, defense_name): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT attack_name, defense_name FROM campaigns WHERE id = ?",
+    )
+    .bind(war)
+    .fetch_optional(&mut *db)
+    .await?
+    .unwrap_or((None, None));
+    // 不可侵待機・滅亡を除き、開戦時点で実際に即時交戦へ入った防衛同盟員だけを auto_defenders とする
+    let auto_defenders: Vec<i64> = sqlx::query_scalar(
+        "SELECT CASE WHEN faction_a = ?3 THEN faction_b ELSE faction_a END
+         FROM diplomacy_wars
+         WHERE season_id = ?1 AND war_id = ?2 AND (faction_a = ?3 OR faction_b = ?3)
+           AND CASE WHEN faction_a = ?3 THEN faction_b ELSE faction_a END != ?4
+         ORDER BY 1 ASC",
+    )
+    .bind(season)
+    .bind(war)
+    .bind(attacker)
+    .bind(defender)
+    .fetch_all(&mut *db)
+    .await?;
+    let payload = serde_json::json!({
+        "attacker": attacker,
+        "defender": defender,
+        "war_id": war,
+        "attack_alliance": attack_name,
+        "defense_alliance": defense_name,
+        "auto_defenders": auto_defenders,
+    });
+    super::timelapse_diplomacy::record_timelapse_event_in_tx(
+        &mut *db,
+        season,
+        tick,
+        "war_declared",
+        Some(attacker),
+        Some(defender),
+        &payload,
+        now,
+    )
+    .await?;
+    if joined_count > 0 {
         // 同盟結成後に二つ目の戦線が開かれた場合も同じ親にまとめる。
         // 今回の名簿内に既存の宣戦国・被侵略国が揃う場合だけ統合を調べる。
         let related = sqlx::query_scalar::<_, i64>(
@@ -221,13 +274,26 @@ pub async fn join_invited(
     fid: i64,
     now: &str,
 ) -> Result<bool, sqlx::Error> {
+    let tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut *db, season).await;
+    join_invited_at_tick(db, season, war, fid, now, tick).await
+}
+
+pub async fn join_invited_at_tick(
+    db: &mut SqliteConnection,
+    season: i64,
+    war: i64,
+    fid: i64,
+    now: &str,
+    tick: i64,
+) -> Result<bool, sqlx::Error> {
     // 宣戦国の脱退後も、開戦時から在籍する勢力には未使用の参戦権が残る。
     let eligible = has_invitation(&mut *db, season, fid, Some(war), None).await?;
     if !eligible {
         return Ok(false);
     }
     let before = active_factions(db, war).await?;
-    if join(db, war, fid, now).await? == 0 {
+    let joined_count = join(db, war, fid, now).await?;
+    if joined_count == 0 {
         return Ok(false);
     }
     let after = active_factions(db, war).await?;
@@ -235,6 +301,33 @@ pub async fn join_invited(
     if !entrants.is_empty() {
         record_participation(db, war, now, &entrants).await?;
     }
+    let targets: Vec<i64> = sqlx::query_scalar(
+        "SELECT CASE WHEN faction_a = ?2 THEN faction_b ELSE faction_a END
+         FROM diplomacy_wars WHERE season_id = ?1 AND war_id = ?3 AND (faction_a = ?2 OR faction_b = ?2)
+         ORDER BY 1 ASC",
+    )
+    .bind(season)
+    .bind(fid)
+    .bind(war)
+    .fetch_all(&mut *db)
+    .await?;
+    let payload = serde_json::json!({
+        "faction_id": fid,
+        "war_id": war,
+        "reason": "invited",
+        "targets": targets,
+    });
+    super::timelapse_diplomacy::record_timelapse_event_in_tx(
+        &mut *db,
+        season,
+        tick,
+        "war_joined",
+        Some(fid),
+        targets.first().copied(),
+        &payload,
+        now,
+    )
+    .await?;
     Ok(true)
 }
 
@@ -301,6 +394,17 @@ pub async fn resume(
     a: i64,
     b: i64,
 ) -> Result<bool, sqlx::Error> {
+    let tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut *db, season).await;
+    resume_at_tick(db, season, a, b, tick).await
+}
+
+pub async fn resume_at_tick(
+    db: &mut SqliteConnection,
+    season: i64,
+    a: i64,
+    b: i64,
+    tick: i64,
+) -> Result<bool, sqlx::Error> {
     let (a, b) = (a.min(b), a.max(b));
     let pending = sqlx::query_as::<_, (i64, i64)>(
         "DELETE FROM war_wait WHERE (attacker,defender) IN ((?1,?2),(?2,?1))
@@ -346,6 +450,25 @@ pub async fn resume(
             .bind(a)
             .bind(b)
             .execute(&mut *db)
+            .await?;
+            let now = super::now_rfc3339();
+            let target = if attacker == a { b } else { a };
+            let payload = serde_json::json!({
+                "faction_id": attacker,
+                "war_id": war,
+                "reason": "truce_expired",
+                "targets": [target],
+            });
+            super::timelapse_diplomacy::record_timelapse_event_in_tx(
+                &mut *db,
+                season,
+                tick,
+                "war_joined",
+                Some(attacker),
+                Some(target),
+                &payload,
+                &now,
+            )
             .await?;
             return Ok(true);
         }

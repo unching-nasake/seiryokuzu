@@ -8,7 +8,7 @@ use crate::board::{
 };
 use crate::config::Config;
 use crate::db::{
-    begin_immediate, build_new_board_in_memory, dissolve_faction_in_tx,
+    begin_immediate, build_new_board_in_memory,
     finalize_season_rollover_in_tx, increment_war_captures_in_tx, insert_player_log,
     load_existing_board_only, load_setting_strict, now_rfc3339, persist_board_chunks_in_tx,
     reset_season_entities_in_tx, save_chunks_in_tx, save_setting_in_tx, serialize_highlight_cells,

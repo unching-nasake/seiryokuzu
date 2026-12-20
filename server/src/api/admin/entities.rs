@@ -402,7 +402,7 @@ pub(in crate::api) async fn dissolve_and_sync(
     ).bind(faction_id).fetch_all(&mut *tx).await
         .map_err(|e| api_internal_err("解散勢力参加申請者取得失敗", e))?;
     resync.extend(applicants.into_iter().filter(|&uid| Some(uid) != deleted));
-    crate::db::dissolve_faction_in_tx(&mut tx, season_id, faction_id).await
+    crate::db::dissolve_faction_in_tx_at_tick(&mut tx, season_id, faction_id, i64::from(state.current_tick_number())).await
         .map_err(|e| api_internal_err("勢力解散処理失敗", e))?;
     let (actor, username, log) = match cause {
         Dissolution::Leader(uid, username, _) => {

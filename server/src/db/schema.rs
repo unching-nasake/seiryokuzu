@@ -115,6 +115,13 @@ async fn validate_existing_db_structure(
     if version >= 22 && !existing_objects.contains(&("table".to_string(), "timelapse_alliances".to_string())) {
         missing.push("table:timelapse_alliances".to_string());
     }
+    if version >= 23 {
+        for table in ["timelapse_diplomacy_snapshots", "timelapse_events"] {
+            if !existing_objects.contains(&("table".to_string(), table.to_string())) {
+                missing.push(format!("table:{table}"));
+            }
+        }
+    }
     if !missing.is_empty() {
         return Err(sqlx::Error::Protocol(format!(
             "DBの必須構造が不足しています (user_version={version}, missing={})。SEIRYOKUZU_DB_PATH に正常なDBまたは新規DBのパスを指定してください",
@@ -212,6 +219,27 @@ async fn validate_existing_db_structure(
     if version >= 21 {
         required_columns.push(("campaign_history", "entrants"));
     }
+    if version >= 23 {
+        required_columns.push(("timelapse_frames", "last_event_id"));
+        for column in ["diplomacy_state_json", "last_event_id"] {
+            required_columns.push(("timelapse_pending_captures", column));
+        }
+        for column in ["season_id", "frame_id", "state_json"] {
+            required_columns.push(("timelapse_diplomacy_snapshots", column));
+        }
+        for column in [
+            "id",
+            "season_id",
+            "tick_number",
+            "kind",
+            "faction_a",
+            "faction_b",
+            "payload_json",
+            "created_at",
+        ] {
+            required_columns.push(("timelapse_events", column));
+        }
+    }
     let mut columns_by_table = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (table, column) in required_columns {
         columns_by_table.entry(table).or_default().push(column);
@@ -295,6 +323,8 @@ const PERSISTENT_DATA_TABLES: &[&str] = &[
     "timelapse_faction_names",
     "timelapse_faction_colors",
     "timelapse_alliances",
+    "timelapse_diplomacy_snapshots",
+    "timelapse_events",
     "timelapse_archives",
     "diplomacy_wars",
     "ceasefire_proposals",
@@ -445,7 +475,7 @@ const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offer
          END";
 
 // 従来の未採番DBは user_version = 0。
-pub(super) const SCHEMA_VERSION: i64 = 22;
+pub(super) const SCHEMA_VERSION: i64 = 23;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -926,6 +956,50 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         .execute(&mut *conn)
         .await?;
     }
+    if version < 23 {
+        for sql in [
+            r#"
+            CREATE TABLE IF NOT EXISTS timelapse_diplomacy_snapshots (
+                season_id INTEGER NOT NULL,
+                frame_id INTEGER NOT NULL,
+                state_json TEXT NOT NULL,
+                PRIMARY KEY (season_id, frame_id)
+            )
+            "#,
+            r#"
+            CREATE TABLE IF NOT EXISTS timelapse_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                season_id INTEGER NOT NULL,
+                tick_number INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                faction_a INTEGER,
+                faction_b INTEGER,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            )
+            "#,
+            "CREATE INDEX IF NOT EXISTS idx_timelapse_events_season_id ON timelapse_events (season_id, id)",
+        ] {
+            sqlx::query(sql).execute(&mut *conn).await?;
+        }
+        for (table, col, col_def) in [
+            ("timelapse_frames", "last_event_id", "INTEGER"),
+            ("timelapse_pending_captures", "diplomacy_state_json", "TEXT NOT NULL DEFAULT ''"),
+            ("timelapse_pending_captures", "last_event_id", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            let has_col: bool = sqlx::query_scalar(&format!(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?)"
+            ))
+            .bind(col)
+            .fetch_one(&mut *conn)
+            .await?;
+            if !has_col {
+                sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {col} {col_def}"))
+                    .execute(&mut *conn)
+                    .await?;
+            }
+        }
+    }
     if version < SCHEMA_VERSION {
         sqlx::query(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
             .execute(conn)
@@ -1058,6 +1132,7 @@ pub(super) async fn create_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> 
             max_layers INTEGER,
             assimilation_required_ticks INTEGER,
             content_hash TEXT,
+            last_event_id INTEGER,
             created_at TEXT NOT NULL
         );
         "#,
@@ -1088,6 +1163,26 @@ pub(super) async fn create_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> 
         );
         "#,
         r#"
+        CREATE TABLE timelapse_diplomacy_snapshots (
+            season_id INTEGER NOT NULL,
+            frame_id INTEGER NOT NULL,
+            state_json TEXT NOT NULL,
+            PRIMARY KEY (season_id, frame_id)
+        );
+        "#,
+        r#"
+        CREATE TABLE timelapse_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            season_id INTEGER NOT NULL,
+            tick_number INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            faction_a INTEGER,
+            faction_b INTEGER,
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL
+        );
+        "#,
+        r#"
         CREATE TABLE timelapse_pending_captures (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             season_id INTEGER NOT NULL,
@@ -1102,6 +1197,8 @@ pub(super) async fn create_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> 
             alliances_json TEXT NOT NULL DEFAULT '[]',
             max_layers INTEGER NOT NULL DEFAULT 10,
             assimilation_required_ticks INTEGER NOT NULL DEFAULT 10,
+            diplomacy_state_json TEXT NOT NULL DEFAULT '',
+            last_event_id INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL
         );
         "#,
@@ -1351,6 +1448,7 @@ pub(super) async fn create_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> 
     for idx_sql in [
         "CREATE INDEX idx_player_logs_season_cat ON player_logs (season_id, category, id DESC);",
         "CREATE INDEX idx_timelapse_season ON timelapse_frames (season_id, id ASC);",
+        "CREATE INDEX idx_timelapse_events_season_id ON timelapse_events (season_id, id);",
         "CREATE INDEX idx_timelapse_pending_captures_order ON timelapse_pending_captures (season_id, capture_seq, id);",
         "CREATE INDEX idx_sessions_user_id ON sessions (user_id);",
         "CREATE INDEX idx_sessions_expires_at_unix ON sessions (expires_at_unix);",

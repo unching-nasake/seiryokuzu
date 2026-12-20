@@ -412,3 +412,49 @@ body,
     display: none;
   }
 }
+
+.timelapse-slider-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.timelapse-slider-wrap > .slider {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+}
+
+.timelapse-event-markers {
+  position: absolute;
+  left: 7px;
+  right: 7px;
+  top: 50%;
+  height: 14px;
+  transform: translateY(-50%);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.timelapse-event-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 1px;
+  opacity: 0.85;
+}
+
+.timelapse-event-marker.kind-war {
+  background: #f87171;
+}
+
+.timelapse-event-marker.kind-extinct {
+  background: #c084fc;
+}
+
+.timelapse-event-marker.kind-other {
+  background: #60a5fa;
+}

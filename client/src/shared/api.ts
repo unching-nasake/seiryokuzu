@@ -33,6 +33,8 @@ import {
   SecessionPreview,
   SecessionResult,
   TimelapseAllianceHistoryEntry,
+  TimelapseDiplomacySnapshotEntry,
+  TimelapseEvent,
   TimelapseFactionMeta,
   TimelapseFrameMeta,
   TimelapseSeason,
@@ -376,6 +378,8 @@ export const api = {
       frames: TimelapseFrameMeta[];
       factions: TimelapseFactionMeta[];
       alliance_history?: TimelapseAllianceHistoryEntry[];
+      diplomacy_snapshots?: TimelapseDiplomacySnapshotEntry[];
+      events?: TimelapseEvent[];
     }>(
       `/api/timelapse/frames?season_id=${seasonId}`, { signal }
     ),

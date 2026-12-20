@@ -5,7 +5,7 @@ use super::auto_cancel::{
 use super::{
     format_cession_cells, initiator_and_responder, is_request_direction, parse_stored_spans,
 };
-use crate::db::{annex_faction_in_tx, insert_player_log, serialize_highlight_spans, PlayerLogInput};
+use crate::db::{insert_player_log, serialize_highlight_spans, PlayerLogInput};
 
 #[derive(Deserialize)]
 pub struct CessionRespondPayload {
@@ -574,7 +574,7 @@ async fn handle_accept_cession(
             Err(e) => return api_internal_err("併合対象の所属確認失敗", e),
         };
         let annex_res =
-            match annex_faction_in_tx(&mut tx, ctx.season_id, ctx.from_fid, ctx.to_fid).await {
+            match crate::db::annex_faction_in_tx_at_tick(&mut tx, ctx.season_id, ctx.from_fid, ctx.to_fid, i64::from(state.current_tick_number())).await {
                 Ok(r) => r,
                 Err(e) => return api_internal_err("併合処理失敗", e),
             };
@@ -625,6 +625,27 @@ async fn handle_accept_cession(
     }
 
     let count_desc = format_cession_cells(diff_res.ceded_cell_count);
+    let cession_payload = serde_json::json!({
+        "from_faction_id": ctx.from_fid,
+        "to_faction_id": ctx.to_fid,
+        "cell_count": diff_res.ceded_cell_count,
+        "core_count": diff_res.ceded_core_count,
+        "is_annexation": is_annexation,
+    });
+    if let Err(e) = crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+        &mut *tx,
+        ctx.season_id,
+        i64::from(state.current_tick_number()),
+        "cession",
+        Some(ctx.from_fid),
+        Some(ctx.to_fid),
+        &cession_payload,
+        &crate::db::now_rfc3339(),
+    )
+    .await
+    {
+        return api_internal_err("タイムラプス割譲イベント記録失敗", e);
+    }
     let acc_summary = if ctx.is_request {
         if is_annexation {
             format!(

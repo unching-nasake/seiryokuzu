@@ -13,6 +13,7 @@ import {
   FactionSummary,
   SeasonStatus,
   TimelapseFactionMeta,
+  TimelapseWarSnapshotEntry,
   UserProfile,
 } from '../../../shared/protocol';
 import { SharedBoardBuffers } from '../../../shared/sab';
@@ -53,6 +54,8 @@ export interface OverlayBridgeDeps {
   }>;
   buffersRef: RefBox<SharedBoardBuffers | null>;
   timelapseModeRef: RefBox<boolean>;
+  showTimelapseWarLinesRef?: RefBox<boolean>;
+  timelapseWarsRef?: RefBox<readonly TimelapseWarSnapshotEntry[]>;
   showAutoPaintTargetsRef: RefBox<boolean>;
   autoPaintEditActiveRef: RefBox<boolean>;
   autoPaintEditToolRef: RefBox<AutoPaintEditTool>;
@@ -213,6 +216,8 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
       paintColorId: curState.paintColorId,
       pinnedFactionId: curState.pinnedFactionId,
       timelapseMode: deps.timelapseModeRef.current,
+      showTimelapseWarLines: deps.showTimelapseWarLinesRef?.current ?? true,
+      timelapseWars: deps.timelapseWarsRef?.current,
       showAutoPaintTargets: deps.showAutoPaintTargetsRef.current,
       autoPaintEditActive: deps.autoPaintEditActiveRef.current,
       autoPaintDraft: deps.autoPaintDraftRef.current,

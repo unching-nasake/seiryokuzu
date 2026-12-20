@@ -567,6 +567,8 @@ async fn ensure_fresh_db_without_operational_data(
         "timelapse_pending_captures",
         "timelapse_faction_names",
         "timelapse_faction_colors",
+        "timelapse_diplomacy_snapshots",
+        "timelapse_events",
         "timelapse_archives",
         "faction_history",
         "diplomacy_wars",
@@ -1067,6 +1069,8 @@ pub(super) async fn has_persistent_db_data(pool: &sqlx::SqlitePool) -> Result<bo
             OR EXISTS(SELECT 1 FROM timelapse_pending_captures)
             OR EXISTS(SELECT 1 FROM timelapse_faction_names)
             OR EXISTS(SELECT 1 FROM timelapse_faction_colors)
+            OR EXISTS(SELECT 1 FROM timelapse_diplomacy_snapshots)
+            OR EXISTS(SELECT 1 FROM timelapse_events)
             OR EXISTS(SELECT 1 FROM timelapse_archives)
             OR EXISTS(SELECT 1 FROM diplomacy_wars)
             OR EXISTS(SELECT 1 FROM ceasefire_proposals)

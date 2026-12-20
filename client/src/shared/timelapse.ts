@@ -5,6 +5,9 @@ import {
   OverlayMode,
   Alliance,
   TimelapseAllianceHistoryEntry,
+  TimelapseDiplomacySnapshot,
+  TimelapseDiplomacySnapshotEntry,
+  TimelapseEvent,
   TimelapseFactionMeta,
   TimelapseFrameMeta,
 } from './protocol';
@@ -39,6 +42,8 @@ export interface TimelapseBundleHeader {
   factions: TimelapseFactionMeta[];
   alliance_history?: TimelapseAllianceHistoryEntry[];
   frames: TimelapseBundleFrameMeta[];
+  diplomacy_snapshots?: TimelapseDiplomacySnapshotEntry[];
+  events?: TimelapseEvent[];
 }
 
 export interface ParsedTimelapseBundle {
@@ -50,6 +55,7 @@ export interface StandaloneTimelapseInitialSettings {
   overlayMode: StandaloneOverlayMode;
   showFactionNames: boolean;
   showLeaderboard?: boolean;
+  showWarLines?: boolean;
   gameTitle?: string;
 }
 
@@ -99,6 +105,8 @@ export interface StandaloneTimelapseMeta {
   factions: TimelapseFactionMeta[];
   alliance_history?: TimelapseAllianceHistoryEntry[];
   frames: StandaloneTimelapseFrameMeta[];
+  diplomacy_snapshots?: TimelapseDiplomacySnapshotEntry[];
+  events?: TimelapseEvent[];
   initial_settings: StandaloneTimelapseInitialSettings;
 }
 
@@ -148,6 +156,7 @@ export type TimelapseKeyAction =
   | { type: 'stepSpeed'; delta: -1 | 1 }
   | { type: 'toggleLeaderboard' }
   | { type: 'toggleFactionNames' }
+  | { type: 'toggleWarLines' }
   | { type: 'toggleShortcuts' }
   | { type: 'closeTimelapse' }
   | { type: 'fitBoard' }
@@ -225,8 +234,9 @@ export function getTimelapseShortcutGuide(standaloneMode: boolean): TimelapseSho
     { keys: ['Shift+←', 'Shift+→'], label: `${TIMELAPSE_SKIP_STEP}フレーム戻る / 進む` },
     { keys: ['Home', 'End'], label: '先頭 / 末尾へ移動' },
     { keys: ['[', ']'], label: '再生速度ダウン / アップ（< / > も可）' },
-    { keys: ['L'], label: 'リーダーボード表示切替' },
+    { keys: ['L'], label: 'リーダーボード・情勢表示切替' },
     { keys: ['N'], label: '勢力名表示切替' },
+    { keys: ['W'], label: '交戦線表示切替' },
     {
       keys: standaloneMode ? ['1〜3', '6'] : ['1〜4', '6'],
       label: standaloneMode
@@ -297,6 +307,9 @@ export function resolveTimelapseKeyAction(
   }
   if (lower === 'n') {
     return { type: 'toggleFactionNames' };
+  }
+  if (lower === 'w') {
+    return { type: 'toggleWarLines' };
   }
   if (!options.standaloneMode && !e.shiftKey && lower === 't') {
     return { type: 'closeTimelapse' };
@@ -429,6 +442,216 @@ export function resolveTimelapseFrameRenderRules(
       ? frame.assimilation_required_ticks
       : fallback.assimilation_required_ticks;
   return { maxLayers, assimilationRequiredTicks };
+}
+
+/** 指定フレーム時点の公開外交スナップショットを二分探索で解決する */
+export function resolveTimelapseDiplomacyState(
+  snapshots: readonly TimelapseDiplomacySnapshotEntry[] | undefined,
+  frameId: number | null | undefined
+): TimelapseDiplomacySnapshot | null {
+  if (!snapshots || snapshots.length === 0 || frameId == null) {
+    return null;
+  }
+  let lo = 0;
+  let hi = snapshots.length - 1;
+  let ans = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (snapshots[mid].from_frame_id <= frameId) {
+      ans = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return ans >= 0 ? snapshots[ans].state : null;
+}
+
+/** 指定フレーム区間に起きた出来事と、そのフレーム時点までの累積出来事を解決する */
+export function resolveTimelapseFrameEvents(
+  events: readonly TimelapseEvent[] | undefined,
+  frames: readonly Pick<TimelapseFrameMeta, 'id' | 'last_event_id'>[],
+  index: number
+): { frameEvents: TimelapseEvent[]; cumulativeEvents: TimelapseEvent[] } {
+  if (!events || events.length === 0 || index < 0 || index >= frames.length) {
+    return { frameEvents: [], cumulativeEvents: [] };
+  }
+  const currLast = frames[index]?.last_event_id;
+  if (typeof currLast !== 'number' || currLast <= 0) {
+    return { frameEvents: [], cumulativeEvents: [] };
+  }
+  let prevLast = 0;
+  for (let i = index - 1; i >= 0; i--) {
+    const candidate = frames[i]?.last_event_id;
+    if (typeof candidate === 'number') {
+      prevLast = candidate;
+      break;
+    }
+  }
+  const frameEvents: TimelapseEvent[] = [];
+  const cumulativeEvents: TimelapseEvent[] = [];
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (ev.id > currLast) break;
+    cumulativeEvents.push(ev);
+    if (ev.id > prevLast) {
+      frameEvents.push(ev);
+    }
+  }
+  return { frameEvents, cumulativeEvents };
+}
+
+/** 指定イベント ID が含まれる最初のフレームインデックスを返す（見つからない場合は null） */
+export function findFrameIndexForEvent(
+  frames: readonly Pick<TimelapseFrameMeta, 'last_event_id'>[],
+  eventId: number
+): number | null {
+  for (let i = 0; i < frames.length; i++) {
+    const lastId = frames[i]?.last_event_id;
+    if (typeof lastId === 'number' && lastId >= eventId) {
+      return i;
+    }
+  }
+  return null;
+}
+
+export interface TimelapseSeekbarEventMarker {
+  index: number;
+  kind: 'war' | 'extinct' | 'other';
+}
+
+/** シークバー背面表示用のイベントマーカー（フレーム単位に集約・優先度: extinct > war > other）を構築する */
+export function buildTimelapseSeekbarEventMarkers(
+  events: readonly TimelapseEvent[] | undefined,
+  frames: readonly Pick<TimelapseFrameMeta, 'last_event_id'>[]
+): TimelapseSeekbarEventMarker[] {
+  if (!events || events.length === 0 || frames.length <= 1) return [];
+  const byIndex = new Map<number, 'war' | 'extinct' | 'other'>();
+  const priority = (k: 'war' | 'extinct' | 'other') => (k === 'extinct' ? 3 : k === 'war' ? 2 : 1);
+  let frameCursor = 0;
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    while (frameCursor < frames.length) {
+      const lastId = frames[frameCursor]?.last_event_id;
+      if (typeof lastId === 'number' && lastId >= ev.id) break;
+      frameCursor++;
+    }
+    if (frameCursor >= frames.length) break;
+    const markerKind: 'war' | 'extinct' | 'other' =
+      ev.kind === 'faction_extinct'
+        ? 'extinct'
+        : ev.kind === 'war_declared' || ev.kind === 'war_ended' || ev.kind === 'war_joined'
+          ? 'war'
+          : 'other';
+    const existing = byIndex.get(frameCursor);
+    if (!existing || priority(markerKind) > priority(existing)) {
+      byIndex.set(frameCursor, markerKind);
+    }
+  }
+  return Array.from(byIndex.entries(), ([index, kind]) => ({ index, kind }));
+}
+
+export interface FormattedTimelapseEvent {
+  badge: string;
+  tone: 'war' | 'peace' | 'alliance' | 'extinct' | 'cession';
+  text: string;
+}
+
+/** タイムラプス出来事イベントを表示用バッジと日本語要約へ整形する */
+export function formatTimelapseEventSummary(
+  event: TimelapseEvent,
+  factionMap: ReadonlyMap<number, TimelapseFactionMeta>,
+  frameId: number | null | undefined
+): FormattedTimelapseEvent {
+  const fname = (fid: unknown): string => {
+    const id = typeof fid === 'number' ? fid : null;
+    if (id == null || id <= 0) return '不明勢力';
+    return resolveTimelapseFactionName(factionMap.get(id), frameId) ?? `勢力 #${id}`;
+  };
+  const p = event.payload ?? {};
+  switch (event.kind) {
+    case 'war_declared': {
+      const att = fname(p.attacker ?? event.faction_a);
+      const def = fname(p.defender ?? event.faction_b);
+      const defAllies = Array.isArray(p.auto_defenders) ? p.auto_defenders.length : 0;
+      const suffix = defAllies > 0 ? `（防衛同盟 +${defAllies}）` : '';
+      return { badge: '開戦', tone: 'war', text: `${att} が ${def} へ宣戦布告${suffix}` };
+    }
+    case 'war_joined': {
+      const actor = fname(p.faction_id ?? event.faction_a);
+      const reason = p.reason === 'truce_expired' ? '不可侵満了で自動参戦' : '同盟戦に参戦';
+      return { badge: '参戦', tone: 'war', text: `${actor} が${reason}` };
+    }
+    case 'war_ended': {
+      const aId = typeof p.a === 'number' ? p.a : event.faction_a;
+      const bId = typeof p.b === 'number' ? p.b : event.faction_b;
+      const aName = fname(aId);
+      const bName = fname(bId);
+      const aCap = typeof p.a_captures === 'number' ? p.a_captures : 0;
+      const bCap = typeof p.b_captures === 'number' ? p.b_captures : 0;
+      const reasonLabel =
+        p.reason === 'extinct'
+          ? '滅亡により終戦'
+          : p.reason === 'joint_ceasefire'
+            ? '一括停戦'
+            : '停戦';
+      return {
+        badge: p.reason === 'extinct' ? '終戦' : '停戦',
+        tone: p.reason === 'extinct' ? 'extinct' : 'peace',
+        text: `${aName} vs ${bName} ${reasonLabel}（戦績 ${aCap}-${bCap}）`,
+      };
+    }
+    case 'truce_expired': {
+      const aName = fname(p.a ?? event.faction_a);
+      const bName = fname(p.b ?? event.faction_b);
+      const suffix = p.resumed_war ? '（自動参戦）' : '';
+      return { badge: '不可侵満了', tone: 'peace', text: `${aName}・${bName} の不可侵期間が終了${suffix}` };
+    }
+    case 'alliance_formed': {
+      const founder = fname(p.founder_id ?? event.faction_a);
+      const name = typeof p.name === 'string' && p.name ? `「${p.name}」` : '';
+      return { badge: '同盟設立', tone: 'alliance', text: `${founder} が同盟${name}を設立` };
+    }
+    case 'alliance_joined': {
+      const actor = fname(p.faction_id ?? event.faction_a);
+      const name = typeof p.name === 'string' && p.name ? `「${p.name}」` : '同盟';
+      return { badge: '同盟加盟', tone: 'alliance', text: `${actor} が${name}に加盟` };
+    }
+    case 'alliance_left': {
+      const actor = fname(p.faction_id ?? event.faction_a);
+      const name = typeof p.name === 'string' && p.name ? `「${p.name}」` : '同盟';
+      const verb = p.reason === 'kick' ? 'から除名' : 'を脱退';
+      return { badge: '同盟離脱', tone: 'alliance', text: `${actor} が${name}${verb}` };
+    }
+    case 'alliance_dissolved': {
+      const name = typeof p.name === 'string' && p.name ? `「${p.name}」` : '同盟';
+      return { badge: '同盟解散', tone: 'alliance', text: `同盟${name}が解散` };
+    }
+    case 'alliance_renamed': {
+      const oldName = typeof p.old_name === 'string' ? p.old_name : '';
+      const newName = typeof p.new_name === 'string' ? p.new_name : '';
+      return { badge: '同盟改名', tone: 'alliance', text: `同盟「${oldName}」→「${newName}」` };
+    }
+    case 'cession': {
+      const fromName = fname(p.from_faction_id ?? event.faction_a);
+      const toName = fname(p.to_faction_id ?? event.faction_b);
+      const cells = typeof p.cell_count === 'number' ? p.cell_count : 0;
+      const isAnnex = Boolean(p.is_annexation);
+      return {
+        badge: isAnnex ? '併合' : '割譲',
+        tone: 'cession',
+        text: isAnnex
+          ? `${toName} が ${fromName} を併合（${cells.toLocaleString()}マス）`
+          : `${fromName} → ${toName} へ ${cells.toLocaleString()}マス割譲`,
+      };
+    }
+    case 'faction_extinct': {
+      const actor = fname(p.faction_id ?? event.faction_a);
+      return { badge: '滅亡', tone: 'extinct', text: `${actor} が滅亡` };
+    }
+    default:
+      return { badge: '出来事', tone: 'alliance', text: event.kind };
+  }
 }
 
 /** GPU 盤面テクスチャ (RGBA8UI, 4B/cell) から勢力別の領土数スナップショットを集計する */
@@ -1251,6 +1474,7 @@ function buildStandaloneTimelapseHtmlPrefix(
         content_hash,
         max_layers,
         assimilation_required_ticks,
+        last_event_id,
       }) => ({
         id,
         tick_number,
@@ -1262,13 +1486,21 @@ function buildStandaloneTimelapseHtmlPrefix(
         ...(content_hash !== undefined ? { content_hash } : {}),
         ...(max_layers !== undefined ? { max_layers } : {}),
         ...(assimilation_required_ticks !== undefined ? { assimilation_required_ticks } : {}),
+        ...(last_event_id !== undefined ? { last_event_id } : {}),
       })
     ),
+    ...(header.diplomacy_snapshots && header.diplomacy_snapshots.length > 0
+      ? { diplomacy_snapshots: header.diplomacy_snapshots }
+      : {}),
+    ...(header.events && header.events.length > 0 ? { events: header.events } : {}),
     initial_settings: {
       overlayMode: initialSettings.overlayMode,
       showFactionNames: Boolean(initialSettings.showFactionNames),
       ...(initialSettings.showLeaderboard !== undefined
         ? { showLeaderboard: Boolean(initialSettings.showLeaderboard) }
+        : {}),
+      ...(initialSettings.showWarLines !== undefined
+        ? { showWarLines: Boolean(initialSettings.showWarLines) }
         : {}),
     },
   };

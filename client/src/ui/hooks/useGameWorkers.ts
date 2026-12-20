@@ -116,6 +116,8 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     timelapseMode,
     timelapseFactions,
     timelapseAllianceHistory = [],
+    showTimelapseWarLines = true,
+    timelapseWars,
     timelapseDisplayedFrameId,
     timelapseModeRef,
     timelapseCacheRef,
@@ -590,6 +592,39 @@ export function useGameWorkers(params: UseGameWorkersParams) {
   );
   const timelapseFactionMapRef = useRef(timelapseFactionMap);
   timelapseFactionMapRef.current = timelapseFactionMap;
+  const showTimelapseWarLinesRef = useRef(showTimelapseWarLines);
+  showTimelapseWarLinesRef.current = showTimelapseWarLines;
+  const timelapseWarsRef = useRef(timelapseWars ?? []);
+  timelapseWarsRef.current = timelapseWars ?? [];
+
+  useEffect(() => {
+    if (!timelapseMode) return;
+    if (showTimelapseWarLines && lastTimelapseFrameIdRef.current !== null) {
+      const frameId = lastTimelapseFrameIdRef.current;
+      const cached = timelapseCacheRef.current.get(frameId);
+      const entry = cached ?? lastTimelapseGpuRef.current;
+      if (entry) {
+        if (cached?.labels) {
+          factionLabelsRef.current = cached.labels;
+        } else {
+          void requestTimelapseLabels(frameId, entry, 0);
+        }
+      }
+    }
+    labelDirtyRef.current = true;
+    rendererRef.current?.requestRender();
+  }, [
+    timelapseMode,
+    showTimelapseWarLines,
+    timelapseWars,
+    factionLabelsRef,
+    labelDirtyRef,
+    lastTimelapseFrameIdRef,
+    lastTimelapseGpuRef,
+    rendererRef,
+    requestTimelapseLabels,
+    timelapseCacheRef,
+  ]);
 
   const requestOverlayRedraw = useCallback(() => {
     labelDirtyRef.current = true;
@@ -728,6 +763,8 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       factionLabelsRef,
       factionMapRef,
       timelapseFactionMapRef,
+      showTimelapseWarLinesRef,
+      timelapseWarsRef,
       lastTimelapseFrameIdRef,
       lastTimelapseGpuRef,
       fxListRef,

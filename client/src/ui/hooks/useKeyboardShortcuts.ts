@@ -93,6 +93,7 @@ export interface UseKeyboardShortcutsParams {
   clearHighlightedLogArea: () => void;
   setTimelapseSpeed: Dispatch<StateUpdater<number>>;
   toggleTimelapseLeaderboard: () => void;
+  toggleTimelapseWarLines?: () => void;
   setTimelapseShortcutsOpen: Dispatch<StateUpdater<boolean>>;
   setShowFactionNames: Dispatch<StateUpdater<boolean>>;
   setAutoPaintSpacePan: Dispatch<StateUpdater<boolean>>;
@@ -198,6 +199,7 @@ export function useKeyboardShortcuts({
   clearHighlightedLogArea,
   setTimelapseSpeed,
   toggleTimelapseLeaderboard,
+  toggleTimelapseWarLines,
   setTimelapseShortcutsOpen,
   setShowFactionNames,
   setAutoPaintSpacePan,
@@ -393,6 +395,12 @@ export function useKeyboardShortcuts({
           case 'toggleFactionNames':
             e.preventDefault();
             setShowFactionNames((v) => !v);
+            break;
+          case 'toggleWarLines':
+            if (toggleTimelapseWarLines) {
+              e.preventDefault();
+              toggleTimelapseWarLines();
+            }
             break;
           case 'toggleShortcuts':
             e.preventDefault();

@@ -258,6 +258,7 @@ impl AppState {
             season_id,
             newly_extinct_logs,
             faction_names,
+            i64::from(next_tick_num),
         )
         .await?;
 
@@ -441,7 +442,7 @@ impl AppState {
             Vec::new()
         };
 
-        let ceasefires = crate::db::ceasefires::advance(&mut tx, season_id, self.current_game_rules())
+        let ceasefires = crate::db::ceasefires::advance_at_tick(&mut tx, season_id, self.current_game_rules(), i64::from(log_tick_num))
             .await.map_err(|e| format!("停戦期限の処理失敗: {e}"))?;
         // 同一Tickで不可侵満了による自動参戦と停戦発効（一括停戦含む）が重なった場合、
         // 停戦発効による不可侵再付与は維持しつつ、確定時点で交戦中でない相手への参戦ログ・交戦開始通知は抑止する。
@@ -530,11 +531,40 @@ impl AppState {
             .map_err(|e| format!("タイムラプス勢力色シリアライズ失敗: {}", e))?;
         let tl_alliances_json = super::timelapse::fetch_alliances_snapshot_json(&mut *tx, season_id).await?;
         let tl_created_at = now_rfc3339();
+        for &(fid, ref _name, _att_fid, reason) in newly_extinct_logs {
+            let payload = serde_json::json!({
+                "faction_id": fid,
+                "reason": reason,
+            });
+            crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                &mut *tx,
+                season_id,
+                log_tick_num as i64,
+                "faction_extinct",
+                Some(fid),
+                None,
+                &payload,
+                &tl_created_at,
+            )
+            .await
+            .map_err(|e| format!("タイムラプス滅亡イベント記録失敗: {e}"))?;
+        }
+        let tl_diplomacy_state_json = crate::db::timelapse_diplomacy::capture_diplomacy_snapshot_json_in_tx(
+            &mut *tx,
+            season_id,
+            log_tick_num as i64,
+        )
+        .await?;
+        let tl_last_event_id = crate::db::timelapse_diplomacy::latest_timelapse_event_id_in_tx(
+            &mut *tx,
+            season_id,
+        )
+        .await?;
         sqlx::query(
             r#"
             INSERT INTO timelapse_pending_captures
-                (season_id, map_generation, capture_seq, tick_number, board_width, board_height, snapshot_gz, faction_names_json, faction_colors_json, alliances_json, max_layers, assimilation_required_ticks, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (season_id, map_generation, capture_seq, tick_number, board_width, board_height, snapshot_gz, faction_names_json, faction_colors_json, alliances_json, max_layers, assimilation_required_ticks, diplomacy_state_json, last_event_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(season_id)
@@ -549,6 +579,8 @@ impl AppState {
         .bind(&tl_alliances_json)
         .bind(rules.max_layers as i64)
         .bind(rules.assimilation_required_ticks as i64)
+        .bind(&tl_diplomacy_state_json)
+        .bind(tl_last_event_id)
         .bind(&tl_created_at)
         .execute(&mut *tx)
         .await

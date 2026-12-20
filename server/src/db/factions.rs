@@ -184,6 +184,7 @@ async fn cleanup_removed_faction_relations_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
     faction_id: i64,
+    ev_tick: i64,
 ) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM faction_members WHERE faction_id = ?")
         .bind(faction_id)
@@ -207,14 +208,40 @@ async fn cleanup_removed_faction_relations_in_tx(
     .bind(faction_id)
     .fetch_all(&mut **tx)
     .await?;
-    sqlx::query(
-        "DELETE FROM diplomacy_wars WHERE season_id = ? AND (faction_a = ? OR faction_b = ?)",
+    let ended_wars: Vec<(i64, i64, Option<i64>, i64, i64, Option<i64>)> = sqlx::query_as(
+        "DELETE FROM diplomacy_wars WHERE season_id = ? AND (faction_a = ? OR faction_b = ?)
+         RETURNING faction_a, faction_b, attacker_faction_id, faction_a_captures, faction_b_captures, war_id",
     )
     .bind(season_id)
     .bind(faction_id)
     .bind(faction_id)
-    .execute(&mut **tx)
+    .fetch_all(&mut **tx)
     .await?;
+    if !ended_wars.is_empty() {
+        let now = super::now_rfc3339();
+        for (ea, eb, attacker, a_cap, b_cap, wid) in ended_wars {
+            let payload = serde_json::json!({
+                "a": ea,
+                "b": eb,
+                "attacker": attacker,
+                "war_id": wid,
+                "a_captures": a_cap,
+                "b_captures": b_cap,
+                "reason": "extinct",
+            });
+            super::timelapse_diplomacy::record_timelapse_event_in_tx(
+                &mut **tx,
+                season_id,
+                ev_tick,
+                "war_ended",
+                Some(ea),
+                Some(eb),
+                &payload,
+                &now,
+            )
+            .await?;
+        }
+    }
     reconcile_auto_paint_after_faction_removed_in_tx(
         tx,
         season_id,
@@ -246,6 +273,62 @@ async fn cleanup_removed_faction_relations_in_tx(
     .bind(faction_id)
     .execute(&mut **tx)
     .await?;
+    // 勢力削除トリガーで同盟員・空同盟が消える前に、滅亡/併合による同盟離脱・解散イベントを記録する
+    let alliance_membership: Option<(i64, String)> = sqlx::query_as(
+        "SELECT a.id, a.name
+         FROM alliance_members m
+         JOIN alliances a ON a.id = m.alliance_id
+         WHERE m.season_id = ? AND m.faction_id = ?",
+    )
+    .bind(season_id)
+    .bind(faction_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((alliance_id, alliance_name)) = alliance_membership {
+        let other_members: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM alliance_members WHERE alliance_id = ? AND faction_id != ?",
+        )
+        .bind(alliance_id)
+        .bind(faction_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        let now = super::now_rfc3339();
+        let left_payload = serde_json::json!({
+            "alliance_id": alliance_id,
+            "name": alliance_name,
+            "faction_id": faction_id,
+            "reason": "extinct",
+        });
+        super::timelapse_diplomacy::record_timelapse_event_in_tx(
+            &mut **tx,
+            season_id,
+            ev_tick,
+            "alliance_left",
+            Some(faction_id),
+            None,
+            &left_payload,
+            &now,
+        )
+        .await?;
+        if other_members == 0 {
+            let disband_payload = serde_json::json!({
+                "alliance_id": alliance_id,
+                "name": alliance_name,
+            });
+            super::timelapse_diplomacy::record_timelapse_event_in_tx(
+                &mut **tx,
+                season_id,
+                ev_tick,
+                "alliance_dissolved",
+                Some(faction_id),
+                None,
+                &disband_payload,
+                &now,
+            )
+            .await?;
+        }
+    }
+
     sqlx::query("DELETE FROM factions WHERE id = ? AND season_id = ?")
         .bind(faction_id)
         .bind(season_id)
@@ -260,6 +343,16 @@ pub async fn dissolve_faction_in_tx(
     season_id: i64,
     faction_id: i64,
 ) -> Result<(), sqlx::Error> {
+    let ev_tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut **tx, season_id).await;
+    dissolve_faction_in_tx_at_tick(tx, season_id, faction_id, ev_tick).await
+}
+
+pub async fn dissolve_faction_in_tx_at_tick(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    faction_id: i64,
+    ev_tick: i64,
+) -> Result<(), sqlx::Error> {
     prepare_removed_faction_history_in_tx(tx, season_id, faction_id).await?;
     sqlx::query(concat!(
         "UPDATE users SET faction_id = 0, auto_paint_enabled = 0, auto_paint_mode = 'all', auto_paint_targets = '{}', auto_paint_strategy = 'default', auto_paint_strategy_faction_id = 0, auto_paint_versions = ",
@@ -269,7 +362,7 @@ pub async fn dissolve_faction_in_tx(
     .bind(faction_id)
     .execute(&mut **tx)
     .await?;
-    cleanup_removed_faction_relations_in_tx(tx, season_id, faction_id).await
+    cleanup_removed_faction_relations_in_tx(tx, season_id, faction_id, ev_tick).await
 }
 
 /// 併合（全領土割譲）のトランザクション処理結果
@@ -284,6 +377,17 @@ pub async fn annex_faction_in_tx(
     season_id: i64,
     from_faction_id: i64,
     to_faction_id: i64,
+) -> Result<AnnexFactionResult, sqlx::Error> {
+    let ev_tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut **tx, season_id).await;
+    annex_faction_in_tx_at_tick(tx, season_id, from_faction_id, to_faction_id, ev_tick).await
+}
+
+pub async fn annex_faction_in_tx_at_tick(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    from_faction_id: i64,
+    to_faction_id: i64,
+    ev_tick: i64,
 ) -> Result<AnnexFactionResult, sqlx::Error> {
     prepare_removed_faction_history_in_tx(tx, season_id, from_faction_id).await?;
 
@@ -333,7 +437,7 @@ pub async fn annex_faction_in_tx(
     .execute(&mut **tx)
     .await?;
 
-    cleanup_removed_faction_relations_in_tx(tx, season_id, from_faction_id).await?;
+    cleanup_removed_faction_relations_in_tx(tx, season_id, from_faction_id, ev_tick).await?;
 
     Ok(AnnexFactionResult {
         transferred_member_uids,

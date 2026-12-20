@@ -20,6 +20,7 @@ import {
   SeasonStatus,
   TimelapseAllianceHistoryEntry,
   TimelapseFactionMeta,
+  TimelapseWarSnapshotEntry,
   UserProfile,
 } from '../../../shared/protocol';
 import { SharedBoardBuffers } from '../../../shared/sab';
@@ -200,6 +201,8 @@ export interface UseGameWorkersParams {
   timelapseMode: boolean;
   timelapseFactions: TimelapseFactionMeta[];
   timelapseAllianceHistory?: TimelapseAllianceHistoryEntry[];
+  showTimelapseWarLines?: boolean;
+  timelapseWars?: readonly TimelapseWarSnapshotEntry[];
   timelapseDisplayedFrameId?: number | null;
   timelapseModeRef: RefBox<boolean>;
   timelapseCacheRef: RefBox<Map<number, TimelapseCacheEntry>>;

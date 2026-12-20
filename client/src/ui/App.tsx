@@ -55,6 +55,12 @@ import { useGameWorkers } from './hooks/useGameWorkers';
 import type { WsAuthIdentity, WsSessionIdentityState } from './hooks/gameWorkers/types';
 import { GlContextStatus } from './hooks/glContextGuard';
 import { useTimelapseController } from './hooks/useTimelapseController';
+import {
+  buildTimelapseSeekbarEventMarkers,
+  findFrameIndexForEvent,
+  resolveTimelapseDiplomacyState,
+  resolveTimelapseFrameEvents,
+} from '../shared/timelapse';
 import { useInspectBridge } from './hooks/useInspectBridge';
 import {
   getBoardCanvasClassName,
@@ -477,6 +483,9 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   );
 
   const [glPlaybackReady, setGlPlaybackReady] = useState(true);
+  const [showTimelapseWarLines, setShowTimelapseWarLines] = useState(true);
+  const showTimelapseWarLinesRef = useRef(showTimelapseWarLines);
+  showTimelapseWarLinesRef.current = showTimelapseWarLines;
 
   const isMultiSelectRunningForTimelapseRef = useRef<() => boolean>(() => false);
   const {
@@ -485,6 +494,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     timelapseFrames,
     timelapseFactions,
     timelapseAllianceHistory,
+    timelapseDiplomacySnapshots,
+    timelapseEvents,
     timelapseDisplayedIndex,
     timelapsePlaying,
     timelapseControls,
@@ -514,6 +525,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     logicWorkerRef,
     stateRef,
     showFactionNamesRef,
+    showTimelapseWarLinesRef,
     showTimelapseLeaderboard,
     factionLabelsRef,
     labelDirtyRef,
@@ -550,6 +562,35 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         ? resolveTimelapseAlliancesForFrame(timelapseAllianceHistory, timelapseDisplayedFrameId)
         : diplomacy.alliances,
     [timelapseMode, timelapseAllianceHistory, timelapseDisplayedFrameId, diplomacy.alliances]
+  );
+  const hasTimelapseDiplomacyData =
+    timelapseDiplomacySnapshots.length > 0 || timelapseEvents.length > 0;
+  const currentTimelapseDiplomacySnapshot = useMemo(
+    () => resolveTimelapseDiplomacyState(timelapseDiplomacySnapshots, timelapseDisplayedFrameId),
+    [timelapseDiplomacySnapshots, timelapseDisplayedFrameId]
+  );
+  const currentTimelapseWars = currentTimelapseDiplomacySnapshot?.wars ?? [];
+  const { frameEvents: timelapseFrameEvents, cumulativeEvents: timelapseCumulativeEvents } =
+    useMemo(
+      () => resolveTimelapseFrameEvents(timelapseEvents, timelapseFrames, timelapseDisplayedIndex),
+      [timelapseEvents, timelapseFrames, timelapseDisplayedIndex]
+    );
+  const timelapseEventMarkers = useMemo(
+    () => buildTimelapseSeekbarEventMarkers(timelapseEvents, timelapseFrames),
+    [timelapseEvents, timelapseFrames]
+  );
+  const toggleTimelapseWarLines = useCallback(() => {
+    if (!hasTimelapseDiplomacyData) return;
+    setShowTimelapseWarLines((v) => !v);
+  }, [hasTimelapseDiplomacyData]);
+  const handleSeekToTimelapseEvent = useCallback(
+    (eventId: number) => {
+      const targetIdx = findFrameIndexForEvent(timelapseFrames, eventId);
+      if (targetIdx !== null) {
+        timelapseControls.bar.onSeekIndex(targetIdx);
+      }
+    },
+    [timelapseFrames, timelapseControls]
   );
 
   const refreshFactionsNowRef = useRef<() => void>(() => {});
@@ -1112,6 +1153,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     timelapseMode,
     timelapseFactions,
     timelapseAllianceHistory,
+    showTimelapseWarLines: hasTimelapseDiplomacyData && showTimelapseWarLines,
+    timelapseWars: currentTimelapseWars,
     timelapseDisplayedFrameId,
     timelapseModeRef,
     timelapseCacheRef,
@@ -1652,6 +1695,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     clearHighlightedLogArea: clearHighlightedLogAreaCallback,
     setTimelapseSpeed,
     toggleTimelapseLeaderboard,
+    toggleTimelapseWarLines,
     setTimelapseShortcutsOpen,
     setShowFactionNames,
     setAutoPaintSpacePan,
@@ -1895,12 +1939,17 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         />
       )}
 
-      {/* タイムラプス用 勢力リーダーボード */}
+      {/* タイムラプス用 勢力リーダーボード・情勢 */}
       {timelapseMode && showTimelapseLeaderboard && (
         <TimelapseLeaderboard
           state={timelapseLeaderboard}
-          displayedFrameId={timelapseFrames[timelapseDisplayedIndex]?.id ?? null}
+          displayedFrameId={displayedTimelapseFrameId}
           factionMap={timelapseFactionMap}
+          diplomacySnapshot={currentTimelapseDiplomacySnapshot}
+          hasDiplomacyData={hasTimelapseDiplomacyData}
+          frameEvents={timelapseFrameEvents}
+          cumulativeEvents={timelapseCumulativeEvents}
+          onSeekToEvent={handleSeekToTimelapseEvent}
           onClose={() => handleToggleTimelapseLeaderboard(false)}
         />
       )}
@@ -1955,6 +2004,10 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           timelapseDownloadProgress,
           showTimelapseLeaderboard,
           onToggleTimelapseLeaderboard: handleToggleTimelapseLeaderboard,
+          showTimelapseWarLines,
+          hasTimelapseDiplomacyData,
+          onToggleTimelapseWarLines: setShowTimelapseWarLines,
+          timelapseEventMarkers,
           timelapseShortcutsOpen,
           onToggleTimelapseShortcuts: setTimelapseShortcutsOpen,
           onCloseTimelapse: closeTimelapse,
@@ -1965,6 +2018,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
               overlayMode: effectiveOverlayMode,
               showFactionNames,
               showLeaderboard: showTimelapseLeaderboard,
+              showWarLines: showTimelapseWarLines,
             }),
           onCancelTimelapseDownload: cancelTimelapseDownload,
         }}

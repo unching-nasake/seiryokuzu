@@ -15,6 +15,8 @@ import {
   packAllCellsToRgba8ui,
   SeasonStatus,
   TimelapseAllianceHistoryEntry,
+  TimelapseDiplomacySnapshotEntry,
+  TimelapseEvent,
   TimelapseFactionMeta,
   TimelapseFrameMeta,
 } from '../../shared/protocol';
@@ -249,6 +251,7 @@ export interface UseTimelapseControllerParams {
     current: { boardWidth: number; boardHeight: number; season: SeasonStatus };
   };
   showFactionNamesRef: { current: boolean };
+  showTimelapseWarLinesRef?: { current: boolean };
   showTimelapseLeaderboard: boolean;
   factionLabelsRef: { current: FactionClusterAnchor[] };
   labelDirtyRef: { current: boolean };
@@ -272,6 +275,7 @@ export function useTimelapseController({
   logicWorkerRef,
   stateRef,
   showFactionNamesRef,
+  showTimelapseWarLinesRef,
   showTimelapseLeaderboard,
   factionLabelsRef,
   labelDirtyRef,
@@ -295,6 +299,11 @@ export function useTimelapseController({
   const [timelapseMode, setTimelapseMode] = useState<boolean>(false);
   const [timelapseFrames, setTimelapseFrames] = useState<TimelapseFrameMeta[]>([]);
   const [timelapseFactions, setTimelapseFactions] = useState<TimelapseFactionMeta[]>([]);
+  const [timelapseDiplomacySnapshots, setTimelapseDiplomacySnapshots] = useState<
+    TimelapseDiplomacySnapshotEntry[]
+  >([]);
+  const [timelapseEvents, setTimelapseEvents] = useState<TimelapseEvent[]>([]);
+  const hasTimelapseDiplomacyRef = useRef(false);
   const timelapseFactionsRef = useRef<TimelapseFactionMeta[]>([]);
   timelapseFactionsRef.current = timelapseFactions;
   const [timelapseAllianceHistory, setTimelapseAllianceHistory] = useState<TimelapseAllianceHistoryEntry[]>([]);
@@ -385,7 +394,10 @@ export function useTimelapseController({
         }
         return Promise.resolve();
       }
-      if (!showFactionNamesRef.current) {
+      if (
+        !showFactionNamesRef.current &&
+        !(showTimelapseWarLinesRef?.current && hasTimelapseDiplomacyRef.current)
+      ) {
         resolveTimelapseLabelWaiter();
         labelGenRef.current++;
         if (!deferApply) {
@@ -450,6 +462,7 @@ export function useTimelapseController({
       rendererRef,
       resolveTimelapseLabelWaiter,
       showFactionNamesRef,
+      showTimelapseWarLinesRef,
     ]
   );
 
@@ -516,7 +529,11 @@ export function useTimelapseController({
         boardWidth: cachedW,
         boardHeight: cachedH,
       };
-      factionLabelsRef.current = showFactionNamesRef.current ? (cached.labels ?? []) : [];
+      factionLabelsRef.current =
+        showFactionNamesRef.current ||
+        (showTimelapseWarLinesRef?.current && hasTimelapseDiplomacyRef.current)
+          ? (cached.labels ?? [])
+          : [];
       labelDirtyRef.current = true;
       const rules = resolveTimelapseFrameRenderRules(meta, selected);
       renderer.maxLayers = rules.maxLayers;
@@ -562,6 +579,7 @@ export function useTimelapseController({
       rendererRef,
       requestTimelapseLabels,
       showFactionNamesRef,
+      showTimelapseWarLinesRef,
       selected,
     ]
   );
@@ -632,6 +650,11 @@ export function useTimelapseController({
       keepLoadingForFirstFrame = true;
       setTimelapseFrames(res.frames);
       setTimelapseFactions(res.factions ?? []);
+      const nextSnaps = res.diplomacy_snapshots ?? [];
+      const nextEvents = res.events ?? [];
+      hasTimelapseDiplomacyRef.current = nextSnaps.length > 0 || nextEvents.length > 0;
+      setTimelapseDiplomacySnapshots(nextSnaps);
+      setTimelapseEvents(nextEvents);
       timelapseFactionsRef.current = res.factions ?? [];
       setTimelapseAllianceHistory(res.alliance_history ?? []);
       timelapseAllianceHistoryRef.current = res.alliance_history ?? [];
@@ -701,6 +724,9 @@ export function useTimelapseController({
     setTimelapseFactions([]);
     setTimelapseAllianceHistory([]);
     timelapseAllianceHistoryRef.current = [];
+    hasTimelapseDiplomacyRef.current = false;
+    setTimelapseDiplomacySnapshots([]);
+    setTimelapseEvents([]);
     setTimelapseLeaderboard(null);
     timelapseModeRef.current = false;
     labelDirtyRef.current = true;
@@ -747,6 +773,9 @@ export function useTimelapseController({
     setTimelapseFactions([]);
     setTimelapseAllianceHistory([]);
     timelapseAllianceHistoryRef.current = [];
+    hasTimelapseDiplomacyRef.current = false;
+    setTimelapseDiplomacySnapshots([]);
+    setTimelapseEvents([]);
     setTimelapseLeaderboard(null);
     timelapseLeaderboardCacheRef.current.clear();
     if (timelapseModeRef.current) {
@@ -872,6 +901,7 @@ export function useTimelapseController({
       overlayMode: OverlayMode;
       showFactionNames: boolean;
       showLeaderboard?: boolean;
+      showWarLines?: boolean;
     }) => {
       if (timelapseDownloadingRef.current || !selected || switching || switchingRef.current || !timelapseModeRef.current) return;
       timelapseDownloadingRef.current = true;
@@ -934,6 +964,7 @@ export function useTimelapseController({
           overlayMode: resolveStandaloneOverlayMode(initialSettings.overlayMode),
           showFactionNames: initialSettings.showFactionNames,
           showLeaderboard: initialSettings.showLeaderboard,
+          showWarLines: initialSettings.showWarLines,
           gameTitle: stateRef.current.season.game_title,
         };
 
@@ -1017,6 +1048,8 @@ export function useTimelapseController({
     timelapseFrames,
     timelapseFactions,
     timelapseAllianceHistory,
+    timelapseDiplomacySnapshots,
+    timelapseEvents,
     timelapseIndex,
     timelapseDisplayedIndex,
     timelapsePlaying,
