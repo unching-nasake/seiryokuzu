@@ -3,41 +3,59 @@
 現在の DB からマップ・ルール設定を読み取り（読み取り専用）、
 デバッグモード・0 tick 開始の再利用可能なシミュレーション環境を起動するスクリプト。
 
-主な挙動:
+主な安全設計:
   1. 元の DB (--source-db) は `?mode=ro` で読み取り専用参照し、一切変更しない。
-  2. 新規/専用の DB (--db-path) を 0 tick から開始し、デバッグモードでサーバーを起動する。
-  3. 管理者パスワードは既定で `admin` (--admin-pass で変更可能)。
-  4. サーバー正規の `POST /api/admin/debug/seed_factions` で初期中核付きの勢力 (既定 10) を作成する。
-  5. ユーザー 30 人・勢力 10 をそれらしい人名・国名にリネーム/追加し、
-     ルール上限 (faction_max_members) を超えない範囲でランダムに配分する。
-  6. ランダムに同盟を結成し、ルール上限 (alliance_max_members) を超えない範囲で配分する。
-  7. ランダムな非同盟勢力ペア同士で戦争を起こす (server/src/db/wars.rs の declare と同一 SQL)。
-  8. デフォルトで 1000 tick 進める (--ticks で指定可能、max_ticks を超えないようクランプ)。
-  9. 完了後はそのままサーバーを維持する (--no-serve でセットアップ後に停止)。
+  2. 既定では毎回新規の隔離ディレクトリ (server/data/debug-sim/<run-id>/) に専用 DB を作成する。
+     既存 DB は無変更で拒否し、--reset / --no-reset は管理マーカーが一致し、
+     かつ排他ロックを確保できた専用 DB に対してのみ許可する。
+  3. デバッグ待受はループバックアドレス (127.0.0.1 / ::1 / localhost) に限定し、
+     HTTP クライアントはプロキシ環境変数を無効化して直接接続する。
+  4. /healthz の 200 だけでは起動成功とみなさず、起動した子プロセス自身が出力した
+     bind 成功ログと起動識別 (boot_epoch) を確認してから管理リクエストを送る。
+  5. --no-reset は非破壊の再開専用とし、マップ再生成・ルール上書き・シード・直接 SQL を一切行わない。
+  6. 子プロセスは Popen 直後から追跡し、正常停止 (exit code 0・強制終了なし) を確認できた場合だけ
+     直接 SQL 更新へ進む。失敗・中断・例外時も自分の子だけを確実に回収する。
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import http.cookies
+import ipaddress
 import json
 import os
 import random
+import re
+import secrets
 import signal
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
 # リポジトリルート（scripts/ の親ディレクトリ）
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SOURCE_DB = Path(r"D:\Projects\seiryokuzu\server\data\seiryokuzu.db")
-DEFAULT_TARGET_DB = REPO_ROOT / "server" / "data" / "debug-sim.db"
+DEFAULT_SIM_ROOT = REPO_ROOT / "server" / "data" / "debug-sim"
+MARKER_FILENAME = ".seiryokuzu-debug-sim-marker.json"
+LOCK_FILENAME = ".seiryokuzu-debug-sim.lock"
+MARKER_SCHEMA_VERSION = 1
+
+READY_LINE_RE = re.compile(r"サーバー起動完了:\s*(https?://\S+)")
+BOOT_EPOCH_RE = re.compile(r"boot_epoch=(\d+)")
 
 # それらしい国名（勢力名）リスト
 FACTION_NAMES: list[str] = [
@@ -144,6 +162,10 @@ USER_NAME_POOL: list[str] = [
 ]
 
 
+class SafetyError(RuntimeError):
+    """DB 保護・待受安全性・プロセス同一性などの安全性違反エラー。"""
+
+
 class ApiError(RuntimeError):
     def __init__(self, status: int, message: str, code: str | None = None, body: Any = None):
         super().__init__(f"HTTP {status}: {message}" + (f" (code={code})" if code else ""))
@@ -153,12 +175,241 @@ class ApiError(RuntimeError):
         self.body = body
 
 
+@dataclass(frozen=True)
+class StopOutcome:
+    returncode: int | None
+    graceful: bool
+    forced_kill: bool
+    timed_out: bool
+
+
+class InstanceLock:
+    """シミュレーション用 DB ディレクトリ単位の排他ロック（並行起動・削除競合を防止）。"""
+
+    def __init__(self, lock_path: Path):
+        self.lock_path = lock_path
+        self._fh: Any = None
+
+    def acquire(self) -> None:
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(self.lock_path, "a+b")
+        try:
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() == 0:
+                fh.write(b"\0")
+                fh.flush()
+            fh.seek(0)
+            if os.name == "nt":
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as e:
+            fh.close()
+            raise SafetyError(
+                f"別のプロセスがこの DB ディレクトリを使用中です ({self.lock_path}): {e}"
+            ) from e
+        self._fh = fh
+
+    def release(self) -> None:
+        if self._fh is None:
+            return
+        fh = self._fh
+        self._fh = None
+        try:
+            fh.seek(0)
+            if os.name == "nt":
+                with contextlib.suppress(OSError):
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                with contextlib.suppress(OSError):
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            fh.close()
+
+    def __enter__(self) -> "InstanceLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> None:
+        self.release()
+
+
+def validate_loopback_bind(bind_addr: str) -> tuple[str, int, str]:
+    """
+    待受アドレスをループバック (127.0.0.1 / ::1 / localhost) のみに限定して検証する。
+    (normalized_host, port, formatted_bind_addr) を返す。
+    """
+    raw = bind_addr.strip()
+    if not raw:
+        raise SafetyError("--bind が空です。")
+
+    if raw.startswith("["):
+        if "]:" not in raw:
+            raise SafetyError(f"--bind の形式が不正です: {bind_addr}")
+        host_part, port_part = raw[1:].split("]:", 1)
+        is_v6_bracket = True
+    else:
+        if raw.count(":") != 1:
+            raise SafetyError(f"--bind の形式が不正です（IPv6 は [::1]:3001 形式を使用してください）: {bind_addr}")
+        host_part, port_part = raw.split(":", 1)
+        is_v6_bracket = False
+
+    if not port_part.isdigit():
+        raise SafetyError(f"--bind のポート番号が不正です: {bind_addr}")
+    port = int(port_part)
+    if port < 0 or port > 65535:
+        raise SafetyError(f"--bind のポート番号が範囲外です (0..=65535): {port}")
+
+    host_clean = host_part.strip()
+    if host_clean.lower() == "localhost":
+        normalized_host = "127.0.0.1"
+        formatted = f"{normalized_host}:{port}"
+        return normalized_host, port, formatted
+
+    try:
+        ip = ipaddress.ip_address(host_clean)
+    except ValueError as e:
+        raise SafetyError(f"デバッグ待受はループバックアドレスのみ許可されています: {bind_addr}") from e
+
+    if not ip.is_loopback:
+        raise SafetyError(
+            f"デバッグ待受はループバックアドレス (127.0.0.1 / ::1 / localhost) のみ許可されています: {bind_addr}"
+        )
+
+    normalized_host = str(ip)
+    formatted = f"[{normalized_host}]:{port}" if (ip.version == 6 or is_v6_bracket) else f"{normalized_host}:{port}"
+    return normalized_host, port, formatted
+
+
+def paths_refer_to_same_file(a: Path, b: Path) -> bool:
+    """パス文字列の正規化および実体ファイル同一性 (inode/file index) で同一性を判定する。"""
+    try:
+        if a.resolve() == b.resolve():
+            return True
+    except OSError:
+        pass
+    if a.exists() and b.exists():
+        try:
+            if os.path.samefile(a, b):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def db_related_files(db_path: Path) -> list[Path]:
+    return [Path(f"{db_path}{suffix}") for suffix in ("", "-wal", "-shm")]
+
+
+def existing_db_files(db_path: Path) -> list[Path]:
+    return [p for p in db_related_files(db_path) if p.exists()]
+
+
+def marker_path_for(db_path: Path) -> Path:
+    return db_path.parent / MARKER_FILENAME
+
+
+def lock_path_for(db_path: Path) -> Path:
+    return db_path.parent / LOCK_FILENAME
+
+
+def write_managed_marker(db_path: Path) -> None:
+    marker_file = marker_path_for(db_path)
+    data = {
+        "schema_version": MARKER_SCHEMA_VERSION,
+        "managed_by": "scripts/start_debug_sim.py",
+        "db_filename": db_path.name,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    marker_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = marker_file.with_suffix(".tmp")
+    tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp_path, marker_file)
+
+
+def verify_managed_marker(db_path: Path) -> bool:
+    """対象 DB がこのスクリプト管理下の専用 DB であることをマーカーで検証する。"""
+    marker_file = marker_path_for(db_path)
+    if not marker_file.exists():
+        return False
+    try:
+        data = json.loads(marker_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return (
+        isinstance(data, dict)
+        and data.get("managed_by") == "scripts/start_debug_sim.py"
+        and data.get("db_filename") == db_path.name
+    )
+
+
+def validate_db_target(
+    source_db: Path,
+    target_db: Path,
+    *,
+    reset: bool,
+    no_reset: bool,
+) -> None:
+    """
+    ロック取得後に、対象 DB パスへの操作 (新規作成 / --reset / --no-reset) が安全か検証する。
+    """
+    for candidate in db_related_files(source_db):
+        if paths_refer_to_same_file(candidate, target_db):
+            raise SafetyError(
+                f"--db-path に --source-db と同一のファイルは指定できません: {target_db}"
+            )
+    for target_file in db_related_files(target_db):
+        if paths_refer_to_same_file(source_db, target_file):
+            raise SafetyError(
+                f"--db-path 関連ファイルが --source-db と衝突しています: {target_file}"
+            )
+
+    existing = existing_db_files(target_db)
+    is_managed = verify_managed_marker(target_db)
+
+    if no_reset:
+        if not target_db.exists():
+            raise SafetyError(
+                f"--no-reset が指定されましたが、再開対象の DB が見つかりません: {target_db}"
+            )
+        if not is_managed:
+            raise SafetyError(
+                f"--no-reset は管理マーカー一致の専用 DB のみ許可されます（所有不明のため拒否）: {target_db}"
+            )
+        return
+
+    if reset:
+        if existing and not is_managed:
+            raise SafetyError(
+                f"--reset は管理マーカー一致の専用 DB のみ許可されます（所有不明 DB の破壊防止のため拒否）: {target_db}"
+            )
+        return
+
+    # 既定モード: 既存ファイルがあれば無変更で拒否
+    if existing:
+        names = ", ".join(p.name for p in existing)
+        raise SafetyError(
+            f"既存の DB ファイルが存在するため無変更で中止しました ({names})。"
+            "新規起動する場合は別パス/既定パスを使い、管理下 DB の再開は --no-reset、"
+            "管理下 DB の初期化は --reset を明示してください。"
+        )
+
+
+def remove_db_files_safely(db_path: Path) -> None:
+    """必ず InstanceLock 保持下かつ verify_managed_marker 検証済みの対象のみ削除する。"""
+    for p in db_related_files(db_path):
+        if p.exists():
+            p.unlink()
+
+
 class HttpClient:
-    """標準ライブラリのみの軽量 JSON HTTP クライアント。"""
+    """標準ライブラリのみ・プロキシ無効化の軽量 JSON HTTP クライアント。"""
 
     def __init__(self, base_url: str, timeout: float = 30.0):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        # 環境変数 HTTP_PROXY / HTTPS_PROXY 等による外部転送を完全に無効化
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def request(
         self,
@@ -185,7 +436,7 @@ class HttpClient:
         for attempt in range(max_retries + 1):
             req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                with self._opener.open(req, timeout=self.timeout) as resp:
                     raw = resp.read().decode("utf-8")
                     set_cookies: dict[str, str] = {}
                     for sc in resp.headers.get_all("Set-Cookie") or []:
@@ -216,6 +467,220 @@ class HttpClient:
                     continue
                 raise RuntimeError(f"接続エラー ({method} {path}): {e}") from e
         raise RuntimeError(f"リトライ上限超過 ({method} {path})")
+
+
+class ManagedServer:
+    """
+    Popen 成功直後から子プロセスを追跡し、
+    子自身の bind 成功確認・boot_epoch 確認・正常停止・確実回収を保証する管理ラッパ。
+    """
+
+    def __init__(
+        self,
+        cmd: list[str],
+        cwd: Path,
+        env: dict[str, str],
+        *,
+        expected_base_url: str | None = None,
+        previous_boot_epoch: int | None = None,
+        stop_timeout_secs: float = 15.0,
+        startup_timeout_secs: float = 30.0,
+        echo_output: bool = True,
+    ):
+        self.cmd = cmd
+        self.cwd = cwd
+        self.env = env
+        self.expected_base_url = expected_base_url.rstrip("/") if expected_base_url else None
+        self.previous_boot_epoch = previous_boot_epoch
+        self.stop_timeout_secs = stop_timeout_secs
+        self.startup_timeout_secs = startup_timeout_secs
+        self.echo_output = echo_output
+
+        self.proc: subprocess.Popen[str] | None = None
+        self.actual_base_url: str | None = None
+        self.boot_epoch: int | None = None
+        self.last_stop_outcome: StopOutcome | None = None
+
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+        self._reader_thread: threading.Thread | None = None
+        self._recent_lines: list[str] = []
+        self._stopped = False
+
+    def start(self) -> None:
+        popen_kwargs: dict[str, Any] = {
+            "cwd": str(self.cwd),
+            "env": self.env,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "bufsize": 1,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            popen_kwargs["start_new_session"] = True
+
+        # Popen 成功直後から必ず self.proc を保持し、以降の失敗経路でも回収できるようにする
+        self.proc = subprocess.Popen(self.cmd, **popen_kwargs)
+        self._stopped = False
+        self._reader_thread = threading.Thread(
+            target=self._read_output_loop,
+            args=(self.proc,),
+            daemon=True,
+        )
+        self._reader_thread.start()
+
+        try:
+            self._wait_for_child_ready()
+            self._wait_for_health()
+        except Exception:
+            self.stop_gracefully()
+            raise
+
+    def _read_output_loop(self, proc: subprocess.Popen[str]) -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            text = line.rstrip("\r\n")
+            if self.echo_output:
+                print(text, flush=True)
+            with self._lock:
+                self._recent_lines.append(text)
+                if len(self._recent_lines) > 80:
+                    del self._recent_lines[0]
+                if self.boot_epoch is None:
+                    m_epoch = BOOT_EPOCH_RE.search(text)
+                    if m_epoch:
+                        self.boot_epoch = int(m_epoch.group(1))
+                if self.actual_base_url is None:
+                    m_ready = READY_LINE_RE.search(text)
+                    if m_ready:
+                        self.actual_base_url = m_ready.group(1).rstrip("/")
+                        self._event.set()
+        self._event.set()
+
+    def _wait_for_child_ready(self) -> None:
+        assert self.proc is not None
+        deadline = time.monotonic() + self.startup_timeout_secs
+        while time.monotonic() < deadline:
+            if self._event.wait(timeout=0.05):
+                break
+            if self.proc.poll() is not None:
+                break
+
+        with self._lock:
+            ready_url = self.actual_base_url
+            boot_epoch = self.boot_epoch
+            tail = "\n".join(self._recent_lines[-10:])
+
+        if ready_url is None:
+            rc = self.proc.poll()
+            raise SafetyError(
+                f"子プロセス自身が bind・起動完了を通知する前に終了またはタイムアウトしました "
+                f"(exit={rc})。ポート競合の可能性があります。既存サーバーへは一切リクエストを送信していません。\n{tail}"
+            )
+        if self.proc.poll() is not None:
+            raise SafetyError(
+                f"起動通知後に子プロセスが終了しました (exit={self.proc.returncode})。\n{tail}"
+            )
+        if self.expected_base_url and not self.expected_base_url.endswith(":0"):
+            if ready_url != self.expected_base_url:
+                raise SafetyError(
+                    f"子プロセスの待受 URL ({ready_url}) が想定 ({self.expected_base_url}) と一致しません。"
+                )
+        if self.previous_boot_epoch is not None:
+            if boot_epoch is None or boot_epoch <= self.previous_boot_epoch:
+                raise SafetyError(
+                    f"再起動後の boot_epoch ({boot_epoch}) が前回 ({self.previous_boot_epoch}) より進んでいないため、"
+                    "別インスタンスの可能性があり中止します。"
+                )
+
+    def _wait_for_health(self) -> None:
+        assert self.proc is not None
+        assert self.actual_base_url is not None
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        url = f"{self.actual_base_url}/healthz"
+        deadline = time.monotonic() + self.startup_timeout_secs
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                raise SafetyError(
+                    f"ヘルスチェック中に子プロセスが終了しました (exit={self.proc.returncode})"
+                )
+            try:
+                with opener.open(url, timeout=2.0) as resp:
+                    if resp.status == 200:
+                        body = json.loads(resp.read().decode("utf-8"))
+                        if isinstance(body, dict) and body.get("ok") is True:
+                            self.ensure_alive()
+                            return
+            except Exception:
+                time.sleep(0.05)
+        raise TimeoutError(f"ヘルスチェックがタイムアウトしました: {url}")
+
+    def ensure_alive(self) -> None:
+        if self.proc is None or self.proc.poll() is not None:
+            rc = None if self.proc is None else self.proc.returncode
+            raise SafetyError(f"管理対象の子プロセスが既に終了しています (exit={rc})")
+
+    def stop_gracefully(self) -> StopOutcome:
+        if self.proc is None:
+            outcome = StopOutcome(returncode=None, graceful=True, forced_kill=False, timed_out=False)
+            self.last_stop_outcome = outcome
+            return outcome
+        if self._stopped and self.last_stop_outcome is not None:
+            return self.last_stop_outcome
+
+        proc = self.proc
+        forced_kill = False
+        timed_out = False
+
+        if proc.poll() is None:
+            try:
+                if os.name == "nt":
+                    proc.send_signal(signal.CTRL_BREAK_EVENT)
+                else:
+                    proc.terminate()
+                proc.wait(timeout=self.stop_timeout_secs)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                forced_kill = True
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                proc.wait(timeout=5.0)
+            except (OSError, ValueError):
+                if proc.poll() is None:
+                    forced_kill = True
+                    with contextlib.suppress(OSError):
+                        proc.kill()
+                    proc.wait(timeout=5.0)
+
+        if self._reader_thread is not None:
+            self._reader_thread.join(timeout=2.0)
+        if proc.stdout is not None:
+            with contextlib.suppress(OSError):
+                proc.stdout.close()
+
+        rc = proc.returncode
+        graceful = (not forced_kill) and (not timed_out) and (rc == 0)
+        outcome = StopOutcome(
+            returncode=rc,
+            graceful=graceful,
+            forced_kill=forced_kill,
+            timed_out=timed_out,
+        )
+        self.last_stop_outcome = outcome
+        self._stopped = True
+        return outcome
+
+    def require_clean_stop(self) -> None:
+        outcome = self.stop_gracefully()
+        if not outcome.graceful:
+            raise SafetyError(
+                "サーバーが正常停止しなかったため、直接 SQL 更新および成功処理を中止します "
+                f"(returncode={outcome.returncode}, timed_out={outcome.timed_out}, forced_kill={outcome.forced_kill})"
+            )
 
 
 def load_source_db_config(source_db: Path) -> dict[str, Any]:
@@ -299,37 +764,14 @@ def resolve_server_binary(explicit_bin: Path | None, auto_build: bool) -> Path:
     return debug_bin
 
 
-def remove_db_files(db_path: Path) -> None:
-    for suffix in ("", "-wal", "-shm"):
-        p = Path(f"{db_path}{suffix}")
-        if p.exists():
-            p.unlink()
-
-
-def wait_for_health(base_url: str, proc: subprocess.Popen[bytes], timeout_secs: float = 30.0) -> None:
-    deadline = time.monotonic() + timeout_secs
-    url = f"{base_url}/healthz"
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            raise RuntimeError(f"サーバーが起動前に終了しました (exit={proc.returncode})")
-        try:
-            with urllib.request.urlopen(url, timeout=2.0) as resp:
-                if resp.status == 200:
-                    return
-        except Exception:
-            time.sleep(0.25)
-    raise TimeoutError(f"サーバーのヘルスチェックがタイムアウトしました: {url}")
-
-
-def start_server(
-    server_bin: Path,
+def build_server_env(
     db_path: Path,
     bind_addr: str,
     admin_id: str,
     admin_pass: str,
     static_dir: Path | None,
     backup_dir: Path,
-) -> subprocess.Popen[bytes]:
+) -> dict[str, str]:
     env = os.environ.copy()
     env.update(
         {
@@ -347,24 +789,13 @@ def start_server(
             "SEIRYOKUZU_BACKUP_INTERVAL_HOURS": "0",
         }
     )
-    proc = subprocess.Popen(
-        [str(server_bin)],
-        cwd=REPO_ROOT / "server",
-        env=env,
-    )
-    wait_for_health(f"http://{bind_addr}", proc)
-    return proc
+    return env
 
 
-def stop_server(proc: subprocess.Popen[bytes], timeout_secs: float = 15.0) -> None:
-    if proc.poll() is not None:
-        return
-    try:
-        proc.terminate()
-        proc.wait(timeout=timeout_secs)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait(timeout=5.0)
+def build_server_command(server_bin: Path) -> list[str]:
+    if server_bin.suffix.lower() == ".py":
+        return [sys.executable, "-u", str(server_bin)]
+    return [str(server_bin)]
 
 
 def build_names(rng: random.Random, count: int, pool: list[str], fallback_prefix: str) -> list[str]:
@@ -403,7 +834,6 @@ def choose_alliance_groups(
     rng.shuffle(shuffled)
     groups: list[list[int]] = []
     idx = 0
-    # 最低 1〜3 同盟程度をランダム形成し、一部は非同盟（無所属）で残す
     target_alliance_count = rng.randint(1, max(1, len(faction_ids) // 3))
     while len(groups) < target_alliance_count and (len(shuffled) - idx) >= 2:
         remain = len(shuffled) - idx
@@ -452,7 +882,7 @@ def populate_world_in_db(
     rng: random.Random,
 ) -> dict[str, Any]:
     """
-    サーバー停止中に SQLite を更新する:
+    サーバー正常停止後に SQLite を更新する:
       - seed_factions で作成した勢力・初期ユーザーを国名/人名にリネーム
       - 残りユーザーを同じ Argon2id ハッシュで追加し、faction_max_members 以内でランダム配分
       - alliance_max_members 以内でランダムに同盟を結成
@@ -478,7 +908,6 @@ def populate_world_in_db(
         faction_names = build_names(rng, len(factions), FACTION_NAMES, "新興国")
         all_usernames = build_names(rng, total_users, USER_NAME_POOL, "Player_")
 
-        # 既存勢力を国名へリネーム
         faction_id_to_name: dict[int, str] = {}
         for row, new_name in zip(factions, faction_names):
             fid = int(row["id"])
@@ -489,8 +918,7 @@ def populate_world_in_db(
                 (new_name, season_id, fid),
             )
 
-        # 既存リーダーユーザーを人名へリネーム（重複回避のため一時名経由）
-        for idx, row in enumerate(users):
+        for row in users:
             conn.execute("UPDATE users SET username=? WHERE id=?", (f"__tmp_ren_{row['id']}", int(row["id"])))
         for idx, row in enumerate(users):
             uid = int(row["id"])
@@ -506,7 +934,6 @@ def populate_world_in_db(
             if fid in member_counts:
                 member_counts[fid] += 1
 
-        # 残りユーザーを追加し、ルール上限を超えないようにランダムに各勢力へ配分
         extra_usernames = all_usernames[len(users) :]
         unassigned_count = 0
         for uname in extra_usernames:
@@ -539,7 +966,6 @@ def populate_world_in_db(
                     (assigned_fid, uid, now),
                 )
 
-        # ランダム同盟結成（構成数は alliance_max_members 以内）
         alliance_groups = choose_alliance_groups(rng, faction_ids, alliance_max_members)
         alliance_names = build_names(rng, len(alliance_groups), ALLIANCE_NAMES, "同盟")
         alliance_colors = list(range(100, 256))
@@ -570,7 +996,6 @@ def populate_world_in_db(
                 }
             )
 
-        # 非同盟ペア同士でランダム開戦（db/wars.rs::declare と同一 SQL）
         war_pairs = pick_random_war_pairs(rng, faction_ids, alliance_groups)
         created_wars: list[tuple[str, str]] = []
         for attacker, defender in war_pairs:
@@ -677,7 +1102,66 @@ def admin_login(client: HttpClient, admin_id: str, admin_pass: str) -> dict[str,
     return cookies
 
 
-def parse_args() -> argparse.Namespace:
+def advance_ticks(
+    server: ManagedServer,
+    client: HttpClient,
+    admin_cookies: dict[str, str],
+    *,
+    target_ticks: int,
+    season_id: int,
+    entity_gen: str,
+    cur_tick: int,
+    max_ticks: int,
+) -> int:
+    if target_ticks <= 0:
+        print("[tick] --ticks 0 のため tick 進行をスキップします。")
+        return cur_tick
+
+    print(f"[tick] {target_ticks} tick 進めます (上限 max_ticks={max_ticks})...")
+    started_at = time.monotonic()
+    advanced = 0
+    while advanced < target_ticks and cur_tick < max_ticks:
+        server.ensure_alive()
+        loop_start = time.monotonic()
+        try:
+            tick_res, _ = client.request(
+                "POST",
+                "/api/admin/tick",
+                payload={
+                    "expected_season_id": season_id,
+                    "entity_generation": entity_gen,
+                    "expected_tick_number": cur_tick,
+                    "expected_max_ticks": max_ticks,
+                },
+                cookies=admin_cookies,
+            )
+            cur_tick = int(tick_res["tick_number"])
+            advanced += 1
+            if advanced % 100 == 0 or advanced == target_ticks or cur_tick >= max_ticks:
+                elapsed = time.monotonic() - started_at
+                print(
+                    f"  tick 進捗: {advanced}/{target_ticks} "
+                    f"(現在 tick={cur_tick}/{max_ticks}, 経過 {elapsed:.1f}s)"
+                )
+        except ApiError as e:
+            if e.code in ("entity_generation_mismatch", "tick_changed"):
+                season_id, entity_gen, cur_tick, max_ticks = fetch_admin_board_state(client, admin_cookies)
+                continue
+            raise
+        elapsed_step = time.monotonic() - loop_start
+        sleep_time = 0.105 - elapsed_step
+        if sleep_time > 0:
+            time.sleep(sleep_time)
+    return cur_tick
+
+
+def make_default_target_db() -> Path:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    run_id = f"{stamp}-{secrets.token_hex(4)}"
+    return DEFAULT_SIM_ROOT / run_id / "debug-sim.db"
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="現在の DB のマップ・ルール設定で再利用可能なデバッグ用シミュレーション環境を起動する"
     )
@@ -690,13 +1174,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--db-path",
         type=Path,
-        default=DEFAULT_TARGET_DB,
-        help="起動時に使用するシミュレーション用 DB パス（元 DB と同じパスは不可）",
+        default=None,
+        help="使用するシミュレーション用 DB パス（未指定時は毎回新規の隔離ディレクトリを作成）",
     )
     parser.add_argument(
         "--bind",
         default="127.0.0.1:3001",
-        help="サーバー待受アドレス（既定: 127.0.0.1:3001）",
+        help="サーバー待受アドレス（ループバック限定、既定: 127.0.0.1:3001）",
     )
     parser.add_argument("--admin-id", default="admin", help="管理者 ID（既定: admin）")
     parser.add_argument("--admin-pass", default="admin", help="管理者パスワード（既定: admin）")
@@ -705,228 +1189,301 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ticks", type=int, default=1000, help="進める tick 数（既定: 1000、max_ticks 上限でクランプ）")
     parser.add_argument("--seed", type=int, default=None, help="ランダム構成用のシード値（任意）")
     parser.add_argument("--no-auto-paint", action="store_true", help="生成ユーザーの自動塗りを無効化する")
-    parser.add_argument("--no-reset", action="store_true", help="既存 --db-path を削除せずに使用する")
+
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--reset",
+        action="store_true",
+        help="管理マーカー一致の既存専用 DB のみを初期化して新規作成する",
+    )
+    mode_group.add_argument(
+        "--no-reset",
+        action="store_true",
+        help="管理マーカー一致の既存専用 DB を非破壊で再開する（再シード・上書きなし）",
+    )
+
     parser.add_argument("--no-serve", action="store_true", help="セットアップ＋tick 進行完了後にサーバーを停止して終了する")
     parser.add_argument("--no-build", action="store_true", help="サーバーバイナリ不在時の自動 cargo build を無効化する")
     parser.add_argument("--server-bin", type=Path, default=None, help="使用するサーバー実行ファイルのパス")
     parser.add_argument("--static-dir", type=Path, default=None, help="静的ファイル配信ディレクトリ（未指定時は client/dist があれば使用）")
-    return parser.parse_args()
+    parser.add_argument("--stop-timeout", type=float, default=15.0, help="子プロセス正常停止待機タイムアウト秒（既定: 15.0）")
+    parser.add_argument("--startup-timeout", type=float, default=30.0, help="子プロセス起動待機タイムアウト秒（既定: 30.0）")
+    return parser.parse_args(argv)
 
 
-def main() -> int:
-    args = parse_args()
+def run_simulation(args: argparse.Namespace) -> int:
     rng = random.Random(args.seed)
 
+    _, _, normalized_bind = validate_loopback_bind(args.bind)
+    expected_base_url = f"http://{normalized_bind}"
+
     source_db = args.source_db.resolve()
-    target_db = args.db_path.resolve()
-    if source_db == target_db:
-        print("エラー: --db-path に --source-db と同じパスは指定できません（元 DB 保護のため）。", file=sys.stderr)
-        return 2
+    target_db = (args.db_path or make_default_target_db()).resolve()
+
+    if args.no_reset and args.db_path is None:
+        raise SafetyError("--no-reset を使用する場合は再開対象の --db-path を明示指定してください。")
     if args.users < 1 or args.factions < 1:
-        print("エラー: --users と --factions は 1 以上を指定してください。", file=sys.stderr)
-        return 2
+        raise ValueError("--users と --factions は 1 以上を指定してください。")
     if args.factions > args.users:
-        print("エラー: --factions は --users 以下にしてください。", file=sys.stderr)
-        return 2
+        raise ValueError("--factions は --users 以下にしてください。")
     if args.ticks < 0:
-        print("エラー: --ticks は 0 以上を指定してください。", file=sys.stderr)
-        return 2
+        raise ValueError("--ticks は 0 以上を指定してください。")
 
-    print(f"[1/6] 元 DB からマップ・ルール設定を読み取ります (RO): {source_db}")
-    cfg = load_source_db_config(source_db)
-    map_params = cfg["map_params"]
-    ap_config = cfg["ap_config"]
-    cost_config = cfg["cost_config"]
-    game_rules = cfg["game_rules"] or {}
-
-    max_ticks_rule = int(game_rules.get("max_ticks", 10000))
-    faction_max_members = int(game_rules.get("faction_max_members", 0))
-    alliance_max_members = int(game_rules.get("alliance_max_members", 0))
-    initial_ap = int((ap_config or {}).get("initial_ap", 100))
-
-    target_ticks = args.ticks
-    if max_ticks_rule > 0 and target_ticks > max_ticks_rule:
-        print(f"  [注意] --ticks {target_ticks} は max_ticks ({max_ticks_rule}) を超えるため {max_ticks_rule} にクランプします。")
-        target_ticks = max_ticks_rule
-
-    print(
-        f"  マップ: {map_params['width']}x{map_params['height']} "
-        f"(land={map_params['land_ratio_pct']}%, continent={map_params['continent_ratio_pct']}%, seed={map_params['seed']})"
-    )
-    print(
-        f"  ルール上限: max_ticks={max_ticks_rule}, "
-        f"faction_max_members={faction_max_members or '無制限'}, "
-        f"alliance_max_members={alliance_max_members or '無制限'}"
-    )
-
-    server_bin = resolve_server_binary(args.server_bin, auto_build=not args.no_build)
     static_dir = args.static_dir
     if static_dir is None:
         candidate_dist = REPO_ROOT / "client" / "dist"
         if candidate_dist.is_dir():
             static_dir = candidate_dist
     backup_dir = target_db.parent / "debug-sim-backups"
-    target_db.parent.mkdir(parents=True, exist_ok=True)
-    backup_dir.mkdir(parents=True, exist_ok=True)
 
-    if not args.no_reset:
-        remove_db_files(target_db)
+    with InstanceLock(lock_path_for(target_db)):
+        validate_db_target(source_db, target_db, reset=args.reset, no_reset=args.no_reset)
 
-    base_url = f"http://{args.bind}"
-    client = HttpClient(base_url)
-
-    print(f"[2/6] デバッグモードでサーバーを起動します: {base_url} (db={target_db})")
-    proc = start_server(
-        server_bin=server_bin,
-        db_path=target_db,
-        bind_addr=args.bind,
-        admin_id=args.admin_id,
-        admin_pass=args.admin_pass,
-        static_dir=static_dir,
-        backup_dir=backup_dir,
-    )
-
-    def handle_signal(signum: int, _frame: Any) -> None:
-        print(f"\n[終了] シグナル ({signum}) を受信したためサーバーを停止します...")
-        stop_server(proc)
-        sys.exit(0)
-
-    signal.signal(signal.SIGINT, handle_signal)
-    if hasattr(signal, "SIGTERM"):
-        signal.signal(signal.SIGTERM, handle_signal)
-
-    try:
-        admin_cookies = admin_login(client, args.admin_id, args.admin_pass)
-
-        print("[3/6] マップ・ルール設定を適用し、0 tick の開催フェーズへ切り替えます...")
-        client.request("POST", "/api/admin/phase", payload={"phase": "active"}, cookies=admin_cookies)
-        if ap_config:
-            client.request("POST", "/api/admin/ap_config", payload=ap_config, cookies=admin_cookies)
-        if cost_config:
-            client.request("POST", "/api/admin/cost_config", payload=cost_config, cookies=admin_cookies)
-        if game_rules:
-            client.request("POST", "/api/admin/rules_config", payload=game_rules, cookies=admin_cookies)
-        client.request(
-            "POST",
-            "/api/admin/map/regenerate",
-            payload={**map_params, "require_empty_users": False},
-            cookies=admin_cookies,
-        )
-        client.request("POST", "/api/admin/phase", payload={"phase": "active"}, cookies=admin_cookies)
-        season_id, entity_gen, cur_tick, max_ticks = fetch_admin_board_state(client, admin_cookies)
-        print(f"  開始状態確認: season_id={season_id}, tick={cur_tick}/{max_ticks}")
-
-        print(f"[4/6] 初期中核付き {args.factions} 勢力を生成し、{args.users} 人・同盟・戦争を構築します...")
-        seed_res, _ = client.request(
-            "POST",
-            "/api/admin/debug/seed_factions",
-            payload={
-                "entity_generation": entity_gen,
-                "faction_count": args.factions,
-                "members_per_faction": 1,
-                "initial_ap": initial_ap,
-                "place_initial_core": True,
-            },
-            cookies=admin_cookies,
-        )
-        generated_user_pass = seed_res.get("generated_password", "(管理画面の代理ログインを利用してください)")
-
-        stop_server(proc)
-        summary = populate_world_in_db(
+        server_bin = resolve_server_binary(args.server_bin, auto_build=not args.no_build)
+        server_cmd = build_server_command(server_bin)
+        server_env = build_server_env(
             db_path=target_db,
-            season_id=season_id,
-            total_users=args.users,
-            faction_max_members=faction_max_members,
-            alliance_max_members=alliance_max_members,
-            initial_ap=initial_ap,
-            enable_auto_paint=not args.no_auto_paint,
-            rng=rng,
-        )
-        print(
-            f"  勢力構成: {summary['faction_count']} 勢力 "
-            f"(構成人数={summary['member_counts']}, 無所属={summary['unassigned_count']})"
-        )
-        print(f"  同盟結成: {len(summary['alliances'])} 同盟")
-        for a in summary["alliances"]:
-            print(f"    - {a['name']} ({len(a['members'])} 勢力): {', '.join(a['members'])}")
-        print(f"  戦争開戦: {len(summary['wars'])} 件")
-        for att_name, def_name in summary["wars"]:
-            print(f"    - {att_name} vs {def_name}")
-
-        print("[5/6] サーバーを再起動して 0 tick 状態を読み込みます...")
-        proc = start_server(
-            server_bin=server_bin,
-            db_path=target_db,
-            bind_addr=args.bind,
+            bind_addr=normalized_bind,
             admin_id=args.admin_id,
             admin_pass=args.admin_pass,
             static_dir=static_dir,
             backup_dir=backup_dir,
         )
-        admin_cookies = admin_login(client, args.admin_id, args.admin_pass)
-        season_id, entity_gen, cur_tick, max_ticks = fetch_admin_board_state(client, admin_cookies)
-        print(f"  再起動確認: season_id={season_id}, tick={cur_tick}/{max_ticks}")
 
-        if target_ticks > 0:
-            print(f"[6/6] {target_ticks} tick 進めます (上限 max_ticks={max_ticks})...")
-            started_at = time.monotonic()
-            advanced = 0
-            while advanced < target_ticks and cur_tick < max_ticks:
-                loop_start = time.monotonic()
-                try:
-                    tick_res, _ = client.request(
-                        "POST",
-                        "/api/admin/tick",
-                        payload={
-                            "expected_season_id": season_id,
-                            "entity_generation": entity_gen,
-                            "expected_tick_number": cur_tick,
-                            "expected_max_ticks": max_ticks,
-                        },
-                        cookies=admin_cookies,
+        active_server: ManagedServer | None = None
+        prev_sigint = signal.getsignal(signal.SIGINT)
+        prev_sigterm = signal.getsignal(signal.SIGTERM) if hasattr(signal, "SIGTERM") else None
+
+        def handle_signal(signum: int, _frame: Any) -> None:
+            print(f"\n[終了] シグナル ({signum}) を受信したため子サーバーを安全に停止します...")
+            raise KeyboardInterrupt(f"signal {signum}")
+
+        signal.signal(signal.SIGINT, handle_signal)
+        if hasattr(signal, "SIGTERM"):
+            signal.signal(signal.SIGTERM, handle_signal)
+
+        try:
+            if args.no_reset:
+                print(f"[resume] 管理下 DB を非破壊で再開します: {target_db}")
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                active_server = ManagedServer(
+                    server_cmd,
+                    cwd=REPO_ROOT / "server",
+                    env=server_env,
+                    expected_base_url=expected_base_url,
+                    stop_timeout_secs=args.stop_timeout,
+                    startup_timeout_secs=args.startup_timeout,
+                )
+                active_server.start()
+                client = HttpClient(active_server.actual_base_url or expected_base_url)
+                active_server.ensure_alive()
+                admin_cookies = admin_login(client, args.admin_id, args.admin_pass)
+                season_id, entity_gen, cur_tick, max_ticks = fetch_admin_board_state(client, admin_cookies)
+                target_ticks = args.ticks
+                if max_ticks > 0 and target_ticks > max_ticks - cur_tick:
+                    target_ticks = max(0, max_ticks - cur_tick)
+                    print(
+                        f"  [注意] --ticks {args.ticks} は残り上限 ({max_ticks - cur_tick}) を超えるため "
+                        f"{target_ticks} にクランプします。"
                     )
-                    cur_tick = int(tick_res["tick_number"])
-                    advanced += 1
-                    if advanced % 100 == 0 or advanced == target_ticks or cur_tick >= max_ticks:
-                        elapsed = time.monotonic() - started_at
-                        print(
-                            f"  tick 進捗: {advanced}/{target_ticks} "
-                            f"(現在 tick={cur_tick}/{max_ticks}, 経過 {elapsed:.1f}s)"
-                        )
-                except ApiError as e:
-                    if e.code in ("entity_generation_mismatch", "tick_changed"):
-                        season_id, entity_gen, cur_tick, max_ticks = fetch_admin_board_state(client, admin_cookies)
-                        continue
-                    raise
-                elapsed_step = time.monotonic() - loop_start
-                sleep_time = 0.105 - elapsed_step
-                if sleep_time > 0:
-                    time.sleep(sleep_time)
-        else:
-            print("[6/6] --ticks 0 のため tick 進行をスキップします。")
+                cur_tick = advance_ticks(
+                    active_server,
+                    client,
+                    admin_cookies,
+                    target_ticks=target_ticks,
+                    season_id=season_id,
+                    entity_gen=entity_gen,
+                    cur_tick=cur_tick,
+                    max_ticks=max_ticks,
+                )
+                print("\n=== シミュレーション再開完了 ===")
+                print(f"URL:        {active_server.actual_base_url}")
+                print(f"DB:         {target_db}")
+                print(f"管理者ID:   {args.admin_id}")
+                print(f"現在 tick:  {cur_tick}/{max_ticks}")
+            else:
+                print(f"[1/6] 元 DB からマップ・ルール設定を読み取ります (RO): {source_db}")
+                cfg = load_source_db_config(source_db)
+                map_params = cfg["map_params"]
+                ap_config = cfg["ap_config"]
+                cost_config = cfg["cost_config"]
+                game_rules = cfg["game_rules"] or {}
 
-        print("\n=== シミュレーション準備完了 ===")
-        print(f"URL:        {base_url}")
-        print(f"DB:         {target_db}")
-        print(f"管理者ID:   {args.admin_id}")
-        print(f"管理者PW:   {args.admin_pass}")
-        print(f"一般共通PW: {generated_user_pass}")
-        print(f"現在 tick:  {cur_tick}/{max_ticks}")
-        print(
-            f"ユーザー数: {summary['total_users']} 人 / 勢力数: {summary['faction_count']} / "
-            f"同盟数: {len(summary['alliances'])} / 戦争数: {len(summary['wars'])}"
-        )
+                max_ticks_rule = int(game_rules.get("max_ticks", 10000))
+                faction_max_members = int(game_rules.get("faction_max_members", 0))
+                alliance_max_members = int(game_rules.get("alliance_max_members", 0))
+                initial_ap = int((ap_config or {}).get("initial_ap", 100))
 
-        if args.no_serve:
-            stop_server(proc)
-            print("--no-serve が指定されたためサーバーを停止して終了しました。")
-            return 0
+                target_ticks = args.ticks
+                if max_ticks_rule > 0 and target_ticks > max_ticks_rule:
+                    print(
+                        f"  [注意] --ticks {target_ticks} は max_ticks ({max_ticks_rule}) を超えるため "
+                        f"{max_ticks_rule} にクランプします。"
+                    )
+                    target_ticks = max_ticks_rule
 
-        print("サーバーを実行中です。終了するには Ctrl+C を押してください。")
-        return proc.wait()
-    except Exception:
-        stop_server(proc)
-        raise
+                print(
+                    f"  マップ: {map_params['width']}x{map_params['height']} "
+                    f"(land={map_params['land_ratio_pct']}%, continent={map_params['continent_ratio_pct']}%, seed={map_params['seed']})"
+                )
+                print(
+                    f"  ルール上限: max_ticks={max_ticks_rule}, "
+                    f"faction_max_members={faction_max_members or '無制限'}, "
+                    f"alliance_max_members={alliance_max_members or '無制限'}"
+                )
+
+                target_db.parent.mkdir(parents=True, exist_ok=True)
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                if args.reset:
+                    remove_db_files_safely(target_db)
+                write_managed_marker(target_db)
+
+                print(f"[2/6] デバッグモードでサーバーを起動します: {expected_base_url} (db={target_db})")
+                active_server = ManagedServer(
+                    server_cmd,
+                    cwd=REPO_ROOT / "server",
+                    env=server_env,
+                    expected_base_url=expected_base_url,
+                    stop_timeout_secs=args.stop_timeout,
+                    startup_timeout_secs=args.startup_timeout,
+                )
+                active_server.start()
+                first_boot_epoch = active_server.boot_epoch
+                client = HttpClient(active_server.actual_base_url or expected_base_url)
+                active_server.ensure_alive()
+                admin_cookies = admin_login(client, args.admin_id, args.admin_pass)
+
+                print("[3/6] マップ・ルール設定を適用し、0 tick の開催フェーズへ切り替えます...")
+                client.request("POST", "/api/admin/phase", payload={"phase": "active"}, cookies=admin_cookies)
+                if ap_config:
+                    client.request("POST", "/api/admin/ap_config", payload=ap_config, cookies=admin_cookies)
+                if cost_config:
+                    client.request("POST", "/api/admin/cost_config", payload=cost_config, cookies=admin_cookies)
+                if game_rules:
+                    client.request("POST", "/api/admin/rules_config", payload=game_rules, cookies=admin_cookies)
+                client.request(
+                    "POST",
+                    "/api/admin/map/regenerate",
+                    payload={**map_params, "require_empty_users": False},
+                    cookies=admin_cookies,
+                )
+                client.request("POST", "/api/admin/phase", payload={"phase": "active"}, cookies=admin_cookies)
+                season_id, entity_gen, cur_tick, max_ticks = fetch_admin_board_state(client, admin_cookies)
+                print(f"  開始状態確認: season_id={season_id}, tick={cur_tick}/{max_ticks}")
+
+                print(f"[4/6] 初期中核付き {args.factions} 勢力を生成し、{args.users} 人・同盟・戦争を構築します...")
+                seed_res, _ = client.request(
+                    "POST",
+                    "/api/admin/debug/seed_factions",
+                    payload={
+                        "entity_generation": entity_gen,
+                        "faction_count": args.factions,
+                        "members_per_faction": 1,
+                        "initial_ap": initial_ap,
+                        "place_initial_core": True,
+                    },
+                    cookies=admin_cookies,
+                )
+                generated_user_pass = seed_res.get(
+                    "generated_password",
+                    "(管理画面の代理ログインを利用してください)",
+                )
+
+                # 正常停止 (exit code 0・強制終了なし) を確認できた場合だけ直接 SQL 更新へ進む
+                active_server.require_clean_stop()
+                active_server = None
+
+                summary = populate_world_in_db(
+                    db_path=target_db,
+                    season_id=season_id,
+                    total_users=args.users,
+                    faction_max_members=faction_max_members,
+                    alliance_max_members=alliance_max_members,
+                    initial_ap=initial_ap,
+                    enable_auto_paint=not args.no_auto_paint,
+                    rng=rng,
+                )
+                print(
+                    f"  勢力構成: {summary['faction_count']} 勢力 "
+                    f"(構成人数={summary['member_counts']}, 無所属={summary['unassigned_count']})"
+                )
+                print(f"  同盟結成: {len(summary['alliances'])} 同盟")
+                for a in summary["alliances"]:
+                    print(f"    - {a['name']} ({len(a['members'])} 勢力): {', '.join(a['members'])}")
+                print(f"  戦争開戦: {len(summary['wars'])} 件")
+                for att_name, def_name in summary["wars"]:
+                    print(f"    - {att_name} vs {def_name}")
+
+                print("[5/6] サーバーを再起動して 0 tick 状態を読み込みます...")
+                active_server = ManagedServer(
+                    server_cmd,
+                    cwd=REPO_ROOT / "server",
+                    env=server_env,
+                    expected_base_url=expected_base_url,
+                    previous_boot_epoch=first_boot_epoch,
+                    stop_timeout_secs=args.stop_timeout,
+                    startup_timeout_secs=args.startup_timeout,
+                )
+                active_server.start()
+                client = HttpClient(active_server.actual_base_url or expected_base_url)
+                active_server.ensure_alive()
+                admin_cookies = admin_login(client, args.admin_id, args.admin_pass)
+                season_id, entity_gen, cur_tick, max_ticks = fetch_admin_board_state(client, admin_cookies)
+                print(f"  再起動確認: season_id={season_id}, tick={cur_tick}/{max_ticks}")
+
+                cur_tick = advance_ticks(
+                    active_server,
+                    client,
+                    admin_cookies,
+                    target_ticks=target_ticks,
+                    season_id=season_id,
+                    entity_gen=entity_gen,
+                    cur_tick=cur_tick,
+                    max_ticks=max_ticks,
+                )
+
+                print("\n=== シミュレーション準備完了 ===")
+                print(f"URL:        {active_server.actual_base_url}")
+                print(f"DB:         {target_db}")
+                print(f"管理者ID:   {args.admin_id}")
+                print(f"管理者PW:   {args.admin_pass}")
+                print(f"一般共通PW: {generated_user_pass}")
+                print(f"現在 tick:  {cur_tick}/{max_ticks}")
+                print(
+                    f"ユーザー数: {summary['total_users']} 人 / 勢力数: {summary['faction_count']} / "
+                    f"同盟数: {len(summary['alliances'])} / 戦争数: {len(summary['wars'])}"
+                )
+
+            if args.no_serve:
+                active_server.require_clean_stop()
+                active_server = None
+                print("--no-serve が指定されたためサーバーを正常停止して終了しました。")
+                return 0
+
+            print("サーバーを実行中です。終了するには Ctrl+C を押してください。")
+            assert active_server is not None and active_server.proc is not None
+            rc = active_server.proc.wait()
+            active_server.stop_gracefully()
+            active_server = None
+            return rc
+        finally:
+            if active_server is not None:
+                active_server.stop_gracefully()
+            signal.signal(signal.SIGINT, prev_sigint)
+            if prev_sigterm is not None and hasattr(signal, "SIGTERM"):
+                signal.signal(signal.SIGTERM, prev_sigterm)
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        args = parse_args(argv)
+        return run_simulation(args)
+    except (SafetyError, ValueError, FileNotFoundError) as e:
+        print(f"エラー: {e}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("中断しました。", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":
