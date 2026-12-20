@@ -20,7 +20,7 @@ pub struct TacticalStepReport {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum TacticalReason {
+pub(crate) enum TacticalReason {
     CoreDefense,
     CoreSnipe,
     EncirclementCut,
@@ -28,32 +28,62 @@ enum TacticalReason {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct TacticalCandidate {
-    fid: u16,
-    x: usize,
-    y: usize,
-    target_fid: u16,
-    score: i32,
-    reason: TacticalReason,
+pub(crate) struct TacticalCandidate {
+    pub(crate) fid: u16,
+    pub(crate) x: usize,
+    pub(crate) y: usize,
+    pub(crate) target_fid: u16,
+    pub(crate) score: i32,
+    pub(crate) reason: TacticalReason,
 }
 
 fn war_pair(a: i64, b: i64) -> (i64, i64) {
     (a.min(b), a.max(b))
 }
 
-/// 1 パス O(W*H) で戦術候補セルを抽出し、局所スコア順に上位候補を返す。
-fn collect_tactical_candidates(
+/// マンハッタン距離 1..=2 の固定近傍オフセット（敵中核との近接判定を O(1) で行う）
+const NEAR_CORE_OFFSETS: &[(isize, isize)] = &[
+    (-1, 0),
+    (1, 0),
+    (0, -1),
+    (0, 1),
+    (-2, 0),
+    (2, 0),
+    (0, -2),
+    (0, 2),
+    (-1, -1),
+    (-1, 1),
+    (1, -1),
+    (1, 1),
+];
+
+#[derive(Default, Debug, Clone, Serialize)]
+pub(crate) struct TacticalCollectionStats {
+    pub visited_cells: usize,
+    pub collected_candidates: usize,
+    pub truncated: bool,
+}
+
+/// 1 パス O(W*H) 以内で戦術候補セルを抽出し、期限・件数上限を守って局所スコア順に返す。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn collect_tactical_candidates_with_budget(
     board: &Board,
     summary: &BoardSummary,
     active_wars: &HashSet<(i64, i64)>,
     personalities: &HashMap<i64, BotPersonality>,
     rng: &mut BotRng,
-) -> Vec<TacticalCandidate> {
+    deadline: Instant,
+    max_candidates: usize,
+) -> (Vec<TacticalCandidate>, TacticalCollectionStats) {
     let w = board.width;
     let h = board.height;
     let cells = &board.cells;
+    let mut stats = TacticalCollectionStats::default();
+    if h == 0 || w == 0 || max_candidates == 0 {
+        return (Vec::new(), stats);
+    }
 
-    // 勢力ごとの中核座標を高速参照できるようマップ化
+    // 勢力ごとの中核座標を高速参照できるようマップ化（自分の周辺チェック用）
     let mut core_set_by_fid: HashMap<u16, HashSet<(usize, usize)>> = HashMap::new();
     for (&fid, coords) in &summary.cores {
         let set: HashSet<(usize, usize)> = coords
@@ -63,11 +93,22 @@ fn collect_tactical_candidates(
         core_set_by_fid.insert(fid, set);
     }
 
-    let mut candidates: Vec<TacticalCandidate> = Vec::new();
+    let mut candidates: Vec<TacticalCandidate> = Vec::with_capacity(max_candidates.min(256));
+    let row_start = rng.gen_range(h);
 
-    for y in 0..h {
+    'scan: for row_step in 0..h {
+        if Instant::now() >= deadline || candidates.len() >= max_candidates {
+            stats.truncated = true;
+            break 'scan;
+        }
+        let y = (row_start + row_step) % h;
         let row_off = y * w;
         for x in 0..w {
+            if (x & 255) == 0 && (Instant::now() >= deadline || candidates.len() >= max_candidates) {
+                stats.truncated = true;
+                break 'scan;
+            }
+            stats.visited_cells += 1;
             let cell = cells[row_off + x];
             if !cell.is_land() {
                 continue;
@@ -109,24 +150,21 @@ fn collect_tactical_candidates(
 
             if target_fid == 0 {
                 // 空き沿岸マス（上陸・海岸線確保候補）
-                if touches_sea && adj_len > 0 {
-                    // 隣接する勢力のいずれかが拡張候補にする（確率で間引いて候補肥大を防ぐ）
-                    if rng.next_f64() < 0.08 {
-                        let fid = adj_factions[rng.gen_range(adj_len)];
-                        let p = personalities
-                            .get(&i64::from(fid))
-                            .copied()
-                            .unwrap_or(BotPersonality::Expansionist);
-                        let bonus = if p == BotPersonality::Expansionist { 40 } else { 0 };
-                        candidates.push(TacticalCandidate {
-                            fid,
-                            x,
-                            y,
-                            target_fid: 0,
-                            score: 220 + bonus,
-                            reason: TacticalReason::CoastalLanding,
-                        });
-                    }
+                if touches_sea && adj_len > 0 && rng.next_f64() < 0.08 {
+                    let fid = adj_factions[rng.gen_range(adj_len)];
+                    let p = personalities
+                        .get(&i64::from(fid))
+                        .copied()
+                        .unwrap_or(BotPersonality::Expansionist);
+                    let bonus = if p == BotPersonality::Expansionist { 40 } else { 0 };
+                    candidates.push(TacticalCandidate {
+                        fid,
+                        x,
+                        y,
+                        target_fid: 0,
+                        score: 220 + bonus,
+                        reason: TacticalReason::CoastalLanding,
+                    });
                 }
                 continue;
             }
@@ -177,7 +215,7 @@ fn collect_tactical_candidates(
                     continue;
                 }
 
-                // 2. 中核スナイプ: 敵中核セルそのもの、または敵中核の近傍
+                // 2. 中核スナイプ: 敵中核セルそのもの、または固定近傍（マンハッタン距離 <= 2）
                 if cell.is_core() {
                     candidates.push(TacticalCandidate {
                         fid: att_fid,
@@ -189,12 +227,14 @@ fn collect_tactical_candidates(
                     });
                     continue;
                 }
-                let near_enemy_core = summary.cores.get(&target_fid).is_some_and(|cores| {
-                    cores.iter().any(|&(cx, cy)| {
-                        let dx = (usize::from(cx)).abs_diff(x);
-                        let dy = (usize::from(cy)).abs_diff(y);
-                        dx + dy <= 2
-                    })
+                let near_enemy_core = NEAR_CORE_OFFSETS.iter().any(|&(dx, dy)| {
+                    let nx = x as isize + dx;
+                    let ny = y as isize + dy;
+                    if nx < 0 || ny < 0 || nx >= w as isize || ny >= h as isize {
+                        return false;
+                    }
+                    let nc = cells[ny as usize * w + nx as usize];
+                    nc.is_land() && nc.faction_id == target_fid && nc.is_core()
                 });
                 if near_enemy_core {
                     candidates.push(TacticalCandidate {
@@ -225,10 +265,13 @@ fn collect_tactical_candidates(
         }
     }
 
-    // 同スコアの偏りを避けるため軽くシャッフルしてからスコア降順にソート
-    rng.shuffle(&mut candidates);
-    candidates.sort_by(|a, b| b.score.cmp(&a.score));
-    candidates
+    stats.collected_candidates = candidates.len();
+    // 期限が残っている場合だけシャッフル＋整列する
+    if Instant::now() < deadline && candidates.len() > 1 {
+        rng.shuffle(&mut candidates);
+        candidates.sort_by(|a, b| b.score.cmp(&a.score));
+    }
+    (candidates, stats)
 }
 
 #[derive(Default, Debug)]
@@ -303,11 +346,23 @@ pub(crate) async fn run_tactical_step(
         return Ok(plan);
     }
 
-    // 候補を read ロック下で抽出（ロック時間を最小化）
-    let candidates = {
+    // 候補を read ロック下で上限・期限付き抽出（ロック時間を最小化）
+    let max_candidates = config.max_tactical_actions_per_step.saturating_mul(8).clamp(32, 2000);
+    let (candidates, collect_stats) = {
         let board = state.board.read();
-        collect_tactical_candidates(&board, summary, active_wars, personalities, rng)
+        collect_tactical_candidates_with_budget(
+            &board,
+            summary,
+            active_wars,
+            personalities,
+            rng,
+            deadline,
+            max_candidates,
+        )
     };
+    if collect_stats.truncated {
+        plan.report.budget_exhausted = true;
+    }
     if candidates.is_empty() {
         return Ok(plan);
     }

@@ -596,4 +596,67 @@ mod tests {
             assert_eq!(state.debug_bot.lock().step_count, 0);
         }
     }
+
+    #[test]
+    fn debug_bot_tactical_collection_respects_candidate_cap_and_deadline() {
+        // 300x300 の大盤面で中央に長い国境（多数の候補）を作る
+        let w = 300usize;
+        let h = 300usize;
+        let mut board = Board::from_terrain(w, h, &vec![1u8; w * h]);
+        for y in 0..h {
+            for x in 0..w {
+                let cell = &mut board.cells[y * w + x];
+                if x < w / 2 {
+                    cell.faction_id = 1;
+                    cell.color_id = 1;
+                    if x == 10 && y % 5 == 0 {
+                        cell.set_core(true);
+                    }
+                } else {
+                    cell.faction_id = 2;
+                    cell.color_id = 2;
+                    if x == w / 2 + 1 && y % 5 == 0 {
+                        cell.set_core(true);
+                    }
+                }
+            }
+        }
+        let summary = BoardSummary::from_board(&board);
+        let mut wars = HashSet::new();
+        wars.insert((1i64, 2i64));
+        let personalities = std::collections::HashMap::new();
+        let mut rng = profile::BotRng::new(123);
+
+        // 件数上限 16 で打ち切られ、全セル走査 (90,000) より少なく終わること
+        let (cands, stats) = tactics::collect_tactical_candidates_with_budget(
+            &board,
+            &summary,
+            &wars,
+            &personalities,
+            &mut rng,
+            Instant::now() + std::time::Duration::from_secs(5),
+            16,
+        );
+        assert!(stats.truncated, "候補数上限で打ち切られるべき");
+        assert!(cands.len() <= 16);
+        assert!(
+            stats.visited_cells < w * h,
+            "全走査前に打ち切られるべき: visited={}",
+            stats.visited_cells
+        );
+
+        // 期限切れ (過去時刻) を渡すと 0 セル訪問で即打ち切られること
+        let (expired_cands, expired_stats) = tactics::collect_tactical_candidates_with_budget(
+            &board,
+            &summary,
+            &wars,
+            &personalities,
+            &mut rng,
+            Instant::now() - std::time::Duration::from_millis(1),
+            100,
+        );
+        assert!(expired_stats.truncated);
+        assert_eq!(expired_stats.visited_cells, 0);
+        assert!(expired_cands.is_empty());
+    }
 }
