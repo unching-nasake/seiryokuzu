@@ -1668,6 +1668,224 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         self.assertEqual(res["old_faction_name"], "大帝国B")
         self.assertEqual(seceded_paths, [("/api/factions/2/secede", {"seiryokuzu_session": "tok-5"})])
 
+    # (17) 分離独立: AP不足の高得点5人で候補枠が埋まっても6人目を実行できること
+    def test_17_secession_does_not_waste_candidate_slots_on_insufficient_ap(self) -> None:
+        previewed_uids: list[int] = []
+        seceded_uids: list[int] = []
+
+        class FakeClient:
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/debug/accounts":
+                    accounts = [
+                        {"id": 1, "username": "LeaderBig", "faction_id": 1, "faction_name": "大国A", "is_leader": True, "ap": 1000},
+                        {"id": 10, "username": "LeaderSmall", "faction_id": 2, "faction_name": "小国B", "is_leader": True, "ap": 1000},
+                    ]
+                    # 高得点・1 AP の非リーダー 5 人（大国・副リーダー）
+                    for uid in range(2, 7):
+                        accounts.append({
+                            "id": uid,
+                            "username": f"LowAP{uid}",
+                            "faction_id": 1,
+                            "faction_name": "大国A",
+                            "is_leader": False,
+                            "is_vice_leader": True,
+                            "ap": 1,
+                        })
+                    # 6 人目: スコアは低いが 500 AP を満たす実行可能な候補（小国・一般）
+                    accounts.append({
+                        "id": 7,
+                        "username": "ReadyMember",
+                        "faction_id": 2,
+                        "faction_name": "小国B",
+                        "is_leader": False,
+                        "is_vice_leader": False,
+                        "ap": 600,
+                    })
+                    return {
+                        "entity_generation": "gen-17",
+                        "accounts": accounts,
+                        "factions": [
+                            {"id": 1, "name": "大国A", "color_id": 1, "territory_count": 500, "member_count": 6},
+                            {"id": 2, "name": "小国B", "color_id": 2, "territory_count": 50, "member_count": 2},
+                        ],
+                    }, {}
+                if path == "/api/diplomacy":
+                    return {"wars": [], "campaigns": []}, {}
+                if path == "/api/admin/debug/impersonate":
+                    uid = int(payload["user_id"])
+                    return {"ok": True}, {"seiryokuzu_session": f"tok-{uid}"}
+                if path.endswith("/secede/preview"):
+                    uid = int(cookies["seiryokuzu_session"].split("-")[1])
+                    previewed_uids.append(uid)
+                    if uid < 7:
+                        return {
+                            "can_secede": False,
+                            "block_reason": "分離独立には500 APが必要です",
+                            "secession_ap_cost": 500,
+                        }, {}
+                    return {
+                        "can_secede": True,
+                        "secession_ap_cost": 500,
+                        "confirmation_token": "conf-7",
+                        "estimated_max_secede_cells": 80,
+                    }, {}
+                if path.endswith("/secede"):
+                    uid = int(cookies["seiryokuzu_session"].split("-")[1])
+                    seceded_uids.append(uid)
+                    return {"ok": True}, {}
+                raise AssertionError(f"unexpected call: {method} {path}")
+
+        res = sim.try_random_secession(
+            FakeClient(),
+            {"seiryokuzu_admin_session": "admin-tok"},
+            sim.random.Random(1),
+            max_candidates=5,
+        )
+        self.assertIsNotNone(res)
+        assert res is not None
+        self.assertEqual(res["username"], "ReadyMember")
+        self.assertEqual(seceded_uids, [7])
+        # 1 人目で必要 AP=500 を学習するため、残りの AP=1 候補 4 人は preview せずスキップされる
+        self.assertEqual(len(previewed_uids), 2)
+        self.assertEqual(previewed_uids[-1], 7)
+
+    # (18) 個別停戦と一括停戦で合意直後・猶予中・発効後の戦況評価を同じ基準で扱うこと
+    def test_18_secession_treats_individual_and_campaign_ceasefire_grace_identically(self) -> None:
+        def run_case(diplomacy: dict) -> str:
+            class FakeClient:
+                def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                    if path == "/api/admin/debug/accounts":
+                        return {
+                            "entity_generation": "gen-18",
+                            "accounts": [
+                                {"id": 1, "username": "L1", "faction_id": 1, "faction_name": "国1", "is_leader": True, "ap": 100},
+                                {"id": 2, "username": "M1", "faction_id": 1, "faction_name": "国1", "is_leader": False, "ap": 100},
+                                {"id": 3, "username": "L2", "faction_id": 2, "faction_name": "国2", "is_leader": True, "ap": 100},
+                                {"id": 4, "username": "M2", "faction_id": 2, "faction_name": "国2", "is_leader": False, "ap": 100},
+                            ],
+                            "factions": [
+                                {"id": 1, "name": "国1", "color_id": 1, "territory_count": 200, "member_count": 2},
+                                {"id": 2, "name": "国2", "color_id": 2, "territory_count": 200, "member_count": 2},
+                                {"id": 3, "name": "国3", "color_id": 3, "territory_count": 200, "member_count": 2},
+                                {"id": 4, "name": "国4", "color_id": 4, "territory_count": 200, "member_count": 2},
+                            ],
+                        }, {}
+                    if path == "/api/diplomacy":
+                        return diplomacy, {}
+                    if path == "/api/admin/debug/impersonate":
+                        uid = int(payload["user_id"])
+                        return {"ok": True}, {"seiryokuzu_session": f"tok-{uid}"}
+                    if path.endswith("/secede/preview"):
+                        return {
+                            "can_secede": True,
+                            "secession_ap_cost": 50,
+                            "confirmation_token": "conf",
+                            "estimated_max_secede_cells": 50,
+                        }, {}
+                    if path.endswith("/secede"):
+                        return {"ok": True}, {}
+                    raise AssertionError(f"unexpected call: {method} {path}")
+
+            res = sim.try_random_secession(
+                FakeClient(),
+                {"seiryokuzu_admin_session": "admin-tok"},
+                sim.random.Random(1),
+                max_candidates=2,
+            )
+            assert res is not None
+            return res["username"]
+
+        # 国1は常に国3と1件の通常交戦中。国2は比較対象（個別 or 一括停戦の3フェーズ）。
+        # (a) 合意直後/交戦中: 国2は 2 件交戦 -> M2 優勢
+        ind_active = run_case({
+            "wars": [
+                {"faction_a": 1, "faction_b": 3, "war_id": 10, "effective_in": None},
+                {"faction_a": 2, "faction_b": 3, "war_id": 20, "effective_in": None},
+                {"faction_a": 2, "faction_b": 4, "war_id": 21, "effective_in": None},
+            ],
+            "campaigns": [],
+        })
+        camp_active = run_case({
+            "wars": [
+                {"faction_a": 1, "faction_b": 3, "war_id": 10, "effective_in": None},
+                {"faction_a": 2, "faction_b": 3, "war_id": 20, "effective_in": None},
+                {"faction_a": 2, "faction_b": 4, "war_id": 20, "effective_in": None},
+            ],
+            "campaigns": [{"id": 20, "effective_in": None}],
+        })
+        self.assertEqual(ind_active, "M2")
+        self.assertEqual(camp_active, ind_active)
+
+        # (b) 停戦猶予中: 国2の交戦は除外 -> 交戦1件の M1 が選ばれる（個別・一括で一致）
+        ind_grace = run_case({
+            "wars": [
+                {"faction_a": 1, "faction_b": 3, "war_id": 10, "effective_in": None},
+                {"faction_a": 2, "faction_b": 3, "war_id": 20, "effective_in": 3},
+                {"faction_a": 2, "faction_b": 4, "war_id": 21, "effective_in": 3},
+            ],
+            "campaigns": [],
+        })
+        camp_grace = run_case({
+            "wars": [
+                {"faction_a": 1, "faction_b": 3, "war_id": 10, "effective_in": None},
+                {"faction_a": 2, "faction_b": 3, "war_id": 20, "effective_in": None},
+                {"faction_a": 2, "faction_b": 4, "war_id": 20, "effective_in": None},
+            ],
+            "campaigns": [{"id": 20, "effective_in": 3}],
+        })
+        self.assertEqual(ind_grace, "M1")
+        self.assertEqual(camp_grace, ind_grace)
+
+        # (c) 発効後: 国2の戦争が消える -> M1 が選ばれる（猶予中と一致）
+        after = run_case({
+            "wars": [{"faction_a": 1, "faction_b": 3, "war_id": 10, "effective_in": None}],
+            "campaigns": [],
+        })
+        self.assertEqual(after, "M1")
+        self.assertEqual(camp_grace, after)
+
+    # (19) --alliance-join-prob / --alliance-leave-prob の有効範囲チェックと 404 通知
+    def test_19_alliance_join_leave_options_scope_and_404_warning(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+
+        for mode in ("off", "auto_only", "tactical"):
+            # 正値は盤面準備前に拒否
+            for opt in ("--alliance-join-prob", "--alliance-leave-prob"):
+                args = sim.parse_args(["--bot-mode", mode, opt, "0.2", "--ticks", "0"])
+                with self.assertRaisesRegex(ValueError, "--bot-mode full"):
+                    sim.run_simulation(args)
+
+            # 0 は許容（別のチェックへ進ませるためヘルパ確認）
+            zero_args = sim.parse_args(
+                ["--bot-mode", mode, "--alliance-join-prob", "0.0", "--alliance-leave-prob", "0.0"]
+            )
+            self.assertEqual(sim.resolve_effective_probs(zero_args)["alliance_join_prob"], 0.0)
+            self.assertEqual(sim.resolve_effective_probs(zero_args)["alliance_leave_prob"], 0.0)
+
+        # 古いサーバー (404) へのフォールバック時は黙って無視せず警告を出す
+        class OldServerClient:
+            def request(self, method, path, payload=None, cookies=None, **kwargs):
+                raise sim.ApiError(404, "not_found", "missing")
+
+        buf = io.StringIO()
+        pos_args = sim.parse_args(["--bot-mode", "full", "--alliance-join-prob", "0.1"])
+        with redirect_stdout(buf):
+            ok = sim.configure_server_bot(OldServerClient(), {"seiryokuzu_admin_session": "a"}, pos_args, used_seed=1)
+        self.assertFalse(ok)
+        self.assertIn("適用されません", buf.getvalue())
+
+        buf_zero = io.StringIO()
+        zero_full_args = sim.parse_args(
+            ["--bot-mode", "full", "--alliance-join-prob", "0.0", "--alliance-leave-prob", "0.0"]
+        )
+        with redirect_stdout(buf_zero):
+            ok_zero = sim.configure_server_bot(
+                OldServerClient(), {"seiryokuzu_admin_session": "a"}, zero_full_args, used_seed=1
+            )
+        self.assertFalse(ok_zero)
+        self.assertNotIn("適用されません", buf_zero.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

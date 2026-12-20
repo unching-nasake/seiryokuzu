@@ -166,6 +166,14 @@ def configure_server_bot(
         return True
     except ApiError as e:
         if e.status == 404:
+            if (
+                float(payload.get("alliance_join_prob", 0.0)) > 0.0
+                or float(payload.get("alliance_leave_prob", 0.0)) > 0.0
+            ):
+                print(
+                    "  [注意] 接続先サーバーが /api/admin/debug/bot/config に未対応 (404) のため、"
+                    "--alliance-join-prob / --alliance-leave-prob は適用されません。"
+                )
             return False
         raise
 
@@ -508,6 +516,18 @@ def run_simulation(
     if args.max_wars is not None and args.max_wars < 0:
         raise ValueError("--max-wars は 0 以上を指定してください。")
     effective_probs = resolve_effective_probs(args)
+    bot_mode = getattr(args, "bot_mode", "off")
+    if bot_mode != "full":
+        for opt_name, attr_name in (
+            ("--alliance-join-prob", "alliance_join_prob"),
+            ("--alliance-leave-prob", "alliance_leave_prob"),
+        ):
+            raw_val = getattr(args, attr_name, None)
+            if raw_val is not None and float(raw_val) > 0.0:
+                raise ValueError(
+                    f"{opt_name} は --bot-mode full 限定です (現在の --bot-mode={bot_mode})。"
+                    "無効化する場合は 0 を指定するか、--bot-mode full を使用してください。"
+                )
     for opt_name, val in (
         ("--attacker-ally-join-prob", args.attacker_ally_join_prob),
         ("--secession-prob", effective_probs["secession_prob"]),

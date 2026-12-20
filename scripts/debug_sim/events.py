@@ -126,9 +126,21 @@ def try_random_secession(
     avg_territory = (sum(terr_values) / len(terr_values)) if terr_values else 0.0
     avg_members = (sum(member_values) / len(member_values)) if member_values else 0.0
 
+    campaign_effective_in: dict[int, Any] = {}
+    for camp in diplomacy.get("campaigns") or []:
+        cid = camp.get("id")
+        if cid is None:
+            continue
+        campaign_effective_in[int(cid)] = camp.get("effective_in")
+
     war_counts: dict[int, int] = {}
     for w in diplomacy.get("wars") or []:
-        if w.get("effective_in") is not None:
+        # 個別停戦 (wars[].effective_in) と一括停戦 (campaigns[].effective_in) を同じ基準で扱う
+        effective_in = w.get("effective_in")
+        war_id = w.get("war_id")
+        if effective_in is None and war_id is not None:
+            effective_in = campaign_effective_in.get(int(war_id))
+        if effective_in is not None:
             continue
         fa = int(w.get("faction_a", 0))
         fb = int(w.get("faction_b", 0))
@@ -166,11 +178,19 @@ def try_random_secession(
     blocked_reasons: dict[str, int] = {}
     errors = 0
     attempted = 0
+    known_ap_cost: int | None = None
+    max_preview_attempts = max(max_candidates * 4, 20)
     eligible: list[tuple[float, dict[str, Any], dict[str, str], dict[str, Any]]] = []
-    for _sort_key, base_score, acc in scored_candidates[:max_candidates]:
-        attempted += 1
+    for _sort_key, base_score, acc in scored_candidates:
+        if len(eligible) >= max_candidates or attempted >= max_preview_attempts:
+            break
         uid = int(acc["id"])
         fid = int(acc["faction_id"])
+        acc_ap = acc.get("ap")
+        if known_ap_cost is not None and acc_ap is not None and int(acc_ap) < known_ap_cost:
+            blocked_reasons["AP不足(事前スキップ)"] = blocked_reasons.get("AP不足(事前スキップ)", 0) + 1
+            continue
+        attempted += 1
         try:
             user_cookies = impersonate_user(client, admin_cookies, entity_gen, uid)
             if user_cookies is None:
@@ -183,6 +203,8 @@ def try_random_secession(
                 cookies=user_cookies,
                 retry_network_errors=False,
             )
+            if preview and preview.get("secession_ap_cost") is not None:
+                known_ap_cost = int(preview["secession_ap_cost"])
             if not preview or not preview.get("can_secede"):
                 reason = str((preview or {}).get("block_reason") or "条件未達")
                 blocked_reasons[reason] = blocked_reasons.get(reason, 0) + 1
