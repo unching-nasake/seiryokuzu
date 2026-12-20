@@ -927,13 +927,15 @@ def populate_world_in_db(
     *,
     forced_alliance_groups: list[list[int]] | None = None,
     forced_war_pairs: list[tuple[int, int]] | None = None,
+    attacker_ally_join_prob: float = 0.5,
 ) -> dict[str, Any]:
     """
     サーバー正常停止後に SQLite を更新する:
       - seed_factions で作成した勢力・初期ユーザーを国名/人名にリネーム
       - 残りユーザーを同じ Argon2id ハッシュで追加し、faction_max_members 以内でランダム配分
       - alliance_max_members 以内でランダムに同盟を結成
-      - 非同盟ペア同士でランダムに開戦 (server/src/db/wars.rs の declare() と同一 SQL)
+      - 非同盟ペア同士でランダムに開戦 (server/src/db/wars.rs の declare() / join() と同一 SQL)
+      - 侵略側の同盟国もランダムに参戦させる
     """
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f000Z")
     conn = sqlite3.connect(str(db_path))
@@ -1053,6 +1055,7 @@ def populate_world_in_db(
             else pick_random_war_pairs(rng, faction_ids, alliance_groups)
         )
         created_wars: list[tuple[str, str]] = []
+        created_war_attacker_allies: list[list[str]] = []
         for war_idx, (attacker, defender) in enumerate(war_pairs):
             savepoint = f"sp_war_{war_idx}"
             conn.execute(f"SAVEPOINT {savepoint}")
@@ -1116,8 +1119,55 @@ def populate_world_in_db(
                     """,
                     (season_id, attacker, defender, f"{att_name} が {def_name} に宣戦布告した", now),
                 )
+                ally_rows = conn.execute(
+                    "SELECT fid FROM war_members WHERE war_id=? AND attacking=1 AND joined=0 ORDER BY fid",
+                    (war_id,),
+                ).fetchall()
+                joined_ally_names: list[str] = []
+                for ally_row in ally_rows:
+                    if rng.random() >= attacker_ally_join_prob:
+                        continue
+                    ally_fid = int(ally_row["fid"])
+                    cur_ally_join = conn.execute(
+                        """
+                        INSERT INTO diplomacy_wars(season_id, faction_a, faction_b, attacker_faction_id, started_at, war_id)
+                        SELECT c.season_id, min(?2, d.fid), max(?2, d.fid), ?2, ?3, d.war_id
+                        FROM war_roster d
+                        JOIN campaigns c ON c.id=d.war_id
+                        WHERE d.war_id=?1 AND d.attacking=0 AND d.alive AND d.representative IS NOT NULL
+                          AND NOT EXISTS (
+                            SELECT 1 FROM diplomacy_truces t
+                            WHERE t.season_id=c.season_id AND t.faction_a=min(?2, d.fid) AND t.faction_b=max(?2, d.fid)
+                          )
+                        ON CONFLICT(season_id, faction_a, faction_b) DO NOTHING
+                        """,
+                        (war_id, ally_fid, now),
+                    )
+                    if cur_ally_join.rowcount > 0:
+                        conn.execute("UPDATE war_members SET joined=1 WHERE war_id=? AND fid=?", (war_id, ally_fid))
+                        conn.execute(
+                            """
+                            UPDATE factions SET protection_remaining_ticks=0
+                            WHERE protection_remaining_ticks>0 AND id IN (
+                                SELECT faction_a FROM diplomacy_wars WHERE war_id=?1
+                                UNION
+                                SELECT faction_b FROM diplomacy_wars WHERE war_id=?1
+                            )
+                            """,
+                            (war_id,),
+                        )
+                        ally_name = faction_id_to_name[ally_fid]
+                        conn.execute(
+                            """
+                            INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                            VALUES (?, 0, 0, 'システム', ?, ?, 'war', ?, 0, ?)
+                            """,
+                            (season_id, ally_fid, defender, f"{ally_name} が {att_name} 側で参戦した", now),
+                        )
+                        joined_ally_names.append(ally_name)
                 conn.execute(f"RELEASE SAVEPOINT {savepoint}")
                 created_wars.append((att_name, def_name))
+                created_war_attacker_allies.append(joined_ally_names)
             else:
                 conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
                 conn.execute(f"RELEASE SAVEPOINT {savepoint}")
@@ -1130,6 +1180,7 @@ def populate_world_in_db(
             "unassigned_count": unassigned_count,
             "alliances": created_alliances,
             "wars": created_wars,
+            "war_attacker_allies": created_war_attacker_allies,
             "sample_usernames": all_usernames[:5],
             "faction_names": list(faction_id_to_name.values()),
         }
@@ -1615,8 +1666,13 @@ def run_simulation(args: argparse.Namespace) -> int:
                 for a in summary["alliances"]:
                     print(f"    - {a['name']} ({len(a['members'])} 勢力): {', '.join(a['members'])}")
                 print(f"  戦争開戦: {len(summary['wars'])} 件")
-                for att_name, def_name in summary["wars"]:
-                    print(f"    - {att_name} vs {def_name}")
+                war_attacker_allies = summary.get("war_attacker_allies", [])
+                for idx, (att_name, def_name) in enumerate(summary["wars"]):
+                    allies = war_attacker_allies[idx] if idx < len(war_attacker_allies) else []
+                    if allies:
+                        print(f"    - {att_name} vs {def_name} (侵略側参戦: {', '.join(allies)})")
+                    else:
+                        print(f"    - {att_name} vs {def_name}")
 
                 print("[5/6] サーバーを再起動して 0 tick 状態を読み込みます...")
                 active_server = ManagedServer(

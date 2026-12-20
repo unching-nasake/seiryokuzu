@@ -786,6 +786,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
             rng=sim.random.Random(1),
             forced_alliance_groups=[[1, 2], [3, 4]],
             forced_war_pairs=[(1, 3), (1, 4)],
+            attacker_ally_join_prob=0.0,
         )
         self.assertEqual(len(summary["wars"]), 1)
 
@@ -848,6 +849,202 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         self.assertEqual(cfg["map_params"]["width"], 100)
         self.assertEqual(cfg["map_params"]["seed"], 111)
         self.assertEqual(cfg["game_rules"]["max_ticks"], 500)
+
+    # (8) 侵略側の同盟国が確率に応じて参戦する
+    def _create_war_schema_db(self, db_path: Path, faction_ids: tuple[int, ...]) -> None:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    ap INTEGER NOT NULL DEFAULT 100,
+                    faction_id INTEGER NOT NULL DEFAULT 0,
+                    auto_paint_enabled INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE factions (
+                    id INTEGER PRIMARY KEY,
+                    season_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    color_id INTEGER NOT NULL,
+                    leader_user_id INTEGER NOT NULL,
+                    is_extinct INTEGER NOT NULL DEFAULT 0,
+                    protection_remaining_ticks INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE faction_history (
+                    season_id INTEGER NOT NULL,
+                    faction_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    color_id INTEGER NOT NULL
+                );
+                CREATE TABLE faction_members (
+                    faction_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    is_vice_leader INTEGER NOT NULL DEFAULT 0,
+                    joined_at TEXT NOT NULL,
+                    joined_tick INTEGER,
+                    joined_gen INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE alliances (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    season_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    color_id INTEGER NOT NULL
+                );
+                CREATE TABLE alliance_members (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    season_id INTEGER NOT NULL,
+                    alliance_id INTEGER NOT NULL,
+                    faction_id INTEGER NOT NULL,
+                    designated INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE campaigns (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    season_id INTEGER NOT NULL,
+                    origin INTEGER NOT NULL,
+                    target INTEGER NOT NULL,
+                    started_at TEXT NOT NULL,
+                    attack_name TEXT,
+                    defense_name TEXT
+                );
+                CREATE TABLE war_members (
+                    war_id INTEGER NOT NULL,
+                    fid INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    seat INTEGER,
+                    attacking INTEGER NOT NULL,
+                    joined INTEGER NOT NULL
+                );
+                CREATE TABLE diplomacy_wars (
+                    season_id INTEGER NOT NULL,
+                    faction_a INTEGER NOT NULL,
+                    faction_b INTEGER NOT NULL,
+                    attacker_faction_id INTEGER,
+                    started_at TEXT NOT NULL,
+                    war_id INTEGER NOT NULL,
+                    PRIMARY KEY (season_id, faction_a, faction_b)
+                );
+                CREATE TABLE diplomacy_truces (
+                    season_id INTEGER NOT NULL,
+                    faction_a INTEGER NOT NULL,
+                    faction_b INTEGER NOT NULL
+                );
+                CREATE TABLE player_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    season_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    actor_user_id INTEGER NOT NULL,
+                    username TEXT NOT NULL,
+                    faction_id INTEGER NOT NULL,
+                    target_faction_id INTEGER NOT NULL,
+                    category TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    visibility INTEGER NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE VIEW war_roster AS
+                SELECT
+                    m.war_id,
+                    m.fid,
+                    m.attacking,
+                    m.joined,
+                    1 AS alive,
+                    m.fid AS representative
+                FROM war_members m;
+                """
+            )
+            for fid in faction_ids:
+                conn.execute(
+                    "INSERT INTO factions(id, season_id, name, color_id, leader_user_id, protection_remaining_ticks) VALUES (?, 1, ?, ?, ?, 10)",
+                    (fid, f"F{fid}", fid, fid),
+                )
+                conn.execute(
+                    "INSERT INTO faction_history VALUES (1, ?, ?, ?)",
+                    (fid, f"F{fid}", fid),
+                )
+                conn.execute(
+                    "INSERT INTO users(id, username, password_hash, faction_id, created_at) VALUES (?, ?, 'hash', ?, '2026')",
+                    (fid, f"u{fid}", fid),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_8_attacker_allies_join_all_when_prob_is_one(self) -> None:
+        db_path = self.tmp / "ally_join_all.db"
+        self._create_war_schema_db(db_path, (1, 2, 3, 4, 5))
+        summary = sim.populate_world_in_db(
+            db_path=db_path,
+            season_id=1,
+            total_users=5,
+            faction_max_members=6,
+            alliance_max_members=6,
+            initial_ap=100,
+            enable_auto_paint=False,
+            rng=sim.random.Random(42),
+            forced_alliance_groups=[[1, 2, 3], [4, 5]],
+            forced_war_pairs=[(1, 4)],
+            attacker_ally_join_prob=1.0,
+        )
+        self.assertEqual(len(summary["wars"]), 1)
+        self.assertEqual(len(summary["war_attacker_allies"]), 1)
+        self.assertEqual(len(summary["war_attacker_allies"][0]), 2)
+
+        conn = sqlite3.connect(str(db_path))
+        try:
+            joined_rows = conn.execute(
+                "SELECT fid, joined FROM war_members WHERE attacking=1 ORDER BY fid"
+            ).fetchall()
+            self.assertEqual(joined_rows, [(1, 1), (2, 1), (3, 1)])
+            war_pair_count = conn.execute("SELECT COUNT(*) FROM diplomacy_wars").fetchone()[0]
+            self.assertEqual(war_pair_count, 6)
+            prot_rows = conn.execute(
+                "SELECT id, protection_remaining_ticks FROM factions ORDER BY id"
+            ).fetchall()
+            self.assertEqual(prot_rows, [(1, 0), (2, 0), (3, 0), (4, 0), (5, 0)])
+            join_logs = conn.execute(
+                "SELECT COUNT(*) FROM player_logs WHERE category='war' AND summary LIKE '%側で参戦した'"
+            ).fetchone()[0]
+            self.assertEqual(join_logs, 2)
+        finally:
+            conn.close()
+
+    def test_8_attacker_allies_skip_when_prob_is_zero(self) -> None:
+        db_path = self.tmp / "ally_join_none.db"
+        self._create_war_schema_db(db_path, (1, 2, 3, 4, 5))
+        summary = sim.populate_world_in_db(
+            db_path=db_path,
+            season_id=1,
+            total_users=5,
+            faction_max_members=6,
+            alliance_max_members=6,
+            initial_ap=100,
+            enable_auto_paint=False,
+            rng=sim.random.Random(42),
+            forced_alliance_groups=[[1, 2, 3], [4, 5]],
+            forced_war_pairs=[(1, 4)],
+            attacker_ally_join_prob=0.0,
+        )
+        self.assertEqual(len(summary["wars"]), 1)
+        self.assertEqual(summary["war_attacker_allies"], [[]])
+
+        conn = sqlite3.connect(str(db_path))
+        try:
+            joined_rows = conn.execute(
+                "SELECT fid, joined FROM war_members WHERE attacking=1 ORDER BY fid"
+            ).fetchall()
+            self.assertEqual(joined_rows, [(1, 1), (2, 0), (3, 0)])
+            war_pair_count = conn.execute("SELECT COUNT(*) FROM diplomacy_wars").fetchone()[0]
+            self.assertEqual(war_pair_count, 2)
+            join_logs = conn.execute(
+                "SELECT COUNT(*) FROM player_logs WHERE category='war' AND summary LIKE '%側で参戦した'"
+            ).fetchone()[0]
+            self.assertEqual(join_logs, 0)
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":
