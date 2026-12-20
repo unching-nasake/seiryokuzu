@@ -6,7 +6,7 @@ use crate::board::{ActionKind, ActionMode, Board, Cell};
 use crate::state::AppState;
 use serde::Serialize;
 use sqlx::{Row, Sqlite, Transaction};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 #[derive(Default, Debug, Clone, Serialize)]
@@ -231,7 +231,15 @@ fn collect_tactical_candidates(
     candidates
 }
 
-/// 戦術層の 1 ステップを実行する（`action_mutex` 保持下・DB TX 内で呼び出す）。
+#[derive(Default, Debug)]
+pub(crate) struct TacticalPlan {
+    pub report: TacticalStepReport,
+    pub cell_diffs: Vec<(u16, u16, Cell)>,
+    pub painter_diffs: Vec<(u16, u16, u32)>,
+}
+
+/// 戦術層の 1 ステップを計算し、DB のみ更新して `TacticalPlan` を返す。
+/// 共有盤面への反映・版更新・WS 配信は `tx.commit()` 成功後に呼び出し元が行う。
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_tactical_step(
     state: &AppState,
@@ -242,10 +250,10 @@ pub(crate) async fn run_tactical_step(
     config: &DebugBotConfig,
     personalities: &HashMap<i64, BotPersonality>,
     rng: &mut BotRng,
-) -> Result<(TacticalStepReport, Vec<(u16, u16, Cell)>), sqlx::Error> {
-    let mut report = TacticalStepReport::default();
+) -> Result<TacticalPlan, sqlx::Error> {
+    let mut plan = TacticalPlan::default();
     if config.max_tactical_actions_per_step == 0 {
-        return Ok((report, Vec::new()));
+        return Ok(plan);
     }
 
     let deadline = Instant::now() + Duration::from_millis(config.step_budget_ms);
@@ -292,7 +300,7 @@ pub(crate) async fn run_tactical_step(
         }
     }
     if actors_by_fid.is_empty() {
-        return Ok((report, Vec::new()));
+        return Ok(plan);
     }
 
     // 候補を read ロック下で抽出（ロック時間を最小化）
@@ -301,7 +309,7 @@ pub(crate) async fn run_tactical_step(
         collect_tactical_candidates(&board, summary, active_wars, personalities, rng)
     };
     if candidates.is_empty() {
-        return Ok((report, Vec::new()));
+        return Ok(plan);
     }
 
     // 滅亡直前の最後 1 領土 / 最後 1 中核を避けるための残数カウンタ
@@ -314,18 +322,17 @@ pub(crate) async fn run_tactical_step(
 
     let mut ap_spent_by_uid: BTreeMap<i64, i64> = BTreeMap::new();
     let mut war_captures: BTreeMap<(u16, u16), i64> = BTreeMap::new();
-    let mut dirty_chunks: BTreeSet<usize> = BTreeSet::new();
-    let mut applied_cells: Vec<(usize, usize, Cell, u32)> = Vec::new();
     let mut used_coords: HashSet<(usize, usize)> = HashSet::new();
 
-    {
-        let mut board = state.board.write();
+    // 共有盤面には一切書き込まず、read ロック下で差分とチャンクペイロードのみ作成する
+    let (chunk_payloads, painter_payloads) = {
+        let board = state.board.read();
         for cand in candidates {
-            if report.actions_applied >= config.max_tactical_actions_per_step {
+            if plan.report.actions_applied >= config.max_tactical_actions_per_step {
                 break;
             }
             if Instant::now() >= deadline {
-                report.budget_exhausted = true;
+                plan.report.budget_exhausted = true;
                 break;
             }
             if !used_coords.insert((cand.x, cand.y)) {
@@ -384,7 +391,7 @@ pub(crate) async fn run_tactical_step(
             };
 
             let prev_cell = board.cells[board.idx(cand.x, cand.y)];
-            let (next_cell, _) = board.apply_evaluated_action_with_rules(
+            let (next_cell, _) = board.compute_evaluated_action_with_rules(
                 cand.x,
                 cand.y,
                 cand.fid,
@@ -394,9 +401,6 @@ pub(crate) async fn run_tactical_step(
                 false,
                 &rules_cfg,
             );
-            board.set_painter_in_place(cand.x, cand.y, uid_u32);
-            board.mark_chunk_dirty(cand.x, cand.y);
-            dirty_chunks.insert(board.chunk_id(cand.x, cand.y));
 
             *actor_ap -= cost;
             *ap_spent_by_uid.entry(uid).or_default() += cost;
@@ -422,19 +426,29 @@ pub(crate) async fn run_tactical_step(
                 *remaining_terr.entry(cand.fid).or_default() += 1;
             }
 
-            applied_cells.push((cand.x, cand.y, next_cell, uid_u32));
-            report.actions_applied += 1;
+            plan.cell_diffs.push((cand.x as u16, cand.y as u16, next_cell));
+            plan.painter_diffs.push((cand.x as u16, cand.y as u16, uid_u32));
+            plan.report.actions_applied += 1;
             match cand.reason {
-                TacticalReason::CoreDefense => report.core_defenses += 1,
-                TacticalReason::CoreSnipe => report.core_snipes += 1,
-                TacticalReason::EncirclementCut => report.encirclement_cuts += 1,
-                TacticalReason::CoastalLanding => report.coastal_landings += 1,
+                TacticalReason::CoreDefense => plan.report.core_defenses += 1,
+                TacticalReason::CoreSnipe => plan.report.core_snipes += 1,
+                TacticalReason::EncirclementCut => plan.report.encirclement_cuts += 1,
+                TacticalReason::CoastalLanding => plan.report.coastal_landings += 1,
             }
         }
-    }
 
-    if report.actions_applied == 0 {
-        return Ok((report, Vec::new()));
+        if plan.report.actions_applied == 0 {
+            (Vec::new(), Vec::new())
+        } else {
+            (
+                board.extract_chunks_bytes_with_diffs(&plan.cell_diffs),
+                board.extract_painter_chunks_bytes_with_diffs(&plan.painter_diffs),
+            )
+        }
+    };
+
+    if plan.report.actions_applied == 0 {
+        return Ok(plan);
     }
 
     // AP 消費を DB へ反映
@@ -476,23 +490,8 @@ pub(crate) async fn run_tactical_step(
     }
 
     // 変更チャンクと塗りプレイヤーチャンクを同一 TX で保存
-    let (chunk_payloads, painter_payloads) = {
-        let board = state.board.read();
-        let mut chunks = Vec::with_capacity(dirty_chunks.len());
-        let mut painters = Vec::with_capacity(dirty_chunks.len());
-        for &cid in &dirty_chunks {
-            chunks.push((cid, board.extract_chunk_bytes(cid)));
-            painters.push((cid, board.extract_painter_chunk_bytes(cid)));
-        }
-        (chunks, painters)
-    };
     crate::db::save_chunks_in_tx(tx, season_id, &chunk_payloads).await?;
     crate::db::save_painter_chunks_in_tx(tx, season_id, &painter_payloads).await?;
 
-    let diffs: Vec<(u16, u16, Cell)> = applied_cells
-        .iter()
-        .map(|&(x, y, cell, _)| (x as u16, y as u16, cell))
-        .collect();
-
-    Ok((report, diffs))
+    Ok(plan)
 }

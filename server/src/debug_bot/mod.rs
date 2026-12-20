@@ -16,7 +16,7 @@ use strategy::{
     apply_auto_paint_strategy_updates, run_dynamic_diplomacy_step, BoardSummary,
     StrategyStepReport,
 };
-use tactics::{run_tactical_step, TacticalStepReport};
+use tactics::{run_tactical_step, TacticalPlan, TacticalStepReport};
 
 use crate::state::AppState;
 
@@ -118,7 +118,7 @@ pub async fn run_step(state: &AppState) -> Result<DebugBotStepReport, String> {
     .await
     .map_err(|e| format!("debug_bot 自動塗り方針更新失敗: {}", e))?;
 
-    let (tactics_report, tactical_diffs) = if config.mode.tactics_enabled() {
+    let tactical_plan = if config.mode.tactics_enabled() {
         run_tactical_step(
             state,
             &mut tx,
@@ -132,18 +132,23 @@ pub async fn run_step(state: &AppState) -> Result<DebugBotStepReport, String> {
         .await
         .map_err(|e| format!("debug_bot 戦術ステップ失敗: {}", e))?
     } else {
-        (TacticalStepReport::default(), Vec::new())
+        TacticalPlan::default()
     };
 
     tx.commit()
         .await
         .map_err(|e| format!("debug_bot TXコミット失敗: {}", e))?;
 
-    // TX コミット後に戦術差分の WS 配信と外交キャッシュ無効化を行う
-    if !tactical_diffs.is_empty() {
-        let chunk_count = tactical_diffs.chunks(4000).len() as u64;
-        let start_ver = state.bump_board_version_n(chunk_count).0;
-        for (i, chunk) in tactical_diffs.chunks(4000).enumerate() {
+    // TX コミット後にのみ、同一の盤面ライトロック内で盤面・塗り主・版を更新し、解放後に WS 配信する
+    if !tactical_plan.cell_diffs.is_empty() {
+        let chunk_count = tactical_plan.cell_diffs.chunks(4000).len() as u64;
+        let start_ver = {
+            let mut board = state.board.write();
+            board.apply_cell_diffs_in_place(&tactical_plan.cell_diffs);
+            board.apply_painter_diffs_in_place(&tactical_plan.painter_diffs, &[]);
+            state.bump_board_version_n(chunk_count).0
+        };
+        for (i, chunk) in tactical_plan.cell_diffs.chunks(4000).enumerate() {
             let ver = start_ver + i as u64;
             state.broadcast_diff_frame(crate::protocol::encode_cell_diff_batch(ver, chunk));
         }
@@ -165,12 +170,12 @@ pub async fn run_step(state: &AppState) -> Result<DebugBotStepReport, String> {
         rt.personalities = personalities;
     }
 
-    let tactical_actions = tactics_report.actions_applied;
+    let tactical_actions = tactical_plan.report.actions_applied;
     Ok(DebugBotStepReport {
         mode: config.mode,
         step,
         strategy: strategy_report,
-        tactics: tactics_report,
+        tactics: tactical_plan.report,
         tactical_actions,
         elapsed_ms: started.elapsed().as_millis() as u64,
     })
@@ -347,5 +352,97 @@ mod tests {
         let report = run_step(&state).await.expect("tactical step should succeed");
         assert!(report.tactical_actions >= 1);
         assert!(report.tactical_actions <= 3);
+    }
+
+    #[tokio::test]
+    async fn debug_bot_db_failure_leaves_board_painter_ap_version_and_broadcast_unchanged() {
+        let state = setup_test_state().await;
+        let season_id = state.current_season_id();
+        for (fid, name) in [(1i64, "王国A"), (2i64, "帝国B")] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, '2026')",
+            )
+            .bind(fid)
+            .bind(season_id)
+            .bind(name)
+            .bind(fid)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', 500, ?, 1, '2026')",
+            )
+            .bind(fid)
+            .bind(format!("u{}", fid))
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+        {
+            let mut db = state.pool.acquire().await.unwrap();
+            crate::db::wars::declare(&mut db, season_id, 1, 2, "2026")
+                .await
+                .unwrap();
+        }
+
+        // chunks への書き込みを意図的に失敗させるトリガを設置
+        sqlx::query(
+            "CREATE TRIGGER fail_chunks_write
+             BEFORE INSERT ON chunks
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected chunk write failure');
+             END;",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        let before_cells = state.board.read().cells.clone();
+        let before_painters = state.board.read().cell_painters.clone();
+        let before_dirty = state.board.read().dirty_chunk_ids();
+        let before_ver = state.snapshot_version.load(std::sync::atomic::Ordering::Acquire);
+        let mut rx = state.broadcast_diff_tx.subscribe();
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Tactical,
+                seed: 7,
+                max_tactical_actions_per_step: 5,
+                step_budget_ms: 1000,
+                ..Default::default()
+            },
+        );
+
+        let err = run_step(&state).await.expect_err("chunk save failure should return Err");
+        assert!(err.contains("戦術ステップ失敗"), "unexpected error: {err}");
+
+        let after_board = state.board.read();
+        assert_eq!(after_board.cells, before_cells);
+        assert_eq!(after_board.cell_painters, before_painters);
+        assert_eq!(after_board.dirty_chunk_ids(), before_dirty);
+        drop(after_board);
+        assert_eq!(state.snapshot_version.load(std::sync::atomic::Ordering::Acquire), before_ver);
+        assert!(rx.try_recv().is_err(), "失敗時に差分配信してはならない");
+
+        let aps: Vec<(i64, i64)> =
+            sqlx::query_as("SELECT id, ap FROM users ORDER BY id")
+                .fetch_all(&state.pool)
+                .await
+                .unwrap();
+        assert_eq!(aps, vec![(1, 500), (2, 500)]);
+
+        let caps: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT faction_a_captures, faction_b_captures FROM diplomacy_wars WHERE season_id = ?",
+        )
+        .bind(season_id)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(caps, vec![(0, 0)]);
     }
 }
