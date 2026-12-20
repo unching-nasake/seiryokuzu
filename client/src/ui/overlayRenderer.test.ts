@@ -175,7 +175,7 @@ function createAllianceRenderer(boardSize: number): BoardGLRenderer {
 }
 
 describe('renderOverlayFrame', () => {
-  it('同盟モード(4)では activeAllianceLabels で同盟名だけを描画し、外交モード(5)では勢力名、タイムラプスでは当時の勢力名を優先する', () => {
+  it('同盟モード(4)では activeAllianceLabels で同盟名を優先し未加盟勢力は勢力名を描画し、外交モード(5)では勢力名、タイムラプスでは当時の勢力名を優先する', () => {
     const { ctx } = createMockCtx();
     const canvas = { width: 800, height: 600 } as HTMLCanvasElement;
     Object.assign(ctx, { canvas, setTransform: vi.fn(), arc: vi.fn(), measureText: () => ({ width: 60 }) });
@@ -235,8 +235,9 @@ describe('renderOverlayFrame', () => {
       };
       const fillText = vi.mocked(ctx.fillText);
       expect(renderer.activeAllianceLabels?.get(1)).toBe('同盟名');
+      expect(renderer.activeAllianceLabels?.get(2)).toBeUndefined();
       renderOverlayFrame(params);
-      expect(fillText.mock.calls.map(([name]) => name)).toEqual(['同盟名']);
+      expect(fillText.mock.calls.map(([name]) => name).sort()).toEqual(['同盟名', '未加盟勢力']);
 
       fillText.mockClear();
       renderer.overlayMode = 5;

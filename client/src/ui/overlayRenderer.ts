@@ -930,8 +930,7 @@ function drawFactionLabels(
           ) ?? params.factionMap.get(fid)?.name
         );
       }
-      if (params.allianceLabels) return params.allianceLabels.get(fid);
-      return params.factionMap.get(fid)?.name;
+      return params.allianceLabels?.get(fid) ?? params.factionMap.get(fid)?.name;
     },
     overlayMode: params.overlayMode,
     labelWidthCache: params.cache.labelWidthCache,
