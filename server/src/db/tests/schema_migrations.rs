@@ -1383,3 +1383,96 @@ async fn migrate_v18_adds_timelapse_diplomacy_tables_and_columns() {
         "unexpected err: {err}"
     );
 }
+
+#[tokio::test]
+async fn migrate_v23_adds_protectorate_tables_triggers_and_war_member_column() {
+    let pool = init_memory_db().await.unwrap();
+    // v23 相当の状態を構築
+    for sql in [
+        "DROP TRIGGER IF EXISTS remove_protectorate_faction",
+        "DROP TRIGGER IF EXISTS invalidate_protectorate_wait",
+        "DROP TABLE IF EXISTS protectorates",
+        "DROP TABLE IF EXISTS protectorate_proposals",
+        "DROP TABLE IF EXISTS protectorate_cooldowns",
+        "DROP VIEW IF EXISTS war_roster",
+        "DROP TABLE IF EXISTS war_members",
+        "CREATE TABLE war_members(war_id INTEGER NOT NULL, fid INTEGER NOT NULL, name TEXT NOT NULL,
+          seat INTEGER, attacking INTEGER NOT NULL, joined INTEGER NOT NULL, captured INTEGER NOT NULL DEFAULT 0,
+          lost INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(war_id,fid))",
+        "CREATE INDEX idx_war_fid ON war_members(fid,war_id)",
+        "CREATE INDEX idx_war_seat ON war_members(seat)",
+        "CREATE VIEW war_roster AS SELECT p.*,m.alliance_id,f.id IS NOT NULL alive,
+          CASE WHEN p.seat IS NULL THEN p.fid ELSE
+           (SELECT faction_id FROM alliance_members WHERE alliance_id=m.alliance_id ORDER BY designated DESC,id LIMIT 1)
+          END representative
+          FROM war_members p JOIN campaigns c ON c.id=p.war_id
+          LEFT JOIN alliance_members m ON p.seat=m.id
+          LEFT JOIN factions f ON f.season_id=c.season_id AND f.id=p.fid",
+        "PRAGMA user_version = 23",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+
+    // 既存勢力・戦争データを用意して v23 -> v24 移行の冪等性を検証
+    sqlx::query(
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at) VALUES
+         (1, 1, '宗主国', 1, 1, '2026'),
+         (2, 1, '保護国', 2, 2, '2026')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(version, 24);
+
+    // 保護国関係・提案・クールダウンを作成し、勢力削除トリガーで自動削除されることを確認
+    sqlx::query(
+        "INSERT INTO protectorates (season_id, suzerain_faction_id, protectorate_faction_id, created_at)
+         VALUES (1, 1, 2, '2026-01-01T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO protectorate_cooldowns (season_id, faction_id, remaining_ticks)
+         VALUES (1, 2, 5)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 勢力2を削除するとトリガーにより protectorates と protectorate_cooldowns が自動削除される
+    sqlx::query("DELETE FROM factions WHERE id = 2 AND season_id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let prot_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM protectorates")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let cd_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM protectorate_cooldowns")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(prot_count, 0);
+    assert_eq!(cd_count, 0);
+
+    // v24 必須テーブルが欠落していれば検証エラーになること
+    sqlx::query("DROP TABLE protectorates")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let err = create_schema(&pool).await.unwrap_err().to_string();
+    assert!(
+        err.contains("table:protectorates"),
+        "unexpected err: {err}"
+    );
+}
