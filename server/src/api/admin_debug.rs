@@ -1211,10 +1211,7 @@ pub async fn admin_debug_grant_ap(
             applied_delta,
             next_ap
         );
-        let ap_version = state
-            .user_ap_sync_seq
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
-            + 1;
+        let ap_version = state.next_user_ap_version(uid);
         // 従来の delta は上限で丸めた指定量。残高に反映された値は別に伝える。
         let ap_event = serde_json::json!({
             "type": "ap_granted",
@@ -1296,10 +1293,7 @@ pub async fn admin_debug_grant_ap(
             state.next_refill_unix_at(now),
             season_id,
         );
-        let ap_version = state
-            .user_ap_sync_seq
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
-            + 1;
+        let ap_version = state.next_global_ap_version();
         let ap_event = serde_json::json!({
             "type": "ap_granted",
             "all": true,
@@ -1372,10 +1366,7 @@ pub async fn admin_debug_grant_ap(
             state.next_refill_unix_at(now),
             season_id,
         );
-        let ap_version = state
-            .user_ap_sync_seq
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
-            + 1;
+        let ap_version = state.next_global_ap_version();
         let ap_event = serde_json::json!({
             "type": "ap_granted",
             "all": true,

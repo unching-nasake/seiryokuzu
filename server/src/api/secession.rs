@@ -905,7 +905,7 @@ pub async fn secede_from_faction(
     drop(_rankings_mutation_guard);
 
     // 塗り・Tick と同じ確定順で、独立を実行したタブを含む本人の全接続へ通知する。
-    let ap_version = state.user_ap_sync_seq.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+    let ap_version = state.next_user_ap_version(uid);
     let ap_event = serde_json::json!({
         "type": "ap_synced", "ap": remaining_ap, "ap_version": ap_version,
     });

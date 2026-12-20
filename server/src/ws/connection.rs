@@ -64,7 +64,7 @@ impl OtherTabApSyncCoalescer {
         }
         // AP確定時の排他内で採番された版を優先し、通知保存待ち等で応答順が逆転しても古い版で上書きしない
         let ap_version = crate::protocol::decode_action_result_ap_version(reply)
-            .unwrap_or_else(|| state.user_ap_sync_seq.fetch_add(1, Ordering::AcqRel) + 1);
+            .unwrap_or_else(|| state.next_user_ap_version(uid));
         if ap_version <= self.last_sent_version
             || self.pending.is_some_and(|(_, _, pv, _)| ap_version <= pv)
         {
@@ -138,8 +138,22 @@ pub(crate) fn encode_online_users_event(count: usize) -> Vec<u8> {
 }
 
 /// 個別通知登録後に一貫した `(AP, faction_id, ap_version)` を読み取る。
-/// 読取中に AP 版が進んだ場合だけ `action_mutex` を取って再取得し、残高と版の不整合を防ぐ。
+/// 読取中に本人または全員向けの AP 更新が進んだ場合だけ `action_mutex` を取って1回再取得し、
+/// 他人の更新による不要な全体排他と残高・版の不整合の両方を防ぐ。
 pub(super) async fn read_consistent_user_init(state: &AppState, uid: i64) -> (u32, u16, u64) {
+    let (ap, fid, ver, _, _) = read_consistent_user_init_inner(state, uid, || async {}).await;
+    (ap, fid, ver)
+}
+
+pub(super) async fn read_consistent_user_init_inner<F, Fut>(
+    state: &AppState,
+    uid: i64,
+    after_first_read: F,
+) -> (u32, u16, u64, usize, usize)
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let query_user = || async {
         sqlx::query_as::<_, (i64, Option<i64>)>("SELECT ap, faction_id FROM users WHERE id = ?")
             .bind(uid)
@@ -153,16 +167,22 @@ pub(super) async fn read_consistent_user_init(state: &AppState, uid: i64) -> (u3
             })
             .unwrap_or((AP_UNCHANGED, 0))
     };
-    let pre_ver = state.user_ap_sync_seq.load(Ordering::Acquire);
+    let pre_marker = state.relevant_ap_sync_marker(uid);
+    let pre_seq = state.user_ap_sync_seq.load(Ordering::Acquire);
     let (ap, fid) = query_user().await;
-    let post_ver = state.user_ap_sync_seq.load(Ordering::Acquire);
-    if pre_ver == post_ver {
-        return (ap, fid, post_ver);
+    let mut sql_count = 1usize;
+    let mut lock_count = 0usize;
+    after_first_read().await;
+    let post_marker = state.relevant_ap_sync_marker(uid);
+    if pre_marker == post_marker {
+        return (ap, fid, pre_seq, sql_count, lock_count);
     }
     let _guard = state.action_mutex.lock().await;
+    lock_count += 1;
     let (ap, fid) = query_user().await;
+    sql_count += 1;
     let ver = state.user_ap_sync_seq.load(Ordering::Acquire);
-    (ap, fid, ver)
+    (ap, fid, ver, sql_count, lock_count)
 }
 
 /// WebSocket 接続数・IP別・ユーザー別接続数を RAII で管理するガード
