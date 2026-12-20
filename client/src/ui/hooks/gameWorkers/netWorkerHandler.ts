@@ -339,7 +339,7 @@ const coreSyncTargetsCacheMap = new WeakMap<object, CoreSyncTargetsCache>();
 
 function getCoreSyncTargets(
   stateRef: object,
-  cur: AppState
+  cur: NetWorkerHandlerDeps['params']['stateRef']['current']
 ): { myFid: number; remaining: number; trackedAllyIds: number[] | undefined } {
   const myFid = cur.user?.faction_id ?? 0;
   const quota = cur.season.game_rules?.initial_core_quota ?? DEFAULT_INITIAL_CORE_QUOTA;

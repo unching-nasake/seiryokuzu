@@ -306,10 +306,10 @@ describe('BoardGLRenderer', () => {
     expect(mock.texSubImage2D).toHaveBeenCalledTimes(4);
 
     // GLコンテキスト復旧時は一括転送され、以後の同一内容では二重転送しない
-    const texImageCallsBefore = mock.gl.texImage2D.mock.calls.length;
+    const texImageCallsBefore = mock.texImage2D.mock.calls.length;
     emit('webglcontextlost');
     emit('webglcontextrestored');
-    expect(mock.gl.texImage2D.mock.calls.length).toBeGreaterThan(texImageCallsBefore);
+    expect(mock.texImage2D.mock.calls.length).toBeGreaterThan(texImageCallsBefore);
     mock.texSubImage2D.mockClear();
     renderer.updateFactionMetadata(
       [{ id: 1, color_id: 3 }, { id: 2, color_id: 4 }],
