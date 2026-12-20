@@ -4515,6 +4515,7 @@ async fn protectorate_propose_respond_alliance_exclusion_limit_and_independence_
         serde_json::from_slice(&axum::body::to_bytes(dip_resp.into_body(), usize::MAX).await.unwrap())
             .unwrap();
     assert_eq!(dip_json["protectorates"].as_array().unwrap().len(), 1);
+    let rel_id = dip_json["protectorates"][0]["id"].as_i64().unwrap();
     assert_eq!(dip_json["protectorates"][0]["suzerain_faction_id"], 1);
     assert_eq!(dip_json["protectorates"][0]["protectorate_faction_id"], 2);
     assert_eq!(dip_json["protectorate_max_subjects"], 1);
@@ -4527,6 +4528,8 @@ async fn protectorate_propose_respond_alliance_exclusion_limit_and_independence_
         auth_headers("tok_sub1"),
         Json(ProtectorateAction::Release {
             target_faction_id: 1,
+            protectorate_id: rel_id,
+            role: "protectorate".into(),
         }),
     )
     .await;
@@ -4686,4 +4689,308 @@ async fn protectorate_defense_auto_joins_suzerain_and_allows_suzerain_ally_optio
         after_pairs,
         vec![(1, 4, Some(4)), (2, 4, Some(4)), (3, 4, Some(4))]
     );
+}
+
+#[tokio::test]
+async fn protectorate_release_rejects_stale_relation_id_and_reversed_role() {
+    let state = Arc::new(AppState::new(
+        test_config(),
+        init_memory_db().await.unwrap(),
+        Board::from_terrain(100, 100, &vec![1; 10000]),
+        MapGenParams::default_with_seed(1),
+        1,
+    ));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let addr: SocketAddr = "127.0.0.1:4203".parse().unwrap();
+    let now = crate::db::now_rfc3339();
+    state.game_rules.write().protectorate_rejoin_cooldown_ticks = 0;
+
+    let u1 = insert_test_user(&state.pool, "rel_a", "tok_rel_a").await;
+    let u2 = insert_test_user(&state.pool, "rel_b", "tok_rel_b").await;
+    for (fid, name, color, uid) in [(1, "勢力A", 1, u1), (2, "勢力B", 2, u2)] {
+        sqlx::query(
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(?,1,?,?,?,?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(color)
+        .bind(uid)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE users SET faction_id=? WHERE id=?")
+            .bind(fid)
+            .bind(uid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO faction_members(faction_id,user_id,is_vice_leader,joined_at) VALUES(?,?,0,?)",
+        )
+        .bind(fid)
+        .bind(uid)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+
+    let insert_rel = |suz: i64, sub: i64| {
+        let pool = state.pool.clone();
+        let now = now.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at)
+                 VALUES(1,?,?,?) RETURNING id",
+            )
+            .bind(suz)
+            .bind(sub)
+            .bind(&now)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+
+    // 1. A(宗主) -> B(保護) を作成し、役割不一致は 409 で拒否されることを確認
+    let rel1 = insert_rel(1, 2).await;
+    let notif_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_notifications")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let wrong_role_b = change_protectorate(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_rel_b"),
+        Json(ProtectorateAction::Release {
+            target_faction_id: 1,
+            protectorate_id: rel1,
+            role: "suzerain".into(),
+        }),
+    )
+    .await;
+    assert_eq!(wrong_role_b.status(), StatusCode::CONFLICT);
+    let wrong_role_a = change_protectorate(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_rel_a"),
+        Json(ProtectorateAction::Release {
+            target_faction_id: 2,
+            protectorate_id: rel1,
+            role: "protectorate".into(),
+        }),
+    )
+    .await;
+    assert_eq!(wrong_role_a.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM protectorates WHERE id=?")
+            .bind(rel1)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM diplomacy_wars")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM user_notifications")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+        notif_before
+    );
+
+    // 2. A(宗主) が正しい ID・役割で平和的解除 → 戦争は起きない
+    let ok_peace = change_protectorate(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_rel_a"),
+        Json(ProtectorateAction::Release {
+            target_faction_id: 2,
+            protectorate_id: rel1,
+            role: "suzerain".into(),
+        }),
+    )
+    .await;
+    assert_eq!(ok_peace.status(), StatusCode::OK);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM diplomacy_wars")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+        0
+    );
+
+    // 3. 同じペア A(宗主) -> B(保護) で再締結(rel2 != rel1) → 旧 rel1 での解除は 409
+    let rel2 = insert_rel(1, 2).await;
+    assert_ne!(rel1, rel2);
+    let notif_before_stale: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_notifications")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let stale_id_resp = change_protectorate(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_rel_a"),
+        Json(ProtectorateAction::Release {
+            target_faction_id: 2,
+            protectorate_id: rel1,
+            role: "suzerain".into(),
+        }),
+    )
+    .await;
+    assert_eq!(stale_id_resp.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM protectorates WHERE id=?")
+            .bind(rel2)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM user_notifications")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+        notif_before_stale
+    );
+
+    // 正しい rel2 で平和的解除
+    assert_eq!(
+        change_protectorate(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_rel_a"),
+            Json(ProtectorateAction::Release {
+                target_faction_id: 2,
+                protectorate_id: rel2,
+                role: "suzerain".into(),
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn protectorate_release_rejects_reversed_role_then_allows_independence_war() {
+    let state = Arc::new(AppState::new(
+        test_config(),
+        init_memory_db().await.unwrap(),
+        Board::from_terrain(100, 100, &vec![1; 10000]),
+        MapGenParams::default_with_seed(1),
+        1,
+    ));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let addr: SocketAddr = "127.0.0.1:4204".parse().unwrap();
+    let now = crate::db::now_rfc3339();
+    state.game_rules.write().protectorate_rejoin_cooldown_ticks = 0;
+
+    let u1 = insert_test_user(&state.pool, "rev_a", "tok_rel_a").await;
+    let u2 = insert_test_user(&state.pool, "rev_b", "tok_rel_b").await;
+    for (fid, name, color, uid) in [(1, "勢力A", 1, u1), (2, "勢力B", 2, u2)] {
+        sqlx::query(
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(?,1,?,?,?,?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(color)
+        .bind(uid)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE users SET faction_id=? WHERE id=?")
+            .bind(fid)
+            .bind(uid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO faction_members(faction_id,user_id,is_vice_leader,joined_at) VALUES(?,?,0,?)",
+        )
+        .bind(fid)
+        .bind(uid)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+
+    // 役割逆転 B(宗主) -> A(保護) (rel3) → A が旧役割 "suzerain" で解除しようとすると 409
+    let rel3: i64 = sqlx::query_scalar(
+        "INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at)
+         VALUES(1,2,1,?) RETURNING id",
+    )
+    .bind(&now)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    let notif_before_rev: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_notifications")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let reversed_role_resp = change_protectorate(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_rel_a"),
+        Json(ProtectorateAction::Release {
+            target_faction_id: 2,
+            protectorate_id: rel3,
+            role: "suzerain".into(),
+        }),
+    )
+    .await;
+    assert_eq!(reversed_role_resp.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM protectorates WHERE id=?")
+            .bind(rel3)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM diplomacy_wars")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM user_notifications")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+        notif_before_rev
+    );
+
+    // 正しい ID・役割 (rel3, "protectorate") なら独立戦争が開戦する (attacker=1, defender=2)
+    let ok_indep = change_protectorate(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_rel_a"),
+        Json(ProtectorateAction::Release {
+            target_faction_id: 2,
+            protectorate_id: rel3,
+            role: "protectorate".into(),
+        }),
+    )
+    .await;
+    assert_eq!(ok_indep.status(), StatusCode::OK);
+    let war_att: Option<i64> = sqlx::query_scalar(
+        "SELECT attacker_faction_id FROM diplomacy_wars WHERE season_id=1 AND faction_a=1 AND faction_b=2",
+    )
+    .fetch_optional(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(war_att, Some(1));
 }

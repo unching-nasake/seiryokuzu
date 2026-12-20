@@ -980,7 +980,7 @@ export type ProtectorateAction =
   | { action: 'propose'; target_faction_id: number; role: 'suzerain' | 'protectorate' }
   | { action: 'respond'; proposal_id: number; accept: boolean }
   | { action: 'cancel'; proposal_id: number }
-  | { action: 'release'; target_faction_id: number };
+  | { action: 'release'; target_faction_id: number; protectorate_id: number; role: 'suzerain' | 'protectorate' };
 
 export interface DiplomacyState {
   viewer_user_id?: number | null;

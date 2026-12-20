@@ -92,6 +92,8 @@ pub enum ProtectorateAction {
     /// 保護関係の解除（宗主国側からは平和的解除、保護国側からは独立戦争）
     Release {
         target_faction_id: i64,
+        protectorate_id: i64,
+        role: String,
     },
 }
 
@@ -634,7 +636,17 @@ async fn change(
             );
             "保護国の提案・要請を取り下げた".into()
         }
-        ProtectorateAction::Release { target_faction_id } => {
+        ProtectorateAction::Release {
+            target_faction_id,
+            protectorate_id: expected_rel_id,
+            role: expected_role,
+        } => {
+            if expected_role != "suzerain" && expected_role != "protectorate" {
+                return Err(api_err(
+                    StatusCode::BAD_REQUEST,
+                    "role は suzerain または protectorate で指定してください",
+                ));
+            }
             let row: Option<(i64, i64, i64)> = sqlx::query_as(
                 "SELECT id, suzerain_faction_id, protectorate_faction_id
                  FROM protectorates
@@ -649,8 +661,23 @@ async fn change(
             .await
             .map_err(db_err)?;
             let Some((rel_id, suzerain, protectorate)) = row else {
-                return Err(conflict());
+                return Err(api_err(
+                    StatusCode::CONFLICT,
+                    "保護国関係が更新されました。最新の状態を再取得してやり直してください",
+                ));
             };
+            let actual_role = if fid == suzerain {
+                "suzerain"
+            } else {
+                "protectorate"
+            };
+            // 確認時点の関係IDと自勢力の立場が一致しない場合は、解除・戦争・通知を確定させずに再取得を促す
+            if expected_rel_id <= 0 || rel_id != expected_rel_id || expected_role != actual_role {
+                return Err(api_err(
+                    StatusCode::CONFLICT,
+                    "保護国関係または立場が更新されました。最新の状態を再取得してやり直してください",
+                ));
+            }
             recipient = Some(target_faction_id);
             let target_name: String =
                 sqlx::query_scalar("SELECT name FROM factions WHERE id = ? AND season_id = ?")

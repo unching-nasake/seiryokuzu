@@ -1,10 +1,6 @@
 import { useState } from 'preact/hooks';
 import { api, ApiError, type ActorContext } from '../../shared/api';
-import {
-  getProtectorateIds,
-  getSuzerainId,
-  incomingProtectorateProposals,
-} from '../../shared/diplomacy';
+import { incomingProtectorateProposals } from '../../shared/diplomacy';
 import {
   DiplomacyState,
   FactionSummary,
@@ -38,8 +34,10 @@ export function ProtectoratePanel({
   const [targetId, setTargetId] = useState<number>(0);
 
   const fMap = new Map(factions.map((f) => [f.id, f]));
-  const suzerainId = getSuzerainId(diplomacy, myFactionId);
-  const protectorateIds = getProtectorateIds(diplomacy, myFactionId);
+  const mySuzerainRel = diplomacy.protectorates?.find((p) => p.protectorate_faction_id === myFactionId) ?? null;
+  const mySubjectRels = (diplomacy.protectorates ?? []).filter((p) => p.suzerain_faction_id === myFactionId);
+  const suzerainId = mySuzerainRel ? mySuzerainRel.suzerain_faction_id : null;
+  const protectorateIds = mySubjectRels.map((p) => p.protectorate_faction_id);
   const myAlliance = diplomacy.alliances?.find((a) => a.members.includes(myFactionId));
   const tributePct = diplomacy.protectorate_ap_tribute_pct ?? 30;
   const maxSubjects = diplomacy.protectorate_max_subjects ?? 0;
@@ -64,6 +62,9 @@ export function ProtectoratePanel({
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : '保護国操作に失敗しました';
       onToast(msg, 'error');
+      if (err instanceof ApiError && err.status === 409) {
+        await onRefresh();
+      }
     } finally {
       setBusy(false);
     }
@@ -142,7 +143,12 @@ export function ProtectoratePanel({
                     return;
                   }
                   void runAction(
-                    { action: 'release', target_faction_id: suzerainId },
+                    {
+                      action: 'release',
+                      target_faction_id: mySuzerainRel!.suzerain_faction_id,
+                      protectorate_id: mySuzerainRel!.id,
+                      role: 'protectorate',
+                    },
                     `宗主国「${suzName}」からの保護を解除し、独立戦争を宣言しました`
                   );
                 }}
@@ -159,11 +165,12 @@ export function ProtectoratePanel({
             {maxSubjects > 0 ? ` / ${maxSubjects}` : ''}）
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            {protectorateIds.map((pid) => {
+            {mySubjectRels.map((rel) => {
+              const pid = rel.protectorate_faction_id;
               const pf = fMap.get(pid);
               return (
                 <div
-                  key={pid}
+                  key={rel.id}
                   style={{
                     display: 'flex',
                     justifyContent: 'space-between',
@@ -191,7 +198,12 @@ export function ProtectoratePanel({
                           return;
                         }
                         void runAction(
-                          { action: 'release', target_faction_id: pid },
+                          {
+                            action: 'release',
+                            target_faction_id: pid,
+                            protectorate_id: rel.id,
+                            role: 'suzerain',
+                          },
                           `保護国「${pName}」の保護を解除しました`
                         );
                       }}
