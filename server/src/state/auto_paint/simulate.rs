@@ -51,6 +51,65 @@ fn resolve_effective_strategy(
     }
 }
 
+/// Tick開始時に構築する同盟支援の連結追跡・逆引き索引
+struct SupportTrackingIndex {
+    extra_tracking_factions: HashSet<u16>,
+    support_allies_by_faction: HashMap<u16, Vec<u16>>,
+    supporters_by_ally: HashMap<u16, Vec<u16>>,
+    #[cfg(test)]
+    visited_entries: usize,
+}
+
+/// 実際に支援を利用する操作勢力だけを起点に、平時同盟一覧 `(actor, 0)` から1回だけ索引を構築する。
+///
+/// 敵別の参戦資格・支援可否は `board.support` の `(actor, enemy)` をそのまま保持して維持する。
+fn build_support_tracking_index(
+    support: &crate::db::support::Support,
+    support_consumer_factions: &HashSet<u16>,
+    active_all_factions: &HashSet<u16>,
+) -> SupportTrackingIndex {
+    let mut extra_tracking_factions = HashSet::new();
+    let mut support_allies_by_faction: HashMap<u16, Vec<u16>> = HashMap::new();
+    let mut supporters_by_ally: HashMap<u16, Vec<u16>> = HashMap::new();
+    #[cfg(test)]
+    let mut visited_entries = 0usize;
+
+    for &actor in support_consumer_factions {
+        let Some(ids) = support.get(&(actor, 0)) else {
+            continue;
+        };
+        #[cfg(test)]
+        {
+            visited_entries += 1;
+        }
+        let mut seen_allies: HashSet<u16> = HashSet::with_capacity(ids.len());
+        let mut allies: Vec<u16> = Vec::with_capacity(ids.len());
+        let is_active_all = active_all_factions.contains(&actor);
+        for &ally in ids.iter() {
+            if ally == 0 || ally == actor || !seen_allies.insert(ally) {
+                continue;
+            }
+            extra_tracking_factions.insert(ally);
+            allies.push(ally);
+            // actor は HashSet から1回ずつ、ally は seen_allies で重複除去済みのため線形探索不要
+            if is_active_all {
+                supporters_by_ally.entry(ally).or_default().push(actor);
+            }
+        }
+        if !allies.is_empty() {
+            support_allies_by_faction.insert(actor, allies);
+        }
+    }
+
+    SupportTrackingIndex {
+        extra_tracking_factions,
+        support_allies_by_faction,
+        supporters_by_ally,
+        #[cfg(test)]
+        visited_entries,
+    }
+}
+
 /// 1ユーザーの手番前に、必要な中核連結性の再計算と全域共有候補の更新を分離して実行する
 ///
 /// - 防衛のみ（`is_defend_only`）は連結・候補とも参照しないため未処理印を残す
@@ -478,6 +537,7 @@ impl AppState {
 
         let mut active_all_factions = HashSet::new();
         let mut active_auto_paint_factions = HashSet::new();
+        let mut support_consumer_factions = HashSet::new();
         let mut faction_core_used: HashMap<i64, u32> = HashMap::new();
         let mut users = Vec::with_capacity(rows.len());
         for row in rows {
@@ -538,6 +598,11 @@ impl AppState {
             if mode == AutoPaintMode::All && strategy != AutoPaintStrategy::Defend {
                 active_all_factions.insert(fid);
             }
+            if targets.alliance_support != Some(false)
+                && !(mode == AutoPaintMode::All && strategy == AutoPaintStrategy::Defend)
+            {
+                support_consumer_factions.insert(fid);
+            }
             active_auto_paint_factions.insert(fid);
             users.push(AutoPaintUser {
                 uid,
@@ -577,7 +642,10 @@ impl AppState {
                 .await.map_err(|e| format!("自動塗り同盟支援取得失敗: {e}"))?,
         };
         let mut ally_colors = HashMap::new();
-        if support.keys().any(|&(fid, target)| target != 0 && active_auto_paint_factions.contains(&fid)) {
+        if support
+            .keys()
+            .any(|&(fid, target)| target != 0 && support_consumer_factions.contains(&fid))
+        {
             let rows = sqlx::query_as::<_, (u16, u8, u32)>(
                 "SELECT f.id, f.color_id, f.initial_core_used FROM factions f
                  JOIN alliance_members m ON m.faction_id=f.id WHERE m.season_id=?",
@@ -592,13 +660,20 @@ impl AppState {
         let sim = tokio::task::spawn_blocking(move || {
             let mut tmp_board =
                 Board::for_simulation(board_width, board_height, cells_clone, painters_clone, encirclement_clone);
-            // 中立マスでは平時の同盟国、敵領土では共同参戦国の索引を使う。
-            let allies: HashSet<_> = support.iter()
-                .filter(|&(&(fid, _), _)| active_auto_paint_factions.contains(&fid))
-                .flat_map(|(_, ids)| ids.iter().copied())
-                .collect();
-            active_auto_paint_factions.extend(allies);
-            tmp_board.support=support;
+            // 連結を追跡する勢力と、実際に支援索引を利用する操作者を分離する。
+            // 平時一覧 `(actor, 0)` のみ1回ずつ参照し、敵別の参戦資格・支援可否は `tmp_board.support` にそのまま残す。
+            let SupportTrackingIndex {
+                extra_tracking_factions,
+                support_allies_by_faction,
+                supporters_by_ally,
+                ..
+            } = build_support_tracking_index(
+                &support,
+                &support_consumer_factions,
+                &active_all_factions,
+            );
+            active_auto_paint_factions.extend(extra_tracking_factions);
+            tmp_board.support = support;
             if let Some(topo) = cached_topology {
                 tmp_board.set_terrain_topology(topo);
             }
@@ -684,29 +759,6 @@ impl AppState {
                 candidate_rebuild_calls: Vec::new(),
             };
             let mut caches = SimCaches::default();
-            // 支援関係にある勢力だけを逆引きし、毎手番の全勢力走査を避ける。
-            let mut support_allies_by_faction: HashMap<u16, Vec<u16>> = HashMap::new();
-            let mut supporters_by_ally: HashMap<u16, Vec<u16>> = HashMap::new();
-            for (&(actor, _), ids) in &world.board.support {
-                if !cfg.active_auto_paint_factions.contains(&actor) {
-                    continue;
-                }
-                for &ally in ids.iter() {
-                    if ally == 0 || ally == actor {
-                        continue;
-                    }
-                    let allies = support_allies_by_faction.entry(actor).or_default();
-                    if !allies.contains(&ally) {
-                        allies.push(ally);
-                    }
-                    if cfg.active_all_factions.contains(&actor) {
-                        let supporters = supporters_by_ally.entry(ally).or_default();
-                        if !supporters.contains(&actor) {
-                            supporters.push(actor);
-                        }
-                    }
-                }
-            }
             let mut dirty_shared_candidates: HashSet<u16> = HashSet::new();
 
             let mut user_updates: Vec<AutoPaintUserUpdate> = Vec::new();
@@ -1340,5 +1392,66 @@ mod connectivity_scheduling_tests {
         assert!(!world.is_core_connected[world.board.idx(6, 4)]);
         assert!(dirty_shared_candidates.contains(&1));
         assert!(dirty_shared_candidates.contains(&2));
+    }
+
+    #[test]
+    fn support_tracking_index_visits_only_peace_entry_of_active_consumers() {
+        let mut support = crate::db::support::Support::new();
+        // 同盟 {1, 2, 3} に複数の敵(10, 11, 12)と部分参戦の記録がある想定
+        let all_members: std::sync::Arc<[u16]> = std::sync::Arc::from([1u16, 2, 3, 2]);
+        for member in [1u16, 2, 3] {
+            support.insert((member, 0), std::sync::Arc::clone(&all_members));
+        }
+        // 敵10には1と2が参戦、敵11には1と3が参戦、敵12には1と2と3が参戦
+        support.insert((1, 10), std::sync::Arc::from([1u16, 2]));
+        support.insert((2, 10), std::sync::Arc::from([1u16, 2]));
+        support.insert((1, 11), std::sync::Arc::from([1u16, 3]));
+        support.insert((3, 11), std::sync::Arc::from([1u16, 3]));
+        support.insert((1, 12), std::sync::Arc::from([1u16, 2, 3]));
+        support.insert((2, 12), std::sync::Arc::from([1u16, 2, 3]));
+        support.insert((3, 12), std::sync::Arc::from([1u16, 2, 3]));
+
+        // 勢力1: 全域OFF + 範囲ON の混在 -> 利用勢力に入る
+        // 勢力2: 全域・支援未指定(None=ON) -> 利用勢力に入る
+        // 勢力3: 全域OFFのみ -> 利用勢力に入らない
+        let users = vec![
+            make_user(1, 1, AutoPaintMode::All, AutoPaintStrategy::Default, Some(false), 10),
+            make_user(2, 1, AutoPaintMode::Targeted, AutoPaintStrategy::Default, Some(true), 10),
+            make_user(3, 2, AutoPaintMode::All, AutoPaintStrategy::Default, None, 10),
+            make_user(4, 3, AutoPaintMode::All, AutoPaintStrategy::Default, Some(false), 10),
+        ];
+        let mut active_all = HashSet::new();
+        let mut consumers = HashSet::new();
+        for u in &users {
+            if u.mode == AutoPaintMode::All && u.strategy != AutoPaintStrategy::Defend {
+                active_all.insert(u.fid);
+            }
+            if u.targets.alliance_support != Some(false)
+                && !(u.mode == AutoPaintMode::All && u.strategy == AutoPaintStrategy::Defend)
+            {
+                consumers.insert(u.fid);
+            }
+        }
+        assert_eq!(consumers, [1, 2].into_iter().collect());
+
+        let idx = build_support_tracking_index(&support, &consumers, &active_all);
+        // 敵別エントリを展開せず、利用勢力(1, 2)の平時エントリのみ各1回訪問する
+        assert_eq!(idx.visited_entries, 2);
+        // 連結追跡対象に勢力3は追加されるが、逆引きの操作者(actor)には入らない
+        assert_eq!(idx.extra_tracking_factions, [1, 2, 3].into_iter().collect());
+        assert_eq!(idx.support_allies_by_faction.get(&1).map(|v| v.as_slice()), Some(&[2, 3][..]));
+        assert_eq!(idx.support_allies_by_faction.get(&2).map(|v| v.as_slice()), Some(&[1, 3][..]));
+        assert!(!idx.support_allies_by_faction.contains_key(&3));
+
+        // 重複なしの逆引き（勢力1と2はactive_allなので両方登録、勢力3はOFFでもactive_allだがconsumers外）
+        let mut s_for_3 = idx.supporters_by_ally.get(&3).cloned().unwrap_or_default();
+        s_for_3.sort_unstable();
+        assert_eq!(s_for_3, vec![1, 2]);
+        assert_eq!(idx.supporters_by_ally.get(&1).map(|v| v.as_slice()), Some(&[2][..]));
+        assert_eq!(idx.supporters_by_ally.get(&2).map(|v| v.as_slice()), Some(&[1][..]));
+
+        // 敵別の部分参戦資格はそのまま保持されている
+        assert_eq!(support.get(&(1, 10)).map(|v| v.as_ref()), Some(&[1, 2][..]));
+        assert_eq!(support.get(&(1, 11)).map(|v| v.as_ref()), Some(&[1, 3][..]));
     }
 }
