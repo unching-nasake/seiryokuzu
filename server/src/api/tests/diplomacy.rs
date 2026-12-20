@@ -4361,3 +4361,188 @@ async fn change_campaign_join_rejects_stale_expected_opponents() {
     .await;
     assert_eq!(ok_res.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn protectorate_propose_respond_alliance_exclusion_limit_and_independence_war() {
+    let state = Arc::new(AppState::new(
+        test_config(),
+        init_memory_db().await.unwrap(),
+        Board::from_terrain(100, 100, &vec![1; 10000]),
+        MapGenParams::default_with_seed(1),
+        1,
+    ));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let addr: SocketAddr = "127.0.0.1:4201".parse().unwrap();
+    let now = crate::db::now_rfc3339();
+    {
+        let mut r = state.game_rules.write();
+        r.protectorate_max_subjects = 1;
+        r.protectorate_rejoin_cooldown_ticks = 0;
+    }
+
+    let u1 = insert_test_user(&state.pool, "p_suz", "tok_suz").await;
+    let u2 = insert_test_user(&state.pool, "p_sub1", "tok_sub1").await;
+    let u3 = insert_test_user(&state.pool, "p_sub2", "tok_sub2").await;
+    for (fid, name, color, uid) in [(1, "宗主A", 1, u1), (2, "保護B", 2, u2), (3, "第三C", 3, u3)] {
+        sqlx::query(
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(?,1,?,?,?,?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(color)
+        .bind(uid)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE users SET faction_id=? WHERE id=?")
+            .bind(fid)
+            .bind(uid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO faction_members(faction_id,user_id,is_vice_leader,joined_at) VALUES(?,?,0,?)",
+        )
+        .bind(fid)
+        .bind(uid)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+
+    // 1. 保護国側(B)から宗主国(A)へ保護を要請 → 宗主国(A)が承諾して成立
+    let req_resp = change_protectorate(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_sub1"),
+        Json(ProtectorateAction::Propose {
+            target_faction_id: 1,
+            role: "protectorate".into(),
+        }),
+    )
+    .await;
+    assert_eq!(req_resp.status(), StatusCode::OK);
+
+    let prop_id: i64 = sqlx::query_scalar("SELECT id FROM protectorate_proposals WHERE season_id=1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+
+    // 送信側(B)は自分で承諾できない
+    let self_accept = change_protectorate(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_sub1"),
+        Json(ProtectorateAction::Respond {
+            proposal_id: prop_id,
+            accept: true,
+        }),
+    )
+    .await;
+    assert_eq!(self_accept.status(), StatusCode::FORBIDDEN);
+
+    // 受信側(A)が承諾して成立
+    let acc_resp = change_protectorate(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_suz"),
+        Json(ProtectorateAction::Respond {
+            proposal_id: prop_id,
+            accept: true,
+        }),
+    )
+    .await;
+    assert_eq!(acc_resp.status(), StatusCode::OK);
+
+    // 2. 保護国上限(1)に達しているため、宗主国(A)から第三国(C)への提案は拒否される
+    let over_limit = change_protectorate(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_suz"),
+        Json(ProtectorateAction::Propose {
+            target_faction_id: 3,
+            role: "suzerain".into(),
+        }),
+    )
+    .await;
+    assert_eq!(over_limit.status(), StatusCode::CONFLICT);
+
+    // 3. 保護国(B)は同盟を設立できない（同盟排他）
+    let prot_create_alliance = change_alliance(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_sub1"),
+        Json(AllianceAction::Create {
+            name: "禁止同盟".into(),
+            color_id: 5,
+        }),
+    )
+    .await;
+    assert_eq!(prot_create_alliance.status(), StatusCode::CONFLICT);
+
+    // 宗主国(A)は同盟を設立できる
+    let suz_create_alliance = change_alliance(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_suz"),
+        Json(AllianceAction::Create {
+            name: "宗主同盟".into(),
+            color_id: 5,
+        }),
+    )
+    .await;
+    assert_eq!(suz_create_alliance.status(), StatusCode::OK);
+
+    // 4. 多段保護禁止: 宗主国(A)が第三国(C)の保護国になろうとしても拒否される
+    let multi_tier = change_protectorate(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_sub2"),
+        Json(ProtectorateAction::Propose {
+            target_faction_id: 1,
+            role: "suzerain".into(),
+        }),
+    )
+    .await;
+    assert_eq!(multi_tier.status(), StatusCode::CONFLICT);
+
+    // 5. GET /api/diplomacy に保護国情報が返る
+    let dip_resp = get_diplomacy(ConnectInfo(addr), State(state.clone()), auth_headers("tok_suz")).await;
+    assert_eq!(dip_resp.status(), StatusCode::OK);
+    let dip_json: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(dip_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(dip_json["protectorates"].as_array().unwrap().len(), 1);
+    assert_eq!(dip_json["protectorates"][0]["suzerain_faction_id"], 1);
+    assert_eq!(dip_json["protectorates"][0]["protectorate_faction_id"], 2);
+    assert_eq!(dip_json["protectorate_max_subjects"], 1);
+    assert_eq!(dip_json["protectorate_ap_tribute_pct"], 30);
+
+    // 6. 保護国(B)側からの解除 → 宗主国(A)への独立戦争が自動開戦
+    let indep_resp = change_protectorate(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_sub1"),
+        Json(ProtectorateAction::Release {
+            target_faction_id: 1,
+        }),
+    )
+    .await;
+    assert_eq!(indep_resp.status(), StatusCode::OK);
+
+    let prot_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM protectorates WHERE season_id=1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(prot_left, 0);
+
+    let war_att: Option<i64> = sqlx::query_scalar(
+        "SELECT attacker_faction_id FROM diplomacy_wars WHERE season_id=1 AND faction_a=1 AND faction_b=2",
+    )
+    .fetch_optional(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(war_att, Some(2));
+}

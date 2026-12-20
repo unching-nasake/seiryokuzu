@@ -96,6 +96,20 @@ async fn check_join(
     if !valid {
         return Err(api_err(StatusCode::CONFLICT, "勢力または同盟の状態が変わりました"));
     }
+    let is_protectorate: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM protectorates WHERE season_id=?1 AND protectorate_faction_id=?2)",
+    )
+    .bind(season)
+    .bind(fid)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    if is_protectorate {
+        return Err(api_err(
+            StatusCode::CONFLICT,
+            "保護国となっている勢力は同盟に加盟できません",
+        ));
+    }
     let ticks: Option<i64> = sqlx::query_scalar(
         "SELECT remaining_ticks FROM alliance_cooldowns WHERE season_id=? AND faction_id=? AND remaining_ticks>0")
         .bind(season).bind(fid).fetch_optional(&mut *tx).await.map_err(db_err)?;
@@ -110,6 +124,35 @@ async fn check_join(
         return Err(api_err(
             StatusCode::CONFLICT,
             "交戦相手が加盟している同盟には参加できません",
+        ));
+    }
+    // 宗主国が加盟する際に自国の保護国と同盟員が交戦中、または既存同盟員の保護国と加盟希望国が交戦中なら拒否
+    let prot_enemy: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM alliance_members m
+            JOIN protectorates p ON p.season_id = m.season_id AND p.suzerain_faction_id = ?2
+            JOIN diplomacy_wars w ON w.season_id = m.season_id
+              AND w.faction_a = min(p.protectorate_faction_id, m.faction_id)
+              AND w.faction_b = max(p.protectorate_faction_id, m.faction_id)
+            WHERE m.alliance_id = ?1
+        ) OR EXISTS(
+            SELECT 1 FROM alliance_members m
+            JOIN protectorates p ON p.season_id = m.season_id AND p.suzerain_faction_id = m.faction_id
+            JOIN diplomacy_wars w ON w.season_id = m.season_id
+              AND w.faction_a = min(p.protectorate_faction_id, ?2)
+              AND w.faction_b = max(p.protectorate_faction_id, ?2)
+            WHERE m.alliance_id = ?1
+        )",
+    )
+    .bind(id)
+    .bind(fid)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    if prot_enemy {
+        return Err(api_err(
+            StatusCode::CONFLICT,
+            "保護国と交戦中の勢力が関係する同盟には参加できません",
         ));
     }
     Ok(())
@@ -413,6 +456,20 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
         AllianceAction::Create { name, color_id } => {
             if own.is_some() {
                 return Err(conflict());
+            }
+            let is_protectorate: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM protectorates WHERE season_id=?1 AND protectorate_faction_id=?2)",
+            )
+            .bind(season)
+            .bind(fid)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            if is_protectorate {
+                return Err(api_err(
+                    StatusCode::CONFLICT,
+                    "保護国となっている勢力は同盟を設立できません",
+                ));
             }
             let name =
                 validate_display_name(&name, 1, state.current_faction_name_max_len(), "同盟名")
