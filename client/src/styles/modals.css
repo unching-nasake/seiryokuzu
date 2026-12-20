@@ -632,6 +632,16 @@ select option:disabled {
 .campaign-side .campaign-row {
   margin-top: 4px;
 }
+.campaign-target {
+  padding: 4px 6px;
+  border-left: 3px solid var(--accent-sky);
+  border-radius: 4px;
+  background: rgba(96, 165, 250, 0.15);
+  font-weight: 700;
+}
+.campaign-card .campaign-target .muted-note {
+  color: var(--accent-sky);
+}
 .campaign-card summary {
   cursor: pointer;
   color: var(--accent-sky);

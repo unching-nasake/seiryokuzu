@@ -47,6 +47,17 @@ export function buildCampaignJoinConfirmMessage(
   return { immediate, deferred, immediateIds, deferredIds, message };
 }
 
+export function campaignSideMembers<T extends Pick<WarParticipant, 'id' | 'attacking'>>(
+  members: T[], attacking: boolean, defender: number
+) {
+  const side = members.filter(m => !!m.attacking === attacking);
+  if (!attacking) {
+    const index = side.findIndex(m => m.id === defender);
+    if (index > 0) side.unshift(...side.splice(index, 1));
+  }
+  return side;
+}
+
 interface Props {
   diplomacy: DiplomacyState;
   actor?: ConfirmedActor | null;
@@ -98,13 +109,14 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
     }
     const side = (attacking: boolean) => <div class="campaign-side">
       <b class={attacking ? 'war-col-attacker' : 'war-col-defender'}>{attacking ? '侵略側' : '防衛側'}</b>
-      {members.filter(m => !!m.attacking === attacking).map(m => {
+      {campaignSideMembers(members, attacking, c.defender).map(m => {
         const wait = c.waiting.some(pair => pair.includes(m.id));
         const status = !m.alive ? '滅亡' : !m.leader ? '脱退済み' : !m.joined ? '未参戦'
           : !m.enemies.length ? (wait ? '停戦待機' : otherWars.has(m.id) ? '別の戦争で交戦中' : '停戦済み')
           : m.id === c.attacker ? '宣戦国' : m.id === c.defender ? '被侵略国' : attacking ? '途中参戦' : '自動参戦';
-        return <div class="campaign-row" key={m.id}>
-          <span>{m.current_name ?? m.name}</span><small class="muted-note">{status}</small>
+        const target = !attacking && m.id === c.defender;
+        return <div class={target ? 'campaign-row campaign-target' : 'campaign-row'} key={m.id}>
+          <span>{m.current_name ?? m.name}</span><small class="muted-note">{target && status !== '被侵略国' ? `被侵略国・${status}` : status}</small>
         </div>;
       })}
     </div>;
