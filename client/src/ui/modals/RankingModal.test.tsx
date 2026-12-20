@@ -1,7 +1,7 @@
 import { options, render } from 'preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../shared/api';
-import { Alliance, FactionSummary, PlayerRankingEntry, SeasonPhase } from '../../shared/protocol';
+import { Alliance, DiplomacyState, FactionSummary, PlayerRankingEntry, SeasonPhase } from '../../shared/protocol';
 import { FakeDocument, FakeHTMLElement, FakeNode } from '../testFakeDom';
 import { RankingModal } from './RankingModal';
 
@@ -27,6 +27,16 @@ function makePlayer(userId: number, username: string, paintedCount: number): Pla
     faction_id: 1,
     faction_name: '青葉藩',
     faction_color_id: 2,
+  };
+}
+
+function makeDiplomacy(alliances: Alliance[], seasonId = 1): DiplomacyState {
+  return {
+    season_id: seasonId,
+    wars: [],
+    truces: [],
+    ceasefire_proposals: [],
+    alliances,
   };
 }
 
@@ -71,17 +81,17 @@ describe('RankingModal', () => {
   const renderModal = (
     props: {
       factions?: FactionSummary[];
-      alliances?: Alliance[];
       phase?: SeasonPhase;
       seasonId?: number;
+      apiSeasonId?: number;
     } = {}
   ) => {
     render(
       <RankingModal
         factions={props.factions ?? SAMPLE_FACTIONS}
-        alliances={props.alliances}
         phase={props.phase ?? 'active'}
         seasonId={props.seasonId ?? 1}
+        apiSeasonId={props.apiSeasonId}
         onClose={() => {}}
       />,
       container as unknown as Element
@@ -339,8 +349,8 @@ describe('RankingModal', () => {
     expect(container.textContent).toContain('Faction_125');
   });
 
-  it('同盟タブは加盟勢力の領土数・メンバー数を合算して並べ替え、加盟勢力名でも検索でき全体順位を保持する', async () => {
-    const spy = vi.spyOn(api, 'getPlayerRankings').mockResolvedValue([]);
+  it('同盟タブは公開diplomacyと勢力一覧を並列取得して合算表示し、加盟勢力名でも検索でき全体順位を保持する', async () => {
+    const playerSpy = vi.spyOn(api, 'getPlayerRankings').mockResolvedValue([]);
     const factions: FactionSummary[] = [
       {
         id: 1,
@@ -377,15 +387,24 @@ describe('RankingModal', () => {
       },
     ];
     const alliances: Alliance[] = [
-      { id: 10, name: '小規模同盟', color_id: 1, members: [1, 999] },
+      { id: 10, name: '小規模同盟', color_id: 1, members: [1] },
       { id: 20, name: '大連合', color_id: 3, members: [2, 3] },
     ];
+    const listFactionsSpy = vi.spyOn(api, 'listFactions').mockResolvedValue(factions);
+    const diplomacySpy = vi
+      .spyOn(api, 'getDiplomacy')
+      .mockResolvedValue(makeDiplomacy(alliances, 1));
 
-    renderModal({ factions, alliances, phase: 'active', seasonId: 1 });
+    renderModal({ factions, phase: 'active', seasonId: 1 });
     await flushEffects();
+    expect(listFactionsSpy).not.toHaveBeenCalled();
+    expect(diplomacySpy).not.toHaveBeenCalled();
+
     await clickAlliancesTab();
 
-    expect(spy).not.toHaveBeenCalled();
+    expect(playerSpy).not.toHaveBeenCalled();
+    expect(listFactionsSpy).toHaveBeenCalledTimes(1);
+    expect(diplomacySpy).toHaveBeenCalledWith({ omitCredentials: true });
 
     const text = container.textContent;
     expect(text).toContain('大連合');
@@ -416,12 +435,115 @@ describe('RankingModal', () => {
     expect(container.textContent).toContain('#2');
   });
 
-  it('同盟が存在しない場合は空状態メッセージを表示する', async () => {
+  it('同盟が存在しない場合は取得成功後に空状態メッセージを表示する', async () => {
     vi.spyOn(api, 'getPlayerRankings').mockResolvedValue([]);
-    renderModal({ factions: SAMPLE_FACTIONS, alliances: [], phase: 'active', seasonId: 1 });
+    vi.spyOn(api, 'listFactions').mockResolvedValue(SAMPLE_FACTIONS);
+    vi.spyOn(api, 'getDiplomacy').mockResolvedValue(makeDiplomacy([], 1));
+
+    renderModal({ factions: SAMPLE_FACTIONS, phase: 'active', seasonId: 1 });
     await flushEffects();
     await clickAlliancesTab();
 
     expect(container.textContent).toContain('現在、結成されている同盟はありません。');
+  });
+
+  it('同盟タブは初回片側失敗から再試行で復旧し、前回表示中の欠落・片側失敗では部分合計を出さず更新失敗を明示する', async () => {
+    const f1: FactionSummary = { ...SAMPLE_FACTIONS[0], id: 1, name: '青葉藩', territory_count: 30, member_count: 2 };
+    const f2: FactionSummary = { ...SAMPLE_FACTIONS[0], id: 2, name: '赤城藩', territory_count: 50, member_count: 3 };
+    const listFactionsSpy = vi
+      .spyOn(api, 'listFactions')
+      .mockResolvedValueOnce([f1])
+      .mockResolvedValueOnce([f1, f2])
+      .mockResolvedValueOnce([f1]) // 加盟先 id:2 が欠落
+      .mockRejectedValueOnce(new Error('勢力取得エラー'))
+      .mockResolvedValueOnce([f1, f2]);
+    const diplomacySpy = vi
+      .spyOn(api, 'getDiplomacy')
+      .mockRejectedValueOnce(new Error('外交取得エラー'))
+      .mockResolvedValueOnce(makeDiplomacy([{ id: 10, name: '青赤同盟', color_id: 1, members: [1, 2] }], 1))
+      .mockResolvedValueOnce(makeDiplomacy([{ id: 10, name: '青赤同盟', color_id: 1, members: [1, 2] }], 1))
+      .mockResolvedValueOnce(makeDiplomacy([{ id: 10, name: '青赤同盟', color_id: 1, members: [1, 2] }], 1))
+      .mockResolvedValueOnce(makeDiplomacy([{ id: 10, name: '青赤同盟', color_id: 1, members: [1] }], 1));
+
+    renderModal({ factions: [f1], phase: 'active', seasonId: 1 });
+    await flushEffects();
+    await clickAlliancesTab();
+
+    // 初回片側失敗時はゼロ件メッセージではなく失敗状態と再試行ボタンを表示する
+    expect(container.textContent).toContain('外交取得エラー');
+    expect(container.textContent).toContain('同盟ランキングを取得できませんでした。');
+    expect(container.textContent).not.toContain('現在、結成されている同盟はありません。');
+
+    const retry1 = container.findButtons().find((b) => b.textContent === '再試行');
+    expect(retry1).toBeDefined();
+    retry1!.click();
+    await flushEffects();
+
+    // 再試行で復旧し、合計 80 / 5 が表示される
+    expect(container.textContent).toContain('青赤同盟');
+    expect(container.textContent).toContain('80');
+    expect(container.textContent).not.toContain('外交取得エラー');
+
+    // ポーリングで加盟先 ID が勢力一覧に欠落した場合、部分合計 (30) を確定順位にせず前回表示 (80) を維持する
+    vi.advanceTimersByTime(5_000);
+    await flushEffects();
+    expect(container.textContent).toContain('加盟勢力情報が揃っていないため更新できませんでした');
+    expect(container.textContent).toContain('80');
+
+    // 片側失敗でも前回表示 (80) を維持し、更新できなかったことを明示する
+    vi.advanceTimersByTime(5_000);
+    await flushEffects();
+    expect(container.textContent).toContain('更新できませんでした: 勢力取得エラー');
+    expect(container.textContent).toContain('80');
+
+    // 加盟変更が両側の正常応答で揃うと最新値 (30) へ更新される
+    vi.advanceTimersByTime(5_000);
+    await flushEffects();
+    expect(listFactionsSpy).toHaveBeenCalledTimes(5);
+    expect(diplomacySpy).toHaveBeenCalledTimes(5);
+    expect(container.textContent).not.toContain('更新できませんでした');
+    expect(container.textContent).toContain('30');
+    expect(container.textContent).not.toContain('80');
+  });
+
+  it('同盟タブはシーズン切替で旧結果を破棄し、旧シーズンの遅延応答と別season_idの応答を拒否する', async () => {
+    const oldFactions = createDeferred<FactionSummary[]>();
+    const oldDiplomacy = createDeferred<DiplomacyState>();
+    const newFactions = createDeferred<FactionSummary[]>();
+    const newDiplomacy = createDeferred<DiplomacyState>();
+    vi.spyOn(api, 'listFactions')
+      .mockReturnValueOnce(oldFactions.promise)
+      .mockReturnValueOnce(newFactions.promise)
+      .mockResolvedValueOnce(SAMPLE_FACTIONS);
+    vi.spyOn(api, 'getDiplomacy')
+      .mockReturnValueOnce(oldDiplomacy.promise)
+      .mockReturnValueOnce(newDiplomacy.promise)
+      .mockResolvedValueOnce(makeDiplomacy([{ id: 99, name: '別シーズン同盟', color_id: 2, members: [1] }], 999));
+
+    renderModal({ factions: SAMPLE_FACTIONS, phase: 'active', seasonId: 1, apiSeasonId: 10 });
+    await flushEffects();
+    await clickAlliancesTab();
+    expect(container.textContent).toContain('読み込み中...');
+
+    // 旧シーズンの応答前にシーズン2へ切り替え
+    renderModal({ factions: SAMPLE_FACTIONS, phase: 'active', seasonId: 2, apiSeasonId: 20 });
+    await flushEffects();
+
+    oldFactions.resolve(SAMPLE_FACTIONS);
+    oldDiplomacy.resolve(makeDiplomacy([{ id: 1, name: '旧シーズン同盟', color_id: 1, members: [1] }], 10));
+    await flushEffects();
+    expect(container.textContent).not.toContain('旧シーズン同盟');
+
+    newFactions.resolve(SAMPLE_FACTIONS);
+    newDiplomacy.resolve(makeDiplomacy([{ id: 2, name: '新シーズン同盟', color_id: 3, members: [1] }], 20));
+    await flushEffects();
+    expect(container.textContent).toContain('新シーズン同盟');
+
+    // 別 season_id の応答が返ってきたら更新失敗を明示し、新シーズン同盟の表示を保つ
+    vi.advanceTimersByTime(5_000);
+    await flushEffects();
+    expect(container.textContent).toContain('別シーズンのデータが返されたため更新できませんでした');
+    expect(container.textContent).toContain('新シーズン同盟');
+    expect(container.textContent).not.toContain('別シーズン同盟');
   });
 });

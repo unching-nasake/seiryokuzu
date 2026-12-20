@@ -28,25 +28,73 @@ interface RankedAllianceRow {
   searchText: string;
 }
 
+interface AllianceSnapshot {
+  rows: RankedAllianceRow[];
+  totalTerritory: number;
+}
+
+function buildAllianceSnapshot(
+  factionsList: FactionSummary[],
+  alliancesList: Alliance[]
+): AllianceSnapshot | null {
+  const factionById = new Map(factionsList.map((f) => [f.id, f]));
+  const aggregated: Omit<RankedAllianceRow, 'rank'>[] = [];
+  for (const alliance of alliancesList) {
+    let territoryCount = 0;
+    let memberCount = 0;
+    const memberNames: string[] = [];
+    for (const fid of alliance.members) {
+      const f = factionById.get(fid);
+      if (!f) {
+        // 加盟先勢力が勢力一覧に欠けている場合は部分合計を確定順位にしない
+        return null;
+      }
+      territoryCount += f.territory_count;
+      memberCount += f.member_count;
+      memberNames.push(f.name);
+    }
+    aggregated.push({
+      alliance,
+      territoryCount,
+      memberCount,
+      memberNames,
+      searchText: `${alliance.name}\n${memberNames.join('\n')}`.toLowerCase(),
+    });
+  }
+  aggregated.sort((a, b) => {
+    if (b.territoryCount !== a.territoryCount) return b.territoryCount - a.territoryCount;
+    if (b.memberCount !== a.memberCount) return b.memberCount - a.memberCount;
+    if (b.alliance.members.length !== a.alliance.members.length) {
+      return b.alliance.members.length - a.alliance.members.length;
+    }
+    return a.alliance.id - b.alliance.id;
+  });
+  return {
+    rows: aggregated.map((entry, idx) => ({ ...entry, rank: idx + 1 })),
+    totalTerritory: factionsList.reduce((sum, f) => sum + f.territory_count, 0),
+  };
+}
+
 export interface RankingModalProps {
   factions: FactionSummary[];
-  alliances?: Alliance[];
   phase: SeasonPhase;
   seasonId: number;
+  apiSeasonId?: number;
   onHighlightFaction?: (factionId: number) => void;
   onClose: () => void;
 }
 
 export function RankingModal({
   factions,
-  alliances = [],
   phase,
   seasonId,
+  apiSeasonId,
   onHighlightFaction,
   onClose,
 }: RankingModalProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   useModalFocusTrap(cardRef);
+  const expectedApiSeasonId = apiSeasonId ?? seasonId;
   const [activeTab, setActiveTab] = useState<RankingTab>('factions');
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -55,10 +103,16 @@ export function RankingModal({
   const [playersLoaded, setPlayersLoaded] = useState(false);
   const [playersLoading, setPlayersLoading] = useState(false);
   const [playersError, setPlayersError] = useState<string | null>(null);
+  const [allianceSnapshot, setAllianceSnapshot] = useState<AllianceSnapshot | null>(null);
+  const [allianceLoading, setAllianceLoading] = useState(false);
+  const [allianceError, setAllianceError] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const playersFetchGenRef = useRef(0);
   const playersLoadedRef = useRef(false);
   const playersInFlightRef = useRef(false);
+  const allianceFetchGenRef = useRef(0);
+  const allianceLoadedRef = useRef(false);
+  const allianceInFlightRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -66,6 +120,8 @@ export function RankingModal({
       mountedRef.current = false;
       playersFetchGenRef.current += 1;
       playersInFlightRef.current = false;
+      allianceFetchGenRef.current += 1;
+      allianceInFlightRef.current = false;
     };
   }, []);
 
@@ -77,7 +133,13 @@ export function RankingModal({
     setPlayersLoaded(false);
     setPlayersLoading(false);
     setPlayersError(null);
-  }, [seasonId]);
+    allianceFetchGenRef.current += 1;
+    allianceLoadedRef.current = false;
+    allianceInFlightRef.current = false;
+    setAllianceSnapshot(null);
+    setAllianceLoading(false);
+    setAllianceError(null);
+  }, [seasonId, expectedApiSeasonId]);
 
   const loadPlayers = useCallback(async (options?: { silent?: boolean; skipIfInFlight?: boolean }) => {
     const silent = options?.silent ?? false;
@@ -109,6 +171,62 @@ export function RankingModal({
     }
   }, []);
 
+  const loadAlliances = useCallback(async (options?: { silent?: boolean; skipIfInFlight?: boolean }) => {
+    const silent = options?.silent ?? false;
+    const skipIfInFlight = options?.skipIfInFlight ?? false;
+    if (skipIfInFlight && allianceInFlightRef.current) return;
+    const gen = ++allianceFetchGenRef.current;
+    allianceInFlightRef.current = true;
+    if (!silent) {
+      setAllianceLoading(true);
+      setAllianceError(null);
+    }
+    try {
+      // 別アカウント向けの非公開外交情報を含めないため credentials を送らず公開情報のみ取得する
+      const [factionsList, diplomacy] = await Promise.all([
+        api.listFactions(),
+        api.getDiplomacy({ omitCredentials: true }),
+      ]);
+      if (!mountedRef.current || gen !== allianceFetchGenRef.current) return;
+      if (diplomacy.season_id != null && diplomacy.season_id !== expectedApiSeasonId) {
+        setAllianceError(
+          allianceLoadedRef.current
+            ? '別シーズンのデータが返されたため更新できませんでした'
+            : '別シーズンのデータが返されたため同盟ランキングを取得できませんでした'
+        );
+        return;
+      }
+      const snapshot = buildAllianceSnapshot(factionsList, diplomacy.alliances ?? []);
+      if (!snapshot) {
+        setAllianceError(
+          allianceLoadedRef.current
+            ? '加盟勢力情報が揃っていないため更新できませんでした'
+            : '加盟勢力情報が揃っていないため同盟ランキングを取得できませんでした'
+        );
+        return;
+      }
+      allianceLoadedRef.current = true;
+      setAllianceSnapshot(snapshot);
+      setAllianceError(null);
+    } catch (err) {
+      if (!mountedRef.current || gen !== allianceFetchGenRef.current) return;
+      const detail =
+        err instanceof Error && err.message
+          ? err.message
+          : '同盟ランキングの取得に失敗しました';
+      setAllianceError(
+        allianceLoadedRef.current
+          ? `更新できませんでした: ${detail}`
+          : detail
+      );
+    } finally {
+      if (mountedRef.current && gen === allianceFetchGenRef.current) {
+        allianceInFlightRef.current = false;
+        setAllianceLoading(false);
+      }
+    }
+  }, [expectedApiSeasonId]);
+
   useEffect(() => {
     if (activeTab !== 'players') return;
     void loadPlayers({ silent: playersLoadedRef.current });
@@ -129,48 +247,40 @@ export function RankingModal({
       window.clearInterval(pollId);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [activeTab, phase, seasonId, loadPlayers]);
+  }, [activeTab, phase, seasonId, expectedApiSeasonId, loadPlayers]);
+
+  useEffect(() => {
+    if (activeTab !== 'alliances') return;
+    void loadAlliances({ silent: allianceLoadedRef.current });
+    if (phase === 'frozen') return;
+
+    const pollId = window.setInterval(() => {
+      if (!document.hidden) {
+        void loadAlliances({ silent: true, skipIfInFlight: true });
+      }
+    }, PLAYER_RANKINGS_POLL_MS);
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        void loadAlliances({ silent: true, skipIfInFlight: true });
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(pollId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [activeTab, phase, seasonId, expectedApiSeasonId, loadAlliances]);
 
   // 全勢力の領土合計と上位10勢力＋その他の占有率を算出する
   const totalTerritory = factions.reduce((sum, f) => sum + f.territory_count, 0);
   const topFactions = factions.slice(0, 10).filter((f) => f.territory_count > 0);
   const otherTerritory = factions.slice(10).reduce((sum, f) => sum + f.territory_count, 0);
 
-  // 同盟ランキングは加盟勢力の領土数・メンバー数を合算し、降順で順位付けする
-  const allianceRows = useMemo<RankedAllianceRow[]>(() => {
-    const factionById = new Map(factions.map((f) => [f.id, f]));
-    const aggregated = alliances.map((alliance) => {
-      let territoryCount = 0;
-      let memberCount = 0;
-      const memberNames: string[] = [];
-      for (const fid of alliance.members) {
-        const f = factionById.get(fid);
-        if (!f) continue;
-        territoryCount += f.territory_count;
-        memberCount += f.member_count;
-        memberNames.push(f.name);
-      }
-      return {
-        alliance,
-        territoryCount,
-        memberCount,
-        memberNames,
-        searchText: `${alliance.name}\n${memberNames.join('\n')}`.toLowerCase(),
-      };
-    });
-    aggregated.sort((a, b) => {
-      if (b.territoryCount !== a.territoryCount) return b.territoryCount - a.territoryCount;
-      if (b.memberCount !== a.memberCount) return b.memberCount - a.memberCount;
-      if (b.alliance.members.length !== a.alliance.members.length) {
-        return b.alliance.members.length - a.alliance.members.length;
-      }
-      return a.alliance.id - b.alliance.id;
-    });
-    return aggregated.map((entry, idx) => ({ ...entry, rank: idx + 1 }));
-  }, [alliances, factions]);
+  const allianceRows = allianceSnapshot?.rows ?? [];
+  const allianceTotalTerritory = allianceSnapshot?.totalTerritory ?? 0;
   const topAlliances = allianceRows.slice(0, 10).filter((row) => row.territoryCount > 0);
   const topAllianceTerritory = topAlliances.reduce((sum, row) => sum + row.territoryCount, 0);
-  const otherAllianceTerritory = Math.max(0, totalTerritory - topAllianceTerritory);
+  const otherAllianceTerritory = Math.max(0, allianceTotalTerritory - topAllianceTerritory);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -271,10 +381,10 @@ export function RankingModal({
           </div>
         )}
 
-        {activeTab === 'alliances' && totalTerritory > 0 && topAlliances.length > 0 && (
+        {activeTab === 'alliances' && allianceTotalTerritory > 0 && topAlliances.length > 0 && (
           <div class="ranking-share-bar" aria-label="同盟別領土占有率">
             {topAlliances.map(({ alliance: a, territoryCount }) => {
-              const pct = (territoryCount / totalTerritory) * 100;
+              const pct = (territoryCount / allianceTotalTerritory) * 100;
               return (
                 <div
                   key={a.id}
@@ -288,10 +398,10 @@ export function RankingModal({
               <div
                 class="ranking-share-seg"
                 style={{
-                  width: `${(otherAllianceTerritory / totalTerritory) * 100}%`,
+                  width: `${(otherAllianceTerritory / allianceTotalTerritory) * 100}%`,
                   background: '#64748b',
                 }}
-                title={`その他・無所属勢力: ${((otherAllianceTerritory / totalTerritory) * 100).toFixed(1)}%`}
+                title={`その他・無所属勢力: ${((otherAllianceTerritory / allianceTotalTerritory) * 100).toFixed(1)}%`}
               />
             )}
           </div>
@@ -396,6 +506,19 @@ export function RankingModal({
           </>
         ) : activeTab === 'alliances' ? (
           <>
+          {allianceError && (
+            <div style={{ marginBottom: '10px', fontSize: '12px', color: '#fca5a5', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span>{allianceError}</span>
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={allianceLoading}
+                onClick={() => void loadAlliances()}
+              >
+                再試行
+              </button>
+            </div>
+          )}
           <div class="table-scroll">
           <table class="list-table">
             <thead>
@@ -408,30 +531,43 @@ export function RankingModal({
               </tr>
             </thead>
             <tbody>
-              {rankedAlliances.slice(0, visibleCount).map(({ alliance: a, rank, territoryCount, memberCount, memberNames }) => (
-                <tr
-                  key={a.id}
-                  title={memberNames.length > 0 ? `加盟勢力: ${memberNames.join(' / ')}` : undefined}
-                >
-                  <td style={{ fontWeight: 700, color: rank <= 3 ? '#fde047' : undefined }}>
-                    #{rank}
-                  </td>
-                  <td>
-                    <span
-                      class="color-dot"
-                      style={{ background: PALETTE_HEX[a.color_id] ?? '#94a3b8' }}
-                    />
-                    {a.name}
-                  </td>
-                  <td style={{ fontWeight: 700 }}>{territoryCount.toLocaleString()}</td>
-                  <td>{a.members.length}</td>
-                  <td>{memberCount}</td>
-                </tr>
-              ))}
-              {rankedAlliances.length === 0 && (
+              {allianceLoading && !allianceSnapshot ? (
                 <tr>
                   <td colSpan={5} style={{ color: 'var(--text-muted)' }}>
-                    {alliances.length === 0
+                    読み込み中...
+                  </td>
+                </tr>
+              ) : !allianceSnapshot ? (
+                <tr>
+                  <td colSpan={5} style={{ color: 'var(--text-muted)' }}>
+                    同盟ランキングを取得できませんでした。
+                  </td>
+                </tr>
+              ) : rankedAlliances.length > 0 ? (
+                rankedAlliances.slice(0, visibleCount).map(({ alliance: a, rank, territoryCount, memberCount, memberNames }) => (
+                  <tr
+                    key={a.id}
+                    title={memberNames.length > 0 ? `加盟勢力: ${memberNames.join(' / ')}` : undefined}
+                  >
+                    <td style={{ fontWeight: 700, color: rank <= 3 ? '#fde047' : undefined }}>
+                      #{rank}
+                    </td>
+                    <td>
+                      <span
+                        class="color-dot"
+                        style={{ background: PALETTE_HEX[a.color_id] ?? '#94a3b8' }}
+                      />
+                      {a.name}
+                    </td>
+                    <td style={{ fontWeight: 700 }}>{territoryCount.toLocaleString()}</td>
+                    <td>{a.members.length}</td>
+                    <td>{memberCount}</td>
+                  </tr>
+                ))
+              ) : (
+                <tr>
+                  <td colSpan={5} style={{ color: 'var(--text-muted)' }}>
+                    {allianceRows.length === 0
                       ? '現在、結成されている同盟はありません。'
                       : '一致する同盟が見つかりません。'}
                   </td>
@@ -440,7 +576,7 @@ export function RankingModal({
             </tbody>
           </table>
           </div>
-          {rankedAlliances.length > visibleCount && (
+          {allianceSnapshot && rankedAlliances.length > visibleCount && (
             <div style={{ textAlign: 'center', marginTop: '8px' }}>
               <button
                 type="button"

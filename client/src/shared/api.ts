@@ -591,7 +591,11 @@ export const api = {
       headers: { ...actorHeaders(actor), ...(generation && { 'X-Alliance-Generation': generation }) },
       body: JSON.stringify(action),
     }),
-  getDiplomacy: () => request<DiplomacyState>('/api/diplomacy'),
+  getDiplomacy: (opts?: { omitCredentials?: boolean }) =>
+    request<DiplomacyState>(
+      '/api/diplomacy',
+      opts?.omitCredentials ? { credentials: 'omit' } : undefined
+    ),
   proposeCeasefire: (target_faction_id: number, actor: ConfirmedActor) =>
     request<{ ok: boolean }>('/api/diplomacy/ceasefire/propose', {
       method: 'POST',
