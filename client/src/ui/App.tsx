@@ -612,6 +612,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   );
   const hasTimelapseDiplomacyData =
     timelapseDiplomacySnapshots.length > 0 || timelapseEvents.length > 0;
+  const hasTimelapseEvents = timelapseEvents.length > 0;
   const currentTimelapseDiplomacySnapshot = useMemo(
     () => resolveTimelapseDiplomacyState(timelapseDiplomacySnapshots, timelapseDisplayedFrameId),
     [timelapseDiplomacySnapshots, timelapseDisplayedFrameId]
@@ -1999,7 +2000,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           frameEvents={timelapseFrameEvents}
           cumulativeEvents={timelapseCumulativeEvents}
           eventFrameIdMap={timelapseEventFrameIdMap}
-          hasAnyEvents={hasTimelapseDiplomacyData}
+          hasAnyEvents={hasTimelapseEvents}
           onSeekToEvent={handleSeekToTimelapseEvent}
           onClose={() => handleToggleTimelapseEventLogPanel(false)}
         />

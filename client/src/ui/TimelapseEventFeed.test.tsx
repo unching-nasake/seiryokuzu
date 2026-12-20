@@ -119,11 +119,12 @@ describe('TimelapseEventFeed', () => {
     }
   });
 
-  it('イベントが空の場合は適切なメッセージを表示する', () => {
+  it('イベントが空の場合は3状態（0件・現フレーム以前なし・フィルタ不一致）を区別して案内する', () => {
     const doc = new FakeDocument();
     vi.stubGlobal('document', doc);
     const root = doc.body as unknown as Element;
     try {
+      // 1) 録画全体でイベントが0件
       render(
         <TimelapseEventFeed
           displayedFrameId={1}
@@ -135,6 +136,47 @@ describe('TimelapseEventFeed', () => {
         root
       );
       expect(doc.body.textContent).toContain('記録されたイベントはありません');
+
+      // 2) 録画にはあるが現在のフレーム以前にはない
+      render(
+        <TimelapseEventFeed
+          displayedFrameId={1}
+          factionMap={factionMap}
+          frameEvents={[]}
+          cumulativeEvents={[]}
+          hasAnyEvents={true}
+        />,
+        root
+      );
+      expect(doc.body.textContent).toContain('この時点までのイベントはありません');
+
+      // 3) 累積イベントはあるがフィルターに該当しない
+      const onlyFactionEvent = [sampleEvents[0]];
+      render(
+        <TimelapseEventFeed
+          displayedFrameId={2}
+          factionMap={factionMap}
+          frameEvents={onlyFactionEvent}
+          cumulativeEvents={onlyFactionEvent}
+          hasAnyEvents={true}
+        />,
+        root
+      );
+      const allianceBtn = doc.body
+        .findAll((el) => el.tagName === 'BUTTON' && el.className.includes('tl-events-filter-btn'))
+        .find((b) => b.textContent === '同盟')!;
+      allianceBtn.click();
+      render(
+        <TimelapseEventFeed
+          displayedFrameId={2}
+          factionMap={factionMap}
+          frameEvents={onlyFactionEvent}
+          cumulativeEvents={onlyFactionEvent}
+          hasAnyEvents={true}
+        />,
+        root
+      );
+      expect(doc.body.textContent).toContain('選択した種別のイベントはありません');
     } finally {
       render(null, root);
       vi.unstubAllGlobals();

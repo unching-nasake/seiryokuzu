@@ -163,7 +163,9 @@ export function TimelapseEventFeed({
         <div class="tl-feed-empty">
           {!hasAnyEvents && cumulativeEvents.length === 0
             ? '記録されたイベントはありません'
-            : 'この時点までの該当イベントはありません'}
+            : cumulativeEvents.length === 0
+              ? 'この時点までのイベントはありません'
+              : '選択した種別のイベントはありません'}
         </div>
       ) : (
         <ul class="tl-feed-list" ref={listRef} onScroll={handleListScroll} aria-live="off">
