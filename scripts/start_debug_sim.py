@@ -867,8 +867,9 @@ def choose_alliance_groups(
     faction_ids: list[int],
     max_members: int,
     max_alliances: int | None = None,
+    min_alliances: int = 1,
 ) -> list[list[int]]:
-    """同盟構成数と同盟数が上限を超えないようにランダムな勢力グループを作る。"""
+    """同盟構成数と同盟数が上下限の範囲内に収まるようにランダムな勢力グループを作る。"""
     if len(faction_ids) < 2:
         return []
     if max_alliances is not None and max_alliances <= 0:
@@ -885,11 +886,15 @@ def choose_alliance_groups(
     if alliance_upper < 1:
         return []
 
+    alliance_lower = min(max(0, min_alliances), alliance_upper)
+    target_alliance_count = rng.randint(alliance_lower, alliance_upper)
+    if target_alliance_count <= 0:
+        return []
+
     shuffled = list(faction_ids)
     rng.shuffle(shuffled)
     groups: list[list[int]] = []
     idx = 0
-    target_alliance_count = rng.randint(1, alliance_upper)
     while len(groups) < target_alliance_count and (len(shuffled) - idx) >= 2:
         remain = len(shuffled) - idx
         size_upper = min(effective_max, remain)
@@ -903,9 +908,12 @@ def pick_random_war_pairs(
     rng: random.Random,
     faction_ids: list[int],
     alliance_groups: list[list[int]],
+    max_wars: int | None = None,
 ) -> list[tuple[int, int]]:
     """同盟内同士を避けつつランダムな戦争ペアを選出する。"""
     if len(faction_ids) < 2:
+        return []
+    if max_wars is not None and max_wars <= 0:
         return []
     alliance_of: dict[int, int] = {}
     for idx, grp in enumerate(alliance_groups):
@@ -922,7 +930,13 @@ def pick_random_war_pairs(
     if not candidates:
         return []
     rng.shuffle(candidates)
-    war_count = rng.randint(1, min(len(candidates), max(2, len(faction_ids) // 2)))
+    if max_wars is None:
+        upper = min(len(candidates), max(2, len(faction_ids) // 2))
+    else:
+        upper = min(len(candidates), max_wars)
+    if upper < 1:
+        return []
+    war_count = rng.randint(1, upper)
     return candidates[:war_count]
 
 
@@ -940,6 +954,8 @@ def populate_world_in_db(
     forced_war_pairs: list[tuple[int, int]] | None = None,
     attacker_ally_join_prob: float = 0.5,
     max_alliances: int | None = None,
+    min_alliances: int = 1,
+    max_wars: int | None = None,
 ) -> dict[str, Any]:
     """
     サーバー正常停止後に SQLite を更新する:
@@ -1035,6 +1051,7 @@ def populate_world_in_db(
                 faction_ids,
                 alliance_max_members,
                 max_alliances=max_alliances,
+                min_alliances=min_alliances,
             )
         )
         alliance_names = build_names(rng, len(alliance_groups), ALLIANCE_NAMES, "同盟")
@@ -1069,7 +1086,7 @@ def populate_world_in_db(
         war_pairs = (
             forced_war_pairs
             if forced_war_pairs is not None
-            else pick_random_war_pairs(rng, faction_ids, alliance_groups)
+            else pick_random_war_pairs(rng, faction_ids, alliance_groups, max_wars=max_wars)
         )
         created_wars: list[tuple[str, str]] = []
         created_war_attacker_allies: list[list[str]] = []
@@ -1297,16 +1314,25 @@ def _lookup_manual_tick_outcome(
             time.sleep(pending_poll_secs)
 
 
-def pick_unused_faction_name(rng: random.Random, used_names: set[str]) -> str:
-    candidates = [name for name in FACTION_NAMES if name not in used_names]
+def pick_unused_name(
+    rng: random.Random,
+    used_names: set[str],
+    pool: list[str],
+    fallback_prefix: str,
+) -> str:
+    candidates = [name for name in pool if name not in used_names]
     if candidates:
         return rng.choice(candidates)
     seq = 1
     while True:
-        candidate = f"新興国{seq}"
+        candidate = f"{fallback_prefix}{seq}"
         if candidate not in used_names:
             return candidate
         seq += 1
+
+
+def pick_unused_faction_name(rng: random.Random, used_names: set[str]) -> str:
+    return pick_unused_name(rng, used_names, FACTION_NAMES, "新興国")
 
 
 def pick_unused_color_id(rng: random.Random, used_colors: set[int]) -> int | None:
@@ -1316,12 +1342,52 @@ def pick_unused_color_id(rng: random.Random, used_colors: set[int]) -> int | Non
     return rng.choice(candidates)
 
 
+def impersonate_user(
+    client: HttpClient,
+    admin_cookies: dict[str, str],
+    entity_gen: str | None,
+    user_id: int,
+) -> dict[str, str] | None:
+    """管理デバッグ API の代理ログインで指定ユーザーのセッション cookie を取得する。"""
+    imp_res, imp_cookies = client.request(
+        "POST",
+        "/api/admin/debug/impersonate",
+        payload={"user_id": user_id, "entity_generation": entity_gen},
+        cookies=admin_cookies,
+        retry_network_errors=False,
+    )
+    session_token = imp_cookies.get("seiryokuzu_session")
+    if not session_token:
+        user_obj = (imp_res or {}).get("user") or {}
+        session_token = user_obj.get("token")
+    if not session_token:
+        return None
+    return {"seiryokuzu_session": str(session_token)}
+
+
+def _faction_leader_map(accounts: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+    """各勢力の代表者（リーダー優先、次点で副リーダー）を返す。"""
+    leaders: dict[int, dict[str, Any]] = {}
+    for acc in accounts:
+        fid = int(acc.get("faction_id", 0))
+        if fid <= 0:
+            continue
+        is_leader = bool(acc.get("is_leader", False))
+        is_vice = bool(acc.get("is_vice_leader", False))
+        if is_leader:
+            leaders[fid] = acc
+        elif is_vice and fid not in leaders:
+            leaders[fid] = acc
+    return leaders
+
+
 def try_random_secession(
     client: HttpClient,
     admin_cookies: dict[str, str],
     rng: random.Random,
     *,
     max_candidates: int = 5,
+    verbose: bool = False,
 ) -> dict[str, Any] | None:
     """
     管理デバッグ API の代理ログインを使ってランダムな非リーダー所属ユーザーで
@@ -1329,7 +1395,9 @@ def try_random_secession(
     """
     try:
         snapshot, _ = client.request("GET", "/api/admin/debug/accounts", cookies=admin_cookies)
-    except (ApiError, RuntimeError):
+    except (ApiError, RuntimeError) as e:
+        if verbose:
+            print(f"  [分離独立デバッグ] アカウント一覧取得失敗: {e}")
         return None
 
     entity_gen = snapshot.get("entity_generation")
@@ -1345,34 +1413,37 @@ def try_random_secession(
     candidates = [
         acc
         for acc in accounts
-        if int(acc.get("faction_id", 0)) > 0 and not bool(acc.get("is_leader", False))
+        if int(acc.get("faction_id", 0)) > 0
+        and not bool(acc.get("is_leader", False))
+        and int(acc.get("ap", 1)) > 0
     ]
     if not candidates:
+        if verbose:
+            print("  [分離独立デバッグ] 候補なし (非リーダーかつ AP>0 の所属ユーザー不在)")
         return None
 
     color_id = pick_unused_color_id(rng, used_colors)
     if color_id is None:
+        if verbose:
+            print("  [分離独立デバッグ] 未使用 color_id がありません")
         return None
 
+    # AP が高いユーザーをやや優先しつつ候補順をばらつかせる
     rng.shuffle(candidates)
+    candidates.sort(key=lambda acc: int(acc.get("ap", 0)), reverse=True)
+
+    blocked_reasons: dict[str, int] = {}
+    errors = 0
+    attempted = 0
     for acc in candidates[:max_candidates]:
+        attempted += 1
         uid = int(acc["id"])
         fid = int(acc["faction_id"])
         try:
-            imp_res, imp_cookies = client.request(
-                "POST",
-                "/api/admin/debug/impersonate",
-                payload={"user_id": uid, "entity_generation": entity_gen},
-                cookies=admin_cookies,
-                retry_network_errors=False,
-            )
-            session_token = imp_cookies.get("seiryokuzu_session")
-            if not session_token:
-                user_obj = (imp_res or {}).get("user") or {}
-                session_token = user_obj.get("token")
-            if not session_token:
+            user_cookies = impersonate_user(client, admin_cookies, entity_gen, uid)
+            if user_cookies is None:
+                errors += 1
                 continue
-            user_cookies = {"seiryokuzu_session": str(session_token)}
 
             preview, _ = client.request(
                 "GET",
@@ -1381,6 +1452,8 @@ def try_random_secession(
                 retry_network_errors=False,
             )
             if not preview or not preview.get("can_secede"):
+                reason = str((preview or {}).get("block_reason") or "条件未達")
+                blocked_reasons[reason] = blocked_reasons.get(reason, 0) + 1
                 continue
 
             new_name = pick_unused_faction_name(rng, used_names)
@@ -1402,9 +1475,248 @@ def try_random_secession(
                 "new_faction_name": new_name,
                 "color_id": color_id,
             }
-        except (ApiError, RuntimeError):
+        except (ApiError, RuntimeError) as e:
+            errors += 1
+            reason = f"{type(e).__name__}: {e}"
+            blocked_reasons[reason] = blocked_reasons.get(reason, 0) + 1
+            continue
+
+    if verbose:
+        summary_parts = [f"{k}x{v}" for k, v in blocked_reasons.items()]
+        detail = ", ".join(summary_parts) if summary_parts else "理由不明"
+        print(f"  [分離独立デバッグ] 試行={attempted}, 失敗/エラー={errors}, 内訳={detail}")
+    return None
+
+
+def try_random_ally_join(
+    client: HttpClient,
+    admin_cookies: dict[str, str],
+    rng: random.Random,
+    *,
+    verbose: bool = False,
+) -> dict[str, Any] | None:
+    """未参戦の侵略側同盟国を 1 つランダムに途中参戦させる。"""
+    try:
+        diplomacy, _ = client.request("GET", "/api/diplomacy")
+        snapshot, _ = client.request("GET", "/api/admin/debug/accounts", cookies=admin_cookies)
+    except (ApiError, RuntimeError) as e:
+        if verbose:
+            print(f"  [途中参戦デバッグ] 情報取得失敗: {e}")
+        return None
+
+    entity_gen = snapshot.get("entity_generation")
+    leaders = _faction_leader_map(snapshot.get("accounts") or [])
+    invitees: list[tuple[int, int, str]] = []
+    for camp in diplomacy.get("campaigns") or []:
+        war_id = int(camp.get("id", 0))
+        if war_id <= 0:
+            continue
+        for member in camp.get("members") or []:
+            fid = int(member.get("id", 0))
+            if (
+                bool(member.get("attacking"))
+                and not bool(member.get("joined"))
+                and bool(member.get("alive"))
+                and member.get("leader") is not None
+                and fid in leaders
+            ):
+                invitees.append((war_id, fid, str(member.get("current_name") or member.get("name") or fid)))
+
+    if not invitees:
+        return None
+
+    rng.shuffle(invitees)
+    for war_id, fid, fname in invitees[:5]:
+        try:
+            user_cookies = impersonate_user(client, admin_cookies, entity_gen, int(leaders[fid]["id"]))
+            if user_cookies is None:
+                continue
+            client.request(
+                "POST",
+                f"/api/diplomacy/wars/{war_id}",
+                payload={"action": "join"},
+                cookies=user_cookies,
+                retry_network_errors=False,
+            )
+            return {"war_id": war_id, "faction_name": fname}
+        except (ApiError, RuntimeError) as e:
+            if verbose:
+                print(f"  [途中参戦デバッグ] war={war_id} fid={fid} 失敗: {e}")
             continue
     return None
+
+
+def try_random_ceasefire(
+    client: HttpClient,
+    admin_cookies: dict[str, str],
+    rng: random.Random,
+    *,
+    verbose: bool = False,
+) -> dict[str, Any] | None:
+    """交戦中のペアを 1 つ選び、停戦提案・受諾を実行する。"""
+    try:
+        diplomacy, _ = client.request("GET", "/api/diplomacy")
+        snapshot, _ = client.request("GET", "/api/admin/debug/accounts", cookies=admin_cookies)
+    except (ApiError, RuntimeError) as e:
+        if verbose:
+            print(f"  [停戦デバッグ] 情報取得失敗: {e}")
+        return None
+
+    entity_gen = snapshot.get("entity_generation")
+    leaders = _faction_leader_map(snapshot.get("accounts") or [])
+    faction_names = {int(f["id"]): str(f.get("name", f["id"])) for f in snapshot.get("factions") or []}
+    wars = [
+        w
+        for w in diplomacy.get("wars") or []
+        if w.get("effective_in") is None
+        and int(w.get("faction_a", 0)) in leaders
+        and int(w.get("faction_b", 0)) in leaders
+    ]
+    if not wars:
+        return None
+
+    rng.shuffle(wars)
+    for war in wars[:3]:
+        fa = int(war["faction_a"])
+        fb = int(war["faction_b"])
+        try:
+            cookies_a = impersonate_user(client, admin_cookies, entity_gen, int(leaders[fa]["id"]))
+            if cookies_a is None:
+                continue
+            client.request(
+                "POST",
+                "/api/diplomacy/ceasefire/propose",
+                payload={"target_faction_id": fb},
+                cookies=cookies_a,
+                retry_network_errors=False,
+            )
+            after_prop, _ = client.request("GET", "/api/diplomacy")
+            proposal_id = None
+            for prop in after_prop.get("ceasefire_proposals") or []:
+                if int(prop.get("from_faction_id", 0)) == fa and int(prop.get("to_faction_id", 0)) == fb:
+                    proposal_id = int(prop["id"])
+                    break
+            if proposal_id is None:
+                continue
+            cookies_b = impersonate_user(client, admin_cookies, entity_gen, int(leaders[fb]["id"]))
+            if cookies_b is None:
+                continue
+            client.request(
+                "POST",
+                f"/api/diplomacy/ceasefire/{proposal_id}/respond",
+                payload={"accept": True},
+                cookies=cookies_b,
+                retry_network_errors=False,
+            )
+            return {
+                "faction_a": faction_names.get(fa, str(fa)),
+                "faction_b": faction_names.get(fb, str(fb)),
+            }
+        except (ApiError, RuntimeError) as e:
+            if verbose:
+                print(f"  [停戦デバッグ] ({fa}, {fb}) 失敗: {e}")
+            continue
+    return None
+
+
+def try_random_alliance(
+    client: HttpClient,
+    admin_cookies: dict[str, str],
+    rng: random.Random,
+    *,
+    max_alliances: int | None = None,
+    verbose: bool = False,
+) -> dict[str, Any] | None:
+    """未加盟勢力 2 つから新規同盟を結成し、招待・受諾を実行する。"""
+    try:
+        diplomacy, _ = client.request("GET", "/api/diplomacy")
+        snapshot, _ = client.request("GET", "/api/admin/debug/accounts", cookies=admin_cookies)
+    except (ApiError, RuntimeError) as e:
+        if verbose:
+            print(f"  [同盟デバッグ] 情報取得失敗: {e}")
+        return None
+
+    alliances = diplomacy.get("alliances") or []
+    if max_alliances is not None and max_alliances >= 0 and len(alliances) >= max_alliances:
+        return None
+
+    allied_fids: set[int] = set()
+    used_names: set[str] = set()
+    used_colors: set[int] = set()
+    for a in alliances:
+        if a.get("name"):
+            used_names.add(str(a["name"]))
+        if isinstance(a.get("color_id"), int):
+            used_colors.add(int(a["color_id"]))
+        for m in a.get("members") or []:
+            allied_fids.add(int(m))
+
+    entity_gen = snapshot.get("entity_generation")
+    leaders = _faction_leader_map(snapshot.get("accounts") or [])
+    faction_names = {int(f["id"]): str(f.get("name", f["id"])) for f in snapshot.get("factions") or []}
+    free_fids = [fid for fid in leaders if fid not in allied_fids]
+    if len(free_fids) < 2:
+        return None
+
+    rng.shuffle(free_fids)
+    fa, fb = free_fids[0], free_fids[1]
+    aname = pick_unused_name(rng, used_names, ALLIANCE_NAMES, "同盟")
+    acolor = pick_unused_color_id(rng, used_colors)
+    if acolor is None:
+        return None
+
+    try:
+        cookies_a = impersonate_user(client, admin_cookies, entity_gen, int(leaders[fa]["id"]))
+        if cookies_a is None:
+            return None
+        client.request(
+            "POST",
+            "/api/diplomacy/alliances",
+            payload={"action": "create", "name": aname, "color_id": acolor},
+            cookies=cookies_a,
+            retry_network_errors=False,
+        )
+        after_create, _ = client.request("GET", "/api/diplomacy", cookies=cookies_a)
+        aid = None
+        for a in after_create.get("alliances") or []:
+            if str(a.get("name")) == aname:
+                aid = int(a["id"])
+                break
+        if aid is None:
+            return None
+        client.request(
+            "POST",
+            "/api/diplomacy/alliances",
+            payload={"action": "invite", "alliance_id": aid, "faction_id": fb},
+            cookies=cookies_a,
+            retry_network_errors=False,
+        )
+        cookies_b = impersonate_user(client, admin_cookies, entity_gen, int(leaders[fb]["id"]))
+        if cookies_b is None:
+            return None
+        after_inv, _ = client.request("GET", "/api/diplomacy", cookies=cookies_b)
+        invite_id = None
+        for inv in after_inv.get("alliance_invites") or []:
+            if int(inv.get("alliance_id", 0)) == aid:
+                invite_id = int(inv["id"])
+                break
+        if invite_id is None:
+            return None
+        client.request(
+            "POST",
+            "/api/diplomacy/alliances",
+            payload={"action": "respond", "invite_id": invite_id, "accept": True},
+            cookies=cookies_b,
+            retry_network_errors=False,
+        )
+        return {
+            "alliance_name": aname,
+            "members": [faction_names.get(fa, str(fa)), faction_names.get(fb, str(fb))],
+        }
+    except (ApiError, RuntimeError) as e:
+        if verbose:
+            print(f"  [同盟デバッグ] ({fa}, {fb}) 失敗: {e}")
+        return None
 
 
 def advance_ticks(
@@ -1422,6 +1734,13 @@ def advance_ticks(
     rng: random.Random | None = None,
     secession_prob: float = 0.0,
     secession_interval: int = 50,
+    ally_join_prob: float = 0.0,
+    ceasefire_prob: float = 0.0,
+    alliance_prob: float = 0.0,
+    diplomacy_interval: int = 50,
+    max_alliances: int | None = None,
+    verbose: bool = False,
+    event_stats: dict[str, int] | None = None,
 ) -> int:
     if target_ticks <= 0:
         print("[tick] --ticks 0 のため tick 進行をスキップします。")
@@ -1430,7 +1749,11 @@ def advance_ticks(
     print(f"[tick] {target_ticks} tick 進めます (上限 max_ticks={max_ticks})...")
     started_at = time.monotonic()
     advanced = 0
-    secession_count = 0
+    stats = event_stats if event_stats is not None else {}
+    stats.setdefault("secessions", 0)
+    stats.setdefault("ally_joins", 0)
+    stats.setdefault("ceasefires", 0)
+    stats.setdefault("alliances_formed", 0)
     op_seq = 0
     run_nonce = secrets.token_hex(6)
     base_season_id = season_id
@@ -1536,20 +1859,64 @@ def advance_ticks(
             and advanced % secession_interval == 0
             and rng.random() < secession_prob
         ):
-            seceded = try_random_secession(client, admin_cookies, rng)
+            seceded = try_random_secession(client, admin_cookies, rng, verbose=verbose)
             if seceded is not None:
-                secession_count += 1
+                stats["secessions"] += 1
                 print(
                     f"  [分離独立] tick={cur_tick}: {seceded['username']} が "
                     f"{seceded['old_faction_name']} から {seceded['new_faction_name']} として分離独立しました"
                 )
 
+        if (
+            rng is not None
+            and diplomacy_interval > 0
+            and advanced > 0
+            and advanced % diplomacy_interval == 0
+        ):
+            if ally_join_prob > 0.0 and rng.random() < ally_join_prob:
+                joined = try_random_ally_join(client, admin_cookies, rng, verbose=verbose)
+                if joined is not None:
+                    stats["ally_joins"] += 1
+                    print(
+                        f"  [途中参戦] tick={cur_tick}: {joined['faction_name']} が "
+                        f"戦役#{joined['war_id']} の侵略側に参戦しました"
+                    )
+            if ceasefire_prob > 0.0 and rng.random() < ceasefire_prob:
+                cf = try_random_ceasefire(client, admin_cookies, rng, verbose=verbose)
+                if cf is not None:
+                    stats["ceasefires"] += 1
+                    print(
+                        f"  [停戦] tick={cur_tick}: {cf['faction_a']} と {cf['faction_b']} が停戦を受諾しました"
+                    )
+            if alliance_prob > 0.0 and rng.random() < alliance_prob:
+                al = try_random_alliance(
+                    client,
+                    admin_cookies,
+                    rng,
+                    max_alliances=max_alliances,
+                    verbose=verbose,
+                )
+                if al is not None:
+                    stats["alliances_formed"] += 1
+                    print(
+                        f"  [同盟結成] tick={cur_tick}: {al['alliance_name']} ({', '.join(al['members'])}) が結成されました"
+                    )
+
         if advanced % 100 == 0 or advanced == target_ticks or cur_tick >= max_ticks:
             elapsed = time.monotonic() - started_at
-            extra = f", 分離独立={secession_count}" if secession_prob > 0.0 else ""
+            extras: list[str] = []
+            if secession_prob > 0.0:
+                extras.append(f"分離独立={stats['secessions']}")
+            if ally_join_prob > 0.0:
+                extras.append(f"途中参戦={stats['ally_joins']}")
+            if ceasefire_prob > 0.0:
+                extras.append(f"停戦={stats['ceasefires']}")
+            if alliance_prob > 0.0:
+                extras.append(f"新規同盟={stats['alliances_formed']}")
+            extra_str = (", " + ", ".join(extras)) if extras else ""
             print(
                 f"  tick 進捗: {advanced}/{target_ticks} "
-                f"(現在 tick={cur_tick}/{max_ticks}, 経過 {elapsed:.1f}s{extra})"
+                f"(現在 tick={cur_tick}/{max_ticks}, 経過 {elapsed:.1f}s{extra_str})"
             )
         elapsed_step = time.monotonic() - loop_start
         sleep_time = 0.105 - elapsed_step
@@ -1589,22 +1956,46 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--admin-pass", default="admin", help="管理者パスワード（既定: admin）")
     parser.add_argument("--users", type=int, default=30, help="作成するユーザー数（既定: 30）")
     parser.add_argument(
+        "--min-factions",
+        type=int,
+        default=2,
+        help="作成する勢力数の下限（既定: 2、1 以上）",
+    )
+    parser.add_argument(
         "--max-factions",
         type=int,
         default=10,
-        help="作成する勢力数の上限（既定: 10、1..=min(max_factions, users) でランダム）",
+        help="作成する勢力数の上限（既定: 10、min_factions..=min(max_factions, users) でランダム）",
+    )
+    parser.add_argument(
+        "--min-alliances",
+        type=int,
+        default=0,
+        help="結成する同盟数の下限（既定: 0、0 以上）",
     )
     parser.add_argument(
         "--max-alliances",
         type=int,
         default=None,
-        help="結成する同盟数の上限（未指定時は 1..=max(1, 勢力数 // 3) でランダム、0 で同盟なし）",
+        help="結成する同盟数の上限（未指定時は min_alliances..=max(1, 勢力数 // 3) でランダム、0 で同盟なし）",
+    )
+    parser.add_argument(
+        "--max-wars",
+        type=int,
+        default=None,
+        help="初期開戦する戦争数の上限（未指定時は自動、0 で初期戦争なし）",
+    )
+    parser.add_argument(
+        "--attacker-ally-join-prob",
+        type=float,
+        default=0.5,
+        help="初期開戦時に侵略側の各同盟国が参戦する確率 (0.0..=1.0、既定: 0.5)",
     )
     parser.add_argument(
         "--secession-prob",
         type=float,
         default=0.02,
-        help="分離独立チェック時に試行する確率 (0.0..=1.0、既定: 0.02)",
+        help="--secession-interval ごとに 1 回、分離独立を試行する確率 (0.0..=1.0、既定: 0.02)",
     )
     parser.add_argument(
         "--secession-interval",
@@ -1612,6 +2003,31 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=50,
         help="分離独立の抽選を行う tick 間隔（既定: 50、0 で無効）",
     )
+    parser.add_argument(
+        "--ally-join-prob",
+        type=float,
+        default=0.05,
+        help="--diplomacy-interval ごとに 1 回、侵略側の途中参戦を試行する確率 (0.0..=1.0、既定: 0.05)",
+    )
+    parser.add_argument(
+        "--ceasefire-prob",
+        type=float,
+        default=0.03,
+        help="--diplomacy-interval ごとに 1 回、停戦提案・受諾を試行する確率 (0.0..=1.0、既定: 0.03)",
+    )
+    parser.add_argument(
+        "--alliance-prob",
+        type=float,
+        default=0.02,
+        help="--diplomacy-interval ごとに 1 回、新規同盟結成を試行する確率 (0.0..=1.0、既定: 0.02)",
+    )
+    parser.add_argument(
+        "--diplomacy-interval",
+        type=int,
+        default=50,
+        help="途中外交イベント（途中参戦・停戦・新規同盟）の抽選間隔（既定: 50、0 で無効）",
+    )
+    parser.add_argument("--verbose", action="store_true", help="分離独立・外交イベント試行のデバッグ詳細を表示する")
     parser.add_argument("--ticks", type=int, default=1000, help="進める tick 数（既定: 1000、max_ticks 上限でクランプ）")
     parser.add_argument("--seed", type=int, default=None, help="ランダム構成用のシード値（任意）")
     parser.add_argument("--no-auto-paint", action="store_true", help="生成ユーザーの自動塗りを無効化する")
@@ -1638,7 +2054,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def run_simulation(args: argparse.Namespace) -> int:
-    rng = random.Random(args.seed)
+    used_seed = args.seed if args.seed is not None else secrets.randbits(32)
+    rng = random.Random(used_seed)
 
     _, _, normalized_bind = validate_loopback_bind(args.bind)
     expected_base_url = f"http://{normalized_bind}"
@@ -1648,14 +2065,31 @@ def run_simulation(args: argparse.Namespace) -> int:
 
     if args.no_reset and args.db_path is None:
         raise SafetyError("--no-reset を使用する場合は再開対象の --db-path を明示指定してください。")
-    if args.users < 1 or args.max_factions < 1:
-        raise ValueError("--users と --max-factions は 1 以上を指定してください。")
+    if args.users < 1 or args.min_factions < 1 or args.max_factions < 1:
+        raise ValueError("--users, --min-factions, --max-factions は 1 以上を指定してください。")
+    if args.min_factions > args.max_factions:
+        raise ValueError("--min-factions は --max-factions 以下にしてください。")
+    if args.min_alliances < 0:
+        raise ValueError("--min-alliances は 0 以上を指定してください。")
     if args.max_alliances is not None and args.max_alliances < 0:
         raise ValueError("--max-alliances は 0 以上を指定してください。")
-    if not (0.0 <= args.secession_prob <= 1.0):
-        raise ValueError("--secession-prob は 0.0 から 1.0 の範囲で指定してください。")
+    if args.max_alliances is not None and args.min_alliances > args.max_alliances:
+        raise ValueError("--min-alliances は --max-alliances 以下にしてください。")
+    if args.max_wars is not None and args.max_wars < 0:
+        raise ValueError("--max-wars は 0 以上を指定してください。")
+    for opt_name, val in (
+        ("--attacker-ally-join-prob", args.attacker_ally_join_prob),
+        ("--secession-prob", args.secession_prob),
+        ("--ally-join-prob", args.ally_join_prob),
+        ("--ceasefire-prob", args.ceasefire_prob),
+        ("--alliance-prob", args.alliance_prob),
+    ):
+        if not (0.0 <= val <= 1.0):
+            raise ValueError(f"{opt_name} は 0.0 から 1.0 の範囲で指定してください。")
     if args.secession_interval < 0:
         raise ValueError("--secession-interval は 0 以上を指定してください。")
+    if args.diplomacy_interval < 0:
+        raise ValueError("--diplomacy-interval は 0 以上を指定してください。")
     if args.ticks < 0:
         raise ValueError("--ticks は 0 以上を指定してください。")
 
@@ -1716,6 +2150,7 @@ def run_simulation(args: argparse.Namespace) -> int:
                         f"  [注意] --ticks {args.ticks} は残り上限 ({max_ticks - cur_tick}) を超えるため "
                         f"{target_ticks} にクランプします。"
                     )
+                event_stats: dict[str, int] = {}
                 cur_tick = advance_ticks(
                     active_server,
                     client,
@@ -1728,12 +2163,26 @@ def run_simulation(args: argparse.Namespace) -> int:
                     rng=rng,
                     secession_prob=args.secession_prob,
                     secession_interval=args.secession_interval,
+                    ally_join_prob=args.ally_join_prob,
+                    ceasefire_prob=args.ceasefire_prob,
+                    alliance_prob=args.alliance_prob,
+                    diplomacy_interval=args.diplomacy_interval,
+                    max_alliances=args.max_alliances,
+                    verbose=args.verbose,
+                    event_stats=event_stats,
                 )
                 print("\n=== シミュレーション再開完了 ===")
                 print(f"URL:        {active_server.actual_base_url}")
                 print(f"DB:         {target_db}")
                 print(f"管理者ID:   {args.admin_id}")
+                print(f"シード値:   {used_seed}")
                 print(f"現在 tick:  {cur_tick}/{max_ticks}")
+                print(
+                    f"イベント数: 分離独立={event_stats.get('secessions', 0)} / "
+                    f"途中参戦={event_stats.get('ally_joins', 0)} / "
+                    f"停戦={event_stats.get('ceasefires', 0)} / "
+                    f"新規同盟={event_stats.get('alliances_formed', 0)}"
+                )
             else:
                 print(f"[1/6] 元 DB からマップ・ルール設定を読み取ります (RO): {source_db}")
                 cfg = load_source_db_config(source_db)
@@ -1804,9 +2253,11 @@ def run_simulation(args: argparse.Namespace) -> int:
                 season_id, entity_gen, cur_tick, max_ticks = fetch_admin_board_state(client, admin_cookies)
                 print(f"  開始状態確認: season_id={season_id}, tick={cur_tick}/{max_ticks}")
 
-                faction_count = rng.randint(1, min(args.max_factions, args.users))
+                faction_upper = min(args.max_factions, args.users)
+                faction_lower = min(args.min_factions, faction_upper)
+                faction_count = rng.randint(faction_lower, faction_upper)
                 print(
-                    f"[4/6] 初期中核付き {faction_count} 勢力 (上限 {args.max_factions}) を生成し、"
+                    f"[4/6] 初期中核付き {faction_count} 勢力 ({faction_lower}..={faction_upper}, seed={used_seed}) を生成し、"
                     f"{args.users} 人・同盟・戦争を構築します..."
                 )
                 seed_res, _ = client.request(
@@ -1839,7 +2290,10 @@ def run_simulation(args: argparse.Namespace) -> int:
                     initial_ap=initial_ap,
                     enable_auto_paint=not args.no_auto_paint,
                     rng=rng,
+                    attacker_ally_join_prob=args.attacker_ally_join_prob,
                     max_alliances=args.max_alliances,
+                    min_alliances=args.min_alliances,
+                    max_wars=args.max_wars,
                 )
                 print(
                     f"  勢力構成: {summary['faction_count']} 勢力 "
@@ -1874,6 +2328,7 @@ def run_simulation(args: argparse.Namespace) -> int:
                 season_id, entity_gen, cur_tick, max_ticks = fetch_admin_board_state(client, admin_cookies)
                 print(f"  再起動確認: season_id={season_id}, tick={cur_tick}/{max_ticks}")
 
+                event_stats = {}
                 cur_tick = advance_ticks(
                     active_server,
                     client,
@@ -1886,6 +2341,13 @@ def run_simulation(args: argparse.Namespace) -> int:
                     rng=rng,
                     secession_prob=args.secession_prob,
                     secession_interval=args.secession_interval,
+                    ally_join_prob=args.ally_join_prob,
+                    ceasefire_prob=args.ceasefire_prob,
+                    alliance_prob=args.alliance_prob,
+                    diplomacy_interval=args.diplomacy_interval,
+                    max_alliances=args.max_alliances,
+                    verbose=args.verbose,
+                    event_stats=event_stats,
                 )
 
                 print("\n=== シミュレーション準備完了 ===")
@@ -1894,10 +2356,17 @@ def run_simulation(args: argparse.Namespace) -> int:
                 print(f"管理者ID:   {args.admin_id}")
                 print(f"管理者PW:   {args.admin_pass}")
                 print(f"一般共通PW: {generated_user_pass}")
+                print(f"シード値:   {used_seed}")
                 print(f"現在 tick:  {cur_tick}/{max_ticks}")
                 print(
                     f"ユーザー数: {summary['total_users']} 人 / 勢力数: {summary['faction_count']} / "
                     f"同盟数: {len(summary['alliances'])} / 戦争数: {len(summary['wars'])}"
+                )
+                print(
+                    f"イベント数: 分離独立={event_stats.get('secessions', 0)} / "
+                    f"途中参戦={event_stats.get('ally_joins', 0)} / "
+                    f"停戦={event_stats.get('ceasefires', 0)} / "
+                    f"新規同盟={event_stats.get('alliances_formed', 0)}"
                 )
 
             if args.no_serve:

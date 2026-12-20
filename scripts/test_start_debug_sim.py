@@ -1053,23 +1053,51 @@ class StartDebugSimRegressionTests(unittest.TestCase):
 
         args = sim.parse_args(
             [
+                "--min-factions", "3",
                 "--max-factions", "8",
+                "--min-alliances", "1",
                 "--max-alliances", "2",
+                "--max-wars", "3",
+                "--attacker-ally-join-prob", "0.7",
                 "--secession-prob", "0.25",
                 "--secession-interval", "10",
+                "--ally-join-prob", "0.3",
+                "--ceasefire-prob", "0.2",
+                "--alliance-prob", "0.1",
+                "--diplomacy-interval", "20",
+                "--verbose",
             ]
         )
+        self.assertEqual(args.min_factions, 3)
         self.assertEqual(args.max_factions, 8)
+        self.assertEqual(args.min_alliances, 1)
         self.assertEqual(args.max_alliances, 2)
+        self.assertEqual(args.max_wars, 3)
+        self.assertEqual(args.attacker_ally_join_prob, 0.7)
         self.assertEqual(args.secession_prob, 0.25)
         self.assertEqual(args.secession_interval, 10)
+        self.assertEqual(args.ally_join_prob, 0.3)
+        self.assertEqual(args.ceasefire_prob, 0.2)
+        self.assertEqual(args.alliance_prob, 0.1)
+        self.assertEqual(args.diplomacy_interval, 20)
+        self.assertTrue(args.verbose)
 
         for bad_flags in (
+            ["--min-factions", "0"],
             ["--max-factions", "0"],
+            ["--min-factions", "5", "--max-factions", "3"],
+            ["--min-alliances", "-1"],
             ["--max-alliances", "-1"],
+            ["--min-alliances", "3", "--max-alliances", "2"],
+            ["--max-wars", "-1"],
+            ["--attacker-ally-join-prob", "1.5"],
             ["--secession-prob", "-0.1"],
             ["--secession-prob", "1.1"],
             ["--secession-interval", "-1"],
+            ["--ally-join-prob", "-0.1"],
+            ["--ceasefire-prob", "1.2"],
+            ["--alliance-prob", "2.0"],
+            ["--diplomacy-interval", "-1"],
         ):
             bad_args = sim.parse_args(
                 [
@@ -1092,12 +1120,20 @@ class StartDebugSimRegressionTests(unittest.TestCase):
             [],
         )
         for _ in range(20):
-            groups = sim.choose_alliance_groups(rng, fids, max_members=3, max_alliances=2)
-            self.assertGreaterEqual(len(groups), 1)
-            self.assertLessEqual(len(groups), 2)
+            groups = sim.choose_alliance_groups(rng, fids, max_members=3, max_alliances=2, min_alliances=2)
+            self.assertEqual(len(groups), 2)
             for grp in groups:
                 self.assertGreaterEqual(len(grp), 2)
                 self.assertLessEqual(len(grp), 3)
+
+    def test_9_pick_random_war_pairs_respects_max_wars(self) -> None:
+        rng = sim.random.Random(11)
+        fids = [1, 2, 3, 4, 5, 6]
+        self.assertEqual(sim.pick_random_war_pairs(rng, fids, [], max_wars=0), [])
+        for _ in range(20):
+            pairs = sim.pick_random_war_pairs(rng, fids, [], max_wars=2)
+            self.assertGreaterEqual(len(pairs), 1)
+            self.assertLessEqual(len(pairs), 2)
 
     # (10) 確率的分離独立の試行ロジック
     def test_10_try_random_secession_uses_non_leader_and_unused_name_color(self) -> None:
@@ -1189,6 +1225,162 @@ class StartDebugSimRegressionTests(unittest.TestCase):
             )
             self.assertEqual(final_tick, 4)
             self.assertEqual(mock_sec.call_count, 2)
+
+    # (11) 途中外交イベント（途中参戦・停戦・新規同盟）と event_stats 集計
+    def test_11_try_random_ally_join(self) -> None:
+        calls: list[dict] = []
+
+        class FakeClient:
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                calls.append({"method": method, "path": path, "payload": payload})
+                if path == "/api/diplomacy":
+                    return {
+                        "campaigns": [
+                            {
+                                "id": 10,
+                                "members": [
+                                    {"id": 1, "name": "A", "attacking": True, "joined": True, "alive": True, "leader": 1},
+                                    {"id": 2, "name": "B", "attacking": True, "joined": False, "alive": True, "leader": 2},
+                                ],
+                            }
+                        ]
+                    }, {}
+                if path == "/api/admin/debug/accounts":
+                    return {
+                        "entity_generation": "gen-1",
+                        "accounts": [
+                            {"id": 20, "username": "LeaderB", "faction_id": 2, "is_leader": True},
+                        ],
+                    }, {}
+                if path == "/api/admin/debug/impersonate":
+                    assert payload == {"user_id": 20, "entity_generation": "gen-1"}
+                    return {"ok": True}, {"seiryokuzu_session": "tok-b"}
+                if path == "/api/diplomacy/wars/10":
+                    assert payload == {"action": "join"}
+                    return {"ok": True}, {}
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        res = sim.try_random_ally_join(FakeClient(), {"seiryokuzu_admin_session": "adm"}, sim.random.Random(1))
+        self.assertEqual(res, {"war_id": 10, "faction_name": "B"})
+
+    def test_11_try_random_ceasefire(self) -> None:
+        class FakeClient:
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/diplomacy" and method == "GET":
+                    if cookies is None:
+                        return {
+                            "wars": [{"faction_a": 1, "faction_b": 2, "effective_in": None}],
+                            "ceasefire_proposals": [{"id": 77, "from_faction_id": 1, "to_faction_id": 2}],
+                        }, {}
+                if path == "/api/admin/debug/accounts":
+                    return {
+                        "entity_generation": "gen-1",
+                        "accounts": [
+                            {"id": 10, "faction_id": 1, "is_leader": True},
+                            {"id": 20, "faction_id": 2, "is_leader": True},
+                        ],
+                        "factions": [{"id": 1, "name": "国A"}, {"id": 2, "name": "国B"}],
+                    }, {}
+                if path == "/api/admin/debug/impersonate":
+                    return {"ok": True}, {"seiryokuzu_session": f"tok-{payload['user_id']}"}
+                if path == "/api/diplomacy/ceasefire/propose":
+                    assert payload == {"target_faction_id": 2}
+                    return {"ok": True}, {}
+                if path == "/api/diplomacy/ceasefire/77/respond":
+                    assert payload == {"accept": True}
+                    return {"ok": True, "accepted": True}, {}
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        res = sim.try_random_ceasefire(FakeClient(), {"seiryokuzu_admin_session": "adm"}, sim.random.Random(1))
+        self.assertEqual(res, {"faction_a": "国A", "faction_b": "国B"})
+
+    def test_11_try_random_alliance(self) -> None:
+        state = {"created_name": None}
+
+        class FakeClient:
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/diplomacy":
+                    if cookies is None:
+                        return {"alliances": []}, {}
+                    if state["created_name"]:
+                        return {
+                            "alliances": [{"id": 5, "name": state["created_name"], "members": [1]}],
+                            "alliance_invites": [{"id": 99, "alliance_id": 5}],
+                        }, {}
+                if path == "/api/admin/debug/accounts":
+                    return {
+                        "entity_generation": "gen-1",
+                        "accounts": [
+                            {"id": 10, "faction_id": 1, "is_leader": True},
+                            {"id": 20, "faction_id": 2, "is_leader": True},
+                        ],
+                        "factions": [{"id": 1, "name": "国A"}, {"id": 2, "name": "国B"}],
+                    }, {}
+                if path == "/api/admin/debug/impersonate":
+                    return {"ok": True}, {"seiryokuzu_session": f"tok-{payload['user_id']}"}
+                if path == "/api/diplomacy/alliances":
+                    if payload["action"] == "create":
+                        state["created_name"] = payload["name"]
+                    elif payload["action"] == "invite":
+                        assert payload["alliance_id"] == 5
+                    elif payload["action"] == "respond":
+                        assert payload == {"action": "respond", "invite_id": 99, "accept": True}
+                    return {"ok": True}, {}
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        res = sim.try_random_alliance(FakeClient(), {"seiryokuzu_admin_session": "adm"}, sim.random.Random(1))
+        self.assertIsNotNone(res)
+        assert res is not None
+        self.assertEqual(set(res["members"]), {"国A", "国B"})
+
+    def test_11_advance_ticks_records_event_stats(self) -> None:
+        class FakeServer:
+            def ensure_alive(self) -> None:
+                return
+
+        class FakeClient:
+            def __init__(self) -> None:
+                self.tick = 0
+
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/tick":
+                    self.tick += 1
+                    return {"tick_number": self.tick, "replayed": False}, {}
+                raise AssertionError(path)
+
+        stats: dict[str, int] = {}
+        with (
+            mock.patch.object(
+                sim,
+                "try_random_secession",
+                return_value={"username": "u", "old_faction_name": "A", "new_faction_name": "B", "color_id": 3},
+            ),
+            mock.patch.object(sim, "try_random_ally_join", return_value={"war_id": 1, "faction_name": "C"}),
+            mock.patch.object(sim, "try_random_ceasefire", return_value={"faction_a": "A", "faction_b": "D"}),
+            mock.patch.object(sim, "try_random_alliance", return_value={"alliance_name": "X", "members": ["E", "F"]}),
+        ):
+            sim.advance_ticks(
+                FakeServer(),
+                FakeClient(),
+                {"seiryokuzu_admin_session": "adm"},
+                target_ticks=2,
+                season_id=1,
+                entity_gen="gen-1",
+                cur_tick=0,
+                max_ticks=10,
+                rng=sim.random.Random(1),
+                secession_prob=1.0,
+                secession_interval=2,
+                ally_join_prob=1.0,
+                ceasefire_prob=1.0,
+                alliance_prob=1.0,
+                diplomacy_interval=2,
+                event_stats=stats,
+            )
+        self.assertEqual(
+            stats,
+            {"secessions": 1, "ally_joins": 1, "ceasefires": 1, "alliances_formed": 1},
+        )
 
 
 if __name__ == "__main__":
