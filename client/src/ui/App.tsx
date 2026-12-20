@@ -5,6 +5,7 @@ import { useLiveSignal } from './hooks/useLiveSignal';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   campaignStats,
+  groupWarsByCampaignId,
   resolveStableTrucePartnerSet,
   warCount,
 } from '../shared/diplomacy';
@@ -243,7 +244,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     }>
   >([]);
 
-  const activeWarCount = useMemo(() => warCount(diplomacy.wars), [diplomacy.wars]);
+  const activeWarCount = useMemo(() => warCount(diplomacy.wars, diplomacy.campaigns), [diplomacy.wars, diplomacy.campaigns]);
   const myWarSet = useMemo(() => {
     const set = new Set<number>();
     const myFid = user?.faction_id ?? 0;
@@ -815,6 +816,20 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     confirmCessionAction,
   } = cessionController;
 
+  const canPollCampaignWar = useMemo(() => {
+    const fid = user?.faction_id ?? 0;
+    if (fid <= 0 || myWarSet.size > 0) return false;
+    const campaigns = diplomacy.campaigns;
+    if (!campaigns?.length) return false;
+    const warsByCampaign = groupWarsByCampaignId(diplomacy.wars);
+    return campaigns.some((c) => {
+      const matching = warsByCampaign.get(c.id);
+      if (!matching?.length) return false;
+      const { roster, leaders } = campaignStats(c, matching);
+      return roster.has(fid) || leaders.has(fid);
+    });
+  }, [user?.faction_id, myWarSet, diplomacy.campaigns, diplomacy.wars]);
+
   const {
     metadataError,
     registrationPolicyStatus,
@@ -868,12 +883,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         (user.permissions.can_ceasefire ||
           user.permissions.is_leader ||
           user.permissions.is_vice_leader) &&
-        (myWarSet.size > 0 ||
-          (diplomacy.campaigns ?? []).some((c) => {
-            if (!diplomacy.wars.some((w) => w.war_id === c.id)) return false;
-            const { roster, leaders } = campaignStats(c, diplomacy.wars);
-            return roster.has(user.faction_id) || leaders.has(user.faction_id);
-          }))
+        (myWarSet.size > 0 || canPollCampaignWar)
     ),
     unmountedRef,
     seasonInitializedRef,

@@ -2,6 +2,77 @@ use super::super::schema::{create_schema, SCHEMA_VERSION};
 use super::super::{init_memory_db, load_game_rules};
 
 #[tokio::test]
+async fn migrate_v19_groups_parallel_wars_without_changing_diplomacy() {
+    use super::super::wars;
+    let pool = init_memory_db().await.unwrap();
+    let mut db = pool.acquire().await.unwrap();
+    sqlx::query("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+        VALUES(1,1,'A',1,1,'2026'),(2,1,'B',2,2,'2026'),(3,1,'C',3,3,'2026'),(4,1,'D',4,4,'2026')")
+        .execute(&mut *db).await.unwrap();
+    let first = wars::declare(&mut db, 1, 1, 2, "2026").await.unwrap();
+    let second = wars::declare(&mut db, 1, 1, 3, "2027").await.unwrap();
+    wars::declare(&mut db, 1, 4, 1, "2028").await.unwrap();
+    drop(db);
+    for sql in [
+        "INSERT INTO alliances VALUES(1,1,'BC',1)",
+        "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,2),(1,1,3),(1,1,4)",
+        "UPDATE diplomacy_wars SET faction_a_captures=7 WHERE faction_b=2",
+        "DROP TRIGGER archive_group_member", "DROP VIEW campaign_events",
+        "DROP TABLE campaign_groups", "PRAGMA user_version=19",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    let groups = wars::list(&pool, 1).await.unwrap();
+    assert_eq!(groups.len(), 3);
+    assert!(groups[0]["parent_id"].is_null());
+    assert_eq!(groups[1]["parent_id"], first);
+    assert_eq!(groups[2]["group_info"]["history"][0]["peak"], 3);
+    assert_eq!(groups[2]["group_info"]["defense_name"], "BC");
+    sqlx::query("DELETE FROM alliance_members").execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM diplomacy_wars WHERE war_id=?").bind(first).execute(&pool).await.unwrap();
+    let groups = wars::list(&pool, 1).await.unwrap();
+    assert_eq!(groups[1]["id"], second);
+    assert_eq!(groups[1]["parent_id"], first);
+    let archived = &groups[1]["group_info"]["archived"][0];
+    assert_eq!(archived["id"], first);
+    assert_eq!(archived["members"][0]["captured"], 7);
+    sqlx::query("DELETE FROM diplomacy_wars").execute(&pool).await.unwrap();
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM campaign_groups").fetch_one(&pool).await.unwrap();
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
+async fn migrate_v18_records_active_campaign_once_and_numbers_reverse_rematch() {
+    use super::super::wars;
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+         VALUES(1,1,'A',1,1,'2026'),(2,1,'B',2,2,'2026')",
+        "INSERT INTO campaigns(id,season_id,origin,target,started_at) VALUES(1,1,1,2,'2026')",
+        "INSERT INTO war_members(war_id,fid,name,attacking,joined) VALUES(1,1,'A',1,1),(1,2,'B',0,1)",
+        "INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at,war_id) VALUES(1,1,2,'2026',1)",
+        "DROP TABLE campaign_history",
+        "PRAGMA user_version=18",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    let groups = wars::list(&pool, 1).await.unwrap();
+    let events = groups[0]["history"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert!(events[0]["at"].is_null());
+    assert_eq!(events[0]["peak"], 2);
+    sqlx::query("DELETE FROM diplomacy_wars").execute(&pool).await.unwrap();
+    let mut db = pool.acquire().await.unwrap();
+    wars::declare(&mut db, 1, 2, 1, "2027").await.unwrap();
+    let groups = wars::list(&mut *db, 1).await.unwrap();
+    assert_eq!(groups[0]["history"][0]["round"], 2);
+}
+
+#[tokio::test]
 async fn migrate_v15_adds_alliance_requests_and_preserves_invites() {
     let pool = init_memory_db().await.unwrap();
     for sql in [
@@ -1056,4 +1127,58 @@ async fn migrate_v17_bulk_backfills_mixed_same_timestamp_thousands_and_preserves
     .await
     .unwrap();
     assert_eq!(rejoined, next_gen);
+}
+
+#[tokio::test]
+async fn migrate_v20_adds_entrants_column_and_keeps_legacy_history() {
+    let pool = init_memory_db().await.unwrap();
+
+    // v20 相当の状態を再現（entrants 列なし、旧形式の campaign_events ビュー）
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("DROP VIEW IF EXISTS campaign_events").execute(&mut *tx).await.unwrap();
+    sqlx::query("DROP TABLE IF EXISTS campaign_history").execute(&mut *tx).await.unwrap();
+    sqlx::query(
+        "CREATE TABLE campaign_history (
+            id INTEGER PRIMARY KEY, season_id INTEGER NOT NULL, war_id INTEGER NOT NULL,
+            at TEXT, entrant INTEGER, attack_key INTEGER NOT NULL, defense_key INTEGER NOT NULL,
+            round INTEGER NOT NULL, peak INTEGER NOT NULL, world INTEGER NOT NULL
+        )",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE VIEW campaign_events AS SELECT war_id, id, json_object(
+            'at',at,'entrant',entrant,'attack_alliance',attack_key<0,'defense_alliance',defense_key<0,
+            'round',round,'peak',peak,'world',world) AS event FROM campaign_history",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO campaign_history(id,season_id,war_id,at,entrant,attack_key,defense_key,round,peak,world)
+         VALUES(1,1,10,'2026-01-01T00:00:00Z',NULL,1,2,1,2,0),
+               (2,1,10,'2026-01-01T00:05:00Z',3,1,-1,1,3,0)",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("PRAGMA user_version = 20").execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&pool).await.unwrap();
+    assert_eq!(version, 21);
+
+    let events: Vec<String> = sqlx::query_scalar(
+        "SELECT event FROM campaign_events WHERE war_id=10 ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let ev0: serde_json::Value = serde_json::from_str(&events[0]).unwrap();
+    let ev1: serde_json::Value = serde_json::from_str(&events[1]).unwrap();
+    assert_eq!(ev0["entrants"], serde_json::json!([]));
+    assert_eq!(ev1["entrant"], 3);
+    assert_eq!(ev1["entrants"], serde_json::json!([3]));
 }

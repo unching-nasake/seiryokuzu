@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  campaignStats, resolveSeaSupplySupport, resolveSupport, warCount,
+  campaignStats, groupWarsByCampaignId, resolveSeaSupplySupport, resolveSupport, warCount,
   computeWarCaptureBarRatio,
   getMyWarPerspective,
   getWarCaptureStats,
@@ -21,6 +21,36 @@ it('脱退勢力の戦績を含めた一戦を集計し、脱退済みの相手�
   expect(stats.attack).toBe(13);
   expect(stats.joint.size).toBe(1);
   expect(stats.roster.get(3)?.lost).toBe(8);
+});
+
+it('groupWarsByCampaignId は同一参照で索引を再利用し、単独戦が混在しても戦争ID別に引く', () => {
+  const solo: WarEntry[] = Array.from({ length: 50 }, (_, i) => ({
+    faction_a: 100 + i, faction_b: 200 + i, started_at: '',
+  }));
+  const jointWar = { war_id: 7, faction_a: 1, faction_b: 3, started_at: '', faction_a_captures: 4 };
+  const leaverWar = { war_id: 7, faction_a: 2, faction_b: 3, started_at: '', faction_a_captures: 4 };
+  const wars: WarEntry[] = [...solo, jointWar, leaverWar];
+
+  const idx1 = groupWarsByCampaignId(wars);
+  const idx2 = groupWarsByCampaignId(wars);
+  expect(idx2).toBe(idx1);
+  expect(idx1.size).toBe(1);
+  expect(idx1.get(7)).toEqual([jointWar, leaverWar]);
+
+  const nextWars = [...wars, { war_id: 9, faction_a: 4, faction_b: 5, started_at: '' }];
+  const idx3 = groupWarsByCampaignId(nextWars);
+  expect(idx3).not.toBe(idx1);
+  expect(idx3.get(9)).toHaveLength(1);
+
+  const stats = campaignStats({
+    id: 7, attacker: 1, defender: 3, attack_name: '赤', defense_name: null, started_at: '', waiting: [], offers: [],
+    members: [1, 2, 3].map(id => ({
+      id, name: String(id), alliance_id: id === 1 ? 1 : null, leader: id === 2 ? null : id,
+      attacking: Number(id !== 3), joined: 1, alive: 1, captured: 0, lost: 0,
+    })),
+  }, idx1.get(7) ?? []);
+  expect(stats.joint.has(jointWar)).toBe(true);
+  expect(stats.joint.has(leaverWar)).toBe(false);
 });
 
 it('宣戦国が脱退しても未参戦国の参戦権は残り、同盟を抜けて再加盟した勢力には戻らない', () => {

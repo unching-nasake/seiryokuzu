@@ -3,6 +3,169 @@ use super::super::*;
 use sqlx::Row;
 
 #[tokio::test]
+async fn join_invited_records_all_newly_active_factions_once() {
+    let pool = init_memory_db().await.unwrap();
+    let mut db = pool.acquire().await.unwrap();
+    for sql in [
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+         VALUES(1,1,'A1',1,1,'2026'),(2,1,'A2',2,2,'2026'),(3,1,'D1',3,3,'2026'),(4,1,'D2',4,4,'2026')",
+        "INSERT INTO alliances VALUES(1,1,'Atk',1),(2,1,'Def',2)",
+        "INSERT INTO alliance_members(season_id,alliance_id,faction_id)
+         VALUES(1,1,1),(1,1,2),(1,2,3),(1,2,4)",
+        // A1 と D2 は開戦時点で停戦中のため、D2 は開戦時には未交戦（待機）になる。
+        "INSERT INTO diplomacy_truces(season_id,faction_a,faction_b,remaining_ticks,started_at) VALUES(1,1,4,5,'2026-01-01T00:00:00Z')",
+    ] {
+        sqlx::query(sql).execute(&mut *db).await.unwrap();
+    }
+    let war = wars::declare(&mut db, 1, 1, 3, "2026-01-01T00:00:00Z").await.unwrap();
+    let before = wars::list(&mut *db, 1).await.unwrap();
+    assert_eq!(before[0]["history"].as_array().unwrap().len(), 1);
+    assert_eq!(before[0]["history"][0]["peak"], 2);
+    assert_eq!(before[0]["history"][0]["entrants"], serde_json::json!([]));
+
+    // A2 の任意参戦で (A2, D1) と (A2, D2) が同時に開戦し、A2 と待機中だった D2 の両方が初交戦する。
+    assert!(wars::join_invited(&mut db, 1, war, 2, "2026-01-01T00:05:00Z").await.unwrap());
+    let after = wars::list(&mut *db, 1).await.unwrap();
+    let history = after[0]["history"].as_array().unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[1]["entrant"], 2);
+    assert_eq!(history[1]["entrants"], serde_json::json!([2, 4]));
+    assert_eq!(history[1]["peak"], 4);
+    assert_eq!(history[1]["round"], 1);
+}
+
+#[tokio::test]
+async fn both_sides_must_match_and_opposing_rosters_cannot_merge() {
+    let pool = init_memory_db().await.unwrap();
+    let mut db = pool.acquire().await.unwrap();
+    for sql in [
+        "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<5)
+         INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+         SELECT i,1,'F'||i,i,i,'2026' FROM ids",
+        "INSERT INTO alliances VALUES(1,1,'X',1),(2,1,'Y',2)",
+    ] {
+        sqlx::query(sql).execute(&mut *db).await.unwrap();
+    }
+    wars::declare(&mut db, 1, 1, 3, "2026").await.unwrap();
+    wars::declare(&mut db, 1, 2, 4, "2026").await.unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,1),(1,1,2)")
+        .execute(&mut *db).await.unwrap();
+    wars::merge_related(&mut db, 1, Some("2027"), Some(1)).await.unwrap();
+    assert!(wars::list(&mut *db, 1).await.unwrap()[0]["parent_id"].is_null());
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,2,3),(1,2,4)")
+        .execute(&mut *db).await.unwrap();
+    sqlx::query("INSERT INTO war_members(war_id,fid,name,attacking,joined)
+        VALUES(1,5,'F5',0,1),(2,5,'F5',1,1)").execute(&mut *db).await.unwrap();
+    wars::merge_related(&mut db, 1, Some("2027"), Some(2)).await.unwrap();
+    assert!(wars::list(&mut *db, 1).await.unwrap()[0]["parent_id"].is_null());
+    sqlx::query("DELETE FROM war_members WHERE fid=5").execute(&mut *db).await.unwrap();
+    wars::merge_related(&mut db, 1, Some("2027"), Some(2)).await.unwrap();
+    let groups = wars::list(&mut *db, 1).await.unwrap();
+    assert_eq!(groups[0]["parent_id"], 1);
+    assert_eq!(groups[1]["group_info"]["history"][0]["peak"], 4);
+}
+
+#[tokio::test]
+async fn declaration_after_alliance_joins_an_existing_front_without_new_round() {
+    let pool = init_memory_db().await.unwrap();
+    let mut db = pool.acquire().await.unwrap();
+    sqlx::query("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+        VALUES(1,1,'A',1,1,'2026'),(2,1,'B',2,2,'2026'),(3,1,'C',3,3,'2026')")
+        .execute(&mut *db).await.unwrap();
+    let first = wars::declare(&mut db, 1, 1, 2, "2026").await.unwrap();
+    sqlx::query("INSERT INTO alliances VALUES(1,1,'BC',1)").execute(&mut *db).await.unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,2),(1,1,3)")
+        .execute(&mut *db).await.unwrap();
+    let second = wars::declare(&mut db, 1, 1, 3, "2027").await.unwrap();
+    let groups = wars::list(&mut *db, 1).await.unwrap();
+    assert_eq!(groups[0]["id"], second);
+    assert_eq!(groups[0]["parent_id"], first);
+    let event = &groups[1]["group_info"]["history"][0];
+    assert_eq!(event["round"], 1);
+    assert_eq!(event["peak"], 3);
+    let pairs: Vec<(i64,i64)> = sqlx::query_as(
+        "SELECT faction_b,war_id FROM diplomacy_wars ORDER BY faction_b",
+    ).fetch_all(&mut *db).await.unwrap();
+    assert_eq!(pairs, vec![(2,first),(3,second)]);
+}
+
+#[tokio::test]
+async fn merging_wars_counts_each_faction_once_and_keeps_individual_pairs() {
+    let pool = init_memory_db().await.unwrap();
+    let mut db = pool.acquire().await.unwrap();
+    for sql in [
+        "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<6)
+         INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+         SELECT i,1,'F'||i,i,i,'2026' FROM ids",
+        "INSERT INTO alliances VALUES(1,1,'X',1),(2,1,'Y',2)",
+        "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,1),(1,1,2)",
+    ] {
+        sqlx::query(sql).execute(&mut *db).await.unwrap();
+    }
+    for fid in 3..=6 {
+        wars::declare(&mut db, 1, 1, fid, "2026").await.unwrap();
+    }
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id)
+        SELECT 1,2,id FROM factions WHERE id>=3").execute(&mut *db).await.unwrap();
+    for _ in 0..2 {
+        wars::merge_related(&mut db, 1, Some("2027"), Some(2)).await.unwrap();
+    }
+    let groups = wars::list(&mut *db, 1).await.unwrap();
+    let info = &groups.last().unwrap()["group_info"];
+    assert_eq!(info["history"].as_array().unwrap().len(), 1);
+    assert_eq!(info["history"][0]["peak"], 5);
+    assert_eq!(info["history"][0]["world"], 0);
+    assert_eq!(info["history"][0]["attack_alliance"], 0);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM diplomacy_wars").fetch_one(&mut *db).await.unwrap();
+    assert_eq!(count, 4);
+    assert!(wars::join_invited(&mut db, 1, 1, 2, "2028").await.unwrap());
+    let groups = wars::list(&mut *db, 1).await.unwrap();
+    let history = &groups.last().unwrap()["group_info"]["history"];
+    assert_eq!(history[1]["attack_alliance"], 1);
+    assert_eq!(history[1]["world"], 1);
+    assert_eq!(history[1]["peak"], 6);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM diplomacy_wars WHERE faction_a=2")
+        .fetch_one(&mut *db).await.unwrap();
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn campaign_history_tracks_real_participants_and_world_wars() {
+    let pool = init_memory_db().await.unwrap();
+    let mut db = pool.acquire().await.unwrap();
+    for sql in [
+        "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<12)
+         INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+         SELECT i,1,'F'||i,i,i,'2026' FROM ids",
+        "INSERT INTO alliances VALUES(1,1,'X',1),(2,1,'Y',2)",
+        "INSERT INTO alliance_members(season_id,alliance_id,faction_id)
+         SELECT 1,1+(id>3),id FROM factions WHERE id<=6",
+    ] {
+        sqlx::query(sql).execute(&mut *db).await.unwrap();
+    }
+    for round in 1..=2 {
+        let war = wars::declare(&mut db, 1, 1, 4, "2026").await.unwrap();
+        for fid in [2, 3] {
+            assert!(wars::join_invited(&mut db, 1, war, fid, "2027").await.unwrap());
+        }
+        sqlx::query("DELETE FROM diplomacy_wars WHERE faction_a=2").execute(&mut *db).await.unwrap();
+        let groups = wars::list(&mut *db, 1).await.unwrap();
+        let events = groups[0]["history"].as_array().unwrap();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0]["peak"], 4);
+        assert_eq!(events[0]["attack_alliance"], 0);
+        assert_eq!(events[0]["defense_alliance"], 1);
+        assert_eq!(events[1]["attack_alliance"], 1);
+        assert_eq!(events[1]["entrant"], 2);
+        assert_eq!(events[1]["world"], 0);
+        assert_eq!(events[2]["world"], round);
+        assert_eq!(events[2]["round"], round);
+        assert_eq!(events[2]["peak"], 6);
+        sqlx::query("DELETE FROM diplomacy_wars").execute(&mut *db).await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn scheduled_joint_peace_only_affects_remaining_participants() {
     for disband in [false, true] {
         let pool = init_memory_db().await.unwrap();

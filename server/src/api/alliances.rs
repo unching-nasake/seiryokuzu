@@ -579,6 +579,8 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             .execute(&mut *tx)
             .await
             .map_err(db_err)?;
+        crate::db::wars::merge_related(&mut tx, season, Some(&crate::db::now_rfc3339()), Some(id))
+            .await.map_err(db_err)?;
         sqlx::query("DELETE FROM alliance_invites WHERE season_id=? AND faction_id=?")
             .bind(season)
             .bind(joining)

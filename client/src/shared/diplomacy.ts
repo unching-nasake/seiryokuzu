@@ -271,13 +271,31 @@ export function supportedDistance(fid: number, allies: readonly number[] | undef
   return best;
 }
 
-export function warCount(wars: WarEntry[]) {
-  return new Set(wars.map(w => w.war_id ?? w)).size;
+export function warCount(wars: WarEntry[], campaigns: Campaign[] = []) {
+  const parents = new Map(campaigns.map(c => [c.id, c.parent_id]));
+  return new Set(wars.map(w => w.war_id == null ? w : parents.get(w.war_id) ?? w.war_id)).size;
 }
 
 export function ceasefireTiming(offer: CeasefireTiming) {
   return offer.expires_in == null || offer.effective_in == null ? ''
     : `（回答期限まで ${offer.expires_in} Tick ／ 発効まで ${offer.effective_in} Tick）`;
+}
+
+const warsByCampaignCache = new WeakMap<ReadonlyArray<WarEntry>, Map<number, WarEntry[]>>();
+
+/** 戦争配列から war_id 別の索引を構築し、同一参照の間は再利用して全件×全件の照合を避ける */
+export function groupWarsByCampaignId(wars: ReadonlyArray<WarEntry>): Map<number, WarEntry[]> {
+  const cached = warsByCampaignCache.get(wars);
+  if (cached) return cached;
+  const map = new Map<number, WarEntry[]>();
+  for (const w of wars) {
+    if (w.war_id == null) continue;
+    const list = map.get(w.war_id);
+    if (list) list.push(w);
+    else map.set(w.war_id, [w]);
+  }
+  warsByCampaignCache.set(wars, map);
+  return map;
 }
 
 export function campaignStats(c: Campaign, wars: WarEntry[]) {

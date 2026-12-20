@@ -1096,6 +1096,7 @@ def populate_world_in_db(
             )
             if cur_join.rowcount > 0:
                 conn.execute("UPDATE war_members SET joined=1 WHERE war_id=? AND fid=?", (war_id, attacker))
+                record_campaign_opening_history(conn, war_id, now)
                 conn.execute(
                     """
                     UPDATE factions SET protection_remaining_ticks=0
@@ -1138,6 +1139,69 @@ def populate_world_in_db(
         raise
     finally:
         conn.close()
+
+
+def record_campaign_opening_history(conn: sqlite3.Connection, war_id: int, now: str) -> bool:
+    """実交戦が成立した戦争の初期履歴を campaign_history に記録する（既存履歴は上書きしない）。"""
+    has_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='campaign_history'"
+    ).fetchone()
+    if not has_table:
+        return False
+    exists = conn.execute(
+        "SELECT 1 FROM campaign_history WHERE war_id=?", (war_id,)
+    ).fetchone()
+    if exists:
+        return False
+    row = conn.execute(
+        """
+        WITH active AS (
+            SELECT faction_a AS fid FROM diplomacy_wars WHERE war_id=?1
+            UNION SELECT faction_b AS fid FROM diplomacy_wars WHERE war_id=?1
+        )
+        SELECT c.season_id, c.origin, c.target,
+               sum(r.attacking), sum(NOT r.attacking),
+               max(CASE WHEN r.attacking THEN r.alliance_id END),
+               max(CASE WHEN NOT r.attacking THEN r.alliance_id END)
+        FROM campaigns c
+        JOIN war_roster r ON r.war_id=c.id
+        JOIN active USING(fid)
+        WHERE c.id=?1 AND c.origin IS NOT NULL AND c.target IS NOT NULL
+        GROUP BY c.id
+        """,
+        (war_id,),
+    ).fetchone()
+    if row is None:
+        return False
+    season_id, origin, target, attackers, defenders, attack_alliance, defense_alliance = row
+    attack_key = -attack_alliance if attackers > 1 and attack_alliance is not None else origin
+    defense_key = -defense_alliance if defenders > 1 and defense_alliance is not None else target
+    active = attackers + defenders
+    round_num = conn.execute(
+        """
+        SELECT coalesce(max(round), 0) + 1 FROM campaign_history
+        WHERE season_id=? AND min(attack_key, defense_key)=? AND max(attack_key, defense_key)=?
+        """,
+        (season_id, min(attack_key, defense_key), max(attack_key, defense_key)),
+    ).fetchone()[0]
+    world_num = 0
+    if active >= 6:
+        world_num = conn.execute(
+            """
+            SELECT CASE WHEN 2 * ?2 >= (SELECT count(*) FROM factions WHERE season_id=?1 AND NOT is_extinct)
+                   THEN coalesce(max(world), 0) + 1 ELSE 0 END
+            FROM campaign_history WHERE season_id=?1
+            """,
+            (season_id, active),
+        ).fetchone()[0]
+    conn.execute(
+        """
+        INSERT INTO campaign_history(season_id, war_id, at, entrant, attack_key, defense_key, round, peak, world)
+        VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?)
+        """,
+        (season_id, war_id, now, attack_key, defense_key, round_num, active, world_num),
+    )
+    return True
 
 
 def fetch_admin_board_state(client: HttpClient, admin_cookies: dict[str, str]) -> tuple[int, str, int, int]:

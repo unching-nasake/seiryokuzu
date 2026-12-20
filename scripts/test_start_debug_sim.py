@@ -849,6 +849,210 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         self.assertEqual(cfg["map_params"]["seed"], 111)
         self.assertEqual(cfg["game_rules"]["max_ticks"], 500)
 
+    # (8) v19 以降のシミュレーター生成戦争にも初期履歴を記録し、重複・上書きを防ぐ
+    def test_8_populate_world_records_opening_campaign_history_without_duplicates(self) -> None:
+        db_path = self.tmp / "sim_v19.db"
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    ap INTEGER NOT NULL DEFAULT 100,
+                    faction_id INTEGER NOT NULL DEFAULT 0,
+                    auto_paint_enabled INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE factions (
+                    id INTEGER PRIMARY KEY,
+                    season_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    color_id INTEGER NOT NULL,
+                    leader_user_id INTEGER NOT NULL,
+                    is_extinct INTEGER NOT NULL DEFAULT 0,
+                    protection_remaining_ticks INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE faction_history (
+                    season_id INTEGER NOT NULL,
+                    faction_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    color_id INTEGER NOT NULL
+                );
+                CREATE TABLE faction_members (
+                    faction_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    is_vice_leader INTEGER NOT NULL DEFAULT 0,
+                    joined_at TEXT NOT NULL,
+                    joined_tick INTEGER,
+                    joined_gen INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE alliances (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    season_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    color_id INTEGER NOT NULL
+                );
+                CREATE TABLE alliance_members (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    season_id INTEGER NOT NULL,
+                    alliance_id INTEGER NOT NULL,
+                    faction_id INTEGER NOT NULL,
+                    designated INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE campaigns (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    season_id INTEGER NOT NULL,
+                    origin INTEGER NOT NULL,
+                    target INTEGER NOT NULL,
+                    started_at TEXT NOT NULL,
+                    attack_name TEXT,
+                    defense_name TEXT
+                );
+                CREATE TABLE campaign_history (
+                    id INTEGER PRIMARY KEY,
+                    season_id INTEGER NOT NULL,
+                    war_id INTEGER NOT NULL,
+                    at TEXT,
+                    entrant INTEGER,
+                    attack_key INTEGER NOT NULL,
+                    defense_key INTEGER NOT NULL,
+                    round INTEGER NOT NULL,
+                    peak INTEGER NOT NULL,
+                    world INTEGER NOT NULL
+                );
+                CREATE TABLE war_members (
+                    war_id INTEGER NOT NULL,
+                    fid INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    seat INTEGER,
+                    attacking INTEGER NOT NULL,
+                    joined INTEGER NOT NULL
+                );
+                CREATE TABLE diplomacy_wars (
+                    season_id INTEGER NOT NULL,
+                    faction_a INTEGER NOT NULL,
+                    faction_b INTEGER NOT NULL,
+                    attacker_faction_id INTEGER,
+                    started_at TEXT NOT NULL,
+                    war_id INTEGER NOT NULL,
+                    PRIMARY KEY (season_id, faction_a, faction_b)
+                );
+                CREATE TABLE diplomacy_truces (
+                    season_id INTEGER NOT NULL,
+                    faction_a INTEGER NOT NULL,
+                    faction_b INTEGER NOT NULL
+                );
+                CREATE TABLE player_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    season_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    actor_user_id INTEGER NOT NULL,
+                    username TEXT NOT NULL,
+                    faction_id INTEGER NOT NULL,
+                    target_faction_id INTEGER NOT NULL,
+                    category TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    visibility INTEGER NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE VIEW war_roster AS
+                SELECT
+                    m.war_id,
+                    m.fid,
+                    m.attacking,
+                    m.joined,
+                    am.alliance_id,
+                    f.id IS NOT NULL AS alive,
+                    m.fid AS representative
+                FROM war_members m
+                JOIN campaigns c ON c.id=m.war_id
+                LEFT JOIN alliance_members am ON m.seat=am.id
+                LEFT JOIN factions f ON f.season_id=c.season_id AND f.id=m.fid;
+                """
+            )
+            for fid in (1, 2, 3, 4, 5, 6):
+                conn.execute(
+                    "INSERT INTO factions(id, season_id, name, color_id, leader_user_id) VALUES (?, 1, ?, ?, ?)",
+                    (fid, f"F{fid}", fid, fid),
+                )
+                conn.execute(
+                    "INSERT INTO faction_history VALUES (1, ?, ?, ?)",
+                    (fid, f"F{fid}", fid),
+                )
+                conn.execute(
+                    "INSERT INTO users(id, username, password_hash, faction_id, created_at) VALUES (?, ?, 'hash', ?, '2026')",
+                    (fid, f"u{fid}", fid),
+                )
+            # 1 vs 2 のペアは停戦中にして不成立を確認する
+            conn.execute("INSERT INTO diplomacy_truces VALUES (1, 1, 2)")
+            conn.commit()
+        finally:
+            conn.close()
+
+        # forced_war_pairs: (1, 2) は停戦中で不成立、(7, 8) は単独戦、(3, 5) は同盟戦
+        conn = sqlite3.connect(str(db_path))
+        try:
+            for fid in (7, 8):
+                conn.execute(
+                    "INSERT INTO factions(id, season_id, name, color_id, leader_user_id) VALUES (?, 1, ?, ?, ?)",
+                    (fid, f"F{fid}", fid, fid),
+                )
+                conn.execute(
+                    "INSERT INTO faction_history VALUES (1, ?, ?, ?)",
+                    (fid, f"F{fid}", fid),
+                )
+                conn.execute(
+                    "INSERT INTO users(id, username, password_hash, faction_id, created_at) VALUES (?, ?, 'hash', ?, '2026')",
+                    (fid, f"u{fid}", fid),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        summary = sim.populate_world_in_db(
+            db_path=db_path,
+            season_id=1,
+            total_users=8,
+            faction_max_members=6,
+            alliance_max_members=6,
+            initial_ap=100,
+            enable_auto_paint=False,
+            rng=sim.random.Random(1),
+            forced_alliance_groups=[[3, 4], [5, 6]],
+            forced_war_pairs=[(1, 2), (7, 8), (3, 5)],
+        )
+        self.assertEqual(len(summary["wars"]), 2)
+
+        conn = sqlite3.connect(str(db_path))
+        try:
+            rows = conn.execute(
+                "SELECT war_id, at, entrant, attack_key, defense_key, round, peak, world FROM campaign_history ORDER BY war_id"
+            ).fetchall()
+            self.assertEqual(len(rows), 2)
+            # 単独戦: F7 vs F8 (attack_key=7, defense_key=8, peak=2)
+            solo_war_id, solo_at, solo_entrant, solo_ak, solo_dk, solo_round, solo_peak, solo_world = rows[0]
+            self.assertIsNotNone(solo_at)
+            self.assertIsNone(solo_entrant)
+            self.assertEqual((solo_ak, solo_dk, solo_round, solo_peak, solo_world), (7, 8, 1, 2, 0))
+            # 同盟戦: F3(同盟1・1国のみ参戦) vs 同盟2(F5,F6の2国同時参戦)
+            ally_war_id, ally_at, ally_entrant, ally_ak, ally_dk, ally_round, ally_peak, ally_world = rows[1]
+            self.assertIsNotNone(ally_at)
+            self.assertIsNone(ally_entrant)
+            self.assertEqual((ally_ak, ally_dk, ally_round, ally_peak, ally_world), (3, -2, 1, 3, 0))
+
+            # 再開相当で同じ war_id に対して呼び出しても重複・上書きしない
+            self.assertFalse(sim.record_campaign_opening_history(conn, solo_war_id, "2099-01-01T00:00:00Z"))
+            self.assertFalse(sim.record_campaign_opening_history(conn, ally_war_id, "2099-01-01T00:00:00Z"))
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM campaign_history").fetchone()[0], 2)
+            self.assertEqual(
+                conn.execute("SELECT at FROM campaign_history WHERE war_id=?", (solo_war_id,)).fetchone()[0],
+                solo_at,
+            )
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

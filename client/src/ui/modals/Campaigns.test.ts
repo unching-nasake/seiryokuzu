@@ -1,7 +1,63 @@
 import { describe, expect, it } from 'vitest';
-import { hasJoinInvitation, pendingDiplomacy, resolveSupport } from '../../shared/diplomacy';
+import { campaignStats, warCount, hasJoinInvitation, pendingDiplomacy, resolveSupport } from '../../shared/diplomacy';
 import type { Campaign, DiplomacyState } from '../../shared/protocol';
-import { buildCampaignJoinConfirmMessage } from './Campaigns';
+import { buildCampaignJoinConfirmMessage, campaignSideMembers, campaignTitle, splitCampaignMembers, worldCampaigns } from './Campaigns';
+
+it('防衛側のみ被侵略国を先頭に移し、元の名簿と他の並び順を保つ', () => {
+  const members = [1, 2, 3, 4].map(id => ({ id, attacking: Number(id === 2) }));
+  expect(campaignSideMembers(members, false, 4).map(m => m.id)).toEqual([4, 1, 3]);
+  expect(campaignSideMembers(members, true, 4)).toEqual([members[1]]);
+  expect(members.map(m => m.id)).toEqual([1, 2, 3, 4]);
+});
+
+it('未参戦の候補だけを折りたたみ、参戦後は通常表示に戻す', () => {
+  const candidate = { alive: 1, leader: 1, joined: 0 };
+  const visible = [{ ...candidate, joined: 1 }, { ...candidate, alive: 0 }, { ...candidate, leader: null }];
+  expect(splitCampaignMembers([candidate, ...visible])).toEqual({ visible, candidates: [candidate] });
+  candidate.joined = 1;
+  expect(splitCampaignMembers([candidate])).toEqual({ visible: [candidate], candidates: [] });
+});
+
+it('開戦時の名称を使い、実際の同盟参戦と最大規模に応じて改称する', () => {
+  const c: Campaign = {
+    id: 1, attacker: 1, defender: 2, attack_name: '甲盟', defense_name: '乙盟', started_at: '',
+    members: [1, 2].map(id => ({ id, name: '国' + id, current_name: '改名後', alive: 1,
+      joined: 1, attacking: Number(id === 1), leader: id, alliance_id: id, captured: 0, lost: 0 })),
+    waiting: [], offers: [],
+  };
+  const e = { at: null, entrant: null, attack_alliance: 0, defense_alliance: 0, round: 2, peak: 2, world: 0 };
+  expect(campaignTitle(c, e).title).toBe('第2次国1・国2局地戦争');
+  expect(campaignTitle(c, { ...e, defense_alliance: 1, peak: 4 }).title).toBe('第2次国1対乙盟地域戦争');
+  const big = { ...e, attack_alliance: 1, defense_alliance: 1, peak: 6 };
+  expect(campaignTitle(c, big).title).toBe('第2次甲盟対乙盟大戦');
+  expect(campaignTitle(c, { ...big, world: 1 }).title).toBe('第1次世界大戦');
+});
+
+it('統合戦争を1件として数え、終了した子戦争の戦績と開戦情報を残す', () => {
+  const child = (id: number, target: number): Campaign => ({
+    id, parent_id: 1, attacker: 1, defender: target, started_at: '2026-01-0' + id,
+    attack_name: null, defense_name: null, offers: [], waiting: [],
+    members: [1, target].map(fid => ({ id: fid, name: '国' + fid, alive: 1, joined: 1, leader: fid,
+      attacking: Number(fid === 1), alliance_id: null, captured: fid === 1 ? id : 0, lost: fid === 1 ? 0 : id })),
+  });
+  const first = child(1, 2), second = child(2, 3), third = child(3, 4);
+  second.group_info = { archived: [first], attack_name: null, defense_name: '北方連合', history: [] };
+  const live = [third, second];
+  const wars = live.map(c => ({ war_id: c.id, faction_a: 1, faction_b: c.defender,
+    faction_a_captures: 10, started_at: c.started_at }));
+  expect(warCount(wars, live)).toBe(1);
+  const cards = worldCampaigns(live);
+  expect(cards).toHaveLength(1);
+  const { campaign, sources } = cards[0];
+  expect(sources.map(c => c.defender)).toEqual([2, 3, 4]);
+  expect(campaign.started_at).toBe(first.started_at);
+  expect(campaign.members).toHaveLength(4);
+  const stats = campaignStats(campaign, wars.map(w => ({ ...w, war_id: campaign.id })));
+  expect(stats.attack).toBe(26);
+  expect(stats.roster.get(1)?.enemies).toEqual([4, 3]);
+  expect(second.members[0].captured).toBe(2);
+  expect(second.id).toBe(2);
+});
 
 describe('buildCampaignJoinConfirmMessage', () => {
   const baseMembers = [

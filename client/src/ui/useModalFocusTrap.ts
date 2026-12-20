@@ -6,14 +6,41 @@ const FOCUSABLE_SELECTOR = [
   'button:not(:disabled)',
   'input:not(:disabled):not([type="hidden"])',
   'select:not(:disabled)',
+  'summary',
   'textarea:not(:disabled)',
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ');
+
+function isPrimaryDetailsSummary(el: HTMLElement): boolean {
+  if (el.tagName !== 'SUMMARY') return false;
+  const parent = el.parentElement;
+  if (!parent || parent.tagName !== 'DETAILS') return false;
+  for (let i = 0; i < parent.children.length; i++) {
+    const child = parent.children[i];
+    if (child.tagName === 'SUMMARY') return child === el;
+  }
+  return false;
+}
+
+function isInsideClosedDetails(el: HTMLElement): boolean {
+  let current: HTMLElement | null = el;
+  while (current) {
+    const parent: HTMLElement | null = current.parentElement;
+    const details: HTMLDetailsElement | null = parent ? parent.closest('details') : null;
+    if (!details) return false;
+    const isOwnSummary = current.parentElement === details && isPrimaryDetailsSummary(current);
+    if (!details.open && !isOwnSummary) return true;
+    current = details;
+  }
+  return false;
+}
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
   const nodes = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
   return nodes.filter((el) => {
     if (el.tabIndex < 0 || el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.tagName === 'SUMMARY' && !isPrimaryDetailsSummary(el)) return false;
+    if (isInsideClosedDetails(el)) return false;
     const style = window.getComputedStyle(el);
     if (style.display === 'none' || style.visibility === 'hidden') return false;
     return el.getClientRects().length > 0;

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useModalFocusTrap } from './useModalFocusTrap';
-import { campaignStats, incomingAllianceRequests, pendingDiplomacy, warCount } from '../shared/diplomacy';
+import { campaignStats, groupWarsByCampaignId, incomingAllianceRequests, pendingDiplomacy, warCount } from '../shared/diplomacy';
 import { Campaigns } from './modals/Campaigns';
 import { AlliancePanel } from './modals/AlliancePanel';
 import { FactionCessionTab, FactionWarTab } from './modals/FactionDiplomacyTabs';
@@ -337,7 +337,18 @@ export function FactionModal({
   const myWars = diplomacy.wars.filter(
     (w) => w.faction_a === myFactionId || w.faction_b === myFactionId
   );
-  const joint = new Set((diplomacy.campaigns ?? []).flatMap(c => [...campaignStats(c, diplomacy.wars).joint]));
+  const joint = useMemo(() => {
+    const campaigns = diplomacy.campaigns;
+    if (!campaigns?.length) return new Set<DiplomacyState['wars'][number]>();
+    const warsByCampaign = groupWarsByCampaignId(diplomacy.wars);
+    const out = new Set<DiplomacyState['wars'][number]>();
+    for (const c of campaigns) {
+      const matching = warsByCampaign.get(c.id);
+      if (!matching?.length) continue;
+      for (const w of campaignStats(c, matching).joint) out.add(w);
+    }
+    return out;
+  }, [diplomacy.campaigns, diplomacy.wars]);
   const myTruces = (diplomacy.truces ?? []).filter(
     (t) => t.faction_a === myFactionId || t.faction_b === myFactionId
   );
@@ -558,7 +569,7 @@ export function FactionModal({
                 </div>
                 {myWars.length > 0 && (
                   <div style={{ fontSize: '12px', color: '#fcd34d', marginBottom: '6px' }}>
-                    ※ 現在 {warCount(myWars)} 件の戦争中です。解散すると全領土が空き地に戻り、戦争状態も終了します。
+                    ※ 現在 {warCount(myWars, diplomacy.campaigns)} 件の戦争中です。解散すると全領土が空き地に戻り、戦争状態も終了します。
                   </div>
                 )}
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
