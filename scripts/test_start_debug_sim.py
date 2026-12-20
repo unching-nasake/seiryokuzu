@@ -1461,6 +1461,33 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         self.assertEqual(stats["ally_joins"], 2)
         self.assertEqual(stats["alliances_formed"], 2)
 
+    # (13) 勢力名の固有名詞 + 政体名ランダム合成
+    def test_13_faction_names_combine_base_and_government_randomly(self) -> None:
+        rng = sim.random.Random(123)
+        names = sim.build_faction_names(rng, 10)
+        self.assertEqual(len(names), 10)
+        self.assertEqual(len(set(names)), 10)
+        for name in names:
+            self.assertLessEqual(len(name), 16)
+            matched = [
+                (base, gov)
+                for base in sim.FACTION_BASE_NAMES
+                for gov in sim.FACTION_GOVERNMENT_TYPES
+                if name == f"{base}{gov}"
+            ]
+            self.assertEqual(len(matched), 1, f"不正な勢力名: {name}")
+
+        # 固有名詞数 (32) を超えても別政体との組み合わせでユニークに生成できること
+        many_names = sim.build_faction_names(sim.random.Random(99), len(sim.FACTION_BASE_NAMES) + 5)
+        self.assertEqual(len(many_names), len(sim.FACTION_BASE_NAMES) + 5)
+        self.assertEqual(len(set(many_names)), len(many_names))
+
+        # pick_unused_faction_name も既存名と重複せず合成されること
+        used = {f"{base}王国" for base in sim.FACTION_BASE_NAMES}
+        picked = sim.pick_unused_faction_name(sim.random.Random(7), used)
+        self.assertNotIn(picked, used)
+        self.assertTrue(any(picked.endswith(gov) for gov in sim.FACTION_GOVERNMENT_TYPES))
+
 
 if __name__ == "__main__":
     unittest.main()

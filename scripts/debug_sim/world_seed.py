@@ -10,39 +10,53 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-FACTION_NAMES: list[str] = [
-    "アルカディア王国",
-    "ヴァルハラ帝国",
-    "セレスティア連邦",
-    "アウロラ共和国",
-    "ノヴァリス公国",
-    "ソルティス皇国",
-    "エリュシオン連合",
-    "グランディア王国",
-    "ミストラル自由国",
-    "レオンハルト帝国",
-    "ベルヴェディア公国",
-    "クロノス連邦",
-    "アトランティス共和国",
-    "オリオン商業同盟",
-    "ルミナス王国",
-    "ドラゴニア皇国",
-    "サフィール公国",
-    "イグニス連邦",
-    "ヴェリタス共和国",
-    "ステラリス王国",
-    "ノルディア連合",
-    "フロレンティア公国",
-    "カルミア自由都市",
-    "テンプエスト帝国",
-    "エメラルド連邦",
-    "アヴァロン王国",
-    "シルヴァニア公国",
-    "ヘリオス共和国",
-    "オメガ商業連合",
-    "蒼穹皇国",
-    "白銀王国",
-    "紅蓮帝国",
+FACTION_BASE_NAMES: list[str] = [
+    "アルカディア",
+    "ヴァルハラ",
+    "セレスティア",
+    "アウロラ",
+    "ノヴァリス",
+    "ソルティス",
+    "エリュシオン",
+    "グランディア",
+    "ミストラル",
+    "レオンハルト",
+    "ベルヴェディア",
+    "クロノス",
+    "アトランティス",
+    "オリオン",
+    "ルミナス",
+    "ドラゴニア",
+    "サフィール",
+    "イグニス",
+    "ヴェリタス",
+    "ステラリス",
+    "ノルディア",
+    "フロレンティア",
+    "カルミア",
+    "テンプエスト",
+    "エメラルド",
+    "アヴァロン",
+    "シルヴァニア",
+    "ヘリオス",
+    "オメガ",
+    "蒼穹",
+    "白銀",
+    "紅蓮",
+]
+
+FACTION_GOVERNMENT_TYPES: list[str] = [
+    "王国",
+    "帝国",
+    "連邦",
+    "共和国",
+    "公国",
+    "皇国",
+    "連合",
+    "自由国",
+    "商業同盟",
+    "自由都市",
+    "商業連合",
 ]
 
 ALLIANCE_NAMES: list[str] = [
@@ -151,8 +165,85 @@ def pick_unused_name(
         seq += 1
 
 
-def pick_unused_faction_name(rng: random.Random, used_names: set[str]) -> str:
-    return pick_unused_name(rng, used_names, FACTION_NAMES, "新興国")
+def build_faction_names(
+    rng: random.Random,
+    count: int,
+    base_names: list[str] = FACTION_BASE_NAMES,
+    gov_types: list[str] = FACTION_GOVERNMENT_TYPES,
+    fallback_prefix: str = "新興国",
+) -> list[str]:
+    """固有名詞と政体名をそれぞれランダムに組み合わせて重複しない勢力名を生成する。"""
+    result: list[str] = []
+    used: set[str] = set()
+
+    shuffled_bases = list(base_names)
+    rng.shuffle(shuffled_bases)
+    for base in shuffled_bases:
+        if len(result) >= count:
+            return result
+        candidate = f"{base}{rng.choice(gov_types)}"
+        if candidate not in used:
+            used.add(candidate)
+            result.append(candidate)
+
+    if len(result) < count:
+        combos = [
+            f"{base}{gov}"
+            for base in base_names
+            for gov in gov_types
+            if f"{base}{gov}" not in used
+        ]
+        rng.shuffle(combos)
+        for candidate in combos:
+            if len(result) >= count:
+                return result
+            used.add(candidate)
+            result.append(candidate)
+
+    seq = 1
+    while len(result) < count:
+        candidate = f"{fallback_prefix}{seq}"
+        seq += 1
+        if candidate not in used:
+            used.add(candidate)
+            result.append(candidate)
+    return result
+
+
+def pick_unused_faction_name(
+    rng: random.Random,
+    used_names: set[str],
+    base_names: list[str] = FACTION_BASE_NAMES,
+    gov_types: list[str] = FACTION_GOVERNMENT_TYPES,
+    fallback_prefix: str = "新興国",
+) -> str:
+    """既存名と重複しない「固有名詞+政体名」をランダムに返す。"""
+    used_bases = {
+        base for name in used_names for base in base_names if name.startswith(base)
+    }
+    unused_bases = [base for base in base_names if base not in used_bases]
+    if unused_bases:
+        base = rng.choice(unused_bases)
+        gov = rng.choice(gov_types)
+        candidate = f"{base}{gov}"
+        if candidate not in used_names:
+            return candidate
+
+    combos = [
+        f"{base}{gov}"
+        for base in base_names
+        for gov in gov_types
+        if f"{base}{gov}" not in used_names
+    ]
+    if combos:
+        return rng.choice(combos)
+
+    seq = 1
+    while True:
+        candidate = f"{fallback_prefix}{seq}"
+        if candidate not in used_names:
+            return candidate
+        seq += 1
 
 
 def pick_unused_color_id(rng: random.Random, used_colors: set[int]) -> int | None:
@@ -284,7 +375,7 @@ def populate_world_in_db(
             raise RuntimeError("seed_factions による初期勢力/ユーザーが見つかりません")
 
         pw_hash = users[0]["password_hash"]
-        faction_names = build_names(rng, len(factions), FACTION_NAMES, "新興国")
+        faction_names = build_faction_names(rng, len(factions))
         all_usernames = build_names(rng, total_users, USER_NAME_POOL, "Player_")
 
         faction_id_to_name: dict[int, str] = {}

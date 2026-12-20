@@ -69,8 +69,10 @@ from debug_sim.server_proc import (
 )
 from debug_sim.world_seed import (
     ALLIANCE_NAMES,
-    FACTION_NAMES,
+    FACTION_BASE_NAMES,
+    FACTION_GOVERNMENT_TYPES,
     USER_NAME_POOL,
+    build_faction_names,
     build_names,
     choose_alliance_groups,
     pick_random_war_pairs,
