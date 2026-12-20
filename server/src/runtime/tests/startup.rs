@@ -119,6 +119,19 @@ fn resolve_startup_season_handles_missing_season_id_rollover_and_clock_rollback(
     assert!(resolve_startup_season(Some(3), None, 7, None).is_err());
     assert!(resolve_startup_season(Some(3), Some(8), 7, None).is_err());
 }
+
+#[tokio::test]
+async fn has_persistent_db_data_detects_timelapse_diplomacy_tables() {
+    for sql in [
+        "INSERT INTO timelapse_diplomacy_snapshots (season_id, frame_id, state_json) VALUES (1, 1, '{}')",
+        "INSERT INTO timelapse_events (season_id, tick_number, kind, payload_json, created_at) VALUES (1, 1, 'war_declared', '{}', '2026')",
+    ] {
+        let pool = crate::db::init_memory_db().await.unwrap();
+        assert!(!has_persistent_db_data(&pool).await.unwrap());
+        sqlx::query(sql).execute(&pool).await.unwrap();
+        assert!(has_persistent_db_data(&pool).await.unwrap());
+    }
+}
 #[tokio::test]
 async fn reconcile_startup_endgame_boost_handles_entry_and_exit() {
     let pool = db::init_memory_db().await.unwrap();
