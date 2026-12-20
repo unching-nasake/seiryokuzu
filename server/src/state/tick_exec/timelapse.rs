@@ -161,12 +161,12 @@ pub(in crate::state) async fn prune_excess_timelapse_frames_in_tx(
         }
         .map_err(|e| format!("タイムラプス超過フレーム削除失敗: {}", e))?;
         total_deleted += non_zero_deleted.len() as u64;
-        let max_del_ev = non_zero_deleted.into_iter().flatten().max();
+        let mut max_del_ev = non_zero_deleted.into_iter().flatten().max();
 
         let remaining_excess = excess.saturating_sub(total_deleted as i64);
         if remaining_excess > 0 {
             // 初回の盤面は削除候補の最後に回す。参照中の全量フレームは常に保護する。
-            let zero_res = sqlx::query(
+            let zero_deleted: Vec<Option<i64>> = sqlx::query_scalar(
                 r#"
                 DELETE FROM timelapse_frames
                 WHERE id IN (
@@ -180,15 +180,19 @@ pub(in crate::state) async fn prune_excess_timelapse_frames_in_tx(
                     ORDER BY id = (SELECT MIN(id) FROM timelapse_frames WHERE season_id = ?1), id
                     LIMIT ?3
                 )
+                RETURNING last_event_id
                 "#,
             )
             .bind(season_id)
             .bind(protected_keyframe_id)
             .bind(remaining_excess)
-            .execute(&mut **tx)
+            .fetch_all(&mut **tx)
             .await
             .map_err(|e| format!("タイムラプス初期超過フレーム削除失敗: {}", e))?;
-            total_deleted += zero_res.rows_affected();
+            total_deleted += zero_deleted.len() as u64;
+            if let Some(zero_max) = zero_deleted.into_iter().flatten().max() {
+                max_del_ev = Some(max_del_ev.map_or(zero_max, |cur| cur.max(zero_max)));
+            }
         }
         if total_deleted > 0 {
             reconcile_timelapse_diplomacy_after_prune_in_tx(tx, season_id, max_del_ev).await?;

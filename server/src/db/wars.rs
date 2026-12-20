@@ -194,10 +194,17 @@ pub async fn declare_at_tick(
     .fetch_optional(&mut *db)
     .await?
     .unwrap_or((None, None));
+    // 不可侵待機・滅亡を除き、開戦時点で実際に即時交戦へ入った防衛同盟員だけを auto_defenders とする
     let auto_defenders: Vec<i64> = sqlx::query_scalar(
-        "SELECT fid FROM war_members WHERE war_id = ? AND attacking = 0 AND fid != ? ORDER BY fid ASC",
+        "SELECT CASE WHEN faction_a = ?3 THEN faction_b ELSE faction_a END
+         FROM diplomacy_wars
+         WHERE season_id = ?1 AND war_id = ?2 AND (faction_a = ?3 OR faction_b = ?3)
+           AND CASE WHEN faction_a = ?3 THEN faction_b ELSE faction_a END != ?4
+         ORDER BY 1 ASC",
     )
+    .bind(season)
     .bind(war)
+    .bind(attacker)
     .bind(defender)
     .fetch_all(&mut *db)
     .await?;

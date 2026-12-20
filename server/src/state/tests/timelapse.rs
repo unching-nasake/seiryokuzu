@@ -1593,3 +1593,138 @@ async fn timelapse_events_record_explicit_tick_and_extinction_alliance_events() 
     assert_eq!(events[2].payload["reason"], "extinct");
     assert_eq!(events[3].payload["name"], "星屑同盟");
 }
+
+#[tokio::test]
+async fn war_declared_auto_defenders_excludes_truce_waiting_allies() {
+    let pool = init_memory_db().await.unwrap();
+    sqlx::query(
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at)
+         VALUES (1, 1, 'Atk', 1, 1, '2026'), (2, 1, 'Def', 2, 2, '2026'),
+                (3, 1, 'DefAllyActive', 3, 3, '2026'), (4, 1, 'DefAllyTruce', 4, 4, '2026')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO alliances (id, season_id, name, color_id) VALUES (1, 1, '防衛同盟', 5)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO alliance_members (season_id, alliance_id, faction_id)
+         VALUES (1, 1, 2), (1, 1, 3), (1, 1, 4)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // 勢力 4 は攻撃側 (1) と不可侵中なので即時開戦しない
+    sqlx::query(
+        "INSERT INTO diplomacy_truces (season_id, faction_a, faction_b, remaining_ticks, started_at)
+         VALUES (1, 1, 4, 5, '2026')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    {
+        let mut tx = begin_immediate(&pool).await.unwrap();
+        let _ = crate::db::wars::declare_at_tick(&mut *tx, 1, 1, 2, "2026", 5)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let mut conn = pool.acquire().await.unwrap();
+    let (_snaps, events) =
+        crate::db::timelapse_diplomacy::fetch_timelapse_diplomacy_data(&mut conn, 1)
+            .await
+            .unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, "war_declared");
+    assert_eq!(events[0].payload["auto_defenders"], serde_json::json!([3]));
+}
+
+#[tokio::test]
+async fn prune_fallback_prunes_events_from_deleted_extra_tick_zero_frames() {
+    let pool = init_memory_db().await.unwrap();
+    let gz = crate::timelapse::compress_gzip_fast(&vec![0u8; 4 * 4 * 8]).unwrap();
+
+    for i in 1..=3_i64 {
+        sqlx::query(
+            "INSERT INTO timelapse_events (id, season_id, tick_number, kind, payload_json, created_at)
+             VALUES (?, 1, 0, 'alliance_formed', '{}', '2026')",
+        )
+        .bind(i)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    // tick_number = 0 が 3 枚（id=1: ev=1, id=2: ev=2, id=3: ev=3）で上限 2 へ prune -> id=2 が削除される
+    for (id, ev) in [(1, 1), (2, 2), (3, 3)] {
+        sqlx::query(
+            "INSERT INTO timelapse_frames (id, season_id, tick_number, board_width, board_height, snapshot_gz, encoding, last_event_id, created_at)
+             VALUES (?, 1, 0, 4, 4, ?, 0, ?, '2026')",
+        )
+        .bind(id)
+        .bind(&gz)
+        .bind(ev)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let mut tx = begin_immediate(&pool).await.unwrap();
+    let deleted = crate::state::tick_exec::prune_excess_timelapse_frames_in_tx(
+        &mut tx,
+        1,
+        2,
+        Some(3),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(deleted, 1);
+
+    let remaining_events: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM timelapse_events WHERE season_id = 1 ORDER BY id ASC",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    // 残存する tick=0 フレーム id=1 (ev=1), id=3 (ev=3) があるので max_zero_ev = 3 となりイベント 1,2,3 は残る（id=3 の区間に入るため）。
+    // さらに id=3 を tick_number=1 にした場合は id=2 のイベント (ev=2) が削除されることも検証する。
+    assert_eq!(remaining_events, vec![1, 2, 3]);
+
+    // 続いて id=3 を tick_number=1、id=4 を tick_number=0 (ev=2) として prune した場合の検証
+    sqlx::query("UPDATE timelapse_frames SET tick_number = 1 WHERE id = 3")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO timelapse_frames (id, season_id, tick_number, board_width, board_height, snapshot_gz, encoding, last_event_id, created_at)
+         VALUES (4, 1, 0, 4, 4, ?, 0, 2, '2026')",
+    )
+    .bind(&gz)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut tx2 = begin_immediate(&pool).await.unwrap();
+    let deleted2 = crate::state::tick_exec::prune_excess_timelapse_frames_in_tx(
+        &mut tx2,
+        1,
+        2,
+        Some(3),
+    )
+    .await
+    .unwrap();
+    tx2.commit().await.unwrap();
+    assert_eq!(deleted2, 1);
+
+    let remaining_events_after: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM timelapse_events WHERE season_id = 1 ORDER BY id ASC",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(remaining_events_after, vec![1, 3]);
+}
