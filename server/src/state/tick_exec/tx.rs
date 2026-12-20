@@ -218,6 +218,7 @@ impl AppState {
         season_id: i64,
         newly_extinct_logs: &[(i64, String, u16, &'static str)],
         faction_names: &HashMap<u16, String>,
+        tick_number: i64,
     ) -> Result<HashMap<i64, Vec<i64>>, String> {
         let mut extinct_member_uids: HashMap<i64, Vec<i64>> = HashMap::new();
         for (fid, fname, attacker_fid, reason) in newly_extinct_logs {
@@ -237,7 +238,7 @@ impl AppState {
                     return Err(format!("滅亡勢力メンバー取得失敗 ({fid}): {e}"));
                 }
             }
-            dissolve_faction_in_tx(tx, season_id, *fid)
+            crate::db::dissolve_faction_in_tx_at_tick(tx, season_id, *fid, tick_number)
                 .await
                 .map_err(|e| format!("滅亡勢力解散処理失敗: {}", e))?;
             let attacker_name = (*attacker_fid > 0).then(|| {
@@ -345,9 +346,9 @@ impl AppState {
         .map_err(|e| format!("満了参加申請インターバル削除失敗: {}", e))?;
 
         for (fa, fb) in expired_truce_rows {
-            let resumed=crate::db::wars::resume(tx,season_id,fa,fb).await.map_err(|e|format!("防衛参戦失敗: {e}"))?;
+            let resumed=crate::db::wars::resume_at_tick(tx,season_id,fa,fb,i64::from(next_tick_num)).await.map_err(|e|format!("防衛参戦失敗: {e}"))?;
             let truce_ev_now = now_rfc3339();
-            let truce_ev_tick = crate::db::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut **tx, season_id).await;
+            let truce_ev_tick = i64::from(next_tick_num);
             let truce_payload = serde_json::json!({
                 "a": fa,
                 "b": fb,

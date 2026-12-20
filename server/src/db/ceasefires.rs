@@ -56,6 +56,16 @@ pub async fn advance(
     season: i64,
     rules: GameRulesConfig,
 ) -> Result<Vec<Notice>, sqlx::Error> {
+    let ev_tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut **tx, season).await;
+    advance_at_tick(tx, season, rules, ev_tick).await
+}
+
+pub async fn advance_at_tick(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season: i64,
+    rules: GameRulesConfig,
+    ev_tick: i64,
+) -> Result<Vec<Notice>, sqlx::Error> {
     let tick: i64 = sqlx::query_scalar("SELECT ticks FROM membership_clock WHERE id=1")
         .fetch_one(&mut **tx)
         .await?;
@@ -146,7 +156,7 @@ pub async fn advance(
             let duration = i64::from(rules.ceasefire_duration_ticks);
             let now = super::now_rfc3339();
             if war > 0 {
-                if !end_joint(tx, season, war, duration, &now).await? {
+                if !end_joint_at_tick(tx, season, war, duration, &now, ev_tick).await? {
                     continue;
                 }
                 "一括停戦発効"
@@ -165,7 +175,6 @@ pub async fn advance(
                 let Some((ea, eb, attacker, a_cap, b_cap, wid)) = ended_row else {
                     continue;
                 };
-                let ev_tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut **tx, season).await;
                 let payload = serde_json::json!({
                     "a": ea,
                     "b": eb,
@@ -256,12 +265,25 @@ pub async fn advance(
     Ok(notices)
 }
 
+#[cfg(test)]
 pub(crate) async fn end_joint(
     db: &mut sqlx::SqliteConnection,
     season: i64,
     war: i64,
     ticks: i64,
     now: &str,
+) -> Result<bool, sqlx::Error> {
+    let ev_tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut *db, season).await;
+    end_joint_at_tick(db, season, war, ticks, now, ev_tick).await
+}
+
+pub(crate) async fn end_joint_at_tick(
+    db: &mut sqlx::SqliteConnection,
+    season: i64,
+    war: i64,
+    ticks: i64,
+    now: &str,
+    ev_tick: i64,
 ) -> Result<bool, sqlx::Error> {
     // 脱退済み勢力との交戦を残し、参加者の侵攻指定だけを再評価する。
     let ids:Vec<i64>=sqlx::query_scalar("SELECT faction_a FROM war_joint WHERE war_id=?1 UNION SELECT faction_b FROM war_joint WHERE war_id=?1")
@@ -322,7 +344,6 @@ pub(crate) async fn end_joint(
     .fetch_all(&mut *db)
     .await?;
     if !ended_rows.is_empty() {
-        let ev_tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut *db, season).await;
         for (ea, eb, attacker, a_cap, b_cap, wid) in ended_rows {
             let payload = serde_json::json!({
                 "a": ea,

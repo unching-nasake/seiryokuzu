@@ -162,6 +162,18 @@ pub async fn declare(
     defender: i64,
     now: &str,
 ) -> Result<i64, sqlx::Error> {
+    let tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut *db, season).await;
+    declare_at_tick(db, season, attacker, defender, now, tick).await
+}
+
+pub async fn declare_at_tick(
+    db: &mut SqliteConnection,
+    season: i64,
+    attacker: i64,
+    defender: i64,
+    now: &str,
+    tick: i64,
+) -> Result<i64, sqlx::Error> {
     let war=sqlx::query("INSERT INTO campaigns(season_id,origin,target,started_at,attack_name,defense_name)
         SELECT ?,?,?,?,
           (SELECT name FROM alliances WHERE id=(SELECT alliance_id FROM alliance_members WHERE season_id=?1 AND faction_id=?2)),
@@ -189,7 +201,6 @@ pub async fn declare(
     .bind(defender)
     .fetch_all(&mut *db)
     .await?;
-    let tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut *db, season).await;
     let payload = serde_json::json!({
         "attacker": attacker,
         "defender": defender,
@@ -219,6 +230,18 @@ pub async fn join_invited(
     fid: i64,
     now: &str,
 ) -> Result<bool, sqlx::Error> {
+    let tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut *db, season).await;
+    join_invited_at_tick(db, season, war, fid, now, tick).await
+}
+
+pub async fn join_invited_at_tick(
+    db: &mut SqliteConnection,
+    season: i64,
+    war: i64,
+    fid: i64,
+    now: &str,
+    tick: i64,
+) -> Result<bool, sqlx::Error> {
     // 宣戦国の脱退後も、開戦時から在籍する勢力には未使用の参戦権が残る。
     let eligible = has_invitation(&mut *db, season, fid, Some(war), None).await?;
     if !eligible {
@@ -236,7 +259,6 @@ pub async fn join_invited(
         .bind(war)
         .fetch_all(&mut *db)
         .await?;
-        let tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut *db, season).await;
         let payload = serde_json::json!({
             "faction_id": fid,
             "war_id": war,
@@ -322,6 +344,17 @@ pub async fn resume(
     a: i64,
     b: i64,
 ) -> Result<bool, sqlx::Error> {
+    let tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut *db, season).await;
+    resume_at_tick(db, season, a, b, tick).await
+}
+
+pub async fn resume_at_tick(
+    db: &mut SqliteConnection,
+    season: i64,
+    a: i64,
+    b: i64,
+    tick: i64,
+) -> Result<bool, sqlx::Error> {
     let (a, b) = (a.min(b), a.max(b));
     let pending = sqlx::query_as::<_, (i64, i64)>(
         "DELETE FROM war_wait WHERE (attacker,defender) IN ((?1,?2),(?2,?1))
@@ -363,7 +396,6 @@ pub async fn resume(
             .await?;
             let now = super::now_rfc3339();
             let target = if attacker == a { b } else { a };
-            let tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut *db, season).await;
             let payload = serde_json::json!({
                 "faction_id": attacker,
                 "war_id": war,

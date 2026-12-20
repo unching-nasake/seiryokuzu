@@ -257,6 +257,7 @@ impl AppState {
             season_id,
             newly_extinct_logs,
             faction_names,
+            i64::from(next_tick_num),
         )
         .await?;
 
@@ -440,7 +441,7 @@ impl AppState {
             Vec::new()
         };
 
-        let ceasefires = crate::db::ceasefires::advance(&mut tx, season_id, self.current_game_rules())
+        let ceasefires = crate::db::ceasefires::advance_at_tick(&mut tx, season_id, self.current_game_rules(), i64::from(log_tick_num))
             .await.map_err(|e| format!("停戦期限の処理失敗: {e}"))?;
         // 同一Tickで不可侵満了による自動参戦と停戦発効（一括停戦含む）が重なった場合、
         // 停戦発効による不可侵再付与は維持しつつ、確定時点で交戦中でない相手への参戦ログ・交戦開始通知は抑止する。

@@ -1535,3 +1535,61 @@ async fn timelapse_events_record_same_tick_war_declare_and_ceasefire_with_final_
     .unwrap();
     assert_eq!(frame_bounds, vec![Some(0), Some(events[1].id)]);
 }
+
+#[tokio::test]
+async fn timelapse_events_record_explicit_tick_and_extinction_alliance_events() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let state = AppState::new(test_config(), pool, board, params, 1);
+
+    sqlx::query(
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at)
+         VALUES (1, 1, 'SoloAlly', 1, 1, '2026'), (2, 1, 'Enemy', 2, 2, '2026')",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO alliances (id, season_id, name, color_id) VALUES (10, 1, '星屑同盟', 3)")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alliance_members (season_id, alliance_id, faction_id) VALUES (1, 10, 1)")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // まだフレームが 0 件でも、明示 Tick 7 で開戦 → Tick 9 で滅亡すると正確な Tick と同盟離脱/解散が記録される
+    {
+        let mut tx = begin_immediate(&state.pool).await.unwrap();
+        let _ = crate::db::wars::declare_at_tick(&mut *tx, 1, 2, 1, "2026-01-01T00:00:00Z", 7)
+            .await
+            .unwrap();
+        crate::db::dissolve_faction_in_tx_at_tick(&mut tx, 1, 1, 9)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let (_snaps, events) = {
+        let mut conn = state.pool.acquire().await.unwrap();
+        crate::db::timelapse_diplomacy::fetch_timelapse_diplomacy_data(&mut conn, 1)
+            .await
+            .unwrap()
+    };
+    let kinds_and_ticks: Vec<(&str, i64)> = events
+        .iter()
+        .map(|e| (e.kind.as_str(), e.tick_number))
+        .collect();
+    assert_eq!(
+        kinds_and_ticks,
+        vec![
+            ("war_declared", 7),
+            ("war_ended", 9),
+            ("alliance_left", 9),
+            ("alliance_dissolved", 9),
+        ]
+    );
+    assert_eq!(events[2].payload["reason"], "extinct");
+    assert_eq!(events[3].payload["name"], "星屑同盟");
+}

@@ -233,6 +233,7 @@ pub(super) async fn apply_paint_in_tx<'a>(
                 &actor,
                 target_fid,
                 prev_faction_name.as_deref(),
+                i64::from(state.current_tick_number()),
             )
             .await?,
         )
@@ -367,6 +368,7 @@ pub(super) async fn apply_paint_in_tx<'a>(
             prev_cell.is_core(),
             prev_faction_name.as_deref(),
             defender_extinct_reason,
+            i64::from(state.current_tick_number()),
         )
         .await?;
     }
@@ -491,9 +493,10 @@ async fn record_war_declaration_in_tx(
     actor: &ActorFactionContext,
     target_fid: u16,
     prev_faction_name: Option<&str>,
+    tick_number: i64,
 ) -> Result<(String, i64), Vec<u8>> {
     let now = crate::db::now_rfc3339();
-    let war = crate::db::wars::declare(tx,season_id,actor.my_faction_i64,i64::from(target_fid),&now)
+    let war = crate::db::wars::declare_at_tick(tx,season_id,actor.my_faction_i64,i64::from(target_fid),&now,tick_number)
     .await
     .map_err(|e| {
         tracing::error!("戦争状態の登録に失敗しました: {}", e);
@@ -697,9 +700,10 @@ async fn apply_defender_outcome_in_tx(
     prev_is_core: bool,
     prev_faction_name: Option<&str>,
     defender_extinct_reason: Option<&'static str>,
+    tick_number: i64,
 ) -> Result<(), Vec<u8>> {
     if let Some(reason) = defender_extinct_reason {
-        crate::db::dissolve_faction_in_tx(tx, season_id, prev_faction_id as i64)
+        crate::db::dissolve_faction_in_tx_at_tick(tx, season_id, prev_faction_id as i64, tick_number)
             .await
             .map_err(|e| {
                 tracing::error!("滅亡勢力の解散処理に失敗しました: {}", e);

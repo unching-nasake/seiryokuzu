@@ -251,16 +251,22 @@ pub async fn capture_diplomacy_snapshot_json_in_tx(
         .map_err(|e| format!("タイムラプス外交スナップショットシリアライズ失敗: {e}"))
 }
 
-/// 指定シーズンの最新タイムラプスフレームの Tick 番号を返す（未記録時は 0）。
+/// 指定シーズンの最新タイムラプスフレーム（未確定キュー含む）の Tick 番号を返す（未記録時は 0）。
 pub async fn current_or_latest_tick_in_tx(
     conn: &mut SqliteConnection,
     season_id: i64,
 ) -> i64 {
-    sqlx::query_scalar("SELECT COALESCE(MAX(tick_number), 0) FROM timelapse_frames WHERE season_id = ?")
-        .bind(season_id)
-        .fetch_one(conn)
-        .await
-        .unwrap_or(0)
+    sqlx::query_scalar(
+        "SELECT MAX(t) FROM (
+            SELECT COALESCE(MAX(tick_number), 0) AS t FROM timelapse_frames WHERE season_id = ?1
+            UNION ALL
+            SELECT COALESCE(MAX(tick_number), 0) AS t FROM timelapse_pending_captures WHERE season_id = ?1
+        )",
+    )
+    .bind(season_id)
+    .fetch_one(conn)
+    .await
+    .unwrap_or(0)
 }
 
 /// 指定シーズンの最新タイムラプスイベント ID を返す（未記録時は 0）。

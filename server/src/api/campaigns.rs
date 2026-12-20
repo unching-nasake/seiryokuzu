@@ -102,7 +102,7 @@ async fn change(
             }
         }
     }
-    if joining && !crate::db::wars::join_invited(&mut tx, season, war, fid, &now).await.map_err(db)? {
+    if joining && !crate::db::wars::join_invited_at_tick(&mut tx, season, war, fid, &now, i64::from(state.current_tick_number())).await.map_err(db)? {
         return Err(stale());
     }
     let reps:Option<(i64,i64)>=sqlx::query_as("SELECT rep_a,rep_b FROM war_joint j JOIN campaigns c ON j.war_id=c.id WHERE j.war_id=? AND c.season_id=? LIMIT 1")

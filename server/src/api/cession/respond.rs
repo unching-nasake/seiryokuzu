@@ -5,7 +5,7 @@ use super::auto_cancel::{
 use super::{
     format_cession_cells, initiator_and_responder, is_request_direction, parse_stored_spans,
 };
-use crate::db::{annex_faction_in_tx, insert_player_log, serialize_highlight_spans, PlayerLogInput};
+use crate::db::{insert_player_log, serialize_highlight_spans, PlayerLogInput};
 
 #[derive(Deserialize)]
 pub struct CessionRespondPayload {
@@ -574,7 +574,7 @@ async fn handle_accept_cession(
             Err(e) => return api_internal_err("併合対象の所属確認失敗", e),
         };
         let annex_res =
-            match annex_faction_in_tx(&mut tx, ctx.season_id, ctx.from_fid, ctx.to_fid).await {
+            match crate::db::annex_faction_in_tx_at_tick(&mut tx, ctx.season_id, ctx.from_fid, ctx.to_fid, i64::from(state.current_tick_number())).await {
                 Ok(r) => r,
                 Err(e) => return api_internal_err("併合処理失敗", e),
             };
