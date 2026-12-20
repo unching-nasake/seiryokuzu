@@ -1526,6 +1526,43 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         self.assertNotIn(picked, used)
         self.assertTrue(any(picked.endswith(gov) for gov in sim.FACTION_GOVERNMENT_TYPES))
 
+    # (14) プリセットと明示オプションの区別（0.0 上書き・Bot なし既定値）
+    def test_14_resolve_effective_probs_distinguishes_preset_explicit_zero_and_off(self) -> None:
+        chaos_args = sim.parse_args(["--bot-mode", "full", "--bot-preset", "chaos"])
+        self.assertEqual(
+            sim.resolve_effective_probs(chaos_args),
+            {
+                "secession_prob": 0.08,
+                "ally_join_prob": 0.30,
+                "ceasefire_prob": 0.10,
+                "alliance_prob": 0.10,
+            },
+        )
+
+        # 明示指定 0.0 はプリセット値より優先されること
+        override_args = sim.parse_args(
+            [
+                "--bot-mode", "full",
+                "--bot-preset", "chaos",
+                "--ally-join-prob", "0.0",
+                "--secession-prob", "0.5",
+            ]
+        )
+        self.assertEqual(
+            sim.resolve_effective_probs(override_args),
+            {
+                "secession_prob": 0.5,
+                "ally_join_prob": 0.0,
+                "ceasefire_prob": 0.10,
+                "alliance_prob": 0.10,
+            },
+        )
+
+        # Bot なし (off / auto_only) では既存の既定値を維持すること
+        for mode in ("off", "auto_only"):
+            off_args = sim.parse_args(["--bot-mode", mode, "--bot-preset", "chaos"])
+            self.assertEqual(sim.resolve_effective_probs(off_args), sim.LEGACY_DEFAULT_PROBS)
+
 
 if __name__ == "__main__":
     unittest.main()

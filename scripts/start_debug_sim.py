@@ -35,7 +35,7 @@ from debug_sim.http_client import (
     fetch_admin_board_state,
     impersonate_user,
 )
-from debug_sim.presets import BOT_PRESETS
+from debug_sim.presets import BOT_PRESETS, LEGACY_DEFAULT_PROBS, resolve_effective_probs
 from debug_sim.safety import (
     DEFAULT_SIM_ROOT,
     DEFAULT_SOURCE_DB,
@@ -164,8 +164,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--secession-prob",
         type=float,
-        default=0.02,
-        help="--secession-interval ごとに 1 回、分離独立を試行する確率 (0.0..=1.0、既定: 0.02)",
+        default=None,
+        help="--secession-interval ごとに 1 回、分離独立を試行する確率 (0.0..=1.0、未指定時はプリセット値 / Bot なしは 0.02)",
     )
     parser.add_argument(
         "--secession-interval",
@@ -176,20 +176,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--ally-join-prob",
         type=float,
-        default=0.05,
-        help="--diplomacy-interval ごとに 1 回、侵略側の途中参戦を試行する確率 (0.0..=1.0、既定: 0.05)",
+        default=None,
+        help="--diplomacy-interval ごとに 1 回、侵略側の途中参戦を試行する確率 (0.0..=1.0、未指定時はプリセット値 / Bot なしは 0.05)",
     )
     parser.add_argument(
         "--ceasefire-prob",
         type=float,
-        default=0.03,
-        help="--diplomacy-interval ごとに 1 回、停戦提案・受諾を試行する確率 (0.0..=1.0、既定: 0.03)",
+        default=None,
+        help="--diplomacy-interval ごとに 1 回、停戦提案・受諾を試行する確率 (0.0..=1.0、未指定時はプリセット値 / Bot なしは 0.03)",
     )
     parser.add_argument(
         "--alliance-prob",
         type=float,
-        default=0.02,
-        help="--diplomacy-interval ごとに 1 回、新規同盟結成を試行する確率 (0.0..=1.0、既定: 0.02)",
+        default=None,
+        help="--diplomacy-interval ごとに 1 回、新規同盟結成を試行する確率 (0.0..=1.0、未指定時はプリセット値 / Bot なしは 0.02)",
     )
     parser.add_argument(
         "--diplomacy-interval",

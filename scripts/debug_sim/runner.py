@@ -18,7 +18,7 @@ from .events import (
     try_random_secession,
 )
 from .http_client import ApiError, HttpClient, admin_login, fetch_admin_board_state
-from .presets import BOT_PRESETS
+from .presets import BOT_PRESETS, resolve_effective_probs
 from .safety import (
     REPO_ROOT,
     InstanceLock,
@@ -111,6 +111,7 @@ def configure_server_bot(
     admin_cookies: dict[str, str],
     args: argparse.Namespace,
     used_seed: int,
+    effective_probs: dict[str, float] | None = None,
 ) -> bool:
     """
     サーバー側 dev_mode 限定 debug_bot を設定する。
@@ -119,6 +120,7 @@ def configure_server_bot(
     bot_mode = getattr(args, "bot_mode", "off")
     if bot_mode in ("off", "auto_only"):
         return False
+    probs = effective_probs if effective_probs is not None else resolve_effective_probs(args)
     preset_name = getattr(args, "bot_preset", "balanced")
     preset = BOT_PRESETS.get(preset_name, BOT_PRESETS["balanced"])
     bot_interval = max(1, int(getattr(args, "bot_interval", 5)))
@@ -130,9 +132,9 @@ def configure_server_bot(
         "mode": bot_mode,
         "seed": int(used_seed),
         "war_declare_prob": float(preset["war_declare_prob"]),
-        "ally_join_prob": float(getattr(args, "ally_join_prob", preset["ally_join_prob"])),
-        "ceasefire_prob": float(getattr(args, "ceasefire_prob", preset["ceasefire_prob"])),
-        "alliance_prob": float(getattr(args, "alliance_prob", preset["alliance_prob"])),
+        "ally_join_prob": float(probs["ally_join_prob"]),
+        "ceasefire_prob": float(probs["ceasefire_prob"]),
+        "alliance_prob": float(probs["alliance_prob"]),
         "max_alliances": getattr(args, "max_alliances", None),
         "step_budget_ms": int(getattr(args, "bot_budget_ms", 30)),
         "max_tactical_actions_per_step": int(preset["max_tactical_actions_per_step"]),
@@ -475,12 +477,13 @@ def run_simulation(
         raise ValueError("--min-alliances は --max-alliances 以下にしてください。")
     if args.max_wars is not None and args.max_wars < 0:
         raise ValueError("--max-wars は 0 以上を指定してください。")
+    effective_probs = resolve_effective_probs(args)
     for opt_name, val in (
         ("--attacker-ally-join-prob", args.attacker_ally_join_prob),
-        ("--secession-prob", args.secession_prob),
-        ("--ally-join-prob", args.ally_join_prob),
-        ("--ceasefire-prob", args.ceasefire_prob),
-        ("--alliance-prob", args.alliance_prob),
+        ("--secession-prob", effective_probs["secession_prob"]),
+        ("--ally-join-prob", effective_probs["ally_join_prob"]),
+        ("--ceasefire-prob", effective_probs["ceasefire_prob"]),
+        ("--alliance-prob", effective_probs["alliance_prob"]),
     ):
         if not (0.0 <= val <= 1.0):
             raise ValueError(f"{opt_name} は 0.0 から 1.0 の範囲で指定してください。")
@@ -554,7 +557,9 @@ def run_simulation(
                         f"  [注意] --ticks {args.ticks} は残り上限 ({max_ticks - cur_tick}) を超えるため "
                         f"{target_ticks} にクランプします。"
                     )
-                bot_enabled = configure_server_bot(client, admin_cookies, args, used_seed)
+                bot_enabled = configure_server_bot(
+                    client, admin_cookies, args, used_seed, effective_probs=effective_probs
+                )
                 event_stats: dict[str, int] = {}
                 cur_tick = run_advance(
                     active_server,
@@ -566,11 +571,11 @@ def run_simulation(
                     cur_tick=cur_tick,
                     max_ticks=max_ticks,
                     rng=rng,
-                    secession_prob=args.secession_prob,
+                    secession_prob=effective_probs["secession_prob"],
                     secession_interval=args.secession_interval,
-                    ally_join_prob=args.ally_join_prob,
-                    ceasefire_prob=args.ceasefire_prob,
-                    alliance_prob=args.alliance_prob,
+                    ally_join_prob=effective_probs["ally_join_prob"],
+                    ceasefire_prob=effective_probs["ceasefire_prob"],
+                    alliance_prob=effective_probs["alliance_prob"],
                     diplomacy_interval=args.diplomacy_interval,
                     max_alliances=args.max_alliances,
                     verbose=args.verbose,
@@ -783,7 +788,9 @@ def run_simulation(
                 )
                 print(f"  再起動確認: season_id={season_id}, tick={cur_tick}/{max_ticks}")
 
-                bot_enabled = configure_server_bot(client, admin_cookies, args, used_seed)
+                bot_enabled = configure_server_bot(
+                    client, admin_cookies, args, used_seed, effective_probs=effective_probs
+                )
                 event_stats = {}
                 cur_tick = run_advance(
                     active_server,
@@ -795,11 +802,11 @@ def run_simulation(
                     cur_tick=cur_tick,
                     max_ticks=max_ticks,
                     rng=rng,
-                    secession_prob=args.secession_prob,
+                    secession_prob=effective_probs["secession_prob"],
                     secession_interval=args.secession_interval,
-                    ally_join_prob=args.ally_join_prob,
-                    ceasefire_prob=args.ceasefire_prob,
-                    alliance_prob=args.alliance_prob,
+                    ally_join_prob=effective_probs["ally_join_prob"],
+                    ceasefire_prob=effective_probs["ceasefire_prob"],
+                    alliance_prob=effective_probs["alliance_prob"],
                     diplomacy_interval=args.diplomacy_interval,
                     max_alliances=args.max_alliances,
                     verbose=args.verbose,
