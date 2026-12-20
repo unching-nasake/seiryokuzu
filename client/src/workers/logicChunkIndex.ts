@@ -1,0 +1,243 @@
+import { CELL_BYTES } from '../shared/protocol';
+
+export const CHUNK_SIZE = 50;
+
+/** 50x50 チャンク単位の勢力領土・中核セル位置インデックス */
+export class LogicChunkIndex {
+  public valid = false;
+  public boardWidth = 0;
+  public boardHeight = 0;
+  public chunkFactions: Array<Map<number, number>> = [];
+  public chunkCores: Array<Map<number, number>> = [];
+  public factionChunks = new Map<number, Set<number>>();
+  public factionCoreChunks = new Map<number, Set<number>>();
+
+  constructor(public readonly chunkSize: number = CHUNK_SIZE) {}
+
+  /** インデックスを無効化して内部マップを解放する */
+  public invalidate(): void {
+    this.valid = false;
+    this.boardWidth = 0;
+    this.boardHeight = 0;
+    this.chunkFactions = [];
+    this.chunkCores = [];
+    this.factionChunks.clear();
+    this.factionCoreChunks.clear();
+  }
+
+  /** チャンク単位の勢力領土カウントを差分更新する (O(1)) */
+  public adjustFactionCount(chunkId: number, fid: number, delta: number): void {
+    if (fid <= 0 || chunkId < 0 || chunkId >= this.chunkFactions.length) return;
+    const map = this.chunkFactions[chunkId];
+    const prev = map.get(fid) ?? 0;
+    const next = prev + delta;
+    if (next <= 0) {
+      if (prev > 0) {
+        map.delete(fid);
+        const set = this.factionChunks.get(fid);
+        if (set) {
+          set.delete(chunkId);
+          if (set.size === 0) {
+            this.factionChunks.delete(fid);
+          }
+        }
+      }
+    } else {
+      map.set(fid, next);
+      let set = this.factionChunks.get(fid);
+      if (!set) {
+        set = new Set<number>();
+        this.factionChunks.set(fid, set);
+      }
+      set.add(chunkId);
+    }
+  }
+
+  /** チャンク単位の勢力中核カウントを差分更新する (O(1)) */
+  public adjustCoreCount(chunkId: number, fid: number, delta: number): void {
+    if (fid <= 0 || chunkId < 0 || chunkId >= this.chunkCores.length) return;
+    const map = this.chunkCores[chunkId];
+    const prev = map.get(fid) ?? 0;
+    const next = prev + delta;
+    if (next <= 0) {
+      if (prev > 0) {
+        map.delete(fid);
+        const set = this.factionCoreChunks.get(fid);
+        if (set) {
+          set.delete(chunkId);
+          if (set.size === 0) {
+            this.factionCoreChunks.delete(fid);
+          }
+        }
+      }
+    } else {
+      map.set(fid, next);
+      let set = this.factionCoreChunks.get(fid);
+      if (!set) {
+        set = new Set<number>();
+        this.factionCoreChunks.set(fid, set);
+      }
+      set.add(chunkId);
+    }
+  }
+
+  /** 未構築または盤面サイズ変化時のみ 1 パスで全チャンクの勢力領土・中核インデックスを構築する */
+  public ensure(cells: Uint8Array<ArrayBufferLike>, bw: number, bh: number = bw): void {
+    if (this.valid && this.boardWidth === bw && this.boardHeight === bh) return;
+    if (
+      !Number.isInteger(bw) ||
+      bw <= 0 ||
+      !Number.isInteger(bh) ||
+      bh <= 0 ||
+      cells.length < bw * bh * CELL_BYTES
+    ) {
+      this.invalidate();
+      return;
+    }
+    const chunksX = Math.ceil(bw / this.chunkSize);
+    const chunksY = Math.ceil(bh / this.chunkSize);
+    const totalChunks = chunksX * chunksY;
+    this.chunkFactions = Array.from({ length: totalChunks }, () => new Map<number, number>());
+    this.chunkCores = Array.from({ length: totalChunks }, () => new Map<number, number>());
+    this.factionChunks.clear();
+    this.factionCoreChunks.clear();
+
+    for (let y = 0; y < bh; y++) {
+      const cy = Math.floor(y / this.chunkSize);
+      const rowStart = y * bw;
+      for (let x = 0; x < bw; x++) {
+        const off = (rowStart + x) * CELL_BYTES;
+        if ((cells[off] & 1) === 0) continue;
+        const fid = cells[off + 4] | (cells[off + 5] << 8);
+        if (fid === 0) continue;
+        const chunkId = cy * chunksX + Math.floor(x / this.chunkSize);
+        const map = this.chunkFactions[chunkId];
+        map.set(fid, (map.get(fid) ?? 0) + 1);
+        let set = this.factionChunks.get(fid);
+        if (!set) {
+          set = new Set<number>();
+          this.factionChunks.set(fid, set);
+        }
+        set.add(chunkId);
+
+        if ((cells[off + 3] & 0x01) !== 0) {
+          const coreMap = this.chunkCores[chunkId];
+          coreMap.set(fid, (coreMap.get(fid) ?? 0) + 1);
+          let coreSet = this.factionCoreChunks.get(fid);
+          if (!coreSet) {
+            coreSet = new Set<number>();
+            this.factionCoreChunks.set(fid, coreSet);
+          }
+          coreSet.add(chunkId);
+        }
+      }
+    }
+    this.boardWidth = bw;
+    this.boardHeight = bh;
+    this.valid = true;
+  }
+
+  /** 指定セルの旧バイトと新バイトを比較してチャンクインデックスを差分更新する */
+  public applyCellDelta(
+    x: number,
+    y: number,
+    cps: number,
+    oldCells: Uint8Array<ArrayBufferLike>,
+    oldOff: number,
+    newBytes: Uint8Array<ArrayBufferLike>,
+    newOff: number
+  ): void {
+    const chunkId = Math.floor(y / this.chunkSize) * cps + Math.floor(x / this.chunkSize);
+    const oldLand = (oldCells[oldOff] & 1) === 1;
+    const oldFid = oldLand ? oldCells[oldOff + 4] | (oldCells[oldOff + 5] << 8) : 0;
+    const oldCoreFid = oldFid > 0 && (oldCells[oldOff + 3] & 1) !== 0 ? oldFid : 0;
+    const newLand = (newBytes[newOff] & 1) === 1;
+    const newFid = newLand ? newBytes[newOff + 4] | (newBytes[newOff + 5] << 8) : 0;
+    const newCoreFid = newFid > 0 && (newBytes[newOff + 3] & 1) !== 0 ? newFid : 0;
+    if (oldFid !== newFid) {
+      if (oldFid > 0) this.adjustFactionCount(chunkId, oldFid, -1);
+      if (newFid > 0) this.adjustFactionCount(chunkId, newFid, 1);
+    }
+    if (oldCoreFid !== newCoreFid) {
+      if (oldCoreFid > 0) this.adjustCoreCount(chunkId, oldCoreFid, -1);
+      if (newCoreFid > 0) this.adjustCoreCount(chunkId, newCoreFid, 1);
+    }
+  }
+}
+
+/** 指定勢力が保有するチャンク集合のみを距離順に走査し、最も近い所有セル（または中核セル）までのチェビシェフ距離を返す */
+export function findNearestOwnedDistanceInChunks(
+  cells: Uint8Array<ArrayBufferLike>,
+  bw: number,
+  x: number,
+  y: number,
+  fid: number,
+  ownedChunks: ReadonlySet<number> | undefined,
+  coreOnly: boolean,
+  chunkSize: number = CHUNK_SIZE,
+  cutoff?: number,
+  bh: number = bw
+): number {
+  if (
+    fid <= 0 ||
+    !ownedChunks ||
+    ownedChunks.size === 0 ||
+    bw <= 0 ||
+    bh <= 0 ||
+    cells.length < bw * bh * CELL_BYTES
+  ) {
+    return -1;
+  }
+  const selfOff = (y * bw + x) * CELL_BYTES;
+  if (
+    (cells[selfOff] & 1) === 1 &&
+    (cells[selfOff + 4] | (cells[selfOff + 5] << 8)) === fid &&
+    (!coreOnly || (cells[selfOff + 3] & 1) !== 0)
+  ) {
+    return 0;
+  }
+
+  const chunksX = Math.ceil(bw / chunkSize);
+  const chunks: Array<{ x0: number; x1: number; y0: number; y1: number; minDist: number }> = [];
+  for (const cid of ownedChunks) {
+    const cyc = Math.floor(cid / chunksX);
+    const cxc = cid % chunksX;
+    const y0 = cyc * chunkSize;
+    const y1 = Math.min(bh, y0 + chunkSize);
+    const minDy = y < y0 ? y0 - y : y >= y1 ? y - (y1 - 1) : 0;
+    const x0 = cxc * chunkSize;
+    const x1 = Math.min(bw, x0 + chunkSize);
+    const minDx = x < x0 ? x0 - x : x >= x1 ? x - (x1 - 1) : 0;
+    chunks.push({ x0, x1, y0, y1, minDist: Math.max(minDx, minDy) });
+  }
+  chunks.sort((a, b) => a.minDist - b.minDist);
+
+  let best = Number.MAX_SAFE_INTEGER;
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i];
+    if (chunk.minDist >= best) break;
+
+    for (let cy = chunk.y0; cy < chunk.y1; cy++) {
+      const dy = Math.abs(cy - y);
+      if (dy >= best) continue;
+      const rowStart = cy * bw;
+      for (let cx = chunk.x0; cx < chunk.x1; cx++) {
+        const off = (rowStart + cx) * CELL_BYTES;
+        if (
+          (cells[off] & 1) === 1 &&
+          (cells[off + 4] | (cells[off + 5] << 8)) === fid &&
+          (!coreOnly || (cells[off + 3] & 1) !== 0)
+        ) {
+          const d = Math.max(Math.abs(cx - x), dy);
+          if (d < best) {
+            best = d;
+            if (d <= 1 || (cutoff !== undefined && d <= cutoff)) {
+              return d;
+            }
+          }
+        }
+      }
+    }
+  }
+  return best === Number.MAX_SAFE_INTEGER ? -1 : best;
+}

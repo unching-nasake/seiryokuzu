@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" lang="ja" width="640" height="262" viewBox="0 0 640 262"
+     font-family="Noto Sans JP, Meiryo, sans-serif" font-size="20" fill="#eef6ff" text-anchor="middle">
+  <title>自然中核化の距離と必要期間（デフォルト）</title>
+  <defs>
+    <g id="C"><rect x="1" y="1" width="42" height="42" rx="5" fill="#2488ac"/><text x="22" y="30" font-size="23" font-weight="bold" fill="#ffe38a">★</text></g>
+    <g id="A"><rect x="1" y="1" width="42" height="42" rx="5" fill="#45b7ca"/><text x="22" y="30" font-size="23" font-weight="bold" fill="#0a2438">●</text></g>
+    <g id="P"><rect x="1" y="1" width="42" height="42" rx="5" fill="#56cdb6"/><text x="22" y="30" font-size="23" font-weight="bold" fill="#0a2438">港</text></g>
+    <g id="S"><rect x="1" y="1" width="42" height="42" rx="5" fill="#18456b"/><text x="22" y="30" font-size="23" font-weight="bold" fill="#99dcff">≈</text></g>
+  </defs>
+  <rect width="640" height="262" rx="12" fill="#0b1729"/>
+  <path d="M320 20V192" stroke="#29425b" stroke-width="2"/>
+  <g font-size="23" font-weight="bold" fill="#90ebd6">
+    <text x="160" y="36">陸続き</text>
+    <text x="480" y="36">海越え</text>
+  </g>
+  <g transform="translate(116 60)">
+    <use href="#C" x="0" y="0"/><use href="#A" x="44" y="0"/>
+  </g>
+  <g transform="translate(348 60)">
+    <use href="#C" x="0" y="0"/><use href="#P" x="44" y="0"/><use href="#S" x="88" y="0"/><use href="#S" x="132" y="0"/><use href="#S" x="176" y="0"/><use href="#A" x="220" y="0"/>
+  </g>
+  <g stroke="#ffe38a" fill="none" stroke-width="3">
+    <rect x="158" y="58" width="48" height="48" rx="7"/>
+    <rect x="566" y="58" width="48" height="48" rx="7"/>
+    <path d="M138 114v9h44v-9 M370 114v9h220v-9"/>
+  </g>
+  <text x="160" y="154">★ から 1 マス以内</text>
+  <text x="480" y="154">★ から 50 マス以内</text>
+  <text x="160" y="185" fill="#b1c2d9">中核と自領でつながる</text>
+  <text x="480" y="185" fill="#b1c2d9">発進港と同じ海域の対岸</text>
+  <rect x="14" y="204" width="612" height="44" rx="7" fill="#13403f"/>
+  <text x="320" y="233" fill="#affae9">デフォルトでは条件を 10 Tick 維持すると、黄枠の ● が ★ に</text>
+</svg>

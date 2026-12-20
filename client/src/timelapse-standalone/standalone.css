@@ -1,0 +1,414 @@
+@import '../ui/timelapseLeaderboard.css';
+@import '../ui/timelapseShortcuts.css';
+
+:root {
+  --bg-glass: rgba(15, 23, 36, 0.88);
+  --bg-card: rgba(22, 33, 50, 0.94);
+  --border-glass: rgba(148, 163, 184, 0.22);
+  --text-main: #f1f5f9;
+  --text-muted: #94a3b8;
+  --accent-gold: #eab308;
+  --accent-jade: #10b981;
+  --accent-crimson: #ef4444;
+  --accent-sky: #38bdf8;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #0d1828;
+  color: var(--text-main);
+  font-family: 'Segoe UI', 'Hiragino Kaku Gothic ProN', 'Meiryo', sans-serif;
+  user-select: none;
+}
+
+:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+.viewport {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+}
+
+.board-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.board-canvas.dragging {
+  cursor: grabbing;
+}
+
+.label-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.board-loading-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgba(11, 20, 34, 0.72);
+  backdrop-filter: blur(3px);
+  pointer-events: none;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.board-loading-overlay.is-interactive {
+  z-index: 65;
+  pointer-events: auto;
+}
+
+.board-loading-overlay.is-frame-error {
+  z-index: 20;
+  pointer-events: none;
+}
+
+.board-loading-overlay.is-frame-error .board-loading-error-card {
+  pointer-events: auto;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+
+.btn {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-glass);
+  background: rgba(30, 41, 59, 0.9);
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.btn:hover:not(:disabled) {
+  background: rgba(51, 65, 85, 0.95);
+  border-color: rgba(148, 163, 184, 0.5);
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.btn-primary {
+  background: #0d9488;
+  border-color: #14b8a6;
+  color: #fff;
+}
+.btn-primary:hover:not(:disabled) {
+  background: #0f766e;
+}
+.btn-gold {
+  background: rgba(202, 138, 4, 0.85);
+  border-color: #facc15;
+  color: #fff;
+}
+.btn-sm {
+  padding: 4px 8px;
+  font-size: 11px;
+}
+
+.ui-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  display: inline-block;
+  opacity: 0.85;
+  transition: opacity 0.15s, color 0.15s;
+}
+.btn-with-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.btn-with-icon:hover:not(:disabled) .ui-icon,
+.btn-primary .ui-icon,
+.btn-gold .ui-icon {
+  opacity: 1;
+}
+
+.slider {
+  width: 100%;
+  accent-color: #10b981;
+  margin-top: 4px;
+}
+
+.debug-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.5);
+}
+
+.map-settings-wrap {
+  position: relative;
+}
+
+.map-settings-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 40;
+  min-width: 220px;
+  padding: 10px;
+  background: rgba(15, 23, 42, 0.96);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--border-glass);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
+.timelapse-settings-menu {
+  top: auto;
+  bottom: calc(100% + 8px);
+  left: auto;
+  right: 0;
+  max-height: 60dvh;
+  overflow-y: auto;
+}
+
+.map-settings-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+.map-settings-modes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.map-settings-option {
+  width: 100%;
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: rgba(30, 41, 59, 0.55);
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.map-settings-option:hover {
+  background: rgba(51, 65, 85, 0.75);
+}
+.map-settings-option.active {
+  background: rgba(16, 185, 129, 0.24);
+  border-color: #10b981;
+  color: #ecfdf5;
+}
+.map-settings-option-desc {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.map-settings-divider {
+  height: 1px;
+  background: rgba(148, 163, 184, 0.2);
+  margin: 8px 0;
+}
+
+.map-settings-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-main);
+  cursor: pointer;
+  padding: 3px 4px;
+}
+
+.timelapse-bar {
+  position: fixed;
+  left: 50%;
+  bottom: max(14px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 25;
+  width: min(640px, calc(100vw - 16px));
+  padding: 12px 14px;
+  background: var(--bg-glass);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(250, 204, 21, 0.5);
+  border-radius: 14px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
+.timelapse-bar.toolbar-collapsed {
+  width: fit-content;
+  max-width: calc(100vw - 16px);
+  padding: 8px 12px;
+}
+
+.timelapse-bar.toolbar-collapsed .timelapse-header {
+  margin-bottom: 0;
+}
+
+.timelapse-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.timelapse-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.timelapse-controls {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.admin-shell {
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 100dvh;
+  overflow-y: auto;
+  background: radial-gradient(circle at top, #172740 0%, #0b1422 70%);
+  padding: 28px 20px;
+  user-select: text;
+}
+
+.admin-login-card {
+  max-width: 460px;
+  margin: 80px auto;
+  background: var(--bg-card);
+  border: 1px solid var(--border-glass);
+  border-radius: 14px;
+  padding: 22px;
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.55);
+}
+
+.admin-alert {
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 12px;
+  margin-bottom: 14px;
+}
+.admin-alert-err {
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fecaca;
+}
+
+.standalone-overlay-legend {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  pointer-events: none;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 10px;
+  padding: 5px 12px;
+  max-width: calc(100vw - 24px);
+  background: var(--bg-glass);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--border-glass);
+  border-radius: 999px;
+  font-size: 11px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+}
+.standalone-overlay-legend .legend-title {
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.standalone-overlay-legend .color-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  vertical-align: -1px;
+  margin-right: 2px;
+}
+
+@media (max-width: 640px) {
+  .timelapse-bar {
+    left: 8px;
+    right: 8px;
+    bottom: max(8px, env(safe-area-inset-bottom));
+    width: auto;
+    max-width: none;
+    transform: none;
+    padding: 10px 12px;
+  }
+
+  .timelapse-bar.toolbar-collapsed {
+    width: auto;
+    padding: 8px 10px;
+  }
+
+  .map-settings-wrap {
+    position: static;
+  }
+
+  .timelapse-settings-menu {
+    right: 0;
+    left: auto;
+    max-width: calc(100vw - 16px);
+  }
+
+  .timelapse-controls {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+  }
+}
+
+@media (max-width: 768px), (pointer: coarse), (hover: none) {
+  .desktop-only-inline {
+    display: none;
+  }
+}

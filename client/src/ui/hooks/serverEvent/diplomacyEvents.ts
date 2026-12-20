@@ -1,0 +1,610 @@
+import { DiplomacyState, FactionSummary } from '../../../shared/protocol';
+import { clearCellMetaCache } from '../../HudSubcomponents';
+import { pruneSelfAcceptedCeasefireEntries } from '../useNotificationController';
+import {
+  addWarToDiplomacy,
+  clearCessionConfirmForFaction,
+  clearCessionPreviewIfMatched,
+  clearOutgoingJoinAndCooldown,
+  filterDiplomacyWithoutFaction,
+} from './helpers';
+import { ServerEventDeps } from './types';
+
+function formatCessionCells(cells: number): string {
+  return `${cells} マス`;
+}
+
+function filterDiplomacyWithoutCessionProposal(
+  d: DiplomacyState,
+  proposalId: number
+): DiplomacyState {
+  const prevCessions = d.cession_proposals ?? [];
+  const nextCessions = prevCessions.filter((p) => p.id !== proposalId);
+  if (nextCessions.length === prevCessions.length) {
+    return d;
+  }
+  return {
+    ...d,
+    cession_proposals: nextCessions,
+  };
+}
+
+function clearCessionConfirmByProposalId(deps: ServerEventDeps, proposalId: number) {
+  if (proposalId <= 0) return;
+  deps.setCessionConfirm((prev) => {
+    if (!prev) return prev;
+    if ((prev.kind === 'accept' || prev.kind === 'reject') && prev.proposalId === proposalId) {
+      return null;
+    }
+    return prev;
+  });
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boolean {
+  if (e.type === 'campaign_notice') {
+    if (e.expired_offer_from > 0 && e.expired_offer_to === deps.stateRef.current.user?.faction_id) {
+      deps.markActionNotificationsRead('ceasefire_offer', e.expired_offer_from);
+    }
+    deps.pushNotification(e.kind === 'war' ? 'war' : 'ceasefire', e.title ?? '戦況更新', e.message, 'info', { pushTarget: e.push_target === true });
+    return true;
+  }
+  if (e.type === 'campaign_changed') {
+    clearCellMetaCache();
+    deps.scheduleJitteredMetadataRefresh();
+    return true;
+  }
+  if (e.type === 'alliance_request_notice') {
+    if (deps.stateRef.current.user?.logout_id) deps.scheduleNotifReconnectFetch('refresh');
+    return true;
+  }
+  if (e.type === 'alliance_notice') {
+    // 旧サーバーからの申請本文も直接表示しない。
+    if (typeof e.title === 'string' && e.title.startsWith('同盟加盟申請')) return true;
+    deps.pushNotification('faction', e.title, e.message, 'info', { pushTarget: true });
+    return true;
+  }
+  if (e.type === 'alliance_invited') {
+    const u = deps.stateRef.current.user;
+    if (u && u.faction_id === e.invited) {
+      deps.pushNotification('faction', '同盟招待', e.message ?? '同盟への招待が届きました。通知から確認できます。', 'info', { pushTarget: true });
+    }
+    return true;
+  }
+  if (e.type === 'alliance_requests_changed') {
+    deps.scheduleJitteredDiplomacyRefresh();
+    return true;
+  }
+  if (e.type === 'alliance_changed') {
+    clearCellMetaCache();
+    deps.setPendingWar(null);
+    deps.scheduleJitteredDiplomacyRefresh();
+    if (
+      deps.stateRef.current.season.game_rules?.encirclement_capture_ticks === 0 &&
+      (deps.stateRef.current.season.cost_config?.encirclement_attack_discount_pct ?? 0) > 0
+    ) {
+      deps.refreshEncirclementTicks?.();
+    }
+    return true;
+  }
+  if (e.type === 'war_declared') {
+    const curUser = deps.stateRef.current.user;
+    const attackerFid = Number(e.attacker_faction_id ?? 0);
+    const defenderFid = Number(e.defender_faction_id ?? 0);
+    const protectionBroken = Boolean(e.attacker_protection_broken);
+    const d = deps.stateRef.current.diplomacy;
+    const mine = curUser?.faction_id;
+    // 加盟・脱退直後は外交一覧の更新より開戦が先に届く。旧サーバーの場合だけ一覧を使う。
+    const hasRoster = Array.isArray(e.attacker_allies) && Array.isArray(e.defender_allies);
+    const allies = !hasRoster && mine ? d?.alliances?.find(a => a.members.includes(mine)) : undefined;
+    const attackAlly = hasRoster
+      ? e.attacker_allies.includes(mine)
+      : allies?.members.includes(attackerFid);
+    const defenseAlly = hasRoster
+      ? e.defender_allies.includes(mine)
+      : allies?.members.includes(defenderFid);
+    if (d?.alliances?.length || (hasRoster && e.defender_allies.length)) deps.scheduleListFactions();
+    const isMyAllianceInvolved = Boolean(
+      mine && mine !== attackerFid && mine !== defenderFid && (attackAlly || defenseAlly)
+    );
+    const campaignEnded = Boolean(e.campaign_ended);
+    if (!campaignEnded && isMyAllianceInvolved) {
+      if (attackAlly) {
+        deps.pushNotification('war', '参戦要請', `${e.attacker_name} が開戦しました。勢力主・副主が任意参戦できます。`, 'info', { pushTarget: !e.from_secession });
+      } else if (defenseAlly) {
+        deps.pushNotification('war', '同盟国の防衛', `${e.defender_name} が侵略されました。停戦中の相手を除き自動参戦します。`, 'war', { pushTarget: true });
+      }
+    }
+    if (attackerFid > 0 && defenderFid > 0 && attackerFid !== defenderFid) {
+      deps.diplomacyGenRef.current += 1;
+      deps.stateRef.current = {
+        ...deps.stateRef.current,
+        diplomacy: addWarToDiplomacy(deps.stateRef.current.diplomacy, attackerFid, defenderFid),
+      };
+      deps.setDiplomacy((prev) => addWarToDiplomacy(prev, attackerFid, defenderFid));
+    }
+    if (protectionBroken && attackerFid > 0) {
+      const clearProt = (list: FactionSummary[]): FactionSummary[] =>
+        list.map((f) => (f.id === attackerFid ? { ...f, protection_remaining_ticks: 0 } : f));
+      deps.stateRef.current = {
+        ...deps.stateRef.current,
+        factions: clearProt(deps.stateRef.current.factions),
+      };
+      deps.setFactions(clearProt);
+      deps.setFactionRefreshSeq((n) => n + 1);
+      deps.scheduleListFactions();
+    }
+    const isMyFactionInvolved = Boolean(
+      curUser &&
+        curUser.faction_id > 0 &&
+        (curUser.faction_id === attackerFid || curUser.faction_id === defenderFid)
+    );
+    if (isMyFactionInvolved && !e.from_secession) {
+      const protNote = protectionBroken ? '（保護期間解除）' : '';
+      const warMsg = e.defender_name
+        ? `「${e.attacker_name}」が「${e.defender_name}」へ宣戦布告しました${protNote}`
+        : `${e.attacker_name} が宣戦布告しました${protNote}`;
+      const isSelfDeclared = Boolean(
+        curUser &&
+          curUser.faction_id === attackerFid &&
+          (e.actor_user_id !== undefined
+            ? typeof e.actor_user_id === 'number' && e.actor_user_id === curUser.id
+            : typeof e.by_user === 'string' && e.by_user === curUser.username)
+      );
+      deps.pushNotification('war', '開戦！', warMsg, 'war', { read: isSelfDeclared, pushTarget: !isSelfDeclared });
+    }
+    clearCellMetaCache();
+    if (isMyFactionInvolved || isMyAllianceInvolved) {
+      deps.scheduleDiplomacyRefreshNow();
+    } else {
+      deps.scheduleJitteredDiplomacyRefresh();
+    }
+    if (
+      deps.stateRef.current.season.game_rules?.encirclement_capture_ticks === 0 &&
+      (deps.stateRef.current.season.cost_config?.encirclement_attack_discount_pct ?? 0) > 0
+    ) {
+      deps.refreshEncirclementTicks?.();
+    }
+    return true;
+  }
+
+  if (e.type === 'ceasefire_scheduled') {
+    const cfMsg = `「${e.from_faction_name}」と「${e.to_faction_name}」の停戦が決まりました。発効まであと ${e.effective_in} Tick は交戦が続きます。`;
+    const fromFid = Number(e.from_faction_id);
+    const toFid = Number(e.to_faction_id);
+    const myFid = deps.stateRef.current.user?.faction_id ?? 0;
+    const isMyFactionInvolved = myFid > 0 && (myFid === fromFid || myFid === toFid);
+    if (isMyFactionInvolved) {
+      deps.markActionNotificationsRead('ceasefire_offer', myFid === fromFid ? toFid : fromFid);
+    }
+    const { kept: keptSelfAccepts, expired: expiredSelfAccepts } =
+      pruneSelfAcceptedCeasefireEntries(deps.recentSelfAcceptedCeasefireRef.current, Date.now());
+    for (const expired of expiredSelfAccepts) {
+      if (expired.fallbackTimerId !== undefined) {
+        window.clearTimeout(expired.fallbackTimerId);
+      }
+    }
+    deps.recentSelfAcceptedCeasefireRef.current = keptSelfAccepts;
+    if (isMyFactionInvolved) {
+      const selfIdx = deps.recentSelfAcceptedCeasefireRef.current.findIndex(
+        (item) => item.fromFactionId === fromFid && item.toFactionId === toFid
+      );
+      const curUser = deps.stateRef.current.user;
+      // 同じ提案を別の役職者が先に承認し得る。実行者がない旧イベントだけ操作待ち情報で補う。
+      const isSelfAccepted = e.actor_user_id === undefined
+        ? selfIdx !== -1
+        : typeof e.actor_user_id === 'number' && e.actor_user_id === curUser?.id;
+      let alreadyToasted = false;
+      let matchedFallbackNotifId: string | null | undefined;
+      if (isSelfAccepted && selfIdx !== -1) {
+        const [matched] = deps.recentSelfAcceptedCeasefireRef.current.splice(selfIdx, 1);
+        if (matched?.fallbackTimerId !== undefined) {
+          window.clearTimeout(matched.fallbackTimerId);
+        }
+        alreadyToasted = Boolean(matched?.fallbackShown);
+        matchedFallbackNotifId = matched?.fallbackNotifId;
+      }
+      if (isSelfAccepted && alreadyToasted) {
+        if (matchedFallbackNotifId) {
+          deps.setNotifications((prev) =>
+            prev.map((n) => (n.id === matchedFallbackNotifId ? { ...n, message: cfMsg } : n))
+          );
+        }
+      } else {
+        deps.pushNotification('ceasefire', '停戦予定', cfMsg, 'success', {
+          pushTarget: !isSelfAccepted,
+          read: isSelfAccepted,
+          skipToast: alreadyToasted,
+        });
+      }
+    }
+    clearCellMetaCache();
+    deps.scheduleJitteredDiplomacyRefresh();
+    if (
+      deps.stateRef.current.season.game_rules?.encirclement_capture_ticks === 0 &&
+      (deps.stateRef.current.season.cost_config?.encirclement_attack_discount_pct ?? 0) > 0
+    ) {
+      deps.refreshEncirclementTicks?.();
+    }
+    return true;
+  }
+
+  if (e.type === 'ceasefire_rejected' || e.type === 'ceasefire_cancelled') {
+    const curUser = deps.stateRef.current.user;
+    const fromFid = Number(e.from_faction_id ?? 0);
+    if (curUser && curUser.faction_id === Number(e.to_faction_id) && fromFid > 0) {
+      deps.markActionNotificationsRead('ceasefire_offer', fromFid);
+    }
+    if (
+      curUser &&
+      (curUser.faction_id === Number(e.from_faction_id) ||
+        curUser.faction_id === Number(e.to_faction_id)) &&
+      curUser.id !== Number(e.actor_user_id)
+    ) {
+      const isRejected = e.type === 'ceasefire_rejected';
+      const title = isRejected ? '停戦却下' : '停戦提案取り下げ';
+      const msg =
+        e.from_faction_name && e.to_faction_name
+          ? isRejected
+            ? `「${e.to_faction_name}」が「${e.from_faction_name}」からの停戦提案を却下しました`
+            : `「${e.from_faction_name}」が「${e.to_faction_name}」への停戦提案を取り下げました`
+          : isRejected
+            ? '停戦提案が却下されました'
+            : '停戦提案が取り下げられました';
+      // 停戦・割譲とも、提案の送信側と手動取り下げにはサーバーの履歴がない。
+      deps.pushNotification('ceasefire', title, msg, 'info',
+        isRejected ? { pushTarget: true } : { pushTarget: false, localOnly: true });
+    }
+    deps.scheduleDiplomacyRefreshNow();
+    return true;
+  }
+
+  if (e.type === 'ceasefire_proposed') {
+    const curUser = deps.stateRef.current.user;
+    if (
+      curUser &&
+      (curUser.faction_id === Number(e.from_faction_id) ||
+        curUser.faction_id === Number(e.to_faction_id)) &&
+      curUser.id !== Number(e.actor_user_id)
+    ) {
+      const replayCtx = deps.replayContextRef.current;
+      const isIncomingToMyFaction = curUser.faction_id === Number(e.to_faction_id);
+      const fromFid = Number(e.from_faction_id);
+      const arrivedBeforeDiplomacyFetch = Boolean(
+        replayCtx &&
+          (replayCtx.hasItemSeq
+            ? replayCtx.seqOverride <= (replayCtx.diplomacySeqAtStart ?? replayCtx.seqOverride)
+            : deps.replayItemQueuedAtRef.current <= replayCtx.diplomacyFetchStartMs)
+      );
+      const diplomacyCoversReplay = replayCtx?.hasItemSeq
+        ? deps.appliedDiplomacySeqRef.current >= replayCtx.seqOverride
+        : deps.appliedDiplomacySeqRef.current >= 0;
+      const skipStaleProposal = Boolean(
+        arrivedBeforeDiplomacyFetch &&
+          isIncomingToMyFaction &&
+          diplomacyCoversReplay &&
+          !deps.stateRef.current.diplomacy.ceasefire_proposals.some(
+            (p) => p.from_faction_id === fromFid && p.to_faction_id === curUser.faction_id
+          )
+      );
+      if (!skipStaleProposal) {
+        const canActOnCeasefire =
+          isIncomingToMyFaction && Boolean(curUser.permissions.can_ceasefire);
+        const propMsg = isIncomingToMyFaction
+          ? e.from_faction_name
+            ? `「${e.from_faction_name}」から停戦提案が届きました`
+            : '自勢力へ停戦提案が届きました'
+          : e.to_faction_name
+            ? `「${e.to_faction_name}」へ停戦提案が送信されました`
+            : '停戦提案が送信されました';
+        deps.pushNotification('ceasefire', '停戦提案', propMsg, 'info', {
+          pushTarget: isIncomingToMyFaction,
+          ...(replayCtx ? { seqOverride: replayCtx.seqOverride } : {}),
+          ...(canActOnCeasefire
+            ? {
+                actionKind: 'ceasefire_offer' as const,
+                actionTargetId: fromFid,
+              }
+            : isIncomingToMyFaction
+              ? {}
+              : { sound: false, localOnly: true }),
+        });
+      }
+    }
+    const replayCtxAfterCeasefire = deps.replayContextRef.current;
+    const ceasefireArrivedBeforeDip = Boolean(
+      replayCtxAfterCeasefire &&
+        (replayCtxAfterCeasefire.hasItemSeq
+          ? replayCtxAfterCeasefire.seqOverride <=
+            (replayCtxAfterCeasefire.diplomacySeqAtStart ?? replayCtxAfterCeasefire.seqOverride)
+          : deps.replayItemQueuedAtRef.current <= replayCtxAfterCeasefire.diplomacyFetchStartMs)
+    );
+    if (!replayCtxAfterCeasefire || !ceasefireArrivedBeforeDip) {
+      deps.scheduleDiplomacyRefreshNow();
+    }
+    return true;
+  }
+
+  if (e.type === 'cession_proposed') {
+    const curUser = deps.stateRef.current.user;
+    const propId = Number(e.id ?? 0);
+    const isRequest = e.direction === 'request';
+    if (
+      curUser &&
+      (curUser.faction_id === Number(e.from_faction_id) ||
+        curUser.faction_id === Number(e.to_faction_id)) &&
+      curUser.id !== Number(e.actor_user_id)
+    ) {
+      const replayCtx = deps.replayContextRef.current;
+      const isIncoming = isRequest
+        ? curUser.faction_id === Number(e.from_faction_id)
+        : curUser.faction_id === Number(e.to_faction_id);
+      const arrivedBeforeDiplomacyFetch = Boolean(
+        replayCtx &&
+          (replayCtx.hasItemSeq
+            ? replayCtx.seqOverride <= (replayCtx.diplomacySeqAtStart ?? replayCtx.seqOverride)
+            : deps.replayItemQueuedAtRef.current <= replayCtx.diplomacyFetchStartMs)
+      );
+      const diplomacyCoversReplay = replayCtx?.hasItemSeq
+        ? deps.appliedDiplomacySeqRef.current >= replayCtx.seqOverride
+        : deps.appliedDiplomacySeqRef.current >= 0;
+      const skipStaleProposal = Boolean(
+        arrivedBeforeDiplomacyFetch &&
+          isIncoming &&
+          diplomacyCoversReplay &&
+          !(deps.stateRef.current.diplomacy.cession_proposals ?? []).some((p) => p.id === propId)
+      );
+      if (!skipStaleProposal) {
+        const isAnnex = e.mode === 'all';
+        const canAct =
+          isIncoming && Boolean(curUser.permissions.is_leader || curUser.permissions.is_vice_leader);
+        const countDesc = formatCessionCells(Number(e.cell_count ?? 0));
+        const msg = isRequest
+          ? isIncoming
+            ? isAnnex
+              ? `「${e.to_faction_name}」から全領土 ${countDesc}の割譲（併合）要求が届いています`
+              : `「${e.to_faction_name}」から領土 ${countDesc}の割譲要求が届いています`
+            : `「${e.from_faction_name}」へ${isAnnex ? '全領土' : '領土'}割譲要求が送信されました`
+          : isIncoming
+            ? isAnnex
+              ? `「${e.from_faction_name}」から全領土 ${countDesc}の割譲（併合）提案が届いています`
+              : `「${e.from_faction_name}」から領土 ${countDesc}の割譲提案が届いています`
+            : `「${e.to_faction_name}」へ${isAnnex ? '全領土' : '領土'}割譲提案が送信されました`;
+        const title = isRequest
+          ? isAnnex
+            ? '割譲要求（併合）'
+            : '割譲要求'
+          : isAnnex
+            ? '割譲提案（併合）'
+            : '割譲提案';
+        deps.pushNotification('cession', title, msg, 'info', {
+          pushTarget: isIncoming,
+          ...(replayCtx ? { seqOverride: replayCtx.seqOverride } : {}),
+          ...(canAct && propId > 0
+            ? { actionKind: 'cession_offer' as const, actionTargetId: propId }
+            : isIncoming
+              ? {}
+              : { sound: false, localOnly: true }),
+        });
+      }
+    }
+    const replayCtxAfterCession = deps.replayContextRef.current;
+    const cessionArrivedBeforeDip = Boolean(
+      replayCtxAfterCession &&
+        (replayCtxAfterCession.hasItemSeq
+          ? replayCtxAfterCession.seqOverride <=
+            (replayCtxAfterCession.diplomacySeqAtStart ?? replayCtxAfterCession.seqOverride)
+          : deps.replayItemQueuedAtRef.current <= replayCtxAfterCession.diplomacyFetchStartMs)
+    );
+    if (!replayCtxAfterCession || !cessionArrivedBeforeDip) {
+      deps.scheduleDiplomacyRefreshNow();
+    }
+    return true;
+  }
+
+  if (e.type === 'cession_accepted') {
+    const propId = Number(e.proposal_id ?? 0);
+    const curUser = deps.stateRef.current.user;
+    const fromFid = Number(e.from_faction_id ?? 0);
+    const toFid = Number(e.to_faction_id ?? 0);
+    const isAnnex = Boolean(e.is_annexation);
+    const transferredList = Array.isArray(e.transferred_member_uids)
+      ? (e.transferred_member_uids as unknown[]).map((v) => Number(v))
+      : [];
+    const isTransferredMe = Boolean(curUser && transferredList.includes(curUser.id));
+    // 所属の同期が先に完了したときは、移籍先の確認画面と要対応通知を残す。
+    const leavingAnnexedFaction = isTransferredMe && curUser?.faction_id === fromFid;
+    // 併合で消滅する勢力と戦争中だった（または侵攻対象指定していた）第三勢力メンバーの自動塗り設定を同期する
+    const wasAtWarWithAnnexed = Boolean(
+      isAnnex &&
+        fromFid > 0 &&
+        curUser &&
+        curUser.faction_id > 0 &&
+        (deps.stateRef.current.diplomacy.wars.some(
+          (w) =>
+            (w.faction_a === curUser.faction_id && w.faction_b === fromFid) ||
+            (w.faction_b === curUser.faction_id && w.faction_a === fromFid)
+        ) ||
+          curUser.auto_paint_strategy_faction_id === fromFid)
+    );
+    if (propId > 0) {
+      deps.invalidateCessionProposal?.(propId);
+      deps.markActionNotificationsRead('cession_offer', propId);
+      clearCessionConfirmByProposalId(deps, propId);
+    }
+    if (isAnnex && fromFid > 0) {
+      deps.invalidateCessionProposal?.(0, fromFid);
+    }
+    clearCessionPreviewIfMatched(
+      deps,
+      (curPreview) =>
+        (propId > 0 && curPreview.id === propId) ||
+        (isAnnex &&
+          fromFid > 0 &&
+          (curPreview.from_faction_id === fromFid || curPreview.to_faction_id === fromFid))
+    );
+    if (isAnnex && fromFid > 0) {
+      deps.markActionNotificationsRead('ceasefire_offer', fromFid);
+      for (const p of deps.stateRef.current.diplomacy.cession_proposals ?? []) {
+        if (p.id !== propId && (p.from_faction_id === fromFid || p.to_faction_id === fromFid)) {
+          deps.invalidateCessionProposal?.(p.id);
+          deps.markActionNotificationsRead('cession_offer', p.id);
+        }
+      }
+      deps.listFactionsGenRef.current += 1;
+      deps.stateRef.current = {
+        ...deps.stateRef.current,
+        factions: deps.stateRef.current.factions.filter((f) => f.id !== fromFid),
+      };
+      deps.setFactions((prev) => prev.filter((f) => f.id !== fromFid));
+      deps.setPinnedFactionId((prev) => (prev === fromFid ? 0 : prev));
+      deps.setPendingWar((prev) =>
+        prev && (leavingAnnexedFaction || prev.targetFactionId === fromFid) ? null : prev
+      );
+      deps.diplomacyGenRef.current += 1;
+      deps.stateRef.current = {
+        ...deps.stateRef.current,
+        diplomacy: filterDiplomacyWithoutFaction(deps.stateRef.current.diplomacy, fromFid),
+      };
+      deps.setDiplomacy((prev) => filterDiplomacyWithoutFaction(prev, fromFid));
+      clearCessionConfirmForFaction(deps, fromFid);
+      if (curUser) {
+        clearOutgoingJoinAndCooldown(deps, curUser, fromFid);
+      }
+    } else if (propId > 0) {
+      deps.diplomacyGenRef.current += 1;
+      deps.stateRef.current = {
+        ...deps.stateRef.current,
+        diplomacy: filterDiplomacyWithoutCessionProposal(deps.stateRef.current.diplomacy, propId),
+      };
+      deps.setDiplomacy((prev) => filterDiplomacyWithoutCessionProposal(prev, propId));
+    }
+    if (leavingAnnexedFaction) {
+      deps.markActionNotificationsRead('join_request');
+      deps.markActionNotificationsRead('ceasefire_offer');
+      deps.markActionNotificationsRead('cession_offer');
+    }
+    const isMyInvolved = Boolean(
+      curUser && (curUser.faction_id === fromFid || curUser.faction_id === toFid || isTransferredMe)
+    );
+    if (isMyInvolved && curUser && curUser.id !== Number(e.actor_user_id)) {
+      const title = isAnnex ? '併合成立' : '領土割譲成立';
+      const countDesc = formatCessionCells(Number(e.ceded_cells ?? 0));
+      const msg = isAnnex
+        ? `「${e.to_faction_name}」が「${e.from_faction_name}」の領土（${countDesc}）を割譲により併合し、メンバー ${Number(e.transferred_members ?? 0)} 人が移籍しました`
+        : `「${e.from_faction_name}」から「${e.to_faction_name}」へ領土 ${countDesc}が割譲されました`;
+      deps.pushNotification('cession', title, msg, 'success', { pushTarget: true });
+    }
+    clearCellMetaCache();
+    deps.setFactionRefreshSeq((n) => n + 1);
+    deps.scheduleDiplomacyRefreshNow();
+    deps.scheduleListFactions();
+    if (isMyInvolved || wasAtWarWithAnnexed) {
+      deps.scheduleUserRefresh();
+    }
+    deps.labelDirtyRef.current = true;
+    deps.requestRender();
+    return true;
+  }
+
+  if (e.type === 'cession_rejected' || e.type === 'cession_cancelled') {
+    const propId = Number(e.proposal_id ?? 0);
+    if (propId > 0) {
+      deps.invalidateCessionProposal?.(propId);
+      deps.markActionNotificationsRead('cession_offer', propId);
+      clearCessionPreviewIfMatched(deps, (curPreview) => curPreview.id === propId);
+      clearCessionConfirmByProposalId(deps, propId);
+      deps.diplomacyGenRef.current += 1;
+      deps.stateRef.current = {
+        ...deps.stateRef.current,
+        diplomacy: filterDiplomacyWithoutCessionProposal(deps.stateRef.current.diplomacy, propId),
+      };
+      deps.setDiplomacy((prev) => filterDiplomacyWithoutCessionProposal(prev, propId));
+    }
+    const curUser = deps.stateRef.current.user;
+    const fromFid = Number(e.from_faction_id ?? 0);
+    const toFid = Number(e.to_faction_id ?? 0);
+    const isRequest = e.direction === 'request';
+    const isAnnex = e.mode === 'all';
+    const isAutoCancelled = e.type === 'cession_cancelled' && Boolean(e.auto_cancelled);
+    const isMyParty = Boolean(
+      curUser && (curUser.faction_id === fromFid || curUser.faction_id === toFid)
+    );
+    const isOfficer = Boolean(
+      curUser && (curUser.permissions.is_leader || curUser.permissions.is_vice_leader)
+    );
+    if (isAutoCancelled) {
+      if (isMyParty && isOfficer) {
+        const kindLabel = isAnnex ? '全領土割譲（併合）' : '領土割譲';
+        const title = isRequest
+          ? isAnnex
+            ? '併合要求自動解消'
+            : '割譲要求自動解消'
+          : isAnnex
+            ? '併合提案自動解消'
+            : '割譲提案自動解消';
+        const msg = isRequest
+          ? `「${e.to_faction_name}」から「${e.from_faction_name}」への${kindLabel}要求は対象領土がすべて失われたため自動解消されました`
+          : `「${e.from_faction_name}」から「${e.to_faction_name}」への${kindLabel}提案は対象領土がすべて失われたため自動解消されました`;
+        deps.pushNotification('cession', title, msg, 'info', { pushTarget: true });
+      }
+    } else if (curUser && isMyParty && curUser.id !== Number(e.actor_user_id)) {
+      const isRejected = e.type === 'cession_rejected';
+      const title = isRequest
+        ? isRejected
+          ? '割譲要求却下'
+          : '割譲要求取り下げ'
+        : isRejected
+          ? '割譲却下'
+          : '割譲取り下げ';
+      const msg = isRequest
+        ? isRejected
+          ? `「${e.from_faction_name}」が「${e.to_faction_name}」からの割譲要求を却下しました`
+          : e.expired
+            ? `「${e.to_faction_name}」からの割譲要求は対象領土喪失のため取り消されました`
+            : `「${e.to_faction_name}」が「${e.from_faction_name}」への割譲要求を取り下げました`
+        : isRejected
+          ? `「${e.to_faction_name}」が「${e.from_faction_name}」からの割譲提案を却下しました`
+          : e.expired
+            ? `「${e.from_faction_name}」からの割譲提案は対象領土喪失のため取り消されました`
+            : `「${e.from_faction_name}」が「${e.to_faction_name}」への割譲提案を取り下げました`;
+      deps.pushNotification('cession', title, msg, 'info',
+        isRejected ? { pushTarget: true } : { pushTarget: false, localOnly: true });
+    }
+    deps.scheduleDiplomacyRefreshNow();
+    return true;
+  }
+
+  if (e.type === 'truce_expired') {
+    clearCellMetaCache();
+    const curUser = deps.stateRef.current.user;
+    const fa = Number(e.faction_a ?? 0);
+    const fb = Number(e.faction_b ?? 0);
+    if (curUser && (curUser.faction_id === fa || curUser.faction_id === fb)) {
+      if (e.resumed) {
+        const resumedMsg =
+          e.faction_a_name && e.faction_b_name
+            ? `「${e.faction_a_name}」と「${e.faction_b_name}」の停戦期間が終了し、同盟防衛のため交戦を開始しました`
+            : '停戦期間が終了し、同盟防衛のため交戦を開始しました';
+        deps.pushNotification('war', '同盟防衛', resumedMsg, 'war', { pushTarget: true });
+      } else {
+        const expMsg =
+          e.faction_a_name && e.faction_b_name
+            ? `「${e.faction_a_name}」と「${e.faction_b_name}」の停戦期間が終了しました`
+            : '停戦期間が終了しました';
+        deps.pushNotification('ceasefire', '停戦期間終了', expMsg, 'info', { pushTarget: true });
+      }
+    }
+    deps.scheduleJitteredDiplomacyRefresh();
+    if (
+      e.resumed &&
+      deps.stateRef.current.season.game_rules?.encirclement_capture_ticks === 0 &&
+      (deps.stateRef.current.season.cost_config?.encirclement_attack_discount_pct ?? 0) > 0
+    ) {
+      deps.refreshEncirclementTicks?.();
+    }
+    return true;
+  }
+
+  return false;
+}

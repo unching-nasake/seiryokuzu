@@ -1,0 +1,1136 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CELL_BYTES, GPU_SEA_FACTION_ID, packCellToRgba8ui } from '../shared/protocol';
+import { SharedBoardBuffers } from '../shared/sab';
+import {
+  drawAutoPaintDragPreview,
+  drawAutoPaintOverlay,
+  drawLayerHeatmapValues,
+  drawLogHighlightOverlay,
+  renderOverlayFrame,
+  type OverlayRenderParams,
+} from './overlayRenderer';
+import {
+  createSiegeClusterCacheStats,
+  diffEncirclementTransitions,
+  getCachedActiveSiegeClusters,
+  getCachedSiegeClusters,
+  resetSiegeClusterGeometryCache,
+  resolveVisibleOngoingSiege,
+  type SiegeClusterVisibilityCache,
+} from './siegeEffects';
+
+function createBuffers(boardSize: number, seq: number): SharedBoardBuffers {
+  const total = boardSize * boardSize;
+  const rawCellsBuffer = new ArrayBuffer(total * CELL_BYTES);
+  const gpuTexBuffer = new ArrayBuffer(total * 4);
+  const ctrl = new Int32Array(new ArrayBuffer(16));
+  ctrl[0] = seq;
+  return {
+    boardWidth: boardSize, boardHeight: boardSize,
+    sabEnabled: true,
+    rawCellsBuffer,
+    gpuTexBuffer,
+    rawCells: new Uint8Array(rawCellsBuffer),
+    gpuTex: new Uint8Array(gpuTexBuffer),
+    ctrl,
+  };
+}
+
+function createMockCtx(pattern?: CanvasPattern | null) {
+  const strokeCalls: Array<{ strokeStyle: string | CanvasGradient | CanvasPattern; lineWidth: number }> = [];
+  const strokeRectCalls: Array<{
+    args: [number, number, number, number];
+    strokeStyle: string | CanvasGradient | CanvasPattern;
+    lineWidth: number;
+  }> = [];
+  const fillRectCalls: Array<{
+    args: [number, number, number, number];
+    fillStyle: string | CanvasGradient | CanvasPattern;
+    globalAlpha: number;
+  }> = [];
+
+  const ctx = {
+    clearRect: vi.fn(),
+    strokeText: vi.fn(),
+    fillText: vi.fn(),
+    save: vi.fn(),
+    restore: vi.fn(),
+    beginPath: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    setLineDash: vi.fn(),
+    createPattern: vi.fn(() => pattern ?? null),
+    fillRect: vi.fn(function (this: typeof ctx, x: number, y: number, w: number, h: number) {
+      fillRectCalls.push({
+        args: [x, y, w, h],
+        fillStyle: this.fillStyle,
+        globalAlpha: this.globalAlpha,
+      });
+    }),
+    stroke: vi.fn(function (this: typeof ctx) {
+      strokeCalls.push({
+        strokeStyle: this.strokeStyle,
+        lineWidth: this.lineWidth,
+      });
+    }),
+    strokeRect: vi.fn(function (this: typeof ctx, x: number, y: number, w: number, h: number) {
+      strokeRectCalls.push({
+        args: [x, y, w, h],
+        strokeStyle: this.strokeStyle,
+        lineWidth: this.lineWidth,
+      });
+    }),
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    lineJoin: 'miter',
+    lineCap: 'butt',
+    font: '',
+    lineWidth: 1,
+    globalAlpha: 1,
+    strokeStyle: '' as string | CanvasGradient | CanvasPattern,
+    fillStyle: '' as string | CanvasGradient | CanvasPattern,
+  };
+
+  return {
+    ctx: ctx as unknown as CanvasRenderingContext2D,
+    strokeCalls,
+    strokeRectCalls,
+    fillRectCalls,
+  };
+}
+
+describe('renderOverlayFrame', () => {
+  it('同盟モードでは加盟勢力の同盟名だけを描画し、タイムラプスでは勢力名を優先する', () => {
+    const { ctx } = createMockCtx();
+    const canvas = { width: 800, height: 600 } as HTMLCanvasElement;
+    Object.assign(ctx, { canvas, setTransform: vi.fn(), arc: vi.fn(), measureText: () => ({ width: 60 }) });
+    const faction = {
+      color_id: 1, leader_user_id: 1, leader_name: '代表', initial_core_used: 0,
+      territory_count: 400, core_count: 0, member_count: 1,
+    };
+    const params: OverlayRenderParams = {
+      canvas, ctx, dpr: 1, cssW: 800, cssH: 600,
+      cam: { cx: 50, cy: 50, zoom: 8 }, boardWidth: 100, boardHeight: 100,
+      overlayMode: 5, timelapseMode: false, showFactionNames: true,
+      factionLabels: [1, 2].map(factionId => ({
+        factionId, centerX: factionId === 1 ? 25 : 75, centerY: 50,
+        cellCount: 400, spanW: 20, spanH: 20, isPrimary: true,
+      })),
+      factionMap: new Map([
+        [1, { ...faction, id: 1, name: '加盟勢力' }],
+        [2, { ...faction, id: 2, name: '未加盟勢力' }],
+      ]),
+      allianceLabels: new Map([[1, '同盟名']]),
+      timelapseFactionMap: new Map([[1, { id: 1, name: '当時の勢力名', color_id: 1 }]]),
+      user: null, actionMode: 0, selectedColorId: 0, paintColorId: null, pinnedFactionId: 0,
+      showAutoPaintTargets: false, autoPaintEditActive: false, autoPaintDraft: null,
+      autoPaintBrushColor: null, autoPaintSelectedRectIndex: null,
+      autoPaintRectTransform: null, autoPaintRectDrag: null,
+      multiSelectActive: false, multiSelectCells: new Map(), multiSelectPlan: null,
+      multiSelectCurrentCell: null, multiSelectRectDrag: null,
+      highlightedLogCells: null, reducedMotion: true, buffers: null,
+      fxList: [], now: 0, labelDirty: true,
+      cache: {
+        lastCx: 0, lastCy: 0, lastZoom: 0, lastW: 0, lastH: 0,
+        hadActiveFx: false, hadLogHighlight: false, labelWidthCache: new Map(),
+      },
+    };
+    const fillText = vi.mocked(ctx.fillText);
+    renderOverlayFrame(params);
+    expect(fillText.mock.calls.map(([name]) => name)).toEqual(['同盟名']);
+
+    fillText.mockClear();
+    renderOverlayFrame({ ...params, timelapseMode: true });
+    expect(fillText.mock.calls.map(([name]) => name).sort()).toEqual(['当時の勢力名', '未加盟勢力']);
+
+    const pulse = { ...params, labelDirty: false, reducedMotion: false, highlightedLogCells: [[1, 1] as [number, number]] };
+    renderOverlayFrame({ ...pulse, now: 100 });
+    fillText.mockClear();
+    renderOverlayFrame({ ...pulse, now: 116 });
+    expect(fillText).not.toHaveBeenCalled();
+    renderOverlayFrame({ ...pulse, now: 150 });
+    expect(fillText).toHaveBeenCalled();
+  });
+
+  it('timelapseMode ではライブ盤面の包囲・陥落一時演出を描画せず破棄する', () => {
+    const { ctx } = createMockCtx();
+    const canvas = { width: 400, height: 300 } as HTMLCanvasElement;
+    Object.assign(ctx, { canvas, setTransform: vi.fn(), arc: vi.fn(), measureText: () => ({ width: 60 }) });
+    const siegeFx = [
+      {
+        kind: 'collapse' as const,
+        startedAt: 1000,
+        durationMs: 1400,
+        spans: [[10, 10, 11] as [number, number, number]],
+        minX: 10,
+        minY: 10,
+        maxX: 11,
+        maxY: 10,
+        centerX: 11,
+        centerY: 10.5,
+        radiusCells: 2,
+        color: '#ef4444',
+        accentColor: '#fecaca',
+        label: '包囲陥落 -2',
+        isVictim: true,
+        seed: 1,
+      },
+    ];
+    const baseParams: OverlayRenderParams = {
+      canvas, ctx, dpr: 1, cssW: 400, cssH: 300,
+      cam: { cx: 11, cy: 10.5, zoom: 16 }, boardWidth: 32, boardHeight: 32,
+      overlayMode: 0, timelapseMode: true, showFactionNames: false,
+      factionLabels: [], factionMap: new Map(), allianceLabels: undefined,
+      timelapseFactionMap: new Map(), user: null, actionMode: 0, selectedColorId: 0,
+      paintColorId: null, pinnedFactionId: 0, showAutoPaintTargets: false,
+      autoPaintEditActive: false, autoPaintDraft: null, autoPaintBrushColor: null,
+      autoPaintSelectedRectIndex: null, autoPaintRectTransform: null, autoPaintRectDrag: null,
+      multiSelectActive: false, multiSelectCells: new Map(), multiSelectPlan: null,
+      multiSelectCurrentCell: null, multiSelectRectDrag: null,
+      highlightedLogCells: null, reducedMotion: false, buffers: null,
+      fxList: [], siegeFxList: siegeFx, now: 1200, labelDirty: true,
+      cache: {
+        lastCx: 0, lastCy: 0, lastZoom: 0, lastW: 0, lastH: 0,
+        hadActiveFx: false, hadActiveSiegeFx: false, hadLogHighlight: false,
+        labelWidthCache: new Map(),
+      },
+    };
+    const fillText = vi.mocked(ctx.fillText);
+    const tlRes = renderOverlayFrame(baseParams);
+    expect(tlRes.nextSiegeFxList).toEqual([]);
+    expect(fillText).not.toHaveBeenCalled();
+
+    // ライブ復帰後の新規イベントのみ描画される
+    const liveRes = renderOverlayFrame({
+      ...baseParams,
+      timelapseMode: false,
+      siegeFxList: [{ ...siegeFx[0], label: '包囲陥落! +3' }],
+      now: 1250,
+    });
+    expect(liveRes.nextSiegeFxList).toHaveLength(1);
+    expect(fillText.mock.calls.map(([t]) => t)).toContain('包囲陥落! +3');
+  });
+});
+
+describe('drawLayerHeatmapValues', () => {
+  it('整合スナップショットが読めた場合は方式3Aの色ID(bit6=0含む)でも可視範囲の層数を描画し海・無所属を除外して false を返す', () => {
+    const buf = createBuffers(8, 2);
+    // (4,4): colorId=5 (bit6=0), layers=3, fid=5 の陸地セル
+    const cellIdx = 4 * 8 + 4;
+    const rawOff = cellIdx * CELL_BYTES;
+    buf.rawCells[rawOff] = 1; // land
+    buf.rawCells[rawOff + 1] = 5; // colorId (0..63)
+    buf.rawCells[rawOff + 2] = 3; // layers = 3
+    buf.rawCells[rawOff + 4] = 5; // fid = 5
+    packCellToRgba8ui(buf.rawCells, cellIdx, buf.gpuTex);
+
+    // (4,5): 16層超の高層セル (layers=30) も rawCells から実数値そのまま描画されること
+    const highIdx = 5 * 8 + 4;
+    const highRawOff = highIdx * CELL_BYTES;
+    buf.rawCells[highRawOff] = 1;
+    buf.rawCells[highRawOff + 1] = 8;
+    buf.rawCells[highRawOff + 2] = 30;
+    buf.rawCells[highRawOff + 4] = 5;
+    packCellToRgba8ui(buf.rawCells, highIdx, buf.gpuTex, 10, 30);
+
+    // (3,4): 海マス (terrain=0) は layers / factionId にゴミが入っていても描画されないこと
+    const seaRawOff = (4 * 8 + 3) * CELL_BYTES;
+    buf.rawCells[seaRawOff] = 0; // sea
+    buf.rawCells[seaRawOff + 2] = 4;
+    buf.rawCells[seaRawOff + 4] = GPU_SEA_FACTION_ID & 0xff;
+    buf.rawCells[seaRawOff + 5] = GPU_SEA_FACTION_ID >> 8;
+
+    // (5,4): 無所属陸地 (fid=0) は描画されないこと
+    const neutralRawOff = (4 * 8 + 5) * CELL_BYTES;
+    buf.rawCells[neutralRawOff] = 1;
+    buf.rawCells[neutralRawOff + 2] = 2;
+    buf.rawCells[neutralRawOff + 4] = 0;
+    buf.rawCells[neutralRawOff + 5] = 0;
+
+    const { ctx } = createMockCtx();
+    const retry = drawLayerHeatmapValues(
+      ctx,
+      { cx: 4, cy: 4, zoom: 20 },
+      200,
+      200,
+      buf
+    );
+
+    expect(retry).toBe(false);
+    expect(ctx.strokeText).toHaveBeenCalledTimes(2);
+    expect(ctx.fillText).toHaveBeenCalledTimes(2);
+    const rendered = (ctx.fillText as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]);
+    expect(rendered).toEqual(['3', '30']);
+    expect(ctx.clearRect).not.toHaveBeenCalled();
+  });
+
+  it('SeqLock 競合時は他オーバーレイを守るため clearRect を呼ばずリトライ要求(true)のみ返す', () => {
+    const buf = createBuffers(8, 1); // 奇数: 書き込み中
+    const off = (4 * 8 + 4) * CELL_BYTES;
+    buf.rawCells[off] = 1;
+    buf.rawCells[off + 2] = 4;
+    buf.rawCells[off + 4] = 2;
+
+    const { ctx } = createMockCtx();
+    const retry = drawLayerHeatmapValues(
+      ctx,
+      { cx: 4, cy: 4, zoom: 20 },
+      200,
+      200,
+      buf
+    );
+
+    expect(retry).toBe(true);
+    expect(ctx.clearRect).not.toHaveBeenCalled();
+    expect(ctx.strokeText).not.toHaveBeenCalled();
+    expect(ctx.fillText).not.toHaveBeenCalled();
+  });
+});
+
+describe('drawLogHighlightOverlay', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('途切れた隣接行と画面端でも露出した境界だけを描く', () => {
+    const { ctx } = createMockCtx();
+    drawLogHighlightOverlay(ctx, { cx: 4, cy: 4, zoom: 10 }, 80, 80, 8, null,
+      [[0, 0, 7], [1, 0, 1], [1, 3, 4], [1, 6, 7]], 0, true, 'default');
+    expect(ctx.moveTo).toHaveBeenCalledWith(20, 10);
+    expect(ctx.lineTo).toHaveBeenCalledWith(30, 10);
+    expect(ctx.moveTo).toHaveBeenCalledWith(50, 10);
+    expect(ctx.lineTo).toHaveBeenCalledWith(60, 10);
+    expect(ctx.lineTo).toHaveBeenCalledTimes(14);
+  });
+
+  it('spans入力＋defaultトーンでシアン半透明塗りと暗色下地付き発光輪郭線を描画する', () => {
+    const { ctx, fillRectCalls, strokeCalls } = createMockCtx();
+    drawLogHighlightOverlay(
+      ctx,
+      { cx: 5, cy: 5, zoom: 10 },
+      200,
+      200,
+      16,
+      null,
+      [[4, 4, 5]],
+      0,
+      true,
+      'default'
+    );
+
+    expect(fillRectCalls).toHaveLength(1);
+    expect(fillRectCalls[0]?.fillStyle).toBe('#38bdf8');
+    expect(fillRectCalls[0]?.globalAlpha).toBeCloseTo(0.34 + 0.65 * 0.16, 4);
+    expect(ctx.globalAlpha).toBe(1);
+    expect(strokeCalls).toHaveLength(2);
+    expect(strokeCalls[0]?.strokeStyle).toBe('rgba(9, 14, 26, 0.82)');
+    expect(strokeCalls[1]?.strokeStyle).toContain('rgba(253, 224, 71');
+    expect(strokeCalls[0]!.lineWidth).toBeGreaterThan(strokeCalls[1]!.lineWidth);
+  });
+
+  it('広域ズームアウト時(zoom < 3)は暗色下地＋破線バウンディングボックス枠を描画する', () => {
+    const { ctx, fillRectCalls, strokeRectCalls } = createMockCtx();
+    drawLogHighlightOverlay(
+      ctx,
+      { cx: 5, cy: 5, zoom: 2 },
+      200,
+      200,
+      16,
+      [[4, 4]],
+      null,
+      0,
+      true,
+      'danger'
+    );
+
+    expect(fillRectCalls).toHaveLength(1);
+    expect(fillRectCalls[0]?.fillStyle).toBe('#ef4444');
+    expect(ctx.setLineDash).toHaveBeenCalledWith([6, 4]);
+    expect(ctx.setLineDash).toHaveBeenCalledWith([]);
+    expect(strokeRectCalls).toHaveLength(2);
+    expect(strokeRectCalls[0]).toMatchObject({
+      strokeStyle: 'rgba(9, 14, 26, 0.82)',
+      lineWidth: 4.2,
+    });
+    expect(strokeRectCalls[1]).toMatchObject({
+      strokeStyle: '#f87171',
+      lineWidth: 2.2,
+    });
+  });
+
+  it('空配列または盤面範囲外座標のみの場合は描画せず終了する', () => {
+    const { ctx, fillRectCalls, strokeCalls, strokeRectCalls } = createMockCtx();
+    drawLogHighlightOverlay(
+      ctx,
+      { cx: 5, cy: 5, zoom: 10 },
+      200,
+      200,
+      16,
+      [
+        [-1, 2],
+        [16, 3],
+      ],
+      [],
+      0,
+      true,
+      'danger'
+    );
+
+    expect(fillRectCalls).toHaveLength(0);
+    expect(strokeCalls).toHaveLength(0);
+    expect(strokeRectCalls).toHaveLength(0);
+  });
+
+  it('cells入力＋dangerトーンでスパン集約・赤塗り・白斜線ハッチング・暗色下地付き輪郭線を描画する', () => {
+    const fakeHatch = { kind: 'hatch' } as unknown as CanvasPattern;
+    const fakeTileCtx = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 0,
+      fillRect: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+    };
+    const fakeTile = {
+      width: 0,
+      height: 0,
+      getContext: vi.fn(() => fakeTileCtx),
+    };
+    vi.stubGlobal('document', {
+      createElement: vi.fn(() => fakeTile),
+    });
+
+    const { ctx, fillRectCalls, strokeCalls } = createMockCtx(fakeHatch);
+    drawLogHighlightOverlay(
+      ctx,
+      { cx: 5, cy: 5, zoom: 10 },
+      200,
+      200,
+      16,
+      [
+        [4, 4],
+        [5, 4],
+      ],
+      null,
+      0,
+      true,
+      'danger'
+    );
+
+    // 連続2マスが1スパンに集約されるため、ベース塗り1回＋斜線ハッチング1回の計2回になる
+    expect(fillRectCalls).toHaveLength(2);
+    expect(fillRectCalls[0]?.fillStyle).toBe('#ef4444');
+    expect(fillRectCalls[1]?.fillStyle).toBe(fakeHatch);
+    expect(fillRectCalls[1]?.globalAlpha).toBe(1);
+    expect(strokeCalls).toHaveLength(2);
+    expect(strokeCalls[0]?.strokeStyle).toBe('rgba(9, 14, 26, 0.82)');
+    expect(strokeCalls[1]?.strokeStyle).toContain('rgba(253, 224, 71');
+  });
+
+  it('異なるCanvasRenderingContext2D間で斜線パターンキャッシュを共有しない', () => {
+    const fakeHatch = { kind: 'hatch' } as unknown as CanvasPattern;
+    const fakeTileCtx = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 0,
+      fillRect: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+    };
+    const fakeTile = {
+      width: 0,
+      height: 0,
+      getContext: vi.fn(() => fakeTileCtx),
+    };
+    vi.stubGlobal('document', {
+      createElement: vi.fn(() => fakeTile),
+    });
+
+    const first = createMockCtx(fakeHatch);
+    drawLogHighlightOverlay(
+      first.ctx,
+      { cx: 5, cy: 5, zoom: 10 },
+      200,
+      200,
+      16,
+      null,
+      [[4, 4, 5]],
+      0,
+      true,
+      'default'
+    );
+    expect(first.fillRectCalls).toHaveLength(2);
+    expect(first.fillRectCalls[1]?.fillStyle).toBe(fakeHatch);
+
+    vi.unstubAllGlobals();
+    const second = createMockCtx();
+    drawLogHighlightOverlay(
+      second.ctx,
+      { cx: 5, cy: 5, zoom: 10 },
+      200,
+      200,
+      16,
+      null,
+      [[4, 4, 5]],
+      0,
+      true,
+      'default'
+    );
+    expect(second.fillRectCalls).toHaveLength(1);
+    expect(second.fillRectCalls[0]?.fillStyle).toBe('#38bdf8');
+  });
+});
+
+describe('drawAutoPaintDragPreview', () => {
+  it('盤面外のみのドラッグ座標ではプレビューを描画しない', () => {
+    const { ctx, fillRectCalls, strokeRectCalls } = createMockCtx();
+    drawAutoPaintDragPreview(
+      ctx,
+      { cx: 4, cy: 4, zoom: 10 },
+      200,
+      200,
+      { active: true, kind: 'capture', startX: -5, startY: -5, curX: -1, curY: -1 },
+      null,
+      null,
+      null,
+      1,
+      8
+    );
+    expect(fillRectCalls).toHaveLength(0);
+    expect(strokeRectCalls).toHaveLength(0);
+  });
+
+  it('キャプチャプレビューで boardSize 不一致時は走査せず、一致時は同一 seq でキャッシュを使い seq 更新で再集計する', () => {
+    const buf = createBuffers(8, 2);
+    const setOwned = (x: number, y: number, fid: number) => {
+      const off = (y * 8 + x) * CELL_BYTES;
+      buf.rawCells[off] = 1;
+      buf.rawCells[off + 4] = fid & 0xff;
+      buf.rawCells[off + 5] = (fid >> 8) & 0xff;
+    };
+    setOwned(1, 1, 3);
+    setOwned(2, 1, 3);
+
+    // boardSize 不一致時はカウントせずラベルに自領土数が出ない
+    const mismatch = createMockCtx();
+    drawAutoPaintDragPreview(
+      mismatch.ctx,
+      { cx: 4, cy: 4, zoom: 10 },
+      200,
+      200,
+      { active: true, kind: 'capture', startX: 0, startY: 0, curX: 3, curY: 3 },
+      null,
+      null,
+      buf,
+      3,
+      16
+    );
+    expect((mismatch.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toBe(
+      'キャプチャ 4×4'
+    );
+
+    // 初回集計: 2マス
+    const first = createMockCtx();
+    drawAutoPaintDragPreview(
+      first.ctx,
+      { cx: 4, cy: 4, zoom: 10 },
+      200,
+      200,
+      { active: true, kind: 'capture', startX: 0, startY: 0, curX: 3, curY: 3 },
+      null,
+      null,
+      buf,
+      3,
+      8
+    );
+    expect((first.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toBe(
+      'キャプチャ 4×4 (自領土 2マス)'
+    );
+
+    // rawCells を増やしても seq が同じならキャッシュ値(2マス)が返る
+    setOwned(3, 1, 3);
+    const cached = createMockCtx();
+    drawAutoPaintDragPreview(
+      cached.ctx,
+      { cx: 4, cy: 4, zoom: 10 },
+      200,
+      200,
+      { active: true, kind: 'capture', startX: 0, startY: 0, curX: 3, curY: 3 },
+      null,
+      null,
+      buf,
+      3,
+      8
+    );
+    expect((cached.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toBe(
+      'キャプチャ 4×4 (自領土 2マス)'
+    );
+
+    // seq 更新後は再集計され 3マスになる
+    buf.ctrl![0] = 4;
+    const refreshed = createMockCtx();
+    drawAutoPaintDragPreview(
+      refreshed.ctx,
+      { cx: 4, cy: 4, zoom: 10 },
+      200,
+      200,
+      { active: true, kind: 'capture', startX: 0, startY: 0, curX: 3, curY: 3 },
+      null,
+      null,
+      buf,
+      3,
+      8
+    );
+    expect((refreshed.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toBe(
+      'キャプチャ 4×4 (自領土 3マス)'
+    );
+  });
+
+  it('広域(50,000マス超)のキャプチャプレビュー時は集計省略ラベルを表示する', () => {
+    const { ctx } = createMockCtx();
+    drawAutoPaintDragPreview(
+      ctx,
+      { cx: 200, cy: 200, zoom: 1 },
+      400,
+      400,
+      { active: true, kind: 'capture', startX: 0, startY: 0, curX: 299, curY: 299 },
+      null,
+      null,
+      null,
+      1,
+      512
+    );
+    expect((ctx.fillText as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toBe(
+      'キャプチャ 300×300 (広域のため集計省略)'
+    );
+  });
+});
+
+describe('drawAutoPaintOverlay', () => {
+  it('選択中矩形の四隅リサイズハンドルは showResizeHandles=true の時のみ描画する', () => {
+    const targets = {
+      rects: [{ x1: 2, y1: 2, x2: 5, y2: 5 }],
+      cells: [],
+    };
+
+    const withHandles = createMockCtx();
+    drawAutoPaintOverlay(
+      withHandles.ctx,
+      { cx: 4, cy: 4, zoom: 10 },
+      200,
+      200,
+      targets,
+      true,
+      false,
+      null,
+      0,
+      true
+    );
+    const whiteHandlesOn = withHandles.fillRectCalls.filter(
+      (c) => c.fillStyle === '#ffffff' && c.args[2] === 8 && c.args[3] === 8
+    );
+    expect(whiteHandlesOn).toHaveLength(4);
+    expect(withHandles.strokeRectCalls.some((c) => c.strokeStyle === '#facc15')).toBe(true);
+
+    const withoutHandles = createMockCtx();
+    drawAutoPaintOverlay(
+      withoutHandles.ctx,
+      { cx: 4, cy: 4, zoom: 10 },
+      200,
+      200,
+      targets,
+      true,
+      false,
+      null,
+      0,
+      false
+    );
+    const whiteHandlesOff = withoutHandles.fillRectCalls.filter(
+      (c) => c.fillStyle === '#ffffff' && c.args[2] === 8 && c.args[3] === 8
+    );
+    expect(whiteHandlesOff).toHaveLength(0);
+    expect(withoutHandles.strokeRectCalls.some((c) => c.strokeStyle === '#facc15')).toBe(true);
+  });
+
+  it('非正方形盤面 (1000×500) のログハイライトで y>=500 の範囲外セルを除外する', () => {
+    const { ctx, fillRectCalls, strokeCalls, strokeRectCalls } = createMockCtx();
+    drawLogHighlightOverlay(
+      ctx,
+      { cx: 500, cy: 250, zoom: 10 },
+      400,
+      400,
+      1000,
+      [
+        [100, 500],
+        [100, 750],
+      ],
+      null,
+      0,
+      true,
+      'default',
+      500
+    );
+
+    expect(fillRectCalls).toHaveLength(0);
+    expect(strokeCalls).toHaveLength(0);
+    expect(strokeRectCalls).toHaveLength(0);
+  });
+
+  it('層数表示はWebGL確定済みSAB世代と不一致または保留中のとき描画せず再試行を要求する', () => {
+    const rawCells = new Uint8Array(4 * 4 * 8);
+    // (1, 1): land, layers=5, faction=1
+    const off = (1 * 4 + 1) * 8;
+    rawCells[off] = 1;
+    rawCells[off + 2] = 5;
+    rawCells[off + 4] = 1;
+    const ctrl = new Int32Array(2);
+    Atomics.store(ctrl, 0, 4);
+    const buf = {
+      boardWidth: 4,
+      boardHeight: 4,
+      sabEnabled: true,
+      rawCellsBuffer: rawCells.buffer,
+      gpuTexBuffer: new ArrayBuffer(4 * 4 * 4),
+      rawCells,
+      gpuTex: new Uint8Array(4 * 4 * 4),
+      ctrl,
+    };
+
+    const mismatch = createMockCtx();
+    // WebGL は世代 2 のまま、SAB は世代 4 → 描画せず retry
+    expect(drawLayerHeatmapValues(mismatch.ctx, { cx: 1.5, cy: 1.5, zoom: 32 }, 200, 200, buf, 2, false)).toBe(true);
+    expect(mismatch.ctx.fillText).not.toHaveBeenCalled();
+
+    // 保留アップロード中 → 世代一致でも描画せず retry
+    const pending = createMockCtx();
+    expect(drawLayerHeatmapValues(pending.ctx, { cx: 1.5, cy: 1.5, zoom: 32 }, 200, 200, buf, 4, true)).toBe(true);
+    expect(pending.ctx.fillText).not.toHaveBeenCalled();
+
+    // 確定世代が一致すれば描画して retry なし
+    const matched = createMockCtx();
+    expect(drawLayerHeatmapValues(matched.ctx, { cx: 1.5, cy: 1.5, zoom: 32 }, 200, 200, buf, 4, false)).toBe(false);
+    expect(matched.ctx.fillText).toHaveBeenCalled();
+  });
+
+  it('キャプチャ範囲の自領土件数は検証済みseqでキャッシュし、読取直後に進んだseqへ古い件数を紐づけない', () => {
+    const rawCells = new Uint8Array(4 * 4 * 8);
+    // 初期状態 (seq=2): (0,0) の1マスだけ自領土 (faction=1)
+    rawCells[0] = 1;
+    rawCells[4] = 1;
+    const ctrl = new Int32Array(2);
+    Atomics.store(ctrl, 0, 2);
+    const buf = {
+      boardWidth: 4,
+      boardHeight: 4,
+      sabEnabled: true,
+      rawCellsBuffer: rawCells.buffer,
+      gpuTexBuffer: new ArrayBuffer(4 * 4 * 4),
+      rawCells,
+      gpuTex: new Uint8Array(4 * 4 * 4),
+      ctrl,
+      terrainRev: 0,
+      fallbackRev: 0,
+    };
+    const drag = { active: true, kind: 'capture' as const, startX: 0, startY: 0, curX: 1, curY: 1 };
+
+    // sabTrySnapshotReadWithSeq の終端検証 (Atomics.add) の直後に別スレッドが seq=4 へ更新した状況を再現
+    const origAdd = Atomics.add;
+    let simulatedRace = false;
+    const addSpy = vi.spyOn(Atomics, 'add').mockImplementation((arr, idx, val) => {
+      const prev = origAdd(arr, idx, val);
+      if (!simulatedRace && (arr as unknown) === ctrl && idx === 0 && (val as unknown) === 0) {
+        simulatedRace = true;
+        // (1,0) も自領土になり seq=4 へ進む
+        rawCells[8] = 1;
+        rawCells[12] = 1;
+        Atomics.store(ctrl, 0, 4);
+      }
+      return prev;
+    });
+
+    try {
+      const first = createMockCtx();
+      drawAutoPaintDragPreview(first.ctx, { cx: 1, cy: 1, zoom: 20 }, 200, 200, drag, null, null, buf, 1, 4, 4);
+      expect(first.ctx.fillText).toHaveBeenCalledWith(expect.stringContaining('自領土 1マス'), expect.any(Number), expect.any(Number));
+
+      // 次回描画 (seq=4) では古い件数 (1マス) が seq=4 に誤キャッシュされておらず 2マスへ更新される
+      const second = createMockCtx();
+      drawAutoPaintDragPreview(second.ctx, { cx: 1, cy: 1, zoom: 20 }, 200, 200, drag, null, null, buf, 1, 4, 4);
+      expect(second.ctx.fillText).toHaveBeenCalledWith(expect.stringContaining('自領土 2マス'), expect.any(Number), expect.any(Number));
+    } finally {
+      addSpy.mockRestore();
+    }
+  });
+
+  it('上限いっぱいの同一座標矩形を上書き・統合するプレビューでは上限超過と表示しない', () => {
+    // 1) 新規ドラッグで既存の 50,000 マス矩形と同一座標をなぞる（色だけ変更するケース）
+    const fullDraft = {
+      enabled: true,
+      mode: 'targeted' as const,
+      targets: {
+        rects: [{ x1: 0, y1: 0, x2: 249, y2: 199, color_id: 1 }],
+        cells: [],
+      },
+    } as unknown as Parameters<typeof drawAutoPaintDragPreview>[5];
+    const dragSame = { active: true, kind: 'rect' as const, startX: 0, startY: 0, curX: 249, curY: 199 };
+    const sameMock = createMockCtx();
+    drawAutoPaintDragPreview(
+      sameMock.ctx,
+      { cx: 125, cy: 100, zoom: 1 },
+      400,
+      300,
+      dragSame,
+      fullDraft,
+      2,
+      null,
+      1,
+      300,
+      300
+    );
+    expect(sameMock.strokeRectCalls.some((c) => c.strokeStyle === '#ef4444')).toBe(false);
+    expect(sameMock.ctx.fillText).not.toHaveBeenCalledWith(
+      expect.stringContaining('上限超過'),
+      expect.any(Number),
+      expect.any(Number)
+    );
+
+    // 2) 変形プレビューで別矩形と同一座標に重なって統合される場合は二重加算しない
+    const mergeTargets = {
+      rects: [
+        { x1: 0, y1: 0, x2: 199, y2: 199, color_id: 1 }, // 40,000
+        { x1: 200, y1: 0, x2: 299, y2: 99, color_id: 2 }, // 10,000
+      ],
+      cells: [],
+    };
+    const transformMock = createMockCtx();
+    drawAutoPaintOverlay(
+      transformMock.ctx,
+      { cx: 150, cy: 100, zoom: 1 },
+      400,
+      300,
+      mergeTargets,
+      true,
+      false,
+      {
+        active: true,
+        rectIndex: 1,
+        mode: 'move',
+        curRect: { x1: 0, y1: 0, x2: 199, y2: 199, color_id: 2 },
+      },
+      1,
+      true
+    );
+    expect(transformMock.strokeRectCalls.some((c) => c.strokeStyle === '#ef4444')).toBe(false);
+  });
+
+  it('タイムラプス表示中は既存の単発波紋を描画せず nextFxList から除去する', () => {
+    const { ctx } = createMockCtx();
+    const canvas = { width: 400, height: 300 } as HTMLCanvasElement;
+    Object.assign(ctx, {
+      canvas,
+      setTransform: vi.fn(),
+      measureText: () => ({ width: 20 }),
+      arc: vi.fn(),
+    });
+    const res = renderOverlayFrame({
+      canvas,
+      ctx,
+      dpr: 1,
+      cssW: 400,
+      cssH: 300,
+      cam: { cx: 8, cy: 8, zoom: 16 },
+      boardWidth: 16,
+      boardHeight: 16,
+      overlayMode: 0,
+      timelapseMode: true,
+      showFactionNames: false,
+      factionLabels: [],
+      factionMap: new Map(),
+      allianceLabels: new Map(),
+      timelapseFactionMap: new Map(),
+      user: null,
+      actionMode: 0,
+      selectedColorId: 0,
+      paintColorId: null,
+      pinnedFactionId: 0,
+      showAutoPaintTargets: false,
+      autoPaintEditActive: false,
+      autoPaintDraft: null,
+      autoPaintBrushColor: null,
+      autoPaintSelectedRectIndex: null,
+      autoPaintRectTransform: null,
+      autoPaintRectDrag: null,
+      multiSelectActive: false,
+      multiSelectCells: new Map(),
+      multiSelectPlan: null,
+      multiSelectRectDrag: null,
+      multiSelectCurrentCell: null,
+      highlightedLogCells: null,
+      labelDirty: false,
+      fxList: [{ x: 4, y: 4, text: '-5 AP', color: '#fde047', startedAt: 100 }],
+      now: 200,
+      buffers: null,
+      timelapseRawCells: null,
+      reducedMotion: false,
+      cache: {
+        lastCx: 8,
+        lastCy: 8,
+        lastZoom: 16,
+        lastW: 400,
+        lastH: 300,
+        hadActiveFx: true,
+        hadLogHighlight: false,
+        labelWidthCache: new Map(),
+      },
+    });
+    expect(res.nextFxList).toEqual([]);
+    expect(ctx.fillText).not.toHaveBeenCalled();
+  });
+
+  it('画面外の包囲だけでは可視判定と描画を止め、パンで再開・離脱や解除で消去する', () => {
+    resetSiegeClusterGeometryCache();
+    const visCache: SiegeClusterVisibilityCache = {
+      camCx: Number.NaN,
+      camCy: Number.NaN,
+      camZoom: Number.NaN,
+      cssW: 0,
+      cssH: 0,
+      encVersion: -1,
+      boardWidth: 0,
+      boardHeight: 0,
+      captureTicks: -1,
+      hasTickSiege: false,
+      mapRef: null,
+      visible: false,
+    };
+    const ticksMap = new Map<number, { ownerFactionId: number; ticks: number }>();
+    // 盤面右下 (x=90..92, y=90..92) に包囲クラスタを配置
+    for (let y = 90; y <= 92; y++) {
+      for (let x = 90; x <= 92; x++) {
+        ticksMap.set(y * 128 + x, { ownerFactionId: 2, ticks: 1 });
+      }
+    }
+    const offCam = { cx: 10, cy: 10, zoom: 10 };
+    const onCam = { cx: 91, cy: 91, zoom: 10 };
+
+    expect(
+      resolveVisibleOngoingSiege(visCache, offCam, 200, 200, ticksMap, null, 1, 128, 128, 3, false)
+        .hasVisibleSiege
+    ).toBe(false);
+    expect(
+      resolveVisibleOngoingSiege(visCache, onCam, 200, 200, ticksMap, null, 1, 128, 128, 3, false)
+        .hasVisibleSiege
+    ).toBe(true);
+    expect(
+      resolveVisibleOngoingSiege(visCache, offCam, 200, 200, ticksMap, null, 1, 128, 128, 3, false)
+        .hasVisibleSiege
+    ).toBe(false);
+
+    const ctx = Object.assign(createMockCtx(), {
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      setLineDash: vi.fn(),
+      lineDashOffset: 0,
+      lineCap: 'butt',
+      roundRect: vi.fn(),
+    });
+    const canvas = { width: 200, height: 200, getContext: () => ctx } as unknown as HTMLCanvasElement;
+    const cache: OverlayRenderParams['cache'] = {
+      lastCx: Number.NaN,
+      lastCy: Number.NaN,
+      lastZoom: Number.NaN,
+      lastW: 0,
+      lastH: 0,
+      hadActiveFx: false,
+      hadLogHighlight: false,
+      siegeVisibilityCache: visCache,
+      labelWidthCache: new Map(),
+    };
+    const base = {
+      canvas,
+      ctx: ctx as unknown as CanvasRenderingContext2D,
+      dpr: 1,
+      cssW: 200,
+      cssH: 200,
+      boardWidth: 128,
+      boardHeight: 128,
+      overlayMode: 0 as const,
+      timelapseMode: false,
+      showFactionNames: false,
+      factionLabels: [],
+      factionMap: new Map(),
+      allianceLabels: new Map(),
+      timelapseFactionMap: new Map(),
+      user: null,
+      actionMode: 0 as const,
+      selectedColorId: 0,
+      paintColorId: null,
+      pinnedFactionId: 0,
+      showAutoPaintTargets: false,
+      autoPaintEditActive: false,
+      autoPaintDraft: null,
+      autoPaintBrushColor: null,
+      autoPaintSelectedRectIndex: null,
+      autoPaintRectTransform: null,
+      autoPaintRectDrag: null,
+      multiSelectActive: false,
+      multiSelectCells: new Map(),
+      multiSelectPlan: null,
+      multiSelectRectDrag: null,
+      multiSelectCurrentCell: null,
+      highlightedLogCells: null,
+      labelDirty: false,
+      fxList: [],
+      buffers: null,
+      timelapseRawCells: null,
+      reducedMotion: false,
+      encirclementTicksMap: ticksMap,
+      encirclementActiveMap: null,
+      encirclementVersion: 1,
+      encirclementCaptureTicks: 3,
+      cache,
+    };
+
+    // 1. 画面外: 初回描画後は 50ms 超経過しても再描画しない（静止）
+    renderOverlayFrame({ ...base, cam: offCam, now: 100 });
+    expect(ctx.clearRect).toHaveBeenCalledTimes(1);
+    renderOverlayFrame({ ...base, cam: offCam, now: 500 });
+    expect(ctx.clearRect).toHaveBeenCalledTimes(1);
+
+    // 2. パンで画面内に入ると再描画して包囲を描画し、50ms 超経過でパルス更新を再開
+    renderOverlayFrame({ ...base, cam: onCam, now: 600 });
+    expect(ctx.clearRect).toHaveBeenCalledTimes(2);
+    expect(ctx.fillRect).toHaveBeenCalled();
+    renderOverlayFrame({ ...base, cam: onCam, now: 700 });
+    expect(ctx.clearRect).toHaveBeenCalledTimes(3);
+
+    // 3. 再び画面外へ出ると1回クリアして旧描画を消し、以降は静止
+    (ctx.fillRect as ReturnType<typeof vi.fn>).mockClear();
+    renderOverlayFrame({ ...base, cam: offCam, now: 800 });
+    expect(ctx.clearRect).toHaveBeenCalledTimes(4);
+    expect(ctx.fillRect).not.toHaveBeenCalled();
+    renderOverlayFrame({ ...base, cam: offCam, now: 1000 });
+    expect(ctx.clearRect).toHaveBeenCalledTimes(4);
+
+    // 4. 画面内表示中に包囲解除されると1回クリアして旧描画を消す
+    renderOverlayFrame({ ...base, cam: onCam, now: 1100 });
+    expect(ctx.clearRect).toHaveBeenCalledTimes(5);
+    (ctx.fillRect as ReturnType<typeof vi.fn>).mockClear();
+    renderOverlayFrame({
+      ...base,
+      cam: onCam,
+      encirclementTicksMap: new Map(),
+      encirclementVersion: 2,
+      now: 1200,
+    });
+    expect(ctx.clearRect).toHaveBeenCalledTimes(6);
+    expect(ctx.fillRect).not.toHaveBeenCalled();
+  });
+
+  it('包囲の経過Tickのみ更新や同値再取得で行スパン・外周を再構築せず、一斉進行は spans を再利用する', () => {
+    resetSiegeClusterGeometryCache();
+    const stats = createSiegeClusterCacheStats();
+    const makeTicksMap = (
+      cells: Array<[number, number, number]>
+    ): Map<number, { ownerFactionId: number; ticks: number }> => {
+      const m = new Map<number, { ownerFactionId: number; ticks: number }>();
+      for (const [idx, owner, ticks] of cells) {
+        m.set(idx, { ownerFactionId: owner, ticks });
+      }
+      return m;
+    };
+
+    const w = 16;
+    const h = 16;
+    const baseMap = makeTicksMap([
+      [1 * w + 1, 2, 1],
+      [1 * w + 2, 2, 1],
+      [1 * w + 3, 2, 1],
+    ]);
+    const c1 = getCachedSiegeClusters(baseMap, 1, w, h, 3, stats);
+    expect(stats.geometryBuilds).toBe(1);
+    expect(stats.spanBuilds).toBe(1);
+    expect(stats.edgeBuilds).toBe(1);
+
+    // 同値キャッシュヒット
+    const c1Hit = getCachedSiegeClusters(baseMap, 1, w, h, 3, stats);
+    expect(c1Hit).toBe(c1);
+    expect(stats.geometryBuilds).toBe(1);
+    expect(stats.cacheHits).toBe(1);
+
+    // 経過Tickのみ変更（別 Map インスタンス・version 更新）→ 形状再構築ゼロ、spans/edges は同一参照
+    const progressedMap = makeTicksMap([
+      [1 * w + 1, 2, 2],
+      [1 * w + 2, 2, 2],
+      [1 * w + 3, 2, 2],
+    ]);
+    const c2 = getCachedSiegeClusters(progressedMap, 2, w, h, 3, stats);
+    expect(stats.geometryBuilds).toBe(1);
+    expect(stats.spanBuilds).toBe(1);
+    expect(stats.edgeBuilds).toBe(1);
+    expect(stats.tickUpdates).toBe(1);
+    expect(c2[0].maxTicks).toBe(2);
+    expect(c2[0].isCritical).toBe(true);
+    expect(c2[0].spans).toBe(c1[0].spans);
+    expect(c2[0].edges).toBe(c1[0].edges);
+
+    // 全セル一斉進行 → 継続表示クラスタの spans をそのまま再利用
+    diffEncirclementTransitions(baseMap, progressedMap, w, h, 3, 100, c2, stats);
+    expect(stats.transitionSpanReuses).toBe(1);
+    expect(stats.transitionSpanBuilds).toBe(0);
+
+    // 部分進行（1セルのみ進行）→ サブセットの spans を構築して演出対象を維持
+    const partialMap = makeTicksMap([
+      [1 * w + 1, 2, 3],
+      [1 * w + 2, 2, 2],
+      [1 * w + 3, 2, 2],
+    ]);
+    const c3 = getCachedSiegeClusters(partialMap, 3, w, h, 3, stats);
+    const partialFx = diffEncirclementTransitions(progressedMap, partialMap, w, h, 3, 200, c3, stats);
+    expect(partialFx).toHaveLength(1);
+    expect(stats.transitionSpanBuilds).toBe(1);
+
+    // セル除去（領域分割）→ 再構築される
+    const splitMap = makeTicksMap([
+      [1 * w + 1, 2, 3],
+      [1 * w + 3, 2, 2],
+    ]);
+    const cSplit = getCachedSiegeClusters(splitMap, 4, w, h, 3, stats);
+    expect(cSplit).toHaveLength(2);
+    expect(stats.geometryBuilds).toBe(2);
+
+    // 所有変更 → 再構築される
+    const ownerChangedMap = makeTicksMap([
+      [1 * w + 1, 5, 3],
+      [1 * w + 3, 2, 2],
+    ]);
+    getCachedSiegeClusters(ownerChangedMap, 5, w, h, 3, stats);
+    expect(stats.geometryBuilds).toBe(3);
+
+    // 成立包囲（activeMap）の再取得でも同じ形状なら再構築しない
+    const active1 = new Map<number, number>([
+      [2 * w + 2, 3],
+      [2 * w + 3, 3],
+    ]);
+    const active2 = new Map<number, number>([
+      [2 * w + 2, 3],
+      [2 * w + 3, 3],
+    ]);
+    const a1 = getCachedActiveSiegeClusters(active1, 1, w, h, stats);
+    const buildsAfterA1 = stats.geometryBuilds;
+    const a2 = getCachedActiveSiegeClusters(active2, 2, w, h, stats);
+    expect(stats.geometryBuilds).toBe(buildsAfterA1);
+    expect(a2).toBe(a1);
+  });
+});

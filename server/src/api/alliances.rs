@@ -1,0 +1,642 @@
+use super::*;
+use serde_json::{json, Value};
+
+pub(super) async fn list<'e>(
+    exec: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+    season: i64,
+) -> Result<Vec<Value>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (i64, String, i64, i64)>(
+        "SELECT a.id,a.name,a.color_id,m.faction_id FROM alliances a
+         JOIN alliance_members m ON a.id=m.alliance_id WHERE a.season_id=? ORDER BY a.id,m.designated DESC,m.id",
+    )
+    .bind(season)
+    .fetch_all(exec)
+    .await?;
+    let mut result: Vec<Value> = vec![];
+    let mut last = None;
+    for (id, name, color, fid) in rows {
+        if last != Some(id) {
+            result.push(json!({"id":id,"name":name,"color_id":color,"members":[]}));
+            last = Some(id);
+        }
+        result.last_mut().unwrap()["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(fid));
+    }
+    Ok(result)
+}
+
+/// 招待の閲覧範囲は公開キャッシュに依存させず、所属・再加盟待機と同じ読み取りで確定する。
+pub(super) async fn caller_alliance_data<'e>(
+    pool: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+    season: i64,
+    uid: i64,
+) -> Result<(i64, i64, Vec<Value>), sqlx::Error> {
+    // 宛先勢力と送信同盟の索引をそれぞれ使えるよう、招待IDを UNION で集める。
+    let rows = sqlx::query_as::<_, (i64, i64, Option<i64>, Option<i64>, Option<i64>)>(
+        "WITH caller AS MATERIALIZED (
+             SELECT f.id AS fid, COALESCE(c.remaining_ticks, 0) AS remaining, m.alliance_id AS aid
+             FROM users u
+             JOIN factions f ON f.id = u.faction_id AND f.season_id = ?1
+             LEFT JOIN alliance_members m ON m.season_id = f.season_id AND m.faction_id = f.id
+             LEFT JOIN alliance_cooldowns c ON c.season_id = f.season_id AND c.faction_id = f.id
+             WHERE u.id = ?2
+         ), visible AS (
+             SELECT id FROM alliance_invites WHERE season_id = ?1 AND faction_id = (SELECT fid FROM caller)
+             UNION
+             SELECT id FROM alliance_invites WHERE alliance_id = (SELECT aid FROM caller)
+         )
+         SELECT fid, remaining, i.id, i.alliance_id, i.faction_id
+         FROM caller LEFT JOIN visible v ON TRUE LEFT JOIN alliance_invites i ON i.id = v.id AND i.season_id = ?1
+         ORDER BY i.id",
+    ).bind(season).bind(uid).fetch_all(pool).await?;
+    let Some(&(fid, remaining, ..)) = rows.first() else {
+        return Ok((0, 0, Vec::new()));
+    };
+    let invites = rows.into_iter().filter_map(|(_, _, id, alliance, target)| {
+        Some(json!({"id": id?, "alliance_id": alliance?, "faction_id": target?}))
+    }).collect();
+    Ok((fid, remaining, invites))
+}
+
+pub(super) async fn visible_requests(
+    db: &mut sqlx::SqliteConnection, season: i64, fid: i64,
+) -> Result<Vec<Value>, sqlx::Error> {
+    if fid <= 0 { return Ok(vec![]); }
+    let rows = sqlx::query_as::<_, (i64, i64, i64)>(
+        "SELECT id,alliance_id,faction_id FROM alliance_requests
+         WHERE season_id=?1 AND (faction_id=?2 OR alliance_id IN (
+            SELECT m.alliance_id FROM alliance_members m WHERE m.season_id=?1 AND m.faction_id=?2
+            AND m.id=(SELECT id FROM alliance_members WHERE alliance_id=m.alliance_id
+                      ORDER BY designated DESC,id LIMIT 1))) ORDER BY id")
+        .bind(season).bind(fid).fetch_all(db).await?;
+    Ok(rows.into_iter().map(|(id, aid, applicant)| {
+        json!({"id":id,"alliance_id":aid,"faction_id":applicant})
+    }).collect())
+}
+
+async fn request_leader(db: &mut sqlx::SqliteConnection, season: i64, aid: i64) -> Result<i64, Response> {
+    sqlx::query_scalar(
+        "SELECT faction_id FROM alliance_members WHERE alliance_id=? AND season_id=? ORDER BY designated DESC,id LIMIT 1")
+        .bind(aid).bind(season).fetch_optional(db).await
+        .map_err(|e| api_internal_err("盟主の取得失敗", e))?
+        .ok_or_else(|| api_err(StatusCode::CONFLICT, "申請先の同盟が見つかりません"))
+}
+
+async fn check_join(
+    tx: &mut sqlx::SqliteConnection, season: i64, id: i64, fid: i64, limit: u16,
+) -> Result<(), Response> {
+    let db_err = |e| api_internal_err("加盟条件の確認失敗", e);
+    let valid: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM factions WHERE season_id=?1 AND id=?2)
+         AND EXISTS(SELECT 1 FROM alliances WHERE season_id=?1 AND id=?3)
+         AND NOT EXISTS(SELECT 1 FROM alliance_members WHERE season_id=?1 AND faction_id=?2)")
+        .bind(season).bind(fid).bind(id).fetch_one(&mut *tx).await.map_err(db_err)?;
+    if !valid {
+        return Err(api_err(StatusCode::CONFLICT, "勢力または同盟の状態が変わりました"));
+    }
+    let ticks: Option<i64> = sqlx::query_scalar(
+        "SELECT remaining_ticks FROM alliance_cooldowns WHERE season_id=? AND faction_id=? AND remaining_ticks>0")
+        .bind(season).bind(fid).fetch_optional(&mut *tx).await.map_err(db_err)?;
+    if let Some(ticks) = ticks {
+        return Err(api_err(StatusCode::CONFLICT, format!("同盟の設立・加盟まであと{ticks} Tickです")));
+    }
+    check_capacity(tx, id, limit).await?;
+    let enemy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM alliance_members m JOIN diplomacy_wars w
+        ON w.season_id=m.season_id AND w.faction_a=min(?,m.faction_id) AND w.faction_b=max(?,m.faction_id) WHERE m.alliance_id=?)")
+        .bind(fid).bind(fid).bind(id).fetch_one(&mut *tx).await.map_err(db_err)?;
+    if enemy {
+        return Err(api_err(
+            StatusCode::CONFLICT,
+            "交戦相手が加盟している同盟には参加できません",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum AllianceAction {
+    Create { name: String, color_id: u8 },
+    Update {
+        alliance_id: i64,
+        name: Option<String>,
+        color_id: Option<u8>,
+        expected_name: Option<String>,
+        expected_color_id: Option<u8>,
+    },
+    Transfer { alliance_id: i64, faction_id: i64 },
+    Invite { alliance_id: i64, faction_id: i64 },
+    Respond { invite_id: i64, accept: bool },
+    Apply { alliance_id: i64 },
+    Review { request_id: i64, approve: bool },
+    Withdraw { request_id: i64 },
+    Cancel { invite_id: i64 },
+    Leave { alliance_id: i64 },
+    Remove { alliance_id: i64, faction_id: i64 },
+    Disband { alliance_id: i64 },
+}
+
+pub async fn change_alliance(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(action): Json<AllianceAction>,
+) -> Response {
+    let initial_board = (state.current_season_id(), state.map_generation.load(Ordering::Acquire));
+    let uid = match authenticate_user_with_rate_limit(&state, addr, &headers).await {
+        Ok(uid) => uid,
+        Err(r) => return r,
+    };
+    run_uncancellable_mutation(async move {
+        match change(&state, &headers, uid, action, initial_board).await {
+            Ok(r) | Err(r) => r,
+        }
+    })
+    .await
+}
+
+async fn check_capacity(db: &mut sqlx::SqliteConnection, id: i64, limit: u16) -> Result<(), Response> {
+    if limit > 0 {
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM alliance_members WHERE alliance_id=?")
+            .bind(id).fetch_one(db).await.map_err(|e| api_internal_err("加盟数取得失敗", e))?;
+        if count >= i64::from(limit) {
+            return Err(api_err(StatusCode::CONFLICT, format!("同盟の加盟上限（{limit}勢力）に達しています")));
+        }
+    }
+    Ok(())
+}
+
+async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: AllianceAction, initial_board: (i64, u64)) -> Result<Response, Response> {
+    let _guard = state.action_mutex.lock().await;
+    ensure_active_phase(state.current_phase(), "同盟操作")?;
+    let season = state.current_season_id();
+    let db_err = |e| api_internal_err("同盟操作失敗", e);
+    let conflict = || {
+        api_err(
+            StatusCode::CONFLICT,
+            "同盟の状態が変わったか、対象が無効です",
+        )
+    };
+    let mut tx = crate::db::begin_immediate(&state.pool)
+        .await
+        .map_err(db_err)?;
+    verify_write_session(&mut tx, headers, uid).await?;
+    ensure_active_phase(state.current_phase(), "同盟操作")?;
+    let request_action = matches!(action, AllianceAction::Apply { .. }
+        | AllianceAction::Review { .. } | AllianceAction::Withdraw { .. });
+    // 旧クライアントの招待操作は世代ヘッダーなしでも受け付ける。
+    if initial_board != (state.current_season_id(), state.map_generation.load(Ordering::Acquire)) {
+        return Err(conflict());
+    }
+    if request_action || headers.contains_key("x-alliance-generation") {
+        let generation = state.current_entity_generation_in_executor(&mut *tx).await.map_err(db_err)?;
+        if headers.get("x-alliance-generation").and_then(|h| h.to_str().ok()) != Some(generation.as_str()) {
+            return Err(api_err(StatusCode::CONFLICT, "盤面が更新されました。同盟情報を再確認してください"));
+        }
+    }
+    let role = fetch_user_faction_role_ex(&mut *tx, season, uid).await?;
+    let fid = role.faction_id;
+    verify_expected_session_and_faction(headers, fid)?;
+    if fid <= 0 || (!role.is_leader && !role.is_vice_leader) {
+        return Err(api_err(
+            StatusCode::FORBIDDEN,
+            "勢力主・副主のみ同盟操作ができます",
+        ));
+    }
+    if !state
+        .alliance_mutation_limiter
+        .check_and_consume(&fid.to_string())
+    {
+        return Err(api_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "短時間に同盟操作を連続実行しすぎています。しばらく待ってから再試行してください",
+        ));
+    }
+    let own: Option<i64> = sqlx::query_scalar(
+        "SELECT alliance_id FROM alliance_members WHERE season_id=? AND faction_id=?",
+    )
+    .bind(season)
+    .bind(fid)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let leader: Option<i64> = sqlx::query_scalar(
+        "SELECT faction_id FROM alliance_members WHERE alliance_id=? ORDER BY designated DESC,id LIMIT 1",
+    )
+    .bind(own)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let require_leader = |id: i64| {
+        if own != Some(id) || leader != Some(fid) {
+            Err(api_err(StatusCode::FORBIDDEN, "盟主勢力のみ操作できます"))
+        } else {
+            Ok(())
+        }
+    };
+    let declining = matches!(action, AllianceAction::Respond { accept: false, .. });
+    let mut invitation_alliance = own;
+    let mut recipient = None;
+    let mut join = None;
+    let private = matches!(
+        action,
+        AllianceAction::Invite { .. }
+            | AllianceAction::Respond { accept: false, .. }
+            | AllianceAction::Apply { .. }
+            | AllianceAction::Review { approve: false, .. }
+            | AllianceAction::Withdraw { .. }
+            | AllianceAction::Cancel { .. }
+    );
+    let invite = matches!(action, AllianceAction::Invite { .. });
+    let mut notices = Vec::new();
+    let mut notify_all = |users: Vec<i64>, title: &'static str, body: String| {
+        if !users.is_empty() {
+            notices.push((users, title, body));
+        }
+    };
+    let rules = state.current_game_rules();
+    // 自ら脱退・解散を選んだ勢力にだけ待機期間を適用する。
+    if matches!(action, AllianceAction::Leave { .. } | AllianceAction::Disband { .. })
+        && rules.alliance_rejoin_cooldown_ticks > 0
+    {
+        sqlx::query("INSERT OR REPLACE INTO alliance_cooldowns(season_id,faction_id,remaining_ticks) VALUES(?,?,?)")
+            .bind(season).bind(fid).bind(rules.alliance_rejoin_cooldown_ticks)
+            .execute(&mut *tx).await.map_err(db_err)?;
+    }
+    let pair = match action {
+        AllianceAction::Apply { alliance_id } => Some((alliance_id, fid)),
+        AllianceAction::Invite { alliance_id, faction_id } => {
+            require_leader(alliance_id)?;
+            Some((alliance_id, faction_id))
+        }
+        _ => None,
+    };
+    if let Some((aid, applicant)) = pair {
+        let (invited, applied): (bool, bool) = sqlx::query_as(
+            "SELECT EXISTS(SELECT 1 FROM alliance_invites WHERE season_id=?1 AND alliance_id=?2 AND faction_id=?3),
+                    EXISTS(SELECT 1 FROM alliance_requests WHERE season_id=?1 AND alliance_id=?2 AND faction_id=?3)")
+            .bind(season).bind(aid).bind(applicant).fetch_one(&mut *tx).await.map_err(db_err)?;
+        if invited || applied {
+            return Err(api_err(StatusCode::CONFLICT, if invited {
+                "招待済みです。招待先の勢力が招待を承諾してください"
+            } else { "申請中です。盟主勢力が加盟申請を承認してください" }));
+        }
+    }
+    let summary = match action {
+        AllianceAction::Apply { alliance_id } => {
+            check_join(&mut tx, season, alliance_id, fid, rules.alliance_max_members).await?;
+            let target = request_leader(&mut tx, season, alliance_id).await?;
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM alliance_requests WHERE alliance_id=?")
+                .bind(alliance_id).fetch_one(&mut *tx).await.map_err(db_err)?;
+            if count >= 10 {
+                return Err(api_err(StatusCode::TOO_MANY_REQUESTS, "この同盟の未処理の加盟申請は上限（10件）に達しています"));
+            }
+            let inserted = sqlx::query("INSERT OR IGNORE INTO alliance_requests(season_id,alliance_id,faction_id) VALUES(?,?,?)")
+                .bind(season).bind(alliance_id).bind(fid).execute(&mut *tx).await.map_err(db_err)?;
+            if inserted.rows_affected() != 1 {
+                return Err(api_err(StatusCode::CONFLICT, "他の同盟への申請を先に取り下げてください"));
+            }
+            recipient = Some(target);
+            let name: String = sqlx::query_scalar("SELECT name FROM factions WHERE id=?")
+                .bind(fid).fetch_one(&mut *tx).await.map_err(db_err)?;
+            notify_all(collect_faction_member_uids_ex(&mut *tx, target).await?,
+                "同盟加盟申請", format!("「{name}」から加盟申請が届きました。勢力の「同盟」で確認できます。"));
+            "同盟への加盟を申請した".into()
+        }
+        AllianceAction::Withdraw { request_id } => {
+            if own.is_some() { return Err(conflict()); }
+            let aid: i64 = sqlx::query_scalar(
+                "DELETE FROM alliance_requests WHERE id=? AND season_id=? AND faction_id=? RETURNING alliance_id")
+                .bind(request_id).bind(season).bind(fid).fetch_optional(&mut *tx).await.map_err(db_err)?.ok_or_else(conflict)?;
+            let target = request_leader(&mut tx, season, aid).await?;
+            recipient = Some(target);
+            let name: String = sqlx::query_scalar("SELECT name FROM factions WHERE id=?")
+                .bind(fid).fetch_one(&mut *tx).await.map_err(db_err)?;
+            notify_all(collect_faction_member_uids_ex(&mut *tx, target).await?,
+                "同盟加盟申請の取り下げ", format!("「{name}」が加盟申請を取り下げました。"));
+            "加盟申請を取り下げた".into()
+        }
+        AllianceAction::Review { request_id, approve } => {
+            let aid = own.ok_or_else(conflict)?;
+            require_leader(aid)?;
+            let applicant: i64 = sqlx::query_scalar(
+                "DELETE FROM alliance_requests WHERE id=? AND season_id=? AND alliance_id=? RETURNING faction_id")
+                .bind(request_id).bind(season).bind(aid).fetch_optional(&mut *tx).await.map_err(db_err)?.ok_or_else(conflict)?;
+            recipient = Some(applicant);
+            let name: String = sqlx::query_scalar("SELECT name FROM alliances WHERE id=? AND season_id=?")
+                .bind(aid).bind(season).fetch_optional(&mut *tx).await.map_err(db_err)?.ok_or_else(conflict)?;
+            let result = if approve { "承認" } else { "却下" };
+            notify_all(collect_faction_member_uids_ex(&mut *tx, applicant).await?,
+                "同盟加盟申請の結果", format!("同盟「{name}」への加盟申請が{result}されました。"));
+            if approve {
+                join = Some((aid, applicant));
+                "自同盟への加盟を承認した".into()
+            } else {
+                "加盟申請を却下した".into()
+            }
+        }
+        AllianceAction::Update { alliance_id, name, color_id, expected_name, expected_color_id } => {
+            require_leader(alliance_id)?;
+            // 従来の全項目送信のみ、比較値なしでも受け付ける。
+            let legacy = name.is_some() && color_id.is_some()
+                && expected_name.is_none() && expected_color_id.is_none();
+            if !legacy && ((name.is_none() && color_id.is_none())
+                || name.is_some() != expected_name.is_some()
+                || color_id.is_some() != expected_color_id.is_some()) {
+                return Err(conflict());
+            }
+            let (current_name, current_color): (String, u8) = sqlx::query_as(
+                "SELECT name,color_id FROM alliances WHERE id=? AND season_id=?")
+                .bind(alliance_id).bind(season).fetch_optional(&mut *tx).await.map_err(db_err)?
+                .ok_or_else(conflict)?;
+            if expected_name.is_some_and(|n| n != current_name)
+                || expected_color_id.is_some_and(|c| c != current_color) {
+                return Err(api_err(StatusCode::CONFLICT, "編集中の項目が更新されました。最新の値を再確認してください"));
+            }
+            let name = name.map(|n| validate_display_name(&n, 1, state.current_faction_name_max_len(), "同盟名"))
+                .transpose().map_err(|msg| api_err(StatusCode::BAD_REQUEST, msg))?;
+            let changed = sqlx::query("UPDATE OR IGNORE alliances SET name=COALESCE(?,name),color_id=COALESCE(?,color_id) WHERE id=? AND season_id=?")
+                .bind(&name).bind(color_id).bind(alliance_id).bind(season)
+                .execute(&mut *tx).await.map_err(db_err)?;
+            if changed.rows_affected() == 0 {
+                return Err(api_err(StatusCode::CONFLICT, "同盟名または同盟色が重複しています"));
+            }
+            let name = name.unwrap_or(current_name);
+            let color_id = color_id.unwrap_or(current_color);
+            format!("同盟情報を「{name}」（色番号{color_id}）に変更した")
+        }
+        AllianceAction::Transfer { alliance_id, faction_id } => {
+            require_leader(alliance_id)?;
+            if faction_id == fid {
+                return Err(conflict());
+            }
+            let changed = sqlx::query("UPDATE alliance_members SET designated=1
+                WHERE alliance_id=? AND faction_id=?")
+                .bind(alliance_id).bind(faction_id).execute(&mut *tx).await.map_err(db_err)?;
+            if changed.rows_affected() == 0 {
+                return Err(conflict());
+            }
+            sqlx::query("UPDATE alliance_members SET designated=0 WHERE alliance_id=? AND faction_id!=?")
+                .bind(alliance_id).bind(faction_id).execute(&mut *tx).await.map_err(db_err)?;
+            sqlx::query("DELETE FROM war_offers WHERE (sender=?1 OR recipient=?1) AND war_id IN
+                (SELECT war_id FROM war_roster WHERE alliance_id=?2)")
+                .bind(fid).bind(alliance_id).execute(&mut *tx).await.map_err(db_err)?;
+            recipient = Some(faction_id);
+            notify_all(collect_faction_member_uids_ex(&mut *tx, faction_id).await?,
+                "盟主交代", "盟主の委譲により、自勢力が盟主になりました。".into());
+            "盟主を委譲した".into()
+        }
+        AllianceAction::Create { name, color_id } => {
+            if own.is_some() {
+                return Err(conflict());
+            }
+            let name =
+                validate_display_name(&name, 1, state.current_faction_name_max_len(), "同盟名")
+                    .map_err(|msg| api_err(StatusCode::BAD_REQUEST, msg))?;
+            let res = sqlx::query(
+                "INSERT OR IGNORE INTO alliances(season_id,name,color_id) VALUES(?,?,?)",
+            )
+            .bind(season)
+            .bind(&name)
+            .bind(color_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            if res.rows_affected() == 0 {
+                return Err(api_err(
+                    StatusCode::CONFLICT,
+                    "同盟名または同盟色が重複しています",
+                ));
+            }
+            join = Some((res.last_insert_rowid(), fid));
+            format!("同盟「{name}」を設立した")
+        }
+        AllianceAction::Invite {
+            alliance_id,
+            faction_id,
+        } => {
+            validate_faction_id_u16(faction_id)?;
+            check_capacity(&mut tx, alliance_id, rules.alliance_max_members).await?;
+            let pending_invites: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM alliance_invites WHERE season_id=? AND alliance_id=?",
+            )
+            .bind(season)
+            .bind(alliance_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            if pending_invites >= 10 {
+                return Err(api_err(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "未処理の同盟招待が上限（10件）に達しています",
+                ));
+            }
+            let at_war_with_member: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM alliance_members m JOIN diplomacy_wars w
+                 ON w.season_id=m.season_id AND w.faction_a=min(?,m.faction_id) AND w.faction_b=max(?,m.faction_id)
+                 WHERE m.alliance_id=?)",
+            )
+            .bind(faction_id)
+            .bind(faction_id)
+            .bind(alliance_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            if at_war_with_member {
+                return Err(api_err(
+                    StatusCode::CONFLICT,
+                    "同盟員と交戦中の勢力は招待できません",
+                ));
+            }
+            let res = sqlx::query(
+                "INSERT OR IGNORE INTO alliance_invites(season_id,alliance_id,faction_id)
+                SELECT season_id,?,id FROM factions f WHERE season_id=? AND id=? AND NOT EXISTS
+                (SELECT 1 FROM alliance_members WHERE season_id=f.season_id AND faction_id=f.id)",
+            )
+            .bind(alliance_id)
+            .bind(season)
+            .bind(faction_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            if res.rows_affected() == 0 {
+                return Err(conflict());
+            }
+            recipient = Some(faction_id);
+            let name: String = sqlx::query_scalar("SELECT name FROM alliances WHERE id=?")
+                .bind(alliance_id).fetch_one(&mut *tx).await.map_err(db_err)?;
+            notify_all(collect_faction_member_uids_ex(&mut *tx, faction_id).await?,
+                "同盟招待", format!("同盟「{name}」から招待が届きました。勢力の「同盟」で確認できます。"));
+            "同盟に招待した".into()
+        }
+        AllianceAction::Respond { invite_id, accept } => {
+            let id:i64=sqlx::query_scalar("DELETE FROM alliance_invites WHERE id=? AND season_id=? AND faction_id=? RETURNING alliance_id")
+                .bind(invite_id).bind(season).bind(fid).fetch_optional(&mut *tx).await.map_err(db_err)?.ok_or_else(conflict)?;
+            if accept {
+                if own.is_some() {
+                    return Err(conflict());
+                }
+                join = Some((id, fid));
+                "同盟に加盟した".into()
+            } else {
+                invitation_alliance = Some(id);
+                recipient = Some(sqlx::query_scalar(
+                    "SELECT faction_id FROM alliance_members WHERE alliance_id=? AND season_id=? ORDER BY designated DESC,id LIMIT 1",
+                )
+                .bind(id)
+                .bind(season)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?
+                .ok_or_else(conflict)?);
+                "同盟招待を辞退した".into()
+            }
+        }
+        AllianceAction::Cancel { invite_id } => {
+            require_leader(own.ok_or_else(conflict)?)?;
+            recipient = Some(sqlx::query_scalar(
+                "DELETE FROM alliance_invites WHERE id=? AND alliance_id=? AND season_id=? RETURNING faction_id",
+            )
+            .bind(invite_id)
+            .bind(own)
+            .bind(season)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .ok_or_else(conflict)?);
+            "同盟招待を取り消した".into()
+        }
+        AllianceAction::Leave { alliance_id } => {
+            if own != Some(alliance_id) {
+                return Err(conflict());
+            }
+            sqlx::query("DELETE FROM alliance_members WHERE alliance_id=? AND faction_id=?")
+                .bind(alliance_id)
+                .bind(fid)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            let successor: Option<i64> = sqlx::query_scalar(
+                "SELECT faction_id FROM alliance_members WHERE alliance_id=? ORDER BY designated DESC,id LIMIT 1")
+                .bind(alliance_id).fetch_optional(&mut *tx).await.map_err(db_err)?;
+            let name: String = sqlx::query_scalar("SELECT name FROM factions WHERE id=?")
+                .bind(fid).fetch_one(&mut *tx).await.map_err(db_err)?;
+            if let Some(next) = successor.filter(|_| leader == Some(fid)) {
+                notify_all(collect_faction_member_uids_ex(&mut *tx, next).await?,
+                    "盟主交代", format!("「{name}」が脱退し、自勢力が盟主になりました。"));
+            }
+            let users = sqlx::query_scalar("SELECT user_id FROM faction_members WHERE faction_id=?1 OR faction_id IN
+                (SELECT faction_id FROM alliance_members WHERE alliance_id=?2 AND (?3 OR faction_id!=?4))")
+                .bind(fid).bind(alliance_id).bind(leader != Some(fid)).bind(successor)
+                .fetch_all(&mut *tx).await.map_err(db_err)?;
+            notify_all(users, "同盟脱退", format!("「{name}」が同盟から脱退しました。"));
+            "同盟から脱退した".into()
+        }
+        AllianceAction::Remove {
+            alliance_id,
+            faction_id,
+        } => {
+            require_leader(alliance_id)?;
+            if faction_id == fid
+                || sqlx::query("DELETE FROM alliance_members WHERE alliance_id=? AND faction_id=?")
+                    .bind(alliance_id)
+                    .bind(faction_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_err)?
+                    .rows_affected()
+                    == 0
+            {
+                return Err(conflict());
+            }
+            recipient = Some(faction_id);
+            notify_all(collect_faction_member_uids_ex(&mut *tx, faction_id).await?,
+                "同盟除名", "自勢力が同盟から除名されました。".into());
+            "同盟から除名した".into()
+        }
+        AllianceAction::Disband { alliance_id } => {
+            require_leader(alliance_id)?;
+            let users = sqlx::query_scalar("SELECT user_id FROM faction_members WHERE faction_id IN
+                (SELECT faction_id FROM alliance_members WHERE alliance_id=?)")
+                .bind(alliance_id).fetch_all(&mut *tx).await.map_err(db_err)?;
+            notify_all(users, "同盟解散", "所属していた同盟が解散しました。".into());
+            sqlx::query("DELETE FROM alliance_members WHERE alliance_id=?")
+                .bind(alliance_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            "同盟を解散した".into()
+        }
+    };
+    if let Some((id, joining)) = join {
+        check_join(&mut tx, season, id, joining, rules.alliance_max_members).await?;
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(?,?,?)")
+            .bind(season)
+            .bind(id)
+            .bind(joining)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        sqlx::query("DELETE FROM alliance_invites WHERE season_id=? AND faction_id=?")
+            .bind(season)
+            .bind(joining)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        sqlx::query("DELETE FROM alliance_requests WHERE season_id=? AND faction_id=?")
+            .bind(season).bind(joining).execute(&mut *tx).await.map_err(db_err)?;
+    }
+    let mut log = PlayerLogInput::new(season, uid, &role.username, fid, "diplomacy", &summary);
+    if let Some(target) = recipient {
+        log = log.with_target(target);
+    }
+    if private {
+        log = log.with_visibility(LOG_VISIBILITY_DIPLOMACY_PARTIES);
+    }
+    insert_player_log(&mut *tx, log).await.map_err(db_err)?;
+    for (users, title, body) in &notices {
+        // 申請通知は受信時の所属を履歴取得時にも照合する。
+        let scope = if request_action { recipient } else { None };
+        let rows = AppState::build_bulk_user_notifications(users, "faction", title, body, None, scope, Some(uid));
+        crate::db::insert_user_notifications_in_tx(&mut tx, season, &rows).await.map_err(db_err)?;
+    }
+    // 申請の更新は申請元と現盟主のみ。従来の招待は送信同盟全体にも届ける。
+    let audience = if private && request_action {
+        Some(sqlx::query_scalar("SELECT user_id FROM faction_members WHERE faction_id IN (?,?)")
+            .bind(fid).bind(recipient.ok_or_else(conflict)?).fetch_all(&mut *tx).await.map_err(db_err)?)
+    } else if private {
+        let invited = if declining { fid } else { recipient.ok_or_else(conflict)? };
+        Some(sqlx::query_scalar::<_, i64>(
+            "SELECT user_id FROM faction_members WHERE faction_id=? OR faction_id IN
+             (SELECT faction_id FROM alliance_members WHERE season_id=? AND alliance_id=?)")
+            .bind(invited).bind(season).bind(invitation_alliance.ok_or_else(conflict)?)
+            .fetch_all(&mut *tx).await.map_err(db_err)?)
+    } else { None };
+    tx.commit().await.map_err(db_err)?;
+    if !private { state.invalidate_diplomacy_cache(); }
+    for (mut users, title, body) in notices {
+        users.retain(|&id| id != uid);
+        if request_action {
+            state.send_event_to_users(&users, encode_event_json(r#"{"type":"alliance_request_notice"}"#));
+            continue;
+        }
+        state.send_event_to_users(&users, encode_event_json(&json!({
+            "type":if invite { "alliance_invited" } else { "alliance_notice" },
+            "invited":recipient,"title":title,"message":body
+        }).to_string()));
+        state.enqueue_push_to_users(&users, title, body, "faction", format!("alliance-{title}-{fid}"));
+    }
+    let event = encode_event_json(if private && request_action {
+        r#"{"type":"alliance_requests_changed"}"#
+    } else {
+        r#"{"type":"alliance_changed"}"#
+    });
+    if let Some(users) = audience {
+        state.send_event_to_users(&users, event);
+    } else {
+        state.broadcast_event_frame(event);
+    }
+    Ok(Json(json!({"ok":true})).into_response())
+}

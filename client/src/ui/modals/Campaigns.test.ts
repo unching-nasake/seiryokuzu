@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'vitest';
+import { hasJoinInvitation, pendingDiplomacy, resolveSupport } from '../../shared/diplomacy';
+import type { Campaign, DiplomacyState } from '../../shared/protocol';
+import { buildCampaignJoinConfirmMessage } from './Campaigns';
+
+describe('buildCampaignJoinConfirmMessage', () => {
+  const baseMembers = [
+    { id: 1, name: '宣戦国A', attacking: 1, alive: 1, leader: 1, alliance_id: 10 },
+    { id: 2, name: '参戦候補B', attacking: 1, alive: 1, leader: 1, alliance_id: 10 },
+    { id: 3, name: '防衛国C', attacking: 0, alive: 1, leader: 3, alliance_id: 20 },
+    { id: 4, name: '防衛同盟D', attacking: 0, alive: 1, leader: 3, alliance_id: 20 },
+    { id: 5, name: '離脱済み防衛E', attacking: 0, alive: 1, leader: null, alliance_id: null },
+  ];
+
+  it('案内資格を残し、停戦と別戦役が解消したら再判定し、受信提案は常に数える', () => {
+    const campaign: Campaign = {
+      id: 1, attacker: 1, defender: 3, attack_name: null, defense_name: null, started_at: '',
+      members: baseMembers.map(m => ({ ...m, joined: Number(m.id !== 2), captured: 0, lost: 0 })),
+      waiting: [], offers: [],
+    };
+    const d: DiplomacyState = {
+      campaigns: [campaign], alliances: [{ id: 10, name: '同盟', members: [1, 2], color_id: 1 }],
+      wars: [{ faction_a: 2, faction_b: 3, war_id: 9, started_at: '' }],
+      truces: [{ faction_a: 2, faction_b: 4, remaining_ticks: 1, started_at: '' }],
+      ceasefire_proposals: [],
+    };
+    expect(hasJoinInvitation(campaign, 2, d)).toBe(true);
+    expect(pendingDiplomacy(d, 2).campaigns).toHaveLength(0);
+    expect(pendingDiplomacy({ ...d, wars: [] }, 2).campaigns).toHaveLength(1);
+    expect(pendingDiplomacy({ ...d, truces: [] }, 2).campaigns).toHaveLength(1);
+    campaign.offers.push({ id: 1, from: 3, to: 2 });
+    expect(pendingDiplomacy(d, 2).campaigns).toHaveLength(1);
+  });
+
+  it('停戦中の防衛同盟がいる場合、すぐ交戦する相手と停戦満了後に交戦し得る相手を分けて表示する', () => {
+    const plan = buildCampaignJoinConfirmMessage(baseMembers, 2, {
+      wars: [],
+      truces: [
+        { faction_a: 2, faction_b: 4, remaining_ticks: 5, started_at: '2026-01-01T00:00:00Z' },
+        { faction_a: 2, faction_b: 5, remaining_ticks: 5, started_at: '2026-01-01T00:00:00Z' },
+      ],
+    });
+    expect(plan).not.toBeNull();
+    expect(plan!.immediate).toEqual(['防衛国C']);
+    // 離脱済み (alliance_id == null) の防衛Eは war_wait 対象外のため含めない
+    expect(plan!.deferred).toEqual(['防衛同盟D']);
+    expect(plan!.message).toContain('すぐ交戦する相手: 防衛国C');
+    expect(plan!.message).toContain('停戦満了後に交戦し得る相手: 防衛同盟D');
+  });
+
+  it('停戦中の防衛相手がいなければ即時交戦相手のみを表示する', () => {
+    const plan = buildCampaignJoinConfirmMessage(baseMembers, 2, {
+      wars: [],
+      truces: [],
+    });
+    expect(plan).not.toBeNull();
+    expect(plan!.immediate).toEqual(['防衛国C', '防衛同盟D']);
+    expect(plan!.deferred).toEqual([]);
+    expect(plan!.message).toContain('すぐ交戦する相手: 防衛国C・防衛同盟D');
+    expect(plan!.message).not.toContain('停戦満了後');
+  });
+
+  it('即時交戦可能な防衛相手がいない場合は null を返す', () => {
+    const plan = buildCampaignJoinConfirmMessage(baseMembers, 2, {
+      wars: [{ faction_a: 2, faction_b: 3, started_at: '2026-01-01T00:00:00Z' }],
+      truces: [{ faction_a: 2, faction_b: 4, remaining_ticks: 3, started_at: '2026-01-01T00:00:00Z' }],
+    });
+    expect(plan).toBeNull();
+  });
+
+  it('課題2・6: current_name を優先し滅亡時は保存名を使い、ID配列を昇順で返す', () => {
+    const members = [
+      { id: 3, name: '旧防衛C', current_name: '新防衛C', attacking: 0, alive: 1, leader: 3, alliance_id: 20 },
+      { id: 4, name: '旧防衛D', current_name: '旧防衛C', attacking: 0, alive: 1, leader: 3, alliance_id: 20 },
+      { id: 6, name: '滅亡防衛F', attacking: 0, alive: 0, leader: null, alliance_id: 20 },
+    ];
+    const plan = buildCampaignJoinConfirmMessage(members, 2, {
+      wars: [],
+      truces: [{ faction_a: 2, faction_b: 4, remaining_ticks: 2, started_at: '2026-01-01T00:00:00Z' }],
+    });
+    expect(plan).not.toBeNull();
+    expect(plan!.immediate).toEqual(['新防衛C']);
+    expect(plan!.immediateIds).toEqual([3]);
+    expect(plan!.deferred).toEqual(['旧防衛C']);
+    expect(plan!.deferredIds).toEqual([4]);
+  });
+
+  it('課題7: 不可侵中の相手しかいない戦役は invitations に含めず、即時交戦先がある相手だけを案内する', () => {
+    const campaign: Campaign = {
+      id: 1, attacker: 1, defender: 3, attack_name: null, defense_name: null, started_at: '',
+      members: baseMembers.map(m => ({ ...m, joined: Number(m.id !== 2), captured: 0, lost: 0 })),
+      waiting: [], offers: [],
+    };
+    const baseDipl: DiplomacyState = {
+      campaigns: [campaign],
+      alliances: [{ id: 10, name: '同盟', members: [1, 2], color_id: 1 }],
+      wars: [],
+      truces: [
+        { faction_a: 2, faction_b: 3, remaining_ticks: 4, started_at: '' },
+        { faction_a: 2, faction_b: 4, remaining_ticks: 4, started_at: '' },
+      ],
+      ceasefire_proposals: [],
+    };
+    // 全防衛国と不可侵中なら invitations は空
+    expect(resolveSupport(baseDipl, 2)?.invitations ?? []).toEqual([]);
+    // 3 だけ即時交戦可能なら 3 だけを案内し、不可侵中の 4 は含めない
+    const partialDipl: DiplomacyState = {
+      ...baseDipl,
+      truces: [{ faction_a: 2, faction_b: 4, remaining_ticks: 4, started_at: '' }],
+    };
+    expect(resolveSupport(partialDipl, 2)?.invitations).toEqual([3]);
+  });
+});

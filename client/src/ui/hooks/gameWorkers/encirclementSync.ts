@@ -1,0 +1,454 @@
+import type { SeaSupplySupport } from '../../../shared/diplomacy';
+import type { EncirclementActiveMap, EncirclementTicksMap } from '../../../shared/encirclement';
+import {
+  buildEncirclementActiveMap,
+  buildEncirclementTicksMap,
+  pruneEncirclementActiveOnCellBytes,
+  pruneEncirclementTicksOnCellBytes,
+} from '../../../shared/encirclement';
+import { buildSabDirtyPatchMessage } from '../../appHelpers';
+import { RefBox } from '../useNotificationController';
+
+const sentSupply = new WeakMap<Worker, SeaSupplySupport>();
+
+// inspect と一括計画で送信履歴を共有し、同じ Worker の要求より先に変更だけを送る。
+export function syncSeaSupplySupport(worker: Worker, support: SeaSupplySupport | undefined) {
+  if (sentSupply.get(worker) === support) return;
+  worker.postMessage({ type: 'setSeaSupplySupport', support });
+  if (support) sentSupply.set(worker, support);
+  else sentSupply.delete(worker);
+}
+
+/**
+ * SAB の dirtyRect 受信時に、メインスレッドの包囲経過 Tick マップと LogicWorker へ送るパッチを整合させる純粋ヘルパ。
+ * 4,096 マス超の SAB 大差分（dirtyCells 省略）時は古い包囲経過 Tick を破棄し、再同期要求フラグを返す。
+ */
+export function reconcileSabDirtyRectEncirclement(
+  encirclementTicksMap: EncirclementTicksMap,
+  sabEnabled: boolean,
+  boardWidth: number,
+  dirtyCells: ArrayBuffer | undefined,
+  writtenSeq: number | undefined,
+  repackOnly = false,
+  boardHeight = boardWidth,
+  preserveEncirclementTicks = false,
+  boardVersion?: number,
+  encirclementActiveMap?: EncirclementActiveMap
+): {
+  nextTicksMap: EncirclementTicksMap;
+  nextActiveMap: EncirclementActiveMap | undefined;
+  activeMapChanged: boolean;
+  needsEncirclementRefresh: boolean;
+  logicMessage:
+    | ReturnType<typeof buildSabDirtyPatchMessage>
+    | { type: 'invalidateSabCache'; clearEncirclementTicks: boolean }
+    | { type: 'repackOnly'; writtenSeq: number }
+    | null;
+} {
+  // ルール変更に伴う gpuTex のみの再パック時は rawCells 不変のため包囲キャッシュや logicWorker 状態を破棄しない
+  if (repackOnly) {
+    return {
+      nextTicksMap: encirclementTicksMap,
+      nextActiveMap: encirclementActiveMap,
+      activeMapChanged: false,
+      needsEncirclementRefresh: false,
+      logicMessage: sabEnabled && writtenSeq !== undefined ? { type: 'repackOnly', writtenSeq } : null,
+    };
+  }
+  let nextTicksMap = encirclementTicksMap;
+  let nextActiveMap = encirclementActiveMap;
+  let activeMapChanged = false;
+  let needsEncirclementRefresh = false;
+  if (
+    !preserveEncirclementTicks &&
+    (encirclementTicksMap.size > 0 || (encirclementActiveMap?.size ?? 0) > 0)
+  ) {
+    if (dirtyCells instanceof ArrayBuffer) {
+      const dirtyBytes = new Uint8Array(dirtyCells);
+      const dirtyCount = Math.floor(dirtyBytes.byteLength / 12);
+      const dirtyView = new DataView(dirtyCells);
+      for (let i = 0; i < dirtyCount; i++) {
+        const recOff = i * 12;
+        const x = dirtyView.getUint16(recOff, true);
+        const y = dirtyView.getUint16(recOff + 2, true);
+        if (x >= boardWidth || y >= boardHeight) continue;
+        const idx = y * boardWidth + x;
+        if (encirclementTicksMap.size > 0) {
+          pruneEncirclementTicksOnCellBytes(
+            encirclementTicksMap,
+            idx,
+            dirtyBytes,
+            recOff + 4
+          );
+        }
+        if (encirclementActiveMap && encirclementActiveMap.size > 0) {
+          if (pruneEncirclementActiveOnCellBytes(encirclementActiveMap, idx, dirtyBytes, recOff + 4)) {
+            activeMapChanged = true;
+          }
+        }
+      }
+    } else if (sabEnabled) {
+      nextTicksMap = new Map();
+      if (encirclementActiveMap && encirclementActiveMap.size > 0) {
+        nextActiveMap = new Map();
+        activeMapChanged = true;
+      }
+      needsEncirclementRefresh = true;
+    }
+  }
+  const patchMsg = buildSabDirtyPatchMessage(
+    sabEnabled,
+    boardWidth,
+    dirtyCells,
+    writtenSeq,
+    boardHeight
+  );
+  if (patchMsg) {
+    if (boardVersion !== undefined) patchMsg.boardVersion = boardVersion;
+    if (preserveEncirclementTicks) patchMsg.preserveEncirclementTicks = true;
+    return { nextTicksMap, nextActiveMap, activeMapChanged, needsEncirclementRefresh, logicMessage: patchMsg };
+  }
+  if (sabEnabled) {
+    return {
+      nextTicksMap,
+      nextActiveMap,
+      activeMapChanged,
+      needsEncirclementRefresh,
+      logicMessage: {
+        type: 'invalidateSabCache',
+        clearEncirclementTicks: !preserveEncirclementTicks,
+      },
+    };
+  }
+  return { nextTicksMap, nextActiveMap, activeMapChanged, needsEncirclementRefresh, logicMessage: null };
+}
+
+export interface EncirclementSyncDeps {
+  encirclementTicksMapRef: RefBox<EncirclementTicksMap>;
+  encirclementActiveMapRef?: RefBox<EncirclementActiveMap>;
+  encirclementVersionRef?: RefBox<number>;
+  logicWorkerRef: RefBox<Worker | null>;
+  refreshActiveInspectRef: RefBox<() => void>;
+  scheduleMultiSelectPlanRef: RefBox<() => void>;
+  onEncirclementUpdated?: (
+    prevMap: EncirclementTicksMap,
+    nextMap: EncirclementTicksMap,
+    isTransition: boolean,
+    prevActiveMap?: EncirclementActiveMap,
+    nextActiveMap?: EncirclementActiveMap
+  ) => void;
+  unmountedRef: RefBox<boolean>;
+}
+
+const MAX_TRACKED_INVALIDATED_CELLS = 4096;
+
+/** `/api/board/encirclement` の再取得およびジッター付き統合スケジュール管理を生成する */
+export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
+  let timerId: number | null = null;
+  let gen = 0;
+  let lastAcceptedWsConnSeq: number | null = null;
+  let lastAcceptedBufferGen: number | null = null;
+  let adoptedHttpBoardVersion: number | null = null;
+  let fullInvalidatedBoardVersion = -1;
+  const cellInvalidatedBoardVersion = new Map<number, number>();
+  const inFlightInvalidatedCells = new Set<number>();
+  let inFlightOverflow = false;
+  let hasInFlight = false;
+  // 初回同期・全量再同期・再接続の基準HTTP応答では既存包囲を新規発生扱いしない
+  let awaitingBaseline = true;
+
+  const clearScheduledEncirclementRefresh = () => {
+    if (timerId !== null) {
+      window.clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+
+  /** 盤面交換時に物理接続・盤面世代の基準を初期化する */
+  const resetForBoardSwap = (bufferGen?: number) => {
+    if (typeof bufferGen === 'number' && Number.isFinite(bufferGen)) {
+      lastAcceptedBufferGen = bufferGen;
+    }
+    adoptedHttpBoardVersion = null;
+    awaitingBaseline = true;
+    gen += 1;
+    hasInFlight = false;
+    inFlightOverflow = false;
+    inFlightInvalidatedCells.clear();
+    cellInvalidatedBoardVersion.clear();
+    fullInvalidatedBoardVersion = -1;
+  };
+
+  /** WS 切断時に採用済み HTTP 基準版を初期化する */
+  const resetAdoptedBoardVersion = () => {
+    adoptedHttpBoardVersion = null;
+  };
+
+  /** HTTP で採用した盤面版以下の WS 差分なら包囲経過の削除・全破棄を抑止する */
+  const shouldSkipEncirclementPruning = (diffBoardVersion?: number): boolean => {
+    if (adoptedHttpBoardVersion === null) return false;
+    if (typeof diffBoardVersion !== 'number' || !Number.isFinite(diffBoardVersion)) return false;
+    return diffBoardVersion <= adoptedHttpBoardVersion;
+  };
+
+  const noteSnapshotBoardVersion = (
+    boardVersion?: number,
+    wsConnSeq?: number,
+    authoritativeOrBufferGen: boolean | number = true,
+    bufferGenArg?: number
+  ) => {
+    const authoritative =
+      typeof authoritativeOrBufferGen === 'boolean' ? authoritativeOrBufferGen : true;
+    const bufferGen =
+      typeof authoritativeOrBufferGen === 'number' ? authoritativeOrBufferGen : bufferGenArg;
+    if (!authoritative) {
+      // 初回Tick前の暫定盤面では包囲情報の基準を更新しない
+      return;
+    }
+    const hasConnSeq = typeof wsConnSeq === 'number' && Number.isFinite(wsConnSeq);
+    const hasBoardVer = typeof boardVersion === 'number' && Number.isFinite(boardVersion);
+    const hasBufferGen = typeof bufferGen === 'number' && Number.isFinite(bufferGen);
+    const isNewPhysicalConn =
+      hasConnSeq && lastAcceptedWsConnSeq !== null && wsConnSeq !== lastAcceptedWsConnSeq;
+    const isNewBufferGen =
+      hasBufferGen && lastAcceptedBufferGen !== null && bufferGen !== lastAcceptedBufferGen;
+    // バックアップ復元等で盤面バージョンが下がった場合も基準をリセットして新しい版を受理可能にする
+    const isVersionRollback =
+      hasBoardVer && fullInvalidatedBoardVersion >= 0 && boardVersion < fullInvalidatedBoardVersion;
+    if (hasConnSeq) {
+      lastAcceptedWsConnSeq = wsConnSeq;
+    }
+    if (hasBufferGen) {
+      lastAcceptedBufferGen = bufferGen;
+    }
+    adoptedHttpBoardVersion = null;
+    // 全量盤面受理後は一時的に空へクリアされるため、次の有効HTTP応答を新しい基準にする
+    awaitingBaseline = true;
+    if (isNewPhysicalConn || isNewBufferGen || isVersionRollback) {
+      // 新しい物理接続・盤面世代で受理された初回フル盤面、または版が下がる復元時は旧HTTP要求と旧版情報を失効させる
+      gen += 1;
+      hasInFlight = false;
+      inFlightOverflow = false;
+      inFlightInvalidatedCells.clear();
+      cellInvalidatedBoardVersion.clear();
+      fullInvalidatedBoardVersion = hasBoardVer ? boardVersion : -1;
+      return;
+    }
+    cellInvalidatedBoardVersion.clear();
+    if (hasBoardVer) {
+      if (boardVersion > fullInvalidatedBoardVersion) {
+        fullInvalidatedBoardVersion = boardVersion;
+      }
+    }
+    if (hasInFlight) {
+      inFlightOverflow = true;
+    }
+  };
+
+  const noteDiffBoardVersion = (
+    boardVersion?: number,
+    invalidatedCells?: number[],
+    overflow = false
+  ) => {
+    if (overflow) {
+      if (typeof boardVersion === 'number' && Number.isFinite(boardVersion)) {
+        if (boardVersion > fullInvalidatedBoardVersion) {
+          fullInvalidatedBoardVersion = boardVersion;
+        }
+      }
+      cellInvalidatedBoardVersion.clear();
+      if (hasInFlight) {
+        inFlightOverflow = true;
+      }
+      return;
+    }
+    if (!invalidatedCells || invalidatedCells.length === 0) return;
+    if (hasInFlight) {
+      for (let i = 0; i < invalidatedCells.length; i++) {
+        inFlightInvalidatedCells.add(invalidatedCells[i]);
+      }
+    }
+    if (typeof boardVersion !== 'number' || !Number.isFinite(boardVersion)) return;
+    for (let i = 0; i < invalidatedCells.length; i++) {
+      const idx = invalidatedCells[i];
+      const prev = cellInvalidatedBoardVersion.get(idx);
+      if (prev === undefined || boardVersion > prev) {
+        cellInvalidatedBoardVersion.set(idx, boardVersion);
+      }
+    }
+    if (cellInvalidatedBoardVersion.size > MAX_TRACKED_INVALIDATED_CELLS) {
+      let maxVer = fullInvalidatedBoardVersion;
+      for (const v of cellInvalidatedBoardVersion.values()) {
+        if (v > maxVer) maxVer = v;
+      }
+      fullInvalidatedBoardVersion = maxVer;
+      cellInvalidatedBoardVersion.clear();
+    }
+  };
+
+  const refreshEncirclementTicks = async () => {
+    clearScheduledEncirclementRefresh();
+    const myGen = ++gen;
+    hasInFlight = true;
+    inFlightOverflow = false;
+    inFlightInvalidatedCells.clear();
+    try {
+      const res = await fetch('/api/board/encirclement', { cache: 'no-store' });
+      if (!res.ok || deps.unmountedRef.current || myGen !== gen) return;
+      const data = (await res.json()) as {
+        board_version?: number;
+        cells?: Array<[number, number, number]>;
+        active_cells?: Array<[number, number]>;
+      };
+      if (deps.unmountedRef.current || myGen !== gen) return;
+      const rawCells = Array.isArray(data?.cells) ? data.cells : [];
+      const rawActiveCells = Array.isArray(data?.active_cells) ? data.active_cells : [];
+      const respVer =
+        typeof data?.board_version === 'number' && Number.isFinite(data.board_version)
+          ? data.board_version
+          : null;
+
+      let cells: Array<[number, number, number]>;
+      let activeCells: Array<[number, number]>;
+      if (respVer !== null) {
+        // WS で受領済みの全盤面無効化・スナップショット・既採用HTTP応答より古い応答は破棄し再取得する
+        if (
+          respVer < fullInvalidatedBoardVersion ||
+          (adoptedHttpBoardVersion !== null && respVer < adoptedHttpBoardVersion)
+        ) {
+          scheduleJitteredEncirclementTicksRefresh();
+          return;
+        }
+        cells =
+          cellInvalidatedBoardVersion.size > 0
+            ? rawCells.filter(([cellIdx]) => {
+                const modVer = cellInvalidatedBoardVersion.get(cellIdx);
+                return modVer === undefined || modVer <= respVer;
+              })
+            : rawCells;
+        activeCells =
+          cellInvalidatedBoardVersion.size > 0
+            ? rawActiveCells.filter(([cellIdx]) => {
+                const modVer = cellInvalidatedBoardVersion.get(cellIdx);
+                return modVer === undefined || modVer <= respVer;
+              })
+            : rawActiveCells;
+        for (const [idx, ver] of cellInvalidatedBoardVersion.entries()) {
+          if (ver <= respVer) {
+            cellInvalidatedBoardVersion.delete(idx);
+          }
+        }
+      } else {
+        if (inFlightOverflow) {
+          scheduleJitteredEncirclementTicksRefresh();
+          return;
+        }
+        cells =
+          inFlightInvalidatedCells.size > 0
+            ? rawCells.filter(([cellIdx]) => !inFlightInvalidatedCells.has(cellIdx))
+            : rawCells;
+        activeCells =
+          inFlightInvalidatedCells.size > 0
+            ? rawActiveCells.filter(([cellIdx]) => !inFlightInvalidatedCells.has(cellIdx))
+            : rawActiveCells;
+      }
+
+      adoptedHttpBoardVersion = respVer;
+      const prevMap = deps.encirclementTicksMapRef.current;
+      const nextMap = buildEncirclementTicksMap(cells);
+      const prevActiveMap = deps.encirclementActiveMapRef?.current;
+      const nextActiveMap = buildEncirclementActiveMap(activeCells);
+      const isTransition = !awaitingBaseline;
+      awaitingBaseline = false;
+
+      let ticksEqual = prevMap.size === nextMap.size;
+      if (ticksEqual) {
+        for (const [idx, nextEntry] of nextMap) {
+          const prev = prevMap.get(idx);
+          if (
+            !prev ||
+            prev.ownerFactionId !== nextEntry.ownerFactionId ||
+            prev.ticks !== nextEntry.ticks
+          ) {
+            ticksEqual = false;
+            break;
+          }
+        }
+      }
+      let activeEqual = (prevActiveMap?.size ?? 0) === nextActiveMap.size;
+      if (activeEqual && prevActiveMap) {
+        for (const [idx, owner] of nextActiveMap) {
+          if (prevActiveMap.get(idx) !== owner) {
+            activeEqual = false;
+            break;
+          }
+        }
+      } else if (activeEqual && nextActiveMap.size > 0) {
+        activeEqual = false;
+      }
+
+      if (!ticksEqual || !activeEqual) {
+        deps.encirclementTicksMapRef.current = ticksEqual ? prevMap : nextMap;
+        if (deps.encirclementActiveMapRef) {
+          deps.encirclementActiveMapRef.current =
+            activeEqual && prevActiveMap ? prevActiveMap : nextActiveMap;
+        }
+        if (deps.encirclementVersionRef) {
+          deps.encirclementVersionRef.current += 1;
+        }
+        deps.logicWorkerRef.current?.postMessage({
+          type: 'setEncirclementTicks',
+          cells,
+          ...(respVer !== null ? { boardVersion: respVer } : {}),
+        });
+        deps.onEncirclementUpdated?.(
+          prevMap,
+          deps.encirclementTicksMapRef.current,
+          isTransition,
+          prevActiveMap,
+          deps.encirclementActiveMapRef?.current ?? nextActiveMap
+        );
+        deps.refreshActiveInspectRef.current();
+        deps.scheduleMultiSelectPlanRef.current();
+      } else if (respVer !== null) {
+        // 同値でも採用済みの版番号だけは Worker 側へ同期しておく
+        deps.logicWorkerRef.current?.postMessage({
+          type: 'setEncirclementTicks',
+          cells,
+          boardVersion: respVer,
+        });
+      }
+    } catch {
+      // ネットワーク一時エラー時は次回リシンクまたは定期Tickで再同期される
+    } finally {
+      if (myGen === gen) {
+        hasInFlight = false;
+        inFlightOverflow = false;
+        inFlightInvalidatedCells.clear();
+      }
+    }
+  };
+
+  // 定期 Tick 時の Thundering Herd を防ぐため 0〜2,000ms のジッター付きで 1 回に統合して再取得する
+  const scheduleJitteredEncirclementTicksRefresh = (reset = false) => {
+    if (reset) gen++;
+    if (timerId !== null) return;
+    const delay = Math.floor(Math.random() * 2000);
+    timerId = window.setTimeout(() => {
+      timerId = null;
+      if (deps.unmountedRef.current) return;
+      void refreshEncirclementTicks();
+    }, delay);
+  };
+
+  return {
+    clearScheduledEncirclementRefresh,
+    scheduleJitteredEncirclementTicksRefresh,
+    refreshEncirclementTicks,
+    resetForBoardSwap,
+    resetAdoptedBoardVersion,
+    shouldSkipEncirclementPruning,
+    noteSnapshotBoardVersion,
+    noteDiffBoardVersion,
+  };
+}

@@ -1,0 +1,1172 @@
+use super::*;
+
+// ============================================================
+// シーズン・盤面スナップショット・ランキング API
+// ============================================================
+
+pub async fn season_status(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_read_rate_limit(&state, &ip) {
+        return r;
+    }
+    // 盤面・日程・フェーズの公開中に新旧の値を混ぜない。通常の塗り操作とは排他しない。
+    let _lifecycle = state.season_lifecycle_lock.read().await;
+    let now = Utc::now();
+    let phase = state.phase_at(now);
+    let rules = state.current_game_rules();
+    let next_season_start_unix = state.next_season_start_unix_at(now);
+    let map_params = state.current_map_params();
+    static PALETTE_HEX: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let palette_hex = PALETTE_HEX.get_or_init(|| {
+        PALETTE
+            .iter()
+            .map(|[r, g, b]| format!("#{:02X}{:02X}{:02X}", r, g, b))
+            .collect()
+    });
+    let sea_hex = format!(
+        "#{:02X}{:02X}{:02X}",
+        SEA_COLOR_RGB[0], SEA_COLOR_RGB[1], SEA_COLOR_RGB[2]
+    );
+    Json(serde_json::json!({
+        "season_id": state.current_season_id(),
+        "season_number": state.current_cycle_id(),
+        "season_start_unix": state.refill_anchor_utc(state.current_schedule()).timestamp(),
+        "phase": phase,
+        "tick_number": state.tick_number_at(now),
+        "max_ticks": rules.max_ticks,
+        "next_tick_unix": state.next_refill_unix_at(now),
+        "season_end_unix": state.season_end_unix_at(now),
+        "next_season_start_unix": next_season_start_unix,
+        "online_count": state.online_count.load(Ordering::Relaxed),
+        "online_user_count": state.online_user_count(),
+        "dev_mode": state.config.dev_mode,
+        "invite_required": state.config.invite_code.is_some(),
+        "turnstile_site_key": state.config.effective_turnstile_site_key(),
+        "board_width": map_params.width,
+        "board_height": map_params.height,
+        "map_params": map_params,
+        "size_limits": all_size_limits(),
+        "ap_config": state.current_ap_config(),
+        "effective_max_ap": state.effective_ap_bounds_at(now).0,
+        "endgame_boost_active": state.is_endgame_ap_boost_active_at(now),
+        "cost_config": state.current_cost_config(),
+        "game_rules": state.current_game_rules(),
+        "game_title": state.current_game_title(),
+        "faction_name_max_len": state.current_faction_name_max_len(),
+        "sea_color": sea_hex,
+        "palette": palette_hex,
+    }))
+    .into_response()
+}
+
+/// オフライン中プレイヤー一覧の返却上限件数
+const MAX_OFFLINE_USERS: usize = 200;
+
+/// オフライン一覧に表示する直近切断ウィンドウ（秒）: 20時間
+pub(crate) const OFFLINE_RECENT_WINDOW_SECS: i64 = 20 * 60 * 60;
+
+/// オンライン中プレイヤー一覧レスポンスの 1 件分（公開情報のみ）
+#[derive(Serialize)]
+pub struct OnlineUserEntry {
+    pub user_id: i64,
+    pub username: String,
+    pub faction_id: i64,
+    pub faction_name: Option<String>,
+    pub faction_color_id: Option<i64>,
+}
+
+/// オフライン中プレイヤー一覧レスポンスの 1 件分（公開情報のみ）
+#[derive(Serialize)]
+pub struct OfflineUserEntry {
+    pub user_id: i64,
+    pub username: String,
+    pub faction_id: i64,
+    pub faction_name: Option<String>,
+    pub faction_color_id: Option<i64>,
+    pub last_disconnected_at: Option<i64>,
+}
+
+struct PlayerSortKey {
+    unaffiliated: bool,
+    fname_lower: String,
+    faction_id: i64,
+    uname_lower: String,
+}
+
+impl PlayerSortKey {
+    fn new(faction_id: i64, faction_name: Option<&str>, username: &str) -> Self {
+        Self {
+            unaffiliated: faction_id <= 0,
+            fname_lower: faction_name.unwrap_or("").to_lowercase(),
+            faction_id,
+            uname_lower: username.to_lowercase(),
+        }
+    }
+}
+
+/// 勢力あり優先・勢力名・勢力ID・ユーザー名・user_id で事前小文字化キーを用いて決定論的に比較する
+fn cmp_player_sort_key(
+    ak: &PlayerSortKey,
+    a_user_id: i64,
+    a_username: &str,
+    a_faction_name: Option<&str>,
+    bk: &PlayerSortKey,
+    b_user_id: i64,
+    b_username: &str,
+    b_faction_name: Option<&str>,
+) -> std::cmp::Ordering {
+    ak.unaffiliated
+        .cmp(&bk.unaffiliated)
+        .then_with(|| ak.fname_lower.cmp(&bk.fname_lower))
+        .then_with(|| {
+            a_faction_name
+                .unwrap_or("")
+                .cmp(b_faction_name.unwrap_or(""))
+        })
+        .then_with(|| ak.faction_id.cmp(&bk.faction_id))
+        .then_with(|| ak.uname_lower.cmp(&bk.uname_lower))
+        .then_with(|| a_username.cmp(b_username))
+        .then_with(|| a_user_id.cmp(&b_user_id))
+}
+
+/// オンライン・オフラインユーザー一覧キャッシュの有効期間（秒）
+const ONLINE_USERS_CACHE_TTL_SECS: u64 = 2;
+
+/// 現在 WebSocket 接続中のログイン済みユニークユーザー一覧と、直近20時間以内にオンラインだったオフライン中ユーザー一覧（最近切断順）を返す（公開・レート制限・2秒singleflightキャッシュあり）
+pub async fn list_online_users(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_read_rate_limit(&state, &ip) {
+        return r;
+    }
+
+    let season_id = state.current_season_id();
+    let ttl = std::time::Duration::from_secs(ONLINE_USERS_CACHE_TTL_SECS);
+    if let Ok(json_bytes) = state.read_online_users_cache(season_id, ttl) {
+        return ([(header::CONTENT_TYPE, "application/json")], json_bytes).into_response();
+    }
+
+    // キャッシュミス時は singleflight ロックで同時 SQL クエリを 1 回に集約する
+    let _refresh_guard = state.online_users_refresh_lock.lock().await;
+    // マップ再生成・シーズン切替をまたいで旧ユーザーの保留切断時刻を再採番後の別ユーザーへ結び付けないよう、
+    // 世代確認・保留時刻退避・DB読み取りを season_lifecycle_lock.read 配下で同一世代に揃える。
+    let lifecycle_guard = state.season_lifecycle_lock.read().await;
+    let season_id = state.current_season_id();
+    let epoch_before = match state.read_online_users_cache(season_id, ttl) {
+        Ok(json_bytes) => {
+            return ([(header::CONTENT_TYPE, "application/json")], json_bytes).into_response();
+        }
+        Err(epoch) => epoch,
+    };
+
+    let online_id_set: std::collections::HashSet<i64> =
+        state.current_online_user_ids().into_iter().collect();
+
+    let offline_cutoff_unix = Utc::now().timestamp() - OFFLINE_RECENT_WINDOW_SECS;
+    let cur_mgen = state.map_generation.load(Ordering::Acquire);
+    // 定期保存と交差して pending_last_disconnected が削除されても切断時刻が消えないよう、
+    // DB 読み取り前に保留中の ID と時刻をまとめて控える。
+    let pending_disc_snapshot: std::collections::HashMap<i64, i64> = state
+        .pending_last_disconnected
+        .iter()
+        .filter_map(|entry| {
+            let (sid, generation, ts) = *entry.value();
+            (sid == season_id && generation == cur_mgen).then_some((*entry.key(), ts))
+        })
+        .collect();
+    // DB 未反映の切断とオンライン中のユーザーは主キーで補う。
+    let mut active_ids: Vec<i64> = online_id_set.iter().copied().collect();
+    active_ids.extend(
+        pending_disc_snapshot
+            .iter()
+            .filter_map(|(&uid, &ts)| (ts >= offline_cutoff_unix).then_some(uid)),
+    );
+    let ids = match serde_json::to_string(&active_ids) {
+        Ok(ids) => ids,
+        Err(e) => return api_internal_err("オンラインユーザーID変換失敗", e),
+    };
+    let rows = match sqlx::query(
+        "SELECT u.id AS user_id, u.username, \
+         COALESCE(f.id, 0) AS faction_id, \
+         f.name AS faction_name, \
+         f.color_id AS faction_color_id, \
+         u.last_disconnected_at \
+         FROM users u \
+         LEFT JOIN factions f ON f.id = u.faction_id AND f.season_id = ? WHERE u.last_disconnected_at >= ? OR u.id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(season_id)
+    .bind(offline_cutoff_unix)
+    .bind(ids)
+    .fetch_all(&state.pool)
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => return api_internal_err("オンラインユーザー一覧取得失敗", e),
+    };
+    drop(lifecycle_guard);
+
+    #[derive(Serialize)]
+    struct OnlineUsers {
+        online_user_count: usize,
+        users: Vec<OnlineUserEntry>,
+        offline_user_count: usize,
+        offline_users: Vec<OfflineUserEntry>,
+    }
+
+    let snapshot_state = Arc::clone(&state);
+    let json_vec = match tokio::task::spawn_blocking(move || {
+        let mut users_with_keys: Vec<(PlayerSortKey, OnlineUserEntry)> =
+            Vec::with_capacity(online_id_set.len());
+        let mut offline_with_keys: Vec<(i64, PlayerSortKey, OfflineUserEntry)> = Vec::new();
+
+        for r in rows {
+            let user_id: i64 = r.get("user_id");
+            let username: String = r.get("username");
+            let faction_id: i64 = r.get("faction_id");
+            let faction_name: Option<String> = r.get("faction_name");
+            let faction_color_id: Option<i64> = r.get("faction_color_id");
+
+            if online_id_set.contains(&user_id) {
+                let key = PlayerSortKey::new(faction_id, faction_name.as_deref(), &username);
+                users_with_keys.push((
+                    key,
+                    OnlineUserEntry {
+                        user_id,
+                        username,
+                        faction_id,
+                        faction_name,
+                        faction_color_id,
+                    },
+                ));
+            } else {
+                let db_last_disc: Option<i64> = r.get("last_disconnected_at");
+                let snap_disc = pending_disc_snapshot.get(&user_id).copied();
+                let live_disc = snapshot_state
+                    .pending_last_disconnected
+                    .get(&user_id)
+                    .filter(|v| v.0 == season_id && v.1 == cur_mgen)
+                    .map(|v| v.2);
+                let pending_disc = match (snap_disc, live_disc) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
+                let last_disconnected_at = match (db_last_disc, pending_disc) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                };
+                // 直近20時間以内にオンラインだったユーザーのみオフライン欄へ含める（DB値と未フラッシュ値のマージ後に判定）
+                let Some(ts) = last_disconnected_at else {
+                    continue;
+                };
+                if ts < offline_cutoff_unix {
+                    continue;
+                }
+                let key = PlayerSortKey::new(faction_id, faction_name.as_deref(), &username);
+                offline_with_keys.push((
+                    ts,
+                    key,
+                    OfflineUserEntry {
+                        user_id,
+                        username,
+                        faction_id,
+                        faction_name,
+                        faction_color_id,
+                        last_disconnected_at: Some(ts),
+                    },
+                ));
+            }
+        }
+
+        // オンライン: 所属勢力ありを先頭に並べ、勢力名・勢力ID・ユーザー名・user_id で決定論的にソートする
+        users_with_keys.sort_by(|(ak, a), (bk, b)| {
+            cmp_player_sort_key(
+                ak,
+                a.user_id,
+                &a.username,
+                a.faction_name.as_deref(),
+                bk,
+                b.user_id,
+                &b.username,
+                b.faction_name.as_deref(),
+            )
+        });
+        let users: Vec<OnlineUserEntry> = users_with_keys.into_iter().map(|(_, u)| u).collect();
+
+        // オフライン: 最近切断順（降順） -> 同一時刻時は勢力/名前で決定論的にソートする
+        offline_with_keys.sort_by(|(ats, ak, a), (bts, bk, b)| {
+            bts.cmp(ats).then_with(|| {
+                cmp_player_sort_key(
+                    ak,
+                    a.user_id,
+                    &a.username,
+                    a.faction_name.as_deref(),
+                    bk,
+                    b.user_id,
+                    &b.username,
+                    b.faction_name.as_deref(),
+                )
+            })
+        });
+        let mut offline_users: Vec<OfflineUserEntry> =
+            offline_with_keys.into_iter().map(|(_, _, u)| u).collect();
+
+        let offline_user_count = offline_users.len();
+        offline_users.truncate(MAX_OFFLINE_USERS);
+
+        serde_json::to_vec(&OnlineUsers {
+            online_user_count: users.len(),
+            users,
+            offline_user_count,
+            offline_users,
+        })
+    }).await {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => return api_internal_err("オンラインユーザー一覧シリアライズ失敗", e),
+        Err(e) => return api_internal_err("オンラインユーザー一覧変換タスク失敗", e),
+    };
+    let json_bytes = Bytes::from(json_vec);
+    let _ = state.store_online_users_cache_if_fresh(season_id, epoch_before, json_bytes.clone());
+    ([(header::CONTENT_TYPE, "application/json")], json_bytes).into_response()
+}
+
+/// 盤面バイナリを gzip 圧縮して高速配信（版別キャッシュ＋spawn_blocking圧縮＋スタンピード防止）
+pub async fn board_snapshot(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_read_rate_limit(&state, &ip) {
+        return r;
+    }
+
+    const SNAPSHOT_MIN_REBUILD_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+    let allow_stale = headers
+        .get("x-snapshot-allow-stale")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == "1");
+    let lookup = || {
+        let board = state.board.read();
+        let cache = state.snapshot_cache.read();
+        let c = cache.as_ref()?;
+        (c.cache_epoch == state.snapshot_cache_epoch.load(Ordering::Acquire)
+            && c.map_generation == state.map_generation.load(Ordering::Acquire)
+            && c.version == state.snapshot_version.load(Ordering::Acquire)
+            && (c.board_width, c.board_height) == (board.width, board.height))
+            .then(|| (c.version, c.board_width, c.board_height, c.gz_bytes.clone(), false))
+    };
+    let (snapshot_version, board_width, board_height, compressed, is_stale) = if let Some(hit) = lookup() {
+        hit
+    } else {
+        let _refresh_guard = state.snapshot_refresh_lock.lock().await;
+        let mut retries = 0;
+        loop {
+            if let Some(hit) = lookup() { break hit; }
+            let recheck_cache_epoch = state.snapshot_cache_epoch.load(Ordering::Acquire);
+            // 連続塗抹バースト時の再圧縮連発を防ぐため、直近の再構築から最小間隔が未経過なら残時間だけ統合待機する
+            let coalesce_wait = {
+                let guard = state.snapshot_cache.read();
+                guard.as_ref().and_then(|c| {
+                    if c.cache_epoch == recheck_cache_epoch {
+                        SNAPSHOT_MIN_REBUILD_INTERVAL.checked_sub(c.cached_at.elapsed())
+                    } else {
+                        None
+                    }
+                })
+            };
+            if let Some(wait) = coalesce_wait {
+                if !wait.is_zero() {
+                    tokio::time::sleep(wait).await;
+                    if let Some(hit) = lookup() { break hit; }
+                }
+            }
+            // 盤面内容とスナップショットバージョンの不整合を防ぐため同一 board.read() ロック内で一括取得する
+            let (ver, cache_epoch, map_generation, bw, bh, raw_bytes) = {
+                let board = state.board.read();
+                (
+                    state.snapshot_version.load(Ordering::Acquire),
+                    state.snapshot_cache_epoch.load(Ordering::Acquire),
+                    state.map_generation.load(Ordering::Acquire),
+                    board.width,
+                    board.height,
+                    board.as_bytes_le().into_owned(),
+                )
+            };
+            let compressed =
+                match tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+                    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+                    encoder
+                        .write_all(&raw_bytes)
+                        .map_err(|e| format!("盤面圧縮に失敗しました: {}", e))?;
+                    encoder
+                        .finish()
+                        .map_err(|e| format!("盤面圧縮完了に失敗しました: {}", e))
+                })
+                .await
+                {
+                    Ok(Ok(bytes)) => bytes,
+                    Ok(Err(msg)) => return api_internal_err("盤面圧縮失敗", msg),
+                    Err(e) => return api_internal_err("盤面圧縮タスク失敗", e),
+                };
+
+            let board = state.board.read();
+            let mut guard = state.snapshot_cache.write();
+            let same_epoch = state.snapshot_cache_epoch.load(Ordering::Acquire) == cache_epoch
+                && state.map_generation.load(Ordering::Acquire) == map_generation
+                && (board.width, board.height) == (bw, bh);
+            let same_version = state.snapshot_version.load(Ordering::Acquire) == ver;
+            if !same_epoch || (!same_version && !allow_stale) {
+                retries += 1;
+                if retries >= 3 {
+                    return api_err(StatusCode::SERVICE_UNAVAILABLE, "盤面更新中です。再取得してください");
+                }
+                continue;
+            }
+            let gz_bytes = Bytes::from(compressed);
+            if !same_version {
+                // 通常塗りで版だけ進んだ場合は現行版専用キャッシュを汚さず、整合済みの圧縮結果だけ返す。
+                // WS 差分キューから連続再生して追いつける呼び出し元だけがこの経路を使う。
+                break (ver, bw, bh, gz_bytes, true);
+            }
+            *guard = Some(crate::state::CachedSnapshot {
+                version: ver, cache_epoch, map_generation,
+                board_width: bw, board_height: bh,
+                gz_bytes: gz_bytes.clone(),
+                cached_at: std::time::Instant::now(),
+            });
+            break (ver, bw, bh, gz_bytes, false);
+        }
+    };
+
+    let mut resp = (
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CONTENT_ENCODING, "gzip"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        compressed,
+    )
+        .into_response();
+    if is_stale {
+        resp.headers_mut().insert(
+            HeaderName::from_static("x-snapshot-stale"),
+            HeaderValue::from_static("1"),
+        );
+    }
+    if let Ok(val) = HeaderValue::from_str(&board_width.to_string()) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("x-board-width"), val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&board_height.to_string()) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("x-board-height"), val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&snapshot_version.to_string()) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("x-snapshot-version"), val);
+    }
+    resp
+}
+
+#[derive(Serialize)]
+pub struct FactionSummary {
+    pub id: i64,
+    pub name: String,
+    pub color_id: i64,
+    pub leader_user_id: i64,
+    pub leader_name: String,
+    pub initial_core_used: i64,
+    pub territory_count: i64,
+    pub core_count: i64,
+    pub join_policy: i64,
+    pub member_count: i64,
+    pub protection_remaining_ticks: i64,
+}
+
+pub async fn list_factions(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_read_rate_limit(&state, &ip) {
+        return r;
+    }
+    let season_id = state.current_season_id();
+    let ttl = std::time::Duration::from_secs(FACTIONS_CACHE_TTL_SECS);
+    if let Ok(json_bytes) = state.read_factions_cache(season_id, ttl) {
+        return ([(header::CONTENT_TYPE, "application/json")], json_bytes).into_response();
+    }
+
+    // キャッシュミス時は singleflight ロックで同時 SQL クエリを 1 回に集約する
+    let _refresh_guard = state.factions_refresh_lock.lock().await;
+    let season_id = state.current_season_id();
+    let epoch_before = match state.read_factions_cache(season_id, ttl) {
+        Ok(json_bytes) => {
+            return ([(header::CONTENT_TYPE, "application/json")], json_bytes).into_response();
+        }
+        Err(epoch) => epoch,
+    };
+
+    let rows = match sqlx::query(
+        r#"
+        SELECT f.id, f.name, f.color_id, f.leader_user_id, COALESCE(u.username, '(不在)') AS leader_name,
+               f.initial_core_used, f.territory_count, f.core_count, f.join_policy,
+               f.protection_remaining_ticks,
+               COALESCE(mc.member_count, 0) AS member_count
+        FROM factions f
+        LEFT JOIN users u ON u.id = f.leader_user_id
+        LEFT JOIN (
+            SELECT faction_id, COUNT(*) AS member_count
+            FROM faction_members
+            GROUP BY faction_id
+        ) mc ON mc.faction_id = f.id
+        WHERE f.season_id = ?
+        ORDER BY f.territory_count DESC, f.core_count DESC, f.id ASC
+        "#,
+    )
+    .bind(season_id)
+    .fetch_all(&state.pool)
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => return api_internal_err("勢力一覧取得失敗", e),
+    };
+
+    let list: Vec<FactionSummary> = rows
+        .into_iter()
+        .map(|r| FactionSummary {
+            id: r.get("id"),
+            name: r.get("name"),
+            color_id: r.get("color_id"),
+            leader_user_id: r.get("leader_user_id"),
+            leader_name: r.get("leader_name"),
+            initial_core_used: r.get("initial_core_used"),
+            territory_count: r.get("territory_count"),
+            core_count: r.get("core_count"),
+            join_policy: r.get("join_policy"),
+            member_count: r.get("member_count"),
+            protection_remaining_ticks: r.get("protection_remaining_ticks"),
+        })
+        .collect();
+
+    let json_vec = match serde_json::to_vec(&list) {
+        Ok(v) => v,
+        Err(e) => return api_internal_err("勢力一覧シリアライズ失敗", e),
+    };
+    let json_bytes = Bytes::from(json_vec);
+    let _ = state.store_factions_cache_if_fresh(season_id, epoch_before, json_bytes.clone());
+
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        json_bytes,
+    )
+        .into_response()
+}
+
+#[derive(Serialize)]
+pub struct PlayerRankingEntry {
+    pub user_id: i64,
+    pub username: String,
+    pub painted_count: u32,
+    pub faction_id: i64,
+    pub faction_name: Option<String>,
+    pub faction_color_id: Option<i64>,
+}
+
+/// 盤面上に記録されている保有マス数に基づくプレイヤーランキングを返す（公開・レート制限・版別キャッシュ）
+pub async fn get_player_rankings(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_read_rate_limit(&state, &ip) {
+        return r;
+    }
+    let season_id = state.current_season_id();
+    let ttl = std::time::Duration::from_secs(FACTIONS_CACHE_TTL_SECS);
+    if let Ok(json_bytes) = state.read_player_rankings_cache(season_id, ttl) {
+        return ([(header::CONTENT_TYPE, "application/json")], json_bytes).into_response();
+    }
+
+    let _refresh_guard = state.player_rankings_refresh_lock.lock().await;
+    const MAX_RANKING_RETRIES: usize = 4;
+    for attempt in 0..MAX_RANKING_RETRIES {
+        if state.has_inflight_player_rankings_mutation() {
+            if attempt + 1 < MAX_RANKING_RETRIES {
+                tokio::task::yield_now().await;
+            }
+            continue;
+        }
+        let season_id = state.current_season_id();
+        let epoch_before = match state.read_player_rankings_cache(season_id, ttl) {
+            Ok(json_bytes) => {
+                return ([(header::CONTENT_TYPE, "application/json")], json_bytes).into_response();
+            }
+            Err(epoch) => epoch,
+        };
+
+        let state_for_counts = Arc::clone(&state);
+        let counts = match tokio::task::spawn_blocking(move || {
+            state_for_counts.board.read().collect_painter_counts()
+        })
+        .await
+        {
+            Ok(c) => c,
+            Err(e) => return api_internal_err("プレイヤーランキング集計タスク失敗", e),
+        };
+        let rows = if counts.is_empty() {
+            Vec::new()
+        } else {
+            match sqlx::query(
+                r#"
+                SELECT u.id AS user_id, u.username,
+                       COALESCE(f.id, 0) AS faction_id,
+                       f.name AS faction_name,
+                       f.color_id AS faction_color_id
+                FROM users u
+                JOIN factions f ON f.id = u.faction_id AND f.season_id = ?
+                WHERE u.faction_id != 0
+                "#,
+            )
+            .bind(season_id)
+            .fetch_all(&state.pool)
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => return api_internal_err("プレイヤーランキング取得失敗", e),
+            }
+        };
+        let json_vec = match tokio::task::spawn_blocking(move || {
+            let mut entries: Vec<PlayerRankingEntry> = rows
+                .into_iter()
+                .filter_map(|r| {
+                    let user_id: i64 = r.get("user_id");
+                    let uid_u32 = u32::try_from(user_id).ok()?;
+                    let painted_count = counts.get(&uid_u32).copied().unwrap_or(0);
+                    let faction_id: i64 = r.get("faction_id");
+                    if painted_count == 0 || faction_id == 0 {
+                        return None;
+                    }
+                    let faction_name: Option<String> = r.get("faction_name");
+                    let faction_color_id: Option<i64> = r.get("faction_color_id");
+                    Some(PlayerRankingEntry {
+                        user_id,
+                        username: r.get("username"),
+                        painted_count,
+                        faction_id,
+                        faction_name,
+                        faction_color_id,
+                    })
+                })
+                .collect();
+            entries.sort_by(|a, b| {
+                b.painted_count
+                    .cmp(&a.painted_count)
+                    .then_with(|| a.user_id.cmp(&b.user_id))
+            });
+            serde_json::to_vec(&entries)
+        })
+        .await
+        {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => return api_internal_err("プレイヤーランキングシリアライズ失敗", e),
+            Err(e) => return api_internal_err("プレイヤーランキング変換タスク失敗", e),
+        };
+        let json_bytes = Bytes::from(json_vec);
+        #[cfg(test)]
+        if let Some(hook) = state.player_rankings_before_store_hook.lock().as_mut() {
+            hook();
+        }
+        if state.store_player_rankings_cache_if_fresh(season_id, epoch_before, json_bytes.clone()) {
+            return (
+                [(header::CONTENT_TYPE, "application/json")],
+                json_bytes,
+            )
+                .into_response();
+        }
+        if attempt + 1 < MAX_RANKING_RETRIES {
+            tokio::task::yield_now().await;
+        }
+    }
+    api_err(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "ランキング集計が更新と競合しました。しばらくしてから再試行してください",
+    )
+}
+
+#[derive(Deserialize)]
+pub struct BoardCellQuery {
+    pub x: i64,
+    pub y: i64,
+}
+
+/// 指定座標のセル補足情報（現在勢力の塗りプレイヤー等）を返す（公開・レート制限あり）
+pub async fn get_board_cell(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<BoardCellQuery>,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_read_rate_limit(&state, &ip) {
+        return r;
+    }
+
+    let (season_id, map_gen, ux, uy, is_land, faction_id, is_core, painter_uid) = {
+        let board = state.board.read();
+        let season_id = state.current_season_id();
+        let map_gen = state.map_generation.load(std::sync::atomic::Ordering::Acquire);
+        let Ok(ux) = usize::try_from(query.x) else {
+            return api_err(StatusCode::BAD_REQUEST, "座標が盤面範囲外です");
+        };
+        let Ok(uy) = usize::try_from(query.y) else {
+            return api_err(StatusCode::BAD_REQUEST, "座標が盤面範囲外です");
+        };
+        if ux >= board.width || uy >= board.height {
+            return api_err(StatusCode::BAD_REQUEST, "座標が盤面範囲外です");
+        }
+        let cell = board.cells[board.idx(ux, uy)];
+        let painter = board.painter_at(ux, uy);
+        (season_id, map_gen, ux, uy, cell.is_land(), cell.faction_id, cell.is_core(), painter)
+    };
+
+    let (painter_user_id, painter_username) = if is_land && faction_id != 0 && painter_uid != 0 {
+        let uid_i64 = i64::from(painter_uid);
+        match sqlx::query("SELECT username, faction_id FROM users WHERE id = ?")
+            .bind(uid_i64)
+            .fetch_optional(&state.pool)
+            .await
+        {
+            Ok(Some(row)) if row.get::<i64, _>("faction_id") == i64::from(faction_id) => {
+                (Some(uid_i64), Some(row.get::<String, _>("username")))
+            }
+            Ok(Some(_)) | Ok(None) => (None, None),
+            Err(e) => return api_internal_err("塗りプレイヤー名の取得失敗", e),
+        }
+    } else {
+        (None, None)
+    };
+
+    let encirclement_required = state.current_game_rules().encirclement_capture_ticks;
+    let encirclement_discount_pct = state.current_cost_config().encirclement_attack_discount_pct;
+    let mut encirclement_pending = false;
+    let encirclement_json = if (encirclement_required > 0 || encirclement_discount_pct > 0)
+        && is_land
+        && faction_id != 0
+        && !is_core
+    {
+        let fid_i64 = i64::from(faction_id);
+        let enemy_fids = if let Ok(cached) =
+            state.read_diplomacy_cache(season_id, std::time::Duration::from_secs(2))
+        {
+            let extinct_factions =
+                match crate::db::wars::load_extinct_faction_ids(&state.pool, season_id).await {
+                    Ok(set) => set,
+                    Err(e) => return api_internal_err("包囲判定用解散待ち勢力の取得失敗", e),
+                };
+            if extinct_factions.contains(&faction_id) {
+                std::collections::HashSet::new()
+            } else {
+                let mut set = std::collections::HashSet::new();
+                for w in &cached.wars {
+                    let fa = w.get("faction_a").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let fb = w.get("faction_b").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let other = if fa == fid_i64 {
+                        fb
+                    } else if fb == fid_i64 {
+                        fa
+                    } else {
+                        0
+                    };
+                    if let Ok(ef) = u16::try_from(other) {
+                        if ef != 0 && !extinct_factions.contains(&ef) {
+                            set.insert(ef);
+                        }
+                    }
+                }
+                set
+            }
+        } else {
+            match crate::db::wars::load_active_enemy_fids(&state.pool, season_id, faction_id).await {
+                Ok(set) => set,
+                Err(e) => return api_internal_err("包囲判定用戦争情報の取得失敗", e),
+            }
+        };
+        let obviously_not_encircled = if enemy_fids.is_empty() {
+            true
+        } else {
+            let board = state.board.read();
+            crate::board::is_obviously_not_encircled(&board, ux, uy, faction_id, &enemy_fids)
+        };
+        if obviously_not_encircled {
+            serde_json::Value::Null
+        } else if !state.public_cell_diag_limiter.check_and_consume(&ip) {
+            encirclement_pending = true;
+            serde_json::Value::Null
+        } else if let Ok(diag_permit) = state.public_cell_diag_sem.clone().try_acquire_owned() {
+            let state_bg = Arc::clone(&state);
+            let enemy_fids_prelim = enemy_fids.clone();
+            let (prelim, diag_permit) = match tokio::task::spawn_blocking(move || {
+                let board = state_bg.board.read();
+                let cur_season = state_bg.current_season_id();
+                let cur_map_gen = state_bg
+                    .map_generation
+                    .load(std::sync::atomic::Ordering::Acquire);
+                if cur_season != season_id || cur_map_gen != map_gen || ux >= board.width || uy >= board.height {
+                    return (
+                        crate::board::CellEncirclementPreliminary::Resolved(
+                            crate::board::CellEncirclementDiagnosis::not_encircled(
+                                encirclement_required,
+                            ),
+                        ),
+                        diag_permit,
+                    );
+                }
+                let cur_cell = board.cells[board.idx(ux, uy)];
+                if !cur_cell.is_land() || cur_cell.faction_id != faction_id || cur_cell.is_core() {
+                    return (
+                        crate::board::CellEncirclementPreliminary::Resolved(
+                            crate::board::CellEncirclementDiagnosis::not_encircled(
+                                encirclement_required,
+                            ),
+                        ),
+                        diag_permit,
+                    );
+                }
+                let prelim = crate::board::inspect_cell_encirclement_preliminary(
+                    &board,
+                    ux,
+                    uy,
+                    faction_id,
+                    &enemy_fids_prelim,
+                    encirclement_required,
+                    |topo| {
+                        state_bg.get_or_build_faction_port_seas(
+                            &board,
+                            cur_season,
+                            cur_map_gen,
+                            topo,
+                            faction_id,
+                        )
+                    },
+                );
+                (prelim, diag_permit)
+            })
+            .await
+            {
+                Ok(res) => res,
+                Err(e) => return api_internal_err("包囲診断タスク失敗", e),
+            };
+
+            let diag = match prelim {
+                crate::board::CellEncirclementPreliminary::Resolved(diag) => diag,
+                crate::board::CellEncirclementPreliminary::NeedsAllySeaSupply {
+                    encircled_diag,
+                    adjacent_enemy_fids,
+                } => {
+                    // 沿岸クラスタかつ自勢力発進港なしの場合のみ参戦同盟情報を照会する
+                    let support =
+                        match crate::db::support::for_faction(&state.pool, season_id, faction_id)
+                            .await
+                        {
+                            Ok(s) => s,
+                            Err(e) => {
+                                return api_internal_err("包囲判定用参戦同盟情報の取得失敗", e);
+                            }
+                        };
+                    let has_relevant_ally = adjacent_enemy_fids.iter().any(|efid| {
+                        support.get(&(faction_id, *efid)).is_some_and(|allies| {
+                            allies.iter().any(|&a| a != 0 && a != faction_id)
+                        })
+                    });
+                    if !has_relevant_ally {
+                        encircled_diag
+                    } else {
+                        let port_factions = crate::board::collect_sea_supply_factions(
+                            faction_id,
+                            &enemy_fids,
+                            Some(&support),
+                        );
+                        let state_bg = Arc::clone(&state);
+                        match tokio::task::spawn_blocking(move || {
+                            let _diag_permit = diag_permit;
+                            let board = state_bg.board.read();
+                            let cur_season = state_bg.current_season_id();
+                            let cur_map_gen = state_bg
+                                .map_generation
+                                .load(std::sync::atomic::Ordering::Acquire);
+                            if cur_season != season_id || cur_map_gen != map_gen || ux >= board.width || uy >= board.height {
+                                return crate::board::CellEncirclementDiagnosis::not_encircled(
+                                    encirclement_required,
+                                );
+                            }
+                            let cur_cell = board.cells[board.idx(ux, uy)];
+                            if !cur_cell.is_land()
+                                || cur_cell.faction_id != faction_id
+                                || cur_cell.is_core()
+                            {
+                                return crate::board::CellEncirclementDiagnosis::not_encircled(
+                                    encirclement_required,
+                                );
+                            }
+                            crate::board::inspect_cell_encirclement_with_port_seas(
+                                &board,
+                                ux,
+                                uy,
+                                faction_id,
+                                &enemy_fids,
+                                encirclement_required,
+                                |topo| {
+                                    state_bg.get_or_build_factions_port_seas(
+                                        &board,
+                                        cur_season,
+                                        cur_map_gen,
+                                        topo,
+                                        &port_factions,
+                                    )
+                                },
+                                Some(&support),
+                            )
+                        })
+                        .await
+                        {
+                            Ok(d) => d,
+                            Err(e) => return api_internal_err("包囲診断タスク失敗", e),
+                        }
+                    }
+                }
+            };
+            if diag.is_encircled || diag.has_sea_supply {
+                serde_json::json!({
+                    "is_encircled": diag.is_encircled,
+                    "ticks": diag.ticks,
+                    "required_ticks": diag.required_ticks,
+                    "capturing_faction_id": diag.capturing_faction_id,
+                    "cluster_size": diag.cluster_size,
+                    "has_sea_supply": diag.has_sea_supply,
+                })
+            } else {
+                serde_json::Value::Null
+            }
+        } else {
+            encirclement_pending = true;
+            serde_json::Value::Null
+        }
+    } else {
+        serde_json::Value::Null
+    };
+
+    // 非同期照会・包囲診断の途中で盤面・シーズン・マス所有者が変わった場合は不整合応答を返さない
+    {
+        let board = state.board.read();
+        let cur_season = state.current_season_id();
+        let cur_map_gen = state.map_generation.load(std::sync::atomic::Ordering::Acquire);
+        let unchanged = cur_season == season_id
+            && cur_map_gen == map_gen
+            && ux < board.width
+            && uy < board.height
+            && {
+                let c = board.cells[board.idx(ux, uy)];
+                c.is_land() == is_land
+                    && c.faction_id == faction_id
+                    && c.is_core() == is_core
+                    && board.painter_at(ux, uy) == painter_uid
+            };
+        if !unchanged {
+            return api_err(
+                StatusCode::CONFLICT,
+                "マスの状態が更新されました。再取得してください",
+            );
+        }
+    }
+
+    Json(serde_json::json!({
+        "season_id": season_id,
+        "map_generation": map_gen,
+        "x": ux,
+        "y": uy,
+        "faction_id": faction_id,
+        "is_core": is_core,
+        "painter_user_id": painter_user_id,
+        "painter_username": painter_username,
+        "encirclement": encirclement_json,
+        "encirclement_pending": encirclement_pending,
+    }))
+    .into_response()
+}
+
+/// 盤面上の包囲経過 Tick 疎マップを取得する（クライアントの段階割引計算同期用・版別キャッシュ）
+pub async fn get_board_encirclement(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_read_rate_limit(&state, &ip) {
+        return r;
+    }
+
+    let season_id = state.current_season_id();
+    let map_gen = state
+        .map_generation
+        .load(std::sync::atomic::Ordering::Acquire);
+    let ttl = std::time::Duration::from_secs(FACTIONS_CACHE_TTL_SECS);
+    if let Ok(json_bytes) = state.read_encirclement_cache(season_id, map_gen, ttl) {
+        return ([(header::CONTENT_TYPE, "application/json")], json_bytes).into_response();
+    }
+
+    let _refresh_guard = state.encirclement_refresh_lock.lock().await;
+    let season_id = state.current_season_id();
+    let map_gen = state
+        .map_generation
+        .load(std::sync::atomic::Ordering::Acquire);
+    let epoch_before = match state.read_encirclement_cache(season_id, map_gen, ttl) {
+        Ok(json_bytes) => {
+            return ([(header::CONTENT_TYPE, "application/json")], json_bytes).into_response();
+        }
+        Err(epoch) => epoch,
+    };
+
+    #[derive(serde::Serialize)]
+    struct EncirclementResp {
+        board_version: u64,
+        cells: Vec<[u32; 3]>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        active_cells: Vec<[u32; 2]>,
+    }
+
+    let capture_ticks = state.current_game_rules().encirclement_capture_ticks;
+    let attack_discount_pct = state.current_cost_config().encirclement_attack_discount_pct;
+    // 陥落のみ無効・包囲攻撃ボーナス有効時のみ、経過Tickとは別に現在の成立包囲セルを返す
+    let need_active_cells = capture_ticks == 0 && attack_discount_pct > 0;
+    let (wars_for_active, support_for_active) = if need_active_cells {
+        let extinct_factions =
+            match crate::db::wars::load_extinct_faction_ids(&state.pool, season_id).await {
+                Ok(set) => set,
+                Err(e) => return api_internal_err("包囲状態用解散待ち勢力の取得失敗", e),
+            };
+        let war_rows = match crate::db::wars::load_pairs(&state.pool, season_id).await {
+            Ok(rows) => rows,
+            Err(e) => return api_internal_err("包囲状態用戦争情報取得失敗", e),
+        };
+        let mut wars_set = std::collections::HashSet::with_capacity(war_rows.len());
+        for (a, b) in war_rows {
+            if let (Ok(ua), Ok(ub)) = (u16::try_from(a), u16::try_from(b)) {
+                if ua != 0
+                    && ub != 0
+                    && ua != ub
+                    && !extinct_factions.contains(&ua)
+                    && !extinct_factions.contains(&ub)
+                {
+                    wars_set.insert(crate::board::war_pair_u16(ua, ub));
+                }
+            }
+        }
+        let support = if !wars_set.is_empty() {
+            match crate::db::support::load(&state.pool, season_id, &extinct_factions).await {
+                Ok(s) => Some(s),
+                Err(e) => return api_internal_err("包囲状態用同盟支援情報取得失敗", e),
+            }
+        } else {
+            None
+        };
+        (wars_set, support)
+    } else {
+        (std::collections::HashSet::new(), None)
+    };
+
+    let state_bg = Arc::clone(&state);
+    let json_vec = match tokio::task::spawn_blocking(move || {
+        // 盤面読み取りロック内では版番号と必要なスナップショットの取得だけを行い、
+        // 全域 BFS 走査と整列はロック解放後に実行して塗り・ティック処理を妨げない。
+        let (board_version, cells, active_snapshot) = {
+            let board = state_bg.board.read();
+            let board_version = state_bg
+                .snapshot_version
+                .load(std::sync::atomic::Ordering::Acquire);
+            let cells: Vec<[u32; 3]> = board
+                .cell_encirclement
+                .iter()
+                .filter_map(|(&idx, enc)| {
+                    let idx_u32 = u32::try_from(idx).ok()?;
+                    Some([idx_u32, u32::from(enc.owner_faction_id), u32::from(enc.ticks)])
+                })
+                .collect();
+            let active_snapshot = if need_active_cells && !wars_for_active.is_empty() {
+                Some((
+                    board.cells.clone(),
+                    board.width,
+                    board.height,
+                    board.get_or_build_terrain_topology(),
+                ))
+            } else {
+                None
+            };
+            (board_version, cells, active_snapshot)
+        };
+        let active_cells = if let Some((snapshot_cells, width, height, topo)) = active_snapshot {
+            let clusters = crate::board::find_encircled_clusters_with_port_seas(
+                &snapshot_cells,
+                width,
+                height,
+                &topo,
+                &wars_for_active,
+                None,
+                support_for_active.as_ref(),
+            );
+            let mut active = Vec::new();
+            for cluster in clusters {
+                let owner = u32::from(cluster.owner_faction_id);
+                for idx in cluster.cells {
+                    if let Ok(idx_u32) = u32::try_from(idx) {
+                        active.push([idx_u32, owner]);
+                    }
+                }
+            }
+            active.sort_unstable_by_key(|pair| pair[0]);
+            active
+        } else {
+            Vec::new()
+        };
+        serde_json::to_vec(&EncirclementResp {
+            board_version,
+            cells,
+            active_cells,
+        })
+    })
+    .await
+    {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => return api_internal_err("包囲経過マップシリアライズ失敗", e),
+        Err(e) => return api_internal_err("包囲経過マップ生成タスク失敗", e),
+    };
+    let json_bytes = Bytes::from(json_vec);
+    // 計算途中で包囲設定が変わっていた場合は古い設定の集計結果をキャッシュへ格納しない
+    let rules_unchanged = state.current_game_rules().encirclement_capture_ticks == capture_ticks
+        && state.current_cost_config().encirclement_attack_discount_pct == attack_discount_pct;
+    if rules_unchanged {
+        let _ = state.store_encirclement_cache_if_fresh(
+            season_id,
+            map_gen,
+            epoch_before,
+            json_bytes.clone(),
+        );
+    }
+
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        json_bytes,
+    )
+        .into_response()
+}

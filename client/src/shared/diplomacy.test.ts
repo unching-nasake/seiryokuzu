@@ -1,0 +1,397 @@
+import { describe, expect, it } from 'vitest';
+import {
+  campaignStats, resolveSeaSupplySupport, resolveSupport, warCount,
+  computeWarCaptureBarRatio,
+  getMyWarPerspective,
+  getWarCaptureStats,
+  resolveWarSides,
+  warWarning,
+} from './diplomacy';
+import { WarEntry } from './protocol';
+
+it('脱退勢力の戦績を含めた一戦を集計し、脱退済みの相手を一括停戦から除外する', () => {
+  const wars = [1, 2].map(id => ({war_id: 7, faction_a:id, faction_b:3, started_at:'', faction_a_captures:4}));
+  const stats = campaignStats({
+    id:7, attacker:1, defender:3, attack_name:'赤', defense_name:null, started_at:'', waiting:[], offers:[],
+    members: [1,2,3].map(id => ({id, name:String(id), alliance_id:id===1?1:null, leader:id===2?null:id,
+      attacking:Number(id!==3), joined:1, alive:1, captured:id===2?5:0, lost:0})),
+  }, wars);
+  expect(warCount(wars)).toBe(1);
+  expect(stats.attack).toBe(13);
+  expect(stats.joint.size).toBe(1);
+  expect(stats.roster.get(3)?.lost).toBe(8);
+});
+
+it('宣戦国が脱退しても未参戦国の参戦権は残り、同盟を抜けて再加盟した勢力には戻らない', () => {
+  const state = {
+    alliances: [{ id: 1, name: '赤', color_id: 0, members: [2, 4] }],
+    campaigns: [{
+      id: 7, attacker: 1, defender: 3, attack_name: '赤', defense_name: null,
+      started_at: '', waiting: [], offers: [],
+      members: [1, 2, 3, 4].map(id => ({
+        id, name: String(id), alliance_id: id === 2 ? 1 : null, leader: id === 2 || id === 3 ? id : null,
+        attacking: Number(id !== 3), joined: id % 2, alive: 1, captured: 0, lost: 0,
+      })),
+    }],
+    wars: [{war_id: 7, faction_a: 1, faction_b: 3, started_at: ''}],
+    ceasefire_proposals: [], truces: [],
+  };
+  expect(resolveSupport(state, 2)).toEqual({ allies: { 0: [4] }, invitations: [3] });
+  const blocked = { ...state, alliances: [{ ...state.alliances[0], members: [2, 3, 4] }] };
+  expect(resolveSupport(blocked, 2)?.invitations).toEqual([]);
+  expect(resolveSupport(state, 4)).toEqual({ allies: { 0: [2] }, invitations: [] });
+});
+
+it('宣戦確認では同盟の即時参戦・停戦待ち・別の戦争で交戦中の相手を分ける', () => {
+  const d = {
+    alliances: [
+      { id: 1, name: '防衛同盟', color_id: 0, members: [1, 2, 3, 4] },
+      { id: 2, name: '攻撃同盟', color_id: 1, members: [5, 6] },
+    ],
+    wars: [{ war_id: 7, faction_a: 2, faction_b: 5, started_at: '' }],
+    truces: [{ faction_a: 3, faction_b: 5, remaining_ticks: 1, started_at: '' }],
+    ceasefire_proposals: [],
+  };
+  const single = warWarning(d, 5, [1], new Map());
+  expect(single).toContain('防衛側「防衛同盟」は #1・#4 が参戦します。');
+  expect(single).toContain('停戦満了後に参戦予定　#3');
+  expect(single).toContain('#2 とは別の戦争で交戦を継続します。');
+  expect(single).toContain('侵略側「攻撃同盟」の他の加盟国は任意参戦です。');
+  expect(warWarning(d, 5, [1, 4], new Map())).toBe(single);
+  expect(warWarning(d, 5, [2], new Map())).toBe('');
+  expect(warWarning(d, 5, [3], new Map())).toBe('');
+  const solo = { ...d, alliances: [{ ...d.alliances[1], members: [5] }] };
+  expect(warWarning(solo, 5, [7], new Map())).toBe('');
+});
+
+describe('resolveWarSides', () => {
+  it('attacker_faction_id が faction_a と一致する場合は侵略側・防衛側を解決する', () => {
+    const war: WarEntry = {
+      faction_a: 1,
+      faction_b: 5,
+      attacker_faction_id: 1,
+      defender_faction_id: 5,
+      started_at: '2026-12-01T00:00:00Z',
+    };
+    expect(resolveWarSides(war)).toEqual({ known: true, attackerId: 1, defenderId: 5 });
+
+    const withoutDef: WarEntry = {
+      faction_a: 1,
+      faction_b: 5,
+      attacker_faction_id: 1,
+      started_at: '2026-12-01T00:00:00Z',
+    };
+    expect(resolveWarSides(withoutDef)).toEqual({ known: true, attackerId: 1, defenderId: 5 });
+  });
+
+  it('attacker_faction_id が faction_b と一致する場合は防衛側に faction_a を返す', () => {
+    const war: WarEntry = {
+      faction_a: 2,
+      faction_b: 7,
+      attacker_faction_id: 7,
+      defender_faction_id: 2,
+      started_at: '2026-12-01T00:00:00Z',
+    };
+    expect(resolveWarSides(war)).toEqual({ known: true, attackerId: 7, defenderId: 2 });
+
+    const withoutDef: WarEntry = {
+      faction_a: 2,
+      faction_b: 7,
+      attacker_faction_id: 7,
+      started_at: '2026-12-01T00:00:00Z',
+    };
+    expect(resolveWarSides(withoutDef)).toEqual({ known: true, attackerId: 7, defenderId: 2 });
+  });
+
+  it('未設定（null / undefined）や不整合値の場合は判定不能を返す', () => {
+    expect(
+      resolveWarSides({
+        faction_a: 1,
+        faction_b: 2,
+        attacker_faction_id: null,
+        defender_faction_id: null,
+        started_at: '2026-12-01T00:00:00Z',
+      })
+    ).toEqual({ known: false, factionA: 1, factionB: 2 });
+
+    expect(
+      resolveWarSides({
+        faction_a: 1,
+        faction_b: 2,
+        started_at: '2026-12-01T00:00:00Z',
+      })
+    ).toEqual({ known: false, factionA: 1, factionB: 2 });
+
+    expect(
+      resolveWarSides({
+        faction_a: 1,
+        faction_b: 2,
+        attacker_faction_id: 99,
+        defender_faction_id: 1,
+        started_at: '2026-12-01T00:00:00Z',
+      })
+    ).toEqual({ known: false, factionA: 1, factionB: 2 });
+
+    expect(
+      resolveWarSides({
+        faction_a: 1,
+        faction_b: 2,
+        attacker_faction_id: 1,
+        defender_faction_id: 99,
+        started_at: '2026-12-01T00:00:00Z',
+      })
+    ).toEqual({ known: false, factionA: 1, factionB: 2 });
+  });
+});
+
+describe('getMyWarPerspective', () => {
+  it('自勢力視点での立場・相手勢力ID・奪取/被奪取数を返す', () => {
+    const war: WarEntry = {
+      faction_a: 3,
+      faction_b: 8,
+      attacker_faction_id: 8,
+      defender_faction_id: 3,
+      faction_a_captures: 4,
+      faction_b_captures: 11,
+      started_at: '2026-12-01T00:00:00Z',
+    };
+    expect(getMyWarPerspective(war, 8)).toEqual({
+      enemyId: 3,
+      myRole: 'attacker',
+      capturedCount: 11,
+      lostCount: 4,
+    });
+    expect(getMyWarPerspective(war, 3)).toEqual({
+      enemyId: 8,
+      myRole: 'defender',
+      capturedCount: 4,
+      lostCount: 11,
+    });
+
+    const unknownWar: WarEntry = {
+      faction_a: 3,
+      faction_b: 8,
+      attacker_faction_id: null,
+      defender_faction_id: null,
+      faction_a_captures: 2,
+      faction_b_captures: 5,
+      started_at: '2026-12-01T00:00:00Z',
+    };
+    expect(getMyWarPerspective(unknownWar, 3)).toEqual({
+      enemyId: 8,
+      myRole: 'unknown',
+      capturedCount: 2,
+      lostCount: 5,
+    });
+    expect(getMyWarPerspective(unknownWar, 8)).toEqual({
+      enemyId: 3,
+      myRole: 'unknown',
+      capturedCount: 5,
+      lostCount: 2,
+    });
+
+    const omittedCapturesWar: WarEntry = {
+      faction_a: 3,
+      faction_b: 8,
+      attacker_faction_id: 3,
+      started_at: '2026-12-01T00:00:00Z',
+    };
+    expect(getMyWarPerspective(omittedCapturesWar, 3)).toEqual({
+      enemyId: 8,
+      myRole: 'attacker',
+      capturedCount: 0,
+      lostCount: 0,
+    });
+  });
+});
+
+describe('getWarCaptureStats', () => {
+  it('侵略側・防衛側それぞれの奪取数または不明時の左右奪取数を返す', () => {
+    expect(
+      getWarCaptureStats({
+        faction_a: 1,
+        faction_b: 5,
+        attacker_faction_id: 1,
+        defender_faction_id: 5,
+        faction_a_captures: 9,
+        faction_b_captures: 2,
+        started_at: '2026-12-01T00:00:00Z',
+      })
+    ).toEqual({
+      known: true,
+      attackerId: 1,
+      defenderId: 5,
+      attackerCaptures: 9,
+      defenderCaptures: 2,
+    });
+
+    expect(
+      getWarCaptureStats({
+        faction_a: 2,
+        faction_b: 7,
+        attacker_faction_id: 7,
+        defender_faction_id: 2,
+        faction_a_captures: 3,
+        faction_b_captures: 8,
+        started_at: '2026-12-01T00:00:00Z',
+      })
+    ).toEqual({
+      known: true,
+      attackerId: 7,
+      defenderId: 2,
+      attackerCaptures: 8,
+      defenderCaptures: 3,
+    });
+
+    expect(
+      getWarCaptureStats({
+        faction_a: 4,
+        faction_b: 9,
+        attacker_faction_id: null,
+        defender_faction_id: null,
+        faction_a_captures: -1,
+        faction_b_captures: 6.8,
+        started_at: '2026-12-01T00:00:00Z',
+      })
+    ).toEqual({
+      known: false,
+      factionA: 4,
+      factionB: 9,
+      factionACaptures: 0,
+      factionBCaptures: 6,
+    });
+  });
+});
+
+describe('computeWarCaptureBarRatio', () => {
+  it('双方 0 または未設定・負数のときはバー無し（none）を返す', () => {
+    expect(computeWarCaptureBarRatio(0, 0)).toEqual({
+      leftPct: 0,
+      rightPct: 0,
+      total: 0,
+      advantage: 'none',
+    });
+    expect(computeWarCaptureBarRatio(null, undefined)).toEqual({
+      leftPct: 0,
+      rightPct: 0,
+      total: 0,
+      advantage: 'none',
+    });
+    expect(computeWarCaptureBarRatio(-5, Number.NaN)).toEqual({
+      leftPct: 0,
+      rightPct: 0,
+      total: 0,
+      advantage: 'none',
+    });
+  });
+
+  it('片側のみ正の場合は 100% / 0% または 0% / 100% を返す', () => {
+    expect(computeWarCaptureBarRatio(10, 0)).toEqual({
+      leftPct: 100,
+      rightPct: 0,
+      total: 10,
+      advantage: 'left',
+    });
+    expect(computeWarCaptureBarRatio(0, 5)).toEqual({
+      leftPct: 0,
+      rightPct: 100,
+      total: 5,
+      advantage: 'right',
+    });
+  });
+
+  it('互角と通常の優勢比率を算出する', () => {
+    expect(computeWarCaptureBarRatio(12, 12)).toEqual({
+      leftPct: 50,
+      rightPct: 50,
+      total: 24,
+      advantage: 'even',
+    });
+    expect(computeWarCaptureBarRatio(3, 1)).toEqual({
+      leftPct: 75,
+      rightPct: 25,
+      total: 4,
+      advantage: 'left',
+    });
+  });
+
+  it('双方が正で極端な差がある場合は 4%〜96% にクランプする', () => {
+    expect(computeWarCaptureBarRatio(1000, 1)).toEqual({
+      leftPct: 96,
+      rightPct: 4,
+      total: 1001,
+      advantage: 'left',
+    });
+    expect(computeWarCaptureBarRatio(1, 1000)).toEqual({
+      leftPct: 4,
+      rightPct: 96,
+      total: 1001,
+      advantage: 'right',
+    });
+  });
+});
+
+describe('resolveSeaSupplySupport', () => {
+  it('同一同盟・同一戦争で参戦中の防衛側同盟国を解決し、未参戦・離脱・別戦争を除外する', () => {
+    const state = {
+      alliances: [{ id: 10, name: '連合', color_id: 2, members: [2, 3, 4, 6, 7] }],
+      campaigns: [
+        {
+          id: 100,
+          attacker: 1,
+          defender: 2,
+          attack_name: null,
+          defense_name: '連合',
+          started_at: '',
+          waiting: [],
+          offers: [],
+          members: [
+            { id: 1, name: 'F1', alliance_id: null, leader: 1, attacking: 1, joined: 1, alive: 1, captured: 0, lost: 0 },
+            { id: 2, name: 'F2', alliance_id: 10, leader: 2, attacking: 0, joined: 1, alive: 1, captured: 0, lost: 0 },
+            { id: 3, name: 'F3', alliance_id: 10, leader: 2, attacking: 0, joined: 1, alive: 1, captured: 0, lost: 0 },
+            // 未参戦の同盟国 (joined: 0)
+            { id: 4, name: 'F4', alliance_id: 10, leader: 2, attacking: 0, joined: 0, alive: 1, captured: 0, lost: 0 },
+            // 同盟離脱済み (alliances[0].members に含まれない)
+            { id: 5, name: 'F5', alliance_id: 10, leader: 2, attacking: 0, joined: 1, alive: 1, captured: 0, lost: 0 },
+          ],
+        },
+        // 同じ敵と戦う同盟国でも、補給は戦争ごとに分かれる。
+        {
+          id: 101,
+          attacker: 1,
+          defender: 6,
+          attack_name: null,
+          defense_name: '連合',
+          started_at: '',
+          waiting: [],
+          offers: [],
+          members: [
+            { id: 1, name: 'F1', alliance_id: null, leader: 1, attacking: 1, joined: 1, alive: 1, captured: 0, lost: 0 },
+            { id: 6, name: 'F6', alliance_id: 10, leader: 6, attacking: 0, joined: 1, alive: 1, captured: 0, lost: 0 },
+            { id: 7, name: 'F7', alliance_id: 10, leader: 6, attacking: 0, joined: 1, alive: 1, captured: 0, lost: 0 },
+          ],
+        },
+      ],
+      wars: [
+        { war_id: 100, faction_a: 1, faction_b: 2, started_at: '' },
+        { war_id: 100, faction_a: 1, faction_b: 3, started_at: '' },
+        // joined の判定だけで未参戦を除外できるよう、交戦ペアには含める。
+        { war_id: 100, faction_a: 1, faction_b: 4, started_at: '' },
+        { war_id: 100, faction_a: 1, faction_b: 5, started_at: '' },
+        { war_id: 101, faction_a: 1, faction_b: 6, started_at: '' },
+        { war_id: 101, faction_a: 1, faction_b: 7, started_at: '' },
+      ],
+      ceasefire_proposals: [],
+      truces: [],
+    };
+    const support = resolveSeaSupplySupport(state)!;
+    expect(support).toEqual({
+      '2:1': [2, 3],
+      '3:1': [2, 3],
+      '6:1': [6, 7],
+      '7:1': [6, 7],
+    });
+    expect(support['2:1']).toBe(support['3:1']);
+    expect(resolveSeaSupplySupport(state)).toBe(support);
+  });
+});

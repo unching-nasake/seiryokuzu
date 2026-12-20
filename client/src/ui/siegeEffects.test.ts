@@ -1,0 +1,350 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { EncirclementActiveMap, EncirclementTicksMap } from '../shared/encirclement';
+import { FactionSummary, PALETTE_HEX } from '../shared/protocol';
+import {
+  areSpansVisibleInCamera,
+  buildCollapseFxItems,
+  COLLAPSE_FX_DURATION_MS,
+  diffActiveEncirclementTransitions,
+  diffEncirclementTransitions,
+  drawOngoingSiegeOverlay,
+  drawSiegeFx,
+  ENCIRCLEMENT_FX_DURATION_MS,
+  extractActiveSiegeClusters,
+  extractSiegeClusters,
+  getCachedSiegeClusters,
+  isPointVisibleInCamera,
+} from './siegeEffects';
+
+function createMockCtx() {
+  return {
+    save: vi.fn(),
+    restore: vi.fn(),
+    beginPath: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    arc: vi.fn(),
+    rect: vi.fn(),
+    roundRect: vi.fn(),
+    fill: vi.fn(),
+    stroke: vi.fn(),
+    fillRect: vi.fn(),
+    strokeText: vi.fn(),
+    fillText: vi.fn(),
+    setLineDash: vi.fn(),
+    createPattern: vi.fn(() => null),
+    measureText: vi.fn((text: string) => ({ width: text.length * 7 })),
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    lineDashOffset: 0,
+    font: '',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+  } as unknown as CanvasRenderingContext2D;
+}
+
+describe('siegeEffects', () => {
+  it('extractSiegeClusters は所有者別・連結成分別にクラスターと外周エッジを構築する', () => {
+    const bw = 10;
+    const bh = 10;
+    const map: EncirclementTicksMap = new Map([
+      // 勢力1: (2,2) と (3,2) の2マス連結（外周6辺）
+      [2 * bw + 2, { ownerFactionId: 1, ticks: 1 }],
+      [2 * bw + 3, { ownerFactionId: 1, ticks: 2 }],
+      // 勢力2: (4,2) 隣接しているが別勢力なので別クラスター（外周4辺）
+      [2 * bw + 4, { ownerFactionId: 2, ticks: 1 }],
+      // 勢力1: (8,8) 飛び地（外周4辺）
+      [8 * bw + 8, { ownerFactionId: 1, ticks: 1 }],
+    ]);
+
+    const clusters = extractSiegeClusters(map, bw, bh, 3);
+    expect(clusters).toHaveLength(3);
+
+    const twoCell = clusters.find((c) => c.cellCount === 2)!;
+    expect(twoCell.ownerFactionId).toBe(1);
+    expect(twoCell.maxTicks).toBe(2);
+    expect(twoCell.isCritical).toBe(true); // 3 Tick 陥落で 2 Tick 経過は臨界
+    expect(twoCell.edges.length).toBe(6 * 4);
+    expect(twoCell.spans).toEqual([[2, 2, 3]]);
+    expect(twoCell.centerX).toBeCloseTo(3.0);
+    expect(twoCell.centerY).toBeCloseTo(2.5);
+
+    const otherOwner = clusters.find((c) => c.ownerFactionId === 2)!;
+    expect(otherOwner.cellCount).toBe(1);
+    expect(otherOwner.isCritical).toBe(false);
+    expect(otherOwner.edges.length).toBe(4 * 4);
+  });
+
+  it('getCachedSiegeClusters は version 一致時にキャッシュを再利用し、変更時に再計算する', () => {
+    const map: EncirclementTicksMap = new Map([[12, { ownerFactionId: 1, ticks: 1 }]]);
+    const c1 = getCachedSiegeClusters(map, 1, 10, 10, 3);
+    const c2 = getCachedSiegeClusters(map, 1, 10, 10, 3);
+    expect(c2).toBe(c1);
+
+    map.set(13, { ownerFactionId: 1, ticks: 1 });
+    const c3 = getCachedSiegeClusters(map, 2, 10, 10, 3);
+    expect(c3).not.toBe(c1);
+    expect(c3[0].cellCount).toBe(2);
+  });
+
+  it('diffEncirclementTransitions は新規包囲・進行のみを抽出し不変・解除は無視する', () => {
+    const bw = 10;
+    const prev: EncirclementTicksMap = new Map([
+      [1 * bw + 1, { ownerFactionId: 1, ticks: 1 }], // 不変
+      [1 * bw + 5, { ownerFactionId: 1, ticks: 1 }], // 解除される
+      [4 * bw + 4, { ownerFactionId: 2, ticks: 1 }], // 進行する (1 -> 2)
+    ]);
+    const next: EncirclementTicksMap = new Map([
+      [1 * bw + 1, { ownerFactionId: 1, ticks: 1 }], // 不変
+      [4 * bw + 4, { ownerFactionId: 2, ticks: 2 }], // 進行 (臨界)
+      [7 * bw + 7, { ownerFactionId: 3, ticks: 1 }], // 新規
+    ]);
+
+    const items = diffEncirclementTransitions(prev, next, bw, 10, 3, 5000);
+    expect(items).toHaveLength(2);
+    expect(items.every((i) => i.kind === 'encircled')).toBe(true);
+    expect(items.every((i) => i.durationMs === ENCIRCLEMENT_FX_DURATION_MS)).toBe(true);
+
+    const progressed = items.find((i) => i.minX === 4 && i.minY === 4)!;
+    expect(progressed.label).toBe('陥落間近!');
+    expect(progressed.color).toBe('#ef4444');
+
+    const added = items.find((i) => i.minX === 7 && i.minY === 7)!;
+    expect(added.label).toBe('包囲!');
+    expect(added.color).toBe('#f59e0b');
+  });
+
+  it('buildCollapseFxItems は被害/攻撃判定・連結分割・色解決を正しく行う', () => {
+    const factionMap = new Map<number, FactionSummary>([
+      [1, { id: 1, name: '包囲国', color_id: 4 } as FactionSummary],
+    ]);
+
+    // 自勢力が被害側 (victim = 2)
+    const victimRes = buildCollapseFxItems(
+      [
+        {
+          victim_faction_id: 2,
+          capturing_faction_id: 1,
+          capturing_color_id: 4,
+          captured_count: 5,
+          cells: [
+            [10, 10],
+            [11, 10],
+          ],
+        },
+      ],
+      32,
+      32,
+      factionMap,
+      2,
+      1000
+    );
+    expect(victimRes.hasMyVictim).toBe(true);
+    expect(victimRes.hasMyCapture).toBe(false);
+    expect(victimRes.items).toHaveLength(1);
+    expect(victimRes.items[0].kind).toBe('collapse');
+    expect(victimRes.items[0].durationMs).toBe(COLLAPSE_FX_DURATION_MS);
+    expect(victimRes.items[0].isVictim).toBe(true);
+    expect(victimRes.items[0].label).toBe('包囲陥落 -2（一部表示・合計 -5）');
+    expect(victimRes.items[0].color).toBe(PALETTE_HEX[4]);
+
+    // 自勢力が攻撃側 (capturing = 1) で飛び地2箇所が同時陥落
+    const capRes = buildCollapseFxItems(
+      [
+        {
+          victim_faction_id: 2,
+          capturing_faction_id: 1,
+          captured_count: 3,
+          cells: [
+            [2, 2],
+            [3, 2],
+            [20, 20],
+          ],
+        },
+      ],
+      32,
+      32,
+      factionMap,
+      1,
+      1000
+    );
+    expect(capRes.hasMyVictim).toBe(false);
+    expect(capRes.hasMyCapture).toBe(true);
+    expect(capRes.items).toHaveLength(2);
+    expect(capRes.items[0].label).toBe('包囲陥落! +2');
+    expect(capRes.items[1].label).toBe('包囲陥落! +1');
+  });
+
+  it('isPointVisibleInCamera はビューポート内外を正しく判定する', () => {
+    const cam = { cx: 50, cy: 50, zoom: 10 };
+    expect(isPointVisibleInCamera(52, 48, cam, 200, 200)).toBe(true);
+    expect(isPointVisibleInCamera(90, 50, cam, 200, 200)).toBe(false);
+  });
+
+  it('drawOngoingSiegeOverlay と drawSiegeFx がエラーなく描画を実行する', () => {
+    const ctx = createMockCtx();
+    const cam = { cx: 10, cy: 10, zoom: 16 };
+    const map: EncirclementTicksMap = new Map([
+      [10 * 32 + 10, { ownerFactionId: 2, ticks: 2 }],
+      [10 * 32 + 11, { ownerFactionId: 2, ticks: 2 }],
+    ]);
+    const clusters = extractSiegeClusters(map, 32, 32, 3);
+    drawOngoingSiegeOverlay(ctx, cam, 400, 300, clusters, 3, 2500, false);
+    expect(ctx.fillRect).toHaveBeenCalled();
+    expect(ctx.stroke).toHaveBeenCalled();
+    expect(ctx.fillText).toHaveBeenCalled();
+
+    const { items } = buildCollapseFxItems(
+      [
+        {
+          victim_faction_id: 2,
+          capturing_faction_id: 1,
+          capturing_color_id: 4,
+          captured_count: 2,
+          cells: [
+            [10, 10],
+            [11, 10],
+          ],
+        },
+      ],
+      32,
+      32,
+      null,
+      1,
+      2000
+    );
+    drawSiegeFx(ctx, cam, 400, 300, items, 2200, false);
+    expect(ctx.arc).toHaveBeenCalled();
+    expect(ctx.strokeText).toHaveBeenCalled();
+  });
+
+  it('陥落無効時の成立包囲表示は「包囲中」「包囲!」のみを出し臨界・陥落間近を出さない', () => {
+    const bw = 10;
+    const prev: EncirclementActiveMap = new Map();
+    const next: EncirclementActiveMap = new Map([
+      [2 * bw + 2, 1],
+      [2 * bw + 3, 1],
+    ]);
+    const clusters = extractActiveSiegeClusters(next, bw, 10);
+    expect(clusters).toHaveLength(1);
+    expect(clusters[0].maxTicks).toBe(0);
+    expect(clusters[0].isCritical).toBe(false);
+
+    const ctx = createMockCtx();
+    drawOngoingSiegeOverlay(ctx, { cx: 3, cy: 2.5, zoom: 16 }, 300, 200, clusters, 0, 1000, false);
+    expect(ctx.fillText).toHaveBeenCalledWith('包囲中', expect.any(Number), expect.any(Number));
+
+    const fx = diffActiveEncirclementTransitions(prev, next, bw, 10, 1000);
+    expect(fx).toHaveLength(1);
+    expect(fx[0].label).toBe('包囲!');
+    expect(fx[0].color).toBe('#f59e0b');
+    // 変化なしなら再発生しない
+    expect(diffActiveEncirclementTransitions(next, next, bw, 10, 2000)).toHaveLength(0);
+  });
+
+  it('斜めにつながった13マスを1つの成分としてまとめつつ輪郭辺は上下左右で抽出する', () => {
+    const bw = 20;
+    const bh = 20;
+    const map: EncirclementTicksMap = new Map();
+    for (let i = 0; i < 13; i++) {
+      map.set(i * bw + i, { ownerFactionId: 2, ticks: 1 });
+    }
+    const clusters = extractSiegeClusters(map, bw, bh, 5);
+    expect(clusters).toHaveLength(1);
+    expect(clusters[0].cellCount).toBe(13);
+    // 斜め13マスは上下左右の隣接辺を持たないため 13 * 4 = 52 辺
+    expect(clusters[0].edges.length).toBe(13 * 4 * 4);
+
+    // 陥落側でも1クラスターとして +13 で表示され、上限12で打ち切られない
+    const cells = Array.from({ length: 13 }, (_, i) => [i, i]);
+    const res = buildCollapseFxItems(
+      [
+        {
+          victim_faction_id: 2,
+          capturing_faction_id: 1,
+          captured_count: 13,
+          cells,
+        },
+      ],
+      bw,
+      bh,
+      null,
+      1,
+      1000
+    );
+    expect(res.items).toHaveLength(1);
+    expect(res.items[0].label).toBe('包囲陥落! +13');
+  });
+
+  it('離れた500+100マスのうち500マスだけが座標に残る切り詰めバッチで600マスを単一地点扱いしない', () => {
+    const bw = 60;
+    const bh = 60;
+    const cells: Array<[number, number]> = [];
+    for (let y = 0; y < 20; y++) {
+      for (let x = 0; x < 25; x++) {
+        cells.push([x, y]); // 500マス連結領域
+      }
+    }
+    const capRes = buildCollapseFxItems(
+      [
+        {
+          victim_faction_id: 2,
+          capturing_faction_id: 1,
+          captured_count: 600, // 別地点に+100マスあるためバッチ合計は600
+          cells,
+        },
+      ],
+      bw,
+      bh,
+      null,
+      1,
+      1000
+    );
+    expect(capRes.items).toHaveLength(1);
+    expect(capRes.items[0].label).toBe('包囲陥落! +500（一部表示・合計 +600）');
+
+    const victimRes = buildCollapseFxItems(
+      [
+        {
+          victim_faction_id: 2,
+          capturing_faction_id: 1,
+          captured_count: 600,
+          cells,
+        },
+      ],
+      bw,
+      bh,
+      null,
+      2,
+      1000
+    );
+    expect(victimRes.items).toHaveLength(1);
+    expect(victimRes.items[0].label).toBe('包囲陥落 -500（一部表示・合計 -600）');
+  });
+
+  it('areSpansVisibleInCamera は長い領土の端だけが見える時に true、凹んだ領土の重心だけが見える時に false を返す', () => {
+    // 長い横長領土 y=10, x=0..100（重心 x=50.5, y=10.5）
+    const longSpans: Array<[number, number, number]> = [[10, 0, 100]];
+    // 端 x=0..5 だけが見えるカメラ
+    expect(areSpansVisibleInCamera(longSpans, { cx: 2, cy: 10.5, zoom: 20 }, 100, 100)).toBe(true);
+    // 完全に画面外
+    expect(areSpansVisibleInCamera(longSpans, { cx: 50, cy: 40, zoom: 20 }, 100, 100)).toBe(false);
+
+    // 凹んだ U 字型（外周が離れており重心付近 x=10, y=10 が空白）
+    const concaveSpans: Array<[number, number, number]> = [
+      [0, 0, 20],
+      [1, 0, 0],
+      [1, 20, 20],
+      [10, 0, 0],
+      [10, 20, 20],
+    ];
+    // 重心付近 (10, 6) だけを見る小さなビューポート
+    expect(areSpansVisibleInCamera(concaveSpans, { cx: 10, cy: 6, zoom: 20 }, 100, 100)).toBe(false);
+    // 右端の縦線 (20, 10) が見えるビューポート
+    expect(areSpansVisibleInCamera(concaveSpans, { cx: 20, cy: 10, zoom: 20 }, 100, 100)).toBe(true);
+  });
+});

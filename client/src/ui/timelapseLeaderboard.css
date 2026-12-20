@@ -1,0 +1,224 @@
+/* タイムラプス右上・半透明リーダーボード（アプリ本体・スタンドアロン共通） */
+.timelapse-leaderboard {
+  position: fixed;
+  right: 12px;
+  top: var(--hud-top-offset, 66px);
+  z-index: 26;
+  width: 248px;
+  max-height: min(420px, calc(100dvh - 220px));
+  display: flex;
+  flex-direction: column;
+  background: rgba(15, 23, 36, 0.74);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  overflow: hidden;
+  color: var(--text-main);
+}
+
+.timelapse-leaderboard.is-standalone {
+  top: max(12px, env(safe-area-inset-top));
+  max-height: min(420px, calc(100dvh - 180px));
+}
+
+.tl-lb-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px 5px 10px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.tl-lb-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tl-lb-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.tl-lb-tick {
+  font-size: 10px;
+  font-weight: 700;
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: 999px;
+  padding: 0 6px;
+  line-height: 1.5;
+}
+
+.tl-lb-close {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 15px;
+  line-height: 1;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tl-lb-close:hover {
+  background: rgba(148, 163, 184, 0.2);
+  color: var(--text-main);
+}
+
+.tl-lb-empty {
+  padding: 14px 10px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.tl-lb-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px 6px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tl-lb-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(18px, auto) 24px 8px minmax(0, 1fr) auto minmax(36px, auto);
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px;
+  border-radius: 5px;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.tl-lb-bar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  opacity: 0.18;
+  pointer-events: none;
+  transition: width 0.2s ease-out;
+}
+
+.tl-lb-rank {
+  position: relative;
+  text-align: right;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.tl-lb-rank-move {
+  position: relative;
+  font-size: 9px;
+  font-weight: 700;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.tl-lb-rank-up {
+  color: #4ade80;
+}
+
+.tl-lb-rank-down {
+  color: #f87171;
+}
+
+.tl-lb-rank-new {
+  color: #38bdf8;
+  font-size: 8px;
+  letter-spacing: 0.02em;
+}
+
+.tl-lb-dot {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.tl-lb-name {
+  position: relative;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.tl-lb-count {
+  position: relative;
+  text-align: right;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.tl-lb-delta {
+  position: relative;
+  text-align: right;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.tl-lb-delta-up {
+  color: #4ade80;
+}
+
+.tl-lb-delta-down {
+  color: #f87171;
+}
+
+.tl-lb-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.tl-lb-toggle-all {
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(30, 41, 59, 0.7);
+  color: var(--text-main);
+  border-radius: 5px;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tl-lb-toggle-all:hover {
+  background: rgba(51, 65, 85, 0.85);
+}
+
+@media (max-width: 640px) {
+  .timelapse-leaderboard {
+    top: var(--hud-top-offset, calc(56px + env(safe-area-inset-top)));
+    right: 8px;
+    width: min(220px, calc(100vw - 16px));
+    max-height: 36dvh;
+  }
+
+  .timelapse-leaderboard.is-standalone {
+    top: max(8px, env(safe-area-inset-top));
+  }
+}

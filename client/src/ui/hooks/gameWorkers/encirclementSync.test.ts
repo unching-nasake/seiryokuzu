@@ -1,0 +1,178 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { EncirclementActiveMap, EncirclementTicksMap } from '../../../shared/encirclement';
+import { createEncirclementSyncController } from './encirclementSync';
+
+function makeJsonResponse(body: unknown) {
+  return {
+    ok: true,
+    json: async () => body,
+  } as Response;
+}
+
+describe('createEncirclementSyncController', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('初回同期・再接続・同一接続の再同期の基準応答では isTransition=false、その後の進行だけ isTransition=true になる', async () => {
+    const responses: Array<Record<string, unknown>> = [
+      { board_version: 10, cells: [[5, 2, 1]] }, // 初回基準
+      { board_version: 11, cells: [[5, 2, 2]] }, // 通常進行
+      { board_version: 12, cells: [[5, 2, 2]] }, // 同一接続 resync 後の基準
+      { board_version: 13, cells: [[5, 2, 3]] }, // resync 後の進行
+      { board_version: 14, cells: [[5, 2, 3]] }, // 再接続後の基準
+    ];
+    let respIdx = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => makeJsonResponse(responses[respIdx++]))
+    );
+
+    const transitions: boolean[] = [];
+    const encirclementTicksMapRef = { current: new Map() as EncirclementTicksMap };
+    const encirclementActiveMapRef = { current: new Map() as EncirclementActiveMap };
+    const encirclementVersionRef = { current: 0 };
+
+    const ctrl = createEncirclementSyncController({
+      encirclementTicksMapRef,
+      encirclementActiveMapRef,
+      encirclementVersionRef,
+      logicWorkerRef: { current: { postMessage: vi.fn() } as unknown as Worker },
+      refreshActiveInspectRef: { current: vi.fn() },
+      scheduleMultiSelectPlanRef: { current: vi.fn() },
+      onEncirclementUpdated: (_prev, _next, isTransition) => {
+        transitions.push(isTransition);
+      },
+      unmountedRef: { current: false },
+    });
+
+    // 1. 初回基準（無音）
+    await ctrl.refreshEncirclementTicks();
+    expect(transitions).toEqual([false]);
+    expect(encirclementTicksMapRef.current.get(5)).toEqual({ ownerFactionId: 2, ticks: 1 });
+
+    // 2. 実際の進行（通知あり）
+    await ctrl.refreshEncirclementTicks();
+    expect(transitions).toEqual([false, true]);
+    expect(encirclementTicksMapRef.current.get(5)).toEqual({ ownerFactionId: 2, ticks: 2 });
+
+    // 3. 同一接続の全量再同期: 一時的に空にしても基準応答は無音
+    encirclementTicksMapRef.current = new Map();
+    ctrl.noteSnapshotBoardVersion(12, 1, true, 1);
+    await ctrl.refreshEncirclementTicks();
+    expect(transitions).toEqual([false, true, false]);
+    expect(encirclementTicksMapRef.current.get(5)).toEqual({ ownerFactionId: 2, ticks: 2 });
+
+    // 4. 再同期後の実進行（通知あり）
+    await ctrl.refreshEncirclementTicks();
+    expect(transitions).toEqual([false, true, false, true]);
+    expect(encirclementTicksMapRef.current.get(5)).toEqual({ ownerFactionId: 2, ticks: 3 });
+
+    // 5. 再接続（別物理接続 wsConnSeq=2）後の基準応答（無音）
+    encirclementTicksMapRef.current = new Map();
+    ctrl.noteSnapshotBoardVersion(14, 2, true, 1);
+    await ctrl.refreshEncirclementTicks();
+    expect(transitions).toEqual([false, true, false, true, false]);
+    expect(encirclementTicksMapRef.current.get(5)).toEqual({ ownerFactionId: 2, ticks: 3 });
+  });
+
+  it('active_cells を encirclementActiveMapRef へ分離して取り込み encirclementTicksMapRef を汚染しない', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        makeJsonResponse({
+          board_version: 20,
+          cells: [],
+          active_cells: [
+            [7, 3],
+            [8, 3],
+          ],
+        })
+      )
+    );
+
+    const encirclementTicksMapRef = { current: new Map() as EncirclementTicksMap };
+    const encirclementActiveMapRef = { current: new Map() as EncirclementActiveMap };
+    const encirclementVersionRef = { current: 0 };
+    const receivedActive: Array<EncirclementActiveMap | undefined> = [];
+
+    const ctrl = createEncirclementSyncController({
+      encirclementTicksMapRef,
+      encirclementActiveMapRef,
+      encirclementVersionRef,
+      logicWorkerRef: { current: { postMessage: vi.fn() } as unknown as Worker },
+      refreshActiveInspectRef: { current: vi.fn() },
+      scheduleMultiSelectPlanRef: { current: vi.fn() },
+      onEncirclementUpdated: (_p, _n, _t, _pa, nextActive) => {
+        receivedActive.push(nextActive);
+      },
+      unmountedRef: { current: false },
+    });
+
+    await ctrl.refreshEncirclementTicks();
+    expect(encirclementTicksMapRef.current.size).toBe(0);
+    expect(encirclementActiveMapRef.current.get(7)).toBe(3);
+    expect(encirclementActiveMapRef.current.get(8)).toBe(3);
+    expect(receivedActive).toHaveLength(1);
+    expect(receivedActive[0]?.size).toBe(2);
+  });
+
+  it('既に採用した board_version より古い遅着応答は新状態を上書きしない', async () => {
+    let callCount = 0;
+    let resolveOld!: (res: Response) => void;
+    const oldPromise = new Promise<Response>((resolve) => {
+      resolveOld = resolve;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        callCount++;
+        if (callCount === 1) {
+          return makeJsonResponse({
+            board_version: 30,
+            cells: [],
+            active_cells: [[10, 2]],
+          });
+        }
+        if (callCount === 2) {
+          return oldPromise;
+        }
+        return makeJsonResponse({
+          board_version: 31,
+          cells: [],
+          active_cells: [[10, 2]],
+        });
+      })
+    );
+
+    const encirclementTicksMapRef = { current: new Map() as EncirclementTicksMap };
+    const encirclementActiveMapRef = { current: new Map() as EncirclementActiveMap };
+    const encirclementVersionRef = { current: 0 };
+
+    const ctrl = createEncirclementSyncController({
+      encirclementTicksMapRef,
+      encirclementActiveMapRef,
+      encirclementVersionRef,
+      logicWorkerRef: { current: { postMessage: vi.fn() } as unknown as Worker },
+      refreshActiveInspectRef: { current: vi.fn() },
+      scheduleMultiSelectPlanRef: { current: vi.fn() },
+      unmountedRef: { current: false },
+    });
+
+    await ctrl.refreshEncirclementTicks();
+    expect(encirclementActiveMapRef.current.get(10)).toBe(2);
+
+    const staleReq = ctrl.refreshEncirclementTicks();
+    resolveOld(
+      makeJsonResponse({
+        board_version: 29,
+        cells: [],
+        active_cells: [[99, 5]],
+      })
+    );
+    await staleReq;
+    expect(encirclementActiveMapRef.current.get(10)).toBe(2);
+    expect(encirclementActiveMapRef.current.has(99)).toBe(false);
+    ctrl.clearScheduledEncirclementRefresh();
+  });
+});
