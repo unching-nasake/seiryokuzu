@@ -1,4 +1,4 @@
-import { incomingAllianceRequests, pendingDiplomacy } from './diplomacy';
+import { incomingAllianceRequests, incomingProtectorateProposals, pendingDiplomacy } from './diplomacy';
 import type { ServerNotificationItem } from './api';
 import { isIncomingCessionForFaction } from './cession';
 import {
@@ -979,7 +979,9 @@ export function computeNotificationBadgeCount(params: {
   const pending = canManageCeasefire && user ? pendingDiplomacy(diplomacy, user.faction_id) : undefined;
   const requests = !isPhaseLocked && user && (user.permissions.is_leader || user.permissions.is_vice_leader)
     ? incomingAllianceRequests(diplomacy, user.faction_id).length : 0;
-  const allianceActionCount = requests + (pending ? pending.invites + pending.campaigns.length : 0);
+  const protProposals = !isPhaseLocked && user && (user.permissions.is_leader || user.permissions.is_vice_leader)
+    ? incomingProtectorateProposals(diplomacy, user.faction_id).length : 0;
+  const allianceActionCount = requests + protProposals + (pending ? pending.invites + pending.campaigns.length : 0);
   let unreadInvites = 0;
   let unreadCampaigns = 0;
   let unreadJoinAction = 0;
@@ -995,7 +997,8 @@ export function computeNotificationBadgeCount(params: {
     else if (n.kind === 'faction' && n.title === '同盟加盟申請') continue;
     else if (pending && n.kind === 'faction' && n.title === '同盟招待') unreadInvites++;
     // 参戦要請は履歴に残るため、現在実行できる戦役だけを pending から数える。
-    else if (pending && n.kind === 'war' && n.title === '参戦要請') continue;
+    else if (pending && n.kind === 'war' && (n.title === '参戦要請' || n.title === '防衛参戦要請')) continue;
+    else if (protProposals > 0 && n.kind === 'faction' && (n.title === '保護国化の提案' || n.title === '保護の要請')) continue;
     else if (pending && n.kind === 'ceasefire' && n.title === '一括停戦提案') unreadCampaigns++;
     else unreadOther++;
   }
@@ -1003,7 +1006,7 @@ export function computeNotificationBadgeCount(params: {
     (canManageJoin ? Math.max(incomingJoinRequestCount, unreadJoinAction) : 0) +
     (canManageCeasefire ? Math.max(ceasefireOfferCount, unreadCeasefireAction) : 0) +
     (canManageCession ? Math.max(cessionOfferCount, unreadCessionAction) : 0) +
-    requests + Math.max(pending?.invites ?? 0, unreadInvites) +
+    requests + protProposals + Math.max(pending?.invites ?? 0, unreadInvites) +
     Math.max(pending?.campaigns.length ?? 0, unreadCampaigns) +
     unreadOther;
 
@@ -1042,8 +1045,10 @@ export const NOTIFICATION_CATEGORY_TABS: ReadonlyArray<NotificationCategoryTab> 
 const allianceFactionTitles = new Set([
   '同盟招待', '同盟脱退', '同盟除名', '同盟解散', '盟主交代',
   '同盟加盟申請', '同盟加盟申請の結果', '同盟加盟申請の取り下げ',
+  '保護国化の提案', '保護の要請', '保護国提案の却下', '保護国提案の取り下げ',
+  '保護国関係の成立', '保護国関係の解除',
 ]);
-const allianceWarTitles = new Set(['参戦要請', '同盟国の防衛', '同盟防衛']);
+const allianceWarTitles = new Set(['参戦要請', '防衛参戦要請', '同盟国の防衛', '同盟防衛', '保護国の防衛']);
 
 export function getNotificationCategory(
   { kind, title }: Pick<NotificationItem, 'kind' | 'title'>
