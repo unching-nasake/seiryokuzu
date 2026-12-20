@@ -140,4 +140,81 @@ describe('TimelapseEventFeed', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('改名前後をまたいで再生・シークしても過去イベントの勢力名がイベント時点に固定される', () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc);
+    const root = doc.body as unknown as Element;
+    const renamedFactionMap = new Map<number, TimelapseFactionMeta>([
+      [
+        1,
+        {
+          id: 1,
+          name: '新赤帝国',
+          color_id: 1,
+          name_history: [
+            { from_frame_id: 10, name: '旧赤帝国' },
+            { from_frame_id: 20, name: '新赤帝国' },
+          ],
+        },
+      ],
+      [2, { id: 2, name: '青共和国', color_id: 2 }],
+    ]);
+    const events: TimelapseEvent[] = [
+      {
+        id: 1,
+        tick_number: 1,
+        kind: 'faction_created',
+        faction_a: 1,
+        payload: { faction_id: 1, name: '建国時赤国' },
+        created_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 2,
+        tick_number: 2,
+        kind: 'war_declared',
+        faction_a: 1,
+        faction_b: 2,
+        payload: { attacker: 1, defender: 2 },
+        created_at: '2026-01-01T00:01:00Z',
+      },
+      {
+        id: 3,
+        tick_number: 5,
+        kind: 'war_ended',
+        faction_a: 1,
+        faction_b: 2,
+        payload: { a: 1, b: 2, a_captures: 4, b_captures: 1, reason: 'ceasefire' },
+        created_at: '2026-01-01T00:05:00Z',
+      },
+    ];
+    const eventFrameIdMap = new Map<number, number>([
+      [1, 10],
+      [2, 10],
+      [3, 20],
+    ]);
+
+    try {
+      // 改名後のフレーム (20) で描画しても、過去の建国・開戦イベントは当時名のまま
+      render(
+        <TimelapseEventFeed
+          displayedFrameId={20}
+          factionMap={renamedFactionMap}
+          frameEvents={[events[2]]}
+          cumulativeEvents={events}
+          eventFrameIdMap={eventFrameIdMap}
+          hasAnyEvents={true}
+        />,
+        root
+      );
+      const items = doc.body.findAll((el) => el.tagName === 'LI' && el.className.includes('tl-feed-item'));
+      expect(items).toHaveLength(3);
+      expect(items[0].textContent).toContain('建国時赤国 が建国');
+      expect(items[1].textContent).toContain('旧赤帝国 が 青共和国 へ宣戦布告');
+      expect(items[2].textContent).toContain('新赤帝国 vs 青共和国');
+    } finally {
+      render(null, root);
+      vi.unstubAllGlobals();
+    }
+  });
 });

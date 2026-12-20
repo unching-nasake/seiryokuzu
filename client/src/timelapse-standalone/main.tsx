@@ -28,6 +28,7 @@ import {
   PALETTE_HEX,
 } from '../shared/protocol';
 import {
+  buildTimelapseEventFrameIdMap,
   buildTimelapseSeekbarEventMarkers,
   createTimelapseControls,
   findFrameIndexForEvent,
@@ -245,6 +246,10 @@ function StandaloneTimelapseApp({
   );
   const eventMarkers = useMemo(
     () => buildTimelapseSeekbarEventMarkers(meta.events, meta.frames),
+    [meta.events, meta.frames]
+  );
+  const eventFrameIdMap = useMemo(
+    () => buildTimelapseEventFrameIdMap(meta.events, meta.frames),
     [meta.events, meta.frames]
   );
   const overlayModeRef = useRef<StandaloneOverlayMode>(overlayMode);
@@ -848,6 +853,7 @@ function StandaloneTimelapseApp({
           factionMap={factionMap}
           frameEvents={frameEvents}
           cumulativeEvents={cumulativeEvents}
+          eventFrameIdMap={eventFrameIdMap}
           hasAnyEvents={(meta.events?.length ?? 0) > 0}
           onSeekToEvent={(eventId) => {
             const targetIdx = findFrameIndexForEvent(meta.frames, eventId);
@@ -869,6 +875,7 @@ function StandaloneTimelapseApp({
           hasDiplomacyData={hasDiplomacyData}
           frameEvents={frameEvents}
           cumulativeEvents={cumulativeEvents}
+          eventFrameIdMap={eventFrameIdMap}
           onSeekToEvent={(eventId) => {
             const targetIdx = findFrameIndexForEvent(meta.frames, eventId);
             if (targetIdx !== null) {

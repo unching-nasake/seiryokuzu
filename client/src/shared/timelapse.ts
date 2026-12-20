@@ -546,6 +546,27 @@ export function findFrameIndexForEvent(
   return null;
 }
 
+/** 各イベント ID が最初に含まれた確定フレームの ID を単一走査 O(E + F) で構築する */
+export function buildTimelapseEventFrameIdMap(
+  events: readonly Pick<TimelapseEvent, 'id'>[] | undefined,
+  frames: readonly Pick<TimelapseFrameMeta, 'id' | 'last_event_id'>[] | undefined
+): Map<number, number> {
+  const map = new Map<number, number>();
+  if (!events || events.length === 0 || !frames || frames.length === 0) return map;
+  let frameCursor = 0;
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    while (frameCursor < frames.length) {
+      const lastId = frames[frameCursor]?.last_event_id;
+      if (typeof lastId === 'number' && lastId >= ev.id) break;
+      frameCursor++;
+    }
+    if (frameCursor >= frames.length) break;
+    map.set(ev.id, frames[frameCursor].id);
+  }
+  return map;
+}
+
 export interface TimelapseSeekbarEventMarker {
   index: number;
   kind: 'war' | 'extinct' | 'other';
@@ -605,21 +626,27 @@ export function formatTimelapseEventSummary(
     if (typeof fallbackName === 'string' && fallbackName) return fallbackName;
     return '不明勢力';
   };
+  const savedOrFname = (fid: unknown, savedName: unknown): string => {
+    if (typeof savedName === 'string' && savedName.trim().length > 0) {
+      return savedName;
+    }
+    return fname(fid);
+  };
   const p = event.payload ?? {};
   switch (event.kind) {
     case 'faction_created': {
-      const actor = fname(p.faction_id ?? event.faction_a, p.name);
+      const actor = savedOrFname(p.faction_id ?? event.faction_a, p.name);
       return { badge: '建国', tone: 'faction', text: `${actor} が建国` };
     }
     case 'faction_seceded': {
-      const actor = fname(p.faction_id ?? event.faction_a, p.name);
-      const origin = fname(p.origin_faction_id ?? event.faction_b, p.origin_name);
+      const actor = savedOrFname(p.faction_id ?? event.faction_a, p.name);
+      const origin = savedOrFname(p.origin_faction_id ?? event.faction_b, p.origin_name);
       const cells = typeof p.seceded_cells === 'number' && p.seceded_cells > 0 ? p.seceded_cells : 0;
       const suffix = cells > 0 ? `（${cells.toLocaleString()}マス）` : '';
       return { badge: '独立', tone: 'faction', text: `${actor} が ${origin} から独立${suffix}` };
     }
     case 'faction_dissolved': {
-      const actor = fname(p.faction_id ?? event.faction_a, p.name);
+      const actor = savedOrFname(p.faction_id ?? event.faction_a, p.name);
       if (p.reason === 'empty_faction') {
         return { badge: '解散', tone: 'extinct', text: `${actor} が無人・無領土のため解散` };
       }

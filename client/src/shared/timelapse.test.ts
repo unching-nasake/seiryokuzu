@@ -19,6 +19,7 @@ import {
   loadStandaloneTimelapseFromDocument,
   parseStandaloneTimelapseEmbedded,
   parseTimelapseBundle,
+  buildTimelapseEventFrameIdMap,
   buildTimelapseSeekbarEventMarkers,
   findFrameIndexForEvent,
   formatTimelapseEventSummary,
@@ -2036,5 +2037,72 @@ describe('timelapse shared helpers', () => {
         activeCompactPanel: 'leaderboard',
       })
     ).toEqual({ leaderboardVisible: false, eventLogVisible: true });
+  });
+
+  it('建国・独立・解散は保存済み当時名を優先し、他イベントは初回確定フレーム名で改名前後を固定する', () => {
+    const frames = [
+      { id: 10, last_event_id: 2 },
+      { id: 20, last_event_id: 3 },
+    ];
+    const events = [
+      {
+        id: 1,
+        tick_number: 1,
+        kind: 'faction_created',
+        faction_a: 1,
+        payload: { faction_id: 1, name: '初代帝国' },
+        created_at: 't1',
+      },
+      {
+        id: 2,
+        tick_number: 1,
+        kind: 'war_declared',
+        faction_a: 1,
+        faction_b: 2,
+        payload: { attacker: 1, defender: 2 },
+        created_at: 't2',
+      },
+      {
+        id: 3,
+        tick_number: 2,
+        kind: 'war_ended',
+        faction_a: 1,
+        faction_b: 2,
+        payload: { a: 1, b: 2, a_captures: 3, b_captures: 1, reason: 'ceasefire' },
+        created_at: 't3',
+      },
+    ];
+    const factionMap = new Map([
+      [
+        1,
+        {
+          id: 1,
+          name: '新帝国',
+          color_id: 1,
+          name_history: [
+            { from_frame_id: 10, name: '旧帝国' },
+            { from_frame_id: 20, name: '新帝国' },
+          ],
+        },
+      ],
+      [2, { id: 2, name: '青国', color_id: 2 }],
+    ]);
+
+    const map = buildTimelapseEventFrameIdMap(events, frames);
+    expect(map.get(1)).toBe(10);
+    expect(map.get(2)).toBe(10);
+    expect(map.get(3)).toBe(20);
+
+    // 改名後フレーム (20) で表示しても、保存済み当時名・初回確定フレーム名が維持される
+    expect(formatTimelapseEventSummary(events[0], factionMap, map.get(1) ?? 20).text).toBe('初代帝国 が建国');
+    expect(formatTimelapseEventSummary(events[1], factionMap, map.get(2) ?? 20).text).toBe('旧帝国 が 青国 へ宣戦布告');
+    expect(formatTimelapseEventSummary(events[2], factionMap, map.get(3) ?? 20).text).toContain('新帝国 vs 青国');
+
+    // 旧録画 (last_event_id なし) ではマップが空になり既存フォールバックを維持
+    const legacyMap = buildTimelapseEventFrameIdMap(events, [{ id: 10 }, { id: 20 }]);
+    expect(legacyMap.size).toBe(0);
+    expect(formatTimelapseEventSummary(events[1], factionMap, legacyMap.get(2) ?? 20).text).toBe(
+      '新帝国 が 青国 へ宣戦布告'
+    );
   });
 });

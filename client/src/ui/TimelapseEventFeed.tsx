@@ -21,6 +21,7 @@ export interface TimelapseEventFeedProps {
   factionMap: ReadonlyMap<number, TimelapseFactionMeta>;
   frameEvents: readonly TimelapseEvent[];
   cumulativeEvents: readonly TimelapseEvent[];
+  eventFrameIdMap?: ReadonlyMap<number, number>;
   hasAnyEvents?: boolean;
   standaloneMode?: boolean;
   onSeekToEvent?: (eventId: number) => void;
@@ -33,6 +34,7 @@ export function TimelapseEventFeed({
   factionMap,
   frameEvents,
   cumulativeEvents,
+  eventFrameIdMap,
   hasAnyEvents = false,
   standaloneMode = false,
   onSeekToEvent,
@@ -119,7 +121,8 @@ export function TimelapseEventFeed({
       ) : (
         <ul class="tl-feed-list" ref={listRef} aria-live="off">
           {visibleEvents.map((ev) => {
-            const formatted = formatTimelapseEventSummary(ev, factionMap, displayedFrameId);
+            const eventFrameId = eventFrameIdMap?.get(ev.id) ?? displayedFrameId;
+            const formatted = formatTimelapseEventSummary(ev, factionMap, eventFrameId);
             const isCurrent = frameEventIdSet.has(ev.id);
             return (
               <li key={ev.id} class={`tl-feed-item ${isCurrent ? 'is-fresh' : ''}`}>

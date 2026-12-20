@@ -23,6 +23,7 @@ import {
 } from '../shared/protocol';
 import { isSoundMuted } from '../shared/sound';
 import {
+  buildTimelapseEventFrameIdMap,
   resolveTimelapseAlliancesForFrame,
   resolveTimelapsePanelVisibility,
   type TimelapseCompactPanel,
@@ -623,6 +624,10 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     );
   const timelapseEventMarkers = useMemo(
     () => buildTimelapseSeekbarEventMarkers(timelapseEvents, timelapseFrames),
+    [timelapseEvents, timelapseFrames]
+  );
+  const timelapseEventFrameIdMap = useMemo(
+    () => buildTimelapseEventFrameIdMap(timelapseEvents, timelapseFrames),
     [timelapseEvents, timelapseFrames]
   );
   const toggleTimelapseWarLines = useCallback(() => {
@@ -1993,6 +1998,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           factionMap={timelapseFactionMap}
           frameEvents={timelapseFrameEvents}
           cumulativeEvents={timelapseCumulativeEvents}
+          eventFrameIdMap={timelapseEventFrameIdMap}
           hasAnyEvents={hasTimelapseDiplomacyData}
           onSeekToEvent={handleSeekToTimelapseEvent}
           onClose={() => handleToggleTimelapseEventLogPanel(false)}
@@ -2009,6 +2015,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           hasDiplomacyData={hasTimelapseDiplomacyData}
           frameEvents={timelapseFrameEvents}
           cumulativeEvents={timelapseCumulativeEvents}
+          eventFrameIdMap={timelapseEventFrameIdMap}
           onSeekToEvent={handleSeekToTimelapseEvent}
           onClose={() => handleToggleTimelapseLeaderboardPanel(false)}
         />
