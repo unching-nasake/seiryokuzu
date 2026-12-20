@@ -846,6 +846,12 @@ pub async fn finalize_season_rollover_in_tx(
         .await
         .map_err(|e| format!("新シーズンタイムラプス勢力色履歴初期化失敗: {}", e))?;
 
+    sqlx::query("DELETE FROM timelapse_alliances WHERE season_id = ?")
+        .bind(season_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| format!("新シーズンタイムラプス同盟履歴初期化失敗: {}", e))?;
+
     sqlx::query("DELETE FROM timelapse_pending_captures WHERE season_id = ?")
         .bind(season_id)
         .execute(&mut **tx)

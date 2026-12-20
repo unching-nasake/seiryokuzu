@@ -157,7 +157,7 @@ export function useRendererDisplaySync({
       effectiveFactionsForRender,
       timelapseMode ? 0 : (user?.faction_id ?? 0),
       timelapseMode ? EMPTY_WAR_SET : myWarSet,
-      timelapseMode ? undefined : alliances,
+      alliances,
       timelapseMode ? undefined : myTruceSet
     );
     labelDirtyRef.current = true;

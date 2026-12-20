@@ -147,12 +147,25 @@ export const OVERLAY_LABELS: Array<{ mode: OverlayMode; label: string; desc: str
   { mode: 5, label: '外交', desc: '自勢力(緑)・同盟国(青)・停戦中(黄)・交戦中(赤)・その他(灰)を表示' },
 ];
 
-/** タイムラプス再生時は外交・同盟モードを無効化し標準(0)へフォールバックした実効表示モードを返す */
+/** タイムラプス再生時は外交モード(4)のみ無効化し標準(0)へフォールバックした実効表示モードを返す */
 export function resolveEffectiveOverlayMode(
   overlayMode: OverlayMode,
   timelapseMode: boolean
 ): OverlayMode {
-  return timelapseMode && overlayMode >= 4 ? 0 : overlayMode;
+  return timelapseMode && overlayMode === 4 ? 0 : overlayMode;
+}
+
+/** 設定メニューやキー入力による表示モード切替の遷移先を返す */
+export function resolveNextOverlayMode(
+  prev: OverlayMode,
+  next: OverlayMode,
+  timelapseMode: boolean
+): OverlayMode {
+  if (!timelapseMode) return next;
+  if (next === 4) return prev;
+  // ライブ外交表示がタイムラプス中だけ標準に見えている場合、再生終了時に外交へ戻せるよう維持する
+  if (prev === 4 && next === 0) return prev;
+  return next;
 }
 
 /** 同盟・戦役の個別通知のうち、WebSocket から受け取った本文を表示するもの。 */

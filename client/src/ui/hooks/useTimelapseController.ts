@@ -14,6 +14,7 @@ import {
   OverlayMode,
   packAllCellsToRgba8ui,
   SeasonStatus,
+  TimelapseAllianceHistoryEntry,
   TimelapseFactionMeta,
   TimelapseFrameMeta,
 } from '../../shared/protocol';
@@ -26,10 +27,12 @@ import {
   parseTimelapseBundle,
   putTimelapseCacheEntry,
   touchTimelapseCacheEntry,
+  resolveTimelapseAlliancesForFrame,
   resolveTimelapseFactionsForFrame,
   resolveTimelapseFrameRenderRules,
   resolveTimelapseLeaderboardState,
-  StandaloneOverlayMode,
+  resolveStandaloneOverlayMode,
+  StandaloneTimelapseInitialSettings,
   STANDALONE_TIMELAPSE_LEGACY_FRAMES_ID,
   TimelapseLeaderboardSnapshot,
   TimelapseLeaderboardState,
@@ -294,6 +297,9 @@ export function useTimelapseController({
   const [timelapseFactions, setTimelapseFactions] = useState<TimelapseFactionMeta[]>([]);
   const timelapseFactionsRef = useRef<TimelapseFactionMeta[]>([]);
   timelapseFactionsRef.current = timelapseFactions;
+  const [timelapseAllianceHistory, setTimelapseAllianceHistory] = useState<TimelapseAllianceHistoryEntry[]>([]);
+  const timelapseAllianceHistoryRef = useRef<TimelapseAllianceHistoryEntry[]>([]);
+  timelapseAllianceHistoryRef.current = timelapseAllianceHistory;
   const [timelapseIndex, setTimelapseIndex] = useState<number>(0);
   const [timelapseDisplayedIndex, setTimelapseDisplayedIndex] = useState<number>(0);
   const [timelapsePlaying, setTimelapsePlaying] = useState<boolean>(false);
@@ -518,7 +524,8 @@ export function useTimelapseController({
       renderer.updateFactionMetadata(
         resolveTimelapseFactionsForFrame(timelapseFactionsRef.current, meta.id),
         0,
-        new Set()
+        new Set(),
+        resolveTimelapseAlliancesForFrame(timelapseAllianceHistoryRef.current, meta.id)
       );
       renderer.uploadFullBoard(
         cached.gpu,
@@ -626,6 +633,8 @@ export function useTimelapseController({
       setTimelapseFrames(res.frames);
       setTimelapseFactions(res.factions ?? []);
       timelapseFactionsRef.current = res.factions ?? [];
+      setTimelapseAllianceHistory(res.alliance_history ?? []);
+      timelapseAllianceHistoryRef.current = res.alliance_history ?? [];
       timelapseLeaderboardCacheRef.current.clear();
       setTimelapseLeaderboard(null);
       setTimelapseDisplayedIndex(0);
@@ -690,6 +699,8 @@ export function useTimelapseController({
     setSwitching(false);
     setTimelapseFrames([]);
     setTimelapseFactions([]);
+    setTimelapseAllianceHistory([]);
+    timelapseAllianceHistoryRef.current = [];
     setTimelapseLeaderboard(null);
     timelapseModeRef.current = false;
     labelDirtyRef.current = true;
@@ -734,6 +745,8 @@ export function useTimelapseController({
     lastTimelapseFrameIdRef.current = null;
     setTimelapseFrames([]);
     setTimelapseFactions([]);
+    setTimelapseAllianceHistory([]);
+    timelapseAllianceHistoryRef.current = [];
     setTimelapseLeaderboard(null);
     timelapseLeaderboardCacheRef.current.clear();
     if (timelapseModeRef.current) {
@@ -917,12 +930,8 @@ export function useTimelapseController({
           return;
         }
 
-        const safeOverlay: StandaloneOverlayMode =
-          initialSettings.overlayMode === 1 || initialSettings.overlayMode === 2
-            ? initialSettings.overlayMode
-            : 0;
-        const standaloneSettings = {
-          overlayMode: safeOverlay,
+        const standaloneSettings: StandaloneTimelapseInitialSettings = {
+          overlayMode: resolveStandaloneOverlayMode(initialSettings.overlayMode),
           showFactionNames: initialSettings.showFactionNames,
           showLeaderboard: initialSettings.showLeaderboard,
           gameTitle: stateRef.current.season.game_title,
@@ -1007,6 +1016,7 @@ export function useTimelapseController({
     timelapseMode,
     timelapseFrames,
     timelapseFactions,
+    timelapseAllianceHistory,
     timelapseIndex,
     timelapseDisplayedIndex,
     timelapsePlaying,

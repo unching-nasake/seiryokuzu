@@ -24,6 +24,7 @@ import {
   DEFAULT_BOARD_SIZE,
   FactionClusterAnchor,
   packAllCellsToRgba8ui,
+  PALETTE_HEX,
 } from '../shared/protocol';
 import {
   createTimelapseControls,
@@ -32,6 +33,8 @@ import {
   loadStandaloneTimelapseFromDocument,
   putTimelapseCacheEntry,
   touchTimelapseCacheEntry,
+  resolveStandaloneOverlayMode,
+  resolveTimelapseAlliancesForFrame,
   resolveTimelapseFactionsForFrame,
   resolveTimelapseFactionName,
   resolveTimelapseFrameRenderRules,
@@ -94,9 +97,9 @@ function StandaloneTimelapseApp({
   meta: StandaloneTimelapseMeta;
   frameBase64List: string[];
 }) {
-  const initialOverlay = meta.initial_settings?.overlayMode ?? 0;
-  const safeInitialOverlay: StandaloneOverlayMode =
-    initialOverlay === 1 || initialOverlay === 2 ? initialOverlay : 0;
+  const safeInitialOverlay: StandaloneOverlayMode = resolveStandaloneOverlayMode(
+    meta.initial_settings?.overlayMode
+  );
 
   const [index, setIndex] = useState(0);
   const [displayedIndex, setDisplayedIndex] = useState<number | null>(null);
@@ -214,7 +217,12 @@ function StandaloneTimelapseApp({
     renderer.showCoreMarker = false;
     renderer.maxLayers = meta.max_layers;
     renderer.assimilationRequiredTicks = meta.assimilation_required_ticks;
-    renderer.updateFactionMetadata(meta.factions, 0, new Set());
+    renderer.updateFactionMetadata(
+      meta.factions,
+      0,
+      new Set(),
+      resolveTimelapseAlliancesForFrame(meta.alliance_history, meta.frames[0]?.id ?? null)
+    );
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
       renderer.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     }
@@ -236,7 +244,8 @@ function StandaloneTimelapseApp({
       setGlContextStatus('ok');
       const frameId = currentFrameIdRef.current;
       const resolvedFactions = resolveTimelapseFactionsForFrame(meta.factions, frameId);
-      restoreFrame(renderer, currentGpuRef.current, resolvedFactions, labelDirtyRef);
+      const resolvedAlliances = resolveTimelapseAlliancesForFrame(meta.alliance_history, frameId);
+      restoreFrame(renderer, currentGpuRef.current, resolvedFactions, labelDirtyRef, resolvedAlliances);
       pendingRestoreRender = true;
       renderer.requestRender();
     };
@@ -434,7 +443,12 @@ function StandaloneTimelapseApp({
 
         renderer.maxLayers = rules.maxLayers;
         renderer.assimilationRequiredTicks = rules.assimilationRequiredTicks;
-        renderer.updateFactionMetadata(resolveTimelapseFactionsForFrame(meta.factions, frameMeta.id), 0, new Set());
+        renderer.updateFactionMetadata(
+          resolveTimelapseFactionsForFrame(meta.factions, frameMeta.id),
+          0,
+          new Set(),
+          resolveTimelapseAlliancesForFrame(meta.alliance_history, frameMeta.id)
+        );
         renderer.uploadFullBoard(
           cached.gpu,
           cached.boardWidth,
@@ -586,7 +600,7 @@ function StandaloneTimelapseApp({
           rendererRef.current?.zoomAt(window.innerWidth / 2, window.innerHeight / 2, action.factor);
           break;
         case 'selectOverlayMode':
-          if (action.mode === 0 || action.mode === 1 || action.mode === 2) {
+          if (action.mode === 0 || action.mode === 1 || action.mode === 2 || action.mode === 5) {
             setOverlayMode(action.mode);
           }
           break;
@@ -715,6 +729,21 @@ function StandaloneTimelapseApp({
             <span class="color-dot" style={{ background: '#f5d633' }} /> 中間 →{' '}
             <span class="color-dot" style={{ background: '#e6145c' }} /> 最大層
           </span>
+        </div>
+      )}
+
+      {overlayMode === 5 && (
+        <div class="standalone-overlay-legend alliance-legend" aria-label="同盟凡例">
+          <span class="legend-title">同盟</span>
+          {resolveTimelapseAlliancesForFrame(
+            meta.alliance_history,
+            displayedIndex === null ? null : meta.frames[displayedIndex].id
+          ).map((a) => (
+            <span key={a.id}>
+              <span class="color-dot" style={{ background: PALETTE_HEX[a.color_id] }} /> {a.name}（{a.members.length}）
+            </span>
+          ))}
+          <span>未加盟は暗い勢力色</span>
         </div>
       )}
 

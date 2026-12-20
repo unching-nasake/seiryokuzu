@@ -58,7 +58,7 @@ export interface TimelapseBarProps extends Partial<TimelapseSeasonControls> {
 
 const STANDALONE_OVERLAY_OPTIONS = OVERLAY_LABELS.filter(
   (item): item is { mode: StandaloneOverlayMode; label: string; desc: string } =>
-    item.mode === 0 || item.mode === 1 || item.mode === 2
+    item.mode === 0 || item.mode === 1 || item.mode === 2 || item.mode === 5
 );
 
 /** タイムラプス再生用の下部コントロールバー */

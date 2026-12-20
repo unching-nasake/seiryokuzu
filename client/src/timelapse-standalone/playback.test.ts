@@ -86,13 +86,19 @@ it('拡大時に対象フレームが未展開のときだけ層情報を復元�
   expect(needsLayerData(1, threshold, 2)).toBe(false);
 });
 
-it('WebGL復旧時に直前のフレームと勢力を復元して再描画する', () => {
+it('WebGL復旧時に直前のフレームと勢力・同盟情報を復元して再描画する', () => {
   const renderer = { uploadFullBoard: vi.fn(), updateFactionMetadata: vi.fn(), requestRender: vi.fn() };
   const dirty = { current: false };
   const gpu = new Uint8Array(24);
-  restoreFrame(renderer, { gpu, boardWidth: 3, boardHeight: 2 }, [], dirty);
+  const alliances = [{ id: 1, name: '北盟', color_id: 3, members: [1, 2] }];
+  restoreFrame(renderer, { gpu, boardWidth: 3, boardHeight: 2 }, [], dirty, alliances);
   expect(renderer.uploadFullBoard).toHaveBeenCalledWith(gpu, 3, undefined, 2);
-  expect(renderer.updateFactionMetadata).toHaveBeenCalledWith([], 0, new Set());
+  expect(renderer.updateFactionMetadata).toHaveBeenCalledWith([], 0, new Set(), alliances);
   expect(dirty.current).toBe(true);
   expect(renderer.requestRender).toHaveBeenCalledOnce();
+
+  // 旧録画など同盟履歴を省略した場合は空配列として復元する
+  renderer.updateFactionMetadata.mockClear();
+  restoreFrame(renderer, { gpu, boardWidth: 3, boardHeight: 2 }, [], dirty);
+  expect(renderer.updateFactionMetadata).toHaveBeenCalledWith([], 0, new Set(), []);
 });

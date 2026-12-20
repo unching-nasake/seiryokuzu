@@ -3,12 +3,19 @@ import {
   DEFAULT_GAME_TITLE,
   GPU_SEA_FACTION_ID,
   OverlayMode,
+  Alliance,
+  TimelapseAllianceHistoryEntry,
   TimelapseFactionMeta,
   TimelapseFrameMeta,
 } from './protocol';
 import { MAX_BOARD_SIZE } from './sab';
 
-export type StandaloneOverlayMode = 0 | 1 | 2;
+export type StandaloneOverlayMode = 0 | 1 | 2 | 5;
+
+/** 単体HTMLビューアが対応する表示モードへ丸める（未対応モードは標準 0 へフォールバック） */
+export function resolveStandaloneOverlayMode(mode: number | undefined): StandaloneOverlayMode {
+  return mode === 1 || mode === 2 || mode === 5 ? mode : 0;
+}
 export type TimelapseFrameEncoding = 0 | 1;
 
 export interface StandaloneTimelapseFrameMeta extends TimelapseFrameMeta {
@@ -30,6 +37,7 @@ export interface TimelapseBundleHeader {
   max_layers: number;
   assimilation_required_ticks: number;
   factions: TimelapseFactionMeta[];
+  alliance_history?: TimelapseAllianceHistoryEntry[];
   frames: TimelapseBundleFrameMeta[];
 }
 
@@ -89,6 +97,7 @@ export interface StandaloneTimelapseMeta {
   max_layers: number;
   assimilation_required_ticks: number;
   factions: TimelapseFactionMeta[];
+  alliance_history?: TimelapseAllianceHistoryEntry[];
   frames: StandaloneTimelapseFrameMeta[];
   initial_settings: StandaloneTimelapseInitialSettings;
 }
@@ -219,10 +228,10 @@ export function getTimelapseShortcutGuide(standaloneMode: boolean): TimelapseSho
     { keys: ['L'], label: 'リーダーボード表示切替' },
     { keys: ['N'], label: '勢力名表示切替' },
     {
-      keys: standaloneMode ? ['1〜3'] : ['1〜4'],
+      keys: standaloneMode ? ['1〜3', '6'] : ['1〜4', '6'],
       label: standaloneMode
-        ? '表示モード切替（標準 / 勢力色 / 重ね塗り層数）'
-        : '表示モード切替',
+        ? '表示モード切替（標準 / 勢力色 / 重ね塗り層数 / 同盟）'
+        : '表示モード切替（同盟は 6）',
     },
     { keys: ['F', '0'], label: '盤面全体を表示' },
     { keys: ['+', '-'], label: '拡大 / 縮小' },
@@ -306,6 +315,9 @@ export function resolveTimelapseKeyAction(
     if (options.standaloneMode && mode > 2) return null;
     return { type: 'selectOverlayMode', mode };
   }
+  if (e.key === '6') {
+    return { type: 'selectOverlayMode', mode: 5 };
+  }
 
   return null;
 }
@@ -380,6 +392,25 @@ export function resolveTimelapseFactionsForFrame(
     id: f.id,
     color_id: resolveTimelapseFactionColorId(f, frameId),
   }));
+}
+
+/** 指定フレーム時点の同盟一覧スナップショットを解決する（履歴がない場合は空配列） */
+export function resolveTimelapseAlliancesForFrame(
+  history: readonly TimelapseAllianceHistoryEntry[] | undefined,
+  frameId: number | null | undefined
+): Alliance[] {
+  if (!history || history.length === 0 || frameId == null) {
+    return [];
+  }
+  let resolved: Alliance[] | undefined;
+  for (let i = 0; i < history.length; i++) {
+    if (history[i].from_frame_id <= frameId) {
+      resolved = history[i].alliances;
+    } else {
+      break;
+    }
+  }
+  return resolved ?? [];
 }
 
 /** 指定フレーム時点の描画ルール（最大層数・同化必要Tick数）を解決する（旧録画はシーズン値へフォールバック） */
@@ -1205,6 +1236,9 @@ function buildStandaloneTimelapseHtmlPrefix(
     max_layers: header.max_layers,
     assimilation_required_ticks: header.assimilation_required_ticks,
     factions: header.factions,
+    ...(header.alliance_history && header.alliance_history.length > 0
+      ? { alliance_history: header.alliance_history }
+      : {}),
     frames: header.frames.map(
       ({
         id,

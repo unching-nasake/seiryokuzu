@@ -18,6 +18,7 @@ import {
   NotificationItem,
   SeasonPhase,
   SeasonStatus,
+  TimelapseAllianceHistoryEntry,
   TimelapseFactionMeta,
   UserProfile,
 } from '../../../shared/protocol';
@@ -198,6 +199,7 @@ export interface UseGameWorkersParams {
   applyMultiSelectPlanFailed: (reqId: number) => boolean;
   timelapseMode: boolean;
   timelapseFactions: TimelapseFactionMeta[];
+  timelapseAllianceHistory?: TimelapseAllianceHistoryEntry[];
   timelapseDisplayedFrameId?: number | null;
   timelapseModeRef: RefBox<boolean>;
   timelapseCacheRef: RefBox<Map<number, TimelapseCacheEntry>>;

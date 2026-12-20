@@ -12,7 +12,10 @@ import {
   playEncirclementSound,
   playSharedEffectSound,
 } from '../../shared/sound';
-import { resolveTimelapseFactionsForFrame } from '../../shared/timelapse';
+import {
+  resolveTimelapseAlliancesForFrame,
+  resolveTimelapseFactionsForFrame,
+} from '../../shared/timelapse';
 import { loadBoolPref, resolveEffectiveOverlayMode } from '../appHelpers';
 import {
   areSpansVisibleInCamera,
@@ -112,6 +115,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     applyMultiSelectPlanFailed,
     timelapseMode,
     timelapseFactions,
+    timelapseAllianceHistory = [],
     timelapseDisplayedFrameId,
     timelapseModeRef,
     timelapseCacheRef,
@@ -553,6 +557,8 @@ export function useGameWorkers(params: UseGameWorkersParams) {
 
   const timelapseFactionsRef = useRef(timelapseFactions);
   timelapseFactionsRef.current = timelapseFactions;
+  const timelapseAllianceHistoryRef = useRef(timelapseAllianceHistory);
+  timelapseAllianceHistoryRef.current = timelapseAllianceHistory;
   const liveFactionsRef = useRef(factions);
   liveFactionsRef.current = factions;
 
@@ -565,6 +571,17 @@ export function useGameWorkers(params: UseGameWorkersParams) {
           )
         : factions,
     [timelapseMode, timelapseFactions, timelapseDisplayedFrameId, factions, lastTimelapseFrameIdRef]
+  );
+
+  const effectiveAlliancesForRender = useMemo(
+    () =>
+      timelapseMode
+        ? resolveTimelapseAlliancesForFrame(
+            timelapseAllianceHistory,
+            timelapseDisplayedFrameId ?? lastTimelapseFrameIdRef.current
+          )
+        : alliances,
+    [timelapseMode, timelapseAllianceHistory, timelapseDisplayedFrameId, alliances, lastTimelapseFrameIdRef]
   );
 
   const timelapseFactionMap = useMemo(
@@ -659,7 +676,12 @@ export function useGameWorkers(params: UseGameWorkersParams) {
         restoredFactions,
         isTimelapse ? 0 : (cur.user?.faction_id ?? 0),
         isTimelapse ? EMPTY_WAR_SET : cur.myWarSet,
-        isTimelapse ? undefined : cur.diplomacy.alliances,
+        isTimelapse
+          ? resolveTimelapseAlliancesForFrame(
+              timelapseAllianceHistoryRef.current,
+              lastTimelapseFrameIdRef.current
+            )
+          : cur.diplomacy.alliances,
         isTimelapse ? undefined : cur.myTruceSet
       );
       pendingRestoreRender = true;
@@ -1062,7 +1084,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     user,
     myWarSet,
     myTruceSet,
-    alliances,
+    alliances: effectiveAlliancesForRender,
     pinnedFactionId,
     setPinnedFactionId,
     modal,

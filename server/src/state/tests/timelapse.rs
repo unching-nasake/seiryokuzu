@@ -1299,3 +1299,71 @@ async fn startup_recovery_syncs_capture_seq_after_both_max_seq_and_queue_fail_fo
         assert_eq!(state.timelapse_capture_seq.load(Ordering::Acquire), 12);
     }
 }
+
+#[tokio::test]
+async fn capture_timelapse_records_alliance_history_only_on_change() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let state = AppState::new(test_config(), pool, board, params, 1);
+
+    // フレーム1: 同盟なし（初期値 [] のため追記不要）
+    state.capture_timelapse_frame(1).await.unwrap();
+    let count_after_empty: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM timelapse_alliances WHERE season_id = 1",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(count_after_empty, 0);
+
+    // 同盟作成
+    sqlx::query("INSERT INTO alliances (id, season_id, name, color_id) VALUES (1, 1, '北盟', 3)")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alliance_members (season_id, alliance_id, faction_id, designated) VALUES (1, 1, 10, 1), (1, 1, 20, 0)")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // フレーム2: 変化あり -> 記録される
+    state.capture_timelapse_frame(2).await.unwrap();
+    // フレーム3: 変化なし -> 重複記録しない
+    state.capture_timelapse_frame(3).await.unwrap();
+
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT frame_id, alliances_json FROM timelapse_alliances WHERE season_id = 1 ORDER BY frame_id ASC",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    let parsed: Vec<crate::state::TimelapseAllianceSnapshot> =
+        serde_json::from_str(&rows[0].1).unwrap();
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].name, "北盟");
+    assert_eq!(parsed[0].color_id, 3);
+    assert_eq!(parsed[0].members, vec![10, 20]);
+
+    // 同盟解散
+    sqlx::query("DELETE FROM alliance_members WHERE alliance_id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM alliances WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // フレーム4: 空配列への変化も記録される
+    state.capture_timelapse_frame(4).await.unwrap();
+    let rows_after: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT frame_id, alliances_json FROM timelapse_alliances WHERE season_id = 1 ORDER BY frame_id ASC",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows_after.len(), 2);
+    assert_eq!(rows_after[1].1, "[]");
+}
