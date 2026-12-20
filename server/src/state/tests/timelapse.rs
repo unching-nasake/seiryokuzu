@@ -1302,7 +1302,6 @@ async fn startup_recovery_syncs_capture_seq_after_both_max_seq_and_queue_fail_fo
 
 #[tokio::test]
 async fn capture_timelapse_records_alliance_history_only_on_change() {
-async fn diplomacy_snapshot_deduplicates_across_ticks_with_active_truce() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
     let board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
@@ -1312,32 +1311,6 @@ async fn diplomacy_snapshot_deduplicates_across_ticks_with_active_truce() {
     state.capture_timelapse_frame(1).await.unwrap();
     let count_after_empty: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM timelapse_alliances WHERE season_id = 1",
-    // 2勢力と不可侵条約（残り5 Tick）を作成
-    sqlx::query(
-        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at)
-         VALUES (1, 1, 'A', 1, 1, '2026'), (2, 1, 'B', 2, 2, '2026')",
-    )
-    .execute(&state.pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO diplomacy_truces (season_id, faction_a, faction_b, remaining_ticks, started_at)
-         VALUES (1, 1, 2, 5, '2026')",
-    )
-    .execute(&state.pool)
-    .await
-    .unwrap();
-
-    // Tick 10 (expires_tick = 15) と Tick 11 (remaining_ticks=4 -> expires_tick = 15) で撮影
-    state.capture_timelapse_frame(10).await.unwrap();
-    sqlx::query("UPDATE diplomacy_truces SET remaining_ticks = 4 WHERE season_id = 1")
-        .execute(&state.pool)
-        .await
-        .unwrap();
-    state.capture_timelapse_frame(11).await.unwrap();
-
-    let snap_count_after_truce: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM timelapse_diplomacy_snapshots WHERE season_id = 1",
     )
     .fetch_one(&state.pool)
     .await
@@ -1361,28 +1334,6 @@ async fn diplomacy_snapshot_deduplicates_across_ticks_with_active_truce() {
 
     let rows: Vec<(i64, String)> = sqlx::query_as(
         "SELECT frame_id, alliances_json FROM timelapse_alliances WHERE season_id = 1 ORDER BY frame_id ASC",
-    assert_eq!(
-        snap_count_after_truce, 1,
-        "expires_tick が同じ不可侵期間中は重複スナップショットを保存しない"
-    );
-
-    // 戦争追加・戦績変化で新スナップショットが保存される
-    sqlx::query(
-        "INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, attacker_faction_id, faction_a_captures, faction_b_captures, started_at)
-         VALUES (1, 1, 2, 1, 0, 0, '2026')",
-    )
-    .execute(&state.pool)
-    .await
-    .unwrap();
-    state.capture_timelapse_frame(12).await.unwrap();
-    sqlx::query("UPDATE diplomacy_wars SET faction_a_captures = 3 WHERE season_id = 1")
-        .execute(&state.pool)
-        .await
-        .unwrap();
-    state.capture_timelapse_frame(13).await.unwrap();
-
-    let snaps: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT frame_id, state_json FROM timelapse_diplomacy_snapshots WHERE season_id = 1 ORDER BY frame_id ASC",
     )
     .fetch_all(&state.pool)
     .await
@@ -1415,6 +1366,71 @@ async fn diplomacy_snapshot_deduplicates_across_ticks_with_active_truce() {
     .unwrap();
     assert_eq!(rows_after.len(), 2);
     assert_eq!(rows_after[1].1, "[]");
+}
+
+#[tokio::test]
+async fn diplomacy_snapshot_deduplicates_across_ticks_with_active_truce() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let state = AppState::new(test_config(), pool, board, params, 1);
+
+    // 2勢力と不可侵条約（残り5 Tick）を作成
+    sqlx::query(
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at)
+         VALUES (1, 1, 'A', 1, 1, '2026'), (2, 1, 'B', 2, 2, '2026')",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO diplomacy_truces (season_id, faction_a, faction_b, remaining_ticks, started_at)
+         VALUES (1, 1, 2, 5, '2026')",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    // Tick 10 (expires_tick = 15) と Tick 11 (remaining_ticks=4 -> expires_tick = 15) で撮影
+    state.capture_timelapse_frame(10).await.unwrap();
+    sqlx::query("UPDATE diplomacy_truces SET remaining_ticks = 4 WHERE season_id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    state.capture_timelapse_frame(11).await.unwrap();
+
+    let snap_count_after_truce: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM timelapse_diplomacy_snapshots WHERE season_id = 1",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        snap_count_after_truce, 1,
+        "expires_tick が同じ不可侵期間中は重複スナップショットを保存しない"
+    );
+
+    // 戦争追加・戦績変化で新スナップショットが保存される
+    sqlx::query(
+        "INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, attacker_faction_id, faction_a_captures, faction_b_captures, started_at)
+         VALUES (1, 1, 2, 1, 0, 0, '2026')",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    state.capture_timelapse_frame(12).await.unwrap();
+    sqlx::query("UPDATE diplomacy_wars SET faction_a_captures = 3 WHERE season_id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    state.capture_timelapse_frame(13).await.unwrap();
+
+    let snaps: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT frame_id, state_json FROM timelapse_diplomacy_snapshots WHERE season_id = 1 ORDER BY frame_id ASC",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
     assert_eq!(snaps.len(), 3);
     assert!(snaps[0].1.contains("\"expires_tick\":15"));
     assert!(snaps[2].1.contains("\"a_captures\":3"));

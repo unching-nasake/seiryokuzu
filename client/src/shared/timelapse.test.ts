@@ -6,15 +6,12 @@ import {
   buildStandaloneTimelapseHtml,
   buildStandaloneTimelapseHtmlFromStream,
   buildTimelapseLeaderboardRows,
-  buildTimelapseSeekbarEventMarkers,
   computeTimelapseLeaderboardFromGpu,
   createTimelapseControls,
   decompressGzipBytes,
   escapeJsForInlineScript,
   escapeJsonForInlineScript,
-  findFrameIndexForEvent,
   findNextKeyframeIndex,
-  formatTimelapseEventSummary,
   formatTimelapseExportFilename,
   getTimelapseCacheLimit,
   getTimelapseIntervalMs,
@@ -22,6 +19,9 @@ import {
   loadStandaloneTimelapseFromDocument,
   parseStandaloneTimelapseEmbedded,
   parseTimelapseBundle,
+  buildTimelapseSeekbarEventMarkers,
+  findFrameIndexForEvent,
+  formatTimelapseEventSummary,
   resolveStandaloneOverlayMode,
   resolveTimelapseAlliancesForFrame,
   resolveTimelapseDiplomacyState,
@@ -1863,6 +1863,8 @@ describe('timelapse shared helpers', () => {
     const streamedMeta = JSON.parse(streamedMatch![1]);
     expect(streamedMeta.initial_settings.overlayMode).toBe(5);
     expect(streamedMeta.alliance_history).toEqual(header.alliance_history);
+  });
+
   it('resolveTimelapseDiplomacyState が二分探索で各フレーム時点の外交状態を解決する', () => {
     const snapshots = [
       { from_frame_id: 2, state: { wars: [{ a: 1, b: 2, a_captures: 0, b_captures: 0 }] } },

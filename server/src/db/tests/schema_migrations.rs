@@ -1238,22 +1238,6 @@ async fn migrate_v18_adds_timelapse_alliances_table_and_pending_column() {
         .await
         .unwrap();
 
-async fn migrate_v18_adds_timelapse_diplomacy_tables_and_columns() {
-    let pool = init_memory_db().await.unwrap();
-    for sql in [
-        "DROP TABLE IF EXISTS timelapse_diplomacy_snapshots",
-        "DROP TABLE IF EXISTS timelapse_events",
-        "ALTER TABLE timelapse_frames DROP COLUMN last_event_id",
-        "ALTER TABLE timelapse_pending_captures DROP COLUMN diplomacy_state_json",
-        "ALTER TABLE timelapse_pending_captures DROP COLUMN last_event_id",
-        "PRAGMA user_version = 18",
-    ] {
-        // v18 状態では DROP COLUMN が失敗する場合もあるため、存在時のみ落とす
-        let _ = sqlx::query(sql).execute(&pool).await;
-    }
-    sqlx::query("PRAGMA user_version = 18").execute(&pool).await.unwrap();
-
-    create_schema(&pool).await.unwrap();
     create_schema(&pool).await.unwrap();
 
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
@@ -1264,10 +1248,6 @@ async fn migrate_v18_adds_timelapse_diplomacy_tables_and_columns() {
 
     let has_table: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'timelapse_alliances')",
-    assert!(version >= 19);
-
-    let has_snapshots: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'timelapse_diplomacy_snapshots')",
     )
     .fetch_one(&pool)
     .await
@@ -1276,8 +1256,6 @@ async fn migrate_v18_adds_timelapse_diplomacy_tables_and_columns() {
 
     let has_col: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('timelapse_pending_captures') WHERE name = 'alliances_json')",
-    let has_events: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'timelapse_events')",
     )
     .fetch_one(&pool)
     .await
@@ -1288,8 +1266,6 @@ async fn migrate_v18_adds_timelapse_diplomacy_tables_and_columns() {
     let row: (i64, i64, String, String, String, i64, i64) = sqlx::query_as(
         "SELECT capture_seq, tick_number, faction_names_json, faction_colors_json, alliances_json, max_layers, assimilation_required_ticks
          FROM timelapse_pending_captures WHERE season_id = 1 AND capture_seq = 1",
-    let has_events_idx: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_timelapse_events_season_id')",
     )
     .fetch_one(&pool)
     .await
@@ -1325,6 +1301,52 @@ async fn migrate_v18_adds_timelapse_diplomacy_tables_and_columns() {
     .await
     .unwrap();
     assert!(new_alliances.contains("北盟"));
+}
+
+#[tokio::test]
+async fn migrate_v18_adds_timelapse_diplomacy_tables_and_columns() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP TABLE IF EXISTS timelapse_diplomacy_snapshots",
+        "DROP TABLE IF EXISTS timelapse_events",
+        "ALTER TABLE timelapse_frames DROP COLUMN last_event_id",
+        "ALTER TABLE timelapse_pending_captures DROP COLUMN diplomacy_state_json",
+        "ALTER TABLE timelapse_pending_captures DROP COLUMN last_event_id",
+        "PRAGMA user_version = 18",
+    ] {
+        // v18 状態では DROP COLUMN が失敗する場合もあるため、存在時のみ落とす
+        let _ = sqlx::query(sql).execute(&pool).await;
+    }
+    sqlx::query("PRAGMA user_version = 18").execute(&pool).await.unwrap();
+
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert!(version >= 19);
+
+    let has_snapshots: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'timelapse_diplomacy_snapshots')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let has_events: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'timelapse_events')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let has_events_idx: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_timelapse_events_season_id')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let has_last_event_id: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('timelapse_frames') WHERE name = 'last_event_id')",
     )

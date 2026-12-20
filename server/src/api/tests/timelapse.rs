@@ -1428,21 +1428,6 @@ async fn regenerate_map_clears_alliance_history_for_current_season_only() {
         "INSERT INTO timelapse_alliances (season_id, frame_id, alliances_json)
          VALUES (1, 1, '[{\"id\":99,\"name\":\"過去盟\",\"color_id\":7,\"members\":[100,101]}]')",
     )
-async fn timelapse_frames_and_bundle_include_diplomacy_snapshots_and_events_and_omit_for_legacy() {
-    let pool = init_memory_db().await.unwrap();
-    let params = MapGenParams::default_with_seed(1);
-    let board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
-    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
-    let addr: SocketAddr = "127.0.0.1:12347".parse().unwrap();
-
-    // 1. 旧録画相当（last_event_id = NULL, 外交スナップショット・出来事なし）ではフィールド省略
-    let raw = state.board.read().as_bytes_le().into_owned();
-    let gz = crate::timelapse::compress_gzip_fast(&raw).unwrap();
-    sqlx::query(
-        "INSERT INTO timelapse_frames (id, season_id, tick_number, board_width, board_height, snapshot_gz, encoding, created_at)
-         VALUES (1, 1, 0, 50, 50, ?, 0, '2026-01-01T00:00:00Z')",
-    )
-    .bind(&gz)
     .execute(&state.pool)
     .await
     .unwrap();
@@ -1521,7 +1506,6 @@ async fn timelapse_frames_and_bundle_include_diplomacy_snapshots_and_events_and_
 
     // 一覧 API に旧同盟が出ないこと
     let list_res = list_timelapse_frames(
-    let legacy_res = list_timelapse_frames(
         axum::extract::Query(TimelapseQuery::default()),
         ConnectInfo(addr),
         State(state.clone()),
@@ -1540,6 +1524,47 @@ async fn timelapse_frames_and_bundle_include_diplomacy_snapshots_and_events_and_
         axum::extract::Query(TimelapseQuery::default()),
         ConnectInfo(addr),
         State(state),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(bundle_res.status(), StatusCode::OK);
+    let bundle_bytes = axum::body::to_bytes(bundle_res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&bundle_bytes[0..4], b"TLB1");
+    let header_len = u32::from_le_bytes(bundle_bytes[4..8].try_into().unwrap()) as usize;
+    let header_json: serde_json::Value =
+        serde_json::from_slice(&bundle_bytes[8..8 + header_len]).unwrap();
+    assert!(header_json.get("alliance_history").is_none());
+}
+
+#[tokio::test]
+async fn timelapse_frames_and_bundle_include_diplomacy_snapshots_and_events_and_omit_for_legacy() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    let addr: SocketAddr = "127.0.0.1:12347".parse().unwrap();
+
+    // 1. 旧録画相当（last_event_id = NULL, 外交スナップショット・出来事なし）ではフィールド省略
+    let raw = state.board.read().as_bytes_le().into_owned();
+    let gz = crate::timelapse::compress_gzip_fast(&raw).unwrap();
+    sqlx::query(
+        "INSERT INTO timelapse_frames (id, season_id, tick_number, board_width, board_height, snapshot_gz, encoding, created_at)
+         VALUES (1, 1, 0, 50, 50, ?, 0, '2026-01-01T00:00:00Z')",
+    )
+    .bind(&gz)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    let legacy_res = list_timelapse_frames(
+        axum::extract::Query(TimelapseQuery::default()),
+        ConnectInfo(addr),
+        State(state.clone()),
+        HeaderMap::new(),
+    )
+    .await;
     assert_eq!(legacy_res.status(), StatusCode::OK);
     let legacy_body = axum::body::to_bytes(legacy_res.into_body(), usize::MAX).await.unwrap();
     let legacy_json: serde_json::Value = serde_json::from_slice(&legacy_body).unwrap();
@@ -1591,14 +1616,6 @@ async fn timelapse_frames_and_bundle_include_diplomacy_snapshots_and_events_and_
     )
     .await;
     assert_eq!(bundle_res.status(), StatusCode::OK);
-    let bundle_bytes = axum::body::to_bytes(bundle_res.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    assert_eq!(&bundle_bytes[0..4], b"TLB1");
-    let header_len = u32::from_le_bytes(bundle_bytes[4..8].try_into().unwrap()) as usize;
-    let header_json: serde_json::Value =
-        serde_json::from_slice(&bundle_bytes[8..8 + header_len]).unwrap();
-    assert!(header_json.get("alliance_history").is_none());
     let bundle_bytes = axum::body::to_bytes(bundle_res.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&bundle_bytes[0..4], b"TLB1");
     let header_len = u32::from_le_bytes([

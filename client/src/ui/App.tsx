@@ -1943,7 +1943,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       {timelapseMode && showTimelapseLeaderboard && (
         <TimelapseLeaderboard
           state={timelapseLeaderboard}
-          displayedFrameId={displayedTimelapseFrameId}
+          displayedFrameId={timelapseDisplayedFrameId}
           factionMap={timelapseFactionMap}
           diplomacySnapshot={currentTimelapseDiplomacySnapshot}
           hasDiplomacyData={hasTimelapseDiplomacyData}
