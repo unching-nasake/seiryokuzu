@@ -1423,6 +1423,11 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                     return {"tick_number": self.tick, "replayed": False}, {}
                 if path == "/api/admin/debug/bot/step":
                     self.bot_steps += 1
+                    assert payload == {
+                        "expected_season_id": 1,
+                        "entity_generation": "gen-1",
+                        "expected_tick_number": self.tick,
+                    }
                     return {
                         "ok": True,
                         "report": {
@@ -1460,6 +1465,25 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         self.assertEqual(stats["wars_declared"], 2)
         self.assertEqual(stats["ally_joins"], 2)
         self.assertEqual(stats["alliances_formed"], 2)
+
+        # 最終 Tick と Bot 間隔が一致しても最終 Tick 到達後は bot/step を呼ばない
+        client_final = FakeClient()
+        sim.advance_ticks(
+            FakeServer(),
+            client_final,
+            {"seiryokuzu_admin_session": "adm"},
+            target_ticks=4,
+            season_id=1,
+            entity_gen="gen-1",
+            cur_tick=0,
+            max_ticks=4,
+            rng=sim.random.Random(1),
+            bot_enabled=True,
+            bot_interval=2,
+            bot_mode="full",
+            event_stats={},
+        )
+        self.assertEqual(client_final.bot_steps, 1)
 
     # (13) 勢力名の固有名詞 + 政体名ランダム合成
     def test_13_faction_names_combine_base_and_government_randomly(self) -> None:

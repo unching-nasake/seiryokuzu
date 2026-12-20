@@ -20,6 +20,30 @@ use tactics::{run_tactical_step, TacticalPlan, TacticalStepReport};
 
 use crate::state::AppState;
 
+/// `POST /api/admin/debug/bot/step` のリクエスト（期待する盤面・フェーズ・Tick の照合用）
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct DebugBotStepRequest {
+    pub expected_season_id: Option<i64>,
+    pub entity_generation: Option<String>,
+    pub expected_tick_number: Option<u32>,
+}
+
+/// ステップ実行エラー（409 競合と 500 内部エラーを区別する）
+#[derive(Debug)]
+pub enum DebugBotStepError {
+    Conflict(String),
+    Internal(String),
+}
+
+impl std::fmt::Display for DebugBotStepError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Conflict(msg) | Self::Internal(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
 /// `POST /api/admin/debug/bot/step` の実行結果サマリ
 #[derive(Default, Debug, Serialize)]
 pub struct DebugBotStepReport {
@@ -31,11 +55,64 @@ pub struct DebugBotStepReport {
     pub elapsed_ms: u64,
 }
 
-/// 1 ステップ分の戦略・外交（および Phase 3 で戦術塗り）を実行する。
+/// 1 ステップ分の戦略・外交・戦術塗りを実行する（後方互換ラッパー）。
+#[cfg(test)]
 pub async fn run_step(state: &AppState) -> Result<DebugBotStepReport, String> {
+    run_step_checked(state, &DebugBotStepRequest::default())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 排他取得後にフェーズ・シーズン・盤面世代・Tick を照合してから 1 ステップ実行する。
+/// 準備・凍結中や不一致の場合は盤面・AP・外交・Bot 進捗 (`step_count` / `rng` / `personalities`) を変更しない。
+pub async fn run_step_checked(
+    state: &AppState,
+    req: &DebugBotStepRequest,
+) -> Result<DebugBotStepReport, DebugBotStepError> {
     let started = Instant::now();
-    let (config, mut rng, mut personalities, step) = {
-        let mut rt = state.debug_bot.lock();
+    let _action_guard = state.action_mutex.lock().await;
+
+    // 排他取得後にフェーズ・シーズンを確認
+    if state.current_phase() != crate::season::SeasonPhase::Active {
+        return Err(DebugBotStepError::Conflict(
+            "開催フェーズ中でないため Bot ステップを実行できません".to_string(),
+        ));
+    }
+    let season_id = state.current_season_id();
+    if let Some(exp_sid) = req.expected_season_id {
+        if exp_sid != season_id {
+            return Err(DebugBotStepError::Conflict(format!(
+                "シーズンが一致しません (expected={exp_sid}, actual={season_id})"
+            )));
+        }
+    }
+    if let Some(exp_tick) = req.expected_tick_number {
+        let cur_tick = state.tick_number_at(chrono::Utc::now());
+        if cur_tick != exp_tick {
+            return Err(DebugBotStepError::Conflict(format!(
+                "Tick が一致しません (expected={exp_tick}, actual={cur_tick})"
+            )));
+        }
+    }
+
+    let mut tx = crate::db::begin_immediate(&state.pool)
+        .await
+        .map_err(|e| DebugBotStepError::Internal(format!("debug_bot TX開始失敗: {e}")))?;
+
+    if let Some(ref exp_gen) = req.entity_generation {
+        let cur_gen = state
+            .current_entity_generation_in_executor(&mut *tx)
+            .await
+            .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 盤面世代取得失敗: {e}")))?;
+        if cur_gen != *exp_gen {
+            return Err(DebugBotStepError::Conflict(
+                "盤面世代が変更されたため Bot ステップを中止しました".to_string(),
+            ));
+        }
+    }
+
+    let (config, mut rng, mut personalities, next_step) = {
+        let rt = state.debug_bot.lock();
         if !rt.config.mode.strategy_enabled() {
             return Ok(DebugBotStepReport {
                 mode: rt.config.mode,
@@ -44,17 +121,14 @@ pub async fn run_step(state: &AppState) -> Result<DebugBotStepReport, String> {
                 ..Default::default()
             });
         }
-        rt.step_count = rt.step_count.saturating_add(1);
         (
             rt.config.clone(),
             rt.rng.clone(),
             rt.personalities.clone(),
-            rt.step_count,
+            rt.step_count.saturating_add(1),
         )
     };
-
-    let _action_guard = state.action_mutex.lock().await;
-    let season_id = state.current_season_id();
+    let step = next_step;
     let max_ap = state.current_ap_config().max_ap as i64;
 
     // 盤面の 1 パス軽量要約（read ロックは即解放する）
@@ -67,15 +141,12 @@ pub async fn run_step(state: &AppState) -> Result<DebugBotStepReport, String> {
     let mut alive_fids: Vec<i64> = summary.territory.keys().map(|&f| i64::from(f)).collect();
     alive_fids.sort_unstable();
     for fid in alive_fids {
-        personalities.entry(fid).or_insert_with(|| {
-            profile::BotPersonality::from_index(rng.gen_range(4))
-        });
+        personalities
+            .entry(fid)
+            .or_insert_with(|| profile::BotPersonality::from_index(rng.gen_range(4)));
     }
 
     let mut strategy_report = StrategyStepReport::default();
-    let mut tx = crate::db::begin_immediate(&state.pool)
-        .await
-        .map_err(|e| format!("debug_bot TX開始失敗: {}", e))?;
 
     if config.mode.diplomacy_enabled() && step % config.diplomacy_interval_steps == 0 {
         run_dynamic_diplomacy_step(
@@ -89,7 +160,7 @@ pub async fn run_step(state: &AppState) -> Result<DebugBotStepReport, String> {
             &mut strategy_report,
         )
         .await
-        .map_err(|e| format!("debug_bot 外交ステップ失敗: {}", e))?;
+        .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 外交ステップ失敗: {e}")))?;
     }
 
     // 最新の戦争一覧を読んで自動塗り方針を切り替え
@@ -99,7 +170,7 @@ pub async fn run_step(state: &AppState) -> Result<DebugBotStepReport, String> {
     .bind(season_id)
     .fetch_all(&mut *tx)
     .await
-    .map_err(|e| format!("debug_bot 戦争取得失敗: {}", e))?;
+    .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 戦争取得失敗: {e}")))?;
     let mut active_wars: HashSet<(i64, i64)> = HashSet::with_capacity(war_rows.len());
     for r in war_rows {
         let a: i64 = r.get("faction_a");
@@ -116,7 +187,7 @@ pub async fn run_step(state: &AppState) -> Result<DebugBotStepReport, String> {
         &mut rng,
     )
     .await
-    .map_err(|e| format!("debug_bot 自動塗り方針更新失敗: {}", e))?;
+    .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 自動塗り方針更新失敗: {e}")))?;
 
     let tactical_plan = if config.mode.tactics_enabled() {
         run_tactical_step(
@@ -130,14 +201,14 @@ pub async fn run_step(state: &AppState) -> Result<DebugBotStepReport, String> {
             &mut rng,
         )
         .await
-        .map_err(|e| format!("debug_bot 戦術ステップ失敗: {}", e))?
+        .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 戦術ステップ失敗: {e}")))?
     } else {
         TacticalPlan::default()
     };
 
     tx.commit()
         .await
-        .map_err(|e| format!("debug_bot TXコミット失敗: {}", e))?;
+        .map_err(|e| DebugBotStepError::Internal(format!("debug_bot TXコミット失敗: {e}")))?;
 
     // TX コミット後にのみ、同一の盤面ライトロック内で盤面・塗り主・版を更新し、解放後に WS 配信する
     if !tactical_plan.cell_diffs.is_empty() {
@@ -163,9 +234,10 @@ pub async fn run_step(state: &AppState) -> Result<DebugBotStepReport, String> {
         state.invalidate_diplomacy_cache();
     }
 
-    // 乱数・性格マップを書き戻す
+    // 乱数・性格マップ・ステップ番号は TX コミット成功後にだけ進める
     {
         let mut rt = state.debug_bot.lock();
+        rt.step_count = step;
         rt.rng = rng;
         rt.personalities = personalities;
     }
@@ -444,5 +516,84 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(caps, vec![(0, 0)]);
+        assert_eq!(state.debug_bot.lock().step_count, 0, "失敗時に step_count を進めてはならない");
+    }
+
+    #[tokio::test]
+    async fn debug_bot_step_rejects_frozen_phase_and_stale_generation_or_season_without_mutation() {
+        let state = setup_test_state().await;
+        let season_id = state.current_season_id();
+        let cur_gen = state
+            .current_entity_generation_in_executor(&mut *state.pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        let cur_tick = state.tick_number_at(chrono::Utc::now());
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 9,
+                war_declare_prob: 1.0,
+                diplomacy_interval_steps: 1,
+                ..Default::default()
+            },
+        );
+
+        // 1. 準備フェーズでは 409 相当 Conflict で拒否し、step_count を進めない
+        *state.phase_override.write() = Some(crate::season::SeasonPhase::Preparation);
+        let err = run_step_checked(
+            &state,
+            &DebugBotStepRequest {
+                expected_season_id: Some(season_id),
+                entity_generation: Some(cur_gen.clone()),
+                expected_tick_number: Some(cur_tick),
+            },
+        )
+        .await
+        .expect_err("preparation phase must be rejected");
+        assert!(matches!(err, DebugBotStepError::Conflict(_)));
+        assert_eq!(state.debug_bot.lock().step_count, 0);
+
+        // 2. 凍結フェーズも拒否
+        *state.phase_override.write() = Some(crate::season::SeasonPhase::Frozen);
+        let err = run_step_checked(
+            &state,
+            &DebugBotStepRequest {
+                expected_season_id: Some(season_id),
+                entity_generation: Some(cur_gen.clone()),
+                expected_tick_number: Some(cur_tick),
+            },
+        )
+        .await
+        .expect_err("frozen phase must be rejected");
+        assert!(matches!(err, DebugBotStepError::Conflict(_)));
+        assert_eq!(state.debug_bot.lock().step_count, 0);
+
+        // 3. 開催中でも盤面世代 / シーズン / Tick 不一致は拒否
+        *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
+        for req in [
+            DebugBotStepRequest {
+                expected_season_id: Some(season_id + 1),
+                entity_generation: Some(cur_gen.clone()),
+                expected_tick_number: Some(cur_tick),
+            },
+            DebugBotStepRequest {
+                expected_season_id: Some(season_id),
+                entity_generation: Some("stale-gen".to_string()),
+                expected_tick_number: Some(cur_tick),
+            },
+            DebugBotStepRequest {
+                expected_season_id: Some(season_id),
+                entity_generation: Some(cur_gen),
+                expected_tick_number: Some(cur_tick + 99),
+            },
+        ] {
+            let err = run_step_checked(&state, &req)
+                .await
+                .expect_err("mismatched request must be rejected");
+            assert!(matches!(err, DebugBotStepError::Conflict(_)));
+            assert_eq!(state.debug_bot.lock().step_count, 0);
+        }
     }
 }

@@ -311,12 +311,23 @@ def advance_ticks(
                 season_id, entity_gen = next_sid, next_gen
                 continue
 
-        if bot_enabled and bot_interval > 0 and advanced > 0 and advanced % bot_interval == 0:
+        # 最終 Tick 到達後は Bot ステップを実行しない（間隔が最終 Tick と一致しても適用しない）
+        if (
+            bot_enabled
+            and bot_interval > 0
+            and advanced > 0
+            and advanced % bot_interval == 0
+            and cur_tick < max_ticks
+        ):
             try:
                 bot_res, _ = client.request(
                     "POST",
                     "/api/admin/debug/bot/step",
-                    payload={},
+                    payload={
+                        "expected_season_id": season_id,
+                        "entity_generation": entity_gen,
+                        "expected_tick_number": cur_tick,
+                    },
                     cookies=admin_cookies,
                     retry_network_errors=False,
                 )
@@ -337,7 +348,18 @@ def advance_ticks(
                         f"  [Bot] tick={cur_tick}: 戦術={tact}, 宣戦={w_dec}, "
                         f"参戦={a_join}, 停戦={cf_cnt}, 同盟={al_cnt} ({rep.get('elapsed_ms', 0)}ms)"
                     )
-            except (ApiError, RuntimeError) as e:
+            except ApiError as e:
+                if e.status == 409:
+                    if verbose:
+                        print(f"  [Botデバッグ] 盤面/フェーズ不一致のため step スキップ: {e}")
+                    next_sid, next_gen, cur_tick, max_ticks = fetch_admin_board_state(
+                        client, admin_cookies
+                    )
+                    _ensure_same_board(base_season_id, base_entity_gen, next_sid, next_gen)
+                    season_id, entity_gen = next_sid, next_gen
+                elif verbose:
+                    print(f"  [Botデバッグ] step 実行スキップ: {e}")
+            except RuntimeError as e:
                 if verbose:
                     print(f"  [Botデバッグ] step 実行スキップ: {e}")
 
