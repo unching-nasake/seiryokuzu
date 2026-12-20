@@ -57,6 +57,7 @@ import { computeWheelZoomFactor } from '../shared/wheelZoom';
 import { BoardViewportOverlays, WebGlUnsupportedView } from '../ui/BoardViewportOverlays';
 import { useTimelapseTimer } from '../ui/hooks/useTimelapseTimer';
 import { TimelapseBar } from '../ui/TimelapseBar';
+import { TimelapseEventFeed } from '../ui/TimelapseEventFeed';
 import { TimelapseLeaderboard } from '../ui/TimelapseLeaderboard';
 import standaloneCss from './standalone.css?inline';
 
@@ -123,6 +124,10 @@ function StandaloneTimelapseApp({
   );
   const [showLeaderboard, setShowLeaderboard] = useState<boolean>(
     meta.initial_settings?.showLeaderboard ??
+      (typeof window !== 'undefined' ? window.innerWidth > 640 : true)
+  );
+  const [showEventLog, setShowEventLog] = useState<boolean>(
+    meta.initial_settings?.showEventLog ??
       (typeof window !== 'undefined' ? window.innerWidth > 640 : true)
   );
   const [showWarLines, setShowWarLines] = useState<boolean>(
@@ -628,6 +633,10 @@ function StandaloneTimelapseApp({
           e.preventDefault();
           setShowLeaderboard((v) => !v);
           break;
+        case 'toggleEventLog':
+          e.preventDefault();
+          setShowEventLog((v) => !v);
+          break;
         case 'toggleFactionNames':
           e.preventDefault();
           setShowFactionNames((v) => !v);
@@ -797,6 +806,24 @@ function StandaloneTimelapseApp({
         </div>
       )}
 
+      {showEventLog && (
+        <TimelapseEventFeed
+          standaloneMode={true}
+          displayedFrameId={displayedFrameId}
+          factionMap={factionMap}
+          frameEvents={frameEvents}
+          cumulativeEvents={cumulativeEvents}
+          hasAnyEvents={(meta.events?.length ?? 0) > 0}
+          onSeekToEvent={(eventId) => {
+            const targetIdx = findFrameIndexForEvent(meta.frames, eventId);
+            if (targetIdx !== null) {
+              controls.bar.onSeekIndex(targetIdx);
+            }
+          }}
+          onClose={() => setShowEventLog(false)}
+        />
+      )}
+
       {showLeaderboard && (
         <TimelapseLeaderboard
           standaloneMode={true}
@@ -831,6 +858,7 @@ function StandaloneTimelapseApp({
         overlayMode={overlayMode}
         showFactionNames={showFactionNames}
         showLeaderboard={showLeaderboard}
+        showEventLog={showEventLog}
         showWarLines={showWarLines}
         hasDiplomacyData={hasDiplomacyData}
         eventMarkers={eventMarkers}
@@ -838,6 +866,7 @@ function StandaloneTimelapseApp({
         onSelectOverlayMode={(mode) => setOverlayMode(mode)}
         onToggleShowFactionNames={setShowFactionNames}
         onToggleShowLeaderboard={setShowLeaderboard}
+        onToggleShowEventLog={setShowEventLog}
         onToggleShowWarLines={setShowWarLines}
         onToggleShortcuts={setShortcutsOpen}
         onFitBoard={() => rendererRef.current?.fitBoard()}

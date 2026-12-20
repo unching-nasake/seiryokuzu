@@ -29,8 +29,26 @@ export function useMapPreferences() {
       return next;
     });
   }, []);
+  const [showTimelapseEventLog, setShowTimelapseEventLog] = useState<boolean>(() =>
+    loadBoolPref(
+      'seiryokuzu_timelapse_event_log',
+      typeof window !== 'undefined' ? window.innerWidth > 640 : true
+    )
+  );
+  const handleToggleTimelapseEventLog = useCallback((checked: boolean) => {
+    setShowTimelapseEventLog(checked);
+    saveBoolPref('seiryokuzu_timelapse_event_log', checked);
+  }, []);
+  const toggleTimelapseEventLog = useCallback(() => {
+    setShowTimelapseEventLog((prev) => {
+      const next = !prev;
+      saveBoolPref('seiryokuzu_timelapse_event_log', next);
+      return next;
+    });
+  }, []);
   return {
     confirmTapMode, setConfirmTapMode, showMinimap, handleToggleShowMinimap,
     showTimelapseLeaderboard, handleToggleTimelapseLeaderboard, toggleTimelapseLeaderboard,
+    showTimelapseEventLog, handleToggleTimelapseEventLog, toggleTimelapseEventLog,
   };
 }

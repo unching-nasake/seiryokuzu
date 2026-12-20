@@ -65,6 +65,8 @@ export interface BottomHudHostProps {
     timelapseDownloadProgress?: number | null;
     showTimelapseLeaderboard?: boolean;
     onToggleTimelapseLeaderboard?: (checked: boolean) => void;
+    showTimelapseEventLog?: boolean;
+    onToggleTimelapseEventLog?: (checked: boolean) => void;
     showTimelapseWarLines?: boolean;
     hasTimelapseDiplomacyData?: boolean;
     onToggleTimelapseWarLines?: (checked: boolean) => void;
@@ -210,6 +212,8 @@ export function BottomHudHost(props: BottomHudHostProps) {
         downloadProgress={timelapse.timelapseDownloadProgress}
         showLeaderboard={timelapse.showTimelapseLeaderboard}
         onToggleShowLeaderboard={timelapse.onToggleTimelapseLeaderboard}
+        showEventLog={timelapse.showTimelapseEventLog}
+        onToggleShowEventLog={timelapse.onToggleTimelapseEventLog}
         showWarLines={timelapse.showTimelapseWarLines}
         hasDiplomacyData={timelapse.hasTimelapseDiplomacyData}
         onToggleShowWarLines={timelapse.onToggleTimelapseWarLines}

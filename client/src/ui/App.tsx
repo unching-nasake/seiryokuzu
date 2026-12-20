@@ -30,7 +30,7 @@ import { BoardViewportOverlays, WebGlUnsupportedView } from './BoardViewportOver
 import { BottomHudHost } from './BottomHudHost';
 import { GameModalsHost } from './GameModalsHost';
 import { Minimap } from './Minimap';
-import { TimelapseLeaderboard } from './lazyControls';
+import { TimelapseEventFeed, TimelapseLeaderboard } from './lazyControls';
 import { HighlightedLogArea, TopBannerStack } from './TopBannerStack';
 import {
   isAdminPath,
@@ -159,6 +159,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   const {
     confirmTapMode, setConfirmTapMode, showMinimap, handleToggleShowMinimap,
     showTimelapseLeaderboard, handleToggleTimelapseLeaderboard, toggleTimelapseLeaderboard,
+    showTimelapseEventLog, handleToggleTimelapseEventLog, toggleTimelapseEventLog,
   } = useMapPreferences();
   const [timelapseShortcutsOpen, setTimelapseShortcutsOpen] = useState<boolean>(false);
   const [soundMuted, setSoundMutedState] = useState<boolean>(isSoundMuted);
@@ -1695,6 +1696,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     clearHighlightedLogArea: clearHighlightedLogAreaCallback,
     setTimelapseSpeed,
     toggleTimelapseLeaderboard,
+    toggleTimelapseEventLog,
     toggleTimelapseWarLines,
     setTimelapseShortcutsOpen,
     setShowFactionNames,
@@ -1939,6 +1941,19 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         />
       )}
 
+      {/* タイムラプス用 流れるイベントログ */}
+      {timelapseMode && showTimelapseEventLog && (
+        <TimelapseEventFeed
+          displayedFrameId={timelapseDisplayedFrameId}
+          factionMap={timelapseFactionMap}
+          frameEvents={timelapseFrameEvents}
+          cumulativeEvents={timelapseCumulativeEvents}
+          hasAnyEvents={hasTimelapseDiplomacyData}
+          onSeekToEvent={handleSeekToTimelapseEvent}
+          onClose={() => handleToggleTimelapseEventLog(false)}
+        />
+      )}
+
       {/* タイムラプス用 勢力リーダーボード・情勢 */}
       {timelapseMode && showTimelapseLeaderboard && (
         <TimelapseLeaderboard
@@ -2004,6 +2019,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           timelapseDownloadProgress,
           showTimelapseLeaderboard,
           onToggleTimelapseLeaderboard: handleToggleTimelapseLeaderboard,
+          showTimelapseEventLog,
+          onToggleTimelapseEventLog: handleToggleTimelapseEventLog,
           showTimelapseWarLines,
           hasTimelapseDiplomacyData,
           onToggleTimelapseWarLines: setShowTimelapseWarLines,
@@ -2019,6 +2036,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
               showFactionNames,
               showLeaderboard: showTimelapseLeaderboard,
               showWarLines: showTimelapseWarLines,
+              showEventLog: showTimelapseEventLog,
             }),
           onCancelTimelapseDownload: cancelTimelapseDownload,
         }}

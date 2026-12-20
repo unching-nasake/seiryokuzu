@@ -1,0 +1,127 @@
+/* タイムラプス左上・流れるイベントログ（アプリ本体・スタンドアロン共通） */
+.timelapse-event-feed {
+  position: fixed;
+  left: 12px;
+  top: var(--hud-top-offset, 66px);
+  z-index: 25;
+  width: 296px;
+  max-height: min(320px, calc(100dvh - 230px));
+  display: flex;
+  flex-direction: column;
+  background: rgba(15, 23, 36, 0.72);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  overflow: hidden;
+  color: var(--text-main);
+}
+
+.timelapse-event-feed.is-standalone {
+  top: max(12px, env(safe-area-inset-top));
+  max-height: min(320px, calc(100dvh - 180px));
+}
+
+.tl-feed-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px 5px 10px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.tl-feed-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tl-feed-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.tl-feed-count {
+  font-size: 10px;
+  font-weight: 700;
+  color: #7dd3fc;
+  background: rgba(14, 165, 233, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  border-radius: 999px;
+  padding: 0 6px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.tl-feed-filters {
+  display: flex;
+  gap: 4px;
+  padding: 5px 8px 4px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  background: rgba(15, 23, 36, 0.35);
+}
+
+.tl-feed-empty {
+  padding: 14px 10px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.tl-feed-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 8px 8px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 14px, #000 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 14px, #000 100%);
+}
+
+.tl-feed-item {
+  border-radius: 6px;
+  background: rgba(30, 41, 59, 0.5);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.tl-feed-item.is-fresh {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.5);
+  animation: tl-feed-slide-in 0.26s ease-out both;
+}
+
+@keyframes tl-feed-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tl-feed-item.is-fresh {
+    animation: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .timelapse-event-feed {
+    top: var(--hud-top-offset, calc(56px + env(safe-area-inset-top)));
+    left: 8px;
+    width: min(240px, calc(100vw - 16px));
+    max-height: 30dvh;
+  }
+
+  .timelapse-event-feed.is-standalone {
+    top: max(8px, env(safe-area-inset-top));
+  }
+}

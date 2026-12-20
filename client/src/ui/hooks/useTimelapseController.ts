@@ -902,6 +902,7 @@ export function useTimelapseController({
       showFactionNames: boolean;
       showLeaderboard?: boolean;
       showWarLines?: boolean;
+      showEventLog?: boolean;
     }) => {
       if (timelapseDownloadingRef.current || !selected || switching || switchingRef.current || !timelapseModeRef.current) return;
       timelapseDownloadingRef.current = true;
@@ -965,6 +966,7 @@ export function useTimelapseController({
           showFactionNames: initialSettings.showFactionNames,
           showLeaderboard: initialSettings.showLeaderboard,
           showWarLines: initialSettings.showWarLines,
+          showEventLog: initialSettings.showEventLog,
           gameTitle: stateRef.current.season.game_title,
         };
 

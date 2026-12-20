@@ -56,6 +56,7 @@ export interface StandaloneTimelapseInitialSettings {
   showFactionNames: boolean;
   showLeaderboard?: boolean;
   showWarLines?: boolean;
+  showEventLog?: boolean;
   gameTitle?: string;
 }
 
@@ -155,6 +156,7 @@ export type TimelapseKeyAction =
   | { type: 'jumpEnd' }
   | { type: 'stepSpeed'; delta: -1 | 1 }
   | { type: 'toggleLeaderboard' }
+  | { type: 'toggleEventLog' }
   | { type: 'toggleFactionNames' }
   | { type: 'toggleWarLines' }
   | { type: 'toggleShortcuts' }
@@ -235,6 +237,7 @@ export function getTimelapseShortcutGuide(standaloneMode: boolean): TimelapseSho
     { keys: ['Home', 'End'], label: '先頭 / 末尾へ移動' },
     { keys: ['[', ']'], label: '再生速度ダウン / アップ（< / > も可）' },
     { keys: ['L'], label: 'リーダーボード・情勢表示切替' },
+    { keys: ['E'], label: '流れるログ表示切替' },
     { keys: ['N'], label: '勢力名表示切替' },
     { keys: ['W'], label: '交戦線表示切替' },
     {
@@ -304,6 +307,9 @@ export function resolveTimelapseKeyAction(
   const lower = e.key.toLowerCase();
   if (lower === 'l') {
     return { type: 'toggleLeaderboard' };
+  }
+  if (lower === 'e') {
+    return { type: 'toggleEventLog' };
   }
   if (lower === 'n') {
     return { type: 'toggleFactionNames' };
@@ -538,7 +544,7 @@ export function buildTimelapseSeekbarEventMarkers(
     }
     if (frameCursor >= frames.length) break;
     const markerKind: 'war' | 'extinct' | 'other' =
-      ev.kind === 'faction_extinct'
+      ev.kind === 'faction_extinct' || ev.kind === 'faction_dissolved'
         ? 'extinct'
         : ev.kind === 'war_declared' || ev.kind === 'war_ended' || ev.kind === 'war_joined'
           ? 'war'
@@ -553,7 +559,7 @@ export function buildTimelapseSeekbarEventMarkers(
 
 export interface FormattedTimelapseEvent {
   badge: string;
-  tone: 'war' | 'peace' | 'alliance' | 'extinct' | 'cession';
+  tone: 'war' | 'peace' | 'alliance' | 'extinct' | 'cession' | 'faction';
   text: string;
 }
 
@@ -563,13 +569,43 @@ export function formatTimelapseEventSummary(
   factionMap: ReadonlyMap<number, TimelapseFactionMeta>,
   frameId: number | null | undefined
 ): FormattedTimelapseEvent {
-  const fname = (fid: unknown): string => {
+  const fname = (fid: unknown, fallbackName?: unknown): string => {
     const id = typeof fid === 'number' ? fid : null;
-    if (id == null || id <= 0) return '不明勢力';
-    return resolveTimelapseFactionName(factionMap.get(id), frameId) ?? `勢力 #${id}`;
+    if (id != null && id > 0) {
+      const resolved = resolveTimelapseFactionName(factionMap.get(id), frameId);
+      if (resolved) return resolved;
+      if (typeof fallbackName === 'string' && fallbackName) return fallbackName;
+      return `勢力 #${id}`;
+    }
+    if (typeof fallbackName === 'string' && fallbackName) return fallbackName;
+    return '不明勢力';
   };
   const p = event.payload ?? {};
   switch (event.kind) {
+    case 'faction_created': {
+      const actor = fname(p.faction_id ?? event.faction_a, p.name);
+      return { badge: '建国', tone: 'faction', text: `${actor} が建国` };
+    }
+    case 'faction_seceded': {
+      const actor = fname(p.faction_id ?? event.faction_a, p.name);
+      const origin = fname(p.origin_faction_id ?? event.faction_b, p.origin_name);
+      const cells = typeof p.seceded_cells === 'number' && p.seceded_cells > 0 ? p.seceded_cells : 0;
+      const suffix = cells > 0 ? `（${cells.toLocaleString()}マス）` : '';
+      return { badge: '独立', tone: 'faction', text: `${actor} が ${origin} から独立${suffix}` };
+    }
+    case 'faction_dissolved': {
+      const actor = fname(p.faction_id ?? event.faction_a, p.name);
+      if (p.reason === 'empty_faction') {
+        return { badge: '解散', tone: 'extinct', text: `${actor} が無人・無領土のため解散` };
+      }
+      if (p.reason === 'admin_deleted') {
+        return { badge: '解散', tone: 'extinct', text: `${actor} が管理者により削除` };
+      }
+      if (p.reason === 'leader_deleted') {
+        return { badge: '解散', tone: 'extinct', text: `${actor} が勢力主削除により解散` };
+      }
+      return { badge: '解散', tone: 'extinct', text: `${actor} が解散` };
+    }
     case 'war_declared': {
       const att = fname(p.attacker ?? event.faction_a);
       const def = fname(p.defender ?? event.faction_b);
@@ -647,6 +683,15 @@ export function formatTimelapseEventSummary(
     }
     case 'faction_extinct': {
       const actor = fname(p.faction_id ?? event.faction_a);
+      const attackerId =
+        typeof p.attacker_id === 'number' && p.attacker_id > 0
+          ? p.attacker_id
+          : typeof event.faction_b === 'number' && event.faction_b > 0
+            ? event.faction_b
+            : null;
+      if (attackerId !== null) {
+        return { badge: '滅亡', tone: 'extinct', text: `${actor} が ${fname(attackerId)} に滅ぼされた` };
+      }
       return { badge: '滅亡', tone: 'extinct', text: `${actor} が滅亡` };
     }
     default:
@@ -1501,6 +1546,9 @@ function buildStandaloneTimelapseHtmlPrefix(
         : {}),
       ...(initialSettings.showWarLines !== undefined
         ? { showWarLines: Boolean(initialSettings.showWarLines) }
+        : {}),
+      ...(initialSettings.showEventLog !== undefined
+        ? { showEventLog: Boolean(initialSettings.showEventLog) }
         : {}),
     },
   };

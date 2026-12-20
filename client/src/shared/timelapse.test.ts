@@ -1927,4 +1927,68 @@ describe('timelapse shared helpers', () => {
     ).toEqual({ type: 'toggleWarLines' });
     expect(getTimelapseShortcutGuide(false).some((item) => item.keys.includes('W'))).toBe(true);
   });
+
+  it('建国・独立・勢力解散・攻撃元付き滅亡を整形し、EキーとshowEventLog設定を扱える', () => {
+    const fmap = new Map([
+      [1, { id: 1, name: '本国', color_id: 1 }],
+      [2, { id: 2, name: '新興国', color_id: 2 }],
+    ]);
+
+    expect(
+      formatTimelapseEventSummary(
+        { id: 1, tick_number: 1, kind: 'faction_created', faction_a: 1, payload: { faction_id: 1, name: '本国' }, created_at: 't1' },
+        fmap,
+        1
+      )
+    ).toEqual({ badge: '建国', tone: 'faction', text: '本国 が建国' });
+
+    expect(
+      formatTimelapseEventSummary(
+        {
+          id: 2,
+          tick_number: 2,
+          kind: 'faction_seceded',
+          faction_a: 2,
+          faction_b: 1,
+          payload: { faction_id: 2, origin_faction_id: 1, name: '新興国', origin_name: '本国', seceded_cells: 120 },
+          created_at: 't2',
+        },
+        fmap,
+        2
+      )
+    ).toEqual({ badge: '独立', tone: 'faction', text: '新興国 が 本国 から独立（120マス）' });
+
+    expect(
+      formatTimelapseEventSummary(
+        { id: 3, tick_number: 3, kind: 'faction_dissolved', faction_a: 2, payload: { faction_id: 2, reason: 'leader' }, created_at: 't3' },
+        fmap,
+        3
+      )
+    ).toEqual({ badge: '解散', tone: 'extinct', text: '新興国 が解散' });
+
+    expect(
+      formatTimelapseEventSummary(
+        { id: 4, tick_number: 4, kind: 'faction_dissolved', faction_a: 2, payload: { faction_id: 2, reason: 'empty_faction' }, created_at: 't4' },
+        fmap,
+        4
+      )
+    ).toEqual({ badge: '解散', tone: 'extinct', text: '新興国 が無人・無領土のため解散' });
+
+    expect(
+      formatTimelapseEventSummary(
+        { id: 5, tick_number: 5, kind: 'faction_extinct', faction_a: 2, faction_b: 1, payload: { faction_id: 2, attacker_id: 1, reason: 'no_territory' }, created_at: 't5' },
+        fmap,
+        5
+      )
+    ).toEqual({ badge: '滅亡', tone: 'extinct', text: '新興国 が 本国 に滅ぼされた' });
+
+    expect(
+      resolveTimelapseKeyAction(
+        { key: 'e', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false },
+        { standaloneMode: false }
+      )
+    ).toEqual({ type: 'toggleEventLog' });
+    expect(getTimelapseShortcutGuide(false).some((item) => item.keys.includes('E'))).toBe(true);
+    expect(getTimelapseShortcutGuide(true).some((item) => item.keys.includes('E'))).toBe(true);
+  });
 });
