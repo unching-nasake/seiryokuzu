@@ -1462,3 +1462,76 @@ async fn prune_carries_forward_diplomacy_snapshot_and_prunes_gap_events() {
     .unwrap();
     assert_eq!(remaining_events, vec![1, 4, 5]);
 }
+
+#[tokio::test]
+async fn timelapse_events_record_same_tick_war_declare_and_ceasefire_with_final_captures() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let state = AppState::new(test_config(), pool, board, params, 1);
+
+    sqlx::query(
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at)
+         VALUES (1, 1, 'Alpha', 1, 1, '2026'), (2, 1, 'Beta', 2, 2, '2026')",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    // 初期フレーム撮影 (Tick 1)
+    state.capture_timelapse_frame(1).await.unwrap();
+
+    // 同一 Tick 内で開戦 → 戦績更新 → 停戦予約発効まで完了させる
+    {
+        let mut tx = begin_immediate(&state.pool).await.unwrap();
+        let _war_id = crate::db::wars::declare(&mut *tx, 1, 1, 2, "2026-01-01T00:00:00Z")
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE diplomacy_wars SET faction_a_captures = 7, faction_b_captures = 3
+             WHERE season_id = 1 AND faction_a = 1 AND faction_b = 2",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO ceasefire_schedules (season_id, war_id, sender, recipient, effective_tick)
+             VALUES (1, 0, 1, 2, 0)",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let _ = crate::db::ceasefires::advance(&mut tx, 1, crate::board::GameRulesConfig::default())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    // 次のフレーム撮影 (Tick 2)
+    state.capture_timelapse_frame(2).await.unwrap();
+
+    let (_snaps, events) = {
+        let mut conn = state.pool.acquire().await.unwrap();
+        crate::db::timelapse_diplomacy::fetch_timelapse_diplomacy_data(&mut conn, 1)
+            .await
+            .unwrap()
+    };
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].kind, "war_declared");
+    assert_eq!(events[0].faction_a, Some(1));
+    assert_eq!(events[0].faction_b, Some(2));
+
+    assert_eq!(events[1].kind, "war_ended");
+    assert_eq!(events[1].payload["a_captures"], 7);
+    assert_eq!(events[1].payload["b_captures"], 3);
+    assert_eq!(events[1].payload["reason"], "ceasefire");
+
+    // フレーム 1 の last_event_id は 0、フレーム 2 の last_event_id は events[1].id になっていること
+    let frame_bounds: Vec<Option<i64>> = sqlx::query_scalar(
+        "SELECT last_event_id FROM timelapse_frames WHERE season_id = 1 ORDER BY id ASC",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(frame_bounds, vec![Some(0), Some(events[1].id)]);
+}

@@ -152,19 +152,40 @@ pub async fn advance(
                 "一括停戦発効"
             } else {
                 let (fa, fb) = (a.min(b), a.max(b));
-                if sqlx::query(
-                    "DELETE FROM diplomacy_wars WHERE season_id=? AND faction_a=? AND faction_b=?",
-                )
-                .bind(season)
-                .bind(fa)
-                .bind(fb)
-                .execute(&mut **tx)
-                .await?
-                .rows_affected()
-                    == 0
-                {
+                let ended_row: Option<(i64, i64, Option<i64>, i64, i64, Option<i64>)> =
+                    sqlx::query_as(
+                        "DELETE FROM diplomacy_wars WHERE season_id=? AND faction_a=? AND faction_b=?
+                         RETURNING faction_a, faction_b, attacker_faction_id, faction_a_captures, faction_b_captures, war_id",
+                    )
+                    .bind(season)
+                    .bind(fa)
+                    .bind(fb)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+                let Some((ea, eb, attacker, a_cap, b_cap, wid)) = ended_row else {
                     continue;
-                }
+                };
+                let ev_tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut **tx, season).await;
+                let payload = serde_json::json!({
+                    "a": ea,
+                    "b": eb,
+                    "attacker": attacker,
+                    "war_id": wid,
+                    "a_captures": a_cap,
+                    "b_captures": b_cap,
+                    "reason": "ceasefire",
+                });
+                super::timelapse_diplomacy::record_timelapse_event_in_tx(
+                    &mut **tx,
+                    season,
+                    ev_tick,
+                    "war_ended",
+                    Some(ea),
+                    Some(eb),
+                    &payload,
+                    &now,
+                )
+                .await?;
                 super::reconcile_auto_paint_after_war_end_in_tx(tx, season, fa, fb).await?;
                 if duration > 0 {
                     sqlx::query(
@@ -292,13 +313,39 @@ pub(crate) async fn end_joint(
     .execute(&mut *db)
     .await?;
     // 残りの参戦待ちは archive_war が攻撃国ごとに削除し、脱退国との正当な個別待機は残す。
-    sqlx::query(
+    let ended_rows: Vec<(i64, i64, Option<i64>, i64, i64, Option<i64>)> = sqlx::query_as(
         "DELETE FROM diplomacy_wars WHERE war_id=?1 AND (faction_a,faction_b) IN
-        (SELECT faction_a,faction_b FROM war_joint WHERE war_id=?1)",
+        (SELECT faction_a,faction_b FROM war_joint WHERE war_id=?1)
+        RETURNING faction_a, faction_b, attacker_faction_id, faction_a_captures, faction_b_captures, war_id",
     )
     .bind(war)
-    .execute(&mut *db)
+    .fetch_all(&mut *db)
     .await?;
+    if !ended_rows.is_empty() {
+        let ev_tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut *db, season).await;
+        for (ea, eb, attacker, a_cap, b_cap, wid) in ended_rows {
+            let payload = serde_json::json!({
+                "a": ea,
+                "b": eb,
+                "attacker": attacker,
+                "war_id": wid,
+                "a_captures": a_cap,
+                "b_captures": b_cap,
+                "reason": "joint_ceasefire",
+            });
+            super::timelapse_diplomacy::record_timelapse_event_in_tx(
+                &mut *db,
+                season,
+                ev_tick,
+                "war_ended",
+                Some(ea),
+                Some(eb),
+                &payload,
+                now,
+            )
+            .await?;
+        }
+    }
     crate::db::reconcile_auto_paint_for_factions_in_tx(db, season, &ids).await?;
     Ok(true)
 }

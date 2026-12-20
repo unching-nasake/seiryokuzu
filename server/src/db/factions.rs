@@ -207,14 +207,41 @@ async fn cleanup_removed_faction_relations_in_tx(
     .bind(faction_id)
     .fetch_all(&mut **tx)
     .await?;
-    sqlx::query(
-        "DELETE FROM diplomacy_wars WHERE season_id = ? AND (faction_a = ? OR faction_b = ?)",
+    let ended_wars: Vec<(i64, i64, Option<i64>, i64, i64, Option<i64>)> = sqlx::query_as(
+        "DELETE FROM diplomacy_wars WHERE season_id = ? AND (faction_a = ? OR faction_b = ?)
+         RETURNING faction_a, faction_b, attacker_faction_id, faction_a_captures, faction_b_captures, war_id",
     )
     .bind(season_id)
     .bind(faction_id)
     .bind(faction_id)
-    .execute(&mut **tx)
+    .fetch_all(&mut **tx)
     .await?;
+    if !ended_wars.is_empty() {
+        let now = super::now_rfc3339();
+        let ev_tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut **tx, season_id).await;
+        for (ea, eb, attacker, a_cap, b_cap, wid) in ended_wars {
+            let payload = serde_json::json!({
+                "a": ea,
+                "b": eb,
+                "attacker": attacker,
+                "war_id": wid,
+                "a_captures": a_cap,
+                "b_captures": b_cap,
+                "reason": "extinct",
+            });
+            super::timelapse_diplomacy::record_timelapse_event_in_tx(
+                &mut **tx,
+                season_id,
+                ev_tick,
+                "war_ended",
+                Some(ea),
+                Some(eb),
+                &payload,
+                &now,
+            )
+            .await?;
+        }
+    }
     reconcile_auto_paint_after_faction_removed_in_tx(
         tx,
         season_id,

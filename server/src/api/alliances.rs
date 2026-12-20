@@ -284,6 +284,9 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             } else { "申請中です。盟主勢力が加盟申請を承認してください" }));
         }
     }
+    let ev_tick = i64::from(state.current_tick_number());
+    let ev_now = crate::db::now_rfc3339();
+    let mut is_create_join = false;
     let summary = match action {
         AllianceAction::Apply { alliance_id } => {
             check_join(&mut tx, season, alliance_id, fid, rules.alliance_max_members).await?;
@@ -363,8 +366,27 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             if changed.rows_affected() == 0 {
                 return Err(api_err(StatusCode::CONFLICT, "同盟名または同盟色が重複しています"));
             }
-            let name = name.unwrap_or(current_name);
+            let name = name.unwrap_or_else(|| current_name.clone());
             let color_id = color_id.unwrap_or(current_color);
+            if name != current_name {
+                let payload = serde_json::json!({
+                    "alliance_id": alliance_id,
+                    "old_name": current_name,
+                    "new_name": name,
+                });
+                crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                    &mut *tx,
+                    season,
+                    ev_tick,
+                    "alliance_renamed",
+                    Some(fid),
+                    None,
+                    &payload,
+                    &ev_now,
+                )
+                .await
+                .map_err(db_err)?;
+            }
             format!("同盟情報を「{name}」（色番号{color_id}）に変更した")
         }
         AllianceAction::Transfer { alliance_id, faction_id } => {
@@ -410,7 +432,27 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
                     "同盟名または同盟色が重複しています",
                 ));
             }
-            join = Some((res.last_insert_rowid(), fid));
+            let new_alliance_id = res.last_insert_rowid();
+            join = Some((new_alliance_id, fid));
+            is_create_join = true;
+            let payload = serde_json::json!({
+                "alliance_id": new_alliance_id,
+                "name": name,
+                "color_id": color_id,
+                "founder_id": fid,
+            });
+            crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                &mut *tx,
+                season,
+                ev_tick,
+                "alliance_formed",
+                Some(fid),
+                None,
+                &payload,
+                &ev_now,
+            )
+            .await
+            .map_err(db_err)?;
             format!("同盟「{name}」を設立した")
         }
         AllianceAction::Invite {
@@ -512,15 +554,53 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             if own != Some(alliance_id) {
                 return Err(conflict());
             }
+            let alliance_name: String = sqlx::query_scalar("SELECT name FROM alliances WHERE id=?")
+                .bind(alliance_id).fetch_optional(&mut *tx).await.map_err(db_err)?.unwrap_or_default();
             sqlx::query("DELETE FROM alliance_members WHERE alliance_id=? AND faction_id=?")
                 .bind(alliance_id)
                 .bind(fid)
                 .execute(&mut *tx)
                 .await
                 .map_err(db_err)?;
+            let left_payload = serde_json::json!({
+                "alliance_id": alliance_id,
+                "name": alliance_name,
+                "faction_id": fid,
+                "reason": "leave",
+            });
+            crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                &mut *tx,
+                season,
+                ev_tick,
+                "alliance_left",
+                Some(fid),
+                None,
+                &left_payload,
+                &ev_now,
+            )
+            .await
+            .map_err(db_err)?;
             let successor: Option<i64> = sqlx::query_scalar(
                 "SELECT faction_id FROM alliance_members WHERE alliance_id=? ORDER BY designated DESC,id LIMIT 1")
                 .bind(alliance_id).fetch_optional(&mut *tx).await.map_err(db_err)?;
+            if successor.is_none() {
+                let disband_payload = serde_json::json!({
+                    "alliance_id": alliance_id,
+                    "name": alliance_name,
+                });
+                crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                    &mut *tx,
+                    season,
+                    ev_tick,
+                    "alliance_dissolved",
+                    Some(fid),
+                    None,
+                    &disband_payload,
+                    &ev_now,
+                )
+                .await
+                .map_err(db_err)?;
+            }
             let name: String = sqlx::query_scalar("SELECT name FROM factions WHERE id=?")
                 .bind(fid).fetch_one(&mut *tx).await.map_err(db_err)?;
             if let Some(next) = successor.filter(|_| leader == Some(fid)) {
@@ -539,6 +619,8 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             faction_id,
         } => {
             require_leader(alliance_id)?;
+            let alliance_name: String = sqlx::query_scalar("SELECT name FROM alliances WHERE id=?")
+                .bind(alliance_id).fetch_optional(&mut *tx).await.map_err(db_err)?.unwrap_or_default();
             if faction_id == fid
                 || sqlx::query("DELETE FROM alliance_members WHERE alliance_id=? AND faction_id=?")
                     .bind(alliance_id)
@@ -551,6 +633,24 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             {
                 return Err(conflict());
             }
+            let kick_payload = serde_json::json!({
+                "alliance_id": alliance_id,
+                "name": alliance_name,
+                "faction_id": faction_id,
+                "reason": "kick",
+            });
+            crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                &mut *tx,
+                season,
+                ev_tick,
+                "alliance_left",
+                Some(faction_id),
+                None,
+                &kick_payload,
+                &ev_now,
+            )
+            .await
+            .map_err(db_err)?;
             recipient = Some(faction_id);
             notify_all(collect_faction_member_uids_ex(&mut *tx, faction_id).await?,
                 "同盟除名", "自勢力が同盟から除名されました。".into());
@@ -558,6 +658,8 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
         }
         AllianceAction::Disband { alliance_id } => {
             require_leader(alliance_id)?;
+            let alliance_name: String = sqlx::query_scalar("SELECT name FROM alliances WHERE id=?")
+                .bind(alliance_id).fetch_optional(&mut *tx).await.map_err(db_err)?.unwrap_or_default();
             let users = sqlx::query_scalar("SELECT user_id FROM faction_members WHERE faction_id IN
                 (SELECT faction_id FROM alliance_members WHERE alliance_id=?)")
                 .bind(alliance_id).fetch_all(&mut *tx).await.map_err(db_err)?;
@@ -567,6 +669,22 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
                 .execute(&mut *tx)
                 .await
                 .map_err(db_err)?;
+            let disband_payload = serde_json::json!({
+                "alliance_id": alliance_id,
+                "name": alliance_name,
+            });
+            crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                &mut *tx,
+                season,
+                ev_tick,
+                "alliance_dissolved",
+                Some(fid),
+                None,
+                &disband_payload,
+                &ev_now,
+            )
+            .await
+            .map_err(db_err)?;
             "同盟を解散した".into()
         }
     };
@@ -587,6 +705,27 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             .map_err(db_err)?;
         sqlx::query("DELETE FROM alliance_requests WHERE season_id=? AND faction_id=?")
             .bind(season).bind(joining).execute(&mut *tx).await.map_err(db_err)?;
+        if !is_create_join {
+            let alliance_name: String = sqlx::query_scalar("SELECT name FROM alliances WHERE id=?")
+                .bind(id).fetch_optional(&mut *tx).await.map_err(db_err)?.unwrap_or_default();
+            let join_payload = serde_json::json!({
+                "alliance_id": id,
+                "name": alliance_name,
+                "faction_id": joining,
+            });
+            crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                &mut *tx,
+                season,
+                ev_tick,
+                "alliance_joined",
+                Some(joining),
+                None,
+                &join_payload,
+                &ev_now,
+            )
+            .await
+            .map_err(db_err)?;
+        }
     }
     let mut log = PlayerLogInput::new(season, uid, &role.username, fid, "diplomacy", &summary);
     if let Some(target) = recipient {

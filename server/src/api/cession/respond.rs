@@ -625,6 +625,27 @@ async fn handle_accept_cession(
     }
 
     let count_desc = format_cession_cells(diff_res.ceded_cell_count);
+    let cession_payload = serde_json::json!({
+        "from_faction_id": ctx.from_fid,
+        "to_faction_id": ctx.to_fid,
+        "cell_count": diff_res.ceded_cell_count,
+        "core_count": diff_res.ceded_core_count,
+        "is_annexation": is_annexation,
+    });
+    if let Err(e) = crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+        &mut *tx,
+        ctx.season_id,
+        i64::from(state.current_tick_number()),
+        "cession",
+        Some(ctx.from_fid),
+        Some(ctx.to_fid),
+        &cession_payload,
+        &crate::db::now_rfc3339(),
+    )
+    .await
+    {
+        return api_internal_err("タイムラプス割譲イベント記録失敗", e);
+    }
     let acc_summary = if ctx.is_request {
         if is_annexation {
             format!(

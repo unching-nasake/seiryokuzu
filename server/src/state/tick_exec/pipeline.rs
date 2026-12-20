@@ -527,6 +527,25 @@ impl AppState {
         .map_err(|e| format!("タイムラプス勢力色取得失敗: {}", e))?;
         let tl_faction_colors_json = serde_json::to_string(&tl_faction_colors)
             .map_err(|e| format!("タイムラプス勢力色シリアライズ失敗: {}", e))?;
+        let tl_created_at = now_rfc3339();
+        for &(fid, ref _name, _att_fid, reason) in newly_extinct_logs {
+            let payload = serde_json::json!({
+                "faction_id": fid,
+                "reason": reason,
+            });
+            crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                &mut *tx,
+                season_id,
+                log_tick_num as i64,
+                "faction_extinct",
+                Some(fid),
+                None,
+                &payload,
+                &tl_created_at,
+            )
+            .await
+            .map_err(|e| format!("タイムラプス滅亡イベント記録失敗: {e}"))?;
+        }
         let tl_diplomacy_state_json = crate::db::timelapse_diplomacy::capture_diplomacy_snapshot_json_in_tx(
             &mut *tx,
             season_id,
@@ -538,7 +557,6 @@ impl AppState {
             season_id,
         )
         .await?;
-        let tl_created_at = now_rfc3339();
         sqlx::query(
             r#"
             INSERT INTO timelapse_pending_captures

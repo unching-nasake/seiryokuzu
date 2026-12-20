@@ -175,6 +175,40 @@ pub async fn declare(
             .bind(war).bind(attack).bind(fid).bind(season).execute(&mut *db).await?;
     }
     join(db, war, attacker, now).await?;
+    let (attack_name, defense_name): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT attack_name, defense_name FROM campaigns WHERE id = ?",
+    )
+    .bind(war)
+    .fetch_optional(&mut *db)
+    .await?
+    .unwrap_or((None, None));
+    let auto_defenders: Vec<i64> = sqlx::query_scalar(
+        "SELECT fid FROM war_members WHERE war_id = ? AND attacking = 0 AND fid != ? ORDER BY fid ASC",
+    )
+    .bind(war)
+    .bind(defender)
+    .fetch_all(&mut *db)
+    .await?;
+    let tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut *db, season).await;
+    let payload = serde_json::json!({
+        "attacker": attacker,
+        "defender": defender,
+        "war_id": war,
+        "attack_alliance": attack_name,
+        "defense_alliance": defense_name,
+        "auto_defenders": auto_defenders,
+    });
+    super::timelapse_diplomacy::record_timelapse_event_in_tx(
+        &mut *db,
+        season,
+        tick,
+        "war_declared",
+        Some(attacker),
+        Some(defender),
+        &payload,
+        now,
+    )
+    .await?;
     Ok(war)
 }
 
@@ -187,7 +221,42 @@ pub async fn join_invited(
 ) -> Result<bool, sqlx::Error> {
     // 宣戦国の脱退後も、開戦時から在籍する勢力には未使用の参戦権が残る。
     let eligible = has_invitation(&mut *db, season, fid, Some(war), None).await?;
-    Ok(eligible && join(db, war, fid, now).await? > 0)
+    if !eligible {
+        return Ok(false);
+    }
+    let joined_count = join(db, war, fid, now).await?;
+    if joined_count > 0 {
+        let targets: Vec<i64> = sqlx::query_scalar(
+            "SELECT CASE WHEN faction_a = ?2 THEN faction_b ELSE faction_a END
+             FROM diplomacy_wars WHERE season_id = ?1 AND war_id = ?3 AND (faction_a = ?2 OR faction_b = ?2)
+             ORDER BY 1 ASC",
+        )
+        .bind(season)
+        .bind(fid)
+        .bind(war)
+        .fetch_all(&mut *db)
+        .await?;
+        let tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut *db, season).await;
+        let payload = serde_json::json!({
+            "faction_id": fid,
+            "war_id": war,
+            "reason": "invited",
+            "targets": targets,
+        });
+        super::timelapse_diplomacy::record_timelapse_event_in_tx(
+            &mut *db,
+            season,
+            tick,
+            "war_joined",
+            Some(fid),
+            targets.first().copied(),
+            &payload,
+            now,
+        )
+        .await?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 // 参戦操作と盤面の宣戦判定で同じ資格条件を使う。
@@ -291,6 +360,26 @@ pub async fn resume(
             .bind(a)
             .bind(b)
             .execute(&mut *db)
+            .await?;
+            let now = super::now_rfc3339();
+            let target = if attacker == a { b } else { a };
+            let tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut *db, season).await;
+            let payload = serde_json::json!({
+                "faction_id": attacker,
+                "war_id": war,
+                "reason": "truce_expired",
+                "targets": [target],
+            });
+            super::timelapse_diplomacy::record_timelapse_event_in_tx(
+                &mut *db,
+                season,
+                tick,
+                "war_joined",
+                Some(attacker),
+                Some(target),
+                &payload,
+                &now,
+            )
             .await?;
             return Ok(true);
         }

@@ -346,6 +346,25 @@ impl AppState {
 
         for (fa, fb) in expired_truce_rows {
             let resumed=crate::db::wars::resume(tx,season_id,fa,fb).await.map_err(|e|format!("防衛参戦失敗: {e}"))?;
+            let truce_ev_now = now_rfc3339();
+            let truce_ev_tick = crate::db::timelapse_diplomacy::current_or_latest_tick_in_tx(&mut **tx, season_id).await;
+            let truce_payload = serde_json::json!({
+                "a": fa,
+                "b": fb,
+                "resumed_war": resumed,
+            });
+            crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                &mut **tx,
+                season_id,
+                truce_ev_tick,
+                "truce_expired",
+                Some(fa),
+                Some(fb),
+                &truce_payload,
+                &truce_ev_now,
+            )
+            .await
+            .map_err(|e| format!("タイムラプス不可侵満了イベント記録失敗: {e}"))?;
             let name_a = u16::try_from(fa)
                 .ok()
                 .and_then(|id| faction_names.get(&id).cloned())
