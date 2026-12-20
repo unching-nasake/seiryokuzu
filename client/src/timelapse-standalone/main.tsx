@@ -39,6 +39,7 @@ import {
   resolveStandaloneOverlayMode,
   resolveTimelapseAlliancesForFrame,
   resolveTimelapseDiplomacyState,
+  resolveTimelapseRankingAlliances,
   resolveTimelapseFactionsForFrame,
   resolveTimelapseFactionName,
   resolveTimelapseFrameEvents,
@@ -190,6 +191,34 @@ function StandaloneTimelapseApp({
   const showWarLinesRef = useRef(showWarLines);
   showWarLinesRef.current = showWarLines;
   const displayedFrameId = displayedIndex === null ? null : meta.frames[displayedIndex]?.id ?? null;
+  const prevDisplayedFrameId =
+    displayedIndex !== null && displayedIndex > 0 ? meta.frames[displayedIndex - 1]?.id ?? null : null;
+  const hasAllianceData = useMemo(
+    () =>
+      (meta.alliance_history?.length ?? 0) > 0 ||
+      (meta.diplomacy_snapshots?.some((s) => (s.state.alliances?.length ?? 0) > 0) ?? false),
+    [meta.alliance_history, meta.diplomacy_snapshots]
+  );
+  const currentRankingAlliances = useMemo(
+    () =>
+      resolveTimelapseRankingAlliances(
+        meta.alliance_history,
+        meta.diplomacy_snapshots,
+        displayedFrameId
+      ),
+    [meta.alliance_history, meta.diplomacy_snapshots, displayedFrameId]
+  );
+  const prevRankingAlliances = useMemo(
+    () =>
+      prevDisplayedFrameId !== null
+        ? resolveTimelapseRankingAlliances(
+            meta.alliance_history,
+            meta.diplomacy_snapshots,
+            prevDisplayedFrameId
+          )
+        : null,
+    [meta.alliance_history, meta.diplomacy_snapshots, prevDisplayedFrameId]
+  );
   const currentDiplomacySnapshot = useMemo(
     () => resolveTimelapseDiplomacyState(meta.diplomacy_snapshots, displayedFrameId),
     [meta.diplomacy_snapshots, displayedFrameId]
@@ -805,6 +834,9 @@ function StandaloneTimelapseApp({
           factionMap={factionMap}
           diplomacySnapshot={currentDiplomacySnapshot}
           hasDiplomacyData={hasDiplomacyData}
+          alliances={currentRankingAlliances}
+          prevAlliances={prevRankingAlliances}
+          hasAllianceData={hasAllianceData}
           frameEvents={frameEvents}
           cumulativeEvents={cumulativeEvents}
           onSeekToEvent={(eventId) => {

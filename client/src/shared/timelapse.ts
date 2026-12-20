@@ -5,6 +5,7 @@ import {
   OverlayMode,
   Alliance,
   TimelapseAllianceHistoryEntry,
+  TimelapseAllianceSnapshotEntry,
   TimelapseDiplomacySnapshot,
   TimelapseDiplomacySnapshotEntry,
   TimelapseEvent,
@@ -79,6 +80,8 @@ export interface TimelapseLeaderboardState {
 
 const MAX_TIMELAPSE_LEADERBOARD_CACHE = 500;
 
+export type TimelapseLeaderboardScope = 'faction' | 'alliance';
+
 export interface TimelapseLeaderboardRow {
   rank: number;
   factionId: number;
@@ -92,6 +95,29 @@ export interface TimelapseLeaderboardRow {
   /** 直前フレーム比の順位変動（正=上昇、負=下降、比較対象なし/新登場は null） */
   rankDelta: number | null;
   /** 直前フレームに領土がなく今フレームで登場した勢力 */
+  isNew: boolean;
+}
+
+export interface TimelapseAllianceLeaderboardRow {
+  key: string;
+  rank: number;
+  isAlliance: boolean;
+  /** 同盟行なら同盟 ID、単独勢力行なら勢力 ID */
+  entityId: number;
+  name: string;
+  colorId: number;
+  territoryCount: number;
+  sharePct: number;
+  leaderRatioPct: number;
+  /** 同盟の加盟勢力数（単独勢力は 1） */
+  memberCount: number;
+  /** 同盟または単独勢力に属する勢力 ID 一覧 */
+  memberIds: number[];
+  /** 直前フレーム比の領土数増減（比較対象がない場合は null） */
+  deltaCells: number | null;
+  /** 直前フレーム比の順位変動（正=上昇、負=下降、比較対象なし/新登場は null） */
+  rankDelta: number | null;
+  /** 直前フレームに同一エンティティの領土がなかったか */
   isNew: boolean;
 }
 
@@ -424,6 +450,18 @@ export function resolveTimelapseAlliancesForFrame(
     }
   }
   return resolved ?? [];
+}
+
+/** ランキング集計用に指定フレームの同盟一覧を解決する（alliance_history を優先し、なければ外交スナップショットを参照） */
+export function resolveTimelapseRankingAlliances(
+  allianceHistory: readonly TimelapseAllianceHistoryEntry[] | undefined,
+  diplomacySnapshots: readonly TimelapseDiplomacySnapshotEntry[] | undefined,
+  frameId: number | null | undefined
+): readonly TimelapseAllianceSnapshotEntry[] {
+  if (allianceHistory && allianceHistory.length > 0) {
+    return resolveTimelapseAlliancesForFrame(allianceHistory, frameId);
+  }
+  return resolveTimelapseDiplomacyState(diplomacySnapshots, frameId)?.alliances ?? [];
 }
 
 /** 指定フレーム時点の描画ルール（最大層数・同化必要Tick数）を解決する（旧録画はシーズン値へフォールバック） */
@@ -809,6 +847,181 @@ export function buildTimelapseLeaderboardRows(
   }
 
   return rows;
+}
+
+interface AggregatedAllianceLeaderboardEntry {
+  key: string;
+  isAlliance: boolean;
+  entityId: number;
+  name: string;
+  colorId: number;
+  territoryCount: number;
+  memberIds: number[];
+}
+
+function aggregateTimelapseLeaderboardByAlliance(
+  snapshot: TimelapseLeaderboardSnapshot,
+  alliances: readonly TimelapseAllianceSnapshotEntry[]
+): AggregatedAllianceLeaderboardEntry[] {
+  const allianceByFaction = new Map<number, TimelapseAllianceSnapshotEntry>();
+  for (let i = 0; i < alliances.length; i++) {
+    const al = alliances[i];
+    for (let j = 0; j < al.members.length; j++) {
+      const fid = al.members[j];
+      // 同一勢力が複数同盟に重複していた場合は先頭の同盟だけを採用し二重計上を防ぐ
+      if (!allianceByFaction.has(fid)) {
+        allianceByFaction.set(fid, al);
+      }
+    }
+  }
+
+  const grouped = new Map<number, AggregatedAllianceLeaderboardEntry>();
+  const result: AggregatedAllianceLeaderboardEntry[] = [];
+
+  for (let i = 0; i < snapshot.entries.length; i++) {
+    const entry = snapshot.entries[i];
+    const al = allianceByFaction.get(entry.factionId);
+    if (!al) {
+      result.push({
+        key: `faction:${entry.factionId}`,
+        isAlliance: false,
+        entityId: entry.factionId,
+        name: '',
+        colorId: 0,
+        territoryCount: entry.territoryCount,
+        memberIds: [entry.factionId],
+      });
+      continue;
+    }
+    const existing = grouped.get(al.id);
+    if (existing) {
+      existing.territoryCount += entry.territoryCount;
+      existing.memberIds.push(entry.factionId);
+    } else {
+      const agg: AggregatedAllianceLeaderboardEntry = {
+        key: `alliance:${al.id}`,
+        isAlliance: true,
+        entityId: al.id,
+        name: al.name,
+        colorId: al.color_id,
+        territoryCount: entry.territoryCount,
+        memberIds: [entry.factionId],
+      };
+      grouped.set(al.id, agg);
+      result.push(agg);
+    }
+  }
+
+  result.sort(
+    (a, b) =>
+      b.territoryCount - a.territoryCount ||
+      (a.isAlliance === b.isAlliance ? a.entityId - b.entityId : a.isAlliance ? -1 : 1)
+  );
+  return result;
+}
+
+/**
+ * 同盟単位（未加盟勢力は単独行）で集計したリーダーボード行データを構築する。
+ * prev と prevAlliances の両方が渡された場合のみ直前フレーム比の増減・順位変動を算出する。
+ */
+export function buildTimelapseAllianceLeaderboardRows(
+  current: TimelapseLeaderboardSnapshot | null,
+  prev: TimelapseLeaderboardSnapshot | null,
+  factionMap: ReadonlyMap<number, TimelapseFactionMeta>,
+  frameId: number | null | undefined,
+  alliances: readonly TimelapseAllianceSnapshotEntry[],
+  prevAlliances: readonly TimelapseAllianceSnapshotEntry[] | null | undefined,
+  limit?: number
+): {
+  rows: TimelapseAllianceLeaderboardRow[];
+  totalAllianceCount: number;
+  totalSoloFactionCount: number;
+  totalRowCount: number;
+} {
+  if (!current || current.entries.length === 0) {
+    return { rows: [], totalAllianceCount: 0, totalSoloFactionCount: 0, totalRowCount: 0 };
+  }
+
+  const aggregated = aggregateTimelapseLeaderboardByAlliance(current, alliances);
+  let totalAllianceCount = 0;
+  let totalSoloFactionCount = 0;
+  for (let i = 0; i < aggregated.length; i++) {
+    if (aggregated[i].isAlliance) totalAllianceCount++;
+    else totalSoloFactionCount++;
+  }
+
+  let prevRankMap: Map<string, number> | null = null;
+  let prevCountMap: Map<string, number> | null = null;
+  if (prev && prevAlliances !== undefined && prevAlliances !== null) {
+    const prevAgg = aggregateTimelapseLeaderboardByAlliance(prev, prevAlliances);
+    prevRankMap = new Map();
+    prevCountMap = new Map();
+    for (let i = 0; i < prevAgg.length; i++) {
+      prevRankMap.set(prevAgg[i].key, i + 1);
+      prevCountMap.set(prevAgg[i].key, prevAgg[i].territoryCount);
+    }
+  }
+
+  const maxRows =
+    limit !== undefined && limit > 0 ? Math.min(limit, aggregated.length) : aggregated.length;
+  const topCount = aggregated[0]?.territoryCount ?? 0;
+  const rows: TimelapseAllianceLeaderboardRow[] = [];
+
+  for (let i = 0; i < maxRows; i++) {
+    const entry = aggregated[i];
+    const rank = i + 1;
+    let name = entry.name;
+    let colorId = entry.colorId;
+    if (!entry.isAlliance) {
+      const meta = factionMap.get(entry.entityId);
+      name = resolveTimelapseFactionName(meta, frameId) ?? `勢力 #${entry.entityId}`;
+      colorId = resolveTimelapseFactionColorId(meta, frameId);
+    }
+
+    const sharePct =
+      current.totalLandCells > 0 ? (entry.territoryCount / current.totalLandCells) * 100 : 0;
+    const leaderRatioPct = topCount > 0 ? (entry.territoryCount / topCount) * 100 : 0;
+
+    let deltaCells: number | null = null;
+    let rankDelta: number | null = null;
+    let isNew = false;
+    if (prevRankMap && prevCountMap) {
+      const prevCount = prevCountMap.get(entry.key);
+      const prevRank = prevRankMap.get(entry.key);
+      if (prevCount === undefined || prevRank === undefined) {
+        deltaCells = entry.territoryCount;
+        rankDelta = null;
+        isNew = true;
+      } else {
+        deltaCells = entry.territoryCount - prevCount;
+        rankDelta = prevRank - rank;
+      }
+    }
+
+    rows.push({
+      key: entry.key,
+      rank,
+      isAlliance: entry.isAlliance,
+      entityId: entry.entityId,
+      name,
+      colorId,
+      territoryCount: entry.territoryCount,
+      sharePct,
+      leaderRatioPct,
+      memberCount: entry.memberIds.length,
+      memberIds: entry.memberIds,
+      deltaCells,
+      rankDelta,
+      isNew,
+    });
+  }
+
+  return {
+    rows,
+    totalAllianceCount,
+    totalSoloFactionCount,
+    totalRowCount: aggregated.length,
+  };
 }
 
 function resolveFrameDimensions(frame: Pick<TimelapseFrameMeta, 'board_width' | 'board_height'>): {

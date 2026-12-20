@@ -130,3 +130,75 @@ it('外交データがある場合は3タブ（ランキング・情勢・出来
     vi.unstubAllGlobals();
   }
 });
+
+it('同盟データがある場合はランキングの勢力単位／同盟単位を切替でき、未加盟勢力も表示される', () => {
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  const root = doc.body as unknown as Element;
+  const state = {
+    frameId: 5,
+    tickNumber: 20,
+    prev: null,
+    current: {
+      totalLandCells: 20,
+      occupiedCells: 15,
+      entries: [
+        { factionId: 1, territoryCount: 4 },
+        { factionId: 2, territoryCount: 5 },
+        { factionId: 3, territoryCount: 6 },
+      ],
+    },
+  };
+  const factionMap = new Map([
+    [1, { id: 1, name: '赤国', color_id: 1 }],
+    [2, { id: 2, name: '青国', color_id: 2 }],
+    [3, { id: 3, name: '緑国', color_id: 3 }],
+  ]);
+  const alliances = [{ id: 10, name: '北方同盟', color_id: 4, members: [1, 2] }];
+  const diplomacySnapshot = {
+    wars: [{ a: 2, b: 3, attacker: 2, a_captures: 3, b_captures: 1 }],
+    alliances,
+  };
+
+  try {
+    // 同盟データがない場合は切替ボタンを表示しない
+    render(
+      <TimelapseLeaderboard
+        displayedFrameId={5}
+        state={state}
+        factionMap={factionMap}
+        hasAllianceData={false}
+      />,
+      root
+    );
+    expect(doc.body.findAll((el) => el.className.includes('tl-lb-scope-btn')).length).toBe(0);
+
+    // 同盟データがある場合は切替できる
+    const props = {
+      displayedFrameId: 5,
+      state,
+      factionMap,
+      hasDiplomacyData: true,
+      hasAllianceData: true,
+      alliances,
+      diplomacySnapshot,
+    };
+    render(<TimelapseLeaderboard {...props} />, root);
+    expect(doc.body.textContent).toContain('勢力ランキング');
+    const scopeBtns = doc.body.findAll((el) => el.tagName === 'BUTTON' && el.className.includes('tl-lb-scope-btn'));
+    expect(scopeBtns.length).toBe(2);
+
+    // 同盟単位へ切替
+    scopeBtns[1].click();
+    render(<TimelapseLeaderboard {...props} />, root);
+    expect(doc.body.textContent).toContain('同盟ランキング');
+    expect(doc.body.textContent).toContain('北方同盟');
+    expect(doc.body.textContent).toContain('9'); // 4 + 5 の合算領土数
+    expect(doc.body.textContent).toContain('緑国'); // 未加盟勢力も表示
+    expect(doc.body.textContent).toContain('1同盟・1単独 · 支配 75.0%');
+    expect(doc.body.textContent).toContain('⚔'); // メンバーの交戦バッジを反映
+  } finally {
+    render(null, root);
+    vi.unstubAllGlobals();
+  }
+});

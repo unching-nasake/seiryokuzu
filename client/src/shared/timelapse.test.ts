@@ -5,6 +5,7 @@ import {
   base64ToUint8Array,
   buildStandaloneTimelapseHtml,
   buildStandaloneTimelapseHtmlFromStream,
+  buildTimelapseAllianceLeaderboardRows,
   buildTimelapseLeaderboardRows,
   computeTimelapseLeaderboardFromGpu,
   createTimelapseControls,
@@ -31,6 +32,7 @@ import {
   resolveTimelapseFrameRenderRules,
   resolveTimelapseKeyAction,
   resolveTimelapseLeaderboardState,
+  resolveTimelapseRankingAlliances,
   stepTimelapseSpeed,
   TIMELAPSE_SKIP_STEP,
   TimelapseLeaderboardSnapshot,
@@ -823,6 +825,100 @@ describe('timelapse shared helpers', () => {
     expect(noPrevRows[0].rankDelta).toBeNull();
     expect(noPrevRows[0].isNew).toBe(false);
     expect(noPrevRows[1].name).toBe('最新A');
+  });
+
+  it('buildTimelapseAllianceLeaderboardRows が同盟合算・未加盟単独表示・差分・重複メンバー防止を正しく計算する', () => {
+    const prev: TimelapseLeaderboardSnapshot = {
+      totalLandCells: 20,
+      occupiedCells: 12,
+      entries: [
+        { factionId: 1, territoryCount: 5 },
+        { factionId: 2, territoryCount: 2 },
+        { factionId: 3, territoryCount: 5 },
+      ],
+    };
+    const curr: TimelapseLeaderboardSnapshot = {
+      totalLandCells: 20,
+      occupiedCells: 16,
+      entries: [
+        { factionId: 1, territoryCount: 6 },
+        { factionId: 2, territoryCount: 4 },
+        { factionId: 3, territoryCount: 3 },
+        { factionId: 4, territoryCount: 3 },
+      ],
+    };
+    const factionMap = new Map([
+      [1, { id: 1, name: '赤国', color_id: 1 }],
+      [2, { id: 2, name: '青国', color_id: 2 }],
+      [3, { id: 3, name: '緑国', color_id: 3 }],
+      [4, { id: 4, name: '黄国', color_id: 4 }],
+    ]);
+    const prevAlliances = [{ id: 10, name: '北方同盟', color_id: 9, members: [1, 2] }];
+    const currAlliances = [
+      { id: 10, name: '北方同盟', color_id: 9, members: [1, 2] },
+      // 勢力2の重複や領土0の同盟が混ざっていても二重計上・空行にならない
+      { id: 20, name: '空白同盟', color_id: 8, members: [2, 99] },
+    ];
+
+    const res = buildTimelapseAllianceLeaderboardRows(
+      curr,
+      prev,
+      factionMap,
+      5,
+      currAlliances,
+      prevAlliances
+    );
+    expect(res.totalAllianceCount).toBe(1);
+    expect(res.totalSoloFactionCount).toBe(2);
+    expect(res.totalRowCount).toBe(3);
+    expect(res.rows[0]).toEqual({
+      key: 'alliance:10',
+      rank: 1,
+      isAlliance: true,
+      entityId: 10,
+      name: '北方同盟',
+      colorId: 9,
+      territoryCount: 10,
+      sharePct: 50,
+      leaderRatioPct: 100,
+      memberCount: 2,
+      memberIds: [1, 2],
+      deltaCells: 3,
+      rankDelta: 0,
+      isNew: false,
+    });
+    expect(res.rows[1].key).toBe('faction:3');
+    expect(res.rows[1].isAlliance).toBe(false);
+    expect(res.rows[1].deltaCells).toBe(-2);
+    expect(res.rows[2]).toMatchObject({
+      key: 'faction:4',
+      rank: 3,
+      name: '黄国',
+      isNew: true,
+      deltaCells: 3,
+      rankDelta: null,
+    });
+
+    // prevAlliances が未指定なら差分を出さない
+    const noPrev = buildTimelapseAllianceLeaderboardRows(curr, prev, factionMap, 5, currAlliances, null);
+    expect(noPrev.rows[0].deltaCells).toBeNull();
+    expect(noPrev.rows[0].rankDelta).toBeNull();
+    expect(noPrev.rows[0].isNew).toBe(false);
+  });
+
+  it('resolveTimelapseRankingAlliances が alliance_history を優先し、空なら外交スナップショットへフォールバックする', () => {
+    const history = [
+      { from_frame_id: 1, alliances: [{ id: 1, name: '履歴同盟', color_id: 2, members: [1, 2] }] },
+    ];
+    const diplomacy = [
+      {
+        from_frame_id: 1,
+        state: { alliances: [{ id: 2, name: '外交同盟', color_id: 5, members: [3, 4] }] },
+      },
+    ];
+    expect(resolveTimelapseRankingAlliances(history, diplomacy, 1)).toEqual(history[0].alliances);
+    expect(resolveTimelapseRankingAlliances([], diplomacy, 1)).toEqual(diplomacy[0].state.alliances);
+    expect(resolveTimelapseRankingAlliances([], [], 1)).toEqual([]);
   });
 
   it('buildStandaloneTimelapseHtml で showLeaderboard 初期設定が埋め込まれる', async () => {

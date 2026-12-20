@@ -59,6 +59,7 @@ import {
   buildTimelapseSeekbarEventMarkers,
   findFrameIndexForEvent,
   resolveTimelapseDiplomacyState,
+  resolveTimelapseRankingAlliances,
   resolveTimelapseFrameEvents,
 } from '../shared/timelapse';
 import { useInspectBridge } from './hooks/useInspectBridge';
@@ -565,9 +566,39 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   );
   const hasTimelapseDiplomacyData =
     timelapseDiplomacySnapshots.length > 0 || timelapseEvents.length > 0;
+  const hasTimelapseAllianceData = useMemo(
+    () =>
+      timelapseAllianceHistory.length > 0 ||
+      timelapseDiplomacySnapshots.some((s) => (s.state.alliances?.length ?? 0) > 0),
+    [timelapseAllianceHistory, timelapseDiplomacySnapshots]
+  );
   const currentTimelapseDiplomacySnapshot = useMemo(
     () => resolveTimelapseDiplomacyState(timelapseDiplomacySnapshots, timelapseDisplayedFrameId),
     [timelapseDiplomacySnapshots, timelapseDisplayedFrameId]
+  );
+  const prevTimelapseFrameId =
+    timelapseDisplayedIndex > 0 ? timelapseFrames[timelapseDisplayedIndex - 1]?.id ?? null : null;
+  const currentTimelapseRankingAlliances = useMemo(
+    () =>
+      timelapseMode
+        ? resolveTimelapseRankingAlliances(
+            timelapseAllianceHistory,
+            timelapseDiplomacySnapshots,
+            timelapseDisplayedFrameId
+          )
+        : [],
+    [timelapseMode, timelapseAllianceHistory, timelapseDiplomacySnapshots, timelapseDisplayedFrameId]
+  );
+  const prevTimelapseRankingAlliances = useMemo(
+    () =>
+      timelapseMode && prevTimelapseFrameId !== null
+        ? resolveTimelapseRankingAlliances(
+            timelapseAllianceHistory,
+            timelapseDiplomacySnapshots,
+            prevTimelapseFrameId
+          )
+        : null,
+    [timelapseMode, timelapseAllianceHistory, timelapseDiplomacySnapshots, prevTimelapseFrameId]
   );
   const currentTimelapseWars = currentTimelapseDiplomacySnapshot?.wars ?? [];
   const { frameEvents: timelapseFrameEvents, cumulativeEvents: timelapseCumulativeEvents } =
@@ -1947,6 +1978,9 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           factionMap={timelapseFactionMap}
           diplomacySnapshot={currentTimelapseDiplomacySnapshot}
           hasDiplomacyData={hasTimelapseDiplomacyData}
+          alliances={currentTimelapseRankingAlliances}
+          prevAlliances={prevTimelapseRankingAlliances}
+          hasAllianceData={hasTimelapseAllianceData}
           frameEvents={timelapseFrameEvents}
           cumulativeEvents={timelapseCumulativeEvents}
           onSeekToEvent={handleSeekToTimelapseEvent}
