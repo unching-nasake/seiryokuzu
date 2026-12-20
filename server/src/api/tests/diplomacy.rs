@@ -4994,3 +4994,307 @@ async fn protectorate_release_rejects_reversed_role_then_allows_independence_war
     .unwrap();
     assert_eq!(war_att, Some(1));
 }
+
+#[tokio::test]
+async fn ended_protectorate_creates_no_new_war_or_wait_when_attacker_ally_joins() {
+    let setup = |with_suzerain_alliance: bool, with_truce_between_a_and_s: bool| async move {
+        let state = Arc::new(AppState::new(
+            test_config(),
+            init_memory_db().await.unwrap(),
+            Board::from_terrain(100, 100, &vec![1; 10000]),
+            MapGenParams::default_with_seed(1),
+            1,
+        ));
+        *state.phase_override.write() = Some(SeasonPhase::Active);
+        state.game_rules.write().protectorate_rejoin_cooldown_ticks = 0;
+        let now = crate::db::now_rfc3339();
+
+        // 1: 攻撃側A, 2: 攻撃側同盟国B, 3: 保護国P, 4: 宗主国S, 5: 宗主同盟国C(任意)
+        for (fid, name, color) in [
+            (1, "攻撃A", 1),
+            (2, "同盟B", 2),
+            (3, "保護P", 3),
+            (4, "宗主S", 4),
+            (5, "宗主同盟C", 5),
+        ] {
+            let uid = insert_test_user(&state.pool, &format!("ep_{fid}"), &format!("tok_ep_{fid}")).await;
+            sqlx::query(
+                "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(?,1,?,?,?,?)",
+            )
+            .bind(fid)
+            .bind(name)
+            .bind(color)
+            .bind(uid)
+            .bind(&now)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE users SET faction_id=? WHERE id=?")
+                .bind(fid)
+                .bind(uid)
+                .execute(&state.pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO faction_members(faction_id,user_id,is_vice_leader,joined_at) VALUES(?,?,0,?)",
+            )
+            .bind(fid)
+            .bind(uid)
+            .bind(&now)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+        // 攻撃側同盟: A(1), B(2)
+        let att_aid: i64 = sqlx::query_scalar(
+            "INSERT INTO alliances(season_id,name,color_id) VALUES(1,'攻撃同盟',10) RETURNING id",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,?,1,1),(1,?,2,0)",
+        )
+        .bind(att_aid)
+        .bind(att_aid)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        if with_suzerain_alliance {
+            let suz_aid: i64 = sqlx::query_scalar(
+                "INSERT INTO alliances(season_id,name,color_id) VALUES(1,'宗主同盟',11) RETURNING id",
+            )
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,?,4,1),(1,?,5,0)",
+            )
+            .bind(suz_aid)
+            .bind(suz_aid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+
+        let rel_id: i64 = sqlx::query_scalar(
+            "INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at)
+             VALUES(1,4,3,?) RETURNING id",
+        )
+        .bind(&now)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+
+        if with_truce_between_a_and_s {
+            sqlx::query(
+                "INSERT INTO diplomacy_truces(season_id,faction_a,faction_b,remaining_ticks,started_at)
+                 VALUES(1,1,4,5,?)",
+            )
+            .bind(&now)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+
+        let mut conn = state.pool.acquire().await.unwrap();
+        let war_id = crate::db::wars::declare_at_tick(&mut conn, 1, 1, 3, &now, 1)
+            .await
+            .unwrap();
+        drop(conn);
+        (state, rel_id, war_id, now)
+    };
+
+    let addr: SocketAddr = "127.0.0.1:4205".parse().unwrap();
+
+    // ケース1: AがPを攻撃(SはAと不可侵) → 保護解除 → Bが参戦
+    // 宗主国Sが同盟加盟中でも、終了した旧保護関係だけを理由に新規交戦・待機は作らない。
+    for with_suz_alliance in [false, true] {
+        let (state, rel_id, war_id, now) = setup(with_suz_alliance, true).await;
+
+        // 解除前は S が待機中、B のプレビューに S も含まれる
+        let wait_before: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM war_wait WHERE war_id=? AND attacker=1 AND defender=4",
+        )
+        .bind(war_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(wait_before, 1);
+
+        let mut conn = state.pool.acquire().await.unwrap();
+        let (imm_before, wait_before_vec) =
+            crate::db::wars::preview_join_opponents(&mut conn, 1, war_id, 2)
+                .await
+                .unwrap();
+        assert_eq!(imm_before, vec![3, 4]);
+        assert!(wait_before_vec.is_empty());
+        drop(conn);
+
+        // S が P を平和的に保護解除
+        assert_eq!(
+            change_protectorate(
+                ConnectInfo(addr),
+                State(state.clone()),
+                auth_headers("tok_ep_4"),
+                Json(ProtectorateAction::Release {
+                    target_faction_id: 3,
+                    protectorate_id: rel_id,
+                    role: "suzerain".into(),
+                }),
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+
+        // 旧宗主国Sの war_members 履歴は維持され、protectorate_active は 0、war_wait は削除される
+        let (hist_pr, active): (Option<i64>, i64) = sqlx::query_as(
+            "SELECT protectorate_id, protectorate_active FROM war_roster WHERE war_id=? AND fid=4",
+        )
+        .bind(war_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(hist_pr, Some(rel_id));
+        assert_eq!(active, 0);
+        let wait_after: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM war_wait WHERE war_id=? AND attacker=1 AND defender=4",
+        )
+        .bind(war_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(wait_after, 0);
+
+        // B の途中参戦プレビューには保護国 P(3) だけが含まれ、旧宗主国 S(4) は含まれない
+        let mut conn = state.pool.acquire().await.unwrap();
+        let (imm_after, wait_after_vec) =
+            crate::db::wars::preview_join_opponents(&mut conn, 1, war_id, 2)
+                .await
+                .unwrap();
+        assert_eq!(imm_after, vec![3]);
+        assert!(wait_after_vec.is_empty());
+
+        // B が参戦 → (2, 3) のみ作成され、(2, 4) は交戦にも待機にもならない
+        assert!(crate::db::wars::join_invited_at_tick(&mut conn, 1, war_id, 2, &now, 2)
+            .await
+            .unwrap());
+        let resumed = crate::db::wars::resume_at_tick(&mut conn, 1, 1, 4, 6)
+            .await
+            .unwrap();
+        assert!(!resumed);
+        drop(conn);
+
+        let b_s_war: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM diplomacy_wars WHERE season_id=1 AND faction_a=2 AND faction_b=4",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        let b_p_war: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM diplomacy_wars WHERE season_id=1 AND faction_a=2 AND faction_b=3",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        let a_s_war: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM diplomacy_wars WHERE season_id=1 AND faction_a=1 AND faction_b=4",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(b_p_war, 1);
+        assert_eq!(b_s_war, 0);
+        assert_eq!(a_s_war, 0);
+
+        // B と S に不可侵がある場合も待機対象にならない
+        let wait_b_s: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM war_wait WHERE war_id=? AND defender=4",
+        )
+        .bind(war_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(wait_b_s, 0);
+    }
+
+    // 対照1: 保護継続中は B の参戦で (2, 3) と (2, 4) の両方が開戦し、不可侵満了でも (1, 4) が開戦する
+    {
+        let (state, _rel_id, war_id, now) = setup(false, true).await;
+        let mut conn = state.pool.acquire().await.unwrap();
+        let (imm, _) = crate::db::wars::preview_join_opponents(&mut conn, 1, war_id, 2)
+            .await
+            .unwrap();
+        assert_eq!(imm, vec![3, 4]);
+        assert!(crate::db::wars::join_invited_at_tick(&mut conn, 1, war_id, 2, &now, 2)
+            .await
+            .unwrap());
+        assert!(crate::db::wars::resume_at_tick(&mut conn, 1, 1, 4, 6)
+            .await
+            .unwrap());
+        drop(conn);
+        let pairs: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT faction_a, faction_b FROM diplomacy_wars WHERE season_id=1 ORDER BY faction_a, faction_b",
+        )
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(pairs, vec![(1, 3), (1, 4), (2, 3), (2, 4)]);
+    }
+
+    // 対照2: 解除前に確定済みの交戦 (1, 4) は解除後も維持され、解除後の B 参戦では新規 (2, 4) は作られない
+    {
+        let (state, rel_id, war_id, now) = setup(true, false).await;
+        assert_eq!(
+            change_protectorate(
+                ConnectInfo(addr),
+                State(state.clone()),
+                auth_headers("tok_ep_4"),
+                Json(ProtectorateAction::Release {
+                    target_faction_id: 3,
+                    protectorate_id: rel_id,
+                    role: "suzerain".into(),
+                }),
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        let mut conn = state.pool.acquire().await.unwrap();
+        let (imm, _) = crate::db::wars::preview_join_opponents(&mut conn, 1, war_id, 2)
+            .await
+            .unwrap();
+        assert_eq!(imm, vec![3]);
+        assert!(crate::db::wars::join_invited_at_tick(&mut conn, 1, war_id, 2, &now, 2)
+            .await
+            .unwrap());
+        drop(conn);
+        let pairs: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT faction_a, faction_b FROM diplomacy_wars WHERE season_id=1 ORDER BY faction_a, faction_b",
+        )
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(pairs, vec![(1, 3), (1, 4), (2, 3)]);
+    }
+
+    // 対照3: P が消滅して旧宗主国 S のみが残った場合、関係終了後は B の参戦資格 (has_invitation) は false
+    {
+        let (state, rel_id, war_id, _now) = setup(false, true).await;
+        sqlx::query("DELETE FROM protectorates WHERE id=?")
+            .bind(rel_id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM factions WHERE id=3")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        let mut conn = state.pool.acquire().await.unwrap();
+        assert!(!crate::db::wars::has_invitation(&mut *conn, 1, 2, Some(war_id), None)
+            .await
+            .unwrap());
+    }
+}

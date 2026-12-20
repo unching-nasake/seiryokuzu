@@ -141,6 +141,7 @@ pub async fn preview_join_opponents(
          JOIN campaigns c ON c.id=d.war_id
          WHERE me.war_id=?1 AND me.fid=?3 AND c.season_id=?2
            AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
+           AND (d.protectorate_id IS NULL OR d.protectorate_active)
            AND NOT EXISTS(SELECT 1 FROM diplomacy_truces t
                           WHERE t.season_id=?2 AND t.faction_a=min(?3,d.fid) AND t.faction_b=max(?3,d.fid)
                             AND t.remaining_ticks>0)
@@ -161,7 +162,8 @@ pub async fn preview_join_opponents(
          JOIN diplomacy_truces t ON t.season_id=?2 AND t.faction_a=min(?3,d.fid) AND t.faction_b=max(?3,d.fid)
            AND t.remaining_ticks>0
          WHERE me.war_id=?1 AND me.fid=?3 AND c.season_id=?2
-           AND d.joined=1 AND d.alive AND (d.alliance_id IS NOT NULL OR d.protectorate_active)
+           AND d.joined=1 AND d.alive
+           AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
          ORDER BY d.fid",
     )
     .bind(war)
@@ -400,10 +402,13 @@ pub async fn has_invitation<'e>(
          WHERE (?1 IS NULL OR a.war_id=?1) AND a.fid=?2 AND c.season_id=?3
            AND NOT a.joined AND a.alliance_id IS NOT NULL
            AND EXISTS(SELECT 1 FROM war_roster d WHERE d.war_id=a.war_id AND d.attacking!=a.attacking
-             AND d.joined=1 AND d.alive AND d.representative IS NOT NULL AND (?4 IS NULL OR d.fid=?4))
+             AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
+             AND (d.protectorate_id IS NULL OR d.protectorate_active)
+             AND (?4 IS NULL OR d.fid=?4))
            AND NOT EXISTS(
              SELECT 1 FROM war_roster d JOIN alliance_members m ON m.faction_id=d.fid AND m.season_id=?3
              WHERE d.war_id=a.war_id AND d.attacking!=a.attacking AND d.joined=1 AND d.representative IS NOT NULL
+               AND (d.protectorate_id IS NULL OR d.protectorate_active)
                AND m.alliance_id=a.alliance_id))",
     )
     .bind(war).bind(fid).bind(season).bind(target).fetch_one(db).await
@@ -433,6 +438,7 @@ async fn join(
          FROM war_roster d
          JOIN campaigns c ON c.id=d.war_id
          WHERE d.war_id=?1 AND d.attacking!=?4 AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
+           AND (d.protectorate_id IS NULL OR d.protectorate_active)
            AND NOT EXISTS(
                SELECT 1 FROM diplomacy_truces t
                WHERE t.season_id=c.season_id AND t.faction_a=min(?2,d.fid) AND t.faction_b=max(?2,d.fid)
@@ -457,7 +463,7 @@ async fn join(
              JOIN diplomacy_truces t ON t.season_id=c.season_id
                AND t.faction_a=min(?2,d.fid) AND t.faction_b=max(?2,d.fid)
              WHERE d.war_id=?1 AND d.attacking!=?3 AND d.joined=1 AND d.alive
-               AND (d.alliance_id IS NOT NULL OR d.protectorate_active)",
+               AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)",
         )
         .bind(war)
         .bind(joiner)
@@ -513,7 +519,7 @@ pub async fn resume_at_tick(
         let n=sqlx::query("INSERT OR IGNORE INTO diplomacy_wars(season_id,faction_a,faction_b,attacker_faction_id,started_at,war_id)
             SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM war_roster d JOIN war_roster x ON x.war_id=d.war_id
             WHERE d.war_id=?6 AND d.fid IN (?2,?3) AND d.attacking=0 AND d.alive
-              AND (d.alliance_id IS NOT NULL OR d.protectorate_active)
+              AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
               AND x.fid=?4 AND x.alive AND x.joined
               AND NOT EXISTS(SELECT 1 FROM alliance_members WHERE alliance_id=d.alliance_id AND faction_id=x.fid)
               AND EXISTS(SELECT 1 FROM diplomacy_wars WHERE war_id=?6 AND attacker_faction_id=x.fid))")
