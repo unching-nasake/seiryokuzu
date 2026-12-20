@@ -1061,10 +1061,53 @@ async fn migrate_v17_bulk_backfills_mixed_same_timestamp_thousands_and_preserves
 #[tokio::test]
 async fn migrate_v18_adds_timelapse_alliances_table_and_pending_column() {
     let pool = init_memory_db().await.unwrap();
+    // 履歴テーブルと alliances_json 列の両方がない実 v18 相当の構造を構築し、既存の未確定撮影を残す
     sqlx::query("DROP TABLE IF EXISTS timelapse_alliances")
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query("DROP TABLE IF EXISTS timelapse_pending_captures")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        r#"
+        CREATE TABLE timelapse_pending_captures (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            season_id INTEGER NOT NULL,
+            map_generation INTEGER NOT NULL,
+            capture_seq INTEGER NOT NULL,
+            tick_number INTEGER NOT NULL,
+            board_width INTEGER NOT NULL,
+            board_height INTEGER NOT NULL,
+            snapshot_gz BLOB NOT NULL,
+            faction_names_json TEXT NOT NULL,
+            faction_colors_json TEXT NOT NULL DEFAULT '[]',
+            max_layers INTEGER NOT NULL DEFAULT 10,
+            assimilation_required_ticks INTEGER NOT NULL DEFAULT 10,
+            created_at TEXT NOT NULL
+        )
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE INDEX idx_timelapse_pending_captures_order ON timelapse_pending_captures (season_id, capture_seq, id)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"
+        INSERT INTO timelapse_pending_captures
+            (season_id, map_generation, capture_seq, tick_number, board_width, board_height, snapshot_gz, faction_names_json, faction_colors_json, max_layers, assimilation_required_ticks, created_at)
+        VALUES (1, 7, 1, 5, 10, 10, X'1f8b0800', '[[1,"旧勢力"]]', '[[1,3]]', 12, 8, '2026-12-20T00:00:00Z')
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query("PRAGMA user_version = 18")
         .execute(&pool)
         .await
@@ -1093,4 +1136,44 @@ async fn migrate_v18_adds_timelapse_alliances_table_and_pending_column() {
     .await
     .unwrap();
     assert!(has_col);
+
+    // 既存の未確定撮影が失われず、alliances_json はデフォルト '[]' で補完されること
+    let row: (i64, i64, String, String, String, i64, i64) = sqlx::query_as(
+        "SELECT capture_seq, tick_number, faction_names_json, faction_colors_json, alliances_json, max_layers, assimilation_required_ticks
+         FROM timelapse_pending_captures WHERE season_id = 1 AND capture_seq = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        row,
+        (
+            1,
+            5,
+            "[[1,\"旧勢力\"]]".to_string(),
+            "[[1,3]]".to_string(),
+            "[]".to_string(),
+            12,
+            8,
+        )
+    );
+
+    // 移行後も同盟情報付きで新規の未確定撮影を保存できること
+    sqlx::query(
+        r#"
+        INSERT INTO timelapse_pending_captures
+            (season_id, map_generation, capture_seq, tick_number, board_width, board_height, snapshot_gz, faction_names_json, faction_colors_json, alliances_json, max_layers, assimilation_required_ticks, created_at)
+        VALUES (1, 7, 2, 6, 10, 10, X'1f8b0800', '[[1,"新勢力"]]', '[[1,4]]', '[{"id":1,"name":"北盟","color_id":3,"members":[1]}]', 12, 8, '2026-12-20T00:01:00Z')
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let new_alliances: String = sqlx::query_scalar(
+        "SELECT alliances_json FROM timelapse_pending_captures WHERE season_id = 1 AND capture_seq = 2",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(new_alliances.contains("北盟"));
 }
