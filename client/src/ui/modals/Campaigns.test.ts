@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { hasJoinInvitation, pendingDiplomacy, resolveSupport } from '../../shared/diplomacy';
+import { campaignStats, warCount, hasJoinInvitation, pendingDiplomacy, resolveSupport } from '../../shared/diplomacy';
 import type { Campaign, DiplomacyState } from '../../shared/protocol';
-import { buildCampaignJoinConfirmMessage, campaignSideMembers, campaignTitle, splitCampaignMembers } from './Campaigns';
+import { buildCampaignJoinConfirmMessage, campaignSideMembers, campaignTitle, splitCampaignMembers, worldCampaigns } from './Campaigns';
 
 it('防衛側のみ被侵略国を先頭に移し、元の名簿と他の並び順を保つ', () => {
   const members = [1, 2, 3, 4].map(id => ({ id, attacking: Number(id === 2) }));
@@ -31,6 +31,32 @@ it('開戦時の名称を使い、実際の同盟参戦と最大規模に応じ�
   const big = { ...e, attack_alliance: 1, defense_alliance: 1, peak: 6 };
   expect(campaignTitle(c, big).title).toBe('第2次甲盟対乙盟大戦');
   expect(campaignTitle(c, { ...big, world: 1 }).title).toBe('第1次世界大戦');
+});
+
+it('統合戦争を1件として数え、終了した子戦争の戦績と開戦情報を残す', () => {
+  const child = (id: number, target: number): Campaign => ({
+    id, parent_id: 1, attacker: 1, defender: target, started_at: '2026-01-0' + id,
+    attack_name: null, defense_name: null, offers: [], waiting: [],
+    members: [1, target].map(fid => ({ id: fid, name: '国' + fid, alive: 1, joined: 1, leader: fid,
+      attacking: Number(fid === 1), alliance_id: null, captured: fid === 1 ? id : 0, lost: fid === 1 ? 0 : id })),
+  });
+  const first = child(1, 2), second = child(2, 3), third = child(3, 4);
+  second.group_info = { archived: [first], attack_name: null, defense_name: '北方連合', history: [] };
+  const live = [third, second];
+  const wars = live.map(c => ({ war_id: c.id, faction_a: 1, faction_b: c.defender,
+    faction_a_captures: 10, started_at: c.started_at }));
+  expect(warCount(wars, live)).toBe(1);
+  const cards = worldCampaigns(live);
+  expect(cards).toHaveLength(1);
+  const { campaign, sources } = cards[0];
+  expect(sources.map(c => c.defender)).toEqual([2, 3, 4]);
+  expect(campaign.started_at).toBe(first.started_at);
+  expect(campaign.members).toHaveLength(4);
+  const stats = campaignStats(campaign, wars.map(w => ({ ...w, war_id: campaign.id })));
+  expect(stats.attack).toBe(26);
+  expect(stats.roster.get(1)?.enemies).toEqual([4, 3]);
+  expect(second.members[0].captured).toBe(2);
+  expect(second.id).toBe(2);
 });
 
 describe('buildCampaignJoinConfirmMessage', () => {

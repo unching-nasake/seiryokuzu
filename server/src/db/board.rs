@@ -445,6 +445,7 @@ pub async fn reset_season_entities_in_tx(
         ("war_wait", "参戦待機"),
         ("war_offers", "一括停戦提案"),
         ("war_members", "参戦勢力"),
+        ("campaign_groups", "統合戦争"),
         ("campaign_history", "戦争の変遷"),
         ("campaigns", "参戦記録"),
         ("ceasefire_proposals", "停戦提案"),

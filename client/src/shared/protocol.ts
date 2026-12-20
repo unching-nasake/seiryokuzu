@@ -858,6 +858,13 @@ export interface CampaignEvent {
   world: number;
 }
 export interface Campaign {
+  parent_id?: number | null;
+  group_info?: {
+    attack_name: string | null;
+    defense_name: string | null;
+    history: CampaignEvent[];
+    archived: Campaign[];
+  } | null;
   history?: CampaignEvent[];
   id: number;
   attacker: number;

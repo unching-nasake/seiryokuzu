@@ -2,6 +2,48 @@ use super::super::schema::{create_schema, SCHEMA_VERSION};
 use super::super::{init_memory_db, load_game_rules};
 
 #[tokio::test]
+async fn migrate_v19_groups_parallel_wars_without_changing_diplomacy() {
+    use super::super::wars;
+    let pool = init_memory_db().await.unwrap();
+    let mut db = pool.acquire().await.unwrap();
+    sqlx::query("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+        VALUES(1,1,'A',1,1,'2026'),(2,1,'B',2,2,'2026'),(3,1,'C',3,3,'2026'),(4,1,'D',4,4,'2026')")
+        .execute(&mut *db).await.unwrap();
+    let first = wars::declare(&mut db, 1, 1, 2, "2026").await.unwrap();
+    let second = wars::declare(&mut db, 1, 1, 3, "2027").await.unwrap();
+    wars::declare(&mut db, 1, 4, 1, "2028").await.unwrap();
+    drop(db);
+    for sql in [
+        "INSERT INTO alliances VALUES(1,1,'BC',1)",
+        "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,2),(1,1,3),(1,1,4)",
+        "UPDATE diplomacy_wars SET faction_a_captures=7 WHERE faction_b=2",
+        "DROP TRIGGER archive_group_member", "DROP VIEW campaign_events",
+        "DROP TABLE campaign_groups", "PRAGMA user_version=19",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    let groups = wars::list(&pool, 1).await.unwrap();
+    assert_eq!(groups.len(), 3);
+    assert!(groups[0]["parent_id"].is_null());
+    assert_eq!(groups[1]["parent_id"], first);
+    assert_eq!(groups[2]["group_info"]["history"][0]["peak"], 3);
+    assert_eq!(groups[2]["group_info"]["defense_name"], "BC");
+    sqlx::query("DELETE FROM alliance_members").execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM diplomacy_wars WHERE war_id=?").bind(first).execute(&pool).await.unwrap();
+    let groups = wars::list(&pool, 1).await.unwrap();
+    assert_eq!(groups[1]["id"], second);
+    assert_eq!(groups[1]["parent_id"], first);
+    let archived = &groups[1]["group_info"]["archived"][0];
+    assert_eq!(archived["id"], first);
+    assert_eq!(archived["members"][0]["captured"], 7);
+    sqlx::query("DELETE FROM diplomacy_wars").execute(&pool).await.unwrap();
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM campaign_groups").fetch_one(&pool).await.unwrap();
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
 async fn migrate_v18_records_active_campaign_once_and_numbers_reverse_rematch() {
     use super::super::wars;
     let pool = init_memory_db().await.unwrap();

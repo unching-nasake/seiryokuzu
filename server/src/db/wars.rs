@@ -174,7 +174,29 @@ pub async fn declare(
             WHERE f.season_id=?4 AND (f.id=?3 OR m.alliance_id=(SELECT alliance_id FROM alliance_members WHERE season_id=?4 AND faction_id=?3))")
             .bind(war).bind(attack).bind(fid).bind(season).execute(&mut *db).await?;
     }
-    join(db, war, attacker, now).await?;
+    if join(db, war, attacker, now).await? > 0 {
+        // 同盟結成後に二つ目の戦線が開かれた場合も同じ親にまとめる。
+        // 今回の名簿内に既存の宣戦国・被侵略国が揃う場合だけ統合を調べる。
+        let related = sqlx::query_scalar::<_, i64>(
+            "SELECT m.alliance_id FROM war_members a
+             JOIN war_members d ON d.war_id=a.war_id AND NOT d.attacking
+             JOIN alliance_members m ON m.id IN (a.seat,d.seat)
+             JOIN war_members prior ON prior.fid=a.fid AND prior.war_id<>a.war_id
+             JOIN campaigns c ON c.id=prior.war_id AND c.origin=a.fid AND c.target=d.fid
+             WHERE a.war_id=? AND a.attacking AND c.season_id=? LIMIT 1",
+        ).bind(war).bind(season).fetch_optional(&mut *db).await?;
+        if let Some(id) = related {
+            merge_related(db, season, Some(now), Some(id)).await?;
+            let grouped: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM campaign_groups WHERE war_id=?)",
+            ).bind(war).fetch_one(&mut *db).await?;
+            if grouped {
+                // 開戦時点で親に含まれるため、独立した再戦・世界大戦として採番しない。
+                return Ok(war);
+            }
+        }
+        record_expansion(db, war, Some(now), None).await?;
+    }
     Ok(war)
 }
 
@@ -187,7 +209,11 @@ pub async fn join_invited(
 ) -> Result<bool, sqlx::Error> {
     // 宣戦国の脱退後も、開戦時から在籍する勢力には未使用の参戦権が残る。
     let eligible = has_invitation(&mut *db, season, fid, Some(war), None).await?;
-    Ok(eligible && join(db, war, fid, now).await? > 0)
+    if !eligible || join(db, war, fid, now).await? == 0 {
+        return Ok(false);
+    }
+    record_participation(db, war, now, fid).await?;
+    Ok(true)
 }
 
 // 参戦操作と盤面の宣戦判定で同じ資格条件を使う。
@@ -239,7 +265,6 @@ async fn join(
         sqlx::query("UPDATE factions SET protection_remaining_ticks=0 WHERE protection_remaining_ticks>0 AND id IN
              (SELECT faction_a FROM diplomacy_wars WHERE war_id=?1 UNION SELECT faction_b FROM diplomacy_wars WHERE war_id=?1)")
             .bind(war).execute(&mut *db).await?;
-        record_expansion(db, war, Some(now), Some(attacker)).await?;
         sqlx::query("DELETE FROM war_offers WHERE war_id=?")
             .bind(war)
             .execute(&mut *db)
@@ -281,7 +306,7 @@ pub async fn resume(
                 "SELECT count(*) FROM diplomacy_wars WHERE war_id=?1 AND ?2 IN (faction_a,faction_b)",
             ).bind(war).bind(defender).fetch_one(&mut *db).await?;
             if pairs == 1 {
-                record_expansion(db, war, Some(&now), Some(defender)).await?;
+                record_participation(db, war, &now, defender).await?;
             }
             // 再開ペアが実際に現同盟同士の一括停戦対象と代表を変える場合だけ該当提案を失効させる
             sqlx::query(
@@ -331,19 +356,27 @@ pub(super) async fn record_expansion(
         "SELECT attack_key,defense_key,round,peak,world FROM campaign_history
          WHERE war_id=? ORDER BY id DESC LIMIT 1",
     ).bind(war).fetch_optional(&mut *db).await?;
-    let (old_a, old_d, mut round, peak, mut world) = previous.unwrap_or((origin,target,0,0,0));
+    let (old_a, old_d, round, peak, world) = previous.unwrap_or((origin,target,0,0,0));
     let side = |old: i64, count: i64, alliance: Option<i64>| {
         if old > 0 && count > 1 { alliance.map_or(old, |id| -id) } else { old }
     };
     let a = side(old_a, attackers, attack_alliance);
     let d = side(old_d, defenders, defense_alliance);
-    if round == 0 || (a,d) != (old_a,old_d) {
+    let round = if (a,d) == (old_a,old_d) { round } else { 0 };
+    save_event(db, season, war, at, entrant.filter(|_| previous.is_some()),
+        (a,d), (round,peak,world), attackers + defenders).await
+}
+
+async fn save_event(
+    db: &mut SqliteConnection, season: i64, war: i64, at: Option<&str>, entrant: Option<i64>,
+    (a,d): (i64,i64), (mut round,peak,mut world): (i64,i64,i64), active: i64,
+) -> Result<(), sqlx::Error> {
+    if round == 0 {
         round = sqlx::query_scalar(
             "SELECT coalesce(max(round),0)+1 FROM campaign_history WHERE season_id=?
              AND min(attack_key,defense_key)=? AND max(attack_key,defense_key)=?",
         ).bind(season).bind(a.min(d)).bind(a.max(d)).fetch_one(&mut *db).await?;
     }
-    let active = attackers + defenders;
     if world == 0 && active >= 6 {
         world = sqlx::query_scalar(
             "SELECT CASE WHEN 2*?2 >= (SELECT count(*) FROM factions WHERE season_id=?1 AND NOT is_extinct)
@@ -353,9 +386,24 @@ pub(super) async fn record_expansion(
     sqlx::query(
         "INSERT INTO campaign_history(season_id,war_id,at,entrant,attack_key,defense_key,round,peak,world)
          VALUES(?,?,?,?,?,?,?,?,?)",
-    ).bind(season).bind(war).bind(at).bind(entrant.filter(|_| previous.is_some()))
+    ).bind(season).bind(war).bind(at).bind(entrant)
         .bind(a).bind(d).bind(round).bind(peak.max(active)).bind(world).execute(db).await?;
     Ok(())
+}
+
+mod groups;
+pub(crate) use groups::merge_related;
+
+async fn record_participation(
+    db: &mut SqliteConnection, war: i64, now: &str, entrant: i64,
+) -> Result<(), sqlx::Error> {
+    let parent = sqlx::query_scalar::<_, i64>("SELECT parent FROM campaign_groups WHERE war_id=?")
+        .bind(war).fetch_optional(&mut *db).await?;
+    if let Some(parent) = parent {
+        groups::record(db, parent, Some(now), Some(entrant), None).await
+    } else {
+        record_expansion(db, war, Some(now), Some(entrant)).await
+    }
 }
 
 pub async fn list<'e>(
@@ -365,10 +413,16 @@ pub async fn list<'e>(
     let rows=sqlx::query_scalar::<_,String>("SELECT json_object(
         'id',c.id,'attacker',c.origin,'defender',c.target,'started_at',c.started_at,
         'attack_name',c.attack_name,'defense_name',c.defense_name,
-        'history',(SELECT json_group_array(json_object(
-          'at',h.at,'entrant',h.entrant,'attack_alliance',h.attack_key<0,'defense_alliance',h.defense_key<0,
-          'round',h.round,'peak',h.peak,'world',h.world))
-          FROM (SELECT * FROM campaign_history WHERE war_id=c.id ORDER BY id) h),
+        'history',(SELECT json_group_array(json(event)) FROM
+            (SELECT event FROM campaign_events WHERE war_id=c.id ORDER BY id)),
+        'parent_id',g.parent,
+        'group_info',CASE WHEN c.id=(SELECT min(war_id) FROM campaign_groups
+            WHERE parent=g.parent AND archived IS NULL) THEN json_object(
+          'attack_name',g.attack_name,'defense_name',g.defense_name,
+          'history',(SELECT json_group_array(json(event)) FROM
+             (SELECT event FROM campaign_events WHERE war_id=-g.parent ORDER BY id)),
+          'archived',(SELECT json_group_array(json(archived)) FROM campaign_groups
+             WHERE parent=g.parent AND archived IS NOT NULL)) END,
         'members',(SELECT json_group_array(json_object('id',fid,'name',name,
           'current_name',COALESCE((SELECT f.name FROM factions f WHERE f.season_id=c.season_id AND f.id=war_roster.fid),name),
           'alliance_id',alliance_id,
@@ -379,7 +433,8 @@ pub async fn list<'e>(
           WHERE war_id=c.id AND EXISTS(SELECT 1 FROM war_joint WHERE war_id=c.id)),
         'offers',(SELECT json_group_array(json_object('id',war_offers.id,'from',sender,'to',recipient,
           'expires_in',expires_tick-ticks,'effective_in',effective_tick-ticks)) FROM war_offers CROSS JOIN membership_clock WHERE war_id=c.id))
-        FROM campaigns c WHERE c.season_id=? AND (attack_name IS NOT NULL OR defense_name IS NOT NULL
+        FROM campaigns c LEFT JOIN campaign_groups g ON g.war_id=c.id
+          WHERE c.season_id=? AND (g.parent IS NOT NULL OR c.attack_name IS NOT NULL OR c.defense_name IS NOT NULL
           OR EXISTS(SELECT 1 FROM campaign_history WHERE war_id=c.id)) ORDER BY c.id DESC")
         .bind(season).fetch_all(exec).await?;
     rows.into_iter()

@@ -196,8 +196,9 @@ export function supportedDistance(fid: number, allies: readonly number[] | undef
   return best;
 }
 
-export function warCount(wars: WarEntry[]) {
-  return new Set(wars.map(w => w.war_id ?? w)).size;
+export function warCount(wars: WarEntry[], campaigns: Campaign[] = []) {
+  const parents = new Map(campaigns.map(c => [c.id, c.parent_id]));
+  return new Set(wars.map(w => w.war_id == null ? w : parents.get(w.war_id) ?? w.war_id)).size;
 }
 
 export function ceasefireTiming(offer: CeasefireTiming) {

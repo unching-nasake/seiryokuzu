@@ -239,7 +239,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     }>
   >([]);
 
-  const activeWarCount = useMemo(() => warCount(diplomacy.wars), [diplomacy.wars]);
+  const activeWarCount = useMemo(() => warCount(diplomacy.wars, diplomacy.campaigns), [diplomacy.wars, diplomacy.campaigns]);
   const myWarSet = useMemo(() => {
     const set = new Set<number>();
     const myFid = user?.faction_id ?? 0;

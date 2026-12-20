@@ -104,6 +104,14 @@ async fn validate_existing_db_structure(
     if version >= 19 && !existing_objects.contains(&("table".to_string(), "campaign_history".to_string())) {
         missing.push("table:campaign_history".to_string());
     }
+    if version >= 20 {
+        for (kind, name) in [("table", "campaign_groups"), ("trigger", "archive_group_member"),
+                            ("view", "campaign_events")] {
+            if !existing_objects.contains(&(kind.to_string(), name.to_string())) {
+                missing.push(format!("{kind}:{name}"));
+            }
+        }
+    }
     if !missing.is_empty() {
         return Err(sqlx::Error::Protocol(format!(
             "DBの必須構造が不足しています (user_version={version}, missing={})。SEIRYOKUZU_DB_PATH に正常なDBまたは新規DBのパスを指定してください",
@@ -289,6 +297,7 @@ const PERSISTENT_DATA_TABLES: &[&str] = &[
     "alliance_invites",
     "alliance_cooldowns",
     "campaigns",
+    "campaign_groups",
     "campaign_history",
     "war_members",
     "war_wait",
@@ -423,7 +432,7 @@ const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offer
          END";
 
 // 従来の未採番DBは user_version = 0。
-pub(super) const SCHEMA_VERSION: i64 = 19;
+pub(super) const SCHEMA_VERSION: i64 = 20;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -815,6 +824,41 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         ).fetch_all(&mut *conn).await?;
         for war in wars {
             super::wars::record_expansion(conn, war, None, None).await?;
+        }
+    }
+    if version < 20 {
+        for sql in [
+            "CREATE TABLE IF NOT EXISTS campaign_groups(
+                war_id INTEGER PRIMARY KEY, season_id INTEGER NOT NULL, parent INTEGER NOT NULL,
+                attack_name TEXT, defense_name TEXT, archived TEXT)",
+            "CREATE INDEX IF NOT EXISTS idx_campaign_parent ON campaign_groups(parent,war_id)",
+            "CREATE VIEW IF NOT EXISTS campaign_events AS SELECT war_id, id, json_object(
+               'at',at,'entrant',entrant,'attack_alliance',attack_key<0,'defense_alliance',defense_key<0,
+               'round',round,'peak',peak,'world',world) AS event FROM campaign_history",
+            // 最終ペアの戦績加算後、clear_campaign が名簿を削除する前に保存する。
+            "CREATE TRIGGER IF NOT EXISTS archive_group_member BEFORE DELETE ON campaigns
+             WHEN EXISTS(SELECT 1 FROM campaign_groups WHERE war_id=OLD.id) BEGIN
+               UPDATE campaign_groups SET archived=json_object(
+                 'id',OLD.id,'attacker',OLD.origin,'defender',OLD.target,'started_at',OLD.started_at,
+                 'attack_name',OLD.attack_name,'defense_name',OLD.defense_name,
+                 'history',(SELECT json_group_array(json(event)) FROM
+                            (SELECT event FROM campaign_events WHERE war_id=OLD.id ORDER BY id)),
+                 'members',(SELECT json_group_array(json_object(
+                    'id',fid,'name',name,'attacking',attacking,'joined',joined,'alive',alive,
+                    'leader',fid,'alliance_id',NULL,'captured',captured,'lost',lost))
+                    FROM war_roster WHERE war_id=OLD.id AND joined),
+                 'waiting',json_array(),'offers',json_array())
+               WHERE war_id=OLD.id;
+               DELETE FROM campaign_groups WHERE parent=(SELECT parent FROM campaign_groups WHERE war_id=OLD.id)
+                 AND NOT EXISTS(SELECT 1 FROM campaign_groups g WHERE g.parent=campaign_groups.parent AND g.archived IS NULL);
+             END",
+        ] {
+            sqlx::query(sql).execute(&mut *conn).await?;
+        }
+        let seasons = sqlx::query_scalar::<_, i64>("SELECT DISTINCT season_id FROM campaigns")
+            .fetch_all(&mut *conn).await?;
+        for season in seasons {
+            super::wars::merge_related(conn, season, None, None).await?;
         }
     }
     if version < SCHEMA_VERSION {

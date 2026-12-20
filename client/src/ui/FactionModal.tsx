@@ -558,7 +558,7 @@ export function FactionModal({
                 </div>
                 {myWars.length > 0 && (
                   <div style={{ fontSize: '12px', color: '#fcd34d', marginBottom: '6px' }}>
-                    ※ 現在 {warCount(myWars)} 件の戦争中です。解散すると全領土が空き地に戻り、戦争状態も終了します。
+                    ※ 現在 {warCount(myWars, diplomacy.campaigns)} 件の戦争中です。解散すると全領土が空き地に戻り、戦争状態も終了します。
                   </div>
                 )}
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
