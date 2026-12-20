@@ -402,23 +402,41 @@ pub(in crate::api) async fn dissolve_and_sync(
     ).bind(faction_id).fetch_all(&mut *tx).await
         .map_err(|e| api_internal_err("解散勢力参加申請者取得失敗", e))?;
     resync.extend(applicants.into_iter().filter(|&uid| Some(uid) != deleted));
-    crate::db::dissolve_faction_in_tx_at_tick(&mut tx, season_id, faction_id, i64::from(state.current_tick_number())).await
+    let ev_tick = i64::from(state.current_tick_number());
+    crate::db::dissolve_faction_in_tx_at_tick(&mut tx, season_id, faction_id, ev_tick).await
         .map_err(|e| api_internal_err("勢力解散処理失敗", e))?;
-    let (actor, username, log) = match cause {
+    let (actor, username, log, dissolve_reason) = match cause {
         Dissolution::Leader(uid, username, _) => {
             crate::api::factions::set_faction_create_cooldown_tx(
                 &mut tx, season_id, uid, state.current_game_rules().faction_create_cooldown_ticks,
             ).await?;
-            (uid, username, format!("勢力「{}」を解散した", name))
+            (uid, username, format!("勢力「{}」を解散した", name), "leader")
         }
-        Dissolution::Admin(_) => (0, "管理者", format!("勢力「{}」を削除した", name)),
+        Dissolution::Admin(_) => (0, "管理者", format!("勢力「{}」を削除した", name), "admin_deleted"),
         Dissolution::DeleteLeader(uid, username, _) => {
             if delete_user_records_in_tx(&mut tx, season_id, uid).await? == 0 {
                 return Err(api_err(StatusCode::NOT_FOUND, "ユーザーが見つかりません"));
             }
-            (0, "管理者", format!("勢力主「{}」を削除したため、勢力「{}」が解散された", username, name))
+            (0, "管理者", format!("勢力主「{}」を削除したため、勢力「{}」が解散された", username, name), "leader_deleted")
         }
     };
+    let dissolve_tl_payload = serde_json::json!({
+        "faction_id": faction_id,
+        "name": name,
+        "reason": dissolve_reason,
+    });
+    crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+        &mut *tx,
+        season_id,
+        ev_tick,
+        "faction_dissolved",
+        Some(faction_id),
+        None,
+        &dissolve_tl_payload,
+        &crate::db::now_rfc3339(),
+    )
+    .await
+    .map_err(|e| api_internal_err("タイムラプス勢力解散イベント記録失敗", e))?;
     insert_player_log(&mut *tx, PlayerLogInput::new(season_id, actor, username, faction_id, "faction", &log))
         .await.map_err(|e| api_internal_err("行動ログ記録失敗", e))?;
     save_prepared_clear_faction_board_in_tx(&mut tx, season_id, &prepared).await?;

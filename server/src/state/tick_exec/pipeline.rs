@@ -531,18 +531,35 @@ impl AppState {
             .map_err(|e| format!("タイムラプス勢力色シリアライズ失敗: {}", e))?;
         let tl_alliances_json = super::timelapse::fetch_alliances_snapshot_json(&mut *tx, season_id).await?;
         let tl_created_at = now_rfc3339();
-        for &(fid, ref _name, _att_fid, reason) in newly_extinct_logs {
-            let payload = serde_json::json!({
-                "faction_id": fid,
-                "reason": reason,
-            });
+        for &(fid, ref name, att_fid, reason) in newly_extinct_logs {
+            let (kind, faction_b, payload) = if reason == "empty_faction" {
+                (
+                    "faction_dissolved",
+                    None,
+                    serde_json::json!({
+                        "faction_id": fid,
+                        "name": name,
+                        "reason": reason,
+                    }),
+                )
+            } else {
+                let mut payload = serde_json::json!({
+                    "faction_id": fid,
+                    "reason": reason,
+                });
+                let attacker_opt = (att_fid > 0).then_some(i64::from(att_fid));
+                if let Some(attacker_id) = attacker_opt {
+                    payload["attacker_id"] = serde_json::json!(attacker_id);
+                }
+                ("faction_extinct", attacker_opt, payload)
+            };
             crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
                 &mut *tx,
                 season_id,
                 log_tick_num as i64,
-                "faction_extinct",
+                kind,
                 Some(fid),
-                None,
+                faction_b,
                 &payload,
                 &tl_created_at,
             )

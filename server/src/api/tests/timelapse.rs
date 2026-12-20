@@ -1637,3 +1637,170 @@ async fn timelapse_frames_and_bundle_include_diplomacy_snapshots_and_events_and_
         .unwrap();
     assert_eq!(ev_cnt, 0);
 }
+
+#[tokio::test]
+async fn timelapse_events_record_faction_created_seceded_and_dissolved() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    {
+        let mut rules = state.game_rules.write();
+        rules.secession_min_cluster = 3;
+        rules.secession_min_ticks = 0;
+        rules.secession_ap_cost = 0;
+    }
+
+    let leader = insert_test_user(&state.pool, "tl_ev_leader", "tok_tl_ev_l").await;
+    let rebel = insert_test_user(&state.pool, "tl_ev_rebel", "tok_tl_ev_r").await;
+    let addr: SocketAddr = "127.0.0.1:12348".parse().unwrap();
+
+    // 1. 建国
+    assert_eq!(
+        create_faction(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_tl_ev_l"),
+            Json(CreateFactionPayload {
+                name: "建国テスト国".into(),
+                color_id: 3,
+                x: Some(10),
+                y: Some(10),
+                expected_ap_cost: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let orig_fid: i64 = sqlx::query_scalar("SELECT faction_id FROM users WHERE id = ?")
+        .bind(leader)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+
+    // 2. 加入・独立用の自塗りマス準備
+    assert_eq!(
+        join_faction(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_tl_ev_r"),
+            Path(orig_fid),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    {
+        let mut b = state.board.write();
+        let idx_c = b.idx(11, 10);
+        b.cells[idx_c].faction_id = orig_fid as u16;
+        b.cells[idx_c].color_id = 3;
+        b.cells[idx_c].layers = 4;
+        b.cells[idx_c].set_core(true);
+        b.set_painter_in_place(11, 10, rebel as u32);
+        b.mark_chunk_dirty(11, 10);
+        for x in 12usize..=16 {
+            let idx = b.idx(x, 10);
+            b.cells[idx].faction_id = orig_fid as u16;
+            b.cells[idx].color_id = 3;
+            b.cells[idx].layers = 3;
+            b.set_painter_in_place(x, 10, rebel as u32);
+            b.mark_chunk_dirty(x, 10);
+        }
+    }
+    state.flush_dirty_chunks().await.unwrap();
+    sqlx::query("UPDATE factions SET territory_count = 7, core_count = 2 WHERE id = ?")
+        .bind(orig_fid)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let preview_res = preview_secession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_tl_ev_r"),
+        Path(orig_fid),
+    )
+    .await;
+    assert_eq!(preview_res.status(), StatusCode::OK);
+    let preview_body = axum::body::to_bytes(preview_res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let preview_json: serde_json::Value = serde_json::from_slice(&preview_body).unwrap();
+    let token = preview_json["confirmation_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 3. 独立（独立イベント＋自動開戦イベントが記録される）
+    assert_eq!(
+        secede_from_faction(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_tl_ev_r"),
+            Path(orig_fid),
+            Json(SecedePayload {
+                name: "独立新国".into(),
+                color_id: 8,
+                expected_ap_cost: Some(0),
+                confirmation_token: Some(token),
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let new_fid: i64 = sqlx::query_scalar("SELECT faction_id FROM users WHERE id = ?")
+        .bind(rebel)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+
+    // 4. 独立新国を解散（war_ended → faction_dissolved の順に記録される）
+    assert_eq!(
+        dissolve_faction(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_tl_ev_r"),
+            Path(new_fid),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+
+    state.capture_timelapse_frame(1).await.unwrap();
+    let res = list_timelapse_frames(
+        axum::extract::Query(TimelapseQuery::default()),
+        ConnectInfo(addr),
+        State(state.clone()),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let events = json["events"].as_array().unwrap();
+    let kinds: Vec<&str> = events
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            "faction_created",
+            "faction_seceded",
+            "war_declared",
+            "war_ended",
+            "faction_dissolved",
+        ]
+    );
+    assert_eq!(events[0]["payload"]["name"], "建国テスト国");
+    assert_eq!(events[1]["payload"]["name"], "独立新国");
+    assert_eq!(events[1]["payload"]["origin_faction_id"], orig_fid);
+    assert!(events[1]["payload"]["seceded_cells"].as_i64().unwrap() > 0);
+    assert_eq!(events[4]["payload"]["name"], "独立新国");
+    assert_eq!(events[4]["payload"]["reason"], "leader");
+}
