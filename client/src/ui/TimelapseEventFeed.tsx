@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { TimelapseEvent, TimelapseFactionMeta } from '../shared/protocol';
 import { formatTimelapseEventSummary } from '../shared/timelapse';
 
 const MAX_FEED_ITEMS = 40;
+const AUTO_FOLLOW_THRESHOLD_PX = 16;
 
 type EventFeedFilter = 'all' | 'war' | 'faction' | 'alliance';
 
@@ -42,6 +43,18 @@ export function TimelapseEventFeed({
 }: TimelapseEventFeedProps) {
   const [filter, setFilter] = useState<EventFeedFilter>('all');
   const listRef = useRef<HTMLUListElement | null>(null);
+  const isAtBottomRef = useRef<boolean>(true);
+  const prevStateRef = useRef<{
+    initialized: boolean;
+    filter: EventFeedFilter;
+    displayedFrameId: number | null;
+    latestEventId: number | null;
+  }>({
+    initialized: false,
+    filter: 'all',
+    displayedFrameId: null,
+    latestEventId: null,
+  });
 
   const frameEventIdSet = useMemo(() => new Set(frameEvents.map((e) => e.id)), [frameEvents]);
 
@@ -59,11 +72,45 @@ export function TimelapseEventFeed({
 
   const latestEventId = visibleEvents.length > 0 ? visibleEvents[visibleEvents.length - 1].id : null;
 
-  // 再生・シークで表示末尾のイベントが変わったら最下部へ自動スクロールし、新しいログが下から流れてくる演出を保つ
-  useEffect(() => {
+  const handleListScroll = () => {
     const el = listRef.current;
     if (!el) return;
-    el.scrollTop = el.scrollHeight;
+    isAtBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= AUTO_FOLLOW_THRESHOLD_PX;
+  };
+
+  // 最新行を追っている場合のみ通常再生の新着へ追従し、手で遡っている間はスクロール位置を保持する。
+  // フィルター切替・巻き戻しシーク時は結果を見つけられる末尾へ調整する。
+  useLayoutEffect(() => {
+    const prev = prevStateRef.current;
+    const filterChanged = prev.initialized && prev.filter !== filter;
+    const soughtBackward =
+      prev.initialized &&
+      ((prev.displayedFrameId !== null &&
+        displayedFrameId !== null &&
+        displayedFrameId < prev.displayedFrameId) ||
+        (prev.latestEventId !== null &&
+          (latestEventId === null || latestEventId < prev.latestEventId)));
+    const hasNewTailEvent =
+      prev.initialized &&
+      latestEventId !== null &&
+      (prev.latestEventId === null || latestEventId > prev.latestEventId);
+
+    const el = listRef.current;
+    if (el) {
+      if (!prev.initialized || filterChanged || soughtBackward) {
+        el.scrollTop = el.scrollHeight;
+        isAtBottomRef.current = true;
+      } else if (hasNewTailEvent && isAtBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+    }
+
+    prevStateRef.current = {
+      initialized: true,
+      filter,
+      displayedFrameId,
+      latestEventId,
+    };
   }, [latestEventId, displayedFrameId, filter]);
 
   if (displayedFrameId === null) return null;
@@ -119,7 +166,7 @@ export function TimelapseEventFeed({
             : 'この時点までの該当イベントはありません'}
         </div>
       ) : (
-        <ul class="tl-feed-list" ref={listRef} aria-live="off">
+        <ul class="tl-feed-list" ref={listRef} onScroll={handleListScroll} aria-live="off">
           {visibleEvents.map((ev) => {
             const eventFrameId = eventFrameIdMap?.get(ev.id) ?? displayedFrameId;
             const formatted = formatTimelapseEventSummary(ev, factionMap, eventFrameId);

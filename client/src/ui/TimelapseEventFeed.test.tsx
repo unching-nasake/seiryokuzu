@@ -217,4 +217,153 @@ describe('TimelapseEventFeed', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('最新行を追っている時だけ新着へ追従し、手で遡っている間はスクロール位置を保持し、シーク・フィルタ切替時は末尾へ調整する', async () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc);
+    const root = doc.body as unknown as Element;
+    const flushEffects = () => new Promise((r) => setTimeout(r, 0));
+
+    const ev4: TimelapseEvent = {
+      id: 4,
+      tick_number: 4,
+      kind: 'war_ended',
+      faction_a: 1,
+      faction_b: 2,
+      payload: { a: 1, b: 2, a_captures: 2, b_captures: 1, reason: 'ceasefire' },
+      created_at: '2026-01-01T00:03:00Z',
+    };
+    const ev5: TimelapseEvent = {
+      id: 5,
+      tick_number: 5,
+      kind: 'alliance_dissolved',
+      faction_a: 1,
+      payload: { name: '北方同盟' },
+      created_at: '2026-01-01T00:04:00Z',
+    };
+
+    try {
+      // 1) 初回マウント後、末尾にいる状態で通常再生の新着 (sampleEvents[2]) が来ると末尾へ追従
+      render(
+        <TimelapseEventFeed
+          displayedFrameId={9}
+          factionMap={factionMap}
+          frameEvents={[sampleEvents[1]]}
+          cumulativeEvents={sampleEvents.slice(0, 2)}
+          hasAnyEvents={true}
+        />,
+        root
+      );
+      const listEl = doc.body.findAll((el) => el.tagName === 'UL' && el.className.includes('tl-feed-list'))[0];
+      listEl.scrollHeight = 500;
+      listEl.clientHeight = 100;
+      listEl.scrollTop = 400;
+      listEl.dispatchScroll();
+
+      listEl.scrollHeight = 550;
+      render(
+        <TimelapseEventFeed
+          displayedFrameId={10}
+          factionMap={factionMap}
+          frameEvents={[sampleEvents[2]]}
+          cumulativeEvents={sampleEvents}
+          hasAnyEvents={true}
+        />,
+        root
+      );
+      await flushEffects();
+      expect(listEl.scrollTop).toBe(550);
+
+      // 2) 手で上へスクロールして過去ログを閲覧開始
+      listEl.scrollTop = 40;
+      listEl.dispatchScroll();
+
+      // 2a) 新着なしのフレーム進行でもスクロール位置を保持
+      render(
+        <TimelapseEventFeed
+          displayedFrameId={11}
+          factionMap={factionMap}
+          frameEvents={[]}
+          cumulativeEvents={sampleEvents}
+          hasAnyEvents={true}
+        />,
+        root
+      );
+      await flushEffects();
+      expect(listEl.scrollTop).toBe(40);
+
+      // 2b) 通常再生で新着イベント (ev4) が追加されても、手動遡り中はスクロール位置を保持
+      listEl.scrollHeight = 600;
+      render(
+        <TimelapseEventFeed
+          displayedFrameId={12}
+          factionMap={factionMap}
+          frameEvents={[ev4]}
+          cumulativeEvents={[...sampleEvents, ev4]}
+          hasAnyEvents={true}
+        />,
+        root
+      );
+      await flushEffects();
+      expect(listEl.scrollTop).toBe(40);
+
+      // 3) ユーザーが手動で末尾へ戻した後の新着 (ev5) では末尾へ追従
+      listEl.scrollTop = 500; // 600 - 500 - 100 === 0 <= 16
+      listEl.dispatchScroll();
+      listEl.scrollHeight = 700;
+      render(
+        <TimelapseEventFeed
+          displayedFrameId={13}
+          factionMap={factionMap}
+          frameEvents={[ev5]}
+          cumulativeEvents={[...sampleEvents, ev4, ev5]}
+          hasAnyEvents={true}
+        />,
+        root
+      );
+      await flushEffects();
+      expect(listEl.scrollTop).toBe(700);
+
+      // 4) 再度手動で上へスクロールした状態でフィルター切り替え → 末尾へ調整
+      listEl.scrollTop = 30;
+      listEl.dispatchScroll();
+      listEl.scrollHeight = 300;
+      const warBtn = doc.body
+        .findAll((el) => el.tagName === 'BUTTON' && el.className.includes('tl-events-filter-btn'))
+        .find((b) => b.textContent === '戦争')!;
+      warBtn.click();
+      render(
+        <TimelapseEventFeed
+          displayedFrameId={13}
+          factionMap={factionMap}
+          frameEvents={[ev5]}
+          cumulativeEvents={[...sampleEvents, ev4, ev5]}
+          hasAnyEvents={true}
+        />,
+        root
+      );
+      await flushEffects();
+      expect(listEl.scrollTop).toBe(300);
+
+      // 5) 手動で上へスクロールした状態で過去フレームへシーク（巻き戻し） → 末尾へ調整
+      listEl.scrollTop = 10;
+      listEl.dispatchScroll();
+      listEl.scrollHeight = 200;
+      render(
+        <TimelapseEventFeed
+          displayedFrameId={5}
+          factionMap={factionMap}
+          frameEvents={[sampleEvents[1]]}
+          cumulativeEvents={sampleEvents.slice(0, 2)}
+          hasAnyEvents={true}
+        />,
+        root
+      );
+      await flushEffects();
+      expect(listEl.scrollTop).toBe(200);
+    } finally {
+      render(null, root);
+      vi.unstubAllGlobals();
+    }
+  });
 });
