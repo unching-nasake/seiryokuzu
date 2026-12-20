@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks';
 import { api, type ConfirmedActor } from '../../shared/api';
-import { ceasefireTiming, campaignStats, campaignOpponents, hasJoinInvitation } from '../../shared/diplomacy';
+import { ceasefireTiming, campaignStats, campaignOpponents, groupWarsByCampaignId, hasJoinInvitation } from '../../shared/diplomacy';
 import { Campaign, CampaignEvent, DiplomacyState, WarAction, WarParticipant } from '../../shared/protocol';
 import { WarCaptureBar } from './WarCaptureBar';
 
@@ -162,13 +162,7 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
   const [busy, setBusy] = useState(false);
   const fid = actor?.faction_id;
   const disabled = busy || locked;
-  const pairs = new Map<number, DiplomacyState['wars']>();
-  for (const w of diplomacy.wars) {
-    if (w.war_id == null) continue;
-    const list = pairs.get(w.war_id);
-    if (list) list.push(w);
-    else pairs.set(w.war_id, [w]);
-  }
+  const pairs = groupWarsByCampaignId(diplomacy.wars);
   const campaigns = diplomacy.campaigns ?? [];
   const cards = actor ? campaigns.map(c => ({ campaign: c, sources: [c] })) : worldCampaigns(campaigns);
   return <>{cards.map(({ campaign: c, sources }) => {
