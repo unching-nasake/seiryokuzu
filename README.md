@@ -99,6 +99,7 @@ npm run build
 - [公開・復旧・監査手順](docs/security-operations.md) — 公開チェックリスト、セッション仕様、バックアップ・復旧訓練、監査ログ
 - [脅威モデル](docs/threat-model.md) — 権限ごとの期待動作と回帰テストの対応
 - 本番設定・プロキシ設定例: [`.env.example`](.env.example), [`deploy/nginx.conf.example`](deploy/nginx.conf.example), [`deploy/Caddyfile.example`](deploy/Caddyfile.example)
+- 開発用シミュレーション起動スクリプト: [`scripts/start_debug_sim.py`](scripts/start_debug_sim.py) — 既存 DB の設定を読み取り専用で参照し、隔離 DB 上でデバッグ環境を起動（詳細は `python scripts/start_debug_sim.py --help`）
 
 ## ライセンス
 
