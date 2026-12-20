@@ -33,3 +33,100 @@ it('未表示や再集計待ちでは順位を出さず、表示中のフレー�
     vi.unstubAllGlobals();
   }
 });
+
+it('外交データがある場合は3タブ（ランキング・情勢・出来事）を切替でき、出来事クリックでシークできる', () => {
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  const root = doc.body as unknown as Element;
+  const state = {
+    frameId: 5,
+    tickNumber: 12,
+    prev: null,
+    current: {
+      totalLandCells: 20,
+      occupiedCells: 10,
+      entries: [
+        { factionId: 1, territoryCount: 6 },
+        { factionId: 2, territoryCount: 4 },
+      ],
+    },
+  };
+  const factionMap = new Map([
+    [1, { id: 1, name: '赤国', color_id: 1 }],
+    [2, { id: 2, name: '青国', color_id: 2 }],
+  ]);
+  const diplomacySnapshot = {
+    wars: [{ a: 1, b: 2, attacker: 1, a_captures: 8, b_captures: 3 }],
+    truces: [{ a: 1, b: 3, expires_tick: 17 }],
+    alliances: [{ id: 10, name: '北方同盟', color_id: 4, members: [1] }],
+  };
+  const events = [
+    { id: 1, tick_number: 10, kind: 'war_declared', faction_a: 1, faction_b: 2, payload: { attacker: 1, defender: 2 }, created_at: 't1' },
+    { id: 2, tick_number: 12, kind: 'war_ended', faction_a: 1, faction_b: 2, payload: { a: 1, b: 2, a_captures: 8, b_captures: 3, reason: 'ceasefire' }, created_at: 't2' },
+  ];
+  const onSeekToEvent = vi.fn();
+
+  try {
+    render(
+      <TimelapseLeaderboard
+        displayedFrameId={5}
+        state={state}
+        factionMap={factionMap}
+        hasDiplomacyData={true}
+        diplomacySnapshot={diplomacySnapshot}
+        frameEvents={[events[1]]}
+        cumulativeEvents={events}
+        onSeekToEvent={onSeekToEvent}
+      />,
+      root
+    );
+
+    // ランキングタブ：交戦バッジ ⚔ が表示される
+    expect(doc.body.textContent).toContain('⚔');
+
+    // 情勢タブへ切替
+    const tabs = doc.body.findAll((el) => el.tagName === 'BUTTON' && el.getAttribute('role') === 'tab');
+    expect(tabs.length).toBe(3);
+    tabs[1].click();
+    render(
+      <TimelapseLeaderboard
+        displayedFrameId={5}
+        state={state}
+        factionMap={factionMap}
+        hasDiplomacyData={true}
+        diplomacySnapshot={diplomacySnapshot}
+        frameEvents={[events[1]]}
+        cumulativeEvents={events}
+        onSeekToEvent={onSeekToEvent}
+      />,
+      root
+    );
+    expect(doc.body.textContent).toContain('8 - 3');
+    expect(doc.body.textContent).toContain('北方同盟');
+    expect(doc.body.textContent).toContain('残5T');
+
+    // 出来事タブへ切替してクリックでシーク
+    tabs[2].click();
+    render(
+      <TimelapseLeaderboard
+        displayedFrameId={5}
+        state={state}
+        factionMap={factionMap}
+        hasDiplomacyData={true}
+        diplomacySnapshot={diplomacySnapshot}
+        frameEvents={[events[1]]}
+        cumulativeEvents={events}
+        onSeekToEvent={onSeekToEvent}
+      />,
+      root
+    );
+    expect(doc.body.textContent).toContain('戦績 8-3');
+    const eventBtns = doc.body.findAll((el) => el.tagName === 'BUTTON' && el.className.includes('tl-event-btn'));
+    expect(eventBtns.length).toBe(2);
+    eventBtns[0].click();
+    expect(onSeekToEvent).toHaveBeenCalledWith(2);
+  } finally {
+    render(null, root);
+    vi.unstubAllGlobals();
+  }
+});

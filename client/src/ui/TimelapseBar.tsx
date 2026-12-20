@@ -4,6 +4,7 @@ import {
   getTimelapseShortcutGuide,
   StandaloneOverlayMode,
   TIMELAPSE_SPEEDS,
+  TimelapseSeekbarEventMarker,
 } from '../shared/timelapse';
 import { OVERLAY_LABELS } from './appHelpers';
 import { IconDownload, IconHelp, IconSliders, IconTrophy } from './Icons';
@@ -43,6 +44,11 @@ export interface TimelapseBarProps extends Partial<TimelapseSeasonControls> {
   // リーダーボード表示トグル（アプリ内・スタンドアロン共通）
   showLeaderboard?: boolean;
   onToggleShowLeaderboard?: (checked: boolean) => void;
+  // 交戦線表示トグル・出来事シークバーマーカー（外交データあり時）
+  showWarLines?: boolean;
+  hasDiplomacyData?: boolean;
+  onToggleShowWarLines?: (checked: boolean) => void;
+  eventMarkers?: readonly TimelapseSeekbarEventMarker[];
   // ショートカット一覧ポップオーバー（アプリ内・スタンドアロン共通）
   shortcutsOpen?: boolean;
   onToggleShortcuts?: (open: boolean) => void;
@@ -88,6 +94,10 @@ export function TimelapseBar(props: TimelapseBarProps) {
     showFactionNames = true,
     showLeaderboard = false,
     onToggleShowLeaderboard,
+    showWarLines = true,
+    hasDiplomacyData = false,
+    onToggleShowWarLines,
+    eventMarkers = [],
     shortcutsOpen = false,
     onToggleShortcuts,
     onSelectOverlayMode,
@@ -329,8 +339,8 @@ export function TimelapseBar(props: TimelapseBarProps) {
                         class="map-settings-check"
                         title={
                           isTouchUi
-                            ? 'リーダーボード表示を切り替え'
-                            : 'リーダーボード表示を切り替え (L)'
+                            ? 'リーダーボード・情勢表示を切り替え'
+                            : 'リーダーボード・情勢表示を切り替え (L)'
                         }
                       >
                         <input
@@ -343,6 +353,24 @@ export function TimelapseBar(props: TimelapseBarProps) {
                         <span>
                           リーダーボードを表示
                           {!isTouchUi && <span class="desktop-only-inline"> (L)</span>}
+                        </span>
+                      </label>
+                    )}
+                    {hasDiplomacyData && onToggleShowWarLines && (
+                      <label
+                        class="map-settings-check"
+                        title={isTouchUi ? '交戦線表示を切り替え' : '交戦線表示を切り替え (W)'}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={showWarLines}
+                          onChange={(e) =>
+                            onToggleShowWarLines((e.target as HTMLInputElement).checked)
+                          }
+                        />
+                        <span>
+                          交戦線をマップに表示
+                          {!isTouchUi && <span class="desktop-only-inline"> (W)</span>}
                         </span>
                       </label>
                     )}
@@ -367,13 +395,24 @@ export function TimelapseBar(props: TimelapseBarProps) {
                   aria-pressed={showLeaderboard}
                   title={
                     isTouchUi
-                      ? '右上の勢力ランキング（リーダーボード）表示を切り替え'
-                      : '右上の勢力ランキング（リーダーボード）表示を切り替え (L)'
+                      ? '右上の勢力ランキング・情勢表示を切り替え'
+                      : '右上の勢力ランキング・情勢表示を切り替え (L)'
                   }
                   onClick={() => onToggleShowLeaderboard(!showLeaderboard)}
                 >
                   <IconTrophy />
-                  <span>ランキング</span>
+                  <span>{hasDiplomacyData ? '情勢' : 'ランキング'}</span>
+                </button>
+              )}
+              {hasDiplomacyData && onToggleShowWarLines && (
+                <button
+                  type="button"
+                  class={`btn btn-sm ${showWarLines ? 'btn-primary' : ''}`}
+                  aria-pressed={showWarLines}
+                  title={isTouchUi ? 'マップ上の交戦線表示を切り替え' : 'マップ上の交戦線表示を切り替え (W)'}
+                  onClick={() => onToggleShowWarLines(!showWarLines)}
+                >
+                  ⚔ 交戦線
                 </button>
               )}
               {onDownload && (
@@ -463,14 +502,27 @@ export function TimelapseBar(props: TimelapseBarProps) {
 
       {!collapsed && (
         <>
-      <input
-        type="range"
-        class="slider"
-        min={0}
-        max={Math.max(0, timelapseFrames.length - 1)}
-        value={timelapseIndex}
-        onInput={(e) => onSeekIndex(Number((e.target as HTMLInputElement).value))}
-      />
+      <div class="timelapse-slider-wrap">
+        {eventMarkers.length > 0 && timelapseFrames.length > 1 && (
+          <div class="timelapse-event-markers" aria-hidden="true">
+            {eventMarkers.map((m) => (
+              <span
+                key={`${m.index}-${m.kind}`}
+                class={`timelapse-event-marker kind-${m.kind}`}
+                style={{ left: `${(m.index / (timelapseFrames.length - 1)) * 100}%` }}
+              />
+            ))}
+          </div>
+        )}
+        <input
+          type="range"
+          class="slider"
+          min={0}
+          max={Math.max(0, timelapseFrames.length - 1)}
+          value={timelapseIndex}
+          onInput={(e) => onSeekIndex(Number((e.target as HTMLInputElement).value))}
+        />
+      </div>
 
       <div class="timelapse-controls">
         <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>

@@ -375,4 +375,41 @@ describe('TimelapseBar 折りたたみ操作', () => {
     retryBtn!.click();
     expect(onRetryFrame).toHaveBeenCalledTimes(1);
   });
+
+  it('外交データあり時に交戦線トグル（デフォルトON）とシークバーのイベントマーカーを表示する', () => {
+    const onToggleShowWarLines = vi.fn();
+    render(
+      <TimelapseBar
+        {...makeProps({
+          hasDiplomacyData: true,
+          showWarLines: true,
+          onToggleShowWarLines,
+          eventMarkers: [{ index: 1, kind: 'war' }],
+        })}
+      />,
+      container as unknown as Element
+    );
+
+    const warLineBtn = findButtonByText('交戦線');
+    expect(warLineBtn).toBeDefined();
+    expect(warLineBtn!.getAttribute('aria-pressed')).toBe('true');
+    warLineBtn!.click();
+    expect(onToggleShowWarLines).toHaveBeenCalledWith(false);
+
+    const markers = container.findAll((el) => el.className.includes('kind-war'));
+    expect(markers.length).toBe(1);
+  });
+
+  it('外交データなし（旧録画）では交戦線トグルを表示しない', () => {
+    render(
+      <TimelapseBar
+        {...makeProps({
+          hasDiplomacyData: false,
+          onToggleShowWarLines: vi.fn(),
+        })}
+      />,
+      container as unknown as Element
+    );
+    expect(findButtonByText('交戦線')).toBeUndefined();
+  });
 });
