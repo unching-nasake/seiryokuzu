@@ -279,6 +279,8 @@ pub(crate) struct TacticalPlan {
     pub report: TacticalStepReport,
     pub cell_diffs: Vec<(u16, u16, Cell)>,
     pub painter_diffs: Vec<(u16, u16, u32)>,
+    /// 確定後に AP 同期通知を送る `(user_id, next_ap)` 一覧
+    pub updated_user_aps: Vec<(i64, i64)>,
 }
 
 /// 戦術層の 1 ステップを計算し、DB のみ更新して `TacticalPlan` を返す。
@@ -506,13 +508,16 @@ pub(crate) async fn run_tactical_step(
         return Ok(plan);
     }
 
-    // AP 消費を DB へ反映
+    // AP 消費を DB へ反映し、確定後通知用に更新後残高を回収する
     for (uid, spent) in ap_spent_by_uid {
-        sqlx::query("UPDATE users SET ap = MAX(0, ap - ?) WHERE id = ?")
-            .bind(spent)
-            .bind(uid)
-            .execute(&mut **tx)
-            .await?;
+        let next_ap: i64 = sqlx::query_scalar(
+            "UPDATE users SET ap = MAX(0, ap - ?) WHERE id = ? RETURNING ap",
+        )
+        .bind(spent)
+        .bind(uid)
+        .fetch_one(&mut **tx)
+        .await?;
+        plan.updated_user_aps.push((uid, next_ap));
     }
 
     // 戦争戦績 (captures) を DB へ反映

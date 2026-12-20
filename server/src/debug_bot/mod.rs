@@ -225,13 +225,40 @@ pub async fn run_step_checked(
         }
     }
 
-    // 外交変更があった場合は公開外交キャッシュを無効化
-    if strategy_report.wars_declared > 0
+    // AP を消費した本人の AP 版を更新し、既存 ap_granted イベントで残高を同期する
+    for &(uid, next_ap) in &tactical_plan.updated_user_aps {
+        let ap_version = state.next_user_ap_version(uid);
+        let ap_event = serde_json::json!({
+            "type": "ap_granted",
+            "ap": next_ap,
+            "ap_version": ap_version,
+            "mode": "set",
+            "delta": Option::<i64>::None,
+            "applied_delta": Option::<i64>::None,
+        });
+        state.send_event_to_user(
+            uid,
+            crate::protocol::encode_event_json(&ap_event.to_string()),
+        );
+    }
+
+    // 外交変更があった場合は公開外交キャッシュを失効させ、既存イベントで再取得を促す
+    let war_or_ceasefire_changed = strategy_report.wars_declared > 0
         || strategy_report.ally_joins > 0
-        || strategy_report.ceasefires_scheduled > 0
-        || strategy_report.alliances_formed > 0
-    {
+        || strategy_report.ceasefires_scheduled > 0;
+    let alliance_changed = strategy_report.alliances_formed > 0;
+    if war_or_ceasefire_changed || alliance_changed {
         state.invalidate_diplomacy_cache();
+        if war_or_ceasefire_changed {
+            state.broadcast_event_frame(crate::protocol::encode_event_json(
+                r#"{"type":"campaign_changed"}"#,
+            ));
+        }
+        if alliance_changed {
+            state.broadcast_event_frame(crate::protocol::encode_event_json(
+                r#"{"type":"alliance_changed"}"#,
+            ));
+        }
     }
 
     // 乱数・性格マップ・ステップ番号は TX コミット成功後にだけ進める
@@ -658,5 +685,74 @@ mod tests {
         assert!(expired_stats.truncated);
         assert_eq!(expired_stats.visited_cells, 0);
         assert!(expired_cands.is_empty());
+    }
+
+    #[tokio::test]
+    async fn debug_bot_commit_syncs_ap_version_and_diplomacy_events() {
+        let state = setup_test_state().await;
+        let season_id = state.current_season_id();
+        for (fid, name) in [(1i64, "王国A"), (2i64, "帝国B")] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, '2026')",
+            )
+            .bind(fid)
+            .bind(season_id)
+            .bind(name)
+            .bind(fid)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', 500, ?, 1, '2026')",
+            )
+            .bind(fid)
+            .bind(format!("u{}", fid))
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+
+        let mut ev_rx = state.broadcast_tx.subscribe();
+        let before_ap_ver_1 = state.user_ap_sync_versions.get(&1).map(|v| *v).unwrap_or(0);
+        let before_ap_ver_2 = state.user_ap_sync_versions.get(&2).map(|v| *v).unwrap_or(0);
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 42,
+                war_declare_prob: 1.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 0.0,
+                alliance_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 4,
+                step_budget_ms: 1000,
+                ..Default::default()
+            },
+        );
+
+        let report = run_step(&state).await.expect("bot step should succeed");
+        assert_eq!(report.strategy.wars_declared, 1);
+        assert!(report.tactical_actions >= 1);
+
+        let after_ap_ver_1 = state.user_ap_sync_versions.get(&1).map(|v| *v).unwrap_or(0);
+        let after_ap_ver_2 = state.user_ap_sync_versions.get(&2).map(|v| *v).unwrap_or(0);
+        assert!(
+            after_ap_ver_1 > before_ap_ver_1 || after_ap_ver_2 > before_ap_ver_2,
+            "消費したユーザーの AP 版が更新されるべき"
+        );
+
+        let mut saw_campaign_changed = false;
+        while let Ok(frame) = ev_rx.try_recv() {
+            if String::from_utf8_lossy(&frame).contains("campaign_changed") {
+                saw_campaign_changed = true;
+            }
+        }
+        assert!(saw_campaign_changed, "外交変更後に campaign_changed が配信されるべき");
     }
 }
