@@ -18,6 +18,7 @@ from .events import (
     try_random_secession,
 )
 from .http_client import ApiError, HttpClient, admin_login, fetch_admin_board_state
+from .presets import BOT_PRESETS
 from .safety import (
     REPO_ROOT,
     InstanceLock,
@@ -105,6 +106,57 @@ def _lookup_manual_tick_outcome(
             time.sleep(pending_poll_secs)
 
 
+def configure_server_bot(
+    client: HttpClient,
+    admin_cookies: dict[str, str],
+    args: argparse.Namespace,
+    used_seed: int,
+) -> bool:
+    """
+    サーバー側 dev_mode 限定 debug_bot を設定する。
+    `bot_mode` が off / auto_only の場合や、旧サーバー/テスト用モックで 404 が返った場合は False を返す。
+    """
+    bot_mode = getattr(args, "bot_mode", "off")
+    if bot_mode in ("off", "auto_only"):
+        return False
+    preset_name = getattr(args, "bot_preset", "balanced")
+    preset = BOT_PRESETS.get(preset_name, BOT_PRESETS["balanced"])
+    bot_interval = max(1, int(getattr(args, "bot_interval", 5)))
+    diplomacy_interval = int(getattr(args, "diplomacy_interval", 50))
+    diplomacy_interval_steps = (
+        max(1, diplomacy_interval // bot_interval) if diplomacy_interval > 0 else 10**9
+    )
+    payload: dict[str, Any] = {
+        "mode": bot_mode,
+        "seed": int(used_seed),
+        "war_declare_prob": float(preset["war_declare_prob"]),
+        "ally_join_prob": float(getattr(args, "ally_join_prob", preset["ally_join_prob"])),
+        "ceasefire_prob": float(getattr(args, "ceasefire_prob", preset["ceasefire_prob"])),
+        "alliance_prob": float(getattr(args, "alliance_prob", preset["alliance_prob"])),
+        "max_alliances": getattr(args, "max_alliances", None),
+        "step_budget_ms": int(getattr(args, "bot_budget_ms", 30)),
+        "max_tactical_actions_per_step": int(preset["max_tactical_actions_per_step"]),
+        "diplomacy_interval_steps": diplomacy_interval_steps,
+    }
+    try:
+        client.request(
+            "POST",
+            "/api/admin/debug/bot/config",
+            payload=payload,
+            cookies=admin_cookies,
+            retry_network_errors=False,
+        )
+        print(
+            f"  [Bot] サーバー側 debug_bot を有効化しました "
+            f"(mode={bot_mode}, preset={preset_name}, interval={bot_interval} tick, budget={payload['step_budget_ms']}ms)"
+        )
+        return True
+    except ApiError as e:
+        if e.status == 404:
+            return False
+        raise
+
+
 def advance_ticks(
     server: ManagedServer,
     client: HttpClient,
@@ -127,6 +179,9 @@ def advance_ticks(
     max_alliances: int | None = None,
     verbose: bool = False,
     event_stats: dict[str, int] | None = None,
+    bot_enabled: bool = False,
+    bot_interval: int = 5,
+    bot_mode: str = "off",
     secession_fn: Callable[..., dict[str, Any] | None] | None = None,
     ally_join_fn: Callable[..., dict[str, Any] | None] | None = None,
     ceasefire_fn: Callable[..., dict[str, Any] | None] | None = None,
@@ -146,9 +201,11 @@ def advance_ticks(
     advanced = 0
     stats = event_stats if event_stats is not None else {}
     stats.setdefault("secessions", 0)
+    stats.setdefault("wars_declared", 0)
     stats.setdefault("ally_joins", 0)
     stats.setdefault("ceasefires", 0)
     stats.setdefault("alliances_formed", 0)
+    stats.setdefault("tactical_actions", 0)
     op_seq = 0
     run_nonce = secrets.token_hex(6)
     base_season_id = season_id
@@ -254,6 +311,36 @@ def advance_ticks(
                 season_id, entity_gen = next_sid, next_gen
                 continue
 
+        if bot_enabled and bot_interval > 0 and advanced > 0 and advanced % bot_interval == 0:
+            try:
+                bot_res, _ = client.request(
+                    "POST",
+                    "/api/admin/debug/bot/step",
+                    payload={},
+                    cookies=admin_cookies,
+                    retry_network_errors=False,
+                )
+                rep = (bot_res or {}).get("report") or {}
+                strat = rep.get("strategy") or {}
+                tact = int(rep.get("tactical_actions", 0))
+                w_dec = int(strat.get("wars_declared", 0))
+                a_join = int(strat.get("ally_joins", 0))
+                cf_cnt = int(strat.get("ceasefires_scheduled", 0))
+                al_cnt = int(strat.get("alliances_formed", 0))
+                stats["tactical_actions"] += tact
+                stats["wars_declared"] += w_dec
+                stats["ally_joins"] += a_join
+                stats["ceasefires"] += cf_cnt
+                stats["alliances_formed"] += al_cnt
+                if verbose and (tact > 0 or w_dec > 0 or a_join > 0 or cf_cnt > 0 or al_cnt > 0):
+                    print(
+                        f"  [Bot] tick={cur_tick}: 戦術={tact}, 宣戦={w_dec}, "
+                        f"参戦={a_join}, 停戦={cf_cnt}, 同盟={al_cnt} ({rep.get('elapsed_ms', 0)}ms)"
+                    )
+            except (ApiError, RuntimeError) as e:
+                if verbose:
+                    print(f"  [Botデバッグ] step 実行スキップ: {e}")
+
         if (
             rng is not None
             and secession_prob > 0.0
@@ -271,7 +358,8 @@ def advance_ticks(
                 )
 
         if (
-            rng is not None
+            not (bot_enabled and bot_mode == "full")
+            and rng is not None
             and diplomacy_interval > 0
             and advanced > 0
             and advanced % diplomacy_interval == 0
@@ -308,13 +396,16 @@ def advance_ticks(
         if advanced % 100 == 0 or advanced == target_ticks or cur_tick >= max_ticks:
             elapsed = time.monotonic() - started_at
             extras: list[str] = []
+            if bot_enabled:
+                extras.append(f"戦術={stats['tactical_actions']}")
+                extras.append(f"宣戦={stats['wars_declared']}")
             if secession_prob > 0.0:
                 extras.append(f"分離独立={stats['secessions']}")
-            if ally_join_prob > 0.0:
+            if ally_join_prob > 0.0 or (bot_enabled and bot_mode == "full"):
                 extras.append(f"途中参戦={stats['ally_joins']}")
-            if ceasefire_prob > 0.0:
+            if ceasefire_prob > 0.0 or (bot_enabled and bot_mode == "full"):
                 extras.append(f"停戦={stats['ceasefires']}")
-            if alliance_prob > 0.0:
+            if alliance_prob > 0.0 or (bot_enabled and bot_mode == "full"):
                 extras.append(f"新規同盟={stats['alliances_formed']}")
             extra_str = (", " + ", ".join(extras)) if extras else ""
             print(
@@ -375,6 +466,10 @@ def run_simulation(
         raise ValueError("--secession-interval は 0 以上を指定してください。")
     if args.diplomacy_interval < 0:
         raise ValueError("--diplomacy-interval は 0 以上を指定してください。")
+    if getattr(args, "bot_interval", 5) < 1:
+        raise ValueError("--bot-interval は 1 以上を指定してください。")
+    if getattr(args, "bot_budget_ms", 30) < 1:
+        raise ValueError("--bot-budget-ms は 1 以上を指定してください。")
     if args.ticks < 0:
         raise ValueError("--ticks は 0 以上を指定してください。")
 
@@ -437,6 +532,7 @@ def run_simulation(
                         f"  [注意] --ticks {args.ticks} は残り上限 ({max_ticks - cur_tick}) を超えるため "
                         f"{target_ticks} にクランプします。"
                     )
+                bot_enabled = configure_server_bot(client, admin_cookies, args, used_seed)
                 event_stats: dict[str, int] = {}
                 cur_tick = run_advance(
                     active_server,
@@ -457,6 +553,9 @@ def run_simulation(
                     max_alliances=args.max_alliances,
                     verbose=args.verbose,
                     event_stats=event_stats,
+                    bot_enabled=bot_enabled,
+                    bot_interval=getattr(args, "bot_interval", 5),
+                    bot_mode=getattr(args, "bot_mode", "off"),
                 )
                 print("\n=== シミュレーション再開完了 ===")
                 print(f"URL:        {active_server.actual_base_url}")
@@ -465,7 +564,9 @@ def run_simulation(
                 print(f"シード値:   {used_seed}")
                 print(f"現在 tick:  {cur_tick}/{max_ticks}")
                 print(
-                    f"イベント数: 分離独立={event_stats.get('secessions', 0)} / "
+                    f"イベント数: 戦術={event_stats.get('tactical_actions', 0)} / "
+                    f"宣戦={event_stats.get('wars_declared', 0)} / "
+                    f"分離独立={event_stats.get('secessions', 0)} / "
                     f"途中参戦={event_stats.get('ally_joins', 0)} / "
                     f"停戦={event_stats.get('ceasefires', 0)} / "
                     f"新規同盟={event_stats.get('alliances_formed', 0)}"
@@ -640,6 +741,7 @@ def run_simulation(
                 )
                 print(f"  再起動確認: season_id={season_id}, tick={cur_tick}/{max_ticks}")
 
+                bot_enabled = configure_server_bot(client, admin_cookies, args, used_seed)
                 event_stats = {}
                 cur_tick = run_advance(
                     active_server,
@@ -660,6 +762,9 @@ def run_simulation(
                     max_alliances=args.max_alliances,
                     verbose=args.verbose,
                     event_stats=event_stats,
+                    bot_enabled=bot_enabled,
+                    bot_interval=getattr(args, "bot_interval", 5),
+                    bot_mode=getattr(args, "bot_mode", "off"),
                 )
 
                 print("\n=== シミュレーション準備完了 ===")
@@ -675,7 +780,9 @@ def run_simulation(
                     f"同盟数: {len(summary['alliances'])} / 戦争数: {len(summary['wars'])}"
                 )
                 print(
-                    f"イベント数: 分離独立={event_stats.get('secessions', 0)} / "
+                    f"イベント数: 戦術={event_stats.get('tactical_actions', 0)} / "
+                    f"宣戦={event_stats.get('wars_declared', 0)} / "
+                    f"分離独立={event_stats.get('secessions', 0)} / "
                     f"途中参戦={event_stats.get('ally_joins', 0)} / "
                     f"停戦={event_stats.get('ceasefires', 0)} / "
                     f"新規同盟={event_stats.get('alliances_formed', 0)}"

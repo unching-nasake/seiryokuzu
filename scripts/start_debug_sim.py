@@ -196,6 +196,30 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="途中外交イベント（途中参戦・停戦・新規同盟）の抽選間隔（既定: 50、0 で無効）",
     )
     parser.add_argument(
+        "--bot-mode",
+        choices=("off", "auto_only", "tactical", "full"),
+        default="full",
+        help="サーバー側デバッグ Bot モード（既定: full、off/auto_only で Bot 介入なし）",
+    )
+    parser.add_argument(
+        "--bot-preset",
+        choices=tuple(BOT_PRESETS.keys()),
+        default="balanced",
+        help="サーバー側デバッグ Bot プリセット（既定: balanced）",
+    )
+    parser.add_argument(
+        "--bot-interval",
+        type=int,
+        default=5,
+        help="サーバー側デバッグ Bot を実行する tick 間隔（既定: 5、1 以上）",
+    )
+    parser.add_argument(
+        "--bot-budget-ms",
+        type=int,
+        default=30,
+        help="サーバー側デバッグ Bot の 1 ステップあたり計算時間上限 ms（既定: 30）",
+    )
+    parser.add_argument(
         "--verbose", action="store_true", help="分離独立・外交イベント試行のデバッグ詳細を表示する"
     )
     parser.add_argument(

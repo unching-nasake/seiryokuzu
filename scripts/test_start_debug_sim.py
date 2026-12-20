@@ -1383,8 +1383,83 @@ class StartDebugSimRegressionTests(unittest.TestCase):
             )
         self.assertEqual(
             stats,
-            {"secessions": 1, "ally_joins": 1, "ceasefires": 1, "alliances_formed": 1},
+            {
+                "secessions": 1,
+                "wars_declared": 0,
+                "ally_joins": 1,
+                "ceasefires": 1,
+                "alliances_formed": 1,
+                "tactical_actions": 0,
+            },
         )
+
+    # (12) サーバー側 debug_bot オプションと bot/step 連携
+    def test_12_bot_cli_options_and_step_integration(self) -> None:
+        args = sim.parse_args(
+            [
+                "--bot-mode", "tactical",
+                "--bot-preset", "total_war",
+                "--bot-interval", "3",
+                "--bot-budget-ms", "45",
+            ]
+        )
+        self.assertEqual(args.bot_mode, "tactical")
+        self.assertEqual(args.bot_preset, "total_war")
+        self.assertEqual(args.bot_interval, 3)
+        self.assertEqual(args.bot_budget_ms, 45)
+
+        class FakeServer:
+            def ensure_alive(self) -> None:
+                return
+
+        class FakeClient:
+            def __init__(self) -> None:
+                self.tick = 0
+                self.bot_steps = 0
+
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/tick":
+                    self.tick += 1
+                    return {"tick_number": self.tick, "replayed": False}, {}
+                if path == "/api/admin/debug/bot/step":
+                    self.bot_steps += 1
+                    return {
+                        "ok": True,
+                        "report": {
+                            "tactical_actions": 4,
+                            "elapsed_ms": 2,
+                            "strategy": {
+                                "wars_declared": 1,
+                                "ally_joins": 1,
+                                "ceasefires_scheduled": 0,
+                                "alliances_formed": 1,
+                            },
+                        },
+                    }, {}
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        client = FakeClient()
+        stats: dict[str, int] = {}
+        sim.advance_ticks(
+            FakeServer(),
+            client,
+            {"seiryokuzu_admin_session": "adm"},
+            target_ticks=4,
+            season_id=1,
+            entity_gen="gen-1",
+            cur_tick=0,
+            max_ticks=10,
+            rng=sim.random.Random(1),
+            bot_enabled=True,
+            bot_interval=2,
+            bot_mode="full",
+            event_stats=stats,
+        )
+        self.assertEqual(client.bot_steps, 2)
+        self.assertEqual(stats["tactical_actions"], 8)
+        self.assertEqual(stats["wars_declared"], 2)
+        self.assertEqual(stats["ally_joins"], 2)
+        self.assertEqual(stats["alliances_formed"], 2)
 
 
 if __name__ == "__main__":

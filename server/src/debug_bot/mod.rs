@@ -5,13 +5,18 @@
 
 pub mod profile;
 pub mod strategy;
+pub mod tactics;
 
 use profile::{DebugBotConfig, DebugBotMode};
 use serde::Serialize;
 use sqlx::Row;
 use std::collections::HashSet;
 use std::time::Instant;
-use strategy::{apply_auto_paint_strategy_updates, run_dynamic_diplomacy_step, BoardSummary, StrategyStepReport};
+use strategy::{
+    apply_auto_paint_strategy_updates, run_dynamic_diplomacy_step, BoardSummary,
+    StrategyStepReport,
+};
+use tactics::{run_tactical_step, TacticalStepReport};
 
 use crate::state::AppState;
 
@@ -21,6 +26,7 @@ pub struct DebugBotStepReport {
     pub mode: DebugBotMode,
     pub step: u64,
     pub strategy: StrategyStepReport,
+    pub tactics: TacticalStepReport,
     pub tactical_actions: usize,
     pub elapsed_ms: u64,
 }
@@ -112,9 +118,36 @@ pub async fn run_step(state: &AppState) -> Result<DebugBotStepReport, String> {
     .await
     .map_err(|e| format!("debug_bot 自動塗り方針更新失敗: {}", e))?;
 
+    let (tactics_report, tactical_diffs) = if config.mode.tactics_enabled() {
+        run_tactical_step(
+            state,
+            &mut tx,
+            season_id,
+            &summary,
+            &active_wars,
+            &config,
+            &personalities,
+            &mut rng,
+        )
+        .await
+        .map_err(|e| format!("debug_bot 戦術ステップ失敗: {}", e))?
+    } else {
+        (TacticalStepReport::default(), Vec::new())
+    };
+
     tx.commit()
         .await
         .map_err(|e| format!("debug_bot TXコミット失敗: {}", e))?;
+
+    // TX コミット後に戦術差分の WS 配信と外交キャッシュ無効化を行う
+    if !tactical_diffs.is_empty() {
+        let chunk_count = tactical_diffs.chunks(4000).len() as u64;
+        let start_ver = state.bump_board_version_n(chunk_count).0;
+        for (i, chunk) in tactical_diffs.chunks(4000).enumerate() {
+            let ver = start_ver + i as u64;
+            state.broadcast_diff_frame(crate::protocol::encode_cell_diff_batch(ver, chunk));
+        }
+    }
 
     // 外交変更があった場合は公開外交キャッシュを無効化
     if strategy_report.wars_declared > 0
@@ -132,11 +165,13 @@ pub async fn run_step(state: &AppState) -> Result<DebugBotStepReport, String> {
         rt.personalities = personalities;
     }
 
+    let tactical_actions = tactics_report.actions_applied;
     Ok(DebugBotStepReport {
         mode: config.mode,
         step,
         strategy: strategy_report,
-        tactical_actions: 0,
+        tactics: tactics_report,
+        tactical_actions,
         elapsed_ms: started.elapsed().as_millis() as u64,
     })
 }
@@ -259,5 +294,58 @@ mod tests {
         .unwrap();
         assert_eq!(strategies[0].2, "defend");
         assert!(strategies[1].2 == "invade" || strategies[1].1 == "targeted");
+        // 戦術層が中核防衛または前線攻撃を実行し、APが消費されていること
+        assert!(report.tactical_actions >= 1);
+        assert!(report.tactics.core_defenses >= 1);
+    }
+
+    #[tokio::test]
+    async fn debug_bot_tactics_respects_max_actions_cap() {
+        let state = setup_test_state().await;
+        let season_id = state.current_season_id();
+        for (fid, name) in [(1i64, "王国A"), (2i64, "帝国B")] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, '2026')",
+            )
+            .bind(fid)
+            .bind(season_id)
+            .bind(name)
+            .bind(fid)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', 500, ?, 1, '2026')",
+            )
+            .bind(fid)
+            .bind(format!("u{}", fid))
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+        {
+            let mut db = state.pool.acquire().await.unwrap();
+            crate::db::wars::declare(&mut db, season_id, 1, 2, "2026")
+                .await
+                .unwrap();
+        }
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Tactical,
+                seed: 7,
+                max_tactical_actions_per_step: 3,
+                step_budget_ms: 1000,
+                ..Default::default()
+            },
+        );
+        let report = run_step(&state).await.expect("tactical step should succeed");
+        assert!(report.tactical_actions >= 1);
+        assert!(report.tactical_actions <= 3);
     }
 }
