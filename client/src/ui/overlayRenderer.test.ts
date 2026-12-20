@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BoardGLRenderer } from '../renderer/glRenderer';
 import { CELL_BYTES, GPU_SEA_FACTION_ID, packCellToRgba8ui } from '../shared/protocol';
 import { SharedBoardBuffers } from '../shared/sab';
 import {
@@ -99,8 +100,82 @@ function createMockCtx(pattern?: CanvasPattern | null) {
   };
 }
 
+/** activeAllianceLabels の本番経路を検証するための最小限の BoardGLRenderer を生成する */
+function createAllianceRenderer(boardSize: number): BoardGLRenderer {
+  const gl = {
+    NO_ERROR: 0,
+    MAX_TEXTURE_SIZE: 0x0d33,
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    TEXTURE0: 0x84c0,
+    TEXTURE1: 0x84c1,
+    TEXTURE2: 0x84c2,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    NEAREST: 0x2600,
+    CLAMP_TO_EDGE: 0x812f,
+    UNPACK_ALIGNMENT: 0x0cf5,
+    RGBA8UI: 0x8d7c,
+    RGBA8: 0x8058,
+    RGBA: 0x1908,
+    RGBA_INTEGER: 0x8d99,
+    UNSIGNED_BYTE: 0x1401,
+    getParameter: () => 2048,
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    getShaderInfoLog: () => '',
+    deleteShader: () => {},
+    createProgram: () => ({}),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    getProgramInfoLog: () => '',
+    useProgram: () => {},
+    createVertexArray: () => ({}),
+    bindVertexArray: () => {},
+    createTexture: () => ({}),
+    bindTexture: () => {},
+    activeTexture: () => {},
+    texParameteri: () => {},
+    pixelStorei: () => {},
+    texImage2D: () => {},
+    texSubImage2D: () => {},
+    deleteTexture: () => {},
+    deleteVertexArray: () => {},
+    deleteProgram: () => {},
+    getUniformLocation: (_prog: unknown, name: string) => name,
+    uniform1i: () => {},
+    uniform1ui: () => {},
+    uniform1f: () => {},
+    uniform2f: () => {},
+    uniform2i: () => {},
+    uniform3f: () => {},
+    uniform3fv: () => {},
+    viewport: () => {},
+    drawArrays: () => {},
+    getError: () => 0,
+    isContextLost: () => false,
+  } as unknown as WebGL2RenderingContext;
+  const glCanvas = {
+    width: 0,
+    height: 0,
+    getContext: () => gl,
+    getBoundingClientRect: () => ({ width: 800, height: 600, left: 0, top: 0 }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  } as unknown as HTMLCanvasElement;
+  return new BoardGLRenderer(glCanvas, boardSize);
+}
+
 describe('renderOverlayFrame', () => {
-  it('同盟モードでは加盟勢力の同盟名だけを描画し、タイムラプスでは勢力名を優先する', () => {
+  it('同盟モード(4)では activeAllianceLabels で同盟名だけを描画し、外交モード(5)では勢力名、タイムラプスでは当時の勢力名を優先する', () => {
     const { ctx } = createMockCtx();
     const canvas = { width: 800, height: 600 } as HTMLCanvasElement;
     Object.assign(ctx, { canvas, setTransform: vi.fn(), arc: vi.fn(), measureText: () => ({ width: 60 }) });
@@ -108,48 +183,98 @@ describe('renderOverlayFrame', () => {
       color_id: 1, leader_user_id: 1, leader_name: '代表', initial_core_used: 0,
       territory_count: 400, core_count: 0, member_count: 1,
     };
-    const params: OverlayRenderParams = {
-      canvas, ctx, dpr: 1, cssW: 800, cssH: 600,
-      cam: { cx: 50, cy: 50, zoom: 8 }, boardWidth: 100, boardHeight: 100,
-      overlayMode: 5, timelapseMode: false, showFactionNames: true,
-      factionLabels: [1, 2].map(factionId => ({
-        factionId, centerX: factionId === 1 ? 25 : 75, centerY: 50,
-        cellCount: 400, spanW: 20, spanH: 20, isPrimary: true,
-      })),
-      factionMap: new Map([
-        [1, { ...faction, id: 1, name: '加盟勢力' }],
-        [2, { ...faction, id: 2, name: '未加盟勢力' }],
-      ]),
-      allianceLabels: new Map([[1, '同盟名']]),
-      timelapseFactionMap: new Map([[1, { id: 1, name: '当時の勢力名', color_id: 1 }]]),
-      user: null, actionMode: 0, selectedColorId: 0, paintColorId: null, pinnedFactionId: 0,
-      showAutoPaintTargets: false, autoPaintEditActive: false, autoPaintDraft: null,
-      autoPaintBrushColor: null, autoPaintSelectedRectIndex: null,
-      autoPaintRectTransform: null, autoPaintRectDrag: null,
-      multiSelectActive: false, multiSelectCells: new Map(), multiSelectPlan: null,
-      multiSelectCurrentCell: null, multiSelectRectDrag: null,
-      highlightedLogCells: null, reducedMotion: true, buffers: null,
-      fxList: [], now: 0, labelDirty: true,
-      cache: {
-        lastCx: 0, lastCy: 0, lastZoom: 0, lastW: 0, lastH: 0,
-        hadActiveFx: false, hadLogHighlight: false, labelWidthCache: new Map(),
-      },
+    vi.stubGlobal('document', {
+      hidden: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('ResizeObserver', undefined);
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    let renderer: BoardGLRenderer | null = null;
+    let pulseBase: OverlayRenderParams;
+    try {
+      renderer = createAllianceRenderer(100);
+      renderer.updateFactionMetadata(
+        [
+          { id: 1, color_id: 1 },
+          { id: 2, color_id: 2 },
+        ],
+        1,
+        new Set(),
+        [{ id: 1, name: '同盟名', members: [1], color_id: 3 }]
+      );
+      renderer.overlayMode = 4;
+      const params: OverlayRenderParams = {
+        canvas, ctx, dpr: 1, cssW: 800, cssH: 600,
+        cam: { cx: 50, cy: 50, zoom: 8 }, boardWidth: 100, boardHeight: 100,
+        overlayMode: renderer.overlayMode, timelapseMode: false, showFactionNames: true,
+        factionLabels: [1, 2].map(factionId => ({
+          factionId, centerX: factionId === 1 ? 25 : 75, centerY: 50,
+          cellCount: 400, spanW: 20, spanH: 20, isPrimary: true,
+        })),
+        factionMap: new Map([
+          [1, { ...faction, id: 1, name: '加盟勢力' }],
+          [2, { ...faction, id: 2, name: '未加盟勢力' }],
+        ]),
+        allianceLabels: renderer.activeAllianceLabels,
+        timelapseFactionMap: new Map([[1, { id: 1, name: '当時の勢力名', color_id: 1 }]]),
+        user: null, actionMode: 0, selectedColorId: 0, paintColorId: null, pinnedFactionId: 0,
+        showAutoPaintTargets: false, autoPaintEditActive: false, autoPaintDraft: null,
+        autoPaintBrushColor: null, autoPaintSelectedRectIndex: null,
+        autoPaintRectTransform: null, autoPaintRectDrag: null,
+        multiSelectActive: false, multiSelectCells: new Map(), multiSelectPlan: null,
+        multiSelectCurrentCell: null, multiSelectRectDrag: null,
+        highlightedLogCells: null, reducedMotion: true, buffers: null,
+        fxList: [], now: 0, labelDirty: true,
+        cache: {
+          lastCx: 0, lastCy: 0, lastZoom: 0, lastW: 0, lastH: 0,
+          hadActiveFx: false, hadLogHighlight: false, labelWidthCache: new Map(),
+        },
+      };
+      const fillText = vi.mocked(ctx.fillText);
+      expect(renderer.activeAllianceLabels?.get(1)).toBe('同盟名');
+      renderOverlayFrame(params);
+      expect(fillText.mock.calls.map(([name]) => name)).toEqual(['同盟名']);
+
+      fillText.mockClear();
+      renderer.overlayMode = 5;
+      expect(renderer.activeAllianceLabels).toBeUndefined();
+      renderOverlayFrame({
+        ...params,
+        overlayMode: renderer.overlayMode,
+        allianceLabels: renderer.activeAllianceLabels,
+      });
+      expect(fillText.mock.calls.map(([name]) => name).sort()).toEqual(['加盟勢力', '未加盟勢力']);
+
+      fillText.mockClear();
+      renderer.overlayMode = 4;
+      renderOverlayFrame({
+        ...params,
+        overlayMode: renderer.overlayMode,
+        allianceLabels: renderer.activeAllianceLabels,
+        timelapseMode: true,
+      });
+      expect(fillText.mock.calls.map(([name]) => name).sort()).toEqual(['当時の勢力名', '未加盟勢力']);
+      pulseBase = params;
+    } finally {
+      renderer?.dispose();
+      vi.unstubAllGlobals();
+    }
+
+    const pulse = {
+      ...pulseBase,
+      labelDirty: false,
+      reducedMotion: false,
+      highlightedLogCells: [[1, 1] as [number, number]],
     };
-    const fillText = vi.mocked(ctx.fillText);
-    renderOverlayFrame(params);
-    expect(fillText.mock.calls.map(([name]) => name)).toEqual(['同盟名']);
-
-    fillText.mockClear();
-    renderOverlayFrame({ ...params, timelapseMode: true });
-    expect(fillText.mock.calls.map(([name]) => name).sort()).toEqual(['当時の勢力名', '未加盟勢力']);
-
-    const pulse = { ...params, labelDirty: false, reducedMotion: false, highlightedLogCells: [[1, 1] as [number, number]] };
     renderOverlayFrame({ ...pulse, now: 100 });
-    fillText.mockClear();
+    vi.mocked(ctx.fillText).mockClear();
     renderOverlayFrame({ ...pulse, now: 116 });
-    expect(fillText).not.toHaveBeenCalled();
+    expect(ctx.fillText).not.toHaveBeenCalled();
     renderOverlayFrame({ ...pulse, now: 150 });
-    expect(fillText).toHaveBeenCalled();
+    expect(ctx.fillText).toHaveBeenCalled();
   });
 
   it('timelapseMode ではライブ盤面の包囲・陥落一時演出を描画せず破棄する', () => {
