@@ -57,7 +57,8 @@ pub async fn get_diplomacy(
     let (public_data, resolved_uid, caller_fid, mut remaining_ticks, invites, requests, generation, cession_rows) =
         if let Some((_lifecycle_guard, locked_season_id, uid, mut tx)) = auth_tx_and_uid {
             season_id = locked_season_id;
-            let data = match load_diplomacy_public_in_tx(&mut tx, season_id).await {
+            let map_generation = state.map_generation.load(Ordering::Acquire);
+            let data = match load_diplomacy_public_in_tx(&mut tx, season_id, map_generation).await {
                 Ok(d) => Arc::new(d),
                 Err((msg, e)) => return api_internal_err(msg, e),
             };
@@ -107,11 +108,12 @@ pub async fn get_diplomacy(
                 match epoch_before {
                     Err(cached) => cached,
                     Ok(epoch_before) => {
+                        let map_generation = state.map_generation.load(Ordering::Acquire);
                         let mut read_tx = match state.pool.begin().await {
                             Ok(tx) => tx,
                             Err(e) => return api_internal_err("外交一覧読み取りTX開始失敗", e),
                         };
-                        let data = match load_diplomacy_public_in_tx(&mut read_tx, season_id).await {
+                        let data = match load_diplomacy_public_in_tx(&mut read_tx, season_id, map_generation).await {
                             Ok(d) => Arc::new(d),
                             Err((msg, e)) => return api_internal_err(msg, e),
                         };
@@ -155,6 +157,9 @@ pub async fn get_diplomacy(
     Json(serde_json::json!({
         "viewer_user_id": resolved_uid,
         "viewer_faction_id": caller_fid,
+        "season_id": public_data.season_id,
+        "map_generation": public_data.map_generation,
+        "clock_ticks": public_data.clock_ticks,
         "campaigns": &public_data.campaigns,
         "alliances": &public_data.alliances,
         "alliance_invites": invites,
@@ -839,7 +844,12 @@ pub async fn cancel_ceasefire(
 async fn load_diplomacy_public_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
+    map_generation: u64,
 ) -> Result<crate::state::CachedDiplomacyPublic, (&'static str, sqlx::Error)> {
+    let clock_ticks: i64 = sqlx::query_scalar("SELECT ticks FROM membership_clock WHERE id = 1")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| ("Tickカウンタ取得失敗", e))?;
     let war_rows = sqlx::query(
         "SELECT war_id, faction_a, faction_b, attacker_faction_id, faction_a_captures, faction_b_captures, started_at,
          (SELECT effective_tick-ticks FROM ceasefire_schedules s CROSS JOIN membership_clock
@@ -930,6 +940,8 @@ async fn load_diplomacy_public_in_tx(
         campaigns,
         alliances,
         season_id,
+        map_generation,
+        clock_ticks,
         cached_at: std::time::Instant::now(),
         wars,
         ceasefire_proposals: proposals,
@@ -989,7 +1001,7 @@ mod tests {
         write_tx.commit().await.unwrap();
 
         // 同一読み取りTXでは「戦争あり・停戦なし・同盟あり・戦役あり」の一貫した過去スナップショットが返る
-        let snap_before = load_diplomacy_public_in_tx(&mut read_tx, 1).await.unwrap();
+        let snap_before = load_diplomacy_public_in_tx(&mut read_tx, 1, 0).await.unwrap();
         assert_eq!(snap_before.wars.len(), 1);
         assert_eq!(snap_before.truces.len(), 0);
         assert_eq!(snap_before.alliances.len(), 1);
@@ -998,7 +1010,7 @@ mod tests {
 
         // 新規読み取りTXでは「戦争なし・停戦あり・同盟なし・戦役なし」の最新スナップショットが返る
         let mut read_tx2 = pool.begin().await.unwrap();
-        let snap_after = load_diplomacy_public_in_tx(&mut read_tx2, 1).await.unwrap();
+        let snap_after = load_diplomacy_public_in_tx(&mut read_tx2, 1, 0).await.unwrap();
         assert_eq!(snap_after.wars.len(), 0);
         assert_eq!(snap_after.truces.len(), 1);
         assert_eq!(snap_after.alliances.len(), 0);

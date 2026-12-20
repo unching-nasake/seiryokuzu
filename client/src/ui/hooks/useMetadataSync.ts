@@ -1,4 +1,5 @@
 import { Dispatch, StateUpdater, useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { compareDiplomacyClock, extractDiplomacyClock } from '../../shared/diplomacy';
 import { api, ApiError } from '../../shared/api';
 import { applyAutoPaintSyncToUser } from '../../shared/autoPaint';
 import { isWebPushSupported, notificationHistoryKey } from '../../shared/notifications';
@@ -996,6 +997,11 @@ export function useMetadataSync({
   const applyDiplomacyResponse = useCallback(
     (raw: DiplomacyState, gen: number, seqAtStart: number, publicPreviewOnly = false) => {
       if (gen !== diplomacyGenRef.current) return;
+      const incomingClock = extractDiplomacyClock(raw);
+      const currentClock = extractDiplomacyClock(stateRef.current.diplomacy);
+      if (incomingClock && compareDiplomacyClock(currentClock, incomingClock) === 'stale') {
+        return;
+      }
       const viewer = stateRef.current.user;
       const isAuthoritativeForViewer = Boolean(
         !publicPreviewOnly &&

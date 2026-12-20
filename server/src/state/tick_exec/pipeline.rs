@@ -79,6 +79,7 @@ struct TickEvents {
     ceasefires: Vec<crate::db::ceasefires::Notice>,
     expired_truce_infos: Vec<(i64, i64, String, String, Vec<i64>, bool)>,
     expired_protection_infos: Vec<(i64, String, Vec<i64>)>,
+    clock_ticks: i64,
     auto_cancelled_cessions: Vec<crate::api::AutoCancelledCession>,
     alerts: Vec<TickAlert>,
 }
@@ -265,7 +266,7 @@ impl AppState {
         } else {
             next_tick_num
         };
-        let (mut expired_truce_infos, expired_protection_infos) =
+        let (mut expired_truce_infos, expired_protection_infos, clock_ticks) =
             Self::advance_tick_cooldowns_and_logs_in_tx(
                 &mut tx,
                 season_id,
@@ -619,6 +620,7 @@ impl AppState {
             ceasefires,
             expired_truce_infos,
             expired_protection_infos,
+            clock_ticks,
             auto_cancelled_cessions,
             alerts: std::mem::take(&mut guard.alerts),
         })
@@ -1076,6 +1078,7 @@ impl AppState {
             ceasefires,
             expired_truce_infos,
             expired_protection_infos,
+            clock_ticks,
             auto_cancelled_cessions,
             alerts,
         } = self
@@ -1222,6 +1225,9 @@ impl AppState {
 
         // 4. ティック完了イベント・停戦期間満了・設立後保護期間満了通知
         self.broadcast_tick_and_diplomacy_events(
+                season_id,
+                expected_gen,
+                clock_ticks,
                 tick_num,
                 is_manual,
                 report.promoted_cores,

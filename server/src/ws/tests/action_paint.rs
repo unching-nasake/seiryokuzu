@@ -2613,6 +2613,8 @@ async fn single_paint_invalidates_only_factions_cache_without_clearing_unrelated
         campaigns: vec![],
         alliances: vec![],
         season_id: 1,
+        map_generation: 0,
+        clock_ticks: 0,
         cached_at: now_inst,
         wars: Vec::new(),
         ceasefire_proposals: Vec::new(),

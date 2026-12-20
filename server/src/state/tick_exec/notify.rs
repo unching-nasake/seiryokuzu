@@ -75,6 +75,9 @@ impl AppState {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn broadcast_tick_and_diplomacy_events(
         &self,
+        season_id: i64,
+        map_generation: u64,
+        clock_ticks: i64,
         tick_num: u32,
         is_manual: bool,
         promoted_cores: usize,
@@ -94,6 +97,9 @@ impl AppState {
         let event = serde_json::json!({
             "type": "hourly_tick",
             "tick_number": tick_num,
+            "season_id": season_id,
+            "map_generation": map_generation,
+            "clock_ticks": clock_ticks,
             "is_manual": is_manual,
             "promoted_cores": promoted_cores,
             "expired_old_cores": expired_old_cores,
@@ -118,6 +124,9 @@ impl AppState {
             }
             let truce_event = serde_json::json!({
                 "type": "truce_expired",
+                "season_id": season_id,
+                "map_generation": map_generation,
+                "clock_ticks": clock_ticks,
                 "resumed": resumed,
                 "faction_a": fa,
                 "faction_b": fb,

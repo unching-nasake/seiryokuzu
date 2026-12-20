@@ -868,6 +868,9 @@ export type WarAction =
 export interface DiplomacyState {
   viewer_user_id?: number | null;
   viewer_faction_id?: number;
+  season_id?: number;
+  map_generation?: number;
+  clock_ticks?: number;
   campaigns?: Campaign[];
   alliances?: Alliance[];
   alliance_max_members?: number;
