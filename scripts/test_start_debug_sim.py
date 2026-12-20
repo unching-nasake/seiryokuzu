@@ -1046,6 +1046,150 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         finally:
             conn.close()
 
+    # (9) 国・同盟の上限オプションと固定数オプション廃止
+    def test_9_cli_replaces_factions_with_max_options(self) -> None:
+        with self.assertRaises(SystemExit):
+            sim.parse_args(["--factions", "5"])
+
+        args = sim.parse_args(
+            [
+                "--max-factions", "8",
+                "--max-alliances", "2",
+                "--secession-prob", "0.25",
+                "--secession-interval", "10",
+            ]
+        )
+        self.assertEqual(args.max_factions, 8)
+        self.assertEqual(args.max_alliances, 2)
+        self.assertEqual(args.secession_prob, 0.25)
+        self.assertEqual(args.secession_interval, 10)
+
+        for bad_flags in (
+            ["--max-factions", "0"],
+            ["--max-alliances", "-1"],
+            ["--secession-prob", "-0.1"],
+            ["--secession-prob", "1.1"],
+            ["--secession-interval", "-1"],
+        ):
+            bad_args = sim.parse_args(
+                [
+                    "--source-db", str(self.source_db),
+                    "--db-path", str(self.tmp / "bad" / "debug-sim.db"),
+                    "--server-bin", str(self.fake_server),
+                    "--no-build",
+                    "--no-serve",
+                    *bad_flags,
+                ]
+            )
+            with self.assertRaises(ValueError):
+                sim.run_simulation(bad_args)
+
+    def test_9_choose_alliance_groups_respects_max_alliances(self) -> None:
+        rng = sim.random.Random(7)
+        fids = list(range(1, 13))
+        self.assertEqual(
+            sim.choose_alliance_groups(rng, fids, max_members=3, max_alliances=0),
+            [],
+        )
+        for _ in range(20):
+            groups = sim.choose_alliance_groups(rng, fids, max_members=3, max_alliances=2)
+            self.assertGreaterEqual(len(groups), 1)
+            self.assertLessEqual(len(groups), 2)
+            for grp in groups:
+                self.assertGreaterEqual(len(grp), 2)
+                self.assertLessEqual(len(grp), 3)
+
+    # (10) 確率的分離独立の試行ロジック
+    def test_10_try_random_secession_uses_non_leader_and_unused_name_color(self) -> None:
+        calls: list[dict] = []
+
+        class FakeClient:
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                calls.append({"method": method, "path": path, "payload": payload, "cookies": cookies})
+                if path == "/api/admin/debug/accounts":
+                    return {
+                        "entity_generation": "gen-9",
+                        "accounts": [
+                            {"id": 1, "username": "Leader", "faction_id": 1, "faction_name": "既存国A", "is_leader": True},
+                            {"id": 2, "username": "Member", "faction_id": 1, "faction_name": "既存国A", "is_leader": False},
+                        ],
+                        "factions": [
+                            {"id": 1, "name": "アルカディア王国", "color_id": 5},
+                        ],
+                    }, {}
+                if path == "/api/admin/debug/impersonate":
+                    assert payload == {"user_id": 2, "entity_generation": "gen-9"}
+                    return {"ok": True}, {"seiryokuzu_session": "user-tok-2"}
+                if path == "/api/factions/1/secede/preview":
+                    assert cookies == {"seiryokuzu_session": "user-tok-2"}
+                    return {
+                        "can_secede": True,
+                        "secession_ap_cost": 50,
+                        "confirmation_token": "conf-123",
+                    }, {}
+                if path == "/api/factions/1/secede":
+                    assert cookies == {"seiryokuzu_session": "user-tok-2"}
+                    return {"ok": True}, {}
+                raise AssertionError(f"unexpected call: {method} {path}")
+
+        res = sim.try_random_secession(
+            FakeClient(),
+            {"seiryokuzu_admin_session": "admin-tok"},
+            sim.random.Random(3),
+        )
+        self.assertIsNotNone(res)
+        assert res is not None
+        self.assertEqual(res["username"], "Member")
+        self.assertNotEqual(res["new_faction_name"], "アルカディア王国")
+        self.assertNotEqual(res["color_id"], 5)
+
+        secede_call = [c for c in calls if c["path"] == "/api/factions/1/secede"][0]
+        self.assertEqual(secede_call["payload"]["expected_ap_cost"], 50)
+        self.assertEqual(secede_call["payload"]["confirmation_token"], "conf-123")
+        self.assertEqual(secede_call["payload"]["name"], res["new_faction_name"])
+        self.assertEqual(secede_call["payload"]["color_id"], res["color_id"])
+
+    def test_10_advance_ticks_triggers_secession_when_prob_is_one(self) -> None:
+        class FakeServer:
+            def ensure_alive(self) -> None:
+                return
+
+        class FakeClient:
+            def __init__(self) -> None:
+                self.tick = 0
+
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/tick":
+                    self.tick += 1
+                    return {"tick_number": self.tick, "replayed": False}, {}
+                raise AssertionError(path)
+
+        with mock.patch.object(
+            sim,
+            "try_random_secession",
+            return_value={
+                "username": "Member",
+                "old_faction_name": "既存国A",
+                "new_faction_name": "新興国X",
+                "color_id": 12,
+            },
+        ) as mock_sec:
+            final_tick = sim.advance_ticks(
+                FakeServer(),
+                FakeClient(),
+                {"seiryokuzu_admin_session": "admin-tok"},
+                target_ticks=4,
+                season_id=1,
+                entity_gen="gen-1",
+                cur_tick=0,
+                max_ticks=10,
+                rng=sim.random.Random(1),
+                secession_prob=1.0,
+                secession_interval=2,
+            )
+            self.assertEqual(final_tick, 4)
+            self.assertEqual(mock_sec.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
