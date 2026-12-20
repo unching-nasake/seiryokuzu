@@ -527,12 +527,23 @@ impl AppState {
         .map_err(|e| format!("タイムラプス勢力色取得失敗: {}", e))?;
         let tl_faction_colors_json = serde_json::to_string(&tl_faction_colors)
             .map_err(|e| format!("タイムラプス勢力色シリアライズ失敗: {}", e))?;
+        let tl_diplomacy_state_json = crate::db::timelapse_diplomacy::capture_diplomacy_snapshot_json_in_tx(
+            &mut *tx,
+            season_id,
+            log_tick_num as i64,
+        )
+        .await?;
+        let tl_last_event_id = crate::db::timelapse_diplomacy::latest_timelapse_event_id_in_tx(
+            &mut *tx,
+            season_id,
+        )
+        .await?;
         let tl_created_at = now_rfc3339();
         sqlx::query(
             r#"
             INSERT INTO timelapse_pending_captures
-                (season_id, map_generation, capture_seq, tick_number, board_width, board_height, snapshot_gz, faction_names_json, faction_colors_json, max_layers, assimilation_required_ticks, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (season_id, map_generation, capture_seq, tick_number, board_width, board_height, snapshot_gz, faction_names_json, faction_colors_json, max_layers, assimilation_required_ticks, diplomacy_state_json, last_event_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(season_id)
@@ -546,6 +557,8 @@ impl AppState {
         .bind(&tl_faction_colors_json)
         .bind(rules.max_layers as i64)
         .bind(rules.assimilation_required_ticks as i64)
+        .bind(&tl_diplomacy_state_json)
+        .bind(tl_last_event_id)
         .bind(&tl_created_at)
         .execute(&mut *tx)
         .await

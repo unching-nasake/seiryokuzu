@@ -1,5 +1,101 @@
 use super::super::*;
 
+async fn reconcile_timelapse_diplomacy_after_prune_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    deleted_non_zero_max_event_id: Option<i64>,
+) -> Result<(), String> {
+    // ギャップ直後の残存最古（tick_number != 0）フレームへ、削除区間の最新スナップショットを引き継ぐ
+    let earliest_non_zero: Option<i64> = sqlx::query_scalar(
+        "SELECT MIN(id) FROM timelapse_frames WHERE season_id = ? AND tick_number != 0",
+    )
+    .bind(season_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| format!("残存最古フレーム確認失敗: {e}"))?
+    .flatten();
+
+    if let Some(target_frame_id) = earliest_non_zero {
+        let already_has_snap: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM timelapse_diplomacy_snapshots WHERE season_id = ? AND frame_id = ?)",
+        )
+        .bind(season_id)
+        .bind(target_frame_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| format!("残存最古フレーム外交スナップショット確認失敗: {e}"))?;
+
+        if !already_has_snap {
+            let carried: Option<String> = sqlx::query_scalar(
+                r#"
+                SELECT state_json
+                FROM timelapse_diplomacy_snapshots
+                WHERE season_id = ?1
+                  AND frame_id < ?2
+                  AND frame_id NOT IN (SELECT id FROM timelapse_frames WHERE season_id = ?1)
+                ORDER BY frame_id DESC
+                LIMIT 1
+                "#,
+            )
+            .bind(season_id)
+            .bind(target_frame_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|e| format!("引き継ぎ外交スナップショット取得失敗: {e}"))?;
+
+            if let Some(state_json) = carried {
+                sqlx::query(
+                    "INSERT OR IGNORE INTO timelapse_diplomacy_snapshots (season_id, frame_id, state_json) VALUES (?, ?, ?)",
+                )
+                .bind(season_id)
+                .bind(target_frame_id)
+                .bind(state_json)
+                .execute(&mut **tx)
+                .await
+                .map_err(|e| format!("外交スナップショット引き継ぎ保存失敗: {e}"))?;
+            }
+        }
+    }
+
+    // 削除されたフレームに属する不要スナップショットを整理する
+    sqlx::query(
+        r#"
+        DELETE FROM timelapse_diplomacy_snapshots
+        WHERE season_id = ?1
+          AND frame_id NOT IN (SELECT id FROM timelapse_frames WHERE season_id = ?1)
+        "#,
+    )
+    .bind(season_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| format!("孤立外交スナップショット削除失敗: {e}"))?;
+
+    // 削除された中間フレーム区間のみの出来事ログを整理し、次フレームへの大量集約を防ぐ
+    if let Some(max_del_ev) = deleted_non_zero_max_event_id {
+        let max_zero_ev: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(last_event_id), 0) FROM timelapse_frames WHERE season_id = ? AND tick_number = 0",
+        )
+        .bind(season_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| format!("初期フレーム出来事境界確認失敗: {e}"))?;
+
+        if max_del_ev > max_zero_ev {
+            sqlx::query(
+                "DELETE FROM timelapse_events WHERE season_id = ? AND id > ? AND id <= ?",
+            )
+            .bind(season_id)
+            .bind(max_zero_ev)
+            .bind(max_del_ev)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| format!("削除区間タイムラプス出来事整理失敗: {e}"))?;
+        }
+    }
+
+    Ok(())
+}
+
 /// シーズンあたりのタイムラプス上限超過時、初期フレーム (`tick_number = 0`) と最新キーフレーム群を保護しつつ
 /// 古いフレームをキーフレーム依存チェイン (GOP) 単位で安全削除し、孤立デルタの発生を防ぐ
 pub(in crate::state) async fn prune_excess_timelapse_frames_in_tx(
@@ -41,27 +137,31 @@ pub(in crate::state) async fn prune_excess_timelapse_frames_in_tx(
         // tick_number != 0 の件数が excess 未満の場合は、保護対象 GOP 外の tick_number != 0 を先に削除し、
         // それでも超過する分のみ「残存デルタから参照されていない tick_number = 0 フレーム」を古い順に削除する
         let mut total_deleted: u64 = 0;
-        let non_zero_res = if let Some(pkf) = protected_keyframe_id {
-            sqlx::query(
+        let non_zero_deleted: Vec<Option<i64>> = if let Some(pkf) = protected_keyframe_id {
+            sqlx::query_scalar(
                 r#"
                 DELETE FROM timelapse_frames
                 WHERE season_id = ? AND tick_number != 0
                   AND id < ? AND (keyframe_id IS NULL OR keyframe_id != ?)
+                RETURNING last_event_id
                 "#,
             )
             .bind(season_id)
             .bind(pkf)
             .bind(pkf)
-            .execute(&mut **tx)
+            .fetch_all(&mut **tx)
             .await
         } else {
-            sqlx::query("DELETE FROM timelapse_frames WHERE season_id = ? AND tick_number != 0")
-                .bind(season_id)
-                .execute(&mut **tx)
-                .await
+            sqlx::query_scalar(
+                "DELETE FROM timelapse_frames WHERE season_id = ? AND tick_number != 0 RETURNING last_event_id",
+            )
+            .bind(season_id)
+            .fetch_all(&mut **tx)
+            .await
         }
         .map_err(|e| format!("タイムラプス超過フレーム削除失敗: {}", e))?;
-        total_deleted += non_zero_res.rows_affected();
+        total_deleted += non_zero_deleted.len() as u64;
+        let max_del_ev = non_zero_deleted.into_iter().flatten().max();
 
         let remaining_excess = excess.saturating_sub(total_deleted as i64);
         if remaining_excess > 0 {
@@ -89,6 +189,9 @@ pub(in crate::state) async fn prune_excess_timelapse_frames_in_tx(
             .await
             .map_err(|e| format!("タイムラプス初期超過フレーム削除失敗: {}", e))?;
             total_deleted += zero_res.rows_affected();
+        }
+        if total_deleted > 0 {
+            reconcile_timelapse_diplomacy_after_prune_in_tx(tx, season_id, max_del_ev).await?;
         }
         return Ok(total_deleted);
     };
@@ -133,16 +236,22 @@ pub(in crate::state) async fn prune_excess_timelapse_frames_in_tx(
         }
     }
 
-    let res = sqlx::query(
-        "DELETE FROM timelapse_frames WHERE season_id = ? AND tick_number != 0 AND id <= ?",
+    let deleted_events: Vec<Option<i64>> = sqlx::query_scalar(
+        "DELETE FROM timelapse_frames WHERE season_id = ? AND tick_number != 0 AND id <= ? RETURNING last_event_id",
     )
     .bind(season_id)
     .bind(effective_cutoff_id)
-    .execute(&mut **tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(|e| format!("タイムラプス超過フレーム削除失敗: {}", e))?;
 
-    Ok(res.rows_affected())
+    let deleted_count = deleted_events.len() as u64;
+    if deleted_count > 0 {
+        let max_del_ev = deleted_events.into_iter().flatten().max();
+        reconcile_timelapse_diplomacy_after_prune_in_tx(tx, season_id, max_del_ev).await?;
+    }
+
+    Ok(deleted_count)
 }
 
 /// 初期フルフレーム用の生盤面を gzip 圧縮する（ロック取得前・TX 開始前に実行する）
@@ -173,10 +282,18 @@ pub(crate) async fn insert_initial_timelapse_frame_in_tx(
 ) -> Result<i64, String> {
     let now = now_rfc3339();
     let content_hash = compute_timelapse_content_hash(board_width, board_height, raw_bytes);
+    let last_event_id =
+        crate::db::timelapse_diplomacy::latest_timelapse_event_id_in_tx(&mut *tx, season_id).await?;
+    let diplomacy_json = crate::db::timelapse_diplomacy::capture_diplomacy_snapshot_json_in_tx(
+        &mut *tx,
+        season_id,
+        0,
+    )
+    .await?;
     let res = sqlx::query(
         r#"
-        INSERT INTO timelapse_frames (season_id, tick_number, board_width, board_height, snapshot_gz, encoding, keyframe_id, max_layers, assimilation_required_ticks, content_hash, created_at)
-        VALUES (?, 0, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
+        INSERT INTO timelapse_frames (season_id, tick_number, board_width, board_height, snapshot_gz, encoding, keyframe_id, max_layers, assimilation_required_ticks, content_hash, last_event_id, created_at)
+        VALUES (?, 0, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
         "#,
     )
     .bind(season_id)
@@ -187,11 +304,21 @@ pub(crate) async fn insert_initial_timelapse_frame_in_tx(
     .bind(max_layers as i64)
     .bind(assimilation_required_ticks as i64)
     .bind(&content_hash)
+    .bind(last_event_id)
     .bind(&now)
     .execute(&mut **tx)
     .await
     .map_err(|e| format!("初期タイムラプス保存失敗: {}", e))?;
-    Ok(res.last_insert_rowid())
+    let frame_id = res.last_insert_rowid();
+    crate::db::timelapse_diplomacy::record_diplomacy_snapshot_if_changed_in_tx(
+        &mut *tx,
+        season_id,
+        frame_id,
+        None,
+        &diplomacy_json,
+    )
+    .await?;
+    Ok(frame_id)
 }
 
 async fn record_timelapse_faction_colors_in_tx(
@@ -273,6 +400,7 @@ impl AppState {
             last_raw_bytes: raw_arc,
             latest_faction_names: HashMap::new(),
             latest_faction_colors: HashMap::new(),
+            latest_diplomacy_state_json: None,
         });
     }
 
@@ -293,7 +421,8 @@ impl AppState {
             let rows = sqlx::query(
                 r#"
                 SELECT id, season_id, map_generation, capture_seq, tick_number, board_width, board_height,
-                       snapshot_gz, faction_names_json, faction_colors_json, max_layers, assimilation_required_ticks, created_at
+                       snapshot_gz, faction_names_json, faction_colors_json, max_layers, assimilation_required_ticks,
+                       diplomacy_state_json, last_event_id, created_at
                 FROM timelapse_pending_captures
                 WHERE season_id = ?
                 ORDER BY capture_seq ASC, id ASC
@@ -323,6 +452,9 @@ impl AppState {
             let faction_colors_json: String = row.get("faction_colors_json");
             let max_layers_i64: i64 = row.get("max_layers");
             let assimilation_required_ticks_i64: i64 = row.get("assimilation_required_ticks");
+            let diplomacy_state_json: String = row.get("diplomacy_state_json");
+            let last_event_id_i64: i64 = row.get("last_event_id");
+            let frame_last_event_id: Option<i64> = (!diplomacy_state_json.is_empty()).then_some(last_event_id_i64);
             let created_at: String = row.get("created_at");
 
             let row_gen_matches = match expected_map_gen {
@@ -464,6 +596,10 @@ impl AppState {
                 .as_ref()
                 .filter(|prev| prev.season_id == row_season_id && prev.map_generation == effective_gen)
                 .map(|prev| prev.latest_faction_colors.clone());
+            let cached_latest_diplomacy: Option<String> = tl_guard
+                .as_ref()
+                .filter(|prev| prev.season_id == row_season_id && prev.map_generation == effective_gen)
+                .and_then(|prev| prev.latest_diplomacy_state_json.clone());
 
             let mut tx = begin_immediate(&self.pool)
                 .await
@@ -471,8 +607,8 @@ impl AppState {
 
             let insert_res = sqlx::query(
                 r#"
-                INSERT INTO timelapse_frames (season_id, tick_number, board_width, board_height, snapshot_gz, encoding, keyframe_id, max_layers, assimilation_required_ticks, content_hash, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO timelapse_frames (season_id, tick_number, board_width, board_height, snapshot_gz, encoding, keyframe_id, max_layers, assimilation_required_ticks, content_hash, last_event_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 "#,
             )
             .bind(row_season_id)
@@ -485,6 +621,7 @@ impl AppState {
             .bind(max_layers_i64)
             .bind(assimilation_required_ticks_i64)
             .bind(&content_hash)
+            .bind(frame_last_event_id)
             .bind(&created_at)
             .execute(&mut *tx)
             .await
@@ -548,6 +685,16 @@ impl AppState {
             )
             .await?;
 
+            let latest_diplomacy =
+                crate::db::timelapse_diplomacy::record_diplomacy_snapshot_if_changed_in_tx(
+                    &mut *tx,
+                    row_season_id,
+                    inserted_id,
+                    cached_latest_diplomacy,
+                    &diplomacy_state_json,
+                )
+                .await?;
+
             prune_excess_timelapse_frames_in_tx(
                 &mut tx,
                 row_season_id,
@@ -584,6 +731,7 @@ impl AppState {
                     last_raw_bytes: raw_arc,
                     latest_faction_names: latest_names,
                     latest_faction_colors: latest_colors,
+                    latest_diplomacy_state_json: latest_diplomacy,
                 });
             }
             committed += 1;
@@ -763,6 +911,7 @@ impl AppState {
             None,
             None,
             None,
+            None,
         )
         .await
         .map(|opt| opt.map(|(tick, _)| tick))
@@ -782,6 +931,7 @@ impl AppState {
         faction_colors_snapshot: &[(i64, i64)],
         max_layers: u8,
         assimilation_required_ticks: u8,
+        diplomacy_snapshot: Option<(&str, i64)>,
         admin_session: Option<&crate::api::admin::AdminSessionGuard>,
         operation_id: Option<&str>,
         entity_generation_label: Option<&str>,
@@ -874,8 +1024,12 @@ impl AppState {
                 .as_ref()
                 .filter(|prev| prev.season_id == season_id && prev.map_generation == expected_gen)
                 .map(|prev| prev.latest_faction_colors.clone());
+            let cached_latest_diplomacy: Option<String> = tl_guard
+                .as_ref()
+                .filter(|prev| prev.season_id == season_id && prev.map_generation == expected_gen)
+                .and_then(|prev| prev.latest_diplomacy_state_json.clone());
 
-            let res: Result<(i64, u32, bool, HashMap<i64, String>, HashMap<i64, i64>), String> = async {
+            let res: Result<(i64, u32, bool, HashMap<i64, String>, HashMap<i64, i64>, Option<String>), String> = async {
                 let now = now_rfc3339();
                 let mut tx = begin_immediate(&self.pool)
                     .await
@@ -904,14 +1058,32 @@ impl AppState {
                         if saved_admin != req_admin || req_gen_mismatch {
                             return Err("409:同じ操作IDが異なる内容・世代・管理者の撮影に既に使用されています".to_string());
                         }
-                        return Ok((0, saved_tick.max(0) as u32, true, HashMap::new(), HashMap::new()));
+                        return Ok((0, saved_tick.max(0) as u32, true, HashMap::new(), HashMap::new(), None));
                     }
                 }
 
+                let (dip_json_owned, frame_last_event_id) = match diplomacy_snapshot {
+                    Some((json, ev_id)) => (json.to_string(), Some(ev_id)),
+                    None => {
+                        let json = crate::db::timelapse_diplomacy::capture_diplomacy_snapshot_json_in_tx(
+                            &mut *tx,
+                            season_id,
+                            tick_number as i64,
+                        )
+                        .await?;
+                        let ev_id = crate::db::timelapse_diplomacy::latest_timelapse_event_id_in_tx(
+                            &mut *tx,
+                            season_id,
+                        )
+                        .await?;
+                        (json, Some(ev_id))
+                    }
+                };
+
                 let insert_res = sqlx::query(
                     r#"
-                    INSERT INTO timelapse_frames (season_id, tick_number, board_width, board_height, snapshot_gz, encoding, keyframe_id, max_layers, assimilation_required_ticks, content_hash, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO timelapse_frames (season_id, tick_number, board_width, board_height, snapshot_gz, encoding, keyframe_id, max_layers, assimilation_required_ticks, content_hash, last_event_id, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     "#,
                 )
                 .bind(season_id)
@@ -924,6 +1096,7 @@ impl AppState {
                 .bind(max_layers as i64)
                 .bind(assimilation_required_ticks as i64)
                 .bind(&content_hash)
+                .bind(frame_last_event_id)
                 .bind(&now)
                 .execute(&mut *tx)
                 .await
@@ -988,6 +1161,16 @@ impl AppState {
                 )
                 .await?;
 
+                let latest_diplomacy =
+                    crate::db::timelapse_diplomacy::record_diplomacy_snapshot_if_changed_in_tx(
+                        &mut *tx,
+                        season_id,
+                        inserted_id,
+                        cached_latest_diplomacy,
+                        &dip_json_owned,
+                    )
+                    .await?;
+
                 // 安全弁上限を超えた場合のみ、初期フレームと最新キーフレーム群を保護して GOP 単位で削除する
                 prune_excess_timelapse_frames_in_tx(
                     &mut tx,
@@ -1019,15 +1202,15 @@ impl AppState {
                 tx.commit()
                     .await
                     .map_err(|e| format!("タイムラプス保存TXコミット失敗: {}", e))?;
-                Ok((inserted_id, tick_number, false, latest_names, latest_colors))
+                Ok((inserted_id, tick_number, false, latest_names, latest_colors, latest_diplomacy))
             }
             .await;
 
             match res {
-                Ok((_, recorded_tick, true, _, _)) => {
+                Ok((_, recorded_tick, true, _, _, _)) => {
                     return Ok(Some((recorded_tick, true)));
                 }
-                Ok((inserted_id, recorded_tick, false, latest_names, latest_colors)) => {
+                Ok((inserted_id, recorded_tick, false, latest_names, latest_colors, latest_diplomacy)) => {
                     self.invalidate_timelapse_frames(Some(season_id));
                     let effective_kf_id = keyframe_id_opt.unwrap_or(inserted_id);
                     *tl_guard = Some(LastTimelapseState {
@@ -1041,6 +1224,7 @@ impl AppState {
                         last_raw_bytes: raw_arc,
                         latest_faction_names: latest_names,
                         latest_faction_colors: latest_colors,
+                        latest_diplomacy_state_json: latest_diplomacy,
                     });
                     return Ok(Some((recorded_tick, false)));
                 }
@@ -1097,7 +1281,7 @@ impl AppState {
         expected_generation: Option<&str>,
         operation_id: Option<&str>,
     ) -> Result<Option<(u32, bool)>, String> {
-        let (season_id, tick_num, expected_gen, capture_seq, board_width, board_height, raw_bytes, faction_names, faction_colors, max_layers, assimilation_required_ticks) = {
+        let (season_id, tick_num, expected_gen, capture_seq, board_width, board_height, raw_bytes, faction_names, faction_colors, max_layers, assimilation_required_ticks, diplomacy_state_json, last_event_id) = {
             #[cfg(test)]
             self.record_admin_lock_wait();
             let _action_guard = self.action_mutex.lock().await;
@@ -1138,6 +1322,22 @@ impl AppState {
                 faction_names.push((fid, name));
                 faction_colors.push((fid, color_id));
             }
+            let (diplomacy_state_json, last_event_id) = {
+                let mut conn = self.pool.acquire().await
+                    .map_err(|e| format!("タイムラプス外交取得接続失敗: {e}"))?;
+                let json = crate::db::timelapse_diplomacy::capture_diplomacy_snapshot_json_in_tx(
+                    &mut conn,
+                    season_id,
+                    tick_num as i64,
+                )
+                .await?;
+                let ev_id = crate::db::timelapse_diplomacy::latest_timelapse_event_id_in_tx(
+                    &mut conn,
+                    season_id,
+                )
+                .await?;
+                (json, ev_id)
+            };
             (
                 season_id,
                 tick_num,
@@ -1150,6 +1350,8 @@ impl AppState {
                 faction_colors,
                 rules.max_layers,
                 rules.assimilation_required_ticks,
+                diplomacy_state_json,
+                last_event_id,
             )
         };
         self.save_timelapse_frame_guarded_with_metadata_and_session(
@@ -1164,6 +1366,7 @@ impl AppState {
             &faction_colors,
             max_layers,
             assimilation_required_ticks,
+            Some((&diplomacy_state_json, last_event_id)),
             admin_session,
             operation_id,
             expected_generation,

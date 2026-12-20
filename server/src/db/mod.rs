@@ -3,6 +3,7 @@ mod board;
 mod cleanup;
 pub(crate) mod support;
 pub(crate) mod ceasefires;
+pub(crate) mod timelapse_diplomacy;
 pub(crate) mod wars;
 mod factions;
 mod logs;

@@ -243,6 +243,8 @@ pub struct LastTimelapseState {
     pub latest_faction_names: HashMap<i64, String>,
     /// 同一シーズン・マップ世代で直近記録済みの勢力色マップ（毎保存時の全行 SELECT 回避用）
     pub latest_faction_colors: HashMap<i64, i64>,
+    /// 同一シーズン・マップ世代で直近記録済みの外交スナップショット JSON（差分記録用）
+    pub latest_diplomacy_state_json: Option<String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
