@@ -6,12 +6,15 @@ import {
   buildStandaloneTimelapseHtml,
   buildStandaloneTimelapseHtmlFromStream,
   buildTimelapseLeaderboardRows,
+  buildTimelapseSeekbarEventMarkers,
   computeTimelapseLeaderboardFromGpu,
   createTimelapseControls,
   decompressGzipBytes,
   escapeJsForInlineScript,
   escapeJsonForInlineScript,
+  findFrameIndexForEvent,
   findNextKeyframeIndex,
+  formatTimelapseEventSummary,
   formatTimelapseExportFilename,
   getTimelapseCacheLimit,
   getTimelapseIntervalMs,
@@ -19,8 +22,10 @@ import {
   loadStandaloneTimelapseFromDocument,
   parseStandaloneTimelapseEmbedded,
   parseTimelapseBundle,
+  resolveTimelapseDiplomacyState,
   resolveTimelapseFactionColorId,
   resolveTimelapseFactionName,
+  resolveTimelapseFrameEvents,
   resolveTimelapseFrameRenderRules,
   resolveTimelapseKeyAction,
   resolveTimelapseLeaderboardState,
@@ -1753,5 +1758,68 @@ describe('timelapse shared helpers', () => {
         { format: 'legacy', maxLegacyFramesChars: 10 }
       )
     ).rejects.toThrow('旧版');
+  });
+
+  it('resolveTimelapseDiplomacyState が二分探索で各フレーム時点の外交状態を解決する', () => {
+    const snapshots = [
+      { from_frame_id: 2, state: { wars: [{ a: 1, b: 2, a_captures: 0, b_captures: 0 }] } },
+      { from_frame_id: 5, state: { wars: [{ a: 1, b: 2, a_captures: 4, b_captures: 1 }] } },
+      { from_frame_id: 9, state: { wars: [] } },
+    ];
+    expect(resolveTimelapseDiplomacyState(undefined, 2)).toBeNull();
+    expect(resolveTimelapseDiplomacyState(snapshots, 1)).toBeNull();
+    expect(resolveTimelapseDiplomacyState(snapshots, 2)?.wars?.[0]?.a_captures).toBe(0);
+    expect(resolveTimelapseDiplomacyState(snapshots, 4)?.wars?.[0]?.a_captures).toBe(0);
+    expect(resolveTimelapseDiplomacyState(snapshots, 5)?.wars?.[0]?.a_captures).toBe(4);
+    expect(resolveTimelapseDiplomacyState(snapshots, 10)?.wars).toEqual([]);
+  });
+
+  it('resolveTimelapseFrameEvents・findFrameIndexForEvent・buildTimelapseSeekbarEventMarkers が同一Tick内開戦→停戦を含む区間を正しく解決する', () => {
+    const frames = [
+      { id: 1, last_event_id: 0 },
+      { id: 2, last_event_id: 2 },
+      { id: 3, last_event_id: 2 },
+      { id: 4, last_event_id: 3 },
+    ];
+    const events = [
+      { id: 1, tick_number: 1, kind: 'war_declared', faction_a: 1, faction_b: 2, payload: { attacker: 1, defender: 2 }, created_at: 't1' },
+      { id: 2, tick_number: 1, kind: 'war_ended', faction_a: 1, faction_b: 2, payload: { a: 1, b: 2, a_captures: 5, b_captures: 2, reason: 'ceasefire' }, created_at: 't2' },
+      { id: 3, tick_number: 3, kind: 'faction_extinct', faction_a: 2, payload: { faction_id: 2, reason: 'annihilated' }, created_at: 't3' },
+    ];
+
+    const f1 = resolveTimelapseFrameEvents(events, frames, 1);
+    expect(f1.frameEvents.map((e) => e.id)).toEqual([1, 2]);
+    expect(f1.cumulativeEvents.map((e) => e.id)).toEqual([1, 2]);
+
+    const f2 = resolveTimelapseFrameEvents(events, frames, 2);
+    expect(f2.frameEvents).toEqual([]);
+    expect(f2.cumulativeEvents.map((e) => e.id)).toEqual([1, 2]);
+
+    expect(findFrameIndexForEvent(frames, 1)).toBe(1);
+    expect(findFrameIndexForEvent(frames, 3)).toBe(3);
+    expect(findFrameIndexForEvent(frames, 99)).toBeNull();
+
+    expect(buildTimelapseSeekbarEventMarkers(events, frames)).toEqual([
+      { index: 1, kind: 'war' },
+      { index: 3, kind: 'extinct' },
+    ]);
+
+    const fmap = new Map([
+      [1, { id: 1, name: '赤国', color_id: 1 }],
+      [2, { id: 2, name: '青国', color_id: 2 }],
+    ]);
+    const endedSummary = formatTimelapseEventSummary(events[1], fmap, 2);
+    expect(endedSummary.badge).toBe('停戦');
+    expect(endedSummary.text).toContain('戦績 5-2');
+  });
+
+  it('W キーで交戦線トグルアクションを解決し、ショートカット一覧にも含まれる', () => {
+    expect(
+      resolveTimelapseKeyAction(
+        { key: 'w', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false },
+        { standaloneMode: false }
+      )
+    ).toEqual({ type: 'toggleWarLines' });
+    expect(getTimelapseShortcutGuide(false).some((item) => item.keys.includes('W'))).toBe(true);
   });
 });

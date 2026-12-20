@@ -471,6 +471,69 @@ export interface TimelapseFrameMeta {
   max_layers?: number;
   assimilation_required_ticks?: number;
   content_hash?: string;
+  last_event_id?: number;
+}
+
+export interface TimelapseWarSnapshotEntry {
+  a: number;
+  b: number;
+  attacker?: number;
+  a_captures: number;
+  b_captures: number;
+  war_id?: number;
+}
+
+export interface TimelapseCampaignMemberEntry {
+  fid: number;
+  attacking: boolean;
+  joined: boolean;
+  alive: boolean;
+  captured: number;
+  lost: number;
+}
+
+export interface TimelapseCampaignSnapshotEntry {
+  id: number;
+  origin?: number;
+  target?: number;
+  attack_name?: string;
+  defense_name?: string;
+  members: TimelapseCampaignMemberEntry[];
+}
+
+export interface TimelapseTruceSnapshotEntry {
+  a: number;
+  b: number;
+  expires_tick: number;
+}
+
+export interface TimelapseAllianceSnapshotEntry {
+  id: number;
+  name: string;
+  color_id: number;
+  members: number[];
+}
+
+export interface TimelapseDiplomacySnapshot {
+  wars?: TimelapseWarSnapshotEntry[];
+  campaigns?: TimelapseCampaignSnapshotEntry[];
+  truces?: TimelapseTruceSnapshotEntry[];
+  alliances?: TimelapseAllianceSnapshotEntry[];
+}
+
+export interface TimelapseDiplomacySnapshotEntry {
+  from_frame_id: number;
+  state: TimelapseDiplomacySnapshot;
+}
+
+export interface TimelapseEvent {
+  id: number;
+  tick_number: number;
+  kind: string;
+  faction_a?: number;
+  faction_b?: number;
+  payload: Record<string, unknown>;
+  created_at: string;
 }
 
 export interface TimelapseFactionNameEntry {
