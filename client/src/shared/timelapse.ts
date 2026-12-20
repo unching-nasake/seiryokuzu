@@ -452,16 +452,34 @@ export function resolveTimelapseAlliancesForFrame(
   return resolved ?? [];
 }
 
-/** ランキング集計用に指定フレームの同盟一覧を解決する（alliance_history を優先し、なければ外交スナップショットを参照） */
+/** ランキング集計用に指定フレームの同盟一覧を解決する。
+ * 対象フレームに適用できる alliance_history を優先し、まだ適用できる履歴がなければ
+ * そのフレームの外交スナップショットの alliances へフォールバックする。
+ * 明示的な空配列（同盟なし・解散済み）と未記録（null）を区別する。
+ */
 export function resolveTimelapseRankingAlliances(
   allianceHistory: readonly TimelapseAllianceHistoryEntry[] | undefined,
   diplomacySnapshots: readonly TimelapseDiplomacySnapshotEntry[] | undefined,
   frameId: number | null | undefined
-): readonly TimelapseAllianceSnapshotEntry[] {
-  if (allianceHistory && allianceHistory.length > 0) {
-    return resolveTimelapseAlliancesForFrame(allianceHistory, frameId);
+): readonly TimelapseAllianceSnapshotEntry[] | null {
+  if (frameId == null) {
+    return null;
   }
-  return resolveTimelapseDiplomacyState(diplomacySnapshots, frameId)?.alliances ?? [];
+  if (allianceHistory && allianceHistory.length > 0) {
+    let resolved: Alliance[] | undefined;
+    for (let i = 0; i < allianceHistory.length; i++) {
+      if (allianceHistory[i].from_frame_id <= frameId) {
+        resolved = allianceHistory[i].alliances;
+      } else {
+        break;
+      }
+    }
+    if (resolved !== undefined) {
+      return resolved;
+    }
+  }
+  const dipAlliances = resolveTimelapseDiplomacyState(diplomacySnapshots, frameId)?.alliances;
+  return Array.isArray(dipAlliances) ? dipAlliances : null;
 }
 
 /** 指定フレーム時点の描画ルール（最大層数・同化必要Tick数）を解決する（旧録画はシーズン値へフォールバック） */
@@ -922,14 +940,15 @@ function aggregateTimelapseLeaderboardByAlliance(
 
 /**
  * 同盟単位（未加盟勢力は単独行）で集計したリーダーボード行データを構築する。
- * prev と prevAlliances の両方が渡された場合のみ直前フレーム比の増減・順位変動を算出する。
+ * alliances と prevAlliances は null/undefined（未記録）と空配列（同盟なし）を区別する。
+ * 現在・直前フレームの両方で同盟データが記録されている場合のみ増減・順位変動・NEW を算出する。
  */
 export function buildTimelapseAllianceLeaderboardRows(
   current: TimelapseLeaderboardSnapshot | null,
   prev: TimelapseLeaderboardSnapshot | null,
   factionMap: ReadonlyMap<number, TimelapseFactionMeta>,
   frameId: number | null | undefined,
-  alliances: readonly TimelapseAllianceSnapshotEntry[],
+  alliances: readonly TimelapseAllianceSnapshotEntry[] | null | undefined,
   prevAlliances: readonly TimelapseAllianceSnapshotEntry[] | null | undefined,
   limit?: number
 ): {
@@ -942,7 +961,12 @@ export function buildTimelapseAllianceLeaderboardRows(
     return { rows: [], totalAllianceCount: 0, totalSoloFactionCount: 0, totalRowCount: 0 };
   }
 
-  const aggregated = aggregateTimelapseLeaderboardByAlliance(current, alliances);
+  const hasCurrentAlliances = alliances !== undefined && alliances !== null;
+  const hasPrevAlliances = prevAlliances !== undefined && prevAlliances !== null;
+  const aggregated = aggregateTimelapseLeaderboardByAlliance(
+    current,
+    hasCurrentAlliances ? alliances : []
+  );
   let totalAllianceCount = 0;
   let totalSoloFactionCount = 0;
   for (let i = 0; i < aggregated.length; i++) {
@@ -952,7 +976,7 @@ export function buildTimelapseAllianceLeaderboardRows(
 
   let prevRankMap: Map<string, number> | null = null;
   let prevCountMap: Map<string, number> | null = null;
-  if (prev && prevAlliances !== undefined && prevAlliances !== null) {
+  if (hasCurrentAlliances && prev && hasPrevAlliances) {
     const prevAgg = aggregateTimelapseLeaderboardByAlliance(prev, prevAlliances);
     prevRankMap = new Map();
     prevCountMap = new Map();

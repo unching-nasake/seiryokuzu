@@ -30,7 +30,7 @@ export interface TimelapseLeaderboardProps {
   onClose?: () => void;
   diplomacySnapshot?: TimelapseDiplomacySnapshot | null;
   hasDiplomacyData?: boolean;
-  alliances?: readonly TimelapseAllianceSnapshotEntry[];
+  alliances?: readonly TimelapseAllianceSnapshotEntry[] | null;
   prevAlliances?: readonly TimelapseAllianceSnapshotEntry[] | null;
   hasAllianceData?: boolean;
   frameEvents?: readonly TimelapseEvent[];
@@ -66,8 +66,9 @@ export function TimelapseLeaderboard({
   const campaigns = diplomacySnapshot?.campaigns ?? [];
   const truces = diplomacySnapshot?.truces ?? [];
   const diplomacyAlliances = diplomacySnapshot?.alliances ?? [];
-  const rankingAlliances = alliancesProp ?? diplomacyAlliances;
-  const showScopeToggle = hasAllianceData || rankingAlliances.length > 0;
+  const rankingAlliances =
+    alliancesProp === undefined ? (diplomacySnapshot?.alliances ?? null) : alliancesProp;
+  const showScopeToggle = hasAllianceData || (rankingAlliances?.length ?? 0) > 0;
   const effectiveScope: TimelapseLeaderboardScope = showScopeToggle ? rankingScope : 'faction';
 
   const factionRows = useMemo(

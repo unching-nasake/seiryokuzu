@@ -899,26 +899,64 @@ describe('timelapse shared helpers', () => {
       rankDelta: null,
     });
 
-    // prevAlliances が未指定なら差分を出さない
+    // prevAlliances が未記録(null)なら差分・順位変動・NEWを出さない
     const noPrev = buildTimelapseAllianceLeaderboardRows(curr, prev, factionMap, 5, currAlliances, null);
     expect(noPrev.rows[0].deltaCells).toBeNull();
     expect(noPrev.rows[0].rankDelta).toBeNull();
     expect(noPrev.rows[0].isNew).toBe(false);
+    expect(noPrev.rows[2].isNew).toBe(false);
+
+    // 現フレームが未記録(null)でも差分・順位変動・NEWを出さない
+    const noCurr = buildTimelapseAllianceLeaderboardRows(curr, prev, factionMap, 5, null, prevAlliances);
+    expect(noCurr.totalAllianceCount).toBe(0);
+    expect(noCurr.rows.every((r) => r.deltaCells === null && r.rankDelta === null && !r.isNew)).toBe(true);
+
+    // 明示的な空配列（同盟なし）から同盟が結成された場合は NEW・差分を算出する
+    const fromExplicitEmpty = buildTimelapseAllianceLeaderboardRows(
+      curr,
+      prev,
+      factionMap,
+      5,
+      [{ id: 10, name: '北方同盟', color_id: 9, members: [1, 2] }],
+      []
+    );
+    expect(fromExplicitEmpty.rows[0]).toMatchObject({
+      key: 'alliance:10',
+      isAlliance: true,
+      isNew: true,
+      deltaCells: 10,
+      rankDelta: null,
+    });
   });
 
-  it('resolveTimelapseRankingAlliances が alliance_history を優先し、空なら外交スナップショットへフォールバックする', () => {
+  it('resolveTimelapseRankingAlliances がフレームごとに履歴を優先し、未記録と明示的空配列を区別する', () => {
+    // 履歴がフレーム5から始まる録画（途中から開始）
     const history = [
-      { from_frame_id: 1, alliances: [{ id: 1, name: '履歴同盟', color_id: 2, members: [1, 2] }] },
+      { from_frame_id: 5, alliances: [{ id: 1, name: '履歴同盟', color_id: 2, members: [1, 2] }] },
+      // フレーム10で明示的に解散（空配列）
+      { from_frame_id: 10, alliances: [] },
     ];
     const diplomacy = [
       {
         from_frame_id: 1,
         state: { alliances: [{ id: 2, name: '外交同盟', color_id: 5, members: [3, 4] }] },
       },
+      {
+        from_frame_id: 10,
+        state: { alliances: [{ id: 2, name: '外交残存', color_id: 5, members: [3, 4] }] },
+      },
     ];
-    expect(resolveTimelapseRankingAlliances(history, diplomacy, 1)).toEqual(history[0].alliances);
-    expect(resolveTimelapseRankingAlliances([], diplomacy, 1)).toEqual(diplomacy[0].state.alliances);
-    expect(resolveTimelapseRankingAlliances([], [], 1)).toEqual([]);
+    // 履歴適用前（フレーム1〜4）は外交スナップショットへフォールバック
+    expect(resolveTimelapseRankingAlliances(history, diplomacy, 1)).toEqual(diplomacy[0].state.alliances);
+    expect(resolveTimelapseRankingAlliances(history, diplomacy, 4)).toEqual(diplomacy[0].state.alliances);
+    // 履歴適用後（フレーム5〜9）は履歴を優先
+    expect(resolveTimelapseRankingAlliances(history, diplomacy, 5)).toEqual(history[0].alliances);
+    // 明示的な解散（空配列）は外交スナップショットに残っていても空配列を返す
+    expect(resolveTimelapseRankingAlliances(history, diplomacy, 10)).toEqual([]);
+    // 旧録画（履歴なし・外交なし、または alliances フィールド未記録）は null を返す
+    expect(resolveTimelapseRankingAlliances([], [], 1)).toBeNull();
+    expect(resolveTimelapseRankingAlliances([], [{ from_frame_id: 1, state: {} }], 1)).toBeNull();
+    expect(resolveTimelapseRankingAlliances(history, diplomacy, null)).toBeNull();
   });
 
   it('buildStandaloneTimelapseHtml で showLeaderboard 初期設定が埋め込まれる', async () => {

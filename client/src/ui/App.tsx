@@ -586,7 +586,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
             timelapseDiplomacySnapshots,
             timelapseDisplayedFrameId
           )
-        : [],
+        : null,
     [timelapseMode, timelapseAllianceHistory, timelapseDiplomacySnapshots, timelapseDisplayedFrameId]
   );
   const prevTimelapseRankingAlliances = useMemo(

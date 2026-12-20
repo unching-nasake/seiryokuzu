@@ -202,3 +202,53 @@ it('同盟データがある場合はランキングの勢力単位／同盟単�
     vi.unstubAllGlobals();
   }
 });
+
+it('同盟データ未記録(null)は外交同盟へフォールバックせず、差分やNEWも出さない', () => {
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  const root = doc.body as unknown as Element;
+  const state = {
+    frameId: 5,
+    tickNumber: 20,
+    prev: {
+      totalLandCells: 20,
+      occupiedCells: 4,
+      entries: [{ factionId: 1, territoryCount: 4 }],
+    },
+    current: {
+      totalLandCells: 20,
+      occupiedCells: 6,
+      entries: [{ factionId: 1, territoryCount: 6 }],
+    },
+  };
+  const factionMap = new Map([
+    [1, { id: 1, name: 'A国', color_id: 1 }],
+    [2, { id: 2, name: 'B国', color_id: 2 }],
+  ]);
+  const alliances = [{ id: 10, name: '連合', color_id: 4, members: [1, 2] }];
+  const diplomacySnapshot = { alliances };
+
+  try {
+    const props = {
+      displayedFrameId: 5,
+      state,
+      factionMap,
+      hasDiplomacyData: true,
+      hasAllianceData: true,
+      alliances: null,
+      prevAlliances: alliances,
+      diplomacySnapshot,
+    };
+    render(<TimelapseLeaderboard {...props} />, root);
+    const scopeBtns = doc.body.findAll((el) => el.tagName === 'BUTTON' && el.className.includes('tl-lb-scope-btn'));
+    scopeBtns[1].click();
+    render(<TimelapseLeaderboard {...props} />, root);
+    expect(doc.body.textContent).toContain('A国');
+    expect(doc.body.textContent).not.toContain('連合');
+    expect(doc.body.textContent).not.toContain('NEW');
+    expect(doc.body.textContent).not.toContain('+2');
+  } finally {
+    render(null, root);
+    vi.unstubAllGlobals();
+  }
+});
