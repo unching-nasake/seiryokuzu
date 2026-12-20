@@ -1,0 +1,536 @@
+"""
+初期ワールド構築（勢力名・ユーザー名・同盟・初期戦争・侵略側ランダム参戦の直接 SQL シード）。
+"""
+
+from __future__ import annotations
+
+import random
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+FACTION_NAMES: list[str] = [
+    "アルカディア王国",
+    "ヴァルハラ帝国",
+    "セレスティア連邦",
+    "アウロラ共和国",
+    "ノヴァリス公国",
+    "ソルティス皇国",
+    "エリュシオン連合",
+    "グランディア王国",
+    "ミストラル自由国",
+    "レオンハルト帝国",
+    "ベルヴェディア公国",
+    "クロノス連邦",
+    "アトランティス共和国",
+    "オリオン商業同盟",
+    "ルミナス王国",
+    "ドラゴニア皇国",
+    "サフィール公国",
+    "イグニス連邦",
+    "ヴェリタス共和国",
+    "ステラリス王国",
+    "ノルディア連合",
+    "フロレンティア公国",
+    "カルミア自由都市",
+    "テンプエスト帝国",
+    "エメラルド連邦",
+    "アヴァロン王国",
+    "シルヴァニア公国",
+    "ヘリオス共和国",
+    "オメガ商業連合",
+    "蒼穹皇国",
+    "白銀王国",
+    "紅蓮帝国",
+]
+
+ALLIANCE_NAMES: list[str] = [
+    "北方防衛同盟",
+    "中央協調機構",
+    "黎明盟約",
+    "黄金商業同盟",
+    "星辰連合",
+    "蒼海条約機構",
+    "鉄壁防衛条約",
+    "翡翠協調同盟",
+    "暁光同盟",
+    "極東安全保障条約",
+]
+
+USER_NAME_POOL: list[str] = [
+    "Aoi_Sato",
+    "Ren_Takahashi",
+    "Hina_Tanaka",
+    "Haruto_Watanabe",
+    "Yui_Ito",
+    "Sota_Yamamoto",
+    "Mio_Nakamura",
+    "Riku_Kobayashi",
+    "Sakura_Kato",
+    "Kaito_Yoshida",
+    "Mei_Yamada",
+    "Yuto_Sasaki",
+    "Akari_Yamaguchi",
+    "Hinata_Matsumoto",
+    "Koharu_Inoue",
+    "Minato_Kimura",
+    "Tsumugi_Hayashi",
+    "Itsuki_Shimizu",
+    "Ema_Yamazaki",
+    "Asahi_Mori",
+    "Rina_Abe",
+    "Daiki_Ikeda",
+    "Nana_Hashimoto",
+    "Takumi_Yamashita",
+    "Kanon_Ishikawa",
+    "Shota_Nakajima",
+    "Yuna_Maeda",
+    "Kenta_Fujita",
+    "Sora_Ogawa",
+    "Airi_Okada",
+    "Arthur_Pendragon",
+    "Elena_Vance",
+    "Marcus_Aurelius",
+    "Clara_Schmidt",
+    "Lucas_Moreau",
+    "Sofia_Rossi",
+    "Noah_Fischer",
+    "Amelie_Laurent",
+    "Leo_Lindqvist",
+    "Mia_Novak",
+    "Viktor_Kovacs",
+    "Freya_Hansen",
+    "Julian_Weber",
+    "Iris_DeVries",
+    "Mateo_Silva",
+    "Nora_Berg",
+    "Felix_Keller",
+    "Lina_Holm",
+    "Theo_Dubois",
+    "Anna_Kowalska",
+]
+
+
+def build_names(
+    rng: random.Random, count: int, pool: list[str], fallback_prefix: str
+) -> list[str]:
+    shuffled = list(pool)
+    rng.shuffle(shuffled)
+    result: list[str] = []
+    used: set[str] = set()
+    for name in shuffled:
+        if len(result) >= count:
+            break
+        result.append(name)
+        used.add(name)
+    seq = 1
+    while len(result) < count:
+        candidate = f"{fallback_prefix}{seq}"
+        seq += 1
+        if candidate not in used:
+            used.add(candidate)
+            result.append(candidate)
+    return result
+
+
+def pick_unused_name(
+    rng: random.Random,
+    used_names: set[str],
+    pool: list[str],
+    fallback_prefix: str,
+) -> str:
+    candidates = [name for name in pool if name not in used_names]
+    if candidates:
+        return rng.choice(candidates)
+    seq = 1
+    while True:
+        candidate = f"{fallback_prefix}{seq}"
+        if candidate not in used_names:
+            return candidate
+        seq += 1
+
+
+def pick_unused_faction_name(rng: random.Random, used_names: set[str]) -> str:
+    return pick_unused_name(rng, used_names, FACTION_NAMES, "新興国")
+
+
+def pick_unused_color_id(rng: random.Random, used_colors: set[int]) -> int | None:
+    candidates = [cid for cid in range(256) if cid not in used_colors]
+    if not candidates:
+        return None
+    return rng.choice(candidates)
+
+
+def choose_alliance_groups(
+    rng: random.Random,
+    faction_ids: list[int],
+    max_members: int,
+    max_alliances: int | None = None,
+    min_alliances: int = 1,
+) -> list[list[int]]:
+    """同盟構成数と同盟数が上下限の範囲内に収まるようにランダムな勢力グループを作る。"""
+    if len(faction_ids) < 2:
+        return []
+    if max_alliances is not None and max_alliances <= 0:
+        return []
+    effective_max = (
+        len(faction_ids) if max_members == 0 else min(max_members, len(faction_ids))
+    )
+    if effective_max < 2:
+        return []
+
+    max_possible = len(faction_ids) // 2
+    if max_alliances is None:
+        alliance_upper = min(max_possible, max(1, len(faction_ids) // 3))
+    else:
+        alliance_upper = min(max_alliances, max_possible)
+    if alliance_upper < 1:
+        return []
+
+    alliance_lower = min(max(0, min_alliances), alliance_upper)
+    target_alliance_count = rng.randint(alliance_lower, alliance_upper)
+    if target_alliance_count <= 0:
+        return []
+
+    shuffled = list(faction_ids)
+    rng.shuffle(shuffled)
+    groups: list[list[int]] = []
+    idx = 0
+    while len(groups) < target_alliance_count and (len(shuffled) - idx) >= 2:
+        remain = len(shuffled) - idx
+        size_upper = min(effective_max, remain)
+        size = rng.randint(2, size_upper)
+        groups.append(shuffled[idx : idx + size])
+        idx += size
+    return groups
+
+
+def pick_random_war_pairs(
+    rng: random.Random,
+    faction_ids: list[int],
+    alliance_groups: list[list[int]],
+    max_wars: int | None = None,
+) -> list[tuple[int, int]]:
+    """同盟内同士を避けつつランダムな戦争ペアを選出する。"""
+    if len(faction_ids) < 2:
+        return []
+    if max_wars is not None and max_wars <= 0:
+        return []
+    alliance_of: dict[int, int] = {}
+    for idx, grp in enumerate(alliance_groups):
+        for fid in grp:
+            alliance_of[fid] = idx
+
+    candidates: list[tuple[int, int]] = []
+    for i, a in enumerate(faction_ids):
+        for b in faction_ids[i + 1 :]:
+            if a in alliance_of and alliance_of.get(a) == alliance_of.get(b):
+                continue
+            candidates.append((a, b) if rng.random() < 0.5 else (b, a))
+
+    if not candidates:
+        return []
+    rng.shuffle(candidates)
+    if max_wars is None:
+        upper = min(len(candidates), max(2, len(faction_ids) // 2))
+    else:
+        upper = min(len(candidates), max_wars)
+    if upper < 1:
+        return []
+    war_count = rng.randint(1, upper)
+    return candidates[:war_count]
+
+
+def populate_world_in_db(
+    db_path: Path,
+    season_id: int,
+    total_users: int,
+    faction_max_members: int,
+    alliance_max_members: int,
+    initial_ap: int,
+    enable_auto_paint: bool,
+    rng: random.Random,
+    *,
+    forced_alliance_groups: list[list[int]] | None = None,
+    forced_war_pairs: list[tuple[int, int]] | None = None,
+    attacker_ally_join_prob: float = 0.5,
+    max_alliances: int | None = None,
+    min_alliances: int = 1,
+    max_wars: int | None = None,
+) -> dict[str, Any]:
+    """
+    サーバー正常停止後に SQLite を更新する:
+      - seed_factions で作成した勢力・初期ユーザーを国名/人名にリネーム
+      - 残りユーザーを同じ Argon2id ハッシュで追加し、faction_max_members 以内でランダム配分
+      - alliance_max_members 以内でランダムに同盟を結成
+      - 非同盟ペア同士でランダムに開戦 (server/src/db/wars.rs の declare() / join() と同一 SQL)
+      - 侵略側の同盟国もランダムに参戦させる
+    """
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f000Z")
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+
+        factions = conn.execute(
+            "SELECT id, name, color_id, leader_user_id FROM factions WHERE season_id=? ORDER BY id",
+            (season_id,),
+        ).fetchall()
+        users = conn.execute(
+            "SELECT id, username, password_hash, faction_id FROM users ORDER BY id"
+        ).fetchall()
+        if not factions or not users:
+            raise RuntimeError("seed_factions による初期勢力/ユーザーが見つかりません")
+
+        pw_hash = users[0]["password_hash"]
+        faction_names = build_names(rng, len(factions), FACTION_NAMES, "新興国")
+        all_usernames = build_names(rng, total_users, USER_NAME_POOL, "Player_")
+
+        faction_id_to_name: dict[int, str] = {}
+        for row, new_name in zip(factions, faction_names):
+            fid = int(row["id"])
+            faction_id_to_name[fid] = new_name
+            conn.execute("UPDATE factions SET name=? WHERE id=?", (new_name, fid))
+            conn.execute(
+                "UPDATE faction_history SET name=? WHERE season_id=? AND faction_id=?",
+                (new_name, season_id, fid),
+            )
+
+        for row in users:
+            conn.execute(
+                "UPDATE users SET username=? WHERE id=?",
+                (f"__tmp_ren_{row['id']}", int(row["id"])),
+            )
+        for idx, row in enumerate(users):
+            uid = int(row["id"])
+            conn.execute(
+                "UPDATE users SET username=?, auto_paint_enabled=? WHERE id=?",
+                (all_usernames[idx], 1 if enable_auto_paint else 0, uid),
+            )
+
+        faction_ids = [int(r["id"]) for r in factions]
+        member_counts: dict[int, int] = {fid: 0 for fid in faction_ids}
+        for row in users:
+            fid = int(row["faction_id"])
+            if fid in member_counts:
+                member_counts[fid] += 1
+
+        extra_usernames = all_usernames[len(users) :]
+        unassigned_count = 0
+        for uname in extra_usernames:
+            candidates = [
+                fid
+                for fid in faction_ids
+                if faction_max_members == 0 or member_counts[fid] < faction_max_members
+            ]
+            if candidates:
+                assigned_fid = rng.choice(candidates)
+                member_counts[assigned_fid] += 1
+            else:
+                assigned_fid = 0
+                unassigned_count += 1
+
+            cur = conn.execute(
+                """
+                INSERT INTO users (username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (uname, pw_hash, initial_ap, assigned_fid, 1 if enable_auto_paint else 0, now),
+            )
+            uid = cur.lastrowid
+            if assigned_fid > 0:
+                conn.execute(
+                    """
+                    INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at, joined_tick, joined_gen)
+                    VALUES (?, ?, 0, ?, 0, 0)
+                    """,
+                    (assigned_fid, uid, now),
+                )
+
+        alliance_groups = (
+            forced_alliance_groups
+            if forced_alliance_groups is not None
+            else choose_alliance_groups(
+                rng,
+                faction_ids,
+                alliance_max_members,
+                max_alliances=max_alliances,
+                min_alliances=min_alliances,
+            )
+        )
+        alliance_names = build_names(rng, len(alliance_groups), ALLIANCE_NAMES, "同盟")
+        alliance_colors = list(range(100, 256))
+        rng.shuffle(alliance_colors)
+        created_alliances: list[dict[str, Any]] = []
+
+        for g_idx, grp in enumerate(alliance_groups):
+            aname = alliance_names[g_idx]
+            acolor = alliance_colors[g_idx % len(alliance_colors)]
+            cur_a = conn.execute(
+                "INSERT INTO alliances (season_id, name, color_id) VALUES (?, ?, ?)",
+                (season_id, aname, acolor),
+            )
+            aid = int(cur_a.lastrowid)
+            for m_idx, fid in enumerate(grp):
+                conn.execute(
+                    """
+                    INSERT INTO alliance_members (season_id, alliance_id, faction_id, designated)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (season_id, aid, fid, 1 if m_idx == 0 else 0),
+                )
+            created_alliances.append(
+                {
+                    "id": aid,
+                    "name": aname,
+                    "members": [faction_id_to_name[fid] for fid in grp],
+                }
+            )
+
+        war_pairs = (
+            forced_war_pairs
+            if forced_war_pairs is not None
+            else pick_random_war_pairs(rng, faction_ids, alliance_groups, max_wars=max_wars)
+        )
+        created_wars: list[tuple[str, str]] = []
+        created_war_attacker_allies: list[list[str]] = []
+        for war_idx, (attacker, defender) in enumerate(war_pairs):
+            savepoint = f"sp_war_{war_idx}"
+            conn.execute(f"SAVEPOINT {savepoint}")
+            cur_w = conn.execute(
+                """
+                INSERT INTO campaigns(season_id, origin, target, started_at, attack_name, defense_name)
+                SELECT ?, ?, ?, ?,
+                  (SELECT name FROM alliances WHERE id=(SELECT alliance_id FROM alliance_members WHERE season_id=?1 AND faction_id=?2)),
+                  (SELECT name FROM alliances WHERE id=(SELECT alliance_id FROM alliance_members WHERE season_id=?1 AND faction_id=?3))
+                """,
+                (season_id, attacker, defender, now),
+            )
+            war_id = cur_w.lastrowid
+            for fid, attack in ((attacker, 1), (defender, 0)):
+                conn.execute(
+                    """
+                    INSERT INTO war_members(war_id, fid, name, seat, attacking, joined)
+                    SELECT ?, f.id, f.name, m.id, ?, CASE WHEN f.id=?3 OR NOT ?2 THEN 1 ELSE 0 END
+                    FROM factions f
+                    LEFT JOIN alliance_members m ON m.season_id=f.season_id AND m.faction_id=f.id
+                    WHERE f.season_id=?4 AND (
+                        f.id=?3 OR m.alliance_id=(SELECT alliance_id FROM alliance_members WHERE season_id=?4 AND faction_id=?3)
+                    )
+                    """,
+                    (war_id, attack, fid, season_id),
+                )
+            cur_join = conn.execute(
+                """
+                INSERT INTO diplomacy_wars(season_id, faction_a, faction_b, attacker_faction_id, started_at, war_id)
+                SELECT c.season_id, min(?2, d.fid), max(?2, d.fid), ?2, ?3, d.war_id
+                FROM war_roster d
+                JOIN campaigns c ON c.id=d.war_id
+                WHERE d.war_id=?1 AND d.attacking=0 AND d.alive AND d.representative IS NOT NULL
+                  AND NOT EXISTS (
+                    SELECT 1 FROM diplomacy_truces t
+                    WHERE t.season_id=c.season_id AND t.faction_a=min(?2, d.fid) AND t.faction_b=max(?2, d.fid)
+                  )
+                ON CONFLICT(season_id, faction_a, faction_b) DO NOTHING
+                """,
+                (war_id, attacker, now),
+            )
+            if cur_join.rowcount > 0:
+                conn.execute(
+                    "UPDATE war_members SET joined=1 WHERE war_id=? AND fid=?",
+                    (war_id, attacker),
+                )
+                conn.execute(
+                    """
+                    UPDATE factions SET protection_remaining_ticks=0
+                    WHERE protection_remaining_ticks>0 AND id IN (
+                        SELECT faction_a FROM diplomacy_wars WHERE war_id=?1
+                        UNION
+                        SELECT faction_b FROM diplomacy_wars WHERE war_id=?1
+                    )
+                    """,
+                    (war_id,),
+                )
+                att_name = faction_id_to_name[attacker]
+                def_name = faction_id_to_name[defender]
+                conn.execute(
+                    """
+                    INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                    VALUES (?, 0, 0, 'システム', ?, ?, 'war', ?, 0, ?)
+                    """,
+                    (season_id, attacker, defender, f"{att_name} が {def_name} に宣戦布告した", now),
+                )
+                ally_rows = conn.execute(
+                    "SELECT fid FROM war_members WHERE war_id=? AND attacking=1 AND joined=0 ORDER BY fid",
+                    (war_id,),
+                ).fetchall()
+                joined_ally_names: list[str] = []
+                for ally_row in ally_rows:
+                    if rng.random() >= attacker_ally_join_prob:
+                        continue
+                    ally_fid = int(ally_row["fid"])
+                    cur_ally_join = conn.execute(
+                        """
+                        INSERT INTO diplomacy_wars(season_id, faction_a, faction_b, attacker_faction_id, started_at, war_id)
+                        SELECT c.season_id, min(?2, d.fid), max(?2, d.fid), ?2, ?3, d.war_id
+                        FROM war_roster d
+                        JOIN campaigns c ON c.id=d.war_id
+                        WHERE d.war_id=?1 AND d.attacking=0 AND d.alive AND d.representative IS NOT NULL
+                          AND NOT EXISTS (
+                            SELECT 1 FROM diplomacy_truces t
+                            WHERE t.season_id=c.season_id AND t.faction_a=min(?2, d.fid) AND t.faction_b=max(?2, d.fid)
+                          )
+                        ON CONFLICT(season_id, faction_a, faction_b) DO NOTHING
+                        """,
+                        (war_id, ally_fid, now),
+                    )
+                    if cur_ally_join.rowcount > 0:
+                        conn.execute(
+                            "UPDATE war_members SET joined=1 WHERE war_id=? AND fid=?",
+                            (war_id, ally_fid),
+                        )
+                        conn.execute(
+                            """
+                            UPDATE factions SET protection_remaining_ticks=0
+                            WHERE protection_remaining_ticks>0 AND id IN (
+                                SELECT faction_a FROM diplomacy_wars WHERE war_id=?1
+                                UNION
+                                SELECT faction_b FROM diplomacy_wars WHERE war_id=?1
+                            )
+                            """,
+                            (war_id,),
+                        )
+                        ally_name = faction_id_to_name[ally_fid]
+                        conn.execute(
+                            """
+                            INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                            VALUES (?, 0, 0, 'システム', ?, ?, 'war', ?, 0, ?)
+                            """,
+                            (season_id, ally_fid, defender, f"{ally_name} が {att_name} 側で参戦した", now),
+                        )
+                        joined_ally_names.append(ally_name)
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                created_wars.append((att_name, def_name))
+                created_war_attacker_allies.append(joined_ally_names)
+            else:
+                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+
+        conn.commit()
+        return {
+            "total_users": len(all_usernames),
+            "faction_count": len(factions),
+            "member_counts": sorted(member_counts.values(), reverse=True),
+            "unassigned_count": unassigned_count,
+            "alliances": created_alliances,
+            "wars": created_wars,
+            "war_attacker_allies": created_war_attacker_allies,
+            "sample_usernames": all_usernames[:5],
+            "faction_names": list(faction_id_to_name.values()),
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
