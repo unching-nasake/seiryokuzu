@@ -11,6 +11,11 @@ import {
 import { MAX_BOARD_SIZE } from './sab';
 
 export type StandaloneOverlayMode = 0 | 1 | 2 | 5;
+
+/** 単体HTMLビューアが対応する表示モードへ丸める（未対応モードは標準 0 へフォールバック） */
+export function resolveStandaloneOverlayMode(mode: number | undefined): StandaloneOverlayMode {
+  return mode === 1 || mode === 2 || mode === 5 ? mode : 0;
+}
 export type TimelapseFrameEncoding = 0 | 1;
 
 export interface StandaloneTimelapseFrameMeta extends TimelapseFrameMeta {

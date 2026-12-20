@@ -33,6 +33,7 @@ import {
   loadStandaloneTimelapseFromDocument,
   putTimelapseCacheEntry,
   touchTimelapseCacheEntry,
+  resolveStandaloneOverlayMode,
   resolveTimelapseAlliancesForFrame,
   resolveTimelapseFactionsForFrame,
   resolveTimelapseFactionName,
@@ -96,9 +97,9 @@ function StandaloneTimelapseApp({
   meta: StandaloneTimelapseMeta;
   frameBase64List: string[];
 }) {
-  const initialOverlay = meta.initial_settings?.overlayMode ?? 0;
-  const safeInitialOverlay: StandaloneOverlayMode =
-    initialOverlay === 1 || initialOverlay === 2 || initialOverlay === 5 ? initialOverlay : 0;
+  const safeInitialOverlay: StandaloneOverlayMode = resolveStandaloneOverlayMode(
+    meta.initial_settings?.overlayMode
+  );
 
   const [index, setIndex] = useState(0);
   const [displayedIndex, setDisplayedIndex] = useState<number | null>(null);

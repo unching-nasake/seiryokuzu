@@ -19,6 +19,7 @@ import {
   loadStandaloneTimelapseFromDocument,
   parseStandaloneTimelapseEmbedded,
   parseTimelapseBundle,
+  resolveStandaloneOverlayMode,
   resolveTimelapseAlliancesForFrame,
   resolveTimelapseFactionColorId,
   resolveTimelapseFactionName,
@@ -1785,5 +1786,77 @@ describe('timelapse shared helpers', () => {
     expect(resolveTimelapseAlliancesForFrame(history, 24)).toEqual(history[0].alliances);
     expect(resolveTimelapseAlliancesForFrame(history, 25)).toEqual(history[1].alliances);
     expect(resolveTimelapseAlliancesForFrame(history, 40)).toEqual([]);
+  });
+
+  it('resolveStandaloneOverlayMode preserves supported modes including alliance and falls back unsupported modes', () => {
+    expect(resolveStandaloneOverlayMode(0)).toBe(0);
+    expect(resolveStandaloneOverlayMode(1)).toBe(1);
+    expect(resolveStandaloneOverlayMode(2)).toBe(2);
+    expect(resolveStandaloneOverlayMode(5)).toBe(5);
+    expect(resolveStandaloneOverlayMode(3)).toBe(0);
+    expect(resolveStandaloneOverlayMode(4)).toBe(0);
+    expect(resolveStandaloneOverlayMode(undefined)).toBe(0);
+  });
+
+  it('buildStandaloneTimelapseHtml and stream variant preserve alliance overlayMode in initial_settings', async () => {
+    const payload = new Uint8Array([0x1f, 0x8b, 0x08, 0x00]);
+    const header: TimelapseBundleHeader = {
+      version: 2,
+      season_id: 7,
+      exported_at: '2026-12-20T00:00:00Z',
+      max_layers: 10,
+      assimilation_required_ticks: 10,
+      factions: [{ id: 1, name: 'F1', color_id: 2 }],
+      alliance_history: [
+        { from_frame_id: 1, alliances: [{ id: 1, name: '北盟', color_id: 3, members: [1] }] },
+      ],
+      frames: [
+        {
+          id: 1,
+          tick_number: 0,
+          board_width: 2,
+          board_height: 2,
+          created_at: '2026-12-20T00:00:00Z',
+          encoding: 0,
+          gz_len: payload.byteLength,
+        },
+      ],
+    };
+    const headerBytes = new TextEncoder().encode(JSON.stringify(header));
+    const bundleBytes = new Uint8Array(8 + headerBytes.byteLength + payload.byteLength);
+    bundleBytes.set([0x54, 0x4c, 0x42, 0x31], 0);
+    new DataView(bundleBytes.buffer).setUint32(4, headerBytes.byteLength, true);
+    bundleBytes.set(headerBytes, 8);
+    bundleBytes.set(payload, 8 + headerBytes.byteLength);
+    const parsed = parseTimelapseBundle(bundleBytes.buffer, 7);
+    const viewerScript = `/* ${STANDALONE_TIMELAPSE_VIEWER_SPLIT_FORMAT_MARKER} */`;
+
+    const htmlBlob = buildStandaloneTimelapseHtml(parsed, viewerScript, {
+      overlayMode: 5,
+      showFactionNames: true,
+    });
+    const html = await htmlBlob.text();
+    const metaMatch = html.match(/<script id="seiryokuzu-timelapse-meta" type="application\/json">([\s\S]*?)<\/script>/);
+    expect(metaMatch).not.toBeNull();
+    const meta = JSON.parse(metaMatch![1]);
+    expect(meta.initial_settings.overlayMode).toBe(5);
+    expect(meta.alliance_history).toEqual(header.alliance_history);
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bundleBytes);
+        controller.close();
+      },
+    });
+    const streamed = await buildStandaloneTimelapseHtmlFromStream(stream, viewerScript, {
+      overlayMode: 5,
+      showFactionNames: true,
+    });
+    const streamedHtml = await streamed.blob.text();
+    const streamedMatch = streamedHtml.match(/<script id="seiryokuzu-timelapse-meta" type="application\/json">([\s\S]*?)<\/script>/);
+    expect(streamedMatch).not.toBeNull();
+    const streamedMeta = JSON.parse(streamedMatch![1]);
+    expect(streamedMeta.initial_settings.overlayMode).toBe(5);
+    expect(streamedMeta.alliance_history).toEqual(header.alliance_history);
   });
 });

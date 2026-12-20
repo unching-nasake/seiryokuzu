@@ -31,7 +31,8 @@ import {
   resolveTimelapseFactionsForFrame,
   resolveTimelapseFrameRenderRules,
   resolveTimelapseLeaderboardState,
-  StandaloneOverlayMode,
+  resolveStandaloneOverlayMode,
+  StandaloneTimelapseInitialSettings,
   STANDALONE_TIMELAPSE_LEGACY_FRAMES_ID,
   TimelapseLeaderboardSnapshot,
   TimelapseLeaderboardState,
@@ -929,12 +930,8 @@ export function useTimelapseController({
           return;
         }
 
-        const safeOverlay: StandaloneOverlayMode =
-          initialSettings.overlayMode === 1 || initialSettings.overlayMode === 2
-            ? initialSettings.overlayMode
-            : 0;
-        const standaloneSettings = {
-          overlayMode: safeOverlay,
+        const standaloneSettings: StandaloneTimelapseInitialSettings = {
+          overlayMode: resolveStandaloneOverlayMode(initialSettings.overlayMode),
           showFactionNames: initialSettings.showFactionNames,
           showLeaderboard: initialSettings.showLeaderboard,
           gameTitle: stateRef.current.season.game_title,
