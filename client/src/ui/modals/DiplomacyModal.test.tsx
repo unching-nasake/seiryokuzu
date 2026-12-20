@@ -1,0 +1,193 @@
+import { render } from 'preact';
+import { act } from 'preact/test-utils';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { DiplomacyState, FactionSummary } from '../../shared/protocol';
+import { FakeDocument, FakeHTMLElement } from '../testFakeDom';
+import { DiplomacyModal } from './DiplomacyModal';
+
+vi.mock('../useModalFocusTrap', () => ({ useModalFocusTrap: () => {} }));
+
+let root: FakeHTMLElement;
+
+beforeEach(() => {
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  root = doc.createElement('div');
+});
+
+afterEach(() => {
+  render(null, root as unknown as Element);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const factions: FactionSummary[] = [
+  {
+    id: 1,
+    name: '赤勢力',
+    color_id: 1,
+    leader_user_id: 1,
+    leader_name: '主1',
+    initial_core_used: 0,
+    territory_count: 10,
+    core_count: 1,
+    member_count: 2,
+    protection_remaining_ticks: 0,
+  },
+  {
+    id: 2,
+    name: '青勢力',
+    color_id: 2,
+    leader_user_id: 2,
+    leader_name: '主2',
+    initial_core_used: 0,
+    territory_count: 8,
+    core_count: 1,
+    member_count: 1,
+    protection_remaining_ticks: 12,
+  },
+  {
+    id: 3,
+    name: '緑勢力',
+    color_id: 3,
+    leader_user_id: 3,
+    leader_name: '主3',
+    initial_core_used: 0,
+    territory_count: 5,
+    core_count: 1,
+    member_count: 1,
+    protection_remaining_ticks: 0,
+  },
+];
+
+const sampleDiplomacy: DiplomacyState = {
+  wars: [
+    {
+      faction_a: 1,
+      faction_b: 3,
+      started_at: '2026-12-01T12:00:00Z',
+      attacker_faction_id: 1,
+      defender_faction_id: 3,
+      faction_a_captures: 4,
+      faction_b_captures: 2,
+    },
+  ],
+  truces: [
+    {
+      faction_a: 1,
+      faction_b: 2,
+      remaining_ticks: 7,
+      started_at: '2026-12-01T12:00:00Z',
+    },
+  ],
+  alliances: [
+    {
+      id: 10,
+      name: '北部同盟',
+      color_id: 4,
+      members: [2, 3],
+    },
+  ],
+  ceasefire_proposals: [],
+};
+
+function findTabs() {
+  return root.findAll((el) => el.getAttribute('role') === 'tab');
+}
+
+function clickTab(id: string) {
+  const tab = root.findAll((el) => el.getAttribute('id') === `diplomacy-tab-${id}`)[0];
+  expect(tab).toBeDefined();
+  act(() => {
+    tab.click();
+  });
+}
+
+it('4つのタブと件数を表示し、初期状態では戦争タブのみ表示する', () => {
+  render(
+    <DiplomacyModal factions={factions} diplomacy={sampleDiplomacy} onClose={vi.fn()} />,
+    root as unknown as Element,
+  );
+
+  const tabs = findTabs();
+  expect(tabs.map((t) => t.textContent)).toEqual([
+    '戦争(1)',
+    '停戦(1)',
+    '同盟(1)',
+    '保護期間(1)',
+  ]);
+  expect(tabs.map((t) => t.getAttribute('aria-selected'))).toEqual([
+    'true',
+    'false',
+    'false',
+    'false',
+  ]);
+
+  expect(root.textContent).toContain('全勢力の交戦状況');
+  expect(root.textContent).not.toContain('全勢力の停戦状況');
+  expect(root.textContent).not.toContain('全勢力の同盟');
+  expect(root.textContent).not.toContain('設立後保護期間中の勢力');
+});
+
+it('停戦・同盟・保護期間の各タブに切り替えて該当内容のみ表示できる', () => {
+  render(
+    <DiplomacyModal factions={factions} diplomacy={sampleDiplomacy} onClose={vi.fn()} />,
+    root as unknown as Element,
+  );
+
+  clickTab('truces');
+  expect(root.textContent).toContain('全勢力の停戦状況');
+  expect(root.textContent).toContain('残り 7 Tick');
+  expect(root.textContent).not.toContain('全勢力の交戦状況');
+
+  clickTab('alliances');
+  expect(root.textContent).toContain('全勢力の同盟');
+  expect(root.textContent).toContain('北部同盟');
+  expect(root.textContent).toContain('2 勢力');
+  expect(root.textContent).toContain('青勢力');
+  expect(root.textContent).toContain('緑勢力');
+  expect(root.textContent).not.toContain('全勢力の停戦状況');
+
+  clickTab('protection');
+  expect(root.textContent).toContain('設立後保護期間中の勢力');
+  expect(root.textContent).toContain('青勢力');
+  expect(root.textContent).toContain('残り 12 Tick');
+  expect(root.textContent).not.toContain('赤勢力');
+  expect(root.textContent).not.toContain('全勢力の同盟');
+});
+
+it('各カテゴリが空の場合は件数0と空状態メッセージを表示する', () => {
+  const emptyDiplomacy: DiplomacyState = {
+    wars: [],
+    truces: [],
+    alliances: [],
+    ceasefire_proposals: [],
+  };
+  const unprotectedFactions = factions.map((f) => ({ ...f, protection_remaining_ticks: 0 }));
+
+  render(
+    <DiplomacyModal
+      factions={unprotectedFactions}
+      diplomacy={emptyDiplomacy}
+      onClose={vi.fn()}
+    />,
+    root as unknown as Element,
+  );
+
+  expect(findTabs().map((t) => t.textContent)).toEqual([
+    '戦争(0)',
+    '停戦(0)',
+    '同盟(0)',
+    '保護期間(0)',
+  ]);
+  expect(root.textContent).toContain('現在、盤面全体で発生している戦争はありません。');
+
+  clickTab('truces');
+  expect(root.textContent).toContain('現在、停戦期間中の勢力はありません。');
+
+  clickTab('alliances');
+  expect(root.textContent).toContain('現在、結成されている同盟はありません。');
+
+  clickTab('protection');
+  expect(root.textContent).toContain('現在、保護期間中の勢力はありません。');
+});
