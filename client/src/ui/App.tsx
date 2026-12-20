@@ -3,7 +3,11 @@ import { useBoardViewState } from './hooks/useBoardViewState';
 import { useMapPreferences } from './hooks/useMapPreferences';
 import { useLiveSignal } from './hooks/useLiveSignal';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { campaignStats, warCount } from '../shared/diplomacy';
+import {
+  campaignStats,
+  resolveStableTrucePartnerSet,
+  warCount,
+} from '../shared/diplomacy';
 import { isIosNonStandaloneBrowser } from '../shared/notifications';
 import {
   ActionMode,
@@ -250,16 +254,15 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     }
     return set;
   }, [diplomacy.wars, user?.faction_id]);
+  const myTruceSetRef = useRef<Set<number>>(new Set());
   const myTruceSet = useMemo(() => {
-    const set = new Set<number>();
-    const myFid = user?.faction_id ?? 0;
-    if (myFid <= 0) return set;
-    for (const t of diplomacy.truces ?? []) {
-      if (t.remaining_ticks <= 0) continue;
-      if (t.faction_a === myFid) set.add(t.faction_b);
-      if (t.faction_b === myFid) set.add(t.faction_a);
-    }
-    return set;
+    const stable = resolveStableTrucePartnerSet(
+      myTruceSetRef.current,
+      diplomacy.truces,
+      user?.faction_id ?? 0
+    );
+    myTruceSetRef.current = stable;
+    return stable;
   }, [diplomacy.truces, user?.faction_id]);
 
   const stateRef = useRef({

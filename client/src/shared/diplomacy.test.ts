@@ -4,6 +4,7 @@ import {
   computeWarCaptureBarRatio,
   getMyWarPerspective,
   getWarCaptureStats,
+  resolveStableTrucePartnerSet,
   resolveWarSides,
   warWarning,
 } from './diplomacy';
@@ -393,5 +394,74 @@ describe('resolveSeaSupplySupport', () => {
     });
     expect(support['2:1']).toBe(support['3:1']);
     expect(resolveSeaSupplySupport(state)).toBe(support);
+  });
+});
+
+describe('resolveStableTrucePartnerSet', () => {
+  it('無関係な停戦変化や残りTick減算では参照を維持し、成立・満了・所属変更でのみ更新する', () => {
+    const initial = new Set<number>();
+    const s1 = resolveStableTrucePartnerSet(
+      initial,
+      [
+        { faction_a: 1, faction_b: 2, remaining_ticks: 5 },
+        { faction_a: 3, faction_b: 4, remaining_ticks: 10 },
+      ],
+      1
+    );
+    expect(s1).not.toBe(initial);
+    expect([...s1]).toEqual([2]);
+
+    // 残り Tick が減っても対象相手が同じ、かつ無関係な停戦が変化しても同じ参照を維持
+    const s2 = resolveStableTrucePartnerSet(
+      s1,
+      [
+        { faction_a: 1, faction_b: 2, remaining_ticks: 4 },
+        { faction_a: 3, faction_b: 5, remaining_ticks: 8 },
+      ],
+      1
+    );
+    expect(s2).toBe(s1);
+
+    // 新規停戦成立で更新される
+    const s3 = resolveStableTrucePartnerSet(
+      s2,
+      [
+        { faction_a: 1, faction_b: 2, remaining_ticks: 3 },
+        { faction_a: 6, faction_b: 1, remaining_ticks: 2 },
+      ],
+      1
+    );
+    expect(s3).not.toBe(s2);
+    expect([...s3].sort((a, b) => a - b)).toEqual([2, 6]);
+
+    // 満了 (remaining_ticks <= 0) で更新される
+    const s4 = resolveStableTrucePartnerSet(
+      s3,
+      [
+        { faction_a: 1, faction_b: 2, remaining_ticks: 0 },
+        { faction_a: 6, faction_b: 1, remaining_ticks: 1 },
+      ],
+      1
+    );
+    expect(s4).not.toBe(s3);
+    expect([...s4]).toEqual([6]);
+
+    // 所属変更で更新される
+    const s5 = resolveStableTrucePartnerSet(
+      s4,
+      [{ faction_a: 6, faction_b: 1, remaining_ticks: 1 }],
+      6
+    );
+    expect(s5).not.toBe(s4);
+    expect([...s5]).toEqual([1]);
+
+    // 無所属 (0) は空集合
+    const s6 = resolveStableTrucePartnerSet(
+      s5,
+      [{ faction_a: 6, faction_b: 1, remaining_ticks: 1 }],
+      0
+    );
+    expect(s6).not.toBe(s5);
+    expect(s6.size).toBe(0);
   });
 });

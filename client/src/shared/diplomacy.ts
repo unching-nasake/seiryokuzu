@@ -48,6 +48,33 @@ export function compareDiplomacyClock(
   return 'accept-same';
 }
 
+/** 自勢力の有効な停戦相手 ID 集合を構築し、中身が同一なら前回の Set 参照を再利用する */
+export function resolveStableTrucePartnerSet(
+  prev: Set<number>,
+  truces: readonly { faction_a: number; faction_b: number; remaining_ticks: number }[] | undefined,
+  myFactionId: number
+): Set<number> {
+  const next = new Set<number>();
+  if (myFactionId > 0 && truces) {
+    for (const t of truces) {
+      if (t.remaining_ticks <= 0) continue;
+      if (t.faction_a === myFactionId) next.add(t.faction_b);
+      else if (t.faction_b === myFactionId) next.add(t.faction_a);
+    }
+  }
+  if (next.size === prev.size) {
+    let same = true;
+    for (const id of next) {
+      if (!prev.has(id)) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return prev;
+  }
+  return next;
+}
+
 export interface AllianceSupport {
   // 0 は空き地。自勢力を除いた支援元のみを保持する。
   allies: Record<number, number[]>;
