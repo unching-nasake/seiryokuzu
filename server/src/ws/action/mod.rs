@@ -46,7 +46,8 @@ pub(super) async fn load_actor_faction_context(
         SELECT
             u.ap, u.faction_id, u.username,
             f.id AS f_id, f.name AS f_name, f.color_id AS f_color_id,
-            EXISTS(SELECT 1 FROM alliance_members WHERE season_id=f.season_id AND faction_id=f.id) allied,
+            (EXISTS(SELECT 1 FROM alliance_members WHERE season_id=f.season_id AND faction_id=f.id)
+             OR EXISTS(SELECT 1 FROM protectorates WHERE season_id=f.season_id AND (suzerain_faction_id=f.id OR protectorate_faction_id=f.id))) allied,
             f.leader_user_id AS f_leader_user_id, f.initial_core_used AS f_initial_core_used,
             f.allow_member_declare_war AS f_allow_member_declare_war,
             f.allow_member_recolor AS f_allow_member_recolor,

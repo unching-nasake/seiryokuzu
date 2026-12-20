@@ -522,6 +522,24 @@ async fn record_war_declaration_in_tx(
         internal_error(actor.current_ap_wire)
     })?;
 
+    let suzerain_name: Option<String> = sqlx::query_scalar(
+        "SELECT f.name FROM protectorates p
+         JOIN factions f ON f.season_id = p.season_id AND f.id = p.suzerain_faction_id
+         WHERE p.season_id = ? AND p.protectorate_faction_id = ?",
+    )
+    .bind(season_id)
+    .bind(target_fid as i64)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| {
+        tracing::error!("宗主国名取得に失敗しました: {}", e);
+        internal_error(actor.current_ap_wire)
+    })?;
+    let log_summary = match suzerain_name {
+        Some(ref suz) => format!("保護国「{}」（宗主国:「{}」）へ宣戦布告した", defender_name, suz),
+        None => format!("勢力「{}」へ宣戦布告した", defender_name),
+    };
+
     insert_player_log(
         &mut **tx,
         PlayerLogInput::new(
@@ -530,7 +548,7 @@ async fn record_war_declaration_in_tx(
             &actor.username,
             actor.my_faction_i64,
             "diplomacy",
-            &format!("勢力「{}」へ宣戦布告した", defender_name),
+            &log_summary,
         )
         .with_target(target_fid as i64),
     )

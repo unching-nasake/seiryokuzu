@@ -4546,3 +4546,144 @@ async fn protectorate_propose_respond_alliance_exclusion_limit_and_independence_
     .unwrap();
     assert_eq!(war_att, Some(2));
 }
+
+#[tokio::test]
+async fn protectorate_defense_auto_joins_suzerain_and_allows_suzerain_ally_optional_join() {
+    let state = Arc::new(AppState::new(
+        test_config(),
+        init_memory_db().await.unwrap(),
+        Board::from_terrain(100, 100, &vec![1; 10000]),
+        MapGenParams::default_with_seed(1),
+        1,
+    ));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let addr: SocketAddr = "127.0.0.1:4202".parse().unwrap();
+    let now = crate::db::now_rfc3339();
+
+    // 勢力1(宗主), 勢力2(保護国), 勢力3(宗主の同盟国), 勢力4(攻撃国)
+    let u1 = insert_test_user(&state.pool, "pd_suz", "tok_pd_suz").await;
+    let u2 = insert_test_user(&state.pool, "pd_sub", "tok_pd_sub").await;
+    let u3 = insert_test_user(&state.pool, "pd_ally", "tok_pd_ally").await;
+    let u4 = insert_test_user(&state.pool, "pd_att", "tok_pd_att").await;
+    for (fid, name, color, uid) in [
+        (1, "宗主国", 1, u1),
+        (2, "保護国", 2, u2),
+        (3, "宗主同盟国", 3, u3),
+        (4, "攻撃国", 4, u4),
+    ] {
+        sqlx::query(
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(?,1,?,?,?,?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(color)
+        .bind(uid)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE users SET faction_id=? WHERE id=?")
+            .bind(fid)
+            .bind(uid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO faction_members(faction_id,user_id,is_vice_leader,joined_at) VALUES(?,?,0,?)",
+        )
+        .bind(fid)
+        .bind(uid)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+    // 宗主(1)と宗主同盟国(3)が同盟
+    let aid: i64 = sqlx::query_scalar(
+        "INSERT INTO alliances(season_id,name,color_id) VALUES(1,'宗主同盟',10) RETURNING id",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,?,1,1),(1,?,3,0)",
+    )
+    .bind(aid)
+    .bind(aid)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    // 宗主(1)が保護国(2)を保護
+    sqlx::query(
+        "INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,1,2,?)",
+    )
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    // 開戦前プレビュー: 攻撃国(4)→保護国(2) は即時相手 [1, 2]（宗主同盟国3は自動参戦しない）
+    let mut conn = state.pool.acquire().await.unwrap();
+    let (imm, wait) = crate::db::wars::preview_declare_opponents(&mut conn, 1, 4, 2)
+        .await
+        .unwrap();
+    assert_eq!(imm, vec![1, 2]);
+    assert!(wait.is_empty());
+
+    // 攻撃国(4)が保護国(2)へ宣戦布告
+    let war_id = crate::db::wars::declare_at_tick(&mut conn, 1, 4, 2, &now, 1)
+        .await
+        .unwrap();
+    let rec = crate::db::wars::declaration_recipients(&mut conn, war_id, u4, 4, 2)
+        .await
+        .unwrap();
+    assert_eq!(rec.defender_suzerain, Some(1));
+    assert!(rec.defender_suzerain_allies.contains(&3));
+    drop(conn);
+
+    // 保護国(2)と宗主国(1)は即交戦、宗主同盟国(3)は未交戦
+    let active_pairs: Vec<(i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT faction_a, faction_b, attacker_faction_id FROM diplomacy_wars WHERE season_id=1 ORDER BY faction_a, faction_b",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(active_pairs, vec![(1, 4, Some(4)), (2, 4, Some(4))]);
+
+    // 宗主同盟国(3)には防衛側の任意参戦権があり、プレビューで攻撃国(4)が返る
+    let mut conn = state.pool.acquire().await.unwrap();
+    assert!(crate::db::wars::has_invitation(&mut *conn, 1, 3, Some(war_id), None)
+        .await
+        .unwrap());
+    let (join_imm, join_wait) = crate::db::wars::preview_join_opponents(&mut conn, 1, war_id, 3)
+        .await
+        .unwrap();
+    assert_eq!(join_imm, vec![4]);
+    assert!(join_wait.is_empty());
+    drop(conn);
+
+    // 宗主同盟国(3)が任意参戦を実行 → (3, 4) で攻撃側=4 として交戦開始
+    let join_resp = change_campaign(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_pd_ally"),
+        Path(war_id),
+        Json(WarAction::Join {
+            expected_immediate: Some(vec![4]),
+            expected_waiting: Some(vec![]),
+        }),
+    )
+    .await;
+    assert_eq!(join_resp.status(), StatusCode::OK);
+
+    let after_pairs: Vec<(i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT faction_a, faction_b, attacker_faction_id FROM diplomacy_wars WHERE season_id=1 ORDER BY faction_a, faction_b",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        after_pairs,
+        vec![(1, 4, Some(4)), (2, 4, Some(4)), (3, 4, Some(4))]
+    );
+}

@@ -4,17 +4,25 @@ use std::sync::Arc;
 
 pub type Support = HashMap<(u16, u16), Arc<[u16]>>;
 
-// 手動操作では対象との交戦記録を先に絞り、同じ戦争の加盟記録だけを調べる。
+// 手動操作では対象との交戦記録を先に絞り、同じ戦争の加盟記録・有効な保護国関係だけを調べる。
 pub async fn for_action(
     pool: &SqlitePool,
     season: i64,
     actor: u16,
     target: u16,
 ) -> Result<Option<Vec<u16>>, sqlx::Error> {
-    let ids = if target == 0 {
+    let mut ids = if target == 0 {
         sqlx::query_scalar::<_, u16>(
             "SELECT faction_id FROM alliance_members WHERE alliance_id=(
-                SELECT alliance_id FROM alliance_members WHERE season_id=? AND faction_id=?)",
+                SELECT alliance_id FROM alliance_members WHERE season_id=?1 AND faction_id=?2)
+             UNION
+             SELECT suzerain_faction_id FROM protectorates WHERE season_id=?1 AND protectorate_faction_id=?2
+             UNION
+             SELECT protectorate_faction_id FROM protectorates WHERE season_id=?1 AND suzerain_faction_id=?2
+             UNION
+             SELECT ?2 WHERE EXISTS(
+                SELECT 1 FROM protectorates WHERE season_id=?1 AND (suzerain_faction_id=?2 OR protectorate_faction_id=?2)
+             )",
         )
         .bind(season)
         .bind(actor)
@@ -23,11 +31,41 @@ pub async fn for_action(
     } else {
         sqlx::query_scalar::<_, u16>(
             "SELECT p.fid
-            FROM diplomacy_wars w JOIN war_members p ON p.war_id=w.war_id
-            JOIN alliance_members m ON p.seat=m.id
-            JOIN diplomacy_wars t ON t.season_id=?1 AND t.faction_a=min(p.fid,?3) AND t.faction_b=max(p.fid,?3) AND t.war_id=w.war_id
-            WHERE w.season_id=?1 AND w.faction_a=min(?2,?3) AND w.faction_b=max(?2,?3)
-            AND m.alliance_id=(SELECT alliance_id FROM alliance_members WHERE faction_id=?2 AND season_id=?1)",
+             FROM diplomacy_wars w JOIN war_members p ON p.war_id=w.war_id
+             JOIN alliance_members m ON p.seat=m.id
+             JOIN diplomacy_wars t ON t.season_id=?1 AND t.faction_a=min(p.fid,?3) AND t.faction_b=max(p.fid,?3) AND t.war_id=w.war_id
+             WHERE w.season_id=?1 AND w.faction_a=min(?2,?3) AND w.faction_b=max(?2,?3)
+               AND m.alliance_id=(SELECT alliance_id FROM alliance_members WHERE faction_id=?2 AND season_id=?1)
+             UNION
+             SELECT partner_fid FROM (
+                 SELECT pr.suzerain_faction_id AS partner_fid, pr.id AS pr_id, pr.protectorate_faction_id AS subj_fid
+                 FROM protectorates pr
+                 WHERE pr.season_id=?1 AND pr.protectorate_faction_id=?2
+                 UNION ALL
+                 SELECT pr.protectorate_faction_id AS partner_fid, pr.id AS pr_id, pr.protectorate_faction_id AS subj_fid
+                 FROM protectorates pr
+                 WHERE pr.season_id=?1 AND pr.suzerain_faction_id=?2
+             ) rel
+             JOIN diplomacy_wars w_self ON w_self.season_id=?1 AND w_self.faction_a=min(?2,?3) AND w_self.faction_b=max(?2,?3)
+             JOIN diplomacy_wars w_partner ON w_partner.season_id=?1 AND w_partner.faction_a=min(rel.partner_fid,?3) AND w_partner.faction_b=max(rel.partner_fid,?3)
+               AND w_partner.war_id=w_self.war_id
+             JOIN war_members wm_suz ON wm_suz.war_id=w_self.war_id AND wm_suz.protectorate_id=rel.pr_id
+             JOIN war_members wm_sub ON wm_sub.war_id=w_self.war_id AND wm_sub.fid=rel.subj_fid AND wm_sub.joined=1
+             UNION
+             SELECT ?2 WHERE EXISTS(
+                 SELECT 1 FROM (
+                     SELECT pr.suzerain_faction_id AS partner_fid, pr.id AS pr_id, pr.protectorate_faction_id AS subj_fid
+                     FROM protectorates pr WHERE pr.season_id=?1 AND pr.protectorate_faction_id=?2
+                     UNION ALL
+                     SELECT pr.protectorate_faction_id AS partner_fid, pr.id AS pr_id, pr.protectorate_faction_id AS subj_fid
+                     FROM protectorates pr WHERE pr.season_id=?1 AND pr.suzerain_faction_id=?2
+                 ) rel
+                 JOIN diplomacy_wars w_self ON w_self.season_id=?1 AND w_self.faction_a=min(?2,?3) AND w_self.faction_b=max(?2,?3)
+                 JOIN diplomacy_wars w_partner ON w_partner.season_id=?1 AND w_partner.faction_a=min(rel.partner_fid,?3) AND w_partner.faction_b=max(rel.partner_fid,?3)
+                   AND w_partner.war_id=w_self.war_id
+                 JOIN war_members wm_suz ON wm_suz.war_id=w_self.war_id AND wm_suz.protectorate_id=rel.pr_id
+                 JOIN war_members wm_sub ON wm_sub.war_id=w_self.war_id AND wm_sub.fid=rel.subj_fid AND wm_sub.joined=1
+             )",
         )
         .bind(season)
         .bind(actor)
@@ -35,7 +73,9 @@ pub async fn for_action(
         .fetch_all(pool)
         .await?
     };
-    // 自勢力が脱退・再加盟した場合も旧戦争では支援を受けられない。
+    ids.sort_unstable();
+    ids.dedup();
+    // 自勢力が脱退・再加盟または保護解除した場合も旧戦争では支援を受けられない。
     Ok((ids.len() > 1 && ids.contains(&actor)).then_some(ids))
 }
 
@@ -50,10 +90,11 @@ pub async fn load(
     .bind(season)
     .fetch_all(pool)
     .await?;
-    let mut groups: HashMap<(i64, i64, u16), Vec<u16>> = HashMap::new();
+    let mut by_owner_enemy: HashMap<(u16, u16), HashSet<u16>> = HashMap::new();
+    let mut alliance_groups: HashMap<(i64, i64, u16), Vec<u16>> = HashMap::new();
     for &(id, a) in &members {
         if !excluded.contains(&id) {
-            groups.entry((a, 0, 0)).or_default().push(id);
+            alliance_groups.entry((a, 0, 0)).or_default().push(id);
         }
     }
     if members.len() > 1 {
@@ -69,24 +110,71 @@ pub async fn load(
         .await?;
         for (a, war, id, enemy) in rows {
             if !excluded.contains(&id) && !excluded.contains(&enemy) {
-                groups.entry((a, war, enemy)).or_default().push(id);
+                alliance_groups.entry((a, war, enemy)).or_default().push(id);
             }
         }
     }
-    let mut result = Support::new();
-    for ((_, _, enemy), ids) in groups {
+    for ((_, _, enemy), ids) in alliance_groups {
         if ids.len() < 2 {
             continue;
         }
-        let ids: Arc<[u16]> = ids.into();
-        for &id in ids.iter() {
-            result.insert((id, enemy), Arc::clone(&ids));
+        for &id in &ids {
+            let entry = by_owner_enemy.entry((id, enemy)).or_default();
+            entry.extend(ids.iter().copied());
         }
+    }
+
+    // 保護国⇔宗主国の空き地支援および共同参戦支援を統合
+    let prot_rows = sqlx::query_as::<_, (i64, u16, u16)>(
+        "SELECT id, suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id=?1",
+    )
+    .bind(season)
+    .fetch_all(pool)
+    .await?;
+    if !prot_rows.is_empty() {
+        for &(_, suz, sub) in &prot_rows {
+            if !excluded.contains(&suz) && !excluded.contains(&sub) {
+                by_owner_enemy.entry((suz, 0)).or_default().extend([suz, sub]);
+                by_owner_enemy.entry((sub, 0)).or_default().extend([sub, suz]);
+            }
+        }
+        let prot_war_rows = sqlx::query_as::<_, (u16, u16, u16)>(
+            "SELECT pr.suzerain_faction_id, pr.protectorate_faction_id,
+                    CASE WHEN ws.faction_a=pr.suzerain_faction_id THEN ws.faction_b ELSE ws.faction_a END enemy
+             FROM protectorates pr
+             JOIN war_members wm_suz ON wm_suz.protectorate_id=pr.id AND wm_suz.fid=pr.suzerain_faction_id AND wm_suz.joined=1
+             JOIN war_members wm_sub ON wm_sub.war_id=wm_suz.war_id AND wm_sub.fid=pr.protectorate_faction_id AND wm_sub.joined=1
+             JOIN diplomacy_wars ws ON ws.season_id=pr.season_id AND ws.war_id=wm_suz.war_id
+               AND pr.suzerain_faction_id IN (ws.faction_a, ws.faction_b)
+             JOIN diplomacy_wars wp ON wp.season_id=pr.season_id AND wp.war_id=wm_suz.war_id
+               AND wp.faction_a=min(pr.protectorate_faction_id, CASE WHEN ws.faction_a=pr.suzerain_faction_id THEN ws.faction_b ELSE ws.faction_a END)
+               AND wp.faction_b=max(pr.protectorate_faction_id, CASE WHEN ws.faction_a=pr.suzerain_faction_id THEN ws.faction_b ELSE ws.faction_a END)
+             WHERE pr.season_id=?1",
+        )
+        .bind(season)
+        .fetch_all(pool)
+        .await?;
+        for (suz, sub, enemy) in prot_war_rows {
+            if !excluded.contains(&suz) && !excluded.contains(&sub) && !excluded.contains(&enemy) {
+                by_owner_enemy.entry((suz, enemy)).or_default().extend([suz, sub]);
+                by_owner_enemy.entry((sub, enemy)).or_default().extend([sub, suz]);
+            }
+        }
+    }
+
+    let mut result = Support::new();
+    for ((owner, enemy), set) in by_owner_enemy {
+        if set.len() < 2 {
+            continue;
+        }
+        let mut ids: Vec<u16> = set.into_iter().collect();
+        ids.sort_unstable();
+        result.insert((owner, enemy), ids.into());
     }
     Ok(result)
 }
 
-/// 指定勢力が受ける対敵参戦同盟マップ `(fid, enemy) -> 参戦同盟勢力ID一覧` を取得する
+/// 指定勢力が受ける対敵参戦同盟・保護国マップ `(fid, enemy) -> 支援勢力ID一覧` を取得する
 pub async fn for_faction(
     pool: &SqlitePool,
     season: i64,
@@ -95,9 +183,6 @@ pub async fn for_faction(
     if fid == 0 {
         return Ok(Support::new());
     }
-    // 対象勢力の現在の加盟席から戦争ごとの参戦同盟員を先に確定させ、
-    // 交戦相手ごとの全参戦メンバー走査や未参戦同盟員の再走査を避ける。
-    // 解散待ち (is_extinct != 0) の自勢力・同盟員・交戦相手は支援計算から除外する。
     let rows = sqlx::query_as::<_, (i64, u16, u16)>(
         "WITH war_allies AS MATERIALIZED (
             SELECT my_p.war_id, p.fid
@@ -134,17 +219,56 @@ pub async fn for_faction(
     .fetch_all(pool)
     .await?;
 
-    let mut groups: HashMap<(i64, u16), Vec<u16>> = HashMap::new();
+    let mut by_enemy: HashMap<u16, HashSet<u16>> = HashMap::new();
+    let mut ally_groups: HashMap<(i64, u16), Vec<u16>> = HashMap::new();
     for (war, id, enemy) in rows {
-        groups.entry((war, enemy)).or_default().push(id);
+        ally_groups.entry((war, enemy)).or_default().push(id);
+    }
+    for ((_, enemy), ids) in ally_groups {
+        if ids.len() >= 2 && ids.contains(&fid) {
+            by_enemy.entry(enemy).or_default().extend(ids);
+        }
+    }
+
+    // 保護国⇔宗主国の共同参戦支援も統合
+    let prot_rows = sqlx::query_as::<_, (u16, u16)>(
+        "SELECT rel.partner_fid,
+                CASE WHEN w_self.faction_a=?2 THEN w_self.faction_b ELSE w_self.faction_a END enemy
+         FROM (
+             SELECT pr.suzerain_faction_id AS partner_fid, pr.id AS pr_id, pr.protectorate_faction_id AS subj_fid
+             FROM protectorates pr WHERE pr.season_id=?1 AND pr.protectorate_faction_id=?2
+             UNION ALL
+             SELECT pr.protectorate_faction_id AS partner_fid, pr.id AS pr_id, pr.protectorate_faction_id AS subj_fid
+             FROM protectorates pr WHERE pr.season_id=?1 AND pr.suzerain_faction_id=?2
+         ) rel
+         JOIN diplomacy_wars w_self ON w_self.season_id=?1 AND ?2 IN (w_self.faction_a, w_self.faction_b)
+         JOIN diplomacy_wars w_partner ON w_partner.season_id=?1 AND w_partner.war_id=w_self.war_id
+           AND w_partner.faction_a=min(rel.partner_fid, CASE WHEN w_self.faction_a=?2 THEN w_self.faction_b ELSE w_self.faction_a END)
+           AND w_partner.faction_b=max(rel.partner_fid, CASE WHEN w_self.faction_a=?2 THEN w_self.faction_b ELSE w_self.faction_a END)
+         JOIN war_members wm_suz ON wm_suz.war_id=w_self.war_id AND wm_suz.protectorate_id=rel.pr_id AND wm_suz.joined=1
+         JOIN war_members wm_sub ON wm_sub.war_id=w_self.war_id AND wm_sub.fid=rel.subj_fid AND wm_sub.joined=1
+         WHERE NOT EXISTS (
+             SELECT 1 FROM factions xf
+             WHERE xf.season_id=?1
+               AND xf.id IN (?2, rel.partner_fid, CASE WHEN w_self.faction_a=?2 THEN w_self.faction_b ELSE w_self.faction_a END)
+               AND xf.is_extinct != 0
+         )",
+    )
+    .bind(season)
+    .bind(fid)
+    .fetch_all(pool)
+    .await?;
+    for (partner, enemy) in prot_rows {
+        by_enemy.entry(enemy).or_default().extend([fid, partner]);
     }
 
     let mut result = Support::new();
-    for ((_, enemy), ids) in groups {
-        // 自勢力が脱退・再加盟した場合も旧戦争では支援を受けられない
-        if ids.len() < 2 || !ids.contains(&fid) {
+    for (enemy, set) in by_enemy {
+        if set.len() < 2 || !set.contains(&fid) {
             continue;
         }
+        let mut ids: Vec<u16> = set.into_iter().collect();
+        ids.sort_unstable();
         result.insert((fid, enemy), ids.into());
     }
     Ok(result)
@@ -371,5 +495,68 @@ mod tests {
             .unwrap();
         assert_eq!(by_owner.get(&1), Some(&[2u16].into_iter().collect()));
         assert_eq!(by_owner.get(&3), Some(&HashSet::new()));
+    }
+
+    #[tokio::test]
+    async fn protectorate_support_matches_across_for_action_load_and_for_faction() {
+        let pool = setup_pool().await;
+        // 勢力1(宗主国), 勢力2(保護国), 勢力3(攻撃側)
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at) VALUES
+             (1, 1, '宗主', 1, 1, '2026'),
+             (2, 1, '保護', 2, 2, '2026'),
+             (3, 1, '敵国', 3, 3, '2026')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let pr_id: i64 = sqlx::query_scalar(
+            "INSERT INTO protectorates (season_id, suzerain_faction_id, protectorate_faction_id, created_at)
+             VALUES (1, 1, 2, '2026') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        // 空き地支援 (target=0) で宗主国・保護国が互いに支援対象になる
+        assert_eq!(for_action(&pool, 1, 1, 0).await.unwrap(), Some(vec![1, 2]));
+        assert_eq!(for_action(&pool, 1, 2, 0).await.unwrap(), Some(vec![1, 2]));
+        assert_eq!(for_action(&pool, 1, 3, 0).await.unwrap(), None);
+
+        // 敵国3が保護国2へ宣戦 → 宗主国1が自動参戦 (protectorate_id=pr_id)
+        let mut conn = pool.acquire().await.unwrap();
+        let war_id = crate::db::wars::declare_at_tick(&mut conn, 1, 3, 2, "2026", 1)
+            .await
+            .unwrap();
+        drop(conn);
+        let stored_pr_id: Option<i64> = sqlx::query_scalar(
+            "SELECT protectorate_id FROM war_members WHERE war_id=? AND fid=1",
+        )
+        .bind(war_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored_pr_id, Some(pr_id));
+
+        // 対敵支援 (target=3) で for_action / load / for_faction が一致する
+        assert_eq!(for_action(&pool, 1, 1, 3).await.unwrap(), Some(vec![1, 2]));
+        assert_eq!(for_action(&pool, 1, 2, 3).await.unwrap(), Some(vec![1, 2]));
+        let loaded = load(&pool, 1, &HashSet::new()).await.unwrap();
+        assert_eq!(loaded.get(&(1, 3)).map(|v| v.to_vec()), Some(vec![1, 2]));
+        assert_eq!(loaded.get(&(2, 3)).map(|v| v.to_vec()), Some(vec![1, 2]));
+        let ff1 = for_faction(&pool, 1, 1).await.unwrap();
+        let ff2 = for_faction(&pool, 1, 2).await.unwrap();
+        assert_eq!(ff1.get(&(1, 3)).map(|v| v.to_vec()), Some(vec![1, 2]));
+        assert_eq!(ff2.get(&(2, 3)).map(|v| v.to_vec()), Some(vec![1, 2]));
+
+        // 保護関係を解除すると、旧戦争の支援も無効化される
+        sqlx::query("DELETE FROM protectorates WHERE id=?")
+            .bind(pr_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(for_action(&pool, 1, 1, 3).await.unwrap(), None);
+        assert_eq!(for_action(&pool, 1, 2, 3).await.unwrap(), None);
+        assert!(for_faction(&pool, 1, 1).await.unwrap().is_empty());
     }
 }
