@@ -51,6 +51,158 @@ fn resolve_effective_strategy(
     }
 }
 
+/// Tick開始時に構築する同盟支援の連結追跡・逆引き索引
+struct SupportTrackingIndex {
+    extra_tracking_factions: HashSet<u16>,
+    support_allies_by_faction: HashMap<u16, Vec<u16>>,
+    supporters_by_ally: HashMap<u16, Vec<u16>>,
+    #[cfg(test)]
+    visited_entries: usize,
+}
+
+/// 実際に支援を利用する操作勢力だけを起点に、平時同盟一覧 `(actor, 0)` から1回だけ索引を構築する。
+///
+/// 敵別の参戦資格・支援可否は `board.support` の `(actor, enemy)` をそのまま保持して維持する。
+fn build_support_tracking_index(
+    support: &crate::db::support::Support,
+    support_consumer_factions: &HashSet<u16>,
+    active_all_factions: &HashSet<u16>,
+) -> SupportTrackingIndex {
+    let mut extra_tracking_factions = HashSet::new();
+    let mut support_allies_by_faction: HashMap<u16, Vec<u16>> = HashMap::new();
+    let mut supporters_by_ally: HashMap<u16, Vec<u16>> = HashMap::new();
+    #[cfg(test)]
+    let mut visited_entries = 0usize;
+
+    for &actor in support_consumer_factions {
+        let Some(ids) = support.get(&(actor, 0)) else {
+            continue;
+        };
+        #[cfg(test)]
+        {
+            visited_entries += 1;
+        }
+        let mut seen_allies: HashSet<u16> = HashSet::with_capacity(ids.len());
+        let mut allies: Vec<u16> = Vec::with_capacity(ids.len());
+        let is_active_all = active_all_factions.contains(&actor);
+        for &ally in ids.iter() {
+            if ally == 0 || ally == actor || !seen_allies.insert(ally) {
+                continue;
+            }
+            extra_tracking_factions.insert(ally);
+            allies.push(ally);
+            // actor は HashSet から1回ずつ、ally は seen_allies で重複除去済みのため線形探索不要
+            if is_active_all {
+                supporters_by_ally.entry(ally).or_default().push(actor);
+            }
+        }
+        if !allies.is_empty() {
+            support_allies_by_faction.insert(actor, allies);
+        }
+    }
+
+    SupportTrackingIndex {
+        extra_tracking_factions,
+        support_allies_by_faction,
+        supporters_by_ally,
+        #[cfg(test)]
+        visited_entries,
+    }
+}
+
+/// 1ユーザーの手番前に、必要な中核連結性の再計算と全域共有候補の更新を分離して実行する
+///
+/// - 防衛のみ（`is_defend_only`）は連結・候補とも参照しないため未処理印を残す
+/// - 自国と支援先が同時に要再計算なら、先に両方の連結性をそろえてから候補を1回だけ再構築する
+/// - 範囲モードは候補を消費しないため、`dirty_shared_candidates` を残す
+#[allow(clippy::too_many_arguments)]
+fn prepare_user_connectivity_and_candidates(
+    cfg: &SimConfig,
+    world: &mut SimWorld,
+    user: &AutoPaintUser,
+    support_enabled: bool,
+    is_defend_only: bool,
+    support_allies_by_faction: &HashMap<u16, Vec<u16>>,
+    supporters_by_ally: &HashMap<u16, Vec<u16>>,
+    dirty_shared_candidates: &mut HashSet<u16>,
+    candidates_by_faction: &mut HashMap<u16, FactionCandidates>,
+) -> bool {
+    if is_defend_only {
+        return false;
+    }
+
+    let mark_dirty_candidates = |fid: u16, dirty_shared: &mut HashSet<u16>| {
+        if cfg.active_all_factions.contains(&fid) {
+            dirty_shared.insert(fid);
+        }
+        if let Some(supporters) = supporters_by_ally.get(&fid) {
+            for &supporter in supporters {
+                if supporter != fid && cfg.active_all_factions.contains(&supporter) {
+                    dirty_shared.insert(supporter);
+                }
+            }
+        }
+    };
+
+    if world.dirty_connectivity_factions.contains(&user.fid) {
+        if cfg.is_tick_budget_exceeded() {
+            return true;
+        }
+        world.dirty_connectivity_factions.remove(&user.fid);
+        world.recompute_faction_core_connectivity(cfg, user.fid, None);
+        mark_dirty_candidates(user.fid, dirty_shared_candidates);
+        if cfg.is_tick_budget_exceeded() {
+            return true;
+        }
+    }
+
+    if support_enabled {
+        if let Some(allies) = support_allies_by_faction.get(&user.fid) {
+            for &ally in allies {
+                if world.extinct_set.contains(&ally)
+                    || !world.dirty_connectivity_factions.contains(&ally)
+                {
+                    continue;
+                }
+                if cfg.is_tick_budget_exceeded() {
+                    return true;
+                }
+                world.dirty_connectivity_factions.remove(&ally);
+                world.recompute_faction_core_connectivity(cfg, ally, None);
+                mark_dirty_candidates(ally, dirty_shared_candidates);
+                if cfg.is_tick_budget_exceeded() {
+                    return true;
+                }
+            }
+        }
+    }
+
+    // 全域モード（非防衛）のみ、必要な連結性がそろった直後に共有候補を1回だけ再構築する
+    if user.mode == AutoPaintMode::All && dirty_shared_candidates.contains(&user.fid) {
+        if cfg.is_tick_budget_exceeded() {
+            return true;
+        }
+        dirty_shared_candidates.remove(&user.fid);
+        let rebuilt = super::preprocess::build_faction_candidates_for_faction(
+            &world.board,
+            &world.is_core_connected,
+            &world.owned_cells_by_faction,
+            user.fid,
+            &cfg.wars,
+            &cfg.cost_cfg,
+            &world.core_proximity_by_faction,
+        );
+        #[cfg(test)]
+        world.candidate_rebuild_calls.push(user.fid);
+        candidates_by_faction.insert(user.fid, rebuilt);
+        if cfg.is_tick_budget_exceeded() {
+            return true;
+        }
+    }
+
+    false
+}
+
 /// Phase E: 1ユーザーの滅亡イベントと獲得マスを他の生存中・全体モード勢力の候補へ即時伝播する
 fn propagate_turn_events_to_other_factions(
     cfg: &SimConfig,
@@ -385,6 +537,7 @@ impl AppState {
 
         let mut active_all_factions = HashSet::new();
         let mut active_auto_paint_factions = HashSet::new();
+        let mut support_consumer_factions = HashSet::new();
         let mut faction_core_used: HashMap<i64, u32> = HashMap::new();
         let mut users = Vec::with_capacity(rows.len());
         for row in rows {
@@ -445,6 +598,11 @@ impl AppState {
             if mode == AutoPaintMode::All && strategy != AutoPaintStrategy::Defend {
                 active_all_factions.insert(fid);
             }
+            if targets.alliance_support != Some(false)
+                && !(mode == AutoPaintMode::All && strategy == AutoPaintStrategy::Defend)
+            {
+                support_consumer_factions.insert(fid);
+            }
             active_auto_paint_factions.insert(fid);
             users.push(AutoPaintUser {
                 uid,
@@ -484,7 +642,10 @@ impl AppState {
                 .await.map_err(|e| format!("自動塗り同盟支援取得失敗: {e}"))?,
         };
         let mut ally_colors = HashMap::new();
-        if support.keys().any(|&(fid, target)| target != 0 && active_auto_paint_factions.contains(&fid)) {
+        if support
+            .keys()
+            .any(|&(fid, target)| target != 0 && support_consumer_factions.contains(&fid))
+        {
             let rows = sqlx::query_as::<_, (u16, u8, u32)>(
                 "SELECT f.id, f.color_id, f.initial_core_used FROM factions f
                  JOIN alliance_members m ON m.faction_id=f.id WHERE m.season_id=?",
@@ -499,13 +660,20 @@ impl AppState {
         let sim = tokio::task::spawn_blocking(move || {
             let mut tmp_board =
                 Board::for_simulation(board_width, board_height, cells_clone, painters_clone, encirclement_clone);
-            // 中立マスでは平時の同盟国、敵領土では共同参戦国の索引を使う。
-            let allies: HashSet<_> = support.iter()
-                .filter(|&(&(fid, _), _)| active_auto_paint_factions.contains(&fid))
-                .flat_map(|(_, ids)| ids.iter().copied())
-                .collect();
-            active_auto_paint_factions.extend(allies);
-            tmp_board.support=support;
+            // 連結を追跡する勢力と、実際に支援索引を利用する操作者を分離する。
+            // 平時一覧 `(actor, 0)` のみ1回ずつ参照し、敵別の参戦資格・支援可否は `tmp_board.support` にそのまま残す。
+            let SupportTrackingIndex {
+                extra_tracking_factions,
+                support_allies_by_faction,
+                supporters_by_ally,
+                ..
+            } = build_support_tracking_index(
+                &support,
+                &support_consumer_factions,
+                &active_all_factions,
+            );
+            active_auto_paint_factions.extend(extra_tracking_factions);
+            tmp_board.support = support;
             if let Some(topo) = cached_topology {
                 tmp_board.set_terrain_topology(topo);
             }
@@ -585,31 +753,12 @@ impl AppState {
                 extinct_factions: Vec::new(),
                 changed_cells: Vec::new(),
                 captured_enemy_cells: HashMap::new(),
+                #[cfg(test)]
+                connectivity_recompute_calls: Vec::new(),
+                #[cfg(test)]
+                candidate_rebuild_calls: Vec::new(),
             };
             let mut caches = SimCaches::default();
-            // 支援関係にある勢力だけを逆引きし、毎手番の全勢力走査を避ける。
-            let mut support_allies_by_faction: HashMap<u16, Vec<u16>> = HashMap::new();
-            let mut supporters_by_ally: HashMap<u16, Vec<u16>> = HashMap::new();
-            for (&(actor, _), ids) in &world.board.support {
-                if !cfg.active_auto_paint_factions.contains(&actor) {
-                    continue;
-                }
-                for &ally in ids.iter() {
-                    if ally == 0 || ally == actor {
-                        continue;
-                    }
-                    let allies = support_allies_by_faction.entry(actor).or_default();
-                    if !allies.contains(&ally) {
-                        allies.push(ally);
-                    }
-                    if cfg.active_all_factions.contains(&actor) {
-                        let supporters = supporters_by_ally.entry(ally).or_default();
-                        if !supporters.contains(&actor) {
-                            supporters.push(actor);
-                        }
-                    }
-                }
-            }
             let mut dirty_shared_candidates: HashSet<u16> = HashSet::new();
 
             let mut user_updates: Vec<AutoPaintUserUpdate> = Vec::new();
@@ -708,94 +857,25 @@ impl AppState {
                     continue;
                 }
 
-                // 同一ティック内で他勢力に領土を奪われていた場合、中核連結性と候補優先度を再計算する
+                let (effective_strategy, effective_target_fid) =
+                    resolve_effective_strategy(&cfg, &world.extinct_set, &user);
+                let is_defend_only = user.mode == AutoPaintMode::All
+                    && effective_strategy == AutoPaintStrategy::Defend;
+
+                // 失地・橋切断による中核連結の再計算を必要な利用者だけ先にそろえ、
+                // 全域候補は消費直前に最新連結性から1回だけ更新する。
                 let support_enabled = user.targets.alliance_support != Some(false);
-                let mut self_rebuilt = false;
-                let mut budget_exceeded = false;
-                if world.dirty_connectivity_factions.contains(&user.fid) {
-                    if cfg.is_tick_budget_exceeded() {
-                        budget_exceeded = true;
-                    } else {
-                        world.dirty_connectivity_factions.remove(&user.fid);
-                        let rebuild = if cfg.active_all_factions.contains(&user.fid) {
-                            self_rebuilt = true;
-                            dirty_shared_candidates.remove(&user.fid);
-                            Some(candidates_by_faction.entry(user.fid).or_default())
-                        } else {
-                            None
-                        };
-                        world.recompute_faction_core_connectivity(&cfg, user.fid, rebuild);
-                        if let Some(supporters) = supporters_by_ally.get(&user.fid) {
-                            for &supporter in supporters {
-                                if supporter != user.fid {
-                                    dirty_shared_candidates.insert(supporter);
-                                }
-                            }
-                        }
-                        if cfg.is_tick_budget_exceeded() {
-                            budget_exceeded = true;
-                        }
-                    }
-                }
-                if !budget_exceeded && support_enabled {
-                    if let Some(allies) = support_allies_by_faction.get(&user.fid) {
-                        for &ally in allies {
-                            if world.extinct_set.contains(&ally)
-                                || !world.dirty_connectivity_factions.contains(&ally)
-                            {
-                                continue;
-                            }
-                            if cfg.is_tick_budget_exceeded() {
-                                budget_exceeded = true;
-                                break;
-                            }
-                            world.dirty_connectivity_factions.remove(&ally);
-                            let rebuild = if cfg.active_all_factions.contains(&ally) {
-                                dirty_shared_candidates.remove(&ally);
-                                Some(candidates_by_faction.entry(ally).or_default())
-                            } else {
-                                None
-                            };
-                            world.recompute_faction_core_connectivity(&cfg, ally, rebuild);
-                            if let Some(supporters) = supporters_by_ally.get(&ally) {
-                                for &supporter in supporters {
-                                    if supporter != ally {
-                                        dirty_shared_candidates.insert(supporter);
-                                    }
-                                }
-                            }
-                            if cfg.is_tick_budget_exceeded() {
-                                budget_exceeded = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                // 支援先の中核連結性が更新された後、全域モードの共有候補に古い順位が残らないよう再構築する
-                if !budget_exceeded
-                    && support_enabled
-                    && !self_rebuilt
-                    && dirty_shared_candidates.contains(&user.fid)
-                {
-                    if cfg.is_tick_budget_exceeded() {
-                        budget_exceeded = true;
-                    } else {
-                        dirty_shared_candidates.remove(&user.fid);
-                        let rebuilt = super::preprocess::build_faction_candidates_for_faction(
-                            &world.board,
-                            &world.is_core_connected,
-                            &world.owned_cells_by_faction,
-                            user.fid,
-                            &cfg.wars,
-                            &cfg.cost_cfg,
-                            &world.core_proximity_by_faction,
-                        );
-                        candidates_by_faction.insert(user.fid, rebuilt);
-                        if cfg.is_tick_budget_exceeded() {
-                            budget_exceeded = true;
-                        }
-                    }
-                }
+                let budget_exceeded = prepare_user_connectivity_and_candidates(
+                    &cfg,
+                    &mut world,
+                    &user,
+                    support_enabled,
+                    is_defend_only,
+                    &support_allies_by_faction,
+                    &supporters_by_ally,
+                    &mut dirty_shared_candidates,
+                    &mut candidates_by_faction,
+                );
                 if budget_exceeded {
                     deferred_next.push(user.uid);
                     deferred_next.extend(user_iter.map(|u| u.uid));
@@ -806,8 +886,6 @@ impl AppState {
                     user.target_layers,
                     cfg.rules_cfg.max_layers,
                 );
-                let (effective_strategy, effective_target_fid) =
-                    resolve_effective_strategy(&cfg, &world.extinct_set, &user);
 
                 let mut turn = UserTurnState::new(user.initial_budget, user.cur_ap);
 
@@ -866,8 +944,9 @@ impl AppState {
                 let mut cleared = turn.extinct_cleared_events;
                 for (owner, cells) in turn.acquired_cells {
                     painted_factions.insert(i64::from(owner));
+                    // 獲得による連結性は差分反映済みのため、全域BFSではなく候補更新のみ予約する。
                     if owner != user.fid && cfg.active_all_factions.contains(&owner) {
-                        world.dirty_connectivity_factions.insert(owner);
+                        dirty_shared_candidates.insert(owner);
                     }
                     propagate_turn_events_to_other_factions(
                         &cfg, &world, owner, std::mem::take(&mut cleared), cells, &mut candidates_by_faction,
@@ -1018,5 +1097,361 @@ impl AppState {
         }
 
         Ok(sim.changed_cells)
+    }
+}
+
+#[cfg(test)]
+mod connectivity_scheduling_tests {
+    use super::*;
+    use crate::board::{Board, CostConfig, EvaluatedAction, ActionKind};
+    use crate::state::auto_paint::preprocess::preprocess_auto_paint_board;
+    use rand::SeedableRng;
+
+    fn make_user(
+        uid: i64,
+        fid: u16,
+        mode: AutoPaintMode,
+        strategy: AutoPaintStrategy,
+        support: Option<bool>,
+        cur_ap: i64,
+    ) -> AutoPaintUser {
+        let mut targets = AutoPaintTargets::default();
+        targets.alliance_support = support;
+        AutoPaintUser {
+            uid,
+            uname: format!("u{uid}"),
+            cur_ap,
+            initial_budget: cur_ap,
+            mode,
+            target_layers: 2,
+            targets,
+            strategy,
+            strategy_faction_id: 0,
+            can_recolor: false,
+            fid,
+            fid_i64: i64::from(fid),
+            color_id: fid as u8,
+        }
+    }
+
+    fn make_world_and_cfg(
+        board: Board,
+        active_auto_paint_factions: HashSet<u16>,
+        active_all_factions: HashSet<u16>,
+        wars: HashSet<(i64, i64)>,
+        ally_colors: HashMap<u16, u8>,
+    ) -> (SimConfig, SimWorld, HashMap<u16, FactionCandidates>) {
+        let cost_cfg = CostConfig::default();
+        let rules_cfg = GameRulesConfig::default();
+        let pre = preprocess_auto_paint_board(
+            &board,
+            &active_auto_paint_factions,
+            &active_all_factions,
+            &wars,
+            &cost_cfg,
+            false,
+        );
+        let cfg = SimConfig {
+            ally_colors,
+            cost_cfg,
+            rules_cfg,
+            wars,
+            war_adj_by_faction: HashMap::new(),
+            active_all_factions,
+            active_auto_paint_factions,
+            sim_started: Instant::now(),
+            scan_round: 0,
+            min_enemy_normal_raw: 1,
+            max_normal_discount_pct: 0,
+            min_enemy_core_raw: 1,
+            min_enclave_cost: 1,
+        };
+        let world = SimWorld {
+            board,
+            is_core_connected: pre.is_core_connected,
+            core_proximity_by_faction: pre.core_proximity_by_faction,
+            dirty_connectivity_factions: HashSet::new(),
+            faction_core_used: HashMap::new(),
+            owned_cells_by_faction: pre.owned_cells_by_faction,
+            factions_with_territory: pre.factions_with_territory,
+            territory_counts: pre.territory_counts,
+            core_counts: pre.core_counts,
+            extinct_set: HashSet::new(),
+            extinct_factions: Vec::new(),
+            changed_cells: Vec::new(),
+            captured_enemy_cells: HashMap::new(),
+            connectivity_recompute_calls: Vec::new(),
+            candidate_rebuild_calls: Vec::new(),
+        };
+        (cfg, world, pre.candidates_by_faction)
+    }
+
+    #[test]
+    fn support_acquisitions_do_not_schedule_full_connectivity_recompute() {
+        let terrain = vec![1u8; 50 * 50];
+        let mut board = Board::from_terrain(50, 50, &terrain);
+        // 勢力2の中核と隣接マス
+        let core_idx = board.idx(4, 4);
+        board.cells[core_idx].faction_id = 2;
+        board.cells[core_idx].layers = 1;
+        board.cells[core_idx].set_core(true);
+        // 勢力1（支援者）の中核
+        let s1_idx = board.idx(1, 1);
+        board.cells[s1_idx].faction_id = 1;
+        board.cells[s1_idx].layers = 1;
+        board.cells[s1_idx].set_core(true);
+        board.support.insert((1, 0), std::sync::Arc::from([2u16]));
+
+        let active_auto: HashSet<u16> = [1, 2].into_iter().collect();
+        let active_all: HashSet<u16> = [1, 2].into_iter().collect();
+        let ally_colors: HashMap<u16, u8> = [(1, 1), (2, 2)].into_iter().collect();
+        let (cfg, mut world, mut candidates_by_faction) =
+            make_world_and_cfg(board, active_auto, active_all, HashSet::new(), ally_colors);
+        let mut caches = SimCaches::default();
+        let mut dirty_shared_candidates: HashSet<u16> = HashSet::new();
+        let support_allies: HashMap<u16, Vec<u16>> = [(1, vec![2])].into_iter().collect();
+        let supporters_by_ally: HashMap<u16, Vec<u16>> = [(2, vec![1])].into_iter().collect();
+
+        // 支援者3人が各1マスを同じ味方(勢力2)へ帰属（失地なし）
+        for (uid, (tx, ty)) in [(101, (5, 4)), (102, (4, 5)), (103, (3, 4))] {
+            let supporter = make_user(uid, 1, AutoPaintMode::All, AutoPaintStrategy::Default, Some(true), 10);
+            let mut turn = UserTurnState::new(10, 10);
+            let eval = EvaluatedAction {
+                kind: ActionKind::ClaimNeutral,
+                cost: 1,
+                target_faction: 0,
+                is_enclave: false,
+                custom_color: None,
+                support_owner: Some(2),
+            };
+            world.commit_acquisition(&cfg, &mut caches, &supporter, tx, ty, 2, eval, None, false, &mut turn);
+            assert!(world.is_core_connected[world.board.idx(tx, ty)]);
+            for (owner, _cells) in turn.acquired_cells {
+                if owner != supporter.fid && cfg.active_all_factions.contains(&owner) {
+                    dirty_shared_candidates.insert(owner);
+                }
+            }
+        }
+
+        assert!(world.dirty_connectivity_factions.is_empty());
+        assert!(dirty_shared_candidates.contains(&2));
+
+        // その後、味方(勢力2)の手番が来ても全域探索は0回で、共有候補だけ1回更新される
+        let ally_user = make_user(201, 2, AutoPaintMode::All, AutoPaintStrategy::Default, Some(true), 10);
+        let budget_exceeded = prepare_user_connectivity_and_candidates(
+            &cfg,
+            &mut world,
+            &ally_user,
+            true,
+            false,
+            &support_allies,
+            &supporters_by_ally,
+            &mut dirty_shared_candidates,
+            &mut candidates_by_faction,
+        );
+        assert!(!budget_exceeded);
+        assert!(world.connectivity_recompute_calls.is_empty());
+        assert_eq!(world.candidate_rebuild_calls, vec![2]);
+        assert!(!dirty_shared_candidates.contains(&2));
+    }
+
+    #[test]
+    fn defend_only_leaves_dirty_flags_and_subsequent_support_on_recomputes_both_before_candidates() {
+        let terrain = vec![1u8; 50 * 50];
+        let mut board = Board::from_terrain(50, 50, &terrain);
+        // 勢力1（防衛→全域支援ON）
+        let p1 = board.idx(1, 1);
+        board.cells[p1].faction_id = 1;
+        board.cells[p1].layers = 1;
+        board.cells[p1].set_core(true);
+        // 勢力2（味方）：(4,4)が中核、(5,4)が橋、(6,4)が橋先の領土
+        for (x, y, is_core) in [(4, 4, true), (5, 4, false), (6, 4, false)] {
+            let idx = board.idx(x, y);
+            board.cells[idx].faction_id = 2;
+            board.cells[idx].layers = 1;
+            board.cells[idx].set_core(is_core);
+        }
+        board.support.insert((1, 0), std::sync::Arc::from([2u16]));
+
+        let active_auto: HashSet<u16> = [1, 2].into_iter().collect();
+        let active_all: HashSet<u16> = [1, 2].into_iter().collect();
+        let ally_colors: HashMap<u16, u8> = [(1, 1), (2, 2)].into_iter().collect();
+        let (cfg, mut world, mut candidates_by_faction) =
+            make_world_and_cfg(board, active_auto, active_all, HashSet::new(), ally_colors);
+        let mut caches = SimCaches::default();
+        let mut dirty_shared_candidates: HashSet<u16> = HashSet::new();
+        let support_allies: HashMap<u16, Vec<u16>> = [(1, vec![2])].into_iter().collect();
+        let supporters_by_ally: HashMap<u16, Vec<u16>> = [(2, vec![1])].into_iter().collect();
+
+        // 勢力2の橋(5,4)を切断して勢力1と勢力2の両方を要再計算状態にする
+        let bridge_idx = world.board.idx(5, 4);
+        world.board.cells[bridge_idx].faction_id = 0;
+        world.board.cells[bridge_idx].layers = 0;
+        world.dirty_connectivity_factions.insert(1);
+        world.dirty_connectivity_factions.insert(2);
+
+        // ② 防衛のみのユーザーは味方も自国も全域探索せず、未処理印を残したまま自領強化できる
+        let defender = make_user(10, 1, AutoPaintMode::All, AutoPaintStrategy::Defend, Some(true), 10);
+        assert!(!prepare_user_connectivity_and_candidates(
+            &cfg,
+            &mut world,
+            &defender,
+            true,
+            true,
+            &support_allies,
+            &supporters_by_ally,
+            &mut dirty_shared_candidates,
+            &mut candidates_by_faction,
+        ));
+        assert!(world.connectivity_recompute_calls.is_empty());
+        assert!(world.candidate_rebuild_calls.is_empty());
+        assert!(world.dirty_connectivity_factions.contains(&1));
+        assert!(world.dirty_connectivity_factions.contains(&2));
+        let mut def_turn = UserTurnState::new(10, 10);
+        let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+        run_all_mode_for_user(
+            &cfg,
+            &mut world,
+            &mut caches,
+            &defender,
+            2,
+            AutoPaintStrategy::Defend,
+            None,
+            candidates_by_faction.entry(1).or_default(),
+            &mut def_turn,
+            &mut rng,
+        );
+        assert!(def_turn.reinforced > 0);
+        assert!(def_turn.remaining_ap < 10);
+
+        // ③ 後続の全域・支援ONは、自国・味方の両方の連結再計算を先に終えてから候補を1回だけ再構築する
+        let all_supporter = make_user(11, 1, AutoPaintMode::All, AutoPaintStrategy::Default, Some(true), 10);
+        assert!(!prepare_user_connectivity_and_candidates(
+            &cfg,
+            &mut world,
+            &all_supporter,
+            true,
+            false,
+            &support_allies,
+            &supporters_by_ally,
+            &mut dirty_shared_candidates,
+            &mut candidates_by_faction,
+        ));
+        assert_eq!(world.connectivity_recompute_calls, vec![1, 2]);
+        assert_eq!(world.candidate_rebuild_calls, vec![1]);
+        assert!(!world.is_core_connected[world.board.idx(6, 4)]);
+        assert!(world.is_core_connected[world.board.idx(4, 4)]);
+        assert!(world.dirty_connectivity_factions.is_empty());
+        assert!(!dirty_shared_candidates.contains(&1));
+    }
+
+    #[test]
+    fn targeted_support_on_recomputes_connectivity_and_keeps_shared_candidates_dirty() {
+        let terrain = vec![1u8; 50 * 50];
+        let mut board = Board::from_terrain(50, 50, &terrain);
+        let p1 = board.idx(1, 1);
+        board.cells[p1].faction_id = 1;
+        board.cells[p1].layers = 1;
+        board.cells[p1].set_core(true);
+        for (x, y, is_core) in [(4, 4, true), (5, 4, false), (6, 4, false)] {
+            let idx = board.idx(x, y);
+            board.cells[idx].faction_id = 2;
+            board.cells[idx].layers = 1;
+            board.cells[idx].set_core(is_core);
+        }
+        board.support.insert((1, 0), std::sync::Arc::from([2u16]));
+
+        let active_auto: HashSet<u16> = [1, 2].into_iter().collect();
+        let active_all: HashSet<u16> = [1, 2].into_iter().collect();
+        let ally_colors: HashMap<u16, u8> = [(1, 1), (2, 2)].into_iter().collect();
+        let (cfg, mut world, mut candidates_by_faction) =
+            make_world_and_cfg(board, active_auto, active_all, HashSet::new(), ally_colors);
+        let mut dirty_shared_candidates: HashSet<u16> = HashSet::new();
+        let support_allies: HashMap<u16, Vec<u16>> = [(1, vec![2])].into_iter().collect();
+        let supporters_by_ally: HashMap<u16, Vec<u16>> = [(2, vec![1])].into_iter().collect();
+
+        let bridge_idx = world.board.idx(5, 4);
+        world.board.cells[bridge_idx].faction_id = 0;
+        world.board.cells[bridge_idx].layers = 0;
+        world.dirty_connectivity_factions.insert(2);
+
+        let targeted_user = make_user(20, 1, AutoPaintMode::Targeted, AutoPaintStrategy::Default, Some(true), 10);
+        assert!(!prepare_user_connectivity_and_candidates(
+            &cfg,
+            &mut world,
+            &targeted_user,
+            true,
+            false,
+            &support_allies,
+            &supporters_by_ally,
+            &mut dirty_shared_candidates,
+            &mut candidates_by_faction,
+        ));
+        assert_eq!(world.connectivity_recompute_calls, vec![2]);
+        assert!(world.candidate_rebuild_calls.is_empty());
+        assert!(!world.is_core_connected[world.board.idx(6, 4)]);
+        assert!(dirty_shared_candidates.contains(&1));
+        assert!(dirty_shared_candidates.contains(&2));
+    }
+
+    #[test]
+    fn support_tracking_index_visits_only_peace_entry_of_active_consumers() {
+        let mut support = crate::db::support::Support::new();
+        // 同盟 {1, 2, 3} に複数の敵(10, 11, 12)と部分参戦の記録がある想定
+        let all_members: std::sync::Arc<[u16]> = std::sync::Arc::from([1u16, 2, 3, 2]);
+        for member in [1u16, 2, 3] {
+            support.insert((member, 0), std::sync::Arc::clone(&all_members));
+        }
+        // 敵10には1と2が参戦、敵11には1と3が参戦、敵12には1と2と3が参戦
+        support.insert((1, 10), std::sync::Arc::from([1u16, 2]));
+        support.insert((2, 10), std::sync::Arc::from([1u16, 2]));
+        support.insert((1, 11), std::sync::Arc::from([1u16, 3]));
+        support.insert((3, 11), std::sync::Arc::from([1u16, 3]));
+        support.insert((1, 12), std::sync::Arc::from([1u16, 2, 3]));
+        support.insert((2, 12), std::sync::Arc::from([1u16, 2, 3]));
+        support.insert((3, 12), std::sync::Arc::from([1u16, 2, 3]));
+
+        // 勢力1: 全域OFF + 範囲ON の混在 -> 利用勢力に入る
+        // 勢力2: 全域・支援未指定(None=ON) -> 利用勢力に入る
+        // 勢力3: 全域OFFのみ -> 利用勢力に入らない
+        let users = vec![
+            make_user(1, 1, AutoPaintMode::All, AutoPaintStrategy::Default, Some(false), 10),
+            make_user(2, 1, AutoPaintMode::Targeted, AutoPaintStrategy::Default, Some(true), 10),
+            make_user(3, 2, AutoPaintMode::All, AutoPaintStrategy::Default, None, 10),
+            make_user(4, 3, AutoPaintMode::All, AutoPaintStrategy::Default, Some(false), 10),
+        ];
+        let mut active_all = HashSet::new();
+        let mut consumers = HashSet::new();
+        for u in &users {
+            if u.mode == AutoPaintMode::All && u.strategy != AutoPaintStrategy::Defend {
+                active_all.insert(u.fid);
+            }
+            if u.targets.alliance_support != Some(false)
+                && !(u.mode == AutoPaintMode::All && u.strategy == AutoPaintStrategy::Defend)
+            {
+                consumers.insert(u.fid);
+            }
+        }
+        assert_eq!(consumers, [1, 2].into_iter().collect());
+
+        let idx = build_support_tracking_index(&support, &consumers, &active_all);
+        // 敵別エントリを展開せず、利用勢力(1, 2)の平時エントリのみ各1回訪問する
+        assert_eq!(idx.visited_entries, 2);
+        // 連結追跡対象に勢力3は追加されるが、逆引きの操作者(actor)には入らない
+        assert_eq!(idx.extra_tracking_factions, [1, 2, 3].into_iter().collect());
+        assert_eq!(idx.support_allies_by_faction.get(&1).map(|v| v.as_slice()), Some(&[2, 3][..]));
+        assert_eq!(idx.support_allies_by_faction.get(&2).map(|v| v.as_slice()), Some(&[1, 3][..]));
+        assert!(!idx.support_allies_by_faction.contains_key(&3));
+
+        // 重複なしの逆引き（勢力1と2はactive_allなので両方登録、勢力3はOFFでもactive_allだがconsumers外）
+        let mut s_for_3 = idx.supporters_by_ally.get(&3).cloned().unwrap_or_default();
+        s_for_3.sort_unstable();
+        assert_eq!(s_for_3, vec![1, 2]);
+        assert_eq!(idx.supporters_by_ally.get(&1).map(|v| v.as_slice()), Some(&[2][..]));
+        assert_eq!(idx.supporters_by_ally.get(&2).map(|v| v.as_slice()), Some(&[1][..]));
+
+        // 敵別の部分参戦資格はそのまま保持されている
+        assert_eq!(support.get(&(1, 10)).map(|v| v.as_ref()), Some(&[1, 2][..]));
+        assert_eq!(support.get(&(1, 11)).map(|v| v.as_ref()), Some(&[1, 3][..]));
     }
 }

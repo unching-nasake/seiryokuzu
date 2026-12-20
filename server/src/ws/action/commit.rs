@@ -317,6 +317,7 @@ pub(super) async fn commit_extinction_action(
         });
     finalize_after_commit(
         ctx.state,
+        ctx.uid,
         ctx.season_id,
         ctx.expected_map_gen,
         ctx.new_ap,
@@ -812,6 +813,7 @@ pub(super) async fn commit_standard_action(
 
     finalize_after_commit(
         ctx.state,
+        ctx.uid,
         ctx.season_id,
         ctx.expected_map_gen,
         ctx.new_ap,
@@ -896,6 +898,7 @@ fn emit_war_declared_notifications(
 #[allow(clippy::too_many_arguments)]
 async fn finalize_after_commit(
     state: &AppState,
+    user_id: i64,
     season_id: i64,
     expected_map_gen: u64,
     new_ap: i64,
@@ -909,10 +912,7 @@ async fn finalize_after_commit(
     action_guard: tokio::sync::MutexGuard<'_, ()>,
 ) -> Vec<u8> {
     // AP 確定順を自タブ応答・他タブ通知で共有するため、action_mutex 保持中に版を採番する
-    let ap_version = state
-        .user_ap_sync_seq
-        .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
-        + 1;
+    let ap_version = state.next_user_ap_version(user_id);
     drop(action_guard);
     if let Some(slot) = deferred_log {
         *slot = pending_deferred;

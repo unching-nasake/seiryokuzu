@@ -1213,7 +1213,7 @@ impl AppState {
 
         // 3. フェーズ・ティック同期通知
         // Tick補充・自動塗りで変動したAPの確定順を塗り・管理者変更と共有するため、通知前に版を進める
-        let tick_ap_version = self.user_ap_sync_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        let tick_ap_version = self.next_global_ap_version();
         if should_auto_freeze || is_boundary {
             self.broadcast_phase_sync(phase, tick_num, AP_UNCHANGED, next_tick, season_id);
         } else {

@@ -270,6 +270,10 @@ pub struct AppState {
     pub batch_discount_debt_seq: AtomicU64,
     /// 別タブ向け AP 同期通知の更新順序を識別するためのプロセス内単調増加版
     pub user_ap_sync_seq: AtomicU64,
+    /// 全員向け AP 更新（Tick 補充・自動塗り・全体付与）の最新 `user_ap_sync_seq`
+    pub global_ap_sync_seq: AtomicU64,
+    /// 特定ユーザーの AP 更新が確定した最新 `user_ap_sync_seq`（初期AP読取時の別人更新誤検知を防ぐ）
+    pub user_ap_sync_versions: DashMap<i64, u64>,
     /// 各 WS 接続で未終了のクライアントバッチ `(user_id, conn_id, batch_id)` の参照数（`/me` での接続別終了確定照合に使用）
     pub active_discount_batch_ids: DashMap<(i64, u64, u32), usize>,
     /// 割譲元ごとに、提案が0件と確認済みのシーズンだけを保持する。
@@ -567,6 +571,8 @@ impl AppState {
             batch_discount_debt_lock: parking_lot::RwLock::new(()),
             batch_discount_debt_seq: AtomicU64::new(0),
             user_ap_sync_seq: AtomicU64::new(0),
+            global_ap_sync_seq: AtomicU64::new(0),
+            user_ap_sync_versions: DashMap::new(),
             active_discount_batch_ids: DashMap::new(),
             empty_cession_seasons: DashMap::new(),
             session_cache: DashMap::new(),
@@ -809,6 +815,30 @@ impl AppState {
         self.timelapse_save_retry_errors.lock().push(err.to_string());
         self.timelapse_save_retry_count.fetch_add(1, Ordering::AcqRel);
         self.timelapse_save_retry_notify.notify_waiters();
+    }
+
+    /// 指定ユーザーの AP 確定版を採番し、本人更新マーカも進める
+    pub fn next_user_ap_version(&self, uid: i64) -> u64 {
+        let ver = self.user_ap_sync_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        self.user_ap_sync_versions.insert(uid, ver);
+        ver
+    }
+
+    /// 全員向け AP 更新（Tick・全体付与等）の版を採番し、全体更新マーカも進める
+    pub fn next_global_ap_version(&self) -> u64 {
+        let ver = self.user_ap_sync_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        self.global_ap_sync_seq.store(ver, Ordering::Release);
+        ver
+    }
+
+    /// 指定ユーザーの初期 AP 読取に影響し得る `(全体更新版, 本人更新版)` を返す
+    pub fn relevant_ap_sync_marker(&self, uid: i64) -> (u64, u64) {
+        let global_ver = self.global_ap_sync_seq.load(Ordering::Acquire);
+        let user_ver = self
+            .user_ap_sync_versions
+            .get(&uid)
+            .map_or(0, |v| *v);
+        (global_ver, user_ver)
     }
 
     #[cfg(test)]

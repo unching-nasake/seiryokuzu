@@ -1888,3 +1888,71 @@ async fn read_consistent_user_init_sees_ap_spent_before_registration() {
     assert_eq!(after_ap, 90);
     assert_eq!(after_ver, committed_ver);
 }
+
+#[tokio::test]
+async fn read_consistent_user_init_skips_mutex_on_other_user_update_and_rechecks_on_self_or_global() {
+    let pool = init_memory_db().await.unwrap();
+    let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let state = Arc::new(AppState::new(
+        test_config(),
+        pool,
+        board,
+        MapGenParams::default_with_seed(1),
+        1,
+    ));
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, created_at) VALUES
+         (1, 'u1', 'h', 100, 0, '2026'),
+         (2, 'u2', 'h', 50, 0, '2026')",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    // 1) A の初期読取中に B だけ更新: SQL 1回・全体排他 0回、A のAP・版は整合
+    let (ap, _, ver, sql_cnt, lock_cnt) =
+        crate::ws::connection::read_consistent_user_init_inner(&state, 1, || async {
+            sqlx::query("UPDATE users SET ap = 40 WHERE id = 2")
+                .execute(&state.pool)
+                .await
+                .unwrap();
+            state.next_user_ap_version(2);
+        })
+        .await;
+    assert_eq!(ap, 100);
+    assert_eq!(ver, 0);
+    assert_eq!(sql_cnt, 1);
+    assert_eq!(lock_cnt, 0);
+
+    // 2) A の初期読取中に A を更新: SQL 2回・全体排他 1回、最新 AP・版を返す
+    let mut self_ver = 0;
+    let (ap, _, ver, sql_cnt, lock_cnt) =
+        crate::ws::connection::read_consistent_user_init_inner(&state, 1, || async {
+            sqlx::query("UPDATE users SET ap = 85 WHERE id = 1")
+                .execute(&state.pool)
+                .await
+                .unwrap();
+            self_ver = state.next_user_ap_version(1);
+        })
+        .await;
+    assert_eq!(ap, 85);
+    assert_eq!(ver, self_ver);
+    assert_eq!(sql_cnt, 2);
+    assert_eq!(lock_cnt, 1);
+
+    // 3) A の初期読取中に全員向け Tick 更新: SQL 2回・全体排他 1回、最新 AP・版を返す
+    let mut tick_ver = 0;
+    let (ap, _, ver, sql_cnt, lock_cnt) =
+        crate::ws::connection::read_consistent_user_init_inner(&state, 1, || async {
+            sqlx::query("UPDATE users SET ap = 95 WHERE id = 1")
+                .execute(&state.pool)
+                .await
+                .unwrap();
+            tick_ver = state.next_global_ap_version();
+        })
+        .await;
+    assert_eq!(ap, 95);
+    assert_eq!(ver, tick_ver);
+    assert_eq!(sql_cnt, 2);
+    assert_eq!(lock_cnt, 1);
+}

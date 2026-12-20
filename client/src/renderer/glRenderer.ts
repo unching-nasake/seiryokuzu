@@ -28,6 +28,7 @@ export class BoardGLRenderer {
   private paletteTex!: WebGLTexture;
   private plainFactionColors: Map<number, number> | null = null;
   private factionMetaBuf = new Uint8Array(256 * 256 * 4);
+  private lastUploadedFactionMeta: Uint8Array | null = null;
   private readonly allianceNamesByFaction = new Map<number, string>();
   private readonly oldCoreCells = new Set<number>();
   /** 再生用の不変フレームなどで事前に旧中核有無が確定している場合のみ保持し、全量転送時の再走査を避ける */
@@ -504,6 +505,7 @@ export class BoardGLRenderer {
       this.vao = vao;
       this.boardTex = boardTex;
       this.factionTex = factionTex;
+      this.lastUploadedFactionMeta = new Uint8Array(this.factionMetaBuf);
       this.paletteTex = paletteTex;
     } catch (err) {
       if (paletteTex) gl.deleteTexture(paletteTex);
@@ -1244,6 +1246,18 @@ export class BoardGLRenderer {
     // コンテキストロスト中は CPU バッファのみ更新し、復元時に initGLResources 側で一括転送する
     if (this.contextLost) return;
 
+    // 描画用の値（関係・色・同盟色）に変更がなければ GPU 転送と再描画をスキップする
+    if (this.lastUploadedFactionMeta) {
+      let unchanged = true;
+      for (let i = 0; i < this.factionMetaBuf.length; i++) {
+        if (this.factionMetaBuf[i] !== this.lastUploadedFactionMeta[i]) {
+          unchanged = false;
+          break;
+        }
+      }
+      if (unchanged) return;
+    }
+
     const gl = this.gl;
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.factionTex);
@@ -1259,6 +1273,11 @@ export class BoardGLRenderer {
       gl.UNSIGNED_BYTE,
       this.factionMetaBuf
     );
+    if (!this.lastUploadedFactionMeta) {
+      this.lastUploadedFactionMeta = new Uint8Array(this.factionMetaBuf);
+    } else {
+      this.lastUploadedFactionMeta.set(this.factionMetaBuf);
+    }
     this.requestRender();
   }
 

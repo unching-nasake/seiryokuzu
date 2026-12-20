@@ -751,22 +751,26 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         if next_gen <= max_existing {
             next_gen = max_existing.saturating_add(1);
         }
-        let unassigned: Vec<(i64, i64)> = sqlx::query_as(
-            "SELECT faction_id, user_id FROM faction_members WHERE joined_gen <= 0 ORDER BY joined_at ASC, faction_id ASC, user_id ASC",
-        )
-        .fetch_all(&mut *conn)
-        .await?;
-        for (fid, uid) in unassigned {
-            sqlx::query(
-                "UPDATE faction_members SET joined_gen = ? WHERE faction_id = ? AND user_id = ?",
+        // 1人ずつの UPDATE を避け、単一の集合更新で未採番行を joined_at, faction_id, user_id 順に採番する
+        let updated = sqlx::query(
+            "WITH ranked AS (
+                SELECT faction_id,
+                       user_id,
+                       ROW_NUMBER() OVER (ORDER BY joined_at ASC, faction_id ASC, user_id ASC) AS rn
+                FROM faction_members
+                WHERE joined_gen <= 0
             )
-            .bind(next_gen)
-            .bind(fid)
-            .bind(uid)
-            .execute(&mut *conn)
-            .await?;
-            next_gen = next_gen.saturating_add(1);
-        }
+            UPDATE faction_members
+            SET joined_gen = ?1 + ranked.rn - 1
+            FROM ranked
+            WHERE faction_members.faction_id = ranked.faction_id
+              AND faction_members.user_id = ranked.user_id",
+        )
+        .bind(next_gen)
+        .execute(&mut *conn)
+        .await?;
+        let assigned_count = i64::try_from(updated.rows_affected()).unwrap_or(i64::MAX);
+        next_gen = next_gen.saturating_add(assigned_count);
         sqlx::query("UPDATE faction_member_gen_seq SET next_gen = ? WHERE id = 1")
             .bind(next_gen)
             .execute(&mut *conn)

@@ -932,3 +932,128 @@ async fn migrate_v17_adds_faction_member_joined_gen_and_trigger() {
     .unwrap();
     assert_eq!(rejoined_gen, 3);
 }
+
+#[tokio::test]
+async fn migrate_v17_bulk_backfills_mixed_same_timestamp_thousands_and_preserves_v18() {
+    let pool = init_memory_db().await.unwrap();
+    sqlx::query("DROP TRIGGER IF EXISTS assign_faction_member_gen")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE IF EXISTS faction_member_gen_seq")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at) VALUES
+         (1, 1, 'F1', 1, 1, '2026'),
+         (2, 1, 'F2', 2, 2, '2026')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 既採番(joined_gen=10, 12)と同時刻の未採番(joined_gen=0)を混在させる
+    sqlx::query(
+        "INSERT INTO faction_members (faction_id, user_id, joined_at, joined_gen) VALUES
+         (1, 1, '2026-01-01T00:00:00Z', 10),
+         (2, 2, '2026-01-02T00:00:00Z', 12),
+         (2, 3, '2026-01-01T00:00:00Z', 0),
+         (1, 4, '2026-01-01T00:00:00Z', 0),
+         (1, 2, '2026-01-01T00:00:00Z', 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // さらに数千件(2,500件)の未採番を追加して集合バックフィルを検証
+    let mut tx = pool.begin().await.unwrap();
+    for uid in 100..2600_i64 {
+        let fid = if uid % 2 == 0 { 1 } else { 2 };
+        let ts = if uid < 1350 {
+            "2026-01-03T00:00:00Z"
+        } else {
+            "2026-01-04T00:00:00Z"
+        };
+        sqlx::query(
+            "INSERT INTO faction_members (faction_id, user_id, joined_at, joined_gen) VALUES (?, ?, ?, 0)",
+        )
+        .bind(fid)
+        .bind(uid)
+        .bind(ts)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    sqlx::query("PRAGMA user_version = 17")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    // v17 -> 現行スキーマへ移行
+    create_schema(&pool).await.unwrap();
+
+    // 既採番値は変更されない
+    let existing: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT faction_id, user_id, joined_gen FROM faction_members WHERE (faction_id, user_id) IN ((1, 1), (2, 2)) ORDER BY faction_id, user_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(existing, vec![(1, 1, 10), (2, 2, 12)]);
+
+    // 同時刻未採番は faction_id ASC, user_id ASC 順で max_existing+1 (13) から採番される
+    let same_ts: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT faction_id, user_id, joined_gen FROM faction_members
+         WHERE (faction_id, user_id) IN ((1, 2), (1, 4), (2, 3))
+         ORDER BY joined_gen ASC",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(same_ts, vec![(1, 2, 13), (1, 4, 14), (2, 3, 15)]);
+
+    let (total_rows, min_new, max_new, next_gen): (i64, i64, i64, i64) = (
+        sqlx::query_scalar("SELECT COUNT(*) FROM faction_members").fetch_one(&pool).await.unwrap(),
+        sqlx::query_scalar("SELECT MIN(joined_gen) FROM faction_members WHERE joined_gen >= 13").fetch_one(&pool).await.unwrap(),
+        sqlx::query_scalar("SELECT MAX(joined_gen) FROM faction_members").fetch_one(&pool).await.unwrap(),
+        sqlx::query_scalar("SELECT next_gen FROM faction_member_gen_seq WHERE id = 1").fetch_one(&pool).await.unwrap(),
+    );
+    assert_eq!(total_rows, 2505);
+    assert_eq!(min_new, 13);
+    assert_eq!(max_new, 12 + 2503);
+    assert_eq!(next_gen, max_new + 1);
+
+    // 再起動相当（すでに v18+）では既存世代を一切書き換えない
+    create_schema(&pool).await.unwrap();
+    let max_after: i64 = sqlx::query_scalar("SELECT MAX(joined_gen) FROM faction_members")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let next_after: i64 = sqlx::query_scalar("SELECT next_gen FROM faction_member_gen_seq WHERE id = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(max_after, max_new);
+    assert_eq!(next_after, next_gen);
+
+    // 再加入時は世代を再利用しない
+    sqlx::query("DELETE FROM faction_members WHERE faction_id = 1 AND user_id = 4")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (1, 4, '2026-01-05T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let rejoined: i64 = sqlx::query_scalar(
+        "SELECT joined_gen FROM faction_members WHERE faction_id = 1 AND user_id = 4",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rejoined, next_gen);
+}

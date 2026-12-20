@@ -183,6 +183,10 @@ pub(super) struct SimWorld {
     pub(super) extinct_factions: Vec<(u16, u16, &'static str)>,
     pub(super) changed_cells: Vec<(u16, u16, crate::board::Cell)>,
     pub(super) captured_enemy_cells: HashMap<(u16, u16), BoundedCellCollector>,
+    #[cfg(test)]
+    pub(super) connectivity_recompute_calls: Vec<u16>,
+    #[cfg(test)]
+    pub(super) candidate_rebuild_calls: Vec<u16>,
 }
 
 impl SimWorld {
@@ -201,6 +205,8 @@ impl SimWorld {
         fid: u16,
         rebuild_candidates: Option<&mut FactionCandidates>,
     ) {
+        #[cfg(test)]
+        self.connectivity_recompute_calls.push(fid);
         let w = self.board.width;
         let h = self.board.height;
         let mut queue: VecDeque<(usize, usize)> = VecDeque::new();

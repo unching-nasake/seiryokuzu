@@ -17,7 +17,7 @@ import type { WsSessionIdentityState } from '../ui/hooks/gameWorkers/types';
 
 function buildCellDiffFrame(
   boardVersion: bigint,
-  cells: Array<{ x: number; y: number; colorId: number; factionId: number }>
+  cells: Array<{ x: number; y: number; colorId: number; factionId: number; flags?: number }>
 ): ArrayBuffer {
   const buf = new ArrayBuffer(CELL_DIFF_HEADER_BYTES + cells.length * 12);
   const view = new DataView(buf);
@@ -32,6 +32,7 @@ function buildCellDiffFrame(
     bytes[offset + 4] = 1; // land
     bytes[offset + 5] = c.colorId;
     bytes[offset + 6] = 1;
+    bytes[offset + 7] = c.flags ?? 0;
     bytes[offset + 8] = c.factionId & 0xff;
     bytes[offset + 9] = (c.factionId >> 8) & 0xff;
     offset += 12;
@@ -538,6 +539,7 @@ describe('network.worker snapshot & cell diff sync', () => {
       hasTerritoryLogChange: false,
       hasFactionChange: false,
       changedFactionIds: [],
+      coreQuotaFactionIds: [],
       repackOnly: true,
       writtenSeq: expect.any(Number),
     });
@@ -550,6 +552,24 @@ describe('network.worker snapshot & cell diff sync', () => {
       return (posted.at(-1) as { dirtyCells?: ArrayBuffer }).dirtyCells?.byteLength ?? 0;
     };
     expect([patchSize(2n, 4000), patchSize(3n, 4097)]).toEqual([48000, 0]);
+
+    // 非中核喪失では changedFactionIds に旧所有者が入っても coreQuotaFactionIds は空
+    const lostNonCore = buildCellDiffFrame(4n, [
+      { x: 1, y: 0, colorId: 2, factionId: 2, flags: 0 },
+    ]);
+    getSocket()!.onmessage!({ data: lostNonCore } as MessageEvent);
+    const lostMsg = posted.at(-1) as { changedFactionIds?: number[]; coreQuotaFactionIds?: number[] };
+    expect(lostMsg.changedFactionIds).toContain(2);
+    expect(lostMsg.coreQuotaFactionIds).toEqual([]);
+
+    // 中核の新規獲得・復活からの連鎖昇格では coreQuotaFactionIds に新所有者が入る
+    const gainedCore = buildCellDiffFrame(5n, [
+      { x: 2, y: 0, colorId: 3, factionId: 3, flags: 1 },
+    ]);
+    getSocket()!.onmessage!({ data: gainedCore } as MessageEvent);
+    const gainedMsg = posted.at(-1) as { changedFactionIds?: number[]; coreQuotaFactionIds?: number[] };
+    expect(gainedMsg.changedFactionIds).toContain(3);
+    expect(gainedMsg.coreQuotaFactionIds).toContain(3);
 
     // 同値再送時は不要な再パック・通知を行わない
     posted.length = 0;
