@@ -32,6 +32,54 @@ def _faction_leader_map(accounts: list[dict[str, Any]]) -> dict[int, dict[str, A
     return leaders
 
 
+def _score_secession_candidate(
+    acc: dict[str, Any],
+    faction_stats: dict[int, dict[str, Any]],
+    war_counts: dict[int, int],
+    avg_territory: float,
+    avg_members: float,
+) -> float:
+    """勢力の肥大化・多正面戦疲弊・メンバー個人の影響力から分離独立の動機スコアを算出する。"""
+    fid = int(acc.get("faction_id", 0))
+    finfo = faction_stats.get(fid) or {}
+    terr = int(finfo.get("territory_count", 0))
+    members = int(finfo.get("member_count", 0))
+    wars = war_counts.get(fid, 0)
+
+    score = 0.0
+    # 大国の肥大化による内部分裂圧力
+    if avg_territory > 0.0:
+        if terr >= avg_territory * 1.4:
+            score += 2.5
+        elif terr >= avg_territory * 1.1:
+            score += 1.0
+    if members >= max(3, int(avg_members * 1.2)):
+        score += 1.5
+
+    # 多正面戦・交戦による疲弊からの反乱
+    if wars >= 2:
+        score += 3.0
+    elif wars == 1:
+        score += 1.2
+
+    # 小規模かつ平時の安定勢力からは起きにくくする
+    if (
+        members > 0
+        and members <= 2
+        and wars == 0
+        and avg_territory > 0.0
+        and terr < avg_territory * 0.7
+    ):
+        score -= 2.0
+
+    # 副リーダーや AP に余裕のある実力者ほど蜂起しやすい
+    if bool(acc.get("is_vice_leader", False)):
+        score += 1.0
+    ap = max(0, int(acc.get("ap", 0)))
+    score += min(ap / 100.0, 2.0)
+    return score
+
+
 def try_random_secession(
     client: HttpClient,
     admin_cookies: dict[str, str],
@@ -41,8 +89,8 @@ def try_random_secession(
     verbose: bool = False,
 ) -> dict[str, Any] | None:
     """
-    管理デバッグ API の代理ログインを使ってランダムな非リーダー所属ユーザーで
-    分離独立プレビューを確認し、可能であれば 1 件だけ分離独立を実行する。
+    管理デバッグ API の代理ログインを使って勢力の肥大化・多正面戦疲弊・
+    個人の持ち出し見込み領土を踏まえた非リーダー候補から分離独立を実行する。
     """
     try:
         snapshot, _ = client.request("GET", "/api/admin/debug/accounts", cookies=admin_cookies)
@@ -51,6 +99,12 @@ def try_random_secession(
             print(f"  [分離独立デバッグ] アカウント一覧取得失敗: {e}")
         return None
 
+    diplomacy: dict[str, Any] = {}
+    try:
+        diplomacy, _ = client.request("GET", "/api/diplomacy")
+    except (ApiError, RuntimeError):
+        diplomacy = {}
+
     entity_gen = snapshot.get("entity_generation")
     accounts = snapshot.get("accounts") or []
     factions = snapshot.get("factions") or []
@@ -58,6 +112,30 @@ def try_random_secession(
     used_colors = {
         int(f["color_id"]) for f in factions if isinstance(f.get("color_id"), int)
     }
+
+    faction_stats: dict[int, dict[str, Any]] = {}
+    terr_values: list[int] = []
+    member_values: list[int] = []
+    for f in factions:
+        fid = int(f.get("id", 0))
+        if fid <= 0:
+            continue
+        faction_stats[fid] = f
+        terr_values.append(int(f.get("territory_count", 0)))
+        member_values.append(int(f.get("member_count", 0)))
+    avg_territory = (sum(terr_values) / len(terr_values)) if terr_values else 0.0
+    avg_members = (sum(member_values) / len(member_values)) if member_values else 0.0
+
+    war_counts: dict[int, int] = {}
+    for w in diplomacy.get("wars") or []:
+        if w.get("effective_in") is not None:
+            continue
+        fa = int(w.get("faction_a", 0))
+        fb = int(w.get("faction_b", 0))
+        if fa > 0:
+            war_counts[fa] = war_counts.get(fa, 0) + 1
+        if fb > 0:
+            war_counts[fb] = war_counts.get(fb, 0) + 1
 
     candidates = [
         acc
@@ -77,13 +155,19 @@ def try_random_secession(
             print("  [分離独立デバッグ] 未使用 color_id がありません")
         return None
 
-    rng.shuffle(candidates)
-    candidates.sort(key=lambda acc: int(acc.get("ap", 0)), reverse=True)
+    scored_candidates: list[tuple[float, float, dict[str, Any]]] = []
+    for acc in candidates:
+        base_score = _score_secession_candidate(
+            acc, faction_stats, war_counts, avg_territory, avg_members
+        )
+        scored_candidates.append((base_score + rng.random() * 0.8, base_score, acc))
+    scored_candidates.sort(key=lambda item: item[0], reverse=True)
 
     blocked_reasons: dict[str, int] = {}
     errors = 0
     attempted = 0
-    for acc in candidates[:max_candidates]:
+    eligible: list[tuple[float, dict[str, Any], dict[str, str], dict[str, Any]]] = []
+    for _sort_key, base_score, acc in scored_candidates[:max_candidates]:
         attempted += 1
         uid = int(acc["id"])
         fid = int(acc["faction_id"])
@@ -104,6 +188,24 @@ def try_random_secession(
                 blocked_reasons[reason] = blocked_reasons.get(reason, 0) + 1
                 continue
 
+            est_cells = int(
+                preview.get("estimated_max_secede_cells")
+                or preview.get("estimated_min_secede_cells")
+                or 0
+            )
+            total_score = base_score + min(est_cells / 50.0, 4.0)
+            eligible.append((total_score, acc, user_cookies, preview))
+        except (ApiError, RuntimeError) as e:
+            errors += 1
+            reason = f"{type(e).__name__}: {e}"
+            blocked_reasons[reason] = blocked_reasons.get(reason, 0) + 1
+            continue
+
+    eligible.sort(key=lambda item: item[0], reverse=True)
+    for _total_score, acc, user_cookies, preview in eligible:
+        uid = int(acc["id"])
+        fid = int(acc["faction_id"])
+        try:
             new_name = pick_unused_faction_name(rng, used_names)
             client.request(
                 "POST",

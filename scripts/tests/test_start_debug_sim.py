@@ -1171,6 +1171,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                             {"id": 1, "name": "アルカディア王国", "color_id": 5},
                         ],
                     }, {}
+                if path == "/api/diplomacy":
+                    return {"wars": [], "alliances": []}, {}
                 if path == "/api/admin/debug/impersonate":
                     assert payload == {"user_id": 2, "entity_generation": "gen-9"}
                     return {"ok": True}, {"seiryokuzu_session": "user-tok-2"}
@@ -1604,6 +1606,67 @@ class StartDebugSimRegressionTests(unittest.TestCase):
             self.assertLessEqual(derived, max_u64)
             self.assertEqual(derived, sim.derive_bot_seed_u64(seed))
         self.assertNotEqual(sim.derive_bot_seed_u64(-1), sim.derive_bot_seed_u64(1))
+
+    # (16) 状況判断ベースの分離独立（肥大化・多正面戦勢力と持ち出し規模優先）
+    def test_16_try_random_secession_prefers_bloated_strained_faction_and_larger_cluster(self) -> None:
+        seceded_paths: list[tuple[str, dict]] = []
+
+        class FakeClient:
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/debug/accounts":
+                    return {
+                        "entity_generation": "gen-16",
+                        "accounts": [
+                            # 小規模・平時の勢力1
+                            {"id": 1, "username": "SmallLeader", "faction_id": 1, "faction_name": "小国A", "is_leader": True, "ap": 100},
+                            {"id": 2, "username": "SmallMember", "faction_id": 1, "faction_name": "小国A", "is_leader": False, "ap": 100},
+                            # 肥大化・多正面戦の勢力2（候補2名）
+                            {"id": 3, "username": "BigLeader", "faction_id": 2, "faction_name": "大帝国B", "is_leader": True, "ap": 100},
+                            {"id": 4, "username": "BigMemberWeak", "faction_id": 2, "faction_name": "大帝国B", "is_leader": False, "ap": 100},
+                            {"id": 5, "username": "BigMemberStrong", "faction_id": 2, "faction_name": "大帝国B", "is_leader": False, "is_vice_leader": True, "ap": 100},
+                        ],
+                        "factions": [
+                            {"id": 1, "name": "小国A", "color_id": 1, "territory_count": 50, "member_count": 2},
+                            {"id": 2, "name": "大帝国B", "color_id": 2, "territory_count": 500, "member_count": 6},
+                            {"id": 3, "name": "隣国C", "color_id": 3, "territory_count": 100, "member_count": 2},
+                            {"id": 4, "name": "隣国D", "color_id": 4, "territory_count": 100, "member_count": 2},
+                        ],
+                    }, {}
+                if path == "/api/diplomacy":
+                    return {
+                        "wars": [
+                            {"faction_a": 2, "faction_b": 3, "effective_in": None},
+                            {"faction_a": 2, "faction_b": 4, "effective_in": None},
+                        ],
+                    }, {}
+                if path == "/api/admin/debug/impersonate":
+                    uid = int(payload["user_id"])
+                    return {"ok": True}, {"seiryokuzu_session": f"tok-{uid}"}
+                if path.endswith("/secede/preview"):
+                    tok = cookies["seiryokuzu_session"]
+                    est = {"tok-2": 30, "tok-4": 40, "tok-5": 250}[tok]
+                    return {
+                        "can_secede": True,
+                        "secession_ap_cost": 50,
+                        "confirmation_token": f"conf-{tok}",
+                        "estimated_max_secede_cells": est,
+                    }, {}
+                if path.endswith("/secede"):
+                    seceded_paths.append((path, dict(cookies or {})))
+                    return {"ok": True}, {}
+                raise AssertionError(f"unexpected call: {method} {path}")
+
+        res = sim.try_random_secession(
+            FakeClient(),
+            {"seiryokuzu_admin_session": "admin-tok"},
+            sim.random.Random(1),
+            max_candidates=5,
+        )
+        self.assertIsNotNone(res)
+        assert res is not None
+        self.assertEqual(res["username"], "BigMemberStrong")
+        self.assertEqual(res["old_faction_name"], "大帝国B")
+        self.assertEqual(seceded_paths, [("/api/factions/2/secede", {"seiryokuzu_session": "tok-5"})])
 
 
 if __name__ == "__main__":
