@@ -3,11 +3,11 @@ import { campaignStats, warCount, hasJoinInvitation, pendingDiplomacy, resolveSu
 import type { Campaign, DiplomacyState } from '../../shared/protocol';
 import { buildCampaignJoinConfirmMessage, campaignSideMembers, campaignTitle, splitCampaignMembers, worldCampaigns } from './Campaigns';
 
-it('防衛側のみ被侵略国を先頭に移し、元の名簿と他の並び順を保つ', () => {
-  const members = [1, 2, 3, 4].map(id => ({ id, attacking: Number(id === 2) }));
+it('侵略側は宣戦国、防衛側は被侵略国を先頭に移し、元の名簿と他の並び順を保つ', () => {
+  const members = [1, 2, 3, 4, 5].map(id => ({ id, attacking: Number(id === 2 || id === 5) }));
   expect(campaignSideMembers(members, false, 4).map(m => m.id)).toEqual([4, 1, 3]);
-  expect(campaignSideMembers(members, true, 4)).toEqual([members[1]]);
-  expect(members.map(m => m.id)).toEqual([1, 2, 3, 4]);
+  expect(campaignSideMembers(members, true, 5).map(m => m.id)).toEqual([5, 2]);
+  expect(members.map(m => m.id)).toEqual([1, 2, 3, 4, 5]);
 });
 
 it('未参戦の候補だけを折りたたみ、参戦後は通常表示に戻す', () => {
