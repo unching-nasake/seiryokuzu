@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import random
 import secrets
 import signal
@@ -106,12 +107,19 @@ def _lookup_manual_tick_outcome(
             time.sleep(pending_poll_secs)
 
 
+def derive_bot_seed_u64(seed: int) -> int:
+    """任意の Python 整数シードから Rust Bot 用の決定論的 u64 シードを派生する。"""
+    digest = hashlib.blake2b(str(seed).encode("utf-8"), digest_size=8).digest()
+    return int.from_bytes(digest, "big", signed=False)
+
+
 def configure_server_bot(
     client: HttpClient,
     admin_cookies: dict[str, str],
     args: argparse.Namespace,
     used_seed: int,
     effective_probs: dict[str, float] | None = None,
+    bot_seed: int | None = None,
 ) -> bool:
     """
     サーバー側 dev_mode 限定 debug_bot を設定する。
@@ -121,6 +129,7 @@ def configure_server_bot(
     if bot_mode in ("off", "auto_only"):
         return False
     probs = effective_probs if effective_probs is not None else resolve_effective_probs(args)
+    resolved_bot_seed = derive_bot_seed_u64(used_seed) if bot_seed is None else bot_seed
     preset_name = getattr(args, "bot_preset", "balanced")
     preset = BOT_PRESETS.get(preset_name, BOT_PRESETS["balanced"])
     bot_interval = max(1, int(getattr(args, "bot_interval", 5)))
@@ -130,7 +139,7 @@ def configure_server_bot(
     )
     payload: dict[str, Any] = {
         "mode": bot_mode,
-        "seed": int(used_seed),
+        "seed": int(resolved_bot_seed),
         "war_declare_prob": float(preset["war_declare_prob"]),
         "ally_join_prob": float(probs["ally_join_prob"]),
         "ceasefire_prob": float(probs["ceasefire_prob"]),
@@ -453,6 +462,7 @@ def run_simulation(
     run_advance = advance_ticks_fn or advance_ticks
 
     used_seed = args.seed if args.seed is not None else secrets.randbits(32)
+    bot_seed = derive_bot_seed_u64(used_seed)
     rng = random.Random(used_seed)
 
     _, _, normalized_bind = validate_loopback_bind(args.bind)
@@ -558,7 +568,12 @@ def run_simulation(
                         f"{target_ticks} にクランプします。"
                     )
                 bot_enabled = configure_server_bot(
-                    client, admin_cookies, args, used_seed, effective_probs=effective_probs
+                    client,
+                    admin_cookies,
+                    args,
+                    used_seed,
+                    effective_probs=effective_probs,
+                    bot_seed=bot_seed,
                 )
                 event_stats: dict[str, int] = {}
                 cur_tick = run_advance(
@@ -789,7 +804,12 @@ def run_simulation(
                 print(f"  再起動確認: season_id={season_id}, tick={cur_tick}/{max_ticks}")
 
                 bot_enabled = configure_server_bot(
-                    client, admin_cookies, args, used_seed, effective_probs=effective_probs
+                    client,
+                    admin_cookies,
+                    args,
+                    used_seed,
+                    effective_probs=effective_probs,
+                    bot_seed=bot_seed,
                 )
                 event_stats = {}
                 cur_tick = run_advance(

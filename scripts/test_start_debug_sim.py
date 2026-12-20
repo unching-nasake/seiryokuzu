@@ -1563,6 +1563,17 @@ class StartDebugSimRegressionTests(unittest.TestCase):
             off_args = sim.parse_args(["--bot-mode", mode, "--bot-preset", "chaos"])
             self.assertEqual(sim.resolve_effective_probs(off_args), sim.LEGACY_DEFAULT_PROBS)
 
+    # (15) 負数・境界シードから Rust Bot 向け u64 シードを決定論的に派生
+    def test_15_derive_bot_seed_u64_handles_negative_and_boundaries(self) -> None:
+        max_u64 = (1 << 64) - 1
+        for seed in (-1, -99999999999999999999, 0, 1, 42, max_u64, 1 << 64, 1 << 128):
+            derived = sim.derive_bot_seed_u64(seed)
+            self.assertIsInstance(derived, int)
+            self.assertGreaterEqual(derived, 0)
+            self.assertLessEqual(derived, max_u64)
+            self.assertEqual(derived, sim.derive_bot_seed_u64(seed))
+        self.assertNotEqual(sim.derive_bot_seed_u64(-1), sim.derive_bot_seed_u64(1))
+
 
 if __name__ == "__main__":
     unittest.main()
