@@ -19,6 +19,7 @@ import {
   SeasonPhase,
   SeasonStatus,
   TimelapseFactionMeta,
+  TimelapseWarSnapshotEntry,
   UserProfile,
 } from '../../../shared/protocol';
 import { SharedBoardBuffers } from '../../../shared/sab';
@@ -196,6 +197,8 @@ export interface UseGameWorkersParams {
   applyMultiSelectPlanFailed: (reqId: number) => boolean;
   timelapseMode: boolean;
   timelapseFactions: TimelapseFactionMeta[];
+  showTimelapseWarLines?: boolean;
+  timelapseWars?: readonly TimelapseWarSnapshotEntry[];
   timelapseDisplayedFrameId?: number | null;
   timelapseModeRef: RefBox<boolean>;
   timelapseCacheRef: RefBox<Map<number, TimelapseCacheEntry>>;

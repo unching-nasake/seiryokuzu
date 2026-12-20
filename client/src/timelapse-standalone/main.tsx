@@ -20,20 +20,25 @@ import {
   drawLayerHeatmapValuesFromRaw,
   LAYER_HEATMAP_VALUE_MIN_ZOOM,
 } from '../shared/layerHeatmap';
+import { renderTimelapseWarLines2d } from '../shared/timelapseWarLines';
 import {
   DEFAULT_BOARD_SIZE,
   FactionClusterAnchor,
   packAllCellsToRgba8ui,
 } from '../shared/protocol';
 import {
+  buildTimelapseSeekbarEventMarkers,
   createTimelapseControls,
+  findFrameIndexForEvent,
   findNextKeyframeIndex,
   getTimelapseCacheLimit,
   loadStandaloneTimelapseFromDocument,
   putTimelapseCacheEntry,
   touchTimelapseCacheEntry,
+  resolveTimelapseDiplomacyState,
   resolveTimelapseFactionsForFrame,
   resolveTimelapseFactionName,
+  resolveTimelapseFrameEvents,
   resolveTimelapseFrameRenderRules,
   resolveTimelapseKeyAction,
   resolveTimelapseLeaderboardState,
@@ -117,6 +122,11 @@ function StandaloneTimelapseApp({
     meta.initial_settings?.showLeaderboard ??
       (typeof window !== 'undefined' ? window.innerWidth > 640 : true)
   );
+  const [showWarLines, setShowWarLines] = useState<boolean>(
+    meta.initial_settings?.showWarLines ?? true
+  );
+  const hasDiplomacyData =
+    (meta.diplomacy_snapshots?.length ?? 0) > 0 || (meta.events?.length ?? 0) > 0;
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [leaderboardState, setLeaderboardState] = useState<TimelapseLeaderboardState | null>(null);
   const [glError, setGlError] = useState<string | null>(null);
@@ -174,6 +184,26 @@ function StandaloneTimelapseApp({
   const labelDirtyRef = useRef(true);
   const showFactionNamesRef = useRef(showFactionNames);
   showFactionNamesRef.current = showFactionNames;
+  const showWarLinesRef = useRef(showWarLines);
+  showWarLinesRef.current = showWarLines;
+  const displayedFrameId = displayedIndex === null ? null : meta.frames[displayedIndex]?.id ?? null;
+  const currentDiplomacySnapshot = useMemo(
+    () => resolveTimelapseDiplomacyState(meta.diplomacy_snapshots, displayedFrameId),
+    [meta.diplomacy_snapshots, displayedFrameId]
+  );
+  const currentWarsRef = useRef(currentDiplomacySnapshot?.wars ?? []);
+  currentWarsRef.current = currentDiplomacySnapshot?.wars ?? [];
+  const { frameEvents, cumulativeEvents } = useMemo(
+    () =>
+      displayedIndex === null
+        ? { frameEvents: [], cumulativeEvents: [] }
+        : resolveTimelapseFrameEvents(meta.events, meta.frames, displayedIndex),
+    [meta.events, meta.frames, displayedIndex]
+  );
+  const eventMarkers = useMemo(
+    () => buildTimelapseSeekbarEventMarkers(meta.events, meta.frames),
+    [meta.events, meta.frames]
+  );
   const overlayModeRef = useRef<StandaloneOverlayMode>(overlayMode);
   overlayModeRef.current = overlayMode;
   const loadGenRef = useRef(0);
@@ -319,6 +349,16 @@ function StandaloneTimelapseApp({
         }
       }
 
+      if (showWarLinesRef.current && currentWarsRef.current.length > 0) {
+        renderTimelapseWarLines2d(ctx, {
+          cam,
+          cssW,
+          cssH,
+          anchors: currentAnchorsRef.current,
+          wars: currentWarsRef.current,
+        });
+      }
+
       if (showFactionNamesRef.current) {
         renderFactionLabels2d({
           ctx,
@@ -367,7 +407,7 @@ function StandaloneTimelapseApp({
     labelDirtyRef.current = true;
     const renderer = rendererRef.current;
     if (!renderer) return;
-    if (showFactionNames) {
+    if (showFactionNames || (hasDiplomacyData && showWarLines)) {
       const fid = currentFrameIdRef.current;
       if (fid !== null) {
         const cachedAnchors = getCachedLabelAnchors(fid);
@@ -379,7 +419,7 @@ function StandaloneTimelapseApp({
       }
     }
     renderer.requestRender();
-  }, [reconstructor, showFactionNames]);
+  }, [reconstructor, showFactionNames, showWarLines, hasDiplomacyData, currentDiplomacySnapshot]);
 
   const showFrameAt = useCallback(
     async (idx: number, refreshOverlay = false): Promise<boolean> => {
@@ -394,7 +434,8 @@ function StandaloneTimelapseApp({
         const cache = frameCacheRef.current;
         let cached = refreshOverlay ? currentGpuRef.current : touchTimelapseCacheEntry(cache, frameMeta.id);
         let anchors = getCachedLabelAnchors(frameMeta.id);
-        const needRawForLabels = showFactionNamesRef.current && !anchors;
+        const needAnchors = showFactionNamesRef.current || (hasDiplomacyData && showWarLinesRef.current);
+        const needRawForLabels = needAnchors && !anchors;
         const needRawForLayers = needsLayerData(
           overlayModeRef.current, renderer.camera.zoom, frameMeta.id, reconstructor.getCurrent()?.frameId
         );
@@ -418,14 +459,17 @@ function StandaloneTimelapseApp({
             cached = { gpu, boardWidth, boardHeight, hasOldCore };
             putTimelapseCacheEntry(cache, frameMeta.id, cached, getTimelapseCacheLimit(boardWidth, boardHeight));
           }
-          if (!anchors && showFactionNamesRef.current) {
+          if (!anchors && (showFactionNamesRef.current || (hasDiplomacyData && showWarLinesRef.current))) {
             const result = await computeAnchorsFromRaw(frameMeta.id, raw, cached.boardWidth, cached.boardHeight);
             if (!result || cancelled()) return false;
             anchors = result;
             setCachedLabelAnchors(frameMeta.id, anchors);
           }
         }
-        currentAnchorsRef.current = showFactionNamesRef.current ? (anchors ?? []) : [];
+        currentAnchorsRef.current =
+          showFactionNamesRef.current || (hasDiplomacyData && showWarLinesRef.current)
+            ? (anchors ?? [])
+            : [];
         labelDirtyRef.current = true;
         if (refreshOverlay) {
           renderer.requestRender();
@@ -573,6 +617,12 @@ function StandaloneTimelapseApp({
         case 'toggleFactionNames':
           e.preventDefault();
           setShowFactionNames((v) => !v);
+          break;
+        case 'toggleWarLines':
+          if (hasDiplomacyData) {
+            e.preventDefault();
+            setShowWarLines((v) => !v);
+          }
           break;
         case 'toggleShortcuts':
           e.preventDefault();
@@ -722,8 +772,18 @@ function StandaloneTimelapseApp({
         <TimelapseLeaderboard
           standaloneMode={true}
           state={leaderboardState}
-          displayedFrameId={displayedIndex === null ? null : meta.frames[displayedIndex].id}
+          displayedFrameId={displayedFrameId}
           factionMap={factionMap}
+          diplomacySnapshot={currentDiplomacySnapshot}
+          hasDiplomacyData={hasDiplomacyData}
+          frameEvents={frameEvents}
+          cumulativeEvents={cumulativeEvents}
+          onSeekToEvent={(eventId) => {
+            const targetIdx = findFrameIndexForEvent(meta.frames, eventId);
+            if (targetIdx !== null) {
+              controls.bar.onSeekIndex(targetIdx);
+            }
+          }}
           onClose={() => setShowLeaderboard(false)}
         />
       )}
@@ -742,10 +802,14 @@ function StandaloneTimelapseApp({
         overlayMode={overlayMode}
         showFactionNames={showFactionNames}
         showLeaderboard={showLeaderboard}
+        showWarLines={showWarLines}
+        hasDiplomacyData={hasDiplomacyData}
+        eventMarkers={eventMarkers}
         shortcutsOpen={shortcutsOpen}
         onSelectOverlayMode={(mode) => setOverlayMode(mode)}
         onToggleShowFactionNames={setShowFactionNames}
         onToggleShowLeaderboard={setShowLeaderboard}
+        onToggleShowWarLines={setShowWarLines}
         onToggleShortcuts={setShortcutsOpen}
         onFitBoard={() => rendererRef.current?.fitBoard()}
         onSelectSpeed={setSpeed}

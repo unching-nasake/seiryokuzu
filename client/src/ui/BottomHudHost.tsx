@@ -22,7 +22,7 @@ import {
   UserProfile,
 } from '../shared/protocol';
 import type { TimelapseSeasonControls } from './TimelapseBar';
-import type { TimelapseControls } from '../shared/timelapse';
+import type { TimelapseControls, TimelapseSeekbarEventMarker } from '../shared/timelapse';
 import { AutoPaintEditorBar, CessionEditorBar, CessionPreviewBar, MultiSelectBar, TimelapseBar } from './lazyControls';
 import { HoverInspectorPanel } from './HudSubcomponents';
 import type { MultiSelectProgressState } from './MultiSelectControls';
@@ -65,6 +65,10 @@ export interface BottomHudHostProps {
     timelapseDownloadProgress?: number | null;
     showTimelapseLeaderboard?: boolean;
     onToggleTimelapseLeaderboard?: (checked: boolean) => void;
+    showTimelapseWarLines?: boolean;
+    hasTimelapseDiplomacyData?: boolean;
+    onToggleTimelapseWarLines?: (checked: boolean) => void;
+    timelapseEventMarkers?: readonly TimelapseSeekbarEventMarker[];
     timelapseShortcutsOpen?: boolean;
     onToggleTimelapseShortcuts?: (open: boolean) => void;
     onCloseTimelapse: () => void;
@@ -206,6 +210,10 @@ export function BottomHudHost(props: BottomHudHostProps) {
         downloadProgress={timelapse.timelapseDownloadProgress}
         showLeaderboard={timelapse.showTimelapseLeaderboard}
         onToggleShowLeaderboard={timelapse.onToggleTimelapseLeaderboard}
+        showWarLines={timelapse.showTimelapseWarLines}
+        hasDiplomacyData={timelapse.hasTimelapseDiplomacyData}
+        onToggleShowWarLines={timelapse.onToggleTimelapseWarLines}
+        eventMarkers={timelapse.timelapseEventMarkers}
         shortcutsOpen={timelapse.timelapseShortcutsOpen}
         onToggleShortcuts={timelapse.onToggleTimelapseShortcuts}
         onDownload={timelapse.onDownloadTimelapse}

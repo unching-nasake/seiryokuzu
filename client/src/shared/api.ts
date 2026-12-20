@@ -32,6 +32,8 @@ import {
   SeasonStatus,
   SecessionPreview,
   SecessionResult,
+  TimelapseDiplomacySnapshotEntry,
+  TimelapseEvent,
   TimelapseFactionMeta,
   TimelapseFrameMeta,
   TimelapseSeason,
@@ -370,7 +372,13 @@ export const api = {
   listTimelapseSeasons: (signal?: AbortSignal) =>
     request<{ seasons: TimelapseSeason[] }>('/api/timelapse/seasons', { signal }),
   listTimelapseFrames: (seasonId: number, signal?: AbortSignal) =>
-    request<{ season: TimelapseSeason; frames: TimelapseFrameMeta[]; factions: TimelapseFactionMeta[] }>(
+    request<{
+      season: TimelapseSeason;
+      frames: TimelapseFrameMeta[];
+      factions: TimelapseFactionMeta[];
+      diplomacy_snapshots?: TimelapseDiplomacySnapshotEntry[];
+      events?: TimelapseEvent[];
+    }>(
       `/api/timelapse/frames?season_id=${seasonId}`, { signal }
     ),
   adminCaptureTimelapse: (entityGeneration: string, operationId?: string) =>
