@@ -448,26 +448,36 @@ def choose_alliance_groups(
     min_alliances: int = 1,
 ) -> list[list[int]]:
     """同盟構成数と同盟数が上下限の範囲内に収まるようにランダムな勢力グループを作る。"""
-    if len(faction_ids) < 2:
-        return []
-    if max_alliances is not None and max_alliances <= 0:
-        return []
+    if min_alliances < 0:
+        raise ValueError(f"min_alliances は 0 以上を指定してください: {min_alliances}")
+    if max_alliances is not None and max_alliances < 0:
+        raise ValueError(f"max_alliances は 0 以上を指定してください: {max_alliances}")
+    if max_alliances is not None and min_alliances > max_alliances:
+        raise ValueError(
+            f"min_alliances ({min_alliances}) は max_alliances ({max_alliances}) 以下にしてください"
+        )
+
     effective_max = (
         len(faction_ids) if max_members == 0 else min(max_members, len(faction_ids))
     )
-    if effective_max < 2:
+    max_possible = (len(faction_ids) // 2) if (len(faction_ids) >= 2 and effective_max >= 2) else 0
+
+    if min_alliances > max_possible:
+        raise ValueError(
+            f"勢力数 {len(faction_ids)}・同盟加盟上限 {max_members or '無制限'} では "
+            f"最低 {min_alliances} 同盟を結成できません（実現可能な上限: {max_possible}）"
+        )
+    if max_possible == 0 or (max_alliances is not None and max_alliances == 0):
         return []
 
-    max_possible = len(faction_ids) // 2
     if max_alliances is None:
-        alliance_upper = min(max_possible, max(1, len(faction_ids) // 3))
+        alliance_upper = min(max_possible, max(1, len(faction_ids) // 3, min_alliances))
     else:
         alliance_upper = min(max_alliances, max_possible)
     if alliance_upper < 1:
         return []
 
-    alliance_lower = min(max(0, min_alliances), alliance_upper)
-    target_alliance_count = rng.randint(alliance_lower, alliance_upper)
+    target_alliance_count = rng.randint(min_alliances, alliance_upper)
     if target_alliance_count <= 0:
         return []
 
@@ -475,9 +485,10 @@ def choose_alliance_groups(
     rng.shuffle(shuffled)
     groups: list[list[int]] = []
     idx = 0
-    while len(groups) < target_alliance_count and (len(shuffled) - idx) >= 2:
+    while len(groups) < target_alliance_count:
         remain = len(shuffled) - idx
-        size_upper = min(effective_max, remain)
+        remaining_alliances = target_alliance_count - len(groups) - 1
+        size_upper = min(effective_max, remain - remaining_alliances * 2)
         size = rng.randint(2, size_upper)
         groups.append(shuffled[idx : idx + size])
         idx += size

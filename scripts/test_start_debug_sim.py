@@ -1120,7 +1120,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         rng = sim.random.Random(7)
         fids = list(range(1, 13))
         self.assertEqual(
-            sim.choose_alliance_groups(rng, fids, max_members=3, max_alliances=0),
+            sim.choose_alliance_groups(rng, fids, max_members=3, max_alliances=0, min_alliances=0),
             [],
         )
         for _ in range(20):
@@ -1129,6 +1129,20 @@ class StartDebugSimRegressionTests(unittest.TestCase):
             for grp in groups:
                 self.assertGreaterEqual(len(grp), 2)
                 self.assertLessEqual(len(grp), 3)
+
+        # 4勢力・2同盟固定・加盟上限なしで、どの乱数シードでも必ず2組(各2勢力)になること
+        for seed in range(50):
+            groups = sim.choose_alliance_groups(
+                sim.random.Random(seed), [1, 2, 3, 4], max_members=0, max_alliances=2, min_alliances=2
+            )
+            self.assertEqual(len(groups), 2, f"seed={seed}: {groups}")
+            self.assertEqual([len(g) for g in groups], [2, 2], f"seed={seed}: {groups}")
+
+        # 実現不能な下限は黙って切り下げず ValueError で通知すること
+        with self.assertRaises(ValueError):
+            sim.choose_alliance_groups(rng, [1, 2, 3], max_members=0, max_alliances=None, min_alliances=2)
+        with self.assertRaises(ValueError):
+            sim.choose_alliance_groups(rng, [1, 2, 3, 4], max_members=1, max_alliances=None, min_alliances=1)
 
     def test_9_pick_random_war_pairs_respects_max_wars(self) -> None:
         rng = sim.random.Random(11)

@@ -624,6 +624,24 @@ def run_simulation(
                     f"alliance_max_members={alliance_max_members or '無制限'}"
                 )
 
+                if args.min_alliances > 0:
+                    if 0 < alliance_max_members < 2:
+                        raise ValueError(
+                            f"同盟加盟上限 ({alliance_max_members}) のため "
+                            f"--min-alliances {args.min_alliances} を満たせません。"
+                        )
+                    auto_max_factions_check = max(10, args.users // 3)
+                    check_upper = (
+                        min(args.users, auto_max_factions_check)
+                        if args.max_factions is None
+                        else min(args.max_factions, args.users)
+                    )
+                    if check_upper < args.min_alliances * 2:
+                        raise ValueError(
+                            f"勢力数上限 ({check_upper}) では最低 {args.min_alliances} 同盟 "
+                            f"(必要勢力数: {args.min_alliances * 2}) を結成できません。"
+                        )
+
                 target_db.parent.mkdir(parents=True, exist_ok=True)
                 backup_dir.mkdir(parents=True, exist_ok=True)
                 if args.reset:
@@ -687,6 +705,8 @@ def run_simulation(
                     else min(args.max_factions, args.users)
                 )
                 faction_lower = min(args.min_factions, faction_upper)
+                if args.min_alliances > 0:
+                    faction_lower = max(faction_lower, args.min_alliances * 2)
                 faction_count = rng.randint(faction_lower, faction_upper)
                 print(
                     f"[4/6] 初期中核付き {faction_count} 勢力 ({faction_lower}..={faction_upper}, seed={used_seed}) を生成し、"
