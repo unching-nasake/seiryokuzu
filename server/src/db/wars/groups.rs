@@ -86,7 +86,7 @@ pub(crate) async fn merge_related(
         .bind(ids)
         .execute(&mut *db)
         .await?;
-        record(db, parent, at, None, Some((a, d))).await?;
+        record(db, parent, at, &[], Some((a, d))).await?;
     }
     Ok(())
 }
@@ -96,7 +96,7 @@ pub(super) async fn record(
     db: &mut SqliteConnection,
     parent: i64,
     at: Option<&str>,
-    entrant: Option<i64>,
+    entrants: &[i64],
     merged: Option<(i64, i64)>,
 ) -> Result<(), sqlx::Error> {
     let (old_a, old_d) = sqlx::query_as::<_, (i64,i64)>(
@@ -167,7 +167,7 @@ pub(super) async fn record(
         season,
         -parent,
         at,
-        entrant,
+        entrants,
         keys,
         previous,
         attack_count + defense_count,

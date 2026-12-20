@@ -1128,3 +1128,57 @@ async fn migrate_v17_bulk_backfills_mixed_same_timestamp_thousands_and_preserves
     .unwrap();
     assert_eq!(rejoined, next_gen);
 }
+
+#[tokio::test]
+async fn migrate_v20_adds_entrants_column_and_keeps_legacy_history() {
+    let pool = init_memory_db().await.unwrap();
+
+    // v20 相当の状態を再現（entrants 列なし、旧形式の campaign_events ビュー）
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("DROP VIEW IF EXISTS campaign_events").execute(&mut *tx).await.unwrap();
+    sqlx::query("DROP TABLE IF EXISTS campaign_history").execute(&mut *tx).await.unwrap();
+    sqlx::query(
+        "CREATE TABLE campaign_history (
+            id INTEGER PRIMARY KEY, season_id INTEGER NOT NULL, war_id INTEGER NOT NULL,
+            at TEXT, entrant INTEGER, attack_key INTEGER NOT NULL, defense_key INTEGER NOT NULL,
+            round INTEGER NOT NULL, peak INTEGER NOT NULL, world INTEGER NOT NULL
+        )",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE VIEW campaign_events AS SELECT war_id, id, json_object(
+            'at',at,'entrant',entrant,'attack_alliance',attack_key<0,'defense_alliance',defense_key<0,
+            'round',round,'peak',peak,'world',world) AS event FROM campaign_history",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO campaign_history(id,season_id,war_id,at,entrant,attack_key,defense_key,round,peak,world)
+         VALUES(1,1,10,'2026-01-01T00:00:00Z',NULL,1,2,1,2,0),
+               (2,1,10,'2026-01-01T00:05:00Z',3,1,-1,1,3,0)",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("PRAGMA user_version = 20").execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&pool).await.unwrap();
+    assert_eq!(version, 21);
+
+    let events: Vec<String> = sqlx::query_scalar(
+        "SELECT event FROM campaign_events WHERE war_id=10 ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let ev0: serde_json::Value = serde_json::from_str(&events[0]).unwrap();
+    let ev1: serde_json::Value = serde_json::from_str(&events[1]).unwrap();
+    assert_eq!(ev0["entrants"], serde_json::json!([]));
+    assert_eq!(ev1["entrant"], 3);
+    assert_eq!(ev1["entrants"], serde_json::json!([3]));
+}

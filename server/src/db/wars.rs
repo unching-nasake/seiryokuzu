@@ -195,9 +195,23 @@ pub async fn declare(
                 return Ok(war);
             }
         }
-        record_expansion(db, war, Some(now), None).await?;
+        record_expansion(db, war, Some(now), &[]).await?;
     }
     Ok(war)
+}
+
+async fn active_factions(
+    db: &mut SqliteConnection,
+    war: i64,
+) -> Result<Vec<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT faction_a FROM diplomacy_wars WHERE war_id=?1
+         UNION SELECT faction_b FROM diplomacy_wars WHERE war_id=?1
+         ORDER BY 1",
+    )
+    .bind(war)
+    .fetch_all(&mut *db)
+    .await
 }
 
 pub async fn join_invited(
@@ -209,10 +223,18 @@ pub async fn join_invited(
 ) -> Result<bool, sqlx::Error> {
     // 宣戦国の脱退後も、開戦時から在籍する勢力には未使用の参戦権が残る。
     let eligible = has_invitation(&mut *db, season, fid, Some(war), None).await?;
-    if !eligible || join(db, war, fid, now).await? == 0 {
+    if !eligible {
         return Ok(false);
     }
-    record_participation(db, war, now, fid).await?;
+    let before = active_factions(db, war).await?;
+    if join(db, war, fid, now).await? == 0 {
+        return Ok(false);
+    }
+    let after = active_factions(db, war).await?;
+    let entrants: Vec<i64> = after.into_iter().filter(|id| !before.contains(id)).collect();
+    if !entrants.is_empty() {
+        record_participation(db, war, now, &entrants).await?;
+    }
     Ok(true)
 }
 
@@ -290,6 +312,7 @@ pub async fn resume(
     .fetch_all(&mut *db)
     .await?;
     for (war, attacker) in pending {
+        let before = active_factions(db, war).await?;
         let now = super::now_rfc3339();
         let n=sqlx::query("INSERT OR IGNORE INTO diplomacy_wars(season_id,faction_a,faction_b,attacker_faction_id,started_at,war_id)
             SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM war_roster d JOIN war_roster x ON x.war_id=d.war_id
@@ -301,12 +324,10 @@ pub async fn resume(
         if n > 0 {
             sqlx::query("UPDATE factions SET protection_remaining_ticks=0 WHERE season_id=? AND id IN (?,?)")
               .bind(season).bind(a).bind(b).execute(&mut *db).await?;
-            let defender = if attacker == a { b } else { a };
-            let pairs: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM diplomacy_wars WHERE war_id=?1 AND ?2 IN (faction_a,faction_b)",
-            ).bind(war).bind(defender).fetch_one(&mut *db).await?;
-            if pairs == 1 {
-                record_participation(db, war, &now, defender).await?;
+            let after = active_factions(db, war).await?;
+            let entrants: Vec<i64> = after.into_iter().filter(|id| !before.contains(id)).collect();
+            if !entrants.is_empty() {
+                record_participation(db, war, &now, &entrants).await?;
             }
             // 再開ペアが実際に現同盟同士の一括停戦対象と代表を変える場合だけ該当提案を失効させる
             sqlx::query(
@@ -337,7 +358,7 @@ pub(super) async fn record_expansion(
     db: &mut SqliteConnection,
     war: i64,
     at: Option<&str>,
-    entrant: Option<i64>,
+    entrants: &[i64],
 ) -> Result<(), sqlx::Error> {
     let Some((season, origin, target, attackers, defenders, attack_alliance, defense_alliance)) =
         sqlx::query_as::<_, (i64, i64, i64, i64, i64, Option<i64>, Option<i64>)>(
@@ -363,12 +384,13 @@ pub(super) async fn record_expansion(
     let a = side(old_a, attackers, attack_alliance);
     let d = side(old_d, defenders, defense_alliance);
     let round = if (a,d) == (old_a,old_d) { round } else { 0 };
-    save_event(db, season, war, at, entrant.filter(|_| previous.is_some()),
+    let recorded: &[i64] = if previous.is_some() { entrants } else { &[] };
+    save_event(db, season, war, at, recorded,
         (a,d), (round,peak,world), attackers + defenders).await
 }
 
 async fn save_event(
-    db: &mut SqliteConnection, season: i64, war: i64, at: Option<&str>, entrant: Option<i64>,
+    db: &mut SqliteConnection, season: i64, war: i64, at: Option<&str>, entrants: &[i64],
     (a,d): (i64,i64), (mut round,peak,mut world): (i64,i64,i64), active: i64,
 ) -> Result<(), sqlx::Error> {
     if round == 0 {
@@ -383,10 +405,12 @@ async fn save_event(
              THEN coalesce(max(world),0)+1 ELSE 0 END FROM campaign_history WHERE season_id=?1",
         ).bind(season).bind(active).fetch_one(&mut *db).await?;
     }
+    let entrant = entrants.first().copied();
+    let entrants_json = (!entrants.is_empty()).then(|| serde_json::json!(entrants).to_string());
     sqlx::query(
-        "INSERT INTO campaign_history(season_id,war_id,at,entrant,attack_key,defense_key,round,peak,world)
-         VALUES(?,?,?,?,?,?,?,?,?)",
-    ).bind(season).bind(war).bind(at).bind(entrant)
+        "INSERT INTO campaign_history(season_id,war_id,at,entrant,entrants,attack_key,defense_key,round,peak,world)
+         VALUES(?,?,?,?,?,?,?,?,?,?)",
+    ).bind(season).bind(war).bind(at).bind(entrant).bind(entrants_json)
         .bind(a).bind(d).bind(round).bind(peak.max(active)).bind(world).execute(db).await?;
     Ok(())
 }
@@ -395,14 +419,14 @@ mod groups;
 pub(crate) use groups::merge_related;
 
 async fn record_participation(
-    db: &mut SqliteConnection, war: i64, now: &str, entrant: i64,
+    db: &mut SqliteConnection, war: i64, now: &str, entrants: &[i64],
 ) -> Result<(), sqlx::Error> {
     let parent = sqlx::query_scalar::<_, i64>("SELECT parent FROM campaign_groups WHERE war_id=?")
         .bind(war).fetch_optional(&mut *db).await?;
     if let Some(parent) = parent {
-        groups::record(db, parent, Some(now), Some(entrant), None).await
+        groups::record(db, parent, Some(now), entrants, None).await
     } else {
-        record_expansion(db, war, Some(now), Some(entrant)).await
+        record_expansion(db, war, Some(now), entrants).await
     }
 }
 

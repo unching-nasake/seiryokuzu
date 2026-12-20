@@ -124,7 +124,8 @@ function CampaignTimeline({ campaign, sources }: { campaign: Campaign; sources: 
       const { title } = campaignTitle(c, event);
       const previous = c.history?.[i - 1];
       const promoted = !!previous && event.world > 0 && !previous.world;
-      const label = event.entrant != null ? `${name(event.entrant)}が参戦` : parentEvent ? '戦争統合'
+      const entrants = event.entrants?.length ? event.entrants : event.entrant != null ? [event.entrant] : [];
+      const label = entrants.length > 0 ? `${entrants.map(name).join('・')}が参戦` : parentEvent ? '戦争統合'
         : event.at == null ? '記録開始時の戦況' : opening;
       return { at: event.at, label, title, promoted, source: c.id, parentEvent };
     });

@@ -200,6 +200,9 @@ async fn validate_existing_db_structure(
             required_columns.push(("admin_timelapse_capture_ops", column));
         }
     }
+    if version >= 21 {
+        required_columns.push(("campaign_history", "entrants"));
+    }
     let mut columns_by_table = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (table, column) in required_columns {
         columns_by_table.entry(table).or_default().push(column);
@@ -432,7 +435,7 @@ const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offer
          END";
 
 // 従来の未採番DBは user_version = 0。
-pub(super) const SCHEMA_VERSION: i64 = 20;
+pub(super) const SCHEMA_VERSION: i64 = 21;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -808,7 +811,7 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         for sql in [
             "CREATE TABLE IF NOT EXISTS campaign_history (
                 id INTEGER PRIMARY KEY, season_id INTEGER NOT NULL, war_id INTEGER NOT NULL,
-                at TEXT, entrant INTEGER, attack_key INTEGER NOT NULL, defense_key INTEGER NOT NULL,
+                at TEXT, entrant INTEGER, entrants TEXT, attack_key INTEGER NOT NULL, defense_key INTEGER NOT NULL,
                 round INTEGER NOT NULL, peak INTEGER NOT NULL, world INTEGER NOT NULL
             )",
             "CREATE INDEX IF NOT EXISTS idx_history_war ON campaign_history(war_id,id)",
@@ -823,7 +826,7 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
              (SELECT 1 FROM campaign_history h WHERE h.war_id=c.id) ORDER BY id",
         ).fetch_all(&mut *conn).await?;
         for war in wars {
-            super::wars::record_expansion(conn, war, None, None).await?;
+            super::wars::record_expansion(conn, war, None, &[]).await?;
         }
     }
     if version < 20 {
@@ -860,6 +863,32 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         for season in seasons {
             super::wars::merge_related(conn, season, None, None).await?;
         }
+    }
+    if version < 21 {
+        let has_entrants: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('campaign_history') WHERE name = 'entrants')",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if !has_entrants {
+            sqlx::query("ALTER TABLE campaign_history ADD COLUMN entrants TEXT")
+                .execute(&mut *conn)
+                .await?;
+        }
+        sqlx::query("DROP VIEW IF EXISTS campaign_events")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "CREATE VIEW IF NOT EXISTS campaign_events AS SELECT war_id, id, json_object(
+               'at',at,'entrant',entrant,
+               'entrants',CASE WHEN entrants IS NOT NULL THEN json(entrants)
+                               WHEN entrant IS NOT NULL THEN json_array(entrant)
+                               ELSE json_array() END,
+               'attack_alliance',attack_key<0,'defense_alliance',defense_key<0,
+               'round',round,'peak',peak,'world',world) AS event FROM campaign_history",
+        )
+        .execute(&mut *conn)
+        .await?;
     }
     if version < SCHEMA_VERSION {
         sqlx::query(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))

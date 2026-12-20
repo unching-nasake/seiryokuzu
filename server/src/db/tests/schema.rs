@@ -3,6 +3,38 @@ use super::super::*;
 use sqlx::Row;
 
 #[tokio::test]
+async fn join_invited_records_all_newly_active_factions_once() {
+    let pool = init_memory_db().await.unwrap();
+    let mut db = pool.acquire().await.unwrap();
+    for sql in [
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+         VALUES(1,1,'A1',1,1,'2026'),(2,1,'A2',2,2,'2026'),(3,1,'D1',3,3,'2026'),(4,1,'D2',4,4,'2026')",
+        "INSERT INTO alliances VALUES(1,1,'Atk',1),(2,1,'Def',2)",
+        "INSERT INTO alliance_members(season_id,alliance_id,faction_id)
+         VALUES(1,1,1),(1,1,2),(1,2,3),(1,2,4)",
+        // A1 と D2 は開戦時点で停戦中のため、D2 は開戦時には未交戦（待機）になる。
+        "INSERT INTO diplomacy_truces(season_id,faction_a,faction_b,remaining_ticks,started_at) VALUES(1,1,4,5,'2026-01-01T00:00:00Z')",
+    ] {
+        sqlx::query(sql).execute(&mut *db).await.unwrap();
+    }
+    let war = wars::declare(&mut db, 1, 1, 3, "2026-01-01T00:00:00Z").await.unwrap();
+    let before = wars::list(&mut *db, 1).await.unwrap();
+    assert_eq!(before[0]["history"].as_array().unwrap().len(), 1);
+    assert_eq!(before[0]["history"][0]["peak"], 2);
+    assert_eq!(before[0]["history"][0]["entrants"], serde_json::json!([]));
+
+    // A2 の任意参戦で (A2, D1) と (A2, D2) が同時に開戦し、A2 と待機中だった D2 の両方が初交戦する。
+    assert!(wars::join_invited(&mut db, 1, war, 2, "2026-01-01T00:05:00Z").await.unwrap());
+    let after = wars::list(&mut *db, 1).await.unwrap();
+    let history = after[0]["history"].as_array().unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[1]["entrant"], 2);
+    assert_eq!(history[1]["entrants"], serde_json::json!([2, 4]));
+    assert_eq!(history[1]["peak"], 4);
+    assert_eq!(history[1]["round"], 1);
+}
+
+#[tokio::test]
 async fn both_sides_must_match_and_opposing_rosters_cannot_merge() {
     let pool = init_memory_db().await.unwrap();
     let mut db = pool.acquire().await.unwrap();

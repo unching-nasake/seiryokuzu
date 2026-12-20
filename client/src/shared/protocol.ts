@@ -851,6 +851,7 @@ export interface WarParticipant {
 export interface CampaignEvent {
   at: string | null;
   entrant: number | null;
+  entrants?: number[];
   attack_alliance: number;
   defense_alliance: number;
   round: number;
