@@ -21,6 +21,7 @@ import {
   formatPhaseBadgeLabel,
 } from './appHelpers';
 import { IconBrush } from './Icons';
+import { useCompactViewport } from './useCompactViewport';
 
 const MAX_CELL_META_CACHE = 500;
 const CELL_META_CACHE_TTL_MS = 10_000;
@@ -500,6 +501,7 @@ export function HoverInspectorPanel({
   onTogglePinFaction: (fid: number) => void;
   onExecuteSelected: (x: number, y: number, info: HoverInfo | null) => void;
 }) {
+  const { isTouchUi } = useCompactViewport();
   const [, setTick] = useState(0);
   useEffect(() => {
     return subscribeInspect(() => setTick((t) => t + 1));
@@ -744,7 +746,10 @@ export function HoverInspectorPanel({
                     class="color-dot"
                     style={{ background: PALETTE_HEX[hoverFaction.color_id] }}
                   />
-                  <span class="faction-link-btn-name">{hoverFaction.name}</span>
+                  <span class="faction-link-btn-name">
+                    {hoverFaction.name}
+                    {isTouchUi && alliance ? ` ／ ${alliance.name}` : ''}
+                  </span>
                 </button>
               ) : activeInfo.factionId > 0 ? (
                 `勢力 #${activeInfo.factionId}`

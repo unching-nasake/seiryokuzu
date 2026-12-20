@@ -5,6 +5,12 @@ import { api } from '../shared/api';
 import { FakeDocument } from './testFakeDom';
 import { buildEncirclementDisplay, clearCellMetaCache, computeCellMetaFetchDelayMs, HoverInspectorPanel } from './HudSubcomponents';
 
+let mockIsMobile = false;
+let mockIsTouchUi = false;
+vi.mock('./useCompactViewport', () => ({
+  useCompactViewport: () => ({ isMobile: mockIsMobile, isTouchUi: mockIsTouchUi }),
+}));
+
 it('同じマスの選択中は表示を維持して期限ごとに一度だけ再取得する', async () => {
   vi.useFakeTimers();
   const doc = new FakeDocument();
@@ -466,7 +472,9 @@ describe('HoverInspectorPanel 所有勢力の同盟名表示', () => {
     return null;
   };
 
-  it('同盟加盟勢力でも所有勢力ラベルには勢力名のみ表示し、同盟名はツールチップに出す', () => {
+  it('PC版では所有勢力ラベルに勢力名のみ表示し、同盟名はツールチップに出す', () => {
+    mockIsMobile = false;
+    mockIsTouchUi = false;
     const doc = new FakeDocument();
     vi.stubGlobal('document', doc);
     vi.stubGlobal('window', globalThis);
@@ -503,6 +511,53 @@ describe('HoverInspectorPanel 所有勢力の同盟名表示', () => {
         '赤帝国（選ぶとこの勢力の領土をハイライト固定）'
       );
     } finally {
+      render(null, root);
+      clearCellMetaCache();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('スマホ・タッチ版では所有勢力ラベルに元の同盟名表示を残す', () => {
+    mockIsMobile = false;
+    mockIsTouchUi = true;
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', globalThis);
+    const root = doc.createElement('div') as unknown as HTMLElement;
+    const cell = { x: 2, y: 3, terrain: 1, factionId: 7, isCore: false };
+    const factionMap = new Map([[7, { id: 7, name: '赤帝国', color_id: 1 }]]);
+    const alliances = [{ id: 1, name: '北部同盟', color_id: 2, members: [7] }];
+    const baseProps = {
+      subscribeInspect: () => () => {},
+      getActiveInfo: () => cell,
+      selectedCell: null,
+      factionMap,
+      alliances,
+      season: { season_id: 1 },
+      user: null,
+      onTogglePinFaction: vi.fn(),
+    } as unknown as Parameters<typeof HoverInspectorPanel>[0];
+
+    try {
+      act(() => render(h(HoverInspectorPanel, baseProps), root));
+      const alliedBtn = findByClass(root, 'faction-link-btn');
+      expect(alliedBtn).not.toBeNull();
+      expect(alliedBtn!.textContent).toBe('赤帝国 ／ 北部同盟');
+      expect(alliedBtn!.getAttribute('title')).toBe(
+        '赤帝国 · 同盟: 北部同盟（選ぶとこの勢力の領土をハイライト固定）'
+      );
+
+      act(() => render(h(HoverInspectorPanel, { ...baseProps, alliances: [] }), root));
+      const soloBtn = findByClass(root, 'faction-link-btn');
+      expect(soloBtn).not.toBeNull();
+      expect(soloBtn!.textContent).toBe('赤帝国');
+      expect(soloBtn!.getAttribute('title')).toBe(
+        '赤帝国（選ぶとこの勢力の領土をハイライト固定）'
+      );
+    } finally {
+      mockIsMobile = false;
+      mockIsTouchUi = false;
       render(null, root);
       clearCellMetaCache();
       vi.restoreAllMocks();
