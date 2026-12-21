@@ -512,12 +512,18 @@ const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offer
                          AND ((rep_a=war_offers.sender AND rep_b=war_offers.recipient)
                            OR (rep_a=war_offers.recipient AND rep_b=war_offers.sender))
                   ));
-          DELETE FROM war_wait WHERE war_id IN (SELECT war_id FROM war_members WHERE seat=OLD.id)
-            AND defender=OLD.faction_id;
+          DELETE FROM war_wait WHERE war_id IN (
+            SELECT p.war_id FROM war_members p
+             WHERE p.seat=OLD.id
+               AND NOT (
+                 p.protectorate_id IS NOT NULL
+                 AND EXISTS (SELECT 1 FROM protectorates pr WHERE pr.id=p.protectorate_id)
+               )
+          ) AND defender=OLD.faction_id;
          END";
 
 // 従来の未採番DBは user_version = 0。
-pub(super) const SCHEMA_VERSION: i64 = 25;
+pub(super) const SCHEMA_VERSION: i64 = 26;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -1138,6 +1144,15 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
                 .await?;
             }
         }
+    }
+    if version < 26 {
+        // 現役の保護関係由来の防衛待機は同盟脱退で消去しない
+        sqlx::query("DROP TRIGGER IF EXISTS invalidate_war_offers")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(INVALIDATE_WAR_OFFERS_TRIGGER)
+            .execute(&mut *conn)
+            .await?;
     }
     if version < SCHEMA_VERSION {
         sqlx::query(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))

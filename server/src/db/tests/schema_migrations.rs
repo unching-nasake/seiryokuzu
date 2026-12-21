@@ -1507,7 +1507,6 @@ async fn migrate_v24_adds_ceasefire_terms_json_columns() {
         .await
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 25);
 
     let prop_terms: String = sqlx::query_scalar(
         "SELECT terms_json FROM ceasefire_proposals WHERE season_id = 1 AND from_faction_id = 1",
@@ -1534,4 +1533,173 @@ async fn migrate_v24_adds_ceasefire_terms_json_columns() {
         err.contains("ceasefire_proposals.terms_json"),
         "unexpected err: {err}"
     );
+}
+
+#[tokio::test]
+async fn migrate_v25_preserves_protectorate_war_wait_on_alliance_leave() {
+    let pool = init_memory_db().await.unwrap();
+    // v25 相当の旧トリガーへ戻す
+    sqlx::query("DROP TRIGGER IF EXISTS invalidate_war_offers")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER invalidate_war_offers AFTER DELETE ON alliance_members BEGIN
+           DELETE FROM war_offers
+            WHERE ((sender=OLD.faction_id OR recipient=OLD.faction_id)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM war_joint
+                        WHERE war_id=war_offers.war_id
+                          AND ((rep_a=war_offers.sender AND rep_b=war_offers.recipient)
+                            OR (rep_a=war_offers.recipient AND rep_b=war_offers.sender))
+                   ));
+           DELETE FROM war_wait WHERE war_id IN (SELECT war_id FROM war_members WHERE seat=OLD.id)
+             AND defender=OLD.faction_id;
+         END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("PRAGMA user_version = 25")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(version, 26);
+
+    let now = crate::db::now_rfc3339();
+    for (fid, name) in [(1i64, "敵"), (2i64, "保護国"), (3i64, "宗主国"), (4i64, "同盟員")] {
+        sqlx::query(
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,territory_count,core_count,is_extinct,ever_had_territory,created_at)
+             VALUES(?,1,?,?,0,1,1,0,1,?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(fid)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let aid: i64 = sqlx::query_scalar("INSERT INTO alliances(season_id,name,color_id) VALUES(1,'同盟',5) RETURNING id")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,?,3,1),(1,?,4,0)")
+        .bind(aid)
+        .bind(aid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,3,2,?)")
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // 敵(1)と宗主国(3)は停戦中 -> 敵(1)が保護国(2)へ宣戦すると宗主国(3)は待機(war_wait)に入る
+    sqlx::query("INSERT INTO diplomacy_truces(season_id,faction_a,faction_b,remaining_ticks,started_at) VALUES(1,1,3,2,?)")
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut tx = crate::db::begin_immediate(&pool).await.unwrap();
+    let war_id = crate::db::wars::declare_at_tick(&mut tx, 1, 1, 2, &now, 1)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    // 同盟由来の待機行（通常ケース）も別 war で作成
+    let aid2: i64 = sqlx::query_scalar("INSERT INTO alliances(season_id,name,color_id) VALUES(1,'通常同盟',6) RETURNING id")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,territory_count,core_count,is_extinct,ever_had_territory,created_at) VALUES(5,1,'通常盟主',5,0,1,1,0,1,?)")
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,?,5,1)")
+        .bind(aid2)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let seat_s: i64 = sqlx::query_scalar("SELECT id FROM alliance_members WHERE alliance_id=? AND faction_id=3")
+        .bind(aid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let norm_war: i64 = sqlx::query_scalar("INSERT INTO campaigns(season_id,origin,target,started_at) VALUES(1,1,5,?) RETURNING id")
+        .bind(&now)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO war_members(war_id,fid,name,seat,attacking,joined,protectorate_id) VALUES(?,3,'宗主国',?,0,1,NULL)")
+        .bind(norm_war)
+        .bind(seat_s)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO war_wait(war_id,attacker,defender) VALUES(?,1,3)")
+        .bind(norm_war)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 1. 保護関係を維持したまま同盟脱退 -> 保護由来の待機は残り、通常同盟の待機は消える
+    sqlx::query("DELETE FROM alliance_members WHERE id=?")
+        .bind(seat_s)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let prot_wait_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM war_wait WHERE war_id=? AND defender=3")
+        .bind(war_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let norm_wait_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM war_wait WHERE war_id=? AND defender=3")
+        .bind(norm_war)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(prot_wait_left, 1, "保護関係が現役なら同盟脱退後も防衛待機が残ること");
+    assert_eq!(norm_wait_left, 0, "通常同盟の防衛待機は脱退時に消えること");
+
+    // 2. 停戦満了 -> 宗主国(3)が保護国(2)防衛のため敵(1)と開戦する
+    let mut tx = crate::db::begin_immediate(&pool).await.unwrap();
+    let resumed = crate::db::wars::resume_at_tick(&mut tx, 1, 1, 3, 3)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(resumed, "保護関係維持のまま同盟脱退した宗主国は停戦満了で防衛参戦すること");
+    let war_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM diplomacy_wars WHERE season_id=1 AND war_id=? AND faction_a=1 AND faction_b=3)",
+    )
+    .bind(war_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(war_exists);
+
+    // 3. 保護解除時は従来どおり防衛待機が消える
+    sqlx::query("INSERT INTO war_wait(war_id,attacker,defender) VALUES(?,1,3)")
+        .bind(war_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM protectorates WHERE season_id=1 AND suzerain_faction_id=3 AND protectorate_faction_id=2")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let after_release: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM war_wait WHERE war_id=? AND defender=3")
+        .bind(war_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(after_release, 0, "保護解除時は防衛待機が従来どおり消えること");
 }
