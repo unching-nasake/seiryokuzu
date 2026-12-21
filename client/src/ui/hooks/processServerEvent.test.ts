@@ -2710,4 +2710,50 @@ describe('processServerEvent', () => {
     );
     expect(setFactionRefreshSeq).toHaveBeenCalledTimes(1);
   });
+
+  it('保護国保有順位上限の変更時に外交情報の再取得をスケジュールする', () => {
+    const baseRules = {
+      max_layers: 5,
+      secession_territory_min_pct: 25,
+      secession_territory_max_pct: 75,
+      secession_min_cluster: 100,
+      secession_min_ticks: 30,
+      secession_ap_cost: 500,
+      faction_create_cooldown_ticks: 5,
+      encirclement_capture_ticks: 3,
+      alliance_max_members: 5,
+      alliance_rejoin_cooldown_ticks: 10,
+      protectorate_ap_tribute_pct: 30,
+      protectorate_max_subjects: 0,
+      protectorate_suzerain_rank_limit: 5,
+      protectorate_rejoin_cooldown_ticks: 6,
+    };
+    const scheduleJitteredDiplomacyRefresh = vi.fn();
+    const deps = createMockDeps({
+      scheduleJitteredDiplomacyRefresh,
+    });
+    deps.stateRef.current.diplomacy = {
+      wars: [],
+      ceasefire_proposals: [],
+      truces: [],
+      alliance_max_members: 5,
+      alliance_rejoin_cooldown_ticks: 10,
+      protectorate_ap_tribute_pct: 30,
+      protectorate_max_subjects: 0,
+      protectorate_suzerain_rank_limit: 5,
+      protectorate_rejoin_cooldown_ticks: 6,
+    };
+
+    processServerEvent(
+      { type: 'rules_config_updated', game_rules: baseRules },
+      deps
+    );
+    expect(scheduleJitteredDiplomacyRefresh).not.toHaveBeenCalled();
+
+    processServerEvent(
+      { type: 'rules_config_updated', game_rules: { ...baseRules, protectorate_suzerain_rank_limit: 0 } },
+      deps
+    );
+    expect(scheduleJitteredDiplomacyRefresh).toHaveBeenCalledTimes(1);
+  });
 });

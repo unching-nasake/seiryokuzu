@@ -614,6 +614,24 @@ describe('adminConfig', () => {
     expect(validateGameRulesConfig({ ...rules, faction_max_members: 65535 })).toBeNull();
   });
 
+  it('保護国保有順位上限の既定値・検証・外交セクション分離が正しい', () => {
+    expect(DEFAULT_GAME_RULES.protectorate_suzerain_rank_limit).toBe(5);
+    expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, protectorate_suzerain_rank_limit: 0 })).toBeNull();
+    expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, protectorate_suzerain_rank_limit: 5 })).toBeNull();
+    expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, protectorate_suzerain_rank_limit: 1000 })).toBeNull();
+    for (const bad of [-1, 1001, 1.5, Number.NaN]) {
+      expect(checkGameRulesConfig({ ...DEFAULT_GAME_RULES, protectorate_suzerain_rank_limit: bad })?.fields).toEqual([
+        'protectorate_suzerain_rank_limit',
+      ]);
+      expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, protectorate_suzerain_rank_limit: bad })).toContain(
+        '保護国を持てる順位上限'
+      );
+    }
+    const edited = { ...DEFAULT_GAME_RULES, protectorate_suzerain_rank_limit: 3 };
+    expect(mergeGameRulesSection(DEFAULT_GAME_RULES, edited, 'diplomacy').protectorate_suzerain_rank_limit).toBe(3);
+    expect(mergeGameRulesSection(DEFAULT_GAME_RULES, edited, 'tick').protectorate_suzerain_rank_limit).toBe(5);
+  });
+
   it('mergeGameRulesSection が対象セクションのみ上書きし他セクションを維持する', () => {
     const editedBase = {
       ...DEFAULT_GAME_RULES,

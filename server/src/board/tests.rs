@@ -535,6 +535,15 @@ fn game_rules_config_validate_requires_at_least_one_initial_core_quota() {
             recolor_penalty_threshold: 100_000,
             recolor_penalty_window_minutes: 1440,
             recolor_global_max_per_sec: 1000,
+            protectorate_suzerain_rank_limit: 1000,
+            ..def
+        },
+        GameRulesConfig {
+            protectorate_suzerain_rank_limit: 0,
+            ..def
+        },
+        GameRulesConfig {
+            protectorate_suzerain_rank_limit: 5,
             ..def
         },
     ] {
@@ -587,6 +596,10 @@ fn game_rules_config_validate_requires_at_least_one_initial_core_quota() {
         },
         GameRulesConfig {
             recolor_global_max_per_sec: 1001,
+            ..def
+        },
+        GameRulesConfig {
+            protectorate_suzerain_rank_limit: 1001,
             ..def
         },
     ] {

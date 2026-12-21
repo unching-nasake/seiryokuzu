@@ -126,27 +126,37 @@ async fn check_protectorate_eligibility(
     suzerain: i64,
     protectorate: i64,
     max_subjects: u16,
+    suzerain_rank_limit: u16,
 ) -> Result<(), Response> {
     let db_err = |e| api_internal_err("保護国条件の確認失敗", e);
     if suzerain <= 0 || protectorate <= 0 || suzerain == protectorate {
         return Err(api_err(StatusCode::BAD_REQUEST, "対象勢力が不正です"));
     }
-    let both_exist: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM factions WHERE season_id = ?1 AND id = ?2)
-            AND EXISTS(SELECT 1 FROM factions WHERE season_id = ?1 AND id = ?3)",
+    let stats_rows: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT id, territory_count, core_count
+         FROM factions
+         WHERE season_id = ?1 AND id IN (?2, ?3)",
     )
     .bind(season)
     .bind(suzerain)
     .bind(protectorate)
-    .fetch_one(&mut *tx)
+    .fetch_all(&mut *tx)
     .await
     .map_err(db_err)?;
-    if !both_exist {
+    let suz_stats = stats_rows
+        .iter()
+        .find(|(id, _, _)| *id == suzerain)
+        .map(|&(_, t, c)| (t, c));
+    let prot_stats = stats_rows
+        .iter()
+        .find(|(id, _, _)| *id == protectorate)
+        .map(|&(_, t, c)| (t, c));
+    let (Some((suz_terr, suz_core)), Some((prot_terr, prot_core))) = (suz_stats, prot_stats) else {
         return Err(api_err(
             StatusCode::CONFLICT,
             "対象勢力が見つかりません",
         ));
-    }
+    };
 
     // 保護国は同盟と併用不可
     let prot_in_alliance: bool = sqlx::query_scalar(
@@ -215,6 +225,42 @@ async fn check_protectorate_eligibility(
                 format!("保護国の保有上限（{max_subjects}勢力）に達しています"),
             ));
         }
+    }
+
+    // 宗主国のリアルタイムランキング順位上限チェック（0 は無制限）
+    if suzerain_rank_limit > 0 {
+        let in_top_ranks: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM (
+                    SELECT id FROM factions
+                    WHERE season_id = ?1
+                    ORDER BY territory_count DESC, core_count DESC, id ASC
+                    LIMIT ?2
+                ) WHERE id = ?3
+            )",
+        )
+        .bind(season)
+        .bind(i64::from(suzerain_rank_limit))
+        .bind(suzerain)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if !in_top_ranks {
+            return Err(api_err(
+                StatusCode::CONFLICT,
+                format!("保護国を持てるのはランキング上位 {suzerain_rank_limit} 勢力のみです"),
+            ));
+        }
+    }
+
+    // 宗主国は保護国よりリアルタイムランキング上位であること（順位上限 0 のときも常時適用）
+    let suzerain_ranks_higher = (suz_terr, suz_core, std::cmp::Reverse(suzerain))
+        > (prot_terr, prot_core, std::cmp::Reverse(protectorate));
+    if !suzerain_ranks_higher {
+        return Err(api_err(
+            StatusCode::CONFLICT,
+            "宗主国は保護国よりランキング上位である必要があります",
+        ));
     }
 
     // クールダウン確認（双方とも待機中は新規締結不可）
@@ -365,6 +411,7 @@ async fn change(
                 suzerain,
                 protectorate,
                 rules.protectorate_max_subjects,
+                rules.protectorate_suzerain_rank_limit,
             )
             .await?;
 
@@ -519,6 +566,7 @@ async fn change(
                     suzerain,
                     protectorate,
                     rules.protectorate_max_subjects,
+                    rules.protectorate_suzerain_rank_limit,
                 )
                 .await?;
                 sqlx::query(

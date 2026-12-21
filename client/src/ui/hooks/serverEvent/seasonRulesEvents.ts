@@ -287,7 +287,11 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
         }
         const diplomacy = deps.stateRef.current.diplomacy;
         if ((diplomacy.alliance_max_members ?? 0) !== (e.game_rules.alliance_max_members ?? 0) ||
-            (diplomacy.alliance_rejoin_cooldown_ticks ?? 0) !== (e.game_rules.alliance_rejoin_cooldown_ticks ?? 0)) {
+            (diplomacy.alliance_rejoin_cooldown_ticks ?? 0) !== (e.game_rules.alliance_rejoin_cooldown_ticks ?? 0) ||
+            (diplomacy.protectorate_ap_tribute_pct ?? 30) !== (e.game_rules.protectorate_ap_tribute_pct ?? 30) ||
+            (diplomacy.protectorate_max_subjects ?? 0) !== (e.game_rules.protectorate_max_subjects ?? 0) ||
+            (diplomacy.protectorate_suzerain_rank_limit ?? 5) !== (e.game_rules.protectorate_suzerain_rank_limit ?? 5) ||
+            (diplomacy.protectorate_rejoin_cooldown_ticks ?? 6) !== (e.game_rules.protectorate_rejoin_cooldown_ticks ?? 6)) {
           deps.scheduleJitteredDiplomacyRefresh();
         }
         const maxCreate = Number(e.game_rules.faction_create_cooldown_ticks ?? 0);

@@ -41,8 +41,23 @@ export function ProtectoratePanel({
   const myAlliance = diplomacy.alliances?.find((a) => a.members.includes(myFactionId));
   const tributePct = diplomacy.protectorate_ap_tribute_pct ?? 30;
   const maxSubjects = diplomacy.protectorate_max_subjects ?? 0;
+  const suzerainRankLimit = diplomacy.protectorate_suzerain_rank_limit ?? 5;
   const cooldownTicks = diplomacy.protectorate_rejoin_remaining_ticks ?? 0;
   const atSubjectLimit = maxSubjects > 0 && protectorateIds.length >= maxSubjects;
+
+  // サーバー側と同じリアルタイムランキング順（領土数 DESC → 中核数 DESC → 勢力ID ASC）で順位を算出
+  const sortedFactions = [...factions].sort((a, b) => {
+    if (b.territory_count !== a.territory_count) return b.territory_count - a.territory_count;
+    if (b.core_count !== a.core_count) return b.core_count - a.core_count;
+    return a.id - b.id;
+  });
+  const rankByFactionId = new Map<number, number>();
+  sortedFactions.forEach((f, idx) => {
+    rankByFactionId.set(f.id, idx + 1);
+  });
+  const myRank = rankByFactionId.get(myFactionId) ?? null;
+  const myRankOutOfSuzerainLimit =
+    suzerainRankLimit > 0 && myRank !== null && myRank > suzerainRankLimit;
 
   const allProposals = diplomacy.protectorate_proposals ?? [];
   const incoming = incomingProtectorateProposals(diplomacy, myFactionId);
@@ -74,19 +89,38 @@ export function ProtectoratePanel({
   const allySet = new Set(diplomacy.alliances?.flatMap((a) => a.members) ?? []);
   const protSet = new Set(diplomacy.protectorates?.map((p) => p.protectorate_faction_id) ?? []);
   const suzSet = new Set(diplomacy.protectorates?.map((p) => p.suzerain_faction_id) ?? []);
-  const candidates = factions.filter((f) => {
+  const candidates = sortedFactions.filter((f) => {
     if (f.id === myFactionId) return false;
+    const targetRank = rankByFactionId.get(f.id);
     if (role === 'suzerain') {
-      // 相手を保護国にする: 相手は同盟未加盟かつ既存の保護関係なし
-      return !allySet.has(f.id) && !protSet.has(f.id) && !suzSet.has(f.id);
+      // 相手を保護国にする: 相手は同盟未加盟・既存の保護関係なし・自勢力より下位
+      return (
+        !allySet.has(f.id) &&
+        !protSet.has(f.id) &&
+        !suzSet.has(f.id) &&
+        myRank !== null &&
+        targetRank !== undefined &&
+        targetRank > myRank
+      );
     } else {
-      // 相手を宗主国にする: 相手は他国の保護国でないこと
-      return !protSet.has(f.id);
+      // 相手を宗主国にする: 相手は他国の保護国でない・自勢力より上位・順位上限以内
+      return (
+        !protSet.has(f.id) &&
+        myRank !== null &&
+        targetRank !== undefined &&
+        targetRank < myRank &&
+        (suzerainRankLimit === 0 || targetRank <= suzerainRankLimit)
+      );
     }
   });
 
   const canProposeAsSuzerain =
-    canManage && !locked && suzerainId === null && !atSubjectLimit && cooldownTicks <= 0;
+    canManage &&
+    !locked &&
+    suzerainId === null &&
+    !atSubjectLimit &&
+    !myRankOutOfSuzerainLimit &&
+    cooldownTicks <= 0;
   const canProposeAsProtectorate =
     canManage &&
     !locked &&
@@ -106,6 +140,10 @@ export function ProtectoratePanel({
       <div style={{ fontSize: '0.86rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
         保護国の各プレイヤーは毎Tickの補充予定APの <strong>{tributePct}%</strong> を宗主国メンバーへ均等上納する代わりに、
         保護国が宣戦されると宗主国が自動防衛参戦します（宗主国の同盟国は任意参戦可）。宗主国⇔保護国間では隣接支援塗り・海上補給も有効です。
+        新規締結時は宗主国が保護国よりランキング上位である必要があります
+        {suzerainRankLimit > 0
+          ? `（また、保護国を持てるのはランキング上位 ${suzerainRankLimit} 勢力のみです。締結後に圏外へ落ちても既存の保護国は維持されます）。`
+          : '（宗主国の順位上限はなし。締結後に順位が逆転しても既存の保護国は維持されます）。'}
       </div>
 
       {cooldownTicks > 0 && (
@@ -375,6 +413,11 @@ export function ProtectoratePanel({
               保護国の保有上限（{maxSubjects}勢力）に達しています。
             </div>
           )}
+          {role === 'suzerain' && myRankOutOfSuzerainLimit && (
+            <div style={{ fontSize: '0.83rem', color: 'var(--text-muted)', marginBottom: '6px' }}>
+              保護国を持てるのはランキング上位 {suzerainRankLimit} 勢力のみです（現在 {myRank} 位）。
+            </div>
+          )}
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
             <select
               class="input"
@@ -388,7 +431,7 @@ export function ProtectoratePanel({
               ) : (
                 candidates.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name}（{c.member_count}人 / 領土{c.territory_count}）
+                    {c.name}（{rankByFactionId.get(c.id)}位 / {c.member_count}人 / 領土{c.territory_count}）
                   </option>
                 ))
               )}
