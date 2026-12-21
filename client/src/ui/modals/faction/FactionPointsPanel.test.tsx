@@ -242,7 +242,11 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       })
     );
     expect(onToast).toHaveBeenCalledWith(
-      expect.stringContaining('実配布: 4,100 AP'),
+      expect.stringContaining('実付与合計: 4,100 AP'),
+      'success'
+    );
+    expect(onToast).toHaveBeenCalledWith(
+      expect.stringContaining('1人あたり割当（上限適用前）: 2,715 AP'),
       'success'
     );
     expect(onReloadDetail).toHaveBeenCalled();
@@ -591,6 +595,95 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       baseProps.actor,
       expect.objectContaining({ expectedDistributionTicks: 20 })
     );
+  });
+
+  it('上限で切り捨てられた場合に1人あたり割当（上限適用前）と実付与合計を区別して表示する', async ({ onTestFinished }) => {
+    const doc = new FakeDocument();
+    const root = doc.body as unknown as Element;
+    vi.stubGlobal('document', doc);
+    const onToast = vi.fn();
+    // 総1,000 AP / 2人（空きが 100 と 0）→ 割当 500 AP、実付与合計 100 AP
+    const distSpy = vi.spyOn(api, 'distributeFactionAp').mockResolvedValueOnce({
+      ok: true,
+      distributed: true,
+      spent_points: 10_000,
+      remaining_points: 140_000,
+      drawn_total_ap: 1_000,
+      member_count: 2,
+      per_member_ap: 500,
+      actual_total_ap: 100,
+      effective_max_ap: 1_000,
+      cooldown_ticks: 10,
+      min_total_ap: 1_000,
+      max_total_ap: 5_000,
+      distribution_ticks: 100,
+    });
+    onTestFinished(() => {
+      render(null, root);
+      distSpy.mockRestore();
+      vi.unstubAllGlobals();
+    });
+
+    const detail: FactionDetail = {
+      id: 1,
+      name: '赤国',
+      color_id: 1,
+      leader_user_id: 10,
+      initial_core_used: 1,
+      territory_count: 10,
+      core_count: 2,
+      allow_auto_paint: true,
+      points: 150_000,
+      point_ap_distribution_cost: 10_000,
+      point_ap_distribution_ticks: 100,
+      point_ap_grant_cooldown_ticks: 10,
+      ap_grant_cooldown_ticks: 0,
+      members: [
+        { user_id: 10, username: 'L1', is_leader: true, is_vice_leader: false, joined_gen: 1 },
+        { user_id: 11, username: 'M1', is_leader: false, is_vice_leader: false, joined_gen: 1 },
+      ],
+    };
+    act(() =>
+      render(
+        h(FactionPointsPanel, {
+          actor: { id: 10, faction_id: 1, logout_id: 'tok' },
+          detail,
+          factions: [{ id: 1, name: '赤国', color_id: 1, leader_user_id: 10, leader_name: 'L1', initial_core_used: 1, territory_count: 10, core_count: 2, member_count: 2, points: 150_000 }],
+          diplomacy: { wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
+          myFactionId: 1,
+          canManage: true,
+          pointUnit: 'G',
+          apRefillMin: 10,
+          apRefillMax: 50,
+          isPhaseLocked: false,
+          busy: false,
+          busyRef: { current: false },
+          mountedRef: { current: true },
+          setBusy: vi.fn(),
+          onReloadDetail: vi.fn(async () => {}),
+          onRefresh: vi.fn(async () => {}),
+          onToast,
+        }),
+        root
+      )
+    );
+    const openBtn = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
+    )[0];
+    act(() => emit(openBtn, 'click'));
+    const execBtn = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '実行する'
+    )[0];
+    await act(async () => {
+      emit(execBtn, 'click');
+      await Promise.resolve();
+    });
+    const toastMsg = String(onToast.mock.calls[0]?.[0] ?? '');
+    expect(toastMsg).toContain('1人あたり割当（上限適用前）: 500 AP');
+    expect(toastMsg).toContain('実付与合計: 100 AP');
+    expect(toastMsg).not.toContain('2人へ各');
   });
 
   it('diplomacy_updated イベントで外交再同期をスケジュールする', () => {

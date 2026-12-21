@@ -261,7 +261,7 @@ export function FactionPointsPanel({
     if (!res.distributed) {
       return `${prefix ? `${prefix}: ` : ''}実配布APが0のため消費・待機は発生しませんでした（抽選総AP: ${res.drawn_total_ap.toLocaleString()} / 対象: ${res.member_count}人）`;
     }
-    return `${prefix ? `${prefix}（` : ''}実配布: ${res.actual_total_ap.toLocaleString()} AP / 抽選総AP: ${res.drawn_total_ap.toLocaleString()} / ${res.member_count}人へ各${res.per_member_ap.toLocaleString()} AP / 消費: ${formatPointsShort(res.spent_points)}${pointUnit}${prefix ? '）' : ''}`;
+    return `${prefix ? `${prefix}（` : ''}実付与合計: ${res.actual_total_ap.toLocaleString()} AP / 抽選総AP: ${res.drawn_total_ap.toLocaleString()} / 対象: ${res.member_count}人 / 1人あたり割当（上限適用前）: ${res.per_member_ap.toLocaleString()} AP / 消費: ${formatPointsShort(res.spent_points)}${pointUnit}${prefix ? '）' : ''}`;
   };
 
   const handleConfirmDistribute = () => {
