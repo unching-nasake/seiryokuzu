@@ -2430,4 +2430,251 @@ mod tests {
         .bind(season_id).fetch_all(&state.pool).await.unwrap();
         assert_eq!(wars, vec![(3, 4)]);
     }
+
+    #[tokio::test]
+    async fn debug_bot_frontline_reinforce_preserves_painter_and_capture_updates() {
+        let pool = db::init_memory_db().await.unwrap();
+        let mut cfg = Config::from_env();
+        cfg.dev_mode = true;
+        cfg.static_dir = PathBuf::new();
+
+        // 100x100: y=0 は海。勢力1(1..=7, 1..=5) と敵勢力2(8..=15, 1..=5)
+        let w = 100usize;
+        let h = 100usize;
+        let mut terrain = vec![1u8; w * h];
+        for x in 0..w {
+            terrain[x] = 0;
+        }
+        let mut board = Board::from_terrain(w, h, &terrain);
+        for y in 1..=5 {
+            for x in 1..=7 {
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = 1;
+                c.color_id = 1;
+                c.layers = 1;
+                board.cell_painters[y * w + x] = 99;
+            }
+            for x in 8..=15 {
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = 2;
+                c.color_id = 2;
+                c.layers = 1;
+                board.cell_painters[y * w + x] = 88;
+            }
+        }
+        board.cells[3 * w + 2].set_core(true);
+        board.cells[3 * w + 14].set_core(true);
+
+        let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+        let season_id = state.current_season_id();
+        {
+            let guard = state.board.read();
+            let chunks = guard.extract_chunks_bytes_with_diffs(&[(7, 1, guard.cells[w + 7])]);
+            let pchunks = guard.extract_painter_chunks_bytes_with_diffs(&[(7, 1, 99), (8, 1, 88)]);
+            let mut tx = db::begin_immediate(&state.pool).await.unwrap();
+            db::save_chunks_in_tx(&mut tx, season_id, &chunks).await.unwrap();
+            db::save_painter_chunks_in_tx(&mut tx, season_id, &pchunks).await.unwrap();
+            tx.commit().await.unwrap();
+        }
+        for (fid, name) in [(1i64, "防衛A"), (2i64, "敵B")] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, '2026')",
+            )
+            .bind(fid).bind(season_id).bind(name).bind(fid).bind(fid)
+            .execute(&state.pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', ?, ?, 1, '2026')",
+            )
+            .bind(fid).bind(format!("u{fid}")).bind(if fid == 1 { 500i64 } else { 0i64 }).bind(fid)
+            .execute(&state.pool).await.unwrap();
+        }
+        let mut db_conn = state.pool.acquire().await.unwrap();
+        crate::db::wars::declare(&mut db_conn, season_id, 1, 2, "2026").await.unwrap();
+        drop(db_conn);
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 931,
+                war_declare_prob: 0.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 0.0,
+                alliance_prob: 0.0,
+                alliance_join_prob: 0.0,
+                alliance_leave_prob: 0.0,
+                alliance_manage_prob: 0.0,
+                protectorate_prob: 0.0,
+                protectorate_release_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 10,
+                step_budget_ms: 1000,
+                ..Default::default()
+            },
+        );
+        {
+            let mut rt = state.debug_bot.lock();
+            rt.personalities.insert(1, profile::BotPersonality::Defensive);
+            rt.personalities.insert(2, profile::BotPersonality::Aggressive);
+        }
+
+        let rep = run_step(&state).await.expect("tactical step should succeed");
+        assert!(rep.tactics.frontline_reinforces >= 1);
+        assert!(rep.tactics.port_captures >= 1);
+
+        // 前線補強された (7, 1) は層が増え、元の塗り主 99 を維持する
+        {
+            let board_guard = state.board.read();
+            assert!(board_guard.cells[w + 7].layers >= 2);
+            assert_eq!(board_guard.painter_at(7, 1), 99);
+            // 奪取された (8, 1) は塗り主が実行者 1 に更新される
+            assert_eq!(board_guard.cells[w + 8].faction_id, 1);
+            assert_eq!(board_guard.painter_at(8, 1), 1);
+        }
+        // 実行者 1 の AP が消費されている
+        let ap_after: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
+            .fetch_one(&state.pool).await.unwrap();
+        assert!(ap_after < 500);
+        // DB 上の塗り主チャンクからも元の塗り主 99 と奪取後 1 が維持される
+        let mut reloaded = Board::from_terrain(w, h, &terrain);
+        let painter_rows: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+            "SELECT chunk_id, data FROM cell_painter_chunks WHERE season_id = ?",
+        )
+        .bind(season_id)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        for (cid, data) in painter_rows {
+            reloaded.load_painter_chunk_bytes(cid as usize, &data).unwrap();
+        }
+        assert_eq!(reloaded.painter_at(7, 1), 99);
+        assert_eq!(reloaded.painter_at(8, 1), 1);
+    }
+
+    #[tokio::test]
+    async fn debug_bot_aggressive_switches_target_rect_to_new_protectorate_enemy() {
+        let pool = db::init_memory_db().await.unwrap();
+        let mut cfg = Config::from_env();
+        cfg.dev_mode = true;
+        cfg.static_dir = PathBuf::new();
+
+        let w = 100usize;
+        let h = 100usize;
+        let mut board = Board::from_terrain(w, h, &vec![1u8; w * h]);
+        // 勢力1 (宗主・Aggressive): x=1..20, y=1..20, 中核(5,5)
+        for y in 1..20 {
+            for x in 1..20 {
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = 1;
+                c.color_id = 1;
+            }
+        }
+        board.cells[5 * w + 5].set_core(true);
+        // 勢力2 (保護国): x=1..20, y=20..35, 中核(19, 25)
+        for y in 20..35 {
+            for x in 1..20 {
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = 2;
+                c.color_id = 2;
+            }
+        }
+        board.cells[25 * w + 19].set_core(true);
+        // 旧敵勢力3: x=20..35, y=1..15, 中核(30, 8)
+        for y in 1..15 {
+            for x in 20..35 {
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = 3;
+                c.color_id = 3;
+            }
+        }
+        board.cells[8 * w + 30].set_core(true);
+        // 新敵勢力4: x=20..40, y=20..40, 中核(35, 35)（最初は保護国中核に隣接させない）
+        for y in 20..40 {
+            for x in 20..40 {
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = 4;
+                c.color_id = 4;
+            }
+        }
+        board.cells[35 * w + 35].set_core(true);
+        // 保護国中核 (19, 25) の東隣 (20, 25) は中立にしておく
+        board.cells[25 * w + 20].faction_id = 0;
+        board.cells[25 * w + 20].color_id = 0;
+
+        let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+        let season_id = state.current_season_id();
+        for (fid, name) in [(1i64, "宗主A"), (2, "保護B"), (3, "旧敵C"), (4, "新敵D")] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, '2026')",
+            )
+            .bind(fid).bind(season_id).bind(name).bind(fid).bind(fid)
+            .execute(&state.pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', 100, ?, 1, '2026')",
+            )
+            .bind(fid).bind(format!("u{fid}")).bind(fid)
+            .execute(&state.pool).await.unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO protectorates (season_id, suzerain_faction_id, protectorate_faction_id, created_at)
+             VALUES (?, 1, 2, '2026')",
+        )
+        .bind(season_id).execute(&state.pool).await.unwrap();
+        let mut db_conn = state.pool.acquire().await.unwrap();
+        for (a, b) in [(1i64, 3i64), (1, 4), (2, 4)] {
+            crate::db::wars::declare(&mut db_conn, season_id, a, b, "2026").await.unwrap();
+        }
+        drop(db_conn);
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 932,
+                war_declare_prob: 0.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 0.0,
+                alliance_prob: 0.0,
+                alliance_join_prob: 0.0,
+                alliance_leave_prob: 0.0,
+                alliance_manage_prob: 0.0,
+                protectorate_prob: 0.0,
+                protectorate_release_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 0,
+                ..Default::default()
+            },
+        );
+        {
+            let mut rt = state.debug_bot.lock();
+            rt.personalities.insert(1, profile::BotPersonality::Aggressive);
+        }
+
+        // 1ステップ目: 領土が少ない旧敵3の中核 (30, 8) 周辺矩形を targeted に設定
+        let rep1 = run_step(&state).await.expect("step 1");
+        assert!(rep1.strategy.strategy_updates >= 1);
+        let t1: String = sqlx::query_scalar("SELECT auto_paint_targets FROM users WHERE id = 1")
+            .fetch_one(&state.pool).await.unwrap();
+        assert!(t1.contains("\"x1\":27") && t1.contains("\"y1\":5"), "targets1={t1}");
+
+        // 2ステップ目: 新敵4が保護国中核 (19, 25) に隣接すると、目標矩形が (35, 35) 周辺へ切り替わる
+        {
+            let mut guard = state.board.write();
+            guard.cells[25 * w + 20].faction_id = 4;
+            guard.cells[25 * w + 20].color_id = 4;
+        }
+        let rep2 = run_step(&state).await.expect("step 2");
+        assert!(rep2.strategy.strategy_updates >= 1);
+        let t2: String = sqlx::query_scalar("SELECT auto_paint_targets FROM users WHERE id = 1")
+            .fetch_one(&state.pool).await.unwrap();
+        assert!(t2.contains("\"x1\":32") && t2.contains("\"y1\":32"), "targets2={t2}");
+
+        // 3ステップ目: 同条件での再実行は無更新
+        let rep3 = run_step(&state).await.expect("step 3");
+        assert_eq!(rep3.strategy.strategy_updates, 0);
+    }
 }

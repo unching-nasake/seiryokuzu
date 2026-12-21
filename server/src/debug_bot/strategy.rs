@@ -409,6 +409,7 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
                      auto_paint_reserve_ap = 0
                  WHERE id = ?
                    AND (auto_paint_mode != ?
+                        OR auto_paint_targets != ?
                         OR auto_paint_strategy != ?
                         OR auto_paint_strategy_faction_id != ?
                         OR auto_paint_ap_mode != 'ratio')",
@@ -419,6 +420,7 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
             .bind(strategy_fid)
             .bind(uid)
             .bind(mode)
+            .bind(&targets)
             .bind(strategy)
             .bind(strategy_fid)
             .execute(&mut *tx)

@@ -572,7 +572,9 @@ pub(crate) async fn run_tactical_step(
             }
 
             plan.cell_diffs.push((cand.x as u16, cand.y as u16, next_cell));
-            plan.painter_diffs.push((cand.x as u16, cand.y as u16, uid_u32));
+            if Board::should_update_painter(eval.kind) {
+                plan.painter_diffs.push((cand.x as u16, cand.y as u16, uid_u32));
+            }
             plan.report.actions_applied += 1;
             match cand.reason {
                 TacticalReason::CoreDefense => plan.report.core_defenses += 1,
