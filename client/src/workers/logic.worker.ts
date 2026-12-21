@@ -14,7 +14,12 @@ import {
   isCellEncircled,
   pruneEncirclementTicksOnCellBytes,
 } from '../shared/encirclement';
-import { AllianceSupport, SeaSupplySupport, supportedDistance } from '../shared/diplomacy';
+import {
+  AllianceSupport,
+  nonAggressionBlockReason,
+  SeaSupplySupport,
+  supportedDistance,
+} from '../shared/diplomacy';
 import { computeFactionLabelAnchors } from '../shared/factionLabels';
 
 let cachedInspectWarPairsKey = '';
@@ -613,7 +618,7 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
         canExecute = true;
       }
     } else if ((msg.support?.members ?? msg.support?.allies[0])?.includes(snap.factionId)) {
-      blockedReason = '同盟国は攻撃できません';
+      blockedReason = nonAggressionBlockReason(msg.support, snap.factionId);
     } else if (
       !warFactionIds.includes(snap.factionId) &&
       (() => {

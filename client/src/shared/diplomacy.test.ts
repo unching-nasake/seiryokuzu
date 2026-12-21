@@ -5,6 +5,7 @@ import {
   computeProtectorateApImpact,
   groupWarsByCampaignId,
   hasJoinInvitation,
+  nonAggressionBlockReason,
   resolveSeaSupplySupport,
   resolveSupport,
   warCount,
@@ -575,6 +576,33 @@ describe('protectorate diplomacy helpers', () => {
     const protOff = resolveSupport(diplomacy, 2, false);
     expect(protOff?.allies[0]).toEqual([]);
     expect(protOff?.members).toEqual([1, 3]);
+    expect(nonAggressionBlockReason(protOn, 3)).toBe('同盟国の保護国・宗主国の同盟国は攻撃できません');
+    expect(nonAggressionBlockReason(protOn, 1)).toBe('同盟国・保護関係にある勢力は攻撃できません');
+    expect(nonAggressionBlockReason(protOff, 3)).toBe('同盟国・保護関係にある勢力は攻撃できません');
+  });
+
+  it('buildDeclareWarScope と warWarning が間接不可侵（同盟A・Bの保護国P・Q対立）でBを除外する', () => {
+    const baseDiplomacy = {
+      alliances: [{ id: 10, name: '宗主同盟', color_id: 3, members: [1, 2] }],
+      protectorates: [
+        { id: 1, suzerain_faction_id: 1, protectorate_faction_id: 3, created_at: '' },
+        { id: 2, suzerain_faction_id: 2, protectorate_faction_id: 4, created_at: '' },
+      ],
+      wars: [],
+      ceasefire_proposals: [],
+      truces: [] as { faction_a: number; faction_b: number; remaining_ticks: number; started_at: string }[],
+    };
+    const factions = new Map([
+      [1, { id: 1, name: '宗主A', color_id: 1, leader_user_id: 1, leader_name: 'u1', initial_core_used: 0, territory_count: 10, core_count: 1, member_count: 1 }],
+      [2, { id: 2, name: '宗主B', color_id: 2, leader_user_id: 2, leader_name: 'u2', initial_core_used: 0, territory_count: 10, core_count: 1, member_count: 1 }],
+      [3, { id: 3, name: '保護P', color_id: 3, leader_user_id: 3, leader_name: 'u3', initial_core_used: 0, territory_count: 10, core_count: 1, member_count: 1 }],
+      [4, { id: 4, name: '保護Q', color_id: 4, leader_user_id: 4, leader_name: 'u4', initial_core_used: 0, territory_count: 10, core_count: 1, member_count: 1 }],
+    ]);
+    for (const truces of [[], [{ faction_a: 2, faction_b: 3, remaining_ticks: 5, started_at: '' }]]) {
+      const diplomacy = { ...baseDiplomacy, truces };
+      expect(buildDeclareWarScope(diplomacy, 3, [4])).toEqual({ immediate: [4], waiting: [] });
+      expect(warWarning(diplomacy, 3, [4], factions)).toBe('');
+    }
   });
 
   it('hasJoinInvitation が防衛側の宗主国同盟国（未参戦）を任意参戦可能と判定する', () => {

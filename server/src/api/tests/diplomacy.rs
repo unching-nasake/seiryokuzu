@@ -6593,3 +6593,156 @@ async fn sibling_protectorates_war_keeps_suzerain_out_while_unrelated_attack_def
     .unwrap();
     assert_eq!(ind_wars, vec![(1, 2)]);
 }
+
+#[tokio::test]
+async fn indirect_non_aggression_excludes_allied_suzerain_from_auto_defense_wait_resume_and_notices() {
+    for with_truce in [false, true] {
+        let pool = init_memory_db().await.unwrap();
+        let now = crate::db::now_rfc3339();
+        let mut uids = [0i64; 5];
+        for (fid, name, prot_ticks) in [
+            (1i64, "宗主A", 0i64),
+            (2i64, "宗主B", 5i64),
+            (3i64, "保護P", 0i64),
+            (4i64, "保護Q", 0i64),
+        ] {
+            let uid = insert_test_user(
+                &pool,
+                &format!("ind_{with_truce}_{fid}"),
+                &format!("tok_ind_{with_truce}_{fid}"),
+            )
+            .await;
+            uids[fid as usize] = uid;
+            sqlx::query(
+                "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,territory_count,core_count,is_extinct,ever_had_territory,protection_remaining_ticks,created_at)
+                 VALUES(?,1,?,?,?,1,1,0,1,?,?)",
+            )
+            .bind(fid)
+            .bind(name)
+            .bind(fid)
+            .bind(uid)
+            .bind(prot_ticks)
+            .bind(&now)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE users SET faction_id=? WHERE id=?")
+                .bind(fid)
+                .bind(uid)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO faction_members(faction_id,user_id,joined_at) VALUES(?,?,?)")
+                .bind(fid)
+                .bind(uid)
+                .bind(&now)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let aid: i64 = sqlx::query_scalar(
+            "INSERT INTO alliances(season_id,name,color_id) VALUES(1,'宗主同盟',10) RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,?,1,1),(1,?,2,0)",
+        )
+        .bind(aid)
+        .bind(aid)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at)
+             VALUES(1,1,3,?1),(1,2,4,?1)",
+        )
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        if with_truce {
+            sqlx::query(
+                "INSERT INTO diplomacy_truces(season_id,faction_a,faction_b,remaining_ticks,started_at)
+                 VALUES(1,2,3,3,?)",
+            )
+            .bind(&now)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let mut tx = crate::db::begin_immediate(&pool).await.unwrap();
+        let (imm, wait) = crate::db::wars::preview_declare_opponents(&mut tx, 1, 3, 4)
+            .await
+            .unwrap();
+        assert_eq!(imm, vec![4], "with_truce={with_truce}: P->Q宣戦確認に間接不可侵のBを含めない");
+        assert!(wait.is_empty(), "with_truce={with_truce}: 待機にもBを含めない");
+        let war_id = crate::db::wars::declare_at_tick(&mut tx, 1, 3, 4, &now, 1)
+            .await
+            .unwrap();
+        let recipients =
+            crate::db::wars::declaration_recipients(&mut tx, war_id, uids[3], 3, 4)
+                .await
+                .unwrap();
+        tx.commit().await.unwrap();
+
+        let wars: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT faction_a, faction_b FROM diplomacy_wars WHERE season_id=1 AND war_id=? ORDER BY faction_a, faction_b",
+        )
+        .bind(war_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(wars, vec![(3, 4)], "with_truce={with_truce}: P-Qだけ開戦すること");
+
+        let wait_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM war_wait WHERE war_id=?")
+            .bind(war_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(wait_cnt, 0);
+
+        let b_in_members: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM war_members WHERE war_id=? AND fid IN (1, 2))",
+        )
+        .bind(war_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!b_in_members, "with_truce={with_truce}: BおよびBの同盟国Aは参戦名簿に入らない");
+        assert_eq!(recipients.defender_suzerain, None);
+        assert!(recipients.defender_suzerain_allies.is_empty());
+
+        let b_prot: i64 =
+            sqlx::query_scalar("SELECT protection_remaining_ticks FROM factions WHERE id=2")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(b_prot, 5, "with_truce={with_truce}: 不参加のBの設立保護は解除されない");
+
+        // 待機満了(resume_at_tick)でも間接不可侵ペア(B=2, P=3)は開戦させない
+        let mut tx = crate::db::begin_immediate(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT OR IGNORE INTO war_members(war_id,fid,name,seat,attacking,joined,protectorate_id)
+             SELECT ?, f.id, f.name, NULL, 0, 1, p.id FROM factions f
+             JOIN protectorates p ON p.season_id=1 AND p.suzerain_faction_id=f.id AND p.protectorate_faction_id=4
+             WHERE f.id=2",
+        )
+        .bind(war_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO war_wait(war_id,attacker,defender) VALUES(?,3,2)")
+            .bind(war_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let resumed = crate::db::wars::resume_at_tick(&mut tx, 1, 2, 3, 2)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert!(!resumed, "with_truce={with_truce}: 間接不可侵ペアは待機満了でも開戦しない");
+    }
+}

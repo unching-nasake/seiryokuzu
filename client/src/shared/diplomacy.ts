@@ -134,6 +134,24 @@ export function isBlockedByProtectorateAlliance(
   return check(a, b) || check(b, a);
 }
 
+export function isProtectorateNonAggression(
+  d: Pick<DiplomacyState, 'protectorates' | 'alliances'> | undefined,
+  a: number,
+  b: number
+): boolean {
+  return isProtectorateRelation(d, a, b) || isBlockedByProtectorateAlliance(d, a, b);
+}
+
+export function nonAggressionBlockReason(
+  support: AllianceSupport | undefined,
+  targetFactionId: number
+): string {
+  if (support?.allies[0]?.length && !support.allies[0].includes(targetFactionId)) {
+    return '同盟国の保護国・宗主国の同盟国は攻撃できません';
+  }
+  return '同盟国・保護関係にある勢力は攻撃できません';
+}
+
 export function incomingProtectorateProposals(d: DiplomacyState, fid: number) {
   if (!fid || !d.protectorate_proposals?.length) return [];
   return d.protectorate_proposals.filter(
@@ -617,14 +635,14 @@ export function buildDeclareWarScope(
     const alliance = d.alliances?.find(a => a.members.includes(target));
     if (alliance && !alliance.members.includes(fid)) {
       for (const m of alliance.members) {
-        if (atWar.has(m) || isProtectorateRelation(d, fid, m)) continue;
+        if (atWar.has(m) || isProtectorateNonAggression(d, fid, m)) continue;
         if (inTruce.has(m)) waiting.add(m);
         else immediate.add(m);
       }
     } else {
       immediate.add(target);
       const suzerain = getSuzerainId(d, target);
-      if (suzerain && suzerain !== fid && !atWar.has(suzerain) && !isProtectorateRelation(d, fid, suzerain)) {
+      if (suzerain && suzerain !== fid && !atWar.has(suzerain) && !isProtectorateNonAggression(d, fid, suzerain)) {
         if (inTruce.has(suzerain)) waiting.add(suzerain);
         else immediate.add(suzerain);
       }
@@ -648,8 +666,8 @@ export function warWarning(d: DiplomacyState, fid: number, targets: number[], fa
       if (a.members.length > 1) lines.push(`侵略側「${a.name}」の他の加盟国は任意参戦です。`);
     } else if (a.members.some(id => ids.has(id))) {
       // 既存の交戦ペアは元の戦役に残り、今回の一括停戦の対象にもならない。
-      const immediate = a.members.filter(id => !inTruce.has(id) && !atWar.has(id));
-      const waiting = a.members.filter(id => inTruce.has(id) && !atWar.has(id));
+      const immediate = a.members.filter(id => !inTruce.has(id) && !atWar.has(id) && !isProtectorateNonAggression(d, fid, id));
+      const waiting = a.members.filter(id => inTruce.has(id) && !atWar.has(id) && !isProtectorateNonAggression(d, fid, id));
       const ongoing = a.members.filter(id => atWar.has(id));
       lines.push(`防衛側「${a.name}」は ${names(immediate)} が参戦します。`);
       if (waiting.length) lines.push(`停戦満了後に参戦予定　${names(waiting)}。`);
@@ -658,7 +676,7 @@ export function warWarning(d: DiplomacyState, fid: number, targets: number[], fa
   }
   for (const targetId of ids) {
     const suzerainId = getSuzerainId(d, targetId);
-    if (!suzerainId || suzerainId === fid || isProtectorateRelation(d, fid, suzerainId)) continue;
+    if (!suzerainId || suzerainId === fid || isProtectorateNonAggression(d, fid, suzerainId)) continue;
     const tName = factions.get(targetId)?.name ?? '#' + targetId;
     const sName = factions.get(suzerainId)?.name ?? '#' + suzerainId;
     if (atWar.has(suzerainId)) {
