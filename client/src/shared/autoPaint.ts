@@ -1,3 +1,58 @@
-export * from './autoPaint/draft';
-export * from './autoPaint/geometry';
-export * from './autoPaint/capture';
+export {
+  MAX_AUTO_PAINT_RECTS,
+  MAX_AUTO_PAINT_CELLS,
+  MAX_AUTO_PAINT_TOTAL_CELLS,
+  AUTO_PAINT_PCT_STEPS,
+  MAX_AUTO_PAINT_RESERVE_AP,
+  normalizeAutoPaintPct,
+  getAutoPaintPctLabel,
+  normalizeAutoPaintReserveAp,
+  formatAutoPaintApSummary,
+  AUTO_PAINT_CAPTURE_NORMAL_MIN_RECT_AREA,
+  resolveAutoPaintStrategy,
+  calcAutoPaintRectArea,
+  calcAutoPaintRectsArea,
+  calcProjectedUpsertRectsArea,
+  calcProjectedTransformedRectsArea,
+  cloneAutoPaintTargets,
+  buildAutoPaintDraftFromUser,
+  applyAutoPaintSyncToUser,
+  areAutoPaintTargetsEqual,
+  resumeAutoPaintDraft,
+  areAutoPaintDraftsEqual,
+} from './autoPaint/draft';
+export type {
+  AutoPaintEditTool,
+  AutoPaintRectHandle,
+  AutoPaintCaptureColorMode,
+  AutoPaintCaptureMergeMode,
+  AutoPaintCaptureSelectMode,
+  AutoPaintCaptureLimitReason,
+  CaptureAutoPaintTargetsResult,
+  RawOwnedRectScan,
+  RawOwnedClusterScan,
+  OwnedColorGridSnapshot,
+  CaptureAutoPaintTargetsFromSnapshotParams,
+  AutoPaintTargetsSummary,
+} from './autoPaint/draft';
+export {
+  rasterizeLine,
+  findTopAutoPaintRectAt,
+  eraseAutoPaintTargetAt,
+  reorderAutoPaintRect,
+  upsertAutoPaintRect,
+  pushAutoPaintUndo,
+  summarizeAutoPaintTargets,
+  autoPaintTargetsIntersectDirtyRects,
+  countOwnedCellsInRect,
+} from './autoPaint/geometry';
+export type {
+  DirtyBoardRect,
+} from './autoPaint/geometry';
+export {
+  scanOwnedColorsInRect,
+  trimOwnedColorGrid,
+  scanOwnedClusterCells,
+  buildOwnedColorGridFromClusterScan,
+  captureAutoPaintTargetsFromSnapshot,
+} from './autoPaint/capture';
