@@ -7343,3 +7343,129 @@ async fn legal_alliance_switch_through_api_and_real_tick_truce_expiry() {
     let other = run_case(false).await;
     assert_eq!(other, (true, 0, 0, true), "無関係同盟へ移籍した対照ではA-S戦成立・待機解消・保護解除・A-H戦維持");
 }
+
+#[tokio::test]
+async fn joint_ceasefire_closes_stale_defender_invite_while_keeping_exited_suzerain_war() {
+    let pool = init_memory_db().await.unwrap();
+    let now = crate::db::now_rfc3339();
+    for (fid, name) in [
+        (1i64, "攻撃A"),
+        (2i64, "保護P"),
+        (3i64, "脱退宗主S"),
+        (4i64, "防衛同盟T"),
+        (5i64, "未参戦同盟U"),
+        (6i64, "別戦役敵B"),
+        (7i64, "別戦役同盟C"),
+    ] {
+        sqlx::query(
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,territory_count,core_count,is_extinct,ever_had_territory,created_at)
+             VALUES(?,1,?,?,0,1,1,0,1,?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(fid)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let aid_def: i64 = sqlx::query_scalar("INSERT INTO alliances(season_id,name,color_id) VALUES(1,'防衛同盟',10) RETURNING id")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,?,3,1),(1,?,4,0),(1,?,5,0)")
+        .bind(aid_def)
+        .bind(aid_def)
+        .bind(aid_def)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let aid_other: i64 = sqlx::query_scalar("INSERT INTO alliances(season_id,name,color_id) VALUES(1,'別同盟',11) RETURNING id")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,?,6,1),(1,?,7,0)")
+        .bind(aid_other)
+        .bind(aid_other)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,3,2,?)")
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 戦役1: A(1) -> P(2)、S(3)自動参戦、T(4)防衛参戦、U(5)未参戦招待
+    let mut tx = crate::db::begin_immediate(&pool).await.unwrap();
+    let war_id = crate::db::wars::declare_at_tick(&mut tx, 1, 1, 2, &now, 1)
+        .await
+        .unwrap();
+    assert!(crate::db::wars::join_invited(&mut tx, 1, war_id, 4, &now).await.unwrap());
+    // 別戦役2: 対象外の確認用（declare_at_tick で C(7) が未参戦招待済み）
+    let war_other = crate::db::wars::declare_at_tick(&mut tx, 1, 6, 2, &now, 1)
+        .await
+        .unwrap();
+    // 戦績を記録
+    sqlx::query("UPDATE diplomacy_wars SET faction_a_captures=3, faction_b_captures=2 WHERE war_id=? AND faction_a=1 AND faction_b=3")
+        .bind(war_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    // A-P を個別停戦、S(3) が防衛同盟を脱退（A-S と A-T が残る）
+    sqlx::query("DELETE FROM diplomacy_wars WHERE war_id=? AND faction_a=1 AND faction_b=2")
+        .bind(war_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM alliance_members WHERE season_id=1 AND faction_id=3")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    // 発効前: U(5) には招待がある
+    assert!(crate::db::wars::has_invitation(&pool, 1, 5, Some(war_id), None).await.unwrap());
+
+    // T 側の一括停戦を発効させる
+    let mut tx = crate::db::begin_immediate(&pool).await.unwrap();
+    let ended = crate::db::ceasefires::end_joint_at_tick(&mut tx, 1, war_id, 5, &now, 2)
+        .await
+        .unwrap();
+    assert!(ended);
+    tx.commit().await.unwrap();
+
+    // A-S と戦績は保持され、A-T は終了、U(5) の旧招待は失効、別戦役 C(7) の招待は維持
+    let as_stats: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT faction_a_captures, faction_b_captures FROM diplomacy_wars WHERE war_id=? AND faction_a=1 AND faction_b=3",
+    )
+    .bind(war_id)
+    .fetch_optional(&pool)
+    .await
+    .unwrap();
+    assert_eq!(as_stats, Some((3, 2)), "A-S戦と戦績が保持されること");
+    let at_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM diplomacy_wars WHERE war_id=? AND faction_a=1 AND faction_b=4)",
+    )
+    .bind(war_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!at_exists, "A-T戦は一括停戦で終了すること");
+    assert!(
+        !crate::db::wars::has_invitation(&pool, 1, 5, Some(war_id), None).await.unwrap(),
+        "停戦した同盟の未参戦国U(5)の招待・API参戦資格が失効すること"
+    );
+    let u_in_members: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM war_members WHERE war_id=? AND fid=5)",
+    )
+    .bind(war_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!u_in_members, "U(5)の古い招待行が削除されること");
+    assert!(
+        crate::db::wars::has_invitation(&pool, 1, 7, Some(war_other), None).await.unwrap(),
+        "別戦役の正当な招待には影響しないこと"
+    );
+}
