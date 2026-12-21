@@ -550,6 +550,33 @@ describe('protectorate diplomacy helpers', () => {
     expect(buildDeclareWarScope(diplomacy, 4, [5])).toEqual({ immediate: [1, 5], waiting: [] });
   });
 
+  it('resolveSupport が間接不可侵を支援元 allies[0] とは別に members へ保持し、支援OFFでも維持する', () => {
+    const diplomacy = {
+      alliances: [{ id: 10, name: '宗主同盟', color_id: 3, members: [1, 3] }],
+      protectorates: [{ id: 1, suzerain_faction_id: 1, protectorate_faction_id: 2, created_at: '' }],
+      wars: [],
+      ceasefire_proposals: [],
+      truces: [],
+    };
+    // 同盟国(3)から見て: 支援元は宗主国(1)のみ、不可侵対象は宗主国(1)と保護国(2)、第三国(4)は含めない
+    const allyOn = resolveSupport(diplomacy, 3, true);
+    expect(allyOn?.allies[0]).toEqual([1]);
+    expect(allyOn?.members).toEqual([1, 2]);
+    expect(allyOn?.members).not.toContain(4);
+    const allyOff = resolveSupport(diplomacy, 3, false);
+    expect(allyOff?.allies[0]).toEqual([]);
+    expect(allyOff?.members).toEqual([1, 2]);
+
+    // 保護国(2)から見て: 支援元は宗主国(1)のみ、不可侵対象は宗主国(1)と同盟国(3)、第三国(4)は含めない
+    const protOn = resolveSupport(diplomacy, 2, true);
+    expect(protOn?.allies[0]).toEqual([1]);
+    expect(protOn?.members).toEqual([1, 3]);
+    expect(protOn?.members).not.toContain(4);
+    const protOff = resolveSupport(diplomacy, 2, false);
+    expect(protOff?.allies[0]).toEqual([]);
+    expect(protOff?.members).toEqual([1, 3]);
+  });
+
   it('hasJoinInvitation が防衛側の宗主国同盟国（未参戦）を任意参戦可能と判定する', () => {
     const campaign = {
       id: 50,

@@ -78,6 +78,7 @@ export function resolveStableTrucePartnerSet(
 export interface AllianceSupport {
   // 0 は空き地。自勢力を除いた支援元のみを保持する。
   allies: Record<number, number[]>;
+  // 攻撃禁止（不可侵）対象ID。間接不可侵（同盟国の保護国・宗主国の同盟国）も含む。
   members?: number[];
   invitations: number[];
 }
@@ -385,8 +386,8 @@ const supportCache = new WeakMap<DiplomacyState, { fid: number; result: Alliance
 export function resolveSupport(d: DiplomacyState, fid: number, enabled = true): AllianceSupport | undefined {
   if (!enabled) {
     const support = resolveSupport(d, fid);
-    // 支援を切っても同盟国・保護国関係への攻撃禁止と参戦要請は維持する。
-    return support && { allies: { 0: [] }, members: support.allies[0], invitations: support.invitations };
+    // 支援を切っても同盟国・保護国関係（間接不可侵を含む）への攻撃禁止と参戦要請は維持する。
+    return support && { allies: { 0: [] }, members: support.members ?? support.allies[0], invitations: support.invitations };
   }
   const cached = supportCache.get(d);
   if (cached?.fid === fid) return cached.result;
@@ -405,7 +406,24 @@ export function resolveSupport(d: DiplomacyState, fid: number, enabled = true): 
   if (suzerainId !== null) neutralSet.add(suzerainId);
   for (const id of protectorateIds) neutralSet.add(id);
 
-  // 同盟国の保護国・宗主国の同盟国への攻撃禁止も members に含めるため別セットで管理しない場合は allies[0] は支援元のみ
+  // 間接不可侵（同盟国の保護国・宗主国の同盟国）は支援元 allies[0] とは別に members で管理する。
+  const nonAggressionSet = new Set<number>(neutralSet);
+  if (alliance && d.protectorates?.length) {
+    for (const memberId of alliance.members) {
+      for (const id of getProtectorateIds(d, memberId)) {
+        if (id !== fid) nonAggressionSet.add(id);
+      }
+    }
+  }
+  if (suzerainId !== null && d.alliances?.length) {
+    const suzAlliance = d.alliances.find(a => a.members.includes(suzerainId));
+    if (suzAlliance) {
+      for (const id of suzAlliance.members) {
+        if (id !== fid) nonAggressionSet.add(id);
+      }
+    }
+  }
+  const members = nonAggressionSet.size > neutralSet.size ? Array.from(nonAggressionSet) : undefined;
   const allies: Record<number, number[]> = { 0: Array.from(neutralSet) };
   const invitations: number[] = [];
   const wars = new Map<number, WarEntry[]>();
@@ -486,7 +504,7 @@ export function resolveSupport(d: DiplomacyState, fid: number, enabled = true): 
       }
     }
   }
-  const result = { allies, invitations };
+  const result: AllianceSupport = members ? { allies, members, invitations } : { allies, invitations };
   supportCache.set(d, { fid, result });
   return result;
 }
