@@ -3276,3 +3276,151 @@ async fn admin_update_point_unit_and_max_development_and_grant_cd_clamps() {
     }
     assert!(saw_dev_clamp, "max_development クランプ時に OP_SERVER_DEV_DIFF が配信されること");
 }
+
+#[tokio::test]
+async fn legacy_full_saves_preserve_omitted_ap_distribution_fields_and_allow_explicit_reset() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("INSERT INTO admin_sessions (token, admin_id, created_at, expires_at_unix) VALUES (?, 'admin', ?, ?)")
+        .bind(crate::auth::hash_session_token("dist_preserve_tok"))
+        .bind(&now)
+        .bind(Utc::now().timestamp() + 3600)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let mut admin_headers = HeaderMap::new();
+    admin_headers.insert("x-admin-token", HeaderValue::from_static("dist_preserve_tok"));
+    let addr: SocketAddr = "127.0.0.1:20099".parse().unwrap();
+
+    // 1. まず 25,000 PT / 40 Tick を明示保存する
+    let mut initial = state.current_game_rules();
+    initial.point_ap_distribution_cost = 25_000;
+    initial.point_ap_distribution_ticks = 40;
+    let init_resp = admin_update_rules_config(
+        ConnectInfo(addr),
+        State(state.clone()),
+        admin_headers.clone(),
+        Json(initial),
+    )
+    .await;
+    assert_eq!(init_resp.status(), StatusCode::OK);
+    assert_eq!(state.current_game_rules().point_ap_distribution_cost, 25_000);
+    assert_eq!(state.current_game_rules().point_ap_distribution_ticks, 40);
+
+    let full_rules_without_dist = |rules: &crate::board::GameRulesConfig, note_layer: u8| {
+        let mut v = serde_json::to_value(rules).unwrap();
+        let obj = v.as_object_mut().unwrap();
+        obj.remove("point_ap_distribution_cost");
+        obj.remove("point_ap_distribution_ticks");
+        obj.insert("max_layers".into(), serde_json::json!(note_layer));
+        v
+    };
+
+    // 2. ルール単独保存: 両項目省略で無関係項目変更 → 25,000 / 40 を保持
+    let r_single_omit = admin_update_rules_config_http_route(
+        ConnectInfo(addr),
+        State(state.clone()),
+        admin_headers.clone(),
+        Json(full_rules_without_dist(&state.current_game_rules(), 7)),
+    )
+    .await;
+    assert_eq!(r_single_omit.status(), StatusCode::OK);
+    assert_eq!(state.current_game_rules().max_layers, 7);
+    assert_eq!(state.current_game_rules().point_ap_distribution_cost, 25_000);
+    assert_eq!(state.current_game_rules().point_ap_distribution_ticks, 40);
+
+    // 3. 一括保存: 両項目省略で無関係項目変更 → 25,000 / 40 を保持
+    let r_all_omit = admin_update_all_config_http_route(
+        ConnectInfo(addr),
+        State(state.clone()),
+        admin_headers.clone(),
+        Json(serde_json::json!({
+            "ap_config": state.current_ap_config(),
+            "cost_config": state.current_cost_config(),
+            "game_rules": full_rules_without_dist(&state.current_game_rules(), 8),
+        })),
+    )
+    .await;
+    assert_eq!(r_all_omit.status(), StatusCode::OK);
+    assert_eq!(state.current_game_rules().max_layers, 8);
+    assert_eq!(state.current_game_rules().point_ap_distribution_cost, 25_000);
+    assert_eq!(state.current_game_rules().point_ap_distribution_ticks, 40);
+
+    // 4. ルール単独保存: cost 省略 + ticks のみ明示 60 → cost は 25,000 維持、ticks は 60
+    let mut partial_ticks = full_rules_without_dist(&state.current_game_rules(), 8);
+    partial_ticks
+        .as_object_mut()
+        .unwrap()
+        .insert("point_ap_distribution_ticks".into(), serde_json::json!(60));
+    let r_single_partial = admin_update_rules_config_http_route(
+        ConnectInfo(addr),
+        State(state.clone()),
+        admin_headers.clone(),
+        Json(partial_ticks),
+    )
+    .await;
+    assert_eq!(r_single_partial.status(), StatusCode::OK);
+    assert_eq!(state.current_game_rules().point_ap_distribution_cost, 25_000);
+    assert_eq!(state.current_game_rules().point_ap_distribution_ticks, 60);
+
+    // 5. 一括保存: ticks 省略 + cost のみ明示 30,000 → cost は 30,000、ticks は 60 維持
+    let mut partial_cost = full_rules_without_dist(&state.current_game_rules(), 8);
+    partial_cost
+        .as_object_mut()
+        .unwrap()
+        .insert("point_ap_distribution_cost".into(), serde_json::json!(30_000));
+    let r_all_partial = admin_update_all_config_http_route(
+        ConnectInfo(addr),
+        State(state.clone()),
+        admin_headers.clone(),
+        Json(serde_json::json!({
+            "ap_config": state.current_ap_config(),
+            "cost_config": state.current_cost_config(),
+            "game_rules": partial_cost,
+        })),
+    )
+    .await;
+    assert_eq!(r_all_partial.status(), StatusCode::OK);
+    assert_eq!(state.current_game_rules().point_ap_distribution_cost, 30_000);
+    assert_eq!(state.current_game_rules().point_ap_distribution_ticks, 60);
+
+    // 6. 明示的に既定値 (10,000 / 100) へ戻せること（両保存経路）
+    let mut reset_single = full_rules_without_dist(&state.current_game_rules(), 8);
+    reset_single
+        .as_object_mut()
+        .unwrap()
+        .insert("point_ap_distribution_cost".into(), serde_json::json!(10_000));
+    let r_reset_single = admin_update_rules_config_http_route(
+        ConnectInfo(addr),
+        State(state.clone()),
+        admin_headers.clone(),
+        Json(reset_single),
+    )
+    .await;
+    assert_eq!(r_reset_single.status(), StatusCode::OK);
+    assert_eq!(state.current_game_rules().point_ap_distribution_cost, 10_000);
+    assert_eq!(state.current_game_rules().point_ap_distribution_ticks, 60);
+
+    let mut reset_all = full_rules_without_dist(&state.current_game_rules(), 8);
+    reset_all
+        .as_object_mut()
+        .unwrap()
+        .insert("point_ap_distribution_ticks".into(), serde_json::json!(100));
+    let r_reset_all = admin_update_all_config_http_route(
+        ConnectInfo(addr),
+        State(state.clone()),
+        admin_headers,
+        Json(serde_json::json!({
+            "ap_config": state.current_ap_config(),
+            "cost_config": state.current_cost_config(),
+            "game_rules": reset_all,
+        })),
+    )
+    .await;
+    assert_eq!(r_reset_all.status(), StatusCode::OK);
+    assert_eq!(state.current_game_rules().point_ap_distribution_cost, 10_000);
+    assert_eq!(state.current_game_rules().point_ap_distribution_ticks, 100);
+}

@@ -11,7 +11,9 @@ mod diff_summary;
 mod patch;
 
 use all::parse_confirmed_timelapse_ids;
-pub use all::{admin_update_all_config, AdminUpdateAllConfigPayload};
+pub use all::{
+    admin_update_all_config, admin_update_all_config_http_route, AdminUpdateAllConfigPayload,
+};
 pub(crate) use all::admin_update_all_config_with_clock;
 pub use ap_cost::{
     admin_update_ap_config, admin_update_cost_config, admin_update_game_title,
@@ -20,7 +22,10 @@ pub use ap_cost::{
 };
 pub(in crate::api) use diff_summary::*;
 pub use patch::{AdminRulesConfigRequest, RulesPatchPayload};
-use patch::merge_rules_patch_with_conflict_check;
+use patch::{
+    merge_rules_patch_with_conflict_check, parse_admin_rules_request_value,
+    PreserveDistributionFields,
+};
 
 #[cfg(test)]
 pub(in crate::api) async fn apply_rules_config_change_at(
@@ -282,6 +287,34 @@ pub(super) async fn apply_confirmed_rules_change_with_clock(
     expected_timelapse_retention: Option<u32>,
     admin_session: Option<AdminSessionGuard>,
 ) -> Result<crate::board::GameRulesConfig, Response> {
+    apply_confirmed_rules_change_with_clock_and_preserve(
+        state,
+        request,
+        clock,
+        confirmed_ids,
+        explicit_max_ticks,
+        reset_max_ticks_auto,
+        preserve_timelapse_retention,
+        expected_timelapse_retention,
+        admin_session,
+        PreserveDistributionFields::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_confirmed_rules_change_with_clock_and_preserve(
+    state: &Arc<AppState>,
+    request: AdminRulesConfigRequest,
+    clock: impl Fn() -> chrono::DateTime<Utc> + Send + 'static,
+    confirmed_ids: Vec<i64>,
+    explicit_max_ticks: bool,
+    reset_max_ticks_auto: bool,
+    preserve_timelapse_retention: bool,
+    expected_timelapse_retention: Option<u32>,
+    admin_session: Option<AdminSessionGuard>,
+    preserve_dist: PreserveDistributionFields,
+) -> Result<crate::board::GameRulesConfig, Response> {
     let state = Arc::clone(state);
     super::run_uncancellable_result(async move {
     let _action_guard = state.action_mutex.lock().await;
@@ -290,7 +323,8 @@ pub(super) async fn apply_confirmed_rules_change_with_clock(
         AdminRulesConfigRequest::Patch(patch) => {
             merge_rules_patch_with_conflict_check(&cur_rules, &patch)?
         }
-        AdminRulesConfigRequest::Full(full) => {
+        AdminRulesConfigRequest::Full(mut full) => {
+            preserve_dist.apply(&mut full, &cur_rules);
             if let Err(msg) = full.validate() {
                 return Err(api_err(StatusCode::BAD_REQUEST, msg));
             }
@@ -669,11 +703,42 @@ pub(super) async fn apply_confirmed_rules_change_with_clock(
     .await
 }
 
+/// HTTP ルート用: 旧形式のルール全量保存で省略された AP 配布設定項目を現値保持する
+pub async fn admin_update_rules_config_http_route(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(raw): Json<serde_json::Value>,
+) -> Response {
+    let (request, preserve_dist) = match parse_admin_rules_request_value(raw) {
+        Ok(parsed) => parsed,
+        Err(resp) => return resp,
+    };
+    admin_update_rules_config_route_inner(addr, state, headers, request, preserve_dist).await
+}
+
 pub async fn admin_update_rules_config_route(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(request): Json<AdminRulesConfigRequest>,
+) -> Response {
+    admin_update_rules_config_route_inner(
+        addr,
+        state,
+        headers,
+        request,
+        PreserveDistributionFields::default(),
+    )
+    .await
+}
+
+async fn admin_update_rules_config_route_inner(
+    addr: SocketAddr,
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    request: AdminRulesConfigRequest,
+    preserve_dist: PreserveDistributionFields,
 ) -> Response {
     let ip = extract_client_ip_with_config(addr, &headers, &state.config);
     if let Err(r) = check_rate_limit(&state, &ip) {
@@ -709,7 +774,7 @@ pub async fn admin_update_rules_config_route(
             Some(parsed)
         }
     };
-    let payload = match apply_confirmed_rules_change_with_clock(
+    let payload = match apply_confirmed_rules_change_with_clock_and_preserve(
         &state,
         request,
         Utc::now,
@@ -719,6 +784,7 @@ pub async fn admin_update_rules_config_route(
         preserve_timelapse_retention,
         expected_timelapse_retention,
         Some(admin_session),
+        preserve_dist,
     ).await {
         Ok(saved) => saved,
         Err(resp) => return resp,

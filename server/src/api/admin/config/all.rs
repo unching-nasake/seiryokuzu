@@ -2,7 +2,7 @@
 
 use super::patch::{
     merge_ap_patch_with_conflict_check, merge_cost_patch_with_conflict_check,
-    merge_rules_patch_with_conflict_check,
+    merge_rules_patch_with_conflict_check, PreserveDistributionFields,
 };
 use super::*;
 
@@ -42,6 +42,38 @@ pub(super) fn parse_confirmed_timelapse_ids(headers: &HeaderMap) -> Result<Vec<i
     }
 }
 
+/// HTTP ルート用: 旧形式の `game_rules` 全量保存で省略された AP 配布設定項目を現値保持する
+pub async fn admin_update_all_config_http_route(
+    addr: ConnectInfo<SocketAddr>,
+    state: State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(raw): Json<serde_json::Value>,
+) -> Response {
+    let preserve = raw
+        .get("game_rules")
+        .and_then(|v| v.as_object())
+        .map(PreserveDistributionFields::from_rules_object)
+        .unwrap_or_default();
+    let payload: AdminUpdateAllConfigPayload = match serde_json::from_value(raw) {
+        Ok(p) => p,
+        Err(e) => {
+            return api_err(
+                StatusCode::BAD_REQUEST,
+                format!("設定データの形式が不正です: {e}"),
+            );
+        }
+    };
+    admin_update_all_config_with_clock_and_preserve(
+        addr,
+        state,
+        headers,
+        payload,
+        Utc::now,
+        preserve,
+    )
+    .await
+}
+
 /// AP・コスト・ルールの3設定を事前検証したうえで単一トランザクションで原子的に確定する
 pub async fn admin_update_all_config(
     addr: ConnectInfo<SocketAddr>,
@@ -53,11 +85,30 @@ pub async fn admin_update_all_config(
 }
 
 pub(crate) async fn admin_update_all_config_with_clock(
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    State(state): State<Arc<AppState>>,
+    addr: ConnectInfo<SocketAddr>,
+    state: State<Arc<AppState>>,
     headers: HeaderMap,
     Json(payload): Json<AdminUpdateAllConfigPayload>,
     clock: impl Fn() -> chrono::DateTime<Utc> + Send + 'static,
+) -> Response {
+    admin_update_all_config_with_clock_and_preserve(
+        addr,
+        state,
+        headers,
+        payload,
+        clock,
+        PreserveDistributionFields::default(),
+    )
+    .await
+}
+
+async fn admin_update_all_config_with_clock_and_preserve(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    payload: AdminUpdateAllConfigPayload,
+    clock: impl Fn() -> chrono::DateTime<Utc> + Send + 'static,
+    preserve_dist: PreserveDistributionFields,
 ) -> Response {
     let ip = extract_client_ip_with_config(addr, &headers, &state.config);
     if let Err(r) = check_rate_limit(&state, &ip) {
@@ -129,7 +180,14 @@ pub(crate) async fn admin_update_all_config_with_clock(
                 Ok(r) => r,
                 Err(resp) => return resp,
             },
-            None => payload.game_rules,
+            None => {
+                let mut full = payload.game_rules;
+                preserve_dist.apply(&mut full, &cur_rules);
+                if let Err(msg) = full.validate() {
+                    return api_err(StatusCode::BAD_REQUEST, msg);
+                }
+                full
+            }
         };
         if preserve_timelapse_retention {
             merged_rules.timelapse_retention = cur_rules.timelapse_retention;

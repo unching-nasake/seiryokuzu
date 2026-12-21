@@ -8,11 +8,60 @@ pub struct RulesPatchPayload {
     pub base: serde_json::Map<String, serde_json::Value>,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct PreserveDistributionFields {
+    pub cost: bool,
+    pub ticks: bool,
+}
+
+impl PreserveDistributionFields {
+    pub(super) fn from_rules_object(obj: &serde_json::Map<String, serde_json::Value>) -> Self {
+        Self {
+            cost: !obj.contains_key("point_ap_distribution_cost"),
+            ticks: !obj.contains_key("point_ap_distribution_ticks"),
+        }
+    }
+
+    pub(super) fn apply(
+        self,
+        target: &mut crate::board::GameRulesConfig,
+        current: &crate::board::GameRulesConfig,
+    ) {
+        if self.cost {
+            target.point_ap_distribution_cost = current.point_ap_distribution_cost;
+        }
+        if self.ticks {
+            target.point_ap_distribution_ticks = current.point_ap_distribution_ticks;
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 pub enum AdminRulesConfigRequest {
     Patch(RulesPatchPayload),
     Full(crate::board::GameRulesConfig),
+}
+
+#[allow(clippy::result_large_err)]
+pub(super) fn parse_admin_rules_request_value(
+    raw: serde_json::Value,
+) -> Result<(AdminRulesConfigRequest, PreserveDistributionFields), Response> {
+    let is_patch = raw
+        .as_object()
+        .is_some_and(|obj| obj.contains_key("changes") && obj.contains_key("base"));
+    if is_patch {
+        let patch: RulesPatchPayload = serde_json::from_value(raw)
+            .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("ルール設定パッチが不正です: {e}")))?;
+        return Ok((AdminRulesConfigRequest::Patch(patch), PreserveDistributionFields::default()));
+    }
+    let preserve = raw
+        .as_object()
+        .map(PreserveDistributionFields::from_rules_object)
+        .unwrap_or_default();
+    let full: crate::board::GameRulesConfig = serde_json::from_value(raw)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("ルール設定の形式が不正です: {e}")))?;
+    Ok((AdminRulesConfigRequest::Full(full), preserve))
 }
 
 /// 変更された設定項目だけを現行値へ重ね、同一項目が他画面で先に変更されていたら 409 で拒否する
