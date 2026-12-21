@@ -52,6 +52,37 @@ pub const DEFAULT_RECOLOR_PENALTY_WINDOW_MINUTES: u16 = 10;
 /// マス色変更のサーバー全体上限デフォルト（回/秒、0 で無制限）
 pub const DEFAULT_RECOLOR_GLOBAL_MAX_PER_SEC: u16 = 100;
 
+/// 領土開発度の標準上限
+pub const DEFAULT_MAX_DEVELOPMENT: u8 = 100;
+/// 勢力ポイントによる全メンバーAP追加の標準クールダウン（Tick）
+pub const DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS: u16 = 10;
+/// 勢力ポイントによる全メンバーAP追加の標準単価（1人1APあたり）
+pub const DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP: u32 = 10;
+/// 勢力ポイントによる全メンバーAP追加の1回あたり標準上限（AP）
+pub const DEFAULT_POINT_AP_GRANT_MAX_AP: u16 = 100;
+
+fn default_max_development() -> u8 {
+    DEFAULT_MAX_DEVELOPMENT
+}
+
+fn default_point_ap_grant_cooldown_ticks() -> u16 {
+    DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS
+}
+
+fn default_point_ap_grant_cost_per_member_ap() -> u32 {
+    DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP
+}
+
+fn default_point_ap_grant_max_ap() -> u16 {
+    DEFAULT_POINT_AP_GRANT_MAX_AP
+}
+
+/// 1マスの1 Tickあたり勢力ポイント産出量を算出する（中核は3倍）
+#[inline]
+pub fn cell_tick_income(is_core: bool, dev: u8) -> u64 {
+    (1 + u64::from(dev)) * if is_core { 3 } else { 1 }
+}
+
 fn default_secession_min_cluster() -> u32 {
     100
 }
@@ -123,6 +154,14 @@ pub struct GameRulesConfig {
     pub recolor_penalty_threshold: u32,
     pub recolor_penalty_window_minutes: u16,
     pub recolor_global_max_per_sec: u16,
+    #[serde(default = "default_max_development")]
+    pub max_development: u8,
+    #[serde(default = "default_point_ap_grant_cooldown_ticks")]
+    pub point_ap_grant_cooldown_ticks: u16,
+    #[serde(default = "default_point_ap_grant_cost_per_member_ap")]
+    pub point_ap_grant_cost_per_member_ap: u32,
+    #[serde(default = "default_point_ap_grant_max_ap")]
+    pub point_ap_grant_max_ap: u16,
 }
 
 fn default_ceasefire_proposal_ticks() -> u16 { 20 }
@@ -178,6 +217,10 @@ impl Default for GameRulesConfig {
             recolor_penalty_threshold: DEFAULT_RECOLOR_PENALTY_THRESHOLD,
             recolor_penalty_window_minutes: DEFAULT_RECOLOR_PENALTY_WINDOW_MINUTES,
             recolor_global_max_per_sec: DEFAULT_RECOLOR_GLOBAL_MAX_PER_SEC,
+            max_development: DEFAULT_MAX_DEVELOPMENT,
+            point_ap_grant_cooldown_ticks: DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
+            point_ap_grant_cost_per_member_ap: DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP,
+            point_ap_grant_max_ap: DEFAULT_POINT_AP_GRANT_MAX_AP,
         };
         rules.max_ticks = crate::season::SeasonSchedule::from_rules(rules).max_ticks(1);
         rules
@@ -337,6 +380,15 @@ impl GameRulesConfig {
         if self.recolor_global_max_per_sec > 1000 {
             return Err("色変更のサーバー全体上限は 0（無制限）または 1〜1000 回/秒で指定してください".into());
         }
+        if self.point_ap_grant_cooldown_ticks > 1000 {
+            return Err("全メンバーAP追加のクールダウンは 0〜1000 Tick の範囲で指定してください".into());
+        }
+        if !(1..=10_000).contains(&self.point_ap_grant_cost_per_member_ap) {
+            return Err("全メンバーAP追加の単価は 1〜10000 の範囲で指定してください".into());
+        }
+        if !(1..=10_000).contains(&self.point_ap_grant_max_ap) {
+            return Err("全メンバーAP追加の1回あたり上限は 1〜10000 AP の範囲で指定してください".into());
+        }
         Ok(())
     }
 
@@ -349,6 +401,24 @@ pub const DEFAULT_CORE_DISTANCE_RATE: f64 = 1.0;
 pub const DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT: u8 = 45;
 /// 包囲攻撃ボーナス割引率の上限（%）
 pub const MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT: u8 = 90;
+/// マス開発 AP 基本コストの標準値
+pub const DEFAULT_DEV_AP_BASE_COST: u16 = 1;
+/// マス開発 AP コストの段階ステップ幅の標準値（何段階ごとに増加するか）
+pub const DEFAULT_DEV_AP_COST_STEP: u16 = 10;
+/// マス開発 AP コストの増加量の標準値（1ステップごとの加算AP）
+pub const DEFAULT_DEV_AP_COST_INCREMENT: u16 = 1;
+
+fn default_dev_ap_base_cost() -> u16 {
+    DEFAULT_DEV_AP_BASE_COST
+}
+
+fn default_dev_ap_cost_step() -> u16 {
+    DEFAULT_DEV_AP_COST_STEP
+}
+
+fn default_dev_ap_cost_increment() -> u16 {
+    DEFAULT_DEV_AP_COST_INCREMENT
+}
 
 /// 管理者コンソールから動的に変更可能なアクションコスト・中核距離設定
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -361,6 +431,12 @@ pub struct CostConfig {
     pub core_distance_step: u16,
     pub core_distance_rate: f64,
     pub encirclement_attack_discount_pct: u8,
+    #[serde(default = "default_dev_ap_base_cost")]
+    pub dev_ap_base_cost: u16,
+    #[serde(default = "default_dev_ap_cost_step")]
+    pub dev_ap_cost_step: u16,
+    #[serde(default = "default_dev_ap_cost_increment")]
+    pub dev_ap_cost_increment: u16,
 }
 
 impl Default for CostConfig {
@@ -374,11 +450,25 @@ impl Default for CostConfig {
             core_distance_step: DEFAULT_CORE_DISTANCE_STEP,
             core_distance_rate: DEFAULT_CORE_DISTANCE_RATE,
             encirclement_attack_discount_pct: DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT,
+            dev_ap_base_cost: DEFAULT_DEV_AP_BASE_COST,
+            dev_ap_cost_step: DEFAULT_DEV_AP_COST_STEP,
+            dev_ap_cost_increment: DEFAULT_DEV_AP_COST_INCREMENT,
         }
     }
 }
 
 impl CostConfig {
+    /// 現在の開発度 `current_dev` から 1 段階開発する際の消費 AP を段階ステップ方式で算出する
+    #[inline]
+    pub fn develop_ap_cost(&self, current_dev: u8) -> u16 {
+        let step = u32::from(self.dev_ap_cost_step.max(1));
+        let tier = u32::from(current_dev) / step;
+        let added = tier.saturating_mul(u32::from(self.dev_ap_cost_increment));
+        u32::from(self.dev_ap_base_cost)
+            .saturating_add(added)
+            .min(u32::from(u16::MAX)) as u16
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         self.validate_for_max_layers(MAX_LAYERS_LIMIT)
     }
@@ -432,6 +522,15 @@ impl CostConfig {
                 "包囲攻撃ボーナス割引率は 0〜{}% で指定してください",
                 MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT
             ));
+        }
+        if !(1..=1000).contains(&self.dev_ap_base_cost) {
+            return Err("開発AP基本コストは 1〜1000 AP で指定してください".into());
+        }
+        if !(1..=255).contains(&self.dev_ap_cost_step) {
+            return Err("開発APコストステップは 1〜255 段階で指定してください".into());
+        }
+        if self.dev_ap_cost_increment > 1000 {
+            return Err("開発APコスト増加量は 0〜1000 AP で指定してください".into());
         }
         // 最大設定値組み合わせ（最大中核距離時の空き地塗り、または最大層数敵地奪取＋最大中核距離）が u16 上限内に収まるか検証
         let max_enemy_mult = self.enemy_normal_multiplier.max(self.enemy_core_multiplier);

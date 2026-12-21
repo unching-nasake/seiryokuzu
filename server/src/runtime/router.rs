@@ -33,6 +33,7 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
         .route("/api/season/status", get(api::season_status))
         .route("/api/online-users", get(api::list_online_users))
         .route("/api/board/snapshot", get(api::board_snapshot))
+        .route("/api/board/development", get(api::board_development_snapshot))
         .route("/api/board/encirclement", get(api::get_board_encirclement))
         .route("/api/board/cell", get(api::get_board_cell))
         .route("/api/rankings/players", get(api::get_player_rankings))

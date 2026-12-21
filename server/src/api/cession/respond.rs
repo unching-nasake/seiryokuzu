@@ -561,6 +561,24 @@ async fn handle_accept_cession(
     let mut cleared_applicant_uids: Vec<i64> = Vec::new();
     let mut from_member_uids: Vec<i64> = Vec::new();
 
+    let (from_income_delta, to_income_delta) = {
+        let board = state.board.read();
+        let mut from_delta = 0i64;
+        let mut to_delta = 0i64;
+        for &(x, y, next_cell) in &diff_res.diffs {
+            let ux = x as usize;
+            let uy = y as usize;
+            let old_cell = board.cells[board.idx(ux, uy)];
+            let dev = board.development_at(ux, uy);
+            if old_cell.is_land() && old_cell.faction_id == ctx.from_fid as u16 {
+                from_delta -= crate::board::cell_tick_income(old_cell.is_core(), dev) as i64;
+            }
+            if next_cell.is_land() && next_cell.faction_id == ctx.to_fid as u16 {
+                to_delta += crate::board::cell_tick_income(next_cell.is_core(), dev) as i64;
+            }
+        }
+        (from_delta, to_delta)
+    };
     let mut changed_groups = (false, false);
     if is_annexation {
         // 勢力削除のトリガーが加盟・招待・戦争を更新する前に対象を記録する。
@@ -582,10 +600,11 @@ async fn handle_accept_cession(
         cleared_applicant_uids = annex_res.cleared_applicant_uids;
 
         if let Err(e) = sqlx::query(
-            "UPDATE factions SET territory_count = ?, core_count = ?, ever_had_territory = 1 WHERE id = ? AND season_id = ?",
+            "UPDATE factions SET territory_count = ?, core_count = ?, ever_had_territory = 1, points_per_tick = MAX(0, points_per_tick + ?) WHERE id = ? AND season_id = ?",
         )
         .bind(diff_res.to_new_territory as i64)
         .bind(diff_res.to_new_cores as i64)
+        .bind(to_income_delta)
         .bind(ctx.to_fid)
         .bind(ctx.season_id)
         .execute(&mut *tx)
@@ -599,10 +618,11 @@ async fn handle_accept_cession(
             Err(resp) => return resp,
         };
         if let Err(e) = sqlx::query(
-            "UPDATE factions SET territory_count = ?, core_count = ? WHERE id = ? AND season_id = ?",
+            "UPDATE factions SET territory_count = ?, core_count = ?, points_per_tick = MAX(0, points_per_tick + ?) WHERE id = ? AND season_id = ?",
         )
         .bind(diff_res.from_remaining_territory as i64)
         .bind(diff_res.from_remaining_cores as i64)
+        .bind(from_income_delta)
         .bind(ctx.from_fid)
         .bind(ctx.season_id)
         .execute(&mut *tx)
@@ -611,10 +631,11 @@ async fn handle_accept_cession(
             return api_internal_err("割譲元勢力統計更新失敗", e);
         }
         if let Err(e) = sqlx::query(
-            "UPDATE factions SET territory_count = ?, core_count = ?, ever_had_territory = 1 WHERE id = ? AND season_id = ?",
+            "UPDATE factions SET territory_count = ?, core_count = ?, ever_had_territory = 1, points_per_tick = MAX(0, points_per_tick + ?) WHERE id = ? AND season_id = ?",
         )
         .bind(diff_res.to_new_territory as i64)
         .bind(diff_res.to_new_cores as i64)
+        .bind(to_income_delta)
         .bind(ctx.to_fid)
         .bind(ctx.season_id)
         .execute(&mut *tx)

@@ -543,12 +543,14 @@ impl AppState {
         ap_bonus_by_user: Option<(&HashMap<i64, i64>, i64)>,
         pre_extinct_factions: &HashSet<u16>,
     ) -> Result<AutoPaintSimulation, String> {
+        let len = cells_clone.len();
         self.simulate_auto_paint_with_topology(
             season_id,
             board_width,
             board_height,
             cells_clone,
             painters_clone,
+            vec![0u8; len],
             encirclement_snapshot,
             ap_bonus_by_user,
             pre_extinct_factions,
@@ -568,6 +570,7 @@ impl AppState {
         board_height: usize,
         cells_clone: Vec<crate::board::Cell>,
         painters_clone: Vec<u32>,
+        development_clone: Vec<u8>,
         encirclement_snapshot: &HashMap<usize, crate::board::CellEncirclement>,
         ap_bonus_by_user: Option<(&HashMap<i64, i64>, i64)>,
         pre_extinct_factions: &HashSet<u16>,
@@ -596,7 +599,11 @@ impl AppState {
         .map_err(|e| format!("自動塗り対象ユーザー取得失敗: {}", e))?;
 
         if rows.is_empty() {
-            return Ok(AutoPaintSimulation::empty(cells_clone, painters_clone));
+            return Ok(AutoPaintSimulation::empty_with_development(
+                cells_clone,
+                painters_clone,
+                development_clone,
+            ));
         }
 
         let war_rows = match war_rows {
@@ -744,8 +751,14 @@ impl AppState {
         let pre_extinct_set = pre_extinct_factions.clone();
         let encirclement_clone = encirclement_snapshot.clone();
         let sim = tokio::task::spawn_blocking(move || {
-            let mut tmp_board =
-                Board::for_simulation(board_width, board_height, cells_clone, painters_clone, encirclement_clone);
+            let mut tmp_board = Board::for_simulation_with_development(
+                board_width,
+                board_height,
+                cells_clone,
+                painters_clone,
+                development_clone,
+                encirclement_clone,
+            );
             // 連結を追跡する勢力と、実際に支援索引を利用する操作者を分離する。
             // 平時一覧 `(actor, 0)` のみ1回ずつ参照し、敵別の参戦資格・支援可否は `tmp_board.support` にそのまま残す。
             let SupportTrackingIndex {
@@ -1065,6 +1078,7 @@ impl AppState {
             }
 
             let painter_dirty_cids = world.board.take_painter_dirty_chunks();
+            let development_dirty_cids = world.board.take_development_dirty_chunks();
             let captured_enemy_cells = world
                 .captured_enemy_cells
                 .into_iter()
@@ -1074,8 +1088,10 @@ impl AppState {
                 stats_changed,
                 updated_cells: world.board.cells,
                 updated_painters: world.board.cell_painters,
+                updated_development: world.board.cell_development,
                 updated_encirclement: Some(world.board.cell_encirclement),
                 painter_dirty_cids,
+                development_dirty_cids,
                 changed_cells: world.changed_cells,
                 user_updates,
                 core_increments,

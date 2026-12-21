@@ -1,4 +1,7 @@
-use super::board::{replace_encirclement_in_tx, save_chunks_in_tx, save_painter_chunks_in_tx};
+use super::board::{
+    replace_encirclement_in_tx, save_chunks_in_tx, save_development_chunks_in_tx,
+    save_painter_chunks_in_tx,
+};
 use super::{begin_immediate, now_rfc3339};
 use crate::board::Board;
 use sqlx::{Row, SqlitePool};
@@ -630,7 +633,10 @@ pub async fn reconcile_board_and_db_on_startup(
     let h = board.height;
     let mut ghost_diffs: Vec<(u16, u16, crate::board::Cell)> = Vec::new();
     let mut painter_repairs: Vec<(u16, u16, u32)> = Vec::new();
+    let mut dev_repairs: Vec<(u16, u16, u8)> = Vec::new();
     let mut real_stats: std::collections::HashMap<u16, (i64, i64)> =
+        std::collections::HashMap::with_capacity(valid_factions.len());
+    let mut real_incomes: std::collections::HashMap<u16, u64> =
         std::collections::HashMap::with_capacity(valid_factions.len());
     for y in 0..h {
         let row_start = y * w;
@@ -649,6 +655,9 @@ pub async fn reconcile_board_and_db_on_startup(
                 }
                 if board.cell_painters[idx] != 0 {
                     painter_repairs.push((x as u16, y as u16, 0));
+                }
+                if board.cell_development[idx] != 0 {
+                    dev_repairs.push((x as u16, y as u16, 0));
                 }
                 continue;
             }
@@ -670,6 +679,8 @@ pub async fn reconcile_board_and_db_on_startup(
                             changed = true;
                         }
                     }
+                    *real_incomes.entry(repaired.faction_id).or_insert(0) +=
+                        crate::board::cell_tick_income(repaired.is_core(), board.cell_development[idx]);
                 } else {
                     repaired.faction_id = 0;
                     repaired.color_id = 0;
@@ -690,6 +701,9 @@ pub async fn reconcile_board_and_db_on_startup(
                 repaired.set_core(false);
                 repaired.set_assimilation_ticks(0);
                 changed = true;
+            }
+            if repaired.faction_id == 0 && board.cell_development[idx] != 0 {
+                dev_repairs.push((x as u16, y as u16, 0));
             }
             let painter = board.cell_painters[idx];
             if painter != 0
@@ -753,10 +767,36 @@ pub async fn reconcile_board_and_db_on_startup(
         Vec::new()
     };
 
+    let saved_dev_cids: Vec<usize> = if !dev_repairs.is_empty() {
+        let dev_payloads = board.extract_development_chunks_bytes_with_diffs(&dev_repairs);
+        let cids: Vec<usize> = dev_payloads.iter().map(|(cid, _)| *cid).collect();
+        save_development_chunks_in_tx(&mut tx, season_id, &dev_payloads)
+            .await
+            .map_err(|e| format!("起動時開発度記録修復チャンク保存失敗: {}", e))?;
+        tracing::warn!(
+            "起動時整合性リカバリ: 空き地・海マスに残った開発度 {} マスをリセットしました",
+            dev_repairs.len()
+        );
+        cids
+    } else {
+        Vec::new()
+    };
+
     // 5. DB の勢力統計と盤面実集計のズレを修復する
+    let db_incomes: std::collections::HashMap<i64, i64> = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT id, points_per_tick FROM factions WHERE season_id = ?",
+    )
+    .bind(season_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| format!("起動時勢力ポイント産出量取得失敗: {}", e))?
+    .into_iter()
+    .collect();
     let mut repaired_factions = 0usize;
     for (&fid_u16, &(fid_i64, db_terr, db_core, db_extinct, db_ever_had)) in &valid_factions {
         let (real_terr, real_core) = real_stats.get(&fid_u16).copied().unwrap_or((0, 0));
+        let real_income = real_incomes.get(&fid_u16).copied().unwrap_or(0).min(i64::MAX as u64) as i64;
+        let db_income = db_incomes.get(&fid_i64).copied().unwrap_or(0);
         let real_ever_had = if db_ever_had != 0 || real_terr > 0 || db_extinct != 0 {
             1i64
         } else {
@@ -774,12 +814,14 @@ pub async fn reconcile_board_and_db_on_startup(
             || db_core != real_core
             || db_ever_had != real_ever_had
             || db_extinct != real_extinct
+            || db_income != real_income
         {
             sqlx::query(
-                "UPDATE factions SET territory_count = ?, core_count = ?, is_extinct = ?, ever_had_territory = ? WHERE id = ?",
+                "UPDATE factions SET territory_count = ?, core_count = ?, points_per_tick = ?, is_extinct = ?, ever_had_territory = ? WHERE id = ?",
             )
             .bind(real_terr)
             .bind(real_core)
+            .bind(real_income)
             .bind(real_extinct)
             .bind(real_ever_had)
             .bind(fid_i64)
@@ -854,6 +896,9 @@ pub async fn reconcile_board_and_db_on_startup(
     }
     if !painter_repairs.is_empty() {
         board.apply_painter_diffs_in_place(&painter_repairs, &saved_painter_cids);
+    }
+    if !dev_repairs.is_empty() {
+        board.apply_development_diffs_in_place(&dev_repairs, &saved_dev_cids);
     }
     board.cell_encirclement.retain(|&idx, &mut enc| {
         let c = board.cells[idx];

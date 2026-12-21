@@ -941,6 +941,16 @@ impl Board {
         );
 
         self.cells[idx] = next;
+        match eval.kind {
+            ActionKind::ClaimNeutral => {
+                self.set_development_in_place(x, y, 0);
+            }
+            ActionKind::CaptureEnemyNormal | ActionKind::CaptureEnemyCore => {
+                let next_dev = self.cell_development[idx] / 2;
+                self.set_development_in_place(x, y, next_dev);
+            }
+            ActionKind::Reinforce | ActionKind::Recolor => {}
+        }
         let topology_changed = old.faction_id != next.faction_id
             || old.is_land() != next.is_land()
             || old.is_core() != next.is_core();
@@ -1350,6 +1360,10 @@ impl Board {
                     if self.cell_painters[idx] != 0 {
                         self.cell_painters[idx] = 0;
                         self.mark_painter_chunk_dirty_internal(x, y);
+                    }
+                    if self.cell_development[idx] != 0 {
+                        self.cell_development[idx] = 0;
+                        self.mark_development_chunk_dirty_internal(x, y);
                     }
                     if self.cell_encirclement.remove(&idx).is_some() {
                         self.record_encirclement_cleared(idx);

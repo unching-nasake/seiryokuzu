@@ -4,11 +4,14 @@ use super::super::*;
 struct PreparedTickPayloads {
     final_cells: Vec<crate::board::Cell>,
     final_painters: Vec<u32>,
+    final_development: Vec<u8>,
     index_chunk_ids: Vec<usize>,
     saved_chunk_ids: Vec<usize>,
     saved_painter_chunk_ids: Vec<usize>,
+    saved_dev_chunk_ids: Vec<usize>,
     chunk_payloads: Vec<(usize, Vec<u8>)>,
     painter_chunk_payloads: Vec<(usize, Vec<u8>)>,
+    dev_chunk_payloads: Vec<(usize, Vec<u8>)>,
     tl_snapshot_gz: Vec<u8>,
 }
 
@@ -45,6 +48,7 @@ struct TickWrite<'a> {
     extinct_fid_set: &'a HashSet<i64>,
     newly_extinct_logs: &'a [(i64, String, u16, &'static str)],
     faction_updates: Vec<(i64, i64, i64, i64, i64)>,
+    point_updates: Vec<(i64, i64, i64)>,
     payloads: &'a PreparedTickPayloads,
     board_width: usize,
     board_height: usize,
@@ -181,6 +185,7 @@ impl AppState {
             extinct_fid_set,
             newly_extinct_logs,
             faction_updates,
+            point_updates,
             payloads,
             board_width,
             board_height,
@@ -206,6 +211,7 @@ impl AppState {
         let PreparedTickPayloads {
             chunk_payloads,
             painter_chunk_payloads,
+            dev_chunk_payloads,
             final_cells,
             tl_snapshot_gz,
             ..
@@ -328,6 +334,18 @@ impl AppState {
             q.build().execute(&mut *tx).await
                 .map_err(|e| format!("勢力集計更新失敗: {e}"))?;
         }
+        for batch in point_updates.chunks(250) {
+            let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "WITH p(fid,add_pts,per_tick) AS (",
+            );
+            q.push_values(batch, |mut row, &(fid, add_pts, per_tick)| {
+                row.push_bind(fid).push_bind(add_pts).push_bind(per_tick);
+            });
+            q.push(") UPDATE factions SET points=CASE WHEN p.add_pts > 0 THEN MIN(9223372036854775807, points + p.add_pts) ELSE points END,
+                    points_per_tick=p.per_tick FROM p WHERE factions.id=p.fid");
+            q.build().execute(&mut *tx).await
+                .map_err(|e| format!("勢力ポイント更新失敗: {e}"))?;
+        }
 
         if let Some(next_offset) = next_offset_to_save {
             save_setting_tx(&mut tx, "manual_tick_offset", &next_offset.to_string()).await?;
@@ -406,6 +424,11 @@ impl AppState {
             crate::db::save_painter_chunks_in_tx(&mut tx, season_id, painter_chunk_payloads)
                 .await
                 .map_err(|e| format!("ティック変更塗りプレイヤーチャンク保存失敗: {}", e))?;
+        }
+        if !dev_chunk_payloads.is_empty() {
+            crate::db::save_development_chunks_in_tx(&mut tx, season_id, dev_chunk_payloads)
+                .await
+                .map_err(|e| format!("ティック変更開発度チャンク保存失敗: {}", e))?;
         }
         if !cleared_enc_ids.is_empty() {
             crate::db::delete_encirclement_cells_in_tx(&mut tx, season_id, cleared_enc_ids)
@@ -748,13 +771,14 @@ impl AppState {
 
         let clone_started = Instant::now();
         let board_lock = Arc::clone(&self.board);
-        let (board_width, board_height, cells_clone, painters_clone, encirclement_clone, cached_topology) = tokio::task::spawn_blocking(move || {
+        let (board_width, board_height, cells_clone, painters_clone, dev_clone, encirclement_clone, cached_topology) = tokio::task::spawn_blocking(move || {
             let board = board_lock.read();
             (
                 board.width,
                 board.height,
                 board.cells.clone(),
                 board.cell_painters.clone(),
+                board.cell_development.clone(),
                 board.cell_encirclement.clone(),
                 board.cached_terrain_topology(),
             )
@@ -766,6 +790,7 @@ impl AppState {
         let faction_rows = sqlx::query(
             r#"
             SELECT f.id, f.name, f.leader_user_id, f.is_extinct, f.territory_count, f.core_count, f.ever_had_territory,
+                   f.points_per_tick,
                    EXISTS(SELECT 1 FROM faction_members fm WHERE fm.faction_id = f.id) AS has_member
             FROM factions f
             WHERE f.season_id = ?
@@ -847,6 +872,7 @@ impl AppState {
         let (
             tick_cells,
             tick_painters,
+            tick_development,
             mut tick_encirclement,
             mut report,
             updated_topology,
@@ -854,11 +880,12 @@ impl AppState {
             faction_colors_for_tick,
         ) =
             tokio::task::spawn_blocking(move || {
-                let mut tmp_board = Board::for_simulation(
+                let mut tmp_board = Board::for_simulation_with_development(
                     board_width,
                     board_height,
                     cells_clone,
                     painters_clone,
+                    dev_clone,
                     encirclement_clone,
                 );
                 if let Some(topo) = cached_topology {
@@ -878,6 +905,7 @@ impl AppState {
                 (
                     tmp_board.cells,
                     tmp_board.cell_painters,
+                    tmp_board.cell_development,
                     tmp_board.cell_encirclement,
                     report,
                     updated_topo,
@@ -907,7 +935,11 @@ impl AppState {
         // 2. 盤面ティック後の状態に対して自動塗りシミュレーションを実行（最終凍結ティック・開幕直後はスキップ）
         let auto_paint_started = Instant::now();
         let auto_sim = if !should_refill_ap {
-            AutoPaintSimulation::empty(tick_cells, tick_painters)
+            AutoPaintSimulation::empty_with_development(
+                tick_cells,
+                tick_painters,
+                tick_development,
+            )
         } else {
             self.simulate_auto_paint_with_topology(
                 season_id,
@@ -915,6 +947,7 @@ impl AppState {
                 board_height,
                 tick_cells,
                 tick_painters,
+                tick_development,
                 &tick_encirclement,
                 if ap_gains.is_empty() {
                     None
@@ -931,17 +964,24 @@ impl AppState {
         let auto_paint_ms = auto_paint_started.elapsed().as_millis();
 
         let mut final_cells = auto_sim.updated_cells;
+        let mut final_development = auto_sim.updated_development;
         let mut stats_recalc_ms = 0u128;
         if auto_sim.stats_changed {
             let stats_started = Instant::now();
-            let (cells_back, updated_stats) = tokio::task::spawn_blocking(move || {
-                let stats = crate::tick::collect_faction_stats(&final_cells, board_width);
-                (final_cells, stats)
+            let (cells_back, dev_back, updated_stats, updated_incomes) = tokio::task::spawn_blocking(move || {
+                let (stats, incomes) = crate::tick::collect_faction_stats_and_income(
+                    &final_cells,
+                    &final_development,
+                    board_width,
+                );
+                (final_cells, final_development, stats, incomes)
             })
             .await
             .map_err(|e| format!("勢力統計再集計タスク失敗: {}", e))?;
             final_cells = cells_back;
+            final_development = dev_back;
             report.faction_stats = updated_stats;
+            report.faction_incomes = updated_incomes;
             stats_recalc_ms = stats_started.elapsed().as_millis();
         }
 
@@ -972,11 +1012,13 @@ impl AppState {
         let mut fallback_extinct_fids: Vec<u16> = Vec::new();
         let mut extinct_fid_set: HashSet<i64> = HashSet::new();
         let mut faction_names: HashMap<u16, String> = HashMap::with_capacity(faction_rows.len());
+        let mut prev_points_per_tick: HashMap<i64, i64> = HashMap::with_capacity(faction_rows.len());
         let mut faction_updates: Vec<(i64, i64, i64, i64, i64)> =
             Vec::with_capacity(faction_rows.len());
         for row in faction_rows {
             let fid: i64 = row.get("id");
             let fname: String = row.get("name");
+            prev_points_per_tick.insert(fid, row.get("points_per_tick"));
             if let Ok(fid_u16) = u16::try_from(fid) {
                 faction_names.insert(fid_u16, fname.clone());
             }
@@ -1041,6 +1083,8 @@ impl AppState {
 
         let mut combined_painter_dirty_cids = auto_sim.painter_dirty_cids;
         combined_painter_dirty_cids.extend(report.painter_dirty_cids.iter().copied());
+        let mut combined_dev_dirty_cids = auto_sim.development_dirty_cids;
+        combined_dev_dirty_cids.extend(report.development_dirty_cids.iter().copied());
         let mut auto_updated_painters = auto_sim.updated_painters;
         let mut auto_updated_encirclement = auto_sim.updated_encirclement;
         let mut auto_changed_cells = auto_sim.changed_cells;
@@ -1048,8 +1092,10 @@ impl AppState {
             stats_changed: auto_sim.stats_changed,
             updated_cells: Vec::new(),
             updated_painters: Vec::new(),
+            updated_development: Vec::new(),
             updated_encirclement: None,
             painter_dirty_cids: Vec::new(),
+            development_dirty_cids: Vec::new(),
             changed_cells: Vec::new(),
             user_updates: auto_sim.user_updates,
             core_increments: auto_sim.core_increments,
@@ -1202,19 +1248,22 @@ impl AppState {
             let (
                 cells_out,
                 painters_out,
+                dev_out,
                 enc_out,
                 sim_plans,
                 sim_changed_cells,
                 sim_painter_dirty,
+                sim_dev_dirty,
                 sim_enc_changed,
                 touched_fids,
-                updated_stats,
+                updated_stats_and_incomes,
             ) = tokio::task::spawn_blocking(move || {
-                let mut tmp_board = Board::for_simulation(
+                let mut tmp_board = Board::for_simulation_with_development(
                     board_width,
                     board_height,
                     final_cells,
                     auto_updated_painters,
+                    final_development,
                     enc_for_sim,
                 );
                 if let Some(topo) = topo_for_sim {
@@ -1222,6 +1271,7 @@ impl AppState {
                 }
                 let mut changed_cells: Vec<(u16, u16, crate::board::Cell)> = Vec::new();
                 let mut painter_dirty: Vec<usize> = Vec::new();
+                let mut dev_dirty: Vec<usize> = Vec::new();
                 let mut enc_changed = false;
                 let mut touched: HashSet<u16> = HashSet::new();
                 if !pre_clear_fids.is_empty() {
@@ -1239,6 +1289,7 @@ impl AppState {
                         changed_cells.extend(cleared);
                     }
                     painter_dirty.extend(tmp_board.take_painter_dirty_chunks());
+                    dev_dirty.extend(tmp_board.take_development_dirty_chunks());
                 }
                 let mut plans_out = Vec::with_capacity(due_conditional_rows.len());
                 for (sender, recipient, raw_terms) in due_conditional_rows {
@@ -1414,21 +1465,27 @@ impl AppState {
                         },
                     );
                 }
-                let updated_stats = if !touched.is_empty() {
-                    Some(crate::tick::collect_faction_stats(&tmp_board.cells, tmp_board.width))
+                let updated_stats_and_incomes = if !touched.is_empty() {
+                    Some(crate::tick::collect_faction_stats_and_income(
+                        &tmp_board.cells,
+                        &tmp_board.cell_development,
+                        tmp_board.width,
+                    ))
                 } else {
                     None
                 };
                 (
                     tmp_board.cells,
                     tmp_board.cell_painters,
+                    tmp_board.cell_development,
                     tmp_board.cell_encirclement,
                     plans_out,
                     changed_cells,
                     painter_dirty,
+                    dev_dirty,
                     enc_changed,
                     touched,
-                    updated_stats,
+                    updated_stats_and_incomes,
                 )
             })
             .await
@@ -1436,15 +1493,18 @@ impl AppState {
 
             final_cells = cells_out;
             auto_updated_painters = painters_out;
+            final_development = dev_out;
             tick_encirclement = enc_out;
             planned_conditional_ceasefires = sim_plans;
             auto_changed_cells.extend(sim_changed_cells);
             combined_painter_dirty_cids.extend(sim_painter_dirty);
+            combined_dev_dirty_cids.extend(sim_dev_dirty);
             if sim_enc_changed {
                 report.encirclement_changed = true;
             }
-            if let Some(stats) = updated_stats {
+            if let Some((stats, incomes)) = updated_stats_and_incomes {
                 report.faction_stats = stats;
+                report.faction_incomes = incomes;
                 let mut upd_idx: HashMap<i64, usize> = faction_updates
                     .iter()
                     .enumerate()
@@ -1473,7 +1533,9 @@ impl AppState {
                 board_height,
                 final_cells,
                 auto_updated_painters,
+                final_development,
                 combined_painter_dirty_cids,
+                combined_dev_dirty_cids,
                 auto_changed_cells,
                 fallback_extinct_fids,
                 &mut report.changed_cells,
@@ -1535,6 +1597,22 @@ impl AppState {
             Vec::new()
         };
 
+        // 生存勢力の Tick ポイント産出加算・points_per_tick 更新リストを構築する
+        let mut point_updates: Vec<(i64, i64, i64)> = Vec::new();
+        for (&fid_u16, _) in &faction_names {
+            let fid_i64 = i64::from(fid_u16);
+            if extinct_fid_set.contains(&fid_i64) {
+                continue;
+            }
+            let income_u64 = report.faction_incomes.get(&fid_u16).copied().unwrap_or(0);
+            let per_tick = income_u64.min(i64::MAX as u64) as i64;
+            let add_pts = if should_refill_ap { per_tick } else { 0 };
+            let prev_pt = prev_points_per_tick.get(&fid_i64).copied().unwrap_or(0);
+            if add_pts > 0 || per_tick != prev_pt {
+                point_updates.push((fid_i64, add_pts, per_tick));
+            }
+        }
+
         // 全 DB 更新（AP 補充・自動塗り・行動ログ・勢力集計・設定・変更チャンク・未確定タイムラプス）を単一 BEGIN IMMEDIATE トランザクションで原子的にコミット
         let cleared_enc_ids = self.board.read().encirclement_cleared_cell_ids();
         self.ensure_timelapse_capture_seq_synced_for_season(season_id)
@@ -1569,6 +1647,7 @@ impl AppState {
                 extinct_fid_set: &extinct_fid_set,
                 newly_extinct_logs: &newly_extinct_logs,
                 faction_updates,
+                point_updates,
                 payloads: &payloads,
                 board_width,
                 board_height,
@@ -1581,9 +1660,11 @@ impl AppState {
         let PreparedTickPayloads {
             final_cells,
             final_painters,
+            final_development,
             index_chunk_ids,
             saved_chunk_ids,
             saved_painter_chunk_ids,
+            saved_dev_chunk_ids,
             tl_snapshot_gz,
             ..
         } = payloads;
@@ -1593,10 +1674,12 @@ impl AppState {
         }
 
         // DB TX コミット成功後にメモリ盤面を更新し、同じ board.write() ロック内でチャンク数分のバージョンを進める
+        let dev_changed = !saved_dev_chunk_ids.is_empty();
         let start_ver = {
             let mut board = self.board.write();
             board.cells = final_cells;
             board.cell_painters = final_painters;
+            board.cell_development = final_development;
             board.record_painted_user_ids(
                 auto_sim_for_tx
                     .user_updates
@@ -1614,6 +1697,10 @@ impl AppState {
             board.mark_index_dirty_ids(&index_chunk_ids);
             board.clear_chunk_dirty_ids(&saved_chunk_ids);
             board.clear_painter_chunk_dirty_ids(&saved_painter_chunk_ids);
+            board.clear_development_chunk_dirty_ids(&saved_dev_chunk_ids);
+            if dev_changed {
+                self.bump_dev_version();
+            }
             let start_ver = if !report.changed_cells.is_empty() {
                 let chunk_count =
                     if report.changed_cells.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD {
@@ -1647,6 +1734,9 @@ impl AppState {
             start_ver
         };
         self.invalidate_factions_cache();
+        if dev_changed {
+            self.clear_dev_snapshot_cache();
+        }
 
         if let Some(next_offset) = next_offset_to_save {
             *self.manual_tick_offset.write() = next_offset;
@@ -1789,36 +1879,53 @@ impl AppState {
         board_height: usize,
         mut final_cells: Vec<crate::board::Cell>,
         mut final_painters: Vec<u32>,
+        mut final_development: Vec<u8>,
         auto_painter_dirty_cids: Vec<usize>,
+        auto_dev_dirty_cids: Vec<usize>,
         auto_changed_cells: Vec<(u16, u16, crate::board::Cell)>,
         fallback_extinct_fids: Vec<u16>,
         report_changed_cells: &mut Vec<(u16, u16, crate::board::Cell)>,
     ) -> Result<PreparedTickPayloads, String> {
         let mut painter_dirty_set: std::collections::BTreeSet<usize> =
             auto_painter_dirty_cids.into_iter().collect();
+        let mut dev_dirty_set: std::collections::BTreeSet<usize> =
+            auto_dev_dirty_cids.into_iter().collect();
         let mut fallback_cleared: Vec<(u16, u16, crate::board::Cell)> = Vec::new();
         if !fallback_extinct_fids.is_empty() {
-            let (cells_out, painters_out, cleared, dirty_cids) =
+            let (cells_out, painters_out, dev_out, cleared, dirty_cids, dev_dirty_cids) =
                 tokio::task::spawn_blocking(move || {
-                    let mut tmp_board = Board::for_simulation(
+                    let mut tmp_board = Board::for_simulation_with_development(
                         board_width,
                         board_height,
                         final_cells,
                         final_painters,
+                        final_development,
                         HashMap::new(),
                     );
                     let fids_set: HashSet<u16> = fallback_extinct_fids.into_iter().collect();
                     let cleared = tmp_board.clear_factions_cells_in_place(&fids_set);
                     let dirty_cids = tmp_board.take_painter_dirty_chunks();
-                    (tmp_board.cells, tmp_board.cell_painters, cleared, dirty_cids)
+                    let dev_dirty_cids = tmp_board.take_development_dirty_chunks();
+                    (
+                        tmp_board.cells,
+                        tmp_board.cell_painters,
+                        tmp_board.cell_development,
+                        cleared,
+                        dirty_cids,
+                        dev_dirty_cids,
+                    )
                 })
                 .await
                 .map_err(|e| format!("フォールバック滅亡クリアタスク失敗: {}", e))?;
             final_cells = cells_out;
             final_painters = painters_out;
+            final_development = dev_out;
             fallback_cleared = cleared;
             for cid in dirty_cids {
                 painter_dirty_set.insert(cid);
+            }
+            for cid in dev_dirty_cids {
+                dev_dirty_set.insert(cid);
             }
         }
 
@@ -1827,6 +1934,7 @@ impl AppState {
         let dirty_ids = {
             let board = self.board.read();
             painter_dirty_set.extend(board.painter_dirty_chunk_ids());
+            dev_dirty_set.extend(board.development_dirty_chunk_ids());
             board.dirty_chunk_ids()
         };
         let cache_ver = self.snapshot_version.load(Ordering::Acquire);
@@ -1845,8 +1953,8 @@ impl AppState {
             })
             .map(|c| c.gz_bytes.clone());
         let previous = Arc::clone(&self.board);
-        let (final_cells, final_painters, chunk_payloads, painter_chunk_payloads, mut tl_snapshot_gz,
-            reused_cache_gz, changed_cells, index_chunk_ids, saved_chunk_ids, saved_painter_chunk_ids) =
+        let (final_cells, final_painters, final_development, chunk_payloads, painter_chunk_payloads, dev_chunk_payloads, mut tl_snapshot_gz,
+            reused_cache_gz, changed_cells, index_chunk_ids, saved_chunk_ids, saved_painter_chunk_ids, saved_dev_chunk_ids) =
             tokio::task::spawn_blocking(move || -> Result<_, String> {
                 if !auto_changed_cells.is_empty() || !fallback_cleared.is_empty() {
                     let existing = std::mem::take(&mut changed_cells);
@@ -1891,6 +1999,7 @@ impl AppState {
                 changed_cids_set.extend(dirty_ids);
                 let saved_chunk_ids: Vec<usize> = changed_cids_set.into_iter().collect();
                 let saved_painter_chunk_ids: Vec<usize> = painter_dirty_set.into_iter().collect();
+                let saved_dev_chunk_ids: Vec<usize> = dev_dirty_set.into_iter().collect();
                 let chunk_payloads: Vec<(usize, Vec<u8>)> = saved_chunk_ids
                     .iter()
                     .map(|&cid| {
@@ -1921,6 +2030,21 @@ impl AppState {
                         )
                     })
                     .collect();
+                let dev_chunk_payloads: Vec<(usize, Vec<u8>)> = saved_dev_chunk_ids
+                    .iter()
+                    .map(|&cid| {
+                        (
+                            cid,
+                            Board::extract_development_chunk_bytes_from_slice(
+                                board_width,
+                                chunks_x,
+                                chunks_y,
+                                &final_development,
+                                cid,
+                            ),
+                        )
+                    })
+                    .collect();
                 let (tl_snapshot_gz, reused_cache_gz) = if changed_cells.is_empty() {
                     if let Some(gz) = reusable_gz {
                         (gz.to_vec(), true)
@@ -1935,11 +2059,13 @@ impl AppState {
                 Ok((
                     final_cells,
                     final_painters,
+                    final_development,
                     chunk_payloads,
                     painter_chunk_payloads,
+                    dev_chunk_payloads,
                     tl_snapshot_gz,
                     reused_cache_gz,
-                    changed_cells, index_chunk_ids, saved_chunk_ids, saved_painter_chunk_ids,
+                    changed_cells, index_chunk_ids, saved_chunk_ids, saved_painter_chunk_ids, saved_dev_chunk_ids,
                 ))
             })
             .await
@@ -1964,11 +2090,14 @@ impl AppState {
         Ok(PreparedTickPayloads {
             final_cells,
             final_painters,
+            final_development,
             index_chunk_ids,
             saved_chunk_ids,
             saved_painter_chunk_ids,
+            saved_dev_chunk_ids,
             chunk_payloads,
             painter_chunk_payloads,
+            dev_chunk_payloads,
             tl_snapshot_gz,
         })
     }

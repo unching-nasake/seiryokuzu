@@ -56,6 +56,7 @@ pub async fn season_status(
         "cost_config": state.current_cost_config(),
         "game_rules": state.current_game_rules(),
         "game_title": state.current_game_title(),
+        "point_unit": state.current_point_unit(),
         "faction_name_max_len": state.current_faction_name_max_len(),
         "sea_color": sea_hex,
         "palette": palette_hex,
@@ -477,6 +478,134 @@ pub async fn board_snapshot(
     resp
 }
 
+/// 開発度盤面配列 (width × height バイト) を gzip 圧縮して高速配信（版別キャッシュ）
+pub async fn board_development_snapshot(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_read_rate_limit(&state, &ip) {
+        return r;
+    }
+    const SNAPSHOT_MIN_REBUILD_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+    let lookup = || {
+        let board = state.board.read();
+        let cache = state.dev_snapshot_cache.read();
+        let c = cache.as_ref()?;
+        (c.cache_epoch == state.dev_snapshot_cache_epoch.load(Ordering::Acquire)
+            && c.map_generation == state.map_generation.load(Ordering::Acquire)
+            && c.version == state.dev_snapshot_version.load(Ordering::Acquire)
+            && (c.board_width, c.board_height) == (board.width, board.height))
+            .then(|| (c.version, c.board_width, c.board_height, c.gz_bytes.clone()))
+    };
+    let (dev_version, board_width, board_height, compressed) = if let Some(hit) = lookup() {
+        hit
+    } else {
+        let _refresh_guard = state.dev_snapshot_refresh_lock.lock().await;
+        let mut retries = 0;
+        loop {
+            if let Some(hit) = lookup() {
+                break hit;
+            }
+            let recheck_cache_epoch = state.dev_snapshot_cache_epoch.load(Ordering::Acquire);
+            let coalesce_wait = {
+                let guard = state.dev_snapshot_cache.read();
+                guard.as_ref().and_then(|c| {
+                    if c.cache_epoch == recheck_cache_epoch {
+                        SNAPSHOT_MIN_REBUILD_INTERVAL.checked_sub(c.cached_at.elapsed())
+                    } else {
+                        None
+                    }
+                })
+            };
+            if let Some(wait) = coalesce_wait {
+                if !wait.is_zero() {
+                    tokio::time::sleep(wait).await;
+                    if let Some(hit) = lookup() {
+                        break hit;
+                    }
+                }
+            }
+            let (ver, cache_epoch, map_generation, bw, bh, raw_bytes) = {
+                let board = state.board.read();
+                (
+                    state.dev_snapshot_version.load(Ordering::Acquire),
+                    state.dev_snapshot_cache_epoch.load(Ordering::Acquire),
+                    state.map_generation.load(Ordering::Acquire),
+                    board.width,
+                    board.height,
+                    board.development_as_bytes().to_vec(),
+                )
+            };
+            let compressed = match tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+                let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+                encoder
+                    .write_all(&raw_bytes)
+                    .map_err(|e| format!("開発度配列圧縮に失敗しました: {}", e))?;
+                encoder
+                    .finish()
+                    .map_err(|e| format!("開発度配列圧縮完了に失敗しました: {}", e))
+            })
+            .await
+            {
+                Ok(Ok(bytes)) => bytes,
+                Ok(Err(msg)) => return api_internal_err("開発度配列圧縮失敗", msg),
+                Err(e) => return api_internal_err("開発度配列圧縮タスク失敗", e),
+            };
+            let board = state.board.read();
+            let mut guard = state.dev_snapshot_cache.write();
+            let same_epoch = state.dev_snapshot_cache_epoch.load(Ordering::Acquire) == cache_epoch
+                && state.map_generation.load(Ordering::Acquire) == map_generation
+                && (board.width, board.height) == (bw, bh);
+            let same_version = state.dev_snapshot_version.load(Ordering::Acquire) == ver;
+            if !same_epoch || !same_version {
+                retries += 1;
+                if retries >= 3 {
+                    return api_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "開発度盤面更新中です。再取得してください",
+                    );
+                }
+                continue;
+            }
+            let gz_bytes = Bytes::from(compressed);
+            *guard = Some(crate::state::CachedSnapshot {
+                version: ver,
+                cache_epoch,
+                map_generation,
+                board_width: bw,
+                board_height: bh,
+                gz_bytes: gz_bytes.clone(),
+                cached_at: std::time::Instant::now(),
+            });
+            break (ver, bw, bh, gz_bytes);
+        }
+    };
+    let mut resp = (
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CONTENT_ENCODING, "gzip"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        compressed,
+    )
+        .into_response();
+    if let Ok(val) = HeaderValue::from_str(&board_width.to_string()) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("x-board-width"), val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&board_height.to_string()) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("x-board-height"), val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&dev_version.to_string()) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("x-snapshot-version"), val);
+    }
+    resp
+}
+
 #[derive(Serialize)]
 pub struct FactionSummary {
     pub id: i64,
@@ -490,6 +619,9 @@ pub struct FactionSummary {
     pub join_policy: i64,
     pub member_count: i64,
     pub protection_remaining_ticks: i64,
+    pub points: i64,
+    pub points_per_tick: i64,
+    pub ap_grant_cooldown_ticks: i64,
 }
 
 pub async fn list_factions(
@@ -521,7 +653,7 @@ pub async fn list_factions(
         r#"
         SELECT f.id, f.name, f.color_id, f.leader_user_id, COALESCE(u.username, '(不在)') AS leader_name,
                f.initial_core_used, f.territory_count, f.core_count, f.join_policy,
-               f.protection_remaining_ticks,
+               f.protection_remaining_ticks, f.points, f.points_per_tick, f.ap_grant_cooldown_ticks,
                COALESCE(mc.member_count, 0) AS member_count
         FROM factions f
         LEFT JOIN users u ON u.id = f.leader_user_id
@@ -556,6 +688,9 @@ pub async fn list_factions(
             join_policy: r.get("join_policy"),
             member_count: r.get("member_count"),
             protection_remaining_ticks: r.get("protection_remaining_ticks"),
+            points: r.get("points"),
+            points_per_tick: r.get("points_per_tick"),
+            ap_grant_cooldown_ticks: r.get("ap_grant_cooldown_ticks"),
         })
         .collect();
 
@@ -723,7 +858,7 @@ pub async fn get_board_cell(
         return r;
     }
 
-    let (season_id, map_gen, ux, uy, is_land, faction_id, is_core, painter_uid) = {
+    let (season_id, map_gen, ux, uy, is_land, faction_id, is_core, painter_uid, development) = {
         let board = state.board.read();
         let season_id = state.current_season_id();
         let map_gen = state.map_generation.load(std::sync::atomic::Ordering::Acquire);
@@ -738,7 +873,8 @@ pub async fn get_board_cell(
         }
         let cell = board.cells[board.idx(ux, uy)];
         let painter = board.painter_at(ux, uy);
-        (season_id, map_gen, ux, uy, cell.is_land(), cell.faction_id, cell.is_core(), painter)
+        let dev = board.development_at(ux, uy);
+        (season_id, map_gen, ux, uy, cell.is_land(), cell.faction_id, cell.is_core(), painter, dev)
     };
 
     let (painter_user_id, painter_username) = if is_land && faction_id != 0 && painter_uid != 0 {
@@ -982,6 +1118,7 @@ pub async fn get_board_cell(
                     && c.faction_id == faction_id
                     && c.is_core() == is_core
                     && board.painter_at(ux, uy) == painter_uid
+                    && board.development_at(ux, uy) == development
             };
         if !unchanged {
             return api_err(
@@ -991,6 +1128,19 @@ pub async fn get_board_cell(
         }
     }
 
+    let rules_cfg = state.current_game_rules();
+    let cost_cfg = state.current_cost_config();
+    let income_per_tick = if is_land && faction_id != 0 {
+        crate::board::cell_tick_income(is_core, development)
+    } else {
+        0
+    };
+    let next_dev_ap_cost = if is_land && faction_id != 0 && development < rules_cfg.max_development {
+        Some(cost_cfg.develop_ap_cost(development))
+    } else {
+        None
+    };
+
     Json(serde_json::json!({
         "season_id": season_id,
         "map_generation": map_gen,
@@ -998,6 +1148,9 @@ pub async fn get_board_cell(
         "y": uy,
         "faction_id": faction_id,
         "is_core": is_core,
+        "development": development,
+        "income_per_tick": income_per_tick,
+        "next_dev_ap_cost": next_dev_ap_cost,
         "painter_user_id": painter_user_id,
         "painter_username": painter_username,
         "encirclement": encirclement_json,

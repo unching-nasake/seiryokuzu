@@ -74,6 +74,7 @@ pub async fn cleanup_old_data_with_shutdown(
                 EXISTS(SELECT 1 FROM player_logs WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM chunks WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM cell_painter_chunks WHERE season_id < ?1)
+                OR EXISTS(SELECT 1 FROM cell_development_chunks WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM cell_encirclement WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM factions WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM alliances WHERE season_id < ?1)
@@ -92,6 +93,7 @@ pub async fn cleanup_old_data_with_shutdown(
                 OR EXISTS(SELECT 1 FROM ceasefire_cooldowns WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM ceasefire_proposals WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM cession_proposals WHERE season_id < ?1)
+                OR EXISTS(SELECT 1 FROM point_transfer_proposals WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM diplomacy_truces WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM season_map_meta WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM user_notifications WHERE season_id < ?1)
@@ -128,6 +130,7 @@ pub async fn cleanup_old_data_with_shutdown(
             SELECT (
                 EXISTS(SELECT 1 FROM chunks WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM cell_painter_chunks WHERE season_id < ?1)
+                OR EXISTS(SELECT 1 FROM cell_development_chunks WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM season_map_meta WHERE season_id < ?1)
             )
             "#,
@@ -268,6 +271,7 @@ pub async fn cleanup_old_data_with_shutdown(
         OldTimelapse { cutoff: i64 },
         OldChunks { cutoff: i64 },
         OldPainterChunks { cutoff: i64 },
+        OldDevChunks { cutoff: i64 },
         OldPlayerLogs { cutoff: i64 },
         UserNotifications {
             season_id: i64,
@@ -317,6 +321,11 @@ pub async fn cleanup_old_data_with_shutdown(
                 CHUNK_DELETE_BATCH_SIZE,
                 "旧塗りプレイヤーチャンク削除".to_string(),
             ),
+            CleanupBatchQuery::OldDevChunks { .. } => (
+                "DELETE FROM cell_development_chunks WHERE rowid IN (SELECT rowid FROM cell_development_chunks WHERE season_id < ? LIMIT ?)",
+                CHUNK_DELETE_BATCH_SIZE,
+                "旧開発度チャンク削除".to_string(),
+            ),
             CleanupBatchQuery::OldPlayerLogs { .. } => (
                 "DELETE FROM player_logs WHERE id IN (SELECT id FROM player_logs WHERE season_id < ? LIMIT ?)",
                 LOG_DELETE_BATCH_SIZE,
@@ -348,6 +357,7 @@ pub async fn cleanup_old_data_with_shutdown(
                 CleanupBatchQuery::OldTimelapse { cutoff }
                 | CleanupBatchQuery::OldChunks { cutoff }
                 | CleanupBatchQuery::OldPainterChunks { cutoff }
+                | CleanupBatchQuery::OldDevChunks { cutoff }
                 | CleanupBatchQuery::OldPlayerLogs { cutoff } => {
                     sqlx::query(sql).bind(cutoff).bind(batch_size).execute(&mut *tx).await
                 }
@@ -526,7 +536,21 @@ pub async fn cleanup_old_data_with_shutdown(
             BatchDeleteOutcome::IncompleteOrError => false,
         };
 
-        blobs_completed = chunks_completed && painter_chunks_completed;
+        let dev_chunks_completed = match run_cleanup_delete_batches(
+            pool,
+            CleanupBatchQuery::OldDevChunks { cutoff: blob_cutoff },
+            MAX_DELETE_BATCHES_PER_PASS,
+            shutdown_rx,
+            &mut deleted_any,
+        )
+        .await
+        {
+            BatchDeleteOutcome::Shutdown => return,
+            BatchDeleteOutcome::Completed => true,
+            BatchDeleteOutcome::IncompleteOrError => false,
+        };
+
+        blobs_completed = chunks_completed && painter_chunks_completed && dev_chunks_completed;
         if blobs_completed && !is_shutting_down() {
             if let Ok(mut tx) = begin_immediate(pool).await.map_err(|e| {
                 tracing::error!("旧マップメタ削除TX開始に失敗しました: {}", e);
@@ -599,6 +623,7 @@ pub async fn cleanup_old_data_with_shutdown(
                     "DELETE FROM ceasefire_cooldowns WHERE season_id < ?",
                     "DELETE FROM ceasefire_proposals WHERE season_id < ?",
                     "DELETE FROM cession_proposals WHERE season_id < ?",
+                    "DELETE FROM point_transfer_proposals WHERE season_id < ?",
                     "DELETE FROM diplomacy_truces WHERE season_id < ?",
                     "DELETE FROM season_map_meta WHERE season_id < ?",
                     "DELETE FROM faction_members WHERE faction_id IN (SELECT id FROM factions WHERE season_id < ?)",

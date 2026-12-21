@@ -3159,3 +3159,137 @@ async fn same_tick_conditional_ceasefires_match_regardless_of_insert_order() {
     assert_eq!(r1.1, vec![(3, 2)], "C→B解放後にA→B保護国化が成立すること");
     assert_eq!(r1, r2, "保存順にかかわらず戦争・保護関係・ログ・通知が一致すること");
 }
+
+#[tokio::test]
+async fn execute_tick_adds_faction_points_syncs_income_decrements_cd_and_halves_encircled_dev() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams {
+        width: 50,
+        height: 50,
+        land_ratio_pct: 100,
+        continent_ratio_pct: 100,
+        max_island_count: None,
+        max_lake_count: None,
+        max_lake_area_pct: 5,
+        seed: 7,
+    };
+    let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let now = now_rfc3339();
+    // 勢力1: 中核 (5,5) 開発度 2 -> (1+2)*3 = 9、通常 (6,5) 開発度 4 -> 5
+    // 包囲用の壁 (19..=21, 19..=21) のうち8マス -> 各 1 = 8
+    // 合計 9 + 5 + 8 = 22 / Tick
+    let c1 = board.idx(5, 5);
+    board.cells[c1].faction_id = 1;
+    board.cells[c1].color_id = 1;
+    board.cells[c1].layers = 1;
+    board.cells[c1].set_core(true);
+    board.set_development_in_place(5, 5, 2);
+
+    let n1 = board.idx(6, 5);
+    board.cells[n1].faction_id = 1;
+    board.cells[n1].color_id = 1;
+    board.cells[n1].layers = 1;
+    board.set_development_in_place(6, 5, 4);
+
+    for y in 19..=21 {
+        for x in 19..=21 {
+            if x == 20 && y == 20 {
+                continue;
+            }
+            let idx = board.idx(x, y);
+            board.cells[idx].faction_id = 1;
+            board.cells[idx].color_id = 1;
+            board.cells[idx].layers = 1;
+        }
+    }
+
+    // 勢力2: 本拠中核 (40,40) 開発度 0 -> 3、孤立非中核 (20,20) 開発度 11 -> 12
+    let c2 = board.idx(40, 40);
+    board.cells[c2].faction_id = 2;
+    board.cells[c2].color_id = 2;
+    board.cells[c2].layers = 1;
+    board.cells[c2].set_core(true);
+
+    let iso = board.idx(20, 20);
+    board.cells[iso].faction_id = 2;
+    board.cells[iso].color_id = 2;
+    board.cells[iso].layers = 1;
+    board.set_development_in_place(20, 20, 11);
+
+    for (fid, name, color, terr, core, cd) in [
+        (1i64, "勢力A", 1i64, 10i64, 1i64, 3i64),
+        (2i64, "勢力B", 2i64, 2i64, 1i64, 0i64),
+    ] {
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, ever_had_territory, ap_grant_cooldown_ticks, created_at)
+             VALUES (?, 1, ?, ?, ?, ?, ?, 1, ?, ?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(color)
+        .bind(fid)
+        .bind(terr)
+        .bind(core)
+        .bind(cd)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, 1, 2, ?)",
+    )
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    {
+        let mut tx = begin_immediate(&pool).await.unwrap();
+        persist_board_in_tx(&mut tx, 1, &params, &board).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let state = AppState::new(test_config(), pool, board, params, 1);
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    state.game_rules.write().encirclement_capture_ticks = 1;
+
+    *state.tick_catchup_min_minute.write() = Some(i64::MAX);
+    state.execute_manual_tick().await.unwrap();
+
+    // 包囲陥落により (20,20) は勢力1へ移り、開発度 11 -> 5 (半減)
+    assert_eq!(state.board.read().cells[iso].faction_id, 1);
+    assert_eq!(state.board.read().development_at(20, 20), 5);
+
+    // 産出量: 勢力1 = 9 + 5 + 8 + (1+5) = 28、勢力2 = 3
+    let (p1, ppt1, cd1): (i64, i64, i64) = sqlx::query_as(
+        "SELECT points, points_per_tick, ap_grant_cooldown_ticks FROM factions WHERE id = 1",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    let (p2, ppt2, cd2): (i64, i64, i64) = sqlx::query_as(
+        "SELECT points, points_per_tick, ap_grant_cooldown_ticks FROM factions WHERE id = 2",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!((p1, ppt1, cd1), (28, 28, 2));
+    assert_eq!((p2, ppt2, cd2), (3, 3, 0));
+
+    // GET /api/board/development で gzip 開発度スナップショットが取得できること
+    let addr: std::net::SocketAddr = "127.0.0.1:12345".parse().unwrap();
+    let resp = crate::api::board_development_snapshot(
+        axum::extract::ConnectInfo(addr),
+        axum::extract::State(std::sync::Arc::new(state)),
+        axum::http::HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    let mut decoder = flate2::read::GzDecoder::new(&body[..]);
+    let mut raw = Vec::new();
+    std::io::Read::read_to_end(&mut decoder, &mut raw).unwrap();
+    assert_eq!(raw.len(), 50 * 50);
+    assert_eq!(raw[5 * 50 + 5], 2);
+    assert_eq!(raw[20 * 50 + 20], 5);
+}

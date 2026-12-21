@@ -407,7 +407,7 @@ impl AppState {
             expired_truce_infos.push((fa, fb, name_a, name_b, member_uids, resumed));
         }
 
-        // 設立後保護期間（protection_remaining_ticks）の減算および満了処理（滅亡勢力解散後に実行）
+        // 設立後保護期間（protection_remaining_ticks）および AP配布クールダウン（ap_grant_cooldown_ticks）の減算と満了処理（滅亡勢力解散後に実行）
         let expired_protection_rows: Vec<(i64, String)> = sqlx::query_as(
             "SELECT id, name FROM factions WHERE season_id = ? AND protection_remaining_ticks > 0 AND protection_remaining_ticks <= 1 ORDER BY id ASC",
         )
@@ -422,6 +422,13 @@ impl AppState {
         .execute(&mut **tx)
         .await
         .map_err(|e| format!("保護期間減算失敗: {}", e))?;
+        sqlx::query(
+            "UPDATE factions SET ap_grant_cooldown_ticks = MAX(0, ap_grant_cooldown_ticks - 1) WHERE season_id = ? AND ap_grant_cooldown_ticks > 0",
+        )
+        .bind(season_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| format!("AP配布クールダウン減算失敗: {}", e))?;
 
         for (fid, fname) in expired_protection_rows {
             insert_player_log(

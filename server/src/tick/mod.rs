@@ -31,6 +31,8 @@ pub struct TickBoardReport {
     pub changed_cells: Vec<(u16, u16, Cell)>,
     /// 勢力ID -> (領土数, 中核ドット数)
     pub faction_stats: HashMap<u16, (u32, u32)>,
+    /// 勢力ID -> 1 Tickあたり勢力ポイント産出量
+    pub faction_incomes: HashMap<u16, u64>,
     /// 新たに自然中核化へ昇格したドット数
     pub promoted_cores: usize,
     /// 保持期間の満了で消滅した旧中核履歴数
@@ -43,6 +45,8 @@ pub struct TickBoardReport {
     pub encirclement_changed: bool,
     /// 包囲陥落の塗りプレイヤー消去によりダーティ化したペインターチャンクID一覧
     pub painter_dirty_cids: Vec<usize>,
+    /// 包囲陥落の開発度半減によりダーティ化した開発度チャンクID一覧
+    pub development_dirty_cids: Vec<usize>,
 }
 
 /// 毎時00分の盤面一括処理を rayon で並列実行する（標準設定）
@@ -184,12 +188,14 @@ pub fn run_board_tick_with_encirclement_and_support(
         return TickBoardReport {
             changed_cells: Vec::new(),
             faction_stats: HashMap::new(),
+            faction_incomes: HashMap::new(),
             promoted_cores: 0,
             expired_old_cores: 0,
             encircled_captures: 0,
             encirclement_capture_details: Vec::new(),
             encirclement_changed: false,
             painter_dirty_cids: Vec::new(),
+            development_dirty_cids: Vec::new(),
         };
     }
 
@@ -262,6 +268,7 @@ pub fn run_board_tick_with_encirclement_and_support(
     let mut encirclement_capture_details: Vec<EncirclementCaptureBatch> = Vec::new();
     let encirclement_changed;
     let mut painter_dirty_cids: Vec<usize> = Vec::new();
+    let mut development_dirty_cids: Vec<usize> = Vec::new();
     if encirclement_capture_ticks == 0 || wars.is_empty() {
         encirclement_changed = !board.cell_encirclement.is_empty();
         board.cell_encirclement.clear();
@@ -317,6 +324,8 @@ pub fn run_board_tick_with_encirclement_and_support(
                     let updated_cell = *cell;
                     board.mark_chunk_dirty(x, y);
                     board.set_painter_in_place(x, y, 0);
+                    let next_dev = board.cell_development[idx] / 2;
+                    board.set_development_in_place(x, y, next_dev);
                     encirclement_diffs.push((x as u16, y as u16, updated_cell));
                     capture_by_pair
                         .entry((owner, capturer))
@@ -355,6 +364,7 @@ pub fn run_board_tick_with_encirclement_and_support(
                     .collect();
             }
             painter_dirty_cids = board.take_painter_dirty_chunks();
+            development_dirty_cids = board.take_development_dirty_chunks();
         }
         if !capture_by_pair.is_empty() {
             let mut details: Vec<EncirclementCaptureBatch> = capture_by_pair
@@ -373,19 +383,83 @@ pub fn run_board_tick_with_encirclement_and_support(
         }
     }
 
-    // 3. 勢力別の領土数・中核ドット数を集計
-    let faction_stats = collect_faction_stats(&board.cells, width);
+    // 3. 勢力別の領土数・中核ドット数・Tick 勢力ポイント産出量を1パスで集計
+    let (faction_stats, faction_incomes) =
+        collect_faction_stats_and_income(&board.cells, &board.cell_development, width);
 
     TickBoardReport {
         changed_cells,
         faction_stats,
+        faction_incomes,
         promoted_cores,
         expired_old_cores,
         encircled_captures,
         encirclement_capture_details,
         encirclement_changed,
         painter_dirty_cids,
+        development_dirty_cids,
     }
+}
+
+/// 盤面セル配列と開発度配列から勢力別の (領土数, 中核ドット数) と Tick ポイント産出量を 1 パスで集計する
+pub fn collect_faction_stats_and_income(
+    cells: &[Cell],
+    development: &[u8],
+    size: usize,
+) -> (HashMap<u16, (u32, u32)>, HashMap<u16, u64>) {
+    if !should_use_parallel_scan(cells.len()) {
+        let mut stats: HashMap<u16, (u32, u32)> = HashMap::new();
+        let mut incomes: HashMap<u16, u64> = HashMap::new();
+        for (cell, &dev) in cells.iter().zip(development.iter()) {
+            if cell.is_land() && cell.faction_id != 0 {
+                let entry = stats.entry(cell.faction_id).or_insert((0, 0));
+                entry.0 += 1;
+                let is_core = cell.is_core();
+                if is_core {
+                    entry.1 += 1;
+                }
+                *incomes.entry(cell.faction_id).or_insert(0) +=
+                    crate::board::cell_tick_income(is_core, dev);
+            }
+        }
+        return (stats, incomes);
+    }
+    let chunk_len = size.max(1) * PARALLEL_SCAN_ROWS_PER_CHUNK;
+    cells
+        .par_chunks(chunk_len)
+        .zip(development.par_chunks(chunk_len))
+        .fold(
+            || (HashMap::<u16, (u32, u32)>::new(), HashMap::<u16, u64>::new()),
+            |(mut stats, mut incomes), (cell_chunk, dev_chunk)| {
+                for (cell, &dev) in cell_chunk.iter().zip(dev_chunk.iter()) {
+                    if cell.is_land() && cell.faction_id != 0 {
+                        let entry = stats.entry(cell.faction_id).or_insert((0, 0));
+                        entry.0 += 1;
+                        let is_core = cell.is_core();
+                        if is_core {
+                            entry.1 += 1;
+                        }
+                        *incomes.entry(cell.faction_id).or_insert(0) +=
+                            crate::board::cell_tick_income(is_core, dev);
+                    }
+                }
+                (stats, incomes)
+            },
+        )
+        .reduce(
+            || (HashMap::new(), HashMap::new()),
+            |(mut sa, mut ia), (sb, ib)| {
+                for (fid, (terr, core)) in sb {
+                    let entry = sa.entry(fid).or_insert((0, 0));
+                    entry.0 += terr;
+                    entry.1 += core;
+                }
+                for (fid, inc) in ib {
+                    *ia.entry(fid).or_insert(0) += inc;
+                }
+                (sa, ia)
+            },
+        )
 }
 
 /// 盤面セル配列から勢力別の (領土数, 中核ドット数) を集計する（閾値以上かつ複数スレッド時は並列リダクション）

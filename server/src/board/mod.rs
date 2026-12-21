@@ -218,6 +218,8 @@ pub const CHUNK_CELL_COUNT: usize = CHUNK_SIZE * CHUNK_SIZE; // 2_500
 pub const CHUNK_BYTE_LEN: usize = CHUNK_CELL_COUNT * std::mem::size_of::<Cell>(); // 20_000
 /// 塗りプレイヤーサイドカー配列の1チャンクあたりのバイト長 (2,500 × 4B = 10,000B)
 pub const PAINTER_CHUNK_BYTE_LEN: usize = CHUNK_CELL_COUNT * std::mem::size_of::<u32>();
+/// マス開発度サイドカー配列の1チャンクあたりのバイト長 (2,500 × 1B = 2,500B)
+pub const DEV_CHUNK_BYTE_LEN: usize = CHUNK_CELL_COUNT;
 
 /// 可変サイズ (width × height) 対応のインメモリ盤面とダーティチャンク管理
 pub struct Board {
@@ -229,6 +231,8 @@ pub struct Board {
     pub cells: Vec<Cell>,
     /// マスごとの「現在領有している勢力で最初に塗ったプレイヤーID」(0 = 未記録)
     pub cell_painters: Vec<u32>,
+    /// マスごとの開発度 (0..=255)
+    pub cell_development: Vec<u8>,
     /// マスごとの包囲経過状態（セルインデックス -> CellEncirclement、非包囲セルはエントリなし）
     pub cell_encirclement: HashMap<usize, CellEncirclement>,
     /// ティック間に解除された cell_encirclement のセルインデックス集合（DB 同期用）
@@ -237,6 +241,7 @@ pub struct Board {
     painted_user_ids: RwLock<HashSet<u32>>,
     dirty_chunks: Vec<AtomicBool>,
     painter_dirty_chunks: Vec<AtomicBool>,
+    development_dirty_chunks: Vec<AtomicBool>,
     /// 自動塗り用の一時盤面だけに設定する、操作勢力・対象勢力ごとの支援元。
     pub(crate) disable_alliance_support: bool,
     pub(crate) support: HashMap<(u16,u16),Arc<[u16]>>,
@@ -261,8 +266,10 @@ impl Board {
             cell.terrain = t;
         }
         let cell_painters = vec![0u32; total_cells];
+        let cell_development = vec![0u8; total_cells];
         let dirty_chunks = (0..total_chunks).map(|_| AtomicBool::new(true)).collect();
         let painter_dirty_chunks = (0..total_chunks).map(|_| AtomicBool::new(false)).collect();
+        let development_dirty_chunks = (0..total_chunks).map(|_| AtomicBool::new(false)).collect();
         let index_dirty_chunks = (0..total_chunks).map(|_| AtomicBool::new(false)).collect();
         Self {
             width,
@@ -272,11 +279,13 @@ impl Board {
             total_chunks,
             cells,
             cell_painters,
+            cell_development,
             cell_encirclement: HashMap::new(),
             encirclement_cleared_cells: RwLock::new(HashSet::new()),
             painted_user_ids: RwLock::new(HashSet::new()),
             dirty_chunks,
             painter_dirty_chunks,
+            development_dirty_chunks,
             disable_alliance_support: false,
             support: HashMap::new(),
             faction_index: RwLock::new(FactionChunkIndex::new(total_chunks)),
@@ -314,16 +323,38 @@ impl Board {
         cell_painters: Vec<u32>,
         cell_encirclement: HashMap<usize, CellEncirclement>,
     ) -> Self {
+        let total = width * height;
+        Self::for_simulation_with_development(
+            width,
+            height,
+            cells,
+            cell_painters,
+            vec![0u8; total],
+            cell_encirclement,
+        )
+    }
+
+    /// 開発度配列を引き継ぐ一時計算用盤面を構築する。
+    pub(crate) fn for_simulation_with_development(
+        width: usize,
+        height: usize,
+        cells: Vec<Cell>,
+        cell_painters: Vec<u32>,
+        cell_development: Vec<u8>,
+        cell_encirclement: HashMap<usize, CellEncirclement>,
+    ) -> Self {
         assert!(width >= CHUNK_SIZE && width.is_multiple_of(CHUNK_SIZE));
         assert!(height >= CHUNK_SIZE && height.is_multiple_of(CHUNK_SIZE));
         let total_cells = width * height;
         assert_eq!(cells.len(), total_cells);
         assert_eq!(cell_painters.len(), total_cells);
+        assert_eq!(cell_development.len(), total_cells);
         let chunks_x = width / CHUNK_SIZE;
         let chunks_y = height / CHUNK_SIZE;
         let total_chunks = chunks_x * chunks_y;
         let dirty_chunks = (0..total_chunks).map(|_| AtomicBool::new(false)).collect();
         let painter_dirty_chunks = (0..total_chunks).map(|_| AtomicBool::new(false)).collect();
+        let development_dirty_chunks = (0..total_chunks).map(|_| AtomicBool::new(false)).collect();
         // 既存セルからの構築時はインデックスを遅延構築対象としてマークする
         let index_dirty_chunks = (0..total_chunks).map(|_| AtomicBool::new(true)).collect();
         Self {
@@ -334,11 +365,13 @@ impl Board {
             total_chunks,
             cells,
             cell_painters,
+            cell_development,
             cell_encirclement,
             encirclement_cleared_cells: RwLock::new(HashSet::new()),
             painted_user_ids: RwLock::new(HashSet::new()),
             dirty_chunks,
             painter_dirty_chunks,
+            development_dirty_chunks,
             disable_alliance_support: false,
             support: HashMap::new(),
             faction_index: RwLock::new(FactionChunkIndex::new(total_chunks)),
@@ -598,6 +631,247 @@ impl Board {
             }
         }
         Ok(())
+    }
+
+    /// 指定座標の開発度を返す（範囲外は 0）
+    #[inline]
+    pub fn development_at(&self, x: usize, y: usize) -> u8 {
+        if x >= self.width || y >= self.height {
+            return 0;
+        }
+        self.cell_development[self.idx(x, y)]
+    }
+
+    /// 開発度用 DB 保存ダーティフラグを立てる
+    #[inline]
+    pub(crate) fn mark_development_chunk_dirty_internal(&self, x: usize, y: usize) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
+        let cid = self.chunk_id(x, y);
+        if cid < self.total_chunks {
+            self.development_dirty_chunks[cid].store(true, Ordering::Release);
+        }
+    }
+
+    /// 指定座標の開発度を更新し、値が変わった場合のみダーティフラグを立てる
+    #[inline]
+    pub fn set_development_in_place(&mut self, x: usize, y: usize, dev: u8) -> bool {
+        if x >= self.width || y >= self.height {
+            return false;
+        }
+        let idx = self.idx(x, y);
+        if self.cell_development[idx] != dev {
+            self.cell_development[idx] = dev;
+            self.mark_development_chunk_dirty_internal(x, y);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 開発度チャンクID群のダーティフラグをクリアせずに取得する
+    pub fn development_dirty_chunk_ids(&self) -> Vec<usize> {
+        self.development_dirty_chunks
+            .iter()
+            .enumerate()
+            .filter_map(|(cid, flag)| flag.load(Ordering::Acquire).then_some(cid))
+            .collect()
+    }
+
+    /// 永続化済み開発度チャンクID群のダーティフラグをクリアする
+    pub fn clear_development_chunk_dirty_ids(&self, ids: &[usize]) {
+        for &cid in ids {
+            if cid < self.total_chunks {
+                self.development_dirty_chunks[cid].store(false, Ordering::Release);
+            }
+        }
+    }
+
+    /// 開発度ダーティフラグが立っているチャンクID一覧を取得し、フラグをクリアする
+    pub fn take_development_dirty_chunks(&self) -> Vec<usize> {
+        let mut list = Vec::new();
+        for (cid, flag) in self.development_dirty_chunks.iter().enumerate() {
+            if flag.swap(false, Ordering::AcqRel) {
+                list.push(cid);
+            }
+        }
+        list
+    }
+
+    /// 任意の開発度配列から指定チャンクの 50×50 バイト列 (2,500B) を抽出する
+    pub fn extract_development_chunk_bytes_from_slice(
+        width: usize,
+        chunks_x: usize,
+        chunks_y: usize,
+        development: &[u8],
+        chunk_id: usize,
+    ) -> Vec<u8> {
+        let total_chunks = chunks_x * chunks_y;
+        if chunk_id >= total_chunks {
+            return Vec::new();
+        }
+        let cx = (chunk_id % chunks_x) * CHUNK_SIZE;
+        let cy = (chunk_id / chunks_x) * CHUNK_SIZE;
+        let mut out = Vec::with_capacity(DEV_CHUNK_BYTE_LEN);
+        for dy in 0..CHUNK_SIZE {
+            let start = (cy + dy) * width + cx;
+            out.extend_from_slice(&development[start..start + CHUNK_SIZE]);
+        }
+        out
+    }
+
+    /// チャンクID の 50×50 開発度配列をバイト列 (2,500B) として抽出する
+    pub fn extract_development_chunk_bytes(&self, chunk_id: usize) -> Vec<u8> {
+        Self::extract_development_chunk_bytes_from_slice(
+            self.width,
+            self.chunks_x,
+            self.chunks_y,
+            &self.cell_development,
+            chunk_id,
+        )
+    }
+
+    /// 指定チャンクの開発度バイト列を生成しつつ、1セルだけ上書きしたバイト列を返す
+    pub fn extract_development_chunk_bytes_with_override(
+        &self,
+        chunk_id: usize,
+        override_x: usize,
+        override_y: usize,
+        override_dev: u8,
+    ) -> Vec<u8> {
+        let mut blob = self.extract_development_chunk_bytes(chunk_id);
+        if override_x < self.width
+            && override_y < self.height
+            && self.chunk_id(override_x, override_y) == chunk_id
+            && blob.len() == DEV_CHUNK_BYTE_LEN
+        {
+            let local_x = override_x % CHUNK_SIZE;
+            let local_y = override_y % CHUNK_SIZE;
+            blob[local_y * CHUNK_SIZE + local_x] = override_dev;
+        }
+        blob
+    }
+
+    /// 変更開発度差分一覧から影響チャンクのみを抽出し、変更後の値で上書きした (chunk_id, blob) 一覧を返す
+    pub fn extract_development_chunks_bytes_with_diffs(
+        &self,
+        diffs: &[(u16, u16, u8)],
+    ) -> Vec<(usize, Vec<u8>)> {
+        let mut grouped: std::collections::BTreeMap<usize, Vec<(usize, usize, u8)>> =
+            std::collections::BTreeMap::new();
+        for &(x, y, dev) in diffs {
+            let ux = x as usize;
+            let uy = y as usize;
+            if ux < self.width && uy < self.height {
+                let cid = self.chunk_id(ux, uy);
+                grouped.entry(cid).or_default().push((ux, uy, dev));
+            }
+        }
+        let mut out = Vec::with_capacity(grouped.len());
+        for (cid, updates) in grouped {
+            let mut blob = self.extract_development_chunk_bytes(cid);
+            if blob.len() == DEV_CHUNK_BYTE_LEN {
+                for (ux, uy, dev) in updates {
+                    let local_x = ux % CHUNK_SIZE;
+                    let local_y = uy % CHUNK_SIZE;
+                    blob[local_y * CHUNK_SIZE + local_x] = dev;
+                }
+            }
+            out.push((cid, blob));
+        }
+        out
+    }
+
+    /// SQLite から読み込んだ開発度チャンクバイト列 (2,500B) を盤面へ復元する
+    pub fn load_development_chunk_bytes(&mut self, chunk_id: usize, data: &[u8]) -> Result<(), String> {
+        if chunk_id >= self.total_chunks {
+            return Err(format!("不正な開発度チャンクID: {}", chunk_id));
+        }
+        if data.len() != DEV_CHUNK_BYTE_LEN {
+            return Err(format!(
+                "開発度チャンク {} のサイズ不正: expected {}, got {}",
+                chunk_id,
+                DEV_CHUNK_BYTE_LEN,
+                data.len()
+            ));
+        }
+        let cx = (chunk_id % self.chunks_x) * CHUNK_SIZE;
+        let cy = (chunk_id / self.chunks_x) * CHUNK_SIZE;
+        for dy in 0..CHUNK_SIZE {
+            let dst_start = self.idx(cx, cy + dy);
+            let src_start = dy * CHUNK_SIZE;
+            self.cell_development[dst_start..dst_start + CHUNK_SIZE]
+                .copy_from_slice(&data[src_start..src_start + CHUNK_SIZE]);
+        }
+        Ok(())
+    }
+
+    /// 開発度差分をインメモリ配列へ反映し、永続化済みチャンクのダーティフラグをクリアする
+    pub fn apply_development_diffs_in_place(
+        &mut self,
+        diffs: &[(u16, u16, u8)],
+        clear_dirty_cids: &[usize],
+    ) {
+        for &(x, y, dev) in diffs {
+            let ux = x as usize;
+            let uy = y as usize;
+            if ux < self.width && uy < self.height {
+                let idx = self.idx(ux, uy);
+                self.cell_development[idx] = dev;
+            }
+        }
+        self.clear_development_chunk_dirty_ids(clear_dirty_cids);
+    }
+
+    /// 全盤面の開発度を上限値 `max_dev` でクランプし、変更があった `(x, y, new_dev)` 一覧を返す
+    pub fn collect_clamp_development_diffs(&self, max_dev: u8) -> Vec<(u16, u16, u8)> {
+        let mut diffs = Vec::new();
+        for y in 0..self.height {
+            let row = y * self.width;
+            for x in 0..self.width {
+                let d = self.cell_development[row + x];
+                if d > max_dev {
+                    diffs.push((x as u16, y as u16, max_dev));
+                }
+            }
+        }
+        diffs
+    }
+
+    /// 全盤面の開発度を上限値 `max_dev` でインプレイスクランプし、変更があった `(x, y, new_dev)` 一覧を返す
+    pub fn clamp_all_development(&mut self, max_dev: u8) -> Vec<(u16, u16, u8)> {
+        let mut diffs = Vec::new();
+        for y in 0..self.height {
+            let row = y * self.width;
+            for x in 0..self.width {
+                let idx = row + x;
+                if self.cell_development[idx] > max_dev {
+                    self.cell_development[idx] = max_dev;
+                    self.mark_development_chunk_dirty_internal(x, y);
+                    diffs.push((x as u16, y as u16, max_dev));
+                }
+            }
+        }
+        diffs
+    }
+
+    /// 盤面全体の開発度バイト列を返す
+    #[inline]
+    pub fn development_as_bytes(&self) -> &[u8] {
+        &self.cell_development
+    }
+
+    /// 盤面全体から勢力別の Tick 勢力ポイント産出量を集計する
+    pub fn collect_faction_incomes(&self) -> HashMap<u16, u64> {
+        let mut incomes: HashMap<u16, u64> = HashMap::new();
+        for (cell, &dev) in self.cells.iter().zip(self.cell_development.iter()) {
+            if cell.is_land() && cell.faction_id != 0 {
+                *incomes.entry(cell.faction_id).or_insert(0) +=
+                    cell_tick_income(cell.is_core(), dev);
+            }
+        }
+        incomes
     }
 
     /// ティック間に解除された包囲経過セルIDを記録する

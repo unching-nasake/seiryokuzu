@@ -149,6 +149,10 @@ impl AppState {
         self.game_title.read().clone()
     }
 
+    pub fn current_point_unit(&self) -> String {
+        self.point_unit.read().clone()
+    }
+
     pub fn current_faction_name_max_len(&self) -> usize {
         self.faction_name_max_len.load(Ordering::Acquire)
     }
@@ -1006,6 +1010,7 @@ impl AppState {
             pending_recolor_logs_store: &'a parking_lot::Mutex<Vec<crate::state::PendingRecolorLog>>,
             dirty_ids: Vec<usize>,
             painter_dirty_ids: Vec<usize>,
+            dev_dirty_ids: Vec<usize>,
             encirclement_cleared: Vec<usize>,
             pending_recolor_logs: Vec<crate::state::PendingRecolorLog>,
             armed: bool,
@@ -1020,6 +1025,15 @@ impl AppState {
                     }
                     if !self.painter_dirty_ids.is_empty() {
                         board.mark_painter_chunk_dirty_ids(&self.painter_dirty_ids);
+                    }
+                    if !self.dev_dirty_ids.is_empty() {
+                        for &cid in &self.dev_dirty_ids {
+                            if cid < board.total_chunks {
+                                let cx = (cid % board.chunks_x) * crate::board::CHUNK_SIZE;
+                                let cy = (cid / board.chunks_x) * crate::board::CHUNK_SIZE;
+                                board.mark_development_chunk_dirty_internal(cx, cy);
+                            }
+                        }
                     }
                     if !self.encirclement_cleared.is_empty() {
                         board.restore_encirclement_cleared_cells(&self.encirclement_cleared);
@@ -1040,12 +1054,13 @@ impl AppState {
 
         let season_id = self.current_season_id();
         let current_map_gen = self.map_generation.load(Ordering::Acquire);
-        let (dirty_ids, painter_dirty_ids, encirclement_cleared) = {
+        let (dirty_ids, painter_dirty_ids, dev_dirty_ids, encirclement_cleared) = {
             let board = self.board.read();
             let dirty_ids = board.take_dirty_chunks();
             let painter_dirty_ids = board.take_painter_dirty_chunks();
+            let dev_dirty_ids = board.take_development_dirty_chunks();
             let encirclement_cleared = board.take_encirclement_cleared_cells();
-            (dirty_ids, painter_dirty_ids, encirclement_cleared)
+            (dirty_ids, painter_dirty_ids, dev_dirty_ids, encirclement_cleared)
         };
         let pending_recolor_logs: Vec<crate::state::PendingRecolorLog> = {
             let mut store = self.pending_recolor_logs.lock();
@@ -1056,6 +1071,7 @@ impl AppState {
         };
         if dirty_ids.is_empty()
             && painter_dirty_ids.is_empty()
+            && dev_dirty_ids.is_empty()
             && encirclement_cleared.is_empty()
             && pending_recolor_logs.is_empty()
         {
@@ -1066,6 +1082,7 @@ impl AppState {
             pending_recolor_logs_store: &self.pending_recolor_logs,
             dirty_ids,
             painter_dirty_ids,
+            dev_dirty_ids,
             encirclement_cleared: encirclement_cleared.clone(),
             pending_recolor_logs,
             armed: true,
@@ -1074,7 +1091,8 @@ impl AppState {
         let board = Arc::clone(&self.board);
         let dirty_ids = guard.dirty_ids.clone();
         let painter_dirty_ids = guard.painter_dirty_ids.clone();
-        let (payloads, painter_payloads) = tokio::task::spawn_blocking(move || {
+        let dev_dirty_ids = guard.dev_dirty_ids.clone();
+        let (payloads, painter_payloads, dev_payloads) = tokio::task::spawn_blocking(move || {
             let board = board.read();
             let payloads: Vec<(usize, Vec<u8>)> = dirty_ids
                 .iter()
@@ -1084,15 +1102,21 @@ impl AppState {
                 .iter()
                 .map(|&cid| (cid, board.extract_painter_chunk_bytes(cid)))
                 .collect();
-            (payloads, painter_payloads)
+            let dev_payloads: Vec<(usize, Vec<u8>)> = dev_dirty_ids
+                .iter()
+                .map(|&cid| (cid, board.extract_development_chunk_bytes(cid)))
+                .collect();
+            (payloads, painter_payloads, dev_payloads)
         }).await.map_err(|e| sqlx::Error::Protocol(format!("保存チャンク抽出失敗: {e}")))?;
         let count = payloads.len()
             + painter_payloads.len()
+            + dev_payloads.len()
             + usize::from(!encirclement_cleared.is_empty())
             + guard.pending_recolor_logs.len();
         let mut tx = begin_immediate(&self.pool).await?;
         crate::db::save_chunks_in_tx(&mut tx, season_id, &payloads).await?;
         crate::db::save_painter_chunks_in_tx(&mut tx, season_id, &painter_payloads).await?;
+        crate::db::save_development_chunks_in_tx(&mut tx, season_id, &dev_payloads).await?;
         crate::db::delete_encirclement_cells_in_tx(&mut tx, season_id, &encirclement_cleared).await?;
         Self::save_recolor_logs_in_tx(&mut tx, &guard.pending_recolor_logs).await?;
         tx.commit().await?;

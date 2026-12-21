@@ -1,7 +1,10 @@
 #[cfg(test)]
 use super::begin_immediate;
 use super::now_rfc3339;
-use crate::board::{Board, CellEncirclement, CHUNK_BYTE_LEN, CHUNK_SIZE, PAINTER_CHUNK_BYTE_LEN};
+use crate::board::{
+    Board, CellEncirclement, CHUNK_BYTE_LEN, CHUNK_SIZE, DEV_CHUNK_BYTE_LEN,
+    PAINTER_CHUNK_BYTE_LEN,
+};
 use crate::map_gen::{generate_terrain, MapGenParams};
 #[cfg(test)]
 use rand::Rng;
@@ -197,6 +200,48 @@ pub async fn load_existing_board_only(
             board.load_painter_chunk_bytes(cid as usize, data)?;
         }
 
+        // マス開発度サイドカーチャンクも疎保存のため、存在するチャンクのみ読み込む
+        let dev_rows =
+            sqlx::query("SELECT chunk_id, data FROM cell_development_chunks WHERE season_id = ?")
+                .bind(season_id)
+                .fetch_all(pool)
+                .await
+                .map_err(|e| format!("開発度チャンク読込失敗: {}", e))?;
+        let mut seen_dev_ids = std::collections::HashSet::with_capacity(dev_rows.len());
+        for row in &dev_rows {
+            let cid: i64 = row.try_get("chunk_id").map_err(|e| {
+                format!("開発度チャンクIDの型が不正です (season_id={season_id}): {e}")
+            })?;
+            let data: &[u8] = row.try_get("data").map_err(|e| {
+                format!(
+                    "開発度チャンクデータ取得失敗 (season_id={}): {}",
+                    season_id, e
+                )
+            })?;
+            if cid < 0 || cid >= expected_chunks_i64 {
+                return Err(format!(
+                    "不正な開発度チャンクIDが存在します (season_id={}, chunk_id={})",
+                    season_id, cid
+                ));
+            }
+            if !seen_dev_ids.insert(cid) {
+                return Err(format!(
+                    "開発度チャンクIDが重複しています (season_id={}, chunk_id={})",
+                    season_id, cid
+                ));
+            }
+            if data.len() != DEV_CHUNK_BYTE_LEN {
+                return Err(format!(
+                    "開発度チャンクサイズが不正です (season_id={}, chunk_id={}, expected={}, got={})",
+                    season_id,
+                    cid,
+                    DEV_CHUNK_BYTE_LEN,
+                    data.len()
+                ));
+            }
+            board.load_development_chunk_bytes(cid as usize, data)?;
+        }
+
         // 包囲経過状態は疎保存のため、存在するエントリのうち現在の盤面所有勢力と一致する非中核陸地のみ復元する
         let enc_rows = sqlx::query(
             "SELECT cell_idx, owner_faction_id, ticks FROM cell_encirclement WHERE season_id = ?",
@@ -305,6 +350,11 @@ pub async fn persist_board_chunks_in_tx(
         .execute(&mut **tx)
         .await
         .map_err(|e| format!("旧塗りプレイヤーチャンク削除失敗: {}", e))?;
+    sqlx::query("DELETE FROM cell_development_chunks WHERE season_id = ?")
+        .bind(season_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| format!("旧開発度チャンク削除失敗: {}", e))?;
     sqlx::query("DELETE FROM cell_encirclement WHERE season_id = ?")
         .bind(season_id)
         .execute(&mut **tx)
@@ -377,6 +427,22 @@ pub async fn persist_board_in_tx(
         save_painter_chunks_in_tx(tx, season_id, &painter_payloads)
             .await
             .map_err(|e| format!("初期塗りプレイヤーチャンク保存失敗: {}", e))?;
+    }
+    let _ = board.take_development_dirty_chunks();
+    let dev_payloads: Vec<(usize, Vec<u8>)> = (0..board.total_chunks)
+        .filter_map(|chunk_id| {
+            let blob = board.extract_development_chunk_bytes(chunk_id);
+            if blob.iter().any(|&b| b != 0) {
+                Some((chunk_id, blob))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if !dev_payloads.is_empty() {
+        save_development_chunks_in_tx(tx, season_id, &dev_payloads)
+            .await
+            .map_err(|e| format!("初期開発度チャンク保存失敗: {}", e))?;
     }
     Ok(())
 }
@@ -454,6 +520,7 @@ pub async fn reset_season_entities_in_tx(
         ("ceasefire_proposals", "停戦提案"),
         ("diplomacy_truces", "停戦期間"),
         ("cession_proposals", "割譲提案"),
+        ("point_transfer_proposals", "ポイント要求"),
         ("cell_encirclement", "包囲経過状態"),
         ("factions", "勢力"),
         ("users", "ユーザー"),
@@ -480,7 +547,7 @@ pub async fn reset_season_entities_in_tx(
     // 配信中の旧購読や通知整理バッチとの ID 衝突を防ぐため push_subscriptions / user_notifications の採番は維持する。
     if has_seq_table.is_some() {
         sqlx::query(
-            "DELETE FROM sqlite_sequence WHERE name IN ('factions', 'users', 'faction_join_requests', 'ceasefire_proposals', 'cession_proposals', 'alliances', 'alliance_members', 'alliance_invites', 'alliance_requests', 'campaigns', 'war_offers')",
+            "DELETE FROM sqlite_sequence WHERE name IN ('factions', 'users', 'faction_join_requests', 'ceasefire_proposals', 'cession_proposals', 'point_transfer_proposals', 'alliances', 'alliance_members', 'alliance_invites', 'alliance_requests', 'campaigns', 'war_offers')",
         )
         .execute(&mut **tx)
         .await
@@ -609,6 +676,51 @@ pub async fn save_painter_chunks_batch(
     let mut tx = begin_immediate(pool).await?;
     save_painter_chunks_in_tx(&mut tx, season_id, chunks).await?;
     tx.commit().await?;
+    Ok(())
+}
+
+/// 既存トランザクション内で開発度チャンク群を SQLite へ保存する（全0チャンクは削除して疎保存）
+pub async fn save_development_chunks_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    chunks: &[(usize, Vec<u8>)],
+) -> Result<(), sqlx::Error> {
+    if chunks.is_empty() {
+        return Ok(());
+    }
+    let now = now_rfc3339();
+    for batch in chunks.chunks(64) {
+        let mut seen = std::collections::HashSet::with_capacity(batch.len());
+        let (empty, writes): (Vec<_>, Vec<_>) = batch
+            .iter()
+            .rev()
+            .filter(|(id, _)| seen.insert(*id))
+            .partition(|(_, blob)| blob.iter().all(|&byte| byte == 0));
+        if !empty.is_empty() {
+            let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "DELETE FROM cell_development_chunks WHERE season_id = ",
+            );
+            q.push_bind(season_id).push(" AND chunk_id IN (");
+            let mut ids = q.separated(",");
+            for (id, _) in empty {
+                ids.push_bind(*id as i64);
+            }
+            q.push(")").build().execute(&mut **tx).await?;
+        }
+        if !writes.is_empty() {
+            let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "INSERT INTO cell_development_chunks (season_id, chunk_id, data, updated_at) ",
+            );
+            q.push_values(writes, |mut row, (id, blob)| {
+                row.push_bind(season_id)
+                    .push_bind(*id as i64)
+                    .push_bind(blob)
+                    .push_bind(&now);
+            });
+            q.push(" ON CONFLICT(season_id, chunk_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at");
+            q.build().execute(&mut **tx).await?;
+        }
+    }
     Ok(())
 }
 

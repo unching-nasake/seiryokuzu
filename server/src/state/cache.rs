@@ -206,6 +206,18 @@ impl AppState {
         *guard = None;
     }
 
+    /// 開発度盤面バージョンを 1 進める（board.write() 保持中に呼ぶ）
+    pub fn bump_dev_version(&self) -> u64 {
+        self.dev_snapshot_version.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// インメモリの開発度スナップショットキャッシュを破棄し、世代番号を進める
+    pub fn clear_dev_snapshot_cache(&self) {
+        let mut guard = self.dev_snapshot_cache.write();
+        self.dev_snapshot_cache_epoch.fetch_add(1, Ordering::AcqRel);
+        *guard = None;
+    }
+
     /// 単セル塗り等での領土数変動時に勢力一覧キャッシュのみを破棄し、世代番号を進める
     pub fn invalidate_factions_only_cache(&self) {
         let mut guard = self.factions_cache.write();

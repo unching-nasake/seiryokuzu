@@ -70,7 +70,8 @@ pub use board::{
     apply_timelapse_retention, archive_timelapse_in_tx,
     build_new_board_in_memory, delete_encirclement_cells_in_tx, finalize_season_rollover_in_tx,
     load_existing_board_only, load_map_meta, persist_board_chunks_in_tx,
-    reset_season_entities_in_tx, save_chunks_in_tx, save_painter_chunks_in_tx,
+    reset_season_entities_in_tx, save_chunks_in_tx, save_development_chunks_in_tx,
+    save_painter_chunks_in_tx,
     prepare_encirclement_diff, sync_encirclement_diff_in_tx, EncirclementDiff,
 };
 #[cfg(test)]
@@ -117,7 +118,7 @@ pub use sessions::{
 pub use sessions::{enforce_admin_session_limit, enforce_user_session_limit};
 pub use settings::{
     load_ap_config, load_cost_config, load_faction_name_max_len, load_game_rules,
-    load_game_title, load_setting_strict, save_cost_config_tx, save_game_rules_tx, save_setting, save_setting_in_tx,
+    load_game_title, load_point_unit, load_setting_strict, save_cost_config_tx, save_game_rules_tx, save_setting, save_setting_in_tx,
 };
 #[cfg(test)]
 pub use settings::load_setting;

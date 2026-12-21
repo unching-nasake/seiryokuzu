@@ -232,6 +232,8 @@ pub(in crate::api) struct PreparedClearFactionBoard {
     pub(in crate::api) painter_diffs: Vec<(u16, u16, u32)>,
     pub(in crate::api) painter_payloads: Vec<(usize, Vec<u8>)>,
     pub(in crate::api) saved_painter_cids: Vec<usize>,
+    pub(in crate::api) dev_payloads: Vec<(usize, Vec<u8>)>,
+    pub(in crate::api) saved_dev_cids: Vec<usize>,
 }
 
 /// 対象勢力の盤面セル・旧中核履歴・塗りプレイヤー記録クリア差分をTX外で事前抽出する
@@ -243,7 +245,7 @@ pub(in crate::api) async fn prepare_clear_faction_board(
     extra_clear_uid: Option<u32>,
 ) -> Result<PreparedClearFactionBoard, Response> {
     let board_lock = std::sync::Arc::clone(&state.board);
-    let (diffs, chunk_payloads, painter_diffs, painter_payloads) =
+    let (diffs, chunk_payloads, painter_diffs, painter_payloads, dev_payloads) =
         match tokio::task::spawn_blocking(move || {
             let board = board_lock.read();
             let (diffs, mut p_diffs) = board.collect_clear_faction_diffs(fid_u16, None);
@@ -265,7 +267,15 @@ pub(in crate::api) async fn prepare_clear_faction_board(
                 }
             }
             let p_payloads = board.extract_painter_chunks_bytes_with_diffs(&p_diffs);
-            (diffs, payloads, p_diffs, p_payloads)
+            let dev_diffs: Vec<(u16, u16, u8)> = diffs
+                .iter()
+                .filter_map(|&(x, y, c)| {
+                    (c.faction_id == 0 && board.development_at(x as usize, y as usize) != 0)
+                        .then_some((x, y, 0u8))
+                })
+                .collect();
+            let d_payloads = board.extract_development_chunks_bytes_with_diffs(&dev_diffs);
+            (diffs, payloads, p_diffs, p_payloads, d_payloads)
         })
         .await
         {
@@ -274,6 +284,7 @@ pub(in crate::api) async fn prepare_clear_faction_board(
         };
     let saved_cids: Vec<usize> = chunk_payloads.iter().map(|(c, _)| *c).collect();
     let saved_painter_cids: Vec<usize> = painter_payloads.iter().map(|(c, _)| *c).collect();
+    let saved_dev_cids: Vec<usize> = dev_payloads.iter().map(|(c, _)| *c).collect();
     Ok(PreparedClearFactionBoard {
         diffs,
         chunk_payloads,
@@ -281,6 +292,8 @@ pub(in crate::api) async fn prepare_clear_faction_board(
         painter_diffs,
         painter_payloads,
         saved_painter_cids,
+        dev_payloads,
+        saved_dev_cids,
     })
 }
 
@@ -299,6 +312,13 @@ pub(in crate::api) async fn save_prepared_clear_faction_board_in_tx(
     {
         return Err(api_internal_err("勢力削除塗りプレイヤーチャンク保存失敗", e));
     }
+    if !prepared.dev_payloads.is_empty() {
+        if let Err(e) =
+            crate::db::save_development_chunks_in_tx(tx, season_id, &prepared.dev_payloads).await
+        {
+            return Err(api_internal_err("勢力削除開発度チャンク保存失敗", e));
+        }
+    }
     Ok(())
 }
 
@@ -315,10 +335,35 @@ pub(in crate::api) fn apply_cleared_faction_board_with_painters_in_memory(
     }
     let mut board = state.board.write();
     board.apply_cell_diffs_in_place(diffs);
+    let mut cleared_dev_cids = Vec::new();
+    for &(x, y, cell) in diffs {
+        if cell.faction_id == 0 {
+            let ux = x as usize;
+            let uy = y as usize;
+            if ux < board.width && uy < board.height {
+                let idx = board.idx(ux, uy);
+                if board.cell_development[idx] != 0 {
+                    board.cell_development[idx] = 0;
+                    cleared_dev_cids.push(board.chunk_id(ux, uy));
+                }
+            }
+        }
+    }
+    let dev_cleared = !cleared_dev_cids.is_empty();
+    if dev_cleared {
+        cleared_dev_cids.sort_unstable();
+        cleared_dev_cids.dedup();
+        board.clear_development_chunk_dirty_ids(&cleared_dev_cids);
+        state.bump_dev_version();
+    }
     if !painter_diffs.is_empty() {
         board.apply_painter_diffs_in_place(painter_diffs, saved_painter_cids);
     }
     if diffs.is_empty() {
+        drop(board);
+        if dev_cleared {
+            state.clear_dev_snapshot_cache();
+        }
         return None;
     }
     board.mark_index_dirty_ids(saved_cids);
@@ -329,7 +374,12 @@ pub(in crate::api) fn apply_cleared_faction_board_with_painters_in_memory(
         diffs.chunks(4000).len().max(1) as u64
     };
     state.bump_encirclement_port_seas_version();
-    Some(state.bump_board_version_n(chunk_count).0)
+    let ver = Some(state.bump_board_version_n(chunk_count).0);
+    drop(board);
+    if dev_cleared {
+        state.clear_dev_snapshot_cache();
+    }
+    ver
 }
 
 /// クリア済み勢力の盤面差分または resync 通知を全クライアントへブロードキャストする

@@ -1507,7 +1507,6 @@ async fn migrate_v24_adds_ceasefire_terms_json_columns() {
         .await
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 25);
 
     let prop_terms: String = sqlx::query_scalar(
         "SELECT terms_json FROM ceasefire_proposals WHERE season_id = 1 AND from_faction_id = 1",
@@ -1532,6 +1531,53 @@ async fn migrate_v24_adds_ceasefire_terms_json_columns() {
     let err = create_schema(&pool).await.unwrap_err().to_string();
     assert!(
         err.contains("ceasefire_proposals.terms_json"),
+        "unexpected err: {err}"
+    );
+}
+
+#[tokio::test]
+async fn migrate_v25_adds_development_and_faction_points_schema() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP TABLE cell_development_chunks",
+        "DROP TABLE point_transfer_proposals",
+        "ALTER TABLE factions DROP COLUMN points",
+        "ALTER TABLE factions DROP COLUMN points_per_tick",
+        "ALTER TABLE factions DROP COLUMN ap_grant_cooldown_ticks",
+        "PRAGMA user_version = 25",
+        "INSERT INTO factions (season_id, name, color_id, leader_user_id, created_at)
+         VALUES (1, '旧勢力', 1, 1, '2026-01-01T00:00:00Z')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+
+    // 移行の冪等性を検証するため2回実行する
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(version, 26);
+
+    let (points, per_tick, cd): (i64, i64, i64) = sqlx::query_as(
+        "SELECT points, points_per_tick, ap_grant_cooldown_ticks FROM factions WHERE season_id = 1 AND name = '旧勢力'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((points, per_tick, cd), (0, 0, 0));
+
+    // v26 必須テーブルが欠落していれば検証エラーになること
+    sqlx::query("DROP TABLE cell_development_chunks")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let err = create_schema(&pool).await.unwrap_err().to_string();
+    assert!(
+        err.contains("table:cell_development_chunks"),
         "unexpected err: {err}"
     );
 }

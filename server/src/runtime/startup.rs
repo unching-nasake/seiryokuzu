@@ -150,6 +150,7 @@ pub(super) async fn bootstrap_server_with_clock(
     let manual_tick_offset = load_setting_parsed(&pool, "manual_tick_offset", |v| v.trim().parse::<u32>().ok()).await?;
     let faction_name_max_len = db::load_faction_name_max_len(&pool).await?;
     let game_title = db::load_game_title(&pool).await?;
+    let point_unit = db::load_point_unit(&pool).await?;
     let mut init_last_tick_hour = load_setting_parsed(&pool, "last_tick_hour", parse_hour_key).await?;
     let mut init_last_tick_minute =
         load_setting_parsed(&pool, "last_tick_minute", parse_minute_key).await?;
@@ -252,6 +253,7 @@ pub(super) async fn bootstrap_server_with_clock(
         .faction_name_max_len
         .store(faction_name_max_len, Ordering::Release);
     *state.game_title.write() = game_title;
+    *state.point_unit.write() = point_unit;
 
     // サーバー停止中にシーズン切替を跨いだ場合の全ユーザー・セッション・勢力・外交リセットおよび盤面永続化（単一トランザクションで原子的に実行）
     match recorded_season_id {
@@ -557,6 +559,7 @@ async fn ensure_fresh_db_without_operational_data(
         "season_map_meta",
         "chunks",
         "cell_painter_chunks",
+        "cell_development_chunks",
         "cell_encirclement",
         "factions",
         "users",
@@ -1054,6 +1057,7 @@ pub(super) async fn has_persistent_db_data(pool: &sqlx::SqlitePool) -> Result<bo
             EXISTS(SELECT 1 FROM season_map_meta)
             OR EXISTS(SELECT 1 FROM chunks)
             OR EXISTS(SELECT 1 FROM cell_painter_chunks)
+            OR EXISTS(SELECT 1 FROM cell_development_chunks)
             OR EXISTS(SELECT 1 FROM cell_encirclement)
             OR EXISTS(SELECT 1 FROM users)
             OR EXISTS(SELECT 1 FROM sessions)
@@ -1078,6 +1082,7 @@ pub(super) async fn has_persistent_db_data(pool: &sqlx::SqlitePool) -> Result<bo
             OR EXISTS(SELECT 1 FROM ceasefire_cooldowns)
             OR EXISTS(SELECT 1 FROM diplomacy_truces)
             OR EXISTS(SELECT 1 FROM cession_proposals)
+            OR EXISTS(SELECT 1 FROM point_transfer_proposals)
             OR EXISTS(SELECT 1 FROM push_subscriptions)
             OR EXISTS(SELECT 1 FROM user_notifications)
             OR EXISTS(SELECT 1 FROM alliances)
