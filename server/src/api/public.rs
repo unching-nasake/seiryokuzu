@@ -997,6 +997,7 @@ pub async fn get_board_cell(
     let encirclement_required = state.current_game_rules().encirclement_capture_ticks;
     let encirclement_discount_pct = state.current_cost_config().encirclement_attack_discount_pct;
     let mut encirclement_pending = false;
+    let mut cached_support: Option<crate::db::support::Support> = None;
     let encirclement_json = if (encirclement_required > 0 || encirclement_discount_pct > 0)
         && is_land
         && faction_id != 0
@@ -1111,23 +1112,21 @@ pub async fn get_board_cell(
                     encircled_diag,
                     adjacent_enemy_fids,
                 } => {
-                    // 沿岸クラスタかつ自勢力発進港なし、または複数隣接敵の同一敵同盟判定時のみ支援情報を照会する
-                    let extinct =
-                        match crate::db::wars::load_extinct_faction_ids(&state.pool, season_id)
-                            .await
-                        {
-                            Ok(s) => s,
-                            Err(e) => {
-                                return api_internal_err("包囲判定用滅亡勢力情報の取得失敗", e);
-                            }
-                        };
+                    // 沿岸クラスタかつ自勢力発進港なし、または複数隣接敵の同一敵同盟判定時のみ必要範囲の支援情報を照会する
                     let support =
-                        match crate::db::support::load(&state.pool, season_id, &extinct).await {
+                        match crate::db::support::for_faction_and_enemies(
+                            &state.pool,
+                            season_id,
+                            faction_id,
+                        )
+                        .await
+                        {
                             Ok(s) => s,
                             Err(e) => {
                                 return api_internal_err("包囲判定用参戦同盟情報の取得失敗", e);
                             }
                         };
+                    cached_support = Some(support.clone());
                     let same_enemy_side = crate::board::are_enemies_same_faction_or_alliance(
                         faction_id,
                         &adjacent_enemy_fids,
@@ -1270,11 +1269,10 @@ pub async fn get_board_cell(
             let (wars, protectorates) = load_active_economy_diplomacy(&state.pool, season_id)
                 .await
                 .unwrap_or_default();
-            let support_opt = if !wars.is_empty() {
-                let extinct = crate::db::wars::load_extinct_faction_ids(&state.pool, season_id)
-                    .await
-                    .unwrap_or_default();
-                crate::db::support::load(&state.pool, season_id, &extinct)
+            let support_opt = if let Some(s) = cached_support.take() {
+                Some(s)
+            } else if !wars.is_empty() {
+                crate::db::support::for_faction_and_enemies(&state.pool, season_id, faction_id)
                     .await
                     .ok()
             } else {

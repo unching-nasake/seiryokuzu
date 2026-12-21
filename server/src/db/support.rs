@@ -283,6 +283,105 @@ pub async fn for_faction(
     Ok(result)
 }
 
+/// 指定勢力 `fid` の対敵海上補給支援 `(fid, enemy)` と、
+/// `fid` と交戦中の敵勢力 `enemy` の対 `fid` 共同参戦支援 `(enemy, fid)` のみを取得する。
+/// 無関係な同盟・戦役は `diplomacy_wars` 側で `fid` に絞るため、全体の規模に比例しにくい。
+pub async fn for_faction_and_enemies(
+    pool: &SqlitePool,
+    season: i64,
+    fid: u16,
+) -> Result<Support, sqlx::Error> {
+    if fid == 0 {
+        return Ok(Support::new());
+    }
+    let mut result = for_faction(pool, season, fid).await?;
+
+    // 敵側の同盟共同参戦: fid が参加する war_id のみに絞り、同じ現行同盟 seat で fid と交戦中の敵同士をまとめる
+    let enemy_ally_rows = sqlx::query_as::<_, (i64, i64, u16)>(
+        "WITH my_wars AS MATERIALIZED (
+            SELECT w.war_id,
+                   CASE WHEN w.faction_a=?2 THEN w.faction_b ELSE w.faction_a END AS enemy
+            FROM diplomacy_wars w
+            WHERE w.season_id=?1 AND ?2 IN (w.faction_a, w.faction_b)
+              AND NOT EXISTS (
+                  SELECT 1 FROM factions xf
+                  WHERE xf.season_id=?1
+                    AND xf.id IN (?2, CASE WHEN w.faction_a=?2 THEN w.faction_b ELSE w.faction_a END)
+                    AND xf.is_extinct != 0
+              )
+        )
+        SELECT m.alliance_id, mw.war_id, mw.enemy
+        FROM my_wars mw
+        JOIN alliance_members m ON m.season_id=?1 AND m.faction_id=mw.enemy
+        JOIN war_members p ON p.war_id=mw.war_id AND p.fid=mw.enemy AND p.seat=m.id",
+    )
+    .bind(season)
+    .bind(fid)
+    .fetch_all(pool)
+    .await?;
+
+    let mut enemy_by_owner: HashMap<u16, HashSet<u16>> = HashMap::new();
+    let mut enemy_ally_groups: HashMap<(i64, i64), Vec<u16>> = HashMap::new();
+    for (aid, war_id, enemy) in enemy_ally_rows {
+        enemy_ally_groups.entry((aid, war_id)).or_default().push(enemy);
+    }
+    for (_, ids) in enemy_ally_groups {
+        if ids.len() < 2 {
+            continue;
+        }
+        for &eid in &ids {
+            enemy_by_owner
+                .entry(eid)
+                .or_default()
+                .extend(ids.iter().copied());
+        }
+    }
+
+    // 敵側の保護国⇔宗主国共同参戦: fid が参加する war_id のみに絞る
+    let enemy_prot_rows = sqlx::query_as::<_, (u16, u16)>(
+        "WITH my_wars AS MATERIALIZED (
+            SELECT w.war_id,
+                   CASE WHEN w.faction_a=?2 THEN w.faction_b ELSE w.faction_a END AS enemy
+            FROM diplomacy_wars w
+            WHERE w.season_id=?1 AND ?2 IN (w.faction_a, w.faction_b)
+              AND NOT EXISTS (
+                  SELECT 1 FROM factions xf
+                  WHERE xf.season_id=?1
+                    AND xf.id IN (?2, CASE WHEN w.faction_a=?2 THEN w.faction_b ELSE w.faction_a END)
+                    AND xf.is_extinct != 0
+              )
+        )
+        SELECT pr.suzerain_faction_id, pr.protectorate_faction_id
+        FROM my_wars ws
+        JOIN protectorates pr ON pr.season_id=?1 AND pr.suzerain_faction_id=ws.enemy
+        JOIN my_wars wp ON wp.war_id=ws.war_id AND wp.enemy=pr.protectorate_faction_id
+        JOIN war_members wm_suz ON wm_suz.war_id=ws.war_id AND wm_suz.protectorate_id=pr.id
+          AND wm_suz.fid=pr.suzerain_faction_id AND wm_suz.joined=1
+        JOIN war_members wm_sub ON wm_sub.war_id=ws.war_id
+          AND wm_sub.fid=pr.protectorate_faction_id AND wm_sub.joined=1",
+    )
+    .bind(season)
+    .bind(fid)
+    .fetch_all(pool)
+    .await?;
+
+    for (suz, sub) in enemy_prot_rows {
+        enemy_by_owner.entry(suz).or_default().extend([suz, sub]);
+        enemy_by_owner.entry(sub).or_default().extend([suz, sub]);
+    }
+
+    for (enemy, set) in enemy_by_owner {
+        if set.len() < 2 {
+            continue;
+        }
+        let mut ids: Vec<u16> = set.into_iter().collect();
+        ids.sort_unstable();
+        result.insert((enemy, fid), ids.into());
+    }
+
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -567,5 +666,155 @@ mod tests {
         assert_eq!(for_action(&pool, 1, 1, 3).await.unwrap(), None);
         assert_eq!(for_action(&pool, 1, 2, 3).await.unwrap(), None);
         assert!(for_faction(&pool, 1, 1).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn for_faction_and_enemies_matches_load_across_leave_truce_unprotect_and_large_noise() {
+        let pool = setup_pool().await;
+        for fid in 1..=5_i64 {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at) VALUES (?, 1, ?, ?, ?, '2026')",
+            )
+            .bind(fid)
+            .bind(format!("F{fid}"))
+            .bind(fid)
+            .bind(fid)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // 同盟10: 対象(1), 味方(2) / 同盟20: 敵(3), 敵(4) / 保護国: 宗主(3)-保護(5)
+        sqlx::query(
+            "INSERT INTO alliances(id, season_id, name, color_id) VALUES (10, 1, 'DEF', 1), (20, 1, 'ATK', 2)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO alliance_members(id, season_id, alliance_id, faction_id)
+             VALUES (101, 1, 10, 1), (102, 1, 10, 2), (203, 1, 20, 3), (204, 1, 20, 4)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let pr_id: i64 = sqlx::query_scalar(
+            "INSERT INTO protectorates(season_id, suzerain_faction_id, protectorate_faction_id, created_at)
+             VALUES (1, 3, 5, '2026') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        // 戦役1: 敵(3,4,5) vs 対象(1,2)
+        sqlx::query(
+            "INSERT INTO diplomacy_wars(season_id, faction_a, faction_b, started_at, war_id)
+             VALUES (1, 1, 3, '', 1), (1, 1, 4, '', 1), (1, 1, 5, '', 1),
+                    (1, 2, 3, '', 1), (1, 2, 4, '', 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO war_members(war_id, fid, name, seat, protectorate_id, attacking, joined)
+             VALUES (1, 1, 'F1', 101, NULL, 0, 1),
+                    (1, 2, 'F2', 102, NULL, 0, 1),
+                    (1, 3, 'F3', 203, ?, 1, 1),
+                    (1, 4, 'F4', 204, NULL, 1, 1),
+                    (1, 5, 'F5', NULL, NULL, 1, 1)",
+        )
+        .bind(pr_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // 無関係な大同盟(99)と戦役(99)を大量追加しても、fid=1 の照会結果に混入しない
+        sqlx::query("INSERT INTO alliances(id, season_id, name, color_id) VALUES (99, 1, 'NOISE', 9)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for fid in 100..=140_i64 {
+            sqlx::query("INSERT INTO alliance_members(id, season_id, alliance_id, faction_id) VALUES (?, 1, 99, ?)")
+                .bind(1000 + fid)
+                .bind(fid)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO war_members(war_id, fid, name, seat, attacking, joined) VALUES (99, ?, 'N', ?, 1, 1)")
+                .bind(fid)
+                .bind(1000 + fid)
+                .execute(&pool)
+                .await
+                .unwrap();
+            if fid > 100 {
+                sqlx::query("INSERT INTO diplomacy_wars(season_id, faction_a, faction_b, started_at, war_id) VALUES (1, 100, ?, '', 99)")
+                    .bind(fid)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+        }
+
+        let assert_equiv = |scoped: Support, full: Support| {
+            let expected: HashMap<(u16, u16), Vec<u16>> = full
+                .into_iter()
+                .filter(|((owner, enemy), _)| (*owner == 1 && *enemy != 0) || *enemy == 1)
+                .map(|(k, v)| {
+                    let mut s = v.to_vec();
+                    s.sort_unstable();
+                    (k, s)
+                })
+                .collect();
+            let actual: HashMap<(u16, u16), Vec<u16>> = scoped
+                .into_iter()
+                .map(|(k, v)| {
+                    let mut s = v.to_vec();
+                    s.sort_unstable();
+                    (k, s)
+                })
+                .collect();
+            assert_eq!(actual, expected);
+        };
+
+        // 初期状態: (1,3)=(1,4)=[1,2], (3,1)=[3,4,5], (4,1)=[3,4], (5,1)=[3,5]
+        let s0 = for_faction_and_enemies(&pool, 1, 1).await.unwrap();
+        let l0 = load(&pool, 1, &HashSet::new()).await.unwrap();
+        assert_eq!(s0.get(&(3, 1)).map(|v| v.to_vec()), Some(vec![3, 4, 5]));
+        assert_eq!(s0.get(&(4, 1)).map(|v| v.to_vec()), Some(vec![3, 4]));
+        assert_eq!(s0.get(&(5, 1)).map(|v| v.to_vec()), Some(vec![3, 5]));
+        assert_equiv(s0, l0);
+
+        // 敵4の脱退
+        sqlx::query("DELETE FROM alliance_members WHERE season_id=1 AND faction_id=4")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let s1 = for_faction_and_enemies(&pool, 1, 1).await.unwrap();
+        let l1 = load(&pool, 1, &HashSet::new()).await.unwrap();
+        assert_eq!(s1.get(&(3, 1)).map(|v| v.to_vec()), Some(vec![3, 5]));
+        assert!(!s1.contains_key(&(4, 1)));
+        assert_equiv(s1, l1);
+
+        // 保護解除(3-5)
+        sqlx::query("DELETE FROM protectorates WHERE id=?")
+            .bind(pr_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let s2 = for_faction_and_enemies(&pool, 1, 1).await.unwrap();
+        let l2 = load(&pool, 1, &HashSet::new()).await.unwrap();
+        assert!(!s2.contains_key(&(3, 1)));
+        assert!(!s2.contains_key(&(5, 1)));
+        assert_equiv(s2, l2);
+
+        // 味方2の停戦（対敵3のみ）
+        sqlx::query("DELETE FROM diplomacy_wars WHERE season_id=1 AND faction_a=2 AND faction_b=3")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let s3 = for_faction_and_enemies(&pool, 1, 1).await.unwrap();
+        let l3 = load(&pool, 1, &HashSet::new()).await.unwrap();
+        assert!(!s3.contains_key(&(1, 3)));
+        assert_eq!(s3.get(&(1, 4)).map(|v| v.to_vec()), Some(vec![1, 2]));
+        assert_equiv(s3, l3);
     }
 }
