@@ -133,7 +133,8 @@ export function collectDevHeatmapCells(
       if ((rawCells[off] & 1) === 0) continue;
       const fid = rawCells[off + 4] | (rawCells[off + 5] << 8);
       if (fid === 0 || fid === GPU_SEA_FACTION_ID) continue;
-      cells.push({ x: cx, y: cy, dev: devCells[idx] });
+      // 領有マスの開発度は仕様上1以上。未受信・遅延時の0も初期値1として扱う
+      cells.push({ x: cx, y: cy, dev: Math.max(1, devCells[idx]) });
     }
   }
   return cells;
