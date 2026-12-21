@@ -488,7 +488,7 @@ impl AppState {
                 .collect()
         };
 
-        let tribute_pct = self.current_game_rules().protectorate_ap_tribute_pct;
+        let tribute_pct = 0u8;
         if tribute_pct > 0 && !ap_gains.is_empty() {
             let season_id = self.current_season_id();
             let prot_rows: Vec<(i64, i64)> = sqlx::query_as(

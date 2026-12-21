@@ -147,7 +147,7 @@ pub async fn grant_faction_ap(
         let season_id = state.current_season_id();
         let rules = state.current_game_rules();
         let point_unit = state.current_point_unit();
-        let max_ap_grant = i64::from(rules.point_ap_grant_max_ap);
+        let max_ap_grant = 100i64;
         if payload.ap_amount < 1 || payload.ap_amount > max_ap_grant {
             return api_err(
                 StatusCode::BAD_REQUEST,
@@ -236,7 +236,7 @@ pub async fn grant_faction_ap(
         }
 
         let member_count = members.len() as i64;
-        let cost_per_member_ap = i64::from(rules.point_ap_grant_cost_per_member_ap);
+        let cost_per_member_ap = 10i64;
         let total_cost_i128 =
             i128::from(member_count) * i128::from(payload.ap_amount) * i128::from(cost_per_member_ap);
         if total_cost_i128 <= 0 || total_cost_i128 > i128::from(MAX_POINTS_I64) {

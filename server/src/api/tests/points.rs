@@ -83,8 +83,6 @@ async fn grant_faction_ap_validates_role_bounds_cooldown_and_clamps_ap() {
     *state.ap_config.write() = ap_cfg;
     let mut rules = state.current_game_rules();
     rules.point_ap_grant_cooldown_ticks = 5;
-    rules.point_ap_grant_cost_per_member_ap = 10;
-    rules.point_ap_grant_max_ap = 20;
     *state.game_rules.write() = rules;
 
     sqlx::query("UPDATE users SET ap = 95 WHERE id = ?")
@@ -729,8 +727,6 @@ async fn send_and_grant_ap_are_idempotent_per_operation_id() {
     // クールダウン 0 でも同一操作 ID の AP 配布は再引落し・再配布されない
     let mut rules = state.current_game_rules();
     rules.point_ap_grant_cooldown_ticks = 0;
-    rules.point_ap_grant_cost_per_member_ap = 10;
-    rules.point_ap_grant_max_ap = 20;
     *state.game_rules.write() = rules;
 
     let mut h_grant = logout_headers("tok_la");
@@ -861,8 +857,6 @@ async fn grant_faction_ap_rejects_when_cost_exceeds_confirmed_max_total_cost() {
     // 初期状態: 2人 * 5AP * 単価10 = 100
     let mut rules = state.current_game_rules();
     rules.point_ap_grant_cooldown_ticks = 5;
-    rules.point_ap_grant_cost_per_member_ap = 10;
-    rules.point_ap_grant_max_ap = 20;
     *state.game_rules.write() = rules;
 
     // 1) 確認後に別メンバーが加入し 3人 (150) になった → 確認額 100 を超えるため 409
@@ -899,7 +893,7 @@ async fn grant_faction_ap_rejects_when_cost_exceeds_confirmed_max_total_cost() {
 
     // 2) 単価変更でさらに上昇 (3人 * 5AP * 単価20 = 300) → 確認額 150 で 409
     let mut rules2 = state.current_game_rules();
-    rules2.point_ap_grant_cost_per_member_ap = 20;
+    rules2.point_ap_refill_all_cost = 200_000;
     *state.game_rules.write() = rules2;
     let (st2, b2) = response_json(
         grant_faction_ap(

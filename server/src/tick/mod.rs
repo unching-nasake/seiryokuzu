@@ -419,7 +419,11 @@ pub fn collect_faction_stats_and_income(
                     entry.1 += 1;
                 }
                 *incomes.entry(cell.faction_id).or_insert(0) +=
-                    crate::board::cell_tick_income(is_core, dev);
+                    crate::board::cell_settlement_income(
+                        is_core,
+                        dev,
+                        crate::board::DEFAULT_DEV1_CORE_POINT_INCOME,
+                    );
             }
         }
         return (stats, incomes);
@@ -440,7 +444,11 @@ pub fn collect_faction_stats_and_income(
                             entry.1 += 1;
                         }
                         *incomes.entry(cell.faction_id).or_insert(0) +=
-                            crate::board::cell_tick_income(is_core, dev);
+                            crate::board::cell_settlement_income(
+                                is_core,
+                                dev,
+                                crate::board::DEFAULT_DEV1_CORE_POINT_INCOME,
+                            );
                     }
                 }
                 (stats, incomes)

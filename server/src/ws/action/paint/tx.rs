@@ -352,7 +352,7 @@ pub(super) async fn apply_paint_in_tx<'a>(
         let (x, y) = (msg.x as usize, msg.y as usize);
         let old_dev = board.development_at(x, y);
         let old_income_self = if prev_cell.is_land() && prev_cell.faction_id == actor.my_faction_id {
-            crate::board::cell_tick_income(prev_cell.is_core(), old_dev) as i64
+            crate::board::cell_settlement_income(prev_cell.is_core(), old_dev, rules_cfg.dev1_core_point_income) as i64
         } else {
             0i64
         };
@@ -360,7 +360,7 @@ pub(super) async fn apply_paint_in_tx<'a>(
             && prev_cell.faction_id != 0
             && prev_cell.faction_id != actor.my_faction_id
         {
-            crate::board::cell_tick_income(prev_cell.is_core(), old_dev) as i64
+            crate::board::cell_settlement_income(prev_cell.is_core(), old_dev, rules_cfg.dev1_core_point_income) as i64
         } else {
             0i64
         };
@@ -369,12 +369,12 @@ pub(super) async fn apply_paint_in_tx<'a>(
             ActionKind::CaptureEnemyNormal | ActionKind::CaptureEnemyCore => old_dev / 2,
             _ => old_dev,
         };
-        let new_income_self = crate::board::cell_tick_income(next_is_core_preview, new_dev) as i64;
+        let new_income_self = crate::board::cell_settlement_income(next_is_core_preview, new_dev, rules_cfg.dev1_core_point_income) as i64;
         let mut promo_delta = 0i64;
         for &(px, py, _) in &linked_core_promotions {
             let pdev = board.development_at(px as usize, py as usize);
-            promo_delta += (crate::board::cell_tick_income(true, pdev)
-                - crate::board::cell_tick_income(false, pdev)) as i64;
+            promo_delta += (crate::board::cell_settlement_income(true, pdev, rules_cfg.dev1_core_point_income)
+                - crate::board::cell_settlement_income(false, pdev, rules_cfg.dev1_core_point_income)) as i64;
         }
         (new_income_self - old_income_self + promo_delta, -old_income_def)
     };

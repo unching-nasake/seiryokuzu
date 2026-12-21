@@ -1131,7 +1131,7 @@ pub async fn get_board_cell(
     let rules_cfg = state.current_game_rules();
     let cost_cfg = state.current_cost_config();
     let income_per_tick = if is_land && faction_id != 0 {
-        crate::board::cell_tick_income(is_core, development)
+        crate::board::cell_settlement_income(is_core, development, rules_cfg.dev1_core_point_income)
     } else {
         0
     };

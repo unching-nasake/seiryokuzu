@@ -2570,7 +2570,7 @@ async fn protectorate_ap_tribute_splits_30pct_equally_across_suzerain_members_an
     }
     {
         let mut rules = state.game_rules.write();
-        rules.protectorate_ap_tribute_pct = 30;
+        rules.protectorate_point_tribute_pct = 30;
     }
     let now = crate::db::now_rfc3339();
 
@@ -3582,7 +3582,7 @@ async fn execute_tick_skips_protectorate_tribute_when_suzerain_already_extinct_f
 
     let state = AppState::new(test_config(), pool, board, params, 1);
     *state.phase_override.write() = Some(SeasonPhase::Active);
-    state.game_rules.write().protectorate_ap_tribute_pct = 50;
+    state.game_rules.write().protectorate_point_tribute_pct = 50;
     {
         let mut ap_cfg = state.ap_config.write();
         ap_cfg.refill_min = 10;

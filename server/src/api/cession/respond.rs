@@ -571,10 +571,18 @@ async fn handle_accept_cession(
             let old_cell = board.cells[board.idx(ux, uy)];
             let dev = board.development_at(ux, uy);
             if old_cell.is_land() && old_cell.faction_id == ctx.from_fid as u16 {
-                from_delta -= crate::board::cell_tick_income(old_cell.is_core(), dev) as i64;
+                from_delta -= crate::board::cell_settlement_income(
+                    old_cell.is_core(),
+                    dev,
+                    crate::board::DEFAULT_DEV1_CORE_POINT_INCOME,
+                ) as i64;
             }
             if next_cell.is_land() && next_cell.faction_id == ctx.to_fid as u16 {
-                to_delta += crate::board::cell_tick_income(next_cell.is_core(), dev) as i64;
+                to_delta += crate::board::cell_settlement_income(
+                    next_cell.is_core(),
+                    dev,
+                    crate::board::DEFAULT_DEV1_CORE_POINT_INCOME,
+                ) as i64;
             }
         }
         (from_delta, to_delta)

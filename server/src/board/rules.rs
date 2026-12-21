@@ -52,35 +52,134 @@ pub const DEFAULT_RECOLOR_PENALTY_WINDOW_MINUTES: u16 = 10;
 /// マス色変更のサーバー全体上限デフォルト（回/秒、0 で無制限）
 pub const DEFAULT_RECOLOR_GLOBAL_MAX_PER_SEC: u16 = 100;
 
+/// 領土開発度の最小値（全領有マスは1から開始）
+pub const MIN_OWNED_DEVELOPMENT: u8 = 1;
 /// 領土開発度の標準上限
-pub const DEFAULT_MAX_DEVELOPMENT: u8 = 100;
-/// 勢力ポイントによる全メンバーAP追加の標準クールダウン（Tick）
+pub const DEFAULT_MAX_DEVELOPMENT: u8 = 5;
+/// 領土開発度の設定上限
+pub const MAX_DEVELOPMENT_LIMIT: u8 = 5;
+/// 開発度1の中核マスが1決算あたり産出する勢力ポイントの標準値
+pub const DEFAULT_DEV1_CORE_POINT_INCOME: u32 = 10;
+/// 占領地1マスあたり基本維持費（勢力ポイント）の標準値
+pub const DEFAULT_OCCUPIED_BASE_UPKEEP: u32 = 1;
+/// 勢力ポイント決算間隔（Tick）の標準値
+pub const DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS: u16 = 10;
+/// 勢力ポイントによる全メンバーAP満杯の標準費用
+pub const DEFAULT_POINT_AP_REFILL_ALL_COST: i64 = 100_000;
+/// 勢力ポイントによる全メンバーAP満杯の標準クールダウン（Tick）
 pub const DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS: u16 = 10;
-/// 勢力ポイントによる全メンバーAP追加の標準単価（1人1APあたり）
-pub const DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP: u32 = 10;
-/// 勢力ポイントによる全メンバーAP追加の1回あたり標準上限（AP）
-pub const DEFAULT_POINT_AP_GRANT_MAX_AP: u16 = 100;
+/// 補給切れ（非包囲）の占領地が空き地に戻るまでの標準 Tick 数（0 で無効）
+pub const DEFAULT_SUPPLY_CUT_ABANDON_TICKS: u8 = 10;
+/// 補給切れ消滅までの必要 Tick 数の上限
+pub const MAX_SUPPLY_CUT_ABANDON_TICKS: u8 = 100;
+/// 保護国の決算純利益から宗主国へ移転する標準割合（%）
+pub const DEFAULT_PROTECTORATE_POINT_TRIBUTE_PCT: u8 = 50;
 
 fn default_max_development() -> u8 {
     DEFAULT_MAX_DEVELOPMENT
+}
+
+fn default_dev1_core_point_income() -> u32 {
+    DEFAULT_DEV1_CORE_POINT_INCOME
+}
+
+fn default_occupied_base_upkeep() -> u32 {
+    DEFAULT_OCCUPIED_BASE_UPKEEP
+}
+
+fn default_point_settlement_interval_ticks() -> u16 {
+    DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS
+}
+
+fn default_point_ap_refill_all_cost() -> i64 {
+    DEFAULT_POINT_AP_REFILL_ALL_COST
 }
 
 fn default_point_ap_grant_cooldown_ticks() -> u16 {
     DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS
 }
 
-fn default_point_ap_grant_cost_per_member_ap() -> u32 {
-    DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP
+fn default_supply_cut_abandon_ticks() -> u8 {
+    DEFAULT_SUPPLY_CUT_ABANDON_TICKS
 }
 
-fn default_point_ap_grant_max_ap() -> u16 {
-    DEFAULT_POINT_AP_GRANT_MAX_AP
+fn default_protectorate_point_tribute_pct() -> u8 {
+    DEFAULT_PROTECTORATE_POINT_TRIBUTE_PCT
 }
 
-/// 1マスの1 Tickあたり勢力ポイント産出量を算出する（中核は3倍）
+/// 1マスの決算1回あたり勢力ポイント産出量を算出する（中核マスのみ・非中核や開発度0は0）
 #[inline]
-pub fn cell_tick_income(is_core: bool, dev: u8) -> u64 {
-    (1 + u64::from(dev)) * if is_core { 3 } else { 1 }
+pub fn cell_settlement_income(is_core: bool, dev: u8, dev1_income: u32) -> u64 {
+    if !is_core || dev == 0 {
+        return 0;
+    }
+    let base = u64::from(dev1_income);
+    if dev == 1 {
+        return base;
+    }
+    let dev2 = base.saturating_mul(5) / 2;
+    if dev == 2 {
+        return dev2;
+    }
+    dev2.saturating_mul(1u64 << (dev - 2).min(20))
+}
+
+/// 占領地1マスの決算1回あたり維持費（勢力ポイント）を算出する
+#[inline]
+pub fn occupied_cell_upkeep(
+    dist: usize,
+    base_upkeep: u32,
+    cfg: &CostConfig,
+    no_own_port: bool,
+    is_war_enemy_old_core: bool,
+) -> u64 {
+    let excess = dist.saturating_sub(cfg.core_distance_threshold as usize);
+    let steps = if excess == 0 {
+        0usize
+    } else {
+        excess.div_ceil(cfg.core_distance_step.max(1) as usize)
+    };
+    let rate = cfg.core_distance_rate.round().clamp(0.0, 10.0) as u64;
+    let mut cost = u64::from(base_upkeep).saturating_add((steps as u64).saturating_mul(rate));
+    if no_own_port {
+        cost = cost.saturating_mul(2);
+    }
+    if is_war_enemy_old_core {
+        cost = cost.saturating_mul(2);
+    }
+    cost
+}
+
+/// 保護国の決算純利益から宗主国移転額と保護国残存額を計算する（端数切り捨て・赤字以下は移転なし）
+#[inline]
+pub fn compute_protectorate_tribute(net_profit: i64, tribute_pct: u8) -> (i64, i64) {
+    if net_profit <= 0 || tribute_pct == 0 {
+        return (0, net_profit);
+    }
+    let tribute = ((i128::from(net_profit) * i128::from(tribute_pct.min(100))) / 100) as i64;
+    (tribute, net_profit - tribute)
+}
+
+/// 勢力ポイント残高に応じた1TickのAP補充量を計算する（赤字時は半減・端数切り捨て）
+#[inline]
+pub fn effective_ap_refill_gain(base_gain: i64, faction_points: i64) -> i64 {
+    if base_gain <= 0 {
+        0
+    } else if faction_points < 0 {
+        base_gain / 2
+    } else {
+        base_gain
+    }
+}
+
+/// 滅亡させた勢力から獲得する勢力ポイントを計算する（正の残高のみ半分・端数切り捨て）
+#[inline]
+pub fn extinction_point_loot(victim_points: i64) -> i64 {
+    if victim_points > 0 {
+        victim_points / 2
+    } else {
+        0
+    }
 }
 
 fn default_secession_min_cluster() -> u32 {
@@ -122,8 +221,8 @@ pub struct GameRulesConfig {
     pub faction_max_members: u16,
     pub alliance_max_members: u16,
     pub alliance_rejoin_cooldown_ticks: u16,
-    #[serde(default = "default_protectorate_ap_tribute_pct")]
-    pub protectorate_ap_tribute_pct: u8,
+    #[serde(default = "default_protectorate_point_tribute_pct")]
+    pub protectorate_point_tribute_pct: u8,
     #[serde(default)]
     pub protectorate_max_subjects: u16,
     #[serde(default = "default_protectorate_suzerain_rank_limit")]
@@ -156,18 +255,23 @@ pub struct GameRulesConfig {
     pub recolor_global_max_per_sec: u16,
     #[serde(default = "default_max_development")]
     pub max_development: u8,
+    #[serde(default = "default_dev1_core_point_income")]
+    pub dev1_core_point_income: u32,
+    #[serde(default = "default_occupied_base_upkeep")]
+    pub occupied_base_upkeep: u32,
+    #[serde(default = "default_point_settlement_interval_ticks")]
+    pub point_settlement_interval_ticks: u16,
+    #[serde(default = "default_point_ap_refill_all_cost")]
+    pub point_ap_refill_all_cost: i64,
     #[serde(default = "default_point_ap_grant_cooldown_ticks")]
     pub point_ap_grant_cooldown_ticks: u16,
-    #[serde(default = "default_point_ap_grant_cost_per_member_ap")]
-    pub point_ap_grant_cost_per_member_ap: u32,
-    #[serde(default = "default_point_ap_grant_max_ap")]
-    pub point_ap_grant_max_ap: u16,
+    #[serde(default = "default_supply_cut_abandon_ticks")]
+    pub supply_cut_abandon_ticks: u8,
 }
 
 fn default_ceasefire_proposal_ticks() -> u16 { 20 }
 fn default_ceasefire_grace_ticks() -> u16 { 10 }
 fn default_ceasefire_expiry_cooldown_ticks() -> u16 { 0 }
-fn default_protectorate_ap_tribute_pct() -> u8 { 30 }
 fn default_protectorate_suzerain_rank_limit() -> u16 { 5 }
 fn default_protectorate_rejoin_cooldown_ticks() -> u16 { 6 }
 
@@ -195,7 +299,7 @@ impl Default for GameRulesConfig {
             faction_max_members: 0,
             alliance_max_members: 0,
             alliance_rejoin_cooldown_ticks: 0,
-            protectorate_ap_tribute_pct: default_protectorate_ap_tribute_pct(),
+            protectorate_point_tribute_pct: DEFAULT_PROTECTORATE_POINT_TRIBUTE_PCT,
             protectorate_max_subjects: 0,
             protectorate_suzerain_rank_limit: default_protectorate_suzerain_rank_limit(),
             protectorate_rejoin_cooldown_ticks: default_protectorate_rejoin_cooldown_ticks(),
@@ -218,9 +322,12 @@ impl Default for GameRulesConfig {
             recolor_penalty_window_minutes: DEFAULT_RECOLOR_PENALTY_WINDOW_MINUTES,
             recolor_global_max_per_sec: DEFAULT_RECOLOR_GLOBAL_MAX_PER_SEC,
             max_development: DEFAULT_MAX_DEVELOPMENT,
+            dev1_core_point_income: DEFAULT_DEV1_CORE_POINT_INCOME,
+            occupied_base_upkeep: DEFAULT_OCCUPIED_BASE_UPKEEP,
+            point_settlement_interval_ticks: DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
+            point_ap_refill_all_cost: DEFAULT_POINT_AP_REFILL_ALL_COST,
             point_ap_grant_cooldown_ticks: DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
-            point_ap_grant_cost_per_member_ap: DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP,
-            point_ap_grant_max_ap: DEFAULT_POINT_AP_GRANT_MAX_AP,
+            supply_cut_abandon_ticks: DEFAULT_SUPPLY_CUT_ABANDON_TICKS,
         };
         rules.max_ticks = crate::season::SeasonSchedule::from_rules(rules).max_ticks(1);
         rules
@@ -305,8 +412,8 @@ impl GameRulesConfig {
         if self.alliance_rejoin_cooldown_ticks > 1000 {
             return Err("同盟再加盟の待機期間は 0〜1000 Tick の範囲で指定してください".into());
         }
-        if self.protectorate_ap_tribute_pct > 90 {
-            return Err("保護国の上納AP割合は 0〜90% の範囲で指定してください".into());
+        if self.protectorate_point_tribute_pct > 90 {
+            return Err("保護国の純利益移転割合は 0〜90% の範囲で指定してください".into());
         }
         if self.protectorate_max_subjects > 50 {
             return Err("保護国の最大保有数は 0（無制限）または 1〜50 の範囲で指定してください".into());
@@ -380,14 +487,32 @@ impl GameRulesConfig {
         if self.recolor_global_max_per_sec > 1000 {
             return Err("色変更のサーバー全体上限は 0（無制限）または 1〜1000 回/秒で指定してください".into());
         }
+        if !(1..=MAX_DEVELOPMENT_LIMIT).contains(&self.max_development) {
+            return Err(format!(
+                "開発度上限は 1〜{} の範囲で指定してください",
+                MAX_DEVELOPMENT_LIMIT
+            ));
+        }
+        if !(1..=100_000).contains(&self.dev1_core_point_income) {
+            return Err("開発度1の中核産出量は 1〜100000 の範囲で指定してください".into());
+        }
+        if self.occupied_base_upkeep > 10_000 {
+            return Err("占領地の基本維持費は 0〜10000 の範囲で指定してください".into());
+        }
+        if !(1..=1000).contains(&self.point_settlement_interval_ticks) {
+            return Err("勢力ポイント決算間隔は 1〜1000 Tick の範囲で指定してください".into());
+        }
+        if !(1..=1_000_000_000).contains(&self.point_ap_refill_all_cost) {
+            return Err("全メンバーAP満杯の費用は 1〜1000000000 の範囲で指定してください".into());
+        }
         if self.point_ap_grant_cooldown_ticks > 1000 {
-            return Err("全メンバーAP追加のクールダウンは 0〜1000 Tick の範囲で指定してください".into());
+            return Err("全メンバーAP満杯のクールダウンは 0〜1000 Tick の範囲で指定してください".into());
         }
-        if !(1..=10_000).contains(&self.point_ap_grant_cost_per_member_ap) {
-            return Err("全メンバーAP追加の単価は 1〜10000 の範囲で指定してください".into());
-        }
-        if !(1..=10_000).contains(&self.point_ap_grant_max_ap) {
-            return Err("全メンバーAP追加の1回あたり上限は 1〜10000 AP の範囲で指定してください".into());
+        if self.supply_cut_abandon_ticks > MAX_SUPPLY_CUT_ABANDON_TICKS {
+            return Err(format!(
+                "補給切れ消滅までの必要Tickは 0（無効）または 1〜{} Tick で指定してください",
+                MAX_SUPPLY_CUT_ABANDON_TICKS
+            ));
         }
         Ok(())
     }
@@ -401,23 +526,11 @@ pub const DEFAULT_CORE_DISTANCE_RATE: f64 = 1.0;
 pub const DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT: u8 = 45;
 /// 包囲攻撃ボーナス割引率の上限（%）
 pub const MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT: u8 = 90;
-/// マス開発 AP 基本コストの標準値
-pub const DEFAULT_DEV_AP_BASE_COST: u16 = 1;
-/// マス開発 AP コストの段階ステップ幅の標準値（何段階ごとに増加するか）
-pub const DEFAULT_DEV_AP_COST_STEP: u16 = 10;
-/// マス開発 AP コストの増加量の標準値（1ステップごとの加算AP）
-pub const DEFAULT_DEV_AP_COST_INCREMENT: u16 = 1;
+/// マス開発 AP 基本コストの標準値（開発度1→2は1倍、2→3は2倍、3→4は3倍、4→5は4倍）
+pub const DEFAULT_DEV_AP_BASE_COST: u16 = 100;
 
 fn default_dev_ap_base_cost() -> u16 {
     DEFAULT_DEV_AP_BASE_COST
-}
-
-fn default_dev_ap_cost_step() -> u16 {
-    DEFAULT_DEV_AP_COST_STEP
-}
-
-fn default_dev_ap_cost_increment() -> u16 {
-    DEFAULT_DEV_AP_COST_INCREMENT
 }
 
 /// 管理者コンソールから動的に変更可能なアクションコスト・中核距離設定
@@ -433,10 +546,6 @@ pub struct CostConfig {
     pub encirclement_attack_discount_pct: u8,
     #[serde(default = "default_dev_ap_base_cost")]
     pub dev_ap_base_cost: u16,
-    #[serde(default = "default_dev_ap_cost_step")]
-    pub dev_ap_cost_step: u16,
-    #[serde(default = "default_dev_ap_cost_increment")]
-    pub dev_ap_cost_increment: u16,
 }
 
 impl Default for CostConfig {
@@ -451,21 +560,17 @@ impl Default for CostConfig {
             core_distance_rate: DEFAULT_CORE_DISTANCE_RATE,
             encirclement_attack_discount_pct: DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT,
             dev_ap_base_cost: DEFAULT_DEV_AP_BASE_COST,
-            dev_ap_cost_step: DEFAULT_DEV_AP_COST_STEP,
-            dev_ap_cost_increment: DEFAULT_DEV_AP_COST_INCREMENT,
         }
     }
 }
 
 impl CostConfig {
-    /// 現在の開発度 `current_dev` から 1 段階開発する際の消費 AP を段階ステップ方式で算出する
+    /// 現在の開発度 `current_dev` から 1 段階開発する際の消費 AP を算出する（基本コスト × 開発度）
     #[inline]
     pub fn develop_ap_cost(&self, current_dev: u8) -> u16 {
-        let step = u32::from(self.dev_ap_cost_step.max(1));
-        let tier = u32::from(current_dev) / step;
-        let added = tier.saturating_mul(u32::from(self.dev_ap_cost_increment));
+        let level = u32::from(current_dev.max(MIN_OWNED_DEVELOPMENT));
         u32::from(self.dev_ap_base_cost)
-            .saturating_add(added)
+            .saturating_mul(level)
             .min(u32::from(u16::MAX)) as u16
     }
 
@@ -523,14 +628,8 @@ impl CostConfig {
                 MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT
             ));
         }
-        if !(1..=1000).contains(&self.dev_ap_base_cost) {
-            return Err("開発AP基本コストは 1〜1000 AP で指定してください".into());
-        }
-        if !(1..=255).contains(&self.dev_ap_cost_step) {
-            return Err("開発APコストステップは 1〜255 段階で指定してください".into());
-        }
-        if self.dev_ap_cost_increment > 1000 {
-            return Err("開発APコスト増加量は 0〜1000 AP で指定してください".into());
+        if !(1..=10_000).contains(&self.dev_ap_base_cost) {
+            return Err("開発AP基本コストは 1〜10000 AP で指定してください".into());
         }
         // 最大設定値組み合わせ（最大中核距離時の空き地塗り、または最大層数敵地奪取＋最大中核距離）が u16 上限内に収まるか検証
         let max_enemy_mult = self.enemy_normal_multiplier.max(self.enemy_core_multiplier);

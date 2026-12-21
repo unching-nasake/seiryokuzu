@@ -680,7 +680,11 @@ pub async fn reconcile_board_and_db_on_startup(
                         }
                     }
                     *real_incomes.entry(repaired.faction_id).or_insert(0) +=
-                        crate::board::cell_tick_income(repaired.is_core(), board.cell_development[idx]);
+                        crate::board::cell_settlement_income(
+                            repaired.is_core(),
+                            board.cell_development[idx],
+                            crate::board::DEFAULT_DEV1_CORE_POINT_INCOME,
+                        );
                 } else {
                     repaired.faction_id = 0;
                     repaired.color_id = 0;

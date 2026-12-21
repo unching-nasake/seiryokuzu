@@ -2,6 +2,7 @@ mod action;
 mod auto_paint;
 mod cell;
 mod cession;
+mod economy;
 mod encirclement;
 mod rules;
 mod secession;
@@ -13,6 +14,7 @@ pub use auto_paint::*;
 pub use cell::{Cell, MAX_FACTION_ID};
 pub use cession::*;
 pub(crate) use cession::{for_each_adjacent_sea_region, is_cell_coastal_4};
+pub use economy::*;
 pub use encirclement::*;
 pub use rules::*;
 
@@ -868,7 +870,7 @@ impl Board {
         for (cell, &dev) in self.cells.iter().zip(self.cell_development.iter()) {
             if cell.is_land() && cell.faction_id != 0 {
                 *incomes.entry(cell.faction_id).or_insert(0) +=
-                    cell_tick_income(cell.is_core(), dev);
+                    cell_settlement_income(cell.is_core(), dev, DEFAULT_DEV1_CORE_POINT_INCOME);
             }
         }
         incomes

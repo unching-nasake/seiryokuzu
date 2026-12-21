@@ -335,7 +335,7 @@ pub async fn get_diplomacy(
         "alliance_rejoin_remaining_ticks": remaining_ticks,
         "protectorates": &public_data.protectorates,
         "protectorate_proposals": protectorate_proposals,
-        "protectorate_ap_tribute_pct": rules.protectorate_ap_tribute_pct,
+        "protectorate_point_tribute_pct": rules.protectorate_point_tribute_pct,
         "protectorate_max_subjects": rules.protectorate_max_subjects,
         "protectorate_suzerain_rank_limit": rules.protectorate_suzerain_rank_limit,
         "protectorate_rejoin_cooldown_ticks": rules.protectorate_rejoin_cooldown_ticks,

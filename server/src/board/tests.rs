@@ -2814,33 +2814,31 @@ fn relieving_corridor_clears_encirclement_immediately_without_affecting_unrelate
 }
 
 #[test]
-fn cell_tick_income_and_stepped_develop_ap_cost_behave_as_designed() {
-    assert_eq!(cell_tick_income(false, 0), 1);
-    assert_eq!(cell_tick_income(true, 0), 3);
-    assert_eq!(cell_tick_income(false, 10), 11);
-    assert_eq!(cell_tick_income(true, 10), 33);
-    assert_eq!(cell_tick_income(false, 100), 101);
-    assert_eq!(cell_tick_income(true, 100), 303);
+fn cell_settlement_income_and_develop_ap_cost_behave_as_designed() {
+    assert_eq!(cell_settlement_income(false, 1, 10), 0);
+    assert_eq!(cell_settlement_income(true, 0, 10), 0);
+    assert_eq!(cell_settlement_income(true, 1, 10), 10);
+    assert_eq!(cell_settlement_income(true, 2, 10), 25);
+    assert_eq!(cell_settlement_income(true, 3, 10), 50);
+    assert_eq!(cell_settlement_income(true, 4, 10), 100);
+    assert_eq!(cell_settlement_income(true, 5, 10), 200);
 
     let cfg = CostConfig::default();
-    assert_eq!(cfg.develop_ap_cost(0), 1);
-    assert_eq!(cfg.develop_ap_cost(9), 1);
-    assert_eq!(cfg.develop_ap_cost(10), 2);
-    assert_eq!(cfg.develop_ap_cost(50), 6);
-    assert_eq!(cfg.develop_ap_cost(99), 10);
-    let total_0_to_100: u32 = (0u8..100u8).map(|d| u32::from(cfg.develop_ap_cost(d))).sum();
-    assert_eq!(total_0_to_100, 550);
+    assert_eq!(cfg.develop_ap_cost(1), 100);
+    assert_eq!(cfg.develop_ap_cost(2), 200);
+    assert_eq!(cfg.develop_ap_cost(3), 300);
+    assert_eq!(cfg.develop_ap_cost(4), 400);
+    let total_1_to_5: u32 = (1u8..5u8).map(|d| u32::from(cfg.develop_ap_cost(d))).sum();
+    assert_eq!(total_1_to_5, 1_000);
 
     let custom = CostConfig {
-        dev_ap_base_cost: 2,
-        dev_ap_cost_step: 5,
-        dev_ap_cost_increment: 3,
+        dev_ap_base_cost: 50,
         ..CostConfig::default()
     };
-    assert_eq!(custom.develop_ap_cost(0), 2);
-    assert_eq!(custom.develop_ap_cost(4), 2);
-    assert_eq!(custom.develop_ap_cost(5), 5);
-    assert_eq!(custom.develop_ap_cost(10), 8);
+    assert_eq!(custom.develop_ap_cost(1), 50);
+    assert_eq!(custom.develop_ap_cost(2), 100);
+    assert_eq!(custom.develop_ap_cost(3), 150);
+    assert_eq!(custom.develop_ap_cost(4), 200);
     assert!(custom.validate().is_ok());
 
     assert!(CostConfig {
@@ -2850,7 +2848,7 @@ fn cell_tick_income_and_stepped_develop_ap_cost_behave_as_designed() {
     .validate()
     .is_err());
     assert!(CostConfig {
-        dev_ap_cost_step: 0,
+        dev_ap_base_cost: 10_001,
         ..CostConfig::default()
     }
     .validate()

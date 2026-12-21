@@ -1,5 +1,5 @@
 use super::action_error_text;
-use crate::board::{cell_tick_income, ActionMode, CostConfig, GameRulesConfig};
+use crate::board::{cell_settlement_income, ActionMode, CostConfig, GameRulesConfig};
 use crate::db::{insert_player_log, save_development_chunks_in_tx, PlayerLogInput};
 use crate::protocol::{
     encode_action_result, encode_action_result_with_confirmation, encode_dev_diff_batch,
@@ -72,8 +72,8 @@ pub(super) async fn execute_develop_action(
                 );
             }
         }
-        let income_delta = (cell_tick_income(cell.is_core(), next_dev)
-            - cell_tick_income(cell.is_core(), cur_dev)) as i64;
+        let income_delta = (cell_settlement_income(cell.is_core(), next_dev, rules_cfg.dev1_core_point_income)
+            - cell_settlement_income(cell.is_core(), cur_dev, rules_cfg.dev1_core_point_income)) as i64;
         let dev_cid = board.chunk_id(x, y);
         let dev_blob = board.extract_development_chunk_bytes_with_override(dev_cid, x, y, next_dev);
         (cost_ap, cur_dev, next_dev, income_delta, dev_cid, dev_blob)

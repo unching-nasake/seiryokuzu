@@ -198,7 +198,11 @@ pub async fn create_faction(
         );
     }
 
-    let initial_points_per_tick = crate::board::cell_tick_income(initial_core_flag != 0, 0) as i64;
+    let initial_points_per_tick = crate::board::cell_settlement_income(
+        initial_core_flag != 0,
+        crate::board::MIN_OWNED_DEVELOPMENT,
+        rules_cfg.dev1_core_point_income,
+    ) as i64;
     let res = sqlx::query(
         r#"
         INSERT INTO factions (

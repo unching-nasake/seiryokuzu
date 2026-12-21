@@ -72,8 +72,6 @@ pub(in crate::api) fn format_cost_config_diff_summary(
         core_distance_rate: p_cd_rate,
         encirclement_attack_discount_pct: p_enc_disc,
         dev_ap_base_cost: p_dev_base,
-        dev_ap_cost_step: p_dev_step,
-        dev_ap_cost_increment: p_dev_inc,
     } = *prev;
     let crate::board::CostConfig {
         claim_cost: n_claim,
@@ -85,8 +83,6 @@ pub(in crate::api) fn format_cost_config_diff_summary(
         core_distance_rate: n_cd_rate,
         encirclement_attack_discount_pct: n_enc_disc,
         dev_ap_base_cost: n_dev_base,
-        dev_ap_cost_step: n_dev_step,
-        dev_ap_cost_increment: n_dev_inc,
     } = *next;
 
     let mut changes = Vec::new();
@@ -137,12 +133,6 @@ pub(in crate::api) fn format_cost_config_diff_summary(
     if p_dev_base != n_dev_base {
         changes.push(format!("開発AP基本 {} AP → {} AP", p_dev_base, n_dev_base));
     }
-    if p_dev_step != n_dev_step {
-        changes.push(format!("開発APステップ {}段階 → {}段階", p_dev_step, n_dev_step));
-    }
-    if p_dev_inc != n_dev_inc {
-        changes.push(format!("開発AP増加量 +{} AP → +{} AP", p_dev_inc, n_dev_inc));
-    }
     if changes.is_empty() {
         None
     } else {
@@ -175,7 +165,7 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         faction_max_members: p_faction_members,
         alliance_max_members: p_members,
         alliance_rejoin_cooldown_ticks: p_rejoin,
-        protectorate_ap_tribute_pct: p_prot_tribute,
+        protectorate_point_tribute_pct: p_prot_tribute,
         protectorate_max_subjects: p_prot_max,
         protectorate_suzerain_rank_limit: p_prot_rank,
         protectorate_rejoin_cooldown_ticks: p_prot_rejoin,
@@ -198,9 +188,12 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         recolor_penalty_window_minutes: p_rec_win,
         recolor_global_max_per_sec: p_rec_global,
         max_development: p_max_dev,
+        dev1_core_point_income: p_dev1_income,
+        occupied_base_upkeep: p_base_upkeep,
+        point_settlement_interval_ticks: p_settle_interval,
+        point_ap_refill_all_cost: p_ap_refill_cost,
         point_ap_grant_cooldown_ticks: p_ap_grant_cd,
-        point_ap_grant_cost_per_member_ap: p_ap_grant_cost,
-        point_ap_grant_max_ap: p_ap_grant_max,
+        supply_cut_abandon_ticks: p_supply_cut,
     } = *prev;
     let crate::board::GameRulesConfig {
         max_layers: n_max_layers,
@@ -222,7 +215,7 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         faction_max_members: n_faction_members,
         alliance_max_members: n_members,
         alliance_rejoin_cooldown_ticks: n_rejoin,
-        protectorate_ap_tribute_pct: n_prot_tribute,
+        protectorate_point_tribute_pct: n_prot_tribute,
         protectorate_max_subjects: n_prot_max,
         protectorate_suzerain_rank_limit: n_prot_rank,
         protectorate_rejoin_cooldown_ticks: n_prot_rejoin,
@@ -245,9 +238,12 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         recolor_penalty_window_minutes: n_rec_win,
         recolor_global_max_per_sec: n_rec_global,
         max_development: n_max_dev,
+        dev1_core_point_income: n_dev1_income,
+        occupied_base_upkeep: n_base_upkeep,
+        point_settlement_interval_ticks: n_settle_interval,
+        point_ap_refill_all_cost: n_ap_refill_cost,
         point_ap_grant_cooldown_ticks: n_ap_grant_cd,
-        point_ap_grant_cost_per_member_ap: n_ap_grant_cost,
-        point_ap_grant_max_ap: n_ap_grant_max,
+        supply_cut_abandon_ticks: n_supply_cut,
     } = *next;
 
     let mut changes = Vec::new();
@@ -333,7 +329,7 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         changes.push(format!("同盟再加盟待機 {p_rejoin} Tick → {n_rejoin} Tick"));
     }
     if p_prot_tribute != n_prot_tribute {
-        changes.push(format!("保護国上納AP割合 {p_prot_tribute}% → {n_prot_tribute}%"));
+        changes.push(format!("保護国純利益移転割合 {p_prot_tribute}% → {n_prot_tribute}%"));
     }
     if p_prot_max != n_prot_max {
         let fmt_max = |v: u16| if v == 0 { "無制限".to_string() } else { format!("{v}勢力") };
@@ -450,22 +446,36 @@ pub(in crate::api) fn format_rules_config_diff_summary(
     if p_max_dev != n_max_dev {
         changes.push(format!("開発度上限 {} → {}", p_max_dev, n_max_dev));
     }
+    if p_dev1_income != n_dev1_income {
+        changes.push(format!("開発度1産出 {} → {}", p_dev1_income, n_dev1_income));
+    }
+    if p_base_upkeep != n_base_upkeep {
+        changes.push(format!("占領地基本維持費 {} → {}", p_base_upkeep, n_base_upkeep));
+    }
+    if p_settle_interval != n_settle_interval {
+        changes.push(format!("決算間隔 {} Tick → {} Tick", p_settle_interval, n_settle_interval));
+    }
+    if p_ap_refill_cost != n_ap_refill_cost {
+        changes.push(format!("全員AP満杯費用 {} → {}", p_ap_refill_cost, n_ap_refill_cost));
+    }
     if p_ap_grant_cd != n_ap_grant_cd {
         changes.push(format!(
-            "AP配布クールダウン {} Tick → {} Tick",
+            "全員AP満杯クールダウン {} Tick → {} Tick",
             p_ap_grant_cd, n_ap_grant_cd
         ));
     }
-    if p_ap_grant_cost != n_ap_grant_cost {
+    if p_supply_cut != n_supply_cut {
+        let fmt_sc = |v: u8| {
+            if v == 0 {
+                "無効".to_string()
+            } else {
+                format!("{} Tick", v)
+            }
+        };
         changes.push(format!(
-            "AP配布単価 {} → {}",
-            p_ap_grant_cost, n_ap_grant_cost
-        ));
-    }
-    if p_ap_grant_max != n_ap_grant_max {
-        changes.push(format!(
-            "AP配布上限 {} AP → {} AP",
-            p_ap_grant_max, n_ap_grant_max
+            "補給切れ消滅 {} → {}",
+            fmt_sc(p_supply_cut),
+            fmt_sc(n_supply_cut)
         ));
     }
     if changes.is_empty() {

@@ -4604,7 +4604,7 @@ async fn protectorate_propose_respond_alliance_exclusion_limit_and_independence_
     assert_eq!(dip_json["protectorates"][0]["suzerain_faction_id"], 1);
     assert_eq!(dip_json["protectorates"][0]["protectorate_faction_id"], 2);
     assert_eq!(dip_json["protectorate_max_subjects"], 1);
-    assert_eq!(dip_json["protectorate_ap_tribute_pct"], 30);
+    assert_eq!(dip_json["protectorate_point_tribute_pct"], 50);
 
     // 6. 保護国(B)側からの解除 → 宗主国(A)への独立戦争が自動開戦
     let indep_resp = change_protectorate(
