@@ -1407,6 +1407,9 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "alliances_formed": 1,
                 "alliances_joined": 0,
                 "alliances_left": 0,
+                "protectorates_formed": 0,
+                "protectorates_released": 0,
+                "protectorate_revolts": 0,
                 "tactical_actions": 0,
             },
         )
@@ -1458,6 +1461,9 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                                 "alliances_formed": 1,
                                 "alliances_joined": 2,
                                 "alliances_left": 1,
+                                "protectorates_formed": 1,
+                                "protectorates_released": 0,
+                                "protectorate_revolts": 1,
                             },
                         },
                     }, {}
@@ -1487,6 +1493,9 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         self.assertEqual(stats["alliances_formed"], 2)
         self.assertEqual(stats["alliances_joined"], 4)
         self.assertEqual(stats["alliances_left"], 2)
+        self.assertEqual(stats["protectorates_formed"], 2)
+        self.assertEqual(stats["protectorates_released"], 0)
+        self.assertEqual(stats["protectorate_revolts"], 2)
 
         # 最終 Tick と Bot 間隔が一致しても最終 Tick 到達後は bot/step を呼ばない
         client_final = FakeClient()
@@ -1546,6 +1555,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "alliance_prob": 0.10,
                 "alliance_join_prob": 0.12,
                 "alliance_leave_prob": 0.10,
+                "protectorate_prob": 0.10,
+                "protectorate_release_prob": 0.08,
             },
         )
 
@@ -1558,6 +1569,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "--secession-prob", "0.5",
                 "--alliance-join-prob", "0.0",
                 "--alliance-leave-prob", "0.25",
+                "--protectorate-prob", "0.0",
+                "--protectorate-release-prob", "0.15",
             ]
         )
         self.assertEqual(
@@ -1569,6 +1582,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "alliance_prob": 0.10,
                 "alliance_join_prob": 0.0,
                 "alliance_leave_prob": 0.25,
+                "protectorate_prob": 0.0,
+                "protectorate_release_prob": 0.15,
             },
         )
 
@@ -1590,6 +1605,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         self.assertEqual(len(sent_payloads), 1)
         self.assertEqual(sent_payloads[0]["alliance_join_prob"], 0.0)
         self.assertEqual(sent_payloads[0]["alliance_leave_prob"], 0.25)
+        self.assertEqual(sent_payloads[0]["protectorate_prob"], 0.0)
+        self.assertEqual(sent_payloads[0]["protectorate_release_prob"], 0.15)
 
         # Bot なし (off / auto_only) では既存の既定値を維持すること
         for mode in ("off", "auto_only"):
@@ -1851,17 +1868,35 @@ class StartDebugSimRegressionTests(unittest.TestCase):
 
         for mode in ("off", "auto_only", "tactical"):
             # 正値は盤面準備前に拒否
-            for opt in ("--alliance-join-prob", "--alliance-leave-prob"):
+            for opt in (
+                "--alliance-join-prob",
+                "--alliance-leave-prob",
+                "--protectorate-prob",
+                "--protectorate-release-prob",
+            ):
                 args = sim.parse_args(["--bot-mode", mode, opt, "0.2", "--ticks", "0"])
                 with self.assertRaisesRegex(ValueError, "--bot-mode full"):
                     sim.run_simulation(args)
 
             # 0 は許容（別のチェックへ進ませるためヘルパ確認）
             zero_args = sim.parse_args(
-                ["--bot-mode", mode, "--alliance-join-prob", "0.0", "--alliance-leave-prob", "0.0"]
+                [
+                    "--bot-mode",
+                    mode,
+                    "--alliance-join-prob",
+                    "0.0",
+                    "--alliance-leave-prob",
+                    "0.0",
+                    "--protectorate-prob",
+                    "0.0",
+                    "--protectorate-release-prob",
+                    "0.0",
+                ]
             )
             self.assertEqual(sim.resolve_effective_probs(zero_args)["alliance_join_prob"], 0.0)
             self.assertEqual(sim.resolve_effective_probs(zero_args)["alliance_leave_prob"], 0.0)
+            self.assertEqual(sim.resolve_effective_probs(zero_args)["protectorate_prob"], 0.0)
+            self.assertEqual(sim.resolve_effective_probs(zero_args)["protectorate_release_prob"], 0.0)
 
         # 古いサーバー (404) へのフォールバック時は黙って無視せず警告を出す
         class OldServerClient:
@@ -1877,7 +1912,18 @@ class StartDebugSimRegressionTests(unittest.TestCase):
 
         buf_zero = io.StringIO()
         zero_full_args = sim.parse_args(
-            ["--bot-mode", "full", "--alliance-join-prob", "0.0", "--alliance-leave-prob", "0.0"]
+            [
+                "--bot-mode",
+                "full",
+                "--alliance-join-prob",
+                "0.0",
+                "--alliance-leave-prob",
+                "0.0",
+                "--protectorate-prob",
+                "0.0",
+                "--protectorate-release-prob",
+                "0.0",
+            ]
         )
         with redirect_stdout(buf_zero):
             ok_zero = sim.configure_server_bot(

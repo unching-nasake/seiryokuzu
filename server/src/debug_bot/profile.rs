@@ -90,6 +90,8 @@ pub struct DebugBotConfig {
     pub alliance_prob: f64,
     pub alliance_join_prob: f64,
     pub alliance_leave_prob: f64,
+    pub protectorate_prob: f64,
+    pub protectorate_release_prob: f64,
     pub max_alliances: Option<usize>,
     pub step_budget_ms: u64,
     pub max_tactical_actions_per_step: usize,
@@ -107,6 +109,8 @@ impl Default for DebugBotConfig {
             alliance_prob: 0.03,
             alliance_join_prob: 0.04,
             alliance_leave_prob: 0.03,
+            protectorate_prob: 0.03,
+            protectorate_release_prob: 0.02,
             max_alliances: None,
             step_budget_ms: 30,
             max_tactical_actions_per_step: 30,
@@ -123,6 +127,8 @@ impl DebugBotConfig {
         self.alliance_prob = self.alliance_prob.clamp(0.0, 1.0);
         self.alliance_join_prob = self.alliance_join_prob.clamp(0.0, 1.0);
         self.alliance_leave_prob = self.alliance_leave_prob.clamp(0.0, 1.0);
+        self.protectorate_prob = self.protectorate_prob.clamp(0.0, 1.0);
+        self.protectorate_release_prob = self.protectorate_release_prob.clamp(0.0, 1.0);
         self.step_budget_ms = self.step_budget_ms.clamp(1, 5000);
         self.max_tactical_actions_per_step = self.max_tactical_actions_per_step.min(500);
         self.diplomacy_interval_steps = self.diplomacy_interval_steps.max(1);

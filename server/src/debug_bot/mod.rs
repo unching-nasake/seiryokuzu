@@ -246,12 +246,16 @@ pub async fn run_step_checked(
     let alliance_changed = strategy_report.alliances_formed > 0
         || strategy_report.alliances_joined > 0
         || strategy_report.alliances_left > 0;
+    let protectorate_changed = strategy_report.protectorates_formed > 0
+        || strategy_report.protectorates_released > 0
+        || strategy_report.protectorate_revolts > 0;
     let war_or_ceasefire_changed = strategy_report.wars_declared > 0
         || strategy_report.ally_joins > 0
         || strategy_report.ceasefires_scheduled > 0
         || strategy_report.alliances_formed > 0
-        || strategy_report.alliances_joined > 0;
-    if war_or_ceasefire_changed || alliance_changed {
+        || strategy_report.alliances_joined > 0
+        || strategy_report.protectorate_revolts > 0;
+    if war_or_ceasefire_changed || alliance_changed || protectorate_changed {
         state.invalidate_diplomacy_cache();
         if war_or_ceasefire_changed {
             state.broadcast_event_frame(crate::protocol::encode_event_json(
@@ -261,6 +265,11 @@ pub async fn run_step_checked(
         if alliance_changed {
             state.broadcast_event_frame(crate::protocol::encode_event_json(
                 r#"{"type":"alliance_changed"}"#,
+            ));
+        }
+        if protectorate_changed {
+            state.broadcast_event_frame(crate::protocol::encode_event_json(
+                r#"{"type":"protectorate_changed"}"#,
             ));
         }
     }
@@ -1660,5 +1669,139 @@ mod tests {
         assert_eq!(cd_count, 0, "クールダウンがロールバックされるべき");
         assert_eq!(state.debug_bot.lock().step_count, 0, "step_count が進まないべき");
         assert!(ev_rx.try_recv().is_err(), "失敗時に配信してはならない");
+    }
+
+    #[tokio::test]
+    async fn debug_bot_dynamic_protectorate_form_and_revolt() {
+        let state = setup_n_faction_state(3).await;
+        let season_id = state.current_season_id();
+        // 勢力1(大国: 8000マス) と 勢力2(小国: 1000マス) と 勢力3(同盟所属: 1000マス)
+        {
+            let mut board = state.board.write();
+            for y in 0..100 {
+                for x in 0..100 {
+                    let fid: u16 = if x < 80 {
+                        1
+                    } else if x < 90 {
+                        2
+                    } else {
+                        3
+                    };
+                    let cell = &mut board.cells[y * 100 + x];
+                    cell.faction_id = fid;
+                    cell.color_id = fid as u8;
+                    cell.set_core(false);
+                }
+            }
+            board.cells[50 * 100 + 40].set_core(true);
+            board.cells[50 * 100 + 85].set_core(true);
+            board.cells[50 * 100 + 95].set_core(true);
+        }
+        // 勢力3を同盟に所属させて保護国候補から除外されることも確認
+        let aid = sqlx::query("INSERT INTO alliances(season_id, name, color_id) VALUES (?, '既存同盟', 50)")
+            .bind(season_id).execute(&state.pool).await.unwrap().last_insert_rowid();
+        sqlx::query("INSERT INTO alliance_members(season_id, alliance_id, faction_id, designated) VALUES (?, ?, 3, 1)")
+            .bind(season_id).bind(aid).execute(&state.pool).await.unwrap();
+
+        let mut ev_rx = state.broadcast_tx.subscribe();
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 606,
+                war_declare_prob: 0.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 0.0,
+                alliance_prob: 0.0,
+                alliance_join_prob: 0.0,
+                alliance_leave_prob: 0.0,
+                protectorate_prob: 1.0,
+                protectorate_release_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 0,
+                ..Default::default()
+            },
+        );
+        {
+            let mut rt = state.debug_bot.lock();
+            rt.personalities.insert(1, profile::BotPersonality::Expansionist);
+            rt.personalities.insert(2, profile::BotPersonality::Defensive);
+        }
+
+        // 1. 大国1が非同盟の弱小2を保護国化
+        let rep = run_step(&state).await.expect("protectorate form should succeed");
+        assert_eq!(rep.strategy.protectorates_formed, 1);
+
+        let rels: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id = ?",
+        )
+        .bind(season_id)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(rels, vec![(1, 2)]);
+
+        let mut saw_prot_changed = false;
+        while let Ok(frame) = ev_rx.try_recv() {
+            if String::from_utf8_lossy(&frame).contains("protectorate_changed") {
+                saw_prot_changed = true;
+            }
+        }
+        assert!(saw_prot_changed, "保護国成立後に protectorate_changed が配信されるべき");
+
+        // 2. 保護国2が宗主国1と同等以上に成長し Aggressive なら独立戦争を起こす
+        {
+            let mut board = state.board.write();
+            for y in 0..100 {
+                for x in 45..90 {
+                    let cell = &mut board.cells[y * 100 + x];
+                    cell.faction_id = 2;
+                    cell.color_id = 2;
+                }
+            }
+        }
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 607,
+                war_declare_prob: 0.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 0.0,
+                alliance_prob: 0.0,
+                alliance_join_prob: 0.0,
+                alliance_leave_prob: 0.0,
+                protectorate_prob: 0.0,
+                protectorate_release_prob: 1.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 0,
+                ..Default::default()
+            },
+        );
+        {
+            let mut rt = state.debug_bot.lock();
+            rt.personalities.insert(1, profile::BotPersonality::Aggressive);
+            rt.personalities.insert(2, profile::BotPersonality::Aggressive);
+        }
+
+        let rep2 = run_step(&state).await.expect("protectorate revolt should succeed");
+        assert_eq!(rep2.strategy.protectorate_revolts, 1);
+
+        let rels_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM protectorates WHERE season_id = ?")
+            .bind(season_id).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(rels_after, 0);
+
+        let wars_after: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT faction_a, faction_b FROM diplomacy_wars WHERE season_id = ?",
+        )
+        .bind(season_id).fetch_all(&state.pool).await.unwrap();
+        assert_eq!(wars_after, vec![(1, 2)]);
+
+        let kinds: Vec<String> = sqlx::query_scalar(
+            "SELECT kind FROM timelapse_events WHERE season_id = ? ORDER BY id",
+        )
+        .bind(season_id).fetch_all(&state.pool).await.unwrap();
+        assert!(kinds.contains(&"protectorate_formed".to_string()));
+        assert!(kinds.contains(&"protectorate_ended".to_string()));
     }
 }

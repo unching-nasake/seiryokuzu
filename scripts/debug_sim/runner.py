@@ -146,6 +146,8 @@ def configure_server_bot(
         "alliance_prob": float(probs["alliance_prob"]),
         "alliance_join_prob": float(probs.get("alliance_join_prob", 0.0)),
         "alliance_leave_prob": float(probs.get("alliance_leave_prob", 0.0)),
+        "protectorate_prob": float(probs.get("protectorate_prob", 0.0)),
+        "protectorate_release_prob": float(probs.get("protectorate_release_prob", 0.0)),
         "max_alliances": getattr(args, "max_alliances", None),
         "step_budget_ms": int(getattr(args, "bot_budget_ms", 30)),
         "max_tactical_actions_per_step": int(preset["max_tactical_actions_per_step"]),
@@ -169,10 +171,12 @@ def configure_server_bot(
             if (
                 float(payload.get("alliance_join_prob", 0.0)) > 0.0
                 or float(payload.get("alliance_leave_prob", 0.0)) > 0.0
+                or float(payload.get("protectorate_prob", 0.0)) > 0.0
+                or float(payload.get("protectorate_release_prob", 0.0)) > 0.0
             ):
                 print(
                     "  [注意] 接続先サーバーが /api/admin/debug/bot/config に未対応 (404) のため、"
-                    "--alliance-join-prob / --alliance-leave-prob は適用されません。"
+                    "--alliance-join-prob / --alliance-leave-prob / --protectorate-prob / --protectorate-release-prob は適用されません。"
                 )
             return False
         raise
@@ -228,6 +232,9 @@ def advance_ticks(
     stats.setdefault("alliances_formed", 0)
     stats.setdefault("alliances_joined", 0)
     stats.setdefault("alliances_left", 0)
+    stats.setdefault("protectorates_formed", 0)
+    stats.setdefault("protectorates_released", 0)
+    stats.setdefault("protectorate_revolts", 0)
     stats.setdefault("tactical_actions", 0)
     op_seq = 0
     run_nonce = secrets.token_hex(6)
@@ -363,6 +370,9 @@ def advance_ticks(
                 al_cnt = int(strat.get("alliances_formed", 0))
                 al_join_cnt = int(strat.get("alliances_joined", 0))
                 al_leave_cnt = int(strat.get("alliances_left", 0))
+                pr_form_cnt = int(strat.get("protectorates_formed", 0))
+                pr_rel_cnt = int(strat.get("protectorates_released", 0))
+                pr_rev_cnt = int(strat.get("protectorate_revolts", 0))
                 stats["tactical_actions"] += tact
                 stats["wars_declared"] += w_dec
                 stats["ally_joins"] += a_join
@@ -370,6 +380,9 @@ def advance_ticks(
                 stats["alliances_formed"] += al_cnt
                 stats["alliances_joined"] += al_join_cnt
                 stats["alliances_left"] += al_leave_cnt
+                stats["protectorates_formed"] += pr_form_cnt
+                stats["protectorates_released"] += pr_rel_cnt
+                stats["protectorate_revolts"] += pr_rev_cnt
                 if verbose and (
                     tact > 0
                     or w_dec > 0
@@ -378,11 +391,15 @@ def advance_ticks(
                     or al_cnt > 0
                     or al_join_cnt > 0
                     or al_leave_cnt > 0
+                    or pr_form_cnt > 0
+                    or pr_rel_cnt > 0
+                    or pr_rev_cnt > 0
                 ):
                     print(
                         f"  [Bot] tick={cur_tick}: 戦術={tact}, 宣戦={w_dec}, "
                         f"参戦={a_join}, 停戦={cf_cnt}, 同盟結成={al_cnt}, "
-                        f"同盟参加={al_join_cnt}, 同盟離反={al_leave_cnt} ({rep.get('elapsed_ms', 0)}ms)"
+                        f"同盟参加={al_join_cnt}, 同盟離反={al_leave_cnt}, "
+                        f"保護国={pr_form_cnt}, 保護解除={pr_rel_cnt}, 独立戦={pr_rev_cnt} ({rep.get('elapsed_ms', 0)}ms)"
                     )
             except ApiError as e:
                 if e.status == 409:
@@ -468,6 +485,9 @@ def advance_ticks(
             if bot_enabled and bot_mode == "full":
                 extras.append(f"同盟参加={stats['alliances_joined']}")
                 extras.append(f"同盟離反={stats['alliances_left']}")
+                extras.append(f"保護国={stats['protectorates_formed']}")
+                extras.append(f"保護解除={stats['protectorates_released']}")
+                extras.append(f"独立戦={stats['protectorate_revolts']}")
             extra_str = (", " + ", ".join(extras)) if extras else ""
             print(
                 f"  tick 進捗: {advanced}/{target_ticks} "
@@ -521,6 +541,8 @@ def run_simulation(
         for opt_name, attr_name in (
             ("--alliance-join-prob", "alliance_join_prob"),
             ("--alliance-leave-prob", "alliance_leave_prob"),
+            ("--protectorate-prob", "protectorate_prob"),
+            ("--protectorate-release-prob", "protectorate_release_prob"),
         ):
             raw_val = getattr(args, attr_name, None)
             if raw_val is not None and float(raw_val) > 0.0:
@@ -536,6 +558,8 @@ def run_simulation(
         ("--alliance-prob", effective_probs["alliance_prob"]),
         ("--alliance-join-prob", effective_probs["alliance_join_prob"]),
         ("--alliance-leave-prob", effective_probs["alliance_leave_prob"]),
+        ("--protectorate-prob", effective_probs["protectorate_prob"]),
+        ("--protectorate-release-prob", effective_probs["protectorate_release_prob"]),
     ):
         if not (0.0 <= val <= 1.0):
             raise ValueError(f"{opt_name} は 0.0 から 1.0 の範囲で指定してください。")
@@ -655,7 +679,10 @@ def run_simulation(
                     f"停戦={event_stats.get('ceasefires', 0)} / "
                     f"新規同盟={event_stats.get('alliances_formed', 0)} / "
                     f"同盟参加={event_stats.get('alliances_joined', 0)} / "
-                    f"同盟離反={event_stats.get('alliances_left', 0)}"
+                    f"同盟離反={event_stats.get('alliances_left', 0)} / "
+                    f"保護国={event_stats.get('protectorates_formed', 0)} / "
+                    f"保護解除={event_stats.get('protectorates_released', 0)} / "
+                    f"独立戦={event_stats.get('protectorate_revolts', 0)}"
                 )
             else:
                 print(f"[1/6] 元 DB からマップ・ルール設定を読み取ります (RO): {source_db}")
@@ -900,7 +927,10 @@ def run_simulation(
                     f"停戦={event_stats.get('ceasefires', 0)} / "
                     f"新規同盟={event_stats.get('alliances_formed', 0)} / "
                     f"同盟参加={event_stats.get('alliances_joined', 0)} / "
-                    f"同盟離反={event_stats.get('alliances_left', 0)}"
+                    f"同盟離反={event_stats.get('alliances_left', 0)} / "
+                    f"保護国={event_stats.get('protectorates_formed', 0)} / "
+                    f"保護解除={event_stats.get('protectorates_released', 0)} / "
+                    f"独立戦={event_stats.get('protectorate_revolts', 0)}"
                 )
 
             if args.no_serve:

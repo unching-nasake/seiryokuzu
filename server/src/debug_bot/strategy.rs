@@ -96,6 +96,9 @@ pub struct StrategyStepReport {
     pub alliances_formed: usize,
     pub alliances_joined: usize,
     pub alliances_left: usize,
+    pub protectorates_formed: usize,
+    pub protectorates_released: usize,
+    pub protectorate_revolts: usize,
 }
 
 const BOT_ALLIANCE_NAMES: &[&str] = &[
@@ -420,15 +423,30 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         active_truces.insert(war_pair(r.get("faction_a"), r.get("faction_b")));
     }
 
-    let prot_rows: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id = ?",
+    let prot_rows: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT id, suzerain_faction_id, protectorate_faction_id
+         FROM protectorates WHERE season_id = ? ORDER BY id ASC",
     )
     .bind(season_id)
     .fetch_all(&mut *tx)
     .await?;
     let mut suzerain_of: HashMap<i64, i64> = HashMap::new();
-    for (suz, sub) in prot_rows {
+    let mut subjects_of: HashMap<i64, Vec<i64>> = HashMap::new();
+    let mut protectorate_rels: Vec<(i64, i64, i64)> = Vec::with_capacity(prot_rows.len());
+    for (rel_id, suz, sub) in prot_rows {
         suzerain_of.insert(sub, suz);
+        subjects_of.entry(suz).or_default().push(sub);
+        protectorate_rels.push((rel_id, suz, sub));
+    }
+    let prot_cd_rows = sqlx::query(
+        "SELECT faction_id FROM protectorate_cooldowns WHERE season_id = ? AND remaining_ticks > 0",
+    )
+    .bind(season_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut protectorate_cooldown_fids: HashSet<i64> = HashSet::with_capacity(prot_cd_rows.len());
+    for r in prot_cd_rows {
+        protectorate_cooldown_fids.insert(r.get("faction_id"));
     }
     let is_protectorate_blocked = |a: i64, b: i64| -> bool {
         if suzerain_of.get(&a) == Some(&b) || suzerain_of.get(&b) == Some(&a) {
@@ -839,7 +857,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         }
     }
 
-    let is_core_threatened = |fid: i64| -> bool {
+    let is_core_threatened = |fid: i64, active_wars: &HashSet<(i64, i64)>| -> bool {
         u16::try_from(fid).ok().is_some_and(|fu| {
             summary.core_threatened_by.get(&fu).is_some_and(|set| {
                 set.iter()
@@ -937,7 +955,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
 
                 // 交戦中・中核危機で同盟国の助けが得られていない場合（沈む船・孤立からの見切り）
                 let in_war = my_enemies.is_some_and(|es| !es.is_empty());
-                let threatened = is_core_threatened(fid);
+                let threatened = is_core_threatened(fid, &active_wars);
                 if (in_war || threatened) && shared_enemy_allies == 0 {
                     score += match personality {
                         BotPersonality::Opportunist => 3.2,
@@ -1134,7 +1152,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 }
 
                 // 中核危機または弱小勢力は同盟を求めやすい
-                if is_core_threatened(fa) || is_core_threatened(fb) {
+                if is_core_threatened(fa, &active_wars) || is_core_threatened(fb, &active_wars) {
                     score += 1.5;
                 }
                 if (territory_of(fa) as f64) < avg_territory
@@ -1314,7 +1332,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         for &fid in &free {
             let my_terr = territory_of(fid);
             let my_enemies = enemies_by_fid.get(&fid);
-            let threatened = is_core_threatened(fid);
+            let threatened = is_core_threatened(fid, &active_wars);
             let personality = personalities
                 .get(&fid)
                 .copied()
@@ -1442,6 +1460,414 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             alliance_of.insert(fid, aid);
             alliance_members_map.entry(aid).or_default().push(fid);
             report.alliances_joined += 1;
+        }
+    }
+
+    // 7. 保護関係の解除・独立戦争（状況判断ベース）
+    let mut prot_released_this_step: HashSet<i64> = HashSet::new();
+    if config.protectorate_release_prob > 0.0
+        && !protectorate_rels.is_empty()
+        && rng.next_f64() < config.protectorate_release_prob
+    {
+        // (rel_id, suzerain, protectorate, is_revolt, score)
+        let mut rel_candidates: Vec<(i64, i64, i64, bool, f64)> = Vec::new();
+        for &(rel_id, suz, sub) in &protectorate_rels {
+            if !faction_names.contains_key(&suz) || !faction_names.contains_key(&sub) {
+                continue;
+            }
+            let suz_terr = territory_of(suz).max(1) as f64;
+            let sub_terr = territory_of(sub) as f64;
+            let sub_p = personalities
+                .get(&sub)
+                .copied()
+                .unwrap_or(BotPersonality::Expansionist);
+            let suz_p = personalities
+                .get(&suz)
+                .copied()
+                .unwrap_or(BotPersonality::Expansionist);
+            let suz_enemies_cnt = enemies_by_fid.get(&suz).map_or(0, HashSet::len);
+            let sub_enemies_cnt = enemies_by_fid.get(&sub).map_or(0, HashSet::len);
+            let suz_threatened = is_core_threatened(suz, &active_wars);
+            let sub_threatened = is_core_threatened(sub, &active_wars);
+
+            // (a) 保護国からの独立戦争スコア
+            let mut revolt_score = 0.0f64;
+            let growth_ratio = sub_terr / suz_terr;
+            if growth_ratio >= 0.75 {
+                revolt_score += 3.5;
+            } else if growth_ratio >= 0.50 {
+                revolt_score += 1.5;
+            } else if growth_ratio < 0.30 {
+                revolt_score -= 2.5;
+            }
+            if suz_threatened || suz_enemies_cnt >= 2 {
+                revolt_score += 2.5;
+            }
+            if sub_threatened || sub_enemies_cnt >= 2 {
+                revolt_score -= 3.0;
+            }
+            revolt_score += match sub_p {
+                BotPersonality::Aggressive => 1.8,
+                BotPersonality::Opportunist => 1.5,
+                BotPersonality::Expansionist => 0.4,
+                BotPersonality::Defensive => -2.0,
+            };
+            if revolt_score > 1.0 {
+                rel_candidates.push((rel_id, suz, sub, true, revolt_score + rng.next_f64() * 0.6));
+            }
+
+            // (b) 宗主国からの平和的解除スコア
+            let mut release_score = 0.0f64;
+            if (suz_threatened || suz_enemies_cnt >= 2) && sub_enemies_cnt > 0 {
+                // 宗主国自身が危機で防衛負担を抱えきれない
+                release_score += 2.5;
+            }
+            if !is_adjacent(suz, sub) && sub_enemies_cnt == 0 {
+                release_score += 1.2;
+            }
+            release_score += match suz_p {
+                BotPersonality::Defensive => 1.0,
+                BotPersonality::Opportunist => 0.8,
+                BotPersonality::Expansionist => 0.0,
+                BotPersonality::Aggressive => -0.8,
+            };
+            if release_score > 1.0 {
+                rel_candidates.push((
+                    rel_id,
+                    suz,
+                    sub,
+                    false,
+                    release_score + rng.next_f64() * 0.6,
+                ));
+            }
+        }
+
+        if !rel_candidates.is_empty() {
+            rel_candidates
+                .sort_by(|a, b| b.4.partial_cmp(&a.4).unwrap_or(std::cmp::Ordering::Equal));
+            let pick_pool = rel_candidates.len().min(4);
+            let (rel_id, suz, sub, is_revolt, _) = rel_candidates[rng.gen_range(pick_pool)];
+            let suz_name = faction_names.get(&suz).cloned().unwrap_or_default();
+            let sub_name = faction_names.get(&sub).cloned().unwrap_or_default();
+
+            let del = sqlx::query("DELETE FROM protectorates WHERE id = ? AND season_id = ?")
+                .bind(rel_id)
+                .bind(season_id)
+                .execute(&mut *tx)
+                .await?;
+            if del.rows_affected() > 0 {
+                let actor_fid = if is_revolt { sub } else { suz };
+                if rules.protectorate_rejoin_cooldown_ticks > 0 {
+                    sqlx::query(
+                        "INSERT OR REPLACE INTO protectorate_cooldowns (season_id, faction_id, remaining_ticks)
+                         VALUES (?, ?, ?)",
+                    )
+                    .bind(season_id)
+                    .bind(actor_fid)
+                    .bind(rules.protectorate_rejoin_cooldown_ticks)
+                    .execute(&mut *tx)
+                    .await?;
+                    protectorate_cooldown_fids.insert(actor_fid);
+                }
+
+                if is_revolt {
+                    let (fa, fb) = war_pair(sub, suz);
+                    sqlx::query(
+                        "DELETE FROM diplomacy_truces WHERE season_id = ? AND faction_a = ? AND faction_b = ?",
+                    )
+                    .bind(season_id)
+                    .bind(fa)
+                    .bind(fb)
+                    .execute(&mut *tx)
+                    .await?;
+                    sqlx::query(
+                        "DELETE FROM ceasefire_proposals
+                         WHERE season_id = ? AND ((from_faction_id = ? AND to_faction_id = ?)
+                                               OR (from_faction_id = ? AND to_faction_id = ?))",
+                    )
+                    .bind(season_id)
+                    .bind(sub)
+                    .bind(suz)
+                    .bind(suz)
+                    .bind(sub)
+                    .execute(&mut *tx)
+                    .await?;
+                    sqlx::query(
+                        "UPDATE factions SET protection_remaining_ticks = 0
+                         WHERE season_id = ? AND id IN (?, ?) AND protection_remaining_ticks > 0",
+                    )
+                    .bind(season_id)
+                    .bind(sub)
+                    .bind(suz)
+                    .execute(&mut *tx)
+                    .await?;
+
+                    let ended_payload = serde_json::json!({
+                        "suzerain_faction_id": suz,
+                        "protectorate_faction_id": sub,
+                        "suzerain_name": suz_name,
+                        "protectorate_name": sub_name,
+                        "reason": "independence",
+                    });
+                    crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                        &mut *tx,
+                        season_id,
+                        ev_tick,
+                        "protectorate_ended",
+                        Some(suz),
+                        Some(sub),
+                        &ended_payload,
+                        &now,
+                    )
+                    .await?;
+
+                    let _war_id =
+                        crate::db::wars::declare_at_tick(&mut *tx, season_id, sub, suz, &now, ev_tick)
+                            .await?;
+                    sqlx::query(
+                        "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                         VALUES (?, 0, 0, 'システム', ?, ?, 'war', ?, 0, ?)",
+                    )
+                    .bind(season_id)
+                    .bind(sub)
+                    .bind(suz)
+                    .bind(format!(
+                        "{} が宗主国「{}」に対して独立戦争を宣言した",
+                        sub_name, suz_name
+                    ))
+                    .bind(&now)
+                    .execute(&mut *tx)
+                    .await?;
+
+                    let (refreshed_wars, refreshed_enemies) =
+                        reload_active_wars(tx, season_id).await?;
+                    active_wars = refreshed_wars;
+                    enemies_by_fid = refreshed_enemies;
+                    report.protectorate_revolts += 1;
+                } else {
+                    let ended_payload = serde_json::json!({
+                        "suzerain_faction_id": suz,
+                        "protectorate_faction_id": sub,
+                        "suzerain_name": suz_name,
+                        "protectorate_name": sub_name,
+                        "reason": "released",
+                    });
+                    crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                        &mut *tx,
+                        season_id,
+                        ev_tick,
+                        "protectorate_ended",
+                        Some(suz),
+                        Some(sub),
+                        &ended_payload,
+                        &now,
+                    )
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                         VALUES (?, 0, 0, 'システム', ?, ?, 'diplomacy', ?, 0, ?)",
+                    )
+                    .bind(season_id)
+                    .bind(suz)
+                    .bind(sub)
+                    .bind(format!("{} が保護国「{}」の保護を解除した", suz_name, sub_name))
+                    .bind(&now)
+                    .execute(&mut *tx)
+                    .await?;
+                    report.protectorates_released += 1;
+                }
+
+                suzerain_of.remove(&sub);
+                if let Some(list) = subjects_of.get_mut(&suz) {
+                    list.retain(|&s| s != sub);
+                    if list.is_empty() {
+                        subjects_of.remove(&suz);
+                    }
+                }
+                protectorate_rels.retain(|&(id, _, _)| id != rel_id);
+                prot_released_this_step.insert(suz);
+                prot_released_this_step.insert(sub);
+            }
+        }
+    }
+
+    // 8. 保護国関係の成立（状況判断ベース: 大国が隣接・危機の弱小非同盟勢力を保護）
+    let max_subjects = rules.protectorate_max_subjects;
+    if config.protectorate_prob > 0.0 && rng.next_f64() < config.protectorate_prob {
+        let mut form_candidates: Vec<(i64, i64, f64)> = Vec::new();
+        for &suz in &alive_fids {
+            // 宗主国は他国の保護国でなく、クールダウン中でなく、保有上限未満であること
+            if suzerain_of.contains_key(&suz)
+                || protectorate_cooldown_fids.contains(&suz)
+                || prot_released_this_step.contains(&suz)
+            {
+                continue;
+            }
+            let cur_subjects = subjects_of.get(&suz).map_or(0, Vec::len);
+            if max_subjects > 0 && cur_subjects >= usize::from(max_subjects) {
+                continue;
+            }
+            let suz_bloc = bloc_territory(suz, &alliance_of, &alliance_members_map).max(1) as f64;
+            let suz_p = personalities
+                .get(&suz)
+                .copied()
+                .unwrap_or(BotPersonality::Expansionist);
+            let suz_ally_members: Option<&Vec<i64>> = alliance_of
+                .get(&suz)
+                .and_then(|aid| alliance_members_map.get(aid));
+
+            for &sub in &alive_fids {
+                if sub == suz {
+                    continue;
+                }
+                // 保護国候補は同盟未加盟・既存保護関係なし（多段保護禁止）・クールダウンなし
+                if alliance_of.contains_key(&sub)
+                    || suzerain_of.contains_key(&sub)
+                    || subjects_of.contains_key(&sub)
+                    || protectorate_cooldown_fids.contains(&sub)
+                    || prot_released_this_step.contains(&sub)
+                {
+                    continue;
+                }
+                // 宗主国または宗主国の同盟国と交戦中でないこと
+                if active_wars.contains(&war_pair(suz, sub)) {
+                    continue;
+                }
+                if let Some(members) = suz_ally_members {
+                    if members
+                        .iter()
+                        .any(|&m| active_wars.contains(&war_pair(m, sub)))
+                    {
+                        continue;
+                    }
+                }
+
+                let sub_terr = territory_of(sub).max(1) as f64;
+                let power_ratio = suz_bloc / sub_terr;
+                if power_ratio < 1.3 {
+                    // 保護する側が十分に大きくない場合は成立しない
+                    continue;
+                }
+
+                let mut score = if power_ratio >= 1.8 { 3.0 } else { 1.5 };
+
+                if is_adjacent(suz, sub) {
+                    score += 2.0;
+                }
+                if is_core_threatened(sub, &active_wars)
+                    || enemies_by_fid.get(&sub).is_some_and(|e| !e.is_empty())
+                {
+                    score += 2.5;
+                }
+                if sub_terr < avg_territory {
+                    score += 1.5;
+                }
+                // 共通の敵がいれば保護要請・受諾の動機が強い
+                if let (Some(esuz), Some(esub)) =
+                    (enemies_by_fid.get(&suz), enemies_by_fid.get(&sub))
+                {
+                    if !esuz.is_disjoint(esub) {
+                        score += 3.0;
+                    }
+                }
+                let sub_p = personalities
+                    .get(&sub)
+                    .copied()
+                    .unwrap_or(BotPersonality::Expansionist);
+                score += match sub_p {
+                    BotPersonality::Defensive => 1.5,
+                    BotPersonality::Expansionist => 0.8,
+                    BotPersonality::Opportunist => 0.5,
+                    BotPersonality::Aggressive => -1.5,
+                };
+                score += match suz_p {
+                    BotPersonality::Aggressive | BotPersonality::Expansionist => 1.0,
+                    BotPersonality::Opportunist => 0.6,
+                    BotPersonality::Defensive => 0.2,
+                };
+
+                if score > 2.0 {
+                    form_candidates.push((suz, sub, score + rng.next_f64() * 0.6));
+                }
+            }
+        }
+
+        if !form_candidates.is_empty() {
+            form_candidates
+                .sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+            let pick_pool = form_candidates.len().min(4);
+            let (suz, sub, _) = form_candidates[rng.gen_range(pick_pool)];
+            let suz_name = faction_names.get(&suz).cloned().unwrap_or_default();
+            let sub_name = faction_names.get(&sub).cloned().unwrap_or_default();
+
+            let res = sqlx::query(
+                "INSERT OR IGNORE INTO protectorates
+                 (season_id, suzerain_faction_id, protectorate_faction_id, created_at)
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(season_id)
+            .bind(suz)
+            .bind(sub)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+
+            if res.rows_affected() > 0 {
+                sqlx::query(
+                    "DELETE FROM protectorate_proposals
+                     WHERE season_id = ?1
+                       AND (suzerain_faction_id = ?2 OR protectorate_faction_id = ?2
+                            OR protectorate_faction_id = ?3)",
+                )
+                .bind(season_id)
+                .bind(sub)
+                .bind(suz)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query("DELETE FROM alliance_invites WHERE season_id = ? AND faction_id = ?")
+                    .bind(season_id)
+                    .bind(sub)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query(
+                    "DELETE FROM alliance_requests WHERE season_id = ? AND faction_id = ?",
+                )
+                .bind(season_id)
+                .bind(sub)
+                .execute(&mut *tx)
+                .await?;
+
+                let formed_payload = serde_json::json!({
+                    "suzerain_faction_id": suz,
+                    "protectorate_faction_id": sub,
+                    "suzerain_name": suz_name,
+                    "protectorate_name": sub_name,
+                });
+                crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                    &mut *tx,
+                    season_id,
+                    ev_tick,
+                    "protectorate_formed",
+                    Some(suz),
+                    Some(sub),
+                    &formed_payload,
+                    &now,
+                )
+                .await?;
+                sqlx::query(
+                    "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                     VALUES (?, 0, 0, 'システム', ?, ?, 'diplomacy', ?, 0, ?)",
+                )
+                .bind(season_id)
+                .bind(suz)
+                .bind(sub)
+                .bind(format!("{} が宗主国「{}」の保護国となった", sub_name, suz_name))
+                .bind(&now)
+                .execute(&mut *tx)
+                .await?;
+
+                report.protectorates_formed += 1;
+            }
         }
     }
 

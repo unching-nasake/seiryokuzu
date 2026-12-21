@@ -205,6 +205,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="--bot-mode full 限定: --diplomacy-interval ごとに状況に応じた同盟離反・脱退を試行する確率 (0.0..=1.0、未指定時はプリセット値 / full 以外は 0.0)",
     )
     parser.add_argument(
+        "--protectorate-prob",
+        type=float,
+        default=None,
+        help="--bot-mode full 限定: --diplomacy-interval ごとに状況に応じた保護国関係の成立を試行する確率 (0.0..=1.0、未指定時はプリセット値 / full 以外は 0.0)",
+    )
+    parser.add_argument(
+        "--protectorate-release-prob",
+        type=float,
+        default=None,
+        help="--bot-mode full 限定: --diplomacy-interval ごとに状況に応じた保護解除・独立戦争を試行する確率 (0.0..=1.0、未指定時はプリセット値 / full 以外は 0.0)",
+    )
+    parser.add_argument(
         "--diplomacy-interval",
         type=int,
         default=50,
