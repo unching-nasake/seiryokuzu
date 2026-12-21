@@ -6,6 +6,7 @@ import {
   AutoPaintTargetsSummary,
 } from '../shared/autoPaint';
 import { CessionEditTool, CessionSelectionSummary, formatDraftAnnexationMembers, MAX_CESSION_SPANS } from '../shared/cession';
+import { hasSupportRelation } from '../shared/diplomacy';
 import { MultiSelectPlan, MultiSelectTool, resolveMultiSelectMaxCells } from '../shared/multiPaint';
 import {
   ActionMode,
@@ -406,7 +407,7 @@ export function BottomHudHost(props: BottomHudHostProps) {
   if (multiSelect.multiSelectActive) {
     return (
       <MultiSelectBar
-        supportOption={props.diplomacy.alliances?.some(a => a.members.includes(props.user?.faction_id ?? 0)) ? props.multiSupport : undefined}
+        supportOption={hasSupportRelation(props.diplomacy, props.user?.faction_id ?? 0) ? props.multiSupport : undefined}
         actionMode={tools.actionMode}
         onChangeActionMode={(nextMode) => {
           tools.onClosePaintPalette();
@@ -491,7 +492,7 @@ export function BottomHudHost(props: BottomHudHostProps) {
 
       {/* ツール & 256色パレット */}
       <ToolPanel
-        supportOption={props.diplomacy.alliances?.some(a => a.members.includes(props.user?.faction_id ?? 0)) ? props.singleSupport : undefined}
+        supportOption={hasSupportRelation(props.diplomacy, props.user?.faction_id ?? 0) ? props.singleSupport : undefined}
         onOpenAuthModal={props.onOpenAuthModal}
         actionMode={tools.actionMode}
         availableAp={props.availableAp}

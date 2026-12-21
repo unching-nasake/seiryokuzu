@@ -369,6 +369,17 @@ export function pendingDiplomacy(d: DiplomacyState, fid: number) {
   return { invites, campaigns };
 }
 
+/** 同盟加盟または直接の保護関係（宗主国・保護国）がある場合に支援ON/OFF切替の対象となる */
+export function hasSupportRelation(
+  d: Pick<DiplomacyState, 'alliances' | 'protectorates'> | undefined,
+  fid: number
+): boolean {
+  if (!d || !fid) return false;
+  if (d.alliances?.some(a => a.members.includes(fid))) return true;
+  if (getSuzerainId(d, fid) !== null) return true;
+  return getProtectorateIds(d, fid).length > 0;
+}
+
 // ホバーや一括操作の各ステップから同じ外交情報を再利用する。
 const supportCache = new WeakMap<DiplomacyState, { fid: number; result: AllianceSupport }>();
 export function resolveSupport(d: DiplomacyState, fid: number, enabled = true): AllianceSupport | undefined {
