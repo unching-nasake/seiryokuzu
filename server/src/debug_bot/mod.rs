@@ -3011,4 +3011,117 @@ mod tests {
         .bind(season_id).fetch_one(&state.pool).await.unwrap();
         assert_eq!(cd_cnt, 0);
     }
+
+    #[tokio::test]
+    async fn debug_bot_diplomacy_event_tick_captured_after_ceasefires_not_before() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        // 同じ盤面・設定で「境界をまたがない対照」と「停戦ステップ後に境界をまたぐケース」を比較する。
+        for cross_boundary in [false, true] {
+            let state = setup_multi_faction_state().await;
+            let season_id = state.current_season_id();
+            let rules = state.current_game_rules();
+            let interval_secs = i64::from(rules.tick_interval_minutes.max(1)) * 60;
+            let base_time = chrono::Utc::now();
+            let before_tick = state.tick_number_at(base_time);
+            let after_time = base_time + chrono::Duration::seconds(interval_secs);
+            let after_tick = state.tick_number_at(after_time);
+            assert!(
+                after_tick > before_tick,
+                "fixed clocks must straddle an automatic tick boundary: before={before_tick}, after={after_tick}"
+            );
+
+            // membership_clock の ticks を表示用 Tick と明確に別値へ設定し、混同されないことも確認する。
+            sqlx::query("UPDATE membership_clock SET ticks = 99 WHERE id = 1")
+                .execute(&state.pool)
+                .await
+                .unwrap();
+
+            // 1 と 2 が共通の敵 3 と交戦中 -> 同盟結成イベントが保存される。
+            {
+                let mut db = state.pool.acquire().await.unwrap();
+                crate::db::wars::declare(&mut db, season_id, 1, 3, "2026")
+                    .await
+                    .unwrap();
+                crate::db::wars::declare(&mut db, season_id, 2, 3, "2026")
+                    .await
+                    .unwrap();
+            }
+
+            let summary = {
+                let board = state.board.read();
+                strategy::BoardSummary::from_board(&board)
+            };
+            let config = DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 101,
+                war_declare_prob: 0.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 0.0,
+                alliance_prob: 1.0,
+                alliance_join_prob: 0.0,
+                alliance_leave_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 0,
+                ..Default::default()
+            };
+            let personalities = std::collections::HashMap::new();
+            let mut rng = profile::BotRng::new(101);
+            let mut report = strategy::StrategyStepReport::default();
+
+            let calls = Arc::new(AtomicUsize::new(0));
+            let crossed = Arc::new(AtomicBool::new(cross_boundary));
+            let calls_c = Arc::clone(&calls);
+            let crossed_c = Arc::clone(&crossed);
+            let state_ref = &state;
+
+            let mut tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+            strategy::run_dynamic_diplomacy_step_with_ev_tick(
+                &state,
+                &mut tx,
+                season_id,
+                &summary,
+                &config,
+                &personalities,
+                &mut rng,
+                &[],
+                &mut report,
+                move || {
+                    calls_c.fetch_add(1, Ordering::SeqCst);
+                    let now = if crossed_c.load(Ordering::SeqCst) {
+                        after_time
+                    } else {
+                        base_time
+                    };
+                    state_ref.tick_number_at(now)
+                },
+            )
+            .await
+            .expect("dynamic diplomacy step should succeed");
+            tx.commit().await.unwrap();
+
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "event tick must be sampled once");
+            assert_eq!(report.alliances_formed, 1);
+
+            let expected_tick = i64::from(if cross_boundary { after_tick } else { before_tick });
+            let rows: Vec<(String, i64)> = sqlx::query_as(
+                "SELECT kind, tick_number FROM timelapse_events
+                 WHERE season_id = ? AND kind IN ('alliance_formed', 'alliance_joined')
+                 ORDER BY id ASC",
+            )
+            .bind(season_id)
+            .fetch_all(&state.pool)
+            .await
+            .unwrap();
+            assert!(!rows.is_empty(), "expected alliance timelapse events");
+            for (kind, tick_number) in rows {
+                assert_ne!(tick_number, 99, "event tick must not use membership_clock ticks ({kind})");
+                assert_eq!(
+                    tick_number, expected_tick,
+                    "cross_boundary={cross_boundary}: {kind} recorded unexpected tick"
+                );
+            }
+        }
+    }
 }

@@ -576,7 +576,6 @@ impl DynamicDiplomacyContext {
 }
 
 async fn load_dynamic_diplomacy_context(
-    state: &AppState,
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
     summary: &BoardSummary,
@@ -714,7 +713,8 @@ async fn load_dynamic_diplomacy_context(
     Ok(DynamicDiplomacyContext {
         now,
         cur_tick,
-        ev_tick: i64::from(state.current_tick_number()),
+        // 同盟脱退ステップ直前に表示用 Tick を一度だけ採番し、membership_clock の cur_tick と混同しない。
+        ev_tick: 0,
         alive_fids,
         faction_names,
         protected_fids,
@@ -749,13 +749,46 @@ pub(crate) async fn run_dynamic_diplomacy_step(
     war_grudges: &[(i64, i64)],
     report: &mut StrategyStepReport,
 ) -> Result<DiplomacyPostCommitEffects, sqlx::Error> {
+    run_dynamic_diplomacy_step_with_ev_tick(
+        state,
+        tx,
+        season_id,
+        summary,
+        config,
+        personalities,
+        rng,
+        war_grudges,
+        report,
+        || state.current_tick_number(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn run_dynamic_diplomacy_step_with_ev_tick<F>(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    summary: &BoardSummary,
+    config: &DebugBotConfig,
+    personalities: &HashMap<i64, BotPersonality>,
+    rng: &mut BotRng,
+    war_grudges: &[(i64, i64)],
+    report: &mut StrategyStepReport,
+    read_ev_tick: F,
+) -> Result<DiplomacyPostCommitEffects, sqlx::Error>
+where
+    F: FnOnce() -> u32,
+{
     let mut effects = DiplomacyPostCommitEffects::default();
-    let mut ctx = load_dynamic_diplomacy_context(state, tx, season_id, summary).await?;
+    let mut ctx = load_dynamic_diplomacy_context(tx, season_id, summary).await?;
     let rules = state.current_game_rules();
 
     step_war_declarations(tx, season_id, summary, config, personalities, rng, war_grudges, &mut ctx, report).await?;
     step_ally_joins(tx, season_id, summary, config, personalities, rng, &mut ctx, report).await?;
     step_ceasefires(state, tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, &mut effects, report).await?;
+    // 旧実装と同様、宣戦・途中参戦・停戦完了後かつ同盟脱退直前に記録用 Tick を一度だけ採番する。
+    ctx.ev_tick = i64::from(read_ev_tick());
     step_alliance_leaves(tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, report).await?;
     step_alliance_leadership(tx, season_id, summary, config, personalities, rng, &mut ctx, &mut effects, report).await?;
     step_alliance_formations(tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, report).await?;
