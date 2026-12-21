@@ -2455,8 +2455,10 @@ async fn migrate_v30_to_v31_rebuilds_factions_resets_dev_and_points_and_migrates
         sqlx::query(sql).execute(&pool).await.unwrap();
     }
 
-    // 進行中シーズン1と過去シーズン0のチャンクデータ（中核・占領・旧中核履歴付き空き地・海）
-    let mut chunk = vec![0u8; 4 * 8];
+    // 進行中シーズン1と過去シーズン0の正規マップメタ・チャンクデータ（50x50、1チャンク=2500マス=20000B）
+    let chunk_bytes = crate::board::CHUNK_BYTE_LEN;
+    let chunk_cells = crate::board::CHUNK_CELL_COUNT;
+    let mut chunk = vec![0u8; chunk_bytes];
     let mut c_core = Cell { terrain: 1, color_id: 1, layers: 2, flags: 0, faction_id: 10, old_core_faction: 0 };
     c_core.set_core(true);
     let c_occ = Cell { terrain: 1, color_id: 1, layers: 1, flags: 0, faction_id: 10, old_core_faction: 0 };
@@ -2466,15 +2468,26 @@ async fn migrate_v30_to_v31_rebuilds_factions_resets_dev_and_points_and_migrates
     for (i, c) in [c_core, c_occ, c_neutral_hist, c_sea].into_iter().enumerate() {
         chunk[i * 8..i * 8 + 8].copy_from_slice(&c.to_le_bytes());
     }
+    sqlx::query(
+        "INSERT INTO season_map_meta (season_id, board_width, board_height, land_ratio_pct, continent_ratio_pct, seed, updated_at)
+         VALUES (1, 50, 50, 50, 80, 1, '2026'), (0, 50, 50, 50, 80, 1, '2025')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO chunks (season_id, chunk_id, data, updated_at) VALUES (1, 0, ?, '2026'), (0, 0, ?, '2025')")
         .bind(&chunk)
         .bind(&chunk)
         .execute(&pool)
         .await
         .unwrap();
+    let mut dev_init_s1 = vec![0u8; chunk_cells];
+    dev_init_s1[..4].copy_from_slice(&[4, 3, 2, 1]);
+    let mut dev_init_s0 = vec![0u8; chunk_cells];
+    dev_init_s0[..4].copy_from_slice(&[4, 4, 0, 0]);
     sqlx::query("INSERT INTO cell_development_chunks (season_id, chunk_id, data, updated_at) VALUES (1, 0, ?, '2026'), (0, 0, ?, '2025')")
-        .bind(vec![4u8, 3u8, 2u8, 1u8])
-        .bind(vec![4u8, 4u8, 0u8, 0u8])
+        .bind(&dev_init_s1)
+        .bind(&dev_init_s0)
         .execute(&pool)
         .await
         .unwrap();
@@ -2559,8 +2572,11 @@ async fn migrate_v30_to_v31_rebuilds_factions_resets_dev_and_points_and_migrates
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(dev_s1, vec![1, 1, 0, 0]);
-    assert_eq!(dev_s0, vec![4, 4, 0, 0]);
+    assert_eq!(dev_s1.len(), chunk_cells);
+    assert_eq!(dev_s0.len(), chunk_cells);
+    assert_eq!(&dev_s1[..4], &[1, 1, 0, 0]);
+    assert!(dev_s1[4..].iter().all(|&v| v == 0));
+    assert_eq!(&dev_s0[..4], &[4, 4, 0, 0]);
 
     // chunks(旧中核履歴含む)・cell_encirclement・timelapse_frames が保持されること
     let saved_chunk: Vec<u8> =
@@ -2678,8 +2694,10 @@ async fn migrate_v30_to_v31_rebuilds_factions_resets_dev_and_points_and_migrates
         .execute(&pool)
         .await
         .unwrap();
+    let mut dev_redev = vec![0u8; chunk_cells];
+    dev_redev[..4].copy_from_slice(&[3, 1, 0, 0]);
     sqlx::query("UPDATE cell_development_chunks SET data = ? WHERE season_id = 1 AND chunk_id = 0")
-        .bind(vec![3u8, 1u8, 0u8, 0u8])
+        .bind(&dev_redev)
         .execute(&pool)
         .await
         .unwrap();
@@ -2700,7 +2718,7 @@ async fn migrate_v30_to_v31_rebuilds_factions_resets_dev_and_points_and_migrates
             .fetch_one(&pool)
             .await
             .unwrap(),
-        vec![3, 1, 0, 0]
+        dev_redev
     );
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT value FROM game_settings WHERE key = 'point_settlement_elapsed_ticks'")
@@ -2777,4 +2795,126 @@ async fn migrate_v31_invalid_game_rules_json_rolls_back() {
             .await
             .unwrap();
     assert_eq!((pts, ppt), (777, 12));
+}
+
+#[tokio::test]
+async fn migrate_v31_corrupted_board_rolls_back_without_resetting_points_or_dev() {
+    let cases = [
+        ("short_by_one_cell", Some((50i64, 50i64)), vec![(0i64, crate::board::CHUNK_BYTE_LEN - 8)]),
+        ("missing_chunk", Some((100i64, 50i64)), vec![(0i64, crate::board::CHUNK_BYTE_LEN)]),
+        ("invalid_chunk_id", Some((50i64, 50i64)), vec![(1i64, crate::board::CHUNK_BYTE_LEN)]),
+        ("missing_map_meta", None, vec![(0i64, crate::board::CHUNK_BYTE_LEN)]),
+    ];
+
+    for (label, meta, chunks) in cases {
+        let pool = init_memory_db().await.unwrap();
+        for sql in [
+            "DROP TABLE factions",
+            r#"
+            CREATE TABLE factions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                season_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                color_id INTEGER NOT NULL,
+                leader_user_id INTEGER NOT NULL,
+                initial_core_used INTEGER NOT NULL DEFAULT 0,
+                territory_count INTEGER NOT NULL DEFAULT 0,
+                core_count INTEGER NOT NULL DEFAULT 0,
+                is_extinct INTEGER NOT NULL DEFAULT 0,
+                ever_had_territory INTEGER NOT NULL DEFAULT 0,
+                allow_auto_paint INTEGER NOT NULL DEFAULT 1,
+                allow_member_declare_war INTEGER NOT NULL DEFAULT 0,
+                allow_member_recolor INTEGER NOT NULL DEFAULT 1,
+                join_policy INTEGER NOT NULL DEFAULT 0,
+                protection_remaining_ticks INTEGER NOT NULL DEFAULT 0,
+                points INTEGER NOT NULL DEFAULT 0 CHECK (points >= 0),
+                points_per_tick INTEGER NOT NULL DEFAULT 0 CHECK (points_per_tick >= 0),
+                ap_grant_cooldown_ticks INTEGER NOT NULL DEFAULT 0 CHECK (ap_grant_cooldown_ticks >= 0),
+                created_at TEXT NOT NULL,
+                UNIQUE (season_id, name),
+                UNIQUE (season_id, color_id)
+            )
+            "#,
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, points, points_per_tick, created_at)
+             VALUES (1, 1, 'Alpha', 1, 1, 777, 12, '2026-01-01T00:00:00Z')",
+            "INSERT INTO cell_encirclement (season_id, cell_idx, owner_faction_id, ticks) VALUES (1, 2, 1, 4)",
+            "INSERT INTO timelapse_frames (season_id, tick_number, board_width, board_height, snapshot_gz, created_at) VALUES (1, 0, 50, 50, X'01', '2026-01-01T00:00:00Z')",
+            "INSERT INTO game_settings (key, value, updated_at) VALUES ('last_active_season_id', '1', '2026')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            "INSERT INTO game_settings (key, value, updated_at) VALUES ('game_rules', '{\"max_development\":100}', '2026')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            "PRAGMA user_version = 30",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        if let Some((w, h)) = meta {
+            sqlx::query(
+                "INSERT INTO season_map_meta (season_id, board_width, board_height, land_ratio_pct, continent_ratio_pct, seed, updated_at)
+                 VALUES (1, ?, ?, 50, 80, 1, '2026')",
+            )
+            .bind(w)
+            .bind(h)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        for (cid, byte_len) in chunks {
+            sqlx::query("INSERT INTO chunks (season_id, chunk_id, data, updated_at) VALUES (1, ?, ?, '2026')")
+                .bind(cid)
+                .bind(vec![0u8; byte_len])
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let dev_before = vec![4u8; crate::board::CHUNK_CELL_COUNT];
+        sqlx::query("INSERT INTO cell_development_chunks (season_id, chunk_id, data, updated_at) VALUES (1, 0, ?, '2026')")
+            .bind(&dev_before)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let err = create_schema(&pool)
+            .await
+            .expect_err(&format!("case {label} must fail"));
+        assert!(!err.to_string().is_empty(), "case {label}");
+
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("PRAGMA user_version")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            30,
+            "case {label}: version must remain 30"
+        );
+        let (pts, ppt): (i64, i64) =
+            sqlx::query_as("SELECT points, points_per_tick FROM factions WHERE id = 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!((pts, ppt), (777, 12), "case {label}: points/ppt must be unchanged");
+        let dev_after: Vec<u8> =
+            sqlx::query_scalar("SELECT data FROM cell_development_chunks WHERE season_id = 1 AND chunk_id = 0")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(dev_after, dev_before, "case {label}: dev must be unchanged");
+        let rules_after: String =
+            sqlx::query_scalar("SELECT value FROM game_settings WHERE key = 'game_rules'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rules_after, "{\"max_development\":100}", "case {label}: rules must be unchanged");
+        let enc_ticks: i64 =
+            sqlx::query_scalar("SELECT ticks FROM cell_encirclement WHERE season_id = 1 AND cell_idx = 2")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(enc_ticks, 4, "case {label}: encirclement must be unchanged");
+        let tl_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM timelapse_frames WHERE season_id = 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(tl_count, 1, "case {label}: timelapse must be unchanged");
+    }
 }

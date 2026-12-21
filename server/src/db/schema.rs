@@ -1300,6 +1300,113 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
     }
     if version < 31 {
         let now = super::now_rfc3339();
+        // 0. 残高・開発度・factionsテーブルを変更する前に、対象シーズンの盤面整合性を検証する
+        let active_season_raw: Option<String> =
+            sqlx::query_scalar("SELECT value FROM game_settings WHERE key = 'last_active_season_id'")
+                .fetch_optional(&mut *conn)
+                .await?;
+        let target_season: Option<i64> = match active_season_raw {
+            Some(raw) => {
+                let parsed = raw.trim().parse::<i64>().map_err(|e| {
+                    sqlx::Error::Protocol(format!(
+                        "last_active_season_id の値が不正です ({raw}): {e}"
+                    ))
+                })?;
+                Some(parsed)
+            }
+            None => None,
+        };
+
+        let seasons_to_validate: Vec<i64> = if let Some(sid) = target_season {
+            vec![sid]
+        } else {
+            let mut sids: Vec<i64> = sqlx::query_scalar(
+                "SELECT season_id FROM season_map_meta UNION SELECT season_id FROM chunks ORDER BY 1",
+            )
+            .fetch_all(&mut *conn)
+            .await?;
+            sids.dedup();
+            sids
+        };
+
+        let mut planned_dev_chunks: Vec<(i64, i64, Vec<u8>)> = Vec::new();
+        for sid in seasons_to_validate {
+            let meta: Option<(i64, i64)> = sqlx::query_as(
+                "SELECT board_width, board_height FROM season_map_meta WHERE season_id = ?",
+            )
+            .bind(sid)
+            .fetch_optional(&mut *conn)
+            .await?;
+            let chunk_rows: Vec<(i64, Vec<u8>)> =
+                sqlx::query_as("SELECT chunk_id, data FROM chunks WHERE season_id = ?")
+                    .bind(sid)
+                    .fetch_all(&mut *conn)
+                    .await?;
+
+            let Some((raw_w, raw_h)) = meta else {
+                if !chunk_rows.is_empty() {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "v31移行: season_map_meta が欠落しています (season_id={sid}, chunks={})",
+                        chunk_rows.len()
+                    )));
+                }
+                continue;
+            };
+            let chunk_size_i64 = crate::board::CHUNK_SIZE as i64;
+            if raw_w <= 0 || raw_h <= 0 || raw_w % chunk_size_i64 != 0 || raw_h % chunk_size_i64 != 0
+            {
+                return Err(sqlx::Error::Protocol(format!(
+                    "v31移行: 盤面サイズが不正です (season_id={sid}, width={raw_w}, height={raw_h})"
+                )));
+            }
+            let expected_chunks_i64 = (raw_w / chunk_size_i64)
+                .checked_mul(raw_h / chunk_size_i64)
+                .ok_or_else(|| {
+                    sqlx::Error::Protocol(format!(
+                        "v31移行: 期待チャンク数がオーバーフローしました (season_id={sid}, width={raw_w}, height={raw_h})"
+                    ))
+                })?;
+            if (chunk_rows.len() as i64) != expected_chunks_i64 {
+                return Err(sqlx::Error::Protocol(format!(
+                    "v31移行: チャンク数が一致しません (season_id={sid}, expected={expected_chunks_i64}, got={})",
+                    chunk_rows.len()
+                )));
+            }
+            let mut seen_ids = std::collections::HashSet::with_capacity(chunk_rows.len());
+            for (cid, data) in chunk_rows {
+                if cid < 0 || cid >= expected_chunks_i64 {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "v31移行: 不正なチャンクIDが存在します (season_id={sid}, chunk_id={cid})"
+                    )));
+                }
+                if !seen_ids.insert(cid) {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "v31移行: チャンクIDが重複しています (season_id={sid}, chunk_id={cid})"
+                    )));
+                }
+                if data.len() != crate::board::CHUNK_BYTE_LEN {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "v31移行: チャンクサイズが不正です (season_id={sid}, chunk_id={cid}, expected={}, got={})",
+                        crate::board::CHUNK_BYTE_LEN,
+                        data.len()
+                    )));
+                }
+                let mut dev_blob = vec![0u8; crate::board::CHUNK_CELL_COUNT];
+                let mut has_nonzero = false;
+                for (i, slot) in dev_blob.iter_mut().enumerate() {
+                    let raw_cell: [u8; 8] = data[i * 8..i * 8 + 8].try_into().unwrap();
+                    let cell = crate::board::Cell::from_le_bytes(raw_cell);
+                    if cell.is_land() && cell.faction_id != 0 {
+                        *slot = crate::board::MIN_OWNED_DEVELOPMENT;
+                        has_nonzero = true;
+                    }
+                }
+                if has_nonzero {
+                    planned_dev_chunks.push((sid, cid, dev_blob));
+                }
+            }
+        }
+
         // 1. factions を負残高許可・points_per_tick 廃止構成で再構築し、残高を0へ一回リセットする
         let has_sqlite_seq: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence')",
@@ -1434,68 +1541,27 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         }
 
         // 2. 進行中シーズンの全領有マスの開発度を1へ一回リセットする（空き地・海は0、疎保存）
-        let active_season_raw: Option<String> =
-            sqlx::query_scalar("SELECT value FROM game_settings WHERE key = 'last_active_season_id'")
-                .fetch_optional(&mut *conn)
-                .await?;
-        let target_season: Option<i64> = match active_season_raw {
-            Some(raw) => {
-                let parsed = raw.trim().parse::<i64>().map_err(|e| {
-                    sqlx::Error::Protocol(format!(
-                        "last_active_season_id の値が不正です ({raw}): {e}"
-                    ))
-                })?;
-                Some(parsed)
-            }
-            None => None,
-        };
-        let chunk_rows: Vec<(i64, i64, Vec<u8>)> = if let Some(sid) = target_season {
+        if let Some(sid) = target_season {
             sqlx::query("DELETE FROM cell_development_chunks WHERE season_id = ?")
                 .bind(sid)
                 .execute(&mut *conn)
                 .await?;
-            sqlx::query_as("SELECT season_id, chunk_id, data FROM chunks WHERE season_id = ?")
-                .bind(sid)
-                .fetch_all(&mut *conn)
-                .await?
         } else {
             sqlx::query("DELETE FROM cell_development_chunks")
                 .execute(&mut *conn)
                 .await?;
-            sqlx::query_as("SELECT season_id, chunk_id, data FROM chunks")
-                .fetch_all(&mut *conn)
-                .await?
-        };
-        for (sid, cid, data) in chunk_rows {
-            if data.len() % 8 != 0 {
-                return Err(sqlx::Error::Protocol(format!(
-                    "chunks.data のバイト長が8の倍数ではありません (season_id={sid}, chunk_id={cid}, len={})",
-                    data.len()
-                )));
-            }
-            let cells_len = data.len() / 8;
-            let mut dev_blob = vec![0u8; cells_len];
-            let mut has_nonzero = false;
-            for i in 0..cells_len {
-                let raw_cell: [u8; 8] = data[i * 8..i * 8 + 8].try_into().unwrap();
-                let cell = crate::board::Cell::from_le_bytes(raw_cell);
-                if cell.is_land() && cell.faction_id != 0 {
-                    dev_blob[i] = crate::board::MIN_OWNED_DEVELOPMENT;
-                    has_nonzero = true;
-                }
-            }
-            if has_nonzero {
-                sqlx::query(
-                    "INSERT OR REPLACE INTO cell_development_chunks (season_id, chunk_id, data, updated_at)
-                     VALUES (?, ?, ?, ?)",
-                )
-                .bind(sid)
-                .bind(cid)
-                .bind(dev_blob)
-                .bind(&now)
-                .execute(&mut *conn)
-                .await?;
-            }
+        }
+        for (sid, cid, dev_blob) in planned_dev_chunks {
+            sqlx::query(
+                "INSERT OR REPLACE INTO cell_development_chunks (season_id, chunk_id, data, updated_at)
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(sid)
+            .bind(cid)
+            .bind(dev_blob)
+            .bind(&now)
+            .execute(&mut *conn)
+            .await?;
         }
 
         // 3. 変更対象・新設の管理設定のみ新既定値へ変換し、意味が変わらない設定は維持する
