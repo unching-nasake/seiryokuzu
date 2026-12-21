@@ -1571,7 +1571,6 @@ async fn migrate_v25_preserves_protectorate_war_wait_on_alliance_leave() {
         .await
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 26);
 
     let now = crate::db::now_rfc3339();
     for (fid, name) in [(1i64, "敵"), (2i64, "保護国"), (3i64, "宗主国"), (4i64, "同盟員")] {
@@ -1702,4 +1701,156 @@ async fn migrate_v25_preserves_protectorate_war_wait_on_alliance_leave() {
         .await
         .unwrap();
     assert_eq!(after_release, 0, "保護解除時は防衛待機が従来どおり消えること");
+}
+
+#[tokio::test]
+async fn migrate_v26_keeps_active_suzerain_representative_after_alliance_leave() {
+    let pool = init_memory_db().await.unwrap();
+    // v26 相当の旧 war_roster ビューへ戻す
+    sqlx::query("DROP VIEW IF EXISTS war_roster")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE VIEW war_roster AS SELECT p.*,m.alliance_id,f.id IS NOT NULL alive,
+           CASE WHEN p.seat IS NULL THEN p.fid ELSE
+            (SELECT faction_id FROM alliance_members WHERE alliance_id=m.alliance_id ORDER BY designated DESC,id LIMIT 1)
+           END representative,
+           (p.protectorate_id IS NOT NULL AND EXISTS(SELECT 1 FROM protectorates pr WHERE pr.id=p.protectorate_id)) protectorate_active
+           FROM war_members p JOIN campaigns c ON c.id=p.war_id
+           LEFT JOIN alliance_members m ON p.seat=m.id
+           LEFT JOIN factions f ON f.season_id=c.season_id AND f.id=p.fid",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("PRAGMA user_version = 26")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(version, 27);
+
+    let now = crate::db::now_rfc3339();
+    for (fid, name) in [
+        (1i64, "攻撃A"),
+        (2i64, "攻撃同盟X"),
+        (3i64, "保護P"),
+        (4i64, "宗主S"),
+        (5i64, "防衛同盟員D"),
+        (6i64, "通常脱退員L"),
+        (7i64, "解除済み宗主R"),
+        (8i64, "解除済み保護PR"),
+    ] {
+        sqlx::query(
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,territory_count,core_count,is_extinct,ever_had_territory,created_at)
+             VALUES(?,1,?,?,0,1,1,0,1,?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(fid)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let att_aid: i64 = sqlx::query_scalar("INSERT INTO alliances(season_id,name,color_id) VALUES(1,'攻撃同盟',10) RETURNING id")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,?,1,1),(1,?,2,0)")
+        .bind(att_aid)
+        .bind(att_aid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let def_aid: i64 = sqlx::query_scalar("INSERT INTO alliances(season_id,name,color_id) VALUES(1,'宗主同盟',11) RETURNING id")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,?,4,1),(1,?,5,0),(1,?,6,0),(1,?,7,0)")
+        .bind(def_aid)
+        .bind(def_aid)
+        .bind(def_aid)
+        .bind(def_aid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,4,3,?1),(1,7,8,?1)")
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // A(1) が P(3) へ宣戦 -> S(4) が保護関係で自動防衛参戦
+    let mut tx = crate::db::begin_immediate(&pool).await.unwrap();
+    let war_id = crate::db::wars::declare_at_tick(&mut tx, 1, 1, 3, &now, 1)
+        .await
+        .unwrap();
+    // 対照: 通常同盟脱退者 L(6) と、保護解除される宗主 R(7) も防衛参戦済みとして設定
+    let pr_r_id: i64 = sqlx::query_scalar("SELECT id FROM protectorates WHERE suzerain_faction_id=7 AND protectorate_faction_id=8")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE war_members SET joined=1, protectorate_id=NULL WHERE war_id=? AND fid=6")
+        .bind(war_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE war_members SET joined=1, protectorate_id=? WHERE war_id=? AND fid=7")
+        .bind(pr_r_id)
+        .bind(war_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    // S(4)・L(6)・R(7) が同盟を脱退し、R の保護関係のみ解除（S-P の保護関係は維持）
+    sqlx::query("DELETE FROM alliance_members WHERE faction_id IN (4, 6, 7)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM protectorates WHERE id = ?")
+        .bind(pr_r_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 確認: 現役宗主国 S(4) の representative は 4、通常脱退員 L(6)・解除済み宗主 R(7) は NULL
+    let reps: Vec<(i64, Option<i64>)> = sqlx::query_as(
+        "SELECT fid, representative FROM war_roster WHERE war_id=? AND fid IN (4, 6, 7) ORDER BY fid",
+    )
+    .bind(war_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(reps, vec![(4, Some(4)), (6, None), (7, None)]);
+
+    // 攻撃側同盟国 X(2) の途中参戦確認・実行で X-P(3) と X-S(4) が成立し、L(6)・R(7) は参戦しない
+    let mut tx = crate::db::begin_immediate(&pool).await.unwrap();
+    let (imm, wait) = crate::db::wars::preview_join_opponents(&mut tx, 1, war_id, 2)
+        .await
+        .unwrap();
+    assert_eq!(imm, vec![3, 4]);
+    assert!(wait.is_empty());
+    let joined = crate::db::wars::join_invited(&mut tx, 1, war_id, 2, &now)
+        .await
+        .unwrap();
+    assert!(joined);
+    tx.commit().await.unwrap();
+
+    let x_wars: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT faction_a, faction_b FROM diplomacy_wars WHERE season_id=1 AND war_id=? AND (faction_a=2 OR faction_b=2) ORDER BY faction_a, faction_b",
+    )
+    .bind(war_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(x_wars, vec![(2, 3), (2, 4)], "X-P と X-S が成立し、L・R とは開戦しないこと");
 }

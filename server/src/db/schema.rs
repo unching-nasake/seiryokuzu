@@ -523,7 +523,7 @@ const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offer
          END";
 
 // 従来の未採番DBは user_version = 0。
-pub(super) const SCHEMA_VERSION: i64 = 26;
+pub(super) const SCHEMA_VERSION: i64 = 27;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -1153,6 +1153,28 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         sqlx::query(INVALIDATE_WAR_OFFERS_TRIGGER)
             .execute(&mut *conn)
             .await?;
+    }
+    if version < 27 {
+        // 同盟脱退後も現役の保護関係に基づく宗主国防衛を代表ありとして扱う
+        sqlx::query("DROP VIEW IF EXISTS war_roster")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "CREATE VIEW war_roster AS SELECT p.*,m.alliance_id,f.id IS NOT NULL alive,
+              CASE
+                WHEN p.seat IS NULL THEN p.fid
+                WHEN m.alliance_id IS NOT NULL THEN
+                  (SELECT faction_id FROM alliance_members WHERE alliance_id=m.alliance_id ORDER BY designated DESC,id LIMIT 1)
+                WHEN p.protectorate_id IS NOT NULL AND EXISTS(SELECT 1 FROM protectorates pr WHERE pr.id=p.protectorate_id) THEN p.fid
+                ELSE NULL
+              END representative,
+              (p.protectorate_id IS NOT NULL AND EXISTS(SELECT 1 FROM protectorates pr WHERE pr.id=p.protectorate_id)) protectorate_active
+              FROM war_members p JOIN campaigns c ON c.id=p.war_id
+              LEFT JOIN alliance_members m ON p.seat=m.id
+              LEFT JOIN factions f ON f.season_id=c.season_id AND f.id=p.fid",
+        )
+        .execute(&mut *conn)
+        .await?;
     }
     if version < SCHEMA_VERSION {
         sqlx::query(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
