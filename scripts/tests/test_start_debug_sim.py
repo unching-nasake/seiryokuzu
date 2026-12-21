@@ -1417,6 +1417,9 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "annexations": 0,
                 "cession_requests_accepted": 0,
                 "cession_requests_rejected": 0,
+                "factions_founded": 0,
+                "unaffiliated_joins": 0,
+                "member_transfers": 0,
                 "tactical_actions": 0,
             },
         )
@@ -1576,6 +1579,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "cession_prob": 0.06,
                 "annex_prob": 0.05,
                 "cession_request_prob": 0.06,
+                "unaffiliated_prob": 0.40,
+                "transfer_prob": 0.06,
             },
         )
 
@@ -1594,6 +1599,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "--cession-prob", "0.0",
                 "--annex-prob", "0.09",
                 "--cession-request-prob", "0.0",
+                "--unaffiliated-prob", "0.5",
+                "--transfer-prob", "0.0",
             ]
         )
         self.assertEqual(
@@ -1611,6 +1618,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "cession_prob": 0.0,
                 "annex_prob": 0.09,
                 "cession_request_prob": 0.0,
+                "unaffiliated_prob": 0.5,
+                "transfer_prob": 0.0,
             },
         )
 
@@ -2174,6 +2183,101 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         self.assertNotIn("war_grudges", bot_payloads[1])
         self.assertEqual(bot_payloads[2]["war_grudges"], [[1, 2]])
         self.assertNotIn("war_grudges", bot_payloads[3])
+
+    # (22) 無所属ユーザーの建国・参加と弱小/交戦勢力からの勢力間移籍
+    def test_22_unaffiliated_create_join_and_member_transfer(self) -> None:
+        calls: list[tuple[str, str, dict | None]] = []
+
+        class FakeClient:
+            def __init__(self, factions: list[dict], accounts: list[dict], wars: list[dict] | None = None) -> None:
+                self._factions = factions
+                self._accounts = accounts
+                self._wars = wars or []
+
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                calls.append((method, path, payload))
+                if path == "/api/admin/debug/accounts":
+                    return {
+                        "entity_generation": "gen-22",
+                        "accounts": self._accounts,
+                        "factions": self._factions,
+                    }, {}
+                if path == "/api/diplomacy":
+                    return {"alliances": [], "protectorates": [], "wars": self._wars, "campaigns": []}, {}
+                if path == "/api/admin/debug/impersonate":
+                    return {"ok": True}, {"seiryokuzu_session": f"u{payload['user_id']}"}
+                if path == "/api/factions":
+                    return {"ok": True, "id": 99}, {}
+                if path.endswith("/join") or path.endswith("/leave"):
+                    return {"ok": True}, {}
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        # 1. 開放勢力なし + 未占領ヒントあり → 建国
+        c_create = FakeClient(
+            factions=[{"id": 1, "name": "閉鎖国", "color_id": 1, "territory_count": 100, "member_count": 2, "join_policy": 1}],
+            accounts=[{"id": 10, "username": "Nomad", "faction_id": 0, "is_leader": False, "ap": 100}],
+        )
+        res_create = sim.try_random_unaffiliated_action(
+            c_create,
+            {"seiryokuzu_admin_session": "adm"},
+            sim.random.Random(1),
+            unclaimed_land_hints=[[15, 25]],
+        )
+        self.assertIsNotNone(res_create)
+        assert res_create is not None
+        self.assertEqual(res_create["action"], "create")
+        create_calls = [p for m, path, p in calls if m == "POST" and path == "/api/factions"]
+        self.assertEqual(create_calls[0]["x"], 15)
+        self.assertEqual(create_calls[0]["y"], 25)
+
+        # 2. ヒントなし + 開放勢力あり（人数上限未満のみ対象） → 参加
+        calls.clear()
+        c_join = FakeClient(
+            factions=[
+                {"id": 1, "name": "満員国", "color_id": 1, "territory_count": 500, "member_count": 3, "join_policy": 0},
+                {"id": 2, "name": "開放国", "color_id": 2, "territory_count": 200, "member_count": 1, "join_policy": 0},
+            ],
+            accounts=[{"id": 11, "username": "Drifter", "faction_id": 0, "is_leader": False, "ap": 100}],
+        )
+        res_join = sim.try_random_unaffiliated_action(
+            c_join,
+            {"seiryokuzu_admin_session": "adm"},
+            sim.random.Random(1),
+            unclaimed_land_hints=[],
+            faction_max_members=3,
+        )
+        self.assertIsNotNone(res_join)
+        assert res_join is not None
+        self.assertEqual(res_join["action"], "join")
+        self.assertEqual(res_join["faction_name"], "開放国")
+        self.assertTrue(any(path == "/api/factions/2/join" for _, path, _ in calls))
+
+        # 3. 弱小・交戦勢力の非リーダーが安定強国へ移籍（leave -> join）
+        calls.clear()
+        c_tr = FakeClient(
+            factions=[
+                {"id": 1, "name": "弱小国", "color_id": 1, "territory_count": 20, "member_count": 2, "join_policy": 0},
+                {"id": 2, "name": "安定強国", "color_id": 2, "territory_count": 300, "member_count": 2, "join_policy": 0},
+            ],
+            accounts=[
+                {"id": 1, "username": "WeakLeader", "faction_id": 1, "is_leader": True, "ap": 100},
+                {"id": 2, "username": "Defector", "faction_id": 1, "is_leader": False, "ap": 100},
+            ],
+            wars=[{"faction_a": 1, "faction_b": 3, "effective_in": None}],
+        )
+        res_tr = sim.try_random_member_transfer(
+            c_tr,
+            {"seiryokuzu_admin_session": "adm"},
+            sim.random.Random(1),
+            faction_max_members=5,
+        )
+        self.assertIsNotNone(res_tr)
+        assert res_tr is not None
+        self.assertEqual(res_tr["username"], "Defector")
+        self.assertEqual(res_tr["old_faction_name"], "弱小国")
+        self.assertEqual(res_tr["new_faction_name"], "安定強国")
+        seq = [path for m, path, _ in calls if m == "POST" and ("/leave" in path or "/join" in path)]
+        self.assertEqual(seq, ["/api/factions/1/leave", "/api/factions/2/join"])
 
 
 if __name__ == "__main__":

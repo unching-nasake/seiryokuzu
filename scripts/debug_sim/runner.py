@@ -19,7 +19,9 @@ from .events import (
     try_random_ceasefire,
     try_random_cession,
     try_random_cession_request,
+    try_random_member_transfer,
     try_random_secession,
+    try_random_unaffiliated_action,
 )
 from .http_client import ApiError, HttpClient, admin_login, fetch_admin_board_state
 from .presets import BOT_PRESETS, resolve_effective_probs
@@ -208,6 +210,8 @@ def advance_ticks(
     cession_prob: float = 0.0,
     annex_prob: float = 0.0,
     cession_request_prob: float = 0.0,
+    unaffiliated_prob: float = 0.0,
+    transfer_prob: float = 0.0,
     diplomacy_interval: int = 50,
     max_alliances: int | None = None,
     faction_max_members: int = 0,
@@ -223,6 +227,8 @@ def advance_ticks(
     cession_fn: Callable[..., dict[str, Any] | None] | None = None,
     annexation_fn: Callable[..., dict[str, Any] | None] | None = None,
     cession_request_fn: Callable[..., dict[str, Any] | None] | None = None,
+    unaffiliated_fn: Callable[..., dict[str, Any] | None] | None = None,
+    transfer_fn: Callable[..., dict[str, Any] | None] | None = None,
 ) -> int:
     if target_ticks <= 0:
         print("[tick] --ticks 0 のため tick 進行をスキップします。")
@@ -235,11 +241,14 @@ def advance_ticks(
     run_cession = cession_fn or try_random_cession
     run_annexation = annexation_fn or try_random_annexation
     run_cession_request = cession_request_fn or try_random_cession_request
+    run_unaffiliated = unaffiliated_fn or try_random_unaffiliated_action
+    run_transfer = transfer_fn or try_random_member_transfer
 
     print(f"[tick] {target_ticks} tick 進めます (上限 max_ticks={max_ticks})...")
     started_at = time.monotonic()
     advanced = 0
     latest_cession_hints: list[dict[str, Any]] = []
+    latest_unclaimed_land_hints: list[list[int]] = []
     pending_war_grudges: list[list[int]] = []
     stats = event_stats if event_stats is not None else {}
     stats.setdefault("secessions", 0)
@@ -259,6 +268,9 @@ def advance_ticks(
     stats.setdefault("annexations", 0)
     stats.setdefault("cession_requests_accepted", 0)
     stats.setdefault("cession_requests_rejected", 0)
+    stats.setdefault("factions_founded", 0)
+    stats.setdefault("unaffiliated_joins", 0)
+    stats.setdefault("member_transfers", 0)
     stats.setdefault("tactical_actions", 0)
     op_seq = 0
     run_nonce = secrets.token_hex(6)
@@ -392,6 +404,8 @@ def advance_ticks(
                 rep = (bot_res or {}).get("report") or {}
                 if "cession_hints" in rep:
                     latest_cession_hints = list(rep.get("cession_hints") or [])
+                if "unclaimed_land_hints" in rep:
+                    latest_unclaimed_land_hints = list(rep.get("unclaimed_land_hints") or [])
                 strat = rep.get("strategy") or {}
                 tact = int(rep.get("tactical_actions", 0))
                 w_dec = int(strat.get("wars_declared", 0))
@@ -535,6 +549,42 @@ def advance_ticks(
                             f"  [{mode_label}要求却下] tick={cur_tick}: {creq['target_name']} が "
                             f"{creq['requester_name']} の要求を却下しました"
                         )
+            if unaffiliated_prob > 0.0 and rng.random() < unaffiliated_prob:
+                uact = run_unaffiliated(
+                    client,
+                    admin_cookies,
+                    rng,
+                    unclaimed_land_hints=latest_unclaimed_land_hints,
+                    faction_max_members=faction_max_members,
+                    verbose=verbose,
+                )
+                if uact is not None:
+                    if uact["action"] == "create":
+                        stats["factions_founded"] += 1
+                        print(
+                            f"  [建国] tick={cur_tick}: 無所属の {uact['username']} が "
+                            f"{uact['faction_name']} を建国しました"
+                        )
+                    else:
+                        stats["unaffiliated_joins"] += 1
+                        print(
+                            f"  [参加] tick={cur_tick}: 無所属の {uact['username']} が "
+                            f"{uact['faction_name']} に参加しました"
+                        )
+            if transfer_prob > 0.0 and rng.random() < transfer_prob:
+                tr = run_transfer(
+                    client,
+                    admin_cookies,
+                    rng,
+                    faction_max_members=faction_max_members,
+                    verbose=verbose,
+                )
+                if tr is not None:
+                    stats["member_transfers"] += 1
+                    print(
+                        f"  [移籍] tick={cur_tick}: {tr['username']} が "
+                        f"{tr['old_faction_name']} から {tr['new_faction_name']} へ移籍しました"
+                    )
 
         if (
             not (bot_enabled and bot_mode == "full")
@@ -603,6 +653,11 @@ def advance_ticks(
             if cession_request_prob > 0.0:
                 extras.append(f"要求受諾={stats['cession_requests_accepted']}")
                 extras.append(f"要求却下={stats['cession_requests_rejected']}")
+            if unaffiliated_prob > 0.0:
+                extras.append(f"建国={stats['factions_founded']}")
+                extras.append(f"無所属参加={stats['unaffiliated_joins']}")
+            if transfer_prob > 0.0:
+                extras.append(f"移籍={stats['member_transfers']}")
             extra_str = (", " + ", ".join(extras)) if extras else ""
             print(
                 f"  tick 進捗: {advanced}/{target_ticks} "
@@ -680,6 +735,8 @@ def run_simulation(
         ("--cession-prob", effective_probs["cession_prob"]),
         ("--annex-prob", effective_probs["annex_prob"]),
         ("--cession-request-prob", effective_probs["cession_request_prob"]),
+        ("--unaffiliated-prob", effective_probs["unaffiliated_prob"]),
+        ("--transfer-prob", effective_probs["transfer_prob"]),
     ):
         if not (0.0 <= val <= 1.0):
             raise ValueError(f"{opt_name} は 0.0 から 1.0 の範囲で指定してください。")
@@ -780,6 +837,8 @@ def run_simulation(
                     cession_prob=effective_probs["cession_prob"],
                     annex_prob=effective_probs["annex_prob"],
                     cession_request_prob=effective_probs["cession_request_prob"],
+                    unaffiliated_prob=effective_probs["unaffiliated_prob"],
+                    transfer_prob=effective_probs["transfer_prob"],
                     diplomacy_interval=args.diplomacy_interval,
                     max_alliances=args.max_alliances,
                     faction_max_members=0,
@@ -813,7 +872,10 @@ def run_simulation(
                     f"部分割譲={event_stats.get('cessions', 0)} / "
                     f"併合={event_stats.get('annexations', 0)} / "
                     f"要求受諾={event_stats.get('cession_requests_accepted', 0)} / "
-                    f"要求却下={event_stats.get('cession_requests_rejected', 0)}"
+                    f"要求却下={event_stats.get('cession_requests_rejected', 0)} / "
+                    f"建国={event_stats.get('factions_founded', 0)} / "
+                    f"無所属参加={event_stats.get('unaffiliated_joins', 0)} / "
+                    f"移籍={event_stats.get('member_transfers', 0)}"
                 )
             else:
                 print(f"[1/6] 元 DB からマップ・ルール設定を読み取ります (RO): {source_db}")
@@ -1032,6 +1094,8 @@ def run_simulation(
                     cession_prob=effective_probs["cession_prob"],
                     annex_prob=effective_probs["annex_prob"],
                     cession_request_prob=effective_probs["cession_request_prob"],
+                    unaffiliated_prob=effective_probs["unaffiliated_prob"],
+                    transfer_prob=effective_probs["transfer_prob"],
                     diplomacy_interval=args.diplomacy_interval,
                     max_alliances=args.max_alliances,
                     faction_max_members=faction_max_members,
@@ -1072,7 +1136,10 @@ def run_simulation(
                     f"部分割譲={event_stats.get('cessions', 0)} / "
                     f"併合={event_stats.get('annexations', 0)} / "
                     f"要求受諾={event_stats.get('cession_requests_accepted', 0)} / "
-                    f"要求却下={event_stats.get('cession_requests_rejected', 0)}"
+                    f"要求却下={event_stats.get('cession_requests_rejected', 0)} / "
+                    f"建国={event_stats.get('factions_founded', 0)} / "
+                    f"無所属参加={event_stats.get('unaffiliated_joins', 0)} / "
+                    f"移籍={event_stats.get('member_transfers', 0)}"
                 )
 
             if args.no_serve:

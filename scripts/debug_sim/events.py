@@ -1040,3 +1040,226 @@ def try_random_cession_request(
                 print(f"  [割譲要求デバッグ] ({req_fid} <- {tgt_fid}) 失敗: {e}")
             continue
     return None
+
+
+def try_random_unaffiliated_action(
+    client: HttpClient,
+    admin_cookies: dict[str, str],
+    rng: random.Random,
+    *,
+    unclaimed_land_hints: list[list[int]] | None = None,
+    faction_max_members: int = 0,
+    verbose: bool = False,
+) -> dict[str, Any] | None:
+    """
+    無所属ユーザーに状況に応じた建国（POST /api/factions）または
+    開放勢力への参加（POST /api/factions/{fid}/join）を実行させる。
+    """
+    try:
+        snapshot, _ = client.request("GET", "/api/admin/debug/accounts", cookies=admin_cookies)
+    except (ApiError, RuntimeError) as e:
+        if verbose:
+            print(f"  [無所属デバッグ] アカウント取得失敗: {e}")
+        return None
+
+    entity_gen = snapshot.get("entity_generation")
+    accounts = snapshot.get("accounts") or []
+    factions = snapshot.get("factions") or []
+    unaffiliated = [a for a in accounts if int(a.get("faction_id", 0)) == 0]
+    if not unaffiliated:
+        return None
+
+    used_names = {str(f.get("name", "")) for f in factions if f.get("name")}
+    used_colors = {int(f.get("color_id", -1)) for f in factions if f.get("color_id") is not None}
+    open_factions = [
+        f
+        for f in factions
+        if int(f.get("id", 0)) > 0
+        and int(f.get("territory_count", 0)) > 0
+        and int(f.get("join_policy", 0)) == 0
+        and (faction_max_members == 0 or int(f.get("member_count", 0)) < faction_max_members)
+    ]
+
+    want_create = bool(unclaimed_land_hints) and (
+        not open_factions or len(factions) <= 4 or rng.random() < 0.30
+    )
+    actor = rng.choice(unaffiliated)
+    cookies = impersonate_user(client, admin_cookies, entity_gen, int(actor["id"]))
+    if cookies is None:
+        return None
+
+    if want_create and unclaimed_land_hints:
+        hints = list(unclaimed_land_hints)
+        rng.shuffle(hints)
+        name = pick_unused_faction_name(rng, used_names)
+        color_id = pick_unused_color_id(rng, used_colors)
+        if color_id is not None:
+            for coord in hints[:4]:
+                if len(coord) < 2:
+                    continue
+                x, y = int(coord[0]), int(coord[1])
+                try:
+                    client.request(
+                        "POST",
+                        "/api/factions",
+                        payload={"name": name, "color_id": color_id, "x": x, "y": y},
+                        cookies=cookies,
+                        retry_network_errors=False,
+                    )
+                    return {
+                        "action": "create",
+                        "username": str(actor.get("username", actor["id"])),
+                        "faction_name": name,
+                    }
+                except (ApiError, RuntimeError) as e:
+                    if verbose:
+                        print(f"  [無所属建国デバッグ] ({x}, {y}) 失敗: {e}")
+                    continue
+
+    if not open_factions:
+        return None
+
+    scored = sorted(
+        open_factions,
+        key=lambda f: (
+            int(f.get("territory_count", 0)) / max(1, int(f.get("member_count", 0)) + 1)
+            + rng.random() * 5.0
+        ),
+        reverse=True,
+    )
+    for target in scored[:3]:
+        fid = int(target["id"])
+        try:
+            client.request(
+                "POST",
+                f"/api/factions/{fid}/join",
+                payload={},
+                cookies=cookies,
+                retry_network_errors=False,
+            )
+            return {
+                "action": "join",
+                "username": str(actor.get("username", actor["id"])),
+                "faction_name": str(target.get("name", fid)),
+            }
+        except (ApiError, RuntimeError) as e:
+            if verbose:
+                print(f"  [無所属参加デバッグ] fid={fid} 失敗: {e}")
+            continue
+    return None
+
+
+def try_random_member_transfer(
+    client: HttpClient,
+    admin_cookies: dict[str, str],
+    rng: random.Random,
+    *,
+    faction_max_members: int = 0,
+    verbose: bool = False,
+) -> dict[str, Any] | None:
+    """
+    弱小または交戦中の勢力に所属する一般メンバー（非リーダー）が
+    脱退し、より安定・有力な開放勢力へ移籍する。
+    """
+    try:
+        diplomacy, _ = client.request("GET", "/api/diplomacy")
+        snapshot, _ = client.request("GET", "/api/admin/debug/accounts", cookies=admin_cookies)
+    except (ApiError, RuntimeError) as e:
+        if verbose:
+            print(f"  [移籍デバッグ] 情報取得失敗: {e}")
+        return None
+
+    entity_gen = snapshot.get("entity_generation")
+    accounts = snapshot.get("accounts") or []
+    factions = snapshot.get("factions") or []
+    faction_stats: dict[int, dict[str, Any]] = {}
+    terr_vals: list[int] = []
+    for f in factions:
+        fid = int(f.get("id", 0))
+        if fid > 0:
+            faction_stats[fid] = f
+            terr = int(f.get("territory_count", 0))
+            if terr > 0:
+                terr_vals.append(terr)
+    if len(faction_stats) < 2:
+        return None
+
+    avg_terr = (sum(terr_vals) / len(terr_vals)) if terr_vals else 0.0
+    _alliance_of, _suzerain_of, _active_war_pairs, war_counts = _diplomacy_relations_summary(
+        diplomacy
+    )
+
+    candidates: list[dict[str, Any]] = []
+    for acc in accounts:
+        old_fid = int(acc.get("faction_id", 0))
+        if old_fid <= 0 or bool(acc.get("is_leader", False)):
+            continue
+        old_f = faction_stats.get(old_fid)
+        if old_f is None:
+            continue
+        old_terr = int(old_f.get("territory_count", 0))
+        if old_terr < avg_terr * 0.6 or war_counts.get(old_fid, 0) >= 1:
+            candidates.append(acc)
+    if not candidates:
+        return None
+
+    rng.shuffle(candidates)
+    for actor in candidates[:5]:
+        old_fid = int(actor["faction_id"])
+        old_f = faction_stats[old_fid]
+        old_terr = int(old_f.get("territory_count", 0))
+        old_wars = war_counts.get(old_fid, 0)
+
+        dests = [
+            f
+            for fid, f in faction_stats.items()
+            if fid != old_fid
+            and int(f.get("join_policy", 0)) == 0
+            and (faction_max_members == 0 or int(f.get("member_count", 0)) < faction_max_members)
+            and int(f.get("territory_count", 0)) > old_terr
+            and (war_counts.get(fid, 0) < old_wars or war_counts.get(fid, 0) == 0)
+        ]
+        if not dests:
+            continue
+        dests.sort(
+            key=lambda f: (
+                war_counts.get(int(f["id"]), 0),
+                -int(f.get("territory_count", 0)),
+            )
+        )
+        new_f = dests[0]
+        new_fid = int(new_f["id"])
+
+        cookies = impersonate_user(client, admin_cookies, entity_gen, int(actor["id"]))
+        if cookies is None:
+            continue
+        try:
+            client.request(
+                "POST",
+                f"/api/factions/{old_fid}/leave",
+                payload={},
+                cookies=cookies,
+                retry_network_errors=False,
+            )
+        except (ApiError, RuntimeError) as e:
+            if verbose:
+                print(f"  [移籍デバッグ] 脱退失敗 old_fid={old_fid}: {e}")
+            continue
+        try:
+            client.request(
+                "POST",
+                f"/api/factions/{new_fid}/join",
+                payload={},
+                cookies=cookies,
+                retry_network_errors=False,
+            )
+            return {
+                "username": str(actor.get("username", actor["id"])),
+                "old_faction_name": str(old_f.get("name", old_fid)),
+                "new_faction_name": str(new_f.get("name", new_fid)),
+            }
+        except (ApiError, RuntimeError) as e:
+            if verbose:
+                print(f"  [移籍デバッグ] 再加入失敗 new_fid={new_fid}: {e}")
+            return None
+    return None

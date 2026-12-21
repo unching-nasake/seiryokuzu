@@ -29,7 +29,9 @@ from debug_sim.events import (
     try_random_ceasefire,
     try_random_cession,
     try_random_cession_request,
+    try_random_member_transfer,
     try_random_secession,
+    try_random_unaffiliated_action,
 )
 from debug_sim.http_client import (
     ApiError,
@@ -96,6 +98,8 @@ def advance_ticks(*args: Any, **kwargs: Any) -> int:
     kwargs.setdefault("cession_fn", try_random_cession)
     kwargs.setdefault("annexation_fn", try_random_annexation)
     kwargs.setdefault("cession_request_fn", try_random_cession_request)
+    kwargs.setdefault("unaffiliated_fn", try_random_unaffiliated_action)
+    kwargs.setdefault("transfer_fn", try_random_member_transfer)
     return _runner.advance_ticks(*args, **kwargs)
 
 
@@ -245,6 +249,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=float,
         default=None,
         help="--diplomacy-interval ごとに 1 回、強国からの割譲・併合要求（却下時は開戦因縁）を試行する確率 (0.0..=1.0、未指定時はプリセット値 / Bot なしは 0.0)",
+    )
+    parser.add_argument(
+        "--unaffiliated-prob",
+        type=float,
+        default=None,
+        help="--diplomacy-interval ごとに 1 回、無所属ユーザーの建国または開放勢力参加を試行する確率 (0.0..=1.0、未指定時はプリセット値 / Bot なしは 0.0)",
+    )
+    parser.add_argument(
+        "--transfer-prob",
+        type=float,
+        default=None,
+        help="--diplomacy-interval ごとに 1 回、弱小・交戦勢力からの一般メンバー移籍を試行する確率 (0.0..=1.0、未指定時はプリセット値 / Bot なしは 0.0)",
     )
     parser.add_argument(
         "--diplomacy-interval",
