@@ -3305,6 +3305,113 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(u1_ap, max_ap);
+
+        // 勢力通知履歴に「全員AP満杯」が保存されていること
+        let notifs: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT user_id, kind, title FROM user_notifications WHERE season_id = ?",
+        )
+        .bind(season_id)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            notifs,
+            vec![(1, "faction".to_string(), "全員AP満杯".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn debug_bot_refill_notification_rolls_back_on_tx_failure() {
+        let state = setup_test_state().await;
+        let season_id = state.current_season_id();
+        let refill_cost = state.current_game_rules().point_ap_refill_all_cost;
+
+        for (fid, name, pts, ap) in [
+            (1i64, "王国A", refill_cost + 50_000, 10i64),
+            (2i64, "帝国B", 0i64, 100i64),
+        ] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, points, ap_grant_cooldown_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, ?, 0, '2026')",
+            )
+            .bind(fid)
+            .bind(season_id)
+            .bind(name)
+            .bind(fid)
+            .bind(fid)
+            .bind(pts)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', ?, ?, 1, '2026')",
+            )
+            .bind(fid)
+            .bind(format!("u{}", fid))
+            .bind(ap)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at, joined_tick, joined_gen)
+                 VALUES (?, ?, 0, '2026', 0, 0)",
+            )
+            .bind(fid)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+        {
+            let mut db = state.pool.acquire().await.unwrap();
+            crate::db::wars::declare(&mut db, season_id, 1, 2, "2026")
+                .await
+                .unwrap();
+        }
+
+        // user_notifications への INSERT を失敗させるトリガで TX ロールバックを検証
+        sqlx::query(
+            "CREATE TRIGGER fail_notif_insert
+             BEFORE INSERT ON user_notifications
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected notification failure');
+             END;",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Tactical,
+                seed: 3,
+                max_tactical_actions_per_step: 0,
+                step_budget_ms: 1000,
+                ..Default::default()
+            },
+        );
+        let err = run_step(&state).await.expect_err("should rollback on notif failure");
+        assert!(err.contains("経済アクション失敗"), "unexpected error: {err}");
+
+        let (pts, cd): (i64, i64) = sqlx::query_as(
+            "SELECT points, ap_grant_cooldown_ticks FROM factions WHERE id = 1",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(pts, refill_cost + 50_000, "ロールバック時はポイント減算されない");
+        assert_eq!(cd, 0, "ロールバック時はクールダウンが設定されない");
+        let notif_cnt: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM user_notifications WHERE season_id = ?",
+        )
+        .bind(season_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(notif_cnt, 0, "ロールバック時は通知も残らない");
     }
 
     #[test]

@@ -2837,7 +2837,9 @@ pub(crate) async fn run_economy_actions_step(
         .execute(&mut **tx)
         .await?;
 
+        let mut member_uids: Vec<i64> = Vec::with_capacity(members.len());
         for (member_uid, cur_ap) in &members {
+            member_uids.push(*member_uid);
             let next_ap = (*cur_ap).max(eff_max_ap);
             if next_ap != *cur_ap {
                 effects.ap_synced_users.push((*member_uid, next_ap));
@@ -2860,6 +2862,20 @@ pub(crate) async fn run_economy_actions_step(
         .bind(&now)
         .execute(&mut **tx)
         .await?;
+
+        let notif_msg = format!(
+            "勢力「{name}」が {cost}{point_unit} を消費し、全メンバーのAPを満杯（上限 {eff_max_ap}）にしました"
+        );
+        let notifs = AppState::build_bulk_user_notifications(
+            &member_uids,
+            "faction",
+            "全員AP満杯",
+            &notif_msg,
+            None,
+            None,
+            None, // Bot実行として扱い、実在プレイヤーを発行者として偽装しない
+        );
+        crate::db::insert_user_notifications_in_tx(tx, season_id, &notifs).await?;
     }
 
     Ok(effects)
