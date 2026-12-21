@@ -5821,3 +5821,177 @@ async fn ceasefire_terms_validation_privacy_and_counter_proposal_flow() {
     .await;
     assert_eq!(sched_c.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn ceasefire_propose_rejects_shrunk_cession_and_preserves_original_proposal() {
+    use crate::db::ceasefire_terms::CeasefireTermInput;
+
+    let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let set_cell = |b: &mut Board, x: usize, y: usize, fid: u16, color: u8, core: bool| {
+        let idx = b.idx(x, y);
+        b.cells[idx].faction_id = fid;
+        b.cells[idx].color_id = color;
+        b.cells[idx].layers = 2;
+        b.cells[idx].set_core(core);
+        b.cell_painters[idx] = u32::from(fid);
+    };
+    // A(1): (10..=12, 10), 中核 (10,10)
+    set_cell(&mut board, 10, 10, 1, 1, true);
+    set_cell(&mut board, 11, 10, 1, 1, false);
+    set_cell(&mut board, 12, 10, 1, 1, false);
+    // B(2): (13..=15, 10), 中核 (15,10)
+    set_cell(&mut board, 13, 10, 2, 2, false);
+    set_cell(&mut board, 14, 10, 2, 2, false);
+    set_cell(&mut board, 15, 10, 2, 2, true);
+    // C(3): 奪取者（(11,10) は既に C のものになった想定）
+    set_cell(&mut board, 11, 10, 3, 3, false);
+    set_cell(&mut board, 30, 30, 3, 3, true);
+
+    let state = Arc::new(AppState::new(
+        test_config(),
+        init_memory_db().await.unwrap(),
+        board,
+        MapGenParams::default_with_seed(1),
+        1,
+    ));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let addr: SocketAddr = "127.0.0.1:4200".parse().unwrap();
+    for (id, name, tok) in [(1i64, "A", "tok_a"), (2, "B", "tok_b"), (3, "C", "tok_c")] {
+        insert_test_user(&state.pool, name, tok).await;
+        sqlx::query("UPDATE users SET faction_id = ? WHERE id = ?")
+            .bind(id)
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, is_extinct, ever_had_territory, created_at)
+             VALUES (?, 1, ?, ?, ?, 2, 1, 0, 1, '2026')",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(id)
+        .bind(id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (?, ?, '2026')")
+            .bind(id)
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO diplomacy_wars(season_id, faction_a, faction_b, started_at) VALUES (1, 1, 2, '2026')")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // 元提案 A → B（無条件）
+    let orig_resp = propose_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_a"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 2,
+            terms: vec![],
+            counter_proposal_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(orig_resp.status(), StatusCode::OK);
+    let orig_id = serde_json::from_slice::<serde_json::Value>(
+        &axum::body::to_bytes(orig_resp.into_body(), 1024 * 64)
+            .await
+            .unwrap(),
+    )
+    .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+
+    // B が逆提案: A→B は指定 2マス (11,10)-(12,10) だが (11,10) は既に C 所有で有効 1マス、B→A は 1マス不変
+    let shrunk_resp = propose_ceasefire(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 2], 4200))),
+        State(state.clone()),
+        auth_headers("tok_b"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 1,
+            terms: vec![
+                CeasefireTermInput::Cession {
+                    from_faction_id: 1,
+                    to_faction_id: 2,
+                    spans: vec![[10, 11, 12]],
+                },
+                CeasefireTermInput::Cession {
+                    from_faction_id: 2,
+                    to_faction_id: 1,
+                    spans: vec![[10, 13, 13]],
+                },
+            ],
+            counter_proposal_id: Some(orig_id),
+        }),
+    )
+    .await;
+    assert_eq!(shrunk_resp.status(), StatusCode::CONFLICT);
+    let body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(shrunk_resp.into_body(), 1024 * 64)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(body["code"], "cession_terms_changed");
+    assert_eq!(body["diff"]["requested_cell_count"], 2);
+    assert_eq!(body["diff"]["active_cell_count"], 1);
+    assert_eq!(body["diff"]["lost_cell_count"], 1);
+    assert_eq!(body["diff"]["active_spans"], serde_json::json!([[10, 12, 12]]));
+
+    // 差し戻し時は元提案がそのまま残る
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ceasefire_proposals WHERE id = ?")
+        .bind(orig_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+
+    // スパン合計上限 4000 / 4001 の境界確認（正規化後）
+    let spans_2000: Vec<[u16; 3]> = (0..2000u16).map(|i| [i, 0, 0]).collect();
+    let spans_2001: Vec<[u16; 3]> = (0..2001u16).map(|i| [i, 0, 0]).collect();
+    let ok_4000 = crate::db::ceasefire_terms::validate_terms_structure(
+        1,
+        2,
+        &[
+            CeasefireTermInput::Cession {
+                from_faction_id: 1,
+                to_faction_id: 2,
+                spans: spans_2000.clone(),
+            },
+            CeasefireTermInput::Cession {
+                from_faction_id: 2,
+                to_faction_id: 1,
+                spans: spans_2000.clone(),
+            },
+        ],
+        4096,
+        4096,
+    );
+    assert!(ok_4000.is_ok(), "合計4000スパンは許可されること");
+    let err_4001 = crate::db::ceasefire_terms::validate_terms_structure(
+        1,
+        2,
+        &[
+            CeasefireTermInput::Cession {
+                from_faction_id: 1,
+                to_faction_id: 2,
+                spans: spans_2000,
+            },
+            CeasefireTermInput::Cession {
+                from_faction_id: 2,
+                to_faction_id: 1,
+                spans: spans_2001,
+            },
+        ],
+        4096,
+        4096,
+    );
+    assert!(err_4001.is_err(), "合計4001スパンは拒否されること");
+}

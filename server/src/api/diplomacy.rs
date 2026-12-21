@@ -409,36 +409,92 @@ pub async fn propose_ceasefire(
                 };
                 let cessions_owned = inputs.cessions.clone();
                 let eval_state = Arc::clone(&state);
-                match tokio::task::spawn_blocking(move || -> Result<Vec<_>, String> {
-                    let _permit = permit;
-                    let board = eval_state.board.read();
-                    let mut out = Vec::with_capacity(cessions_owned.len());
-                    for (from_id, to_id, spans) in cessions_owned {
-                        let from_u16 = u16::try_from(from_id)
-                            .map_err(|_| "割譲元勢力IDが不正です".to_string())?;
-                        let to_u16 = u16::try_from(to_id)
-                            .map_err(|_| "受取勢力IDが不正です".to_string())?;
-                        let res = crate::db::ceasefire_terms::evaluate_cession_term_on_board(
-                            &board, from_u16, to_u16, &spans, false, false,
-                        );
-                        if let Some(reason) = res.block_reason {
-                            return Err(reason);
+                match tokio::task::spawn_blocking(
+                    move || -> Result<Vec<_>, (StatusCode, serde_json::Value)> {
+                        let _permit = permit;
+                        let board = eval_state.board.read();
+                        let mut out = Vec::with_capacity(cessions_owned.len());
+                        let mut total_active_spans: usize = 0;
+                        for (from_id, to_id, spans) in cessions_owned {
+                            let from_u16 = u16::try_from(from_id).map_err(|_| {
+                                (
+                                    StatusCode::BAD_REQUEST,
+                                    serde_json::json!({ "error": "割譲元勢力IDが不正です" }),
+                                )
+                            })?;
+                            let to_u16 = u16::try_from(to_id).map_err(|_| {
+                                (
+                                    StatusCode::BAD_REQUEST,
+                                    serde_json::json!({ "error": "受取勢力IDが不正です" }),
+                                )
+                            })?;
+                            let res = crate::db::ceasefire_terms::evaluate_cession_term_on_board(
+                                &board, from_u16, to_u16, &spans, false, false,
+                            );
+                            if let Some(reason) = res.block_reason {
+                                return Err((
+                                    StatusCode::BAD_REQUEST,
+                                    serde_json::json!({ "error": reason }),
+                                ));
+                            }
+                            // 送信直前の領土変化で指定範囲が縮んだ場合は黙って短縮保存せず差分を返して再確認を促す
+                            if res.eval.lost_cell_count > 0 {
+                                let requested_cell_count = res
+                                    .eval
+                                    .active_cell_count
+                                    .saturating_add(res.eval.lost_cell_count);
+                                return Err((
+                                    StatusCode::CONFLICT,
+                                    serde_json::json!({
+                                        "error": format!(
+                                            "送信直前の領土変化により割譲対象が変わりました（指定 {} マス → 有効 {} マス）。最新の範囲を確認して再送信してください",
+                                            requested_cell_count,
+                                            res.eval.active_cell_count
+                                        ),
+                                        "code": "cession_terms_changed",
+                                        "diff": {
+                                            "from_faction_id": from_id,
+                                            "to_faction_id": to_id,
+                                            "requested_cell_count": requested_cell_count,
+                                            "active_cell_count": res.eval.active_cell_count,
+                                            "lost_cell_count": res.eval.lost_cell_count,
+                                            "active_core_count": res.eval.active_core_count,
+                                            "active_spans": res.eval.active_spans,
+                                            "bbox": res.eval.bbox,
+                                        }
+                                    }),
+                                ));
+                            }
+                            // 正規化・所有者分割後の両方向合計スパン上限を維持する
+                            total_active_spans =
+                                total_active_spans.saturating_add(res.eval.active_spans.len());
+                            if total_active_spans > crate::board::MAX_CESSION_SPANS {
+                                return Err((
+                                    StatusCode::BAD_REQUEST,
+                                    serde_json::json!({
+                                        "error": format!(
+                                            "停戦条件の割譲スパン数合計が上限（{}件）を超えています",
+                                            crate::board::MAX_CESSION_SPANS
+                                        )
+                                    }),
+                                ));
+                            }
+                            out.push(crate::db::ceasefire_terms::CeasefireTerm::Cession {
+                                from_faction_id: from_id,
+                                to_faction_id: to_id,
+                                spans: res.eval.active_spans,
+                                cell_count: res.eval.active_cell_count,
+                                core_count: res.eval.active_core_count,
+                                bbox: res.eval.bbox,
+                            });
                         }
-                        out.push(crate::db::ceasefire_terms::CeasefireTerm::Cession {
-                            from_faction_id: from_id,
-                            to_faction_id: to_id,
-                            spans: res.eval.active_spans,
-                            cell_count: res.eval.active_cell_count,
-                            core_count: res.eval.active_core_count,
-                            bbox: res.eval.bbox,
-                        });
-                    }
-                    Ok(out)
-                })
+                        Ok(out)
+                    },
+                )
                 .await
                 {
                     Ok(Ok(terms)) => terms,
-                    Ok(Err(msg)) => return api_err(StatusCode::BAD_REQUEST, msg),
+                    Ok(Err((status, body))) => return (status, Json(body)).into_response(),
                     Err(e) => return api_internal_err("停戦割譲条件評価タスク失敗", e),
                 }
             } else {
