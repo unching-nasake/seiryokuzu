@@ -166,7 +166,37 @@ pub async fn advance_at_tick_with_plans(
             .await?
         };
         if active && war == 0 {
-            let parsed_terms = super::ceasefire_terms::parse_terms_json(&terms_raw);
+            let parsed_terms = match super::ceasefire_terms::parse_terms_json_strict(&terms_raw) {
+                Ok(terms) => terms,
+                Err(reason) => {
+                    let (left, right): (String, String) = sqlx::query_as(
+                        "SELECT a.name,b.name FROM factions a,factions b WHERE a.id=? AND b.id=?",
+                    )
+                    .bind(a)
+                    .bind(b)
+                    .fetch_optional(&mut **tx)
+                    .await?
+                    .unwrap_or_else(|| (a.to_string(), b.to_string()));
+                    let body = format!(
+                        "「{left}」と「{right}」の条件付き停戦は発効条件を読み取れなかったため不成立となり、交戦を継続します（理由: {reason}）"
+                    );
+                    super::insert_player_log(
+                        &mut **tx,
+                        super::PlayerLogInput::new(season, 0, "システム", a, "diplomacy", &body)
+                            .with_target(b),
+                    )
+                    .await?;
+                    notices.push(Notice {
+                        users,
+                        title: "停戦条件不成立",
+                        body,
+                        pair: None,
+                        expired_offer: None,
+                        protectorate_changed: false,
+                    });
+                    continue;
+                }
+            };
             if !parsed_terms.is_empty() {
                 let (left, right): (String, String) = sqlx::query_as(
                     "SELECT a.name,b.name FROM factions a,factions b WHERE a.id=? AND b.id=?",

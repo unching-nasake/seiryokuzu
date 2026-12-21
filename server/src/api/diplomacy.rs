@@ -125,13 +125,19 @@ pub async fn get_diplomacy(
                 };
                 let mut terms_map = std::collections::HashMap::with_capacity(term_rows.len());
                 for (pid, raw) in term_rows {
-                    let parsed = crate::db::ceasefire_terms::parse_terms_json(&raw);
-                    if !parsed.is_empty() {
-                        let version = crate::db::ceasefire_terms::terms_version_token(&raw);
-                        terms_map.insert(
-                            pid,
-                            (crate::db::ceasefire_terms::summarize_terms(&parsed), version),
-                        );
+                    match crate::db::ceasefire_terms::parse_terms_json_strict(&raw) {
+                        Ok(parsed) if !parsed.is_empty() => {
+                            let version = crate::db::ceasefire_terms::terms_version_token(&raw);
+                            terms_map.insert(
+                                pid,
+                                (crate::db::ceasefire_terms::summarize_terms(&parsed), version),
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(_) => {
+                            let version = crate::db::ceasefire_terms::terms_version_token(&raw);
+                            terms_map.insert(pid, (Vec::new(), version));
+                        }
                     }
                 }
                 let sched_rows: Vec<(i64, i64, i64, String)> = match sqlx::query_as(
@@ -151,12 +157,15 @@ pub async fn get_diplomacy(
                 let schedules: Vec<serde_json::Value> = sched_rows
                     .into_iter()
                     .map(|(sender, recipient, effective_in, raw)| {
-                        let parsed = crate::db::ceasefire_terms::parse_terms_json(&raw);
+                        let terms = match crate::db::ceasefire_terms::parse_terms_json_strict(&raw) {
+                            Ok(parsed) => crate::db::ceasefire_terms::summarize_terms(&parsed),
+                            Err(_) => Vec::new(),
+                        };
                         serde_json::json!({
                             "sender": sender,
                             "recipient": recipient,
                             "effective_in": effective_in,
-                            "terms": crate::db::ceasefire_terms::summarize_terms(&parsed),
+                            "terms": terms,
                         })
                     })
                     .collect();
@@ -1036,7 +1045,10 @@ pub async fn respond_ceasefire(
             Err(e) => return api_internal_err("停戦提案事前確認失敗", e),
         };
         if let Some((_, _, ref terms_raw)) = pre_prop {
-            let parsed = crate::db::ceasefire_terms::parse_terms_json(terms_raw);
+            let parsed = match crate::db::ceasefire_terms::parse_terms_json_strict(terms_raw) {
+                Ok(t) => t,
+                Err(reason) => return api_err(StatusCode::CONFLICT, reason),
+            };
             if !parsed.is_empty() {
                 let expected_version = crate::db::ceasefire_terms::terms_version_token(terms_raw);
                 if payload.expected_proposal_id != Some(proposal_id)
@@ -1148,7 +1160,16 @@ pub async fn respond_ceasefire(
         return api_err(StatusCode::FORBIDDEN, "自勢力宛ての停戦提案ではありません");
     }
     let terms_json: String = prop.get("terms_json");
-    let parsed_terms = crate::db::ceasefire_terms::parse_terms_json(&terms_json);
+    let parsed_terms = match crate::db::ceasefire_terms::parse_terms_json_strict(&terms_json) {
+        Ok(t) => t,
+        Err(reason) => {
+            if payload.accept {
+                return api_err(StatusCode::CONFLICT, reason);
+            }
+            // 却下時は未対応条件でも拒否して安全に提案を削除する
+            Vec::new()
+        }
+    };
     let has_terms = !parsed_terms.is_empty();
 
     if payload.accept && has_terms {
@@ -1547,7 +1568,11 @@ async fn build_ceasefire_detail_response(
     is_scheduled: bool,
     mut tx: sqlx::Transaction<'_, sqlx::Sqlite>,
 ) -> Response {
-    let parsed_terms = crate::db::ceasefire_terms::parse_terms_json(&terms_raw);
+    let (parsed_terms, parse_error) =
+        match crate::db::ceasefire_terms::parse_terms_json_strict(&terms_raw) {
+            Ok(t) => (t, None),
+            Err(reason) => (Vec::new(), Some(reason)),
+        };
     let max_subjects = state.current_game_rules().protectorate_max_subjects;
 
     // 保護国解除・保護国化のライブ可否を同一スナップショット TX 内で評価
@@ -1783,6 +1808,9 @@ async fn build_ceasefire_detail_response(
     let details: Vec<_> = indexed.into_iter().map(|(_, d)| d).collect();
 
     let mut accept_block_reasons = Vec::new();
+    if let Some(reason) = parse_error {
+        accept_block_reasons.push(reason);
+    }
     for d in &details {
         match d {
             crate::db::ceasefire_terms::CeasefireTermDetail::Cession {

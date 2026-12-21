@@ -3411,3 +3411,73 @@ async fn conditional_ceasefire_point_transfer_fails_when_insufficient_even_after
     assert_eq!(b_pts, 6);
     assert_eq!(state.board.read().cells[5 * 50 + 8].faction_id, 1);
 }
+
+#[tokio::test]
+async fn unknown_or_corrupt_ceasefire_terms_do_not_execute_unconditional_or_partial() {
+    // 1) 未知タグ混在（割譲 + 未知タグ）は不成立となり、戦争継続・割譲未適用・ポイント移譲なし
+    let state = setup_conditional_ceasefire_state().await;
+    sqlx::query("UPDATE factions SET points = 20, points_per_tick = 6 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE factions SET points = 5, points_per_tick = 6 WHERE id = 2")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick, terms_json)
+         VALUES (1, 0, 1, 2, 1, '[{\"kind\":\"cession\",\"from_faction_id\":1,\"to_faction_id\":2,\"spans\":[[5,8,8]],\"cell_count\":1,\"core_count\":0,\"bbox\":[8,5,8,5]},{\"kind\":\"future_reparation\",\"amount\":10}]')",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    state.execute_hourly_tick(true).await.unwrap();
+    let wars: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(wars, 1, "未知タグ混在の停戦は無条件成立や一部適用をせず戦争を継続するべき");
+    assert_eq!(state.board.read().cells[5 * 50 + 8].faction_id, 1);
+    let a_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let b_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 2")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!((a_pts, b_pts), (26, 11));
+
+    // 2) 壊れた非空 JSON も無条件停戦にせず戦争を継続する
+    sqlx::query(
+        "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick, terms_json)
+         VALUES (1, 0, 1, 2, 1, '{broken')",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    state.execute_hourly_tick(true).await.unwrap();
+    let wars_after_corrupt: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(wars_after_corrupt, 1);
+
+    // 3) 明示的な "[]"（正式な無条件停戦）は従来どおり成立する
+    sqlx::query(
+        "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick, terms_json)
+         VALUES (1, 0, 1, 2, 1, '[]')",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    state.execute_hourly_tick(true).await.unwrap();
+    let wars_after_uncond: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(wars_after_uncond, 0);
+}

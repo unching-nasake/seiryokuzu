@@ -533,7 +533,8 @@ const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offer
          END";
 
 // 従来の未採番DBは user_version = 0。
-pub(super) const SCHEMA_VERSION: i64 = 26;
+// v27: 停戦条件 point_transfer タグ非対応の旧バイナリ（v26以前）による無条件停戦化を防ぐため版を更新。
+pub(super) const SCHEMA_VERSION: i64 = 27;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {

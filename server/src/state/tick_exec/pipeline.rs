@@ -1313,7 +1313,19 @@ impl AppState {
                 }
                 let mut plans_out = Vec::with_capacity(due_conditional_rows.len());
                 for (sender, recipient, raw_terms) in due_conditional_rows {
-                    let parsed = crate::db::ceasefire_terms::parse_terms_json(&raw_terms);
+                    let parsed = match crate::db::ceasefire_terms::parse_terms_json_strict(&raw_terms) {
+                        Ok(terms) => terms,
+                        Err(reason) => {
+                            plans_out.push(
+                                crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                    sender,
+                                    recipient,
+                                    reason,
+                                },
+                            );
+                            continue;
+                        }
+                    };
                     if parsed.is_empty() {
                         continue;
                     }

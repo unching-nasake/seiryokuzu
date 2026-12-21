@@ -8,13 +8,22 @@ use std::collections::{HashMap, HashSet};
 /// 1停戦案に含められる保護国解除条件の上限件数
 pub const MAX_CEASEFIRE_RELEASE_TERMS: usize = 20;
 
-/// 停戦条件 JSON の内容に対する安定した版トークンを返す（条件なしなら空文字）
+/// 停戦条件 JSON の内容に対する安定した版トークンを返す（明示的に条件なしなら空文字）
 pub fn terms_version_token(terms_json: &str) -> String {
-    let parsed = parse_terms_json(terms_json);
-    if parsed.is_empty() {
+    let trimmed = terms_json.trim();
+    if trimmed.is_empty() || trimmed == "[]" {
         return String::new();
     }
-    let canonical = serde_json::to_string(&parsed).unwrap_or_else(|_| terms_json.to_string());
+    let canonical = match parse_terms_json_strict(trimmed) {
+        Ok(parsed) => {
+            if parsed.is_empty() {
+                return String::new();
+            }
+            serde_json::to_string(&parsed).unwrap_or_else(|_| trimmed.to_string())
+        }
+        // 未対応タグや壊れた非空 JSON でも空トークンにして「条件なし」と混同させない
+        Err(_) => trimmed.to_string(),
+    };
     // FNV-1a 64-bit でプロセスや再起動をまたいでも同じ内容なら同じトークンを返す
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in canonical.as_bytes() {
@@ -220,13 +229,21 @@ pub struct ValidatedTermInputs {
     pub point_transfer: Option<(i64, i64, i64)>,
 }
 
-/// `terms_json` を安全にデコードする（空文字や不正 JSON は空配列として扱う）
-pub fn parse_terms_json(raw: &str) -> Vec<CeasefireTerm> {
+/// `terms_json` を厳格にデコードする。
+/// 空文字または `"[]"` のみ「明示的に条件なし」とし、未知タグや壊れた非空 JSON は `Err` を返す。
+pub fn parse_terms_json_strict(raw: &str) -> Result<Vec<CeasefireTerm>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "[]" {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    serde_json::from_str::<Vec<CeasefireTerm>>(trimmed).unwrap_or_default()
+    serde_json::from_str::<Vec<CeasefireTerm>>(trimmed)
+        .map_err(|e| format!("停戦条件の解析に失敗しました（未対応の条件または不正なデータ）: {e}"))
+}
+
+/// `terms_json` を安全にデコードする（空文字や不正 JSON は空配列として扱う）
+#[cfg(test)]
+pub fn parse_terms_json(raw: &str) -> Vec<CeasefireTerm> {
+    parse_terms_json_strict(raw).unwrap_or_default()
 }
 
 /// 条件一覧を JSON 文字列へシリアライズする

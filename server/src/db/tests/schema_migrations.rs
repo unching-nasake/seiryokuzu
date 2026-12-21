@@ -1560,7 +1560,7 @@ async fn migrate_v25_adds_development_and_faction_points_schema() {
         .await
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 26);
+    assert!(version >= 26);
 
     let (points, per_tick, cd): (i64, i64, i64) = sqlx::query_as(
         "SELECT points, points_per_tick, ap_grant_cooldown_ticks FROM factions WHERE season_id = 1 AND name = '旧勢力'",
@@ -1580,4 +1580,45 @@ async fn migrate_v25_adds_development_and_faction_points_schema() {
         err.contains("table:cell_development_chunks"),
         "unexpected err: {err}"
     );
+}
+
+#[tokio::test]
+async fn migrate_v26_to_v27_protects_point_transfer_terms_from_older_schema() {
+    let pool = init_memory_db().await.unwrap();
+    // 賠償条件＋割譲を予約した v27 DB が旧版（上限26）では拒否されること
+    sqlx::query(
+        "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick, terms_json)
+         VALUES (1, 0, 1, 2, 1, '[{\"kind\":\"cession\",\"from_faction_id\":1,\"to_faction_id\":2,\"spans\":[[5,8,8]],\"cell_count\":1,\"core_count\":0,\"bbox\":[8,5,8,5]},{\"kind\":\"point_transfer\",\"from_faction_id\":1,\"to_faction_id\":2,\"amount\":10}]')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(version, 27);
+    assert!(
+        version > 26,
+        "v27 DB must exceed v26 supported schema limit so older binaries refuse to open it"
+    );
+
+    // v26 DB からの移行は既存データを保ったまま v27 へ上がる
+    sqlx::query("PRAGMA user_version = 26")
+        .execute(&pool)
+        .await
+        .unwrap();
+    create_schema(&pool).await.unwrap();
+    let migrated_ver: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(migrated_ver, 27);
+    let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ceasefire_schedules WHERE season_id = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 1);
 }
