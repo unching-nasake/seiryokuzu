@@ -2583,3 +2583,150 @@ async fn get_board_cell_uses_connected_cluster_max_elapsed_ticks() {
     assert_eq!(json["supply_limit_ticks"], 10);
     assert!(json["encirclement"].is_null());
 }
+
+#[tokio::test]
+async fn get_board_cell_reports_sea_supply_independently_of_mixed_independent_enemies() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let mut terrain = vec![1u8; 50 * 50];
+    // y=2 のみ海にして、沿岸 (10,3) と対岸 (20,1) を同一海域で結ぶ
+    for x in 0..50usize {
+        terrain[2 * 50 + x] = 0;
+    }
+    let mut board = Board::from_terrain(50, 50, &terrain);
+    // 勢力2の沿岸 (10,3) を、独立した敵勢力1と敵勢力3で囲う
+    let target = board.idx(10, 3);
+    board.cells[target].faction_id = 2;
+    board.cells[target].layers = 1;
+    for (x, y, fid) in [
+        (9, 3, 1),
+        (11, 3, 3),
+        (9, 4, 1),
+        (10, 4, 1),
+        (11, 4, 3),
+    ] {
+        let idx = board.idx(x, y);
+        board.cells[idx].faction_id = fid;
+        board.cells[idx].layers = 1;
+    }
+    // 対岸 (20,1) に参戦同盟国(4)の中核（発進港）を配置
+    let ally_port = board.idx(20, 1);
+    board.cells[ally_port].faction_id = 4;
+    board.cells[ally_port].layers = 1;
+    board.cells[ally_port].set_core(true);
+
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    let now = Utc::now().to_rfc3339();
+    for (id, name, color) in [(1i64, "E1", 1i64), (2, "DEF", 2), (3, "E3", 3), (4, "ALLY", 4)] {
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at) VALUES (?, 1, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(color)
+        .bind(id)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query("INSERT INTO alliances (id, season_id, name, color_id) VALUES (10, 1, 'DEF_ALLY', 4)")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO alliance_members (id, season_id, alliance_id, faction_id) VALUES (100, 1, 10, 2), (101, 1, 10, 4)",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    // 戦役1: E1(1) vs DEF(2), ALLY(4)（共同参戦）
+    // 戦役2: E3(3) vs DEF(2)（独立した敵）
+    sqlx::query(
+        "INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at, war_id)
+         VALUES (1, 1, 2, ?, 1), (1, 1, 4, ?, 1), (1, 2, 3, ?, 2)",
+    )
+    .bind(&now)
+    .bind(&now)
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO war_members (war_id, fid, name, seat, attacking, joined)
+         VALUES (1, 1, 'E1', NULL, 1, 1), (1, 2, 'DEF', 100, 0, 1), (1, 4, 'ALLY', 101, 0, 1),
+                (2, 3, 'E3', NULL, 1, 1), (2, 2, 'DEF', NULL, 0, 1)",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    let addr: SocketAddr = "127.0.0.1:41202".parse().unwrap();
+    // 1) 参戦同盟港あり＋独立敵混在: 非包囲かつ has_sea_supply=true、補給状態も normal
+    let resp_ally = get_board_cell(
+        ConnectInfo(addr),
+        State(Arc::clone(&state)),
+        HeaderMap::new(),
+        Query(BoardCellQuery { x: 10, y: 3 }),
+    )
+    .await;
+    assert_eq!(resp_ally.status(), StatusCode::OK);
+    let json_ally: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp_ally.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json_ally["encirclement"]["is_encircled"], false);
+    assert_eq!(json_ally["encirclement"]["has_sea_supply"], true);
+    assert_eq!(json_ally["supply_status"], "normal");
+
+    // 2) 自国港あり＋独立敵混在: 非包囲かつ has_sea_supply=true、補給状態も normal
+    {
+        let mut b = state.board.write();
+        b.cells[ally_port].faction_id = 0;
+        b.cells[ally_port].set_core(false);
+        b.mark_chunk_dirty(20, 1);
+        let own_port = b.idx(25, 1);
+        b.cells[own_port].faction_id = 2;
+        b.cells[own_port].layers = 1;
+        b.cells[own_port].set_core(true);
+        b.mark_chunk_dirty(25, 1);
+    }
+    state.bump_encirclement_port_seas_version();
+    let resp_own = get_board_cell(
+        ConnectInfo(addr),
+        State(Arc::clone(&state)),
+        HeaderMap::new(),
+        Query(BoardCellQuery { x: 10, y: 3 }),
+    )
+    .await;
+    let json_own: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp_own.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json_own["encirclement"]["is_encircled"], false);
+    assert_eq!(json_own["encirclement"]["has_sea_supply"], true);
+    assert_eq!(json_own["supply_status"], "normal");
+
+    // 3) 有効な港なし＋独立敵混在: 包囲ではない(encirclement=null)が補給状態は supply_cut
+    {
+        let mut b = state.board.write();
+        let own_port = b.idx(25, 1);
+        b.cells[own_port].faction_id = 0;
+        b.cells[own_port].set_core(false);
+        b.mark_chunk_dirty(25, 1);
+    }
+    state.bump_encirclement_port_seas_version();
+    let resp_none = get_board_cell(
+        ConnectInfo(addr),
+        State(Arc::clone(&state)),
+        HeaderMap::new(),
+        Query(BoardCellQuery { x: 10, y: 3 }),
+    )
+    .await;
+    let json_none: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp_none.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap();
+    assert!(json_none["encirclement"].is_null());
+    assert_eq!(json_none["supply_status"], "supply_cut");
+}

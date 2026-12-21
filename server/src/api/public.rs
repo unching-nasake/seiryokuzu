@@ -1138,12 +1138,14 @@ pub async fn get_board_cell(
                             allies.iter().any(|&a| a != 0 && a != faction_id)
                         })
                     });
-                    if !same_enemy_side {
-                        crate::board::CellEncirclementDiagnosis::not_encircled(
-                            encirclement_required,
-                        )
-                    } else if !has_relevant_ally {
-                        encircled_diag
+                    if !has_relevant_ally {
+                        if same_enemy_side {
+                            encircled_diag
+                        } else {
+                            crate::board::CellEncirclementDiagnosis::not_encircled(
+                                encirclement_required,
+                            )
+                        }
                     } else {
                         let port_factions = crate::board::collect_sea_supply_factions(
                             faction_id,
