@@ -1246,6 +1246,7 @@ pub async fn get_board_cell(
         None
     };
 
+    let mut encirclement_json = encirclement_json;
     let (settlement_upkeep, upkeep_no_own_port, upkeep_enemy_old_core, supply_status, supply_elapsed_ticks, supply_limit_ticks) =
         if is_land && faction_id != 0 && !is_core {
             let (wars, protectorates) = load_active_economy_diplomacy(&state.pool, season_id)
@@ -1277,7 +1278,7 @@ pub async fn get_board_cell(
             let cost_bg = cost_cfg;
             let detail_res = tokio::task::spawn_blocking(move || {
                 // ロック内では状態照合とスナップショット取得のみ行い、重い維持費・補給計算はロック外で実行する
-                let (cell_idx, cells_snap, dev_snap, width, height, topo, port_seas_arc, enc_ticks_snap) = {
+                let (cell_idx, cells_snap, dev_snap, width, height, topo, port_seas_arc, enc_snap) = {
                     let board = state_bg.board.read();
                     let cur_season = state_bg.current_season_id();
                     let cur_map_gen = state_bg
@@ -1312,12 +1313,7 @@ pub async fn get_board_cell(
                         topo.as_ref(),
                         &port_factions,
                     );
-                    let enc_ticks_snap = board
-                        .cell_encirclement
-                        .get(&cell_idx)
-                        .filter(|e| e.owner_faction_id == faction_id)
-                        .map(|e| e.ticks)
-                        .unwrap_or(0);
+                    let enc_snap = board.cell_encirclement.clone();
                     (
                         cell_idx,
                         board.cells.clone(),
@@ -1326,7 +1322,7 @@ pub async fn get_board_cell(
                         board.height,
                         topo,
                         port_seas_arc,
-                        enc_ticks_snap,
+                        enc_snap,
                     )
                 };
                 let mut targets = std::collections::HashSet::new();
@@ -1352,22 +1348,12 @@ pub async fn get_board_cell(
                     true,
                 );
                 let upkeep_detail = econ.cell_upkeeps.get(&cell_idx).copied().unwrap_or_default();
-                let mut enc_map = std::collections::HashMap::new();
-                if enc_ticks_snap > 0 {
-                    enc_map.insert(
-                        cell_idx,
-                        crate::board::CellEncirclement {
-                            owner_faction_id: faction_id,
-                            ticks: enc_ticks_snap,
-                        },
-                    );
-                }
                 let tmp_board = crate::board::Board::for_simulation(
                     width,
                     height,
                     cells_snap,
                     vec![0u32; width * height],
-                    enc_map,
+                    enc_snap,
                 );
                 let status = crate::board::inspect_cell_supply_status(
                     &tmp_board,
@@ -1380,17 +1366,39 @@ pub async fn get_board_cell(
                     |_| port_seas_arc,
                     support_opt.as_ref(),
                 );
-                let (st_str, st_elapsed, st_limit) = match status {
-                    crate::board::CellSupplyStatus::Normal => ("normal", 0u8, 0u8),
+                let (st_str, st_elapsed, st_limit, synced_enc_json) = match status {
+                    crate::board::CellSupplyStatus::Normal => {
+                        ("normal", 0u8, 0u8, Some(serde_json::Value::Null))
+                    }
                     crate::board::CellSupplyStatus::SupplyCut {
                         elapsed_ticks,
                         limit_ticks,
-                    } => ("supply_cut", elapsed_ticks, limit_ticks),
+                    } => (
+                        "supply_cut",
+                        elapsed_ticks,
+                        limit_ticks,
+                        Some(serde_json::Value::Null),
+                    ),
                     crate::board::CellSupplyStatus::Encircled {
                         elapsed_ticks,
                         limit_ticks,
-                        ..
-                    } => ("encircled", elapsed_ticks, limit_ticks),
+                        capturing_faction_id,
+                    } => {
+                        let enc_json = if enc_req == 0
+                            && cost_bg.encirclement_attack_discount_pct == 0
+                        {
+                            serde_json::Value::Null
+                        } else {
+                            serde_json::json!({
+                                "is_encircled": true,
+                                "ticks": if limit_ticks == 0 { 0 } else { elapsed_ticks },
+                                "required_ticks": limit_ticks,
+                                "capturing_faction_id": capturing_faction_id,
+                                "has_sea_supply": false,
+                            })
+                        };
+                        ("encircled", elapsed_ticks, limit_ticks, Some(enc_json))
+                    }
                 };
                 Some((
                     upkeep_detail.upkeep,
@@ -1399,11 +1407,37 @@ pub async fn get_board_cell(
                     st_str,
                     st_elapsed,
                     st_limit,
+                    synced_enc_json,
                 ))
             })
             .await;
             match detail_res {
-                Ok(Some(v)) => v,
+                Ok(Some((u, no_port, old_core, st_str, st_el, st_lim, synced_enc))) => {
+                    if let Some(next_enc) = synced_enc {
+                        // 供給状態と同じスナップショットから包囲表示を同期し、旧「完全包囲」と新「補給切れ」の混在を防ぐ
+                        // （診断枠待ち encirclement_pending 時は未確定表示のまま維持する）
+                        if !encirclement_pending
+                            && !(st_str == "normal"
+                                && encirclement_json
+                                    .get("has_sea_supply")
+                                    .and_then(|v| v.as_bool())
+                                    == Some(true))
+                        {
+                            let prev_cluster_size = encirclement_json
+                                .get("cluster_size")
+                                .and_then(|v| v.as_u64());
+                            encirclement_json = next_enc;
+                            if st_str == "encircled" {
+                                if let (Some(obj), Some(cs)) =
+                                    (encirclement_json.as_object_mut(), prev_cluster_size)
+                                {
+                                    obj.insert("cluster_size".into(), serde_json::json!(cs));
+                                }
+                            }
+                        }
+                    }
+                    (u, no_port, old_core, st_str, st_el, st_lim)
+                }
                 Ok(None) => {
                     return api_err(
                         StatusCode::CONFLICT,

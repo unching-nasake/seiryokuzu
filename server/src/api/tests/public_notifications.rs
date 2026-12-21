@@ -2543,3 +2543,43 @@ async fn get_cell_meta_includes_board_snapshot_metadata() {
     assert_eq!(json["is_core"], true);
     assert_eq!(json["painter_username"], "cell_meta_u");
 }
+
+#[tokio::test]
+async fn get_board_cell_uses_connected_cluster_max_elapsed_ticks() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    // 勢力1の孤立2マス: (10,10) だけが 9/10 を保持し、隣接する新マス (11,10) は個別記録なし
+    let existing = board.idx(10, 10);
+    let added = board.idx(11, 10);
+    board.cells[existing].faction_id = 1;
+    board.cells[existing].layers = 1;
+    board.cells[added].faction_id = 1;
+    board.cells[added].layers = 1;
+    board.cell_encirclement.insert(
+        existing,
+        crate::board::CellEncirclement {
+            owner_faction_id: 1,
+            ticks: 9,
+        },
+    );
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    let addr: SocketAddr = "127.0.0.1:41201".parse().unwrap();
+
+    let resp = get_board_cell(
+        ConnectInfo(addr),
+        State(state),
+        HeaderMap::new(),
+        Query(BoardCellQuery { x: 11, y: 10 }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json["supply_status"], "supply_cut");
+    assert_eq!(json["supply_elapsed_ticks"], 9);
+    assert_eq!(json["supply_limit_ticks"], 10);
+    assert!(json["encirclement"].is_null());
+}
