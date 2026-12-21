@@ -467,8 +467,8 @@ impl Board {
         false
     }
 
-    /// 2 つの勢力が直接隣接（8近傍の陸地同士）しているか、または同じ海域で発進港（中核と陸続きの沿岸）を通して繋がっているか判定する
-    pub fn are_factions_connected_by_land_or_port(&self, a: u16, b: u16) -> bool {
+    /// 2 つの勢力が直接隣接（8近傍の陸地同士）しているか判定する
+    pub fn are_factions_adjacent_8(&self, a: u16, b: u16) -> bool {
         if a == 0
             || b == 0
             || a == b
@@ -522,7 +522,6 @@ impl Board {
             out
         };
 
-        // 1. 直接の 8 近傍隣接チェック
         for (cid, small_fid, large_fid) in candidate_chunks {
             let x0 = (cid % chunks_x) * CHUNK_SIZE;
             let y0 = (cid / chunks_x) * CHUNK_SIZE;
@@ -554,7 +553,85 @@ impl Board {
                 }
             }
         }
+        false
+    }
 
+    /// 発進港海域キャッシュを再利用しながら、2 勢力が直接隣接（8近傍）または同一海域の発進港で繋がっているか判定する
+    pub fn are_factions_connected_by_land_or_port_with_port_cache(
+        &self,
+        a: u16,
+        b: u16,
+        port_cache: &mut HashMap<u16, HashSet<u32>>,
+    ) -> bool {
+        if a == 0
+            || b == 0
+            || a == b
+            || self.width == 0
+            || self.height == 0
+            || self.cells.len() != self.width * self.height
+        {
+            return false;
+        }
+        // 1. 直接の 8 近傍隣接チェック
+        if self.are_factions_adjacent_8(a, b) {
+            return true;
+        }
+        // 2. 同じ海域で発進港（中核から陸続きの沿岸）を通して繋がっているかチェック（勢力単位キャッシュ）
+        let topo = self.get_or_build_terrain_topology();
+        if !topo.has_sea || topo.sea_region_id.len() != self.cells.len() {
+            return false;
+        }
+        let sea_region_id = &topo.sea_region_id;
+        let ports_a = port_cache.entry(a).or_insert_with(|| {
+            super::collect_faction_port_seas_for_faction(self, sea_region_id, a)
+                .into_iter()
+                .filter_map(|(_, sid)| (sid != 0).then_some(sid))
+                .collect()
+        });
+        if ports_a.is_empty() {
+            return false;
+        }
+        // ports_a を不変参照にする前に ports_b を確保する
+        if !port_cache.contains_key(&b) {
+            let set_b: HashSet<u32> =
+                super::collect_faction_port_seas_for_faction(self, sea_region_id, b)
+                    .into_iter()
+                    .filter_map(|(_, sid)| (sid != 0).then_some(sid))
+                    .collect();
+            port_cache.insert(b, set_b);
+        }
+        let Some(ports_a) = port_cache.get(&a) else {
+            return false;
+        };
+        let Some(ports_b) = port_cache.get(&b) else {
+            return false;
+        };
+        if ports_b.is_empty() {
+            return false;
+        }
+        let (small, large) = if ports_a.len() <= ports_b.len() {
+            (ports_a, ports_b)
+        } else {
+            (ports_b, ports_a)
+        };
+        small.iter().any(|sid| large.contains(sid))
+    }
+
+    /// 2 つの勢力が直接隣接（8近傍の陸地同士）しているか、または同じ海域で発進港（中核と陸続きの沿岸）を通して繋がっているか判定する
+    pub fn are_factions_connected_by_land_or_port(&self, a: u16, b: u16) -> bool {
+        if a == 0
+            || b == 0
+            || a == b
+            || self.width == 0
+            || self.height == 0
+            || self.cells.len() != self.width * self.height
+        {
+            return false;
+        }
+        // 1. 直接の 8 近傍隣接チェック
+        if self.are_factions_adjacent_8(a, b) {
+            return true;
+        }
         // 2. 同じ海域で発進港（中核から陸続きの沿岸）を通して繋がっているかチェック
         let topo = self.get_or_build_terrain_topology();
         if !topo.has_sea || topo.sea_region_id.len() != self.cells.len() {

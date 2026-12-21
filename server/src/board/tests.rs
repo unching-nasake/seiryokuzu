@@ -2199,6 +2199,33 @@ fn are_factions_connected_by_land_or_port_checks_adjacency_and_shared_port_seas(
     assert!(!board.are_factions_connected_by_land_or_port(3, 7));
     // 同じ内陸湖同士
     assert!(board.are_factions_connected_by_land_or_port(7, 8));
+
+    // キャッシュ版でも直接隣接・同一海域・別海域・中核非接続が通常版と完全に一致する
+    let mut port_cache: HashMap<u16, HashSet<u32>> = HashMap::new();
+    for (a, b) in [
+        (0, 1),
+        (1, 1),
+        (1, 99),
+        (1, 2),
+        (2, 1),
+        (3, 4),
+        (4, 3),
+        (3, 5),
+        (3, 6),
+        (4, 6),
+        (3, 7),
+        (7, 8),
+    ] {
+        assert_eq!(
+            board.are_factions_connected_by_land_or_port_with_port_cache(a, b, &mut port_cache),
+            board.are_factions_connected_by_land_or_port(a, b),
+            "pair ({a}, {b}) mismatch"
+        );
+    }
+    assert!(port_cache.contains_key(&3));
+    assert!(port_cache.contains_key(&4));
+    assert!(port_cache.contains_key(&6));
+    assert!(port_cache.get(&6).is_some_and(|s| s.is_empty()));
 }
 
 #[test]
