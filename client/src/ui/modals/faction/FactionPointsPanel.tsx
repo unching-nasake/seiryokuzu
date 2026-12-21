@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { ApiError, api, type ConfirmedActor } from '../../../shared/api';
 import {
   DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
@@ -68,12 +68,19 @@ export function FactionPointsPanel({
   );
 
   const selectedTargetId = useMemo(() => {
+    if (!targetFactionId) return 0;
     const parsed = Number(targetFactionId);
-    if (Number.isInteger(parsed) && otherFactions.some((f) => f.id === parsed)) {
+    if (Number.isInteger(parsed) && parsed > 0 && otherFactions.some((f) => f.id === parsed)) {
       return parsed;
     }
-    return otherFactions[0]?.id ?? 0;
+    return 0;
   }, [otherFactions, targetFactionId]);
+
+  useEffect(() => {
+    if (targetFactionId && selectedTargetId === 0) {
+      setTargetFactionId('');
+    }
+  }, [selectedTargetId, targetFactionId]);
 
   const parsedApAmount = Number(apAmountInput.trim());
   const apAmountValid =
@@ -286,9 +293,10 @@ export function FactionPointsPanel({
               aria-label="対象勢力"
               style={{ minWidth: '140px', padding: '4px 8px', fontSize: '12.5px' }}
               disabled={!canManage || isPhaseLocked || busy}
-              value={selectedTargetId}
+              value={selectedTargetId > 0 ? String(selectedTargetId) : ''}
               onChange={(e) => setTargetFactionId((e.target as HTMLSelectElement).value)}
             >
+              <option value="">勢力を選択...</option>
               {otherFactions.map((f) => (
                 <option key={f.id} value={f.id}>
                   {f.name}
