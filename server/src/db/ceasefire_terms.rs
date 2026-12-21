@@ -611,23 +611,66 @@ pub async fn validate_protectorate_term_in_db(
     protectorate: i64,
     released_pairs: &HashSet<(i64, i64)>,
     max_subjects: u16,
+    suzerain_rank_limit: u16,
     ticks_until_effective: i64,
 ) -> Result<(), Result<String, sqlx::Error>> {
     if suzerain <= 0 || protectorate <= 0 || suzerain == protectorate {
         return Err(Ok("保護国化の対象勢力が不正です".into()));
     }
-    let both_exist: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM factions WHERE season_id = ?1 AND id = ?2 AND is_extinct = 0)
-            AND EXISTS(SELECT 1 FROM factions WHERE season_id = ?1 AND id = ?3 AND is_extinct = 0)",
+    let suz_stats: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT territory_count, core_count FROM factions
+         WHERE season_id = ?1 AND id = ?2 AND is_extinct = 0",
     )
     .bind(season_id)
     .bind(suzerain)
-    .bind(protectorate)
-    .fetch_one(&mut *conn)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(Err)?;
-    if !both_exist {
+    let prot_stats: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT territory_count, core_count FROM factions
+         WHERE season_id = ?1 AND id = ?2 AND is_extinct = 0",
+    )
+    .bind(season_id)
+    .bind(protectorate)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(Err)?;
+    let (Some((suz_terr, suz_core)), Some((prot_terr, prot_core))) = (suz_stats, prot_stats) else {
         return Err(Ok("保護国化の対象勢力が見つかりません".into()));
+    };
+
+    // 宗主国のリアルタイムランキング順位上限チェック（0 は無制限）
+    if suzerain_rank_limit > 0 {
+        let in_top_ranks: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM (
+                    SELECT id FROM factions
+                    WHERE season_id = ?1
+                    ORDER BY territory_count DESC, core_count DESC, id ASC
+                    LIMIT ?2
+                ) WHERE id = ?3
+            )",
+        )
+        .bind(season_id)
+        .bind(i64::from(suzerain_rank_limit))
+        .bind(suzerain)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(Err)?;
+        if !in_top_ranks {
+            return Err(Ok(format!(
+                "保護国を持てるのはランキング上位 {suzerain_rank_limit} 勢力のみです"
+            )));
+        }
+    }
+
+    // 宗主国は保護国よりリアルタイムランキング上位であること（順位上限 0 のときも常時適用）
+    let suzerain_ranks_higher = (suz_terr, suz_core, std::cmp::Reverse(suzerain))
+        > (prot_terr, prot_core, std::cmp::Reverse(protectorate));
+    if !suzerain_ranks_higher {
+        return Err(Ok(
+            "宗主国は保護国よりランキング上位である必要があります".into(),
+        ));
     }
 
     let prot_in_alliance: bool = sqlx::query_scalar(
@@ -734,6 +777,7 @@ pub async fn validate_protectorate_terms_for_schedule(
     season_id: i64,
     terms: &[CeasefireTerm],
     max_subjects: u16,
+    suzerain_rank_limit: u16,
     ticks_until_effective: i64,
 ) -> Result<(), Result<String, sqlx::Error>> {
     let mut released_pairs: HashSet<(i64, i64)> = HashSet::new();
@@ -769,6 +813,7 @@ pub async fn validate_protectorate_terms_for_schedule(
             prot,
             &released_pairs,
             max_subjects,
+            suzerain_rank_limit,
             ticks_until_effective,
         )
         .await?;
@@ -779,6 +824,7 @@ pub async fn validate_protectorate_terms_for_schedule(
 /// Tick 事前シミュレーション用のメモリ上外交状態（DB 書き込みロック外で高速評価する）
 pub struct ProtectorateSimState {
     pub alive_factions: HashSet<i64>,
+    pub faction_stats: HashMap<i64, (i64, i64)>,
     pub alliance_of: HashMap<i64, i64>,
     pub protectorates: HashSet<(i64, i64)>,
     pub protectorate_names: HashMap<(i64, i64), String>,
@@ -793,6 +839,7 @@ impl ProtectorateSimState {
         releases: &[(i64, i64, Option<String>)],
         formed: Option<(i64, i64)>,
         max_subjects: u16,
+        suzerain_rank_limit: u16,
     ) -> Result<Vec<AppliedCeasefireRelease>, String> {
         let mut applied_releases = Vec::new();
         let mut released_set = HashSet::new();
@@ -821,6 +868,30 @@ impl ProtectorateSimState {
             }
             if !self.alive_factions.contains(&suz) || !self.alive_factions.contains(&prot) {
                 return Err("保護国化の対象勢力がすでに存在しません".into());
+            }
+            let (suz_terr, suz_core) = self.faction_stats.get(&suz).copied().unwrap_or((0, 0));
+            let (prot_terr, prot_core) = self.faction_stats.get(&prot).copied().unwrap_or((0, 0));
+            let suz_key = (suz_terr, suz_core, std::cmp::Reverse(suz));
+            let prot_key = (prot_terr, prot_core, std::cmp::Reverse(prot));
+            if suzerain_rank_limit > 0 {
+                let mut higher_count = 0usize;
+                for &fid in &self.alive_factions {
+                    if fid == suz {
+                        continue;
+                    }
+                    let (t, c) = self.faction_stats.get(&fid).copied().unwrap_or((0, 0));
+                    if (t, c, std::cmp::Reverse(fid)) > suz_key {
+                        higher_count += 1;
+                    }
+                }
+                if higher_count >= usize::from(suzerain_rank_limit) {
+                    return Err(format!(
+                        "保護国を持てるのはランキング上位 {suzerain_rank_limit} 勢力のみです"
+                    ));
+                }
+            }
+            if suz_key <= prot_key {
+                return Err("宗主国は保護国よりランキング上位である必要があります".into());
             }
             if self.alliance_of.contains_key(&prot) {
                 return Err("保護国化の対象勢力が同盟に加盟しているため条件不成立です".into());

@@ -92,26 +92,30 @@ export function CeasefireTermsModal({
     () =>
       evaluateProtectorateTermEligibility({
         diplomacy,
+        factionMap,
         viewerFactionId: myFactionId,
         suzerainId: myFactionId,
         protectorateId: draft.targetFactionId,
         releasedPairs: releasedPairSet,
         effectiveInTicks: draft.effectiveInTicks,
       }),
-    [diplomacy, draft.effectiveInTicks, draft.targetFactionId, myFactionId, releasedPairSet]
+    [diplomacy, draft.effectiveInTicks, draft.targetFactionId, factionMap, myFactionId, releasedPairSet]
   );
   const offerProtCheck = useMemo(
     () =>
       evaluateProtectorateTermEligibility({
         diplomacy,
+        factionMap,
         viewerFactionId: myFactionId,
         suzerainId: draft.targetFactionId,
         protectorateId: myFactionId,
         releasedPairs: releasedPairSet,
         effectiveInTicks: draft.effectiveInTicks,
       }),
-    [diplomacy, draft.effectiveInTicks, draft.targetFactionId, myFactionId, releasedPairSet]
+    [diplomacy, draft.effectiveInTicks, draft.targetFactionId, factionMap, myFactionId, releasedPairSet]
   );
+  const showDemandProtOption = demandProtCheck.eligible || draft.protectorateChoice === 'demand_target';
+  const showOfferProtOption = offerProtCheck.eligible || draft.protectorateChoice === 'offer_self';
 
   const parsedPointAmount = Number(draft.pointTransferAmount.trim());
   const pointAmountInvalid =
@@ -386,37 +390,50 @@ export function CeasefireTermsModal({
               />
               <span>指定なし</span>
             </label>
-            <label class="ceasefire-check-row">
-              <input
-                type="radio"
-                name="cf-prot-choice"
-                checked={draft.protectorateChoice === 'demand_target'}
-                disabled={busy || (!demandProtCheck.eligible && draft.protectorateChoice !== 'demand_target')}
-                onChange={() => setProtChoice('demand_target')}
-              />
-              <span class="mini-badge badge-cf-demand">要求</span>
-              <span>「{targetName}」を自勢力の保護国にする</span>
-            </label>
-            {!demandProtCheck.eligible && demandProtCheck.reason && (
-              <div class="muted-note" style={{ marginLeft: '24px', color: '#fca5a5' }}>
-                ※ {demandProtCheck.reason}
-              </div>
+            {showDemandProtOption && (
+              <>
+                <label class="ceasefire-check-row">
+                  <input
+                    type="radio"
+                    name="cf-prot-choice"
+                    checked={draft.protectorateChoice === 'demand_target'}
+                    disabled={busy || !demandProtCheck.eligible}
+                    onChange={() => setProtChoice('demand_target')}
+                  />
+                  <span class="mini-badge badge-cf-demand">要求</span>
+                  <span>「{targetName}」を自勢力の保護国にする</span>
+                </label>
+                {!demandProtCheck.eligible && demandProtCheck.reason && (
+                  <div class="muted-note" style={{ marginLeft: '24px', color: '#fca5a5' }}>
+                    ※ {demandProtCheck.reason}
+                  </div>
+                )}
+              </>
             )}
-            <label class="ceasefire-check-row">
-              <input
-                type="radio"
-                name="cf-prot-choice"
-                checked={draft.protectorateChoice === 'offer_self'}
-                disabled={busy || (!offerProtCheck.eligible && draft.protectorateChoice !== 'offer_self')}
-                onChange={() => setProtChoice('offer_self')}
-              />
-              <span class="mini-badge badge-cf-offer">提供</span>
-              <span>自勢力が「{targetName}」の保護国になる</span>
-            </label>
-            {!offerProtCheck.eligible && offerProtCheck.reason && (
-              <div class="muted-note" style={{ marginLeft: '24px', color: '#fca5a5' }}>
-                ※ {offerProtCheck.reason}
-              </div>
+            {showOfferProtOption && (
+              <>
+                <label class="ceasefire-check-row">
+                  <input
+                    type="radio"
+                    name="cf-prot-choice"
+                    checked={draft.protectorateChoice === 'offer_self'}
+                    disabled={busy || !offerProtCheck.eligible}
+                    onChange={() => setProtChoice('offer_self')}
+                  />
+                  <span class="mini-badge badge-cf-offer">提供</span>
+                  <span>自勢力が「{targetName}」の保護国になる</span>
+                </label>
+                {!offerProtCheck.eligible && offerProtCheck.reason && (
+                  <div class="muted-note" style={{ marginLeft: '24px', color: '#fca5a5' }}>
+                    ※ {offerProtCheck.reason}
+                  </div>
+                )}
+              </>
+            )}
+            {!showDemandProtOption && !showOfferProtOption && (
+              <p class="muted-note" style={{ margin: '2px 0 0' }}>
+                現在、選択可能な保護国化条件はありません。
+              </p>
             )}
           </div>
 

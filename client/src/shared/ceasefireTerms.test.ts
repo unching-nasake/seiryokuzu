@@ -163,6 +163,56 @@ describe('ceasefireTerms helpers', () => {
         effectiveInTicks: 10,
       }).eligible
     ).toBe(false);
+
+    // 順位上限と上位順位条件（territory_count DESC, core_count DESC, id ASC）
+    const rankedFactions = new Map([
+      [1, { id: 1, territory_count: 100, core_count: 1 }],
+      [2, { id: 2, territory_count: 50, core_count: 1 }],
+      [3, { id: 3, territory_count: 20, core_count: 1 }],
+    ]);
+    // 1位(赤) → 2位(青) は上限1でも可
+    expect(
+      evaluateProtectorateTermEligibility({
+        diplomacy: { ...baseDiplomacy, protectorates: [], protectorate_suzerain_rank_limit: 1 },
+        factionMap: rankedFactions,
+        viewerFactionId: 1,
+        suzerainId: 1,
+        protectorateId: 2,
+        releasedPairs: new Set(),
+      }).eligible
+    ).toBe(true);
+    // 2位(青) → 3位(緑) は上限1で不可、上限0なら可
+    expect(
+      evaluateProtectorateTermEligibility({
+        diplomacy: { ...baseDiplomacy, protectorates: [], protectorate_suzerain_rank_limit: 1 },
+        factionMap: rankedFactions,
+        viewerFactionId: 2,
+        suzerainId: 2,
+        protectorateId: 3,
+        releasedPairs: new Set(),
+      }).eligible
+    ).toBe(false);
+    expect(
+      evaluateProtectorateTermEligibility({
+        diplomacy: { ...baseDiplomacy, protectorates: [], protectorate_suzerain_rank_limit: 0 },
+        factionMap: rankedFactions,
+        viewerFactionId: 2,
+        suzerainId: 2,
+        protectorateId: 3,
+        releasedPairs: new Set(),
+      }).eligible
+    ).toBe(true);
+    // 下位(2位) → 上位(1位) は上限0でも常に不可
+    expect(
+      evaluateProtectorateTermEligibility({
+        diplomacy: { ...baseDiplomacy, protectorates: [], protectorate_suzerain_rank_limit: 0 },
+        factionMap: rankedFactions,
+        viewerFactionId: 2,
+        suzerainId: 2,
+        protectorateId: 1,
+        releasedPairs: new Set(),
+      }).eligible
+    ).toBe(false);
   });
 
   it('スパン展開と停戦詳細からの割譲スパン抽出が正しく動く', () => {

@@ -1254,6 +1254,7 @@ impl AppState {
 
             let mut sim_state = crate::db::ceasefire_terms::ProtectorateSimState {
                 alive_factions,
+                faction_stats: HashMap::new(),
                 alliance_of,
                 protectorates,
                 protectorate_names,
@@ -1261,6 +1262,7 @@ impl AppState {
                 cooldowns,
             };
             let max_subjects = rules.protectorate_max_subjects;
+            let suzerain_rank_limit = rules.protectorate_suzerain_rank_limit;
             let rejoin_cd = rules.protectorate_rejoin_cooldown_ticks;
             let pre_clear_fids = std::mem::take(&mut fallback_extinct_fids);
             let topo_for_sim = updated_topology.clone();
@@ -1311,6 +1313,14 @@ impl AppState {
                     painter_dirty.extend(tmp_board.take_painter_dirty_chunks());
                     dev_dirty.extend(tmp_board.take_development_dirty_chunks());
                 }
+                // 自動塗り・滅亡クリア反映後の最新盤面から順位用 stats を初期化する
+                sim_state.faction_stats =
+                    crate::tick::collect_faction_stats(&tmp_board.cells, tmp_board.width)
+                        .into_iter()
+                        .map(|(fid, (terr, core))| {
+                            (i64::from(fid), (i64::from(terr), i64::from(core)))
+                        })
+                        .collect();
                 let mut plans_out = Vec::with_capacity(due_conditional_rows.len());
                 for (sender, recipient, raw_terms) in due_conditional_rows {
                     let parsed = match crate::db::ceasefire_terms::parse_terms_json_strict(&raw_terms) {
@@ -1373,6 +1383,7 @@ impl AppState {
                         &releases_spec,
                         formed_spec,
                         max_subjects,
+                        suzerain_rank_limit,
                     ) {
                         Ok(r) => r,
                         Err(reason) => {
@@ -1516,6 +1527,15 @@ impl AppState {
                         treaty_dirty_idx_cids.sort_unstable();
                         treaty_dirty_idx_cids.dedup();
                         tmp_board.mark_index_dirty_ids(&treaty_dirty_idx_cids);
+                        // 同一 Tick の後続条約が割譲後の最新順位を参照できるよう差分更新する
+                        for ac in &applied_cessions {
+                            if let Some(entry) = sim_state.faction_stats.get_mut(&ac.from_faction_id) {
+                                entry.0 = (entry.0 - i64::from(ac.ceded_cell_count)).max(0);
+                                entry.1 = (entry.1 - i64::from(ac.ceded_core_count)).max(0);
+                            }
+                            let entry = sim_state.faction_stats.entry(ac.to_faction_id).or_insert((0, 0));
+                            entry.0 += i64::from(ac.ceded_cell_count);
+                        }
                     }
                     sim_state.apply_committed_terms(
                         sender,
