@@ -911,6 +911,12 @@ export type CeasefireTermInput =
       kind: 'release_protectorate';
       suzerain_faction_id: number;
       protectorate_faction_id: number;
+    }
+  | {
+      kind: 'point_transfer';
+      from_faction_id: number;
+      to_faction_id: number;
+      amount: number;
     };
 
 export type CeasefireTermSummary =
@@ -932,6 +938,12 @@ export type CeasefireTermSummary =
       suzerain_faction_id: number;
       protectorate_faction_id: number;
       protectorate_name?: string;
+    }
+  | {
+      kind: 'point_transfer';
+      from_faction_id: number;
+      to_faction_id: number;
+      amount: number;
     };
 
 export type CeasefireTermDetail =
@@ -968,6 +980,15 @@ export type CeasefireTermDetail =
       suzerain_faction_id: number;
       protectorate_faction_id: number;
       protectorate_name?: string;
+      fulfillable: boolean;
+      block_reason: string | null;
+    }
+  | {
+      kind: 'point_transfer';
+      from_faction_id: number;
+      to_faction_id: number;
+      amount: number;
+      current_points: number;
       fulfillable: boolean;
       block_reason: string | null;
     };
@@ -1140,6 +1161,16 @@ export type ProtectorateAction =
   | { action: 'cancel'; proposal_id: number }
   | { action: 'release'; target_faction_id: number; protectorate_id: number; role: 'suzerain' | 'protectorate' };
 
+export interface PointTransferProposal {
+  id: number;
+  from_faction_id: number;
+  to_faction_id: number;
+  from_faction_name: string;
+  to_faction_name: string;
+  amount: number;
+  created_at: string;
+}
+
 export interface DiplomacyState {
   viewer_user_id?: number | null;
   viewer_faction_id?: number;
@@ -1166,6 +1197,7 @@ export interface DiplomacyState {
   ceasefire_schedules?: CeasefireScheduleSummary[];
   truces: TruceEntry[];
   cession_proposals?: CessionProposalSummary[];
+  point_proposals?: PointTransferProposal[];
 }
 
 export interface HoverInfo {

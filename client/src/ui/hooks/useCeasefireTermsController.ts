@@ -30,6 +30,7 @@ export interface CeasefireCessionDraft {
 }
 
 export type CeasefireProtectorateChoice = 'none' | 'demand_target' | 'offer_self';
+export type CeasefirePointTransferChoice = 'none' | 'demand' | 'offer';
 
 export interface CeasefireTermsModalDraft {
   targetFactionId: number;
@@ -39,6 +40,8 @@ export interface CeasefireTermsModalDraft {
   requestCession: CeasefireCessionDraft | null;
   protectorateChoice: CeasefireProtectorateChoice;
   releaseKeys: string[];
+  pointTransferChoice: CeasefirePointTransferChoice;
+  pointTransferAmount: string;
   effectiveInTicks: number;
 }
 
@@ -316,6 +319,8 @@ export function useCeasefireTermsController({
         requestCession: null,
         protectorateChoice: 'none',
         releaseKeys: [],
+        pointTransferChoice: 'none',
+        pointTransferAmount: '',
         effectiveInTicks: ceasefireProposalTicks + ceasefireGraceTicks,
       };
       pickingCessionForDraftRef.current = false;
@@ -363,6 +368,8 @@ export function useCeasefireTermsController({
       let requestCession: CeasefireCessionDraft | null = null;
       let protectorateChoice: CeasefireProtectorateChoice = 'none';
       const releaseKeys: string[] = [];
+      let pointTransferChoice: CeasefirePointTransferChoice = 'none';
+      let pointTransferAmount = '';
 
       const applySummaryTerms = (terms: NonNullable<CeasefireProposal['terms']>) => {
         for (const t of terms) {
@@ -371,6 +378,9 @@ export function useCeasefireTermsController({
               t.suzerain_faction_id === myFid ? 'demand_target' : 'offer_self';
           } else if (t.kind === 'release_protectorate') {
             releaseKeys.push(releasePairKey(t.suzerain_faction_id, t.protectorate_faction_id));
+          } else if (t.kind === 'point_transfer') {
+            pointTransferChoice = t.to_faction_id === myFid ? 'demand' : 'offer';
+            pointTransferAmount = String(t.amount);
           }
         }
       };
@@ -406,6 +416,9 @@ export function useCeasefireTermsController({
                 t.suzerain_faction_id === myFid ? 'demand_target' : 'offer_self';
             } else if (t.kind === 'release_protectorate') {
               releaseKeys.push(releasePairKey(t.suzerain_faction_id, t.protectorate_faction_id));
+            } else if (t.kind === 'point_transfer') {
+              pointTransferChoice = t.to_faction_id === myFid ? 'demand' : 'offer';
+              pointTransferAmount = String(t.amount);
             }
           }
         } catch (err) {
@@ -439,6 +452,8 @@ export function useCeasefireTermsController({
         requestCession,
         protectorateChoice,
         releaseKeys: releaseKeys.slice(0, MAX_CEASEFIRE_RELEASE_TERMS),
+        pointTransferChoice,
+        pointTransferAmount,
         effectiveInTicks: ceasefireProposalTicks + ceasefireGraceTicks,
       };
       pickingCessionForDraftRef.current = false;
@@ -686,6 +701,19 @@ export function useCeasefireTermsController({
         kind: 'protectorate',
         suzerain_faction_id: targetFid,
         protectorate_faction_id: myFid,
+      });
+    }
+    if (draft.pointTransferChoice !== 'none') {
+      const parsedAmount = Number(draft.pointTransferAmount.trim());
+      if (!Number.isSafeInteger(parsedAmount) || parsedAmount <= 0) {
+        addToast('ポイント移譲額は1以上の整数で入力してください', 'error');
+        return;
+      }
+      terms.push({
+        kind: 'point_transfer',
+        from_faction_id: draft.pointTransferChoice === 'demand' ? targetFid : myFid,
+        to_faction_id: draft.pointTransferChoice === 'demand' ? myFid : targetFid,
+        amount: parsedAmount,
       });
     }
 

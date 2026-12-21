@@ -3293,3 +3293,121 @@ async fn execute_tick_adds_faction_points_syncs_income_decrements_cd_and_halves_
     assert_eq!(raw[5 * 50 + 5], 2);
     assert_eq!(raw[20 * 50 + 20], 5);
 }
+
+#[tokio::test]
+async fn conditional_ceasefire_point_transfer_uses_post_income_and_pre_cession_income() {
+    use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
+
+    let state = setup_conditional_ceasefire_state().await;
+    // A(1): 中核1+通常3 => 今 Tick 産出 6。開始残高 4 + 6 = 10 >= 10 で成立する。
+    sqlx::query("UPDATE factions SET points = 4, points_per_tick = 6 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE factions SET points = 0, points_per_tick = 6 WHERE id = 2")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let terms = vec![
+        CeasefireTerm::Cession {
+            from_faction_id: 1,
+            to_faction_id: 2,
+            spans: vec![[5, 8, 8]],
+            cell_count: 1,
+            core_count: 0,
+            bbox: Some([8, 5, 8, 5]),
+        },
+        CeasefireTerm::PointTransfer {
+            from_faction_id: 1,
+            to_faction_id: 2,
+            amount: 10,
+        },
+    ];
+    sqlx::query(
+        "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick, terms_json)
+         VALUES (1, 0, 1, 2, 1, ?)",
+    )
+    .bind(serialize_terms(&terms).unwrap())
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    state.execute_hourly_tick(true).await.unwrap();
+
+    let wars: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(wars, 0);
+    let (a_pts, a_inc): (i64, i64) =
+        sqlx::query_as("SELECT points, points_per_tick FROM factions WHERE id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    let (b_pts, b_inc): (i64, i64) =
+        sqlx::query_as("SELECT points, points_per_tick FROM factions WHERE id = 2")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!((a_pts, a_inc), (0, 5));
+    assert_eq!((b_pts, b_inc), (16, 7));
+    assert_eq!(state.board.read().cells[5 * 50 + 8].faction_id, 2);
+}
+
+#[tokio::test]
+async fn conditional_ceasefire_point_transfer_fails_when_insufficient_even_after_income() {
+    use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
+
+    let state = setup_conditional_ceasefire_state().await;
+    // A(1): 開始残高 3 + 今 Tick 産出 6 = 9 < 10 のため停戦不成立・戦争継続
+    sqlx::query("UPDATE factions SET points = 3, points_per_tick = 6 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE factions SET points = 0, points_per_tick = 6 WHERE id = 2")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let terms = vec![
+        CeasefireTerm::Cession {
+            from_faction_id: 1,
+            to_faction_id: 2,
+            spans: vec![[5, 8, 8]],
+            cell_count: 1,
+            core_count: 0,
+            bbox: Some([8, 5, 8, 5]),
+        },
+        CeasefireTerm::PointTransfer {
+            from_faction_id: 1,
+            to_faction_id: 2,
+            amount: 10,
+        },
+    ];
+    sqlx::query(
+        "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick, terms_json)
+         VALUES (1, 0, 1, 2, 1, ?)",
+    )
+    .bind(serialize_terms(&terms).unwrap())
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    state.execute_hourly_tick(true).await.unwrap();
+
+    let wars: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(wars, 1, "残高不足の賠償条件では戦争が継続するべき");
+    let a_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let b_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 2")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(a_pts, 9);
+    assert_eq!(b_pts, 6);
+    assert_eq!(state.board.read().cells[5 * 50 + 8].faction_id, 1);
+}

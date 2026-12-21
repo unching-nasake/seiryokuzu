@@ -469,6 +469,10 @@ export function GameModalsHost({
             ceasefireProposalTicks={season.game_rules?.ceasefire_proposal_ticks}
             ceasefireGraceTicks={season.game_rules?.ceasefire_grace_ticks}
             ceasefireDurationTicks={season.game_rules?.ceasefire_duration_ticks}
+            pointUnit={season.point_unit}
+            pointApGrantCooldownTicks={season.game_rules?.point_ap_grant_cooldown_ticks}
+            pointApGrantCostPerMemberAp={season.game_rules?.point_ap_grant_cost_per_member_ap}
+            pointApGrantMaxAp={season.game_rules?.point_ap_grant_max_ap}
             phase={season.phase}
             wsConnected={wsConnected}
             initialTab={factionInitialTab}
@@ -721,6 +725,7 @@ export function GameModalsHost({
           factions={factions}
           diplomacy={diplomacy}
           phase={season.phase}
+          pointUnit={season.point_unit}
           wsConnected={wsConnected}
           notifications={notifications}
           browserNotifEnabled={browserNotifEnabled}
@@ -1008,6 +1013,7 @@ export function GameModalsHost({
             ceasefireProposalTicks={season.game_rules?.ceasefire_proposal_ticks ?? 20}
             ceasefireGraceTicks={season.game_rules?.ceasefire_grace_ticks ?? 10}
             ceasefireDurationTicks={season.game_rules?.ceasefire_duration_ticks ?? 20}
+            pointUnit={season.point_unit}
             busy={ceasefireTermsBusy}
             onUpdateDraft={onUpdateCeasefireDraft}
             onPickCession={onPickCeasefireCession}

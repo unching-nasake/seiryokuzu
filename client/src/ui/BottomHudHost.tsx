@@ -392,6 +392,7 @@ export function BottomHudHost(props: BottomHudHostProps) {
         isPhaseLocked={props.season.phase !== 'active'}
         factionMap={props.factionMap}
         busy={cf.busy}
+        pointUnit={props.season.point_unit}
         onFocusRange={cf.onFocusRange}
         onAccept={cf.onAccept}
         onCounter={cf.onCounter}

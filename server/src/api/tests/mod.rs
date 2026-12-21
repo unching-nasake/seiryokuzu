@@ -8,5 +8,6 @@ mod factions;
 mod helpers;
 mod join_requests;
 mod logs;
+mod points;
 mod public_notifications;
 mod timelapse;

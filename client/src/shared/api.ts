@@ -718,6 +718,45 @@ export const api = {
       method: 'POST',
       headers: cessionHeaders(owner),
     }),
+  grantFactionAp: (factionId: number, apAmount: number, actor: ConfirmedActor) =>
+    request<{
+      ok: boolean;
+      spent_points: number;
+      remaining_points: number;
+      ap_amount: number;
+      member_count: number;
+      cooldown_ticks: number;
+    }>(`/api/factions/${factionId}/grant-ap`, {
+      method: 'POST',
+      headers: confirmedHeaders(actor),
+      body: JSON.stringify({ ap_amount: apAmount }),
+    }),
+  sendFactionPoints: (targetFactionId: number, amount: number, actor: ConfirmedActor) =>
+    request<{ ok: boolean; amount: number; remaining_points: number }>('/api/diplomacy/points/send', {
+      method: 'POST',
+      headers: confirmedHeaders(actor),
+      body: JSON.stringify({ target_faction_id: targetFactionId, amount }),
+    }),
+  requestFactionPoints: (targetFactionId: number, amount: number, actor: ConfirmedActor) =>
+    request<{ ok: boolean; id: number }>('/api/diplomacy/points/request', {
+      method: 'POST',
+      headers: confirmedHeaders(actor),
+      body: JSON.stringify({ target_faction_id: targetFactionId, amount }),
+    }),
+  respondPointProposal: (proposalId: number, accept: boolean, actor: ConfirmedActor) =>
+    request<{ ok: boolean; accepted: boolean; amount?: number }>(
+      `/api/diplomacy/points/proposals/${proposalId}/respond`,
+      {
+        method: 'POST',
+        headers: confirmedHeaders(actor),
+        body: JSON.stringify({ accept }),
+      }
+    ),
+  cancelPointProposal: (proposalId: number, actor: ConfirmedActor) =>
+    request<{ ok: boolean }>(`/api/diplomacy/points/proposals/${proposalId}/cancel`, {
+      method: 'POST',
+      headers: confirmedHeaders(actor),
+    }),
 
   // 管理者ページ用 API
   adminLogin: (id: string, password: string) =>

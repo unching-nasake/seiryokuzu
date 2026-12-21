@@ -76,6 +76,10 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     deps.scheduleJitteredDiplomacyRefresh();
     return true;
   }
+  if (e.type === 'diplomacy_updated') {
+    deps.scheduleJitteredDiplomacyRefresh();
+    return true;
+  }
   if (e.type === 'protectorate_proposed' || e.type === 'protectorate_notice') {
     deps.pushNotification('faction', e.title ?? '保護国通知', e.message ?? '', 'info', { pushTarget: true });
     return true;

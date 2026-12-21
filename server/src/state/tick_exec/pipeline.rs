@@ -341,7 +341,7 @@ impl AppState {
             q.push_values(batch, |mut row, &(fid, add_pts, per_tick)| {
                 row.push_bind(fid).push_bind(add_pts).push_bind(per_tick);
             });
-            q.push(") UPDATE factions SET points=CASE WHEN p.add_pts > 0 THEN MIN(9223372036854775807, points + p.add_pts) ELSE points END,
+            q.push(") UPDATE factions SET points=CASE WHEN p.add_pts > 0 THEN CASE WHEN points >= 9223372036854775807 - p.add_pts THEN 9223372036854775807 ELSE points + p.add_pts END ELSE points END,
                     points_per_tick=p.per_tick FROM p WHERE factions.id=p.fid");
             q.build().execute(&mut *tx).await
                 .map_err(|e| format!("勢力ポイント更新失敗: {e}"))?;
@@ -790,7 +790,7 @@ impl AppState {
         let faction_rows = sqlx::query(
             r#"
             SELECT f.id, f.name, f.leader_user_id, f.is_extinct, f.territory_count, f.core_count, f.ever_had_territory,
-                   f.points_per_tick,
+                   f.points, f.points_per_tick,
                    EXISTS(SELECT 1 FROM faction_members fm WHERE fm.faction_id = f.id) AS has_member
             FROM factions f
             WHERE f.season_id = ?
@@ -1013,12 +1013,14 @@ impl AppState {
         let mut extinct_fid_set: HashSet<i64> = HashSet::new();
         let mut faction_names: HashMap<u16, String> = HashMap::with_capacity(faction_rows.len());
         let mut prev_points_per_tick: HashMap<i64, i64> = HashMap::with_capacity(faction_rows.len());
+        let mut current_points: HashMap<i64, i64> = HashMap::with_capacity(faction_rows.len());
         let mut faction_updates: Vec<(i64, i64, i64, i64, i64)> =
             Vec::with_capacity(faction_rows.len());
         for row in faction_rows {
             let fid: i64 = row.get("id");
             let fname: String = row.get("name");
             prev_points_per_tick.insert(fid, row.get("points_per_tick"));
+            current_points.insert(fid, row.get("points"));
             if let Ok(fid_u16) = u16::try_from(fid) {
                 faction_names.insert(fid_u16, fname.clone());
             }
@@ -1124,10 +1126,28 @@ impl AppState {
         .await
         .map_err(|e| format!("条件付き停戦予定の取得失敗: {e}"))?;
 
+        // 条件付き停戦の割譲で report.faction_incomes が上書きされる前に、今 Tick の産出額を固定する
+        let tick_earned_incomes = report.faction_incomes.clone();
         let mut planned_conditional_ceasefires: Vec<
             crate::db::ceasefire_terms::PlannedConditionalCeasefire,
         > = Vec::new();
         if !due_conditional_rows.is_empty() {
+            let mut projected_points: HashMap<i64, i64> = HashMap::with_capacity(current_points.len());
+            for (&fid_i64, &pts) in &current_points {
+                if extinct_fid_set.contains(&fid_i64) {
+                    continue;
+                }
+                let earn = if should_refill_ap {
+                    u16::try_from(fid_i64)
+                        .ok()
+                        .and_then(|u| tick_earned_incomes.get(&u).copied())
+                        .unwrap_or(0)
+                        .min(i64::MAX as u64) as i64
+                } else {
+                    0
+                };
+                projected_points.insert(fid_i64, pts.saturating_add(earn));
+            }
             // 自動塗り後の包囲状態を先に取り込んでおき、割譲セルの包囲解除判定を正確に保つ
             if let Some(updated_enc) = auto_updated_encirclement.take() {
                 if updated_enc != tick_encirclement {
@@ -1304,6 +1324,7 @@ impl AppState {
                     let mut cessions_spec = Vec::new();
                     let mut releases_spec = Vec::new();
                     let mut formed_spec = None;
+                    let mut point_transfer_spec: Option<(i64, i64, i64)> = None;
                     for t in parsed {
                         match t {
                             crate::db::ceasefire_terms::CeasefireTerm::Cession {
@@ -1325,6 +1346,13 @@ impl AppState {
                                 suzerain_faction_id,
                                 protectorate_faction_id,
                             } => formed_spec = Some((suzerain_faction_id, protectorate_faction_id)),
+                            crate::db::ceasefire_terms::CeasefireTerm::PointTransfer {
+                                from_faction_id,
+                                to_faction_id,
+                                amount,
+                            } => {
+                                point_transfer_spec = Some((from_faction_id, to_faction_id, amount))
+                            }
                         }
                     }
 
@@ -1346,6 +1374,35 @@ impl AppState {
                             continue;
                         }
                     };
+
+                    // 1.5. ポイント移譲条件を産出加算後の予測残高で検査（発効順）
+                    if let Some((pt_from, pt_to, pt_amt)) = point_transfer_spec {
+                        if !sim_state.alive_factions.contains(&pt_from)
+                            || !sim_state.alive_factions.contains(&pt_to)
+                        {
+                            plans_out.push(
+                                crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                    sender,
+                                    recipient,
+                                    reason: "ポイント移譲の当事勢力がすでに存在しません".into(),
+                                },
+                            );
+                            continue;
+                        }
+                        let avail = projected_points.get(&pt_from).copied().unwrap_or(0);
+                        if avail < pt_amt {
+                            plans_out.push(
+                                crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                    sender,
+                                    recipient,
+                                    reason: format!(
+                                        "勢力ポイントが不足しています（必要: {pt_amt} / 残高: {avail}）"
+                                    ),
+                                },
+                            );
+                            continue;
+                        }
+                    }
 
                     // 2. 割譲条件（1〜2方向）を仮評価し、全方向通過時のみまとめて適用する
                     let mut cession_fail: Option<String> = None;
@@ -1455,6 +1512,17 @@ impl AppState {
                         formed_spec,
                         rejoin_cd,
                     );
+                    let applied_point_transfer = point_transfer_spec.map(|(pt_from, pt_to, pt_amt)| {
+                        let from_bal = projected_points.entry(pt_from).or_insert(0);
+                        *from_bal = (*from_bal - pt_amt).max(0);
+                        let to_bal = projected_points.entry(pt_to).or_insert(0);
+                        *to_bal = to_bal.saturating_add(pt_amt);
+                        crate::db::ceasefire_terms::AppliedCeasefirePointTransfer {
+                            from_faction_id: pt_from,
+                            to_faction_id: pt_to,
+                            amount: pt_amt,
+                        }
+                    });
                     plans_out.push(
                         crate::db::ceasefire_terms::PlannedConditionalCeasefire::Execute {
                             sender,
@@ -1462,6 +1530,7 @@ impl AppState {
                             cessions: applied_cessions,
                             releases: applied_releases,
                             formed_protectorate: formed_spec,
+                            point_transfer: applied_point_transfer,
                         },
                     );
                 }
@@ -1604,9 +1673,14 @@ impl AppState {
             if extinct_fid_set.contains(&fid_i64) {
                 continue;
             }
+            let earned_u64 = tick_earned_incomes.get(&fid_u16).copied().unwrap_or(0);
             let income_u64 = report.faction_incomes.get(&fid_u16).copied().unwrap_or(0);
             let per_tick = income_u64.min(i64::MAX as u64) as i64;
-            let add_pts = if should_refill_ap { per_tick } else { 0 };
+            let add_pts = if should_refill_ap {
+                earned_u64.min(i64::MAX as u64) as i64
+            } else {
+                0
+            };
             let prev_pt = prev_points_per_tick.get(&fid_i64).copied().unwrap_or(0);
             if add_pts > 0 || per_tick != prev_pt {
                 point_updates.push((fid_i64, add_pts, per_tick));

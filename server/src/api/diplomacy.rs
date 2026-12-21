@@ -67,6 +67,7 @@ pub async fn get_diplomacy(
         protectorate_proposals,
         caller_ceasefire_terms,
         caller_ceasefire_schedules,
+        point_proposals,
     ) =
         if let Some((_lifecycle_guard, locked_season_id, uid, mut tx)) = auth_tx_and_uid {
             season_id = locked_season_id;
@@ -163,6 +164,41 @@ pub async fn get_diplomacy(
             } else {
                 (std::collections::HashMap::new(), Vec::new())
             };
+            let point_proposals = if caller_fid > 0 {
+                let pt_rows: Vec<(i64, i64, i64, i64, String, String, String)> = match sqlx::query_as(
+                    "SELECT p.id, p.from_faction_id, p.to_faction_id, p.amount, p.created_at, f1.name, f2.name
+                     FROM point_transfer_proposals p
+                     JOIN factions f1 ON f1.id = p.from_faction_id AND f1.season_id = p.season_id
+                     JOIN factions f2 ON f2.id = p.to_faction_id AND f2.season_id = p.season_id
+                     WHERE p.season_id = ? AND (p.from_faction_id = ? OR p.to_faction_id = ?)
+                     ORDER BY p.id DESC",
+                )
+                .bind(season_id)
+                .bind(caller_fid)
+                .bind(caller_fid)
+                .fetch_all(&mut *tx)
+                .await
+                {
+                    Ok(rows) => rows,
+                    Err(e) => return api_internal_err("ポイント要求一覧取得失敗", e),
+                };
+                pt_rows
+                    .into_iter()
+                    .map(|(id, from_id, to_id, amount, created_at, from_name, to_name)| {
+                        serde_json::json!({
+                            "id": id,
+                            "from_faction_id": from_id,
+                            "to_faction_id": to_id,
+                            "from_faction_name": from_name,
+                            "to_faction_name": to_name,
+                            "amount": amount,
+                            "created_at": created_at,
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             if let Err(e) = tx.commit().await {
                 return api_internal_err("外交情報読み取り終了失敗", e);
             }
@@ -179,6 +215,7 @@ pub async fn get_diplomacy(
                 protectorate_proposals,
                 caller_ceasefire_terms,
                 caller_ceasefire_schedules,
+                point_proposals,
             )
         } else {
             let data = if let Ok(cached) = state.read_diplomacy_cache(season_id, DIPLOMACY_CACHE_TTL) {
@@ -224,6 +261,7 @@ pub async fn get_diplomacy(
                 0,
                 Vec::new(),
                 std::collections::HashMap::new(),
+                Vec::new(),
                 Vec::new(),
             )
         };
@@ -298,6 +336,7 @@ pub async fn get_diplomacy(
         "ceasefire_schedules": caller_ceasefire_schedules,
         "truces": &public_data.truces,
         "cession_proposals": cession_proposals,
+        "point_proposals": point_proposals,
     }))
     .into_response()
 }
@@ -667,6 +706,13 @@ pub async fn propose_ceasefire(
                 Err(Err(e)) => return api_internal_err("保護国化条件確認失敗", e),
             }
         }
+        if let Some((from_id, to_id, amount)) = inputs.point_transfer {
+            final_terms.push(crate::db::ceasefire_terms::CeasefireTerm::PointTransfer {
+                from_faction_id: from_id,
+                to_faction_id: to_id,
+                amount,
+            });
+        }
     }
 
     let terms_json = match crate::db::ceasefire_terms::serialize_terms(&final_terms) {
@@ -798,7 +844,11 @@ pub async fn propose_ceasefire(
     name_map.insert(op_fid, from_faction_name.clone());
     name_map.insert(payload.target_faction_id, to_faction_name.clone());
     let terms_summary = if has_terms {
-        crate::db::ceasefire_terms::format_terms_brief(&final_terms, &name_map)
+        crate::db::ceasefire_terms::format_terms_brief_with_unit(
+            &final_terms,
+            &name_map,
+            &state.current_point_unit(),
+        )
     } else {
         String::new()
     };
@@ -1571,6 +1621,42 @@ async fn build_ceasefire_detail_response(
                 ));
             }
             crate::db::ceasefire_terms::CeasefireTerm::Protectorate { .. } => {}
+            crate::db::ceasefire_terms::CeasefireTerm::PointTransfer {
+                from_faction_id,
+                to_faction_id,
+                amount,
+            } => {
+                let current_points: i64 = match sqlx::query_scalar(
+                    "SELECT points FROM factions WHERE season_id = ? AND id = ?",
+                )
+                .bind(season_id)
+                .bind(from_faction_id)
+                .fetch_optional(&mut *tx)
+                .await
+                {
+                    Ok(Some(p)) => p,
+                    Ok(None) => 0,
+                    Err(e) => return api_internal_err("停戦ポイント残高確認失敗", e),
+                };
+                let fulfillable = current_points >= *amount;
+                let block_reason = (!fulfillable).then(|| {
+                    let unit = state.current_point_unit();
+                    format!(
+                        "現在の保有ポイントが不足しています（保有: {current_points}{unit} / 必要: {amount}{unit}）。発効時の産出後残高で最終判定されます"
+                    )
+                });
+                prot_details.push((
+                    idx,
+                    crate::db::ceasefire_terms::CeasefireTermDetail::PointTransfer {
+                        from_faction_id: *from_faction_id,
+                        to_faction_id: *to_faction_id,
+                        amount: *amount,
+                        current_points,
+                        fulfillable,
+                        block_reason,
+                    },
+                ));
+            }
         }
     }
     for (idx, term) in parsed_terms.iter().enumerate() {

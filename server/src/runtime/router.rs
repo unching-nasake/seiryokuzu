@@ -72,6 +72,7 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/factions/{id}/settings", post(api::update_faction_settings))
         .route("/api/factions/{id}/rename", post(api::rename_faction))
+        .route("/api/factions/{id}/grant-ap", post(api::grant_faction_ap))
         .route("/api/auth/auto_paint", post(api::update_auto_paint))
         .route("/api/push/vapid-public-key", get(api::get_push_vapid_public_key))
         .route("/api/push/status", post(api::push_subscription_status))
@@ -115,6 +116,22 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/diplomacy/cession/{id}/cancel",
             post(api::cancel_cession),
+        )
+        .route(
+            "/api/diplomacy/points/send",
+            post(api::send_faction_points),
+        )
+        .route(
+            "/api/diplomacy/points/request",
+            post(api::request_faction_points),
+        )
+        .route(
+            "/api/diplomacy/points/proposals/{id}/respond",
+            post(api::respond_point_proposal),
+        )
+        .route(
+            "/api/diplomacy/points/proposals/{id}/cancel",
+            post(api::cancel_point_proposal),
         )
         .route("/api/admin/login", post(api::admin_login))
         .route("/api/admin/logout", post(api::admin_logout))

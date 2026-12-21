@@ -8,6 +8,7 @@ import { FactionCessionTab, FactionWarTab } from './modals/FactionDiplomacyTabs'
 import { FactionCreateJoinView } from './modals/faction/FactionCreateJoinView';
 import { FactionMembersTab } from './modals/faction/FactionMembersTab';
 import { FactionPolicyTab, FactionSettingsUpdate } from './modals/faction/FactionPolicyTab';
+import { FactionPointsPanel } from './modals/faction/FactionPointsPanel';
 import { FactionSecessionPanel } from './modals/faction/FactionSecessionPanel';
 import { api, ApiError, isActorChangedError } from '../shared/api';
 import {
@@ -18,6 +19,7 @@ import {
   CeasefireProposal,
   CessionDirection,
   CessionProposalSummary,
+  DEFAULT_POINT_UNIT,
   DiplomacyState,
   FactionDetail,
   FactionSummary,
@@ -27,7 +29,7 @@ import {
 } from '../shared/protocol';
 import { ColorPaletteGrid } from './ColorPaletteGrid';
 
-export type FactionModalTab = 'policy' | 'color' | 'members' | 'war' | 'cession' | 'alliance' | 'protectorate';
+export type FactionModalTab = 'policy' | 'color' | 'members' | 'points' | 'war' | 'cession' | 'alliance' | 'protectorate';
 
 function canOpenTabWithPerms(
   t: FactionModalTab | undefined,
@@ -47,6 +49,10 @@ export interface FactionModalProps {
   ceasefireDurationTicks?: number;
   ceasefireProposalTicks?: number;
   ceasefireGraceTicks?: number;
+  pointUnit?: string;
+  pointApGrantCooldownTicks?: number;
+  pointApGrantCostPerMemberAp?: number;
+  pointApGrantMaxAp?: number;
   phase: SeasonPhase;
   wsConnected?: boolean;
   timelapseMode?: boolean;
@@ -99,6 +105,10 @@ export function FactionModal({
   ceasefireDurationTicks = 20,
   ceasefireProposalTicks = 20,
   ceasefireGraceTicks = 10,
+  pointUnit = DEFAULT_POINT_UNIT,
+  pointApGrantCooldownTicks,
+  pointApGrantCostPerMemberAp,
+  pointApGrantMaxAp,
   phase,
   wsConnected,
   timelapseMode = false,
@@ -398,6 +408,10 @@ export function FactionModal({
   const allCessions = diplomacy.cession_proposals ?? [];
   const incomingCessions = allCessions.filter((p) => isIncomingCessionForFaction(p, myFactionId));
   const outgoingCessions = allCessions.filter((p) => isOutgoingCessionForFaction(p, myFactionId));
+  const incomingPointCount =
+    !isPhaseLocked && (isLeader || isVice)
+      ? (diplomacy.point_proposals ?? []).filter((p) => p.from_faction_id === myFactionId).length
+      : 0;
 
   const cardRef = useRef<HTMLDivElement>(null);
   useModalFocusTrap(cardRef);
@@ -513,6 +527,11 @@ export function FactionModal({
                   領土: {detail.territory_count.toLocaleString()} / 中核:{' '}
                   {detail.core_count.toLocaleString()} / 初期中核残り:{' '}
                   {Math.max(0, initialCoreQuota - detail.initial_core_used)} マス
+                </div>
+                <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                  ポイント: {(detail.points ?? 0).toLocaleString()}
+                  {pointUnit}（+{(detail.points_per_tick ?? 0).toLocaleString()}
+                  {pointUnit}/T）
                 </div>
                 {(detail.protection_remaining_ticks ?? 0) > 0 && (
                   <div style={{ marginTop: '6px' }}>
@@ -656,6 +675,18 @@ export function FactionModal({
                     </span>
                   )}
               </button>
+              <button
+                type="button"
+                class={`btn btn-sm ${factionTab === 'points' ? 'btn-primary' : ''}`}
+                onClick={() => setFactionTab('points')}
+              >
+                ポイント
+                {incomingPointCount > 0 && (
+                  <span class="nav-badge" style={{ marginLeft: '6px' }}>
+                    {incomingPointCount}
+                  </span>
+                )}
+              </button>
               <button type="button" class={`btn btn-sm ${factionTab === 'alliance' ? 'btn-primary' : ''}`}
                 onClick={() => setFactionTab('alliance')}>同盟
                 {allianceCount > 0 && <span class="nav-badge">{allianceCount}</span>}
@@ -764,6 +795,29 @@ export function FactionModal({
               />
             )}
 
+            {factionTab === 'points' && (
+              <FactionPointsPanel
+                actor={user}
+                detail={detail}
+                factions={factions}
+                diplomacy={diplomacy}
+                myFactionId={myFactionId}
+                canManage={isLeader || isVice}
+                pointUnit={pointUnit}
+                pointApGrantCooldownTicks={pointApGrantCooldownTicks}
+                pointApGrantCostPerMemberAp={pointApGrantCostPerMemberAp}
+                pointApGrantMaxAp={pointApGrantMaxAp}
+                isPhaseLocked={isPhaseLocked}
+                busy={busy}
+                busyRef={busyRef}
+                mountedRef={mountedRef}
+                setBusy={setBusy}
+                onReloadDetail={loadFactionDetail}
+                onRefresh={onRefresh}
+                onToast={onToast}
+              />
+            )}
+
             {factionTab === 'alliance' && (
               <AlliancePanel diplomacy={diplomacy} factions={factions} fid={myFactionId}
                 logoutId={user?.logout_id}
@@ -800,6 +854,7 @@ export function FactionModal({
                 outgoingProposals={outgoingProposals}
                 ceasefireSchedules={diplomacy.ceasefire_schedules}
                 ceasefireDurationTicks={ceasefireDurationTicks}
+                pointUnit={pointUnit}
                 isPhaseLocked={isPhaseLocked}
                 wsConnected={wsConnected}
                 busy={busy}
