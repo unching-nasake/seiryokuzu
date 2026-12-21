@@ -3348,10 +3348,13 @@ mod tests {
         let mut faction_points = HashMap::new();
         faction_points.insert(1u16, -50);
         faction_points.insert(2u16, 1000);
+        let cost_cfg = state_cost_cfg_default();
         let econ_ctx = tactics::TacticalEconomyContext {
             max_development: 5,
+            cost_cfg: &cost_cfg,
             economy_by_fid: &economy_by_fid,
             faction_points: &faction_points,
+            max_actor_ap_by_fid: None,
         };
         let mut rng = profile::BotRng::new(77);
         let (cands, _) = tactics::collect_tactical_candidates_with_economy(
@@ -3373,5 +3376,127 @@ mod tests {
         assert_eq!(dev_cands.len(), 2);
         assert_eq!(dev_cands[0].fid, 1, "赤字勢力の中核開発が黒字勢力より優先されるべき");
         assert!(dev_cands[0].score > dev_cands[1].score);
+    }
+
+    fn state_cost_cfg_default() -> crate::board::CostConfig {
+        crate::board::CostConfig::default()
+    }
+
+    #[tokio::test]
+    async fn debug_bot_unaffordable_dev_cores_do_not_starve_eastern_frontline() {
+        // 幅 500x100: 西側各行に AP 不足の勢力 1 の Lv1 中核を多数配置し、
+        // 東側に AP 十分な勢力 2 と勢力 3 の交戦前線を配置する。
+        let pool = db::init_memory_db().await.unwrap();
+        let mut cfg = Config::from_env();
+        cfg.dev_mode = true;
+        cfg.static_dir = PathBuf::new();
+
+        let w = 500usize;
+        let h = 100usize;
+        let mut board = Board::from_terrain(w, h, &vec![1u8; w * h]);
+        for y in 0..h {
+            for x in 0..w {
+                let idx = board.idx(x, y);
+                board.cell_development[idx] = 1;
+                if x < 200 {
+                    board.cells[idx].faction_id = 1;
+                    board.cells[idx].color_id = 1;
+                    if x < 10 {
+                        board.cells[idx].set_core(true);
+                    }
+                } else if x < 350 {
+                    board.cells[idx].faction_id = 2;
+                    board.cells[idx].color_id = 2;
+                    if x == 349 && y == 50 {
+                        board.cells[idx].set_core(true);
+                    }
+                } else {
+                    board.cells[idx].faction_id = 3;
+                    board.cells[idx].color_id = 3;
+                    if x == 352 && y == 50 {
+                        board.cells[idx].set_core(true);
+                    }
+                }
+            }
+        }
+        let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+        let season_id = state.current_season_id();
+        for (fid, name, pts, ap) in [
+            (1i64, "西国A", -100i64, 50i64),  // 開発費(100 AP)未満
+            (2i64, "東国B", 0i64, 500i64),
+            (3i64, "東国C", 0i64, 500i64),
+        ] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, points, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, ?, '2026')",
+            )
+            .bind(fid)
+            .bind(season_id)
+            .bind(name)
+            .bind(fid)
+            .bind(fid)
+            .bind(pts)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', ?, ?, 1, '2026')",
+            )
+            .bind(fid)
+            .bind(format!("u{}", fid))
+            .bind(ap)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at, joined_tick, joined_gen)
+                 VALUES (?, ?, 0, '2026', 0, 0)",
+            )
+            .bind(fid)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+        {
+            let mut db = state.pool.acquire().await.unwrap();
+            crate::db::wars::declare(&mut db, season_id, 2, 3, "2026")
+                .await
+                .unwrap();
+        }
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Tactical,
+                seed: 5,
+                step_budget_ms: 1000,
+                ..Default::default()
+            },
+        );
+        let report = run_step(&state).await.expect("step should succeed");
+        let u1_ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(u1_ap, 50, "AP 不足の勢力 1 は開発を実行できない");
+        {
+            let board = state.board.read();
+            for y in 0..h {
+                for x in 0..10 {
+                    assert_eq!(board.development_at(x, y), 1, "勢力 1 の中核は開発されない");
+                }
+            }
+        }
+        assert!(
+            report.tactical_actions >= 1,
+            "西側の開発不能中核で候補枠を埋めず、東側の戦術が実行されるべき"
+        );
+        assert!(
+            report.tactics.core_defenses >= 1,
+            "東側の前線防衛が実行されるべき"
+        );
     }
 }

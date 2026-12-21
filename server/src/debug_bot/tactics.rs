@@ -75,8 +75,11 @@ pub(crate) struct TacticalCollectionStats {
 /// 戦術候補収集に渡す経済情報（`None` の場合は中核開発候補を生成しない）
 pub(crate) struct TacticalEconomyContext<'a> {
     pub(crate) max_development: u8,
+    pub(crate) cost_cfg: &'a crate::board::CostConfig,
     pub(crate) economy_by_fid: &'a HashMap<u16, FactionEconomySnapshot>,
     pub(crate) faction_points: &'a HashMap<u16, i64>,
+    /// 勢力ごとのメンバー最大保有 AP（`None` の場合は開発費の事前足切りを行わないテスト互換用）
+    pub(crate) max_actor_ap_by_fid: Option<&'a HashMap<u16, i64>>,
 }
 
 /// 1 パス O(W*H) 以内で戦術候補セルを抽出し、期限・件数上限を守って局所スコア順に返す。
@@ -150,18 +153,20 @@ pub(crate) fn collect_tactical_candidates_with_economy(
         }
     }
 
-    let mut candidates: Vec<TacticalCandidate> = Vec::with_capacity(max_candidates.min(256));
+    let max_dev_candidates = max_candidates.div_ceil(4).max(1);
+    let mut combat_candidates: Vec<TacticalCandidate> = Vec::with_capacity(max_candidates.min(256));
+    let mut dev_candidates: Vec<TacticalCandidate> = Vec::with_capacity(max_dev_candidates.min(64));
     let row_start = rng.gen_range(h);
 
     'scan: for row_step in 0..h {
-        if Instant::now() >= deadline || candidates.len() >= max_candidates {
+        if Instant::now() >= deadline || combat_candidates.len() >= max_candidates {
             stats.truncated = true;
             break 'scan;
         }
         let y = (row_start + row_step) % h;
         let row_off = y * w;
         for x in 0..w {
-            if (x & 255) == 0 && (Instant::now() >= deadline || candidates.len() >= max_candidates) {
+            if (x & 255) == 0 && (Instant::now() >= deadline || combat_candidates.len() >= max_candidates) {
                 stats.truncated = true;
                 break 'scan;
             }
@@ -214,7 +219,7 @@ pub(crate) fn collect_tactical_candidates_with_economy(
                         .copied()
                         .unwrap_or(BotPersonality::Expansionist);
                     let bonus = if p == BotPersonality::Expansionist { 40 } else { 0 };
-                    candidates.push(TacticalCandidate {
+                    combat_candidates.push(TacticalCandidate {
                         fid,
                         x,
                         y,
@@ -236,7 +241,7 @@ pub(crate) fn collect_tactical_candidates_with_economy(
                     .copied()
                     .unwrap_or(BotPersonality::Expansionist);
                 let bonus = if p == BotPersonality::Defensive { 80 } else { 0 };
-                candidates.push(TacticalCandidate {
+                combat_candidates.push(TacticalCandidate {
                     fid: target_fid,
                     x,
                     y,
@@ -251,42 +256,60 @@ pub(crate) fn collect_tactical_candidates_with_economy(
                 if let Some(econ_ctx) = economy_ctx {
                     let cur_dev = board.development_at(x, y);
                     if cur_dev > 0 && cur_dev < econ_ctx.max_development {
-                        let pts = econ_ctx.faction_points.get(&target_fid).copied().unwrap_or(0);
-                        let net = econ_ctx
-                            .economy_by_fid
-                            .get(&target_fid)
-                            .map_or(0, |s| s.net);
-                        let is_deficit = pts < 0 || net < 0;
-                        let is_at_war = active_wars.iter().any(|&(a, b)| {
-                            let tf = i64::from(target_fid);
-                            a == tf || b == tf
-                        });
-                        let p = personalities
-                            .get(&i64::from(target_fid))
-                            .copied()
-                            .unwrap_or(BotPersonality::Expansionist);
-                        let base_score = if is_deficit {
-                            760
-                        } else if !is_at_war {
-                            480 + if p == BotPersonality::Expansionist { 60 } else { 0 }
-                        } else {
-                            360
-                        };
-                        let dev_efficiency_bonus = match cur_dev {
-                            1 => 80,
-                            2 => 40,
-                            3 => 10,
-                            _ => -20,
-                        };
-                        let threat_penalty = if adj_active_enemy { -250 } else { 0 };
-                        candidates.push(TacticalCandidate {
-                            fid: target_fid,
-                            x,
-                            y,
-                            target_fid,
-                            score: base_score + dev_efficiency_bonus + threat_penalty,
-                            reason: TacticalReason::CoreDevelop,
-                        });
+                        let dev_cost = i64::from(econ_ctx.cost_cfg.develop_ap_cost(cur_dev));
+                        let can_afford = dev_cost > 0
+                            && econ_ctx
+                                .max_actor_ap_by_fid
+                                .is_none_or(|m| m.get(&target_fid).copied().unwrap_or(0) >= dev_cost);
+                        if can_afford {
+                            let pts = econ_ctx.faction_points.get(&target_fid).copied().unwrap_or(0);
+                            let net = econ_ctx
+                                .economy_by_fid
+                                .get(&target_fid)
+                                .map_or(0, |s| s.net);
+                            let is_deficit = pts < 0 || net < 0;
+                            let is_at_war = active_wars.iter().any(|&(a, b)| {
+                                let tf = i64::from(target_fid);
+                                a == tf || b == tf
+                            });
+                            let p = personalities
+                                .get(&i64::from(target_fid))
+                                .copied()
+                                .unwrap_or(BotPersonality::Expansionist);
+                            let base_score = if is_deficit {
+                                760
+                            } else if !is_at_war {
+                                480 + if p == BotPersonality::Expansionist { 60 } else { 0 }
+                            } else {
+                                360
+                            };
+                            let dev_efficiency_bonus = match cur_dev {
+                                1 => 80,
+                                2 => 40,
+                                3 => 10,
+                                _ => -20,
+                            };
+                            let threat_penalty = if adj_active_enemy { -250 } else { 0 };
+                            let cand = TacticalCandidate {
+                                fid: target_fid,
+                                x,
+                                y,
+                                target_fid,
+                                score: base_score + dev_efficiency_bonus + threat_penalty,
+                                reason: TacticalReason::CoreDevelop,
+                            };
+                            if dev_candidates.len() < max_dev_candidates {
+                                dev_candidates.push(cand);
+                            } else if let Some((min_idx, min_cand)) = dev_candidates
+                                .iter()
+                                .enumerate()
+                                .min_by_key(|(_, c)| c.score)
+                            {
+                                if cand.score > min_cand.score {
+                                    dev_candidates[min_idx] = cand;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -326,7 +349,7 @@ pub(crate) fn collect_tactical_candidates_with_economy(
                         .copied()
                         .unwrap_or(BotPersonality::Expansionist);
                     let bonus = if p == BotPersonality::Defensive { 120 } else { 0 };
-                    candidates.push(TacticalCandidate {
+                    combat_candidates.push(TacticalCandidate {
                         fid: att_fid,
                         x,
                         y,
@@ -346,7 +369,7 @@ pub(crate) fn collect_tactical_candidates_with_economy(
                             .any(|&(nx, ny, ok)| ok && cores.contains(&(nx, ny)))
                     });
                 if threatens_subject_core {
-                    candidates.push(TacticalCandidate {
+                    combat_candidates.push(TacticalCandidate {
                         fid: att_fid,
                         x,
                         y,
@@ -359,7 +382,7 @@ pub(crate) fn collect_tactical_candidates_with_economy(
 
                 // 3. 中核スナイプ: 敵中核セルそのもの、または固定近傍（マンハッタン距離 <= 2）
                 if cell.is_core() {
-                    candidates.push(TacticalCandidate {
+                    combat_candidates.push(TacticalCandidate {
                         fid: att_fid,
                         x,
                         y,
@@ -379,7 +402,7 @@ pub(crate) fn collect_tactical_candidates_with_economy(
                     nc.is_land() && nc.faction_id == target_fid && nc.is_core()
                 });
                 if near_enemy_core {
-                    candidates.push(TacticalCandidate {
+                    combat_candidates.push(TacticalCandidate {
                         fid: att_fid,
                         x,
                         y,
@@ -392,7 +415,7 @@ pub(crate) fn collect_tactical_candidates_with_economy(
 
                 // 4. 敵沿岸・港湾奪取: 海に接する敵マス（渡海・海岸線の抑え）
                 if touches_sea {
-                    candidates.push(TacticalCandidate {
+                    combat_candidates.push(TacticalCandidate {
                         fid: att_fid,
                         x,
                         y,
@@ -407,7 +430,7 @@ pub(crate) fn collect_tactical_candidates_with_economy(
                 if att_adj_count >= 2 || same_as_target <= 2 {
                     let squeeze_score =
                         420 + (att_adj_count as i32) * 45 + (3 - same_as_target.min(3) as i32) * 35;
-                    candidates.push(TacticalCandidate {
+                    combat_candidates.push(TacticalCandidate {
                         fid: att_fid,
                         x,
                         y,
@@ -420,6 +443,8 @@ pub(crate) fn collect_tactical_candidates_with_economy(
         }
     }
 
+    let mut candidates = combat_candidates;
+    candidates.extend(dev_candidates);
     stats.collected_candidates = candidates.len();
     // 期限が残っている場合だけシャッフル＋整列する
     if Instant::now() < deadline && candidates.len() > 1 {
@@ -509,12 +534,20 @@ pub(crate) async fn run_tactical_step(
         return Ok(plan);
     }
 
+    // 勢力ごとのメンバー最大 AP を事前集計し、支払い不能な開発候補で候補枠を埋めないようにする
+    let max_actor_ap_by_fid: HashMap<u16, i64> = actors_by_fid
+        .iter()
+        .filter_map(|(&fid, actors)| actors.first().map(|&(_, ap)| (fid, ap)))
+        .collect();
+
     // 候補を read ロック下で上限・期限付き抽出（ロック時間を最小化）
     let max_candidates = config.max_tactical_actions_per_step.saturating_mul(8).clamp(32, 2000);
     let econ_ctx = TacticalEconomyContext {
         max_development: rules_cfg.max_development,
+        cost_cfg: &cost_cfg,
         economy_by_fid,
         faction_points,
+        max_actor_ap_by_fid: Some(&max_actor_ap_by_fid),
     };
     let (candidates, collect_stats) = {
         let board = state.board.read();
