@@ -477,9 +477,12 @@ function finalizeDirtyRectUpdate(
       msg.coreQuotaFactionIds !== undefined
         ? msg.coreQuotaFactionIds
         : msg.changedFactionIds;
+    const isProtectorateTabOpen =
+      params.modalRef.current === 'faction' && Boolean(params.protectorateTabOpenRef?.current);
     if (
       shouldRefreshFactionsForCoreSync(myFid, remaining, coreSyncChangedIds, trackedAllyIds) ||
-      params.modalRef.current === 'ranking'
+      params.modalRef.current === 'ranking' ||
+      isProtectorateTabOpen
     ) {
       params.scheduleListFactions();
     }

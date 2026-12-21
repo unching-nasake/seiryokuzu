@@ -50,6 +50,8 @@ export interface FactionModalProps {
   wsConnected?: boolean;
   timelapseMode?: boolean;
   initialTab?: FactionModalTab;
+  protectorateTabOpenRef?: { current: boolean };
+  onProtectorateTabOpen?: () => void;
   refreshSeq: number;
   maxNameLen?: number;
   initialCoreQuota: number;
@@ -96,6 +98,8 @@ export function FactionModal({
   wsConnected,
   timelapseMode = false,
   initialTab,
+  protectorateTabOpenRef,
+  onProtectorateTabOpen,
   refreshSeq,
   maxNameLen: configuredMaxNameLen,
   initialCoreQuota,
@@ -156,6 +160,21 @@ export function FactionModal({
   useEffect(() => {
     setConfirmDissolve(false);
   }, [myFactionId, factionTab, user?.id, user?.logout_id, isLeader]);
+
+  useEffect(() => {
+    const isOpen = !timelapseMode && factionTab === 'protectorate';
+    if (protectorateTabOpenRef) {
+      protectorateTabOpenRef.current = isOpen;
+    }
+    if (isOpen) {
+      onProtectorateTabOpen?.();
+    }
+    return () => {
+      if (protectorateTabOpenRef && isOpen) {
+        protectorateTabOpenRef.current = false;
+      }
+    };
+  }, [factionTab, timelapseMode, protectorateTabOpenRef, onProtectorateTabOpen]);
 
   useEffect(() => {
     setSecedeOpen(false);

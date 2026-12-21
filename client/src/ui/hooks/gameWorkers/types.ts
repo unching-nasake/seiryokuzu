@@ -123,6 +123,7 @@ export interface UseGameWorkersParams {
   pinnedFactionId: number;
   modal: string | null;
   modalRef: RefBox<string | null>;
+  protectorateTabOpenRef?: RefBox<boolean>;
   unmountedRef: RefBox<boolean>;
   seasonInitializedRef: RefBox<boolean>;
   userInitializedRef: RefBox<boolean>;
