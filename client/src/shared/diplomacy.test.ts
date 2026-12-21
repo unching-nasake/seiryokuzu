@@ -527,6 +527,29 @@ describe('protectorate diplomacy helpers', () => {
     expect(warning).toContain('宗主同盟');
   });
 
+  it('buildDeclareWarScope と warWarning が同一宗主国の保護国同士の対立で宗主国を除外する', () => {
+    const diplomacy = {
+      alliances: [{ id: 10, name: '宗主同盟', color_id: 3, members: [1, 3] }],
+      protectorates: [
+        { id: 1, suzerain_faction_id: 1, protectorate_faction_id: 2, created_at: '' },
+        { id: 2, suzerain_faction_id: 1, protectorate_faction_id: 5, created_at: '' },
+      ],
+      wars: [],
+      ceasefire_proposals: [],
+      truces: [],
+    };
+    const factions = new Map([
+      [1, { id: 1, name: '宗主国', color_id: 1, leader_user_id: 1, leader_name: 'u1', initial_core_used: 0, territory_count: 10, core_count: 1, member_count: 1 }],
+      [2, { id: 2, name: '保護国A', color_id: 2, leader_user_id: 2, leader_name: 'u2', initial_core_used: 0, territory_count: 10, core_count: 1, member_count: 1 }],
+      [5, { id: 5, name: '保護国B', color_id: 5, leader_user_id: 5, leader_name: 'u5', initial_core_used: 0, territory_count: 10, core_count: 1, member_count: 1 }],
+      [4, { id: 4, name: '第三国', color_id: 4, leader_user_id: 4, leader_name: 'u4', initial_core_used: 0, territory_count: 10, core_count: 1, member_count: 1 }],
+    ]);
+
+    expect(buildDeclareWarScope(diplomacy, 2, [5])).toEqual({ immediate: [5], waiting: [] });
+    expect(warWarning(diplomacy, 2, [5], factions)).toBe('');
+    expect(buildDeclareWarScope(diplomacy, 4, [5])).toEqual({ immediate: [1, 5], waiting: [] });
+  });
+
   it('hasJoinInvitation が防衛側の宗主国同盟国（未参戦）を任意参戦可能と判定する', () => {
     const campaign = {
       id: 50,

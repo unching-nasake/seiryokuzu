@@ -106,6 +106,10 @@ pub async fn preview_declare_opponents(
                 OR p.id IS NOT NULL)
            AND NOT EXISTS(SELECT 1 FROM diplomacy_wars w
                           WHERE w.season_id=?1 AND w.faction_a=min(?2,f.id) AND w.faction_b=max(?2,f.id))
+           AND NOT EXISTS(SELECT 1 FROM protectorates dp
+                          WHERE dp.season_id=?1
+                            AND ((dp.suzerain_faction_id=?2 AND dp.protectorate_faction_id=f.id)
+                              OR (dp.suzerain_faction_id=f.id AND dp.protectorate_faction_id=?2)))
          ORDER BY f.id",
     )
     .bind(season)
@@ -147,6 +151,10 @@ pub async fn preview_join_opponents(
                             AND t.remaining_ticks>0)
            AND NOT EXISTS(SELECT 1 FROM diplomacy_wars w
                           WHERE w.season_id=?2 AND w.faction_a=min(?3,d.fid) AND w.faction_b=max(?3,d.fid))
+           AND NOT EXISTS(SELECT 1 FROM protectorates dp
+                          WHERE dp.season_id=?2
+                            AND ((dp.suzerain_faction_id=?3 AND dp.protectorate_faction_id=d.fid)
+                              OR (dp.suzerain_faction_id=d.fid AND dp.protectorate_faction_id=?3)))
          ORDER BY d.fid",
     )
     .bind(war)
@@ -164,6 +172,10 @@ pub async fn preview_join_opponents(
          WHERE me.war_id=?1 AND me.fid=?3 AND c.season_id=?2
            AND d.joined=1 AND d.alive
            AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
+           AND NOT EXISTS(SELECT 1 FROM protectorates dp
+                          WHERE dp.season_id=?2
+                            AND ((dp.suzerain_faction_id=?3 AND dp.protectorate_faction_id=d.fid)
+                              OR (dp.suzerain_faction_id=d.fid AND dp.protectorate_faction_id=?3)))
          ORDER BY d.fid",
     )
     .bind(war)
@@ -215,34 +227,50 @@ pub async fn declare_at_tick(
     .fetch_optional(&mut *db)
     .await?;
     if let Some((prot_rel_id, suzerain_fid)) = suzerain_info {
-        sqlx::query(
-            "INSERT OR IGNORE INTO war_members(war_id,fid,name,seat,attacking,joined,protectorate_id)
-             SELECT ?1, f.id, f.name, m.id, 0, 1, ?2
-             FROM factions f
-             LEFT JOIN alliance_members m ON m.season_id=f.season_id AND m.faction_id=f.id
-             WHERE f.season_id=?3 AND f.id=?4",
+        // 攻撃側と宗主国に直接の保護関係がある場合（同一宗主国の保護国同士の対立等）、宗主国は自保護国と交戦しない。
+        let direct_with_attacker: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM protectorates
+                WHERE season_id=?1
+                  AND ((suzerain_faction_id=?2 AND protectorate_faction_id=?3)
+                    OR (suzerain_faction_id=?3 AND protectorate_faction_id=?2))
+            )",
         )
-        .bind(war)
-        .bind(prot_rel_id)
         .bind(season)
+        .bind(attacker)
         .bind(suzerain_fid)
-        .execute(&mut *db)
+        .fetch_one(&mut *db)
         .await?;
-        // 宗主国の同盟国（宗主国自身を除く）を防衛側の未参戦メンバー（任意参戦可）として登録
-        sqlx::query(
-            "INSERT OR IGNORE INTO war_members(war_id,fid,name,seat,attacking,joined,protectorate_id)
-             SELECT ?1, f.id, f.name, m.id, 0, 0, NULL
-             FROM factions f
-             JOIN alliance_members m ON m.season_id=f.season_id AND m.faction_id=f.id
-             WHERE f.season_id=?2
-               AND f.id != ?3
-               AND m.alliance_id = (SELECT alliance_id FROM alliance_members WHERE season_id=?2 AND faction_id=?3)",
-        )
-        .bind(war)
-        .bind(season)
-        .bind(suzerain_fid)
-        .execute(&mut *db)
-        .await?;
+        if !direct_with_attacker {
+            sqlx::query(
+                "INSERT OR IGNORE INTO war_members(war_id,fid,name,seat,attacking,joined,protectorate_id)
+                 SELECT ?1, f.id, f.name, m.id, 0, 1, ?2
+                 FROM factions f
+                 LEFT JOIN alliance_members m ON m.season_id=f.season_id AND m.faction_id=f.id
+                 WHERE f.season_id=?3 AND f.id=?4",
+            )
+            .bind(war)
+            .bind(prot_rel_id)
+            .bind(season)
+            .bind(suzerain_fid)
+            .execute(&mut *db)
+            .await?;
+            // 宗主国の同盟国（宗主国自身を除く）を防衛側の未参戦メンバー（任意参戦可）として登録
+            sqlx::query(
+                "INSERT OR IGNORE INTO war_members(war_id,fid,name,seat,attacking,joined,protectorate_id)
+                 SELECT ?1, f.id, f.name, m.id, 0, 0, NULL
+                 FROM factions f
+                 JOIN alliance_members m ON m.season_id=f.season_id AND m.faction_id=f.id
+                 WHERE f.season_id=?2
+                   AND f.id != ?3
+                   AND m.alliance_id = (SELECT alliance_id FROM alliance_members WHERE season_id=?2 AND faction_id=?3)",
+            )
+            .bind(war)
+            .bind(season)
+            .bind(suzerain_fid)
+            .execute(&mut *db)
+            .await?;
+        }
     }
     let joined_count = join(db, war, attacker, now).await?;
     let (attack_name, defense_name): (Option<String>, Option<String>) = sqlx::query_as(
@@ -443,6 +471,12 @@ async fn join(
                SELECT 1 FROM diplomacy_truces t
                WHERE t.season_id=c.season_id AND t.faction_a=min(?2,d.fid) AND t.faction_b=max(?2,d.fid)
            )
+           AND NOT EXISTS(
+               SELECT 1 FROM protectorates dp
+               WHERE dp.season_id=c.season_id
+                 AND ((dp.suzerain_faction_id=?2 AND dp.protectorate_faction_id=d.fid)
+                   OR (dp.suzerain_faction_id=d.fid AND dp.protectorate_faction_id=?2))
+           )
          ON CONFLICT(season_id,faction_a,faction_b) DO NOTHING",
     )
     .bind(war)
@@ -463,7 +497,13 @@ async fn join(
              JOIN diplomacy_truces t ON t.season_id=c.season_id
                AND t.faction_a=min(?2,d.fid) AND t.faction_b=max(?2,d.fid)
              WHERE d.war_id=?1 AND d.attacking!=?3 AND d.joined=1 AND d.alive
-               AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)",
+               AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
+               AND NOT EXISTS(
+                   SELECT 1 FROM protectorates dp
+                   WHERE dp.season_id=c.season_id
+                     AND ((dp.suzerain_faction_id=?2 AND dp.protectorate_faction_id=d.fid)
+                       OR (dp.suzerain_faction_id=d.fid AND dp.protectorate_faction_id=?2))
+               )",
         )
         .bind(war)
         .bind(joiner)
@@ -522,6 +562,9 @@ pub async fn resume_at_tick(
               AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
               AND x.fid=?4 AND x.alive AND x.joined
               AND NOT EXISTS(SELECT 1 FROM alliance_members WHERE alliance_id=d.alliance_id AND faction_id=x.fid)
+              AND NOT EXISTS(SELECT 1 FROM protectorates dp WHERE dp.season_id=?1
+                AND ((dp.suzerain_faction_id=?2 AND dp.protectorate_faction_id=?3)
+                  OR (dp.suzerain_faction_id=?3 AND dp.protectorate_faction_id=?2)))
               AND EXISTS(SELECT 1 FROM diplomacy_wars WHERE war_id=?6 AND attacker_faction_id=x.fid))")
           .bind(season).bind(a).bind(b).bind(attacker).bind(&now).bind(war).execute(&mut *db).await?.rows_affected();
         if n > 0 {

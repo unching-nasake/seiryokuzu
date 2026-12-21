@@ -588,14 +588,14 @@ export function buildDeclareWarScope(
     const alliance = d.alliances?.find(a => a.members.includes(target));
     if (alliance && !alliance.members.includes(fid)) {
       for (const m of alliance.members) {
-        if (atWar.has(m)) continue;
+        if (atWar.has(m) || isProtectorateRelation(d, fid, m)) continue;
         if (inTruce.has(m)) waiting.add(m);
         else immediate.add(m);
       }
     } else {
       immediate.add(target);
       const suzerain = getSuzerainId(d, target);
-      if (suzerain && suzerain !== fid && !atWar.has(suzerain)) {
+      if (suzerain && suzerain !== fid && !atWar.has(suzerain) && !isProtectorateRelation(d, fid, suzerain)) {
         if (inTruce.has(suzerain)) waiting.add(suzerain);
         else immediate.add(suzerain);
       }
@@ -629,7 +629,7 @@ export function warWarning(d: DiplomacyState, fid: number, targets: number[], fa
   }
   for (const targetId of ids) {
     const suzerainId = getSuzerainId(d, targetId);
-    if (!suzerainId || suzerainId === fid) continue;
+    if (!suzerainId || suzerainId === fid || isProtectorateRelation(d, fid, suzerainId)) continue;
     const tName = factions.get(targetId)?.name ?? '#' + targetId;
     const sName = factions.get(suzerainId)?.name ?? '#' + suzerainId;
     if (atWar.has(suzerainId)) {
