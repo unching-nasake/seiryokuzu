@@ -1,16 +1,19 @@
 import { useMemo, useState } from 'preact/hooks';
 import {
   PALETTE_HEX,
+  TimelapseAllianceSnapshotEntry,
   TimelapseDiplomacySnapshot,
   TimelapseEvent,
   TimelapseFactionMeta,
   TimelapseWarSnapshotEntry,
 } from '../shared/protocol';
 import {
+  buildTimelapseAllianceLeaderboardRows,
   buildTimelapseLeaderboardRows,
   formatTimelapseEventSummary,
   resolveTimelapseFactionColorId,
   resolveTimelapseFactionName,
+  TimelapseLeaderboardScope,
   TimelapseLeaderboardState,
 } from '../shared/timelapse';
 
@@ -27,12 +30,15 @@ export interface TimelapseLeaderboardProps {
   onClose?: () => void;
   diplomacySnapshot?: TimelapseDiplomacySnapshot | null;
   hasDiplomacyData?: boolean;
+  alliances?: readonly TimelapseAllianceSnapshotEntry[] | null;
+  prevAlliances?: readonly TimelapseAllianceSnapshotEntry[] | null;
+  hasAllianceData?: boolean;
   frameEvents?: readonly TimelapseEvent[];
   cumulativeEvents?: readonly TimelapseEvent[];
   onSeekToEvent?: (eventId: number) => void;
 }
 
-/** タイムラプス再生中に画面右上へ半透明表示する勢力ランキング・情勢・出来事オーバーレイ */
+/** タイムラプス再生中に画面右上へ半透明表示する勢力・同盟ランキング・情勢・出来事オーバーレイ */
 export function TimelapseLeaderboard({
   state,
   displayedFrameId,
@@ -41,19 +47,33 @@ export function TimelapseLeaderboard({
   onClose,
   diplomacySnapshot = null,
   hasDiplomacyData = false,
+  alliances: alliancesProp,
+  prevAlliances = null,
+  hasAllianceData = false,
   frameEvents = [],
   cumulativeEvents = [],
   onSeekToEvent,
 }: TimelapseLeaderboardProps) {
   const [showAll, setShowAll] = useState(false);
   const [activeTab, setActiveTab] = useState<LeaderboardTab>('ranking');
+  const [rankingScope, setRankingScope] = useState<TimelapseLeaderboardScope>('faction');
   const [eventFilter, setEventFilter] = useState<EventFilter>('all');
 
   // 初回の展開失敗時や再表示直後に、未集計の数値や別フレームの順位を出さない。
   const visible = state?.frameId === displayedFrameId ? state : null;
-  const rows = useMemo(
+
+  const wars = diplomacySnapshot?.wars ?? [];
+  const campaigns = diplomacySnapshot?.campaigns ?? [];
+  const truces = diplomacySnapshot?.truces ?? [];
+  const diplomacyAlliances = diplomacySnapshot?.alliances ?? [];
+  const rankingAlliances =
+    alliancesProp === undefined ? (diplomacySnapshot?.alliances ?? null) : alliancesProp;
+  const showScopeToggle = hasAllianceData || (rankingAlliances?.length ?? 0) > 0;
+  const effectiveScope: TimelapseLeaderboardScope = showScopeToggle ? rankingScope : 'faction';
+
+  const factionRows = useMemo(
     () =>
-      visible
+      visible && effectiveScope === 'faction'
         ? buildTimelapseLeaderboardRows(
             visible.current,
             visible.prev,
@@ -62,15 +82,26 @@ export function TimelapseLeaderboard({
             showAll ? undefined : DEFAULT_VISIBLE_LIMIT
           )
         : [],
-    [visible, factionMap, showAll]
+    [visible, effectiveScope, factionMap, showAll]
+  );
+
+  const allianceLeaderboard = useMemo(
+    () =>
+      visible && effectiveScope === 'alliance'
+        ? buildTimelapseAllianceLeaderboardRows(
+            visible.current,
+            visible.prev,
+            factionMap,
+            visible.frameId,
+            rankingAlliances,
+            prevAlliances,
+            showAll ? undefined : DEFAULT_VISIBLE_LIMIT
+          )
+        : { rows: [], totalAllianceCount: 0, totalSoloFactionCount: 0, totalRowCount: 0 },
+    [visible, effectiveScope, factionMap, rankingAlliances, prevAlliances, showAll]
   );
 
   const effectiveTab: LeaderboardTab = hasDiplomacyData ? activeTab : 'ranking';
-
-  const wars = diplomacySnapshot?.wars ?? [];
-  const campaigns = diplomacySnapshot?.campaigns ?? [];
-  const truces = diplomacySnapshot?.truces ?? [];
-  const alliances = diplomacySnapshot?.alliances ?? [];
 
   const atWarSet = useMemo(() => {
     const s = new Set<number>();
@@ -83,13 +114,13 @@ export function TimelapseLeaderboard({
 
   const allianceByFaction = useMemo(() => {
     const m = new Map<number, { name: string; colorId: number }>();
-    for (const al of alliances) {
+    for (const al of diplomacyAlliances) {
       for (const fid of al.members) {
         m.set(fid, { name: al.name, colorId: al.color_id });
       }
     }
     return m;
-  }, [alliances]);
+  }, [diplomacyAlliances]);
 
   const frameEventIdSet = useMemo(() => new Set(frameEvents.map((e) => e.id)), [frameEvents]);
 
@@ -181,7 +212,9 @@ export function TimelapseLeaderboard({
         <div class="tl-lb-title-group">
           <span class="tl-lb-title">
             {effectiveTab === 'ranking'
-              ? '勢力ランキング'
+              ? effectiveScope === 'alliance'
+                ? '同盟ランキング'
+                : '勢力ランキング'
               : effectiveTab === 'diplomacy'
                 ? '戦争・情勢'
                 : '出来事'}
@@ -235,16 +268,97 @@ export function TimelapseLeaderboard({
 
       {effectiveTab === 'ranking' && (
         <>
-          {rows.length === 0 ? (
-            <div class="tl-lb-empty">領土を持つ勢力がありません</div>
+          {showScopeToggle && (
+            <div class="tl-lb-scope" role="group" aria-label="ランキング集計単位">
+              <button
+                type="button"
+                aria-pressed={effectiveScope === 'faction'}
+                class={`tl-lb-scope-btn ${effectiveScope === 'faction' ? 'is-active' : ''}`}
+                onClick={() => setRankingScope('faction')}
+              >
+                勢力
+              </button>
+              <button
+                type="button"
+                aria-pressed={effectiveScope === 'alliance'}
+                class={`tl-lb-scope-btn ${effectiveScope === 'alliance' ? 'is-active' : ''}`}
+                onClick={() => setRankingScope('alliance')}
+              >
+                同盟
+              </button>
+            </div>
+          )}
+
+          {effectiveScope === 'faction' ? (
+            factionRows.length === 0 ? (
+              <div class="tl-lb-empty">領土を持つ勢力がありません</div>
+            ) : (
+              <ol class="tl-lb-list">
+                {factionRows.map((row) => {
+                  const color = PALETTE_HEX[row.colorId] ?? '#94a3b8';
+                  const inWar = hasDiplomacyData && atWarSet.has(row.factionId);
+                  const ally = hasDiplomacyData ? allianceByFaction.get(row.factionId) : undefined;
+                  return (
+                    <li key={row.factionId} class="tl-lb-row">
+                      <div
+                        class="tl-lb-bar"
+                        style={{ width: `${Math.max(2, row.leaderRatioPct)}%`, background: color }}
+                      />
+                      <span class="tl-lb-rank">{row.rank}</span>
+                      <span class="tl-lb-rank-move" aria-hidden="true">
+                        {row.isNew ? (
+                          <span class="tl-lb-rank-new">NEW</span>
+                        ) : row.rankDelta !== null && row.rankDelta > 0 ? (
+                          <span class="tl-lb-rank-up">▲{row.rankDelta}</span>
+                        ) : row.rankDelta !== null && row.rankDelta < 0 ? (
+                          <span class="tl-lb-rank-down">▼{Math.abs(row.rankDelta)}</span>
+                        ) : null}
+                      </span>
+                      <span class="tl-lb-dot" style={{ background: color }} />
+                      <span
+                        class="tl-lb-name"
+                        title={`${row.name} (${row.sharePct.toFixed(1)}%)${ally ? ` · 同盟: ${ally.name}` : ''}${inWar ? ' · 交戦中' : ''}`}
+                      >
+                        {ally && (
+                          <span
+                            class="tl-lb-ally-dot"
+                            style={{ background: PALETTE_HEX[ally.colorId] ?? '#38bdf8' }}
+                            title={`同盟: ${ally.name}`}
+                          />
+                        )}
+                        {row.name}
+                        {inWar && (
+                          <span class="tl-lb-war-badge" title="交戦中" aria-label="交戦中">
+                            ⚔
+                          </span>
+                        )}
+                      </span>
+                      <span class="tl-lb-count">{row.territoryCount.toLocaleString()}</span>
+                      <span class="tl-lb-delta">
+                        {row.deltaCells !== null && row.deltaCells !== 0 ? (
+                          <span class={row.deltaCells > 0 ? 'tl-lb-delta-up' : 'tl-lb-delta-down'}>
+                            {row.deltaCells > 0 ? `+${row.deltaCells}` : `${row.deltaCells}`}
+                          </span>
+                        ) : null}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ol>
+            )
+          ) : allianceLeaderboard.rows.length === 0 ? (
+            <div class="tl-lb-empty">領土を持つ同盟・勢力がありません</div>
           ) : (
             <ol class="tl-lb-list">
-              {rows.map((row) => {
+              {allianceLeaderboard.rows.map((row) => {
                 const color = PALETTE_HEX[row.colorId] ?? '#94a3b8';
-                const inWar = hasDiplomacyData && atWarSet.has(row.factionId);
-                const ally = hasDiplomacyData ? allianceByFaction.get(row.factionId) : undefined;
+                const inWar =
+                  hasDiplomacyData && row.memberIds.some((fid) => atWarSet.has(fid));
+                const memberNames = row.isAlliance
+                  ? row.memberIds.map((fid) => getFactionName(fid)).join('・')
+                  : '';
                 return (
-                  <li key={row.factionId} class="tl-lb-row">
+                  <li key={row.key} class="tl-lb-row">
                     <div
                       class="tl-lb-bar"
                       style={{ width: `${Math.max(2, row.leaderRatioPct)}%`, background: color }}
@@ -259,19 +373,24 @@ export function TimelapseLeaderboard({
                         <span class="tl-lb-rank-down">▼{Math.abs(row.rankDelta)}</span>
                       ) : null}
                     </span>
-                    <span class="tl-lb-dot" style={{ background: color }} />
+                    <span
+                      class={`tl-lb-dot ${row.isAlliance ? 'is-alliance' : ''}`}
+                      style={{ background: color }}
+                    />
                     <span
                       class="tl-lb-name"
-                      title={`${row.name} (${row.sharePct.toFixed(1)}%)${ally ? ` · 同盟: ${ally.name}` : ''}${inWar ? ' · 交戦中' : ''}`}
+                      title={
+                        row.isAlliance
+                          ? `${row.name} (${row.sharePct.toFixed(1)}%) · ${row.memberCount}勢力: ${memberNames}${inWar ? ' · 交戦中' : ''}`
+                          : `${row.name} (${row.sharePct.toFixed(1)}%)${inWar ? ' · 交戦中' : ''}`
+                      }
                     >
-                      {ally && (
-                        <span
-                          class="tl-lb-ally-dot"
-                          style={{ background: PALETTE_HEX[ally.colorId] ?? '#38bdf8' }}
-                          title={`同盟: ${ally.name}`}
-                        />
-                      )}
                       {row.name}
+                      {row.isAlliance && (
+                        <span class="tl-lb-member-count" title={`加盟 ${row.memberCount}勢力`}>
+                          {row.memberCount}
+                        </span>
+                      )}
                       {inWar && (
                         <span class="tl-lb-war-badge" title="交戦中" aria-label="交戦中">
                           ⚔
@@ -292,20 +411,35 @@ export function TimelapseLeaderboard({
             </ol>
           )}
 
-          <div class="tl-lb-footer">
-            <span class="tl-lb-summary">
-              {totalFactions}勢力 · 支配 {occupiedPct}%
-            </span>
-            {totalFactions > DEFAULT_VISIBLE_LIMIT && (
-              <button
-                type="button"
-                class="tl-lb-toggle-all"
-                onClick={() => setShowAll((v) => !v)}
-              >
-                {showAll ? `上位${DEFAULT_VISIBLE_LIMIT}件` : `全${totalFactions}件`}
-              </button>
-            )}
-          </div>
+          {(() => {
+            const totalRows =
+              effectiveScope === 'alliance' ? allianceLeaderboard.totalRowCount : totalFactions;
+            const summaryLabel =
+              effectiveScope === 'alliance'
+                ? allianceLeaderboard.totalAllianceCount > 0 &&
+                  allianceLeaderboard.totalSoloFactionCount > 0
+                  ? `${allianceLeaderboard.totalAllianceCount}同盟・${allianceLeaderboard.totalSoloFactionCount}単独`
+                  : allianceLeaderboard.totalAllianceCount > 0
+                    ? `${allianceLeaderboard.totalAllianceCount}同盟`
+                    : `${allianceLeaderboard.totalSoloFactionCount}勢力`
+                : `${totalFactions}勢力`;
+            return (
+              <div class="tl-lb-footer">
+                <span class="tl-lb-summary">
+                  {summaryLabel} · 支配 {occupiedPct}%
+                </span>
+                {totalRows > DEFAULT_VISIBLE_LIMIT && (
+                  <button
+                    type="button"
+                    class="tl-lb-toggle-all"
+                    onClick={() => setShowAll((v) => !v)}
+                  >
+                    {showAll ? `上位${DEFAULT_VISIBLE_LIMIT}件` : `全${totalRows}件`}
+                  </button>
+                )}
+              </div>
+            );
+          })()}
         </>
       )}
 
@@ -334,12 +468,12 @@ export function TimelapseLeaderboard({
           </section>
 
           <section class="tl-dip-section">
-            <div class="tl-dip-section-title">同盟 ({alliances.length})</div>
-            {alliances.length === 0 ? (
+            <div class="tl-dip-section-title">同盟 ({diplomacyAlliances.length})</div>
+            {diplomacyAlliances.length === 0 ? (
               <div class="tl-dip-empty">同盟はありません</div>
             ) : (
               <div class="tl-dip-list">
-                {alliances.map((al) => (
+                {diplomacyAlliances.map((al) => (
                   <div key={al.id} class="tl-alliance-item">
                     <div class="tl-alliance-head">
                       <span
