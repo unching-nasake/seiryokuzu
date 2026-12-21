@@ -104,6 +104,8 @@ export function useAbandonController({
   const [abandonPreviewOpen, setAbandonPreviewOpen] = useState(false);
   const [abandonPreviewChangedNotice, setAbandonPreviewChangedNotice] = useState<string | null>(null);
   const previewReqGenRef = useRef(0);
+  const opSeqRef = useRef(0);
+  const activeOpIdRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -111,6 +113,8 @@ export function useAbandonController({
     return () => {
       mountedRef.current = false;
       previewReqGenRef.current += 1;
+      activeOpIdRef.current = 0;
+      abandonBusyRef.current = false;
     };
   }, []);
 
@@ -129,6 +133,7 @@ export function useAbandonController({
   );
 
   const clearAbandonSelection = useCallback(() => {
+    previewReqGenRef.current += 1;
     abandonEditEpochRef.current += 1;
     abandonRectDragRef.current = null;
     abandonCellStrokeRef.current = null;
@@ -140,6 +145,8 @@ export function useAbandonController({
 
   const resetAbandonState = useCallback(() => {
     previewReqGenRef.current += 1;
+    activeOpIdRef.current = 0;
+    abandonBusyRef.current = false;
     abandonEditEpochRef.current += 1;
     abandonRectDragRef.current = null;
     abandonCellStrokeRef.current = null;
@@ -147,6 +154,7 @@ export function useAbandonController({
     abandonSelectedSpansRef.current = [];
     abandonEditActiveRef.current = false;
     setAbandonEditActive(false);
+    setAbandonBusy(false);
     setAbandonSpacePan(false);
     abandonSpacePanRef.current = false;
     setAbandonSelectedCount(0);
@@ -240,6 +248,8 @@ export function useAbandonController({
       return;
     }
     const gen = ++previewReqGenRef.current;
+    const opId = ++opSeqRef.current;
+    activeOpIdRef.current = opId;
     abandonBusyRef.current = true;
     setAbandonBusy(true);
     try {
@@ -252,7 +262,8 @@ export function useAbandonController({
       if (!mountedRef.current || gen !== previewReqGenRef.current) return;
       addToast((err as Error).message || '放棄見積もりの取得に失敗しました', 'error');
     } finally {
-      if (gen === previewReqGenRef.current) {
+      if (opId === activeOpIdRef.current) {
+        activeOpIdRef.current = 0;
         abandonBusyRef.current = false;
         if (mountedRef.current) setAbandonBusy(false);
       }
@@ -267,6 +278,8 @@ export function useAbandonController({
     if (!preview || spans.length === 0 || preview.abandonable_count <= 0) return;
 
     const gen = ++previewReqGenRef.current;
+    const opId = ++opSeqRef.current;
+    activeOpIdRef.current = opId;
     abandonBusyRef.current = true;
     setAbandonBusy(true);
     try {
@@ -295,13 +308,15 @@ export function useAbandonController({
           await forceRefreshMetadataRef.current().catch(() => {});
           return;
         } catch (previewErr) {
+          if (!mountedRef.current || gen !== previewReqGenRef.current) return;
           addToast((previewErr as Error).message || (err as Error).message, 'error');
           return;
         }
       }
       addToast((err as Error).message || '占領地の放棄に失敗しました', 'error');
     } finally {
-      if (gen === previewReqGenRef.current) {
+      if (opId === activeOpIdRef.current) {
+        activeOpIdRef.current = 0;
         abandonBusyRef.current = false;
         if (mountedRef.current) setAbandonBusy(false);
       }
