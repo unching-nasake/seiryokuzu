@@ -386,6 +386,7 @@ async fn change(
         String,
         crate::db::wars::DeclarationRecipients,
         bool,
+        Vec<i64>,
     )> = None;
 
     let summary: String = match action {
@@ -828,6 +829,17 @@ async fn change(
                 .await
                 .map_err(db_err)?
                 .unwrap_or(0);
+                let broken_prot_fids: Vec<i64> = sqlx::query_scalar(
+                    "SELECT id FROM factions
+                     WHERE season_id = ? AND id IN (?, ?) AND protection_remaining_ticks > 0
+                     ORDER BY id",
+                )
+                .bind(season)
+                .bind(protectorate)
+                .bind(suzerain)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db_err)?;
                 sqlx::query(
                     "UPDATE factions SET protection_remaining_ticks = 0
                      WHERE season_id = ? AND id IN (?, ?) AND protection_remaining_ticks > 0",
@@ -922,6 +934,7 @@ async fn change(
                     target_name.clone(),
                     war_recipients,
                     my_prot_ticks > 0,
+                    broken_prot_fids,
                 ));
                 format!(
                     "保護国「{my_name}」が宗主国「{target_name}」からの保護を解除し、独立戦争を宣言した"
@@ -1001,7 +1014,9 @@ async fn change(
         );
     }
 
-    if let Some((suzerain_fid, suzerain_name, war_recipients, prot_broken)) = independence_war_ctx {
+    if let Some((suzerain_fid, suzerain_name, war_recipients, prot_broken, broken_prot_fids)) =
+        independence_war_ctx
+    {
         let war_event = encode_event_json(
             &json!({
                 "type": "war_declared",
@@ -1012,6 +1027,7 @@ async fn change(
                 "defender_faction_id": suzerain_fid,
                 "defender_name": suzerain_name,
                 "attacker_protection_broken": prot_broken,
+                "protection_broken_faction_ids": broken_prot_fids,
                 "by_user": role.username,
                 "actor_user_id": uid,
                 "from_independence": true,

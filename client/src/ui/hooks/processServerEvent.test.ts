@@ -276,6 +276,37 @@ describe('processServerEvent', () => {
     expect(deps.scheduleJitteredDiplomacyRefresh).not.toHaveBeenCalled();
   });
 
+  it('独立戦争の war_declared で旧宗主国だけ保護が解除された場合も第三国の勢力一覧を即時更新し無関係勢力は維持する', () => {
+    const deps = createMockDeps();
+    deps.stateRef.current.user = { ...deps.stateRef.current.user!, faction_id: 99 };
+    deps.stateRef.current.factions = [
+      { id: 1, name: '旧保護国', color_id: 1, leader_user_id: 1, leader_name: 'u1', initial_core_used: 0, territory_count: 5, core_count: 1, member_count: 1, protection_remaining_ticks: 0 },
+      { id: 2, name: '旧宗主国', color_id: 2, leader_user_id: 2, leader_name: 'u2', initial_core_used: 0, territory_count: 10, core_count: 1, member_count: 1, protection_remaining_ticks: 5 },
+      { id: 3, name: '無関係国', color_id: 3, leader_user_id: 3, leader_name: 'u3', initial_core_used: 0, territory_count: 4, core_count: 1, member_count: 1, protection_remaining_ticks: 7 },
+    ];
+    processServerEvent(
+      {
+        type: 'war_declared',
+        attacker_faction_id: 1,
+        defender_faction_id: 2,
+        attacker_name: '旧保護国',
+        defender_name: '旧宗主国',
+        attacker_protection_broken: false,
+        protection_broken_faction_ids: [2],
+        from_independence: true,
+        actor_user_id: 1,
+      },
+      deps
+    );
+
+    const byId = new Map(deps.stateRef.current.factions.map((f) => [f.id, f.protection_remaining_ticks]));
+    expect(byId.get(1)).toBe(0);
+    expect(byId.get(2)).toBe(0);
+    expect(byId.get(3)).toBe(7);
+    expect(deps.setFactionRefreshSeq).toHaveBeenCalledTimes(1);
+    expect(deps.scheduleListFactions).toHaveBeenCalled();
+  });
+
   it('無関係な第三勢力間の war_declared でも交戦ペアを即時反映しジッター付き外交同期を使う', () => {
     const deps = createMockDeps();
     processServerEvent(
