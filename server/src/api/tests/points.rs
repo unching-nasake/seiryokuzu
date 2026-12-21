@@ -285,6 +285,109 @@ async fn refill_faction_all_ap_validates_role_cost_cooldown_idempotency_and_clam
 }
 
 #[tokio::test]
+async fn refill_faction_all_ap_replays_saved_result_after_price_change_and_rejects_new_op() {
+    let (state, _, _, _, _) = setup_points_api_state().await;
+    let addr: SocketAddr = "127.0.0.1:12349".parse().unwrap();
+    sqlx::query("UPDATE factions SET points = 250000, ap_grant_cooldown_ticks = 0 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let mut h_old_op = logout_headers("tok_la");
+    h_old_op.insert("x-idempotency-key", HeaderValue::from_static("op-refill-price-change-1"));
+
+    // 1. 価格 100,000 で確定
+    let (st1, body1) = response_json(
+        refill_faction_all_ap(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_old_op.clone(),
+            Path(1),
+            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st1, StatusCode::OK, "body1={body1}");
+
+    let pts_after_first: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(pts_after_first, 150_000);
+    let logs_after_first: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND faction_id = 1 AND summary LIKE '%全メンバー%'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(logs_after_first, 1);
+
+    // 2. 応答喪失後に価格が 150,000 へ改定され、クールダウンも 0 になった状態を作る
+    state.game_rules.write().point_ap_refill_all_cost = 150_000;
+    sqlx::query("UPDATE factions SET ap_grant_cooldown_ticks = 0 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // 3. 旧操作ID＋旧確認額 (100,000) で再送すると保存済み成功を返し、引落し・ログは 1 回のまま
+    let (st_replay, body_replay) = response_json(
+        refill_faction_all_ap(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_old_op,
+            Path(1),
+            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_replay, StatusCode::OK);
+    assert_eq!(body_replay, body1);
+    let pts_after_replay: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(pts_after_replay, 150_000);
+    let logs_after_replay: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND faction_id = 1 AND summary LIKE '%全メンバー%'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(logs_after_replay, 1);
+
+    // 4. 未処理の新操作ID＋旧確認額 (100,000) は 409 で拒否し、残高・ログとも変更なし
+    let mut h_new_op = logout_headers("tok_la");
+    h_new_op.insert("x-idempotency-key", HeaderValue::from_static("op-refill-price-change-2"));
+    let (st_new, body_new) = response_json(
+        refill_faction_all_ap(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_new_op,
+            Path(1),
+            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_new, StatusCode::CONFLICT);
+    assert_eq!(body_new["code"], "point_refill_cost_changed");
+    let pts_after_new: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(pts_after_new, 150_000);
+    let logs_after_new: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND faction_id = 1 AND summary LIKE '%全メンバー%'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(logs_after_new, 1);
+}
+
+#[tokio::test]
 async fn send_request_respond_cancel_and_diplomacy_point_proposals() {
     let (state, _, _, _, _) = setup_points_api_state().await;
     let addr: SocketAddr = "127.0.0.1:12346".parse().unwrap();

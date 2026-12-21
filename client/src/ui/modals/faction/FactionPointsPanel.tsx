@@ -59,7 +59,7 @@ export function FactionPointsPanel({
   const [confirmRefillOpen, setConfirmRefillOpen] = useState(false);
   const [targetFactionId, setTargetFactionId] = useState<string>('');
   const [transferAmountInput, setTransferAmountInput] = useState('');
-  const pendingRefillOpRef = useRef<{ sig: string; opId: string } | null>(null);
+  const pendingRefillOpRef = useRef<{ factionId: number; opId: string; expectedCost: number } | null>(null);
   const pendingSendOpRef = useRef<{ sig: string; opId: string } | null>(null);
 
   const nextOpId = () =>
@@ -191,12 +191,16 @@ export function FactionPointsPanel({
 
   const handleConfirmRefillAll = () => {
     if (!canRefillAll) return;
-    const sig = `refill-all:${myFactionId}:${refillCost}`;
-    if (pendingRefillOpRef.current?.sig !== sig) {
-      pendingRefillOpRef.current = { sig, opId: nextOpId() };
+    // 結果未確定で操作IDを保持している間は、価格が変わっていても元の操作ID・確認額で照合する
+    if (pendingRefillOpRef.current?.factionId !== myFactionId) {
+      pendingRefillOpRef.current = {
+        factionId: myFactionId,
+        opId: nextOpId(),
+        expectedCost: refillCost,
+      };
     }
     const opId = pendingRefillOpRef.current.opId;
-    const expectedCost = refillCost;
+    const expectedCost = pendingRefillOpRef.current.expectedCost;
     void runAction(
       () =>
         api.refillFactionAllAp(myFactionId, actor, {

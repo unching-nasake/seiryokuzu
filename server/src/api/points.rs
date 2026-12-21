@@ -158,27 +158,6 @@ pub async fn refill_faction_all_ap(
         let rules = state.current_game_rules();
         let point_unit = state.current_point_unit();
         let cost = rules.point_ap_refill_all_cost;
-        if cost <= 0 {
-            return api_err(StatusCode::BAD_REQUEST, "全員AP満杯コスト設定が不正です");
-        }
-        if let Some(expected) = payload.expected_cost {
-            if expected < 0 {
-                return api_err(StatusCode::BAD_REQUEST, "確認コストが不正です");
-            }
-            if expected != cost {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(serde_json::json!({
-                        "error": format!(
-                            "全員AP満杯の費用が変更されました（確認額: {expected}{point_unit} / 最新費用: {cost}{point_unit}）"
-                        ),
-                        "code": "point_refill_cost_changed",
-                        "cost": cost,
-                    })),
-                )
-                    .into_response();
-            }
-        }
 
         let mut tx = match crate::db::begin_immediate(&state.pool).await {
             Ok(t) => t,
@@ -208,11 +187,34 @@ pub async fn refill_faction_all_ap(
             "refill_all_ap:{faction_id}:{}",
             payload.expected_cost.map_or("none".to_string(), |v| v.to_string())
         ));
+        // 認証・権限・スコープ確認後に、現在価格などの初回実行条件チェックより先に保存済み結果を照会する
         if let Some(ref op_id) = op_id_opt {
             match lookup_point_op(&mut tx, season_id, faction_id, "refill_all_ap", op_id, uid, &req_hash).await {
                 Ok(Some(replayed)) => return replayed,
                 Ok(None) => {}
                 Err(r) => return r,
+            }
+        }
+
+        if cost <= 0 {
+            return api_err(StatusCode::BAD_REQUEST, "全員AP満杯コスト設定が不正です");
+        }
+        if let Some(expected) = payload.expected_cost {
+            if expected < 0 {
+                return api_err(StatusCode::BAD_REQUEST, "確認コストが不正です");
+            }
+            if expected != cost {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({
+                        "error": format!(
+                            "全員AP満杯の費用が変更されました（確認額: {expected}{point_unit} / 最新費用: {cost}{point_unit}）"
+                        ),
+                        "code": "point_refill_cost_changed",
+                        "cost": cost,
+                    })),
+                )
+                    .into_response();
             }
         }
 
