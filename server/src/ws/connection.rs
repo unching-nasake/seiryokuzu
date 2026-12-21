@@ -1020,6 +1020,48 @@ pub(super) async fn run_connection(
     }
 }
 
+/// 接続が保持中の未終了バッチ `(user_id, conn_id, batch_id)` を `AppState` へ同期し、ドロップ時に確実に解除するガード
+struct ActiveBatchTracker {
+    state: Arc<AppState>,
+    conn_id: u64,
+    current: Option<(i64, u32)>,
+}
+
+impl ActiveBatchTracker {
+    fn new(state: Arc<AppState>, conn_id: u64) -> Self {
+        Self { state, conn_id, current: None }
+    }
+
+    fn sync(
+        &mut self,
+        end_ctx: &Option<ActiveBatchEndContext>,
+        discount: &Option<BatchEncirclementDiscountState>,
+    ) {
+        let next = end_ctx
+            .as_ref()
+            .map(|c| (c.user_id, c.batch_id))
+            .or_else(|| discount.as_ref().map(|d| (d.user_id, d.batch_id)));
+        if self.current == next {
+            return;
+        }
+        if let Some((uid, bid)) = self.current.take() {
+            self.state.unmark_active_discount_batch(uid, self.conn_id, bid);
+        }
+        if let Some((uid, bid)) = next {
+            self.state.mark_active_discount_batch(uid, self.conn_id, bid);
+            self.current = Some((uid, bid));
+        }
+    }
+}
+
+impl Drop for ActiveBatchTracker {
+    fn drop(&mut self) {
+        if let Some((uid, bid)) = self.current.take() {
+            self.state.unmark_active_discount_batch(uid, self.conn_id, bid);
+        }
+    }
+}
+
 async fn handle_socket(
     socket: WebSocket,
     mut session_token: Option<String>,
@@ -1186,49 +1228,7 @@ async fn handle_socket(
     // 65秒無通信タイムアウト用の期限（セッション検証タイマー発火ではリセットしない）
     let mut idle_deadline = tokio::time::Instant::now() + Duration::from_secs(65);
 
-/// 接続が保持中の未終了バッチ `(user_id, conn_id, batch_id)` を `AppState` へ同期し、ドロップ時に確実に解除するガード
-struct ActiveBatchTracker {
-    state: Arc<AppState>,
-    conn_id: u64,
-    current: Option<(i64, u32)>,
-}
-
-impl ActiveBatchTracker {
-    fn new(state: Arc<AppState>, conn_id: u64) -> Self {
-        Self { state, conn_id, current: None }
-    }
-
-    fn sync(
-        &mut self,
-        end_ctx: &Option<ActiveBatchEndContext>,
-        discount: &Option<BatchEncirclementDiscountState>,
-    ) {
-        let next = end_ctx
-            .as_ref()
-            .map(|c| (c.user_id, c.batch_id))
-            .or_else(|| discount.as_ref().map(|d| (d.user_id, d.batch_id)));
-        if self.current == next {
-            return;
-        }
-        if let Some((uid, bid)) = self.current.take() {
-            self.state.unmark_active_discount_batch(uid, self.conn_id, bid);
-        }
-        if let Some((uid, bid)) = next {
-            self.state.mark_active_discount_batch(uid, self.conn_id, bid);
-            self.current = Some((uid, bid));
-        }
-    }
-}
-
-impl Drop for ActiveBatchTracker {
-    fn drop(&mut self) {
-        if let Some((uid, bid)) = self.current.take() {
-            self.state.unmark_active_discount_batch(uid, self.conn_id, bid);
-        }
-    }
-}
-
-// 受信ループ（send_task 終了、65秒無通信タイムアウト、または受信終了で即座に終了する）
+    // 受信ループ（send_task 終了、65秒無通信タイムアウト、または受信終了で即座に終了する）
     let mut active_batch: Option<ActivePaintBatch> = None;
     let mut active_batch_discount: Option<BatchEncirclementDiscountState> = None;
     let mut active_batch_end_ctx: Option<ActiveBatchEndContext> = None;
