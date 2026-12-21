@@ -697,8 +697,8 @@ pub async fn propose_ceasefire(
                 "元の停戦提案はすでに取り消されたか失効しています",
             );
         }
-        // 自勢力の既存送信案があれば置き換える
-        if let Err(e) = sqlx::query(
+        // 自勢力の既存送信案があれば置き換え、両方の旧案に紐づく要対応通知を新案作成前に既読化する
+        let reverse_deleted = match sqlx::query(
             "DELETE FROM ceasefire_proposals WHERE season_id = ? AND from_faction_id = ? AND to_faction_id = ?",
         )
         .bind(season_id)
@@ -707,8 +707,9 @@ pub async fn propose_ceasefire(
         .execute(&mut *tx)
         .await
         {
-            return api_internal_err("既存停戦提案の置換削除失敗", e);
-        }
+            Ok(r) => r.rows_affected(),
+            Err(e) => return api_internal_err("既存停戦提案の置換削除失敗", e),
+        };
         let op_member_uids = match collect_faction_member_uids_ex(&mut *tx, op_fid).await {
             Ok(uids) => uids,
             Err(resp) => return resp,
@@ -723,6 +724,24 @@ pub async fn propose_ceasefire(
         .await
         {
             return api_internal_err("逆提案元の要対応通知既読化失敗", e);
+        }
+        if reverse_deleted > 0 {
+            let target_uids =
+                match collect_faction_member_uids_ex(&mut *tx, payload.target_faction_id).await {
+                    Ok(uids) => uids,
+                    Err(resp) => return resp,
+                };
+            if let Err(e) = crate::db::mark_action_notifications_read_in_tx(
+                &mut tx,
+                season_id,
+                "ceasefire_offer",
+                op_fid,
+                Some(&target_uids),
+            )
+            .await
+            {
+                return api_internal_err("置換前の送信済み停戦提案通知既読化失敗", e);
+            }
         }
         Some(counter_id)
     } else {

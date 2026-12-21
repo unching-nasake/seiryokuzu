@@ -398,6 +398,14 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
               : e.to_faction_name
                 ? `「${e.to_faction_name}」へ停戦提案が送信されました`
                 : '停戦提案が送信されました';
+        // 逆提案では旧案の要対応通知のみ新案追加前に既読化し、新案自体は未読で残す
+        if (isCounter) {
+          if (isIncomingToMyFaction) {
+            deps.markActionNotificationsRead('ceasefire_offer', fromFid);
+          } else if (curUser.faction_id === fromFid) {
+            deps.markActionNotificationsRead('ceasefire_offer', Number(e.to_faction_id));
+          }
+        }
         deps.pushNotification('ceasefire', propTitle, propMsg, 'info', {
           pushTarget: isIncomingToMyFaction,
           ...(replayCtx ? { seqOverride: replayCtx.seqOverride } : {}),

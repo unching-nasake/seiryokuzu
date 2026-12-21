@@ -5995,3 +5995,115 @@ async fn ceasefire_propose_rejects_shrunk_cession_and_preserves_original_proposa
     );
     assert!(err_4001.is_err(), "合計4001スパンは拒否されること");
 }
+
+#[tokio::test]
+async fn counter_proposal_marks_both_old_notifications_read_and_keeps_new_unread() {
+    let state = Arc::new(AppState::new(
+        test_config(),
+        init_memory_db().await.unwrap(),
+        Board::from_terrain(50, 50, &vec![1u8; 50 * 50]),
+        MapGenParams::default_with_seed(1),
+        1,
+    ));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    for (id, name, tok) in [(1i64, "A", "tok_a"), (2, "B", "tok_b")] {
+        insert_test_user(&state.pool, name, tok).await;
+        sqlx::query("UPDATE users SET faction_id = ? WHERE id = ?")
+            .bind(id)
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, is_extinct, ever_had_territory, created_at)
+             VALUES (?, 1, ?, ?, ?, 1, 1, 0, 1, '2026')",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(id)
+        .bind(id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (?, ?, '2026')")
+            .bind(id)
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO diplomacy_wars(season_id, faction_a, faction_b, started_at) VALUES (1, 1, 2, '2026')")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // 1. A → B と B → A の両方向に既存提案を作る
+    let p_a = propose_ceasefire(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4301))),
+        State(state.clone()),
+        auth_headers("tok_a"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 2,
+            terms: vec![],
+            counter_proposal_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(p_a.status(), StatusCode::OK);
+    let p_a_id = serde_json::from_slice::<serde_json::Value>(
+        &axum::body::to_bytes(p_a.into_body(), 1024 * 64)
+            .await
+            .unwrap(),
+    )
+    .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+
+    let p_b = propose_ceasefire(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 2], 4302))),
+        State(state.clone()),
+        auth_headers("tok_b"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 1,
+            terms: vec![],
+            counter_proposal_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(p_b.status(), StatusCode::OK);
+
+    // 2. B が A の提案(p_a_id)に対して逆提案（両方向の旧案が削除・置換される）
+    let counter = propose_ceasefire(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 3], 4303))),
+        State(state.clone()),
+        auth_headers("tok_b"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 1,
+            terms: vec![],
+            counter_proposal_id: Some(p_a_id),
+        }),
+    )
+    .await;
+    assert_eq!(counter.status(), StatusCode::OK);
+
+    // 3. B 側（A→B の旧案）は未読0件、A 側（B→A の旧案は既読、新案だけ未読1件）
+    let b_unread: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications
+         WHERE season_id = 1 AND user_id = 2 AND action_kind = 'ceasefire_offer' AND is_read = 0",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(b_unread, 0, "B 側の旧案通知は既読になること");
+
+    let a_rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT title, is_read FROM user_notifications
+         WHERE season_id = 1 AND user_id = 1 AND action_kind = 'ceasefire_offer' ORDER BY id",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(a_rows.len(), 2);
+    assert_eq!(a_rows[0], ("停戦提案".to_string(), 1), "A 側の旧案通知は既読");
+    assert_eq!(a_rows[1], ("停戦の逆提案".to_string(), 0), "A 側の新案通知のみ未読");
+}
