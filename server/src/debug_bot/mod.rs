@@ -156,25 +156,21 @@ pub async fn run_step_checked(
     let mut strategy_report = StrategyStepReport::default();
     let diplomacy_ran = config.mode.diplomacy_enabled() && step % config.diplomacy_interval_steps == 0;
 
-    // 経済計算ヘルパ（TX 内の最新戦争・保護国・ポイント残高から全勢力収支を算出）
+    // 経済計算キャッシュ（入力不変なら再利用し、外交・戦術・AP満杯判定のいずれにも不要なら計算しない）
     let (mut active_wars, mut subjects_of_i64, mut subjects_of_u16, mut wars_u16, mut prot_u16, faction_points_i64, mut faction_points_u16) =
         load_diplomacy_and_points_in_tx(&mut tx, season_id)
             .await
             .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 経済入力取得失敗: {e}")))?;
-    let mut economy_by_fid = {
-        let cost_cfg = state.current_cost_config();
-        let rules_cfg = state.current_game_rules();
-        let board = state.board.read();
-        crate::board::compute_all_factions_economy(&board, &wars_u16, &prot_u16, &cost_cfg, &rules_cfg)
-    };
+    let mut econ_cache = StepEconomyCache::new();
 
     let diplomacy_effects = if diplomacy_ran {
+        let econ_for_diplomacy = econ_cache.get_or_compute(state, &wars_u16, &prot_u16);
         run_dynamic_diplomacy_step(
             state,
             &mut tx,
             season_id,
             &summary,
-            &economy_by_fid,
+            econ_for_diplomacy,
             &faction_points_i64,
             &config,
             &personalities,
@@ -188,7 +184,7 @@ pub async fn run_step_checked(
         strategy::DiplomacyPostCommitEffects::default()
     };
 
-    // 外交が実行された場合は最新の戦争・保護国・経済状態を再取得する
+    // 外交が実行された場合は最新の戦争・保護国・ポイント状態を再取得する
     if diplomacy_ran {
         let reloaded = load_diplomacy_and_points_in_tx(&mut tx, season_id)
             .await
@@ -199,25 +195,28 @@ pub async fn run_step_checked(
         wars_u16 = reloaded.3;
         prot_u16 = reloaded.4;
         faction_points_u16 = reloaded.6;
-        let cost_cfg = state.current_cost_config();
-        let rules_cfg = state.current_game_rules();
-        let board = state.board.read();
-        economy_by_fid = crate::board::compute_all_factions_economy(
-            &board, &wars_u16, &prot_u16, &cost_cfg, &rules_cfg,
-        );
     }
 
-    let economy_effects = run_economy_actions_step(
-        state,
-        &mut tx,
-        season_id,
-        &summary,
-        &active_wars,
-        &economy_by_fid,
-        &mut strategy_report,
-    )
-    .await
-    .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 経済アクション失敗: {e}")))?;
+    let need_refill_economy =
+        !active_wars.is_empty() && state.current_game_rules().point_ap_refill_all_cost > 0;
+    let need_tactics_economy =
+        config.mode.tactics_enabled() && config.max_tactical_actions_per_step > 0;
+    let economy_effects = if need_refill_economy {
+        let econ_for_refill = econ_cache.get_or_compute(state, &wars_u16, &prot_u16);
+        run_economy_actions_step(
+            state,
+            &mut tx,
+            season_id,
+            &summary,
+            &active_wars,
+            econ_for_refill,
+            &mut strategy_report,
+        )
+        .await
+        .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 経済アクション失敗: {e}")))?
+    } else {
+        strategy::DiplomacyPostCommitEffects::default()
+    };
 
     strategy_report.strategy_updates = apply_auto_paint_strategy_updates(
         &mut tx,
@@ -231,7 +230,8 @@ pub async fn run_step_checked(
     .await
     .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 自動塗り方針更新失敗: {e}")))?;
 
-    let tactical_plan = if config.mode.tactics_enabled() {
+    let tactical_plan = if need_tactics_economy {
+        let econ_for_tactics = econ_cache.get_or_compute(state, &wars_u16, &prot_u16);
         run_tactical_step(
             state,
             &mut tx,
@@ -239,7 +239,7 @@ pub async fn run_step_checked(
             &summary,
             &active_wars,
             &subjects_of_u16,
-            &economy_by_fid,
+            econ_for_tactics,
             &faction_points_u16,
             &config,
             &personalities,
@@ -452,6 +452,54 @@ pub async fn run_step_checked(
     })
 }
 
+/// 1 ステップ内で外交・AP満杯判定・戦術が経済計算結果を共有する軽量キャッシュ。
+/// 戦争・保護関係が同一であれば再計算せず、変更があった場合のみ再計算する。
+struct StepEconomyCache {
+    computed_count: usize,
+    last_wars: HashSet<(u16, u16)>,
+    last_protectorates: Vec<(u16, u16)>,
+    result: HashMap<u16, crate::board::FactionEconomySnapshot>,
+}
+
+impl StepEconomyCache {
+    fn new() -> Self {
+        Self {
+            computed_count: 0,
+            last_wars: HashSet::new(),
+            last_protectorates: Vec::new(),
+            result: HashMap::new(),
+        }
+    }
+
+    fn get_or_compute(
+        &mut self,
+        state: &AppState,
+        wars: &HashSet<(u16, u16)>,
+        protectorates: &[(u16, u16)],
+    ) -> &HashMap<u16, crate::board::FactionEconomySnapshot> {
+        if self.computed_count > 0
+            && self.last_wars == *wars
+            && self.last_protectorates.as_slice() == protectorates
+        {
+            return &self.result;
+        }
+        let cost_cfg = state.current_cost_config();
+        let rules_cfg = state.current_game_rules();
+        let board = state.board.read();
+        self.result = crate::board::compute_all_factions_economy(
+            &board,
+            wars,
+            protectorates,
+            &cost_cfg,
+            &rules_cfg,
+        );
+        self.last_wars = wars.clone();
+        self.last_protectorates = protectorates.to_vec();
+        self.computed_count += 1;
+        &self.result
+    }
+}
+
 type BotDiplomacyPointsSnapshot = (
     HashSet<(i64, i64)>,
     HashMap<i64, Vec<i64>>,
@@ -499,6 +547,8 @@ async fn load_diplomacy_and_points_in_tx(
             prot_u16.push((suz_u16, sub_u16));
         }
     }
+
+    prot_u16.sort_unstable();
 
     let point_rows: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT id, points FROM factions WHERE season_id = ? AND is_extinct = 0",
@@ -3605,5 +3655,36 @@ mod tests {
             report.tactics.core_defenses >= 1,
             "東側の前線防衛が実行されるべき"
         );
+    }
+
+    #[tokio::test]
+    async fn debug_bot_economy_cache_reuses_unchanged_and_recomputes_on_change() {
+        let state = setup_test_state().await;
+        let mut cache = StepEconomyCache::new();
+        assert_eq!(cache.computed_count, 0);
+
+        let wars = HashSet::new();
+        let prots: Vec<(u16, u16)> = Vec::new();
+        let first = cache.get_or_compute(&state, &wars, &prots).clone();
+        assert_eq!(cache.computed_count, 1);
+
+        // 同一入力なら再計算されない
+        let second = cache.get_or_compute(&state, &wars, &prots).clone();
+        assert_eq!(cache.computed_count, 1);
+        assert_eq!(first, second);
+
+        // 保護関係が変われば再計算される
+        let prots_changed = vec![(1u16, 2u16)];
+        let third = cache.get_or_compute(&state, &wars, &prots_changed).clone();
+        assert_eq!(cache.computed_count, 2);
+        assert_eq!(cache.last_protectorates, prots_changed);
+        assert!(third.get(&1).is_some());
+
+        // 戦争が変われば再計算される
+        let mut wars_changed = HashSet::new();
+        wars_changed.insert((1u16, 2u16));
+        let _fourth = cache.get_or_compute(&state, &wars_changed, &prots_changed);
+        assert_eq!(cache.computed_count, 3);
+        assert_eq!(cache.last_wars, wars_changed);
     }
 }

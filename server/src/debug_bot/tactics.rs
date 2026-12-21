@@ -153,6 +153,17 @@ pub(crate) fn collect_tactical_candidates_with_economy(
         }
     }
 
+    // 交戦中の勢力集合を事前構築し、中核マスごとの戦争一覧線形走査を避ける
+    let mut war_fids: HashSet<u16> = HashSet::with_capacity(active_wars.len().saturating_mul(2));
+    for &(a, b) in active_wars {
+        if let Ok(au) = u16::try_from(a) {
+            war_fids.insert(au);
+        }
+        if let Ok(bu) = u16::try_from(b) {
+            war_fids.insert(bu);
+        }
+    }
+
     let max_dev_candidates = max_candidates.div_ceil(4).max(1);
     let mut combat_candidates: Vec<TacticalCandidate> = Vec::with_capacity(max_candidates.min(256));
     let mut dev_candidates: Vec<TacticalCandidate> = Vec::with_capacity(max_dev_candidates.min(64));
@@ -268,10 +279,7 @@ pub(crate) fn collect_tactical_candidates_with_economy(
                                 .get(&target_fid)
                                 .map_or(0, |s| s.net);
                             let is_deficit = pts < 0 || net < 0;
-                            let is_at_war = active_wars.iter().any(|&(a, b)| {
-                                let tf = i64::from(target_fid);
-                                a == tf || b == tf
-                            });
+                            let is_at_war = war_fids.contains(&target_fid);
                             let p = personalities
                                 .get(&i64::from(target_fid))
                                 .copied()
