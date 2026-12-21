@@ -419,4 +419,3 @@ export function formatTimelapseEventSummary(
       return { badge: '出来事', tone: 'alliance', text: event.kind };
   }
 }
-

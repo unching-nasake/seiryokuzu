@@ -216,4 +216,3 @@ export function getTimelapseIntervalMs(speed: number): number {
   const safeSpeed = Number.isFinite(speed) && speed > 0 ? speed : 1;
   return Math.max(120, Math.round(900 / safeSpeed));
 }
-

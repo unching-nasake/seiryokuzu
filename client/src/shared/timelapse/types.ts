@@ -194,4 +194,3 @@ export function putTimelapseCacheEntry<T>(
     cache.delete(oldest);
   }
 }
-

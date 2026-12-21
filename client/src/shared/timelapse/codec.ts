@@ -602,4 +602,3 @@ export class TimelapseFrameReconstructor {
     return workRaw;
   }
 }
-
