@@ -738,7 +738,10 @@ pub async fn list<'e>(
           'alliance_id',alliance_id,
           'seat_expired',(seat IS NOT NULL AND alliance_id IS NULL),
           'protectorate_id',protectorate_id,
-          'attacking',attacking,'leader',representative,'joined',joined,'alive',alive,'captured',captured,'lost',lost))
+          'protectorate_active',protectorate_active,
+          'attacking',attacking,'leader',representative,'joined',joined,
+          'alive',(alive AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=c.season_id AND ef.id=war_roster.fid AND ef.is_extinct=0)),
+          'captured',captured,'lost',lost))
           FROM war_roster WHERE war_id=c.id),
         'waiting',(SELECT json_group_array(json_array(attacker,defender)) FROM war_wait WHERE war_id=c.id),
         'effective_in',(SELECT effective_tick-ticks FROM ceasefire_schedules CROSS JOIN membership_clock

@@ -7,10 +7,12 @@ pub(super) async fn list_protectorates<'e>(
     season: i64,
 ) -> Result<Vec<Value>, sqlx::Error> {
     let rows = sqlx::query_as::<_, (i64, i64, i64, String)>(
-        "SELECT id, suzerain_faction_id, protectorate_faction_id, created_at
-         FROM protectorates
-         WHERE season_id = ?
-         ORDER BY suzerain_faction_id ASC, id ASC",
+        "SELECT p.id, p.suzerain_faction_id, p.protectorate_faction_id, p.created_at
+         FROM protectorates p
+         JOIN factions fs ON fs.season_id = p.season_id AND fs.id = p.suzerain_faction_id AND fs.is_extinct = 0
+         JOIN factions fp ON fp.season_id = p.season_id AND fp.id = p.protectorate_faction_id AND fp.is_extinct = 0
+         WHERE p.season_id = ?
+         ORDER BY p.suzerain_faction_id ASC, p.id ASC",
     )
     .bind(season)
     .fetch_all(exec)
