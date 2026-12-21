@@ -15,11 +15,23 @@ pub async fn load_map_meta(
     pool: &SqlitePool,
     season_id: i64,
 ) -> Result<Option<MapGenParams>, String> {
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| format!("マップメタ読込用接続取得失敗: {e}"))?;
+    load_map_meta_in_conn(&mut conn, season_id).await
+}
+
+/// 既存接続／トランザクション上で指定シーズンのマップメタデータを読み込み検証する
+pub(super) async fn load_map_meta_in_conn(
+    conn: &mut sqlx::SqliteConnection,
+    season_id: i64,
+) -> Result<Option<MapGenParams>, String> {
     let meta_row = sqlx::query(
         "SELECT board_width, board_height, land_ratio_pct, continent_ratio_pct, max_island_count, max_lake_count, max_lake_area_pct, seed FROM season_map_meta WHERE season_id = ?",
     )
     .bind(season_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(|e| format!("マップメタ読込失敗: {}", e))?;
 

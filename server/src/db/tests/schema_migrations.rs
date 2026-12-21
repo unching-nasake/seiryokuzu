@@ -2455,10 +2455,11 @@ async fn migrate_v30_to_v31_rebuilds_factions_resets_dev_and_points_and_migrates
         sqlx::query(sql).execute(&pool).await.unwrap();
     }
 
-    // 進行中シーズン1と過去シーズン0の正規マップメタ・チャンクデータ（50x50、1チャンク=2500マス=20000B）
+    // 進行中シーズン1と過去シーズン0の正規実寸マップメタ・チャンクデータ（250x250、5x5=25チャンク）
     let chunk_bytes = crate::board::CHUNK_BYTE_LEN;
     let chunk_cells = crate::board::CHUNK_CELL_COUNT;
-    let mut chunk = vec![0u8; chunk_bytes];
+    let empty_chunk = vec![0u8; chunk_bytes];
+    let mut chunk0 = vec![0u8; chunk_bytes];
     let mut c_core = Cell { terrain: 1, color_id: 1, layers: 2, flags: 0, faction_id: 10, old_core_faction: 0 };
     c_core.set_core(true);
     let c_occ = Cell { terrain: 1, color_id: 1, layers: 1, flags: 0, faction_id: 10, old_core_faction: 0 };
@@ -2466,21 +2467,26 @@ async fn migrate_v30_to_v31_rebuilds_factions_resets_dev_and_points_and_migrates
     c_neutral_hist.set_old_core_ttl(9);
     let c_sea = Cell::default();
     for (i, c) in [c_core, c_occ, c_neutral_hist, c_sea].into_iter().enumerate() {
-        chunk[i * 8..i * 8 + 8].copy_from_slice(&c.to_le_bytes());
+        chunk0[i * 8..i * 8 + 8].copy_from_slice(&c.to_le_bytes());
     }
     sqlx::query(
         "INSERT INTO season_map_meta (season_id, board_width, board_height, land_ratio_pct, continent_ratio_pct, seed, updated_at)
-         VALUES (1, 50, 50, 50, 80, 1, '2026'), (0, 50, 50, 50, 80, 1, '2025')",
+         VALUES (1, 250, 250, 50, 80, 1, '2026'), (0, 250, 250, 50, 80, 1, '2025')",
     )
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO chunks (season_id, chunk_id, data, updated_at) VALUES (1, 0, ?, '2026'), (0, 0, ?, '2025')")
-        .bind(&chunk)
-        .bind(&chunk)
-        .execute(&pool)
-        .await
-        .unwrap();
+    for cid in 0..25i64 {
+        let data = if cid == 0 { &chunk0 } else { &empty_chunk };
+        sqlx::query("INSERT INTO chunks (season_id, chunk_id, data, updated_at) VALUES (1, ?, ?, '2026'), (0, ?, ?, '2025')")
+            .bind(cid)
+            .bind(data)
+            .bind(cid)
+            .bind(data)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     let mut dev_init_s1 = vec![0u8; chunk_cells];
     dev_init_s1[..4].copy_from_slice(&[4, 3, 2, 1]);
     let mut dev_init_s0 = vec![0u8; chunk_cells];
@@ -2799,11 +2805,44 @@ async fn migrate_v31_invalid_game_rules_json_rolls_back() {
 
 #[tokio::test]
 async fn migrate_v31_corrupted_board_rolls_back_without_resetting_points_or_dev() {
-    let cases = [
-        ("short_by_one_cell", Some((50i64, 50i64)), vec![(0i64, crate::board::CHUNK_BYTE_LEN - 8)]),
-        ("missing_chunk", Some((100i64, 50i64)), vec![(0i64, crate::board::CHUNK_BYTE_LEN)]),
-        ("invalid_chunk_id", Some((50i64, 50i64)), vec![(1i64, crate::board::CHUNK_BYTE_LEN)]),
-        ("missing_map_meta", None, vec![(0i64, crate::board::CHUNK_BYTE_LEN)]),
+    use crate::board::Cell;
+
+    let valid_chunk = vec![0u8; crate::board::CHUNK_BYTE_LEN];
+    let mut chunk_101_layers = vec![0u8; crate::board::CHUNK_BYTE_LEN];
+    let bad_cell = Cell {
+        terrain: 1,
+        color_id: 1,
+        layers: crate::board::MAX_LAYERS_LIMIT + 1,
+        flags: 0,
+        faction_id: 1,
+        old_core_faction: 0,
+    };
+    chunk_101_layers[..8].copy_from_slice(&bad_cell.to_le_bytes());
+
+    let full_chunks = || -> Vec<(i64, Vec<u8>)> {
+        (0..25i64).map(|cid| (cid, valid_chunk.clone())).collect()
+    };
+
+    let mut short_chunks = full_chunks();
+    short_chunks[0].1.truncate(crate::board::CHUNK_BYTE_LEN - 8);
+
+    let mut missing_chunks = full_chunks();
+    missing_chunks.pop();
+
+    let mut invalid_id_chunks = full_chunks();
+    invalid_id_chunks[24].0 = 25;
+
+    let mut layers_101_chunks = full_chunks();
+    layers_101_chunks[0].1 = chunk_101_layers;
+
+    let cases: Vec<(&str, Option<(i64, i64, i64)>, Vec<(i64, Vec<u8>)>)> = vec![
+        ("short_by_one_cell", Some((250, 250, 50)), short_chunks),
+        ("missing_chunk", Some((250, 250, 50)), missing_chunks),
+        ("invalid_chunk_id", Some((250, 250, 50)), invalid_id_chunks),
+        ("missing_map_meta", None, full_chunks()),
+        ("missing_meta_and_all_chunks", None, vec![]),
+        ("invalid_cell_layers_101", Some((250, 250, 50)), layers_101_chunks),
+        ("invalid_map_meta_land_ratio", Some((250, 250, 999)), full_chunks()),
     ];
 
     for (label, meta, chunks) in cases {
@@ -2847,21 +2886,22 @@ async fn migrate_v31_corrupted_board_rolls_back_without_resetting_points_or_dev(
         ] {
             sqlx::query(sql).execute(&pool).await.unwrap();
         }
-        if let Some((w, h)) = meta {
+        if let Some((w, h, land_ratio)) = meta {
             sqlx::query(
                 "INSERT INTO season_map_meta (season_id, board_width, board_height, land_ratio_pct, continent_ratio_pct, seed, updated_at)
-                 VALUES (1, ?, ?, 50, 80, 1, '2026')",
+                 VALUES (1, ?, ?, ?, 80, 1, '2026')",
             )
             .bind(w)
             .bind(h)
+            .bind(land_ratio)
             .execute(&pool)
             .await
             .unwrap();
         }
-        for (cid, byte_len) in chunks {
+        for (cid, data) in chunks {
             sqlx::query("INSERT INTO chunks (season_id, chunk_id, data, updated_at) VALUES (1, ?, ?, '2026')")
                 .bind(cid)
-                .bind(vec![0u8; byte_len])
+                .bind(data)
                 .execute(&pool)
                 .await
                 .unwrap();

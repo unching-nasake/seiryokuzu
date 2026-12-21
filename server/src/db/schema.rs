@@ -1331,41 +1331,37 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
 
         let mut planned_dev_chunks: Vec<(i64, i64, Vec<u8>)> = Vec::new();
         for sid in seasons_to_validate {
-            let meta: Option<(i64, i64)> = sqlx::query_as(
-                "SELECT board_width, board_height FROM season_map_meta WHERE season_id = ?",
-            )
-            .bind(sid)
-            .fetch_optional(&mut *conn)
-            .await?;
+            let meta = super::board::load_map_meta_in_conn(&mut *conn, sid)
+                .await
+                .map_err(|e| sqlx::Error::Protocol(format!("v31移行: {e}")))?;
             let chunk_rows: Vec<(i64, Vec<u8>)> =
                 sqlx::query_as("SELECT chunk_id, data FROM chunks WHERE season_id = ?")
                     .bind(sid)
                     .fetch_all(&mut *conn)
                     .await?;
 
-            let Some((raw_w, raw_h)) = meta else {
+            let Some(params) = meta else {
                 if !chunk_rows.is_empty() {
                     return Err(sqlx::Error::Protocol(format!(
                         "v31移行: season_map_meta が欠落しています (season_id={sid}, chunks={})",
                         chunk_rows.len()
                     )));
                 }
+                if target_season == Some(sid) {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "v31移行: 継続シーズン (season_id={sid}) の盤面データ（season_map_meta / chunks）が欠落しています"
+                    )));
+                }
                 continue;
             };
-            let chunk_size_i64 = crate::board::CHUNK_SIZE as i64;
-            if raw_w <= 0 || raw_h <= 0 || raw_w % chunk_size_i64 != 0 || raw_h % chunk_size_i64 != 0
-            {
-                return Err(sqlx::Error::Protocol(format!(
-                    "v31移行: 盤面サイズが不正です (season_id={sid}, width={raw_w}, height={raw_h})"
-                )));
-            }
-            let expected_chunks_i64 = (raw_w / chunk_size_i64)
-                .checked_mul(raw_h / chunk_size_i64)
+            let expected_chunks_i64 = ((params.width / crate::board::CHUNK_SIZE)
+                .checked_mul(params.height / crate::board::CHUNK_SIZE)
                 .ok_or_else(|| {
                     sqlx::Error::Protocol(format!(
-                        "v31移行: 期待チャンク数がオーバーフローしました (season_id={sid}, width={raw_w}, height={raw_h})"
+                        "v31移行: 期待チャンク数がオーバーフローしました (season_id={sid}, width={}, height={})",
+                        params.width, params.height
                     ))
-                })?;
+                })?) as i64;
             if (chunk_rows.len() as i64) != expected_chunks_i64 {
                 return Err(sqlx::Error::Protocol(format!(
                     "v31移行: チャンク数が一致しません (season_id={sid}, expected={expected_chunks_i64}, got={})",
@@ -1396,6 +1392,13 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
                 for (i, slot) in dev_blob.iter_mut().enumerate() {
                     let raw_cell: [u8; 8] = data[i * 8..i * 8 + 8].try_into().unwrap();
                     let cell = crate::board::Cell::from_le_bytes(raw_cell);
+                    if cell.is_land() && cell.layers > crate::board::MAX_LAYERS_LIMIT {
+                        return Err(sqlx::Error::Protocol(format!(
+                            "v31移行: チャンク {cid} のセル層数が絶対上限 {} を超えています: {} (season_id={sid})",
+                            crate::board::MAX_LAYERS_LIMIT,
+                            cell.layers
+                        )));
+                    }
                     if cell.is_land() && cell.faction_id != 0 {
                         *slot = crate::board::MIN_OWNED_DEVELOPMENT;
                         has_nonzero = true;
