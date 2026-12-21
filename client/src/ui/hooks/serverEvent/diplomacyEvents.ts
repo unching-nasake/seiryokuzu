@@ -170,6 +170,8 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
       }
     }
     if (brokenIds.size > 0) {
+      // 受信前に開始された旧勢力一覧応答が保護残Tickを巻き戻さないよう世代を進める
+      deps.listFactionsGenRef.current += 1;
       const clearProt = (list: FactionSummary[]): FactionSummary[] =>
         list.map((f) => (brokenIds.has(f.id) ? { ...f, protection_remaining_ticks: 0 } : f));
       deps.stateRef.current = {

@@ -303,8 +303,57 @@ describe('processServerEvent', () => {
     expect(byId.get(1)).toBe(0);
     expect(byId.get(2)).toBe(0);
     expect(byId.get(3)).toBe(7);
+    expect(deps.listFactionsGenRef.current).toBe(1);
     expect(deps.setFactionRefreshSeq).toHaveBeenCalledTimes(1);
     expect(deps.scheduleListFactions).toHaveBeenCalled();
+  });
+
+  it('旧一覧取得開始→WS war_declared 受信→旧応答到着→再取得失敗でも解除済み勢力の保護が復活しない', async () => {
+    const deps = createMockDeps();
+    deps.stateRef.current.user = { ...deps.stateRef.current.user!, faction_id: 99 };
+    const staleList = [
+      { id: 1, name: '旧保護国', color_id: 1, leader_user_id: 1, leader_name: 'u1', initial_core_used: 0, territory_count: 5, core_count: 1, member_count: 1, protection_remaining_ticks: 0 },
+      { id: 2, name: '旧宗主国', color_id: 2, leader_user_id: 2, leader_name: 'u2', initial_core_used: 0, territory_count: 10, core_count: 1, member_count: 1, protection_remaining_ticks: 5 },
+      { id: 3, name: '自動参戦同盟国', color_id: 3, leader_user_id: 3, leader_name: 'u3', initial_core_used: 0, territory_count: 4, core_count: 1, member_count: 1, protection_remaining_ticks: 4 },
+      { id: 4, name: '停戦待機同盟国', color_id: 4, leader_user_id: 4, leader_name: 'u4', initial_core_used: 0, territory_count: 4, core_count: 1, member_count: 1, protection_remaining_ticks: 7 },
+    ];
+    deps.stateRef.current.factions = staleList;
+
+    // 1. 旧一覧取得開始（待機ゲートで遅延させる）
+    let resolveStale!: (v: typeof staleList) => void;
+    const staleFetch = new Promise<typeof staleList>((resolve) => { resolveStale = resolve; });
+    const capturedGen = ++deps.listFactionsGenRef.current;
+    const applyStale = staleFetch.then((list) => {
+      if (capturedGen === deps.listFactionsGenRef.current) {
+        deps.stateRef.current.factions = list;
+        deps.setFactions(list);
+      }
+    });
+
+    // 2. WS 受信（旧宗主国2・自動参戦同盟国3のみ保護解除）
+    processServerEvent(
+      {
+        type: 'war_declared',
+        attacker_faction_id: 1,
+        defender_faction_id: 2,
+        attacker_name: '旧保護国',
+        defender_name: '旧宗主国',
+        attacker_protection_broken: false,
+        protection_broken_faction_ids: [2, 3],
+        from_independence: true,
+        actor_user_id: 1,
+      },
+      deps
+    );
+
+    // 3. 旧応答到着 + 4. 再取得失敗（状態は更新されない）
+    resolveStale(staleList);
+    await applyStale;
+
+    const byId = new Map(deps.stateRef.current.factions.map((f) => [f.id, f.protection_remaining_ticks]));
+    expect(byId.get(2)).toBe(0);
+    expect(byId.get(3)).toBe(0);
+    expect(byId.get(4)).toBe(7);
   });
 
   it('無関係な第三勢力間の war_declared でも交戦ペアを即時反映しジッター付き外交同期を使う', () => {

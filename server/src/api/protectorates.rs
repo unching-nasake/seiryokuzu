@@ -848,14 +848,11 @@ async fn change(
                 .await
                 .map_err(db_err)?
                 .unwrap_or(0);
-                let broken_prot_fids: Vec<i64> = sqlx::query_scalar(
-                    "SELECT id FROM factions
-                     WHERE season_id = ? AND id IN (?, ?) AND protection_remaining_ticks > 0
-                     ORDER BY id",
+                // 同一TX内で設立保護が正の値から0へ変化した全勢力（自動参戦した同盟国を含む）を正確に集約する
+                let protected_before: Vec<i64> = sqlx::query_scalar(
+                    "SELECT id FROM factions WHERE season_id = ? AND protection_remaining_ticks > 0 ORDER BY id",
                 )
                 .bind(season)
-                .bind(protectorate)
-                .bind(suzerain)
                 .fetch_all(&mut *tx)
                 .await
                 .map_err(db_err)?;
@@ -900,6 +897,27 @@ async fn change(
                 )
                 .await
                 .map_err(db_err)?;
+                let mut broken_prot_fids: Vec<i64> = Vec::new();
+                if !protected_before.is_empty() {
+                    let mut qb = sqlx::QueryBuilder::new(
+                        "SELECT id FROM factions WHERE season_id = ",
+                    );
+                    qb.push_bind(season);
+                    qb.push(" AND protection_remaining_ticks = 0 AND id IN (");
+                    let mut sep = qb.separated(", ");
+                    for id in &protected_before {
+                        sep.push_bind(*id);
+                    }
+                    sep.push_unseparated(") ORDER BY id");
+                    broken_prot_fids = qb
+                        .build_query_as::<(i64,)>()
+                        .fetch_all(&mut *tx)
+                        .await
+                        .map_err(db_err)?
+                        .into_iter()
+                        .map(|(id,)| id)
+                        .collect();
+                }
                 let war_recipients = crate::db::wars::declaration_recipients(
                     &mut tx,
                     war_id,
