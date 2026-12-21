@@ -67,7 +67,7 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
         </ul>
         <h3>保護国システム</h3>
         <ul>
-          <li>「勢力」→「保護国」から、宗主国としての保護提案・保護国としての保護要請の双方向で締結できます（勢力主・副主が操作）。保護国は同盟に加盟できませんが、宗主国は同盟加盟・複数保護国の保有が可能です{rulesCfg?.protectorate_max_subjects ? `（最大${rulesCfg.protectorate_max_subjects}勢力）` : '（保護国数の上限なし）'}。多段保護はできません。</li>
+          <li>「勢力」→「保護国」から、宗主国としての保護提案・保護国としての保護要請の双方向で締結できます（勢力主・副主が操作）。保護国化できるのは<strong>領土が隣接しているか、同じ海域で発進港（中核と陸続きの沿岸）を通して繋がっている勢力同士のみ</strong>です。保護国は同盟に加盟できませんが、宗主国は同盟加盟・複数保護国の保有が可能です{rulesCfg?.protectorate_max_subjects ? `（最大${rulesCfg.protectorate_max_subjects}勢力）` : '（保護国数の上限なし）'}。多段保護はできません。</li>
           <li>新規締結時は宗主国が保護国よりランキング上位である必要があります{(rulesCfg?.protectorate_suzerain_rank_limit ?? 5) > 0 ? `。また、保護国を持てるのはランキング上位${rulesCfg?.protectorate_suzerain_rank_limit ?? 5}勢力のみです` : '（宗主国の順位上限はありません）'}。締結後に順位が圏外へ落ちたり逆転したりしても、既存の保護国関係は維持されます。</li>
           <li>決算ごとに、保護国の純利益（中核産出 − 占領地維持費）が正のとき <strong>{rulesCfg?.protectorate_point_tribute_pct ?? 50}%</strong>（端数切捨）が宗主国へ移転されます（AP上納は廃止済み。赤字・0以下の場合は移転なし）。</li>
           <li>保護国が宣戦布告されると、<strong>宗主国は防衛側として自動参戦</strong>します（不可侵中の場合は満了後に自動参戦）。宗主国の同盟国は自動連鎖しませんが、同じ戦役へ防衛側として<strong>任意参戦</strong>できます。</li>

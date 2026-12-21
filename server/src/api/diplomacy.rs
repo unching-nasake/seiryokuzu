@@ -709,6 +709,20 @@ pub async fn propose_ceasefire(
             .await
             {
                 Ok(()) => {
+                    let conn_res = {
+                        let board = state.board.read();
+                        let overrides =
+                            crate::db::ceasefire_terms::build_cession_overrides_from_terms(
+                                &board,
+                                &final_terms,
+                            );
+                        crate::db::ceasefire_terms::check_protectorate_connectivity_with_overrides(
+                            &board, suz, prot, &overrides,
+                        )
+                    };
+                    if let Err(msg) = conn_res {
+                        return api_err(StatusCode::CONFLICT, msg);
+                    }
                     final_terms.push(crate::db::ceasefire_terms::CeasefireTerm::Protectorate {
                         suzerain_faction_id: suz,
                         protectorate_faction_id: prot,
@@ -1253,6 +1267,31 @@ pub async fn respond_ceasefire(
             Err(Ok(msg)) => return api_err(StatusCode::CONFLICT, msg),
             Err(Err(e)) => return api_internal_err("停戦条件のDB検証失敗", e),
         }
+        for term in &parsed_terms {
+            if let crate::db::ceasefire_terms::CeasefireTerm::Protectorate {
+                suzerain_faction_id,
+                protectorate_faction_id,
+            } = term
+            {
+                let conn_res = {
+                    let board = state.board.read();
+                    let overrides =
+                        crate::db::ceasefire_terms::build_cession_overrides_from_terms(
+                            &board,
+                            &parsed_terms,
+                        );
+                    crate::db::ceasefire_terms::check_protectorate_connectivity_with_overrides(
+                        &board,
+                        *suzerain_faction_id,
+                        *protectorate_faction_id,
+                        &overrides,
+                    )
+                };
+                if let Err(msg) = conn_res {
+                    return api_err(StatusCode::CONFLICT, msg);
+                }
+            }
+        }
     }
 
     match sqlx::query("DELETE FROM ceasefire_proposals WHERE id = ?")
@@ -1766,7 +1805,26 @@ async fn build_ceasefire_detail_response(
                 )
                 .await
                 {
-                    Ok(()) => (true, None),
+                    Ok(()) => {
+                        let conn_res = {
+                            let board = state.board.read();
+                            let overrides =
+                                crate::db::ceasefire_terms::build_cession_overrides_from_terms(
+                                    &board,
+                                    &parsed_terms,
+                                );
+                            crate::db::ceasefire_terms::check_protectorate_connectivity_with_overrides(
+                                &board,
+                                *suzerain_faction_id,
+                                *protectorate_faction_id,
+                                &overrides,
+                            )
+                        };
+                        match conn_res {
+                            Ok(()) => (true, None),
+                            Err(msg) => (false, Some(msg)),
+                        }
+                    }
                     Err(Ok(msg)) => (false, Some(msg)),
                     Err(Err(e)) => return api_internal_err("保護国化条件の詳細検証失敗", e),
                 }

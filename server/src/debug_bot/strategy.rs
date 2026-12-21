@@ -2512,6 +2512,8 @@ pub(crate) async fn run_dynamic_diplomacy_step(
     let max_subjects = rules.protectorate_max_subjects;
     if config.protectorate_prob > 0.0 && rng.next_f64() < config.protectorate_prob {
         let mut form_candidates: Vec<(i64, i64, f64)> = Vec::new();
+        // ステップ内で勢力単位の発進港海域をキャッシュし、候補ペアごとの再探索を避ける
+        let mut port_seas_cache: HashMap<u16, HashSet<u32>> = HashMap::new();
         for &suz in &alive_fids {
             // 宗主国は他国の保護国でなく、クールダウン中でなく、保有上限未満であること
             if suzerain_of.contains_key(&suz)
@@ -2563,6 +2565,23 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 let power_ratio = suz_bloc / sub_terr;
                 if power_ratio < 1.3 {
                     // 保護する側が十分に大きくない場合は成立しない
+                    continue;
+                }
+
+                // 領土が隣接しているか、同じ海域で港を通して繋がっている場合のみ保護国化可能
+                let connected = is_adjacent(suz, sub)
+                    || match (u16::try_from(suz), u16::try_from(sub)) {
+                        (Ok(s_u16), Ok(p_u16)) => state
+                            .board
+                            .read()
+                            .are_factions_connected_by_land_or_port_with_port_cache(
+                                s_u16,
+                                p_u16,
+                                &mut port_seas_cache,
+                            ),
+                        _ => false,
+                    };
+                if !connected {
                     continue;
                 }
 

@@ -600,6 +600,26 @@ export const api = {
       headers: actorHeaders(actor),
       body: JSON.stringify(action),
     }),
+  checkProtectorateConnectivity: (
+    targetFactionId: number,
+    cessions?: Array<{
+      from_faction_id: number;
+      to_faction_id: number;
+      spans: Array<[number, number, number]>;
+    }>,
+    signal?: AbortSignal
+  ) =>
+    request<{ connected: boolean; reason: string | null; board_version?: string }>(
+      '/api/diplomacy/protectorates/connectivity',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          target_faction_id: targetFactionId,
+          cessions: cessions ?? [],
+        }),
+        signal,
+      }
+    ),
   getDiplomacy: (opts?: { omitCredentials?: boolean }) =>
     request<DiplomacyState>(
       '/api/diplomacy',

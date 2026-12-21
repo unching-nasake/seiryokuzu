@@ -87,6 +87,10 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
         .route("/api/diplomacy/wars/{id}", post(api::change_campaign))
         .route("/api/diplomacy/alliances", post(api::change_alliance))
         .route("/api/diplomacy/protectorates", post(api::change_protectorate))
+        .route(
+            "/api/diplomacy/protectorates/connectivity",
+            post(api::check_protectorate_connectivity),
+        )
         .route("/api/diplomacy", get(api::get_diplomacy))
         .route("/api/diplomacy/ceasefire/propose", post(api::propose_ceasefire))
         .route(

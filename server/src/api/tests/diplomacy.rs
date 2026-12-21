@@ -4496,6 +4496,17 @@ async fn protectorate_propose_respond_alliance_exclusion_limit_and_independence_
         .await
         .unwrap();
     }
+    // 盤面上で 1 が 2・3 と隣接するように配置する
+    {
+        let mut board = state.board.write();
+        for (x, y, fid) in [(10usize, 10usize, 1u16), (11, 10, 2), (10, 11, 3)] {
+            let idx = board.idx(x, y);
+            board.cells[idx].terrain = 1;
+            board.cells[idx].faction_id = fid;
+            board.cells[idx].set_core(true);
+        }
+        board.mark_index_dirty_ids(&(0..board.total_chunks).collect::<Vec<_>>());
+    }
 
     // 1. 保護国側(B)から宗主国(A)へ保護を要請 → 宗主国(A)が承諾して成立
     let req_resp = change_protectorate(
@@ -6183,6 +6194,25 @@ async fn protectorate_rank_limit_and_higher_rank_requirement() {
         .await
         .unwrap();
     }
+    // 盤面上で 1..=7 が隣接するように配置する（5 は 6 と 7 の双方に隣接させる）
+    {
+        let mut board = state.board.write();
+        for (fid, x, y) in [
+            (1u16, 11usize, 10usize),
+            (2, 12, 10),
+            (3, 13, 10),
+            (4, 14, 10),
+            (5, 15, 10),
+            (6, 16, 10),
+            (7, 15, 11),
+        ] {
+            let idx = board.idx(x, y);
+            board.cells[idx].terrain = 1;
+            board.cells[idx].faction_id = fid;
+            board.cells[idx].set_core(true);
+        }
+        board.mark_index_dirty_ids(&(0..board.total_chunks).collect::<Vec<_>>());
+    }
 
     // GET /api/diplomacy に既定の上位順位上限 5 が返る
     let dip_resp = get_diplomacy(ConnectInfo(next_addr()), State(state.clone()), auth_headers("tok_rk_1")).await;
@@ -7643,6 +7673,17 @@ async fn ceasefire_protectorate_term_enforces_rank_limit_and_higher_rank() {
         .execute(&state.pool)
         .await
         .unwrap();
+    // 盤面上で 1-2-3 が隣接するように配置する
+    {
+        let mut board = state.board.write();
+        for (x, fid) in [(10usize, 1u16), (11, 2), (12, 3)] {
+            let idx = board.idx(x, 10);
+            board.cells[idx].terrain = 1;
+            board.cells[idx].faction_id = fid;
+            board.cells[idx].set_core(true);
+        }
+        board.mark_index_dirty_ids(&(0..board.total_chunks).collect::<Vec<_>>());
+    }
 
     // 1. 下位(2位) → 上位(1位) を保護国化: 409
     let resp_lower = propose_ceasefire(
@@ -7716,4 +7757,448 @@ async fn ceasefire_protectorate_term_enforces_rank_limit_and_higher_rank() {
     )
     .await;
     assert_eq!(resp_unlim.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn protectorate_requires_land_adjacency_or_shared_port_sea() {
+    use crate::db::ceasefire_terms::{CeasefireTermInput, PROTECTORATE_CONNECTIVITY_ERR};
+
+    // 海: x=10..=15, y=10..=15 を初期地形に含めて生成する（topology キャッシュと一致させる）
+    let mut terrain = vec![1u8; 50 * 50];
+    for y in 10..=15 {
+        for x in 10..=15 {
+            terrain[y * 50 + x] = 0;
+        }
+    }
+    let state = Arc::new(AppState::new(
+        test_config(),
+        init_memory_db().await.unwrap(),
+        Board::from_terrain(50, 50, &terrain),
+        MapGenParams::default_with_seed(1),
+        1,
+    ));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    {
+        let mut rules = state.current_game_rules();
+        rules.protectorate_max_subjects = 5;
+        *state.game_rules.write() = rules;
+    }
+
+    // 1: 宗主国(西岸に港), 2: 内陸で非隣接, 3: 東岸に港, 4: 1に直接隣接, 5: 提案後に港を失う
+    for (id, name, tok, terr) in [
+        (1i64, "PortSuz", "tok_conn_1", 100i64),
+        (2, "InlandSub", "tok_conn_2", 10),
+        (3, "PortSub", "tok_conn_3", 10),
+        (4, "AdjSub", "tok_conn_4", 10),
+        (5, "LostPortSub", "tok_conn_5", 10),
+    ] {
+        insert_test_user(&state.pool, name, tok).await;
+        sqlx::query("UPDATE users SET faction_id = ? WHERE id = ?")
+            .bind(id)
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, is_extinct, ever_had_territory, created_at)
+             VALUES (?, 1, ?, ?, ?, ?, 1, 0, 1, '2026')",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(id)
+        .bind(id)
+        .bind(terr)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (?, ?, '2026')")
+            .bind(id)
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+
+    {
+        let mut board = state.board.write();
+        // 勢力1: (9, 12) 中核沿岸
+        let i1 = board.idx(9, 12);
+        board.cells[i1].faction_id = 1;
+        board.cells[i1].set_core(true);
+        // 勢力2: (30, 30) 内陸孤立
+        let i2 = board.idx(30, 30);
+        board.cells[i2].faction_id = 2;
+        board.cells[i2].set_core(true);
+        // 勢力3: (16, 12) 同じ海の対岸中核沿岸
+        let i3 = board.idx(16, 12);
+        board.cells[i3].faction_id = 3;
+        board.cells[i3].set_core(true);
+        // 勢力4: (8, 12) 勢力1に直接隣接
+        let i4 = board.idx(8, 12);
+        board.cells[i4].faction_id = 4;
+        board.cells[i4].set_core(true);
+        // 勢力5: 同じ海の対岸中核沿岸 (16, 13) + 内陸中核 (40, 40)
+        let i5_port = board.idx(16, 13);
+        board.cells[i5_port].faction_id = 5;
+        board.cells[i5_port].set_core(true);
+        let i5_inland = board.idx(40, 40);
+        board.cells[i5_inland].faction_id = 5;
+        board.cells[i5_inland].set_core(true);
+        board.mark_index_dirty_ids(&(0..board.total_chunks).collect::<Vec<_>>());
+    }
+
+    // 1. 平時の同じ組 (1, 2) で通常提案 → 地理条件による 409・理由一致・未保存
+    let resp_inland = change_protectorate(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4501))),
+        State(state.clone()),
+        auth_headers("tok_conn_1"),
+        Json(ProtectorateAction::Propose {
+            target_faction_id: 2,
+            role: "suzerain".into(),
+        }),
+    )
+    .await;
+    assert_eq!(resp_inland.status(), StatusCode::CONFLICT);
+    let inland_body = String::from_utf8(
+        axum::body::to_bytes(resp_inland.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        inland_body.contains(PROTECTORATE_CONNECTIVITY_ERR),
+        "expected connectivity error, got: {inland_body}"
+    );
+    let prop_count_12: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM protectorate_proposals WHERE season_id=1 AND suzerain_faction_id=1 AND protectorate_faction_id=2",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(prop_count_12, 0, "拒否された提案は保存されないこと");
+
+    // 2. 交戦を作って同じ組 (1, 2) の停戦保護国化提案を検証 → 地理条件による 409・理由一致
+    sqlx::query("INSERT INTO diplomacy_wars(season_id, faction_a, faction_b, started_at) VALUES (1, 1, 2, '2026')")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let resp_cf_inland = propose_ceasefire(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 2], 4502))),
+        State(state.clone()),
+        auth_headers("tok_conn_1"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 2,
+            terms: vec![CeasefireTermInput::Protectorate {
+                suzerain_faction_id: 1,
+                protectorate_faction_id: 2,
+            }],
+            counter_proposal_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(resp_cf_inland.status(), StatusCode::CONFLICT);
+    let cf_body = String::from_utf8(
+        axum::body::to_bytes(resp_cf_inland.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        cf_body.contains(PROTECTORATE_CONNECTIVITY_ERR),
+        "expected connectivity error for ceasefire, got: {cf_body}"
+    );
+
+    // 3a. 正常系: 直接隣接 (1 -> 4) は提案・承諾とも 200
+    let resp_adj = change_protectorate(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 3], 4503))),
+        State(state.clone()),
+        auth_headers("tok_conn_1"),
+        Json(ProtectorateAction::Propose {
+            target_faction_id: 4,
+            role: "suzerain".into(),
+        }),
+    )
+    .await;
+    assert_eq!(resp_adj.status(), StatusCode::OK);
+    let pid_adj: i64 = sqlx::query_scalar(
+        "SELECT id FROM protectorate_proposals WHERE season_id=1 AND suzerain_faction_id=1 AND protectorate_faction_id=4",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    let resp_adj_accept = change_protectorate(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 4], 4504))),
+        State(state.clone()),
+        auth_headers("tok_conn_4"),
+        Json(ProtectorateAction::Respond {
+            proposal_id: pid_adj,
+            accept: true,
+        }),
+    )
+    .await;
+    assert_eq!(resp_adj_accept.status(), StatusCode::OK);
+
+    // 3b. 正常系: 同じ海域の発進港で繋がる勢力同士 (1 -> 3) は提案・承諾とも 200
+    let resp_port = change_protectorate(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 5], 4505))),
+        State(state.clone()),
+        auth_headers("tok_conn_1"),
+        Json(ProtectorateAction::Propose {
+            target_faction_id: 3,
+            role: "suzerain".into(),
+        }),
+    )
+    .await;
+    assert_eq!(resp_port.status(), StatusCode::OK);
+    let pid: i64 = sqlx::query_scalar(
+        "SELECT id FROM protectorate_proposals WHERE season_id=1 AND suzerain_faction_id=1 AND protectorate_faction_id=3",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    let resp_accept = change_protectorate(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 6], 4506))),
+        State(state.clone()),
+        auth_headers("tok_conn_3"),
+        Json(ProtectorateAction::Respond {
+            proposal_id: pid,
+            accept: true,
+        }),
+    )
+    .await;
+    assert_eq!(resp_accept.status(), StatusCode::OK);
+
+    // 4. 提案後に唯一の接点（港）を失ってから承諾 → 409・理由一致・関係未作成
+    let resp_lost_prop = change_protectorate(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 7], 4507))),
+        State(state.clone()),
+        auth_headers("tok_conn_1"),
+        Json(ProtectorateAction::Propose {
+            target_faction_id: 5,
+            role: "suzerain".into(),
+        }),
+    )
+    .await;
+    assert_eq!(resp_lost_prop.status(), StatusCode::OK);
+    let pid_lost: i64 = sqlx::query_scalar(
+        "SELECT id FROM protectorate_proposals WHERE season_id=1 AND suzerain_faction_id=1 AND protectorate_faction_id=5",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    {
+        let mut board = state.board.write();
+        let i5_port = board.idx(16, 13);
+        board.cells[i5_port].faction_id = 0;
+        board.cells[i5_port].set_core(false);
+        board.mark_index_dirty_ids(&(0..board.total_chunks).collect::<Vec<_>>());
+    }
+    let resp_lost_accept = change_protectorate(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 8], 4508))),
+        State(state.clone()),
+        auth_headers("tok_conn_5"),
+        Json(ProtectorateAction::Respond {
+            proposal_id: pid_lost,
+            accept: true,
+        }),
+    )
+    .await;
+    assert_eq!(resp_lost_accept.status(), StatusCode::CONFLICT);
+    let lost_body = String::from_utf8(
+        axum::body::to_bytes(resp_lost_accept.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        lost_body.contains(PROTECTORATE_CONNECTIVITY_ERR),
+        "expected connectivity error on accept after port loss, got: {lost_body}"
+    );
+    let rel_15_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM protectorates WHERE season_id=1 AND suzerain_faction_id=1 AND protectorate_faction_id=5)",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert!(!rel_15_exists, "接点喪失後の承諾で保護国関係が作成されないこと");
+}
+
+#[tokio::test]
+async fn ceasefire_composite_protectorate_rejects_disconnecting_cession_on_propose_detail_and_accept() {
+    use crate::db::ceasefire_terms::{
+        serialize_terms, terms_version_token, CeasefireTerm, CeasefireTermInput,
+        PROTECTORATE_CONNECTIVITY_ERR,
+    };
+
+    let state = Arc::new(AppState::new(
+        test_config(),
+        init_memory_db().await.unwrap(),
+        Board::from_terrain(50, 50, &vec![1u8; 50 * 50]),
+        MapGenParams::default_with_seed(1),
+        1,
+    ));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+
+    // A(1): terr=4, core=3 (本土(2,2),(3,2),(4,2) + 飛び地(34,35)), B(2): terr=1, core=1 ((35,35))
+    for (id, name, tok, terr, core) in [
+        (1i64, "A", "tok_comp_a", 4i64, 3i64),
+        (2, "B", "tok_comp_b", 1, 1),
+    ] {
+        insert_test_user(&state.pool, name, tok).await;
+        sqlx::query("UPDATE users SET faction_id = ? WHERE id = ?")
+            .bind(id)
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, is_extinct, ever_had_territory, created_at)
+             VALUES (?, 1, ?, ?, ?, ?, ?, 0, 1, '2026')",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(id)
+        .bind(id)
+        .bind(terr)
+        .bind(core)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (?, ?, '2026')")
+            .bind(id)
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO diplomacy_wars(season_id, faction_a, faction_b, started_at) VALUES (1, 1, 2, '2026')")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    {
+        let mut board = state.board.write();
+        for (x, y, fid, is_core) in [
+            (2usize, 2usize, 1u16, true),
+            (3, 2, 1, true),
+            (4, 2, 1, true),
+            (34, 35, 1, false),
+            (35, 35, 2, true),
+        ] {
+            let idx = board.idx(x, y);
+            board.cells[idx].faction_id = fid;
+            board.cells[idx].set_core(is_core);
+        }
+        board.mark_index_dirty_ids(&(0..board.total_chunks).collect::<Vec<_>>());
+    }
+
+    // 1. 提案 API: 409 + 地理条件メッセージ
+    let prop_resp = propose_ceasefire(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4601))),
+        State(state.clone()),
+        auth_headers("tok_comp_a"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 2,
+            terms: vec![
+                CeasefireTermInput::Cession {
+                    from_faction_id: 1,
+                    to_faction_id: 2,
+                    spans: vec![[35, 34, 34]],
+                },
+                CeasefireTermInput::Protectorate {
+                    suzerain_faction_id: 1,
+                    protectorate_faction_id: 2,
+                },
+            ],
+            counter_proposal_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(prop_resp.status(), StatusCode::CONFLICT);
+    let prop_body = String::from_utf8(
+        axum::body::to_bytes(prop_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        prop_body.contains(PROTECTORATE_CONNECTIVITY_ERR),
+        "unexpected body: {prop_body}"
+    );
+
+    // 2. DB に既存提案を置いた場合の詳細 API と承認 API でも同じ理由で不可
+    let terms_json = serialize_terms(&[
+        CeasefireTerm::Cession {
+            from_faction_id: 1,
+            to_faction_id: 2,
+            spans: vec![[35, 34, 34]],
+            cell_count: 1,
+            core_count: 0,
+            bbox: Some([34, 35, 34, 35]),
+        },
+        CeasefireTerm::Protectorate {
+            suzerain_faction_id: 1,
+            protectorate_faction_id: 2,
+        },
+    ])
+    .unwrap();
+    let version = terms_version_token(&terms_json);
+    let pid: i64 = sqlx::query_scalar(
+        "INSERT INTO ceasefire_proposals(season_id, from_faction_id, to_faction_id, proposed_by, created_at, expires_tick, effective_tick, terms_json)
+         VALUES (1, 1, 2, 1, '2026', 10, 20, ?) RETURNING id",
+    )
+    .bind(&terms_json)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+
+    let detail_resp = get_ceasefire_proposal(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 2], 4602))),
+        State(state.clone()),
+        auth_headers("tok_comp_b"),
+        Path(pid),
+    )
+    .await;
+    assert_eq!(detail_resp.status(), StatusCode::OK);
+    let detail_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(detail_resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(detail_json["can_accept"], serde_json::json!(false));
+    let detail_str = detail_json.to_string();
+    assert!(
+        detail_str.contains(PROTECTORATE_CONNECTIVITY_ERR),
+        "unexpected detail: {detail_str}"
+    );
+
+    let accept_resp = respond_ceasefire(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 3], 4603))),
+        State(state.clone()),
+        auth_headers("tok_comp_b"),
+        Path(pid),
+        Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: Some(pid),
+            expected_terms_version: Some(version),
+            terms_display_version: None,
+        }),
+    )
+    .await;
+    assert_eq!(accept_resp.status(), StatusCode::CONFLICT);
+    let accept_body = String::from_utf8(
+        axum::body::to_bytes(accept_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        accept_body.contains(PROTECTORATE_CONNECTIVITY_ERR),
+        "unexpected accept body: {accept_body}"
+    );
 }

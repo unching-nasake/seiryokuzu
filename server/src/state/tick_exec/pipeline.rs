@@ -1607,7 +1607,7 @@ impl AppState {
                         }
                     }
 
-                    // 1. 保護国解除・保護国化条件を検査
+                    // 1. 保護国解除・保護国化条件を検査（地理条件は同一条約の全割譲を仮反映後に最終評価する）
                     let applied_releases = match sim_state.check_protectorate_terms(
                         &releases_spec,
                         formed_spec,
@@ -1711,6 +1711,42 @@ impl AppState {
                             },
                         );
                         continue;
+                    }
+
+                    // 2.5. 同一条約のすべての割譲を仮反映した盤面で保護国化の地理条件を検証する
+                    // （元の tmp_board / projected_points / sim_state にはまだ一切反映しない）
+                    if let Some((suz, prot)) = formed_spec {
+                        if !sim_state.protectorates.contains(&(suz, prot)) {
+                            let w = tmp_board.width;
+                            let mut overrides: HashMap<usize, (u16, bool)> = HashMap::new();
+                            for &(_, _, ref diff_opt) in &pending_diffs {
+                                if let Some(diff) = diff_opt {
+                                    for &(x, y, next_cell) in &diff.diffs {
+                                        overrides.insert(
+                                            (y as usize) * w + (x as usize),
+                                            (next_cell.faction_id, next_cell.is_core()),
+                                        );
+                                    }
+                                }
+                            }
+                            if let Err(reason) =
+                                crate::db::ceasefire_terms::check_protectorate_connectivity_with_overrides(
+                                    &tmp_board,
+                                    suz,
+                                    prot,
+                                    &overrides,
+                                )
+                            {
+                                plans_out.push(
+                                    crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                        sender,
+                                        recipient,
+                                        reason,
+                                    },
+                                );
+                                continue;
+                            }
+                        }
                     }
 
                     // 3. 全条件通過: 盤面セル・塗り記録・包囲状態・作業外交状態へ確定反映

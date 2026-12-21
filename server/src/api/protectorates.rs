@@ -99,6 +99,112 @@ pub enum ProtectorateAction {
     },
 }
 
+#[derive(Deserialize)]
+pub struct ProtectorateConnectivityCession {
+    pub from_faction_id: i64,
+    pub to_faction_id: i64,
+    pub spans: Vec<[u16; 3]>,
+}
+
+#[derive(Deserialize)]
+pub struct ProtectorateConnectivityQuery {
+    pub target_faction_id: i64,
+    #[serde(default)]
+    pub cessions: Vec<ProtectorateConnectivityCession>,
+}
+
+/// 保護国化の地理条件（直接隣接または同一海域の発進港連結）を軽量に事前照会する
+pub async fn check_protectorate_connectivity(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<ProtectorateConnectivityQuery>,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_read_rate_limit(&state, &ip) {
+        return r;
+    }
+    let _lifecycle = state.season_lifecycle_lock.read().await;
+    let season_id = state.current_season_id();
+    let (uid, mut tx) = match faction_read_session(&state, &headers).await {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    let caller_fid: i64 = match sqlx::query_scalar(
+        "SELECT COALESCE(f.id, 0) FROM users u LEFT JOIN factions f ON f.id = u.faction_id AND f.season_id = ? WHERE u.id = ?",
+    )
+    .bind(season_id)
+    .bind(uid)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(Some(fid)) => fid,
+        Ok(None) => return api_err(StatusCode::UNAUTHORIZED, "認証エラー"),
+        Err(e) => return api_internal_err("ユーザー勢力確認失敗", e),
+    };
+    let map_generation = state.map_generation.load(Ordering::Acquire);
+    let _ = tx.commit().await;
+
+    if caller_fid <= 0 || payload.target_faction_id <= 0 || caller_fid == payload.target_faction_id {
+        return Json(json!({
+            "connected": false,
+            "reason": "対象勢力が不正です",
+            "board_version": format!("{season_id}:{map_generation}"),
+        }))
+        .into_response();
+    }
+
+    let term_list: Vec<crate::db::ceasefire_terms::CeasefireTerm> = payload
+        .cessions
+        .into_iter()
+        .filter(|c| !c.spans.is_empty())
+        .map(|c| crate::db::ceasefire_terms::CeasefireTerm::Cession {
+            from_faction_id: c.from_faction_id,
+            to_faction_id: c.to_faction_id,
+            spans: c.spans,
+            cell_count: 0,
+            core_count: 0,
+            bbox: None,
+        })
+        .collect();
+
+    let conn_res = {
+        let board = state.board.read();
+        if term_list.is_empty() {
+            crate::db::ceasefire_terms::check_protectorate_connectivity_on_board(
+                &board,
+                caller_fid,
+                payload.target_faction_id,
+            )
+        } else {
+            let overrides = crate::db::ceasefire_terms::build_cession_overrides_from_terms(
+                &board, &term_list,
+            );
+            crate::db::ceasefire_terms::check_protectorate_connectivity_with_overrides(
+                &board,
+                caller_fid,
+                payload.target_faction_id,
+                &overrides,
+            )
+        }
+    };
+
+    match conn_res {
+        Ok(()) => Json(json!({
+            "connected": true,
+            "reason": serde_json::Value::Null,
+            "board_version": format!("{season_id}:{map_generation}"),
+        }))
+        .into_response(),
+        Err(reason) => Json(json!({
+            "connected": false,
+            "reason": reason,
+            "board_version": format!("{season_id}:{map_generation}"),
+        }))
+        .into_response(),
+    }
+}
+
 pub async fn change_protectorate(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,
@@ -123,6 +229,7 @@ pub async fn change_protectorate(
 
 /// 宗主国と保護国候補が保護関係を締結できるか全制約を検証する
 async fn check_protectorate_eligibility(
+    state: &AppState,
     tx: &mut sqlx::SqliteConnection,
     season: i64,
     suzerain: i64,
@@ -314,6 +421,19 @@ async fn check_protectorate_eligibility(
         ));
     }
 
+    // 領土が隣接しているか、同じ海域で発進港を通して繋がっていること
+    let conn_res = {
+        let board = state.board.read();
+        crate::db::ceasefire_terms::check_protectorate_connectivity_on_board(
+            &board,
+            suzerain,
+            protectorate,
+        )
+    };
+    if let Err(msg) = conn_res {
+        return Err(api_err(StatusCode::CONFLICT, msg));
+    }
+
     Ok(())
 }
 
@@ -409,6 +529,7 @@ async fn change(
                 }
             };
             check_protectorate_eligibility(
+                state,
                 &mut tx,
                 season,
                 suzerain,
@@ -564,6 +685,7 @@ async fn change(
                 format!("「{sender_name}」からの保護国提案を却下した")
             } else {
                 check_protectorate_eligibility(
+                    state,
                     &mut tx,
                     season,
                     suzerain,
