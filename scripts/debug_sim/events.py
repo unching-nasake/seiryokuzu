@@ -1221,7 +1221,11 @@ def try_random_member_transfer(
     candidates: list[dict[str, Any]] = []
     for acc in accounts:
         old_fid = int(acc.get("faction_id", 0))
-        if old_fid <= 0 or bool(acc.get("is_leader", False)):
+        if (
+            old_fid <= 0
+            or bool(acc.get("is_leader", False))
+            or bool(acc.get("is_vice_leader", False))
+        ):
             continue
         old_f = faction_stats.get(old_fid)
         if old_f is None:
@@ -1286,11 +1290,39 @@ def try_random_member_transfer(
                 "username": str(actor.get("username", actor["id"])),
                 "old_faction_name": str(old_f.get("name", old_fid)),
                 "new_faction_name": str(new_f.get("name", new_fid)),
+                "stranded": False,
             }
         except (ApiError, RuntimeError) as e:
             if verbose:
                 print(f"  [移籍デバッグ] 再加入失敗 new_fid={new_fid}: {e}")
-            return None
+            # 脱退後の拒否・応答不明時は所属を再照合し、無所属化を隠さず報告する
+            actual_fid: int | None = None
+            try:
+                check_snap, _ = client.request(
+                    "GET", "/api/admin/debug/accounts", cookies=admin_cookies
+                )
+                for a in check_snap.get("accounts") or []:
+                    if int(a.get("id", -1)) == int(actor["id"]):
+                        actual_fid = int(a.get("faction_id", 0))
+                        break
+            except (ApiError, RuntimeError):
+                actual_fid = None
+            if actual_fid == new_fid:
+                return {
+                    "username": str(actor.get("username", actor["id"])),
+                    "old_faction_name": str(old_f.get("name", old_fid)),
+                    "new_faction_name": str(new_f.get("name", new_fid)),
+                    "stranded": False,
+                }
+            if actual_fid == old_fid:
+                return None
+            return {
+                "username": str(actor.get("username", actor["id"])),
+                "old_faction_name": str(old_f.get("name", old_fid)),
+                "new_faction_name": str(new_f.get("name", new_fid)),
+                "stranded": True,
+                "actual_faction_id": actual_fid,
+            }
     return None
 
 

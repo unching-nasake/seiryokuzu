@@ -1421,6 +1421,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "factions_founded": 0,
                 "unaffiliated_joins": 0,
                 "member_transfers": 0,
+                "member_transfers_stranded": 0,
                 "vice_promotions": 0,
                 "tactical_actions": 0,
             },
@@ -2398,6 +2399,80 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         self.assertEqual(res_tr["new_faction_name"], "安定強国")
         seq = [path for m, path, _ in calls if m == "POST" and ("/leave" in path or "/join" in path)]
         self.assertEqual(seq, ["/api/factions/1/leave", "/api/factions/2/join"])
+
+        # 4. 副リーダーしかいない勢力では脱退を送らない (#11)
+        calls.clear()
+        c_vice_only = FakeClient(
+            factions=[
+                {"id": 1, "name": "弱小国", "color_id": 1, "territory_count": 20, "member_count": 2, "join_policy": 0},
+                {"id": 2, "name": "安定強国", "color_id": 2, "territory_count": 300, "member_count": 2, "join_policy": 0},
+            ],
+            accounts=[
+                {"id": 1, "username": "WeakLeader", "faction_id": 1, "is_leader": True, "is_vice_leader": False, "ap": 100},
+                {"id": 2, "username": "OnlyVice", "faction_id": 1, "is_leader": False, "is_vice_leader": True, "ap": 100},
+            ],
+        )
+        res_vice = sim.try_random_member_transfer(
+            c_vice_only, {"seiryokuzu_admin_session": "adm"}, sim.random.Random(1), faction_max_members=5
+        )
+        self.assertIsNone(res_vice)
+        self.assertFalse(any("/leave" in path for _, path, _ in calls))
+
+        # 5. 移籍先が満員なら脱退しない (#2)
+        calls.clear()
+        c_full = FakeClient(
+            factions=[
+                {"id": 1, "name": "弱小国", "color_id": 1, "territory_count": 20, "member_count": 2, "join_policy": 0},
+                {"id": 2, "name": "満員強国", "color_id": 2, "territory_count": 300, "member_count": 3, "join_policy": 0},
+            ],
+            accounts=[
+                {"id": 1, "username": "WeakLeader", "faction_id": 1, "is_leader": True, "is_vice_leader": False, "ap": 100},
+                {"id": 2, "username": "Regular", "faction_id": 1, "is_leader": False, "is_vice_leader": False, "ap": 100},
+            ],
+        )
+        res_full = sim.try_random_member_transfer(
+            c_full, {"seiryokuzu_admin_session": "adm"}, sim.random.Random(1), faction_max_members=3
+        )
+        self.assertIsNone(res_full)
+        self.assertFalse(any("/leave" in path for _, path, _ in calls))
+
+        # 6. 脱退後に移籍先が満員等で拒否され無所属になった場合、部分結果 stranded=True を返す (#2)
+        class RaceClient:
+            def __init__(self) -> None:
+                self.left = False
+
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/debug/accounts":
+                    cur_fid = 0 if self.left else 1
+                    return {
+                        "entity_generation": "gen-22",
+                        "accounts": [
+                            {"id": 1, "username": "WeakLeader", "faction_id": 1, "is_leader": True, "is_vice_leader": False, "ap": 100},
+                            {"id": 2, "username": "Regular", "faction_id": cur_fid, "is_leader": False, "is_vice_leader": False, "ap": 100},
+                        ],
+                        "factions": [
+                            {"id": 1, "name": "弱小国", "color_id": 1, "territory_count": 20, "member_count": 2, "join_policy": 0},
+                            {"id": 2, "name": "安定強国", "color_id": 2, "territory_count": 300, "member_count": 2, "join_policy": 0},
+                        ],
+                    }, {}
+                if path == "/api/diplomacy":
+                    return {"alliances": [], "protectorates": [], "wars": [], "campaigns": []}, {}
+                if path == "/api/admin/debug/impersonate":
+                    return {"ok": True}, {"seiryokuzu_session": f"u{payload['user_id']}"}
+                if path == "/api/factions/1/leave":
+                    self.left = True
+                    return {"ok": True}, {}
+                if path == "/api/factions/2/join":
+                    raise sim.ApiError(409, "full", "満員")
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        res_race = sim.try_random_member_transfer(
+            RaceClient(), {"seiryokuzu_admin_session": "adm"}, sim.random.Random(1), faction_max_members=3
+        )
+        self.assertIsNotNone(res_race)
+        assert res_race is not None
+        self.assertTrue(res_race["stranded"])
+        self.assertEqual(res_race["actual_faction_id"], 0)
 
     # (23) 副リーダー自動任命: 副0人の3人以上勢力でAP最大の一般メンバーを任命する
     def test_23_vice_leader_promotion_assigns_highest_ap_member_when_missing(self) -> None:

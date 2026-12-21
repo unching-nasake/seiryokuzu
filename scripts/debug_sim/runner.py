@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import random
 import secrets
 import signal
+import sqlite3
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 from .events import (
@@ -111,6 +114,24 @@ def _lookup_manual_tick_outcome(
             if time.monotonic() >= deadline:
                 raise
             time.sleep(pending_poll_secs)
+
+
+def _read_resume_faction_max_members(db_path: Path) -> int:
+    """再開対象 DB の現在の game_rules.faction_max_members を読み取り専用で取得する。"""
+    try:
+        conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+        try:
+            row = conn.execute(
+                "SELECT value FROM game_settings WHERE key = 'game_rules'"
+            ).fetchone()
+            if not row or not row[0]:
+                return 0
+            rules = json.loads(str(row[0]))
+            return max(0, int(rules.get("faction_max_members", 0)))
+        finally:
+            conn.close()
+    except (sqlite3.Error, ValueError, TypeError):
+        return 0
 
 
 def derive_bot_seed_u64(seed: int) -> int:
@@ -277,6 +298,7 @@ def advance_ticks(
     stats.setdefault("factions_founded", 0)
     stats.setdefault("unaffiliated_joins", 0)
     stats.setdefault("member_transfers", 0)
+    stats.setdefault("member_transfers_stranded", 0)
     stats.setdefault("vice_promotions", 0)
     stats.setdefault("tactical_actions", 0)
     op_seq = 0
@@ -600,11 +622,18 @@ def advance_ticks(
                     verbose=verbose,
                 )
                 if tr is not None:
-                    stats["member_transfers"] += 1
-                    print(
-                        f"  [移籍] tick={cur_tick}: {tr['username']} が "
-                        f"{tr['old_faction_name']} から {tr['new_faction_name']} へ移籍しました"
-                    )
+                    if tr.get("stranded"):
+                        stats["member_transfers_stranded"] += 1
+                        print(
+                            f"  [移籍失敗・無所属化] tick={cur_tick}: {tr['username']} が "
+                            f"{tr['old_faction_name']} を脱退後 {tr['new_faction_name']} への加入を確認できませんでした"
+                        )
+                    else:
+                        stats["member_transfers"] += 1
+                        print(
+                            f"  [移籍] tick={cur_tick}: {tr['username']} が "
+                            f"{tr['old_faction_name']} から {tr['new_faction_name']} へ移籍しました"
+                        )
             if vice_leader_prob > 0.0 and rng.random() < vice_leader_prob:
                 vp = run_vice_leader(
                     client,
@@ -825,6 +854,7 @@ def run_simulation(
         try:
             if args.no_reset:
                 print(f"[resume] 管理下 DB を非破壊で再開します: {target_db}")
+                resume_faction_max_members = _read_resume_faction_max_members(target_db)
                 backup_dir.mkdir(parents=True, exist_ok=True)
                 active_server = ManagedServer(
                     server_cmd,
@@ -880,7 +910,7 @@ def run_simulation(
                     vice_leader_prob=effective_probs["vice_leader_prob"],
                     diplomacy_interval=args.diplomacy_interval,
                     max_alliances=args.max_alliances,
-                    faction_max_members=0,
+                    faction_max_members=resume_faction_max_members,
                     verbose=args.verbose,
                     event_stats=event_stats,
                     bot_enabled=bot_enabled,
