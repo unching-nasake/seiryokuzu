@@ -1924,6 +1924,32 @@ async fn admin_update_rules_config_disabling_encirclement_clears_state_and_cache
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
     let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    for y in 7..=9usize {
+        for x in 6..=8usize {
+            let idx = board.idx(x, y);
+            if x == 7 && y == 8 {
+                board.cells[idx].faction_id = 2;
+                board.cells[idx].layers = 1;
+            } else {
+                board.cells[idx].faction_id = 1;
+                board.cells[idx].layers = 1;
+            }
+        }
+    }
+    sqlx::query(
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at)
+         VALUES (1, 1, 'A', 1, 1, '2026'), (2, 1, 'B', 2, 2, '2026')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at)
+         VALUES (1, 1, 2, '2026')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let idx1 = board.idx(7, 8);
     board.cell_encirclement.insert(
         idx1,
