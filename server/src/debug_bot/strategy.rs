@@ -28,8 +28,10 @@ pub(crate) struct BoardSummary {
     pub has_unclaimed_neighbor: HashSet<u16>,
     /// 自国中核の近傍（4近傍）に敵領土がある勢力集合
     pub core_threatened_by: HashMap<u16, BTreeSet<u16>>,
-    /// 隣接ペア (from_fid, to_fid) ごとの非中核辺境セル（最大12マス）
+    /// 非中核の隣接辺境セル（最大12マス）
     pub border_non_core_cells: BTreeMap<(u16, u16), Vec<(u16, u16)>>,
+    /// 建国候補として利用する未占領かつ旧中核履歴のない陸地サンプル（最大8マス）
+    pub unclaimed_land_samples: Vec<(u16, u16)>,
 }
 
 impl BoardSummary {
@@ -42,6 +44,7 @@ impl BoardSummary {
             height,
             ..Default::default()
         };
+        let mut fallback_unclaimed: Vec<(u16, u16)> = Vec::new();
         let cells = &board.cells;
         for y in 0..height {
             let row_off = y * width;
@@ -52,6 +55,14 @@ impl BoardSummary {
                 }
                 let fid = cell.faction_id;
                 if fid == 0 {
+                    if !cell.has_old_core_history() {
+                        let pt = (x as u16, y as u16);
+                        if summary.unclaimed_land_samples.len() < 8 && (x + y * 31) % 7 == 0 {
+                            summary.unclaimed_land_samples.push(pt);
+                        } else if fallback_unclaimed.len() < 8 {
+                            fallback_unclaimed.push(pt);
+                        }
+                    }
                     continue;
                 }
                 *summary.territory.entry(fid).or_default() += 1;
@@ -101,7 +112,23 @@ impl BoardSummary {
                 }
             }
         }
+        if summary.unclaimed_land_samples.len() < 8 {
+            for pt in fallback_unclaimed {
+                if summary.unclaimed_land_samples.len() >= 8 {
+                    break;
+                }
+                summary.unclaimed_land_samples.push(pt);
+            }
+        }
         summary
+    }
+
+    /// 建国候補として利用する未占領陸地座標 `[x, y]` の一覧を返す。
+    pub(crate) fn build_unclaimed_land_hints(&self) -> Vec<[u16; 2]> {
+        self.unclaimed_land_samples
+            .iter()
+            .map(|&(x, y)| [x, y])
+            .collect()
     }
 
     /// 非中核の隣接辺境セルを `[y, x1, x2]` スパンへ圧縮して部分割譲ヒントを生成する。
@@ -194,6 +221,7 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
     summary: &BoardSummary,
     personalities: &HashMap<i64, BotPersonality>,
     active_wars: &HashSet<(i64, i64)>,
+    subjects_of: &HashMap<i64, Vec<i64>>,
     max_ap: i64,
     rng: &mut BotRng,
 ) -> Result<usize, sqlx::Error> {
@@ -276,16 +304,32 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
         }
 
         let enemy_list = enemies.unwrap();
-        // 最も領土が少ない（落としやすい）隣接敵を優先標的、なければ先頭敵
+        // 保護国の中核を脅かしている交戦敵を最優先し、次に最も領土が少ない隣接敵を優先標的とする
         let adj_set = summary.adjacent_factions.get(&fid_u16);
+        let subj_list = subjects_of.get(&fid);
         let focus_enemy = enemy_list
             .iter()
             .copied()
             .min_by_key(|&efid| {
                 let eu16 = u16::try_from(efid).unwrap_or(0);
+                let threatens_subject = subj_list.is_some_and(|subs| {
+                    subs.iter().any(|&sub| {
+                        u16::try_from(sub).ok().is_some_and(|sub_u16| {
+                            summary
+                                .core_threatened_by
+                                .get(&sub_u16)
+                                .is_some_and(|s| s.contains(&eu16))
+                        })
+                    })
+                });
                 let is_adj = adj_set.is_some_and(|s| s.contains(&eu16));
                 let terr = summary.territory.get(&eu16).copied().unwrap_or(usize::MAX);
-                (if is_adj { 0u8 } else { 1u8 }, terr, efid)
+                (
+                    if threatens_subject { 0u8 } else { 1u8 },
+                    if is_adj { 0u8 } else { 1u8 },
+                    terr,
+                    efid,
+                )
             })
             .unwrap_or(enemy_list[0]);
 

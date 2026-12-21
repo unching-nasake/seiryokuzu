@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 pub struct TacticalStepReport {
     pub actions_applied: usize,
     pub core_defenses: usize,
+    pub protectorate_defenses: usize,
     pub core_snipes: usize,
+    pub port_captures: usize,
+    pub frontline_reinforces: usize,
     pub encirclement_cuts: usize,
     pub coastal_landings: usize,
     pub budget_exhausted: bool,
@@ -22,7 +25,10 @@ pub struct TacticalStepReport {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum TacticalReason {
     CoreDefense,
+    ProtectorateDefense,
     CoreSnipe,
+    PortCapture,
+    FrontlineReinforce,
     EncirclementCut,
     CoastalLanding,
 }
@@ -70,6 +76,8 @@ pub(crate) fn collect_tactical_candidates_with_budget(
     board: &Board,
     summary: &BoardSummary,
     active_wars: &HashSet<(i64, i64)>,
+    subjects_of: &HashMap<u16, Vec<u16>>,
+    max_layers: u8,
     personalities: &HashMap<i64, BotPersonality>,
     rng: &mut BotRng,
     deadline: Instant,
@@ -83,7 +91,7 @@ pub(crate) fn collect_tactical_candidates_with_budget(
         return (Vec::new(), stats);
     }
 
-    // 勢力ごとの中核座標を高速参照できるようマップ化（自分の周辺チェック用）
+    // 勢力ごとの中核座標を高速参照できるようマップ化（自分の周辺・保護国援護チェック用）
     let mut core_set_by_fid: HashMap<u16, HashSet<(usize, usize)>> = HashMap::new();
     for (&fid, coords) in &summary.cores {
         let set: HashSet<(usize, usize)> = coords
@@ -91,6 +99,18 @@ pub(crate) fn collect_tactical_candidates_with_budget(
             .map(|&(x, y)| (usize::from(x), usize::from(y)))
             .collect();
         core_set_by_fid.insert(fid, set);
+    }
+    let mut subject_core_set_by_suzerain: HashMap<u16, HashSet<(usize, usize)>> = HashMap::new();
+    for (&suz, subs) in subjects_of {
+        let mut set: HashSet<(usize, usize)> = HashSet::new();
+        for &sub in subs {
+            if let Some(sub_cores) = core_set_by_fid.get(&sub) {
+                set.extend(sub_cores.iter().copied());
+            }
+        }
+        if !set.is_empty() {
+            subject_core_set_by_suzerain.insert(suz, set);
+        }
     }
 
     let mut candidates: Vec<TacticalCandidate> = Vec::with_capacity(max_candidates.min(256));
@@ -169,6 +189,28 @@ pub(crate) fn collect_tactical_candidates_with_budget(
                 continue;
             }
 
+            // 自国前線の中核・沿岸マスが交戦中の敵に隣接している場合は重ね塗り補強候補を追加
+            if cell.layers < 3 && cell.layers < max_layers && (cell.is_core() || touches_sea) {
+                let adj_active_enemy = adj_factions[..adj_len].iter().any(|&nfid| {
+                    active_wars.contains(&war_pair(i64::from(target_fid), i64::from(nfid)))
+                });
+                if adj_active_enemy {
+                    let p = personalities
+                        .get(&i64::from(target_fid))
+                        .copied()
+                        .unwrap_or(BotPersonality::Expansionist);
+                    let bonus = if p == BotPersonality::Defensive { 80 } else { 0 };
+                    candidates.push(TacticalCandidate {
+                        fid: target_fid,
+                        x,
+                        y,
+                        target_fid,
+                        score: (if cell.is_core() { 740 } else { 520 }) + bonus,
+                        reason: TacticalReason::FrontlineReinforce,
+                    });
+                }
+            }
+
             // 敵セルに対して隣接している各交戦勢力の候補を生成
             let mut seen_attacker: [u16; 4] = [0; 4];
             let mut seen_len = 0usize;
@@ -215,7 +257,27 @@ pub(crate) fn collect_tactical_candidates_with_budget(
                     continue;
                 }
 
-                // 2. 中核スナイプ: 敵中核セルそのもの、または固定近傍（マンハッタン距離 <= 2）
+                // 2. 保護国援護: 宗主国が保護国の中核 4 近傍に接する敵セルを優先排除
+                let threatens_subject_core = subject_core_set_by_suzerain
+                    .get(&att_fid)
+                    .is_some_and(|cores| {
+                        neighbors
+                            .iter()
+                            .any(|&(nx, ny, ok)| ok && cores.contains(&(nx, ny)))
+                    });
+                if threatens_subject_core {
+                    candidates.push(TacticalCandidate {
+                        fid: att_fid,
+                        x,
+                        y,
+                        target_fid,
+                        score: 940 + (att_adj_count as i32) * 20,
+                        reason: TacticalReason::ProtectorateDefense,
+                    });
+                    continue;
+                }
+
+                // 3. 中核スナイプ: 敵中核セルそのもの、または固定近傍（マンハッタン距離 <= 2）
                 if cell.is_core() {
                     candidates.push(TacticalCandidate {
                         fid: att_fid,
@@ -248,7 +310,20 @@ pub(crate) fn collect_tactical_candidates_with_budget(
                     continue;
                 }
 
-                // 3. 包囲切り: 自国に 2 方向以上囲まれているか、敵の連結が細い (same_as_target <= 2)
+                // 4. 敵沿岸・港湾奪取: 海に接する敵マス（渡海・海岸線の抑え）
+                if touches_sea {
+                    candidates.push(TacticalCandidate {
+                        fid: att_fid,
+                        x,
+                        y,
+                        target_fid,
+                        score: 540 + (att_adj_count as i32) * 30,
+                        reason: TacticalReason::PortCapture,
+                    });
+                    continue;
+                }
+
+                // 5. 包囲切り: 自国に 2 方向以上囲まれているか、敵の連結が細い (same_as_target <= 2)
                 if att_adj_count >= 2 || same_as_target <= 2 {
                     let squeeze_score =
                         420 + (att_adj_count as i32) * 45 + (3 - same_as_target.min(3) as i32) * 35;
@@ -292,6 +367,7 @@ pub(crate) async fn run_tactical_step(
     season_id: i64,
     summary: &BoardSummary,
     active_wars: &HashSet<(i64, i64)>,
+    subjects_of: &HashMap<u16, Vec<u16>>,
     config: &DebugBotConfig,
     personalities: &HashMap<i64, BotPersonality>,
     rng: &mut BotRng,
@@ -356,6 +432,8 @@ pub(crate) async fn run_tactical_step(
             &board,
             summary,
             active_wars,
+            subjects_of,
+            rules_cfg.max_layers,
             personalities,
             rng,
             deadline,
@@ -392,13 +470,19 @@ pub(crate) async fn run_tactical_step(
                 plan.report.budget_exhausted = true;
                 break;
             }
-            if !used_coords.insert((cand.x, cand.y)) {
+            if used_coords.contains(&(cand.x, cand.y)) {
                 continue;
             }
             let Some(&color_id) = faction_colors.get(&cand.fid) else {
                 continue;
             };
-            if cand.target_fid != 0 {
+            let is_reinforce = cand.target_fid != 0 && cand.target_fid == cand.fid;
+            if is_reinforce {
+                let cur_cell = board.cells[board.idx(cand.x, cand.y)];
+                if cur_cell.faction_id != cand.fid {
+                    continue;
+                }
+            } else if cand.target_fid != 0 {
                 if protected_fids.contains(&cand.target_fid) || protected_fids.contains(&cand.fid) {
                     continue;
                 }
@@ -429,6 +513,9 @@ pub(crate) async fn run_tactical_step(
                 Ok(e) => e,
                 Err(_) => continue,
             };
+            if is_reinforce && eval.kind != ActionKind::Reinforce {
+                continue;
+            }
 
             let cost = i64::from(eval.cost);
             if cost <= 0 {
@@ -459,6 +546,7 @@ pub(crate) async fn run_tactical_step(
                 &rules_cfg,
             );
 
+            used_coords.insert((cand.x, cand.y));
             *actor_ap -= cost;
             *ap_spent_by_uid.entry(uid).or_default() += cost;
 
@@ -488,7 +576,10 @@ pub(crate) async fn run_tactical_step(
             plan.report.actions_applied += 1;
             match cand.reason {
                 TacticalReason::CoreDefense => plan.report.core_defenses += 1,
+                TacticalReason::ProtectorateDefense => plan.report.protectorate_defenses += 1,
                 TacticalReason::CoreSnipe => plan.report.core_snipes += 1,
+                TacticalReason::PortCapture => plan.report.port_captures += 1,
+                TacticalReason::FrontlineReinforce => plan.report.frontline_reinforces += 1,
                 TacticalReason::EncirclementCut => plan.report.encirclement_cuts += 1,
                 TacticalReason::CoastalLanding => plan.report.coastal_landings += 1,
             }

@@ -10,7 +10,7 @@ pub mod tactics;
 use profile::{DebugBotConfig, DebugBotMode};
 use serde::Serialize;
 use sqlx::Row;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use strategy::{
     apply_auto_paint_strategy_updates, run_dynamic_diplomacy_step, BoardSummary,
@@ -55,6 +55,8 @@ pub struct DebugBotStepReport {
     pub elapsed_ms: u64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cession_hints: Vec<CessionBorderHint>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unclaimed_land_hints: Vec<[u16; 2]>,
 }
 
 /// 1 ステップ分の戦略・外交・戦術塗りを実行する（後方互換ラッパー）。
@@ -180,11 +182,29 @@ pub async fn run_step_checked(
         active_wars.insert((a.min(b), a.max(b)));
     }
 
+    // 保護国関係を取得（戦略の援護ターゲット選定・戦術の保護国中核防衛に利用）
+    let prot_rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id = ?",
+    )
+    .bind(season_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 保護国取得失敗: {e}")))?;
+    let mut subjects_of_i64: HashMap<i64, Vec<i64>> = HashMap::new();
+    let mut subjects_of_u16: HashMap<u16, Vec<u16>> = HashMap::new();
+    for (suz, sub) in prot_rows {
+        subjects_of_i64.entry(suz).or_default().push(sub);
+        if let (Ok(suz_u16), Ok(sub_u16)) = (u16::try_from(suz), u16::try_from(sub)) {
+            subjects_of_u16.entry(suz_u16).or_default().push(sub_u16);
+        }
+    }
+
     strategy_report.strategy_updates = apply_auto_paint_strategy_updates(
         &mut tx,
         &summary,
         &personalities,
         &active_wars,
+        &subjects_of_i64,
         max_ap,
         &mut rng,
     )
@@ -198,6 +218,7 @@ pub async fn run_step_checked(
             season_id,
             &summary,
             &active_wars,
+            &subjects_of_u16,
             &config,
             &personalities,
             &mut rng,
@@ -290,6 +311,11 @@ pub async fn run_step_checked(
     } else {
         Vec::new()
     };
+    let unclaimed_land_hints = if config.mode.diplomacy_enabled() {
+        summary.build_unclaimed_land_hints()
+    } else {
+        Vec::new()
+    };
     Ok(DebugBotStepReport {
         mode: config.mode,
         step,
@@ -298,6 +324,7 @@ pub async fn run_step_checked(
         tactical_actions,
         elapsed_ms: started.elapsed().as_millis() as u64,
         cession_hints,
+        unclaimed_land_hints,
     })
 }
 
@@ -678,11 +705,14 @@ mod tests {
         let personalities = std::collections::HashMap::new();
         let mut rng = profile::BotRng::new(123);
 
+        let empty_subjects = HashMap::new();
         // 件数上限 16 で打ち切られ、全セル走査 (90,000) より少なく終わること
         let (cands, stats) = tactics::collect_tactical_candidates_with_budget(
             &board,
             &summary,
             &wars,
+            &empty_subjects,
+            5,
             &personalities,
             &mut rng,
             Instant::now() + std::time::Duration::from_secs(5),
@@ -701,6 +731,8 @@ mod tests {
             &board,
             &summary,
             &wars,
+            &empty_subjects,
+            5,
             &personalities,
             &mut rng,
             Instant::now() - std::time::Duration::from_millis(1),
@@ -1860,5 +1892,172 @@ mod tests {
         for &[y, x1, x2] in &hint_1_to_2.spans {
             assert!(!(y == 50 && x1 <= 49 && 49 <= x2), "中核セルを含んではならない");
         }
+    }
+
+    #[tokio::test]
+    async fn debug_bot_tactics_protectorate_defense_port_capture_and_reinforce() {
+        let pool = db::init_memory_db().await.unwrap();
+        let mut cfg = Config::from_env();
+        cfg.dev_mode = true;
+        cfg.static_dir = PathBuf::new();
+
+        // 100x100 盤面: y=0 を海にし、未占領陸地も配置する
+        let w = 100usize;
+        let h = 100usize;
+        let mut terrain = vec![1u8; w * h];
+        for x in 0..w {
+            terrain[x] = 0; // 北端は海
+        }
+        let mut board = Board::from_terrain(w, h, &terrain);
+        // 勢力1 (宗主国): x=1..8, y=1..12, 中核は (2, 10)（脅威なし）
+        for y in 1..12 {
+            for x in 1..8 {
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = 1;
+                c.color_id = 1;
+                c.layers = 1;
+            }
+        }
+        board.cells[10 * w + 2].set_core(true);
+        // 勢力2 (保護国): x=1..8, y=12..18, 中核 (7, 12)
+        for y in 12..18 {
+            for x in 1..8 {
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = 2;
+                c.color_id = 2;
+                c.layers = 1;
+            }
+        }
+        board.cells[12 * w + 7].set_core(true);
+        // 勢力3 (敵): x=8..18, y=1..18, 中核 (16, 10)（遠く離す）＋突出セル (7, 11)
+        for y in 1..18 {
+            for x in 8..18 {
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = 3;
+                c.color_id = 3;
+                c.layers = 1;
+            }
+        }
+        board.cells[10 * w + 16].set_core(true);
+        {
+            // (7, 11) は宗主国1 ((6, 11), (7, 10)) と保護国2の中核 (7, 12) の双方に 4 近傍で接する
+            let c = &mut board.cells[11 * w + 7];
+            c.faction_id = 3;
+            c.color_id = 3;
+            c.layers = 1;
+        }
+        // 勢力4 (小国の別敵、勢力1とは隣接のみだが保護国中核を脅かさない)
+        for y in 1..4 {
+            for x in 0..1 {
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = 4;
+                c.color_id = 4;
+                c.layers = 1;
+            }
+        }
+        board.cells[2 * w].set_core(true);
+        // (25, 10) 以降は未占領陸地で、一部に旧中核履歴ありのマスを混ぜる
+        board.cells[10 * w + 25].old_core_faction = 9;
+        board.cells[10 * w + 25].set_old_core_ttl(10);
+
+        let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+        let season_id = state.current_season_id();
+        for (fid, name) in [(1i64, "宗主A"), (2i64, "保護B"), (3i64, "敵C"), (4i64, "小敵D")] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, '2026')",
+            )
+            .bind(fid).bind(season_id).bind(name).bind(fid).bind(fid)
+            .execute(&state.pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', ?, ?, 1, '2026')",
+            )
+            .bind(fid)
+            .bind(format!("u{fid}"))
+            .bind(if fid == 2 { 0i64 } else { 500i64 })
+            .bind(fid)
+            .execute(&state.pool).await.unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO protectorates (season_id, suzerain_faction_id, protectorate_faction_id, created_at)
+             VALUES (?, 1, 2, '2026')",
+        )
+        .bind(season_id).execute(&state.pool).await.unwrap();
+        let mut db = state.pool.acquire().await.unwrap();
+        for (a, b) in [(1i64, 3i64), (1, 4), (2, 3)] {
+            crate::db::wars::declare(&mut db, season_id, a, b, "2026")
+                .await
+                .unwrap();
+        }
+        drop(db);
+
+        // 戦略・戦術候補に保護国援護・沿岸奪取・前線補強・未占領ヒントが含まれること
+        {
+            let board_guard = state.board.read();
+            let summary = BoardSummary::from_board(&board_guard);
+            let hints = summary.build_unclaimed_land_hints();
+            assert!(!hints.is_empty(), "未占領陸地ヒントが返るべき");
+            assert!(!hints.contains(&[25, 10]), "旧中核履歴ありの未占領マスは除外するべき");
+
+            let mut wars = HashSet::new();
+            wars.insert((1i64, 3i64));
+            wars.insert((1i64, 4i64));
+            wars.insert((2i64, 3i64));
+            let mut subjects = HashMap::new();
+            subjects.insert(1u16, vec![2u16]);
+            let mut rng = profile::BotRng::new(11);
+            let (cands, _) = tactics::collect_tactical_candidates_with_budget(
+                &board_guard,
+                &summary,
+                &wars,
+                &subjects,
+                5,
+                &HashMap::new(),
+                &mut rng,
+                Instant::now() + std::time::Duration::from_secs(5),
+                500,
+            );
+            assert!(cands.iter().any(|c| matches!(c.reason, tactics::TacticalReason::ProtectorateDefense) && c.fid == 1 && c.x == 7 && c.y == 11));
+            assert!(cands.iter().any(|c| matches!(c.reason, tactics::TacticalReason::PortCapture) && c.fid == 1 && c.y == 1 && c.x == 8));
+            assert!(cands.iter().any(|c| matches!(c.reason, tactics::TacticalReason::FrontlineReinforce) && c.fid == 1 && c.y == 1 && c.x == 7));
+        }
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 713,
+                war_declare_prob: 0.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 0.0,
+                alliance_prob: 0.0,
+                alliance_join_prob: 0.0,
+                alliance_leave_prob: 0.0,
+                protectorate_prob: 0.0,
+                protectorate_release_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 40,
+                step_budget_ms: 1000,
+                ..Default::default()
+            },
+        );
+        {
+            let mut rt = state.debug_bot.lock();
+            rt.personalities.insert(1, profile::BotPersonality::Defensive);
+            rt.personalities.insert(3, profile::BotPersonality::Aggressive);
+            rt.personalities.insert(4, profile::BotPersonality::Expansionist);
+        }
+        let rep = run_step(&state).await.expect("step should succeed");
+        assert!(!rep.unclaimed_land_hints.is_empty());
+        assert!(rep.tactics.protectorate_defenses >= 1);
+        assert!(rep.tactics.port_captures >= 1);
+        assert!(rep.tactics.frontline_reinforces >= 1);
+        // 宗主国1は小国の敵4よりも、保護国2の中核を脅かす敵3を優先標的とする
+        let target_fid: i64 = sqlx::query_scalar(
+            "SELECT auto_paint_strategy_faction_id FROM users WHERE id = 1",
+        )
+        .fetch_one(&state.pool).await.unwrap();
+        assert_eq!(target_fid, 3);
     }
 }
