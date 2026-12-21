@@ -1065,6 +1065,7 @@ impl AppState {
                 .fetch_one(&self.pool)
                 .await
                 .map_err(|e| format!("Tickカウンタ取得失敗: {e}"))?;
+        // db::ceasefires の発効順 (effective_tick, war_id=0, sender, recipient) と揃えて取得する
         let due_conditional_rows: Vec<(i64, i64, String)> = sqlx::query_as(
             "SELECT sender, recipient, terms_json
              FROM ceasefire_schedules

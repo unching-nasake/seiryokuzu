@@ -102,19 +102,21 @@ pub async fn advance_at_tick_with_plans(
     .fetch_all(&mut **tx)
     .await?;
     expired.extend(joint);
-    let due: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+    let mut due: Vec<(i64, i64, i64, i64, String)> = sqlx::query_as(
         "DELETE FROM ceasefire_schedules WHERE season_id=? AND effective_tick<=?
-         RETURNING war_id,sender,recipient,terms_json",
+         RETURNING effective_tick,war_id,sender,recipient,terms_json",
     )
     .bind(season)
     .bind(tick)
     .fetch_all(&mut **tx)
     .await?;
+    // pipeline.rs の事前計画と同じ発効順 (effective_tick, war_id, sender, recipient) に統一する
+    due.sort_by_key(|&(eff, war, sender, recipient, _)| (eff, war, sender, recipient));
     let mut notices = Vec::new();
     for (active, (war, a, b, terms_raw)) in expired
         .into_iter()
         .map(|x| (false, x))
-        .chain(due.into_iter().map(|x| (true, x)))
+        .chain(due.into_iter().map(|(_, war, a, b, raw)| (true, (war, a, b, raw))))
     {
         let mut log_a = a;
         let mut log_b = b;
@@ -509,7 +511,22 @@ pub async fn advance_at_tick_with_plans(
                             .bind(&now)
                             .execute(&mut **tx)
                             .await?;
-                            if ins_res.rows_affected() > 0 {
+                            if ins_res.rows_affected() == 0 {
+                                // 同一関係が既に存在する場合のみ履行済みとみなし、不整合なら停戦だけ確定させない
+                                let already_same: Option<i64> = sqlx::query_scalar(
+                                    "SELECT 1 FROM protectorates WHERE season_id=? AND suzerain_faction_id=? AND protectorate_faction_id=?",
+                                )
+                                .bind(season)
+                                .bind(suz)
+                                .bind(prot)
+                                .fetch_optional(&mut **tx)
+                                .await?;
+                                if already_same.is_none() {
+                                    return Err(sqlx::Error::Protocol(format!(
+                                        "停戦条件の保護国化適用に不整合が発生しました (suzerain={suz}, protectorate={prot})"
+                                    )));
+                                }
+                            } else {
                                 prot_changed = true;
                                 sqlx::query(
                                     "DELETE FROM protectorate_proposals
