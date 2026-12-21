@@ -894,3 +894,87 @@ fn bench_economy_contention_500k_and_1m() {
         }
     }
 }
+
+#[test]
+#[ignore]
+fn bench_cell_detail_snapshot_vs_dummy_board() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for size in [700usize, 1000usize] {
+        let (board, wars, _protectorates, _colors) = build_bench_board(size);
+        let topo = board.get_or_build_terrain_topology();
+        let enemy_fids: HashSet<u16> = wars
+            .iter()
+            .filter_map(|&(a, b)| {
+                if a == 1 {
+                    Some(b)
+                } else if b == 1 {
+                    Some(a)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        // 勢力1の本土中核に隣接する内陸占領地
+        let qx = size / 8;
+        let qy = size / 8;
+        let offset = 0usize;
+        let tx = (qx + offset + 9).min(size - 40);
+        let ty = (qy + offset / 2 + 2).min(size - 40);
+        assert_eq!(board.cells[board.idx(tx, ty)].faction_id, 1);
+        assert!(!board.cells[board.idx(tx, ty)].is_core());
+
+        let port_calls_before = AtomicUsize::new(0);
+        let t0 = Instant::now();
+        for _ in 0..10 {
+            let cells_snap = board.cells.clone();
+            let enc_snap = board.cell_encirclement.clone();
+            let _port = {
+                port_calls_before.fetch_add(1, Ordering::Relaxed);
+                crate::board::collect_faction_port_seas_for_faction(&board, &topo.sea_region_id, 1)
+            };
+            let tmp = Board::for_simulation(size, size, cells_snap, vec![0u32; size * size], enc_snap);
+            let st = crate::board::inspect_cell_supply_status(
+                &tmp, tx, ty, 1, &enemy_fids, 10, 10, |_| Arc::new(HashSet::new()), None,
+            );
+            assert_eq!(st, crate::board::CellSupplyStatus::Normal);
+        }
+        let before_ms = t0.elapsed().as_secs_f64() * 1000.0 / 10.0;
+
+        let port_calls_after = AtomicUsize::new(0);
+        let t1 = Instant::now();
+        for _ in 0..10 {
+            let cells_snap = board.cells.clone();
+            let enc_snap = board.cell_encirclement.clone();
+            let st = crate::board::inspect_cell_supply_status_on_snapshot(
+                &cells_snap,
+                size,
+                size,
+                &enc_snap,
+                topo.as_ref(),
+                tx,
+                ty,
+                1,
+                &enemy_fids,
+                10,
+                10,
+                |topo_ref| {
+                    port_calls_after.fetch_add(1, Ordering::Relaxed);
+                    Arc::new(crate::board::collect_faction_port_seas_for_faction(
+                        &board,
+                        &topo_ref.sea_region_id,
+                        1,
+                    ))
+                },
+                None,
+            );
+            assert_eq!(st, crate::board::CellSupplyStatus::Normal);
+        }
+        let after_ms = t1.elapsed().as_secs_f64() * 1000.0 / 10.0;
+        println!(
+            "[DETAIL {size}x{size}] before={before_ms:.2}ms (port_calls={}) | after={after_ms:.2}ms (port_calls={})",
+            port_calls_before.load(Ordering::Relaxed),
+            port_calls_after.load(Ordering::Relaxed),
+        );
+    }
+}

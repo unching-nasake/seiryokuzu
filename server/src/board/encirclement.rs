@@ -1233,17 +1233,56 @@ pub fn inspect_cell_supply_status<F>(
 where
     F: FnOnce(&TerrainTopology) -> Arc<HashSet<(u16, u32)>>,
 {
-    if board.width == 0
-        || board.height == 0
-        || x >= board.width
-        || y >= board.height
+    let topo = board.get_or_build_terrain_topology();
+    inspect_cell_supply_status_on_snapshot(
+        &board.cells,
+        board.width,
+        board.height,
+        &board.cell_encirclement,
+        topo.as_ref(),
+        x,
+        y,
+        expected_owner,
+        enemy_fids,
+        encirclement_required,
+        supply_cut_required,
+        get_port_seas,
+        support,
+    )
+}
+
+/// 取得済みスナップショットと地形トポロジーを再利用して1マスの補給状態を診断する
+/// （ダミーの塗り手配列・開発度配列の確保や地形トポロジー再構築を避ける）
+#[allow(clippy::too_many_arguments)]
+pub fn inspect_cell_supply_status_on_snapshot<F>(
+    cells: &[Cell],
+    width: usize,
+    height: usize,
+    cell_encirclement: &HashMap<usize, CellEncirclement>,
+    topo: &TerrainTopology,
+    x: usize,
+    y: usize,
+    expected_owner: u16,
+    enemy_fids: &HashSet<u16>,
+    encirclement_required: u8,
+    supply_cut_required: u8,
+    get_port_seas: F,
+    support: Option<&SeaSupplySupport>,
+) -> CellSupplyStatus
+where
+    F: FnOnce(&TerrainTopology) -> Arc<HashSet<(u16, u32)>>,
+{
+    if width == 0
+        || height == 0
+        || x >= width
+        || y >= height
         || expected_owner == 0
         || (encirclement_required == 0 && supply_cut_required == 0)
     {
         return CellSupplyStatus::Normal;
     }
-    let start_idx = board.idx(x, y);
-    let start_cell = board.cells[start_idx];
+    let start_idx = y * width + x;
+    let start_cell = cells[start_idx];
     if !start_cell.is_land() || start_cell.faction_id != expected_owner || start_cell.is_core() {
         return CellSupplyStatus::Normal;
     }
@@ -1251,8 +1290,6 @@ where
         return CellSupplyStatus::Normal;
     }
 
-    let width = board.width;
-    let height = board.height;
     let mut visited = HashSet::new();
     let mut queue = VecDeque::new();
     let mut enemy_border_cells = HashSet::new();
@@ -1263,17 +1300,17 @@ where
     visited.insert(start_idx);
     queue.push_back(start_idx);
     while let Some(idx) = queue.pop_front() {
-        if let Some(enc) = board.cell_encirclement.get(&idx) {
+        if let Some(enc) = cell_encirclement.get(&idx) {
             if enc.owner_faction_id == expected_owner {
                 max_ticks = max_ticks.max(enc.ticks);
             }
         }
         let cx = idx % width;
         let cy = idx / width;
-        let touches_sea = (cx > 0 && !board.cells[idx - 1].is_land())
-            || (cx + 1 < width && !board.cells[idx + 1].is_land())
-            || (cy > 0 && !board.cells[idx - width].is_land())
-            || (cy + 1 < height && !board.cells[idx + width].is_land());
+        let touches_sea = (cx > 0 && !cells[idx - 1].is_land())
+            || (cx + 1 < width && !cells[idx + 1].is_land())
+            || (cy > 0 && !cells[idx - width].is_land())
+            || (cy + 1 < height && !cells[idx + width].is_land());
         if touches_sea {
             sea_adjacent_cells.push(idx);
         }
@@ -1288,7 +1325,7 @@ where
                     continue;
                 }
                 let nidx = row_start + nx;
-                let nc = board.cells[nidx];
+                let nc = cells[nidx];
                 if !nc.is_land() {
                     continue;
                 }
@@ -1311,43 +1348,41 @@ where
         }
     }
 
-    if !sea_adjacent_cells.is_empty() {
-        let topo = board.get_or_build_terrain_topology();
-        if topo.has_sea && topo.sea_region_id.len() == board.cells.len() {
-            let mut touched_seas = HashSet::new();
-            for idx in sea_adjacent_cells {
-                for_each_adjacent_sea_region(
-                    &topo.sea_region_id,
-                    width,
-                    height,
-                    idx % width,
-                    idx / width,
-                    |sid| {
-                        touched_seas.insert(sid);
-                    },
-                );
-            }
-            if !touched_seas.is_empty() {
-                let port_seas = get_port_seas(&topo);
-                if has_sea_supply_with_allies(
-                    expected_owner,
-                    &touched_seas,
-                    &enemy_border_cells,
-                    &board.cells,
-                    &port_seas,
-                    support,
-                ) {
-                    return CellSupplyStatus::Normal;
-                }
+    if !sea_adjacent_cells.is_empty()
+        && topo.has_sea
+        && topo.sea_region_id.len() == cells.len()
+    {
+        let mut touched_seas = HashSet::new();
+        for idx in sea_adjacent_cells {
+            for_each_adjacent_sea_region(
+                &topo.sea_region_id,
+                width,
+                height,
+                idx % width,
+                idx / width,
+                |sid| {
+                    touched_seas.insert(sid);
+                },
+            );
+        }
+        if !touched_seas.is_empty() {
+            let port_seas = get_port_seas(topo);
+            if has_sea_supply_with_allies(
+                expected_owner,
+                &touched_seas,
+                &enemy_border_cells,
+                cells,
+                &port_seas,
+                support,
+            ) {
+                return CellSupplyStatus::Normal;
             }
         }
     }
 
     let is_encircled = !blocked_by_non_enemy && !enemy_border_cells.is_empty();
     if is_encircled {
-        if let Some(capturing_faction_id) =
-            pick_capturing_faction(&board.cells, &enemy_border_cells)
-        {
+        if let Some(capturing_faction_id) = pick_capturing_faction(cells, &enemy_border_cells) {
             return CellSupplyStatus::Encircled {
                 elapsed_ticks: max_ticks,
                 limit_ticks: encirclement_required,

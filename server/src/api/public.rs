@@ -1277,8 +1277,8 @@ pub async fn get_board_cell(
             let rules_bg = rules_cfg;
             let cost_bg = cost_cfg;
             let detail_res = tokio::task::spawn_blocking(move || {
-                // ロック内では状態照合とスナップショット取得のみ行い、重い維持費・補給計算はロック外で実行する
-                let (cell_idx, cells_snap, dev_snap, width, height, topo, port_seas_arc, enc_snap) = {
+                // ロック内では状態照合とスナップショット取得のみ行い、重い維持費・補給・港計算はロック外で実行する
+                let (cell_idx, cells_snap, dev_snap, width, height, topo, enc_snap) = {
                     let board = state_bg.board.read();
                     let cur_season = state_bg.current_season_id();
                     let cur_map_gen = state_bg
@@ -1301,18 +1301,6 @@ pub async fn get_board_cell(
                     }
                     let cell_idx = board.idx(ux, uy);
                     let topo = board.get_or_build_terrain_topology();
-                    let port_factions = crate::board::collect_sea_supply_factions(
-                        faction_id,
-                        &enemy_fids,
-                        support_opt.as_ref(),
-                    );
-                    let port_seas_arc = state_bg.get_or_build_factions_port_seas(
-                        &board,
-                        season_id,
-                        map_gen,
-                        topo.as_ref(),
-                        &port_factions,
-                    );
                     let enc_snap = board.cell_encirclement.clone();
                     (
                         cell_idx,
@@ -1321,7 +1309,6 @@ pub async fn get_board_cell(
                         board.width,
                         board.height,
                         topo,
-                        port_seas_arc,
                         enc_snap,
                     )
                 };
@@ -1348,22 +1335,34 @@ pub async fn get_board_cell(
                     true,
                 );
                 let upkeep_detail = econ.cell_upkeeps.get(&cell_idx).copied().unwrap_or_default();
-                let tmp_board = crate::board::Board::for_simulation(
+                let status = crate::board::inspect_cell_supply_status_on_snapshot(
+                    &cells_snap,
                     width,
                     height,
-                    cells_snap,
-                    vec![0u32; width * height],
-                    enc_snap,
-                );
-                let status = crate::board::inspect_cell_supply_status(
-                    &tmp_board,
+                    &enc_snap,
+                    topo.as_ref(),
                     ux,
                     uy,
                     faction_id,
                     &enemy_fids,
                     enc_req,
                     sc_req,
-                    |_| port_seas_arc,
+                    |topo_ref| {
+                        // 非中核・非接続・沿岸マスで実際に海上補給確認が必要なときだけ港海域を取得する
+                        let port_factions = crate::board::collect_sea_supply_factions(
+                            faction_id,
+                            &enemy_fids,
+                            support_opt.as_ref(),
+                        );
+                        let board = state_bg.board.read();
+                        state_bg.get_or_build_factions_port_seas(
+                            &board,
+                            season_id,
+                            map_gen,
+                            topo_ref,
+                            &port_factions,
+                        )
+                    },
                     support_opt.as_ref(),
                 );
                 let (st_str, st_elapsed, st_limit, synced_enc_json) = match status {
