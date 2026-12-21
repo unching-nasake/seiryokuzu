@@ -5,8 +5,9 @@ mod tests;
 
 use assimilation::{build_assimilation_context, is_overseas_assimilatable, AssimilationContext};
 use crate::board::{
-    find_encircled_clusters_with_port_seas, should_use_parallel_scan, Board, Cell,
-    CellEncirclement, SeaSupplySupport, PARALLEL_SCAN_ROWS_PER_CHUNK,
+    find_unsupplied_clusters_with_port_seas, should_use_parallel_scan, Board, Cell,
+    CellEncirclement, SeaSupplySupport, UnsuppliedClusterKind, MIN_OWNED_DEVELOPMENT,
+    PARALLEL_SCAN_ROWS_PER_CHUNK,
 };
 #[cfg(test)]
 use crate::board::{
@@ -21,6 +22,13 @@ use std::collections::{HashMap, HashSet};
 pub struct EncirclementCaptureBatch {
     pub victim_faction_id: u16,
     pub capturing_faction_id: u16,
+    pub coords: Vec<[u16; 2]>,
+}
+
+/// 補給切れ消滅（空き地化）の勢力別集計（行動ログ用）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupplyCutAbandonBatch {
+    pub owner_faction_id: u16,
     pub coords: Vec<[u16; 2]>,
 }
 
@@ -41,11 +49,15 @@ pub struct TickBoardReport {
     pub encircled_captures: usize,
     /// 包囲陥落の勢力ペア別詳細
     pub encirclement_capture_details: Vec<EncirclementCaptureBatch>,
+    /// 補給切れにより空き地に戻ったドット数
+    pub supply_cut_abandons: usize,
+    /// 補給切れ消滅の勢力別詳細
+    pub supply_cut_abandon_details: Vec<SupplyCutAbandonBatch>,
     /// cell_encirclement マップが前回から変化したか（DB保存要否）
     pub encirclement_changed: bool,
-    /// 包囲陥落の塗りプレイヤー消去によりダーティ化したペインターチャンクID一覧
+    /// 包囲陥落・補給切れ消滅の塗りプレイヤー消去によりダーティ化したペインターチャンクID一覧
     pub painter_dirty_cids: Vec<usize>,
-    /// 包囲陥落の開発度半減によりダーティ化した開発度チャンクID一覧
+    /// 包囲陥落・補給切れ消滅の開発度変更によりダーティ化した開発度チャンクID一覧
     pub development_dirty_cids: Vec<usize>,
 }
 
@@ -62,7 +74,7 @@ pub fn run_board_tick(board: &mut Board) -> TickBoardReport {
 
 type RowTickResult = (Vec<(u16, u16, Cell)>, usize, usize);
 
-/// 指定行チャンクに対して旧中核TTL減算・自然中核化昇格を適用する
+/// 指定行チャンクに対して自然中核化昇格（必要に応じ旧中核TTL減算も）を適用する
 fn process_tick_rows_chunk(
     start_y: usize,
     width: usize,
@@ -70,6 +82,7 @@ fn process_tick_rows_chunk(
     chunk: &mut [Cell],
     assimilation_ctx: Option<&AssimilationContext>,
     assimilation_required_ticks: u8,
+    expire_old_cores: bool,
 ) -> RowTickResult {
     let mut local_changes = Vec::new();
     let mut local_promoted = 0usize;
@@ -83,14 +96,16 @@ fn process_tick_rows_chunk(
             }
             let before = *cell;
 
-            // 1. 旧中核履歴の経過時間更新・消滅判定
-            let ttl = cell.old_core_ttl();
-            if ttl > 0 {
-                let next_ttl = ttl - 1;
-                cell.set_old_core_ttl(next_ttl);
-                if next_ttl == 0 {
-                    cell.old_core_faction = 0;
-                    local_expired += 1;
+            // 1. 旧中核履歴の経過時間更新・消滅判定（step1では決算後まで延期する）
+            if expire_old_cores {
+                let ttl = cell.old_core_ttl();
+                if ttl > 0 {
+                    let next_ttl = ttl - 1;
+                    cell.set_old_core_ttl(next_ttl);
+                    if next_ttl == 0 {
+                        cell.old_core_faction = 0;
+                        local_expired += 1;
+                    }
                 }
             }
 
@@ -127,6 +142,40 @@ fn process_tick_rows_chunk(
     }
 
     (local_changes, local_promoted, local_expired)
+}
+
+/// 旧中核履歴の残りTickを減算し、期限到達した履歴を消去する（決算後に実行する）
+pub fn run_board_tick_expire_old_cores(board: &mut Board) -> (Vec<(u16, u16, Cell)>, usize) {
+    let width = board.width;
+    let height = board.height;
+    if width == 0 || height == 0 || board.cells.len() != width * height {
+        return (Vec::new(), 0);
+    }
+    let mut changed = Vec::new();
+    let mut expired = 0usize;
+    for y in 0..height {
+        let row = y * width;
+        for x in 0..width {
+            let cell = &mut board.cells[row + x];
+            if !cell.is_land() {
+                continue;
+            }
+            let ttl = cell.old_core_ttl();
+            if ttl > 0 {
+                let next_ttl = ttl - 1;
+                cell.set_old_core_ttl(next_ttl);
+                if next_ttl == 0 {
+                    cell.old_core_faction = 0;
+                    expired += 1;
+                }
+                changed.push((x as u16, y as u16, *cell));
+            }
+        }
+    }
+    for &(x, y, _) in &changed {
+        board.mark_chunk_dirty(x as usize, y as usize);
+    }
+    (changed, expired)
 }
 
 /// 毎時00分の盤面一括処理を動的ルール設定で実行する（包囲判定なしのテスト用）
@@ -171,7 +220,8 @@ pub fn run_board_tick_with_encirclement(
     )
 }
 
-/// 毎時00分の盤面一括処理を動的ルール設定・包囲ルール・参戦同盟海上補給込みで実行する
+/// 毎時00分の盤面一括処理を実行する（テスト用ラッパー: 補給切れ消滅あり・既定値 0）
+#[cfg(test)]
 pub fn run_board_tick_with_encirclement_and_support(
     board: &mut Board,
     assimilation_required_ticks: u8,
@@ -181,6 +231,86 @@ pub fn run_board_tick_with_encirclement_and_support(
     wars: &HashSet<(u16, u16)>,
     faction_colors: &HashMap<u16, u8>,
     support: Option<&SeaSupplySupport>,
+) -> TickBoardReport {
+    run_board_tick_with_supply_rules(
+        board,
+        assimilation_required_ticks,
+        assimilation_max_distance,
+        overseas_assimilation_max_distance,
+        encirclement_capture_ticks,
+        0,
+        wars,
+        faction_colors,
+        support,
+    )
+}
+
+/// 盤面処理 Step1（自然中核化・包囲陥落・補給切れ消滅のみ。旧中核履歴のTTL減算は行わない）
+#[allow(clippy::too_many_arguments)]
+pub fn run_board_tick_step1(
+    board: &mut Board,
+    assimilation_required_ticks: u8,
+    assimilation_max_distance: u16,
+    overseas_assimilation_max_distance: u16,
+    encirclement_capture_ticks: u8,
+    supply_cut_abandon_ticks: u8,
+    wars: &HashSet<(u16, u16)>,
+    faction_colors: &HashMap<u16, u8>,
+    support: Option<&SeaSupplySupport>,
+) -> TickBoardReport {
+    run_board_tick_internal(
+        board,
+        assimilation_required_ticks,
+        assimilation_max_distance,
+        overseas_assimilation_max_distance,
+        encirclement_capture_ticks,
+        supply_cut_abandon_ticks,
+        wars,
+        faction_colors,
+        support,
+        false,
+    )
+}
+
+/// 毎時00分の盤面一括処理（Step1 + 旧中核履歴減算）を実行する
+#[allow(clippy::too_many_arguments)]
+pub fn run_board_tick_with_supply_rules(
+    board: &mut Board,
+    assimilation_required_ticks: u8,
+    assimilation_max_distance: u16,
+    overseas_assimilation_max_distance: u16,
+    encirclement_capture_ticks: u8,
+    supply_cut_abandon_ticks: u8,
+    wars: &HashSet<(u16, u16)>,
+    faction_colors: &HashMap<u16, u8>,
+    support: Option<&SeaSupplySupport>,
+) -> TickBoardReport {
+    run_board_tick_internal(
+        board,
+        assimilation_required_ticks,
+        assimilation_max_distance,
+        overseas_assimilation_max_distance,
+        encirclement_capture_ticks,
+        supply_cut_abandon_ticks,
+        wars,
+        faction_colors,
+        support,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_board_tick_internal(
+    board: &mut Board,
+    assimilation_required_ticks: u8,
+    assimilation_max_distance: u16,
+    overseas_assimilation_max_distance: u16,
+    encirclement_capture_ticks: u8,
+    supply_cut_abandon_ticks: u8,
+    wars: &HashSet<(u16, u16)>,
+    faction_colors: &HashMap<u16, u8>,
+    support: Option<&SeaSupplySupport>,
+    expire_old_cores: bool,
 ) -> TickBoardReport {
     let width = board.width;
     let height = board.height;
@@ -193,6 +323,8 @@ pub fn run_board_tick_with_encirclement_and_support(
             expired_old_cores: 0,
             encircled_captures: 0,
             encirclement_capture_details: Vec::new(),
+            supply_cut_abandons: 0,
+            supply_cut_abandon_details: Vec::new(),
             encirclement_changed: false,
             painter_dirty_cids: Vec::new(),
             development_dirty_cids: Vec::new(),
@@ -231,6 +363,7 @@ pub fn run_board_tick_with_encirclement_and_support(
                         chunk,
                         assimilation_ctx.as_ref(),
                         assimilation_required_ticks,
+                        expire_old_cores,
                     )
                 })
                 .collect();
@@ -256,6 +389,7 @@ pub fn run_board_tick_with_encirclement_and_support(
                 &mut board.cells,
                 assimilation_ctx.as_ref(),
                 assimilation_required_ticks,
+                expire_old_cores,
             );
             for &(x, y, _) in &changes {
                 board.mark_chunk_dirty(x as usize, y as usize);
@@ -263,13 +397,19 @@ pub fn run_board_tick_with_encirclement_and_support(
             (changes, promoted, expired)
         };
 
-    // 2.5. 包囲された非中核クラスタの経過カウント更新および陥落処理（自然中核化の直後に評価）
+    // 2.5. 包囲・補給切れクラスタの共通経過カウント更新および陥落／空き地化処理（自然中核化の直後に評価）
     let mut encircled_captures = 0usize;
     let mut encirclement_capture_details: Vec<EncirclementCaptureBatch> = Vec::new();
+    let mut supply_cut_abandons = 0usize;
+    let mut supply_cut_abandon_details: Vec<SupplyCutAbandonBatch> = Vec::new();
     let encirclement_changed;
     let mut painter_dirty_cids: Vec<usize> = Vec::new();
     let mut development_dirty_cids: Vec<usize> = Vec::new();
-    if encirclement_capture_ticks == 0 || wars.is_empty() {
+    let track_supply_cut = supply_cut_abandon_ticks > 0;
+    if encirclement_capture_ticks == 0 && !track_supply_cut {
+        encirclement_changed = !board.cell_encirclement.is_empty();
+        board.cell_encirclement.clear();
+    } else if !track_supply_cut && wars.is_empty() {
         encirclement_changed = !board.cell_encirclement.is_empty();
         board.cell_encirclement.clear();
     } else {
@@ -282,7 +422,7 @@ pub fn run_board_tick_with_encirclement_and_support(
         } else {
             None
         };
-        let clusters = find_encircled_clusters_with_port_seas(
+        let clusters = find_unsupplied_clusters_with_port_seas(
             &board.cells,
             width,
             height,
@@ -290,72 +430,138 @@ pub fn run_board_tick_with_encirclement_and_support(
             wars,
             precomputed_port_seas,
             support,
+            track_supply_cut,
         );
         let mut next_encirclement: HashMap<usize, CellEncirclement> = HashMap::new();
         let mut capture_by_pair: HashMap<(u16, u16), Vec<[u16; 2]>> = HashMap::new();
-        let mut encirclement_diffs: Vec<(u16, u16, Cell)> = Vec::new();
+        let mut abandon_by_owner: HashMap<u16, Vec<[u16; 2]>> = HashMap::new();
+        let mut supply_diffs: Vec<(u16, u16, Cell)> = Vec::new();
 
         for cluster in clusters {
             let owner = cluster.owner_faction_id;
-            let capturer = cluster.capturing_faction_id;
-            let capturer_color = faction_colors.get(&capturer).copied().unwrap_or(0);
-            for idx in cluster.cells {
-                let prev_ticks = board
-                    .cell_encirclement
-                    .get(&idx)
-                    .filter(|e| e.owner_faction_id == owner)
-                    .map_or(0, |e| e.ticks);
-                let next_ticks = prev_ticks.saturating_add(1);
-                if next_ticks >= encirclement_capture_ticks {
-                    let x = idx % width;
-                    let y = idx / width;
-                    let cell = &mut board.cells[idx];
-                    cell.faction_id = capturer;
-                    cell.color_id = capturer_color;
-                    cell.layers = 1;
-                    cell.set_assimilation_ticks(0);
-                    if cell.old_core_faction == capturer && cell.old_core_ttl() > 0 {
-                        cell.set_core(true);
-                        cell.old_core_faction = 0;
-                        cell.set_old_core_ttl(0);
-                    } else {
-                        cell.set_core(false);
+            // 孤立領域内の最大経過Tickを引き継いで+1する
+            let max_prev_ticks = cluster
+                .cells
+                .iter()
+                .filter_map(|&idx| {
+                    board
+                        .cell_encirclement
+                        .get(&idx)
+                        .filter(|e| e.owner_faction_id == owner)
+                        .map(|e| e.ticks)
+                })
+                .max()
+                .unwrap_or(0);
+            let next_ticks = max_prev_ticks.saturating_add(1);
+
+            match cluster.kind {
+                UnsuppliedClusterKind::Encircled {
+                    capturing_faction_id: capturer,
+                } => {
+                    if encirclement_capture_ticks == 0 {
+                        // 包囲陥落が無効なら補給切れ消滅で空き地にはせず、カウントのみ保持する
+                        for idx in cluster.cells {
+                            if max_prev_ticks > 0 {
+                                next_encirclement.insert(
+                                    idx,
+                                    CellEncirclement {
+                                        owner_faction_id: owner,
+                                        ticks: max_prev_ticks,
+                                    },
+                                );
+                            }
+                        }
+                        continue;
                     }
-                    let updated_cell = *cell;
-                    board.mark_chunk_dirty(x, y);
-                    board.set_painter_in_place(x, y, 0);
-                    let next_dev = board.cell_development[idx] / 2;
-                    board.set_development_in_place(x, y, next_dev);
-                    encirclement_diffs.push((x as u16, y as u16, updated_cell));
-                    capture_by_pair
-                        .entry((owner, capturer))
-                        .or_default()
-                        .push([x as u16, y as u16]);
-                    encircled_captures += 1;
-                } else {
-                    next_encirclement.insert(
-                        idx,
-                        CellEncirclement {
-                            owner_faction_id: owner,
-                            ticks: next_ticks,
-                        },
-                    );
+                    let capturer_color = faction_colors.get(&capturer).copied().unwrap_or(0);
+                    for idx in cluster.cells {
+                        if next_ticks >= encirclement_capture_ticks {
+                            let x = idx % width;
+                            let y = idx / width;
+                            let cell = &mut board.cells[idx];
+                            cell.faction_id = capturer;
+                            cell.color_id = capturer_color;
+                            cell.layers = 1;
+                            cell.set_assimilation_ticks(0);
+                            if cell.old_core_faction == capturer && cell.old_core_ttl() > 0 {
+                                cell.set_core(true);
+                                cell.old_core_faction = 0;
+                                cell.set_old_core_ttl(0);
+                            } else {
+                                cell.set_core(false);
+                            }
+                            let updated_cell = *cell;
+                            board.mark_chunk_dirty(x, y);
+                            board.set_painter_in_place(x, y, 0);
+                            board.set_development_in_place(x, y, MIN_OWNED_DEVELOPMENT);
+                            supply_diffs.push((x as u16, y as u16, updated_cell));
+                            capture_by_pair
+                                .entry((owner, capturer))
+                                .or_default()
+                                .push([x as u16, y as u16]);
+                            encircled_captures += 1;
+                        } else {
+                            next_encirclement.insert(
+                                idx,
+                                CellEncirclement {
+                                    owner_faction_id: owner,
+                                    ticks: next_ticks,
+                                },
+                            );
+                        }
+                    }
+                }
+                UnsuppliedClusterKind::SupplyCut => {
+                    if !track_supply_cut {
+                        continue;
+                    }
+                    for idx in cluster.cells {
+                        if next_ticks >= supply_cut_abandon_ticks {
+                            let x = idx % width;
+                            let y = idx / width;
+                            let cell = &mut board.cells[idx];
+                            // 旧中核履歴 (old_core_faction / old_core_ttl) は元の期限まで維持する
+                            cell.faction_id = 0;
+                            cell.color_id = 0;
+                            cell.layers = 0;
+                            cell.set_core(false);
+                            cell.set_assimilation_ticks(0);
+                            let updated_cell = *cell;
+                            board.mark_chunk_dirty(x, y);
+                            board.set_painter_in_place(x, y, 0);
+                            board.set_development_in_place(x, y, 0);
+                            supply_diffs.push((x as u16, y as u16, updated_cell));
+                            abandon_by_owner
+                                .entry(owner)
+                                .or_default()
+                                .push([x as u16, y as u16]);
+                            supply_cut_abandons += 1;
+                        } else {
+                            next_encirclement.insert(
+                                idx,
+                                CellEncirclement {
+                                    owner_faction_id: owner,
+                                    ticks: next_ticks,
+                                },
+                            );
+                        }
+                    }
                 }
             }
         }
 
         encirclement_changed = board.cell_encirclement != next_encirclement;
         board.cell_encirclement = next_encirclement;
-        if !encirclement_diffs.is_empty() {
+        if !supply_diffs.is_empty() {
             if changed_cells.is_empty() {
-                changed_cells = encirclement_diffs;
+                changed_cells = supply_diffs;
             } else {
                 let mut dedup: HashMap<(u16, u16), Cell> =
-                    HashMap::with_capacity(changed_cells.len() + encirclement_diffs.len());
+                    HashMap::with_capacity(changed_cells.len() + supply_diffs.len());
                 for (x, y, cell) in changed_cells {
                     dedup.insert((x, y), cell);
                 }
-                for (x, y, cell) in encirclement_diffs {
+                for (x, y, cell) in supply_diffs {
                     dedup.insert((x, y), cell);
                 }
                 changed_cells = dedup
@@ -381,6 +587,20 @@ pub fn run_board_tick_with_encirclement_and_support(
             details.sort_unstable_by_key(|b| (b.capturing_faction_id, b.victim_faction_id));
             encirclement_capture_details = details;
         }
+        if !abandon_by_owner.is_empty() {
+            let mut details: Vec<SupplyCutAbandonBatch> = abandon_by_owner
+                .into_iter()
+                .map(|(owner_faction_id, mut coords)| {
+                    coords.sort_unstable();
+                    SupplyCutAbandonBatch {
+                        owner_faction_id,
+                        coords,
+                    }
+                })
+                .collect();
+            details.sort_unstable_by_key(|b| b.owner_faction_id);
+            supply_cut_abandon_details = details;
+        }
     }
 
     // 3. 勢力別の領土数・中核ドット数・Tick 勢力ポイント産出量を1パスで集計
@@ -395,6 +615,8 @@ pub fn run_board_tick_with_encirclement_and_support(
         expired_old_cores,
         encircled_captures,
         encirclement_capture_details,
+        supply_cut_abandons,
+        supply_cut_abandon_details,
         encirclement_changed,
         painter_dirty_cids,
         development_dirty_cids,

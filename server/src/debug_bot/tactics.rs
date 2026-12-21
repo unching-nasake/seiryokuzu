@@ -672,13 +672,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shared_next_development_for_action_halves_enemy_capture() {
-        assert_eq!(Board::next_development_for_action(ActionKind::CaptureEnemyNormal, 7, 100), Some(3));
-        assert_eq!(Board::next_development_for_action(ActionKind::CaptureEnemyCore, 7, 100), Some(3));
-        assert_eq!(Board::next_development_for_action(ActionKind::ClaimNeutral, 7, 100), Some(0));
-        assert_eq!(Board::next_development_for_action(ActionKind::Reinforce, 7, 100), None);
-        assert_eq!(Board::next_development_for_action(ActionKind::Recolor, 7, 100), None);
-        assert_eq!(Board::next_development_for_action(ActionKind::Develop, 7, 100), Some(8));
-        assert_eq!(Board::next_development_for_action(ActionKind::Develop, 100, 100), Some(100));
+    fn shared_next_development_for_action_resets_on_claim_and_capture() {
+        assert_eq!(Board::next_development_for_action(ActionKind::CaptureEnemyNormal, 7, 5), Some(1));
+        assert_eq!(Board::next_development_for_action(ActionKind::CaptureEnemyCore, 7, 5), Some(1));
+        assert_eq!(Board::next_development_for_action(ActionKind::ClaimNeutral, 7, 5), Some(1));
+        assert_eq!(Board::next_development_for_action(ActionKind::Reinforce, 7, 5), None);
+        assert_eq!(Board::next_development_for_action(ActionKind::Recolor, 7, 5), None);
+        assert_eq!(Board::next_development_for_action(ActionKind::Develop, 1, 5), Some(2));
+        assert_eq!(Board::next_development_for_action(ActionKind::Develop, 5, 5), Some(5));
     }
 }

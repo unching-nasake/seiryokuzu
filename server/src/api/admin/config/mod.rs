@@ -922,7 +922,8 @@ async fn apply_confirmed_rules_change_with_clock(
             .map_err(|e| api_internal_err("旧中核履歴クランプチャンク保存失敗", e))?;
     }
     persist_dev_clamp_in_tx(&mut tx, season_id, &dev_clamp).await?;
-    let should_clear_encirclement = payload.encirclement_capture_ticks == 0;
+    let should_clear_encirclement =
+        payload.encirclement_capture_ticks == 0 && payload.supply_cut_abandon_ticks == 0;
     if should_clear_encirclement {
         sqlx::query("DELETE FROM cell_encirclement WHERE season_id = ?")
             .bind(season_id)
@@ -938,7 +939,8 @@ async fn apply_confirmed_rules_change_with_clock(
     publish_game_rules(&state, payload);
     state.invalidate_timelapse_frames(None);
     let encirclement_mode_changed =
-        (cur_rules.encirclement_capture_ticks == 0) != (payload.encirclement_capture_ticks == 0);
+        (cur_rules.encirclement_capture_ticks == 0) != (payload.encirclement_capture_ticks == 0)
+            || (cur_rules.supply_cut_abandon_ticks == 0) != (payload.supply_cut_abandon_ticks == 0);
     if should_clear_encirclement {
         let mut board = state.board.write();
         board.cell_encirclement.clear();
@@ -1651,7 +1653,8 @@ pub(crate) async fn admin_update_all_config_with_clock(
         if let Err(resp) = persist_dev_clamp_in_tx(&mut tx, season_id, &dev_clamp).await {
             return resp;
         }
-        let should_clear_encirclement = next_rules.encirclement_capture_ticks == 0;
+        let should_clear_encirclement =
+            next_rules.encirclement_capture_ticks == 0 && next_rules.supply_cut_abandon_ticks == 0;
         if should_clear_encirclement {
             if let Err(e) = sqlx::query("DELETE FROM cell_encirclement WHERE season_id = ?")
                 .bind(season_id)
@@ -1674,7 +1677,9 @@ pub(crate) async fn admin_update_all_config_with_clock(
         let all_encirclement_cache_stale =
             prev_cost.encirclement_attack_discount_pct != next_cost.encirclement_attack_discount_pct
                 || (cur_rules.encirclement_capture_ticks == 0)
-                    != (next_rules.encirclement_capture_ticks == 0);
+                    != (next_rules.encirclement_capture_ticks == 0)
+                || (cur_rules.supply_cut_abandon_ticks == 0)
+                    != (next_rules.supply_cut_abandon_ticks == 0);
         if should_clear_encirclement {
             let mut board = state_clone.board.write();
             board.cell_encirclement.clear();

@@ -1663,3 +1663,267 @@ fn rectangular_board_tick_assimilation_and_encirclement_match_dimensions() {
     assert_eq!(report.encircled_captures, 1);
     assert_eq!(board.cells[victim].faction_id, 1);
 }
+
+#[test]
+fn supply_cut_abandons_after_threshold_preserving_old_core_history_and_switches_with_encirclement() {
+    use crate::board::{
+        inspect_cell_supply_status, war_pair_u16, CellSupplyStatus,
+    };
+
+    let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let wars: HashSet<(u16, u16)> = [war_pair_u16(1, 2)].into_iter().collect();
+    let colors: HashMap<u16, u8> = [(1, 3), (2, 7)].into_iter().collect();
+    let enemy_fids: HashSet<u16> = [2].into_iter().collect();
+
+    let f1_core = board.idx(5, 5);
+    board.cells[f1_core].faction_id = 1;
+    board.cells[f1_core].color_id = 3;
+    board.cells[f1_core].layers = 1;
+    board.cells[f1_core].set_core(true);
+
+    let f2_core = board.idx(40, 40);
+    board.cells[f2_core].faction_id = 2;
+    board.cells[f2_core].color_id = 7;
+    board.cells[f2_core].layers = 1;
+    board.cells[f2_core].set_core(true);
+
+    let iso = board.idx(20, 20);
+    board.cells[iso].faction_id = 1;
+    board.cells[iso].color_id = 3;
+    board.cells[iso].layers = 2;
+    board.cells[iso].old_core_faction = 2;
+    board.cells[iso].set_old_core_ttl(7);
+    board.set_development_in_place(20, 20, 3);
+
+    // 1〜7 Tick 目: 非包囲のまま補給切れカウントが進行する
+    for tick in 1..=7u8 {
+        let r = super::run_board_tick_step1(&mut board, 10, 5, 40, 10, 10, &wars, &colors, None);
+        assert_eq!(r.supply_cut_abandons, 0);
+        assert_eq!(r.encircled_captures, 0);
+        assert_eq!(board.cell_encirclement.get(&iso).map(|e| e.ticks), Some(tick));
+        assert_eq!(
+            inspect_cell_supply_status(&board, 20, 20, 1, &enemy_fids, 10, 10, |_| Arc::new(HashSet::new()), None),
+            CellSupplyStatus::SupplyCut { elapsed_ticks: tick, limit_ticks: 10 }
+        );
+    }
+
+    // 8 Tick 目で敵が完全包囲 → 経過Tickを引き継いだまま Encircled に切り替わる
+    for y in 19..=21 {
+        for x in 19..=21 {
+            if x == 20 && y == 20 {
+                continue;
+            }
+            let idx = board.idx(x, y);
+            board.cells[idx].faction_id = 2;
+            board.cells[idx].color_id = 7;
+            board.cells[idx].layers = 1;
+        }
+    }
+    assert_eq!(
+        inspect_cell_supply_status(&board, 20, 20, 1, &enemy_fids, 10, 10, |_| Arc::new(HashSet::new()), None),
+        CellSupplyStatus::Encircled { elapsed_ticks: 7, limit_ticks: 10, capturing_faction_id: 2 }
+    );
+    let r8 = super::run_board_tick_step1(&mut board, 10, 5, 40, 10, 10, &wars, &colors, None);
+    assert_eq!(r8.encircled_captures, 0);
+    assert_eq!(r8.supply_cut_abandons, 0);
+    assert_eq!(board.cell_encirclement.get(&iso).map(|e| e.ticks), Some(8));
+
+    // 9 Tick 目で包囲が解けてもカウントを引き継いで SupplyCut 9 に進む
+    let hole = board.idx(19, 19);
+    board.cells[hole].faction_id = 0;
+    board.cells[hole].color_id = 0;
+    board.cells[hole].layers = 0;
+    let r9 = super::run_board_tick_step1(&mut board, 10, 5, 40, 10, 10, &wars, &colors, None);
+    assert_eq!(r9.supply_cut_abandons, 0);
+    assert_eq!(board.cell_encirclement.get(&iso).map(|e| e.ticks), Some(9));
+    assert_eq!(
+        inspect_cell_supply_status(&board, 20, 20, 1, &enemy_fids, 10, 10, |_| Arc::new(HashSet::new()), None),
+        CellSupplyStatus::SupplyCut { elapsed_ticks: 9, limit_ticks: 10 }
+    );
+
+    // 10 Tick 目: 空き地に戻るが旧中核履歴 (faction=2, ttl=7) は Step1 ではそのまま維持され、Step3 で 6 に減算される
+    let r10 = super::run_board_tick_step1(&mut board, 10, 5, 40, 10, 10, &wars, &colors, None);
+    assert_eq!(r10.supply_cut_abandons, 1);
+    assert_eq!(board.cells[iso].faction_id, 0);
+    assert_eq!(board.cells[iso].color_id, 0);
+    assert_eq!(board.cells[iso].layers, 0);
+    assert_eq!(board.development_at(20, 20), 0);
+    assert_eq!(board.cells[iso].old_core_faction, 2);
+    assert_eq!(board.cells[iso].old_core_ttl(), 7);
+    assert!(!board.cell_encirclement.contains_key(&iso));
+
+    let (_expired_cells, expired_cnt) = super::run_board_tick_expire_old_cores(&mut board);
+    assert_eq!(expired_cnt, 0);
+    assert_eq!(board.cells[iso].old_core_faction, 2);
+    assert_eq!(board.cells[iso].old_core_ttl(), 6);
+}
+
+#[test]
+fn isolated_expansion_inherits_elapsed_ticks_and_merge_unifies_to_max() {
+    use crate::board::{plan_supply_tick_sync_after_cell_changes, CellEncirclement};
+
+    let mut terrain = vec![1u8; 50 * 50];
+    for y in 6..=19 {
+        for x in 0..50 {
+            terrain[y * 50 + x] = 0;
+        }
+    }
+    let mut board = Board::from_terrain(50, 50, &terrain);
+    let wars: HashSet<(u16, u16)> = HashSet::new();
+
+    // 本土中核 (5,4) は内陸（まだ海に接していないため海上補給なし）
+    let core = board.idx(5, 4);
+    board.cells[core].faction_id = 1;
+    board.cells[core].layers = 1;
+    board.cells[core].set_core(true);
+
+    // 対岸の孤立クラスタA (10,20: 8Tick) とクラスタB (14,20: 3Tick)
+    let a = board.idx(10, 20);
+    let b = board.idx(14, 20);
+    for (idx, ticks) in [(a, 8u8), (b, 3u8)] {
+        board.cells[idx].faction_id = 1;
+        board.cells[idx].layers = 1;
+        board.cell_encirclement.insert(idx, CellEncirclement { owner_faction_id: 1, ticks });
+    }
+
+    // 1. クラスタAから (11,20) へ拡張 → 8Tick を引き継ぐ
+    let mut c1 = board.cells[board.idx(11, 20)];
+    c1.faction_id = 1;
+    c1.layers = 1;
+    let plan1 = plan_supply_tick_sync_after_cell_changes(&board, &[(11, 20, c1)], &wars, None, true);
+    let idx_c1 = board.idx(11, 20);
+    board.cells[idx_c1] = c1;
+    board.apply_supply_tick_sync_in_place(&plan1);
+    assert_eq!(board.cell_encirclement.get(&board.idx(11, 20)).map(|e| e.ticks), Some(8));
+
+    // 2. (12,20), (13,20) で A(8) と B(3) を連結 → 全マスが最大値の 8 に統一される
+    let mut bridges = Vec::new();
+    for x in [12u16, 13u16] {
+        let mut c = board.cells[board.idx(x as usize, 20)];
+        c.faction_id = 1;
+        c.layers = 1;
+        bridges.push((x, 20u16, c));
+    }
+    let plan2 = plan_supply_tick_sync_after_cell_changes(&board, &bridges, &wars, None, true);
+    for &(x, y, c) in &bridges {
+        let idx_b = board.idx(x as usize, y as usize);
+        board.cells[idx_b] = c;
+    }
+    board.apply_supply_tick_sync_in_place(&plan2);
+    for x in 10..=14 {
+        assert_eq!(
+            board.cell_encirclement.get(&board.idx(x, 20)).map(|e| e.ticks),
+            Some(8),
+            "統合された孤立地 ({x}, 20) は最大経過 Tick 8 に統一されるべき"
+        );
+    }
+
+    // 3. 本土の沿岸港 (5,5) を復旧 → 同一海域の対岸 (10..=14, 20) の補給切れが一括解除される
+    let mut port = board.cells[board.idx(5, 5)];
+    port.faction_id = 1;
+    port.layers = 1;
+    let plan3 = plan_supply_tick_sync_after_cell_changes(&board, &[(5, 5, port)], &wars, None, true);
+    let idx_port = board.idx(5, 5);
+    board.cells[idx_port] = port;
+    board.apply_supply_tick_sync_in_place(&plan3);
+    for x in 10..=14 {
+        assert!(
+            !board.cell_encirclement.contains_key(&board.idx(x, 20)),
+            "本土港復旧後に ({x}, 20) の補給切れ記録が残ってはいけない"
+        );
+    }
+}
+
+#[test]
+fn encirclement_disabled_does_not_abandon_encircled_cluster_to_empty() {
+    use crate::board::war_pair_u16;
+
+    let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let wars: HashSet<(u16, u16)> = [war_pair_u16(1, 2)].into_iter().collect();
+    let colors: HashMap<u16, u8> = [(1, 3), (2, 7)].into_iter().collect();
+
+    // 包囲壁 (19,19) を勢力1の中核にし、壁自身が補給切れ消滅しないようにする
+    let f1_core = board.idx(19, 19);
+    board.cells[f1_core].faction_id = 1;
+    board.cells[f1_core].set_core(true);
+    let f2_core = board.idx(40, 40);
+    board.cells[f2_core].faction_id = 2;
+    board.cells[f2_core].set_core(true);
+
+    // 勢力2の完全包囲マス (20,20) と非包囲の補給切れマス (30,30)
+    for y in 19..=21 {
+        for x in 19..=21 {
+            if x != 20 || y != 20 {
+                let idx_w = board.idx(x, y);
+                board.cells[idx_w].faction_id = 1;
+            }
+        }
+    }
+    let enc_cell = board.idx(20, 20);
+    let cut_cell = board.idx(30, 30);
+    board.cells[enc_cell].faction_id = 2;
+    board.cells[cut_cell].faction_id = 2;
+
+    let r = super::run_board_tick_step1(&mut board, 10, 5, 40, 0, 1, &wars, &colors, None);
+    assert_eq!(r.encircled_captures, 0);
+    assert_eq!(r.supply_cut_abandons, 1);
+    assert_eq!(board.cells[enc_cell].faction_id, 2, "包囲無効時は完全包囲クラスタを空き地にしてはいけない");
+    assert_eq!(board.cells[cut_cell].faction_id, 0, "非包囲の補給切れマスは空き地に戻るべき");
+}
+
+#[test]
+fn supply_cut_cleared_by_war_ally_port() {
+    use crate::board::{
+        collect_faction_port_seas_for_faction, inspect_cell_supply_status, war_pair_u16,
+        CellSupplyStatus, SeaSupplySupport,
+    };
+
+    let mut terrain = vec![1u8; 50 * 50];
+    for y in 10..=19 {
+        for x in 0..50 {
+            terrain[y * 50 + x] = 0;
+        }
+    }
+    let mut board = Board::from_terrain(50, 50, &terrain);
+    // 勢力1の中核 (5,5) は内陸（自国港なし）、孤立沿岸 (20,20) が敵3 (21,20) と交戦隣接
+    let f1_core = board.idx(5, 5);
+    board.cells[f1_core].faction_id = 1;
+    board.cells[f1_core].set_core(true);
+    let f1_iso = board.idx(20, 20);
+    board.cells[f1_iso].faction_id = 1;
+    // 参戦同盟国2は同一海域に接する中核港 (10,9) を持つ
+    let f2_port = board.idx(10, 9);
+    board.cells[f2_port].faction_id = 2;
+    board.cells[f2_port].set_core(true);
+    let f3_enemy = board.idx(21, 20);
+    board.cells[f3_enemy].faction_id = 3;
+    let f3_core = board.idx(22, 20);
+    board.cells[f3_core].faction_id = 3;
+    board.cells[f3_core].set_core(true);
+
+    let wars: HashSet<(u16, u16)> = [war_pair_u16(1, 3), war_pair_u16(2, 3)].into_iter().collect();
+    let colors: HashMap<u16, u8> = [(1, 3), (2, 5), (3, 9)].into_iter().collect();
+    let enemy_fids: HashSet<u16> = [3].into_iter().collect();
+    let mut support: SeaSupplySupport = HashMap::new();
+    support.insert((1, 3), Arc::from([2u16]));
+
+    let ally_port_seas = collect_faction_port_seas_for_faction(
+        &board,
+        &board.get_or_build_terrain_topology().sea_region_id,
+        2,
+    );
+    let ally_ports_arc = Arc::new(ally_port_seas);
+    assert_eq!(
+        inspect_cell_supply_status(&board, 20, 20, 1, &enemy_fids, 10, 10, |_| Arc::clone(&ally_ports_arc), Some(&support)),
+        CellSupplyStatus::Normal
+    );
+    assert!(matches!(
+        inspect_cell_supply_status(&board, 20, 20, 1, &enemy_fids, 10, 10, |_| Arc::new(HashSet::new()), None),
+        CellSupplyStatus::SupplyCut { .. }
+    ));
+
+    let r = super::run_board_tick_step1(&mut board, 10, 5, 40, 10, 1, &wars, &colors, Some(&support));
+    assert_eq!(r.supply_cut_abandons, 0);
+    assert_eq!(board.cells[f1_iso].faction_id, 1);
+    assert!(!board.cell_encirclement.contains_key(&f1_iso));
+}

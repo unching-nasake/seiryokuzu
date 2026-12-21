@@ -813,7 +813,8 @@ impl AppState {
 
         // 包囲判定用に現在の戦争ペアと勢力代表色を取得（包囲ルール無効時はDBクエリを省略）
         let encirclement_capture_ticks = rules.encirclement_capture_ticks;
-        let war_rows = if encirclement_capture_ticks > 0 {
+        let supply_cut_abandon_ticks = rules.supply_cut_abandon_ticks;
+        let war_rows = if encirclement_capture_ticks > 0 || supply_cut_abandon_ticks > 0 {
             Some(crate::db::wars::load_pairs(&self.pool, season_id).await
                 .map_err(|e| format!("ティック用戦争情報取得失敗: {e}"))?)
         } else { None };
@@ -890,12 +891,13 @@ impl AppState {
                 if let Some(topo) = cached_topology {
                     tmp_board.set_terrain_topology(topo);
                 }
-                let report = crate::tick::run_board_tick_with_encirclement_and_support(
+                let report = crate::tick::run_board_tick_with_supply_rules(
                     &mut tmp_board,
                     assimilation_ticks,
                     assimilation_max_distance,
                     overseas_assimilation_max_distance,
                     encirclement_capture_ticks,
+                    supply_cut_abandon_ticks,
                     &wars_for_tick,
                     &faction_colors_for_tick,
                     support_for_tick.as_ref(),

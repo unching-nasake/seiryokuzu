@@ -528,8 +528,11 @@ async fn auto_paint_targeted_skips_non_adjacent_enemy_and_captures_after_enclave
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
     let mut board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
-
-    // 自勢力1の中核 (10, 10)
+    // y=9(x=0..=29) を海にして (10,10) 港と沿岸空き地 (29,10) を結びつつ、敵 (30,10) は内陸のまま保つ
+    for x in 0..=29 {
+        let sea_idx = board.idx(x, 9);
+        board.cells[sea_idx].terrain = 0;
+    }
     let base_idx = board.idx(10, 10);
     board.cells[base_idx].faction_id = 1;
     board.cells[base_idx].color_id = 4;
@@ -1869,6 +1872,7 @@ async fn encirclement_state_is_pruned_when_auto_paint_captures_encircled_cell_in
     let state = AppState::new(test_config(), pool, board, params, 1);
     *state.phase_override.write() = Some(SeasonPhase::Active);
     state.game_rules.write().encirclement_capture_ticks = 5;
+    state.game_rules.write().supply_cut_abandon_ticks = 0;
 
     let now = Utc::now().to_rfc3339();
     for (fid, name, color, uid, uname, auto_en, targets) in [
@@ -3036,6 +3040,7 @@ async fn auto_paint_capture_and_recapture_in_same_tick_clears_encirclement_progr
     {
         let mut rules = state.game_rules.write();
         rules.encirclement_capture_ticks = 5;
+        rules.supply_cut_abandon_ticks = 0;
         rules.assimilation_required_ticks = 50;
     }
     let now = Utc::now().to_rfc3339();

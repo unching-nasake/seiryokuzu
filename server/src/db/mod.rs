@@ -71,7 +71,7 @@ pub use board::{
     build_new_board_in_memory, delete_encirclement_cells_in_tx, finalize_season_rollover_in_tx,
     load_existing_board_only, load_map_meta, persist_board_chunks_in_tx,
     reset_season_entities_in_tx, save_chunks_in_tx, save_development_chunks_in_tx,
-    save_painter_chunks_in_tx,
+    save_painter_chunks_in_tx, upsert_encirclement_cells_in_tx,
     prepare_encirclement_diff, sync_encirclement_diff_in_tx, EncirclementDiff,
 };
 #[cfg(test)]

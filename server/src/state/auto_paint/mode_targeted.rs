@@ -96,6 +96,7 @@ fn scan_targeted_cells(
     let mut target_reinforce: Vec<(usize, usize)> = Vec::new();
     let mut target_recolor: Vec<(usize, usize, u8)> = Vec::new();
     let has_sea_in_map = world.board.get_or_build_terrain_topology().has_sea;
+    let has_own_territory = world.board.has_any_territory_cell(user.fid);
 
     let mut seen_target: HashSet<(usize, usize)> = HashSet::new();
     let mut desired_color_map: HashMap<(usize, usize), u8> = HashMap::new();
@@ -153,8 +154,12 @@ fn scan_targeted_cells(
         ) {
             adj_expand.upsert((x, y), c.faction_id, tier, adj);
         } else if c.faction_id == 0 {
-            // 飛び地候補は空き地のみ許可し、他勢力マスは隣接後に伝播で adj_expand へ昇格させる
-            enclave_expand.push((x, y));
+            // 飛び地空き地は領土0勢力の最初の1マス目例外、または自勢力の中核連結港と同じ海域の沿岸のみ許可
+            if !has_own_territory
+                || (has_sea_in_map && crate::board::is_cell_coastal_4(&board.cells, w, h, x, y))
+            {
+                enclave_expand.push((x, y));
+            }
         } else if has_sea_in_map && crate::board::is_cell_coastal_4(&board.cells, w, h, x, y) {
             // 同一海域の沿岸同士であれば海越え飛び地奪取の候補にする
             overseas_enemy_expand.push((x, y));

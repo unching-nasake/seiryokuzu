@@ -72,6 +72,10 @@ pub enum ActionError {
     NotOwnedForDevelop,
     /// 一括開発等の目標開発度に既に到達している
     TargetDevelopmentReached(u8),
+    /// 中核以外のマスは開発できない
+    CoreRequiredForDevelop,
+    /// 自領への隣接も自勢力中核港からの海上補給もない空き地は塗れない
+    NeutralRequiresAdjacencyOrSupply,
 }
 
 /// 包囲経過 Tick 数に応じた実効包囲攻撃ボーナス割引率（%）を算出する
@@ -663,6 +667,55 @@ impl Board {
         )
     }
 
+    /// 空き地塗り可否（自領8近傍隣接、最初の1マス目例外、または自勢力の中核連結港からの海上補給）を判定する
+    pub(crate) fn has_neutral_claim_supply(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        own_port_seas: Option<&std::collections::HashSet<(u16, u32)>>,
+    ) -> bool {
+        if self.has_adjacent_faction(x, y, faction_id) || !self.has_any_territory_cell(faction_id) {
+            return true;
+        }
+        if !super::cession::is_cell_coastal_4(&self.cells, self.width, self.height, x, y) {
+            return false;
+        }
+        let topo = self.get_or_build_terrain_topology();
+        if !topo.has_sea || topo.sea_region_id.len() != self.cells.len() {
+            return false;
+        }
+        let mut target_seas = [0u32; 4];
+        let mut target_sea_len = 0usize;
+        super::cession::for_each_adjacent_sea_region(
+            &topo.sea_region_id,
+            self.width,
+            self.height,
+            x,
+            y,
+            |sid| {
+                if !target_seas[..target_sea_len].contains(&sid) {
+                    target_seas[target_sea_len] = sid;
+                    target_sea_len += 1;
+                }
+            },
+        );
+        if target_sea_len == 0 {
+            return false;
+        }
+        let seas = &target_seas[..target_sea_len];
+        if let Some(ps) = own_port_seas {
+            return seas.iter().any(|&sid| ps.contains(&(faction_id, sid)));
+        }
+        let ps = crate::board::collect_faction_port_seas_for_faction(
+            self,
+            &topo.sea_region_id,
+            faction_id,
+        );
+        seas.iter().any(|&sid| ps.contains(&(faction_id, sid)))
+    }
+
+    /// セル操作評価（外部キャッシュ済みの自勢力発進港海域を渡せる高速版）
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn evaluate_supported_with_condition(
         &self,
@@ -706,8 +759,13 @@ impl Board {
                 if faction_id == 0 || cell.faction_id != faction_id {
                     return Err(ActionError::NotOwnedForDevelop);
                 }
+                if !cell.is_core() {
+                    return Err(ActionError::CoreRequiredForDevelop);
+                }
                 let cur_dev = self.development_at(x, y);
-                if rules.max_development == 0 || cur_dev >= rules.max_development {
+                if rules.max_development <= super::MIN_OWNED_DEVELOPMENT
+                    || cur_dev >= rules.max_development
+                {
                     return Err(ActionError::MaxDevelopmentReached);
                 }
                 if let Some(cond) = condition {
@@ -751,9 +809,17 @@ impl Board {
                     }
                 }
                 if cell.faction_id == 0 {
-                    // 空き地を塗る（領土0勢力の最初の1マス目は非飛び地として扱う）
-                    let is_enclave = !self.has_adjacent_faction(x, y, faction_id)
-                        && self.has_any_territory_cell(faction_id);
+                    // 空き地塗り: 隣接（孤立自領からも可）・設立直後1マス目・自勢力中核連結港からの海上補給のみ許可
+                    let is_adjacent = self.has_adjacent_faction(x, y, faction_id);
+                    let has_territory = if is_adjacent {
+                        true
+                    } else {
+                        self.has_any_territory_cell(faction_id)
+                    };
+                    if !is_adjacent && has_territory && !self.has_neutral_claim_supply(x, y, faction_id, None) {
+                        return Err(ActionError::NeutralRequiresAdjacencyOrSupply);
+                    }
+                    let is_enclave = !is_adjacent && has_territory;
                     let cost = self.compute_action_cost(x, y, ids, cfg.claim_cost, cfg);
                     Ok(EvaluatedAction {
                         support_owner: None,
@@ -954,11 +1020,18 @@ impl Board {
         current_dev: u8,
         max_development: u8,
     ) -> Option<u8> {
+        let clamped_max = max_development.max(super::MIN_OWNED_DEVELOPMENT);
         match kind {
-            ActionKind::ClaimNeutral => Some(0),
-            ActionKind::CaptureEnemyNormal | ActionKind::CaptureEnemyCore => Some(current_dev / 2),
+            ActionKind::ClaimNeutral
+            | ActionKind::CaptureEnemyNormal
+            | ActionKind::CaptureEnemyCore => Some(super::MIN_OWNED_DEVELOPMENT),
             ActionKind::Reinforce | ActionKind::Recolor => None,
-            ActionKind::Develop => Some(current_dev.saturating_add(1).min(max_development)),
+            ActionKind::Develop => Some(
+                current_dev
+                    .max(super::MIN_OWNED_DEVELOPMENT)
+                    .saturating_add(1)
+                    .min(clamped_max),
+            ),
         }
     }
 
@@ -1002,14 +1075,25 @@ impl Board {
             self.record_encirclement_cleared(idx);
         }
         if topology_changed && !self.cell_encirclement.is_empty() {
-            let relieved = crate::board::collect_relieved_encirclement_cells(
-                self,
-                &[(x as u16, y as u16, next)],
-                None,
-            );
-            for ridx in relieved {
-                if self.cell_encirclement.remove(&ridx).is_some() {
-                    self.record_encirclement_cleared(ridx);
+            if rules.supply_cut_abandon_ticks > 0 {
+                let sync_plan = crate::board::plan_supply_tick_sync_after_cell_changes(
+                    self,
+                    &[(x as u16, y as u16, next)],
+                    &std::collections::HashSet::new(),
+                    None,
+                    true,
+                );
+                self.apply_supply_tick_sync_in_place(&sync_plan);
+            } else {
+                let relieved = crate::board::collect_relieved_encirclement_cells(
+                    self,
+                    &[(x as u16, y as u16, next)],
+                    None,
+                );
+                for ridx in relieved {
+                    if self.cell_encirclement.remove(&ridx).is_some() {
+                        self.record_encirclement_cleared(ridx);
+                    }
                 }
             }
         }

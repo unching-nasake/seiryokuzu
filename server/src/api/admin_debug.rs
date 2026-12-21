@@ -755,7 +755,7 @@ pub async fn admin_debug_seed_factions(
     }
 
     // 初期中核配置分のチャンク変更を同一トランザクションへ原子的に含める
-    let (cell_diffs, seed_saved_cids, placed_coords, painter_diffs, painter_saved_cids) =
+    let (cell_diffs, seed_saved_cids, placed_coords, painter_diffs, painter_saved_cids, dev_diffs, dev_saved_cids) =
         if !placed_plans.is_empty() {
             let board = Arc::clone(&state.board);
             let prepared = tokio::task::spawn_blocking(move || {
@@ -763,6 +763,7 @@ pub async fn admin_debug_seed_factions(
                 let mut diffs = Vec::new();
                 let mut coords = Vec::new();
                 let mut p_diffs = Vec::new();
+                let mut d_diffs = Vec::new();
                 for &(fid, color_id, cx, cy, leader_uid_u32) in &placed_plans {
                     let idx = board.idx(cx, cy);
                     let mut cell = board.cells[idx];
@@ -775,6 +776,7 @@ pub async fn admin_debug_seed_factions(
                         cell.old_core_faction = 0;
                         cell.set_old_core_ttl(0);
                         diffs.push((cx as u16, cy as u16, cell));
+                        d_diffs.push((cx as u16, cy as u16, crate::board::MIN_OWNED_DEVELOPMENT));
                         coords.push((fid, cx, cy));
                         if leader_uid_u32 != 0 {
                             p_diffs.push((cx as u16, cy as u16, leader_uid_u32));
@@ -783,14 +785,16 @@ pub async fn admin_debug_seed_factions(
                 }
                 let payloads = board.extract_chunks_bytes_with_diffs(&diffs);
                 let p_payloads = board.extract_painter_chunks_bytes_with_diffs(&p_diffs);
-                (diffs, coords, payloads, p_diffs, p_payloads)
+                let d_payloads = board.extract_development_chunks_bytes_with_diffs(&d_diffs);
+                (diffs, coords, payloads, p_diffs, p_payloads, d_diffs, d_payloads)
             }).await;
-            let (diffs, coords, chunk_payloads, p_diffs, p_payloads) = match prepared {
+            let (diffs, coords, chunk_payloads, p_diffs, p_payloads, d_diffs, d_payloads) = match prepared {
                 Ok(result) => result,
                 Err(e) => return api_internal_err("初期中核のチャンク抽出失敗", e),
             };
             let cids: Vec<usize> = chunk_payloads.iter().map(|(c, _)| *c).collect();
             let p_cids: Vec<usize> = p_payloads.iter().map(|(c, _)| *c).collect();
+            let d_cids: Vec<usize> = d_payloads.iter().map(|(c, _)| *c).collect();
             if let Err(e) = crate::db::save_chunks_in_tx(&mut tx, season_id, &chunk_payloads).await
             {
                 return api_internal_err("デバッグ勢力初期中核チャンク保存失敗", e);
@@ -800,9 +804,14 @@ pub async fn admin_debug_seed_factions(
             {
                 return api_internal_err("デバッグ勢力塗りプレイヤーチャンク保存失敗", e);
             }
-            (diffs, cids, coords, p_diffs, p_cids)
+            if let Err(e) =
+                crate::db::save_development_chunks_in_tx(&mut tx, season_id, &d_payloads).await
+            {
+                return api_internal_err("デバッグ勢力開発度チャンク保存失敗", e);
+            }
+            (diffs, cids, coords, p_diffs, p_cids, d_diffs, d_cids)
         } else {
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
         };
 
     let summary: Vec<serde_json::Value> = created_factions
@@ -855,23 +864,32 @@ pub async fn admin_debug_seed_factions(
     }
 
     // DB コミット成功後にインメモリ盤面へ反映し、同一ロック内でバージョンを進行する
-    let start_ver = if !cell_diffs.is_empty() {
+    let (start_ver, dev_ver) = if !cell_diffs.is_empty() {
         let mut board = state.board.write();
         board.apply_cell_diffs_in_place(&cell_diffs);
         if !painter_diffs.is_empty() {
             board.apply_painter_diffs_in_place(&painter_diffs, &painter_saved_cids);
         }
+        let dev_ver = if !dev_diffs.is_empty() {
+            board.apply_development_diffs_in_place(&dev_diffs, &dev_saved_cids);
+            Some(state.bump_dev_version())
+        } else {
+            None
+        };
         board.mark_index_dirty_ids(&seed_saved_cids);
         board.clear_chunk_dirty_ids(&seed_saved_cids);
         let chunk_count = cell_diffs.chunks(4000).len().max(1) as u64;
-        Some(state.bump_board_version_n(chunk_count).0)
+        (Some(state.bump_board_version_n(chunk_count).0), dev_ver)
     } else {
-        None
+        (None, None)
     };
 
     if start_ver.is_some() {
         state.bump_encirclement_port_seas_version();
         state.clear_snapshot_cache();
+    }
+    if dev_ver.is_some() {
+        state.clear_dev_snapshot_cache();
     }
     state.invalidate_factions_cache();
 
@@ -889,6 +907,11 @@ pub async fn admin_debug_seed_factions(
         for (i, chunk) in cell_diffs.chunks(4000).enumerate() {
             let ver = start_ver + i as u64;
             state.broadcast_diff_frame(crate::protocol::encode_cell_diff_batch(ver, chunk));
+        }
+    }
+    if let Some(dev_ver) = dev_ver {
+        for chunk in dev_diffs.chunks(4000) {
+            state.broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(dev_ver, chunk));
         }
     }
 

@@ -1957,9 +1957,18 @@ async fn admin_update_rules_config_disabling_encirclement_clears_state_and_cache
     let json_before: serde_json::Value = serde_json::from_slice(&body_before).unwrap();
     assert_eq!(json_before["cells"], serde_json::json!([[idx1, 2, 3]]));
 
-    // 包囲陥落を無効化（0）するとメモリ・DB・キャッシュすべて即時クリアされる
+    // 包囲陥落のみ無効化しても補給切れ消滅が有効なら経過カウントは保持される
+    let mut enc_only_off = state.current_game_rules();
+    enc_only_off.encirclement_capture_ticks = 0;
+    apply_rules_config_change_at(&state, enc_only_off, chrono::Utc::now())
+        .await
+        .unwrap();
+    assert!(!state.board.read().cell_encirclement.is_empty());
+
+    // 包囲陥落と補給切れ消滅を両方無効化（0）するとメモリ・DB・キャッシュすべて即時クリアされる
     let mut next_rules = state.current_game_rules();
     next_rules.encirclement_capture_ticks = 0;
+    next_rules.supply_cut_abandon_ticks = 0;
     apply_rules_config_change_at(&state, next_rules, chrono::Utc::now())
         .await
         .unwrap();

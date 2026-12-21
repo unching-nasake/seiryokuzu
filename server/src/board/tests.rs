@@ -18,18 +18,29 @@ fn coastal_index_includes_land_across_chunk_boundary() {
 
 #[test]
 fn alliance_support_shares_attack_adjacency_and_distance_only() {
-    let mut board=flat_land_board(100);
-    for (x,id) in [(1,1),(80,2),(81,3),(82,4)] {
-        let idx=board.idx(x,1);
-        board.cells[idx].faction_id=id;
-        board.cells[idx].layers=1;
-        board.cells[idx].set_core(id!=3);
-        board.mark_chunk_dirty(x,1);
+    let mut board = flat_land_board(100);
+    // y=0(x=0..=79) を海にして (1,1) 港と (79,1) の沿岸空き地を結びつつ、(81,1) は内陸のまま保つ
+    for x in 0..=79 {
+        let sea_idx = board.idx(x, 0);
+        board.cells[sea_idx].terrain = 0;
     }
-    let before=board.evaluate_action(80,2,1,ActionMode::Paint,0).unwrap();
-    assert!(before.cost>1);
-    board.support.insert((1,0),vec![1,2].into());
-    assert_eq!(board.evaluate_action(80,2,1,ActionMode::Paint,0).unwrap().cost,1);
+    for (x, id) in [(1, 1), (80, 2), (81, 3), (82, 4)] {
+        let idx = board.idx(x, 1);
+        board.cells[idx].faction_id = id;
+        board.cells[idx].layers = 1;
+        board.cells[idx].set_core(id != 3);
+        board.mark_chunk_dirty(x, 1);
+    }
+    // 内陸かつ自領非隣接の空き地 (80,2) は同盟国隣接でも塗れない
+    assert_eq!(
+        board.evaluate_action(80, 2, 1, ActionMode::Paint, 0),
+        Err(ActionError::NeutralRequiresAdjacencyOrSupply)
+    );
+    // 同一海域の沿岸空き地 (79,1) は自勢力港から距離計算され、支援適用後は同盟中核 (80,1) 基準で 1 AP
+    let before = board.evaluate_action(79, 1, 1, ActionMode::Paint, 0).unwrap();
+    assert!(before.cost > 1);
+    board.support.insert((1, 0), vec![1, 2].into());
+    assert_eq!(board.evaluate_action(79, 1, 1, ActionMode::Paint, 0).unwrap().cost, 1);
     assert!(board.evaluate_action(81,1,1,ActionMode::Paint,0).is_err());
     board.support.insert((1,3),vec![1,2].into());
     let attack=board.evaluate_action(81,1,1,ActionMode::Paint,0).unwrap();
@@ -138,10 +149,11 @@ fn action_costs_enclave_recolor_and_recapture() {
     assert!(c1.is_core());
     assert_eq!(c1.layers, 1);
 
-    // 既存領土がある状態での非隣接空き地は飛び地扱い（中核距離しきい値内なのでコストは 1 AP のまま）
-    let enc_preview = board.evaluate_action(13, 10, 1, ActionMode::Paint, 0).unwrap();
-    assert!(enc_preview.is_enclave);
-    assert_eq!(enc_preview.cost, 1);
+    // 既存領土がある状態での内陸非隣接空き地は飛び地塗り禁止で拒否される
+    assert_eq!(
+        board.evaluate_action(13, 10, 1, ActionMode::Paint, 0),
+        Err(ActionError::NeutralRequiresAdjacencyOrSupply)
+    );
 
     // 2. 隣接打設（飛び地でないので 1 AP）
     for (nx, ny) in [(9, 10), (11, 10), (10, 9), (10, 11)] {
@@ -206,7 +218,7 @@ fn action_costs_enclave_recolor_and_recapture() {
     assert_eq!(rc2.old_core_faction, 0);
     assert_eq!(rc2.old_core_ttl(), 0);
 
-    // 7. 飛び地でも中核距離コストにより遠距離コスト増加（(9,9)を空き地に戻し、勢力2が (50, 10) のみに中核を持つとき、空き地 (10, 13) はチェビシェフ距離40 → 超過25 → ceil(25/10)=3ステップ → 1 + 3 = 4 AP）
+    // 7. 内陸の非隣接空き地は海上補給がないため拒否される
     board.cells[adj2_idx].faction_id = 0;
     board.cells[adj2_idx].layers = 0;
     board.mark_chunk_dirty(9, 9);
@@ -215,12 +227,9 @@ fn action_costs_enclave_recolor_and_recapture() {
     board.cells[far_idx].layers = 1;
     board.cells[far_idx].set_core(true);
     board.mark_chunk_dirty(50, 10);
-    let far_claim = board.evaluate_action(10, 13, 2, ActionMode::Paint, 0).unwrap();
-    assert!(far_claim.is_enclave);
     assert_eq!(
-        far_claim.cost, 4,
-        "遠距離の飛び地は中核距離コストにより基本コストより高くなるべき: {}",
-        far_claim.cost
+        board.evaluate_action(10, 13, 2, ActionMode::Paint, 0),
+        Err(ActionError::NeutralRequiresAdjacencyOrSupply)
     );
 }
 
@@ -667,6 +676,13 @@ fn has_other_core_and_territory_match_linear_scan_across_incremental_and_dirty_r
     };
 
     let mut board = flat_land_board(100);
+    // (10,10) 周辺と (70,70) を同一海域で結び、海上補給付き別チャンクへの差分更新を検証する
+    for y in 11..=69 {
+        for x in 0..100 {
+            let sea_idx = board.idx(x, y);
+            board.cells[sea_idx].terrain = 0;
+        }
+    }
     let rules = GameRulesConfig::default();
 
     // A. 差分更新: 初期中核・通常塗り・別チャンク初期中核・敵中核奪取
@@ -727,18 +743,18 @@ fn initial_core_only_allows_neutral_cells_adjacent_to_core_and_excludes_noncore_
     board.cells[idx_home_noncore].layers = 1;
     board.mark_chunk_dirty(9, 10);
 
-    // 1. 飛び地1マス目 (13, 10) と飛び地2マス目 (14, 10): 初期中核対象外
-    let e1 = board.evaluate_action(13, 10, 1, ActionMode::Paint, 0).unwrap();
-    let consume1 = board.should_consume_initial_core_for_action(13, 10, 1, e1, 9);
-    assert!(!consume1);
-    let (c1, _) = board.apply_evaluated_action_with_rules(13, 10, 1, 1, 1, e1, consume1, &rules);
-    assert!(!c1.is_core());
-
-    let e2 = board.evaluate_action(14, 10, 1, ActionMode::Paint, 0).unwrap();
-    let consume2 = board.should_consume_initial_core_for_action(14, 10, 1, e2, 9);
-    assert!(!consume2);
-    let (c2, _) = board.apply_evaluated_action_with_rules(14, 10, 1, 1, 1, e2, consume2, &rules);
-    assert!(!c2.is_core());
+    // 1. 内陸の飛び地マス (13, 10) は新規塗り拒否される。既存の孤立非中核 (13, 10), (14, 10) を配置して昇格しないことも確認する
+    assert_eq!(
+        board.evaluate_action(13, 10, 1, ActionMode::Paint, 0),
+        Err(ActionError::NeutralRequiresAdjacencyOrSupply)
+    );
+    for x in [13usize, 14usize] {
+        let idx = board.idx(x, 10);
+        board.cells[idx].faction_id = 1;
+        board.cells[idx].color_id = 1;
+        board.cells[idx].layers = 1;
+        board.mark_chunk_dirty(x, 10);
+    }
 
     // 2. 同一クラスタ内でも非中核マス (9, 10) のみに隣接する空き地 (8, 10): 中核非隣接のため初期中核対象外
     let e_noncore_adj = board.evaluate_action(8, 10, 1, ActionMode::Paint, 0).unwrap();
@@ -1125,9 +1141,11 @@ fn zero_core_faction_with_existing_territory_can_acquire_initial_core() {
     let ev_adj = board.evaluate_action(11, 10, 1, ActionMode::Paint, 0).unwrap();
     assert!(board.should_consume_initial_core_for_action(11, 10, 1, ev_adj, 10));
 
-    // 飛び地マス(30,30)の空き地を塗る場合でも中核0であれば初期中核を獲得できること
-    let ev_far = board.evaluate_action(30, 30, 1, ActionMode::Paint, 0).unwrap();
-    assert!(board.should_consume_initial_core_for_action(30, 30, 1, ev_far, 10));
+    // 内陸飛び地マス(30,30)は隣接・海上補給がないため拒否される
+    assert_eq!(
+        board.evaluate_action(30, 30, 1, ActionMode::Paint, 0),
+        Err(ActionError::NeutralRequiresAdjacencyOrSupply)
+    );
 
     // 中核0状態でも敵通常マス(10,11)の奪取は初期中核の対象外であること
     let idx_enemy = board.idx(10, 11);
@@ -1142,6 +1160,13 @@ fn zero_core_faction_with_existing_territory_can_acquire_initial_core() {
 #[test]
 fn nearest_core_distance_uses_chebyshev_and_matches_linear_scan() {
     let mut board = flat_land_board(150);
+    // y=11..=24 を海にして (10,10) と別チャンク (75,25) を同一海域で結び、海上補給経由の差分更新も検証する
+    for y in 11..=24 {
+        for x in 0..150 {
+            let sea_idx = board.idx(x, y);
+            board.cells[sea_idx].terrain = 0;
+        }
+    }
     // 中核がないときは None
     assert_eq!(board.nearest_core_distance(10, 10, 1), None);
 
@@ -1232,14 +1257,13 @@ fn core_distance_penalty_applies_beyond_threshold_including_enclave() {
     assert!(!cap_far.is_enclave);
     assert_eq!(cap_far.cost, 4);
 
-    // 6. 飛び地への統合後コスト（中核距離超過分のみ）: (75, 10) は最近傍領土から非隣接の飛び地
-    //    かつ中核 (10, 10) からチェビシェフ距離65 (超過50)
-    //    ceil(50/10)=5ステップ → 1 + 5 = 6 AP
-    let enclave_far = board.evaluate_action(75, 10, 1, ActionMode::Paint, 0).unwrap();
-    assert!(enclave_far.is_enclave);
-    assert_eq!(enclave_far.cost, 6);
+    // 6. 内陸非隣接の飛び地 (75, 10) は海上補給がないため拒否される
+    assert_eq!(
+        board.evaluate_action(75, 10, 1, ActionMode::Paint, 0),
+        Err(ActionError::NeutralRequiresAdjacencyOrSupply)
+    );
 
-    // 7. core_distance_rate = 0.0 で無効化すると通常通り 1 AP / 飛び地も 1 AP になる
+    // 7. core_distance_rate = 0.0 で無効化すると通常通り 1 AP（ただし内陸飛び地は引き続き拒否）
     let disabled_cfg = CostConfig {
         core_distance_rate: 0.0,
         ..CostConfig::default()
@@ -1248,10 +1272,10 @@ fn core_distance_penalty_applies_beyond_threshold_including_enclave() {
         .evaluate_action_with_config(55, 10, 1, ActionMode::Paint, 0, &disabled_cfg)
         .unwrap();
     assert_eq!(dist45_disabled.cost, 1);
-    let enclave_disabled = board
-        .evaluate_action_with_config(75, 10, 1, ActionMode::Paint, 0, &disabled_cfg)
-        .unwrap();
-    assert_eq!(enclave_disabled.cost, 1);
+    assert_eq!(
+        board.evaluate_action_with_config(75, 10, 1, ActionMode::Paint, 0, &disabled_cfg),
+        Err(ActionError::NeutralRequiresAdjacencyOrSupply)
+    );
 
     // 8. 適用開始閾値10・ステップ5・コスト増加数1のとき、距離10=1AP、距離11〜15=2AP、距離16=3AP、3層敵地距離11=4AP
     let step_cfg = CostConfig {
@@ -1331,12 +1355,16 @@ fn enemy_capture_requires_adjacent_own_cell_but_allows_via_enclave_claim() {
         Err(ActionError::EnemyRequiresAdjacency)
     );
 
-    // (19, 19) の空き地を飛び地で塗る（空き地飛び地は引き続き許可）
-    let claim = board.evaluate_action(19, 19, 1, ActionMode::Paint, 0).unwrap();
-    assert_eq!(claim.kind, ActionKind::ClaimNeutral);
-    assert!(claim.is_enclave);
-    let (claimed_cell, _) = board.apply_evaluated_action(19, 19, 1, 5, 5, claim, false);
-    assert!(!claimed_cell.is_core());
+    // 内陸非隣接の空き地 (19, 19) は飛び地塗りで拒否される
+    assert_eq!(
+        board.evaluate_action(19, 19, 1, ActionMode::Paint, 0),
+        Err(ActionError::NeutralRequiresAdjacencyOrSupply)
+    );
+    // 既存の孤立した自勢力マス (19, 19) があれば、斜め隣接の (20, 20) は奪取可能
+    let idx_f1_bridge = board.idx(19, 19);
+    board.cells[idx_f1_bridge].faction_id = 1;
+    board.cells[idx_f1_bridge].layers = 1;
+    board.mark_chunk_dirty(19, 19);
 
     // 非中核の自勢力マス (19, 19) と斜め隣接になった (20, 20) は奪取可能
     let cap_norm = board.evaluate_action(20, 20, 1, ActionMode::Paint, 0).unwrap();
@@ -1386,10 +1414,12 @@ fn overseas_coastal_capture_uses_port_core_plus_sea_distance_with_min_tiebreak()
     board.cells[idx_c1].layers = 1;
     board.cells[idx_c1].set_core(true);
 
-    // 勢力1の同一海域沿岸 P=(10, 20)（非中核）と中核 C2=(2, 20)
-    let idx_p = board.idx(10, 20);
-    board.cells[idx_p].faction_id = 1;
-    board.cells[idx_p].layers = 1;
+    // 勢力1の同一海域沿岸 P=(10, 20)（非中核）と中核 C2=(2, 20) を陸続きに連結する
+    for x in 3..=10 {
+        let idx = board.idx(x, 20);
+        board.cells[idx].faction_id = 1;
+        board.cells[idx].layers = 1;
+    }
     let idx_c2 = board.idx(2, 20);
     board.cells[idx_c2].faction_id = 1;
     board.cells[idx_c2].layers = 1;
@@ -2856,7 +2886,7 @@ fn cell_settlement_income_and_develop_ap_cost_behave_as_designed() {
 }
 
 #[test]
-fn development_halves_on_capture_and_resets_on_clear() {
+fn development_resets_to_one_on_capture_and_zero_on_clear() {
     let mut board = flat_land_board(50);
     let rules = GameRulesConfig::default();
     let idx1 = board.idx(10, 10);
@@ -2868,17 +2898,18 @@ fn development_halves_on_capture_and_resets_on_clear() {
     board.cells[idx2].faction_id = 2;
     board.cells[idx2].color_id = 2;
     board.cells[idx2].layers = 1;
-    board.set_development_in_place(11, 10, 15);
+    board.set_development_in_place(11, 10, 5);
     board.mark_index_dirty_ids(&[board.chunk_id(10, 10)]);
 
     let eval_capture = board.evaluate_action(11, 10, 1, ActionMode::Paint, 0).unwrap();
     board.apply_evaluated_action_with_rules(11, 10, 1, 1, 1, eval_capture, false, &rules);
-    assert_eq!(board.development_at(11, 10), 7);
+    assert_eq!(board.development_at(11, 10), 1);
 
     // 自勢力重ね塗りでは開発度を維持する
+    board.set_development_in_place(11, 10, 4);
     let eval_reinf = board.evaluate_action(11, 10, 1, ActionMode::Paint, 0).unwrap();
     board.apply_evaluated_action_with_rules(11, 10, 1, 1, 1, eval_reinf, false, &rules);
-    assert_eq!(board.development_at(11, 10), 7);
+    assert_eq!(board.development_at(11, 10), 4);
 
     // 滅亡クリア（空白地化）で開発度が 0 に戻る
     board.clear_faction_cells_in_place(1);

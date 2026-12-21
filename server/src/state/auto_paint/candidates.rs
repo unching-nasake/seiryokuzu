@@ -1518,13 +1518,19 @@ mod tests {
 
     #[test]
     fn enclave_shortcut_requires_an_exhaustive_minimum() {
-        let mut board = Board::from_terrain(100, 100, &vec![1; 10000]);
+        let mut board = Board::from_terrain(100, 100, &vec![0; 10000]);
+        board.cells[0].terrain = 1;
         board.cells[0].faction_id = 1;
         board.cells[0].set_core(true);
-        board.mark_chunk_dirty(0, 0);
-        let cost = CostConfig { core_distance_rate: 10.0, core_distance_threshold: 1, ..Default::default() };
-        let run = |size: usize, shortcut: bool| {
-            let mut cells: Vec<_> = (0..size).map(|i| (50 + i % 40, 50 + i / 40)).collect();
+        let mut run = |size: usize, shortcut: bool| {
+            let mut cells: Vec<_> = (0..size).map(|i| (50 + i % 40, 50 + (i / 40) * 2)).collect();
+            for &(x, y) in &cells {
+                let idx = board.idx(x, y);
+                board.cells[idx].terrain = 1;
+            }
+            board.clear_terrain_topology();
+            board.mark_chunk_dirty(0, 0);
+            let cost = CostConfig { core_distance_rate: 10.0, core_distance_threshold: 1, ..Default::default() };
             let mut attempts = 0;
             let start = std::time::Instant::now();
             while !cells.is_empty() {

@@ -827,7 +827,12 @@ async fn cell_action_persists_chunk_in_same_transaction_without_periodic_flush()
         max_lake_area_pct: 5,
         seed: 7,
     };
-    let board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
+    let mut board = Board::from_terrain(250, 250, &vec![0u8; 250 * 250]);
+    // (12,13), (0,0), (49,49) を同一海域上の沿岸陸地として配置する
+    for (x, y) in [(12usize, 13usize), (0, 0), (49, 49)] {
+        let idx = board.idx(x, y);
+        board.cells[idx].terrain = 1;
+    }
     {
         let mut tx = begin_immediate(&pool).await.unwrap();
         crate::db::persist_board_in_tx(&mut tx, 1, &params, &board)
@@ -1490,6 +1495,11 @@ async fn ws_initial_core_requires_adjacent_core_and_excludes_enclaves_and_noncor
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
     let mut board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
+    // y=9 を海にして (10,10) 港と沿岸飛び地 (14,10), (15,10) を同一海域で結ぶ
+    for x in 0..250 {
+        let sea_idx = board.idx(x, 9);
+        board.cells[sea_idx].terrain = 0;
+    }
 
     // 本拠地中核 (10, 10) と隣接する非中核マス (11, 10) を配置（initial_core_used = 2 の想定）
     let idx_core = board.idx(10, 10);
@@ -1840,6 +1850,13 @@ async fn ws_rejects_enclave_enemy_capture_and_allows_after_enclave_claim() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
     let mut board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
+    // y=6..=18 を海にして (5,5) 港と沿岸空き地 (19,19) を同一海域で結ぶ
+    for y in 6..=18 {
+        for x in 0..250 {
+            let sea_idx = board.idx(x, y);
+            board.cells[sea_idx].terrain = 0;
+        }
+    }
 
     // 勢力1の中核 (5, 5) と、離れた勢力2のマス (20, 20)
     let idx_f1 = board.idx(5, 5);

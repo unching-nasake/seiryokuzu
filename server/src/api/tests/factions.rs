@@ -2872,18 +2872,20 @@ async fn create_faction_requires_open_land_and_claims_first_cell_without_enclave
         assert!(!adj_eval.is_enclave);
         assert_eq!(adj_eval.cost, 2);
 
-        let far_eval = b
-            .evaluate_action_with_all(
-                40,
-                40,
-                fid as u16,
-                crate::board::ActionMode::Paint,
-                7,
-                &state.current_cost_config(),
-                &state.current_game_rules(),
-            )
-            .unwrap();
-        assert!(far_eval.is_enclave);
+        let far_eval = b.evaluate_action_with_all(
+            40,
+            40,
+            fid as u16,
+            crate::board::ActionMode::Paint,
+            7,
+            &state.current_cost_config(),
+            &state.current_game_rules(),
+        );
+        assert_eq!(
+            far_eval,
+            Err(crate::board::ActionError::NeutralRequiresAdjacencyOrSupply)
+        );
+        assert_eq!(b.development_at(10, 10), crate::board::MIN_OWNED_DEVELOPMENT);
     }
 
     let f_row = sqlx::query(

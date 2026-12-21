@@ -330,6 +330,11 @@ async fn auto_paint_targeted_prioritizes_adjacent_over_enclave_then_chains() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
     let mut board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    // y=9 を海にして (10,10) 港と (45,10)..(46,10) の沿岸飛び地を同一海域で結ぶ
+    for x in 0..100 {
+        let sea_idx = board.idx(x, 9);
+        board.cells[sea_idx].terrain = 0;
+    }
 
     // 自勢力拠点 (10, 10)
     let base_idx = board.idx(10, 10);
@@ -399,6 +404,10 @@ async fn auto_paint_targeted_prioritizes_nearer_core_distance_enclave() {
         let pool = init_memory_db().await.unwrap();
         let params = MapGenParams::default_with_seed(1);
         let mut board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+        for x in 0..100 {
+            let sea_idx = board.idx(x, 9);
+            board.cells[sea_idx].terrain = 0;
+        }
         let base_idx = board.idx(10, 10);
         board.cells[base_idx].faction_id = 1;
         board.cells[base_idx].color_id = 4;
@@ -441,6 +450,10 @@ async fn auto_paint_targeted_prioritizes_nearer_core_distance_enclave() {
         let pool = init_memory_db().await.unwrap();
         let params = MapGenParams::default_with_seed(1);
         let mut board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+        for x in 0..100 {
+            let sea_idx = board.idx(x, 9);
+            board.cells[sea_idx].terrain = 0;
+        }
         let base_idx = board.idx(10, 10);
         board.cells[base_idx].faction_id = 1;
         board.cells[base_idx].color_id = 4;
@@ -1576,6 +1589,11 @@ async fn auto_paint_targeted_only_cores_core_adjacent_neutral_cells() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
     let mut board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    // y=9 を海にして (10,10) 港と沿岸飛び地 (12,10) を同一海域で結ぶ
+    for x in 0..100 {
+        let sea_idx = board.idx(x, 9);
+        board.cells[sea_idx].terrain = 0;
+    }
 
     // 本拠地中核 (10, 10)
     let idx_home = board.idx(10, 10);
@@ -1788,7 +1806,19 @@ async fn auto_paint_all_prioritizes_core_adjacent_then_core_cluster_then_enclave
 async fn auto_paint_targeted_prioritizes_core_adjacent_then_core_cluster_then_enclave_cluster() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
-    let mut board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let mut board = Board::from_terrain(100, 100, &vec![0u8; 100 * 100]);
+    for (x, y) in [
+        (9usize, 10usize),
+        (10, 10),
+        (11, 10),
+        (12, 10),
+        (50, 50),
+        (51, 50),
+        (80, 80),
+    ] {
+        let idx = board.idx(x, y);
+        board.cells[idx].terrain = 1;
+    }
 
     let c_core = board.idx(10, 10);
     board.cells[c_core].faction_id = 1;

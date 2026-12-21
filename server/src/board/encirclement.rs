@@ -287,8 +287,48 @@ fn has_sea_supply_with_allies(
     false
 }
 
-/// 盤面全体から「戦争中の敵勢力に 8近傍で完全包囲された中核なしクラスタ」を抽出する（計算済みの発進港海域を再利用可）
-pub fn find_encircled_clusters_with_port_seas(
+/// 補給切れクラスタの種別
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsuppliedClusterKind {
+    /// 戦争相手に8近傍で完全包囲され、かつ海上補給もない（陥落対象）
+    Encircled { capturing_faction_id: u16 },
+    /// 陸路・海路いずれの補給もないが完全包囲されていない（空き地化対象）
+    SupplyCut,
+}
+
+/// 盤面内の補給切れ・包囲クラスタ（非中核の8近傍連結成分）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsuppliedCluster {
+    pub owner_faction_id: u16,
+    pub kind: UnsuppliedClusterKind,
+    pub cells: Vec<usize>,
+}
+
+/// 1マスのリアルタイム補給状態（セル詳細表示用）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellSupplyStatus {
+    Normal,
+    SupplyCut {
+        elapsed_ticks: u8,
+        limit_ticks: u8,
+    },
+    Encircled {
+        elapsed_ticks: u8,
+        limit_ticks: u8,
+        capturing_faction_id: u16,
+    },
+}
+
+/// 盤面変更後に同期すべき `cell_encirclement` の削除・更新差分
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SupplyTickSyncPlan {
+    pub removed: Vec<usize>,
+    pub upserts: Vec<(usize, CellEncirclement)>,
+}
+
+/// 盤面全体から「補給のない非中核クラスタ（完全包囲または補給切れ）」を抽出する（計算済みの発進港海域を再利用可）
+#[allow(clippy::too_many_arguments)]
+pub fn find_unsupplied_clusters_with_port_seas(
     cells: &[Cell],
     width: usize,
     height: usize,
@@ -296,8 +336,12 @@ pub fn find_encircled_clusters_with_port_seas(
     wars: &HashSet<(u16, u16)>,
     precomputed_port_seas: Option<&HashSet<(u16, u32)>>,
     support: Option<&SeaSupplySupport>,
-) -> Vec<EncircledCluster> {
-    if width == 0 || height == 0 || cells.len() != width * height || wars.is_empty() {
+    track_supply_cut: bool,
+) -> Vec<UnsuppliedCluster> {
+    if width == 0 || height == 0 || cells.len() != width * height {
+        return Vec::new();
+    }
+    if !track_supply_cut && wars.is_empty() {
         return Vec::new();
     }
 
@@ -308,7 +352,7 @@ pub fn find_encircled_clusters_with_port_seas(
             war_factions.insert(b);
         }
     }
-    if war_factions.is_empty() {
+    if !track_supply_cut && war_factions.is_empty() {
         return Vec::new();
     }
 
@@ -323,6 +367,7 @@ pub fn find_encircled_clusters_with_port_seas(
         cells: Vec<usize>,
         enemy_border_cells: HashSet<usize>,
         touched_seas: HashSet<u32>,
+        is_encircled: bool,
     }
 
     let mut candidates: Vec<CandidateCluster> = Vec::new();
@@ -333,11 +378,10 @@ pub fn find_encircled_clusters_with_port_seas(
             continue;
         }
         let start_cell = cells[start];
-        if !start_cell.is_land()
-            || start_cell.faction_id == 0
-            || start_cell.is_core()
-            || !war_factions.contains(&start_cell.faction_id)
-        {
+        if !start_cell.is_land() || start_cell.faction_id == 0 || start_cell.is_core() {
+            continue;
+        }
+        if !track_supply_cut && !war_factions.contains(&start_cell.faction_id) {
             continue;
         }
 
@@ -356,8 +400,8 @@ pub fn find_encircled_clusters_with_port_seas(
             let x = idx % width;
             let y = idx / width;
 
-            // 海域接触（4近傍）の記録
-            if has_sea && !has_core && !blocked_by_non_enemy {
+            // 参戦同盟港の海上補給判定にも使うため、非包囲側であっても中核未連結中は接触海域を記録する
+            if has_sea && !has_core {
                 for_each_adjacent_sea_region(sea_region_id, width, height, x, y, |sid| {
                     touched_seas.insert(sid);
                 });
@@ -386,11 +430,11 @@ pub fn find_encircled_clusters_with_port_seas(
                             }
                             queue.push_back(nidx);
                         }
-                    } else if !has_core && !blocked_by_non_enemy {
+                    } else if !has_core {
                         if nc.faction_id != 0 && wars.contains(&war_pair_u16(owner, nc.faction_id)) {
                             enemy_border_cells.insert(nidx);
                         } else {
-                            // 空き地または非戦争勢力に隣接しているため包囲不成立
+                            // 空き地または非戦争勢力に隣接しているため完全包囲は不成立
                             blocked_by_non_enemy = true;
                         }
                     }
@@ -398,25 +442,31 @@ pub fn find_encircled_clusters_with_port_seas(
             }
         }
 
-        if !has_core && !blocked_by_non_enemy && !enemy_border_cells.is_empty() {
-            if !touched_seas.is_empty() {
-                sea_check_factions.insert(owner);
-                if let Some(sup) = support {
-                    for &eidx in &enemy_border_cells {
-                        let efid = cells[eidx].faction_id;
-                        if let Some(allies) = sup.get(&(owner, efid)) {
-                            sea_check_factions.extend(allies.iter().copied());
-                        }
+        if has_core {
+            continue;
+        }
+        let is_encircled = !blocked_by_non_enemy && !enemy_border_cells.is_empty();
+        if !track_supply_cut && !is_encircled {
+            continue;
+        }
+        if !touched_seas.is_empty() {
+            sea_check_factions.insert(owner);
+            if let Some(sup) = support {
+                for &eidx in &enemy_border_cells {
+                    let efid = cells[eidx].faction_id;
+                    if let Some(allies) = sup.get(&(owner, efid)) {
+                        sea_check_factions.extend(allies.iter().copied());
                     }
                 }
             }
-            candidates.push(CandidateCluster {
-                owner_faction_id: owner,
-                cells: comp_cells,
-                enemy_border_cells,
-                touched_seas,
-            });
         }
+        candidates.push(CandidateCluster {
+            owner_faction_id: owner,
+            cells: comp_cells,
+            enemy_border_cells,
+            touched_seas,
+            is_encircled,
+        });
     }
 
     if candidates.is_empty() {
@@ -444,7 +494,7 @@ pub fn find_encircled_clusters_with_port_seas(
 
     let mut result = Vec::with_capacity(candidates.len());
     for cand in candidates {
-        // 発進港（自勢力または参戦同盟）と同じ海域に接している場合は海上補給線ありとみなし非包囲
+        // 発進港（自勢力または隣接敵と交戦中の参戦同盟）と同じ海域に接していれば海上補給あり
         if let Some(port_seas) = faction_port_seas {
             if has_sea_supply_with_allies(
                 cand.owner_faction_id,
@@ -457,16 +507,61 @@ pub fn find_encircled_clusters_with_port_seas(
                 continue;
             }
         }
-        if let Some(capturing_faction_id) = pick_capturing_faction(cells, &cand.enemy_border_cells)
-        {
-            result.push(EncircledCluster {
+        if cand.is_encircled {
+            if let Some(capturing_faction_id) =
+                pick_capturing_faction(cells, &cand.enemy_border_cells)
+            {
+                result.push(UnsuppliedCluster {
+                    owner_faction_id: cand.owner_faction_id,
+                    kind: UnsuppliedClusterKind::Encircled {
+                        capturing_faction_id,
+                    },
+                    cells: cand.cells,
+                });
+            }
+        } else if track_supply_cut {
+            result.push(UnsuppliedCluster {
                 owner_faction_id: cand.owner_faction_id,
-                capturing_faction_id,
+                kind: UnsuppliedClusterKind::SupplyCut,
                 cells: cand.cells,
             });
         }
     }
     result
+}
+
+/// 盤面全体から「戦争中の敵勢力に 8近傍で完全包囲された中核なしクラスタ」を抽出する（計算済みの発進港海域を再利用可）
+pub fn find_encircled_clusters_with_port_seas(
+    cells: &[Cell],
+    width: usize,
+    height: usize,
+    topology: &TerrainTopology,
+    wars: &HashSet<(u16, u16)>,
+    precomputed_port_seas: Option<&HashSet<(u16, u32)>>,
+    support: Option<&SeaSupplySupport>,
+) -> Vec<EncircledCluster> {
+    find_unsupplied_clusters_with_port_seas(
+        cells,
+        width,
+        height,
+        topology,
+        wars,
+        precomputed_port_seas,
+        support,
+        false,
+    )
+    .into_iter()
+    .filter_map(|c| match c.kind {
+        UnsuppliedClusterKind::Encircled {
+            capturing_faction_id,
+        } => Some(EncircledCluster {
+            owner_faction_id: c.owner_faction_id,
+            capturing_faction_id,
+            cells: c.cells,
+        }),
+        UnsuppliedClusterKind::SupplyCut => None,
+    })
+    .collect()
 }
 
 /// 1セルの8近傍のみを見て、BFS を行わずに「確実に非包囲」と即断できるか O(1) 判定する。
@@ -1023,4 +1118,513 @@ pub fn collect_relieved_encirclement_cells(
     cleared.sort_unstable();
     cleared.dedup();
     cleared
+}
+
+fn collect_faction_port_seas_with_overrides(
+    board: &Board,
+    faction_id: u16,
+    sea_region_id: &[u32],
+    overrides: &HashMap<usize, Cell>,
+) -> HashSet<(u16, u32)> {
+    if overrides.is_empty() {
+        return collect_faction_port_seas_for_faction(board, sea_region_id, faction_id);
+    }
+    let width = board.width;
+    let height = board.height;
+    let mut port_seas = HashSet::new();
+    if faction_id == 0 || width == 0 || height == 0 || sea_region_id.len() != board.cells.len() {
+        return port_seas;
+    }
+    let cell_at = |idx: usize| -> Cell { overrides.get(&idx).copied().unwrap_or(board.cells[idx]) };
+    let mut visited = vec![0u64; board.cells.len().div_ceil(64)];
+    let mut visit = |idx: usize| {
+        let word = &mut visited[idx / 64];
+        let mask = 1u64 << (idx % 64);
+        let fresh = (*word & mask) == 0;
+        *word |= mask;
+        fresh
+    };
+    let mut queue = VecDeque::new();
+    board.sync_dirty_index_chunks();
+    {
+        let faction_index = board.faction_index.read();
+        if let Some(core_chunks) = faction_index.faction_core_chunks.get(&faction_id) {
+            let chunks_x = board.chunks_x;
+            for &cid in core_chunks.keys() {
+                let cx = (cid % chunks_x) * super::CHUNK_SIZE;
+                let cy = (cid / chunks_x) * super::CHUNK_SIZE;
+                for dy in 0..super::CHUNK_SIZE {
+                    let row_start = (cy + dy) * width + cx;
+                    for dx in 0..super::CHUNK_SIZE {
+                        let idx = row_start + dx;
+                        let cell = cell_at(idx);
+                        if cell.is_land() && cell.is_core() && cell.faction_id == faction_id && visit(idx) {
+                            queue.push_back(idx);
+                        }
+                    }
+                }
+            }
+        } else if faction_index.faction_core_chunks.is_empty() {
+            for idx in 0..board.cells.len() {
+                let cell = cell_at(idx);
+                if cell.is_land() && cell.is_core() && cell.faction_id == faction_id && visit(idx) {
+                    queue.push_back(idx);
+                }
+            }
+        }
+    }
+    for (&idx, &cell) in overrides {
+        if cell.is_land() && cell.is_core() && cell.faction_id == faction_id && visit(idx) {
+            queue.push_back(idx);
+        }
+    }
+    while let Some(idx) = queue.pop_front() {
+        let x = idx % width;
+        let y = idx / width;
+        for_each_adjacent_sea_region(sea_region_id, width, height, x, y, |sid| {
+            port_seas.insert((faction_id, sid));
+        });
+        let min_x = x.saturating_sub(1);
+        let max_x = (x + 1).min(width - 1);
+        let min_y = y.saturating_sub(1);
+        let max_y = (y + 1).min(height - 1);
+        for ny in min_y..=max_y {
+            let row_start = ny * width;
+            for nx in min_x..=max_x {
+                let nidx = row_start + nx;
+                let nc = cell_at(nidx);
+                if nc.is_land() && nc.faction_id == faction_id && visit(nidx) {
+                    queue.push_back(nidx);
+                }
+            }
+        }
+    }
+    port_seas
+}
+
+/// 指定セル1マスのリアルタイム補給状態（通常・補給切れ・完全包囲）を診断する
+#[allow(clippy::too_many_arguments)]
+pub fn inspect_cell_supply_status<F>(
+    board: &Board,
+    x: usize,
+    y: usize,
+    expected_owner: u16,
+    enemy_fids: &HashSet<u16>,
+    encirclement_required: u8,
+    supply_cut_required: u8,
+    get_port_seas: F,
+    support: Option<&SeaSupplySupport>,
+) -> CellSupplyStatus
+where
+    F: FnOnce(&TerrainTopology) -> Arc<HashSet<(u16, u32)>>,
+{
+    if board.width == 0
+        || board.height == 0
+        || x >= board.width
+        || y >= board.height
+        || expected_owner == 0
+        || (encirclement_required == 0 && supply_cut_required == 0)
+    {
+        return CellSupplyStatus::Normal;
+    }
+    let start_idx = board.idx(x, y);
+    let start_cell = board.cells[start_idx];
+    if !start_cell.is_land() || start_cell.faction_id != expected_owner || start_cell.is_core() {
+        return CellSupplyStatus::Normal;
+    }
+    if supply_cut_required == 0 && enemy_fids.is_empty() {
+        return CellSupplyStatus::Normal;
+    }
+
+    let width = board.width;
+    let height = board.height;
+    let mut visited = HashSet::new();
+    let mut queue = VecDeque::new();
+    let mut enemy_border_cells = HashSet::new();
+    let mut sea_adjacent_cells = Vec::new();
+    let mut blocked_by_non_enemy = false;
+    let mut max_ticks = 0u8;
+
+    visited.insert(start_idx);
+    queue.push_back(start_idx);
+    while let Some(idx) = queue.pop_front() {
+        if let Some(enc) = board.cell_encirclement.get(&idx) {
+            if enc.owner_faction_id == expected_owner {
+                max_ticks = max_ticks.max(enc.ticks);
+            }
+        }
+        let cx = idx % width;
+        let cy = idx / width;
+        let touches_sea = (cx > 0 && !board.cells[idx - 1].is_land())
+            || (cx + 1 < width && !board.cells[idx + 1].is_land())
+            || (cy > 0 && !board.cells[idx - width].is_land())
+            || (cy + 1 < height && !board.cells[idx + width].is_land());
+        if touches_sea {
+            sea_adjacent_cells.push(idx);
+        }
+        let min_x = cx.saturating_sub(1);
+        let max_x = (cx + 1).min(width - 1);
+        let min_y = cy.saturating_sub(1);
+        let max_y = (cy + 1).min(height - 1);
+        for ny in min_y..=max_y {
+            let row_start = ny * width;
+            for nx in min_x..=max_x {
+                if nx == cx && ny == cy {
+                    continue;
+                }
+                let nidx = row_start + nx;
+                let nc = board.cells[nidx];
+                if !nc.is_land() {
+                    continue;
+                }
+                if nc.faction_id == expected_owner {
+                    if nc.is_core() {
+                        return CellSupplyStatus::Normal;
+                    }
+                    if visited.insert(nidx) {
+                        queue.push_back(nidx);
+                    }
+                } else if nc.faction_id != 0 && enemy_fids.contains(&nc.faction_id) {
+                    enemy_border_cells.insert(nidx);
+                } else {
+                    blocked_by_non_enemy = true;
+                    if supply_cut_required == 0 {
+                        return CellSupplyStatus::Normal;
+                    }
+                }
+            }
+        }
+    }
+
+    if !sea_adjacent_cells.is_empty() {
+        let topo = board.get_or_build_terrain_topology();
+        if topo.has_sea && topo.sea_region_id.len() == board.cells.len() {
+            let mut touched_seas = HashSet::new();
+            for idx in sea_adjacent_cells {
+                for_each_adjacent_sea_region(
+                    &topo.sea_region_id,
+                    width,
+                    height,
+                    idx % width,
+                    idx / width,
+                    |sid| {
+                        touched_seas.insert(sid);
+                    },
+                );
+            }
+            if !touched_seas.is_empty() {
+                let port_seas = get_port_seas(&topo);
+                if has_sea_supply_with_allies(
+                    expected_owner,
+                    &touched_seas,
+                    &enemy_border_cells,
+                    &board.cells,
+                    &port_seas,
+                    support,
+                ) {
+                    return CellSupplyStatus::Normal;
+                }
+            }
+        }
+    }
+
+    let is_encircled = !blocked_by_non_enemy && !enemy_border_cells.is_empty();
+    if is_encircled {
+        if let Some(capturing_faction_id) =
+            pick_capturing_faction(&board.cells, &enemy_border_cells)
+        {
+            return CellSupplyStatus::Encircled {
+                elapsed_ticks: max_ticks,
+                limit_ticks: encirclement_required,
+                capturing_faction_id,
+            };
+        }
+    }
+    if supply_cut_required > 0 {
+        return CellSupplyStatus::SupplyCut {
+            elapsed_ticks: max_ticks,
+            limit_ticks: supply_cut_required,
+        };
+    }
+    CellSupplyStatus::Normal
+}
+
+/// 盤面変更（`changed_cells` をオーバーライドとして反映）後に、影響を受ける自領成分の
+/// 包囲・補給切れ経過Tickを同期する計画を算出する。
+/// - 補給あり（自中核連結・自勢力港または参戦同盟港からの海上補給）: 成分内の既存記録をすべて削除。
+/// - 非補給かつ `supply_cut_enabled == false` かつ非包囲: 成分内の既存記録をすべて削除。
+/// - 非補給かつ成分内 `max_ticks > 0`: 孤立拡張・複数孤立地の統合を含め、成分全体を `max_ticks` に統一。
+pub fn plan_supply_tick_sync_after_cell_changes(
+    board: &Board,
+    changed_cells: &[(u16, u16, Cell)],
+    wars: &HashSet<(u16, u16)>,
+    support: Option<&SeaSupplySupport>,
+    supply_cut_enabled: bool,
+) -> SupplyTickSyncPlan {
+    let mut plan = SupplyTickSyncPlan::default();
+    if board.cell_encirclement.is_empty() || changed_cells.is_empty() {
+        return plan;
+    }
+    let width = board.width;
+    let height = board.height;
+    let mut overrides: HashMap<usize, Cell> = HashMap::with_capacity(changed_cells.len());
+    let mut removed_set: HashSet<usize> = HashSet::new();
+    let mut seeds: Vec<(usize, u16)> = Vec::new();
+    let mut seen_seeds: HashSet<usize> = HashSet::new();
+    let mut coastal_changed_factions: HashSet<u16> = HashSet::new();
+
+    for &(cx_u16, cy_u16, next_cell) in changed_cells {
+        let cx = cx_u16 as usize;
+        let cy = cy_u16 as usize;
+        if cx >= width || cy >= height {
+            continue;
+        }
+        let idx = board.idx(cx, cy);
+        let prev_faction = board.cells[idx].faction_id;
+        overrides.insert(idx, next_cell);
+        if super::cession::is_cell_coastal_4(&board.cells, width, height, cx, cy) {
+            if next_cell.faction_id != 0 {
+                coastal_changed_factions.insert(next_cell.faction_id);
+            }
+            if prev_faction != 0 {
+                coastal_changed_factions.insert(prev_faction);
+            }
+        }
+        if let Some(enc) = board.cell_encirclement.get(&idx) {
+            if !next_cell.is_land()
+                || next_cell.faction_id != enc.owner_faction_id
+                || next_cell.is_core()
+            {
+                removed_set.insert(idx);
+            }
+        }
+        if next_cell.is_land() && next_cell.faction_id != 0 && !next_cell.is_core() && seen_seeds.insert(idx) {
+            seeds.push((idx, next_cell.faction_id));
+        }
+        let min_x = cx.saturating_sub(1);
+        let max_x = (cx + 1).min(width - 1);
+        let min_y = cy.saturating_sub(1);
+        let max_y = (cy + 1).min(height - 1);
+        for ny in min_y..=max_y {
+            let row_start = ny * width;
+            for nx in min_x..=max_x {
+                let nidx = row_start + nx;
+                if let Some(enc) = board.cell_encirclement.get(&nidx) {
+                    if enc.owner_faction_id != 0 && seen_seeds.insert(nidx) {
+                        seeds.push((nidx, enc.owner_faction_id));
+                    }
+                }
+            }
+        }
+    }
+
+    if !coastal_changed_factions.is_empty() {
+        for (&eidx, enc) in &board.cell_encirclement {
+            if coastal_changed_factions.contains(&enc.owner_faction_id) && seen_seeds.insert(eidx) {
+                seeds.push((eidx, enc.owner_faction_id));
+            }
+        }
+    }
+
+    if seeds.is_empty() {
+        plan.removed = removed_set.into_iter().collect();
+        plan.removed.sort_unstable();
+        return plan;
+    }
+
+    let cell_at = |idx: usize| -> Cell { overrides.get(&idx).copied().unwrap_or(board.cells[idx]) };
+    let mut visited_global: HashSet<(usize, u16)> = HashSet::new();
+    let mut cached_port_seas: HashMap<u16, HashSet<(u16, u32)>> = HashMap::new();
+    let mut topo_opt: Option<Arc<TerrainTopology>> = None;
+    let mut upsert_map: HashMap<usize, CellEncirclement> = HashMap::new();
+
+    for (seed_idx, owner) in seeds {
+        if !visited_global.insert((seed_idx, owner)) {
+            continue;
+        }
+        let seed_cell = cell_at(seed_idx);
+        if !seed_cell.is_land() || seed_cell.faction_id != owner || seed_cell.is_core() {
+            if board
+                .cell_encirclement
+                .get(&seed_idx)
+                .is_some_and(|e| e.owner_faction_id == owner)
+            {
+                removed_set.insert(seed_idx);
+            }
+            continue;
+        }
+
+        let mut comp_cells: Vec<usize> = Vec::new();
+        let mut comp_enc_cells: Vec<usize> = Vec::new();
+        let mut queue: VecDeque<usize> = VecDeque::new();
+        let mut has_core = false;
+        let mut blocked_by_non_enemy = false;
+        let mut enemy_border_cells: HashSet<usize> = HashSet::new();
+        let mut sea_adjacent_cells: Vec<usize> = Vec::new();
+        let mut max_ticks = 0u8;
+
+        queue.push_back(seed_idx);
+        while let Some(idx) = queue.pop_front() {
+            comp_cells.push(idx);
+            if let Some(enc) = board.cell_encirclement.get(&idx) {
+                if enc.owner_faction_id == owner {
+                    comp_enc_cells.push(idx);
+                    max_ticks = max_ticks.max(enc.ticks);
+                }
+            }
+            let cx = idx % width;
+            let cy = idx / width;
+            let touches_sea = (cx > 0 && !cell_at(idx - 1).is_land())
+                || (cx + 1 < width && !cell_at(idx + 1).is_land())
+                || (cy > 0 && !cell_at(idx - width).is_land())
+                || (cy + 1 < height && !cell_at(idx + width).is_land());
+            if touches_sea {
+                sea_adjacent_cells.push(idx);
+            }
+            let min_x = cx.saturating_sub(1);
+            let max_x = (cx + 1).min(width - 1);
+            let min_y = cy.saturating_sub(1);
+            let max_y = (cy + 1).min(height - 1);
+            for ny in min_y..=max_y {
+                let row_start = ny * width;
+                for nx in min_x..=max_x {
+                    if nx == cx && ny == cy {
+                        continue;
+                    }
+                    let nidx = row_start + nx;
+                    let nc = cell_at(nidx);
+                    if !nc.is_land() {
+                        continue;
+                    }
+                    if nc.faction_id == owner {
+                        if nc.is_core() {
+                            has_core = true;
+                        } else if visited_global.insert((nidx, owner)) {
+                            queue.push_back(nidx);
+                        }
+                    } else if nc.faction_id != 0 && wars.contains(&war_pair_u16(owner, nc.faction_id))
+                    {
+                        enemy_border_cells.insert(nidx);
+                    } else {
+                        blocked_by_non_enemy = true;
+                    }
+                }
+            }
+        }
+
+        if max_ticks == 0 && comp_enc_cells.is_empty() {
+            continue;
+        }
+
+        let mut supplied = has_core;
+        if !supplied && !sea_adjacent_cells.is_empty() {
+            let topo = topo_opt.get_or_insert_with(|| board.get_or_build_terrain_topology());
+            if topo.has_sea && topo.sea_region_id.len() == board.cells.len() {
+                let mut touched_seas = HashSet::new();
+                for idx in sea_adjacent_cells {
+                    for_each_adjacent_sea_region(
+                        &topo.sea_region_id,
+                        width,
+                        height,
+                        idx % width,
+                        idx / width,
+                        |sid| {
+                            touched_seas.insert(sid);
+                        },
+                    );
+                }
+                if !touched_seas.is_empty() {
+                    let check_fids = collect_sea_supply_factions(
+                        owner,
+                        &enemy_border_cells
+                            .iter()
+                            .map(|&eidx| cell_at(eidx).faction_id)
+                            .collect(),
+                        support,
+                    );
+                    let mut combined_ports = HashSet::new();
+                    for fid in check_fids {
+                        let ps = cached_port_seas.entry(fid).or_insert_with(|| {
+                            collect_faction_port_seas_with_overrides(
+                                board,
+                                fid,
+                                &topo.sea_region_id,
+                                &overrides,
+                            )
+                        });
+                        combined_ports.extend(ps.iter().copied());
+                    }
+                    // 参戦同盟港チェックはオーバーライド後の隣接敵勢力IDを参照する
+                    if touched_seas
+                        .iter()
+                        .any(|&sid| combined_ports.contains(&(owner, sid)))
+                    {
+                        supplied = true;
+                    } else if let Some(sup) = support {
+                        for &eidx in &enemy_border_cells {
+                            let efid = cell_at(eidx).faction_id;
+                            if let Some(allies) = sup.get(&(owner, efid)) {
+                                if allies.iter().any(|&ally_fid| {
+                                    ally_fid != owner
+                                        && touched_seas
+                                            .iter()
+                                            .any(|&sid| combined_ports.contains(&(ally_fid, sid)))
+                                }) {
+                                    supplied = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let is_encircled = !blocked_by_non_enemy && !enemy_border_cells.is_empty();
+        if supplied || (!supply_cut_enabled && !is_encircled) {
+            for idx in comp_enc_cells {
+                removed_set.insert(idx);
+                upsert_map.remove(&idx);
+            }
+        } else if max_ticks > 0 {
+            let unified = CellEncirclement {
+                owner_faction_id: owner,
+                ticks: max_ticks,
+            };
+            for idx in comp_cells {
+                if board.cell_encirclement.get(&idx) != Some(&unified) {
+                    removed_set.remove(&idx);
+                    upsert_map.insert(idx, unified);
+                }
+            }
+        }
+    }
+
+    let mut removed: Vec<usize> = removed_set
+        .into_iter()
+        .filter(|idx| !upsert_map.contains_key(idx))
+        .collect();
+    removed.sort_unstable();
+    let mut upserts: Vec<(usize, CellEncirclement)> = upsert_map.into_iter().collect();
+    upserts.sort_unstable_by_key(|&(idx, _)| idx);
+    SupplyTickSyncPlan { removed, upserts }
+}
+
+impl Board {
+    /// `SupplyTickSyncPlan` をインメモリ `cell_encirclement` へ反映し、変更があったかを返す
+    pub fn apply_supply_tick_sync_in_place(&mut self, plan: &SupplyTickSyncPlan) -> bool {
+        let mut changed = false;
+        for &idx in &plan.removed {
+            if self.cell_encirclement.remove(&idx).is_some() {
+                self.record_encirclement_cleared(idx);
+                changed = true;
+            }
+        }
+        for &(idx, entry) in &plan.upserts {
+            if self.cell_encirclement.insert(idx, entry) != Some(entry) {
+                changed = true;
+            }
+        }
+        changed
+    }
 }

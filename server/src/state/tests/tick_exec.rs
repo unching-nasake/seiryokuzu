@@ -1397,7 +1397,11 @@ async fn execute_hourly_tick_persists_encirclement_and_captures_after_threshold(
 
     let state = AppState::new(test_config(), pool, board, params, 1);
     *state.phase_override.write() = Some(SeasonPhase::Active);
-    state.game_rules.write().encirclement_capture_ticks = 2;
+    {
+        let mut rules = state.game_rules.write();
+        rules.encirclement_capture_ticks = 2;
+        rules.supply_cut_abandon_ticks = 0;
+    }
 
     let now = Utc::now().to_rfc3339();
     for (fid, name, color, uid, uname) in [
@@ -1734,8 +1738,7 @@ async fn execute_tick_deletes_pending_cleared_encirclement_cells_before_bulk_inc
     let state = AppState::new(test_config(), pool, board, params, 1);
     *state.phase_override.write() = Some(SeasonPhase::Active);
     state.game_rules.write().encirclement_capture_ticks = 5;
-
-    // 5秒フラッシュが走る前に、セルAが勢力2へ奪取→勢力1へ奪還され包囲解除予約キューに積まれる
+    state.game_rules.write().supply_cut_abandon_ticks = 0;
     {
         let mut b = state.board.write();
         let mut c2 = b.cells[cell_a];
@@ -3696,9 +3699,9 @@ async fn execute_tick_adds_faction_points_syncs_income_decrements_cd_and_halves_
     *state.tick_catchup_min_minute.write() = Some(i64::MAX);
     state.execute_manual_tick().await.unwrap();
 
-    // 包囲陥落により (20,20) は勢力1へ移り、開発度 11 -> 5 (半減)
+    // 包囲陥落により (20,20) は勢力1へ移り、開発度 11 -> 1 (リセット)
     assert_eq!(state.board.read().cells[iso].faction_id, 1);
-    assert_eq!(state.board.read().development_at(20, 20), 5);
+    assert_eq!(state.board.read().development_at(20, 20), 1);
 
     // 産出量: 勢力1 = 中核(2,2) dev=1 -> 10、勢力2 = 中核(40,40) dev=1 -> 10（現段階ではまだ毎Tick加算）
     let (p1, cd1): (i64, i64) = sqlx::query_as(
@@ -3732,7 +3735,7 @@ async fn execute_tick_adds_faction_points_syncs_income_decrements_cd_and_halves_
     std::io::Read::read_to_end(&mut decoder, &mut raw).unwrap();
     assert_eq!(raw.len(), 50 * 50);
     assert_eq!(raw[5 * 50 + 5], 2);
-    assert_eq!(raw[20 * 50 + 20], 5);
+    assert_eq!(raw[20 * 50 + 20], 1);
 }
 
 #[tokio::test]

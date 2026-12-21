@@ -357,7 +357,7 @@ pub async fn create_faction(
 
     // 最初の1マス目のチャンク変更を同一トランザクションで保存する
     let uid_u32 = u32::try_from(uid).unwrap_or(0);
-    let (chunk_id, chunk_blob, painter_blob) = {
+    let (chunk_id, chunk_blob, painter_blob, dev_blob) = {
         let board = state.board.read();
         let (next_cell, _) = board.compute_evaluated_action_with_rules(
             ux,
@@ -376,7 +376,13 @@ pub async fn create_faction(
         } else {
             None
         };
-        (cid, blob, p_blob)
+        let d_blob = board.extract_development_chunk_bytes_with_override(
+            cid,
+            ux,
+            uy,
+            crate::board::MIN_OWNED_DEVELOPMENT,
+        );
+        (cid, blob, p_blob, d_blob)
     };
     if let Err(e) = crate::db::save_chunks_in_tx(&mut tx, season_id, &[(chunk_id, chunk_blob)]).await {
         return api_internal_err("勢力設立チャンクDB保存失敗", e);
@@ -388,13 +394,18 @@ pub async fn create_faction(
             return api_internal_err("勢力設立塗りプレイヤーチャンクDB保存失敗", e);
         }
     }
+    if let Err(e) =
+        crate::db::save_development_chunks_in_tx(&mut tx, season_id, &[(chunk_id, dev_blob)]).await
+    {
+        return api_internal_err("勢力設立開発度チャンクDB保存失敗", e);
+    }
 
     if let Err(e) = tx.commit().await {
         return api_internal_err("勢力設立TXコミット失敗", e);
     }
 
     // コミット成功後にインメモリ盤面へ反映し、差分と設立イベントを配信する
-    let ((applied_cell, _), board_ver) = {
+    let ((applied_cell, _), board_ver, dev_ver) = {
         let mut board = state.board.write();
         let res = board.apply_evaluated_action_with_rules(
             ux,
@@ -410,17 +421,24 @@ pub async fn create_faction(
             board.set_painter_in_place(ux, uy, uid_u32);
             board.clear_painter_chunk_dirty_ids(&[chunk_id]);
         }
+        board.set_development_in_place(ux, uy, crate::board::MIN_OWNED_DEVELOPMENT);
+        board.clear_development_chunk_dirty_ids(&[chunk_id]);
         board.clear_chunk_dirty_ids(&[chunk_id]);
         let (start_ver, _) = state.bump_board_version_n(1);
-        (res, start_ver)
+        let dev_ver = state.bump_dev_version();
+        (res, start_ver, dev_ver)
     };
     state.bump_encirclement_port_seas_version();
-
+    state.clear_dev_snapshot_cache();
     state.invalidate_factions_cache();
 
     state.broadcast_diff_frame(encode_cell_diff_batch(
         board_ver,
         &[(x_u16, y_u16, applied_cell)],
+    ));
+    state.broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(
+        dev_ver,
+        &[(x_u16, y_u16, crate::board::MIN_OWNED_DEVELOPMENT)],
     ));
 
     let _save = (!invalidated_notices.is_empty()).then(|| state.begin_notification_save());

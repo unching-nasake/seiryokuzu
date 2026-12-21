@@ -825,5 +825,10 @@ pub(super) fn action_error_text(err: &ActionError, max_layers: u8) -> String {
         ActionError::MaxDevelopmentReached => "開発度は上限に到達しています".to_string(),
         ActionError::NotOwnedForDevelop => "自勢力のマスのみ開発できます".to_string(),
         ActionError::TargetDevelopmentReached(target) => format!("目標開発度{}に到達済みです", target),
+        ActionError::CoreRequiredForDevelop => "中核マスのみ開発できます".to_string(),
+        ActionError::NeutralRequiresAdjacencyOrSupply => {
+            "空き地は自勢力マスに隣接するか、自勢力の中核とつながった港と同じ海域の沿岸のみ塗れます"
+                .to_string()
+        }
     }
 }

@@ -863,6 +863,33 @@ pub async fn replace_encirclement_in_tx(
     Ok(())
 }
 
+/// 既存トランザクション内で指定セルの包囲・補給切れ経過状態を upsert 保存する
+pub async fn upsert_encirclement_cells_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    upserts: &[(usize, CellEncirclement)],
+) -> Result<(), sqlx::Error> {
+    if upserts.is_empty() {
+        return Ok(());
+    }
+    for chunk in upserts.chunks(200) {
+        let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "INSERT INTO cell_encirclement (season_id, cell_idx, owner_faction_id, ticks) ",
+        );
+        qb.push_values(chunk, |mut b, &(idx, entry)| {
+            b.push_bind(season_id)
+                .push_bind(idx as i64)
+                .push_bind(i64::from(entry.owner_faction_id))
+                .push_bind(i64::from(entry.ticks));
+        });
+        qb.push(
+            " ON CONFLICT(season_id, cell_idx) DO UPDATE SET owner_faction_id = excluded.owner_faction_id, ticks = excluded.ticks",
+        );
+        qb.build().execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
 /// 既存トランザクション内で解除済みセルの包囲経過状態を DB から削除する
 pub async fn delete_encirclement_cells_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
