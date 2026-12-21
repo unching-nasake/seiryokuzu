@@ -26,6 +26,14 @@ import {
   syncAutoPaintHoverHandle,
 } from './canvasInteraction/autoPaintPointer';
 import {
+  cancelAbandonPointer,
+  AbandonPointerDeps,
+  handleAbandonPointerDown,
+  handleAbandonPointerMove,
+  handleAbandonPointerUp,
+  interruptAbandonForPinch,
+} from './canvasInteraction/abandonPointer';
+import {
   cancelCessionPointer,
   CessionPointerDeps,
   handleCessionClick,
@@ -58,6 +66,7 @@ import { RefBox } from './useNotificationController';
 export type UseCanvasInteractionParams = Omit<UseCanvasInspectParams, 'stateRef'> &
   Omit<AutoPaintPointerDeps, 'stateRef'> &
   Omit<CessionPointerDeps, 'stateRef'> &
+  Omit<AbandonPointerDeps, 'stateRef'> &
   Omit<MultiSelectPointerDeps, 'stateRef'> &
   Omit<ExecuteSingleCellActionDeps, 'stateRef'> &
   Omit<NormalBoardClickDeps, 'stateRef'> & {
@@ -113,6 +122,7 @@ export type PointerClickIntentDeps = Pick<
   | 'multiSelectRunningRef'
   | 'multiSelectToolRef'
   | 'multiSelectSpacePanRef'
+  | 'abandonEditActiveRef'
   | 'factionSpawnPickActiveRef'
 >;
 
@@ -147,7 +157,11 @@ export function resolvePointerClickIntent(
     return 'none';
   }
 
-  if (params.cessionPreviewRef.current !== null || params.ceasefirePreviewRef?.current) {
+  if (
+    params.cessionPreviewRef.current !== null ||
+    params.ceasefirePreviewRef?.current ||
+    params.abandonEditActiveRef?.current
+  ) {
     return 'none';
   }
 
@@ -389,12 +403,14 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
       cancelAutoPaintPointer(params, e.pointerId);
       cancelMultiSelectPointer(params, e.pointerId);
       cancelCessionPointer(params, e.pointerId);
+      cancelAbandonPointer(params, e.pointerId);
     }
     const pointers = activePointersRef.current;
     for (const pid of pointers.keys()) {
       cancelAutoPaintPointer(params, pid);
       cancelMultiSelectPointer(params, pid);
       cancelCessionPointer(params, pid);
+      cancelAbandonPointer(params, pid);
     }
     pointers.clear();
     pinchRef.current = null;
@@ -518,6 +534,7 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
       // 2本指ピンチ開始時は進行中の範囲編集・複数選択ドラッグを中断してピンチへ移行する
       interruptAutoPaintForPinch(params);
       interruptCessionForPinch(params);
+      interruptAbandonForPinch(params);
       interruptMultiSelectForPinch(params);
       pinchRef.current = computePinchState(pointers);
       dragStateRef.current.active = false;
@@ -532,6 +549,7 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
       if (
         handleAutoPaintPointerDown(params, e, isMiddleMouse) ||
         handleCessionPointerDown(params, e, isMiddleMouse) ||
+        handleAbandonPointerDown(params, e, isMiddleMouse) ||
         handleMultiSelectPointerDown(params, e, isMiddleMouse)
       ) {
         return;
@@ -578,6 +596,7 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
     cancelAutoPaintPointer(params, e.pointerId);
     cancelMultiSelectPointer(params, e.pointerId);
     cancelCessionPointer(params, e.pointerId);
+    cancelAbandonPointer(params, e.pointerId);
     if (dragStateRef.current.pointerId === e.pointerId) {
       dragStateRef.current.active = false;
       dragStateRef.current.pointerId = -1;
@@ -634,6 +653,7 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
     if (
       handleAutoPaintPointerMove(params, e, renderer) ||
       handleCessionPointerMove(params, e, renderer) ||
+      handleAbandonPointerMove(params, e, renderer) ||
       handleMultiSelectPointerMove(params, e, renderer)
     ) {
       if (e.pointerType === 'mouse') {
@@ -786,6 +806,7 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
     if (
       handleAutoPaintPointerUp(params, e) ||
       handleCessionPointerUp(params, e) ||
+      handleAbandonPointerUp(params, e) ||
       handleMultiSelectPointerUp(params, e)
     ) {
       return;

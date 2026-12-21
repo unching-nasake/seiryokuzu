@@ -11,6 +11,7 @@ import {
   EncirclementTicksMap,
   findNearestOverseasCoastalCells,
   getCellEncirclementTicks,
+  hasOwnCoreConnectedSeaSupply,
   isCellEncircled,
   pruneEncirclementTicksOnCellBytes,
 } from '../shared/encirclement';
@@ -527,8 +528,8 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
   const incomePerTick =
     snap.terrain === 1 && snap.factionId > 0 ? computeCellTickIncome(snap.isCore, cellDev) : 0;
   const nextDevApCost =
-    snap.terrain === 1 && snap.factionId > 0 && maxDev > 0 && cellDev < maxDev
-      ? computeDevelopApCost(cellDev, cfg)
+    snap.terrain === 1 && snap.factionId > 0 && snap.isCore && maxDev > 1 && cellDev < maxDev
+      ? computeDevelopApCost(Math.max(1, cellDev), cfg)
       : null;
 
   if (snap.terrain === 0) {
@@ -576,21 +577,24 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
     actionLabel = 'マス開発';
     if (snap.factionId !== myFactionId) {
       blockedReason = '自勢力のマスのみ開発できます';
-    } else if (maxDev <= 0) {
+    } else if (!snap.isCore) {
+      blockedReason = '中核マスのみ開発できます（先に中核化してください）';
+    } else if (maxDev <= 1) {
       blockedReason = '現在マス開発は無効になっています';
     } else if (cellDev >= maxDev) {
       blockedReason = `開発度は上限（${maxDev}）に到達しています`;
     } else {
-      costAp = nextDevApCost ?? computeDevelopApCost(cellDev, cfg);
+      costAp = nextDevApCost ?? computeDevelopApCost(Math.max(1, cellDev), cfg);
       canExecute = true;
     }
   } else {
     if (snap.factionId === 0) {
-      actionLabel = isEnclave ? '空き地を塗る（飛び地）' : '空き地を塗る';
+      actionLabel = isEnclave ? '空き地を塗る（海上補給）' : '空き地を塗る';
+      let canClaimNeutral = true;
       const needsCoreScan =
         cfg.core_distance_rate > 0 && !(cfg.core_distance_threshold >= 1 && snap.adjacentCore);
       if (isEnclave || needsCoreScan) {
-        // 領土0勢力判定・中核距離計算は SeqLock 外のローカルスナップショット上で実行する
+        // 領土0勢力判定・海上補給・中核距離計算は SeqLock 外のローカルスナップショット上で実行する
         let scanCells = acquireReadableCells(cellsRef, expectedBoardBytes, true);
         if (!scanCells) {
           return cellsRef.length < expectedBoardBytes
@@ -629,6 +633,21 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
         isEnclave = !snap.adjacent && hasAnyFactionCell(scanCells, bw, bh, myFactionId);
         if (!isEnclave) {
           actionLabel = '空き地を塗る';
+        } else {
+          // 飛び地塗りは自勢力の中核連結港と同じ海域に接する沿岸のみ許可（同盟国港・孤立港は対象外）
+          const hasOwnSeaSupply = hasOwnCoreConnectedSeaSupply(
+            scanCells,
+            bw,
+            x,
+            y,
+            myFactionId,
+            getEncirclementCache(bw, bh),
+            bh
+          );
+          if (!hasOwnSeaSupply) {
+            canClaimNeutral = false;
+            blockedReason = '自領に隣接または自勢力港からの海上補給が必要です';
+          }
         }
         const coreRes = computeCoreDistancePenalty(scanCells, bw, bh, x, y, myFactionId, cfg, allies);
         coreDistance = coreRes.distance;
@@ -638,7 +657,7 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
       } else {
         costAp = cfg.claim_cost;
       }
-      canExecute = true;
+      canExecute = canClaimNeutral;
     } else if (snap.factionId === myFactionId) {
       const maxLayers = msg.maxLayers ?? MAX_LAYERS;
       actionLabel = '重ね塗り';

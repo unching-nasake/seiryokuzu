@@ -39,7 +39,7 @@ export function ProtectoratePanel({
   const suzerainId = mySuzerainRel ? mySuzerainRel.suzerain_faction_id : null;
   const protectorateIds = mySubjectRels.map((p) => p.protectorate_faction_id);
   const myAlliance = diplomacy.alliances?.find((a) => a.members.includes(myFactionId));
-  const tributePct = diplomacy.protectorate_ap_tribute_pct ?? 30;
+  const tributePct = diplomacy.protectorate_point_tribute_pct ?? 50;
   const maxSubjects = diplomacy.protectorate_max_subjects ?? 0;
   const suzerainRankLimit = diplomacy.protectorate_suzerain_rank_limit ?? 5;
   const cooldownTicks = diplomacy.protectorate_rejoin_remaining_ticks ?? 0;
@@ -145,7 +145,7 @@ export function ProtectoratePanel({
     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
       <div class="section-title">保護国関係</div>
       <div style={{ fontSize: '0.86rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
-        保護国の各プレイヤーは毎Tickの補充予定APの <strong>{tributePct}%</strong> を宗主国メンバーへ均等上納する代わりに、
+        決算ごとに保護国の純利益（中核産出 − 占領地維持費）が正のとき <strong>{tributePct}%</strong>（端数切捨）を宗主国へ移転する代わりに（AP上納はなし）、
         保護国が宣戦されると宗主国が自動防衛参戦します（宗主国の同盟国は任意参戦可）。宗主国⇔保護国間では隣接支援塗り・海上補給も有効です。
         新規締結時は宗主国が保護国よりランキング上位である必要があります
         {suzerainRankLimit > 0
@@ -170,7 +170,7 @@ export function ProtectoratePanel({
                 <FactionLabel factionId={suzerainId} factionMap={fMap} />
               </div>
               <div style={{ marginTop: '4px', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-                毎Tick補充予定APの {tributePct}% を宗主国へ上納中
+                決算ごとに純利益の {tributePct}%（端数切捨）を宗主国へ移転中（赤字・0以下は移転なし）
               </div>
             </div>
             {canManage && !locked && (

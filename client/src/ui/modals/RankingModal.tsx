@@ -8,8 +8,10 @@ import {
 import { useModalFocusTrap } from '../useModalFocusTrap';
 import { api } from '../../shared/api';
 import { getProtectorateIds, getSuzerainId } from '../../shared/diplomacy';
+import { formatPointsShort, formatPointsSigned } from '../../shared/pointFormat';
 import {
   Alliance,
+  DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
   DEFAULT_POINT_UNIT,
   DiplomacyState,
   FactionSummary,
@@ -85,6 +87,7 @@ export interface RankingModalProps {
   seasonId: number;
   apiSeasonId?: number;
   pointUnit?: string;
+  pointSettlementIntervalTicks?: number;
   onHighlightFaction?: (factionId: number) => void;
   onClose: () => void;
 }
@@ -96,6 +99,7 @@ export function RankingModal({
   seasonId,
   apiSeasonId,
   pointUnit = DEFAULT_POINT_UNIT,
+  pointSettlementIntervalTicks = DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
   onHighlightFaction,
   onClose,
 }: RankingModalProps) {
@@ -528,10 +532,36 @@ export function RankingModal({
                   </td>
                   <td style={{ fontWeight: 700 }}>{f.territory_count.toLocaleString()}</td>
                   <td>
-                    {pointUnit} {(f.points ?? 0).toLocaleString()}
-                    <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      +{(f.points_per_tick ?? 0).toLocaleString()}/T
-                    </div>
+                    {(() => {
+                      const pts = f.points ?? 0;
+                      const net = f.settlement_net ?? 0;
+                      const interval = pointSettlementIntervalTicks;
+                      const isDeficit = Boolean(f.ap_refill_halved) || pts < 0;
+                      return (
+                        <div
+                          title={`残高 ${pts.toLocaleString()}${pointUnit} / 決算純増減 ${net > 0 ? '+' : ''}${net.toLocaleString()}${pointUnit}`}
+                        >
+                          <span style={isDeficit ? { color: '#fca5a5', fontWeight: 700 } : undefined}>
+                            {pointUnit} {formatPointsShort(pts)}
+                          </span>
+                          {isDeficit && (
+                            <span
+                              class="mini-badge"
+                              style={{
+                                marginLeft: '4px',
+                                background: 'rgba(220, 38, 38, 0.25)',
+                                color: '#fca5a5',
+                              }}
+                            >
+                              AP半減
+                            </span>
+                          )}
+                          <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                            {formatPointsSigned(net)}/{interval}T
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </td>
                   <td>{f.member_count}</td>
                 </tr>

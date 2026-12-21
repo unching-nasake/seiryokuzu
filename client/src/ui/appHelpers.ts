@@ -3,6 +3,7 @@ import {
   ActionMode,
   computeEffectiveApBounds,
   DEFAULT_GAME_TITLE,
+  DEFAULT_PROTECTORATE_POINT_TRIBUTE_PCT,
   DiplomacyState,
   FactionSummary,
   formatJstDateTime,
@@ -136,10 +137,20 @@ export function formatApRefillTooltip(
   }
   const tickMin = Math.max(1, season.game_rules?.tick_interval_minutes ?? 5);
   const freq = `毎Tick（${tickMin}分ごと）`;
+  const myFaction =
+    protectorateCtx?.factions && (protectorateCtx.myFactionId ?? 0) > 0
+      ? protectorateCtx.factions.find((f) => f.id === protectorateCtx.myFactionId)
+      : undefined;
+  const isDeficit = Boolean(
+    myFaction && (myFaction.ap_refill_halved || (myFaction.points ?? 0) < 0)
+  );
+  const shownMin = isDeficit ? Math.floor(effBounds.refillMin / 2) : effBounds.refillMin;
+  const shownMax = isDeficit ? Math.floor(effBounds.refillMax / 2) : effBounds.refillMax;
   const gainStr =
-    effBounds.refillMin >= effBounds.refillMax
-      ? `${effBounds.refillMin} AP`
-      : `${effBounds.refillMin}〜${effBounds.refillMax} AP`;
+    shownMin >= shownMax
+      ? `${shownMin} AP`
+      : `${shownMin}〜${shownMax} AP`;
+  const deficitNote = isDeficit ? '・赤字のためAP補充半減中（端数切捨）' : '';
   const boostNote = effBounds.boostApplied
     ? `（終盤ブースト ×${cfg.endgame_ap_multiplier}倍適用中）`
     : '';
@@ -151,25 +162,18 @@ export function formatApRefillTooltip(
       protectorateCtx.myFactionId!,
       effBounds.refillMin,
       effBounds.refillMax,
-      season.game_rules?.protectorate_ap_tribute_pct ?? 30
+      season.game_rules?.protectorate_point_tribute_pct ?? DEFAULT_PROTECTORATE_POINT_TRIBUTE_PCT
     );
     if (impact.role === 'protectorate' && impact.suzerainId) {
       const suzName =
         protectorateCtx.factions.find((f) => f.id === impact.suzerainId)?.name ??
         `#${impact.suzerainId}`;
-      const netMin = effBounds.refillMin + impact.minDelta;
-      const netMax = effBounds.refillMax + impact.maxDelta;
-      const netStr = netMin >= netMax ? `${netMin} AP` : `${netMin}〜${netMax} AP`;
-      protNote = `・宗主国「${suzName}」へ${impact.tributePct}%上納（実効 ${netStr}）`;
+      protNote = `・決算時に純利益の${impact.tributePct}%を宗主国「${suzName}」へ移転（AP上納なし）`;
     } else if (impact.role === 'suzerain' && impact.protectorateIds?.length) {
-      const addStr =
-        impact.minDelta >= impact.maxDelta
-          ? `+${impact.minDelta} AP`
-          : `+${impact.minDelta}〜+${impact.maxDelta} AP`;
-      protNote = `・保護国${impact.protectorateIds.length}勢力から上納見込 ${addStr}`;
+      protNote = `・保護国${impact.protectorateIds.length}勢力から決算時に純利益の${impact.tributePct}%を受領`;
     }
   }
-  return `${exactPrefix}${freq}に ${gainStr}付与（上限 ${effMaxAp}）${boostNote}${protNote}`;
+  return `${exactPrefix}${freq}に ${gainStr}付与（上限 ${effMaxAp}）${boostNote}${deficitNote}${protNote}`;
 }
 
 export const OVERLAY_LABELS: Array<{ mode: OverlayMode; label: string; desc: string }> = [

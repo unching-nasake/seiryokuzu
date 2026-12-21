@@ -58,7 +58,7 @@ export function ApTab({ season }: { season: SeasonStatus }) {
           </li>
           <li>
             <strong>定期補充</strong>: 通常のTick（{tickFmt.everyLabel}）では <strong>{refillLabel}</strong> を補充します
-            {effBounds?.boostApplied ? `（終盤ブースト ×${boostMult}倍）` : ''}。その後、自動塗りを実行します。
+            {effBounds?.boostApplied ? `（終盤ブースト ×${boostMult}倍）` : ''}。勢力ポイント残高がマイナスの場合、決算したTickから即座に補充量が半分（端数切り捨て）になり、0以上に戻ったTickから通常量へ復帰します。その後、自動塗りを実行します。
           </li>
           <li>
             <strong>自動スケジュールの例外</strong>: 開幕時と、凍結に移る最終Tickには、AP補充も自動塗りも行いません。

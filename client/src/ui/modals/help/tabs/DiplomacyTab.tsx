@@ -22,7 +22,7 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
           <thead><tr><th>操作</th><th>勢力主</th><th>副主</th><th>一般</th></tr></thead>
           <tbody>
             <tr><td>役職の任命・移譲・解散</td><td>可</td><td>不可</td><td>不可</td></tr>
-            <tr><td>停戦・参加承認・部分割譲</td><td>可</td><td>可</td><td>不可</td></tr>
+            <tr><td>停戦・参加承認・部分割譲・占領地放棄</td><td>可</td><td>可</td><td>不可</td></tr>
             <tr><td>開戦・マス色変更</td><td>可</td><td>可</td><td>方針次第</td></tr>
             <tr><td>自動塗り</td><td colSpan={3}>全員に勢力方針を適用</td></tr>
           </tbody>
@@ -40,7 +40,7 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
               <strong>勢力主のみ可能</strong>: 勢力名変更、勢力色変更（旧勢力色のままのマスのみ一括更新、独自に塗った色は維持）、副主の任命/解任、副主の追放、勢力主の移譲、勢力の解散、自勢力が併合される側の割譲提案（・取り下げ）および併合要求の承認。
             </li>
             <li>
-              <strong>勢力主・副主が可能</strong>: 開戦・停戦・マス色変更・参加方式変更・参加承認・一般メンバー追放・部分割譲（提案/要求/応答）・相手勢力への併合要求・他勢力からの併合提案の承認・勢力方針変更。
+              <strong>勢力主・副主が可能</strong>: 開戦・停戦・マス色変更・参加方式変更・参加承認・一般メンバー追放・部分割譲（提案/要求/応答）・占領地の一括放棄（完全包囲中および中核は不可）・相手勢力への併合要求・他勢力からの併合提案の承認・勢力方針変更。
             </li>
             <li>
               <strong>一般メンバーの権限・勢力全体設定</strong>: 一般メンバーによる開戦・マス色変更の可否は勢力方針で切り替えます（初期設定ではマス色変更が許可されています）。自動塗りの可否は勢力主・副主を含む勢力全体の設定です（初期設定は許可）。
@@ -69,7 +69,7 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
         <ul>
           <li>「勢力」→「保護国」から、宗主国としての保護提案・保護国としての保護要請の双方向で締結できます（勢力主・副主が操作）。保護国は同盟に加盟できませんが、宗主国は同盟加盟・複数保護国の保有が可能です{rulesCfg?.protectorate_max_subjects ? `（最大${rulesCfg.protectorate_max_subjects}勢力）` : '（保護国数の上限なし）'}。多段保護はできません。</li>
           <li>新規締結時は宗主国が保護国よりランキング上位である必要があります{(rulesCfg?.protectorate_suzerain_rank_limit ?? 5) > 0 ? `。また、保護国を持てるのはランキング上位${rulesCfg?.protectorate_suzerain_rank_limit ?? 5}勢力のみです` : '（宗主国の順位上限はありません）'}。締結後に順位が圏外へ落ちたり逆転したりしても、既存の保護国関係は維持されます。</li>
-          <li>毎Tick、保護国メンバーの補充予定APの<strong>{rulesCfg?.protectorate_ap_tribute_pct ?? 30}%</strong>（端数切捨）が宗主国メンバー全員へ均等分配されます（上限 max_ap でクランプ）。</li>
+          <li>決算ごとに、保護国の純利益（中核産出 − 占領地維持費）が正のとき <strong>{rulesCfg?.protectorate_point_tribute_pct ?? 50}%</strong>（端数切捨）が宗主国へ移転されます（AP上納は廃止済み。赤字・0以下の場合は移転なし）。</li>
           <li>保護国が宣戦布告されると、<strong>宗主国は防衛側として自動参戦</strong>します（不可侵中の場合は満了後に自動参戦）。宗主国の同盟国は自動連鎖しませんが、同じ戦役へ防衛側として<strong>任意参戦</strong>できます。</li>
           <li>宗主国⇔保護国間、および宗主国の同盟国⇔保護国間は攻撃できません。また宗主国⇔保護国間では同盟と同等の隣接支援塗り・中核距離利用・海上補給が有効です。</li>
           <li>宗主国側からの解除は平和的に終了しますが、<strong>保護国側からの解除は宗主国への自動開戦（独立戦争）</strong>となります。</li>

@@ -234,11 +234,14 @@ export function evaluateLiveBatchStep(
     if (live.factionId !== opts.myFactionId) {
       return { action: 'skip', reason: '自勢力のマスではなくなりました' };
     }
+    if (!live.isCore) {
+      return { action: 'skip', reason: '中核マスのみ開発できます' };
+    }
     const maxDev = opts.maxDevelopment ?? DEFAULT_MAX_DEVELOPMENT;
-    if (maxDev <= 0) {
+    if (maxDev <= 1) {
       return { action: 'skip', reason: '現在マス開発は無効になっています' };
     }
-    const curDev = Math.max(opts.liveDev ?? 0, opts.minExpectedLayers ?? 0);
+    const curDev = Math.max(1, opts.liveDev ?? 1, opts.minExpectedLayers ?? 1);
     if (curDev >= maxDev) {
       return { action: 'skip', removeSelection: true, reason: `最大開発度${maxDev}に到達しています` };
     }

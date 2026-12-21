@@ -266,12 +266,16 @@ export function executeSingleCellAction(
           deps.addToast('自勢力のマスのみ開発できます', 'error');
           return;
         }
+        if (info && !info.isCore) {
+          deps.addToast('中核マスのみ開発できます', 'error');
+          return;
+        }
         const maxDevCfg = cur.season.game_rules?.max_development ?? DEFAULT_MAX_DEVELOPMENT;
-        if (maxDevCfg <= 0) {
+        if (maxDevCfg <= 1) {
           deps.addToast('現在マス開発は無効になっています', 'error');
           return;
         }
-        const estCost = computeDevelopApCost(0, cur.season.cost_config);
+        const estCost = computeDevelopApCost(1, cur.season.cost_config);
         if (cur.user.ap < estCost) {
           deps.addToast(`APが不足しています（保有: ${formatAp(cur.user.ap)} AP）`, 'error');
           return;

@@ -12,18 +12,20 @@ import {
   CostConfig,
   DEFAULT_ASSIMILATION_MAX_DISTANCE,
   DEFAULT_DEV_AP_BASE_COST,
-  DEFAULT_DEV_AP_COST_INCREMENT,
-  DEFAULT_DEV_AP_COST_STEP,
+  DEFAULT_DEV1_CORE_POINT_INCOME,
   DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS,
   DEFAULT_INITIAL_CORE_QUOTA,
   DEFAULT_MAX_DEVELOPMENT,
+  DEFAULT_OCCUPIED_BASE_UPKEEP,
   DEFAULT_PAINT_BURST,
   DEFAULT_PAINT_MAX_PER_SEC,
   DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
-  DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP,
-  DEFAULT_POINT_AP_GRANT_MAX_AP,
+  DEFAULT_POINT_AP_REFILL_ALL_COST,
+  DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
+  DEFAULT_PROTECTORATE_POINT_TRIBUTE_PCT,
   DEFAULT_RECOLOR_BURST,
   DEFAULT_RECOLOR_MAX_PER_SEC,
+  DEFAULT_SUPPLY_CUT_ABANDON_TICKS,
   formatJstDateTime,
   GameRulesConfig,
   MapSizeLimits,
@@ -136,9 +138,12 @@ export const SECESSION_FIELDS = [
 export const DEFAULT_GAME_RULES: GameRulesConfig = {
   max_layers: MAX_LAYERS,
   max_development: DEFAULT_MAX_DEVELOPMENT,
+  dev1_core_point_income: DEFAULT_DEV1_CORE_POINT_INCOME,
+  occupied_base_upkeep: DEFAULT_OCCUPIED_BASE_UPKEEP,
+  point_settlement_interval_ticks: DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
+  point_ap_refill_all_cost: DEFAULT_POINT_AP_REFILL_ALL_COST,
   point_ap_grant_cooldown_ticks: DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
-  point_ap_grant_cost_per_member_ap: DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP,
-  point_ap_grant_max_ap: DEFAULT_POINT_AP_GRANT_MAX_AP,
+  supply_cut_abandon_ticks: DEFAULT_SUPPLY_CUT_ABANDON_TICKS,
   initial_core_quota: DEFAULT_INITIAL_CORE_QUOTA,
   assimilation_required_ticks: 10,
   assimilation_max_distance: DEFAULT_ASSIMILATION_MAX_DISTANCE,
@@ -156,7 +161,7 @@ export const DEFAULT_GAME_RULES: GameRulesConfig = {
   faction_max_members: 0,
   alliance_max_members: 0,
   alliance_rejoin_cooldown_ticks: 0,
-  protectorate_ap_tribute_pct: 30,
+  protectorate_point_tribute_pct: DEFAULT_PROTECTORATE_POINT_TRIBUTE_PCT,
   protectorate_max_subjects: 0,
   protectorate_suzerain_rank_limit: 5,
   protectorate_rejoin_cooldown_ticks: 6,
@@ -202,11 +207,18 @@ export function mergeGameRulesSection(
         ...base,
         max_layers: source.max_layers,
         max_development: source.max_development ?? DEFAULT_MAX_DEVELOPMENT,
+        dev1_core_point_income:
+          source.dev1_core_point_income ?? DEFAULT_DEV1_CORE_POINT_INCOME,
+        occupied_base_upkeep:
+          source.occupied_base_upkeep ?? DEFAULT_OCCUPIED_BASE_UPKEEP,
+        point_settlement_interval_ticks:
+          source.point_settlement_interval_ticks ?? DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
+        point_ap_refill_all_cost:
+          source.point_ap_refill_all_cost ?? DEFAULT_POINT_AP_REFILL_ALL_COST,
         point_ap_grant_cooldown_ticks:
           source.point_ap_grant_cooldown_ticks ?? DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
-        point_ap_grant_cost_per_member_ap:
-          source.point_ap_grant_cost_per_member_ap ?? DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP,
-        point_ap_grant_max_ap: source.point_ap_grant_max_ap ?? DEFAULT_POINT_AP_GRANT_MAX_AP,
+        supply_cut_abandon_ticks:
+          source.supply_cut_abandon_ticks ?? DEFAULT_SUPPLY_CUT_ABANDON_TICKS,
         initial_core_quota: source.initial_core_quota,
         assimilation_required_ticks: source.assimilation_required_ticks,
         assimilation_max_distance: source.assimilation_max_distance,
@@ -227,7 +239,7 @@ export function mergeGameRulesSection(
         faction_max_members: source.faction_max_members,
         alliance_max_members: source.alliance_max_members,
         alliance_rejoin_cooldown_ticks: source.alliance_rejoin_cooldown_ticks,
-        protectorate_ap_tribute_pct: source.protectorate_ap_tribute_pct ?? DEFAULT_GAME_RULES.protectorate_ap_tribute_pct,
+        protectorate_point_tribute_pct: source.protectorate_point_tribute_pct ?? DEFAULT_GAME_RULES.protectorate_point_tribute_pct,
         protectorate_max_subjects: source.protectorate_max_subjects ?? DEFAULT_GAME_RULES.protectorate_max_subjects,
         protectorate_suzerain_rank_limit: source.protectorate_suzerain_rank_limit ?? DEFAULT_GAME_RULES.protectorate_suzerain_rank_limit,
         protectorate_rejoin_cooldown_ticks: source.protectorate_rejoin_cooldown_ticks ?? DEFAULT_GAME_RULES.protectorate_rejoin_cooldown_ticks,
@@ -269,9 +281,12 @@ export const GAME_RULES_SECTION_KEYS: Record<GameRulesSection, readonly (keyof G
   territory: [
     'max_layers',
     'max_development',
+    'dev1_core_point_income',
+    'occupied_base_upkeep',
+    'point_settlement_interval_ticks',
+    'point_ap_refill_all_cost',
     'point_ap_grant_cooldown_ticks',
-    'point_ap_grant_cost_per_member_ap',
-    'point_ap_grant_max_ap',
+    'supply_cut_abandon_ticks',
     'initial_core_quota',
     'assimilation_required_ticks',
     'assimilation_max_distance',
@@ -284,7 +299,7 @@ export const GAME_RULES_SECTION_KEYS: Record<GameRulesSection, readonly (keyof G
     'faction_max_members',
     'alliance_max_members',
     'alliance_rejoin_cooldown_ticks',
-    'protectorate_ap_tribute_pct',
+    'protectorate_point_tribute_pct',
     'protectorate_max_subjects',
     'protectorate_suzerain_rank_limit',
     'protectorate_rejoin_cooldown_ticks',
@@ -700,16 +715,8 @@ export function checkCostConfig(cost: CostConfig): { fields: (keyof CostConfig)[
     return { fields: ['encirclement_attack_discount_pct'], text: `包囲攻撃ボーナス割引率は 0〜${MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT}% の整数で指定してください` };
   }
   const devBase = cost.dev_ap_base_cost ?? DEFAULT_DEV_AP_BASE_COST;
-  if (!Number.isInteger(devBase) || devBase < 1 || devBase > 1000) {
-    return { fields: ['dev_ap_base_cost'], text: '開発AP基本コストは 1〜1000 の整数で指定してください' };
-  }
-  const devStep = cost.dev_ap_cost_step ?? DEFAULT_DEV_AP_COST_STEP;
-  if (!Number.isInteger(devStep) || devStep < 1 || devStep > 255) {
-    return { fields: ['dev_ap_cost_step'], text: '開発APコスト増加ステップは 1〜255 の整数で指定してください' };
-  }
-  const devInc = cost.dev_ap_cost_increment ?? DEFAULT_DEV_AP_COST_INCREMENT;
-  if (!Number.isInteger(devInc) || devInc < 0 || devInc > 1000) {
-    return { fields: ['dev_ap_cost_increment'], text: '開発APコスト増加量は 0〜1000 の整数で指定してください' };
+  if (!Number.isInteger(devBase) || devBase < 1 || devBase > 10_000) {
+    return { fields: ['dev_ap_base_cost'], text: '開発AP基本コストは 1〜10000 の整数で指定してください' };
   }
   // サーバー側 CostConfig::validate と同様に 1000×1000 盤面（海越え経由を含む最大中核距離 1,998 マス）で発生し得る2パターンが u16 上限内に収まるか検証
   const maxEnemyMult = Math.max(cost.enemy_normal_multiplier, cost.enemy_core_multiplier);
@@ -744,20 +751,32 @@ export function checkGameRulesConfig(rules: GameRulesConfig): { fields: (keyof G
     return { fields: ['max_layers'], text: `重ね塗り最大層数は 1〜${MAX_LAYERS_LIMIT} の整数で指定してください` };
   }
   const maxDev = rules.max_development ?? DEFAULT_MAX_DEVELOPMENT;
-  if (!Number.isInteger(maxDev) || maxDev < 0 || maxDev > MAX_DEVELOPMENT_LIMIT) {
-    return { fields: ['max_development'], text: `開発度上限は 0〜${MAX_DEVELOPMENT_LIMIT} の整数で指定してください` };
+  if (!Number.isInteger(maxDev) || maxDev < 1 || maxDev > MAX_DEVELOPMENT_LIMIT) {
+    return { fields: ['max_development'], text: `開発度上限は 1〜${MAX_DEVELOPMENT_LIMIT} の整数で指定してください（1で開発無効）` };
+  }
+  const dev1Income = rules.dev1_core_point_income ?? DEFAULT_DEV1_CORE_POINT_INCOME;
+  if (!Number.isInteger(dev1Income) || dev1Income < 1 || dev1Income > 100_000) {
+    return { fields: ['dev1_core_point_income'], text: '開発度1の中核産出量は 1〜100000 の整数で指定してください' };
+  }
+  const baseUpkeep = rules.occupied_base_upkeep ?? DEFAULT_OCCUPIED_BASE_UPKEEP;
+  if (!Number.isInteger(baseUpkeep) || baseUpkeep < 0 || baseUpkeep > 10_000) {
+    return { fields: ['occupied_base_upkeep'], text: '占領地の基本維持費は 0〜10000 の整数で指定してください' };
+  }
+  const settlementInterval = rules.point_settlement_interval_ticks ?? DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS;
+  if (!Number.isInteger(settlementInterval) || settlementInterval < 1 || settlementInterval > 1000) {
+    return { fields: ['point_settlement_interval_ticks'], text: '勢力ポイント決算間隔は 1〜1000 Tick の整数で指定してください' };
+  }
+  const refillAllCost = rules.point_ap_refill_all_cost ?? DEFAULT_POINT_AP_REFILL_ALL_COST;
+  if (!Number.isInteger(refillAllCost) || refillAllCost < 1 || refillAllCost > 1_000_000_000) {
+    return { fields: ['point_ap_refill_all_cost'], text: '全メンバーAP満杯の費用は 1〜1000000000 の整数で指定してください' };
   }
   const grantCd = rules.point_ap_grant_cooldown_ticks ?? DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS;
   if (!Number.isInteger(grantCd) || grantCd < 0 || grantCd > 1000) {
-    return { fields: ['point_ap_grant_cooldown_ticks'], text: '全メンバーAP配布クールダウンは 0〜1000 Tick の整数で指定してください' };
+    return { fields: ['point_ap_grant_cooldown_ticks'], text: '全メンバーAP満杯クールダウンは 0〜1000 Tick の整数で指定してください' };
   }
-  const grantCost = rules.point_ap_grant_cost_per_member_ap ?? DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP;
-  if (!Number.isInteger(grantCost) || grantCost < 1 || grantCost > 10000) {
-    return { fields: ['point_ap_grant_cost_per_member_ap'], text: '全メンバーAP配布単価は 1〜10000 の整数で指定してください' };
-  }
-  const grantMax = rules.point_ap_grant_max_ap ?? DEFAULT_POINT_AP_GRANT_MAX_AP;
-  if (!Number.isInteger(grantMax) || grantMax < 1 || grantMax > 10000) {
-    return { fields: ['point_ap_grant_max_ap'], text: '全メンバーAP配布上限は 1〜10000 AP の整数で指定してください' };
+  const supplyCutTicks = rules.supply_cut_abandon_ticks ?? DEFAULT_SUPPLY_CUT_ABANDON_TICKS;
+  if (!Number.isInteger(supplyCutTicks) || supplyCutTicks < 0 || supplyCutTicks > 100) {
+    return { fields: ['supply_cut_abandon_ticks'], text: '補給切れ消滅までの必要Tickは 0（無効）または 1〜100 Tick の整数で指定してください' };
   }
   if (
     !Number.isInteger(rules.initial_core_quota) ||
@@ -852,9 +871,9 @@ export function checkGameRulesConfig(rules: GameRulesConfig): { fields: (keyof G
       rules.alliance_rejoin_cooldown_ticks < 0 || rules.alliance_rejoin_cooldown_ticks > 1000) {
     return { fields: ['alliance_rejoin_cooldown_ticks'], text: '同盟再加盟の待機期間は0〜1000 Tickで指定してください' };
   }
-  const protTribute = rules.protectorate_ap_tribute_pct ?? DEFAULT_GAME_RULES.protectorate_ap_tribute_pct ?? 30;
+  const protTribute = rules.protectorate_point_tribute_pct ?? DEFAULT_GAME_RULES.protectorate_point_tribute_pct ?? 50;
   if (!Number.isInteger(protTribute) || protTribute < 0 || protTribute > 90) {
-    return { fields: ['protectorate_ap_tribute_pct'], text: '保護国の上納AP割合は0〜90%の整数で指定してください' };
+    return { fields: ['protectorate_point_tribute_pct'], text: '保護国の純利益移転割合は0〜90%の整数で指定してください' };
   }
   const protMax = rules.protectorate_max_subjects ?? 0;
   if (!Number.isInteger(protMax) || protMax < 0 || protMax > 50) {

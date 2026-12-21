@@ -1,9 +1,12 @@
 import { SaveNotice, useFieldError } from './SaveNotice';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
+  DEFAULT_DEV1_CORE_POINT_INCOME,
+  DEFAULT_OCCUPIED_BASE_UPKEEP,
   DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
-  DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP,
-  DEFAULT_POINT_AP_GRANT_MAX_AP,
+  DEFAULT_POINT_AP_REFILL_ALL_COST,
+  DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
+  DEFAULT_SUPPLY_CUT_ABANDON_TICKS,
   MAX_DEVELOPMENT_LIMIT,
   MAX_LAYERS_LIMIT,
   MAX_POINT_UNIT_LEN,
@@ -101,9 +104,12 @@ export function AdminTerritorySettings({
               ...prev,
               max_layers: DEFAULT_GAME_RULES.max_layers,
               max_development: DEFAULT_GAME_RULES.max_development,
+              dev1_core_point_income: DEFAULT_GAME_RULES.dev1_core_point_income,
+              occupied_base_upkeep: DEFAULT_GAME_RULES.occupied_base_upkeep,
+              point_settlement_interval_ticks: DEFAULT_GAME_RULES.point_settlement_interval_ticks,
+              point_ap_refill_all_cost: DEFAULT_GAME_RULES.point_ap_refill_all_cost,
               point_ap_grant_cooldown_ticks: DEFAULT_GAME_RULES.point_ap_grant_cooldown_ticks,
-              point_ap_grant_cost_per_member_ap: DEFAULT_GAME_RULES.point_ap_grant_cost_per_member_ap,
-              point_ap_grant_max_ap: DEFAULT_GAME_RULES.point_ap_grant_max_ap,
+              supply_cut_abandon_ticks: DEFAULT_GAME_RULES.supply_cut_abandon_ticks,
               initial_core_quota: DEFAULT_GAME_RULES.initial_core_quota,
               assimilation_required_ticks: 10,
               assimilation_max_distance: DEFAULT_GAME_RULES.assimilation_max_distance,
@@ -366,12 +372,41 @@ export function AdminTerritorySettings({
             </div>
           </div>
           <div class="form-field">
-            <label>開発度上限（0〜{MAX_DEVELOPMENT_LIMIT} / 標準: {DEFAULT_GAME_RULES.max_development}）</label>
+            <label>補給切れ消滅までの必要 Tick（0=無効 / 1〜100 / 標準: {DEFAULT_SUPPLY_CUT_ABANDON_TICKS}）</label>
+            <input
+              {...fieldError('supply_cut_abandon_ticks')}
+              type="number"
+              class="input"
+              min={0}
+              max={100}
+              value={numVal(gameRules.supply_cut_abandon_ticks ?? DEFAULT_SUPPLY_CUT_ABANDON_TICKS)}
+              onInput={(e) =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  supply_cut_abandon_ticks: parseNumInput((e.target as HTMLInputElement).value),
+                }))
+              }
+              onBlur={() =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  supply_cut_abandon_ticks: Math.max(
+                    0,
+                    Math.min(100, fallbackNum(prev.supply_cut_abandon_ticks ?? DEFAULT_SUPPLY_CUT_ABANDON_TICKS, DEFAULT_SUPPLY_CUT_ABANDON_TICKS))
+                  ),
+                }))
+              }
+            />
+            <div class="field-hint">
+              完全包囲されていない補給切れの占領地が何Tick連続で空き地に戻るか設定します（包囲陥落とは独立設定・経過Tickは共有）。0で無効。
+            </div>
+          </div>
+          <div class="form-field">
+            <label>開発度上限（1〜{MAX_DEVELOPMENT_LIMIT} / 標準: {DEFAULT_GAME_RULES.max_development} / 1で開発無効）</label>
             <input
               {...fieldError('max_development')}
               type="number"
               class="input"
-              min={0}
+              min={1}
               max={MAX_DEVELOPMENT_LIMIT}
               value={numVal(gameRules.max_development ?? DEFAULT_GAME_RULES.max_development!)}
               onInput={(e) =>
@@ -384,7 +419,7 @@ export function AdminTerritorySettings({
                 setGameRules((prev) => ({
                   ...prev,
                   max_development: Math.max(
-                    0,
+                    1,
                     Math.min(
                       MAX_DEVELOPMENT_LIMIT,
                       fallbackNum(prev.max_development ?? DEFAULT_GAME_RULES.max_development!, DEFAULT_GAME_RULES.max_development!)
@@ -394,11 +429,121 @@ export function AdminTerritorySettings({
               }
             />
             <div class="field-hint">
-              引き下げて保存すると、上限を超える既存マスの開発度と勢力ごとの毎Tick産出量が即時クランプされます（0で開発無効）。
+              引き下げて保存すると、上限を超える既存マスの開発度が即時クランプされます（中核マスのみ開発・産出可能）。
             </div>
           </div>
           <div class="form-field">
-            <label>全メンバーAP配布クールダウン（0〜1000 Tick / 標準: {DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS}）</label>
+            <label>開発度1の中核産出量（1〜100000 / 標準: {DEFAULT_DEV1_CORE_POINT_INCOME}）</label>
+            <input
+              {...fieldError('dev1_core_point_income')}
+              type="number"
+              class="input"
+              min={1}
+              max={100000}
+              value={numVal(gameRules.dev1_core_point_income ?? DEFAULT_DEV1_CORE_POINT_INCOME)}
+              onInput={(e) =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  dev1_core_point_income: parseNumInput((e.target as HTMLInputElement).value),
+                }))
+              }
+              onBlur={() =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  dev1_core_point_income: Math.max(
+                    1,
+                    Math.min(100000, fallbackNum(prev.dev1_core_point_income ?? DEFAULT_DEV1_CORE_POINT_INCOME, DEFAULT_DEV1_CORE_POINT_INCOME))
+                  ),
+                }))
+              }
+            />
+            <div class="field-hint">
+              開発度2で2.5倍、3以降は前段階の2倍（標準: 10 / 25 / 50 / 100 / 200）。
+            </div>
+          </div>
+          <div class="form-field">
+            <label>占領地の基本維持費（0〜10000 / 標準: {DEFAULT_OCCUPIED_BASE_UPKEEP}）</label>
+            <input
+              {...fieldError('occupied_base_upkeep')}
+              type="number"
+              class="input"
+              min={0}
+              max={10000}
+              value={numVal(gameRules.occupied_base_upkeep ?? DEFAULT_OCCUPIED_BASE_UPKEEP)}
+              onInput={(e) =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  occupied_base_upkeep: parseNumInput((e.target as HTMLInputElement).value),
+                }))
+              }
+              onBlur={() =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  occupied_base_upkeep: Math.max(
+                    0,
+                    Math.min(10000, fallbackNum(prev.occupied_base_upkeep ?? DEFAULT_OCCUPIED_BASE_UPKEEP, DEFAULT_OCCUPIED_BASE_UPKEEP))
+                  ),
+                }))
+              }
+            />
+            <div class="field-hint">
+              中核距離に応じた加算後、自国港なし・敵旧中核履歴ありでそれぞれ2倍（重複時4倍）。
+            </div>
+          </div>
+          <div class="form-field">
+            <label>勢力ポイント決算間隔（1〜1000 Tick / 標準: {DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS}）</label>
+            <input
+              {...fieldError('point_settlement_interval_ticks')}
+              type="number"
+              class="input"
+              min={1}
+              max={1000}
+              value={numVal(gameRules.point_settlement_interval_ticks ?? DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS)}
+              onInput={(e) =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  point_settlement_interval_ticks: parseNumInput((e.target as HTMLInputElement).value),
+                }))
+              }
+              onBlur={() =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  point_settlement_interval_ticks: Math.max(
+                    1,
+                    Math.min(1000, fallbackNum(prev.point_settlement_interval_ticks ?? DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS, DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS))
+                  ),
+                }))
+              }
+            />
+          </div>
+          <div class="form-field">
+            <label>全メンバーAP満杯の費用（1〜1000000000 / 標準: {DEFAULT_POINT_AP_REFILL_ALL_COST.toLocaleString()} (100K)）</label>
+            <input
+              {...fieldError('point_ap_refill_all_cost')}
+              type="number"
+              class="input"
+              min={1}
+              max={1000000000}
+              value={numVal(gameRules.point_ap_refill_all_cost ?? DEFAULT_POINT_AP_REFILL_ALL_COST)}
+              onInput={(e) =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  point_ap_refill_all_cost: parseNumInput((e.target as HTMLInputElement).value),
+                }))
+              }
+              onBlur={() =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  point_ap_refill_all_cost: Math.max(
+                    1,
+                    Math.min(1000000000, fallbackNum(prev.point_ap_refill_all_cost ?? DEFAULT_POINT_AP_REFILL_ALL_COST, DEFAULT_POINT_AP_REFILL_ALL_COST))
+                  ),
+                }))
+              }
+            />
+          </div>
+          <div class="form-field">
+            <label>全メンバーAP満杯クールダウン（0〜1000 Tick / 標準: {DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS}）</label>
             <input
               {...fieldError('point_ap_grant_cooldown_ticks')}
               type="number"
@@ -420,64 +565,6 @@ export function AdminTerritorySettings({
                     Math.min(
                       1000,
                       fallbackNum(prev.point_ap_grant_cooldown_ticks ?? DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS, DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS)
-                    )
-                  ),
-                }))
-              }
-            />
-          </div>
-          <div class="form-field">
-            <label>全メンバーAP配布単価（1〜10000 pt/人・AP / 標準: {DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP}）</label>
-            <input
-              {...fieldError('point_ap_grant_cost_per_member_ap')}
-              type="number"
-              class="input"
-              min={1}
-              max={10000}
-              value={numVal(gameRules.point_ap_grant_cost_per_member_ap ?? DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP)}
-              onInput={(e) =>
-                setGameRules((prev) => ({
-                  ...prev,
-                  point_ap_grant_cost_per_member_ap: parseNumInput((e.target as HTMLInputElement).value),
-                }))
-              }
-              onBlur={() =>
-                setGameRules((prev) => ({
-                  ...prev,
-                  point_ap_grant_cost_per_member_ap: Math.max(
-                    1,
-                    Math.min(
-                      10000,
-                      fallbackNum(prev.point_ap_grant_cost_per_member_ap ?? DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP, DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP)
-                    )
-                  ),
-                }))
-              }
-            />
-          </div>
-          <div class="form-field">
-            <label>全メンバーAP配布上限（1〜10000 AP/回 / 標準: {DEFAULT_POINT_AP_GRANT_MAX_AP}）</label>
-            <input
-              {...fieldError('point_ap_grant_max_ap')}
-              type="number"
-              class="input"
-              min={1}
-              max={10000}
-              value={numVal(gameRules.point_ap_grant_max_ap ?? DEFAULT_POINT_AP_GRANT_MAX_AP)}
-              onInput={(e) =>
-                setGameRules((prev) => ({
-                  ...prev,
-                  point_ap_grant_max_ap: parseNumInput((e.target as HTMLInputElement).value),
-                }))
-              }
-              onBlur={() =>
-                setGameRules((prev) => ({
-                  ...prev,
-                  point_ap_grant_max_ap: Math.max(
-                    1,
-                    Math.min(
-                      10000,
-                      fallbackNum(prev.point_ap_grant_max_ap ?? DEFAULT_POINT_AP_GRANT_MAX_AP, DEFAULT_POINT_AP_GRANT_MAX_AP)
                     )
                   ),
                 }))

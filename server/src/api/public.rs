@@ -18,6 +18,11 @@ pub async fn season_status(
     let now = Utc::now();
     let phase = state.phase_at(now);
     let rules = state.current_game_rules();
+    let settlement_elapsed = state.point_settlement_elapsed_ticks.load(Ordering::Acquire);
+    let next_settlement_in = rules
+        .point_settlement_interval_ticks
+        .saturating_sub(settlement_elapsed)
+        .max(1);
     let next_season_start_unix = state.next_season_start_unix_at(now);
     let map_params = state.current_map_params();
     static PALETTE_HEX: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -55,6 +60,8 @@ pub async fn season_status(
         "endgame_boost_active": state.is_endgame_ap_boost_active_at(now),
         "cost_config": state.current_cost_config(),
         "game_rules": state.current_game_rules(),
+        "point_settlement_elapsed_ticks": settlement_elapsed,
+        "next_point_settlement_in_ticks": next_settlement_in,
         "game_title": state.current_game_title(),
         "point_unit": state.current_point_unit(),
         "faction_name_max_len": state.current_faction_name_max_len(),
@@ -606,6 +613,42 @@ pub async fn board_development_snapshot(
     resp
 }
 
+/// 勢力収支計算用の生存勢力間戦争ペア・保護国関係を一括取得する
+pub(crate) async fn load_active_economy_diplomacy(
+    pool: &sqlx::SqlitePool,
+    season_id: i64,
+) -> Result<(std::collections::HashSet<(u16, u16)>, Vec<(u16, u16)>), sqlx::Error> {
+    let extinct = crate::db::wars::load_extinct_faction_ids(pool, season_id).await?;
+    let war_rows = crate::db::wars::load_pairs(pool, season_id).await?;
+    let mut wars = std::collections::HashSet::with_capacity(war_rows.len());
+    for (a, b) in war_rows {
+        if let (Ok(ua), Ok(ub)) = (u16::try_from(a), u16::try_from(b)) {
+            if ua != 0 && ub != 0 && ua != ub && !extinct.contains(&ua) && !extinct.contains(&ub) {
+                wars.insert(crate::board::war_pair_u16(ua, ub));
+            }
+        }
+    }
+    let prot_rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id = ?",
+    )
+    .bind(season_id)
+    .fetch_all(pool)
+    .await?;
+    let protectorates = prot_rows
+        .into_iter()
+        .filter_map(|(s, p)| {
+            let su = u16::try_from(s).ok()?;
+            let pu = u16::try_from(p).ok()?;
+            if su == 0 || pu == 0 || su == pu || extinct.contains(&su) || extinct.contains(&pu) {
+                None
+            } else {
+                Some((su, pu))
+            }
+        })
+        .collect();
+    Ok((wars, protectorates))
+}
+
 #[derive(Serialize)]
 pub struct FactionSummary {
     pub id: i64,
@@ -620,7 +663,11 @@ pub struct FactionSummary {
     pub member_count: i64,
     pub protection_remaining_ticks: i64,
     pub points: i64,
-    pub points_per_tick: i64,
+    pub settlement_income: i64,
+    pub settlement_upkeep: i64,
+    pub settlement_tribute_delta: i64,
+    pub settlement_net: i64,
+    pub ap_refill_halved: bool,
     pub ap_grant_cooldown_ticks: i64,
 }
 
@@ -674,23 +721,58 @@ pub async fn list_factions(
         Err(e) => return api_internal_err("勢力一覧取得失敗", e),
     };
 
+    let (wars, protectorates) = match load_active_economy_diplomacy(&state.pool, season_id).await {
+        Ok(v) => v,
+        Err(e) => return api_internal_err("勢力収支計算用の外交情報取得失敗", e),
+    };
+    let rules_cfg = state.current_game_rules();
+    let cost_cfg = state.current_cost_config();
+    let board_arc = Arc::clone(&state.board);
+    let economy_by_fid = match tokio::task::spawn_blocking(move || {
+        let board = board_arc.read();
+        crate::board::compute_all_factions_economy(
+            &board,
+            &wars,
+            &protectorates,
+            &cost_cfg,
+            &rules_cfg,
+        )
+    })
+    .await
+    {
+        Ok(m) => m,
+        Err(e) => return api_internal_err("勢力収支計算タスク失敗", e),
+    };
+
     let list: Vec<FactionSummary> = rows
         .into_iter()
-        .map(|r| FactionSummary {
-            id: r.get("id"),
-            name: r.get("name"),
-            color_id: r.get("color_id"),
-            leader_user_id: r.get("leader_user_id"),
-            leader_name: r.get("leader_name"),
-            initial_core_used: r.get("initial_core_used"),
-            territory_count: r.get("territory_count"),
-            core_count: r.get("core_count"),
-            join_policy: r.get("join_policy"),
-            member_count: r.get("member_count"),
-            protection_remaining_ticks: r.get("protection_remaining_ticks"),
-            points: r.get("points"),
-            points_per_tick: 0,
-            ap_grant_cooldown_ticks: r.get("ap_grant_cooldown_ticks"),
+        .map(|r| {
+            let fid: i64 = r.get("id");
+            let pts: i64 = r.get("points");
+            let econ = u16::try_from(fid)
+                .ok()
+                .and_then(|u| economy_by_fid.get(&u).copied())
+                .unwrap_or_default();
+            FactionSummary {
+                id: fid,
+                name: r.get("name"),
+                color_id: r.get("color_id"),
+                leader_user_id: r.get("leader_user_id"),
+                leader_name: r.get("leader_name"),
+                initial_core_used: r.get("initial_core_used"),
+                territory_count: r.get("territory_count"),
+                core_count: r.get("core_count"),
+                join_policy: r.get("join_policy"),
+                member_count: r.get("member_count"),
+                protection_remaining_ticks: r.get("protection_remaining_ticks"),
+                points: pts,
+                settlement_income: econ.income,
+                settlement_upkeep: econ.upkeep,
+                settlement_tribute_delta: econ.tribute_delta,
+                settlement_net: econ.net,
+                ap_refill_halved: pts < 0,
+                ap_grant_cooldown_ticks: r.get("ap_grant_cooldown_ticks"),
+            }
         })
         .collect();
 
@@ -1130,16 +1212,114 @@ pub async fn get_board_cell(
 
     let rules_cfg = state.current_game_rules();
     let cost_cfg = state.current_cost_config();
-    let income_per_tick = if is_land && faction_id != 0 {
+    let settlement_income = if is_land && faction_id != 0 {
         crate::board::cell_settlement_income(is_core, development, rules_cfg.dev1_core_point_income)
     } else {
         0
     };
-    let next_dev_ap_cost = if is_land && faction_id != 0 && development < rules_cfg.max_development {
+    let next_dev_ap_cost = if is_land
+        && faction_id != 0
+        && is_core
+        && rules_cfg.max_development > 1
+        && development < rules_cfg.max_development
+    {
         Some(cost_cfg.develop_ap_cost(development))
     } else {
         None
     };
+
+    let (settlement_upkeep, upkeep_no_own_port, upkeep_enemy_old_core, supply_status, supply_elapsed_ticks, supply_limit_ticks) =
+        if is_land && faction_id != 0 && !is_core {
+            let (wars, protectorates) = load_active_economy_diplomacy(&state.pool, season_id)
+                .await
+                .unwrap_or_default();
+            let support_opt = if !wars.is_empty() {
+                crate::db::support::for_faction(&state.pool, season_id, faction_id)
+                    .await
+                    .ok()
+            } else {
+                None
+            };
+            let enemy_fids: std::collections::HashSet<u16> = wars
+                .iter()
+                .filter_map(|&(a, b)| {
+                    if a == faction_id {
+                        Some(b)
+                    } else if b == faction_id {
+                        Some(a)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let state_bg = Arc::clone(&state);
+            let enc_req = rules_cfg.encirclement_capture_ticks;
+            let sc_req = rules_cfg.supply_cut_abandon_ticks;
+            let rules_bg = rules_cfg;
+            let cost_bg = cost_cfg;
+            tokio::task::spawn_blocking(move || {
+                let board = state_bg.board.read();
+                let cell_idx = board.idx(ux, uy);
+                let econ = crate::board::compute_faction_economy_with_upkeep_details(
+                    &board,
+                    faction_id,
+                    &wars,
+                    &protectorates,
+                    &cost_bg,
+                    &rules_bg,
+                    None,
+                );
+                let upkeep_detail = econ.cell_upkeeps.get(&cell_idx).copied().unwrap_or_default();
+                let port_factions = crate::board::collect_sea_supply_factions(
+                    faction_id,
+                    &enemy_fids,
+                    support_opt.as_ref(),
+                );
+                let status = crate::board::inspect_cell_supply_status(
+                    &board,
+                    ux,
+                    uy,
+                    faction_id,
+                    &enemy_fids,
+                    enc_req,
+                    sc_req,
+                    |topo| {
+                        state_bg.get_or_build_factions_port_seas(
+                            &board,
+                            season_id,
+                            map_gen,
+                            topo,
+                            &port_factions,
+                        )
+                    },
+                    support_opt.as_ref(),
+                );
+                let (st_str, st_elapsed, st_limit) = match status {
+                    crate::board::CellSupplyStatus::Normal => ("normal", 0u8, 0u8),
+                    crate::board::CellSupplyStatus::SupplyCut {
+                        elapsed_ticks,
+                        limit_ticks,
+                    } => ("supply_cut", elapsed_ticks, limit_ticks),
+                    crate::board::CellSupplyStatus::Encircled {
+                        elapsed_ticks,
+                        limit_ticks,
+                        ..
+                    } => ("encircled", elapsed_ticks, limit_ticks),
+                };
+                (
+                    upkeep_detail.upkeep,
+                    upkeep_detail.no_own_port,
+                    upkeep_detail.enemy_old_core,
+                    st_str,
+                    st_elapsed,
+                    st_limit,
+                )
+            })
+            .await
+            .unwrap_or((0, false, false, "normal", 0, 0))
+        } else {
+            (0, false, false, "normal", 0, 0)
+        };
 
     Json(serde_json::json!({
         "season_id": season_id,
@@ -1149,7 +1329,14 @@ pub async fn get_board_cell(
         "faction_id": faction_id,
         "is_core": is_core,
         "development": development,
-        "income_per_tick": income_per_tick,
+        "income_per_tick": settlement_income,
+        "settlement_income": settlement_income,
+        "settlement_upkeep": settlement_upkeep,
+        "upkeep_no_own_port": upkeep_no_own_port,
+        "upkeep_enemy_old_core": upkeep_enemy_old_core,
+        "supply_status": supply_status,
+        "supply_elapsed_ticks": supply_elapsed_ticks,
+        "supply_limit_ticks": supply_limit_ticks,
         "next_dev_ap_cost": next_dev_ap_cost,
         "painter_user_id": painter_user_id,
         "painter_username": painter_username,

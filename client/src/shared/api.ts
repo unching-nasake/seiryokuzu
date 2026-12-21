@@ -722,29 +722,48 @@ export const api = {
       method: 'POST',
       headers: cessionHeaders(owner),
     }),
-  grantFactionAp: (
+  refillFactionAllAp: (
     factionId: number,
-    apAmount: number,
     actor: ConfirmedActor,
-    opts?: { idempotencyKey?: string; maxTotalCost?: number }
+    opts?: { idempotencyKey?: string; expectedCost?: number }
   ) =>
     request<{
       ok: boolean;
       spent_points: number;
       remaining_points: number;
-      ap_amount: number;
+      effective_max_ap: number;
       member_count: number;
       cooldown_ticks: number;
-    }>(`/api/factions/${factionId}/grant-ap`, {
+    }>(`/api/factions/${factionId}/refill-all-ap`, {
       method: 'POST',
       headers: {
         ...confirmedHeaders(actor),
         ...(opts?.idempotencyKey ? { 'x-idempotency-key': opts.idempotencyKey } : {}),
       },
       body: JSON.stringify({
-        ap_amount: apAmount,
-        ...(opts?.maxTotalCost !== undefined ? { max_total_cost: opts.maxTotalCost } : {}),
+        ...(opts?.expectedCost !== undefined ? { expected_cost: opts.expectedCost } : {}),
       }),
+    }),
+  previewAbandonTerritory: (
+    factionId: number,
+    spans: Array<[number, number, number]>,
+    actor?: ConfirmedActor
+  ) =>
+    request<import('./protocol').AbandonPreviewSummary>(`/api/factions/${factionId}/abandon/preview`, {
+      method: 'POST',
+      headers: actor ? confirmedHeaders(actor) : undefined,
+      body: JSON.stringify({ spans }),
+    }),
+  confirmAbandonTerritory: (
+    factionId: number,
+    spans: Array<[number, number, number]>,
+    previewToken: string,
+    actor?: ConfirmedActor
+  ) =>
+    request<import('./protocol').AbandonConfirmResponse>(`/api/factions/${factionId}/abandon`, {
+      method: 'POST',
+      headers: actor ? confirmedHeaders(actor) : undefined,
+      body: JSON.stringify({ spans, preview_token: previewToken }),
     }),
   sendFactionPoints: (
     targetFactionId: number,

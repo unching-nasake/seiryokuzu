@@ -737,6 +737,47 @@ export function addCoastalCellBySea(
 }
 
 /**
+ * 指定された空き地（または任意セル）が、自勢力の中核と陸続き（8近傍）で繋がる発進港と同じ海域に4近傍で接するか判定する。
+ * `extraCorePortSeas` を渡すと、仮想取得・仮想中核化によって新たに開通した発進港海域も含める。
+ */
+export function hasOwnCoreConnectedSeaSupply(
+  rawCells: Uint8Array<ArrayBufferLike>,
+  boardWidth: number,
+  x: number,
+  y: number,
+  factionId: number,
+  cache: EncirclementScanCache,
+  boardHeight: number = boardWidth,
+  extraCorePortSeas?: ReadonlySet<number>
+): boolean {
+  if (
+    factionId <= 0 ||
+    boardWidth <= 0 ||
+    boardHeight <= 0 ||
+    x < 0 ||
+    y < 0 ||
+    x >= boardWidth ||
+    y >= boardHeight
+  ) {
+    return false;
+  }
+  if (!isCellCoastal4(rawCells, boardWidth, x, y, boardHeight)) return false;
+  const { seaRegionId, hasSea } = ensureSeaRegions(rawCells, boardWidth, boardHeight, cache);
+  if (!hasSea) return false;
+  const targetSeas = getCellAdjacentSeaRegions(rawCells, boardWidth, x, y, cache, boardHeight);
+  if (targetSeas.length === 0) return false;
+  const portSeas = getFactionPortSeas(
+    rawCells,
+    boardWidth,
+    boardHeight,
+    factionId,
+    seaRegionId,
+    cache
+  );
+  return targetSeas.some((sid) => portSeas.has(sid) || Boolean(extraCorePortSeas?.has(sid)));
+}
+
+/**
  * 指定セルが4近傍で海に接する沿岸であり、かつ自勢力が同じ海域に4近傍で接する沿岸マスを持つ場合、
  * 対象セルからのチェビシェフ距離が最小となる自勢力沿岸マス群と、その距離を返す。
  * `extraCoastalCellsBySea` を渡すと、仮想所有マスやバッチ先行獲得マスの沿岸も合算して探索する。

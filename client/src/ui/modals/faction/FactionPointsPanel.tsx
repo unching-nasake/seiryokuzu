@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError, api, type ConfirmedActor } from '../../../shared/api';
+import { formatPointsShort, formatPointsSigned } from '../../../shared/pointFormat';
 import {
   DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
-  DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP,
-  DEFAULT_POINT_AP_GRANT_MAX_AP,
+  DEFAULT_POINT_AP_REFILL_ALL_COST,
+  DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
   DEFAULT_POINT_UNIT,
   DiplomacyState,
   FactionDetail,
@@ -19,9 +20,10 @@ export interface FactionPointsPanelProps {
   myFactionId: number;
   canManage: boolean;
   pointUnit?: string;
+  pointApRefillAllCost?: number;
   pointApGrantCooldownTicks?: number;
-  pointApGrantCostPerMemberAp?: number;
-  pointApGrantMaxAp?: number;
+  pointSettlementIntervalTicks?: number;
+  nextPointSettlementInTicks?: number;
   isPhaseLocked: boolean;
   busy: boolean;
   busyRef: { current: boolean };
@@ -32,7 +34,7 @@ export interface FactionPointsPanelProps {
   onToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
 }
 
-/** 勢力ポイントの残高・産出・全メンバーAP配布・送金/要求を扱うパネル */
+/** 勢力ポイントの残高・決算内訳・全メンバーAP満杯・送金/要求を扱うパネル */
 export function FactionPointsPanel({
   actor,
   detail,
@@ -41,9 +43,10 @@ export function FactionPointsPanel({
   myFactionId,
   canManage,
   pointUnit = DEFAULT_POINT_UNIT,
-  pointApGrantCooldownTicks = DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
-  pointApGrantCostPerMemberAp = DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP,
-  pointApGrantMaxAp = DEFAULT_POINT_AP_GRANT_MAX_AP,
+  pointApRefillAllCost,
+  pointApGrantCooldownTicks,
+  pointSettlementIntervalTicks,
+  nextPointSettlementInTicks,
   isPhaseLocked,
   busy,
   busyRef,
@@ -53,10 +56,10 @@ export function FactionPointsPanel({
   onRefresh,
   onToast,
 }: FactionPointsPanelProps) {
-  const [apAmountInput, setApAmountInput] = useState('10');
+  const [confirmRefillOpen, setConfirmRefillOpen] = useState(false);
   const [targetFactionId, setTargetFactionId] = useState<string>('');
   const [transferAmountInput, setTransferAmountInput] = useState('');
-  const pendingGrantOpRef = useRef<{ sig: string; opId: string } | null>(null);
+  const pendingRefillOpRef = useRef<{ sig: string; opId: string } | null>(null);
   const pendingSendOpRef = useRef<{ sig: string; opId: string } | null>(null);
 
   const nextOpId = () =>
@@ -68,9 +71,35 @@ export function FactionPointsPanel({
     !(err instanceof ApiError) || err.status === 0 || err.status >= 500;
 
   const points = detail.points ?? 0;
-  const income = detail.points_per_tick ?? 0;
+  const isDeficit = Boolean(detail.ap_refill_halved) || points < 0;
+  const settlementIncome = detail.settlement_income ?? 0;
+  const settlementUpkeep = detail.settlement_upkeep ?? 0;
+  const settlementTributeDelta = detail.settlement_tribute_delta ?? 0;
+  const settlementNet = detail.settlement_net ?? 0;
+  const settlementInterval =
+    detail.point_settlement_interval_ticks ??
+    pointSettlementIntervalTicks ??
+    DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS;
+  const nextSettlementIn = Math.max(
+    1,
+    detail.next_point_settlement_in_ticks ??
+      nextPointSettlementInTicks ??
+      settlementInterval
+  );
+  const refillCost =
+    detail.point_ap_refill_all_cost ??
+    pointApRefillAllCost ??
+    DEFAULT_POINT_AP_REFILL_ALL_COST;
+  const cooldownConfig =
+    detail.point_ap_grant_cooldown_ticks ??
+    pointApGrantCooldownTicks ??
+    DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS;
   const cooldown = detail.ap_grant_cooldown_ticks ?? 0;
   const memberCount = detail.members.length;
+
+  useEffect(() => {
+    setConfirmRefillOpen(false);
+  }, [myFactionId, refillCost]);
 
   const otherFactions = useMemo(
     () => factions.filter((f) => f.id !== myFactionId),
@@ -92,22 +121,13 @@ export function FactionPointsPanel({
     }
   }, [selectedTargetId, targetFactionId]);
 
-  const parsedApAmount = Number(apAmountInput.trim());
-  const apAmountValid =
-    Number.isInteger(parsedApAmount) &&
-    parsedApAmount >= 1 &&
-    parsedApAmount <= pointApGrantMaxAp;
-  const grantTotalCost = apAmountValid
-    ? memberCount * parsedApAmount * pointApGrantCostPerMemberAp
-    : 0;
-  const canGrant =
+  const canRefillAll =
     canManage &&
     !isPhaseLocked &&
     !busy &&
     cooldown <= 0 &&
     memberCount > 0 &&
-    apAmountValid &&
-    points >= grantTotalCost;
+    points >= refillCost;
 
   const parsedTransferAmount = Number(transferAmountInput.trim());
   const transferAmountValid =
@@ -131,7 +151,7 @@ export function FactionPointsPanel({
     successMsg: string | ((result: T) => string),
     opts?: {
       onSuccess?: () => void;
-      onKnownError?: () => void;
+      onKnownError?: (err: unknown) => void;
       onUnknownError?: () => void;
     }
   ) => {
@@ -150,11 +170,11 @@ export function FactionPointsPanel({
       if (isUnknownMutationError(err)) {
         opts?.onUnknownError?.();
         onToast(
-          `${(err as Error).message}（結果未確定のため操作IDと入力を保持しました。再実行すると二重消費せずに照合できます）`,
+          `${(err as Error).message}（結果未確定のため操作IDを保持しました。再実行すると二重消費せずに照合できます）`,
           'error'
         );
       } else {
-        opts?.onKnownError?.();
+        opts?.onKnownError?.(err);
         onToast((err as Error).message, 'error');
       }
       if (err instanceof ApiError && [401, 404, 409].includes(err.status)) {
@@ -169,29 +189,32 @@ export function FactionPointsPanel({
     }
   };
 
-  const handleGrantAp = (e: Event) => {
-    e.preventDefault();
-    if (!canGrant) return;
-    const sig = `grant:${myFactionId}:${parsedApAmount}`;
-    if (pendingGrantOpRef.current?.sig !== sig) {
-      pendingGrantOpRef.current = { sig, opId: nextOpId() };
+  const handleConfirmRefillAll = () => {
+    if (!canRefillAll) return;
+    const sig = `refill-all:${myFactionId}:${refillCost}`;
+    if (pendingRefillOpRef.current?.sig !== sig) {
+      pendingRefillOpRef.current = { sig, opId: nextOpId() };
     }
-    const opId = pendingGrantOpRef.current.opId;
-    const confirmedMaxCost = grantTotalCost;
+    const opId = pendingRefillOpRef.current.opId;
+    const expectedCost = refillCost;
     void runAction(
       () =>
-        api.grantFactionAp(myFactionId, parsedApAmount, actor, {
+        api.refillFactionAllAp(myFactionId, actor, {
           idempotencyKey: opId,
-          maxTotalCost: confirmedMaxCost,
+          expectedCost,
         }),
       (res) =>
-        `全メンバー（${res.member_count}人）へ +${res.ap_amount} AP を配布しました（消費: ${res.spent_points.toLocaleString()}${pointUnit}）`,
+        `全メンバー（${res.member_count}人）のAPを上限（${res.effective_max_ap.toLocaleString()}）まで回復しました（消費: ${formatPointsShort(res.spent_points)}${pointUnit}）`,
       {
         onSuccess: () => {
-          pendingGrantOpRef.current = null;
+          pendingRefillOpRef.current = null;
+          if (mountedRef.current) setConfirmRefillOpen(false);
         },
-        onKnownError: () => {
-          pendingGrantOpRef.current = null;
+        onKnownError: (err) => {
+          pendingRefillOpRef.current = null;
+          if (mountedRef.current && err instanceof ApiError && err.status === 409) {
+            setConfirmRefillOpen(false);
+          }
         },
       }
     );
@@ -207,8 +230,11 @@ export function FactionPointsPanel({
     }
     const opId = pendingSendOpRef.current.opId;
     void runAction(
-      () => api.sendFactionPoints(selectedTargetId, parsedTransferAmount, actor, { idempotencyKey: opId }),
-      `「${targetName}」へ ${parsedTransferAmount.toLocaleString()}${pointUnit} を送金しました`,
+      () =>
+        api.sendFactionPoints(selectedTargetId, parsedTransferAmount, actor, {
+          idempotencyKey: opId,
+        }),
+      `「${targetName}」へ ${formatPointsShort(parsedTransferAmount)}${pointUnit} を送金しました`,
       {
         onSuccess: () => {
           pendingSendOpRef.current = null;
@@ -227,7 +253,7 @@ export function FactionPointsPanel({
       otherFactions.find((f) => f.id === selectedTargetId)?.name ?? `勢力 #${selectedTargetId}`;
     void runAction(
       () => api.requestFactionPoints(selectedTargetId, parsedTransferAmount, actor),
-      `「${targetName}」へ ${parsedTransferAmount.toLocaleString()}${pointUnit} の支払いを要求しました`,
+      `「${targetName}」へ ${formatPointsShort(parsedTransferAmount)}${pointUnit} の支払いを要求しました`,
       {
         onSuccess: () => {
           if (mountedRef.current) setTransferAmountInput('');
@@ -238,49 +264,132 @@ export function FactionPointsPanel({
 
   return (
     <div style={{ marginTop: '10px', fontSize: '12.5px' }}>
+      {isDeficit && (
+        <div
+          role="alert"
+          style={{
+            padding: '8px 12px',
+            borderRadius: '8px',
+            background: 'rgba(185, 28, 28, 0.25)',
+            border: '1px solid rgba(248, 113, 113, 0.6)',
+            color: '#fecaca',
+            marginBottom: '10px',
+            lineHeight: 1.5,
+          }}
+        >
+          <strong>赤字状態（AP補充半減中）:</strong>{' '}
+          残高がマイナスのため、全メンバーの毎Tick AP補充量が半分（端数切り捨て）になっています。残高を 0 以上に戻すと次の決算または送金で回復します。
+        </div>
+      )}
+
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(125px, 1fr))',
           gap: '8px',
           padding: '10px 12px',
           borderRadius: '10px',
           background: 'rgba(15,23,42,0.65)',
           border: '1px solid var(--border-glass)',
-          marginBottom: '12px',
+          marginBottom: '10px',
         }}
       >
         <div>
           <div class="muted-note">保有ポイント</div>
-          <div style={{ fontSize: '18px', fontWeight: 700 }}>
-            {points.toLocaleString()}
+          <div
+            style={{ fontSize: '18px', fontWeight: 700, color: isDeficit ? '#fca5a5' : undefined }}
+            title={`${points.toLocaleString()} ${pointUnit}`}
+          >
+            {formatPointsShort(points)}
             {pointUnit}
           </div>
         </div>
         <div>
-          <div class="muted-note">毎Tick 産出</div>
-          <div style={{ fontSize: '16px', fontWeight: 600, color: '#86efac' }}>
-            +{income.toLocaleString()}
-            {pointUnit}/T
+          <div class="muted-note">AP満杯待機</div>
+          <div
+            style={{
+              fontSize: '15px',
+              fontWeight: 600,
+              color: cooldown > 0 ? '#fcd34d' : 'var(--text-main)',
+            }}
+          >
+            {cooldown > 0 ? `残り ${cooldown} Tick` : '実行可能'}
           </div>
         </div>
         <div>
-          <div class="muted-note">AP配布クールダウン</div>
-          <div style={{ fontSize: '15px', fontWeight: 600, color: cooldown > 0 ? '#fcd34d' : 'var(--text-main)' }}>
-            {cooldown > 0 ? `残り ${cooldown} Tick` : '実行可能'}
+          <div class="muted-note">決算間隔 / 次回</div>
+          <div style={{ fontSize: '15px', fontWeight: 600 }}>
+            {settlementInterval}Tごと / 残{nextSettlementIn}T
+          </div>
+        </div>
+      </div>
+
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))',
+          gap: '8px',
+          padding: '10px 12px',
+          borderRadius: '10px',
+          background: 'rgba(15,23,42,0.45)',
+          border: '1px solid var(--border-glass)',
+          marginBottom: '12px',
+        }}
+      >
+        <div>
+          <div class="muted-note">中核産出</div>
+          <div
+            style={{ fontSize: '14px', fontWeight: 600, color: '#86efac' }}
+            title={`+${settlementIncome.toLocaleString()} ${pointUnit}`}
+          >
+            +{formatPointsShort(settlementIncome)}
+            {pointUnit}
+          </div>
+        </div>
+        <div>
+          <div class="muted-note">占領地維持費</div>
+          <div
+            style={{ fontSize: '14px', fontWeight: 600, color: '#fca5a5' }}
+            title={`-${settlementUpkeep.toLocaleString()} ${pointUnit}`}
+          >
+            -{formatPointsShort(settlementUpkeep)}
+            {pointUnit}
+          </div>
+        </div>
+        <div>
+          <div class="muted-note">保護国移転</div>
+          <div
+            style={{ fontSize: '14px', fontWeight: 600 }}
+            title={`${settlementTributeDelta > 0 ? '+' : ''}${settlementTributeDelta.toLocaleString()} ${pointUnit}`}
+          >
+            {formatPointsSigned(settlementTributeDelta)}
+            {pointUnit}
+          </div>
+        </div>
+        <div>
+          <div class="muted-note">純増減</div>
+          <div
+            style={{
+              fontSize: '14px',
+              fontWeight: 700,
+              color: settlementNet < 0 ? '#fca5a5' : settlementNet > 0 ? '#86efac' : undefined,
+            }}
+            title={`${settlementNet > 0 ? '+' : ''}${settlementNet.toLocaleString()} ${pointUnit}`}
+          >
+            {formatPointsSigned(settlementNet)}
+            {pointUnit}
           </div>
         </div>
       </div>
 
       {!canManage && (
         <p class="muted-note" style={{ marginBottom: '10px' }}>
-          ※ 全メンバーAP配布・ポイント送金・要求・要求への応答は勢力主および副主のみ実行できます。
+          ※ 全メンバーAP満杯・ポイント送金・要求・要求への応答は勢力主および副主のみ実行できます。
         </p>
       )}
 
-      <div class="section-title">全メンバーへ AP 配布</div>
-      <form
-        onSubmit={handleGrantAp}
+      <div class="section-title">全メンバーAP満杯</div>
+      <div
         style={{
           padding: '10px 12px',
           borderRadius: '8px',
@@ -290,49 +399,81 @@ export function FactionPointsPanel({
         }}
       >
         <div class="muted-note" style={{ marginBottom: '6px' }}>
-          レート: 1人あたり 1 AP = {pointApGrantCostPerMemberAp.toLocaleString()}
-          {pointUnit} ／ 1回上限: {pointApGrantMaxAp.toLocaleString()} AP ／ クールダウン:{' '}
-          {pointApGrantCooldownTicks} Tick
+          消費ポイント:{' '}
+          <strong title={`${refillCost.toLocaleString()} ${pointUnit}`}>
+            {formatPointsShort(refillCost)}
+            {pointUnit}
+          </strong>
+          （固定額 / {memberCount}人全員を上限APまで回復） ／ クールダウン: {cooldownConfig} Tick
         </div>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <span>配布 AP</span>
-            <input
-              type="number"
-              class="input"
-              aria-label="配布 AP"
-              min={1}
-              max={pointApGrantMaxAp}
-              step={1}
-              style={{ width: '90px', padding: '4px 8px', fontSize: '12.5px' }}
-              disabled={!canManage || isPhaseLocked || busy}
-              value={apAmountInput}
-              onInput={(e) => setApAmountInput((e.target as HTMLInputElement).value)}
-            />
-          </label>
-          <span class="muted-note">
-            必要ポイント:{' '}
-            <strong style={{ color: points < grantTotalCost ? '#fca5a5' : undefined }}>
-              {apAmountValid ? `${grantTotalCost.toLocaleString()}${pointUnit}` : '-'}
-            </strong>
-            （{memberCount}人分）
-          </span>
-          <button type="submit" class="btn btn-sm btn-primary" disabled={!canGrant}>
-            全員に配布
+          <button
+            type="button"
+            class="btn btn-sm btn-primary"
+            disabled={!canRefillAll}
+            onClick={() => setConfirmRefillOpen(true)}
+          >
+            全メンバーAP満杯
           </button>
         </div>
+        {confirmRefillOpen && canRefillAll && (
+          <div
+            role="region"
+            aria-label="全メンバーAP満杯の確認"
+            style={{
+              marginTop: '8px',
+              padding: '8px 10px',
+              borderRadius: '8px',
+              background: 'rgba(30, 58, 138, 0.25)',
+              border: '1px solid rgba(96, 165, 250, 0.45)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '6px',
+            }}
+          >
+            <div>
+              <strong>
+                {formatPointsShort(refillCost)}
+                {pointUnit}
+              </strong>{' '}
+              を消費して全メンバー（{memberCount}人）のAPを満杯にしますか？
+            </div>
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                class="btn btn-sm btn-primary"
+                disabled={!canRefillAll}
+                onClick={handleConfirmRefillAll}
+              >
+                実行する
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={busy}
+                onClick={() => setConfirmRefillOpen(false)}
+              >
+                キャンセル
+              </button>
+            </div>
+          </div>
+        )}
         {cooldown > 0 && (
           <div class="muted-note" style={{ marginTop: '4px', color: '#fcd34d' }}>
             クールダウン中のため、あと {cooldown} Tick 実行できません。
           </div>
         )}
-        {cooldown <= 0 && apAmountValid && points < grantTotalCost && (
+        {cooldown <= 0 && points < refillCost && (
           <div class="muted-note" style={{ marginTop: '4px', color: '#fca5a5' }}>
-            ポイントが {(grantTotalCost - points).toLocaleString()}
-            {pointUnit} 不足しています。
+            ポイントが{' '}
+            <span title={`${(refillCost - points).toLocaleString()} ${pointUnit}`}>
+              {formatPointsShort(refillCost - points)}
+              {pointUnit}
+            </span>{' '}
+            不足しています。
           </div>
         )}
-      </form>
+      </div>
 
       <div class="section-title">他勢力への送金・要求</div>
       {otherFactions.length === 0 ? (
@@ -435,8 +576,8 @@ export function FactionPointsPanel({
                     />
                   )}
                   <strong>{p.to_faction_name}</strong> から{' '}
-                  <strong>
-                    {p.amount.toLocaleString()}
+                  <strong title={`${p.amount.toLocaleString()} ${pointUnit}`}>
+                    {formatPointsShort(p.amount)}
                     {pointUnit}
                   </strong>{' '}
                   の支払い要求
@@ -455,7 +596,7 @@ export function FactionPointsPanel({
                       onClick={() =>
                         void runAction(
                           () => api.respondPointProposal(p.id, true, actor),
-                          `「${p.to_faction_name}」へ ${p.amount.toLocaleString()}${pointUnit} を支払いました`
+                          `「${p.to_faction_name}」へ ${formatPointsShort(p.amount)}${pointUnit} を支払いました`
                         )
                       }
                     >
@@ -512,8 +653,8 @@ export function FactionPointsPanel({
                     />
                   )}
                   <strong>{p.from_faction_name}</strong> へ{' '}
-                  <strong>
-                    {p.amount.toLocaleString()}
+                  <strong title={`${p.amount.toLocaleString()} ${pointUnit}`}>
+                    {formatPointsShort(p.amount)}
                     {pointUnit}
                   </strong>{' '}
                   を要求中

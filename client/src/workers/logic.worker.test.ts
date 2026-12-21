@@ -131,6 +131,11 @@ describe('logic.worker inspectCell', () => {
   it('飛び地判定・中核距離ペナルティ・重ね塗り上限を正しく計算する', async () => {
     const size = 16;
     const raw = new Uint8Array(size * size * CELL_BYTES);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        setBoardCell(raw, size, x, y, { terrain: 1, factionId: 0 });
+      }
+    }
     setBoardCell(raw, size, 2, 2, {
       terrain: 1,
       factionId: 1,
@@ -147,7 +152,7 @@ describe('logic.worker inspectCell', () => {
 
     const { inspect } = await setupLogicWorker(size, raw);
 
-    // 離れた空き地 (8,2): 飛び地かつ中核距離ペナルティが加算される
+    // 離れた内陸の空き地 (8,2): 隣接も海上補給もないため不可
     const enclave = inspect({
       x: 8,
       y: 2,
@@ -158,11 +163,9 @@ describe('logic.worker inspectCell', () => {
         core_distance_rate: 1,
       },
     });
-    expect(enclave.canExecute).toBe(true);
+    expect(enclave.canExecute).toBe(false);
     expect(enclave.isEnclave).toBe(true);
-    expect(enclave.coreDistance).toBe(6);
-    expect(enclave.coreDistanceAddedAp).toBeGreaterThan(0);
-    expect(enclave.costAp).toBe(5 + enclave.coreDistanceAddedAp);
+    expect(enclave.blockedReason).toContain('海上補給');
 
     // 自勢力重ね塗り: 上限未満は許可、上限到達時は拒否
     const reinforceOk = inspect({
@@ -183,6 +186,30 @@ describe('logic.worker inspectCell', () => {
     });
     expect(reinforceBlocked.canExecute).toBe(false);
     expect(reinforceBlocked.blockedReason).toContain('最大3層');
+  });
+
+  it('海を隔てた空き地沿岸は自勢力の中核連結港がある場合のみ許可される', async () => {
+    const seaSize = 12;
+    const seaRaw = new Uint8Array(seaSize * seaSize * CELL_BYTES);
+    for (let y = 0; y < seaSize; y++) {
+      for (let x = 0; x < seaSize; x++) {
+        setBoardCell(seaRaw, seaSize, x, y, { terrain: y === 4 ? 0 : 1, factionId: 0 });
+      }
+    }
+    setBoardCell(seaRaw, seaSize, 2, 3, { terrain: 1, factionId: 1, isCore: false, layers: 1 });
+    const isolated = (await setupLogicWorker(seaSize, seaRaw)).inspect({ x: 6, y: 5, myFactionId: 1 });
+    expect(isolated.canExecute).toBe(false);
+    expect(isolated.blockedReason).toContain('海上補給');
+
+    setBoardCell(seaRaw, seaSize, 2, 2, { terrain: 1, factionId: 1, isCore: true, layers: 1 });
+    const supplied = (await setupLogicWorker(seaSize, seaRaw)).inspect({
+      x: 6,
+      y: 5,
+      myFactionId: 1,
+      costConfig: { claim_cost: 5, core_distance_threshold: 2, core_distance_rate: 1 },
+    });
+    expect(supplied.canExecute).toBe(true);
+    expect(supplied.isEnclave).toBe(true);
   });
 
   it('敵領土攻撃時の保護・停戦・開戦権限・戦争中コストを正しく判定する', async () => {

@@ -25,7 +25,8 @@ import {
 } from '../shared/protocol';
 import type { TimelapseSeasonControls } from './TimelapseBar';
 import type { TimelapseControls, TimelapseSeekbarEventMarker } from '../shared/timelapse';
-import { AutoPaintEditorBar, CeasefirePreviewBar, CessionEditorBar, CessionPreviewBar, MultiSelectBar, TimelapseBar } from './lazyControls';
+import { AbandonEditorBar, AutoPaintEditorBar, CeasefirePreviewBar, CessionEditorBar, CessionPreviewBar, MultiSelectBar, TimelapseBar } from './lazyControls';
+import type { AbandonEditTool } from './hooks/useAbandonController';
 import { HoverInspectorPanel } from './HudSubcomponents';
 import type { MultiSelectProgressState } from './MultiSelectControls';
 import { ToolPanel } from './ToolPanel';
@@ -152,6 +153,20 @@ export interface BottomHudHostProps {
     onCancel: () => void;
     onBackToFaction: () => void;
     onClose: () => void;
+  };
+  // 占領地放棄モード
+  abandon?: {
+    active: boolean;
+    tool: AbandonEditTool;
+    spacePanning: boolean;
+    selectedCount: number;
+    spanCount: number;
+    busy: boolean;
+    onChangeTool: (tool: AbandonEditTool) => void;
+    onClear: () => void;
+    onBackToFaction: () => void;
+    onExit: () => void;
+    onPreviewClick: () => void;
   };
   // 複数選択モード
   multiSelect: {
@@ -401,6 +416,26 @@ export function BottomHudHost(props: BottomHudHostProps) {
         onCancel={cf.onCancel}
         onBackToFaction={cf.onBackToFaction}
         onClose={cf.onClose}
+      />
+    );
+  }
+
+  if (props.abandon?.active && props.myFaction) {
+    const ab = props.abandon;
+    return (
+      <AbandonEditorBar
+        tool={ab.tool}
+        spacePanning={ab.spacePanning}
+        selectedCount={ab.selectedCount}
+        spanCount={ab.spanCount}
+        busy={ab.busy}
+        onChangeTool={ab.onChangeTool}
+        onClear={ab.onClear}
+        onBackToFaction={ab.onBackToFaction}
+        onExit={ab.onExit}
+        onPreviewClick={ab.onPreviewClick}
+        onZoomIn={props.onZoomIn}
+        onZoomOut={props.onZoomOut}
       />
     );
   }

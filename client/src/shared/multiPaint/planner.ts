@@ -9,6 +9,7 @@ import {
   getCellAdjacentSeaRegions,
   getCellEncirclementTicks,
   getFactionCoastalCellsBySea,
+  hasOwnCoreConnectedSeaSupply,
   isCellEncircled,
 } from '../encirclement';
 import {
@@ -274,14 +275,18 @@ export function planMultiSelectExecution(
       const off = c.key * CELL_BYTES;
       const terrain = rawCells[off] & 0x01;
       const factionId = rawCells[off + 4] | (rawCells[off + 5] << 8);
+      const isCoreCell = (rawCells[off + 3] & 0x01) !== 0;
       if (terrain === 0) {
         skipped.push({ x: c.x, y: c.y, key: c.key, reason: '海域' });
       } else if (factionId !== params.myFactionId) {
         skipped.push({ x: c.x, y: c.y, key: c.key, reason: '自勢力のマスのみ開発可能です' });
-      } else if (maxDevelopment <= 0) {
+      } else if (!isCoreCell) {
+        skipped.push({ x: c.x, y: c.y, key: c.key, reason: '中核マスのみ開発できます' });
+      } else if (maxDevelopment <= 1) {
         skipped.push({ x: c.x, y: c.y, key: c.key, reason: '現在マス開発は無効になっています' });
       } else {
-        const curDev = devCells && c.key < devCells.length ? devCells[c.key] : 0;
+        const rawCurDev = devCells && c.key < devCells.length ? devCells[c.key] : 1;
+        const curDev = Math.max(1, rawCurDev);
         const goalDev = effectiveTargetLayers ?? Math.min(maxDevelopment, curDev + 1);
         if (curDev >= maxDevelopment) {
           alreadySatisfied.push({ x: c.x, y: c.y, key: c.key, layers: curDev });
@@ -370,6 +375,8 @@ export function planMultiSelectExecution(
       : createEncirclementScanCache(boardWidth, boardHeight);
   const virtualCoastalCellsBySea = new Map<number, number[]>();
   let virtualCoastalVersion = 0;
+  const virtualCoreConnected = new Set<number>();
+  const virtualCorePortSeas = new Set<number>();
   const resolveNearestCoreDist =
     findNearestCoreDist ??
     ((x: number, y: number, fid: number) =>
@@ -685,11 +692,46 @@ export function planMultiSelectExecution(
     return res;
   };
 
+  const propagateVirtualCoreConnected = (startKey: number): void => {
+    if (virtualCoreConnected.has(startKey)) return;
+    const baseConnected = encScanCache.coreConnectedCellsByFaction.get(params.myFactionId);
+    if (baseConnected?.has(startKey)) return;
+    const queue: number[] = [startKey];
+    virtualCoreConnected.add(startKey);
+    let head = 0;
+    while (head < queue.length) {
+      const k = queue[head++];
+      const kx = k % boardWidth;
+      const ky = (k - kx) / boardWidth;
+      const seas = getCellAdjacentSeaRegions(rawCells, boardWidth, kx, ky, encScanCache, boardHeight);
+      for (let i = 0; i < seas.length; i++) {
+        virtualCorePortSeas.add(seas[i]);
+      }
+      const minY = Math.max(0, ky - 1);
+      const maxY = Math.min(boardHeight - 1, ky + 1);
+      const minX = Math.max(0, kx - 1);
+      const maxX = Math.min(boardWidth - 1, kx + 1);
+      for (let ny = minY; ny <= maxY; ny++) {
+        for (let nx = minX; nx <= maxX; nx++) {
+          if (nx === kx && ny === ky) continue;
+          const nk = cellKey(nx, ny, boardWidth);
+          if (virtualCoreConnected.has(nk) || baseConnected?.has(nk)) continue;
+          if (ownerAt(nk) !== params.myFactionId) continue;
+          virtualCoreConnected.add(nk);
+          queue.push(nk);
+        }
+      }
+    }
+  };
+
   const promoteVirtualCore = (x: number, y: number, key: number, owner: number): void => {
     if (!virtualCore.has(key)) {
       virtualCore.add(key);
       virtualCoreCoords.push({ x, y, owner });
-      if (owner === params.myFactionId) cachedHasExistingCore = true;
+      if (owner === params.myFactionId) {
+        cachedHasExistingCore = true;
+        propagateVirtualCoreConnected(key);
+      }
     }
   };
 
@@ -1018,6 +1060,31 @@ export function planMultiSelectExecution(
     if (corePrio > 0) {
       promoteVirtualCore(chosen.x, chosen.y, chosen.key, owner);
       if (corePrio === 1) remainingByOwner[owner] -= 1;
+    } else if (owner === params.myFactionId) {
+      // 既に中核連結している自勢力マスに隣接して取得した場合は発進港海域を更新する
+      const baseConnected = encScanCache.coreConnectedCellsByFaction.get(params.myFactionId);
+      const minY = Math.max(0, chosen.y - 1);
+      const maxY = Math.min(boardHeight - 1, chosen.y + 1);
+      const minX = Math.max(0, chosen.x - 1);
+      const maxX = Math.min(boardWidth - 1, chosen.x + 1);
+      let touchesCoreConnected = false;
+      for (let ny = minY; ny <= maxY && !touchesCoreConnected; ny++) {
+        for (let nx = minX; nx <= maxX; nx++) {
+          if (nx === chosen.x && ny === chosen.y) continue;
+          const nk = cellKey(nx, ny, boardWidth);
+          if (
+            virtualCoreConnected.has(nk) ||
+            baseConnected?.has(nk) ||
+            (isCoreCell(nk) && ownerAt(nk) === params.myFactionId)
+          ) {
+            touchesCoreConnected = true;
+            break;
+          }
+        }
+      }
+      if (touchesCoreConnected) {
+        propagateVirtualCoreConnected(chosen.key);
+      }
     }
     if (remainingByOwner[owner] > 0) {
       // 取得先ごとに非中核数を差分更新し、全領土が中核なら連結探索を省く。
@@ -1253,7 +1320,23 @@ export function planMultiSelectExecution(
         const candIdx = remainingClaimIndices[r];
         if (processed[candIdx]) continue;
         remainingClaimIndices[writePos++] = candIdx;
-        evaluateBridgehead(candIdx);
+        const c = candidates[candIdx];
+        const isOwnEmptyBoard = virtualOwnedCoords.length === 0 && getBaseNearestDist(c) < 0;
+        if (
+          isOwnEmptyBoard ||
+          hasOwnCoreConnectedSeaSupply(
+            rawCells,
+            boardWidth,
+            c.x,
+            c.y,
+            params.myFactionId,
+            encScanCache,
+            boardHeight,
+            virtualCorePortSeas
+          )
+        ) {
+          evaluateBridgehead(candIdx);
+        }
       }
       remainingClaimIndices.length = writePos;
       for (let i = 0; i < candCount; i++) {
@@ -1267,7 +1350,7 @@ export function planMultiSelectExecution(
         }
       }
       if (bestCandIdx < 0) {
-        // 残っている候補はすべて最後まで隣接・海越え沿岸のいずれでも到達できない他勢力マス
+        // 残っている候補はすべて最後まで隣接・海上補給のいずれでも到達できないマス
         for (let i = 0; i < candCount; i++) {
           if (processed[i]) continue;
           const unreached = candidates[i];
@@ -1275,9 +1358,12 @@ export function planMultiSelectExecution(
             x: unreached.x,
             y: unreached.y,
             key: unreached.key,
-            reason: protectedIndices.has(unreached.targetFactionId)
-              ? `設立後保護期間中（残り ${params.protectedFactionTicks?.get(unreached.targetFactionId)} Tick）`
-              : ENEMY_REQUIRES_ADJACENCY_REASON,
+            reason:
+              unreached.kind === 'claim'
+                ? '自領に隣接または自勢力港からの海上補給が必要です'
+                : protectedIndices.has(unreached.targetFactionId)
+                  ? `設立後保護期間中（残り ${params.protectedFactionTicks?.get(unreached.targetFactionId)} Tick）`
+                  : ENEMY_REQUIRES_ADJACENCY_REASON,
           });
         }
         break;

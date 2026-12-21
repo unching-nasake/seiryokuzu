@@ -3,8 +3,6 @@ import {
   ActionMode,
   CostConfig,
   DEFAULT_DEV_AP_BASE_COST,
-  DEFAULT_DEV_AP_COST_INCREMENT,
-  DEFAULT_DEV_AP_COST_STEP,
   DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT,
   SeasonPhase,
 } from '../protocol';
@@ -40,8 +38,6 @@ export const DEFAULT_COST_CONFIG: CostConfig = {
   core_distance_rate: 1,
   encirclement_attack_discount_pct: DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT,
   dev_ap_base_cost: DEFAULT_DEV_AP_BASE_COST,
-  dev_ap_cost_step: DEFAULT_DEV_AP_COST_STEP,
-  dev_ap_cost_increment: DEFAULT_DEV_AP_COST_INCREMENT,
 };
 
 export interface MultiSelectCell {

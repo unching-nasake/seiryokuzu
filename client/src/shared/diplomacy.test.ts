@@ -673,13 +673,13 @@ describe('protectorate diplomacy helpers', () => {
     expect(supProt.allies[4]).toEqual([1]);
   });
 
-  it('computeProtectorateApImpact が保護国の上納減少と宗主国の均等分配見込みを算出する', () => {
+  it('computeProtectorateApImpact は AP 上納廃止に伴い delta 0 を返し保護国移転率を保持する', () => {
     const diplomacy = {
       protectorates: [
         { id: 1, suzerain_faction_id: 1, protectorate_faction_id: 2, created_at: '' },
         { id: 2, suzerain_faction_id: 1, protectorate_faction_id: 3, created_at: '' },
       ],
-      protectorate_ap_tribute_pct: 30,
+      protectorate_point_tribute_pct: 50,
     };
     const factions = [
       { id: 1, member_count: 2 },
@@ -688,17 +688,17 @@ describe('protectorate diplomacy helpers', () => {
     ];
     expect(computeProtectorateApImpact(diplomacy, factions, 2, 100, 100)).toEqual({
       role: 'protectorate',
-      tributePct: 30,
+      tributePct: 50,
       suzerainId: 1,
-      minDelta: -30,
-      maxDelta: -30,
+      minDelta: 0,
+      maxDelta: 0,
     });
     expect(computeProtectorateApImpact(diplomacy, factions, 1, 100, 100)).toEqual({
       role: 'suzerain',
-      tributePct: 30,
+      tributePct: 50,
       protectorateIds: [2, 3],
-      minDelta: 45,
-      maxDelta: 45,
+      minDelta: 0,
+      maxDelta: 0,
     });
   });
 });

@@ -72,7 +72,7 @@ export function glossary(season: SeasonStatus): Term[] {
     },
     {
       category: '領土・中核', title: '飛び地', link: 'guide-territory-types',
-      text: `自領と上下左右・斜めのどの方向でも接していない領土です。直接塗っても初期中核にはなりません。${distanceEnabled ? '中核からの距離に応じて追加APがかかります。' : '現在は距離による追加APはありません。'}`,
+      text: `自領と上下左右・斜めのどの方向でも接していない領土です。空き地への飛び地塗りは自勢力の中核連結港と同じ海域に面する沿岸のみ許可されます（勢力設立の最初の1マス目は例外）。${distanceEnabled ? '中核からの距離に応じて追加APがかかります。' : '現在は距離による追加APはありません。'}`,
       rows: ['.CA..A'],
     },
     {
@@ -89,8 +89,8 @@ export function glossary(season: SeasonStatus): Term[] {
       rows: ['CP~~A'],
     },
     {
-      category: '海・包囲・戦闘', title: '包囲（包囲クラスタ）・海上補給線', link: 'guide-territory-siege',
-      text: `中核を含まない占領地のまとまりが、周囲の陸地をすべて交戦相手に塞がれ、自勢力や参戦同盟の発進港から海上補給も受けられない状態です。設定に応じて攻撃コストが割り引かれます。${rulesCfg?.encirclement_capture_ticks === 0 ? '現在は自動陥落しません。' : '包囲が一定期間続くと、最も多く隣接する敵勢力に陥落します。'}`,
+      category: '海・包囲・戦闘', title: '包囲（包囲クラスタ）・補給切れ・海上補給線', link: 'guide-territory-siege',
+      text: `中核を含まない占領地のまとまりが、自勢力や参戦同盟の発進港から補給を受けられない状態です。周囲の陸地がすべて交戦相手に塞がれていれば「包囲」（期限到達で敵に陥落）、そうでなければ「補給切れ」（期限到達で空き地化）となり、経過Tickは共有されます。`,
       rows: siege.closed,
     },
     {

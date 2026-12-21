@@ -26,7 +26,8 @@ import {
 import { SharedBoardBuffers } from '../shared/sab';
 import { buildDeclareWarScope, computeWarScopeVersion, warWarning } from '../shared/diplomacy';
 import { PendingWarAction } from './appHelpers';
-import { BatchWarConfirmModal, CessionConfirmModal } from './lazyControls';
+import { AbandonConfirmModal, BatchWarConfirmModal, CessionConfirmModal } from './lazyControls';
+import type { AbandonPreviewSummary } from '../shared/protocol';
 import type { FactionModalTab } from './FactionModal';
 import { CessionConfirmState } from './hooks/useCessionController';
 import type { AutoPaintSyncExpectation, RegistrationPolicyStatus } from './hooks/useMetadataSync';
@@ -146,6 +147,16 @@ export interface GameModalsHostProps {
   cessionConfirm: CessionConfirmState;
   setCessionConfirm: Dispatch<StateUpdater<CessionConfirmState>>;
   cessionBusy: boolean;
+  abandon?: {
+    confirmOpen: boolean;
+    preview: AbandonPreviewSummary | null;
+    previewChangedNotice: string | null;
+    busy: boolean;
+    onStartEdit: () => void;
+    onCancel: () => void;
+    onRePreview: () => void;
+    onConfirm: () => void;
+  };
   readCellOwnerAndTerrain: (
     x: number,
     y: number
@@ -343,6 +354,7 @@ export function GameModalsHost({
   cessionConfirm,
   setCessionConfirm,
   cessionBusy,
+  abandon,
   readCellOwnerAndTerrain,
   notifyInspectListeners,
   requestOverlayRedraw,
@@ -470,9 +482,10 @@ export function GameModalsHost({
             ceasefireGraceTicks={season.game_rules?.ceasefire_grace_ticks}
             ceasefireDurationTicks={season.game_rules?.ceasefire_duration_ticks}
             pointUnit={season.point_unit}
+            pointApRefillAllCost={season.game_rules?.point_ap_refill_all_cost}
             pointApGrantCooldownTicks={season.game_rules?.point_ap_grant_cooldown_ticks}
-            pointApGrantCostPerMemberAp={season.game_rules?.point_ap_grant_cost_per_member_ap}
-            pointApGrantMaxAp={season.game_rules?.point_ap_grant_max_ap}
+            pointSettlementIntervalTicks={season.game_rules?.point_settlement_interval_ticks}
+            nextPointSettlementInTicks={season.next_point_settlement_in_ticks}
             phase={season.phase}
             wsConnected={wsConnected}
             initialTab={factionInitialTab}
@@ -526,6 +539,7 @@ export function GameModalsHost({
             onRefresh={forceRefreshMetadata}
             onJoinRequestResolved={handleJoinRequestResolved}
             onStartCessionEdit={(dir) => startCessionEdit(dir)}
+            onStartAbandonEdit={abandon?.onStartEdit}
             onInspectCession={(proposalId) => void inspectCessionProposal(proposalId)}
             onCancelCessionPreview={cancelPendingCessionPreview}
             onRequestRespondCession={(proposal, accept) =>
@@ -665,6 +679,7 @@ export function GameModalsHost({
           seasonId={season.season_number ?? season.season_id}
           apiSeasonId={season.season_id}
           pointUnit={season.point_unit}
+          pointSettlementIntervalTicks={season.game_rules?.point_settlement_interval_ticks}
           onHighlightFaction={(fid) => {
             setPinnedFactionId(fid);
             focusFaction(fid);
@@ -947,6 +962,18 @@ export function GameModalsHost({
           />
         );
       })()}
+      {!timelapseMode && abandon?.confirmOpen && abandon.preview && (
+        <AbandonConfirmModal
+          preview={abandon.preview}
+          previewChangedNotice={abandon.previewChangedNotice}
+          pointUnit={season.point_unit}
+          settlementIntervalTicks={season.game_rules?.point_settlement_interval_ticks}
+          busy={abandon.busy}
+          onCancel={abandon.onCancel}
+          onRePreview={abandon.onRePreview}
+          onConfirm={abandon.onConfirm}
+        />
+      )}
       {!timelapseMode && cessionConfirm && (() => {
         if (cessionConfirm.kind === 'propose' && myFaction) {
           const targetFac = factionMap.get(cessionConfirm.targetFactionId);

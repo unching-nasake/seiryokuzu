@@ -435,7 +435,10 @@ describe('multiPaint', () => {
   it('離れた飛び地2x2クラスターは最短1マスのみ飛び地判定・残り3マス通常判定にする', () => {
     const size = 30;
     const buf = createLandBoard(size);
-    setCell(buf, size, 2, 2, { factionId: 1, layers: 1 });
+    setCell(buf, size, 2, 2, { factionId: 1, layers: 1, isCore: true });
+    // 自勢力中核 (2,2) と飛び地 (12,12) を同じ海域で結ぶ
+    for (let x = 2; x <= 11; x++) setCell(buf, size, x, 1, { land: false });
+    for (let y = 1; y <= 12; y++) setCell(buf, size, 11, y, { land: false });
 
     // (12,12)-(13,13) の 2x2 を遠い順から選択（チェビシェフ距離では (12,12) のみ 10、他 3 マスは 11）
     const plan = planMultiSelectExecution(
@@ -463,7 +466,8 @@ describe('multiPaint', () => {
   it('複数の飛び地クラスター間では最寄りの橋頭堡から順に選択される', () => {
     const size = 40;
     const buf = createLandBoard(size);
-    setCell(buf, size, 0, 0, { factionId: 1, layers: 1 });
+    setCell(buf, size, 0, 0, { factionId: 1, layers: 1, isCore: true });
+    for (let x = 0; x <= 20; x++) setCell(buf, size, x, 1, { land: false });
 
     // 飛び地A: (10,0), 飛び地B: (20,0)
     const plan = planMultiSelectExecution(
@@ -473,7 +477,7 @@ describe('multiPaint', () => {
         { x: 20, y: 0 },
         { x: 10, y: 0 },
       ],
-      baseParams(),
+      baseParams({ costConfig: { ...DEFAULT_COST_CONFIG, core_distance_rate: 0 } }),
       (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
     );
 
@@ -800,14 +804,12 @@ describe('multiPaint', () => {
     expect(isFatalBatchErrorMessage('最大10層に到達しています')).toBe(false);
   });
 
-  it('非戦争勢力マス経由の空き地がある場合に withoutWar で飛び地再計画される', () => {
+  it('非戦争勢力マス経由の内陸空き地は withoutWar で海上補給がなく除外される', () => {
     const size = 20;
     const buf = createLandBoard(size);
     setCell(buf, size, 2, 5, { factionId: 1, layers: 1 });
     setCell(buf, size, 3, 5, { factionId: 2, layers: 1 }); // 非戦争勢力 (1 AP)
 
-    // (3,5) 非戦争勢力 -> (4,5) 空き地。通常計画では (4,5) は隣接連鎖になるが、
-    // 非戦争勢力を除くと (4,5) は飛び地 (isEnclave: true) になる
     const plan = planMultiSelectExecution(
       buf,
       size,
@@ -825,22 +827,16 @@ describe('multiPaint', () => {
     expect(plan.insufficientAp).toBe(false);
 
     expect(plan.withoutWar).toBeDefined();
-    expect(plan.withoutWar?.executable).toHaveLength(1);
-    expect(plan.withoutWar?.executable[0]).toMatchObject({
-      x: 4,
-      y: 5,
-      isEnclave: true,
-      costAp: 1,
-    });
-    expect(plan.withoutWar?.enclaveCount).toBe(1);
-    expect(plan.withoutWar?.totalCostAp).toBe(1);
-    expect(plan.withoutWar?.insufficientAp).toBe(false);
+    expect(plan.withoutWar?.executable).toHaveLength(0);
+    expect(plan.withoutWar?.blockedCount).toBe(1);
+    expect(plan.withoutWar?.totalCostAp).toBe(0);
   });
 
   it('飛び地クラスタに空き地と高コスト敵中核が混在する場合は低コスト側を橋頭堡に選ぶ', () => {
     const size = 30;
     const buf = createLandBoard(size);
-    setCell(buf, size, 2, 2, { factionId: 1, layers: 1 });
+    setCell(buf, size, 2, 2, { factionId: 1, layers: 1, isCore: true });
+    for (let x = 2; x <= 13; x++) setCell(buf, size, x, 1, { land: false });
     setCell(buf, size, 12, 2, { factionId: 2, layers: 5, isCore: true }); // baseCost=8
     // (13,2) は空き地: 1 AP。その後 (12,2) は隣接8 AP -> 合計9 AP
 
@@ -910,7 +906,7 @@ describe('multiPaint', () => {
     expect(collectRectRemoveCells(-5, -5, -1, -1, 1000, fullMap)).toEqual([]);
   });
 
-  it('塗るモードでマス個別 colorId を隣接リオーダーおよび withoutWar 再計画を通して保持する', () => {
+  it('塗るモードでマス個別 colorId を隣接リオーダーを通して保持し、非戦争時の内陸空き地は除外される', () => {
     const size = 20;
     const buf = createLandBoard(size);
     setCell(buf, size, 2, 5, { factionId: 1, layers: 1 });
@@ -934,10 +930,8 @@ describe('multiPaint', () => {
       [4, 5, null],
       [5, 5, 21],
     ]);
-    expect(plan.withoutWar?.executable.map((e) => [e.x, e.y, e.colorId])).toEqual([
-      [4, 5, null],
-      [5, 5, 21],
-    ]);
+    expect(plan.withoutWar?.executable).toEqual([]);
+    expect(plan.withoutWar?.blockedCount).toBe(2);
   });
 
   it('canRecolor=false 時はカスタム色指定マスのみ除外し、勢力色マスは実行可能にする', () => {
@@ -1162,6 +1156,9 @@ describe('multiPaint', () => {
     const buf = createLandBoard(size);
     // (10, 10) を中核、(11..=54, 10) を非中核自勢力領土とする
     setCell(buf, size, 10, 10, { factionId: 1, layers: 1, isCore: true });
+    for (let x = 10; x <= 75; x++) {
+      setCell(buf, size, x, 9, { land: false });
+    }
     for (let x = 11; x <= 54; x++) {
       setCell(buf, size, x, 10, { factionId: 1, layers: 1, isCore: false });
     }
@@ -1302,6 +1299,9 @@ describe('multiPaint', () => {
     // (5,5)=自中核, (6,5)=敵通常マス
     setCell(buf2, size, 5, 5, { factionId: 1, layers: 1, isCore: true });
     setCell(buf2, size, 6, 5, { factionId: 2, layers: 1, isCore: false });
+    for (let x = 5; x <= 35; x++) setCell(buf2, size, x, 4, { land: false });
+    for (let y = 4; y <= 7; y++) setCell(buf2, size, 4, y, { land: false });
+    for (let x = 4; x <= 35; x++) setCell(buf2, size, x, 7, { land: false });
     const selected: MultiSelectCell[] = [
       { x: 6, y: 5 },
       { x: 7, y: 5 },
@@ -1342,6 +1342,7 @@ describe('multiPaint', () => {
     const buf = createLandBoard(size);
     // (5,5)=自中核, (7,5),(8,5),(9,5)=既存の飛び地非中核マス
     setCell(buf, size, 5, 5, { factionId: 1, layers: 1, isCore: true });
+    for (let x = 5; x <= 35; x++) setCell(buf, size, x, 4, { land: false });
     setCell(buf, size, 7, 5, { factionId: 1, layers: 1, isCore: false });
     setCell(buf, size, 8, 5, { factionId: 1, layers: 1, isCore: false });
     setCell(buf, size, 9, 5, { factionId: 1, layers: 1, isCore: false });
@@ -1376,6 +1377,7 @@ describe('multiPaint', () => {
     setCell(buf, size, 5, 5, { factionId: 1, layers: 1, isCore: true });
     setCell(buf, size, 7, 5, { factionId: 1, layers: 1, isCore: true });
     setCell(buf, size, 8, 5, { factionId: 1, layers: 1 });
+    for (let x = 5; x <= 23; x++) setCell(buf, size, x, 4, { land: false });
     const plan = planMultiSelectExecution(
       buf,
       size,
@@ -1432,7 +1434,11 @@ describe('multiPaint', () => {
     expect(enemyOnlyPlan.skipped).toHaveLength(1);
     expect(enemyOnlyPlan.skipped[0].reason).toBe(ENEMY_REQUIRES_ADJACENCY_REASON);
 
-    // 2. 隣接する空き地 (13,2) も一緒に選択すれば、(13,2) を飛び地橋頭堡として先に塗り、(12,2) を連鎖奪取できる
+    // 2. 自勢力中核港と同一海域で繋がる隣接空き地 (13,2) も一緒に選択すれば、(13,2) を橋頭堡として先に塗り、(12,2) を連鎖奪取できる
+    //    ((12,2) 自体は海に面さないため非隣接の敵マス単独では奪取不可のまま)
+    for (let x = 2; x <= 11; x++) setCell(buf, size, x, 1, { land: false });
+    for (let x = 11; x <= 13; x++) setCell(buf, size, x, 0, { land: false });
+    setCell(buf, size, 13, 1, { land: false });
     const bridgedPlan = planMultiSelectExecution(
       buf,
       size,
@@ -1759,7 +1765,7 @@ describe('multiPaint', () => {
     });
   });
 
-  it('領土0勢力が離れた2箇所の空き地を選択したとき1マス目は非飛び地・2マス目は飛び地として見積もられる', () => {
+  it('領土0勢力が離れた2箇所の空き地を選択したとき1マス目は設立例外で実行され、2マス目の内陸飛び地は除外される', () => {
     const size = 20;
     const buf = createLandBoard(size);
     const plan = planMultiSelectExecution(
@@ -1773,17 +1779,21 @@ describe('multiPaint', () => {
       (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
     );
 
-    expect(plan.executable).toHaveLength(2);
+    expect(plan.executable).toHaveLength(1);
     expect(plan.executable[0]).toMatchObject({ x: 2, y: 2, isEnclave: false, costAp: 1 });
-    expect(plan.executable[1]).toMatchObject({ x: 12, y: 2, isEnclave: true, costAp: 1 });
-    expect(plan.enclaveCount).toBe(1);
-    expect(plan.totalCostAp).toBe(2);
+    expect(plan.skipped).toHaveLength(1);
+    expect(plan.skipped[0]).toMatchObject({ x: 12, y: 2 });
+    expect(plan.skipped[0].reason).toContain('海上補給');
+    expect(plan.enclaveCount).toBe(0);
+    expect(plan.totalCostAp).toBe(1);
   });
 
   it('橋頭堡の同率コストタイブレークがチェビシェフ距離で決まる', () => {
     const size = 30;
     const buf = createLandBoard(size);
     setCell(buf, size, 0, 0, { factionId: 1, layers: 1, isCore: true });
+    for (let x = 0; x <= 9; x++) setCell(buf, size, x, 1, { land: false });
+    for (let y = 1; y <= 8; y++) setCell(buf, size, 9, y, { land: false });
 
     // (9,0): マンハッタン距離 9 / チェビシェフ距離 9
     // (8,8): マンハッタン距離 16 / チェビシェフ距離 8
@@ -2065,9 +2075,10 @@ describe('multiPaint', () => {
     expect(plan.totalActionCount).toBe(6);
     expect(plan.counts).toEqual({ claim: 1, reinforce: 4, capture: 1, recolor: 0 });
     expect(plan.warTargets).toEqual([{ factionId: 2, cellCount: 1, totalCostAp: 4 }]);
-    expect(plan.withoutWar?.totalCostAp).toBe(3);
-    expect(plan.withoutWar?.totalActionCount).toBe(3);
-    expect(plan.withoutWar?.counts).toEqual({ claim: 1, reinforce: 2, capture: 0, recolor: 0 });
+    expect(plan.withoutWar?.totalCostAp).toBe(0);
+    expect(plan.withoutWar?.totalActionCount).toBe(0);
+    expect(plan.withoutWar?.counts).toEqual({ claim: 0, reinforce: 0, capture: 0, recolor: 0 });
+    expect(plan.withoutWar?.blockedCount).toBe(1);
   });
 
   it('targetLayers=1 では自勢力マスをすべてスルーして空き地のみ塗り、上限超過値は maxLayers にクランプされる', () => {
@@ -2248,7 +2259,7 @@ describe('multiPaint', () => {
     ).toMatchObject({ action: 'skip', removeSelection: false });
   });
 
-  it('core_distance_rate === 0 かつ領土あり・中核0のとき空き地1マス目と隣接2マス目を仮想中核化する', () => {
+  it('core_distance_rate === 0 かつ領土あり・中核0のとき離れた内陸空き地は海上補給なしで除外される', () => {
     const size = 30;
     const buf = createLandBoard(size);
     // 自勢力は非中核領土のみ保有（中核0状態）
@@ -2269,15 +2280,17 @@ describe('multiPaint', () => {
       () => -1
     );
 
-    expect(plan.executable).toHaveLength(2);
-    expect(plan.executable[0].expectedNewCoreCoords).toEqual([{ x: 10, y: 10 }]);
-    expect(plan.executable[1].expectedNewCoreCoords).toEqual([{ x: 11, y: 10 }]);
+    expect(plan.executable).toHaveLength(0);
+    expect(plan.skipped).toHaveLength(2);
+    expect(plan.skipped[0].reason).toContain('海上補給');
   });
 
   it('飛び地の橋頭堡選択では同コストの通常空き地より自勢力の旧中核復活マスを優先して連鎖中核化する', () => {
     const size = 30;
     const buf = createLandBoard(size);
     setCell(buf, size, 2, 2, { factionId: 1, layers: 1, isCore: true });
+    for (let y = 2; y <= 11; y++) setCell(buf, size, 1, y, { land: false });
+    for (let x = 1; x <= 16; x++) setCell(buf, size, x, 11, { land: false });
     // 飛び地に通常空き地 (15,10) と、それに隣接する自勢力旧中核跡 (16,10) を用意
     setCell(buf, size, 16, 10, { factionId: 0, oldCoreFaction: 1, oldCoreTtl: 5 });
 
@@ -3022,6 +3035,8 @@ describe('multiPaint', () => {
     const size = 30;
     const buf = createLandBoard(size);
     setCell(buf, size, 0, 10, { factionId: 1, layers: 1, isCore: true });
+    for (let y = 4; y <= 9; y++) setCell(buf, size, 0, y, { land: false });
+    for (let x = 0; x <= 19; x++) setCell(buf, size, x, 4, { land: false });
     setCell(buf, size, 1, 5, { factionId: 1, layers: 1, oldCoreFaction: 2, oldCoreTtl: 5 });
     setCell(buf, size, 2, 5, { factionId: 2, layers: 1, isCore: true });
     setCell(buf, size, 3, 5, { oldCoreFaction: 1, oldCoreTtl: 5 });
@@ -3525,15 +3540,15 @@ describe('multiPaint', () => {
     expect(step2Already.costAp).toBeLessThan(5);
   });
 
-  it('mode=2 (開発) で段階ステップAP計算・目標到達済み判定・展開ステップ・ライブ評価が正しく動作する', () => {
+  it('mode=2 (開発) で線形AP計算・目標到達済み判定・展開ステップ・ライブ評価が正しく動作する', () => {
     const size = 6;
     const buf = createLandBoard(size);
     const devCells = new Uint8Array(size * size);
-    // (1,1) 自勢力 dev=9, (2,1) 自勢力 dev=11, (3,1) 敵勢力, (4,1) 海
-    setCell(buf, size, 1, 1, { factionId: 1, layers: 1 });
-    devCells[1 * size + 1] = 9;
-    setCell(buf, size, 2, 1, { factionId: 1, layers: 1 });
-    devCells[1 * size + 2] = 11;
+    // (1,1) 自勢力中核 dev=2, (2,1) 自勢力中核 dev=4, (3,1) 敵勢力, (4,1) 海
+    setCell(buf, size, 1, 1, { factionId: 1, layers: 1, isCore: true });
+    devCells[1 * size + 1] = 2;
+    setCell(buf, size, 2, 1, { factionId: 1, layers: 1, isCore: true });
+    devCells[1 * size + 2] = 4;
     setCell(buf, size, 3, 1, { factionId: 2, layers: 1 });
     setCell(buf, size, 4, 1, { land: false });
 
@@ -3554,45 +3569,45 @@ describe('multiPaint', () => {
         canDeclareWar: true,
         canRecolor: true,
         phase: 'active',
-        maxDevelopment: 100,
+        maxDevelopment: 5,
         devCells,
-        targetLayers: 11,
-        availableAp: 10,
+        targetLayers: 4,
+        availableAp: 1000,
       },
       () => 0
     );
     expect(plan.executable.length).toBe(1);
     expect(plan.executable[0].x).toBe(1);
     expect(plan.executable[0].kind).toBe('develop');
-    // 9 -> 10 (1 AP) + 10 -> 11 (2 AP) = 3 AP
-    expect(plan.totalCostAp).toBe(3);
+    // 2 -> 3 (200 AP) + 3 -> 4 (300 AP) = 500 AP
+    expect(plan.totalCostAp).toBe(500);
     expect(plan.totalActionCount).toBe(2);
     expect(plan.alreadySatisfied?.length).toBe(1);
     expect(plan.skipped.length).toBe(2);
 
-    const steps = buildMultiSelectExecutionSteps(plan.executable, 11);
+    const steps = buildMultiSelectExecutionSteps(plan.executable, 4);
     expect(steps.map((s) => [s.stepTargetLayer, s.stepCostAp])).toEqual([
-      [10, 1],
-      [11, 2],
+      [3, 200],
+      [4, 300],
     ]);
 
     const dSend = evaluateLiveBatchStep(
       plan.executable[0],
-      { terrain: 1, colorId: 1, layers: 1, isCore: false, factionId: 1, adjacent: true },
+      { terrain: 1, colorId: 1, layers: 1, isCore: true, factionId: 1, adjacent: true },
       {
         mode: 2,
         recolorTargetColorId: 0,
         myFactionId: 1,
         maxLayers: 100,
-        maxDevelopment: 100,
-        liveDev: 9,
-        targetLayers: 11,
+        maxDevelopment: 5,
+        liveDev: 2,
+        targetLayers: 4,
         warFactionIds: new Set(),
         approvedWarFactionIds: new Set(),
         hasPendingBatchAdjacent: false,
       }
     );
-    expect(dSend).toEqual({ action: 'send', confirmWar: false, expectedCostAp: 1 });
+    expect(dSend).toEqual({ action: 'send', confirmWar: false, expectedCostAp: 200 });
   });
 
   it('一括開発の +1 モードは確認時の実開発度から目標を固定し塗り層と混同しない', () => {
@@ -3603,10 +3618,10 @@ describe('multiPaint', () => {
       kind: 'develop' as const,
       isEnclave: false,
       targetFactionId: 1,
-      startLayers: 10,
-      costAp: 2,
-      firstStepCostAp: 2,
-      baseCostAp: 2,
+      startLayers: 3,
+      costAp: 300,
+      firstStepCostAp: 300,
+      baseCostAp: 300,
       coreDistance: 0,
       coreDistanceAddedAp: 0,
       colorId: null,
@@ -3615,20 +3630,20 @@ describe('multiPaint', () => {
     };
     const steps = buildMultiSelectExecutionSteps([devItem], null);
     expect(steps).toHaveLength(1);
-    expect(steps[0].stepTargetLayer).toBe(11);
-    expect(steps[0].finalTargetLayer).toBe(11);
+    expect(steps[0].stepTargetLayer).toBe(4);
+    expect(steps[0].finalTargetLayer).toBe(4);
 
-    // 塗り1層だが他人の先行開発で開発度11に到達済みなら目標11に対してスキップ・解除
+    // 塗り1層だが他人の先行開発で開発度4に到達済みなら目標4に対してスキップ・解除
     const dAlready = evaluateLiveBatchStep(
       devItem,
-      { terrain: 1, colorId: 1, layers: 1, isCore: false, factionId: 1, adjacent: true },
+      { terrain: 1, colorId: 1, layers: 1, isCore: true, factionId: 1, adjacent: true },
       {
         mode: 2,
         recolorTargetColorId: 0,
         myFactionId: 1,
         maxLayers: 100,
-        maxDevelopment: 100,
-        liveDev: 11,
+        maxDevelopment: 5,
+        liveDev: 4,
         targetLayers: steps[0].finalTargetLayer,
         warFactionIds: new Set(),
         approvedWarFactionIds: new Set(),
@@ -3638,15 +3653,15 @@ describe('multiPaint', () => {
     expect(dAlready).toEqual({
       action: 'skip',
       removeSelection: true,
-      reason: '目標開発度11に到達済みです',
+      reason: '目標開発度4に到達済みです',
     });
 
-    // 0→3 の展開で全ステップが目標 3 を保持する
-    const steps0to3 = buildMultiSelectExecutionSteps([{ ...devItem, startLayers: 0, costAp: 3, firstStepCostAp: 1 }], 3);
-    expect(steps0to3.map((s) => [s.stepTargetLayer, s.finalTargetLayer, s.stepCostAp])).toEqual([
-      [1, 3, 1],
-      [2, 3, 1],
-      [3, 3, 1],
+    // 1→4 の展開で全ステップが目標 4 を保持する
+    const steps1to4 = buildMultiSelectExecutionSteps([{ ...devItem, startLayers: 1, costAp: 600, firstStepCostAp: 100 }], 4);
+    expect(steps1to4.map((s) => [s.stepTargetLayer, s.finalTargetLayer, s.stepCostAp])).toEqual([
+      [2, 4, 100],
+      [3, 4, 200],
+      [4, 4, 300],
     ]);
   });
 });

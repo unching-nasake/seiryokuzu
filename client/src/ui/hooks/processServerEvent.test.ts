@@ -2755,7 +2755,7 @@ describe('processServerEvent', () => {
       encirclement_capture_ticks: 3,
       alliance_max_members: 5,
       alliance_rejoin_cooldown_ticks: 10,
-      protectorate_ap_tribute_pct: 30,
+      protectorate_point_tribute_pct: 50,
       protectorate_max_subjects: 0,
       protectorate_suzerain_rank_limit: 5,
       protectorate_rejoin_cooldown_ticks: 6,
@@ -2770,7 +2770,7 @@ describe('processServerEvent', () => {
       truces: [],
       alliance_max_members: 5,
       alliance_rejoin_cooldown_ticks: 10,
-      protectorate_ap_tribute_pct: 30,
+      protectorate_point_tribute_pct: 50,
       protectorate_max_subjects: 0,
       protectorate_suzerain_rank_limit: 5,
       protectorate_rejoin_cooldown_ticks: 6,
@@ -2787,6 +2787,48 @@ describe('processServerEvent', () => {
       deps
     );
     expect(scheduleJitteredDiplomacyRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('hourly_tick で settled・supply_cut_abandons・次回決算カウントダウンを更新する', () => {
+    const pushNotification = vi.fn();
+    const updateSeasonState = vi.fn();
+    const deps = createMockDeps({ pushNotification, updateSeasonState });
+    processServerEvent(
+      {
+        type: 'hourly_tick',
+        tick_number: 10,
+        promoted_cores: 2,
+        encircled_captures: 1,
+        supply_cut_abandons: 3,
+        settled: true,
+        point_settlement_elapsed_ticks: 0,
+        next_point_settlement_in_ticks: 10,
+      },
+      deps
+    );
+    expect(pushNotification).toHaveBeenCalledWith(
+      'info',
+      expect.any(String),
+      expect.stringContaining('補給切れ消滅 3マス'),
+      'success',
+      expect.any(Object)
+    );
+    expect(pushNotification).toHaveBeenCalledWith(
+      'info',
+      expect.any(String),
+      expect.stringContaining('決算実施'),
+      'success',
+      expect.any(Object)
+    );
+    expect(updateSeasonState).toHaveBeenCalled();
+    const updater = updateSeasonState.mock.calls[0][0];
+    const next = updater({
+      game_rules: { point_settlement_interval_ticks: 10 },
+      point_settlement_elapsed_ticks: 9,
+      next_point_settlement_in_ticks: 1,
+    });
+    expect(next.point_settlement_elapsed_ticks).toBe(0);
+    expect(next.next_point_settlement_in_ticks).toBe(10);
   });
 
   it('ceasefire_proposed の逆提案・条件要約・置換IDによるプレビュー終了と ceasefire_scheduled の has_terms を処理する', () => {

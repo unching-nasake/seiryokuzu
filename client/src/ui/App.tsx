@@ -58,6 +58,7 @@ import { api } from '../shared/api';
 import { executeRespondCeasefire } from './modals/ceasefireActions';
 import { useCeasefireTermsController } from './hooks/useCeasefireTermsController';
 import { useCessionController } from './hooks/useCessionController';
+import { useAbandonController } from './hooks/useAbandonController';
 import { useGameWorkers } from './hooks/useGameWorkers';
 import type { WsAuthIdentity, WsSessionIdentityState } from './hooks/gameWorkers/types';
 import { GlContextStatus } from './hooks/glContextGuard';
@@ -963,6 +964,58 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     confirmCessionAction,
   } = cessionController;
 
+  const abandonController = useAbandonController({
+    stateRef,
+    buffersRef,
+    user,
+    seasonPhase: season.phase,
+    timelapseMode,
+    timelapseModeRef,
+    autoPaintEditActiveRef,
+    exitAutoPaintEditMode,
+    exitMultiSelectModeRef,
+    resetCessionState,
+    requestOverlayRedraw: requestOverlayRedrawStable,
+    closeModal: closeModalCallback,
+    openFactionModal: () => openFactionModalCallback(),
+    forceRefreshMetadataRef,
+    addToast,
+  });
+  const {
+    abandonEditActive,
+    abandonEditActiveRef,
+    abandonEditTool,
+    setAbandonEditTool,
+    abandonEditToolRef,
+    abandonSpacePan,
+    abandonSpacePanRef,
+    abandonSelectedKeysRef,
+    abandonSelectedSpansRef,
+    abandonRectDragRef,
+    abandonCellStrokeRef,
+    abandonEditEpochRef,
+    abandonSelectedCount,
+    abandonSpanCount,
+    abandonBusy,
+    abandonPreview,
+    abandonPreviewOpen,
+    setAbandonPreviewOpen,
+    abandonPreviewChangedNotice,
+    syncAbandonSelectedKeys,
+    clearAbandonSelection,
+    resetAbandonState,
+    exitAbandonMode,
+    startAbandonEdit,
+    requestAbandonPreview,
+    confirmAbandon,
+  } = abandonController;
+
+  useEffect(() => {
+    if ((cessionEditActive || autoPaintEditActive || multiSelectActive) && abandonEditActiveRef.current) {
+      resetAbandonState();
+    }
+  }, [abandonEditActiveRef, autoPaintEditActive, cessionEditActive, multiSelectActive, resetAbandonState]);
+
   const ceasefireTermsController = useCeasefireTermsController({
     stateRef,
     user,
@@ -1361,6 +1414,9 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     cessionRectDragRef,
     cessionPreviewRef,
     ceasefirePreviewRef,
+    abandonEditActiveRef,
+    abandonSelectedSpansRef,
+    abandonRectDragRef,
     closeCeasefirePreview,
     resetCessionStateRef,
     setCessionPreview,
@@ -1593,6 +1649,14 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     cessionEditEpochRef,
     cessionPreviewRef,
     ceasefirePreviewRef,
+    abandonEditActiveRef,
+    abandonEditToolRef,
+    abandonSpacePanRef,
+    abandonSelectedKeysRef,
+    abandonRectDragRef,
+    abandonCellStrokeRef,
+    abandonEditEpochRef,
+    syncAbandonSelectedKeys,
     readRawCellsSnapshot,
     syncCessionSelectedKeys,
     onAutoSelectRequestSourceFaction: (fid) => {
@@ -1623,7 +1687,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     syncRendererHoverVisuals,
     requestOverlayRedraw,
     openAuthModal: openAuthModalCallback,
-    openFactionModal: openFactionModalCallback,
+    openFactionModal: () => openFactionModalCallback(),
     setPendingJoinFactionId,
     setPendingWar,
     setSelectedCell,
@@ -1854,7 +1918,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     setAutoPaintEditTool,
     changeAutoPaintEditorTool: changeEditorTool,
     closeModal: closeModalCallback,
-    openFactionModal: openFactionModalCallback,
+    openFactionModal: () => openFactionModalCallback(),
     openModalByShortcut,
     toggleTimelapse,
     toggleShowCoreMarker,
@@ -2230,6 +2294,19 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         }}
         autoPaint={buildAutoPaintHud(autoPaintEditor, subscribeSummary)}
         cession={buildCessionHud(cessionController, requestOverlayRedraw, clearCessionSelection, focusLogAreaSpans)}
+        abandon={{
+          active: abandonEditActive,
+          tool: abandonEditTool,
+          spacePanning: abandonSpacePan,
+          selectedCount: abandonSelectedCount,
+          spanCount: abandonSpanCount,
+          busy: abandonBusy,
+          onChangeTool: setAbandonEditTool,
+          onClear: clearAbandonSelection,
+          onBackToFaction: () => exitAbandonMode(true),
+          onExit: () => exitAbandonMode(false),
+          onPreviewClick: () => void requestAbandonPreview(),
+        }}
         ceasefire={{
           preview: ceasefirePreview,
           busy: ceasefireTermsBusy || ceasefirePreviewActionBusy,
@@ -2490,6 +2567,16 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         cessionConfirm={cessionConfirm}
         setCessionConfirm={setCessionConfirm}
         cessionBusy={cessionBusy}
+        abandon={{
+          confirmOpen: abandonPreviewOpen,
+          preview: abandonPreview,
+          previewChangedNotice: abandonPreviewChangedNotice,
+          busy: abandonBusy,
+          onStartEdit: startAbandonEdit,
+          onCancel: () => setAbandonPreviewOpen(false),
+          onRePreview: () => void requestAbandonPreview(),
+          onConfirm: () => void confirmAbandon(),
+        }}
         readCellOwnerAndTerrain={readCellOwnerAndTerrain}
         notifyInspectListeners={notifyInspectListeners}
         requestOverlayRedraw={requestOverlayRedraw}

@@ -415,25 +415,27 @@ it('単発非開戦のAP上限と単発・一括開戦確認の warScopeVersion 
 });
 
 describe('computeDevelopApCost & computeCellTickIncome', () => {
-  it('段階ステップAPコストと通常/中核の産出量を計算する', () => {
-    expect(computeDevelopApCost(0)).toBe(1);
-    expect(computeDevelopApCost(9)).toBe(1);
-    expect(computeDevelopApCost(10)).toBe(2);
-    expect(computeDevelopApCost(99)).toBe(10);
+  it('線形APコストと中核のみの産出量を計算する', () => {
+    expect(computeDevelopApCost(0)).toBe(100);
+    expect(computeDevelopApCost(1)).toBe(100);
+    expect(computeDevelopApCost(2)).toBe(200);
+    expect(computeDevelopApCost(3)).toBe(300);
+    expect(computeDevelopApCost(4)).toBe(400);
     let total = 0;
-    for (let d = 0; d < 100; d++) total += computeDevelopApCost(d);
-    expect(total).toBe(550);
+    for (let d = 1; d < 5; d++) total += computeDevelopApCost(d);
+    expect(total).toBe(1000);
 
     expect(
-      computeDevelopApCost(25, {
-        dev_ap_base_cost: 3,
-        dev_ap_cost_step: 5,
-        dev_ap_cost_increment: 2,
+      computeDevelopApCost(3, {
+        dev_ap_base_cost: 50,
       })
-    ).toBe(13);
-    expect(computeCellTickIncome(false, 0)).toBe(1);
-    expect(computeCellTickIncome(false, 4)).toBe(5);
-    expect(computeCellTickIncome(true, 0)).toBe(3);
-    expect(computeCellTickIncome(true, 4)).toBe(15);
+    ).toBe(150);
+    expect(computeCellTickIncome(false, 1)).toBe(0);
+    expect(computeCellTickIncome(false, 5)).toBe(0);
+    expect(computeCellTickIncome(true, 1)).toBe(10);
+    expect(computeCellTickIncome(true, 2)).toBe(25);
+    expect(computeCellTickIncome(true, 3)).toBe(50);
+    expect(computeCellTickIncome(true, 4)).toBe(100);
+    expect(computeCellTickIncome(true, 5)).toBe(200);
   });
 });

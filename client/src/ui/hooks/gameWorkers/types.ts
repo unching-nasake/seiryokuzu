@@ -41,6 +41,7 @@ import {
   AutoPaintRectTransformState,
 } from '../useAutoPaintEditor';
 import { CessionConfirmState, CessionRectDragState } from '../useCessionController';
+import { AbandonRectDragState } from '../useAbandonController';
 import { GlContextStatus } from '../glContextGuard';
 import { PendingUserEventItem, ReplayContext } from '../useMetadataSync';
 import {
@@ -260,6 +261,9 @@ export interface UseGameWorkersParams {
   cessionRectDragRef: RefBox<CessionRectDragState | null>;
   cessionPreviewRef: RefBox<CessionProposalDetail | null>;
   ceasefirePreviewRef?: RefBox<CeasefireProposalDetail | null>;
+  abandonEditActiveRef?: RefBox<boolean>;
+  abandonSelectedSpansRef?: RefBox<CessionSpan[]>;
+  abandonRectDragRef?: RefBox<AbandonRectDragState | null>;
   closeCeasefirePreview?: () => void;
   resetCessionStateRef: RefBox<() => void>;
   setCessionPreview: Dispatch<StateUpdater<CessionProposalDetail | null>>;

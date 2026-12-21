@@ -172,54 +172,26 @@ export interface ProtectorateApImpact {
   maxDelta: number;
 }
 
-/** 保護国システムによる自勢力プレイヤー1人あたりのAP補充増減見込みを算出する */
+/** 保護国システムによるAP補充増減見込み（AP上納は廃止済みのため常に0。勢力ポイント純利益の50%移転は別表示） */
 export function computeProtectorateApImpact(
-  d: Pick<DiplomacyState, 'protectorates' | 'protectorate_ap_tribute_pct'> | undefined,
-  factions: readonly Pick<FactionSummary, 'id' | 'member_count'>[],
+  d: Pick<DiplomacyState, 'protectorates' | 'protectorate_point_tribute_pct'> | undefined,
+  _factions: readonly Pick<FactionSummary, 'id' | 'member_count'>[],
   myFactionId: number,
-  effRefillMin: number,
-  effRefillMax: number,
-  fallbackTributePct = 30
+  _effRefillMin: number,
+  _effRefillMax: number,
+  fallbackTributePct = 50
 ): ProtectorateApImpact {
-  const tributePct = Math.max(0, Math.min(100, d?.protectorate_ap_tribute_pct ?? fallbackTributePct));
-  if (!myFactionId || tributePct <= 0 || !d?.protectorates?.length) {
+  const tributePct = Math.max(0, Math.min(100, d?.protectorate_point_tribute_pct ?? fallbackTributePct));
+  if (!myFactionId || !d?.protectorates?.length) {
     return { role: 'none', tributePct, minDelta: 0, maxDelta: 0 };
   }
   const suzerainId = getSuzerainId(d, myFactionId);
   if (suzerainId !== null) {
-    const minTribute = Math.floor((Math.max(0, effRefillMin) * tributePct) / 100);
-    const maxTribute = Math.floor((Math.max(0, effRefillMax) * tributePct) / 100);
-    return {
-      role: 'protectorate',
-      tributePct,
-      suzerainId,
-      minDelta: -minTribute,
-      maxDelta: -maxTribute,
-    };
+    return { role: 'protectorate', tributePct, suzerainId, minDelta: 0, maxDelta: 0 };
   }
   const protIds = getProtectorateIds(d, myFactionId);
   if (protIds.length > 0) {
-    const memberById = new Map(factions.map(f => [f.id, Math.max(0, f.member_count ?? 0)]));
-    const suzerainMembers = memberById.get(myFactionId) ?? 0;
-    const totalProtMembers = protIds.reduce((acc, id) => acc + (memberById.get(id) ?? 0), 0);
-    if (suzerainMembers > 0 && totalProtMembers > 0) {
-      const minTotal = Math.floor((Math.max(0, effRefillMin) * tributePct) / 100) * totalProtMembers;
-      const maxTotal = Math.floor((Math.max(0, effRefillMax) * tributePct) / 100) * totalProtMembers;
-      return {
-        role: 'suzerain',
-        tributePct,
-        protectorateIds: protIds,
-        minDelta: Math.floor(minTotal / suzerainMembers),
-        maxDelta: Math.floor(maxTotal / suzerainMembers),
-      };
-    }
-    return {
-      role: 'suzerain',
-      tributePct,
-      protectorateIds: protIds,
-      minDelta: 0,
-      maxDelta: 0,
-    };
+    return { role: 'suzerain', tributePct, protectorateIds: protIds, minDelta: 0, maxDelta: 0 };
   }
   return { role: 'none', tributePct, minDelta: 0, maxDelta: 0 };
 }

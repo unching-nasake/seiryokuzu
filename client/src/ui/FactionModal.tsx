@@ -15,10 +15,12 @@ import {
   isIncomingCessionForFaction,
   isOutgoingCessionForFaction,
 } from '../shared/cession';
+import { formatPointsShort, formatPointsSigned } from '../shared/pointFormat';
 import {
   CeasefireProposal,
   CessionDirection,
   CessionProposalSummary,
+  DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
   DEFAULT_POINT_UNIT,
   DiplomacyState,
   FactionDetail,
@@ -50,9 +52,10 @@ export interface FactionModalProps {
   ceasefireProposalTicks?: number;
   ceasefireGraceTicks?: number;
   pointUnit?: string;
+  pointApRefillAllCost?: number;
   pointApGrantCooldownTicks?: number;
-  pointApGrantCostPerMemberAp?: number;
-  pointApGrantMaxAp?: number;
+  pointSettlementIntervalTicks?: number;
+  nextPointSettlementInTicks?: number;
   phase: SeasonPhase;
   wsConnected?: boolean;
   timelapseMode?: boolean;
@@ -79,6 +82,7 @@ export interface FactionModalProps {
   onRefresh: () => Promise<void>;
   onJoinRequestResolved?: (applicantUserId: number) => void;
   onStartCessionEdit?: (direction: CessionDirection) => void;
+  onStartAbandonEdit?: () => void;
   onInspectCession?: (proposalId: number) => void;
   onCancelCessionPreview?: () => void;
   onRequestRespondCession?: (proposal: CessionProposalSummary, accept: boolean) => void;
@@ -106,9 +110,10 @@ export function FactionModal({
   ceasefireProposalTicks = 20,
   ceasefireGraceTicks = 10,
   pointUnit = DEFAULT_POINT_UNIT,
+  pointApRefillAllCost,
   pointApGrantCooldownTicks,
-  pointApGrantCostPerMemberAp,
-  pointApGrantMaxAp,
+  pointSettlementIntervalTicks,
+  nextPointSettlementInTicks,
   phase,
   wsConnected,
   timelapseMode = false,
@@ -129,6 +134,7 @@ export function FactionModal({
   onRefresh,
   onJoinRequestResolved,
   onStartCessionEdit,
+  onStartAbandonEdit,
   onInspectCession,
   onCancelCessionPreview,
   onRequestRespondCession,
@@ -528,11 +534,39 @@ export function FactionModal({
                   {detail.core_count.toLocaleString()} / 初期中核残り:{' '}
                   {Math.max(0, initialCoreQuota - detail.initial_core_used)} マス
                 </div>
-                <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                  ポイント: {(detail.points ?? 0).toLocaleString()}
-                  {pointUnit}（+{(detail.points_per_tick ?? 0).toLocaleString()}
-                  {pointUnit}/T）
-                </div>
+                {(() => {
+                  const pts = detail.points ?? 0;
+                  const net = detail.settlement_net ?? 0;
+                  const interval =
+                    detail.point_settlement_interval_ticks ??
+                    pointSettlementIntervalTicks ??
+                    DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS;
+                  const isDeficit = Boolean(detail.ap_refill_halved) || pts < 0;
+                  return (
+                    <div
+                      style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}
+                      title={`残高 ${pts.toLocaleString()}${pointUnit} / 純増減 ${net > 0 ? '+' : ''}${net.toLocaleString()}${pointUnit}`}
+                    >
+                      <span style={isDeficit ? { color: '#fca5a5', fontWeight: 600 } : undefined}>
+                        ポイント: {formatPointsShort(pts)}
+                        {pointUnit}（{formatPointsSigned(net)}
+                        {pointUnit}/{interval}T）
+                      </span>
+                      {isDeficit && (
+                        <span
+                          class="mini-badge"
+                          style={{
+                            background: 'rgba(220, 38, 38, 0.25)',
+                            color: '#fca5a5',
+                            border: '1px solid rgba(248, 113, 113, 0.5)',
+                          }}
+                        >
+                          赤字: AP補充半減中
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
                 {(detail.protection_remaining_ticks ?? 0) > 0 && (
                   <div style={{ marginTop: '6px' }}>
                     <span
@@ -544,37 +578,61 @@ export function FactionModal({
                   </div>
                 )}
               </div>
-              {isLeader ? (
-                <button
-                  type="button"
-                  class="btn btn-danger btn-sm"
-                  style={{ flexShrink: 0 }}
-                  disabled={busy || isPhaseLocked}
-                  onClick={() => setConfirmDissolve((v) => !v)}
-                >
-                  解散
-                </button>
-              ) : (
-                <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', flexShrink: 0, justifyContent: 'flex-end' }}>
+                {(isLeader || isVice) && onStartAbandonEdit && (
                   <button
                     type="button"
-                    class={`btn btn-sm ${secedeOpen ? 'btn-primary' : ''}`}
-                    disabled={busy || isPhaseLocked}
-                    onClick={() => setSecedeOpen((v) => !v)}
-                    title="自分が塗ったマスをもって新しい勢力として分離独立します"
+                    class="btn btn-sm"
+                    disabled={
+                      busy ||
+                      isPhaseLocked ||
+                      timelapseMode ||
+                      detail.territory_count <= detail.core_count
+                    }
+                    title={
+                      timelapseMode
+                        ? 'タイムラプス再生中は放棄範囲を選択できません'
+                        : detail.territory_count <= detail.core_count
+                          ? '放棄できる占領地（非中核マス）がありません'
+                          : 'マップ上で放棄する占領地を選択します'
+                    }
+                    onClick={onStartAbandonEdit}
                   >
-                    分離独立
+                    占領地を放棄
                   </button>
+                )}
+                {isLeader ? (
                   <button
                     type="button"
                     class="btn btn-danger btn-sm"
+                    style={{ flexShrink: 0 }}
                     disabled={busy || isPhaseLocked}
-                    onClick={handleLeave}
+                    onClick={() => setConfirmDissolve((v) => !v)}
                   >
-                    脱退
+                    解散
                   </button>
-                </div>
-              )}
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      class={`btn btn-sm ${secedeOpen ? 'btn-primary' : ''}`}
+                      disabled={busy || isPhaseLocked}
+                      onClick={() => setSecedeOpen((v) => !v)}
+                      title="自分が塗ったマスをもって新しい勢力として分離独立します"
+                    >
+                      分離独立
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-danger btn-sm"
+                      disabled={busy || isPhaseLocked}
+                      onClick={handleLeave}
+                    >
+                      脱退
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
 
             {!isLeader && secedeOpen && (
@@ -804,9 +862,10 @@ export function FactionModal({
                 myFactionId={myFactionId}
                 canManage={isLeader || isVice}
                 pointUnit={pointUnit}
+                pointApRefillAllCost={pointApRefillAllCost}
                 pointApGrantCooldownTicks={pointApGrantCooldownTicks}
-                pointApGrantCostPerMemberAp={pointApGrantCostPerMemberAp}
-                pointApGrantMaxAp={pointApGrantMaxAp}
+                pointSettlementIntervalTicks={pointSettlementIntervalTicks}
+                nextPointSettlementInTicks={nextPointSettlementInTicks}
                 isPhaseLocked={isPhaseLocked}
                 busy={busy}
                 busyRef={busyRef}

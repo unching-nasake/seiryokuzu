@@ -7,21 +7,29 @@ export const DEFAULT_INITIAL_CORE_QUOTA = 100;
 export const DEFAULT_ASSIMILATION_MAX_DISTANCE = 1;
 /** ルール設定で許可される重ね塗り最大層数の上限値 */
 /** 開発度上限のデフォルト値（サーバー側 rules.rs と同期） */
-export const DEFAULT_MAX_DEVELOPMENT = 100;
+export const DEFAULT_MAX_DEVELOPMENT = 5;
 /** 開発度上限の最大値 */
-export const MAX_DEVELOPMENT_LIMIT = 255;
+export const MAX_DEVELOPMENT_LIMIT = 5;
 /** 勢力ポイント単位のデフォルト値 */
 export const DEFAULT_POINT_UNIT = '💰️';
 /** 勢力ポイント単位の最大文字数 */
 export const MAX_POINT_UNIT_LEN = 8;
-/** 開発 AP コスト（段階ステップ方式）のデフォルト値 */
-export const DEFAULT_DEV_AP_BASE_COST = 1;
-export const DEFAULT_DEV_AP_COST_STEP = 10;
-export const DEFAULT_DEV_AP_COST_INCREMENT = 1;
-/** 全メンバー AP 配布設定のデフォルト値 */
+/** 開発度1の中核マス1マスあたりの決算産出デフォルト値 */
+export const DEFAULT_DEV1_CORE_POINT_INCOME = 10;
+/** 占領地1マスあたりの基本維持費デフォルト値 */
+export const DEFAULT_OCCUPIED_BASE_UPKEEP = 1;
+/** 勢力ポイント決算間隔（Tick）のデフォルト値 */
+export const DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS = 10;
+/** 全メンバーAP満杯の消費ポイントデフォルト値 */
+export const DEFAULT_POINT_AP_REFILL_ALL_COST = 100_000;
+/** 開発 AP コスト（base * current_dev.max(1)）のデフォルト値 */
+export const DEFAULT_DEV_AP_BASE_COST = 100;
+/** 全メンバー AP 満杯クールダウン（Tick）のデフォルト値 */
 export const DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS = 10;
-export const DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP = 10;
-export const DEFAULT_POINT_AP_GRANT_MAX_AP = 100;
+/** 保護国純利益の宗主国移転率（%）デフォルト値 */
+export const DEFAULT_PROTECTORATE_POINT_TRIBUTE_PCT = 50;
+/** 補給切れ消滅までの猶予 Tick 数デフォルト値（0 で無効） */
+export const DEFAULT_SUPPLY_CUT_ABANDON_TICKS = 10;
 /** 非 SAB 開発度差分転送用パッチの 1 セルあたりバイト長 (x:u16 LE, y:u16 LE, dev:u8) */
 export const FALLBACK_DEV_PATCH_STRIDE = 5;
 export const MAX_LAYERS_LIMIT = 100;
@@ -401,34 +409,41 @@ export interface CostConfig {
   core_distance_rate: number;
   encirclement_attack_discount_pct: number;
   dev_ap_base_cost?: number;
-  dev_ap_cost_step?: number;
-  dev_ap_cost_increment?: number;
 }
 
-/** 段階ステップ方式の 1 段階あたりの開発 AP コストを算出する（サーバー側 CostConfig::develop_ap_cost と同期） */
+/** 線形方式（base * current_dev.max(1)）の 1 段階あたりの開発 AP コストを算出する（サーバー側 CostConfig::develop_ap_cost と同期） */
 export function computeDevelopApCost(
   currentDev: number,
   costCfg?: Partial<CostConfig> | null
 ): number {
   const base = Math.max(1, Math.trunc(costCfg?.dev_ap_base_cost ?? DEFAULT_DEV_AP_BASE_COST));
-  const step = Math.max(1, Math.trunc(costCfg?.dev_ap_cost_step ?? DEFAULT_DEV_AP_COST_STEP));
-  const inc = Math.max(0, Math.trunc(costCfg?.dev_ap_cost_increment ?? DEFAULT_DEV_AP_COST_INCREMENT));
-  const dev = Math.max(0, Math.trunc(currentDev));
-  return base + Math.floor(dev / step) * inc;
+  const dev = Math.max(1, Math.min(MAX_DEVELOPMENT_LIMIT, Math.trunc(currentDev)));
+  return base * dev;
 }
 
-/** 1 マスあたりの Tick 勢力ポイント産出量を算出する（サーバー側 cell_tick_income と同期） */
-export function computeCellTickIncome(isCore: boolean, dev: number): number {
-  const safeDev = Math.max(0, Math.min(MAX_DEVELOPMENT_LIMIT, Math.trunc(dev)));
-  return (1 + safeDev) * (isCore ? 3 : 1);
+/** 1 マスあたりの決算勢力ポイント産出量を算出する（中核のみ。サーバー側 cell_settlement_income と同期） */
+export function computeCellTickIncome(
+  isCore: boolean,
+  dev: number,
+  dev1Income = DEFAULT_DEV1_CORE_POINT_INCOME
+): number {
+  if (!isCore) return 0;
+  const safeDev = Math.max(1, Math.min(MAX_DEVELOPMENT_LIMIT, Math.trunc(dev)));
+  const base = Math.max(0, Math.trunc(dev1Income));
+  if (safeDev === 1) return base;
+  if (safeDev === 2) return Math.floor((base * 5) / 2);
+  return Math.floor((base * 5) / 2) * (1 << (safeDev - 2));
 }
 
 export interface GameRulesConfig {
   max_layers: number;
   max_development?: number;
+  dev1_core_point_income?: number;
+  occupied_base_upkeep?: number;
+  point_settlement_interval_ticks?: number;
+  point_ap_refill_all_cost?: number;
   point_ap_grant_cooldown_ticks?: number;
-  point_ap_grant_cost_per_member_ap?: number;
-  point_ap_grant_max_ap?: number;
+  supply_cut_abandon_ticks?: number;
   initial_core_quota: number;
   assimilation_required_ticks: number;
   assimilation_max_distance: number;
@@ -447,7 +462,7 @@ export interface GameRulesConfig {
   faction_max_members: number;
   alliance_max_members: number;
   alliance_rejoin_cooldown_ticks: number;
-  protectorate_ap_tribute_pct?: number;
+  protectorate_point_tribute_pct?: number;
   protectorate_max_subjects?: number;
   protectorate_suzerain_rank_limit?: number;
   protectorate_rejoin_cooldown_ticks?: number;
@@ -639,6 +654,8 @@ export interface SeasonStatus {
   endgame_boost_active?: boolean;
   cost_config?: CostConfig;
   game_rules?: GameRulesConfig;
+  point_settlement_elapsed_ticks?: number;
+  next_point_settlement_in_ticks?: number;
   game_title?: string;
   point_unit?: string;
   faction_name_max_len?: number;
@@ -691,6 +708,8 @@ export interface AdminStatus {
   endgame_boost_active?: boolean;
   cost_config?: CostConfig;
   game_rules?: GameRulesConfig;
+  point_settlement_elapsed_ticks?: number;
+  next_point_settlement_in_ticks?: number;
   game_title?: string;
   point_unit?: string;
   faction_name_max_len?: number;
@@ -773,8 +792,40 @@ export interface FactionSummary {
   join_policy?: number;
   protection_remaining_ticks?: number;
   points?: number;
-  points_per_tick?: number;
+  settlement_income?: number;
+  settlement_upkeep?: number;
+  settlement_tribute_delta?: number;
+  settlement_net?: number;
+  ap_refill_halved?: boolean;
   ap_grant_cooldown_ticks?: number;
+}
+
+export type CellSupplyStatus = 'normal' | 'supply_cut' | 'encircled';
+
+export interface AbandonPreviewSummary {
+  abandonable_count: number;
+  skipped_core_count: number;
+  skipped_encircled_count: number;
+  skipped_other_count: number;
+  current_upkeep: number;
+  after_upkeep: number;
+  upkeep_delta: number;
+  newly_isolated_count: number;
+  warning_isolation: boolean;
+  preview_token: string;
+}
+
+export interface AbandonConfirmResponse {
+  ok: boolean;
+  abandoned_count: number;
+  skipped_core_count: number;
+  skipped_encircled_count: number;
+  skipped_other_count: number;
+  current_upkeep: number;
+  after_upkeep: number;
+  upkeep_delta: number;
+  newly_isolated_count: number;
+  warning_isolation: boolean;
 }
 
 export interface CellEncirclementInfo {
@@ -797,6 +848,13 @@ export interface CellMetaResponse {
   painter_username: string | null;
   development?: number;
   income_per_tick?: number;
+  settlement_income?: number;
+  settlement_upkeep?: number;
+  upkeep_no_own_port?: boolean;
+  upkeep_enemy_old_core?: boolean;
+  supply_status?: CellSupplyStatus;
+  supply_elapsed_ticks?: number;
+  supply_limit_ticks?: number;
   next_dev_ap_cost?: number | null;
   encirclement?: CellEncirclementInfo | null;
   encirclement_pending?: boolean;
@@ -873,7 +931,15 @@ export interface FactionDetail {
   join_policy?: number;
   protection_remaining_ticks?: number;
   points?: number;
-  points_per_tick?: number;
+  settlement_income?: number;
+  settlement_upkeep?: number;
+  settlement_tribute_delta?: number;
+  settlement_net?: number;
+  ap_refill_halved?: boolean;
+  point_settlement_interval_ticks?: number;
+  next_point_settlement_in_ticks?: number;
+  point_ap_refill_all_cost?: number;
+  point_ap_grant_cooldown_ticks?: number;
   ap_grant_cooldown_ticks?: number;
   members: FactionMemberInfo[];
 }
@@ -1192,7 +1258,7 @@ export interface DiplomacyState {
   alliance_invites?: { id: number; alliance_id: number; faction_id: number }[];
   protectorates?: ProtectorateRelation[];
   protectorate_proposals?: ProtectorateProposal[];
-  protectorate_ap_tribute_pct?: number;
+  protectorate_point_tribute_pct?: number;
   protectorate_max_subjects?: number;
   protectorate_suzerain_rank_limit?: number;
   protectorate_rejoin_cooldown_ticks?: number;

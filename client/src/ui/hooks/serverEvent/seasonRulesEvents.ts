@@ -42,9 +42,13 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
         : '定期Tick';
     const refillPart = e.ap_refilled === false ? '' : 'AP配布・';
     const encircledCaptures = Number(e.encircled_captures ?? 0);
+    const supplyCutAbandons = Number(e.supply_cut_abandons ?? 0);
+    const settledPart = e.settled === true ? '・決算実施' : '';
     const encirclementPart =
       encircledCaptures > 0 ? `・包囲陥落 ${encircledCaptures}マス` : '';
-    const summary = `(#${e.tick_number}): ${refillPart}中核昇格 ${e.promoted_cores}マス${encirclementPart}`;
+    const supplyCutPart =
+      supplyCutAbandons > 0 ? `・補給切れ消滅 ${supplyCutAbandons}マス` : '';
+    const summary = `(#${e.tick_number}): ${refillPart}中核昇格 ${e.promoted_cores}マス${encirclementPart}${supplyCutPart}${settledPart}`;
     if (isManual) {
       deps.addToast(`${tickTitle} ${summary}`, 'success');
     } else {
@@ -52,19 +56,42 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
         localOnly: true, read: true, periodic: true, sound: true,
       });
     }
-    if (typeof e.endgame_boost === 'boolean') {
+    if (
+      typeof e.endgame_boost === 'boolean' ||
+      typeof e.point_settlement_elapsed_ticks === 'number' ||
+      typeof e.next_point_settlement_in_ticks === 'number' ||
+      typeof e.settled === 'boolean'
+    ) {
       const apCfgNow = deps.stateRef.current.season.ap_config;
-      const nextEffMax = apCfgNow
-        ? computeEffectiveApBounds(apCfgNow, e.endgame_boost).maxAp
-        : undefined;
-      deps.updateSeasonState((prev) => ({
-        ...prev,
-        endgame_boost_active: e.endgame_boost,
-        ...(nextEffMax !== undefined ? { effective_max_ap: nextEffMax } : {}),
-      }));
-      syncUserMaxAp(deps, nextEffMax);
-      if (deps.seasonInitializedRef.current) {
-        deps.syncEndgameBoostAndNotify(e.endgame_boost, deps.stateRef.current.season.season_id);
+      const nextEffMax =
+        typeof e.endgame_boost === 'boolean' && apCfgNow
+          ? computeEffectiveApBounds(apCfgNow, e.endgame_boost).maxAp
+          : undefined;
+      deps.updateSeasonState((prev) => {
+        const interval = Math.max(1, prev.game_rules?.point_settlement_interval_ticks ?? 10);
+        const nextElapsed =
+          typeof e.point_settlement_elapsed_ticks === 'number'
+            ? e.point_settlement_elapsed_ticks
+            : e.settled === true
+              ? 0
+              : Math.min(interval - 1, (prev.point_settlement_elapsed_ticks ?? 0) + 1);
+        const nextIn =
+          typeof e.next_point_settlement_in_ticks === 'number'
+            ? Math.max(1, e.next_point_settlement_in_ticks)
+            : Math.max(1, interval - nextElapsed);
+        return {
+          ...prev,
+          ...(typeof e.endgame_boost === 'boolean' ? { endgame_boost_active: e.endgame_boost } : {}),
+          ...(nextEffMax !== undefined ? { effective_max_ap: nextEffMax } : {}),
+          point_settlement_elapsed_ticks: nextElapsed,
+          next_point_settlement_in_ticks: nextIn,
+        };
+      });
+      if (typeof e.endgame_boost === 'boolean') {
+        syncUserMaxAp(deps, nextEffMax);
+        if (deps.seasonInitializedRef.current) {
+          deps.syncEndgameBoostAndNotify(e.endgame_boost, deps.stateRef.current.season.season_id);
+        }
       }
     }
     // 停戦残り Tick と設立後保護期間を確定 Tick 基準に沿って減算する（二重減算・別シーズン/盤面への誤減算を防ぐ）
@@ -305,7 +332,7 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
         const diplomacy = deps.stateRef.current.diplomacy;
         if ((diplomacy.alliance_max_members ?? 0) !== (e.game_rules.alliance_max_members ?? 0) ||
             (diplomacy.alliance_rejoin_cooldown_ticks ?? 0) !== (e.game_rules.alliance_rejoin_cooldown_ticks ?? 0) ||
-            (diplomacy.protectorate_ap_tribute_pct ?? 30) !== (e.game_rules.protectorate_ap_tribute_pct ?? 30) ||
+            (diplomacy.protectorate_point_tribute_pct ?? 50) !== (e.game_rules.protectorate_point_tribute_pct ?? 50) ||
             (diplomacy.protectorate_max_subjects ?? 0) !== (e.game_rules.protectorate_max_subjects ?? 0) ||
             (diplomacy.protectorate_suzerain_rank_limit ?? 5) !== (e.game_rules.protectorate_suzerain_rank_limit ?? 5) ||
             (diplomacy.protectorate_rejoin_cooldown_ticks ?? 6) !== (e.game_rules.protectorate_rejoin_cooldown_ticks ?? 6)) {

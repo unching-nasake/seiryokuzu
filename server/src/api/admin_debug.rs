@@ -256,23 +256,54 @@ pub(super) async fn build_admin_debug_accounts_snapshot(
         Err(e) => return Err(api_internal_err("管理者勢力一覧取得失敗", e)),
     };
 
+    let (wars, protectorates) = crate::api::public::load_active_economy_diplomacy(&state.pool, season_id)
+        .await
+        .unwrap_or_default();
+    let rules_cfg = state.current_game_rules();
+    let cost_cfg = state.current_cost_config();
+    let board_arc = Arc::clone(&state.board);
+    let economy_by_fid = tokio::task::spawn_blocking(move || {
+        let board = board_arc.read();
+        crate::board::compute_all_factions_economy(
+            &board,
+            &wars,
+            &protectorates,
+            &cost_cfg,
+            &rules_cfg,
+        )
+    })
+    .await
+    .unwrap_or_default();
+
     let factions: Vec<FactionSummary> = faction_rows
         .into_iter()
-        .map(|r| FactionSummary {
-            id: r.get("id"),
-            name: r.get("name"),
-            color_id: r.get("color_id"),
-            leader_user_id: r.get("leader_user_id"),
-            leader_name: r.get("leader_name"),
-            initial_core_used: r.get("initial_core_used"),
-            territory_count: r.get("territory_count"),
-            core_count: r.get("core_count"),
-            join_policy: r.get("join_policy"),
-            member_count: r.get("member_count"),
-            protection_remaining_ticks: r.get("protection_remaining_ticks"),
-            points: r.get("points"),
-            points_per_tick: 0,
-            ap_grant_cooldown_ticks: r.get("ap_grant_cooldown_ticks"),
+        .map(|r| {
+            let fid: i64 = r.get("id");
+            let pts: i64 = r.get("points");
+            let econ = u16::try_from(fid)
+                .ok()
+                .and_then(|u| economy_by_fid.get(&u).copied())
+                .unwrap_or_default();
+            FactionSummary {
+                id: fid,
+                name: r.get("name"),
+                color_id: r.get("color_id"),
+                leader_user_id: r.get("leader_user_id"),
+                leader_name: r.get("leader_name"),
+                initial_core_used: r.get("initial_core_used"),
+                territory_count: r.get("territory_count"),
+                core_count: r.get("core_count"),
+                join_policy: r.get("join_policy"),
+                member_count: r.get("member_count"),
+                protection_remaining_ticks: r.get("protection_remaining_ticks"),
+                points: pts,
+                settlement_income: econ.income,
+                settlement_upkeep: econ.upkeep,
+                settlement_tribute_delta: econ.tribute_delta,
+                settlement_net: econ.net,
+                ap_refill_halved: pts < 0,
+                ap_grant_cooldown_ticks: r.get("ap_grant_cooldown_ticks"),
+            }
         })
         .collect();
 

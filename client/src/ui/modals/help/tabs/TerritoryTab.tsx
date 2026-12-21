@@ -137,7 +137,13 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
           <BoardExample rows={siege.supplied} label="不成立　対岸の ★ から海上補給が届く" />
         </HelpComparison>
         <BoardExample rows={siege.core} label="不成立　★ を含む塊は包囲されません。" />
-        <p>{capture ? `包囲が連続 ${capture} Tick 続くと陥落します。` : '今季の自動陥落は無効です。'}</p>
+        <p>{capture ? `包囲が連続 ${capture} Tick 続くと陥落します。` : '今季の自動陥落は無効です。'}完全包囲されていない補給切れの占領地は、{(rulesCfg?.supply_cut_abandon_ticks ?? 10) > 0 ? `連続 ${rulesCfg?.supply_cut_abandon_ticks ?? 10} Tick 経過で空き地に戻ります（経過Tickは包囲と共有）。` : '今季は補給切れによる自動消滅は無効です。'}</p>
+        <ul class="help-list" style={{ marginTop: '6px' }}>
+          <li><strong>飛び地塗り禁止</strong>: 空き地を塗るには自領への8近傍隣接、または自勢力の中核連結港と同じ海域への海上補給が必要です（新規勢力設立時の最初の1マス目のみ例外）。</li>
+          <li><strong>孤立地の拡張と合流</strong>: 補給切れの猶予中も隣接する空き地を塗れますが、新マスは経過Tickを引き継ぎ、経過Tickの異なる孤立地がつながると最も長い経過Tickに統一されます。</li>
+          <li><strong>開発度と勢力ポイント</strong>: 開発度は1〜5で、自勢力の中核マスのみ開発・産出できます（敵に奪われると開発度1に戻ります）。占領地は決算ごとに中核距離に応じた維持費がかかり、自国港が使えない場合や戦争相手の旧中核履歴が残る場合は維持費が2倍（重複時は4倍）になります。</li>
+          <li><strong>占領地の放棄</strong>: 勢力主・副主は、中核・完全包囲中を除く占領地を一括放棄して空き地にできます（旧中核履歴は元の有効期限まで維持されます）。</li>
+        </ul>
         <Details label="陥落先と攻撃割引の補足">
           <ul class="help-list">
             <li>

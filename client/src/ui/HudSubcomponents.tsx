@@ -3,6 +3,7 @@ import { ComponentType } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../shared/api';
 import { formatAp } from '../shared/apFormat';
+import { formatPointsShort } from '../shared/pointFormat';
 import {
   ActionMode,
   CellEncirclementInfo,
@@ -11,6 +12,7 @@ import {
   computeDevelopApCost,
   DEFAULT_INITIAL_CORE_QUOTA,
   DEFAULT_MAX_DEVELOPMENT,
+  DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
   DEFAULT_POINT_UNIT,
   FactionSummary,
   HoverInfo,
@@ -797,32 +799,88 @@ export function HoverInspectorPanel({
           )}
 
           {activeInfo.factionId > 0 && (() => {
-            const dev = activeInfo.development ?? cachedMeta?.development ?? 0;
-            const income =
-              activeInfo.incomePerTick ??
-              cachedMeta?.income_per_tick ??
-              computeCellTickIncome(activeInfo.isCore, dev);
-            const nextDevCost =
-              activeInfo.nextDevApCost !== undefined
-                ? activeInfo.nextDevApCost
-                : cachedMeta?.next_dev_ap_cost !== undefined
-                  ? cachedMeta.next_dev_ap_cost
-                  : maxDevelopment > 0 && dev < maxDevelopment
-                    ? computeDevelopApCost(dev, season.cost_config)
-                    : null;
+            const dev = Math.max(1, activeInfo.development ?? cachedMeta?.development ?? 1);
+            const settlementInterval =
+              season.game_rules?.point_settlement_interval_ticks ??
+              DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS;
+            if (activeInfo.isCore) {
+              const income =
+                cachedMeta?.settlement_income ??
+                activeInfo.incomePerTick ??
+                cachedMeta?.income_per_tick ??
+                computeCellTickIncome(true, dev, season.game_rules?.dev1_core_point_income);
+              const nextDevCost =
+                activeInfo.nextDevApCost !== undefined
+                  ? activeInfo.nextDevApCost
+                  : cachedMeta?.next_dev_ap_cost !== undefined
+                    ? cachedMeta.next_dev_ap_cost
+                    : maxDevelopment > 1 && dev < maxDevelopment
+                      ? computeDevelopApCost(dev, season.cost_config)
+                      : null;
+              const devSuffix =
+                maxDevelopment <= 1
+                  ? ' (開発無効)'
+                  : nextDevCost !== null
+                    ? ` (次 ${nextDevCost}AP)`
+                    : ' (上限)';
+              return (
+                <div
+                  class="hover-row"
+                  title={`APを消費して開発度を上げると、${settlementInterval}Tickごとの決算で産出される勢力ポイントが増えます（中核マスのみ）`}
+                >
+                  <span>開発 / 決算産出</span>
+                  <strong title={`${income.toLocaleString()} ${pointUnit}/${settlementInterval}T`}>
+                    {dev} / {maxDevelopment} · +{formatPointsShort(income)} {pointUnit}/{settlementInterval}T
+                    {devSuffix}
+                  </strong>
+                </div>
+              );
+            }
+            const upkeepVal = cachedMeta?.settlement_upkeep;
             return (
               <div
                 class="hover-row"
-                title="APを消費して開発度を上げると、このマスから毎Tick産出される勢力ポイントが増えます（中核は3倍）"
+                title={`占領地は開発・産出できません。${settlementInterval}Tickごとの決算で中核距離に応じた維持費がかかります`}
               >
-                <span>開発 / 産出</span>
-                <strong>
-                  {dev} / {maxDevelopment} · +{income} {pointUnit}/T
-                  {nextDevCost !== null ? ` (次 ${nextDevCost}AP)` : ' (上限)'}
+                <span>開発 / 維持費</span>
+                <strong
+                  title={
+                    upkeepVal !== undefined
+                      ? `維持費 -${upkeepVal.toLocaleString()} ${pointUnit}/${settlementInterval}T`
+                      : undefined
+                  }
+                >
+                  開発不可（中核化が必要） ·{' '}
+                  {upkeepVal !== undefined
+                    ? `維持費 -${formatPointsShort(upkeepVal)} ${pointUnit}/${settlementInterval}T`
+                    : '計算中...'}
                 </strong>
               </div>
             );
           })()}
+
+          {activeInfo.factionId > 0 && !activeInfo.isCore && cachedMeta && (
+            (cachedMeta.upkeep_no_own_port || cachedMeta.upkeep_enemy_old_core) ? (
+              <div class="badge-list" style={{ marginTop: '2px' }}>
+                {cachedMeta.upkeep_no_own_port && (
+                  <InfoBadge
+                    class="mini-badge"
+                    title="自勢力の発進港が使えないため、最寄り自勢力中核からの直接距離の維持費が2倍になっています"
+                  >
+                    自国港なし ×2
+                  </InfoBadge>
+                )}
+                {cachedMeta.upkeep_enemy_old_core && (
+                  <InfoBadge
+                    class="mini-badge"
+                    title="戦争相手の有効な旧中核履歴が残っているため、維持費がさらに2倍になっています"
+                  >
+                    敵旧中核 ×2
+                  </InfoBadge>
+                )}
+              </div>
+            ) : null
+          )}
 
           {hasOldCoreHistory ? (
             activeInfo.factionId > 0 && !activeInfo.isCore && (
@@ -874,7 +932,20 @@ export function HoverInspectorPanel({
           {cachedMeta?.encirclement_pending && (
             <div class="hover-row"><span>包囲</span><strong>未判定（再確認中）</strong></div>
           )}
-          {encirclementDisplay?.kind === 'encircled' && (
+          {cachedMeta?.supply_status === 'supply_cut' && !activeInfo.isCore && (
+            <div
+              class="hover-row"
+              title="中核や自勢力・参戦同盟国の港からの補給が途絶えています。戦争相手に完全包囲されていないため期限到達で空き地に戻ります"
+            >
+              <span>補給状態</span>
+              <strong style={{ color: '#fcd34d' }}>
+                {cachedMeta.supply_limit_ticks && cachedMeta.supply_limit_ticks > 0
+                  ? `補給切れ（残 ${Math.max(0, cachedMeta.supply_limit_ticks - (cachedMeta.supply_elapsed_ticks ?? 0))} / ${cachedMeta.supply_limit_ticks}${tickShortUnit} で空き地化）`
+                  : '補給切れ'}
+              </strong>
+            </div>
+          )}
+          {encirclementDisplay?.kind === 'encircled' ? (
             <div class="hover-row" title={encirclementDisplay.rowTitle}>
               <span>包囲状況</span>
               <strong
@@ -884,6 +955,15 @@ export function HoverInspectorPanel({
               >
                 <span class="hover-old-core-name">{encirclementDisplay.capturerLabel}</span>
                 <span class="hover-old-core-ttl">{encirclementDisplay.progressText}</span>
+              </strong>
+            </div>
+          ) : cachedMeta?.supply_status === 'encircled' && !activeInfo.isCore && (
+            <div class="hover-row" title="戦争相手に完全包囲されています">
+              <span>包囲状況</span>
+              <strong style={{ color: '#fca5a5' }}>
+                {cachedMeta.supply_limit_ticks && cachedMeta.supply_limit_ticks > 0
+                  ? `包囲中（${cachedMeta.supply_elapsed_ticks ?? 0} / ${cachedMeta.supply_limit_ticks}${tickShortUnit}）`
+                  : '包囲中'}
               </strong>
             </div>
           )}

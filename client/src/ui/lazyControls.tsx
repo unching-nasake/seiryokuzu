@@ -45,6 +45,7 @@ export function createLazyToolbar<P extends object>(
 
 const multiSelect = () => import('./MultiSelectControls');
 const cession = () => import('./CessionControls');
+const abandon = () => import('./AbandonControls');
 
 export const MultiSelectBar = createLazyToolbar(
   () => multiSelect().then(m => m.MultiSelectBar), '複数選択', p => p.onExit
@@ -65,6 +66,13 @@ export const CeasefirePreviewBar = createLazyToolbar(
 export const CessionConfirmModal = createLazyModal(
   () => cession().then(m => m.CessionConfirmModal),
   { errorMessage: '領土割譲の確認を読み込めませんでした。', getCloseHandler: p => p.busy ? undefined : p.onCancel }
+);
+export const AbandonEditorBar = createLazyToolbar(
+  () => abandon().then(m => m.AbandonEditorBar), '占領地放棄', p => p.onExit
+);
+export const AbandonConfirmModal = createLazyModal(
+  () => abandon().then(m => m.AbandonConfirmModal),
+  { errorMessage: '占領地放棄の確認を読み込めませんでした。', getCloseHandler: p => p.busy ? undefined : p.onCancel }
 );
 export const AutoPaintEditorBar = createLazyToolbar(
   () => import('./AutoPaintEditorBar').then(m => m.AutoPaintEditorBar), '自動塗り範囲選択', p => p.onBackToModal

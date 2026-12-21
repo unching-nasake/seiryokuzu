@@ -588,6 +588,42 @@ pub async fn get_faction_detail(
     if !version.unchanged(&state) {
         return api_err(StatusCode::CONFLICT, "盤面が更新されました。再取得してください");
     }
+    let pts: i64 = frow.get("points");
+    let rules_cfg = state.current_game_rules();
+    let cost_cfg = state.current_cost_config();
+    let settlement_elapsed = state.point_settlement_elapsed_ticks.load(Ordering::Acquire);
+    let next_settlement_in = rules_cfg
+        .point_settlement_interval_ticks
+        .saturating_sub(settlement_elapsed)
+        .max(1);
+    let (wars, protectorates) = crate::api::public::load_active_economy_diplomacy(&state.pool, season_id)
+        .await
+        .unwrap_or_default();
+    let econ = if let Ok(fid_u16) = u16::try_from(faction_id) {
+        let board_arc = Arc::clone(&state.board);
+        let rules_bg = rules_cfg;
+        let cost_bg = cost_cfg;
+        tokio::task::spawn_blocking(move || {
+            let board = board_arc.read();
+            crate::board::compute_faction_economy_with_upkeep_details(
+                &board,
+                fid_u16,
+                &wars,
+                &protectorates,
+                &cost_bg,
+                &rules_bg,
+                None,
+            )
+            .by_faction
+            .get(&fid_u16)
+            .copied()
+            .unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default()
+    } else {
+        crate::board::FactionEconomySnapshot::default()
+    };
     Json(serde_json::json!({
         "id": frow.get::<i64, _>("id"),
         "name": frow.get::<String, _>("name"),
@@ -601,8 +637,16 @@ pub async fn get_faction_detail(
         "allow_member_recolor": frow.get::<i64, _>("allow_member_recolor") != 0,
         "join_policy": frow.get::<i64, _>("join_policy"),
         "protection_remaining_ticks": frow.get::<i64, _>("protection_remaining_ticks"),
-        "points": frow.get::<i64, _>("points"),
-        "points_per_tick": 0,
+        "points": pts,
+        "settlement_income": econ.income,
+        "settlement_upkeep": econ.upkeep,
+        "settlement_tribute_delta": econ.tribute_delta,
+        "settlement_net": econ.net,
+        "ap_refill_halved": pts < 0,
+        "point_settlement_interval_ticks": rules_cfg.point_settlement_interval_ticks,
+        "next_point_settlement_in_ticks": next_settlement_in,
+        "point_ap_refill_all_cost": rules_cfg.point_ap_refill_all_cost,
+        "point_ap_grant_cooldown_ticks": rules_cfg.point_ap_grant_cooldown_ticks,
         "ap_grant_cooldown_ticks": frow.get::<i64, _>("ap_grant_cooldown_ticks"),
         "members": members,
     }))

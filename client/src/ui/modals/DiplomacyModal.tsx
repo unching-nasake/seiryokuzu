@@ -36,7 +36,7 @@ export function DiplomacyModal({
   const allTruces = diplomacy.truces ?? [];
   const allAlliances = diplomacy.alliances ?? [];
   const allProtectorates = diplomacy.protectorates ?? [];
-  const tributePct = diplomacy.protectorate_ap_tribute_pct ?? 30;
+  const tributePct = diplomacy.protectorate_point_tribute_pct ?? 50;
   const protectedFactions = factions.filter((f) => (f.protection_remaining_ticks ?? 0) > 0);
 
   const protectoratesBySuzerain = new Map<number, number[]>();
@@ -298,7 +298,7 @@ export function DiplomacyModal({
 
         {activeTab === 'protectorates' && (
           <div id="diplomacy-panel-protectorates" role="tabpanel" aria-labelledby="diplomacy-tab-protectorates">
-            <div class="section-title">保護国・宗主国一覧（AP上納率 {tributePct}%）</div>
+            <div class="section-title">保護国・宗主国一覧（純利益移転率 {tributePct}%）</div>
             <div class="table-scroll">
               <table class="list-table">
                 <thead>

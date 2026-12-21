@@ -4,13 +4,41 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DiplomacyState, FactionDetail, FactionSummary } from '../../../shared/protocol';
 import { handleDiplomacyServerEvent } from '../../hooks/serverEvent/diplomacyEvents';
 import type { ServerEventDeps } from '../../hooks/serverEvent/types';
-import { api } from '../../../shared/api';
+import { api, ApiError } from '../../../shared/api';
 import { getNotificationCategory, mergeServerNotifications } from '../../../shared/notifications';
 import { FakeDocument } from '../../testFakeDom';
 import { FactionPointsPanel } from './FactionPointsPanel';
 
+type FakeEl = {
+  tagName?: string;
+  textContent?: string;
+  value?: string;
+  disabled?: boolean;
+  attributes?: Map<string, string>;
+  childNodes?: FakeEl[];
+  listeners?: Map<string, Array<(ev: unknown) => void>>;
+};
+
+const findAll = (node: FakeEl, pred: (n: FakeEl) => boolean, out: FakeEl[] = []): FakeEl[] => {
+  if (pred(node)) out.push(node);
+  for (const c of node.childNodes ?? []) findAll(c, pred, out);
+  return out;
+};
+
+const emit = (el: FakeEl, type: string, value?: string) => {
+  if (value !== undefined) el.value = value;
+  const ev = { type, target: el, preventDefault: () => {}, stopPropagation: () => {} };
+  const cap = type[0].toUpperCase() + type.slice(1);
+  for (const cb of el.listeners?.get(type) ?? []) cb.call(el, ev);
+  for (const cb of el.listeners?.get(cap) ?? []) cb.call(el, { ...ev, type: cap });
+  const prop = (el as Record<string, unknown>)[`on${type}`];
+  if (typeof prop === 'function') (prop as (e: unknown) => void).call(el, ev);
+};
+
 describe('FactionPointsPanel & diplomacy_updated', () => {
-  it('保有ポイント・産出・配布コスト・受信/送信要求を表示する', ({ onTestFinished }) => {
+  it('K/M表記・決算内訳・赤字AP半減警告・全メンバーAP満杯ボタン・受信/送信要求を表示する', ({
+    onTestFinished,
+  }) => {
     const doc = new FakeDocument();
     const root = doc.body as unknown as Element;
     vi.stubGlobal('document', doc);
@@ -28,8 +56,16 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       territory_count: 10,
       core_count: 2,
       allow_auto_paint: true,
-      points: 250,
-      points_per_tick: 14,
+      points: -2_500,
+      settlement_income: 10_000,
+      settlement_upkeep: 12_500,
+      settlement_tribute_delta: -500,
+      settlement_net: -3_000,
+      ap_refill_halved: true,
+      point_settlement_interval_ticks: 10,
+      next_point_settlement_in_ticks: 4,
+      point_ap_refill_all_cost: 100_000,
+      point_ap_grant_cooldown_ticks: 10,
       ap_grant_cooldown_ticks: 3,
       members: [
         { user_id: 10, username: 'L1', is_leader: true, is_vice_leader: false, joined_gen: 1 },
@@ -37,7 +73,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       ],
     };
     const factions: FactionSummary[] = [
-      { id: 1, name: '赤国', color_id: 1, leader_user_id: 10, leader_name: 'L1', initial_core_used: 1, territory_count: 10, core_count: 2, member_count: 2, points: 250 },
+      { id: 1, name: '赤国', color_id: 1, leader_user_id: 10, leader_name: 'L1', initial_core_used: 1, territory_count: 10, core_count: 2, member_count: 2, points: -2_500 },
       { id: 2, name: '青国', color_id: 2, leader_user_id: 20, leader_name: 'L2', initial_core_used: 1, territory_count: 8, core_count: 1, member_count: 1, points: 80 },
     ];
     const diplomacy: DiplomacyState = {
@@ -46,7 +82,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       truces: [],
       point_proposals: [
         { id: 1, from_faction_id: 1, to_faction_id: 2, from_faction_name: '赤国', to_faction_name: '青国', amount: 300, created_at: '2026' },
-        { id: 2, from_faction_id: 2, to_faction_id: 1, from_faction_name: '青国', to_faction_name: '赤国', amount: 40, created_at: '2026' },
+        { id: 2, from_faction_id: 2, to_faction_id: 1, from_faction_name: '青国', to_faction_name: '赤国', amount: 1_500, created_at: '2026' },
       ],
     };
 
@@ -60,9 +96,6 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
           myFactionId: 1,
           canManage: true,
           pointUnit: 'G',
-          pointApGrantCooldownTicks: 10,
-          pointApGrantCostPerMemberAp: 10,
-          pointApGrantMaxAp: 100,
           isPhaseLocked: false,
           busy: false,
           busyRef: { current: false },
@@ -77,14 +110,131 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     );
 
     const text = root.textContent ?? '';
-    expect(text).toContain('250G');
-    expect(text).toContain('+14G/T');
+    expect(text).toContain('赤字状態（AP補充半減中）');
+    expect(text).toContain('-2.5KG');
+    expect(text).toContain('+10KG');
+    expect(text).toContain('-12.5KG');
+    expect(text).toContain('-500G');
+    expect(text).toContain('-3KG');
+    expect(text).toContain('10Tごと / 残4T');
+    expect(text).toContain('100KG');
     expect(text).toContain('残り 3 Tick');
-    expect(text).toContain('200G');
     expect(text).toContain('300G');
     expect(text).toContain('残高不足');
-    expect(text).toContain('40G');
+    expect(text).toContain('1.5KG');
     expect(text).toContain('取り下げ');
+
+    const refillBtn = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '全メンバーAP満杯'
+    )[0];
+    expect(refillBtn.disabled).toBe(true);
+  });
+
+  it('全メンバーAP満杯の確認・送信・409費用変更時の再同期を行う', async ({ onTestFinished }) => {
+    const doc = new FakeDocument();
+    const root = doc.body as unknown as Element;
+    vi.stubGlobal('document', doc);
+    const refillSpy = vi.spyOn(api, 'refillFactionAllAp').mockResolvedValueOnce({
+      ok: true,
+      spent_points: 100_000,
+      remaining_points: 50_000,
+      effective_max_ap: 10_000,
+      member_count: 2,
+      cooldown_ticks: 10,
+    });
+    const onReloadDetail = vi.fn(async () => {});
+    const onRefresh = vi.fn(async () => {});
+    const onToast = vi.fn();
+    onTestFinished(() => {
+      render(null, root);
+      refillSpy.mockRestore();
+      vi.unstubAllGlobals();
+    });
+
+    const detail: FactionDetail = {
+      id: 1,
+      name: '赤国',
+      color_id: 1,
+      leader_user_id: 10,
+      initial_core_used: 1,
+      territory_count: 10,
+      core_count: 2,
+      allow_auto_paint: true,
+      points: 150_000,
+      settlement_income: 20_000,
+      settlement_upkeep: 5_000,
+      settlement_tribute_delta: 0,
+      settlement_net: 15_000,
+      ap_refill_halved: false,
+      point_settlement_interval_ticks: 10,
+      next_point_settlement_in_ticks: 10,
+      point_ap_refill_all_cost: 100_000,
+      point_ap_grant_cooldown_ticks: 10,
+      ap_grant_cooldown_ticks: 0,
+      members: [
+        { user_id: 10, username: 'L1', is_leader: true, is_vice_leader: false, joined_gen: 1 },
+        { user_id: 11, username: 'M1', is_leader: false, is_vice_leader: false, joined_gen: 1 },
+      ],
+    };
+    const baseProps = {
+      actor: { id: 10, faction_id: 1, logout_id: 'tok' },
+      detail,
+      factions: [{ id: 1, name: '赤国', color_id: 1, leader_user_id: 10, leader_name: 'L1', initial_core_used: 1, territory_count: 10, core_count: 2, member_count: 2, points: 150_000 }],
+      diplomacy: { wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
+      myFactionId: 1,
+      canManage: true,
+      pointUnit: 'G',
+      isPhaseLocked: false,
+      busy: false,
+      busyRef: { current: false },
+      mountedRef: { current: true },
+      setBusy: vi.fn(),
+      onReloadDetail,
+      onRefresh,
+      onToast,
+    };
+
+    act(() => render(h(FactionPointsPanel, baseProps), root));
+    const openBtn = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '全メンバーAP満杯'
+    )[0];
+    expect(openBtn.disabled).toBe(false);
+    act(() => emit(openBtn, 'click'));
+    const execBtn = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '実行する'
+    )[0];
+    await act(async () => {
+      emit(execBtn, 'click');
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(refillSpy).toHaveBeenCalledWith(
+      1,
+      baseProps.actor,
+      expect.objectContaining({ expectedCost: 100_000 })
+    );
+    expect(onReloadDetail).toHaveBeenCalled();
+
+    // 409 point_refill_cost_changed 時は確認を閉じて再同期
+    onToast.mockClear();
+    refillSpy.mockRejectedValueOnce(new ApiError(409, '費用が変更されました'));
+    act(() => emit(openBtn, 'click'));
+    const execBtn2 = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '実行する'
+    )[0];
+    await act(async () => {
+      emit(execBtn2, 'click');
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(onToast).toHaveBeenCalledWith('費用が変更されました', 'error');
+    const stillOpen = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '実行する'
+    );
+    expect(stillOpen).toHaveLength(0);
   });
 
   it('diplomacy_updated イベントで外交再同期をスケジュールする', () => {
@@ -153,7 +303,10 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       core_count: 2,
       allow_auto_paint: true,
       points: 250,
-      points_per_tick: 14,
+      settlement_income: 100,
+      settlement_upkeep: 20,
+      settlement_tribute_delta: 0,
+      settlement_net: 80,
       ap_grant_cooldown_ticks: 0,
       members: [{ user_id: 10, username: 'L1', is_leader: true, is_vice_leader: false, joined_gen: 1 }],
     };
@@ -176,37 +329,6 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       onToast: vi.fn(),
     };
 
-    type FakeEl = {
-      tagName?: string;
-      textContent?: string;
-      value?: string;
-      disabled?: boolean;
-      attributes?: Map<string, string>;
-      childNodes?: FakeEl[];
-      listeners?: Map<string, Array<(ev: unknown) => void>>;
-    };
-    const findAll = (node: FakeEl, pred: (n: FakeEl) => boolean, out: FakeEl[] = []): FakeEl[] => {
-      if (pred(node)) out.push(node);
-      for (const c of node.childNodes ?? []) findAll(c, pred, out);
-      return out;
-    };
-    const emit = (el: FakeEl, type: string, value?: string) => {
-      if (value !== undefined) el.value = value;
-      const ev = { type, target: el, preventDefault: () => {}, stopPropagation: () => {} };
-      const cap = type[0].toUpperCase() + type.slice(1);
-      for (const cb of el.listeners?.get(type) ?? []) {
-        cb.call(el, ev);
-      }
-      for (const cb of el.listeners?.get(cap) ?? []) {
-        cb.call(el, { ...ev, type: cap });
-      }
-      const prop = (el as Record<string, unknown>)[`on${type}`];
-      if (typeof prop === 'function') {
-        (prop as (e: unknown) => void).call(el, ev);
-      }
-    };
-
-    // 初期描画: 未選択のため送金・要求は無効
     act(() => render(h(FactionPointsPanel, { ...baseProps, factions: [fA, fB, fC] }), root));
     const getButtons = () => {
       const btns = findAll(root as unknown as FakeEl, (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON');
@@ -218,7 +340,6 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(getButtons().sendBtn.disabled).toBe(true);
     expect(getButtons().reqBtn.disabled).toBe(true);
 
-    // B(2) を選択して金額 50 を入力 -> 有効化
     const select = findAll(root as unknown as FakeEl, (n) => String(n.tagName ?? '').toUpperCase() === 'SELECT')[0];
     const amountInput = findAll(root as unknown as FakeEl, (n) => n.attributes?.get('aria-label') === 'ポイント量')[0];
     act(() => {
@@ -232,7 +353,6 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(getButtons().sendBtn.disabled).toBe(false);
     expect(getButtons().reqBtn.disabled).toBe(false);
 
-    // 一覧更新で B が消え C だけ残る -> 未選択に戻り無効化、金額は 50 を保持、API 呼び出し 0 件
     act(() => render(h(FactionPointsPanel, { ...baseProps, factions: [fA, fC] }), root));
     const after = getButtons();
     expect(after.sendBtn.disabled).toBe(true);

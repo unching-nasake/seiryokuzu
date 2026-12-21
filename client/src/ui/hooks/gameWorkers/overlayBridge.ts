@@ -37,6 +37,7 @@ import {
   AutoPaintRectTransformState,
 } from '../useAutoPaintEditor';
 import { CessionRectDragState } from '../useCessionController';
+import { AbandonRectDragState } from '../useAbandonController';
 import { RefBox } from '../useNotificationController';
 
 export interface OverlayBridgeDeps {
@@ -81,6 +82,9 @@ export interface OverlayBridgeDeps {
   cessionRectDragRef: RefBox<CessionRectDragState | null>;
   cessionPreviewRef: RefBox<CessionProposalDetail | null>;
   ceasefirePreviewRef?: RefBox<CeasefireProposalDetail | null>;
+  abandonEditActiveRef?: RefBox<boolean>;
+  abandonSelectedSpansRef?: RefBox<CessionSpan[]>;
+  abandonRectDragRef?: RefBox<AbandonRectDragState | null>;
   reducedMotionRef: RefBox<boolean>;
   showFactionNamesRef: RefBox<boolean>;
   factionLabelsRef: RefBox<FactionClusterAnchor[]>;
@@ -139,16 +143,18 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
     if (
       (deps.highlightedLogAreaRef.current?.cells?.length ?? 0) > 0 ||
       (deps.highlightedLogAreaRef.current?.spans?.length ?? 0) > 0 ||
-      (deps.cessionEditActiveRef.current
-        ? deps.cessionSelectedSpansRef.current.length
-        : deps.cessionPreviewRef.current
-          ? deps.cessionPreviewRef.current.active_spans.length
-          : deps.ceasefirePreviewRef?.current
-            ? extractCeasefireDetailCessions(deps.ceasefirePreviewRef.current).reduce(
-                (acc, c) => acc + c.active_spans.length,
-                0
-              )
-            : 0) > 0
+      (deps.abandonEditActiveRef?.current
+        ? (deps.abandonSelectedSpansRef?.current.length ?? 0)
+        : deps.cessionEditActiveRef.current
+          ? deps.cessionSelectedSpansRef.current.length
+          : deps.cessionPreviewRef.current
+            ? deps.cessionPreviewRef.current.active_spans.length
+            : deps.ceasefirePreviewRef?.current
+              ? extractCeasefireDetailCessions(deps.ceasefirePreviewRef.current).reduce(
+                  (acc, c) => acc + c.active_spans.length,
+                  0
+                )
+              : 0) > 0
     ) {
       return true;
     }
@@ -187,7 +193,15 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
 
     let cessionOverlay: CessionOverlayState | null = null;
     if (!deps.timelapseModeRef.current) {
-      if (deps.cessionEditActiveRef.current) {
+      if (deps.abandonEditActiveRef?.current) {
+        cessionOverlay = {
+          activeSpans: deps.abandonSelectedSpansRef?.current ?? [],
+          targetColorId: null,
+          isAnnexation: false,
+          accentColor: '#fb7185',
+          rectDrag: deps.abandonRectDragRef?.current ?? null,
+        };
+      } else if (deps.cessionEditActiveRef.current) {
         const isRequest = deps.cessionEditDirectionRef.current === 'request';
         const colorFactionId = isRequest
           ? (curState.user?.faction_id ?? 0)

@@ -465,6 +465,7 @@ function finalizeDirtyRectUpdate(
     params.cessionEditActiveRef.current ||
     Boolean(params.cessionPreviewRef.current) ||
     Boolean(params.ceasefirePreviewRef?.current) ||
+    Boolean(params.abandonEditActiveRef?.current) ||
     (isCaptureRectDragging && msg.hasFactionChange !== false)
   ) {
     params.labelDirtyRef.current = true;
