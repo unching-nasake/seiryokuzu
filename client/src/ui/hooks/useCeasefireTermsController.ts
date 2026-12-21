@@ -129,6 +129,7 @@ export function useCeasefireTermsController({
   ceasefireTermsBusyRef.current = ceasefireTermsBusy;
 
   const fetchGenRef = useRef<number>(0);
+  const draftGenRef = useRef<number>(0);
   const draftOwnerRef = useRef<Pick<UserProfile, 'id' | 'faction_id' | 'logout_id'> | null>(null);
   const previewRefreshKeyRef = useRef<string | null>(null);
 
@@ -144,6 +145,7 @@ export function useCeasefireTermsController({
 
   const closeCeasefireModal = useCallback(
     (restoreReturnModal = true) => {
+      draftGenRef.current += 1;
       const cur = ceasefireModalDraftRef.current;
       draftOwnerRef.current = null;
       pickingCessionForDraftRef.current = false;
@@ -159,6 +161,7 @@ export function useCeasefireTermsController({
 
   const resetCeasefireTermsState = useCallback(() => {
     fetchGenRef.current += 1;
+    draftGenRef.current += 1;
     previewRefreshKeyRef.current = null;
     draftOwnerRef.current = null;
     pickingCessionForDraftRef.current = false;
@@ -299,6 +302,7 @@ export function useCeasefireTermsController({
         return;
       }
       closeCeasefirePreview();
+      draftGenRef.current += 1;
       draftOwnerRef.current = {
         id: curUser.id,
         faction_id: curUser.faction_id,
@@ -425,6 +429,7 @@ export function useCeasefireTermsController({
       }
 
       closeCeasefirePreview();
+      draftGenRef.current += 1;
       draftOwnerRef.current = owner;
       const draft: CeasefireTermsModalDraft = {
         targetFactionId,
@@ -686,6 +691,7 @@ export function useCeasefireTermsController({
 
     const isCounter = draft.counterProposalId != null;
     const targetName = factionMapRef.current.get(targetFid)?.name ?? `勢力 #${targetFid}`;
+    const submitGen = draftGenRef.current;
     ceasefireTermsBusyRef.current = true;
     setCeasefireTermsBusy(true);
     try {
@@ -693,7 +699,13 @@ export function useCeasefireTermsController({
         ...(terms.length > 0 ? { terms } : {}),
         ...(isCounter ? { counter_proposal_id: draft.counterProposalId! } : {}),
       });
-      if (unmountedRef.current || !sameViewer(curUser, stateRef.current.user)) return;
+      if (
+        unmountedRef.current ||
+        submitGen !== draftGenRef.current ||
+        !sameViewer(curUser, stateRef.current.user)
+      ) {
+        return;
+      }
       addToast(
         isCounter
           ? `「${targetName}」へ停戦の逆提案を送信しました`
@@ -705,15 +717,17 @@ export function useCeasefireTermsController({
       closeCeasefireModal(true);
       await forceRefreshMetadataRef.current();
     } catch (err) {
-      if (unmountedRef.current) return;
+      if (unmountedRef.current || submitGen !== draftGenRef.current) return;
       addToast(err instanceof Error ? err.message : '停戦提案の送信に失敗しました', 'error');
       if (err instanceof ApiError && (err.status === 404 || err.status === 409)) {
         void forceRefreshMetadataRef.current();
       }
     } finally {
-      ceasefireTermsBusyRef.current = false;
-      if (!unmountedRef.current) {
-        setCeasefireTermsBusy(false);
+      if (submitGen === draftGenRef.current) {
+        ceasefireTermsBusyRef.current = false;
+        if (!unmountedRef.current) {
+          setCeasefireTermsBusy(false);
+        }
       }
     }
   }, [

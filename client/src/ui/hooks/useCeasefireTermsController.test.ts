@@ -242,4 +242,44 @@ describe('useCeasefireTermsController preview refresh & close', () => {
     h = renderHook(user, dipAfterFail, 2);
     expect(h.ceasefirePreviewRef.current).toBeNull();
   });
+
+  it('送信応答は送信した下書きの世代にだけ反映し、別下書きを閉じたり消したりしない（成功・失敗）', async () => {
+    const user = makeUser();
+    const dip = makeDiplomacy();
+
+    // ケース1: 遅延成功
+    const dOk = deferred<{ ok: boolean; id: number }>();
+    apiMock.proposeCeasefire.mockReturnValueOnce(dOk.promise);
+    let h = renderHook(user, dip, 1);
+    h.openProposeModal(2);
+    const submit1 = h.submitDraft();
+    expect(h.ceasefireTermsBusyRef.current).toBe(true);
+
+    // 別の下書きを開いて世代を進める
+    h.openProposeModal(3);
+    expect(h.ceasefireModalDraftRef.current?.targetFactionId).toBe(3);
+
+    dOk.resolve({ ok: true, id: 100 });
+    await submit1;
+    // 古い送信の成功応答で新しい下書き(target=3)が閉じられない
+    expect(h.ceasefireModalDraftRef.current?.targetFactionId).toBe(3);
+
+    // ケース2: 遅延失敗
+    hookState.states = [];
+    hookState.refs = [];
+    hookState.effects = [];
+    const dErr = deferred<{ ok: boolean; id: number }>();
+    apiMock.proposeCeasefire.mockReturnValueOnce(dErr.promise);
+    h = renderHook(user, dip, 1);
+    h.openProposeModal(2);
+    const submit2 = h.submitDraft();
+
+    h.openProposeModal(4);
+    expect(h.ceasefireModalDraftRef.current?.targetFactionId).toBe(4);
+
+    dErr.reject(new Error('network error'));
+    await submit2;
+    // 古い送信の失敗応答でも新しい下書き(target=4)はそのまま残る
+    expect(h.ceasefireModalDraftRef.current?.targetFactionId).toBe(4);
+  });
 });

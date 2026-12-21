@@ -995,6 +995,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     ceasefirePreview,
     ceasefirePreviewRef,
     ceasefireTermsBusy,
+    ceasefireTermsBusyRef,
     openProposeModal: openCeasefireModal,
     openCounterModal: openCeasefireCounterModal,
     updateDraft: updateCeasefireDraft,
@@ -1829,7 +1830,12 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     ceasefirePreviewRef,
     closeCeasefirePreview,
     ceasefireModalOpen: ceasefireModalDraft !== null && !pickingCessionForDraft,
-    closeCeasefireModal: () => closeCeasefireModal(true),
+    ceasefireTermsBusyRef,
+    closeCeasefireModal: () => {
+      if (!ceasefireTermsBusyRef.current) {
+        closeCeasefireModal(true);
+      }
+    },
     cessionSelectedKeysRef,
     factionSpawnPickActiveRef,
     highlightedLogAreaRef,

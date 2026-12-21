@@ -66,6 +66,7 @@ export interface UseKeyboardShortcutsParams {
   ceasefirePreviewRef?: RefBox<{ id: number | null } | null>;
   closeCeasefirePreview?: () => void;
   ceasefireModalOpen?: boolean;
+  ceasefireTermsBusyRef?: RefBox<boolean>;
   closeCeasefireModal?: () => void;
   cessionSelectedKeysRef: RefBox<Set<number>>;
   factionSpawnPickActiveRef: RefBox<boolean>;
@@ -177,6 +178,7 @@ export function useKeyboardShortcuts({
   ceasefirePreviewRef,
   closeCeasefirePreview,
   ceasefireModalOpen,
+  ceasefireTermsBusyRef,
   closeCeasefireModal,
   cessionSelectedKeysRef,
   factionSpawnPickActiveRef,
@@ -305,7 +307,9 @@ export function useKeyboardShortcuts({
         } else if (modal) {
           closeActiveModal();
         } else if (ceasefireModalOpen && closeCeasefireModal) {
-          closeCeasefireModal();
+          if (!ceasefireTermsBusyRef?.current) {
+            closeCeasefireModal();
+          }
         } else if (cessionPreviewRef.current) {
           resetCessionState();
         } else if (ceasefirePreviewRef?.current && closeCeasefirePreview) {
