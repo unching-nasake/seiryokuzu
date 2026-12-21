@@ -573,6 +573,158 @@ impl Board {
             .any(|&(_, sid)| sid != 0 && ports_b.contains(&(b, sid)))
     }
 
+    /// セル差分 `overrides`（`idx -> (faction_id, is_core)`）を仮反映した状態で
+    /// 2 つの勢力が直接隣接（8近傍の陸地同士）しているか、または同じ海域で発進港を通して繋がっているか判定する。
+    /// 元の盤面は一切変更しない。
+    pub fn are_factions_connected_by_land_or_port_with_overrides(
+        &self,
+        a: u16,
+        b: u16,
+        overrides: &HashMap<usize, (u16, bool)>,
+    ) -> bool {
+        if overrides.is_empty() {
+            return self.are_factions_connected_by_land_or_port(a, b);
+        }
+        if a == 0
+            || b == 0
+            || a == b
+            || self.width == 0
+            || self.height == 0
+            || self.cells.len() != self.width * self.height
+        {
+            return false;
+        }
+        let w = self.width;
+        let h = self.height;
+        let chunks_x = self.chunks_x;
+        let chunks_y = self.chunks_y;
+        let eff_fid = |idx: usize| -> u16 {
+            overrides
+                .get(&idx)
+                .map_or(self.cells[idx].faction_id, |&(fid, _)| fid)
+        };
+
+        self.sync_dirty_index_chunks();
+        let candidate_chunks: Vec<(usize, u16, u16)> = {
+            let idx = self.faction_index.read();
+            let mut chunks_a: HashSet<usize> = idx
+                .faction_chunks
+                .get(&a)
+                .map(|m| m.keys().copied().collect())
+                .unwrap_or_default();
+            let mut chunks_b: HashSet<usize> = idx
+                .faction_chunks
+                .get(&b)
+                .map(|m| m.keys().copied().collect())
+                .unwrap_or_default();
+            for (&cell_idx, &(fid, _)) in overrides {
+                if cell_idx >= self.cells.len() || !self.cells[cell_idx].is_land() {
+                    continue;
+                }
+                let x = cell_idx % w;
+                let y = cell_idx / w;
+                let cid = (y / CHUNK_SIZE) * chunks_x + (x / CHUNK_SIZE);
+                if fid == a {
+                    chunks_a.insert(cid);
+                } else if fid == b {
+                    chunks_b.insert(cid);
+                }
+            }
+            if chunks_a.is_empty() || chunks_b.is_empty() {
+                return false;
+            }
+            let (small_fid, small_chunks, large_fid, large_chunks) =
+                if chunks_a.len() <= chunks_b.len() {
+                    (a, &chunks_a, b, &chunks_b)
+                } else {
+                    (b, &chunks_b, a, &chunks_a)
+                };
+            let mut out = Vec::new();
+            for &cid in small_chunks {
+                let cx = cid % chunks_x;
+                let cy = cid / chunks_x;
+                let nx0 = cx.saturating_sub(1);
+                let nx1 = (cx + 1).min(chunks_x.saturating_sub(1));
+                let ny0 = cy.saturating_sub(1);
+                let ny1 = (cy + 1).min(chunks_y.saturating_sub(1));
+                let mut touches_large_chunk = false;
+                'neighbor_chunks: for ncy in ny0..=ny1 {
+                    let row = ncy * chunks_x;
+                    for ncx in nx0..=nx1 {
+                        if large_chunks.contains(&(row + ncx)) {
+                            touches_large_chunk = true;
+                            break 'neighbor_chunks;
+                        }
+                    }
+                }
+                if touches_large_chunk {
+                    out.push((cid, small_fid, large_fid));
+                }
+            }
+            out
+        };
+
+        // 1. 直接の 8 近傍隣接チェック
+        for (cid, small_fid, large_fid) in candidate_chunks {
+            let x0 = (cid % chunks_x) * CHUNK_SIZE;
+            let y0 = (cid / chunks_x) * CHUNK_SIZE;
+            let x1 = (x0 + CHUNK_SIZE).min(w);
+            let y1 = (y0 + CHUNK_SIZE).min(h);
+            for y in y0..y1 {
+                let row = y * w;
+                let ny0 = y.saturating_sub(1);
+                let ny1 = (y + 1).min(h - 1);
+                for x in x0..x1 {
+                    let cell_idx = row + x;
+                    if !self.cells[cell_idx].is_land() || eff_fid(cell_idx) != small_fid {
+                        continue;
+                    }
+                    let nx0 = x.saturating_sub(1);
+                    let nx1 = (x + 1).min(w - 1);
+                    for ny in ny0..=ny1 {
+                        let nrow = ny * w;
+                        for nx in nx0..=nx1 {
+                            if nx == x && ny == y {
+                                continue;
+                            }
+                            let nidx = nrow + nx;
+                            if self.cells[nidx].is_land() && eff_fid(nidx) == large_fid {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. 同じ海域で発進港を通して繋がっているかチェック
+        let topo = self.get_or_build_terrain_topology();
+        if !topo.has_sea || topo.sea_region_id.len() != self.cells.len() {
+            return false;
+        }
+        let ports_a = super::collect_faction_port_seas_for_faction_with_overrides(
+            self,
+            &topo.sea_region_id,
+            a,
+            overrides,
+        );
+        if ports_a.is_empty() {
+            return false;
+        }
+        let ports_b = super::collect_faction_port_seas_for_faction_with_overrides(
+            self,
+            &topo.sea_region_id,
+            b,
+            overrides,
+        );
+        if ports_b.is_empty() {
+            return false;
+        }
+        ports_a
+            .iter()
+            .any(|&(_, sid)| sid != 0 && ports_b.contains(&(b, sid)))
+    }
+
     /// 割譲提案（または作成中のスパン集合）を現在の盤面状態に対して評価する
     pub fn evaluate_cession_proposal(
         &self,

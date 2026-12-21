@@ -7893,3 +7893,180 @@ async fn protectorate_requires_land_adjacency_or_shared_port_sea() {
     .await;
     assert_eq!(resp_accept.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn ceasefire_composite_protectorate_rejects_disconnecting_cession_on_propose_detail_and_accept() {
+    use crate::db::ceasefire_terms::{
+        serialize_terms, terms_version_token, CeasefireTerm, CeasefireTermInput,
+        PROTECTORATE_CONNECTIVITY_ERR,
+    };
+
+    let state = Arc::new(AppState::new(
+        test_config(),
+        init_memory_db().await.unwrap(),
+        Board::from_terrain(50, 50, &vec![1u8; 50 * 50]),
+        MapGenParams::default_with_seed(1),
+        1,
+    ));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+
+    // A(1): terr=4, core=3 (本土(2,2),(3,2),(4,2) + 飛び地(34,35)), B(2): terr=1, core=1 ((35,35))
+    for (id, name, tok, terr, core) in [
+        (1i64, "A", "tok_comp_a", 4i64, 3i64),
+        (2, "B", "tok_comp_b", 1, 1),
+    ] {
+        insert_test_user(&state.pool, name, tok).await;
+        sqlx::query("UPDATE users SET faction_id = ? WHERE id = ?")
+            .bind(id)
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, is_extinct, ever_had_territory, created_at)
+             VALUES (?, 1, ?, ?, ?, ?, ?, 0, 1, '2026')",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(id)
+        .bind(id)
+        .bind(terr)
+        .bind(core)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (?, ?, '2026')")
+            .bind(id)
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO diplomacy_wars(season_id, faction_a, faction_b, started_at) VALUES (1, 1, 2, '2026')")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    {
+        let mut board = state.board.write();
+        for (x, y, fid, is_core) in [
+            (2usize, 2usize, 1u16, true),
+            (3, 2, 1, true),
+            (4, 2, 1, true),
+            (34, 35, 1, false),
+            (35, 35, 2, true),
+        ] {
+            let idx = board.idx(x, y);
+            board.cells[idx].faction_id = fid;
+            board.cells[idx].set_core(is_core);
+        }
+        board.mark_index_dirty_ids(&(0..board.total_chunks).collect::<Vec<_>>());
+    }
+
+    // 1. 提案 API: 409 + 地理条件メッセージ
+    let prop_resp = propose_ceasefire(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4601))),
+        State(state.clone()),
+        auth_headers("tok_comp_a"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 2,
+            terms: vec![
+                CeasefireTermInput::Cession {
+                    from_faction_id: 1,
+                    to_faction_id: 2,
+                    spans: vec![[35, 34, 34]],
+                },
+                CeasefireTermInput::Protectorate {
+                    suzerain_faction_id: 1,
+                    protectorate_faction_id: 2,
+                },
+            ],
+            counter_proposal_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(prop_resp.status(), StatusCode::CONFLICT);
+    let prop_body = String::from_utf8(
+        axum::body::to_bytes(prop_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        prop_body.contains(PROTECTORATE_CONNECTIVITY_ERR),
+        "unexpected body: {prop_body}"
+    );
+
+    // 2. DB に既存提案を置いた場合の詳細 API と承認 API でも同じ理由で不可
+    let terms_json = serialize_terms(&[
+        CeasefireTerm::Cession {
+            from_faction_id: 1,
+            to_faction_id: 2,
+            spans: vec![[35, 34, 34]],
+            cell_count: 1,
+            core_count: 0,
+            bbox: Some([34, 35, 34, 35]),
+        },
+        CeasefireTerm::Protectorate {
+            suzerain_faction_id: 1,
+            protectorate_faction_id: 2,
+        },
+    ])
+    .unwrap();
+    let version = terms_version_token(&terms_json);
+    let pid: i64 = sqlx::query_scalar(
+        "INSERT INTO ceasefire_proposals(season_id, from_faction_id, to_faction_id, proposed_by, created_at, expires_tick, effective_tick, terms_json)
+         VALUES (1, 1, 2, 1, '2026', 10, 20, ?) RETURNING id",
+    )
+    .bind(&terms_json)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+
+    let detail_resp = get_ceasefire_proposal(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 2], 4602))),
+        State(state.clone()),
+        auth_headers("tok_comp_b"),
+        Path(pid),
+    )
+    .await;
+    assert_eq!(detail_resp.status(), StatusCode::OK);
+    let detail_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(detail_resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(detail_json["can_accept"], serde_json::json!(false));
+    let detail_str = detail_json.to_string();
+    assert!(
+        detail_str.contains(PROTECTORATE_CONNECTIVITY_ERR),
+        "unexpected detail: {detail_str}"
+    );
+
+    let accept_resp = respond_ceasefire(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 3], 4603))),
+        State(state.clone()),
+        auth_headers("tok_comp_b"),
+        Path(pid),
+        Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: Some(pid),
+            expected_terms_version: Some(version),
+            terms_display_version: None,
+        }),
+    )
+    .await;
+    assert_eq!(accept_resp.status(), StatusCode::CONFLICT);
+    let accept_body = String::from_utf8(
+        axum::body::to_bytes(accept_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        accept_body.contains(PROTECTORATE_CONNECTIVITY_ERR),
+        "unexpected accept body: {accept_body}"
+    );
+}

@@ -711,8 +711,13 @@ pub async fn propose_ceasefire(
                 Ok(()) => {
                     let conn_res = {
                         let board = state.board.read();
-                        crate::db::ceasefire_terms::check_protectorate_connectivity_on_board(
-                            &board, suz, prot,
+                        let overrides =
+                            crate::db::ceasefire_terms::build_cession_overrides_from_terms(
+                                &board,
+                                &final_terms,
+                            );
+                        crate::db::ceasefire_terms::check_protectorate_connectivity_with_overrides(
+                            &board, suz, prot, &overrides,
                         )
                     };
                     if let Err(msg) = conn_res {
@@ -1270,10 +1275,16 @@ pub async fn respond_ceasefire(
             {
                 let conn_res = {
                     let board = state.board.read();
-                    crate::db::ceasefire_terms::check_protectorate_connectivity_on_board(
+                    let overrides =
+                        crate::db::ceasefire_terms::build_cession_overrides_from_terms(
+                            &board,
+                            &parsed_terms,
+                        );
+                    crate::db::ceasefire_terms::check_protectorate_connectivity_with_overrides(
                         &board,
                         *suzerain_faction_id,
                         *protectorate_faction_id,
+                        &overrides,
                     )
                 };
                 if let Err(msg) = conn_res {
@@ -1797,10 +1808,16 @@ async fn build_ceasefire_detail_response(
                     Ok(()) => {
                         let conn_res = {
                             let board = state.board.read();
-                            crate::db::ceasefire_terms::check_protectorate_connectivity_on_board(
+                            let overrides =
+                                crate::db::ceasefire_terms::build_cession_overrides_from_terms(
+                                    &board,
+                                    &parsed_terms,
+                                );
+                            crate::db::ceasefire_terms::check_protectorate_connectivity_with_overrides(
                                 &board,
                                 *suzerain_faction_id,
                                 *protectorate_faction_id,
+                                &overrides,
                             )
                         };
                         match conn_res {

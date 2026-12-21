@@ -213,6 +213,120 @@ pub fn collect_faction_port_seas_for_faction(
     faction_port_seas
 }
 
+/// セル差分 `overrides`（`idx -> (faction_id, is_core)`）を仮反映した状態で
+/// 単一勢力の発進港海域集合を収集する（元の盤面は変更しない）
+pub fn collect_faction_port_seas_for_faction_with_overrides(
+    board: &Board,
+    sea_region_id: &[u32],
+    faction_id: u16,
+    overrides: &HashMap<usize, (u16, bool)>,
+) -> HashSet<(u16, u32)> {
+    if overrides.is_empty() {
+        return collect_faction_port_seas_for_faction(board, sea_region_id, faction_id);
+    }
+    let mut faction_port_seas = HashSet::new();
+    let width = board.width;
+    let height = board.height;
+    if faction_id == 0
+        || width == 0
+        || height == 0
+        || board.cells.len() != width * height
+        || sea_region_id.len() != board.cells.len()
+    {
+        return faction_port_seas;
+    }
+
+    let eff = |idx: usize| -> (u16, bool) {
+        if let Some(&ov) = overrides.get(&idx) {
+            ov
+        } else {
+            let cell = board.cells[idx];
+            (cell.faction_id, cell.is_core())
+        }
+    };
+
+    let mut visited = vec![0u64; board.cells.len().div_ceil(64)];
+    let mut visit = |idx: usize| {
+        let word = &mut visited[idx / 64];
+        let mask = 1u64 << (idx % 64);
+        let fresh = *word & mask == 0;
+        *word |= mask;
+        fresh
+    };
+    let mut queue: VecDeque<usize> = VecDeque::new();
+
+    board.sync_dirty_index_chunks();
+    {
+        let faction_index = board.faction_index.read();
+        if let Some(core_chunks) = faction_index.faction_core_chunks.get(&faction_id) {
+            let chunks_x = board.chunks_x;
+            for &cid in core_chunks.keys() {
+                let cx = (cid % chunks_x) * super::CHUNK_SIZE;
+                let cy = (cid / chunks_x) * super::CHUNK_SIZE;
+                for dy in 0..super::CHUNK_SIZE {
+                    let row_start = (cy + dy) * width + cx;
+                    for dx in 0..super::CHUNK_SIZE {
+                        let idx = row_start + dx;
+                        if board.cells[idx].is_land() {
+                            let (fid, is_core) = eff(idx);
+                            if fid == faction_id && is_core && visit(idx) {
+                                queue.push_back(idx);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if faction_index.faction_core_chunks.is_empty() {
+            for (idx, cell) in board.cells.iter().enumerate() {
+                if cell.is_land() {
+                    let (fid, is_core) = eff(idx);
+                    if fid == faction_id && is_core && visit(idx) {
+                        queue.push_back(idx);
+                    }
+                }
+            }
+        }
+    }
+    for (&idx, &(fid, is_core)) in overrides {
+        if idx < board.cells.len()
+            && board.cells[idx].is_land()
+            && fid == faction_id
+            && is_core
+            && visit(idx)
+        {
+            queue.push_back(idx);
+        }
+    }
+    if queue.is_empty() {
+        return faction_port_seas;
+    }
+
+    while let Some(idx) = queue.pop_front() {
+        let x = idx % width;
+        let y = idx / width;
+
+        for_each_adjacent_sea_region(sea_region_id, width, height, x, y, |sid| {
+            faction_port_seas.insert((faction_id, sid));
+        });
+
+        let min_x = x.saturating_sub(1);
+        let max_x = (x + 1).min(width - 1);
+        let min_y = y.saturating_sub(1);
+        let max_y = (y + 1).min(height - 1);
+        for ny in min_y..=max_y {
+            let row_start = ny * width;
+            for nx in min_x..=max_x {
+                let nidx = row_start + nx;
+                if board.cells[nidx].is_land() && eff(nidx).0 == faction_id && visit(nidx) {
+                    queue.push_back(nidx);
+                }
+            }
+        }
+    }
+
+    faction_port_seas
+}
+
 /// ユニークな敵外周セル集合から最多隣接の敵勢力 ID（同数時は勢力 ID 昇順）を決定する
 fn pick_capturing_faction(cells: &[Cell], enemy_border_cells: &HashSet<usize>) -> Option<u16> {
     let mut counts: HashMap<u16, usize> = HashMap::new();
