@@ -718,6 +718,7 @@ it('実際の一覧取得開始→WS war_declared 受信→旧GET解決→再取
   ];
   let resolveStale!: (v: typeof staleList) => void;
   const stalePromise = new Promise<typeof staleList>((resolve) => { resolveStale = resolve; });
+  let renderedFactions = staleList;
   const stateRef = {
     current: {
       user: { id: 99, faction_id: 99 },
@@ -727,10 +728,8 @@ it('実際の一覧取得開始→WS war_declared 受信→旧GET解決→再取
     },
   };
   const setFactions = vi.fn((next: unknown) => {
-    stateRef.current = {
-      ...stateRef.current,
-      factions: typeof next === 'function' ? next(stateRef.current.factions) : (next as typeof staleList),
-    };
+    renderedFactions =
+      typeof next === 'function' ? next(renderedFactions) : (next as typeof staleList);
   });
   const factionsSpy = vi
     .spyOn(api, 'listFactions')
@@ -819,11 +818,14 @@ it('実際の一覧取得開始→WS war_declared 受信→旧GET解決→再取
     await vi.runAllTimersAsync();
     expect(factionsSpy).toHaveBeenCalledTimes(2);
 
-    const byId = new Map(stateRef.current.factions.map((f) => [f.id, f.protection_remaining_ticks]));
-    expect(byId.get(1)).toBe(0);
-    expect(byId.get(2)).toBe(0);
-    expect(byId.get(3)).toBe(0);
-    expect(byId.get(4)).toBe(7);
+    const refById = new Map(stateRef.current.factions.map((f) => [f.id, f.protection_remaining_ticks]));
+    const viewById = new Map(renderedFactions.map((f) => [f.id, f.protection_remaining_ticks]));
+    for (const byId of [refById, viewById]) {
+      expect(byId.get(1)).toBe(0);
+      expect(byId.get(2)).toBe(0);
+      expect(byId.get(3)).toBe(0);
+      expect(byId.get(4)).toBe(7);
+    }
   } finally {
     factionsSpy.mockRestore();
     if (prevWindow === undefined) {
