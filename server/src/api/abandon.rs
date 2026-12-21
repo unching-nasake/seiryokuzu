@@ -637,15 +637,9 @@ pub async fn confirm_abandon_territory(
             return api_internal_err("占領地放棄TXコミット失敗", e);
         }
 
-        // DB コミット成功後にメモリ盤面を更新し、差分と通知を配信する
+        // DB コミット成功後にメモリ盤面を更新し、同一 board.write() 内で版番号を進めて整合性を保つ
         let chunk_count = changed_cells.len().div_ceil(4000).max(1) as u64;
-        let (start_ver, _) = state.bump_board_version_n(chunk_count);
-        let dev_ver = if !dev_diffs.is_empty() {
-            Some(state.bump_dev_version())
-        } else {
-            None
-        };
-        {
+        let (start_ver, dev_ver) = {
             let mut board = state.board.write();
             let mut dirty_cids: Vec<usize> = Vec::new();
             for &(x, y, next) in &changed_cells {
@@ -667,13 +661,21 @@ pub async fn confirm_abandon_territory(
             dirty_cids.sort_unstable();
             dirty_cids.dedup();
             board.mark_index_dirty_ids(&dirty_cids);
-        }
+            let (sv, _) = state.bump_board_version_n(chunk_count);
+            let dv = if !dev_diffs.is_empty() {
+                Some(state.bump_dev_version())
+            } else {
+                None
+            };
+            (sv, dv)
+        };
 
-        state.invalidate_factions_cache();
-        state.invalidate_encirclement_cache();
+        state.clear_snapshot_cache();
         if dev_ver.is_some() {
             state.clear_dev_snapshot_cache();
         }
+        state.invalidate_factions_cache();
+        state.invalidate_encirclement_cache();
 
         if changed_cells.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD {
             state.broadcast_event_frame(encode_event_json(r#"{"type":"resync_required"}"#));

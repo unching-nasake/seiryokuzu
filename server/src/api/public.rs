@@ -1257,8 +1257,27 @@ pub async fn get_board_cell(
             let sc_req = rules_cfg.supply_cut_abandon_ticks;
             let rules_bg = rules_cfg;
             let cost_bg = cost_cfg;
-            tokio::task::spawn_blocking(move || {
+            let detail_res = tokio::task::spawn_blocking(move || {
                 let board = state_bg.board.read();
+                let cur_season = state_bg.current_season_id();
+                let cur_map_gen = state_bg
+                    .map_generation
+                    .load(std::sync::atomic::Ordering::Acquire);
+                let still_same = cur_season == season_id
+                    && cur_map_gen == map_gen
+                    && ux < board.width
+                    && uy < board.height
+                    && {
+                        let c = board.cells[board.idx(ux, uy)];
+                        c.is_land() == is_land
+                            && c.faction_id == faction_id
+                            && c.is_core() == is_core
+                            && board.painter_at(ux, uy) == painter_uid
+                            && board.development_at(ux, uy) == development
+                    };
+                if !still_same {
+                    return None;
+                }
                 let cell_idx = board.idx(ux, uy);
                 let econ = crate::board::compute_faction_economy_with_upkeep_details(
                     &board,
@@ -1306,17 +1325,26 @@ pub async fn get_board_cell(
                         ..
                     } => ("encircled", elapsed_ticks, limit_ticks),
                 };
-                (
+                Some((
                     upkeep_detail.upkeep,
                     upkeep_detail.no_own_port,
                     upkeep_detail.enemy_old_core,
                     st_str,
                     st_elapsed,
                     st_limit,
-                )
+                ))
             })
-            .await
-            .unwrap_or((0, false, false, "normal", 0, 0))
+            .await;
+            match detail_res {
+                Ok(Some(v)) => v,
+                Ok(None) => {
+                    return api_err(
+                        StatusCode::CONFLICT,
+                        "マスの状態が更新されました。再取得してください",
+                    );
+                }
+                Err(_) => (0, false, false, "normal", 0, 0),
+            }
         } else {
             (0, false, false, "normal", 0, 0)
         };

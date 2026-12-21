@@ -283,6 +283,25 @@ async fn abandon_port_warns_isolation_and_shows_increased_overseas_upkeep() {
     );
     let token = prev["preview_token"].as_str().unwrap().to_string();
 
+    // 放棄前のスナップショットキャッシュを作成しておき、放棄後に失効・更新されることを検証する
+    let epoch_before = state
+        .snapshot_cache_epoch
+        .load(std::sync::atomic::Ordering::Acquire);
+    let ver_before = state
+        .snapshot_version
+        .load(std::sync::atomic::Ordering::Acquire);
+    *state.snapshot_cache.write() = Some(crate::state::CachedSnapshot {
+        version: ver_before,
+        cache_epoch: epoch_before,
+        map_generation: state
+            .map_generation
+            .load(std::sync::atomic::Ordering::Acquire),
+        board_width: 50,
+        board_height: 50,
+        gz_bytes: axum::body::Bytes::from_static(b"stale"),
+        cached_at: std::time::Instant::now(),
+    });
+
     let (st_ok, _) = response_json(
         confirm_abandon_territory(
             ConnectInfo(addr),
@@ -299,4 +318,22 @@ async fn abandon_port_warns_isolation_and_shows_increased_overseas_upkeep() {
     .await;
     assert_eq!(st_ok, StatusCode::OK);
     assert_eq!(state.board.read().cells[state.board.read().idx(10, 6)].faction_id, 0);
+    assert!(
+        state.snapshot_cache.read().is_none(),
+        "abandon must invalidate snapshot_cache"
+    );
+    assert!(
+        state
+            .snapshot_cache_epoch
+            .load(std::sync::atomic::Ordering::Acquire)
+            > epoch_before,
+        "abandon must bump snapshot_cache_epoch"
+    );
+    assert!(
+        state
+            .snapshot_version
+            .load(std::sync::atomic::Ordering::Acquire)
+            > ver_before,
+        "abandon must bump snapshot_version"
+    );
 }
