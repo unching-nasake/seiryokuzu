@@ -822,6 +822,9 @@ export function createNetWorkerMessageHandler(
         batchReconciler.noteSnapshot(msg.snapshotGen, msg.boardVersion, msg.wsConnSeq);
         if (isAuthoritativeSnapshot) {
           params.encirclementTicksMapRef.current = new Map();
+          if (params.supplyCutTicksMapRef) {
+            params.supplyCutTicksMapRef.current = new Map();
+          }
           if (params.encirclementActiveMapRef) {
             params.encirclementActiveMapRef.current = new Map();
           }
@@ -892,10 +895,38 @@ export function createNetWorkerMessageHandler(
         if (params.encirclementActiveMapRef && syncRes.nextActiveMap !== undefined) {
           params.encirclementActiveMapRef.current = syncRes.nextActiveMap;
         }
+        let supplyCutChanged = false;
+        if (
+          !msg.repackOnly &&
+          !preserveEncirclementTicks &&
+          params.supplyCutTicksMapRef &&
+          params.supplyCutTicksMapRef.current.size > 0
+        ) {
+          const scMap = params.supplyCutTicksMapRef.current;
+          if (msg.dirtyCells instanceof ArrayBuffer) {
+            const dirtyBytes = new Uint8Array(msg.dirtyCells);
+            const dirtyCount = Math.floor(dirtyBytes.byteLength / 12);
+            const dirtyView = new DataView(msg.dirtyCells);
+            for (let i = 0; i < dirtyCount; i++) {
+              const recOff = i * 12;
+              const x = dirtyView.getUint16(recOff, true);
+              const y = dirtyView.getUint16(recOff + 2, true);
+              if (x >= curBuf.boardWidth || y >= curBuf.boardHeight) continue;
+              const idx = y * curBuf.boardWidth + x;
+              if (pruneEncirclementTicksOnCellBytes(scMap, idx, dirtyBytes, recOff + 4)) {
+                supplyCutChanged = true;
+              }
+            }
+          } else if (curBuf.sabEnabled) {
+            params.supplyCutTicksMapRef.current = new Map();
+            supplyCutChanged = true;
+          }
+        }
         if (
           syncRes.nextTicksMap !== prevEncRef ||
           syncRes.nextTicksMap.size !== prevEncSize ||
-          syncRes.activeMapChanged
+          syncRes.activeMapChanged ||
+          supplyCutChanged
         ) {
           if (params.encirclementVersionRef) {
             params.encirclementVersionRef.current += 1;
@@ -1021,7 +1052,15 @@ export function createNetWorkerMessageHandler(
               bytes,
               off + 4
             );
-            if (prunedTicks || prunedActive) {
+            const prunedSupplyCut = params.supplyCutTicksMapRef
+              ? pruneEncirclementTicksOnCellBytes(
+                  params.supplyCutTicksMapRef.current,
+                  cellIdx,
+                  bytes,
+                  off + 4
+                )
+              : false;
+            if (prunedTicks || prunedActive || prunedSupplyCut) {
               if (params.encirclementVersionRef) {
                 params.encirclementVersionRef.current += 1;
               }

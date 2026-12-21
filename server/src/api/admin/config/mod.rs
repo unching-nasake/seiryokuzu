@@ -940,7 +940,7 @@ async fn apply_confirmed_rules_change_with_clock(
     state.invalidate_timelapse_frames(None);
     let encirclement_mode_changed =
         (cur_rules.encirclement_capture_ticks == 0) != (payload.encirclement_capture_ticks == 0)
-            || (cur_rules.supply_cut_abandon_ticks == 0) != (payload.supply_cut_abandon_ticks == 0);
+            || cur_rules.supply_cut_abandon_ticks != payload.supply_cut_abandon_ticks;
     if should_clear_encirclement {
         let mut board = state.board.write();
         board.cell_encirclement.clear();
@@ -1678,8 +1678,7 @@ pub(crate) async fn admin_update_all_config_with_clock(
             prev_cost.encirclement_attack_discount_pct != next_cost.encirclement_attack_discount_pct
                 || (cur_rules.encirclement_capture_ticks == 0)
                     != (next_rules.encirclement_capture_ticks == 0)
-                || (cur_rules.supply_cut_abandon_ticks == 0)
-                    != (next_rules.supply_cut_abandon_ticks == 0);
+                || cur_rules.supply_cut_abandon_ticks != next_rules.supply_cut_abandon_ticks;
         if should_clear_encirclement {
             let mut board = state_clone.board.write();
             board.cell_encirclement.clear();

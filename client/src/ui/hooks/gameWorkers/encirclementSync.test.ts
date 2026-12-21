@@ -221,4 +221,72 @@ describe('createEncirclementSyncController', () => {
     );
     ctrl.clearScheduledEncirclementRefresh();
   });
+
+  it('棄却した古い HTTP 応答で supplyCutAbandonTicksRef を上書きせず、盤面交換後は旧補給切れ表示を消す', async () => {
+    let resolveStale!: (res: Response) => void;
+    let call = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        call += 1;
+        if (call === 1) {
+          return makeJsonResponse({
+            board_version: 50,
+            cells: [],
+            supply_cut_cells: [[4, 1, 3]],
+            supply_cut_abandon_ticks: 10,
+            active_cells: [],
+          });
+        }
+        if (call === 2) {
+          return new Promise<Response>((r) => {
+            resolveStale = r;
+          });
+        }
+        return new Response('err', { status: 500 });
+      })
+    );
+
+    const encirclementTicksMapRef = { current: new Map() as EncirclementTicksMap };
+    const supplyCutTicksMapRef = { current: new Map() as EncirclementTicksMap };
+    const supplyCutAbandonTicksRef = { current: 5 };
+    const encirclementVersionRef = { current: 0 };
+
+    const ctrl = createEncirclementSyncController({
+      encirclementTicksMapRef,
+      supplyCutTicksMapRef,
+      supplyCutAbandonTicksRef,
+      encirclementVersionRef,
+      logicWorkerRef: { current: { postMessage: vi.fn() } as unknown as Worker },
+      refreshActiveInspectRef: { current: vi.fn() },
+      scheduleMultiSelectPlanRef: { current: vi.fn() },
+      unmountedRef: { current: false },
+    });
+
+    await ctrl.refreshEncirclementTicks();
+    expect(supplyCutAbandonTicksRef.current).toBe(10);
+    expect(supplyCutTicksMapRef.current.has(4)).toBe(true);
+
+    // 古い応答（board_version=40, threshold=3）を後着させても閾値・マップとも上書きされないこと
+    const stalePromise = ctrl.refreshEncirclementTicks();
+    resolveStale(
+      makeJsonResponse({
+        board_version: 40,
+        cells: [],
+        supply_cut_cells: [[77, 2, 1]],
+        supply_cut_abandon_ticks: 3,
+        active_cells: [],
+      })
+    );
+    await stalePromise;
+    expect(supplyCutAbandonTicksRef.current).toBe(10);
+    expect(supplyCutTicksMapRef.current.has(77)).toBe(false);
+
+    // 同サイズの別盤面へ交換後、再取得 GET が失敗しても旧盤面の補給切れ表示は消えたまま
+    ctrl.resetForBoardSwap(2);
+    expect(supplyCutTicksMapRef.current.size).toBe(0);
+    await ctrl.refreshEncirclementTicks();
+    expect(supplyCutTicksMapRef.current.size).toBe(0);
+    ctrl.clearScheduledEncirclementRefresh();
+  });
 });

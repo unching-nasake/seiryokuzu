@@ -1046,7 +1046,14 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     const scheduleLabelRecompute = createScheduleLabelRecompute(logicWorker, logicHandlerDeps);
 
     const netHandlerDeps = {
-      params: { ...params, siegeFxListRef, encirclementActiveMapRef, encirclementVersionRef },
+      params: {
+        ...params,
+        siegeFxListRef,
+        encirclementActiveMapRef,
+        supplyCutTicksMapRef,
+        supplyCutAbandonTicksRef,
+        encirclementVersionRef,
+      },
       renderer,
       netWorker,
       logicWorker,

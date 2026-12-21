@@ -95,6 +95,8 @@ export interface UseGameWorkersParams {
   onGlContextLostRef?: RefBox<() => void>;
   buffersRef: RefBox<SharedBoardBuffers | null>;
   encirclementTicksMapRef: RefBox<EncirclementTicksMap>;
+  supplyCutTicksMapRef?: RefBox<EncirclementTicksMap>;
+  supplyCutAbandonTicksRef?: RefBox<number>;
   encirclementActiveMapRef?: RefBox<EncirclementActiveMap>;
   encirclementVersionRef?: RefBox<number>;
   netWorkerRef: RefBox<Worker | null>;

@@ -312,8 +312,14 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
       syncUserMaxAp(deps, nextEffMax);
       if (e.game_rules) {
         const nextCaptureTicks = e.game_rules.encirclement_capture_ticks;
-        if (nextCaptureTicks !== prevCaptureTicks) {
-          if (nextCaptureTicks === 0 || prevCaptureTicks === 0) {
+        const nextSupplyCutTicks = e.game_rules.supply_cut_abandon_ticks;
+        const prevSupplyCutTicks = prevRules?.supply_cut_abandon_ticks;
+        if (nextCaptureTicks !== prevCaptureTicks || nextSupplyCutTicks !== prevSupplyCutTicks) {
+          if (
+            nextCaptureTicks === 0 ||
+            prevCaptureTicks === 0 ||
+            nextSupplyCutTicks !== prevSupplyCutTicks
+          ) {
             deps.refreshEncirclementTicks?.();
           }
           deps.refreshActiveInspect?.();

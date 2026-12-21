@@ -166,7 +166,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     }
   };
 
-  /** 盤面交換時に物理接続・盤面世代の基準を初期化する */
+  /** 盤面交換時に物理接続・盤面世代の基準と旧盤面の補給切れ表示を初期化する */
   const resetForBoardSwap = (bufferGen?: number) => {
     if (typeof bufferGen === 'number' && Number.isFinite(bufferGen)) {
       lastAcceptedBufferGen = bufferGen;
@@ -179,6 +179,12 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     inFlightInvalidatedCells.clear();
     cellInvalidatedBoardVersion.clear();
     fullInvalidatedBoardVersion = -1;
+    if (deps.supplyCutTicksMapRef && deps.supplyCutTicksMapRef.current.size > 0) {
+      deps.supplyCutTicksMapRef.current = new Map();
+      if (deps.encirclementVersionRef) {
+        deps.encirclementVersionRef.current += 1;
+      }
+    }
   };
 
   /** WS 切断時に採用済み HTTP 基準版を初期化する */
@@ -308,13 +314,11 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
       const rawCells = Array.isArray(data?.cells) ? data.cells : [];
       const rawSupplyCutCells = Array.isArray(data?.supply_cut_cells) ? data.supply_cut_cells : [];
       const rawActiveCells = Array.isArray(data?.active_cells) ? data.active_cells : [];
-      if (
-        deps.supplyCutAbandonTicksRef &&
+      const respSupplyCutAbandonTicks =
         typeof data?.supply_cut_abandon_ticks === 'number' &&
         Number.isFinite(data.supply_cut_abandon_ticks)
-      ) {
-        deps.supplyCutAbandonTicksRef.current = Math.max(0, Math.trunc(data.supply_cut_abandon_ticks));
-      }
+          ? Math.max(0, Math.trunc(data.supply_cut_abandon_ticks))
+          : null;
       const respVer =
         typeof data?.board_version === 'number' && Number.isFinite(data.board_version)
           ? data.board_version
@@ -429,11 +433,19 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
         activeEqual = false;
       }
 
-      if (!ticksEqual || !supplyCutEqual || !activeEqual) {
+      const thresholdChanged =
+        deps.supplyCutAbandonTicksRef !== undefined &&
+        respSupplyCutAbandonTicks !== null &&
+        deps.supplyCutAbandonTicksRef.current !== respSupplyCutAbandonTicks;
+
+      if (!ticksEqual || !supplyCutEqual || !activeEqual || thresholdChanged) {
         deps.encirclementTicksMapRef.current = ticksEqual ? prevMap : nextMap;
         if (deps.supplyCutTicksMapRef) {
           deps.supplyCutTicksMapRef.current =
             supplyCutEqual && prevSupplyCutMap ? prevSupplyCutMap : nextSupplyCutMap;
+        }
+        if (deps.supplyCutAbandonTicksRef && respSupplyCutAbandonTicks !== null) {
+          deps.supplyCutAbandonTicksRef.current = respSupplyCutAbandonTicks;
         }
         if (deps.encirclementActiveMapRef) {
           deps.encirclementActiveMapRef.current =
