@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, ApiError, type ActorContext } from '../../shared/api';
 import { incomingProtectorateProposals } from '../../shared/diplomacy';
 import {
@@ -133,6 +133,52 @@ export function ProtectoratePanel({
 
   const selectedCandidateValid = targetId > 0 && candidates.some((c) => c.id === targetId);
   const effectiveTargetId = selectedCandidateValid ? targetId : 0;
+
+  // 選択中の相手との地理的可否を版付きで事前照会する（相手や領土情報が変わったら古い結果を破棄）
+  const myFactionTerr = fMap.get(myFactionId)?.territory_count ?? 0;
+  const targetFactionTerr = fMap.get(effectiveTargetId)?.territory_count ?? 0;
+  const connKey =
+    canSubmitPropose && effectiveTargetId > 0
+      ? `${myFactionId}:${effectiveTargetId}:${myFactionTerr}:${targetFactionTerr}`
+      : '';
+  const connSeqRef = useRef(0);
+  const [connCheck, setConnCheck] = useState<{
+    key: string;
+    connected: boolean;
+    reason: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!connKey || effectiveTargetId <= 0) {
+      connSeqRef.current += 1;
+      setConnCheck(null);
+      return;
+    }
+    const seq = ++connSeqRef.current;
+    const ac = new AbortController();
+    setConnCheck(null);
+    api
+      .checkProtectorateConnectivity(effectiveTargetId, [], ac.signal)
+      .then((res) => {
+        if (connSeqRef.current !== seq) return;
+        setConnCheck({
+          key: connKey,
+          connected: res.connected,
+          reason: res.reason,
+        });
+      })
+      .catch(() => {
+        // 事前照会の通信失敗時は古い可否を適用せず、確定時のサーバー再検証に委ねる
+        if (connSeqRef.current !== seq) return;
+        setConnCheck(null);
+      });
+    return () => {
+      ac.abort();
+    };
+  }, [connKey, effectiveTargetId]);
+
+  const activeConnCheck = connCheck && connCheck.key === connKey ? connCheck : null;
+  const connBlocked = Boolean(activeConnCheck && !activeConnCheck.connected);
 
   // 順位逆転・設定変更・立場切替などで選択先が候補外になったら未選択へ戻し、再選択を必須にする
   useEffect(() => {
@@ -449,9 +495,9 @@ export function ProtectoratePanel({
             <button
               type="button"
               class="btn btn-sm btn-primary"
-              disabled={busy || !canSubmitPropose || effectiveTargetId <= 0}
+              disabled={busy || !canSubmitPropose || effectiveTargetId <= 0 || connBlocked}
               onClick={() => {
-                if (effectiveTargetId <= 0) return;
+                if (effectiveTargetId <= 0 || connBlocked) return;
                 void runAction(
                   { action: 'propose', target_faction_id: effectiveTargetId, role },
                   role === 'suzerain' ? '保護国化を提案しました' : '保護を要請しました'
@@ -461,6 +507,11 @@ export function ProtectoratePanel({
               {role === 'suzerain' ? '提案を送信' : '要請を送信'}
             </button>
           </div>
+          {connBlocked && activeConnCheck?.reason && (
+            <div style={{ fontSize: '0.82rem', color: '#f87171', marginTop: '6px' }}>
+              {activeConnCheck.reason}
+            </div>
+          )}
         </div>
       )}
     </div>

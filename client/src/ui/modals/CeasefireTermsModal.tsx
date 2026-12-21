@@ -1,4 +1,5 @@
-import { useMemo, useRef } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { api } from '../../shared/api';
 import {
   evaluateProtectorateTermEligibility,
   MAX_CEASEFIRE_RELEASE_TERMS,
@@ -117,6 +118,81 @@ export function CeasefireTermsModal({
   const showDemandProtOption = demandProtCheck.eligible || draft.protectorateChoice === 'demand_target';
   const showOfferProtOption = offerProtCheck.eligible || draft.protectorateChoice === 'offer_self';
 
+  // 保護国化条件を選んでいる間だけ、現在の割譲案を含めて地理的可否を版付きで事前照会する
+  const protCessions = useMemo(() => {
+    const out: Array<{
+      from_faction_id: number;
+      to_faction_id: number;
+      spans: Array<[number, number, number]>;
+    }> = [];
+    if (draft.offerCession && draft.offerCession.spans.length > 0) {
+      out.push({
+        from_faction_id: myFactionId,
+        to_faction_id: draft.targetFactionId,
+        spans: draft.offerCession.spans,
+      });
+    }
+    if (draft.requestCession && draft.requestCession.spans.length > 0) {
+      out.push({
+        from_faction_id: draft.targetFactionId,
+        to_faction_id: myFactionId,
+        spans: draft.requestCession.spans,
+      });
+    }
+    return out;
+  }, [draft.offerCession, draft.requestCession, draft.targetFactionId, myFactionId]);
+
+  const myTerr = factionMap.get(myFactionId)?.territory_count ?? 0;
+  const targetTerr = factionMap.get(draft.targetFactionId)?.territory_count ?? 0;
+  const protConnKey = useMemo(() => {
+    if (draft.protectorateChoice === 'none' || draft.targetFactionId <= 0) return '';
+    return JSON.stringify({
+      t: draft.targetFactionId,
+      mt: myTerr,
+      tt: targetTerr,
+      c: protCessions,
+    });
+  }, [draft.protectorateChoice, draft.targetFactionId, myTerr, targetTerr, protCessions]);
+
+  const protConnSeqRef = useRef(0);
+  const [protConnCheck, setProtConnCheck] = useState<{
+    key: string;
+    connected: boolean;
+    reason: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!protConnKey || draft.targetFactionId <= 0) {
+      protConnSeqRef.current += 1;
+      setProtConnCheck(null);
+      return;
+    }
+    const seq = ++protConnSeqRef.current;
+    const ac = new AbortController();
+    setProtConnCheck(null);
+    api
+      .checkProtectorateConnectivity(draft.targetFactionId, protCessions, ac.signal)
+      .then((res) => {
+        if (protConnSeqRef.current !== seq) return;
+        setProtConnCheck({
+          key: protConnKey,
+          connected: res.connected,
+          reason: res.reason,
+        });
+      })
+      .catch(() => {
+        if (protConnSeqRef.current !== seq) return;
+        setProtConnCheck(null);
+      });
+    return () => {
+      ac.abort();
+    };
+  }, [protConnKey, draft.targetFactionId, protCessions]);
+
+  const activeProtConnCheck =
+    protConnCheck && protConnCheck.key === protConnKey ? protConnCheck : null;
+  const protConnBlocked = Boolean(activeProtConnCheck && !activeProtConnCheck.connected);
+
   const parsedPointAmount = Number(draft.pointTransferAmount.trim());
   const pointAmountInvalid =
     draft.pointTransferChoice !== 'none' &&
@@ -137,6 +213,7 @@ export function CeasefireTermsModal({
     !busy &&
     !spansOver &&
     !protSelectionInvalid &&
+    !protConnBlocked &&
     !pointAmountInvalid &&
     staleReleaseKeys.length === 0;
 
@@ -434,6 +511,11 @@ export function CeasefireTermsModal({
               <p class="muted-note" style={{ margin: '2px 0 0' }}>
                 現在、選択可能な保護国化条件はありません。
               </p>
+            )}
+            {protConnBlocked && activeProtConnCheck?.reason && (
+              <div class="muted-note" style={{ marginLeft: '24px', color: '#fca5a5' }}>
+                ※ {activeProtConnCheck.reason}
+              </div>
             )}
           </div>
 
