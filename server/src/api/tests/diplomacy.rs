@@ -7469,3 +7469,99 @@ async fn joint_ceasefire_closes_stale_defender_invite_while_keeping_exited_suzer
         "別戦役の正当な招待には影響しないこと"
     );
 }
+
+#[tokio::test]
+async fn extinct_factions_cannot_declare_join_or_grant_suzerain_alliance_invites() {
+    let pool = init_memory_db().await.unwrap();
+    let now = crate::db::now_rfc3339();
+    for (fid, name, is_extinct) in [
+        (1i64, "生存攻撃A", 0i64),
+        (2i64, "生存保護P", 0i64),
+        (3i64, "滅亡宗主S", 1i64),
+        (4i64, "生存S同盟員D", 0i64),
+        (5i64, "滅亡攻撃E", 1i64),
+        (6i64, "招待後滅亡I", 0i64),
+    ] {
+        sqlx::query(
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,territory_count,core_count,is_extinct,ever_had_territory,created_at)
+             VALUES(?,1,?,?,0,1,1,?,1,?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(fid)
+        .bind(is_extinct)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let aid_s: i64 = sqlx::query_scalar("INSERT INTO alliances(season_id,name,color_id) VALUES(1,'S同盟',10) RETURNING id")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,?,3,1),(1,?,4,0)")
+        .bind(aid_s)
+        .bind(aid_s)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let aid_a: i64 = sqlx::query_scalar("INSERT INTO alliances(season_id,name,color_id) VALUES(1,'A同盟',11) RETURNING id")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,?,1,1),(1,?,6,0)")
+        .bind(aid_a)
+        .bind(aid_a)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,3,2,?)")
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 1. 滅亡確定済みの勢力 E(5) からの宣戦は書き込み前に拒否される
+    let mut tx = crate::db::begin_immediate(&pool).await.unwrap();
+    let err = crate::db::wars::declare_at_tick(&mut tx, 1, 5, 2, &now, 1).await;
+    assert!(err.is_err(), "滅亡確定済み勢力は宣戦できないこと");
+    tx.rollback().await.unwrap();
+    let camp_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM campaigns").fetch_one(&pool).await.unwrap();
+    let hist_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM campaign_history").fetch_one(&pool).await.unwrap();
+    assert_eq!((camp_cnt, hist_cnt), (0, 0));
+
+    // 2. 生存A(1) が生存保護国P(2) へ宣戦 -> 滅亡宗主S(3) とその同盟員D(4) に防衛枠・招待を作らない
+    let mut tx = crate::db::begin_immediate(&pool).await.unwrap();
+    let war_id = crate::db::wars::declare_at_tick(&mut tx, 1, 1, 2, &now, 1)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let sd_in_members: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM war_members WHERE war_id=? AND fid IN (3, 4))",
+    )
+    .bind(war_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!sd_in_members, "滅亡宗主国Sおよびその同盟員Dに防衛枠・招待を作らないこと");
+    assert!(!crate::db::wars::has_invitation(&pool, 1, 4, Some(war_id), None).await.unwrap());
+
+    // 3. 招待後に滅亡確定した同盟員 I(6) は途中参戦できない
+    assert!(crate::db::wars::has_invitation(&pool, 1, 6, Some(war_id), None).await.unwrap());
+    sqlx::query("UPDATE factions SET is_extinct=1 WHERE id=6")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!crate::db::wars::has_invitation(&pool, 1, 6, Some(war_id), None).await.unwrap());
+    let mut tx = crate::db::begin_immediate(&pool).await.unwrap();
+    let joined = crate::db::wars::join_invited_at_tick(&mut tx, 1, war_id, 6, &now, 2)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(!joined, "招待後に滅亡確定した国は途中参戦できないこと");
+    let i_wars: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE faction_a=6 OR faction_b=6")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(i_wars, 0);
+}

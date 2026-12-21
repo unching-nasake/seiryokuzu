@@ -235,6 +235,18 @@ pub async fn declare_at_tick(
     now: &str,
     tick: i64,
 ) -> Result<i64, sqlx::Error> {
+    let alive_parties: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM factions
+         WHERE season_id = ?1 AND id IN (?2, ?3) AND is_extinct = 0",
+    )
+    .bind(season)
+    .bind(attacker)
+    .bind(defender)
+    .fetch_one(&mut *db)
+    .await?;
+    if alive_parties != 2 {
+        return Err(sqlx::Error::RowNotFound);
+    }
     let war=sqlx::query("INSERT INTO campaigns(season_id,origin,target,started_at,attack_name,defense_name)
         SELECT ?,?,?,?,
           (SELECT name FROM alliances WHERE id=(SELECT alliance_id FROM alliance_members WHERE season_id=?1 AND faction_id=?2)),
@@ -249,8 +261,12 @@ pub async fn declare_at_tick(
     }
     // 防衛側が保護国の場合、宗主国を自動防衛参戦（joined=1, protectorate_id=pr.id）として追加し、
     // 宗主国が同盟加盟中であれば他同盟国を未参戦の防衛側任意参戦候補（joined=0）として登録する。
+    // 宗主国自身が既に滅亡確定済み(is_extinct=1)の場合は、その同盟国にも防衛枠・招待・通知を作らない。
     let suzerain_info: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT id, suzerain_faction_id FROM protectorates WHERE season_id = ?1 AND protectorate_faction_id = ?2",
+        "SELECT p.id, p.suzerain_faction_id
+         FROM protectorates p
+         JOIN factions fs ON fs.season_id = p.season_id AND fs.id = p.suzerain_faction_id AND fs.is_extinct = 0
+         WHERE p.season_id = ?1 AND p.protectorate_faction_id = ?2",
     )
     .bind(season)
     .bind(defender)
@@ -449,6 +465,7 @@ pub async fn has_invitation<'e>(
         "SELECT EXISTS(SELECT 1 FROM war_roster a JOIN campaigns c ON c.id=a.war_id
          WHERE (?1 IS NULL OR a.war_id=?1) AND a.fid=?2 AND c.season_id=?3
            AND NOT a.joined AND a.alliance_id IS NOT NULL
+           AND EXISTS(SELECT 1 FROM factions me_f WHERE me_f.season_id=?3 AND me_f.id=?2 AND me_f.is_extinct=0)
            AND EXISTS(SELECT 1 FROM war_roster d WHERE d.war_id=a.war_id AND d.attacking!=a.attacking
              AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
              AND (d.protectorate_id IS NULL OR d.protectorate_active)
