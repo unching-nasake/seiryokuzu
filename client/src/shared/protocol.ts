@@ -993,6 +993,9 @@ export type CeasefireTermDetail =
       block_reason: string | null;
     };
 
+/** 停戦条件の表示対応版（2: point_transfer 賠償条件の金額・方向表示に対応） */
+export const CEASEFIRE_TERMS_DISPLAY_VERSION = 2;
+
 export interface CeasefireProposalDetail {
   id: number | null;
   from_faction_id: number;

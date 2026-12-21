@@ -1002,6 +1002,33 @@ pub async fn propose_ceasefire(
     .await
 }
 
+/// 賠償条件（`point_transfer`）の金額・方向を表示できるクライアントの最小表示対応版
+pub const CEASEFIRE_TERMS_DISPLAY_VERSION_POINT_TRANSFER: u32 = 2;
+
+/// 承認時に賠償条件を含む場合は、クライアントが賠償表示対応版であることを確認する。
+/// `terms_version` は内容変更の照合のみのため、旧タブの未表示承認を防ぐために別軸で検証する。
+fn ensure_ceasefire_terms_display_supported(
+    parsed: &[crate::db::ceasefire_terms::CeasefireTerm],
+    display_version: Option<u32>,
+) -> Result<(), Response> {
+    let has_point_transfer = parsed.iter().any(|t| {
+        matches!(
+            t,
+            crate::db::ceasefire_terms::CeasefireTerm::PointTransfer { .. }
+        )
+    });
+    if has_point_transfer
+        && display_version.unwrap_or(0) < CEASEFIRE_TERMS_DISPLAY_VERSION_POINT_TRANSFER
+    {
+        return Err(api_err_with_code(
+            StatusCode::CONFLICT,
+            "client_upgrade_required",
+            "賠償条件を表示できる最新版の画面に更新してから承認してください。ページを再読み込みしてください",
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 pub struct CeasefireRespondPayload {
     pub accept: bool,
@@ -1009,6 +1036,8 @@ pub struct CeasefireRespondPayload {
     pub expected_proposal_id: Option<i64>,
     #[serde(default)]
     pub expected_terms_version: Option<String>,
+    #[serde(default)]
+    pub terms_display_version: Option<u32>,
 }
 
 pub async fn respond_ceasefire(
@@ -1050,6 +1079,12 @@ pub async fn respond_ceasefire(
                 Err(reason) => return api_err(StatusCode::CONFLICT, reason),
             };
             if !parsed.is_empty() {
+                if let Err(r) = ensure_ceasefire_terms_display_supported(
+                    &parsed,
+                    payload.terms_display_version,
+                ) {
+                    return r;
+                }
                 let expected_version = crate::db::ceasefire_terms::terms_version_token(terms_raw);
                 if payload.expected_proposal_id != Some(proposal_id)
                     || payload.expected_terms_version.as_deref() != Some(expected_version.as_str())
@@ -1173,6 +1208,12 @@ pub async fn respond_ceasefire(
     let has_terms = !parsed_terms.is_empty();
 
     if payload.accept && has_terms {
+        if let Err(r) = ensure_ceasefire_terms_display_supported(
+            &parsed_terms,
+            payload.terms_display_version,
+        ) {
+            return r;
+        }
         let expected_version = crate::db::ceasefire_terms::terms_version_token(&terms_json);
         if payload.expected_proposal_id != Some(proposal_id)
             || payload.expected_terms_version.as_deref() != Some(expected_version.as_str())

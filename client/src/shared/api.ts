@@ -11,6 +11,7 @@ import {
   AutoPaintPctStep,
   AutoPaintTargets,
   CellMetaResponse,
+  CEASEFIRE_TERMS_DISPLAY_VERSION,
   CeasefireProposalDetail,
   CeasefireTermInput,
   CessionDirection,
@@ -649,8 +650,11 @@ export const api = {
               accept,
               expected_proposal_id: expected.proposalId,
               expected_terms_version: expected.termsVersion,
+              ...(accept ? { terms_display_version: CEASEFIRE_TERMS_DISPLAY_VERSION } : {}),
             }
-          : { accept }
+          : accept
+            ? { accept, terms_display_version: CEASEFIRE_TERMS_DISPLAY_VERSION }
+            : { accept }
       ),
     }),
   cancelCeasefire: (proposalId: number, actor: ConfirmedActor) =>

@@ -623,6 +623,83 @@ async fn ceasefire_point_transfer_validation_and_detail_preview() {
     assert!(detail["terms"][0]["block_reason"].as_str().is_some());
 
     let terms_ver = detail["terms_version"].as_str().unwrap().to_string();
+    // 旧タブ（2772fd9 等: terms_display_version なし）は有効な terms_version でも拒否し、状態を変更しない
+    let (status, old_tab_body) = response_json(
+        respond_ceasefire(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            confirmed_actor_headers("tok_lb", uid_leader_b, 2),
+            Path(pid),
+            Json(CeasefireRespondPayload {
+                accept: true,
+                expected_proposal_id: Some(pid),
+                expected_terms_version: Some(terms_ver.clone()),
+                terms_display_version: None,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "old_tab={old_tab_body}");
+    assert_eq!(old_tab_body["code"], "client_upgrade_required");
+    assert!(old_tab_body["error"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("再読み込み"));
+
+    // 賠償表示非対応の旧表示版（1）も拒否
+    let (status, v1_tab_body) = response_json(
+        respond_ceasefire(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            confirmed_actor_headers("tok_lb", uid_leader_b, 2),
+            Path(pid),
+            Json(CeasefireRespondPayload {
+                accept: true,
+                expected_proposal_id: Some(pid),
+                expected_terms_version: Some(terms_ver.clone()),
+                terms_display_version: Some(1),
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "v1_tab={v1_tab_body}");
+    assert_eq!(v1_tab_body["code"], "client_upgrade_required");
+
+    // 提案・戦争・残高・予約が一切変更されていないことを確認
+    let prop_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM ceasefire_proposals WHERE id = ?")
+            .bind(pid)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(prop_count, 1);
+    let sched_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM ceasefire_schedules WHERE season_id = 1 AND sender = 1 AND recipient = 2",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(sched_count, 0);
+    let war_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = 1 AND faction_a = 1 AND faction_b = 2",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(war_count, 1);
+    let pts_a: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let pts_b: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 2")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!((pts_a, pts_b), (500, 10));
+
+    // 新版タブ（表示対応版あり）は承認できる
     let (status, resp_body) = response_json(
         respond_ceasefire(
             ConnectInfo(addr),
@@ -633,6 +710,9 @@ async fn ceasefire_point_transfer_validation_and_detail_preview() {
                 accept: true,
                 expected_proposal_id: Some(pid),
                 expected_terms_version: Some(terms_ver),
+                terms_display_version: Some(
+                    crate::api::diplomacy::CEASEFIRE_TERMS_DISPLAY_VERSION_POINT_TRANSFER,
+                ),
             }),
         )
         .await,

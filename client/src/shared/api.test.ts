@@ -75,6 +75,7 @@ describe('api client', () => {
     });
     await api.proposeCeasefire(4, actor, { counter_proposal_id: 77 });
     await api.respondCeasefire(10, true, actor, { proposalId: 10, termsVersion: 'v1:0123456789abcdef' });
+    await api.respondCeasefire(10, false, actor, { proposalId: 10, termsVersion: 'v1:0123456789abcdef' });
 
     expect(fetchMock.mock.calls[0][0]).toBe('/api/diplomacy/ceasefire/propose');
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ target_faction_id: 4 });
@@ -83,6 +84,12 @@ describe('api client', () => {
     expect(fetchMock.mock.calls[3][0]).toBe('/api/diplomacy/ceasefire/10/respond');
     expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body))).toEqual({
       accept: true,
+      expected_proposal_id: 10,
+      expected_terms_version: 'v1:0123456789abcdef',
+      terms_display_version: 2,
+    });
+    expect(JSON.parse(String(fetchMock.mock.calls[4][1]?.body))).toEqual({
+      accept: false,
       expected_proposal_id: 10,
       expected_terms_version: 'v1:0123456789abcdef',
     });
