@@ -26,6 +26,7 @@ async fn assert_no_lock_detects_a_waiter() {
 
 mod auto_paint_core;
 mod auto_paint_modes;
+mod economy_e2e;
 mod helpers;
 mod schedule;
 mod session;
