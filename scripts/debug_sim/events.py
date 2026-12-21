@@ -1400,8 +1400,39 @@ def try_random_vice_leader_promotion(
                 "faction_name": faction_names.get(fid, str(fid)),
                 "username": str(target.get("username", target_uid)),
             }
-        except (ApiError, RuntimeError) as e:
+        except ApiError as e:
+            if e.status < 500:
+                if verbose:
+                    print(f"  [副リーダー任命デバッグ] fid={fid}, uid={target_uid} 拒否: {e}")
+                continue
+            # 5xx は結果不明のため役職を再照合し、確認できない場合は次候補へ進まない
+            try:
+                check_snap, _ = client.request(
+                    "GET", "/api/admin/debug/accounts", cookies=admin_cookies
+                )
+                for a in check_snap.get("accounts") or []:
+                    if int(a.get("id", -1)) == target_uid and bool(a.get("is_vice_leader", False)):
+                        return {
+                            "faction_name": faction_names.get(fid, str(fid)),
+                            "username": str(target.get("username", target_uid)),
+                        }
+            except (ApiError, RuntimeError):
+                pass
+            return None
+        except RuntimeError as e:
             if verbose:
-                print(f"  [副リーダー任命デバッグ] fid={fid}, uid={target_uid} 失敗: {e}")
-            continue
+                print(f"  [副リーダー任命デバッグ] fid={fid}, uid={target_uid} 応答不明: {e}")
+            try:
+                check_snap, _ = client.request(
+                    "GET", "/api/admin/debug/accounts", cookies=admin_cookies
+                )
+                for a in check_snap.get("accounts") or []:
+                    if int(a.get("id", -1)) == target_uid and bool(a.get("is_vice_leader", False)):
+                        return {
+                            "faction_name": faction_names.get(fid, str(fid)),
+                            "username": str(target.get("username", target_uid)),
+                        }
+            except (ApiError, RuntimeError):
+                pass
+            return None
     return None

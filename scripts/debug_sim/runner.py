@@ -436,8 +436,7 @@ def advance_ticks(
                 if "cession_hints" in rep:
                     latest_cession_hints = list(rep.get("cession_hints") or [])
                 latest_adjacent_pairs = list(rep.get("adjacent_pairs") or [])
-                if "unclaimed_land_hints" in rep:
-                    latest_unclaimed_land_hints = list(rep.get("unclaimed_land_hints") or [])
+                latest_unclaimed_land_hints = list(rep.get("unclaimed_land_hints") or [])
                 strat = rep.get("strategy") or {}
                 tact = int(rep.get("tactical_actions", 0))
                 w_dec = int(strat.get("wars_declared", 0))

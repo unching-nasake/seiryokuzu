@@ -434,11 +434,74 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
     Ok(updated)
 }
 
+/// `tx.commit()` 成功後にのみメモリ上・WS へ反映する外交副作用（ロールバック時の漏洩防止）
+#[derive(Default, Debug)]
+pub(crate) struct DiplomacyPostCommitEffects {
+    pub rejected_individual_cooldowns: Vec<(i64, i64)>,
+    pub accepted_individual_cooldowns: Vec<(i64, i64)>,
+    pub rejected_campaign_cooldowns: Vec<(i64, i64)>,
+    /// `(recipient_uids, title, body)`
+    pub alliance_notices: Vec<(Vec<i64>, &'static str, String)>,
+}
+
+fn is_in_cooldown<K: Eq + std::hash::Hash>(
+    map: &dashmap::DashMap<K, std::time::Instant>,
+    key: &K,
+    secs: u64,
+) -> bool {
+    map.get(key)
+        .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(secs))
+}
+
+async fn collect_faction_member_uids(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    fid: i64,
+) -> Result<Vec<i64>, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>("SELECT user_id FROM faction_members WHERE faction_id = ?")
+        .bind(fid)
+        .fetch_all(&mut **tx)
+        .await
+}
+
+async fn mark_ceasefire_offer_read(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    from_fid: i64,
+    to_fid: i64,
+    clear_reverse: bool,
+) -> Result<(), sqlx::Error> {
+    let to_uids = collect_faction_member_uids(tx, to_fid).await?;
+    if !to_uids.is_empty() {
+        crate::db::mark_action_notifications_read_in_tx(
+            tx,
+            season_id,
+            "ceasefire_offer",
+            from_fid,
+            Some(&to_uids),
+        )
+        .await?;
+    }
+    if clear_reverse {
+        let from_uids = collect_faction_member_uids(tx, from_fid).await?;
+        if !from_uids.is_empty() {
+            crate::db::mark_action_notifications_read_in_tx(
+                tx,
+                season_id,
+                "ceasefire_offer",
+                to_fid,
+                Some(&from_uids),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 /// 動的ランダム外交（途中宣戦・侵略側途中参戦・停戦スケジュール・新規同盟結成）を実行する。
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_dynamic_diplomacy_step(
     state: &AppState,
-    tx: &mut SqliteConnection,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
     summary: &BoardSummary,
     config: &DebugBotConfig,
@@ -446,10 +509,11 @@ pub(crate) async fn run_dynamic_diplomacy_step(
     rng: &mut BotRng,
     war_grudges: &[(i64, i64)],
     report: &mut StrategyStepReport,
-) -> Result<(), sqlx::Error> {
+) -> Result<DiplomacyPostCommitEffects, sqlx::Error> {
+    let mut effects = DiplomacyPostCommitEffects::default();
     let now = crate::db::now_rfc3339();
-    let cur_tick: i64 = sqlx::query_scalar("SELECT ticks FROM membership_clock")
-        .fetch_optional(&mut *tx)
+        let cur_tick: i64 = sqlx::query_scalar("SELECT ticks FROM membership_clock")
+        .fetch_optional(&mut **tx)
         .await?
         .unwrap_or(0);
 
@@ -459,7 +523,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
          WHERE season_id = ? AND is_extinct = 0 ORDER BY id ASC",
     )
     .bind(season_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
 
     let mut alive_fids: Vec<i64> = Vec::with_capacity(faction_rows.len());
@@ -489,7 +553,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
          ORDER BY a.id ASC, m.designated DESC, m.id ASC",
     )
     .bind(season_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
     let mut alliance_of: HashMap<i64, i64> = HashMap::new();
     let mut alliance_members_map: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
@@ -515,7 +579,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         "SELECT faction_id FROM alliance_cooldowns WHERE season_id = ? AND remaining_ticks > 0",
     )
     .bind(season_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
     let mut alliance_cooldown_fids: HashSet<i64> = HashSet::with_capacity(cooldown_rows.len());
     for r in cooldown_rows {
@@ -523,13 +587,13 @@ pub(crate) async fn run_dynamic_diplomacy_step(
     }
 
     // 既存戦争・停戦期間
-    let (mut active_wars, mut enemies_by_fid) = reload_active_wars(tx, season_id).await?;
+    let (mut active_wars, mut enemies_by_fid) = reload_active_wars(&mut **tx, season_id).await?;
 
     let truce_rows = sqlx::query(
         "SELECT faction_a, faction_b FROM diplomacy_truces WHERE season_id = ? AND remaining_ticks > 0",
     )
     .bind(season_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
     let mut active_truces: HashSet<(i64, i64)> = HashSet::new();
     for r in truce_rows {
@@ -541,7 +605,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
          FROM protectorates WHERE season_id = ? ORDER BY id ASC",
     )
     .bind(season_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
     let mut suzerain_of: HashMap<i64, i64> = HashMap::new();
     let mut subjects_of: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -555,7 +619,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         "SELECT faction_id FROM protectorate_cooldowns WHERE season_id = ? AND remaining_ticks > 0",
     )
     .bind(season_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
     let mut protectorate_cooldown_fids: HashSet<i64> = HashSet::with_capacity(prot_cd_rows.len());
     for r in prot_cd_rows {
@@ -727,9 +791,9 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             let pick_pool = candidates.len().min(4);
             let (att, def, _) = candidates[rng.gen_range(pick_pool)];
             let (immediate, _) =
-                crate::db::wars::preview_declare_opponents(&mut *tx, season_id, att, def).await?;
+                crate::db::wars::preview_declare_opponents(&mut **tx, season_id, att, def).await?;
             if !immediate.is_empty() {
-                let _war_id = crate::db::wars::declare(&mut *tx, season_id, att, def, &now).await?;
+                let _war_id = crate::db::wars::declare(&mut **tx, season_id, att, def, &now).await?;
                 let att_name = faction_names.get(&att).cloned().unwrap_or_default();
                 let def_name = faction_names.get(&def).cloned().unwrap_or_default();
                 let _ = sqlx::query(
@@ -741,9 +805,9 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .bind(def)
                 .bind(format!("{} が {} に宣戦布告した", att_name, def_name))
                 .bind(&now)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await;
-                let (refreshed_wars, refreshed_enemies) = reload_active_wars(tx, season_id).await?;
+                let (refreshed_wars, refreshed_enemies) = reload_active_wars(&mut **tx, season_id).await?;
                 active_wars = refreshed_wars;
                 enemies_by_fid = refreshed_enemies;
                 report.wars_declared += 1;
@@ -761,7 +825,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
              ORDER BY m.war_id ASC, m.fid ASC",
         )
         .bind(season_id)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await?;
 
         if !join_rows.is_empty() {
@@ -772,7 +836,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                  WHERE c.season_id = ? AND m.attacking = 0",
             )
             .bind(season_id)
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut **tx)
             .await?;
             let mut defenders_by_war: HashMap<i64, Vec<i64>> = HashMap::new();
             for r in defender_rows {
@@ -790,13 +854,13 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     continue;
                 }
                 // 現在の参戦資格と実際に追加できる相手を確認してから上位候補へ入れる
-                if !crate::db::wars::has_invitation(&mut *tx, season_id, fid, Some(war_id), None)
+                if !crate::db::wars::has_invitation(&mut **tx, season_id, fid, Some(war_id), None)
                     .await?
                 {
                     continue;
                 }
                 let (immediate_opps, _waiting_opps) =
-                    crate::db::wars::preview_join_opponents(&mut *tx, season_id, war_id, fid)
+                    crate::db::wars::preview_join_opponents(&mut **tx, season_id, war_id, fid)
                         .await?;
                 if immediate_opps.is_empty() {
                     continue;
@@ -864,7 +928,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             join_candidates
                 .sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
             for (war_id, fid, _) in join_candidates.into_iter().take(5) {
-                if crate::db::wars::join_invited(&mut *tx, season_id, war_id, fid, &now).await? {
+                if crate::db::wars::join_invited(&mut **tx, season_id, war_id, fid, &now).await? {
                     let fname = faction_names.get(&fid).cloned().unwrap_or_default();
                     let _ = sqlx::query(
                         "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
@@ -874,11 +938,11 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(fid)
                     .bind(format!("{} が侵略側で途中参戦した", fname))
                     .bind(&now)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await;
                     // 不可侵待ちの相手を交戦中と誤認しないよう、同じTXで確定DBから再構築する
                     let (refreshed_wars, refreshed_enemies) =
-                        reload_active_wars(tx, season_id).await?;
+                        reload_active_wars(&mut **tx, season_id).await?;
                     active_wars = refreshed_wars;
                     enemies_by_fid = refreshed_enemies;
                     report.ally_joins += 1;
@@ -936,7 +1000,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             "SELECT war_id, sender, recipient FROM ceasefire_schedules WHERE season_id = ?",
         )
         .bind(season_id)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await?;
         let mut scheduled_ceasefires: HashSet<(i64, i64)> = HashSet::new();
         let mut scheduled_war_ids: HashSet<i64> = HashSet::new();
@@ -957,7 +1021,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
              ORDER BY j.war_id ASC, j.faction_a ASC, j.faction_b ASC",
         )
         .bind(season_id)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await?;
         let mut joint_pairs: HashSet<(i64, i64)> = HashSet::new();
         let mut joint_wars: BTreeMap<i64, (i64, i64, BTreeSet<i64>, BTreeSet<i64>)> =
@@ -989,7 +1053,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         )
         .bind(season_id)
         .bind(cur_tick)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await?;
         for (prop_id, from_fid, to_fid, effective_tick) in prop_rows {
             let pair = war_pair(from_fid, to_fid);
@@ -1005,7 +1069,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             if recv_desire >= 0.5 {
                 let del = sqlx::query("DELETE FROM ceasefire_proposals WHERE id = ?")
                     .bind(prop_id)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                 if del.rows_affected() > 0 {
                     let res = sqlx::query(
@@ -1016,9 +1080,25 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(from_fid)
                     .bind(to_fid)
                     .bind(effective_tick)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                     if res.rows_affected() > 0 {
+                        let rev_del = sqlx::query(
+                            "DELETE FROM ceasefire_proposals WHERE season_id = ? AND from_faction_id = ? AND to_faction_id = ?",
+                        )
+                        .bind(season_id)
+                        .bind(to_fid)
+                        .bind(from_fid)
+                        .execute(&mut **tx)
+                        .await?;
+                        mark_ceasefire_offer_read(
+                            tx,
+                            season_id,
+                            from_fid,
+                            to_fid,
+                            rev_del.rows_affected() > 0,
+                        )
+                        .await?;
                         sqlx::query(
                             "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
                              VALUES (?, 0, 0, 'システム', ?, ?, 'diplomacy', ?, 0, ?)",
@@ -1028,19 +1108,21 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                         .bind(from_fid)
                         .bind(format!("{} が {} からの停戦提案を受諾した", to_name, from_name))
                         .bind(&now)
-                        .execute(&mut *tx)
+                        .execute(&mut **tx)
                         .await?;
                         scheduled_ceasefires.insert(pair);
                         handled_individual.insert(pair);
+                        effects.accepted_individual_cooldowns.push((from_fid, to_fid));
                         report.ceasefires_scheduled += 1;
                     }
                 }
             } else if recv_desire <= -0.5 {
                 let del = sqlx::query("DELETE FROM ceasefire_proposals WHERE id = ?")
                     .bind(prop_id)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                 if del.rows_affected() > 0 {
+                    mark_ceasefire_offer_read(tx, season_id, from_fid, to_fid, false).await?;
                     sqlx::query(
                         "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
                          VALUES (?, 0, 0, 'システム', ?, ?, 'diplomacy', ?, 0, ?)",
@@ -1050,9 +1132,10 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(from_fid)
                     .bind(format!("{} が {} からの停戦提案を拒否した", to_name, from_name))
                     .bind(&now)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                     handled_individual.insert(pair);
+                    effects.rejected_individual_cooldowns.push((from_fid, to_fid));
                     report.ceasefires_rejected += 1;
                 }
             } else {
@@ -1088,8 +1171,24 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             .sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
 
         for (sender, opp, _) in cf_candidates.into_iter().take(3) {
+            if is_in_cooldown(
+                &state.ceasefire_reject_cooldown,
+                &(sender, opp),
+                crate::state::CEASEFIRE_REJECT_COOLDOWN_SECS,
+            ) || is_in_cooldown(
+                &state.ceasefire_cancel_cooldown,
+                &(sender, opp),
+                crate::state::CEASEFIRE_CANCEL_COOLDOWN_SECS,
+            ) || is_in_cooldown(
+                &state.ceasefire_accept_cooldown,
+                &war_pair(sender, opp),
+                crate::state::CEASEFIRE_ACCEPT_COOLDOWN_SECS,
+            ) {
+                continue;
+            }
             let crate::db::ceasefires::ProposalWindow::Open { expiry, effective } =
-                crate::db::ceasefires::deadlines(tx, season_id, 0, sender, opp, rules).await?
+                crate::db::ceasefires::deadlines(&mut **tx, season_id, 0, sender, opp, rules)
+                    .await?
             else {
                 continue;
             };
@@ -1104,7 +1203,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             .bind(&now)
             .bind(expiry)
             .bind(effective)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
             if ins.rows_affected() > 0 {
                 let prop_id = ins.last_insert_rowid();
@@ -1115,7 +1214,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 if recv_desire >= 0.5 {
                     sqlx::query("DELETE FROM ceasefire_proposals WHERE id = ?")
                         .bind(prop_id)
-                        .execute(&mut *tx)
+                        .execute(&mut **tx)
                         .await?;
                     let res = sqlx::query(
                         "INSERT OR IGNORE INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick)
@@ -1125,9 +1224,25 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(sender)
                     .bind(opp)
                     .bind(effective)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                     if res.rows_affected() > 0 {
+                        let rev_del = sqlx::query(
+                            "DELETE FROM ceasefire_proposals WHERE season_id = ? AND from_faction_id = ? AND to_faction_id = ?",
+                        )
+                        .bind(season_id)
+                        .bind(opp)
+                        .bind(sender)
+                        .execute(&mut **tx)
+                        .await?;
+                        mark_ceasefire_offer_read(
+                            tx,
+                            season_id,
+                            sender,
+                            opp,
+                            rev_del.rows_affected() > 0,
+                        )
+                        .await?;
                         sqlx::query(
                             "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
                              VALUES (?, 0, 0, 'システム', ?, ?, 'diplomacy', ?, 0, ?)",
@@ -1137,15 +1252,16 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                         .bind(sender)
                         .bind(format!("{} が {} との停戦を受諾した", opp_name, sender_name))
                         .bind(&now)
-                        .execute(&mut *tx)
+                        .execute(&mut **tx)
                         .await?;
                         scheduled_ceasefires.insert(war_pair(sender, opp));
+                        effects.accepted_individual_cooldowns.push((sender, opp));
                         report.ceasefires_scheduled += 1;
                     }
                 } else if recv_desire <= -0.5 {
                     sqlx::query("DELETE FROM ceasefire_proposals WHERE id = ?")
                         .bind(prop_id)
-                        .execute(&mut *tx)
+                        .execute(&mut **tx)
                         .await?;
                     sqlx::query(
                         "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
@@ -1156,8 +1272,9 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(sender)
                     .bind(format!("{} が {} からの停戦提案を拒否した", opp_name, sender_name))
                     .bind(&now)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
+                    effects.rejected_individual_cooldowns.push((sender, opp));
                     report.ceasefires_rejected += 1;
                 }
                 break;
@@ -1184,7 +1301,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         )
         .bind(season_id)
         .bind(cur_tick)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await?;
         for (offer_id, wid, sender_rep, recv_rep, effective_tick) in offer_rows {
             if scheduled_war_ids.contains(&wid) {
@@ -1203,7 +1320,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             if recv_avg >= 0.5 {
                 sqlx::query("DELETE FROM war_offers WHERE war_id = ?")
                     .bind(wid)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                 let res = sqlx::query(
                     "INSERT OR IGNORE INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick)
@@ -1214,7 +1331,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .bind(s_rep)
                 .bind(recv_rep)
                 .bind(effective_tick)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
                 if res.rows_affected() > 0 {
                     sqlx::query(
@@ -1226,7 +1343,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(s_rep)
                     .bind(format!("{} 陣営が {} 陣営の一括停戦提案を受諾した", recv_name, sender_name))
                     .bind(&now)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                     scheduled_war_ids.insert(wid);
                     handled_war_ids.insert(wid);
@@ -1235,7 +1352,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             } else if recv_avg <= -0.5 {
                 let del = sqlx::query("DELETE FROM war_offers WHERE id = ?")
                     .bind(offer_id)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                 if del.rows_affected() > 0 {
                     sqlx::query(
@@ -1247,9 +1364,10 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(s_rep)
                     .bind(format!("{} 陣営が {} 陣営の一括停戦提案を拒否した", recv_name, sender_name))
                     .bind(&now)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                     handled_war_ids.insert(wid);
+                    effects.rejected_campaign_cooldowns.push((wid, s_rep));
                     report.ceasefires_rejected += 1;
                 }
             } else {
@@ -1281,8 +1399,20 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             .sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
 
         for (wid, s_rep, r_rep, _, r_avg) in joint_candidates.into_iter().take(3) {
+            if is_in_cooldown(
+                &state.campaign_ceasefire_reject_cooldown,
+                &(wid, s_rep),
+                crate::state::CEASEFIRE_REJECT_COOLDOWN_SECS,
+            ) || is_in_cooldown(
+                &state.campaign_ceasefire_cancel_cooldown,
+                &(wid, s_rep),
+                crate::state::CEASEFIRE_CANCEL_COOLDOWN_SECS,
+            ) {
+                continue;
+            }
             let crate::db::ceasefires::ProposalWindow::Open { expiry, effective } =
-                crate::db::ceasefires::deadlines(tx, season_id, wid, s_rep, r_rep, rules).await?
+                crate::db::ceasefires::deadlines(&mut **tx, season_id, wid, s_rep, r_rep, rules)
+                    .await?
             else {
                 continue;
             };
@@ -1295,7 +1425,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             .bind(r_rep)
             .bind(expiry)
             .bind(effective)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
             if ins.rows_affected() > 0 {
                 let offer_id = ins.last_insert_rowid();
@@ -1305,7 +1435,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 if r_avg >= 0.5 {
                     sqlx::query("DELETE FROM war_offers WHERE war_id = ?")
                         .bind(wid)
-                        .execute(&mut *tx)
+                        .execute(&mut **tx)
                         .await?;
                     let res = sqlx::query(
                         "INSERT OR IGNORE INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick)
@@ -1316,7 +1446,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(s_rep)
                     .bind(r_rep)
                     .bind(effective)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                     if res.rows_affected() > 0 {
                         sqlx::query(
@@ -1328,7 +1458,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                         .bind(s_rep)
                         .bind(format!("{} 陣営が {} 陣営との一括停戦を受諾した", r_name, s_name))
                         .bind(&now)
-                        .execute(&mut *tx)
+                        .execute(&mut **tx)
                         .await?;
                         scheduled_war_ids.insert(wid);
                         report.campaign_ceasefires_scheduled += 1;
@@ -1336,7 +1466,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 } else if r_avg <= -0.5 {
                     sqlx::query("DELETE FROM war_offers WHERE id = ?")
                         .bind(offer_id)
-                        .execute(&mut *tx)
+                        .execute(&mut **tx)
                         .await?;
                     sqlx::query(
                         "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
@@ -1347,8 +1477,9 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(s_rep)
                     .bind(format!("{} 陣営が {} 陣営の一括停戦提案を拒否した", r_name, s_name))
                     .bind(&now)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
+                    effects.rejected_campaign_cooldowns.push((wid, s_rep));
                     report.ceasefires_rejected += 1;
                 }
                 break;
@@ -1505,7 +1636,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .bind(season_id)
                 .bind(fid)
                 .bind(rules.alliance_rejoin_cooldown_ticks)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
                 alliance_cooldown_fids.insert(fid);
             }
@@ -1515,7 +1646,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             )
             .bind(aid)
             .bind(fid)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
 
             if del.rows_affected() > 0 {
@@ -1526,7 +1657,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     "reason": "leave",
                 });
                 crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
-                    &mut *tx,
+                    &mut **tx,
                     season_id,
                     ev_tick,
                     "alliance_left",
@@ -1541,7 +1672,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     "SELECT faction_id FROM alliance_members WHERE alliance_id = ? ORDER BY designated DESC, id LIMIT 1",
                 )
                 .bind(aid)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await?;
 
                 if successor.is_none() {
@@ -1550,7 +1681,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                         "name": aname,
                     });
                     crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
-                        &mut *tx,
+                        &mut **tx,
                         season_id,
                         ev_tick,
                         "alliance_dissolved",
@@ -1579,7 +1710,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .bind(fid)
                 .bind(format!("{} が同盟「{}」から脱退した", fname, aname))
                 .bind(&now)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
 
                 alliance_of.remove(&fid);
@@ -1622,7 +1753,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             )
             .bind(aid)
             .bind(strongest)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
             if changed.rows_affected() > 0 {
                 sqlx::query(
@@ -1630,7 +1761,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 )
                 .bind(aid)
                 .bind(strongest)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
                 sqlx::query(
                     "DELETE FROM war_offers WHERE (sender = ?1 OR recipient = ?1) AND war_id IN
@@ -1638,7 +1769,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 )
                 .bind(cur_leader)
                 .bind(aid)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
 
                 let aname = alliance_names.get(&aid).cloned().unwrap_or_default();
@@ -1653,8 +1784,18 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .bind(strongest)
                 .bind(format!("{} が同盟「{}」の盟主を {} へ委譲した", leader_name, aname, next_name))
                 .bind(&now)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
+
+                let next_uids = collect_faction_member_uids(tx, strongest).await?;
+                if !next_uids.is_empty() {
+                    let body = "盟主の委譲により、自勢力が盟主になりました。".to_string();
+                    let rows = AppState::build_bulk_user_notifications(
+                        &next_uids, "faction", "盟主交代", &body, None, None, None,
+                    );
+                    crate::db::insert_user_notifications_in_tx(tx, season_id, &rows).await?;
+                    effects.alliance_notices.push((next_uids, "盟主交代", body));
+                }
 
                 if let Some(members) = alliance_members_map.get_mut(&aid) {
                     members.retain(|&m| m != strongest);
@@ -1713,7 +1854,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 )
                 .bind(aid)
                 .bind(target)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
                 if del.rows_affected() > 0 {
                     let aname = alliance_names.get(&aid).cloned().unwrap_or_default();
@@ -1725,7 +1866,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                         "reason": "kick",
                     });
                     crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
-                        &mut *tx,
+                        &mut **tx,
                         season_id,
                         ev_tick,
                         "alliance_left",
@@ -1743,8 +1884,18 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(target)
                     .bind(format!("{} が同盟「{}」から除名された", target_name, aname))
                     .bind(&now)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
+
+                    let kicked_uids = collect_faction_member_uids(tx, target).await?;
+                    if !kicked_uids.is_empty() {
+                        let body = format!("同盟「{}」から除名されました。", aname);
+                        let rows = AppState::build_bulk_user_notifications(
+                            &kicked_uids, "faction", "同盟除名", &body, None, None, None,
+                        );
+                        crate::db::insert_user_notifications_in_tx(tx, season_id, &rows).await?;
+                        effects.alliance_notices.push((kicked_uids, "同盟除名", body));
+                    }
 
                     alliance_of.remove(&target);
                     if let Some(members) = alliance_members_map.get_mut(&aid) {
@@ -1882,7 +2033,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .bind(season_id)
                 .bind(&aname)
                 .bind(acolor)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
                 if res.rows_affected() > 0 {
                     let aid = res.last_insert_rowid();
@@ -1896,9 +2047,9 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(season_id)
                     .bind(aid)
                     .bind(partner)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
-                    crate::db::wars::merge_related(&mut *tx, season_id, Some(&now), Some(aid))
+                    crate::db::wars::merge_related(&mut **tx, season_id, Some(&now), Some(aid))
                         .await?;
                     for fid in [founder, partner] {
                         sqlx::query(
@@ -1906,14 +2057,14 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                         )
                         .bind(season_id)
                         .bind(fid)
-                        .execute(&mut *tx)
+                        .execute(&mut **tx)
                         .await?;
                         sqlx::query(
                             "DELETE FROM alliance_requests WHERE season_id = ? AND faction_id = ?",
                         )
                         .bind(season_id)
                         .bind(fid)
-                        .execute(&mut *tx)
+                        .execute(&mut **tx)
                         .await?;
                     }
 
@@ -1924,7 +2075,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                         "founder_id": founder,
                     });
                     crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
-                        &mut *tx,
+                        &mut **tx,
                         season_id,
                         ev_tick,
                         "alliance_formed",
@@ -1940,7 +2091,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                         "faction_id": partner,
                     });
                     crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
-                        &mut *tx,
+                        &mut **tx,
                         season_id,
                         ev_tick,
                         "alliance_joined",
@@ -1962,7 +2113,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(partner)
                     .bind(format!("{} と {} が同盟「{}」を結成した", founder_name, partner_name, aname))
                     .bind(&now)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
 
                     alliance_of.insert(founder, aid);
@@ -2079,18 +2230,18 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             .bind(season_id)
             .bind(aid)
             .bind(fid)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
-            crate::db::wars::merge_related(&mut *tx, season_id, Some(&now), Some(aid)).await?;
+            crate::db::wars::merge_related(&mut **tx, season_id, Some(&now), Some(aid)).await?;
             sqlx::query("DELETE FROM alliance_invites WHERE season_id = ? AND faction_id = ?")
                 .bind(season_id)
                 .bind(fid)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
             sqlx::query("DELETE FROM alliance_requests WHERE season_id = ? AND faction_id = ?")
                 .bind(season_id)
                 .bind(fid)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
 
             let aname = alliance_names.get(&aid).cloned().unwrap_or_default();
@@ -2101,7 +2252,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 "faction_id": fid,
             });
             crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
-                &mut *tx,
+                &mut **tx,
                 season_id,
                 ev_tick,
                 "alliance_joined",
@@ -2120,7 +2271,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             .bind(fid)
             .bind(format!("{} が同盟「{}」に加盟した", fname, aname))
             .bind(&now)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
 
             alliance_of.insert(fid, aid);
@@ -2219,7 +2370,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             let del = sqlx::query("DELETE FROM protectorates WHERE id = ? AND season_id = ?")
                 .bind(rel_id)
                 .bind(season_id)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
             if del.rows_affected() > 0 {
                 let actor_fid = if is_revolt { sub } else { suz };
@@ -2231,7 +2382,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(season_id)
                     .bind(actor_fid)
                     .bind(rules.protectorate_rejoin_cooldown_ticks)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                     protectorate_cooldown_fids.insert(actor_fid);
                 }
@@ -2244,7 +2395,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(season_id)
                     .bind(fa)
                     .bind(fb)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                     sqlx::query(
                         "DELETE FROM ceasefire_proposals
@@ -2256,7 +2407,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(suz)
                     .bind(suz)
                     .bind(sub)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                     sqlx::query(
                         "UPDATE factions SET protection_remaining_ticks = 0
@@ -2265,7 +2416,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(season_id)
                     .bind(sub)
                     .bind(suz)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
 
                     let ended_payload = serde_json::json!({
@@ -2276,7 +2427,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                         "reason": "independence",
                     });
                     crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
-                        &mut *tx,
+                        &mut **tx,
                         season_id,
                         ev_tick,
                         "protectorate_ended",
@@ -2288,7 +2439,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .await?;
 
                     let _war_id =
-                        crate::db::wars::declare_at_tick(&mut *tx, season_id, sub, suz, &now, ev_tick)
+                        crate::db::wars::declare_at_tick(&mut **tx, season_id, sub, suz, &now, ev_tick)
                             .await?;
                     sqlx::query(
                         "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
@@ -2302,11 +2453,11 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                         sub_name, suz_name
                     ))
                     .bind(&now)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
 
                     let (refreshed_wars, refreshed_enemies) =
-                        reload_active_wars(tx, season_id).await?;
+                        reload_active_wars(&mut **tx, season_id).await?;
                     active_wars = refreshed_wars;
                     enemies_by_fid = refreshed_enemies;
                     report.protectorate_revolts += 1;
@@ -2319,7 +2470,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                         "reason": "released",
                     });
                     crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
-                        &mut *tx,
+                        &mut **tx,
                         season_id,
                         ev_tick,
                         "protectorate_ended",
@@ -2338,7 +2489,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(sub)
                     .bind(format!("{} が保護国「{}」の保護を解除した", suz_name, sub_name))
                     .bind(&now)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                     report.protectorates_released += 1;
                 }
@@ -2475,7 +2626,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             .bind(suz)
             .bind(sub)
             .bind(&now)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
 
             if res.rows_affected() > 0 {
@@ -2488,19 +2639,19 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .bind(season_id)
                 .bind(sub)
                 .bind(suz)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
                 sqlx::query("DELETE FROM alliance_invites WHERE season_id = ? AND faction_id = ?")
                     .bind(season_id)
                     .bind(sub)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                 sqlx::query(
                     "DELETE FROM alliance_requests WHERE season_id = ? AND faction_id = ?",
                 )
                 .bind(season_id)
                 .bind(sub)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
 
                 let formed_payload = serde_json::json!({
@@ -2510,7 +2661,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     "protectorate_name": sub_name,
                 });
                 crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
-                    &mut *tx,
+                    &mut **tx,
                     season_id,
                     ev_tick,
                     "protectorate_formed",
@@ -2529,7 +2680,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .bind(sub)
                 .bind(format!("{} が宗主国「{}」の保護国となった", sub_name, suz_name))
                 .bind(&now)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
 
                 report.protectorates_formed += 1;
@@ -2537,5 +2688,5 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         }
     }
 
-    Ok(())
+    Ok(effects)
 }

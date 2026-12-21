@@ -2531,6 +2531,116 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         self.assertIsNone(res_skip)
         self.assertFalse(any(m == "PATCH" for m, _, _ in calls))
 
+        # 応答欠落 (RuntimeError) でも再照合で反映済みなら成功として返し、2人目を任命しない (#12)
+        patch_targets: list[str] = []
+
+        class LostResponseClient:
+            def __init__(self) -> None:
+                self.promoted_uid: int | None = None
+
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/debug/accounts":
+                    return {
+                        "entity_generation": "gen-23",
+                        "accounts": [
+                            {"id": 1, "username": "Leader1", "faction_id": 1, "is_leader": True, "is_vice_leader": False, "ap": 999},
+                            {"id": 2, "username": "Reg1", "faction_id": 1, "is_leader": False, "is_vice_leader": self.promoted_uid == 2, "ap": 300},
+                            {"id": 3, "username": "Reg1b", "faction_id": 1, "is_leader": False, "is_vice_leader": False, "ap": 100},
+                            {"id": 4, "username": "Leader2", "faction_id": 2, "is_leader": True, "is_vice_leader": False, "ap": 999},
+                            {"id": 5, "username": "Reg2", "faction_id": 2, "is_leader": False, "is_vice_leader": self.promoted_uid == 5, "ap": 300},
+                            {"id": 6, "username": "Reg2b", "faction_id": 2, "is_leader": False, "is_vice_leader": False, "ap": 100},
+                        ],
+                        "factions": [{"id": 1, "name": "国A"}, {"id": 2, "name": "国B"}],
+                    }, {}
+                if path == "/api/admin/debug/impersonate":
+                    return {"ok": True}, {"seiryokuzu_session": f"u{payload['user_id']}"}
+                if path.endswith("/permissions"):
+                    patch_targets.append(path)
+                    self.promoted_uid = int(path.split("/")[-2])
+                    raise RuntimeError("connection reset")
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        res_lost = sim.try_random_vice_leader_promotion(
+            LostResponseClient(), {"seiryokuzu_admin_session": "adm"}, sim.random.Random(1)
+        )
+        self.assertIsNotNone(res_lost)
+        self.assertEqual(len(patch_targets), 1)
+
+        # 応答欠落かつ再照合でも確認できない場合も、同じ抽選で2人目へ進まない (#12)
+        patch_targets_unconfirmed: list[str] = []
+
+        class UnconfirmedClient:
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/debug/accounts":
+                    return {
+                        "entity_generation": "gen-23",
+                        "accounts": [
+                            {"id": 1, "username": "Leader1", "faction_id": 1, "is_leader": True, "is_vice_leader": False, "ap": 999},
+                            {"id": 2, "username": "Reg1", "faction_id": 1, "is_leader": False, "is_vice_leader": False, "ap": 300},
+                            {"id": 3, "username": "Reg1b", "faction_id": 1, "is_leader": False, "is_vice_leader": False, "ap": 100},
+                            {"id": 4, "username": "Leader2", "faction_id": 2, "is_leader": True, "is_vice_leader": False, "ap": 999},
+                            {"id": 5, "username": "Reg2", "faction_id": 2, "is_leader": False, "is_vice_leader": False, "ap": 300},
+                            {"id": 6, "username": "Reg2b", "faction_id": 2, "is_leader": False, "is_vice_leader": False, "ap": 100},
+                        ],
+                        "factions": [{"id": 1, "name": "国A"}, {"id": 2, "name": "国B"}],
+                    }, {}
+                if path == "/api/admin/debug/impersonate":
+                    return {"ok": True}, {"seiryokuzu_session": f"u{payload['user_id']}"}
+                if path.endswith("/permissions"):
+                    patch_targets_unconfirmed.append(path)
+                    raise RuntimeError("timeout")
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        res_unconf = sim.try_random_vice_leader_promotion(
+            UnconfirmedClient(), {"seiryokuzu_admin_session": "adm"}, sim.random.Random(1)
+        )
+        self.assertIsNone(res_unconf)
+        self.assertEqual(len(patch_targets_unconfirmed), 1)
+
+    # (24) 空き地ヒントが非空 -> 空/欠損に変わったら過去候補を捨てる (#8)
+    def test_24_unclaimed_land_hints_replaced_when_empty_or_missing(self) -> None:
+        seen_hints: list[list[list[int]] | None] = []
+
+        class FakeServer:
+            def ensure_alive(self) -> None:
+                return
+
+        class HintsClient:
+            def __init__(self) -> None:
+                self.tick = 0
+
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/tick":
+                    self.tick += 1
+                    return {"tick_number": self.tick, "replayed": False}, {}
+                if path == "/api/admin/debug/bot/step":
+                    if self.tick == 1:
+                        return {"ok": True, "report": {"unclaimed_land_hints": [[10, 20]], "strategy": {}}}, {}
+                    if self.tick == 2:
+                        return {"ok": True, "report": {"unclaimed_land_hints": [], "strategy": {}}}, {}
+                    return {"ok": True, "report": {"strategy": {}}}, {}
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        sim.advance_ticks(
+            FakeServer(),
+            HintsClient(),
+            {"seiryokuzu_admin_session": "adm"},
+            target_ticks=3,
+            season_id=1,
+            entity_gen="gen-24",
+            cur_tick=0,
+            max_ticks=10,
+            rng=sim.random.Random(1),
+            unaffiliated_prob=1.0,
+            diplomacy_interval=1,
+            bot_enabled=True,
+            bot_interval=1,
+            bot_mode="full",
+            event_stats={},
+            unaffiliated_fn=lambda *a, **kw: (seen_hints.append(kw.get("unclaimed_land_hints")), None)[1],
+        )
+        self.assertEqual(seen_hints, [[[10, 20]], [], []])
+
 
 if __name__ == "__main__":
     unittest.main()

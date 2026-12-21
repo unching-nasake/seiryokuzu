@@ -59,7 +59,6 @@ pub struct DebugBotStepReport {
     pub cession_hints: Vec<CessionBorderHint>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub adjacent_pairs: Vec<[u16; 2]>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unclaimed_land_hints: Vec<[u16; 2]>,
 }
 
@@ -157,7 +156,7 @@ pub async fn run_step_checked(
     let mut strategy_report = StrategyStepReport::default();
     let diplomacy_ran = config.mode.diplomacy_enabled() && step % config.diplomacy_interval_steps == 0;
 
-    if diplomacy_ran {
+    let diplomacy_effects = if diplomacy_ran {
         run_dynamic_diplomacy_step(
             state,
             &mut tx,
@@ -170,8 +169,10 @@ pub async fn run_step_checked(
             &mut strategy_report,
         )
         .await
-        .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 外交ステップ失敗: {e}")))?;
-    }
+        .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 外交ステップ失敗: {e}")))?
+    } else {
+        strategy::DiplomacyPostCommitEffects::default()
+    };
 
     // 最新の戦争一覧を読んで自動塗り方針を切り替え
     let war_rows = sqlx::query(
@@ -308,6 +309,34 @@ pub async fn run_step_checked(
         }
     }
 
+    // 停戦再提案待機・盟主交代／除名通知は TX コミット成功後にのみ反映する
+    let now_inst = Instant::now();
+    for (from_fid, to_fid) in diplomacy_effects.rejected_individual_cooldowns {
+        state
+            .ceasefire_reject_cooldown
+            .insert((from_fid, to_fid), now_inst);
+    }
+    for (from_fid, to_fid) in diplomacy_effects.accepted_individual_cooldowns {
+        state.ceasefire_reject_cooldown.remove(&(from_fid, to_fid));
+        state.ceasefire_reject_cooldown.remove(&(to_fid, from_fid));
+        state
+            .ceasefire_accept_cooldown
+            .insert((from_fid.min(to_fid), from_fid.max(to_fid)), now_inst);
+    }
+    for (war_id, sender_rep) in diplomacy_effects.rejected_campaign_cooldowns {
+        state
+            .campaign_ceasefire_reject_cooldown
+            .insert((war_id, sender_rep), now_inst);
+    }
+    for (uids, title, body) in diplomacy_effects.alliance_notices {
+        let ev = serde_json::json!({
+            "type": "alliance_notice",
+            "title": title,
+            "message": body,
+        });
+        state.send_event_to_users(&uids, crate::protocol::encode_event_json(&ev.to_string()));
+    }
+
     // 乱数・性格マップ・ステップ番号は TX コミット成功後にだけ進める
     {
         let mut rt = state.debug_bot.lock();
@@ -327,8 +356,19 @@ pub async fn run_step_checked(
     } else {
         Vec::new()
     };
+    // 同じステップの戦術確定で占有された座標は建国候補から除外する
+    let occupied_this_step: HashSet<(u16, u16)> = tactical_plan
+        .cell_diffs
+        .iter()
+        .filter(|(_, _, cell)| cell.faction_id != 0)
+        .map(|&(x, y, _)| (x, y))
+        .collect();
     let unclaimed_land_hints = if config.mode.diplomacy_enabled() {
-        summary.build_unclaimed_land_hints()
+        summary
+            .build_unclaimed_land_hints()
+            .into_iter()
+            .filter(|&[x, y]| !occupied_this_step.contains(&(x, y)))
+            .collect()
     } else {
         Vec::new()
     };
@@ -2676,5 +2716,287 @@ mod tests {
         // 3ステップ目: 同条件での再実行は無更新
         let rep3 = run_step(&state).await.expect("step 3");
         assert_eq!(rep3.strategy.strategy_updates, 0);
+    }
+
+    #[tokio::test]
+    async fn debug_bot_ceasefire_accept_clears_reverse_and_marks_notifications_read() {
+        let state = setup_n_faction_state(3).await;
+        let season_id = state.current_season_id();
+        for fid in 1..=3i64 {
+            sqlx::query(
+                "INSERT OR IGNORE INTO faction_members (faction_id, user_id, is_vice_leader, joined_at, joined_tick, joined_gen)
+                 VALUES (?, ?, 0, '2026', 0, 0)",
+            )
+            .bind(fid)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+        let mut db_conn = state.pool.acquire().await.unwrap();
+        crate::db::wars::declare(&mut db_conn, season_id, 1, 2, "2026").await.unwrap();
+        crate::db::wars::declare(&mut db_conn, season_id, 2, 3, "2026").await.unwrap();
+        drop(db_conn);
+
+        // 1<->2 の双方向提案 + 通知、および別ペア 3->2 の未処理通知を仕込む
+        sqlx::query(
+            "INSERT INTO ceasefire_proposals (season_id, from_faction_id, to_faction_id, proposed_by, created_at, expires_tick, effective_tick)
+             VALUES (?, 1, 2, 1, '2026', 50, 60), (?, 2, 1, 2, '2026', 50, 60)",
+        )
+        .bind(season_id).bind(season_id).execute(&state.pool).await.unwrap();
+        for (uid, target_fid) in [(2i64, 1i64), (1, 2), (2, 3)] {
+            sqlx::query(
+                "INSERT INTO user_notifications (season_id, user_id, kind, title, message, action_kind, action_target_id, is_read, created_at)
+                 VALUES (?, ?, 'ceasefire', '停戦提案', 'msg', 'ceasefire_offer', ?, 0, '2026')",
+            )
+            .bind(season_id).bind(uid).bind(target_fid).execute(&state.pool).await.unwrap();
+        }
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 951,
+                war_declare_prob: 0.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 1.0,
+                alliance_prob: 0.0,
+                alliance_join_prob: 0.0,
+                alliance_leave_prob: 0.0,
+                alliance_manage_prob: 0.0,
+                protectorate_prob: 0.0,
+                protectorate_release_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 0,
+                ..Default::default()
+            },
+        );
+        {
+            let mut rt = state.debug_bot.lock();
+            rt.personalities.insert(1, profile::BotPersonality::Defensive);
+            rt.personalities.insert(2, profile::BotPersonality::Defensive);
+            rt.personalities.insert(3, profile::BotPersonality::Aggressive);
+        }
+
+        let rep = run_step(&state).await.expect("accept step");
+        assert_eq!(rep.strategy.ceasefires_scheduled, 1);
+
+        // 双方提案は両方消え、停戦予約は 1 件のみ
+        let rem_props: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM ceasefire_proposals WHERE season_id = ?",
+        )
+        .bind(season_id).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(rem_props, 0);
+        let sched_cnt: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM ceasefire_schedules WHERE season_id = ?",
+        )
+        .bind(season_id).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(sched_cnt, 1);
+
+        // 1<->2 の通知は両方既読、別提案 3->2 の通知は未読を維持
+        let read_12: Vec<i64> = sqlx::query_scalar(
+            "SELECT is_read FROM user_notifications WHERE season_id = ? AND action_target_id IN (1, 2) ORDER BY user_id",
+        )
+        .bind(season_id).fetch_all(&state.pool).await.unwrap();
+        assert_eq!(read_12, vec![1, 1]);
+        let read_3: i64 = sqlx::query_scalar(
+            "SELECT is_read FROM user_notifications WHERE season_id = ? AND action_target_id = 3",
+        )
+        .bind(season_id).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(read_3, 0);
+    }
+
+    #[tokio::test]
+    async fn debug_bot_ceasefire_respects_reject_cooldown_and_allows_after_expiry() {
+        let pool = db::init_memory_db().await.unwrap();
+        let mut cfg = Config::from_env();
+        cfg.dev_mode = true;
+        cfg.static_dir = PathBuf::new();
+
+        let w = 100usize;
+        let h = 100usize;
+        let mut board = Board::from_terrain(w, h, &vec![1u8; w * h]);
+        for y in 0..h {
+            for x in 0..w {
+                let fid: u16 = if y < 80 { 1 } else { 2 };
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = fid;
+                c.color_id = fid as u8;
+            }
+        }
+        board.cells[10 * w + 10].set_core(true);
+        board.cells[90 * w + 10].set_core(true);
+        let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+        let season_id = state.current_season_id();
+        for (fid, name) in [(1i64, "覇権A"), (2i64, "小国B")] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, '2026')",
+            )
+            .bind(fid).bind(season_id).bind(name).bind(fid).bind(fid)
+            .execute(&state.pool).await.unwrap();
+        }
+        let mut db_conn = state.pool.acquire().await.unwrap();
+        crate::db::wars::declare(&mut db_conn, season_id, 1, 2, "2026").await.unwrap();
+        drop(db_conn);
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 952,
+                war_declare_prob: 0.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 1.0,
+                alliance_prob: 0.0,
+                alliance_join_prob: 0.0,
+                alliance_leave_prob: 0.0,
+                alliance_manage_prob: 0.0,
+                protectorate_prob: 0.0,
+                protectorate_release_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 0,
+                ..Default::default()
+            },
+        );
+        {
+            let mut rt = state.debug_bot.lock();
+            rt.personalities.insert(1, profile::BotPersonality::Aggressive);
+            rt.personalities.insert(2, profile::BotPersonality::Defensive);
+        }
+
+        // 1回目: 拒絶され、ceasefire_reject_cooldown に (2, 1) が記録される
+        let rep1 = run_step(&state).await.expect("first reject");
+        assert_eq!(rep1.strategy.ceasefires_proposed, 1);
+        assert_eq!(rep1.strategy.ceasefires_rejected, 1);
+        assert!(state.ceasefire_reject_cooldown.contains_key(&(2, 1)));
+
+        // 2回目: クールダウン直後は再提案しない
+        let rep2 = run_step(&state).await.expect("cooldown active");
+        assert_eq!(rep2.strategy.ceasefires_proposed, 0);
+
+        // クールダウン期限切れ相当にすると再提案できる
+        state.ceasefire_reject_cooldown.insert(
+            (2, 1),
+            Instant::now()
+                - std::time::Duration::from_secs(crate::state::CEASEFIRE_REJECT_COOLDOWN_SECS + 1),
+        );
+        let rep3 = run_step(&state).await.expect("after cooldown");
+        assert_eq!(rep3.strategy.ceasefires_proposed, 1);
+        assert_eq!(rep3.strategy.ceasefires_rejected, 1);
+    }
+
+    #[tokio::test]
+    async fn debug_bot_alliance_transfer_and_kick_emit_user_notifications() {
+        let pool = db::init_memory_db().await.unwrap();
+        let mut cfg = Config::from_env();
+        cfg.dev_mode = true;
+        cfg.static_dir = PathBuf::new();
+
+        let w = 100usize;
+        let h = 100usize;
+        let mut board = Board::from_terrain(w, h, &vec![1u8; w * h]);
+        for y in 0..10 {
+            for x in 0..10 {
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = 1;
+                c.color_id = 1;
+            }
+        }
+        for y in 0..50 {
+            for x in 10..30 {
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = 2;
+                c.color_id = 2;
+            }
+        }
+        for y in 80..90 {
+            for x in 80..90 {
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = 3;
+                c.color_id = 3;
+            }
+        }
+        board.cells[0].set_core(true);
+        board.cells[25 * w + 20].set_core(true);
+        board.cells[85 * w + 85].set_core(true);
+
+        let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+        let season_id = state.current_season_id();
+        for (fid, name) in [(1i64, "盟主A"), (2, "強国B"), (3, "孤立C")] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, '2026')",
+            )
+            .bind(fid).bind(season_id).bind(name).bind(fid).bind(fid)
+            .execute(&state.pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', 100, ?, 1, '2026')",
+            )
+            .bind(fid).bind(format!("u{fid}")).bind(fid)
+            .execute(&state.pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at, joined_tick, joined_gen)
+                 VALUES (?, ?, 0, '2026', 0, 0)",
+            )
+            .bind(fid).bind(fid)
+            .execute(&state.pool).await.unwrap();
+        }
+        sqlx::query("INSERT INTO alliances(id, season_id, name, color_id) VALUES (1, ?, '北方同盟', 100)")
+            .bind(season_id).execute(&state.pool).await.unwrap();
+        for (fid, des) in [(1i64, 1i64), (2, 0), (3, 0)] {
+            sqlx::query("INSERT INTO alliance_members(season_id, alliance_id, faction_id, designated) VALUES (?, 1, ?, ?)")
+                .bind(season_id).bind(fid).bind(des).execute(&state.pool).await.unwrap();
+        }
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 953,
+                war_declare_prob: 0.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 0.0,
+                alliance_prob: 0.0,
+                alliance_join_prob: 0.0,
+                alliance_leave_prob: 0.0,
+                alliance_manage_prob: 1.0,
+                protectorate_prob: 0.0,
+                protectorate_release_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 0,
+                ..Default::default()
+            },
+        );
+        {
+            let mut rt = state.debug_bot.lock();
+            rt.personalities.insert(1, profile::BotPersonality::Expansionist);
+            rt.personalities.insert(2, profile::BotPersonality::Aggressive);
+            rt.personalities.insert(3, profile::BotPersonality::Expansionist);
+        }
+
+        // 1回目: 盟主委譲通知が新盟主メンバー (uid=2) に保存される
+        let rep1 = run_step(&state).await.expect("transfer step");
+        assert_eq!(rep1.strategy.alliances_transferred, 1);
+        let t_titles: Vec<String> = sqlx::query_scalar(
+            "SELECT title FROM user_notifications WHERE season_id = ? AND user_id = 2",
+        )
+        .bind(season_id).fetch_all(&state.pool).await.unwrap();
+        assert_eq!(t_titles, vec!["盟主交代".to_string()]);
+
+        // 2回目: 除名通知が除名勢力メンバー (uid=3) に保存され、クールダウンは付かない
+        let rep2 = run_step(&state).await.expect("kick step");
+        assert_eq!(rep2.strategy.alliances_kicked, 1);
+        let k_titles: Vec<String> = sqlx::query_scalar(
+            "SELECT title FROM user_notifications WHERE season_id = ? AND user_id = 3",
+        )
+        .bind(season_id).fetch_all(&state.pool).await.unwrap();
+        assert_eq!(k_titles, vec!["同盟除名".to_string()]);
+        let cd_cnt: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM alliance_cooldowns WHERE season_id = ? AND faction_id = 3",
+        )
+        .bind(season_id).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(cd_cnt, 0);
     }
 }
