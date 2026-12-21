@@ -920,6 +920,33 @@ export function findNearestOverseasCoastalCells(
 }
 
 /**
+ * 隣接する交戦相手勢力集合が「同一の敵勢力」または「同じ敵同盟（対 owner 共同参戦支援関係）」
+ * のみで構成されているか判定する。独立した別の敵が混ざっている場合は false を返す。
+ */
+export function areEnemiesSameFactionOrAlliance(
+  owner: number,
+  enemyFids: ReadonlySet<number>,
+  seaSupplySupport?: SeaSupplySupport
+): boolean {
+  if (enemyFids.size === 0) return false;
+  if (enemyFids.size === 1) return true;
+  if (!seaSupplySupport) return false;
+  for (const anchor of enemyFids) {
+    const allies = seaSupplySupport[`${anchor}:${owner}`];
+    if (!allies || allies.length === 0) continue;
+    let allCovered = true;
+    for (const other of enemyFids) {
+      if (other !== anchor && !allies.includes(other)) {
+        allCovered = false;
+        break;
+      }
+    }
+    if (allCovered) return true;
+  }
+  return false;
+}
+
+/**
  * 指定セルがサーバー側の `inspect_cell_encirclement_with_port_seas` と同一基準で
  * リアルタイム包囲状態にあるかを判定する。
  */
@@ -1041,6 +1068,9 @@ export function isCellEncircled(
   }
 
   if (borderEnemyFids.size === 0) return false;
+  if (!areEnemiesSameFactionOrAlliance(owner, borderEnemyFids, seaSupplySupport)) {
+    return false;
+  }
 
   if (seaAdjacentCells.length > 0) {
     const scanCache = cache ?? createEncirclementScanCache(boardWidth, boardHeight);

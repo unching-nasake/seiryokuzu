@@ -353,4 +353,49 @@ describe('isCellEncircled', () => {
     // 隣接していない別勢力(勢力9)に対する参戦同盟しかいない場合は包囲のまま (true)
     expect(isCellEncircled(buf, bw, 2, 3, wars, cache, undefined, bh, { '2:9': [3] })).toBe(true);
   });
+
+  it('複数の敵に囲まれている場合は同一の敵同盟のみ包囲成立し、独立した敵同士なら非包囲になる', () => {
+    const bw = 5;
+    const bh = 5;
+    const buf = new Uint8Array(bw * bh * CELL_BYTES);
+    for (let y = 0; y < bh; y++) {
+      for (let x = 0; x < bw; x++) {
+        setCell(buf, bw, x, y, { terrain: 1, factionId: 0, layers: 0 });
+      }
+    }
+    // (2,2) 勢力2 を 勢力1 と 勢力3 で8近傍包囲
+    setCell(buf, bw, 2, 2, { terrain: 1, factionId: 2, layers: 1 });
+    for (let y = 1; y <= 3; y++) {
+      for (let x = 1; x <= 3; x++) {
+        if (x === 2 && y === 2) continue;
+        setCell(buf, bw, x, y, { terrain: 1, factionId: x === 1 ? 3 : 1, layers: 1 });
+      }
+    }
+    const wars = new Map<number, Set<number>>([
+      [1, new Set([2])],
+      [2, new Set([1, 3])],
+      [3, new Set([2])],
+    ]);
+    const cache = createEncirclementScanCache(bw, bh);
+
+    // 独立した敵同士（支援関係なし）: 非包囲
+    expect(isCellEncircled(buf, bw, 2, 2, wars, cache, undefined, bh)).toBe(false);
+    // 同じ敵同盟（対勢力2で共同参戦）: 包囲成立
+    expect(
+      isCellEncircled(buf, bw, 2, 2, wars, cache, undefined, bh, {
+        '1:2': [1, 3],
+        '3:2': [1, 3],
+      })
+    ).toBe(true);
+    // さらに独立した敵勢力4が1マスだけ混ざると非包囲
+    setCell(buf, bw, 3, 3, { terrain: 1, factionId: 4, layers: 1 });
+    wars.get(2)!.add(4);
+    wars.set(4, new Set([2]));
+    expect(
+      isCellEncircled(buf, bw, 2, 2, wars, cache, undefined, bh, {
+        '1:2': [1, 3],
+        '3:2': [1, 3],
+      })
+    ).toBe(false);
+  });
 });

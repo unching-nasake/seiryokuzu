@@ -613,8 +613,14 @@ async fn evaluate_realtime_encirclement_discount(
         return Ok(0);
     }
 
-    // 参戦同盟による海上補給判定用に対象勢力の参戦同盟情報を取得（非包囲短絡後のみ実行）
-    let support = crate::db::support::for_faction(&state.pool, season_id, target_fid)
+    // 参戦同盟による海上補給判定および同一敵同盟判定用に共同参戦支援情報を取得（非包囲短絡後のみ実行）
+    let extinct = crate::db::wars::load_extinct_faction_ids(&state.pool, season_id)
+        .await
+        .map_err(|e| {
+            tracing::error!("包囲診断用滅亡勢力情報の取得に失敗しました: {}", e);
+            internal_error(current_ap_wire)
+        })?;
+    let support = crate::db::support::load(&state.pool, season_id, &extinct)
         .await
         .map_err(|e| {
             tracing::error!("包囲診断用参戦同盟情報の取得に失敗しました: {}", e);

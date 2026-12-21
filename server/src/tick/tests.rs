@@ -1286,7 +1286,27 @@ fn encirclement_joint_enemies_assigns_majority_and_breaks_ties_by_smallest_id() 
         .collect();
     let colors: HashMap<u16, u8> = [(1, 11), (2, 12), (3, 13)].into_iter().collect();
 
-    let r = run_board_tick_with_encirclement(&mut board, 10, 5, 50, 1, &wars, &colors);
+    // 独立した別の敵（共同参戦支援なし）に囲まれている場合は包囲扱いにならない
+    let r_independent = run_board_tick_with_encirclement(&mut board, 10, 5, 50, 1, &wars, &colors);
+    assert_eq!(r_independent.encircled_captures, 0);
+    assert!(board.cell_encirclement.is_empty());
+    assert_eq!(board.cells[target].faction_id, 2);
+    assert_eq!(board.cells[tie_target].faction_id, 2);
+
+    // 同じ敵同盟（対勢力2で共同参戦中）に囲まれている場合は包囲成立し、最多隣接・最小IDタイブレークで陥落する
+    let mut support: crate::board::SeaSupplySupport = HashMap::new();
+    support.insert((1, 2), Arc::from([1u16, 3u16]));
+    support.insert((3, 2), Arc::from([1u16, 3u16]));
+    let r = super::run_board_tick_with_encirclement_and_support(
+        &mut board,
+        10,
+        5,
+        50,
+        1,
+        &wars,
+        &colors,
+        Some(&support),
+    );
     assert_eq!(r.encircled_captures, 2);
     assert_eq!(board.cells[target].faction_id, 3);
     assert_eq!(board.cells[target].color_id, 13);

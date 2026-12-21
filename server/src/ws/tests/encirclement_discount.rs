@@ -2398,14 +2398,19 @@ async fn delayed_settlement_of_old_faction_does_not_overwrite_new_faction_debt()
         .unwrap();
     {
         let mut board = state.board.write();
-        // 勢力3の領土で (10,15) の敵領(勢力2)の3方向を囲んで包囲割引対象にする
-        for (x, y) in [(9, 15), (10, 14), (10, 16)] {
-            let idx = board.idx(x, y);
-            board.cells[idx].faction_id = 3;
-            board.cells[idx].color_id = 8;
-            board.cells[idx].layers = 1;
-            board.cells[idx].set_core(true);
-            board.mark_chunk_dirty(x, y);
+        // クラスタB(y=15, x=10..20)の外周を勢力3単独で包囲して包囲割引対象にする
+        for y in 14..=16usize {
+            for x in 9..=20usize {
+                if y == 15 && (10..20).contains(&x) {
+                    continue;
+                }
+                let idx = board.idx(x, y);
+                board.cells[idx].faction_id = 3;
+                board.cells[idx].color_id = 8;
+                board.cells[idx].layers = 1;
+                board.cells[idx].set_core(matches!((x, y), (9, 15) | (10, 14) | (10, 16)));
+                board.mark_chunk_dirty(x, y);
+            }
         }
     }
 

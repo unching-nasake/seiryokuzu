@@ -230,6 +230,54 @@ fn pick_capturing_faction(cells: &[Cell], enemy_border_cells: &HashSet<usize>) -
 
 pub type SeaSupplySupport = HashMap<(u16, u16), Arc<[u16]>>;
 
+/// 隣接する交戦相手勢力集合が「同一の敵勢力」または「同じ敵同盟（対 owner 共同参戦支援関係）」
+/// のみで構成されているか判定する。独立した別の敵が混ざっている場合は false を返す。
+pub fn are_enemies_same_faction_or_alliance(
+    owner: u16,
+    enemy_fids: &HashSet<u16>,
+    support: Option<&SeaSupplySupport>,
+) -> bool {
+    if enemy_fids.is_empty() {
+        return false;
+    }
+    if enemy_fids.len() == 1 {
+        return true;
+    }
+    let Some(sup) = support else {
+        return false;
+    };
+    // 1つのアンカー勢力が他の全敵勢力を対 owner 共同参戦支援集合に含むかで判定する。
+    // 通常の同盟共同参戦は相互に全メンバーを含むため順序非依存で一致し、
+    // 宗主国(S)-保護国(P) かつ S の同盟国(A) の場合も S が全員をカバーすれば成立、A と P のみなら不成立となる。
+    enemy_fids.iter().any(|&anchor| {
+        let Some(allies) = sup.get(&(anchor, owner)) else {
+            return false;
+        };
+        enemy_fids
+            .iter()
+            .all(|&other| other == anchor || allies.contains(&other))
+    })
+}
+
+fn are_enemy_border_cells_same_faction_or_alliance(
+    cells: &[Cell],
+    owner: u16,
+    enemy_border_cells: &HashSet<usize>,
+    support: Option<&SeaSupplySupport>,
+) -> bool {
+    if enemy_border_cells.is_empty() {
+        return false;
+    }
+    let mut enemy_fids: HashSet<u16> = HashSet::new();
+    for &idx in enemy_border_cells {
+        let fid = cells[idx].faction_id;
+        if fid != 0 {
+            enemy_fids.insert(fid);
+        }
+    }
+    are_enemies_same_faction_or_alliance(owner, &enemy_fids, support)
+}
+
 /// 海上補給判定で発進港海域を参照すべき勢力ID一覧（`owner` 先頭＋重複なし参戦同盟）を返す
 pub fn collect_sea_supply_factions(
     owner: u16,
@@ -445,7 +493,13 @@ pub fn find_unsupplied_clusters_with_port_seas(
         if has_core {
             continue;
         }
-        let is_encircled = !blocked_by_non_enemy && !enemy_border_cells.is_empty();
+        let is_encircled = !blocked_by_non_enemy
+            && are_enemy_border_cells_same_faction_or_alliance(
+                cells,
+                owner,
+                &enemy_border_cells,
+                support,
+            );
         if !track_supply_cut && !is_encircled {
             continue;
         }
@@ -621,7 +675,7 @@ pub fn is_obviously_not_encircled(
 pub enum CellEncirclementPreliminary {
     /// 非包囲、内陸包囲、または自勢力発進港による海上補給ありで診断確定
     Resolved(CellEncirclementDiagnosis),
-    /// 沿岸クラスタかつ自勢力発進港なしのため、隣接敵に対する参戦同盟の海上補給確認が必要
+    /// 参戦同盟の海上補給確認、または複数隣接敵の同一敵同盟判定が必要
     NeedsAllySeaSupply {
         /// 参戦同盟による海上補給が成立しない場合の包囲診断結果
         encircled_diag: CellEncirclementDiagnosis,
@@ -808,6 +862,12 @@ where
         ));
     };
 
+    let adjacent_enemy_fids: HashSet<u16> = scan
+        .enemy_border_cells
+        .iter()
+        .map(|&idx| board.cells[idx].faction_id)
+        .filter(|&fid| fid != 0)
+        .collect();
     if let Some(topo) = scan.topology.as_deref() {
         let own_port_seas = get_own_port_seas(topo);
         if scan
@@ -832,25 +892,28 @@ where
             scan.cluster_size,
             &scan.enemy_border_cells,
         );
-        let adjacent_enemy_fids: HashSet<u16> = scan
-            .enemy_border_cells
-            .iter()
-            .map(|&idx| board.cells[idx].faction_id)
-            .collect();
         return CellEncirclementPreliminary::NeedsAllySeaSupply {
             encircled_diag,
             adjacent_enemy_fids,
         };
     }
 
-    CellEncirclementPreliminary::Resolved(build_encircled_diagnosis(
+    let encircled_diag = build_encircled_diagnosis(
         board,
         scan.start_idx,
         expected_owner,
         required_ticks,
         scan.cluster_size,
         &scan.enemy_border_cells,
-    ))
+    );
+    if adjacent_enemy_fids.len() >= 2 {
+        return CellEncirclementPreliminary::NeedsAllySeaSupply {
+            encircled_diag,
+            adjacent_enemy_fids,
+        };
+    }
+
+    CellEncirclementPreliminary::Resolved(encircled_diag)
 }
 
 /// 指定セル 1 マスのリアルタイム包囲状況を診断する（所有者一致確認および外部キャッシュ発進港利用版）
@@ -890,6 +953,15 @@ where
                 has_sea_supply: true,
             };
         }
+    }
+
+    if !are_enemy_border_cells_same_faction_or_alliance(
+        &board.cells,
+        expected_owner,
+        &scan.enemy_border_cells,
+        support,
+    ) {
+        return CellEncirclementDiagnosis::not_encircled(required_ticks);
     }
 
     build_encircled_diagnosis(
@@ -1380,7 +1452,13 @@ where
         }
     }
 
-    let is_encircled = !blocked_by_non_enemy && !enemy_border_cells.is_empty();
+    let is_encircled = !blocked_by_non_enemy
+        && are_enemy_border_cells_same_faction_or_alliance(
+            cells,
+            expected_owner,
+            &enemy_border_cells,
+            support,
+        );
     if is_encircled {
         if let Some(capturing_faction_id) = pick_capturing_faction(cells, &enemy_border_cells) {
             return CellSupplyStatus::Encircled {
@@ -1641,7 +1719,13 @@ pub fn plan_supply_tick_sync_after_cell_changes(
             }
         }
 
-        let is_encircled = !blocked_by_non_enemy && !enemy_border_cells.is_empty();
+        let border_enemy_fids: HashSet<u16> = enemy_border_cells
+            .iter()
+            .map(|&eidx| cell_at(eidx).faction_id)
+            .filter(|&fid| fid != 0)
+            .collect();
+        let is_encircled = !blocked_by_non_enemy
+            && are_enemies_same_faction_or_alliance(owner, &border_enemy_fids, support);
         if supplied || (!supply_cut_enabled && !is_encircled) {
             for idx in comp_enc_cells {
                 removed_set.insert(idx);

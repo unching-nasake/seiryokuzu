@@ -2752,6 +2752,84 @@ fn large_encirclement_counts_each_cell_once_across_bitset_switch() {
 }
 
 #[test]
+fn are_enemies_same_faction_or_alliance_and_preliminary_multiple_enemies() {
+    use std::sync::Arc;
+
+    // 1勢力のみなら support なしでも true
+    assert!(are_enemies_same_faction_or_alliance(2, &HashSet::from([1]), None));
+    // 2勢力以上は support なしなら false
+    assert!(!are_enemies_same_faction_or_alliance(
+        2,
+        &HashSet::from([1, 3]),
+        None
+    ));
+    // 同一敵同盟（対2で共同参戦）なら true
+    let mut support: SeaSupplySupport = HashMap::new();
+    support.insert((1, 2), Arc::from([1u16, 3u16]));
+    support.insert((3, 2), Arc::from([1u16, 3u16]));
+    assert!(are_enemies_same_faction_or_alliance(
+        2,
+        &HashSet::from([1, 3]),
+        Some(&support)
+    ));
+    // 独立敵4が混ざると false
+    assert!(!are_enemies_same_faction_or_alliance(
+        2,
+        &HashSet::from([1, 3, 4]),
+        Some(&support)
+    ));
+
+    // 宗主国(1)-保護国(5) かつ 宗主国(1)の同盟国(3) の場合:
+    // 1 が全員を含むなら {1,3,5} は true、1 不在の {3,5} は false
+    let mut prot_support: SeaSupplySupport = HashMap::new();
+    prot_support.insert((1, 2), Arc::from([1u16, 3u16, 5u16]));
+    prot_support.insert((3, 2), Arc::from([1u16, 3u16]));
+    prot_support.insert((5, 2), Arc::from([1u16, 5u16]));
+    assert!(are_enemies_same_faction_or_alliance(
+        2,
+        &HashSet::from([1, 3, 5]),
+        Some(&prot_support)
+    ));
+    assert!(!are_enemies_same_faction_or_alliance(
+        2,
+        &HashSet::from([3, 5]),
+        Some(&prot_support)
+    ));
+
+    // 内陸でも複数敵に囲まれている場合は preliminary が NeedsAllySeaSupply を返す
+    let mut board = flat_land_board(50);
+    let target = board.idx(5, 5);
+    board.cells[target].faction_id = 2;
+    for y in 4..=6 {
+        for x in 4..=6 {
+            if x == 5 && y == 5 {
+                continue;
+            }
+            let idx = board.idx(x, y);
+            board.cells[idx].faction_id = if x == 4 { 3 } else { 1 };
+        }
+    }
+    let res = inspect_cell_encirclement_preliminary(
+        &board,
+        5,
+        5,
+        2,
+        &HashSet::from([1, 3]),
+        5,
+        |_| unreachable!(),
+    );
+    match res {
+        CellEncirclementPreliminary::NeedsAllySeaSupply {
+            adjacent_enemy_fids,
+            ..
+        } => {
+            assert_eq!(adjacent_enemy_fids, HashSet::from([1, 3]));
+        }
+        other => panic!("複数隣接敵の内陸包囲は NeedsAllySeaSupply になるべき: {:?}", other),
+    }
+}
+
+#[test]
 fn relieving_corridor_clears_encirclement_immediately_without_affecting_unrelated_clusters() {
     let mut board = flat_land_board(50);
     let rules = GameRulesConfig {

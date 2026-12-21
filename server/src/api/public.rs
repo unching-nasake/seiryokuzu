@@ -1111,22 +1111,38 @@ pub async fn get_board_cell(
                     encircled_diag,
                     adjacent_enemy_fids,
                 } => {
-                    // 沿岸クラスタかつ自勢力発進港なしの場合のみ参戦同盟情報を照会する
-                    let support =
-                        match crate::db::support::for_faction(&state.pool, season_id, faction_id)
+                    // 沿岸クラスタかつ自勢力発進港なし、または複数隣接敵の同一敵同盟判定時のみ支援情報を照会する
+                    let extinct =
+                        match crate::db::wars::load_extinct_faction_ids(&state.pool, season_id)
                             .await
                         {
+                            Ok(s) => s,
+                            Err(e) => {
+                                return api_internal_err("包囲判定用滅亡勢力情報の取得失敗", e);
+                            }
+                        };
+                    let support =
+                        match crate::db::support::load(&state.pool, season_id, &extinct).await {
                             Ok(s) => s,
                             Err(e) => {
                                 return api_internal_err("包囲判定用参戦同盟情報の取得失敗", e);
                             }
                         };
+                    let same_enemy_side = crate::board::are_enemies_same_faction_or_alliance(
+                        faction_id,
+                        &adjacent_enemy_fids,
+                        Some(&support),
+                    );
                     let has_relevant_ally = adjacent_enemy_fids.iter().any(|efid| {
                         support.get(&(faction_id, *efid)).is_some_and(|allies| {
                             allies.iter().any(|&a| a != 0 && a != faction_id)
                         })
                     });
-                    if !has_relevant_ally {
+                    if !same_enemy_side {
+                        crate::board::CellEncirclementDiagnosis::not_encircled(
+                            encirclement_required,
+                        )
+                    } else if !has_relevant_ally {
                         encircled_diag
                     } else {
                         let port_factions = crate::board::collect_sea_supply_factions(
@@ -1253,7 +1269,10 @@ pub async fn get_board_cell(
                 .await
                 .unwrap_or_default();
             let support_opt = if !wars.is_empty() {
-                crate::db::support::for_faction(&state.pool, season_id, faction_id)
+                let extinct = crate::db::wars::load_extinct_faction_ids(&state.pool, season_id)
+                    .await
+                    .unwrap_or_default();
+                crate::db::support::load(&state.pool, season_id, &extinct)
                     .await
                     .ok()
             } else {
