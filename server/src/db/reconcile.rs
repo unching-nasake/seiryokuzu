@@ -6,6 +6,19 @@ use super::{begin_immediate, now_rfc3339};
 use crate::board::Board;
 use sqlx::{Row, SqlitePool};
 
+
+type ValidFactionMap = std::collections::HashMap<u16, (i64, i64, i64, i64, i64)>;
+
+struct BoardScanRepairResult {
+    real_stats: std::collections::HashMap<u16, (i64, i64)>,
+    ghost_diffs: Vec<(u16, u16, crate::board::Cell)>,
+    painter_repairs: Vec<(u16, u16, u32)>,
+    dev_repairs: Vec<(u16, u16, u8)>,
+    saved_cids: Vec<usize>,
+    saved_painter_cids: Vec<usize>,
+    saved_dev_cids: Vec<usize>,
+}
+
 /// 起動時に盤面セルと DB（ユーザー所属・勢力メンバー・参加申請・勢力統計・幽霊領土）の整合性を単一トランザクションで修復する
 pub async fn reconcile_board_and_db_on_startup(
     pool: &SqlitePool,
@@ -18,11 +31,70 @@ pub async fn reconcile_board_and_db_on_startup(
         .map_err(|e| format!("起動時整合性リカバリTX開始失敗: {}", e))?;
 
     // 1. 現シーズンの有効勢力一覧を取得
+    let valid_factions = load_valid_factions(&mut tx, season_id).await?;
+    // 2. 現シーズン有効勢力外に所属しているユーザーの所属・AP をリセット
+    reset_invalid_user_memberships(&mut tx, season_id, ap_config).await?;
+    // 3. 孤立した faction_members / faction_join_requests を削除
+    cleanup_orphaned_membership_records(&mut tx, season_id).await?;
+    // 3c. 不正 factions.leader_user_id の修復
+    repair_invalid_faction_leaders(&mut tx, season_id).await?;
+    // 3d. 孤立した外交レコードを削除
+    cleanup_orphaned_diplomacy_records(&mut tx, season_id).await?;
+    // 4. 盤面走査と海マス破損・幽霊領土・無効旧中核履歴の検出・修復
+    let scan = scan_and_repair_board_cells(&mut tx, season_id, board, &valid_factions).await?;
+    // 5. DB の勢力統計と盤面実集計のズレを修復する
+    repair_faction_board_stats(&mut tx, &valid_factions, &scan.real_stats).await?;
+    // 6. 幽霊領土修復・無効勢力削除と矛盾する包囲経過状態を掃除する
+    cleanup_stale_encirclement_db(&mut tx, season_id, board, &valid_factions, &scan.ghost_diffs).await?;
+
+    let BoardScanRepairResult {
+        ghost_diffs,
+        painter_repairs,
+        dev_repairs,
+        saved_cids,
+        saved_painter_cids,
+        saved_dev_cids,
+        ..
+    } = scan;
+
+    tx.commit()
+        .await
+        .map_err(|e| format!("起動時整合性リカバリTXコミット失敗: {}", e))?;
+
+    if !ghost_diffs.is_empty() {
+        board.apply_cell_diffs_in_place(&ghost_diffs);
+        board.mark_index_dirty_ids(&saved_cids);
+        board.clear_chunk_dirty_ids(&saved_cids);
+    }
+    if !painter_repairs.is_empty() {
+        board.apply_painter_diffs_in_place(&painter_repairs, &saved_painter_cids);
+    }
+    if !dev_repairs.is_empty() {
+        board.apply_development_diffs_in_place(&dev_repairs, &saved_dev_cids);
+    }
+    board.cell_encirclement.retain(|&idx, &mut enc| {
+        let c = board.cells[idx];
+        enc.owner_faction_id != 0
+            && enc.ticks > 0
+            && c.is_land()
+            && c.faction_id == enc.owner_faction_id
+            && !c.is_core()
+            && valid_factions.contains_key(&enc.owner_faction_id)
+    });
+    board.clear_encirclement_cleared_cells();
+
+    Ok(())
+}
+
+async fn load_valid_factions(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+) -> Result<ValidFactionMap, String> {
     let faction_rows = sqlx::query(
         "SELECT id, territory_count, core_count, is_extinct, ever_had_territory FROM factions WHERE season_id = ?",
     )
     .bind(season_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(|e| format!("起動時勢力一覧取得失敗: {}", e))?;
 
@@ -55,12 +127,19 @@ pub async fn reconcile_board_and_db_on_startup(
         );
     }
 
-    // 2. 現シーズン有効勢力外に所属しているユーザーの所属・AP をリセット
+    Ok(valid_factions)
+}
+
+async fn reset_invalid_user_memberships(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    ap_config: &crate::state::ApConfig,
+) -> Result<(), String> {
     let inconsistent_user_ids: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM users WHERE faction_id != 0 AND faction_id NOT IN (SELECT id FROM factions WHERE season_id = ?)",
     )
     .bind(season_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(|e| format!("起動時ユーザー整合性確認失敗: {}", e))?;
     if !inconsistent_user_ids.is_empty() {
@@ -77,7 +156,7 @@ pub async fn reconcile_board_and_db_on_startup(
             ))
             .bind(init_ap)
             .bind(uid)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(|e| format!("起動時ユーザー整合性回復失敗: {}", e))?;
         }
@@ -87,7 +166,13 @@ pub async fn reconcile_board_and_db_on_startup(
         );
     }
 
-    // 3. 孤立した faction_members / faction_join_requests を削除
+    Ok(())
+}
+
+async fn cleanup_orphaned_membership_records(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+) -> Result<(), String> {
     let orphan_members = sqlx::query(
         r#"
         DELETE FROM faction_members
@@ -97,7 +182,7 @@ pub async fn reconcile_board_and_db_on_startup(
         "#,
     )
     .bind(season_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|e| format!("起動時孤立勢力メンバー削除失敗: {}", e))?
     .rows_affected();
@@ -116,7 +201,7 @@ pub async fn reconcile_board_and_db_on_startup(
         "#,
     )
     .bind(season_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|e| format!("起動時孤立参加申請削除失敗: {}", e))?
     .rows_affected();
@@ -135,7 +220,7 @@ pub async fn reconcile_board_and_db_on_startup(
         "#,
     )
     .bind(season_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|e| format!("起動時孤立勢力設立インターバル削除失敗: {}", e))?
     .rows_affected();
@@ -158,7 +243,7 @@ pub async fn reconcile_board_and_db_on_startup(
     )
     .bind(season_id)
     .bind(season_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|e| format!("起動時孤立参加申請インターバル削除失敗: {}", e))?
     .rows_affected();
@@ -183,7 +268,7 @@ pub async fn reconcile_board_and_db_on_startup(
         "#,
     )
     .bind(season_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(|e| format!("起動時欠損勢力メンバー確認失敗: {}", e))?;
     if !missing_member_rows.is_empty() {
@@ -202,7 +287,7 @@ pub async fn reconcile_board_and_db_on_startup(
             .bind(fid)
             .bind(uid)
             .bind(&now_mem)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(|e| format!("起動時欠損勢力メンバー補完失敗: {}", e))?;
             inserted += res.rows_affected() as usize;
@@ -215,7 +300,13 @@ pub async fn reconcile_board_and_db_on_startup(
         }
     }
 
-    // 3c. 不正 factions.leader_user_id の修復（非メンバー・不在ユーザーを指している場合、およびメンバー残存かつ leader_user_id=0 の場合に次期リーダー移譲または無人化）
+    Ok(())
+}
+
+async fn repair_invalid_faction_leaders(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+) -> Result<(), String> {
     let invalid_leader_fids: Vec<i64> = sqlx::query_scalar(
         r#"
         SELECT f.id
@@ -240,7 +331,7 @@ pub async fn reconcile_board_and_db_on_startup(
         "#,
     )
     .bind(season_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(|e| format!("起動時不正リーダー確認失敗: {}", e))?;
     if !invalid_leader_fids.is_empty() {
@@ -250,14 +341,14 @@ pub async fn reconcile_board_and_db_on_startup(
                 "SELECT user_id FROM faction_members WHERE faction_id = ? ORDER BY is_vice_leader DESC, joined_at ASC LIMIT 1",
             )
             .bind(fid)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(|e| format!("起動時次期リーダー検索失敗: {}", e))?;
             if let Some(new_leader_uid) = next_uid {
                 sqlx::query("UPDATE factions SET leader_user_id = ? WHERE id = ?")
                     .bind(new_leader_uid)
                     .bind(fid)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await
                     .map_err(|e| format!("起動時リーダー移譲失敗: {}", e))?;
                 sqlx::query(
@@ -265,18 +356,18 @@ pub async fn reconcile_board_and_db_on_startup(
                 )
                 .bind(fid)
                 .bind(new_leader_uid)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await
                 .map_err(|e| format!("起動時新リーダー権限更新失敗: {}", e))?;
             } else {
                 sqlx::query("UPDATE factions SET leader_user_id = 0, join_policy = 0 WHERE id = ?")
                     .bind(fid)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await
                     .map_err(|e| format!("起動時無人勢力リーダー解除失敗: {}", e))?;
                 sqlx::query("DELETE FROM faction_join_requests WHERE faction_id = ?")
                     .bind(fid)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await
                     .map_err(|e| format!("起動時無人勢力申請削除失敗: {}", e))?;
                 sqlx::query(
@@ -284,7 +375,7 @@ pub async fn reconcile_board_and_db_on_startup(
                 )
                 .bind(season_id)
                 .bind(fid)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await
                 .map_err(|e| format!("起動時無人勢力申請インターバル削除失敗: {}", e))?;
             }
@@ -295,7 +386,13 @@ pub async fn reconcile_board_and_db_on_startup(
         );
     }
 
-    // 3d. 孤立した外交レコード（diplomacy_wars / ceasefire_proposals / diplomacy_truces）を削除
+    Ok(())
+}
+
+async fn cleanup_orphaned_diplomacy_records(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+) -> Result<(), String> {
     let orphan_wars = sqlx::query(
         r#"
         DELETE FROM diplomacy_wars
@@ -309,7 +406,7 @@ pub async fn reconcile_board_and_db_on_startup(
     .bind(season_id)
     .bind(season_id)
     .bind(season_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|e| format!("起動時孤立戦争レコード削除失敗: {}", e))?
     .rows_affected();
@@ -343,7 +440,7 @@ pub async fn reconcile_board_and_db_on_startup(
     ] {
         sqlx::query(sql)
             .bind(season_id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(|e| format!("起動時の同盟・共同戦争整合性修復失敗: {e}"))?;
     }
@@ -360,7 +457,7 @@ pub async fn reconcile_board_and_db_on_startup(
     .bind(season_id)
     .bind(season_id)
     .bind(season_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|e| format!("起動時孤立停戦提案削除失敗: {}", e))?
     .rows_affected();
@@ -378,7 +475,7 @@ pub async fn reconcile_board_and_db_on_startup(
     .bind(season_id)
     .bind(season_id)
     .bind(season_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|e| format!("起動時孤立停戦予定削除失敗: {}", e))?
     .rows_affected();
@@ -395,7 +492,7 @@ pub async fn reconcile_board_and_db_on_startup(
     .bind(season_id)
     .bind(season_id)
     .bind(season_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|e| format!("起動時孤立停戦期間削除失敗: {}", e))?
     .rows_affected();
@@ -412,7 +509,7 @@ pub async fn reconcile_board_and_db_on_startup(
     .bind(season_id)
     .bind(season_id)
     .bind(season_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|e| format!("起動時孤立割譲提案削除失敗: {}", e))?
     .rows_affected();
@@ -440,7 +537,7 @@ pub async fn reconcile_board_and_db_on_startup(
         "#,
     )
     .bind(season_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|e| format!("起動時自動塗り方針対象修復失敗: {}", e))?
     .rows_affected();
@@ -461,7 +558,7 @@ pub async fn reconcile_board_and_db_on_startup(
         "#,
     )
     .bind(season_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|e| format!("起動時自動塗り侵攻方針修復失敗: {}", e))?
     .rows_affected();
@@ -483,7 +580,7 @@ pub async fn reconcile_board_and_db_on_startup(
         "#,
     )
     .bind(season_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|e| format!("起動時自動塗り侵攻先修復失敗: {}", e))?
     .rows_affected();
@@ -503,7 +600,7 @@ pub async fn reconcile_board_and_db_on_startup(
         "#,
     )
     .bind(season_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|e| format!("起動時単一戦争侵攻先正規化失敗: {}", e))?
     .rows_affected();
@@ -601,7 +698,7 @@ pub async fn reconcile_board_and_db_on_startup(
         "#,
     )
     .bind(season_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|e| format!("起動時孤立要対応通知修復失敗: {}", e))?
     .rows_affected();
@@ -612,9 +709,17 @@ pub async fn reconcile_board_and_db_on_startup(
         );
     }
 
-    // 4. 盤面を走査し、海マス破損・幽霊領土・無効旧中核履歴の検出と実勢力統計の集計を行う
+    Ok(())
+}
+
+async fn scan_and_repair_board_cells(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    board: &Board,
+    valid_factions: &ValidFactionMap,
+) -> Result<BoardScanRepairResult, String> {
     let user_faction_rows = sqlx::query("SELECT id, faction_id FROM users")
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await
         .map_err(|e| format!("起動時ユーザー所属一覧取得失敗: {}", e))?;
     let mut user_factions: std::collections::HashMap<u32, u16> =
@@ -639,7 +744,7 @@ pub async fn reconcile_board_and_db_on_startup(
     let max_dev: u8 = match sqlx::query_scalar::<_, String>(
         "SELECT value FROM game_settings WHERE key = 'game_rules'",
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|e| format!("起動時ゲームルール取得失敗: {}", e))?
     {
@@ -756,7 +861,7 @@ pub async fn reconcile_board_and_db_on_startup(
     let saved_cids: Vec<usize> = if !ghost_diffs.is_empty() {
         let chunk_payloads = board.extract_chunks_bytes_with_diffs(&ghost_diffs);
         let cids: Vec<usize> = chunk_payloads.iter().map(|(cid, _)| *cid).collect();
-        save_chunks_in_tx(&mut tx, season_id, &chunk_payloads)
+        save_chunks_in_tx(&mut *tx, season_id, &chunk_payloads)
             .await
             .map_err(|e| format!("起動時幽霊領土修復チャンク保存失敗: {}", e))?;
         tracing::warn!(
@@ -771,7 +876,7 @@ pub async fn reconcile_board_and_db_on_startup(
     let saved_painter_cids: Vec<usize> = if !painter_repairs.is_empty() {
         let painter_payloads = board.extract_painter_chunks_bytes_with_diffs(&painter_repairs);
         let cids: Vec<usize> = painter_payloads.iter().map(|(cid, _)| *cid).collect();
-        save_painter_chunks_in_tx(&mut tx, season_id, &painter_payloads)
+        save_painter_chunks_in_tx(&mut *tx, season_id, &painter_payloads)
             .await
             .map_err(|e| format!("起動時塗りプレイヤー記録修復チャンク保存失敗: {}", e))?;
         tracing::warn!(
@@ -786,7 +891,7 @@ pub async fn reconcile_board_and_db_on_startup(
     let saved_dev_cids: Vec<usize> = if !dev_repairs.is_empty() {
         let dev_payloads = board.extract_development_chunks_bytes_with_diffs(&dev_repairs);
         let cids: Vec<usize> = dev_payloads.iter().map(|(cid, _)| *cid).collect();
-        save_development_chunks_in_tx(&mut tx, season_id, &dev_payloads)
+        save_development_chunks_in_tx(&mut *tx, season_id, &dev_payloads)
             .await
             .map_err(|e| format!("起動時開発度記録修復チャンク保存失敗: {}", e))?;
         tracing::warn!(
@@ -798,9 +903,24 @@ pub async fn reconcile_board_and_db_on_startup(
         Vec::new()
     };
 
-    // 5. DB の勢力統計と盤面実集計のズレを修復する
+    Ok(BoardScanRepairResult {
+        real_stats,
+        ghost_diffs,
+        painter_repairs,
+        dev_repairs,
+        saved_cids,
+        saved_painter_cids,
+        saved_dev_cids,
+    })
+}
+
+async fn repair_faction_board_stats(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    valid_factions: &ValidFactionMap,
+    real_stats: &std::collections::HashMap<u16, (i64, i64)>,
+) -> Result<(), String> {
     let mut repaired_factions = 0usize;
-    for (&fid_u16, &(fid_i64, db_terr, db_core, db_extinct, db_ever_had)) in &valid_factions {
+    for (&fid_u16, &(fid_i64, db_terr, db_core, db_extinct, db_ever_had)) in valid_factions {
         let (real_terr, real_core) = real_stats.get(&fid_u16).copied().unwrap_or((0, 0));
         let real_ever_had = if db_ever_had != 0 || real_terr > 0 || db_extinct != 0 {
             1i64
@@ -828,7 +948,7 @@ pub async fn reconcile_board_and_db_on_startup(
             .bind(real_extinct)
             .bind(real_ever_had)
             .bind(fid_i64)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(|e| format!("起動時勢力統計修復失敗 (faction_id={}): {}", fid_i64, e))?;
             repaired_factions += 1;
@@ -841,7 +961,16 @@ pub async fn reconcile_board_and_db_on_startup(
         );
     }
 
-    // 6. 幽霊領土修復・無効勢力削除と矛盾する包囲経過状態をメモリと DB の双方から掃除する
+    Ok(())
+}
+
+async fn cleanup_stale_encirclement_db(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    board: &Board,
+    valid_factions: &ValidFactionMap,
+    ghost_diffs: &[(u16, u16, crate::board::Cell)],
+) -> Result<(), String> {
     let ghost_map: std::collections::HashMap<usize, crate::board::Cell> = ghost_diffs
         .iter()
         .map(|&(x, y, cell)| (board.idx(x as usize, y as usize), cell))
@@ -862,7 +991,7 @@ pub async fn reconcile_board_and_db_on_startup(
     let db_enc_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM cell_encirclement WHERE season_id = ?")
             .bind(season_id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .map_err(|e| format!("起動時包囲状態件数確認失敗: {}", e))?;
     let valid_enc_count = board.cell_encirclement.len().saturating_sub(stale_enc_count);
@@ -877,7 +1006,7 @@ pub async fn reconcile_board_and_db_on_startup(
                 && !final_cell.is_core()
                 && valid_factions.contains_key(&enc.owner_faction_id)
         });
-        replace_encirclement_in_tx(&mut tx, season_id, &cleaned_enc)
+        replace_encirclement_in_tx(&mut *tx, season_id, &cleaned_enc)
             .await
             .map_err(|e| format!("起動時包囲状態整合修復失敗: {}", e))?;
         tracing::warn!(
@@ -887,32 +1016,6 @@ pub async fn reconcile_board_and_db_on_startup(
             cleaned_enc.len()
         );
     }
-
-    tx.commit()
-        .await
-        .map_err(|e| format!("起動時整合性リカバリTXコミット失敗: {}", e))?;
-
-    if !ghost_diffs.is_empty() {
-        board.apply_cell_diffs_in_place(&ghost_diffs);
-        board.mark_index_dirty_ids(&saved_cids);
-        board.clear_chunk_dirty_ids(&saved_cids);
-    }
-    if !painter_repairs.is_empty() {
-        board.apply_painter_diffs_in_place(&painter_repairs, &saved_painter_cids);
-    }
-    if !dev_repairs.is_empty() {
-        board.apply_development_diffs_in_place(&dev_repairs, &saved_dev_cids);
-    }
-    board.cell_encirclement.retain(|&idx, &mut enc| {
-        let c = board.cells[idx];
-        enc.owner_faction_id != 0
-            && enc.ticks > 0
-            && c.is_land()
-            && c.faction_id == enc.owner_faction_id
-            && !c.is_core()
-            && valid_factions.contains_key(&enc.owner_faction_id)
-    });
-    board.clear_encirclement_cleared_cells();
 
     Ok(())
 }
