@@ -4661,7 +4661,11 @@ async fn auto_paint_mixed_independent_enemy_relieves_encirclement_when_supply_cu
     .unwrap();
     assert_eq!(db_ticks_after_t1, None, "DB上のDの包囲経過も削除されるべき");
 
-    // 次 Tick 前に A が (21,20) を奪回する
+    // 次 Tick 前に A が (21,20) を奪回し、B の自動塗りは停止して A 単独包囲の 1/10 を検証する
+    sqlx::query("UPDATE users SET auto_paint_enabled = 0 WHERE id = 2")
+        .execute(&state.pool)
+        .await
+        .unwrap();
     {
         let mut b = state.board.write();
         let wall_idx = b.idx(21, 20);
