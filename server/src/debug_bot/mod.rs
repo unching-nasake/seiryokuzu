@@ -27,6 +27,7 @@ pub struct DebugBotStepRequest {
     pub expected_season_id: Option<i64>,
     pub entity_generation: Option<String>,
     pub expected_tick_number: Option<u32>,
+    pub war_grudges: Vec<(i64, i64)>,
 }
 
 /// ステップ実行エラー（409 競合と 500 内部エラーを区別する）
@@ -161,6 +162,7 @@ pub async fn run_step_checked(
             &config,
             &personalities,
             &mut rng,
+            &req.war_grudges,
             &mut strategy_report,
         )
         .await
@@ -631,6 +633,7 @@ mod tests {
                 expected_season_id: Some(season_id),
                 entity_generation: Some(cur_gen.clone()),
                 expected_tick_number: Some(cur_tick),
+                ..Default::default()
             },
         )
         .await
@@ -646,6 +649,7 @@ mod tests {
                 expected_season_id: Some(season_id),
                 entity_generation: Some(cur_gen.clone()),
                 expected_tick_number: Some(cur_tick),
+                ..Default::default()
             },
         )
         .await
@@ -660,16 +664,19 @@ mod tests {
                 expected_season_id: Some(season_id + 1),
                 entity_generation: Some(cur_gen.clone()),
                 expected_tick_number: Some(cur_tick),
+                ..Default::default()
             },
             DebugBotStepRequest {
                 expected_season_id: Some(season_id),
                 entity_generation: Some("stale-gen".to_string()),
                 expected_tick_number: Some(cur_tick),
+                ..Default::default()
             },
             DebugBotStepRequest {
                 expected_season_id: Some(season_id),
                 entity_generation: Some(cur_gen),
                 expected_tick_number: Some(cur_tick + 99),
+                ..Default::default()
             },
         ] {
             let err = run_step_checked(&state, &req)
@@ -2343,5 +2350,73 @@ mod tests {
         )
         .bind(season_id).fetch_all(&state.pool).await.unwrap();
         assert_eq!(sched_wars, vec![war_id]);
+    }
+
+    #[tokio::test]
+    async fn debug_bot_war_grudge_triggers_war_declare_respecting_rules() {
+        // 勢力1-2(同盟), 勢力2-3(不可侵), 勢力3-4(自由隣接)
+        let state = setup_n_faction_state(4).await;
+        let season_id = state.current_season_id();
+        sqlx::query("INSERT INTO alliances(id, season_id, name, color_id) VALUES (1, ?, '同盟A', 100)")
+            .bind(season_id).execute(&state.pool).await.unwrap();
+        for fid in [1i64, 2i64] {
+            sqlx::query("INSERT INTO alliance_members(season_id, alliance_id, faction_id, designated) VALUES (?, 1, ?, ?)")
+                .bind(season_id).bind(fid).bind(if fid == 1 { 1i64 } else { 0i64 })
+                .execute(&state.pool).await.unwrap();
+        }
+        sqlx::query("INSERT INTO diplomacy_truces(season_id, faction_a, faction_b, remaining_ticks, started_at) VALUES (?, 2, 3, 20, '2026')")
+            .bind(season_id).execute(&state.pool).await.unwrap();
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 912,
+                war_declare_prob: 0.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 0.0,
+                alliance_prob: 0.0,
+                alliance_join_prob: 0.0,
+                alliance_leave_prob: 0.0,
+                alliance_manage_prob: 0.0,
+                protectorate_prob: 0.0,
+                protectorate_release_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 0,
+                ..Default::default()
+            },
+        );
+        // 1. 同盟(1-2)・不可侵(2-3) の因縁だけでは宣戦しない
+        let blocked_req = DebugBotStepRequest {
+            war_grudges: vec![(1, 2), (2, 3)],
+            ..Default::default()
+        };
+        let rep_blocked = run_step_checked(&state, &blocked_req)
+            .await
+            .expect("blocked grudge step should succeed");
+        assert_eq!(rep_blocked.strategy.wars_declared, 0);
+
+        // 2. 自由隣接(3-4)の因縁は war_declare_prob=0.0 でも高確率 (0.75) で宣戦する
+        let mut declared = false;
+        let grudge_req = DebugBotStepRequest {
+            war_grudges: vec![(1, 2), (2, 3), (3, 4)],
+            ..Default::default()
+        };
+        for _ in 0..8 {
+            let rep = run_step_checked(&state, &grudge_req)
+                .await
+                .expect("grudge step should succeed");
+            if rep.strategy.wars_declared > 0 {
+                declared = true;
+                break;
+            }
+        }
+        assert!(declared, "因縁ペア (3, 4) への宣戦が発生するべき");
+
+        let wars: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT faction_a, faction_b FROM diplomacy_wars WHERE season_id = ? ORDER BY faction_a, faction_b",
+        )
+        .bind(season_id).fetch_all(&state.pool).await.unwrap();
+        assert_eq!(wars, vec![(3, 4)]);
     }
 }

@@ -1415,6 +1415,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "protectorate_revolts": 0,
                 "cessions": 0,
                 "annexations": 0,
+                "cession_requests_accepted": 0,
+                "cession_requests_rejected": 0,
                 "tactical_actions": 0,
             },
         )
@@ -1573,6 +1575,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "protectorate_release_prob": 0.08,
                 "cession_prob": 0.06,
                 "annex_prob": 0.05,
+                "cession_request_prob": 0.06,
             },
         )
 
@@ -1590,6 +1593,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "--protectorate-release-prob", "0.15",
                 "--cession-prob", "0.0",
                 "--annex-prob", "0.09",
+                "--cession-request-prob", "0.0",
             ]
         )
         self.assertEqual(
@@ -1606,6 +1610,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "protectorate_release_prob": 0.15,
                 "cession_prob": 0.0,
                 "annex_prob": 0.09,
+                "cession_request_prob": 0.0,
             },
         )
 
@@ -2055,6 +2060,120 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         )
         self.assertIsNone(failed)
         self.assertTrue(any(path == "/api/diplomacy/cession/77/cancel" for _, path, _ in calls))
+
+    # (21) 割譲・併合要求の受諾・却下と却下時の war_grudges 送信
+    def test_21_cession_request_accept_and_reject_triggers_war_grudge(self) -> None:
+        def make_client(target_in_alliance: bool):
+            calls: list[tuple[str, str, dict | None]] = []
+
+            class FakeClient:
+                def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                    calls.append((method, path, payload))
+                    if path == "/api/admin/debug/accounts":
+                        return {
+                            "entity_generation": "gen-21",
+                            "accounts": [
+                                {"id": 1, "username": "BigLeader", "faction_id": 1, "is_leader": True, "ap": 100},
+                                {"id": 2, "username": "SmallLeader", "faction_id": 2, "is_leader": True, "ap": 100},
+                            ],
+                            "factions": [
+                                {"id": 1, "name": "大帝国", "color_id": 1, "territory_count": 500, "core_count": 3, "member_count": 1, "join_policy": 0},
+                                {"id": 2, "name": "小国", "color_id": 2, "territory_count": 20, "core_count": 1, "member_count": 1, "join_policy": 0},
+                            ],
+                        }, {}
+                    if path == "/api/diplomacy":
+                        alliances = [{"id": 10, "members": [2, 3]}] if target_in_alliance else []
+                        return {"alliances": alliances, "protectorates": [], "wars": [], "campaigns": []}, {}
+                    if path == "/api/admin/debug/impersonate":
+                        return {"ok": True}, {"seiryokuzu_session": f"u{payload['user_id']}"}
+                    if path == "/api/diplomacy/cession/request":
+                        return {"ok": True, "id": 91, "cell_count": 20}, {}
+                    if path == "/api/diplomacy/cession/91":
+                        return {"id": 91, "confirmation_token": "tok-91"}, {}
+                    if path == "/api/diplomacy/cession/91/respond":
+                        return {"ok": True}, {}
+                    raise AssertionError(f"unexpected: {method} {path}")
+
+            return FakeClient(), calls
+
+        hints = [{"from_fid": 2, "to_fid": 1, "spans": [[10, 50, 50]]}]
+
+        # 1. 後ろ盾なし & ratio >= 4.0 → 受諾
+        c_acc, calls_acc = make_client(target_in_alliance=False)
+        res_acc = sim.try_random_cession_request(
+            c_acc, {"seiryokuzu_admin_session": "adm"}, sim.random.Random(1), cession_hints=hints
+        )
+        self.assertIsNotNone(res_acc)
+        assert res_acc is not None
+        self.assertTrue(res_acc["accepted"])
+        self.assertEqual(res_acc["mode"], "all")
+        resp_acc = [p for _, path, p in calls_acc if path == "/api/diplomacy/cession/91/respond"]
+        self.assertTrue(resp_acc[0]["accept"])
+
+        # 2. 同盟後ろ盾あり → 却下
+        c_rej, calls_rej = make_client(target_in_alliance=True)
+        res_rej = sim.try_random_cession_request(
+            c_rej, {"seiryokuzu_admin_session": "adm"}, sim.random.Random(1), cession_hints=hints
+        )
+        self.assertIsNotNone(res_rej)
+        assert res_rej is not None
+        self.assertFalse(res_rej["accepted"])
+        resp_rej = [p for _, path, p in calls_rej if path == "/api/diplomacy/cession/91/respond"]
+        self.assertFalse(resp_rej[0]["accept"])
+
+        # 3. advance_ticks が却下後に次回の bot/step へ war_grudges を渡し、送信後はクリアする
+        bot_payloads: list[dict] = []
+
+        class FakeServer:
+            def ensure_alive(self) -> None:
+                return
+
+        class StepClient:
+            def __init__(self) -> None:
+                self.tick = 0
+
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/tick":
+                    self.tick += 1
+                    return {"tick_number": self.tick, "replayed": False}, {}
+                if path == "/api/admin/debug/bot/step":
+                    bot_payloads.append(dict(payload or {}))
+                    return {"ok": True, "report": {"tactical_actions": 0, "strategy": {}}}, {}
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        stats: dict[str, int] = {}
+        sim.advance_ticks(
+            FakeServer(),
+            StepClient(),
+            {"seiryokuzu_admin_session": "adm"},
+            target_ticks=8,
+            season_id=1,
+            entity_gen="gen-21",
+            cur_tick=0,
+            max_ticks=10,
+            rng=sim.random.Random(1),
+            cession_request_prob=1.0,
+            diplomacy_interval=4,
+            bot_enabled=True,
+            bot_interval=2,
+            bot_mode="full",
+            event_stats=stats,
+            cession_request_fn=lambda *a, **kw: {
+                "accepted": False,
+                "mode": "partial",
+                "requester_fid": 1,
+                "target_fid": 2,
+                "requester_name": "大帝国",
+                "target_name": "小国",
+                "cell_count": 3,
+            },
+        )
+        self.assertEqual(stats["cession_requests_rejected"], 2)
+        self.assertEqual(len(bot_payloads), 4)
+        self.assertNotIn("war_grudges", bot_payloads[0])
+        self.assertNotIn("war_grudges", bot_payloads[1])
+        self.assertEqual(bot_payloads[2]["war_grudges"], [[1, 2]])
+        self.assertNotIn("war_grudges", bot_payloads[3])
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ LEGACY_DEFAULT_PROBS: dict[str, float] = {
     "protectorate_release_prob": 0.0,
     "cession_prob": 0.0,
     "annex_prob": 0.0,
+    "cession_request_prob": 0.0,
 }
 
 BOT_PRESETS: dict[str, dict[str, Any]] = {
@@ -34,6 +35,7 @@ BOT_PRESETS: dict[str, dict[str, Any]] = {
         "protectorate_release_prob": 0.02,
         "cession_prob": 0.02,
         "annex_prob": 0.02,
+        "cession_request_prob": 0.02,
         "secession_prob": 0.02,
         "max_tactical_actions_per_step": 30,
     },
@@ -49,6 +51,7 @@ BOT_PRESETS: dict[str, dict[str, Any]] = {
         "protectorate_release_prob": 0.05,
         "cession_prob": 0.01,
         "annex_prob": 0.03,
+        "cession_request_prob": 0.05,
         "secession_prob": 0.02,
         "max_tactical_actions_per_step": 50,
     },
@@ -64,6 +67,7 @@ BOT_PRESETS: dict[str, dict[str, Any]] = {
         "protectorate_release_prob": 0.01,
         "cession_prob": 0.04,
         "annex_prob": 0.02,
+        "cession_request_prob": 0.01,
         "secession_prob": 0.01,
         "max_tactical_actions_per_step": 25,
     },
@@ -79,6 +83,7 @@ BOT_PRESETS: dict[str, dict[str, Any]] = {
         "protectorate_release_prob": 0.08,
         "cession_prob": 0.06,
         "annex_prob": 0.05,
+        "cession_request_prob": 0.06,
         "secession_prob": 0.08,
         "max_tactical_actions_per_step": 60,
     },

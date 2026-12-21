@@ -430,6 +430,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
     config: &DebugBotConfig,
     personalities: &HashMap<i64, BotPersonality>,
     rng: &mut BotRng,
+    war_grudges: &[(i64, i64)],
     report: &mut StrategyStepReport,
 ) -> Result<(), sqlx::Error> {
     let now = crate::db::now_rfc3339();
@@ -605,8 +606,11 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         territory_of(fid)
     };
 
-    // 1. 途中宣戦布告（戦力比・相手の疲弊・自国の余力・性格による状況判断）
-    if config.war_declare_prob > 0.0 && rng.next_f64() < config.war_declare_prob {
+    // 1. 途中宣戦布告（戦力比・相手の疲弊・自国の余力・性格・割譲要求却下の因縁による状況判断）
+    let grudge_set: HashSet<(i64, i64)> = war_grudges.iter().copied().collect();
+    let war_roll = config.war_declare_prob > 0.0 && rng.next_f64() < config.war_declare_prob;
+    let grudge_roll = !grudge_set.is_empty() && rng.next_f64() < 0.75;
+    if war_roll || grudge_roll {
         let mut candidates: Vec<(i64, i64, f64)> = Vec::new();
         for &att in &alive_fids {
             if protected_fids.contains(&att) {
@@ -647,8 +651,15 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 if active_wars.contains(&pair) || active_truces.contains(&pair) {
                     continue;
                 }
+                let is_grudge = grudge_set.contains(&(att, def));
+                if !war_roll && !is_grudge {
+                    continue;
+                }
 
                 let mut score = p.aggression_weight();
+                if is_grudge {
+                    score += 5.0;
+                }
 
                 // 自陣営と相手陣営の戦力比
                 let def_bloc =

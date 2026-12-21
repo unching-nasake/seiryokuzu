@@ -28,6 +28,7 @@ from debug_sim.events import (
     try_random_annexation,
     try_random_ceasefire,
     try_random_cession,
+    try_random_cession_request,
     try_random_secession,
 )
 from debug_sim.http_client import (
@@ -94,6 +95,7 @@ def advance_ticks(*args: Any, **kwargs: Any) -> int:
     kwargs.setdefault("alliance_fn", try_random_alliance)
     kwargs.setdefault("cession_fn", try_random_cession)
     kwargs.setdefault("annexation_fn", try_random_annexation)
+    kwargs.setdefault("cession_request_fn", try_random_cession_request)
     return _runner.advance_ticks(*args, **kwargs)
 
 
@@ -237,6 +239,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=float,
         default=None,
         help="--diplomacy-interval ごとに 1 回、状況に応じた全領土割譲（併合）を試行する確率 (0.0..=1.0、未指定時はプリセット値 / Bot なしは 0.0)",
+    )
+    parser.add_argument(
+        "--cession-request-prob",
+        type=float,
+        default=None,
+        help="--diplomacy-interval ごとに 1 回、強国からの割譲・併合要求（却下時は開戦因縁）を試行する確率 (0.0..=1.0、未指定時はプリセット値 / Bot なしは 0.0)",
     )
     parser.add_argument(
         "--diplomacy-interval",

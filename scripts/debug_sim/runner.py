@@ -18,6 +18,7 @@ from .events import (
     try_random_annexation,
     try_random_ceasefire,
     try_random_cession,
+    try_random_cession_request,
     try_random_secession,
 )
 from .http_client import ApiError, HttpClient, admin_login, fetch_admin_board_state
@@ -206,6 +207,7 @@ def advance_ticks(
     alliance_prob: float = 0.0,
     cession_prob: float = 0.0,
     annex_prob: float = 0.0,
+    cession_request_prob: float = 0.0,
     diplomacy_interval: int = 50,
     max_alliances: int | None = None,
     faction_max_members: int = 0,
@@ -220,6 +222,7 @@ def advance_ticks(
     alliance_fn: Callable[..., dict[str, Any] | None] | None = None,
     cession_fn: Callable[..., dict[str, Any] | None] | None = None,
     annexation_fn: Callable[..., dict[str, Any] | None] | None = None,
+    cession_request_fn: Callable[..., dict[str, Any] | None] | None = None,
 ) -> int:
     if target_ticks <= 0:
         print("[tick] --ticks 0 のため tick 進行をスキップします。")
@@ -231,11 +234,13 @@ def advance_ticks(
     run_alliance = alliance_fn or try_random_alliance
     run_cession = cession_fn or try_random_cession
     run_annexation = annexation_fn or try_random_annexation
+    run_cession_request = cession_request_fn or try_random_cession_request
 
     print(f"[tick] {target_ticks} tick 進めます (上限 max_ticks={max_ticks})...")
     started_at = time.monotonic()
     advanced = 0
     latest_cession_hints: list[dict[str, Any]] = []
+    pending_war_grudges: list[list[int]] = []
     stats = event_stats if event_stats is not None else {}
     stats.setdefault("secessions", 0)
     stats.setdefault("wars_declared", 0)
@@ -252,6 +257,8 @@ def advance_ticks(
     stats.setdefault("protectorate_revolts", 0)
     stats.setdefault("cessions", 0)
     stats.setdefault("annexations", 0)
+    stats.setdefault("cession_requests_accepted", 0)
+    stats.setdefault("cession_requests_rejected", 0)
     stats.setdefault("tactical_actions", 0)
     op_seq = 0
     run_nonce = secrets.token_hex(6)
@@ -367,17 +374,21 @@ def advance_ticks(
             and cur_tick < max_ticks
         ):
             try:
+                step_payload: dict[str, Any] = {
+                    "expected_season_id": season_id,
+                    "entity_generation": entity_gen,
+                    "expected_tick_number": cur_tick,
+                }
+                if pending_war_grudges:
+                    step_payload["war_grudges"] = list(pending_war_grudges)
                 bot_res, _ = client.request(
                     "POST",
                     "/api/admin/debug/bot/step",
-                    payload={
-                        "expected_season_id": season_id,
-                        "entity_generation": entity_gen,
-                        "expected_tick_number": cur_tick,
-                    },
+                    payload=step_payload,
                     cookies=admin_cookies,
                     retry_network_errors=False,
                 )
+                pending_war_grudges.clear()
                 rep = (bot_res or {}).get("report") or {}
                 if "cession_hints" in rep:
                     latest_cession_hints = list(rep.get("cession_hints") or [])
@@ -498,6 +509,32 @@ def advance_ticks(
                         f"  [併合] tick={cur_tick}: {anx['from_faction_name']} が "
                         f"{anx['to_faction_name']} へ全領土割譲（併合）されました"
                     )
+            if cession_request_prob > 0.0 and rng.random() < cession_request_prob:
+                creq = run_cession_request(
+                    client,
+                    admin_cookies,
+                    rng,
+                    cession_hints=latest_cession_hints,
+                    faction_max_members=faction_max_members,
+                    verbose=verbose,
+                )
+                if creq is not None:
+                    mode_label = "併合" if creq["mode"] == "all" else "部分割譲"
+                    if creq["accepted"]:
+                        stats["cession_requests_accepted"] += 1
+                        print(
+                            f"  [{mode_label}要求受諾] tick={cur_tick}: {creq['target_name']} が "
+                            f"{creq['requester_name']} の要求を受諾しました ({creq['cell_count']} マス)"
+                        )
+                    else:
+                        stats["cession_requests_rejected"] += 1
+                        pair = [int(creq["requester_fid"]), int(creq["target_fid"])]
+                        if pair not in pending_war_grudges:
+                            pending_war_grudges.append(pair)
+                        print(
+                            f"  [{mode_label}要求却下] tick={cur_tick}: {creq['target_name']} が "
+                            f"{creq['requester_name']} の要求を却下しました"
+                        )
 
         if (
             not (bot_enabled and bot_mode == "full")
@@ -563,6 +600,9 @@ def advance_ticks(
                 extras.append(f"部分割譲={stats['cessions']}")
             if annex_prob > 0.0:
                 extras.append(f"併合={stats['annexations']}")
+            if cession_request_prob > 0.0:
+                extras.append(f"要求受諾={stats['cession_requests_accepted']}")
+                extras.append(f"要求却下={stats['cession_requests_rejected']}")
             extra_str = (", " + ", ".join(extras)) if extras else ""
             print(
                 f"  tick 進捗: {advanced}/{target_ticks} "
@@ -639,6 +679,7 @@ def run_simulation(
         ("--protectorate-release-prob", effective_probs["protectorate_release_prob"]),
         ("--cession-prob", effective_probs["cession_prob"]),
         ("--annex-prob", effective_probs["annex_prob"]),
+        ("--cession-request-prob", effective_probs["cession_request_prob"]),
     ):
         if not (0.0 <= val <= 1.0):
             raise ValueError(f"{opt_name} は 0.0 から 1.0 の範囲で指定してください。")
@@ -738,6 +779,7 @@ def run_simulation(
                     alliance_prob=effective_probs["alliance_prob"],
                     cession_prob=effective_probs["cession_prob"],
                     annex_prob=effective_probs["annex_prob"],
+                    cession_request_prob=effective_probs["cession_request_prob"],
                     diplomacy_interval=args.diplomacy_interval,
                     max_alliances=args.max_alliances,
                     faction_max_members=0,
@@ -769,7 +811,9 @@ def run_simulation(
                     f"保護解除={event_stats.get('protectorates_released', 0)} / "
                     f"独立戦={event_stats.get('protectorate_revolts', 0)} / "
                     f"部分割譲={event_stats.get('cessions', 0)} / "
-                    f"併合={event_stats.get('annexations', 0)}"
+                    f"併合={event_stats.get('annexations', 0)} / "
+                    f"要求受諾={event_stats.get('cession_requests_accepted', 0)} / "
+                    f"要求却下={event_stats.get('cession_requests_rejected', 0)}"
                 )
             else:
                 print(f"[1/6] 元 DB からマップ・ルール設定を読み取ります (RO): {source_db}")
@@ -987,6 +1031,7 @@ def run_simulation(
                     alliance_prob=effective_probs["alliance_prob"],
                     cession_prob=effective_probs["cession_prob"],
                     annex_prob=effective_probs["annex_prob"],
+                    cession_request_prob=effective_probs["cession_request_prob"],
                     diplomacy_interval=args.diplomacy_interval,
                     max_alliances=args.max_alliances,
                     faction_max_members=faction_max_members,
@@ -1025,7 +1070,9 @@ def run_simulation(
                     f"保護解除={event_stats.get('protectorates_released', 0)} / "
                     f"独立戦={event_stats.get('protectorate_revolts', 0)} / "
                     f"部分割譲={event_stats.get('cessions', 0)} / "
-                    f"併合={event_stats.get('annexations', 0)}"
+                    f"併合={event_stats.get('annexations', 0)} / "
+                    f"要求受諾={event_stats.get('cession_requests_accepted', 0)} / "
+                    f"要求却下={event_stats.get('cession_requests_rejected', 0)}"
                 )
 
             if args.no_serve:
