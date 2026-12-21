@@ -1410,6 +1410,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "protectorates_formed": 0,
                 "protectorates_released": 0,
                 "protectorate_revolts": 0,
+                "cessions": 0,
+                "annexations": 0,
                 "tactical_actions": 0,
             },
         )
@@ -1557,6 +1559,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "alliance_leave_prob": 0.10,
                 "protectorate_prob": 0.10,
                 "protectorate_release_prob": 0.08,
+                "cession_prob": 0.06,
+                "annex_prob": 0.05,
             },
         )
 
@@ -1571,6 +1575,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "--alliance-leave-prob", "0.25",
                 "--protectorate-prob", "0.0",
                 "--protectorate-release-prob", "0.15",
+                "--cession-prob", "0.0",
+                "--annex-prob", "0.09",
             ]
         )
         self.assertEqual(
@@ -1584,6 +1590,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "alliance_leave_prob": 0.25,
                 "protectorate_prob": 0.0,
                 "protectorate_release_prob": 0.15,
+                "cession_prob": 0.0,
+                "annex_prob": 0.09,
             },
         )
 
@@ -1931,6 +1939,101 @@ class StartDebugSimRegressionTests(unittest.TestCase):
             )
         self.assertFalse(ok_zero)
         self.assertNotIn("適用されません", buf_zero.getvalue())
+
+    # (20) 状況判断ベースの部分割譲・併合（正規API経由・メンバー上限・失敗時キャンセル）
+    def test_20_dynamic_cession_and_annexation_use_hints_and_official_api(self) -> None:
+        calls: list[tuple[str, str, dict | None]] = []
+
+        class FakeClient:
+            def __init__(self, fail_respond: bool = False) -> None:
+                self.fail_respond = fail_respond
+
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                calls.append((method, path, payload))
+                if path == "/api/diplomacy":
+                    return {
+                        "wars": [],
+                        "campaigns": [],
+                        "alliances": [],
+                        "protectorates": [
+                            {"id": 1, "suzerain_faction_id": 1, "protectorate_faction_id": 2},
+                        ],
+                    }, {}
+                if path == "/api/admin/debug/accounts":
+                    return {
+                        "entity_generation": "gen-20",
+                        "accounts": [
+                            {"id": 1, "username": "SuzLeader", "faction_id": 1, "is_leader": True},
+                            {"id": 2, "username": "ProtLeader", "faction_id": 2, "is_leader": True},
+                            {"id": 3, "username": "FullLeader", "faction_id": 3, "is_leader": True},
+                        ],
+                        "factions": [
+                            {"id": 1, "name": "宗主帝国", "territory_count": 500, "core_count": 3, "member_count": 2},
+                            {"id": 2, "name": "小保護国", "territory_count": 40, "core_count": 1, "member_count": 2},
+                            {"id": 3, "name": "満員大国", "territory_count": 600, "core_count": 3, "member_count": 5},
+                        ],
+                    }, {}
+                if path == "/api/admin/debug/impersonate":
+                    return {"ok": True}, {"seiryokuzu_session": f"tok-{payload['user_id']}"}
+                if path == "/api/diplomacy/cession/propose":
+                    return {"ok": True, "id": 77, "cell_count": 6}, {}
+                if path == "/api/diplomacy/cession/77":
+                    return {"id": 77, "confirmation_token": "ctok-77"}, {}
+                if path == "/api/diplomacy/cession/77/respond":
+                    if self.fail_respond:
+                        raise sim.ApiError(409, "conflict", "changed")
+                    return {"ok": True}, {}
+                if path == "/api/diplomacy/cession/77/cancel":
+                    return {"ok": True}, {}
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        hints = [
+            {"from_fid": 1, "to_fid": 2, "spans": [[10, 49, 49], [11, 49, 49]]},
+            {"from_fid": 2, "to_fid": 1, "spans": [[10, 50, 50]]},
+            {"from_fid": 2, "to_fid": 3, "spans": [[10, 50, 50]]},
+        ]
+
+        # 1. 部分割譲: 保護関係にあるペアで mode=partial が実行される
+        ces = sim.try_random_cession(
+            FakeClient(),
+            {"seiryokuzu_admin_session": "adm"},
+            sim.random.Random(1),
+            cession_hints=hints,
+        )
+        self.assertIsNotNone(ces)
+        assert ces is not None
+        self.assertEqual(ces["cell_count"], 6)
+        propose_calls = [p for m, path, p in calls if path == "/api/diplomacy/cession/propose"]
+        self.assertEqual(propose_calls[0]["mode"], "partial")
+
+        # 2. 併合: faction_max_members=5 のため満員大国(5+2>5)は除外され、宗主帝国(2+2<=5)へ併合
+        calls.clear()
+        anx = sim.try_random_annexation(
+            FakeClient(),
+            {"seiryokuzu_admin_session": "adm"},
+            sim.random.Random(1),
+            cession_hints=hints,
+            faction_max_members=5,
+        )
+        self.assertIsNotNone(anx)
+        assert anx is not None
+        self.assertEqual(anx["from_faction_name"], "小保護国")
+        self.assertEqual(anx["to_faction_name"], "宗主帝国")
+        propose_anx = [p for m, path, p in calls if path == "/api/diplomacy/cession/propose"]
+        self.assertEqual(propose_anx[0]["mode"], "all")
+        self.assertEqual(propose_anx[0]["target_faction_id"], 1)
+
+        # 3. 応答失敗時は cancel を呼んでゴミ提案を残さない
+        calls.clear()
+        failed = sim.try_random_annexation(
+            FakeClient(fail_respond=True),
+            {"seiryokuzu_admin_session": "adm"},
+            sim.random.Random(1),
+            cession_hints=hints,
+            faction_max_members=5,
+        )
+        self.assertIsNone(failed)
+        self.assertTrue(any(path == "/api/diplomacy/cession/77/cancel" for _, path, _ in calls))
 
 
 if __name__ == "__main__":

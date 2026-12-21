@@ -25,7 +25,9 @@ from debug_sim.events import (
     _faction_leader_map,
     try_random_alliance,
     try_random_ally_join,
+    try_random_annexation,
     try_random_ceasefire,
+    try_random_cession,
     try_random_secession,
 )
 from debug_sim.http_client import (
@@ -90,6 +92,8 @@ def advance_ticks(*args: Any, **kwargs: Any) -> int:
     kwargs.setdefault("ally_join_fn", try_random_ally_join)
     kwargs.setdefault("ceasefire_fn", try_random_ceasefire)
     kwargs.setdefault("alliance_fn", try_random_alliance)
+    kwargs.setdefault("cession_fn", try_random_cession)
+    kwargs.setdefault("annexation_fn", try_random_annexation)
     return _runner.advance_ticks(*args, **kwargs)
 
 
@@ -215,6 +219,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=float,
         default=None,
         help="--bot-mode full 限定: --diplomacy-interval ごとに状況に応じた保護解除・独立戦争を試行する確率 (0.0..=1.0、未指定時はプリセット値 / full 以外は 0.0)",
+    )
+    parser.add_argument(
+        "--cession-prob",
+        type=float,
+        default=None,
+        help="--diplomacy-interval ごとに 1 回、状況に応じた部分割譲を試行する確率 (0.0..=1.0、未指定時はプリセット値 / Bot なしは 0.0)",
+    )
+    parser.add_argument(
+        "--annex-prob",
+        type=float,
+        default=None,
+        help="--diplomacy-interval ごとに 1 回、状況に応じた全領土割譲（併合）を試行する確率 (0.0..=1.0、未指定時はプリセット値 / Bot なしは 0.0)",
     )
     parser.add_argument(
         "--diplomacy-interval",

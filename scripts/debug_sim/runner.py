@@ -15,7 +15,9 @@ from typing import Any, Callable
 from .events import (
     try_random_alliance,
     try_random_ally_join,
+    try_random_annexation,
     try_random_ceasefire,
+    try_random_cession,
     try_random_secession,
 )
 from .http_client import ApiError, HttpClient, admin_login, fetch_admin_board_state
@@ -200,8 +202,11 @@ def advance_ticks(
     ally_join_prob: float = 0.0,
     ceasefire_prob: float = 0.0,
     alliance_prob: float = 0.0,
+    cession_prob: float = 0.0,
+    annex_prob: float = 0.0,
     diplomacy_interval: int = 50,
     max_alliances: int | None = None,
+    faction_max_members: int = 0,
     verbose: bool = False,
     event_stats: dict[str, int] | None = None,
     bot_enabled: bool = False,
@@ -211,6 +216,8 @@ def advance_ticks(
     ally_join_fn: Callable[..., dict[str, Any] | None] | None = None,
     ceasefire_fn: Callable[..., dict[str, Any] | None] | None = None,
     alliance_fn: Callable[..., dict[str, Any] | None] | None = None,
+    cession_fn: Callable[..., dict[str, Any] | None] | None = None,
+    annexation_fn: Callable[..., dict[str, Any] | None] | None = None,
 ) -> int:
     if target_ticks <= 0:
         print("[tick] --ticks 0 のため tick 進行をスキップします。")
@@ -220,10 +227,13 @@ def advance_ticks(
     run_ally_join = ally_join_fn or try_random_ally_join
     run_ceasefire = ceasefire_fn or try_random_ceasefire
     run_alliance = alliance_fn or try_random_alliance
+    run_cession = cession_fn or try_random_cession
+    run_annexation = annexation_fn or try_random_annexation
 
     print(f"[tick] {target_ticks} tick 進めます (上限 max_ticks={max_ticks})...")
     started_at = time.monotonic()
     advanced = 0
+    latest_cession_hints: list[dict[str, Any]] = []
     stats = event_stats if event_stats is not None else {}
     stats.setdefault("secessions", 0)
     stats.setdefault("wars_declared", 0)
@@ -235,6 +245,8 @@ def advance_ticks(
     stats.setdefault("protectorates_formed", 0)
     stats.setdefault("protectorates_released", 0)
     stats.setdefault("protectorate_revolts", 0)
+    stats.setdefault("cessions", 0)
+    stats.setdefault("annexations", 0)
     stats.setdefault("tactical_actions", 0)
     op_seq = 0
     run_nonce = secrets.token_hex(6)
@@ -362,6 +374,8 @@ def advance_ticks(
                     retry_network_errors=False,
                 )
                 rep = (bot_res or {}).get("report") or {}
+                if "cession_hints" in rep:
+                    latest_cession_hints = list(rep.get("cession_hints") or [])
                 strat = rep.get("strategy") or {}
                 tact = int(rep.get("tactical_actions", 0))
                 w_dec = int(strat.get("wars_declared", 0))
@@ -433,6 +447,42 @@ def advance_ticks(
                 )
 
         if (
+            rng is not None
+            and diplomacy_interval > 0
+            and advanced > 0
+            and advanced % diplomacy_interval == 0
+        ):
+            if cession_prob > 0.0 and rng.random() < cession_prob:
+                ces = run_cession(
+                    client,
+                    admin_cookies,
+                    rng,
+                    cession_hints=latest_cession_hints,
+                    verbose=verbose,
+                )
+                if ces is not None:
+                    stats["cessions"] += 1
+                    print(
+                        f"  [部分割譲] tick={cur_tick}: {ces['from_faction_name']} が "
+                        f"{ces['to_faction_name']} へ {ces['cell_count']} マスを割譲しました"
+                    )
+            if annex_prob > 0.0 and rng.random() < annex_prob:
+                anx = run_annexation(
+                    client,
+                    admin_cookies,
+                    rng,
+                    cession_hints=latest_cession_hints,
+                    faction_max_members=faction_max_members,
+                    verbose=verbose,
+                )
+                if anx is not None:
+                    stats["annexations"] += 1
+                    print(
+                        f"  [併合] tick={cur_tick}: {anx['from_faction_name']} が "
+                        f"{anx['to_faction_name']} へ全領土割譲（併合）されました"
+                    )
+
+        if (
             not (bot_enabled and bot_mode == "full")
             and rng is not None
             and diplomacy_interval > 0
@@ -488,6 +538,10 @@ def advance_ticks(
                 extras.append(f"保護国={stats['protectorates_formed']}")
                 extras.append(f"保護解除={stats['protectorates_released']}")
                 extras.append(f"独立戦={stats['protectorate_revolts']}")
+            if cession_prob > 0.0:
+                extras.append(f"部分割譲={stats['cessions']}")
+            if annex_prob > 0.0:
+                extras.append(f"併合={stats['annexations']}")
             extra_str = (", " + ", ".join(extras)) if extras else ""
             print(
                 f"  tick 進捗: {advanced}/{target_ticks} "
@@ -560,6 +614,8 @@ def run_simulation(
         ("--alliance-leave-prob", effective_probs["alliance_leave_prob"]),
         ("--protectorate-prob", effective_probs["protectorate_prob"]),
         ("--protectorate-release-prob", effective_probs["protectorate_release_prob"]),
+        ("--cession-prob", effective_probs["cession_prob"]),
+        ("--annex-prob", effective_probs["annex_prob"]),
     ):
         if not (0.0 <= val <= 1.0):
             raise ValueError(f"{opt_name} は 0.0 から 1.0 の範囲で指定してください。")
@@ -657,8 +713,11 @@ def run_simulation(
                     ally_join_prob=effective_probs["ally_join_prob"],
                     ceasefire_prob=effective_probs["ceasefire_prob"],
                     alliance_prob=effective_probs["alliance_prob"],
+                    cession_prob=effective_probs["cession_prob"],
+                    annex_prob=effective_probs["annex_prob"],
                     diplomacy_interval=args.diplomacy_interval,
                     max_alliances=args.max_alliances,
+                    faction_max_members=0,
                     verbose=args.verbose,
                     event_stats=event_stats,
                     bot_enabled=bot_enabled,
@@ -682,7 +741,9 @@ def run_simulation(
                     f"同盟離反={event_stats.get('alliances_left', 0)} / "
                     f"保護国={event_stats.get('protectorates_formed', 0)} / "
                     f"保護解除={event_stats.get('protectorates_released', 0)} / "
-                    f"独立戦={event_stats.get('protectorate_revolts', 0)}"
+                    f"独立戦={event_stats.get('protectorate_revolts', 0)} / "
+                    f"部分割譲={event_stats.get('cessions', 0)} / "
+                    f"併合={event_stats.get('annexations', 0)}"
                 )
             else:
                 print(f"[1/6] 元 DB からマップ・ルール設定を読み取ります (RO): {source_db}")
@@ -898,8 +959,11 @@ def run_simulation(
                     ally_join_prob=effective_probs["ally_join_prob"],
                     ceasefire_prob=effective_probs["ceasefire_prob"],
                     alliance_prob=effective_probs["alliance_prob"],
+                    cession_prob=effective_probs["cession_prob"],
+                    annex_prob=effective_probs["annex_prob"],
                     diplomacy_interval=args.diplomacy_interval,
                     max_alliances=args.max_alliances,
+                    faction_max_members=faction_max_members,
                     verbose=args.verbose,
                     event_stats=event_stats,
                     bot_enabled=bot_enabled,
@@ -930,7 +994,9 @@ def run_simulation(
                     f"同盟離反={event_stats.get('alliances_left', 0)} / "
                     f"保護国={event_stats.get('protectorates_formed', 0)} / "
                     f"保護解除={event_stats.get('protectorates_released', 0)} / "
-                    f"独立戦={event_stats.get('protectorate_revolts', 0)}"
+                    f"独立戦={event_stats.get('protectorate_revolts', 0)} / "
+                    f"部分割譲={event_stats.get('cessions', 0)} / "
+                    f"併合={event_stats.get('annexations', 0)}"
                 )
 
             if args.no_serve:

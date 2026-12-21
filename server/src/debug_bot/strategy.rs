@@ -7,6 +7,14 @@ use serde::Serialize;
 use sqlx::{Row, SqliteConnection};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+/// デバッグ Bot が部分割譲候補として返す隣接辺境（非中核）スパン
+#[derive(Clone, Debug, Serialize)]
+pub struct CessionBorderHint {
+    pub from_fid: u16,
+    pub to_fid: u16,
+    pub spans: Vec<[u16; 3]>,
+}
+
 /// 1 パスの盤面走査で構築する勢力別軽量サマリ
 #[derive(Default, Debug)]
 pub(crate) struct BoardSummary {
@@ -20,6 +28,8 @@ pub(crate) struct BoardSummary {
     pub has_unclaimed_neighbor: HashSet<u16>,
     /// 自国中核の近傍（4近傍）に敵領土がある勢力集合
     pub core_threatened_by: HashMap<u16, BTreeSet<u16>>,
+    /// 隣接ペア (from_fid, to_fid) ごとの非中核辺境セル（最大12マス）
+    pub border_non_core_cells: BTreeMap<(u16, u16), Vec<(u16, u16)>>,
 }
 
 impl BoardSummary {
@@ -79,11 +89,50 @@ impl BoardSummary {
                     summary.adjacent_factions.entry(fid).or_default().insert(nfid);
                     if is_core {
                         summary.core_threatened_by.entry(fid).or_default().insert(nfid);
+                    } else {
+                        let entry = summary.border_non_core_cells.entry((fid, nfid)).or_default();
+                        if entry.len() < 12 {
+                            let pt = (x as u16, y as u16);
+                            if entry.last() != Some(&pt) {
+                                entry.push(pt);
+                            }
+                        }
                     }
                 }
             }
         }
         summary
+    }
+
+    /// 非中核の隣接辺境セルを `[y, x1, x2]` スパンへ圧縮して部分割譲ヒントを生成する。
+    pub(crate) fn build_cession_hints(&self) -> Vec<CessionBorderHint> {
+        let mut hints = Vec::with_capacity(self.border_non_core_cells.len());
+        for (&(from_fid, to_fid), cells) in &self.border_non_core_cells {
+            if cells.is_empty() {
+                continue;
+            }
+            let mut sorted: Vec<(u16, u16)> = cells.iter().map(|&(x, y)| (y, x)).collect();
+            sorted.sort_unstable();
+            sorted.dedup();
+            let mut spans: Vec<[u16; 3]> = Vec::new();
+            for (y, x) in sorted {
+                if let Some(last) = spans.last_mut() {
+                    if last[0] == y && last[2].saturating_add(1) == x {
+                        last[2] = x;
+                        continue;
+                    }
+                }
+                spans.push([y, x, x]);
+            }
+            if !spans.is_empty() {
+                hints.push(CessionBorderHint {
+                    from_fid,
+                    to_fid,
+                    spans,
+                });
+            }
+        }
+        hints
     }
 }
 

@@ -508,3 +508,357 @@ def try_random_alliance(
         if verbose:
             print(f"  [同盟デバッグ] ({fa}, {fb}) 失敗: {e}")
         return None
+
+
+def _strict_faction_leader_map(accounts: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+    """各勢力の勢力主（is_leader=True）だけを返す。"""
+    leaders: dict[int, dict[str, Any]] = {}
+    for acc in accounts:
+        fid = int(acc.get("faction_id", 0))
+        if fid > 0 and bool(acc.get("is_leader", False)):
+            leaders[fid] = acc
+    return leaders
+
+
+def _diplomacy_relations_summary(
+    diplomacy: dict[str, Any],
+) -> tuple[dict[int, int], dict[int, int], set[tuple[int, int]], dict[int, int]]:
+    """外交スナップショットから (alliance_of, suzerain_of, active_war_pairs, war_counts) を返す。"""
+    alliance_of: dict[int, int] = {}
+    for a in diplomacy.get("alliances") or []:
+        aid = int(a.get("id", 0))
+        for m in a.get("members") or []:
+            alliance_of[int(m)] = aid
+
+    suzerain_of: dict[int, int] = {}
+    for p in diplomacy.get("protectorates") or []:
+        suz = int(p.get("suzerain_faction_id", 0))
+        sub = int(p.get("protectorate_faction_id", 0))
+        if suz > 0 and sub > 0:
+            suzerain_of[sub] = suz
+
+    campaign_effective_in: dict[int, Any] = {}
+    for camp in diplomacy.get("campaigns") or []:
+        cid = camp.get("id")
+        if cid is not None:
+            campaign_effective_in[int(cid)] = camp.get("effective_in")
+
+    active_war_pairs: set[tuple[int, int]] = set()
+    war_counts: dict[int, int] = {}
+    for w in diplomacy.get("wars") or []:
+        effective_in = w.get("effective_in")
+        war_id = w.get("war_id")
+        if effective_in is None and war_id is not None:
+            effective_in = campaign_effective_in.get(int(war_id))
+        if effective_in is not None:
+            continue
+        fa = int(w.get("faction_a", 0))
+        fb = int(w.get("faction_b", 0))
+        if fa > 0 and fb > 0:
+            active_war_pairs.add((min(fa, fb), max(fa, fb)))
+            war_counts[fa] = war_counts.get(fa, 0) + 1
+            war_counts[fb] = war_counts.get(fb, 0) + 1
+    return alliance_of, suzerain_of, active_war_pairs, war_counts
+
+
+def _execute_cession_offer_and_accept(
+    client: HttpClient,
+    admin_cookies: dict[str, str],
+    entity_gen: Any,
+    from_uid: int,
+    to_uid: int,
+    target_fid: int,
+    mode: str,
+    spans: list[list[int]],
+    *,
+    expected_core_count: int | None = None,
+) -> dict[str, Any] | None:
+    """正規 HTTP API で割譲提案→詳細確認→承認を実行し、失敗時は提案を取り下げる。"""
+    cookies_from = impersonate_user(client, admin_cookies, entity_gen, from_uid)
+    if cookies_from is None:
+        return None
+    propose_payload: dict[str, Any] = {
+        "target_faction_id": target_fid,
+        "mode": mode,
+        "spans": spans,
+    }
+    if expected_core_count is not None:
+        propose_payload["expected_core_count"] = expected_core_count
+    prop_res, _ = client.request(
+        "POST",
+        "/api/diplomacy/cession/propose",
+        payload=propose_payload,
+        cookies=cookies_from,
+        retry_network_errors=False,
+    )
+    proposal_id = int((prop_res or {}).get("id", 0))
+    if proposal_id <= 0:
+        return None
+
+    try:
+        cookies_to = impersonate_user(client, admin_cookies, entity_gen, to_uid)
+        if cookies_to is None:
+            raise RuntimeError("受取側代理ログイン失敗")
+        detail, _ = client.request(
+            "GET",
+            f"/api/diplomacy/cession/{proposal_id}",
+            cookies=cookies_to,
+            retry_network_errors=False,
+        )
+        token = (detail or {}).get("confirmation_token")
+        client.request(
+            "POST",
+            f"/api/diplomacy/cession/{proposal_id}/respond",
+            payload={
+                "accept": True,
+                "confirmation_token": token,
+            },
+            cookies=cookies_to,
+            retry_network_errors=False,
+        )
+        return {
+            "proposal_id": proposal_id,
+            "cell_count": int((prop_res or {}).get("cell_count", 0)),
+        }
+    except (ApiError, RuntimeError):
+        try:
+            client.request(
+                "POST",
+                f"/api/diplomacy/cession/{proposal_id}/cancel",
+                payload={},
+                cookies=cookies_from,
+                retry_network_errors=False,
+            )
+        except (ApiError, RuntimeError):
+            pass
+        raise
+
+
+def try_random_cession(
+    client: HttpClient,
+    admin_cookies: dict[str, str],
+    rng: random.Random,
+    *,
+    cession_hints: list[dict[str, Any]] | None = None,
+    verbose: bool = False,
+) -> dict[str, Any] | None:
+    """
+    サーバー Bot が返した隣接辺境（非中核）ヒントと戦況・同盟・保護関係から
+    部分割譲（mode=partial）を正規 HTTP API 経由で実行する。
+    """
+    if not cession_hints:
+        return None
+    try:
+        diplomacy, _ = client.request("GET", "/api/diplomacy")
+        snapshot, _ = client.request("GET", "/api/admin/debug/accounts", cookies=admin_cookies)
+    except (ApiError, RuntimeError) as e:
+        if verbose:
+            print(f"  [部分割譲デバッグ] 情報取得失敗: {e}")
+        return None
+
+    entity_gen = snapshot.get("entity_generation")
+    leaders = _faction_leader_map(snapshot.get("accounts") or [])
+    factions = snapshot.get("factions") or []
+    faction_stats: dict[int, dict[str, Any]] = {}
+    terr_vals: list[int] = []
+    for f in factions:
+        fid = int(f.get("id", 0))
+        if fid > 0:
+            faction_stats[fid] = f
+            terr_vals.append(int(f.get("territory_count", 0)))
+    avg_terr = (sum(terr_vals) / len(terr_vals)) if terr_vals else 0.0
+    alliance_of, suzerain_of, active_war_pairs, war_counts = _diplomacy_relations_summary(diplomacy)
+
+    candidates: list[tuple[float, int, int, list[list[int]]]] = []
+    for hint in cession_hints:
+        from_fid = int(hint.get("from_fid", 0))
+        to_fid = int(hint.get("to_fid", 0))
+        spans = hint.get("spans") or []
+        if (
+            from_fid <= 0
+            or to_fid <= 0
+            or from_fid == to_fid
+            or not spans
+            or from_fid not in leaders
+            or to_fid not in leaders
+        ):
+            continue
+        f_from = faction_stats.get(from_fid) or {}
+        f_to = faction_stats.get(to_fid) or {}
+        from_terr = int(f_from.get("territory_count", 0))
+        to_terr = int(f_to.get("territory_count", 0))
+        from_cores = int(f_from.get("core_count", 0))
+        if from_terr < 6 or from_cores < 1:
+            continue
+
+        score = 0.0
+        same_alliance = (
+            from_fid in alliance_of and alliance_of.get(from_fid) == alliance_of.get(to_fid)
+        )
+        prot_rel = suzerain_of.get(from_fid) == to_fid or suzerain_of.get(to_fid) == from_fid
+        at_war_pair = (min(from_fid, to_fid), max(from_fid, to_fid)) in active_war_pairs
+
+        if same_alliance or prot_rel:
+            score += 3.5
+            if from_terr >= avg_terr and suzerain_of.get(to_fid) == from_fid:
+                # 宗主国から保護国への領土支援
+                score += 1.5
+        if war_counts.get(from_fid, 0) >= 1 and not at_war_pair and to_terr >= from_terr:
+            # 交戦中の勢力が隣接強国へ緩衝地帯を割譲
+            score += 2.5
+        if at_war_pair and from_terr < to_terr:
+            # 劣勢側の講和的部分割譲
+            score += 1.5
+
+        if score > 0.5:
+            candidates.append((score + rng.random() * 0.7, from_fid, to_fid, spans))
+
+    if not candidates:
+        return None
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    for _score, from_fid, to_fid, spans in candidates[:5]:
+        try:
+            res = _execute_cession_offer_and_accept(
+                client,
+                admin_cookies,
+                entity_gen,
+                int(leaders[from_fid]["id"]),
+                int(leaders[to_fid]["id"]),
+                to_fid,
+                "partial",
+                spans,
+                expected_core_count=0,
+            )
+            if res is not None:
+                return {
+                    "from_faction_name": str((faction_stats.get(from_fid) or {}).get("name", from_fid)),
+                    "to_faction_name": str((faction_stats.get(to_fid) or {}).get("name", to_fid)),
+                    "cell_count": res["cell_count"],
+                }
+        except (ApiError, RuntimeError) as e:
+            if verbose:
+                print(f"  [部分割譲デバッグ] ({from_fid} -> {to_fid}) 失敗: {e}")
+            continue
+    return None
+
+
+def try_random_annexation(
+    client: HttpClient,
+    admin_cookies: dict[str, str],
+    rng: random.Random,
+    *,
+    cession_hints: list[dict[str, Any]] | None = None,
+    faction_max_members: int = 0,
+    verbose: bool = False,
+) -> dict[str, Any] | None:
+    """
+    瀕死・極小勢力の保護国吸収合併や同盟内統合を、全領土割譲（mode=all）の
+    正規 HTTP API 経由で実行する。
+    """
+    try:
+        diplomacy, _ = client.request("GET", "/api/diplomacy")
+        snapshot, _ = client.request("GET", "/api/admin/debug/accounts", cookies=admin_cookies)
+    except (ApiError, RuntimeError) as e:
+        if verbose:
+            print(f"  [併合デバッグ] 情報取得失敗: {e}")
+        return None
+
+    entity_gen = snapshot.get("entity_generation")
+    strict_leaders = _strict_faction_leader_map(snapshot.get("accounts") or [])
+    any_leaders = _faction_leader_map(snapshot.get("accounts") or [])
+    factions = snapshot.get("factions") or []
+    faction_stats: dict[int, dict[str, Any]] = {}
+    terr_vals: list[int] = []
+    for f in factions:
+        fid = int(f.get("id", 0))
+        if fid > 0:
+            faction_stats[fid] = f
+            terr_vals.append(int(f.get("territory_count", 0)))
+    if len(faction_stats) < 2:
+        return None
+
+    avg_terr = (sum(terr_vals) / len(terr_vals)) if terr_vals else 0.0
+    alliance_of, suzerain_of, active_war_pairs, war_counts = _diplomacy_relations_summary(diplomacy)
+    adjacent_pairs: set[tuple[int, int]] = set()
+    for hint in cession_hints or []:
+        fa = int(hint.get("from_fid", 0))
+        fb = int(hint.get("to_fid", 0))
+        if fa > 0 and fb > 0:
+            adjacent_pairs.add((fa, fb))
+
+    candidates: list[tuple[float, int, int]] = []
+    fids = sorted(faction_stats.keys())
+    for from_fid in fids:
+        if from_fid not in strict_leaders:
+            continue
+        f_from = faction_stats[from_fid]
+        from_terr = int(f_from.get("territory_count", 0))
+        from_members = int(f_from.get("member_count", 0))
+        if from_terr <= 0:
+            continue
+
+        for to_fid in fids:
+            if to_fid == from_fid or to_fid not in any_leaders:
+                continue
+            f_to = faction_stats[to_fid]
+            to_terr = int(f_to.get("territory_count", 0))
+            to_members = int(f_to.get("member_count", 0))
+            if to_terr <= from_terr:
+                continue
+            if faction_max_members > 0 and from_members + to_members > faction_max_members:
+                continue
+            # 盤面隣接ヒントがある場合は隣接ペアに限定して無駄な 400 試行を避ける
+            if adjacent_pairs and (from_fid, to_fid) not in adjacent_pairs:
+                continue
+
+            ratio = to_terr / max(1, from_terr)
+            if ratio < 2.0:
+                continue
+
+            score = 0.0
+            if from_terr < avg_terr * 0.5:
+                score += 3.0
+            if ratio >= 4.0:
+                score += 1.5
+            if suzerain_of.get(from_fid) == to_fid:
+                # 保護国が宗主国へ吸収合併
+                score += 4.0
+            elif from_fid in alliance_of and alliance_of.get(from_fid) == alliance_of.get(to_fid):
+                # 同盟内の弱小国統合
+                score += 3.5
+            if war_counts.get(from_fid, 0) >= 1:
+                score += 2.5
+            if (min(from_fid, to_fid), max(from_fid, to_fid)) in active_war_pairs:
+                score -= 2.0
+
+            if score > 2.0:
+                candidates.append((score + rng.random() * 0.7, from_fid, to_fid))
+
+    if not candidates:
+        return None
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    for _score, from_fid, to_fid in candidates[:5]:
+        try:
+            res = _execute_cession_offer_and_accept(
+                client,
+                admin_cookies,
+                entity_gen,
+                int(strict_leaders[from_fid]["id"]),
+                int(any_leaders[to_fid]["id"]),
+                to_fid,
+                "all",
+                [],
+            )
+            if res is not None:
+                return {
+                    "from_faction_name": str(faction_stats[from_fid].get("name", from_fid)),
+                    "to_faction_name": str(faction_stats[to_fid].get("name", to_fid)),
+                    "cell_count": res["cell_count"],
+                }
+        except (ApiError, RuntimeError) as e:
+            if verbose:
+                print(f"  [併合デバッグ] ({from_fid} -> {to_fid}) 失敗: {e}")
+            continue
+    return None

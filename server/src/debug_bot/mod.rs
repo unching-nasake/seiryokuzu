@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::time::Instant;
 use strategy::{
     apply_auto_paint_strategy_updates, run_dynamic_diplomacy_step, BoardSummary,
-    StrategyStepReport,
+    CessionBorderHint, StrategyStepReport,
 };
 use tactics::{run_tactical_step, TacticalPlan, TacticalStepReport};
 
@@ -53,6 +53,8 @@ pub struct DebugBotStepReport {
     pub tactics: TacticalStepReport,
     pub tactical_actions: usize,
     pub elapsed_ms: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cession_hints: Vec<CessionBorderHint>,
 }
 
 /// 1 ステップ分の戦略・外交・戦術塗りを実行する（後方互換ラッパー）。
@@ -283,6 +285,11 @@ pub async fn run_step_checked(
     }
 
     let tactical_actions = tactical_plan.report.actions_applied;
+    let cession_hints = if config.mode.diplomacy_enabled() {
+        summary.build_cession_hints()
+    } else {
+        Vec::new()
+    };
     Ok(DebugBotStepReport {
         mode: config.mode,
         step,
@@ -290,6 +297,7 @@ pub async fn run_step_checked(
         tactics: tactical_plan.report,
         tactical_actions,
         elapsed_ms: started.elapsed().as_millis() as u64,
+        cession_hints,
     })
 }
 
@@ -1803,5 +1811,54 @@ mod tests {
         .bind(season_id).fetch_all(&state.pool).await.unwrap();
         assert!(kinds.contains(&"protectorate_formed".to_string()));
         assert!(kinds.contains(&"protectorate_ended".to_string()));
+    }
+
+    #[tokio::test]
+    async fn debug_bot_report_includes_non_core_cession_border_hints() {
+        let state = setup_test_state().await;
+        let season_id = state.current_season_id();
+        for (fid, name) in [(1i64, "王国A"), (2i64, "帝国B")] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, '2026')",
+            )
+            .bind(fid).bind(season_id).bind(name).bind(fid).bind(fid)
+            .execute(&state.pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', 100, ?, 1, '2026')",
+            )
+            .bind(fid).bind(format!("u{fid}")).bind(fid)
+            .execute(&state.pool).await.unwrap();
+        }
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 711,
+                war_declare_prob: 0.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 0.0,
+                alliance_prob: 0.0,
+                alliance_join_prob: 0.0,
+                alliance_leave_prob: 0.0,
+                protectorate_prob: 0.0,
+                protectorate_release_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 0,
+                ..Default::default()
+            },
+        );
+        let rep = run_step(&state).await.expect("step should succeed");
+        let hint_1_to_2 = rep
+            .cession_hints
+            .iter()
+            .find(|h| h.from_fid == 1 && h.to_fid == 2)
+            .expect("1 -> 2 の隣接割譲ヒントが返るべき");
+        assert!(!hint_1_to_2.spans.is_empty());
+        // (49, 50) は勢力1の中核なのでヒントに含まれないこと
+        for &[y, x1, x2] in &hint_1_to_2.spans {
+            assert!(!(y == 50 && x1 <= 49 && 49 <= x2), "中核セルを含んではならない");
+        }
     }
 }
