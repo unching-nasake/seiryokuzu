@@ -2713,6 +2713,20 @@ pub(crate) async fn run_dynamic_diplomacy_step(
     Ok(effects)
 }
 
+/// 全員 AP 満杯の発動閾値（平均 AP < 有効上限 / 2）を整数丸めなしで判定する。
+/// 各メンバーの AP は有効上限で丸め、合計 AP × 2 < 人数 × 有効上限 を `i128` で比較する。
+pub(crate) fn should_trigger_ap_refill(member_aps: &[i64], eff_max_ap: i64) -> bool {
+    if member_aps.is_empty() || eff_max_ap <= 0 {
+        return false;
+    }
+    let capped_sum: i128 = member_aps
+        .iter()
+        .map(|&ap| i128::from(ap.clamp(0, eff_max_ap)))
+        .sum();
+    let count = member_aps.len() as i128;
+    capped_sum.saturating_mul(2) < count.saturating_mul(i128::from(eff_max_ap))
+}
+
 /// 交戦中・中核危機中の勢力が余剰ポイントを用いて全メンバー AP 満杯を発動する。
 /// DB のみ更新し、WS 配信・キャッシュ失効用の副作用を返す。
 #[allow(clippy::too_many_arguments)]
@@ -2792,9 +2806,8 @@ pub(crate) async fn run_economy_actions_step(
         if members.is_empty() {
             continue;
         }
-        let sum_ap: i64 = members.iter().map(|&(_, ap)| ap.min(eff_max_ap)).sum();
-        let avg_ap = sum_ap / (members.len() as i64);
-        if avg_ap >= eff_max_ap / 2 {
+        let member_aps: Vec<i64> = members.iter().map(|&(_, ap)| ap).collect();
+        if !should_trigger_ap_refill(&member_aps, eff_max_ap) {
             continue;
         }
 
@@ -2850,4 +2863,30 @@ pub(crate) async fn run_economy_actions_step(
     }
 
     Ok(effects)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_trigger_ap_refill;
+
+    #[test]
+    fn ap_refill_threshold_uses_exact_integer_comparison() {
+        // 上限 1・0 AP -> 0 * 2 < 1 * 1 (発動)
+        assert!(should_trigger_ap_refill(&[0], 1));
+        assert!(!should_trigger_ap_refill(&[1], 1));
+
+        // 上限 101・50 AP -> 50 * 2 = 100 < 101 (発動)
+        assert!(should_trigger_ap_refill(&[50], 101));
+        assert!(!should_trigger_ap_refill(&[51], 101));
+
+        // 上限 100・50 AP -> 50 * 2 = 100 < 100 は false (ちょうど半分は発動しない)
+        assert!(!should_trigger_ap_refill(&[50], 100));
+        assert!(should_trigger_ap_refill(&[49], 100));
+
+        // 複数メンバーでも上限超過 AP は丸めて判定する
+        assert!(!should_trigger_ap_refill(&[200, 0], 100));
+        assert!(should_trigger_ap_refill(&[200, 0, 0], 100));
+        assert!(!should_trigger_ap_refill(&[], 100));
+        assert!(!should_trigger_ap_refill(&[0], 0));
+    }
 }
