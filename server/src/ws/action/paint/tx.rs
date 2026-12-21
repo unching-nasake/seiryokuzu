@@ -732,6 +732,30 @@ async fn apply_defender_outcome_in_tx(
             tracing::error!("滅亡ログ保存に失敗しました: {}", e);
             internal_error(actor.current_ap_wire)
         })?;
+        // ライブ通知 (destroyed_by_faction_id = my_faction_id) と揃え、同盟支援時も領土帰属先を記録する
+        let attacker_opt = (actor.my_faction_i64 > 0).then_some(actor.my_faction_i64);
+        let mut tl_payload = serde_json::json!({
+            "faction_id": prev_faction_id as i64,
+            "reason": reason,
+        });
+        if let Some(attacker_id) = attacker_opt {
+            tl_payload["attacker_id"] = serde_json::json!(attacker_id);
+        }
+        crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+            &mut **tx,
+            season_id,
+            tick_number,
+            "faction_extinct",
+            Some(prev_faction_id as i64),
+            attacker_opt,
+            &tl_payload,
+            &crate::db::now_rfc3339(),
+        )
+        .await
+        .map_err(|e| {
+            tracing::error!("タイムラプス滅亡イベント記録に失敗しました: {}", e);
+            internal_error(actor.current_ap_wire)
+        })?;
     } else {
         let prev_core_loss: i64 = if prev_is_core { 1 } else { 0 };
         sqlx::query(

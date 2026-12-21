@@ -670,6 +670,25 @@ pub async fn admin_debug_seed_factions(
             return api_internal_err("デバッグ勢力履歴登録失敗", e);
         }
 
+        let tl_created_payload = serde_json::json!({
+            "faction_id": fid,
+            "name": faction_name,
+        });
+        if let Err(e) = crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+            &mut *tx,
+            season_id,
+            i64::from(state.current_tick_number()),
+            "faction_created",
+            Some(fid),
+            None,
+            &tl_created_payload,
+            &now,
+        )
+        .await
+        {
+            return api_internal_err("タイムラプス建国イベント記録失敗", e);
+        }
+
         for &uid in &member_ids {
             if let Err(e) = sqlx::query(
                 r#"

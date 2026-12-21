@@ -35,6 +35,7 @@ export interface TimelapseLeaderboardProps {
   hasAllianceData?: boolean;
   frameEvents?: readonly TimelapseEvent[];
   cumulativeEvents?: readonly TimelapseEvent[];
+  eventFrameIdMap?: ReadonlyMap<number, number>;
   onSeekToEvent?: (eventId: number) => void;
 }
 
@@ -52,6 +53,7 @@ export function TimelapseLeaderboard({
   hasAllianceData = false,
   frameEvents = [],
   cumulativeEvents = [],
+  eventFrameIdMap,
   onSeekToEvent,
 }: TimelapseLeaderboardProps) {
   const [showAll, setShowAll] = useState(false);
@@ -538,7 +540,8 @@ export function TimelapseLeaderboard({
           ) : (
             <ul class="tl-events-list">
               {filteredEvents.map((ev) => {
-                const formatted = formatTimelapseEventSummary(ev, factionMap, frameId);
+                const eventFrameId = eventFrameIdMap?.get(ev.id) ?? frameId;
+                const formatted = formatTimelapseEventSummary(ev, factionMap, eventFrameId);
                 const isCurrent = frameEventIdSet.has(ev.id);
                 return (
                   <li key={ev.id} class={`tl-event-item ${isCurrent ? 'is-current' : ''}`}>

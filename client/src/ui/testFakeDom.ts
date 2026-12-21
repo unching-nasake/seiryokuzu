@@ -106,10 +106,14 @@ export class FakeHTMLElement extends FakeNode {
   value = '';
   colSpan = 1;
   className = '';
+  scrollTop = 0;
+  scrollHeight = 0;
+  clientHeight = 0;
   onclick: unknown = null;
   oninput: unknown = null;
   onkeydown: unknown = null;
   onblur: unknown = null;
+  onscroll: unknown = null;
   private listeners = new Map<string, Array<(e: FakeEvent) => void>>();
 
   constructor(ownerDocument: FakeDocument, tagName: string) {
@@ -153,6 +157,25 @@ export class FakeHTMLElement extends FakeNode {
       type,
       list.filter((item) => item !== cb)
     );
+  }
+
+  dispatchScroll(): void {
+    const ev: FakeEvent = {
+      type: 'scroll',
+      target: this,
+      currentTarget: this,
+      defaultPrevented: false,
+      propagationStopped: false,
+      preventDefault: () => {
+        ev.defaultPrevented = true;
+      },
+      stopPropagation: () => {
+        ev.propagationStopped = true;
+      },
+    };
+    for (const cb of [...(this.listeners.get('scroll') ?? [])]) {
+      cb.call(this, ev);
+    }
   }
 
   click(): void {

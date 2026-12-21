@@ -4466,3 +4466,300 @@ async fn ally_support_capture_clears_old_painter_and_matches_ranking_and_db() {
     assert_eq!(reloaded.painter_at(11, 10), 0);
     assert_eq!(reloaded.painter_at(2, 1), 1);
 }
+
+#[tokio::test]
+async fn manual_paint_extinction_records_timelapse_event_for_owner_faction_without_duplicates_or_rollback_leak() {
+    struct TempDbCleanup(std::path::PathBuf);
+    impl Drop for TempDbCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "seiryokuzu_manual_extinct_{}",
+        rand::random::<u64>()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _cleanup = TempDbCleanup(tmp_dir.clone());
+    let db_path = tmp_dir.join("timelapse_extinct.db");
+
+    let pool = crate::db::init_db(&db_path).await.unwrap();
+    let now = Utc::now().to_rfc3339();
+
+    let mut board = Board::from_terrain(50, 50, &vec![1u8; 2500]);
+    // 勢力1 (操作者): (1,1) に中核1マス
+    let idx1 = board.idx(1, 1);
+    board.cells[idx1].faction_id = 1;
+    board.cells[idx1].color_id = 1;
+    board.cells[idx1].layers = 1;
+    board.cells[idx1].set_core(true);
+    // 勢力2 (同盟国・領土帰属先): (10,10) に中核1マス
+    let idx2 = board.idx(10, 10);
+    board.cells[idx2].faction_id = 2;
+    board.cells[idx2].color_id = 2;
+    board.cells[idx2].layers = 1;
+    board.cells[idx2].set_core(true);
+    // 勢力3 (滅亡対象): (11,10) に中核1マスのみ（勢力2に隣接、勢力1には非隣接）
+    let idx3 = board.idx(11, 10);
+    board.cells[idx3].faction_id = 3;
+    board.cells[idx3].color_id = 3;
+    board.cells[idx3].layers = 1;
+    board.cells[idx3].set_core(true);
+
+    for (uid, fid, name, cid) in [(1i64, 1i64, "操作国", 1i64), (2, 2, "同盟帰属国", 2), (3, 3, "滅亡対象国", 3)] {
+        sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, created_at) VALUES (?, ?, 'h', 100, ?, ?)")
+            .bind(uid)
+            .bind(format!("u_ext_{uid}"))
+            .bind(fid)
+            .bind(&now)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, ever_had_territory, created_at)
+             VALUES (?, 1, ?, ?, ?, 1, 1, 1, ?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(cid)
+        .bind(uid)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (?, ?, ?)")
+            .bind(fid)
+            .bind(uid)
+            .bind(&now)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO alliances (id, season_id, name, color_id) VALUES (1, 1, '同盟A', 10)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alliance_members (alliance_id, season_id, faction_id, designated) VALUES (1, 1, 1, 1), (1, 1, 2, 0)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at, war_id) VALUES (1, 1, 3, ?, 50), (1, 2, 3, ?, 50)")
+        .bind(&now)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO war_members (war_id, fid, name, seat, attacking, joined) SELECT 50, faction_id, 'ally', id, 1, 1 FROM alliance_members WHERE alliance_id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let state = Arc::new(AppState::new(
+        test_config(),
+        pool.clone(),
+        board,
+        MapGenParams::default_with_seed(1),
+        1,
+    ));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    state.capture_timelapse_frame(0).await.unwrap();
+
+    // 1) AP上限拒否時（max_cost_ap=0）は faction_extinct が記録されないこと
+    let fail_reply = process_cell_action_for_user(
+        &state,
+        "127.0.0.1",
+        1,
+        ClientActionMsg {
+            x: 11,
+            y: 10,
+            mode: ActionMode::Paint,
+            color_id: 1,
+            confirm_war: None,
+            expected_faction_id: Some(1),
+            condition: Some(PaintCondition {
+                max_cost_ap: Some(0),
+                disable_alliance_support: false,
+                ..Default::default()
+            }),
+        },
+    )
+    .await;
+    assert_eq!(fail_reply[1], STATUS_ERROR);
+    let cnt_after_fail: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM timelapse_events WHERE season_id = 1 AND kind = 'faction_extinct'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cnt_after_fail, 0, "AP上限拒否時は faction_extinct を記録しないこと");
+
+    // 2) イベントINSERT後・コミット前に決定的に失敗させ、滅亡・セル・AP・イベントがすべてロールバックされること
+    sqlx::query(
+        "CREATE TRIGGER test_abort_after_extinct_event_insert
+         BEFORE INSERT ON chunks
+         WHEN EXISTS(SELECT 1 FROM timelapse_events WHERE season_id = 1 AND kind = 'faction_extinct')
+         BEGIN
+             SELECT RAISE(ABORT, 'injected_failure_after_timelapse_event_insert');
+         END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER test_abort_after_extinct_event_update
+         BEFORE UPDATE ON chunks
+         WHEN EXISTS(SELECT 1 FROM timelapse_events WHERE season_id = 1 AND kind = 'faction_extinct')
+         BEGIN
+             SELECT RAISE(ABORT, 'injected_failure_after_timelapse_event_update');
+         END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let post_insert_fail_reply = process_cell_action_for_user(
+        &state,
+        "127.0.0.1",
+        1,
+        ClientActionMsg {
+            x: 11,
+            y: 10,
+            mode: ActionMode::Paint,
+            color_id: 1,
+            confirm_war: None,
+            expected_faction_id: Some(1),
+            condition: Some(PaintCondition {
+                disable_alliance_support: false,
+                ..Default::default()
+            }),
+        },
+    )
+    .await;
+    assert_eq!(
+        post_insert_fail_reply[1], STATUS_ERROR,
+        "イベントINSERT後・コミット前エラーは失敗応答になること"
+    );
+
+    sqlx::query("DROP TRIGGER test_abort_after_extinct_event_insert")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP TRIGGER test_abort_after_extinct_event_update")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let defender_still_exists: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM factions WHERE id = 3 AND season_id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(defender_still_exists, 1, "ロールバック時は防衛勢力が滅亡していないこと");
+    let actor_ap_after_rollback: i64 =
+        sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(actor_ap_after_rollback, 100, "ロールバック時はAPが消費されていないこと");
+    {
+        let b = state.board.read();
+        assert_eq!(
+            b.cells[b.idx(11, 10)].faction_id, 3,
+            "ロールバック時はメモリ盤面のセル所有も変化しないこと"
+        );
+    }
+    let chunk_rows_after_rollback: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM chunks WHERE season_id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(chunk_rows_after_rollback, 0, "ロールバック時は盤面チャンクも確定していないこと");
+    let cnt_after_rollback: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM timelapse_events WHERE season_id = 1 AND kind = 'faction_extinct'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cnt_after_rollback, 0, "ロールバック時は faction_extinct が確定していないこと");
+
+    // 3) 同盟支援による手動塗りで勢力3を滅亡させる
+    let mut rx = state.broadcast_tx.subscribe();
+    let ok_reply = process_cell_action_for_user(
+        &state,
+        "127.0.0.1",
+        1,
+        ClientActionMsg {
+            x: 11,
+            y: 10,
+            mode: ActionMode::Paint,
+            color_id: 1,
+            confirm_war: None,
+            expected_faction_id: Some(1),
+            condition: Some(PaintCondition {
+                disable_alliance_support: false,
+                ..Default::default()
+            }),
+        },
+    )
+    .await;
+    assert_eq!(
+        ok_reply[1],
+        STATUS_OK,
+        "manual paint extinction failed: {}",
+        String::from_utf8_lossy(&ok_reply[10..])
+    );
+
+    let mut live_extinct: Option<serde_json::Value> = None;
+    while let Ok(bytes) = rx.try_recv() {
+        if bytes.first().copied() == Some(crate::protocol::OP_SERVER_EVENT_JSON) {
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes[1..]) {
+                if v["type"] == "faction_extinct" && v["faction_id"] == 3 {
+                    live_extinct = Some(v);
+                }
+            }
+        }
+    }
+    let live_ev = live_extinct.expect("ライブ通知の faction_extinct が配信されるべき");
+    assert_eq!(live_ev["destroyed_by_faction_id"], 2, "同盟支援時は領土帰属先(2)が攻撃勢力になること");
+
+    // 4) 次のタイムラプス撮影後、一時ファイルDBを閉じて再オープンしても攻撃勢力付きイベントを1件だけ取得できること
+    state.capture_timelapse_frame(1).await.unwrap();
+    drop(rx);
+    drop(state);
+    pool.close().await;
+
+    let reopened_pool = crate::db::init_db(&db_path).await.unwrap();
+    let restarted_state = AppState::new(
+        test_config(),
+        reopened_pool.clone(),
+        Board::from_terrain(50, 50, &vec![1u8; 2500]),
+        MapGenParams::default_with_seed(1),
+        1,
+    );
+    let (_snaps, events) = {
+        let mut conn = restarted_state.pool.acquire().await.unwrap();
+        crate::db::timelapse_diplomacy::fetch_timelapse_diplomacy_data(&mut conn, 1)
+            .await
+            .unwrap()
+    };
+    let extinct_events: Vec<_> = events.iter().filter(|e| e.kind == "faction_extinct").collect();
+    assert_eq!(extinct_events.len(), 1, "faction_extinct は重複せず 1 件のみ記録されること");
+    let ev = extinct_events[0];
+    assert_eq!(ev.faction_a, Some(3));
+    assert_eq!(ev.faction_b, Some(2), "操作者所属(1)ではなく領土帰属先(2)が記録されること");
+    assert_eq!(ev.payload["faction_id"], 3);
+    assert_eq!(ev.payload["attacker_id"], 2);
+    assert_eq!(ev.payload["reason"], live_ev["reason"]);
+
+    let last_event_id: Option<i64> = sqlx::query_scalar(
+        "SELECT last_event_id FROM timelapse_frames WHERE season_id = 1 ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&restarted_state.pool)
+    .await
+    .unwrap();
+    assert!(last_event_id.unwrap_or(0) >= ev.id);
+
+    drop(restarted_state);
+    reopened_pool.close().await;
+}

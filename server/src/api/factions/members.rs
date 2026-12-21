@@ -334,6 +334,27 @@ pub async fn create_faction(
         return api_internal_err("行動ログ記録失敗", e);
     }
 
+    let tl_created_payload = serde_json::json!({
+        "faction_id": fid,
+        "name": name,
+        "x": x_u16,
+        "y": y_u16,
+    });
+    if let Err(e) = crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+        &mut *tx,
+        season_id,
+        i64::from(state.current_tick_number()),
+        "faction_created",
+        Some(fid),
+        None,
+        &tl_created_payload,
+        &now,
+    )
+    .await
+    {
+        return api_internal_err("タイムラプス建国イベント記録失敗", e);
+    }
+
     // 最初の1マス目のチャンク変更を同一トランザクションで保存する
     let uid_u32 = u32::try_from(uid).unwrap_or(0);
     let (chunk_id, chunk_blob, painter_blob) = {

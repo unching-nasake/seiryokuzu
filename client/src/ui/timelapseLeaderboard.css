@@ -581,6 +581,11 @@
   color: #fde68a;
 }
 
+.tl-event-badge.tone-faction {
+  background: rgba(14, 165, 233, 0.28);
+  color: #7dd3fc;
+}
+
 .tl-event-tick {
   font-size: 9.5px;
   font-weight: 700;
@@ -594,19 +599,20 @@
   word-break: break-word;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 768px) {
   .timelapse-leaderboard {
     top: var(--hud-top-offset, calc(56px + env(safe-area-inset-top)));
     right: 8px;
-    width: min(220px, calc(100vw - 16px));
-    max-height: 36dvh;
+    width: min(280px, calc(100vw - 16px));
+    max-height: min(36dvh, calc(100dvh - 180px));
   }
 
   .timelapse-leaderboard.has-diplomacy {
-    width: min(252px, calc(100vw - 16px));
+    width: min(304px, calc(100vw - 16px));
   }
 
   .timelapse-leaderboard.is-standalone {
     top: max(8px, env(safe-area-inset-top));
+    max-height: min(38dvh, calc(100dvh - 150px));
   }
 }
