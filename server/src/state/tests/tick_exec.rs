@@ -3339,6 +3339,177 @@ async fn execute_tick_non_allied_protectorate_support_invade_succeeds_for_target
 }
 
 #[tokio::test]
+async fn execute_tick_non_allied_protectorate_support_uses_beneficiary_initial_core_quota() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let terrain = vec![1u8; 50 * 50];
+    let mut board = crate::board::Board::from_terrain(50, 50, &terrain);
+
+    // 宗主国(1): 敵(3)から離れた位置
+    let f1_core = board.idx(2, 2);
+    board.cells[f1_core].faction_id = 1;
+    board.cells[f1_core].color_id = 1;
+    board.cells[f1_core].layers = 1;
+    board.cells[f1_core].set_core(true);
+
+    // 保護国(2): 中核(10,10) + 旧中核履歴を持つ非中核の昇格候補2マス(11,9), (11,11)
+    let f2_core = board.idx(10, 10);
+    board.cells[f2_core].faction_id = 2;
+    board.cells[f2_core].color_id = 5;
+    board.cells[f2_core].layers = 1;
+    board.cells[f2_core].set_core(true);
+
+    let promo_a = board.idx(11, 9);
+    let promo_b = board.idx(11, 11);
+    for idx in [promo_a, promo_b] {
+        board.cells[idx].faction_id = 2;
+        board.cells[idx].color_id = 5;
+        board.cells[idx].layers = 1;
+        board.cells[idx].old_core_faction = 2;
+        board.cells[idx].set_old_core_ttl(5);
+    }
+
+    // 敵(3): (11,10) は保護国(2)の旧中核（奪還で連結昇格が発火する）
+    let f3_target = board.idx(11, 10);
+    board.cells[f3_target].faction_id = 3;
+    board.cells[f3_target].color_id = 3;
+    board.cells[f3_target].layers = 1;
+    board.cells[f3_target].old_core_faction = 2;
+    board.cells[f3_target].set_old_core_ttl(5);
+    let f3_core = board.idx(12, 10);
+    board.cells[f3_core].faction_id = 3;
+    board.cells[f3_core].color_id = 3;
+    board.cells[f3_core].layers = 1;
+    board.cells[f3_core].set_core(true);
+
+    {
+        let mut tx = begin_immediate(&pool).await.unwrap();
+        crate::db::persist_board_in_tx(&mut tx, 1, &params, &board)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let now = Utc::now().to_rfc3339();
+    // 受益国(2)は initial_core_used = 2（上限3のため残枠1）
+    for (fid, name, color, used, terr, core, uid, uname) in [
+        (1i64, "宗主", 1i64, 1i64, 1i64, 1i64, 1i64, "u1"),
+        (2i64, "保護", 5i64, 2i64, 3i64, 1i64, 2i64, "u2"),
+        (3i64, "敵国", 3i64, 1i64, 2i64, 1i64, 3i64, "u3"),
+    ] {
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, initial_core_used, leader_user_id, territory_count, core_count, is_extinct, ever_had_territory, allow_auto_paint, created_at)
+             VALUES (?, 1, ?, ?, ?, ?, ?, ?, 0, 1, 1, ?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(color)
+        .bind(used)
+        .bind(uid)
+        .bind(terr)
+        .bind(core)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, ap, faction_id, created_at) VALUES (?, ?, 'h', 50, ?, ?)",
+        )
+        .bind(uid)
+        .bind(uname)
+        .bind(fid)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (?, ?, ?)")
+            .bind(fid)
+            .bind(uid)
+            .bind(&now)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    sqlx::query(
+        "UPDATE users
+         SET auto_paint_enabled = 1,
+             auto_paint_pct = 100,
+             auto_paint_ap_mode = 'pct',
+             auto_paint_mode = 'targeted',
+             auto_paint_targets = '{\"cells\":[{\"x\":11,\"y\":10}],\"alliance_support\":true}',
+             auto_paint_strategy = 'invade',
+             auto_paint_strategy_faction_id = 3
+         WHERE id = 1",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO protectorates (season_id, suzerain_faction_id, protectorate_faction_id, created_at)
+         VALUES (1, 1, 2, ?)",
+    )
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut tx = begin_immediate(&pool).await.unwrap();
+    crate::db::wars::declare_at_tick(&mut tx, 1, 3, 2, &now, 1)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let state = AppState::new(test_config(), pool, board, params, 1);
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    state.game_rules.write().initial_core_quota = 3;
+    {
+        let mut ap_cfg = state.ap_config.write();
+        ap_cfg.refill_min = 0;
+        ap_cfg.refill_max = 0;
+        ap_cfg.max_ap = 100;
+    }
+
+    state.execute_hourly_tick(true).await.unwrap();
+
+    let (target_owner, target_color, target_is_core, promoted_count) = {
+        let b = state.board.read();
+        let c = b.cells[f3_target];
+        let promoted = [promo_a, promo_b]
+            .into_iter()
+            .filter(|&idx| b.cells[idx].is_core())
+            .count();
+        (c.faction_id, c.color_id, c.is_core(), promoted)
+    };
+    assert_eq!(target_owner, 2);
+    assert_eq!(target_color, 5);
+    assert!(target_is_core, "受益国の旧中核奪還で中核として復活すること");
+    assert_eq!(promoted_count, 1, "受益国の残枠1の分だけ連結昇格すること");
+
+    let f1_used_after: i64 = sqlx::query_scalar("SELECT initial_core_used FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let f2_used_after: i64 = sqlx::query_scalar("SELECT initial_core_used FROM factions WHERE id = 2")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let u1_ap_after: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let u2_ap_after: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 2")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(f1_used_after, 1, "実行者の中核枠は変化しないこと");
+    assert_eq!(f2_used_after, 3, "受益国の中核枠が2→3に消費されること");
+    assert!(u1_ap_after < 50, "実行者のみAPを消費すること");
+    assert_eq!(u2_ap_after, 50, "受益国のAPは消費されないこと");
+}
+
+#[tokio::test]
 async fn execute_tick_skips_protectorate_tribute_when_suzerain_already_extinct_from_reconcile() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
