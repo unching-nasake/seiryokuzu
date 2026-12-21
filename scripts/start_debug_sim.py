@@ -42,7 +42,7 @@ from debug_sim.http_client import (
     impersonate_user,
 )
 from debug_sim.presets import BOT_PRESETS, LEGACY_DEFAULT_PROBS, resolve_effective_probs
-from debug_sim.runner import configure_server_bot, derive_bot_seed_u64
+from debug_sim.runner import configure_server_bot, derive_bot_seed_u64, format_event_stats
 from debug_sim.safety import (
     DEFAULT_SIM_ROOT,
     DEFAULT_SOURCE_DB,
