@@ -289,4 +289,91 @@ describe('createEncirclementSyncController', () => {
     expect(supplyCutTicksMapRef.current.size).toBe(0);
     ctrl.clearScheduledEncirclementRefresh();
   });
+
+  it('盤面版が同じでも外交変更(reset=true)前に開始した応答を破棄し、複数通知は1回にまとめて再取得する', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveOld!: (res: Response) => void;
+      const fetchMock = vi
+        .fn()
+        // 1回目: 外交変更前の in-flight 応答（board_version=50, セル10を包囲）
+        .mockImplementationOnce(
+          () =>
+            new Promise<Response>((resolve) => {
+              resolveOld = resolve;
+            })
+        )
+        // 2回目: 脱退後の最新応答（同じ board_version=50, セル10は補給切れへ切替）
+        .mockResolvedValueOnce(
+          makeJsonResponse({
+            board_version: 50,
+            cells: [],
+            supply_cut_cells: [[10, 2, 3]],
+            supply_cut_abandon_ticks: 10,
+            active_cells: [],
+          })
+        )
+        // 3回目: 補給切れ消滅OFF時は旧包囲表示が消える
+        .mockResolvedValueOnce(
+          makeJsonResponse({
+            board_version: 50,
+            cells: [],
+            supply_cut_cells: [],
+            supply_cut_abandon_ticks: 0,
+            active_cells: [],
+          })
+        );
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal('window', globalThis);
+
+      const encirclementTicksMapRef = { current: new Map() as EncirclementTicksMap };
+      const supplyCutTicksMapRef = { current: new Map() as EncirclementTicksMap };
+      const supplyCutAbandonTicksRef = { current: 10 };
+      const encirclementVersionRef = { current: 0 };
+
+      const ctrl = createEncirclementSyncController({
+        encirclementTicksMapRef,
+        supplyCutTicksMapRef,
+        supplyCutAbandonTicksRef,
+        encirclementVersionRef,
+        logicWorkerRef: { current: { postMessage: vi.fn() } as unknown as Worker },
+        refreshActiveInspectRef: { current: vi.fn() },
+        scheduleMultiSelectPlanRef: { current: vi.fn() },
+        unmountedRef: { current: false },
+      });
+
+      const oldPromise = ctrl.refreshEncirclementTicks();
+      // 複数通知を連続受信してもタイマー統合で再取得は1回のみ
+      ctrl.scheduleJitteredEncirclementTicksRefresh(true);
+      ctrl.scheduleJitteredEncirclementTicksRefresh(true);
+
+      // 古い応答（同じ board_version=50）が後着しても破棄され包囲表示は復活しない
+      resolveOld(
+        makeJsonResponse({
+          board_version: 50,
+          cells: [[10, 2, 3]],
+          supply_cut_cells: [],
+          supply_cut_abandon_ticks: 10,
+          active_cells: [],
+        })
+      );
+      await oldPromise;
+      expect(encirclementTicksMapRef.current.size).toBe(0);
+      expect(supplyCutTicksMapRef.current.size).toBe(0);
+
+      await vi.runAllTimersAsync();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(encirclementTicksMapRef.current.size).toBe(0);
+      expect(supplyCutTicksMapRef.current.get(10)?.ticks).toBe(3);
+
+      // 補給切れ消滅OFFでは旧包囲・補給切れ表示の両方が消える
+      await ctrl.refreshEncirclementTicks();
+      expect(encirclementTicksMapRef.current.size).toBe(0);
+      expect(supplyCutTicksMapRef.current.size).toBe(0);
+      expect(supplyCutAbandonTicksRef.current).toBe(0);
+      ctrl.clearScheduledEncirclementRefresh();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

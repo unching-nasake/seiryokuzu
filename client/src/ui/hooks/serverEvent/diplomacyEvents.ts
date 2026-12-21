@@ -95,24 +95,15 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     clearCellMetaCache();
     deps.setPendingWar(null);
     deps.scheduleJitteredDiplomacyRefresh();
-    if (
-      deps.stateRef.current.season.game_rules?.encirclement_capture_ticks === 0 &&
-      (deps.stateRef.current.season.cost_config?.encirclement_attack_discount_pct ?? 0) > 0
-    ) {
-      deps.refreshEncirclementTicks?.();
-    }
+    // 敵同盟・保護関係の変化は陥落有効時も包囲/補給切れ分類に直結するため常に再取得し、古い応答を破棄する
+    deps.refreshEncirclementTicks?.(true);
     return true;
   }
   if (e.type === 'alliance_changed') {
     clearCellMetaCache();
     deps.setPendingWar(null);
     deps.scheduleJitteredDiplomacyRefresh();
-    if (
-      deps.stateRef.current.season.game_rules?.encirclement_capture_ticks === 0 &&
-      (deps.stateRef.current.season.cost_config?.encirclement_attack_discount_pct ?? 0) > 0
-    ) {
-      deps.refreshEncirclementTicks?.();
-    }
+    deps.refreshEncirclementTicks?.(true);
     return true;
   }
   if (e.type === 'war_declared') {
@@ -224,12 +215,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     } else {
       deps.scheduleJitteredDiplomacyRefresh();
     }
-    if (
-      deps.stateRef.current.season.game_rules?.encirclement_capture_ticks === 0 &&
-      (deps.stateRef.current.season.cost_config?.encirclement_attack_discount_pct ?? 0) > 0
-    ) {
-      deps.refreshEncirclementTicks?.();
-    }
+    deps.refreshEncirclementTicks?.(true);
     return true;
   }
 
@@ -785,12 +771,8 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
       }
     }
     deps.scheduleJitteredDiplomacyRefresh();
-    if (
-      e.resumed &&
-      deps.stateRef.current.season.game_rules?.encirclement_capture_ticks === 0 &&
-      (deps.stateRef.current.season.cost_config?.encirclement_attack_discount_pct ?? 0) > 0
-    ) {
-      deps.refreshEncirclementTicks?.();
+    if (e.resumed) {
+      deps.refreshEncirclementTicks?.(true);
     }
     return true;
   }

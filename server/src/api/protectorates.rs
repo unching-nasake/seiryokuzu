@@ -1099,6 +1099,7 @@ async fn change(
         }
     }
 
+    state.invalidate_encirclement_cache();
     let event = encode_event_json(r#"{"type":"protectorate_changed"}"#);
     if let Some(users) = audience {
         state.send_event_to_users(&users, event);

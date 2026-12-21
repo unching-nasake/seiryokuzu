@@ -1831,6 +1831,21 @@ describe('processServerEvent', () => {
     expect(refreshEncirclementTicks).toHaveBeenCalledTimes(1);
   });
 
+  it('陥落有効時でも alliance_changed / protectorate_changed で reset=true の包囲マップ再取得を要求する', () => {
+    const refreshEncirclementTicks = vi.fn();
+    const deps = createMockDeps({ refreshEncirclementTicks });
+    deps.stateRef.current.season.game_rules = {
+      ...deps.stateRef.current.season.game_rules,
+      encirclement_capture_ticks: 10,
+    } as typeof deps.stateRef.current.season.game_rules;
+
+    processServerEvent({ type: 'alliance_changed' }, deps);
+    processServerEvent({ type: 'protectorate_changed' }, deps);
+    expect(refreshEncirclementTicks).toHaveBeenCalledTimes(2);
+    expect(refreshEncirclementTicks).toHaveBeenNthCalledWith(1, true);
+    expect(refreshEncirclementTicks).toHaveBeenNthCalledWith(2, true);
+  });
+
   it('rules_config_updated で分離独立の持ち出し率変更を受信したら勢力詳細・見積もりを再取得する', () => {
     const setFactionRefreshSeq = vi.fn();
     const deps = createMockDeps({

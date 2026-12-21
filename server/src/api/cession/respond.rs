@@ -853,6 +853,7 @@ async fn handle_accept_cession(
     });
     state.broadcast_event_frame(encode_event_json(&accept_event.to_string()));
     if changed_groups.0 {
+        state.invalidate_encirclement_cache();
         state.broadcast_event_frame(encode_event_json(r#"{"type":"alliance_changed"}"#));
     }
     if changed_groups.1 {
