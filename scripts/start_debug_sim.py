@@ -193,10 +193,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="--diplomacy-interval ごとに 1 回、新規同盟結成を試行する確率 (0.0..=1.0、未指定時はプリセット値 / Bot なしは 0.02)",
     )
     parser.add_argument(
+        "--alliance-join-prob",
+        type=float,
+        default=None,
+        help="--bot-mode full 限定: --diplomacy-interval ごとに既存同盟への途中参加を試行する確率 (0.0..=1.0、未指定時はプリセット値 / full 以外は 0.0)",
+    )
+    parser.add_argument(
+        "--alliance-leave-prob",
+        type=float,
+        default=None,
+        help="--bot-mode full 限定: --diplomacy-interval ごとに状況に応じた同盟離反・脱退を試行する確率 (0.0..=1.0、未指定時はプリセット値 / full 以外は 0.0)",
+    )
+    parser.add_argument(
         "--diplomacy-interval",
         type=int,
         default=50,
-        help="途中外交イベント（途中参戦・停戦・新規同盟）の抽選間隔（既定: 50、0 で無効）",
+        help="途中外交イベント（途中参戦・停戦・同盟結成/参加/離反）の抽選間隔（既定: 50、0 で無効）",
     )
     parser.add_argument(
         "--bot-mode",
