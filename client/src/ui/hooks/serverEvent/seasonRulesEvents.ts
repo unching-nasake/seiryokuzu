@@ -325,14 +325,17 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
           deps.refreshActiveInspect?.();
           deps.scheduleMultiSelectPlan?.();
         }
-        const secessionRulesChanged =
+        const factionRulesChanged =
           prevRules?.secession_territory_min_pct !== e.game_rules.secession_territory_min_pct ||
           prevRules?.secession_territory_max_pct !== e.game_rules.secession_territory_max_pct ||
           prevRules?.secession_min_cluster !== e.game_rules.secession_min_cluster ||
           prevRules?.secession_min_ticks !== e.game_rules.secession_min_ticks ||
           prevRules?.secession_ap_cost !== e.game_rules.secession_ap_cost ||
-          prevRules?.faction_create_cooldown_ticks !== e.game_rules.faction_create_cooldown_ticks;
-        if (secessionRulesChanged) {
+          prevRules?.faction_create_cooldown_ticks !== e.game_rules.faction_create_cooldown_ticks ||
+          prevRules?.point_ap_distribution_cost !== e.game_rules.point_ap_distribution_cost ||
+          prevRules?.point_ap_distribution_ticks !== e.game_rules.point_ap_distribution_ticks ||
+          prevRules?.point_ap_grant_cooldown_ticks !== e.game_rules.point_ap_grant_cooldown_ticks;
+        if (factionRulesChanged) {
           deps.setFactionRefreshSeq((n) => n + 1);
         }
         const diplomacy = deps.stateRef.current.diplomacy;

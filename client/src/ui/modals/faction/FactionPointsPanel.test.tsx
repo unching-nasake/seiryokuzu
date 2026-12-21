@@ -489,6 +489,110 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     );
   });
 
+  it('確認表示中に最新ルールが100→20 Tickへ更新されたら旧詳細のままでも確認を閉じ最新条件を優先する', async ({ onTestFinished }) => {
+    const doc = new FakeDocument();
+    const root = doc.body as unknown as Element;
+    vi.stubGlobal('document', doc);
+    const distSpy = vi.spyOn(api, 'distributeFactionAp').mockResolvedValueOnce({
+      ok: true,
+      distributed: true,
+      spent_points: 10_000,
+      remaining_points: 140_000,
+      drawn_total_ap: 600,
+      member_count: 2,
+      per_member_ap: 300,
+      actual_total_ap: 600,
+      effective_max_ap: 10_000,
+      cooldown_ticks: 10,
+      min_total_ap: 200,
+      max_total_ap: 1_000,
+      distribution_ticks: 20,
+    });
+    onTestFinished(() => {
+      render(null, root);
+      distSpy.mockRestore();
+      vi.unstubAllGlobals();
+    });
+
+    const staleDetail: FactionDetail = {
+      id: 1,
+      name: '赤国',
+      color_id: 1,
+      leader_user_id: 10,
+      initial_core_used: 1,
+      territory_count: 10,
+      core_count: 2,
+      allow_auto_paint: true,
+      points: 150_000,
+      point_ap_distribution_cost: 10_000,
+      point_ap_distribution_ticks: 100,
+      point_ap_grant_cooldown_ticks: 10,
+      ap_grant_cooldown_ticks: 0,
+      members: [
+        { user_id: 10, username: 'L1', is_leader: true, is_vice_leader: false, joined_gen: 1 },
+        { user_id: 11, username: 'M1', is_leader: false, is_vice_leader: false, joined_gen: 1 },
+      ],
+    };
+    const baseProps = {
+      actor: { id: 10, faction_id: 1, logout_id: 'tok' },
+      detail: staleDetail,
+      factions: [{ id: 1, name: '赤国', color_id: 1, leader_user_id: 10, leader_name: 'L1', initial_core_used: 1, territory_count: 10, core_count: 2, member_count: 2, points: 150_000 }],
+      diplomacy: { wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
+      myFactionId: 1,
+      canManage: true,
+      pointUnit: 'G',
+      apRefillMin: 10,
+      apRefillMax: 50,
+      isPhaseLocked: false,
+      busy: false,
+      busyRef: { current: false },
+      mountedRef: { current: true },
+      setBusy: vi.fn(),
+      onReloadDetail: vi.fn(async () => {}),
+      onRefresh: vi.fn(async () => {}),
+      onToast: vi.fn(),
+    };
+
+    // 1. 100 Tick で確認を開く
+    act(() => render(h(FactionPointsPanel, { ...baseProps, pointApDistributionTicks: 100 }), root));
+    const openBtn = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
+    )[0];
+    act(() => emit(openBtn, 'click'));
+    expect(root.textContent ?? '').toContain('1,000〜5,000 AP');
+
+    // 2. detail は 100 Tick のまま、season ルールだけ 20 Tick に更新 → 確認が閉じて最新範囲 (200〜1,000 AP) が表示される
+    act(() => render(h(FactionPointsPanel, { ...baseProps, pointApDistributionTicks: 20 }), root));
+    expect(
+      findAll(
+        root as unknown as FakeEl,
+        (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '実行する'
+      )
+    ).toHaveLength(0);
+    expect(root.textContent ?? '').toContain('200〜1,000 AP');
+
+    // 3. 最新条件で再確認・送信すると expectedDistributionTicks: 20 が送られる
+    const openBtn2 = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
+    )[0];
+    act(() => emit(openBtn2, 'click'));
+    const execBtn = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '実行する'
+    )[0];
+    await act(async () => {
+      emit(execBtn, 'click');
+      await Promise.resolve();
+    });
+    expect(distSpy).toHaveBeenCalledWith(
+      1,
+      baseProps.actor,
+      expect.objectContaining({ expectedDistributionTicks: 20 })
+    );
+  });
+
   it('diplomacy_updated イベントで外交再同期をスケジュールする', () => {
     const scheduleJitteredDiplomacyRefresh = vi.fn();
     const handled = handleDiplomacyServerEvent(

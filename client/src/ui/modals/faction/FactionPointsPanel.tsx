@@ -120,12 +120,12 @@ export function FactionPointsPanel({
       settlementInterval
   );
   const distCost =
-    detail.point_ap_distribution_cost ??
     pointApDistributionCost ??
+    detail.point_ap_distribution_cost ??
     DEFAULT_POINT_AP_DISTRIBUTION_COST;
   const distTicks =
-    detail.point_ap_distribution_ticks ??
     pointApDistributionTicks ??
+    detail.point_ap_distribution_ticks ??
     DEFAULT_POINT_AP_DISTRIBUTION_TICKS;
   const hasValidEstimate =
     apRefillMin !== undefined &&
@@ -141,8 +141,8 @@ export function FactionPointsPanel({
       ? `${minTotalAp.toLocaleString()}〜${maxTotalAp.toLocaleString()} AP`
       : `見積もり未取得（通常補充 ${distTicks} Tick 分）`;
   const cooldownConfig =
-    detail.point_ap_grant_cooldown_ticks ??
     pointApGrantCooldownTicks ??
+    detail.point_ap_grant_cooldown_ticks ??
     DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS;
   const cooldown = detail.ap_grant_cooldown_ticks ?? 0;
   const memberCount = detail.members.length;
