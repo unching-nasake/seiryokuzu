@@ -499,20 +499,90 @@ async fn mark_ceasefire_offer_read(
 
 /// 動的ランダム外交（途中宣戦・侵略側途中参戦・停戦スケジュール・新規同盟結成）を実行する。
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn run_dynamic_diplomacy_step(
+/// `run_dynamic_diplomacy_step` 内の各外交判断ステップで共有するスナップショットと作業状態。
+struct DynamicDiplomacyContext {
+    now: String,
+    cur_tick: i64,
+    ev_tick: i64,
+    alive_fids: Vec<i64>,
+    faction_names: HashMap<i64, String>,
+    protected_fids: HashSet<i64>,
+    alliance_of: HashMap<i64, i64>,
+    alliance_members_map: BTreeMap<i64, Vec<i64>>,
+    alliance_names: HashMap<i64, String>,
+    alliance_colors: HashMap<i64, i64>,
+    used_alliance_names: HashSet<String>,
+    used_alliance_colors: HashSet<i64>,
+    alliance_cooldown_fids: HashSet<i64>,
+    active_wars: HashSet<(i64, i64)>,
+    enemies_by_fid: HashMap<i64, HashSet<i64>>,
+    active_truces: HashSet<(i64, i64)>,
+    suzerain_of: HashMap<i64, i64>,
+    subjects_of: HashMap<i64, Vec<i64>>,
+    protectorate_rels: Vec<(i64, i64, i64)>,
+    protectorate_cooldown_fids: HashSet<i64>,
+    avg_territory: f64,
+    left_this_step: HashSet<i64>,
+    prot_released_this_step: HashSet<i64>,
+}
+
+impl DynamicDiplomacyContext {
+    fn is_protectorate_blocked(&self, a: i64, b: i64) -> bool {
+        if self.suzerain_of.get(&a) == Some(&b) || self.suzerain_of.get(&b) == Some(&a) {
+            return true;
+        }
+        if let Some(&suz) = self.suzerain_of.get(&a) {
+            if self.alliance_of.get(&suz).is_some()
+                && self.alliance_of.get(&suz) == self.alliance_of.get(&b)
+            {
+                return true;
+            }
+        }
+        if let Some(&suz) = self.suzerain_of.get(&b) {
+            if self.alliance_of.get(&suz).is_some()
+                && self.alliance_of.get(&suz) == self.alliance_of.get(&a)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn territory_of(&self, summary: &BoardSummary, fid: i64) -> usize {
+        u16::try_from(fid)
+            .ok()
+            .and_then(|u| summary.territory.get(&u).copied())
+            .unwrap_or(0)
+    }
+
+    fn is_adjacent(&self, summary: &BoardSummary, a: i64, b: i64) -> bool {
+        match (u16::try_from(a), u16::try_from(b)) {
+            (Ok(au), Ok(bu)) => summary
+                .adjacent_factions
+                .get(&au)
+                .is_some_and(|s| s.contains(&bu)),
+            _ => false,
+        }
+    }
+
+    fn bloc_territory(&self, summary: &BoardSummary, fid: i64) -> usize {
+        if let Some(&aid) = self.alliance_of.get(&fid) {
+            if let Some(members) = self.alliance_members_map.get(&aid) {
+                return members.iter().map(|&m| self.territory_of(summary, m)).sum();
+            }
+        }
+        self.territory_of(summary, fid)
+    }
+}
+
+async fn load_dynamic_diplomacy_context(
     state: &AppState,
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
     summary: &BoardSummary,
-    config: &DebugBotConfig,
-    personalities: &HashMap<i64, BotPersonality>,
-    rng: &mut BotRng,
-    war_grudges: &[(i64, i64)],
-    report: &mut StrategyStepReport,
-) -> Result<DiplomacyPostCommitEffects, sqlx::Error> {
-    let mut effects = DiplomacyPostCommitEffects::default();
+) -> Result<DynamicDiplomacyContext, sqlx::Error> {
     let now = crate::db::now_rfc3339();
-        let cur_tick: i64 = sqlx::query_scalar("SELECT ticks FROM membership_clock")
+    let cur_tick: i64 = sqlx::query_scalar("SELECT ticks FROM membership_clock")
         .fetch_optional(&mut **tx)
         .await?
         .unwrap_or(0);
@@ -587,7 +657,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
     }
 
     // 既存戦争・停戦期間
-    let (mut active_wars, mut enemies_by_fid) = reload_active_wars(&mut **tx, season_id).await?;
+    let (active_wars, enemies_by_fid) = reload_active_wars(&mut **tx, season_id).await?;
 
     let truce_rows = sqlx::query(
         "SELECT faction_a, faction_b FROM diplomacy_truces WHERE season_id = ? AND remaining_ticks > 0",
@@ -625,24 +695,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
     for r in prot_cd_rows {
         protectorate_cooldown_fids.insert(r.get("faction_id"));
     }
-    let is_protectorate_blocked = |a: i64, b: i64| -> bool {
-        if suzerain_of.get(&a) == Some(&b) || suzerain_of.get(&b) == Some(&a) {
-            return true;
-        }
-        if let Some(&suz) = suzerain_of.get(&a) {
-            if alliance_of.get(&suz).is_some() && alliance_of.get(&suz) == alliance_of.get(&b) {
-                return true;
-            }
-        }
-        if let Some(&suz) = suzerain_of.get(&b) {
-            if alliance_of.get(&suz).is_some() && alliance_of.get(&suz) == alliance_of.get(&a) {
-                return true;
-            }
-        }
-        false
-    };
 
-    // 状況判断用ヘルパ（盤面サマリ・同盟・交戦状態を集約）
     let total_territory: usize = alive_fids
         .iter()
         .map(|&fid| {
@@ -657,41 +710,82 @@ pub(crate) async fn run_dynamic_diplomacy_step(
     } else {
         (total_territory as f64) / (alive_fids.len() as f64)
     };
-    let territory_of = |fid: i64| -> usize {
-        u16::try_from(fid)
-            .ok()
-            .and_then(|u| summary.territory.get(&u).copied())
-            .unwrap_or(0)
-    };
-    let is_adjacent = |a: i64, b: i64| -> bool {
-        match (u16::try_from(a), u16::try_from(b)) {
-            (Ok(au), Ok(bu)) => summary
-                .adjacent_factions
-                .get(&au)
-                .is_some_and(|s| s.contains(&bu)),
-            _ => false,
-        }
-    };
-    let bloc_territory = |fid: i64,
-                          alliance_of: &HashMap<i64, i64>,
-                          alliance_members_map: &BTreeMap<i64, Vec<i64>>|
-     -> usize {
-        if let Some(&aid) = alliance_of.get(&fid) {
-            if let Some(members) = alliance_members_map.get(&aid) {
-                return members.iter().map(|&m| territory_of(m)).sum();
-            }
-        }
-        territory_of(fid)
-    };
 
+    Ok(DynamicDiplomacyContext {
+        now,
+        cur_tick,
+        ev_tick: i64::from(state.current_tick_number()),
+        alive_fids,
+        faction_names,
+        protected_fids,
+        alliance_of,
+        alliance_members_map,
+        alliance_names,
+        alliance_colors,
+        used_alliance_names,
+        used_alliance_colors,
+        alliance_cooldown_fids,
+        active_wars,
+        enemies_by_fid,
+        active_truces,
+        suzerain_of,
+        subjects_of,
+        protectorate_rels,
+        protectorate_cooldown_fids,
+        avg_territory,
+        left_this_step: HashSet::new(),
+        prot_released_this_step: HashSet::new(),
+    })
+}
+
+pub(crate) async fn run_dynamic_diplomacy_step(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    summary: &BoardSummary,
+    config: &DebugBotConfig,
+    personalities: &HashMap<i64, BotPersonality>,
+    rng: &mut BotRng,
+    war_grudges: &[(i64, i64)],
+    report: &mut StrategyStepReport,
+) -> Result<DiplomacyPostCommitEffects, sqlx::Error> {
+    let mut effects = DiplomacyPostCommitEffects::default();
+    let mut ctx = load_dynamic_diplomacy_context(state, tx, season_id, summary).await?;
+    let rules = state.current_game_rules();
+
+    step_war_declarations(tx, season_id, summary, config, personalities, rng, war_grudges, &mut ctx, report).await?;
+    step_ally_joins(tx, season_id, summary, config, personalities, rng, &mut ctx, report).await?;
+    step_ceasefires(state, tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, &mut effects, report).await?;
+    step_alliance_leaves(tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, report).await?;
+    step_alliance_leadership(tx, season_id, summary, config, personalities, rng, &mut ctx, &mut effects, report).await?;
+    step_alliance_formations(tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, report).await?;
+    step_alliance_joins(tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, report).await?;
+    step_protectorate_releases(tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, report).await?;
+    step_protectorate_formations(tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, report).await?;
+
+    Ok(effects)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn step_war_declarations(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    summary: &BoardSummary,
+    config: &DebugBotConfig,
+    personalities: &HashMap<i64, BotPersonality>,
+    rng: &mut BotRng,
+    war_grudges: &[(i64, i64)],
+    ctx: &mut DynamicDiplomacyContext,
+    report: &mut StrategyStepReport,
+) -> Result<(), sqlx::Error> {
     // 1. 途中宣戦布告（戦力比・相手の疲弊・自国の余力・性格・割譲要求却下の因縁による状況判断）
     let grudge_set: HashSet<(i64, i64)> = war_grudges.iter().copied().collect();
     let war_roll = config.war_declare_prob > 0.0 && rng.next_f64() < config.war_declare_prob;
     let grudge_roll = !grudge_set.is_empty() && rng.next_f64() < 0.75;
     if war_roll || grudge_roll {
         let mut candidates: Vec<(i64, i64, f64)> = Vec::new();
-        for &att in &alive_fids {
-            if protected_fids.contains(&att) {
+        for &att in &ctx.alive_fids {
+            if ctx.protected_fids.contains(&att) {
                 continue;
             }
             let Ok(att_u16) = u16::try_from(att) else {
@@ -704,29 +798,29 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .get(&att)
                 .copied()
                 .unwrap_or(BotPersonality::Expansionist);
-            let att_enemies_cnt = enemies_by_fid.get(&att).map_or(0, HashSet::len);
+            let att_enemies_cnt = ctx.enemies_by_fid.get(&att).map_or(0, HashSet::len);
             let att_threatened = summary.core_threatened_by.get(&att_u16).is_some_and(|set| {
                 set.iter()
-                    .any(|&tfid| active_wars.contains(&war_pair(att, i64::from(tfid))))
+                    .any(|&tfid| ctx.active_wars.contains(&war_pair(att, i64::from(tfid))))
             });
-            let att_bloc = bloc_territory(att, &alliance_of, &alliance_members_map).max(1) as f64;
-            let att_terr = territory_of(att) as f64;
+            let att_bloc = ctx.bloc_territory(summary, att).max(1) as f64;
+            let att_terr = ctx.territory_of(summary, att) as f64;
 
             for &def_u16 in adjs {
                 let def = i64::from(def_u16);
-                if def == att || !faction_names.contains_key(&def) || protected_fids.contains(&def)
+                if def == att || !ctx.faction_names.contains_key(&def) || ctx.protected_fids.contains(&def)
                 {
                     continue;
                 }
-                if alliance_of.get(&att).is_some() && alliance_of.get(&att) == alliance_of.get(&def)
+                if ctx.alliance_of.get(&att).is_some() && ctx.alliance_of.get(&att) == ctx.alliance_of.get(&def)
                 {
                     continue;
                 }
-                if is_protectorate_blocked(att, def) {
+                if ctx.is_protectorate_blocked(att, def) {
                     continue;
                 }
                 let pair = war_pair(att, def);
-                if active_wars.contains(&pair) || active_truces.contains(&pair) {
+                if ctx.active_wars.contains(&pair) || ctx.active_truces.contains(&pair) {
                     continue;
                 }
                 let is_grudge = grudge_set.contains(&(att, def));
@@ -741,7 +835,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
 
                 // 自陣営と相手陣営の戦力比
                 let def_bloc =
-                    bloc_territory(def, &alliance_of, &alliance_members_map).max(1) as f64;
+                    ctx.bloc_territory(summary, def).max(1) as f64;
                 let ratio = att_bloc / def_bloc;
                 if ratio >= 1.5 {
                     score += 2.0;
@@ -752,7 +846,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 }
 
                 // 相手がすでに他国と交戦中・中核危機なら漁夫の利を狙いやすい
-                let def_enemies_cnt = enemies_by_fid.get(&def).map_or(0, HashSet::len);
+                let def_enemies_cnt = ctx.enemies_by_fid.get(&def).map_or(0, HashSet::len);
                 if def_enemies_cnt > 0 {
                     score += match p {
                         BotPersonality::Opportunist => 2.8,
@@ -762,7 +856,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 }
                 let def_threatened = summary.core_threatened_by.get(&def_u16).is_some_and(|set| {
                     set.iter()
-                        .any(|&tfid| active_wars.contains(&war_pair(def, i64::from(tfid))))
+                        .any(|&tfid| ctx.active_wars.contains(&war_pair(def, i64::from(tfid))))
                 });
                 if def_threatened {
                     score += 1.5;
@@ -776,7 +870,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     score -= 3.5;
                 } else if att_enemies_cnt == 1 {
                     score -= 1.8;
-                } else if att_terr >= avg_territory {
+                } else if att_terr >= ctx.avg_territory {
                     score += 0.6;
                 }
 
@@ -793,9 +887,9 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             let (immediate, _) =
                 crate::db::wars::preview_declare_opponents(&mut **tx, season_id, att, def).await?;
             if !immediate.is_empty() {
-                let _war_id = crate::db::wars::declare(&mut **tx, season_id, att, def, &now).await?;
-                let att_name = faction_names.get(&att).cloned().unwrap_or_default();
-                let def_name = faction_names.get(&def).cloned().unwrap_or_default();
+                let _war_id = crate::db::wars::declare(&mut **tx, season_id, att, def, &ctx.now).await?;
+                let att_name = ctx.faction_names.get(&att).cloned().unwrap_or_default();
+                let def_name = ctx.faction_names.get(&def).cloned().unwrap_or_default();
                 let _ = sqlx::query(
                     "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
                      VALUES (?, 0, 0, 'システム', ?, ?, 'war', ?, 0, ?)",
@@ -804,17 +898,31 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .bind(att)
                 .bind(def)
                 .bind(format!("{} が {} に宣戦布告した", att_name, def_name))
-                .bind(&now)
+                .bind(&ctx.now)
                 .execute(&mut **tx)
                 .await;
                 let (refreshed_wars, refreshed_enemies) = reload_active_wars(&mut **tx, season_id).await?;
-                active_wars = refreshed_wars;
-                enemies_by_fid = refreshed_enemies;
+                ctx.active_wars = refreshed_wars;
+                ctx.enemies_by_fid = refreshed_enemies;
                 report.wars_declared += 1;
             }
         }
     }
 
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn step_ally_joins(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    summary: &BoardSummary,
+    config: &DebugBotConfig,
+    personalities: &HashMap<i64, BotPersonality>,
+    rng: &mut BotRng,
+    ctx: &mut DynamicDiplomacyContext,
+    report: &mut StrategyStepReport,
+) -> Result<(), sqlx::Error> {
     // 2. 侵略側途中参戦（隣接・余力・防衛側の疲弊・性格による状況判断）
     if config.ally_join_prob > 0.0 && rng.next_f64() < config.ally_join_prob {
         let join_rows = sqlx::query(
@@ -850,7 +958,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             for r in join_rows {
                 let war_id: i64 = r.get("war_id");
                 let fid: i64 = r.get("fid");
-                if !faction_names.contains_key(&fid) {
+                if !ctx.faction_names.contains_key(&fid) {
                     continue;
                 }
                 // 現在の参戦資格と実際に追加できる相手を確認してから上位候補へ入れる
@@ -879,7 +987,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                         .map(Vec::as_slice)
                         .unwrap_or(&[])
                 };
-                let adj_to_defender = defenders.iter().any(|&dfid| is_adjacent(fid, dfid));
+                let adj_to_defender = defenders.iter().any(|&dfid| ctx.is_adjacent(summary, fid, dfid));
                 if adj_to_defender {
                     score += 2.5;
                 } else {
@@ -888,11 +996,11 @@ pub(crate) async fn run_dynamic_diplomacy_step(
 
                 // 防衛側が疲弊しているなら参戦メリットが高い
                 let defender_strained = defenders.iter().any(|&dfid| {
-                    enemies_by_fid.get(&dfid).map_or(0, HashSet::len) >= 2
+                    ctx.enemies_by_fid.get(&dfid).map_or(0, HashSet::len) >= 2
                         || u16::try_from(dfid).ok().is_some_and(|du| {
                             summary.core_threatened_by.get(&du).is_some_and(|set| {
                                 set.iter().any(|&tfid| {
-                                    active_wars.contains(&war_pair(dfid, i64::from(tfid)))
+                                    ctx.active_wars.contains(&war_pair(dfid, i64::from(tfid)))
                                 })
                             })
                         })
@@ -909,13 +1017,13 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 let self_threatened = u16::try_from(fid).ok().is_some_and(|fu| {
                     summary.core_threatened_by.get(&fu).is_some_and(|set| {
                         set.iter()
-                            .any(|&tfid| active_wars.contains(&war_pair(fid, i64::from(tfid))))
+                            .any(|&tfid| ctx.active_wars.contains(&war_pair(fid, i64::from(tfid))))
                     })
                 });
                 if self_threatened {
                     score -= 3.5;
                 }
-                if enemies_by_fid.get(&fid).map_or(0, HashSet::len) >= 2 {
+                if ctx.enemies_by_fid.get(&fid).map_or(0, HashSet::len) >= 2 {
                     score -= 2.0;
                 }
 
@@ -928,8 +1036,8 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             join_candidates
                 .sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
             for (war_id, fid, _) in join_candidates.into_iter().take(5) {
-                if crate::db::wars::join_invited(&mut **tx, season_id, war_id, fid, &now).await? {
-                    let fname = faction_names.get(&fid).cloned().unwrap_or_default();
+                if crate::db::wars::join_invited(&mut **tx, season_id, war_id, fid, &ctx.now).await? {
+                    let fname = ctx.faction_names.get(&fid).cloned().unwrap_or_default();
                     let _ = sqlx::query(
                         "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
                          VALUES (?, 0, 0, 'システム', ?, 0, 'war', ?, 0, ?)",
@@ -937,14 +1045,14 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(season_id)
                     .bind(fid)
                     .bind(format!("{} が侵略側で途中参戦した", fname))
-                    .bind(&now)
+                    .bind(&ctx.now)
                     .execute(&mut **tx)
                     .await;
                     // 不可侵待ちの相手を交戦中と誤認しないよう、同じTXで確定DBから再構築する
                     let (refreshed_wars, refreshed_enemies) =
                         reload_active_wars(&mut **tx, season_id).await?;
-                    active_wars = refreshed_wars;
-                    enemies_by_fid = refreshed_enemies;
+                    ctx.active_wars = refreshed_wars;
+                    ctx.enemies_by_fid = refreshed_enemies;
                     report.ally_joins += 1;
                     break;
                 }
@@ -952,10 +1060,25 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         }
     }
 
-    // 3. 停戦提案・受諾拒否・一括停戦判断（多正面戦・中核危機・戦力差・性格による状況判断）
-    let rules = state.current_game_rules();
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn step_ceasefires(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    summary: &BoardSummary,
+    config: &DebugBotConfig,
+    personalities: &HashMap<i64, BotPersonality>,
+    rng: &mut BotRng,
+    rules: &crate::board::GameRulesConfig,
+    ctx: &mut DynamicDiplomacyContext,
+    effects: &mut DiplomacyPostCommitEffects,
+    report: &mut StrategyStepReport,
+) -> Result<(), sqlx::Error> {
     if config.ceasefire_prob > 0.0
-        && !active_wars.is_empty()
+        && !ctx.active_wars.is_empty()
         && rng.next_f64() < config.ceasefire_prob
     {
         let desire_for_peace = |fid: i64, opp: i64| -> f64 {
@@ -969,7 +1092,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 BotPersonality::Opportunist => 0.4,
                 BotPersonality::Aggressive => -1.0,
             };
-            let enemy_cnt = enemies_by_fid.get(&fid).map_or(0, HashSet::len);
+            let enemy_cnt = ctx.enemies_by_fid.get(&fid).map_or(0, HashSet::len);
             if enemy_cnt >= 3 {
                 s += 3.2;
             } else if enemy_cnt >= 2 {
@@ -978,14 +1101,14 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             let threatened = u16::try_from(fid).ok().is_some_and(|fu| {
                 summary.core_threatened_by.get(&fu).is_some_and(|set| {
                     set.iter()
-                        .any(|&tfid| active_wars.contains(&war_pair(fid, i64::from(tfid))))
+                        .any(|&tfid| ctx.active_wars.contains(&war_pair(fid, i64::from(tfid))))
                 })
             });
             if threatened {
                 s += 2.5;
             }
-            let my_terr = territory_of(fid);
-            let opp_terr = territory_of(opp).max(1);
+            let my_terr = ctx.territory_of(summary, fid);
+            let opp_terr = ctx.territory_of(summary, opp).max(1);
             if !threatened
                 && my_terr >= opp_terr.saturating_mul(2)
                 && matches!(p, BotPersonality::Aggressive | BotPersonality::Opportunist)
@@ -1052,20 +1175,20 @@ pub(crate) async fn run_dynamic_diplomacy_step(
              ORDER BY id ASC",
         )
         .bind(season_id)
-        .bind(cur_tick)
+        .bind(ctx.cur_tick)
         .fetch_all(&mut **tx)
         .await?;
         for (prop_id, from_fid, to_fid, effective_tick) in prop_rows {
             let pair = war_pair(from_fid, to_fid);
-            if !active_wars.contains(&pair)
+            if !ctx.active_wars.contains(&pair)
                 || joint_pairs.contains(&pair)
                 || scheduled_ceasefires.contains(&pair)
             {
                 continue;
             }
             let recv_desire = desire_for_peace(to_fid, from_fid);
-            let from_name = faction_names.get(&from_fid).cloned().unwrap_or_default();
-            let to_name = faction_names.get(&to_fid).cloned().unwrap_or_default();
+            let from_name = ctx.faction_names.get(&from_fid).cloned().unwrap_or_default();
+            let to_name = ctx.faction_names.get(&to_fid).cloned().unwrap_or_default();
             if recv_desire >= 0.5 {
                 let del = sqlx::query("DELETE FROM ceasefire_proposals WHERE id = ?")
                     .bind(prop_id)
@@ -1107,7 +1230,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                         .bind(to_fid)
                         .bind(from_fid)
                         .bind(format!("{} が {} からの停戦提案を受諾した", to_name, from_name))
-                        .bind(&now)
+                        .bind(&ctx.now)
                         .execute(&mut **tx)
                         .await?;
                         scheduled_ceasefires.insert(pair);
@@ -1131,7 +1254,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(to_fid)
                     .bind(from_fid)
                     .bind(format!("{} が {} からの停戦提案を拒否した", to_name, from_name))
-                    .bind(&now)
+                    .bind(&ctx.now)
                     .execute(&mut **tx)
                     .await?;
                     handled_individual.insert(pair);
@@ -1143,7 +1266,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             }
         }
 
-        let mut war_list: Vec<(i64, i64)> = active_wars.iter().copied().collect();
+        let mut war_list: Vec<(i64, i64)> = ctx.active_wars.iter().copied().collect();
         war_list.sort_unstable();
         let mut cf_candidates: Vec<(i64, i64, f64)> = Vec::new();
         for (fa, fb) in war_list {
@@ -1187,7 +1310,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 continue;
             }
             let crate::db::ceasefires::ProposalWindow::Open { expiry, effective } =
-                crate::db::ceasefires::deadlines(&mut **tx, season_id, 0, sender, opp, rules)
+                crate::db::ceasefires::deadlines(&mut **tx, season_id, 0, sender, opp, *rules)
                     .await?
             else {
                 continue;
@@ -1200,7 +1323,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             .bind(season_id)
             .bind(sender)
             .bind(opp)
-            .bind(&now)
+            .bind(&ctx.now)
             .bind(expiry)
             .bind(effective)
             .execute(&mut **tx)
@@ -1208,8 +1331,8 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             if ins.rows_affected() > 0 {
                 let prop_id = ins.last_insert_rowid();
                 report.ceasefires_proposed += 1;
-                let sender_name = faction_names.get(&sender).cloned().unwrap_or_default();
-                let opp_name = faction_names.get(&opp).cloned().unwrap_or_default();
+                let sender_name = ctx.faction_names.get(&sender).cloned().unwrap_or_default();
+                let opp_name = ctx.faction_names.get(&opp).cloned().unwrap_or_default();
                 let recv_desire = desire_for_peace(opp, sender);
                 if recv_desire >= 0.5 {
                     sqlx::query("DELETE FROM ceasefire_proposals WHERE id = ?")
@@ -1251,7 +1374,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                         .bind(opp)
                         .bind(sender)
                         .bind(format!("{} が {} との停戦を受諾した", opp_name, sender_name))
-                        .bind(&now)
+                        .bind(&ctx.now)
                         .execute(&mut **tx)
                         .await?;
                         scheduled_ceasefires.insert(war_pair(sender, opp));
@@ -1271,7 +1394,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(opp)
                     .bind(sender)
                     .bind(format!("{} が {} からの停戦提案を拒否した", opp_name, sender_name))
-                    .bind(&now)
+                    .bind(&ctx.now)
                     .execute(&mut **tx)
                     .await?;
                     effects.rejected_individual_cooldowns.push((sender, opp));
@@ -1300,7 +1423,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
              ORDER BY o.id ASC",
         )
         .bind(season_id)
-        .bind(cur_tick)
+        .bind(ctx.cur_tick)
         .fetch_all(&mut **tx)
         .await?;
         for (offer_id, wid, sender_rep, recv_rep, effective_tick) in offer_rows {
@@ -1315,8 +1438,8 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             } else {
                 (camp_avg_desire(camp_b, *rep_a), *rep_a)
             };
-            let sender_name = faction_names.get(&sender_rep).cloned().unwrap_or_default();
-            let recv_name = faction_names.get(&recv_rep).cloned().unwrap_or_default();
+            let sender_name = ctx.faction_names.get(&sender_rep).cloned().unwrap_or_default();
+            let recv_name = ctx.faction_names.get(&recv_rep).cloned().unwrap_or_default();
             if recv_avg >= 0.5 {
                 sqlx::query("DELETE FROM war_offers WHERE war_id = ?")
                     .bind(wid)
@@ -1342,7 +1465,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(recv_rep)
                     .bind(s_rep)
                     .bind(format!("{} 陣営が {} 陣営の一括停戦提案を受諾した", recv_name, sender_name))
-                    .bind(&now)
+                    .bind(&ctx.now)
                     .execute(&mut **tx)
                     .await?;
                     scheduled_war_ids.insert(wid);
@@ -1363,7 +1486,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(recv_rep)
                     .bind(s_rep)
                     .bind(format!("{} 陣営が {} 陣営の一括停戦提案を拒否した", recv_name, sender_name))
-                    .bind(&now)
+                    .bind(&ctx.now)
                     .execute(&mut **tx)
                     .await?;
                     handled_war_ids.insert(wid);
@@ -1411,7 +1534,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 continue;
             }
             let crate::db::ceasefires::ProposalWindow::Open { expiry, effective } =
-                crate::db::ceasefires::deadlines(&mut **tx, season_id, wid, s_rep, r_rep, rules)
+                crate::db::ceasefires::deadlines(&mut **tx, season_id, wid, s_rep, r_rep, *rules)
                     .await?
             else {
                 continue;
@@ -1430,8 +1553,8 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             if ins.rows_affected() > 0 {
                 let offer_id = ins.last_insert_rowid();
                 report.ceasefires_proposed += 1;
-                let s_name = faction_names.get(&s_rep).cloned().unwrap_or_default();
-                let r_name = faction_names.get(&r_rep).cloned().unwrap_or_default();
+                let s_name = ctx.faction_names.get(&s_rep).cloned().unwrap_or_default();
+                let r_name = ctx.faction_names.get(&r_rep).cloned().unwrap_or_default();
                 if r_avg >= 0.5 {
                     sqlx::query("DELETE FROM war_offers WHERE war_id = ?")
                         .bind(wid)
@@ -1457,7 +1580,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                         .bind(r_rep)
                         .bind(s_rep)
                         .bind(format!("{} 陣営が {} 陣営との一括停戦を受諾した", r_name, s_name))
-                        .bind(&now)
+                        .bind(&ctx.now)
                         .execute(&mut **tx)
                         .await?;
                         scheduled_war_ids.insert(wid);
@@ -1476,7 +1599,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(r_rep)
                     .bind(s_rep)
                     .bind(format!("{} 陣営が {} 陣営の一括停戦提案を拒否した", r_name, s_name))
-                    .bind(&now)
+                    .bind(&ctx.now)
                     .execute(&mut **tx)
                     .await?;
                     effects.rejected_campaign_cooldowns.push((wid, s_rep));
@@ -1487,37 +1610,53 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         }
     }
 
-    let is_core_threatened = |fid: i64, active_wars: &HashSet<(i64, i64)>| -> bool {
-        u16::try_from(fid).ok().is_some_and(|fu| {
-            summary.core_threatened_by.get(&fu).is_some_and(|set| {
-                set.iter()
-                    .any(|&tfid| active_wars.contains(&war_pair(fid, i64::from(tfid))))
-            })
+    Ok(())
+}
+
+fn is_core_threatened(
+    summary: &BoardSummary,
+    fid: i64,
+    active_wars: &HashSet<(i64, i64)>,
+) -> bool {
+    u16::try_from(fid).ok().is_some_and(|fu| {
+        summary.core_threatened_by.get(&fu).is_some_and(|set| {
+            set.iter()
+                .any(|&tfid| active_wars.contains(&war_pair(fid, i64::from(tfid))))
         })
-    };
+    })
+}
 
-    let ev_tick = i64::from(state.current_tick_number());
-    let mut left_this_step: HashSet<i64> = HashSet::new();
-
+#[allow(clippy::too_many_arguments)]
+async fn step_alliance_leaves(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    summary: &BoardSummary,
+    config: &DebugBotConfig,
+    personalities: &HashMap<i64, BotPersonality>,
+    rng: &mut BotRng,
+    rules: &crate::board::GameRulesConfig,
+    ctx: &mut DynamicDiplomacyContext,
+    report: &mut StrategyStepReport,
+) -> Result<(), sqlx::Error> {
     // 4. 同盟離反・脱退（状況判断ベース）
     if config.alliance_leave_prob > 0.0
-        && !alliance_of.is_empty()
+        && !ctx.alliance_of.is_empty()
         && rng.next_f64() < config.alliance_leave_prob
     {
         let mut leave_candidates: Vec<(i64, i64, f64)> = Vec::new();
-        for &fid in &alive_fids {
-            let Some(&aid) = alliance_of.get(&fid) else {
+        for &fid in &ctx.alive_fids {
+            let Some(&aid) = ctx.alliance_of.get(&fid) else {
                 continue;
             };
-            let Some(members) = alliance_members_map.get(&aid) else {
+            let Some(members) = ctx.alliance_members_map.get(&aid) else {
                 continue;
             };
             let personality = personalities
                 .get(&fid)
                 .copied()
                 .unwrap_or(BotPersonality::Expansionist);
-            let my_terr = territory_of(fid);
-            let alliance_terr: usize = members.iter().map(|&m| territory_of(m)).sum();
+            let my_terr = ctx.territory_of(summary, fid);
+            let alliance_terr: usize = members.iter().map(|&m| ctx.territory_of(summary, m)).sum();
             let other_members: Vec<i64> = members.iter().copied().filter(|&m| m != fid).collect();
 
             let mut score = 0.0f64;
@@ -1534,13 +1673,13 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                         adjs.iter()
                             .filter(|&&nf| {
                                 let nfid = i64::from(nf);
-                                faction_names.contains_key(&nfid)
-                                    && alliance_of.get(&nfid) != Some(&aid)
+                                ctx.faction_names.contains_key(&nfid)
+                                    && ctx.alliance_of.get(&nfid) != Some(&aid)
                             })
                             .count()
                     })
                     .unwrap_or(0);
-                let adj_allies = other_members.iter().filter(|&&m| is_adjacent(fid, m)).count();
+                let adj_allies = other_members.iter().filter(|&&m| ctx.is_adjacent(summary, fid, m)).count();
                 let has_unclaimed_expansion = u16::try_from(fid)
                     .ok()
                     .is_some_and(|fu| summary.has_unclaimed_neighbor.contains(&fu));
@@ -1557,7 +1696,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 // 自国が同盟内で圧倒的な覇権を握った場合（単独行動への転向）
                 if alliance_terr > 0
                     && (my_terr as f64) / (alliance_terr as f64) >= 0.65
-                    && (my_terr as f64) >= avg_territory
+                    && (my_terr as f64) >= ctx.avg_territory
                 {
                     score += match personality {
                         BotPersonality::Aggressive => 2.5,
@@ -1568,13 +1707,13 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 }
 
                 // 共通の敵と共闘中か確認
-                let my_enemies = enemies_by_fid.get(&fid);
+                let my_enemies = ctx.enemies_by_fid.get(&fid);
                 let shared_enemy_allies = my_enemies
                     .map(|es| {
                         other_members
                             .iter()
                             .filter(|&&m| {
-                                enemies_by_fid
+                                ctx.enemies_by_fid
                                     .get(&m)
                                     .is_some_and(|mes| !mes.is_disjoint(es))
                             })
@@ -1584,7 +1723,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
 
                 // 交戦中・中核危機で同盟国の助けが得られていない場合（沈む船・孤立からの見切り）
                 let in_war = my_enemies.is_some_and(|es| !es.is_empty());
-                let threatened = is_core_threatened(fid, &active_wars);
+                let threatened = is_core_threatened(summary, fid, &ctx.active_wars);
                 if (in_war || threatened) && shared_enemy_allies == 0 {
                     score += match personality {
                         BotPersonality::Opportunist => 3.2,
@@ -1608,7 +1747,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
 
                 // 防衛型で弱小・脅威下なら同盟に留まりやすい
                 if personality == BotPersonality::Defensive
-                    && (threatened || (my_terr as f64) < avg_territory)
+                    && (threatened || (my_terr as f64) < ctx.avg_territory)
                 {
                     score -= 2.5;
                 }
@@ -1625,8 +1764,8 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
             let pick_pool = leave_candidates.len().min(4);
             let (fid, aid, _) = leave_candidates[rng.gen_range(pick_pool)];
-            let aname = alliance_names.get(&aid).cloned().unwrap_or_default();
-            let fname = faction_names.get(&fid).cloned().unwrap_or_default();
+            let aname = ctx.alliance_names.get(&aid).cloned().unwrap_or_default();
+            let fname = ctx.faction_names.get(&fid).cloned().unwrap_or_default();
 
             if rules.alliance_rejoin_cooldown_ticks > 0 {
                 sqlx::query(
@@ -1638,7 +1777,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .bind(rules.alliance_rejoin_cooldown_ticks)
                 .execute(&mut **tx)
                 .await?;
-                alliance_cooldown_fids.insert(fid);
+                ctx.alliance_cooldown_fids.insert(fid);
             }
 
             let del = sqlx::query(
@@ -1659,12 +1798,12 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
                     &mut **tx,
                     season_id,
-                    ev_tick,
+                    ctx.ev_tick,
                     "alliance_left",
                     Some(fid),
                     None,
                     &left_payload,
-                    &now,
+                    &ctx.now,
                 )
                 .await?;
 
@@ -1683,22 +1822,22 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
                         &mut **tx,
                         season_id,
-                        ev_tick,
+                        ctx.ev_tick,
                         "alliance_dissolved",
                         Some(fid),
                         None,
                         &disband_payload,
-                        &now,
+                        &ctx.now,
                     )
                     .await?;
-                    alliance_members_map.remove(&aid);
-                    if let Some(old_name) = alliance_names.remove(&aid) {
-                        used_alliance_names.remove(&old_name);
+                    ctx.alliance_members_map.remove(&aid);
+                    if let Some(old_name) = ctx.alliance_names.remove(&aid) {
+                        ctx.used_alliance_names.remove(&old_name);
                     }
-                    if let Some(old_color) = alliance_colors.remove(&aid) {
-                        used_alliance_colors.remove(&old_color);
+                    if let Some(old_color) = ctx.alliance_colors.remove(&aid) {
+                        ctx.used_alliance_colors.remove(&old_color);
                     }
-                } else if let Some(members) = alliance_members_map.get_mut(&aid) {
+                } else if let Some(members) = ctx.alliance_members_map.get_mut(&aid) {
                     members.retain(|&m| m != fid);
                 }
 
@@ -1709,36 +1848,51 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .bind(season_id)
                 .bind(fid)
                 .bind(format!("{} が同盟「{}」から脱退した", fname, aname))
-                .bind(&now)
+                .bind(&ctx.now)
                 .execute(&mut **tx)
                 .await?;
 
-                alliance_of.remove(&fid);
-                left_this_step.insert(fid);
+                ctx.alliance_of.remove(&fid);
+                ctx.left_this_step.insert(fid);
                 report.alliances_left += 1;
             }
         }
     }
 
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn step_alliance_leadership(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    summary: &BoardSummary,
+    config: &DebugBotConfig,
+    personalities: &HashMap<i64, BotPersonality>,
+    rng: &mut BotRng,
+    ctx: &mut DynamicDiplomacyContext,
+    effects: &mut DiplomacyPostCommitEffects,
+    report: &mut StrategyStepReport,
+) -> Result<(), sqlx::Error> {
     // 4.5. 同盟の盟主委譲・メンバー除名（状況判断ベース）
     if config.alliance_manage_prob > 0.0
-        && !alliance_members_map.is_empty()
+        && !ctx.alliance_members_map.is_empty()
         && rng.next_f64() < config.alliance_manage_prob
     {
         // (a) 盟主が最大メンバーの 40% 未満の領土なら最大メンバーへ委譲
         let mut transfer_candidates: Vec<(i64, i64, i64)> = Vec::new();
-        for (&aid, members) in &alliance_members_map {
+        for (&aid, members) in &ctx.alliance_members_map {
             if members.len() < 2 {
                 continue;
             }
             let cur_leader = members[0];
             let Some(&strongest) = members
                 .iter()
-                .max_by_key(|&&m| (territory_of(m), std::cmp::Reverse(m)))
+                .max_by_key(|&&m| (ctx.territory_of(summary, m), std::cmp::Reverse(m)))
             else {
                 continue;
             };
-            if strongest != cur_leader && territory_of(cur_leader) * 100 < territory_of(strongest) * 40
+            if strongest != cur_leader && ctx.territory_of(summary, cur_leader) * 100 < ctx.territory_of(summary, strongest) * 40
             {
                 transfer_candidates.push((aid, cur_leader, strongest));
             }
@@ -1772,9 +1926,9 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .execute(&mut **tx)
                 .await?;
 
-                let aname = alliance_names.get(&aid).cloned().unwrap_or_default();
-                let leader_name = faction_names.get(&cur_leader).cloned().unwrap_or_default();
-                let next_name = faction_names.get(&strongest).cloned().unwrap_or_default();
+                let aname = ctx.alliance_names.get(&aid).cloned().unwrap_or_default();
+                let leader_name = ctx.faction_names.get(&cur_leader).cloned().unwrap_or_default();
+                let next_name = ctx.faction_names.get(&strongest).cloned().unwrap_or_default();
                 sqlx::query(
                     "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
                      VALUES (?, 0, 0, 'システム', ?, ?, 'diplomacy', ?, 0, ?)",
@@ -1783,7 +1937,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .bind(cur_leader)
                 .bind(strongest)
                 .bind(format!("{} が同盟「{}」の盟主を {} へ委譲した", leader_name, aname, next_name))
-                .bind(&now)
+                .bind(&ctx.now)
                 .execute(&mut **tx)
                 .await?;
 
@@ -1797,7 +1951,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     effects.alliance_notices.push((next_uids, "盟主交代", body));
                 }
 
-                if let Some(members) = alliance_members_map.get_mut(&aid) {
+                if let Some(members) = ctx.alliance_members_map.get_mut(&aid) {
                     members.retain(|&m| m != strongest);
                     members.insert(0, strongest);
                 }
@@ -1809,7 +1963,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         // (b) 委譲がなければ、防衛型以外の盟主が孤立または疲弊した弱小メンバーを除名（クールダウンなし）
         if !transferred {
             let mut kick_candidates: Vec<(i64, i64, i64)> = Vec::new();
-            for (&aid, members) in &alliance_members_map {
+            for (&aid, members) in &ctx.alliance_members_map {
                 if members.len() < 3 {
                     continue;
                 }
@@ -1821,25 +1975,25 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 if leader_p == BotPersonality::Defensive {
                     continue;
                 }
-                let total_terr: usize = members.iter().map(|&m| territory_of(m)).sum();
+                let total_terr: usize = members.iter().map(|&m| ctx.territory_of(summary, m)).sum();
                 let avg_ally_terr = (total_terr as f64) / (members.len() as f64);
                 for &m in &members[1..] {
-                    if !faction_names.contains_key(&m) {
+                    if !ctx.faction_names.contains_key(&m) {
                         continue;
                     }
-                    let has_adj_ally = members.iter().any(|&o| o != m && is_adjacent(m, o));
-                    let has_shared_enemy = enemies_by_fid.get(&m).is_some_and(|es| {
+                    let has_adj_ally = members.iter().any(|&o| o != m && ctx.is_adjacent(summary, m, o));
+                    let has_shared_enemy = ctx.enemies_by_fid.get(&m).is_some_and(|es| {
                         members.iter().any(|&o| {
                             o != m
-                                && enemies_by_fid
+                                && ctx.enemies_by_fid
                                     .get(&o)
                                     .is_some_and(|oes| !oes.is_disjoint(es))
                         })
                     });
                     let isolated = !has_adj_ally && !has_shared_enemy;
                     let weak_and_threatened =
-                        (territory_of(m) as f64) < avg_ally_terr * 0.25
-                            && is_core_threatened(m, &active_wars);
+                        (ctx.territory_of(summary, m) as f64) < avg_ally_terr * 0.25
+                            && is_core_threatened(summary, m, &ctx.active_wars);
                     if isolated || weak_and_threatened {
                         kick_candidates.push((aid, cur_leader, m));
                     }
@@ -1857,8 +2011,8 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .execute(&mut **tx)
                 .await?;
                 if del.rows_affected() > 0 {
-                    let aname = alliance_names.get(&aid).cloned().unwrap_or_default();
-                    let target_name = faction_names.get(&target).cloned().unwrap_or_default();
+                    let aname = ctx.alliance_names.get(&aid).cloned().unwrap_or_default();
+                    let target_name = ctx.faction_names.get(&target).cloned().unwrap_or_default();
                     let kick_payload = serde_json::json!({
                         "alliance_id": aid,
                         "name": aname,
@@ -1868,12 +2022,12 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
                         &mut **tx,
                         season_id,
-                        ev_tick,
+                        ctx.ev_tick,
                         "alliance_left",
                         Some(target),
                         None,
                         &kick_payload,
-                        &now,
+                        &ctx.now,
                     )
                     .await?;
                     sqlx::query(
@@ -1883,7 +2037,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(season_id)
                     .bind(target)
                     .bind(format!("{} が同盟「{}」から除名された", target_name, aname))
-                    .bind(&now)
+                    .bind(&ctx.now)
                     .execute(&mut **tx)
                     .await?;
 
@@ -1897,35 +2051,50 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                         effects.alliance_notices.push((kicked_uids, "同盟除名", body));
                     }
 
-                    alliance_of.remove(&target);
-                    if let Some(members) = alliance_members_map.get_mut(&aid) {
+                    ctx.alliance_of.remove(&target);
+                    if let Some(members) = ctx.alliance_members_map.get_mut(&aid) {
                         members.retain(|&m| m != target);
                     }
-                    left_this_step.insert(target);
+                    ctx.left_this_step.insert(target);
                     report.alliances_kicked += 1;
                 }
             }
         }
     }
 
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn step_alliance_formations(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    summary: &BoardSummary,
+    config: &DebugBotConfig,
+    personalities: &HashMap<i64, BotPersonality>,
+    rng: &mut BotRng,
+    rules: &crate::board::GameRulesConfig,
+    ctx: &mut DynamicDiplomacyContext,
+    report: &mut StrategyStepReport,
+) -> Result<(), sqlx::Error> {
     // 5. 新規同盟結成（状況判断ベース: 未加盟・非クールダウン・非交戦の 2 勢力）
     let max_alliances_ok = config
         .max_alliances
-        .is_none_or(|limit| alliance_members_map.len() < limit);
+        .is_none_or(|limit| ctx.alliance_members_map.len() < limit);
     let alliance_max_members = rules.alliance_max_members;
     if config.alliance_prob > 0.0
         && max_alliances_ok
         && (alliance_max_members == 0 || alliance_max_members >= 2)
         && rng.next_f64() < config.alliance_prob
     {
-        let free: Vec<i64> = alive_fids
+        let free: Vec<i64> = ctx.alive_fids
             .iter()
             .copied()
             .filter(|fid| {
-                !alliance_of.contains_key(fid)
-                    && !suzerain_of.contains_key(fid)
-                    && !alliance_cooldown_fids.contains(fid)
-                    && !left_this_step.contains(fid)
+                !ctx.alliance_of.contains_key(fid)
+                    && !ctx.suzerain_of.contains_key(fid)
+                    && !ctx.alliance_cooldown_fids.contains(fid)
+                    && !ctx.left_this_step.contains(fid)
             })
             .collect();
 
@@ -1934,13 +2103,13 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             for j in (i + 1)..free.len() {
                 let fa = free[i];
                 let fb = free[j];
-                if active_wars.contains(&war_pair(fa, fb)) {
+                if ctx.active_wars.contains(&war_pair(fa, fb)) {
                     continue;
                 }
                 let mut score = 0.5f64;
 
                 // 共通の敵と交戦中（反覇権・共同戦線）
-                if let (Some(ea), Some(eb)) = (enemies_by_fid.get(&fa), enemies_by_fid.get(&fb)) {
+                if let (Some(ea), Some(eb)) = (ctx.enemies_by_fid.get(&fa), ctx.enemies_by_fid.get(&fb)) {
                     let shared = ea.intersection(eb).count();
                     score += (shared as f64) * 5.0;
                 }
@@ -1955,7 +2124,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                             let nfid = i64::from(nu);
                             nfid != fa
                                 && nfid != fb
-                                && (territory_of(nfid) as f64) >= avg_territory * 1.2
+                                && (ctx.territory_of(summary, nfid) as f64) >= ctx.avg_territory * 1.2
                         });
                         if shared_big_neighbor {
                             score += 3.0;
@@ -1964,16 +2133,16 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 }
 
                 // 互いに隣接していれば防衛連携しやすい
-                if is_adjacent(fa, fb) {
+                if ctx.is_adjacent(summary, fa, fb) {
                     score += 1.5;
                 }
 
                 // 中核危機または弱小勢力は同盟を求めやすい
-                if is_core_threatened(fa, &active_wars) || is_core_threatened(fb, &active_wars) {
+                if is_core_threatened(summary, fa, &ctx.active_wars) || is_core_threatened(summary, fb, &ctx.active_wars) {
                     score += 1.5;
                 }
-                if (territory_of(fa) as f64) < avg_territory
-                    && (territory_of(fb) as f64) < avg_territory
+                if (ctx.territory_of(summary, fa) as f64) < ctx.avg_territory
+                    && (ctx.territory_of(summary, fb) as f64) < ctx.avg_territory
                 {
                     score += 1.2;
                 }
@@ -2010,13 +2179,13 @@ pub(crate) async fn run_dynamic_diplomacy_step(
 
             let aname = BOT_ALLIANCE_NAMES
                 .iter()
-                .find(|&&n| !used_alliance_names.contains(n))
+                .find(|&&n| !ctx.used_alliance_names.contains(n))
                 .map(|&s| s.to_string())
                 .unwrap_or_else(|| {
-                    let mut seq = alliance_members_map.len() + 1;
+                    let mut seq = ctx.alliance_members_map.len() + 1;
                     loop {
                         let cand = format!("新同盟{seq}");
-                        if !used_alliance_names.contains(&cand) {
+                        if !ctx.used_alliance_names.contains(&cand) {
                             break cand;
                         }
                         seq += 1;
@@ -2024,7 +2193,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 });
             let acolor = (100i64..256)
                 .chain(0i64..100)
-                .find(|c| !used_alliance_colors.contains(c));
+                .find(|c| !ctx.used_alliance_colors.contains(c));
 
             if let Some(acolor) = acolor {
                 let res = sqlx::query(
@@ -2049,7 +2218,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(partner)
                     .execute(&mut **tx)
                     .await?;
-                    crate::db::wars::merge_related(&mut **tx, season_id, Some(&now), Some(aid))
+                    crate::db::wars::merge_related(&mut **tx, season_id, Some(&ctx.now), Some(aid))
                         .await?;
                     for fid in [founder, partner] {
                         sqlx::query(
@@ -2077,12 +2246,12 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
                         &mut **tx,
                         season_id,
-                        ev_tick,
+                        ctx.ev_tick,
                         "alliance_formed",
                         Some(founder),
                         None,
                         &formed_payload,
-                        &now,
+                        &ctx.now,
                     )
                     .await?;
                     let joined_payload = serde_json::json!({
@@ -2093,17 +2262,17 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
                         &mut **tx,
                         season_id,
-                        ev_tick,
+                        ctx.ev_tick,
                         "alliance_joined",
                         Some(partner),
                         None,
                         &joined_payload,
-                        &now,
+                        &ctx.now,
                     )
                     .await?;
 
-                    let founder_name = faction_names.get(&founder).cloned().unwrap_or_default();
-                    let partner_name = faction_names.get(&partner).cloned().unwrap_or_default();
+                    let founder_name = ctx.faction_names.get(&founder).cloned().unwrap_or_default();
+                    let partner_name = ctx.faction_names.get(&partner).cloned().unwrap_or_default();
                     sqlx::query(
                         "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
                          VALUES (?, 0, 0, 'システム', ?, ?, 'diplomacy', ?, 0, ?)",
@@ -2112,57 +2281,73 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(founder)
                     .bind(partner)
                     .bind(format!("{} と {} が同盟「{}」を結成した", founder_name, partner_name, aname))
-                    .bind(&now)
+                    .bind(&ctx.now)
                     .execute(&mut **tx)
                     .await?;
 
-                    alliance_of.insert(founder, aid);
-                    alliance_of.insert(partner, aid);
-                    alliance_members_map.insert(aid, vec![founder, partner]);
-                    alliance_names.insert(aid, aname.clone());
-                    alliance_colors.insert(aid, acolor);
-                    used_alliance_names.insert(aname);
-                    used_alliance_colors.insert(acolor);
+                    ctx.alliance_of.insert(founder, aid);
+                    ctx.alliance_of.insert(partner, aid);
+                    ctx.alliance_members_map.insert(aid, vec![founder, partner]);
+                    ctx.alliance_names.insert(aid, aname.clone());
+                    ctx.alliance_colors.insert(aid, acolor);
+                    ctx.used_alliance_names.insert(aname);
+                    ctx.used_alliance_colors.insert(acolor);
                     report.alliances_formed += 1;
                 }
             }
         }
     }
 
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn step_alliance_joins(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    summary: &BoardSummary,
+    config: &DebugBotConfig,
+    personalities: &HashMap<i64, BotPersonality>,
+    rng: &mut BotRng,
+    rules: &crate::board::GameRulesConfig,
+    ctx: &mut DynamicDiplomacyContext,
+    report: &mut StrategyStepReport,
+) -> Result<(), sqlx::Error> {
+    let alliance_max_members = rules.alliance_max_members;
     // 6. 既存同盟への途中参加（状況判断ベース）
     if config.alliance_join_prob > 0.0
-        && !alliance_members_map.is_empty()
+        && !ctx.alliance_members_map.is_empty()
         && rng.next_f64() < config.alliance_join_prob
     {
-        let free: Vec<i64> = alive_fids
+        let free: Vec<i64> = ctx.alive_fids
             .iter()
             .copied()
             .filter(|fid| {
-                !alliance_of.contains_key(fid)
-                    && !suzerain_of.contains_key(fid)
-                    && !alliance_cooldown_fids.contains(fid)
-                    && !left_this_step.contains(fid)
+                !ctx.alliance_of.contains_key(fid)
+                    && !ctx.suzerain_of.contains_key(fid)
+                    && !ctx.alliance_cooldown_fids.contains(fid)
+                    && !ctx.left_this_step.contains(fid)
             })
             .collect();
 
         let mut join_candidates: Vec<(i64, i64, f64)> = Vec::new();
         for &fid in &free {
-            let my_terr = territory_of(fid);
-            let my_enemies = enemies_by_fid.get(&fid);
-            let threatened = is_core_threatened(fid, &active_wars);
+            let my_terr = ctx.territory_of(summary, fid);
+            let my_enemies = ctx.enemies_by_fid.get(&fid);
+            let threatened = is_core_threatened(summary, fid, &ctx.active_wars);
             let personality = personalities
                 .get(&fid)
                 .copied()
                 .unwrap_or(BotPersonality::Expansionist);
 
-            for (&aid, members) in &alliance_members_map {
+            for (&aid, members) in &ctx.alliance_members_map {
                 if alliance_max_members > 0 && members.len() >= usize::from(alliance_max_members) {
                     continue;
                 }
                 // 交戦相手が加盟している同盟には参加不可（正規ルール準拠）
                 if members
                     .iter()
-                    .any(|&m| active_wars.contains(&war_pair(fid, m)))
+                    .any(|&m| ctx.active_wars.contains(&war_pair(fid, m)))
                 {
                     continue;
                 }
@@ -2174,7 +2359,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     let shared_enemy_members = members
                         .iter()
                         .filter(|&&m| {
-                            enemies_by_fid
+                            ctx.enemies_by_fid
                                 .get(&m)
                                 .is_some_and(|mes| !mes.is_disjoint(es))
                         })
@@ -2183,16 +2368,16 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 }
 
                 // 盤面上で隣接している同盟メンバー
-                let adj_members = members.iter().filter(|&&m| is_adjacent(fid, m)).count();
+                let adj_members = members.iter().filter(|&&m| ctx.is_adjacent(summary, fid, m)).count();
                 if adj_members > 0 {
                     score += 2.0 + ((adj_members - 1).min(2) as f64) * 0.6;
                 }
 
                 // 同盟の後ろ盾効果（特に弱小・中核危機時）
-                let alliance_terr: usize = members.iter().map(|&m| territory_of(m)).sum();
+                let alliance_terr: usize = members.iter().map(|&m| ctx.territory_of(summary, m)).sum();
                 let strong_backing =
-                    alliance_terr > my_terr && (alliance_terr as f64) >= avg_territory * 1.5;
-                if strong_backing && (threatened || (my_terr as f64) < avg_territory) {
+                    alliance_terr > my_terr && (alliance_terr as f64) >= ctx.avg_territory * 1.5;
+                if strong_backing && (threatened || (my_terr as f64) < ctx.avg_territory) {
                     score += 2.5;
                 } else if strong_backing {
                     score += 0.8;
@@ -2232,7 +2417,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             .bind(fid)
             .execute(&mut **tx)
             .await?;
-            crate::db::wars::merge_related(&mut **tx, season_id, Some(&now), Some(aid)).await?;
+            crate::db::wars::merge_related(&mut **tx, season_id, Some(&ctx.now), Some(aid)).await?;
             sqlx::query("DELETE FROM alliance_invites WHERE season_id = ? AND faction_id = ?")
                 .bind(season_id)
                 .bind(fid)
@@ -2244,8 +2429,8 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .execute(&mut **tx)
                 .await?;
 
-            let aname = alliance_names.get(&aid).cloned().unwrap_or_default();
-            let fname = faction_names.get(&fid).cloned().unwrap_or_default();
+            let aname = ctx.alliance_names.get(&aid).cloned().unwrap_or_default();
+            let fname = ctx.faction_names.get(&fid).cloned().unwrap_or_default();
             let join_payload = serde_json::json!({
                 "alliance_id": aid,
                 "name": aname,
@@ -2254,12 +2439,12 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
                 &mut **tx,
                 season_id,
-                ev_tick,
+                ctx.ev_tick,
                 "alliance_joined",
                 Some(fid),
                 None,
                 &join_payload,
-                &now,
+                &ctx.now,
             )
             .await?;
 
@@ -2270,30 +2455,43 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             .bind(season_id)
             .bind(fid)
             .bind(format!("{} が同盟「{}」に加盟した", fname, aname))
-            .bind(&now)
+            .bind(&ctx.now)
             .execute(&mut **tx)
             .await?;
 
-            alliance_of.insert(fid, aid);
-            alliance_members_map.entry(aid).or_default().push(fid);
+            ctx.alliance_of.insert(fid, aid);
+            ctx.alliance_members_map.entry(aid).or_default().push(fid);
             report.alliances_joined += 1;
         }
     }
 
-    // 7. 保護関係の解除・独立戦争（状況判断ベース）
-    let mut prot_released_this_step: HashSet<i64> = HashSet::new();
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn step_protectorate_releases(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    summary: &BoardSummary,
+    config: &DebugBotConfig,
+    personalities: &HashMap<i64, BotPersonality>,
+    rng: &mut BotRng,
+    rules: &crate::board::GameRulesConfig,
+    ctx: &mut DynamicDiplomacyContext,
+    report: &mut StrategyStepReport,
+) -> Result<(), sqlx::Error> {
     if config.protectorate_release_prob > 0.0
-        && !protectorate_rels.is_empty()
+        && !ctx.protectorate_rels.is_empty()
         && rng.next_f64() < config.protectorate_release_prob
     {
         // (rel_id, suzerain, protectorate, is_revolt, score)
         let mut rel_candidates: Vec<(i64, i64, i64, bool, f64)> = Vec::new();
-        for &(rel_id, suz, sub) in &protectorate_rels {
-            if !faction_names.contains_key(&suz) || !faction_names.contains_key(&sub) {
+        for &(rel_id, suz, sub) in &ctx.protectorate_rels {
+            if !ctx.faction_names.contains_key(&suz) || !ctx.faction_names.contains_key(&sub) {
                 continue;
             }
-            let suz_terr = territory_of(suz).max(1) as f64;
-            let sub_terr = territory_of(sub) as f64;
+            let suz_terr = ctx.territory_of(summary, suz).max(1) as f64;
+            let sub_terr = ctx.territory_of(summary, sub) as f64;
             let sub_p = personalities
                 .get(&sub)
                 .copied()
@@ -2302,10 +2500,10 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .get(&suz)
                 .copied()
                 .unwrap_or(BotPersonality::Expansionist);
-            let suz_enemies_cnt = enemies_by_fid.get(&suz).map_or(0, HashSet::len);
-            let sub_enemies_cnt = enemies_by_fid.get(&sub).map_or(0, HashSet::len);
-            let suz_threatened = is_core_threatened(suz, &active_wars);
-            let sub_threatened = is_core_threatened(sub, &active_wars);
+            let suz_enemies_cnt = ctx.enemies_by_fid.get(&suz).map_or(0, HashSet::len);
+            let sub_enemies_cnt = ctx.enemies_by_fid.get(&sub).map_or(0, HashSet::len);
+            let suz_threatened = is_core_threatened(summary, suz, &ctx.active_wars);
+            let sub_threatened = is_core_threatened(summary, sub, &ctx.active_wars);
 
             // (a) 保護国からの独立戦争スコア
             let mut revolt_score = 0.0f64;
@@ -2339,7 +2537,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 // 宗主国自身が危機で防衛負担を抱えきれない
                 release_score += 2.5;
             }
-            if !is_adjacent(suz, sub) && sub_enemies_cnt == 0 {
+            if !ctx.is_adjacent(summary, suz, sub) && sub_enemies_cnt == 0 {
                 release_score += 1.2;
             }
             release_score += match suz_p {
@@ -2364,8 +2562,8 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .sort_by(|a, b| b.4.partial_cmp(&a.4).unwrap_or(std::cmp::Ordering::Equal));
             let pick_pool = rel_candidates.len().min(4);
             let (rel_id, suz, sub, is_revolt, _) = rel_candidates[rng.gen_range(pick_pool)];
-            let suz_name = faction_names.get(&suz).cloned().unwrap_or_default();
-            let sub_name = faction_names.get(&sub).cloned().unwrap_or_default();
+            let suz_name = ctx.faction_names.get(&suz).cloned().unwrap_or_default();
+            let sub_name = ctx.faction_names.get(&sub).cloned().unwrap_or_default();
 
             let del = sqlx::query("DELETE FROM protectorates WHERE id = ? AND season_id = ?")
                 .bind(rel_id)
@@ -2384,7 +2582,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(rules.protectorate_rejoin_cooldown_ticks)
                     .execute(&mut **tx)
                     .await?;
-                    protectorate_cooldown_fids.insert(actor_fid);
+                    ctx.protectorate_cooldown_fids.insert(actor_fid);
                 }
 
                 if is_revolt {
@@ -2429,17 +2627,17 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
                         &mut **tx,
                         season_id,
-                        ev_tick,
+                        ctx.ev_tick,
                         "protectorate_ended",
                         Some(suz),
                         Some(sub),
                         &ended_payload,
-                        &now,
+                        &ctx.now,
                     )
                     .await?;
 
                     let _war_id =
-                        crate::db::wars::declare_at_tick(&mut **tx, season_id, sub, suz, &now, ev_tick)
+                        crate::db::wars::declare_at_tick(&mut **tx, season_id, sub, suz, &ctx.now, ctx.ev_tick)
                             .await?;
                     sqlx::query(
                         "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
@@ -2452,14 +2650,14 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                         "{} が宗主国「{}」に対して独立戦争を宣言した",
                         sub_name, suz_name
                     ))
-                    .bind(&now)
+                    .bind(&ctx.now)
                     .execute(&mut **tx)
                     .await?;
 
                     let (refreshed_wars, refreshed_enemies) =
                         reload_active_wars(&mut **tx, season_id).await?;
-                    active_wars = refreshed_wars;
-                    enemies_by_fid = refreshed_enemies;
+                    ctx.active_wars = refreshed_wars;
+                    ctx.enemies_by_fid = refreshed_enemies;
                     report.protectorate_revolts += 1;
                 } else {
                     let ended_payload = serde_json::json!({
@@ -2472,12 +2670,12 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
                         &mut **tx,
                         season_id,
-                        ev_tick,
+                        ctx.ev_tick,
                         "protectorate_ended",
                         Some(suz),
                         Some(sub),
                         &ended_payload,
-                        &now,
+                        &ctx.now,
                     )
                     .await?;
                     sqlx::query(
@@ -2488,78 +2686,93 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     .bind(suz)
                     .bind(sub)
                     .bind(format!("{} が保護国「{}」の保護を解除した", suz_name, sub_name))
-                    .bind(&now)
+                    .bind(&ctx.now)
                     .execute(&mut **tx)
                     .await?;
                     report.protectorates_released += 1;
                 }
 
-                suzerain_of.remove(&sub);
-                if let Some(list) = subjects_of.get_mut(&suz) {
+                ctx.suzerain_of.remove(&sub);
+                if let Some(list) = ctx.subjects_of.get_mut(&suz) {
                     list.retain(|&s| s != sub);
                     if list.is_empty() {
-                        subjects_of.remove(&suz);
+                        ctx.subjects_of.remove(&suz);
                     }
                 }
-                protectorate_rels.retain(|&(id, _, _)| id != rel_id);
-                prot_released_this_step.insert(suz);
-                prot_released_this_step.insert(sub);
+                ctx.protectorate_rels.retain(|&(id, _, _)| id != rel_id);
+                ctx.prot_released_this_step.insert(suz);
+                ctx.prot_released_this_step.insert(sub);
             }
         }
     }
 
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn step_protectorate_formations(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    summary: &BoardSummary,
+    config: &DebugBotConfig,
+    personalities: &HashMap<i64, BotPersonality>,
+    rng: &mut BotRng,
+    rules: &crate::board::GameRulesConfig,
+    ctx: &mut DynamicDiplomacyContext,
+    report: &mut StrategyStepReport,
+) -> Result<(), sqlx::Error> {
     // 8. 保護国関係の成立（状況判断ベース: 大国が隣接・危機の弱小非同盟勢力を保護）
     let max_subjects = rules.protectorate_max_subjects;
     if config.protectorate_prob > 0.0 && rng.next_f64() < config.protectorate_prob {
         let mut form_candidates: Vec<(i64, i64, f64)> = Vec::new();
-        for &suz in &alive_fids {
+        for &suz in &ctx.alive_fids {
             // 宗主国は他国の保護国でなく、クールダウン中でなく、保有上限未満であること
-            if suzerain_of.contains_key(&suz)
-                || protectorate_cooldown_fids.contains(&suz)
-                || prot_released_this_step.contains(&suz)
+            if ctx.suzerain_of.contains_key(&suz)
+                || ctx.protectorate_cooldown_fids.contains(&suz)
+                || ctx.prot_released_this_step.contains(&suz)
             {
                 continue;
             }
-            let cur_subjects = subjects_of.get(&suz).map_or(0, Vec::len);
+            let cur_subjects = ctx.subjects_of.get(&suz).map_or(0, Vec::len);
             if max_subjects > 0 && cur_subjects >= usize::from(max_subjects) {
                 continue;
             }
-            let suz_bloc = bloc_territory(suz, &alliance_of, &alliance_members_map).max(1) as f64;
+            let suz_bloc = ctx.bloc_territory(summary, suz).max(1) as f64;
             let suz_p = personalities
                 .get(&suz)
                 .copied()
                 .unwrap_or(BotPersonality::Expansionist);
-            let suz_ally_members: Option<&Vec<i64>> = alliance_of
+            let suz_ally_members: Option<&Vec<i64>> = ctx.alliance_of
                 .get(&suz)
-                .and_then(|aid| alliance_members_map.get(aid));
+                .and_then(|aid| ctx.alliance_members_map.get(aid));
 
-            for &sub in &alive_fids {
+            for &sub in &ctx.alive_fids {
                 if sub == suz {
                     continue;
                 }
                 // 保護国候補は同盟未加盟・既存保護関係なし（多段保護禁止）・クールダウンなし
-                if alliance_of.contains_key(&sub)
-                    || suzerain_of.contains_key(&sub)
-                    || subjects_of.contains_key(&sub)
-                    || protectorate_cooldown_fids.contains(&sub)
-                    || prot_released_this_step.contains(&sub)
+                if ctx.alliance_of.contains_key(&sub)
+                    || ctx.suzerain_of.contains_key(&sub)
+                    || ctx.subjects_of.contains_key(&sub)
+                    || ctx.protectorate_cooldown_fids.contains(&sub)
+                    || ctx.prot_released_this_step.contains(&sub)
                 {
                     continue;
                 }
                 // 宗主国または宗主国の同盟国と交戦中でないこと
-                if active_wars.contains(&war_pair(suz, sub)) {
+                if ctx.active_wars.contains(&war_pair(suz, sub)) {
                     continue;
                 }
                 if let Some(members) = suz_ally_members {
                     if members
                         .iter()
-                        .any(|&m| active_wars.contains(&war_pair(m, sub)))
+                        .any(|&m| ctx.active_wars.contains(&war_pair(m, sub)))
                     {
                         continue;
                     }
                 }
 
-                let sub_terr = territory_of(sub).max(1) as f64;
+                let sub_terr = ctx.territory_of(summary, sub).max(1) as f64;
                 let power_ratio = suz_bloc / sub_terr;
                 if power_ratio < 1.3 {
                     // 保護する側が十分に大きくない場合は成立しない
@@ -2568,20 +2781,20 @@ pub(crate) async fn run_dynamic_diplomacy_step(
 
                 let mut score = if power_ratio >= 1.8 { 3.0 } else { 1.5 };
 
-                if is_adjacent(suz, sub) {
+                if ctx.is_adjacent(summary, suz, sub) {
                     score += 2.0;
                 }
-                if is_core_threatened(sub, &active_wars)
-                    || enemies_by_fid.get(&sub).is_some_and(|e| !e.is_empty())
+                if is_core_threatened(summary, sub, &ctx.active_wars)
+                    || ctx.enemies_by_fid.get(&sub).is_some_and(|e| !e.is_empty())
                 {
                     score += 2.5;
                 }
-                if sub_terr < avg_territory {
+                if sub_terr < ctx.avg_territory {
                     score += 1.5;
                 }
                 // 共通の敵がいれば保護要請・受諾の動機が強い
                 if let (Some(esuz), Some(esub)) =
-                    (enemies_by_fid.get(&suz), enemies_by_fid.get(&sub))
+                    (ctx.enemies_by_fid.get(&suz), ctx.enemies_by_fid.get(&sub))
                 {
                     if !esuz.is_disjoint(esub) {
                         score += 3.0;
@@ -2614,8 +2827,8 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
             let pick_pool = form_candidates.len().min(4);
             let (suz, sub, _) = form_candidates[rng.gen_range(pick_pool)];
-            let suz_name = faction_names.get(&suz).cloned().unwrap_or_default();
-            let sub_name = faction_names.get(&sub).cloned().unwrap_or_default();
+            let suz_name = ctx.faction_names.get(&suz).cloned().unwrap_or_default();
+            let sub_name = ctx.faction_names.get(&sub).cloned().unwrap_or_default();
 
             let res = sqlx::query(
                 "INSERT OR IGNORE INTO protectorates
@@ -2625,7 +2838,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
             .bind(season_id)
             .bind(suz)
             .bind(sub)
-            .bind(&now)
+            .bind(&ctx.now)
             .execute(&mut **tx)
             .await?;
 
@@ -2663,12 +2876,12 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
                     &mut **tx,
                     season_id,
-                    ev_tick,
+                    ctx.ev_tick,
                     "protectorate_formed",
                     Some(suz),
                     Some(sub),
                     &formed_payload,
-                    &now,
+                    &ctx.now,
                 )
                 .await?;
                 sqlx::query(
@@ -2679,7 +2892,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 .bind(suz)
                 .bind(sub)
                 .bind(format!("{} が宗主国「{}」の保護国となった", sub_name, suz_name))
-                .bind(&now)
+                .bind(&ctx.now)
                 .execute(&mut **tx)
                 .await?;
 
@@ -2688,5 +2901,6 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         }
     }
 
-    Ok(effects)
+    Ok(())
 }
+
