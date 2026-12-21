@@ -1404,6 +1404,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "wars_declared": 0,
                 "ally_joins": 1,
                 "ceasefires": 1,
+                "ceasefires_rejected": 0,
                 "alliances_formed": 1,
                 "alliances_joined": 0,
                 "alliances_left": 0,
@@ -1462,6 +1463,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                                 "wars_declared": 1,
                                 "ally_joins": 1,
                                 "ceasefires_scheduled": 0,
+                                "ceasefires_rejected": 1,
+                                "campaign_ceasefires_scheduled": 1,
                                 "alliances_formed": 1,
                                 "alliances_joined": 2,
                                 "alliances_left": 1,
@@ -1496,6 +1499,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         self.assertEqual(stats["tactical_actions"], 8)
         self.assertEqual(stats["wars_declared"], 2)
         self.assertEqual(stats["ally_joins"], 2)
+        self.assertEqual(stats["ceasefires"], 2)
+        self.assertEqual(stats["ceasefires_rejected"], 2)
         self.assertEqual(stats["alliances_formed"], 2)
         self.assertEqual(stats["alliances_joined"], 4)
         self.assertEqual(stats["alliances_left"], 2)

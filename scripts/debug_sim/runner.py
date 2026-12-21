@@ -241,6 +241,7 @@ def advance_ticks(
     stats.setdefault("wars_declared", 0)
     stats.setdefault("ally_joins", 0)
     stats.setdefault("ceasefires", 0)
+    stats.setdefault("ceasefires_rejected", 0)
     stats.setdefault("alliances_formed", 0)
     stats.setdefault("alliances_joined", 0)
     stats.setdefault("alliances_left", 0)
@@ -384,7 +385,10 @@ def advance_ticks(
                 tact = int(rep.get("tactical_actions", 0))
                 w_dec = int(strat.get("wars_declared", 0))
                 a_join = int(strat.get("ally_joins", 0))
-                cf_cnt = int(strat.get("ceasefires_scheduled", 0))
+                cf_cnt = int(strat.get("ceasefires_scheduled", 0)) + int(
+                    strat.get("campaign_ceasefires_scheduled", 0)
+                )
+                cf_rej_cnt = int(strat.get("ceasefires_rejected", 0))
                 al_cnt = int(strat.get("alliances_formed", 0))
                 al_join_cnt = int(strat.get("alliances_joined", 0))
                 al_leave_cnt = int(strat.get("alliances_left", 0))
@@ -397,6 +401,7 @@ def advance_ticks(
                 stats["wars_declared"] += w_dec
                 stats["ally_joins"] += a_join
                 stats["ceasefires"] += cf_cnt
+                stats["ceasefires_rejected"] += cf_rej_cnt
                 stats["alliances_formed"] += al_cnt
                 stats["alliances_joined"] += al_join_cnt
                 stats["alliances_left"] += al_leave_cnt
@@ -410,6 +415,7 @@ def advance_ticks(
                     or w_dec > 0
                     or a_join > 0
                     or cf_cnt > 0
+                    or cf_rej_cnt > 0
                     or al_cnt > 0
                     or al_join_cnt > 0
                     or al_leave_cnt > 0
@@ -421,7 +427,7 @@ def advance_ticks(
                 ):
                     print(
                         f"  [Bot] tick={cur_tick}: 戦術={tact}, 宣戦={w_dec}, "
-                        f"参戦={a_join}, 停戦={cf_cnt}, 同盟結成={al_cnt}, "
+                        f"参戦={a_join}, 停戦={cf_cnt}, 停戦拒否={cf_rej_cnt}, 同盟結成={al_cnt}, "
                         f"同盟参加={al_join_cnt}, 同盟離反={al_leave_cnt}, "
                         f"盟主委譲={al_trans_cnt}, 同盟除名={al_kick_cnt}, "
                         f"保護国={pr_form_cnt}, 保護解除={pr_rel_cnt}, 独立戦={pr_rev_cnt} ({rep.get('elapsed_ms', 0)}ms)"
@@ -541,6 +547,8 @@ def advance_ticks(
                 extras.append(f"途中参戦={stats['ally_joins']}")
             if ceasefire_prob > 0.0 or (bot_enabled and bot_mode == "full"):
                 extras.append(f"停戦={stats['ceasefires']}")
+                if bot_enabled and bot_mode == "full":
+                    extras.append(f"停戦拒否={stats['ceasefires_rejected']}")
             if alliance_prob > 0.0 or (bot_enabled and bot_mode == "full"):
                 extras.append(f"新規同盟={stats['alliances_formed']}")
             if bot_enabled and bot_mode == "full":
@@ -751,6 +759,7 @@ def run_simulation(
                     f"分離独立={event_stats.get('secessions', 0)} / "
                     f"途中参戦={event_stats.get('ally_joins', 0)} / "
                     f"停戦={event_stats.get('ceasefires', 0)} / "
+                    f"停戦拒否={event_stats.get('ceasefires_rejected', 0)} / "
                     f"新規同盟={event_stats.get('alliances_formed', 0)} / "
                     f"同盟参加={event_stats.get('alliances_joined', 0)} / "
                     f"同盟離反={event_stats.get('alliances_left', 0)} / "
@@ -1006,6 +1015,7 @@ def run_simulation(
                     f"分離独立={event_stats.get('secessions', 0)} / "
                     f"途中参戦={event_stats.get('ally_joins', 0)} / "
                     f"停戦={event_stats.get('ceasefires', 0)} / "
+                    f"停戦拒否={event_stats.get('ceasefires_rejected', 0)} / "
                     f"新規同盟={event_stats.get('alliances_formed', 0)} / "
                     f"同盟参加={event_stats.get('alliances_joined', 0)} / "
                     f"同盟離反={event_stats.get('alliances_left', 0)} / "

@@ -277,6 +277,9 @@ pub async fn run_step_checked(
     let war_or_ceasefire_changed = strategy_report.wars_declared > 0
         || strategy_report.ally_joins > 0
         || strategy_report.ceasefires_scheduled > 0
+        || strategy_report.ceasefires_proposed > 0
+        || strategy_report.ceasefires_rejected > 0
+        || strategy_report.campaign_ceasefires_scheduled > 0
         || strategy_report.alliances_formed > 0
         || strategy_report.alliances_joined > 0
         || strategy_report.protectorate_revolts > 0;
@@ -1311,19 +1314,22 @@ mod tests {
         sqlx::query("INSERT INTO diplomacy_truces(season_id, faction_a, faction_b, remaining_ticks, started_at) VALUES (?, 2, 4, 20, '2026')")
             .bind(season_id).execute(&state.pool).await.unwrap();
         // A(1) が B(3) に宣戦布告 -> B(3)・C(4) が防衛側、X(2) は未参戦
-        {
+        let (war_id_1, war_id_2) = {
             let mut db = state.pool.acquire().await.unwrap();
-            crate::db::wars::declare(&mut db, season_id, 1, 3, "2026").await.unwrap();
+            let w1 = crate::db::wars::declare(&mut db, season_id, 1, 3, "2026").await.unwrap();
             // D(5) と C(4) の交戦を作成
-            crate::db::wars::declare(&mut db, season_id, 5, 4, "2026").await.unwrap();
-        }
+            let w2 = crate::db::wars::declare(&mut db, season_id, 5, 4, "2026").await.unwrap();
+            (w1, w2)
+        };
 
-        // A(1)-B(3), A(1)-C(4), B(3)-D(5), D(5)-C(4) をあらかじめ停戦予約済みにしておけば、
-        // 停戦候補は X(2) の新規交戦先だけになる
+        // A(1)-B(3), A(1)-C(4), B(3)-D(5), D(5)-C(4) および war_id_2 をあらかじめ停戦予約済みにしておけば、
+        // 停戦候補は X(2) の新規交戦先（war_id_1 の同盟戦）だけになる
         for (fa, fb) in [(1i64, 3i64), (1, 4), (3, 5), (4, 5)] {
             sqlx::query("INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick) VALUES (?, 0, ?, ?, 999)")
                 .bind(season_id).bind(fa).bind(fb).execute(&state.pool).await.unwrap();
         }
+        sqlx::query("INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick) VALUES (?, ?, 5, 3, 999)")
+            .bind(season_id).bind(war_id_2).execute(&state.pool).await.unwrap();
 
         update_config(
             &state,
@@ -1361,23 +1367,33 @@ mod tests {
         .unwrap();
         assert_eq!(x_wars, vec![(2, 3)]);
 
-        // X(2)-C(4) には停戦が予約されず、予約されるなら X(2)-B(3) のみ
+        // X(2)-C(4) には個別停戦も一括停戦も予約されず、X(2)-B(3) を含む war_id_1 の一括停戦のみ予約される
         let xc_sched: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM ceasefire_schedules WHERE season_id = ? AND war_id = 0 AND sender IN (2, 4) AND recipient IN (2, 4)",
+            "SELECT COUNT(*) FROM ceasefire_schedules WHERE season_id = ? AND sender IN (2, 4) AND recipient IN (2, 4)",
         )
         .bind(season_id)
         .fetch_one(&state.pool)
         .await
         .unwrap();
         assert_eq!(xc_sched, 0, "不可侵待ちの X-C に停戦予約してはならない");
-        let xb_sched: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM ceasefire_schedules WHERE season_id = ? AND war_id = 0 AND sender IN (2, 3) AND recipient IN (2, 3)",
+        let x_indiv_sched: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM ceasefire_schedules WHERE season_id = ? AND war_id = 0 AND (sender = 2 OR recipient = 2)",
         )
         .bind(season_id)
         .fetch_one(&state.pool)
         .await
         .unwrap();
-        assert_eq!(xb_sched, 1);
+        assert_eq!(x_indiv_sched, 0, "同盟戦の交戦ペアに個別停戦を予約してはならない");
+        let w1_sched: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM ceasefire_schedules WHERE season_id = ? AND war_id = ?",
+        )
+        .bind(season_id)
+        .bind(war_id_1)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(w1_sched, 1);
+        assert_eq!(rep.strategy.campaign_ceasefires_scheduled, 1);
     }
 
     #[tokio::test]
@@ -2201,5 +2217,131 @@ mod tests {
         )
         .bind(season_id).fetch_one(&state.pool).await.unwrap();
         assert!(payload_json.contains("\"reason\":\"kick\""), "payload={payload_json}");
+    }
+
+    #[tokio::test]
+    async fn debug_bot_ceasefire_proposal_can_be_rejected_by_dominant_aggressor() {
+        let pool = db::init_memory_db().await.unwrap();
+        let mut cfg = Config::from_env();
+        cfg.dev_mode = true;
+        cfg.static_dir = PathBuf::new();
+
+        // 100x100: 勢力1 (8000マス・Aggressive), 勢力2 (2000マス・Defensive)
+        let w = 100usize;
+        let h = 100usize;
+        let mut board = Board::from_terrain(w, h, &vec![1u8; w * h]);
+        for y in 0..h {
+            for x in 0..w {
+                let fid: u16 = if y < 80 { 1 } else { 2 };
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = fid;
+                c.color_id = fid as u8;
+            }
+        }
+        board.cells[10 * w + 10].set_core(true);
+        board.cells[90 * w + 10].set_core(true);
+
+        let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+        let season_id = state.current_season_id();
+        for (fid, name) in [(1i64, "覇権A"), (2i64, "小国B")] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, '2026')",
+            )
+            .bind(fid).bind(season_id).bind(name).bind(fid).bind(fid)
+            .execute(&state.pool).await.unwrap();
+        }
+        let mut db = state.pool.acquire().await.unwrap();
+        crate::db::wars::declare(&mut db, season_id, 1, 2, "2026").await.unwrap();
+        drop(db);
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 811,
+                war_declare_prob: 0.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 1.0,
+                alliance_prob: 0.0,
+                alliance_join_prob: 0.0,
+                alliance_leave_prob: 0.0,
+                alliance_manage_prob: 0.0,
+                protectorate_prob: 0.0,
+                protectorate_release_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 0,
+                ..Default::default()
+            },
+        );
+        {
+            let mut rt = state.debug_bot.lock();
+            rt.personalities.insert(1, profile::BotPersonality::Aggressive);
+            rt.personalities.insert(2, profile::BotPersonality::Defensive);
+        }
+
+        let rep = run_step(&state).await.expect("reject step should succeed");
+        assert_eq!(rep.strategy.ceasefires_proposed, 1);
+        assert_eq!(rep.strategy.ceasefires_rejected, 1);
+        assert_eq!(rep.strategy.ceasefires_scheduled, 0);
+
+        let prop_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ceasefire_proposals WHERE season_id = ?")
+            .bind(season_id).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(prop_cnt, 0);
+        let sched_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ceasefire_schedules WHERE season_id = ?")
+            .bind(season_id).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(sched_cnt, 0);
+    }
+
+    #[tokio::test]
+    async fn debug_bot_campaign_joint_ceasefire_schedules_for_strained_alliance_war() {
+        let state = setup_n_faction_state(4).await;
+        let season_id = state.current_season_id();
+        sqlx::query("INSERT INTO alliances(id, season_id, name, color_id) VALUES (1, ?, '東同盟', 100), (2, ?, '西同盟', 101)")
+            .bind(season_id).bind(season_id).execute(&state.pool).await.unwrap();
+        for (aid, fid, des) in [(1i64, 1i64, 1i64), (1, 2, 0), (2, 3, 1), (2, 4, 0)] {
+            sqlx::query("INSERT INTO alliance_members(season_id, alliance_id, faction_id, designated) VALUES (?, ?, ?, ?)")
+                .bind(season_id).bind(aid).bind(fid).bind(des).execute(&state.pool).await.unwrap();
+        }
+        let mut db = state.pool.acquire().await.unwrap();
+        let war_id = crate::db::wars::declare(&mut db, season_id, 1, 3, "2026").await.unwrap();
+        drop(db);
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 812,
+                war_declare_prob: 0.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 1.0,
+                alliance_prob: 0.0,
+                alliance_join_prob: 0.0,
+                alliance_leave_prob: 0.0,
+                alliance_manage_prob: 0.0,
+                protectorate_prob: 0.0,
+                protectorate_release_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 0,
+                ..Default::default()
+            },
+        );
+        {
+            let mut rt = state.debug_bot.lock();
+            for fid in 1..=4i64 {
+                rt.personalities.insert(fid, profile::BotPersonality::Defensive);
+            }
+        }
+
+        let rep = run_step(&state).await.expect("joint ceasefire step should succeed");
+        assert_eq!(rep.strategy.ceasefires_proposed, 1);
+        assert_eq!(rep.strategy.campaign_ceasefires_scheduled, 1);
+        assert_eq!(rep.strategy.ceasefires_scheduled, 0);
+
+        let sched_wars: Vec<i64> = sqlx::query_scalar(
+            "SELECT war_id FROM ceasefire_schedules WHERE season_id = ?",
+        )
+        .bind(season_id).fetch_all(&state.pool).await.unwrap();
+        assert_eq!(sched_wars, vec![war_id]);
     }
 }

@@ -169,6 +169,9 @@ pub struct StrategyStepReport {
     pub wars_declared: usize,
     pub ally_joins: usize,
     pub ceasefires_scheduled: usize,
+    pub ceasefires_proposed: usize,
+    pub ceasefires_rejected: usize,
+    pub campaign_ceasefires_scheduled: usize,
     pub alliances_formed: usize,
     pub alliances_joined: usize,
     pub alliances_left: usize,
@@ -860,14 +863,12 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         }
     }
 
-    // 3. 停戦スケジュール登録（多正面戦・中核危機・戦力差・性格による状況判断）
+    // 3. 停戦提案・受諾拒否・一括停戦判断（多正面戦・中核危機・戦力差・性格による状況判断）
+    let rules = state.current_game_rules();
     if config.ceasefire_prob > 0.0
         && !active_wars.is_empty()
         && rng.next_f64() < config.ceasefire_prob
     {
-        let mut war_list: Vec<(i64, i64)> = active_wars.iter().copied().collect();
-        war_list.sort_unstable();
-
         let desire_for_peace = |fid: i64, opp: i64| -> f64 {
             let p = personalities
                 .get(&fid)
@@ -907,46 +908,424 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         };
 
         let scheduled_rows = sqlx::query(
-            "SELECT sender, recipient FROM ceasefire_schedules
-             WHERE season_id = ? AND war_id = 0",
+            "SELECT war_id, sender, recipient FROM ceasefire_schedules WHERE season_id = ?",
         )
         .bind(season_id)
         .fetch_all(&mut *tx)
         .await?;
-        let mut scheduled_ceasefires: HashSet<(i64, i64)> =
-            HashSet::with_capacity(scheduled_rows.len());
+        let mut scheduled_ceasefires: HashSet<(i64, i64)> = HashSet::new();
+        let mut scheduled_war_ids: HashSet<i64> = HashSet::new();
         for r in scheduled_rows {
-            scheduled_ceasefires.insert(war_pair(r.get("sender"), r.get("recipient")));
+            let wid: i64 = r.get("war_id");
+            if wid > 0 {
+                scheduled_war_ids.insert(wid);
+            } else {
+                scheduled_ceasefires.insert(war_pair(r.get("sender"), r.get("recipient")));
+            }
         }
 
-        let mut cf_candidates: Vec<(i64, i64, f64)> = Vec::new();
-        for (fa, fb) in war_list {
-            if scheduled_ceasefires.contains(&war_pair(fa, fb)) {
+        // 同盟戦（war_joint）を抽出し、個別停戦の対象から外しつつ陣営代表・メンバーを把握する
+        let joint_rows: Vec<(i64, i64, i64, i64, i64)> = sqlx::query_as(
+            "SELECT j.war_id, j.faction_a, j.faction_b, j.rep_a, j.rep_b
+             FROM war_joint j
+             JOIN campaigns c ON c.id = j.war_id AND c.season_id = ?
+             ORDER BY j.war_id ASC, j.faction_a ASC, j.faction_b ASC",
+        )
+        .bind(season_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut joint_pairs: HashSet<(i64, i64)> = HashSet::new();
+        let mut joint_wars: BTreeMap<i64, (i64, i64, BTreeSet<i64>, BTreeSet<i64>)> =
+            BTreeMap::new();
+        for (wid, fa, fb, rep_a, rep_b) in joint_rows {
+            joint_pairs.insert(war_pair(fa, fb));
+            let base_a = rep_a.min(rep_b);
+            let base_b = rep_a.max(rep_b);
+            let entry = joint_wars
+                .entry(wid)
+                .or_insert_with(|| (base_a, base_b, BTreeSet::new(), BTreeSet::new()));
+            if rep_a == entry.0 {
+                entry.2.insert(fa);
+                entry.3.insert(fb);
+            } else {
+                entry.2.insert(fb);
+                entry.3.insert(fa);
+            }
+        }
+
+        // 3A. 個別停戦（既存の有効提案を応答処理した上で、新規提案→即時応答評価を行う）
+        let mut pending_individual: HashSet<(i64, i64)> = HashSet::new();
+        let mut handled_individual: HashSet<(i64, i64)> = HashSet::new();
+        let prop_rows: Vec<(i64, i64, i64, i64)> = sqlx::query_as(
+            "SELECT id, from_faction_id, to_faction_id, effective_tick
+             FROM ceasefire_proposals
+             WHERE season_id = ? AND expires_tick > ?
+             ORDER BY id ASC",
+        )
+        .bind(season_id)
+        .bind(cur_tick)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (prop_id, from_fid, to_fid, effective_tick) in prop_rows {
+            let pair = war_pair(from_fid, to_fid);
+            if !active_wars.contains(&pair)
+                || joint_pairs.contains(&pair)
+                || scheduled_ceasefires.contains(&pair)
+            {
                 continue;
             }
-            let score = desire_for_peace(fa, fb) + desire_for_peace(fb, fa);
-            if score > 0.0 {
+            let recv_desire = desire_for_peace(to_fid, from_fid);
+            let from_name = faction_names.get(&from_fid).cloned().unwrap_or_default();
+            let to_name = faction_names.get(&to_fid).cloned().unwrap_or_default();
+            if recv_desire >= 0.5 {
+                let del = sqlx::query("DELETE FROM ceasefire_proposals WHERE id = ?")
+                    .bind(prop_id)
+                    .execute(&mut *tx)
+                    .await?;
+                if del.rows_affected() > 0 {
+                    let res = sqlx::query(
+                        "INSERT OR IGNORE INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick)
+                         VALUES (?, 0, ?, ?, ?)",
+                    )
+                    .bind(season_id)
+                    .bind(from_fid)
+                    .bind(to_fid)
+                    .bind(effective_tick)
+                    .execute(&mut *tx)
+                    .await?;
+                    if res.rows_affected() > 0 {
+                        sqlx::query(
+                            "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                             VALUES (?, 0, 0, 'システム', ?, ?, 'diplomacy', ?, 0, ?)",
+                        )
+                        .bind(season_id)
+                        .bind(to_fid)
+                        .bind(from_fid)
+                        .bind(format!("{} が {} からの停戦提案を受諾した", to_name, from_name))
+                        .bind(&now)
+                        .execute(&mut *tx)
+                        .await?;
+                        scheduled_ceasefires.insert(pair);
+                        handled_individual.insert(pair);
+                        report.ceasefires_scheduled += 1;
+                    }
+                }
+            } else if recv_desire <= -0.5 {
+                let del = sqlx::query("DELETE FROM ceasefire_proposals WHERE id = ?")
+                    .bind(prop_id)
+                    .execute(&mut *tx)
+                    .await?;
+                if del.rows_affected() > 0 {
+                    sqlx::query(
+                        "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                         VALUES (?, 0, 0, 'システム', ?, ?, 'diplomacy', ?, 0, ?)",
+                    )
+                    .bind(season_id)
+                    .bind(to_fid)
+                    .bind(from_fid)
+                    .bind(format!("{} が {} からの停戦提案を拒否した", to_name, from_name))
+                    .bind(&now)
+                    .execute(&mut *tx)
+                    .await?;
+                    handled_individual.insert(pair);
+                    report.ceasefires_rejected += 1;
+                }
+            } else {
+                pending_individual.insert(pair);
+            }
+        }
+
+        let mut war_list: Vec<(i64, i64)> = active_wars.iter().copied().collect();
+        war_list.sort_unstable();
+        let mut cf_candidates: Vec<(i64, i64, f64)> = Vec::new();
+        for (fa, fb) in war_list {
+            let pair = war_pair(fa, fb);
+            if joint_pairs.contains(&pair)
+                || scheduled_ceasefires.contains(&pair)
+                || pending_individual.contains(&pair)
+                || handled_individual.contains(&pair)
+            {
+                continue;
+            }
+            let da = desire_for_peace(fa, fb);
+            let db = desire_for_peace(fb, fa);
+            let (sender, opp, sender_desire) = if da >= db {
+                (fa, fb, da)
+            } else {
+                (fb, fa, db)
+            };
+            if sender_desire > 0.5 {
                 let jitter = rng.next_f64() * 0.6;
-                cf_candidates.push((fa, fb, score + jitter));
+                cf_candidates.push((sender, opp, sender_desire + jitter));
             }
         }
         cf_candidates
             .sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
 
-        for (fa, fb, _) in cf_candidates.into_iter().take(3) {
-            let delay = i64::from(state.current_game_rules().ceasefire_grace_ticks.max(1));
-            let res = sqlx::query(
-                "INSERT OR IGNORE INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick)
-                 VALUES (?, 0, ?, ?, ?)",
+        for (sender, opp, _) in cf_candidates.into_iter().take(3) {
+            let crate::db::ceasefires::ProposalWindow::Open { expiry, effective } =
+                crate::db::ceasefires::deadlines(tx, season_id, 0, sender, opp, rules).await?
+            else {
+                continue;
+            };
+            let ins = sqlx::query(
+                "INSERT OR IGNORE INTO ceasefire_proposals
+                 (season_id, from_faction_id, to_faction_id, proposed_by, created_at, expires_tick, effective_tick)
+                 VALUES (?, ?, ?, 0, ?, ?, ?)",
             )
             .bind(season_id)
-            .bind(fa)
-            .bind(fb)
-            .bind(cur_tick + delay)
+            .bind(sender)
+            .bind(opp)
+            .bind(&now)
+            .bind(expiry)
+            .bind(effective)
             .execute(&mut *tx)
             .await?;
-            if res.rows_affected() > 0 {
-                report.ceasefires_scheduled += 1;
+            if ins.rows_affected() > 0 {
+                let prop_id = ins.last_insert_rowid();
+                report.ceasefires_proposed += 1;
+                let sender_name = faction_names.get(&sender).cloned().unwrap_or_default();
+                let opp_name = faction_names.get(&opp).cloned().unwrap_or_default();
+                let recv_desire = desire_for_peace(opp, sender);
+                if recv_desire >= 0.5 {
+                    sqlx::query("DELETE FROM ceasefire_proposals WHERE id = ?")
+                        .bind(prop_id)
+                        .execute(&mut *tx)
+                        .await?;
+                    let res = sqlx::query(
+                        "INSERT OR IGNORE INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick)
+                         VALUES (?, 0, ?, ?, ?)",
+                    )
+                    .bind(season_id)
+                    .bind(sender)
+                    .bind(opp)
+                    .bind(effective)
+                    .execute(&mut *tx)
+                    .await?;
+                    if res.rows_affected() > 0 {
+                        sqlx::query(
+                            "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                             VALUES (?, 0, 0, 'システム', ?, ?, 'diplomacy', ?, 0, ?)",
+                        )
+                        .bind(season_id)
+                        .bind(opp)
+                        .bind(sender)
+                        .bind(format!("{} が {} との停戦を受諾した", opp_name, sender_name))
+                        .bind(&now)
+                        .execute(&mut *tx)
+                        .await?;
+                        scheduled_ceasefires.insert(war_pair(sender, opp));
+                        report.ceasefires_scheduled += 1;
+                    }
+                } else if recv_desire <= -0.5 {
+                    sqlx::query("DELETE FROM ceasefire_proposals WHERE id = ?")
+                        .bind(prop_id)
+                        .execute(&mut *tx)
+                        .await?;
+                    sqlx::query(
+                        "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                         VALUES (?, 0, 0, 'システム', ?, ?, 'diplomacy', ?, 0, ?)",
+                    )
+                    .bind(season_id)
+                    .bind(opp)
+                    .bind(sender)
+                    .bind(format!("{} が {} からの停戦提案を拒否した", opp_name, sender_name))
+                    .bind(&now)
+                    .execute(&mut *tx)
+                    .await?;
+                    report.ceasefires_rejected += 1;
+                }
+                break;
+            }
+        }
+
+        // 3B. 一括停戦（war_joint / war_offers）
+        let camp_avg_desire = |camp: &BTreeSet<i64>, opp_rep: i64| -> f64 {
+            if camp.is_empty() {
+                return 0.0;
+            }
+            let sum: f64 = camp.iter().map(|&f| desire_for_peace(f, opp_rep)).sum();
+            sum / (camp.len() as f64)
+        };
+
+        let mut pending_war_ids: HashSet<i64> = HashSet::new();
+        let mut handled_war_ids: HashSet<i64> = HashSet::new();
+        let offer_rows: Vec<(i64, i64, i64, i64, i64)> = sqlx::query_as(
+            "SELECT o.id, o.war_id, o.sender, o.recipient, o.effective_tick
+             FROM war_offers o
+             JOIN campaigns c ON c.id = o.war_id AND c.season_id = ?
+             WHERE o.expires_tick > ?
+             ORDER BY o.id ASC",
+        )
+        .bind(season_id)
+        .bind(cur_tick)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (offer_id, wid, sender_rep, recv_rep, effective_tick) in offer_rows {
+            if scheduled_war_ids.contains(&wid) {
+                continue;
+            }
+            let Some((rep_a, rep_b, camp_a, camp_b)) = joint_wars.get(&wid) else {
+                continue;
+            };
+            let (recv_avg, s_rep) = if recv_rep == *rep_a {
+                (camp_avg_desire(camp_a, *rep_b), *rep_b)
+            } else {
+                (camp_avg_desire(camp_b, *rep_a), *rep_a)
+            };
+            let sender_name = faction_names.get(&sender_rep).cloned().unwrap_or_default();
+            let recv_name = faction_names.get(&recv_rep).cloned().unwrap_or_default();
+            if recv_avg >= 0.5 {
+                sqlx::query("DELETE FROM war_offers WHERE war_id = ?")
+                    .bind(wid)
+                    .execute(&mut *tx)
+                    .await?;
+                let res = sqlx::query(
+                    "INSERT OR IGNORE INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick)
+                     VALUES (?, ?, ?, ?, ?)",
+                )
+                .bind(season_id)
+                .bind(wid)
+                .bind(s_rep)
+                .bind(recv_rep)
+                .bind(effective_tick)
+                .execute(&mut *tx)
+                .await?;
+                if res.rows_affected() > 0 {
+                    sqlx::query(
+                        "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                         VALUES (?, 0, 0, 'システム', ?, ?, 'diplomacy', ?, 0, ?)",
+                    )
+                    .bind(season_id)
+                    .bind(recv_rep)
+                    .bind(s_rep)
+                    .bind(format!("{} 陣営が {} 陣営の一括停戦提案を受諾した", recv_name, sender_name))
+                    .bind(&now)
+                    .execute(&mut *tx)
+                    .await?;
+                    scheduled_war_ids.insert(wid);
+                    handled_war_ids.insert(wid);
+                    report.campaign_ceasefires_scheduled += 1;
+                }
+            } else if recv_avg <= -0.5 {
+                let del = sqlx::query("DELETE FROM war_offers WHERE id = ?")
+                    .bind(offer_id)
+                    .execute(&mut *tx)
+                    .await?;
+                if del.rows_affected() > 0 {
+                    sqlx::query(
+                        "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                         VALUES (?, 0, 0, 'システム', ?, ?, 'diplomacy', ?, 0, ?)",
+                    )
+                    .bind(season_id)
+                    .bind(recv_rep)
+                    .bind(s_rep)
+                    .bind(format!("{} 陣営が {} 陣営の一括停戦提案を拒否した", recv_name, sender_name))
+                    .bind(&now)
+                    .execute(&mut *tx)
+                    .await?;
+                    handled_war_ids.insert(wid);
+                    report.ceasefires_rejected += 1;
+                }
+            } else {
+                pending_war_ids.insert(wid);
+            }
+        }
+
+        let mut joint_candidates: Vec<(i64, i64, i64, f64, f64)> = Vec::new();
+        for (&wid, (rep_a, rep_b, camp_a, camp_b)) in &joint_wars {
+            if scheduled_war_ids.contains(&wid)
+                || pending_war_ids.contains(&wid)
+                || handled_war_ids.contains(&wid)
+            {
+                continue;
+            }
+            let avg_a = camp_avg_desire(camp_a, *rep_b);
+            let avg_b = camp_avg_desire(camp_b, *rep_a);
+            let (s_rep, r_rep, s_avg, r_avg) = if avg_a >= avg_b {
+                (*rep_a, *rep_b, avg_a, avg_b)
+            } else {
+                (*rep_b, *rep_a, avg_b, avg_a)
+            };
+            if s_avg > 0.5 {
+                let jitter = rng.next_f64() * 0.6;
+                joint_candidates.push((wid, s_rep, r_rep, s_avg + jitter, r_avg));
+            }
+        }
+        joint_candidates
+            .sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
+
+        for (wid, s_rep, r_rep, _, r_avg) in joint_candidates.into_iter().take(3) {
+            let crate::db::ceasefires::ProposalWindow::Open { expiry, effective } =
+                crate::db::ceasefires::deadlines(tx, season_id, wid, s_rep, r_rep, rules).await?
+            else {
+                continue;
+            };
+            let ins = sqlx::query(
+                "INSERT OR IGNORE INTO war_offers(war_id, sender, recipient, expires_tick, effective_tick)
+                 VALUES (?, ?, ?, ?, ?)",
+            )
+            .bind(wid)
+            .bind(s_rep)
+            .bind(r_rep)
+            .bind(expiry)
+            .bind(effective)
+            .execute(&mut *tx)
+            .await?;
+            if ins.rows_affected() > 0 {
+                let offer_id = ins.last_insert_rowid();
+                report.ceasefires_proposed += 1;
+                let s_name = faction_names.get(&s_rep).cloned().unwrap_or_default();
+                let r_name = faction_names.get(&r_rep).cloned().unwrap_or_default();
+                if r_avg >= 0.5 {
+                    sqlx::query("DELETE FROM war_offers WHERE war_id = ?")
+                        .bind(wid)
+                        .execute(&mut *tx)
+                        .await?;
+                    let res = sqlx::query(
+                        "INSERT OR IGNORE INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick)
+                         VALUES (?, ?, ?, ?, ?)",
+                    )
+                    .bind(season_id)
+                    .bind(wid)
+                    .bind(s_rep)
+                    .bind(r_rep)
+                    .bind(effective)
+                    .execute(&mut *tx)
+                    .await?;
+                    if res.rows_affected() > 0 {
+                        sqlx::query(
+                            "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                             VALUES (?, 0, 0, 'システム', ?, ?, 'diplomacy', ?, 0, ?)",
+                        )
+                        .bind(season_id)
+                        .bind(r_rep)
+                        .bind(s_rep)
+                        .bind(format!("{} 陣営が {} 陣営との一括停戦を受諾した", r_name, s_name))
+                        .bind(&now)
+                        .execute(&mut *tx)
+                        .await?;
+                        scheduled_war_ids.insert(wid);
+                        report.campaign_ceasefires_scheduled += 1;
+                    }
+                } else if r_avg <= -0.5 {
+                    sqlx::query("DELETE FROM war_offers WHERE id = ?")
+                        .bind(offer_id)
+                        .execute(&mut *tx)
+                        .await?;
+                    sqlx::query(
+                        "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                         VALUES (?, 0, 0, 'システム', ?, ?, 'diplomacy', ?, 0, ?)",
+                    )
+                    .bind(season_id)
+                    .bind(r_rep)
+                    .bind(s_rep)
+                    .bind(format!("{} 陣営が {} 陣営の一括停戦提案を拒否した", r_name, s_name))
+                    .bind(&now)
+                    .execute(&mut *tx)
+                    .await?;
+                    report.ceasefires_rejected += 1;
+                }
                 break;
             }
         }
@@ -961,7 +1340,6 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         })
     };
 
-    let rules = state.current_game_rules();
     let ev_tick = i64::from(state.current_tick_number());
     let mut left_this_step: HashSet<i64> = HashSet::new();
 
