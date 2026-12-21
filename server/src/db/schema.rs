@@ -587,6 +587,23 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
             "DBバージョン {version} は対応上限 {SCHEMA_VERSION} を超えています"
         )));
     }
+    migrate_schema_v1_to_v17(conn, version).await?;
+    migrate_schema_v18_to_v30(conn, version).await?;
+    if version < 31 {
+        migrate_schema_v31(conn).await?;
+    }
+    if version < SCHEMA_VERSION {
+        sqlx::query(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
+            .execute(conn)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn migrate_schema_v1_to_v17(
+    conn: &mut SqliteConnection,
+    version: i64,
+) -> Result<(), sqlx::Error> {
     if version == 0 {
         // 移行前の加入Tickは不明のため NULL（待機済み）を維持する。
         // 全加入経路で同じ基準を使い、毎Tickの更新は1行に限定する。
@@ -848,6 +865,13 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
             sqlx::query(sql).execute(&mut *conn).await?;
         }
     }
+    Ok(())
+}
+
+async fn migrate_schema_v18_to_v30(
+    conn: &mut SqliteConnection,
+    version: i64,
+) -> Result<(), sqlx::Error> {
     if version < 18 {
         let has_col: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('faction_members') WHERE name = 'joined_gen')",
@@ -1298,7 +1322,10 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         .execute(&mut *conn)
         .await?;
     }
-    if version < 31 {
+    Ok(())
+}
+
+async fn migrate_schema_v31(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
         let now = super::now_rfc3339();
         // 0. 残高・開発度・factionsテーブルを変更する前に、対象シーズンの盤面整合性を検証する
         let active_season_raw: Option<String> =
@@ -1636,14 +1663,9 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         .bind(&now)
         .execute(&mut *conn)
         .await?;
-    }
-    if version < SCHEMA_VERSION {
-        sqlx::query(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
-            .execute(conn)
-            .await?;
-    }
     Ok(())
 }
+
 
 pub(super) async fn create_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     let mut tx = begin_immediate(pool).await?;
