@@ -1351,6 +1351,368 @@ impl AppState {
             deferred_user_ids: auto_sim.deferred_user_ids,
         };
 
+        let planned_conditional_ceasefires = self
+            .simulate_due_conditional_ceasefires(
+                season_id,
+                board_width,
+                board_height,
+                &rules,
+                &faction_names,
+                &extinct_fid_set,
+                &projected_points,
+                updated_topology.as_ref(),
+                &mut fallback_extinct_fids,
+                &mut final_cells,
+                &mut auto_updated_painters,
+                &mut final_development,
+                &mut tick_encirclement,
+                &mut auto_updated_encirclement,
+                &mut auto_changed_cells,
+                &mut combined_painter_dirty_cids,
+                &mut combined_dev_dirty_cids,
+                &mut report,
+                &mut faction_updates,
+            )
+            .await?;
+
+
+        let payloads = self
+            .prepare_tick_payloads(
+                board_width,
+                board_height,
+                final_cells,
+                auto_updated_painters,
+                final_development,
+                combined_painter_dirty_cids,
+                combined_dev_dirty_cids,
+                auto_changed_cells,
+                fallback_extinct_fids,
+                &mut report.changed_cells,
+            )
+            .await?;
+
+        // 自動塗り中の奪取・奪還による包囲経過リセットを反映したうえで、フォールバック滅亡・中核化分を整合させる
+        if let Some(updated_enc) = auto_updated_encirclement {
+            if updated_enc != tick_encirclement {
+                tick_encirclement = updated_enc;
+                report.encirclement_changed = true;
+            }
+        }
+        if !tick_encirclement.is_empty() {
+            let before_len = tick_encirclement.len();
+            tick_encirclement.retain(|&idx, e| {
+                payloads.final_cells
+                    .get(idx)
+                    .is_some_and(|c| c.is_land() && c.faction_id == e.owner_faction_id && !c.is_core())
+            });
+            if tick_encirclement.len() != before_len {
+                report.encirclement_changed = true;
+            }
+        }
+
+        // 差分の抽出とソートは SQLite 書き込み開始前に完了させる。
+        let (tick_encirclement, encirclement_diff) = if report.encirclement_changed {
+            let board = Arc::clone(&self.board);
+            tokio::task::spawn_blocking(move || {
+                let diff = crate::db::prepare_encirclement_diff(
+                    &board.read().cell_encirclement, &tick_encirclement,
+                );
+                (tick_encirclement, diff)
+            }).await.map_err(|e| format!("包囲差分計算失敗: {e}"))?
+        } else {
+            (tick_encirclement, Default::default())
+        };
+
+        // 操作ロック中は新規提案が入らない。保留分がある場合だけ変更セルを移して照合する。
+        let changed_ownership = if !report.changed_cells.is_empty()
+            && crate::api::has_pending_cessions(&self.pool, season_id, None)
+                .await.map_err(|e| format!("ティック割譲提案確認失敗: {}", e))?
+        {
+            let board = Arc::clone(&self.board);
+            let cells = std::mem::take(&mut report.changed_cells);
+            let (cells, extinct, changes) = tokio::task::spawn_blocking(move || {
+                let prev = board.read();
+                let changes = cells.iter().filter_map(|&(x, y, next)| {
+                    let old = prev.cells[prev.idx(x as usize, y as usize)].faction_id;
+                    (old != 0 && old != next.faction_id && !extinct_fid_set.contains(&i64::from(old)))
+                        .then_some((x, y, old, next.faction_id))
+                }).collect::<Vec<_>>();
+                (cells, extinct_fid_set, changes)
+            }).await.map_err(|e| format!("割譲所有変更計算失敗: {e}"))?;
+            report.changed_cells = cells;
+            extinct_fid_set = extinct;
+            changes
+        } else {
+            Vec::new()
+        };
+
+        // 生存勢力の符号付きポイント差分リストを構築（滅亡報酬・10Tick決算・保護国移転を合算）
+        let mut point_updates: Vec<(i64, i64)> = point_deltas
+            .into_iter()
+            .filter(|&(fid_i64, delta)| delta != 0 && !extinct_fid_set.contains(&fid_i64))
+            .collect();
+        point_updates.sort_unstable_by_key(|&(fid, _)| fid);
+        let has_point_updates = !point_updates.is_empty();
+
+        // 全 DB 更新（AP 補充・自動塗り・行動ログ・勢力集計・設定・変更チャンク・未確定タイムラプス）を単一 BEGIN IMMEDIATE トランザクションで原子的にコミット
+        let cleared_enc_ids = self.board.read().encirclement_cleared_cell_ids();
+        self.ensure_timelapse_capture_seq_synced_for_season(season_id)
+            .await?;
+        let tl_capture_seq = self.next_timelapse_capture_seq();
+        let db_commit_started = Instant::now();
+        let TickEvents {
+            extinct_member_uids,
+            encircled_victim_infos,
+            ceasefires,
+            expired_truce_infos,
+            expired_protection_infos,
+            clock_ticks,
+            auto_cancelled_cessions,
+            alerts,
+        } = self
+            .commit_tick(TickWrite {
+                season_id,
+                expected_gen,
+                tl_capture_seq,
+                is_manual,
+                is_boundary,
+                minute_key,
+                hour_key,
+                manual_op_id: manual_op_id.as_deref(),
+                admin_session,
+                newly_extinct_factions: &newly_extinct_factions,
+                plan: &plan,
+                ap_gains: &ap_gains,
+                will_settle,
+                next_settlement_elapsed,
+                protectorate_transfer_logs: &protectorate_transfer_logs,
+                extinction_loot_logs: &extinction_loot_logs,
+                report: &report,
+                auto_sim_for_tx: &auto_sim_for_tx,
+                faction_names: &faction_names,
+                extinct_fid_set: &extinct_fid_set,
+                newly_extinct_logs: &newly_extinct_logs,
+                faction_updates,
+                point_updates,
+                payloads: &payloads,
+                board_width,
+                board_height,
+                encirclement_diff: &encirclement_diff,
+                cleared_enc_ids: &cleared_enc_ids,
+                changed_ownership: &changed_ownership,
+                planned_conditional_ceasefires: &planned_conditional_ceasefires,
+            })
+            .await?;
+        let PreparedTickPayloads {
+            final_cells,
+            final_painters,
+            final_development,
+            index_chunk_ids,
+            saved_chunk_ids,
+            saved_painter_chunk_ids,
+            saved_dev_chunk_ids,
+            tl_snapshot_gz,
+            ..
+        } = payloads;
+        let db_commit_ms = db_commit_started.elapsed().as_millis();
+        if should_refill_ap {
+            *self.auto_paint_deferred_user_ids.lock() = auto_sim_for_tx.deferred_user_ids;
+        }
+
+        // DB TX コミット成功後にメモリ盤面を更新し、同じ board.write() ロック内でチャンク数分のバージョンを進める
+        let dev_changed = !saved_dev_chunk_ids.is_empty();
+        let mut dev_diffs: Vec<(u16, u16, u8)> = Vec::new();
+        let (start_ver, dev_ver) = {
+            let mut board = self.board.write();
+            if dev_changed {
+                for (idx, (&old_d, &new_d)) in board
+                    .cell_development
+                    .iter()
+                    .zip(final_development.iter())
+                    .enumerate()
+                {
+                    if old_d != new_d {
+                        dev_diffs.push((
+                            (idx % board.width) as u16,
+                            (idx / board.width) as u16,
+                            new_d,
+                        ));
+                    }
+                }
+            }
+            board.cells = final_cells;
+            board.cell_painters = final_painters;
+            board.cell_development = final_development;
+            board.record_painted_user_ids(
+                auto_sim_for_tx
+                    .user_updates
+                    .iter()
+                    .filter(|u| u.painted > 0 || u.reinforced > 0 || u.recolored > 0)
+                    .filter_map(|u| u32::try_from(u.uid).ok()),
+            );
+            board.cell_encirclement = tick_encirclement;
+            if report.encirclement_changed || !cleared_enc_ids.is_empty() {
+                board.clear_encirclement_cleared_cells();
+            }
+            if let Some(topo) = updated_topology {
+                board.set_terrain_topology(topo);
+            }
+            board.mark_index_dirty_ids(&index_chunk_ids);
+            board.clear_chunk_dirty_ids(&saved_chunk_ids);
+            board.clear_painter_chunk_dirty_ids(&saved_painter_chunk_ids);
+            board.clear_development_chunk_dirty_ids(&saved_dev_chunk_ids);
+            let dev_ver = if !dev_diffs.is_empty() {
+                Some(self.bump_dev_version())
+            } else {
+                None
+            };
+            let start_ver = if !report.changed_cells.is_empty() {
+                let chunk_count =
+                    if report.changed_cells.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD {
+                        1
+                    } else {
+                        report.changed_cells.chunks(4000).len().max(1) as u64
+                    };
+                if !index_chunk_ids.is_empty() {
+                    self.bump_encirclement_port_seas_version();
+                }
+                Some(self.bump_board_version_n(chunk_count).0)
+            } else {
+                if report.encirclement_changed || !cleared_enc_ids.is_empty() {
+                    self.preview_bulk_epoch.fetch_add(1, Ordering::AcqRel);
+                }
+                None
+            };
+            // TX 確定済みの最終盤面を、再同期通知より先に最終版へ結び付ける。
+            if self.map_generation.load(Ordering::Acquire) == expected_gen {
+                let mut cache = self.snapshot_cache.write();
+                *cache = Some(crate::state::CachedSnapshot {
+                    version: self.snapshot_version.load(Ordering::Acquire),
+                    map_generation: expected_gen,
+                    cache_epoch: self.snapshot_cache_epoch.load(Ordering::Acquire),
+                    board_width: board.width,
+                    board_height: board.height,
+                    gz_bytes: tl_snapshot_gz.into(),
+                    cached_at: std::time::Instant::now(),
+                });
+            }
+            (start_ver, dev_ver)
+        };
+        self.invalidate_factions_cache();
+        if dev_ver.is_some() {
+            self.clear_dev_snapshot_cache();
+        }
+
+        if let Some(next_offset) = next_offset_to_save {
+            *self.manual_tick_offset.write() = next_offset;
+        }
+        if should_refill_ap {
+            self.point_settlement_elapsed_ticks
+                .store(next_settlement_elapsed, Ordering::Release);
+        }
+        if should_auto_freeze {
+            self.auto_frozen_season_id
+                .store(season_id, Ordering::Release);
+        }
+        self.endgame_boost_active
+            .store(next_boost, Ordering::Release);
+
+        let effective_slot_now = slot_now.unwrap_or(target_now);
+        let tick_num = self.tick_number_at(effective_slot_now);
+        let phase = self.phase_at(target_now);
+        let next_tick = self.next_refill_unix_at(target_now);
+
+        self.broadcast_tick_commit_events(
+            season_id,
+            expected_gen,
+            clock_ticks,
+            tick_num,
+            phase,
+            next_tick,
+            is_manual,
+            should_auto_freeze,
+            is_boundary,
+            will_settle,
+            should_refill_ap,
+            next_settlement_elapsed,
+            next_boost,
+            has_point_updates,
+            rules.point_settlement_interval_ticks,
+            rules.tick_interval_minutes,
+            start_ver,
+            dev_ver,
+            &dev_diffs,
+            &report,
+            newly_extinct_logs,
+            &newly_extinct_factions,
+            &faction_names,
+            &faction_colors_for_tick,
+            &extinct_member_uids,
+            &extinct_fid_set,
+            expired_truce_infos,
+            expired_protection_infos,
+            ceasefires,
+            &encircled_victim_infos,
+            &auto_cancelled_cessions,
+            auto_sim_for_tx.user_updates,
+            alerts,
+        );
+
+        let total_action_lock_ms = lock_started.elapsed().as_millis();
+        tracing::info!(
+            season_id,
+            tick_num,
+            board_width,
+            board_height,
+            changed_cells = report.changed_cells.len(),
+            clone_ms,
+            board_tick_ms,
+            auto_paint_ms,
+            stats_recalc_ms,
+            db_commit_ms,
+            total_action_lock_ms,
+            "ターンティック実行完了"
+        );
+        drop(action_guard);
+
+        if let Err(e) = self.drain_pending_timelapse_captures().await {
+            tracing::error!("ティック後の未確定タイムラプス確定に失敗しました: {}", e);
+        }
+
+        Ok(TickSummary {
+            tick_number: tick_num,
+            promoted_cores: report.promoted_cores,
+            expired_old_cores: report.expired_old_cores,
+            encircled_captures: report.encircled_captures,
+            changed_cell_count: report.changed_cells.len(),
+            newly_extinct_factions,
+        })
+    }
+
+    /// 発効予定の条件付き停戦を DB コミット前に盤面・外交作業状態上で一括評価・シミュレーションする。
+    #[allow(clippy::too_many_arguments)]
+    async fn simulate_due_conditional_ceasefires(
+        &self,
+        season_id: i64,
+        board_width: usize,
+        board_height: usize,
+        rules: &crate::board::GameRulesConfig,
+        faction_names: &HashMap<u16, String>,
+        extinct_fid_set: &HashSet<i64>,
+        projected_points: &HashMap<i64, i64>,
+        updated_topology: Option<&Arc<crate::board::TerrainTopology>>,
+        fallback_extinct_fids: &mut Vec<u16>,
+        final_cells: &mut Vec<crate::board::Cell>,
+        auto_updated_painters: &mut Vec<u32>,
+        final_development: &mut Vec<u8>,
+        tick_encirclement: &mut HashMap<usize, crate::board::CellEncirclement>,
+        auto_updated_encirclement: &mut Option<HashMap<usize, crate::board::CellEncirclement>>,
+        auto_changed_cells: &mut Vec<(u16, u16, crate::board::Cell)>,
+        combined_painter_dirty_cids: &mut Vec<usize>,
+        combined_dev_dirty_cids: &mut Vec<usize>,
+        report: &mut crate::tick::TickBoardReport,
+        faction_updates: &mut Vec<(i64, i64, i64, i64, i64)>,
+    ) -> Result<Vec<crate::db::ceasefire_terms::PlannedConditionalCeasefire>, String> {
         // 発効予定の条件付き停戦があれば DB コミット前に盤面・外交作業状態上で一括評価・シミュレーションする
         let next_clock_tick: i64 =
             sqlx::query_scalar("SELECT ticks + 1 FROM membership_clock WHERE id = 1")
@@ -1379,8 +1741,8 @@ impl AppState {
             projected_points.retain(|fid, _| !extinct_fid_set.contains(fid));
             // 自動塗り後の包囲状態を先に取り込んでおき、割譲セルの包囲解除判定を正確に保つ
             if let Some(updated_enc) = auto_updated_encirclement.take() {
-                if updated_enc != tick_encirclement {
-                    tick_encirclement = updated_enc;
+                if updated_enc != *tick_encirclement {
+                    *tick_encirclement = updated_enc;
                     report.encirclement_changed = true;
                 }
             }
@@ -1493,9 +1855,12 @@ impl AppState {
             let max_subjects = rules.protectorate_max_subjects;
             let suzerain_rank_limit = rules.protectorate_suzerain_rank_limit;
             let rejoin_cd = rules.protectorate_rejoin_cooldown_ticks;
-            let pre_clear_fids = std::mem::take(&mut fallback_extinct_fids);
-            let topo_for_sim = updated_topology.clone();
-            let enc_for_sim = std::mem::take(&mut tick_encirclement);
+            let pre_clear_fids = std::mem::take(fallback_extinct_fids);
+            let topo_for_sim = updated_topology.cloned();
+            let enc_for_sim = std::mem::take(tick_encirclement);
+            let cells_for_sim = std::mem::take(final_cells);
+            let painters_for_sim = std::mem::take(auto_updated_painters);
+            let dev_for_sim = std::mem::take(final_development);
             let (
                 cells_out,
                 painters_out,
@@ -1512,9 +1877,9 @@ impl AppState {
                 let mut tmp_board = Board::for_simulation_with_development(
                     board_width,
                     board_height,
-                    final_cells,
-                    auto_updated_painters,
-                    final_development,
+                    cells_for_sim,
+                    painters_for_sim,
+                    dev_for_sim,
                     enc_for_sim,
                 );
                 if let Some(topo) = topo_for_sim {
@@ -1821,10 +2186,10 @@ impl AppState {
             .await
             .map_err(|e| format!("条件付き停戦シミュレーションタスク失敗: {e}"))?;
 
-            final_cells = cells_out;
-            auto_updated_painters = painters_out;
-            final_development = dev_out;
-            tick_encirclement = enc_out;
+            *final_cells = cells_out;
+            *auto_updated_painters = painters_out;
+            *final_development = dev_out;
+            *tick_encirclement = enc_out;
             planned_conditional_ceasefires = sim_plans;
             auto_changed_cells.extend(sim_changed_cells);
             combined_painter_dirty_cids.extend(sim_painter_dirty);
@@ -1857,259 +2222,54 @@ impl AppState {
             }
         }
 
-        let payloads = self
-            .prepare_tick_payloads(
-                board_width,
-                board_height,
-                final_cells,
-                auto_updated_painters,
-                final_development,
-                combined_painter_dirty_cids,
-                combined_dev_dirty_cids,
-                auto_changed_cells,
-                fallback_extinct_fids,
-                &mut report.changed_cells,
-            )
-            .await?;
+        Ok(planned_conditional_ceasefires)
+    }
 
-        // 自動塗り中の奪取・奪還による包囲経過リセットを反映したうえで、フォールバック滅亡・中核化分を整合させる
-        if let Some(updated_enc) = auto_updated_encirclement {
-            if updated_enc != tick_encirclement {
-                tick_encirclement = updated_enc;
-                report.encirclement_changed = true;
-            }
-        }
-        if !tick_encirclement.is_empty() {
-            let before_len = tick_encirclement.len();
-            tick_encirclement.retain(|&idx, e| {
-                payloads.final_cells
-                    .get(idx)
-                    .is_some_and(|c| c.is_land() && c.faction_id == e.owner_faction_id && !c.is_core())
-            });
-            if tick_encirclement.len() != before_len {
-                report.encirclement_changed = true;
-            }
-        }
-
-        // 差分の抽出とソートは SQLite 書き込み開始前に完了させる。
-        let (tick_encirclement, encirclement_diff) = if report.encirclement_changed {
-            let board = Arc::clone(&self.board);
-            tokio::task::spawn_blocking(move || {
-                let diff = crate::db::prepare_encirclement_diff(
-                    &board.read().cell_encirclement, &tick_encirclement,
-                );
-                (tick_encirclement, diff)
-            }).await.map_err(|e| format!("包囲差分計算失敗: {e}"))?
-        } else {
-            (tick_encirclement, Default::default())
-        };
-
-        // 操作ロック中は新規提案が入らない。保留分がある場合だけ変更セルを移して照合する。
-        let changed_ownership = if !report.changed_cells.is_empty()
-            && crate::api::has_pending_cessions(&self.pool, season_id, None)
-                .await.map_err(|e| format!("ティック割譲提案確認失敗: {}", e))?
-        {
-            let board = Arc::clone(&self.board);
-            let cells = std::mem::take(&mut report.changed_cells);
-            let (cells, extinct, changes) = tokio::task::spawn_blocking(move || {
-                let prev = board.read();
-                let changes = cells.iter().filter_map(|&(x, y, next)| {
-                    let old = prev.cells[prev.idx(x as usize, y as usize)].faction_id;
-                    (old != 0 && old != next.faction_id && !extinct_fid_set.contains(&i64::from(old)))
-                        .then_some((x, y, old, next.faction_id))
-                }).collect::<Vec<_>>();
-                (cells, extinct_fid_set, changes)
-            }).await.map_err(|e| format!("割譲所有変更計算失敗: {e}"))?;
-            report.changed_cells = cells;
-            extinct_fid_set = extinct;
-            changes
-        } else {
-            Vec::new()
-        };
-
-        // 生存勢力の符号付きポイント差分リストを構築（滅亡報酬・10Tick決算・保護国移転を合算）
-        let mut point_updates: Vec<(i64, i64)> = point_deltas
-            .into_iter()
-            .filter(|&(fid_i64, delta)| delta != 0 && !extinct_fid_set.contains(&fid_i64))
-            .collect();
-        point_updates.sort_unstable_by_key(|&(fid, _)| fid);
-        let has_point_updates = !point_updates.is_empty();
-
-        // 全 DB 更新（AP 補充・自動塗り・行動ログ・勢力集計・設定・変更チャンク・未確定タイムラプス）を単一 BEGIN IMMEDIATE トランザクションで原子的にコミット
-        let cleared_enc_ids = self.board.read().encirclement_cleared_cell_ids();
-        self.ensure_timelapse_capture_seq_synced_for_season(season_id)
-            .await?;
-        let tl_capture_seq = self.next_timelapse_capture_seq();
-        let db_commit_started = Instant::now();
-        let TickEvents {
-            extinct_member_uids,
-            encircled_victim_infos,
-            ceasefires,
-            expired_truce_infos,
-            expired_protection_infos,
-            clock_ticks,
-            auto_cancelled_cessions,
-            alerts,
-        } = self
-            .commit_tick(TickWrite {
-                season_id,
-                expected_gen,
-                tl_capture_seq,
-                is_manual,
-                is_boundary,
-                minute_key,
-                hour_key,
-                manual_op_id: manual_op_id.as_deref(),
-                admin_session,
-                newly_extinct_factions: &newly_extinct_factions,
-                plan: &plan,
-                ap_gains: &ap_gains,
-                will_settle,
-                next_settlement_elapsed,
-                protectorate_transfer_logs: &protectorate_transfer_logs,
-                extinction_loot_logs: &extinction_loot_logs,
-                report: &report,
-                auto_sim_for_tx: &auto_sim_for_tx,
-                faction_names: &faction_names,
-                extinct_fid_set: &extinct_fid_set,
-                newly_extinct_logs: &newly_extinct_logs,
-                faction_updates,
-                point_updates,
-                payloads: &payloads,
-                board_width,
-                board_height,
-                encirclement_diff: &encirclement_diff,
-                cleared_enc_ids: &cleared_enc_ids,
-                changed_ownership: &changed_ownership,
-                planned_conditional_ceasefires: &planned_conditional_ceasefires,
-            })
-            .await?;
-        let PreparedTickPayloads {
-            final_cells,
-            final_painters,
-            final_development,
-            index_chunk_ids,
-            saved_chunk_ids,
-            saved_painter_chunk_ids,
-            saved_dev_chunk_ids,
-            tl_snapshot_gz,
-            ..
-        } = payloads;
-        let db_commit_ms = db_commit_started.elapsed().as_millis();
-        if should_refill_ap {
-            *self.auto_paint_deferred_user_ids.lock() = auto_sim_for_tx.deferred_user_ids;
-        }
-
-        // DB TX コミット成功後にメモリ盤面を更新し、同じ board.write() ロック内でチャンク数分のバージョンを進める
-        let dev_changed = !saved_dev_chunk_ids.is_empty();
-        let mut dev_diffs: Vec<(u16, u16, u8)> = Vec::new();
-        let (start_ver, dev_ver) = {
-            let mut board = self.board.write();
-            if dev_changed {
-                for (idx, (&old_d, &new_d)) in board
-                    .cell_development
-                    .iter()
-                    .zip(final_development.iter())
-                    .enumerate()
-                {
-                    if old_d != new_d {
-                        dev_diffs.push((
-                            (idx % board.width) as u16,
-                            (idx / board.width) as u16,
-                            new_d,
-                        ));
-                    }
-                }
-            }
-            board.cells = final_cells;
-            board.cell_painters = final_painters;
-            board.cell_development = final_development;
-            board.record_painted_user_ids(
-                auto_sim_for_tx
-                    .user_updates
-                    .iter()
-                    .filter(|u| u.painted > 0 || u.reinforced > 0 || u.recolored > 0)
-                    .filter_map(|u| u32::try_from(u.uid).ok()),
-            );
-            board.cell_encirclement = tick_encirclement;
-            if report.encirclement_changed || !cleared_enc_ids.is_empty() {
-                board.clear_encirclement_cleared_cells();
-            }
-            if let Some(topo) = updated_topology {
-                board.set_terrain_topology(topo);
-            }
-            board.mark_index_dirty_ids(&index_chunk_ids);
-            board.clear_chunk_dirty_ids(&saved_chunk_ids);
-            board.clear_painter_chunk_dirty_ids(&saved_painter_chunk_ids);
-            board.clear_development_chunk_dirty_ids(&saved_dev_chunk_ids);
-            let dev_ver = if !dev_diffs.is_empty() {
-                Some(self.bump_dev_version())
-            } else {
-                None
-            };
-            let start_ver = if !report.changed_cells.is_empty() {
-                let chunk_count =
-                    if report.changed_cells.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD {
-                        1
-                    } else {
-                        report.changed_cells.chunks(4000).len().max(1) as u64
-                    };
-                if !index_chunk_ids.is_empty() {
-                    self.bump_encirclement_port_seas_version();
-                }
-                Some(self.bump_board_version_n(chunk_count).0)
-            } else {
-                if report.encirclement_changed || !cleared_enc_ids.is_empty() {
-                    self.preview_bulk_epoch.fetch_add(1, Ordering::AcqRel);
-                }
-                None
-            };
-            // TX 確定済みの最終盤面を、再同期通知より先に最終版へ結び付ける。
-            if self.map_generation.load(Ordering::Acquire) == expected_gen {
-                let mut cache = self.snapshot_cache.write();
-                *cache = Some(crate::state::CachedSnapshot {
-                    version: self.snapshot_version.load(Ordering::Acquire),
-                    map_generation: expected_gen,
-                    cache_epoch: self.snapshot_cache_epoch.load(Ordering::Acquire),
-                    board_width: board.width,
-                    board_height: board.height,
-                    gz_bytes: tl_snapshot_gz.into(),
-                    cached_at: std::time::Instant::now(),
-                });
-            }
-            (start_ver, dev_ver)
-        };
-        self.invalidate_factions_cache();
-        if dev_ver.is_some() {
-            self.clear_dev_snapshot_cache();
-        }
-
-        if let Some(next_offset) = next_offset_to_save {
-            *self.manual_tick_offset.write() = next_offset;
-        }
-        if should_refill_ap {
-            self.point_settlement_elapsed_ticks
-                .store(next_settlement_elapsed, Ordering::Release);
-        }
-        if should_auto_freeze {
-            self.auto_frozen_season_id
-                .store(season_id, Ordering::Release);
-        }
-        self.endgame_boost_active
-            .store(next_boost, Ordering::Release);
-
-        let effective_slot_now = slot_now.unwrap_or(target_now);
-        let tick_num = self.tick_number_at(effective_slot_now);
-        let phase = self.phase_at(target_now);
-        let next_tick = self.next_refill_unix_at(target_now);
-
+    /// ティック確定後の滅亡通知・盤面差分・フェーズ同期・外交/包囲/自動塗りイベントを順序通りに配信する。
+    #[allow(clippy::too_many_arguments)]
+    fn broadcast_tick_commit_events(
+        &self,
+        season_id: i64,
+        expected_gen: u64,
+        clock_ticks: i64,
+        tick_num: u32,
+        phase: crate::state::SeasonPhase,
+        next_tick: i64,
+        is_manual: bool,
+        should_auto_freeze: bool,
+        is_boundary: bool,
+        will_settle: bool,
+        should_refill_ap: bool,
+        next_settlement_elapsed: u16,
+        next_boost: bool,
+        has_point_updates: bool,
+        point_settlement_interval_ticks: u16,
+        tick_interval_minutes: u32,
+        start_ver: Option<u64>,
+        dev_ver: Option<u64>,
+        dev_diffs: &[(u16, u16, u8)],
+        report: &crate::tick::TickBoardReport,
+        newly_extinct_logs: Vec<(i64, String, u16, &'static str)>,
+        newly_extinct_factions: &[i64],
+        faction_names: &HashMap<u16, String>,
+        faction_colors_for_tick: &HashMap<u16, u8>,
+        extinct_member_uids: &HashMap<i64, Vec<i64>>,
+        extinct_fid_set: &HashSet<i64>,
+        expired_truce_infos: Vec<(i64, i64, String, String, Vec<i64>, bool)>,
+        expired_protection_infos: Vec<(i64, String, Vec<i64>)>,
+        ceasefires: Vec<crate::db::ceasefires::Notice>,
+        encircled_victim_infos: &[super::tx::EncircledVictimInfo],
+        auto_cancelled_cessions: &[crate::api::AutoCancelledCession],
+        auto_user_updates: Vec<AutoPaintUserUpdate>,
+        alerts: Vec<TickAlert>,
+    ) {
         // イベント順序逆転を防ぐため、滅亡通知・分割差分・tick_sync・各種イベントのブロードキャストを action_mutex 解放前（タイムラプス保存前）に実行する
         // 1. 新たに滅亡（解散）した勢力のクールダウン削除・faction_extinct ブロードキャスト（cell_diff / hourly_tick より先行）
         self.broadcast_extinct_factions(
             tick_num,
             newly_extinct_logs,
-            &faction_names,
-            &extinct_member_uids,
+            faction_names,
+            extinct_member_uids,
         );
 
         // 2. 盤面差分または再同期通知
@@ -2158,14 +2318,14 @@ impl AppState {
                 report.encircled_captures,
                 report.supply_cut_abandons,
                 will_settle,
-                rules.point_settlement_interval_ticks,
+                point_settlement_interval_ticks,
                 next_settlement_elapsed,
-                &newly_extinct_factions,
+                newly_extinct_factions,
                 expired_truce_infos,
                 expired_protection_infos,
                 !ceasefires.is_empty(),
                 should_refill_ap,
-                rules.tick_interval_minutes,
+                tick_interval_minutes,
                 next_boost,
                 tick_ap_version,
             );
@@ -2191,18 +2351,18 @@ impl AppState {
         }
 
         // 4.5. 包囲陥落の被害勢力メンバーへリアルタイム WS 通知と Web Push を配信し、全クライアントへ演出イベントを配信する
-        self.dispatch_encirclement_captured_events(tick_num, &encircled_victim_infos);
+        self.dispatch_encirclement_captured_events(tick_num, encircled_victim_infos);
         self.broadcast_encirclement_collapsed_events(
             tick_num,
             &report.encirclement_capture_details,
-            &faction_colors_for_tick,
+            faction_colors_for_tick,
         );
 
         // 4.6. ティック内の盤面変化で対象領土がすべて失われた割譲提案・要求の自動解消イベントと権限持ち通知を配信する
-        crate::api::dispatch_auto_cancelled_cessions_live(self, &auto_cancelled_cessions);
+        crate::api::dispatch_auto_cancelled_cessions_live(self, auto_cancelled_cessions);
 
         // 5. 自動塗りで1回以上塗抹（拡張・重ね塗り・自動色合わせ）したプレイヤー本人へ実行結果を通知する（同一Tickで滅亡した勢力メンバーは除外）
-        self.dispatch_auto_paint_executed_events(auto_sim_for_tx.user_updates, &extinct_fid_set);
+        self.dispatch_auto_paint_executed_events(auto_user_updates, extinct_fid_set);
 
         for alert in alerts {
             self.dispatch_core_attacked_live_alert_with_reservation(
@@ -2210,35 +2370,7 @@ impl AppState {
             );
         }
 
-        let total_action_lock_ms = lock_started.elapsed().as_millis();
-        tracing::info!(
-            season_id,
-            tick_num,
-            board_width,
-            board_height,
-            changed_cells = report.changed_cells.len(),
-            clone_ms,
-            board_tick_ms,
-            auto_paint_ms,
-            stats_recalc_ms,
-            db_commit_ms,
-            total_action_lock_ms,
-            "ターンティック実行完了"
-        );
-        drop(action_guard);
 
-        if let Err(e) = self.drain_pending_timelapse_captures().await {
-            tracing::error!("ティック後の未確定タイムラプス確定に失敗しました: {}", e);
-        }
-
-        Ok(TickSummary {
-            tick_number: tick_num,
-            promoted_cores: report.promoted_cores,
-            expired_old_cores: report.expired_old_cores,
-            encircled_captures: report.encircled_captures,
-            changed_cell_count: report.changed_cells.len(),
-            newly_extinct_factions,
-        })
     }
 
     /// フォールバック滅亡クリア・差分統合・DB永続化/タイムラプス用チャンクバイト列抽出を行う
