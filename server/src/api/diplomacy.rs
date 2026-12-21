@@ -54,7 +54,18 @@ pub async fn get_diplomacy(
         None
     };
 
-    let (public_data, resolved_uid, caller_fid, mut remaining_ticks, invites, requests, generation, cession_rows) =
+    let (
+        public_data,
+        resolved_uid,
+        caller_fid,
+        mut remaining_ticks,
+        invites,
+        requests,
+        generation,
+        cession_rows,
+        mut prot_remaining_ticks,
+        protectorate_proposals,
+    ) =
         if let Some((_lifecycle_guard, locked_season_id, uid, mut tx)) = auth_tx_and_uid {
             season_id = locked_season_id;
             let map_generation = state.map_generation.load(Ordering::Acquire);
@@ -66,6 +77,11 @@ pub async fn get_diplomacy(
                 match super::alliances::caller_alliance_data(&mut *tx, season_id, uid).await {
                     Ok(d) => d,
                     Err(e) => return api_internal_err("ユーザー勢力と同盟情報の取得失敗", e),
+                };
+            let (prot_remaining_ticks, protectorate_proposals) =
+                match super::protectorates::caller_protectorate_data(&mut tx, season_id, caller_fid).await {
+                    Ok(d) => d,
+                    Err(e) => return api_internal_err("保護国提案情報の取得失敗", e),
                 };
             let generation = match state.current_entity_generation_in_executor(&mut *tx).await {
                 Ok(g) => g,
@@ -94,7 +110,18 @@ pub async fn get_diplomacy(
             if let Err(e) = tx.commit().await {
                 return api_internal_err("外交情報読み取り終了失敗", e);
             }
-            (data, Some(uid), caller_fid, remaining_ticks, invites, requests, Some(generation), cession_rows)
+            (
+                data,
+                Some(uid),
+                caller_fid,
+                remaining_ticks,
+                invites,
+                requests,
+                Some(generation),
+                cession_rows,
+                prot_remaining_ticks,
+                protectorate_proposals,
+            )
         } else {
             let data = if let Ok(cached) = state.read_diplomacy_cache(season_id, DIPLOMACY_CACHE_TTL) {
                 cached
@@ -127,10 +154,14 @@ pub async fn get_diplomacy(
                     }
                 }
             };
-            (data, None, 0, 0, Vec::new(), Vec::new(), None, Vec::new())
+            (data, None, 0, 0, Vec::new(), Vec::new(), None, Vec::new(), 0, Vec::new())
         };
-    if state.current_game_rules().alliance_rejoin_cooldown_ticks == 0 {
+    let rules = state.current_game_rules();
+    if rules.alliance_rejoin_cooldown_ticks == 0 {
         remaining_ticks = 0;
+    }
+    if rules.protectorate_rejoin_cooldown_ticks == 0 {
+        prot_remaining_ticks = 0;
     }
     let cession_proposals: Vec<_> = cession_rows
         .into_iter()
@@ -165,9 +196,15 @@ pub async fn get_diplomacy(
         "alliance_invites": invites,
         "alliance_requests": requests,
         "alliance_generation": generation,
-        "alliance_max_members": state.current_game_rules().alliance_max_members,
-        "alliance_rejoin_cooldown_ticks": state.current_game_rules().alliance_rejoin_cooldown_ticks,
+        "alliance_max_members": rules.alliance_max_members,
+        "alliance_rejoin_cooldown_ticks": rules.alliance_rejoin_cooldown_ticks,
         "alliance_rejoin_remaining_ticks": remaining_ticks,
+        "protectorates": &public_data.protectorates,
+        "protectorate_proposals": protectorate_proposals,
+        "protectorate_ap_tribute_pct": rules.protectorate_ap_tribute_pct,
+        "protectorate_max_subjects": rules.protectorate_max_subjects,
+        "protectorate_rejoin_cooldown_ticks": rules.protectorate_rejoin_cooldown_ticks,
+        "protectorate_rejoin_remaining_ticks": prot_remaining_ticks,
         "wars": &public_data.wars,
         "ceasefire_proposals": &public_data.ceasefire_proposals,
         "truces": &public_data.truces,
@@ -932,6 +969,9 @@ async fn load_diplomacy_public_in_tx(
     let alliances = super::alliances::list(&mut **tx, season_id)
         .await
         .map_err(|e| ("同盟一覧取得失敗", e))?;
+    let protectorates = super::protectorates::list_protectorates(&mut **tx, season_id)
+        .await
+        .map_err(|e| ("保護国一覧取得失敗", e))?;
     let campaigns = crate::db::wars::list(&mut **tx, season_id)
         .await
         .map_err(|e| ("参戦記録の取得失敗", e))?;
@@ -939,6 +979,7 @@ async fn load_diplomacy_public_in_tx(
     Ok(crate::state::CachedDiplomacyPublic {
         campaigns,
         alliances,
+        protectorates,
         season_id,
         map_generation,
         clock_ticks,

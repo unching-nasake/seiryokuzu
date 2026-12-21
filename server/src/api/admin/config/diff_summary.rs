@@ -162,6 +162,9 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         faction_max_members: p_faction_members,
         alliance_max_members: p_members,
         alliance_rejoin_cooldown_ticks: p_rejoin,
+        protectorate_ap_tribute_pct: p_prot_tribute,
+        protectorate_max_subjects: p_prot_max,
+        protectorate_rejoin_cooldown_ticks: p_prot_rejoin,
         ceasefire_proposal_ticks: p_ceasefire_proposal_ticks,
         ceasefire_grace_ticks: p_ceasefire_grace_ticks,
         ceasefire_expiry_cooldown_ticks: p_ceasefire_expiry_cooldown_ticks,
@@ -201,6 +204,9 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         faction_max_members: n_faction_members,
         alliance_max_members: n_members,
         alliance_rejoin_cooldown_ticks: n_rejoin,
+        protectorate_ap_tribute_pct: n_prot_tribute,
+        protectorate_max_subjects: n_prot_max,
+        protectorate_rejoin_cooldown_ticks: n_prot_rejoin,
         ceasefire_proposal_ticks: n_ceasefire_proposal_ticks,
         ceasefire_grace_ticks: n_ceasefire_grace_ticks,
         ceasefire_expiry_cooldown_ticks: n_ceasefire_expiry_cooldown_ticks,
@@ -302,6 +308,16 @@ pub(in crate::api) fn format_rules_config_diff_summary(
     }
     if p_rejoin != n_rejoin {
         changes.push(format!("同盟再加盟待機 {p_rejoin} Tick → {n_rejoin} Tick"));
+    }
+    if p_prot_tribute != n_prot_tribute {
+        changes.push(format!("保護国上納AP割合 {p_prot_tribute}% → {n_prot_tribute}%"));
+    }
+    if p_prot_max != n_prot_max {
+        let fmt_max = |v: u16| if v == 0 { "無制限".to_string() } else { format!("{v}勢力") };
+        changes.push(format!("保護国最大保有数 {} → {}", fmt_max(p_prot_max), fmt_max(n_prot_max)));
+    }
+    if p_prot_rejoin != n_prot_rejoin {
+        changes.push(format!("保護国再締結待機 {p_prot_rejoin} Tick → {n_prot_rejoin} Tick"));
     }
     if p_ceasefire_proposal_ticks != n_ceasefire_proposal_ticks {
         changes.push(format!("停戦提案の有効期限 {} → {}", p_ceasefire_proposal_ticks, n_ceasefire_proposal_ticks));

@@ -383,6 +383,33 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         active_truces.insert(war_pair(r.get("faction_a"), r.get("faction_b")));
     }
 
+    let prot_rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id = ?",
+    )
+    .bind(season_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut suzerain_of: HashMap<i64, i64> = HashMap::new();
+    for (suz, sub) in prot_rows {
+        suzerain_of.insert(sub, suz);
+    }
+    let is_protectorate_blocked = |a: i64, b: i64| -> bool {
+        if suzerain_of.get(&a) == Some(&b) || suzerain_of.get(&b) == Some(&a) {
+            return true;
+        }
+        if let Some(&suz) = suzerain_of.get(&a) {
+            if alliance_of.get(&suz).is_some() && alliance_of.get(&suz) == alliance_of.get(&b) {
+                return true;
+            }
+        }
+        if let Some(&suz) = suzerain_of.get(&b) {
+            if alliance_of.get(&suz).is_some() && alliance_of.get(&suz) == alliance_of.get(&a) {
+                return true;
+            }
+        }
+        false
+    };
+
     // 1. 途中宣戦布告（盤面上で隣接する非同盟・非停戦・非交戦・非保護ペアから選出）
     if config.war_declare_prob > 0.0 && rng.next_f64() < config.war_declare_prob {
         let mut candidates: Vec<(i64, i64, f64)> = Vec::new();
@@ -408,6 +435,9 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 }
                 if alliance_of.get(&att).is_some() && alliance_of.get(&att) == alliance_of.get(&def)
                 {
+                    continue;
+                }
+                if is_protectorate_blocked(att, def) {
                     continue;
                 }
                 let pair = war_pair(att, def);
@@ -532,7 +562,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         let mut free: Vec<i64> = alive_fids
             .iter()
             .copied()
-            .filter(|fid| !alliance_of.contains_key(fid))
+            .filter(|fid| !alliance_of.contains_key(fid) && !suzerain_of.contains_key(fid))
             .collect();
         rng.shuffle(&mut free);
         'pair_search: for i in 0..free.len() {

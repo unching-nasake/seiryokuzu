@@ -831,7 +831,8 @@ pub async fn secede_from_faction(
         Err(e) => return api_internal_err("分離独立通知先取得失敗", e),
     };
     // 独立側の所属者は実行者のみで、通知の当事国には母国のメンバーだけが残る。
-    let [orig_member_uids, _, defense_ally_uids] = recipients.users;
+    let [orig_member_uids, _, defense_ally_uids, defense_suzerain_uids, defense_suzerain_ally_uids] =
+        recipients.users;
 
     let faction_summary = format!("勢力「{}」から勢力「{}」が独立した", orig_faction_name, name);
     if let Err(e) = insert_player_log(
@@ -1009,6 +1010,54 @@ pub async fn secede_from_faction(
             "war",
             "同盟国の防衛",
             &ally_msg,
+            None,
+            None,
+            None,
+        ));
+    }
+    if !defense_suzerain_uids.is_empty() {
+        let suz_msg = format!(
+            "保護国「{}」から「{}」が分離独立し開戦しました。停戦中の場合を除き宗主国として自動参戦します。",
+            orig_faction_name, name
+        );
+        state.enqueue_push_to_users(
+            &defense_suzerain_uids,
+            "保護国の防衛",
+            suz_msg.clone(),
+            "war",
+            format!("secede-suz-def-{}-{}", new_fid, faction_id),
+        );
+        pending_notifications.extend(AppState::build_bulk_user_notifications(
+            &defense_suzerain_uids,
+            "war",
+            "保護国の防衛",
+            &suz_msg,
+            None,
+            None,
+            None,
+        ));
+    }
+    if !defense_suzerain_ally_uids.is_empty() {
+        let suz_name_label = recipients
+            .defender_suzerain_name
+            .as_deref()
+            .unwrap_or("宗主国");
+        let ally_req_msg = format!(
+            "同盟国「{}」の保護国「{}」が分離独立で開戦しました。勢力主・副主が任意参戦できます。",
+            suz_name_label, orig_faction_name
+        );
+        state.enqueue_push_to_users(
+            &defense_suzerain_ally_uids,
+            "防衛参戦要請",
+            ally_req_msg.clone(),
+            "war",
+            format!("secede-suz-ally-{}-{}", new_fid, faction_id),
+        );
+        pending_notifications.extend(AppState::build_bulk_user_notifications(
+            &defense_suzerain_ally_uids,
+            "war",
+            "防衛参戦要請",
+            &ally_req_msg,
             None,
             None,
             None,

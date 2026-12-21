@@ -10,7 +10,8 @@ export function buildCampaignJoinConfirmMessage(
     Pick<
       WarParticipant,
       'id' | 'name' | 'current_name' | 'attacking' | 'alive' | 'leader' | 'alliance_id'
-    >
+    > &
+      Partial<Pick<WarParticipant, 'joined' | 'protectorate_id'>>
   >,
   fid: number,
   diplomacy: Pick<DiplomacyState, 'wars' | 'truces'>
@@ -23,16 +24,24 @@ export function buildCampaignJoinConfirmMessage(
 } | null {
   const { inTruce, atWar } = campaignOpponents(fid, diplomacy);
   const displayName = (m: { name: string; current_name?: string }) => m.current_name ?? m.name;
+  const me = members.find((m) => m.id === fid);
+  const joinAsAttacker = me ? Boolean(me.attacking) : true;
   const immediateMembers = members.filter(
-    (m) => !m.attacking && m.alive && m.leader && !inTruce.has(m.id) && !atWar.has(m.id)
+    (m) =>
+      Boolean(m.attacking) !== joinAsAttacker &&
+      m.joined !== 0 &&
+      m.alive &&
+      m.leader &&
+      !inTruce.has(m.id) &&
+      !atWar.has(m.id)
   );
   if (immediateMembers.length === 0) return null;
-  // server/src/db/wars.rs::join_invited の war_wait 登録条件 (d.attacking=0 AND d.alive AND d.alliance_id IS NOT NULL) に合わせる
   const deferredMembers = members.filter(
     (m) =>
-      !m.attacking &&
+      Boolean(m.attacking) !== joinAsAttacker &&
+      m.joined !== 0 &&
       m.alive &&
-      m.alliance_id != null &&
+      (m.alliance_id != null || m.protectorate_id != null) &&
       inTruce.has(m.id) &&
       !atWar.has(m.id)
   );
@@ -40,10 +49,11 @@ export function buildCampaignJoinConfirmMessage(
   const deferred = deferredMembers.map(displayName);
   const immediateIds = immediateMembers.map((m) => m.id).sort((a, b) => a - b);
   const deferredIds = deferredMembers.map((m) => m.id).sort((a, b) => a - b);
+  const sideLabel = joinAsAttacker ? '侵略側' : '防衛側';
   const message =
     deferred.length > 0
-      ? `すぐ交戦する相手: ${immediate.join('・')}\n停戦満了後に交戦し得る相手: ${deferred.join('・')}\n設立保護が解除されます。侵略側で参戦しますか？`
-      : `すぐ交戦する相手: ${immediate.join('・')}\n設立保護が解除されます。侵略側で参戦しますか？`;
+      ? `すぐ交戦する相手: ${immediate.join('・')}\n停戦満了後に交戦し得る相手: ${deferred.join('・')}\n設立保護が解除されます。${sideLabel}で参戦しますか？`
+      : `すぐ交戦する相手: ${immediate.join('・')}\n設立保護が解除されます。${sideLabel}で参戦しますか？`;
   return { immediate, deferred, immediateIds, deferredIds, message };
 }
 
@@ -164,8 +174,9 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
   const campaigns = diplomacy.campaigns ?? [];
   const cards = actor ? campaigns.map(c => ({ campaign: c, sources: [c] })) : worldCampaigns(campaigns);
   return <>{cards.map(({ campaign: c, sources }) => {
-    // 勢力画面の単独戦は従来の個別停戦欄で扱う。
-    if (actor && c.attack_name == null && c.defense_name == null) return null;
+    // 勢力画面の単独戦は従来の個別停戦欄で扱う（ただし保護国防衛戦は戦役カードで表示する）。
+    const hasProtectorateDefense = c.members.some(m => m.protectorate_id != null);
+    if (actor && c.attack_name == null && c.defense_name == null && !hasProtectorateDefense) return null;
     const ids = new Set(sources.map(s => s.id));
     const defenders = new Set(sources.map(s => s.defender));
     const attackers = new Set(sources.map(s => s.attacker));
@@ -222,7 +233,10 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
         const wait = c.waiting.some(pair => pair.includes(m.id));
         const status = !m.alive ? '滅亡' : !m.leader ? '脱退済み' : !m.joined ? '未参戦'
           : !m.enemies.length ? (wait ? '停戦待機' : otherWars.has(m.id) ? '別の戦争で交戦中' : '停戦済み')
-          : attackers.has(m.id) ? '宣戦国' : defenders.has(m.id) ? '被侵略国' : attacking ? '途中参戦' : '自動参戦';
+          : attackers.has(m.id) ? '宣戦国'
+          : defenders.has(m.id) ? (hasProtectorateDefense ? '保護国・被侵略' : '被侵略国')
+          : m.protectorate_id != null ? '宗主国・自動参戦'
+          : attacking ? '途中参戦' : '自動参戦';
         const isPrimary = primaries.has(m.id);
         const primaryLabel = attacking ? '宣戦国' : '被侵略国';
         const rowClass = !isPrimary ? 'campaign-row'

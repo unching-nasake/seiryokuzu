@@ -53,6 +53,12 @@ pub struct TimelapseAllianceSnapshotEntry {
     pub members: Vec<i64>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct TimelapseProtectorateSnapshotEntry {
+    pub suzerain: i64,
+    pub protectorate: i64,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 pub struct TimelapseDiplomacySnapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -63,6 +69,8 @@ pub struct TimelapseDiplomacySnapshot {
     pub truces: Vec<TimelapseTruceSnapshotEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alliances: Vec<TimelapseAllianceSnapshotEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protectorates: Vec<TimelapseProtectorateSnapshotEntry>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -241,11 +249,32 @@ pub async fn capture_diplomacy_snapshot_json_in_tx(
         }
     }
 
+    let prot_rows: Vec<(i64, i64)> = sqlx::query_as(
+        r#"
+        SELECT suzerain_faction_id, protectorate_faction_id
+        FROM protectorates
+        WHERE season_id = ?
+        ORDER BY suzerain_faction_id ASC, protectorate_faction_id ASC
+        "#,
+    )
+    .bind(season_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|e| format!("タイムラプス保護国スナップショット取得失敗: {e}"))?;
+    let protectorates: Vec<TimelapseProtectorateSnapshotEntry> = prot_rows
+        .into_iter()
+        .map(|(suzerain, protectorate)| TimelapseProtectorateSnapshotEntry {
+            suzerain,
+            protectorate,
+        })
+        .collect();
+
     let snapshot = TimelapseDiplomacySnapshot {
         wars,
         campaigns,
         truces,
         alliances,
+        protectorates,
     };
     serde_json::to_string(&snapshot)
         .map_err(|e| format!("タイムラプス外交スナップショットシリアライズ失敗: {e}"))

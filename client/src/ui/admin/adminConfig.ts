@@ -144,6 +144,9 @@ export const DEFAULT_GAME_RULES: GameRulesConfig = {
   faction_max_members: 0,
   alliance_max_members: 0,
   alliance_rejoin_cooldown_ticks: 0,
+  protectorate_ap_tribute_pct: 30,
+  protectorate_max_subjects: 0,
+  protectorate_rejoin_cooldown_ticks: 6,
   ceasefire_proposal_ticks: 20,
   ceasefire_grace_ticks: 10,
   ceasefire_expiry_cooldown_ticks: 0,
@@ -205,6 +208,9 @@ export function mergeGameRulesSection(
         faction_max_members: source.faction_max_members,
         alliance_max_members: source.alliance_max_members,
         alliance_rejoin_cooldown_ticks: source.alliance_rejoin_cooldown_ticks,
+        protectorate_ap_tribute_pct: source.protectorate_ap_tribute_pct ?? DEFAULT_GAME_RULES.protectorate_ap_tribute_pct,
+        protectorate_max_subjects: source.protectorate_max_subjects ?? DEFAULT_GAME_RULES.protectorate_max_subjects,
+        protectorate_rejoin_cooldown_ticks: source.protectorate_rejoin_cooldown_ticks ?? DEFAULT_GAME_RULES.protectorate_rejoin_cooldown_ticks,
         ceasefire_proposal_ticks: source.ceasefire_proposal_ticks,
         ceasefire_grace_ticks: source.ceasefire_grace_ticks,
         ceasefire_expiry_cooldown_ticks: source.ceasefire_expiry_cooldown_ticks,
@@ -254,6 +260,9 @@ export const GAME_RULES_SECTION_KEYS: Record<GameRulesSection, readonly (keyof G
     'faction_max_members',
     'alliance_max_members',
     'alliance_rejoin_cooldown_ticks',
+    'protectorate_ap_tribute_pct',
+    'protectorate_max_subjects',
+    'protectorate_rejoin_cooldown_ticks',
     'ceasefire_proposal_ticks',
     'ceasefire_grace_ticks',
     'ceasefire_expiry_cooldown_ticks',
@@ -789,6 +798,18 @@ export function checkGameRulesConfig(rules: GameRulesConfig): { fields: (keyof G
   if (!Number.isInteger(rules.alliance_rejoin_cooldown_ticks) ||
       rules.alliance_rejoin_cooldown_ticks < 0 || rules.alliance_rejoin_cooldown_ticks > 1000) {
     return { fields: ['alliance_rejoin_cooldown_ticks'], text: '同盟再加盟の待機期間は0〜1000 Tickで指定してください' };
+  }
+  const protTribute = rules.protectorate_ap_tribute_pct ?? DEFAULT_GAME_RULES.protectorate_ap_tribute_pct ?? 30;
+  if (!Number.isInteger(protTribute) || protTribute < 0 || protTribute > 90) {
+    return { fields: ['protectorate_ap_tribute_pct'], text: '保護国の上納AP割合は0〜90%の整数で指定してください' };
+  }
+  const protMax = rules.protectorate_max_subjects ?? 0;
+  if (!Number.isInteger(protMax) || protMax < 0 || protMax > 50) {
+    return { fields: ['protectorate_max_subjects'], text: '保護国の最大保有数は0（無制限）〜50の整数で指定してください' };
+  }
+  const protCd = rules.protectorate_rejoin_cooldown_ticks ?? 6;
+  if (!Number.isInteger(protCd) || protCd < 0 || protCd > 1000) {
+    return { fields: ['protectorate_rejoin_cooldown_ticks'], text: '保護国再締結の待機期間は0〜1000 Tickで指定してください' };
   }
   if (!Number.isInteger(rules.ceasefire_proposal_ticks) || rules.ceasefire_proposal_ticks < 1 || rules.ceasefire_proposal_ticks > 1000) {
     return { fields: ['ceasefire_proposal_ticks'], text: '停戦提案の有効期限は 1〜1000 Tick の整数で指定してください' };

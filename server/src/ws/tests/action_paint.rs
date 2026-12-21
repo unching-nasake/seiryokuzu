@@ -2612,6 +2612,7 @@ async fn single_paint_invalidates_only_factions_cache_without_clearing_unrelated
     *state.diplomacy_cache.write() = Some(Arc::new(crate::state::CachedDiplomacyPublic {
         campaigns: vec![],
         alliances: vec![],
+        protectorates: vec![],
         season_id: 1,
         map_generation: 0,
         clock_ticks: 0,

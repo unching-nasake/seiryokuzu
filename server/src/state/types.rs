@@ -186,6 +186,7 @@ pub struct CachedDiplomacyPublic {
     pub cached_at: Instant,
     pub campaigns: Vec<serde_json::Value>,
     pub alliances: Vec<serde_json::Value>,
+    pub protectorates: Vec<serde_json::Value>,
     pub wars: Vec<serde_json::Value>,
     pub ceasefire_proposals: Vec<serde_json::Value>,
     pub truces: Vec<serde_json::Value>,

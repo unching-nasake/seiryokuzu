@@ -12,7 +12,9 @@ impl AppState {
         eff_refill_max: i64,
     ) -> Result<(), String> {
         if !ap_gains.is_empty() {
-            if eff_refill_min >= eff_refill_max {
+            let all_uniform = eff_refill_min >= eff_refill_max
+                && ap_gains.iter().all(|&(_, gain)| gain == eff_refill_min);
+            if all_uniform {
                 // 固定値補充時もティック開始時点の対象ユーザーのみ更新し、処理中の新規登録への即時補充を防ぐ
                 for chunk in ap_gains.chunks(200) {
                     let mut sql = String::from(
@@ -313,6 +315,10 @@ impl AppState {
             .bind(season_id).execute(&mut **tx).await.map_err(|e| format!("同盟再加盟待機解除失敗: {e}"))?;
         sqlx::query("UPDATE alliance_cooldowns SET remaining_ticks=remaining_ticks-1 WHERE season_id=?")
             .bind(season_id).execute(&mut **tx).await.map_err(|e| format!("同盟再加盟待機更新失敗: {e}"))?;
+        sqlx::query("DELETE FROM protectorate_cooldowns WHERE season_id=? AND remaining_ticks<=1")
+            .bind(season_id).execute(&mut **tx).await.map_err(|e| format!("保護国再締結待機解除失敗: {e}"))?;
+        sqlx::query("UPDATE protectorate_cooldowns SET remaining_ticks=remaining_ticks-1 WHERE season_id=?")
+            .bind(season_id).execute(&mut **tx).await.map_err(|e| format!("保護国再締結待機更新失敗: {e}"))?;
 
         let clock_ticks: i64 =
             sqlx::query_scalar("UPDATE membership_clock SET ticks = ticks + 1 WHERE id = 1 RETURNING ticks")

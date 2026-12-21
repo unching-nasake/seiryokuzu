@@ -179,9 +179,12 @@ describe('非標準表示モードでの点滅・ハイライト視認性シェ�
       'float lowZoomWeight = (0.42 + 0.36 * hlPulse) * (1.0 - borderZoomFade);'
     );
     expect(FRAGMENT_SHADER_SRC).toContain('float hlBorderWeight = max(edgeWeight, lowZoomWeight);');
-    expect(FRAGMENT_SHADER_SRC).toContain('fmeta.a == 1u ? samplePalette(fmeta.b)');
+    expect(FRAGMENT_SHADER_SRC).toContain('(fmeta.a & 1u) != 0u ? samplePalette(fmeta.b)');
+    expect(FRAGMENT_SHADER_SRC).toContain('else if (u_overlayMode == 6)');
+    expect(FRAGMENT_SHADER_SRC).toContain('else if (relation == 5u)');
+    expect(FRAGMENT_SHADER_SRC).toContain('else if (relation == 6u)');
     expect(FRAGMENT_SHADER_SRC).toContain('else if (relation == 3u)');
-    expect(FRAGMENT_SHADER_SRC).toContain('if (relation == 2u && u_overlayMode != 2 && u_overlayMode != 4)');
+    expect(FRAGMENT_SHADER_SRC).toContain('if (relation == 2u && u_overlayMode != 2 && u_overlayMode != 4 && u_overlayMode != 6)');
     expect(FRAGMENT_SHADER_SRC).toContain('else if (relation == 4u) {');
     expect(FRAGMENT_SHADER_SRC).toContain('color = vec3(0.92, 0.72, 0.18);');
     expect(FRAGMENT_SHADER_SRC).toContain('bool onInnerFactionBand =');

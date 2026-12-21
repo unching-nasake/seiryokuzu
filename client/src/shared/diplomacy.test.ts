@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
-  campaignStats, groupWarsByCampaignId, resolveSeaSupplySupport, resolveSupport, warCount,
+  buildDeclareWarScope,
+  campaignStats,
+  computeProtectorateApImpact,
+  groupWarsByCampaignId,
+  hasJoinInvitation,
+  resolveSeaSupplySupport,
+  resolveSupport,
+  warCount,
   computeWarCaptureBarRatio,
   getMyWarPerspective,
   getWarCaptureStats,
@@ -493,5 +500,96 @@ describe('resolveStableTrucePartnerSet', () => {
     );
     expect(s6).not.toBe(s5);
     expect(s6.size).toBe(0);
+  });
+});
+
+describe('protectorate diplomacy helpers', () => {
+  it('buildDeclareWarScope と warWarning が保護国の宗主国自動参戦および宗主国同盟任意参戦を正しく反映する', () => {
+    const diplomacy = {
+      alliances: [{ id: 10, name: '宗主同盟', color_id: 3, members: [1, 3] }],
+      protectorates: [{ id: 1, suzerain_faction_id: 1, protectorate_faction_id: 2, created_at: '' }],
+      wars: [],
+      ceasefire_proposals: [],
+      truces: [],
+    };
+    const factions = new Map([
+      [1, { id: 1, name: '宗主国', color_id: 1, leader_user_id: 1, leader_name: 'u1', initial_core_used: 0, territory_count: 10, core_count: 1, member_count: 1 }],
+      [2, { id: 2, name: '保護国', color_id: 2, leader_user_id: 2, leader_name: 'u2', initial_core_used: 0, territory_count: 10, core_count: 1, member_count: 1 }],
+      [3, { id: 3, name: '同盟国', color_id: 3, leader_user_id: 3, leader_name: 'u3', initial_core_used: 0, territory_count: 10, core_count: 1, member_count: 1 }],
+      [4, { id: 4, name: '攻撃国', color_id: 4, leader_user_id: 4, leader_name: 'u4', initial_core_used: 0, territory_count: 10, core_count: 1, member_count: 1 }],
+    ]);
+
+    const scope = buildDeclareWarScope(diplomacy, 4, [2]);
+    expect(scope).toEqual({ immediate: [1, 2], waiting: [] });
+
+    const warning = warWarning(diplomacy, 4, [2], factions);
+    expect(warning).toContain('宗主国「宗主国」が自動参戦');
+    expect(warning).toContain('宗主同盟');
+  });
+
+  it('hasJoinInvitation が防衛側の宗主国同盟国（未参戦）を任意参戦可能と判定する', () => {
+    const campaign = {
+      id: 50,
+      attacker: 4,
+      defender: 2,
+      attack_name: null,
+      defense_name: null,
+      started_at: '',
+      waiting: [],
+      offers: [],
+      members: [
+        { id: 4, name: '攻撃国', alliance_id: null, leader: 4, attacking: 1, joined: 1, alive: 1, captured: 0, lost: 0 },
+        { id: 2, name: '保護国', alliance_id: null, leader: 2, attacking: 0, joined: 1, alive: 1, captured: 0, lost: 0 },
+        { id: 1, name: '宗主国', alliance_id: 10, protectorate_id: 1, leader: 1, attacking: 0, joined: 1, alive: 1, captured: 0, lost: 0 },
+        { id: 3, name: '同盟国', alliance_id: 10, leader: 1, attacking: 0, joined: 0, alive: 1, captured: 0, lost: 0 },
+      ],
+    };
+    const diplomacy = {
+      alliances: [{ id: 10, name: '宗主同盟', color_id: 3, members: [1, 3] }],
+      protectorates: [{ id: 1, suzerain_faction_id: 1, protectorate_faction_id: 2, created_at: '' }],
+      campaigns: [campaign],
+      wars: [
+        { war_id: 50, faction_a: 2, faction_b: 4, started_at: '' },
+        { war_id: 50, faction_a: 1, faction_b: 4, started_at: '' },
+      ],
+      ceasefire_proposals: [],
+      truces: [],
+    };
+    expect(hasJoinInvitation(campaign, 3, diplomacy)).toBe(true);
+    expect(hasJoinInvitation(campaign, 1, diplomacy)).toBe(false);
+
+    // 保護国⇔宗主国の支援（空き地・対敵）
+    const supProt = resolveSupport(diplomacy, 2)!;
+    expect(supProt.allies[0]).toEqual([1]);
+    expect(supProt.allies[4]).toEqual([1]);
+  });
+
+  it('computeProtectorateApImpact が保護国の上納減少と宗主国の均等分配見込みを算出する', () => {
+    const diplomacy = {
+      protectorates: [
+        { id: 1, suzerain_faction_id: 1, protectorate_faction_id: 2, created_at: '' },
+        { id: 2, suzerain_faction_id: 1, protectorate_faction_id: 3, created_at: '' },
+      ],
+      protectorate_ap_tribute_pct: 30,
+    };
+    const factions = [
+      { id: 1, member_count: 2 },
+      { id: 2, member_count: 2 },
+      { id: 3, member_count: 1 },
+    ];
+    expect(computeProtectorateApImpact(diplomacy, factions, 2, 100, 100)).toEqual({
+      role: 'protectorate',
+      tributePct: 30,
+      suzerainId: 1,
+      minDelta: -30,
+      maxDelta: -30,
+    });
+    expect(computeProtectorateApImpact(diplomacy, factions, 1, 100, 100)).toEqual({
+      role: 'suzerain',
+      tributePct: 30,
+      protectorateIds: [2, 3],
+      minDelta: 45,
+      maxDelta: 45,
+    });
   });
 });

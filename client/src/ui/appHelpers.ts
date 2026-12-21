@@ -1,7 +1,10 @@
+import { computeProtectorateApImpact } from '../shared/diplomacy';
 import {
   ActionMode,
   computeEffectiveApBounds,
   DEFAULT_GAME_TITLE,
+  DiplomacyState,
+  FactionSummary,
   formatJstDateTime,
   HoverInfo,
   MAX_LAYERS_LIMIT,
@@ -114,7 +117,12 @@ export function lowApRefillTime(season: SeasonStatus, ap: number, maxAp: number,
 export function formatApRefillTooltip(
   season: SeasonStatus,
   maxAp: number,
-  currentAp?: number
+  currentAp?: number,
+  protectorateCtx?: {
+    diplomacy?: DiplomacyState;
+    factions?: readonly FactionSummary[];
+    myFactionId?: number;
+  }
 ): string {
   const cfg = season.ap_config;
   const effBounds = cfg ? computeEffectiveApBounds(cfg, Boolean(season.endgame_boost_active)) : null;
@@ -135,7 +143,33 @@ export function formatApRefillTooltip(
   const boostNote = effBounds.boostApplied
     ? `（終盤ブースト ×${cfg.endgame_ap_multiplier}倍適用中）`
     : '';
-  return `${exactPrefix}${freq}に ${gainStr}付与（上限 ${effMaxAp}）${boostNote}`;
+  let protNote = '';
+  if (protectorateCtx?.diplomacy && protectorateCtx.factions && (protectorateCtx.myFactionId ?? 0) > 0) {
+    const impact = computeProtectorateApImpact(
+      protectorateCtx.diplomacy,
+      protectorateCtx.factions,
+      protectorateCtx.myFactionId!,
+      effBounds.refillMin,
+      effBounds.refillMax,
+      season.game_rules?.protectorate_ap_tribute_pct ?? 30
+    );
+    if (impact.role === 'protectorate' && impact.suzerainId) {
+      const suzName =
+        protectorateCtx.factions.find((f) => f.id === impact.suzerainId)?.name ??
+        `#${impact.suzerainId}`;
+      const netMin = effBounds.refillMin + impact.minDelta;
+      const netMax = effBounds.refillMax + impact.maxDelta;
+      const netStr = netMin >= netMax ? `${netMin} AP` : `${netMin}〜${netMax} AP`;
+      protNote = `・宗主国「${suzName}」へ${impact.tributePct}%上納（実効 ${netStr}）`;
+    } else if (impact.role === 'suzerain' && impact.protectorateIds?.length) {
+      const addStr =
+        impact.minDelta >= impact.maxDelta
+          ? `+${impact.minDelta} AP`
+          : `+${impact.minDelta}〜+${impact.maxDelta} AP`;
+      protNote = `・保護国${impact.protectorateIds.length}勢力から上納見込 ${addStr}`;
+    }
+  }
+  return `${exactPrefix}${freq}に ${gainStr}付与（上限 ${effMaxAp}）${boostNote}${protNote}`;
 }
 
 export const OVERLAY_LABELS: Array<{ mode: OverlayMode; label: string; desc: string }> = [
@@ -144,7 +178,8 @@ export const OVERLAY_LABELS: Array<{ mode: OverlayMode; label: string; desc: str
   { mode: 2, label: '重ね塗り層数', desc: '防御力（層数）をヒートマップ表示' },
   { mode: 3, label: '中核/同化', desc: '中核(金)・同化中(水)・占領地(暗)・旧中核(紫)を表示' },
   { mode: 4, label: '同盟', desc: '同盟ごとに領土を統一色で表示。未加盟勢力は暗い勢力色' },
-  { mode: 5, label: '外交', desc: '自勢力(緑)・同盟国(青)・停戦中(黄)・交戦中(赤)・その他(灰)を表示' },
+  { mode: 5, label: '外交', desc: '自勢力(緑)・同盟(青)・宗主(紫)・保護(水)・停戦(黄)・交戦(赤)・他(灰)' },
+  { mode: 6, label: '保護国', desc: '宗主国(実色)と保護国(宗主色の斜線)の関係を接続線・ラベル付きで表示' },
 ];
 
 /** タイムラプス再生時は外交モード(4)のみ無効化し標準(0)へフォールバックした実効表示モードを返す */

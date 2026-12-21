@@ -4,10 +4,14 @@ use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub(crate) struct DeclarationRecipients {
-    // 当事国、攻撃側の同盟国、防衛側の同盟国の順。
-    pub users: [Vec<i64>; 3],
+    // 0:当事国, 1:攻撃側同盟国(任意参戦), 2:防衛側同盟国(自動参戦),
+    // 3:防衛側宗主国(自動参戦), 4:防衛側宗主国の同盟国(防衛任意参戦)
+    pub users: [Vec<i64>; 5],
     pub attacker_allies: BTreeSet<i64>,
     pub defender_allies: BTreeSet<i64>,
+    pub defender_suzerain: Option<i64>,
+    pub defender_suzerain_name: Option<String>,
+    pub defender_suzerain_allies: BTreeSet<i64>,
 }
 
 /// 開戦時の名簿から保存通知・プッシュの宛先と、公開イベント用の勢力IDだけを同時に取得する。
@@ -18,8 +22,9 @@ pub(crate) async fn declaration_recipients(
     attacker: i64,
     defender: i64,
 ) -> Result<DeclarationRecipients, sqlx::Error> {
-    let rows = sqlx::query_as::<_, (Option<i64>, i64, bool)>(
-        "SELECT f.user_id, m.fid, m.attacking FROM war_members m
+    let rows = sqlx::query_as::<_, (Option<i64>, i64, bool, bool, Option<i64>, String)>(
+        "SELECT f.user_id, m.fid, m.attacking, m.joined, m.protectorate_id, m.name
+         FROM war_members m
          LEFT JOIN faction_members f ON f.faction_id=m.fid AND f.user_id!=?2
          WHERE m.war_id=?1",
     )
@@ -28,12 +33,19 @@ pub(crate) async fn declaration_recipients(
     .fetch_all(db)
     .await?;
     let mut recipients = DeclarationRecipients::default();
-    for (user, fid, attacking) in rows {
+    for (user, fid, attacking, joined, protectorate_id, name) in rows {
         let group = if fid == attacker || fid == defender {
             0
         } else if attacking {
             recipients.attacker_allies.insert(fid);
             1
+        } else if protectorate_id.is_some() {
+            recipients.defender_suzerain = Some(fid);
+            recipients.defender_suzerain_name = Some(name);
+            3
+        } else if !joined {
+            recipients.defender_suzerain_allies.insert(fid);
+            4
         } else {
             recipients.defender_allies.insert(fid);
             2
@@ -81,14 +93,17 @@ pub async fn preview_declare_opponents(
 ) -> Result<(Vec<i64>, Vec<i64>), sqlx::Error> {
     let rows: Vec<(i64, bool, bool)> = sqlx::query_as(
         "SELECT f.id,
-                m.alliance_id IS NOT NULL,
+                (m.alliance_id IS NOT NULL OR p.id IS NOT NULL),
                 EXISTS(SELECT 1 FROM diplomacy_truces t
                        WHERE t.season_id=?1 AND t.faction_a=min(?2,f.id) AND t.faction_b=max(?2,f.id)
                          AND t.remaining_ticks>0)
          FROM factions f
          LEFT JOIN alliance_members m ON m.season_id=f.season_id AND m.faction_id=f.id
+         LEFT JOIN protectorates p ON p.season_id=f.season_id AND p.protectorate_faction_id=?3 AND p.suzerain_faction_id=f.id
          WHERE f.season_id=?1
-           AND (f.id=?3 OR m.alliance_id=(SELECT alliance_id FROM alliance_members WHERE season_id=?1 AND faction_id=?3))
+           AND (f.id=?3
+                OR m.alliance_id=(SELECT alliance_id FROM alliance_members WHERE season_id=?1 AND faction_id=?3)
+                OR p.id IS NOT NULL)
            AND NOT EXISTS(SELECT 1 FROM diplomacy_wars w
                           WHERE w.season_id=?1 AND w.faction_a=min(?2,f.id) AND w.faction_b=max(?2,f.id))
          ORDER BY f.id",
@@ -100,9 +115,9 @@ pub async fn preview_declare_opponents(
     .await?;
     let mut immediate = Vec::new();
     let mut waiting = Vec::new();
-    for (fid, has_alliance, in_truce) in rows {
+    for (fid, auto_defender, in_truce) in rows {
         if in_truce {
-            if has_alliance {
+            if auto_defender {
                 waiting.push(fid);
             }
         } else {
@@ -117,14 +132,16 @@ pub async fn preview_join_opponents(
     db: &mut SqliteConnection,
     season: i64,
     war: i64,
-    attacker: i64,
+    joiner: i64,
 ) -> Result<(Vec<i64>, Vec<i64>), sqlx::Error> {
     let immediate: Vec<i64> = sqlx::query_scalar(
         "SELECT d.fid
-         FROM war_roster d
+         FROM war_roster me
+         JOIN war_roster d ON d.war_id=me.war_id AND d.attacking!=me.attacking
          JOIN campaigns c ON c.id=d.war_id
-         WHERE d.war_id=?1 AND c.season_id=?2
-           AND d.attacking=0 AND d.alive AND d.representative IS NOT NULL
+         WHERE me.war_id=?1 AND me.fid=?3 AND c.season_id=?2
+           AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
+           AND (d.protectorate_id IS NULL OR d.protectorate_active)
            AND NOT EXISTS(SELECT 1 FROM diplomacy_truces t
                           WHERE t.season_id=?2 AND t.faction_a=min(?3,d.fid) AND t.faction_b=max(?3,d.fid)
                             AND t.remaining_ticks>0)
@@ -134,22 +151,24 @@ pub async fn preview_join_opponents(
     )
     .bind(war)
     .bind(season)
-    .bind(attacker)
+    .bind(joiner)
     .fetch_all(&mut *db)
     .await?;
     let waiting: Vec<i64> = sqlx::query_scalar(
         "SELECT d.fid
-         FROM war_roster d
+         FROM war_roster me
+         JOIN war_roster d ON d.war_id=me.war_id AND d.attacking!=me.attacking
          JOIN campaigns c ON c.id=d.war_id
          JOIN diplomacy_truces t ON t.season_id=?2 AND t.faction_a=min(?3,d.fid) AND t.faction_b=max(?3,d.fid)
            AND t.remaining_ticks>0
-         WHERE d.war_id=?1 AND c.season_id=?2
-           AND d.attacking=0 AND d.alive AND d.alliance_id IS NOT NULL
+         WHERE me.war_id=?1 AND me.fid=?3 AND c.season_id=?2
+           AND d.joined=1 AND d.alive
+           AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
          ORDER BY d.fid",
     )
     .bind(war)
     .bind(season)
-    .bind(attacker)
+    .bind(joiner)
     .fetch_all(&mut *db)
     .await?;
     Ok((immediate, waiting))
@@ -185,6 +204,45 @@ pub async fn declare_at_tick(
              ON m.season_id=f.season_id AND m.faction_id=f.id
             WHERE f.season_id=?4 AND (f.id=?3 OR m.alliance_id=(SELECT alliance_id FROM alliance_members WHERE season_id=?4 AND faction_id=?3))")
             .bind(war).bind(attack).bind(fid).bind(season).execute(&mut *db).await?;
+    }
+    // 防衛側が保護国の場合、宗主国を自動防衛参戦（joined=1, protectorate_id=pr.id）として追加し、
+    // 宗主国が同盟加盟中であれば他同盟国を未参戦の防衛側任意参戦候補（joined=0）として登録する。
+    let suzerain_info: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT id, suzerain_faction_id FROM protectorates WHERE season_id = ?1 AND protectorate_faction_id = ?2",
+    )
+    .bind(season)
+    .bind(defender)
+    .fetch_optional(&mut *db)
+    .await?;
+    if let Some((prot_rel_id, suzerain_fid)) = suzerain_info {
+        sqlx::query(
+            "INSERT OR IGNORE INTO war_members(war_id,fid,name,seat,attacking,joined,protectorate_id)
+             SELECT ?1, f.id, f.name, m.id, 0, 1, ?2
+             FROM factions f
+             LEFT JOIN alliance_members m ON m.season_id=f.season_id AND m.faction_id=f.id
+             WHERE f.season_id=?3 AND f.id=?4",
+        )
+        .bind(war)
+        .bind(prot_rel_id)
+        .bind(season)
+        .bind(suzerain_fid)
+        .execute(&mut *db)
+        .await?;
+        // 宗主国の同盟国（宗主国自身を除く）を防衛側の未参戦メンバー（任意参戦可）として登録
+        sqlx::query(
+            "INSERT OR IGNORE INTO war_members(war_id,fid,name,seat,attacking,joined,protectorate_id)
+             SELECT ?1, f.id, f.name, m.id, 0, 0, NULL
+             FROM factions f
+             JOIN alliance_members m ON m.season_id=f.season_id AND m.faction_id=f.id
+             WHERE f.season_id=?2
+               AND f.id != ?3
+               AND m.alliance_id = (SELECT alliance_id FROM alliance_members WHERE season_id=?2 AND faction_id=?3)",
+        )
+        .bind(war)
+        .bind(season)
+        .bind(suzerain_fid)
+        .execute(&mut *db)
+        .await?;
     }
     let joined_count = join(db, war, attacker, now).await?;
     let (attack_name, defense_name): (Option<String>, Option<String>) = sqlx::query_as(
@@ -331,7 +389,7 @@ pub async fn join_invited_at_tick(
     Ok(true)
 }
 
-// 参戦操作と盤面の宣戦判定で同じ資格条件を使う。
+// 参戦操作と盤面の宣戦判定で同じ資格条件を使う（攻撃側同盟国・防衛側宗主国同盟国の双方に対応）。
 pub async fn has_invitation<'e>(
     db: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
     season: i64,
@@ -342,12 +400,15 @@ pub async fn has_invitation<'e>(
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM war_roster a JOIN campaigns c ON c.id=a.war_id
          WHERE (?1 IS NULL OR a.war_id=?1) AND a.fid=?2 AND c.season_id=?3
-           AND a.attacking AND NOT a.joined AND a.alliance_id IS NOT NULL
-           AND EXISTS(SELECT 1 FROM war_roster d WHERE d.war_id=a.war_id AND NOT d.attacking
-             AND d.alive AND d.representative IS NOT NULL AND (?4 IS NULL OR d.fid=?4))
+           AND NOT a.joined AND a.alliance_id IS NOT NULL
+           AND EXISTS(SELECT 1 FROM war_roster d WHERE d.war_id=a.war_id AND d.attacking!=a.attacking
+             AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
+             AND (d.protectorate_id IS NULL OR d.protectorate_active)
+             AND (?4 IS NULL OR d.fid=?4))
            AND NOT EXISTS(
-             SELECT 1 FROM war_roster d JOIN alliance_members m ON m.faction_id=d.fid
-             WHERE d.war_id=a.war_id AND NOT d.attacking AND d.representative IS NOT NULL
+             SELECT 1 FROM war_roster d JOIN alliance_members m ON m.faction_id=d.fid AND m.season_id=?3
+             WHERE d.war_id=a.war_id AND d.attacking!=a.attacking AND d.joined=1 AND d.representative IS NOT NULL
+               AND (d.protectorate_id IS NULL OR d.protectorate_active)
                AND m.alliance_id=a.alliance_id))",
     )
     .bind(war).bind(fid).bind(season).bind(target).fetch_one(db).await
@@ -356,25 +417,62 @@ pub async fn has_invitation<'e>(
 async fn join(
     db: &mut SqliteConnection,
     war: i64,
-    attacker: i64,
+    joiner: i64,
     now: &str,
 ) -> Result<u64, sqlx::Error> {
+    let joiner_attacking: bool = sqlx::query_scalar(
+        "SELECT attacking FROM war_members WHERE war_id=?1 AND fid=?2",
+    )
+    .bind(war)
+    .bind(joiner)
+    .fetch_optional(&mut *db)
+    .await?
+    .unwrap_or(true);
     // 同じペアの既存戦争・攻守・戦績を維持し、不可侵中は満了時まで待機する。
-    let n=sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,attacker_faction_id,started_at,war_id)
-       SELECT c.season_id,min(?2,d.fid),max(?2,d.fid),?2,?3,d.war_id FROM war_roster d JOIN campaigns c ON c.id=d.war_id
-       WHERE d.war_id=?1 AND d.attacking=0 AND d.alive AND d.representative IS NOT NULL AND NOT EXISTS
-       (SELECT 1 FROM diplomacy_truces t WHERE t.season_id=c.season_id AND t.faction_a=min(?2,d.fid) AND t.faction_b=max(?2,d.fid))
-       ON CONFLICT(season_id,faction_a,faction_b) DO NOTHING")
-       .bind(war).bind(attacker).bind(now).execute(&mut *db).await?.rows_affected();
+    // 防衛側からの任意参戦時も diplomacy_wars.attacker_faction_id には攻撃側勢力IDを設定する。
+    let n = sqlx::query(
+        "INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,attacker_faction_id,started_at,war_id)
+         SELECT c.season_id, min(?2,d.fid), max(?2,d.fid),
+                CASE WHEN ?4 THEN ?2 ELSE d.fid END,
+                ?3, d.war_id
+         FROM war_roster d
+         JOIN campaigns c ON c.id=d.war_id
+         WHERE d.war_id=?1 AND d.attacking!=?4 AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
+           AND (d.protectorate_id IS NULL OR d.protectorate_active)
+           AND NOT EXISTS(
+               SELECT 1 FROM diplomacy_truces t
+               WHERE t.season_id=c.season_id AND t.faction_a=min(?2,d.fid) AND t.faction_b=max(?2,d.fid)
+           )
+         ON CONFLICT(season_id,faction_a,faction_b) DO NOTHING",
+    )
+    .bind(war)
+    .bind(joiner)
+    .bind(now)
+    .bind(joiner_attacking)
+    .execute(&mut *db)
+    .await?
+    .rows_affected();
     if n > 0 {
-        sqlx::query("INSERT OR IGNORE INTO war_wait(war_id,attacker,defender)
-          SELECT d.war_id,?2,d.fid FROM war_roster d JOIN campaigns c ON c.id=d.war_id
-          JOIN diplomacy_truces t ON t.season_id=c.season_id AND t.faction_a=min(?2,d.fid) AND t.faction_b=max(?2,d.fid)
-          WHERE d.war_id=?1 AND d.attacking=0 AND d.alive AND d.alliance_id IS NOT NULL")
-          .bind(war).bind(attacker).execute(&mut *db).await?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO war_wait(war_id,attacker,defender)
+             SELECT d.war_id,
+                    CASE WHEN ?3 THEN ?2 ELSE d.fid END,
+                    CASE WHEN ?3 THEN d.fid ELSE ?2 END
+             FROM war_roster d
+             JOIN campaigns c ON c.id=d.war_id
+             JOIN diplomacy_truces t ON t.season_id=c.season_id
+               AND t.faction_a=min(?2,d.fid) AND t.faction_b=max(?2,d.fid)
+             WHERE d.war_id=?1 AND d.attacking!=?3 AND d.joined=1 AND d.alive
+               AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)",
+        )
+        .bind(war)
+        .bind(joiner)
+        .bind(joiner_attacking)
+        .execute(&mut *db)
+        .await?;
         sqlx::query("UPDATE war_members SET joined=1 WHERE war_id=? AND fid=?")
             .bind(war)
-            .bind(attacker)
+            .bind(joiner)
             .execute(&mut *db)
             .await?;
         sqlx::query("UPDATE factions SET protection_remaining_ticks=0 WHERE protection_remaining_ticks>0 AND id IN
@@ -420,7 +518,8 @@ pub async fn resume_at_tick(
         let now = super::now_rfc3339();
         let n=sqlx::query("INSERT OR IGNORE INTO diplomacy_wars(season_id,faction_a,faction_b,attacker_faction_id,started_at,war_id)
             SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM war_roster d JOIN war_roster x ON x.war_id=d.war_id
-            WHERE d.war_id=?6 AND d.fid IN (?2,?3) AND d.attacking=0 AND d.alive AND d.alliance_id IS NOT NULL
+            WHERE d.war_id=?6 AND d.fid IN (?2,?3) AND d.attacking=0 AND d.alive
+              AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
               AND x.fid=?4 AND x.alive AND x.joined
               AND NOT EXISTS(SELECT 1 FROM alliance_members WHERE alliance_id=d.alliance_id AND faction_id=x.fid)
               AND EXISTS(SELECT 1 FROM diplomacy_wars WHERE war_id=?6 AND attacker_faction_id=x.fid))")
@@ -573,6 +672,7 @@ pub async fn list<'e>(
         'members',(SELECT json_group_array(json_object('id',fid,'name',name,
           'current_name',COALESCE((SELECT f.name FROM factions f WHERE f.season_id=c.season_id AND f.id=war_roster.fid),name),
           'alliance_id',alliance_id,
+          'protectorate_id',protectorate_id,
           'attacking',attacking,'leader',representative,'joined',joined,'alive',alive,'captured',captured,'lost',lost))
           FROM war_roster WHERE war_id=c.id),
         'waiting',(SELECT json_group_array(json_array(attacker,defender)) FROM war_wait WHERE war_id=c.id),
@@ -582,7 +682,8 @@ pub async fn list<'e>(
           'expires_in',expires_tick-ticks,'effective_in',effective_tick-ticks)) FROM war_offers CROSS JOIN membership_clock WHERE war_id=c.id))
         FROM campaigns c LEFT JOIN campaign_groups g ON g.war_id=c.id
           WHERE c.season_id=? AND (g.parent IS NOT NULL OR c.attack_name IS NOT NULL OR c.defense_name IS NOT NULL
-          OR EXISTS(SELECT 1 FROM campaign_history WHERE war_id=c.id)) ORDER BY c.id DESC")
+          OR EXISTS(SELECT 1 FROM campaign_history WHERE war_id=c.id)
+          OR EXISTS(SELECT 1 FROM war_members WHERE war_id=c.id AND protectorate_id IS NOT NULL)) ORDER BY c.id DESC")
         .bind(season).fetch_all(exec).await?;
     rows.into_iter()
         .map(|s| serde_json::from_str(&s).map_err(|e| sqlx::Error::Decode(Box::new(e))))

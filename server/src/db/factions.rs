@@ -329,6 +329,39 @@ async fn cleanup_removed_faction_relations_in_tx(
         }
     }
 
+    // 勢力削除トリガーで保護国関係が消える前に、滅亡/併合による保護国終了イベントを記録する
+    let ended_protectorates: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT suzerain_faction_id, protectorate_faction_id
+         FROM protectorates
+         WHERE season_id = ? AND (suzerain_faction_id = ? OR protectorate_faction_id = ?)",
+    )
+    .bind(season_id)
+    .bind(faction_id)
+    .bind(faction_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    if !ended_protectorates.is_empty() {
+        let now = super::now_rfc3339();
+        for (suzerain_id, protectorate_id) in ended_protectorates {
+            let payload = serde_json::json!({
+                "suzerain_faction_id": suzerain_id,
+                "protectorate_faction_id": protectorate_id,
+                "reason": "extinct",
+            });
+            super::timelapse_diplomacy::record_timelapse_event_in_tx(
+                &mut **tx,
+                season_id,
+                ev_tick,
+                "protectorate_ended",
+                Some(suzerain_id),
+                Some(protectorate_id),
+                &payload,
+                &now,
+            )
+            .await?;
+        }
+    }
+
     sqlx::query("DELETE FROM factions WHERE id = ? AND season_id = ?")
         .bind(faction_id)
         .bind(season_id)

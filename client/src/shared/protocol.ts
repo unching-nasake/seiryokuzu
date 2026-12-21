@@ -195,7 +195,7 @@ export type SeasonPhase = 'preparation' | 'active' | 'frozen';
 export type ActionMode = 0 | 1; // 0: 塗る/重ね塗り/奪う, 1: マス色変更
 /** WebSocket 送信用アクションモード (0: 塗る[勢力色], 1: マス色変更, 2: 塗る[指定色]) */
 export type WireActionMode = 0 | 1 | 2;
-export type OverlayMode = 0 | 1 | 2 | 3 | 4 | 5; // 0:通常, 1:勢力色, 2:層数, 3:中核/同化, 4:同盟, 5:外交
+export type OverlayMode = 0 | 1 | 2 | 3 | 4 | 5 | 6; // 0:通常, 1:勢力色, 2:層数, 3:中核/同化, 4:同盟, 5:外交, 6:保護国
 
 export interface MapGenParams {
   width: number;
@@ -401,6 +401,9 @@ export interface GameRulesConfig {
   faction_max_members: number;
   alliance_max_members: number;
   alliance_rejoin_cooldown_ticks: number;
+  protectorate_ap_tribute_pct?: number;
+  protectorate_max_subjects?: number;
+  protectorate_rejoin_cooldown_ticks?: number;
   ceasefire_proposal_ticks: number;
   ceasefire_grace_ticks: number;
   ceasefire_expiry_cooldown_ticks: number;
@@ -514,11 +517,17 @@ export interface TimelapseAllianceSnapshotEntry {
   members: number[];
 }
 
+export interface TimelapseProtectorateSnapshotEntry {
+  suzerain: number;
+  protectorate: number;
+}
+
 export interface TimelapseDiplomacySnapshot {
   wars?: TimelapseWarSnapshotEntry[];
   campaigns?: TimelapseCampaignSnapshotEntry[];
   truces?: TimelapseTruceSnapshotEntry[];
   alliances?: TimelapseAllianceSnapshotEntry[];
+  protectorates?: TimelapseProtectorateSnapshotEntry[];
 }
 
 export interface TimelapseDiplomacySnapshotEntry {
@@ -909,6 +918,7 @@ export interface WarParticipant {
   name: string;
   current_name?: string;
   alliance_id: number | null;
+  protectorate_id?: number | null;
   leader: number | null;
   attacking: number;
   joined: number;
@@ -951,6 +961,27 @@ export type WarAction =
   | { action: 'propose' }
   | { action: 'respond'; offer_id: number; accept: boolean }
   | { action: 'cancel'; offer_id: number };
+export interface ProtectorateRelation {
+  id: number;
+  suzerain_faction_id: number;
+  protectorate_faction_id: number;
+  created_at: string;
+}
+
+export interface ProtectorateProposal {
+  id: number;
+  suzerain_faction_id: number;
+  protectorate_faction_id: number;
+  initiated_by: 'suzerain' | 'protectorate';
+  created_at: string;
+}
+
+export type ProtectorateAction =
+  | { action: 'propose'; target_faction_id: number; role: 'suzerain' | 'protectorate' }
+  | { action: 'respond'; proposal_id: number; accept: boolean }
+  | { action: 'cancel'; proposal_id: number }
+  | { action: 'release'; target_faction_id: number; protectorate_id: number; role: 'suzerain' | 'protectorate' };
+
 export interface DiplomacyState {
   viewer_user_id?: number | null;
   viewer_faction_id?: number;
@@ -965,6 +996,12 @@ export interface DiplomacyState {
   alliance_generation?: string | null;
   alliance_requests?: { id: number; alliance_id: number; faction_id: number }[];
   alliance_invites?: { id: number; alliance_id: number; faction_id: number }[];
+  protectorates?: ProtectorateRelation[];
+  protectorate_proposals?: ProtectorateProposal[];
+  protectorate_ap_tribute_pct?: number;
+  protectorate_max_subjects?: number;
+  protectorate_rejoin_cooldown_ticks?: number;
+  protectorate_rejoin_remaining_ticks?: number;
   wars: WarEntry[];
   ceasefire_proposals: CeasefireProposal[];
   truces: TruceEntry[];

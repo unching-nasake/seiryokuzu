@@ -612,6 +612,7 @@ export function GameModalsHost({
       {modal === 'ranking' && (
         <LazyRankingModal
           factions={factions}
+          diplomacy={diplomacy}
           phase={season.phase}
           seasonId={season.season_number ?? season.season_id}
           apiSeasonId={season.season_id}

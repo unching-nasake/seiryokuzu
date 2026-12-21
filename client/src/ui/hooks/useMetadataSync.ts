@@ -138,7 +138,16 @@ export function replayPendingUserEvents(params: {
 
 function publicDiplomacy(data: DiplomacyState): DiplomacyState {
   const { alliance_requests, alliance_generation, ...publicData } = data;
-  return { ...publicData, viewer_user_id: null, viewer_faction_id: 0, alliance_invites: [], alliance_rejoin_remaining_ticks: 0, cession_proposals: [] };
+  return {
+    ...publicData,
+    viewer_user_id: null,
+    viewer_faction_id: 0,
+    alliance_invites: [],
+    alliance_rejoin_remaining_ticks: 0,
+    protectorate_proposals: [],
+    protectorate_rejoin_remaining_ticks: 0,
+    cession_proposals: [],
+  };
 }
 
 export type RegistrationPolicyStatus = 'loading' | 'ready' | 'error';

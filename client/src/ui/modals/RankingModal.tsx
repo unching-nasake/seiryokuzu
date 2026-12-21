@@ -7,8 +7,10 @@ import {
 } from 'preact/hooks';
 import { useModalFocusTrap } from '../useModalFocusTrap';
 import { api } from '../../shared/api';
+import { getProtectorateIds, getSuzerainId } from '../../shared/diplomacy';
 import {
   Alliance,
+  DiplomacyState,
   FactionSummary,
   PALETTE_HEX,
   PlayerRankingEntry,
@@ -77,6 +79,7 @@ function buildAllianceSnapshot(
 
 export interface RankingModalProps {
   factions: FactionSummary[];
+  diplomacy?: DiplomacyState;
   phase: SeasonPhase;
   seasonId: number;
   apiSeasonId?: number;
@@ -86,6 +89,7 @@ export interface RankingModalProps {
 
 export function RankingModal({
   factions,
+  diplomacy,
   phase,
   seasonId,
   apiSeasonId,
@@ -489,6 +493,34 @@ export function RankingModal({
                         保護 残{f.protection_remaining_ticks}
                       </span>
                     )}
+                    {diplomacy && (() => {
+                      const suzId = getSuzerainId(diplomacy, f.id);
+                      if (suzId !== null) {
+                        const suzName = factions.find((x) => x.id === suzId)?.name ?? `#${suzId}`;
+                        return (
+                          <span
+                            class="mini-badge"
+                            style={{ marginLeft: '6px', background: 'rgba(31, 209, 224, 0.18)', color: '#67e8f9' }}
+                            title={`宗主国「${suzName}」の保護国`}
+                          >
+                            保護({suzName})
+                          </span>
+                        );
+                      }
+                      const subs = getProtectorateIds(diplomacy, f.id);
+                      if (subs.length > 0) {
+                        return (
+                          <span
+                            class="mini-badge"
+                            style={{ marginLeft: '6px', background: 'rgba(168, 85, 247, 0.2)', color: '#d8b4fe' }}
+                            title={`保護国を ${subs.length} 勢力保有`}
+                          >
+                            宗主({subs.length})
+                          </span>
+                        );
+                      }
+                      return null;
+                    })()}
                   </td>
                   <td style={{ fontWeight: 700 }}>{f.territory_count.toLocaleString()}</td>
                   <td>{f.member_count}</td>

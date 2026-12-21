@@ -326,6 +326,15 @@ pub async fn reconcile_board_and_db_on_startup(
         "DELETE FROM alliance_invites WHERE season_id = ?1 AND (
             NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = alliance_invites.faction_id)
             OR NOT EXISTS (SELECT 1 FROM alliances WHERE season_id = ?1 AND id = alliance_invites.alliance_id))",
+        "DELETE FROM protectorates WHERE season_id = ?1 AND (
+            NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = protectorates.suzerain_faction_id)
+            OR NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = protectorates.protectorate_faction_id))",
+        "DELETE FROM protectorate_proposals WHERE season_id = ?1 AND (
+            NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = protectorate_proposals.suzerain_faction_id)
+            OR NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = protectorate_proposals.protectorate_faction_id)
+            OR EXISTS (SELECT 1 FROM protectorates p WHERE p.season_id = ?1 AND p.protectorate_faction_id = protectorate_proposals.protectorate_faction_id))",
+        "DELETE FROM protectorate_cooldowns WHERE season_id = ?1 AND NOT EXISTS (
+            SELECT 1 FROM factions WHERE season_id = ?1 AND id = protectorate_cooldowns.faction_id)",
         "DELETE FROM campaigns WHERE season_id = ?1 AND NOT EXISTS (
             SELECT 1 FROM diplomacy_wars WHERE season_id = ?1 AND war_id = campaigns.id)",
     ] {

@@ -1,6 +1,6 @@
 import { useRef, useState } from 'preact/hooks';
 import { useModalFocusTrap } from '../useModalFocusTrap';
-import { getWarCaptureStats, resolveWarSides, warCount } from '../../shared/diplomacy';
+import { getProtectorateIds, getSuzerainId, getWarCaptureStats, resolveWarSides, warCount } from '../../shared/diplomacy';
 import {
   DiplomacyState,
   FactionSummary,
@@ -10,7 +10,7 @@ import { FactionLabel } from './FactionLabel';
 import { Campaigns } from './Campaigns';
 import { WarCaptureBar } from './WarCaptureBar';
 
-type DiplomacyTab = 'wars' | 'truces' | 'alliances' | 'protection';
+type DiplomacyTab = 'wars' | 'truces' | 'alliances' | 'protectorates' | 'protection';
 
 export interface DiplomacyModalProps {
   factions: FactionSummary[];
@@ -35,12 +35,51 @@ export function DiplomacyModal({
   const activeWarCount = warCount(diplomacy.wars, diplomacy.campaigns);
   const allTruces = diplomacy.truces ?? [];
   const allAlliances = diplomacy.alliances ?? [];
+  const allProtectorates = diplomacy.protectorates ?? [];
+  const tributePct = diplomacy.protectorate_ap_tribute_pct ?? 30;
   const protectedFactions = factions.filter((f) => (f.protection_remaining_ticks ?? 0) > 0);
+
+  const protectoratesBySuzerain = new Map<number, number[]>();
+  for (const rel of allProtectorates) {
+    const list = protectoratesBySuzerain.get(rel.suzerain_faction_id) ?? [];
+    list.push(rel.protectorate_faction_id);
+    protectoratesBySuzerain.set(rel.suzerain_faction_id, list);
+  }
+
+  const renderRoleBadge = (fid: number) => {
+    const suzId = getSuzerainId(diplomacy, fid);
+    if (suzId !== null) {
+      const suzName = fMap.get(suzId)?.name ?? `#${suzId}`;
+      return (
+        <span
+          class="mini-badge"
+          style={{ marginLeft: '6px', background: 'rgba(31, 209, 224, 0.18)', color: '#67e8f9' }}
+          title={`宗主国「${suzName}」の保護国`}
+        >
+          保護({suzName})
+        </span>
+      );
+    }
+    const subjects = getProtectorateIds(diplomacy, fid);
+    if (subjects.length > 0) {
+      return (
+        <span
+          class="mini-badge"
+          style={{ marginLeft: '6px', background: 'rgba(168, 85, 247, 0.2)', color: '#d8b4fe' }}
+          title={`保護国を ${subjects.length} 勢力保有`}
+        >
+          宗主({subjects.length})
+        </span>
+      );
+    }
+    return null;
+  };
 
   const tabs: { id: DiplomacyTab; label: string; count: number }[] = [
     { id: 'wars', label: '戦争', count: activeWarCount },
     { id: 'truces', label: '停戦', count: allTruces.length },
     { id: 'alliances', label: '同盟', count: allAlliances.length },
+    { id: 'protectorates', label: '保護国', count: allProtectorates.length },
     { id: 'protection', label: '保護期間', count: protectedFactions.length },
   ];
 
@@ -110,8 +149,8 @@ export function DiplomacyModal({
                       <tr key={`${w.faction_a}-${w.faction_b}`}>
                         {stats.known ? (
                           <>
-                            <td><FactionLabel factionId={stats.attackerId} factionMap={fMap} /></td>
-                            <td><FactionLabel factionId={stats.defenderId} factionMap={fMap} /></td>
+                            <td><FactionLabel factionId={stats.attackerId} factionMap={fMap} />{renderRoleBadge(stats.attackerId)}</td>
+                            <td><FactionLabel factionId={stats.defenderId} factionMap={fMap} />{renderRoleBadge(stats.defenderId)}</td>
                             <td class="war-cap-cell">
                               <WarCaptureBar
                                 leftCount={stats.attackerCaptures}
@@ -248,6 +287,59 @@ export function DiplomacyModal({
                     <tr>
                       <td colSpan={4} style={{ color: 'var(--text-muted)' }}>
                         現在、結成されている同盟はありません。
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'protectorates' && (
+          <div id="diplomacy-panel-protectorates" role="tabpanel" aria-labelledby="diplomacy-tab-protectorates">
+            <div class="section-title">保護国・宗主国一覧（AP上納率 {tributePct}%）</div>
+            <div class="table-scroll">
+              <table class="list-table">
+                <thead>
+                  <tr>
+                    <th>宗主国</th>
+                    <th>保護国数</th>
+                    <th>保護国一覧</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {Array.from(protectoratesBySuzerain.entries()).map(([suzId, subIds]) => (
+                    <tr key={suzId}>
+                      <td>
+                        <FactionLabel factionId={suzId} factionMap={fMap} />
+                        {fMap.get(suzId) && (
+                          <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginLeft: '4px' }}>
+                            ({fMap.get(suzId)!.member_count}人)
+                          </span>
+                        )}
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap' }}>{subIds.length} 勢力</td>
+                      <td>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 10px' }}>
+                          {subIds.map((subId) => (
+                            <span key={subId}>
+                              <FactionLabel factionId={subId} factionMap={fMap} />
+                              {fMap.get(subId) && (
+                                <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginLeft: '3px' }}>
+                                  ({fMap.get(subId)!.member_count}人)
+                                </span>
+                              )}
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {allProtectorates.length === 0 && (
+                    <tr>
+                      <td colSpan={3} style={{ color: 'var(--text-muted)' }}>
+                        現在、成立している保護国関係はありません。
                       </td>
                     </tr>
                   )}

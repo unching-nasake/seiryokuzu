@@ -591,6 +591,12 @@ export const api = {
       headers: { ...actorHeaders(actor), ...(generation && { 'X-Alliance-Generation': generation }) },
       body: JSON.stringify(action),
     }),
+  changeProtectorate: (action: import('./protocol').ProtectorateAction, actor: ActorContext) =>
+    request<{ ok: boolean }>('/api/diplomacy/protectorates', {
+      method: 'POST',
+      headers: actorHeaders(actor),
+      body: JSON.stringify(action),
+    }),
   getDiplomacy: (opts?: { omitCredentials?: boolean }) =>
     request<DiplomacyState>(
       '/api/diplomacy',

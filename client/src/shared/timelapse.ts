@@ -14,11 +14,11 @@ import {
 } from './protocol';
 import { MAX_BOARD_SIZE } from './sab';
 
-export type StandaloneOverlayMode = 0 | 1 | 2 | 5;
+export type StandaloneOverlayMode = 0 | 1 | 2 | 5 | 6;
 
 /** 単体HTMLビューアが対応する表示モードへ丸める（未対応モードは標準 0 へフォールバック） */
 export function resolveStandaloneOverlayMode(mode: number | undefined): StandaloneOverlayMode {
-  return mode === 1 || mode === 2 || mode === 5 ? mode : 0;
+  return mode === 1 || mode === 2 || mode === 5 || mode === 6 ? mode : 0;
 }
 export type TimelapseFrameEncoding = 0 | 1;
 
@@ -784,6 +784,22 @@ export function formatTimelapseEventSummary(
       const oldName = typeof p.old_name === 'string' ? p.old_name : '';
       const newName = typeof p.new_name === 'string' ? p.new_name : '';
       return { badge: '同盟改名', tone: 'alliance', text: `同盟「${oldName}」→「${newName}」` };
+    }
+    case 'protectorate_formed': {
+      const suz = fname(p.suzerain_faction_id ?? event.faction_a);
+      const sub = fname(p.protectorate_faction_id ?? event.faction_b);
+      return { badge: '保護国成立', tone: 'alliance', text: `${sub} が ${suz} の保護国となった` };
+    }
+    case 'protectorate_ended': {
+      const suz = fname(p.suzerain_faction_id ?? event.faction_a);
+      const sub = fname(p.protectorate_faction_id ?? event.faction_b);
+      const reason =
+        p.reason === 'independence'
+          ? '独立戦争を宣言'
+          : p.reason === 'extinct'
+            ? '滅亡により終了'
+            : '保護解除';
+      return { badge: '保護国終了', tone: 'alliance', text: `${suz}・${sub} の保護国関係が${reason}` };
     }
     case 'cession': {
       const fromName = fname(p.from_faction_id ?? event.faction_a);

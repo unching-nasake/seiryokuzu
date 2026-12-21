@@ -105,6 +105,7 @@ export function TimelapseLeaderboard({
 
   const effectiveTab: LeaderboardTab = hasDiplomacyData ? activeTab : 'ranking';
 
+  const protectorates = diplomacySnapshot?.protectorates ?? [];
   const atWarSet = useMemo(() => {
     const s = new Set<number>();
     for (const w of wars) {
@@ -488,6 +489,23 @@ export function TimelapseLeaderboard({
                     <div class="tl-alliance-members">
                       {al.members.map((fid) => getFactionName(fid)).join('・')}
                     </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section class="tl-dip-section">
+            <div class="tl-dip-section-title">保護国 ({protectorates.length})</div>
+            {protectorates.length === 0 ? (
+              <div class="tl-dip-empty">保護国関係はありません</div>
+            ) : (
+              <div class="tl-dip-list">
+                {protectorates.map((pr) => (
+                  <div key={`${pr.suzerain}-${pr.protectorate}`} class="tl-truce-item">
+                    <span class="tl-truce-names">
+                      宗主 {getFactionName(pr.suzerain)} → 保護 {getFactionName(pr.protectorate)}
+                    </span>
                   </div>
                 ))}
               </div>

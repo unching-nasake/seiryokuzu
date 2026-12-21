@@ -598,6 +598,60 @@ async fn check_war_declaration_gate(
     if allied {
         return Err(encode_action_result(STATUS_ERROR, actor.current_ap_wire, eval.target_faction, eval.cost, "同盟国は攻撃できません"));
     }
+    let prot_relation: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM protectorates
+            WHERE season_id=?1
+              AND ((suzerain_faction_id=?2 AND protectorate_faction_id=?3)
+                OR (suzerain_faction_id=?3 AND protectorate_faction_id=?2))
+        )",
+    )
+    .bind(season_id)
+    .bind(fa)
+    .bind(fb)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|e| {
+        tracing::error!("保護国関係確認失敗: {}", e);
+        internal_error(actor.current_ap_wire)
+    })?;
+    if prot_relation {
+        return Err(encode_action_result(
+            STATUS_ERROR,
+            actor.current_ap_wire,
+            eval.target_faction,
+            eval.cost,
+            "保護国関係にある勢力は攻撃できません",
+        ));
+    }
+    let prot_ally_blocked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM protectorates p
+            JOIN alliance_members m1 ON m1.season_id=p.season_id AND m1.faction_id=p.suzerain_faction_id
+            JOIN alliance_members m2 ON m2.alliance_id=m1.alliance_id
+            WHERE p.season_id=?1
+              AND ((p.protectorate_faction_id=?2 AND m2.faction_id=?3)
+                OR (p.protectorate_faction_id=?3 AND m2.faction_id=?2))
+        )",
+    )
+    .bind(season_id)
+    .bind(fa)
+    .bind(fb)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|e| {
+        tracing::error!("保護国・同盟整合確認失敗: {}", e);
+        internal_error(actor.current_ap_wire)
+    })?;
+    if prot_ally_blocked {
+        return Err(encode_action_result(
+            STATUS_ERROR,
+            actor.current_ap_wire,
+            eval.target_faction,
+            eval.cost,
+            "同盟国の保護国（または宗主国の同盟国）は攻撃できません",
+        ));
+    }
     let target_protection: i64 = sqlx::query_scalar(
         "SELECT protection_remaining_ticks FROM factions WHERE id = ? AND season_id = ?",
     )

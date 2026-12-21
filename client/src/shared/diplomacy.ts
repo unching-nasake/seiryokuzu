@@ -87,12 +87,131 @@ export type SeaSupplySupport = Record<string, readonly number[]>;
 
 const seaSupplySupportCache = new WeakMap<DiplomacyState, SeaSupplySupport | undefined>();
 
-/** 外交状態から全勢力分の海上補給用参戦同盟マップを構築する（サーバーの db::support::load と同一定義） */
+export function getSuzerainId(
+  d: Pick<DiplomacyState, 'protectorates'> | undefined,
+  fid: number
+): number | null {
+  if (!fid || !d?.protectorates?.length) return null;
+  const rel = d.protectorates.find(p => p.protectorate_faction_id === fid);
+  return rel ? rel.suzerain_faction_id : null;
+}
+
+export function getProtectorateIds(
+  d: Pick<DiplomacyState, 'protectorates'> | undefined,
+  fid: number
+): number[] {
+  if (!fid || !d?.protectorates?.length) return [];
+  return d.protectorates
+    .filter(p => p.suzerain_faction_id === fid)
+    .map(p => p.protectorate_faction_id);
+}
+
+export function isProtectorateRelation(
+  d: Pick<DiplomacyState, 'protectorates'> | undefined,
+  a: number,
+  b: number
+): boolean {
+  if (!a || !b || a === b || !d?.protectorates?.length) return false;
+  return d.protectorates.some(
+    p =>
+      (p.suzerain_faction_id === a && p.protectorate_faction_id === b) ||
+      (p.suzerain_faction_id === b && p.protectorate_faction_id === a)
+  );
+}
+
+export function isBlockedByProtectorateAlliance(
+  d: Pick<DiplomacyState, 'protectorates' | 'alliances'> | undefined,
+  a: number,
+  b: number
+): boolean {
+  if (!a || !b || a === b || !d?.protectorates?.length || !d?.alliances?.length) return false;
+  const check = (protFid: number, otherFid: number) => {
+    const suz = getSuzerainId(d, protFid);
+    if (!suz) return false;
+    return d.alliances!.some(al => al.members.includes(suz) && al.members.includes(otherFid));
+  };
+  return check(a, b) || check(b, a);
+}
+
+export function incomingProtectorateProposals(d: DiplomacyState, fid: number) {
+  if (!fid || !d.protectorate_proposals?.length) return [];
+  return d.protectorate_proposals.filter(
+    p =>
+      (p.initiated_by === 'suzerain' && p.protectorate_faction_id === fid) ||
+      (p.initiated_by === 'protectorate' && p.suzerain_faction_id === fid)
+  );
+}
+
+export interface ProtectorateApImpact {
+  role: 'suzerain' | 'protectorate' | 'none';
+  tributePct: number;
+  /** 保護国時: 宗主国ID / 宗主国時: 保護国ID一覧 */
+  suzerainId?: number;
+  protectorateIds?: number[];
+  /** 保護国時の実効補充範囲、または宗主国時の1人あたり上乗せ見込範囲 */
+  minDelta: number;
+  maxDelta: number;
+}
+
+/** 保護国システムによる自勢力プレイヤー1人あたりのAP補充増減見込みを算出する */
+export function computeProtectorateApImpact(
+  d: Pick<DiplomacyState, 'protectorates' | 'protectorate_ap_tribute_pct'> | undefined,
+  factions: readonly Pick<FactionSummary, 'id' | 'member_count'>[],
+  myFactionId: number,
+  effRefillMin: number,
+  effRefillMax: number,
+  fallbackTributePct = 30
+): ProtectorateApImpact {
+  const tributePct = Math.max(0, Math.min(100, d?.protectorate_ap_tribute_pct ?? fallbackTributePct));
+  if (!myFactionId || tributePct <= 0 || !d?.protectorates?.length) {
+    return { role: 'none', tributePct, minDelta: 0, maxDelta: 0 };
+  }
+  const suzerainId = getSuzerainId(d, myFactionId);
+  if (suzerainId !== null) {
+    const minTribute = Math.floor((Math.max(0, effRefillMin) * tributePct) / 100);
+    const maxTribute = Math.floor((Math.max(0, effRefillMax) * tributePct) / 100);
+    return {
+      role: 'protectorate',
+      tributePct,
+      suzerainId,
+      minDelta: -minTribute,
+      maxDelta: -maxTribute,
+    };
+  }
+  const protIds = getProtectorateIds(d, myFactionId);
+  if (protIds.length > 0) {
+    const memberById = new Map(factions.map(f => [f.id, Math.max(0, f.member_count ?? 0)]));
+    const suzerainMembers = memberById.get(myFactionId) ?? 0;
+    const totalProtMembers = protIds.reduce((acc, id) => acc + (memberById.get(id) ?? 0), 0);
+    if (suzerainMembers > 0 && totalProtMembers > 0) {
+      const minTotal = Math.floor((Math.max(0, effRefillMin) * tributePct) / 100) * totalProtMembers;
+      const maxTotal = Math.floor((Math.max(0, effRefillMax) * tributePct) / 100) * totalProtMembers;
+      return {
+        role: 'suzerain',
+        tributePct,
+        protectorateIds: protIds,
+        minDelta: Math.floor(minTotal / suzerainMembers),
+        maxDelta: Math.floor(maxTotal / suzerainMembers),
+      };
+    }
+    return {
+      role: 'suzerain',
+      tributePct,
+      protectorateIds: protIds,
+      minDelta: 0,
+      maxDelta: 0,
+    };
+  }
+  return { role: 'none', tributePct, minDelta: 0, maxDelta: 0 };
+}
+
+/** 外交状態から全勢力分の海上補給用参戦同盟・保護国マップを構築する（サーバーの db::support::load と同一定義） */
 export function resolveSeaSupplySupport(d: DiplomacyState): SeaSupplySupport | undefined {
   if (seaSupplySupportCache.has(d)) return seaSupplySupportCache.get(d);
-  const alliances = d.alliances;
+  const alliances = d.alliances ?? [];
+  const protectorates = d.protectorates ?? [];
   const campaigns = d.campaigns;
-  if (!alliances || alliances.length === 0 || !campaigns || campaigns.length === 0 || d.wars.length === 0) {
+  if ((alliances.length === 0 && protectorates.length === 0) || !campaigns || campaigns.length === 0 || d.wars.length === 0) {
     seaSupplySupportCache.set(d, undefined);
     return undefined;
   }
@@ -103,10 +222,7 @@ export function resolveSeaSupplySupport(d: DiplomacyState): SeaSupplySupport | u
       allianceByFaction.set(fid, a.id);
     }
   }
-  if (allianceByFaction.size < 2) {
-    seaSupplySupportCache.set(d, undefined);
-    return undefined;
-  }
+  const protById = new Map(protectorates.map(p => [p.id, p]));
 
   const warsById = new Map<number, WarEntry[]>();
   for (const w of d.wars) {
@@ -116,53 +232,91 @@ export function resolveSeaSupplySupport(d: DiplomacyState): SeaSupplySupport | u
     else warsById.set(w.war_id, [w]);
   }
 
-  const groups = new Map<string, Set<number>>();
+  const byOwnerEnemy = new Map<string, Set<number>>();
+  const addSupportPair = (owner: number, enemy: number, ids: Iterable<number>) => {
+    const key = `${owner}:${enemy}`;
+    let set = byOwnerEnemy.get(key);
+    if (!set) {
+      set = new Set<number>();
+      byOwnerEnemy.set(key, set);
+    }
+    for (const id of ids) set.add(id);
+  };
+
   for (const c of campaigns) {
     const pairs = warsById.get(c.id);
     if (!pairs || pairs.length === 0) continue;
+
+    // 1. 同盟参戦支援
     const activeAllianceByMember = new Map<number, number>();
     for (const m of c.members) {
       if (!m.alive || !m.joined || !m.alliance_id) continue;
       if (allianceByFaction.get(m.id) !== m.alliance_id) continue;
       activeAllianceByMember.set(m.id, m.alliance_id);
     }
-    if (activeAllianceByMember.size < 2) continue;
-
-    for (const { faction_a: a, faction_b: b } of pairs) {
-      const aAid = activeAllianceByMember.get(a);
-      if (aAid !== undefined) {
-        const key = `${aAid}:${c.id}:${b}`;
-        let set = groups.get(key);
-        if (!set) {
-          set = new Set<number>();
-          groups.set(key, set);
+    if (activeAllianceByMember.size >= 2) {
+      const groups = new Map<string, Set<number>>();
+      for (const { faction_a: a, faction_b: b } of pairs) {
+        const aAid = activeAllianceByMember.get(a);
+        if (aAid !== undefined) {
+          const key = `${aAid}:${b}`;
+          let set = groups.get(key);
+          if (!set) { set = new Set<number>(); groups.set(key, set); }
+          set.add(a);
         }
-        set.add(a);
+        const bAid = activeAllianceByMember.get(b);
+        if (bAid !== undefined) {
+          const key = `${bAid}:${a}`;
+          let set = groups.get(key);
+          if (!set) { set = new Set<number>(); groups.set(key, set); }
+          set.add(b);
+        }
       }
-      const bAid = activeAllianceByMember.get(b);
-      if (bAid !== undefined) {
-        const key = `${bAid}:${c.id}:${a}`;
-        let set = groups.get(key);
-        if (!set) {
-          set = new Set<number>();
-          groups.set(key, set);
+      for (const [groupKey, members] of groups) {
+        if (members.size < 2) continue;
+        const enemy = Number(groupKey.slice(groupKey.lastIndexOf(':') + 1));
+        for (const owner of members) addSupportPair(owner, enemy, members);
+      }
+    }
+
+    // 2. 保護国⇔宗主国の共同参戦支援
+    if (protById.size > 0) {
+      const joinedAlive = new Set(c.members.filter(m => m.alive && m.joined).map(m => m.id));
+      const enemyPairs = new Set<string>();
+      for (const { faction_a: a, faction_b: b } of pairs) {
+        enemyPairs.add(`${a}:${b}`);
+        enemyPairs.add(`${b}:${a}`);
+      }
+      for (const m of c.members) {
+        if (!m.alive || !m.joined || !m.protectorate_id) continue;
+        const rel = protById.get(m.protectorate_id);
+        if (!rel || rel.suzerain_faction_id !== m.id || !joinedAlive.has(rel.protectorate_faction_id)) continue;
+        for (const { faction_a: a, faction_b: b } of pairs) {
+          const enemy = a === m.id ? b : b === m.id ? a : 0;
+          if (!enemy) continue;
+          if (enemyPairs.has(`${rel.protectorate_faction_id}:${enemy}`)) {
+            addSupportPair(rel.suzerain_faction_id, enemy, [rel.suzerain_faction_id, rel.protectorate_faction_id]);
+            addSupportPair(rel.protectorate_faction_id, enemy, [rel.suzerain_faction_id, rel.protectorate_faction_id]);
+          }
         }
-        set.add(b);
       }
     }
   }
 
   const result: Record<string, number[]> = {};
+  const sharedArrays = new Map<string, number[]>();
   let hasEntry = false;
-  for (const [groupKey, members] of groups) {
-    if (members.size < 2) continue;
-    const enemy = Number(groupKey.slice(groupKey.lastIndexOf(':') + 1));
-    // 交戦ペアはシーズン内で一意。自勢力は発進港の判定時に除外する。
-    const memberList = Array.from(members);
+  for (const [key, set] of byOwnerEnemy) {
+    if (set.size < 2) continue;
     hasEntry = true;
-    for (const owner of memberList) {
-      result[`${owner}:${enemy}`] = memberList;
+    const sorted = Array.from(set).sort((a, b) => a - b);
+    const sig = sorted.join(',');
+    let shared = sharedArrays.get(sig);
+    if (!shared) {
+      shared = sorted;
+      sharedArrays.set(sig, shared);
     }
+    result[key] = shared;
   }
 
   const finalResult = hasEntry ? result : undefined;
@@ -170,11 +324,13 @@ export function resolveSeaSupplySupport(d: DiplomacyState): SeaSupplySupport | u
   return finalResult;
 }
 export function hasJoinInvitation(c: Campaign, fid: number, d: DiplomacyState) {
-  const me = c.members.find(m => m.id === fid && m.attacking && !m.joined && m.alliance_id);
+  const me = c.members.find(m => m.id === fid && !m.joined && m.alliance_id);
   const alliance = me && d.alliances?.find(a => a.id === me.alliance_id && a.members.includes(fid));
-  if (!alliance) return false;
-  const defenders = c.members.filter(m => !m.attacking && m.alive && m.leader);
-  return defenders.length > 0 && !defenders.some(m => alliance.members.includes(m.id));
+  if (!alliance || !me) return false;
+  const opponents = c.members.filter(
+    m => Boolean(m.attacking) !== Boolean(me.attacking) && m.joined && m.alive && m.leader
+  );
+  return opponents.length > 0 && !opponents.some(m => alliance.members.includes(m.id));
 }
 
 export function campaignOpponents(fid: number, diplomacy: Pick<DiplomacyState, 'wars' | 'truces'>) {
@@ -203,8 +359,12 @@ export function pendingDiplomacy(d: DiplomacyState, fid: number) {
   const campaigns = (d.campaigns ?? []).filter(c => {
     if (c.offers.some(p => p.to === fid)) return true;
     if (!hasJoinInvitation(c, fid, d)) return false;
+    const me = c.members.find(m => m.id === fid);
+    if (!me) return false;
     const { inTruce, atWar } = opponents ??= campaignOpponents(fid, d);
-    return c.members.some(m => !m.attacking && m.alive && m.leader && !inTruce.has(m.id) && !atWar.has(m.id));
+    return c.members.some(
+      m => Boolean(m.attacking) !== Boolean(me.attacking) && m.joined && m.alive && m.leader && !inTruce.has(m.id) && !atWar.has(m.id)
+    );
   });
   return { invites, campaigns };
 }
@@ -214,14 +374,28 @@ const supportCache = new WeakMap<DiplomacyState, { fid: number; result: Alliance
 export function resolveSupport(d: DiplomacyState, fid: number, enabled = true): AllianceSupport | undefined {
   if (!enabled) {
     const support = resolveSupport(d, fid);
-    // 支援を切っても同盟国への攻撃禁止と参戦要請は維持する。
+    // 支援を切っても同盟国・保護国関係への攻撃禁止と参戦要請は維持する。
     return support && { allies: { 0: [] }, members: support.allies[0], invitations: support.invitations };
   }
   const cached = supportCache.get(d);
   if (cached?.fid === fid) return cached.result;
   const alliance = d.alliances?.find(a => a.members.includes(fid));
-  if (!alliance) return undefined;
-  const allies: Record<number, number[]> = { 0: alliance.members.filter(id => id !== fid) };
+  const suzerainId = getSuzerainId(d, fid);
+  const protectorateIds = getProtectorateIds(d, fid);
+  const hasProt = suzerainId !== null || protectorateIds.length > 0;
+  if (!alliance && !hasProt) return undefined;
+
+  const neutralSet = new Set<number>();
+  if (alliance) {
+    for (const id of alliance.members) {
+      if (id !== fid) neutralSet.add(id);
+    }
+  }
+  if (suzerainId !== null) neutralSet.add(suzerainId);
+  for (const id of protectorateIds) neutralSet.add(id);
+
+  // 同盟国の保護国・宗主国の同盟国への攻撃禁止も members に含めるため別セットで管理しない場合は allies[0] は支援元のみ
+  const allies: Record<number, number[]> = { 0: Array.from(neutralSet) };
   const invitations: number[] = [];
   const wars = new Map<number, WarEntry[]>();
   for (const w of d.wars) {
@@ -230,31 +404,75 @@ export function resolveSupport(d: DiplomacyState, fid: number, enabled = true): 
     if (pairs) pairs.push(w);
     else wars.set(w.war_id, [w]);
   }
+  const protById = new Map((d.protectorates ?? []).map(p => [p.id, p]));
   for (const c of d.campaigns ?? []) {
-    const me = c.members.find(m => m.id === fid && m.alliance_id === alliance.id);
-    if (!me) continue;
     const pairs = wars.get(c.id) ?? [];
-    if (!me.joined) {
-      if (hasJoinInvitation(c, fid, d)) {
-        const { inTruce, atWar } = campaignOpponents(fid, d);
-        const immediateDefenders = c.members
-          .filter(m => !m.attacking && m.alive && m.leader && !inTruce.has(m.id) && !atWar.has(m.id))
-          .map(m => m.id);
-        if (immediateDefenders.length > 0) {
-          invitations.push(...immediateDefenders);
+    const me = c.members.find(m => m.id === fid);
+    if (!me) continue;
+
+    // 1. 同盟メンバーとしての参戦・任意参戦
+    if (alliance && me.alliance_id === alliance.id) {
+      if (!me.joined) {
+        if (hasJoinInvitation(c, fid, d)) {
+          const { inTruce, atWar } = campaignOpponents(fid, d);
+          const immediateOpps = c.members
+            .filter(
+              m => Boolean(m.attacking) !== Boolean(me.attacking) && m.joined && m.alive && m.leader && !inTruce.has(m.id) && !atWar.has(m.id)
+            )
+            .map(m => m.id);
+          if (immediateOpps.length > 0) {
+            invitations.push(...immediateOpps);
+          }
+        }
+      } else {
+        const sameSide = new Set(c.members.filter(m => m.alive && m.joined && m.alliance_id === alliance.id && m.id !== fid).map(m => m.id));
+        const enemies = new Set<number>();
+        for (const w of pairs) {
+          if (w.faction_a === fid) enemies.add(w.faction_b);
+          if (w.faction_b === fid) enemies.add(w.faction_a);
+        }
+        for (const { faction_a: a, faction_b: b } of pairs) {
+          if (enemies.has(b) && sameSide.has(a)) {
+            const list = (allies[b] ??= []);
+            if (!list.includes(a)) list.push(a);
+          }
+          if (enemies.has(a) && sameSide.has(b)) {
+            const list = (allies[a] ??= []);
+            if (!list.includes(b)) list.push(b);
+          }
         }
       }
-      continue;
     }
-    const sameSide = new Set(c.members.filter(m => m.alive && m.joined && m.alliance_id === alliance.id && m.id !== fid).map(m => m.id));
-    const enemies = new Set<number>();
-    for (const w of pairs) {
-      if (w.faction_a === fid) enemies.add(w.faction_b);
-      if (w.faction_b === fid) enemies.add(w.faction_a);
-    }
-    for (const { faction_a: a, faction_b: b } of pairs) {
-      if (enemies.has(b) && sameSide.has(a)) (allies[b] ??= []).push(a);
-      if (enemies.has(a) && sameSide.has(b)) (allies[a] ??= []).push(b);
+
+    // 2. 保護国⇔宗主国の共同参戦支援
+    if (hasProt && me.joined && me.alive) {
+      const enemies = new Set<number>();
+      for (const w of pairs) {
+        if (w.faction_a === fid) enemies.add(w.faction_b);
+        if (w.faction_b === fid) enemies.add(w.faction_a);
+      }
+      for (const other of c.members) {
+        if (!other.alive || !other.joined || other.id === fid) continue;
+        // 相手が自分の宗主国（other.protectorate_id が有効）または自分が宗主国（me.protectorate_id が有効）
+        const rel =
+          (other.protectorate_id ? protById.get(other.protectorate_id) : undefined) ??
+          (me.protectorate_id ? protById.get(me.protectorate_id) : undefined);
+        if (!rel) continue;
+        const isPair =
+          (rel.suzerain_faction_id === fid && rel.protectorate_faction_id === other.id) ||
+          (rel.suzerain_faction_id === other.id && rel.protectorate_faction_id === fid);
+        if (!isPair) continue;
+        for (const { faction_a: a, faction_b: b } of pairs) {
+          if (enemies.has(b) && a === other.id) {
+            const list = (allies[b] ??= []);
+            if (!list.includes(other.id)) list.push(other.id);
+          }
+          if (enemies.has(a) && b === other.id) {
+            const list = (allies[a] ??= []);
+            if (!list.includes(other.id)) list.push(other.id);
+          }
+        }
+      }
     }
   }
   const result = { allies, invitations };
@@ -358,7 +576,7 @@ export function computeWarScopeVersion(immediate: Iterable<number>, waiting: Ite
 
 /** 単発・一括の開戦確認時にサーバーへ照合させる即時交戦先・不可侵満了待ちの勢力ID集合を返す */
 export function buildDeclareWarScope(
-  d: Pick<DiplomacyState, 'wars' | 'truces' | 'alliances'>,
+  d: Pick<DiplomacyState, 'wars' | 'truces' | 'alliances' | 'protectorates'>,
   fid: number,
   targets: readonly number[]
 ): WarScope {
@@ -376,6 +594,11 @@ export function buildDeclareWarScope(
       }
     } else {
       immediate.add(target);
+      const suzerain = getSuzerainId(d, target);
+      if (suzerain && suzerain !== fid && !atWar.has(suzerain)) {
+        if (inTruce.has(suzerain)) waiting.add(suzerain);
+        else immediate.add(suzerain);
+      }
     }
   }
   return {
@@ -385,13 +608,13 @@ export function buildDeclareWarScope(
 }
 
 export function warWarning(d: DiplomacyState, fid: number, targets: number[], factions: ReadonlyMap<number, FactionSummary>) {
-  if (!targets.length || !d.alliances?.length) return '';
+  if (!targets.length || (!d.alliances?.length && !d.protectorates?.length)) return '';
   const { inTruce, atWar } = campaignOpponents(fid, d);
   const ids = new Set(targets.filter(id => !inTruce.has(id) && !atWar.has(id)));
   if (!ids.size) return '';
   const names = (list: number[]) => list.map(id => factions.get(id)?.name ?? '#' + id).join('・');
   const lines: string[] = [];
-  for (const a of d.alliances) {
+  for (const a of d.alliances ?? []) {
     if (a.members.includes(fid)) {
       if (a.members.length > 1) lines.push(`侵略側「${a.name}」の他の加盟国は任意参戦です。`);
     } else if (a.members.some(id => ids.has(id))) {
@@ -402,6 +625,23 @@ export function warWarning(d: DiplomacyState, fid: number, targets: number[], fa
       lines.push(`防衛側「${a.name}」は ${names(immediate)} が参戦します。`);
       if (waiting.length) lines.push(`停戦満了後に参戦予定　${names(waiting)}。`);
       if (ongoing.length) lines.push(`${names(ongoing)} とは別の戦争で交戦を継続します。`);
+    }
+  }
+  for (const targetId of ids) {
+    const suzerainId = getSuzerainId(d, targetId);
+    if (!suzerainId || suzerainId === fid) continue;
+    const tName = factions.get(targetId)?.name ?? '#' + targetId;
+    const sName = factions.get(suzerainId)?.name ?? '#' + suzerainId;
+    if (atWar.has(suzerainId)) {
+      lines.push(`防衛側「${tName}」は「${sName}」の保護国です（宗主国「${sName}」とは別の戦争で交戦継続中）。`);
+    } else if (inTruce.has(suzerainId)) {
+      lines.push(`防衛側「${tName}」は「${sName}」の保護国のため、停戦満了後に宗主国「${sName}」が自動参戦します。`);
+    } else {
+      lines.push(`防衛側「${tName}」は「${sName}」の保護国のため、宗主国「${sName}」が自動参戦します。`);
+    }
+    const suzAlliance = d.alliances?.find(a => a.members.includes(suzerainId));
+    if (suzAlliance && suzAlliance.members.length > 1 && !suzAlliance.members.includes(fid)) {
+      lines.push(`宗主国の同盟「${suzAlliance.name}」の他加盟国は任意参戦できます。`);
     }
   }
   return lines.join(' ');

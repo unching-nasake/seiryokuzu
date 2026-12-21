@@ -80,6 +80,8 @@ export interface UseRendererDisplaySyncParams {
   myWarSet: Set<number>;
   myTruceSet?: ReadonlySet<number>;
   alliances?: import("../../../shared/protocol").Alliance[];
+  protectorates?: ReadonlyArray<{ suzerain_faction_id: number; protectorate_faction_id: number }>;
+  effectiveFactionNamesForRender?: ReadonlyMap<number, string>;
   pinnedFactionId: number;
   setPinnedFactionId: Dispatch<StateUpdater<number>>;
   modal: string | null;
@@ -132,6 +134,8 @@ export function useRendererDisplaySync({
   myWarSet,
   myTruceSet,
   alliances,
+  protectorates,
+  effectiveFactionNamesForRender,
   pinnedFactionId,
   setPinnedFactionId,
   modal,
@@ -153,12 +157,16 @@ export function useRendererDisplaySync({
   requestOverlayRedraw,
 }: UseRendererDisplaySyncParams): void {
   useEffect(() => {
+    const namesMap =
+      effectiveFactionNamesForRender ?? new Map(factions.map((f) => [f.id, f.name]));
     rendererRef.current?.updateFactionMetadata(
       effectiveFactionsForRender,
       timelapseMode ? 0 : (user?.faction_id ?? 0),
       timelapseMode ? EMPTY_WAR_SET : myWarSet,
       alliances,
-      timelapseMode ? undefined : myTruceSet
+      timelapseMode ? undefined : myTruceSet,
+      protectorates,
+      namesMap
     );
     labelDirtyRef.current = true;
     rendererRef.current?.requestRender();
@@ -168,12 +176,14 @@ export function useRendererDisplaySync({
     }
   }, [
     effectiveFactionsForRender,
+    effectiveFactionNamesForRender,
     factions,
     timelapseMode,
     user?.faction_id,
     myWarSet,
     myTruceSet,
     alliances,
+    protectorates,
     pinnedFactionId,
     labelDirtyRef,
     rendererRef,

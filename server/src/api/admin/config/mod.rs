@@ -442,6 +442,11 @@ async fn adjust_rule_cooldowns(
             .bind(payload.alliance_rejoin_cooldown_ticks).bind(season_id).execute(&mut **tx)
             .await.map_err(|e| api_internal_err("同盟再加盟待機更新失敗", e))?;
     }
+    if payload.protectorate_rejoin_cooldown_ticks != cur_rules.protectorate_rejoin_cooldown_ticks {
+        sqlx::query("UPDATE protectorate_cooldowns SET remaining_ticks=min(remaining_ticks,?) WHERE season_id=?")
+            .bind(payload.protectorate_rejoin_cooldown_ticks).bind(season_id).execute(&mut **tx)
+            .await.map_err(|e| api_internal_err("保護国再締結待機更新失敗", e))?;
+    }
     if payload.faction_create_cooldown_ticks == 0 {
         sqlx::query("DELETE FROM faction_create_cooldowns WHERE season_id = ?")
             .bind(season_id)

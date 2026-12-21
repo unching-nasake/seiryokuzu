@@ -56,6 +56,7 @@ export interface OverlayBridgeDeps {
   timelapseModeRef: RefBox<boolean>;
   showTimelapseWarLinesRef?: RefBox<boolean>;
   timelapseWarsRef?: RefBox<readonly TimelapseWarSnapshotEntry[]>;
+  protectoratesRef?: RefBox<ReadonlyArray<{ suzerain_faction_id: number; protectorate_faction_id: number }>>;
   showAutoPaintTargetsRef: RefBox<boolean>;
   autoPaintEditActiveRef: RefBox<boolean>;
   autoPaintEditToolRef: RefBox<AutoPaintEditTool>;
@@ -218,6 +219,7 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
       timelapseMode: deps.timelapseModeRef.current,
       showTimelapseWarLines: deps.showTimelapseWarLinesRef?.current ?? true,
       timelapseWars: deps.timelapseWarsRef?.current,
+      protectorates: deps.protectoratesRef?.current,
       showAutoPaintTargets: deps.showAutoPaintTargetsRef.current,
       autoPaintEditActive: deps.autoPaintEditActiveRef.current,
       autoPaintDraft: deps.autoPaintDraftRef.current,

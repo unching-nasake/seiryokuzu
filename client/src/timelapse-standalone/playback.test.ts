@@ -93,12 +93,19 @@ it('WebGL復旧時に直前のフレームと勢力・同盟情報を復元し�
   const alliances = [{ id: 1, name: '北盟', color_id: 3, members: [1, 2] }];
   restoreFrame(renderer, { gpu, boardWidth: 3, boardHeight: 2 }, [], dirty, alliances);
   expect(renderer.uploadFullBoard).toHaveBeenCalledWith(gpu, 3, undefined, 2);
-  expect(renderer.updateFactionMetadata).toHaveBeenCalledWith([], 0, new Set(), alliances);
+  expect(renderer.updateFactionMetadata).toHaveBeenCalledWith([], 0, new Set(), alliances, undefined, [], undefined);
   expect(dirty.current).toBe(true);
   expect(renderer.requestRender).toHaveBeenCalledOnce();
 
-  // 旧録画など同盟履歴を省略した場合は空配列として復元する
+  // 保護国関係と勢力名マップがある場合は復元時にそのまま渡す
+  renderer.updateFactionMetadata.mockClear();
+  const prot = [{ suzerain_faction_id: 1, protectorate_faction_id: 2 }];
+  const names = new Map([[1, '宗主'], [2, '保護']]);
+  restoreFrame(renderer, { gpu, boardWidth: 3, boardHeight: 2 }, [], dirty, alliances, prot, names);
+  expect(renderer.updateFactionMetadata).toHaveBeenCalledWith([], 0, new Set(), alliances, undefined, prot, names);
+
+  // 旧録画など同盟履歴・保護国履歴を省略した場合は空配列として復元する
   renderer.updateFactionMetadata.mockClear();
   restoreFrame(renderer, { gpu, boardWidth: 3, boardHeight: 2 }, [], dirty);
-  expect(renderer.updateFactionMetadata).toHaveBeenCalledWith([], 0, new Set(), []);
+  expect(renderer.updateFactionMetadata).toHaveBeenCalledWith([], 0, new Set(), [], undefined, [], undefined);
 });

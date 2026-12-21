@@ -122,6 +122,19 @@ async fn validate_existing_db_structure(
             }
         }
     }
+    if version >= 24 {
+        for (kind, name) in [
+            ("table", "protectorates"),
+            ("table", "protectorate_proposals"),
+            ("table", "protectorate_cooldowns"),
+            ("trigger", "remove_protectorate_faction"),
+            ("trigger", "invalidate_protectorate_wait"),
+        ] {
+            if !existing_objects.contains(&(kind.to_string(), name.to_string())) {
+                missing.push(format!("{kind}:{name}"));
+            }
+        }
+    }
     if !missing.is_empty() {
         return Err(sqlx::Error::Protocol(format!(
             "DBの必須構造が不足しています (user_version={version}, missing={})。SEIRYOKUZU_DB_PATH に正常なDBまたは新規DBのパスを指定してください",
@@ -240,6 +253,26 @@ async fn validate_existing_db_structure(
             required_columns.push(("timelapse_events", column));
         }
     }
+    if version >= 24 {
+        required_columns.push(("war_members", "protectorate_id"));
+        for column in ["id", "season_id", "suzerain_faction_id", "protectorate_faction_id", "created_at"] {
+            required_columns.push(("protectorates", column));
+        }
+        for column in [
+            "id",
+            "season_id",
+            "suzerain_faction_id",
+            "protectorate_faction_id",
+            "initiated_by",
+            "proposed_by_user_id",
+            "created_at",
+        ] {
+            required_columns.push(("protectorate_proposals", column));
+        }
+        for column in ["season_id", "faction_id", "remaining_ticks"] {
+            required_columns.push(("protectorate_cooldowns", column));
+        }
+    }
     let mut columns_by_table = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (table, column) in required_columns {
         columns_by_table.entry(table).or_default().push(column);
@@ -339,6 +372,9 @@ const PERSISTENT_DATA_TABLES: &[&str] = &[
     "alliance_members",
     "alliance_invites",
     "alliance_cooldowns",
+    "protectorates",
+    "protectorate_proposals",
+    "protectorate_cooldowns",
     "campaigns",
     "campaign_groups",
     "campaign_history",
@@ -475,7 +511,7 @@ const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offer
          END";
 
 // 従来の未採番DBは user_version = 0。
-pub(super) const SCHEMA_VERSION: i64 = 23;
+pub(super) const SCHEMA_VERSION: i64 = 24;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -998,6 +1034,86 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
                     .execute(&mut *conn)
                     .await?;
             }
+        }
+    }
+    if version < 24 {
+        for sql in [
+            r#"
+            CREATE TABLE IF NOT EXISTS protectorates (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                season_id INTEGER NOT NULL,
+                suzerain_faction_id INTEGER NOT NULL,
+                protectorate_faction_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(season_id, protectorate_faction_id),
+                CHECK(suzerain_faction_id <> protectorate_faction_id)
+            )
+            "#,
+            "CREATE INDEX IF NOT EXISTS idx_protectorates_suzerain ON protectorates(season_id, suzerain_faction_id)",
+            r#"
+            CREATE TABLE IF NOT EXISTS protectorate_proposals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                season_id INTEGER NOT NULL,
+                suzerain_faction_id INTEGER NOT NULL,
+                protectorate_faction_id INTEGER NOT NULL,
+                initiated_by TEXT NOT NULL CHECK(initiated_by IN ('suzerain', 'protectorate')),
+                proposed_by_user_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(season_id, suzerain_faction_id, protectorate_faction_id)
+            )
+            "#,
+            "CREATE INDEX IF NOT EXISTS idx_protectorate_proposals_season ON protectorate_proposals(season_id, suzerain_faction_id, protectorate_faction_id)",
+            r#"
+            CREATE TABLE IF NOT EXISTS protectorate_cooldowns (
+                season_id INTEGER NOT NULL,
+                faction_id INTEGER NOT NULL,
+                remaining_ticks INTEGER NOT NULL,
+                PRIMARY KEY(season_id, faction_id)
+            )
+            "#,
+        ] {
+            sqlx::query(sql).execute(&mut *conn).await?;
+        }
+        let has_prot_col: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('war_members') WHERE name = 'protectorate_id')",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if !has_prot_col {
+            sqlx::query("ALTER TABLE war_members ADD COLUMN protectorate_id INTEGER")
+                .execute(&mut *conn)
+                .await?;
+        }
+        sqlx::query("CREATE INDEX IF NOT EXISTS idx_war_protectorate ON war_members(protectorate_id)")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("DROP VIEW IF EXISTS war_roster")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "CREATE VIEW war_roster AS SELECT p.*,m.alliance_id,f.id IS NOT NULL alive,
+              CASE WHEN p.seat IS NULL THEN p.fid ELSE
+               (SELECT faction_id FROM alliance_members WHERE alliance_id=m.alliance_id ORDER BY designated DESC,id LIMIT 1)
+              END representative,
+              (p.protectorate_id IS NOT NULL AND EXISTS(SELECT 1 FROM protectorates pr WHERE pr.id=p.protectorate_id)) protectorate_active
+              FROM war_members p JOIN campaigns c ON c.id=p.war_id
+              LEFT JOIN alliance_members m ON p.seat=m.id
+              LEFT JOIN factions f ON f.season_id=c.season_id AND f.id=p.fid",
+        )
+        .execute(&mut *conn)
+        .await?;
+        for sql in [
+            "CREATE TRIGGER IF NOT EXISTS remove_protectorate_faction AFTER DELETE ON factions BEGIN
+               DELETE FROM protectorate_proposals WHERE season_id=OLD.season_id AND (suzerain_faction_id=OLD.id OR protectorate_faction_id=OLD.id);
+               DELETE FROM protectorates WHERE season_id=OLD.season_id AND (suzerain_faction_id=OLD.id OR protectorate_faction_id=OLD.id);
+               DELETE FROM protectorate_cooldowns WHERE season_id=OLD.season_id AND faction_id=OLD.id;
+             END",
+            "CREATE TRIGGER IF NOT EXISTS invalidate_protectorate_wait AFTER DELETE ON protectorates BEGIN
+               DELETE FROM war_wait WHERE war_id IN (SELECT war_id FROM war_members WHERE protectorate_id=OLD.id)
+                 AND defender=OLD.suzerain_faction_id;
+             END",
+        ] {
+            sqlx::query(sql).execute(&mut *conn).await?;
         }
     }
     if version < SCHEMA_VERSION {

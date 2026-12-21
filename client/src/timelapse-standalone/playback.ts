@@ -140,10 +140,12 @@ export function restoreFrame(
   frame: { gpu: Uint8Array; boardWidth: number; boardHeight: number } | null,
   factions: Parameters<BoardGLRenderer['updateFactionMetadata']>[0],
   dirty: { current: boolean },
-  alliances: Parameters<BoardGLRenderer['updateFactionMetadata']>[3] = []
+  alliances: Parameters<BoardGLRenderer['updateFactionMetadata']>[3] = [],
+  protectorates: Parameters<BoardGLRenderer['updateFactionMetadata']>[5] = [],
+  factionNamesById?: Parameters<BoardGLRenderer['updateFactionMetadata']>[6]
 ) {
   if (frame) renderer.uploadFullBoard(frame.gpu, frame.boardWidth, undefined, frame.boardHeight);
-  renderer.updateFactionMetadata(factions, 0, new Set(), alliances);
+  renderer.updateFactionMetadata(factions, 0, new Set(), alliances, undefined, protectorates, factionNamesById);
   dirty.current = true;
   renderer.requestRender();
 }

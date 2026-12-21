@@ -6,7 +6,7 @@ import {
   useState,
 } from 'preact/hooks';
 import { useModalFocusTrap } from '../useModalFocusTrap';
-import { ceasefireTiming, incomingAllianceRequests, pendingDiplomacy } from '../../shared/diplomacy';
+import { ceasefireTiming, incomingAllianceRequests, incomingProtectorateProposals, pendingDiplomacy } from '../../shared/diplomacy';
 import { Campaigns } from './Campaigns';
 import { AlliancePanel } from './AlliancePanel';
 import { executeRespondCeasefire } from './ceasefireActions';
@@ -443,7 +443,12 @@ export function NotificationsModal({
     ? pendingDiplomacy(diplomacy, myFid) : { campaigns: [], invites: 0 };
   const requestCount = !isPhaseLocked && (user?.permissions.is_leader || user?.permissions.is_vice_leader)
     ? incomingAllianceRequests(diplomacy, myFid).length : 0;
+  const incomingProtectorates =
+    !isPhaseLocked && (user?.permissions.is_leader || user?.permissions.is_vice_leader)
+      ? incomingProtectorateProposals(diplomacy, myFid)
+      : [];
   const hasActionItems = requestCount > 0 ||
+    incomingProtectorates.length > 0 ||
     pendingCampaigns.length > 0 || invites > 0 ||
     incomingCeasefires.length > 0 ||
     incomingCessions.length > 0 ||
@@ -526,6 +531,75 @@ export function NotificationsModal({
           {pendingCampaigns.length > 0 && <Campaigns diplomacy={{ ...diplomacy, campaigns: pendingCampaigns }} actor={user} locked={busy} onRefresh={onRefresh} onToast={onToast} />}
           {canManageCeasefire && <AlliancePanel invitesOnly diplomacy={diplomacy} factions={factions}
             fid={myFid} logoutId={user?.logout_id} manage locked={busy} onRefresh={onRefresh} onToast={onToast} />}
+          {incomingProtectorates.length > 0 && user && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '8px' }}>
+              {incomingProtectorates.map((p) => {
+                const isFromSuzerain = p.initiated_by === 'suzerain';
+                const senderId = isFromSuzerain ? p.suzerain_faction_id : p.protectorate_faction_id;
+                const senderName = factions.find((f) => f.id === senderId)?.name ?? `勢力 #${senderId}`;
+                return (
+                  <div
+                    key={p.id}
+                    class="notif-item"
+                    style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}
+                  >
+                    <div style={{ fontSize: '0.86rem' }}>
+                      <strong>「{senderName}」</strong>
+                      {isFromSuzerain
+                        ? 'から保護国化の提案（相手が宗主国）'
+                        : 'から保護要請（相手が保護国）'}
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-primary"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            await api.changeProtectorate(
+                              { action: 'respond', proposal_id: p.id, accept: true },
+                              { faction_id: myFid, logout_id: user.logout_id }
+                            );
+                            onToast('保護国関係を締結しました', 'success');
+                            await onRefresh();
+                          } catch (err) {
+                            onToast((err as Error).message || '承諾に失敗しました', 'error');
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        承諾
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            await api.changeProtectorate(
+                              { action: 'respond', proposal_id: p.id, accept: false },
+                              { faction_id: myFid, logout_id: user.logout_id }
+                            );
+                            onToast('保護国提案を却下しました', 'info');
+                            await onRefresh();
+                          } catch (err) {
+                            onToast((err as Error).message || '却下に失敗しました', 'error');
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        却下
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           {!hasActionItems ? (
             <div class="muted-note">現在対応が必要な通知はありません。</div>
           ) : (

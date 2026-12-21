@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'preact/hooks';
-import { incomingAllianceRequests } from '../../shared/diplomacy';
+import { getSuzerainId, incomingAllianceRequests } from '../../shared/diplomacy';
 import { api } from '../../shared/api';
 import { Alliance, AllianceAction, DiplomacyState, FactionSummary, PALETTE_HEX } from '../../shared/protocol';
 import { getCharCounterClass } from '../appHelpers';
@@ -98,9 +98,11 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
   const [destination, setDestination] = useState(0);
   const alliances = diplomacy.alliances ?? [];
   const mine = alliances.find(a => a.members.includes(fid));
+  const suzerainId = getSuzerainId(diplomacy, fid);
   const invites = diplomacy.alliance_invites ?? [];
   const requests = diplomacy.alliance_requests ?? [];
-  const unavailable = locked ? '現在は同盟操作ができません' : busy ? '処理中です'
+  const unavailable = suzerainId !== null ? '保護国となっている勢力は同盟に加盟・設立できません'
+    : locked ? '現在は同盟操作ができません' : busy ? '処理中です'
     : !diplomacy.alliance_generation ? '同盟情報を再取得してください' : '';
   const map = new Map(factions.map(f => [f.id, f]));
   const factionName = (id: number) => map.get(id)?.name ?? `勢力 #${id}`;

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useModalFocusTrap } from './useModalFocusTrap';
-import { campaignStats, groupWarsByCampaignId, incomingAllianceRequests, pendingDiplomacy, warCount } from '../shared/diplomacy';
+import { campaignStats, groupWarsByCampaignId, incomingAllianceRequests, incomingProtectorateProposals, pendingDiplomacy, warCount } from '../shared/diplomacy';
 import { Campaigns } from './modals/Campaigns';
 import { AlliancePanel } from './modals/AlliancePanel';
+import { ProtectoratePanel } from './modals/ProtectoratePanel';
 import { FactionCessionTab, FactionWarTab } from './modals/FactionDiplomacyTabs';
 import { FactionCreateJoinView } from './modals/faction/FactionCreateJoinView';
 import { FactionMembersTab } from './modals/faction/FactionMembersTab';
@@ -25,7 +26,7 @@ import {
 } from '../shared/protocol';
 import { ColorPaletteGrid } from './ColorPaletteGrid';
 
-export type FactionModalTab = 'policy' | 'color' | 'members' | 'war' | 'cession' | 'alliance';
+export type FactionModalTab = 'policy' | 'color' | 'members' | 'war' | 'cession' | 'alliance' | 'protectorate';
 
 function canOpenTabWithPerms(
   t: FactionModalTab | undefined,
@@ -358,6 +359,10 @@ export function FactionModal({
   const pending = canManageWar && !isPhaseLocked ? pendingDiplomacy(diplomacy, myFactionId) : null;
   const allianceCount = (pending?.invites ?? 0) +
     (!isPhaseLocked && (isLeader || isVice) ? incomingAllianceRequests(diplomacy, myFactionId).length : 0);
+  const protectorateCount =
+    !isPhaseLocked && (isLeader || isVice)
+      ? incomingProtectorateProposals(diplomacy, myFactionId).length
+      : 0;
   const warActions = pending ? incomingProposals.length + pending.campaigns.length : 0;
   const outgoingProposals = diplomacy.ceasefire_proposals.filter(
     (p) => p.from_faction_id === myFactionId
@@ -627,6 +632,10 @@ export function FactionModal({
                 onClick={() => setFactionTab('alliance')}>同盟
                 {allianceCount > 0 && <span class="nav-badge">{allianceCount}</span>}
               </button>
+              <button type="button" class={`btn btn-sm ${factionTab === 'protectorate' ? 'btn-primary' : ''}`}
+                onClick={() => setFactionTab('protectorate')}>保護国
+                {protectorateCount > 0 && <span class="nav-badge">{protectorateCount}</span>}
+              </button>
               {canManageWar && (
                 <button
                   type="button"
@@ -732,6 +741,18 @@ export function FactionModal({
                 logoutId={user?.logout_id}
                 manage={canManageWar} locked={busy || isPhaseLocked} maxNameLen={configuredMaxNameLen}
                 onRefresh={onRefresh} onToast={onToast} />
+            )}
+            {factionTab === 'protectorate' && (
+              <ProtectoratePanel
+                diplomacy={diplomacy}
+                factions={factions}
+                myFactionId={myFactionId}
+                canManage={isLeader || isVice}
+                locked={busy || isPhaseLocked}
+                actor={{ faction_id: myFactionId, logout_id: user?.logout_id }}
+                onRefresh={onRefresh}
+                onToast={onToast}
+              />
             )}
             {factionTab === 'war' && canManageWar && (
               <>

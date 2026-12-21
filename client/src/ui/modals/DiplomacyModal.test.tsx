@@ -103,7 +103,7 @@ function clickTab(id: string) {
   });
 }
 
-it('4つのタブと件数を表示し、初期状態では戦争タブのみ表示する', () => {
+it('5つのタブと件数を表示し、初期状態では戦争タブのみ表示する', () => {
   render(
     <DiplomacyModal factions={factions} diplomacy={sampleDiplomacy} onClose={vi.fn()} />,
     root as unknown as Element,
@@ -114,10 +114,12 @@ it('4つのタブと件数を表示し、初期状態では戦争タブのみ表
     '戦争(1)',
     '停戦(1)',
     '同盟(1)',
+    '保護国(0)',
     '保護期間(1)',
   ]);
   expect(tabs.map((t) => t.getAttribute('aria-selected'))).toEqual([
     'true',
+    'false',
     'false',
     'false',
     'false',
@@ -178,6 +180,7 @@ it('各カテゴリが空の場合は件数0と空状態メッセージを表示
     '戦争(0)',
     '停戦(0)',
     '同盟(0)',
+    '保護国(0)',
     '保護期間(0)',
   ]);
   expect(root.textContent).toContain('現在、盤面全体で発生している戦争はありません。');
@@ -187,6 +190,9 @@ it('各カテゴリが空の場合は件数0と空状態メッセージを表示
 
   clickTab('alliances');
   expect(root.textContent).toContain('現在、結成されている同盟はありません。');
+
+  clickTab('protectorates');
+  expect(root.textContent).toContain('現在、成立している保護国関係はありません。');
 
   clickTab('protection');
   expect(root.textContent).toContain('現在、保護期間中の勢力はありません。');

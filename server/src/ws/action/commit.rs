@@ -856,6 +856,9 @@ fn emit_war_declared_notifications(
         "type": "war_declared",
         "attacker_allies": war_push_recipients.attacker_allies,
         "defender_allies": war_push_recipients.defender_allies,
+        "defender_suzerain_id": war_push_recipients.defender_suzerain,
+        "defender_suzerain_name": war_push_recipients.defender_suzerain_name,
+        "defender_suzerain_allies": war_push_recipients.defender_suzerain_allies,
         "attacker_faction_id": my_faction_id,
         "attacker_name": faction_name,
         "defender_faction_id": target_fid,
@@ -868,20 +871,36 @@ fn emit_war_declared_notifications(
         war_event["campaign_ended"] = serde_json::json!(true);
     }
     state.broadcast_event_frame(encode_event_json(&war_event.to_string()));
-    let war_msg = if self_protection_broken {
-        format!(
-            "「{}」が「{}」へ宣戦布告しました（保護期間解除）",
-            faction_name, defender_name
-        )
+    let prot_broken_suffix = if self_protection_broken {
+        "（保護期間解除）"
     } else {
-        format!("「{}」が「{}」へ宣戦布告しました", faction_name, defender_name)
+        ""
     };
+    let war_msg = match war_push_recipients.defender_suzerain_name.as_deref() {
+        Some(suz_name) => format!(
+            "「{}」が保護国「{}」（宗主国:「{}」）へ宣戦布告しました{}",
+            faction_name, defender_name, suz_name, prot_broken_suffix
+        ),
+        None => format!(
+            "「{}」が「{}」へ宣戦布告しました{}",
+            faction_name, defender_name, prot_broken_suffix
+        ),
+    };
+    let suz_name_label = war_push_recipients
+        .defender_suzerain_name
+        .as_deref()
+        .unwrap_or("宗主国");
     let messages = [
         ("開戦！", war_msg),
         ("参戦要請", format!("{faction_name} が開戦しました。勢力主・副主が任意参戦できます。")),
         ("同盟国の防衛", format!("{defender_name} が侵略されました。停戦中の相手を除き自動参戦します。")),
+        ("保護国の防衛", format!("保護国「{defender_name}」が「{faction_name}」から侵略されました。停戦中の場合を除き宗主国として自動参戦します。")),
+        ("防衛参戦要請", format!("同盟国「{suz_name_label}」の保護国「{defender_name}」が「{faction_name}」から侵略されました。勢力主・副主が任意参戦できます。")),
     ];
     for (index, (users, (title, body))) in war_push_recipients.users.iter().zip(messages).enumerate() {
+        if users.is_empty() && index != 0 {
+            continue;
+        }
         state.enqueue_push_to_users(users, title, body.clone(), "war",
             format!("war-{my_faction_id}-{target_fid}"));
         let mut persist = users.clone();

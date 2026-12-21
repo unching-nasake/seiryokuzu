@@ -412,6 +412,53 @@ fn propagate_turn_events_to_other_factions(
     }
 }
 
+/// 保護国メンバーの補充予定APから上納分を差し引き、宗主国メンバーへ均等分配する（端数切捨）。
+pub(crate) fn apply_protectorate_ap_tribute(
+    ap_gains: &mut [(i64, i64)],
+    user_faction: &HashMap<i64, i64>,
+    prot_to_suzerain: &HashMap<i64, i64>,
+    tribute_pct: u8,
+) {
+    if tribute_pct == 0 || prot_to_suzerain.is_empty() || ap_gains.is_empty() {
+        return;
+    }
+    let pct = i64::from(tribute_pct.min(100));
+    let mut suzerain_indices: HashMap<i64, Vec<usize>> = HashMap::new();
+    let suzerain_set: HashSet<i64> = prot_to_suzerain.values().copied().collect();
+    let mut tribute_pool: HashMap<i64, i64> = HashMap::new();
+
+    for (idx, (uid, gain)) in ap_gains.iter_mut().enumerate() {
+        let Some(&fid) = user_faction.get(uid) else {
+            continue;
+        };
+        if let Some(&suzerain_fid) = prot_to_suzerain.get(&fid) {
+            let base = (*gain).max(0);
+            let tribute = (base * pct) / 100;
+            *gain = base - tribute;
+            *tribute_pool.entry(suzerain_fid).or_insert(0) += tribute;
+        } else if suzerain_set.contains(&fid) {
+            suzerain_indices.entry(fid).or_default().push(idx);
+        }
+    }
+
+    for (suzerain_fid, total_tribute) in tribute_pool {
+        if total_tribute <= 0 {
+            continue;
+        }
+        if let Some(indices) = suzerain_indices.get(&suzerain_fid) {
+            let member_count = indices.len() as i64;
+            if member_count > 0 {
+                let share = total_tribute / member_count;
+                if share > 0 {
+                    for &idx in indices {
+                        ap_gains[idx].1 += share;
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl AppState {
     /// 全ユーザーの AP 補充量を算出する（DB 書き込みは行わない）
     pub(in crate::state) async fn compute_ap_refill_gains(
@@ -425,7 +472,7 @@ impl AppState {
             .map_err(|e| format!("ユーザー取得失敗: {}", e))?;
 
         // ThreadRng は !Send のため .await 前に一括算出してドロップする
-        let ap_gains: Vec<(i64, i64)> = {
+        let mut ap_gains: Vec<(i64, i64)> = {
             let mut rng = rand::thread_rng();
             user_rows
                 .into_iter()
@@ -440,6 +487,45 @@ impl AppState {
                 })
                 .collect()
         };
+
+        let tribute_pct = self.current_game_rules().protectorate_ap_tribute_pct;
+        if tribute_pct > 0 && !ap_gains.is_empty() {
+            let season_id = self.current_season_id();
+            let prot_rows: Vec<(i64, i64)> = sqlx::query_as(
+                "SELECT suzerain_faction_id, protectorate_faction_id
+                 FROM protectorates WHERE season_id = ?",
+            )
+            .bind(season_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| format!("保護国一覧取得失敗: {}", e))?;
+            if !prot_rows.is_empty() {
+                let mut prot_to_suzerain = HashMap::with_capacity(prot_rows.len());
+                for (suz, prot) in prot_rows {
+                    prot_to_suzerain.insert(prot, suz);
+                }
+                let member_rows: Vec<(i64, i64)> = sqlx::query_as(
+                    "SELECT fm.user_id, fm.faction_id
+                     FROM faction_members fm
+                     JOIN factions f ON f.id = fm.faction_id AND f.season_id = ?",
+                )
+                .bind(season_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| format!("保護国AP配分用メンバー取得失敗: {}", e))?;
+                let mut user_faction = HashMap::with_capacity(member_rows.len());
+                for (uid, fid) in member_rows {
+                    user_faction.insert(uid, fid);
+                }
+                apply_protectorate_ap_tribute(
+                    &mut ap_gains,
+                    &user_faction,
+                    &prot_to_suzerain,
+                    tribute_pct,
+                );
+            }
+        }
+
         Ok(ap_gains)
     }
 

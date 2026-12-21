@@ -69,6 +69,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     myWarSet,
     myTruceSet,
     alliances,
+    protectorates,
     pinnedFactionId,
     modal,
     unmountedRef,
@@ -118,6 +119,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     timelapseAllianceHistory = [],
     showTimelapseWarLines = true,
     timelapseWars,
+    timelapseProtectorates,
     timelapseDisplayedFrameId,
     timelapseModeRef,
     timelapseCacheRef,
@@ -596,6 +598,21 @@ export function useGameWorkers(params: UseGameWorkersParams) {
   showTimelapseWarLinesRef.current = showTimelapseWarLines;
   const timelapseWarsRef = useRef(timelapseWars ?? []);
   timelapseWarsRef.current = timelapseWars ?? [];
+  const effectiveProtectoratesForRender = useMemo(
+    () => (timelapseMode ? (timelapseProtectorates ?? []) : (protectorates ?? [])),
+    [timelapseMode, timelapseProtectorates, protectorates]
+  );
+  const protectoratesRef = useRef(effectiveProtectoratesForRender);
+  protectoratesRef.current = effectiveProtectoratesForRender;
+  const effectiveFactionNamesForRender = useMemo(() => {
+    const map = new Map<number, string>();
+    if (timelapseMode) {
+      for (const f of timelapseFactions) map.set(f.id, f.name);
+    } else {
+      for (const f of factions) map.set(f.id, f.name);
+    }
+    return map;
+  }, [timelapseMode, timelapseFactions, factions]);
 
   useEffect(() => {
     if (!timelapseMode) return;
@@ -765,6 +782,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       timelapseFactionMapRef,
       showTimelapseWarLinesRef,
       timelapseWarsRef,
+      protectoratesRef,
       lastTimelapseFrameIdRef,
       lastTimelapseGpuRef,
       fxListRef,
@@ -1122,6 +1140,8 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     myWarSet,
     myTruceSet,
     alliances: effectiveAlliancesForRender,
+    protectorates: effectiveProtectoratesForRender,
+    effectiveFactionNamesForRender,
     pinnedFactionId,
     setPinnedFactionId,
     modal,

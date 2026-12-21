@@ -296,6 +296,12 @@ export function TopBannerStack({
               </span>
               <span><span class="color-dot" style={{background:'#3b8cff'}} /> 同盟国</span>
               <span>
+                <span class="color-dot" style={{ background: '#a855f7' }} /> 宗主国
+              </span>
+              <span>
+                <span class="color-dot" style={{ background: '#1fd1e0' }} /> 保護国
+              </span>
+              <span>
                 <span class="color-dot" style={{ background: '#eab308' }} /> 停戦中
               </span>
               <span>
@@ -304,6 +310,14 @@ export function TopBannerStack({
               <span>
                 <span class="color-dot" style={{ background: '#94a3b8' }} /> その他
               </span>
+            </>
+          )}
+          {overlayMode === 6 && (
+            <>
+              <span class="legend-title">保護国</span>
+              <span>宗主国＝実色</span>
+              <span>保護国＝宗主国色の斜線＋接続線</span>
+              <span>無関係な勢力＝暗色</span>
             </>
           )}
         </div>

@@ -76,6 +76,22 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     deps.scheduleJitteredDiplomacyRefresh();
     return true;
   }
+  if (e.type === 'protectorate_proposed' || e.type === 'protectorate_notice') {
+    deps.pushNotification('faction', e.title ?? '保護国通知', e.message ?? '', 'info', { pushTarget: true });
+    return true;
+  }
+  if (e.type === 'protectorate_changed') {
+    clearCellMetaCache();
+    deps.setPendingWar(null);
+    deps.scheduleJitteredDiplomacyRefresh();
+    if (
+      deps.stateRef.current.season.game_rules?.encirclement_capture_ticks === 0 &&
+      (deps.stateRef.current.season.cost_config?.encirclement_attack_discount_pct ?? 0) > 0
+    ) {
+      deps.refreshEncirclementTicks?.();
+    }
+    return true;
+  }
   if (e.type === 'alliance_changed') {
     clearCellMetaCache();
     deps.setPendingWar(null);
@@ -104,14 +120,35 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     const defenseAlly = hasRoster
       ? e.defender_allies.includes(mine)
       : allies?.members.includes(defenderFid);
-    if (d?.alliances?.length || (hasRoster && e.defender_allies.length)) deps.scheduleListFactions();
+    const defenderSuzerainId = Number(e.defender_suzerain_id ?? 0);
+    const defenderSuzerainName = typeof e.defender_suzerain_name === 'string' ? e.defender_suzerain_name : '';
+    const defenderSuzerainAllies: number[] = Array.isArray(e.defender_suzerain_allies) ? e.defender_suzerain_allies : [];
+    const isMySuzerainDefense = Boolean(mine && defenderSuzerainId > 0 && mine === defenderSuzerainId);
+    const isMySuzerainAllyInvite = Boolean(mine && defenderSuzerainAllies.includes(mine));
+    if (d?.alliances?.length || (hasRoster && e.defender_allies.length) || defenderSuzerainId > 0) deps.scheduleListFactions();
     const isMyAllianceInvolved = Boolean(
-      mine && mine !== attackerFid && mine !== defenderFid && (attackAlly || defenseAlly)
+      mine && mine !== attackerFid && mine !== defenderFid && (attackAlly || defenseAlly || isMySuzerainDefense || isMySuzerainAllyInvite)
     );
     const campaignEnded = Boolean(e.campaign_ended);
     if (!campaignEnded && isMyAllianceInvolved) {
       if (attackAlly) {
         deps.pushNotification('war', '参戦要請', `${e.attacker_name} が開戦しました。勢力主・副主が任意参戦できます。`, 'info', { pushTarget: !e.from_secession });
+      } else if (isMySuzerainDefense) {
+        deps.pushNotification(
+          'war',
+          '保護国の防衛',
+          `保護国「${e.defender_name}」が「${e.attacker_name}」から侵略されました。停戦中の場合を除き宗主国として自動参戦します。`,
+          'war',
+          { pushTarget: true }
+        );
+      } else if (isMySuzerainAllyInvite) {
+        deps.pushNotification(
+          'war',
+          '防衛参戦要請',
+          `同盟国「${defenderSuzerainName || '宗主国'}」の保護国「${e.defender_name}」が「${e.attacker_name}」から侵略されました。勢力主・副主が任意参戦できます。`,
+          'info',
+          { pushTarget: true }
+        );
       } else if (defenseAlly) {
         deps.pushNotification('war', '同盟国の防衛', `${e.defender_name} が侵略されました。停戦中の相手を除き自動参戦します。`, 'war', { pushTarget: true });
       }
@@ -142,9 +179,15 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     );
     if (isMyFactionInvolved && !e.from_secession) {
       const protNote = protectionBroken ? '（保護期間解除）' : '';
-      const warMsg = e.defender_name
-        ? `「${e.attacker_name}」が「${e.defender_name}」へ宣戦布告しました${protNote}`
-        : `${e.attacker_name} が宣戦布告しました${protNote}`;
+      const isIndependence = Boolean(e.from_independence);
+      const warTitle = isIndependence ? '独立戦争・開戦！' : '開戦！';
+      const warMsg = isIndependence
+        ? `保護国「${e.attacker_name}」が宗主国「${e.defender_name}」からの保護を解除し、独立戦争を宣言しました${protNote}`
+        : defenderSuzerainName && e.defender_name
+          ? `「${e.attacker_name}」が保護国「${e.defender_name}」（宗主国:「${defenderSuzerainName}」）へ宣戦布告しました${protNote}`
+          : e.defender_name
+            ? `「${e.attacker_name}」が「${e.defender_name}」へ宣戦布告しました${protNote}`
+            : `${e.attacker_name} が宣戦布告しました${protNote}`;
       const isSelfDeclared = Boolean(
         curUser &&
           curUser.faction_id === attackerFid &&
@@ -152,7 +195,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
             ? typeof e.actor_user_id === 'number' && e.actor_user_id === curUser.id
             : typeof e.by_user === 'string' && e.by_user === curUser.username)
       );
-      deps.pushNotification('war', '開戦！', warMsg, 'war', { read: isSelfDeclared, pushTarget: !isSelfDeclared });
+      deps.pushNotification('war', warTitle, warMsg, 'war', { read: isSelfDeclared, pushTarget: !isSelfDeclared });
     }
     clearCellMetaCache();
     if (isMyFactionInvolved || isMyAllianceInvolved) {

@@ -91,6 +91,12 @@ pub struct GameRulesConfig {
     pub faction_max_members: u16,
     pub alliance_max_members: u16,
     pub alliance_rejoin_cooldown_ticks: u16,
+    #[serde(default = "default_protectorate_ap_tribute_pct")]
+    pub protectorate_ap_tribute_pct: u8,
+    #[serde(default)]
+    pub protectorate_max_subjects: u16,
+    #[serde(default = "default_protectorate_rejoin_cooldown_ticks")]
+    pub protectorate_rejoin_cooldown_ticks: u16,
     #[serde(default = "default_ceasefire_proposal_ticks")]
     pub ceasefire_proposal_ticks: u16,
     #[serde(default = "default_ceasefire_grace_ticks")]
@@ -120,6 +126,8 @@ pub struct GameRulesConfig {
 fn default_ceasefire_proposal_ticks() -> u16 { 20 }
 fn default_ceasefire_grace_ticks() -> u16 { 10 }
 fn default_ceasefire_expiry_cooldown_ticks() -> u16 { 0 }
+fn default_protectorate_ap_tribute_pct() -> u8 { 30 }
+fn default_protectorate_rejoin_cooldown_ticks() -> u16 { 6 }
 
 impl Default for GameRulesConfig {
     fn default() -> Self {
@@ -145,6 +153,9 @@ impl Default for GameRulesConfig {
             faction_max_members: 0,
             alliance_max_members: 0,
             alliance_rejoin_cooldown_ticks: 0,
+            protectorate_ap_tribute_pct: default_protectorate_ap_tribute_pct(),
+            protectorate_max_subjects: 0,
+            protectorate_rejoin_cooldown_ticks: default_protectorate_rejoin_cooldown_ticks(),
             ceasefire_proposal_ticks: default_ceasefire_proposal_ticks(),
             ceasefire_grace_ticks: default_ceasefire_grace_ticks(),
             ceasefire_expiry_cooldown_ticks: default_ceasefire_expiry_cooldown_ticks(),
@@ -246,6 +257,15 @@ impl GameRulesConfig {
         crate::season::SeasonSchedule::from_rules(*self).check_frame_limit()?;
         if self.alliance_rejoin_cooldown_ticks > 1000 {
             return Err("同盟再加盟の待機期間は 0〜1000 Tick の範囲で指定してください".into());
+        }
+        if self.protectorate_ap_tribute_pct > 90 {
+            return Err("保護国の上納AP割合は 0〜90% の範囲で指定してください".into());
+        }
+        if self.protectorate_max_subjects > 50 {
+            return Err("保護国の最大保有数は 0（無制限）または 1〜50 の範囲で指定してください".into());
+        }
+        if self.protectorate_rejoin_cooldown_ticks > 1000 {
+            return Err("保護国再締結の待機期間は 0〜1000 Tick の範囲で指定してください".into());
         }
         if !(1..=1000).contains(&self.ceasefire_proposal_ticks) {
             return Err("停戦提案の有効期限は 1〜1000 Tick の範囲で指定してください".into());
