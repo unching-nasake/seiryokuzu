@@ -1433,6 +1433,18 @@ pub fn plan_supply_tick_sync_after_cell_changes(
     }
 
     if !sea_refresh_factions.is_empty() {
+        // 参戦同盟国の港へ至る内陸経路が変化した場合も、その同盟港を利用する遠隔の孤立成分を再評価する
+        if let Some(sup) = support {
+            let mut ally_beneficiaries = Vec::new();
+            for (&(beneficiary, _enemy), allies) in sup {
+                if allies.iter().any(|ally| sea_refresh_factions.contains(ally)) {
+                    ally_beneficiaries.push(beneficiary);
+                }
+            }
+            for beneficiary in ally_beneficiaries {
+                sea_refresh_factions.insert(beneficiary);
+            }
+        }
         for (&eidx, enc) in &board.cell_encirclement {
             if sea_refresh_factions.contains(&enc.owner_faction_id) && seen_seeds.insert(eidx) {
                 seeds.push((eidx, enc.owner_faction_id));

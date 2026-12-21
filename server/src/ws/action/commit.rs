@@ -431,6 +431,7 @@ pub(super) async fn commit_standard_action(
         mut cleared_encirclement_indices,
         relieved_diffs,
         adjacent_enc_owners,
+        topology_changed_for_support,
     ) = {
         let board = ctx.state.board.read();
         let (x, y) = (ctx.msg.x as usize, ctx.msg.y as usize);
@@ -546,6 +547,7 @@ pub(super) async fn commit_standard_action(
             cleared_encirclement,
             relieved_diffs,
             adjacent_enc_owners,
+            topology_changed,
         )
     };
 
@@ -653,11 +655,22 @@ pub(super) async fn commit_standard_action(
 
     let mut supply_tick_upserts: Vec<(usize, crate::board::CellEncirclement)> = Vec::new();
     let mut supply_tick_sync_plan: Option<crate::board::SupplyTickSyncPlan> = None;
-    if !adjacent_enc_owners.is_empty() {
+    let needs_supply_eval = !adjacent_enc_owners.is_empty()
+        || (topology_changed_for_support && !ctx.state.board.read().cell_encirclement.is_empty());
+    if needs_supply_eval {
+        let mut target_owners = adjacent_enc_owners.clone();
+        if target_owners.is_empty() {
+            let board = ctx.state.board.read();
+            for enc in board.cell_encirclement.values() {
+                if enc.owner_faction_id != 0 && !target_owners.contains(&enc.owner_faction_id) {
+                    target_owners.push(enc.owner_faction_id);
+                }
+            }
+        }
         let enemies_by_owner = match crate::db::wars::load_active_enemies_by_owners(
             &mut *ctx.tx,
             ctx.season_id,
-            &adjacent_enc_owners,
+            &target_owners,
         )
         .await
         {
@@ -673,21 +686,41 @@ pub(super) async fn commit_standard_action(
                 );
             }
         };
-        if ctx.rules_cfg.supply_cut_abandon_ticks > 0 {
-            let mut wars_set = std::collections::HashSet::new();
-            for (&owner_fid, enemies) in &enemies_by_owner {
-                for &enemy_fid in enemies {
-                    wars_set.insert(crate::board::war_pair_u16(owner_fid, enemy_fid));
+        let mut wars_set = std::collections::HashSet::new();
+        for (&owner_fid, enemies) in &enemies_by_owner {
+            for &enemy_fid in enemies {
+                wars_set.insert(crate::board::war_pair_u16(owner_fid, enemy_fid));
+            }
+        }
+        let support_opt = if !wars_set.is_empty() {
+            let excluded = std::collections::HashSet::new();
+            match crate::db::support::load_in_tx(&mut *ctx.tx, ctx.season_id, &excluded).await {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    tracing::error!("解囲判定用同盟支援情報の取得に失敗しました: {}", e);
+                    return encode_action_result(
+                        STATUS_ERROR,
+                        ctx.current_ap_wire,
+                        0,
+                        0,
+                        "サーバー内部エラーが発生しました",
+                    );
                 }
             }
+        } else {
+            None
+        };
+        let supply_cut_enabled = ctx.rules_cfg.supply_cut_abandon_ticks > 0;
+        let enc_enabled = ctx.rules_cfg.encirclement_capture_ticks > 0;
+        if supply_cut_enabled || enc_enabled {
             let plan = {
                 let board = ctx.state.board.read();
                 crate::board::plan_supply_tick_sync_after_cell_changes(
                     &board,
                     &relieved_diffs,
                     &wars_set,
-                    None,
-                    true,
+                    support_opt.as_ref(),
+                    supply_cut_enabled,
                 )
             };
             if !plan.removed.is_empty() {
@@ -695,27 +728,15 @@ pub(super) async fn commit_standard_action(
                 cleared_encirclement_indices.sort_unstable();
                 cleared_encirclement_indices.dedup();
             }
-            supply_tick_upserts = plan.upserts.clone();
-            if !supply_tick_upserts.is_empty() {
-                let upsert_ids: std::collections::HashSet<usize> =
-                    supply_tick_upserts.iter().map(|&(idx, _)| idx).collect();
-                cleared_encirclement_indices.retain(|idx| !upsert_ids.contains(idx));
+            if supply_cut_enabled {
+                supply_tick_upserts = plan.upserts.clone();
+                if !supply_tick_upserts.is_empty() {
+                    let upsert_ids: std::collections::HashSet<usize> =
+                        supply_tick_upserts.iter().map(|&(idx, _)| idx).collect();
+                    cleared_encirclement_indices.retain(|idx| !upsert_ids.contains(idx));
+                }
             }
             supply_tick_sync_plan = Some(plan);
-        } else {
-            let relieved = {
-                let board = ctx.state.board.read();
-                crate::board::collect_relieved_encirclement_cells(
-                    &board,
-                    &relieved_diffs,
-                    Some(&enemies_by_owner),
-                )
-            };
-            if !relieved.is_empty() {
-                cleared_encirclement_indices.extend(relieved);
-                cleared_encirclement_indices.sort_unstable();
-                cleared_encirclement_indices.dedup();
-            }
         }
     }
 

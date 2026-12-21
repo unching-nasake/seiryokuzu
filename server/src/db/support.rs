@@ -84,11 +84,20 @@ pub async fn load(
     season: i64,
     excluded: &HashSet<u16>,
 ) -> Result<Support, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    load_in_tx(&mut conn, season, excluded).await
+}
+
+pub async fn load_in_tx(
+    conn: &mut sqlx::SqliteConnection,
+    season: i64,
+    excluded: &HashSet<u16>,
+) -> Result<Support, sqlx::Error> {
     let members = sqlx::query_as::<_, (u16, i64)>(
         "SELECT faction_id,alliance_id FROM alliance_members WHERE season_id=?",
     )
     .bind(season)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     let mut by_owner_enemy: HashMap<(u16, u16), HashSet<u16>> = HashMap::new();
     let mut alliance_groups: HashMap<(i64, i64, u16), Vec<u16>> = HashMap::new();
@@ -106,7 +115,7 @@ pub async fn load(
             JOIN alliance_members m ON p.seat=m.id WHERE w.season_id=?1",
         )
         .bind(season)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
         for (a, war, id, enemy) in rows {
             if !excluded.contains(&id) && !excluded.contains(&enemy) {
@@ -129,7 +138,7 @@ pub async fn load(
         "SELECT id, suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id=?1",
     )
     .bind(season)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     if !prot_rows.is_empty() {
         for &(_, suz, sub) in &prot_rows {
@@ -152,7 +161,7 @@ pub async fn load(
              WHERE pr.season_id=?1",
         )
         .bind(season)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
         for (suz, sub, enemy) in prot_war_rows {
             if !excluded.contains(&suz) && !excluded.contains(&sub) && !excluded.contains(&enemy) {
