@@ -3030,8 +3030,8 @@ async fn same_tick_conditional_ceasefires_match_regardless_of_insert_order() {
         for (x, y, fid, color, painter) in [
             (5, 5, 1u16, 1u8, 1u32), // C(1): B(2) の現宗主国
             (10, 5, 2, 2, 2),        // B(2): 保護国
-            (15, 5, 3, 3, 3),        // A(3): B(2) を新たに保護国化したい（Bより上位にするため2マス）
-            (16, 5, 3, 3, 3),
+            (11, 5, 3, 3, 3),        // A(3): B(2) を新たに保護国化したい（Bより上位にするため2マス・Bと隣接）
+            (12, 5, 3, 3, 3),
             (20, 5, 4, 4, 4),        // D(4): A(3) の交戦相手
         ] {
             let idx = board.idx(x, y);

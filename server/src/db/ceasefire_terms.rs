@@ -8,6 +8,25 @@ use std::collections::{HashMap, HashSet};
 /// 1停戦案に含められる保護国解除条件の上限件数
 pub const MAX_CEASEFIRE_RELEASE_TERMS: usize = 20;
 
+/// 保護国化の地理的条件（直接隣接または同一海域の港連結）を満たさない場合のエラー文言
+pub const PROTECTORATE_CONNECTIVITY_ERR: &str =
+    "保護国化は領土が隣接しているか、同じ海域で港を通して繋がっている勢力同士のみ可能です";
+
+/// 盤面上で宗主国と保護国候補が隣接または同一海域の発進港で繋がっているか検証する
+pub fn check_protectorate_connectivity_on_board(
+    board: &Board,
+    suzerain: i64,
+    protectorate: i64,
+) -> Result<(), String> {
+    let (Ok(suz_u16), Ok(prot_u16)) = (u16::try_from(suzerain), u16::try_from(protectorate)) else {
+        return Err("保護国化の対象勢力が不正です".into());
+    };
+    if !board.are_factions_connected_by_land_or_port(suz_u16, prot_u16) {
+        return Err(PROTECTORATE_CONNECTIVITY_ERR.into());
+    }
+    Ok(())
+}
+
 /// 停戦条件 JSON の内容に対する安定した版トークンを返す（明示的に条件なしなら空文字）
 pub fn terms_version_token(terms_json: &str) -> String {
     let trimmed = terms_json.trim();

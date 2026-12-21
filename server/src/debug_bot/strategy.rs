@@ -2566,6 +2566,18 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     continue;
                 }
 
+                // 領土が隣接しているか、同じ海域で港を通して繋がっている場合のみ保護国化可能
+                let connected = is_adjacent(suz, sub)
+                    || match (u16::try_from(suz), u16::try_from(sub)) {
+                        (Ok(s_u16), Ok(p_u16)) => {
+                            state.board.read().are_factions_connected_by_land_or_port(s_u16, p_u16)
+                        }
+                        _ => false,
+                    };
+                if !connected {
+                    continue;
+                }
+
                 let mut score = if power_ratio >= 1.8 { 3.0 } else { 1.5 };
 
                 if is_adjacent(suz, sub) {

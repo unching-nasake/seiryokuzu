@@ -2129,6 +2129,79 @@ fn is_spans_adjacent_to_faction_supports_same_sea_coastal_and_blocks_inland_or_s
 }
 
 #[test]
+fn are_factions_connected_by_land_or_port_checks_adjacency_and_shared_port_seas() {
+    let mut board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+
+    // 1. 直接隣接（チャンク境界 x=49 <-> x=50 の斜め8近傍含む）
+    let mut set_cell = |x: usize, y: usize, terrain: u8, fid: u16, is_core: bool| {
+        let idx = board.idx(x, y);
+        board.cells[idx].terrain = terrain;
+        board.cells[idx].faction_id = fid;
+        if is_core {
+            board.cells[idx].set_core(true);
+        }
+    };
+
+    // 勢力1と勢力2: チャンク境界を跨いで斜め隣接 (49, 10) <-> (50, 11)
+    set_cell(49, 10, 1, 1, true);
+    set_cell(50, 11, 1, 2, true);
+
+    // 外海: x=9..=14, y=2..=8
+    for y in 2..=8 {
+        for x in 9..=14 {
+            set_cell(x, y, 0, 0, false);
+        }
+    }
+    // 勢力3: 外海の西側に中核 (7,5) + 陸続きの沿岸 (8,5) = 発進港あり
+    set_cell(7, 5, 1, 3, true);
+    set_cell(8, 5, 1, 3, false);
+    // 勢力4: 外海の東側に中核 (15,5) = 発進港あり
+    set_cell(15, 5, 1, 4, true);
+    // 勢力5: 外海の東側だが内陸のみ (18,5)
+    set_cell(18, 5, 1, 5, true);
+    // 勢力6: 外海に接する孤立占領地 (10,1) だけ + 離れた内陸に中核 (2,20) => 発進港なし
+    set_cell(10, 1, 1, 6, false);
+    set_cell(2, 20, 1, 6, true);
+
+    // 別の内陸湖: x=40..=43, y=40..=43
+    for y in 40..=43 {
+        for x in 40..=43 {
+            set_cell(x, y, 0, 0, false);
+        }
+    }
+    // 勢力7: 内陸湖にのみ発進港を持つ
+    set_cell(39, 41, 1, 7, true);
+    // 勢力8: 内陸湖の対岸に発進港を持つ
+    set_cell(44, 41, 1, 8, true);
+
+    board.mark_index_dirty_ids(&(0..board.total_chunks).collect::<Vec<_>>());
+
+    // 無効引数
+    assert!(!board.are_factions_connected_by_land_or_port(0, 1));
+    assert!(!board.are_factions_connected_by_land_or_port(1, 1));
+    assert!(!board.are_factions_connected_by_land_or_port(1, 99));
+
+    // 直接隣接（チャンク境界を跨ぐ8近傍）
+    assert!(board.are_factions_connected_by_land_or_port(1, 2));
+    assert!(board.are_factions_connected_by_land_or_port(2, 1));
+
+    // 同一海域の発進港同士
+    assert!(board.are_factions_connected_by_land_or_port(3, 4));
+    assert!(board.are_factions_connected_by_land_or_port(4, 3));
+
+    // 片方が内陸のみ
+    assert!(!board.are_factions_connected_by_land_or_port(3, 5));
+    // 片方が孤立沿岸（発進港なし）
+    assert!(!board.are_factions_connected_by_land_or_port(3, 6));
+    assert!(!board.are_factions_connected_by_land_or_port(4, 6));
+
+    // 別海域同士
+    assert!(!board.are_factions_connected_by_land_or_port(3, 7));
+    // 同じ内陸湖同士
+    assert!(board.are_factions_connected_by_land_or_port(7, 8));
+}
+
+#[test]
 fn painter_scan_helpers_match_between_serial_and_parallel_sizes() {
     for size in [100usize, 500usize] {
         let mut terrain = vec![1u8; size * size];

@@ -1626,6 +1626,24 @@ impl AppState {
                             continue;
                         }
                     };
+                    if let Some((suz, prot)) = formed_spec {
+                        if !sim_state.protectorates.contains(&(suz, prot)) {
+                            if let Err(reason) =
+                                crate::db::ceasefire_terms::check_protectorate_connectivity_on_board(
+                                    &tmp_board, suz, prot,
+                                )
+                            {
+                                plans_out.push(
+                                    crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                        sender,
+                                        recipient,
+                                        reason,
+                                    },
+                                );
+                                continue;
+                            }
+                        }
+                    }
 
                     // 1.5. ポイント移譲条件を産出加算後の予測残高で検査（発効順）
                     if let Some((pt_from, pt_to, pt_amt)) = point_transfer_spec {

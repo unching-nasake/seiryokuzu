@@ -123,6 +123,7 @@ pub async fn change_protectorate(
 
 /// 宗主国と保護国候補が保護関係を締結できるか全制約を検証する
 async fn check_protectorate_eligibility(
+    state: &AppState,
     tx: &mut sqlx::SqliteConnection,
     season: i64,
     suzerain: i64,
@@ -314,6 +315,19 @@ async fn check_protectorate_eligibility(
         ));
     }
 
+    // 領土が隣接しているか、同じ海域で発進港を通して繋がっていること
+    let conn_res = {
+        let board = state.board.read();
+        crate::db::ceasefire_terms::check_protectorate_connectivity_on_board(
+            &board,
+            suzerain,
+            protectorate,
+        )
+    };
+    if let Err(msg) = conn_res {
+        return Err(api_err(StatusCode::CONFLICT, msg));
+    }
+
     Ok(())
 }
 
@@ -409,6 +423,7 @@ async fn change(
                 }
             };
             check_protectorate_eligibility(
+                state,
                 &mut tx,
                 season,
                 suzerain,
@@ -564,6 +579,7 @@ async fn change(
                 format!("「{sender_name}」からの保護国提案を却下した")
             } else {
                 check_protectorate_eligibility(
+                    state,
                     &mut tx,
                     season,
                     suzerain,
