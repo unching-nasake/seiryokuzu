@@ -171,3 +171,15 @@ pub async fn load_game_title(pool: &SqlitePool) -> Result<String, String> {
     crate::state::normalize_and_validate_game_title(&raw)
         .map_err(|e| format!("ゲームタイトルの値が不正です ({:?}): {}", raw, e))
 }
+
+/// 勢力ポイント単位を SQLite の game_settings から厳格に読み込む（未設定時のみデフォルト値）
+pub async fn load_point_unit(pool: &SqlitePool) -> Result<String, String> {
+    let Some(raw) = load_setting_strict(pool, "point_unit")
+        .await
+        .map_err(|e| format!("ポイント単位の読み込みに失敗しました: {}", e))?
+    else {
+        return Ok(crate::state::DEFAULT_POINT_UNIT.to_string());
+    };
+    crate::state::normalize_and_validate_point_unit(&raw)
+        .map_err(|e| format!("ポイント単位の値が不正です ({:?}): {}", raw, e))
+}

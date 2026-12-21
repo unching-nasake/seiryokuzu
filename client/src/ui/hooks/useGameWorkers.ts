@@ -168,6 +168,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     setFactionSpawnCell,
     setFactionCreateDraft,
     seasonMaxLayers,
+    seasonMaxDevelopment,
     seasonAssimilationRequiredTicks,
     closeActiveBrowserNotifs,
     clearSelfAcceptCeasefireEntries,
@@ -489,6 +490,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
           boardWidth: nextWidth,
           boardHeight: nextHeight,
           rawCellsBuffer: buffers.rawCellsBuffer,
+          devCellsBuffer: buffers.devCellsBuffer,
           ctrlBuffer: buffers.ctrlBuffer,
           skipInitialLabels: true,
         });
@@ -512,8 +514,10 @@ export function useGameWorkers(params: UseGameWorkersParams) {
         sabEnabled: buffers.sabEnabled,
         rawCellsBuffer: buffers.sabEnabled ? buffers.rawCellsBuffer : undefined,
         gpuTexBuffer: buffers.sabEnabled ? buffers.gpuTexBuffer : undefined,
+        devCellsBuffer: buffers.sabEnabled ? buffers.devCellsBuffer : undefined,
         ctrlBuffer: buffers.ctrlBuffer,
         snapshotUrl: '/api/board/snapshot',
+        devSnapshotUrl: '/api/board/development',
         bufferGen,
       });
       notifyMinimapListeners();
@@ -966,6 +970,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
           boardWidth: DEFAULT_BOARD_SIZE,
           boardHeight: DEFAULT_BOARD_SIZE,
           rawCellsBuffer: buffers.rawCellsBuffer,
+          devCellsBuffer: buffers.devCellsBuffer,
           ctrlBuffer: buffers.ctrlBuffer,
           skipInitialLabels: true,
         });
@@ -1063,8 +1068,10 @@ export function useGameWorkers(params: UseGameWorkersParams) {
         sabEnabled: buffers.sabEnabled,
         rawCellsBuffer: buffers.sabEnabled ? buffers.rawCellsBuffer : undefined,
         gpuTexBuffer: buffers.sabEnabled ? buffers.gpuTexBuffer : undefined,
+        devCellsBuffer: buffers.sabEnabled ? buffers.devCellsBuffer : undefined,
         ctrlBuffer: buffers.ctrlBuffer,
         snapshotUrl: '/api/board/snapshot',
+        devSnapshotUrl: '/api/board/development',
         wsUrl: buildWsUrl(),
         bufferGen: initBufferGen,
         wsGen: wsGenRef.current,
@@ -1158,6 +1165,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     autoPaintSelectedRectIndex,
     highlightedLogArea,
     seasonMaxLayers,
+    seasonMaxDevelopment,
     seasonAssimilationRequiredTicks,
     clearScheduledLabelRecompute,
     clearLabelFailRetry,

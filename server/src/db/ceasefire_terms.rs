@@ -8,13 +8,22 @@ use std::collections::{HashMap, HashSet};
 /// 1停戦案に含められる保護国解除条件の上限件数
 pub const MAX_CEASEFIRE_RELEASE_TERMS: usize = 20;
 
-/// 停戦条件 JSON の内容に対する安定した版トークンを返す（条件なしなら空文字）
+/// 停戦条件 JSON の内容に対する安定した版トークンを返す（明示的に条件なしなら空文字）
 pub fn terms_version_token(terms_json: &str) -> String {
-    let parsed = parse_terms_json(terms_json);
-    if parsed.is_empty() {
+    let trimmed = terms_json.trim();
+    if trimmed.is_empty() || trimmed == "[]" {
         return String::new();
     }
-    let canonical = serde_json::to_string(&parsed).unwrap_or_else(|_| terms_json.to_string());
+    let canonical = match parse_terms_json_strict(trimmed) {
+        Ok(parsed) => {
+            if parsed.is_empty() {
+                return String::new();
+            }
+            serde_json::to_string(&parsed).unwrap_or_else(|_| trimmed.to_string())
+        }
+        // 未対応タグや壊れた非空 JSON でも空トークンにして「条件なし」と混同させない
+        Err(_) => trimmed.to_string(),
+    };
     // FNV-1a 64-bit でプロセスや再起動をまたいでも同じ内容なら同じトークンを返す
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in canonical.as_bytes() {
@@ -41,6 +50,11 @@ pub enum CeasefireTermInput {
         suzerain_faction_id: i64,
         protectorate_faction_id: i64,
     },
+    PointTransfer {
+        from_faction_id: i64,
+        to_faction_id: i64,
+        amount: i64,
+    },
 }
 
 /// DB (`terms_json`) に永続化する停戦条件
@@ -65,6 +79,11 @@ pub enum CeasefireTerm {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         protectorate_name: Option<String>,
     },
+    PointTransfer {
+        from_faction_id: i64,
+        to_faction_id: i64,
+        amount: i64,
+    },
 }
 
 /// `GET /api/diplomacy` 用の軽量サマリ（`spans` を除外）
@@ -87,6 +106,11 @@ pub enum CeasefireTermSummary {
         protectorate_faction_id: i64,
         #[serde(skip_serializing_if = "Option::is_none")]
         protectorate_name: Option<String>,
+    },
+    PointTransfer {
+        from_faction_id: i64,
+        to_faction_id: i64,
+        amount: i64,
     },
 }
 
@@ -128,6 +152,14 @@ pub enum CeasefireTermDetail {
         fulfillable: bool,
         block_reason: Option<String>,
     },
+    PointTransfer {
+        from_faction_id: i64,
+        to_faction_id: i64,
+        amount: i64,
+        current_points: i64,
+        fulfillable: bool,
+        block_reason: Option<String>,
+    },
 }
 
 /// Tick 確定時に実際に適用された領土割譲ログ用情報
@@ -148,6 +180,14 @@ pub struct AppliedCeasefireRelease {
     pub protectorate_name: String,
 }
 
+/// Tick 確定時に適用する勢力ポイント移譲（賠償・支払）
+#[derive(Debug, Clone)]
+pub struct AppliedCeasefirePointTransfer {
+    pub from_faction_id: i64,
+    pub to_faction_id: i64,
+    pub amount: i64,
+}
+
 /// Tick パイプラインが事前計算し、`ceasefires::advance_at_tick_with_plans` へ渡す実行計画
 #[derive(Debug, Clone)]
 pub enum PlannedConditionalCeasefire {
@@ -157,6 +197,7 @@ pub enum PlannedConditionalCeasefire {
         cessions: Vec<AppliedCeasefireCession>,
         releases: Vec<AppliedCeasefireRelease>,
         formed_protectorate: Option<(i64, i64)>,
+        point_transfer: Option<AppliedCeasefirePointTransfer>,
     },
     Failed {
         sender: i64,
@@ -185,15 +226,24 @@ pub struct ValidatedTermInputs {
     pub cessions: Vec<(i64, i64, Vec<[u16; 3]>)>,
     pub protectorate: Option<(i64, i64)>,
     pub releases: Vec<(i64, i64)>,
+    pub point_transfer: Option<(i64, i64, i64)>,
+}
+
+/// `terms_json` を厳格にデコードする。
+/// 空文字または `"[]"` のみ「明示的に条件なし」とし、未知タグや壊れた非空 JSON は `Err` を返す。
+pub fn parse_terms_json_strict(raw: &str) -> Result<Vec<CeasefireTerm>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "[]" {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str::<Vec<CeasefireTerm>>(trimmed)
+        .map_err(|e| format!("停戦条件の解析に失敗しました（未対応の条件または不正なデータ）: {e}"))
 }
 
 /// `terms_json` を安全にデコードする（空文字や不正 JSON は空配列として扱う）
+#[cfg(test)]
 pub fn parse_terms_json(raw: &str) -> Vec<CeasefireTerm> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed == "[]" {
-        return Vec::new();
-    }
-    serde_json::from_str::<Vec<CeasefireTerm>>(trimmed).unwrap_or_default()
+    parse_terms_json_strict(raw).unwrap_or_default()
 }
 
 /// 条件一覧を JSON 文字列へシリアライズする
@@ -239,12 +289,31 @@ pub fn summarize_terms(terms: &[CeasefireTerm]) -> Vec<CeasefireTermSummary> {
                 protectorate_faction_id: *protectorate_faction_id,
                 protectorate_name: protectorate_name.clone(),
             },
+            CeasefireTerm::PointTransfer {
+                from_faction_id,
+                to_faction_id,
+                amount,
+            } => CeasefireTermSummary::PointTransfer {
+                from_faction_id: *from_faction_id,
+                to_faction_id: *to_faction_id,
+                amount: *amount,
+            },
         })
         .collect()
 }
 
 /// 条件一覧を簡潔な日本語要約へ整形する（通知本文・WSイベント用）
+#[cfg(test)]
 pub fn format_terms_brief(terms: &[CeasefireTerm], names: &HashMap<i64, String>) -> String {
+    format_terms_brief_with_unit(terms, names, crate::state::DEFAULT_POINT_UNIT)
+}
+
+/// 指定したポイント単位で条件一覧を簡潔な日本語要約へ整形する
+pub fn format_terms_brief_with_unit(
+    terms: &[CeasefireTerm],
+    names: &HashMap<i64, String>,
+    point_unit: &str,
+) -> String {
     let fname = |fid: i64| -> String {
         names
             .get(&fid)
@@ -289,6 +358,17 @@ pub fn format_terms_brief(terms: &[CeasefireTerm], names: &HashMap<i64, String>)
                     .unwrap_or_else(|| fname(*protectorate_faction_id));
                 parts.push(format!("{}の保護解除", pname));
             }
+            CeasefireTerm::PointTransfer {
+                from_faction_id,
+                to_faction_id,
+                amount,
+            } => {
+                parts.push(format!(
+                    "{}→{} {amount}{point_unit}",
+                    fname(*from_faction_id),
+                    fname(*to_faction_id)
+                ));
+            }
         }
     }
     parts.join("・")
@@ -310,6 +390,7 @@ pub fn validate_terms_structure(
     let mut protectorate: Option<(i64, i64)> = None;
     let mut releases: Vec<(i64, i64)> = Vec::new();
     let mut release_set: HashSet<(i64, i64)> = HashSet::new();
+    let mut point_transfer: Option<(i64, i64, i64)> = None;
     let mut total_spans: usize = 0;
 
     for input in inputs {
@@ -371,6 +452,22 @@ pub fn validate_terms_structure(
                 }
                 releases.push((*suzerain_faction_id, *protectorate_faction_id));
             }
+            CeasefireTermInput::PointTransfer {
+                from_faction_id,
+                to_faction_id,
+                amount,
+            } => {
+                if !is_party_pair(*from_faction_id, *to_faction_id) {
+                    return Err("ポイント移譲条件は交戦当事国同士でのみ指定できます".into());
+                }
+                if *amount <= 0 {
+                    return Err("ポイント移譲額は1以上で指定してください".into());
+                }
+                if point_transfer.is_some() {
+                    return Err("ポイント移譲条件は1停戦案につき1件まで指定できます".into());
+                }
+                point_transfer = Some((*from_faction_id, *to_faction_id, *amount));
+            }
         }
     }
 
@@ -378,6 +475,7 @@ pub fn validate_terms_structure(
         cessions,
         protectorate,
         releases,
+        point_transfer,
     })
 }
 
@@ -657,7 +755,7 @@ pub async fn validate_protectorate_terms_for_schedule(
             } => {
                 prot_pair = Some((*suzerain_faction_id, *protectorate_faction_id));
             }
-            CeasefireTerm::Cession { .. } => {}
+            CeasefireTerm::Cession { .. } | CeasefireTerm::PointTransfer { .. } => {}
         }
     }
     if !release_list.is_empty() {

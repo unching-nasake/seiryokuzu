@@ -252,7 +252,7 @@ impl ActivePaintBatch {
                     log.defender_recipients,
                 );
             }
-            ActionKind::Recolor => {}
+            ActionKind::Recolor | ActionKind::Develop => {}
         }
         self.last_updated_at = tokio::time::Instant::now();
     }

@@ -26,13 +26,14 @@ out vec4 fragColor;
 uniform usampler2D u_boardTex;    // boardWidth x boardHeight RGBA8UI (R: colorId, G: layers|state4<<4, BA: factionId / 0xFFFF=海)
 uniform usampler2D u_factionTex;  // 256x256 RGBA8UI (R: relation 0=他/1=自/2=戦争/3=同盟/4=停戦, G: 勢力色, B: 同盟色, A: 加盟フラグ)
 uniform sampler2D u_paletteTex;   // 256x1 RGBA8 パレット
+uniform usampler2D u_devTex;      // boardWidth x boardHeight R8UI (開発度 0..255。タイムラプス単体版は1x1ダミー0)
 
 uniform vec2 u_resolution;        // キャンバス解像度 (CSS px)
 uniform vec2 u_drawingBufferSize; // 描画バックバッファ解像度 (物理 px)
 uniform vec2 u_camOffset;         // カメラ中心の盤面座標 (0..boardSize)
 uniform float u_zoom;             // 1盤面セルあたりの画面ピクセル数
 uniform float u_time;             // 経過秒数（点滅アニメーション用）
-uniform int u_overlayMode;        // 0:通常, 1:勢力カラー, 2:層数ヒートマップ, 3:中核/同化/旧中核, 4:同盟, 5:外交, 6:保護国
+uniform int u_overlayMode;        // 0:通常, 1:勢力カラー, 2:層数ヒートマップ, 3:中核/同化/旧中核, 4:同盟, 5:外交, 6:保護国, 7:開発度ヒートマップ
 uniform int u_showCoreMarker;     // 1: 中核マスの右上印を表示, 0: 非表示
 uniform int u_showGrid;           // 1: ズーム時に陸マスグリッド線を表示, 0: 非表示
 uniform ivec2 u_hoverCell;        // ホバー中セル座標（範囲外は -1,-1）
@@ -41,6 +42,7 @@ uniform uint u_highlightFaction;  // 点滅ハイライト中の勢力ID（0は�
 uniform vec3 u_hoverAccent;       // ホバー・選択マスの強調アクセント色
 uniform ivec2 u_boardSize;        // 盤面サイズ (width, height)
 uniform int u_maxLayers;          // 重ね塗り最大層数
+uniform int u_maxDevelopment;     // マス開発度の最大値
 uniform int u_assimilationReq;    // 自然中核化に必要なTick数
 
 const vec3 SEA_COLOR = vec3(0.0706, 0.1373, 0.2196);       // #122338
@@ -80,6 +82,31 @@ vec3 layerHeatmap(uint layers) {
     return mix(vec3(0.96, 0.84, 0.20), vec3(0.96, 0.40, 0.12), (t - 0.33) / 0.33);
   } else {
     return mix(vec3(0.96, 0.40, 0.12), vec3(0.90, 0.08, 0.36), (t - 0.66) / 0.34);
+  }
+}
+
+uint sampleDev(ivec2 p) {
+  ivec2 sz = textureSize(u_devTex, 0);
+  if (sz.x <= 1 && sz.y <= 1) {
+    return 0u;
+  }
+  if (p.x < 0 || p.y < 0 || p.x >= sz.x || p.y >= sz.y) {
+    return 0u;
+  }
+  return texelFetch(u_devTex, p, 0).r;
+}
+
+vec3 devHeatmap(uint dev) {
+  if (dev == 0u) {
+    return vec3(0.16, 0.24, 0.34);
+  }
+  float t = clamp(float(dev) / max(1.0, float(u_maxDevelopment)), 0.0, 1.0);
+  if (t < 0.33) {
+    return mix(vec3(0.14, 0.56, 0.72), vec3(0.22, 0.78, 0.46), t / 0.33);
+  } else if (t < 0.66) {
+    return mix(vec3(0.22, 0.78, 0.46), vec3(0.98, 0.80, 0.18), (t - 0.33) / 0.33);
+  } else {
+    return mix(vec3(0.98, 0.80, 0.18), vec3(0.98, 0.32, 0.16), (t - 0.66) / 0.34);
   }
 }
 
@@ -170,6 +197,8 @@ void main() {
         } else {
           color = samplePalette(factionColorId) * 0.34 + vec3(0.06);
         }
+      } else if (u_overlayMode == 7) {
+        color = devHeatmap(sampleDev(cellCoord));
       } else {
         if (relation == 1u) {
           color = vec3(0.16, 0.78, 0.52);
@@ -205,8 +234,8 @@ void main() {
       bool isBorderCell = (fLeft != fid) || (fRight != fid) || (fUp != fid) || (fDown != fid);
       float warPulse = relation == 2u ? (0.5 + 0.5 * sin(u_time * 6.0)) : 0.0;
 
-      // 重ね塗り・同盟・保護国モードでは色分けを見やすく保つためセル内部の戦争点滅を行わない
-      if (relation == 2u && u_overlayMode != 2 && u_overlayMode != 4 && u_overlayMode != 6) {
+      // 重ね塗り・同盟・保護国・開発度モードでは色分けを見やすく保つためセル内部の戦争点滅を行わない
+      if (relation == 2u && u_overlayMode != 2 && u_overlayMode != 4 && u_overlayMode != 6 && u_overlayMode != 7) {
         float redness = clamp(color.r - max(color.g, color.b), 0.0, 1.0);
         float redAdaptive = max(u_overlayMode == 5 ? 1.0 : 0.0, smoothstep(0.25, 0.65, redness));
         vec3 warDark = vec3(0.36, 0.02, 0.06);
@@ -228,8 +257,8 @@ void main() {
         (fUp    != fid && sub.y < edgeThickness) ||
         (fDown  != fid && sub.y > 1.0 - edgeThickness);
 
-      // 重ね塗りモードでは国境線のすぐ内側に勢力カラーの細帯を描画し、所属勢力を識別可能にする
-      if (u_overlayMode == 2 && isBorderCell && !onBorderEdge && borderZoomFade > 0.001) {
+      // 重ね塗り・開発度モードでは国境線のすぐ内側に勢力カラーの細帯を描画し、所属勢力を識別可能にする
+      if ((u_overlayMode == 2 || u_overlayMode == 7) && isBorderCell && !onBorderEdge && borderZoomFade > 0.001) {
         float innerBandEnd = min(0.46, edgeThickness + clamp(1.7 / max(u_zoom, 0.5), 0.08, 0.18));
         bool onInnerFactionBand =
           (fLeft  != fid && sub.x < innerBandEnd) ||
@@ -242,7 +271,7 @@ void main() {
         }
       }
 
-      if (u_overlayMode == 2 && relation == 2u) {
+      if ((u_overlayMode == 2 || u_overlayMode == 7) && relation == 2u) {
         if (isBorderCell) {
           vec3 warBorderCol = mix(vec3(0.75, 0.08, 0.12), vec3(1.0, 0.52, 0.42), warPulse);
           // 高ズームの辺強調と低ズーム俯瞰時の境界セル補完を最大値で滑らかに合成

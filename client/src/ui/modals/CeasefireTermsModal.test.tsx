@@ -105,6 +105,8 @@ describe('CeasefireTermsModal', () => {
       requestCession: null,
       protectorateChoice: 'none',
       releaseKeys: [],
+      pointTransferChoice: 'none',
+      pointTransferAmount: '',
       effectiveInTicks: 30,
     });
     expect(emptyText).toContain('無条件で停戦を提案');
@@ -119,6 +121,8 @@ describe('CeasefireTermsModal', () => {
       requestCession: null,
       protectorateChoice: 'demand_target',
       releaseKeys: ['2:3'],
+      pointTransferChoice: 'none',
+      pointTransferAmount: '',
       effectiveInTicks: 30,
     });
     expect(withReleaseText).toContain('条件付き停戦を提案');
@@ -132,6 +136,8 @@ describe('CeasefireTermsModal', () => {
       requestCession: null,
       protectorateChoice: 'none',
       releaseKeys: [],
+      pointTransferChoice: 'demand',
+      pointTransferAmount: '100',
       effectiveInTicks: 30,
     });
     expect(counterText).toContain('逆提案を送信');
@@ -171,6 +177,8 @@ describe('CeasefireTermsModal', () => {
         requestCession: null,
         protectorateChoice: 'none',
         releaseKeys: ['2:3', '2:4'], // 2:4 は既に解除済み
+        pointTransferChoice: 'none',
+        pointTransferAmount: '',
         effectiveInTicks: 30,
       };
       const onUpdateDraft = vi.fn((updater: (prev: CeasefireTermsModalDraft) => CeasefireTermsModalDraft) => {

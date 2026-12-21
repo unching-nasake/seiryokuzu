@@ -1691,6 +1691,7 @@ async fn notifications_api_lifecycle_auth_validation_and_ws_sync() {
                 accept: false,
                 expected_proposal_id: None,
                 expected_terms_version: None,
+                terms_display_version: None,
             }),
         )
         .await

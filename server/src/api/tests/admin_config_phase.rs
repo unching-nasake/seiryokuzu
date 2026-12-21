@@ -3109,3 +3109,136 @@ async fn admin_update_all_config_protects_timelapse_retention_against_stale_full
         .unwrap();
     assert_eq!(archive_count, 4);
 }
+
+#[tokio::test]
+async fn admin_update_point_unit_and_max_development_and_grant_cd_clamps() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(17);
+    let mut board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
+    let idx = board.idx(10, 10);
+    board.cells[idx].faction_id = 1;
+    board.cells[idx].color_id = 1;
+    board.cells[idx].layers = 1;
+    board.cells[idx].set_core(true);
+    board.set_development_in_place(10, 10, 40);
+    {
+        let mut tx = crate::db::begin_immediate(&pool).await.unwrap();
+        crate::db::persist_board_in_tx(&mut tx, 1, &params, &board)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("INSERT INTO admin_sessions (token, admin_id, created_at, expires_at_unix) VALUES (?, 'admin', ?, ?)")
+        .bind(crate::auth::hash_session_token("pt_unit_tok"))
+        .bind(&now)
+        .bind(Utc::now().timestamp() + 3600)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, points_per_tick, ap_grant_cooldown_ticks, ever_had_territory, created_at) VALUES (1, 1, 'F1', 1, 1, 1, 1, 123, 8, 1, ?)")
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let mut admin_headers = HeaderMap::new();
+    admin_headers.insert("x-admin-token", HeaderValue::from_static("pt_unit_tok"));
+    let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+    let mut rx = state.broadcast_tx.subscribe();
+    let mut diff_rx = state.broadcast_diff_tx.subscribe();
+
+    // 1) point_unit 更新・バリデーション・競合確認
+    let bad = admin_update_point_unit(
+        ConnectInfo(addr),
+        State(state.clone()),
+        admin_headers.clone(),
+        Json(AdminUpdatePointUnitPayload {
+            point_unit: "   ".into(),
+            expected_point_unit: Some("💰️".into()),
+        }),
+    )
+    .await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+    let ok = admin_update_point_unit(
+        ConnectInfo(addr),
+        State(state.clone()),
+        admin_headers.clone(),
+        Json(AdminUpdatePointUnitPayload {
+            point_unit: "G".into(),
+            expected_point_unit: Some("💰️".into()),
+        }),
+    )
+    .await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert_eq!(state.current_point_unit(), "G");
+    let conflict = admin_update_point_unit(
+        ConnectInfo(addr),
+        State(state.clone()),
+        admin_headers.clone(),
+        Json(AdminUpdatePointUnitPayload {
+            point_unit: "PT".into(),
+            expected_point_unit: Some("💰️".into()),
+        }),
+    )
+    .await;
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+
+    let mut saw_unit_ev = false;
+    while let Ok(frame) = rx.try_recv() {
+        if frame.first() == Some(&crate::protocol::OP_SERVER_EVENT_JSON) {
+            let ev: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+            if ev["type"] == "point_unit_updated" {
+                assert_eq!(ev["point_unit"], "G");
+                saw_unit_ev = true;
+            }
+        }
+    }
+    assert!(saw_unit_ev);
+
+    // season_status / admin_me に反映される
+    let me_resp = admin_me(ConnectInfo(addr), State(state.clone()), admin_headers.clone()).await;
+    let me_json: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(me_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(me_json["point_unit"], "G");
+
+    // 2) max_development と point_ap_grant_cooldown_ticks の引き下げが盤面・DB・産出量・CDへ即時反映される
+    let mut next_rules = state.current_game_rules();
+    next_rules.max_development = 15;
+    next_rules.point_ap_grant_cooldown_ticks = 3;
+    let rules_resp = admin_update_rules_config(
+        ConnectInfo(addr),
+        State(state.clone()),
+        admin_headers,
+        Json(next_rules),
+    )
+    .await;
+    assert_eq!(rules_resp.status(), StatusCode::OK);
+    assert_eq!(state.board.read().development_at(10, 10), 15);
+
+    let (ppt, cd): (i64, i64) =
+        sqlx::query_as("SELECT points_per_tick, ap_grant_cooldown_ticks FROM factions WHERE id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(ppt, 48, "中核1マス開発度15 -> (1+15)*3 = 48");
+    assert_eq!(cd, 3);
+
+    let (restored, _) = crate::db::load_existing_board_only(&state.pool, 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.development_at(10, 10), 15);
+
+    let mut saw_dev_clamp = false;
+    while let Ok(frame) = diff_rx.try_recv() {
+        if frame.first() == Some(&crate::protocol::OP_SERVER_DEV_DIFF) {
+            assert_eq!(frame[17], 15);
+            saw_dev_clamp = true;
+        }
+    }
+    assert!(saw_dev_clamp, "max_development クランプ時に OP_SERVER_DEV_DIFF が配信されること");
+}

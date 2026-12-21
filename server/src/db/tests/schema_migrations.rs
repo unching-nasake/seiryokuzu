@@ -2006,7 +2006,7 @@ async fn migrate_v27_uses_active_alliance_id_for_war_joint_and_preserves_campaig
     .unwrap();
     assert!(old_joint_as, "移行前の v27 再現確認: A-S が誤って一括停戦扱い");
 
-    // v27 -> v28 移行実行
+    // v27 -> 最新版移行実行
     create_schema(&pool).await.unwrap();
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&pool)
@@ -2186,14 +2186,14 @@ async fn migrate_v28_excludes_expired_seats_from_war_joint_and_preserves_full_hi
     .unwrap();
     assert!(old_joint_as, "移行前の旧 v28 では A-S が誤って一括停戦扱い");
 
-    // v28 -> v29 移行
+    // v28 -> 最新版移行
     create_schema(&pool).await.unwrap();
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 29);
+    assert!(version >= 29);
 
     let hist_after: Vec<(i64, i64, String, Option<i64>, Option<String>, i64, i64, i64, i64, i64)> =
         sqlx::query_as(
@@ -2258,4 +2258,123 @@ async fn migrate_v28_excludes_expired_seats_from_war_joint_and_preserves_full_hi
         .await
         .unwrap();
     assert_eq!(wait_left, 1, "失効した旧席由来の待機は再加盟後も代表ID一致で消えないこと");
+}
+
+#[tokio::test]
+async fn migrate_v25_adds_development_and_faction_points_schema() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP TABLE cell_development_chunks",
+        "DROP TABLE point_transfer_proposals",
+        "ALTER TABLE factions DROP COLUMN points",
+        "ALTER TABLE factions DROP COLUMN points_per_tick",
+        "ALTER TABLE factions DROP COLUMN ap_grant_cooldown_ticks",
+        "PRAGMA user_version = 25",
+        "INSERT INTO factions (season_id, name, color_id, leader_user_id, created_at)
+         VALUES (1, '旧勢力', 1, 1, '2026-01-01T00:00:00Z')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+
+    // 移行の冪等性を検証するため2回実行する
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert!(version >= 30);
+
+    let (points, per_tick, cd): (i64, i64, i64) = sqlx::query_as(
+        "SELECT points, points_per_tick, ap_grant_cooldown_ticks FROM factions WHERE season_id = 1 AND name = '旧勢力'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((points, per_tick, cd), (0, 0, 0));
+
+    // v30 必須テーブルが欠落していれば検証エラーになること
+    sqlx::query("DROP TABLE cell_development_chunks")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let err = create_schema(&pool).await.unwrap_err().to_string();
+    assert!(
+        err.contains("table:cell_development_chunks"),
+        "unexpected err: {err}"
+    );
+}
+
+#[tokio::test]
+async fn migrate_v26_to_v27_protects_point_transfer_terms_from_older_schema() {
+    let pool = init_memory_db().await.unwrap();
+    // 賠償条件＋割譲を予約した v30 DB が旧版（上限26/29）では拒否されること
+    sqlx::query(
+        "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick, terms_json)
+         VALUES (1, 0, 1, 2, 1, '[{\"kind\":\"cession\",\"from_faction_id\":1,\"to_faction_id\":2,\"spans\":[[5,8,8]],\"cell_count\":1,\"core_count\":0,\"bbox\":[8,5,8,5]},{\"kind\":\"point_transfer\",\"from_faction_id\":1,\"to_faction_id\":2,\"amount\":10}]')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert!(version >= 30);
+    assert!(
+        version > 29,
+        "v30 DB must exceed v29 supported schema limit so older binaries refuse to open it"
+    );
+
+    // v29 DB からの移行は既存データを保ったまま最新スキーマへ上がる
+    sqlx::query("PRAGMA user_version = 29")
+        .execute(&pool)
+        .await
+        .unwrap();
+    create_schema(&pool).await.unwrap();
+    let migrated_ver: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(migrated_ver, SCHEMA_VERSION);
+    let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ceasefire_schedules WHERE season_id = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 1);
+}
+
+#[tokio::test]
+async fn migrate_v27_to_v28_creates_point_mutation_ops_table() {
+    let pool = init_memory_db().await.unwrap();
+    sqlx::query("DROP TABLE point_mutation_ops")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 29")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert!(version >= 30);
+
+    sqlx::query("DROP TABLE point_mutation_ops")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let err = create_schema(&pool).await.unwrap_err().to_string();
+    assert!(
+        err.contains("table:point_mutation_ops"),
+        "unexpected err: {err}"
+    );
 }

@@ -9,6 +9,7 @@ export interface CeasefirePreviewBarProps {
   isPhaseLocked: boolean;
   factionMap: ReadonlyMap<number, FactionSummary>;
   busy: boolean;
+  pointUnit?: string;
   onFocusRange: () => void;
   onAccept: () => void;
   onCounter: () => void;
@@ -26,6 +27,7 @@ export function CeasefirePreviewBar({
   isPhaseLocked,
   factionMap,
   busy,
+  pointUnit,
   onFocusRange,
   onAccept,
   onCounter,
@@ -81,6 +83,7 @@ export function CeasefirePreviewBar({
             terms={detail.terms}
             viewerFactionId={myFactionId}
             factionMap={factionMap}
+            pointUnit={pointUnit}
             compact
           />
           {cessionCount === 2 && (

@@ -1,6 +1,13 @@
 import { SaveNotice, useFieldError } from './SaveNotice';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { MAX_LAYERS_LIMIT } from '../../shared/protocol';
+import {
+  DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
+  DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP,
+  DEFAULT_POINT_AP_GRANT_MAX_AP,
+  MAX_DEVELOPMENT_LIMIT,
+  MAX_LAYERS_LIMIT,
+  MAX_POINT_UNIT_LEN,
+} from '../../shared/protocol';
 import { DEFAULT_GAME_RULES, fallbackNum, numVal, parseNumInput } from './adminConfig';
 import type { AdminRulesTabProps } from './AdminRulesTab';
 
@@ -16,7 +23,19 @@ export function AdminTerritorySettings({
   gameRules,
   setGameRules,
   onSaveRulesConfig: handleSaveRulesConfig,
-}: Pick<AdminRulesTabProps, 'busy' | 'gameRules' | 'setGameRules' | 'onSaveRulesConfig'>) {
+  pointUnitInput,
+  setPointUnitInput,
+  onSavePointUnit,
+}: Pick<
+  AdminRulesTabProps,
+  | 'busy'
+  | 'gameRules'
+  | 'setGameRules'
+  | 'onSaveRulesConfig'
+  | 'pointUnitInput'
+  | 'setPointUnitInput'
+  | 'onSavePointUnit'
+>) {
   const initialTicks = gameRules.encirclement_capture_ticks;
   const lastEncirclementCaptureTicksRef = useRef<number>(
     Number.isInteger(initialTicks) && initialTicks >= 1 && initialTicks <= 100
@@ -81,6 +100,10 @@ export function AdminTerritorySettings({
             setGameRules((prev) => ({
               ...prev,
               max_layers: DEFAULT_GAME_RULES.max_layers,
+              max_development: DEFAULT_GAME_RULES.max_development,
+              point_ap_grant_cooldown_ticks: DEFAULT_GAME_RULES.point_ap_grant_cooldown_ticks,
+              point_ap_grant_cost_per_member_ap: DEFAULT_GAME_RULES.point_ap_grant_cost_per_member_ap,
+              point_ap_grant_max_ap: DEFAULT_GAME_RULES.point_ap_grant_max_ap,
               initial_core_quota: DEFAULT_GAME_RULES.initial_core_quota,
               assimilation_required_ticks: 10,
               assimilation_max_distance: DEFAULT_GAME_RULES.assimilation_max_distance,
@@ -342,6 +365,125 @@ export function AdminTerritorySettings({
               戦争中の敵勢力に8近傍で完全包囲された中核なしクラスタが、何Tick連続で敵領土へ陥落するか設定します（海越え補給線がある沿岸は対象外・包囲攻撃ボーナスとは独立して設定可能）。無効にして保存すると、積算済みの包囲進捗が消去されます。
             </div>
           </div>
+          <div class="form-field">
+            <label>開発度上限（0〜{MAX_DEVELOPMENT_LIMIT} / 標準: {DEFAULT_GAME_RULES.max_development}）</label>
+            <input
+              {...fieldError('max_development')}
+              type="number"
+              class="input"
+              min={0}
+              max={MAX_DEVELOPMENT_LIMIT}
+              value={numVal(gameRules.max_development ?? DEFAULT_GAME_RULES.max_development!)}
+              onInput={(e) =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  max_development: parseNumInput((e.target as HTMLInputElement).value),
+                }))
+              }
+              onBlur={() =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  max_development: Math.max(
+                    0,
+                    Math.min(
+                      MAX_DEVELOPMENT_LIMIT,
+                      fallbackNum(prev.max_development ?? DEFAULT_GAME_RULES.max_development!, DEFAULT_GAME_RULES.max_development!)
+                    )
+                  ),
+                }))
+              }
+            />
+            <div class="field-hint">
+              引き下げて保存すると、上限を超える既存マスの開発度と勢力ごとの毎Tick産出量が即時クランプされます（0で開発無効）。
+            </div>
+          </div>
+          <div class="form-field">
+            <label>全メンバーAP配布クールダウン（0〜1000 Tick / 標準: {DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS}）</label>
+            <input
+              {...fieldError('point_ap_grant_cooldown_ticks')}
+              type="number"
+              class="input"
+              min={0}
+              max={1000}
+              value={numVal(gameRules.point_ap_grant_cooldown_ticks ?? DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS)}
+              onInput={(e) =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  point_ap_grant_cooldown_ticks: parseNumInput((e.target as HTMLInputElement).value),
+                }))
+              }
+              onBlur={() =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  point_ap_grant_cooldown_ticks: Math.max(
+                    0,
+                    Math.min(
+                      1000,
+                      fallbackNum(prev.point_ap_grant_cooldown_ticks ?? DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS, DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS)
+                    )
+                  ),
+                }))
+              }
+            />
+          </div>
+          <div class="form-field">
+            <label>全メンバーAP配布単価（1〜10000 pt/人・AP / 標準: {DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP}）</label>
+            <input
+              {...fieldError('point_ap_grant_cost_per_member_ap')}
+              type="number"
+              class="input"
+              min={1}
+              max={10000}
+              value={numVal(gameRules.point_ap_grant_cost_per_member_ap ?? DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP)}
+              onInput={(e) =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  point_ap_grant_cost_per_member_ap: parseNumInput((e.target as HTMLInputElement).value),
+                }))
+              }
+              onBlur={() =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  point_ap_grant_cost_per_member_ap: Math.max(
+                    1,
+                    Math.min(
+                      10000,
+                      fallbackNum(prev.point_ap_grant_cost_per_member_ap ?? DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP, DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP)
+                    )
+                  ),
+                }))
+              }
+            />
+          </div>
+          <div class="form-field">
+            <label>全メンバーAP配布上限（1〜10000 AP/回 / 標準: {DEFAULT_POINT_AP_GRANT_MAX_AP}）</label>
+            <input
+              {...fieldError('point_ap_grant_max_ap')}
+              type="number"
+              class="input"
+              min={1}
+              max={10000}
+              value={numVal(gameRules.point_ap_grant_max_ap ?? DEFAULT_POINT_AP_GRANT_MAX_AP)}
+              onInput={(e) =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  point_ap_grant_max_ap: parseNumInput((e.target as HTMLInputElement).value),
+                }))
+              }
+              onBlur={() =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  point_ap_grant_max_ap: Math.max(
+                    1,
+                    Math.min(
+                      10000,
+                      fallbackNum(prev.point_ap_grant_max_ap ?? DEFAULT_POINT_AP_GRANT_MAX_AP, DEFAULT_POINT_AP_GRANT_MAX_AP)
+                    )
+                  ),
+                }))
+              }
+            />
+          </div>
         </div>
         <button
           type="submit"
@@ -353,6 +495,28 @@ export function AdminTerritorySettings({
         </button>
         <SaveNotice target="territory" />
       </form>
+      {onSavePointUnit && setPointUnitInput && (
+        <form onSubmit={(e) => void onSavePointUnit(e)} style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid var(--border)' }}>
+          <div class="form-field" style={{ maxWidth: '320px' }}>
+            <label htmlFor="admin-point-unit">勢力ポイント単位（1〜{MAX_POINT_UNIT_LEN}文字 / 標準: 💰️）</label>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <input
+                {...fieldError('point_unit')}
+                id="admin-point-unit"
+                type="text"
+                class="input"
+                maxLength={16}
+                value={pointUnitInput ?? ''}
+                onInput={(e) => setPointUnitInput((e.target as HTMLInputElement).value)}
+              />
+              <button type="submit" class="btn btn-primary" disabled={busy}>
+                単位を保存
+              </button>
+            </div>
+          </div>
+          <SaveNotice target="point_unit" />
+        </form>
+      )}
     </section>
   );
 }

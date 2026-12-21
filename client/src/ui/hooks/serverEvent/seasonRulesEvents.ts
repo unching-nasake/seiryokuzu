@@ -233,6 +233,23 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
     return true;
   }
 
+  if (e.type === 'point_unit_updated') {
+    if (typeof e.point_unit === 'string' && e.point_unit.trim().length > 0) {
+      deps.seasonStatusGenRef.current += 1;
+      deps.updateSeasonState((prev) => ({
+        ...prev,
+        point_unit: e.point_unit,
+      }));
+    }
+    return true;
+  }
+
+  if (e.type === 'faction_points_updated') {
+    deps.setFactionRefreshSeq((n) => n + 1);
+    deps.scheduleListFactions?.();
+    return true;
+  }
+
   if (e.type === 'rules_config_updated') {
     if (
       e.game_rules ||

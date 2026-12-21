@@ -7,11 +7,13 @@ import {
 import { MAX_CESSION_SPANS } from '../../shared/cession';
 import {
   CessionDirection,
+  DEFAULT_POINT_UNIT,
   DiplomacyState,
   FactionSummary,
   PALETTE_HEX,
 } from '../../shared/protocol';
 import type {
+  CeasefirePointTransferChoice,
   CeasefireProtectorateChoice,
   CeasefireTermsModalDraft,
 } from '../hooks/useCeasefireTermsController';
@@ -25,6 +27,7 @@ export interface CeasefireTermsModalProps {
   ceasefireProposalTicks: number;
   ceasefireGraceTicks: number;
   ceasefireDurationTicks: number;
+  pointUnit?: string;
   busy: boolean;
   onUpdateDraft: (updater: (prev: CeasefireTermsModalDraft) => CeasefireTermsModalDraft) => void;
   onPickCession: (direction: CessionDirection) => void;
@@ -41,6 +44,7 @@ export function CeasefireTermsModal({
   ceasefireProposalTicks,
   ceasefireGraceTicks,
   ceasefireDurationTicks,
+  pointUnit = DEFAULT_POINT_UNIT,
   busy,
   onUpdateDraft,
   onPickCession,
@@ -109,18 +113,28 @@ export function CeasefireTermsModal({
     [diplomacy, draft.effectiveInTicks, draft.targetFactionId, myFactionId, releasedPairSet]
   );
 
+  const parsedPointAmount = Number(draft.pointTransferAmount.trim());
+  const pointAmountInvalid =
+    draft.pointTransferChoice !== 'none' &&
+    (!Number.isSafeInteger(parsedPointAmount) || parsedPointAmount <= 0);
   const totalSpans =
     (draft.offerCession?.spans.length ?? 0) + (draft.requestCession?.spans.length ?? 0);
   const termCount =
     (draft.offerCession ? 1 : 0) +
     (draft.requestCession ? 1 : 0) +
     (draft.protectorateChoice !== 'none' ? 1 : 0) +
+    (draft.pointTransferChoice !== 'none' ? 1 : 0) +
     draft.releaseKeys.length;
   const spansOver = totalSpans > MAX_CESSION_SPANS;
   const protSelectionInvalid =
     (draft.protectorateChoice === 'demand_target' && !demandProtCheck.eligible) ||
     (draft.protectorateChoice === 'offer_self' && !offerProtCheck.eligible);
-  const canSubmit = !busy && !spansOver && !protSelectionInvalid && staleReleaseKeys.length === 0;
+  const canSubmit =
+    !busy &&
+    !spansOver &&
+    !protSelectionInvalid &&
+    !pointAmountInvalid &&
+    staleReleaseKeys.length === 0;
 
   const submitLabel = isCounter
     ? '逆提案を送信'
@@ -150,6 +164,14 @@ export function CeasefireTermsModal({
 
   const setProtChoice = (choice: CeasefireProtectorateChoice) => {
     onUpdateDraft((prev) => ({ ...prev, protectorateChoice: choice }));
+  };
+
+  const setPointChoice = (choice: CeasefirePointTransferChoice) => {
+    onUpdateDraft((prev) => ({
+      ...prev,
+      pointTransferChoice: choice,
+      ...(choice === 'none' ? { pointTransferAmount: '' } : {}),
+    }));
   };
 
   return (
@@ -394,6 +416,78 @@ export function CeasefireTermsModal({
             {!offerProtCheck.eligible && offerProtCheck.reason && (
               <div class="muted-note" style={{ marginLeft: '24px', color: '#fca5a5' }}>
                 ※ {offerProtCheck.reason}
+              </div>
+            )}
+          </div>
+
+          <div class="section-title">勢力ポイント移譲（賠償・支払・1件まで）</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            <label class="ceasefire-check-row">
+              <input
+                type="radio"
+                name="cf-point-choice"
+                checked={draft.pointTransferChoice === 'none'}
+                disabled={busy}
+                onChange={() => setPointChoice('none')}
+              />
+              <span>指定なし</span>
+            </label>
+            <label class="ceasefire-check-row">
+              <input
+                type="radio"
+                name="cf-point-choice"
+                checked={draft.pointTransferChoice === 'demand'}
+                disabled={busy}
+                onChange={() => setPointChoice('demand')}
+              />
+              <span class="mini-badge badge-cf-demand">要求</span>
+              <span>
+                「{targetName}」から賠償として受け取る（相手保有:{' '}
+                {(targetFaction?.points ?? 0).toLocaleString()}
+                {pointUnit}）
+              </span>
+            </label>
+            <label class="ceasefire-check-row">
+              <input
+                type="radio"
+                name="cf-point-choice"
+                checked={draft.pointTransferChoice === 'offer'}
+                disabled={busy}
+                onChange={() => setPointChoice('offer')}
+              />
+              <span class="mini-badge badge-cf-offer">提供</span>
+              <span>
+                自勢力から支払う（自勢力保有: {(myFaction?.points ?? 0).toLocaleString()}
+                {pointUnit}）
+              </span>
+            </label>
+            {draft.pointTransferChoice !== 'none' && (
+              <div style={{ marginLeft: '24px', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                <input
+                  type="number"
+                  class="input"
+                  aria-label="ポイント移譲額"
+                  min={1}
+                  step={1}
+                  style={{ width: '130px', padding: '4px 8px', fontSize: '12.5px' }}
+                  disabled={busy}
+                  placeholder={`金額 (${pointUnit})`}
+                  value={draft.pointTransferAmount}
+                  onInput={(e) =>
+                    onUpdateDraft((prev) => ({
+                      ...prev,
+                      pointTransferAmount: (e.target as HTMLInputElement).value,
+                    }))
+                  }
+                />
+                <span class="muted-note">
+                  {pointUnit}（発効Tickの産出加算後の残高で最終判定されます）
+                </span>
+                {pointAmountInvalid && (
+                  <span class="muted-note" style={{ color: '#fca5a5' }}>
+                    1以上の整数を入力してください
+                  </span>
+                )}
               </div>
             )}
           </div>

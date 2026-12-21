@@ -10,9 +10,11 @@ import {
 import { renderFactionLabels2d } from '../shared/factionLabels';
 import { renderProtectorateLines2d, renderTimelapseWarLines2d } from '../shared/timelapseWarLines';
 import {
+  collectDevHeatmapCells,
   collectLayerHeatmapCells,
   drawLayerHeatmapValuesFromRaw,
   LAYER_HEATMAP_VALUE_MIN_ZOOM,
+  renderDevHeatmapCells,
   renderLayerHeatmapCells,
 } from '../shared/layerHeatmap';
 import { compressCellKeysToSpans } from '../shared/cession';
@@ -1715,6 +1717,22 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
         params.timelapseRawCells.boardHeight
       );
     }
+  } else if (
+    params.overlayMode === 7 &&
+    cam.zoom >= LAYER_HEATMAP_VALUE_MIN_ZOOM &&
+    !params.timelapseMode &&
+    params.buffers?.devCells
+  ) {
+    const devCells = collectDevHeatmapCells(
+      params.buffers.rawCells,
+      params.buffers.devCells,
+      params.buffers.boardWidth,
+      cam,
+      cssW,
+      cssH,
+      params.buffers.boardHeight
+    );
+    renderDevHeatmapCells(ctx, cam, cssW, cssH, devCells);
   }
 
   if (

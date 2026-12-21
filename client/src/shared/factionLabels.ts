@@ -344,10 +344,10 @@ export function fitFactionLabelFontSize(
   );
 }
 
-/** 高ズーム編集時および重ね塗り層数数字表示時の勢力名不透明度を算出する */
+/** 高ズーム編集時および重ね塗り層数・開発度数字表示時の勢力名不透明度を算出する */
 export function computeFactionLabelAlpha(zoom: number, overlayMode: number): number {
   let alpha = zoom <= 16 ? 1 : Math.max(0.42, 1 - ((zoom - 16) / 16) * 0.58);
-  if (overlayMode === 2 && zoom >= LAYER_HEATMAP_VALUE_MIN_ZOOM) {
+  if ((overlayMode === 2 || overlayMode === 7) && zoom >= LAYER_HEATMAP_VALUE_MIN_ZOOM) {
     alpha = Math.min(alpha, 0.35);
   }
   return alpha;

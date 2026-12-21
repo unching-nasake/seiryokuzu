@@ -1018,3 +1018,45 @@ async fn restore_rejects_land_cell_above_absolute_layer_limit_and_preserves_cell
     assert!(err.contains("(12, 15)"), "位置情報を含むべき: {err}");
     assert!(err.contains("100") && err.contains("101"), "上限と実値を含むべき: {err}");
 }
+
+#[tokio::test]
+async fn development_chunks_sparse_save_and_reload() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(9);
+    let mut board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
+    let idx = board.idx(12, 14);
+    board.cells[idx].faction_id = 1;
+    board.cells[idx].layers = 1;
+    board.cells[idx].set_core(true);
+    board.set_development_in_place(12, 14, 42);
+
+    let mut tx = begin_immediate(&pool).await.unwrap();
+    persist_board_in_tx(&mut tx, 20, &params, &board).await.unwrap();
+    tx.commit().await.unwrap();
+
+    // 疎保存のため非0チャンク1件のみ保存されている
+    let row_cnt: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM cell_development_chunks WHERE season_id = 20",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row_cnt, 1);
+
+    let (restored, _) = load_existing_board_only(&pool, 20).await.unwrap().unwrap();
+    assert_eq!(restored.development_at(12, 14), 42);
+    assert_eq!(restored.development_at(60, 60), 0);
+
+    // 0 クリアでチャンク行が削除される
+    let mut tx2 = begin_immediate(&pool).await.unwrap();
+    let cleared = vec![(0usize, vec![0u8; crate::board::DEV_CHUNK_BYTE_LEN])];
+    save_development_chunks_in_tx(&mut tx2, 20, &cleared).await.unwrap();
+    tx2.commit().await.unwrap();
+    let row_cnt_after: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM cell_development_chunks WHERE season_id = 20",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row_cnt_after, 0);
+}

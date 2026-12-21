@@ -176,7 +176,9 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
         buf.ctrl,
         () => ({
           factionId: buf.rawCells[off + 4] | (buf.rawCells[off + 5] << 8),
-          layers: buf.rawCells[off + 2],
+          layers: entry.isDevelop
+            ? (buf.devCells?.[y * buf.boardWidth + x] ?? 0)
+            : buf.rawCells[off + 2],
         }),
         1
       );
@@ -402,6 +404,7 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
             targetLayer: sent.batchTargetLayer,
             expectedNextLayer: sent.batchExpectedNextLayer,
             maxLayers: sent.batchMaxLayers,
+            ...(sent.mode === 3 ? { isDevelop: true } : {}),
           });
           deps.scheduleMultiSelectPlanRef.current();
           return;

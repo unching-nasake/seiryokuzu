@@ -1,0 +1,1297 @@
+use super::*;
+
+// ============================================================
+// 勢力ポイント API（全メンバー AP 配布・送金・要求）
+// ============================================================
+
+const MAX_POINTS_I64: i64 = i64::MAX;
+const DIPLOMACY_UPDATED_EVENT_JSON: &str = r#"{"type":"diplomacy_updated"}"#;
+const POINT_REQUEST_NOTICE_EVENT_JSON: &str = r#"{"type":"point_request_notice"}"#;
+const MAX_IDEMPOTENCY_KEY_LEN: usize = 128;
+
+fn extract_idempotency_key(headers: &HeaderMap) -> Result<Option<String>, Response> {
+    let Some(raw) = headers.get("x-idempotency-key") else {
+        return Ok(None);
+    };
+    let s = raw
+        .to_str()
+        .map_err(|_| api_err(StatusCode::BAD_REQUEST, "操作IDヘッダが不正です"))?
+        .trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    if s.len() > MAX_IDEMPOTENCY_KEY_LEN || s.chars().any(|c| c.is_control()) {
+        return Err(api_err(StatusCode::BAD_REQUEST, "操作IDの形式が不正です"));
+    }
+    Ok(Some(s.to_string()))
+}
+
+fn canonical_request_hash(raw: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in raw.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+async fn lookup_point_op(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    faction_id: i64,
+    op_kind: &str,
+    op_id: &str,
+    actor_uid: i64,
+    request_hash: &str,
+) -> Result<Option<Response>, Response> {
+    let row: Option<(i64, String, String)> = sqlx::query_as(
+        "SELECT actor_user_id, request_hash, response_json
+         FROM point_mutation_ops
+         WHERE season_id = ? AND faction_id = ? AND op_kind = ? AND op_id = ?",
+    )
+    .bind(season_id)
+    .bind(faction_id)
+    .bind(op_kind)
+    .bind(op_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| api_internal_err("ポイント操作履歴の照会失敗", e))?;
+    let Some((saved_actor, saved_hash, saved_response)) = row else {
+        return Ok(None);
+    };
+    if saved_actor != actor_uid || saved_hash != request_hash {
+        return Err(api_err(
+            StatusCode::CONFLICT,
+            "同一の操作IDで異なる内容が送信されました",
+        ));
+    }
+    let val: serde_json::Value = serde_json::from_str(&saved_response)
+        .unwrap_or_else(|_| serde_json::json!({ "ok": true }));
+    Ok(Some(Json(val).into_response()))
+}
+
+async fn save_point_op(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    faction_id: i64,
+    actor_uid: i64,
+    op_kind: &str,
+    op_id: &str,
+    request_hash: &str,
+    response_body: &serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    let now = crate::db::now_rfc3339();
+    let response_json = serde_json::to_string(response_body).unwrap_or_else(|_| "{}".to_string());
+    sqlx::query(
+        "INSERT INTO point_mutation_ops
+            (season_id, faction_id, actor_user_id, op_kind, op_id, request_hash, response_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(season_id)
+    .bind(faction_id)
+    .bind(actor_uid)
+    .bind(op_kind)
+    .bind(op_id)
+    .bind(request_hash)
+    .bind(response_json)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct GrantFactionApPayload {
+    pub ap_amount: i64,
+    #[serde(default)]
+    pub max_total_cost: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct PointTransferPayload {
+    pub target_faction_id: i64,
+    pub amount: i64,
+}
+
+#[derive(Deserialize)]
+pub struct PointProposalRespondPayload {
+    pub accept: bool,
+}
+
+/// 勢力ポイントを消費して所属メンバー全員へ AP を配布する（勢力主・副主限定・クールダウンあり）
+pub async fn grant_faction_ap(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(faction_id): Path<i64>,
+    Json(payload): Json<GrantFactionApPayload>,
+) -> Response {
+    let uid = match authenticate_user_with_rate_limit(&state, addr, &headers).await {
+        Ok(id) => id,
+        Err(r) => return r,
+    };
+    if let Err(r) = validate_faction_id_u16(faction_id) {
+        return r;
+    }
+    let op_id_opt = match extract_idempotency_key(&headers) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+
+    run_uncancellable_mutation(async move {
+        let action_guard = state.action_mutex.lock().await;
+        if let Err(r) = ensure_active_phase(state.current_phase(), "AP配布") {
+            return r;
+        }
+
+        let season_id = state.current_season_id();
+        let rules = state.current_game_rules();
+        let point_unit = state.current_point_unit();
+        let max_ap_grant = i64::from(rules.point_ap_grant_max_ap);
+        if payload.ap_amount < 1 || payload.ap_amount > max_ap_grant {
+            return api_err(
+                StatusCode::BAD_REQUEST,
+                format!("配布 AP は 1〜{max_ap_grant} の範囲で指定してください"),
+            );
+        }
+
+        let mut tx = match crate::db::begin_immediate(&state.pool).await {
+            Ok(t) => t,
+            Err(e) => return api_internal_err("AP配布TX開始失敗", e),
+        };
+        if let Err(response) = verify_write_session(&mut tx, &headers, uid).await {
+            return response;
+        }
+        if let Err(r) = ensure_active_phase(state.current_phase(), "AP配布") {
+            return r;
+        }
+
+        let role = match fetch_user_faction_role_ex(&mut *tx, season_id, uid).await {
+            Ok(r) => r,
+            Err(resp) => return resp,
+        };
+        if let Err(r) = verify_faction_update_actor(&headers, uid, role.faction_id) {
+            return r;
+        }
+        if role.faction_id != faction_id
+            || role.leader_user_id.is_none()
+            || (!role.is_leader && !role.is_vice_leader)
+        {
+            return api_err(StatusCode::FORBIDDEN, "AP配布権限がありません");
+        }
+        let req_hash = canonical_request_hash(&format!(
+            "grant_ap:{faction_id}:{}:{}",
+            payload.ap_amount,
+            payload.max_total_cost.map_or("none".to_string(), |v| v.to_string())
+        ));
+        if let Some(ref op_id) = op_id_opt {
+            match lookup_point_op(&mut tx, season_id, faction_id, "grant_ap", op_id, uid, &req_hash).await {
+                Ok(Some(replayed)) => return replayed,
+                Ok(None) => {}
+                Err(r) => return r,
+            }
+        }
+
+        let faction_row: Option<(String, i64, i64, i64)> = match sqlx::query_as(
+            "SELECT name, points, ap_grant_cooldown_ticks, is_extinct FROM factions WHERE id = ? AND season_id = ?",
+        )
+        .bind(faction_id)
+        .bind(season_id)
+        .fetch_optional(&mut *tx)
+        .await
+        {
+            Ok(opt) => opt,
+            Err(e) => return api_internal_err("勢力ポイント情報取得失敗", e),
+        };
+        let Some((faction_name, current_points, cooldown_ticks, is_extinct)) = faction_row else {
+            return api_err(StatusCode::NOT_FOUND, "勢力が見つかりません");
+        };
+        if is_extinct != 0 {
+            return api_err(StatusCode::CONFLICT, "滅亡した勢力ではAP配布できません");
+        }
+        if cooldown_ticks > 0 {
+            return api_err(
+                StatusCode::CONFLICT,
+                format!("AP配布はクールダウン中です（残り {cooldown_ticks} Tick）"),
+            );
+        }
+
+        let members: Vec<(i64, i64)> = match sqlx::query_as(
+            r#"
+            SELECT fm.user_id, u.ap
+            FROM faction_members fm
+            JOIN users u ON u.id = fm.user_id
+            WHERE fm.faction_id = ?
+            "#,
+        )
+        .bind(faction_id)
+        .fetch_all(&mut *tx)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(e) => return api_internal_err("勢力メンバー一覧取得失敗", e),
+        };
+        if members.is_empty() {
+            return api_err(StatusCode::BAD_REQUEST, "配布対象のメンバーが存在しません");
+        }
+
+        let member_count = members.len() as i64;
+        let cost_per_member_ap = i64::from(rules.point_ap_grant_cost_per_member_ap);
+        let total_cost_i128 =
+            i128::from(member_count) * i128::from(payload.ap_amount) * i128::from(cost_per_member_ap);
+        if total_cost_i128 <= 0 || total_cost_i128 > i128::from(MAX_POINTS_I64) {
+            return api_err(StatusCode::BAD_REQUEST, "消費ポイントが上限を超えています");
+        }
+        let total_cost = total_cost_i128 as i64;
+        if let Some(max_cost) = payload.max_total_cost {
+            if max_cost < 0 {
+                return api_err(StatusCode::BAD_REQUEST, "許容ポイント上限が不正です");
+            }
+            if total_cost > max_cost {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({
+                        "error": format!(
+                            "メンバー人数または単価が変更され、確認額を超えたためAP配布を中止しました（確認額: {max_cost}{point_unit} / 最新見積もり: {total_cost}{point_unit}）"
+                        ),
+                        "code": "point_grant_cost_increased",
+                        "estimate": {
+                            "member_count": member_count,
+                            "cost_per_member_ap": cost_per_member_ap,
+                            "total_cost": total_cost,
+                        },
+                    })),
+                )
+                    .into_response();
+            }
+        }
+        if current_points < total_cost {
+            return api_err(
+                StatusCode::CONFLICT,
+                format!(
+                    "勢力ポイントが不足しています（必要: {total_cost}{point_unit} / 保有: {current_points}{point_unit}）"
+                ),
+            );
+        }
+
+        let next_cooldown = i64::from(rules.point_ap_grant_cooldown_ticks);
+        let upd_faction = match sqlx::query(
+            r#"
+            UPDATE factions
+            SET points = points - ?, ap_grant_cooldown_ticks = ?
+            WHERE id = ? AND season_id = ? AND is_extinct = 0
+              AND points >= ? AND ap_grant_cooldown_ticks = 0
+            "#,
+        )
+        .bind(total_cost)
+        .bind(next_cooldown)
+        .bind(faction_id)
+        .bind(season_id)
+        .bind(total_cost)
+        .execute(&mut *tx)
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => return api_internal_err("勢力ポイント減算失敗", e),
+        };
+        if upd_faction.rows_affected() != 1 {
+            return api_err(StatusCode::CONFLICT, "勢力ポイントまたはクールダウン状態が変化しました");
+        }
+
+        let eff_max_ap = state.effective_ap_bounds_at(Utc::now()).0;
+        let mut ap_updates: Vec<(i64, i64)> = Vec::with_capacity(members.len());
+        let mut member_uids: Vec<i64> = Vec::with_capacity(members.len());
+        for (member_uid, cur_ap) in members {
+            member_uids.push(member_uid);
+            // 終盤ブースト終了直後などで上限超過している既存 AP は削らない
+            let next_ap = if cur_ap >= eff_max_ap {
+                cur_ap
+            } else {
+                cur_ap.saturating_add(payload.ap_amount).min(eff_max_ap)
+            };
+            if next_ap != cur_ap {
+                if let Err(e) = sqlx::query("UPDATE users SET ap = ? WHERE id = ?")
+                    .bind(next_ap)
+                    .bind(member_uid)
+                    .execute(&mut *tx)
+                    .await
+                {
+                    return api_internal_err("メンバーAP付与失敗", e);
+                }
+                ap_updates.push((member_uid, next_ap));
+            }
+        }
+
+        let log_msg = format!(
+            "勢力ポイント {total_cost}{point_unit} を消費して全メンバー（{member_count}人）へ +{} AP を配布した",
+            payload.ap_amount
+        );
+        if let Err(e) = insert_player_log(
+            &mut *tx,
+            PlayerLogInput::new(season_id, uid, &role.username, faction_id, "faction", &log_msg),
+        )
+        .await
+        {
+            return api_internal_err("AP配布ログ記録失敗", e);
+        }
+
+        let notif_msg = format!(
+            "勢力「{faction_name}」が {total_cost}{point_unit} を消費し、全メンバーへ +{} AP を配布しました（上限 {eff_max_ap}）",
+            payload.ap_amount
+        );
+        let notifs = AppState::build_bulk_user_notifications(
+            &member_uids,
+            "faction",
+            "AP配布",
+            &notif_msg,
+            None,
+            None,
+            Some(uid),
+        );
+        if let Err(e) =
+            crate::db::insert_user_notifications_in_tx(&mut tx, season_id, &notifs).await
+        {
+            return api_internal_err("AP配布通知保存失敗", e);
+        }
+
+        let response_body = serde_json::json!({
+            "ok": true,
+            "spent_points": total_cost,
+            "remaining_points": current_points - total_cost,
+            "ap_amount": payload.ap_amount,
+            "member_count": member_count,
+            "cooldown_ticks": next_cooldown,
+        });
+        if let Some(ref op_id) = op_id_opt {
+            if let Err(e) = save_point_op(
+                &mut tx,
+                season_id,
+                faction_id,
+                uid,
+                "grant_ap",
+                op_id,
+                &req_hash,
+                &response_body,
+            )
+            .await
+            {
+                return api_internal_err("AP配布操作IDの保存失敗", e);
+            }
+        }
+
+        if let Err(e) = tx.commit().await {
+            return api_internal_err("AP配布TXコミット失敗", e);
+        }
+
+        // 全員分の AP 版を単調に進め、古い /me 応答や別タブの ap_synced による巻き戻りを防ぐ
+        let ap_ver = state.next_global_ap_version();
+        state.invalidate_factions_cache();
+        for (member_uid, next_ap) in ap_updates {
+            let ev = serde_json::json!({
+                "type": "ap_synced",
+                "ap": next_ap,
+                "ap_version": ap_ver,
+            });
+            state.send_event_to_user(member_uid, encode_event_json(&ev.to_string()));
+        }
+        let pts_ev = serde_json::json!({
+            "type": "faction_points_updated",
+            "faction_id": faction_id,
+        });
+        state.broadcast_event_frame(encode_event_json(&pts_ev.to_string()));
+        state.broadcast_event_frame(encode_event_json(PUBLIC_LOG_UPDATED_EVENT_JSON));
+        drop(action_guard);
+
+        Json(response_body).into_response()
+    })
+    .await
+}
+
+/// 自勢力から他勢力へ勢力ポイントを送金する（勢力主・副主限定）
+pub async fn send_faction_points(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<PointTransferPayload>,
+) -> Response {
+    let uid = match authenticate_user_with_rate_limit(&state, addr, &headers).await {
+        Ok(id) => id,
+        Err(r) => return r,
+    };
+    if let Err(r) = validate_faction_id_u16(payload.target_faction_id) {
+        return r;
+    }
+    if payload.amount <= 0 {
+        return api_err(StatusCode::BAD_REQUEST, "送金ポイントは1以上で指定してください");
+    }
+    let op_id_opt = match extract_idempotency_key(&headers) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+
+    run_uncancellable_mutation(async move {
+        let action_guard = state.action_mutex.lock().await;
+        if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント送金") {
+            return r;
+        }
+
+        let season_id = state.current_season_id();
+        let point_unit = state.current_point_unit();
+        let mut tx = match crate::db::begin_immediate(&state.pool).await {
+            Ok(t) => t,
+            Err(e) => return api_internal_err("ポイント送金TX開始失敗", e),
+        };
+        if let Err(response) = verify_write_session(&mut tx, &headers, uid).await {
+            return response;
+        }
+        if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント送金") {
+            return r;
+        }
+
+        let role = match fetch_user_faction_role_ex(&mut *tx, season_id, uid).await {
+            Ok(r) => r,
+            Err(resp) => return resp,
+        };
+        if let Err(r) = verify_faction_update_actor(&headers, uid, role.faction_id) {
+            return r;
+        }
+        if role.faction_id <= 0
+            || role.leader_user_id.is_none()
+            || (!role.is_leader && !role.is_vice_leader)
+        {
+            return api_err(StatusCode::FORBIDDEN, "ポイント送金権限がありません");
+        }
+        let op_fid = role.faction_id;
+        if op_fid == payload.target_faction_id {
+            return api_err(StatusCode::BAD_REQUEST, "自勢力には送金できません");
+        }
+        let req_hash = canonical_request_hash(&format!(
+            "send:{op_fid}:{}:{}",
+            payload.target_faction_id, payload.amount
+        ));
+        if let Some(ref op_id) = op_id_opt {
+            match lookup_point_op(&mut tx, season_id, op_fid, "send", op_id, uid, &req_hash).await {
+                Ok(Some(replayed)) => return replayed,
+                Ok(None) => {}
+                Err(r) => return r,
+            }
+        }
+
+        let sender_row: Option<(String, i64, i64)> = match sqlx::query_as(
+            "SELECT name, points, is_extinct FROM factions WHERE id = ? AND season_id = ?",
+        )
+        .bind(op_fid)
+        .bind(season_id)
+        .fetch_optional(&mut *tx)
+        .await
+        {
+            Ok(opt) => opt,
+            Err(e) => return api_internal_err("送金元勢力取得失敗", e),
+        };
+        let Some((from_name, current_points, from_extinct)) = sender_row else {
+            return api_err(StatusCode::NOT_FOUND, "自勢力が見つかりません");
+        };
+        if from_extinct != 0 {
+            return api_err(StatusCode::CONFLICT, "滅亡した勢力からは送金できません");
+        }
+
+        let target_row: Option<(String, i64)> = match sqlx::query_as(
+            "SELECT name, is_extinct FROM factions WHERE id = ? AND season_id = ?",
+        )
+        .bind(payload.target_faction_id)
+        .bind(season_id)
+        .fetch_optional(&mut *tx)
+        .await
+        {
+            Ok(opt) => opt,
+            Err(e) => return api_internal_err("送金先勢力取得失敗", e),
+        };
+        let Some((to_name, to_extinct)) = target_row else {
+            return api_err(StatusCode::NOT_FOUND, "送金先の勢力が見つかりません");
+        };
+        if to_extinct != 0 {
+            return api_err(StatusCode::CONFLICT, "滅亡した勢力へは送金できません");
+        }
+
+        if current_points < payload.amount {
+            return api_err(
+                StatusCode::CONFLICT,
+                format!(
+                    "勢力ポイントが不足しています（必要: {}{point_unit} / 保有: {current_points}{point_unit}）",
+                    payload.amount
+                ),
+            );
+        }
+
+        let deb = match sqlx::query(
+            "UPDATE factions SET points = points - ? WHERE id = ? AND season_id = ? AND is_extinct = 0 AND points >= ?",
+        )
+        .bind(payload.amount)
+        .bind(op_fid)
+        .bind(season_id)
+        .bind(payload.amount)
+        .execute(&mut *tx)
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => return api_internal_err("送金元ポイント減算失敗", e),
+        };
+        if deb.rows_affected() != 1 {
+            return api_err(StatusCode::CONFLICT, "勢力ポイントが不足しています");
+        }
+
+        let cred = match sqlx::query(
+            "UPDATE factions SET points = CASE WHEN points >= 9223372036854775807 - ? THEN 9223372036854775807 ELSE points + ? END WHERE id = ? AND season_id = ? AND is_extinct = 0",
+        )
+        .bind(payload.amount)
+        .bind(payload.amount)
+        .bind(payload.target_faction_id)
+        .bind(season_id)
+        .execute(&mut *tx)
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => return api_internal_err("送金先ポイント加算失敗", e),
+        };
+        if cred.rows_affected() != 1 {
+            return api_err(StatusCode::CONFLICT, "送金先の勢力状態が変化しました");
+        }
+
+        let log_msg = format!(
+            "勢力「{to_name}」へ勢力ポイント {}{point_unit} を送金した",
+            payload.amount
+        );
+        if let Err(e) = insert_player_log(
+            &mut *tx,
+            PlayerLogInput::new(season_id, uid, &role.username, op_fid, "diplomacy", &log_msg)
+                .with_target(payload.target_faction_id),
+        )
+        .await
+        {
+            return api_internal_err("ポイント送金ログ記録失敗", e);
+        }
+
+        let party_uids =
+            match collect_two_factions_member_uids_ex(&mut *tx, op_fid, payload.target_faction_id)
+                .await
+            {
+                Ok(u) => u,
+                Err(resp) => return resp,
+            };
+        let notif_msg = format!(
+            "「{from_name}」から「{to_name}」へ勢力ポイント {}{point_unit} が送金されました",
+            payload.amount
+        );
+        let notifs = AppState::build_bulk_user_notifications(
+            &party_uids,
+            "diplomacy",
+            "ポイント送金",
+            &notif_msg,
+            None,
+            None,
+            Some(uid),
+        );
+        if let Err(e) =
+            crate::db::insert_user_notifications_in_tx(&mut tx, season_id, &notifs).await
+        {
+            return api_internal_err("ポイント送金通知保存失敗", e);
+        }
+
+        let response_body = serde_json::json!({
+            "ok": true,
+            "amount": payload.amount,
+            "remaining_points": current_points - payload.amount,
+        });
+        if let Some(ref op_id) = op_id_opt {
+            if let Err(e) = save_point_op(
+                &mut tx,
+                season_id,
+                op_fid,
+                uid,
+                "send",
+                op_id,
+                &req_hash,
+                &response_body,
+            )
+            .await
+            {
+                return api_internal_err("ポイント送金操作IDの保存失敗", e);
+            }
+        }
+
+        if let Err(e) = tx.commit().await {
+            return api_internal_err("ポイント送金TXコミット失敗", e);
+        }
+        state.invalidate_factions_cache();
+        state.invalidate_diplomacy_cache();
+        state.broadcast_event_frame(encode_event_json(
+            &serde_json::json!({
+                "type": "faction_points_updated",
+                "faction_id": op_fid,
+            })
+            .to_string(),
+        ));
+        state.broadcast_event_frame(encode_event_json(DIPLOMACY_UPDATED_EVENT_JSON));
+        state.broadcast_event_frame(encode_event_json(PUBLIC_LOG_UPDATED_EVENT_JSON));
+        drop(action_guard);
+
+        Json(response_body).into_response()
+    })
+    .await
+}
+
+/// 他勢力へ勢力ポイントの支払いを要求する提案を作成する（勢力主・副主限定）
+pub async fn request_faction_points(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<PointTransferPayload>,
+) -> Response {
+    let uid = match authenticate_user_with_rate_limit(&state, addr, &headers).await {
+        Ok(id) => id,
+        Err(r) => return r,
+    };
+    if let Err(r) = validate_faction_id_u16(payload.target_faction_id) {
+        return r;
+    }
+    if payload.amount <= 0 {
+        return api_err(StatusCode::BAD_REQUEST, "要求ポイントは1以上で指定してください");
+    }
+
+    run_uncancellable_mutation(async move {
+        let action_guard = state.action_mutex.lock().await;
+        if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント要求") {
+            return r;
+        }
+
+        let season_id = state.current_season_id();
+        let point_unit = state.current_point_unit();
+        let mut tx = match crate::db::begin_immediate(&state.pool).await {
+            Ok(t) => t,
+            Err(e) => return api_internal_err("ポイント要求TX開始失敗", e),
+        };
+        if let Err(response) = verify_write_session(&mut tx, &headers, uid).await {
+            return response;
+        }
+        if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント要求") {
+            return r;
+        }
+
+        let role = match fetch_user_faction_role_ex(&mut *tx, season_id, uid).await {
+            Ok(r) => r,
+            Err(resp) => return resp,
+        };
+        if let Err(r) = verify_faction_update_actor(&headers, uid, role.faction_id) {
+            return r;
+        }
+        if role.faction_id <= 0
+            || role.leader_user_id.is_none()
+            || (!role.is_leader && !role.is_vice_leader)
+        {
+            return api_err(StatusCode::FORBIDDEN, "ポイント要求権限がありません");
+        }
+        let op_fid = role.faction_id;
+        if op_fid == payload.target_faction_id {
+            return api_err(StatusCode::BAD_REQUEST, "自勢力には要求できません");
+        }
+
+        let target_row: Option<(String, i64)> = match sqlx::query_as(
+            "SELECT name, is_extinct FROM factions WHERE id = ? AND season_id = ?",
+        )
+        .bind(payload.target_faction_id)
+        .bind(season_id)
+        .fetch_optional(&mut *tx)
+        .await
+        {
+            Ok(opt) => opt,
+            Err(e) => return api_internal_err("要求先勢力取得失敗", e),
+        };
+        let Some((target_name, target_extinct)) = target_row else {
+            return api_err(StatusCode::NOT_FOUND, "要求先の勢力が見つかりません");
+        };
+        if target_extinct != 0 {
+            return api_err(StatusCode::CONFLICT, "滅亡した勢力には要求できません");
+        }
+        let (from_name, _) =
+            match collect_faction_names_pair_ex(&mut *tx, season_id, op_fid, payload.target_faction_id)
+                .await
+            {
+                Ok(n) => n,
+                Err(resp) => return resp,
+            };
+
+        let now = crate::db::now_rfc3339();
+        let insert_res = match sqlx::query(
+            r#"
+            INSERT OR IGNORE INTO point_transfer_proposals
+                (season_id, from_faction_id, to_faction_id, amount, proposed_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            "#,
+        )
+        .bind(season_id)
+        .bind(payload.target_faction_id)
+        .bind(op_fid)
+        .bind(payload.amount)
+        .bind(uid)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => return api_internal_err("ポイント要求登録失敗", e),
+        };
+        if insert_res.rows_affected() == 0 {
+            return api_err(
+                StatusCode::CONFLICT,
+                "既にこの勢力へポイント要求を送信済みです",
+            );
+        }
+        let proposal_id = insert_res.last_insert_rowid();
+
+        let log_msg = format!(
+            "勢力「{target_name}」へ勢力ポイント {}{point_unit} の支払いを要求した",
+            payload.amount
+        );
+        if let Err(e) = insert_player_log(
+            &mut *tx,
+            PlayerLogInput::new(season_id, uid, &role.username, op_fid, "diplomacy", &log_msg)
+                .with_target(payload.target_faction_id),
+        )
+        .await
+        {
+            return api_internal_err("ポイント要求ログ記録失敗", e);
+        }
+
+        let target_members =
+            match factions::faction_member_roles(&mut tx, payload.target_faction_id).await {
+                Ok(rows) => rows,
+                Err(e) => return api_internal_err("要求先勢力メンバー取得失敗", e),
+            };
+        let target_officer_uids: Vec<i64> = target_members
+            .iter()
+            .filter_map(|&(mid, is_officer)| is_officer.then_some(mid))
+            .collect();
+        if !target_officer_uids.is_empty() {
+            let notif_msg = format!(
+                "「{from_name}」から勢力ポイント {}{point_unit} の支払い要求が届きました",
+                payload.amount
+            );
+            let notifs: Vec<crate::db::NewUserNotification> = target_officer_uids
+                .iter()
+                .map(|&mid| crate::db::NewUserNotification {
+                    user_id: mid,
+                    kind: "diplomacy".to_string(),
+                    title: "ポイント要求".to_string(),
+                    message: notif_msg.clone(),
+                    action_kind: Some("point_request".to_string()),
+                    action_target_id: Some(op_fid),
+                    highlight_cells: None,
+                    is_read: false,
+                })
+                .collect();
+            if let Err(e) =
+                crate::db::insert_user_notifications_in_tx(&mut tx, season_id, &notifs).await
+            {
+                return api_internal_err("ポイント要求通知保存失敗", e);
+            }
+        }
+
+        if let Err(e) = tx.commit().await {
+            return api_internal_err("ポイント要求TXコミット失敗", e);
+        }
+        state.invalidate_diplomacy_cache();
+        if !target_officer_uids.is_empty() {
+            state.send_event_to_users(
+                &target_officer_uids,
+                encode_event_json(POINT_REQUEST_NOTICE_EVENT_JSON),
+            );
+        }
+        if let Ok(party_uids) =
+            collect_two_factions_member_uids_ex(&state.pool, op_fid, payload.target_faction_id).await
+        {
+            if !party_uids.is_empty() {
+                state.send_event_to_users(
+                    &party_uids,
+                    encode_event_json(DIPLOMACY_UPDATED_EVENT_JSON),
+                );
+            }
+        }
+        state.broadcast_event_frame(encode_event_json(PUBLIC_LOG_UPDATED_EVENT_JSON));
+        drop(action_guard);
+
+        Json(serde_json::json!({ "ok": true, "id": proposal_id })).into_response()
+    })
+    .await
+}
+
+/// 勢力ポイント要求へ応答する（支払元勢力の勢力主・副主限定。残高不足時は提案を保持したまま 409）
+pub async fn respond_point_proposal(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(proposal_id): Path<i64>,
+    Json(payload): Json<PointProposalRespondPayload>,
+) -> Response {
+    let uid = match authenticate_user_with_rate_limit(&state, addr, &headers).await {
+        Ok(id) => id,
+        Err(r) => return r,
+    };
+
+    run_uncancellable_mutation(async move {
+        let action_guard = state.action_mutex.lock().await;
+        if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント要求応答") {
+            return r;
+        }
+
+        let season_id = state.current_season_id();
+        let point_unit = state.current_point_unit();
+        let mut tx = match crate::db::begin_immediate(&state.pool).await {
+            Ok(t) => t,
+            Err(e) => return api_internal_err("ポイント要求応答TX開始失敗", e),
+        };
+        if let Err(response) = verify_write_session(&mut tx, &headers, uid).await {
+            return response;
+        }
+        if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント要求応答") {
+            return r;
+        }
+
+        let role = match fetch_user_faction_role_ex(&mut *tx, season_id, uid).await {
+            Ok(r) => r,
+            Err(resp) => return resp,
+        };
+        if let Err(r) = verify_faction_update_actor(&headers, uid, role.faction_id) {
+            return r;
+        }
+        if role.faction_id <= 0
+            || role.leader_user_id.is_none()
+            || (!role.is_leader && !role.is_vice_leader)
+        {
+            return api_err(StatusCode::FORBIDDEN, "ポイント要求への応答権限がありません");
+        }
+        let op_fid = role.faction_id;
+
+        let prop_row: Option<(i64, i64, i64)> = match sqlx::query_as(
+            "SELECT from_faction_id, to_faction_id, amount FROM point_transfer_proposals WHERE id = ? AND season_id = ?",
+        )
+        .bind(proposal_id)
+        .bind(season_id)
+        .fetch_optional(&mut *tx)
+        .await
+        {
+            Ok(opt) => opt,
+            Err(e) => return api_internal_err("ポイント要求取得失敗", e),
+        };
+        let Some((from_fid, to_fid, amount)) = prop_row else {
+            return api_err(StatusCode::NOT_FOUND, "ポイント要求が見つかりません");
+        };
+        if from_fid != op_fid {
+            return api_err(StatusCode::FORBIDDEN, "自勢力宛てのポイント要求ではありません");
+        }
+
+        let (from_name, to_name) =
+            match collect_faction_names_pair_ex(&mut *tx, season_id, from_fid, to_fid).await {
+                Ok(n) => n,
+                Err(resp) => return resp,
+            };
+        let from_member_uids = match collect_faction_member_uids_ex(&mut *tx, from_fid).await {
+            Ok(u) => u,
+            Err(resp) => return resp,
+        };
+        let party_uids = match collect_two_factions_member_uids_ex(&mut *tx, from_fid, to_fid).await {
+            Ok(u) => u,
+            Err(resp) => return resp,
+        };
+
+        if payload.accept {
+            let from_state: Option<(i64, i64)> = match sqlx::query_as(
+                "SELECT points, is_extinct FROM factions WHERE id = ? AND season_id = ?",
+            )
+            .bind(from_fid)
+            .bind(season_id)
+            .fetch_optional(&mut *tx)
+            .await
+            {
+                Ok(opt) => opt,
+                Err(e) => return api_internal_err("支払元勢力取得失敗", e),
+            };
+            let Some((current_points, from_extinct)) = from_state else {
+                return api_err(StatusCode::NOT_FOUND, "支払元勢力が見つかりません");
+            };
+            if from_extinct != 0 {
+                return api_err(StatusCode::CONFLICT, "滅亡した勢力からは支払えません");
+            }
+            let to_extinct: Option<i64> = match sqlx::query_scalar(
+                "SELECT is_extinct FROM factions WHERE id = ? AND season_id = ?",
+            )
+            .bind(to_fid)
+            .bind(season_id)
+            .fetch_optional(&mut *tx)
+            .await
+            {
+                Ok(opt) => opt,
+                Err(e) => return api_internal_err("受取勢力状態確認失敗", e),
+            };
+            if to_extinct != Some(0) {
+                return api_err(StatusCode::CONFLICT, "要求元の勢力はすでに存在しません");
+            }
+            // 残高不足時は提案を削除せず 409 を返す
+            if current_points < amount {
+                return api_err(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "勢力ポイントが不足しています（必要: {amount}{point_unit} / 保有: {current_points}{point_unit}）"
+                    ),
+                );
+            }
+
+            let deb = match sqlx::query(
+                "UPDATE factions SET points = points - ? WHERE id = ? AND season_id = ? AND is_extinct = 0 AND points >= ?",
+            )
+            .bind(amount)
+            .bind(from_fid)
+            .bind(season_id)
+            .bind(amount)
+            .execute(&mut *tx)
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => return api_internal_err("ポイント要求支払減算失敗", e),
+            };
+            if deb.rows_affected() != 1 {
+                return api_err(StatusCode::CONFLICT, "勢力ポイントが不足しています");
+            }
+
+            let cred = match sqlx::query(
+                "UPDATE factions SET points = CASE WHEN points >= 9223372036854775807 - ? THEN 9223372036854775807 ELSE points + ? END WHERE id = ? AND season_id = ? AND is_extinct = 0",
+            )
+            .bind(amount)
+            .bind(amount)
+            .bind(to_fid)
+            .bind(season_id)
+            .execute(&mut *tx)
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => return api_internal_err("ポイント要求支払加算失敗", e),
+            };
+            if cred.rows_affected() != 1 {
+                return api_err(StatusCode::CONFLICT, "要求元の勢力状態が変化しました");
+            }
+
+            let del = match sqlx::query(
+                "DELETE FROM point_transfer_proposals WHERE id = ? AND season_id = ?",
+            )
+            .bind(proposal_id)
+            .bind(season_id)
+            .execute(&mut *tx)
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => return api_internal_err("ポイント要求削除失敗", e),
+            };
+            if del.rows_affected() != 1 {
+                return api_err(StatusCode::NOT_FOUND, "ポイント要求が見つかりません");
+            }
+
+            if let Err(e) = crate::db::mark_action_notifications_read_in_tx(
+                &mut tx,
+                season_id,
+                "point_request",
+                to_fid,
+                Some(&from_member_uids),
+            )
+            .await
+            {
+                return api_internal_err("ポイント要求通知既読化失敗", e);
+            }
+
+            let log_msg = format!(
+                "勢力「{to_name}」からの要求に応じ、勢力ポイント {amount}{point_unit} を支払った"
+            );
+            if let Err(e) = insert_player_log(
+                &mut *tx,
+                PlayerLogInput::new(season_id, uid, &role.username, from_fid, "diplomacy", &log_msg)
+                    .with_target(to_fid),
+            )
+            .await
+            {
+                return api_internal_err("ポイント要求承認ログ記録失敗", e);
+            }
+
+            let notif_msg = format!(
+                "「{from_name}」が「{to_name}」のポイント要求（{amount}{point_unit}）を承認し、支払いが完了しました"
+            );
+            let notifs = AppState::build_bulk_user_notifications(
+                &party_uids,
+                "diplomacy",
+                "ポイント要求承認",
+                &notif_msg,
+                None,
+                None,
+                Some(uid),
+            );
+            if let Err(e) =
+                crate::db::insert_user_notifications_in_tx(&mut tx, season_id, &notifs).await
+            {
+                return api_internal_err("ポイント要求承認通知保存失敗", e);
+            }
+
+            if let Err(e) = tx.commit().await {
+                return api_internal_err("ポイント要求承認TXコミット失敗", e);
+            }
+            state.invalidate_factions_cache();
+            state.invalidate_diplomacy_cache();
+            state.broadcast_event_frame(encode_event_json(
+                &serde_json::json!({
+                    "type": "faction_points_updated",
+                    "faction_id": from_fid,
+                })
+                .to_string(),
+            ));
+            if !from_member_uids.is_empty() {
+                state.send_event_to_users(
+                    &from_member_uids,
+                    encode_event_json(POINT_REQUEST_NOTICE_EVENT_JSON),
+                );
+            }
+            if !party_uids.is_empty() {
+                state.send_event_to_users(
+                    &party_uids,
+                    encode_event_json(DIPLOMACY_UPDATED_EVENT_JSON),
+                );
+            }
+            state.broadcast_event_frame(encode_event_json(PUBLIC_LOG_UPDATED_EVENT_JSON));
+            drop(action_guard);
+
+            Json(serde_json::json!({
+                "ok": true,
+                "accepted": true,
+                "amount": amount,
+            }))
+            .into_response()
+        } else {
+            let del = match sqlx::query(
+                "DELETE FROM point_transfer_proposals WHERE id = ? AND season_id = ?",
+            )
+            .bind(proposal_id)
+            .bind(season_id)
+            .execute(&mut *tx)
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => return api_internal_err("ポイント要求却下削除失敗", e),
+            };
+            if del.rows_affected() != 1 {
+                return api_err(StatusCode::NOT_FOUND, "ポイント要求が見つかりません");
+            }
+
+            if let Err(e) = crate::db::mark_action_notifications_read_in_tx(
+                &mut tx,
+                season_id,
+                "point_request",
+                to_fid,
+                Some(&from_member_uids),
+            )
+            .await
+            {
+                return api_internal_err("ポイント要求通知既読化失敗", e);
+            }
+
+            let log_msg = format!(
+                "勢力「{to_name}」からのポイント要求（{amount}{point_unit}）を却下した"
+            );
+            if let Err(e) = insert_player_log(
+                &mut *tx,
+                PlayerLogInput::new(season_id, uid, &role.username, from_fid, "diplomacy", &log_msg)
+                    .with_target(to_fid),
+            )
+            .await
+            {
+                return api_internal_err("ポイント要求却下ログ記録失敗", e);
+            }
+
+            let notif_msg = format!(
+                "「{from_name}」が「{to_name}」からのポイント要求（{amount}{point_unit}）を却下しました"
+            );
+            let notifs = AppState::build_bulk_user_notifications(
+                &party_uids,
+                "diplomacy",
+                "ポイント要求却下",
+                &notif_msg,
+                None,
+                None,
+                Some(uid),
+            );
+            if let Err(e) =
+                crate::db::insert_user_notifications_in_tx(&mut tx, season_id, &notifs).await
+            {
+                return api_internal_err("ポイント要求却下通知保存失敗", e);
+            }
+
+            if let Err(e) = tx.commit().await {
+                return api_internal_err("ポイント要求却下TXコミット失敗", e);
+            }
+            state.invalidate_diplomacy_cache();
+            if !from_member_uids.is_empty() {
+                state.send_event_to_users(
+                    &from_member_uids,
+                    encode_event_json(POINT_REQUEST_NOTICE_EVENT_JSON),
+                );
+            }
+            if !party_uids.is_empty() {
+                state.send_event_to_users(
+                    &party_uids,
+                    encode_event_json(DIPLOMACY_UPDATED_EVENT_JSON),
+                );
+            }
+            state.broadcast_event_frame(encode_event_json(PUBLIC_LOG_UPDATED_EVENT_JSON));
+            drop(action_guard);
+
+            Json(serde_json::json!({
+                "ok": true,
+                "accepted": false,
+            }))
+            .into_response()
+        }
+    })
+    .await
+}
+
+/// 送信済みの勢力ポイント要求を取り下げる（要求元勢力の勢力主・副主限定）
+pub async fn cancel_point_proposal(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(proposal_id): Path<i64>,
+) -> Response {
+    let uid = match authenticate_user_with_rate_limit(&state, addr, &headers).await {
+        Ok(id) => id,
+        Err(r) => return r,
+    };
+
+    run_uncancellable_mutation(async move {
+        let action_guard = state.action_mutex.lock().await;
+        if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント要求取り下げ") {
+            return r;
+        }
+
+        let season_id = state.current_season_id();
+        let mut tx = match crate::db::begin_immediate(&state.pool).await {
+            Ok(t) => t,
+            Err(e) => return api_internal_err("ポイント要求取り下げTX開始失敗", e),
+        };
+        if let Err(response) = verify_write_session(&mut tx, &headers, uid).await {
+            return response;
+        }
+        if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント要求取り下げ") {
+            return r;
+        }
+
+        let role = match fetch_user_faction_role_ex(&mut *tx, season_id, uid).await {
+            Ok(r) => r,
+            Err(resp) => return resp,
+        };
+        if let Err(r) = verify_faction_update_actor(&headers, uid, role.faction_id) {
+            return r;
+        }
+        if role.faction_id <= 0
+            || role.leader_user_id.is_none()
+            || (!role.is_leader && !role.is_vice_leader)
+        {
+            return api_err(StatusCode::FORBIDDEN, "ポイント要求の取り下げ権限がありません");
+        }
+        let op_fid = role.faction_id;
+
+        let prop_row: Option<(i64, i64, i64)> = match sqlx::query_as(
+            "SELECT from_faction_id, to_faction_id, amount FROM point_transfer_proposals WHERE id = ? AND season_id = ?",
+        )
+        .bind(proposal_id)
+        .bind(season_id)
+        .fetch_optional(&mut *tx)
+        .await
+        {
+            Ok(opt) => opt,
+            Err(e) => return api_internal_err("ポイント要求取得失敗", e),
+        };
+        let Some((from_fid, to_fid, _amount)) = prop_row else {
+            return api_err(StatusCode::NOT_FOUND, "ポイント要求が見つかりません");
+        };
+        if to_fid != op_fid {
+            return api_err(StatusCode::FORBIDDEN, "自勢力が送信したポイント要求ではありません");
+        }
+
+        let del = match sqlx::query(
+            "DELETE FROM point_transfer_proposals WHERE id = ? AND season_id = ?",
+        )
+        .bind(proposal_id)
+        .bind(season_id)
+        .execute(&mut *tx)
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => return api_internal_err("ポイント要求削除失敗", e),
+        };
+        if del.rows_affected() != 1 {
+            return api_err(StatusCode::NOT_FOUND, "ポイント要求が見つかりません");
+        }
+
+        let (_, from_name) =
+            match collect_faction_names_pair_ex(&mut *tx, season_id, op_fid, from_fid).await {
+                Ok(n) => n,
+                Err(resp) => return resp,
+            };
+        let from_member_uids = match collect_faction_member_uids_ex(&mut *tx, from_fid).await {
+            Ok(u) => u,
+            Err(resp) => return resp,
+        };
+        if let Err(e) = crate::db::mark_action_notifications_read_in_tx(
+            &mut tx,
+            season_id,
+            "point_request",
+            op_fid,
+            Some(&from_member_uids),
+        )
+        .await
+        {
+            return api_internal_err("ポイント要求通知既読化失敗", e);
+        }
+
+        let log_msg = format!("勢力「{from_name}」へのポイント要求を取り下げた");
+        if let Err(e) = insert_player_log(
+            &mut *tx,
+            PlayerLogInput::new(season_id, uid, &role.username, op_fid, "diplomacy", &log_msg)
+                .with_target(from_fid),
+        )
+        .await
+        {
+            return api_internal_err("ポイント要求取り下げログ記録失敗", e);
+        }
+
+        if let Err(e) = tx.commit().await {
+            return api_internal_err("ポイント要求取り下げTXコミット失敗", e);
+        }
+        state.invalidate_diplomacy_cache();
+        if !from_member_uids.is_empty() {
+            state.send_event_to_users(
+                &from_member_uids,
+                encode_event_json(POINT_REQUEST_NOTICE_EVENT_JSON),
+            );
+        }
+        if let Ok(party_uids) =
+            collect_two_factions_member_uids_ex(&state.pool, op_fid, from_fid).await
+        {
+            if !party_uids.is_empty() {
+                state.send_event_to_users(
+                    &party_uids,
+                    encode_event_json(DIPLOMACY_UPDATED_EVENT_JSON),
+                );
+            }
+        }
+        state.broadcast_event_frame(encode_event_json(PUBLIC_LOG_UPDATED_EVENT_JSON));
+        drop(action_guard);
+
+        Json(serde_json::json!({ "ok": true })).into_response()
+    })
+    .await
+}

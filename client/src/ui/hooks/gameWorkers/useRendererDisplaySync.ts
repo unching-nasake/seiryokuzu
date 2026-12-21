@@ -7,6 +7,7 @@ import {
   FactionClusterAnchor,
   FactionSummary,
   MAX_LAYERS,
+  DEFAULT_MAX_DEVELOPMENT,
   OverlayMode,
   packAllCellsToRgba8ui,
   UserProfile,
@@ -96,6 +97,7 @@ export interface UseRendererDisplaySyncParams {
   autoPaintSelectedRectIndex: number | null;
   highlightedLogArea: unknown;
   seasonMaxLayers?: number;
+  seasonMaxDevelopment?: number;
   seasonAssimilationRequiredTicks?: number;
   clearScheduledLabelRecompute: () => void;
   clearLabelFailRetry: () => void;
@@ -150,6 +152,7 @@ export function useRendererDisplaySync({
   autoPaintSelectedRectIndex,
   highlightedLogArea,
   seasonMaxLayers,
+  seasonMaxDevelopment,
   seasonAssimilationRequiredTicks,
   clearScheduledLabelRecompute,
   clearLabelFailRetry,
@@ -331,9 +334,10 @@ export function useRendererDisplaySync({
   useEffect(() => {
     if (rendererRef.current && !timelapseMode) {
       rendererRef.current.maxLayers = seasonMaxLayers ?? MAX_LAYERS;
+      rendererRef.current.maxDevelopment = seasonMaxDevelopment ?? DEFAULT_MAX_DEVELOPMENT;
       rendererRef.current.assimilationRequiredTicks = seasonAssimilationRequiredTicks ?? 10;
     }
-  }, [rendererRef, timelapseMode, seasonMaxLayers, seasonAssimilationRequiredTicks]);
+  }, [rendererRef, timelapseMode, seasonMaxLayers, seasonMaxDevelopment, seasonAssimilationRequiredTicks]);
 
   useEffect(() => {
     const nextReq = seasonAssimilationRequiredTicks ?? 10;

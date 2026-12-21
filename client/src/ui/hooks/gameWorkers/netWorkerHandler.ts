@@ -659,6 +659,79 @@ export function createNetWorkerMessageHandler(
         }
         break;
       }
+      case 'devSnapshotReady': {
+        if (params.timelapseModeRef.current || !curBuf) break;
+        if (msg.bufferGen !== undefined && msg.bufferGen !== params.bufferGenRef.current) break;
+        const msgW = msg.boardWidth;
+        const msgH = msg.boardHeight;
+        if (msgW !== curBuf.boardWidth || msgH !== curBuf.boardHeight) break;
+        if (msg.devBytes && curBuf.devCells) {
+          const arr = new Uint8Array(msg.devBytes);
+          if (arr.byteLength !== curBuf.devCells.byteLength) break;
+          curBuf.devCells.set(arr);
+          const copy = arr.buffer.slice(0);
+          logicWorker.postMessage(
+            { type: 'devSnapshot', boardWidth: msgW, boardHeight: msgH, devBytes: copy },
+            [copy]
+          );
+        }
+        if (curBuf.devCells) {
+          renderer.uploadDevFull(curBuf.devCells, msgW, msgH);
+        }
+        params.requestOverlayRedrawRef.current();
+        deps.scheduleActiveInspectRefresh();
+        if (params.stateRef.current.actionMode === 2) {
+          params.scheduleMultiSelectPlanRef.current();
+        }
+        break;
+      }
+      case 'devDiff': {
+        if (params.timelapseModeRef.current || !curBuf) break;
+        if (msg.bufferGen !== undefined && msg.bufferGen !== params.bufferGenRef.current) break;
+        const bw = msg.boardWidth;
+        const bh = msg.boardHeight;
+        if (bw !== curBuf.boardWidth || bh !== curBuf.boardHeight) break;
+        if (msg.patchBytes && curBuf.devCells) {
+          const view = new DataView(msg.patchBytes);
+          const u8 = new Uint8Array(msg.patchBytes);
+          const cnt = Math.min(msg.count ?? 0, Math.floor(msg.patchBytes.byteLength / 5));
+          for (let i = 0; i < cnt; i++) {
+            const pOff = i * 5;
+            const x = view.getUint16(pOff, true);
+            const y = view.getUint16(pOff + 2, true);
+            if (x < bw && y < bh) {
+              curBuf.devCells[y * bw + x] = u8[pOff + 4];
+            }
+          }
+          logicWorker.postMessage(
+            {
+              type: 'patchDevFallback',
+              boardWidth: bw,
+              boardHeight: bh,
+              count: cnt,
+              patchBytes: msg.patchBytes,
+            },
+            [msg.patchBytes]
+          );
+        }
+        if (curBuf.devCells) {
+          renderer.uploadDevSubRect(
+            curBuf.devCells,
+            bw,
+            bh,
+            msg.minX,
+            msg.minY,
+            msg.maxX,
+            msg.maxY
+          );
+        }
+        params.requestOverlayRedrawRef.current();
+        deps.scheduleActiveInspectRefresh();
+        if (params.stateRef.current.actionMode === 2) {
+          params.scheduleMultiSelectPlanRef.current();
+        }
+        break;
+      }
       case 'snapshotReady': {
         if (msg.wsGen !== undefined && msg.wsGen !== params.wsGenRef.current) break;
         if (params.timelapseModeRef.current || !curBuf) break;
@@ -719,9 +792,15 @@ export function createNetWorkerMessageHandler(
             },
             [msg.rawBytes]
           );
+          if (curBuf.devCells && curBuf.devCells.byteLength === msgW * msgH) {
+            renderer.uploadDevFull(curBuf.devCells, msgW, msgH);
+          }
         } else if (curBuf.sabEnabled) {
           curBuf.terrainRev = (curBuf.terrainRev ?? 0) + 1;
           renderer.uploadFullBoard(curBuf.gpuTex, msgW, curBuf.ctrl, msgH);
+          if (curBuf.devCells && curBuf.devCells.byteLength === msgW * msgH) {
+            renderer.uploadDevFull(curBuf.devCells, msgW, msgH);
+          }
           params.labelDirtyRef.current = true;
           // 初回読み込み時は自勢力ジャンプ（Hキー）やランキングジャンプ用に常にラベルを計算する
           deps.clearScheduledLabelRecompute();

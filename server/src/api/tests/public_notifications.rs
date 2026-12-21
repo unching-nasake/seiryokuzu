@@ -652,6 +652,7 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
                 accept: false,
                 expected_proposal_id: None,
                 expected_terms_version: None,
+                terms_display_version: None,
             }),
         )
         .await
@@ -706,6 +707,7 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
                 accept: true,
                 expected_proposal_id: None,
                 expected_terms_version: None,
+                terms_display_version: None,
             }),
         )
         .await

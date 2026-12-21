@@ -135,6 +135,17 @@ async fn validate_existing_db_structure(
             }
         }
     }
+    if version >= 30 {
+        for table in [
+            "cell_development_chunks",
+            "point_transfer_proposals",
+            "point_mutation_ops",
+        ] {
+            if !existing_objects.contains(&("table".to_string(), table.to_string())) {
+                missing.push(format!("table:{table}"));
+            }
+        }
+    }
     if !missing.is_empty() {
         return Err(sqlx::Error::Protocol(format!(
             "DBの必須構造が不足しています (user_version={version}, missing={})。SEIRYOKUZU_DB_PATH に正常なDBまたは新規DBのパスを指定してください",
@@ -279,6 +290,13 @@ async fn validate_existing_db_structure(
             ("ceasefire_schedules", "terms_json"),
         ]);
     }
+    if version >= 30 {
+        required_columns.extend([
+            ("factions", "points"),
+            ("factions", "points_per_tick"),
+            ("factions", "ap_grant_cooldown_ticks"),
+        ]);
+    }
     let mut columns_by_table = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (table, column) in required_columns {
         columns_by_table.entry(table).or_default().push(column);
@@ -346,7 +364,10 @@ const PERSISTENT_DATA_TABLES: &[&str] = &[
     "season_map_meta",
     "chunks",
     "cell_painter_chunks",
+    "cell_development_chunks",
     "cell_encirclement",
+    "point_transfer_proposals",
+    "point_mutation_ops",
     "users",
     "sessions",
     "admin_sessions",
@@ -523,7 +544,8 @@ const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offer
          END";
 
 // 従来の未採番DBは user_version = 0。
-pub(super) const SCHEMA_VERSION: i64 = 29;
+// v30: 領土開発・勢力ポイント・冪等操作テーブルの追加、および停戦条件 point_transfer タグ非対応の旧バイナリによる無条件停戦化防止のため版を更新。
+pub(super) const SCHEMA_VERSION: i64 = 30;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -1206,6 +1228,68 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
                  AND (a.seat IS NULL OR a.alliance_id IS NOT NULL)
                  AND (b.seat IS NULL OR b.alliance_id IS NOT NULL)
                  AND (a.alliance_id IS NOT NULL OR b.alliance_id IS NOT NULL)",
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
+    if version < 30 {
+        for sql in [
+            r#"
+            CREATE TABLE IF NOT EXISTS cell_development_chunks (
+                season_id INTEGER NOT NULL,
+                chunk_id INTEGER NOT NULL,
+                data BLOB NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (season_id, chunk_id)
+            )
+            "#,
+            r#"
+            CREATE TABLE IF NOT EXISTS point_transfer_proposals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                season_id INTEGER NOT NULL,
+                from_faction_id INTEGER NOT NULL,
+                to_faction_id INTEGER NOT NULL,
+                amount INTEGER NOT NULL CHECK (amount > 0),
+                proposed_by INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE (season_id, from_faction_id, to_faction_id)
+            )
+            "#,
+            "CREATE INDEX IF NOT EXISTS idx_point_transfer_proposals_season ON point_transfer_proposals (season_id, id DESC)",
+        ] {
+            sqlx::query(sql).execute(&mut *conn).await?;
+        }
+        for (col, def) in [
+            ("points", "INTEGER NOT NULL DEFAULT 0 CHECK (points >= 0)"),
+            ("points_per_tick", "INTEGER NOT NULL DEFAULT 0 CHECK (points_per_tick >= 0)"),
+            ("ap_grant_cooldown_ticks", "INTEGER NOT NULL DEFAULT 0 CHECK (ap_grant_cooldown_ticks >= 0)"),
+        ] {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('factions') WHERE name = ?)",
+            )
+            .bind(col)
+            .fetch_one(&mut *conn)
+            .await?;
+            if !exists {
+                sqlx::query(&format!("ALTER TABLE factions ADD COLUMN {col} {def}"))
+                    .execute(&mut *conn)
+                    .await?;
+            }
+        }
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS point_mutation_ops (
+                season_id INTEGER NOT NULL,
+                faction_id INTEGER NOT NULL,
+                actor_user_id INTEGER NOT NULL,
+                op_kind TEXT NOT NULL,
+                op_id TEXT NOT NULL,
+                request_hash TEXT NOT NULL,
+                response_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (season_id, faction_id, op_kind, op_id)
+            )
+            "#,
         )
         .execute(&mut *conn)
         .await?;

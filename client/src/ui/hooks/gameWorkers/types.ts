@@ -274,6 +274,7 @@ export interface UseGameWorkersParams {
   setFactionSpawnCell: Dispatch<StateUpdater<{ x: number; y: number } | null>>;
   setFactionCreateDraft: Dispatch<StateUpdater<{ name: string; colorId: number } | null>>;
   seasonMaxLayers?: number;
+  seasonMaxDevelopment?: number;
   seasonAssimilationRequiredTicks?: number;
   notifSeqRef: RefBox<number>;
   resolvedJoinReqSeqRef: RefBox<Map<string, number>>;

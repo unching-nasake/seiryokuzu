@@ -22,6 +22,9 @@ export interface AdminRulesTabProps {
   onSaveApConfig: (e: Event) => void | Promise<void>;
   onSaveCostConfig: (e: Event) => void | Promise<void>;
   onSaveRulesConfig: (e: Event, section: GameRulesSection) => void | Promise<void>;
+  pointUnitInput?: string;
+  setPointUnitInput?: Dispatch<StateUpdater<string>>;
+  onSavePointUnit?: (e: Event) => void | Promise<void>;
 }
 
 const sections = [

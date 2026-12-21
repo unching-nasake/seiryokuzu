@@ -103,8 +103,10 @@ pub(super) struct AutoPaintSimulation {
     pub(super) stats_changed: bool,
     pub(super) updated_cells: Vec<crate::board::Cell>,
     pub(super) updated_painters: Vec<u32>,
+    pub(super) updated_development: Vec<u8>,
     pub(super) updated_encirclement: Option<HashMap<usize, crate::board::CellEncirclement>>,
     pub(super) painter_dirty_cids: Vec<usize>,
+    pub(super) development_dirty_cids: Vec<usize>,
     pub(super) changed_cells: Vec<(u16, u16, crate::board::Cell)>,
     pub(super) user_updates: Vec<AutoPaintUserUpdate>,
     pub(super) core_increments: HashMap<i64, i64>,
@@ -120,12 +122,23 @@ impl AutoPaintSimulation {
         updated_cells: Vec<crate::board::Cell>,
         updated_painters: Vec<u32>,
     ) -> Self {
+        let len = updated_cells.len();
+        Self::empty_with_development(updated_cells, updated_painters, vec![0u8; len])
+    }
+
+    pub(super) fn empty_with_development(
+        updated_cells: Vec<crate::board::Cell>,
+        updated_painters: Vec<u32>,
+        updated_development: Vec<u8>,
+    ) -> Self {
         Self {
             stats_changed: false,
             updated_cells,
             updated_painters,
+            updated_development,
             updated_encirclement: None,
             painter_dirty_cids: Vec::new(),
+            development_dirty_cids: Vec::new(),
             changed_cells: Vec::new(),
             user_updates: Vec::new(),
             core_increments: HashMap::new(),

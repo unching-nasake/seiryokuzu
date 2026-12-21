@@ -17,10 +17,13 @@ export interface SharedBoardBuffers {
   rawCellsBuffer: SharedArrayBuffer | ArrayBuffer;
   /** boardWidth × boardHeight × 4B の WebGL2 RGBA8UI テクスチャ用バッファ */
   gpuTexBuffer: SharedArrayBuffer | ArrayBuffer;
+  /** boardWidth × boardHeight × 1B の開発度バッファ */
+  devCellsBuffer?: SharedArrayBuffer | ArrayBuffer;
   /** SeqLock 同期用の共有制御バッファ (16B, SAB 有効時のみ) */
   ctrlBuffer?: SharedArrayBuffer;
   rawCells: Uint8Array;
   gpuTex: Uint8Array;
+  devCells?: Uint8Array;
   ctrl?: Int32Array;
   /** 非 SAB 環境で rawCells 更新を検知するための単調増加リビジョン */
   fallbackRev?: number;
@@ -151,28 +154,33 @@ export function createBoardBuffers(
   let sabEnabled = false;
   let rawCellsBuffer: ArrayBuffer | SharedArrayBuffer;
   let gpuTexBuffer: ArrayBuffer | SharedArrayBuffer;
+  let devCellsBuffer: ArrayBuffer | SharedArrayBuffer;
   let ctrlBuffer: SharedArrayBuffer | undefined;
 
   if (sabCandidate) {
     try {
       rawCellsBuffer = new SharedArrayBuffer(rawSize);
       gpuTexBuffer = new SharedArrayBuffer(gpuSize);
+      devCellsBuffer = new SharedArrayBuffer(total);
       ctrlBuffer = new SharedArrayBuffer(16);
       sabEnabled = true;
     } catch {
       // 共有メモリのみ確保に失敗した場合は非共有 ArrayBuffer へ一度だけフォールバックする
       rawCellsBuffer = new ArrayBuffer(rawSize);
       gpuTexBuffer = new ArrayBuffer(gpuSize);
+      devCellsBuffer = new ArrayBuffer(total);
       ctrlBuffer = undefined;
       sabEnabled = false;
     }
   } else {
     rawCellsBuffer = new ArrayBuffer(rawSize);
     gpuTexBuffer = new ArrayBuffer(gpuSize);
+    devCellsBuffer = new ArrayBuffer(total);
   }
 
   const rawCells = new Uint8Array(rawCellsBuffer);
   const gpuTex = new Uint8Array(gpuTexBuffer);
+  const devCells = new Uint8Array(devCellsBuffer);
   // 方式3Aでは全ゼロが空き陸地となるため、スナップショット受信前の未ロード領域を海センチネルで初期化する
   fillGpuTexWithSea(gpuTex);
 
@@ -182,9 +190,11 @@ export function createBoardBuffers(
     sabEnabled,
     rawCellsBuffer,
     gpuTexBuffer,
+    devCellsBuffer,
     ctrlBuffer,
     rawCells,
     gpuTex,
+    devCells,
     ctrl: ctrlBuffer ? new Int32Array(ctrlBuffer) : undefined,
     fallbackRev: sabEnabled ? undefined : 0,
     terrainRev: 0,

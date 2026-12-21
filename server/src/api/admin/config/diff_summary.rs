@@ -71,7 +71,9 @@ pub(in crate::api) fn format_cost_config_diff_summary(
         core_distance_step: p_cd_step,
         core_distance_rate: p_cd_rate,
         encirclement_attack_discount_pct: p_enc_disc,
-        ..
+        dev_ap_base_cost: p_dev_base,
+        dev_ap_cost_step: p_dev_step,
+        dev_ap_cost_increment: p_dev_inc,
     } = *prev;
     let crate::board::CostConfig {
         claim_cost: n_claim,
@@ -82,7 +84,9 @@ pub(in crate::api) fn format_cost_config_diff_summary(
         core_distance_step: n_cd_step,
         core_distance_rate: n_cd_rate,
         encirclement_attack_discount_pct: n_enc_disc,
-        ..
+        dev_ap_base_cost: n_dev_base,
+        dev_ap_cost_step: n_dev_step,
+        dev_ap_cost_increment: n_dev_inc,
     } = *next;
 
     let mut changes = Vec::new();
@@ -129,6 +133,15 @@ pub(in crate::api) fn format_cost_config_diff_summary(
             fmt_disc(p_enc_disc),
             fmt_disc(n_enc_disc)
         ));
+    }
+    if p_dev_base != n_dev_base {
+        changes.push(format!("開発AP基本 {} AP → {} AP", p_dev_base, n_dev_base));
+    }
+    if p_dev_step != n_dev_step {
+        changes.push(format!("開発APステップ {}段階 → {}段階", p_dev_step, n_dev_step));
+    }
+    if p_dev_inc != n_dev_inc {
+        changes.push(format!("開発AP増加量 +{} AP → +{} AP", p_dev_inc, n_dev_inc));
     }
     if changes.is_empty() {
         None
@@ -184,6 +197,10 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         recolor_penalty_threshold: p_rec_thresh,
         recolor_penalty_window_minutes: p_rec_win,
         recolor_global_max_per_sec: p_rec_global,
+        max_development: p_max_dev,
+        point_ap_grant_cooldown_ticks: p_ap_grant_cd,
+        point_ap_grant_cost_per_member_ap: p_ap_grant_cost,
+        point_ap_grant_max_ap: p_ap_grant_max,
     } = *prev;
     let crate::board::GameRulesConfig {
         max_layers: n_max_layers,
@@ -227,6 +244,10 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         recolor_penalty_threshold: n_rec_thresh,
         recolor_penalty_window_minutes: n_rec_win,
         recolor_global_max_per_sec: n_rec_global,
+        max_development: n_max_dev,
+        point_ap_grant_cooldown_ticks: n_ap_grant_cd,
+        point_ap_grant_cost_per_member_ap: n_ap_grant_cost,
+        point_ap_grant_max_ap: n_ap_grant_max,
     } = *next;
 
     let mut changes = Vec::new();
@@ -424,6 +445,27 @@ pub(in crate::api) fn format_rules_config_diff_summary(
             "色変更全体上限 {} → {}",
             fmt_rec_global(p_rec_global),
             fmt_rec_global(n_rec_global)
+        ));
+    }
+    if p_max_dev != n_max_dev {
+        changes.push(format!("開発度上限 {} → {}", p_max_dev, n_max_dev));
+    }
+    if p_ap_grant_cd != n_ap_grant_cd {
+        changes.push(format!(
+            "AP配布クールダウン {} Tick → {} Tick",
+            p_ap_grant_cd, n_ap_grant_cd
+        ));
+    }
+    if p_ap_grant_cost != n_ap_grant_cost {
+        changes.push(format!(
+            "AP配布単価 {} → {}",
+            p_ap_grant_cost, n_ap_grant_cost
+        ));
+    }
+    if p_ap_grant_max != n_ap_grant_max {
+        changes.push(format!(
+            "AP配布上限 {} AP → {} AP",
+            p_ap_grant_max, n_ap_grant_max
         ));
     }
     if changes.is_empty() {

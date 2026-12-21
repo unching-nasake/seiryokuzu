@@ -430,6 +430,98 @@ pub(crate) async fn apply_rules_config_change_with_clock(
     .await.map(|_| ())
 }
 
+#[derive(Default)]
+struct PreparedDevClamp {
+    diffs: Vec<(u16, u16, u8)>,
+    payloads: Vec<(usize, Vec<u8>)>,
+    saved_cids: Vec<usize>,
+    incomes: std::collections::HashMap<u16, u64>,
+}
+
+#[allow(clippy::result_large_err)]
+async fn prepare_dev_clamp(state: &Arc<AppState>, max_dev: u8) -> Result<PreparedDevClamp, Response> {
+    let board_lock = Arc::clone(&state.board);
+    tokio::task::spawn_blocking(move || {
+        let board = board_lock.read();
+        let diffs = board.collect_clamp_development_diffs(max_dev);
+        if diffs.is_empty() {
+            return PreparedDevClamp::default();
+        }
+        let payloads = board.extract_development_chunks_bytes_with_diffs(&diffs);
+        let saved_cids = payloads.iter().map(|(id, _)| *id).collect();
+        let mut tmp_dev = board.cell_development.clone();
+        for &(dx, dy, d) in &diffs {
+            let idx = board.idx(dx as usize, dy as usize);
+            tmp_dev[idx] = d;
+        }
+        let (_, incomes) =
+            crate::tick::collect_faction_stats_and_income(&board.cells, &tmp_dev, board.width);
+        PreparedDevClamp {
+            diffs,
+            payloads,
+            saved_cids,
+            incomes,
+        }
+    })
+    .await
+    .map_err(|e| api_internal_err("開発度クランプ差分生成失敗", e))
+}
+
+#[allow(clippy::result_large_err)]
+async fn persist_dev_clamp_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    clamp: &PreparedDevClamp,
+) -> Result<(), Response> {
+    if clamp.diffs.is_empty() {
+        return Ok(());
+    }
+    crate::db::save_development_chunks_in_tx(tx, season_id, &clamp.payloads)
+        .await
+        .map_err(|e| api_internal_err("開発度クランプチャンク保存失敗", e))?;
+    let alive_fids: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM factions WHERE season_id = ? AND is_extinct = 0")
+            .bind(season_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|e| api_internal_err("開発度クランプ対象勢力取得失敗", e))?;
+    for fid_i64 in alive_fids {
+        let income = u16::try_from(fid_i64)
+            .ok()
+            .and_then(|id| clamp.incomes.get(&id).copied())
+            .unwrap_or(0)
+            .min(i64::MAX as u64) as i64;
+        sqlx::query("UPDATE factions SET points_per_tick = ? WHERE id = ? AND season_id = ?")
+            .bind(income)
+            .bind(fid_i64)
+            .bind(season_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| api_internal_err("開発度クランプ後の産出量更新失敗", e))?;
+    }
+    Ok(())
+}
+
+fn apply_and_broadcast_dev_clamp(
+    state: &AppState,
+    clamp: &PreparedDevClamp,
+    resync_already_sent: bool,
+) {
+    if clamp.diffs.is_empty() {
+        return;
+    }
+    let dev_ver = {
+        let mut board = state.board.write();
+        board.apply_development_diffs_in_place(&clamp.diffs, &clamp.saved_cids);
+        state.bump_dev_version()
+    };
+    state.clear_dev_snapshot_cache();
+    state.invalidate_factions_only_cache();
+    super::entities::broadcast_dev_changes(state, &clamp.diffs, dev_ver, resync_already_sent);
+    let ev = serde_json::json!({ "type": "faction_points_updated" });
+    state.broadcast_event_frame(encode_event_json(&ev.to_string()));
+}
+
 async fn adjust_rule_cooldowns(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
@@ -437,6 +529,18 @@ async fn adjust_rule_cooldowns(
     payload: &crate::board::GameRulesConfig,
 ) -> Result<(), Response> {
     // インターバル設定を短縮または 0 に変更した場合は、既存の残りインターバルにも即時反映する
+    if payload.point_ap_grant_cooldown_ticks < cur_rules.point_ap_grant_cooldown_ticks {
+        let limit = i64::from(payload.point_ap_grant_cooldown_ticks);
+        sqlx::query(
+            "UPDATE factions SET ap_grant_cooldown_ticks = ? WHERE season_id = ? AND ap_grant_cooldown_ticks > ?",
+        )
+        .bind(limit)
+        .bind(season_id)
+        .bind(limit)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| api_internal_err("AP配布クールダウン上限調整失敗", e))?;
+    }
     if payload.alliance_rejoin_cooldown_ticks != cur_rules.alliance_rejoin_cooldown_ticks {
         sqlx::query("UPDATE alliance_cooldowns SET remaining_ticks=min(remaining_ticks,?) WHERE season_id=?")
             .bind(payload.alliance_rejoin_cooldown_ticks).bind(season_id).execute(&mut **tx)
@@ -694,6 +798,11 @@ async fn apply_confirmed_rules_change_with_clock(
     } else {
         Default::default()
     };
+    let dev_clamp = if payload.max_development < cur_rules.max_development {
+        prepare_dev_clamp(&state, payload.max_development).await?
+    } else {
+        PreparedDevClamp::default()
+    };
 
     let rules_json = serde_json::to_string(&payload)
         .map_err(|e| api_internal_err("ゲームルールシリアライズ失敗", e))?;
@@ -841,6 +950,7 @@ async fn apply_confirmed_rules_change_with_clock(
             .await
             .map_err(|e| api_internal_err("旧中核履歴クランプチャンク保存失敗", e))?;
     }
+    persist_dev_clamp_in_tx(&mut tx, season_id, &dev_clamp).await?;
     let should_clear_encirclement = payload.encirclement_capture_ticks == 0;
     if should_clear_encirclement {
         sqlx::query("DELETE FROM cell_encirclement WHERE season_id = ?")
@@ -944,6 +1054,11 @@ async fn apply_confirmed_rules_change_with_clock(
     if !old_core_diffs.is_empty() {
         broadcast_cleared_faction_board(&state, &old_core_diffs, old_core_start_ver);
     }
+    apply_and_broadcast_dev_clamp(
+        &state,
+        &dev_clamp,
+        old_core_diffs.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD,
+    );
     Ok(payload)
     })
     .await
@@ -1311,6 +1426,14 @@ pub(crate) async fn admin_update_all_config_with_clock(
         } else {
             Default::default()
         };
+        let dev_clamp = if next_rules.max_development < cur_rules.max_development {
+            match prepare_dev_clamp(&state_clone, next_rules.max_development).await {
+                Ok(clamp) => clamp,
+                Err(resp) => return resp,
+            }
+        } else {
+            PreparedDevClamp::default()
+        };
 
         let rules_json = match serde_json::to_string(&next_rules) {
             Ok(j) => j,
@@ -1554,6 +1677,9 @@ pub(crate) async fn admin_update_all_config_with_clock(
                 return api_internal_err("旧中核履歴クランプチャンク保存失敗", e);
             }
         }
+        if let Err(resp) = persist_dev_clamp_in_tx(&mut tx, season_id, &dev_clamp).await {
+            return resp;
+        }
         let should_clear_encirclement = next_rules.encirclement_capture_ticks == 0;
         if should_clear_encirclement {
             if let Err(e) = sqlx::query("DELETE FROM cell_encirclement WHERE season_id = ?")
@@ -1690,6 +1816,11 @@ pub(crate) async fn admin_update_all_config_with_clock(
         if !old_core_diffs.is_empty() {
             broadcast_cleared_faction_board(&state_clone, &old_core_diffs, old_core_start_ver);
         }
+        apply_and_broadcast_dev_clamp(
+            &state_clone,
+            &dev_clamp,
+            old_core_diffs.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD,
+        );
 
         Json(serde_json::json!({
             "ok": true,
@@ -1781,6 +1912,84 @@ pub async fn admin_update_game_title(
         Json(serde_json::json!({
             "ok": true,
             "game_title": title_for_task,
+        }))
+        .into_response()
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct AdminUpdatePointUnitPayload {
+    pub point_unit: String,
+    pub expected_point_unit: Option<String>,
+}
+
+pub async fn admin_update_point_unit(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<AdminUpdatePointUnitPayload>,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_rate_limit(&state, &ip) {
+        return r;
+    }
+    let admin_session = match resolve_admin_session(&state, &headers).await {
+        Ok(s) => s,
+        Err(response) => return response,
+    };
+    let admin_id = admin_session.admin_id.clone();
+    let next_unit = match crate::state::normalize_and_validate_point_unit(&payload.point_unit) {
+        Ok(u) => u,
+        Err(msg) => return api_err(StatusCode::BAD_REQUEST, msg),
+    };
+    let state_clone = Arc::clone(&state);
+    let unit_for_task = next_unit.clone();
+    run_uncancellable_mutation(async move {
+        let _action_guard = state_clone.action_mutex.lock().await;
+        let mut tx = match crate::db::begin_immediate(&state_clone.pool).await {
+            Ok(t) => t,
+            Err(e) => return api_internal_err("ポイント単位保存TX開始失敗", e),
+        };
+        if let Err(resp) =
+            verify_admin_write_session_in_tx(&mut tx, &state_clone, &admin_session).await
+        {
+            return resp;
+        }
+        if let Some(expected) = payload.expected_point_unit {
+            let current = state_clone.current_point_unit();
+            if current == unit_for_task {
+                return Json(serde_json::json!({ "ok": true, "point_unit": current }))
+                    .into_response();
+            }
+            if current != expected {
+                return api_err_with_code(
+                    StatusCode::CONFLICT,
+                    "config_conflict",
+                    "別画面で勢力ポイント単位が変更されています。現在の設定を確認してから再度保存してください",
+                );
+            }
+        }
+        if let Err(e) = save_setting_in_tx(&mut tx, "point_unit", &unit_for_task).await {
+            return api_internal_err("ポイント単位保存エラー", e);
+        }
+        if let Err(e) = tx.commit().await {
+            return api_internal_err("ポイント単位保存TXコミット失敗", e);
+        }
+        *state_clone.point_unit.write() = unit_for_task.clone();
+        tracing::warn!(
+            "管理者監査ログ: admin_id={} が勢力ポイント単位を変更 (point_unit={:?})",
+            admin_id,
+            unit_for_task
+        );
+        let ev = serde_json::json!({
+            "type": "point_unit_updated",
+            "point_unit": unit_for_task,
+        });
+        state_clone.broadcast_event_frame(encode_event_json(&ev.to_string()));
+        Json(serde_json::json!({
+            "ok": true,
+            "point_unit": unit_for_task,
         }))
         .into_response()
     })

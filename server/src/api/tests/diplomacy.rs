@@ -56,6 +56,7 @@ async fn ceasefire_expiry_cooldown_and_late_acceptance() {
             accept: true,
             expected_proposal_id: None,
             expected_terms_version: None,
+            terms_display_version: None,
         }));
     assert_eq!(propose().await.status(), StatusCode::OK);
     let expired = advance_ceasefires(&state, 20).await;
@@ -376,6 +377,7 @@ async fn respond_ceasefire_records_diplomacy_log_and_get_diplomacy_returns_500_o
             accept: true,
             expected_proposal_id: None,
             expected_terms_version: None,
+            terms_display_version: None,
         }),
     ).await;
     assert_eq!(stale.status(), StatusCode::CONFLICT);
@@ -392,6 +394,7 @@ async fn respond_ceasefire_records_diplomacy_log_and_get_diplomacy_returns_500_o
             accept: true,
             expected_proposal_id: None,
             expected_terms_version: None,
+            terms_display_version: None,
         }),
         )
         .await
@@ -521,6 +524,7 @@ async fn ceasefire_events_notify_parties_with_names() {
                 accept: false,
                 expected_proposal_id: None,
                 expected_terms_version: None,
+                terms_display_version: None,
             }),
         )
         .await
@@ -578,6 +582,7 @@ async fn ceasefire_events_notify_parties_with_names() {
             accept: true,
             expected_proposal_id: None,
             expected_terms_version: None,
+            terms_display_version: None,
         }),
         )
         .await
@@ -843,6 +848,7 @@ async fn preparation_phase_blocks_all_faction_and_diplomacy_mutations() {
             accept: true,
             expected_proposal_id: None,
             expected_terms_version: None,
+            terms_display_version: None,
         }),
         )
         .await
@@ -1194,6 +1200,7 @@ async fn ceasefire_duration_rules_validation_and_truce_creation() {
             accept: true,
             expected_proposal_id: None,
             expected_terms_version: None,
+            terms_display_version: None,
         }),
     )
     .await;
@@ -1285,6 +1292,7 @@ async fn ceasefire_duration_rules_validation_and_truce_creation() {
             accept: true,
             expected_proposal_id: None,
             expected_terms_version: None,
+            terms_display_version: None,
         }),
         )
         .await
@@ -1653,6 +1661,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
             accept: true,
             expected_proposal_id: None,
             expected_terms_version: None,
+            terms_display_version: None,
         }),
         )
         .await
@@ -1710,6 +1719,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
             accept: true,
             expected_proposal_id: None,
             expected_terms_version: None,
+            terms_display_version: None,
         }),
         )
         .await
@@ -1852,6 +1862,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
             accept: true,
             expected_proposal_id: None,
             expected_terms_version: None,
+            terms_display_version: None,
         }),
         )
         .await
@@ -2764,6 +2775,7 @@ async fn respond_ceasefire_accept_marks_reverse_mutual_proposal_notification_rea
             accept: true,
             expected_proposal_id: None,
             expected_terms_version: None,
+            terms_display_version: None,
         }),
     )
     .await;
@@ -2935,6 +2947,7 @@ async fn cancel_ceasefire_works_enforces_permissions_marks_notification_read_and
             accept: true,
             expected_proposal_id: None,
             expected_terms_version: None,
+            terms_display_version: None,
         }),
     )
     .await;
@@ -4320,6 +4333,7 @@ async fn respond_ceasefire_persists_notifications_atomically_and_rolls_back_on_e
             accept: true,
             expected_proposal_id: None,
             expected_terms_version: None,
+            terms_display_version: None,
         }),
     )
     .await;
@@ -4363,6 +4377,7 @@ async fn respond_ceasefire_persists_notifications_atomically_and_rolls_back_on_e
             accept: true,
             expected_proposal_id: None,
             expected_terms_version: None,
+            terms_display_version: None,
         }),
     )
     .await;
@@ -5735,6 +5750,7 @@ async fn ceasefire_terms_validation_privacy_and_counter_proposal_flow() {
             accept: true,
             expected_proposal_id: None,
             expected_terms_version: None,
+            terms_display_version: None,
         }),
     )
     .await;
@@ -5749,6 +5765,7 @@ async fn ceasefire_terms_validation_privacy_and_counter_proposal_flow() {
             accept: true,
             expected_proposal_id: Some(counter_back_id),
             expected_terms_version: Some("v1:0000000000000000".to_string()),
+            terms_display_version: None,
         }),
     )
     .await;
@@ -5763,6 +5780,7 @@ async fn ceasefire_terms_validation_privacy_and_counter_proposal_flow() {
             accept: true,
             expected_proposal_id: Some(counter_back_id + 999),
             expected_terms_version: Some(back_version.clone()),
+            terms_display_version: None,
         }),
     )
     .await;
@@ -5789,6 +5807,7 @@ async fn ceasefire_terms_validation_privacy_and_counter_proposal_flow() {
             accept: true,
             expected_proposal_id: Some(counter_back_id),
             expected_terms_version: Some(back_version),
+            terms_display_version: None,
         }),
     )
     .await;

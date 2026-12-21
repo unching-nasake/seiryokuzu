@@ -2,6 +2,7 @@ import { RefObject } from 'preact';
 import { formatAp } from '../shared/apFormat';
 import {
   DEFAULT_GAME_TITLE,
+  DEFAULT_POINT_UNIT,
   DiplomacyState,
   FactionSummary,
   OverlayMode,
@@ -139,6 +140,7 @@ export function TopNavBar(props: TopNavBarProps) {
   const factionBadgeCount =
     incomingJoinRequestCount + ceasefireOfferCount + allianceActionCount + cessionOfferCount;
   const gameTitle = season.game_title?.trim() || DEFAULT_GAME_TITLE;
+  const pointUnit = season.point_unit || DEFAULT_POINT_UNIT;
 
   return (
     <header class="top-bar" ref={headerRef}>
@@ -257,14 +259,18 @@ export function TopNavBar(props: TopNavBarProps) {
               <div class="map-settings-title">表示モード</div>
               <div class="map-settings-modes">
                 {OVERLAY_LABELS.map((item) => {
-                  const isDisabled = timelapseMode && item.mode === 4;
+                  const isDisabled = timelapseMode && (item.mode === 4 || item.mode === 7);
                   return (
                     <button
                       key={item.mode}
                       type="button"
                       disabled={isDisabled}
                       class={`map-settings-option ${overlayMode === item.mode ? 'active' : ''}`}
-                      title={isDisabled ? 'タイムラプス再生中は外交モードを利用できません' : item.desc}
+                      title={
+                        isDisabled
+                          ? `タイムラプス再生中は${item.label}モードを利用できません`
+                          : item.desc
+                      }
                       onClick={() => {
                         if (!isDisabled) {
                           onSelectOverlayMode(item.mode);
@@ -376,6 +382,20 @@ export function TopNavBar(props: TopNavBarProps) {
                   style={{ width: `${Math.min(100, (user.ap / user.max_ap) * 100)}%` }}
                 />
               </div>
+            </div>
+          )}
+
+          {myFaction && (
+            <div
+              class="ap-pill desktop-only-ap"
+              title={`勢力ポイント（毎Tick +${(myFaction.points_per_tick ?? 0).toLocaleString()} ${pointUnit} 産出）`}
+            >
+              <span>
+                {pointUnit} {(myFaction.points ?? 0).toLocaleString()}
+                <small style={{ marginLeft: '4px', opacity: 0.85 }}>
+                  +{(myFaction.points_per_tick ?? 0).toLocaleString()}/T
+                </small>
+              </span>
             </div>
           )}
 

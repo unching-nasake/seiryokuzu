@@ -1,10 +1,11 @@
-import type {
-  CeasefireProposalDetail,
-  CeasefireTermDetail,
-  CeasefireTermSummary,
-  CessionSpan,
-  DiplomacyState,
-  FactionSummary,
+import {
+  DEFAULT_POINT_UNIT,
+  type CeasefireProposalDetail,
+  type CeasefireTermDetail,
+  type CeasefireTermSummary,
+  type CessionSpan,
+  type DiplomacyState,
+  type FactionSummary,
 } from './protocol';
 
 /** 1停戦案に含められる保護国解除条件の上限件数（サーバー側と同期） */
@@ -16,7 +17,7 @@ type TermLike = CeasefireTermSummary | CeasefireTermDetail;
 
 /** 閲覧勢力視点で条件が「相手への要求 (demand)」か「自勢力からの提供 (offer)」か判定する */
 export function classifyCeasefireTerm(term: TermLike, viewerFactionId: number): CeasefireTermRole {
-  if (term.kind === 'cession') {
+  if (term.kind === 'cession' || term.kind === 'point_transfer') {
     return term.to_faction_id === viewerFactionId ? 'demand' : 'offer';
   }
   if (term.kind === 'protectorate') {
@@ -36,7 +37,8 @@ function factionName(
 /** 停戦条件を簡潔な日本語テキストへ整形する */
 export function formatCeasefireTermText(
   term: TermLike,
-  factionMap: ReadonlyMap<number, Pick<FactionSummary, 'id' | 'name'>>
+  factionMap: ReadonlyMap<number, Pick<FactionSummary, 'id' | 'name'>>,
+  pointUnit: string = DEFAULT_POINT_UNIT
 ): string {
   if (term.kind === 'cession') {
     const fromName = factionName(factionMap, term.from_faction_id);
@@ -53,6 +55,14 @@ export function formatCeasefireTermText(
     const coreText =
       term.core_count > 0 ? `（うち中核 ${term.core_count.toLocaleString()}マス）` : '';
     return `${fromName} → ${toName} へ ${term.cell_count.toLocaleString()}マス割譲${coreText}`;
+  }
+  if (term.kind === 'point_transfer') {
+    const fromName = factionName(factionMap, term.from_faction_id);
+    const toName = factionName(factionMap, term.to_faction_id);
+    if ('current_points' in term) {
+      return `${fromName} → ${toName} へ ${term.amount.toLocaleString()}${pointUnit}（現在保有 ${term.current_points.toLocaleString()}${pointUnit}）`;
+    }
+    return `${fromName} → ${toName} へ ${term.amount.toLocaleString()}${pointUnit}`;
   }
   if (term.kind === 'protectorate') {
     const suzName = factionName(factionMap, term.suzerain_faction_id);

@@ -1,4 +1,5 @@
 mod commit;
+mod develop;
 pub(super) mod paint;
 mod recolor;
 
@@ -550,7 +551,11 @@ async fn process_cell_action_exec(
     } else {
         None
     };
-    let mut preview = paint::discount::preview_encirclement(state, uid, msg).await;
+    let mut preview = if matches!(msg.mode, ActionMode::Develop) {
+        None
+    } else {
+        paint::discount::preview_encirclement(state, uid, msg).await
+    };
     let mut action_guard = state.action_mutex.lock().await;
     // 競合時は一度だけロック外で再計算。再競合時は従来の確定判定に戻す。
     if preview.as_ref().is_some_and(|p| !p.is_current(state)) {
@@ -667,6 +672,29 @@ async fn process_cell_action_exec(
         .await;
     }
 
+    if matches!(msg.mode, ActionMode::Develop) {
+        let actor = match load_actor_faction_context(state, uid, season_id).await {
+            Ok(actor) => actor,
+            Err(frame) => return frame,
+        };
+        if let Err(frame) = verify_expected_faction_after_lock(state, uid, msg, &actor, session_ctx)
+        {
+            return frame;
+        }
+        return develop::execute_develop_action(
+            actor,
+            state,
+            uid,
+            msg,
+            season_id,
+            &cost_cfg,
+            &rules_cfg,
+            session_ctx,
+            action_guard,
+        )
+        .await;
+    }
+
     paint::execute_paint_action(
         state,
         uid,
@@ -752,7 +780,7 @@ pub(super) fn predict_next_is_core(
             (prev.old_core_faction == my_faction_id && prev.old_core_ttl() > 0)
                 || (!has_other_old_core && initial_core_remaining)
         }
-        ActionKind::Reinforce | ActionKind::Recolor => prev.is_core(),
+        ActionKind::Reinforce | ActionKind::Recolor | ActionKind::Develop => prev.is_core(),
         ActionKind::CaptureEnemyNormal | ActionKind::CaptureEnemyCore => {
             !prev.is_core() && prev.old_core_faction == my_faction_id && prev.old_core_ttl() > 0
         }
@@ -794,5 +822,8 @@ pub(super) fn action_error_text(err: &ActionError, max_layers: u8) -> String {
         ActionError::TargetLayersReached(target) => format!("目標{}層に到達済みです", target),
         ActionError::NotOwnedForReinforce => "自勢力のマスではなくなりました".to_string(),
         ActionError::ExpectedOwnerChanged => "領有者が変わりました。再見積もりしてください".to_string(),
+        ActionError::MaxDevelopmentReached => "開発度は上限に到達しています".to_string(),
+        ActionError::NotOwnedForDevelop => "自勢力のマスのみ開発できます".to_string(),
+        ActionError::TargetDevelopmentReached(target) => format!("目標開発度{}に到達済みです", target),
     }
 }

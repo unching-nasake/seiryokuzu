@@ -180,14 +180,15 @@ export const OVERLAY_LABELS: Array<{ mode: OverlayMode; label: string; desc: str
   { mode: 4, label: '同盟', desc: '同盟ごとに領土を統一色で表示。未加盟勢力は暗い勢力色' },
   { mode: 5, label: '外交', desc: '自勢力(緑)・同盟(青)・宗主(紫)・保護(水)・停戦(黄)・交戦(赤)・他(灰)' },
   { mode: 6, label: '保護国', desc: '宗主国(実色)と保護国(宗主色の斜線)の関係を接続線・ラベル付きで表示' },
+  { mode: 7, label: '開発度', desc: 'マスの開発度（ポイント産出倍率）をヒートマップ表示' },
 ];
 
-/** タイムラプス再生時は外交モード(4)のみ無効化し標準(0)へフォールバックした実効表示モードを返す */
+/** タイムラプス再生時は外交モード(4)・開発度モード(7)を標準(0)へフォールバックした実効表示モードを返す */
 export function resolveEffectiveOverlayMode(
   overlayMode: OverlayMode,
   timelapseMode: boolean
 ): OverlayMode {
-  return timelapseMode && overlayMode === 4 ? 0 : overlayMode;
+  return timelapseMode && (overlayMode === 4 || overlayMode === 7) ? 0 : overlayMode;
 }
 
 /** 設定メニューやキー入力による表示モード切替の遷移先を返す */
@@ -197,7 +198,7 @@ export function resolveNextOverlayMode(
   timelapseMode: boolean
 ): OverlayMode {
   if (!timelapseMode) return next;
-  if (next === 4) return prev;
+  if (next === 4 || next === 7) return prev;
   // ライブ外交表示がタイムラプス中だけ標準に見えている場合、再生終了時に外交へ戻せるよう維持する
   if (prev === 4 && next === 0) return prev;
   return next;

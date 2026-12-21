@@ -91,3 +91,79 @@ export function drawLayerHeatmapValuesFromRaw(
   const cells = collectLayerHeatmapCells(rawCells, boardWidth, cam, cssW, cssH, boardHeight);
   renderLayerHeatmapCells(ctx, cam, cssW, cssH, cells);
 }
+
+export interface DevHeatmapCell {
+  x: number;
+  y: number;
+  dev: number;
+}
+
+/** 可視範囲の開発度セルを収集する */
+export function collectDevHeatmapCells(
+  rawCells: Uint8Array,
+  devCells: Uint8Array | undefined,
+  boardWidth: number,
+  cam: CameraState,
+  cssW: number,
+  cssH: number,
+  boardHeight: number = boardWidth
+): DevHeatmapCell[] {
+  if (
+    !devCells ||
+    boardWidth <= 0 ||
+    boardHeight <= 0 ||
+    rawCells.byteLength < boardWidth * boardHeight * CELL_BYTES ||
+    devCells.byteLength < boardWidth * boardHeight
+  ) {
+    return [];
+  }
+  const halfW = (cssW * 0.5) / cam.zoom;
+  const halfH = (cssH * 0.5) / cam.zoom;
+  const minX = Math.max(0, Math.floor(cam.cx - halfW));
+  const maxX = Math.min(boardWidth - 1, Math.floor(cam.cx + halfW));
+  const minY = Math.max(0, Math.floor(cam.cy - halfH));
+  const maxY = Math.min(boardHeight - 1, Math.floor(cam.cy + halfH));
+
+  const cells: DevHeatmapCell[] = [];
+  for (let cy = minY; cy <= maxY; cy++) {
+    const rowBase = cy * boardWidth;
+    for (let cx = minX; cx <= maxX; cx++) {
+      const idx = rowBase + cx;
+      const off = idx * CELL_BYTES;
+      if ((rawCells[off] & 1) === 0) continue;
+      const fid = rawCells[off + 4] | (rawCells[off + 5] << 8);
+      if (fid === 0 || fid === GPU_SEA_FACTION_ID) continue;
+      cells.push({ x: cx, y: cy, dev: devCells[idx] });
+    }
+  }
+  return cells;
+}
+
+/** 収集済みの開発度セル一覧を 2D Canvas へ描画する */
+export function renderDevHeatmapCells(
+  ctx: CanvasRenderingContext2D,
+  cam: CameraState,
+  cssW: number,
+  cssH: number,
+  cells: readonly DevHeatmapCell[]
+): void {
+  if (cells.length === 0) return;
+
+  const fontSize = Math.max(8, Math.min(20, Math.floor(cam.zoom * 0.44)));
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.font = `700 ${fontSize}px ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace`;
+  ctx.lineWidth = Math.max(2, fontSize * 0.24);
+  ctx.strokeStyle = 'rgba(9, 14, 26, 0.85)';
+
+  for (let i = 0; i < cells.length; i++) {
+    const cell = cells[i];
+    const screenX = (cell.x + 0.5 - cam.cx) * cam.zoom + cssW * 0.5;
+    const screenY = (cell.y + 0.5 - cam.cy) * cam.zoom + cssH * 0.5;
+    const text = String(cell.dev);
+    ctx.fillStyle = cell.dev > 0 ? '#ffffff' : 'rgba(255, 255, 255, 0.58)';
+    ctx.strokeText(text, screenX, screenY);
+    ctx.fillText(text, screenX, screenY);
+  }
+}

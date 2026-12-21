@@ -33,6 +33,7 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
         .route("/api/season/status", get(api::season_status))
         .route("/api/online-users", get(api::list_online_users))
         .route("/api/board/snapshot", get(api::board_snapshot))
+        .route("/api/board/development", get(api::board_development_snapshot))
         .route("/api/board/encirclement", get(api::get_board_encirclement))
         .route("/api/board/cell", get(api::get_board_cell))
         .route("/api/rankings/players", get(api::get_player_rankings))
@@ -71,6 +72,7 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/factions/{id}/settings", post(api::update_faction_settings))
         .route("/api/factions/{id}/rename", post(api::rename_faction))
+        .route("/api/factions/{id}/grant-ap", post(api::grant_faction_ap))
         .route("/api/auth/auto_paint", post(api::update_auto_paint))
         .route("/api/push/vapid-public-key", get(api::get_push_vapid_public_key))
         .route("/api/push/status", post(api::push_subscription_status))
@@ -115,6 +117,22 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
             "/api/diplomacy/cession/{id}/cancel",
             post(api::cancel_cession),
         )
+        .route(
+            "/api/diplomacy/points/send",
+            post(api::send_faction_points),
+        )
+        .route(
+            "/api/diplomacy/points/request",
+            post(api::request_faction_points),
+        )
+        .route(
+            "/api/diplomacy/points/proposals/{id}/respond",
+            post(api::respond_point_proposal),
+        )
+        .route(
+            "/api/diplomacy/points/proposals/{id}/cancel",
+            post(api::cancel_point_proposal),
+        )
         .route("/api/admin/login", post(api::admin_login))
         .route("/api/admin/logout", post(api::admin_logout))
         .route("/api/admin/me", get(api::admin_me))
@@ -132,6 +150,7 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/rules_config", post(api::admin_update_rules_config_route))
         .route("/api/admin/all_config", post(api::admin_update_all_config))
         .route("/api/admin/game_title", post(api::admin_update_game_title))
+        .route("/api/admin/point_unit", post(api::admin_update_point_unit))
         .route("/api/admin/factions/{id}/rename", post(api::admin_rename_faction))
         .route("/api/admin/factions/{id}", delete(api::admin_delete_faction))
         .route("/api/admin/users/{id}", delete(api::admin_delete_user))

@@ -308,7 +308,7 @@ export async function executeMultiSelectBatch(
   }
 
   const requiredAp = items.reduce((sum, it) => sum + it.costAp, 0);
-  if (opts.mode === 0 && requiredAp > curInit.user.ap) {
+  if ((opts.mode === 0 || opts.mode === 2) && requiredAp > curInit.user.ap) {
     ctx.addToast(
       `APが不足しているため実行できません（必要: ${requiredAp} AP / 保有: ${curInit.user.ap} AP）`,
       'error'
@@ -316,7 +316,8 @@ export async function executeMultiSelectBatch(
     return;
   }
 
-  const effectiveTargetLayers = opts.mode === 0 ? (plan.targetLayers ?? null) : null;
+  const effectiveTargetLayers =
+    opts.mode === 0 || opts.mode === 2 ? (plan.targetLayers ?? null) : null;
   const steps = buildMultiSelectExecutionSteps(
     items,
     effectiveTargetLayers,
@@ -561,7 +562,15 @@ export async function executeMultiSelectBatch(
           sharedSnapshot.seq = -1;
         }
         const minExpectedLayers = batchExpectedLayerByKey.get(step.key);
-        lastEffectiveLayers = Math.max(liveCell.layers, minExpectedLayers ?? 0);
+        const liveDevBuf = opts.mode === 2 ? ctx.buffersRef.current?.devCells : undefined;
+        const liveDevVal =
+          liveDevBuf && step.y * curBoardW + step.x < liveDevBuf.length
+            ? liveDevBuf[step.y * curBoardW + step.x]
+            : 0;
+        lastEffectiveLayers =
+          opts.mode === 2
+            ? Math.max(liveDevVal, minExpectedLayers ?? 0)
+            : Math.max(liveCell.layers, minExpectedLayers ?? 0);
         let liveHasOverseasCoastalAccess = false;
         let liveOverseasSeaDist = 0;
         let liveOverseasPorts: Array<{ x: number; y: number }> = [];
@@ -750,6 +759,13 @@ export async function executeMultiSelectBatch(
           liveCell.adjacent ||
           pendingReflectKeys.size > 0 ||
           (myFaction?.territory_count ?? 0) > 0;
+        const liveDevCells = ctx.buffersRef.current?.devCells;
+        const liveDev =
+          liveDevCells && step.y * curBoardW + step.x < liveDevCells.length
+            ? liveDevCells[step.y * curBoardW + step.x]
+            : 0;
+        const maxDevelopment =
+          ctx.stateRef.current.season.game_rules?.max_development ?? 100;
         return evaluateLiveBatchStep(
           stepItem,
           { ...liveCell, nearestCoreDist },
@@ -758,6 +774,8 @@ export async function executeMultiSelectBatch(
             recolorTargetColorId: opts.colorId,
             myFactionId: startFactionId,
             maxLayers: maxLayersLimit,
+            maxDevelopment,
+            liveDev,
             targetLayers: step.finalTargetLayer,
             minExpectedLayers,
             costConfig: effCfg,
@@ -888,19 +906,23 @@ export async function executeMultiSelectBatch(
         sentStepCount += 1;
         // 指定色（ID 0 を含む）のある手は権限喪失時に通常塗りへ変えず、上の前提検査で停止する
         const wireMode: WireActionMode =
-          opts.mode === 1 ? 1 : step.colorId !== null ? 2 : 0;
-        const wireColorId = opts.mode === 1 ? opts.colorId : (step.colorId ?? 0);
+          opts.mode === 2 ? 3 : opts.mode === 1 ? 1 : step.colorId !== null ? 2 : 0;
+        const wireColorId = opts.mode === 1 ? opts.colorId : opts.mode === 2 ? 0 : (step.colorId ?? 0);
         const nextExpectedLayer =
           opts.mode === 0
             ? step.kind === 'reinforce'
               ? Math.min(maxLayersLimit, lastEffectiveLayers + 1)
               : 1
-            : undefined;
+            : opts.mode === 2
+              ? lastEffectiveLayers + 1
+              : undefined;
         const reinforceOnly = opts.mode === 0 && step.kind === 'reinforce';
         const conditionTargetLayers =
           opts.mode === 0
             ? (step.finalTargetLayer ?? (reinforceOnly ? (nextExpectedLayer ?? 1) : 1))
-            : undefined;
+            : opts.mode === 2
+              ? (step.finalTargetLayer ?? nextExpectedLayer ?? 1)
+              : undefined;
         const sentActionId = ctx.nextActionIdRef.current + 1;
         const stepSelectionGen = ctx.multiSelectSelectionGenRef?.current;
         const outcome = await sendBatchSingleAction(
@@ -923,7 +945,9 @@ export async function executeMultiSelectBatch(
           expectedCostAp,
           opts.mode === 0
             ? { targetLayers: conditionTargetLayers, reinforceOnly, expectedOwner: step.item.supportOwner ?? startFactionId }
-            : undefined,
+            : opts.mode === 2
+              ? { targetLayers: conditionTargetLayers, reinforceOnly: false }
+              : undefined,
           decision.confirmWar && decision.warTargetFactionId !== undefined
             ? opts.approvedWarScopeVersions?.get(decision.warTargetFactionId)
             : undefined
@@ -998,6 +1022,63 @@ export async function executeMultiSelectBatch(
                 targetLayer: step.finalTargetLayer,
                 expectedNextLayer: nextExpectedLayer,
                 maxLayers: maxLayersLimit,
+              });
+            }
+          } else if (opts.mode === 2) {
+            const okKey = cellKey(step.x, step.y, curBoardW);
+            const hasConfirmedDev =
+              typeof outcome.appliedLayers === 'number' && Number.isFinite(outcome.appliedLayers);
+            const hasConfirmedOwner =
+              typeof outcome.appliedOwner === 'number' && Number.isFinite(outcome.appliedOwner);
+            const hasBoardVersion =
+              typeof outcome.boardVersion === 'number' && Number.isFinite(outcome.boardVersion);
+            const appliedDev = hasConfirmedDev
+              ? outcome.appliedLayers!
+              : (nextExpectedLayer ?? 1);
+            const ownerMatches = hasConfirmedOwner
+              ? outcome.appliedOwner === startFactionId
+              : true;
+            if (ownerMatches) {
+              batchExpectedLayerByKey.set(okKey, appliedDev);
+            }
+            const maxDevLim =
+              ctx.stateRef.current.season.game_rules?.max_development ?? 100;
+            const effTarget =
+              step.finalTargetLayer !== null
+                ? Math.min(step.finalTargetLayer, maxDevLim)
+                : null;
+            if (hasConfirmedDev) {
+              if (ownerMatches && (effTarget === null || outcome.appliedLayers! >= effTarget)) {
+                ctx.removeMultiSelectCells([{ x: step.x, y: step.y }]);
+                completedCellKeys.add(okKey);
+              }
+            } else if (effTarget === null) {
+              ctx.removeMultiSelectCells([{ x: step.x, y: step.y }]);
+              completedCellKeys.add(okKey);
+            } else if (ctx.unknownBatchCellsRef) {
+              const coordKey = `${step.x},${step.y}`;
+              ctx.unknownBatchCellsRef.current.set(coordKey, {
+                recheck: 'success',
+                ...(hasBoardVersion
+                  ? {
+                      successBoardVersion: outcome.boardVersion,
+                      successWsConnSeq: ctx.boardSyncConnSeqRef?.current ?? undefined,
+                    }
+                  : {}),
+                actionId: sentActionId,
+                wsGen: ctx.wsGenRef.current,
+                userId: ctx.stateRef.current.user?.id,
+                logoutId: ctx.stateRef.current.user?.logout_id,
+                factionId: startFactionId,
+                expectedOwner: startFactionId,
+                x: step.x,
+                y: step.y,
+                colorId: step.colorId,
+                selectionGen: stepSelectionGen,
+                targetLayer: step.finalTargetLayer,
+                expectedNextLayer: nextExpectedLayer,
+                maxLayers: maxDevLim,
+                isDevelop: true,
               });
             }
           } else {
@@ -1102,7 +1183,10 @@ export async function executeMultiSelectBatch(
           // send_failed / disconnected / timeout
           // 送信済みで結果不明になった塗りマスは未送信分から分離し、応答または再同期で照合するまで再実行候補に戻さない。
           // ただしユーザー切替・セッション変更・接続世代変更・選択世代変更で既に失効した操作は新しい選択世代へ登録しない。
-          if (opts.mode === 0 && (outcome.kind === 'timeout' || outcome.kind === 'disconnected')) {
+          if (
+            (opts.mode === 0 || opts.mode === 2) &&
+            (outcome.kind === 'timeout' || outcome.kind === 'disconnected')
+          ) {
             unknownOutcomeCount += 1;
             const curUserAfterAwait = ctx.stateRef.current.user;
             const stillSameBatchContext =
@@ -1116,20 +1200,25 @@ export async function executeMultiSelectBatch(
                 ctx.multiSelectSelectionGenRef?.current === stepSelectionGen);
             if (stillSameBatchContext) {
               const coordKey = `${step.x},${step.y}`;
+              const maxCap =
+                opts.mode === 2
+                  ? (ctx.stateRef.current.season.game_rules?.max_development ?? 100)
+                  : maxLayersLimit;
               ctx.unknownBatchCellsRef?.current.set(coordKey, {
                 actionId: sentActionId,
                 wsGen: startWsGen,
                 userId: startUserId,
                 ...(startLogoutId !== undefined ? { logoutId: startLogoutId } : {}),
                 factionId: startFactionId,
-                expectedOwner: step.item.supportOwner ?? startFactionId,
+                expectedOwner: opts.mode === 2 ? startFactionId : (step.item.supportOwner ?? startFactionId),
                 x: step.x,
                 y: step.y,
                 colorId: step.colorId,
                 selectionGen: stepSelectionGen,
                 targetLayer: step.finalTargetLayer,
                 expectedNextLayer: nextExpectedLayer,
-                maxLayers: maxLayersLimit,
+                maxLayers: maxCap,
+                ...(opts.mode === 2 ? { isDevelop: true } : {}),
               });
               ctx.removeMultiSelectCells([{ x: step.x, y: step.y }]);
             }

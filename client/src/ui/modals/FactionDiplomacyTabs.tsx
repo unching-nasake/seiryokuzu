@@ -31,6 +31,7 @@ export interface FactionWarTabProps {
   outgoingProposals: CeasefireProposal[];
   ceasefireSchedules?: CeasefireScheduleSummary[];
   ceasefireDurationTicks: number;
+  pointUnit?: string;
   isPhaseLocked: boolean;
   wsConnected?: boolean;
   busy: boolean;
@@ -65,6 +66,7 @@ export function FactionWarTab({
   outgoingProposals,
   ceasefireSchedules = [],
   ceasefireDurationTicks,
+  pointUnit,
   isPhaseLocked,
   wsConnected,
   busy,
@@ -209,6 +211,7 @@ export function FactionWarTab({
                   terms={p.terms}
                   viewerFactionId={myFactionId}
                   factionMap={factionMap}
+                  pointUnit={pointUnit}
                   compact
                 />
               </div>
@@ -350,6 +353,7 @@ export function FactionWarTab({
                       terms={scheduled.terms}
                       viewerFactionId={myFactionId}
                       factionMap={factionMap}
+                      pointUnit={pointUnit}
                       compact
                     />
                   )}
@@ -393,6 +397,7 @@ export function FactionWarTab({
                       terms={outgoingProposal.terms}
                       viewerFactionId={myFactionId}
                       factionMap={factionMap}
+                      pointUnit={pointUnit}
                       compact
                     />
                   )}

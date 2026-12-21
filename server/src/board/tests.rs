@@ -2812,3 +2812,77 @@ fn relieving_corridor_clears_encirclement_immediately_without_affecting_unrelate
         effective_encirclement_discount_pct(30, 9, rules.encirclement_capture_ticks) > 0
     );
 }
+
+#[test]
+fn cell_tick_income_and_stepped_develop_ap_cost_behave_as_designed() {
+    assert_eq!(cell_tick_income(false, 0), 1);
+    assert_eq!(cell_tick_income(true, 0), 3);
+    assert_eq!(cell_tick_income(false, 10), 11);
+    assert_eq!(cell_tick_income(true, 10), 33);
+    assert_eq!(cell_tick_income(false, 100), 101);
+    assert_eq!(cell_tick_income(true, 100), 303);
+
+    let cfg = CostConfig::default();
+    assert_eq!(cfg.develop_ap_cost(0), 1);
+    assert_eq!(cfg.develop_ap_cost(9), 1);
+    assert_eq!(cfg.develop_ap_cost(10), 2);
+    assert_eq!(cfg.develop_ap_cost(50), 6);
+    assert_eq!(cfg.develop_ap_cost(99), 10);
+    let total_0_to_100: u32 = (0u8..100u8).map(|d| u32::from(cfg.develop_ap_cost(d))).sum();
+    assert_eq!(total_0_to_100, 550);
+
+    let custom = CostConfig {
+        dev_ap_base_cost: 2,
+        dev_ap_cost_step: 5,
+        dev_ap_cost_increment: 3,
+        ..CostConfig::default()
+    };
+    assert_eq!(custom.develop_ap_cost(0), 2);
+    assert_eq!(custom.develop_ap_cost(4), 2);
+    assert_eq!(custom.develop_ap_cost(5), 5);
+    assert_eq!(custom.develop_ap_cost(10), 8);
+    assert!(custom.validate().is_ok());
+
+    assert!(CostConfig {
+        dev_ap_base_cost: 0,
+        ..CostConfig::default()
+    }
+    .validate()
+    .is_err());
+    assert!(CostConfig {
+        dev_ap_cost_step: 0,
+        ..CostConfig::default()
+    }
+    .validate()
+    .is_err());
+}
+
+#[test]
+fn development_halves_on_capture_and_resets_on_clear() {
+    let mut board = flat_land_board(50);
+    let rules = GameRulesConfig::default();
+    let idx1 = board.idx(10, 10);
+    board.cells[idx1].faction_id = 1;
+    board.cells[idx1].color_id = 1;
+    board.cells[idx1].layers = 1;
+    board.cells[idx1].set_core(true);
+    let idx2 = board.idx(11, 10);
+    board.cells[idx2].faction_id = 2;
+    board.cells[idx2].color_id = 2;
+    board.cells[idx2].layers = 1;
+    board.set_development_in_place(11, 10, 15);
+    board.mark_index_dirty_ids(&[board.chunk_id(10, 10)]);
+
+    let eval_capture = board.evaluate_action(11, 10, 1, ActionMode::Paint, 0).unwrap();
+    board.apply_evaluated_action_with_rules(11, 10, 1, 1, 1, eval_capture, false, &rules);
+    assert_eq!(board.development_at(11, 10), 7);
+
+    // 自勢力重ね塗りでは開発度を維持する
+    let eval_reinf = board.evaluate_action(11, 10, 1, ActionMode::Paint, 0).unwrap();
+    board.apply_evaluated_action_with_rules(11, 10, 1, 1, 1, eval_reinf, false, &rules);
+    assert_eq!(board.development_at(11, 10), 7);
+
+    // 滅亡クリア（空白地化）で開発度が 0 に戻る
+    board.clear_faction_cells_in_place(1);
+    assert_eq!(board.development_at(11, 10), 0);
+}

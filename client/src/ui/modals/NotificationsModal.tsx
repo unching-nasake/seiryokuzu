@@ -42,6 +42,7 @@ export interface NotificationsModalProps {
   factions: FactionSummary[];
   diplomacy: DiplomacyState;
   phase: SeasonPhase;
+  pointUnit?: string;
   wsConnected?: boolean;
   notifications: NotificationItem[];
   browserNotifEnabled: boolean;
@@ -85,6 +86,7 @@ export function NotificationsModal({
   factions,
   diplomacy,
   phase,
+  pointUnit,
   wsConnected,
   notifications,
   browserNotifEnabled,
@@ -643,6 +645,7 @@ export function NotificationsModal({
                           terms={p.terms}
                           viewerFactionId={myFid}
                           factionMap={fMap}
+                          pointUnit={pointUnit}
                           compact
                         />
                       )}

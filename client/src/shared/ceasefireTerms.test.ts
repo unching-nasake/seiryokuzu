@@ -43,6 +43,12 @@ describe('ceasefireTerms helpers', () => {
     expect(
       classifyCeasefireTerm({ kind: 'release_protectorate', suzerain_faction_id: 1, protectorate_faction_id: 3 }, 1)
     ).toBe('offer');
+    expect(
+      classifyCeasefireTerm({ kind: 'point_transfer', from_faction_id: 2, to_faction_id: 1, amount: 50 }, 1)
+    ).toBe('demand');
+    expect(
+      classifyCeasefireTerm({ kind: 'point_transfer', from_faction_id: 1, to_faction_id: 2, amount: 50 }, 1)
+    ).toBe('offer');
   });
 
   it('停戦条件の日本語テキスト整形が割譲・中核・失効・保護国化・保護解除に対応する', () => {
@@ -64,6 +70,28 @@ describe('ceasefireTerms helpers', () => {
         factionMap
       )
     ).toBe('青国 による 緑国 の保護国解除');
+    expect(
+      formatCeasefireTermText(
+        { kind: 'point_transfer', from_faction_id: 2, to_faction_id: 1, amount: 1200 },
+        factionMap,
+        'G'
+      )
+    ).toBe('青国 → 赤国 へ 1,200G');
+    expect(
+      formatCeasefireTermText(
+        {
+          kind: 'point_transfer',
+          from_faction_id: 2,
+          to_faction_id: 1,
+          amount: 1200,
+          current_points: 500,
+          fulfillable: false,
+          block_reason: '残高不足',
+        },
+        factionMap,
+        'P'
+      )
+    ).toBe('青国 → 赤国 へ 1,200P（現在保有 500P）');
   });
 
   it('保護国化の事前判定は多段保護・解除予定除外・同盟加盟・上限・クールダウン・同盟交戦を正しく扱う', () => {

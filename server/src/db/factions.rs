@@ -273,6 +273,14 @@ async fn cleanup_removed_faction_relations_in_tx(
     .bind(faction_id)
     .execute(&mut **tx)
     .await?;
+    sqlx::query(
+        "DELETE FROM point_transfer_proposals WHERE season_id = ? AND (from_faction_id = ? OR to_faction_id = ?)",
+    )
+    .bind(season_id)
+    .bind(faction_id)
+    .bind(faction_id)
+    .execute(&mut **tx)
+    .await?;
     // 勢力削除トリガーで同盟員・空同盟が消える前に、滅亡/併合による同盟離脱・解散イベントを記録する
     let alliance_membership: Option<(i64, String)> = sqlx::query_as(
         "SELECT a.id, a.name

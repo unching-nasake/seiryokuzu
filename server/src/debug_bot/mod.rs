@@ -240,18 +240,30 @@ pub async fn run_step_checked(
         .await
         .map_err(|e| DebugBotStepError::Internal(format!("debug_bot TXコミット失敗: {e}")))?;
 
-    // TX コミット後にのみ、同一の盤面ライトロック内で盤面・塗り主・版を更新し、解放後に WS 配信する
+    // TX コミット後にのみ、同一の盤面ライトロック内で盤面・塗り主・開発度・版を更新し、解放後に WS 配信する
     if !tactical_plan.cell_diffs.is_empty() {
         let chunk_count = tactical_plan.cell_diffs.chunks(4000).len() as u64;
-        let start_ver = {
+        let (start_ver, dev_ver) = {
             let mut board = state.board.write();
             board.apply_cell_diffs_in_place(&tactical_plan.cell_diffs);
             board.apply_painter_diffs_in_place(&tactical_plan.painter_diffs, &[]);
-            state.bump_board_version_n(chunk_count).0
+            let dev_ver = if !tactical_plan.dev_diffs.is_empty() {
+                board.apply_development_diffs_in_place(&tactical_plan.dev_diffs, &[]);
+                Some(state.bump_dev_version())
+            } else {
+                None
+            };
+            (state.bump_board_version_n(chunk_count).0, dev_ver)
         };
         for (i, chunk) in tactical_plan.cell_diffs.chunks(4000).enumerate() {
             let ver = start_ver + i as u64;
             state.broadcast_diff_frame(crate::protocol::encode_cell_diff_batch(ver, chunk));
+        }
+        if let Some(dv) = dev_ver {
+            state.clear_dev_snapshot_cache();
+            for chunk in tactical_plan.dev_diffs.chunks(4000) {
+                state.broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(dv, chunk));
+            }
         }
     }
 

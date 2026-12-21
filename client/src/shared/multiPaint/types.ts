@@ -2,6 +2,9 @@ import { EncirclementScanCache, EncirclementTicksEntry } from '../encirclement';
 import {
   ActionMode,
   CostConfig,
+  DEFAULT_DEV_AP_BASE_COST,
+  DEFAULT_DEV_AP_COST_INCREMENT,
+  DEFAULT_DEV_AP_COST_STEP,
   DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT,
   SeasonPhase,
 } from '../protocol';
@@ -36,6 +39,9 @@ export const DEFAULT_COST_CONFIG: CostConfig = {
   core_distance_step: 10,
   core_distance_rate: 1,
   encirclement_attack_discount_pct: DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT,
+  dev_ap_base_cost: DEFAULT_DEV_AP_BASE_COST,
+  dev_ap_cost_step: DEFAULT_DEV_AP_COST_STEP,
+  dev_ap_cost_increment: DEFAULT_DEV_AP_COST_INCREMENT,
 };
 
 export interface MultiSelectCell {
@@ -46,7 +52,7 @@ export interface MultiSelectCell {
 }
 
 export type MultiSelectTool = 'cell' | 'rect' | 'rect-remove' | 'cluster' | 'pan';
-export type MultiSelectStepKind = 'claim' | 'reinforce' | 'capture' | 'capture_core' | 'recolor';
+export type MultiSelectStepKind = 'claim' | 'reinforce' | 'capture' | 'capture_core' | 'recolor' | 'develop';
 
 export interface MultiSelectPlannedItem {
   supportOwner?: number;
@@ -117,7 +123,11 @@ export interface MultiSelectPlanParams {
   phase: SeasonPhase;
   costConfig?: CostConfig;
   maxLayers?: number;
-  /** 目標層数（null/undefined/<=0 の場合は従来の +1 モード） */
+  /** マス開発度の上限（mode === 2 時） */
+  maxDevelopment?: number;
+  /** ライブ開発度バッファ（mode === 2 時） */
+  devCells?: Uint8Array<ArrayBufferLike>;
+  /** 目標層数または目標開発度（null/undefined/<=0 の場合は従来の +1 モード） */
   targetLayers?: number | null;
   initialCoreRemaining?: number;
   /** 支援で旧中核を奪還した同盟国自身の連結昇格枠 */
@@ -150,6 +160,7 @@ export interface MultiSelectWithoutWarPlan {
     reinforce: number;
     capture: number;
     recolor: number;
+    develop?: number;
   };
 }
 
@@ -166,6 +177,7 @@ export interface MultiSelectPlan {
     reinforce: number;
     capture: number;
     recolor: number;
+    develop?: number;
   };
   warTargets: MultiSelectWarTargetSummary[];
   enclaveCount: number;

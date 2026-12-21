@@ -11,15 +11,23 @@ import {
   ApConfig,
   CostConfig,
   DEFAULT_ASSIMILATION_MAX_DISTANCE,
+  DEFAULT_DEV_AP_BASE_COST,
+  DEFAULT_DEV_AP_COST_INCREMENT,
+  DEFAULT_DEV_AP_COST_STEP,
   DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS,
   DEFAULT_INITIAL_CORE_QUOTA,
+  DEFAULT_MAX_DEVELOPMENT,
   DEFAULT_PAINT_BURST,
   DEFAULT_PAINT_MAX_PER_SEC,
+  DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
+  DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP,
+  DEFAULT_POINT_AP_GRANT_MAX_AP,
   DEFAULT_RECOLOR_BURST,
   DEFAULT_RECOLOR_MAX_PER_SEC,
   formatJstDateTime,
   GameRulesConfig,
   MapSizeLimits,
+  MAX_DEVELOPMENT_LIMIT,
   MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT,
   MAX_LAYERS,
   MAX_LAYERS_LIMIT,
@@ -127,6 +135,10 @@ export const SECESSION_FIELDS = [
 
 export const DEFAULT_GAME_RULES: GameRulesConfig = {
   max_layers: MAX_LAYERS,
+  max_development: DEFAULT_MAX_DEVELOPMENT,
+  point_ap_grant_cooldown_ticks: DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
+  point_ap_grant_cost_per_member_ap: DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP,
+  point_ap_grant_max_ap: DEFAULT_POINT_AP_GRANT_MAX_AP,
   initial_core_quota: DEFAULT_INITIAL_CORE_QUOTA,
   assimilation_required_ticks: 10,
   assimilation_max_distance: DEFAULT_ASSIMILATION_MAX_DISTANCE,
@@ -189,6 +201,12 @@ export function mergeGameRulesSection(
       return {
         ...base,
         max_layers: source.max_layers,
+        max_development: source.max_development ?? DEFAULT_MAX_DEVELOPMENT,
+        point_ap_grant_cooldown_ticks:
+          source.point_ap_grant_cooldown_ticks ?? DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
+        point_ap_grant_cost_per_member_ap:
+          source.point_ap_grant_cost_per_member_ap ?? DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP,
+        point_ap_grant_max_ap: source.point_ap_grant_max_ap ?? DEFAULT_POINT_AP_GRANT_MAX_AP,
         initial_core_quota: source.initial_core_quota,
         assimilation_required_ticks: source.assimilation_required_ticks,
         assimilation_max_distance: source.assimilation_max_distance,
@@ -250,6 +268,10 @@ export const GAME_RULES_SECTION_KEYS: Record<GameRulesSection, readonly (keyof G
   ],
   territory: [
     'max_layers',
+    'max_development',
+    'point_ap_grant_cooldown_ticks',
+    'point_ap_grant_cost_per_member_ap',
+    'point_ap_grant_max_ap',
     'initial_core_quota',
     'assimilation_required_ticks',
     'assimilation_max_distance',
@@ -677,6 +699,18 @@ export function checkCostConfig(cost: CostConfig): { fields: (keyof CostConfig)[
   ) {
     return { fields: ['encirclement_attack_discount_pct'], text: `包囲攻撃ボーナス割引率は 0〜${MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT}% の整数で指定してください` };
   }
+  const devBase = cost.dev_ap_base_cost ?? DEFAULT_DEV_AP_BASE_COST;
+  if (!Number.isInteger(devBase) || devBase < 1 || devBase > 1000) {
+    return { fields: ['dev_ap_base_cost'], text: '開発AP基本コストは 1〜1000 の整数で指定してください' };
+  }
+  const devStep = cost.dev_ap_cost_step ?? DEFAULT_DEV_AP_COST_STEP;
+  if (!Number.isInteger(devStep) || devStep < 1 || devStep > 255) {
+    return { fields: ['dev_ap_cost_step'], text: '開発APコスト増加ステップは 1〜255 の整数で指定してください' };
+  }
+  const devInc = cost.dev_ap_cost_increment ?? DEFAULT_DEV_AP_COST_INCREMENT;
+  if (!Number.isInteger(devInc) || devInc < 0 || devInc > 1000) {
+    return { fields: ['dev_ap_cost_increment'], text: '開発APコスト増加量は 0〜1000 の整数で指定してください' };
+  }
   // サーバー側 CostConfig::validate と同様に 1000×1000 盤面（海越え経由を含む最大中核距離 1,998 マス）で発生し得る2パターンが u16 上限内に収まるか検証
   const maxEnemyMult = Math.max(cost.enemy_normal_multiplier, cost.enemy_core_multiplier);
   const maxBaseRaw = MAX_LAYERS_LIMIT * cost.claim_cost * maxEnemyMult;
@@ -708,6 +742,22 @@ export function checkGameRulesConfig(rules: GameRulesConfig): { fields: (keyof G
     rules.max_layers > MAX_LAYERS_LIMIT
   ) {
     return { fields: ['max_layers'], text: `重ね塗り最大層数は 1〜${MAX_LAYERS_LIMIT} の整数で指定してください` };
+  }
+  const maxDev = rules.max_development ?? DEFAULT_MAX_DEVELOPMENT;
+  if (!Number.isInteger(maxDev) || maxDev < 0 || maxDev > MAX_DEVELOPMENT_LIMIT) {
+    return { fields: ['max_development'], text: `開発度上限は 0〜${MAX_DEVELOPMENT_LIMIT} の整数で指定してください` };
+  }
+  const grantCd = rules.point_ap_grant_cooldown_ticks ?? DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS;
+  if (!Number.isInteger(grantCd) || grantCd < 0 || grantCd > 1000) {
+    return { fields: ['point_ap_grant_cooldown_ticks'], text: '全メンバーAP配布クールダウンは 0〜1000 Tick の整数で指定してください' };
+  }
+  const grantCost = rules.point_ap_grant_cost_per_member_ap ?? DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP;
+  if (!Number.isInteger(grantCost) || grantCost < 1 || grantCost > 10000) {
+    return { fields: ['point_ap_grant_cost_per_member_ap'], text: '全メンバーAP配布単価は 1〜10000 の整数で指定してください' };
+  }
+  const grantMax = rules.point_ap_grant_max_ap ?? DEFAULT_POINT_AP_GRANT_MAX_AP;
+  if (!Number.isInteger(grantMax) || grantMax < 1 || grantMax > 10000) {
+    return { fields: ['point_ap_grant_max_ap'], text: '全メンバーAP配布上限は 1〜10000 AP の整数で指定してください' };
   }
   if (
     !Number.isInteger(rules.initial_core_quota) ||

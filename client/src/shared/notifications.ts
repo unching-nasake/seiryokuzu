@@ -103,6 +103,7 @@ const VALID_NOTIF_KINDS = new Set<NotificationItem['kind']>([
   'war',
   'ceasefire',
   'cession',
+  'diplomacy',
   'join_request',
   'faction',
   'info',
@@ -575,7 +576,8 @@ export function mergeServerNotifications(
     const actionKind =
       item.action_kind === 'join_request' ||
       item.action_kind === 'ceasefire_offer' ||
-      item.action_kind === 'cession_offer'
+      item.action_kind === 'cession_offer' ||
+      item.action_kind === 'point_request'
         ? item.action_kind
         : undefined;
     const highlightCells = sanitizeHighlightCells(item.highlight_cells);
@@ -975,6 +977,11 @@ export function computeNotificationBadgeCount(params: {
           isIncomingCessionForFaction(p, user.faction_id)
         ).length
       : 0;
+  const pointRequestOfferCount =
+    canManageCession && user
+      ? (diplomacy.point_proposals ?? []).filter((p) => p.from_faction_id === user.faction_id)
+          .length
+      : 0;
 
   const pending = canManageCeasefire && user ? pendingDiplomacy(diplomacy, user.faction_id) : undefined;
   const requests = !isPhaseLocked && user && (user.permissions.is_leader || user.permissions.is_vice_leader)
@@ -987,12 +994,14 @@ export function computeNotificationBadgeCount(params: {
   let unreadJoinAction = 0;
   let unreadCeasefireAction = 0;
   let unreadCessionAction = 0;
+  let unreadPointRequestAction = 0;
   let unreadOther = 0;
   for (const n of notifications) {
     if (n.read) continue;
     if (n.actionKind === 'join_request') unreadJoinAction++;
     else if (n.actionKind === 'ceasefire_offer') unreadCeasefireAction++;
     else if (n.actionKind === 'cession_offer') unreadCessionAction++;
+    else if (n.actionKind === 'point_request') unreadPointRequestAction++;
     // 加盟申請の到着履歴は、未処理一覧と重複して数えない。
     else if (n.kind === 'faction' && n.title === '同盟加盟申請') continue;
     else if (pending && n.kind === 'faction' && n.title === '同盟招待') unreadInvites++;
@@ -1006,6 +1015,7 @@ export function computeNotificationBadgeCount(params: {
     (canManageJoin ? Math.max(incomingJoinRequestCount, unreadJoinAction) : 0) +
     (canManageCeasefire ? Math.max(ceasefireOfferCount, unreadCeasefireAction) : 0) +
     (canManageCession ? Math.max(cessionOfferCount, unreadCessionAction) : 0) +
+    (canManageCession ? Math.max(pointRequestOfferCount, unreadPointRequestAction) : 0) +
     requests + protProposals + Math.max(pending?.invites ?? 0, unreadInvites) +
     Math.max(pending?.campaigns.length ?? 0, unreadCampaigns) +
     unreadOther;
@@ -1058,6 +1068,7 @@ export function getNotificationCategory(
       return allianceWarTitles.has(title) ? 'diplomacy' : 'war';
     case 'ceasefire':
     case 'cession':
+    case 'diplomacy':
       return 'diplomacy';
     case 'faction':
       return allianceFactionTitles.has(title) ? 'diplomacy' : 'faction';

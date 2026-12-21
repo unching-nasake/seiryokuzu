@@ -774,6 +774,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         phase: cur.season.phase,
         costConfig: cur.season.cost_config,
         maxLayers: cur.season.game_rules?.max_layers,
+        maxDevelopment: cur.season.game_rules?.max_development,
         targetLayers: multiSelectTargetLayersRef.current,
         initialCoreRemaining,
         allyInitialCoreRemaining,
@@ -1325,7 +1326,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       addToast('実行可能なマスがありません', 'info');
       return;
     }
-    if (cur.actionMode === 0) {
+    if (cur.actionMode === 0 || cur.actionMode === 2) {
       const hasUnknownOutcomeCell = plan.executable.some((item) => {
         const coordKey = `${item.x},${item.y}`;
         if (unknownBatchCellsRef.current.has(coordKey)) return true;
@@ -1368,7 +1369,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
           plan.withoutWar.totalCostAp <= available
       );
     if (
-      cur.actionMode === 0 &&
+      (cur.actionMode === 0 || cur.actionMode === 2) &&
       (plan.insufficientAp || plan.totalCostAp > available) &&
       !canRunWithoutWarOnly
     ) {

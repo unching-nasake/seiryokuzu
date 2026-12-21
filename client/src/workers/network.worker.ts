@@ -3,9 +3,11 @@ import {
   CELL_BYTES,
   CELL_DIFF_HEADER_BYTES,
   DEFAULT_BOARD_SIZE,
+  DEV_DIFF_HEADER_BYTES,
   encodeClientAction,
   encodeClientBatchAction,
   encodeClientBatchEnd,
+  FALLBACK_DEV_PATCH_STRIDE,
   FALLBACK_PATCH_STRIDE,
   MAX_ASSIMILATION_REQUIRED_TICKS,
   MAX_LAYERS,
@@ -13,6 +15,7 @@ import {
   OP_CLIENT_PING,
   OP_SERVER_ACTION_RESULT,
   OP_SERVER_CELL_DIFF,
+  OP_SERVER_DEV_DIFF,
   OP_SERVER_EVENT_JSON,
   OP_SERVER_PONG,
   OP_SERVER_TICK_SYNC,
@@ -30,8 +33,10 @@ interface InitMsg {
   sabEnabled: boolean;
   rawCellsBuffer?: SharedArrayBuffer;
   gpuTexBuffer?: SharedArrayBuffer;
+  devCellsBuffer?: SharedArrayBuffer;
   ctrlBuffer?: SharedArrayBuffer;
   snapshotUrl: string;
+  devSnapshotUrl?: string;
   wsUrl: string;
   bufferGen?: number;
   wsGen: number;
@@ -46,8 +51,10 @@ interface ResizeBuffersMsg {
   sabEnabled: boolean;
   rawCellsBuffer?: SharedArrayBuffer;
   gpuTexBuffer?: SharedArrayBuffer;
+  devCellsBuffer?: SharedArrayBuffer;
   ctrlBuffer?: SharedArrayBuffer;
   snapshotUrl: string;
+  devSnapshotUrl?: string;
   bufferGen?: number;
 }
 
@@ -132,10 +139,227 @@ function normalizeMaxLayers(v?: number): number {
 let sabEnabled = false;
 let rawCells: Uint8Array<ArrayBufferLike> = new Uint8Array(0);
 let gpuTex: Uint8Array<ArrayBufferLike> = new Uint8Array(0);
+let devCells: Uint8Array<ArrayBufferLike> = new Uint8Array(0);
 let ctrl: Int32Array | undefined;
 let ws: WebSocket | null = null;
 let currentWsUrl = '';
 let currentSnapshotUrl = '';
+let currentDevSnapshotUrl = '';
+const MAX_DEV_SNAPSHOT_RETRIES = 4;
+const MAX_PENDING_DEV_DIFF_COUNT = 512;
+let devSnapshotVersion: number | null = null;
+let lastDevDiffVersion: number | null = null;
+let isFetchingDevSnapshot = false;
+let devSnapshotGen = 0;
+let devRetryAttempt = 0;
+let devRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingDevDiffsDuringSnapshot: Array<{ devVersion: number; bytes: Uint8Array }> = [];
+
+function clearDevRetryTimer() {
+  if (devRetryTimer !== null) {
+    clearTimeout(devRetryTimer);
+    devRetryTimer = null;
+  }
+}
+
+function resetDevSyncState() {
+  clearDevRetryTimer();
+  devSnapshotGen++;
+  isFetchingDevSnapshot = false;
+  devSnapshotVersion = null;
+  lastDevDiffVersion = null;
+  devRetryAttempt = 0;
+  pendingDevDiffsDuringSnapshot = [];
+}
+
+function applyDevDiffBytes(bytes: Uint8Array) {
+  if (bytes.length < DEV_DIFF_HEADER_BYTES) return;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const devVersion = Number(view.getBigUint64(1, true));
+  const count = view.getUint32(9, true);
+  if (bytes.length < DEV_DIFF_HEADER_BYTES + count * FALLBACK_DEV_PATCH_STRIDE) return;
+  if (count === 0) return;
+  if (devSnapshotVersion !== null && devVersion <= devSnapshotVersion) return;
+  if (lastDevDiffVersion !== null && devVersion < lastDevDiffVersion) return;
+  if (lastDevDiffVersion === null || devVersion > lastDevDiffVersion) {
+    lastDevDiffVersion = devVersion;
+  }
+
+  let minX = boardWidth;
+  let minY = boardHeight;
+  let maxX = -1;
+  let maxY = -1;
+  let applied = 0;
+  const patchBuf = !sabEnabled ? new ArrayBuffer(count * FALLBACK_DEV_PATCH_STRIDE) : null;
+  const patchU8 = patchBuf ? new Uint8Array(patchBuf) : null;
+  const patchView = patchBuf ? new DataView(patchBuf) : null;
+  let offset = DEV_DIFF_HEADER_BYTES;
+  for (let i = 0; i < count; i++) {
+    const x = view.getUint16(offset, true);
+    const y = view.getUint16(offset + 2, true);
+    const dev = bytes[offset + 4];
+    offset += FALLBACK_DEV_PATCH_STRIDE;
+    if (x >= boardWidth || y >= boardHeight) continue;
+    const idx = y * boardWidth + x;
+    if (idx < devCells.length) {
+      devCells[idx] = dev;
+    }
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (patchU8 && patchView) {
+      const pOff = applied * FALLBACK_DEV_PATCH_STRIDE;
+      patchView.setUint16(pOff, x, true);
+      patchView.setUint16(pOff + 2, y, true);
+      patchU8[pOff + 4] = dev;
+    }
+    applied++;
+  }
+  if (applied === 0) return;
+  if (sabEnabled) {
+    self.postMessage({
+      type: 'devDiff',
+      boardWidth,
+      boardHeight,
+      bufferGen: currentBufferGen,
+      devVersion,
+      count: applied,
+      minX,
+      minY,
+      maxX,
+      maxY,
+    });
+  } else if (patchBuf) {
+    const transferBuf =
+      applied === count ? patchBuf : patchBuf.slice(0, applied * FALLBACK_DEV_PATCH_STRIDE);
+    self.postMessage(
+      {
+        type: 'devDiff',
+        boardWidth,
+        boardHeight,
+        bufferGen: currentBufferGen,
+        devVersion,
+        count: applied,
+        minX,
+        minY,
+        maxX,
+        maxY,
+        patchBytes: transferBuf,
+      },
+      [transferBuf]
+    );
+  }
+}
+
+function flushPendingDevDiffs(snapVer: number | null) {
+  const queued = pendingDevDiffsDuringSnapshot;
+  pendingDevDiffsDuringSnapshot = [];
+  for (const item of queued) {
+    if (snapVer !== null && item.devVersion <= snapVer) continue;
+    applyDevDiffBytes(item.bytes);
+  }
+}
+
+function fetchDevSnapshotWithRetry(devUrl: string, myBufGen: number, myConnSeq: number, isRetry = false) {
+  if (!devUrl) return;
+  clearDevRetryTimer();
+  const gen = ++devSnapshotGen;
+  isFetchingDevSnapshot = true;
+  if (!isRetry) {
+    devRetryAttempt = 0;
+    pendingDevDiffsDuringSnapshot = [];
+  }
+
+  const scheduleRetry = () => {
+    if (gen !== devSnapshotGen || myBufGen !== currentBufferGen || myConnSeq !== wsPhysicalConnSeq) {
+      return;
+    }
+    if (devRetryAttempt >= MAX_DEV_SNAPSHOT_RETRIES) {
+      isFetchingDevSnapshot = false;
+      flushPendingDevDiffs(devSnapshotVersion);
+      return;
+    }
+    const delayMs = 500 * Math.pow(2, devRetryAttempt);
+    devRetryAttempt += 1;
+    devRetryTimer = setTimeout(() => {
+      devRetryTimer = null;
+      if (myBufGen !== currentBufferGen || myConnSeq !== wsPhysicalConnSeq) return;
+      fetchDevSnapshotWithRetry(devUrl, myBufGen, myConnSeq, true);
+    }, delayMs);
+  };
+
+  void fetch(devUrl, { cache: 'no-store' })
+    .then(async (devRes) => {
+      if (gen !== devSnapshotGen || myBufGen !== currentBufferGen || myConnSeq !== wsPhysicalConnSeq) {
+        return;
+      }
+      if (!devRes.ok) {
+        scheduleRetry();
+        return;
+      }
+      const dw = Number(devRes.headers.get('x-board-width'));
+      const dh = Number(devRes.headers.get('x-board-height'));
+      const verRaw = devRes.headers.get('x-snapshot-version');
+      const parsedVer = verRaw !== null && verRaw.trim() !== '' ? Number(verRaw) : NaN;
+      const snapVer = Number.isFinite(parsedVer) ? parsedVer : null;
+      if (dw !== boardWidth || dh !== boardHeight) {
+        scheduleRetry();
+        return;
+      }
+      const devBuf = await devRes.arrayBuffer();
+      if (gen !== devSnapshotGen || myBufGen !== currentBufferGen || myConnSeq !== wsPhysicalConnSeq) {
+        return;
+      }
+      const devArr = new Uint8Array(devBuf);
+      if (devArr.byteLength !== boardWidth * boardHeight) {
+        scheduleRetry();
+        return;
+      }
+      if (devSnapshotVersion !== null && snapVer !== null && snapVer < devSnapshotVersion) {
+        isFetchingDevSnapshot = false;
+        flushPendingDevDiffs(devSnapshotVersion);
+        return;
+      }
+      if (devCells.byteLength >= devArr.byteLength) {
+        devCells.set(devArr);
+      }
+      devSnapshotVersion = snapVer;
+      lastDevDiffVersion =
+        snapVer === null
+          ? lastDevDiffVersion
+          : Math.max(lastDevDiffVersion ?? snapVer, snapVer);
+      isFetchingDevSnapshot = false;
+      devRetryAttempt = 0;
+      if (sabEnabled) {
+        self.postMessage({
+          type: 'devSnapshotReady',
+          boardWidth,
+          boardHeight,
+          bufferGen: myBufGen,
+          snapshotVersion: snapVer,
+        });
+      } else {
+        const devTransfer = devArr.buffer.slice(0);
+        self.postMessage(
+          {
+            type: 'devSnapshotReady',
+            boardWidth,
+            boardHeight,
+            bufferGen: myBufGen,
+            snapshotVersion: snapVer,
+            devBytes: devTransfer,
+          },
+          [devTransfer]
+        );
+      }
+      // HTTP 全量適用後に、その版より新しい WS 差分だけを順序どおり再生する
+      flushPendingDevDiffs(snapVer);
+    })
+    .catch(() => {
+      scheduleRetry();
+    });
+}
 let awaitingInitialTick = false;
 let wsPhysicalConnSeq = 0;
 let reconnectTimer: number | null = null;
@@ -556,6 +780,10 @@ async function fetchSnapshot(url: string, authoritative: boolean): Promise<Fetch
       myConnSeq,
       isAuthoritative
     );
+    // 開発度スナップショットを版管理・差分保留付きで並行取得（devSnapshotUrl 明示時のみ）
+    if (currentDevSnapshotUrl) {
+      fetchDevSnapshotWithRetry(currentDevSnapshotUrl, myBufGen, myConnSeq);
+    }
     return 'ok';
   } catch (err) {
     if (
@@ -901,6 +1129,24 @@ function handleBinaryMessage(
   const op = bytes[0];
 
   switch (op) {
+    case OP_SERVER_DEV_DIFF: {
+      if (bytes.length < DEV_DIFF_HEADER_BYTES) return;
+      const devVersion = Number(view.getBigUint64(1, true));
+      const count = view.getUint32(9, true);
+      if (bytes.length < DEV_DIFF_HEADER_BYTES + count * FALLBACK_DEV_PATCH_STRIDE) return;
+      if (count === 0) return;
+      if (isFetchingDevSnapshot) {
+        if (pendingDevDiffsDuringSnapshot.length < MAX_PENDING_DEV_DIFF_COUNT) {
+          pendingDevDiffsDuringSnapshot.push({
+            devVersion,
+            bytes: new Uint8Array(bytes),
+          });
+        }
+        return;
+      }
+      applyDevDiffBytes(bytes);
+      return;
+    }
     case OP_SERVER_CELL_DIFF: {
       if (shouldBufferIncomingDiff({ bufferReady, isFetchingSnapshot })) {
         // スナップショット取得中または未反映の間に届いた差分は保留し、完了後にバージョン検証して適用する
@@ -1347,7 +1593,8 @@ function bindBuffers(
   rawBuf?: SharedArrayBuffer,
   gpuBuf?: SharedArrayBuffer,
   ctrlBuf?: SharedArrayBuffer,
-  preservePendingDiffs = false
+  preservePendingDiffs = false,
+  devBuf?: SharedArrayBuffer
 ): boolean {
   clearSnapshotRetryTimer();
   snapshotRetryAttempt = 0;
@@ -1398,10 +1645,13 @@ function bindBuffers(
   if (sabEnabled && rawBuf && gpuBuf) {
     rawCells = new Uint8Array(rawBuf);
     gpuTex = new Uint8Array(gpuBuf);
+    devCells =
+      devBuf && devBuf.byteLength >= total ? new Uint8Array(devBuf) : new Uint8Array(total);
     ctrl = ctrlBuf ? new Int32Array(ctrlBuf) : undefined;
   } else {
     rawCells = new Uint8Array(expectedRawBytes);
     gpuTex = new Uint8Array(expectedGpuBytes);
+    devCells = new Uint8Array(total);
     ctrl = undefined;
   }
   return true;
@@ -1414,6 +1664,7 @@ if (typeof self !== 'undefined') {
     case 'init': {
       stashedSnapshot = null;
       currentSnapshotUrl = msg.snapshotUrl;
+      currentDevSnapshotUrl = msg.devSnapshotUrl ?? '';
       currentWsUrl = msg.wsUrl;
       reconnectAttempt = 0;
       wsConnectStartedAt = 0;
@@ -1434,7 +1685,9 @@ if (typeof self !== 'undefined') {
           msg.sabEnabled,
           msg.rawCellsBuffer,
           msg.gpuTexBuffer,
-          msg.ctrlBuffer
+          msg.ctrlBuffer,
+          false,
+          msg.devCellsBuffer
         )
       ) {
         break;
@@ -1460,8 +1713,12 @@ if (typeof self !== 'undefined') {
           (stashed.authoritative || awaitingInitialTick)
       );
       currentSnapshotUrl = msg.snapshotUrl;
+      if (msg.devSnapshotUrl !== undefined) {
+        currentDevSnapshotUrl = msg.devSnapshotUrl;
+      }
       const nextBufGen = msg.bufferGen ?? currentBufferGen + 1;
       currentBufferGen = nextBufGen;
+      resetDevSyncState();
       if (
         !bindBuffers(
           nextW,
@@ -1470,7 +1727,8 @@ if (typeof self !== 'undefined') {
           msg.rawCellsBuffer,
           msg.gpuTexBuffer,
           msg.ctrlBuffer,
-          canReuseStash
+          canReuseStash,
+          msg.devCellsBuffer
         )
       ) {
         pendingDiffsDuringSnapshot = [];
@@ -1488,6 +1746,9 @@ if (typeof self !== 'undefined') {
           stashed.wsConnSeq,
           stashed.authoritative
         );
+        if (currentDevSnapshotUrl) {
+          fetchDevSnapshotWithRetry(currentDevSnapshotUrl, nextBufGen, stashed.wsConnSeq);
+        }
       } else if (awaitingInitialTick) {
         // 新規の空バッファでは退避盤面が使えないため、閲覧用 HTTP 取得を再開する（WS 正式同期まで操作禁止は維持）
         if (loadedBoardSnapshotBufferGen === nextBufGen) {

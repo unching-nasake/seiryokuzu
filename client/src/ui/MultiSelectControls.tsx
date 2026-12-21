@@ -58,6 +58,7 @@ interface MultiSelectBarProps {
   tool: MultiSelectTool;
   targetLayers: number | null;
   maxLayers: number;
+  maxDevelopment?: number;
   paintMaxPerSec?: number;
   paintBurst?: number;
   recolorMaxPerSec?: number;
@@ -99,6 +100,7 @@ export function MultiSelectBar({
   tool,
   targetLayers,
   maxLayers,
+  maxDevelopment,
   paintMaxPerSec,
   paintBurst,
   recolorMaxPerSec,
@@ -169,11 +171,11 @@ export function MultiSelectBar({
   const hasUnpaintable = Boolean(actionMode === 0 && skippedCount > 0);
   const totalCostAp = plan?.totalCostAp ?? 0;
   const totalActionCount = plan?.totalActionCount ?? execCount;
-  const isMultiStepPaint = actionMode === 0 && totalActionCount > execCount;
+  const isMultiStepPaint = (actionMode === 0 || actionMode === 2) && totalActionCount > execCount;
   const allAlreadySatisfied = Boolean(
-    actionMode === 0 && !hasUnpaintable && execCount === 0 && alreadySatisfiedCount > 0
+    (actionMode === 0 || actionMode === 2) && !hasUnpaintable && execCount === 0 && alreadySatisfiedCount > 0
   );
-  const insufficientAp = Boolean(actionMode === 0 && plan?.insufficientAp);
+  const insufficientAp = Boolean((actionMode === 0 || actionMode === 2) && plan?.insufficientAp);
   const withoutWar = plan?.withoutWar;
   const canRunWithoutWarOnly = Boolean(
     actionMode === 0 &&
@@ -188,7 +190,7 @@ export function MultiSelectBar({
   );
   const durationSec = estimateBatchDurationSec(
     actionMode,
-    actionMode === 0 ? totalActionCount : execCount,
+    actionMode === 0 || actionMode === 2 ? totalActionCount : execCount,
     {
       paintMaxPerSec,
       paintBurst,
@@ -201,10 +203,17 @@ export function MultiSelectBar({
     !planPending &&
     execCount > 0 &&
     !hasUnpaintable &&
-    !(actionMode === 0 && insufficientAp && !canRunWithoutWarOnly);
+    !(actionMode === 0 && insufficientAp && !canRunWithoutWarOnly) &&
+    !(actionMode === 2 && insufficientAp);
   const skippedPreview = formatSkippedReasonsPreview(plan);
   const executeButtonLabel =
-    actionMode === 0
+    actionMode === 2
+      ? allAlreadySatisfied
+        ? `すべて到達済み (${alreadySatisfiedCount}マス)`
+        : isMultiStepPaint
+          ? `一括開発 (${execCount}マス・${totalActionCount}回 / ${formatAp(totalCostAp)} AP)`
+          : `一括開発 (${execCount}マス / ${formatAp(totalCostAp)} AP)`
+      : actionMode === 0
       ? hasUnpaintable
         ? `塗れないマスあり (${skippedCount}マス)`
         : allAlreadySatisfied
@@ -267,11 +276,15 @@ export function MultiSelectBar({
       <div class="auto-paint-editor-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <span class={`debug-badge ${actionMode === 1 ? 'multi-select-badge-recolor' : ''}`}>
-            {actionMode === 0
+            {actionMode === 2
               ? targetLayers !== null
-                ? `複数選択: ${targetLayers}層まで塗る`
-                : '複数選択: 塗る (+1層)'
-              : '複数選択: マス色変更'}
+                ? `複数選択: 開発度${targetLayers}まで`
+                : '複数選択: 開発 (+1)'
+              : actionMode === 0
+                ? targetLayers !== null
+                  ? `複数選択: ${targetLayers}層まで塗る`
+                  : '複数選択: 塗る (+1層)'
+                : '複数選択: マス色変更'}
           </span>
           <span style={{ fontSize: '12px', fontWeight: 700 }}>
             {running ? `残り ${selectedCount} マス` : `選択 ${selectedCount} / ${maxCells} マス`}
@@ -293,7 +306,15 @@ export function MultiSelectBar({
             >
               {planPending && !hasPlanResult
                 ? '見積計算中...'
-                : actionMode === 0
+                : actionMode === 2
+                  ? allAlreadySatisfied
+                    ? `すべて目標開発度以上に到達済み`
+                    : insufficientAp
+                      ? `AP不足 (必要 ${formatAp(totalCostAp)} / 保有 ${formatAp(availableAp)} AP)`
+                      : isMultiStepPaint
+                        ? `開発 ${execCount}マス (計${totalActionCount}回) · 消費 ${formatAp(totalCostAp)} AP${durationSec > 0 ? ` (約${durationSec}秒)` : ''}`
+                        : `開発 ${execCount}マス · 消費 ${formatAp(totalCostAp)} AP`
+                  : actionMode === 0
                   ? hasUnpaintable
                     ? `塗れないマスあり (${skippedCount}マス)`
                     : allAlreadySatisfied
@@ -525,7 +546,42 @@ export function MultiSelectBar({
         </>
       )}
 
-      {actionMode === 0 ? (
+      {actionMode === 2 ? (
+        <div class="auto-paint-brush-row">
+          {(() => {
+            const devMax = Math.max(1, maxDevelopment ?? 100);
+            const normalizedTarget = normalizeMultiSelectTargetLayers(targetLayers, devMax);
+            return (
+              <div
+                class="multi-select-target-layer"
+                title="選択した自勢力マスが指定した開発度になるまで AP のみで開発します"
+              >
+                <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>目標開発度:</span>
+                <button
+                  type="button"
+                  class={`btn btn-sm ${layerPickerOpen ? 'ms-toggle-active' : ''}`}
+                  disabled={running}
+                  aria-expanded={layerPickerOpen}
+                  onClick={() => {
+                    setLayerPickerOpen((prev) => {
+                      const next = !prev;
+                      if (next) onClosePalette();
+                      return next;
+                    });
+                  }}
+                >
+                  {normalizedTarget !== null
+                    ? `開発度${normalizedTarget}まで ${layerPickerOpen ? '▴' : '▾'}`
+                    : `+1 (通常) ${layerPickerOpen ? '▴' : '▾'}`}
+                </button>
+              </div>
+            );
+          })()}
+          <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+            ※AP消費のみ・自勢力マスのみ対象
+          </span>
+        </div>
+      ) : actionMode === 0 ? (
         <div class="auto-paint-brush-row">
           {supportOption && <AllianceSupportCheckbox {...supportOption} disabled={running} />}
           {(() => {
@@ -671,20 +727,24 @@ export function MultiSelectBar({
         </div>
       )}
 
-      {layerPickerOpen && !running && actionMode === 0 && (
+      {layerPickerOpen && !running && (actionMode === 0 || actionMode === 2) && (
         <TargetLayerPickerPanel
-          value={normalizeMultiSelectTargetLayers(targetLayers, maxLayers) ?? 0}
-          maxLayers={maxLayers}
+          value={normalizeMultiSelectTargetLayers(targetLayers, actionMode === 2 ? Math.max(1, maxDevelopment ?? 100) : maxLayers) ?? 0}
+          maxLayers={actionMode === 2 ? Math.max(1, maxDevelopment ?? 100) : maxLayers}
           zeroMode="plus_one"
-          zeroLabel="+1層 (通常)"
-          title="目標層を選択（すでに到達済みのマスはスルー）"
+          zeroLabel={actionMode === 2 ? '+1 (通常)' : '+1層 (通常)'}
+          title={
+            actionMode === 2
+              ? '目標開発度を選択（すでに到達済みのマスはスルー）'
+              : '目標層を選択（すでに到達済みのマスはスルー）'
+          }
           disabled={running}
           onChange={(val) => onChangeTargetLayers(val > 0 ? val : null)}
           onClose={() => setLayerPickerOpen(false)}
         />
       )}
 
-      {paletteOpen && !running && (actionMode === 1 || canRecolor) && (
+      {paletteOpen && !running && actionMode !== 2 && (actionMode === 1 || canRecolor) && (
         <div class="auto-paint-palette-popover">
           <div class="palette-popover-header">
             <span>
@@ -822,6 +882,15 @@ export function MultiSelectBar({
               onClick={() => onChangeActionMode(1)}
             >
               マス色変更
+            </button>
+            <button
+              type="button"
+              class={`btn btn-sm ${actionMode === 2 ? 'ms-action-paint' : ''}`}
+              aria-pressed={actionMode === 2}
+              disabled={running}
+              onClick={() => onChangeActionMode(2)}
+            >
+              開発
             </button>
           </div>
           <div class="multi-select-seg" role="group" aria-label="選択ツール">

@@ -125,6 +125,7 @@ async fn stale_faction_actor_cannot_resolve_ceasefire() {
                 accept,
                 expected_proposal_id: None,
                 expected_terms_version: None,
+                terms_display_version: None,
             }))).await;
     }
     let mut legacy = h.clone();

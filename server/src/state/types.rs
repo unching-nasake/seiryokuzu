@@ -16,6 +16,28 @@ pub const MAX_FACTION_NAME_MAX_LEN: usize = 16;
 pub const DEFAULT_GAME_TITLE: &str = "勢力図";
 /// ゲームタイトルの最大文字数
 pub const MAX_GAME_TITLE_LEN: usize = 32;
+/// デフォルトの勢力ポイント単位文字列
+pub const DEFAULT_POINT_UNIT: &str = "💰️";
+/// 勢力ポイント単位文字列の最大文字数（絵文字・異体字セレクタ対応）
+pub const MAX_POINT_UNIT_LEN: usize = 8;
+
+/// 勢力ポイント単位文字列の前後空白を除去し、空文字・文字数上限・制御文字を検証して返す
+pub fn normalize_and_validate_point_unit(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("ポイント単位を入力してください".into());
+    }
+    if trimmed.chars().count() > MAX_POINT_UNIT_LEN {
+        return Err(format!(
+            "ポイント単位は {} 文字以内で入力してください",
+            MAX_POINT_UNIT_LEN
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("ポイント単位に制御文字は使用できません".into());
+    }
+    Ok(trimmed.to_string())
+}
 
 /// ゲームタイトルの前後空白を除去し、空文字・文字数上限・制御文字を検証して返す
 pub fn normalize_and_validate_game_title(raw: &str) -> Result<String, String> {

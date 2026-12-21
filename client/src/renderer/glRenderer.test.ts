@@ -508,7 +508,7 @@ describe('BoardGLRenderer', () => {
 
     mock.deleteTexture.mockClear();
     renderer.dispose();
-    expect(mock.deleteTexture).toHaveBeenCalledTimes(3);
+    expect(mock.deleteTexture).toHaveBeenCalledTimes(4);
   });
 
   it('重ね塗り層数など非標準 overlayMode でも勢力ハイライト・戦争・選択セルの連続点滅描画が継続する', () => {

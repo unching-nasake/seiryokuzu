@@ -3,8 +3,10 @@ import {
 } from '../encirclement';
 import {
   ActionMode,
+  computeDevelopApCost,
   CostConfig,
   DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS,
+  DEFAULT_MAX_DEVELOPMENT,
 } from '../protocol';
 import {
   computeActionCost,
@@ -54,6 +56,51 @@ export function buildMultiSelectExecutionSteps(
   costConfig?: CostConfig
 ): MultiSelectExecutionStep[] {
   if (items.length === 0) return [];
+  if (items.every((it) => it.kind === 'develop')) {
+    if (targetLayers == null || targetLayers <= 0) {
+      return items.map((item) => {
+        const fixedTarget = (item.startLayers ?? 0) + 1;
+        return {
+          item,
+          x: item.x,
+          y: item.y,
+          key: item.key,
+          kind: 'develop',
+          colorId: null,
+          stepCostAp: item.firstStepCostAp ?? item.costAp,
+          stepBaseCostAp: item.baseCostAp ?? (item.firstStepCostAp ?? item.costAp),
+          isFirstStepForCell: true,
+          isFinalStepForCell: true,
+          stepTargetLayer: fixedTarget,
+          finalTargetLayer: fixedTarget,
+        };
+      });
+    }
+    const normalizedTarget = Math.max(1, Math.trunc(targetLayers));
+    const steps: MultiSelectExecutionStep[] = [];
+    for (let lv = 1; lv <= normalizedTarget; lv++) {
+      for (const item of items) {
+        const startDev = item.startLayers ?? 0;
+        if (startDev >= lv) continue;
+        const stepCost = computeDevelopApCost(lv - 1, costConfig);
+        steps.push({
+          item,
+          x: item.x,
+          y: item.y,
+          key: item.key,
+          kind: 'develop',
+          colorId: null,
+          stepCostAp: stepCost,
+          stepBaseCostAp: stepCost,
+          isFirstStepForCell: lv === startDev + 1,
+          isFinalStepForCell: lv === normalizedTarget,
+          stepTargetLayer: lv,
+          finalTargetLayer: normalizedTarget,
+        });
+      }
+    }
+    return steps;
+  }
   if (targetLayers == null || targetLayers <= 0 || items.every((it) => it.kind === 'recolor')) {
     return items.map((item) => ({
       item,
@@ -150,6 +197,8 @@ export function evaluateLiveBatchStep(
     recolorTargetColorId: number;
     myFactionId: number;
     maxLayers: number;
+    maxDevelopment?: number;
+    liveDev?: number;
     targetLayers?: number | null;
     minExpectedLayers?: number;
     costConfig?: CostConfig;
@@ -180,6 +229,28 @@ export function evaluateLiveBatchStep(
   }
 
   const cfg: CostConfig = { ...DEFAULT_COST_CONFIG, ...(opts.costConfig ?? {}) };
+
+  if (opts.mode === 2) {
+    if (live.factionId !== opts.myFactionId) {
+      return { action: 'skip', reason: '自勢力のマスではなくなりました' };
+    }
+    const maxDev = opts.maxDevelopment ?? DEFAULT_MAX_DEVELOPMENT;
+    if (maxDev <= 0) {
+      return { action: 'skip', reason: '現在マス開発は無効になっています' };
+    }
+    const curDev = Math.max(opts.liveDev ?? 0, opts.minExpectedLayers ?? 0);
+    if (curDev >= maxDev) {
+      return { action: 'skip', removeSelection: true, reason: `最大開発度${maxDev}に到達しています` };
+    }
+    if (opts.targetLayers != null && opts.targetLayers > 0 && curDev >= opts.targetLayers) {
+      return {
+        action: 'skip',
+        removeSelection: true,
+        reason: `目標開発度${opts.targetLayers}に到達済みです`,
+      };
+    }
+    return { action: 'send', confirmWar: false, expectedCostAp: computeDevelopApCost(curDev, cfg) };
+  }
 
   if (item.kind === 'reinforce') {
     if (live.factionId !== opts.myFactionId) {

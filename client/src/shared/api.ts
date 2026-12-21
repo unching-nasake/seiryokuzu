@@ -11,6 +11,7 @@ import {
   AutoPaintPctStep,
   AutoPaintTargets,
   CellMetaResponse,
+  CEASEFIRE_TERMS_DISPLAY_VERSION,
   CeasefireProposalDetail,
   CeasefireTermInput,
   CessionDirection,
@@ -80,7 +81,7 @@ export interface ServerNotificationItem {
   kind: NotificationItem['kind'] | string;
   title: string;
   message: string;
-  action_kind: 'join_request' | 'ceasefire_offer' | 'cession_offer' | null;
+  action_kind: 'join_request' | 'ceasefire_offer' | 'cession_offer' | 'point_request' | null;
   action_target_id: number | null;
   highlight_cells?: Array<[number, number]>;
   read: boolean;
@@ -649,8 +650,11 @@ export const api = {
               accept,
               expected_proposal_id: expected.proposalId,
               expected_terms_version: expected.termsVersion,
+              ...(accept ? { terms_display_version: CEASEFIRE_TERMS_DISPLAY_VERSION } : {}),
             }
-          : { accept }
+          : accept
+            ? { accept, terms_display_version: CEASEFIRE_TERMS_DISPLAY_VERSION }
+            : { accept }
       ),
     }),
   cancelCeasefire: (proposalId: number, actor: ConfirmedActor) =>
@@ -717,6 +721,64 @@ export const api = {
     request<{ ok: boolean }>(`/api/diplomacy/cession/${proposalId}/cancel`, {
       method: 'POST',
       headers: cessionHeaders(owner),
+    }),
+  grantFactionAp: (
+    factionId: number,
+    apAmount: number,
+    actor: ConfirmedActor,
+    opts?: { idempotencyKey?: string; maxTotalCost?: number }
+  ) =>
+    request<{
+      ok: boolean;
+      spent_points: number;
+      remaining_points: number;
+      ap_amount: number;
+      member_count: number;
+      cooldown_ticks: number;
+    }>(`/api/factions/${factionId}/grant-ap`, {
+      method: 'POST',
+      headers: {
+        ...confirmedHeaders(actor),
+        ...(opts?.idempotencyKey ? { 'x-idempotency-key': opts.idempotencyKey } : {}),
+      },
+      body: JSON.stringify({
+        ap_amount: apAmount,
+        ...(opts?.maxTotalCost !== undefined ? { max_total_cost: opts.maxTotalCost } : {}),
+      }),
+    }),
+  sendFactionPoints: (
+    targetFactionId: number,
+    amount: number,
+    actor: ConfirmedActor,
+    opts?: { idempotencyKey?: string }
+  ) =>
+    request<{ ok: boolean; amount: number; remaining_points: number }>('/api/diplomacy/points/send', {
+      method: 'POST',
+      headers: {
+        ...confirmedHeaders(actor),
+        ...(opts?.idempotencyKey ? { 'x-idempotency-key': opts.idempotencyKey } : {}),
+      },
+      body: JSON.stringify({ target_faction_id: targetFactionId, amount }),
+    }),
+  requestFactionPoints: (targetFactionId: number, amount: number, actor: ConfirmedActor) =>
+    request<{ ok: boolean; id: number }>('/api/diplomacy/points/request', {
+      method: 'POST',
+      headers: confirmedHeaders(actor),
+      body: JSON.stringify({ target_faction_id: targetFactionId, amount }),
+    }),
+  respondPointProposal: (proposalId: number, accept: boolean, actor: ConfirmedActor) =>
+    request<{ ok: boolean; accepted: boolean; amount?: number }>(
+      `/api/diplomacy/points/proposals/${proposalId}/respond`,
+      {
+        method: 'POST',
+        headers: confirmedHeaders(actor),
+        body: JSON.stringify({ accept }),
+      }
+    ),
+  cancelPointProposal: (proposalId: number, actor: ConfirmedActor) =>
+    request<{ ok: boolean }>(`/api/diplomacy/points/proposals/${proposalId}/cancel`, {
+      method: 'POST',
+      headers: confirmedHeaders(actor),
     }),
 
   // 管理者ページ用 API
@@ -875,6 +937,12 @@ export const api = {
     request<{ ok: boolean; game_title: string }>('/api/admin/game_title', {
       method: 'POST',
       body: JSON.stringify({ game_title, expected_game_title }),
+    }),
+
+  adminUpdatePointUnit: (point_unit: string, expected_point_unit?: string) =>
+    request<{ ok: boolean; point_unit: string }>('/api/admin/point_unit', {
+      method: 'POST',
+      body: JSON.stringify({ point_unit, expected_point_unit }),
     }),
 
   adminRenameFaction: (

@@ -189,6 +189,34 @@ describe('FactionWarTab', () => {
     }
   });
 
+  it('賠償付き停戦提案の金額と方向を表示し、承認時に確認済みIDと版情報を渡す', async () => {
+    vi.stubGlobal('window', { confirm: vi.fn(() => true) });
+    try {
+      vi.mocked(api.respondCeasefire).mockResolvedValueOnce({ ok: true, accepted: true });
+      const props = createProps({
+        incomingProposals: [{
+          id: 15, from_faction_id: 2, to_faction_id: 1, expires_in: 2, effective_in: 4,
+          created_at: '2026-12-07T01:00:00Z',
+          terms: [{ kind: 'point_transfer', from_faction_id: 1, to_faction_id: 2, amount: 120 }],
+          terms_version: 'v1:cafebabedeadbeef',
+        }],
+      });
+      const tree = FactionWarTab(props);
+      const rendered = collectText(tree);
+      expect(rendered).toContain('120');
+      expect(rendered).toContain('提供');
+      expect(rendered).toContain('→');
+      const button = findButtons(tree).find(b => collectText(b.props.children) === '停戦を承認');
+      await button?.props.onClick?.();
+      expect(api.respondCeasefire).toHaveBeenCalledWith(15, true, props.actor, {
+        proposalId: 15,
+        termsVersion: 'v1:cafebabedeadbeef',
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('未提案の戦争中勢力には「停戦を提案」ボタンが表示される', () => {
     const tree = FactionWarTab(createProps());
     const buttons = findButtons(tree);

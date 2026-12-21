@@ -166,7 +166,37 @@ pub async fn advance_at_tick_with_plans(
             .await?
         };
         if active && war == 0 {
-            let parsed_terms = super::ceasefire_terms::parse_terms_json(&terms_raw);
+            let parsed_terms = match super::ceasefire_terms::parse_terms_json_strict(&terms_raw) {
+                Ok(terms) => terms,
+                Err(reason) => {
+                    let (left, right): (String, String) = sqlx::query_as(
+                        "SELECT a.name,b.name FROM factions a,factions b WHERE a.id=? AND b.id=?",
+                    )
+                    .bind(a)
+                    .bind(b)
+                    .fetch_optional(&mut **tx)
+                    .await?
+                    .unwrap_or_else(|| (a.to_string(), b.to_string()));
+                    let body = format!(
+                        "「{left}」と「{right}」の条件付き停戦は発効条件を読み取れなかったため不成立となり、交戦を継続します（理由: {reason}）"
+                    );
+                    super::insert_player_log(
+                        &mut **tx,
+                        super::PlayerLogInput::new(season, 0, "システム", a, "diplomacy", &body)
+                            .with_target(b),
+                    )
+                    .await?;
+                    notices.push(Notice {
+                        users,
+                        title: "停戦条件不成立",
+                        body,
+                        pair: None,
+                        expired_offer: None,
+                        protectorate_changed: false,
+                    });
+                    continue;
+                }
+            };
             if !parsed_terms.is_empty() {
                 let (left, right): (String, String) = sqlx::query_as(
                     "SELECT a.name,b.name FROM factions a,factions b WHERE a.id=? AND b.id=?",
@@ -198,6 +228,7 @@ pub async fn advance_at_tick_with_plans(
                             let mut releases = Vec::new();
                             let mut release_pairs = std::collections::HashSet::new();
                             let mut formed = None;
+                            let mut point_transfer_spec = None;
                             for t in &parsed_terms {
                                 match t {
                                     super::ceasefire_terms::CeasefireTerm::ReleaseProtectorate {
@@ -237,9 +268,51 @@ pub async fn advance_at_tick_with_plans(
                                     } => {
                                         formed = Some((*suzerain_faction_id, *protectorate_faction_id));
                                     }
+                                    super::ceasefire_terms::CeasefireTerm::PointTransfer {
+                                        from_faction_id,
+                                        to_faction_id,
+                                        amount,
+                                    } => {
+                                        point_transfer_spec = Some((*from_faction_id, *to_faction_id, *amount));
+                                    }
                                     super::ceasefire_terms::CeasefireTerm::Cession { .. } => {}
                                 }
                             }
+                            let pt_check = if let Some((pt_from, pt_to, pt_amt)) = point_transfer_spec {
+                                let from_pts: Option<i64> = sqlx::query_scalar(
+                                    "SELECT points FROM factions WHERE season_id=? AND id=? AND is_extinct=0",
+                                )
+                                .bind(season)
+                                .bind(pt_from)
+                                .fetch_optional(&mut **tx)
+                                .await?;
+                                let to_alive: bool = sqlx::query_scalar(
+                                    "SELECT EXISTS(SELECT 1 FROM factions WHERE season_id=? AND id=? AND is_extinct=0)",
+                                )
+                                .bind(season)
+                                .bind(pt_to)
+                                .fetch_one(&mut **tx)
+                                .await?;
+                                if let Some(avail) = from_pts {
+                                    if !to_alive {
+                                        Err(Ok("ポイント移譲の受取勢力が存在しないため条件不成立です".into()))
+                                    } else if avail < pt_amt {
+                                        Err(Ok(format!(
+                                            "勢力ポイントが不足しています（必要: {pt_amt} / 残高: {avail}）"
+                                        )))
+                                    } else {
+                                        Ok(Some(super::ceasefire_terms::AppliedCeasefirePointTransfer {
+                                            from_faction_id: pt_from,
+                                            to_faction_id: pt_to,
+                                            amount: pt_amt,
+                                        }))
+                                    }
+                                } else {
+                                    Err(Ok("ポイント移譲の支払元勢力が存在しないため条件不成立です".into()))
+                                }
+                            } else {
+                                Ok(None)
+                            };
                             let prot_check = if let Some((suz, prot)) = formed {
                                 let already: bool = sqlx::query_scalar(
                                     "SELECT EXISTS(SELECT 1 FROM protectorates WHERE season_id=? AND suzerain_faction_id=? AND protectorate_faction_id=?)",
@@ -266,22 +339,25 @@ pub async fn advance_at_tick_with_plans(
                             } else {
                                 Ok(())
                             };
-                            match prot_check {
-                                Ok(()) => super::ceasefire_terms::PlannedConditionalCeasefire::Execute {
-                                    sender: a,
-                                    recipient: b,
-                                    cessions: Vec::new(),
-                                    releases,
-                                    formed_protectorate: formed,
-                                },
-                                Err(Ok(reason)) => {
+                            match (prot_check, pt_check) {
+                                (Ok(()), Ok(point_transfer)) => {
+                                    super::ceasefire_terms::PlannedConditionalCeasefire::Execute {
+                                        sender: a,
+                                        recipient: b,
+                                        cessions: Vec::new(),
+                                        releases,
+                                        formed_protectorate: formed,
+                                        point_transfer,
+                                    }
+                                }
+                                (Err(Ok(reason)), _) | (_, Err(Ok(reason))) => {
                                     super::ceasefire_terms::PlannedConditionalCeasefire::Failed {
                                         sender: a,
                                         recipient: b,
                                         reason,
                                     }
                                 }
-                                Err(Err(e)) => return Err(e),
+                                (Err(Err(e)), _) | (_, Err(Err(e))) => return Err(e),
                             }
                         }
                     }
@@ -314,6 +390,7 @@ pub async fn advance_at_tick_with_plans(
                         cessions,
                         releases,
                         formed_protectorate,
+                        point_transfer,
                         ..
                     } => {
                         let (fa, fb) = (a.min(b), a.max(b));
@@ -606,6 +683,71 @@ pub async fn advance_at_tick_with_plans(
                                 .execute(&mut **tx)
                                 .await?;
                             }
+                        }
+
+                        if let Some(pt) = point_transfer {
+                            let point_unit = sqlx::query_scalar::<_, String>(
+                                "SELECT value FROM game_settings WHERE key = 'point_unit'",
+                            )
+                            .fetch_optional(&mut **tx)
+                            .await?
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| crate::state::DEFAULT_POINT_UNIT.to_string());
+                            let deb = sqlx::query(
+                                "UPDATE factions SET points = points - ? WHERE season_id = ? AND id = ? AND is_extinct = 0 AND points >= ?",
+                            )
+                            .bind(pt.amount)
+                            .bind(season)
+                            .bind(pt.from_faction_id)
+                            .bind(pt.amount)
+                            .execute(&mut **tx)
+                            .await?;
+                            if deb.rows_affected() != 1 {
+                                return Err(sqlx::Error::Protocol(format!(
+                                    "停戦条件のポイント移譲（減算）に不整合が発生しました (from={}, amount={})",
+                                    pt.from_faction_id, pt.amount
+                                )));
+                            }
+                            let cred = sqlx::query(
+                                "UPDATE factions SET points = CASE WHEN points >= 9223372036854775807 - ? THEN 9223372036854775807 ELSE points + ? END WHERE season_id = ? AND id = ? AND is_extinct = 0",
+                            )
+                            .bind(pt.amount)
+                            .bind(pt.amount)
+                            .bind(season)
+                            .bind(pt.to_faction_id)
+                            .execute(&mut **tx)
+                            .await?;
+                            if cred.rows_affected() != 1 {
+                                return Err(sqlx::Error::Protocol(format!(
+                                    "停戦条件のポイント移譲（加算）に不整合が発生しました (to={}, amount={})",
+                                    pt.to_faction_id, pt.amount
+                                )));
+                            }
+                            let pt_log = format!(
+                                "停戦条件により「{}」から「{}」へ勢力ポイント {}{point_unit} が支払われた",
+                                fname_of(pt.from_faction_id),
+                                fname_of(pt.to_faction_id),
+                                pt.amount
+                            );
+                            super::insert_player_log(
+                                &mut **tx,
+                                super::PlayerLogInput::new(
+                                    season,
+                                    0,
+                                    "システム",
+                                    pt.from_faction_id,
+                                    "diplomacy",
+                                    &pt_log,
+                                )
+                                .with_target(pt.to_faction_id),
+                            )
+                            .await?;
+                            applied_parts.push(format!(
+                                "{}→{} {}{point_unit}",
+                                fname_of(pt.from_faction_id),
+                                fname_of(pt.to_faction_id),
+                                pt.amount
+                            ));
                         }
 
                         let body = if applied_parts.is_empty() {
