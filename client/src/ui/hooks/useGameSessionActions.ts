@@ -88,7 +88,7 @@ export interface UseGameSessionActionsParams {
   setPinnedFactionId: (v: number) => void;
   exitAutoPaintEditMode: (restoreModal: boolean) => void;
   resetAutoPaintEditSession: () => void;
-  resetCessionState: () => void;
+  resetCessionState: (opts?: { notifyCeasefireCancel?: boolean }) => void;
   resetPrivateStateOnAuthLoss: () => void;
   cancelPendingMetadataRefresh: () => void;
   clearPrivateDiplomacy: () => void;
@@ -353,7 +353,7 @@ export function useGameSessionActions({
         exitAutoPaintEditMode(false);
       }
       if (cessionEditActiveRef.current || cessionPreviewRef.current !== null) {
-        resetCessionState();
+        resetCessionState({ notifyCeasefireCancel: true });
       }
       setModal(nextModal);
     },

@@ -386,7 +386,8 @@ export function useCessionController({
     []
   );
 
-  const resetCessionState = useCallback(() => {
+  const resetCessionState = useCallback((opts?: { notifyCeasefireCancel?: boolean }) => {
+    const pendingPick = opts?.notifyCeasefireCancel ? ceasefirePickRef.current : null;
     cessionFetchGuardRef.current.invalidateAll();
     draftOwner.current = null;
     ceasefirePickRef.current = null;
@@ -410,6 +411,9 @@ export function useCessionController({
     setCessionPreview(null);
     setCessionConfirm(null);
     requestOverlayRedraw();
+    if (pendingPick) {
+      pendingPick.onCancel();
+    }
   }, [requestOverlayRedraw]);
   resetCessionStateRef.current = resetCessionState;
 

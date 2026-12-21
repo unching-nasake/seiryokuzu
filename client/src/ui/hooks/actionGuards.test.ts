@@ -36,11 +36,27 @@ describe('単発操作とセッション切替', () => {
       cessionEditActiveRef: { current: false },
       cessionPreviewRef: { current: {} },
       exitAutoPaintEditMode: () => calls.push('paint'),
-      resetCessionState: () => calls.push('cession'),
+      resetCessionState: (opts?: { notifyCeasefireCancel?: boolean }) =>
+        calls.push(opts?.notifyCeasefireCancel ? 'cession:notify' : 'cession'),
       setModal: (modal: string) => calls.push(modal),
     } as unknown as UseGameSessionActionsParams);
     openModalSafely('ranking');
-    expect(calls).toEqual(['paint', 'cession', 'ranking']);
+    expect(calls).toEqual(['paint', 'cession:notify', 'ranking']);
+  });
+
+  it('割譲選択中にヘルプを開くと停戦条件の選択中解除を通知する', () => {
+    const calls: string[] = [];
+    const { openModalSafely } = useGameSessionActions({
+      autoPaintEditActiveRef: { current: false },
+      cessionEditActiveRef: { current: true },
+      cessionPreviewRef: { current: null },
+      exitAutoPaintEditMode: () => calls.push('paint'),
+      resetCessionState: (opts?: { notifyCeasefireCancel?: boolean }) =>
+        calls.push(opts?.notifyCeasefireCancel ? 'cession:notify' : 'cession'),
+      setModal: (modal: string) => calls.push(modal),
+    } as unknown as UseGameSessionActionsParams);
+    openModalSafely('help');
+    expect(calls).toEqual(['cession:notify', 'help']);
   });
 
   it('ログアウト後は前ユーザーの購読済み状態を引き継がない', async () => {
