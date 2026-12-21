@@ -3594,4 +3594,59 @@ describe('multiPaint', () => {
     );
     expect(dSend).toEqual({ action: 'send', confirmWar: false, expectedCostAp: 1 });
   });
+
+  it('一括開発の +1 モードは確認時の実開発度から目標を固定し塗り層と混同しない', () => {
+    const devItem = {
+      x: 1,
+      y: 2,
+      key: 201,
+      kind: 'develop' as const,
+      isEnclave: false,
+      targetFactionId: 1,
+      startLayers: 10,
+      costAp: 2,
+      firstStepCostAp: 2,
+      baseCostAp: 2,
+      coreDistance: 0,
+      coreDistanceAddedAp: 0,
+      colorId: null,
+      needsWarConfirm: false,
+      order: 0,
+    };
+    const steps = buildMultiSelectExecutionSteps([devItem], null);
+    expect(steps).toHaveLength(1);
+    expect(steps[0].stepTargetLayer).toBe(11);
+    expect(steps[0].finalTargetLayer).toBe(11);
+
+    // 塗り1層だが他人の先行開発で開発度11に到達済みなら目標11に対してスキップ・解除
+    const dAlready = evaluateLiveBatchStep(
+      devItem,
+      { terrain: 1, colorId: 1, layers: 1, isCore: false, factionId: 1, adjacent: true },
+      {
+        mode: 2,
+        recolorTargetColorId: 0,
+        myFactionId: 1,
+        maxLayers: 100,
+        maxDevelopment: 100,
+        liveDev: 11,
+        targetLayers: steps[0].finalTargetLayer,
+        warFactionIds: new Set(),
+        approvedWarFactionIds: new Set(),
+        hasPendingBatchAdjacent: false,
+      }
+    );
+    expect(dAlready).toEqual({
+      action: 'skip',
+      removeSelection: true,
+      reason: '目標開発度11に到達済みです',
+    });
+
+    // 0→3 の展開で全ステップが目標 3 を保持する
+    const steps0to3 = buildMultiSelectExecutionSteps([{ ...devItem, startLayers: 0, costAp: 3, firstStepCostAp: 1 }], 3);
+    expect(steps0to3.map((s) => [s.stepTargetLayer, s.finalTargetLayer, s.stepCostAp])).toEqual([
+      [1, 3, 1],
+      [2, 3, 1],
+      [3, 3, 1],
+    ]);
+  });
 });

@@ -58,20 +58,23 @@ export function buildMultiSelectExecutionSteps(
   if (items.length === 0) return [];
   if (items.every((it) => it.kind === 'develop')) {
     if (targetLayers == null || targetLayers <= 0) {
-      return items.map((item) => ({
-        item,
-        x: item.x,
-        y: item.y,
-        key: item.key,
-        kind: 'develop',
-        colorId: null,
-        stepCostAp: item.firstStepCostAp ?? item.costAp,
-        stepBaseCostAp: item.baseCostAp ?? (item.firstStepCostAp ?? item.costAp),
-        isFirstStepForCell: true,
-        isFinalStepForCell: true,
-        stepTargetLayer: (item.startLayers ?? 0) + 1,
-        finalTargetLayer: null,
-      }));
+      return items.map((item) => {
+        const fixedTarget = (item.startLayers ?? 0) + 1;
+        return {
+          item,
+          x: item.x,
+          y: item.y,
+          key: item.key,
+          kind: 'develop',
+          colorId: null,
+          stepCostAp: item.firstStepCostAp ?? item.costAp,
+          stepBaseCostAp: item.baseCostAp ?? (item.firstStepCostAp ?? item.costAp),
+          isFirstStepForCell: true,
+          isFinalStepForCell: true,
+          stepTargetLayer: fixedTarget,
+          finalTargetLayer: fixedTarget,
+        };
+      });
     }
     const normalizedTarget = Math.max(1, Math.trunc(targetLayers));
     const steps: MultiSelectExecutionStep[] = [];

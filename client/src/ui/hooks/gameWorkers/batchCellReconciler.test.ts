@@ -746,4 +746,59 @@ describe('重ね塗りの遅延成功応答と確定層数の照合', () => {
     });
     expect(ctx.removeMultiSelectCells).toHaveBeenCalledWith([{ x: 1, y: 1 }]);
   });
+
+  it('開発 (isDevelop) の再照合は塗り層ではなく実開発度 (devCells) を基準に復元・解除する', () => {
+    const board = makeBoard({ bw: 4, bh: 4 });
+    const devCells = new Uint8Array(16);
+    board.buf.devCells = devCells;
+    board.buf.devCellsBuffer = devCells.buffer;
+    const actor = { wsGen: 1, userId: 7, logoutId: 's1', factionId: 2 };
+    const ctx = makeDeps(board.buf, {
+      stateRef: { current: { user: { id: 7, logout_id: 's1', faction_id: 2 } } },
+    });
+
+    // 塗り10層・開発度0→目標3（expectedNextLayer=1）でタイムアウト後、開発度1だけ反映された場合:
+    // 塗り層(10)ではなく開発度(1)で判定して選択に復元し、残り 1→3 を続けられるようにする
+    board.setCell(1, 1, 2, 10);
+    devCells[1 * 4 + 1] = 1;
+    ctx.unknownBatchCells.set('1,1', {
+      ...actor,
+      actionId: 5,
+      x: 1,
+      y: 1,
+      colorId: null,
+      selectionGen: 10,
+      expectedOwner: 2,
+      expectedNextLayer: 1,
+      targetLayer: 3,
+      maxLayers: 100,
+      isDevelop: true,
+    });
+    const rec = createBatchCellReconciler(ctx.deps);
+    rec.noteSnapshot(2, 20, 1);
+    rec.reconcile(board.buf, true);
+    expect(ctx.unknownBatchCells.size).toBe(0);
+    expect(ctx.restoreMultiSelectCells).toHaveBeenCalledWith([{ x: 1, y: 1, colorId: null }]);
+    expect(ctx.removeMultiSelectCells).not.toHaveBeenCalled();
+
+    // 開発度3到達時は選択から解除する
+    ctx.restoreMultiSelectCells.mockClear();
+    devCells[1 * 4 + 1] = 3;
+    ctx.unknownBatchCells.set('1,1', {
+      ...actor,
+      actionId: 6,
+      x: 1,
+      y: 1,
+      colorId: null,
+      selectionGen: 10,
+      expectedOwner: 2,
+      expectedNextLayer: 3,
+      targetLayer: 3,
+      maxLayers: 100,
+      isDevelop: true,
+    });
+    rec.reconcile(board.buf, true);
+    expect(ctx.removeMultiSelectCells).toHaveBeenCalledWith([{ x: 1, y: 1 }]);
+    expect(ctx.restoreMultiSelectCells).not.toHaveBeenCalled();
+  });
 });

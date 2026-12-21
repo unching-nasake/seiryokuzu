@@ -74,6 +74,8 @@ export interface UnknownOutcomeBatchCell {
   targetLayer?: number | null;
   expectedNextLayer?: number;
   maxLayers?: number;
+  /** true の場合は塗り層ではなく開発度 (devCells) で再照合する */
+  isDevelop?: boolean;
 }
 
 export interface SentBatchActionQueueItem {

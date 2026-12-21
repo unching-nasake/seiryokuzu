@@ -1326,7 +1326,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       addToast('実行可能なマスがありません', 'info');
       return;
     }
-    if (cur.actionMode === 0) {
+    if (cur.actionMode === 0 || cur.actionMode === 2) {
       const hasUnknownOutcomeCell = plan.executable.some((item) => {
         const coordKey = `${item.x},${item.y}`;
         if (unknownBatchCellsRef.current.has(coordKey)) return true;
