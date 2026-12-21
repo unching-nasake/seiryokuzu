@@ -43,9 +43,9 @@ async fn setup_points_api_state() -> (Arc<AppState>, i64, i64, i64, i64) {
     let uid_guest = insert_test_user(&state.pool, "guest_u", "tok_gu").await;
 
     sqlx::query(
-        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, is_extinct, ever_had_territory, points, points_per_tick, ap_grant_cooldown_ticks, created_at)
-         VALUES (1, 1, 'Alpha', 1, ?, 2, 1, 0, 1, 500, 4, 0, '2026'),
-                (2, 1, 'Beta', 2, ?, 2, 1, 0, 1, 10, 4, 0, '2026')",
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, is_extinct, ever_had_territory, points, ap_grant_cooldown_ticks, created_at)
+         VALUES (1, 1, 'Alpha', 1, ?, 2, 1, 0, 1, 500, 0, '2026'),
+                (2, 1, 'Beta', 2, ?, 2, 1, 0, 1, 10, 0, '2026')",
     )
     .bind(uid_leader_a)
     .bind(uid_leader_b)
@@ -110,8 +110,8 @@ async fn grant_faction_ap_validates_role_bounds_cooldown_and_clamps_ap() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // 範囲外 ap_amount は 400
-    for bad in [0i64, 21] {
+    // 範囲外 ap_amount は 400（旧APIの一時的ハードコード上限 100。フェーズ5で 410 Gone 化）
+    for bad in [0i64, 101] {
         let (status, _) = response_json(
             grant_faction_ap(
                 ConnectInfo(addr),
@@ -891,11 +891,16 @@ async fn grant_faction_ap_rejects_when_cost_exceeds_confirmed_max_total_cost() {
     assert_eq!(b1["estimate"]["member_count"], 3);
     assert_eq!(b1["estimate"]["total_cost"], 150);
 
-    // 2) 単価変更でさらに上昇 (3人 * 5AP * 単価20 = 300) → 確認額 150 で 409
-    let mut rules2 = state.current_game_rules();
-    rules2.point_ap_refill_all_cost = 200_000;
-    *state.game_rules.write() = rules2;
-    let (st2, b2) = response_json(
+    // 残高・クールダウンが変化していないこと（旧単価変更検証はフェーズ5で全員AP満杯APIテストへ置換）
+    let (pts, cd): (i64, i64) =
+        sqlx::query_as("SELECT points, ap_grant_cooldown_ticks FROM factions WHERE id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!((pts, cd), (500, 0));
+
+    // 最新見積もり (150) で再確認すれば成功
+    let (st3, b3) = response_json(
         grant_faction_ap(
             ConnectInfo(addr),
             State(Arc::clone(&state)),
@@ -909,35 +914,7 @@ async fn grant_faction_ap_rejects_when_cost_exceeds_confirmed_max_total_cost() {
         .await,
     )
     .await;
-    assert_eq!(st2, StatusCode::CONFLICT, "b2={b2}");
-    assert_eq!(b2["code"], "point_grant_cost_increased");
-    assert_eq!(b2["estimate"]["cost_per_member_ap"], 20);
-    assert_eq!(b2["estimate"]["total_cost"], 300);
-
-    // 残高・クールダウンが変化していないこと
-    let (pts, cd): (i64, i64) =
-        sqlx::query_as("SELECT points, ap_grant_cooldown_ticks FROM factions WHERE id = 1")
-            .fetch_one(&state.pool)
-            .await
-            .unwrap();
-    assert_eq!((pts, cd), (500, 0));
-
-    // 最新見積もり (300) で再確認すれば成功
-    let (st3, b3) = response_json(
-        grant_faction_ap(
-            ConnectInfo(addr),
-            State(Arc::clone(&state)),
-            logout_headers("tok_la"),
-            Path(1),
-            Json(GrantFactionApPayload {
-                ap_amount: 5,
-                max_total_cost: Some(300),
-            }),
-        )
-        .await,
-    )
-    .await;
     assert_eq!(st3, StatusCode::OK, "b3={b3}");
-    assert_eq!(b3["spent_points"], 300);
+    assert_eq!(b3["spent_points"], 150);
     assert_eq!(b3["member_count"], 3);
 }

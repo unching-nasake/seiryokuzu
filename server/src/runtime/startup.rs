@@ -148,6 +148,7 @@ pub(super) async fn bootstrap_server_with_clock(
     let tick_catchup_min_minute =
         load_setting_parsed(&pool, "tick_catchup_min_minute", parse_minute_key).await?;
     let manual_tick_offset = load_setting_parsed(&pool, "manual_tick_offset", |v| v.trim().parse::<u32>().ok()).await?;
+    let point_settlement_elapsed_ticks = load_setting_parsed(&pool, "point_settlement_elapsed_ticks", |v| v.trim().parse::<u16>().ok()).await?;
     let faction_name_max_len = db::load_faction_name_max_len(&pool).await?;
     let game_title = db::load_game_title(&pool).await?;
     let point_unit = db::load_point_unit(&pool).await?;
@@ -249,6 +250,9 @@ pub(super) async fn bootstrap_server_with_clock(
     if let Some(offset) = manual_tick_offset {
         *state.manual_tick_offset.write() = offset;
     }
+    if let Some(elapsed) = point_settlement_elapsed_ticks {
+        state.point_settlement_elapsed_ticks.store(elapsed, Ordering::Release);
+    }
     state
         .faction_name_max_len
         .store(faction_name_max_len, Ordering::Release);
@@ -334,6 +338,7 @@ pub(super) async fn bootstrap_server_with_clock(
                 );
             }
             *state.manual_tick_offset.write() = 0;
+            state.point_settlement_elapsed_ticks.store(0, Ordering::Release);
             *state.map_regenerated_at.write() = Some(rollover_now);
             *state.tick_catchup_min_minute.write() = Some(catchup_min_minute);
             state.auto_frozen_season_id.store(0, Ordering::Release);
@@ -383,6 +388,7 @@ pub(super) async fn bootstrap_server_with_clock(
             // 初回盤面の生成前に経過した分は終盤判定にも含めない。
             *state.map_regenerated_at.write() = Some(init_now);
             *state.manual_tick_offset.write() = 0;
+            state.point_settlement_elapsed_ticks.store(0, Ordering::Release);
             let reset_str = init_now.timestamp().to_string();
             let init_phase = state.phase_at(init_now);
             let init_boost = state.initial_endgame_boost(init_phase, game_rules.max_ticks);
@@ -395,6 +401,7 @@ pub(super) async fn bootstrap_server_with_clock(
                 ("last_active_cycle_id", cycle_id_str.as_str()),
                 ("map_regenerated_at", reset_str.as_str()),
                 ("manual_tick_offset", "0"),
+                ("point_settlement_elapsed_ticks", "0"),
                 ("endgame_boost_active", init_boost_str),
                 ("last_synced_phase", synced_phase_str.as_str()),
                 ("tick_catchup_min_minute", catchup_min_str.as_str()),
@@ -1103,6 +1110,7 @@ pub(super) async fn has_persistent_db_data(pool: &sqlx::SqlitePool) -> Result<bo
                 SELECT 1 FROM game_settings
                 WHERE key NOT IN (
                     'game_rules',
+                    'point_settlement_elapsed_ticks',
                     'admin_auth_fingerprint',
                     'server_boot_epoch',
                     'vapid_public_key',

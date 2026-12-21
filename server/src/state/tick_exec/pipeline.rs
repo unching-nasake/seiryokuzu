@@ -48,7 +48,7 @@ struct TickWrite<'a> {
     extinct_fid_set: &'a HashSet<i64>,
     newly_extinct_logs: &'a [(i64, String, u16, &'static str)],
     faction_updates: Vec<(i64, i64, i64, i64, i64)>,
-    point_updates: Vec<(i64, i64, i64)>,
+    point_updates: Vec<(i64, i64)>,
     payloads: &'a PreparedTickPayloads,
     board_width: usize,
     board_height: usize,
@@ -336,13 +336,12 @@ impl AppState {
         }
         for batch in point_updates.chunks(250) {
             let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-                "WITH p(fid,add_pts,per_tick) AS (",
+                "WITH p(fid,add_pts) AS (",
             );
-            q.push_values(batch, |mut row, &(fid, add_pts, per_tick)| {
-                row.push_bind(fid).push_bind(add_pts).push_bind(per_tick);
+            q.push_values(batch, |mut row, &(fid, add_pts)| {
+                row.push_bind(fid).push_bind(add_pts);
             });
-            q.push(") UPDATE factions SET points=CASE WHEN p.add_pts > 0 THEN CASE WHEN points >= 9223372036854775807 - p.add_pts THEN 9223372036854775807 ELSE points + p.add_pts END ELSE points END,
-                    points_per_tick=p.per_tick FROM p WHERE factions.id=p.fid");
+            q.push(") UPDATE factions SET points=CASE WHEN p.add_pts > 0 THEN CASE WHEN points >= 9223372036854775807 - p.add_pts THEN 9223372036854775807 ELSE points + p.add_pts END ELSE points END FROM p WHERE factions.id=p.fid");
             q.build().execute(&mut *tx).await
                 .map_err(|e| format!("勢力ポイント更新失敗: {e}"))?;
         }
@@ -790,7 +789,7 @@ impl AppState {
         let faction_rows = sqlx::query(
             r#"
             SELECT f.id, f.name, f.leader_user_id, f.is_extinct, f.territory_count, f.core_count, f.ever_had_territory,
-                   f.points, f.points_per_tick,
+                   f.points,
                    EXISTS(SELECT 1 FROM faction_members fm WHERE fm.faction_id = f.id) AS has_member
             FROM factions f
             WHERE f.season_id = ?
@@ -1012,14 +1011,12 @@ impl AppState {
         let mut fallback_extinct_fids: Vec<u16> = Vec::new();
         let mut extinct_fid_set: HashSet<i64> = HashSet::new();
         let mut faction_names: HashMap<u16, String> = HashMap::with_capacity(faction_rows.len());
-        let mut prev_points_per_tick: HashMap<i64, i64> = HashMap::with_capacity(faction_rows.len());
         let mut current_points: HashMap<i64, i64> = HashMap::with_capacity(faction_rows.len());
         let mut faction_updates: Vec<(i64, i64, i64, i64, i64)> =
             Vec::with_capacity(faction_rows.len());
         for row in faction_rows {
             let fid: i64 = row.get("id");
             let fname: String = row.get("name");
-            prev_points_per_tick.insert(fid, row.get("points_per_tick"));
             current_points.insert(fid, row.get("points"));
             if let Ok(fid_u16) = u16::try_from(fid) {
                 faction_names.insert(fid_u16, fname.clone());
@@ -1698,24 +1695,21 @@ impl AppState {
             Vec::new()
         };
 
-        // 生存勢力の Tick ポイント産出加算・points_per_tick 更新リストを構築する
-        let mut point_updates: Vec<(i64, i64, i64)> = Vec::new();
+        // 生存勢力の Tick ポイント産出加算リストを構築する（10Tick決算化は次フェーズで実装）
+        let mut point_updates: Vec<(i64, i64)> = Vec::new();
         for (&fid_u16, _) in &faction_names {
             let fid_i64 = i64::from(fid_u16);
             if extinct_fid_set.contains(&fid_i64) {
                 continue;
             }
             let earned_u64 = tick_earned_incomes.get(&fid_u16).copied().unwrap_or(0);
-            let income_u64 = report.faction_incomes.get(&fid_u16).copied().unwrap_or(0);
-            let per_tick = income_u64.min(i64::MAX as u64) as i64;
             let add_pts = if should_refill_ap {
                 earned_u64.min(i64::MAX as u64) as i64
             } else {
                 0
             };
-            let prev_pt = prev_points_per_tick.get(&fid_i64).copied().unwrap_or(0);
-            if add_pts > 0 || per_tick != prev_pt {
-                point_updates.push((fid_i64, add_pts, per_tick));
+            if add_pts > 0 {
+                point_updates.push((fid_i64, add_pts));
             }
         }
 

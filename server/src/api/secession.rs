@@ -785,57 +785,17 @@ pub async fn secede_from_faction(
         return resp;
     }
 
-    let (origin_income_delta, new_income) = {
-        let board = state.board.read();
-        let mut origin_delta = 0i64;
-        let mut new_inc = 0i64;
-        for &(x, y, next_cell) in &plan.diffs {
-            let ux = x as usize;
-            let uy = y as usize;
-            let old_cell = board.cells[board.idx(ux, uy)];
-            let dev = board.development_at(ux, uy);
-            if old_cell.is_land() && old_cell.faction_id == orig_fid_u16 {
-                origin_delta -= crate::board::cell_settlement_income(
-                    old_cell.is_core(),
-                    dev,
-                    crate::board::DEFAULT_DEV1_CORE_POINT_INCOME,
-                ) as i64;
-            }
-            if next_cell.is_land() && next_cell.faction_id != 0 && next_cell.faction_id != orig_fid_u16 {
-                new_inc += crate::board::cell_settlement_income(
-                    next_cell.is_core(),
-                    dev,
-                    crate::board::DEFAULT_DEV1_CORE_POINT_INCOME,
-                ) as i64;
-            }
-        }
-        (origin_delta, new_inc)
-    };
     if let Err(e) = sqlx::query(
-        "UPDATE factions SET territory_count = ?, core_count = ?, points_per_tick = MAX(0, points_per_tick + ?) WHERE id = ? AND season_id = ?",
+        "UPDATE factions SET territory_count = ?, core_count = ? WHERE id = ? AND season_id = ?",
     )
     .bind(plan.origin_remaining_territory as i64)
     .bind(plan.origin_remaining_cores as i64)
-    .bind(origin_income_delta)
     .bind(faction_id)
     .bind(season_id)
     .execute(&mut *tx)
     .await
     {
         return api_internal_err("元勢力統計更新失敗", e);
-    }
-    if new_income > 0 {
-        if let Err(e) = sqlx::query(
-            "UPDATE factions SET points_per_tick = ? WHERE id = ? AND season_id = ?",
-        )
-        .bind(new_income)
-        .bind(new_fid)
-        .bind(season_id)
-        .execute(&mut *tx)
-        .await
-        {
-            return api_internal_err("新勢力ポイント産出量更新失敗", e);
-        }
     }
 
     let ev_tick = i64::from(state.current_tick_number());

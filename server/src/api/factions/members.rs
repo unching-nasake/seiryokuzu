@@ -198,18 +198,13 @@ pub async fn create_faction(
         );
     }
 
-    let initial_points_per_tick = crate::board::cell_settlement_income(
-        initial_core_flag != 0,
-        crate::board::MIN_OWNED_DEVELOPMENT,
-        rules_cfg.dev1_core_point_income,
-    ) as i64;
     let res = sqlx::query(
         r#"
         INSERT INTO factions (
             season_id, name, color_id, leader_user_id,
-            initial_core_used, territory_count, core_count, points_per_tick, ever_had_territory, allow_member_recolor, protection_remaining_ticks, created_at
+            initial_core_used, territory_count, core_count, ever_had_territory, allow_member_recolor, protection_remaining_ticks, created_at
         )
-        VALUES (?, ?, ?, ?, ?, 1, ?, ?, 1, 1, ?, ?)
+        VALUES (?, ?, ?, ?, ?, 1, ?, 1, 1, ?, ?)
         "#,
     )
     .bind(season_id)
@@ -218,7 +213,6 @@ pub async fn create_faction(
     .bind(uid)
     .bind(initial_core_flag)
     .bind(initial_core_flag)
-    .bind(initial_points_per_tick)
     .bind(protection_ticks)
     .bind(&now)
     .execute(&mut *tx)
@@ -522,7 +516,7 @@ pub async fn get_faction_detail(
         r#"
         SELECT id, name, color_id, leader_user_id, initial_core_used, territory_count, core_count,
                allow_auto_paint, allow_member_declare_war, allow_member_recolor, join_policy,
-               protection_remaining_ticks, points, points_per_tick, ap_grant_cooldown_ticks
+               protection_remaining_ticks, points, ap_grant_cooldown_ticks
         FROM factions WHERE id = ? AND season_id = ?
         "#,
     )
@@ -590,7 +584,7 @@ pub async fn get_faction_detail(
         "join_policy": frow.get::<i64, _>("join_policy"),
         "protection_remaining_ticks": frow.get::<i64, _>("protection_remaining_ticks"),
         "points": frow.get::<i64, _>("points"),
-        "points_per_tick": frow.get::<i64, _>("points_per_tick"),
+        "points_per_tick": 0,
         "ap_grant_cooldown_ticks": frow.get::<i64, _>("ap_grant_cooldown_ticks"),
         "members": members,
     }))

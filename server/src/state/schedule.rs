@@ -778,6 +778,7 @@ impl AppState {
         let reset = clock();
         save_setting_tx(&mut tx, "map_regenerated_at", &reset.timestamp().to_string()).await?;
         save_setting_tx(&mut tx, "manual_tick_offset", "0").await?;
+        save_setting_tx(&mut tx, "point_settlement_elapsed_ticks", "0").await?;
         save_setting_tx(&mut tx, "auto_frozen_season_id", "0").await?;
         save_setting_tx(&mut tx, "last_active_season_id", &season_id.to_string()).await?;
         let rules = self.current_game_rules();
@@ -847,6 +848,7 @@ impl AppState {
         *self.map_regenerated_at.write() = Some(reset);
         *self.tick_catchup_min_minute.write() = None;
         *self.manual_tick_offset.write() = 0;
+        self.point_settlement_elapsed_ticks.store(0, Ordering::Release);
         self.auto_frozen_season_id.store(0, Ordering::Release);
         self.endgame_boost_active.store(start_boost, Ordering::Release);
         self.tick_schedule_reset_gen.fetch_add(1, Ordering::AcqRel);
@@ -1280,6 +1282,7 @@ impl AppState {
         *self.phase_override.write() = None;
         self.prep_auto_start_at.store(0, Ordering::Release);
         *self.manual_tick_offset.write() = 0;
+        self.point_settlement_elapsed_ticks.store(0, Ordering::Release);
         *self.map_regenerated_at.write() = Some(rollover_now);
         *self.tick_catchup_min_minute.write() = Some(catchup_min_minute);
         self.auto_frozen_season_id.store(0, Ordering::Release);

@@ -293,9 +293,11 @@ async fn validate_existing_db_structure(
     if version >= 30 {
         required_columns.extend([
             ("factions", "points"),
-            ("factions", "points_per_tick"),
             ("factions", "ap_grant_cooldown_ticks"),
         ]);
+        if version == 30 {
+            required_columns.push(("factions", "points_per_tick"));
+        }
     }
     let mut columns_by_table = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (table, column) in required_columns {
@@ -414,6 +416,7 @@ const PERSISTENT_DATA_TABLES: &[&str] = &[
 /// 初回起動途中で書き込み得る起動メタデータキー（これらのみが残る DB は初回再試行を許可する）
 const STARTUP_METADATA_ONLY_KEYS: &[&str] = &[
     "game_rules",
+    "point_settlement_elapsed_ticks",
     "admin_auth_fingerprint",
     "server_boot_epoch",
     "vapid_public_key",
@@ -545,7 +548,8 @@ const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offer
 
 // 従来の未採番DBは user_version = 0。
 // v30: 領土開発・勢力ポイント・冪等操作テーブルの追加、および停戦条件 point_transfer タグ非対応の旧バイナリによる無条件停戦化防止のため版を更新。
-pub(super) const SCHEMA_VERSION: i64 = 30;
+// v31: factions の負残高許可・points_per_tick 削除、進行中シーズンの開発度1・全勢力残高0への一回リセット、新経済設定への移行。
+pub(super) const SCHEMA_VERSION: i64 = 31;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -1291,6 +1295,276 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
             )
             "#,
         )
+        .execute(&mut *conn)
+        .await?;
+    }
+    if version < 31 {
+        let now = super::now_rfc3339();
+        // 1. factions を負残高許可・points_per_tick 廃止構成で再構築し、残高を0へ一回リセットする
+        let has_sqlite_seq: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence')",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        let saved_seq: Option<i64> = if has_sqlite_seq {
+            sqlx::query_scalar("SELECT seq FROM sqlite_sequence WHERE name = 'factions'")
+                .fetch_optional(&mut *conn)
+                .await?
+        } else {
+            None
+        };
+
+        // factions を参照するビューとトリガを退避・一時削除し、再構築後に元の定義をそのまま復元する
+        // （PRAGMA legacy_alter_table に頼らず同一トランザクション内で原子的にロールバック可能にする）
+        let dep_objects: [(&str, &str); 6] = [
+            ("view", "war_roster"),
+            ("view", "war_joint"),
+            ("trigger", "archive_group_member"),
+            ("trigger", "invalidate_joint_offer"),
+            ("trigger", "invalidate_leaving_pair"),
+            ("trigger", "invalidate_war_offers"),
+        ];
+        let mut saved_dep_sqls: Vec<String> = Vec::with_capacity(dep_objects.len());
+        for (obj_type, obj_name) in dep_objects {
+            if let Some(sql) = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT sql FROM sqlite_master WHERE type = ? AND name = ?",
+            )
+            .bind(obj_type)
+            .bind(obj_name)
+            .fetch_optional(&mut *conn)
+            .await?
+            .flatten()
+            {
+                saved_dep_sqls.push(sql);
+            }
+        }
+        for (obj_type, obj_name) in dep_objects.into_iter().rev() {
+            let kw = if obj_type == "view" { "VIEW" } else { "TRIGGER" };
+            sqlx::query(&format!("DROP {kw} IF EXISTS {obj_name}"))
+                .execute(&mut *conn)
+                .await?;
+        }
+
+        for sql in [
+            r#"
+            CREATE TABLE factions_v31 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                season_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                color_id INTEGER NOT NULL,
+                leader_user_id INTEGER NOT NULL,
+                initial_core_used INTEGER NOT NULL DEFAULT 0,
+                territory_count INTEGER NOT NULL DEFAULT 0,
+                core_count INTEGER NOT NULL DEFAULT 0,
+                is_extinct INTEGER NOT NULL DEFAULT 0,
+                ever_had_territory INTEGER NOT NULL DEFAULT 0,
+                allow_auto_paint INTEGER NOT NULL DEFAULT 1,
+                allow_member_declare_war INTEGER NOT NULL DEFAULT 0,
+                allow_member_recolor INTEGER NOT NULL DEFAULT 1,
+                join_policy INTEGER NOT NULL DEFAULT 0,
+                protection_remaining_ticks INTEGER NOT NULL DEFAULT 0,
+                points INTEGER NOT NULL DEFAULT 0,
+                ap_grant_cooldown_ticks INTEGER NOT NULL DEFAULT 0 CHECK (ap_grant_cooldown_ticks >= 0),
+                created_at TEXT NOT NULL,
+                UNIQUE (season_id, name),
+                UNIQUE (season_id, color_id)
+            )
+            "#,
+            r#"
+            INSERT INTO factions_v31 (
+                id, season_id, name, color_id, leader_user_id,
+                initial_core_used, territory_count, core_count,
+                is_extinct, ever_had_territory,
+                allow_auto_paint, allow_member_declare_war, allow_member_recolor,
+                join_policy, protection_remaining_ticks,
+                points, ap_grant_cooldown_ticks, created_at
+            )
+            SELECT
+                id, season_id, name, color_id, leader_user_id,
+                initial_core_used, territory_count, core_count,
+                is_extinct, ever_had_territory,
+                allow_auto_paint, allow_member_declare_war, allow_member_recolor,
+                join_policy, protection_remaining_ticks,
+                0, ap_grant_cooldown_ticks, created_at
+            FROM factions
+            "#,
+            "DROP TABLE factions",
+            "ALTER TABLE factions_v31 RENAME TO factions",
+        ] {
+            sqlx::query(sql).execute(&mut *conn).await?;
+        }
+
+        let max_id: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM factions")
+            .fetch_one(&mut *conn)
+            .await?;
+        let target_seq = saved_seq.unwrap_or(0).max(max_id);
+        if target_seq > 0 {
+            let updated = sqlx::query("UPDATE sqlite_sequence SET seq = ? WHERE name = 'factions'")
+                .bind(target_seq)
+                .execute(&mut *conn)
+                .await?
+                .rows_affected();
+            if updated == 0 {
+                sqlx::query("INSERT INTO sqlite_sequence (name, seq) VALUES ('factions', ?)")
+                    .bind(target_seq)
+                    .execute(&mut *conn)
+                    .await?;
+            }
+        }
+
+        for sql in [
+            "CREATE INDEX idx_factions_season_order ON factions (season_id, territory_count DESC, core_count DESC, id ASC)",
+            "CREATE TRIGGER remove_alliance_faction AFTER DELETE ON factions BEGIN
+               DELETE FROM alliance_invites WHERE season_id=OLD.season_id AND faction_id=OLD.id;
+               DELETE FROM alliance_members WHERE season_id=OLD.season_id AND faction_id=OLD.id;
+             END",
+            "CREATE TRIGGER IF NOT EXISTS remove_applicant AFTER DELETE ON factions BEGIN
+                DELETE FROM alliance_requests WHERE season_id=OLD.season_id AND faction_id=OLD.id;
+             END",
+            "CREATE TRIGGER IF NOT EXISTS remove_protectorate_faction AFTER DELETE ON factions BEGIN
+               DELETE FROM protectorate_proposals WHERE season_id=OLD.season_id AND (suzerain_faction_id=OLD.id OR protectorate_faction_id=OLD.id);
+               DELETE FROM protectorates WHERE season_id=OLD.season_id AND (suzerain_faction_id=OLD.id OR protectorate_faction_id=OLD.id);
+               DELETE FROM protectorate_cooldowns WHERE season_id=OLD.season_id AND faction_id=OLD.id;
+             END",
+        ] {
+            sqlx::query(sql).execute(&mut *conn).await?;
+        }
+        for sql in saved_dep_sqls {
+            sqlx::query(&sql).execute(&mut *conn).await?;
+        }
+
+        // 2. 進行中シーズンの全領有マスの開発度を1へ一回リセットする（空き地・海は0、疎保存）
+        let active_season_raw: Option<String> =
+            sqlx::query_scalar("SELECT value FROM game_settings WHERE key = 'last_active_season_id'")
+                .fetch_optional(&mut *conn)
+                .await?;
+        let target_season: Option<i64> = match active_season_raw {
+            Some(raw) => {
+                let parsed = raw.trim().parse::<i64>().map_err(|e| {
+                    sqlx::Error::Protocol(format!(
+                        "last_active_season_id の値が不正です ({raw}): {e}"
+                    ))
+                })?;
+                Some(parsed)
+            }
+            None => None,
+        };
+        let chunk_rows: Vec<(i64, i64, Vec<u8>)> = if let Some(sid) = target_season {
+            sqlx::query("DELETE FROM cell_development_chunks WHERE season_id = ?")
+                .bind(sid)
+                .execute(&mut *conn)
+                .await?;
+            sqlx::query_as("SELECT season_id, chunk_id, data FROM chunks WHERE season_id = ?")
+                .bind(sid)
+                .fetch_all(&mut *conn)
+                .await?
+        } else {
+            sqlx::query("DELETE FROM cell_development_chunks")
+                .execute(&mut *conn)
+                .await?;
+            sqlx::query_as("SELECT season_id, chunk_id, data FROM chunks")
+                .fetch_all(&mut *conn)
+                .await?
+        };
+        for (sid, cid, data) in chunk_rows {
+            if data.len() % 8 != 0 {
+                return Err(sqlx::Error::Protocol(format!(
+                    "chunks.data のバイト長が8の倍数ではありません (season_id={sid}, chunk_id={cid}, len={})",
+                    data.len()
+                )));
+            }
+            let cells_len = data.len() / 8;
+            let mut dev_blob = vec![0u8; cells_len];
+            let mut has_nonzero = false;
+            for i in 0..cells_len {
+                let raw_cell: [u8; 8] = data[i * 8..i * 8 + 8].try_into().unwrap();
+                let cell = crate::board::Cell::from_le_bytes(raw_cell);
+                if cell.is_land() && cell.faction_id != 0 {
+                    dev_blob[i] = crate::board::MIN_OWNED_DEVELOPMENT;
+                    has_nonzero = true;
+                }
+            }
+            if has_nonzero {
+                sqlx::query(
+                    "INSERT OR REPLACE INTO cell_development_chunks (season_id, chunk_id, data, updated_at)
+                     VALUES (?, ?, ?, ?)",
+                )
+                .bind(sid)
+                .bind(cid)
+                .bind(dev_blob)
+                .bind(&now)
+                .execute(&mut *conn)
+                .await?;
+            }
+        }
+
+        // 3. 変更対象・新設の管理設定のみ新既定値へ変換し、意味が変わらない設定は維持する
+        if let Some(raw_rules) =
+            sqlx::query_scalar::<_, String>("SELECT value FROM game_settings WHERE key = 'game_rules'")
+                .fetch_optional(&mut *conn)
+                .await?
+        {
+            let mut val: serde_json::Value = serde_json::from_str(&raw_rules).map_err(|e| {
+                sqlx::Error::Protocol(format!("v31移行: game_rules のJSON解析に失敗しました: {e}"))
+            })?;
+            let obj = val.as_object_mut().ok_or_else(|| {
+                sqlx::Error::Protocol("v31移行: game_rules がJSONオブジェクトではありません".into())
+            })?;
+            obj.insert("max_development".into(), serde_json::json!(crate::board::DEFAULT_MAX_DEVELOPMENT));
+            obj.insert("dev1_core_point_income".into(), serde_json::json!(crate::board::DEFAULT_DEV1_CORE_POINT_INCOME));
+            obj.insert("occupied_base_upkeep".into(), serde_json::json!(crate::board::DEFAULT_OCCUPIED_BASE_UPKEEP));
+            obj.insert("point_settlement_interval_ticks".into(), serde_json::json!(crate::board::DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS));
+            obj.insert("point_ap_refill_all_cost".into(), serde_json::json!(crate::board::DEFAULT_POINT_AP_REFILL_ALL_COST));
+            obj.insert("supply_cut_abandon_ticks".into(), serde_json::json!(crate::board::DEFAULT_SUPPLY_CUT_ABANDON_TICKS));
+            obj.insert("protectorate_point_tribute_pct".into(), serde_json::json!(crate::board::DEFAULT_PROTECTORATE_POINT_TRIBUTE_PCT));
+            obj.remove("point_ap_grant_cost_per_member_ap");
+            obj.remove("point_ap_grant_max_ap");
+            obj.remove("protectorate_ap_tribute_pct");
+            let updated_json = serde_json::to_string(&val).map_err(|e| {
+                sqlx::Error::Protocol(format!("v31移行: game_rules のシリアライズに失敗しました: {e}"))
+            })?;
+            sqlx::query(
+                "INSERT INTO game_settings (key, value, updated_at) VALUES ('game_rules', ?, ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            )
+            .bind(updated_json)
+            .bind(&now)
+            .execute(&mut *conn)
+            .await?;
+        }
+
+        if let Some(raw_cost) =
+            sqlx::query_scalar::<_, String>("SELECT value FROM game_settings WHERE key = 'cost_config'")
+                .fetch_optional(&mut *conn)
+                .await?
+        {
+            let mut val: serde_json::Value = serde_json::from_str(&raw_cost).map_err(|e| {
+                sqlx::Error::Protocol(format!("v31移行: cost_config のJSON解析に失敗しました: {e}"))
+            })?;
+            let obj = val.as_object_mut().ok_or_else(|| {
+                sqlx::Error::Protocol("v31移行: cost_config がJSONオブジェクトではありません".into())
+            })?;
+            obj.insert("dev_ap_base_cost".into(), serde_json::json!(crate::board::DEFAULT_DEV_AP_BASE_COST));
+            obj.remove("dev_ap_cost_step");
+            obj.remove("dev_ap_cost_increment");
+            let updated_json = serde_json::to_string(&val).map_err(|e| {
+                sqlx::Error::Protocol(format!("v31移行: cost_config のシリアライズに失敗しました: {e}"))
+            })?;
+            sqlx::query(
+                "INSERT INTO game_settings (key, value, updated_at) VALUES ('cost_config', ?, ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            )
+            .bind(updated_json)
+            .bind(&now)
+            .execute(&mut *conn)
+            .await?;
+        }
+
+        sqlx::query(
+            "INSERT INTO game_settings (key, value, updated_at) VALUES ('point_settlement_elapsed_ticks', '0', ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        )
+        .bind(&now)
         .execute(&mut *conn)
         .await?;
     }

@@ -346,65 +346,6 @@ pub(super) async fn apply_paint_in_tx<'a>(
         })?;
     }
 
-    // 単発塗り・奪取・初期中核昇格による points_per_tick の差分を自勢力・相手勢力へ反映する
-    let (self_income_delta, defender_income_delta) = {
-        let board = state.board.read();
-        let (x, y) = (msg.x as usize, msg.y as usize);
-        let old_dev = board.development_at(x, y);
-        let old_income_self = if prev_cell.is_land() && prev_cell.faction_id == actor.my_faction_id {
-            crate::board::cell_settlement_income(prev_cell.is_core(), old_dev, rules_cfg.dev1_core_point_income) as i64
-        } else {
-            0i64
-        };
-        let old_income_def = if prev_cell.is_land()
-            && prev_cell.faction_id != 0
-            && prev_cell.faction_id != actor.my_faction_id
-        {
-            crate::board::cell_settlement_income(prev_cell.is_core(), old_dev, rules_cfg.dev1_core_point_income) as i64
-        } else {
-            0i64
-        };
-        let new_dev = match eval.kind {
-            ActionKind::ClaimNeutral => 0,
-            ActionKind::CaptureEnemyNormal | ActionKind::CaptureEnemyCore => old_dev / 2,
-            _ => old_dev,
-        };
-        let new_income_self = crate::board::cell_settlement_income(next_is_core_preview, new_dev, rules_cfg.dev1_core_point_income) as i64;
-        let mut promo_delta = 0i64;
-        for &(px, py, _) in &linked_core_promotions {
-            let pdev = board.development_at(px as usize, py as usize);
-            promo_delta += (crate::board::cell_settlement_income(true, pdev, rules_cfg.dev1_core_point_income)
-                - crate::board::cell_settlement_income(false, pdev, rules_cfg.dev1_core_point_income)) as i64;
-        }
-        (new_income_self - old_income_self + promo_delta, -old_income_def)
-    };
-    if self_income_delta != 0 {
-        sqlx::query(
-            "UPDATE factions SET points_per_tick = MAX(0, points_per_tick + ?) WHERE id = ?",
-        )
-        .bind(self_income_delta)
-        .bind(actor.my_faction_i64)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| {
-            tracing::error!("自勢力ポイント産出量の更新に失敗しました: {}", e);
-            internal_error(current_ap_wire)
-        })?;
-    }
-    if defender_income_delta != 0 && !defender_extinct && prev_cell.faction_id != 0 && prev_cell.faction_id != actor.my_faction_id {
-        sqlx::query(
-            "UPDATE factions SET points_per_tick = MAX(0, points_per_tick + ?) WHERE id = ?",
-        )
-        .bind(defender_income_delta)
-        .bind(i64::from(prev_cell.faction_id))
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| {
-            tracing::error!("相手勢力ポイント産出量の更新に失敗しました: {}", e);
-            internal_error(current_ap_wire)
-        })?;
-    }
-
     // 9.4 滅亡勢力・開戦通知の Web Push 送信先を解散前に収集（dissolve_faction_in_tx より前に必須）
     let declared_war_id = declaration.as_ref().map(|(_, war)| *war);
     let (extinct_member_uids, mut war_push_recipients) =

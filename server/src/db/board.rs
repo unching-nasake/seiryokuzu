@@ -1010,6 +1010,7 @@ pub async fn finalize_season_rollover_in_tx(
     for (key, val) in [
         ("map_regenerated_at", reset_str.as_str()),
         ("manual_tick_offset", "0"),
+        ("point_settlement_elapsed_ticks", "0"),
         ("auto_frozen_season_id", "0"),
         ("last_active_season_id", season_id_str.as_str()),
         ("last_active_cycle_id", cycle_id_str.as_str()),

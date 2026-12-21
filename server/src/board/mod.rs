@@ -826,32 +826,48 @@ impl Board {
         self.clear_development_chunk_dirty_ids(clear_dirty_cids);
     }
 
-    /// 全盤面の開発度を上限値 `max_dev` でクランプし、変更があった `(x, y, new_dev)` 一覧を返す
+    /// 全盤面の開発度を領有状態に応じて `[1, max_dev]`（空き地・海は0）へクランプし、変更差分 `(x, y, new_dev)` を返す
     pub fn collect_clamp_development_diffs(&self, max_dev: u8) -> Vec<(u16, u16, u8)> {
         let mut diffs = Vec::new();
+        let clamped_max = max_dev.max(MIN_OWNED_DEVELOPMENT);
         for y in 0..self.height {
             let row = y * self.width;
             for x in 0..self.width {
-                let d = self.cell_development[row + x];
-                if d > max_dev {
-                    diffs.push((x as u16, y as u16, max_dev));
+                let idx = row + x;
+                let cell = self.cells[idx];
+                let d = self.cell_development[idx];
+                let target = if cell.is_land() && cell.faction_id != 0 {
+                    d.clamp(MIN_OWNED_DEVELOPMENT, clamped_max)
+                } else {
+                    0
+                };
+                if d != target {
+                    diffs.push((x as u16, y as u16, target));
                 }
             }
         }
         diffs
     }
 
-    /// 全盤面の開発度を上限値 `max_dev` でインプレイスクランプし、変更があった `(x, y, new_dev)` 一覧を返す
+    /// 全盤面の開発度を領有状態に応じて `[1, max_dev]`（空き地・海は0）へインプレイスクランプし、変更差分を返す
     pub fn clamp_all_development(&mut self, max_dev: u8) -> Vec<(u16, u16, u8)> {
         let mut diffs = Vec::new();
+        let clamped_max = max_dev.max(MIN_OWNED_DEVELOPMENT);
         for y in 0..self.height {
             let row = y * self.width;
             for x in 0..self.width {
                 let idx = row + x;
-                if self.cell_development[idx] > max_dev {
-                    self.cell_development[idx] = max_dev;
+                let cell = self.cells[idx];
+                let d = self.cell_development[idx];
+                let target = if cell.is_land() && cell.faction_id != 0 {
+                    d.clamp(MIN_OWNED_DEVELOPMENT, clamped_max)
+                } else {
+                    0
+                };
+                if d != target {
+                    self.cell_development[idx] = target;
                     self.mark_development_chunk_dirty_internal(x, y);
-                    diffs.push((x as u16, y as u16, max_dev));
+                    diffs.push((x as u16, y as u16, target));
                 }
             }
         }

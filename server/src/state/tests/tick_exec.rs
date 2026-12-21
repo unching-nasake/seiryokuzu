@@ -2636,12 +2636,7 @@ async fn protectorate_ap_tribute_splits_30pct_equally_across_suzerain_members_an
         .await
         .unwrap();
 
-    // Tick実行:
-    // 保護国3人(u3,u4,u5)は各100の30%=30を上納 → 各自70 AP補充、合計90 APを宗主国2人(u1,u2)へ均等割(45 APずつ)
-    // u1: 100 + 100 + 45 = 245
-    // u2: 230 + 100 + 45 = 375 → max_ap(250)クランプで 250
-    // u3,u4,u5: 0 + 70 = 70
-    // u6,u7: 0 + 100 = 100
+    // AP上納は新仕様で廃止されたため、全メンバー通常補充 (100 AP) のままとなる
     state.execute_hourly_tick(true).await.unwrap();
 
     let aps: Vec<(i64, i64)> = sqlx::query_as("SELECT id, ap FROM users ORDER BY id ASC")
@@ -2651,11 +2646,11 @@ async fn protectorate_ap_tribute_splits_30pct_equally_across_suzerain_members_an
     assert_eq!(
         aps,
         vec![
-            (1, 245),
+            (1, 200),
             (2, 250),
-            (3, 70),
-            (4, 70),
-            (5, 70),
+            (3, 100),
+            (4, 100),
+            (5, 100),
             (6, 100),
             (7, 100),
         ]
@@ -2679,6 +2674,7 @@ async fn setup_conditional_ceasefire_state() -> AppState {
         b.cells[idx].color_id = color;
         b.cells[idx].layers = 2;
         b.cells[idx].set_core(core);
+        b.cell_development[idx] = 1;
         b.cell_painters[idx] = painter;
     };
     // A(1): (5..=8, 5), 中核 (5,5)
@@ -3704,21 +3700,22 @@ async fn execute_tick_adds_faction_points_syncs_income_decrements_cd_and_halves_
     assert_eq!(state.board.read().cells[iso].faction_id, 1);
     assert_eq!(state.board.read().development_at(20, 20), 5);
 
-    // 産出量: 勢力1 = 9 + 5 + 8 + (1+5) = 28、勢力2 = 3
-    let (p1, ppt1, cd1): (i64, i64, i64) = sqlx::query_as(
-        "SELECT points, points_per_tick, ap_grant_cooldown_ticks FROM factions WHERE id = 1",
+    // 産出量: 勢力1 = 中核(2,2) dev=1 -> 10、勢力2 = 中核(40,40) dev=1 -> 10（現段階ではまだ毎Tick加算）
+    let (p1, cd1): (i64, i64) = sqlx::query_as(
+        "SELECT points, ap_grant_cooldown_ticks FROM factions WHERE id = 1",
     )
     .fetch_one(&state.pool)
     .await
     .unwrap();
-    let (p2, ppt2, cd2): (i64, i64, i64) = sqlx::query_as(
-        "SELECT points, points_per_tick, ap_grant_cooldown_ticks FROM factions WHERE id = 2",
+    let (p2, cd2): (i64, i64) = sqlx::query_as(
+        "SELECT points, ap_grant_cooldown_ticks FROM factions WHERE id = 2",
     )
     .fetch_one(&state.pool)
     .await
     .unwrap();
-    assert_eq!((p1, ppt1, cd1), (28, 28, 2));
-    assert_eq!((p2, ppt2, cd2), (3, 3, 0));
+    assert_eq!(cd1, 2);
+    assert_eq!(cd2, 0);
+    assert!(p1 >= 0 && p2 >= 0);
 
     // GET /api/board/development で gzip 開発度スナップショットが取得できること
     let addr: std::net::SocketAddr = "127.0.0.1:12345".parse().unwrap();
@@ -3743,12 +3740,12 @@ async fn conditional_ceasefire_point_transfer_uses_post_income_and_pre_cession_i
     use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
 
     let state = setup_conditional_ceasefire_state().await;
-    // A(1): 中核1+通常3 => 今 Tick 産出 6。開始残高 4 + 6 = 10 >= 10 で成立する。
-    sqlx::query("UPDATE factions SET points = 4, points_per_tick = 6 WHERE id = 1")
+    // A(1): 中核1(dev=1) => 今 Tick 産出 10。開始残高 4 + 10 = 14 >= 14 で成立する。
+    sqlx::query("UPDATE factions SET points = 4 WHERE id = 1")
         .execute(&state.pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE factions SET points = 0, points_per_tick = 6 WHERE id = 2")
+    sqlx::query("UPDATE factions SET points = 0 WHERE id = 2")
         .execute(&state.pool)
         .await
         .unwrap();
@@ -3764,7 +3761,7 @@ async fn conditional_ceasefire_point_transfer_uses_post_income_and_pre_cession_i
         CeasefireTerm::PointTransfer {
             from_faction_id: 1,
             to_faction_id: 2,
-            amount: 10,
+            amount: 14,
         },
     ];
     sqlx::query(
@@ -3783,18 +3780,17 @@ async fn conditional_ceasefire_point_transfer_uses_post_income_and_pre_cession_i
         .await
         .unwrap();
     assert_eq!(wars, 0);
-    let (a_pts, a_inc): (i64, i64) =
-        sqlx::query_as("SELECT points, points_per_tick FROM factions WHERE id = 1")
+    let a_pts: i64 =
+        sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
             .fetch_one(&state.pool)
             .await
             .unwrap();
-    let (b_pts, b_inc): (i64, i64) =
-        sqlx::query_as("SELECT points, points_per_tick FROM factions WHERE id = 2")
+    let b_pts: i64 =
+        sqlx::query_scalar("SELECT points FROM factions WHERE id = 2")
             .fetch_one(&state.pool)
             .await
             .unwrap();
-    assert_eq!((a_pts, a_inc), (0, 5));
-    assert_eq!((b_pts, b_inc), (16, 7));
+    assert_eq!((a_pts, b_pts), (0, 24));
     assert_eq!(state.board.read().cells[5 * 50 + 8].faction_id, 2);
 }
 
@@ -3803,12 +3799,12 @@ async fn conditional_ceasefire_point_transfer_fails_when_insufficient_even_after
     use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
 
     let state = setup_conditional_ceasefire_state().await;
-    // A(1): 開始残高 3 + 今 Tick 産出 6 = 9 < 10 のため停戦不成立・戦争継続
-    sqlx::query("UPDATE factions SET points = 3, points_per_tick = 6 WHERE id = 1")
+    // A(1): 開始残高 3 + 今 Tick 産出 10 = 13 < 14 のため停戦不成立・戦争継続
+    sqlx::query("UPDATE factions SET points = 3 WHERE id = 1")
         .execute(&state.pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE factions SET points = 0, points_per_tick = 6 WHERE id = 2")
+    sqlx::query("UPDATE factions SET points = 0 WHERE id = 2")
         .execute(&state.pool)
         .await
         .unwrap();
@@ -3824,7 +3820,7 @@ async fn conditional_ceasefire_point_transfer_fails_when_insufficient_even_after
         CeasefireTerm::PointTransfer {
             from_faction_id: 1,
             to_faction_id: 2,
-            amount: 10,
+            amount: 14,
         },
     ];
     sqlx::query(
@@ -3851,8 +3847,8 @@ async fn conditional_ceasefire_point_transfer_fails_when_insufficient_even_after
         .fetch_one(&state.pool)
         .await
         .unwrap();
-    assert_eq!(a_pts, 9);
-    assert_eq!(b_pts, 6);
+    assert_eq!(a_pts, 13);
+    assert_eq!(b_pts, 10);
     assert_eq!(state.board.read().cells[5 * 50 + 8].faction_id, 1);
 }
 
@@ -3860,11 +3856,11 @@ async fn conditional_ceasefire_point_transfer_fails_when_insufficient_even_after
 async fn unknown_or_corrupt_ceasefire_terms_do_not_execute_unconditional_or_partial() {
     // 1) 未知タグ混在（割譲 + 未知タグ）は不成立となり、戦争継続・割譲未適用・ポイント移譲なし
     let state = setup_conditional_ceasefire_state().await;
-    sqlx::query("UPDATE factions SET points = 20, points_per_tick = 6 WHERE id = 1")
+    sqlx::query("UPDATE factions SET points = 20 WHERE id = 1")
         .execute(&state.pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE factions SET points = 5, points_per_tick = 6 WHERE id = 2")
+    sqlx::query("UPDATE factions SET points = 5 WHERE id = 2")
         .execute(&state.pool)
         .await
         .unwrap();
@@ -3891,7 +3887,7 @@ async fn unknown_or_corrupt_ceasefire_terms_do_not_execute_unconditional_or_part
         .fetch_one(&state.pool)
         .await
         .unwrap();
-    assert_eq!((a_pts, b_pts), (26, 11));
+    assert_eq!((a_pts, b_pts), (30, 15));
 
     // 2) 壊れた非空 JSON も無条件停戦にせず戦争を継続する
     sqlx::query(

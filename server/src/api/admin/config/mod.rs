@@ -435,7 +435,6 @@ struct PreparedDevClamp {
     diffs: Vec<(u16, u16, u8)>,
     payloads: Vec<(usize, Vec<u8>)>,
     saved_cids: Vec<usize>,
-    incomes: std::collections::HashMap<u16, u64>,
 }
 
 #[allow(clippy::result_large_err)]
@@ -449,18 +448,10 @@ async fn prepare_dev_clamp(state: &Arc<AppState>, max_dev: u8) -> Result<Prepare
         }
         let payloads = board.extract_development_chunks_bytes_with_diffs(&diffs);
         let saved_cids = payloads.iter().map(|(id, _)| *id).collect();
-        let mut tmp_dev = board.cell_development.clone();
-        for &(dx, dy, d) in &diffs {
-            let idx = board.idx(dx as usize, dy as usize);
-            tmp_dev[idx] = d;
-        }
-        let (_, incomes) =
-            crate::tick::collect_faction_stats_and_income(&board.cells, &tmp_dev, board.width);
         PreparedDevClamp {
             diffs,
             payloads,
             saved_cids,
-            incomes,
         }
     })
     .await
@@ -479,26 +470,6 @@ async fn persist_dev_clamp_in_tx(
     crate::db::save_development_chunks_in_tx(tx, season_id, &clamp.payloads)
         .await
         .map_err(|e| api_internal_err("開発度クランプチャンク保存失敗", e))?;
-    let alive_fids: Vec<i64> =
-        sqlx::query_scalar("SELECT id FROM factions WHERE season_id = ? AND is_extinct = 0")
-            .bind(season_id)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(|e| api_internal_err("開発度クランプ対象勢力取得失敗", e))?;
-    for fid_i64 in alive_fids {
-        let income = u16::try_from(fid_i64)
-            .ok()
-            .and_then(|id| clamp.incomes.get(&id).copied())
-            .unwrap_or(0)
-            .min(i64::MAX as u64) as i64;
-        sqlx::query("UPDATE factions SET points_per_tick = ? WHERE id = ? AND season_id = ?")
-            .bind(income)
-            .bind(fid_i64)
-            .bind(season_id)
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| api_internal_err("開発度クランプ後の産出量更新失敗", e))?;
-    }
     Ok(())
 }
 

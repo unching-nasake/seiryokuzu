@@ -3137,7 +3137,7 @@ async fn admin_update_point_unit_and_max_development_and_grant_cd_clamps() {
         .execute(&state.pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, points_per_tick, ap_grant_cooldown_ticks, ever_had_territory, created_at) VALUES (1, 1, 'F1', 1, 1, 1, 1, 123, 8, 1, ?)")
+    sqlx::query("INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, ap_grant_cooldown_ticks, ever_had_territory, created_at) VALUES (1, 1, 'F1', 1, 1, 1, 1, 8, 1, ?)")
         .bind(&now)
         .execute(&state.pool)
         .await
@@ -3205,9 +3205,9 @@ async fn admin_update_point_unit_and_max_development_and_grant_cd_clamps() {
             .unwrap();
     assert_eq!(me_json["point_unit"], "G");
 
-    // 2) max_development と point_ap_grant_cooldown_ticks の引き下げが盤面・DB・産出量・CDへ即時反映される
+    // 2) max_development と point_ap_grant_cooldown_ticks の引き下げが盤面・DB・CDへ即時反映される
     let mut next_rules = state.current_game_rules();
-    next_rules.max_development = 15;
+    next_rules.max_development = 3;
     next_rules.point_ap_grant_cooldown_ticks = 3;
     let rules_resp = admin_update_rules_config(
         ConnectInfo(addr),
@@ -3217,26 +3217,25 @@ async fn admin_update_point_unit_and_max_development_and_grant_cd_clamps() {
     )
     .await;
     assert_eq!(rules_resp.status(), StatusCode::OK);
-    assert_eq!(state.board.read().development_at(10, 10), 15);
+    assert_eq!(state.board.read().development_at(10, 10), 3);
 
-    let (ppt, cd): (i64, i64) =
-        sqlx::query_as("SELECT points_per_tick, ap_grant_cooldown_ticks FROM factions WHERE id = 1")
+    let cd: i64 =
+        sqlx::query_scalar("SELECT ap_grant_cooldown_ticks FROM factions WHERE id = 1")
             .fetch_one(&state.pool)
             .await
             .unwrap();
-    assert_eq!(ppt, 48, "中核1マス開発度15 -> (1+15)*3 = 48");
     assert_eq!(cd, 3);
 
     let (restored, _) = crate::db::load_existing_board_only(&state.pool, 1)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(restored.development_at(10, 10), 15);
+    assert_eq!(restored.development_at(10, 10), 3);
 
     let mut saw_dev_clamp = false;
     while let Ok(frame) = diff_rx.try_recv() {
         if frame.first() == Some(&crate::protocol::OP_SERVER_DEV_DIFF) {
-            assert_eq!(frame[17], 15);
+            assert_eq!(frame[17], 3);
             saw_dev_clamp = true;
         }
     }

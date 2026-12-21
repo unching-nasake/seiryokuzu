@@ -653,7 +653,7 @@ pub async fn list_factions(
         r#"
         SELECT f.id, f.name, f.color_id, f.leader_user_id, COALESCE(u.username, '(不在)') AS leader_name,
                f.initial_core_used, f.territory_count, f.core_count, f.join_policy,
-               f.protection_remaining_ticks, f.points, f.points_per_tick, f.ap_grant_cooldown_ticks,
+               f.protection_remaining_ticks, f.points, f.ap_grant_cooldown_ticks,
                COALESCE(mc.member_count, 0) AS member_count
         FROM factions f
         LEFT JOIN users u ON u.id = f.leader_user_id
@@ -689,7 +689,7 @@ pub async fn list_factions(
             member_count: r.get("member_count"),
             protection_remaining_ticks: r.get("protection_remaining_ticks"),
             points: r.get("points"),
-            points_per_tick: r.get("points_per_tick"),
+            points_per_tick: 0,
             ap_grant_cooldown_ticks: r.get("ap_grant_cooldown_ticks"),
         })
         .collect();

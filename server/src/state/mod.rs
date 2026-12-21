@@ -32,7 +32,7 @@ use rand::seq::SliceRandom;
 use rand::Rng;
 use sqlx::{Row, SqlitePool};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{broadcast, mpsc, watch, Notify};
@@ -191,6 +191,8 @@ pub struct AppState {
     pub map_regenerated_at: RwLock<Option<chrono::DateTime<Utc>>>,
     pub tick_catchup_min_minute: RwLock<Option<i64>>,
     pub manual_tick_offset: RwLock<u32>,
+    /// 現在の勢力ポイント決算サイクルで経過したTick数（0..point_settlement_interval_ticks）
+    pub point_settlement_elapsed_ticks: AtomicU16,
     /// DB に永続化済みの最終同期フェーズ `(season_id, phase)`（移行ログの重複・欠落防止用）
     /// 本番同時配信時の `index.html` 読み込み可否（`/readyz` 判定用）
     pub static_index_ready: AtomicBool,
@@ -492,6 +494,7 @@ impl AppState {
             map_regenerated_at: RwLock::new(None),
             tick_catchup_min_minute: RwLock::new(None),
             manual_tick_offset: RwLock::new(0),
+            point_settlement_elapsed_ticks: AtomicU16::new(0),
             static_index_ready: AtomicBool::new(true),
             last_synced_phase: Mutex::new(None),
             last_broadcast_phase: Mutex::new(None),
