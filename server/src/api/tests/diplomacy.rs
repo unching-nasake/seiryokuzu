@@ -6457,3 +6457,136 @@ async fn protectorate_rank_limit_and_higher_rank_requirement() {
         StatusCode::OK
     );
 }
+
+#[tokio::test]
+async fn ceasefire_protectorate_term_enforces_rank_limit_and_higher_rank() {
+    use crate::db::ceasefire_terms::CeasefireTermInput;
+
+    let state = Arc::new(AppState::new(
+        test_config(),
+        init_memory_db().await.unwrap(),
+        Board::from_terrain(50, 50, &vec![1u8; 50 * 50]),
+        MapGenParams::default_with_seed(1),
+        1,
+    ));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    {
+        let mut rules = state.current_game_rules();
+        rules.protectorate_suzerain_rank_limit = 1;
+        *state.game_rules.write() = rules;
+    }
+
+    // 3 勢力作成: 1位(id=1, terr=100), 2位(id=2, terr=50), 3位(id=3, terr=10)
+    for (id, name, tok, terr) in [
+        (1i64, "Rank1", "tok_cf_rk_1", 100i64),
+        (2, "Rank2", "tok_cf_rk_2", 50),
+        (3, "Rank3", "tok_cf_rk_3", 10),
+    ] {
+        insert_test_user(&state.pool, name, tok).await;
+        sqlx::query("UPDATE users SET faction_id = ? WHERE id = ?")
+            .bind(id)
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, is_extinct, ever_had_territory, created_at)
+             VALUES (?, 1, ?, ?, ?, ?, 1, 0, 1, '2026')",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(id)
+        .bind(id)
+        .bind(terr)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (?, ?, '2026')")
+            .bind(id)
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO diplomacy_wars(season_id, faction_a, faction_b, started_at) VALUES (1, 1, 2, '2026')")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO diplomacy_wars(season_id, faction_a, faction_b, started_at) VALUES (1, 2, 3, '2026')")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // 1. 下位(2位) → 上位(1位) を保護国化: 409
+    let resp_lower = propose_ceasefire(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4401))),
+        State(state.clone()),
+        auth_headers("tok_cf_rk_2"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 1,
+            terms: vec![CeasefireTermInput::Protectorate {
+                suzerain_faction_id: 2,
+                protectorate_faction_id: 1,
+            }],
+            counter_proposal_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(resp_lower.status(), StatusCode::CONFLICT);
+
+    // 2. 2位 → 3位 を保護国化（上限=1 の圏外）: 409
+    let resp_out_of_limit = propose_ceasefire(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 2], 4402))),
+        State(state.clone()),
+        auth_headers("tok_cf_rk_2"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 3,
+            terms: vec![CeasefireTermInput::Protectorate {
+                suzerain_faction_id: 2,
+                protectorate_faction_id: 3,
+            }],
+            counter_proposal_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(resp_out_of_limit.status(), StatusCode::CONFLICT);
+
+    // 3. 上位(1位) → 下位(2位) を保護国化（上限=1 の圏内）: 200
+    let resp_ok = propose_ceasefire(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 3], 4403))),
+        State(state.clone()),
+        auth_headers("tok_cf_rk_1"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 2,
+            terms: vec![CeasefireTermInput::Protectorate {
+                suzerain_faction_id: 1,
+                protectorate_faction_id: 2,
+            }],
+            counter_proposal_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(resp_ok.status(), StatusCode::OK);
+
+    // 4. 上限=0（無制限）にすると 2位 → 3位 も 200 になる
+    {
+        let mut rules = state.current_game_rules();
+        rules.protectorate_suzerain_rank_limit = 0;
+        *state.game_rules.write() = rules;
+    }
+    let resp_unlim = propose_ceasefire(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 4], 4404))),
+        State(state.clone()),
+        auth_headers("tok_cf_rk_2"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 3,
+            terms: vec![CeasefireTermInput::Protectorate {
+                suzerain_faction_id: 2,
+                protectorate_faction_id: 3,
+            }],
+            counter_proposal_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(resp_unlim.status(), StatusCode::OK);
+}

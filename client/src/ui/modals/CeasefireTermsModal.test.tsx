@@ -109,7 +109,24 @@ describe('CeasefireTermsModal', () => {
     });
     expect(emptyText).toContain('無条件で停戦を提案');
     expect(emptyText).toContain('1つでも不成立');
-    expect(emptyText).toContain('先に保護国解除条件を追加してください');
+    // 未選択かつ条件未達のオプションは表示されない
+    expect(emptyText).not.toContain('を自勢力の保護国にする');
+    expect(emptyText).not.toContain('の保護国になる');
+    expect(emptyText).toContain('現在、選択可能な保護国化条件はありません。');
+
+    const selectedInvalidText = renderDraft({
+      targetFactionId: 2,
+      counterProposalId: null,
+      returnModal: 'faction',
+      offerCession: null,
+      requestCession: null,
+      protectorateChoice: 'demand_target',
+      releaseKeys: [],
+      effectiveInTicks: 30,
+    });
+    // 既に選択中の項目が不適格になった場合のみ、解除できるよう警告付きで表示される
+    expect(selectedInvalidText).toContain('を自勢力の保護国にする');
+    expect(selectedInvalidText).toContain('先に保護国解除条件を追加してください');
 
     const withReleaseText = renderDraft({
       targetFactionId: 2,
@@ -122,6 +139,7 @@ describe('CeasefireTermsModal', () => {
       effectiveInTicks: 30,
     });
     expect(withReleaseText).toContain('条件付き停戦を提案');
+    expect(withReleaseText).toContain('を自勢力の保護国にする');
     expect(withReleaseText).not.toContain('先に保護国解除条件を追加してください');
 
     const counterText = renderDraft({
@@ -221,5 +239,76 @@ describe('CeasefireTermsModal', () => {
       });
       expect(draft.releaseKeys).toEqual(['2:3']);
     }
+  });
+
+  it('順位上限・上位順位条件を満たさない保護国化オプションは表示しない', ({ onTestFinished }) => {
+    const doc = new FakeDocument();
+    const root = doc.body as unknown as Element;
+    vi.stubGlobal('document', doc);
+    onTestFinished(() => {
+      render(null, root);
+      vi.unstubAllGlobals();
+    });
+
+    const fMap = new Map<number, FactionSummary>([
+      [1, { id: 1, name: '首位国', color_id: 1, leader_user_id: 1, leader_name: 'L1', initial_core_used: 0, member_count: 1, territory_count: 100, core_count: 1 }],
+      [2, { id: 2, name: '中位国', color_id: 2, leader_user_id: 2, leader_name: 'L2', initial_core_used: 0, member_count: 1, territory_count: 50, core_count: 1 }],
+      [3, { id: 3, name: '下位国', color_id: 3, leader_user_id: 3, leader_name: 'L3', initial_core_used: 0, member_count: 1, territory_count: 10, core_count: 1 }],
+    ]);
+
+    const renderModal = (myFactionId: number, targetFactionId: number, rankLimit: number) => {
+      const diplomacy: DiplomacyState = {
+        wars: [{ faction_a: Math.min(myFactionId, targetFactionId), faction_b: Math.max(myFactionId, targetFactionId), started_at: '2026' }],
+        ceasefire_proposals: [],
+        truces: [],
+        protectorates: [],
+        protectorate_suzerain_rank_limit: rankLimit,
+      };
+      act(() =>
+        render(
+          h(CeasefireTermsModal, {
+            draft: {
+              targetFactionId,
+              counterProposalId: null,
+              returnModal: 'faction',
+              offerCession: null,
+              requestCession: null,
+              protectorateChoice: 'none',
+              releaseKeys: [],
+              effectiveInTicks: 30,
+            },
+            myFactionId,
+            factionMap: fMap,
+            diplomacy,
+            ceasefireProposalTicks: 20,
+            ceasefireGraceTicks: 10,
+            ceasefireDurationTicks: 20,
+            busy: false,
+            onUpdateDraft: vi.fn(),
+            onPickCession: vi.fn(),
+            onSubmit: vi.fn(),
+            onClose: vi.fn(),
+          }),
+          root
+        )
+      );
+      return root.textContent ?? '';
+    };
+
+    // 首位国 → 中位国（上限1）: 要求のみ表示、提供は下位が宗主国になるので非表示
+    const text1 = renderModal(1, 2, 1);
+    expect(text1).toContain('を自勢力の保護国にする');
+    expect(text1).not.toContain('の保護国になる');
+
+    // 中位国 → 首位国（上限1）: 提供のみ表示、要求は下位が宗主国になるので非表示
+    const text2 = renderModal(2, 1, 1);
+    expect(text2).not.toContain('を自勢力の保護国にする');
+    expect(text2).toContain('の保護国になる');
+
+    // 中位国 → 下位国（上限1）: どちらも上限外のため両方非表示
+    const text3 = renderModal(2, 3, 1);
+    expect(text3).not.toContain('を自勢力の保護国にする');
+    expect(text3).not.toContain('の保護国になる');
+    expect(text3).toContain('現在、選択可能な保護国化条件はありません。');
   });
 });

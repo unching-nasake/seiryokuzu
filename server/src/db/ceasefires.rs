@@ -259,6 +259,7 @@ pub async fn advance_at_tick_with_plans(
                                         prot,
                                         &release_pairs,
                                         rules.protectorate_max_subjects,
+                                        rules.protectorate_suzerain_rank_limit,
                                         0,
                                     )
                                     .await

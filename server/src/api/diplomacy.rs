@@ -645,7 +645,9 @@ pub async fn propose_ceasefire(
             }
         }
         if let Some((suz, prot)) = inputs.protectorate {
-            let max_subjects = state.current_game_rules().protectorate_max_subjects;
+            let rules = state.current_game_rules();
+            let max_subjects = rules.protectorate_max_subjects;
+            let suzerain_rank_limit = rules.protectorate_suzerain_rank_limit;
             match crate::db::ceasefire_terms::validate_protectorate_term_in_db(
                 &mut tx,
                 season_id,
@@ -653,6 +655,7 @@ pub async fn propose_ceasefire(
                 prot,
                 &released_pairs,
                 max_subjects,
+                suzerain_rank_limit,
                 ticks_until_effective,
             )
             .await
@@ -1121,12 +1124,15 @@ pub async fn respond_ceasefire(
             }
         }
         let effective_in: i64 = prop.get("effective_in");
-        let max_subjects = state.current_game_rules().protectorate_max_subjects;
+        let rules = state.current_game_rules();
+        let max_subjects = rules.protectorate_max_subjects;
+        let suzerain_rank_limit = rules.protectorate_suzerain_rank_limit;
         match crate::db::ceasefire_terms::validate_protectorate_terms_for_schedule(
             &mut tx,
             season_id,
             &parsed_terms,
             max_subjects,
+            suzerain_rank_limit,
             effective_in.max(0),
         )
         .await
@@ -1498,7 +1504,9 @@ async fn build_ceasefire_detail_response(
     mut tx: sqlx::Transaction<'_, sqlx::Sqlite>,
 ) -> Response {
     let parsed_terms = crate::db::ceasefire_terms::parse_terms_json(&terms_raw);
-    let max_subjects = state.current_game_rules().protectorate_max_subjects;
+    let rules = state.current_game_rules();
+    let max_subjects = rules.protectorate_max_subjects;
+    let suzerain_rank_limit = rules.protectorate_suzerain_rank_limit;
 
     // 保護国解除・保護国化のライブ可否を同一スナップショット TX 内で評価
     let mut released_pairs = std::collections::HashSet::new();
@@ -1601,6 +1609,7 @@ async fn build_ceasefire_detail_response(
                     *protectorate_faction_id,
                     &released_pairs,
                     max_subjects,
+                    suzerain_rank_limit,
                     effective_in.max(0),
                 )
                 .await

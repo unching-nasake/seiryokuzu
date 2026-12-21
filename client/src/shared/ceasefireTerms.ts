@@ -70,9 +70,11 @@ export interface ProtectorateTermEligibilityInput {
     | 'alliances'
     | 'protectorates'
     | 'protectorate_max_subjects'
+    | 'protectorate_suzerain_rank_limit'
     | 'protectorate_rejoin_remaining_ticks'
     | 'wars'
   >;
+  factionMap?: ReadonlyMap<number, Pick<FactionSummary, 'id' | 'territory_count' | 'core_count'>>;
   viewerFactionId: number;
   suzerainId: number;
   protectorateId: number;
@@ -87,6 +89,7 @@ export interface ProtectorateTermEligibilityInput {
  */
 export function evaluateProtectorateTermEligibility({
   diplomacy,
+  factionMap,
   viewerFactionId,
   suzerainId,
   protectorateId,
@@ -95,6 +98,32 @@ export function evaluateProtectorateTermEligibility({
 }: ProtectorateTermEligibilityInput): { eligible: boolean; reason: string | null } {
   if (suzerainId <= 0 || protectorateId <= 0 || suzerainId === protectorateId) {
     return { eligible: false, reason: '保護国化の対象勢力が不正です' };
+  }
+  if (factionMap) {
+    const suz = factionMap.get(suzerainId);
+    const prot = factionMap.get(protectorateId);
+    if (suz && prot) {
+      const sorted = Array.from(factionMap.values()).sort((a, b) => {
+        if (b.territory_count !== a.territory_count) return b.territory_count - a.territory_count;
+        if (b.core_count !== a.core_count) return b.core_count - a.core_count;
+        return a.id - b.id;
+      });
+      const suzRank = sorted.findIndex((f) => f.id === suzerainId) + 1;
+      const protRank = sorted.findIndex((f) => f.id === protectorateId) + 1;
+      const suzerainRankLimit = diplomacy.protectorate_suzerain_rank_limit ?? 5;
+      if (suzerainRankLimit > 0 && suzRank > suzerainRankLimit) {
+        return {
+          eligible: false,
+          reason: `保護国を持てるのはランキング上位 ${suzerainRankLimit} 勢力のみです`,
+        };
+      }
+      if (suzRank >= protRank) {
+        return {
+          eligible: false,
+          reason: '宗主国は保護国よりランキング上位である必要があります',
+        };
+      }
+    }
   }
   const alliances = diplomacy.alliances ?? [];
   if (alliances.some((a) => a.members.includes(protectorateId))) {
