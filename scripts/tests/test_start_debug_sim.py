@@ -1424,6 +1424,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "member_transfers_stranded": 0,
                 "vice_promotions": 0,
                 "tactical_actions": 0,
+                "developments": 0,
+                "ap_refills": 0,
             },
         )
 

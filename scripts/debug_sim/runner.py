@@ -301,6 +301,8 @@ def advance_ticks(
     stats.setdefault("member_transfers_stranded", 0)
     stats.setdefault("vice_promotions", 0)
     stats.setdefault("tactical_actions", 0)
+    stats.setdefault("developments", 0)
+    stats.setdefault("ap_refills", 0)
     op_seq = 0
     run_nonce = secrets.token_hex(6)
     base_season_id = season_id
@@ -438,7 +440,10 @@ def advance_ticks(
                 latest_adjacent_pairs = list(rep.get("adjacent_pairs") or [])
                 latest_unclaimed_land_hints = list(rep.get("unclaimed_land_hints") or [])
                 strat = rep.get("strategy") or {}
+                tactics = rep.get("tactics") or {}
                 tact = int(rep.get("tactical_actions", 0))
+                dev_cnt = int(tactics.get("developments", 0))
+                ap_refill_cnt = int(strat.get("ap_refills_triggered", 0))
                 w_dec = int(strat.get("wars_declared", 0))
                 a_join = int(strat.get("ally_joins", 0))
                 cf_cnt = int(strat.get("ceasefires_scheduled", 0)) + int(
@@ -454,6 +459,8 @@ def advance_ticks(
                 pr_rel_cnt = int(strat.get("protectorates_released", 0))
                 pr_rev_cnt = int(strat.get("protectorate_revolts", 0))
                 stats["tactical_actions"] += tact
+                stats["developments"] += dev_cnt
+                stats["ap_refills"] += ap_refill_cnt
                 stats["wars_declared"] += w_dec
                 stats["ally_joins"] += a_join
                 stats["ceasefires"] += cf_cnt
@@ -468,6 +475,8 @@ def advance_ticks(
                 stats["protectorate_revolts"] += pr_rev_cnt
                 if verbose and (
                     tact > 0
+                    or dev_cnt > 0
+                    or ap_refill_cnt > 0
                     or w_dec > 0
                     or a_join > 0
                     or cf_cnt > 0
@@ -482,7 +491,7 @@ def advance_ticks(
                     or pr_rev_cnt > 0
                 ):
                     print(
-                        f"  [Bot] tick={cur_tick}: 戦術={tact}, 宣戦={w_dec}, "
+                        f"  [Bot] tick={cur_tick}: 戦術={tact}, 開発={dev_cnt}, 全員AP満杯={ap_refill_cnt}, 宣戦={w_dec}, "
                         f"参戦={a_join}, 停戦={cf_cnt}, 停戦拒否={cf_rej_cnt}, 同盟結成={al_cnt}, "
                         f"同盟参加={al_join_cnt}, 同盟離反={al_leave_cnt}, "
                         f"盟主委譲={al_trans_cnt}, 同盟除名={al_kick_cnt}, "
@@ -688,6 +697,10 @@ def advance_ticks(
             extras: list[str] = []
             if bot_enabled:
                 extras.append(f"戦術={stats['tactical_actions']}")
+                if stats["developments"] > 0:
+                    extras.append(f"開発={stats['developments']}")
+                if stats["ap_refills"] > 0:
+                    extras.append(f"全員AP満杯={stats['ap_refills']}")
                 extras.append(f"宣戦={stats['wars_declared']}")
             if secession_prob > 0.0:
                 extras.append(f"分離独立={stats['secessions']}")

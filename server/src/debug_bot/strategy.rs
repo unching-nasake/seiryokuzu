@@ -192,6 +192,7 @@ pub struct StrategyStepReport {
     pub protectorates_formed: usize,
     pub protectorates_released: usize,
     pub protectorate_revolts: usize,
+    pub ap_refills_triggered: usize,
 }
 
 const BOT_ALLIANCE_NAMES: &[&str] = &[
@@ -434,7 +435,7 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
     Ok(updated)
 }
 
-/// `tx.commit()` 成功後にのみメモリ上・WS へ反映する外交副作用（ロールバック時の漏洩防止）
+/// `tx.commit()` 成功後にのみメモリ上・WS へ反映する外交・経済副作用（ロールバック時の漏洩防止）
 #[derive(Default, Debug)]
 pub(crate) struct DiplomacyPostCommitEffects {
     pub rejected_individual_cooldowns: Vec<(i64, i64)>,
@@ -442,6 +443,10 @@ pub(crate) struct DiplomacyPostCommitEffects {
     pub rejected_campaign_cooldowns: Vec<(i64, i64)>,
     /// `(recipient_uids, title, body)`
     pub alliance_notices: Vec<(Vec<i64>, &'static str, String)>,
+    /// 全員AP満杯で AP が変化した `(user_id, next_ap)`
+    pub ap_synced_users: Vec<(i64, i64)>,
+    /// 全員AP満杯を実行した勢力 ID
+    pub refilled_factions: Vec<i64>,
 }
 
 fn is_in_cooldown<K: Eq + std::hash::Hash>(
@@ -504,6 +509,8 @@ pub(crate) async fn run_dynamic_diplomacy_step(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
     summary: &BoardSummary,
+    economy_by_fid: &HashMap<u16, crate::board::FactionEconomySnapshot>,
+    faction_points: &HashMap<i64, i64>,
     config: &DebugBotConfig,
     personalities: &HashMap<i64, BotPersonality>,
     rng: &mut BotRng,
@@ -778,6 +785,21 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                     score -= 1.8;
                 } else if att_terr >= avg_territory {
                     score += 0.6;
+                }
+
+                // 経済状態: 自国赤字・収支悪化なら新規開戦を控え、相手赤字なら好機とみなす
+                let att_pts = faction_points.get(&att).copied().unwrap_or(0);
+                let att_net = economy_by_fid.get(&att_u16).map_or(0, |s| s.net);
+                if att_pts < 0 || att_net < 0 {
+                    score -= 2.5;
+                }
+                let def_pts = faction_points.get(&def).copied().unwrap_or(0);
+                if def_pts < 0 {
+                    score += match p {
+                        BotPersonality::Opportunist => 1.2,
+                        BotPersonality::Aggressive => 0.8,
+                        BotPersonality::Expansionist | BotPersonality::Defensive => 0.3,
+                    };
                 }
 
                 if score > 0.0 {
@@ -2686,6 +2708,145 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 report.protectorates_formed += 1;
             }
         }
+    }
+
+    Ok(effects)
+}
+
+/// 交戦中・中核危機中の勢力が余剰ポイントを用いて全メンバー AP 満杯を発動する。
+/// DB のみ更新し、WS 配信・キャッシュ失効用の副作用を返す。
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_economy_actions_step(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    summary: &BoardSummary,
+    active_wars: &HashSet<(i64, i64)>,
+    economy_by_fid: &HashMap<u16, crate::board::FactionEconomySnapshot>,
+    report: &mut StrategyStepReport,
+) -> Result<DiplomacyPostCommitEffects, sqlx::Error> {
+    let mut effects = DiplomacyPostCommitEffects::default();
+    let rules = state.current_game_rules();
+    let cost = rules.point_ap_refill_all_cost;
+    if cost <= 0 {
+        return Ok(effects);
+    }
+    let eff_max_ap = state.effective_ap_bounds_at(chrono::Utc::now()).0;
+    if eff_max_ap <= 0 {
+        return Ok(effects);
+    }
+    let cooldown_ticks = i64::from(rules.point_ap_grant_cooldown_ticks);
+    let point_unit = state.current_point_unit();
+
+    // 交戦相手集合（勢力別）
+    let mut war_fids: HashSet<i64> = HashSet::new();
+    for &(a, b) in active_wars {
+        war_fids.insert(a);
+        war_fids.insert(b);
+    }
+    if war_fids.is_empty() {
+        return Ok(effects);
+    }
+
+    let faction_rows = sqlx::query(
+        "SELECT id, name, points, ap_grant_cooldown_ticks
+         FROM factions
+         WHERE season_id = ? AND is_extinct = 0 AND points >= ? AND ap_grant_cooldown_ticks = 0
+         ORDER BY id ASC",
+    )
+    .bind(season_id)
+    .bind(cost)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let now = crate::db::now_rfc3339();
+    for row in faction_rows {
+        let fid: i64 = row.get("id");
+        if !war_fids.contains(&fid) {
+            continue;
+        }
+        let Ok(fid_u16) = u16::try_from(fid) else {
+            continue;
+        };
+        let points: i64 = row.get("points");
+        let name: String = row.get("name");
+        let net = economy_by_fid.get(&fid_u16).map_or(0, |s| s.net);
+        let under_core_threat = summary.core_threatened_by.get(&fid_u16).is_some_and(|set| {
+            set.iter()
+                .any(|&tfid| active_wars.contains(&war_pair(fid, i64::from(tfid))))
+        });
+        // 危機時以外で収支悪化中かつ余裕が薄い場合はポイント消費を控える
+        if !under_core_threat && net < 0 && points < cost.saturating_mul(2) {
+            continue;
+        }
+
+        let members: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT fm.user_id, u.ap
+             FROM faction_members fm
+             JOIN users u ON u.id = fm.user_id
+             WHERE fm.faction_id = ?",
+        )
+        .bind(fid)
+        .fetch_all(&mut **tx)
+        .await?;
+        if members.is_empty() {
+            continue;
+        }
+        let sum_ap: i64 = members.iter().map(|&(_, ap)| ap.min(eff_max_ap)).sum();
+        let avg_ap = sum_ap / (members.len() as i64);
+        if avg_ap >= eff_max_ap / 2 {
+            continue;
+        }
+
+        let upd = sqlx::query(
+            "UPDATE factions
+             SET points = points - ?, ap_grant_cooldown_ticks = ?
+             WHERE id = ? AND season_id = ? AND is_extinct = 0
+               AND points >= ? AND ap_grant_cooldown_ticks = 0",
+        )
+        .bind(cost)
+        .bind(cooldown_ticks)
+        .bind(fid)
+        .bind(season_id)
+        .bind(cost)
+        .execute(&mut **tx)
+        .await?;
+        if upd.rows_affected() != 1 {
+            continue;
+        }
+
+        sqlx::query(
+            "UPDATE users SET ap = MAX(ap, ?)
+             WHERE id IN (SELECT user_id FROM faction_members WHERE faction_id = ?)",
+        )
+        .bind(eff_max_ap)
+        .bind(fid)
+        .execute(&mut **tx)
+        .await?;
+
+        for (member_uid, cur_ap) in &members {
+            let next_ap = (*cur_ap).max(eff_max_ap);
+            if next_ap != *cur_ap {
+                effects.ap_synced_users.push((*member_uid, next_ap));
+            }
+        }
+        effects.refilled_factions.push(fid);
+        report.ap_refills_triggered += 1;
+
+        let log_msg = format!(
+            "勢力「{name}」が {cost}{point_unit} を消費して全メンバー（{}人）のAPを上限（{eff_max_ap}）まで満杯にした",
+            members.len()
+        );
+        sqlx::query(
+            "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+             VALUES (?, 0, 0, 'システム', ?, 0, 'faction', ?, 0, ?)",
+        )
+        .bind(season_id)
+        .bind(fid)
+        .bind(&log_msg)
+        .bind(&now)
+        .execute(&mut **tx)
+        .await?;
     }
 
     Ok(effects)

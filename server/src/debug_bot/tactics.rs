@@ -2,7 +2,7 @@
 
 use super::profile::{BotPersonality, BotRng, DebugBotConfig};
 use super::strategy::BoardSummary;
-use crate::board::{ActionKind, ActionMode, Board, Cell};
+use crate::board::{ActionKind, ActionMode, Board, Cell, FactionEconomySnapshot};
 use crate::state::AppState;
 use serde::Serialize;
 use sqlx::{Row, Sqlite, Transaction};
@@ -19,6 +19,7 @@ pub struct TacticalStepReport {
     pub frontline_reinforces: usize,
     pub encirclement_cuts: usize,
     pub coastal_landings: usize,
+    pub developments: usize,
     pub budget_exhausted: bool,
 }
 
@@ -31,6 +32,7 @@ pub(crate) enum TacticalReason {
     FrontlineReinforce,
     EncirclementCut,
     CoastalLanding,
+    CoreDevelop,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -70,6 +72,13 @@ pub(crate) struct TacticalCollectionStats {
     pub truncated: bool,
 }
 
+/// 戦術候補収集に渡す経済情報（`None` の場合は中核開発候補を生成しない）
+pub(crate) struct TacticalEconomyContext<'a> {
+    pub(crate) max_development: u8,
+    pub(crate) economy_by_fid: &'a HashMap<u16, FactionEconomySnapshot>,
+    pub(crate) faction_points: &'a HashMap<u16, i64>,
+}
+
 /// 1 パス O(W*H) 以内で戦術候補セルを抽出し、期限・件数上限を守って局所スコア順に返す。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn collect_tactical_candidates_with_budget(
@@ -79,6 +88,34 @@ pub(crate) fn collect_tactical_candidates_with_budget(
     subjects_of: &HashMap<u16, Vec<u16>>,
     max_layers: u8,
     personalities: &HashMap<i64, BotPersonality>,
+    rng: &mut BotRng,
+    deadline: Instant,
+    max_candidates: usize,
+) -> (Vec<TacticalCandidate>, TacticalCollectionStats) {
+    collect_tactical_candidates_with_economy(
+        board,
+        summary,
+        active_wars,
+        subjects_of,
+        max_layers,
+        personalities,
+        None,
+        rng,
+        deadline,
+        max_candidates,
+    )
+}
+
+/// 経済状態を加味して 1 パス O(W*H) 以内で戦術候補セル（中核開発を含む）を抽出する。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn collect_tactical_candidates_with_economy(
+    board: &Board,
+    summary: &BoardSummary,
+    active_wars: &HashSet<(i64, i64)>,
+    subjects_of: &HashMap<u16, Vec<u16>>,
+    max_layers: u8,
+    personalities: &HashMap<i64, BotPersonality>,
+    economy_ctx: Option<&TacticalEconomyContext<'_>>,
     rng: &mut BotRng,
     deadline: Instant,
     max_candidates: usize,
@@ -190,24 +227,67 @@ pub(crate) fn collect_tactical_candidates_with_budget(
             }
 
             // 自国前線の中核・沿岸マスが交戦中の敵に隣接している場合は重ね塗り補強候補を追加
-            if cell.layers < 3 && cell.layers < max_layers && (cell.is_core() || touches_sea) {
-                let adj_active_enemy = adj_factions[..adj_len].iter().any(|&nfid| {
-                    active_wars.contains(&war_pair(i64::from(target_fid), i64::from(nfid)))
+            let adj_active_enemy = adj_factions[..adj_len].iter().any(|&nfid| {
+                active_wars.contains(&war_pair(i64::from(target_fid), i64::from(nfid)))
+            });
+            if cell.layers < 3 && cell.layers < max_layers && (cell.is_core() || touches_sea) && adj_active_enemy {
+                let p = personalities
+                    .get(&i64::from(target_fid))
+                    .copied()
+                    .unwrap_or(BotPersonality::Expansionist);
+                let bonus = if p == BotPersonality::Defensive { 80 } else { 0 };
+                candidates.push(TacticalCandidate {
+                    fid: target_fid,
+                    x,
+                    y,
+                    target_fid,
+                    score: (if cell.is_core() { 740 } else { 520 }) + bonus,
+                    reason: TacticalReason::FrontlineReinforce,
                 });
-                if adj_active_enemy {
-                    let p = personalities
-                        .get(&i64::from(target_fid))
-                        .copied()
-                        .unwrap_or(BotPersonality::Expansionist);
-                    let bonus = if p == BotPersonality::Defensive { 80 } else { 0 };
-                    candidates.push(TacticalCandidate {
-                        fid: target_fid,
-                        x,
-                        y,
-                        target_fid,
-                        score: (if cell.is_core() { 740 } else { 520 }) + bonus,
-                        reason: TacticalReason::FrontlineReinforce,
-                    });
+            }
+
+            // 自国中核マスの開発度引き上げ候補（産出増加による赤字脱却・平時投資）
+            if cell.is_core() {
+                if let Some(econ_ctx) = economy_ctx {
+                    let cur_dev = board.development_at(x, y);
+                    if cur_dev > 0 && cur_dev < econ_ctx.max_development {
+                        let pts = econ_ctx.faction_points.get(&target_fid).copied().unwrap_or(0);
+                        let net = econ_ctx
+                            .economy_by_fid
+                            .get(&target_fid)
+                            .map_or(0, |s| s.net);
+                        let is_deficit = pts < 0 || net < 0;
+                        let is_at_war = active_wars.iter().any(|&(a, b)| {
+                            let tf = i64::from(target_fid);
+                            a == tf || b == tf
+                        });
+                        let p = personalities
+                            .get(&i64::from(target_fid))
+                            .copied()
+                            .unwrap_or(BotPersonality::Expansionist);
+                        let base_score = if is_deficit {
+                            760
+                        } else if !is_at_war {
+                            480 + if p == BotPersonality::Expansionist { 60 } else { 0 }
+                        } else {
+                            360
+                        };
+                        let dev_efficiency_bonus = match cur_dev {
+                            1 => 80,
+                            2 => 40,
+                            3 => 10,
+                            _ => -20,
+                        };
+                        let threat_penalty = if adj_active_enemy { -250 } else { 0 };
+                        candidates.push(TacticalCandidate {
+                            fid: target_fid,
+                            x,
+                            y,
+                            target_fid,
+                            score: base_score + dev_efficiency_bonus + threat_penalty,
+                            reason: TacticalReason::CoreDevelop,
+                        });
+                    }
                 }
             }
 
@@ -355,6 +435,8 @@ pub(crate) struct TacticalPlan {
     pub cell_diffs: Vec<(u16, u16, Cell)>,
     pub painter_diffs: Vec<(u16, u16, u32)>,
     pub dev_diffs: Vec<(u16, u16, u8)>,
+    /// 開発度が更新された勢力 ID 一覧（コミット後の通知用）
+    pub updated_dev_factions: HashSet<u16>,
     /// 確定後に AP 同期通知を送る `(user_id, next_ap)` 一覧
     pub updated_user_aps: Vec<(i64, i64)>,
 }
@@ -369,6 +451,8 @@ pub(crate) async fn run_tactical_step(
     summary: &BoardSummary,
     active_wars: &HashSet<(i64, i64)>,
     subjects_of: &HashMap<u16, Vec<u16>>,
+    economy_by_fid: &HashMap<u16, FactionEconomySnapshot>,
+    faction_points: &HashMap<u16, i64>,
     config: &DebugBotConfig,
     personalities: &HashMap<i64, BotPersonality>,
     rng: &mut BotRng,
@@ -427,15 +511,21 @@ pub(crate) async fn run_tactical_step(
 
     // 候補を read ロック下で上限・期限付き抽出（ロック時間を最小化）
     let max_candidates = config.max_tactical_actions_per_step.saturating_mul(8).clamp(32, 2000);
+    let econ_ctx = TacticalEconomyContext {
+        max_development: rules_cfg.max_development,
+        economy_by_fid,
+        faction_points,
+    };
     let (candidates, collect_stats) = {
         let board = state.board.read();
-        collect_tactical_candidates_with_budget(
+        collect_tactical_candidates_with_economy(
             &board,
             summary,
             active_wars,
             subjects_of,
             rules_cfg.max_layers,
             personalities,
+            Some(&econ_ctx),
             rng,
             deadline,
             max_candidates,
@@ -477,6 +567,58 @@ pub(crate) async fn run_tactical_step(
             let Some(&color_id) = faction_colors.get(&cand.fid) else {
                 continue;
             };
+            let is_develop = matches!(cand.reason, TacticalReason::CoreDevelop);
+            if is_develop {
+                let cur_cell = board.cells[board.idx(cand.x, cand.y)];
+                if !cur_cell.is_land() || cur_cell.faction_id != cand.fid || !cur_cell.is_core() {
+                    continue;
+                }
+                let eval = match board.evaluate_action_with_all(
+                    cand.x,
+                    cand.y,
+                    cand.fid,
+                    ActionMode::Develop,
+                    color_id,
+                    &cost_cfg,
+                    &rules_cfg,
+                ) {
+                    Ok(e) => e,
+                    Err(_) => continue,
+                };
+                if eval.kind != ActionKind::Develop {
+                    continue;
+                }
+                let cost = i64::from(eval.cost);
+                if cost <= 0 {
+                    continue;
+                }
+                let Some(actors) = actors_by_fid.get_mut(&cand.fid) else {
+                    continue;
+                };
+                let Some((actor_uid, actor_ap)) = actors.iter_mut().find(|(_, ap)| *ap >= cost) else {
+                    continue;
+                };
+                let uid = *actor_uid;
+                let cur_dev = board.development_at(cand.x, cand.y);
+                let Some(next_dev) = Board::next_development_for_action(
+                    ActionKind::Develop,
+                    cur_dev,
+                    rules_cfg.max_development,
+                ) else {
+                    continue;
+                };
+                if next_dev == cur_dev {
+                    continue;
+                }
+                used_coords.insert((cand.x, cand.y));
+                *actor_ap -= cost;
+                *ap_spent_by_uid.entry(uid).or_default() += cost;
+                plan.dev_diffs.push((cand.x as u16, cand.y as u16, next_dev));
+                plan.updated_dev_factions.insert(cand.fid);
+                plan.report.actions_applied += 1;
+                plan.report.developments += 1;
+                continue;
+            }
             let is_reinforce = cand.target_fid != 0 && cand.target_fid == cand.fid;
             if is_reinforce {
                 let cur_cell = board.cells[board.idx(cand.x, cand.y)];
@@ -594,6 +736,7 @@ pub(crate) async fn run_tactical_step(
                 TacticalReason::FrontlineReinforce => plan.report.frontline_reinforces += 1,
                 TacticalReason::EncirclementCut => plan.report.encirclement_cuts += 1,
                 TacticalReason::CoastalLanding => plan.report.coastal_landings += 1,
+                TacticalReason::CoreDevelop => plan.report.developments += 1,
             }
         }
 
@@ -601,8 +744,16 @@ pub(crate) async fn run_tactical_step(
             (Vec::new(), Vec::new(), Vec::new())
         } else {
             (
-                board.extract_chunks_bytes_with_diffs(&plan.cell_diffs),
-                board.extract_painter_chunks_bytes_with_diffs(&plan.painter_diffs),
+                if plan.cell_diffs.is_empty() {
+                    Vec::new()
+                } else {
+                    board.extract_chunks_bytes_with_diffs(&plan.cell_diffs)
+                },
+                if plan.painter_diffs.is_empty() {
+                    Vec::new()
+                } else {
+                    board.extract_painter_chunks_bytes_with_diffs(&plan.painter_diffs)
+                },
                 if plan.dev_diffs.is_empty() {
                     Vec::new()
                 } else {
@@ -658,8 +809,12 @@ pub(crate) async fn run_tactical_step(
     }
 
     // 変更チャンクと塗りプレイヤーチャンクを同一 TX で保存
-    crate::db::save_chunks_in_tx(tx, season_id, &chunk_payloads).await?;
-    crate::db::save_painter_chunks_in_tx(tx, season_id, &painter_payloads).await?;
+    if !chunk_payloads.is_empty() {
+        crate::db::save_chunks_in_tx(tx, season_id, &chunk_payloads).await?;
+    }
+    if !painter_payloads.is_empty() {
+        crate::db::save_painter_chunks_in_tx(tx, season_id, &painter_payloads).await?;
+    }
     if !dev_payloads.is_empty() {
         crate::db::save_development_chunks_in_tx(tx, season_id, &dev_payloads).await?;
     }
