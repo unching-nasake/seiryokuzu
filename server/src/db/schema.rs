@@ -512,12 +512,18 @@ const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offer
                          AND ((rep_a=war_offers.sender AND rep_b=war_offers.recipient)
                            OR (rep_a=war_offers.recipient AND rep_b=war_offers.sender))
                   ));
-          DELETE FROM war_wait WHERE war_id IN (SELECT war_id FROM war_members WHERE seat=OLD.id)
-            AND defender=OLD.faction_id;
+          DELETE FROM war_wait WHERE war_id IN (
+            SELECT p.war_id FROM war_members p
+             WHERE p.seat=OLD.id
+               AND NOT (
+                 p.protectorate_id IS NOT NULL
+                 AND EXISTS (SELECT 1 FROM protectorates pr WHERE pr.id=p.protectorate_id)
+               )
+          ) AND defender=OLD.faction_id;
          END";
 
 // 従来の未採番DBは user_version = 0。
-pub(super) const SCHEMA_VERSION: i64 = 25;
+pub(super) const SCHEMA_VERSION: i64 = 29;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -1139,6 +1145,71 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
             }
         }
     }
+    if version < 26 {
+        // 現役の保護関係由来の防衛待機は同盟脱退で消去しない
+        sqlx::query("DROP TRIGGER IF EXISTS invalidate_war_offers")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(INVALIDATE_WAR_OFFERS_TRIGGER)
+            .execute(&mut *conn)
+            .await?;
+    }
+    if version < 27 {
+        // 同盟脱退後も現役の保護関係に基づく宗主国防衛を代表ありとして扱う
+        sqlx::query("DROP VIEW IF EXISTS war_roster")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "CREATE VIEW war_roster AS SELECT p.*,m.alliance_id,f.id IS NOT NULL alive,
+              CASE
+                WHEN p.seat IS NULL THEN p.fid
+                WHEN m.alliance_id IS NOT NULL THEN
+                  (SELECT faction_id FROM alliance_members WHERE alliance_id=m.alliance_id ORDER BY designated DESC,id LIMIT 1)
+                WHEN p.protectorate_id IS NOT NULL AND EXISTS(SELECT 1 FROM protectorates pr WHERE pr.id=p.protectorate_id) THEN p.fid
+                ELSE NULL
+              END representative,
+              (p.protectorate_id IS NOT NULL AND EXISTS(SELECT 1 FROM protectorates pr WHERE pr.id=p.protectorate_id)) protectorate_active
+              FROM war_members p JOIN campaigns c ON c.id=p.war_id
+              LEFT JOIN alliance_members m ON p.seat=m.id
+              LEFT JOIN factions f ON f.season_id=c.season_id AND f.id=p.fid",
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
+    if version < 28 {
+        // 失効した旧加盟席ではなく現役の同盟所属のみで一括停戦対象 (war_joint) を判定する
+        sqlx::query("DROP VIEW IF EXISTS war_joint")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "CREATE VIEW war_joint AS SELECT w.war_id,w.faction_a,w.faction_b,
+               a.representative rep_a,b.representative rep_b
+               FROM diplomacy_wars w JOIN war_roster a ON a.war_id=w.war_id AND a.fid=w.faction_a
+               JOIN war_roster b ON b.war_id=w.war_id AND b.fid=w.faction_b
+               WHERE a.representative IS NOT NULL AND b.representative IS NOT NULL
+                 AND (a.alliance_id IS NOT NULL OR b.alliance_id IS NOT NULL)",
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
+    if version < 29 {
+        // 加盟席が失効した側（seat IS NOT NULL AND alliance_id IS NULL）を含むペアを一括停戦対象から外す
+        sqlx::query("DROP VIEW IF EXISTS war_joint")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "CREATE VIEW war_joint AS SELECT w.war_id,w.faction_a,w.faction_b,
+               a.representative rep_a,b.representative rep_b
+               FROM diplomacy_wars w JOIN war_roster a ON a.war_id=w.war_id AND a.fid=w.faction_a
+               JOIN war_roster b ON b.war_id=w.war_id AND b.fid=w.faction_b
+               WHERE a.representative IS NOT NULL AND b.representative IS NOT NULL
+                 AND (a.seat IS NULL OR a.alliance_id IS NOT NULL)
+                 AND (b.seat IS NULL OR b.alliance_id IS NOT NULL)
+                 AND (a.alliance_id IS NOT NULL OR b.alliance_id IS NOT NULL)",
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
     if version < SCHEMA_VERSION {
         sqlx::query(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
             .execute(conn)
@@ -1554,7 +1625,9 @@ pub(super) async fn create_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> 
           FROM diplomacy_wars w JOIN war_roster a ON a.war_id=w.war_id AND a.fid=w.faction_a
           JOIN war_roster b ON b.war_id=w.war_id AND b.fid=w.faction_b
           WHERE a.representative IS NOT NULL AND b.representative IS NOT NULL
-            AND (a.seat IS NOT NULL OR b.seat IS NOT NULL)",
+            AND (a.seat IS NULL OR a.alliance_id IS NOT NULL)
+            AND (b.seat IS NULL OR b.alliance_id IS NOT NULL)
+            AND (a.alliance_id IS NOT NULL OR b.alliance_id IS NOT NULL)",
         "CREATE TRIGGER clear_campaign AFTER DELETE ON campaigns BEGIN
           DELETE FROM war_members WHERE war_id=OLD.id;
           DELETE FROM war_offers WHERE war_id=OLD.id;

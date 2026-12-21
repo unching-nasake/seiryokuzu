@@ -10,6 +10,7 @@ import {
   ColorPickerTarget,
 } from './modals/autoPaint/AutoPaintTargetsSection';
 import { api, ApiError, AutoPaintConfigResponse } from '../shared/api';
+import { hasSupportRelation } from '../shared/diplomacy';
 import type { AutoPaintSyncExpectation } from './hooks/useMetadataSync';
 import {
   areAutoPaintDraftsEqual,
@@ -1015,7 +1016,7 @@ export function AutoPaintModal({
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  {diplomacy.alliances?.some(a => a.members.includes(myFactionId)) && (
+                  {hasSupportRelation(diplomacy, myFactionId) && (
                     <AllianceSupportCheckbox
                       checked={autoPaintTargets.alliance_support !== false}
                       disabled={busy || isPhaseLocked}

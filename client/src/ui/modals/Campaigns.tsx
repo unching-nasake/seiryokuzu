@@ -1,6 +1,13 @@
 import { useState } from 'preact/hooks';
 import { api, type ConfirmedActor } from '../../shared/api';
-import { ceasefireTiming, campaignStats, campaignOpponents, groupWarsByCampaignId, hasJoinInvitation } from '../../shared/diplomacy';
+import {
+  ceasefireTiming,
+  campaignStats,
+  campaignOpponents,
+  groupWarsByCampaignId,
+  hasJoinInvitation,
+  isProtectorateNonAggression,
+} from '../../shared/diplomacy';
 import { Campaign, CampaignEvent, DiplomacyState, WarAction, WarParticipant } from '../../shared/protocol';
 import { WarCaptureBar } from './WarCaptureBar';
 
@@ -11,10 +18,10 @@ export function buildCampaignJoinConfirmMessage(
       WarParticipant,
       'id' | 'name' | 'current_name' | 'attacking' | 'alive' | 'leader' | 'alliance_id'
     > &
-      Partial<Pick<WarParticipant, 'joined' | 'protectorate_id'>>
+    Partial<Pick<WarParticipant, 'joined' | 'protectorate_id' | 'protectorate_active'>>
   >,
   fid: number,
-  diplomacy: Pick<DiplomacyState, 'wars' | 'truces'>
+  diplomacy: Pick<DiplomacyState, 'wars' | 'truces' | 'alliances' | 'protectorates'>
 ): {
   immediate: string[];
   deferred: string[];
@@ -26,12 +33,16 @@ export function buildCampaignJoinConfirmMessage(
   const displayName = (m: { name: string; current_name?: string }) => m.current_name ?? m.name;
   const me = members.find((m) => m.id === fid);
   const joinAsAttacker = me ? Boolean(me.attacking) : true;
+  const isProtActive = (m: { protectorate_id?: number | null; protectorate_active?: number | boolean }) =>
+    m.protectorate_active != null ? Boolean(m.protectorate_active) : m.protectorate_id != null;
   const immediateMembers = members.filter(
     (m) =>
       Boolean(m.attacking) !== joinAsAttacker &&
       m.joined !== 0 &&
       m.alive &&
       m.leader &&
+      (m.protectorate_id == null || isProtActive(m)) &&
+      !isProtectorateNonAggression(diplomacy, fid, m.id) &&
       !inTruce.has(m.id) &&
       !atWar.has(m.id)
   );
@@ -41,7 +52,8 @@ export function buildCampaignJoinConfirmMessage(
       Boolean(m.attacking) !== joinAsAttacker &&
       m.joined !== 0 &&
       m.alive &&
-      (m.alliance_id != null || m.protectorate_id != null) &&
+      ((m.protectorate_id == null && m.alliance_id != null) || isProtActive(m)) &&
+      !isProtectorateNonAggression(diplomacy, fid, m.id) &&
       inTruce.has(m.id) &&
       !atWar.has(m.id)
   );

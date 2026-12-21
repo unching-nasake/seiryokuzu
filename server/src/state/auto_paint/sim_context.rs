@@ -327,9 +327,15 @@ impl SimWorld {
         pending_discount_state: Option<AutoPaintAttackDiscountState>,
         was_encircled_non_core: bool,
         turn: &mut UserTurnState,
-    ) -> AcquisitionOutcome {
+    ) -> Option<AcquisitionOutcome> {
         let owner = eval.support_owner.unwrap_or(user.fid);
-        let paint_color = eval.support_owner.map_or(paint_color, |id| cfg.ally_colors[&id]);
+        let paint_color = match eval.support_owner {
+            Some(id) => match cfg.ally_colors.get(&id).copied() {
+                Some(color) => color,
+                None => return None,
+            },
+            None => paint_color,
+        };
         record_auto_paint_enemy_capture(
             &eval,
             owner,
@@ -395,12 +401,12 @@ impl SimWorld {
         turn.painted_collector.push(tx, ty);
         turn.acquired_cells.entry(owner).or_default().push((tx, ty));
 
-        AcquisitionOutcome {
+        Some(AcquisitionOutcome {
             next_cell,
             propagate_sources,
             newly_cored,
             extinct_ev,
-        }
+        })
     }
 
     #[allow(clippy::too_many_arguments)]

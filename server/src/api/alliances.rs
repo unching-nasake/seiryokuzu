@@ -7,7 +7,9 @@ pub(super) async fn list<'e>(
 ) -> Result<Vec<Value>, sqlx::Error> {
     let rows = sqlx::query_as::<_, (i64, String, i64, i64)>(
         "SELECT a.id,a.name,a.color_id,m.faction_id FROM alliances a
-         JOIN alliance_members m ON a.id=m.alliance_id WHERE a.season_id=? ORDER BY a.id,m.designated DESC,m.id",
+         JOIN alliance_members m ON a.id=m.alliance_id
+         JOIN factions f ON f.season_id=a.season_id AND f.id=m.faction_id AND f.is_extinct=0
+         WHERE a.season_id=? ORDER BY a.id,m.designated DESC,m.id",
     )
     .bind(season)
     .fetch_all(exec)

@@ -1,4 +1,4 @@
-import { supportedDistance } from '../diplomacy';
+import { nonAggressionBlockReason, supportedDistance } from '../diplomacy';
 import {
   addCoastalCellBySea,
   applyWeightedAttackDiscountTotal,
@@ -362,7 +362,7 @@ export function planMultiSelectExecution(
     } else {
       const atWar = params.warFactionIds.has(factionId);
       if ((params.support?.members ?? params.support?.allies[0])?.includes(factionId)) {
-        skipped.push({x:c.x, y:c.y, key:c.key, reason:'同盟国は攻撃できません'});
+        skipped.push({x:c.x, y:c.y, key:c.key, reason: nonAggressionBlockReason(params.support, factionId)});
         continue;
       }
       const truceRem = !atWar ? (params.truceFactionTicks?.get(factionId) ?? 0) : 0;

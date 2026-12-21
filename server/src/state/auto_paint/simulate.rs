@@ -492,8 +492,11 @@ impl AppState {
         if tribute_pct > 0 && !ap_gains.is_empty() {
             let season_id = self.current_season_id();
             let prot_rows: Vec<(i64, i64)> = sqlx::query_as(
-                "SELECT suzerain_faction_id, protectorate_faction_id
-                 FROM protectorates WHERE season_id = ?",
+                "SELECT p.suzerain_faction_id, p.protectorate_faction_id
+                 FROM protectorates p
+                 JOIN factions fs ON fs.id = p.suzerain_faction_id AND fs.season_id = p.season_id AND fs.is_extinct = 0
+                 JOIN factions fp ON fp.id = p.protectorate_faction_id AND fp.season_id = p.season_id AND fp.is_extinct = 0
+                 WHERE p.season_id = ?",
             )
             .bind(season_id)
             .fetch_all(&self.pool)
@@ -728,14 +731,35 @@ impl AppState {
                 .await.map_err(|e| format!("自動塗り同盟支援取得失敗: {e}"))?,
         };
         let mut ally_colors = HashMap::new();
-        if support
-            .keys()
-            .any(|&(fid, target)| target != 0 && support_consumer_factions.contains(&fid))
-        {
-            let rows = sqlx::query_as::<_, (u16, u8, u32)>(
-                "SELECT f.id, f.color_id, f.initial_core_used FROM factions f
-                 JOIN alliance_members m ON m.faction_id=f.id WHERE m.season_id=?",
-            ).bind(season_id).fetch_all(&self.pool).await.map_err(|e| e.to_string())?;
+        let mut support_beneficiaries: Vec<i64> = Vec::new();
+        let mut seen_beneficiaries: HashSet<u16> = HashSet::new();
+        for (&(fid, target), owners) in &support {
+            if target == 0 || !support_consumer_factions.contains(&fid) {
+                continue;
+            }
+            for &owner in owners.iter() {
+                if owner != 0 && seen_beneficiaries.insert(owner) {
+                    support_beneficiaries.push(i64::from(owner));
+                }
+            }
+        }
+        if !support_beneficiaries.is_empty() {
+            // 支援マップ上の全受益国（同盟外を含む保護国・宗主国）の色と既使用中核数を準備する
+            let mut qb = sqlx::QueryBuilder::new(
+                "SELECT id, color_id, initial_core_used FROM factions WHERE season_id = ",
+            );
+            qb.push_bind(season_id);
+            qb.push(" AND id IN (");
+            let mut separated = qb.separated(", ");
+            for fid in &support_beneficiaries {
+                separated.push_bind(*fid);
+            }
+            separated.push_unseparated(")");
+            let rows: Vec<(u16, u8, u32)> = qb
+                .build_query_as()
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| e.to_string())?;
             for (fid, color, used) in rows {
                 ally_colors.insert(fid, color);
                 faction_core_used.insert(i64::from(fid), used);
@@ -1311,7 +1335,9 @@ mod connectivity_scheduling_tests {
                 custom_color: None,
                 support_owner: Some(2),
             };
-            world.commit_acquisition(&cfg, &mut caches, &supporter, tx, ty, 2, eval, None, false, &mut turn);
+            world
+                .commit_acquisition(&cfg, &mut caches, &supporter, tx, ty, 2, eval, None, false, &mut turn)
+                .expect("beneficiary color must exist");
             assert!(world.is_core_connected[world.board.idx(tx, ty)]);
             for (owner, _cells) in turn.acquired_cells {
                 if owner != supporter.fid && cfg.active_all_factions.contains(&owner) {

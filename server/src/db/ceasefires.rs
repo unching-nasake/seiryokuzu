@@ -790,11 +790,32 @@ pub(crate) async fn end_joint_at_tick(
         .execute(&mut *db)
         .await?;
     }
-    // 脱退国の個別戦争が残っても、一括停戦した陣営への参戦募集は終了する。
-    sqlx::query("DELETE FROM war_members WHERE war_id=? AND attacking AND NOT joined")
-        .bind(war)
-        .execute(&mut *db)
-        .await?;
+    // 脱退国の個別戦争が残っても、一括停戦で終了した陣営（攻撃側・防衛側とも）の未参戦招待は閉じる。
+    sqlx::query(
+        "DELETE FROM war_members
+         WHERE war_id = ?1
+           AND NOT joined
+           AND (
+             attacking
+             OR EXISTS (
+               SELECT 1
+               FROM war_roster j_mem
+               JOIN war_joint j ON j.war_id = j_mem.war_id
+                 AND j_mem.fid IN (j.faction_a, j.faction_b)
+               WHERE j_mem.war_id = ?1
+                 AND j_mem.attacking = war_members.attacking
+                 AND j_mem.seat IS NOT NULL
+                 AND EXISTS (
+                   SELECT 1 FROM alliance_members am
+                   WHERE am.id = war_members.seat
+                     AND am.alliance_id = j_mem.alliance_id
+                 )
+             )
+           )",
+    )
+    .bind(war)
+    .execute(&mut *db)
+    .await?;
     // 脱退国の個別戦が残っていても、一括停戦で終了する陣営同士の自動参戦待ちは同じTXで削除する。
     sqlx::query(
         "DELETE FROM war_wait
@@ -808,7 +829,9 @@ pub(crate) async fn end_joint_at_tick(
                AND a.fid = war_wait.attacker
                AND a.representative IS NOT NULL
                AND d.representative IS NOT NULL
-               AND (a.seat IS NOT NULL OR d.seat IS NOT NULL)
+               AND (a.seat IS NULL OR a.alliance_id IS NOT NULL)
+               AND (d.seat IS NULL OR d.alliance_id IS NOT NULL)
+               AND (a.alliance_id IS NOT NULL OR d.alliance_id IS NOT NULL)
                AND (
                  (a.representative = j.rep_a AND d.representative = j.rep_b)
                  OR (a.representative = j.rep_b AND d.representative = j.rep_a)

@@ -166,4 +166,31 @@ describe('buildCampaignJoinConfirmMessage', () => {
     };
     expect(resolveSupport(partialDipl, 2)?.invitations).toEqual([3]);
   });
+
+  it('平和解除済み旧宗主国・直接/間接の保護不可侵相手を途中参戦の確認対象から除外する', () => {
+    const members = [
+      { id: 1, name: '攻撃A', attacking: 1, joined: 1, alive: 1, leader: 1, alliance_id: 10 },
+      { id: 2, name: '攻撃同盟B', attacking: 1, joined: 0, alive: 1, leader: 1, alliance_id: 10 },
+      { id: 3, name: '保護P', attacking: 0, joined: 1, alive: 1, leader: 3, alliance_id: null },
+      { id: 4, name: '解除済み旧宗主S', attacking: 0, joined: 1, alive: 1, leader: 4, alliance_id: null, protectorate_id: 99, protectorate_active: 0 },
+      { id: 5, name: '直接保護不可侵D', attacking: 0, joined: 1, alive: 1, leader: 5, alliance_id: null, protectorate_id: 1, protectorate_active: 1 },
+      { id: 6, name: '間接不可侵I', attacking: 0, joined: 1, alive: 1, leader: 6, alliance_id: 20, protectorate_id: 2, protectorate_active: 1 },
+    ];
+    const diplomacy: Pick<DiplomacyState, 'wars' | 'truces' | 'alliances' | 'protectorates'> = {
+      wars: [],
+      truces: [{ faction_a: 2, faction_b: 4, remaining_ticks: 3, started_at: '' }],
+      alliances: [
+        { id: 10, name: '攻撃同盟', color_id: 1, members: [1, 2] },
+        { id: 20, name: '別同盟', color_id: 2, members: [6, 7] },
+      ],
+      protectorates: [
+        { id: 1, suzerain_faction_id: 2, protectorate_faction_id: 5, created_at: '' },
+        { id: 2, suzerain_faction_id: 7, protectorate_faction_id: 2, created_at: '' },
+      ],
+    };
+    const plan = buildCampaignJoinConfirmMessage(members, 2, diplomacy);
+    expect(plan).not.toBeNull();
+    expect(plan!.immediateIds).toEqual([3]);
+    expect(plan!.deferredIds).toEqual([]);
+  });
 });

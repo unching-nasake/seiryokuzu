@@ -2,6 +2,7 @@ import type { ComponentChildren, VNode } from 'preact';
 import { TopNavBar, type TopNavBarProps } from '../TopNavBar';
 import { handleLifecycleNotificationServerEvent } from './serverEvent/lifecycleEvents';
 import { handleFactionMemberServerEvent } from './serverEvent/factionMemberEvents';
+import { handleDiplomacyServerEvent } from './serverEvent/diplomacyEvents';
 import { api, ApiError } from '../../shared/api';
 import { Minimap } from '../Minimap';
 import { useGameSessionActions, type UseGameSessionActionsParams } from './useGameSessionActions';
@@ -699,5 +700,139 @@ it('外交・シーズン応答待ちに勢力一覧HTTPだけ完了して別勢
     factionsSpy.mockRestore();
     diplomacySpy.mockRestore();
     meSpy.mockRestore();
+  }
+});
+
+it('実際の一覧取得開始→WS war_declared 受信→旧GET解決→再取得失敗でも解除対象だけが0のまま残る', async () => {
+  vi.useFakeTimers();
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+  };
+  const staleList = [
+    { id: 1, name: '旧保護国', color_id: 1, leader_user_id: 1, leader_name: 'u1', initial_core_used: 0, territory_count: 5, core_count: 1, member_count: 1, protection_remaining_ticks: 0 },
+    { id: 2, name: '旧宗主国', color_id: 2, leader_user_id: 2, leader_name: 'u2', initial_core_used: 0, territory_count: 10, core_count: 1, member_count: 1, protection_remaining_ticks: 5 },
+    { id: 3, name: '自動参戦同盟国', color_id: 3, leader_user_id: 3, leader_name: 'u3', initial_core_used: 0, territory_count: 4, core_count: 1, member_count: 1, protection_remaining_ticks: 4 },
+    { id: 4, name: '停戦待機同盟国', color_id: 4, leader_user_id: 4, leader_name: 'u4', initial_core_used: 0, territory_count: 4, core_count: 1, member_count: 1, protection_remaining_ticks: 7 },
+  ];
+  let resolveStale!: (v: typeof staleList) => void;
+  const stalePromise = new Promise<typeof staleList>((resolve) => { resolveStale = resolve; });
+  let renderedFactions = staleList;
+  const stateRef = {
+    current: {
+      user: { id: 99, faction_id: 99 },
+      season: { season_id: 1, phase: 'active', tick_number: 1, next_tick_unix: 0 },
+      factions: staleList,
+      diplomacy: { wars: [], truces: [], ceasefire_proposals: [] },
+    },
+  };
+  const setFactions = vi.fn((next: unknown) => {
+    renderedFactions =
+      typeof next === 'function' ? next(renderedFactions) : (next as typeof staleList);
+  });
+  const factionsSpy = vi
+    .spyOn(api, 'listFactions')
+    .mockReturnValueOnce(stalePromise as ReturnType<typeof api.listFactions>)
+    .mockRejectedValueOnce(new Error('network error'));
+
+  try {
+    const sync = useMetadataSync({
+      stateRef,
+      setUser: vi.fn(),
+      setSeason: vi.fn(),
+      setFactions,
+      setDiplomacy: vi.fn(),
+      setOnlineUserCount: vi.fn(),
+      notifSeqRef: { current: 0 },
+      appliedDiplomacySeqRef: { current: 0 },
+      wsGenRef: { current: 1 },
+      netWorkerRef: { current: null },
+      buildWsUrl: () => 'ws://localhost/ws',
+      resetWsDisconnectState: vi.fn(),
+      resetPrivateStateOnAuthLossRef: {},
+      forceRefreshMetadataRef: {},
+      resetCessionStateRef: { current: vi.fn() },
+      reconcileCeasefireNotifications: vi.fn(),
+      reconcileCessionNotifications: vi.fn(),
+      restoreBrowserNotifOnAuth: vi.fn(),
+      seasonInitializedRef: { current: true },
+      userInitializedRef: { current: true },
+      apVersionRef: { current: 0 },
+      autoPaintVersionRef: { current: 0 },
+      authGenRef: { current: 0 },
+      browserNotifEnabledRef: { current: false },
+      webPushSyncedUserIdRef: { current: null },
+      syncWebPushSubscriptionRef: { current: vi.fn() },
+      fetchServerNotificationsRef: { current: vi.fn() },
+      notifServerSyncedKeyRef: { current: '' },
+      hydrateNotificationsIfReady: vi.fn(),
+      onlineCountFromWsRef: { current: false },
+      knownSeasonIdRef: { current: 1 },
+      knownEndgameBoostRef: { current: null },
+      knownEndgameSeasonIdRef: { current: null },
+      syncPhaseAndNotify: vi.fn(),
+      syncEndgameBoostAndNotify: vi.fn(),
+      clearSeasonNotificationsState: vi.fn(),
+      unmountedRef: { current: false },
+    } as unknown as Parameters<typeof useMetadataSync>[0]);
+
+    // 1. 実際の勢力一覧GETを開始（待機ゲートで保留）
+    sync.refreshFactionsNow();
+    expect(factionsSpy).toHaveBeenCalledTimes(1);
+
+    // 2. 実際の war_declared イベントを適用（旧宗主国2・自動参戦同盟国3のみ保護解除）
+    handleDiplomacyServerEvent(
+      {
+        type: 'war_declared',
+        attacker_faction_id: 1,
+        defender_faction_id: 2,
+        attacker_name: '旧保護国',
+        defender_name: '旧宗主国',
+        attacker_protection_broken: false,
+        protection_broken_faction_ids: [2, 3],
+        from_independence: true,
+        actor_user_id: 1,
+      },
+      {
+        stateRef: stateRef as never,
+        diplomacyGenRef: { current: 0 },
+        listFactionsGenRef: sync.listFactionsGenRef,
+        setDiplomacy: vi.fn(),
+        setFactions,
+        setFactionRefreshSeq: vi.fn(),
+        scheduleListFactions: sync.scheduleListFactions,
+        scheduleJitteredDiplomacyRefresh: vi.fn(),
+        scheduleDiplomacyRefreshNow: vi.fn(),
+        pushNotification: vi.fn(),
+        setPendingWar: vi.fn(),
+      } as never
+    );
+
+    // 3. 保留していた旧GETを解決
+    resolveStale(staleList);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // 4. 再取得タイマーを発火させ、2回目のGETを失敗させる
+    await vi.runAllTimersAsync();
+    expect(factionsSpy).toHaveBeenCalledTimes(2);
+
+    const refById = new Map(stateRef.current.factions.map((f) => [f.id, f.protection_remaining_ticks]));
+    const viewById = new Map(renderedFactions.map((f) => [f.id, f.protection_remaining_ticks]));
+    for (const byId of [refById, viewById]) {
+      expect(byId.get(1)).toBe(0);
+      expect(byId.get(2)).toBe(0);
+      expect(byId.get(3)).toBe(0);
+      expect(byId.get(4)).toBe(7);
+    }
+  } finally {
+    factionsSpy.mockRestore();
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+    vi.useRealTimers();
   }
 });

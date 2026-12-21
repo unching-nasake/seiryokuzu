@@ -179,13 +179,21 @@ describe('AutoPaintModal', () => {
     return { close, sync, refresh, escape };
   }
 
-  it('同盟支援は加盟中のみ表示し、旧設定ではオン、保存済みのオフは維持する', async () => {
+  it('同盟・保護国支援は同盟加盟または直接の保護関係で表示し、旧設定ではオン、保存済みのオフは維持する', async () => {
     const diplomacy = { ...EMPTY_DIPLOMACY, alliances: [{ id: 1, name: '同盟', color_id: 1, members: [1, 2] }] };
+    const suzerainDiplomacy = {
+      ...EMPTY_DIPLOMACY,
+      protectorates: [{ id: 1, suzerain_faction_id: 1, protectorate_faction_id: 2, created_at: '' }],
+    };
+    const protectorateDiplomacy = {
+      ...EMPTY_DIPLOMACY,
+      protectorates: [{ id: 1, suzerain_faction_id: 2, protectorate_faction_id: 1, created_at: '' }],
+    };
     await mountTargets();
-    expect(container.textContent).not.toContain('同盟支援');
+    expect(container.textContent).not.toContain('同盟・保護国支援');
     const find = (node: FakeNode): FakeHTMLElement | undefined => {
       if (!(node instanceof FakeHTMLElement)) return;
-      if (node.tagName === 'LABEL' && node.textContent.includes('同盟支援')) {
+      if (node.tagName === 'LABEL' && node.textContent.includes('同盟・保護国支援')) {
         return node.childNodes[0] as FakeHTMLElement;
       }
       for (const child of node.childNodes) {
@@ -193,11 +201,14 @@ describe('AutoPaintModal', () => {
         if (result) return result;
       }
     };
-    await mountTargets({}, diplomacy);
-    expect(find(container)?.getAttribute('checked')).toBe('true');
-    render(null, container as unknown as Element);
-    await mountTargets({ auto_paint_targets: { rects: [], cells: [], alliance_support: false } }, diplomacy);
-    expect(find(container)?.getAttribute('checked')).toBeNull();
+    for (const rel of [diplomacy, suzerainDiplomacy, protectorateDiplomacy]) {
+      render(null, container as unknown as Element);
+      await mountTargets({}, rel);
+      expect(find(container)?.getAttribute('checked')).toBe('true');
+      render(null, container as unknown as Element);
+      await mountTargets({ auto_paint_targets: { rects: [], cells: [], alliance_support: false } }, rel);
+      expect(find(container)?.getAttribute('checked')).toBeNull();
+    }
   });
 
   it('未完成・小数・盤外は登録せず、入力に戻ってから追加して下書きで閉じる', async () => {

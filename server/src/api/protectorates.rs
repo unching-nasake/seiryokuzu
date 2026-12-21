@@ -7,10 +7,12 @@ pub(super) async fn list_protectorates<'e>(
     season: i64,
 ) -> Result<Vec<Value>, sqlx::Error> {
     let rows = sqlx::query_as::<_, (i64, i64, i64, String)>(
-        "SELECT id, suzerain_faction_id, protectorate_faction_id, created_at
-         FROM protectorates
-         WHERE season_id = ?
-         ORDER BY suzerain_faction_id ASC, id ASC",
+        "SELECT p.id, p.suzerain_faction_id, p.protectorate_faction_id, p.created_at
+         FROM protectorates p
+         JOIN factions fs ON fs.season_id = p.season_id AND fs.id = p.suzerain_faction_id AND fs.is_extinct = 0
+         JOIN factions fp ON fp.season_id = p.season_id AND fp.id = p.protectorate_faction_id AND fp.is_extinct = 0
+         WHERE p.season_id = ?
+         ORDER BY p.suzerain_faction_id ASC, p.id ASC",
     )
     .bind(season)
     .fetch_all(exec)
@@ -135,7 +137,7 @@ async fn check_protectorate_eligibility(
     let stats_rows: Vec<(i64, i64, i64)> = sqlx::query_as(
         "SELECT id, territory_count, core_count
          FROM factions
-         WHERE season_id = ?1 AND id IN (?2, ?3)",
+         WHERE season_id = ?1 AND id IN (?2, ?3) AND is_extinct = 0",
     )
     .bind(season)
     .bind(suzerain)
@@ -386,6 +388,7 @@ async fn change(
         String,
         crate::db::wars::DeclarationRecipients,
         bool,
+        Vec<i64>,
     )> = None;
 
     let summary: String = match action {
@@ -726,6 +729,25 @@ async fn change(
                     "保護国関係または立場が更新されました。最新の状態を再取得してやり直してください",
                 ));
             }
+            if fid != suzerain {
+                // 独立戦争を伴う解除は、変更前に両勢力が現シーズンに存在し is_extinct=0 であることを同一TXで確認する
+                let alive_count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM factions
+                     WHERE season_id = ?1 AND id IN (?2, ?3) AND is_extinct = 0",
+                )
+                .bind(season)
+                .bind(protectorate)
+                .bind(suzerain)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?;
+                if alive_count != 2 {
+                    return Err(api_err(
+                        StatusCode::CONFLICT,
+                        "対象勢力の状態が更新されました。最新の状態を再取得してやり直してください",
+                    ));
+                }
+            }
             recipient = Some(target_faction_id);
             let target_name: String =
                 sqlx::query_scalar("SELECT name FROM factions WHERE id = ? AND season_id = ?")
@@ -828,6 +850,14 @@ async fn change(
                 .await
                 .map_err(db_err)?
                 .unwrap_or(0);
+                // 同一TX内で設立保護が正の値から0へ変化した全勢力（自動参戦した同盟国を含む）を正確に集約する
+                let protected_before: Vec<i64> = sqlx::query_scalar(
+                    "SELECT id FROM factions WHERE season_id = ? AND protection_remaining_ticks > 0 ORDER BY id",
+                )
+                .bind(season)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db_err)?;
                 sqlx::query(
                     "UPDATE factions SET protection_remaining_ticks = 0
                      WHERE season_id = ? AND id IN (?, ?) AND protection_remaining_ticks > 0",
@@ -869,6 +899,27 @@ async fn change(
                 )
                 .await
                 .map_err(db_err)?;
+                let mut broken_prot_fids: Vec<i64> = Vec::new();
+                if !protected_before.is_empty() {
+                    let mut qb = sqlx::QueryBuilder::new(
+                        "SELECT id FROM factions WHERE season_id = ",
+                    );
+                    qb.push_bind(season);
+                    qb.push(" AND protection_remaining_ticks = 0 AND id IN (");
+                    let mut sep = qb.separated(", ");
+                    for id in &protected_before {
+                        sep.push_bind(*id);
+                    }
+                    sep.push_unseparated(") ORDER BY id");
+                    broken_prot_fids = qb
+                        .build_query_as::<(i64,)>()
+                        .fetch_all(&mut *tx)
+                        .await
+                        .map_err(db_err)?
+                        .into_iter()
+                        .map(|(id,)| id)
+                        .collect();
+                }
                 let war_recipients = crate::db::wars::declaration_recipients(
                     &mut tx,
                     war_id,
@@ -922,6 +973,7 @@ async fn change(
                     target_name.clone(),
                     war_recipients,
                     my_prot_ticks > 0,
+                    broken_prot_fids,
                 ));
                 format!(
                     "保護国「{my_name}」が宗主国「{target_name}」からの保護を解除し、独立戦争を宣言した"
@@ -1001,7 +1053,9 @@ async fn change(
         );
     }
 
-    if let Some((suzerain_fid, suzerain_name, war_recipients, prot_broken)) = independence_war_ctx {
+    if let Some((suzerain_fid, suzerain_name, war_recipients, prot_broken, broken_prot_fids)) =
+        independence_war_ctx
+    {
         let war_event = encode_event_json(
             &json!({
                 "type": "war_declared",
@@ -1012,6 +1066,7 @@ async fn change(
                 "defender_faction_id": suzerain_fid,
                 "defender_name": suzerain_name,
                 "attacker_protection_broken": prot_broken,
+                "protection_broken_faction_ids": broken_prot_fids,
                 "by_user": role.username,
                 "actor_user_id": uid,
                 "from_independence": true,
