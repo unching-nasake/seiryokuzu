@@ -4514,3 +4514,180 @@ async fn extinction_loot_awards_half_positive_and_zero_for_non_positive_across_e
     .unwrap();
     assert_eq!(loot_logs, 1);
 }
+
+#[tokio::test]
+async fn auto_paint_mixed_independent_enemy_relieves_encirclement_when_supply_cut_off() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+
+    // 勢力A(1): (5,5) 中核 + (20,20) を囲む外周8マス（(19,19)を中核にして補給維持）
+    let a_core = board.idx(5, 5);
+    board.cells[a_core].faction_id = 1;
+    board.cells[a_core].color_id = 1;
+    board.cells[a_core].layers = 1;
+    board.cells[a_core].set_core(true);
+    for y in 19..=21usize {
+        for x in 19..=21usize {
+            if x == 20 && y == 20 {
+                continue;
+            }
+            let idx = board.idx(x, y);
+            board.cells[idx].faction_id = 1;
+            board.cells[idx].color_id = 1;
+            board.cells[idx].layers = 1;
+            if x == 19 && y == 19 {
+                board.cells[idx].set_core(true);
+            }
+        }
+    }
+
+    // 勢力B(2): (22,20) 中核（自動塗りで A の外周 (21,20) を奪う独立勢力）
+    let b_core = board.idx(22, 20);
+    board.cells[b_core].faction_id = 2;
+    board.cells[b_core].color_id = 2;
+    board.cells[b_core].layers = 1;
+    board.cells[b_core].set_core(true);
+
+    // 勢力D(3): 本拠中核 (40,40) + 包囲されている非中核 (20,20)
+    let d_core = board.idx(40, 40);
+    board.cells[d_core].faction_id = 3;
+    board.cells[d_core].color_id = 3;
+    board.cells[d_core].layers = 1;
+    board.cells[d_core].set_core(true);
+    let d_enc = board.idx(20, 20);
+    board.cells[d_enc].faction_id = 3;
+    board.cells[d_enc].color_id = 3;
+    board.cells[d_enc].layers = 1;
+
+    // 初期包囲経過を 8/10 にしておき、Tick 1 の包囲判定で 9/10 → 同 Tick 自動塗りで B が (21,20) を奪取
+    board.cell_encirclement.insert(
+        d_enc,
+        crate::board::CellEncirclement {
+            owner_faction_id: 3,
+            ticks: 8,
+        },
+    );
+
+    let state = AppState::new(test_config(), pool, board, params, 1);
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    {
+        let mut r = state.game_rules.write();
+        r.encirclement_capture_ticks = 10;
+        r.supply_cut_abandon_ticks = 0;
+        r.assimilation_required_ticks = 0;
+    }
+    {
+        let mut c = state.cost_config.write();
+        c.claim_cost = 1;
+        c.enemy_normal_multiplier = 1.0;
+        c.core_distance_rate = 0.0;
+    }
+
+    let now = Utc::now().to_rfc3339();
+    for (id, name, color) in [(1i64, "A", 1i64), (2, "B", 2), (3, "D", 3)] {
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, is_extinct, created_at)
+             VALUES (?, 1, ?, ?, ?, 10, 1, 0, ?)",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(color)
+        .bind(id)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+    // A-D, B-D, A-B の全ペアが交戦中だが同盟なし（独立した別の敵）
+    for (fa, fb) in [(1i64, 3i64), (2, 3), (1, 2)] {
+        sqlx::query(
+            "INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, ?, ?, ?)",
+        )
+        .bind(fa)
+        .bind(fb)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO cell_encirclement (season_id, cell_idx, owner_faction_id, ticks) VALUES (1, ?, 3, 8)",
+    )
+    .bind(d_enc as i64)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    // 勢力Bのユーザーだけが自動塗りで (21,20) を奪う
+    let targets = serde_json::json!({
+        "rects": [],
+        "cells": [{"x": 21, "y": 20}]
+    })
+    .to_string();
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at)
+         VALUES (2, 'b_auto', 'h', 100, 2, 1, 100, 'targeted', 1, ?, ?)",
+    )
+    .bind(&targets)
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (2, 2, ?)")
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // Tick 1: 包囲 8→9 の後に自動塗りで B が (21,20) を奪い、A・B 混在で D の包囲経過が解除される
+    state.execute_hourly_tick(true).await.unwrap();
+    {
+        let b = state.board.read();
+        let wall_idx = b.idx(21, 20);
+        assert_eq!(b.cells[wall_idx].faction_id, 2, "Bが自動塗りで(21,20)を奪うべき");
+        assert_eq!(b.cells[d_enc].faction_id, 3, "Dは残存すべき");
+        assert!(
+            !b.cell_encirclement.contains_key(&d_enc),
+            "独立敵混在でDのインメモリ包囲経過は解除されるべき"
+        );
+    }
+    let db_ticks_after_t1: Option<i64> = sqlx::query_scalar(
+        "SELECT ticks FROM cell_encirclement WHERE season_id = 1 AND cell_idx = ?",
+    )
+    .bind(d_enc as i64)
+    .fetch_optional(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(db_ticks_after_t1, None, "DB上のDの包囲経過も削除されるべき");
+
+    // 次 Tick 前に A が (21,20) を奪回する
+    {
+        let mut b = state.board.write();
+        let wall_idx = b.idx(21, 20);
+        b.cells[wall_idx].faction_id = 1;
+        b.cells[wall_idx].color_id = 1;
+        b.cells[wall_idx].layers = 1;
+        b.mark_chunk_dirty(21, 20);
+    }
+
+    // Tick 2: 再び A 単独で包囲されるが、経過は 1/10 から再開し陥落しない
+    state.execute_hourly_tick(true).await.unwrap();
+    {
+        let b = state.board.read();
+        assert_eq!(b.cells[d_enc].faction_id, 3, "Dは10/10陥落せず残存すべき");
+        assert_eq!(
+            b.cell_encirclement.get(&d_enc).map(|e| e.ticks),
+            Some(1),
+            "Dのインメモリ包囲経過は 1/10 になるべき"
+        );
+    }
+    let db_ticks_after_t2: Option<i64> = sqlx::query_scalar(
+        "SELECT ticks FROM cell_encirclement WHERE season_id = 1 AND cell_idx = ?",
+    )
+    .bind(d_enc as i64)
+    .fetch_optional(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(db_ticks_after_t2, Some(1), "DB上のDの包囲経過も 1/10 になるべき");
+}

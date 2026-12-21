@@ -444,6 +444,42 @@ impl SimWorld {
             will_consume_initial_core,
             &cfg.rules_cfg,
         );
+        // 補給切れ消滅OFF時は確定した交戦・共同参戦情報を用いて、
+        // 独立敵の混在や非交戦勢力隣接による解囲でも手動塗りと同様に経過を解除する。
+        let topology_changed = prev_cell.faction_id != next_cell.faction_id
+            || prev_cell.is_land() != next_cell.is_land()
+            || prev_cell.is_core() != next_cell.is_core();
+        if topology_changed
+            && cfg.rules_cfg.supply_cut_abandon_ticks == 0
+            && !self.board.cell_encirclement.is_empty()
+        {
+            let wars_u16: HashSet<(u16, u16)> = cfg
+                .wars
+                .iter()
+                .filter_map(|&(a, b)| {
+                    let ua = u16::try_from(a).ok()?;
+                    let ub = u16::try_from(b).ok()?;
+                    if ua == 0
+                        || ub == 0
+                        || ua == ub
+                        || self.extinct_set.contains(&ua)
+                        || self.extinct_set.contains(&ub)
+                    {
+                        return None;
+                    }
+                    Some(crate::board::war_pair_u16(ua, ub))
+                })
+                .collect();
+            let support_opt = (!self.board.support.is_empty()).then_some(&self.board.support);
+            let sync_plan = crate::board::plan_supply_tick_sync_after_cell_changes(
+                &self.board,
+                &[(tx as u16, ty as u16, next_cell)],
+                &wars_u16,
+                support_opt,
+                false,
+            );
+            self.board.apply_supply_tick_sync_in_place(&sync_plan);
+        }
         if Board::should_update_painter(eval.kind) {
             if eval.support_owner.is_some() {
                 // 同盟国帰属時は旧領有者側の塗り手を消去し、セル詳細・個人ランキングと整合させる
