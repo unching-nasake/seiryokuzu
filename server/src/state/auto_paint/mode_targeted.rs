@@ -621,7 +621,7 @@ fn run_targeted_expand(
             cands.remove(&(tx, ty));
         }
 
-        let outcome = world.commit_acquisition(
+        let Some(outcome) = world.commit_acquisition(
             cfg,
             caches,
             user,
@@ -632,7 +632,9 @@ fn run_targeted_expand(
             pending_discount_state,
             was_encircled_non_core,
             turn,
-        );
+        ) else {
+            continue;
+        };
         match expand_source {
             TargetedExpandSource::Adj => {
                 adj_attempts.succeed();

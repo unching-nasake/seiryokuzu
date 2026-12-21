@@ -383,7 +383,7 @@ pub(super) fn run_all_mode_for_user(
                 continue;
             }
 
-            let outcome = world.commit_acquisition(
+            let Some(outcome) = world.commit_acquisition(
                 cfg,
                 caches,
                 user,
@@ -394,7 +394,9 @@ pub(super) fn run_all_mode_for_user(
                 pending_discount_state,
                 was_encircled_non_core,
                 turn,
-            );
+            ) else {
+                continue;
+            };
             phase_budget_rem = phase_budget_rem.saturating_sub(cost_i64);
             expanded_in_phase += 1;
             adj_attempts.succeed();
