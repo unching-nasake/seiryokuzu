@@ -135,7 +135,7 @@ async fn check_protectorate_eligibility(
     let stats_rows: Vec<(i64, i64, i64)> = sqlx::query_as(
         "SELECT id, territory_count, core_count
          FROM factions
-         WHERE season_id = ?1 AND id IN (?2, ?3)",
+         WHERE season_id = ?1 AND id IN (?2, ?3) AND is_extinct = 0",
     )
     .bind(season)
     .bind(suzerain)

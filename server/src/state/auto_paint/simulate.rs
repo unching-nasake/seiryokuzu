@@ -492,8 +492,11 @@ impl AppState {
         if tribute_pct > 0 && !ap_gains.is_empty() {
             let season_id = self.current_season_id();
             let prot_rows: Vec<(i64, i64)> = sqlx::query_as(
-                "SELECT suzerain_faction_id, protectorate_faction_id
-                 FROM protectorates WHERE season_id = ?",
+                "SELECT p.suzerain_faction_id, p.protectorate_faction_id
+                 FROM protectorates p
+                 JOIN factions fs ON fs.id = p.suzerain_faction_id AND fs.season_id = p.season_id AND fs.is_extinct = 0
+                 JOIN factions fp ON fp.id = p.protectorate_faction_id AND fp.season_id = p.season_id AND fp.is_extinct = 0
+                 WHERE p.season_id = ?",
             )
             .bind(season_id)
             .fetch_all(&self.pool)
