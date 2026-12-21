@@ -15,6 +15,7 @@ import {
   isOutgoingCessionForFaction,
 } from '../shared/cession';
 import {
+  CeasefireProposal,
   CessionDirection,
   CessionProposalSummary,
   DiplomacyState,
@@ -74,6 +75,10 @@ export interface FactionModalProps {
   onCancelCessionPreview?: () => void;
   onRequestRespondCession?: (proposal: CessionProposalSummary, accept: boolean) => void;
   onCancelCession?: (proposalId: number, direction?: CessionDirection) => void;
+  onOpenCeasefireModal?: (targetFactionId: number) => void;
+  onCounterCeasefire?: (proposal: CeasefireProposal) => void;
+  onInspectCeasefire?: (proposalId: number, fallbackPartnerId?: number) => void;
+  onInspectScheduledCeasefire?: (targetFactionId: number) => void;
   onCeasefireAcceptStart?: (fromFactionId: number) => number | null;
   onCeasefireAcceptCancel?: (token: number | null) => void;
   onCeasefireAcceptConfirmed?: (
@@ -114,6 +119,10 @@ export function FactionModal({
   onCancelCessionPreview,
   onRequestRespondCession,
   onCancelCession,
+  onOpenCeasefireModal,
+  onCounterCeasefire,
+  onInspectCeasefire,
+  onInspectScheduledCeasefire,
   onCeasefireAcceptStart,
   onCeasefireAcceptCancel,
   onCeasefireAcceptConfirmed,
@@ -770,6 +779,7 @@ export function FactionModal({
                 myTruces={myTruces}
                 incomingProposals={incomingProposals}
                 outgoingProposals={outgoingProposals}
+                ceasefireSchedules={diplomacy.ceasefire_schedules}
                 ceasefireDurationTicks={ceasefireDurationTicks}
                 isPhaseLocked={isPhaseLocked}
                 wsConnected={wsConnected}
@@ -778,6 +788,10 @@ export function FactionModal({
                 mountedRef={mountedRef}
                 setBusy={setBusy}
                 onRefresh={onRefresh}
+                onOpenCeasefireModal={onOpenCeasefireModal}
+                onCounterCeasefire={onCounterCeasefire}
+                onInspectCeasefire={onInspectCeasefire}
+                onInspectScheduledCeasefire={onInspectScheduledCeasefire}
                 onCeasefireAcceptStart={onCeasefireAcceptStart}
                 onCeasefireAcceptCancel={onCeasefireAcceptCancel}
                 onCeasefireAcceptConfirmed={onCeasefireAcceptConfirmed}

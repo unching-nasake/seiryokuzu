@@ -2,6 +2,7 @@ import type { AutoPaintModalProps } from '../AutoPaintModal';
 import type { FactionModalProps } from '../FactionModal';
 import { createLazyModal } from './createLazyModal';
 import type { AuthModalProps } from './AuthModal';
+import type { CeasefireTermsModalProps } from './CeasefireTermsModal';
 import type { DiplomacyModalProps } from './DiplomacyModal';
 import type { HelpModalProps } from './HelpModal';
 import type { JoinFactionConfirmModalProps } from './JoinFactionConfirmModal';
@@ -96,5 +97,13 @@ export const LazyAutoPaintModal = createLazyModal<AutoPaintModalProps>(
   {
     errorMessage: '自動塗り画面の読み込みに失敗しました。通信状況を確認してください。',
     getCloseHandler: (p) => p.onClose,
+  }
+);
+
+export const LazyCeasefireTermsModal = createLazyModal<CeasefireTermsModalProps>(
+  () => import('./CeasefireTermsModal').then((m) => m.CeasefireTermsModal),
+  {
+    errorMessage: '停戦条件設定画面の読み込みに失敗しました。通信状況を確認してください。',
+    getCloseHandler: (p) => (p.busy ? undefined : p.onClose),
   }
 );

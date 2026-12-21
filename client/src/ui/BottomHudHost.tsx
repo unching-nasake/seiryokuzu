@@ -10,6 +10,7 @@ import { MultiSelectPlan, MultiSelectTool, resolveMultiSelectMaxCells } from '..
 import {
   ActionMode,
   AutoPaintDraft,
+  CeasefireProposalDetail,
   CessionDirection,
   CessionProposalDetail,
   CessionProposalSummary,
@@ -23,7 +24,7 @@ import {
 } from '../shared/protocol';
 import type { TimelapseSeasonControls } from './TimelapseBar';
 import type { TimelapseControls, TimelapseSeekbarEventMarker } from '../shared/timelapse';
-import { AutoPaintEditorBar, CessionEditorBar, CessionPreviewBar, MultiSelectBar, TimelapseBar } from './lazyControls';
+import { AutoPaintEditorBar, CeasefirePreviewBar, CessionEditorBar, CessionPreviewBar, MultiSelectBar, TimelapseBar } from './lazyControls';
 import { HoverInspectorPanel } from './HudSubcomponents';
 import type { MultiSelectProgressState } from './MultiSelectControls';
 import { ToolPanel } from './ToolPanel';
@@ -125,6 +126,7 @@ export interface BottomHudHostProps {
     cessionSelectedSpansRef: RefBox<CessionSpan[]>;
     cessionBusy: boolean;
     cessionPreview: CessionProposalDetail | null;
+    ceasefirePickMode?: import('./CessionControls').CeasefirePickModeProps | null;
     onChangeCessionTargetFaction: (fid: number) => void;
     onChangeCessionTool: (tool: CessionEditTool) => void;
     onSelectAllCessionTerritory: () => void;
@@ -137,6 +139,18 @@ export interface BottomHudHostProps {
     onCancelCession: (proposalId: number, direction?: CessionDirection) => void;
     onResetCessionState: () => void;
     onBackToFactionCessionTab: () => void;
+  };
+  // 停戦条件マップ確認モード
+  ceasefire?: {
+    preview: CeasefireProposalDetail | null;
+    busy: boolean;
+    onFocusRange: () => void;
+    onAccept: () => void;
+    onCounter: () => void;
+    onReject: () => void;
+    onCancel: () => void;
+    onBackToFaction: () => void;
+    onClose: () => void;
   };
   // 複数選択モード
   multiSelect: {
@@ -302,6 +316,7 @@ export function BottomHudHost(props: BottomHudHostProps) {
         spanCount={cession.cessionSelectedSpansRef.current.length}
         maxSpans={MAX_CESSION_SPANS}
         busy={cession.cessionBusy}
+        ceasefirePickMode={cession.ceasefirePickMode}
         subscribeInspect={props.subscribeInspect}
         getActiveInfo={props.getActiveInfo}
         onChangeTargetFaction={cession.onChangeCessionTargetFaction}
@@ -363,6 +378,27 @@ export function BottomHudHost(props: BottomHudHostProps) {
         onCancel={() => cession.onCancelCession(preview.id, preview.direction)}
         onBackToFaction={cession.onBackToFactionCessionTab}
         onClose={cession.onResetCessionState}
+      />
+    );
+  }
+
+  if (props.ceasefire?.preview) {
+    const cf = props.ceasefire;
+    return (
+      <CeasefirePreviewBar
+        detail={cf.preview!}
+        myFactionId={props.user?.faction_id ?? 0}
+        canCeasefire={Boolean(props.user?.permissions.can_ceasefire)}
+        isPhaseLocked={props.season.phase !== 'active'}
+        factionMap={props.factionMap}
+        busy={cf.busy}
+        onFocusRange={cf.onFocusRange}
+        onAccept={cf.onAccept}
+        onCounter={cf.onCounter}
+        onReject={cf.onReject}
+        onCancel={cf.onCancel}
+        onBackToFaction={cf.onBackToFaction}
+        onClose={cf.onClose}
       />
     );
   }

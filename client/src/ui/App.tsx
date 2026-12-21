@@ -54,6 +54,9 @@ import { useCanvasInteraction } from './hooks/useCanvasInteraction';
 import { AppModal, useGameSessionActions } from './hooks/useGameSessionActions';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useMetadataSync } from './hooks/useMetadataSync';
+import { api } from '../shared/api';
+import { executeRespondCeasefire } from './modals/ceasefireActions';
+import { useCeasefireTermsController } from './hooks/useCeasefireTermsController';
 import { useCessionController } from './hooks/useCessionController';
 import { useGameWorkers } from './hooks/useGameWorkers';
 import type { WsAuthIdentity, WsSessionIdentityState } from './hooks/gameWorkers/types';
@@ -924,6 +927,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     cessionEditDirectionRef,
     setCessionTargetFactionId,
     cessionTargetFactionIdRef,
+    ceasefirePickActiveRef,
     requestAdjacentFactionIdSetRef,
     cessionEditTool,
     setCessionEditTool,
@@ -950,12 +954,72 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     resetCessionState,
     exitCessionMode,
     startCessionEdit,
+    startCeasefireCessionPick,
     inspectCessionProposal,
     cancelPendingCessionPreview,
     handleRespondCessionDirect,
     handleCancelCession,
     confirmCessionAction,
   } = cessionController;
+
+  const ceasefireTermsController = useCeasefireTermsController({
+    stateRef,
+    user,
+    diplomacy,
+    factionMapRef,
+    seasonPhase: season.phase,
+    ceasefireProposalTicks: season.game_rules?.ceasefire_proposal_ticks ?? 20,
+    ceasefireGraceTicks: season.game_rules?.ceasefire_grace_ticks ?? 10,
+    unmountedRef,
+    timelapseModeRef,
+    autoPaintEditActiveRef,
+    exitAutoPaintEditMode,
+    exitMultiSelectModeRef,
+    resetCessionState,
+    startCeasefireCessionPick,
+    focusLogAreaSpansRef,
+    focusFactionRef,
+    forceRefreshMetadataRef,
+    setModal,
+    setPinnedFactionId,
+    setSelectedCell,
+    selectedInfoRef,
+    notifyInspectListeners,
+    requestOverlayRedraw: requestOverlayRedrawStable,
+    addToast,
+  });
+  const {
+    ceasefireModalDraft,
+    pickingCessionForDraft,
+    ceasefirePreview,
+    ceasefirePreviewRef,
+    ceasefireTermsBusy,
+    openProposeModal: openCeasefireModal,
+    openCounterModal: openCeasefireCounterModal,
+    updateDraft: updateCeasefireDraft,
+    startPickCessionForDraft: startPickCeasefireCession,
+    closeCeasefireModal,
+    closeCeasefirePreview,
+    resetCeasefireTermsState,
+    inspectCeasefireProposal,
+    inspectScheduledCeasefire,
+    handleFocusCeasefirePreview,
+    submitDraft: submitCeasefireDraft,
+  } = ceasefireTermsController;
+  // 既存のライフサイクルリセット（map_regenerated / season_reset / タイムラプス開始 / ログアウト等）で停戦条件状態も同時に掃除する
+  resetCessionStateRef.current = () => {
+    resetCessionState();
+    resetCeasefireTermsState();
+  };
+  const ceasefirePreviewBusyRef = useRef(false);
+  const ceasefirePreviewMountedRef = useRef(true);
+  useEffect(() => {
+    ceasefirePreviewMountedRef.current = true;
+    return () => {
+      ceasefirePreviewMountedRef.current = false;
+    };
+  }, []);
+  const [ceasefirePreviewActionBusy, setCeasefirePreviewActionBusy] = useState(false);
 
   const canPollCampaignWar = useMemo(() => {
     const fid = user?.faction_id ?? 0;
@@ -1287,6 +1351,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     cessionIsAnnexationRef,
     cessionRectDragRef,
     cessionPreviewRef,
+    ceasefirePreviewRef,
+    closeCeasefirePreview,
     resetCessionStateRef,
     setCessionPreview,
     setCessionConfirm,
@@ -1424,8 +1490,9 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
 
   const enterMultiSelectWithReset = useCallback(() => {
     resetCessionState();
+    resetCeasefireTermsState();
     enterMultiSelectMode();
-  }, [enterMultiSelectMode, resetCessionState]);
+  }, [enterMultiSelectMode, resetCeasefireTermsState, resetCessionState]);
 
   const openAuthModalCallback = useCallback(() => setModal('auth'), []);
   const openFactionModalCallback = useCallback(() => setModal('faction'), []);
@@ -1506,6 +1573,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     cessionEditActiveRef,
     cessionEditDirectionRef,
     cessionTargetFactionIdRef,
+    cessionTargetLockedRef: ceasefirePickActiveRef,
     requestAdjacentFactionIdSetRef,
     cessionEditToolRef,
     cessionSpacePanRef,
@@ -1514,6 +1582,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     cessionCellStrokeRef,
     cessionEditEpochRef,
     cessionPreviewRef,
+    ceasefirePreviewRef,
     readRawCellsSnapshot,
     syncCessionSelectedKeys,
     onAutoSelectRequestSourceFaction: (fid) => {
@@ -1756,6 +1825,10 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     cessionSpacePanRef,
     cessionBusyRef,
     cessionPreviewRef,
+    ceasefirePreviewRef,
+    closeCeasefirePreview,
+    ceasefireModalOpen: ceasefireModalDraft !== null && !pickingCessionForDraft,
+    closeCeasefireModal: () => closeCeasefireModal(true),
     cessionSelectedKeysRef,
     factionSpawnPickActiveRef,
     highlightedLogAreaRef,
@@ -1843,6 +1916,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           cessionEditTool,
           cessionSpacePan,
           cessionPreview,
+          ceasefirePreview,
           multiSelectActive,
           multiSelectTool,
           multiSelectSpacePan,
@@ -1860,6 +1934,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
             timelapseModeRef,
             cessionEditActiveRef,
             cessionPreviewRef,
+            ceasefirePreviewRef,
             rendererRef,
             autoPaintEditActiveRef,
             autoPaintSavingRef,
@@ -2140,6 +2215,109 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         }}
         autoPaint={buildAutoPaintHud(autoPaintEditor, subscribeSummary)}
         cession={buildCessionHud(cessionController, requestOverlayRedraw, clearCessionSelection, focusLogAreaSpans)}
+        ceasefire={{
+          preview: ceasefirePreview,
+          busy: ceasefireTermsBusy || ceasefirePreviewActionBusy,
+          onFocusRange: handleFocusCeasefirePreview,
+          onAccept: () => {
+            if (!user || !ceasefirePreview || ceasefirePreview.id == null || ceasefirePreview.is_scheduled) return;
+            const fromName = factionMap.get(ceasefirePreview.from_faction_id)?.name ?? `勢力 #${ceasefirePreview.from_faction_id}`;
+            if (
+              ceasefirePreview.terms.length > 0 &&
+              !window.confirm(`「${fromName}」からの条件付き停戦提案（${ceasefirePreview.terms.length}件の条件）を承認しますか？\n承認後は取り消せず、発効時点で条件が1つでも不成立なら停戦自体が不成立となります。`)
+            ) {
+              return;
+            }
+            const targetId = ceasefirePreview.id;
+            const targetFrom = ceasefirePreview.from_faction_id;
+            const targetTo = ceasefirePreview.to_faction_id;
+            const targetCreated = ceasefirePreview.created_at ?? '';
+            void executeRespondCeasefire({
+              actor: user,
+              proposalId: targetId,
+              accept: true,
+              incomingProposals: [{ id: targetId, from_faction_id: targetFrom, to_faction_id: targetTo, created_at: targetCreated }],
+              isPhaseLocked: season.phase !== 'active',
+              wsConnected,
+              acceptedMessage: '停戦を承認しました。発効まで交戦は続きます',
+              busyRef: ceasefirePreviewBusyRef,
+              mountedRef: ceasefirePreviewMountedRef,
+              setBusy: setCeasefirePreviewActionBusy,
+              onRefresh: forceRefreshMetadata,
+              onToast: addToast,
+              onCeasefireAcceptStart: beginSelfAcceptCeasefire,
+              onCeasefireAcceptConfirmed: confirmSelfAcceptCeasefire,
+              onCeasefireAcceptCancel: cancelSelfAcceptCeasefire,
+              onCeasefireResponded: (fromFid, accepted) => {
+                handleCeasefireResponded(fromFid, accepted);
+                closeCeasefirePreview();
+              },
+            });
+          },
+          onCounter: () => {
+            if (!ceasefirePreview || ceasefirePreview.id == null || ceasefirePreview.is_scheduled) return;
+            void openCeasefireCounterModal(
+              {
+                id: ceasefirePreview.id,
+                from_faction_id: ceasefirePreview.from_faction_id,
+                to_faction_id: ceasefirePreview.to_faction_id,
+              },
+              'faction'
+            );
+          },
+          onReject: () => {
+            if (!user || !ceasefirePreview || ceasefirePreview.id == null || ceasefirePreview.is_scheduled) return;
+            const targetId = ceasefirePreview.id;
+            const targetFrom = ceasefirePreview.from_faction_id;
+            const targetTo = ceasefirePreview.to_faction_id;
+            const targetCreated = ceasefirePreview.created_at ?? '';
+            void executeRespondCeasefire({
+              actor: user,
+              proposalId: targetId,
+              accept: false,
+              incomingProposals: [{ id: targetId, from_faction_id: targetFrom, to_faction_id: targetTo, created_at: targetCreated }],
+              isPhaseLocked: season.phase !== 'active',
+              wsConnected,
+              acceptedMessage: '停戦提案を却下しました',
+              busyRef: ceasefirePreviewBusyRef,
+              mountedRef: ceasefirePreviewMountedRef,
+              setBusy: setCeasefirePreviewActionBusy,
+              onRefresh: forceRefreshMetadata,
+              onToast: addToast,
+              onCeasefireResponded: (fromFid, accepted) => {
+                handleCeasefireResponded(fromFid, accepted);
+                closeCeasefirePreview();
+              },
+            });
+          },
+          onCancel: () => {
+            if (!user || !ceasefirePreview || ceasefirePreview.id == null || ceasefirePreview.is_scheduled || ceasefirePreviewBusyRef.current) return;
+            const targetId = ceasefirePreview.id;
+            ceasefirePreviewBusyRef.current = true;
+            setCeasefirePreviewActionBusy(true);
+            void api
+              .cancelCeasefire(targetId, user)
+              .then(async () => {
+                addToast('停戦提案を取り下げました', 'info');
+                closeCeasefirePreview();
+                await forceRefreshMetadata();
+              })
+              .catch((err) => {
+                addToast((err as Error).message, 'error');
+                void forceRefreshMetadata().catch(() => {});
+              })
+              .finally(() => {
+                ceasefirePreviewBusyRef.current = false;
+                if (!unmountedRef.current) setCeasefirePreviewActionBusy(false);
+              });
+          },
+          onBackToFaction: () => {
+            closeCeasefirePreview();
+            setFactionInitialTab('war');
+            setModal('faction');
+          },
+          onClose: closeCeasefirePreview,
+        }}
         multiSelect={{
           multiSelectActive,
           multiSelectTool,
@@ -2313,6 +2491,19 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         handleRespondCessionDirect={handleRespondCessionDirect}
         handleCancelCession={handleCancelCession}
         confirmCessionAction={confirmCessionAction}
+        ceasefireModalDraft={ceasefireModalDraft}
+        pickingCessionForDraft={pickingCessionForDraft}
+        ceasefireTermsBusy={ceasefireTermsBusy}
+        onOpenCeasefireModal={openCeasefireModal}
+        onCounterCeasefire={(p, ret) => void openCeasefireCounterModal(p, ret)}
+        onInspectCeasefire={(proposalId, partnerId) =>
+          void inspectCeasefireProposal(proposalId, partnerId)
+        }
+        onInspectScheduledCeasefire={(targetFid) => void inspectScheduledCeasefire(targetFid)}
+        onUpdateCeasefireDraft={updateCeasefireDraft}
+        onPickCeasefireCession={startPickCeasefireCession}
+        onSubmitCeasefireDraft={() => void submitCeasefireDraft()}
+        onCloseCeasefireModal={() => closeCeasefireModal(true)}
         beginSelfAcceptCeasefire={beginSelfAcceptCeasefire}
         cancelSelfAcceptCeasefire={cancelSelfAcceptCeasefire}
         confirmSelfAcceptCeasefire={confirmSelfAcceptCeasefire}

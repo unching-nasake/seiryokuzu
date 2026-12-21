@@ -1,0 +1,384 @@
+import { useMemo, useRef } from 'preact/hooks';
+import {
+  evaluateProtectorateTermEligibility,
+  MAX_CEASEFIRE_RELEASE_TERMS,
+  releasePairKey,
+} from '../../shared/ceasefireTerms';
+import { MAX_CESSION_SPANS } from '../../shared/cession';
+import {
+  CessionDirection,
+  DiplomacyState,
+  FactionSummary,
+  PALETTE_HEX,
+} from '../../shared/protocol';
+import type {
+  CeasefireProtectorateChoice,
+  CeasefireTermsModalDraft,
+} from '../hooks/useCeasefireTermsController';
+import { useModalFocusTrap } from '../useModalFocusTrap';
+
+export interface CeasefireTermsModalProps {
+  draft: CeasefireTermsModalDraft;
+  myFactionId: number;
+  factionMap: ReadonlyMap<number, FactionSummary>;
+  diplomacy: DiplomacyState;
+  ceasefireProposalTicks: number;
+  ceasefireGraceTicks: number;
+  ceasefireDurationTicks: number;
+  busy: boolean;
+  onUpdateDraft: (updater: (prev: CeasefireTermsModalDraft) => CeasefireTermsModalDraft) => void;
+  onPickCession: (direction: CessionDirection) => void;
+  onSubmit: () => void;
+  onClose: () => void;
+}
+
+/** 停戦条件提示・交換条件・逆提案を作成するモーダル */
+export function CeasefireTermsModal({
+  draft,
+  myFactionId,
+  factionMap,
+  diplomacy,
+  ceasefireProposalTicks,
+  ceasefireGraceTicks,
+  ceasefireDurationTicks,
+  busy,
+  onUpdateDraft,
+  onPickCession,
+  onSubmit,
+  onClose,
+}: CeasefireTermsModalProps) {
+  const cardRef = useRef<HTMLDivElement>(null);
+  useModalFocusTrap(cardRef);
+
+  const myFaction = factionMap.get(myFactionId);
+  const targetFaction = factionMap.get(draft.targetFactionId);
+  const myName = myFaction?.name ?? `勢力 #${myFactionId}`;
+  const targetName = targetFaction?.name ?? `勢力 #${draft.targetFactionId}`;
+  const isCounter = draft.counterProposalId != null;
+
+  const releasedPairSet = useMemo(() => new Set(draft.releaseKeys), [draft.releaseKeys]);
+
+  const targetSubjects = useMemo(
+    () =>
+      (diplomacy.protectorates ?? []).filter(
+        (rel) => rel.suzerain_faction_id === draft.targetFactionId
+      ),
+    [diplomacy.protectorates, draft.targetFactionId]
+  );
+  const mySubjects = useMemo(
+    () =>
+      (diplomacy.protectorates ?? []).filter((rel) => rel.suzerain_faction_id === myFactionId),
+    [diplomacy.protectorates, myFactionId]
+  );
+
+  const demandProtCheck = useMemo(
+    () =>
+      evaluateProtectorateTermEligibility({
+        diplomacy,
+        viewerFactionId: myFactionId,
+        suzerainId: myFactionId,
+        protectorateId: draft.targetFactionId,
+        releasedPairs: releasedPairSet,
+        effectiveInTicks: draft.effectiveInTicks,
+      }),
+    [diplomacy, draft.effectiveInTicks, draft.targetFactionId, myFactionId, releasedPairSet]
+  );
+  const offerProtCheck = useMemo(
+    () =>
+      evaluateProtectorateTermEligibility({
+        diplomacy,
+        viewerFactionId: myFactionId,
+        suzerainId: draft.targetFactionId,
+        protectorateId: myFactionId,
+        releasedPairs: releasedPairSet,
+        effectiveInTicks: draft.effectiveInTicks,
+      }),
+    [diplomacy, draft.effectiveInTicks, draft.targetFactionId, myFactionId, releasedPairSet]
+  );
+
+  const totalSpans =
+    (draft.offerCession?.spans.length ?? 0) + (draft.requestCession?.spans.length ?? 0);
+  const termCount =
+    (draft.offerCession ? 1 : 0) +
+    (draft.requestCession ? 1 : 0) +
+    (draft.protectorateChoice !== 'none' ? 1 : 0) +
+    draft.releaseKeys.length;
+  const spansOver = totalSpans > MAX_CESSION_SPANS;
+  const protSelectionInvalid =
+    (draft.protectorateChoice === 'demand_target' && !demandProtCheck.eligible) ||
+    (draft.protectorateChoice === 'offer_self' && !offerProtCheck.eligible);
+  const canSubmit = !busy && !spansOver && !protSelectionInvalid;
+
+  const submitLabel = isCounter
+    ? '逆提案を送信'
+    : termCount === 0
+      ? '無条件で停戦を提案'
+      : '条件付き停戦を提案';
+
+  const toggleReleaseKey = (key: string) => {
+    onUpdateDraft((prev) => {
+      const exists = prev.releaseKeys.includes(key);
+      if (exists) {
+        return { ...prev, releaseKeys: prev.releaseKeys.filter((k) => k !== key) };
+      }
+      if (prev.releaseKeys.length >= MAX_CEASEFIRE_RELEASE_TERMS) {
+        return prev;
+      }
+      return { ...prev, releaseKeys: [...prev.releaseKeys, key] };
+    });
+  };
+
+  const setProtChoice = (choice: CeasefireProtectorateChoice) => {
+    onUpdateDraft((prev) => ({ ...prev, protectorateChoice: choice }));
+  };
+
+  return (
+    <div class="modal-backdrop" onClick={() => !busy && onClose()}>
+      <div
+        ref={cardRef}
+        class="modal-card modal-wide"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ceasefire-terms-modal-title"
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div class="modal-header">
+          <h2 id="ceasefire-terms-modal-title">
+            {isCounter ? '停戦の逆提案（条件変更）' : '停戦の条件提示'}
+          </h2>
+          <button type="button" class="btn btn-sm btn-exit" disabled={busy} onClick={onClose}>
+            閉じる
+          </button>
+        </div>
+
+        <div class="modal-body" style={{ fontSize: '12.5px', lineHeight: 1.6 }}>
+          <div style={{ marginBottom: '10px' }}>
+            相手勢力:{' '}
+            <strong>
+              {targetFaction && (
+                <span
+                  class="color-dot"
+                  style={{ background: PALETTE_HEX[targetFaction.color_id & 0xff] }}
+                />
+              )}
+              {targetName}
+            </strong>
+          </div>
+
+          <div class="ceasefire-terms-notice">
+            承認後も従来どおり猶予期間を経て、提案から{' '}
+            <strong>{ceasefireProposalTicks + ceasefireGraceTicks} Tick 後</strong>
+            （回答期限 {ceasefireProposalTicks} Tick ＋ 猶予 {ceasefireGraceTicks} Tick）に発効します。
+            {ceasefireDurationTicks > 0 && ` 発効後 ${ceasefireDurationTicks} Tick は不可侵です。`}
+            <br />
+            発効時点で条件が<strong>1つでも不成立</strong>の場合、停戦自体が不成立となり交戦を継続します（履行済みの条件はそのまま通過します）。
+          </div>
+
+          <div class="section-title">領土割譲（部分割譲のみ・各方向1件まで）</div>
+          <div class="ceasefire-cession-grid">
+            <div class="ceasefire-cession-box">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
+                <span class="mini-badge badge-cf-demand">要求</span>
+                <strong>相手の領土を割譲させる</strong>
+              </div>
+              <div class="muted-note" style={{ marginBottom: '6px' }}>
+                {draft.requestCession
+                  ? `${targetName} → ${myName}: ${draft.requestCession.cellCount.toLocaleString()}マス` +
+                    (draft.requestCession.coreCount > 0
+                      ? `（うち中核 ${draft.requestCession.coreCount.toLocaleString()}マス・非中核化）`
+                      : '')
+                  : '指定なし'}
+              </div>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={busy}
+                  onClick={() => onPickCession('request')}
+                >
+                  {draft.requestCession ? '範囲を変更' : 'マップで選択'}
+                </button>
+                {draft.requestCession && (
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-danger"
+                    disabled={busy}
+                    onClick={() => onUpdateDraft((prev) => ({ ...prev, requestCession: null }))}
+                  >
+                    クリア
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div class="ceasefire-cession-box">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
+                <span class="mini-badge badge-cf-offer">提供</span>
+                <strong>自勢力の領土を割譲する</strong>
+              </div>
+              <div class="muted-note" style={{ marginBottom: '6px' }}>
+                {draft.offerCession
+                  ? `${myName} → ${targetName}: ${draft.offerCession.cellCount.toLocaleString()}マス` +
+                    (draft.offerCession.coreCount > 0
+                      ? `（うち中核 ${draft.offerCession.coreCount.toLocaleString()}マス・非中核化）`
+                      : '')
+                  : '指定なし'}
+              </div>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={busy}
+                  onClick={() => onPickCession('offer')}
+                >
+                  {draft.offerCession ? '範囲を変更' : 'マップで選択'}
+                </button>
+                {draft.offerCession && (
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-danger"
+                    disabled={busy}
+                    onClick={() => onUpdateDraft((prev) => ({ ...prev, offerCession: null }))}
+                  >
+                    クリア
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+          <div class="muted-note" style={{ marginTop: '4px', color: spansOver ? '#fca5a5' : undefined }}>
+            両方向合計スパン数: {totalSpans.toLocaleString()} / {MAX_CESSION_SPANS.toLocaleString()}
+          </div>
+
+          <div class="section-title">保護国解除（最大 {MAX_CEASEFIRE_RELEASE_TERMS} 件・保護国化判定の前に適用）</div>
+          {targetSubjects.length === 0 && mySubjects.length === 0 ? (
+            <p class="muted-note">当事国が現在宗主国となっている保護国はありません。</p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              {targetSubjects.map((rel) => {
+                const key = releasePairKey(rel.suzerain_faction_id, rel.protectorate_faction_id);
+                const checked = releasedPairSet.has(key);
+                const pName =
+                  factionMap.get(rel.protectorate_faction_id)?.name ??
+                  `勢力 #${rel.protectorate_faction_id}`;
+                const limitHit = !checked && draft.releaseKeys.length >= MAX_CEASEFIRE_RELEASE_TERMS;
+                return (
+                  <label key={key} class="ceasefire-check-row">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={busy || limitHit}
+                      onChange={() => toggleReleaseKey(key)}
+                    />
+                    <span class="mini-badge badge-cf-demand">要求</span>
+                    <span>
+                      {targetName} による「{pName}」の保護を解除する
+                    </span>
+                  </label>
+                );
+              })}
+              {mySubjects.map((rel) => {
+                const key = releasePairKey(rel.suzerain_faction_id, rel.protectorate_faction_id);
+                const checked = releasedPairSet.has(key);
+                const pName =
+                  factionMap.get(rel.protectorate_faction_id)?.name ??
+                  `勢力 #${rel.protectorate_faction_id}`;
+                const limitHit = !checked && draft.releaseKeys.length >= MAX_CEASEFIRE_RELEASE_TERMS;
+                return (
+                  <label key={key} class="ceasefire-check-row">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={busy || limitHit}
+                      onChange={() => toggleReleaseKey(key)}
+                    />
+                    <span class="mini-badge badge-cf-offer">提供</span>
+                    <span>
+                      {myName} による「{pName}」の保護を解除する
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+
+          <div class="section-title">保護国化（いずれか 1 件のみ）</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            <label class="ceasefire-check-row">
+              <input
+                type="radio"
+                name="cf-prot-choice"
+                checked={draft.protectorateChoice === 'none'}
+                disabled={busy}
+                onChange={() => setProtChoice('none')}
+              />
+              <span>指定なし</span>
+            </label>
+            <label class="ceasefire-check-row">
+              <input
+                type="radio"
+                name="cf-prot-choice"
+                checked={draft.protectorateChoice === 'demand_target'}
+                disabled={busy || (!demandProtCheck.eligible && draft.protectorateChoice !== 'demand_target')}
+                onChange={() => setProtChoice('demand_target')}
+              />
+              <span class="mini-badge badge-cf-demand">要求</span>
+              <span>「{targetName}」を自勢力の保護国にする</span>
+            </label>
+            {!demandProtCheck.eligible && demandProtCheck.reason && (
+              <div class="muted-note" style={{ marginLeft: '24px', color: '#fca5a5' }}>
+                ※ {demandProtCheck.reason}
+              </div>
+            )}
+            <label class="ceasefire-check-row">
+              <input
+                type="radio"
+                name="cf-prot-choice"
+                checked={draft.protectorateChoice === 'offer_self'}
+                disabled={busy || (!offerProtCheck.eligible && draft.protectorateChoice !== 'offer_self')}
+                onChange={() => setProtChoice('offer_self')}
+              />
+              <span class="mini-badge badge-cf-offer">提供</span>
+              <span>自勢力が「{targetName}」の保護国になる</span>
+            </label>
+            {!offerProtCheck.eligible && offerProtCheck.reason && (
+              <div class="muted-note" style={{ marginLeft: '24px', color: '#fca5a5' }}>
+                ※ {offerProtCheck.reason}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '8px',
+            flexWrap: 'wrap',
+            marginTop: '14px',
+          }}
+        >
+          <span class="muted-note">
+            選択条件: <strong>{termCount} 件</strong>
+            {isCounter && '（送信すると元提案は削除され却下クールダウンなしで置き換わります）'}
+          </span>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button type="button" class="btn" disabled={busy} onClick={onClose}>
+              キャンセル
+            </button>
+            <button
+              type="button"
+              class="btn btn-primary"
+              disabled={!canSubmit}
+              onClick={onSubmit}
+            >
+              {busy ? '送信中...' : submitLabel}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

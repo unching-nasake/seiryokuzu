@@ -59,6 +59,9 @@ export const CessionEditorBar = createLazyToolbar(
 export const CessionPreviewBar = createLazyToolbar(
   () => cession().then(m => m.CessionPreviewBar), '割譲プレビュー', p => p.onClose
 );
+export const CeasefirePreviewBar = createLazyToolbar(
+  () => import('./CeasefirePreviewBar').then(m => m.CeasefirePreviewBar), '停戦条件プレビュー', p => p.onClose
+);
 export const CessionConfirmModal = createLazyModal(
   () => cession().then(m => m.CessionConfirmModal),
   { errorMessage: '領土割譲の確認を読み込めませんでした。', getCloseHandler: p => p.busy ? undefined : p.onCancel }

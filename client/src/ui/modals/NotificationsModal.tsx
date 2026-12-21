@@ -10,6 +10,7 @@ import { ceasefireTiming, incomingAllianceRequests, incomingProtectorateProposal
 import { Campaigns } from './Campaigns';
 import { AlliancePanel } from './AlliancePanel';
 import { executeRespondCeasefire } from './ceasefireActions';
+import { CeasefireTermsSummary } from './CeasefireTermsSummary';
 import { api, isActorChangedError, isResolvedJoinRequestError } from '../../shared/api';
 import {
   canAcceptCession,
@@ -26,6 +27,7 @@ import {
 } from '../../shared/notifications';
 import type { HighlightedLogTone } from '../TopBannerStack';
 import {
+  CeasefireProposal,
   CessionProposalSummary,
   DiplomacyState,
   FactionSummary,
@@ -52,6 +54,8 @@ export interface NotificationsModalProps {
   onMarkReadByIds?: (ids: ReadonlySet<string>) => void;
   onBusyChange?: (busy: boolean) => void;
   onClearHistory: () => void;
+  onCounterCeasefire?: (proposal: CeasefireProposal) => void;
+  onInspectCeasefire?: (proposalId: number, fallbackPartnerId?: number) => void;
   onCeasefireAcceptStart?: (fromFactionId: number) => number | null;
   onCeasefireAcceptCancel?: (token: number | null) => void;
   onCeasefireAcceptConfirmed?: (
@@ -93,6 +97,8 @@ export function NotificationsModal({
   onMarkReadByIds,
   onBusyChange,
   onClearHistory,
+  onCounterCeasefire,
+  onInspectCeasefire,
   onCeasefireAcceptStart,
   onCeasefireAcceptCancel,
   onCeasefireAcceptConfirmed,
@@ -353,8 +359,17 @@ export function NotificationsModal({
     };
   }, [clearAllBatchTimers, isAutoReadable, syncSeenTimers]);
 
-  const handleRespondCeasefire = (proposalId: number, accept: boolean) =>
-    user && executeRespondCeasefire({
+  const handleRespondCeasefire = (proposalId: number, accept: boolean) => {
+    if (accept) {
+      const target = incomingCeasefires.find((p) => p.id === proposalId);
+      if (target?.terms?.length) {
+        const fromName = fMap.get(target.from_faction_id)?.name ?? `勢力 #${target.from_faction_id}`;
+        if (!window.confirm(`「${fromName}」からの条件付き停戦提案（${target.terms.length}件の条件）を承認しますか？\n承認後は取り消せず、発効時点で条件が1つでも不成立なら停戦自体が不成立となります。`)) {
+          return;
+        }
+      }
+    }
+    return user && executeRespondCeasefire({
       actor: user,
       proposalId,
       accept,
@@ -372,6 +387,7 @@ export function NotificationsModal({
       onCeasefireAcceptCancel,
       onCeasefireResponded,
     });
+  };
 
   const handleJoinRequest = async (reqId: number, accept: boolean) => {
     if (busyRef.current || isPhaseLocked || !user || !myFid) return;
@@ -606,10 +622,13 @@ export function NotificationsModal({
             <div class="notif-list">
               {incomingCeasefires.map((p) => {
                 const from = fMap.get(p.from_faction_id);
+                const hasTerms = Boolean(p.terms && p.terms.length > 0);
                 return (
                   <div key={`cf-${p.id}`} class="notif-card notif-card-ceasefire">
                     <div class="notif-card-main">
-                      <span class="mini-badge badge-ceasefire">停戦提案</span>
+                      <span class="mini-badge badge-ceasefire">
+                        {hasTerms ? '条件付き停戦' : '停戦提案'}
+                      </span>
                       <span>
                         {from && (
                           <span
@@ -619,8 +638,26 @@ export function NotificationsModal({
                         )}
                         <strong>{from?.name ?? `勢力 #${p.from_faction_id}`}</strong> から停戦提案が届いています{ceasefireTiming(p)}
                       </span>
+                      {hasTerms && p.terms && (
+                        <CeasefireTermsSummary
+                          terms={p.terms}
+                          viewerFactionId={myFid}
+                          factionMap={fMap}
+                          compact
+                        />
+                      )}
                     </div>
                     <div class="notif-card-actions">
+                      {hasTerms && onInspectCeasefire && (
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          disabled={busy}
+                          onClick={() => onInspectCeasefire(p.id, p.from_faction_id)}
+                        >
+                          詳細・マップ確認
+                        </button>
+                      )}
                       <button
                         class="btn btn-sm btn-primary"
                         disabled={busy || isPhaseLocked || !user?.permissions.can_ceasefire}
@@ -629,6 +666,17 @@ export function NotificationsModal({
                       >
                         停戦を承認
                       </button>
+                      {onCounterCeasefire && (
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          disabled={busy || isPhaseLocked || !user?.permissions.can_ceasefire}
+                          title={user?.permissions.can_ceasefire ? '' : '停戦権限がありません'}
+                          onClick={() => onCounterCeasefire(p)}
+                        >
+                          条件を変えて逆提案
+                        </button>
+                      )}
                       <button
                         class="btn btn-sm"
                         disabled={busy || isPhaseLocked || !user?.permissions.can_ceasefire}

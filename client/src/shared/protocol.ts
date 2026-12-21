@@ -837,11 +837,109 @@ export interface CeasefireTiming {
   effective_in?: number;
 }
 
+export type CeasefireTermInput =
+  | {
+      kind: 'cession';
+      from_faction_id: number;
+      to_faction_id: number;
+      spans: CessionSpan[];
+    }
+  | {
+      kind: 'protectorate';
+      suzerain_faction_id: number;
+      protectorate_faction_id: number;
+    }
+  | {
+      kind: 'release_protectorate';
+      suzerain_faction_id: number;
+      protectorate_faction_id: number;
+    };
+
+export type CeasefireTermSummary =
+  | {
+      kind: 'cession';
+      from_faction_id: number;
+      to_faction_id: number;
+      cell_count: number;
+      core_count: number;
+      bbox: [number, number, number, number] | null;
+    }
+  | {
+      kind: 'protectorate';
+      suzerain_faction_id: number;
+      protectorate_faction_id: number;
+    }
+  | {
+      kind: 'release_protectorate';
+      suzerain_faction_id: number;
+      protectorate_faction_id: number;
+      protectorate_name?: string;
+    };
+
+export type CeasefireTermDetail =
+  | {
+      kind: 'cession';
+      from_faction_id: number;
+      to_faction_id: number;
+      proposed_cell_count: number;
+      proposed_core_count: number;
+      spans: CessionSpan[];
+      active_spans: CessionSpan[];
+      lost_spans: CessionSpan[];
+      active_cell_count: number;
+      active_core_count: number;
+      lost_cell_count: number;
+      from_total_territory: number;
+      from_total_cores: number;
+      would_lose_all_on_partial: boolean;
+      would_lose_all_cores_on_partial: boolean;
+      not_adjacent_to_target: boolean;
+      bbox: [number, number, number, number] | null;
+      fulfillable: boolean;
+      block_reason: string | null;
+    }
+  | {
+      kind: 'protectorate';
+      suzerain_faction_id: number;
+      protectorate_faction_id: number;
+      fulfillable: boolean;
+      block_reason: string | null;
+    }
+  | {
+      kind: 'release_protectorate';
+      suzerain_faction_id: number;
+      protectorate_faction_id: number;
+      protectorate_name?: string;
+      fulfillable: boolean;
+      block_reason: string | null;
+    };
+
+export interface CeasefireProposalDetail {
+  id: number | null;
+  from_faction_id: number;
+  to_faction_id: number;
+  expires_in: number | null;
+  effective_in: number;
+  created_at: string | null;
+  is_scheduled: boolean;
+  terms: CeasefireTermDetail[];
+  can_accept: boolean;
+  accept_block_reasons: string[];
+}
+
+export interface CeasefireScheduleSummary {
+  sender: number;
+  recipient: number;
+  effective_in: number;
+  terms: CeasefireTermSummary[];
+}
+
 export interface CeasefireProposal extends CeasefireTiming {
   id: number;
   from_faction_id: number;
   to_faction_id: number;
   created_at: string;
+  terms?: CeasefireTermSummary[];
 }
 
 export interface TruceEntry {
@@ -1004,6 +1102,7 @@ export interface DiplomacyState {
   protectorate_rejoin_remaining_ticks?: number;
   wars: WarEntry[];
   ceasefire_proposals: CeasefireProposal[];
+  ceasefire_schedules?: CeasefireScheduleSummary[];
   truces: TruceEntry[];
   cession_proposals?: CessionProposalSummary[];
 }

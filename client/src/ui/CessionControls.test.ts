@@ -139,3 +139,97 @@ it('割譲先・要求先一覧で同盟相手を「同盟」と表示し、戦�
   expect(requestText).toContain('中立国 (中立)');
   expect(requestText).toContain('期限切れ停戦国 (中立)');
 });
+
+it('ceasefirePickMode では対象勢力を固定し全領土併合ボタンを非表示にして停戦条件ボタンを表示する', ({ onTestFinished }) => {
+  const doc = new FakeDocument();
+  const root = doc.body as unknown as Element;
+  vi.stubGlobal('document', doc);
+  onTestFinished(() => {
+    render(null, root);
+    vi.unstubAllGlobals();
+  });
+  const faction = (id: number, name: string): FactionSummary => ({
+    id,
+    name,
+    color_id: id,
+    territory_count: 5,
+    core_count: 1,
+    member_count: 1,
+    leader_user_id: id,
+    leader_name: `L${id}`,
+    protection_remaining_ticks: 0,
+    initial_core_used: 0,
+  });
+  const myFaction = faction(1, '自国');
+  const enemy = faction(3, '敵国');
+  act(() =>
+    render(
+      h(CessionEditorBar, {
+        myFaction,
+        factions: [myFaction, enemy],
+        diplomacy: {
+          wars: [{ faction_a: 1, faction_b: 3, started_at: '2026-01-01T00:00:00Z' }],
+          truces: [],
+          ceasefire_proposals: [],
+          cession_proposals: [
+            {
+              id: 1,
+              from_faction_id: 1,
+              to_faction_id: 3,
+              direction: 'offer',
+              mode: 'partial',
+              cell_count: 1,
+              core_count: 0,
+              bbox: null,
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ],
+        },
+        direction: 'offer',
+        isLeader: true,
+        annexationMembers: null,
+        maxLayers: 5,
+        targetFactionId: 3,
+        tool: 'cell',
+        spacePanning: false,
+        spanCount: 1,
+        maxSpans: 100,
+        ceasefirePickMode: {
+          targetFactionId: 3,
+          maxSpans: 100,
+          onConfirmPick: vi.fn(),
+          onCancelPick: vi.fn(),
+        },
+        summary: {
+          selectedCount: 1,
+          selectedCoreCount: 0,
+          totalTerritory: 5,
+          totalCores: 1,
+          isAnnexation: false,
+          wouldLoseAllCoresOnPartial: false,
+          bbox: null,
+          adjacentFactionIds: [3],
+        },
+        busy: false,
+        onChangeTargetFaction: vi.fn(),
+        onChangeTool: vi.fn(),
+        onSelectAllTerritory: vi.fn(),
+        onClear: vi.fn(),
+        onFocusSelection: vi.fn(),
+        onBackToFaction: vi.fn(),
+        onExit: vi.fn(),
+        onSubmitClick: vi.fn(),
+        onZoomIn: vi.fn(),
+        onZoomOut: vi.fn(),
+        subscribeInspect: () => () => {},
+        getActiveInfo: () => null,
+      }),
+      root
+    )
+  );
+  const text = root.textContent ?? '';
+  expect(text).toContain('敵国（固定）');
+  expect(text).toContain('この範囲を停戦条件に設定');
+  expect(text).not.toContain('全領土を選択');
+  expect(text).not.toContain('既に割譲を提案中');
+});

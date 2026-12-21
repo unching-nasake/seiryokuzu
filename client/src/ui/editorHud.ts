@@ -67,6 +67,14 @@ export function buildCessionHud(
     cessionSelectedSpansRef: editor.cessionSelectedSpansRef,
     cessionBusy: editor.cessionBusy,
     cessionPreview: editor.cessionPreview,
+    ceasefirePickMode: editor.ceasefirePick
+      ? {
+          targetFactionId: editor.ceasefirePick.targetFactionId,
+          maxSpans: editor.ceasefirePick.maxSpans,
+          onConfirmPick: editor.confirmCeasefireCessionPick,
+          onCancelPick: () => editor.exitCessionMode(false),
+        }
+      : null,
     onChangeCessionTargetFaction: (fid) => {
       const prevFid = editor.cessionTargetFactionIdRef.current;
       // 手動で要求先・譲渡先を変更した時点で進行中の矩形・ストローク復元を失効させ、

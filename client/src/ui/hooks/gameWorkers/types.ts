@@ -8,6 +8,7 @@ import {
   ActionMode,
   AutoPaintDraft,
   AutoPaintTargets,
+  CeasefireProposalDetail,
   CessionDirection,
   CessionProposalDetail,
   CessionSpan,
@@ -257,6 +258,8 @@ export interface UseGameWorkersParams {
   cessionIsAnnexationRef: RefBox<boolean>;
   cessionRectDragRef: RefBox<CessionRectDragState | null>;
   cessionPreviewRef: RefBox<CessionProposalDetail | null>;
+  ceasefirePreviewRef?: RefBox<CeasefireProposalDetail | null>;
+  closeCeasefirePreview?: () => void;
   resetCessionStateRef: RefBox<() => void>;
   setCessionPreview: Dispatch<StateUpdater<CessionProposalDetail | null>>;
   setCessionConfirm: Dispatch<StateUpdater<CessionConfirmState>>;

@@ -63,6 +63,10 @@ export interface UseKeyboardShortcutsParams {
   cessionSpacePanRef: RefBox<boolean>;
   cessionBusyRef: RefBox<boolean>;
   cessionPreviewRef: RefBox<CessionProposalDetail | null>;
+  ceasefirePreviewRef?: RefBox<{ id: number | null } | null>;
+  closeCeasefirePreview?: () => void;
+  ceasefireModalOpen?: boolean;
+  closeCeasefireModal?: () => void;
   cessionSelectedKeysRef: RefBox<Set<number>>;
   factionSpawnPickActiveRef: RefBox<boolean>;
   highlightedLogAreaRef: RefBox<unknown | null>;
@@ -170,6 +174,10 @@ export function useKeyboardShortcuts({
   cessionSpacePanRef,
   cessionBusyRef,
   cessionPreviewRef,
+  ceasefirePreviewRef,
+  closeCeasefirePreview,
+  ceasefireModalOpen,
+  closeCeasefireModal,
   cessionSelectedKeysRef,
   factionSpawnPickActiveRef,
   highlightedLogAreaRef,
@@ -296,8 +304,12 @@ export function useKeyboardShortcuts({
           }
         } else if (modal) {
           closeActiveModal();
+        } else if (ceasefireModalOpen && closeCeasefireModal) {
+          closeCeasefireModal();
         } else if (cessionPreviewRef.current) {
           resetCessionState();
+        } else if (ceasefirePreviewRef?.current && closeCeasefirePreview) {
+          closeCeasefirePreview();
         } else if (pendingWar) {
           setPendingWar(null);
         } else if (pendingJoinFactionId !== null) {
@@ -570,14 +582,16 @@ export function useKeyboardShortcuts({
           pendingWar !== null ||
           pendingJoinFactionId !== null ||
           pendingBatchWar !== null ||
-          cessionConfirm !== null;
+          cessionConfirm !== null ||
+          Boolean(ceasefireModalOpen);
 
         const liveAction = resolveLiveKeyAction(e, {
           modal,
           hasConfirmDialog,
           isAutoPaintEdit: autoPaintEditActiveRef.current,
           isCessionEdit: cessionEditActiveRef.current,
-          isCessionPreview: cessionPreviewRef.current !== null,
+          isCessionPreview:
+            cessionPreviewRef.current !== null || Boolean(ceasefirePreviewRef?.current),
           isMultiSelectActive: multiSelectActiveRef.current,
           isMultiSelectRunning: multiSelectRunningRef.current,
           isFactionSpawnPick: factionSpawnPickActiveRef.current,

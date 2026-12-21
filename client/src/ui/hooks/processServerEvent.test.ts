@@ -2710,4 +2710,73 @@ describe('processServerEvent', () => {
     );
     expect(setFactionRefreshSeq).toHaveBeenCalledTimes(1);
   });
+
+  it('ceasefire_proposed の逆提案・条件要約・置換IDによるプレビュー終了と ceasefire_scheduled の has_terms を処理する', () => {
+    const closeCeasefirePreview = vi.fn();
+    const deps = createMockDeps({
+      ceasefirePreviewRef: {
+        current: {
+          id: 50,
+          from_faction_id: 2,
+          to_faction_id: 1,
+          expires_in: 5,
+          effective_in: 15,
+          created_at: '2026',
+          is_scheduled: false,
+          terms: [],
+          can_accept: true,
+          accept_block_reasons: [],
+        },
+      },
+      closeCeasefirePreview,
+    });
+    processServerEvent(
+      {
+        type: 'ceasefire_proposed',
+        id: 51,
+        replaced_proposal_id: 50,
+        from_faction_id: 2,
+        to_faction_id: 1,
+        from_faction_name: '青国',
+        to_faction_name: '自勢力',
+        has_terms: true,
+        is_counter: true,
+        terms_summary: '青国→自勢力 3マス割譲',
+        actor_user_id: 99,
+      },
+      deps
+    );
+    expect(closeCeasefirePreview).toHaveBeenCalledTimes(1);
+    expect(deps.pushNotification).toHaveBeenCalledWith(
+      'ceasefire',
+      '停戦の逆提案',
+      '「青国」から停戦の逆提案が届きました（青国→自勢力 3マス割譲）',
+      'info',
+      expect.objectContaining({ pushTarget: true, actionKind: 'ceasefire_offer', actionTargetId: 2 })
+    );
+
+    closeCeasefirePreview.mockClear();
+    deps.ceasefirePreviewRef!.current!.id = 51;
+    processServerEvent(
+      {
+        type: 'ceasefire_scheduled',
+        from_faction_id: 2,
+        to_faction_id: 1,
+        from_faction_name: '青国',
+        to_faction_name: '自勢力',
+        effective_in: 10,
+        has_terms: true,
+        actor_user_id: 99,
+      },
+      deps
+    );
+    expect(closeCeasefirePreview).toHaveBeenCalledTimes(1);
+    expect(deps.pushNotification).toHaveBeenCalledWith(
+      'ceasefire',
+      '停戦予定',
+      '「青国」と「自勢力」の条件付き停戦が決まりました。発効まであと 10 Tick は交戦が続き、発効時に条件を満たせない場合は不成立となります。',
+      'success',
+      expect.anything()
+    );
+  });
 });

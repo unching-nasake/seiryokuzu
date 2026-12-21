@@ -1,7 +1,7 @@
 import { BoardGLRenderer } from '../../../renderer/glRenderer';
 import { AutoPaintEditTool, AutoPaintRectHandle } from '../../../shared/autoPaint';
 import { cellKey, MultiSelectCell, MultiSelectTool } from '../../../shared/multiPaint';
-import { ActionMode, CessionProposalDetail, UserProfile } from '../../../shared/protocol';
+import { ActionMode, CeasefireProposalDetail, CessionProposalDetail, UserProfile } from '../../../shared/protocol';
 import { playSelectSound } from '../../../shared/sound';
 import { RefBox } from '../useNotificationController';
 
@@ -19,6 +19,7 @@ export interface BoardCanvasClassNameParams {
   cessionEditTool: string;
   cessionSpacePan: boolean;
   cessionPreview: CessionProposalDetail | null;
+  ceasefirePreview?: CeasefireProposalDetail | null;
   multiSelectActive: boolean;
   multiSelectTool: MultiSelectTool;
   multiSelectSpacePan: boolean;
@@ -34,6 +35,7 @@ export function getBoardCanvasClassName(p: BoardCanvasClassNameParams): string {
       !p.autoPaintEditActive &&
       !p.cessionEditActive &&
       !p.cessionPreview &&
+      !p.ceasefirePreview &&
       !p.multiSelectRunning &&
       !(p.multiSelectActive && (p.multiSelectTool === 'pan' || p.multiSelectSpacePan))) ||
       (p.autoPaintEditActive && p.autoPaintEditTool === 'eyedropper' && !p.autoPaintSpacePan));
@@ -68,6 +70,7 @@ export interface BoardContextMenuParams {
   timelapseModeRef: RefBox<boolean>;
   cessionEditActiveRef: RefBox<boolean>;
   cessionPreviewRef: RefBox<CessionProposalDetail | null>;
+  ceasefirePreviewRef?: RefBox<CeasefireProposalDetail | null>;
   rendererRef: RefBox<BoardGLRenderer | null>;
   autoPaintEditActiveRef: RefBox<boolean>;
   autoPaintSavingRef: RefBox<boolean>;
@@ -92,7 +95,12 @@ export function handleBoardContextMenu(
 ): void {
   e.preventDefault();
   if (params.timelapseModeRef.current) return;
-  if (params.cessionEditActiveRef.current || params.cessionPreviewRef.current) return;
+  if (
+    params.cessionEditActiveRef.current ||
+    params.cessionPreviewRef.current ||
+    params.ceasefirePreviewRef?.current
+  )
+    return;
   const renderer = params.rendererRef.current;
   if (!renderer) return;
 

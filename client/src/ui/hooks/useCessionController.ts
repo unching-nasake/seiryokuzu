@@ -1,6 +1,7 @@
 import { useCessionGeometry } from './useCessionGeometry';
 import { Dispatch, StateUpdater, useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api } from '../../shared/api';
+import { spansToCellKeys } from '../../shared/ceasefireTerms';
 import {
   canAcceptCession,
   canManageOutgoingCession,
@@ -54,6 +55,22 @@ export interface CessionCellStrokeState {
   prevTargetFactionId?: number;
   autoSelectedTargetFactionId?: number;
   editEpoch?: number;
+}
+
+export interface CeasefireCessionPickResult {
+  direction: CessionDirection;
+  spans: CessionSpan[];
+  cellCount: number;
+  coreCount: number;
+  bbox: [number, number, number, number] | null;
+}
+
+export interface CeasefireCessionPickContext {
+  targetFactionId: number;
+  direction: CessionDirection;
+  maxSpans: number;
+  onConfirm: (result: CeasefireCessionPickResult) => void;
+  onCancel: () => void;
 }
 
 export type CessionConfirmState =
@@ -296,6 +313,12 @@ export function useCessionController({
   const cessionPreviewRef = useRef<CessionProposalDetail | null>(null);
   cessionPreviewRef.current = cessionPreview;
 
+  const [ceasefirePick, setCeasefirePick] = useState<CeasefireCessionPickContext | null>(null);
+  const ceasefirePickRef = useRef<CeasefireCessionPickContext | null>(null);
+  ceasefirePickRef.current = ceasefirePick;
+  const ceasefirePickActiveRef = useRef<boolean>(false);
+  ceasefirePickActiveRef.current = ceasefirePick !== null;
+
   const [cessionBusy, setCessionBusy] = useState<boolean>(false);
   const cessionBusyRef = useRef<boolean>(false);
   const scratchRawCacheRef = useRef<RawSnapshot | null>(null);
@@ -366,6 +389,9 @@ export function useCessionController({
   const resetCessionState = useCallback(() => {
     cessionFetchGuardRef.current.invalidateAll();
     draftOwner.current = null;
+    ceasefirePickRef.current = null;
+    ceasefirePickActiveRef.current = false;
+    setCeasefirePick(null);
     cessionRectDragRef.current = null;
     cessionCellStrokeRef.current = null;
     cessionSpacePanRef.current = false;
@@ -389,7 +415,12 @@ export function useCessionController({
 
   const exitCessionMode = useCallback(
     (restoreFaction: boolean) => {
+      const pendingPick = ceasefirePickRef.current;
       resetCessionState();
+      if (pendingPick) {
+        pendingPick.onCancel();
+        return;
+      }
       if (restoreFaction) {
         openFactionCessionModal();
       }
@@ -480,6 +511,7 @@ export function useCessionController({
       resetCessionState();
       return;
     }
+    if (ceasefirePickRef.current) return;
     if (!cessionGeoState) return;
     if (cessionEditDirection === 'request') {
       const adjSet = new Set(requestAdjacentFactionIds);
@@ -1202,6 +1234,123 @@ export function useCessionController({
     }
   }, [focusFactionRef, focusLogAreaSpansRef, myFaction]);
 
+  const startCeasefireCessionPick = useCallback(
+    (ctx: CeasefireCessionPickContext, initialSpans: ReadonlyArray<CessionSpan> = []) => {
+      if (timelapseModeRef.current) {
+        addToast(
+          'タイムラプス再生中は割譲範囲を選択できません。再生を終了してから操作してください',
+          'info'
+        );
+        ctx.onCancel();
+        return;
+      }
+      const curUser = stateRef.current.user;
+      if (!curUser || curUser.faction_id <= 0) {
+        addToast('勢力に所属している必要があります', 'error');
+        ctx.onCancel();
+        return;
+      }
+      if (seasonPhase !== 'active') {
+        addToast('開催中のみ割譲条件の範囲を選択できます', 'info');
+        ctx.onCancel();
+        return;
+      }
+      if (!curUser.permissions.is_leader && !curUser.permissions.is_vice_leader) {
+        addToast('停戦条件の割譲範囲選択は勢力主または副主のみ実行できます', 'error');
+        ctx.onCancel();
+        return;
+      }
+      if (multiSelectRunningRef.current) {
+        addToast('一括実行中は割譲範囲を選択できません', 'info');
+        ctx.onCancel();
+        return;
+      }
+      if (ctx.direction === 'request' && (!buffersRef.current || !boardLoaded)) {
+        addToast('盤面更新中のため接続可能勢力を確認できませんでした。再度お試しください', 'info');
+        ctx.onCancel();
+        return;
+      }
+
+      cessionFetchGuardRef.current.invalidateAll();
+      if (autoPaintEditActiveRef.current) {
+        exitAutoPaintEditMode(false);
+      }
+      exitMultiSelectModeRef.current();
+      cessionEditEpochRef.current += 1;
+      cessionRectDragRef.current = null;
+      cessionCellStrokeRef.current = null;
+      cessionSpacePanRef.current = false;
+      setCessionSpacePan(false);
+      cessionPreviewRef.current = null;
+      setCessionPreview(null);
+      setCessionConfirm(null);
+      draftOwner.current = cessionOwner(curUser);
+      ceasefirePickRef.current = ctx;
+      ceasefirePickActiveRef.current = true;
+      setCeasefirePick(ctx);
+      cessionEditDirectionRef.current = ctx.direction;
+      setCessionEditDirection(ctx.direction);
+      cessionTargetFactionIdRef.current = ctx.targetFactionId;
+      setCessionTargetFactionId(ctx.targetFactionId);
+      cessionEditToolRef.current = 'cell';
+      setCessionEditTool('cell');
+      const bw = buffersRef.current?.boardWidth ?? stateRef.current.boardWidth;
+      const bh = buffersRef.current?.boardHeight ?? stateRef.current.boardHeight;
+      const restored =
+        initialSpans.length > 0 ? spansToCellKeys(initialSpans, bw, bh) : new Set<number>();
+      syncCessionSelectedKeys(restored);
+      closeModal();
+      cessionEditActiveRef.current = true;
+      setCessionEditActive(true);
+      requestOverlayRedraw();
+      if (initialSpans.length > 0) {
+        focusLogAreaSpansRef.current(initialSpans);
+      } else {
+        focusFactionRef.current(
+          ctx.direction === 'request' ? ctx.targetFactionId : curUser.faction_id
+        );
+      }
+    },
+    [
+      addToast,
+      autoPaintEditActiveRef,
+      boardLoaded,
+      buffersRef,
+      closeModal,
+      exitAutoPaintEditMode,
+      exitMultiSelectModeRef,
+      focusFactionRef,
+      focusLogAreaSpansRef,
+      multiSelectRunningRef,
+      requestOverlayRedraw,
+      seasonPhase,
+      stateRef,
+      syncCessionSelectedKeys,
+      timelapseModeRef,
+    ]
+  );
+
+  const confirmCeasefireCessionPick = useCallback(() => {
+    const ctx = ceasefirePickRef.current;
+    if (!ctx) return;
+    const owner = draftOwner.current;
+    if (!owner || !sameCessionViewer(owner, stateRef.current.user)) {
+      resetCessionState();
+      ctx.onCancel();
+      return;
+    }
+    const spans = [...cessionSelectedSpansRef.current];
+    const result: CeasefireCessionPickResult = {
+      direction: ctx.direction,
+      spans,
+      cellCount: cessionSummary.selectedCount,
+      coreCount: cessionSummary.selectedCoreCount,
+      bbox: cessionSummary.bbox,
+    };
+    resetCessionState();
+    ctx.onConfirm(result);
+  }, [cessionSummary, resetCessionState, stateRef]);
+
   return {
     cessionEditActive,
     cessionEditActiveRef,
@@ -1210,6 +1359,9 @@ export function useCessionController({
     cessionTargetFactionId,
     setCessionTargetFactionId,
     cessionTargetFactionIdRef,
+    ceasefirePick,
+    ceasefirePickRef,
+    ceasefirePickActiveRef,
     requestAdjacentFactionIds,
     requestAdjacentFactionIdSetRef,
     cessionEditTool,
@@ -1245,6 +1397,8 @@ export function useCessionController({
     resetCessionState,
     exitCessionMode,
     startCessionEdit,
+    startCeasefireCessionPick,
+    confirmCeasefireCessionPick,
     inspectCessionProposal,
     handleRespondCessionDirect,
     handleCancelCession,

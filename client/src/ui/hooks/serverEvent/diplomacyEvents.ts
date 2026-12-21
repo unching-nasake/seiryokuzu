@@ -213,9 +213,21 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
   }
 
   if (e.type === 'ceasefire_scheduled') {
-    const cfMsg = `「${e.from_faction_name}」と「${e.to_faction_name}」の停戦が決まりました。発効まであと ${e.effective_in} Tick は交戦が続きます。`;
+    const hasTerms = Boolean(e.has_terms);
+    const cfMsg = hasTerms
+      ? `「${e.from_faction_name}」と「${e.to_faction_name}」の条件付き停戦が決まりました。発効まであと ${e.effective_in} Tick は交戦が続き、発効時に条件を満たせない場合は不成立となります。`
+      : `「${e.from_faction_name}」と「${e.to_faction_name}」の停戦が決まりました。発効まであと ${e.effective_in} Tick は交戦が続きます。`;
     const fromFid = Number(e.from_faction_id);
     const toFid = Number(e.to_faction_id);
+    const curCfPreview = deps.ceasefirePreviewRef?.current;
+    if (
+      curCfPreview &&
+      !curCfPreview.is_scheduled &&
+      ((curCfPreview.from_faction_id === fromFid && curCfPreview.to_faction_id === toFid) ||
+        (curCfPreview.from_faction_id === toFid && curCfPreview.to_faction_id === fromFid))
+    ) {
+      deps.closeCeasefirePreview?.();
+    }
     const myFid = deps.stateRef.current.user?.faction_id ?? 0;
     const isMyFactionInvolved = myFid > 0 && (myFid === fromFid || myFid === toFid);
     if (isMyFactionInvolved) {
@@ -276,7 +288,17 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
   if (e.type === 'ceasefire_rejected' || e.type === 'ceasefire_cancelled') {
     const curUser = deps.stateRef.current.user;
     const fromFid = Number(e.from_faction_id ?? 0);
-    if (curUser && curUser.faction_id === Number(e.to_faction_id) && fromFid > 0) {
+    const toFid = Number(e.to_faction_id ?? 0);
+    const curCfPreview = deps.ceasefirePreviewRef?.current;
+    if (
+      curCfPreview &&
+      !curCfPreview.is_scheduled &&
+      curCfPreview.from_faction_id === fromFid &&
+      curCfPreview.to_faction_id === toFid
+    ) {
+      deps.closeCeasefirePreview?.();
+    }
+    if (curUser && curUser.faction_id === toFid && fromFid > 0) {
       deps.markActionNotificationsRead('ceasefire_offer', fromFid);
     }
     if (
@@ -304,6 +326,14 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
   }
 
   if (e.type === 'ceasefire_proposed') {
+    const replacedId = Number(e.replaced_proposal_id ?? 0);
+    if (
+      replacedId > 0 &&
+      deps.ceasefirePreviewRef?.current &&
+      deps.ceasefirePreviewRef.current.id === replacedId
+    ) {
+      deps.closeCeasefirePreview?.();
+    }
     const curUser = deps.stateRef.current.user;
     if (
       curUser &&
@@ -314,6 +344,12 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
       const replayCtx = deps.replayContextRef.current;
       const isIncomingToMyFaction = curUser.faction_id === Number(e.to_faction_id);
       const fromFid = Number(e.from_faction_id);
+      const hasTerms = Boolean(e.has_terms);
+      const isCounter = Boolean(e.is_counter);
+      const termsSummary =
+        typeof e.terms_summary === 'string' && e.terms_summary.length > 0
+          ? e.terms_summary
+          : '';
       const arrivedBeforeDiplomacyFetch = Boolean(
         replayCtx &&
           (replayCtx.hasItemSeq
@@ -334,14 +370,35 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
       if (!skipStaleProposal) {
         const canActOnCeasefire =
           isIncomingToMyFaction && Boolean(curUser.permissions.can_ceasefire);
+        const propTitle = isCounter
+          ? '停戦の逆提案'
+          : hasTerms
+            ? '条件付き停戦提案'
+            : '停戦提案';
         const propMsg = isIncomingToMyFaction
-          ? e.from_faction_name
-            ? `「${e.from_faction_name}」から停戦提案が届きました`
-            : '自勢力へ停戦提案が届きました'
-          : e.to_faction_name
-            ? `「${e.to_faction_name}」へ停戦提案が送信されました`
-            : '停戦提案が送信されました';
-        deps.pushNotification('ceasefire', '停戦提案', propMsg, 'info', {
+          ? isCounter
+            ? hasTerms
+              ? `「${e.from_faction_name}」から停戦の逆提案が届きました${termsSummary ? `（${termsSummary}）` : ''}`
+              : `「${e.from_faction_name}」から無条件停戦の逆提案が届きました`
+            : hasTerms
+              ? e.from_faction_name
+                ? `「${e.from_faction_name}」から条件付き停戦提案が届きました${termsSummary ? `（${termsSummary}）` : ''}`
+                : '自勢力へ条件付き停戦提案が届きました'
+              : e.from_faction_name
+                ? `「${e.from_faction_name}」から停戦提案が届きました`
+                : '自勢力へ停戦提案が届きました'
+          : isCounter
+            ? e.to_faction_name
+              ? `「${e.to_faction_name}」へ停戦の逆提案が送信されました`
+              : '停戦の逆提案が送信されました'
+            : hasTerms
+              ? e.to_faction_name
+                ? `「${e.to_faction_name}」へ条件付き停戦提案が送信されました`
+                : '条件付き停戦提案が送信されました'
+              : e.to_faction_name
+                ? `「${e.to_faction_name}」へ停戦提案が送信されました`
+                : '停戦提案が送信されました';
+        deps.pushNotification('ceasefire', propTitle, propMsg, 'info', {
           pushTarget: isIncomingToMyFaction,
           ...(replayCtx ? { seqOverride: replayCtx.seqOverride } : {}),
           ...(canActOnCeasefire
