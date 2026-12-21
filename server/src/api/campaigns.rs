@@ -193,7 +193,7 @@ async fn change(
                     .bind(offer_id).bind(war).bind(other).bind(fid).fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(stale)?;
                 if accept {
                     sqlx::query("DELETE FROM war_offers WHERE war_id=?").bind(war).execute(&mut *tx).await.map_err(db)?;
-                    sqlx::query("INSERT INTO ceasefire_schedules VALUES(?,?,?,?,?)")
+                    sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick) VALUES(?,?,?,?,?)")
                         .bind(season).bind(war).bind(other).bind(fid).bind(effective).execute(&mut *tx).await.map_err(db)?;
                     "一括停戦を承認しました。発効まで交戦は続きます"
                 } else {
@@ -493,7 +493,7 @@ mod tests {
         // 発効予約をセット（tick=10 で発効）
         sqlx::query("UPDATE membership_clock SET ticks=10 WHERE id=1")
             .execute(&mut *db).await.unwrap();
-        sqlx::query("INSERT INTO ceasefire_schedules VALUES(1,?,1,2,10)")
+        sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick) VALUES(1,?,1,2,10)")
             .bind(war).execute(&mut *db).await.unwrap();
         drop(db);
 
@@ -576,7 +576,7 @@ mod tests {
             .execute(&mut *db).await.unwrap();
         sqlx::query("UPDATE membership_clock SET ticks=10 WHERE id=1")
             .execute(&mut *db).await.unwrap();
-        sqlx::query("INSERT INTO ceasefire_schedules VALUES(1,?,3,4,10)")
+        sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick) VALUES(1,?,3,4,10)")
             .bind(war).execute(&mut *db).await.unwrap();
         drop(db);
 

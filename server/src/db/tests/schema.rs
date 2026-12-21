@@ -181,7 +181,7 @@ async fn scheduled_joint_peace_only_affects_remaining_participants() {
         }
         let war = wars::declare(&mut db, 1, 1, 3, "2026").await.unwrap();
         assert!(wars::join_invited(&mut db, 1, war, 2, "2026").await.unwrap());
-        sqlx::query("INSERT INTO ceasefire_schedules VALUES(1,?,1,3,5)")
+        sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick) VALUES(1,?,1,3,5)")
             .bind(war).execute(&mut *db).await.unwrap();
         sqlx::query("DELETE FROM alliance_members WHERE faction_id=1 OR ?")
             .bind(disband).execute(&mut *db).await.unwrap();

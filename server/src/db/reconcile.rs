@@ -361,6 +361,24 @@ pub async fn reconcile_board_and_db_on_startup(
     .await
     .map_err(|e| format!("起動時孤立停戦提案削除失敗: {}", e))?
     .rows_affected();
+    let orphan_schedules = sqlx::query(
+        r#"
+        DELETE FROM ceasefire_schedules
+        WHERE season_id = ?
+          AND war_id = 0
+          AND (
+              sender NOT IN (SELECT id FROM factions WHERE season_id = ?)
+              OR recipient NOT IN (SELECT id FROM factions WHERE season_id = ?)
+          )
+        "#,
+    )
+    .bind(season_id)
+    .bind(season_id)
+    .bind(season_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("起動時孤立停戦予定削除失敗: {}", e))?
+    .rows_affected();
     let orphan_truces = sqlx::query(
         r#"
         DELETE FROM diplomacy_truces
@@ -395,11 +413,12 @@ pub async fn reconcile_board_and_db_on_startup(
     .await
     .map_err(|e| format!("起動時孤立割譲提案削除失敗: {}", e))?
     .rows_affected();
-    if orphan_wars > 0 || orphan_proposals > 0 || orphan_truces > 0 || orphan_cessions > 0 {
+    if orphan_wars > 0 || orphan_proposals > 0 || orphan_schedules > 0 || orphan_truces > 0 || orphan_cessions > 0 {
         tracing::warn!(
-            "起動時整合性リカバリ: 孤立した外交レコードを削除しました (wars={}, proposals={}, truces={}, cessions={})",
+            "起動時整合性リカバリ: 孤立した外交レコードを削除しました (wars={}, proposals={}, schedules={}, truces={}, cessions={})",
             orphan_wars,
             orphan_proposals,
+            orphan_schedules,
             orphan_truces,
             orphan_cessions
         );

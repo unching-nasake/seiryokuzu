@@ -22,7 +22,11 @@ function collectText(node: ComponentChildren): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node);
   if (Array.isArray(node)) return node.map(collectText).join('');
   if (typeof node === 'object' && 'props' in node) {
-    return collectText((node as VNode<{ children?: ComponentChildren }>).props.children);
+    const vnode = node as VNode<{ children?: ComponentChildren }>;
+    if (typeof vnode.type === 'function' && vnode.type.name === 'CeasefireTermsSummary') {
+      return collectText((vnode.type as (p: unknown) => ComponentChildren)(vnode.props));
+    }
+    return collectText(vnode.props.children);
   }
   return '';
 }
@@ -132,11 +136,57 @@ describe('FactionWarTab', () => {
     vi.mocked(api.respondCeasefire).mockRejectedValueOnce(new ApiError(409, '本人変更', 'actor_changed'));
     const button = findButtons(FactionWarTab(props)).find(b => collectText(b.props.children) === '停戦を承認');
     await button?.props.onClick?.();
-    expect(api.respondCeasefire).toHaveBeenCalledWith(9, true, props.actor);
+    expect(api.respondCeasefire).toHaveBeenCalledWith(9, true, props.actor, undefined);
     expect(props.onCeasefireResponded).not.toHaveBeenCalled();
     expect(props.onCeasefireAcceptCancel).toHaveBeenCalledWith(1);
     expect(props.onRefresh).toHaveBeenCalledOnce();
     expect(props.busyRef.current).toBe(false);
+  });
+
+  it('条件付き停戦の承認時に版情報が欠落していればAPIを呼ばず再確認を促す', async () => {
+    vi.stubGlobal('window', { confirm: vi.fn(() => true) });
+    try {
+      const props = createProps({
+        incomingProposals: [{
+          id: 12, from_faction_id: 2, to_faction_id: 1, expires_in: 2, effective_in: 4,
+          created_at: '2026-12-07T01:00:00Z',
+          terms: [{ kind: 'protectorate', suzerain_faction_id: 2, protectorate_faction_id: 1 }],
+        }],
+      });
+      const button = findButtons(FactionWarTab(props)).find(b => collectText(b.props.children) === '停戦を承認');
+      await button?.props.onClick?.();
+      expect(api.respondCeasefire).not.toHaveBeenCalled();
+      expect(props.onToast).toHaveBeenCalledWith(
+        expect.stringContaining('版情報を確認できませんでした'),
+        'error'
+      );
+      expect(props.onRefresh).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('条件付き停戦の承認時に確認済みIDと版情報を渡す', async () => {
+    vi.stubGlobal('window', { confirm: vi.fn(() => true) });
+    try {
+      vi.mocked(api.respondCeasefire).mockResolvedValueOnce({ ok: true, accepted: true });
+      const props = createProps({
+        incomingProposals: [{
+          id: 12, from_faction_id: 2, to_faction_id: 1, expires_in: 2, effective_in: 4,
+          created_at: '2026-12-07T01:00:00Z',
+          terms: [{ kind: 'protectorate', suzerain_faction_id: 2, protectorate_faction_id: 1 }],
+          terms_version: 'v1:deadbeefcafebabe',
+        }],
+      });
+      const button = findButtons(FactionWarTab(props)).find(b => collectText(b.props.children) === '停戦を承認');
+      await button?.props.onClick?.();
+      expect(api.respondCeasefire).toHaveBeenCalledWith(12, true, props.actor, {
+        proposalId: 12,
+        termsVersion: 'v1:deadbeefcafebabe',
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('未提案の戦争中勢力には「停戦を提案」ボタンが表示される', () => {
@@ -206,5 +256,67 @@ describe('FactionWarTab', () => {
     expect(props.onRefresh).toHaveBeenCalledTimes(1);
     expect(props.busyRef.current).toBe(false);
     expect(props.setBusy).toHaveBeenLastCalledWith(false);
+  });
+
+  it('onOpenCeasefireModal 指定時は提案ボタンから条件設定モーダルを起動し、条件付き受信提案で詳細確認・逆提案が表示される', () => {
+    const onOpenCeasefireModal = vi.fn();
+    const onCounterCeasefire = vi.fn();
+    const onInspectCeasefire = vi.fn();
+    const onInspectScheduledCeasefire = vi.fn();
+    const incoming = {
+      id: 12,
+      from_faction_id: 2,
+      to_faction_id: 1,
+      expires_in: 8,
+      effective_in: 18,
+      created_at: '2026-12-07T01:00:00Z',
+      terms: [
+        {
+          kind: 'cession' as const,
+          from_faction_id: 1,
+          to_faction_id: 2,
+          cell_count: 3,
+          core_count: 1,
+          bbox: [1, 1, 3, 1] as [number, number, number, number],
+        },
+      ],
+    };
+    const props = createProps({
+      incomingProposals: [incoming],
+      onOpenCeasefireModal,
+      onCounterCeasefire,
+      onInspectCeasefire,
+      onInspectScheduledCeasefire,
+    });
+    const tree = FactionWarTab(props);
+    const text = collectText(tree);
+    expect(text).toContain('条件付き');
+    expect(text).toContain('3マス割譲');
+    const btns = findButtons(tree);
+    btns.find((b) => collectText(b.props.children) === '停戦を提案')?.props.onClick?.();
+    expect(onOpenCeasefireModal).toHaveBeenCalledWith(2);
+    btns.find((b) => collectText(b.props.children) === '詳細・マップ確認')?.props.onClick?.();
+    expect(onInspectCeasefire).toHaveBeenCalledWith(12, 2);
+    btns.find((b) => collectText(b.props.children) === '条件を変えて逆提案')?.props.onClick?.();
+    expect(onCounterCeasefire).toHaveBeenCalledWith(incoming);
+
+    const schedProps = createProps({
+      ceasefireSchedules: [
+        {
+          sender: 1,
+          recipient: 2,
+          effective_in: 7,
+          terms: [{ kind: 'protectorate', suzerain_faction_id: 1, protectorate_faction_id: 2 }],
+        },
+      ],
+      onInspectScheduledCeasefire,
+    });
+    schedProps.myWars[0].effective_in = 7;
+    const schedTree = FactionWarTab(schedProps);
+    expect(collectText(schedTree)).toContain('赤国 が 青国 を保護国化');
+    findButtons(schedTree)
+      .find((b) => collectText(b.props.children) === '条件を確認')
+      ?.props.onClick?.();
+    expect(onInspectScheduledCeasefire).toHaveBeenCalledWith(2);
   });
 });

@@ -276,6 +276,14 @@ async fn migrate_pending_ceasefires_from_v3() {
             sqlx::query(&sql).execute(&pool).await.unwrap();
         }
     }
+    sqlx::query("ALTER TABLE ceasefire_proposals DROP COLUMN terms_json")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE ceasefire_schedules DROP COLUMN terms_json")
+        .execute(&pool)
+        .await
+        .unwrap();
     for sql in [
         "PRAGMA user_version=3",
         "UPDATE membership_clock SET ticks=123",
@@ -1431,7 +1439,6 @@ async fn migrate_v23_adds_protectorate_tables_triggers_and_war_member_column() {
         .await
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 24);
 
     // 保護国関係・提案・クールダウンを作成し、勢力削除トリガーで自動削除されることを確認
     sqlx::query(
@@ -1473,6 +1480,58 @@ async fn migrate_v23_adds_protectorate_tables_triggers_and_war_member_column() {
     let err = create_schema(&pool).await.unwrap_err().to_string();
     assert!(
         err.contains("table:protectorates"),
+        "unexpected err: {err}"
+    );
+}
+
+#[tokio::test]
+async fn migrate_v24_adds_ceasefire_terms_json_columns() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "ALTER TABLE ceasefire_proposals DROP COLUMN terms_json",
+        "ALTER TABLE ceasefire_schedules DROP COLUMN terms_json",
+        "PRAGMA user_version = 24",
+        "INSERT INTO ceasefire_proposals (season_id, from_faction_id, to_faction_id, proposed_by, created_at, expires_tick, effective_tick)
+         VALUES (1, 1, 2, 1, '2026-01-01T00:00:00Z', 20, 30)",
+        "INSERT INTO ceasefire_schedules (season_id, war_id, sender, recipient, effective_tick)
+         VALUES (1, 0, 1, 2, 30)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(version, 25);
+
+    let prop_terms: String = sqlx::query_scalar(
+        "SELECT terms_json FROM ceasefire_proposals WHERE season_id = 1 AND from_faction_id = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let sched_terms: String = sqlx::query_scalar(
+        "SELECT terms_json FROM ceasefire_schedules WHERE season_id = 1 AND war_id = 0",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(prop_terms, "[]");
+    assert_eq!(sched_terms, "[]");
+
+    // v25 必須カラムが欠落していれば検証エラーになること
+    sqlx::query("ALTER TABLE ceasefire_proposals DROP COLUMN terms_json")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let err = create_schema(&pool).await.unwrap_err().to_string();
+    assert!(
+        err.contains("ceasefire_proposals.terms_json"),
         "unexpected err: {err}"
     );
 }

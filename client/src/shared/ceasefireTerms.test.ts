@@ -1,0 +1,186 @@
+import { describe, expect, it } from 'vitest';
+import {
+  classifyCeasefireTerm,
+  collectAllCeasefireDetailSpans,
+  evaluateProtectorateTermEligibility,
+  extractCeasefireDetailCessions,
+  formatCeasefireTermText,
+  releasePairKey,
+  spansToCellKeys,
+} from './ceasefireTerms';
+import type { CeasefireProposalDetail, FactionSummary } from './protocol';
+
+const factionMap = new Map<number, Pick<FactionSummary, 'id' | 'name'>>([
+  [1, { id: 1, name: '赤国' }],
+  [2, { id: 2, name: '青国' }],
+  [3, { id: 3, name: '緑国' }],
+  [4, { id: 4, name: '黄国' }],
+]);
+
+describe('ceasefireTerms helpers', () => {
+  it('閲覧勢力視点で要求・提供を正しく分類する', () => {
+    expect(
+      classifyCeasefireTerm(
+        { kind: 'cession', from_faction_id: 2, to_faction_id: 1, cell_count: 5, core_count: 0, bbox: null },
+        1
+      )
+    ).toBe('demand');
+    expect(
+      classifyCeasefireTerm(
+        { kind: 'cession', from_faction_id: 1, to_faction_id: 2, cell_count: 5, core_count: 0, bbox: null },
+        1
+      )
+    ).toBe('offer');
+    expect(
+      classifyCeasefireTerm({ kind: 'protectorate', suzerain_faction_id: 1, protectorate_faction_id: 2 }, 1)
+    ).toBe('demand');
+    expect(
+      classifyCeasefireTerm({ kind: 'protectorate', suzerain_faction_id: 2, protectorate_faction_id: 1 }, 1)
+    ).toBe('offer');
+    expect(
+      classifyCeasefireTerm({ kind: 'release_protectorate', suzerain_faction_id: 2, protectorate_faction_id: 3 }, 1)
+    ).toBe('demand');
+    expect(
+      classifyCeasefireTerm({ kind: 'release_protectorate', suzerain_faction_id: 1, protectorate_faction_id: 3 }, 1)
+    ).toBe('offer');
+  });
+
+  it('停戦条件の日本語テキスト整形が割譲・中核・失効・保護国化・保護解除に対応する', () => {
+    expect(
+      formatCeasefireTermText(
+        { kind: 'cession', from_faction_id: 2, to_faction_id: 1, cell_count: 10, core_count: 2, bbox: null },
+        factionMap
+      )
+    ).toBe('青国 → 赤国 へ 10マス割譲（うち中核 2マス・非中核化）');
+    expect(
+      formatCeasefireTermText(
+        { kind: 'protectorate', suzerain_faction_id: 1, protectorate_faction_id: 2 },
+        factionMap
+      )
+    ).toBe('赤国 が 青国 を保護国化');
+    expect(
+      formatCeasefireTermText(
+        { kind: 'release_protectorate', suzerain_faction_id: 2, protectorate_faction_id: 3 },
+        factionMap
+      )
+    ).toBe('青国 による 緑国 の保護国解除');
+  });
+
+  it('保護国化の事前判定は多段保護・解除予定除外・同盟加盟・上限・クールダウン・同盟交戦を正しく扱う', () => {
+    const baseDiplomacy = {
+      wars: [{ faction_a: 1, faction_b: 2, started_at: '2026' }],
+      alliances: [] as Array<{ id: number; name: string; color_id: number; members: number[] }>,
+      protectorates: [
+        { id: 1, suzerain_faction_id: 2, protectorate_faction_id: 3, created_at: '2026' },
+      ],
+      protectorate_max_subjects: 2,
+      protectorate_rejoin_remaining_ticks: 0,
+    };
+
+    // 解除予定なしでは多段保護になり不可
+    expect(
+      evaluateProtectorateTermEligibility({
+        diplomacy: baseDiplomacy,
+        viewerFactionId: 1,
+        suzerainId: 1,
+        protectorateId: 2,
+        releasedPairs: new Set(),
+      }).eligible
+    ).toBe(false);
+
+    // 同一条約内で (2, 3) を解除予定なら可
+    expect(
+      evaluateProtectorateTermEligibility({
+        diplomacy: baseDiplomacy,
+        viewerFactionId: 1,
+        suzerainId: 1,
+        protectorateId: 2,
+        releasedPairs: new Set([releasePairKey(2, 3)]),
+      }).eligible
+    ).toBe(true);
+
+    // 同盟加盟中の保護国化は不可
+    expect(
+      evaluateProtectorateTermEligibility({
+        diplomacy: {
+          ...baseDiplomacy,
+          protectorates: [],
+          alliances: [{ id: 10, name: 'A', color_id: 1, members: [2, 4] }],
+        },
+        viewerFactionId: 1,
+        suzerainId: 1,
+        protectorateId: 2,
+        releasedPairs: new Set(),
+      }).eligible
+    ).toBe(false);
+
+    // クールダウンは発効 Tick 時点で満了していれば可
+    expect(
+      evaluateProtectorateTermEligibility({
+        diplomacy: { ...baseDiplomacy, protectorates: [], protectorate_rejoin_remaining_ticks: 10 },
+        viewerFactionId: 1,
+        suzerainId: 1,
+        protectorateId: 2,
+        releasedPairs: new Set(),
+        effectiveInTicks: 10,
+      }).eligible
+    ).toBe(true);
+    expect(
+      evaluateProtectorateTermEligibility({
+        diplomacy: { ...baseDiplomacy, protectorates: [], protectorate_rejoin_remaining_ticks: 11 },
+        viewerFactionId: 1,
+        suzerainId: 1,
+        protectorateId: 2,
+        releasedPairs: new Set(),
+        effectiveInTicks: 10,
+      }).eligible
+    ).toBe(false);
+  });
+
+  it('スパン展開と停戦詳細からの割譲スパン抽出が正しく動く', () => {
+    expect(Array.from(spansToCellKeys([[2, 3, 5]], 10, 10))).toEqual([23, 24, 25]);
+    const detail: CeasefireProposalDetail = {
+      id: 1,
+      from_faction_id: 1,
+      to_faction_id: 2,
+      expires_in: 5,
+      effective_in: 15,
+      created_at: '2026',
+      is_scheduled: false,
+      can_accept: true,
+      accept_block_reasons: [],
+      terms: [
+        {
+          kind: 'cession',
+          from_faction_id: 1,
+          to_faction_id: 2,
+          proposed_cell_count: 2,
+          proposed_core_count: 0,
+          spans: [[1, 1, 2]],
+          active_spans: [[1, 1, 2]],
+          lost_spans: [],
+          active_cell_count: 2,
+          active_core_count: 0,
+          lost_cell_count: 0,
+          from_total_territory: 5,
+          from_total_cores: 1,
+          would_lose_all_on_partial: false,
+          would_lose_all_cores_on_partial: false,
+          not_adjacent_to_target: false,
+          bbox: [1, 1, 2, 1],
+          fulfillable: true,
+          block_reason: null,
+        },
+        {
+          kind: 'protectorate',
+          suzerain_faction_id: 1,
+          protectorate_faction_id: 2,
+          fulfillable: true,
+          block_reason: null,
+        },
+      ],
+    };
+    expect(extractCeasefireDetailCessions(detail)).toHaveLength(1);
+    expect(collectAllCeasefireDetailSpans(detail)).toEqual([[1, 1, 2]]);
+  });
+});

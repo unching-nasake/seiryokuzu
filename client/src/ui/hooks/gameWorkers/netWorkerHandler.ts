@@ -170,6 +170,8 @@ export function createServerEventDispatcher(deps: NetWorkerHandlerDeps) {
       recentSelfAcceptedCeasefireRef: params.recentSelfAcceptedCeasefireRef,
       onNotificationsRead: params.onNotificationsRead,
       cessionPreviewRef: params.cessionPreviewRef,
+      ceasefirePreviewRef: params.ceasefirePreviewRef,
+      closeCeasefirePreview: params.closeCeasefirePreview,
       knownPhaseRef: params.knownPhaseRef,
       knownSeasonIdRef: params.knownSeasonIdRef,
       knownEndgameBoostRef: params.knownEndgameBoostRef,
@@ -462,6 +464,7 @@ function finalizeDirtyRectUpdate(
     needsLayerRedraw() ||
     params.cessionEditActiveRef.current ||
     Boolean(params.cessionPreviewRef.current) ||
+    Boolean(params.ceasefirePreviewRef?.current) ||
     (isCaptureRectDragging && msg.hasFactionChange !== false)
   ) {
     params.labelDirtyRef.current = true;

@@ -25,6 +25,7 @@ export interface CessionPointerDeps {
   cessionEditActiveRef: RefBox<boolean>;
   cessionEditDirectionRef: RefBox<CessionDirection>;
   cessionTargetFactionIdRef: RefBox<number>;
+  cessionTargetLockedRef?: RefBox<boolean>;
   requestAdjacentFactionIdSetRef: RefBox<ReadonlySet<number>>;
   cessionEditToolRef: RefBox<CessionEditTool>;
   cessionSpacePanRef: RefBox<boolean>;
@@ -95,6 +96,9 @@ function tryAutoSelectRequestSourceFaction(
   myFid: number,
   ownerFid: number
 ): number {
+  if (deps.cessionTargetLockedRef?.current) {
+    return ownerFid;
+  }
   if (
     isRequest &&
     deps.cessionSelectedKeysRef.current.size === 0 &&
@@ -422,6 +426,7 @@ export function handleCessionPointerUp(deps: CessionPointerDeps, e: PointerEvent
       const bx = Math.max(0, Math.min(bw - 1, rawPos.x));
       const by = Math.max(0, Math.min(bh - 1, rawPos.y));
       const canAutoSelect =
+        !deps.cessionTargetLockedRef?.current &&
         isRequest &&
         cessionRectDrag.mode === 'add' &&
         deps.cessionSelectedKeysRef.current.size === 0;

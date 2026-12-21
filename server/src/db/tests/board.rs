@@ -315,7 +315,7 @@ async fn reset_season_entities_in_tx_resets_autoincrement_to_prevent_u16_exhaust
         "INSERT INTO war_wait VALUES(1,1,2)",
         "INSERT INTO war_members(war_id,fid,name,attacking,joined) VALUES(1,1,'old',1,1)",
         "INSERT INTO war_offers(war_id,sender,recipient) VALUES(1,1,2)",
-        "INSERT INTO ceasefire_schedules VALUES(1,1,1,2,30)",
+        "INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick) VALUES(1,1,1,2,30)",
         "INSERT INTO ceasefire_cooldowns VALUES(1,0,1,2,20)",
     ] {
         sqlx::query(sql).execute(&mut *tx).await.unwrap();

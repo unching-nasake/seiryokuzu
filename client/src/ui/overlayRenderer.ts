@@ -217,11 +217,21 @@ export interface MultiSelectRectDragPreview {
   curY: number;
 }
 
+export interface CessionOverlayRegion {
+  activeSpans: ReadonlyArray<CessionSpan>;
+  lostSpans?: ReadonlyArray<CessionSpan>;
+  targetColorId: number | null;
+  isAnnexation?: boolean;
+  accentColor?: string;
+}
+
 export interface CessionOverlayState {
   activeSpans: ReadonlyArray<CessionSpan>;
   lostSpans?: ReadonlyArray<CessionSpan>;
   targetColorId: number | null;
   isAnnexation: boolean;
+  accentColor?: string;
+  secondaryRegion?: CessionOverlayRegion | null;
   rectDrag?: {
     active: boolean;
     mode: 'add' | 'remove';
@@ -1216,29 +1226,25 @@ function drawHatchedSpansRegion(
   }
 }
 
-/** 割譲編集・提案確認用のグラフィカルオーバーレイ（受取勢力色斜線ハッチング＋発光輪郭線＋中核非中核化マーカー）を描画する */
-function drawCessionOverlay(
+/** 割譲1方向分（失効斜線・有効領域・中核非中核化マーカー）を描画する */
+function drawCessionOverlayRegion(
   ctx: CanvasRenderingContext2D,
   cam: CameraState,
   cssW: number,
   cssH: number,
   boardWidth: number,
-  overlay: CessionOverlayState,
+  region: CessionOverlayRegion,
   buffers: SharedBoardBuffers | null,
-  now: number,
-  reducedMotion: boolean,
-  boardHeight = boardWidth
+  pulse: number,
+  boardHeight: number
 ): void {
-  const pulse = reducedMotion ? 0.65 : 0.5 + 0.5 * Math.sin(now * 0.0055);
   const targetHex =
-    overlay.targetColorId !== null
-      ? (PALETTE_HEX[overlay.targetColorId & 0xff] ?? '#38bdf8')
+    region.targetColorId !== null
+      ? (PALETTE_HEX[region.targetColorId & 0xff] ?? '#38bdf8')
       : '#38bdf8';
 
-  ctx.save();
-
   // 1. 失効済み領土（提案後に失われたマス）をグレー斜線で表示
-  if (overlay.lostSpans && overlay.lostSpans.length > 0) {
+  if (region.lostSpans && region.lostSpans.length > 0) {
     const lostPattern = getDiagonalHatchPattern(
       ctx,
       'rgba(148, 163, 184, 0.55)',
@@ -1247,7 +1253,7 @@ function drawCessionOverlay(
     ctx.fillStyle = lostPattern ?? 'rgba(71, 85, 105, 0.45)';
     const drawH = Math.max(cam.zoom, 3);
     const minOff = (drawH - cam.zoom) * 0.5;
-    for (const [y, rawX1, rawX2] of overlay.lostSpans) {
+    for (const [y, rawX1, rawX2] of region.lostSpans) {
       const x1 = Math.min(rawX1, rawX2);
       const x2 = Math.max(rawX1, rawX2);
       const sx = (x1 - cam.cx) * cam.zoom + cssW * 0.5 - minOff;
@@ -1259,13 +1265,17 @@ function drawCessionOverlay(
   }
 
   // 2. 有効割譲対象領域（受取勢力色の半透明塗り＋斜線ハッチング＋外周輪郭線）
-  if (overlay.activeSpans.length > 0) {
-    const borderColor = overlay.isAnnexation
+  if (region.activeSpans.length > 0) {
+    const isAnnex = Boolean(region.isAnnexation);
+    const accent = region.accentColor ?? (isAnnex ? '#f87171' : '#fde047');
+    const borderColor = isAnnex
       ? `rgba(248, 113, 113, ${(0.8 + pulse * 0.2).toFixed(3)})`
-      : `rgba(253, 224, 71, ${(0.76 + pulse * 0.24).toFixed(3)})`;
+      : region.accentColor
+        ? accent
+        : `rgba(253, 224, 71, ${(0.76 + pulse * 0.24).toFixed(3)})`;
     drawHatchedSpansRegion(
       ctx,
-      overlay.activeSpans,
+      region.activeSpans,
       cam,
       cssW,
       cssH,
@@ -1273,7 +1283,7 @@ function drawCessionOverlay(
       pulse,
       targetHex,
       borderColor,
-      overlay.isAnnexation ? '#f87171' : '#fde047',
+      accent,
       undefined,
       boardHeight
     );
@@ -1297,7 +1307,7 @@ function drawCessionOverlay(
         buffers.ctrl,
         () => {
           coreCoords.length = 0;
-          for (const [y, rawX1, rawX2] of overlay.activeSpans) {
+          for (const [y, rawX1, rawX2] of region.activeSpans) {
             if (y < minVisY || y > maxVisY) continue;
             const x1 = Math.max(minVisX, Math.min(rawX1, rawX2));
             const x2 = Math.min(maxVisX, Math.max(rawX1, rawX2));
@@ -1327,6 +1337,41 @@ function drawCessionOverlay(
         ctx.setLineDash([]);
       }
     }
+  }
+}
+
+/** 割譲編集・提案確認用のグラフィカルオーバーレイ（最大2方向の斜線ハッチング＋発光輪郭線＋中核非中核化マーカー）を描画する */
+function drawCessionOverlay(
+  ctx: CanvasRenderingContext2D,
+  cam: CameraState,
+  cssW: number,
+  cssH: number,
+  boardWidth: number,
+  overlay: CessionOverlayState,
+  buffers: SharedBoardBuffers | null,
+  now: number,
+  reducedMotion: boolean,
+  boardHeight = boardWidth
+): void {
+  const pulse = reducedMotion ? 0.65 : 0.5 + 0.5 * Math.sin(now * 0.0055);
+  ctx.save();
+
+  drawCessionOverlayRegion(ctx, cam, cssW, cssH, boardWidth, overlay, buffers, pulse, boardHeight);
+  if (overlay.secondaryRegion) {
+    drawCessionOverlayRegion(
+      ctx,
+      cam,
+      cssW,
+      cssH,
+      boardWidth,
+      {
+        ...overlay.secondaryRegion,
+        accentColor: overlay.secondaryRegion.accentColor ?? '#38bdf8',
+      },
+      buffers,
+      pulse,
+      boardHeight
+    );
   }
 
   // 4. 矩形選択ドラッグ中のプレビュー枠
@@ -1459,9 +1504,14 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
       params.cessionOverlay &&
       (params.cessionOverlay.activeSpans.length > 0 ||
         (params.cessionOverlay.lostSpans?.length ?? 0) > 0 ||
+        (params.cessionOverlay.secondaryRegion?.activeSpans.length ?? 0) > 0 ||
+        (params.cessionOverlay.secondaryRegion?.lostSpans?.length ?? 0) > 0 ||
         params.cessionOverlay.rectDrag?.active)
   );
-  const pulseCession = hasCessionOverlay && (params.cessionOverlay?.activeSpans.length ?? 0) > 0;
+  const pulseCession =
+    hasCessionOverlay &&
+    ((params.cessionOverlay?.activeSpans.length ?? 0) > 0 ||
+      (params.cessionOverlay?.secondaryRegion?.activeSpans.length ?? 0) > 0);
   const animateOverlay =
     (hasLogHighlight || pulseCession || hasVisibleSiege) && !params.reducedMotion;
 

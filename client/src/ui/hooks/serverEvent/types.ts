@@ -1,6 +1,7 @@
 import { Dispatch, StateUpdater } from 'preact/hooks';
 import {
   AutoPaintDraft,
+  CeasefireProposalDetail,
   CessionProposalDetail,
   DiplomacyState,
   FactionSummary,
@@ -67,6 +68,8 @@ export interface ServerEventDeps {
   recentSelfAcceptedCeasefireRef: RefBox<SelfAcceptedCeasefireEntry[]>;
   onNotificationsRead: (event: { all?: unknown; ids?: unknown }) => void;
   cessionPreviewRef: RefBox<CessionProposalDetail | null>;
+  ceasefirePreviewRef?: RefBox<CeasefireProposalDetail | null>;
+  closeCeasefirePreview?: () => void;
   knownPhaseRef: RefBox<SeasonPhase | null>;
   knownSeasonIdRef: RefBox<number | null>;
   knownEndgameBoostRef: RefBox<boolean | null>;

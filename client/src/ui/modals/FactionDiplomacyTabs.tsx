@@ -8,6 +8,7 @@ import {
 import { ceasefireTiming, getMyWarPerspective } from '../../shared/diplomacy';
 import {
   CeasefireProposal,
+  CeasefireScheduleSummary,
   CessionDirection,
   CessionProposalSummary,
   FactionSummary,
@@ -15,6 +16,7 @@ import {
   WarEntry,
 } from '../../shared/protocol';
 import { executeRespondCeasefire } from './ceasefireActions';
+import { CeasefireTermsSummary } from './CeasefireTermsSummary';
 import { FactionLabel } from './FactionLabel';
 import { WarCaptureBar } from './WarCaptureBar';
 
@@ -27,6 +29,7 @@ export interface FactionWarTabProps {
   myTruces: TruceEntry[];
   incomingProposals: CeasefireProposal[];
   outgoingProposals: CeasefireProposal[];
+  ceasefireSchedules?: CeasefireScheduleSummary[];
   ceasefireDurationTicks: number;
   isPhaseLocked: boolean;
   wsConnected?: boolean;
@@ -35,6 +38,10 @@ export interface FactionWarTabProps {
   mountedRef: { current: boolean };
   setBusy: (busy: boolean) => void;
   onRefresh: () => Promise<void>;
+  onOpenCeasefireModal?: (targetFactionId: number) => void;
+  onCounterCeasefire?: (proposal: CeasefireProposal) => void;
+  onInspectCeasefire?: (proposalId: number, fallbackPartnerId?: number) => void;
+  onInspectScheduledCeasefire?: (targetFactionId: number) => void;
   onCeasefireAcceptStart?: (fromFactionId: number) => number | null;
   onCeasefireAcceptCancel?: (token: number | null) => void;
   onCeasefireAcceptConfirmed?: (
@@ -56,6 +63,7 @@ export function FactionWarTab({
   myTruces,
   incomingProposals,
   outgoingProposals,
+  ceasefireSchedules = [],
   ceasefireDurationTicks,
   isPhaseLocked,
   wsConnected,
@@ -64,6 +72,10 @@ export function FactionWarTab({
   mountedRef,
   setBusy,
   onRefresh,
+  onOpenCeasefireModal,
+  onCounterCeasefire,
+  onInspectCeasefire,
+  onInspectScheduledCeasefire,
   onCeasefireAcceptStart,
   onCeasefireAcceptCancel,
   onCeasefireAcceptConfirmed,
@@ -92,6 +104,10 @@ export function FactionWarTab({
   };
 
   const handleProposeCeasefire = (targetFid: number) => {
+    if (onOpenCeasefireModal) {
+      onOpenCeasefireModal(targetFid);
+      return;
+    }
     const target = factionMap.get(targetFid)?.name ?? '#' + targetFid;
     if (!window.confirm(`「${myFactionSummary?.name ?? '#' + myFactionId}」から「${target}」に個別停戦を提案しますか？`)) return;
     return runCeasefireAction(() => api.proposeCeasefire(targetFid, actor), '停戦提案を送信しました');
@@ -100,8 +116,17 @@ export function FactionWarTab({
   const handleCancelCeasefire = (proposalId: number) =>
     runCeasefireAction(() => api.cancelCeasefire(proposalId, actor), '停戦提案を取り下げました');
 
-  const handleRespondCeasefire = (proposalId: number, accept: boolean) =>
-    executeRespondCeasefire({
+  const handleRespondCeasefire = (proposalId: number, accept: boolean) => {
+    if (accept) {
+      const target = incomingProposals.find((p) => p.id === proposalId);
+      if (target?.terms?.length) {
+        const fromName = factionMap.get(target.from_faction_id)?.name ?? `勢力 #${target.from_faction_id}`;
+        if (!window.confirm(`「${fromName}」からの条件付き停戦提案（${target.terms.length}件の条件）を承認しますか？\n承認後は取り消せず、発効時点で条件が1つでも不成立なら停戦自体が不成立となります。`)) {
+          return;
+        }
+      }
+    }
+    return executeRespondCeasefire({
       actor,
       proposalId,
       accept,
@@ -119,6 +144,7 @@ export function FactionWarTab({
       onCeasefireAcceptCancel,
       onCeasefireResponded,
     });
+  };
 
   return (
     <div>
@@ -150,7 +176,9 @@ export function FactionWarTab({
           届いている停戦提案はありません。
         </p>
       ) : (
-        incomingProposals.map((p) => (
+        incomingProposals.map((p) => {
+          const hasTerms = Boolean(p.terms && p.terms.length > 0);
+          return (
           <div
             key={p.id}
             style={{
@@ -166,9 +194,34 @@ export function FactionWarTab({
             }}
           >
             <div style={{ minWidth: 0, flex: '1 1 180px', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
-              <FactionLabel factionId={p.from_faction_id} factionMap={factionMap} /> からの停戦提案{ceasefireTiming(p)}
+              <div>
+                {hasTerms && (
+                  <span class="mini-badge badge-ceasefire" style={{ marginRight: '6px' }}>
+                    条件付き
+                  </span>
+                )}
+                <FactionLabel factionId={p.from_faction_id} factionMap={factionMap} /> からの停戦提案{ceasefireTiming(p)}
+              </div>
+              {hasTerms && p.terms && (
+                <CeasefireTermsSummary
+                  terms={p.terms}
+                  viewerFactionId={myFactionId}
+                  factionMap={factionMap}
+                  compact
+                />
+              )}
             </div>
             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', maxWidth: '100%', minWidth: 0 }}>
+              {hasTerms && onInspectCeasefire && (
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={busy}
+                  onClick={() => onInspectCeasefire(p.id, p.from_faction_id)}
+                >
+                  詳細・マップ確認
+                </button>
+              )}
               <button
                 class="btn btn-primary btn-sm"
                 disabled={busy || isPhaseLocked}
@@ -176,6 +229,16 @@ export function FactionWarTab({
               >
                 停戦を承認
               </button>
+              {onCounterCeasefire && (
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={busy || isPhaseLocked}
+                  onClick={() => onCounterCeasefire(p)}
+                >
+                  条件を変えて逆提案
+                </button>
+              )}
               <button
                 class="btn btn-danger btn-sm"
                 disabled={busy || isPhaseLocked}
@@ -185,7 +248,8 @@ export function FactionWarTab({
               </button>
             </div>
           </div>
-        ))
+          );
+        })
       )}
 
       <div class="section-title">個別停戦の対象</div>
@@ -202,6 +266,13 @@ export function FactionWarTab({
           const outgoingProposal = outgoingProposals.find(
             (p) => p.to_faction_id === enemyId
           );
+          const scheduled = ceasefireSchedules.find(
+            (s) =>
+              (s.sender === myFactionId && s.recipient === enemyId) ||
+              (s.sender === enemyId && s.recipient === myFactionId)
+          );
+          const scheduledHasTerms = Boolean(scheduled && scheduled.terms.length > 0);
+          const outgoingHasTerms = Boolean(outgoingProposal?.terms && outgoingProposal.terms.length > 0);
           return (
             <div
               key={`${w.faction_a}-${w.faction_b}`}
@@ -256,26 +327,71 @@ export function FactionWarTab({
                 />
               </div>
               {w.effective_in != null ? (
-                <strong>停戦発効まであと {w.effective_in} Tick</strong>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-end', maxWidth: '100%' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    <strong>停戦発効まであと {w.effective_in} Tick</strong>
+                    {scheduledHasTerms && onInspectScheduledCeasefire && (
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled={busy}
+                        onClick={() => onInspectScheduledCeasefire(enemyId)}
+                      >
+                        条件を確認
+                      </button>
+                    )}
+                  </div>
+                  {scheduledHasTerms && scheduled && (
+                    <CeasefireTermsSummary
+                      terms={scheduled.terms}
+                      viewerFactionId={myFactionId}
+                      factionMap={factionMap}
+                      compact
+                    />
+                  )}
+                </div>
               ) : outgoingProposal ? (
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    flexWrap: 'wrap',
-                    flexShrink: 0,
-                  }}
-                >
-                  <span class="mini-badge badge-ceasefire">停戦提案中{ceasefireTiming(outgoingProposal)}</span>
-                  <button
-                    type="button"
-                    class="btn btn-danger btn-sm"
-                    disabled={busy || isPhaseLocked}
-                    onClick={() => handleCancelCeasefire(outgoingProposal.id)}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-end', maxWidth: '100%' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      flexWrap: 'wrap',
+                      flexShrink: 0,
+                    }}
                   >
-                    提案を取り下げ
-                  </button>
+                    <span class="mini-badge badge-ceasefire">
+                      {outgoingHasTerms ? '条件付き停戦提案中' : '停戦提案中'}
+                      {ceasefireTiming(outgoingProposal)}
+                    </span>
+                    {outgoingHasTerms && onInspectCeasefire && (
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled={busy}
+                        onClick={() => onInspectCeasefire(outgoingProposal.id, enemyId)}
+                      >
+                        詳細・マップ確認
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      class="btn btn-danger btn-sm"
+                      disabled={busy || isPhaseLocked}
+                      onClick={() => handleCancelCeasefire(outgoingProposal.id)}
+                    >
+                      提案を取り下げ
+                    </button>
+                  </div>
+                  {outgoingHasTerms && outgoingProposal.terms && (
+                    <CeasefireTermsSummary
+                      terms={outgoingProposal.terms}
+                      viewerFactionId={myFactionId}
+                      factionMap={factionMap}
+                      compact
+                    />
+                  )}
                 </div>
               ) : (
                 <button

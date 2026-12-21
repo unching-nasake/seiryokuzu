@@ -629,6 +629,8 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
             auth_headers("tok_cd_a"),
             Json(CeasefireProposePayload {
                 target_faction_id: fid_b,
+                terms: Vec::new(),
+                counter_proposal_id: None,
             }),
         )
         .await
@@ -646,7 +648,11 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
             State(state.clone()),
             auth_headers("tok_cd_b"),
             Path(prop1),
-            Json(CeasefireRespondPayload { accept: false }),
+            Json(CeasefireRespondPayload {
+                accept: false,
+                expected_proposal_id: None,
+                expected_terms_version: None,
+            }),
         )
         .await
         .status(),
@@ -659,6 +665,8 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
             auth_headers("tok_cd_a"),
             Json(CeasefireProposePayload {
                 target_faction_id: fid_b,
+                terms: Vec::new(),
+                counter_proposal_id: None,
             }),
         )
         .await
@@ -675,6 +683,8 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
             auth_headers("tok_cd_a"),
             Json(CeasefireProposePayload {
                 target_faction_id: fid_b,
+                terms: Vec::new(),
+                counter_proposal_id: None,
             }),
         )
         .await
@@ -692,7 +702,11 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
             State(state.clone()),
             auth_headers("tok_cd_b"),
             Path(prop2),
-            Json(CeasefireRespondPayload { accept: true }),
+            Json(CeasefireRespondPayload {
+                accept: true,
+                expected_proposal_id: None,
+                expected_terms_version: None,
+            }),
         )
         .await
         .status(),
@@ -714,6 +728,8 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
             auth_headers("tok_cd_b"),
             Json(CeasefireProposePayload {
                 target_faction_id: fid_a,
+                terms: Vec::new(),
+                counter_proposal_id: None,
             }),
         )
         .await

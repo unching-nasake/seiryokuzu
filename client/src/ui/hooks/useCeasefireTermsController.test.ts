@@ -1,0 +1,285 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CeasefireProposalDetail, DiplomacyState, UserProfile } from '../../shared/protocol';
+
+type EffectEntry = { fn: () => void | (() => void); deps?: unknown[] };
+const hookState: {
+  states: unknown[];
+  refs: Array<{ current: unknown }>;
+  effects: EffectEntry[];
+  stateIdx: number;
+  refIdx: number;
+  effectIdx: number;
+} = {
+  states: [],
+  refs: [],
+  effects: [],
+  stateIdx: 0,
+  refIdx: 0,
+  effectIdx: 0,
+};
+
+vi.mock('preact/hooks', () => ({
+  useState: <T,>(init: T | (() => T)) => {
+    const i = hookState.stateIdx++;
+    if (!(i in hookState.states)) {
+      hookState.states[i] = typeof init === 'function' ? (init as () => T)() : init;
+    }
+    const setter = (val: T | ((prev: T) => T)) => {
+      hookState.states[i] =
+        typeof val === 'function'
+          ? (val as (prev: T) => T)(hookState.states[i] as T)
+          : val;
+    };
+    return [hookState.states[i] as T, setter];
+  },
+  useRef: <T,>(init: T) => {
+    const i = hookState.refIdx++;
+    if (!(i in hookState.refs)) {
+      hookState.refs[i] = { current: init };
+    }
+    return hookState.refs[i] as { current: T };
+  },
+  useCallback: <T,>(fn: T) => fn,
+  useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+    const i = hookState.effectIdx++;
+    hookState.effects[i] = { fn, deps };
+  },
+}));
+
+const apiMock = vi.hoisted(() => ({
+  getCeasefireProposal: vi.fn(),
+  getScheduledCeasefire: vi.fn(),
+  proposeCeasefire: vi.fn(),
+}));
+vi.mock('../../shared/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../shared/api')>();
+  return {
+    ...actual,
+    api: {
+      ...actual.api,
+      getCeasefireProposal: apiMock.getCeasefireProposal,
+      getScheduledCeasefire: apiMock.getScheduledCeasefire,
+      proposeCeasefire: apiMock.proposeCeasefire,
+    },
+  };
+});
+
+import { useCeasefireTermsController } from './useCeasefireTermsController';
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function flushMicrotasks() {
+  return new Promise<void>((resolve) => queueMicrotask(() => queueMicrotask(resolve)));
+}
+
+function makeUser(): UserProfile {
+  return {
+    id: 1,
+    username: 'u1',
+    faction_id: 1,
+    logout_id: 'sid1',
+    ap: 100,
+    max_ap: 100,
+    permissions: {
+      can_paint: true,
+      can_attack: true,
+      can_ceasefire: true,
+      can_alliance: true,
+      can_protectorate: true,
+      can_cession: true,
+      can_rename: true,
+      can_kick: true,
+      can_settings: true,
+    },
+  } as unknown as UserProfile;
+}
+
+function makeDiplomacy(overrides?: Partial<DiplomacyState>): DiplomacyState {
+  return {
+    wars: [{ faction_a: 1, faction_b: 2, started_at: '2026' }],
+    alliances: [],
+    protectorates: [],
+    ceasefire_proposals: [
+      { id: 10, from_faction_id: 2, to_faction_id: 1, expires_in: 10, effective_in: 10, created_at: '2026' },
+    ],
+    ceasefire_schedules: [],
+    truces: [],
+    clock_ticks: 5,
+    ...overrides,
+  } as unknown as DiplomacyState;
+}
+
+function makeDetail(overrides?: Partial<CeasefireProposalDetail>): CeasefireProposalDetail {
+  return {
+    id: 10,
+    from_faction_id: 2,
+    to_faction_id: 1,
+    expires_in: 10,
+    effective_in: 10,
+    created_at: '2026',
+    is_scheduled: false,
+    terms: [],
+    terms_version: 'v1:aaaabbbbccccdddd',
+    can_accept: true,
+    accept_block_reasons: [],
+    ...overrides,
+  };
+}
+
+describe('useCeasefireTermsController preview refresh & close', () => {
+  beforeEach(() => {
+    hookState.states = [];
+    hookState.refs = [];
+    hookState.effects = [];
+    hookState.stateIdx = 0;
+    hookState.refIdx = 0;
+    hookState.effectIdx = 0;
+    apiMock.getCeasefireProposal.mockReset();
+    apiMock.getScheduledCeasefire.mockReset();
+    apiMock.proposeCeasefire.mockReset();
+  });
+
+  function renderHook(user: UserProfile | null, diplomacy: DiplomacyState, boardSyncSeq: number) {
+    hookState.stateIdx = 0;
+    hookState.refIdx = 0;
+    hookState.effectIdx = 0;
+    const stateRef = { current: { user, diplomacy } };
+    const result = useCeasefireTermsController({
+      stateRef,
+      user,
+      diplomacy,
+      boardSyncSeq,
+      factionMapRef: { current: new Map() },
+      seasonPhase: 'active',
+      ceasefireProposalTicks: 20,
+      ceasefireGraceTicks: 10,
+      unmountedRef: { current: false },
+      timelapseModeRef: { current: false },
+      autoPaintEditActiveRef: { current: false },
+      exitAutoPaintEditMode: vi.fn(),
+      exitMultiSelectModeRef: { current: vi.fn() },
+      resetCessionState: vi.fn(),
+      startCeasefireCessionPick: vi.fn(),
+      focusLogAreaSpansRef: { current: vi.fn(() => true) },
+      focusFactionRef: { current: vi.fn() },
+      forceRefreshMetadataRef: { current: vi.fn(async () => {}) },
+      setModal: vi.fn(),
+      setPinnedFactionId: vi.fn(),
+      setSelectedCell: vi.fn(),
+      selectedInfoRef: { current: null },
+      notifyInspectListeners: vi.fn(),
+      requestOverlayRedraw: vi.fn(),
+      addToast: vi.fn(),
+    });
+    for (const eff of hookState.effects) {
+      eff.fn();
+    }
+    return result;
+  }
+
+  it('盤面変化で詳細を再取得し（隣接回復・領土喪失）、古い応答で上書きしない', async () => {
+    const user = makeUser();
+    const dip = makeDiplomacy();
+    apiMock.getCeasefireProposal.mockResolvedValueOnce(
+      makeDetail({ can_accept: false, accept_block_reasons: ['非隣接'] })
+    );
+    let h = renderHook(user, dip, 1);
+    await h.inspectCeasefireProposal(10, 2);
+    expect(h.ceasefirePreviewRef.current?.can_accept).toBe(false);
+
+    // 初回同期（キー登録のみ）
+    h = renderHook(user, dip, 1);
+    expect(apiMock.getCeasefireProposal).toHaveBeenCalledTimes(1);
+
+    // 1回目の盤面変化（隣接回復想定だが応答が遅延する）
+    const d1 = deferred<CeasefireProposalDetail>();
+    apiMock.getCeasefireProposal.mockReturnValueOnce(d1.promise);
+    h = renderHook(user, dip, 2);
+    expect(apiMock.getCeasefireProposal).toHaveBeenCalledTimes(2);
+
+    // 2回目の盤面変化（先に新しい応答が確定: 領土喪失反映）
+    const d2 = deferred<CeasefireProposalDetail>();
+    apiMock.getCeasefireProposal.mockReturnValueOnce(d2.promise);
+    h = renderHook(user, dip, 3);
+    expect(apiMock.getCeasefireProposal).toHaveBeenCalledTimes(3);
+
+    d2.resolve(makeDetail({ can_accept: true, accept_block_reasons: [] }));
+    await flushMicrotasks();
+    expect(h.ceasefirePreviewRef.current?.can_accept).toBe(true);
+
+    // 古い応答 d1 が後から解決されても上書きしない
+    d1.resolve(makeDetail({ can_accept: false, accept_block_reasons: ['古い非隣接'] }));
+    await flushMicrotasks();
+    expect(h.ceasefirePreviewRef.current?.can_accept).toBe(true);
+    expect(h.ceasefirePreviewRef.current?.accept_block_reasons).toEqual([]);
+  });
+
+  it('条件不成立で予定が消えた場合、交戦継続中でもプレビューを終了する', async () => {
+    const user = makeUser();
+    const dipWithSchedule = makeDiplomacy({
+      ceasefire_schedules: [{ sender: 2, recipient: 1, effective_in: 1, terms: [] }],
+    });
+    apiMock.getScheduledCeasefire.mockResolvedValueOnce(
+      makeDetail({ id: null, is_scheduled: true, expires_in: null, effective_in: 1 })
+    );
+    let h = renderHook(user, dipWithSchedule, 1);
+    await h.inspectScheduledCeasefire(2);
+    expect(h.ceasefirePreviewRef.current?.is_scheduled).toBe(true);
+
+    // 条件不成立通知後: 予定は消えているが戦争は継続中
+    const dipAfterFail = makeDiplomacy({
+      wars: [{ faction_a: 1, faction_b: 2, started_at: '2026' }],
+      ceasefire_schedules: [],
+    });
+    h = renderHook(user, dipAfterFail, 2);
+    expect(h.ceasefirePreviewRef.current).toBeNull();
+  });
+
+  it('送信応答は送信した下書きの世代にだけ反映し、別下書きを閉じたり消したりしない（成功・失敗）', async () => {
+    const user = makeUser();
+    const dip = makeDiplomacy();
+
+    // ケース1: 遅延成功
+    const dOk = deferred<{ ok: boolean; id: number }>();
+    apiMock.proposeCeasefire.mockReturnValueOnce(dOk.promise);
+    let h = renderHook(user, dip, 1);
+    h.openProposeModal(2);
+    const submit1 = h.submitDraft();
+    expect(h.ceasefireTermsBusyRef.current).toBe(true);
+
+    // 別の下書きを開いて世代を進める
+    h.openProposeModal(3);
+    expect(h.ceasefireModalDraftRef.current?.targetFactionId).toBe(3);
+
+    dOk.resolve({ ok: true, id: 100 });
+    await submit1;
+    // 古い送信の成功応答で新しい下書き(target=3)が閉じられない
+    expect(h.ceasefireModalDraftRef.current?.targetFactionId).toBe(3);
+
+    // ケース2: 遅延失敗
+    hookState.states = [];
+    hookState.refs = [];
+    hookState.effects = [];
+    const dErr = deferred<{ ok: boolean; id: number }>();
+    apiMock.proposeCeasefire.mockReturnValueOnce(dErr.promise);
+    h = renderHook(user, dip, 1);
+    h.openProposeModal(2);
+    const submit2 = h.submitDraft();
+
+    h.openProposeModal(4);
+    expect(h.ceasefireModalDraftRef.current?.targetFactionId).toBe(4);
+
+    dErr.reject(new Error('network error'));
+    await submit2;
+    // 古い送信の失敗応答でも新しい下書き(target=4)はそのまま残る
+    expect(h.ceasefireModalDraftRef.current?.targetFactionId).toBe(4);
+  });
+});

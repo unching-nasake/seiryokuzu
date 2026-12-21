@@ -108,6 +108,7 @@ export type PointerClickIntentDeps = Pick<
   | 'cessionEditToolRef'
   | 'cessionSpacePanRef'
   | 'cessionPreviewRef'
+  | 'ceasefirePreviewRef'
   | 'multiSelectActiveRef'
   | 'multiSelectRunningRef'
   | 'multiSelectToolRef'
@@ -146,7 +147,7 @@ export function resolvePointerClickIntent(
     return 'none';
   }
 
-  if (params.cessionPreviewRef.current !== null) {
+  if (params.cessionPreviewRef.current !== null || params.ceasefirePreviewRef?.current) {
     return 'none';
   }
 

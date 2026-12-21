@@ -11,6 +11,7 @@ import {
   AutoPaintRect,
   AutoPaintTargets,
   ActionMode,
+  CeasefireProposal,
   CessionDirection,
   CessionProposalSummary,
   CessionSpan,
@@ -35,6 +36,7 @@ import { AddToastFn, RefBox } from './hooks/useNotificationController';
 import {
   LazyAuthModal,
   LazyAutoPaintModal,
+  LazyCeasefireTermsModal,
   LazyDiplomacyModal,
   LazyFactionModal,
   LazyHelpModal,
@@ -173,6 +175,21 @@ export interface GameModalsHostProps {
   handleRespondCessionDirect: (proposal: CessionProposalSummary, accept: boolean) => Promise<void>;
   handleCancelCession: (proposalId: number, direction?: CessionDirection) => Promise<void>;
   confirmCessionAction: () => Promise<void>;
+  ceasefireModalDraft?: import('./hooks/useCeasefireTermsController').CeasefireTermsModalDraft | null;
+  pickingCessionForDraft?: boolean;
+  ceasefireTermsBusy?: boolean;
+  onOpenCeasefireModal?: (targetFactionId: number, returnModal?: GameModalKind) => void;
+  onCounterCeasefire?: (proposal: CeasefireProposal, returnModal?: GameModalKind) => void;
+  onInspectCeasefire?: (proposalId: number, fallbackPartnerId?: number) => void;
+  onInspectScheduledCeasefire?: (targetFactionId: number) => void;
+  onUpdateCeasefireDraft?: (
+    updater: (
+      prev: import('./hooks/useCeasefireTermsController').CeasefireTermsModalDraft
+    ) => import('./hooks/useCeasefireTermsController').CeasefireTermsModalDraft
+  ) => void;
+  onPickCeasefireCession?: (direction: CessionDirection) => void;
+  onSubmitCeasefireDraft?: () => void;
+  onCloseCeasefireModal?: () => void;
   beginSelfAcceptCeasefire: (fromFactionId: number) => number | null;
   cancelSelfAcceptCeasefire: (token: number | null) => void;
   confirmSelfAcceptCeasefire: (
@@ -346,6 +363,17 @@ export function GameModalsHost({
   handleRespondCessionDirect,
   handleCancelCession,
   confirmCessionAction,
+  ceasefireModalDraft = null,
+  pickingCessionForDraft = false,
+  ceasefireTermsBusy = false,
+  onOpenCeasefireModal,
+  onCounterCeasefire,
+  onInspectCeasefire,
+  onInspectScheduledCeasefire,
+  onUpdateCeasefireDraft,
+  onPickCeasefireCession,
+  onSubmitCeasefireDraft,
+  onCloseCeasefireModal,
   beginSelfAcceptCeasefire,
   cancelSelfAcceptCeasefire,
   confirmSelfAcceptCeasefire,
@@ -500,6 +528,16 @@ export function GameModalsHost({
               void handleRespondCessionDirect(proposal, accept)
             }
             onCancelCession={(proposalId, dir) => void handleCancelCession(proposalId, dir)}
+            onOpenCeasefireModal={
+              onOpenCeasefireModal
+                ? (targetFid) => onOpenCeasefireModal(targetFid, 'faction')
+                : undefined
+            }
+            onCounterCeasefire={
+              onCounterCeasefire ? (p) => onCounterCeasefire(p, 'faction') : undefined
+            }
+            onInspectCeasefire={onInspectCeasefire}
+            onInspectScheduledCeasefire={onInspectScheduledCeasefire}
             onCeasefireAcceptStart={beginSelfAcceptCeasefire}
             onCeasefireAcceptCancel={cancelSelfAcceptCeasefire}
             onCeasefireAcceptConfirmed={confirmSelfAcceptCeasefire}
@@ -696,6 +734,10 @@ export function GameModalsHost({
             notifModalBusyRef.current = b;
           }}
           onClearHistory={handleClearNotificationHistory}
+          onCounterCeasefire={
+            onCounterCeasefire ? (p) => onCounterCeasefire(p, 'notifications') : undefined
+          }
+          onInspectCeasefire={onInspectCeasefire}
           onCeasefireAcceptStart={beginSelfAcceptCeasefire}
           onCeasefireAcceptCancel={cancelSelfAcceptCeasefire}
           onCeasefireAcceptConfirmed={confirmSelfAcceptCeasefire}
@@ -947,6 +989,31 @@ export function GameModalsHost({
         }
         return null;
       })()}
+      {!timelapseMode &&
+        modal === null &&
+        ceasefireModalDraft &&
+        !pickingCessionForDraft &&
+        user &&
+        user.faction_id > 0 &&
+        onUpdateCeasefireDraft &&
+        onPickCeasefireCession &&
+        onSubmitCeasefireDraft &&
+        onCloseCeasefireModal && (
+          <LazyCeasefireTermsModal
+            draft={ceasefireModalDraft}
+            myFactionId={user.faction_id}
+            factionMap={factionMap}
+            diplomacy={diplomacy}
+            ceasefireProposalTicks={season.game_rules?.ceasefire_proposal_ticks ?? 20}
+            ceasefireGraceTicks={season.game_rules?.ceasefire_grace_ticks ?? 10}
+            ceasefireDurationTicks={season.game_rules?.ceasefire_duration_ticks ?? 20}
+            busy={ceasefireTermsBusy}
+            onUpdateDraft={onUpdateCeasefireDraft}
+            onPickCession={onPickCeasefireCession}
+            onSubmit={onSubmitCeasefireDraft}
+            onClose={onCloseCeasefireModal}
+          />
+        )}
     </>
   );
 }

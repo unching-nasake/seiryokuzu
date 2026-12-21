@@ -11,6 +11,8 @@ import {
   AutoPaintPctStep,
   AutoPaintTargets,
   CellMetaResponse,
+  CeasefireProposalDetail,
+  CeasefireTermInput,
   CessionDirection,
   CessionMode,
   CessionProposalDetail,
@@ -602,17 +604,54 @@ export const api = {
       '/api/diplomacy',
       opts?.omitCredentials ? { credentials: 'omit' } : undefined
     ),
-  proposeCeasefire: (target_faction_id: number, actor: ConfirmedActor) =>
-    request<{ ok: boolean }>('/api/diplomacy/ceasefire/propose', {
-      method: 'POST',
-      headers: confirmedHeaders(actor),
-      body: JSON.stringify({ target_faction_id }),
-    }),
-  respondCeasefire: (proposalId: number, accept: boolean, actor: ConfirmedActor) =>
+  proposeCeasefire: (
+    target_faction_id: number,
+    actor: ConfirmedActor,
+    options?: { terms?: CeasefireTermInput[]; counter_proposal_id?: number }
+  ) => {
+    const isConditional = Boolean(options && (options.terms?.length || options.counter_proposal_id != null));
+    // 条件付き提案・逆提案は専用経路を使い、旧サーバーへ無条件送信として化けるのを防ぐ
+    return request<{ ok: boolean; id?: number }>(
+      isConditional ? '/api/diplomacy/ceasefire/propose-conditional' : '/api/diplomacy/ceasefire/propose',
+      {
+        method: 'POST',
+        headers: confirmedHeaders(actor),
+        body: JSON.stringify(
+          isConditional
+            ? {
+                target_faction_id,
+                ...(options?.terms?.length ? { terms: options.terms } : {}),
+                ...(options?.counter_proposal_id != null
+                  ? { counter_proposal_id: options.counter_proposal_id }
+                  : {}),
+              }
+            : { target_faction_id }
+        ),
+      }
+    );
+  },
+  getCeasefireProposal: (proposalId: number) =>
+    request<CeasefireProposalDetail>(`/api/diplomacy/ceasefire/${proposalId}`),
+  getScheduledCeasefire: (targetFactionId: number) =>
+    request<CeasefireProposalDetail>(`/api/diplomacy/ceasefire/scheduled/${targetFactionId}`),
+  respondCeasefire: (
+    proposalId: number,
+    accept: boolean,
+    actor: ConfirmedActor,
+    expected?: { proposalId: number; termsVersion: string }
+  ) =>
     request<{ ok: boolean; accepted: boolean; notification_message?: string }>(`/api/diplomacy/ceasefire/${proposalId}/respond`, {
       method: 'POST',
       headers: confirmedHeaders(actor),
-      body: JSON.stringify({ accept }),
+      body: JSON.stringify(
+        expected
+          ? {
+              accept,
+              expected_proposal_id: expected.proposalId,
+              expected_terms_version: expected.termsVersion,
+            }
+          : { accept }
+      ),
     }),
   cancelCeasefire: (proposalId: number, actor: ConfirmedActor) =>
     request<{ ok: boolean }>(`/api/diplomacy/ceasefire/${proposalId}/cancel`, {

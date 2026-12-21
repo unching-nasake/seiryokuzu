@@ -54,6 +54,13 @@ function CessionHoverReadout({
   );
 }
 
+export interface CeasefirePickModeProps {
+  targetFactionId: number;
+  maxSpans: number;
+  onConfirmPick: () => void;
+  onCancelPick: () => void;
+}
+
 interface CessionEditorBarProps {
   direction: CessionDirection;
   myFaction: FactionSummary;
@@ -70,6 +77,7 @@ interface CessionEditorBarProps {
   spanCount: number;
   maxSpans: number;
   busy: boolean;
+  ceasefirePickMode?: CeasefirePickModeProps | null;
   subscribeInspect: (cb: () => void) => () => void;
   getActiveInfo: () => HoverInfo | null;
   onChangeTargetFaction: (factionId: number) => void;
@@ -101,6 +109,7 @@ export function CessionEditorBar({
   spanCount,
   maxSpans,
   busy,
+  ceasefirePickMode = null,
   subscribeInspect,
   getActiveInfo,
   onChangeTargetFaction,
@@ -156,20 +165,30 @@ export function CessionEditorBar({
       .map((p) => (isRequest ? p.from_faction_id : p.to_faction_id))
   );
 
+  const isPickMode = ceasefirePickMode !== null;
+  const effectiveMaxSpans = ceasefirePickMode ? ceasefirePickMode.maxSpans : maxSpans;
   const fMap = new Map(factions.map((f) => [f.id, f]));
-  const targetFaction =
-    targetFactionId > 0 && adjacentFactionIdSet.has(targetFactionId)
+  const targetFaction = isPickMode
+    ? (fMap.get(ceasefirePickMode.targetFactionId) ?? null)
+    : targetFactionId > 0 && adjacentFactionIdSet.has(targetFactionId)
       ? (fMap.get(targetFactionId) ?? null)
       : null;
   const remainingCount = Math.max(0, summary.totalTerritory - summary.selectedCount);
   const canManageAnnex = canManageOutgoingCession({ direction, mode: 'all' }, isLeader, true);
-  const viceBlockedAll = summary.isAnnexation && !canManageAnnex;
+  const pickBlockedAll = isPickMode && summary.isAnnexation;
+  const viceBlockedAll = !isPickMode && summary.isAnnexation && !canManageAnnex;
   const allCoresBlockedPartial = summary.wouldLoseAllCoresOnPartial;
-  const spansExceeded = !summary.isAnnexation && spanCount > maxSpans;
-  const noAdjacentTarget = isRequest
-    ? summary.selectedCount > 0 && !summary.adjacentFactionIds.includes(myFaction.id)
-    : summary.selectedCount > 0 && adjacentFactions.length === 0;
-  const alreadyProposedToTarget = targetFaction !== null && alreadyProposedSet.has(targetFaction.id);
+  const spansExceeded = (isPickMode || !summary.isAnnexation) && spanCount > effectiveMaxSpans;
+  const noAdjacentTarget = isPickMode
+    ? summary.selectedCount > 0 &&
+      !summary.adjacentFactionIds.includes(
+        isRequest ? myFaction.id : ceasefirePickMode.targetFactionId
+      )
+    : isRequest
+      ? summary.selectedCount > 0 && !summary.adjacentFactionIds.includes(myFaction.id)
+      : summary.selectedCount > 0 && adjacentFactions.length === 0;
+  const alreadyProposedToTarget =
+    !isPickMode && targetFaction !== null && alreadyProposedSet.has(targetFaction.id);
 
   const canPropose =
     !busy &&
@@ -177,9 +196,22 @@ export function CessionEditorBar({
     !alreadyProposedToTarget &&
     !noAdjacentTarget &&
     summary.selectedCount > 0 &&
+    !pickBlockedAll &&
     !viceBlockedAll &&
     !allCoresBlockedPartial &&
     !spansExceeded;
+
+  const submitLabel = isPickMode
+    ? 'この範囲を停戦条件に設定'
+    : isRequest
+      ? summary.isAnnexation
+        ? '併合を要求...'
+        : '割譲を要求...'
+      : summary.isAnnexation
+        ? '併合を提案...'
+        : '割譲を提案...';
+  const handleSubmit = isPickMode ? ceasefirePickMode.onConfirmPick : onSubmitClick;
+  const handleBack = isPickMode ? ceasefirePickMode.onCancelPick : onBackToFaction;
 
   const toolGuide =
     !isTouchUi && spacePanning
@@ -231,15 +263,17 @@ export function CessionEditorBar({
             ? isRequest
               ? 'この勢力へは既に割譲を要求中です'
               : 'この勢力へは既に割譲を提案中です'
-            : viceBlockedAll
-              ? '全領土割譲（併合）を提案できるのは勢力主のみです（1マス以上残してください）'
-              : allCoresBlockedPartial
-                ? isRequest
-                  ? '部分割譲要求では相手勢力の中核マスをすべて指定することはできません（最低1マスの中核を残してください）'
-                  : '部分割譲では自勢力の中核マスをすべて手放すことはできません（最低1マスの中核を残してください）'
-                : spansExceeded
-                  ? `選択形状が複雑すぎます（分割数 ${spanCount}/${maxSpans}）`
-                  : undefined;
+            : pickBlockedAll
+              ? '停戦条件の割譲では全領土（併合）は指定できません（1マス以上残してください）'
+              : viceBlockedAll
+                ? '全領土割譲（併合）を提案できるのは勢力主のみです（1マス以上残してください）'
+                : allCoresBlockedPartial
+                  ? isRequest
+                    ? '部分割譲要求では相手勢力の中核マスをすべて指定することはできません（最低1マスの中核を残してください）'
+                    : '部分割譲では自勢力の中核マスをすべて手放すことはできません（最低1マスの中核を残してください）'
+                  : spansExceeded
+                    ? `選択形状が複雑すぎます（分割数 ${spanCount}/${effectiveMaxSpans}）`
+                    : undefined;
 
   return (
     <aside
@@ -248,7 +282,15 @@ export function CessionEditorBar({
     >
       <div class="auto-paint-editor-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <span class="debug-badge">{isRequest ? '割譲要求を選択中' : '領土割譲を選択中'}</span>
+          <span class="debug-badge">
+            {isPickMode
+              ? isRequest
+                ? '停戦条件: 割譲要求を選択中'
+                : '停戦条件: 割譲提供を選択中'
+              : isRequest
+                ? '割譲要求を選択中'
+                : '領土割譲を選択中'}
+          </span>
           <label
             style={{
               display: 'inline-flex',
@@ -272,10 +314,14 @@ export function CessionEditorBar({
               class="input"
               style={{ width: 'auto', minWidth: '150px', padding: '3px 8px', fontSize: '12px' }}
               value={targetFaction ? targetFaction.id : 0}
-              disabled={busy || adjacentFactions.length === 0}
+              disabled={busy || isPickMode || adjacentFactions.length === 0}
               onChange={(e) => onChangeTargetFaction(Number((e.target as HTMLSelectElement).value))}
             >
-              {!isRequest && summary.selectedCount === 0 ? (
+              {isPickMode ? (
+                <option value={targetFaction?.id ?? ceasefirePickMode.targetFactionId}>
+                  {targetFaction?.name ?? `勢力 #${ceasefirePickMode.targetFactionId}`}（固定）
+                </option>
+              ) : !isRequest && summary.selectedCount === 0 ? (
                 <option value={0}>マスを選択してください</option>
               ) : adjacentFactions.length === 0 ? (
                 <option value={0}>接している勢力なし</option>
@@ -396,23 +442,17 @@ export function CessionEditorBar({
             </button>
           </div>
           <div class="toolbar-collapsed-primary">
-            <button type="button" class="btn btn-sm" disabled={busy} onClick={onBackToFaction}>
-              戻る
+            <button type="button" class="btn btn-sm" disabled={busy} onClick={handleBack}>
+              {isPickMode ? '条件設定へ戻る' : '戻る'}
             </button>
             <button
               type="button"
-              class={`btn btn-sm ${summary.isAnnexation ? 'btn-danger' : 'btn-primary'}`}
+              class={`btn btn-sm ${!isPickMode && summary.isAnnexation ? 'btn-danger' : 'btn-primary'}`}
               disabled={!canPropose}
               title={proposeButtonTitle}
-              onClick={onSubmitClick}
+              onClick={handleSubmit}
             >
-              {isRequest
-                ? summary.isAnnexation
-                  ? '併合を要求...'
-                  : '割譲を要求...'
-                : summary.isAnnexation
-                  ? '併合を提案...'
-                  : '割譲を提案...'}
+              {submitLabel}
             </button>
           </div>
         </div>
@@ -451,27 +491,30 @@ export function CessionEditorBar({
             </span>
           </div>
 
-          {(viceBlockedAll ||
+          {(pickBlockedAll ||
+            viceBlockedAll ||
             allCoresBlockedPartial ||
             noAdjacentTarget ||
             alreadyProposedToTarget ||
             spansExceeded) && (
             <div class="cession-inline-alert">
-              {viceBlockedAll
-                ? '※ 全領土の割譲（併合）を提案できるのは勢力主のみです。1マス以上残すよう選択を解除してください。'
-                : allCoresBlockedPartial
-                  ? isRequest
-                    ? '※ 部分割譲要求では相手勢力の中核マスをすべて指定することはできません。最低1マスの中核を残すか、全領土を選択（併合要求）してください。'
-                    : '※ 部分割譲では自勢力の中核マスをすべて手放すことはできません。最低1マスの中核を残すか、全領土を選択（併合）してください。'
-                  : noAdjacentTarget
+              {pickBlockedAll
+                ? '※ 停戦条件の割譲では全領土（併合）を指定できません。最低1マス残すよう選択を解除してください。'
+                : viceBlockedAll
+                  ? '※ 全領土の割譲（併合）を提案できるのは勢力主のみです。1マス以上残すよう選択を解除してください。'
+                  : allCoresBlockedPartial
                     ? isRequest
-                      ? '※ 選択したマスが自勢力と隣接または同じ海域の沿岸で接続されていません。自勢力と隣接するマス、または同じ海域に面した沿岸マスを含めて選択してください。'
-                      : '※ 選択したマスと隣接または同じ海域の沿岸で接続できる他勢力がありません。割譲先勢力と隣接するマス、または同じ海域の沿岸マスを含めて選択してください。'
-                    : alreadyProposedToTarget
+                      ? '※ 部分割譲要求では相手勢力の中核マスをすべて指定することはできません。最低1マスの中核を残すか、全領土を選択（併合要求）してください。'
+                      : '※ 部分割譲では自勢力の中核マスをすべて手放すことはできません。最低1マスの中核を残すか、全領土を選択（併合）してください。'
+                    : noAdjacentTarget
                       ? isRequest
-                        ? '※ この勢力には既に割譲を要求中です（別の勢力を選ぶか、既存要求を取り下げてください）。'
-                        : '※ この勢力には既に割譲を提案中です（別の勢力を選ぶか、既存提案を取り下げてください）。'
-                      : `※ 選択形状が複雑すぎます（分割数 ${spanCount} / 上限 ${maxSpans}）。矩形選択などでまとまった形に整理してください。`}
+                        ? '※ 選択したマスが自勢力と隣接または同じ海域の沿岸で接続されていません。自勢力と隣接するマス、または同じ海域に面した沿岸マスを含めて選択してください。'
+                        : '※ 選択したマスと隣接または同じ海域の沿岸で接続できる他勢力がありません。割譲先勢力と隣接するマス、または同じ海域の沿岸マスを含めて選択してください。'
+                      : alreadyProposedToTarget
+                        ? isRequest
+                          ? '※ この勢力には既に割譲を要求中です（別の勢力を選ぶか、既存要求を取り下げてください）。'
+                          : '※ この勢力には既に割譲を提案中です（別の勢力を選ぶか、既存提案を取り下げてください）。'
+                        : `※ 選択形状が複雑すぎます（分割数 ${spanCount} / 上限 ${effectiveMaxSpans}）。矩形選択などでまとまった形に整理してください。`}
             </div>
           )}
 
@@ -542,27 +585,31 @@ export function CessionEditorBar({
               >
                 移動{!isTouchUi && <span class="desktop-only-inline"> (V)</span>}
               </button>
-              <span class="multi-select-tool-sep" aria-hidden="true" />
-              <button
-                type="button"
-                class="btn btn-sm btn-gold"
-                disabled={
-                  busy ||
-                  !canManageAnnex ||
-                  summary.totalTerritory === 0 ||
-                  (isRequest && targetFaction === null)
-                }
-                title={
-                  isRequest
-                    ? '要求先勢力の全領土を選択して併合（全メンバー移籍）として要求します'
-                    : isLeader
-                      ? '自勢力の全領土を選択して併合（全メンバー移籍）として提案します'
-                      : '全領土割譲（併合）の選択は勢力主のみ実行できます'
-                }
-                onClick={onSelectAllTerritory}
-              >
-                {isRequest ? '全領土を選択（併合要求）' : '全領土を選択（併合）'}
-              </button>
+              {!isPickMode && (
+                <>
+                  <span class="multi-select-tool-sep" aria-hidden="true" />
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-gold"
+                    disabled={
+                      busy ||
+                      !canManageAnnex ||
+                      summary.totalTerritory === 0 ||
+                      (isRequest && targetFaction === null)
+                    }
+                    title={
+                      isRequest
+                        ? '要求先勢力の全領土を選択して併合（全メンバー移籍）として要求します'
+                        : isLeader
+                          ? '自勢力の全領土を選択して併合（全メンバー移籍）として提案します'
+                          : '全領土割譲（併合）の選択は勢力主のみ実行できます'
+                    }
+                    onClick={onSelectAllTerritory}
+                  >
+                    {isRequest ? '全領土を選択（併合要求）' : '全領土を選択（併合）'}
+                  </button>
+                </>
+              )}
             </div>
 
             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -579,26 +626,22 @@ export function CessionEditorBar({
               >
                 クリア
               </button>
-              <button type="button" class="btn btn-sm" disabled={busy} onClick={onBackToFaction}>
-                勢力画面へ戻る
+              <button type="button" class="btn btn-sm" disabled={busy} onClick={handleBack}>
+                {isPickMode ? '条件設定へ戻る' : '勢力画面へ戻る'}
               </button>
-              <button type="button" class="btn btn-sm btn-exit" disabled={busy} onClick={onExit}>
-                終了
-              </button>
+              {!isPickMode && (
+                <button type="button" class="btn btn-sm btn-exit" disabled={busy} onClick={onExit}>
+                  終了
+                </button>
+              )}
               <button
                 type="button"
-                class={`btn btn-sm ${summary.isAnnexation ? 'btn-danger' : 'btn-primary'}`}
+                class={`btn btn-sm ${!isPickMode && summary.isAnnexation ? 'btn-danger' : 'btn-primary'}`}
                 disabled={!canPropose}
                 title={proposeButtonTitle}
-                onClick={onSubmitClick}
+                onClick={handleSubmit}
               >
-                {isRequest
-                  ? summary.isAnnexation
-                    ? '併合を要求...'
-                    : '割譲を要求...'
-                  : summary.isAnnexation
-                    ? '併合を提案...'
-                    : '割譲を提案...'}
+                {submitLabel}
               </button>
             </div>
           </div>

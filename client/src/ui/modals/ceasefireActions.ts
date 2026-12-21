@@ -6,6 +6,8 @@ export interface RespondCeasefireParams {
   proposalId: number;
   accept: boolean;
   incomingProposals: readonly CeasefireProposal[];
+  expectedTermsVersion?: string;
+  expectedHasTerms?: boolean;
   isPhaseLocked: boolean;
   wsConnected?: boolean;
   acceptedMessage: string;
@@ -30,6 +32,8 @@ export async function executeRespondCeasefire({
   proposalId,
   accept,
   incomingProposals,
+  expectedTermsVersion,
+  expectedHasTerms,
   isPhaseLocked,
   wsConnected,
   acceptedMessage,
@@ -45,13 +49,25 @@ export async function executeRespondCeasefire({
 }: RespondCeasefireParams): Promise<void> {
   if (busyRef.current || isPhaseLocked) return;
   const target = incomingProposals.find((p) => p.id === proposalId);
+  const hasTerms = expectedHasTerms ?? Boolean(target?.terms?.length);
+  const termsVersion = expectedTermsVersion ?? target?.terms_version;
+  if (accept && hasTerms && !termsVersion) {
+    onToast('停戦条件の版情報を確認できませんでした。画面を更新して最新の条件を再確認してください', 'error');
+    void onRefresh().catch(() => {});
+    return;
+  }
   // HTTP レスポンスより先に WS の ceasefire_scheduled が到着するレースに備え送信前に登録する
   const acceptToken =
     accept && target ? (onCeasefireAcceptStart?.(target.from_faction_id) ?? null) : null;
   busyRef.current = true;
   setBusy(true);
   try {
-    const result = await api.respondCeasefire(proposalId, accept, actor);
+    const result = await api.respondCeasefire(
+      proposalId,
+      accept,
+      actor,
+      accept && termsVersion ? { proposalId, termsVersion } : undefined
+    );
     if (target) {
       onCeasefireResponded?.(target.from_faction_id, accept);
     }

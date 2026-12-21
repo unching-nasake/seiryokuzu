@@ -2,9 +2,11 @@ import { BoardGLRenderer } from '../../../renderer/glRenderer';
 import { AutoPaintEditTool } from '../../../shared/autoPaint';
 import type { EncirclementActiveMap, EncirclementTicksMap } from '../../../shared/encirclement';
 import { MultiSelectCell, MultiSelectPlan } from '../../../shared/multiPaint';
+import { extractCeasefireDetailCessions } from '../../../shared/ceasefireTerms';
 import {
   ActionMode,
   AutoPaintDraft,
+  CeasefireProposalDetail,
   CessionDirection,
   CessionProposalDetail,
   CessionSpan,
@@ -78,6 +80,7 @@ export interface OverlayBridgeDeps {
   cessionIsAnnexationRef: RefBox<boolean>;
   cessionRectDragRef: RefBox<CessionRectDragState | null>;
   cessionPreviewRef: RefBox<CessionProposalDetail | null>;
+  ceasefirePreviewRef?: RefBox<CeasefireProposalDetail | null>;
   reducedMotionRef: RefBox<boolean>;
   showFactionNamesRef: RefBox<boolean>;
   factionLabelsRef: RefBox<FactionClusterAnchor[]>;
@@ -138,7 +141,14 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
       (deps.highlightedLogAreaRef.current?.spans?.length ?? 0) > 0 ||
       (deps.cessionEditActiveRef.current
         ? deps.cessionSelectedSpansRef.current.length
-        : (deps.cessionPreviewRef.current?.active_spans.length ?? 0)) > 0
+        : deps.cessionPreviewRef.current
+          ? deps.cessionPreviewRef.current.active_spans.length
+          : deps.ceasefirePreviewRef?.current
+            ? extractCeasefireDetailCessions(deps.ceasefirePreviewRef.current).reduce(
+                (acc, c) => acc + c.active_spans.length,
+                0
+              )
+            : 0) > 0
     ) {
       return true;
     }
@@ -198,6 +208,31 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
           targetColorId: targetFac?.color_id ?? null,
           isAnnexation: prevDetail.mode === 'all',
         };
+      } else if (deps.ceasefirePreviewRef?.current) {
+        const cfCessions = extractCeasefireDetailCessions(deps.ceasefirePreviewRef.current);
+        if (cfCessions.length > 0) {
+          const [first, second] = cfCessions;
+          const firstTargetFac = deps.factionMapRef.current.get(first.to_faction_id);
+          const secondTargetFac = second
+            ? deps.factionMapRef.current.get(second.to_faction_id)
+            : undefined;
+          cessionOverlay = {
+            activeSpans: first.active_spans,
+            lostSpans: first.lost_spans,
+            targetColorId: firstTargetFac?.color_id ?? null,
+            isAnnexation: false,
+            accentColor: '#fde047',
+            secondaryRegion: second
+              ? {
+                  activeSpans: second.active_spans,
+                  lostSpans: second.lost_spans,
+                  targetColorId: secondTargetFac?.color_id ?? null,
+                  isAnnexation: false,
+                  accentColor: '#38bdf8',
+                }
+              : null,
+          };
+        }
       }
     }
 

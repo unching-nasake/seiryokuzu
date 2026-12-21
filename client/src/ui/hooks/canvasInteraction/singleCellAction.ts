@@ -5,6 +5,7 @@ import { buildDeclareWarScope, computeWarScopeVersion } from '../../../shared/di
 import { ENEMY_REQUIRES_ADJACENCY_REASON } from '../../../shared/multiPaint';
 import {
   ActionMode,
+  CeasefireProposalDetail,
   CessionProposalDetail,
   DiplomacyState,
   FactionSummary,
@@ -79,6 +80,7 @@ export interface NormalBoardClickDeps {
   hoverInfoRef: RefBox<HoverInfo | null>;
   selectedInfoRef: RefBox<HoverInfo | null>;
   cessionPreviewRef: RefBox<CessionProposalDetail | null>;
+  ceasefirePreviewRef?: RefBox<CeasefireProposalDetail | null>;
   multiSelectActiveRef: RefBox<boolean>;
   multiSelectRunningRef: RefBox<boolean>;
   factionSpawnPickActiveRef: RefBox<boolean>;
@@ -330,7 +332,7 @@ export function handleNormalBoardClick(
   isTouch: boolean,
   executeActionAt: (x: number, y: number, info: HoverInfo | null) => void
 ): void {
-  if (deps.cessionPreviewRef.current !== null) {
+  if (deps.cessionPreviewRef.current !== null || deps.ceasefirePreviewRef?.current) {
     return;
   }
 

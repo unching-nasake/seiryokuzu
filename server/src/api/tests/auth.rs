@@ -1647,6 +1647,8 @@ async fn notifications_api_lifecycle_auth_validation_and_ws_sync() {
             },
             Json(CeasefireProposePayload {
                 target_faction_id: 1,
+                terms: Vec::new(),
+                counter_proposal_id: None,
             }),
         )
         .await
@@ -1685,7 +1687,11 @@ async fn notifications_api_lifecycle_auth_validation_and_ws_sync() {
             State(state.clone()),
             auth_headers("tok_n_lead"),
             Path(cf_id),
-            Json(CeasefireRespondPayload { accept: false }),
+            Json(CeasefireRespondPayload {
+                accept: false,
+                expected_proposal_id: None,
+                expected_terms_version: None,
+            }),
         )
         .await
         .status(),
