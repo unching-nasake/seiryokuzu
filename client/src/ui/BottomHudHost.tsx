@@ -440,6 +440,7 @@ export function BottomHudHost(props: BottomHudHostProps) {
         tool={multiSelect.multiSelectTool}
         targetLayers={multiSelect.multiSelectTargetLayers}
         maxLayers={props.maxLayers}
+        maxDevelopment={props.season.game_rules?.max_development}
         paintMaxPerSec={props.season.game_rules?.paint_max_per_sec}
         paintBurst={props.season.game_rules?.paint_burst}
         recolorMaxPerSec={props.season.game_rules?.recolor_max_per_sec}
@@ -517,6 +518,11 @@ export function BottomHudHost(props: BottomHudHostProps) {
         onSelectRecolorMode={() => {
           tools.onClosePaintPalette();
           tools.onChangeActionMode(1);
+        }}
+        onSelectDevelopMode={() => {
+          tools.onClosePaintPalette();
+          tools.onSetEyedropperActive(false);
+          tools.onChangeActionMode(2);
         }}
         onOpenAutoPaintModal={tools.onOpenAutoPaintModal}
         onResetPaintColorToFaction={() => {

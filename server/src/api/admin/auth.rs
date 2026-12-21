@@ -285,6 +285,7 @@ pub async fn admin_me(
         "cost_config": state.current_cost_config(),
         "game_rules": state.current_game_rules(),
         "game_title": state.current_game_title(),
+        "point_unit": state.current_point_unit(),
         "faction_name_max_len": state.current_faction_name_max_len(),
     }))
     .into_response()

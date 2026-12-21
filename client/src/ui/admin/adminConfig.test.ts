@@ -498,6 +498,16 @@ describe('adminConfig', () => {
     );
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, max_ticks: 100000 })).toBeNull();
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, max_ticks: 100001 })).toContain('ゲーム終了Tick数');
+    expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, max_development: 0 })).toBeNull();
+    expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, max_development: 255 })).toBeNull();
+    expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, max_development: 256 })).toContain('開発度上限');
+    expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_ap_grant_cooldown_ticks: 0 })).toBeNull();
+    expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_ap_grant_cooldown_ticks: 1001 })).toContain('配布クールダウン');
+    expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_ap_grant_cost_per_member_ap: 0 })).toContain('配布単価');
+    expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_ap_grant_max_ap: 0 })).toContain('配布上限');
+    expect(validateCostConfig({ ...DEFAULT_COST_CONFIG, dev_ap_base_cost: 0 })).toContain('開発AP基本コスト');
+    expect(validateCostConfig({ ...DEFAULT_COST_CONFIG, dev_ap_cost_step: 0 })).toContain('増加ステップ');
+    expect(validateCostConfig({ ...DEFAULT_COST_CONFIG, dev_ap_cost_increment: -1 })).toContain('増加量');
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, season_start_day: 32 })).toContain('開幕日');
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, season_start_hour: 24 })).toContain('開幕時');
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, season_start_minute: 60 })).toContain('開幕分');

@@ -877,6 +877,12 @@ export const api = {
       body: JSON.stringify({ game_title, expected_game_title }),
     }),
 
+  adminUpdatePointUnit: (point_unit: string, expected_point_unit?: string) =>
+    request<{ ok: boolean; point_unit: string }>('/api/admin/point_unit', {
+      method: 'POST',
+      body: JSON.stringify({ point_unit, expected_point_unit }),
+    }),
+
   adminRenameFaction: (
     factionId: number,
     name: string,

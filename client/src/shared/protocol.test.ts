@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   CELL_BYTES,
+  computeCellTickIncome,
+  computeDevelopApCost,
   computeEffectiveApBounds,
   encodeClientAction,
   encodeClientBatchAction,
@@ -410,4 +412,28 @@ it('単発非開戦のAP上限と単発・一括開戦確認の warScopeVersion 
   expect(batchWar.byteLength).toBe(30);
   expect(batchWar.getUint16(20, true)).toBe(2);
   expect(batchWar.getBigUint64(22, true)).toBe(scope);
+});
+
+describe('computeDevelopApCost & computeCellTickIncome', () => {
+  it('段階ステップAPコストと通常/中核の産出量を計算する', () => {
+    expect(computeDevelopApCost(0)).toBe(1);
+    expect(computeDevelopApCost(9)).toBe(1);
+    expect(computeDevelopApCost(10)).toBe(2);
+    expect(computeDevelopApCost(99)).toBe(10);
+    let total = 0;
+    for (let d = 0; d < 100; d++) total += computeDevelopApCost(d);
+    expect(total).toBe(550);
+
+    expect(
+      computeDevelopApCost(25, {
+        dev_ap_base_cost: 3,
+        dev_ap_cost_step: 5,
+        dev_ap_cost_increment: 2,
+      })
+    ).toBe(13);
+    expect(computeCellTickIncome(false, 0)).toBe(1);
+    expect(computeCellTickIncome(false, 4)).toBe(5);
+    expect(computeCellTickIncome(true, 0)).toBe(3);
+    expect(computeCellTickIncome(true, 4)).toBe(15);
+  });
 });

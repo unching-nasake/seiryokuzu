@@ -11,6 +11,8 @@ pub enum ActionMode {
     Recolor = 1,
     /// 指定色での打設・重ね塗り・敵マス上書き（色変更権限必須）
     PaintColored = 2,
+    /// 自勢力マスの開発（AP消費のみ）
+    Develop = 3,
 }
 
 impl ActionMode {
@@ -19,6 +21,7 @@ impl ActionMode {
             0 => Some(Self::Paint),
             1 => Some(Self::Recolor),
             2 => Some(Self::PaintColored),
+            3 => Some(Self::Develop),
             _ => None,
         }
     }
@@ -32,6 +35,7 @@ pub enum ActionKind {
     Recolor,
     CaptureEnemyNormal,
     CaptureEnemyCore,
+    Develop,
 }
 
 /// セル操作の評価結果
@@ -62,6 +66,12 @@ pub enum ActionError {
     NotOwnedForReinforce,
     /// 予定領有者と現在の領有勢力が一致しなくなっている
     ExpectedOwnerChanged,
+    /// 開発度が上限に到達している
+    MaxDevelopmentReached,
+    /// 自勢力以外のマスを開発しようとした
+    NotOwnedForDevelop,
+    /// 一括開発等の目標開発度に既に到達している
+    TargetDevelopmentReached(u8),
 }
 
 /// 包囲経過 Tick 数に応じた実効包囲攻撃ボーナス割引率（%）を算出する
@@ -692,6 +702,28 @@ impl Board {
                     custom_color: None,
                 })
             }
+            ActionMode::Develop => {
+                if faction_id == 0 || cell.faction_id != faction_id {
+                    return Err(ActionError::NotOwnedForDevelop);
+                }
+                let cur_dev = self.development_at(x, y);
+                if rules.max_development == 0 || cur_dev >= rules.max_development {
+                    return Err(ActionError::MaxDevelopmentReached);
+                }
+                if let Some(cond) = condition {
+                    if cond.target_layers > 0 && cur_dev >= cond.target_layers {
+                        return Err(ActionError::TargetDevelopmentReached(cond.target_layers));
+                    }
+                }
+                Ok(EvaluatedAction {
+                    support_owner: None,
+                    kind: ActionKind::Develop,
+                    cost: cfg.develop_ap_cost(cur_dev),
+                    is_enclave: false,
+                    target_faction: faction_id,
+                    custom_color: None,
+                })
+            }
             ActionMode::Paint | ActionMode::PaintColored => {
                 if faction_id == 0 {
                     return Err(ActionError::NotOwnedForRecolor);
@@ -883,6 +915,7 @@ impl Board {
             ActionKind::Recolor => {
                 next.color_id = requested_color_id;
             }
+            ActionKind::Develop => {}
             ActionKind::CaptureEnemyNormal | ActionKind::CaptureEnemyCore => {
                 next.faction_id = faction_id;
                 next.color_id = eval.custom_color.unwrap_or(faction_color_id);
@@ -950,6 +983,12 @@ impl Board {
                 self.set_development_in_place(x, y, next_dev);
             }
             ActionKind::Reinforce | ActionKind::Recolor => {}
+            ActionKind::Develop => {
+                let next_dev = self.cell_development[idx]
+                    .saturating_add(1)
+                    .min(rules.max_development);
+                self.set_development_in_place(x, y, next_dev);
+            }
         }
         let topology_changed = old.faction_id != next.faction_id
             || old.is_land() != next.is_land()

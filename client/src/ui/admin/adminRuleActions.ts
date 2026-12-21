@@ -34,7 +34,7 @@ function applySavedDraft<T extends object>(
   });
 }
 
-export type SaveTarget = 'ap' | 'cost' | 'all' | 'title' | GameRulesSection;
+export type SaveTarget = 'ap' | 'cost' | 'all' | 'title' | 'point_unit' | GameRulesSection;
 export interface AdminNotice {
   text: string;
   kind: 'ok' | 'warn' | 'err';

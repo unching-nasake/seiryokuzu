@@ -1675,8 +1675,25 @@ impl AppState {
 
         // DB TX コミット成功後にメモリ盤面を更新し、同じ board.write() ロック内でチャンク数分のバージョンを進める
         let dev_changed = !saved_dev_chunk_ids.is_empty();
-        let start_ver = {
+        let mut dev_diffs: Vec<(u16, u16, u8)> = Vec::new();
+        let (start_ver, dev_ver) = {
             let mut board = self.board.write();
+            if dev_changed {
+                for (idx, (&old_d, &new_d)) in board
+                    .cell_development
+                    .iter()
+                    .zip(final_development.iter())
+                    .enumerate()
+                {
+                    if old_d != new_d {
+                        dev_diffs.push((
+                            (idx % board.width) as u16,
+                            (idx / board.width) as u16,
+                            new_d,
+                        ));
+                    }
+                }
+            }
             board.cells = final_cells;
             board.cell_painters = final_painters;
             board.cell_development = final_development;
@@ -1698,9 +1715,11 @@ impl AppState {
             board.clear_chunk_dirty_ids(&saved_chunk_ids);
             board.clear_painter_chunk_dirty_ids(&saved_painter_chunk_ids);
             board.clear_development_chunk_dirty_ids(&saved_dev_chunk_ids);
-            if dev_changed {
-                self.bump_dev_version();
-            }
+            let dev_ver = if !dev_diffs.is_empty() {
+                Some(self.bump_dev_version())
+            } else {
+                None
+            };
             let start_ver = if !report.changed_cells.is_empty() {
                 let chunk_count =
                     if report.changed_cells.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD {
@@ -1731,10 +1750,10 @@ impl AppState {
                     cached_at: std::time::Instant::now(),
                 });
             }
-            start_ver
+            (start_ver, dev_ver)
         };
         self.invalidate_factions_cache();
-        if dev_changed {
+        if dev_ver.is_some() {
             self.clear_dev_snapshot_cache();
         }
 
@@ -1763,13 +1782,26 @@ impl AppState {
         );
 
         // 2. 盤面差分または再同期通知
+        let mut sent_resync = false;
         if let Some(sv) = start_ver {
             if report.changed_cells.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD {
+                sent_resync = true;
                 self.broadcast_event_frame(encode_event_json(r#"{"type":"resync_required"}"#));
             } else {
                 for (i, chunk) in report.changed_cells.chunks(4000).enumerate() {
                     let ver = sv + i as u64;
                     self.broadcast_diff_frame(encode_cell_diff_batch(ver, chunk));
+                }
+            }
+        }
+        if let Some(dv) = dev_ver {
+            if dev_diffs.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD {
+                if !sent_resync {
+                    self.broadcast_event_frame(encode_event_json(r#"{"type":"resync_required"}"#));
+                }
+            } else {
+                for chunk in dev_diffs.chunks(4000) {
+                    self.broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(dv, chunk));
                 }
             }
         }

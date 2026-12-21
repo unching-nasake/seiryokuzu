@@ -45,10 +45,14 @@ import {
 import {
   ActionMode,
   CELL_BYTES,
+  computeCellTickIncome,
+  computeDevelopApCost,
   CostConfig,
   DEFAULT_BOARD_SIZE,
   DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS,
+  DEFAULT_MAX_DEVELOPMENT,
   FactionClusterAnchor,
+  FALLBACK_DEV_PATCH_STRIDE,
   FALLBACK_PATCH_STRIDE,
   HoverInfo,
   MAX_LAYERS,
@@ -68,6 +72,7 @@ interface InitMsg {
   boardWidth: number;
   boardHeight: number;
   rawCellsBuffer?: SharedArrayBuffer | ArrayBuffer;
+  devCellsBuffer?: SharedArrayBuffer | ArrayBuffer;
   ctrlBuffer?: SharedArrayBuffer;
   skipInitialLabels?: boolean;
   labelGen?: number;
@@ -116,6 +121,7 @@ interface InspectMsg {
   phase: 'preparation' | 'active' | 'frozen';
   costConfig?: CostConfig;
   maxLayers?: number;
+  maxDevelopment?: number;
 }
 
 interface RecomputeLabelsMsg {
@@ -153,6 +159,7 @@ interface PlanMultiSelectMsg {
   phase: 'preparation' | 'active' | 'frozen';
   costConfig?: CostConfig;
   maxLayers?: number;
+  maxDevelopment?: number;
   targetLayers?: number | null;
   initialCoreRemaining?: number;
   allyInitialCoreRemaining?: Readonly<Record<number, number>>;
@@ -176,6 +183,8 @@ interface SetEncirclementTicksMsg {
 
 type LogicInbound =
   | { type: 'captureAutoPaint'; params: CaptureRequest; reply: MessagePort }
+  | { type: 'devSnapshot'; boardWidth: number; boardHeight: number; devBytes: ArrayBuffer }
+  | { type: 'patchDevFallback'; boardWidth: number; boardHeight: number; count: number; patchBytes: ArrayBuffer }
   | InitMsg
   | { type: 'setSeaSupplySupport'; support: SeaSupplySupport | undefined }
   | PatchFallbackMsg
@@ -193,6 +202,7 @@ let seaSupplySupport: SeaSupplySupport | undefined;
 let boardWidth = DEFAULT_BOARD_SIZE;
 let boardHeight = DEFAULT_BOARD_SIZE;
 let rawCells: Uint8Array<ArrayBufferLike> | null = null;
+let devCells: Uint8Array<ArrayBufferLike> | null = null;
 let ctrl: Int32Array | undefined;
 let cachedSnapshot = new Uint8Array(0);
 let spareSnapshot = new Uint8Array(0);
@@ -506,6 +516,15 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
   let needsWarConfirm = false;
   let blockedReason = '';
   let supportOwner: number | undefined;
+  const maxDev = msg.maxDevelopment ?? DEFAULT_MAX_DEVELOPMENT;
+  const cellDev =
+    devCells && y * bw + x < devCells.length ? devCells[y * bw + x] : 0;
+  const incomePerTick =
+    snap.terrain === 1 && snap.factionId > 0 ? computeCellTickIncome(snap.isCore, cellDev) : 0;
+  const nextDevApCost =
+    snap.terrain === 1 && snap.factionId > 0 && maxDev > 0 && cellDev < maxDev
+      ? computeDevelopApCost(cellDev, cfg)
+      : null;
 
   if (snap.terrain === 0) {
     actionLabel = '海域';
@@ -547,6 +566,18 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
     } else {
       canExecute = true;
       costAp = 0;
+    }
+  } else if (mode === 2) {
+    actionLabel = 'マス開発';
+    if (snap.factionId !== myFactionId) {
+      blockedReason = '自勢力のマスのみ開発できます';
+    } else if (maxDev <= 0) {
+      blockedReason = '現在マス開発は無効になっています';
+    } else if (cellDev >= maxDev) {
+      blockedReason = `開発度は上限（${maxDev}）に到達しています`;
+    } else {
+      costAp = nextDevApCost ?? computeDevelopApCost(cellDev, cfg);
+      canExecute = true;
     }
   } else {
     if (snap.factionId === 0) {
@@ -992,6 +1023,9 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
       costAp,
       needsWarConfirm,
       blockedReason,
+      development: cellDev,
+      incomePerTick,
+      nextDevApCost,
     },
   };
 }
@@ -1177,6 +1211,8 @@ function executePlanMultiSelect(
       phase: msg.phase,
       costConfig: msg.costConfig,
       maxLayers: msg.maxLayers,
+      maxDevelopment: msg.maxDevelopment,
+      devCells: devCells ?? undefined,
       targetLayers: msg.targetLayers,
       initialCoreRemaining: msg.initialCoreRemaining,
       allyInitialCoreRemaining: msg.allyInitialCoreRemaining,
@@ -1325,6 +1361,12 @@ if (typeof self !== 'undefined') {
         boardHeight = nextHeight;
         ctrl = msg.ctrlBuffer ? new Int32Array(msg.ctrlBuffer) : undefined;
         rawCells = new Uint8Array(msg.rawCellsBuffer);
+        devCells =
+          msg.devCellsBuffer && msg.devCellsBuffer.byteLength >= expectedCellsLen
+            ? new Uint8Array(msg.devCellsBuffer)
+            : devCells && devCells.length === expectedCellsLen
+              ? devCells
+              : new Uint8Array(expectedCellsLen);
         // 盤面サイズ縮小時は古いキャッシュバッファを解放する
         if (spareSnapshot.length > rawCells.length) spareSnapshot = new Uint8Array(0);
         if (cachedSnapshot.length > rawCells.length) {
@@ -1358,10 +1400,33 @@ if (typeof self !== 'undefined') {
         boardHeight = nextHeight;
         ctrl = msg.ctrlBuffer ? new Int32Array(msg.ctrlBuffer) : undefined;
         rawCells = null;
+        devCells = null;
         spareSnapshot = new Uint8Array(0);
         cachedSnapshot = new Uint8Array(0);
         cachedVisited = new Uint8Array(0);
         cachedQueue = new Int32Array(0);
+      }
+      break;
+    }
+    case 'devSnapshot': {
+      if (msg.boardWidth !== boardWidth || msg.boardHeight !== boardHeight) break;
+      const arr = new Uint8Array(msg.devBytes);
+      if (arr.byteLength !== boardWidth * boardHeight) break;
+      devCells = arr;
+      break;
+    }
+    case 'patchDevFallback': {
+      if (!devCells || msg.boardWidth !== boardWidth || msg.boardHeight !== boardHeight) break;
+      if (!Number.isInteger(msg.count) || msg.count <= 0) break;
+      const view = new DataView(msg.patchBytes);
+      const u8 = new Uint8Array(msg.patchBytes);
+      const maxCount = Math.min(msg.count, Math.floor(msg.patchBytes.byteLength / FALLBACK_DEV_PATCH_STRIDE));
+      for (let i = 0; i < maxCount; i++) {
+        const pOff = i * FALLBACK_DEV_PATCH_STRIDE;
+        const x = view.getUint16(pOff, true);
+        const y = view.getUint16(pOff + 2, true);
+        if (!isValidCoord(x, y, boardWidth, boardHeight)) continue;
+        devCells[y * boardWidth + x] = u8[pOff + 4];
       }
       break;
     }

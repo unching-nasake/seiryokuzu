@@ -1,3 +1,4 @@
+mod action_develop;
 mod action_paint;
 mod action_recolor;
 mod batch_log;

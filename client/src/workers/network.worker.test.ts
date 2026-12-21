@@ -7,6 +7,8 @@ import {
   OP_SERVER_ACTION_RESULT,
   OP_SERVER_EVENT_JSON,
   OP_SERVER_CELL_DIFF,
+  OP_SERVER_DEV_DIFF,
+  DEV_DIFF_HEADER_BYTES,
   OP_SERVER_PONG,
   OP_SERVER_TICK_SYNC,
 } from '../shared/protocol';
@@ -2010,5 +2012,43 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     );
     // WS の正式同期完了までは操作禁止 (synced=false) を維持する
     expect(posted.some(isSyncedTrue)).toBe(false);
+  });
+
+  it('OP_SERVER_DEV_DIFF を受信すると非SABモードで patchBytes を含む devDiff を転送する', async () => {
+    const fetchMock = vi.fn();
+    const { posted, mockSelf, getSocket } = await setupWorkerEnv(fetchMock);
+    mockSelf.onmessage!({
+      data: {
+        type: 'init',
+        wsUrl: 'ws://localhost/ws',
+        snapshotUrl: '/api/board/snapshot',
+        boardWidth: 16,
+        boardHeight: 16,
+        sabEnabled: false,
+        bufferGen: 1,
+        wsGen: 1,
+      },
+    } as MessageEvent);
+
+    const frame = new ArrayBuffer(DEV_DIFF_HEADER_BYTES + 5);
+    const dv = new DataView(frame);
+    const u8 = new Uint8Array(frame);
+    u8[0] = OP_SERVER_DEV_DIFF;
+    dv.setBigUint64(1, 7n, true);
+    dv.setUint32(9, 1, true);
+    dv.setUint16(13, 3, true);
+    dv.setUint16(15, 4, true);
+    u8[17] = 55;
+    getSocket()!.onmessage!({ data: frame } as MessageEvent);
+
+    const devDiffMsg = posted.find(
+      (m) => (m as { type?: string }).type === 'devDiff'
+    ) as { count: number; minX: number; minY: number; maxX: number; maxY: number; patchBytes?: ArrayBuffer } | undefined;
+    expect(devDiffMsg).toBeDefined();
+    expect(devDiffMsg!.count).toBe(1);
+    expect(devDiffMsg!.minX).toBe(3);
+    expect(devDiffMsg!.minY).toBe(4);
+    const patch = new Uint8Array(devDiffMsg!.patchBytes!);
+    expect(patch[4]).toBe(55);
   });
 });

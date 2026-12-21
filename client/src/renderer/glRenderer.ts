@@ -1,5 +1,6 @@
 import {
   DEFAULT_BOARD_SIZE,
+  DEFAULT_MAX_DEVELOPMENT,
   FactionSummary,
   fillGpuTexWithSea,
   isPackedOldCoreCell,
@@ -26,6 +27,12 @@ export class BoardGLRenderer {
   private boardTex!: WebGLTexture;
   private factionTex!: WebGLTexture;
   private paletteTex!: WebGLTexture;
+  private devTex!: WebGLTexture;
+  private devTexWidth = 1;
+  private devTexHeight = 1;
+  private lastDevCells: Uint8Array | null = null;
+  private lastDevWidth = 0;
+  private lastDevHeight = 0;
   private plainFactionColors: Map<number, number> | null = null;
   private factionMetaBuf = new Uint8Array(256 * 256 * 4);
   private lastUploadedFactionMeta: Uint8Array | null = null;
@@ -49,11 +56,13 @@ export class BoardGLRenderer {
   private uHoverAccent!: WebGLUniformLocation;
   private uBoardSize!: WebGLUniformLocation;
   private uMaxLayers!: WebGLUniformLocation;
+  private uMaxDevelopment!: WebGLUniformLocation | null;
   private uAssimilationReq!: WebGLUniformLocation;
 
   public boardWidth = DEFAULT_BOARD_SIZE;
   public boardHeight = DEFAULT_BOARD_SIZE;
   private _maxLayers = MAX_LAYERS;
+  private _maxDevelopment = DEFAULT_MAX_DEVELOPMENT;
   private _assimilationRequiredTicks = 10;
   public camera: CameraState = { cx: DEFAULT_BOARD_SIZE / 2, cy: DEFAULT_BOARD_SIZE / 2, zoom: 2.0 };
   private _overlayMode: OverlayMode = 0;
@@ -118,6 +127,17 @@ export class BoardGLRenderer {
   public set maxLayers(v: number) {
     if (this._maxLayers !== v) {
       this._maxLayers = v;
+      this.requestRender();
+    }
+  }
+
+  public get maxDevelopment(): number {
+    return this._maxDevelopment;
+  }
+  public set maxDevelopment(v: number) {
+    const next = Math.max(1, Math.min(255, Math.trunc(v || DEFAULT_MAX_DEVELOPMENT)));
+    if (this._maxDevelopment !== next) {
+      this._maxDevelopment = next;
       this.requestRender();
     }
   }
@@ -316,6 +336,9 @@ export class BoardGLRenderer {
       this.initGLResources();
       this.contextLost = false;
       this.restorePhase = 'awaiting_upload';
+      if (this.lastDevCells && this.lastDevWidth > 0 && this.lastDevHeight > 0) {
+        this.uploadDevFull(this.lastDevCells, this.lastDevWidth, this.lastDevHeight);
+      }
       this.resize();
     } catch (err) {
       this.contextLost = true;
@@ -486,6 +509,35 @@ export class BoardGLRenderer {
       gl.uniform1i(gl.getUniformLocation(program, 'u_boardTex'), 0);
       gl.uniform1i(gl.getUniformLocation(program, 'u_factionTex'), 1);
       gl.uniform1i(gl.getUniformLocation(program, 'u_paletteTex'), 2);
+      const uDevTexLoc = gl.getUniformLocation(program, 'u_devTex');
+      if (uDevTexLoc) {
+        gl.uniform1i(uDevTexLoc, 3);
+      }
+
+      // 開発度テクスチャ (R8UI)。タイムラプス単体版など未供給環境では 1x1 ダミー [0] を維持する
+      const devTex = gl.createTexture();
+      if (!devTex) throw new Error('開発度テクスチャの作成に失敗しました');
+      gl.activeTexture(gl.TEXTURE0 + 3);
+      gl.bindTexture(gl.TEXTURE_2D, devTex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.R8UI,
+        1,
+        1,
+        0,
+        gl.RED_INTEGER,
+        gl.UNSIGNED_BYTE,
+        new Uint8Array(1)
+      );
+      this.devTex = devTex;
+      this.devTexWidth = 1;
+      this.devTexHeight = 1;
 
       this.uResolution = gl.getUniformLocation(program, 'u_resolution')!;
       this.uDrawingBufferSize = gl.getUniformLocation(program, 'u_drawingBufferSize')!;
@@ -501,6 +553,7 @@ export class BoardGLRenderer {
       this.uHoverAccent = gl.getUniformLocation(program, 'u_hoverAccent')!;
       this.uBoardSize = gl.getUniformLocation(program, 'u_boardSize')!;
       this.uMaxLayers = gl.getUniformLocation(program, 'u_maxLayers')!;
+      this.uMaxDevelopment = gl.getUniformLocation(program, 'u_maxDevelopment');
       this.uAssimilationReq = gl.getUniformLocation(program, 'u_assimilationReq')!;
 
       // すべてのリソースと Uniform 取得が成功した後にのみインスタンスへ反映する
@@ -1623,6 +1676,9 @@ export class BoardGLRenderer {
     );
     gl.uniform2i(this.uBoardSize, this.boardWidth, this.boardHeight);
     gl.uniform1i(this.uMaxLayers, this._maxLayers);
+    if (this.uMaxDevelopment) {
+      gl.uniform1i(this.uMaxDevelopment, this._maxDevelopment);
+    }
     gl.uniform1i(this.uAssimilationReq, this._assimilationRequiredTicks);
 
     const checkRestoreDraw = this.restorePhase === 'awaiting_render';
@@ -1665,7 +1721,89 @@ export class BoardGLRenderer {
     gl.deleteTexture(this.boardTex);
     gl.deleteTexture(this.factionTex);
     gl.deleteTexture(this.paletteTex);
+    if (this.devTex) {
+      gl.deleteTexture(this.devTex);
+    }
+    this.lastDevCells = null;
     gl.deleteVertexArray(this.vao);
     gl.deleteProgram(this.program);
+  }
+
+  /** 開発度テクスチャ (R8UI) を全量転送する */
+  public uploadDevFull(devCells: Uint8Array, width: number, height: number): void {
+    if (this.disposed || this.contextLost || !this.devTex) return;
+    if (width <= 0 || height <= 0 || devCells.byteLength < width * height) return;
+    const gl = this.gl;
+    this.lastDevCells = devCells;
+    this.lastDevWidth = width;
+    this.lastDevHeight = height;
+    const view =
+      devCells.byteLength === width * height ? devCells : devCells.subarray(0, width * height);
+    gl.activeTexture(gl.TEXTURE0 + 3);
+    gl.bindTexture(gl.TEXTURE_2D, this.devTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.R8UI,
+      width,
+      height,
+      0,
+      gl.RED_INTEGER,
+      gl.UNSIGNED_BYTE,
+      view
+    );
+    this.devTexWidth = width;
+    this.devTexHeight = height;
+    if (this._overlayMode === 7) {
+      this.requestRender();
+    }
+  }
+
+  /** 開発度テクスチャ (R8UI) の指定矩形を部分転送する */
+  public uploadDevSubRect(
+    devCells: Uint8Array,
+    width: number,
+    height: number,
+    minX: number,
+    minY: number,
+    maxX: number,
+    maxY: number
+  ): void {
+    if (this.disposed || this.contextLost || !this.devTex) return;
+    if (this.devTexWidth !== width || this.devTexHeight !== height) {
+      this.uploadDevFull(devCells, width, height);
+      return;
+    }
+    const x0 = Math.max(0, minX);
+    const y0 = Math.max(0, minY);
+    const x1 = Math.min(width - 1, maxX);
+    const y1 = Math.min(height - 1, maxY);
+    if (x0 > x1 || y0 > y1) return;
+    const rw = x1 - x0 + 1;
+    const rh = y1 - y0 + 1;
+    const sub = new Uint8Array(rw * rh);
+    for (let row = 0; row < rh; row++) {
+      const srcStart = (y0 + row) * width + x0;
+      sub.set(devCells.subarray(srcStart, srcStart + rw), row * rw);
+    }
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE0 + 3);
+    gl.bindTexture(gl.TEXTURE_2D, this.devTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texSubImage2D(
+      gl.TEXTURE_2D,
+      0,
+      x0,
+      y0,
+      rw,
+      rh,
+      gl.RED_INTEGER,
+      gl.UNSIGNED_BYTE,
+      sub
+    );
+    if (this._overlayMode === 7) {
+      this.requestRender();
+    }
   }
 }

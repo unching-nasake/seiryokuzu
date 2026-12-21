@@ -268,15 +268,17 @@ pub(super) async fn commit_extinction_action(
 
     settle();
     let dev_changed = !saved_dev_cids.is_empty();
-    let start_ver = {
+    let (start_ver, dev_ver) = {
         let mut board = ctx.state.board.write();
         board.apply_cell_diffs_in_place(&all_diffs);
         board.remove_encirclement_cleared_cells(&cleared_encirclement_indices);
         board.apply_painter_diffs_in_place(&painter_diffs, &saved_painter_cids);
-        if dev_changed {
+        let dev_ver = if dev_changed {
             board.apply_development_diffs_in_place(&dev_diffs, &saved_dev_cids);
-            ctx.state.bump_dev_version();
-        }
+            Some(ctx.state.bump_dev_version())
+        } else {
+            None
+        };
         board.mark_index_dirty_ids(&saved_cids);
         board.clear_chunk_dirty_ids(&saved_cids);
         let chunk_count = if all_diffs.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD {
@@ -285,7 +287,7 @@ pub(super) async fn commit_extinction_action(
             all_diffs.chunks(4000).len().max(1) as u64
         };
         ctx.state.bump_encirclement_port_seas_version();
-        ctx.state.bump_board_version_n(chunk_count).0
+        (ctx.state.bump_board_version_n(chunk_count).0, dev_ver)
     };
     ctx.state.clear_snapshot_cache();
     if dev_changed {
@@ -350,7 +352,9 @@ pub(super) async fn commit_extinction_action(
         ));
     }
 
+    let mut sent_resync = false;
     if all_diffs.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD {
+        sent_resync = true;
         ctx.state
             .broadcast_event_frame(encode_event_json(r#"{"type":"resync_required"}"#));
     } else {
@@ -358,6 +362,19 @@ pub(super) async fn commit_extinction_action(
             let ver = start_ver + i as u64;
             ctx.state
                 .broadcast_diff_frame(encode_cell_diff_batch(ver, chunk));
+        }
+    }
+    if let Some(dv) = dev_ver {
+        if dev_diffs.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD {
+            if !sent_resync {
+                ctx.state
+                    .broadcast_event_frame(encode_event_json(r#"{"type":"resync_required"}"#));
+            }
+        } else {
+            for chunk in dev_diffs.chunks(4000) {
+                ctx.state
+                    .broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(dv, chunk));
+            }
         }
     }
 
@@ -473,6 +490,7 @@ pub(super) async fn commit_standard_action(
             let dev_cid = board.chunk_id(x, y);
             Some((
                 dev_cid,
+                next_dev,
                 board.extract_development_chunk_bytes_with_override(dev_cid, x, y, next_dev),
             ))
         } else {
@@ -610,7 +628,7 @@ pub(super) async fn commit_standard_action(
         }
     }
 
-    if let Some((dev_cid, ref blob)) = dev_update {
+    if let Some((dev_cid, _, ref blob)) = dev_update {
         if let Err(e) = crate::db::save_development_chunks_in_tx(
             &mut ctx.tx,
             ctx.season_id,
@@ -765,7 +783,7 @@ pub(super) async fn commit_standard_action(
 
     settle();
     let total_diff_len = 1 + ctx.linked_core_promotions.len();
-    let ((applied_cell, _), board_ver, encirclement_removed) = {
+    let ((applied_cell, _), board_ver, dev_ver, encirclement_removed) = {
         let mut board = ctx.state.board.write();
         let idx = board.idx(ctx.msg.x as usize, ctx.msg.y as usize);
         let had_encirclement = board.cell_encirclement.contains_key(&idx);
@@ -796,10 +814,12 @@ pub(super) async fn commit_standard_action(
         if let Some((painter_cid, _)) = painter_update {
             board.clear_painter_chunk_dirty_ids(&[painter_cid]);
         }
-        if let Some((dev_cid, _)) = dev_update {
+        let dev_ver = if let Some((dev_cid, _, _)) = dev_update {
             board.clear_development_chunk_dirty_ids(&[dev_cid]);
-            ctx.state.bump_dev_version();
-        }
+            Some(ctx.state.bump_dev_version())
+        } else {
+            None
+        };
         board.remove_encirclement_cleared_cells(&cleared_encirclement_indices);
         board.clear_chunk_dirty_ids(&saved_cids);
         // 盤面更新と同一ロック内で発進港世代・盤面バージョンを原子的に進める
@@ -829,7 +849,7 @@ pub(super) async fn commit_standard_action(
             total_diff_len.div_ceil(4000).max(1) as u64
         };
         let start_ver = ctx.state.bump_paint_version(chunk_count, ctx.prev_cell.faction_id, res.0.faction_id);
-        (res, start_ver, encirclement_removed)
+        (res, start_ver, dev_ver, encirclement_removed)
     };
     let active_only_encirclement_topology_changed =
         ctx.rules_cfg.encirclement_capture_ticks == 0
@@ -905,6 +925,13 @@ pub(super) async fn commit_standard_action(
                     .broadcast_diff_frame(encode_cell_diff_batch(ver, chunk));
             }
         }
+    }
+
+    if let (Some(dv), Some((_, next_dev, _))) = (dev_ver, dev_update.as_ref()) {
+        ctx.state.broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(
+            dv,
+            &[(ctx.msg.x, ctx.msg.y, *next_dev)],
+        ));
     }
 
     crate::api::dispatch_auto_cancelled_cessions_live(ctx.state, &auto_cancelled_cessions);

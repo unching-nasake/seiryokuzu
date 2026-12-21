@@ -3524,4 +3524,74 @@ describe('multiPaint', () => {
     expect(step2Already.encirclementBonusPct).toBe(50);
     expect(step2Already.costAp).toBeLessThan(5);
   });
+
+  it('mode=2 (開発) で段階ステップAP計算・目標到達済み判定・展開ステップ・ライブ評価が正しく動作する', () => {
+    const size = 6;
+    const buf = createLandBoard(size);
+    const devCells = new Uint8Array(size * size);
+    // (1,1) 自勢力 dev=9, (2,1) 自勢力 dev=11, (3,1) 敵勢力, (4,1) 海
+    setCell(buf, size, 1, 1, { factionId: 1, layers: 1 });
+    devCells[1 * size + 1] = 9;
+    setCell(buf, size, 2, 1, { factionId: 1, layers: 1 });
+    devCells[1 * size + 2] = 11;
+    setCell(buf, size, 3, 1, { factionId: 2, layers: 1 });
+    setCell(buf, size, 4, 1, { land: false });
+
+    const plan = planMultiSelectExecution(
+      buf,
+      size,
+      [
+        { x: 1, y: 1 },
+        { x: 2, y: 1 },
+        { x: 3, y: 1 },
+        { x: 4, y: 1 },
+      ],
+      {
+        myFactionId: 1,
+        mode: 2,
+        selectedColorId: 0,
+        warFactionIds: new Set(),
+        canDeclareWar: true,
+        canRecolor: true,
+        phase: 'active',
+        maxDevelopment: 100,
+        devCells,
+        targetLayers: 11,
+        availableAp: 10,
+      },
+      () => 0
+    );
+    expect(plan.executable.length).toBe(1);
+    expect(plan.executable[0].x).toBe(1);
+    expect(plan.executable[0].kind).toBe('develop');
+    // 9 -> 10 (1 AP) + 10 -> 11 (2 AP) = 3 AP
+    expect(plan.totalCostAp).toBe(3);
+    expect(plan.totalActionCount).toBe(2);
+    expect(plan.alreadySatisfied?.length).toBe(1);
+    expect(plan.skipped.length).toBe(2);
+
+    const steps = buildMultiSelectExecutionSteps(plan.executable, 11);
+    expect(steps.map((s) => [s.stepTargetLayer, s.stepCostAp])).toEqual([
+      [10, 1],
+      [11, 2],
+    ]);
+
+    const dSend = evaluateLiveBatchStep(
+      plan.executable[0],
+      { terrain: 1, colorId: 1, layers: 1, isCore: false, factionId: 1, adjacent: true },
+      {
+        mode: 2,
+        recolorTargetColorId: 0,
+        myFactionId: 1,
+        maxLayers: 100,
+        maxDevelopment: 100,
+        liveDev: 9,
+        targetLayers: 11,
+        warFactionIds: new Set(),
+        approvedWarFactionIds: new Set(),
+        hasPendingBatchAdjacent: false,
+      }
+    );
+    expect(dSend).toEqual({ action: 'send', confirmWar: false, expectedCostAp: 1 });
+  });
 });

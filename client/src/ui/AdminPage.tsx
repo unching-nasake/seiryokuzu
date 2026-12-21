@@ -34,9 +34,11 @@ import {
   ApConfig,
   CostConfig,
   DEFAULT_GAME_TITLE,
+  DEFAULT_POINT_UNIT,
   FactionSummary,
   GameRulesConfig,
   MAX_GAME_TITLE_LEN,
+  MAX_POINT_UNIT_LEN,
 } from '../shared/protocol';
 import { type AdminNotice, createAdminRuleActions } from './admin/adminRuleActions';
 import { useAdminMapPreview } from './admin/useAdminMapPreview';
@@ -114,6 +116,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
   const [costConfig, setCostConfig] = useState<CostConfig>(DEFAULT_COST_CONFIG);
   const [gameRules, setGameRules] = useState<GameRulesConfig>(DEFAULT_GAME_RULES);
   const [gameTitleInput, setGameTitleInput] = useState<string>(DEFAULT_GAME_TITLE);
+  const [pointUnitInput, setPointUnitInput] = useState<string>(DEFAULT_POINT_UNIT);
   const [listState, setListState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [factions, setFactions] = useState<FactionSummary[]>([]);
   const [renameInputs, setRenameInputs] = useState<Record<number, FactionRenameDraft>>({});
@@ -142,6 +145,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
   const costBaseRef = useRef<CostConfig>(DEFAULT_COST_CONFIG);
   const rulesBaseRef = useRef<GameRulesConfig>(DEFAULT_GAME_RULES);
   const gameTitleBaseRef = useRef<string>(DEFAULT_GAME_TITLE);
+  const pointUnitBaseRef = useRef<string>(DEFAULT_POINT_UNIT);
   const latestOnlineSnapshotRef = useRef<AdminOnlineSnapshot>(createEmptyOnlineSnapshot());
   // 定期更新で別タブのセッションをログアウト対象に取り込まない。
   const logoutIdRef = useRef<string | null>(null);
@@ -243,6 +247,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
     costBaseRef.current = DEFAULT_COST_CONFIG;
     rulesBaseRef.current = DEFAULT_GAME_RULES;
     gameTitleBaseRef.current = DEFAULT_GAME_TITLE;
+    pointUnitBaseRef.current = DEFAULT_POINT_UNIT;
     setActualLandPct('--');
     applyDefaults();
     setSeedFactionCount(4);
@@ -393,6 +398,8 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
       setMaxLakeAreaPct(me.map_params.max_lake_area_pct ?? 5);
       gameTitleBaseRef.current = me.game_title || DEFAULT_GAME_TITLE;
       setGameTitleInput(gameTitleBaseRef.current);
+      pointUnitBaseRef.current = me.point_unit || DEFAULT_POINT_UNIT;
+      setPointUnitInput(pointUnitBaseRef.current);
       if (me.ap_config) {
         apBaseRef.current = me.ap_config;
         setApConfig(me.ap_config);
@@ -1351,6 +1358,52 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
     }
   };
 
+  const currentPointUnit = status.point_unit || DEFAULT_POINT_UNIT;
+
+  const handleSavePointUnit = async (e: Event) => {
+    e.preventDefault();
+    if (busyRef.current) return;
+    const trimmed = pointUnitInput.trim();
+    if (!trimmed) {
+      setNotice({ target: 'point_unit', fields: ['point_unit'], text: '勢力ポイントの単位を入力してください', kind: 'err' });
+      return;
+    }
+    if (Array.from(trimmed).length > MAX_POINT_UNIT_LEN) {
+      setNotice({
+        target: 'point_unit',
+        fields: ['point_unit'],
+        text: `勢力ポイントの単位は ${MAX_POINT_UNIT_LEN} 文字以内で入力してください`,
+        kind: 'err',
+      });
+      return;
+    }
+    if (!beginBusy()) return;
+    const generation = statusGenRef.current;
+    setNotice(null);
+    try {
+      const res = await api.adminUpdatePointUnit(trimmed, currentPointUnit);
+      if (!isCurrent(generation)) return;
+      pointUnitBaseRef.current = res.point_unit;
+      setPointUnitInput(res.point_unit);
+      setStatus((prev) => (prev ? { ...prev, point_unit: res.point_unit } : prev));
+      setNotice({
+        target: 'point_unit',
+        text: `勢力ポイント単位を「${res.point_unit}」に更新しました。`,
+        kind: 'ok',
+      });
+    } catch (err) {
+      if (!isCurrent(generation) || clearIfUnauthorized(err, clearAdminSession)) return;
+      setNotice({
+        target: 'point_unit',
+        text: err instanceof Error ? err.message : '勢力ポイント単位の更新に失敗しました',
+        kind: 'err',
+      });
+      if (err instanceof ApiError && err.status === 409) await refreshBoardStatus(generation);
+    } finally {
+      endBusy();
+    }
+  };
+
   const localNotice = notice?.target &&
     activeTab === (notice.target === 'schedule' || notice.target === 'title' ? 'map' : 'rules')
     ? notice : null;
@@ -1595,6 +1648,9 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
             onSaveApConfig={handleSaveApConfig}
             onSaveCostConfig={handleSaveCostConfig}
             onSaveRulesConfig={handleSaveRulesConfig}
+            pointUnitInput={pointUnitInput}
+            setPointUnitInput={setPointUnitInput}
+            onSavePointUnit={handleSavePointUnit}
           />
         )}
 

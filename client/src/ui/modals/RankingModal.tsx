@@ -10,6 +10,7 @@ import { api } from '../../shared/api';
 import { getProtectorateIds, getSuzerainId } from '../../shared/diplomacy';
 import {
   Alliance,
+  DEFAULT_POINT_UNIT,
   DiplomacyState,
   FactionSummary,
   PALETTE_HEX,
@@ -83,6 +84,7 @@ export interface RankingModalProps {
   phase: SeasonPhase;
   seasonId: number;
   apiSeasonId?: number;
+  pointUnit?: string;
   onHighlightFaction?: (factionId: number) => void;
   onClose: () => void;
 }
@@ -93,6 +95,7 @@ export function RankingModal({
   phase,
   seasonId,
   apiSeasonId,
+  pointUnit = DEFAULT_POINT_UNIT,
   onHighlightFaction,
   onClose,
 }: RankingModalProps) {
@@ -450,6 +453,7 @@ export function RankingModal({
                 <th>順位</th>
                 <th>勢力名</th>
                 <th>領土数</th>
+                <th>ポイント</th>
                 <th>メンバー</th>
               </tr>
             </thead>
@@ -523,12 +527,18 @@ export function RankingModal({
                     })()}
                   </td>
                   <td style={{ fontWeight: 700 }}>{f.territory_count.toLocaleString()}</td>
+                  <td>
+                    {pointUnit} {(f.points ?? 0).toLocaleString()}
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                      +{(f.points_per_tick ?? 0).toLocaleString()}/T
+                    </div>
+                  </td>
                   <td>{f.member_count}</td>
                 </tr>
               ))}
               {rankedFactions.length === 0 && (
                 <tr>
-                  <td colSpan={4} style={{ color: 'var(--text-muted)' }}>
+                  <td colSpan={5} style={{ color: 'var(--text-muted)' }}>
                     {factions.length === 0
                       ? 'まだ勢力が登録されていません。'
                       : '一致する勢力が見つかりません。'}

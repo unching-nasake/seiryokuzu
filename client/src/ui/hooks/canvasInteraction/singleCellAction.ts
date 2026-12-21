@@ -11,6 +11,8 @@ import {
   FactionSummary,
   HoverInfo,
   MAX_LAYERS,
+  DEFAULT_MAX_DEVELOPMENT,
+  computeDevelopApCost,
   SeasonStatus,
   UserProfile,
   WireActionMode,
@@ -116,6 +118,9 @@ export function resolveWireAction(
   selectedColorId: number,
   paintColorId: number | null
 ): { wireMode: WireActionMode; wireColorId: number } {
+  if (actionMode === 2) {
+    return { wireMode: 3, wireColorId: 0 };
+  }
   const effPaintColor = actionMode === 0 && canRecolor ? paintColorId : null;
   const wireMode: WireActionMode = actionMode === 1 ? 1 : effPaintColor !== null ? 2 : 0;
   const wireColorId = actionMode === 1 ? selectedColorId : (effPaintColor ?? 0);
@@ -233,7 +238,7 @@ export function executeSingleCellAction(
       }
       return;
     }
-    if (cur.actionMode === 0 && matchedInfo.costAp > cur.user.ap) {
+    if ((cur.actionMode === 0 || cur.actionMode === 2) && matchedInfo.costAp > cur.user.ap) {
       deps.addToast(
         `APが不足しています（必要: ${formatAp(matchedInfo.costAp)} AP / 保有: ${formatAp(cur.user.ap)} AP）`,
         'error'
@@ -254,6 +259,21 @@ export function executeSingleCellAction(
         }
         if (live.colorId === cur.selectedColorId) {
           deps.addToast('現在と同じ色です', 'error');
+          return;
+        }
+      } else if (cur.actionMode === 2) {
+        if (live.factionId !== cur.user.faction_id) {
+          deps.addToast('自勢力のマスのみ開発できます', 'error');
+          return;
+        }
+        const maxDevCfg = cur.season.game_rules?.max_development ?? DEFAULT_MAX_DEVELOPMENT;
+        if (maxDevCfg <= 0) {
+          deps.addToast('現在マス開発は無効になっています', 'error');
+          return;
+        }
+        const estCost = computeDevelopApCost(0, cur.season.cost_config);
+        if (cur.user.ap < estCost) {
+          deps.addToast(`APが不足しています（保有: ${formatAp(cur.user.ap)} AP）`, 'error');
           return;
         }
       } else {
@@ -317,7 +337,7 @@ export function executeSingleCellAction(
     costAp: hasMatchedInfo ? matchedInfo!.costAp : 1,
     costKnown: hasMatchedInfo,
     confirmWar: false,
-    ...(hasMatchedInfo && wireMode === 0 ? { warMaxCostAp: matchedInfo!.costAp } : {}),
+    ...(hasMatchedInfo && (wireMode === 0 || wireMode === 3) ? { warMaxCostAp: matchedInfo!.costAp } : {}),
     disableAllianceSupport: cur.singleSupport === false,
     expectedFactionId: cur.user.faction_id,
     expectedUserId: cur.user.id,

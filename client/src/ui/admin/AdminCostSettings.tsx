@@ -1,7 +1,15 @@
 import { SaveNotice, useFieldError } from './SaveNotice';
 import { useRef } from 'preact/hooks';
 import { applyAttackDiscount } from '../../shared/encirclement';
-import { DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT, MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT } from '../../shared/protocol';
+import {
+  computeDevelopApCost,
+  DEFAULT_DEV_AP_BASE_COST,
+  DEFAULT_DEV_AP_COST_INCREMENT,
+  DEFAULT_DEV_AP_COST_STEP,
+  DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT,
+  DEFAULT_MAX_DEVELOPMENT,
+  MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT,
+} from '../../shared/protocol';
 import { DEFAULT_COST_CONFIG, DEFAULT_GAME_RULES, fallbackNum, numVal, parseNumInput } from './adminConfig';
 import type { AdminRulesTabProps } from './AdminRulesTab';
 
@@ -28,6 +36,18 @@ export function AdminCostSettings({
   const encirclementBonusEnabled = curEncirclementDiscountPct > 0;
 
   const curEncirclementCaptureTicks = fallbackNum(gameRules.encirclement_capture_ticks, DEFAULT_GAME_RULES.encirclement_capture_ticks);
+  const curDevBase = fallbackNum(costConfig.dev_ap_base_cost ?? DEFAULT_DEV_AP_BASE_COST, DEFAULT_DEV_AP_BASE_COST);
+  const curDevStep = fallbackNum(costConfig.dev_ap_cost_step ?? DEFAULT_DEV_AP_COST_STEP, DEFAULT_DEV_AP_COST_STEP);
+  const curDevInc = fallbackNum(costConfig.dev_ap_cost_increment ?? DEFAULT_DEV_AP_COST_INCREMENT, DEFAULT_DEV_AP_COST_INCREMENT);
+  const curMaxDev = Math.max(0, Math.min(255, Math.trunc(fallbackNum(gameRules.max_development ?? DEFAULT_MAX_DEVELOPMENT, DEFAULT_MAX_DEVELOPMENT))));
+  let totalDevCostToMax = 0;
+  for (let d = 0; d < curMaxDev; d++) {
+    totalDevCostToMax += computeDevelopApCost(d, {
+      dev_ap_base_cost: curDevBase,
+      dev_ap_cost_step: curDevStep,
+      dev_ap_cost_increment: curDevInc,
+    });
+  }
   const fieldError = useFieldError();
   return (
     <section class="admin-card" style={{ marginTop: '18px' }}>
@@ -386,6 +406,92 @@ export function AdminCostSettings({
                 )}
               </div>
             </div>
+          </div>
+        </div>
+
+        <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid var(--border)' }}>
+          <h3 style={{ fontSize: '14px', marginBottom: '8px' }}>マス開発 AP コスト（段階ステップ方式・AP消費のみ）</h3>
+          <div class="admin-grid">
+            <div class="form-field">
+              <label htmlFor="rule-dev_ap_base_cost">開発 基本コスト（1〜1000 AP / 標準: {DEFAULT_DEV_AP_BASE_COST}）</label>
+              <input
+                {...fieldError('dev_ap_base_cost')}
+                id="rule-dev_ap_base_cost"
+                type="number"
+                class="input"
+                min={1}
+                max={1000}
+                value={numVal(costConfig.dev_ap_base_cost ?? DEFAULT_DEV_AP_BASE_COST)}
+                onInput={(e) =>
+                  setCostConfig((prev) => ({
+                    ...prev,
+                    dev_ap_base_cost: parseNumInput((e.target as HTMLInputElement).value),
+                  }))
+                }
+                onBlur={() =>
+                  setCostConfig((prev) => ({
+                    ...prev,
+                    dev_ap_base_cost: Math.max(1, fallbackNum(prev.dev_ap_base_cost ?? DEFAULT_DEV_AP_BASE_COST, DEFAULT_DEV_AP_BASE_COST)),
+                  }))
+                }
+              />
+            </div>
+            <div class="form-field">
+              <label htmlFor="rule-dev_ap_cost_step">増加ステップ（1〜255 段階ごと / 標準: {DEFAULT_DEV_AP_COST_STEP}）</label>
+              <input
+                {...fieldError('dev_ap_cost_step')}
+                id="rule-dev_ap_cost_step"
+                type="number"
+                class="input"
+                min={1}
+                max={255}
+                value={numVal(costConfig.dev_ap_cost_step ?? DEFAULT_DEV_AP_COST_STEP)}
+                onInput={(e) =>
+                  setCostConfig((prev) => ({
+                    ...prev,
+                    dev_ap_cost_step: parseNumInput((e.target as HTMLInputElement).value),
+                  }))
+                }
+                onBlur={() =>
+                  setCostConfig((prev) => ({
+                    ...prev,
+                    dev_ap_cost_step: Math.max(1, Math.min(255, fallbackNum(prev.dev_ap_cost_step ?? DEFAULT_DEV_AP_COST_STEP, DEFAULT_DEV_AP_COST_STEP))),
+                  }))
+                }
+              />
+            </div>
+            <div class="form-field">
+              <label htmlFor="rule-dev_ap_cost_increment">ステップ毎の増加量（0〜1000 AP / 標準: {DEFAULT_DEV_AP_COST_INCREMENT}）</label>
+              <input
+                {...fieldError('dev_ap_cost_increment')}
+                id="rule-dev_ap_cost_increment"
+                type="number"
+                class="input"
+                min={0}
+                max={1000}
+                value={numVal(costConfig.dev_ap_cost_increment ?? DEFAULT_DEV_AP_COST_INCREMENT)}
+                onInput={(e) =>
+                  setCostConfig((prev) => ({
+                    ...prev,
+                    dev_ap_cost_increment: parseNumInput((e.target as HTMLInputElement).value),
+                  }))
+                }
+                onBlur={() =>
+                  setCostConfig((prev) => ({
+                    ...prev,
+                    dev_ap_cost_increment: Math.max(0, fallbackNum(prev.dev_ap_cost_increment ?? DEFAULT_DEV_AP_COST_INCREMENT, DEFAULT_DEV_AP_COST_INCREMENT)),
+                  }))
+                }
+              />
+            </div>
+          </div>
+          <div class="field-hint">
+            式: 基本 + floor(現在開発度 / ステップ) × 増加量。
+            プレビュー: 0→1 が <strong>{computeDevelopApCost(0, { dev_ap_base_cost: curDevBase, dev_ap_cost_step: curDevStep, dev_ap_cost_increment: curDevInc })} AP</strong>、
+            10→11 が <strong>{computeDevelopApCost(10, { dev_ap_base_cost: curDevBase, dev_ap_cost_step: curDevStep, dev_ap_cost_increment: curDevInc })} AP</strong>、
+            50→51 が <strong>{computeDevelopApCost(50, { dev_ap_base_cost: curDevBase, dev_ap_cost_step: curDevStep, dev_ap_cost_increment: curDevInc })} AP</strong>、
+            90→91 が <strong>{computeDevelopApCost(90, { dev_ap_base_cost: curDevBase, dev_ap_cost_step: curDevStep, dev_ap_cost_increment: curDevInc })} AP</strong>
+            （0→{curMaxDev} 合計 <strong>{totalDevCostToMax.toLocaleString()} AP</strong>）。
           </div>
         </div>
 

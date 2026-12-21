@@ -13,7 +13,9 @@ import {
 } from '../encirclement';
 import {
   CELL_BYTES,
+  computeDevelopApCost,
   DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS,
+  DEFAULT_MAX_DEVELOPMENT,
   MAX_LAYERS,
   PALETTE_SIZE,
   readCellOldCoreTtl,
@@ -107,8 +109,13 @@ export function planMultiSelectExecution(
   const skipped: MultiSelectSkippedItem[] = [];
   const counts = { claim: 0, reinforce: 0, capture: 0, recolor: 0 };
   const maxLayers = params.maxLayers ?? MAX_LAYERS;
+  const maxDevelopment = params.maxDevelopment ?? DEFAULT_MAX_DEVELOPMENT;
   const effectiveTargetLayers =
-    params.mode === 0 ? normalizeMultiSelectTargetLayers(params.targetLayers, maxLayers) : null;
+    params.mode === 0
+      ? normalizeMultiSelectTargetLayers(params.targetLayers, maxLayers)
+      : params.mode === 2
+        ? normalizeMultiSelectTargetLayers(params.targetLayers, maxDevelopment)
+        : null;
 
   if (
     !Number.isInteger(boardWidth) ||
@@ -249,6 +256,80 @@ export function planMultiSelectExecution(
       targetLayers: null,
       insufficientAp: false,
       counts,
+      warTargets: [],
+      enclaveCount: 0,
+      coreDistancePenaltyCount: 0,
+      reorderedForAdjacency: false,
+    };
+  }
+
+  // 開発モード（AP消費のみ）
+  if (params.mode === 2) {
+    const devCfg = { ...DEFAULT_COST_CONFIG, ...(params.costConfig ?? {}) };
+    const devCells = params.devCells;
+    let totalCostAp = 0;
+    let totalActionCount = 0;
+    let devCount = 0;
+    for (const c of uniqueCells) {
+      const off = c.key * CELL_BYTES;
+      const terrain = rawCells[off] & 0x01;
+      const factionId = rawCells[off + 4] | (rawCells[off + 5] << 8);
+      if (terrain === 0) {
+        skipped.push({ x: c.x, y: c.y, key: c.key, reason: '海域' });
+      } else if (factionId !== params.myFactionId) {
+        skipped.push({ x: c.x, y: c.y, key: c.key, reason: '自勢力のマスのみ開発可能です' });
+      } else if (maxDevelopment <= 0) {
+        skipped.push({ x: c.x, y: c.y, key: c.key, reason: '現在マス開発は無効になっています' });
+      } else {
+        const curDev = devCells && c.key < devCells.length ? devCells[c.key] : 0;
+        const goalDev = effectiveTargetLayers ?? Math.min(maxDevelopment, curDev + 1);
+        if (curDev >= maxDevelopment) {
+          alreadySatisfied.push({ x: c.x, y: c.y, key: c.key, layers: curDev });
+          continue;
+        }
+        if (curDev >= goalDev) {
+          alreadySatisfied.push({ x: c.x, y: c.y, key: c.key, layers: curDev });
+          continue;
+        }
+        const steps = goalDev - curDev;
+        let cellCost = 0;
+        for (let d = curDev; d < goalDev; d++) {
+          cellCost += computeDevelopApCost(d, devCfg);
+        }
+        const firstStepCost = computeDevelopApCost(curDev, devCfg);
+        executable.push({
+          x: c.x,
+          y: c.y,
+          key: c.key,
+          kind: 'develop',
+          colorId: null,
+          costAp: cellCost,
+          firstStepCostAp: firstStepCost,
+          baseCostAp: firstStepCost,
+          actionCount: steps,
+          startLayers: curDev,
+          targetLayers: goalDev,
+          isEnclave: false,
+          coreDistance: 0,
+          coreDistanceAddedAp: 0,
+          targetFactionId: params.myFactionId,
+          needsWarConfirm: false,
+          order: executable.length + 1,
+        });
+        totalCostAp += cellCost;
+        totalActionCount += steps;
+        devCount += 1;
+      }
+    }
+    return {
+      executable,
+      alreadySatisfied,
+      skipped,
+      totalCostAp,
+      totalActionCount,
+      targetLayers: effectiveTargetLayers,
+      insufficientAp: totalCostAp > params.availableAp,
+      counts: { ...counts, develop: devCount },
       warTargets: [],
       enclaveCount: 0,
       coreDistancePenaltyCount: 0,

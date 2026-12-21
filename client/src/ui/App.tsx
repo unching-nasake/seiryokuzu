@@ -1375,6 +1375,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     setFactionSpawnCell,
     setFactionCreateDraft,
     seasonMaxLayers: season.game_rules?.max_layers,
+    seasonMaxDevelopment: season.game_rules?.max_development,
     seasonAssimilationRequiredTicks: season.game_rules?.assimilation_required_ticks,
     notifSeqRef,
     resolvedJoinReqSeqRef,

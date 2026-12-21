@@ -7,7 +7,11 @@ import {
   ActionMode,
   CellEncirclementInfo,
   CellMetaResponse,
+  computeCellTickIncome,
+  computeDevelopApCost,
   DEFAULT_INITIAL_CORE_QUOTA,
+  DEFAULT_MAX_DEVELOPMENT,
+  DEFAULT_POINT_UNIT,
   FactionSummary,
   HoverInfo,
   PALETTE_HEX,
@@ -672,6 +676,8 @@ export function HoverInspectorPanel({
   const myFaction =
     user && user.faction_id > 0 ? factionMap.get(user.faction_id) : undefined;
   const initialCoreQuota = season.game_rules?.initial_core_quota ?? DEFAULT_INITIAL_CORE_QUOTA;
+  const maxDevelopment = season.game_rules?.max_development ?? DEFAULT_MAX_DEVELOPMENT;
+  const pointUnit = season.point_unit || DEFAULT_POINT_UNIT;
   const oldCoreTtlMax = season.game_rules?.old_core_ttl_ticks ?? 10;
   const myInitialCoreRemaining = myFaction
     ? Math.max(0, initialCoreQuota - (myFaction.initial_core_used ?? 0))
@@ -789,6 +795,34 @@ export function HoverInspectorPanel({
               </strong>
             </div>
           )}
+
+          {activeInfo.factionId > 0 && (() => {
+            const dev = activeInfo.development ?? cachedMeta?.development ?? 0;
+            const income =
+              activeInfo.incomePerTick ??
+              cachedMeta?.income_per_tick ??
+              computeCellTickIncome(activeInfo.isCore, dev);
+            const nextDevCost =
+              activeInfo.nextDevApCost !== undefined
+                ? activeInfo.nextDevApCost
+                : cachedMeta?.next_dev_ap_cost !== undefined
+                  ? cachedMeta.next_dev_ap_cost
+                  : maxDevelopment > 0 && dev < maxDevelopment
+                    ? computeDevelopApCost(dev, season.cost_config)
+                    : null;
+            return (
+              <div
+                class="hover-row"
+                title="APを消費して開発度を上げると、このマスから毎Tick産出される勢力ポイントが増えます（中核は3倍）"
+              >
+                <span>開発 / 産出</span>
+                <strong>
+                  {dev} / {maxDevelopment} · +{income} {pointUnit}/T
+                  {nextDevCost !== null ? ` (次 ${nextDevCost}AP)` : ' (上限)'}
+                </strong>
+              </div>
+            );
+          })()}
 
           {hasOldCoreHistory ? (
             activeInfo.factionId > 0 && !activeInfo.isCore && (
@@ -1005,7 +1039,8 @@ export function HoverInspectorPanel({
                 season.phase === 'active' &&
                 activeInfo.canExecute;
               const showCostWarning =
-                (actionMode === 0 || canCreateFromSelected) && activeInfo.costAp > availableAp;
+                (actionMode === 0 || actionMode === 2 || canCreateFromSelected) &&
+                activeInfo.costAp > availableAp;
               const canJoinFromSelected =
                 Boolean(user) &&
                 user!.faction_id <= 0 &&
@@ -1136,7 +1171,7 @@ export function HoverInspectorPanel({
                         (canCreateFromSelected
                           ? activeInfo.costAp > availableAp
                           : !activeInfo.canExecute ||
-                            (actionMode === 0 && activeInfo.costAp > availableAp))
+                            ((actionMode === 0 || actionMode === 2) && activeInfo.costAp > availableAp))
                       }
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && e.repeat) {

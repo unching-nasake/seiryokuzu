@@ -133,6 +133,7 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/rules_config", post(api::admin_update_rules_config_route))
         .route("/api/admin/all_config", post(api::admin_update_all_config))
         .route("/api/admin/game_title", post(api::admin_update_game_title))
+        .route("/api/admin/point_unit", post(api::admin_update_point_unit))
         .route("/api/admin/factions/{id}/rename", post(api::admin_rename_faction))
         .route("/api/admin/factions/{id}", delete(api::admin_delete_faction))
         .route("/api/admin/users/{id}", delete(api::admin_delete_user))

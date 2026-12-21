@@ -12,6 +12,7 @@ pub const OP_SERVER_ACTION_RESULT: u8 = 0x82;
 pub const OP_SERVER_TICK_SYNC: u8 = 0x86;
 pub const OP_SERVER_EVENT_JSON: u8 = 0x84;
 pub const OP_SERVER_PONG: u8 = 0x85;
+pub const OP_SERVER_DEV_DIFF: u8 = 0x87;
 
 // アクション結果ステータス
 pub const STATUS_OK: u8 = 0;
@@ -310,6 +311,21 @@ pub fn encode_cell_diff_batch(board_version: u64, updates: &[(u16, u16, Cell)]) 
     buf
 }
 
+/// 開発度差分バッチをバイナリフレームへエンコード
+/// [0x87, dev_version:u64 LE, count:u32 LE, (x:u16 LE, y:u16 LE, dev:u8) * count]
+pub fn encode_dev_diff_batch(dev_version: u64, updates: &[(u16, u16, u8)]) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(13 + updates.len() * 5);
+    buf.push(OP_SERVER_DEV_DIFF);
+    buf.extend_from_slice(&dev_version.to_le_bytes());
+    buf.extend_from_slice(&(updates.len() as u32).to_le_bytes());
+    for &(x, y, dev) in updates {
+        buf.extend_from_slice(&x.to_le_bytes());
+        buf.extend_from_slice(&y.to_le_bytes());
+        buf.push(dev);
+    }
+    buf
+}
+
 /// 単一アクション結果をエンコード
 /// [0x82, status:u8, ap:u32 LE, target_faction:u16 LE, cost_ap:u16 LE, msg_len:u16 LE, msg_utf8...]
 pub fn encode_action_result(
@@ -444,6 +460,7 @@ mod tests {
             (0u8, ActionMode::Paint),
             (1u8, ActionMode::Recolor),
             (2u8, ActionMode::PaintColored),
+            (3u8, ActionMode::Develop),
         ] {
             let x = 0x1234u16.to_le_bytes();
             let y = 0xABCDu16.to_le_bytes();
@@ -502,7 +519,7 @@ mod tests {
         assert!(ClientActionMsg::decode(&[OP_CLIENT_ACTION, 0, 0, 0, 0, 0, 0]).is_none());
         assert!(ClientActionMsg::decode(&[OP_CLIENT_ACTION, 0, 0, 0, 0, 0, 0, 0, 0]).is_none());
         assert!(ClientActionMsg::decode(&[OP_CLIENT_PING, 0, 0, 0, 0, 0, 0, 0]).is_none());
-        assert!(ClientActionMsg::decode(&[OP_CLIENT_ACTION, 0, 0, 0, 0, 3, 0, 0]).is_none());
+        assert!(ClientActionMsg::decode(&[OP_CLIENT_ACTION, 0, 0, 0, 0, 4, 0, 0]).is_none());
     }
 
     #[test]
@@ -743,5 +760,20 @@ mod tests {
         assert_eq!(decoded_batch.batch_id, 99);
         assert_eq!(decoded_batch.action.condition.unwrap().expected_owner, Some(2));
         assert_eq!(decoded_batch.action.confirm_war.unwrap().war_scope_version, Some(scope));
+    }
+
+    #[test]
+    fn encode_dev_diff_batch_encodes_header_and_entries() {
+        let frame = encode_dev_diff_batch(0x0102_0304_0506_0708, &[(10, 20, 42), (300, 400, 0)]);
+        assert_eq!(frame.len(), 13 + 2 * 5);
+        assert_eq!(frame[0], OP_SERVER_DEV_DIFF);
+        assert_eq!(u64::from_le_bytes(frame[1..9].try_into().unwrap()), 0x0102_0304_0506_0708);
+        assert_eq!(u32::from_le_bytes(frame[9..13].try_into().unwrap()), 2);
+        assert_eq!(u16::from_le_bytes(frame[13..15].try_into().unwrap()), 10);
+        assert_eq!(u16::from_le_bytes(frame[15..17].try_into().unwrap()), 20);
+        assert_eq!(frame[17], 42);
+        assert_eq!(u16::from_le_bytes(frame[18..20].try_into().unwrap()), 300);
+        assert_eq!(u16::from_le_bytes(frame[20..22].try_into().unwrap()), 400);
+        assert_eq!(frame[22], 0);
     }
 }

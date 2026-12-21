@@ -33,6 +33,7 @@ export interface ToolPanelProps {
   getActiveInfo: () => HoverInfo | null;
   onSelectPaintMode: () => void;
   onSelectRecolorMode: () => void;
+  onSelectDevelopMode?: () => void;
   onOpenAutoPaintModal: () => void;
   onResetPaintColorToFaction: () => void;
   onTogglePaintPalette: () => void;
@@ -102,6 +103,7 @@ function ToolPanelContents(props: ToolPanelProps & { isTouchUi: boolean }) {
     getActiveInfo,
     onSelectPaintMode,
     onSelectRecolorMode,
+    onSelectDevelopMode,
     onOpenAutoPaintModal,
     onResetPaintColorToFaction,
     onTogglePaintPalette,
@@ -136,9 +138,22 @@ function ToolPanelContents(props: ToolPanelProps & { isTouchUi: boolean }) {
           <IconPalette class="ui-icon-sm" />
           <span>マス色変更</span>
         </button>
+        {onSelectDevelopMode && (
+          <button
+            class={`mode-btn ${actionMode === 2 ? 'active' : ''}`}
+            title="APを消費して自勢力マスの開発度を上げ、毎Tickの勢力ポイント産出を増やします"
+            onClick={onSelectDevelopMode}
+          >
+            <span>開発</span>
+          </button>
+        )}
       </div>
 
-      {actionMode === 0 ? (
+      {actionMode === 2 ? (
+        <div class="paint-color-perm-note">
+          自勢力マスを選択して AP のみで開発度を +1 上げます。開発度が高いほど 1 マスのポイント産出量が増え、段階的に必要 AP も増えます。
+        </div>
+      ) : actionMode === 0 ? (
         <>
           {props.supportOption && <AllianceSupportCheckbox {...props.supportOption} />}
           <div class="paint-color-bar">

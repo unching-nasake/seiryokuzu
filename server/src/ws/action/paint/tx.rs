@@ -648,7 +648,7 @@ async fn record_action_log_or_build_deferred(
             "({}, {}) を重ね塗りした ({}層 / -{} AP)",
             msg.x, msg.y, next_layers_preview, eval.cost
         )),
-        ActionKind::Recolor => None,
+        ActionKind::Recolor | ActionKind::Develop => None,
         ActionKind::CaptureEnemyNormal => {
             let target_name = prev_faction_name.unwrap_or("相手");
             Some(format!(

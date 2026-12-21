@@ -6,6 +6,24 @@ export const MAX_LAYERS = 100;
 export const DEFAULT_INITIAL_CORE_QUOTA = 100;
 export const DEFAULT_ASSIMILATION_MAX_DISTANCE = 1;
 /** ルール設定で許可される重ね塗り最大層数の上限値 */
+/** 開発度上限のデフォルト値（サーバー側 rules.rs と同期） */
+export const DEFAULT_MAX_DEVELOPMENT = 100;
+/** 開発度上限の最大値 */
+export const MAX_DEVELOPMENT_LIMIT = 255;
+/** 勢力ポイント単位のデフォルト値 */
+export const DEFAULT_POINT_UNIT = '💰️';
+/** 勢力ポイント単位の最大文字数 */
+export const MAX_POINT_UNIT_LEN = 8;
+/** 開発 AP コスト（段階ステップ方式）のデフォルト値 */
+export const DEFAULT_DEV_AP_BASE_COST = 1;
+export const DEFAULT_DEV_AP_COST_STEP = 10;
+export const DEFAULT_DEV_AP_COST_INCREMENT = 1;
+/** 全メンバー AP 配布設定のデフォルト値 */
+export const DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS = 10;
+export const DEFAULT_POINT_AP_GRANT_COST_PER_MEMBER_AP = 10;
+export const DEFAULT_POINT_AP_GRANT_MAX_AP = 100;
+/** 非 SAB 開発度差分転送用パッチの 1 セルあたりバイト長 (x:u16 LE, y:u16 LE, dev:u8) */
+export const FALLBACK_DEV_PATCH_STRIDE = 5;
 export const MAX_LAYERS_LIMIT = 100;
 /** 自然中核化に必要な Tick 数の上限（サーバー Cell の 7bit 格納に合わせる） */
 export const MAX_ASSIMILATION_REQUIRED_TICKS = 100;
@@ -34,9 +52,12 @@ export const OP_SERVER_ACTION_RESULT = 0x82;
 export const OP_SERVER_TICK_SYNC = 0x86;
 export const OP_SERVER_EVENT_JSON = 0x84;
 export const OP_SERVER_PONG = 0x85;
+export const OP_SERVER_DEV_DIFF = 0x87;
 
 /** OP_SERVER_CELL_DIFF ヘッダ長: [op:1B, board_version:u64 LE (8B), count:u32 LE (4B)] */
 export const CELL_DIFF_HEADER_BYTES = 13;
+/** OP_SERVER_DEV_DIFF ヘッダ長: [op:1B, dev_version:u64 LE (8B), count:u32 LE (4B)] */
+export const DEV_DIFF_HEADER_BYTES = 13;
 /** OP_SERVER_ACTION_RESULT ヘッダ長: [op:1B, status:u8, ap:u32 LE, target_faction:u16 LE, cost_ap:u16 LE, msg_len:u16 LE] */
 export const ACTION_RESULT_HEADER_BYTES = 12;
 
@@ -192,10 +213,10 @@ export function pickDistinctColorId(usedColors: ReadonlySet<number>): number {
 }
 
 export type SeasonPhase = 'preparation' | 'active' | 'frozen';
-export type ActionMode = 0 | 1; // 0: 塗る/重ね塗り/奪う, 1: マス色変更
-/** WebSocket 送信用アクションモード (0: 塗る[勢力色], 1: マス色変更, 2: 塗る[指定色]) */
-export type WireActionMode = 0 | 1 | 2;
-export type OverlayMode = 0 | 1 | 2 | 3 | 4 | 5 | 6; // 0:通常, 1:勢力色, 2:層数, 3:中核/同化, 4:同盟, 5:外交, 6:保護国
+export type ActionMode = 0 | 1 | 2; // 0: 塗る/重ね塗り/奪う, 1: マス色変更, 2: 開発
+/** WebSocket 送信用アクションモード (0: 塗る[勢力色], 1: マス色変更, 2: 塗る[指定色], 3: 開発) */
+export type WireActionMode = 0 | 1 | 2 | 3;
+export type OverlayMode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7; // 0:通常, 1:勢力色, 2:層数, 3:中核/同化, 4:同盟, 5:外交, 6:保護国, 7:開発度
 
 export interface MapGenParams {
   width: number;
@@ -379,10 +400,35 @@ export interface CostConfig {
   core_distance_step: number;
   core_distance_rate: number;
   encirclement_attack_discount_pct: number;
+  dev_ap_base_cost?: number;
+  dev_ap_cost_step?: number;
+  dev_ap_cost_increment?: number;
+}
+
+/** 段階ステップ方式の 1 段階あたりの開発 AP コストを算出する（サーバー側 CostConfig::develop_ap_cost と同期） */
+export function computeDevelopApCost(
+  currentDev: number,
+  costCfg?: Partial<CostConfig> | null
+): number {
+  const base = Math.max(1, Math.trunc(costCfg?.dev_ap_base_cost ?? DEFAULT_DEV_AP_BASE_COST));
+  const step = Math.max(1, Math.trunc(costCfg?.dev_ap_cost_step ?? DEFAULT_DEV_AP_COST_STEP));
+  const inc = Math.max(0, Math.trunc(costCfg?.dev_ap_cost_increment ?? DEFAULT_DEV_AP_COST_INCREMENT));
+  const dev = Math.max(0, Math.trunc(currentDev));
+  return base + Math.floor(dev / step) * inc;
+}
+
+/** 1 マスあたりの Tick 勢力ポイント産出量を算出する（サーバー側 cell_tick_income と同期） */
+export function computeCellTickIncome(isCore: boolean, dev: number): number {
+  const safeDev = Math.max(0, Math.min(MAX_DEVELOPMENT_LIMIT, Math.trunc(dev)));
+  return (1 + safeDev) * (isCore ? 3 : 1);
 }
 
 export interface GameRulesConfig {
   max_layers: number;
+  max_development?: number;
+  point_ap_grant_cooldown_ticks?: number;
+  point_ap_grant_cost_per_member_ap?: number;
+  point_ap_grant_max_ap?: number;
   initial_core_quota: number;
   assimilation_required_ticks: number;
   assimilation_max_distance: number;
@@ -594,6 +640,7 @@ export interface SeasonStatus {
   cost_config?: CostConfig;
   game_rules?: GameRulesConfig;
   game_title?: string;
+  point_unit?: string;
   faction_name_max_len?: number;
 }
 
@@ -645,6 +692,7 @@ export interface AdminStatus {
   cost_config?: CostConfig;
   game_rules?: GameRulesConfig;
   game_title?: string;
+  point_unit?: string;
   faction_name_max_len?: number;
 }
 
@@ -724,6 +772,9 @@ export interface FactionSummary {
   member_count: number;
   join_policy?: number;
   protection_remaining_ticks?: number;
+  points?: number;
+  points_per_tick?: number;
+  ap_grant_cooldown_ticks?: number;
 }
 
 export interface CellEncirclementInfo {
@@ -744,6 +795,9 @@ export interface CellMetaResponse {
   is_core?: boolean;
   painter_user_id: number | null;
   painter_username: string | null;
+  development?: number;
+  income_per_tick?: number;
+  next_dev_ap_cost?: number | null;
   encirclement?: CellEncirclementInfo | null;
   encirclement_pending?: boolean;
 }
@@ -818,6 +872,9 @@ export interface FactionDetail {
   allow_member_recolor?: boolean;
   join_policy?: number;
   protection_remaining_ticks?: number;
+  points?: number;
+  points_per_tick?: number;
+  ap_grant_cooldown_ticks?: number;
   members: FactionMemberInfo[];
 }
 
@@ -1136,6 +1193,9 @@ export interface HoverInfo {
   costAp: number;
   needsWarConfirm: boolean;
   blockedReason: string;
+  development?: number;
+  incomePerTick?: number;
+  nextDevApCost?: number | null;
 }
 
 /** 生セル 8B バッファから 7bit の自然中核化カウント (0..=127) を読み取る */

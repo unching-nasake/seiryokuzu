@@ -660,6 +660,7 @@ export function GameModalsHost({
           phase={season.phase}
           seasonId={season.season_number ?? season.season_id}
           apiSeasonId={season.season_id}
+          pointUnit={season.point_unit}
           onHighlightFaction={(fid) => {
             setPinnedFactionId(fid);
             focusFaction(fid);

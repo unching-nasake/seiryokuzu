@@ -750,6 +750,13 @@ export async function executeMultiSelectBatch(
           liveCell.adjacent ||
           pendingReflectKeys.size > 0 ||
           (myFaction?.territory_count ?? 0) > 0;
+        const liveDevCells = ctx.buffersRef.current?.devCells;
+        const liveDev =
+          liveDevCells && step.y * curBoardW + step.x < liveDevCells.length
+            ? liveDevCells[step.y * curBoardW + step.x]
+            : 0;
+        const maxDevelopment =
+          ctx.stateRef.current.season.game_rules?.max_development ?? 100;
         return evaluateLiveBatchStep(
           stepItem,
           { ...liveCell, nearestCoreDist },
@@ -758,6 +765,8 @@ export async function executeMultiSelectBatch(
             recolorTargetColorId: opts.colorId,
             myFactionId: startFactionId,
             maxLayers: maxLayersLimit,
+            maxDevelopment,
+            liveDev,
             targetLayers: step.finalTargetLayer,
             minExpectedLayers,
             costConfig: effCfg,
@@ -888,19 +897,23 @@ export async function executeMultiSelectBatch(
         sentStepCount += 1;
         // 指定色（ID 0 を含む）のある手は権限喪失時に通常塗りへ変えず、上の前提検査で停止する
         const wireMode: WireActionMode =
-          opts.mode === 1 ? 1 : step.colorId !== null ? 2 : 0;
-        const wireColorId = opts.mode === 1 ? opts.colorId : (step.colorId ?? 0);
+          opts.mode === 2 ? 3 : opts.mode === 1 ? 1 : step.colorId !== null ? 2 : 0;
+        const wireColorId = opts.mode === 1 ? opts.colorId : opts.mode === 2 ? 0 : (step.colorId ?? 0);
         const nextExpectedLayer =
           opts.mode === 0
             ? step.kind === 'reinforce'
               ? Math.min(maxLayersLimit, lastEffectiveLayers + 1)
               : 1
-            : undefined;
+            : opts.mode === 2
+              ? lastEffectiveLayers + 1
+              : undefined;
         const reinforceOnly = opts.mode === 0 && step.kind === 'reinforce';
         const conditionTargetLayers =
           opts.mode === 0
             ? (step.finalTargetLayer ?? (reinforceOnly ? (nextExpectedLayer ?? 1) : 1))
-            : undefined;
+            : opts.mode === 2
+              ? (step.finalTargetLayer ?? nextExpectedLayer ?? 1)
+              : undefined;
         const sentActionId = ctx.nextActionIdRef.current + 1;
         const stepSelectionGen = ctx.multiSelectSelectionGenRef?.current;
         const outcome = await sendBatchSingleAction(
@@ -923,7 +936,9 @@ export async function executeMultiSelectBatch(
           expectedCostAp,
           opts.mode === 0
             ? { targetLayers: conditionTargetLayers, reinforceOnly, expectedOwner: step.item.supportOwner ?? startFactionId }
-            : undefined,
+            : opts.mode === 2
+              ? { targetLayers: conditionTargetLayers, reinforceOnly: false }
+              : undefined,
           decision.confirmWar && decision.warTargetFactionId !== undefined
             ? opts.approvedWarScopeVersions?.get(decision.warTargetFactionId)
             : undefined
@@ -999,6 +1014,23 @@ export async function executeMultiSelectBatch(
                 expectedNextLayer: nextExpectedLayer,
                 maxLayers: maxLayersLimit,
               });
+            }
+          } else if (opts.mode === 2) {
+            const okKey = cellKey(step.x, step.y, curBoardW);
+            const appliedDev =
+              typeof outcome.appliedLayers === 'number' && Number.isFinite(outcome.appliedLayers)
+                ? outcome.appliedLayers
+                : (nextExpectedLayer ?? 1);
+            batchExpectedLayerByKey.set(okKey, appliedDev);
+            const maxDevLim =
+              ctx.stateRef.current.season.game_rules?.max_development ?? 100;
+            const effTarget =
+              step.finalTargetLayer !== null
+                ? Math.min(step.finalTargetLayer, maxDevLim)
+                : null;
+            if (effTarget === null || appliedDev >= effTarget || step.isFinalStepForCell) {
+              ctx.removeMultiSelectCells([{ x: step.x, y: step.y }]);
+              completedCellKeys.add(okKey);
             }
           } else {
             ctx.removeMultiSelectCells([{ x: step.x, y: step.y }]);

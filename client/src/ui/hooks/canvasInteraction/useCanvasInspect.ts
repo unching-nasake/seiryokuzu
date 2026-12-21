@@ -51,6 +51,7 @@ export interface InspectMessagePayload {
   phase: SeasonStatus['phase'];
   costConfig: SeasonStatus['cost_config'];
   maxLayers: number | undefined;
+  maxDevelopment: number | undefined;
 }
 
 /** logicWorker へ送信する inspect メッセージのペイロードを組み立てる */
@@ -108,6 +109,7 @@ export function buildInspectPayload(
     phase: cur.season.phase,
     costConfig: cur.season.cost_config,
     maxLayers: cur.season.game_rules?.max_layers,
+    maxDevelopment: cur.season.game_rules?.max_development,
   };
 }
 
