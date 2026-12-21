@@ -808,7 +808,9 @@ pub(crate) async fn end_joint_at_tick(
                AND a.fid = war_wait.attacker
                AND a.representative IS NOT NULL
                AND d.representative IS NOT NULL
-               AND (a.seat IS NOT NULL OR d.seat IS NOT NULL)
+               AND (a.seat IS NULL OR a.alliance_id IS NOT NULL)
+               AND (d.seat IS NULL OR d.alliance_id IS NOT NULL)
+               AND (a.alliance_id IS NOT NULL OR d.alliance_id IS NOT NULL)
                AND (
                  (a.representative = j.rep_a AND d.representative = j.rep_b)
                  OR (a.representative = j.rep_b AND d.representative = j.rep_a)

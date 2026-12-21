@@ -605,6 +605,37 @@ describe('protectorate diplomacy helpers', () => {
     }
   });
 
+  it('campaignStats は片側の加盟席が失効(seat_expired)したペアを一括停戦対象から外す', () => {
+    const campaign = {
+      id: 77,
+      attacker: 1,
+      defender: 2,
+      attack_name: '攻撃同盟',
+      defense_name: null,
+      started_at: '',
+      waiting: [],
+      offers: [],
+      members: [
+        { id: 1, name: '攻撃A', alliance_id: 10, seat_expired: 0, leader: 1, attacking: 1, joined: 1, alive: 1, captured: 0, lost: 0 },
+        { id: 3, name: '脱退宗主S', alliance_id: null, seat_expired: 1, protectorate_id: 1, leader: 3, attacking: 0, joined: 1, alive: 1, captured: 0, lost: 0 },
+        { id: 4, name: '現役同盟T', alliance_id: 20, seat_expired: 0, leader: 4, attacking: 0, joined: 1, alive: 1, captured: 0, lost: 0 },
+        { id: 5, name: '開戦時無所属X', alliance_id: null, seat_expired: 0, leader: 5, attacking: 0, joined: 1, alive: 1, captured: 0, lost: 0 },
+      ],
+    };
+    const wars: WarEntry[] = [
+      { faction_a: 1, faction_b: 3, started_at: '', war_id: 77 },
+      { faction_a: 1, faction_b: 4, started_at: '', war_id: 77 },
+      { faction_a: 1, faction_b: 5, started_at: '', war_id: 77 },
+    ];
+    const stats = campaignStats(campaign, wars);
+    const pairs = Array.from(stats.joint).map(w => `${w.faction_a}-${w.faction_b}`).sort();
+    expect(pairs).toEqual(['1-4', '1-5']);
+    expect(stats.leaders.has(3)).toBe(false);
+    expect(stats.leaders.has(1)).toBe(true);
+    expect(stats.leaders.has(4)).toBe(true);
+    expect(stats.leaders.has(5)).toBe(true);
+  });
+
   it('hasJoinInvitation が防衛側の宗主国同盟国（未参戦）を任意参戦可能と判定する', () => {
     const campaign = {
       id: 50,

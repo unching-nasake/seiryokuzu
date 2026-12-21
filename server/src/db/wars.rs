@@ -736,6 +736,7 @@ pub async fn list<'e>(
         'members',(SELECT json_group_array(json_object('id',fid,'name',name,
           'current_name',COALESCE((SELECT f.name FROM factions f WHERE f.season_id=c.season_id AND f.id=war_roster.fid),name),
           'alliance_id',alliance_id,
+          'seat_expired',(seat IS NOT NULL AND alliance_id IS NULL),
           'protectorate_id',protectorate_id,
           'attacking',attacking,'leader',representative,'joined',joined,'alive',alive,'captured',captured,'lost',lost))
           FROM war_roster WHERE war_id=c.id),

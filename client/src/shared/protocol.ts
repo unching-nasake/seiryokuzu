@@ -1019,6 +1019,7 @@ export interface WarParticipant {
   name: string;
   current_name?: string;
   alliance_id: number | null;
+  seat_expired?: number | boolean;
   protectorate_id?: number | null;
   leader: number | null;
   attacking: number;

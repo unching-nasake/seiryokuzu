@@ -2013,7 +2013,6 @@ async fn migrate_v27_uses_active_alliance_id_for_war_joint_and_preserves_campaig
         .await
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 28);
 
     // 既存戦役・待機・履歴データが保持されていること
     let camp_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM campaigns WHERE id IN (?, ?)")
@@ -2061,4 +2060,202 @@ async fn migrate_v27_uses_active_alliance_id_for_war_joint_and_preserves_campaig
     .await
     .unwrap();
     assert_eq!(s_rep, Some(3));
+}
+
+#[tokio::test]
+async fn migrate_v28_excludes_expired_seats_from_war_joint_and_preserves_full_history() {
+    let pool = init_memory_db().await.unwrap();
+    // v28 相当の旧 war_joint ビュー（seat_expired を除外しない版）へ戻す
+    sqlx::query("DROP VIEW IF EXISTS war_joint")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE VIEW war_joint AS SELECT w.war_id,w.faction_a,w.faction_b,
+           a.representative rep_a,b.representative rep_b
+           FROM diplomacy_wars w JOIN war_roster a ON a.war_id=w.war_id AND a.fid=w.faction_a
+           JOIN war_roster b ON b.war_id=w.war_id AND b.fid=w.faction_b
+           WHERE a.representative IS NOT NULL AND b.representative IS NOT NULL
+             AND (a.alliance_id IS NOT NULL OR b.alliance_id IS NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("PRAGMA user_version = 28")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let now = crate::db::now_rfc3339();
+    for (fid, name) in [
+        (1i64, "攻撃A"),
+        (2i64, "保護P"),
+        (3i64, "宗主S"),
+        (4i64, "同盟員T"),
+        (5i64, "無所属敵X"),
+    ] {
+        sqlx::query(
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,territory_count,core_count,is_extinct,ever_had_territory,created_at)
+             VALUES(?,1,?,?,0,1,1,0,1,?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(fid)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let att_aid: i64 = sqlx::query_scalar("INSERT INTO alliances(season_id,name,color_id) VALUES(1,'攻撃同盟',10) RETURNING id")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let def_aid: i64 = sqlx::query_scalar("INSERT INTO alliances(season_id,name,color_id) VALUES(1,'防衛同盟',11) RETURNING id")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,?,1,1),(1,?,3,1),(1,?,4,0)")
+        .bind(att_aid)
+        .bind(def_aid)
+        .bind(def_aid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,3,2,?)")
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut tx = crate::db::begin_immediate(&pool).await.unwrap();
+    let war_id = crate::db::wars::declare_at_tick(&mut tx, 1, 1, 2, &now, 1)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE war_members SET joined=1 WHERE war_id=? AND fid=4")
+        .bind(war_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,attacker_faction_id,started_at,war_id) VALUES(1,1,4,1,?,?)")
+        .bind(&now)
+        .bind(war_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    // 戦役2: 開戦時から無所属の X(5) と 現役同盟 T(4) の正当な一括停戦対象
+    let war_solo = crate::db::wars::declare_at_tick(&mut tx, 1, 5, 4, &now, 1)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO war_wait(war_id,attacker,defender) VALUES(?,1,3)")
+        .bind(war_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO campaign_history(season_id,war_id,at,entrant,entrants,attack_key,defense_key,round,peak,world)
+         VALUES(1,?,?,1,'[1,3,4]',-1,-2,2,3,0)",
+    )
+    .bind(war_id)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // S(3) が防衛同盟を脱退（A(1) は攻撃同盟に在籍中）
+    sqlx::query("DELETE FROM alliance_members WHERE season_id=1 AND faction_id=3")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 移行前の履歴全行（ID・内容）と旧 v28 の誤った war_joint 判定を記録
+    let hist_before: Vec<(i64, i64, String, Option<i64>, Option<String>, i64, i64, i64, i64, i64)> =
+        sqlx::query_as(
+            "SELECT id, season_id, at, entrant, entrants, attack_key, defense_key, round, peak, world
+             FROM campaign_history ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let old_joint_as: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM war_joint WHERE war_id=? AND faction_a=1 AND faction_b=3)",
+    )
+    .bind(war_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(old_joint_as, "移行前の旧 v28 では A-S が誤って一括停戦扱い");
+
+    // v28 -> v29 移行
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(version, 29);
+
+    let hist_after: Vec<(i64, i64, String, Option<i64>, Option<String>, i64, i64, i64, i64, i64)> =
+        sqlx::query_as(
+            "SELECT id, season_id, at, entrant, entrants, attack_key, defense_key, round, peak, world
+             FROM campaign_history ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(hist_after, hist_before, "履歴全行のIDと内容が移行前後で一致すること");
+
+    // 脱退済み S との A-S は war_joint 外、現役 A-T と開戦時無所属 X-T は war_joint 内
+    let new_joint_as: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM war_joint WHERE war_id=? AND faction_a=1 AND faction_b=3)",
+    )
+    .bind(war_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let new_joint_at: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM war_joint WHERE war_id=? AND faction_a=1 AND faction_b=4)",
+    )
+    .bind(war_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let new_joint_xt: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM war_joint WHERE war_id=? AND faction_a=4 AND faction_b=5)",
+    )
+    .bind(war_solo)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!new_joint_as);
+    assert!(new_joint_at);
+    assert!(new_joint_xt);
+
+    // S(3) が防衛同盟へ再加盟しても、失効した旧席由来の war_wait(1,3) は一括停戦発効で削除されない
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,?,3,0)")
+        .bind(def_aid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut tx = crate::db::begin_immediate(&pool).await.unwrap();
+    let ended = crate::db::ceasefires::end_joint_at_tick(&mut tx, 1, war_id, 5, &now, 2)
+        .await
+        .unwrap();
+    assert!(ended);
+    tx.commit().await.unwrap();
+
+    let remaining_wars: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT faction_a, faction_b FROM diplomacy_wars WHERE war_id=? ORDER BY faction_a, faction_b",
+    )
+    .bind(war_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(remaining_wars, vec![(1, 3)], "A-T と開戦時無所属の A-P だけ終了し、脱退済み S との A-S は継続すること");
+    let wait_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM war_wait WHERE war_id=? AND attacker=1 AND defender=3")
+        .bind(war_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(wait_left, 1, "失効した旧席由来の待機は再加盟後も代表ID一致で消えないこと");
 }

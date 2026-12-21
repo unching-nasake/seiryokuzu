@@ -577,7 +577,13 @@ export function campaignStats(c: Campaign, wars: WarEntry[]) {
     a.lost += w.faction_b_captures ?? 0;
     b.captured += w.faction_b_captures ?? 0;
     b.lost += w.faction_a_captures ?? 0;
-    if (a.leader && b.leader && (a.alliance_id || b.alliance_id)) {
+    if (
+      a.leader &&
+      b.leader &&
+      !a.seat_expired &&
+      !b.seat_expired &&
+      (a.alliance_id || b.alliance_id)
+    ) {
       joint.add(w);
       leaders.add(a.leader);
       leaders.add(b.leader);
