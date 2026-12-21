@@ -478,7 +478,13 @@ impl SimWorld {
                 support_opt,
                 false,
             );
-            self.board.apply_supply_tick_sync_in_place(&sync_plan);
+            // 手動塗り(ws/action/commit.rs)と揃え、補給切れ消滅OFF時は削除分のみ反映して
+            // 同一Tick内で奪取→奪還されたセルへ旧成分の経過Tickを書き戻さない
+            for ridx in sync_plan.removed {
+                if self.board.cell_encirclement.remove(&ridx).is_some() {
+                    self.board.record_encirclement_cleared(ridx);
+                }
+            }
         }
         if Board::should_update_painter(eval.kind) {
             if eval.support_owner.is_some() {
