@@ -571,7 +571,9 @@ pub async fn resume_at_tick(
             WHERE d.war_id=?6 AND d.fid IN (?2,?3) AND d.attacking=0 AND d.alive
               AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
               AND x.fid=?4 AND x.alive AND x.joined
-              AND NOT EXISTS(SELECT 1 FROM alliance_members WHERE alliance_id=d.alliance_id AND faction_id=x.fid)
+              AND NOT EXISTS(SELECT 1 FROM alliance_members am1
+                JOIN alliance_members am2 ON am2.season_id=am1.season_id AND am2.alliance_id=am1.alliance_id
+                WHERE am1.season_id=?1 AND am1.faction_id=d.fid AND am2.faction_id=x.fid)
               AND NOT {}
               AND EXISTS(SELECT 1 FROM diplomacy_wars WHERE war_id=?6 AND attacker_faction_id=x.fid))",
             prot_non_aggression_exists_sql("?1", "?2", "?3")
