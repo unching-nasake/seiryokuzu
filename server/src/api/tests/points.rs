@@ -640,3 +640,135 @@ async fn ceasefire_point_transfer_validation_and_detail_preview() {
     .await;
     assert_eq!(status, StatusCode::OK, "resp={resp_body}");
 }
+
+#[tokio::test]
+async fn send_and_grant_ap_are_idempotent_per_operation_id() {
+    let (state, _, _, _, _) = setup_points_api_state().await;
+    let addr: SocketAddr = "127.0.0.5:12348".parse().unwrap();
+
+    // クールダウン 0 でも同一操作 ID の AP 配布は再引落し・再配布されない
+    let mut rules = state.current_game_rules();
+    rules.point_ap_grant_cooldown_ticks = 0;
+    rules.point_ap_grant_cost_per_member_ap = 10;
+    rules.point_ap_grant_max_ap = 20;
+    *state.game_rules.write() = rules;
+
+    let mut h_grant = logout_headers("tok_la");
+    h_grant.insert("x-idempotency-key", HeaderValue::from_static("op-grant-1"));
+    let (s1, b1) = response_json(
+        grant_faction_ap(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_grant.clone(),
+            Path(1),
+            Json(GrantFactionApPayload { ap_amount: 5 }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(s1, StatusCode::OK, "b1={b1}");
+    // 2人 * 5AP * 10 = 100 消費 → 400
+    assert_eq!(b1["remaining_points"], 400);
+
+    // 同一 ID 再送: 前回の結果を返し再引落ししない
+    let (s2, b2) = response_json(
+        grant_faction_ap(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_grant.clone(),
+            Path(1),
+            Json(GrantFactionApPayload { ap_amount: 5 }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(s2, StatusCode::OK);
+    assert_eq!(b2, b1);
+    let pts_after_replay: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(pts_after_replay, 400);
+
+    // 同一 ID で異なる内容 → 409
+    let (s_diff, _) = response_json(
+        grant_faction_ap(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_grant,
+            Path(1),
+            Json(GrantFactionApPayload { ap_amount: 6 }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(s_diff, StatusCode::CONFLICT);
+
+    // 送金: 同一 ID 再送は再引落ししない、別 ID は意図的な追加送金として通る
+    let mut h_send1 = logout_headers("tok_la");
+    h_send1.insert("x-idempotency-key", HeaderValue::from_static("op-send-1"));
+    let (ss1, sb1) = response_json(
+        send_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_send1.clone(),
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 30,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(ss1, StatusCode::OK);
+    assert_eq!(sb1["remaining_points"], 370);
+
+    let (ss2, sb2) = response_json(
+        send_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_send1.clone(),
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 30,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(ss2, StatusCode::OK);
+    assert_eq!(sb2, sb1);
+
+    let (ss_conflict, _) = response_json(
+        send_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_send1,
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 40,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(ss_conflict, StatusCode::CONFLICT);
+
+    let mut h_send2 = logout_headers("tok_la");
+    h_send2.insert("x-idempotency-key", HeaderValue::from_static("op-send-2"));
+    let (ss3, sb3) = response_json(
+        send_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_send2,
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 30,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(ss3, StatusCode::OK);
+    assert_eq!(sb3["remaining_points"], 340);
+}

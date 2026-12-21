@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError, api, type ConfirmedActor } from '../../../shared/api';
 import {
   DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
@@ -56,6 +56,16 @@ export function FactionPointsPanel({
   const [apAmountInput, setApAmountInput] = useState('10');
   const [targetFactionId, setTargetFactionId] = useState<string>('');
   const [transferAmountInput, setTransferAmountInput] = useState('');
+  const pendingGrantOpRef = useRef<{ sig: string; opId: string } | null>(null);
+  const pendingSendOpRef = useRef<{ sig: string; opId: string } | null>(null);
+
+  const nextOpId = () =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+  const isUnknownMutationError = (err: unknown) =>
+    !(err instanceof ApiError) || err.status === 0 || err.status >= 500;
 
   const points = detail.points ?? 0;
   const income = detail.points_per_tick ?? 0;
@@ -116,19 +126,37 @@ export function FactionPointsPanel({
   const incomingProposals = proposals.filter((p) => p.from_faction_id === myFactionId);
   const outgoingProposals = proposals.filter((p) => p.to_faction_id === myFactionId);
 
-  const runAction = async (fn: () => Promise<unknown>, successMsg: string) => {
+  const runAction = async (
+    fn: () => Promise<unknown>,
+    successMsg: string,
+    opts?: {
+      onSuccess?: () => void;
+      onKnownError?: () => void;
+      onUnknownError?: () => void;
+    }
+  ) => {
     if (busyRef.current || isPhaseLocked || !canManage) return;
     busyRef.current = true;
     setBusy(true);
     try {
       await fn();
+      opts?.onSuccess?.();
       onToast(successMsg, 'success');
       if (mountedRef.current) {
         await onReloadDetail(myFactionId, true).catch(() => {});
       }
       await onRefresh().catch(() => {});
     } catch (err) {
-      onToast((err as Error).message, 'error');
+      if (isUnknownMutationError(err)) {
+        opts?.onUnknownError?.();
+        onToast(
+          `${(err as Error).message}（結果未確定のため操作IDと入力を保持しました。再実行すると二重消費せずに照合できます）`,
+          'error'
+        );
+      } else {
+        opts?.onKnownError?.();
+        onToast((err as Error).message, 'error');
+      }
       if (err instanceof ApiError && [401, 404, 409].includes(err.status)) {
         if (mountedRef.current) {
           await onReloadDetail(myFactionId, true).catch(() => {});
@@ -144,9 +172,22 @@ export function FactionPointsPanel({
   const handleGrantAp = (e: Event) => {
     e.preventDefault();
     if (!canGrant) return;
+    const sig = `grant:${myFactionId}:${parsedApAmount}`;
+    if (pendingGrantOpRef.current?.sig !== sig) {
+      pendingGrantOpRef.current = { sig, opId: nextOpId() };
+    }
+    const opId = pendingGrantOpRef.current.opId;
     void runAction(
-      () => api.grantFactionAp(myFactionId, parsedApAmount, actor),
-      `全メンバーへ +${parsedApAmount} AP を配布しました（消費: ${grantTotalCost.toLocaleString()}${pointUnit}）`
+      () => api.grantFactionAp(myFactionId, parsedApAmount, actor, { idempotencyKey: opId }),
+      `全メンバーへ +${parsedApAmount} AP を配布しました（消費: ${grantTotalCost.toLocaleString()}${pointUnit}）`,
+      {
+        onSuccess: () => {
+          pendingGrantOpRef.current = null;
+        },
+        onKnownError: () => {
+          pendingGrantOpRef.current = null;
+        },
+      }
     );
   };
 
@@ -154,12 +195,24 @@ export function FactionPointsPanel({
     if (!canSend) return;
     const targetName =
       otherFactions.find((f) => f.id === selectedTargetId)?.name ?? `勢力 #${selectedTargetId}`;
+    const sig = `send:${myFactionId}:${selectedTargetId}:${parsedTransferAmount}`;
+    if (pendingSendOpRef.current?.sig !== sig) {
+      pendingSendOpRef.current = { sig, opId: nextOpId() };
+    }
+    const opId = pendingSendOpRef.current.opId;
     void runAction(
-      () => api.sendFactionPoints(selectedTargetId, parsedTransferAmount, actor),
-      `「${targetName}」へ ${parsedTransferAmount.toLocaleString()}${pointUnit} を送金しました`
-    ).then(() => {
-      if (mountedRef.current) setTransferAmountInput('');
-    });
+      () => api.sendFactionPoints(selectedTargetId, parsedTransferAmount, actor, { idempotencyKey: opId }),
+      `「${targetName}」へ ${parsedTransferAmount.toLocaleString()}${pointUnit} を送金しました`,
+      {
+        onSuccess: () => {
+          pendingSendOpRef.current = null;
+          if (mountedRef.current) setTransferAmountInput('');
+        },
+        onKnownError: () => {
+          pendingSendOpRef.current = null;
+        },
+      }
+    );
   };
 
   const handleRequest = () => {
@@ -168,10 +221,13 @@ export function FactionPointsPanel({
       otherFactions.find((f) => f.id === selectedTargetId)?.name ?? `勢力 #${selectedTargetId}`;
     void runAction(
       () => api.requestFactionPoints(selectedTargetId, parsedTransferAmount, actor),
-      `「${targetName}」へ ${parsedTransferAmount.toLocaleString()}${pointUnit} の支払いを要求しました`
-    ).then(() => {
-      if (mountedRef.current) setTransferAmountInput('');
-    });
+      `「${targetName}」へ ${parsedTransferAmount.toLocaleString()}${pointUnit} の支払いを要求しました`,
+      {
+        onSuccess: () => {
+          if (mountedRef.current) setTransferAmountInput('');
+        },
+      }
+    );
   };
 
   return (

@@ -1599,13 +1599,13 @@ async fn migrate_v26_to_v27_protects_point_transfer_terms_from_older_schema() {
         .await
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 27);
+    assert!(version >= 27);
     assert!(
         version > 26,
-        "v27 DB must exceed v26 supported schema limit so older binaries refuse to open it"
+        "v27+ DB must exceed v26 supported schema limit so older binaries refuse to open it"
     );
 
-    // v26 DB からの移行は既存データを保ったまま v27 へ上がる
+    // v26 DB からの移行は既存データを保ったまま最新スキーマへ上がる
     sqlx::query("PRAGMA user_version = 26")
         .execute(&pool)
         .await
@@ -1615,10 +1615,41 @@ async fn migrate_v26_to_v27_protects_point_transfer_terms_from_older_schema() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(migrated_ver, 27);
+    assert_eq!(migrated_ver, SCHEMA_VERSION);
     let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ceasefire_schedules WHERE season_id = 1")
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(kept, 1);
+}
+
+#[tokio::test]
+async fn migrate_v27_to_v28_creates_point_mutation_ops_table() {
+    let pool = init_memory_db().await.unwrap();
+    sqlx::query("DROP TABLE point_mutation_ops")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 27")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(version, 28);
+
+    sqlx::query("DROP TABLE point_mutation_ops")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let err = create_schema(&pool).await.unwrap_err().to_string();
+    assert!(
+        err.contains("table:point_mutation_ops"),
+        "unexpected err: {err}"
+    );
 }

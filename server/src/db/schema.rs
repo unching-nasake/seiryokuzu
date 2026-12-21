@@ -142,6 +142,9 @@ async fn validate_existing_db_structure(
             }
         }
     }
+    if version >= 28 && !existing_objects.contains(&("table".to_string(), "point_mutation_ops".to_string())) {
+        missing.push("table:point_mutation_ops".to_string());
+    }
     if !missing.is_empty() {
         return Err(sqlx::Error::Protocol(format!(
             "DBの必須構造が不足しています (user_version={version}, missing={})。SEIRYOKUZU_DB_PATH に正常なDBまたは新規DBのパスを指定してください",
@@ -363,6 +366,7 @@ const PERSISTENT_DATA_TABLES: &[&str] = &[
     "cell_development_chunks",
     "cell_encirclement",
     "point_transfer_proposals",
+    "point_mutation_ops",
     "users",
     "sessions",
     "admin_sessions",
@@ -533,8 +537,8 @@ const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offer
          END";
 
 // 従来の未採番DBは user_version = 0。
-// v27: 停戦条件 point_transfer タグ非対応の旧バイナリ（v26以前）による無条件停戦化を防ぐため版を更新。
-pub(super) const SCHEMA_VERSION: i64 = 27;
+// v28: 直接送金・AP配布の冪等化（同一操作IDの確定結果照合）用に point_mutation_ops を追加。
+pub(super) const SCHEMA_VERSION: i64 = 28;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -1200,6 +1204,25 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
                     .await?;
             }
         }
+    }
+    if version < 28 {
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS point_mutation_ops (
+                season_id INTEGER NOT NULL,
+                faction_id INTEGER NOT NULL,
+                actor_user_id INTEGER NOT NULL,
+                op_kind TEXT NOT NULL,
+                op_id TEXT NOT NULL,
+                request_hash TEXT NOT NULL,
+                response_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (season_id, faction_id, op_kind, op_id)
+            )
+            "#,
+        )
+        .execute(&mut *conn)
+        .await?;
     }
     if version < SCHEMA_VERSION {
         sqlx::query(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))

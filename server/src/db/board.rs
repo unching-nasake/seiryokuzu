@@ -521,6 +521,7 @@ pub async fn reset_season_entities_in_tx(
         ("diplomacy_truces", "停戦期間"),
         ("cession_proposals", "割譲提案"),
         ("point_transfer_proposals", "ポイント要求"),
+        ("point_mutation_ops", "ポイント操作履歴"),
         ("cell_encirclement", "包囲経過状態"),
         ("factions", "勢力"),
         ("users", "ユーザー"),

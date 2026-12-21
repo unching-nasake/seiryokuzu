@@ -718,7 +718,12 @@ export const api = {
       method: 'POST',
       headers: cessionHeaders(owner),
     }),
-  grantFactionAp: (factionId: number, apAmount: number, actor: ConfirmedActor) =>
+  grantFactionAp: (
+    factionId: number,
+    apAmount: number,
+    actor: ConfirmedActor,
+    opts?: { idempotencyKey?: string }
+  ) =>
     request<{
       ok: boolean;
       spent_points: number;
@@ -728,13 +733,24 @@ export const api = {
       cooldown_ticks: number;
     }>(`/api/factions/${factionId}/grant-ap`, {
       method: 'POST',
-      headers: confirmedHeaders(actor),
+      headers: {
+        ...confirmedHeaders(actor),
+        ...(opts?.idempotencyKey ? { 'x-idempotency-key': opts.idempotencyKey } : {}),
+      },
       body: JSON.stringify({ ap_amount: apAmount }),
     }),
-  sendFactionPoints: (targetFactionId: number, amount: number, actor: ConfirmedActor) =>
+  sendFactionPoints: (
+    targetFactionId: number,
+    amount: number,
+    actor: ConfirmedActor,
+    opts?: { idempotencyKey?: string }
+  ) =>
     request<{ ok: boolean; amount: number; remaining_points: number }>('/api/diplomacy/points/send', {
       method: 'POST',
-      headers: confirmedHeaders(actor),
+      headers: {
+        ...confirmedHeaders(actor),
+        ...(opts?.idempotencyKey ? { 'x-idempotency-key': opts.idempotencyKey } : {}),
+      },
       body: JSON.stringify({ target_faction_id: targetFactionId, amount }),
     }),
   requestFactionPoints: (targetFactionId: number, amount: number, actor: ConfirmedActor) =>

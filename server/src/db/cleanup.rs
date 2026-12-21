@@ -94,6 +94,7 @@ pub async fn cleanup_old_data_with_shutdown(
                 OR EXISTS(SELECT 1 FROM ceasefire_proposals WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM cession_proposals WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM point_transfer_proposals WHERE season_id < ?1)
+                OR EXISTS(SELECT 1 FROM point_mutation_ops WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM diplomacy_truces WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM season_map_meta WHERE season_id < ?1)
                 OR EXISTS(SELECT 1 FROM user_notifications WHERE season_id < ?1)
@@ -624,6 +625,7 @@ pub async fn cleanup_old_data_with_shutdown(
                     "DELETE FROM ceasefire_proposals WHERE season_id < ?",
                     "DELETE FROM cession_proposals WHERE season_id < ?",
                     "DELETE FROM point_transfer_proposals WHERE season_id < ?",
+                    "DELETE FROM point_mutation_ops WHERE season_id < ?",
                     "DELETE FROM diplomacy_truces WHERE season_id < ?",
                     "DELETE FROM season_map_meta WHERE season_id < ?",
                     "DELETE FROM faction_members WHERE faction_id IN (SELECT id FROM factions WHERE season_id < ?)",

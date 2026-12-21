@@ -6,6 +6,98 @@ use super::*;
 
 const MAX_POINTS_I64: i64 = i64::MAX;
 const DIPLOMACY_UPDATED_EVENT_JSON: &str = r#"{"type":"diplomacy_updated"}"#;
+const MAX_IDEMPOTENCY_KEY_LEN: usize = 128;
+
+fn extract_idempotency_key(headers: &HeaderMap) -> Result<Option<String>, Response> {
+    let Some(raw) = headers.get("x-idempotency-key") else {
+        return Ok(None);
+    };
+    let s = raw
+        .to_str()
+        .map_err(|_| api_err(StatusCode::BAD_REQUEST, "操作IDヘッダが不正です"))?
+        .trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    if s.len() > MAX_IDEMPOTENCY_KEY_LEN || s.chars().any(|c| c.is_control()) {
+        return Err(api_err(StatusCode::BAD_REQUEST, "操作IDの形式が不正です"));
+    }
+    Ok(Some(s.to_string()))
+}
+
+fn canonical_request_hash(raw: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in raw.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+async fn lookup_point_op(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    faction_id: i64,
+    op_kind: &str,
+    op_id: &str,
+    actor_uid: i64,
+    request_hash: &str,
+) -> Result<Option<Response>, Response> {
+    let row: Option<(i64, String, String)> = sqlx::query_as(
+        "SELECT actor_user_id, request_hash, response_json
+         FROM point_mutation_ops
+         WHERE season_id = ? AND faction_id = ? AND op_kind = ? AND op_id = ?",
+    )
+    .bind(season_id)
+    .bind(faction_id)
+    .bind(op_kind)
+    .bind(op_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| api_internal_err("ポイント操作履歴の照会失敗", e))?;
+    let Some((saved_actor, saved_hash, saved_response)) = row else {
+        return Ok(None);
+    };
+    if saved_actor != actor_uid || saved_hash != request_hash {
+        return Err(api_err(
+            StatusCode::CONFLICT,
+            "同一の操作IDで異なる内容が送信されました",
+        ));
+    }
+    let val: serde_json::Value = serde_json::from_str(&saved_response)
+        .unwrap_or_else(|_| serde_json::json!({ "ok": true }));
+    Ok(Some(Json(val).into_response()))
+}
+
+async fn save_point_op(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    faction_id: i64,
+    actor_uid: i64,
+    op_kind: &str,
+    op_id: &str,
+    request_hash: &str,
+    response_body: &serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    let now = crate::db::now_rfc3339();
+    let response_json = serde_json::to_string(response_body).unwrap_or_else(|_| "{}".to_string());
+    sqlx::query(
+        "INSERT INTO point_mutation_ops
+            (season_id, faction_id, actor_user_id, op_kind, op_id, request_hash, response_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(season_id)
+    .bind(faction_id)
+    .bind(actor_uid)
+    .bind(op_kind)
+    .bind(op_id)
+    .bind(request_hash)
+    .bind(response_json)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
 
 #[derive(Deserialize)]
 pub struct GrantFactionApPayload {
@@ -38,6 +130,10 @@ pub async fn grant_faction_ap(
     if let Err(r) = validate_faction_id_u16(faction_id) {
         return r;
     }
+    let op_id_opt = match extract_idempotency_key(&headers) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
 
     run_uncancellable_mutation(async move {
         let action_guard = state.action_mutex.lock().await;
@@ -79,6 +175,14 @@ pub async fn grant_faction_ap(
             || (!role.is_leader && !role.is_vice_leader)
         {
             return api_err(StatusCode::FORBIDDEN, "AP配布権限がありません");
+        }
+        let req_hash = canonical_request_hash(&format!("grant_ap:{faction_id}:{}", payload.ap_amount));
+        if let Some(ref op_id) = op_id_opt {
+            match lookup_point_op(&mut tx, season_id, faction_id, "grant_ap", op_id, uid, &req_hash).await {
+                Ok(Some(replayed)) => return replayed,
+                Ok(None) => {}
+                Err(r) => return r,
+            }
         }
 
         let faction_row: Option<(String, i64, i64, i64)> = match sqlx::query_as(
@@ -221,6 +325,31 @@ pub async fn grant_faction_ap(
             return api_internal_err("AP配布通知保存失敗", e);
         }
 
+        let response_body = serde_json::json!({
+            "ok": true,
+            "spent_points": total_cost,
+            "remaining_points": current_points - total_cost,
+            "ap_amount": payload.ap_amount,
+            "member_count": member_count,
+            "cooldown_ticks": next_cooldown,
+        });
+        if let Some(ref op_id) = op_id_opt {
+            if let Err(e) = save_point_op(
+                &mut tx,
+                season_id,
+                faction_id,
+                uid,
+                "grant_ap",
+                op_id,
+                &req_hash,
+                &response_body,
+            )
+            .await
+            {
+                return api_internal_err("AP配布操作IDの保存失敗", e);
+            }
+        }
+
         if let Err(e) = tx.commit().await {
             return api_internal_err("AP配布TXコミット失敗", e);
         }
@@ -244,15 +373,7 @@ pub async fn grant_faction_ap(
         state.broadcast_event_frame(encode_event_json(PUBLIC_LOG_UPDATED_EVENT_JSON));
         drop(action_guard);
 
-        Json(serde_json::json!({
-            "ok": true,
-            "spent_points": total_cost,
-            "remaining_points": current_points - total_cost,
-            "ap_amount": payload.ap_amount,
-            "member_count": member_count,
-            "cooldown_ticks": next_cooldown,
-        }))
-        .into_response()
+        Json(response_body).into_response()
     })
     .await
 }
@@ -274,6 +395,10 @@ pub async fn send_faction_points(
     if payload.amount <= 0 {
         return api_err(StatusCode::BAD_REQUEST, "送金ポイントは1以上で指定してください");
     }
+    let op_id_opt = match extract_idempotency_key(&headers) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
 
     run_uncancellable_mutation(async move {
         let action_guard = state.action_mutex.lock().await;
@@ -310,6 +435,17 @@ pub async fn send_faction_points(
         let op_fid = role.faction_id;
         if op_fid == payload.target_faction_id {
             return api_err(StatusCode::BAD_REQUEST, "自勢力には送金できません");
+        }
+        let req_hash = canonical_request_hash(&format!(
+            "send:{op_fid}:{}:{}",
+            payload.target_faction_id, payload.amount
+        ));
+        if let Some(ref op_id) = op_id_opt {
+            match lookup_point_op(&mut tx, season_id, op_fid, "send", op_id, uid, &req_hash).await {
+                Ok(Some(replayed)) => return replayed,
+                Ok(None) => {}
+                Err(r) => return r,
+            }
         }
 
         let sender_row: Option<(String, i64, i64)> = match sqlx::query_as(
@@ -432,6 +568,28 @@ pub async fn send_faction_points(
             return api_internal_err("ポイント送金通知保存失敗", e);
         }
 
+        let response_body = serde_json::json!({
+            "ok": true,
+            "amount": payload.amount,
+            "remaining_points": current_points - payload.amount,
+        });
+        if let Some(ref op_id) = op_id_opt {
+            if let Err(e) = save_point_op(
+                &mut tx,
+                season_id,
+                op_fid,
+                uid,
+                "send",
+                op_id,
+                &req_hash,
+                &response_body,
+            )
+            .await
+            {
+                return api_internal_err("ポイント送金操作IDの保存失敗", e);
+            }
+        }
+
         if let Err(e) = tx.commit().await {
             return api_internal_err("ポイント送金TXコミット失敗", e);
         }
@@ -448,12 +606,7 @@ pub async fn send_faction_points(
         state.broadcast_event_frame(encode_event_json(PUBLIC_LOG_UPDATED_EVENT_JSON));
         drop(action_guard);
 
-        Json(serde_json::json!({
-            "ok": true,
-            "amount": payload.amount,
-            "remaining_points": current_points - payload.amount,
-        }))
-        .into_response()
+        Json(response_body).into_response()
     })
     .await
 }
