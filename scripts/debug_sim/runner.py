@@ -145,7 +145,7 @@ def format_event_stats(event_stats: dict[str, int]) -> str:
     return (
         f"イベント数: 戦術={event_stats.get('tactical_actions', 0)} / "
         f"開発={event_stats.get('developments', 0)} / "
-        f"全員AP満杯={event_stats.get('ap_refills', 0)} / "
+        f"AP均等配布={event_stats.get('ap_refills', 0)} / "
         f"宣戦={event_stats.get('wars_declared', 0)} / "
         f"分離独立={event_stats.get('secessions', 0)} / "
         f"途中参戦={event_stats.get('ally_joins', 0)} / "
@@ -521,7 +521,7 @@ def advance_ticks(
                     or pr_rev_cnt > 0
                 ):
                     print(
-                        f"  [Bot] tick={cur_tick}: 戦術={tact}, 開発={dev_cnt}, 全員AP満杯={ap_refill_cnt}, 宣戦={w_dec}, "
+                        f"  [Bot] tick={cur_tick}: 戦術={tact}, 開発={dev_cnt}, AP均等配布={ap_refill_cnt}, 宣戦={w_dec}, "
                         f"参戦={a_join}, 停戦={cf_cnt}, 停戦拒否={cf_rej_cnt}, 同盟結成={al_cnt}, "
                         f"同盟参加={al_join_cnt}, 同盟離反={al_leave_cnt}, "
                         f"盟主委譲={al_trans_cnt}, 同盟除名={al_kick_cnt}, "
@@ -730,7 +730,7 @@ def advance_ticks(
                 if stats["developments"] > 0:
                     extras.append(f"開発={stats['developments']}")
                 if stats["ap_refills"] > 0:
-                    extras.append(f"全員AP満杯={stats['ap_refills']}")
+                    extras.append(f"AP均等配布={stats['ap_refills']}")
                 extras.append(f"宣戦={stats['wars_declared']}")
             if secession_prob > 0.0:
                 extras.append(f"分離独立={stats['secessions']}")

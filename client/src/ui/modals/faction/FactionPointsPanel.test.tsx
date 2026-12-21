@@ -36,7 +36,7 @@ const emit = (el: FakeEl, type: string, value?: string) => {
 };
 
 describe('FactionPointsPanel & diplomacy_updated', () => {
-  it('K/M表記・決算内訳・赤字AP半減警告・全メンバーAP満杯ボタン・受信/送信要求を表示する', ({
+  it('K/M表記・決算内訳・赤字AP半減警告・AP均等配布ボタン・受信/送信要求を表示する', ({
     onTestFinished,
   }) => {
     const doc = new FakeDocument();
@@ -64,7 +64,8 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       ap_refill_halved: true,
       point_settlement_interval_ticks: 10,
       next_point_settlement_in_ticks: 4,
-      point_ap_refill_all_cost: 100_000,
+      point_ap_distribution_cost: 10_000,
+      point_ap_distribution_ticks: 100,
       point_ap_grant_cooldown_ticks: 10,
       ap_grant_cooldown_ticks: 3,
       members: [
@@ -96,6 +97,8 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
           myFactionId: 1,
           canManage: true,
           pointUnit: 'G',
+          apRefillMin: 10,
+          apRefillMax: 50,
           isPhaseLocked: false,
           busy: false,
           busyRef: { current: false },
@@ -117,38 +120,47 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(text).toContain('-500G');
     expect(text).toContain('-3KG');
     expect(text).toContain('10Tごと / 残4T');
-    expect(text).toContain('100KG');
+    expect(text).toContain('10KG');
+    expect(text).toContain('1,000〜5,000 AP');
     expect(text).toContain('残り 3 Tick');
     expect(text).toContain('300G');
     expect(text).toContain('残高不足');
     expect(text).toContain('1.5KG');
     expect(text).toContain('取り下げ');
+    expect(text).not.toContain('満杯');
 
-    const refillBtn = findAll(
+    const distBtn = findAll(
       root as unknown as FakeEl,
-      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '全メンバーAP満杯'
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
     )[0];
-    expect(refillBtn.disabled).toBe(true);
+    expect(distBtn.disabled).toBe(true);
   });
 
-  it('全メンバーAP満杯の確認・送信・409費用変更時の再同期を行う', async ({ onTestFinished }) => {
+  it('AP均等配布の確認・送信・実配布表示・409条件変更時の再同期・再マウント後の結果照合を行う', async ({ onTestFinished }) => {
     const doc = new FakeDocument();
     const root = doc.body as unknown as Element;
     vi.stubGlobal('document', doc);
-    const refillSpy = vi.spyOn(api, 'refillFactionAllAp').mockResolvedValueOnce({
+    const distSpy = vi.spyOn(api, 'distributeFactionAp').mockResolvedValueOnce({
       ok: true,
-      spent_points: 100_000,
-      remaining_points: 50_000,
-      effective_max_ap: 10_000,
+      distributed: true,
+      spent_points: 10_000,
+      remaining_points: 140_000,
+      drawn_total_ap: 5_431,
       member_count: 2,
+      per_member_ap: 2_715,
+      actual_total_ap: 4_100,
+      effective_max_ap: 10_000,
       cooldown_ticks: 10,
+      min_total_ap: 1_000,
+      max_total_ap: 5_000,
+      distribution_ticks: 100,
     });
     const onReloadDetail = vi.fn(async () => {});
     const onRefresh = vi.fn(async () => {});
     const onToast = vi.fn();
     onTestFinished(() => {
       render(null, root);
-      refillSpy.mockRestore();
+      distSpy.mockRestore();
       vi.unstubAllGlobals();
     });
 
@@ -169,7 +181,8 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       ap_refill_halved: false,
       point_settlement_interval_ticks: 10,
       next_point_settlement_in_ticks: 10,
-      point_ap_refill_all_cost: 100_000,
+      point_ap_distribution_cost: 10_000,
+      point_ap_distribution_ticks: 100,
       point_ap_grant_cooldown_ticks: 10,
       ap_grant_cooldown_ticks: 0,
       members: [
@@ -185,6 +198,8 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       myFactionId: 1,
       canManage: true,
       pointUnit: 'G',
+      apRefillMin: 10,
+      apRefillMax: 50,
       isPhaseLocked: false,
       busy: false,
       busyRef: { current: false },
@@ -198,10 +213,15 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     act(() => render(h(FactionPointsPanel, baseProps), root));
     const openBtn = findAll(
       root as unknown as FakeEl,
-      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '全メンバーAP満杯'
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
     )[0];
     expect(openBtn.disabled).toBe(false);
     act(() => emit(openBtn, 'click'));
+    const confirmText = root.textContent ?? '';
+    expect(confirmText).toContain('1,000〜5,000 AP');
+    expect(confirmText).toContain('2人');
+    expect(confirmText).toContain('個人AP上限');
+
     const execBtn = findAll(
       root as unknown as FakeEl,
       (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '実行する'
@@ -210,16 +230,26 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       emit(execBtn, 'click');
       await new Promise((r) => setTimeout(r, 0));
     });
-    expect(refillSpy).toHaveBeenCalledWith(
+    expect(distSpy).toHaveBeenCalledWith(
       1,
       baseProps.actor,
-      expect.objectContaining({ expectedCost: 100_000 })
+      expect.objectContaining({
+        expectedCost: 10_000,
+        expectedRefillMin: 10,
+        expectedRefillMax: 50,
+        expectedDistributionTicks: 100,
+        expectedMemberCount: 2,
+      })
+    );
+    expect(onToast).toHaveBeenCalledWith(
+      expect.stringContaining('実配布: 4,100 AP'),
+      'success'
     );
     expect(onReloadDetail).toHaveBeenCalled();
 
-    // 409 point_refill_cost_changed 時は確認を閉じて再同期
+    // 409 条件変更時は確認を閉じて再同期
     onToast.mockClear();
-    refillSpy.mockRejectedValueOnce(new ApiError(409, '費用が変更されました'));
+    distSpy.mockRejectedValueOnce(new ApiError(409, '費用が変更されました'));
     act(() => emit(openBtn, 'click'));
     const execBtn2 = findAll(
       root as unknown as FakeEl,
@@ -236,33 +266,50 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     );
     expect(stillOpen).toHaveLength(0);
 
-    // 結果未確定エラー → 429 → 残高0・CD中でも「前回の結果を確認」で元のID・確認額＋checkOnly:trueで照合する
-    refillSpy.mockClear();
-    const sharedPendingRef = { current: null as { scopeKey: string; opId: string; expectedCost: number } | null };
-    refillSpy
+    // 結果未確定エラー → 429 → 残高0・CD中でも「前回の結果を確認」で元のID・確認条件＋checkOnly:trueで照合する
+    distSpy.mockClear();
+    const sharedPendingRef = {
+      current: null as {
+        scopeKey: string;
+        opId: string;
+        expectedCost: number;
+        expectedRefillMin?: number;
+        expectedRefillMax?: number;
+        expectedDistributionTicks: number;
+        expectedMemberCount: number;
+      } | null,
+    };
+    distSpy
       .mockRejectedValueOnce(new TypeError('Failed to fetch'))
       .mockRejectedValueOnce(new ApiError(429, 'レート制限'))
       .mockResolvedValueOnce({
         ok: true,
+        distributed: true,
+        spent_points: 10_000,
+        remaining_points: 140_000,
+        drawn_total_ap: 5_000,
         member_count: 2,
-        spent_points: 100_000,
-        remaining_points: 50_000,
+        per_member_ap: 2_500,
+        actual_total_ap: 5_000,
         effective_max_ap: 10_000,
         cooldown_ticks: 10,
+        min_total_ap: 1_000,
+        max_total_ap: 5_000,
+        distribution_ticks: 100,
       });
     act(() =>
       render(
         h(FactionPointsPanel, {
           ...baseProps,
           seasonId: 1,
-          pendingRefillOpRef: sharedPendingRef,
+          pendingDistributionOpRef: sharedPendingRef,
         }),
         root
       )
     );
     const openBtn3 = findAll(
       root as unknown as FakeEl,
-      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '全メンバーAP満杯'
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
     )[0];
     act(() => emit(openBtn3, 'click'));
     const execBtn3 = findAll(
@@ -273,8 +320,15 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       emit(execBtn3, 'click');
       await new Promise((r) => setTimeout(r, 0));
     });
-    const firstOpts = refillSpy.mock.calls[0][2] as { idempotencyKey: string; expectedCost: number };
-    expect(firstOpts.expectedCost).toBe(100_000);
+    const firstOpts = distSpy.mock.calls[0][2] as {
+      idempotencyKey: string;
+      expectedCost: number;
+      expectedDistributionTicks: number;
+      expectedMemberCount: number;
+    };
+    expect(firstOpts.expectedCost).toBe(10_000);
+    expect(firstOpts.expectedDistributionTicks).toBe(100);
+    expect(firstOpts.expectedMemberCount).toBe(2);
     expect(sharedPendingRef.current?.opId).toBe(firstOpts.idempotencyKey);
 
     // タブ再表示を模擬（アンマウント→再マウント）し、残高0・CD中でも照合ボタンが有効であること
@@ -284,12 +338,12 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
         h(FactionPointsPanel, {
           ...baseProps,
           seasonId: 1,
-          pendingRefillOpRef: sharedPendingRef,
+          pendingDistributionOpRef: sharedPendingRef,
           detail: {
             ...detail,
             points: 0,
             ap_grant_cooldown_ticks: 8,
-            point_ap_refill_all_cost: 150_000,
+            point_ap_distribution_cost: 25_000,
           },
         }),
         root
@@ -297,7 +351,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     );
     const newBtnDuringPending = findAll(
       root as unknown as FakeEl,
-      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '全メンバーAP満杯'
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
     )[0];
     expect(newBtnDuringPending.disabled).toBe(true);
     const checkBtn = findAll(
@@ -313,18 +367,22 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     });
     expect(sharedPendingRef.current?.opId).toBe(firstOpts.idempotencyKey);
 
-    // 2回目の照合で保存済み成功が返り、checkOnly: true・元のID・元の確認額が使われ、終了後はクリアされる
+    // 2回目の照合で保存済み成功が返り、checkOnly: true・元のID・元の確認条件が使われ、終了後はクリアされる
     await act(async () => {
       emit(checkBtn, 'click');
       await new Promise((r) => setTimeout(r, 0));
     });
-    const checkOpts = refillSpy.mock.calls[2][2] as {
+    const checkOpts = distSpy.mock.calls[2][2] as {
       idempotencyKey: string;
       expectedCost: number;
+      expectedDistributionTicks: number;
+      expectedMemberCount: number;
       checkOnly?: boolean;
     };
     expect(checkOpts.idempotencyKey).toBe(firstOpts.idempotencyKey);
-    expect(checkOpts.expectedCost).toBe(100_000);
+    expect(checkOpts.expectedCost).toBe(10_000);
+    expect(checkOpts.expectedDistributionTicks).toBe(100);
+    expect(checkOpts.expectedMemberCount).toBe(2);
     expect(checkOpts.checkOnly).toBe(true);
     expect(sharedPendingRef.current).toBeNull();
   });

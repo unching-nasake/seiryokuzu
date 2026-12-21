@@ -1610,7 +1610,8 @@ async fn migrate_schema_v31(conn: &mut SqliteConnection) -> Result<(), sqlx::Err
             obj.insert("dev1_core_point_income".into(), serde_json::json!(crate::board::DEFAULT_DEV1_CORE_POINT_INCOME));
             obj.insert("occupied_base_upkeep".into(), serde_json::json!(crate::board::DEFAULT_OCCUPIED_BASE_UPKEEP));
             obj.insert("point_settlement_interval_ticks".into(), serde_json::json!(crate::board::DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS));
-            obj.insert("point_ap_refill_all_cost".into(), serde_json::json!(crate::board::DEFAULT_POINT_AP_REFILL_ALL_COST));
+            // v31移行当時の旧仕様固定値（新方式の既定値変更に影響させない）
+            obj.insert("point_ap_refill_all_cost".into(), serde_json::json!(100_000i64));
             obj.insert("supply_cut_abandon_ticks".into(), serde_json::json!(crate::board::DEFAULT_SUPPLY_CUT_ABANDON_TICKS));
             obj.insert("protectorate_point_tribute_pct".into(), serde_json::json!(crate::board::DEFAULT_PROTECTORATE_POINT_TRIBUTE_PCT));
             obj.remove("point_ap_grant_cost_per_member_ap");

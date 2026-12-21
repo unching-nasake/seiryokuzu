@@ -742,27 +742,51 @@ export const api = {
       method: 'POST',
       headers: cessionHeaders(owner),
     }),
-  refillFactionAllAp: (
+  distributeFactionAp: (
     factionId: number,
     actor: ConfirmedActor,
-    opts?: { idempotencyKey?: string; expectedCost?: number; checkOnly?: boolean }
+    opts: {
+      idempotencyKey: string;
+      expectedCost?: number;
+      expectedRefillMin?: number;
+      expectedRefillMax?: number;
+      expectedDistributionTicks?: number;
+      expectedMemberCount?: number;
+      checkOnly?: boolean;
+    }
   ) =>
     request<{
       ok: boolean;
+      distributed: boolean;
+      reason?: 'no_members' | 'per_member_zero' | 'all_members_full';
       spent_points: number;
       remaining_points: number;
-      effective_max_ap: number;
+      drawn_total_ap: number;
       member_count: number;
+      per_member_ap: number;
+      actual_total_ap: number;
+      effective_max_ap: number;
       cooldown_ticks: number;
-    }>(`/api/factions/${factionId}/refill-all-ap`, {
+      min_total_ap: number;
+      max_total_ap: number;
+      distribution_ticks: number;
+    }>(`/api/factions/${factionId}/distribute-ap`, {
       method: 'POST',
       headers: {
         ...confirmedHeaders(actor),
-        ...(opts?.idempotencyKey ? { 'x-idempotency-key': opts.idempotencyKey } : {}),
-        ...(opts?.checkOnly ? { 'x-point-op-check-only': '1' } : {}),
+        'x-idempotency-key': opts.idempotencyKey,
+        ...(opts.checkOnly ? { 'x-point-op-check-only': '1' } : {}),
       },
       body: JSON.stringify({
-        ...(opts?.expectedCost !== undefined ? { expected_cost: opts.expectedCost } : {}),
+        ...(opts.expectedCost !== undefined ? { expected_cost: opts.expectedCost } : {}),
+        ...(opts.expectedRefillMin !== undefined ? { expected_refill_min: opts.expectedRefillMin } : {}),
+        ...(opts.expectedRefillMax !== undefined ? { expected_refill_max: opts.expectedRefillMax } : {}),
+        ...(opts.expectedDistributionTicks !== undefined
+          ? { expected_distribution_ticks: opts.expectedDistributionTicks }
+          : {}),
+        ...(opts.expectedMemberCount !== undefined
+          ? { expected_member_count: opts.expectedMemberCount }
+          : {}),
       }),
     }),
   previewAbandonTerritory: (

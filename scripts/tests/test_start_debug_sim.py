@@ -1571,7 +1571,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         self.assertEqual(econ_stats["ap_refills"], 2)
         summary_line = sim.format_event_stats(econ_stats)
         self.assertIn("開発=4", summary_line)
-        self.assertIn("全員AP満杯=2", summary_line)
+        self.assertIn("AP均等配布=2", summary_line)
 
         # 最終 Tick と Bot 間隔が一致しても最終 Tick 到達後は bot/step を呼ばない
         client_final = FakeClient()

@@ -3,8 +3,9 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   DEFAULT_DEV1_CORE_POINT_INCOME,
   DEFAULT_OCCUPIED_BASE_UPKEEP,
+  DEFAULT_POINT_AP_DISTRIBUTION_COST,
+  DEFAULT_POINT_AP_DISTRIBUTION_TICKS,
   DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
-  DEFAULT_POINT_AP_REFILL_ALL_COST,
   DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
   DEFAULT_SUPPLY_CUT_ABANDON_TICKS,
   MAX_DEVELOPMENT_LIMIT,
@@ -107,7 +108,8 @@ export function AdminTerritorySettings({
               dev1_core_point_income: DEFAULT_GAME_RULES.dev1_core_point_income,
               occupied_base_upkeep: DEFAULT_GAME_RULES.occupied_base_upkeep,
               point_settlement_interval_ticks: DEFAULT_GAME_RULES.point_settlement_interval_ticks,
-              point_ap_refill_all_cost: DEFAULT_GAME_RULES.point_ap_refill_all_cost,
+              point_ap_distribution_cost: DEFAULT_GAME_RULES.point_ap_distribution_cost,
+              point_ap_distribution_ticks: DEFAULT_GAME_RULES.point_ap_distribution_ticks,
               point_ap_grant_cooldown_ticks: DEFAULT_GAME_RULES.point_ap_grant_cooldown_ticks,
               supply_cut_abandon_ticks: DEFAULT_GAME_RULES.supply_cut_abandon_ticks,
               initial_core_quota: DEFAULT_GAME_RULES.initial_core_quota,
@@ -517,33 +519,62 @@ export function AdminTerritorySettings({
             />
           </div>
           <div class="form-field">
-            <label>全メンバーAP満杯の費用（1〜1000000000 / 標準: {DEFAULT_POINT_AP_REFILL_ALL_COST.toLocaleString()} (100K)）</label>
+            <label>AP均等配布の費用（1〜1000000000 / 標準: {DEFAULT_POINT_AP_DISTRIBUTION_COST.toLocaleString()} (10K)）</label>
             <input
-              {...fieldError('point_ap_refill_all_cost')}
+              {...fieldError('point_ap_distribution_cost')}
               type="number"
               class="input"
               min={1}
               max={1000000000}
-              value={numVal(gameRules.point_ap_refill_all_cost ?? DEFAULT_POINT_AP_REFILL_ALL_COST)}
+              value={numVal(gameRules.point_ap_distribution_cost ?? DEFAULT_POINT_AP_DISTRIBUTION_COST)}
               onInput={(e) =>
                 setGameRules((prev) => ({
                   ...prev,
-                  point_ap_refill_all_cost: parseNumInput((e.target as HTMLInputElement).value),
+                  point_ap_distribution_cost: parseNumInput((e.target as HTMLInputElement).value),
                 }))
               }
               onBlur={() =>
                 setGameRules((prev) => ({
                   ...prev,
-                  point_ap_refill_all_cost: Math.max(
+                  point_ap_distribution_cost: Math.max(
                     1,
-                    Math.min(1000000000, fallbackNum(prev.point_ap_refill_all_cost ?? DEFAULT_POINT_AP_REFILL_ALL_COST, DEFAULT_POINT_AP_REFILL_ALL_COST))
+                    Math.min(1000000000, fallbackNum(prev.point_ap_distribution_cost ?? DEFAULT_POINT_AP_DISTRIBUTION_COST, DEFAULT_POINT_AP_DISTRIBUTION_COST))
                   ),
                 }))
               }
             />
           </div>
           <div class="form-field">
-            <label>全メンバーAP満杯クールダウン（0〜1000 Tick / 標準: {DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS}）</label>
+            <label>AP均等配布の配布Tick数（1〜1000 Tick / 標準: {DEFAULT_POINT_AP_DISTRIBUTION_TICKS}）</label>
+            <input
+              {...fieldError('point_ap_distribution_ticks')}
+              type="number"
+              class="input"
+              min={1}
+              max={1000}
+              value={numVal(gameRules.point_ap_distribution_ticks ?? DEFAULT_POINT_AP_DISTRIBUTION_TICKS)}
+              onInput={(e) =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  point_ap_distribution_ticks: parseNumInput((e.target as HTMLInputElement).value),
+                }))
+              }
+              onBlur={() =>
+                setGameRules((prev) => ({
+                  ...prev,
+                  point_ap_distribution_ticks: Math.max(
+                    1,
+                    Math.min(
+                      1000,
+                      fallbackNum(prev.point_ap_distribution_ticks ?? DEFAULT_POINT_AP_DISTRIBUTION_TICKS, DEFAULT_POINT_AP_DISTRIBUTION_TICKS)
+                    )
+                  ),
+                }))
+              }
+            />
+          </div>
+          <div class="form-field">
+            <label>AP均等配布クールダウン（0〜1000 Tick / 標準: {DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS}）</label>
             <input
               {...fieldError('point_ap_grant_cooldown_ticks')}
               type="number"

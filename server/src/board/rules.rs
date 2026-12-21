@@ -64,9 +64,13 @@ pub const DEFAULT_DEV1_CORE_POINT_INCOME: u32 = 10;
 pub const DEFAULT_OCCUPIED_BASE_UPKEEP: u32 = 1;
 /// 勢力ポイント決算間隔（Tick）の標準値
 pub const DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS: u16 = 10;
-/// 勢力ポイントによる全メンバーAP満杯の標準費用
+/// 勢力ポイントによる旧・全メンバーAP満杯の標準費用（v31移行互換用）
 pub const DEFAULT_POINT_AP_REFILL_ALL_COST: i64 = 100_000;
-/// 勢力ポイントによる全メンバーAP満杯の標準クールダウン（Tick）
+/// 勢力ポイントによるAP均等配布の標準費用
+pub const DEFAULT_POINT_AP_DISTRIBUTION_COST: i64 = 10_000;
+/// 勢力ポイントによるAP均等配布の標準配布Tick数
+pub const DEFAULT_POINT_AP_DISTRIBUTION_TICKS: u16 = 100;
+/// 勢力ポイントによるAP均等配布の標準クールダウン（Tick）
 pub const DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS: u16 = 10;
 /// 補給切れ（非包囲）の占領地が空き地に戻るまでの標準 Tick 数（0 で無効）
 pub const DEFAULT_SUPPLY_CUT_ABANDON_TICKS: u8 = 10;
@@ -95,8 +99,105 @@ fn default_point_ap_refill_all_cost() -> i64 {
     DEFAULT_POINT_AP_REFILL_ALL_COST
 }
 
+fn default_point_ap_distribution_cost() -> i64 {
+    DEFAULT_POINT_AP_DISTRIBUTION_COST
+}
+
+fn default_point_ap_distribution_ticks() -> u16 {
+    DEFAULT_POINT_AP_DISTRIBUTION_TICKS
+}
+
 fn default_point_ap_grant_cooldown_ticks() -> u16 {
     DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS
+}
+
+/// AP均等配布の抽選範囲 `(min_total, max_total)` を算出する。
+/// 通常補充範囲（`refill_min..=refill_max`）と配布Tick数のみを使い、終盤倍率・赤字半減は適用しない。
+#[inline]
+pub fn ap_distribution_range(
+    refill_min: i64,
+    refill_max: i64,
+    distribution_ticks: u16,
+) -> (i64, i64) {
+    let min_r = refill_min.max(0);
+    let max_r = refill_max.max(min_r);
+    let ticks = i64::from(distribution_ticks);
+    (min_r.saturating_mul(ticks), max_r.saturating_mul(ticks))
+}
+
+/// 注入された乱数生成器を用いて、AP均等配布の総量を `min_total..=max_total` から一様に1回抽選する。
+#[inline]
+pub fn sample_ap_distribution_total_with_rng<R: rand::Rng + ?Sized>(
+    refill_min: i64,
+    refill_max: i64,
+    distribution_ticks: u16,
+    rng: &mut R,
+) -> i64 {
+    let (min_total, max_total) = ap_distribution_range(refill_min, refill_max, distribution_ticks);
+    if max_total <= min_total {
+        return min_total;
+    }
+    rng.gen_range(min_total..=max_total)
+}
+
+/// AP均等配布の計算結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApDistributionPlan {
+    pub drawn_total_ap: i64,
+    pub member_count: i64,
+    pub per_member_ap: i64,
+    pub actual_total_ap: i64,
+    /// AP が実際に増加した `(user_id, next_ap)`
+    pub updates: Vec<(i64, i64)>,
+}
+
+/// 抽選済み総 AP を全メンバー（オフライン含む）で切り捨て等分し、上限クランプ後の実配布計画を計算する。
+/// 満杯メンバーも人数に含め、余り・上限超過分は再配分せず、既に上限超過のメンバーは既存 AP を減らさない。
+pub fn plan_ap_distribution(
+    members: &[(i64, i64)],
+    drawn_total_ap: i64,
+    eff_max_ap: i64,
+) -> ApDistributionPlan {
+    let member_count = members.len() as i64;
+    if member_count == 0 || drawn_total_ap <= 0 || eff_max_ap <= 0 {
+        return ApDistributionPlan {
+            drawn_total_ap: drawn_total_ap.max(0),
+            member_count,
+            per_member_ap: 0,
+            actual_total_ap: 0,
+            updates: Vec::new(),
+        };
+    }
+    let per_member_ap = drawn_total_ap / member_count;
+    if per_member_ap <= 0 {
+        return ApDistributionPlan {
+            drawn_total_ap,
+            member_count,
+            per_member_ap: 0,
+            actual_total_ap: 0,
+            updates: Vec::new(),
+        };
+    }
+    let mut updates = Vec::new();
+    let mut actual_total_ap: i64 = 0;
+    for &(uid, cur_ap) in members {
+        if cur_ap >= eff_max_ap {
+            continue;
+        }
+        let next_ap = cur_ap.saturating_add(per_member_ap).min(eff_max_ap);
+        let gained = next_ap.saturating_sub(cur_ap);
+        if gained > 0 {
+            actual_total_ap = actual_total_ap.saturating_add(gained);
+            updates.push((uid, next_ap));
+        }
+    }
+    ApDistributionPlan {
+        drawn_total_ap,
+        member_count,
+        per_member_ap,
+        actual_total_ap,
+        updates,
+    }
 }
 
 fn default_supply_cut_abandon_ticks() -> u8 {
@@ -263,6 +364,10 @@ pub struct GameRulesConfig {
     pub point_settlement_interval_ticks: u16,
     #[serde(default = "default_point_ap_refill_all_cost")]
     pub point_ap_refill_all_cost: i64,
+    #[serde(default = "default_point_ap_distribution_cost")]
+    pub point_ap_distribution_cost: i64,
+    #[serde(default = "default_point_ap_distribution_ticks")]
+    pub point_ap_distribution_ticks: u16,
     #[serde(default = "default_point_ap_grant_cooldown_ticks")]
     pub point_ap_grant_cooldown_ticks: u16,
     #[serde(default = "default_supply_cut_abandon_ticks")]
@@ -326,6 +431,8 @@ impl Default for GameRulesConfig {
             occupied_base_upkeep: DEFAULT_OCCUPIED_BASE_UPKEEP,
             point_settlement_interval_ticks: DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
             point_ap_refill_all_cost: DEFAULT_POINT_AP_REFILL_ALL_COST,
+            point_ap_distribution_cost: DEFAULT_POINT_AP_DISTRIBUTION_COST,
+            point_ap_distribution_ticks: DEFAULT_POINT_AP_DISTRIBUTION_TICKS,
             point_ap_grant_cooldown_ticks: DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
             supply_cut_abandon_ticks: DEFAULT_SUPPLY_CUT_ABANDON_TICKS,
         };
@@ -502,11 +609,14 @@ impl GameRulesConfig {
         if !(1..=1000).contains(&self.point_settlement_interval_ticks) {
             return Err("勢力ポイント決算間隔は 1〜1000 Tick の範囲で指定してください".into());
         }
-        if !(1..=1_000_000_000).contains(&self.point_ap_refill_all_cost) {
-            return Err("全メンバーAP満杯の費用は 1〜1000000000 の範囲で指定してください".into());
+        if !(1..=1_000_000_000).contains(&self.point_ap_distribution_cost) {
+            return Err("AP均等配布の費用は 1〜1000000000 の範囲で指定してください".into());
+        }
+        if !(1..=1000).contains(&self.point_ap_distribution_ticks) {
+            return Err("AP均等配布の配布Tick数は 1〜1000 Tick の範囲で指定してください".into());
         }
         if self.point_ap_grant_cooldown_ticks > 1000 {
-            return Err("全メンバーAP満杯のクールダウンは 0〜1000 Tick の範囲で指定してください".into());
+            return Err("AP均等配布クールダウンは 0〜1000 Tick の範囲で指定してください".into());
         }
         if self.supply_cut_abandon_ticks > MAX_SUPPLY_CUT_ABANDON_TICKS {
             return Err(format!(

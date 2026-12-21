@@ -19,8 +19,9 @@ import {
   DEFAULT_OCCUPIED_BASE_UPKEEP,
   DEFAULT_PAINT_BURST,
   DEFAULT_PAINT_MAX_PER_SEC,
+  DEFAULT_POINT_AP_DISTRIBUTION_COST,
+  DEFAULT_POINT_AP_DISTRIBUTION_TICKS,
   DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
-  DEFAULT_POINT_AP_REFILL_ALL_COST,
   DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
   DEFAULT_PROTECTORATE_POINT_TRIBUTE_PCT,
   DEFAULT_RECOLOR_BURST,
@@ -141,7 +142,8 @@ export const DEFAULT_GAME_RULES: GameRulesConfig = {
   dev1_core_point_income: DEFAULT_DEV1_CORE_POINT_INCOME,
   occupied_base_upkeep: DEFAULT_OCCUPIED_BASE_UPKEEP,
   point_settlement_interval_ticks: DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
-  point_ap_refill_all_cost: DEFAULT_POINT_AP_REFILL_ALL_COST,
+  point_ap_distribution_cost: DEFAULT_POINT_AP_DISTRIBUTION_COST,
+  point_ap_distribution_ticks: DEFAULT_POINT_AP_DISTRIBUTION_TICKS,
   point_ap_grant_cooldown_ticks: DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
   supply_cut_abandon_ticks: DEFAULT_SUPPLY_CUT_ABANDON_TICKS,
   initial_core_quota: DEFAULT_INITIAL_CORE_QUOTA,
@@ -213,8 +215,10 @@ export function mergeGameRulesSection(
           source.occupied_base_upkeep ?? DEFAULT_OCCUPIED_BASE_UPKEEP,
         point_settlement_interval_ticks:
           source.point_settlement_interval_ticks ?? DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
-        point_ap_refill_all_cost:
-          source.point_ap_refill_all_cost ?? DEFAULT_POINT_AP_REFILL_ALL_COST,
+        point_ap_distribution_cost:
+          source.point_ap_distribution_cost ?? DEFAULT_POINT_AP_DISTRIBUTION_COST,
+        point_ap_distribution_ticks:
+          source.point_ap_distribution_ticks ?? DEFAULT_POINT_AP_DISTRIBUTION_TICKS,
         point_ap_grant_cooldown_ticks:
           source.point_ap_grant_cooldown_ticks ?? DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
         supply_cut_abandon_ticks:
@@ -284,7 +288,8 @@ export const GAME_RULES_SECTION_KEYS: Record<GameRulesSection, readonly (keyof G
     'dev1_core_point_income',
     'occupied_base_upkeep',
     'point_settlement_interval_ticks',
-    'point_ap_refill_all_cost',
+    'point_ap_distribution_cost',
+    'point_ap_distribution_ticks',
     'point_ap_grant_cooldown_ticks',
     'supply_cut_abandon_ticks',
     'initial_core_quota',
@@ -766,13 +771,17 @@ export function checkGameRulesConfig(rules: GameRulesConfig): { fields: (keyof G
   if (!Number.isInteger(settlementInterval) || settlementInterval < 1 || settlementInterval > 1000) {
     return { fields: ['point_settlement_interval_ticks'], text: '勢力ポイント決算間隔は 1〜1000 Tick の整数で指定してください' };
   }
-  const refillAllCost = rules.point_ap_refill_all_cost ?? DEFAULT_POINT_AP_REFILL_ALL_COST;
-  if (!Number.isInteger(refillAllCost) || refillAllCost < 1 || refillAllCost > 1_000_000_000) {
-    return { fields: ['point_ap_refill_all_cost'], text: '全メンバーAP満杯の費用は 1〜1000000000 の整数で指定してください' };
+  const distCost = rules.point_ap_distribution_cost ?? DEFAULT_POINT_AP_DISTRIBUTION_COST;
+  if (!Number.isInteger(distCost) || distCost < 1 || distCost > 1_000_000_000) {
+    return { fields: ['point_ap_distribution_cost'], text: 'AP均等配布の費用は 1〜1000000000 の整数で指定してください' };
+  }
+  const distTicks = rules.point_ap_distribution_ticks ?? DEFAULT_POINT_AP_DISTRIBUTION_TICKS;
+  if (!Number.isInteger(distTicks) || distTicks < 1 || distTicks > 1000) {
+    return { fields: ['point_ap_distribution_ticks'], text: 'AP均等配布の配布Tick数は 1〜1000 Tick の整数で指定してください' };
   }
   const grantCd = rules.point_ap_grant_cooldown_ticks ?? DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS;
   if (!Number.isInteger(grantCd) || grantCd < 0 || grantCd > 1000) {
-    return { fields: ['point_ap_grant_cooldown_ticks'], text: '全メンバーAP満杯クールダウンは 0〜1000 Tick の整数で指定してください' };
+    return { fields: ['point_ap_grant_cooldown_ticks'], text: 'AP均等配布クールダウンは 0〜1000 Tick の整数で指定してください' };
   }
   const supplyCutTicks = rules.supply_cut_abandon_ticks ?? DEFAULT_SUPPLY_CUT_ABANDON_TICKS;
   if (!Number.isInteger(supplyCutTicks) || supplyCutTicks < 0 || supplyCutTicks > 100) {

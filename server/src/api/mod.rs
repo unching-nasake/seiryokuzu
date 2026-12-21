@@ -298,6 +298,8 @@ mod alliances;
 mod protectorates;
 mod diplomacy;
 mod points;
+#[cfg(test)]
+pub(crate) use points::distribute_faction_ap_with_sampler;
 mod faction_settings;
 mod factions;
 mod logs;

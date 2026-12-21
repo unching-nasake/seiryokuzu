@@ -20,11 +20,15 @@ export const DEFAULT_DEV1_CORE_POINT_INCOME = 10;
 export const DEFAULT_OCCUPIED_BASE_UPKEEP = 1;
 /** 勢力ポイント決算間隔（Tick）のデフォルト値 */
 export const DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS = 10;
-/** 全メンバーAP満杯の消費ポイントデフォルト値 */
+/** 旧・全メンバーAP満杯の消費ポイントデフォルト値（互換用） */
 export const DEFAULT_POINT_AP_REFILL_ALL_COST = 100_000;
+/** AP均等配布の消費ポイントデフォルト値 */
+export const DEFAULT_POINT_AP_DISTRIBUTION_COST = 10_000;
+/** AP均等配布の配布Tick数デフォルト値 */
+export const DEFAULT_POINT_AP_DISTRIBUTION_TICKS = 100;
 /** 開発 AP コスト（base * current_dev.max(1)）のデフォルト値 */
 export const DEFAULT_DEV_AP_BASE_COST = 100;
-/** 全メンバー AP 満杯クールダウン（Tick）のデフォルト値 */
+/** AP均等配布クールダウン（Tick）のデフォルト値 */
 export const DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS = 10;
 /** 保護国純利益の宗主国移転率（%）デフォルト値 */
 export const DEFAULT_PROTECTORATE_POINT_TRIBUTE_PCT = 50;
@@ -442,6 +446,8 @@ export interface GameRulesConfig {
   occupied_base_upkeep?: number;
   point_settlement_interval_ticks?: number;
   point_ap_refill_all_cost?: number;
+  point_ap_distribution_cost?: number;
+  point_ap_distribution_ticks?: number;
   point_ap_grant_cooldown_ticks?: number;
   supply_cut_abandon_ticks?: number;
   initial_core_quota: number;
@@ -938,7 +944,8 @@ export interface FactionDetail {
   ap_refill_halved?: boolean;
   point_settlement_interval_ticks?: number;
   next_point_settlement_in_ticks?: number;
-  point_ap_refill_all_cost?: number;
+  point_ap_distribution_cost?: number;
+  point_ap_distribution_ticks?: number;
   point_ap_grant_cooldown_ticks?: number;
   ap_grant_cooldown_ticks?: number;
   members: FactionMemberInfo[];

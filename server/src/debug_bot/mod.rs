@@ -156,7 +156,7 @@ pub async fn run_step_checked(
     let mut strategy_report = StrategyStepReport::default();
     let diplomacy_ran = config.mode.diplomacy_enabled() && step % config.diplomacy_interval_steps == 0;
 
-    // 経済計算キャッシュ（入力不変なら再利用し、外交・戦術・AP満杯判定のいずれにも不要なら計算しない）
+    // 経済計算キャッシュ（入力不変なら再利用し、外交・戦術・AP均等配布判定のいずれにも不要なら計算しない）
     let (mut active_wars, mut subjects_of_i64, mut subjects_of_u16, mut wars_u16, mut prot_u16, faction_points_i64, mut faction_points_u16) =
         load_diplomacy_and_points_in_tx(&mut tx, season_id)
             .await
@@ -198,7 +198,7 @@ pub async fn run_step_checked(
     }
 
     let need_refill_economy =
-        !active_wars.is_empty() && state.current_game_rules().point_ap_refill_all_cost > 0;
+        !active_wars.is_empty() && state.current_game_rules().point_ap_distribution_cost > 0;
     let need_tactics_economy =
         config.mode.tactics_enabled() && config.max_tactical_actions_per_step > 0;
     let economy_effects = if need_refill_economy {
@@ -210,6 +210,7 @@ pub async fn run_step_checked(
             &summary,
             &active_wars,
             econ_for_refill,
+            &mut rng,
             &mut strategy_report,
         )
         .await
@@ -297,11 +298,20 @@ pub async fn run_step_checked(
         }
     }
 
-    // 全員 AP 満杯が実行された場合は AP 同期・ポイント更新通知とキャッシュ失効を行う
+    // AP均等配布が実行された場合は AP 同期・ポイント更新通知とキャッシュ失効を行う。
+    // 同一ステップの戦術処理で AP がさらに変化したユーザーは中間残高を送らず最終残高のみ同期する。
     if !economy_effects.refilled_factions.is_empty() {
+        let tactical_ap_users: HashSet<i64> = tactical_plan
+            .updated_user_aps
+            .iter()
+            .map(|&(uid, _)| uid)
+            .collect();
         let ap_ver = state.next_global_ap_version();
         state.invalidate_factions_cache();
         for &(uid, next_ap) in &economy_effects.ap_synced_users {
+            if tactical_ap_users.contains(&uid) {
+                continue;
+            }
             let ev = serde_json::json!({
                 "type": "ap_synced",
                 "ap": next_ap,
@@ -452,7 +462,7 @@ pub async fn run_step_checked(
     })
 }
 
-/// 1 ステップ内で外交・AP満杯判定・戦術が経済計算結果を共有する軽量キャッシュ。
+/// 1 ステップ内で外交・AP均等配布判定・戦術が経済計算結果を共有する軽量キャッシュ。
 /// 戦争・保護関係が同一であれば再計算せず、変更があった場合のみ再計算する。
 struct StepEconomyCache {
     computed_count: usize,
@@ -3274,14 +3284,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn debug_bot_triggers_refill_all_ap_during_war_when_points_sufficient() {
+    async fn debug_bot_triggers_distribute_ap_during_war_when_points_sufficient() {
         let state = setup_test_state().await;
         let season_id = state.current_season_id();
-        let refill_cost = state.current_game_rules().point_ap_refill_all_cost;
+        let dist_cost = state.current_game_rules().point_ap_distribution_cost;
+        let dist_ticks = state.current_game_rules().point_ap_distribution_ticks;
+        let ap_cfg = state.current_ap_config();
+        let (min_total, max_total) =
+            crate::board::ap_distribution_range(ap_cfg.refill_min, ap_cfg.refill_max, dist_ticks);
         let max_ap = state.effective_ap_bounds_at(chrono::Utc::now()).0;
 
         for (fid, name, pts, ap) in [
-            (1i64, "王国A", refill_cost + 50_000, 10i64),
+            (1i64, "王国A", dist_cost + 50_000, 10i64),
             (2i64, "帝国B", 0i64, max_ap),
         ] {
             sqlx::query(
@@ -3354,9 +3368,14 @@ mod tests {
             .fetch_one(&state.pool)
             .await
             .unwrap();
-        assert_eq!(u1_ap, max_ap);
+        let expected_lo = (10 + min_total).min(max_ap);
+        let expected_hi = (10 + max_total).min(max_ap);
+        assert!(
+            (expected_lo..=expected_hi).contains(&u1_ap),
+            "u1_ap={u1_ap} should be in {expected_lo}..={expected_hi}"
+        );
 
-        // 勢力通知履歴に「全員AP満杯」が保存されていること
+        // 勢力通知履歴に「AP均等配布」が保存されていること
         let notifs: Vec<(i64, String, String)> = sqlx::query_as(
             "SELECT user_id, kind, title FROM user_notifications WHERE season_id = ?",
         )
@@ -3366,7 +3385,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             notifs,
-            vec![(1, "faction".to_string(), "全員AP満杯".to_string())]
+            vec![(1, "faction".to_string(), "AP均等配布".to_string())]
         );
     }
 
@@ -3374,7 +3393,7 @@ mod tests {
     async fn debug_bot_refill_notification_rolls_back_on_tx_failure() {
         let state = setup_test_state().await;
         let season_id = state.current_season_id();
-        let refill_cost = state.current_game_rules().point_ap_refill_all_cost;
+        let refill_cost = state.current_game_rules().point_ap_distribution_cost;
 
         for (fid, name, pts, ap) in [
             (1i64, "王国A", refill_cost + 50_000, 10i64),

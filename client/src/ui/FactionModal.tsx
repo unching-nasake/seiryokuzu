@@ -52,7 +52,10 @@ export interface FactionModalProps {
   ceasefireProposalTicks?: number;
   ceasefireGraceTicks?: number;
   pointUnit?: string;
-  pointApRefillAllCost?: number;
+  pointApDistributionCost?: number;
+  pointApDistributionTicks?: number;
+  apRefillMin?: number;
+  apRefillMax?: number;
   pointApGrantCooldownTicks?: number;
   pointSettlementIntervalTicks?: number;
   nextPointSettlementInTicks?: number;
@@ -111,7 +114,10 @@ export function FactionModal({
   ceasefireProposalTicks = 20,
   ceasefireGraceTicks = 10,
   pointUnit = DEFAULT_POINT_UNIT,
-  pointApRefillAllCost,
+  pointApDistributionCost,
+  pointApDistributionTicks,
+  apRefillMin,
+  apRefillMax,
   pointApGrantCooldownTicks,
   pointSettlementIntervalTicks,
   nextPointSettlementInTicks,
@@ -179,11 +185,15 @@ export function FactionModal({
   // Preact state の非同期反映による連打・重複送信を防ぐための同期排他フラグ
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
-  // タブ切替で FactionPointsPanel が再マウントされても未確定の全員AP満杯操作ID・確認額を保持する
-  const pendingRefillOpRef = useRef<{
+  // タブ切替で FactionPointsPanel が再マウントされても未確定のAP均等配布操作ID・確認条件を保持する
+  const pendingDistributionOpRef = useRef<{
     scopeKey: string;
     opId: string;
     expectedCost: number;
+    expectedRefillMin?: number;
+    expectedRefillMax?: number;
+    expectedDistributionTicks: number;
+    expectedMemberCount: number;
   } | null>(null);
 
   const isFrozen = phase === 'frozen';
@@ -871,11 +881,14 @@ export function FactionModal({
                 seasonId={seasonId}
                 canManage={isLeader || isVice}
                 pointUnit={pointUnit}
-                pointApRefillAllCost={pointApRefillAllCost}
+                pointApDistributionCost={pointApDistributionCost}
+                pointApDistributionTicks={pointApDistributionTicks}
+                apRefillMin={apRefillMin}
+                apRefillMax={apRefillMax}
                 pointApGrantCooldownTicks={pointApGrantCooldownTicks}
                 pointSettlementIntervalTicks={pointSettlementIntervalTicks}
                 nextPointSettlementInTicks={nextPointSettlementInTicks}
-                pendingRefillOpRef={pendingRefillOpRef}
+                pendingDistributionOpRef={pendingDistributionOpRef}
                 isPhaseLocked={isPhaseLocked}
                 busy={busy}
                 busyRef={busyRef}

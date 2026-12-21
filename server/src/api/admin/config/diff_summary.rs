@@ -191,7 +191,9 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         dev1_core_point_income: p_dev1_income,
         occupied_base_upkeep: p_base_upkeep,
         point_settlement_interval_ticks: p_settle_interval,
-        point_ap_refill_all_cost: p_ap_refill_cost,
+        point_ap_refill_all_cost: _,
+        point_ap_distribution_cost: p_ap_dist_cost,
+        point_ap_distribution_ticks: p_ap_dist_ticks,
         point_ap_grant_cooldown_ticks: p_ap_grant_cd,
         supply_cut_abandon_ticks: p_supply_cut,
     } = *prev;
@@ -241,7 +243,9 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         dev1_core_point_income: n_dev1_income,
         occupied_base_upkeep: n_base_upkeep,
         point_settlement_interval_ticks: n_settle_interval,
-        point_ap_refill_all_cost: n_ap_refill_cost,
+        point_ap_refill_all_cost: _,
+        point_ap_distribution_cost: n_ap_dist_cost,
+        point_ap_distribution_ticks: n_ap_dist_ticks,
         point_ap_grant_cooldown_ticks: n_ap_grant_cd,
         supply_cut_abandon_ticks: n_supply_cut,
     } = *next;
@@ -455,12 +459,18 @@ pub(in crate::api) fn format_rules_config_diff_summary(
     if p_settle_interval != n_settle_interval {
         changes.push(format!("決算間隔 {} Tick → {} Tick", p_settle_interval, n_settle_interval));
     }
-    if p_ap_refill_cost != n_ap_refill_cost {
-        changes.push(format!("全員AP満杯費用 {} → {}", p_ap_refill_cost, n_ap_refill_cost));
+    if p_ap_dist_cost != n_ap_dist_cost {
+        changes.push(format!("AP均等配布費用 {} → {}", p_ap_dist_cost, n_ap_dist_cost));
+    }
+    if p_ap_dist_ticks != n_ap_dist_ticks {
+        changes.push(format!(
+            "AP均等配布Tick数 {} Tick → {} Tick",
+            p_ap_dist_ticks, n_ap_dist_ticks
+        ));
     }
     if p_ap_grant_cd != n_ap_grant_cd {
         changes.push(format!(
-            "全員AP満杯クールダウン {} Tick → {} Tick",
+            "AP均等配布クールダウン {} Tick → {} Tick",
             p_ap_grant_cd, n_ap_grant_cd
         ));
     }

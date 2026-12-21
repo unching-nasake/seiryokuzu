@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError, api, type ConfirmedActor } from '../../../shared/api';
 import { formatPointsShort, formatPointsSigned } from '../../../shared/pointFormat';
 import {
+  DEFAULT_POINT_AP_DISTRIBUTION_COST,
+  DEFAULT_POINT_AP_DISTRIBUTION_TICKS,
   DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
-  DEFAULT_POINT_AP_REFILL_ALL_COST,
   DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
   DEFAULT_POINT_UNIT,
   DiplomacyState,
@@ -12,10 +13,14 @@ import {
   PALETTE_HEX,
 } from '../../../shared/protocol';
 
-export interface PendingRefillOp {
+export interface PendingDistributionOp {
   scopeKey: string;
   opId: string;
   expectedCost: number;
+  expectedRefillMin?: number;
+  expectedRefillMax?: number;
+  expectedDistributionTicks: number;
+  expectedMemberCount: number;
 }
 
 export interface FactionPointsPanelProps {
@@ -27,11 +32,14 @@ export interface FactionPointsPanelProps {
   seasonId?: number;
   canManage: boolean;
   pointUnit?: string;
-  pointApRefillAllCost?: number;
+  pointApDistributionCost?: number;
+  pointApDistributionTicks?: number;
+  apRefillMin?: number;
+  apRefillMax?: number;
   pointApGrantCooldownTicks?: number;
   pointSettlementIntervalTicks?: number;
   nextPointSettlementInTicks?: number;
-  pendingRefillOpRef?: { current: PendingRefillOp | null };
+  pendingDistributionOpRef?: { current: PendingDistributionOp | null };
   isPhaseLocked: boolean;
   busy: boolean;
   busyRef: { current: boolean };
@@ -42,7 +50,7 @@ export interface FactionPointsPanelProps {
   onToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
 }
 
-/** 勢力ポイントの残高・決算内訳・全メンバーAP満杯・送金/要求を扱うパネル */
+/** 勢力ポイントの残高・決算内訳・AP均等配布・送金/要求を扱うパネル */
 export function FactionPointsPanel({
   actor,
   detail,
@@ -52,11 +60,14 @@ export function FactionPointsPanel({
   seasonId,
   canManage,
   pointUnit = DEFAULT_POINT_UNIT,
-  pointApRefillAllCost,
+  pointApDistributionCost,
+  pointApDistributionTicks,
+  apRefillMin,
+  apRefillMax,
   pointApGrantCooldownTicks,
   pointSettlementIntervalTicks,
   nextPointSettlementInTicks,
-  pendingRefillOpRef: externalPendingRefillOpRef,
+  pendingDistributionOpRef: externalPendingDistributionOpRef,
   isPhaseLocked,
   busy,
   busyRef,
@@ -66,16 +77,16 @@ export function FactionPointsPanel({
   onRefresh,
   onToast,
 }: FactionPointsPanelProps) {
-  const [confirmRefillOpen, setConfirmRefillOpen] = useState(false);
+  const [confirmDistOpen, setConfirmDistOpen] = useState(false);
   const [targetFactionId, setTargetFactionId] = useState<string>('');
   const [transferAmountInput, setTransferAmountInput] = useState('');
-  const fallbackPendingRefillOpRef = useRef<PendingRefillOp | null>(null);
-  const pendingRefillOpRef = externalPendingRefillOpRef ?? fallbackPendingRefillOpRef;
-  const refillScopeKey = `${actor.id}:${myFactionId}:${seasonId ?? 0}`;
+  const fallbackPendingDistOpRef = useRef<PendingDistributionOp | null>(null);
+  const pendingDistOpRef = externalPendingDistributionOpRef ?? fallbackPendingDistOpRef;
+  const distScopeKey = `${actor.id}:${myFactionId}:${seasonId ?? 0}`;
   const [, bumpPendingTick] = useState(0);
-  const activePendingRefill =
-    pendingRefillOpRef.current && pendingRefillOpRef.current.scopeKey === refillScopeKey
-      ? pendingRefillOpRef.current
+  const activePendingDist =
+    pendingDistOpRef.current && pendingDistOpRef.current.scopeKey === distScopeKey
+      ? pendingDistOpRef.current
       : null;
   const pendingSendOpRef = useRef<{ sig: string; opId: string } | null>(null);
 
@@ -108,10 +119,24 @@ export function FactionPointsPanel({
       nextPointSettlementInTicks ??
       settlementInterval
   );
-  const refillCost =
-    detail.point_ap_refill_all_cost ??
-    pointApRefillAllCost ??
-    DEFAULT_POINT_AP_REFILL_ALL_COST;
+  const distCost =
+    detail.point_ap_distribution_cost ??
+    pointApDistributionCost ??
+    DEFAULT_POINT_AP_DISTRIBUTION_COST;
+  const distTicks =
+    detail.point_ap_distribution_ticks ??
+    pointApDistributionTicks ??
+    DEFAULT_POINT_AP_DISTRIBUTION_TICKS;
+  const minTotalAp =
+    apRefillMin !== undefined ? Math.max(0, apRefillMin) * distTicks : undefined;
+  const maxTotalAp =
+    apRefillMax !== undefined
+      ? Math.max(apRefillMin ?? 0, apRefillMax) * distTicks
+      : undefined;
+  const rangeLabel =
+    minTotalAp !== undefined && maxTotalAp !== undefined
+      ? `${minTotalAp.toLocaleString()}〜${maxTotalAp.toLocaleString()} AP`
+      : `通常補充 ${distTicks} Tick 分`;
   const cooldownConfig =
     detail.point_ap_grant_cooldown_ticks ??
     pointApGrantCooldownTicks ??
@@ -120,8 +145,8 @@ export function FactionPointsPanel({
   const memberCount = detail.members.length;
 
   useEffect(() => {
-    setConfirmRefillOpen(false);
-  }, [myFactionId, refillCost]);
+    setConfirmDistOpen(false);
+  }, [myFactionId, distCost, distTicks, apRefillMin, apRefillMax, memberCount]);
 
   const otherFactions = useMemo(
     () => factions.filter((f) => f.id !== myFactionId),
@@ -143,15 +168,15 @@ export function FactionPointsPanel({
     }
   }, [selectedTargetId, targetFactionId]);
 
-  const canRefillAll =
+  const canDistribute =
     canManage &&
     !isPhaseLocked &&
     !busy &&
-    !activePendingRefill &&
+    !activePendingDist &&
     cooldown <= 0 &&
     memberCount > 0 &&
-    points >= refillCost;
-  const canCheckPendingRefill = Boolean(canManage && !busy && activePendingRefill);
+    points >= distCost;
+  const canCheckPendingDist = Boolean(canManage && !busy && activePendingDist);
 
   const parsedTransferAmount = Number(transferAmountInput.trim());
   const transferAmountValid =
@@ -213,73 +238,100 @@ export function FactionPointsPanel({
     }
   };
 
-  const clearPendingRefillOp = () => {
-    pendingRefillOpRef.current = null;
+  const clearPendingDistOp = () => {
+    pendingDistOpRef.current = null;
     if (mountedRef.current) bumpPendingTick((n) => n + 1);
   };
 
-  const handleConfirmRefillAll = () => {
-    if (!canRefillAll) return;
-    const op: PendingRefillOp = {
-      scopeKey: refillScopeKey,
+  const formatDistResultToast = (
+    res: {
+      distributed: boolean;
+      spent_points: number;
+      drawn_total_ap: number;
+      member_count: number;
+      per_member_ap: number;
+      actual_total_ap: number;
+    },
+    prefix?: string
+  ) => {
+    if (!res.distributed) {
+      return `${prefix ? `${prefix}: ` : ''}実配布APが0のため消費・待機は発生しませんでした（抽選総AP: ${res.drawn_total_ap.toLocaleString()} / 対象: ${res.member_count}人）`;
+    }
+    return `${prefix ? `${prefix}（` : ''}実配布: ${res.actual_total_ap.toLocaleString()} AP / 抽選総AP: ${res.drawn_total_ap.toLocaleString()} / ${res.member_count}人へ各${res.per_member_ap.toLocaleString()} AP / 消費: ${formatPointsShort(res.spent_points)}${pointUnit}${prefix ? '）' : ''}`;
+  };
+
+  const handleConfirmDistribute = () => {
+    if (!canDistribute) return;
+    const op: PendingDistributionOp = {
+      scopeKey: distScopeKey,
       opId: nextOpId(),
-      expectedCost: refillCost,
+      expectedCost: distCost,
+      expectedRefillMin: apRefillMin,
+      expectedRefillMax: apRefillMax,
+      expectedDistributionTicks: distTicks,
+      expectedMemberCount: memberCount,
     };
-    pendingRefillOpRef.current = op;
+    pendingDistOpRef.current = op;
     if (mountedRef.current) bumpPendingTick((n) => n + 1);
     void runAction(
       () =>
-        api.refillFactionAllAp(myFactionId, actor, {
+        api.distributeFactionAp(myFactionId, actor, {
           idempotencyKey: op.opId,
           expectedCost: op.expectedCost,
+          expectedRefillMin: op.expectedRefillMin,
+          expectedRefillMax: op.expectedRefillMax,
+          expectedDistributionTicks: op.expectedDistributionTicks,
+          expectedMemberCount: op.expectedMemberCount,
         }),
-      (res) =>
-        `全メンバー（${res.member_count}人）のAPを上限（${res.effective_max_ap.toLocaleString()}）まで回復しました（消費: ${formatPointsShort(res.spent_points)}${pointUnit}）`,
+      (res) => formatDistResultToast(res, res.distributed ? 'AP均等配布を完了しました' : undefined),
       {
         onSuccess: () => {
-          clearPendingRefillOp();
-          if (mountedRef.current) setConfirmRefillOpen(false);
+          clearPendingDistOp();
+          if (mountedRef.current) setConfirmDistOpen(false);
         },
         onUnknownError: () => {
           if (mountedRef.current) {
-            setConfirmRefillOpen(false);
+            setConfirmDistOpen(false);
             bumpPendingTick((n) => n + 1);
           }
         },
         onKnownError: (err) => {
-          clearPendingRefillOp();
+          clearPendingDistOp();
           if (mountedRef.current && err instanceof ApiError && err.status === 409) {
-            setConfirmRefillOpen(false);
+            setConfirmDistOpen(false);
           }
         },
       }
     );
   };
 
-  const handleCheckPendingRefill = () => {
-    const op = activePendingRefill;
-    if (!op || !canCheckPendingRefill) return;
+  const handleCheckPendingDist = () => {
+    const op = activePendingDist;
+    if (!op || !canCheckPendingDist) return;
     void runAction(
       () =>
-        api.refillFactionAllAp(myFactionId, actor, {
+        api.distributeFactionAp(myFactionId, actor, {
           idempotencyKey: op.opId,
           expectedCost: op.expectedCost,
+          expectedRefillMin: op.expectedRefillMin,
+          expectedRefillMax: op.expectedRefillMax,
+          expectedDistributionTicks: op.expectedDistributionTicks,
+          expectedMemberCount: op.expectedMemberCount,
           checkOnly: true,
         }),
-      (res) =>
-        `前回の全員AP満杯は確定済みでした（消費: ${formatPointsShort(res.spent_points)}${pointUnit}）`,
+      (res) => formatDistResultToast(res, '前回のAP均等配布は確定済みでした'),
       {
         onSuccess: () => {
-          clearPendingRefillOp();
+          clearPendingDistOp();
         },
         onUnknownError: () => {
           if (mountedRef.current) bumpPendingTick((n) => n + 1);
         },
         onKnownError: (err) => {
-          clearPendingRefillOp();
+          clearPendingDistOp();
           if (err instanceof ApiError && err.status === 404) {
             onToast(
-              '前回の操作は未処理でした。最新の価格を確認して改めて実行してください',
+              '前回の操作は未処理でした。最新の条件を確認して改めて実行してください',
               'info'
             );
           }
@@ -373,7 +425,7 @@ export function FactionPointsPanel({
           </div>
         </div>
         <div>
-          <div class="muted-note">AP満杯待機</div>
+          <div class="muted-note">AP配布待機</div>
           <div
             style={{
               fontSize: '15px',
@@ -452,11 +504,11 @@ export function FactionPointsPanel({
 
       {!canManage && (
         <p class="muted-note" style={{ marginBottom: '10px' }}>
-          ※ 全メンバーAP満杯・ポイント送金・要求・要求への応答は勢力主および副主のみ実行できます。
+          ※ AP均等配布・ポイント送金・要求・要求への応答は勢力主および副主のみ実行できます。
         </p>
       )}
 
-      <div class="section-title">全メンバーAP満杯</div>
+      <div class="section-title">AP均等配布</div>
       <div
         style={{
           padding: '10px 12px',
@@ -468,36 +520,36 @@ export function FactionPointsPanel({
       >
         <div class="muted-note" style={{ marginBottom: '6px' }}>
           消費ポイント:{' '}
-          <strong title={`${refillCost.toLocaleString()} ${pointUnit}`}>
-            {formatPointsShort(refillCost)}
+          <strong title={`${distCost.toLocaleString()} ${pointUnit}`}>
+            {formatPointsShort(distCost)}
             {pointUnit}
           </strong>
-          （固定額 / {memberCount}人全員を上限APまで回復） ／ クールダウン: {cooldownConfig} Tick
+          （総AP抽選範囲: {rangeLabel} / 対象: {memberCount}人） ／ クールダウン: {cooldownConfig} Tick
         </div>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
           <button
             type="button"
             class="btn btn-sm btn-primary"
-            disabled={!canRefillAll}
-            onClick={() => setConfirmRefillOpen(true)}
+            disabled={!canDistribute}
+            onClick={() => setConfirmDistOpen(true)}
           >
-            全メンバーAP満杯
+            AP均等配布
           </button>
-          {activePendingRefill && (
+          {activePendingDist && (
             <button
               type="button"
               class="btn btn-sm"
-              disabled={!canCheckPendingRefill}
-              onClick={handleCheckPendingRefill}
+              disabled={!canCheckPendingDist}
+              onClick={handleCheckPendingDist}
             >
               前回の結果を確認
             </button>
           )}
         </div>
-        {confirmRefillOpen && canRefillAll && (
+        {confirmDistOpen && canDistribute && (
           <div
             role="region"
-            aria-label="全メンバーAP満杯の確認"
+            aria-label="AP均等配布の確認"
             style={{
               marginTop: '8px',
               padding: '8px 10px',
@@ -511,17 +563,21 @@ export function FactionPointsPanel({
           >
             <div>
               <strong>
-                {formatPointsShort(refillCost)}
+                {formatPointsShort(distCost)}
                 {pointUnit}
               </strong>{' '}
-              を消費して全メンバー（{memberCount}人）のAPを満杯にしますか？
+              を消費して、総AP抽選範囲 <strong>{rangeLabel}</strong>（{distTicks} Tick分）を対象メンバー{' '}
+              <strong>{memberCount}人</strong> へ均等配布しますか？
+            </div>
+            <div class="muted-note">
+              ※ 抽選総量を対象人数で切り捨て等分します。個人AP上限で切り捨てられた分や余りは再配分されないため、実際の付与量は抽選値より少なくなる場合があります。
             </div>
             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
               <button
                 type="button"
                 class="btn btn-sm btn-primary"
-                disabled={!canRefillAll}
-                onClick={handleConfirmRefillAll}
+                disabled={!canDistribute}
+                onClick={handleConfirmDistribute}
               >
                 実行する
               </button>
@@ -529,7 +585,7 @@ export function FactionPointsPanel({
                 type="button"
                 class="btn btn-sm"
                 disabled={busy}
-                onClick={() => setConfirmRefillOpen(false)}
+                onClick={() => setConfirmDistOpen(false)}
               >
                 キャンセル
               </button>
@@ -541,11 +597,11 @@ export function FactionPointsPanel({
             クールダウン中のため、あと {cooldown} Tick 実行できません。
           </div>
         )}
-        {cooldown <= 0 && points < refillCost && (
+        {cooldown <= 0 && points < distCost && (
           <div class="muted-note" style={{ marginTop: '4px', color: '#fca5a5' }}>
             ポイントが{' '}
-            <span title={`${(refillCost - points).toLocaleString()} ${pointUnit}`}>
-              {formatPointsShort(refillCost - points)}
+            <span title={`${(distCost - points).toLocaleString()} ${pointUnit}`}>
+              {formatPointsShort(distCost - points)}
               {pointUnit}
             </span>{' '}
             不足しています。

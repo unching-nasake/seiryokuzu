@@ -443,9 +443,9 @@ pub(crate) struct DiplomacyPostCommitEffects {
     pub rejected_campaign_cooldowns: Vec<(i64, i64)>,
     /// `(recipient_uids, title, body)`
     pub alliance_notices: Vec<(Vec<i64>, &'static str, String)>,
-    /// 全員AP満杯で AP が変化した `(user_id, next_ap)`
+    /// AP均等配布で AP が変化した `(user_id, next_ap)`
     pub ap_synced_users: Vec<(i64, i64)>,
-    /// 全員AP満杯を実行した勢力 ID
+    /// AP均等配布を実行した勢力 ID
     pub refilled_factions: Vec<i64>,
 }
 
@@ -2986,7 +2986,7 @@ async fn step_protectorate_formations(
     Ok(())
 }
 
-/// 全員 AP 満杯の発動閾値（平均 AP < 有効上限 / 2）を整数丸めなしで判定する。
+/// AP均等配布の発動閾値（平均 AP < 有効上限 / 2）を整数丸めなしで判定する。
 /// 各メンバーの AP は有効上限で丸め、合計 AP × 2 < 人数 × 有効上限 を `i128` で比較する。
 pub(crate) fn should_trigger_ap_refill(member_aps: &[i64], eff_max_ap: i64) -> bool {
     if member_aps.is_empty() || eff_max_ap <= 0 {
@@ -3000,7 +3000,7 @@ pub(crate) fn should_trigger_ap_refill(member_aps: &[i64], eff_max_ap: i64) -> b
     capped_sum.saturating_mul(2) < count.saturating_mul(i128::from(eff_max_ap))
 }
 
-/// 交戦中・中核危機中の勢力が余剰ポイントを用いて全メンバー AP 満杯を発動する。
+/// 交戦中・中核危機中の勢力が余剰ポイントを用いてAP均等配布を発動する。
 /// DB のみ更新し、WS 配信・キャッシュ失効用の副作用を返す。
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_economy_actions_step(
@@ -3010,18 +3010,24 @@ pub(crate) async fn run_economy_actions_step(
     summary: &BoardSummary,
     active_wars: &HashSet<(i64, i64)>,
     economy_by_fid: &HashMap<u16, crate::board::FactionEconomySnapshot>,
+    rng: &mut crate::debug_bot::profile::BotRng,
     report: &mut StrategyStepReport,
 ) -> Result<DiplomacyPostCommitEffects, sqlx::Error> {
     let mut effects = DiplomacyPostCommitEffects::default();
     let rules = state.current_game_rules();
-    let cost = rules.point_ap_refill_all_cost;
-    if cost <= 0 {
+    let cost = rules.point_ap_distribution_cost;
+    let dist_ticks = rules.point_ap_distribution_ticks;
+    if cost <= 0 || dist_ticks == 0 {
         return Ok(effects);
     }
     let eff_max_ap = state.effective_ap_bounds_at(chrono::Utc::now()).0;
     if eff_max_ap <= 0 {
         return Ok(effects);
     }
+    let ap_cfg = state.current_ap_config();
+    // 終盤倍率や赤字半減は購入量に適用しない
+    let refill_min = ap_cfg.refill_min;
+    let refill_max = ap_cfg.refill_max;
     let cooldown_ticks = i64::from(rules.point_ap_grant_cooldown_ticks);
     let point_unit = state.current_point_unit();
 
@@ -3071,7 +3077,8 @@ pub(crate) async fn run_economy_actions_step(
             "SELECT fm.user_id, u.ap
              FROM faction_members fm
              JOIN users u ON u.id = fm.user_id
-             WHERE fm.faction_id = ?",
+             WHERE fm.faction_id = ?
+             ORDER BY fm.user_id ASC",
         )
         .bind(fid)
         .fetch_all(&mut **tx)
@@ -3081,6 +3088,22 @@ pub(crate) async fn run_economy_actions_step(
         }
         let member_aps: Vec<i64> = members.iter().map(|&(_, ap)| ap).collect();
         if !should_trigger_ap_refill(&member_aps, eff_max_ap) {
+            continue;
+        }
+
+        let drawn_total_ap = {
+            use rand::SeedableRng;
+            let mut dist_rng = rand::rngs::StdRng::seed_from_u64(rng.next_u64());
+            crate::board::sample_ap_distribution_total_with_rng(
+                refill_min,
+                refill_max,
+                dist_ticks,
+                &mut dist_rng,
+            )
+        };
+        let plan = crate::board::plan_ap_distribution(&members, drawn_total_ap, eff_max_ap);
+        // 実配布総量が0の場合は消費・待機開始・ログ・通知・AP配信を行わない
+        if plan.actual_total_ap <= 0 {
             continue;
         }
 
@@ -3101,29 +3124,22 @@ pub(crate) async fn run_economy_actions_step(
             continue;
         }
 
-        sqlx::query(
-            "UPDATE users SET ap = MAX(ap, ?)
-             WHERE id IN (SELECT user_id FROM faction_members WHERE faction_id = ?)",
-        )
-        .bind(eff_max_ap)
-        .bind(fid)
-        .execute(&mut **tx)
-        .await?;
-
-        let mut member_uids: Vec<i64> = Vec::with_capacity(members.len());
-        for (member_uid, cur_ap) in &members {
-            member_uids.push(*member_uid);
-            let next_ap = (*cur_ap).max(eff_max_ap);
-            if next_ap != *cur_ap {
-                effects.ap_synced_users.push((*member_uid, next_ap));
-            }
+        for &(member_uid, next_ap) in &plan.updates {
+            sqlx::query("UPDATE users SET ap = ? WHERE id = ?")
+                .bind(next_ap)
+                .bind(member_uid)
+                .execute(&mut **tx)
+                .await?;
+            effects.ap_synced_users.push((member_uid, next_ap));
         }
+
+        let member_uids: Vec<i64> = members.iter().map(|&(m_uid, _)| m_uid).collect();
         effects.refilled_factions.push(fid);
         report.ap_refills_triggered += 1;
 
         let log_msg = format!(
-            "勢力「{name}」が {cost}{point_unit} を消費して全メンバー（{}人）のAPを上限（{eff_max_ap}）まで満杯にした",
-            members.len()
+            "勢力「{name}」が {cost}{point_unit} を消費してAP均等配布を実行（抽選総AP: {} / 対象: {}人 / 1人あたり: {}AP / 実配布: {}AP）",
+            plan.drawn_total_ap, plan.member_count, plan.per_member_ap, plan.actual_total_ap
         );
         sqlx::query(
             "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
@@ -3137,12 +3153,13 @@ pub(crate) async fn run_economy_actions_step(
         .await?;
 
         let notif_msg = format!(
-            "勢力「{name}」が {cost}{point_unit} を消費し、全メンバーのAPを満杯（上限 {eff_max_ap}）にしました"
+            "勢力「{name}」が {cost}{point_unit} を消費してAP均等配布を実施しました（抽選総AP: {} / 対象: {}人 / 1人あたり: {}AP / 実配布: {}AP）",
+            plan.drawn_total_ap, plan.member_count, plan.per_member_ap, plan.actual_total_ap
         );
         let notifs = AppState::build_bulk_user_notifications(
             &member_uids,
             "faction",
-            "全員AP満杯",
+            "AP均等配布",
             &notif_msg,
             None,
             None,

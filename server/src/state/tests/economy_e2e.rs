@@ -599,23 +599,13 @@ async fn economy_full_lifecycle_e2e() {
         assert_eq!(econ[&f2].tribute_delta, 99);
     }
 
-    // 8. 100K refill-all-ap (CD=10) & 旧 grant-ap 410 Gone
+    // 8. 10K distribute-ap (CD=10) & 旧 grant-ap / refill-all-ap 410 Gone
+    use crate::api::{distribute_faction_ap_with_sampler, DistributeFactionApPayload};
     let (st_legacy, legacy_body) = resp_json(grant_faction_ap().await).await;
     assert_eq!(st_legacy, StatusCode::GONE);
     assert_eq!(legacy_body["code"], "legacy_grant_ap_removed");
 
-    sqlx::query("UPDATE factions SET points = 100000, ap_grant_cooldown_ticks = 0 WHERE id = ?")
-        .bind(f1 as i64)
-        .execute(&state.pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE users SET ap = 50 WHERE id IN (?, ?)")
-        .bind(uid1)
-        .bind(uid1_m)
-        .execute(&state.pool)
-        .await
-        .unwrap();
-    let (st_r, body_r) = resp_json(
+    let (st_legacy_refill, legacy_refill_body) = resp_json(
         refill_faction_all_ap(
             ConnectInfo(addr),
             State(Arc::clone(&state)),
@@ -628,13 +618,55 @@ async fn economy_full_lifecycle_e2e() {
         .await,
     )
     .await;
-    assert_eq!(st_r, StatusCode::OK, "refill={body_r}");
+    assert_eq!(st_legacy_refill, StatusCode::GONE);
+    assert_eq!(legacy_refill_body["code"], "legacy_refill_all_ap_removed");
+
+    let mut rules_dist = state.current_game_rules();
+    rules_dist.point_ap_distribution_cost = 10_000;
+    rules_dist.point_ap_distribution_ticks = 100;
+    *state.game_rules.write() = rules_dist;
+
+    sqlx::query("UPDATE factions SET points = 10000, ap_grant_cooldown_ticks = 0 WHERE id = ?")
+        .bind(f1 as i64)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET ap = 50 WHERE id IN (?, ?)")
+        .bind(uid1)
+        .bind(uid1_m)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let mut h_dist = auth_headers("tok_e2e_1");
+    h_dist.insert("x-idempotency-key", HeaderValue::from_static("e2e-dist-1"));
+    let (st_r, body_r) = resp_json(
+        distribute_faction_ap_with_sampler(
+            addr,
+            Arc::clone(&state),
+            h_dist,
+            f1 as i64,
+            DistributeFactionApPayload {
+                expected_cost: Some(10_000),
+                expected_refill_min: None,
+                expected_refill_max: None,
+                expected_distribution_ticks: Some(100),
+                expected_member_count: Some(2),
+            },
+            |_, _, _| 3_001,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_r, StatusCode::OK, "distribute={body_r}");
+    assert_eq!(body_r["distributed"], true);
+    assert_eq!(body_r["per_member_ap"], 1_500);
+    assert_eq!(body_r["actual_total_ap"], 3_000);
     let ap_m_after: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = ?")
         .bind(uid1_m)
         .fetch_one(&state.pool)
         .await
         .unwrap();
-    assert_eq!(ap_m_after, 10_000);
+    assert_eq!(ap_m_after, 1_550);
     let cd_after: i64 = sqlx::query_scalar("SELECT ap_grant_cooldown_ticks FROM factions WHERE id = ?")
         .bind(f1 as i64)
         .fetch_one(&state.pool)

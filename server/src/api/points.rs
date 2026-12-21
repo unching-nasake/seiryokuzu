@@ -25,7 +25,7 @@ fn extract_idempotency_key(headers: &HeaderMap) -> Result<Option<String>, Respon
     Ok(Some(s.to_string()))
 }
 
-fn canonical_request_hash(raw: &str) -> String {
+pub(crate) fn canonical_request_hash(raw: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in raw.as_bytes() {
         hash ^= u64::from(*b);
@@ -106,6 +106,20 @@ pub struct RefillFactionAllApPayload {
 }
 
 #[derive(Deserialize)]
+pub struct DistributeFactionApPayload {
+    #[serde(default)]
+    pub expected_cost: Option<i64>,
+    #[serde(default)]
+    pub expected_refill_min: Option<i64>,
+    #[serde(default)]
+    pub expected_refill_max: Option<i64>,
+    #[serde(default)]
+    pub expected_distribution_ticks: Option<u16>,
+    #[serde(default)]
+    pub expected_member_count: Option<i64>,
+}
+
+#[derive(Deserialize)]
 pub struct PointTransferPayload {
     pub target_faction_id: i64,
     pub amount: i64,
@@ -121,14 +135,15 @@ pub async fn grant_faction_ap() -> Response {
     (
         StatusCode::GONE,
         Json(serde_json::json!({
-            "error": "このAP配布方式は廃止されました。画面を再読み込みして全員AP満杯操作をご利用ください。",
+            "error": "このAP配布方式は廃止されました。画面を再読み込みしてAP均等配布をご利用ください。",
             "code": "legacy_grant_ap_removed",
         })),
     )
         .into_response()
 }
 
-/// 勢力ポイントを消費して所属メンバー全員の AP を上限まで満杯にする（勢力主・副主限定・クールダウンあり）
+/// 旧仕様「全員AP満杯」エンドポイント。
+/// 新規操作は 410 Gone で更新を案内し副作用を起こさないが、保存済み操作IDの結果照会は維持する。
 pub async fn refill_faction_all_ap(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,
@@ -147,26 +162,151 @@ pub async fn refill_faction_all_ap(
         Ok(k) => k,
         Err(r) => return r,
     };
+    let check_only = headers
+        .get("x-point-op-check-only")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
+
+    let Some(ref op_id) = op_id_opt else {
+        if check_only {
+            return api_err(StatusCode::BAD_REQUEST, "結果照合には操作IDが必要です");
+        }
+        return (
+            StatusCode::GONE,
+            Json(serde_json::json!({
+                "error": "このAP配布方式は廃止されました。画面を再読み込みしてAP均等配布をご利用ください。",
+                "code": "legacy_refill_all_ap_removed",
+            })),
+        )
+            .into_response();
+    };
+
+    let season_id = state.current_season_id();
+    let mut tx = match crate::db::begin_immediate(&state.pool).await {
+        Ok(t) => t,
+        Err(e) => return api_internal_err("旧AP配布結果照会TX開始失敗", e),
+    };
+    if let Err(response) = verify_write_session(&mut tx, &headers, uid).await {
+        return response;
+    }
+    let role = match fetch_user_faction_role_ex(&mut *tx, season_id, uid).await {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    if let Err(r) = verify_faction_update_actor(&headers, uid, role.faction_id) {
+        return r;
+    }
+    if role.faction_id != faction_id
+        || role.leader_user_id.is_none()
+        || (!role.is_leader && !role.is_vice_leader)
+    {
+        return api_err(StatusCode::FORBIDDEN, "操作結果照会の権限がありません");
+    }
+    let req_hash = canonical_request_hash(&format!(
+        "refill_all_ap:{faction_id}:{}",
+        payload.expected_cost.map_or("none".to_string(), |v| v.to_string())
+    ));
+    match lookup_point_op(&mut tx, season_id, faction_id, "refill_all_ap", op_id, uid, &req_hash)
+        .await
+    {
+        Ok(Some(replayed)) => replayed,
+        Ok(None) => {
+            if check_only {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({
+                        "ok": false,
+                        "found": false,
+                        "code": "point_op_not_found",
+                        "error": "前回の操作履歴が見つかりませんでした。",
+                    })),
+                )
+                    .into_response()
+            } else {
+                (
+                    StatusCode::GONE,
+                    Json(serde_json::json!({
+                        "error": "このAP配布方式は廃止されました。画面を再読み込みしてAP均等配布をご利用ください。",
+                        "code": "legacy_refill_all_ap_removed",
+                    })),
+                )
+                    .into_response()
+            }
+        }
+        Err(r) => r,
+    }
+}
+
+/// 勢力ポイントを消費して、通常補充の指定Tick数分のAPを一様抽選し全メンバーへ均等配布する
+pub async fn distribute_faction_ap(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(faction_id): Path<i64>,
+    Json(payload): Json<DistributeFactionApPayload>,
+) -> Response {
+    distribute_faction_ap_with_sampler(addr, state, headers, faction_id, payload, |min_r, max_r, ticks| {
+        crate::board::sample_ap_distribution_total_with_rng(min_r, max_r, ticks, &mut rand::rngs::OsRng)
+    })
+    .await
+}
+
+pub(crate) async fn distribute_faction_ap_with_sampler<F>(
+    addr: SocketAddr,
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    faction_id: i64,
+    payload: DistributeFactionApPayload,
+    sample_total_ap: F,
+) -> Response
+where
+    F: FnOnce(i64, i64, u16) -> i64 + Send + 'static,
+{
+    let uid = match authenticate_user_with_rate_limit(&state, addr, &headers).await {
+        Ok(id) => id,
+        Err(r) => return r,
+    };
+    if let Err(r) = validate_faction_id_u16(faction_id) {
+        return r;
+    }
+    let op_id = match extract_idempotency_key(&headers) {
+        Ok(Some(k)) => k,
+        Ok(None) => {
+            return api_err(StatusCode::BAD_REQUEST, "AP均等配布には操作ID（x-idempotency-key）が必要です");
+        }
+        Err(r) => return r,
+    };
+    let check_only = headers
+        .get("x-point-op-check-only")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
 
     run_uncancellable_mutation(async move {
         let action_guard = state.action_mutex.lock().await;
-        if let Err(r) = ensure_active_phase(state.current_phase(), "全員AP満杯") {
+        if let Err(r) = ensure_active_phase(state.current_phase(), "AP均等配布") {
             return r;
         }
 
         let season_id = state.current_season_id();
         let rules = state.current_game_rules();
+        let ap_cfg = state.current_ap_config();
         let point_unit = state.current_point_unit();
-        let cost = rules.point_ap_refill_all_cost;
+        let cost = rules.point_ap_distribution_cost;
+        let dist_ticks = rules.point_ap_distribution_ticks;
+        // 終盤倍率や赤字半減は購入量に適用しないため、ap_cfg の通常補充範囲をそのまま使う
+        let refill_min = ap_cfg.refill_min;
+        let refill_max = ap_cfg.refill_max;
+        let (min_total_ap, max_total_ap) =
+            crate::board::ap_distribution_range(refill_min, refill_max, dist_ticks);
 
         let mut tx = match crate::db::begin_immediate(&state.pool).await {
             Ok(t) => t,
-            Err(e) => return api_internal_err("全員AP満杯TX開始失敗", e),
+            Err(e) => return api_internal_err("AP均等配布TX開始失敗", e),
         };
         if let Err(response) = verify_write_session(&mut tx, &headers, uid).await {
             return response;
         }
-        if let Err(r) = ensure_active_phase(state.current_phase(), "全員AP満杯") {
+        if let Err(r) = ensure_active_phase(state.current_phase(), "AP均等配布") {
             return r;
         }
 
@@ -181,43 +321,48 @@ pub async fn refill_faction_all_ap(
             || role.leader_user_id.is_none()
             || (!role.is_leader && !role.is_vice_leader)
         {
-            return api_err(StatusCode::FORBIDDEN, "全員AP満杯操作の権限がありません");
+            return api_err(StatusCode::FORBIDDEN, "AP均等配布操作の権限がありません");
         }
+
+        let opt_str = |v: Option<i64>| v.map_or("none".to_string(), |n| n.to_string());
         let req_hash = canonical_request_hash(&format!(
-            "refill_all_ap:{faction_id}:{}",
-            payload.expected_cost.map_or("none".to_string(), |v| v.to_string())
+            "distribute_ap:{faction_id}:{}:{}:{}:{}:{}",
+            opt_str(payload.expected_cost),
+            opt_str(payload.expected_refill_min),
+            opt_str(payload.expected_refill_max),
+            payload
+                .expected_distribution_ticks
+                .map_or("none".to_string(), |n| n.to_string()),
+            opt_str(payload.expected_member_count),
         ));
-        let check_only = headers
-            .get("x-point-op-check-only")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
-        if check_only && op_id_opt.is_none() {
-            return api_err(StatusCode::BAD_REQUEST, "結果照合には操作IDが必要です");
-        }
-        // 認証・権限・スコープ確認後に、現在価格などの初回実行条件チェックより先に保存済み結果を照会する
-        if let Some(ref op_id) = op_id_opt {
-            match lookup_point_op(&mut tx, season_id, faction_id, "refill_all_ap", op_id, uid, &req_hash).await {
-                Ok(Some(replayed)) => return replayed,
-                Ok(None) => {
-                    if check_only {
-                        return (
-                            StatusCode::NOT_FOUND,
-                            Json(serde_json::json!({
-                                "ok": false,
-                                "found": false,
-                                "code": "point_op_not_found",
-                                "error": "前回の操作履歴が見つかりませんでした。未処理のため最新価格を確認して再実行してください。",
-                            })),
-                        )
-                            .into_response();
-                    }
+
+        // 認証・権限・スコープ確認後に、現在価格・範囲・人数などの再検査より先に保存済み結果を照会する
+        match lookup_point_op(&mut tx, season_id, faction_id, "distribute_ap", &op_id, uid, &req_hash)
+            .await
+        {
+            Ok(Some(replayed)) => return replayed,
+            Ok(None) => {
+                if check_only {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        Json(serde_json::json!({
+                            "ok": false,
+                            "found": false,
+                            "code": "point_op_not_found",
+                            "error": "前回の操作履歴が見つかりませんでした。未処理のため最新条件を確認して再実行してください。",
+                        })),
+                    )
+                        .into_response();
                 }
-                Err(r) => return r,
             }
+            Err(r) => return r,
         }
 
         if cost <= 0 {
-            return api_err(StatusCode::BAD_REQUEST, "全員AP満杯コスト設定が不正です");
+            return api_err(StatusCode::BAD_REQUEST, "AP均等配布の費用設定が不正です");
+        }
+        if dist_ticks == 0 {
+            return api_err(StatusCode::BAD_REQUEST, "AP均等配布のTick数設定が不正です");
         }
         if let Some(expected) = payload.expected_cost {
             if expected < 0 {
@@ -228,14 +373,35 @@ pub async fn refill_faction_all_ap(
                     StatusCode::CONFLICT,
                     Json(serde_json::json!({
                         "error": format!(
-                            "全員AP満杯の費用が変更されました（確認額: {expected}{point_unit} / 最新費用: {cost}{point_unit}）"
+                            "AP均等配布の費用が変更されました（確認額: {expected}{point_unit} / 最新費用: {cost}{point_unit}）"
                         ),
-                        "code": "point_refill_cost_changed",
+                        "code": "point_distribution_cost_changed",
                         "cost": cost,
                     })),
                 )
                     .into_response();
             }
+        }
+        if (payload.expected_refill_min.is_some() && payload.expected_refill_min != Some(refill_min))
+            || (payload.expected_refill_max.is_some() && payload.expected_refill_max != Some(refill_max))
+            || (payload.expected_distribution_ticks.is_some()
+                && payload.expected_distribution_ticks != Some(dist_ticks))
+        {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": format!(
+                        "AP均等配布の範囲条件が変更されました（最新: {min_total_ap}〜{max_total_ap} AP / {dist_ticks} Tick）"
+                    ),
+                    "code": "point_distribution_range_changed",
+                    "refill_min": refill_min,
+                    "refill_max": refill_max,
+                    "distribution_ticks": dist_ticks,
+                    "min_total_ap": min_total_ap,
+                    "max_total_ap": max_total_ap,
+                })),
+            )
+                .into_response();
         }
 
         let faction_row: Option<(String, i64, i64, i64)> = match sqlx::query_as(
@@ -253,12 +419,12 @@ pub async fn refill_faction_all_ap(
             return api_err(StatusCode::NOT_FOUND, "勢力が見つかりません");
         };
         if is_extinct != 0 {
-            return api_err(StatusCode::CONFLICT, "滅亡した勢力では全員AP満杯を実行できません");
+            return api_err(StatusCode::CONFLICT, "滅亡した勢力ではAP均等配布を実行できません");
         }
         if cooldown_ticks > 0 {
             return api_err(
                 StatusCode::CONFLICT,
-                format!("全員AP満杯はクールダウン中です（残り {cooldown_ticks} Tick）"),
+                format!("AP均等配布はクールダウン中です（残り {cooldown_ticks} Tick）"),
             );
         }
 
@@ -268,6 +434,7 @@ pub async fn refill_faction_all_ap(
             FROM faction_members fm
             JOIN users u ON u.id = fm.user_id
             WHERE fm.faction_id = ?
+            ORDER BY fm.user_id ASC
             "#,
         )
         .bind(faction_id)
@@ -277,8 +444,24 @@ pub async fn refill_faction_all_ap(
             Ok(rows) => rows,
             Err(e) => return api_internal_err("勢力メンバー一覧取得失敗", e),
         };
-        if members.is_empty() {
-            return api_err(StatusCode::BAD_REQUEST, "対象のメンバーが存在しません");
+        let current_member_count = members.len() as i64;
+        if let Some(expected_count) = payload.expected_member_count {
+            if expected_count < 0 {
+                return api_err(StatusCode::BAD_REQUEST, "確認人数が不正です");
+            }
+            if expected_count != current_member_count {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({
+                        "error": format!(
+                            "勢力メンバー人数が変更されました（確認時: {expected_count}人 / 最新: {current_member_count}人）"
+                        ),
+                        "code": "point_distribution_members_changed",
+                        "member_count": current_member_count,
+                    })),
+                )
+                    .into_response();
+            }
         }
         if current_points < cost {
             return api_err(
@@ -287,6 +470,61 @@ pub async fn refill_faction_all_ap(
                     "勢力ポイントが不足しています（必要: {cost}{point_unit} / 保有: {current_points}{point_unit}）"
                 ),
             );
+        }
+
+        let eff_max_ap = state.effective_ap_bounds_at(Utc::now()).0;
+        let drawn_total_ap = if members.is_empty() {
+            0
+        } else {
+            sample_total_ap(refill_min, refill_max, dist_ticks)
+        };
+        let plan = crate::board::plan_ap_distribution(&members, drawn_total_ap, eff_max_ap);
+
+        // 実配布総量が0の場合（加入者なし・等分後0・全員上限以上）は消費・待機・ログ・通知・AP配信を行わず、
+        // 再送時に引き直さないよう結果のみ保存して返す。
+        if plan.actual_total_ap <= 0 {
+            let reason = if members.is_empty() {
+                "no_members"
+            } else if plan.per_member_ap <= 0 {
+                "per_member_zero"
+            } else {
+                "all_members_full"
+            };
+            let response_body = serde_json::json!({
+                "ok": true,
+                "distributed": false,
+                "reason": reason,
+                "spent_points": 0,
+                "remaining_points": current_points,
+                "drawn_total_ap": plan.drawn_total_ap,
+                "member_count": plan.member_count,
+                "per_member_ap": plan.per_member_ap,
+                "actual_total_ap": 0,
+                "effective_max_ap": eff_max_ap,
+                "cooldown_ticks": 0,
+                "min_total_ap": min_total_ap,
+                "max_total_ap": max_total_ap,
+                "distribution_ticks": dist_ticks,
+            });
+            if let Err(e) = save_point_op(
+                &mut tx,
+                season_id,
+                faction_id,
+                uid,
+                "distribute_ap",
+                &op_id,
+                &req_hash,
+                &response_body,
+            )
+            .await
+            {
+                return api_internal_err("AP均等配布（実配布0）操作IDの保存失敗", e);
+            }
+            if let Err(e) = tx.commit().await {
+                return api_internal_err("AP均等配布（実配布0）TXコミット失敗", e);
+            }
+            drop(action_guard);
+            return Json(response_body).into_response();
         }
 
         let next_cooldown = i64::from(rules.point_ap_grant_cooldown_ticks);
@@ -313,32 +551,21 @@ pub async fn refill_faction_all_ap(
             return api_err(StatusCode::CONFLICT, "勢力ポイントまたはクールダウン状態が変化しました");
         }
 
-        let eff_max_ap = state.effective_ap_bounds_at(Utc::now()).0;
-        if let Err(e) = sqlx::query(
-            "UPDATE users SET ap = MAX(ap, ?) WHERE id IN (SELECT user_id FROM faction_members WHERE faction_id = ?)",
-        )
-        .bind(eff_max_ap)
-        .bind(faction_id)
-        .execute(&mut *tx)
-        .await
-        {
-            return api_internal_err("全メンバーAP満杯更新失敗", e);
-        }
-
-        let mut ap_updates: Vec<(i64, i64)> = Vec::new();
-        let mut member_uids: Vec<i64> = Vec::with_capacity(members.len());
-        for (member_uid, cur_ap) in members {
-            member_uids.push(member_uid);
-            // 上限超過の既存 AP は削らない
-            let next_ap = cur_ap.max(eff_max_ap);
-            if next_ap != cur_ap {
-                ap_updates.push((member_uid, next_ap));
+        for &(member_uid, next_ap) in &plan.updates {
+            if let Err(e) = sqlx::query("UPDATE users SET ap = ? WHERE id = ?")
+                .bind(next_ap)
+                .bind(member_uid)
+                .execute(&mut *tx)
+                .await
+            {
+                return api_internal_err("メンバーAP均等配布更新失敗", e);
             }
         }
-        let member_count = member_uids.len() as i64;
 
+        let member_uids: Vec<i64> = members.iter().map(|&(m_uid, _)| m_uid).collect();
         let log_msg = format!(
-            "勢力ポイント {cost}{point_unit} を消費して全メンバー（{member_count}人）のAPを上限（{eff_max_ap}）まで満杯にした"
+            "勢力ポイント {cost}{point_unit} を消費してAP均等配布を実行（抽選総AP: {} / 対象: {}人 / 1人あたり: {}AP / 実配布: {}AP）",
+            plan.drawn_total_ap, plan.member_count, plan.per_member_ap, plan.actual_total_ap
         );
         if let Err(e) = insert_player_log(
             &mut *tx,
@@ -346,16 +573,17 @@ pub async fn refill_faction_all_ap(
         )
         .await
         {
-            return api_internal_err("全員AP満杯ログ記録失敗", e);
+            return api_internal_err("AP均等配布ログ記録失敗", e);
         }
 
         let notif_msg = format!(
-            "勢力「{faction_name}」が {cost}{point_unit} を消費し、全メンバーのAPを満杯（上限 {eff_max_ap}）にしました"
+            "勢力「{faction_name}」が {cost}{point_unit} を消費してAP均等配布を実施しました（抽選総AP: {} / 対象: {}人 / 1人あたり: {}AP / 実配布: {}AP）",
+            plan.drawn_total_ap, plan.member_count, plan.per_member_ap, plan.actual_total_ap
         );
         let notifs = AppState::build_bulk_user_notifications(
             &member_uids,
             "faction",
-            "全員AP満杯",
+            "AP均等配布",
             &notif_msg,
             None,
             None,
@@ -364,41 +592,46 @@ pub async fn refill_faction_all_ap(
         if let Err(e) =
             crate::db::insert_user_notifications_in_tx(&mut tx, season_id, &notifs).await
         {
-            return api_internal_err("全員AP満杯通知保存失敗", e);
+            return api_internal_err("AP均等配布通知保存失敗", e);
         }
 
         let response_body = serde_json::json!({
             "ok": true,
+            "distributed": true,
             "spent_points": cost,
             "remaining_points": current_points - cost,
+            "drawn_total_ap": plan.drawn_total_ap,
+            "member_count": plan.member_count,
+            "per_member_ap": plan.per_member_ap,
+            "actual_total_ap": plan.actual_total_ap,
             "effective_max_ap": eff_max_ap,
-            "member_count": member_count,
             "cooldown_ticks": next_cooldown,
+            "min_total_ap": min_total_ap,
+            "max_total_ap": max_total_ap,
+            "distribution_ticks": dist_ticks,
         });
-        if let Some(ref op_id) = op_id_opt {
-            if let Err(e) = save_point_op(
-                &mut tx,
-                season_id,
-                faction_id,
-                uid,
-                "refill_all_ap",
-                op_id,
-                &req_hash,
-                &response_body,
-            )
-            .await
-            {
-                return api_internal_err("全員AP満杯操作IDの保存失敗", e);
-            }
+        if let Err(e) = save_point_op(
+            &mut tx,
+            season_id,
+            faction_id,
+            uid,
+            "distribute_ap",
+            &op_id,
+            &req_hash,
+            &response_body,
+        )
+        .await
+        {
+            return api_internal_err("AP均等配布操作IDの保存失敗", e);
         }
 
         if let Err(e) = tx.commit().await {
-            return api_internal_err("全員AP満杯TXコミット失敗", e);
+            return api_internal_err("AP均等配布TXコミット失敗", e);
         }
 
         let ap_ver = state.next_global_ap_version();
         state.invalidate_factions_cache();
-        for (member_uid, next_ap) in ap_updates {
+        for (member_uid, next_ap) in plan.updates {
             let ev = serde_json::json!({
                 "type": "ap_synced",
                 "ap": next_ap,

@@ -482,7 +482,10 @@ export function GameModalsHost({
             ceasefireGraceTicks={season.game_rules?.ceasefire_grace_ticks}
             ceasefireDurationTicks={season.game_rules?.ceasefire_duration_ticks}
             pointUnit={season.point_unit}
-            pointApRefillAllCost={season.game_rules?.point_ap_refill_all_cost}
+            pointApDistributionCost={season.game_rules?.point_ap_distribution_cost}
+            pointApDistributionTicks={season.game_rules?.point_ap_distribution_ticks}
+            apRefillMin={season.ap_config?.refill_min}
+            apRefillMax={season.ap_config?.refill_max}
             pointApGrantCooldownTicks={season.game_rules?.point_ap_grant_cooldown_ticks}
             pointSettlementIntervalTicks={season.game_rules?.point_settlement_interval_ticks}
             nextPointSettlementInTicks={season.next_point_settlement_in_ticks}

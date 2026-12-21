@@ -80,62 +80,27 @@ async fn legacy_grant_ap_returns_410_gone() {
 }
 
 #[tokio::test]
-async fn refill_faction_all_ap_validates_role_cost_cooldown_idempotency_and_clamps_ap() {
+async fn legacy_refill_all_ap_returns_410_gone_for_new_op_and_replays_saved_op() {
     let (state, uid_leader_a, uid_member_a, _, _) = setup_points_api_state().await;
     let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
 
-    // AP 上限を 100 として、1人は 25（100へ満杯）、1人は 120（上限超過は削らない）に設定
-    let mut ap_cfg = state.current_ap_config();
-    ap_cfg.max_ap = 100;
-    *state.ap_config.write() = ap_cfg;
-    let mut rules = state.current_game_rules();
-    rules.point_ap_refill_all_cost = 100_000;
-    rules.point_ap_grant_cooldown_ticks = 10;
-    *state.game_rules.write() = rules;
-
+    sqlx::query("UPDATE factions SET points = 150000, ap_grant_cooldown_ticks = 0 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
     sqlx::query("UPDATE users SET ap = 25 WHERE id = ?")
         .bind(uid_leader_a)
         .execute(&state.pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE users SET ap = 120 WHERE id = ?")
+    sqlx::query("UPDATE users SET ap = 40 WHERE id = ?")
         .bind(uid_member_a)
         .execute(&state.pool)
         .await
         .unwrap();
 
-    // 一般メンバーは 403
-    let (status, _) = response_json(
-        refill_faction_all_ap(
-            ConnectInfo(addr),
-            State(Arc::clone(&state)),
-            logout_headers("tok_ma"),
-            Path(1),
-            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-
-    // 確認額が現在設定と不一致なら 409 point_refill_cost_changed
-    let (status, body) = response_json(
-        refill_faction_all_ap(
-            ConnectInfo(addr),
-            State(Arc::clone(&state)),
-            logout_headers("tok_la"),
-            Path(1),
-            Json(RefillFactionAllApPayload { expected_cost: Some(50_000) }),
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(body["code"], "point_refill_cost_changed");
-    assert_eq!(body["cost"], 100_000);
-
-    // 残高不足 (500 < 100_000) は 409
-    let (status, _) = response_json(
+    // 旧経路への新規操作（IDなし・未保存IDとも）は 410 Gone で副作用なし
+    let (st_no_id, body_no_id) = response_json(
         refill_faction_all_ap(
             ConnectInfo(addr),
             State(Arc::clone(&state)),
@@ -146,63 +111,252 @@ async fn refill_faction_all_ap_validates_role_cost_cooldown_idempotency_and_clam
         .await,
     )
     .await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(st_no_id, StatusCode::GONE);
+    assert_eq!(body_no_id["code"], "legacy_refill_all_ap_removed");
 
-    // 残高を 100K ちょうどにし、WS 購読して正常実行を確認
-    sqlx::query("UPDATE factions SET points = 100000 WHERE id = 1")
-        .execute(&state.pool)
-        .await
-        .unwrap();
-    let mut bcast_rx = state.broadcast_tx.subscribe();
-    let (user_tx, mut user_rx) = tokio::sync::mpsc::channel(16);
-    let conn_id = state.register_ws_user_sender(uid_leader_a, "tok_la".to_string(), user_tx);
-
-    let mut h_op = logout_headers("tok_la");
-    h_op.insert("x-idempotency-key", HeaderValue::from_static("op-refill-1"));
-    let (status, body) = response_json(
+    let mut h_unsaved = logout_headers("tok_la");
+    h_unsaved.insert("x-idempotency-key", HeaderValue::from_static("legacy-unsaved-1"));
+    let (st_unsaved, body_unsaved) = response_json(
         refill_faction_all_ap(
             ConnectInfo(addr),
             State(Arc::clone(&state)),
-            h_op.clone(),
+            h_unsaved,
             Path(1),
             Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
         )
         .await,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "body={body}");
-    assert_eq!(body["spent_points"], 100_000);
-    assert_eq!(body["remaining_points"], 0);
-    assert_eq!(body["effective_max_ap"], 100);
-    assert_eq!(body["cooldown_ticks"], 10);
+    assert_eq!(st_unsaved, StatusCode::GONE);
+    assert_eq!(body_unsaved["code"], "legacy_refill_all_ap_removed");
 
-    let (pts, cd): (i64, i64) =
+    let (pts_after, cd_after): (i64, i64) =
         sqlx::query_as("SELECT points, ap_grant_cooldown_ticks FROM factions WHERE id = 1")
             .fetch_one(&state.pool)
             .await
             .unwrap();
-    assert_eq!((pts, cd), (0, 10));
-
-    let leader_ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = ?")
+    assert_eq!((pts_after, cd_after), (150_000, 0));
+    let ap_after: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = ?")
         .bind(uid_leader_a)
         .fetch_one(&state.pool)
         .await
         .unwrap();
-    let member_ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = ?")
-        .bind(uid_member_a)
-        .fetch_one(&state.pool)
+    assert_eq!(ap_after, 25);
+
+    // 既存の保存済み旧操作IDは引き続き照会可能
+    let req_hash = canonical_request_hash("refill_all_ap:1:100000");
+    let saved = serde_json::json!({
+        "ok": true,
+        "spent_points": 100_000,
+        "remaining_points": 50_000,
+        "effective_max_ap": 100,
+        "member_count": 2,
+        "cooldown_ticks": 10,
+    });
+    sqlx::query(
+        "INSERT INTO point_mutation_ops (season_id, faction_id, actor_user_id, op_kind, op_id, request_hash, response_json, created_at)
+         VALUES (1, 1, ?, 'refill_all_ap', 'legacy-saved-1', ?, ?, '2026')",
+    )
+    .bind(uid_leader_a)
+    .bind(&req_hash)
+    .bind(saved.to_string())
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    let mut h_saved = logout_headers("tok_la");
+    h_saved.insert("x-idempotency-key", HeaderValue::from_static("legacy-saved-1"));
+    h_saved.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+    let (st_saved, body_saved) = response_json(
+        refill_faction_all_ap(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_saved,
+            Path(1),
+            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_saved, StatusCode::OK);
+    assert_eq!(body_saved, saved);
+}
+
+#[tokio::test]
+async fn distribute_faction_ap_validates_role_conditions_floor_division_caps_and_idempotency() {
+    let (state, uid_leader_a, uid_member_a, _, _) = setup_points_api_state().await;
+    let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+
+    // 3人目（オフライン想定）を追加
+    let uid_member_offline = insert_test_user(&state.pool, "member_off", "tok_mo").await;
+    sqlx::query("UPDATE users SET faction_id = 1 WHERE id = ?")
+        .bind(uid_member_offline)
+        .execute(&state.pool)
         .await
         .unwrap();
-    assert_eq!(leader_ap, 100);
-    assert_eq!(member_ap, 120);
+    sqlx::query(
+        "INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at) VALUES (1, ?, 0, '2026')",
+    )
+    .bind(uid_member_offline)
+    .execute(&state.pool)
+    .await
+    .unwrap();
 
-    // ap_synced（版付き）が配信されたこと
+    let mut ap_cfg = state.current_ap_config();
+    ap_cfg.max_ap = 2_000;
+    ap_cfg.refill_min = 10;
+    ap_cfg.refill_max = 100;
+    ap_cfg.endgame_ap_multiplier = 3.0; // 終盤倍率があっても購入量範囲に影響しない
+    *state.ap_config.write() = ap_cfg;
+
+    let mut rules = state.current_game_rules();
+    rules.point_ap_distribution_cost = 10_000;
+    rules.point_ap_distribution_ticks = 100;
+    rules.point_ap_grant_cooldown_ticks = 10;
+    *state.game_rules.write() = rules;
+
+    // 1人目: 100（+1810 -> 1910）、2人目: 1500（+1810 -> 上限2000で500だけ付与）、3人目(オフライン): 2500（上限超過は減らさない）
+    sqlx::query("UPDATE users SET ap = 100 WHERE id = ?").bind(uid_leader_a).execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE users SET ap = 1500 WHERE id = ?").bind(uid_member_a).execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE users SET ap = 2500 WHERE id = ?").bind(uid_member_offline).execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE factions SET points = 10000, ap_grant_cooldown_ticks = 0 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let base_payload = || DistributeFactionApPayload {
+        expected_cost: Some(10_000),
+        expected_refill_min: Some(10),
+        expected_refill_max: Some(100),
+        expected_distribution_ticks: Some(100),
+        expected_member_count: Some(3),
+    };
+
+    // 操作ID必須（欠落時は 400）
+    let (st_no_key, _) = response_json(
+        distribute_faction_ap_with_sampler(
+            addr,
+            Arc::clone(&state),
+            logout_headers("tok_la"),
+            1,
+            base_payload(),
+            |_, _, _| 5_431,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_no_key, StatusCode::BAD_REQUEST);
+
+    // 一般メンバーは 403
+    let mut h_ma = logout_headers("tok_ma");
+    h_ma.insert("x-idempotency-key", HeaderValue::from_static("dist-ma-1"));
+    let (st_ma, _) = response_json(
+        distribute_faction_ap_with_sampler(addr, Arc::clone(&state), h_ma, 1, base_payload(), |_, _, _| 5_431).await,
+    )
+    .await;
+    assert_eq!(st_ma, StatusCode::FORBIDDEN);
+
+    // 確認後の価格変更 -> 409 point_distribution_cost_changed、消費なし
+    let mut h_bad_cost = logout_headers("tok_la");
+    h_bad_cost.insert("x-idempotency-key", HeaderValue::from_static("dist-bad-cost"));
+    let (st_bc, b_bc) = response_json(
+        distribute_faction_ap_with_sampler(
+            addr,
+            Arc::clone(&state),
+            h_bad_cost,
+            1,
+            DistributeFactionApPayload { expected_cost: Some(9_000), ..base_payload() },
+            |_, _, _| 5_431,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_bc, StatusCode::CONFLICT);
+    assert_eq!(b_bc["code"], "point_distribution_cost_changed");
+
+    // 確認後の範囲変更 -> 409 point_distribution_range_changed、消費なし
+    let mut h_bad_range = logout_headers("tok_la");
+    h_bad_range.insert("x-idempotency-key", HeaderValue::from_static("dist-bad-range"));
+    let (st_br, b_br) = response_json(
+        distribute_faction_ap_with_sampler(
+            addr,
+            Arc::clone(&state),
+            h_bad_range,
+            1,
+            DistributeFactionApPayload { expected_refill_max: Some(50), ..base_payload() },
+            |_, _, _| 5_431,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_br, StatusCode::CONFLICT);
+    assert_eq!(b_br["code"], "point_distribution_range_changed");
+
+    // 確認後の人数変更 -> 409 point_distribution_members_changed、消費なし
+    let mut h_bad_mem = logout_headers("tok_la");
+    h_bad_mem.insert("x-idempotency-key", HeaderValue::from_static("dist-bad-mem"));
+    let (st_bm, b_bm) = response_json(
+        distribute_faction_ap_with_sampler(
+            addr,
+            Arc::clone(&state),
+            h_bad_mem,
+            1,
+            DistributeFactionApPayload { expected_member_count: Some(2), ..base_payload() },
+            |_, _, _| 5_431,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_bm, StatusCode::CONFLICT);
+    assert_eq!(b_bm["code"], "point_distribution_members_changed");
+
+    // 正常実行（5,431 ÷ 3 = 1,810 余り1破棄、上限超過分は再配分せず、既存超過は削らない）
+    let mut bcast_rx = state.broadcast_tx.subscribe();
+    let (user_tx, mut user_rx) = tokio::sync::mpsc::channel(16);
+    let conn_id = state.register_ws_user_sender(uid_leader_a, "tok_la".to_string(), user_tx);
+    let draw_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let draw_calls_1 = Arc::clone(&draw_calls);
+
+    let mut h_ok = logout_headers("tok_la");
+    h_ok.insert("x-idempotency-key", HeaderValue::from_static("dist-ok-1"));
+    let (st_ok, body_ok) = response_json(
+        distribute_faction_ap_with_sampler(
+            addr,
+            Arc::clone(&state),
+            h_ok.clone(),
+            1,
+            base_payload(),
+            move |min_r, max_r, ticks| {
+                assert_eq!((min_r, max_r, ticks), (10, 100, 100));
+                draw_calls_1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                5_431
+            },
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::OK, "body_ok={body_ok}");
+    assert_eq!(body_ok["distributed"], true);
+    assert_eq!(body_ok["spent_points"], 10_000);
+    assert_eq!(body_ok["remaining_points"], 0);
+    assert_eq!(body_ok["drawn_total_ap"], 5_431);
+    assert_eq!(body_ok["member_count"], 3);
+    assert_eq!(body_ok["per_member_ap"], 1_810);
+    assert_eq!(body_ok["actual_total_ap"], 2_310); // 1810 + 500 + 0
+    assert_eq!(body_ok["cooldown_ticks"], 10);
+    assert_eq!(draw_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let leader_ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = ?").bind(uid_leader_a).fetch_one(&state.pool).await.unwrap();
+    let member_ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = ?").bind(uid_member_a).fetch_one(&state.pool).await.unwrap();
+    let off_ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = ?").bind(uid_member_offline).fetch_one(&state.pool).await.unwrap();
+    assert_eq!((leader_ap, member_ap, off_ap), (1_910, 2_000, 2_500));
+
     let mut saw_ap_sync = false;
     while let Ok(frame) = user_rx.try_recv() {
         if frame.first() == Some(&OP_SERVER_EVENT_JSON) {
             let ev: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
             if ev["type"] == "ap_synced" {
-                assert_eq!(ev["ap"], 100);
+                assert_eq!(ev["ap"], 1_910);
                 assert!(ev["ap_version"].as_u64().unwrap_or(0) > 0);
                 saw_ap_sync = true;
             }
@@ -222,215 +376,160 @@ async fn refill_faction_all_ap_validates_role_cost_cooldown_idempotency_and_clam
     }
     assert!(saw_pts_ev);
 
-    // 同一操作IDリプレイは前回結果を返す
-    let (s_rep, b_rep) = response_json(
-        refill_faction_all_ap(
-            ConnectInfo(addr),
-            State(Arc::clone(&state)),
-            h_op,
-            Path(1),
-            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
+    // 価格・人数・CD状態が変わった後に同一操作IDで再送しても再抽選・二重課金せず保存済み結果を返す
+    state.game_rules.write().point_ap_distribution_cost = 50_000;
+    sqlx::query("UPDATE factions SET ap_grant_cooldown_ticks = 0, points = 100000 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let draw_calls_2 = Arc::clone(&draw_calls);
+    let (st_rep, body_rep) = response_json(
+        distribute_faction_ap_with_sampler(
+            addr,
+            Arc::clone(&state),
+            h_ok,
+            1,
+            base_payload(),
+            move |_, _, _| {
+                draw_calls_2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                9_999
+            },
         )
         .await,
     )
     .await;
-    assert_eq!(s_rep, StatusCode::OK);
-    assert_eq!(b_rep, body);
+    assert_eq!(st_rep, StatusCode::OK);
+    assert_eq!(body_rep, body_ok);
+    assert_eq!(draw_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
-    // クールダウン中の再実行は 409（副主昇格後も拒否）
-    sqlx::query("UPDATE factions SET points = 200000 WHERE id = 1")
-        .execute(&state.pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE faction_members SET is_vice_leader = 1 WHERE faction_id = 1 AND user_id = ?")
-        .bind(uid_member_a)
-        .execute(&state.pool)
-        .await
-        .unwrap();
-    let (status, _) = response_json(
-        refill_faction_all_ap(
-            ConnectInfo(addr),
-            State(Arc::clone(&state)),
-            logout_headers("tok_ma"),
-            Path(1),
-            Json(RefillFactionAllApPayload { expected_cost: None }),
+    // check-only 未処理IDは 404 point_op_not_found
+    let mut h_miss = logout_headers("tok_la");
+    h_miss.insert("x-idempotency-key", HeaderValue::from_static("dist-never-sent"));
+    h_miss.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+    let (st_miss, body_miss) = response_json(
+        distribute_faction_ap_with_sampler(
+            addr,
+            Arc::clone(&state),
+            h_miss,
+            1,
+            DistributeFactionApPayload { expected_cost: Some(50_000), ..base_payload() },
+            |_, _, _| 5_000,
         )
         .await,
     )
     .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-
-    // クールダウン解除後は副主でも成功
-    sqlx::query("UPDATE factions SET ap_grant_cooldown_ticks = 0 WHERE id = 1")
-        .execute(&state.pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE users SET ap = 0 WHERE id = ?")
-        .bind(uid_leader_a)
-        .execute(&state.pool)
-        .await
-        .unwrap();
-    let (status, _) = response_json(
-        refill_faction_all_ap(
-            ConnectInfo(addr),
-            State(Arc::clone(&state)),
-            logout_headers("tok_ma"),
-            Path(1),
-            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(st_miss, StatusCode::NOT_FOUND);
+    assert_eq!(body_miss["code"], "point_op_not_found");
 }
 
 #[tokio::test]
-async fn refill_faction_all_ap_replays_saved_result_after_price_change_and_rejects_new_op() {
-    let (state, _, _, _, _) = setup_points_api_state().await;
+async fn distribute_faction_ap_zero_actual_skips_charge_cooldown_and_saves_result() {
+    let (state, uid_leader_a, uid_member_a, _, _) = setup_points_api_state().await;
     let addr: SocketAddr = "127.0.0.1:12349".parse().unwrap();
-    sqlx::query("UPDATE factions SET points = 250000, ap_grant_cooldown_ticks = 0 WHERE id = 1")
+
+    let mut ap_cfg = state.current_ap_config();
+    ap_cfg.max_ap = 100;
+    ap_cfg.refill_min = 10;
+    ap_cfg.refill_max = 50;
+    *state.ap_config.write() = ap_cfg;
+
+    // 全員上限到達（100, 120）
+    sqlx::query("UPDATE users SET ap = 100 WHERE id = ?").bind(uid_leader_a).execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE users SET ap = 120 WHERE id = ?").bind(uid_member_a).execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE factions SET points = 20000, ap_grant_cooldown_ticks = 0 WHERE id = 1")
         .execute(&state.pool)
         .await
         .unwrap();
 
-    let mut h_old_op = logout_headers("tok_la");
-    h_old_op.insert("x-idempotency-key", HeaderValue::from_static("op-refill-price-change-1"));
+    let payload = || DistributeFactionApPayload {
+        expected_cost: Some(10_000),
+        expected_refill_min: Some(10),
+        expected_refill_max: Some(50),
+        expected_distribution_ticks: Some(100),
+        expected_member_count: Some(2),
+    };
+    let mut h_op = logout_headers("tok_la");
+    h_op.insert("x-idempotency-key", HeaderValue::from_static("dist-zero-1"));
+    let draws = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let draws_1 = Arc::clone(&draws);
 
-    // 1. 価格 100,000 で確定
-    let (st1, body1) = response_json(
-        refill_faction_all_ap(
-            ConnectInfo(addr),
-            State(Arc::clone(&state)),
-            h_old_op.clone(),
-            Path(1),
-            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
+    let (st1, b1) = response_json(
+        distribute_faction_ap_with_sampler(
+            addr,
+            Arc::clone(&state),
+            h_op.clone(),
+            1,
+            payload(),
+            move |_, _, _| {
+                draws_1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                2_000
+            },
         )
         .await,
     )
     .await;
-    assert_eq!(st1, StatusCode::OK, "body1={body1}");
+    assert_eq!(st1, StatusCode::OK, "b1={b1}");
+    assert_eq!(b1["distributed"], false);
+    assert_eq!(b1["reason"], "all_members_full");
+    assert_eq!(b1["spent_points"], 0);
+    assert_eq!(b1["actual_total_ap"], 0);
+    assert_eq!(b1["cooldown_ticks"], 0);
+    assert_eq!(draws.load(std::sync::atomic::Ordering::SeqCst), 1);
 
-    let pts_after_first: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
-        .fetch_one(&state.pool)
-        .await
-        .unwrap();
-    assert_eq!(pts_after_first, 150_000);
-    let logs_after_first: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND faction_id = 1 AND summary LIKE '%全メンバー%'",
+    let (pts, cd): (i64, i64) =
+        sqlx::query_as("SELECT points, ap_grant_cooldown_ticks FROM factions WHERE id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!((pts, cd), (20_000, 0));
+
+    let log_cnt: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND faction_id = 1",
     )
     .fetch_one(&state.pool)
     .await
     .unwrap();
-    assert_eq!(logs_after_first, 1);
+    assert_eq!(log_cnt, 0);
 
-    // 2. 応答喪失後に価格が 150,000 へ改定され、クールダウンも 0 になった状態を作る
-    state.game_rules.write().point_ap_refill_all_cost = 150_000;
-    sqlx::query("UPDATE factions SET ap_grant_cooldown_ticks = 0 WHERE id = 1")
-        .execute(&state.pool)
-        .await
-        .unwrap();
-
-    // 3. 旧操作ID＋旧確認額 (100,000) で再送すると保存済み成功を返し、引落し・ログは 1 回のまま
-    let (st_replay, body_replay) = response_json(
-        refill_faction_all_ap(
-            ConnectInfo(addr),
-            State(Arc::clone(&state)),
-            h_old_op,
-            Path(1),
-            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
+    // メンバーの AP が減った後でも、同一操作IDの再送では引き直さず保存済みの実配布0結果を返す
+    sqlx::query("UPDATE users SET ap = 0 WHERE id = ?").bind(uid_leader_a).execute(&state.pool).await.unwrap();
+    let draws_2 = Arc::clone(&draws);
+    let (st2, b2) = response_json(
+        distribute_faction_ap_with_sampler(
+            addr,
+            Arc::clone(&state),
+            h_op,
+            1,
+            payload(),
+            move |_, _, _| {
+                draws_2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                3_000
+            },
         )
         .await,
     )
     .await;
-    assert_eq!(st_replay, StatusCode::OK);
-    assert_eq!(body_replay, body1);
-    let pts_after_replay: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
-        .fetch_one(&state.pool)
-        .await
-        .unwrap();
-    assert_eq!(pts_after_replay, 150_000);
-    let logs_after_replay: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND faction_id = 1 AND summary LIKE '%全メンバー%'",
-    )
-    .fetch_one(&state.pool)
-    .await
-    .unwrap();
-    assert_eq!(logs_after_replay, 1);
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(b2, b1);
+    assert_eq!(draws.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
 
-    // 4. 未処理の新操作ID＋旧確認額 (100,000) は 409 で拒否し、残高・ログとも変更なし
-    let mut h_new_op = logout_headers("tok_la");
-    h_new_op.insert("x-idempotency-key", HeaderValue::from_static("op-refill-price-change-2"));
-    let (st_new, body_new) = response_json(
-        refill_faction_all_ap(
-            ConnectInfo(addr),
-            State(Arc::clone(&state)),
-            h_new_op,
-            Path(1),
-            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(st_new, StatusCode::CONFLICT);
-    assert_eq!(body_new["code"], "point_refill_cost_changed");
-    let pts_after_new: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
-        .fetch_one(&state.pool)
-        .await
-        .unwrap();
-    assert_eq!(pts_after_new, 150_000);
-    let logs_after_new: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND faction_id = 1 AND summary LIKE '%全メンバー%'",
-    )
-    .fetch_one(&state.pool)
-    .await
-    .unwrap();
-    assert_eq!(logs_after_new, 1);
-
-    // 5. check-only 照合: 未処理IDは価格一致・残高十分・CD0でも新規実行せず 404 point_op_not_found を返す
-    state.game_rules.write().point_ap_refill_all_cost = 100_000;
-    let mut h_check_miss = logout_headers("tok_la");
-    h_check_miss.insert("x-idempotency-key", HeaderValue::from_static("op-refill-never-sent"));
-    h_check_miss.insert("x-point-op-check-only", HeaderValue::from_static("1"));
-    let (st_miss, body_miss) = response_json(
-        refill_faction_all_ap(
-            ConnectInfo(addr),
-            State(Arc::clone(&state)),
-            h_check_miss,
-            Path(1),
-            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(st_miss, StatusCode::NOT_FOUND, "body_miss={body_miss}");
-    assert_eq!(body_miss["code"], "point_op_not_found");
-    let pts_after_miss: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
-        .fetch_one(&state.pool)
-        .await
-        .unwrap();
-    assert_eq!(pts_after_miss, 150_000);
-
-    // 6. check-only 照合: 確定済みIDは残高0・CD中でも保存済み成功を返す
-    sqlx::query("UPDATE factions SET points = 0, ap_grant_cooldown_ticks = 9 WHERE id = 1")
-        .execute(&state.pool)
-        .await
-        .unwrap();
-    let mut h_check_hit = logout_headers("tok_la");
-    h_check_hit.insert("x-idempotency-key", HeaderValue::from_static("op-refill-price-change-1"));
-    h_check_hit.insert("x-point-op-check-only", HeaderValue::from_static("1"));
-    let (st_hit, body_hit) = response_json(
-        refill_faction_all_ap(
-            ConnectInfo(addr),
-            State(Arc::clone(&state)),
-            h_check_hit,
-            Path(1),
-            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(st_hit, StatusCode::OK);
-    assert_eq!(body_hit, body1);
+#[test]
+fn ap_distribution_range_and_sampler_include_both_endpoints() {
+    use rand::SeedableRng;
+    assert_eq!(crate::board::ap_distribution_range(10, 50, 100), (1_000, 5_000));
+    assert_eq!(crate::board::ap_distribution_range(10, 100, 100), (1_000, 10_000));
+    // 最小・最大の両端が出ることを確認（狭い範囲 10..=11, T=1 -> 10 or 11）
+    let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+    let mut seen_min = false;
+    let mut seen_max = false;
+    for _ in 0..64 {
+        let v = crate::board::sample_ap_distribution_total_with_rng(10, 11, 1, &mut rng);
+        assert!((10..=11).contains(&v));
+        if v == 10 { seen_min = true; }
+        if v == 11 { seen_max = true; }
+    }
+    assert!(seen_min && seen_max, "一様抽選は両端を含むべき");
 }
 
 #[tokio::test]
