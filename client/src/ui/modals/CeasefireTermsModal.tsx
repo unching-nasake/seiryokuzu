@@ -70,6 +70,19 @@ export function CeasefireTermsModal({
       (diplomacy.protectorates ?? []).filter((rel) => rel.suzerain_faction_id === myFactionId),
     [diplomacy.protectorates, myFactionId]
   );
+  const activeReleaseKeySet = useMemo(
+    () =>
+      new Set(
+        [...targetSubjects, ...mySubjects].map((rel) =>
+          releasePairKey(rel.suzerain_faction_id, rel.protectorate_faction_id)
+        )
+      ),
+    [mySubjects, targetSubjects]
+  );
+  const staleReleaseKeys = useMemo(
+    () => draft.releaseKeys.filter((key) => !activeReleaseKeySet.has(key)),
+    [activeReleaseKeySet, draft.releaseKeys]
+  );
 
   const demandProtCheck = useMemo(
     () =>
@@ -107,7 +120,7 @@ export function CeasefireTermsModal({
   const protSelectionInvalid =
     (draft.protectorateChoice === 'demand_target' && !demandProtCheck.eligible) ||
     (draft.protectorateChoice === 'offer_self' && !offerProtCheck.eligible);
-  const canSubmit = !busy && !spansOver && !protSelectionInvalid;
+  const canSubmit = !busy && !spansOver && !protSelectionInvalid && staleReleaseKeys.length === 0;
 
   const submitLabel = isCounter
     ? '逆提案を送信'
@@ -126,6 +139,13 @@ export function CeasefireTermsModal({
       }
       return { ...prev, releaseKeys: [...prev.releaseKeys, key] };
     });
+  };
+
+  const clearStaleReleaseKeys = () => {
+    onUpdateDraft((prev) => ({
+      ...prev,
+      releaseKeys: prev.releaseKeys.filter((k) => activeReleaseKeySet.has(k)),
+    }));
   };
 
   const setProtChoice = (choice: CeasefireProtectorateChoice) => {
@@ -252,10 +272,39 @@ export function CeasefireTermsModal({
           </div>
 
           <div class="section-title">保護国解除（最大 {MAX_CEASEFIRE_RELEASE_TERMS} 件・保護国化判定の前に適用）</div>
-          {targetSubjects.length === 0 && mySubjects.length === 0 ? (
+          {targetSubjects.length === 0 && mySubjects.length === 0 && staleReleaseKeys.length === 0 ? (
             <p class="muted-note">当事国が現在宗主国となっている保護国はありません。</p>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              {staleReleaseKeys.length > 0 && (
+                <div class="cession-inline-alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span>既に解除済みの保護関係が条件に含まれています。チェックを外してから送信してください。</span>
+                  <button type="button" class="btn btn-sm" disabled={busy} onClick={clearStaleReleaseKeys}>
+                    解除済みをまとめて外す
+                  </button>
+                </div>
+              )}
+              {staleReleaseKeys.map((key) => {
+                const [suzStr, protStr] = key.split(':');
+                const suzId = Number(suzStr);
+                const protId = Number(protStr);
+                const suzName = factionMap.get(suzId)?.name ?? `勢力 #${suzId}`;
+                const protName = factionMap.get(protId)?.name ?? `勢力 #${protId}`;
+                return (
+                  <label key={`stale:${key}`} class="ceasefire-check-row">
+                    <input
+                      type="checkbox"
+                      checked
+                      disabled={busy}
+                      onChange={() => toggleReleaseKey(key)}
+                    />
+                    <span class="mini-badge">解除済み</span>
+                    <span>
+                      {suzName} による「{protName}」の保護解除（現在は存在しません）
+                    </span>
+                  </label>
+                );
+              })}
               {targetSubjects.map((rel) => {
                 const key = releasePairKey(rel.suzerain_faction_id, rel.protectorate_faction_id);
                 const checked = releasedPairSet.has(key);
