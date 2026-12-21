@@ -523,7 +523,7 @@ const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offer
          END";
 
 // 従来の未採番DBは user_version = 0。
-pub(super) const SCHEMA_VERSION: i64 = 27;
+pub(super) const SCHEMA_VERSION: i64 = 28;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -1176,6 +1176,22 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         .execute(&mut *conn)
         .await?;
     }
+    if version < 28 {
+        // 失効した旧加盟席ではなく現役の同盟所属のみで一括停戦対象 (war_joint) を判定する
+        sqlx::query("DROP VIEW IF EXISTS war_joint")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "CREATE VIEW war_joint AS SELECT w.war_id,w.faction_a,w.faction_b,
+               a.representative rep_a,b.representative rep_b
+               FROM diplomacy_wars w JOIN war_roster a ON a.war_id=w.war_id AND a.fid=w.faction_a
+               JOIN war_roster b ON b.war_id=w.war_id AND b.fid=w.faction_b
+               WHERE a.representative IS NOT NULL AND b.representative IS NOT NULL
+                 AND (a.alliance_id IS NOT NULL OR b.alliance_id IS NOT NULL)",
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
     if version < SCHEMA_VERSION {
         sqlx::query(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
             .execute(conn)
@@ -1591,7 +1607,7 @@ pub(super) async fn create_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> 
           FROM diplomacy_wars w JOIN war_roster a ON a.war_id=w.war_id AND a.fid=w.faction_a
           JOIN war_roster b ON b.war_id=w.war_id AND b.fid=w.faction_b
           WHERE a.representative IS NOT NULL AND b.representative IS NOT NULL
-            AND (a.seat IS NOT NULL OR b.seat IS NOT NULL)",
+            AND (a.alliance_id IS NOT NULL OR b.alliance_id IS NOT NULL)",
         "CREATE TRIGGER clear_campaign AFTER DELETE ON campaigns BEGIN
           DELETE FROM war_members WHERE war_id=OLD.id;
           DELETE FROM war_offers WHERE war_id=OLD.id;
