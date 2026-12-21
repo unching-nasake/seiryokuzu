@@ -789,3 +789,108 @@ fn bench_economy_500_and_1000() {
         );
     }
 }
+
+#[test]
+#[ignore]
+fn bench_economy_contention_500k_and_1m() {
+    use parking_lot::RwLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let cost_cfg = crate::board::CostConfig::default();
+    let rules_cfg = crate::board::GameRulesConfig::default();
+
+    // 約50万マス (700x700=490,000, CHUNK_SIZE=50の倍数) と 100万マス (1000x1000=1,000,000) で閲覧と書き込みの競合待ち時間を比較
+    for size in [700usize, 1000usize] {
+        for mode in ["lock_held", "lock_free_compute"] {
+            let (board, wars, protectorates, _colors) = build_bench_board(size);
+            let shared = Arc::new(RwLock::new(board));
+            let stop = Arc::new(AtomicBool::new(false));
+            let mut readers = Vec::new();
+            let reader_count = 2usize;
+
+            for _ in 0..reader_count {
+                let s = Arc::clone(&shared);
+                let stop_r = Arc::clone(&stop);
+                let w_r = wars.clone();
+                let p_r = protectorates.clone();
+                let c_r = cost_cfg;
+                let r_r = rules_cfg;
+                readers.push(std::thread::spawn(move || {
+                    let mut count = 0u64;
+                    let mut sum_ms = 0.0f64;
+                    while !stop_r.load(Ordering::Relaxed) {
+                        let t0 = Instant::now();
+                        if mode == "lock_held" {
+                            let b = s.read();
+                            let _ = compute_all_factions_economy(&b, &w_r, &p_r, &c_r, &r_r);
+                        } else {
+                            let (cells, dev, w, h, topo) = {
+                                let b = s.read();
+                                (
+                                    b.cells.clone(),
+                                    b.cell_development.clone(),
+                                    b.width,
+                                    b.height,
+                                    b.get_or_build_terrain_topology(),
+                                )
+                            };
+                            let _ = crate::board::compute_board_economy(
+                                &cells,
+                                &dev,
+                                w,
+                                h,
+                                Some(topo.as_ref()),
+                                &w_r,
+                                &p_r,
+                                &c_r,
+                                &r_r,
+                                None,
+                                None,
+                                false,
+                            );
+                        }
+                        sum_ms += t0.elapsed().as_secs_f64() * 1000.0;
+                        count += 1;
+                    }
+                    (count, sum_ms)
+                }));
+            }
+
+            // リーダーが回り始めた状態で 12 回の書き込みロック取得待ち時間を計測
+            std::thread::sleep(Duration::from_millis(20));
+            let mut wait_samples_ms = Vec::with_capacity(12);
+            for i in 0..12usize {
+                let t0 = Instant::now();
+                {
+                    let mut b = shared.write();
+                    let idx = (i * 13 + 7) % b.cells.len();
+                    if b.cells[idx].is_land() {
+                        b.cells[idx].layers = b.cells[idx].layers.saturating_add(1);
+                    }
+                }
+                wait_samples_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stop.store(true, Ordering::Relaxed);
+            let mut total_reads = 0u64;
+            let mut total_read_ms = 0.0f64;
+            for jh in readers {
+                let (c, ms) = jh.join().unwrap();
+                total_reads += c;
+                total_read_ms += ms;
+            }
+            wait_samples_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let avg_wait = wait_samples_ms.iter().sum::<f64>() / wait_samples_ms.len() as f64;
+            let max_wait = wait_samples_ms.last().copied().unwrap_or(0.0);
+            let avg_read = if total_reads > 0 {
+                total_read_ms / total_reads as f64
+            } else {
+                0.0
+            };
+            println!(
+                "[CONTENTION {size}x{size} {mode}] writer_wait_avg={avg_wait:.2}ms writer_wait_max={max_wait:.2}ms | reader_avg={avg_read:.2}ms reads={total_reads}"
+            );
+        }
+    }
+}

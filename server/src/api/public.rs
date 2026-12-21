@@ -729,14 +729,32 @@ pub async fn list_factions(
     let cost_cfg = state.current_cost_config();
     let board_arc = Arc::clone(&state.board);
     let economy_by_fid = match tokio::task::spawn_blocking(move || {
-        let board = board_arc.read();
-        crate::board::compute_all_factions_economy(
-            &board,
+        // 盤面ロック内ではスナップショット取得のみ行い、全勢力収支計算はロック外で実行して書き込み待ちを抑える
+        let (cells, dev, w, h, topo) = {
+            let board = board_arc.read();
+            (
+                board.cells.clone(),
+                board.cell_development.clone(),
+                board.width,
+                board.height,
+                board.get_or_build_terrain_topology(),
+            )
+        };
+        crate::board::compute_board_economy(
+            &cells,
+            &dev,
+            w,
+            h,
+            Some(topo.as_ref()),
             &wars,
             &protectorates,
             &cost_cfg,
             &rules_cfg,
+            None,
+            None,
+            false,
         )
+        .by_faction
     })
     .await
     {
@@ -1258,59 +1276,108 @@ pub async fn get_board_cell(
             let rules_bg = rules_cfg;
             let cost_bg = cost_cfg;
             let detail_res = tokio::task::spawn_blocking(move || {
-                let board = state_bg.board.read();
-                let cur_season = state_bg.current_season_id();
-                let cur_map_gen = state_bg
-                    .map_generation
-                    .load(std::sync::atomic::Ordering::Acquire);
-                let still_same = cur_season == season_id
-                    && cur_map_gen == map_gen
-                    && ux < board.width
-                    && uy < board.height
-                    && {
-                        let c = board.cells[board.idx(ux, uy)];
-                        c.is_land() == is_land
-                            && c.faction_id == faction_id
-                            && c.is_core() == is_core
-                            && board.painter_at(ux, uy) == painter_uid
-                            && board.development_at(ux, uy) == development
-                    };
-                if !still_same {
-                    return None;
+                // ロック内では状態照合とスナップショット取得のみ行い、重い維持費・補給計算はロック外で実行する
+                let (cell_idx, cells_snap, dev_snap, width, height, topo, port_seas_arc, enc_ticks_snap) = {
+                    let board = state_bg.board.read();
+                    let cur_season = state_bg.current_season_id();
+                    let cur_map_gen = state_bg
+                        .map_generation
+                        .load(std::sync::atomic::Ordering::Acquire);
+                    let still_same = cur_season == season_id
+                        && cur_map_gen == map_gen
+                        && ux < board.width
+                        && uy < board.height
+                        && {
+                            let c = board.cells[board.idx(ux, uy)];
+                            c.is_land() == is_land
+                                && c.faction_id == faction_id
+                                && c.is_core() == is_core
+                                && board.painter_at(ux, uy) == painter_uid
+                                && board.development_at(ux, uy) == development
+                        };
+                    if !still_same {
+                        return None;
+                    }
+                    let cell_idx = board.idx(ux, uy);
+                    let topo = board.get_or_build_terrain_topology();
+                    let port_factions = crate::board::collect_sea_supply_factions(
+                        faction_id,
+                        &enemy_fids,
+                        support_opt.as_ref(),
+                    );
+                    let port_seas_arc = state_bg.get_or_build_factions_port_seas(
+                        &board,
+                        season_id,
+                        map_gen,
+                        topo.as_ref(),
+                        &port_factions,
+                    );
+                    let enc_ticks_snap = board
+                        .cell_encirclement
+                        .get(&cell_idx)
+                        .filter(|e| e.owner_faction_id == faction_id)
+                        .map(|e| e.ticks)
+                        .unwrap_or(0);
+                    (
+                        cell_idx,
+                        board.cells.clone(),
+                        board.cell_development.clone(),
+                        board.width,
+                        board.height,
+                        topo,
+                        port_seas_arc,
+                        enc_ticks_snap,
+                    )
+                };
+                let mut targets = std::collections::HashSet::new();
+                targets.insert(faction_id);
+                for &(suz, prot) in &protectorates {
+                    if suz == faction_id || prot == faction_id {
+                        targets.insert(suz);
+                        targets.insert(prot);
+                    }
                 }
-                let cell_idx = board.idx(ux, uy);
-                let econ = crate::board::compute_faction_economy_with_upkeep_details(
-                    &board,
-                    faction_id,
+                let econ = crate::board::compute_board_economy(
+                    &cells_snap,
+                    &dev_snap,
+                    width,
+                    height,
+                    Some(topo.as_ref()),
                     &wars,
                     &protectorates,
                     &cost_bg,
                     &rules_bg,
                     None,
+                    Some(&targets),
+                    true,
                 );
                 let upkeep_detail = econ.cell_upkeeps.get(&cell_idx).copied().unwrap_or_default();
-                let port_factions = crate::board::collect_sea_supply_factions(
-                    faction_id,
-                    &enemy_fids,
-                    support_opt.as_ref(),
+                let mut enc_map = std::collections::HashMap::new();
+                if enc_ticks_snap > 0 {
+                    enc_map.insert(
+                        cell_idx,
+                        crate::board::CellEncirclement {
+                            owner_faction_id: faction_id,
+                            ticks: enc_ticks_snap,
+                        },
+                    );
+                }
+                let tmp_board = crate::board::Board::for_simulation(
+                    width,
+                    height,
+                    cells_snap,
+                    vec![0u32; width * height],
+                    enc_map,
                 );
                 let status = crate::board::inspect_cell_supply_status(
-                    &board,
+                    &tmp_board,
                     ux,
                     uy,
                     faction_id,
                     &enemy_fids,
                     enc_req,
                     sc_req,
-                    |topo| {
-                        state_bg.get_or_build_factions_port_seas(
-                            &board,
-                            season_id,
-                            map_gen,
-                            topo,
-                            &port_factions,
-                        )
-                    },
+                    |_| port_seas_arc,
                     support_opt.as_ref(),
                 );
                 let (st_str, st_elapsed, st_limit) = match status {
