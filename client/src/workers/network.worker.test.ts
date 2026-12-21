@@ -2051,4 +2051,99 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     const patch = new Uint8Array(devDiffMsg!.patchBytes!);
     expect(patch[4]).toBe(55);
   });
+
+  it('開発度HTTP取得中に届いた新しいWS差分を保留し、古いHTTP適用後に新しい差分だけを再生する（SABなし/503再試行）', async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    let resolveDevHttp!: (res: Response) => void;
+    const devPromise = new Promise<Response>((resolve) => {
+      resolveDevHttp = resolve;
+    });
+    let devFetchCount = 0;
+    const fetchMock = vi.fn((url: string) => {
+      if (url === '/api/board/development') {
+        devFetchCount += 1;
+        if (devFetchCount === 1) return Promise.resolve(new Response('busy', { status: 503 }));
+        return devPromise;
+      }
+      const boardBytes = new Uint8Array(16 * 16 * CELL_BYTES);
+      return Promise.resolve(
+        new Response(boardBytes, {
+          status: 200,
+          headers: {
+            'x-board-width': '16',
+            'x-board-height': '16',
+            'x-snapshot-version': '1',
+          },
+        })
+      );
+    });
+    const { posted, mockSelf, getSocket } = await setupWorkerEnv(fetchMock);
+    mockSelf.onmessage!({
+      data: {
+        type: 'init',
+        wsUrl: 'ws://localhost/ws',
+        snapshotUrl: '/api/board/snapshot',
+        devSnapshotUrl: '/api/board/development',
+        boardWidth: 16,
+        boardHeight: 16,
+        sabEnabled: false,
+        bufferGen: 1,
+        wsGen: 1,
+      },
+    } as MessageEvent);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(devFetchCount).toBe(1);
+    // 503 のため再試行タイマーが走り、まだ devSnapshotReady は出ない
+    expect(posted.some((m) => (m as { type?: string }).type === 'devSnapshotReady')).toBe(false);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(devFetchCount).toBe(2);
+
+    // HTTP (ver=10) 応答前に古い差分 (ver=9) と新しい差分 (ver=12) を受信
+    const makeDevFrame = (ver: bigint, x: number, y: number, dev: number) => {
+      const frame = new ArrayBuffer(DEV_DIFF_HEADER_BYTES + 5);
+      const dv = new DataView(frame);
+      const u8 = new Uint8Array(frame);
+      u8[0] = OP_SERVER_DEV_DIFF;
+      dv.setBigUint64(1, ver, true);
+      dv.setUint32(9, 1, true);
+      dv.setUint16(13, x, true);
+      dv.setUint16(15, y, true);
+      u8[17] = dev;
+      return frame;
+    };
+    getSocket()!.onmessage!({ data: makeDevFrame(9n, 3, 4, 22) } as MessageEvent);
+    getSocket()!.onmessage!({ data: makeDevFrame(12n, 3, 4, 77) } as MessageEvent);
+    // HTTP 待ち中はまだ適用されない
+    expect(posted.some((m) => (m as { type?: string }).type === 'devDiff')).toBe(false);
+
+    // 古い HTTP (ver=10, セル(3,4)=15) が到着
+    const devArr = new Uint8Array(16 * 16);
+    devArr[4 * 16 + 3] = 15;
+    resolveDevHttp(
+      new Response(devArr, {
+        status: 200,
+        headers: {
+          'x-board-width': '16',
+          'x-board-height': '16',
+          'x-snapshot-version': '10',
+        },
+      })
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    const readyIdx = posted.findIndex((m) => (m as { type?: string }).type === 'devSnapshotReady');
+    expect(readyIdx).toBeGreaterThanOrEqual(0);
+    const diffMsgs = posted.filter((m) => (m as { type?: string }).type === 'devDiff') as Array<{
+      devVersion: number;
+      patchBytes?: ArrayBuffer;
+    }>;
+    // ver=9 は HTTP (ver=10) 以下のため破棄され、ver=12 のみが後続適用される
+    expect(diffMsgs).toHaveLength(1);
+    expect(diffMsgs[0].devVersion).toBe(12);
+    expect(new Uint8Array(diffMsgs[0].patchBytes!)[4]).toBe(77);
+  });
 });
