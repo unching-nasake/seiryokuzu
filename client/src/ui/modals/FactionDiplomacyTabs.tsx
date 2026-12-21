@@ -178,40 +178,42 @@ export function FactionWarTab({
       ) : (
         incomingProposals.map((p) => {
           const hasTerms = Boolean(p.terms && p.terms.length > 0);
+          const hasTiming = p.expires_in != null && p.effective_in != null;
           return (
-          <div
-            key={p.id}
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: '8px',
-              flexWrap: 'wrap',
-              padding: '8px 10px',
-              background: 'rgba(16,185,129,0.12)',
-              borderRadius: '8px',
-              marginBottom: '6px',
-            }}
-          >
-            <div style={{ minWidth: 0, flex: '1 1 180px', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
-              <div>
+          <div key={p.id} class="ceasefire-offer-card">
+            <div class="ceasefire-offer-header">
+              <div class="ceasefire-offer-title">
                 {hasTerms && (
-                  <span class="mini-badge badge-ceasefire" style={{ marginRight: '6px' }}>
+                  <span class="mini-badge badge-ceasefire">
                     条件付き
                   </span>
                 )}
-                <FactionLabel factionId={p.from_faction_id} factionMap={factionMap} /> からの停戦提案{ceasefireTiming(p)}
+                <span>
+                  <FactionLabel factionId={p.from_faction_id} factionMap={factionMap} /> からの停戦提案
+                </span>
               </div>
-              {hasTerms && p.terms && (
+              {hasTiming && (
+                <div class="ceasefire-offer-timing">
+                  <span class="ceasefire-offer-pill">
+                    回答期限 <strong>{p.expires_in}</strong> Tick
+                  </span>
+                  <span class="ceasefire-offer-pill">
+                    発効まで <strong>{p.effective_in}</strong> Tick
+                  </span>
+                </div>
+              )}
+            </div>
+            {hasTerms && p.terms && (
+              <div class="ceasefire-offer-body">
                 <CeasefireTermsSummary
                   terms={p.terms}
                   viewerFactionId={myFactionId}
                   factionMap={factionMap}
                   compact
                 />
-              )}
-            </div>
-            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', maxWidth: '100%', minWidth: 0 }}>
+              </div>
+            )}
+            <div class="ceasefire-offer-actions">
               {hasTerms && onInspectCeasefire && (
                 <button
                   type="button"
@@ -222,30 +224,32 @@ export function FactionWarTab({
                   詳細・マップ確認
                 </button>
               )}
-              <button
-                class="btn btn-primary btn-sm"
-                disabled={busy || isPhaseLocked}
-                onClick={() => handleRespondCeasefire(p.id, true)}
-              >
-                停戦を承認
-              </button>
-              {onCounterCeasefire && (
+              <div class="ceasefire-offer-actions-group">
+                {onCounterCeasefire && (
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    disabled={busy || isPhaseLocked}
+                    onClick={() => onCounterCeasefire(p)}
+                  >
+                    条件を変えて逆提案
+                  </button>
+                )}
                 <button
-                  type="button"
-                  class="btn btn-sm"
+                  class="btn btn-danger btn-sm"
                   disabled={busy || isPhaseLocked}
-                  onClick={() => onCounterCeasefire(p)}
+                  onClick={() => handleRespondCeasefire(p.id, false)}
                 >
-                  条件を変えて逆提案
+                  却下
                 </button>
-              )}
-              <button
-                class="btn btn-danger btn-sm"
-                disabled={busy || isPhaseLocked}
-                onClick={() => handleRespondCeasefire(p.id, false)}
-              >
-                却下
-              </button>
+                <button
+                  class="btn btn-primary btn-sm"
+                  disabled={busy || isPhaseLocked}
+                  onClick={() => handleRespondCeasefire(p.id, true)}
+                >
+                  停戦を承認
+                </button>
+              </div>
             </div>
           </div>
           );

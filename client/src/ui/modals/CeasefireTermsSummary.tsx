@@ -36,19 +36,21 @@ export function CeasefireTermsSummary({
             class={`ceasefire-term-row ${!fulfillable ? 'is-blocked' : ''}`}
           >
             <span
-              class={`mini-badge ${role === 'demand' ? 'badge-cf-demand' : 'badge-cf-offer'}`}
+              class={`mini-badge ceasefire-term-badge ${role === 'demand' ? 'badge-cf-demand' : 'badge-cf-offer'}`}
             >
               {role === 'demand' ? '要求' : '提供'}
             </span>
-            <span class="ceasefire-term-text">{formatCeasefireTermText(term, factionMap)}</span>
-            {isDetail && !fulfillable && (
-              <span class="ceasefire-term-status is-error">
-                不成立{note ? `: ${note}` : ''}
-              </span>
-            )}
-            {isDetail && fulfillable && note && (
-              <span class="ceasefire-term-status is-muted">{note}</span>
-            )}
+            <span class="ceasefire-term-content">
+              <span class="ceasefire-term-text">{formatCeasefireTermText(term, factionMap)}</span>
+              {isDetail && !fulfillable && (
+                <span class="ceasefire-term-status is-error">
+                  不成立{note ? `: ${note}` : ''}
+                </span>
+              )}
+              {isDetail && fulfillable && note && (
+                <span class="ceasefire-term-status is-muted">{note}</span>
+              )}
+            </span>
           </li>
         );
       })}
