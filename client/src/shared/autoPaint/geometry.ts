@@ -432,4 +432,3 @@ export function countOwnedCellsInRect(
   }
   return count;
 }
-

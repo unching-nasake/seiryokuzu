@@ -441,4 +441,3 @@ pub async fn get_scheduled_ceasefire(
     )
     .await
 }
-

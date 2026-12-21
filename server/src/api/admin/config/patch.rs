@@ -113,4 +113,3 @@ pub(super) fn merge_cost_patch_with_conflict_check(
     }
     Ok(merged)
 }
-

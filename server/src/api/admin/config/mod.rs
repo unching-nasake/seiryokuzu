@@ -752,4 +752,3 @@ pub async fn admin_update_rules_config(
     )
     .await
 }
-
