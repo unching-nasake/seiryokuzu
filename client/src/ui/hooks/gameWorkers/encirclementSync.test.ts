@@ -175,4 +175,50 @@ describe('createEncirclementSyncController', () => {
     expect(encirclementActiveMapRef.current.has(99)).toBe(false);
     ctrl.clearScheduledEncirclementRefresh();
   });
+
+  it('supply_cut_cells を supplyCutTicksMapRef に分離し包囲割引側を汚染しない', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        makeJsonResponse({
+          board_version: 40,
+          cells: [[1, 2, 2]],
+          supply_cut_cells: [[9, 1, 2]],
+          supply_cut_abandon_ticks: 10,
+          active_cells: [[10, 2]],
+        })
+      )
+    );
+
+    const encirclementTicksMapRef = { current: new Map() as EncirclementTicksMap };
+    const supplyCutTicksMapRef = { current: new Map() as EncirclementTicksMap };
+    const supplyCutAbandonTicksRef = { current: 0 };
+    const encirclementActiveMapRef = { current: new Map() as EncirclementActiveMap };
+    const postMessage = vi.fn();
+
+    const ctrl = createEncirclementSyncController({
+      encirclementTicksMapRef,
+      supplyCutTicksMapRef,
+      supplyCutAbandonTicksRef,
+      encirclementActiveMapRef,
+      logicWorkerRef: { current: { postMessage } as unknown as Worker },
+      refreshActiveInspectRef: { current: vi.fn() },
+      scheduleMultiSelectPlanRef: { current: vi.fn() },
+      unmountedRef: { current: false },
+    });
+
+    await ctrl.refreshEncirclementTicks();
+    expect(encirclementTicksMapRef.current.has(1)).toBe(true);
+    expect(encirclementTicksMapRef.current.has(9)).toBe(false);
+    expect(supplyCutTicksMapRef.current.get(9)).toEqual({ ownerFactionId: 1, ticks: 2 });
+    expect(supplyCutAbandonTicksRef.current).toBe(10);
+    expect(encirclementActiveMapRef.current.get(10)).toBe(2);
+    expect(postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'setEncirclementTicks',
+        cells: [[1, 2, 2]],
+      })
+    );
+    ctrl.clearScheduledEncirclementRefresh();
+  });
 });

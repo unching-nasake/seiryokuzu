@@ -101,6 +101,8 @@ export interface OverlayBridgeDeps {
   siegeFxListRef: RefBox<SiegeFxItem[]>;
   encirclementTicksMapRef: RefBox<EncirclementTicksMap>;
   encirclementActiveMapRef?: RefBox<EncirclementActiveMap>;
+  supplyCutTicksMapRef?: RefBox<EncirclementTicksMap>;
+  supplyCutAbandonTicksRef?: RefBox<number>;
   encirclementVersionRef: RefBox<number>;
 }
 
@@ -175,7 +177,11 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
       renderer.boardWidth,
       renderer.boardHeight,
       captureTicks,
-      false
+      false,
+      deps.supplyCutTicksMapRef?.current ?? null,
+      deps.supplyCutAbandonTicksRef?.current ??
+        deps.stateRef.current.season?.game_rules?.supply_cut_abandon_ticks ??
+        10
     ).hasVisibleSiege;
   };
 
@@ -309,6 +315,11 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
       siegeFxList: deps.timelapseModeRef.current ? [] : deps.siegeFxListRef.current,
       encirclementTicksMap: deps.encirclementTicksMapRef.current,
       encirclementActiveMap: deps.encirclementActiveMapRef?.current ?? null,
+      supplyCutTicksMap: deps.supplyCutTicksMapRef?.current ?? null,
+      supplyCutAbandonTicks:
+        deps.supplyCutAbandonTicksRef?.current ??
+        curState.season?.game_rules?.supply_cut_abandon_ticks ??
+        10,
       encirclementVersion: deps.encirclementVersionRef.current,
       encirclementCaptureTicks:
         curState.season?.game_rules?.encirclement_capture_ticks ??

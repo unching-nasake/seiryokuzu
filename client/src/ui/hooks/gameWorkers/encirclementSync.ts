@@ -125,6 +125,8 @@ export function reconcileSabDirtyRectEncirclement(
 
 export interface EncirclementSyncDeps {
   encirclementTicksMapRef: RefBox<EncirclementTicksMap>;
+  supplyCutTicksMapRef?: RefBox<EncirclementTicksMap>;
+  supplyCutAbandonTicksRef?: RefBox<number>;
   encirclementActiveMapRef?: RefBox<EncirclementActiveMap>;
   encirclementVersionRef?: RefBox<number>;
   logicWorkerRef: RefBox<Worker | null>;
@@ -298,17 +300,28 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
       const data = (await res.json()) as {
         board_version?: number;
         cells?: Array<[number, number, number]>;
+        supply_cut_cells?: Array<[number, number, number]>;
+        supply_cut_abandon_ticks?: number;
         active_cells?: Array<[number, number]>;
       };
       if (deps.unmountedRef.current || myGen !== gen) return;
       const rawCells = Array.isArray(data?.cells) ? data.cells : [];
+      const rawSupplyCutCells = Array.isArray(data?.supply_cut_cells) ? data.supply_cut_cells : [];
       const rawActiveCells = Array.isArray(data?.active_cells) ? data.active_cells : [];
+      if (
+        deps.supplyCutAbandonTicksRef &&
+        typeof data?.supply_cut_abandon_ticks === 'number' &&
+        Number.isFinite(data.supply_cut_abandon_ticks)
+      ) {
+        deps.supplyCutAbandonTicksRef.current = Math.max(0, Math.trunc(data.supply_cut_abandon_ticks));
+      }
       const respVer =
         typeof data?.board_version === 'number' && Number.isFinite(data.board_version)
           ? data.board_version
           : null;
 
       let cells: Array<[number, number, number]>;
+      let supplyCutCells: Array<[number, number, number]>;
       let activeCells: Array<[number, number]>;
       if (respVer !== null) {
         // WS で受領済みの全盤面無効化・スナップショット・既採用HTTP応答より古い応答は破棄し再取得する
@@ -326,6 +339,13 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
                 return modVer === undefined || modVer <= respVer;
               })
             : rawCells;
+        supplyCutCells =
+          cellInvalidatedBoardVersion.size > 0
+            ? rawSupplyCutCells.filter(([cellIdx]) => {
+                const modVer = cellInvalidatedBoardVersion.get(cellIdx);
+                return modVer === undefined || modVer <= respVer;
+              })
+            : rawSupplyCutCells;
         activeCells =
           cellInvalidatedBoardVersion.size > 0
             ? rawActiveCells.filter(([cellIdx]) => {
@@ -347,6 +367,10 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
           inFlightInvalidatedCells.size > 0
             ? rawCells.filter(([cellIdx]) => !inFlightInvalidatedCells.has(cellIdx))
             : rawCells;
+        supplyCutCells =
+          inFlightInvalidatedCells.size > 0
+            ? rawSupplyCutCells.filter(([cellIdx]) => !inFlightInvalidatedCells.has(cellIdx))
+            : rawSupplyCutCells;
         activeCells =
           inFlightInvalidatedCells.size > 0
             ? rawActiveCells.filter(([cellIdx]) => !inFlightInvalidatedCells.has(cellIdx))
@@ -356,6 +380,8 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
       adoptedHttpBoardVersion = respVer;
       const prevMap = deps.encirclementTicksMapRef.current;
       const nextMap = buildEncirclementTicksMap(cells);
+      const prevSupplyCutMap = deps.supplyCutTicksMapRef?.current;
+      const nextSupplyCutMap = buildEncirclementTicksMap(supplyCutCells);
       const prevActiveMap = deps.encirclementActiveMapRef?.current;
       const nextActiveMap = buildEncirclementActiveMap(activeCells);
       const isTransition = !awaitingBaseline;
@@ -375,6 +401,22 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
           }
         }
       }
+      let supplyCutEqual = (prevSupplyCutMap?.size ?? 0) === nextSupplyCutMap.size;
+      if (supplyCutEqual && prevSupplyCutMap) {
+        for (const [idx, nextEntry] of nextSupplyCutMap) {
+          const prev = prevSupplyCutMap.get(idx);
+          if (
+            !prev ||
+            prev.ownerFactionId !== nextEntry.ownerFactionId ||
+            prev.ticks !== nextEntry.ticks
+          ) {
+            supplyCutEqual = false;
+            break;
+          }
+        }
+      } else if (supplyCutEqual && nextSupplyCutMap.size > 0) {
+        supplyCutEqual = false;
+      }
       let activeEqual = (prevActiveMap?.size ?? 0) === nextActiveMap.size;
       if (activeEqual && prevActiveMap) {
         for (const [idx, owner] of nextActiveMap) {
@@ -387,8 +429,12 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
         activeEqual = false;
       }
 
-      if (!ticksEqual || !activeEqual) {
+      if (!ticksEqual || !supplyCutEqual || !activeEqual) {
         deps.encirclementTicksMapRef.current = ticksEqual ? prevMap : nextMap;
+        if (deps.supplyCutTicksMapRef) {
+          deps.supplyCutTicksMapRef.current =
+            supplyCutEqual && prevSupplyCutMap ? prevSupplyCutMap : nextSupplyCutMap;
+        }
         if (deps.encirclementActiveMapRef) {
           deps.encirclementActiveMapRef.current =
             activeEqual && prevActiveMap ? prevActiveMap : nextActiveMap;

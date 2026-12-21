@@ -2020,6 +2020,19 @@ async fn get_board_encirclement_returns_sparse_cells_and_caches_until_invalidate
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
     let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    // 勢力1と2の戦争で (5,6) を完全包囲する
+    for y in 5..=7usize {
+        for x in 4..=6usize {
+            let idx = board.idx(x, y);
+            if x == 5 && y == 6 {
+                board.cells[idx].faction_id = 2;
+                board.cells[idx].layers = 1;
+            } else {
+                board.cells[idx].faction_id = 1;
+                board.cells[idx].layers = 1;
+            }
+        }
+    }
     let idx1 = board.idx(5, 6);
     board.cell_encirclement.insert(
         idx1,
@@ -2028,6 +2041,31 @@ async fn get_board_encirclement_returns_sparse_cells_and_caches_until_invalidate
             ticks: 3,
         },
     );
+    // 戦争のない勢力3の孤立マス (20,20) は補給切れとして supply_cut_cells に分離される
+    let idx_sc = board.idx(20, 20);
+    board.cells[idx_sc].faction_id = 3;
+    board.cells[idx_sc].layers = 1;
+    board.cell_encirclement.insert(
+        idx_sc,
+        crate::board::CellEncirclement {
+            owner_faction_id: 3,
+            ticks: 2,
+        },
+    );
+    sqlx::query(
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at)
+         VALUES (1, 1, 'A', 1, 1, '2026'), (2, 1, 'B', 2, 2, '2026'), (3, 1, 'C', 3, 3, '2026')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at)
+         VALUES (1, 1, 2, '2026')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
     let ip: SocketAddr = "198.51.100.77:12345".parse().unwrap();
 
@@ -2042,6 +2080,8 @@ async fn get_board_encirclement_returns_sparse_cells_and_caches_until_invalidate
     let json1: serde_json::Value = serde_json::from_slice(&body1).unwrap();
     assert_eq!(json1["board_version"], serde_json::json!(0));
     assert_eq!(json1["cells"], serde_json::json!([[idx1, 2, 3]]));
+    assert_eq!(json1["supply_cut_cells"], serde_json::json!([[idx_sc, 3, 2]]));
+    assert_eq!(json1["supply_cut_abandon_ticks"], serde_json::json!(10));
 
     // キャッシュ有効期間中は board を直接書き換えてもキャッシュ済み応答が返る
     {

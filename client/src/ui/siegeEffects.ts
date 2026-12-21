@@ -33,6 +33,10 @@ export interface SiegeClusterGeometry {
   cellCount: number;
   urgency: number;
   isCritical: boolean;
+  /** 表示種別（省略時は従来の包囲陥落として扱う） */
+  kind?: 'encircled' | 'supply_cut' | 'active';
+  /** 種別ごとの上限Tick（包囲陥落または補給切れ消滅の閾値） */
+  limitTicks?: number;
   spans: ReadonlyArray<CessionSpan>;
   /** 外周エッジ線分のフラット配列 [x1, y1, x2, y2, ...]（盤面セル座標） */
   edges: Int32Array;
@@ -421,6 +425,50 @@ function updateClusterTicksFromMap(
   };
 }
 
+const supplyCutClusterCache = new WeakMap<
+  EncirclementTicksMap,
+  { version: number; boardWidth: number; boardHeight: number; limitTicks: number; clusters: SiegeClusterGeometry[] }
+>();
+
+/** 補給切れ（空き地化）クラスター幾何情報を専用閾値でキャッシュ取得する */
+export function getCachedSupplyCutClusters(
+  map: EncirclementTicksMap | null | undefined,
+  version: number,
+  boardWidth: number,
+  boardHeight: number,
+  supplyCutLimitTicks: number
+): readonly SiegeClusterGeometry[] {
+  if (!map || map.size === 0 || boardWidth <= 0 || boardHeight <= 0) {
+    return [];
+  }
+  const limit = Math.max(0, Math.trunc(supplyCutLimitTicks));
+  const cached = supplyCutClusterCache.get(map);
+  if (
+    cached &&
+    cached.version === version &&
+    cached.boardWidth === boardWidth &&
+    cached.boardHeight === boardHeight &&
+    cached.limitTicks === limit
+  ) {
+    return cached.clusters;
+  }
+  const rawClusters = groupIntoConnectedClusters(map, boardWidth, boardHeight, true);
+  const built = buildSiegeClusterEntry(rawClusters, boardWidth, boardHeight, limit, version);
+  const tagged = built.clusters.map((c) => ({
+    ...c,
+    kind: 'supply_cut' as const,
+    limitTicks: limit,
+  }));
+  supplyCutClusterCache.set(map, {
+    version,
+    boardWidth,
+    boardHeight,
+    limitTicks: limit,
+    clusters: tagged,
+  });
+  return tagged;
+}
+
 /** テストや再同期後にモジュール内の直近形状キャッシュを明示的にクリアする */
 export function resetSiegeClusterGeometryCache(): void {
   lastSiegeClusterEntry = null;
@@ -505,7 +553,11 @@ export function extractActiveSiegeClusters(
   }
   if (normalized.size === 0) return [];
   const rawClusters = groupIntoConnectedClusters(normalized, boardWidth, boardHeight, true);
-  return buildSiegeClusterEntry(rawClusters, boardWidth, boardHeight, 0, 0).clusters;
+  return buildSiegeClusterEntry(rawClusters, boardWidth, boardHeight, 0, 0).clusters.map((c) => ({
+    ...c,
+    kind: 'active' as const,
+    limitTicks: 0,
+  }));
 }
 
 const activeSiegeClusterCache = new WeakMap<
@@ -564,7 +616,15 @@ export function getCachedActiveSiegeClusters(
   }
   if (normalized.size === 0) return [];
   const rawClusters = groupIntoConnectedClusters(normalized, boardWidth, boardHeight, true);
-  const entry = buildSiegeClusterEntry(rawClusters, boardWidth, boardHeight, 0, version, stats);
+  const built = buildSiegeClusterEntry(rawClusters, boardWidth, boardHeight, 0, version, stats);
+  const entry: SiegeClusterCacheEntry = {
+    ...built,
+    clusters: built.clusters.map((c) => ({
+      ...c,
+      kind: 'active' as const,
+      limitTicks: 0,
+    })),
+  };
   activeSiegeClusterCache.set(activeMap, entry);
   lastActiveSiegeClusterEntry = entry;
   return entry.clusters;
@@ -628,7 +688,9 @@ export function resolveVisibleOngoingSiege(
   boardWidth: number,
   boardHeight: number,
   captureTicks: number,
-  timelapseMode: boolean
+  timelapseMode: boolean,
+  supplyCutMap?: EncirclementTicksMap | null,
+  supplyCutLimitTicks = 0
 ): {
   hasOngoingSiege: boolean;
   hasVisibleSiege: boolean;
@@ -639,7 +701,8 @@ export function resolveVisibleOngoingSiege(
   }
   const hasTickSiege = Boolean(ticksMap && ticksMap.size > 0);
   const hasActiveOnlySiege = Boolean(!hasTickSiege && activeMap && activeMap.size > 0);
-  if (!hasTickSiege && !hasActiveOnlySiege) {
+  const hasSupplyCut = Boolean(supplyCutMap && supplyCutMap.size > 0);
+  if (!hasTickSiege && !hasActiveOnlySiege && !hasSupplyCut) {
     if (visCache) {
       visCache.mapRef = null;
       visCache.visible = false;
@@ -647,9 +710,14 @@ export function resolveVisibleOngoingSiege(
     }
     return { hasOngoingSiege: false, hasVisibleSiege: false, clusters: null };
   }
-  const mapRef = hasTickSiege ? (ticksMap ?? null) : (activeMap ?? null);
+  const mapRef = hasTickSiege
+    ? (ticksMap ?? null)
+    : hasActiveOnlySiege
+      ? (activeMap ?? null)
+      : (supplyCutMap ?? null);
   const reqTicks = hasTickSiege ? Math.max(0, Math.trunc(captureTicks)) : 0;
   if (
+    !hasSupplyCut &&
     visCache &&
     visCache.camCx === cam.cx &&
     visCache.camCy === cam.cy &&
@@ -669,12 +737,29 @@ export function resolveVisibleOngoingSiege(
       clusters: null,
     };
   }
-  const clusters =
+  const baseClusters =
     hasTickSiege && ticksMap
       ? getCachedSiegeClusters(ticksMap, encVersion, boardWidth, boardHeight, reqTicks)
-      : getCachedActiveSiegeClusters(activeMap, encVersion, boardWidth, boardHeight);
+      : hasActiveOnlySiege
+        ? getCachedActiveSiegeClusters(activeMap, encVersion, boardWidth, boardHeight)
+        : [];
+  const supplyClusters = hasSupplyCut
+    ? getCachedSupplyCutClusters(
+        supplyCutMap,
+        encVersion,
+        boardWidth,
+        boardHeight,
+        supplyCutLimitTicks
+      )
+    : [];
+  const clusters =
+    supplyClusters.length === 0
+      ? baseClusters
+      : baseClusters.length === 0
+        ? supplyClusters
+        : [...baseClusters, ...supplyClusters];
   const visible = hasVisibleSiegeCluster(clusters, cam, cssW, cssH);
-  if (visCache) {
+  if (!hasSupplyCut && visCache) {
     visCache.camCx = cam.cx;
     visCache.camCy = cam.cy;
     visCache.camZoom = cam.zoom;
@@ -1047,6 +1132,11 @@ export function drawOngoingSiegeOverlay(
     'rgba(248, 113, 113, 0.65)',
     'rgba(153, 27, 27, 0.34)'
   );
+  const supplyCutHatch = getSiegeHatchPattern(
+    ctx,
+    'rgba(56, 189, 248, 0.50)',
+    'rgba(14, 116, 144, 0.24)'
+  );
 
   ctx.save();
   const minCellPx = cam.zoom < 3 ? 2.5 : cam.zoom;
@@ -1058,13 +1148,19 @@ export function drawOngoingSiegeOverlay(
       continue;
     }
 
+    const isSupplyCut = c.kind === 'supply_cut';
+    const clusterLimit = Math.max(0, Math.trunc(c.limitTicks ?? reqTicks));
     const pulse = c.isCritical ? criticalPulse : normalPulse;
 
-    // 1. 包囲領域の斜線ハッチ＋脈動ティント
+    // 1. 領域の斜線ハッチ＋脈動ティント
     ctx.globalAlpha = c.isCritical ? 0.58 + pulse * 0.28 : 0.44 + pulse * 0.22;
-    ctx.fillStyle = c.isCritical
-      ? (criticalHatch ?? 'rgba(239, 68, 68, 0.34)')
-      : (amberHatch ?? 'rgba(245, 158, 11, 0.26)');
+    ctx.fillStyle = isSupplyCut
+      ? (c.isCritical
+          ? (criticalHatch ?? 'rgba(239, 68, 68, 0.34)')
+          : (supplyCutHatch ?? 'rgba(56, 189, 248, 0.26)'))
+      : c.isCritical
+        ? (criticalHatch ?? 'rgba(239, 68, 68, 0.34)')
+        : (amberHatch ?? 'rgba(245, 158, 11, 0.26)');
 
     for (let si = 0; si < c.spans.length; si++) {
       const [y, x1, x2] = c.spans[si];
@@ -1116,23 +1212,32 @@ export function drawOngoingSiegeOverlay(
       ctx.lineWidth = baseLineWidth;
       ctx.strokeStyle = c.isCritical
         ? `rgba(254, 114, 114, ${(0.78 + pulse * 0.22).toFixed(3)})`
-        : `rgba(251, 191, 36, ${(0.72 + pulse * 0.24).toFixed(3)})`;
+        : isSupplyCut
+          ? `rgba(125, 211, 252, ${(0.72 + pulse * 0.24).toFixed(3)})`
+          : `rgba(251, 191, 36, ${(0.72 + pulse * 0.24).toFixed(3)})`;
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.lineDashOffset = 0;
     }
 
-    // 3. ズームイン時のみクラスター中心へコンパクトな包囲進捗バッジを表示
+    // 3. ズームイン時のみクラスター中心へコンパクトな進捗バッジを表示（包囲と補給切れを区別）
     if (cam.zoom >= 14) {
       const cx = (c.centerX - cam.cx) * cam.zoom + cssW * 0.5;
       const cy = (c.centerY - cam.cy) * cam.zoom + cssH * 0.5;
       if (cx >= -40 && cy >= -20 && cx <= cssW + 40 && cy <= cssH + 20) {
-        const badgeText =
-          reqTicks > 0
+        const badgeText = isSupplyCut
+          ? clusterLimit > 0
             ? c.isCritical
-              ? `陥落間近 ${c.maxTicks}/${reqTicks}`
-              : `包囲 ${c.maxTicks}/${reqTicks}`
-            : '包囲中';
+              ? `消滅間近 ${c.maxTicks}/${clusterLimit}`
+              : `補給切れ ${c.maxTicks}/${clusterLimit}`
+            : '補給切れ'
+          : c.kind === 'active'
+            ? '包囲中'
+            : clusterLimit > 0
+              ? c.isCritical
+                ? `陥落間近 ${c.maxTicks}/${clusterLimit}`
+                : `包囲 ${c.maxTicks}/${clusterLimit}`
+              : '包囲中';
         ctx.font = '700 10px "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -1144,8 +1249,12 @@ export function drawOngoingSiegeOverlay(
         const by = cy - bh * 0.5;
 
         ctx.globalAlpha = 0.88;
-        ctx.fillStyle = c.isCritical ? 'rgba(127, 29, 29, 0.92)' : 'rgba(69, 26, 3, 0.88)';
-        ctx.strokeStyle = c.isCritical ? '#f87171' : '#fbbf24';
+        ctx.fillStyle = c.isCritical
+          ? 'rgba(127, 29, 29, 0.92)'
+          : isSupplyCut
+            ? 'rgba(12, 74, 110, 0.90)'
+            : 'rgba(69, 26, 3, 0.88)';
+        ctx.strokeStyle = c.isCritical ? '#f87171' : isSupplyCut ? '#38bdf8' : '#fbbf24';
         ctx.lineWidth = 1.2;
         ctx.beginPath();
         if (typeof ctx.roundRect === 'function') {
@@ -1157,7 +1266,7 @@ export function drawOngoingSiegeOverlay(
         ctx.stroke();
 
         ctx.globalAlpha = 1;
-        ctx.fillStyle = c.isCritical ? '#fee2e2' : '#fef3c7';
+        ctx.fillStyle = c.isCritical ? '#fee2e2' : isSupplyCut ? '#e0f2fe' : '#fef3c7';
         ctx.fillText(badgeText, cx, cy + 0.5);
       }
     }

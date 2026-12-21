@@ -317,6 +317,8 @@ export interface OverlayRenderParams {
   siegeFxList?: readonly SiegeFxItem[];
   encirclementTicksMap?: EncirclementTicksMap | null;
   encirclementActiveMap?: EncirclementActiveMap | null;
+  supplyCutTicksMap?: EncirclementTicksMap | null;
+  supplyCutAbandonTicks?: number;
   encirclementVersion?: number;
   encirclementCaptureTicks?: number;
   encirclementAttackDiscountPct?: number;
@@ -1481,6 +1483,7 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
     (params.encirclementAttackDiscountPct ?? 1) > 0 ? params.encirclementActiveMap : null;
   const encVersion = params.encirclementVersion ?? 0;
   const captureTicks = params.encirclementCaptureTicks ?? 0;
+  const supplyCutLimitTicks = params.supplyCutAbandonTicks ?? 0;
   const siegeVis = resolveVisibleOngoingSiege(
     cache.siegeVisibilityCache,
     cam,
@@ -1492,7 +1495,9 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
     params.boardWidth,
     params.boardHeight,
     captureTicks,
-    params.timelapseMode
+    params.timelapseMode,
+    params.supplyCutTicksMap,
+    supplyCutLimitTicks
   );
   const hasOngoingSiege = siegeVis.hasOngoingSiege;
   const hasVisibleSiege = siegeVis.hasVisibleSiege;

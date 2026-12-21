@@ -13,6 +13,8 @@ import {
   extractActiveSiegeClusters,
   extractSiegeClusters,
   getCachedSiegeClusters,
+  getCachedSupplyCutClusters,
+  resolveVisibleOngoingSiege,
   isPointVisibleInCamera,
 } from './siegeEffects';
 
@@ -220,6 +222,42 @@ describe('siegeEffects', () => {
     drawSiegeFx(ctx, cam, 400, 300, items, 2200, false);
     expect(ctx.arc).toHaveBeenCalled();
     expect(ctx.strokeText).toHaveBeenCalled();
+  });
+
+  it('補給切れ 2/10 を包囲設定 3 の「陥落間近 2/3」と誤表示せず、陥落OFF時でも本物の包囲と同時表示する', () => {
+    const bw = 20;
+    const supplyCutMap: EncirclementTicksMap = new Map([[2 * bw + 2, { ownerFactionId: 1, ticks: 2 }]]);
+    const activeMap: EncirclementActiveMap = new Map([[2 * bw + 12, 2]]);
+
+    // 包囲陥落設定 3 でも補給切れ上限 10 として非臨界の「補給切れ 2/10」を表示し、本物の包囲「包囲中」も同時に出る
+    const vis = resolveVisibleOngoingSiege(
+      undefined,
+      { cx: 7, cy: 2.5, zoom: 16 },
+      400,
+      200,
+      new Map(),
+      activeMap,
+      1,
+      bw,
+      20,
+      3,
+      false,
+      supplyCutMap,
+      10
+    );
+    expect(vis.hasOngoingSiege).toBe(true);
+    expect(vis.hasVisibleSiege).toBe(true);
+    expect(vis.clusters).toHaveLength(2);
+    const sc = getCachedSupplyCutClusters(supplyCutMap, 1, bw, 20, 10);
+    expect(sc[0].kind).toBe('supply_cut');
+    expect(sc[0].limitTicks).toBe(10);
+    expect(sc[0].isCritical).toBe(false);
+
+    const ctx = createMockCtx();
+    drawOngoingSiegeOverlay(ctx, { cx: 7, cy: 2.5, zoom: 16 }, 400, 200, vis.clusters!, 3, 1000, false);
+    expect(ctx.fillText).toHaveBeenCalledWith('補給切れ 2/10', expect.any(Number), expect.any(Number));
+    expect(ctx.fillText).toHaveBeenCalledWith('包囲中', expect.any(Number), expect.any(Number));
+    expect(ctx.fillText).not.toHaveBeenCalledWith('陥落間近 2/3', expect.any(Number), expect.any(Number));
   });
 
   it('陥落無効時の成立包囲表示は「包囲中」「包囲!」のみを出し臨界・陥落間近を出さない', () => {

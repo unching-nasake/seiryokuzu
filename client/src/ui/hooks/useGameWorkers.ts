@@ -272,6 +272,10 @@ export function useGameWorkers(params: UseGameWorkersParams) {
   const fallbackEncirclementActiveMapRef = useRef<Map<number, number>>(new Map());
   const encirclementActiveMapRef =
     externalEncirclementActiveMapRef ?? fallbackEncirclementActiveMapRef;
+  const supplyCutTicksMapRef = useRef<Map<number, { ownerFactionId: number; ticks: number }>>(
+    new Map()
+  );
+  const supplyCutAbandonTicksRef = useRef<number>(10);
   const fallbackSiegeFxListRef = useRef<SiegeFxItem[]>([]);
   const siegeFxListRef = externalSiegeFxListRef ?? fallbackSiegeFxListRef;
 
@@ -281,6 +285,8 @@ export function useGameWorkers(params: UseGameWorkersParams) {
   if (!encirclementSyncRef.current) {
     encirclementSyncRef.current = createEncirclementSyncController({
       encirclementTicksMapRef,
+      supplyCutTicksMapRef,
+      supplyCutAbandonTicksRef,
       encirclementActiveMapRef,
       encirclementVersionRef,
       logicWorkerRef,
@@ -801,6 +807,8 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       siegeFxListRef,
       encirclementTicksMapRef,
       encirclementActiveMapRef,
+      supplyCutTicksMapRef,
+      supplyCutAbandonTicksRef,
       encirclementVersionRef,
     });
     const baseAfterRender = renderer.onAfterRender;

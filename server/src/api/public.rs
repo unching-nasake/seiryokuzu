@@ -1411,14 +1411,21 @@ pub async fn get_board_encirclement(
         board_version: u64,
         cells: Vec<[u32; 3]>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
+        supply_cut_cells: Vec<[u32; 3]>,
+        supply_cut_abandon_ticks: u8,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
         active_cells: Vec<[u32; 2]>,
     }
 
-    let capture_ticks = state.current_game_rules().encirclement_capture_ticks;
+    let rules_cfg = state.current_game_rules();
+    let capture_ticks = rules_cfg.encirclement_capture_ticks;
+    let supply_cut_abandon_ticks = rules_cfg.supply_cut_abandon_ticks;
     let attack_discount_pct = state.current_cost_config().encirclement_attack_discount_pct;
     // 陥落のみ無効・包囲攻撃ボーナス有効時のみ、経過Tickとは別に現在の成立包囲セルを返す
     let need_active_cells = capture_ticks == 0 && attack_discount_pct > 0;
-    let (wars_for_active, support_for_active) = if need_active_cells {
+    let has_any_encirclement = !state.board.read().cell_encirclement.is_empty();
+    let need_classify = has_any_encirclement || need_active_cells;
+    let (wars_for_active, support_for_active) = if need_classify {
         let extinct_factions =
             match crate::db::wars::load_extinct_faction_ids(&state.pool, season_id).await {
                 Ok(set) => set,
@@ -1458,20 +1465,19 @@ pub async fn get_board_encirclement(
     let json_vec = match tokio::task::spawn_blocking(move || {
         // 盤面読み取りロック内では版番号と必要なスナップショットの取得だけを行い、
         // 全域 BFS 走査と整列はロック解放後に実行して塗り・ティック処理を妨げない。
-        let (board_version, cells, active_snapshot) = {
+        let (board_version, raw_enc_entries, classify_snapshot) = {
             let board = state_bg.board.read();
             let board_version = state_bg
                 .snapshot_version
                 .load(std::sync::atomic::Ordering::Acquire);
-            let cells: Vec<[u32; 3]> = board
+            let raw_enc_entries: Vec<(usize, u16, u8)> = board
                 .cell_encirclement
                 .iter()
-                .filter_map(|(&idx, enc)| {
-                    let idx_u32 = u32::try_from(idx).ok()?;
-                    Some([idx_u32, u32::from(enc.owner_faction_id), u32::from(enc.ticks)])
-                })
+                .map(|(&idx, enc)| (idx, enc.owner_faction_id, enc.ticks))
                 .collect();
-            let active_snapshot = if need_active_cells && !wars_for_active.is_empty() {
+            let classify_snapshot = if !raw_enc_entries.is_empty()
+                || (need_active_cells && !wars_for_active.is_empty())
+            {
                 Some((
                     board.cells.clone(),
                     board.width,
@@ -1481,10 +1487,15 @@ pub async fn get_board_encirclement(
             } else {
                 None
             };
-            (board_version, cells, active_snapshot)
+            (board_version, raw_enc_entries, classify_snapshot)
         };
-        let active_cells = if let Some((snapshot_cells, width, height, topo)) = active_snapshot {
-            let clusters = crate::board::find_encircled_clusters_with_port_seas(
+        let mut encircled_indices: std::collections::HashSet<usize> =
+            std::collections::HashSet::new();
+        let mut supply_cut_indices: std::collections::HashSet<usize> =
+            std::collections::HashSet::new();
+        let mut active_cells = Vec::new();
+        if let Some((snapshot_cells, width, height, topo)) = classify_snapshot {
+            let clusters = crate::board::find_unsupplied_clusters_with_port_seas(
                 &snapshot_cells,
                 width,
                 height,
@@ -1492,24 +1503,50 @@ pub async fn get_board_encirclement(
                 &wars_for_active,
                 None,
                 support_for_active.as_ref(),
+                supply_cut_abandon_ticks > 0,
             );
-            let mut active = Vec::new();
             for cluster in clusters {
-                let owner = u32::from(cluster.owner_faction_id);
-                for idx in cluster.cells {
-                    if let Ok(idx_u32) = u32::try_from(idx) {
-                        active.push([idx_u32, owner]);
+                match cluster.kind {
+                    crate::board::UnsuppliedClusterKind::Encircled { .. } => {
+                        let owner = u32::from(cluster.owner_faction_id);
+                        for idx in cluster.cells {
+                            encircled_indices.insert(idx);
+                            if need_active_cells {
+                                if let Ok(idx_u32) = u32::try_from(idx) {
+                                    active_cells.push([idx_u32, owner]);
+                                }
+                            }
+                        }
+                    }
+                    crate::board::UnsuppliedClusterKind::SupplyCut => {
+                        for idx in cluster.cells {
+                            supply_cut_indices.insert(idx);
+                        }
                     }
                 }
             }
-            active.sort_unstable_by_key(|pair| pair[0]);
-            active
-        } else {
-            Vec::new()
-        };
+            active_cells.sort_unstable_by_key(|pair| pair[0]);
+        }
+
+        let mut cells: Vec<[u32; 3]> = Vec::new();
+        let mut supply_cut_cells: Vec<[u32; 3]> = Vec::new();
+        for (idx, owner, ticks) in raw_enc_entries {
+            let Ok(idx_u32) = u32::try_from(idx) else {
+                continue;
+            };
+            if encircled_indices.contains(&idx) {
+                if capture_ticks > 0 {
+                    cells.push([idx_u32, u32::from(owner), u32::from(ticks)]);
+                }
+            } else if supply_cut_indices.contains(&idx) && supply_cut_abandon_ticks > 0 {
+                supply_cut_cells.push([idx_u32, u32::from(owner), u32::from(ticks)]);
+            }
+        }
         serde_json::to_vec(&EncirclementResp {
             board_version,
             cells,
+            supply_cut_cells,
+            supply_cut_abandon_ticks,
             active_cells,
         })
     })
@@ -1520,8 +1557,10 @@ pub async fn get_board_encirclement(
         Err(e) => return api_internal_err("包囲経過マップ生成タスク失敗", e),
     };
     let json_bytes = Bytes::from(json_vec);
-    // 計算途中で包囲設定が変わっていた場合は古い設定の集計結果をキャッシュへ格納しない
-    let rules_unchanged = state.current_game_rules().encirclement_capture_ticks == capture_ticks
+    // 計算途中で包囲・補給切れ設定が変わっていた場合は古い設定の集計結果をキャッシュへ格納しない
+    let after_rules = state.current_game_rules();
+    let rules_unchanged = after_rules.encirclement_capture_ticks == capture_ticks
+        && after_rules.supply_cut_abandon_ticks == supply_cut_abandon_ticks
         && state.current_cost_config().encirclement_attack_discount_pct == attack_discount_pct;
     if rules_unchanged {
         let _ = state.store_encirclement_cache_if_fresh(
