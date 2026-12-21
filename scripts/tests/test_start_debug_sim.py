@@ -1424,6 +1424,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "member_transfers_stranded": 0,
                 "vice_promotions": 0,
                 "tactical_actions": 0,
+                "developments": 0,
+                "ap_refills": 0,
             },
         )
 
@@ -1517,6 +1519,54 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         self.assertEqual(stats["protectorates_formed"], 2)
         self.assertEqual(stats["protectorates_released"], 0)
         self.assertEqual(stats["protectorate_revolts"], 2)
+        # 旧応答でフィールドが欠けても 0 扱いになること
+        self.assertEqual(stats["developments"], 0)
+        self.assertEqual(stats["ap_refills"], 0)
+
+        # 非ゼロの複数ステップ応答が正しく合計され、終了時一覧フォーマットに含まれること
+        class FakeEconClient:
+            def __init__(self) -> None:
+                self.tick = 0
+                self.bot_steps = 0
+
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/tick":
+                    self.tick += 1
+                    return {"tick_number": self.tick, "replayed": False}, {}
+                if path == "/api/admin/debug/bot/step":
+                    self.bot_steps += 1
+                    return {
+                        "ok": True,
+                        "report": {
+                            "tactical_actions": 3,
+                            "elapsed_ms": 1,
+                            "tactics": {"developments": 2},
+                            "strategy": {"ap_refills_triggered": 1},
+                        },
+                    }, {}
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        econ_stats: dict[str, int] = {}
+        sim.advance_ticks(
+            FakeServer(),
+            FakeEconClient(),
+            {"seiryokuzu_admin_session": "adm"},
+            target_ticks=4,
+            season_id=1,
+            entity_gen="gen-1",
+            cur_tick=0,
+            max_ticks=10,
+            rng=sim.random.Random(1),
+            bot_enabled=True,
+            bot_interval=2,
+            bot_mode="full",
+            event_stats=econ_stats,
+        )
+        self.assertEqual(econ_stats["developments"], 4)
+        self.assertEqual(econ_stats["ap_refills"], 2)
+        summary_line = sim.format_event_stats(econ_stats)
+        self.assertIn("開発=4", summary_line)
+        self.assertIn("全員AP満杯=2", summary_line)
 
         # 最終 Tick と Bot 間隔が一致しても最終 Tick 到達後は bot/step を呼ばない
         client_final = FakeClient()

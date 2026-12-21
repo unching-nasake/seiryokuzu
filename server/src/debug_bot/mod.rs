@@ -13,8 +13,8 @@ use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use strategy::{
-    apply_auto_paint_strategy_updates, run_dynamic_diplomacy_step, BoardSummary,
-    CessionBorderHint, StrategyStepReport,
+    apply_auto_paint_strategy_updates, run_dynamic_diplomacy_step, run_economy_actions_step,
+    BoardSummary, CessionBorderHint, StrategyStepReport,
 };
 use tactics::{run_tactical_step, TacticalPlan, TacticalStepReport};
 
@@ -156,12 +156,22 @@ pub async fn run_step_checked(
     let mut strategy_report = StrategyStepReport::default();
     let diplomacy_ran = config.mode.diplomacy_enabled() && step % config.diplomacy_interval_steps == 0;
 
+    // 経済計算キャッシュ（入力不変なら再利用し、外交・戦術・AP満杯判定のいずれにも不要なら計算しない）
+    let (mut active_wars, mut subjects_of_i64, mut subjects_of_u16, mut wars_u16, mut prot_u16, faction_points_i64, mut faction_points_u16) =
+        load_diplomacy_and_points_in_tx(&mut tx, season_id)
+            .await
+            .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 経済入力取得失敗: {e}")))?;
+    let mut econ_cache = StepEconomyCache::new();
+
     let diplomacy_effects = if diplomacy_ran {
+        let econ_for_diplomacy = econ_cache.get_or_compute(state, &wars_u16, &prot_u16);
         run_dynamic_diplomacy_step(
             state,
             &mut tx,
             season_id,
             &summary,
+            econ_for_diplomacy,
+            &faction_points_i64,
             &config,
             &personalities,
             &mut rng,
@@ -174,37 +184,39 @@ pub async fn run_step_checked(
         strategy::DiplomacyPostCommitEffects::default()
     };
 
-    // 最新の戦争一覧を読んで自動塗り方針を切り替え
-    let war_rows = sqlx::query(
-        "SELECT faction_a, faction_b FROM diplomacy_wars WHERE season_id = ?",
-    )
-    .bind(season_id)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 戦争取得失敗: {e}")))?;
-    let mut active_wars: HashSet<(i64, i64)> = HashSet::with_capacity(war_rows.len());
-    for r in war_rows {
-        let a: i64 = r.get("faction_a");
-        let b: i64 = r.get("faction_b");
-        active_wars.insert((a.min(b), a.max(b)));
+    // 外交が実行された場合は最新の戦争・保護国・ポイント状態を再取得する
+    if diplomacy_ran {
+        let reloaded = load_diplomacy_and_points_in_tx(&mut tx, season_id)
+            .await
+            .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 戦争/保護国再取得失敗: {e}")))?;
+        active_wars = reloaded.0;
+        subjects_of_i64 = reloaded.1;
+        subjects_of_u16 = reloaded.2;
+        wars_u16 = reloaded.3;
+        prot_u16 = reloaded.4;
+        faction_points_u16 = reloaded.6;
     }
 
-    // 保護国関係を取得（戦略の援護ターゲット選定・戦術の保護国中核防衛に利用）
-    let prot_rows: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id = ?",
-    )
-    .bind(season_id)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 保護国取得失敗: {e}")))?;
-    let mut subjects_of_i64: HashMap<i64, Vec<i64>> = HashMap::new();
-    let mut subjects_of_u16: HashMap<u16, Vec<u16>> = HashMap::new();
-    for (suz, sub) in prot_rows {
-        subjects_of_i64.entry(suz).or_default().push(sub);
-        if let (Ok(suz_u16), Ok(sub_u16)) = (u16::try_from(suz), u16::try_from(sub)) {
-            subjects_of_u16.entry(suz_u16).or_default().push(sub_u16);
-        }
-    }
+    let need_refill_economy =
+        !active_wars.is_empty() && state.current_game_rules().point_ap_refill_all_cost > 0;
+    let need_tactics_economy =
+        config.mode.tactics_enabled() && config.max_tactical_actions_per_step > 0;
+    let economy_effects = if need_refill_economy {
+        let econ_for_refill = econ_cache.get_or_compute(state, &wars_u16, &prot_u16);
+        run_economy_actions_step(
+            state,
+            &mut tx,
+            season_id,
+            &summary,
+            &active_wars,
+            econ_for_refill,
+            &mut strategy_report,
+        )
+        .await
+        .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 経済アクション失敗: {e}")))?
+    } else {
+        strategy::DiplomacyPostCommitEffects::default()
+    };
 
     strategy_report.strategy_updates = apply_auto_paint_strategy_updates(
         &mut tx,
@@ -218,7 +230,8 @@ pub async fn run_step_checked(
     .await
     .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 自動塗り方針更新失敗: {e}")))?;
 
-    let tactical_plan = if config.mode.tactics_enabled() {
+    let tactical_plan = if need_tactics_economy {
+        let econ_for_tactics = econ_cache.get_or_compute(state, &wars_u16, &prot_u16);
         run_tactical_step(
             state,
             &mut tx,
@@ -226,6 +239,8 @@ pub async fn run_step_checked(
             &summary,
             &active_wars,
             &subjects_of_u16,
+            econ_for_tactics,
+            &faction_points_u16,
             &config,
             &personalities,
             &mut rng,
@@ -241,30 +256,69 @@ pub async fn run_step_checked(
         .map_err(|e| DebugBotStepError::Internal(format!("debug_bot TXコミット失敗: {e}")))?;
 
     // TX コミット後にのみ、同一の盤面ライトロック内で盤面・塗り主・開発度・版を更新し、解放後に WS 配信する
-    if !tactical_plan.cell_diffs.is_empty() {
+    if !tactical_plan.cell_diffs.is_empty() || !tactical_plan.dev_diffs.is_empty() {
         let chunk_count = tactical_plan.cell_diffs.chunks(4000).len() as u64;
         let (start_ver, dev_ver) = {
             let mut board = state.board.write();
-            board.apply_cell_diffs_in_place(&tactical_plan.cell_diffs);
-            board.apply_painter_diffs_in_place(&tactical_plan.painter_diffs, &[]);
-            let dev_ver = if !tactical_plan.dev_diffs.is_empty() {
+            let sv = if !tactical_plan.cell_diffs.is_empty() {
+                board.apply_cell_diffs_in_place(&tactical_plan.cell_diffs);
+                board.apply_painter_diffs_in_place(&tactical_plan.painter_diffs, &[]);
+                Some(state.bump_board_version_n(chunk_count).0)
+            } else {
+                None
+            };
+            let dv = if !tactical_plan.dev_diffs.is_empty() {
                 board.apply_development_diffs_in_place(&tactical_plan.dev_diffs, &[]);
                 Some(state.bump_dev_version())
             } else {
                 None
             };
-            (state.bump_board_version_n(chunk_count).0, dev_ver)
+            (sv, dv)
         };
-        for (i, chunk) in tactical_plan.cell_diffs.chunks(4000).enumerate() {
-            let ver = start_ver + i as u64;
-            state.broadcast_diff_frame(crate::protocol::encode_cell_diff_batch(ver, chunk));
+        if let Some(sv) = start_ver {
+            for (i, chunk) in tactical_plan.cell_diffs.chunks(4000).enumerate() {
+                let ver = sv + i as u64;
+                state.broadcast_diff_frame(crate::protocol::encode_cell_diff_batch(ver, chunk));
+            }
         }
         if let Some(dv) = dev_ver {
             state.clear_dev_snapshot_cache();
+            state.invalidate_factions_only_cache();
             for chunk in tactical_plan.dev_diffs.chunks(4000) {
                 state.broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(dv, chunk));
             }
+            for &fid in &tactical_plan.updated_dev_factions {
+                let ev = serde_json::json!({
+                    "type": "faction_points_updated",
+                    "faction_id": fid,
+                });
+                state.broadcast_event_frame(crate::protocol::encode_event_json(&ev.to_string()));
+            }
         }
+    }
+
+    // 全員 AP 満杯が実行された場合は AP 同期・ポイント更新通知とキャッシュ失効を行う
+    if !economy_effects.refilled_factions.is_empty() {
+        let ap_ver = state.next_global_ap_version();
+        state.invalidate_factions_cache();
+        for &(uid, next_ap) in &economy_effects.ap_synced_users {
+            let ev = serde_json::json!({
+                "type": "ap_synced",
+                "ap": next_ap,
+                "ap_version": ap_ver,
+            });
+            state.send_event_to_user(uid, crate::protocol::encode_event_json(&ev.to_string()));
+        }
+        for &fid in &economy_effects.refilled_factions {
+            let ev = serde_json::json!({
+                "type": "faction_points_updated",
+                "faction_id": fid,
+            });
+            state.broadcast_event_frame(crate::protocol::encode_event_json(&ev.to_string()));
+        }
+        state.broadcast_event_frame(crate::protocol::encode_event_json(
+            r#"{"type":"public_log_updated"}"#,
+        ));
     }
 
     // AP を消費した本人の AP 版を更新し、既存 ap_granted イベントで残高を同期する
@@ -396,6 +450,130 @@ pub async fn run_step_checked(
         adjacent_pairs,
         unclaimed_land_hints,
     })
+}
+
+/// 1 ステップ内で外交・AP満杯判定・戦術が経済計算結果を共有する軽量キャッシュ。
+/// 戦争・保護関係が同一であれば再計算せず、変更があった場合のみ再計算する。
+struct StepEconomyCache {
+    computed_count: usize,
+    last_wars: HashSet<(u16, u16)>,
+    last_protectorates: Vec<(u16, u16)>,
+    result: HashMap<u16, crate::board::FactionEconomySnapshot>,
+}
+
+impl StepEconomyCache {
+    fn new() -> Self {
+        Self {
+            computed_count: 0,
+            last_wars: HashSet::new(),
+            last_protectorates: Vec::new(),
+            result: HashMap::new(),
+        }
+    }
+
+    fn get_or_compute(
+        &mut self,
+        state: &AppState,
+        wars: &HashSet<(u16, u16)>,
+        protectorates: &[(u16, u16)],
+    ) -> &HashMap<u16, crate::board::FactionEconomySnapshot> {
+        if self.computed_count > 0
+            && self.last_wars == *wars
+            && self.last_protectorates.as_slice() == protectorates
+        {
+            return &self.result;
+        }
+        let cost_cfg = state.current_cost_config();
+        let rules_cfg = state.current_game_rules();
+        let board = state.board.read();
+        self.result = crate::board::compute_all_factions_economy(
+            &board,
+            wars,
+            protectorates,
+            &cost_cfg,
+            &rules_cfg,
+        );
+        self.last_wars = wars.clone();
+        self.last_protectorates = protectorates.to_vec();
+        self.computed_count += 1;
+        &self.result
+    }
+}
+
+type BotDiplomacyPointsSnapshot = (
+    HashSet<(i64, i64)>,
+    HashMap<i64, Vec<i64>>,
+    HashMap<u16, Vec<u16>>,
+    HashSet<(u16, u16)>,
+    Vec<(u16, u16)>,
+    HashMap<i64, i64>,
+    HashMap<u16, i64>,
+);
+
+async fn load_diplomacy_and_points_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+) -> Result<BotDiplomacyPointsSnapshot, sqlx::Error> {
+    let war_rows = sqlx::query(
+        "SELECT faction_a, faction_b FROM diplomacy_wars WHERE season_id = ?",
+    )
+    .bind(season_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut active_wars: HashSet<(i64, i64)> = HashSet::with_capacity(war_rows.len());
+    let mut wars_u16: HashSet<(u16, u16)> = HashSet::with_capacity(war_rows.len());
+    for r in war_rows {
+        let a: i64 = r.get("faction_a");
+        let b: i64 = r.get("faction_b");
+        active_wars.insert((a.min(b), a.max(b)));
+        if let (Ok(au), Ok(bu)) = (u16::try_from(a), u16::try_from(b)) {
+            wars_u16.insert(crate::board::war_pair_u16(au, bu));
+        }
+    }
+
+    let prot_rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id = ?",
+    )
+    .bind(season_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut subjects_of_i64: HashMap<i64, Vec<i64>> = HashMap::new();
+    let mut subjects_of_u16: HashMap<u16, Vec<u16>> = HashMap::new();
+    let mut prot_u16: Vec<(u16, u16)> = Vec::with_capacity(prot_rows.len());
+    for (suz, sub) in prot_rows {
+        subjects_of_i64.entry(suz).or_default().push(sub);
+        if let (Ok(suz_u16), Ok(sub_u16)) = (u16::try_from(suz), u16::try_from(sub)) {
+            subjects_of_u16.entry(suz_u16).or_default().push(sub_u16);
+            prot_u16.push((suz_u16, sub_u16));
+        }
+    }
+
+    prot_u16.sort_unstable();
+
+    let point_rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT id, points FROM factions WHERE season_id = ? AND is_extinct = 0",
+    )
+    .bind(season_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut faction_points_i64: HashMap<i64, i64> = HashMap::with_capacity(point_rows.len());
+    let mut faction_points_u16: HashMap<u16, i64> = HashMap::with_capacity(point_rows.len());
+    for (fid, pts) in point_rows {
+        faction_points_i64.insert(fid, pts);
+        if let Ok(fu) = u16::try_from(fid) {
+            faction_points_u16.insert(fu, pts);
+        }
+    }
+
+    Ok((
+        active_wars,
+        subjects_of_i64,
+        subjects_of_u16,
+        wars_u16,
+        prot_u16,
+        faction_points_i64,
+        faction_points_u16,
+    ))
 }
 
 pub fn update_config(state: &AppState, config: DebugBotConfig) -> DebugBotConfig {
@@ -3010,5 +3188,503 @@ mod tests {
         )
         .bind(season_id).fetch_one(&state.pool).await.unwrap();
         assert_eq!(cd_cnt, 0);
+    }
+
+    #[tokio::test]
+    async fn debug_bot_develops_core_without_cell_diffs_and_updates_dev_version() {
+        // 陸地すべてを勢力 1 が占領した盤面（cell_diffs は常に空になる）
+        let pool = db::init_memory_db().await.unwrap();
+        let mut cfg = Config::from_env();
+        cfg.dev_mode = true;
+        cfg.static_dir = PathBuf::new();
+
+        let mut board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+        for y in 0..100 {
+            for x in 0..100 {
+                let idx = board.idx(x, y);
+                board.cells[idx].faction_id = 1;
+                board.cells[idx].color_id = 1;
+                board.cell_development[idx] = 1;
+                if x == 10 && y == 10 {
+                    board.cells[idx].set_core(true);
+                }
+            }
+        }
+        let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+        let season_id = state.current_season_id();
+
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, points, created_at)
+             VALUES (1, ?, '王国A', 1, 1, 0, -50, '2026')",
+        )
+        .bind(season_id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+             VALUES (1, 'u1', 'h', 500, 1, 1, '2026')",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at, joined_tick, joined_gen)
+             VALUES (1, 1, 0, '2026', 0, 0)",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        let before_dev_ver = state.dev_snapshot_version.load(std::sync::atomic::Ordering::Acquire);
+        let mut rx = state.broadcast_diff_tx.subscribe();
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Tactical,
+                seed: 11,
+                max_tactical_actions_per_step: 1,
+                step_budget_ms: 1000,
+                ..Default::default()
+            },
+        );
+
+        let report = run_step(&state).await.expect("develop step should succeed");
+        assert_eq!(report.tactics.developments, 1);
+        assert_eq!(report.tactical_actions, 1);
+        assert_eq!(state.board.read().development_at(10, 10), 2);
+        assert!(state.dev_snapshot_version.load(std::sync::atomic::Ordering::Acquire) > before_dev_ver);
+        assert!(rx.try_recv().is_ok(), "dev_diffs が配信されるべき");
+
+        let ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(ap, 400, "開発度 1 -> 2 は 100 AP を消費する");
+
+        let saved_dev_chunks: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM cell_development_chunks WHERE season_id = ?",
+        )
+        .bind(season_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert!(saved_dev_chunks >= 1, "開発度チャンクが DB 保存されるべき");
+    }
+
+    #[tokio::test]
+    async fn debug_bot_triggers_refill_all_ap_during_war_when_points_sufficient() {
+        let state = setup_test_state().await;
+        let season_id = state.current_season_id();
+        let refill_cost = state.current_game_rules().point_ap_refill_all_cost;
+        let max_ap = state.effective_ap_bounds_at(chrono::Utc::now()).0;
+
+        for (fid, name, pts, ap) in [
+            (1i64, "王国A", refill_cost + 50_000, 10i64),
+            (2i64, "帝国B", 0i64, max_ap),
+        ] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, points, ap_grant_cooldown_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, ?, 0, '2026')",
+            )
+            .bind(fid)
+            .bind(season_id)
+            .bind(name)
+            .bind(fid)
+            .bind(fid)
+            .bind(pts)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', ?, ?, 1, '2026')",
+            )
+            .bind(fid)
+            .bind(format!("u{}", fid))
+            .bind(ap)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at, joined_tick, joined_gen)
+                 VALUES (?, ?, 0, '2026', 0, 0)",
+            )
+            .bind(fid)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+        {
+            let mut db = state.pool.acquire().await.unwrap();
+            crate::db::wars::declare(&mut db, season_id, 1, 2, "2026")
+                .await
+                .unwrap();
+        }
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Tactical,
+                seed: 3,
+                max_tactical_actions_per_step: 0,
+                step_budget_ms: 1000,
+                ..Default::default()
+            },
+        );
+
+        let report = run_step(&state).await.expect("refill step should succeed");
+        assert_eq!(report.strategy.ap_refills_triggered, 1);
+
+        let (pts, cd): (i64, i64) = sqlx::query_as(
+            "SELECT points, ap_grant_cooldown_ticks FROM factions WHERE id = 1",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(pts, 50_000);
+        assert_eq!(
+            cd,
+            i64::from(state.current_game_rules().point_ap_grant_cooldown_ticks)
+        );
+        let u1_ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(u1_ap, max_ap);
+
+        // 勢力通知履歴に「全員AP満杯」が保存されていること
+        let notifs: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT user_id, kind, title FROM user_notifications WHERE season_id = ?",
+        )
+        .bind(season_id)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            notifs,
+            vec![(1, "faction".to_string(), "全員AP満杯".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn debug_bot_refill_notification_rolls_back_on_tx_failure() {
+        let state = setup_test_state().await;
+        let season_id = state.current_season_id();
+        let refill_cost = state.current_game_rules().point_ap_refill_all_cost;
+
+        for (fid, name, pts, ap) in [
+            (1i64, "王国A", refill_cost + 50_000, 10i64),
+            (2i64, "帝国B", 0i64, 100i64),
+        ] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, points, ap_grant_cooldown_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, ?, 0, '2026')",
+            )
+            .bind(fid)
+            .bind(season_id)
+            .bind(name)
+            .bind(fid)
+            .bind(fid)
+            .bind(pts)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', ?, ?, 1, '2026')",
+            )
+            .bind(fid)
+            .bind(format!("u{}", fid))
+            .bind(ap)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at, joined_tick, joined_gen)
+                 VALUES (?, ?, 0, '2026', 0, 0)",
+            )
+            .bind(fid)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+        {
+            let mut db = state.pool.acquire().await.unwrap();
+            crate::db::wars::declare(&mut db, season_id, 1, 2, "2026")
+                .await
+                .unwrap();
+        }
+
+        // user_notifications への INSERT を失敗させるトリガで TX ロールバックを検証
+        sqlx::query(
+            "CREATE TRIGGER fail_notif_insert
+             BEFORE INSERT ON user_notifications
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected notification failure');
+             END;",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Tactical,
+                seed: 3,
+                max_tactical_actions_per_step: 0,
+                step_budget_ms: 1000,
+                ..Default::default()
+            },
+        );
+        let err = run_step(&state).await.expect_err("should rollback on notif failure");
+        assert!(err.contains("経済アクション失敗"), "unexpected error: {err}");
+
+        let (pts, cd): (i64, i64) = sqlx::query_as(
+            "SELECT points, ap_grant_cooldown_ticks FROM factions WHERE id = 1",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(pts, refill_cost + 50_000, "ロールバック時はポイント減算されない");
+        assert_eq!(cd, 0, "ロールバック時はクールダウンが設定されない");
+        let notif_cnt: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM user_notifications WHERE season_id = ?",
+        )
+        .bind(season_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(notif_cnt, 0, "ロールバック時は通知も残らない");
+    }
+
+    #[test]
+    fn debug_bot_deficit_faction_prioritizes_core_development() {
+        let mut board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+        for y in 0..100 {
+            for x in 0..100 {
+                let idx = board.idx(x, y);
+                let fid = if x < 50 { 1u16 } else { 2u16 };
+                board.cells[idx].faction_id = fid;
+                board.cells[idx].color_id = fid as u8;
+                board.cell_development[idx] = 1;
+                if (x == 10 && y == 50) || (x == 90 && y == 50) {
+                    board.cells[idx].set_core(true);
+                }
+            }
+        }
+        let summary = BoardSummary::from_board(&board);
+        let wars = HashSet::new();
+        let subjects = HashMap::new();
+        let personalities = HashMap::new();
+        let mut economy_by_fid = HashMap::new();
+        economy_by_fid.insert(
+            1u16,
+            crate::board::FactionEconomySnapshot {
+                income: 10,
+                upkeep: 100,
+                tribute_delta: 0,
+                net: -90,
+            },
+        );
+        economy_by_fid.insert(
+            2u16,
+            crate::board::FactionEconomySnapshot {
+                income: 100,
+                upkeep: 10,
+                tribute_delta: 0,
+                net: 90,
+            },
+        );
+        let mut faction_points = HashMap::new();
+        faction_points.insert(1u16, -50);
+        faction_points.insert(2u16, 1000);
+        let cost_cfg = state_cost_cfg_default();
+        let econ_ctx = tactics::TacticalEconomyContext {
+            max_development: 5,
+            cost_cfg: &cost_cfg,
+            economy_by_fid: &economy_by_fid,
+            faction_points: &faction_points,
+            max_actor_ap_by_fid: None,
+        };
+        let mut rng = profile::BotRng::new(77);
+        let (cands, _) = tactics::collect_tactical_candidates_with_economy(
+            &board,
+            &summary,
+            &wars,
+            &subjects,
+            5,
+            &personalities,
+            Some(&econ_ctx),
+            &mut rng,
+            Instant::now() + std::time::Duration::from_secs(5),
+            32,
+        );
+        let dev_cands: Vec<_> = cands
+            .iter()
+            .filter(|c| matches!(c.reason, tactics::TacticalReason::CoreDevelop))
+            .collect();
+        assert_eq!(dev_cands.len(), 2);
+        assert_eq!(dev_cands[0].fid, 1, "赤字勢力の中核開発が黒字勢力より優先されるべき");
+        assert!(dev_cands[0].score > dev_cands[1].score);
+    }
+
+    fn state_cost_cfg_default() -> crate::board::CostConfig {
+        crate::board::CostConfig::default()
+    }
+
+    #[tokio::test]
+    async fn debug_bot_unaffordable_dev_cores_do_not_starve_eastern_frontline() {
+        // 幅 500x100: 西側各行に AP 不足の勢力 1 の Lv1 中核を多数配置し、
+        // 東側に AP 十分な勢力 2 と勢力 3 の交戦前線を配置する。
+        let pool = db::init_memory_db().await.unwrap();
+        let mut cfg = Config::from_env();
+        cfg.dev_mode = true;
+        cfg.static_dir = PathBuf::new();
+
+        let w = 500usize;
+        let h = 100usize;
+        let mut board = Board::from_terrain(w, h, &vec![1u8; w * h]);
+        for y in 0..h {
+            for x in 0..w {
+                let idx = board.idx(x, y);
+                board.cell_development[idx] = 1;
+                if x < 200 {
+                    board.cells[idx].faction_id = 1;
+                    board.cells[idx].color_id = 1;
+                    if x < 10 {
+                        board.cells[idx].set_core(true);
+                    }
+                } else if x < 350 {
+                    board.cells[idx].faction_id = 2;
+                    board.cells[idx].color_id = 2;
+                    if x == 349 && y == 50 {
+                        board.cells[idx].set_core(true);
+                    }
+                } else {
+                    board.cells[idx].faction_id = 3;
+                    board.cells[idx].color_id = 3;
+                    if x == 352 && y == 50 {
+                        board.cells[idx].set_core(true);
+                    }
+                }
+            }
+        }
+        let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+        let season_id = state.current_season_id();
+        for (fid, name, pts, ap) in [
+            (1i64, "西国A", -100i64, 50i64),  // 開発費(100 AP)未満
+            (2i64, "東国B", 0i64, 500i64),
+            (3i64, "東国C", 0i64, 500i64),
+        ] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, points, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, ?, '2026')",
+            )
+            .bind(fid)
+            .bind(season_id)
+            .bind(name)
+            .bind(fid)
+            .bind(fid)
+            .bind(pts)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+                 VALUES (?, ?, 'h', ?, ?, 1, '2026')",
+            )
+            .bind(fid)
+            .bind(format!("u{}", fid))
+            .bind(ap)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at, joined_tick, joined_gen)
+                 VALUES (?, ?, 0, '2026', 0, 0)",
+            )
+            .bind(fid)
+            .bind(fid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+        {
+            let mut db = state.pool.acquire().await.unwrap();
+            crate::db::wars::declare(&mut db, season_id, 2, 3, "2026")
+                .await
+                .unwrap();
+        }
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Tactical,
+                seed: 5,
+                step_budget_ms: 1000,
+                ..Default::default()
+            },
+        );
+        let report = run_step(&state).await.expect("step should succeed");
+        let u1_ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(u1_ap, 50, "AP 不足の勢力 1 は開発を実行できない");
+        {
+            let board = state.board.read();
+            for y in 0..h {
+                for x in 0..10 {
+                    assert_eq!(board.development_at(x, y), 1, "勢力 1 の中核は開発されない");
+                }
+            }
+        }
+        assert!(
+            report.tactical_actions >= 1,
+            "西側の開発不能中核で候補枠を埋めず、東側の戦術が実行されるべき"
+        );
+        assert!(
+            report.tactics.core_defenses >= 1,
+            "東側の前線防衛が実行されるべき"
+        );
+    }
+
+    #[tokio::test]
+    async fn debug_bot_economy_cache_reuses_unchanged_and_recomputes_on_change() {
+        let state = setup_test_state().await;
+        let mut cache = StepEconomyCache::new();
+        assert_eq!(cache.computed_count, 0);
+
+        let wars = HashSet::new();
+        let prots: Vec<(u16, u16)> = Vec::new();
+        let first = cache.get_or_compute(&state, &wars, &prots).clone();
+        assert_eq!(cache.computed_count, 1);
+
+        // 同一入力なら再計算されない
+        let second = cache.get_or_compute(&state, &wars, &prots).clone();
+        assert_eq!(cache.computed_count, 1);
+        assert_eq!(first, second);
+
+        // 保護関係が変われば再計算される
+        let prots_changed = vec![(1u16, 2u16)];
+        let third = cache.get_or_compute(&state, &wars, &prots_changed).clone();
+        assert_eq!(cache.computed_count, 2);
+        assert_eq!(cache.last_protectorates, prots_changed);
+        assert!(third.get(&1).is_some());
+
+        // 戦争が変われば再計算される
+        let mut wars_changed = HashSet::new();
+        wars_changed.insert((1u16, 2u16));
+        let _fourth = cache.get_or_compute(&state, &wars_changed, &prots_changed);
+        assert_eq!(cache.computed_count, 3);
+        assert_eq!(cache.last_wars, wars_changed);
     }
 }

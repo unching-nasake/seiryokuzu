@@ -140,6 +140,36 @@ def derive_bot_seed_u64(seed: int) -> int:
     return int.from_bytes(digest, "big", signed=False)
 
 
+def format_event_stats(event_stats: dict[str, int]) -> str:
+    """実行終了時（新規起動・再開共通）のイベント集計行を整形する。"""
+    return (
+        f"イベント数: 戦術={event_stats.get('tactical_actions', 0)} / "
+        f"開発={event_stats.get('developments', 0)} / "
+        f"全員AP満杯={event_stats.get('ap_refills', 0)} / "
+        f"宣戦={event_stats.get('wars_declared', 0)} / "
+        f"分離独立={event_stats.get('secessions', 0)} / "
+        f"途中参戦={event_stats.get('ally_joins', 0)} / "
+        f"停戦={event_stats.get('ceasefires', 0)} / "
+        f"停戦拒否={event_stats.get('ceasefires_rejected', 0)} / "
+        f"新規同盟={event_stats.get('alliances_formed', 0)} / "
+        f"同盟参加={event_stats.get('alliances_joined', 0)} / "
+        f"同盟離反={event_stats.get('alliances_left', 0)} / "
+        f"盟主委譲={event_stats.get('alliances_transferred', 0)} / "
+        f"同盟除名={event_stats.get('alliances_kicked', 0)} / "
+        f"保護国={event_stats.get('protectorates_formed', 0)} / "
+        f"保護解除={event_stats.get('protectorates_released', 0)} / "
+        f"独立戦={event_stats.get('protectorate_revolts', 0)} / "
+        f"部分割譲={event_stats.get('cessions', 0)} / "
+        f"併合={event_stats.get('annexations', 0)} / "
+        f"要求受諾={event_stats.get('cession_requests_accepted', 0)} / "
+        f"要求却下={event_stats.get('cession_requests_rejected', 0)} / "
+        f"建国={event_stats.get('factions_founded', 0)} / "
+        f"無所属参加={event_stats.get('unaffiliated_joins', 0)} / "
+        f"移籍={event_stats.get('member_transfers', 0)} / "
+        f"副任命={event_stats.get('vice_promotions', 0)}"
+    )
+
+
 def configure_server_bot(
     client: HttpClient,
     admin_cookies: dict[str, str],
@@ -301,6 +331,8 @@ def advance_ticks(
     stats.setdefault("member_transfers_stranded", 0)
     stats.setdefault("vice_promotions", 0)
     stats.setdefault("tactical_actions", 0)
+    stats.setdefault("developments", 0)
+    stats.setdefault("ap_refills", 0)
     op_seq = 0
     run_nonce = secrets.token_hex(6)
     base_season_id = season_id
@@ -438,7 +470,10 @@ def advance_ticks(
                 latest_adjacent_pairs = list(rep.get("adjacent_pairs") or [])
                 latest_unclaimed_land_hints = list(rep.get("unclaimed_land_hints") or [])
                 strat = rep.get("strategy") or {}
+                tactics = rep.get("tactics") or {}
                 tact = int(rep.get("tactical_actions", 0))
+                dev_cnt = int(tactics.get("developments", 0))
+                ap_refill_cnt = int(strat.get("ap_refills_triggered", 0))
                 w_dec = int(strat.get("wars_declared", 0))
                 a_join = int(strat.get("ally_joins", 0))
                 cf_cnt = int(strat.get("ceasefires_scheduled", 0)) + int(
@@ -454,6 +489,8 @@ def advance_ticks(
                 pr_rel_cnt = int(strat.get("protectorates_released", 0))
                 pr_rev_cnt = int(strat.get("protectorate_revolts", 0))
                 stats["tactical_actions"] += tact
+                stats["developments"] += dev_cnt
+                stats["ap_refills"] += ap_refill_cnt
                 stats["wars_declared"] += w_dec
                 stats["ally_joins"] += a_join
                 stats["ceasefires"] += cf_cnt
@@ -468,6 +505,8 @@ def advance_ticks(
                 stats["protectorate_revolts"] += pr_rev_cnt
                 if verbose and (
                     tact > 0
+                    or dev_cnt > 0
+                    or ap_refill_cnt > 0
                     or w_dec > 0
                     or a_join > 0
                     or cf_cnt > 0
@@ -482,7 +521,7 @@ def advance_ticks(
                     or pr_rev_cnt > 0
                 ):
                     print(
-                        f"  [Bot] tick={cur_tick}: 戦術={tact}, 宣戦={w_dec}, "
+                        f"  [Bot] tick={cur_tick}: 戦術={tact}, 開発={dev_cnt}, 全員AP満杯={ap_refill_cnt}, 宣戦={w_dec}, "
                         f"参戦={a_join}, 停戦={cf_cnt}, 停戦拒否={cf_rej_cnt}, 同盟結成={al_cnt}, "
                         f"同盟参加={al_join_cnt}, 同盟離反={al_leave_cnt}, "
                         f"盟主委譲={al_trans_cnt}, 同盟除名={al_kick_cnt}, "
@@ -688,6 +727,10 @@ def advance_ticks(
             extras: list[str] = []
             if bot_enabled:
                 extras.append(f"戦術={stats['tactical_actions']}")
+                if stats["developments"] > 0:
+                    extras.append(f"開発={stats['developments']}")
+                if stats["ap_refills"] > 0:
+                    extras.append(f"全員AP満杯={stats['ap_refills']}")
                 extras.append(f"宣戦={stats['wars_declared']}")
             if secession_prob > 0.0:
                 extras.append(f"分離独立={stats['secessions']}")
@@ -922,30 +965,7 @@ def run_simulation(
                 print(f"管理者ID:   {args.admin_id}")
                 print(f"シード値:   {used_seed}")
                 print(f"現在 tick:  {cur_tick}/{max_ticks}")
-                print(
-                    f"イベント数: 戦術={event_stats.get('tactical_actions', 0)} / "
-                    f"宣戦={event_stats.get('wars_declared', 0)} / "
-                    f"分離独立={event_stats.get('secessions', 0)} / "
-                    f"途中参戦={event_stats.get('ally_joins', 0)} / "
-                    f"停戦={event_stats.get('ceasefires', 0)} / "
-                    f"停戦拒否={event_stats.get('ceasefires_rejected', 0)} / "
-                    f"新規同盟={event_stats.get('alliances_formed', 0)} / "
-                    f"同盟参加={event_stats.get('alliances_joined', 0)} / "
-                    f"同盟離反={event_stats.get('alliances_left', 0)} / "
-                    f"盟主委譲={event_stats.get('alliances_transferred', 0)} / "
-                    f"同盟除名={event_stats.get('alliances_kicked', 0)} / "
-                    f"保護国={event_stats.get('protectorates_formed', 0)} / "
-                    f"保護解除={event_stats.get('protectorates_released', 0)} / "
-                    f"独立戦={event_stats.get('protectorate_revolts', 0)} / "
-                    f"部分割譲={event_stats.get('cessions', 0)} / "
-                    f"併合={event_stats.get('annexations', 0)} / "
-                    f"要求受諾={event_stats.get('cession_requests_accepted', 0)} / "
-                    f"要求却下={event_stats.get('cession_requests_rejected', 0)} / "
-                    f"建国={event_stats.get('factions_founded', 0)} / "
-                    f"無所属参加={event_stats.get('unaffiliated_joins', 0)} / "
-                    f"移籍={event_stats.get('member_transfers', 0)} / "
-                    f"副任命={event_stats.get('vice_promotions', 0)}"
-                )
+                print(format_event_stats(event_stats))
             else:
                 print(f"[1/6] 元 DB からマップ・ルール設定を読み取ります (RO): {source_db}")
                 cfg = load_source_db_config(source_db)
@@ -1188,30 +1208,7 @@ def run_simulation(
                     f"ユーザー数: {summary['total_users']} 人 / 勢力数: {summary['faction_count']} / "
                     f"同盟数: {len(summary['alliances'])} / 戦争数: {len(summary['wars'])}"
                 )
-                print(
-                    f"イベント数: 戦術={event_stats.get('tactical_actions', 0)} / "
-                    f"宣戦={event_stats.get('wars_declared', 0)} / "
-                    f"分離独立={event_stats.get('secessions', 0)} / "
-                    f"途中参戦={event_stats.get('ally_joins', 0)} / "
-                    f"停戦={event_stats.get('ceasefires', 0)} / "
-                    f"停戦拒否={event_stats.get('ceasefires_rejected', 0)} / "
-                    f"新規同盟={event_stats.get('alliances_formed', 0)} / "
-                    f"同盟参加={event_stats.get('alliances_joined', 0)} / "
-                    f"同盟離反={event_stats.get('alliances_left', 0)} / "
-                    f"盟主委譲={event_stats.get('alliances_transferred', 0)} / "
-                    f"同盟除名={event_stats.get('alliances_kicked', 0)} / "
-                    f"保護国={event_stats.get('protectorates_formed', 0)} / "
-                    f"保護解除={event_stats.get('protectorates_released', 0)} / "
-                    f"独立戦={event_stats.get('protectorate_revolts', 0)} / "
-                    f"部分割譲={event_stats.get('cessions', 0)} / "
-                    f"併合={event_stats.get('annexations', 0)} / "
-                    f"要求受諾={event_stats.get('cession_requests_accepted', 0)} / "
-                    f"要求却下={event_stats.get('cession_requests_rejected', 0)} / "
-                    f"建国={event_stats.get('factions_founded', 0)} / "
-                    f"無所属参加={event_stats.get('unaffiliated_joins', 0)} / "
-                    f"移籍={event_stats.get('member_transfers', 0)} / "
-                    f"副任命={event_stats.get('vice_promotions', 0)}"
-                )
+                print(format_event_stats(event_stats))
 
             if args.no_serve:
                 active_server.require_clean_stop()
