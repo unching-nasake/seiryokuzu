@@ -209,6 +209,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="--bot-mode full 限定: --diplomacy-interval ごとに状況に応じた同盟離反・脱退を試行する確率 (0.0..=1.0、未指定時はプリセット値 / full 以外は 0.0)",
     )
     parser.add_argument(
+        "--alliance-manage-prob",
+        type=float,
+        default=None,
+        help="--bot-mode full 限定: --diplomacy-interval ごとに同盟の盟主委譲・メンバー除名を試行する確率 (0.0..=1.0、未指定時はプリセット値 / full 以外は 0.0)",
+    )
+    parser.add_argument(
         "--protectorate-prob",
         type=float,
         default=None,

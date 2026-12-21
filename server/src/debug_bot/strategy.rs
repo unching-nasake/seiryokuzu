@@ -172,6 +172,8 @@ pub struct StrategyStepReport {
     pub alliances_formed: usize,
     pub alliances_joined: usize,
     pub alliances_left: usize,
+    pub alliances_transferred: usize,
+    pub alliances_kicked: usize,
     pub protectorates_formed: usize,
     pub protectorates_released: usize,
     pub protectorate_revolts: usize,
@@ -1180,6 +1182,174 @@ pub(crate) async fn run_dynamic_diplomacy_step(
                 alliance_of.remove(&fid);
                 left_this_step.insert(fid);
                 report.alliances_left += 1;
+            }
+        }
+    }
+
+    // 4.5. 同盟の盟主委譲・メンバー除名（状況判断ベース）
+    if config.alliance_manage_prob > 0.0
+        && !alliance_members_map.is_empty()
+        && rng.next_f64() < config.alliance_manage_prob
+    {
+        // (a) 盟主が最大メンバーの 40% 未満の領土なら最大メンバーへ委譲
+        let mut transfer_candidates: Vec<(i64, i64, i64)> = Vec::new();
+        for (&aid, members) in &alliance_members_map {
+            if members.len() < 2 {
+                continue;
+            }
+            let cur_leader = members[0];
+            let Some(&strongest) = members
+                .iter()
+                .max_by_key(|&&m| (territory_of(m), std::cmp::Reverse(m)))
+            else {
+                continue;
+            };
+            if strongest != cur_leader && territory_of(cur_leader) * 100 < territory_of(strongest) * 40
+            {
+                transfer_candidates.push((aid, cur_leader, strongest));
+            }
+        }
+
+        let mut transferred = false;
+        if !transfer_candidates.is_empty() {
+            let (aid, cur_leader, strongest) =
+                transfer_candidates[rng.gen_range(transfer_candidates.len())];
+            let changed = sqlx::query(
+                "UPDATE alliance_members SET designated = 1 WHERE alliance_id = ? AND faction_id = ?",
+            )
+            .bind(aid)
+            .bind(strongest)
+            .execute(&mut *tx)
+            .await?;
+            if changed.rows_affected() > 0 {
+                sqlx::query(
+                    "UPDATE alliance_members SET designated = 0 WHERE alliance_id = ? AND faction_id != ?",
+                )
+                .bind(aid)
+                .bind(strongest)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "DELETE FROM war_offers WHERE (sender = ?1 OR recipient = ?1) AND war_id IN
+                     (SELECT war_id FROM war_roster WHERE alliance_id = ?2)",
+                )
+                .bind(cur_leader)
+                .bind(aid)
+                .execute(&mut *tx)
+                .await?;
+
+                let aname = alliance_names.get(&aid).cloned().unwrap_or_default();
+                let leader_name = faction_names.get(&cur_leader).cloned().unwrap_or_default();
+                let next_name = faction_names.get(&strongest).cloned().unwrap_or_default();
+                sqlx::query(
+                    "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                     VALUES (?, 0, 0, 'システム', ?, ?, 'diplomacy', ?, 0, ?)",
+                )
+                .bind(season_id)
+                .bind(cur_leader)
+                .bind(strongest)
+                .bind(format!("{} が同盟「{}」の盟主を {} へ委譲した", leader_name, aname, next_name))
+                .bind(&now)
+                .execute(&mut *tx)
+                .await?;
+
+                if let Some(members) = alliance_members_map.get_mut(&aid) {
+                    members.retain(|&m| m != strongest);
+                    members.insert(0, strongest);
+                }
+                report.alliances_transferred += 1;
+                transferred = true;
+            }
+        }
+
+        // (b) 委譲がなければ、防衛型以外の盟主が孤立または疲弊した弱小メンバーを除名（クールダウンなし）
+        if !transferred {
+            let mut kick_candidates: Vec<(i64, i64, i64)> = Vec::new();
+            for (&aid, members) in &alliance_members_map {
+                if members.len() < 3 {
+                    continue;
+                }
+                let cur_leader = members[0];
+                let leader_p = personalities
+                    .get(&cur_leader)
+                    .copied()
+                    .unwrap_or(BotPersonality::Expansionist);
+                if leader_p == BotPersonality::Defensive {
+                    continue;
+                }
+                let total_terr: usize = members.iter().map(|&m| territory_of(m)).sum();
+                let avg_ally_terr = (total_terr as f64) / (members.len() as f64);
+                for &m in &members[1..] {
+                    if !faction_names.contains_key(&m) {
+                        continue;
+                    }
+                    let has_adj_ally = members.iter().any(|&o| o != m && is_adjacent(m, o));
+                    let has_shared_enemy = enemies_by_fid.get(&m).is_some_and(|es| {
+                        members.iter().any(|&o| {
+                            o != m
+                                && enemies_by_fid
+                                    .get(&o)
+                                    .is_some_and(|oes| !oes.is_disjoint(es))
+                        })
+                    });
+                    let isolated = !has_adj_ally && !has_shared_enemy;
+                    let weak_and_threatened =
+                        (territory_of(m) as f64) < avg_ally_terr * 0.25
+                            && is_core_threatened(m, &active_wars);
+                    if isolated || weak_and_threatened {
+                        kick_candidates.push((aid, cur_leader, m));
+                    }
+                }
+            }
+
+            if !kick_candidates.is_empty() {
+                let (aid, _cur_leader, target) =
+                    kick_candidates[rng.gen_range(kick_candidates.len())];
+                let del = sqlx::query(
+                    "DELETE FROM alliance_members WHERE alliance_id = ? AND faction_id = ?",
+                )
+                .bind(aid)
+                .bind(target)
+                .execute(&mut *tx)
+                .await?;
+                if del.rows_affected() > 0 {
+                    let aname = alliance_names.get(&aid).cloned().unwrap_or_default();
+                    let target_name = faction_names.get(&target).cloned().unwrap_or_default();
+                    let kick_payload = serde_json::json!({
+                        "alliance_id": aid,
+                        "name": aname,
+                        "faction_id": target,
+                        "reason": "kick",
+                    });
+                    crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                        &mut *tx,
+                        season_id,
+                        ev_tick,
+                        "alliance_left",
+                        Some(target),
+                        None,
+                        &kick_payload,
+                        &now,
+                    )
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                         VALUES (?, 0, 0, 'システム', ?, 0, 'diplomacy', ?, 0, ?)",
+                    )
+                    .bind(season_id)
+                    .bind(target)
+                    .bind(format!("{} が同盟「{}」から除名された", target_name, aname))
+                    .bind(&now)
+                    .execute(&mut *tx)
+                    .await?;
+
+                    alliance_of.remove(&target);
+                    if let Some(members) = alliance_members_map.get_mut(&aid) {
+                        members.retain(|&m| m != target);
+                    }
+                    left_this_step.insert(target);
+                    report.alliances_kicked += 1;
+                }
             }
         }
     }

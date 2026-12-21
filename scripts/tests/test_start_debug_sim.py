@@ -1407,6 +1407,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "alliances_formed": 1,
                 "alliances_joined": 0,
                 "alliances_left": 0,
+                "alliances_transferred": 0,
+                "alliances_kicked": 0,
                 "protectorates_formed": 0,
                 "protectorates_released": 0,
                 "protectorate_revolts": 0,
@@ -1463,6 +1465,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                                 "alliances_formed": 1,
                                 "alliances_joined": 2,
                                 "alliances_left": 1,
+                                "alliances_transferred": 1,
+                                "alliances_kicked": 1,
                                 "protectorates_formed": 1,
                                 "protectorates_released": 0,
                                 "protectorate_revolts": 1,
@@ -1495,6 +1499,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         self.assertEqual(stats["alliances_formed"], 2)
         self.assertEqual(stats["alliances_joined"], 4)
         self.assertEqual(stats["alliances_left"], 2)
+        self.assertEqual(stats["alliances_transferred"], 2)
+        self.assertEqual(stats["alliances_kicked"], 2)
         self.assertEqual(stats["protectorates_formed"], 2)
         self.assertEqual(stats["protectorates_released"], 0)
         self.assertEqual(stats["protectorate_revolts"], 2)
@@ -1557,6 +1563,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "alliance_prob": 0.10,
                 "alliance_join_prob": 0.12,
                 "alliance_leave_prob": 0.10,
+                "alliance_manage_prob": 0.08,
                 "protectorate_prob": 0.10,
                 "protectorate_release_prob": 0.08,
                 "cession_prob": 0.06,
@@ -1573,6 +1580,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "--secession-prob", "0.5",
                 "--alliance-join-prob", "0.0",
                 "--alliance-leave-prob", "0.25",
+                "--alliance-manage-prob", "0.12",
                 "--protectorate-prob", "0.0",
                 "--protectorate-release-prob", "0.15",
                 "--cession-prob", "0.0",
@@ -1588,6 +1596,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "alliance_prob": 0.10,
                 "alliance_join_prob": 0.0,
                 "alliance_leave_prob": 0.25,
+                "alliance_manage_prob": 0.12,
                 "protectorate_prob": 0.0,
                 "protectorate_release_prob": 0.15,
                 "cession_prob": 0.0,
@@ -1613,6 +1622,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         self.assertEqual(len(sent_payloads), 1)
         self.assertEqual(sent_payloads[0]["alliance_join_prob"], 0.0)
         self.assertEqual(sent_payloads[0]["alliance_leave_prob"], 0.25)
+        self.assertEqual(sent_payloads[0]["alliance_manage_prob"], 0.12)
         self.assertEqual(sent_payloads[0]["protectorate_prob"], 0.0)
         self.assertEqual(sent_payloads[0]["protectorate_release_prob"], 0.15)
 
@@ -1879,6 +1889,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
             for opt in (
                 "--alliance-join-prob",
                 "--alliance-leave-prob",
+                "--alliance-manage-prob",
                 "--protectorate-prob",
                 "--protectorate-release-prob",
             ):
@@ -1895,6 +1906,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                     "0.0",
                     "--alliance-leave-prob",
                     "0.0",
+                    "--alliance-manage-prob",
+                    "0.0",
                     "--protectorate-prob",
                     "0.0",
                     "--protectorate-release-prob",
@@ -1903,6 +1916,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
             )
             self.assertEqual(sim.resolve_effective_probs(zero_args)["alliance_join_prob"], 0.0)
             self.assertEqual(sim.resolve_effective_probs(zero_args)["alliance_leave_prob"], 0.0)
+            self.assertEqual(sim.resolve_effective_probs(zero_args)["alliance_manage_prob"], 0.0)
             self.assertEqual(sim.resolve_effective_probs(zero_args)["protectorate_prob"], 0.0)
             self.assertEqual(sim.resolve_effective_probs(zero_args)["protectorate_release_prob"], 0.0)
 
@@ -1926,6 +1940,8 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "--alliance-join-prob",
                 "0.0",
                 "--alliance-leave-prob",
+                "0.0",
+                "--alliance-manage-prob",
                 "0.0",
                 "--protectorate-prob",
                 "0.0",

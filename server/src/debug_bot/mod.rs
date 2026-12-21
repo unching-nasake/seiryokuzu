@@ -268,7 +268,9 @@ pub async fn run_step_checked(
     // 外交変更があった場合は公開外交キャッシュを失効させ、既存イベントで再取得を促す
     let alliance_changed = strategy_report.alliances_formed > 0
         || strategy_report.alliances_joined > 0
-        || strategy_report.alliances_left > 0;
+        || strategy_report.alliances_left > 0
+        || strategy_report.alliances_transferred > 0
+        || strategy_report.alliances_kicked > 0;
     let protectorate_changed = strategy_report.protectorates_formed > 0
         || strategy_report.protectorates_released > 0
         || strategy_report.protectorate_revolts > 0;
@@ -2059,5 +2061,145 @@ mod tests {
         )
         .fetch_one(&state.pool).await.unwrap();
         assert_eq!(target_fid, 3);
+    }
+
+    #[tokio::test]
+    async fn debug_bot_alliance_transfer_and_kick_respects_situation_and_rules() {
+        let pool = db::init_memory_db().await.unwrap();
+        let mut cfg = Config::from_env();
+        cfg.dev_mode = true;
+        cfg.static_dir = PathBuf::new();
+
+        // 100x100 盤面:
+        // 勢力1 (弱小盟主: 100マス), 勢力2 (最大メンバー: 1000マス), 勢力3 (孤立小国: 100マス)
+        let w = 100usize;
+        let h = 100usize;
+        let mut board = Board::from_terrain(w, h, &vec![1u8; w * h]);
+        for y in 0..10 {
+            for x in 0..10 {
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = 1;
+                c.color_id = 1;
+            }
+        }
+        board.cells[0].set_core(true);
+        for y in 0..50 {
+            for x in 10..30 {
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = 2;
+                c.color_id = 2;
+            }
+        }
+        board.cells[25 * w + 20].set_core(true);
+        for y in 80..90 {
+            for x in 80..90 {
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = 3;
+                c.color_id = 3;
+            }
+        }
+        board.cells[85 * w + 85].set_core(true);
+        // 勢力4 (同盟外の敵。war_offers の掃除確認用)
+        for y in 0..10 {
+            for x in 30..40 {
+                let c = &mut board.cells[y * w + x];
+                c.faction_id = 4;
+                c.color_id = 4;
+            }
+        }
+        board.cells[5 * w + 35].set_core(true);
+
+        let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+        let season_id = state.current_season_id();
+        for (fid, name) in [(1i64, "盟主A"), (2i64, "強国B"), (3i64, "孤立C"), (4i64, "敵D")] {
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+                 VALUES (?, ?, ?, ?, ?, 0, '2026')",
+            )
+            .bind(fid).bind(season_id).bind(name).bind(fid).bind(fid)
+            .execute(&state.pool).await.unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO alliances(id, season_id, name, color_id) VALUES (1, ?, '北方同盟', 100)",
+        )
+        .bind(season_id).execute(&state.pool).await.unwrap();
+        for (fid, des) in [(1i64, 1i64), (2, 0), (3, 0)] {
+            sqlx::query(
+                "INSERT INTO alliance_members(season_id, alliance_id, faction_id, designated)
+                 VALUES (?, 1, ?, ?)",
+            )
+            .bind(season_id).bind(fid).bind(des)
+            .execute(&state.pool).await.unwrap();
+        }
+        // 戦争を作成し、旧盟主1の war_offer を仕込む
+        let mut db = state.pool.acquire().await.unwrap();
+        let war_id = crate::db::wars::declare(&mut db, season_id, 2, 4, "2026")
+            .await
+            .unwrap();
+        drop(db);
+        sqlx::query(
+            "INSERT INTO war_offers(war_id, sender, recipient, expires_tick, effective_tick)
+             VALUES (?, 1, 4, 100, 120)",
+        )
+        .bind(war_id).execute(&state.pool).await.unwrap();
+
+        update_config(
+            &state,
+            DebugBotConfig {
+                mode: DebugBotMode::Full,
+                seed: 801,
+                war_declare_prob: 0.0,
+                ally_join_prob: 0.0,
+                ceasefire_prob: 0.0,
+                alliance_prob: 0.0,
+                alliance_join_prob: 0.0,
+                alliance_leave_prob: 0.0,
+                alliance_manage_prob: 1.0,
+                protectorate_prob: 0.0,
+                protectorate_release_prob: 0.0,
+                diplomacy_interval_steps: 1,
+                max_tactical_actions_per_step: 0,
+                ..Default::default()
+            },
+        );
+        {
+            let mut rt = state.debug_bot.lock();
+            rt.personalities.insert(1, profile::BotPersonality::Expansionist);
+            rt.personalities.insert(2, profile::BotPersonality::Aggressive);
+            rt.personalities.insert(3, profile::BotPersonality::Expansionist);
+        }
+
+        // 1回目: 盟主1 (100) < 強国2 (1000) の 40% → 盟主委譲が発生し、war_offers が掃除される
+        let rep1 = run_step(&state).await.expect("transfer step should succeed");
+        assert_eq!(rep1.strategy.alliances_transferred, 1);
+        assert_eq!(rep1.strategy.alliances_kicked, 0);
+        let new_leader: i64 = sqlx::query_scalar(
+            "SELECT faction_id FROM alliance_members WHERE alliance_id = 1 ORDER BY designated DESC, id ASC LIMIT 1",
+        )
+        .fetch_one(&state.pool).await.unwrap();
+        assert_eq!(new_leader, 2);
+        let offer_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM war_offers WHERE war_id = ?")
+            .bind(war_id).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(offer_cnt, 0);
+
+        // 2回目: 委譲はもう不要、新盟主2 (Aggressive) が孤立した勢力3を除名し、クールダウンは付与しない
+        let rep2 = run_step(&state).await.expect("kick step should succeed");
+        assert_eq!(rep2.strategy.alliances_transferred, 0);
+        assert_eq!(rep2.strategy.alliances_kicked, 1);
+        let rem_members: Vec<i64> = sqlx::query_scalar(
+            "SELECT faction_id FROM alliance_members WHERE alliance_id = 1 ORDER BY faction_id",
+        )
+        .fetch_all(&state.pool).await.unwrap();
+        assert_eq!(rem_members, vec![1, 2]);
+        let cd_cnt: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM alliance_cooldowns WHERE season_id = ? AND faction_id = 3",
+        )
+        .bind(season_id).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(cd_cnt, 0, "除名された勢力には再加盟クールダウンを付与してはならない");
+        let payload_json: String = sqlx::query_scalar(
+            "SELECT payload_json FROM timelapse_events WHERE season_id = ? AND kind = 'alliance_left' AND faction_a = 3",
+        )
+        .bind(season_id).fetch_one(&state.pool).await.unwrap();
+        assert!(payload_json.contains("\"reason\":\"kick\""), "payload={payload_json}");
     }
 }
