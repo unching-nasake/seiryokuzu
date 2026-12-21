@@ -966,6 +966,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     stateRef,
     user,
     diplomacy,
+    boardSyncSeq: boardSummarySeq + cessionActionSeq,
     factionMapRef,
     seasonPhase: season.phase,
     ceasefireProposalTicks: season.game_rules?.ceasefire_proposal_ticks ?? 20,

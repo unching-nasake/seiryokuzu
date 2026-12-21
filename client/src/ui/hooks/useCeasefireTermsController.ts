@@ -49,6 +49,7 @@ export interface UseCeasefireTermsControllerParams {
   }>;
   user: UserProfile | null;
   diplomacy: DiplomacyState;
+  boardSyncSeq?: number;
   factionMapRef: RefBox<Map<number, FactionSummary>>;
   seasonPhase: SeasonPhase;
   ceasefireProposalTicks: number;
@@ -87,6 +88,7 @@ export function useCeasefireTermsController({
   stateRef,
   user,
   diplomacy,
+  boardSyncSeq = 0,
   factionMapRef,
   seasonPhase,
   ceasefireProposalTicks,
@@ -128,9 +130,11 @@ export function useCeasefireTermsController({
 
   const fetchGenRef = useRef<number>(0);
   const draftOwnerRef = useRef<Pick<UserProfile, 'id' | 'faction_id' | 'logout_id'> | null>(null);
+  const previewRefreshKeyRef = useRef<string | null>(null);
 
   const closeCeasefirePreview = useCallback(() => {
     fetchGenRef.current += 1;
+    previewRefreshKeyRef.current = null;
     if (ceasefirePreviewRef.current !== null) {
       ceasefirePreviewRef.current = null;
       setCeasefirePreview(null);
@@ -155,6 +159,7 @@ export function useCeasefireTermsController({
 
   const resetCeasefireTermsState = useCallback(() => {
     fetchGenRef.current += 1;
+    previewRefreshKeyRef.current = null;
     draftOwnerRef.current = null;
     pickingCessionForDraftRef.current = false;
     setPickingCessionForDraft(false);
@@ -195,7 +200,7 @@ export function useCeasefireTermsController({
     }
   }, [ceasefireModalDraft, ceasefirePreview, requestOverlayRedraw, seasonPhase, user]);
 
-  // 外交一覧から消えた提案・予定のプレビューを自動で閉じる
+  // 外交一覧から消えた提案・予定のプレビューを自動で閉じる（条件不成立で交戦継続中でも閉じる）
   useEffect(() => {
     const preview = ceasefirePreviewRef.current;
     if (!preview) return;
@@ -205,12 +210,7 @@ export function useCeasefireTermsController({
           (s.sender === preview.from_faction_id && s.recipient === preview.to_faction_id) ||
           (s.sender === preview.to_faction_id && s.recipient === preview.from_faction_id)
       );
-      const stillAtWar = diplomacy.wars.some(
-        (w) =>
-          (w.faction_a === preview.from_faction_id && w.faction_b === preview.to_faction_id) ||
-          (w.faction_a === preview.to_faction_id && w.faction_b === preview.from_faction_id)
-      );
-      if (!stillExists && !stillAtWar) {
+      if (!stillExists) {
         closeCeasefirePreview();
       }
     } else if (preview.id != null) {
@@ -220,6 +220,72 @@ export function useCeasefireTermsController({
       }
     }
   }, [closeCeasefirePreview, diplomacy.ceasefire_proposals, diplomacy.ceasefire_schedules, diplomacy.wars]);
+
+  // 表示中の詳細を盤面や外交状態に合わせて再取得し、古い応答で上書きしない
+  const previewRefreshKey = ceasefirePreview
+    ? `${boardSyncSeq}:${diplomacy.wars.length}:${(diplomacy.protectorates ?? []).length}:${(diplomacy.alliances ?? []).length}:${diplomacy.ceasefire_proposals.length}:${(diplomacy.ceasefire_schedules ?? []).length}:${diplomacy.clock_ticks ?? 0}`
+    : null;
+  useEffect(() => {
+    const preview = ceasefirePreviewRef.current;
+    if (!preview || !previewRefreshKey) {
+      previewRefreshKeyRef.current = null;
+      return;
+    }
+    if (previewRefreshKeyRef.current === null) {
+      previewRefreshKeyRef.current = previewRefreshKey;
+      return;
+    }
+    if (previewRefreshKeyRef.current === previewRefreshKey) {
+      return;
+    }
+    previewRefreshKeyRef.current = previewRefreshKey;
+    const curUser = stateRef.current.user;
+    if (!curUser || curUser.faction_id <= 0 || timelapseModeRef.current) return;
+    const owner = {
+      id: curUser.id,
+      faction_id: curUser.faction_id,
+      logout_id: curUser.logout_id,
+    };
+    const partnerFid =
+      preview.from_faction_id === curUser.faction_id
+        ? preview.to_faction_id
+        : preview.from_faction_id;
+    const gen = ++fetchGenRef.current;
+    const fetcher = preview.is_scheduled
+      ? () => api.getScheduledCeasefire(partnerFid)
+      : preview.id != null
+        ? () => api.getCeasefireProposal(preview.id!)
+        : null;
+    if (!fetcher) return;
+    void fetcher()
+      .then((detail) => {
+        if (
+          unmountedRef.current ||
+          timelapseModeRef.current ||
+          gen !== fetchGenRef.current ||
+          !sameViewer(owner, stateRef.current.user) ||
+          ceasefirePreviewRef.current === null
+        ) {
+          return;
+        }
+        ceasefirePreviewRef.current = detail;
+        setCeasefirePreview(detail);
+        requestOverlayRedraw();
+      })
+      .catch((err) => {
+        if (unmountedRef.current || gen !== fetchGenRef.current) return;
+        if (err instanceof ApiError && err.status === 404) {
+          closeCeasefirePreview();
+        }
+      });
+  }, [
+    closeCeasefirePreview,
+    previewRefreshKey,
+    requestOverlayRedraw,
+    stateRef,
+    timelapseModeRef,
+    unmountedRef,
+  ]);
 
   const openProposeModal = useCallback(
     (targetFactionId: number, returnModal: GameModalKind = 'faction') => {
