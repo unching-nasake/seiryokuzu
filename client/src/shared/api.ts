@@ -722,7 +722,7 @@ export const api = {
     factionId: number,
     apAmount: number,
     actor: ConfirmedActor,
-    opts?: { idempotencyKey?: string }
+    opts?: { idempotencyKey?: string; maxTotalCost?: number }
   ) =>
     request<{
       ok: boolean;
@@ -737,7 +737,10 @@ export const api = {
         ...confirmedHeaders(actor),
         ...(opts?.idempotencyKey ? { 'x-idempotency-key': opts.idempotencyKey } : {}),
       },
-      body: JSON.stringify({ ap_amount: apAmount }),
+      body: JSON.stringify({
+        ap_amount: apAmount,
+        ...(opts?.maxTotalCost !== undefined ? { max_total_cost: opts.maxTotalCost } : {}),
+      }),
     }),
   sendFactionPoints: (
     targetFactionId: number,

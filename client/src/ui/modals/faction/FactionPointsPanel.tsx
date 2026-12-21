@@ -126,9 +126,9 @@ export function FactionPointsPanel({
   const incomingProposals = proposals.filter((p) => p.from_faction_id === myFactionId);
   const outgoingProposals = proposals.filter((p) => p.to_faction_id === myFactionId);
 
-  const runAction = async (
-    fn: () => Promise<unknown>,
-    successMsg: string,
+  const runAction = async <T,>(
+    fn: () => Promise<T>,
+    successMsg: string | ((result: T) => string),
     opts?: {
       onSuccess?: () => void;
       onKnownError?: () => void;
@@ -139,9 +139,9 @@ export function FactionPointsPanel({
     busyRef.current = true;
     setBusy(true);
     try {
-      await fn();
+      const result = await fn();
       opts?.onSuccess?.();
-      onToast(successMsg, 'success');
+      onToast(typeof successMsg === 'function' ? successMsg(result) : successMsg, 'success');
       if (mountedRef.current) {
         await onReloadDetail(myFactionId, true).catch(() => {});
       }
@@ -177,9 +177,15 @@ export function FactionPointsPanel({
       pendingGrantOpRef.current = { sig, opId: nextOpId() };
     }
     const opId = pendingGrantOpRef.current.opId;
+    const confirmedMaxCost = grantTotalCost;
     void runAction(
-      () => api.grantFactionAp(myFactionId, parsedApAmount, actor, { idempotencyKey: opId }),
-      `全メンバーへ +${parsedApAmount} AP を配布しました（消費: ${grantTotalCost.toLocaleString()}${pointUnit}）`,
+      () =>
+        api.grantFactionAp(myFactionId, parsedApAmount, actor, {
+          idempotencyKey: opId,
+          maxTotalCost: confirmedMaxCost,
+        }),
+      (res) =>
+        `全メンバー（${res.member_count}人）へ +${res.ap_amount} AP を配布しました（消費: ${res.spent_points.toLocaleString()}${pointUnit}）`,
       {
         onSuccess: () => {
           pendingGrantOpRef.current = null;

@@ -105,7 +105,7 @@ async fn grant_faction_ap_validates_role_bounds_cooldown_and_clamps_ap() {
             State(Arc::clone(&state)),
             logout_headers("tok_ma"),
             Path(1),
-            Json(GrantFactionApPayload { ap_amount: 10 }),
+            Json(GrantFactionApPayload { ap_amount: 10, max_total_cost: None }),
         )
         .await,
     )
@@ -120,7 +120,7 @@ async fn grant_faction_ap_validates_role_bounds_cooldown_and_clamps_ap() {
                 State(Arc::clone(&state)),
                 logout_headers("tok_la"),
                 Path(1),
-                Json(GrantFactionApPayload { ap_amount: bad }),
+                Json(GrantFactionApPayload { ap_amount: bad, max_total_cost: None }),
             )
             .await,
         )
@@ -139,7 +139,7 @@ async fn grant_faction_ap_validates_role_bounds_cooldown_and_clamps_ap() {
             State(Arc::clone(&state)),
             logout_headers("tok_la"),
             Path(1),
-            Json(GrantFactionApPayload { ap_amount: 10 }),
+            Json(GrantFactionApPayload { ap_amount: 10, max_total_cost: None }),
         )
         .await,
     )
@@ -161,7 +161,7 @@ async fn grant_faction_ap_validates_role_bounds_cooldown_and_clamps_ap() {
             State(Arc::clone(&state)),
             logout_headers("tok_la"),
             Path(1),
-            Json(GrantFactionApPayload { ap_amount: 10 }),
+            Json(GrantFactionApPayload { ap_amount: 10, max_total_cost: None }),
         )
         .await,
     )
@@ -226,7 +226,7 @@ async fn grant_faction_ap_validates_role_bounds_cooldown_and_clamps_ap() {
             State(Arc::clone(&state)),
             logout_headers("tok_la"),
             Path(1),
-            Json(GrantFactionApPayload { ap_amount: 1 }),
+            Json(GrantFactionApPayload { ap_amount: 1, max_total_cost: None }),
         )
         .await,
     )
@@ -661,7 +661,7 @@ async fn send_and_grant_ap_are_idempotent_per_operation_id() {
             State(Arc::clone(&state)),
             h_grant.clone(),
             Path(1),
-            Json(GrantFactionApPayload { ap_amount: 5 }),
+            Json(GrantFactionApPayload { ap_amount: 5, max_total_cost: None }),
         )
         .await,
     )
@@ -677,7 +677,7 @@ async fn send_and_grant_ap_are_idempotent_per_operation_id() {
             State(Arc::clone(&state)),
             h_grant.clone(),
             Path(1),
-            Json(GrantFactionApPayload { ap_amount: 5 }),
+            Json(GrantFactionApPayload { ap_amount: 5, max_total_cost: None }),
         )
         .await,
     )
@@ -697,7 +697,7 @@ async fn send_and_grant_ap_are_idempotent_per_operation_id() {
             State(Arc::clone(&state)),
             h_grant,
             Path(1),
-            Json(GrantFactionApPayload { ap_amount: 6 }),
+            Json(GrantFactionApPayload { ap_amount: 6, max_total_cost: None }),
         )
         .await,
     )
@@ -771,4 +771,99 @@ async fn send_and_grant_ap_are_idempotent_per_operation_id() {
     .await;
     assert_eq!(ss3, StatusCode::OK);
     assert_eq!(sb3["remaining_points"], 340);
+}
+
+#[tokio::test]
+async fn grant_faction_ap_rejects_when_cost_exceeds_confirmed_max_total_cost() {
+    let (state, _, _, _, _) = setup_points_api_state().await;
+    let addr: SocketAddr = "127.0.0.6:12349".parse().unwrap();
+
+    // 初期状態: 2人 * 5AP * 単価10 = 100
+    let mut rules = state.current_game_rules();
+    rules.point_ap_grant_cooldown_ticks = 5;
+    rules.point_ap_grant_cost_per_member_ap = 10;
+    rules.point_ap_grant_max_ap = 20;
+    *state.game_rules.write() = rules;
+
+    // 1) 確認後に別メンバーが加入し 3人 (150) になった → 確認額 100 を超えるため 409
+    let uid_new = insert_test_user(&state.pool, "late_joiner", "tok_lj").await;
+    sqlx::query("UPDATE users SET faction_id = 1, ap = 50 WHERE id = ?")
+        .bind(uid_new)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at) VALUES (1, ?, 0, '2026')")
+        .bind(uid_new)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let (st1, b1) = response_json(
+        grant_faction_ap(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            logout_headers("tok_la"),
+            Path(1),
+            Json(GrantFactionApPayload {
+                ap_amount: 5,
+                max_total_cost: Some(100),
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st1, StatusCode::CONFLICT, "b1={b1}");
+    assert_eq!(b1["code"], "point_grant_cost_increased");
+    assert_eq!(b1["estimate"]["member_count"], 3);
+    assert_eq!(b1["estimate"]["total_cost"], 150);
+
+    // 2) 単価変更でさらに上昇 (3人 * 5AP * 単価20 = 300) → 確認額 150 で 409
+    let mut rules2 = state.current_game_rules();
+    rules2.point_ap_grant_cost_per_member_ap = 20;
+    *state.game_rules.write() = rules2;
+    let (st2, b2) = response_json(
+        grant_faction_ap(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            logout_headers("tok_la"),
+            Path(1),
+            Json(GrantFactionApPayload {
+                ap_amount: 5,
+                max_total_cost: Some(150),
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st2, StatusCode::CONFLICT, "b2={b2}");
+    assert_eq!(b2["code"], "point_grant_cost_increased");
+    assert_eq!(b2["estimate"]["cost_per_member_ap"], 20);
+    assert_eq!(b2["estimate"]["total_cost"], 300);
+
+    // 残高・クールダウンが変化していないこと
+    let (pts, cd): (i64, i64) =
+        sqlx::query_as("SELECT points, ap_grant_cooldown_ticks FROM factions WHERE id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!((pts, cd), (500, 0));
+
+    // 最新見積もり (300) で再確認すれば成功
+    let (st3, b3) = response_json(
+        grant_faction_ap(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            logout_headers("tok_la"),
+            Path(1),
+            Json(GrantFactionApPayload {
+                ap_amount: 5,
+                max_total_cost: Some(300),
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st3, StatusCode::OK, "b3={b3}");
+    assert_eq!(b3["spent_points"], 300);
+    assert_eq!(b3["member_count"], 3);
 }

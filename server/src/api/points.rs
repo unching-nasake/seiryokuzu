@@ -102,6 +102,8 @@ async fn save_point_op(
 #[derive(Deserialize)]
 pub struct GrantFactionApPayload {
     pub ap_amount: i64,
+    #[serde(default)]
+    pub max_total_cost: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -176,7 +178,11 @@ pub async fn grant_faction_ap(
         {
             return api_err(StatusCode::FORBIDDEN, "AP配布権限がありません");
         }
-        let req_hash = canonical_request_hash(&format!("grant_ap:{faction_id}:{}", payload.ap_amount));
+        let req_hash = canonical_request_hash(&format!(
+            "grant_ap:{faction_id}:{}:{}",
+            payload.ap_amount,
+            payload.max_total_cost.map_or("none".to_string(), |v| v.to_string())
+        ));
         if let Some(ref op_id) = op_id_opt {
             match lookup_point_op(&mut tx, season_id, faction_id, "grant_ap", op_id, uid, &req_hash).await {
                 Ok(Some(replayed)) => return replayed,
@@ -236,6 +242,28 @@ pub async fn grant_faction_ap(
             return api_err(StatusCode::BAD_REQUEST, "消費ポイントが上限を超えています");
         }
         let total_cost = total_cost_i128 as i64;
+        if let Some(max_cost) = payload.max_total_cost {
+            if max_cost < 0 {
+                return api_err(StatusCode::BAD_REQUEST, "許容ポイント上限が不正です");
+            }
+            if total_cost > max_cost {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({
+                        "error": format!(
+                            "メンバー人数または単価が変更され、確認額を超えたためAP配布を中止しました（確認額: {max_cost}{point_unit} / 最新見積もり: {total_cost}{point_unit}）"
+                        ),
+                        "code": "point_grant_cost_increased",
+                        "estimate": {
+                            "member_count": member_count,
+                            "cost_per_member_ap": cost_per_member_ap,
+                            "total_cost": total_cost,
+                        },
+                    })),
+                )
+                    .into_response();
+            }
+        }
         if current_points < total_cost {
             return api_err(
                 StatusCode::CONFLICT,
