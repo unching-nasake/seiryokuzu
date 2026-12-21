@@ -51,7 +51,7 @@ describe('ceasefireTerms helpers', () => {
         { kind: 'cession', from_faction_id: 2, to_faction_id: 1, cell_count: 10, core_count: 2, bbox: null },
         factionMap
       )
-    ).toBe('青国 → 赤国 へ 10マス割譲（うち中核 2マス・非中核化）');
+    ).toBe('青国 → 赤国 へ 10マス割譲（うち中核 2マス）');
     expect(
       formatCeasefireTermText(
         { kind: 'protectorate', suzerain_faction_id: 1, protectorate_faction_id: 2 },

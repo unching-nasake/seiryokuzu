@@ -474,7 +474,7 @@ export function CessionEditorBar({
                   class="multi-select-chip chip-war"
                   title="中核マスは重ね塗り数を維持したまま、受取勢力の非中核マスになります"
                 >
-                  うち中核 {summary.selectedCoreCount.toLocaleString()}マス（非中核化）
+                  うち中核 {summary.selectedCoreCount.toLocaleString()}マス
                 </span>
               )}
               <span class="multi-select-chip chip-reinforce">
@@ -762,7 +762,7 @@ export function CessionPreviewBar({
               class="multi-select-chip chip-war"
               title="中核マスは重ね塗り数を維持したまま、受取勢力の非中核マスになります"
             >
-              うち中核 {detail.active_core_count.toLocaleString()}マス → 非中核化
+              うち中核 {detail.active_core_count.toLocaleString()}マス
             </span>
           )}
           {detail.lost_cell_count > 0 && (

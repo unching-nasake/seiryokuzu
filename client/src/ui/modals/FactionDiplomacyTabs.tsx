@@ -628,7 +628,7 @@ export function FactionCessionTab({
                 </div>
                 <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '4px' }}>
                   {p.cell_count.toLocaleString()}マス
-                  {p.core_count > 0 ? `（うち中核 ${p.core_count.toLocaleString()}マス・非中核化）` : ''}
+                  {p.core_count > 0 ? `（うち中核 ${p.core_count.toLocaleString()}マス）` : ''}
                   {bboxText ? ` · 範囲 ${bboxText}` : ''}
                 </div>
               </div>

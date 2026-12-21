@@ -44,14 +44,14 @@ export function formatCeasefireTermText(
     if ('active_cell_count' in term) {
       const coreText =
         term.active_core_count > 0
-          ? `（うち中核 ${term.active_core_count.toLocaleString()}マス・非中核化）`
+          ? `（うち中核 ${term.active_core_count.toLocaleString()}マス）`
           : '';
       const lostText =
         term.lost_cell_count > 0 ? ` / 失効 ${term.lost_cell_count.toLocaleString()}マス` : '';
       return `${fromName} → ${toName} へ ${term.active_cell_count.toLocaleString()}マス割譲${coreText}${lostText}`;
     }
     const coreText =
-      term.core_count > 0 ? `（うち中核 ${term.core_count.toLocaleString()}マス・非中核化）` : '';
+      term.core_count > 0 ? `（うち中核 ${term.core_count.toLocaleString()}マス）` : '';
     return `${fromName} → ${toName} へ ${term.cell_count.toLocaleString()}マス割譲${coreText}`;
   }
   if (term.kind === 'protectorate') {

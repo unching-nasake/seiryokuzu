@@ -206,7 +206,7 @@ export function CeasefireTermsModal({
                 {draft.requestCession
                   ? `${targetName} → ${myName}: ${draft.requestCession.cellCount.toLocaleString()}マス` +
                     (draft.requestCession.coreCount > 0
-                      ? `（うち中核 ${draft.requestCession.coreCount.toLocaleString()}マス・非中核化）`
+                      ? `（うち中核 ${draft.requestCession.coreCount.toLocaleString()}マス）`
                       : '')
                   : '指定なし'}
               </div>
@@ -241,7 +241,7 @@ export function CeasefireTermsModal({
                 {draft.offerCession
                   ? `${myName} → ${targetName}: ${draft.offerCession.cellCount.toLocaleString()}マス` +
                     (draft.offerCession.coreCount > 0
-                      ? `（うち中核 ${draft.offerCession.coreCount.toLocaleString()}マス・非中核化）`
+                      ? `（うち中核 ${draft.offerCession.coreCount.toLocaleString()}マス）`
                       : '')
                   : '指定なし'}
               </div>
