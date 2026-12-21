@@ -948,6 +948,20 @@ impl Board {
         (next, consumed_initial_core)
     }
 
+    /// アクション種別に応じた開発度遷移値を返す（変更不要なら `None`）
+    pub fn next_development_for_action(
+        kind: ActionKind,
+        current_dev: u8,
+        max_development: u8,
+    ) -> Option<u8> {
+        match kind {
+            ActionKind::ClaimNeutral => Some(0),
+            ActionKind::CaptureEnemyNormal | ActionKind::CaptureEnemyCore => Some(current_dev / 2),
+            ActionKind::Reinforce | ActionKind::Recolor => None,
+            ActionKind::Develop => Some(current_dev.saturating_add(1).min(max_development)),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn apply_evaluated_action_with_rules(
         &mut self,
@@ -974,21 +988,10 @@ impl Board {
         );
 
         self.cells[idx] = next;
-        match eval.kind {
-            ActionKind::ClaimNeutral => {
-                self.set_development_in_place(x, y, 0);
-            }
-            ActionKind::CaptureEnemyNormal | ActionKind::CaptureEnemyCore => {
-                let next_dev = self.cell_development[idx] / 2;
-                self.set_development_in_place(x, y, next_dev);
-            }
-            ActionKind::Reinforce | ActionKind::Recolor => {}
-            ActionKind::Develop => {
-                let next_dev = self.cell_development[idx]
-                    .saturating_add(1)
-                    .min(rules.max_development);
-                self.set_development_in_place(x, y, next_dev);
-            }
+        if let Some(next_dev) =
+            Self::next_development_for_action(eval.kind, self.cell_development[idx], rules.max_development)
+        {
+            self.set_development_in_place(x, y, next_dev);
         }
         let topology_changed = old.faction_id != next.faction_id
             || old.is_land() != next.is_land()

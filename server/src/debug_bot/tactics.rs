@@ -354,6 +354,7 @@ pub(crate) struct TacticalPlan {
     pub report: TacticalStepReport,
     pub cell_diffs: Vec<(u16, u16, Cell)>,
     pub painter_diffs: Vec<(u16, u16, u32)>,
+    pub dev_diffs: Vec<(u16, u16, u8)>,
     /// 確定後に AP 同期通知を送る `(user_id, next_ap)` 一覧
     pub updated_user_aps: Vec<(i64, i64)>,
 }
@@ -460,7 +461,7 @@ pub(crate) async fn run_tactical_step(
     let mut used_coords: HashSet<(usize, usize)> = HashSet::new();
 
     // 共有盤面には一切書き込まず、read ロック下で差分とチャンクペイロードのみ作成する
-    let (chunk_payloads, painter_payloads) = {
+    let (chunk_payloads, painter_payloads, dev_payloads) = {
         let board = state.board.read();
         for cand in candidates {
             if plan.report.actions_applied >= config.max_tactical_actions_per_step {
@@ -572,6 +573,15 @@ pub(crate) async fn run_tactical_step(
             }
 
             plan.cell_diffs.push((cand.x as u16, cand.y as u16, next_cell));
+            if let Some(next_dev) = Board::next_development_for_action(
+                eval.kind,
+                board.development_at(cand.x, cand.y),
+                rules_cfg.max_development,
+            ) {
+                if next_dev != board.development_at(cand.x, cand.y) {
+                    plan.dev_diffs.push((cand.x as u16, cand.y as u16, next_dev));
+                }
+            }
             if Board::should_update_painter(eval.kind) {
                 plan.painter_diffs.push((cand.x as u16, cand.y as u16, uid_u32));
             }
@@ -588,11 +598,16 @@ pub(crate) async fn run_tactical_step(
         }
 
         if plan.report.actions_applied == 0 {
-            (Vec::new(), Vec::new())
+            (Vec::new(), Vec::new(), Vec::new())
         } else {
             (
                 board.extract_chunks_bytes_with_diffs(&plan.cell_diffs),
                 board.extract_painter_chunks_bytes_with_diffs(&plan.painter_diffs),
+                if plan.dev_diffs.is_empty() {
+                    Vec::new()
+                } else {
+                    board.extract_development_chunks_bytes_with_diffs(&plan.dev_diffs)
+                },
             )
         }
     };
@@ -645,6 +660,25 @@ pub(crate) async fn run_tactical_step(
     // 変更チャンクと塗りプレイヤーチャンクを同一 TX で保存
     crate::db::save_chunks_in_tx(tx, season_id, &chunk_payloads).await?;
     crate::db::save_painter_chunks_in_tx(tx, season_id, &painter_payloads).await?;
+    if !dev_payloads.is_empty() {
+        crate::db::save_development_chunks_in_tx(tx, season_id, &dev_payloads).await?;
+    }
 
     Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_next_development_for_action_halves_enemy_capture() {
+        assert_eq!(Board::next_development_for_action(ActionKind::CaptureEnemyNormal, 7, 100), Some(3));
+        assert_eq!(Board::next_development_for_action(ActionKind::CaptureEnemyCore, 7, 100), Some(3));
+        assert_eq!(Board::next_development_for_action(ActionKind::ClaimNeutral, 7, 100), Some(0));
+        assert_eq!(Board::next_development_for_action(ActionKind::Reinforce, 7, 100), None);
+        assert_eq!(Board::next_development_for_action(ActionKind::Recolor, 7, 100), None);
+        assert_eq!(Board::next_development_for_action(ActionKind::Develop, 7, 100), Some(8));
+        assert_eq!(Board::next_development_for_action(ActionKind::Develop, 100, 100), Some(100));
+    }
 }
