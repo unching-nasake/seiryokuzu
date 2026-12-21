@@ -236,10 +236,12 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     );
     expect(stillOpen).toHaveLength(0);
 
-    // 結果未確定エラー後に価格が変わっても、元の操作IDと元の確認額で照合再送する
+    // 結果未確定エラー → 429 → 残高0・CD中でも「前回の結果を確認」で元のID・確認額＋checkOnly:trueで照合する
     refillSpy.mockClear();
+    const sharedPendingRef = { current: null as { scopeKey: string; opId: string; expectedCost: number } | null };
     refillSpy
       .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockRejectedValueOnce(new ApiError(429, 'レート制限'))
       .mockResolvedValueOnce({
         ok: true,
         member_count: 2,
@@ -248,7 +250,21 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
         effective_max_ap: 10_000,
         cooldown_ticks: 10,
       });
-    act(() => emit(openBtn, 'click'));
+    act(() =>
+      render(
+        h(FactionPointsPanel, {
+          ...baseProps,
+          seasonId: 1,
+          pendingRefillOpRef: sharedPendingRef,
+        }),
+        root
+      )
+    );
+    const openBtn3 = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '全メンバーAP満杯'
+    )[0];
+    act(() => emit(openBtn3, 'click'));
     const execBtn3 = findAll(
       root as unknown as FakeEl,
       (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '実行する'
@@ -259,33 +275,58 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     });
     const firstOpts = refillSpy.mock.calls[0][2] as { idempotencyKey: string; expectedCost: number };
     expect(firstOpts.expectedCost).toBe(100_000);
+    expect(sharedPendingRef.current?.opId).toBe(firstOpts.idempotencyKey);
 
-    // 価格を 150,000 に更新して再レンダリング後、再度開いて同じボタンから再送
+    // タブ再表示を模擬（アンマウント→再マウント）し、残高0・CD中でも照合ボタンが有効であること
+    act(() => render(null, root));
     act(() =>
       render(
         h(FactionPointsPanel, {
           ...baseProps,
-          detail: { ...detail, point_ap_refill_all_cost: 150_000 },
+          seasonId: 1,
+          pendingRefillOpRef: sharedPendingRef,
+          detail: {
+            ...detail,
+            points: 0,
+            ap_grant_cooldown_ticks: 8,
+            point_ap_refill_all_cost: 150_000,
+          },
         }),
         root
       )
     );
-    const openBtnAfterPriceChange = findAll(
+    const newBtnDuringPending = findAll(
       root as unknown as FakeEl,
       (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '全メンバーAP満杯'
     )[0];
-    act(() => emit(openBtnAfterPriceChange, 'click'));
-    const execBtn4 = findAll(
+    expect(newBtnDuringPending.disabled).toBe(true);
+    const checkBtn = findAll(
       root as unknown as FakeEl,
-      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '実行する'
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '前回の結果を確認'
     )[0];
+    expect(checkBtn.disabled).toBe(false);
+
+    // 1回目の照合は 429 → 操作IDは消えずに保持される
     await act(async () => {
-      emit(execBtn4, 'click');
+      emit(checkBtn, 'click');
       await new Promise((r) => setTimeout(r, 0));
     });
-    const secondOpts = refillSpy.mock.calls[1][2] as { idempotencyKey: string; expectedCost: number };
-    expect(secondOpts.idempotencyKey).toBe(firstOpts.idempotencyKey);
-    expect(secondOpts.expectedCost).toBe(100_000);
+    expect(sharedPendingRef.current?.opId).toBe(firstOpts.idempotencyKey);
+
+    // 2回目の照合で保存済み成功が返り、checkOnly: true・元のID・元の確認額が使われ、終了後はクリアされる
+    await act(async () => {
+      emit(checkBtn, 'click');
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    const checkOpts = refillSpy.mock.calls[2][2] as {
+      idempotencyKey: string;
+      expectedCost: number;
+      checkOnly?: boolean;
+    };
+    expect(checkOpts.idempotencyKey).toBe(firstOpts.idempotencyKey);
+    expect(checkOpts.expectedCost).toBe(100_000);
+    expect(checkOpts.checkOnly).toBe(true);
+    expect(sharedPendingRef.current).toBeNull();
   });
 
   it('diplomacy_updated イベントで外交再同期をスケジュールする', () => {

@@ -725,7 +725,7 @@ export const api = {
   refillFactionAllAp: (
     factionId: number,
     actor: ConfirmedActor,
-    opts?: { idempotencyKey?: string; expectedCost?: number }
+    opts?: { idempotencyKey?: string; expectedCost?: number; checkOnly?: boolean }
   ) =>
     request<{
       ok: boolean;
@@ -739,6 +739,7 @@ export const api = {
       headers: {
         ...confirmedHeaders(actor),
         ...(opts?.idempotencyKey ? { 'x-idempotency-key': opts.idempotencyKey } : {}),
+        ...(opts?.checkOnly ? { 'x-point-op-check-only': '1' } : {}),
       },
       body: JSON.stringify({
         ...(opts?.expectedCost !== undefined ? { expected_cost: opts.expectedCost } : {}),

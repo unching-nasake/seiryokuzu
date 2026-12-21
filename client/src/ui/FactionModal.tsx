@@ -56,6 +56,7 @@ export interface FactionModalProps {
   pointApGrantCooldownTicks?: number;
   pointSettlementIntervalTicks?: number;
   nextPointSettlementInTicks?: number;
+  seasonId?: number;
   phase: SeasonPhase;
   wsConnected?: boolean;
   timelapseMode?: boolean;
@@ -114,6 +115,7 @@ export function FactionModal({
   pointApGrantCooldownTicks,
   pointSettlementIntervalTicks,
   nextPointSettlementInTicks,
+  seasonId,
   phase,
   wsConnected,
   timelapseMode = false,
@@ -177,6 +179,12 @@ export function FactionModal({
   // Preact state の非同期反映による連打・重複送信を防ぐための同期排他フラグ
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
+  // タブ切替で FactionPointsPanel が再マウントされても未確定の全員AP満杯操作ID・確認額を保持する
+  const pendingRefillOpRef = useRef<{
+    scopeKey: string;
+    opId: string;
+    expectedCost: number;
+  } | null>(null);
 
   const isFrozen = phase === 'frozen';
   const isPreparation = phase === 'preparation';
@@ -860,12 +868,14 @@ export function FactionModal({
                 factions={factions}
                 diplomacy={diplomacy}
                 myFactionId={myFactionId}
+                seasonId={seasonId}
                 canManage={isLeader || isVice}
                 pointUnit={pointUnit}
                 pointApRefillAllCost={pointApRefillAllCost}
                 pointApGrantCooldownTicks={pointApGrantCooldownTicks}
                 pointSettlementIntervalTicks={pointSettlementIntervalTicks}
                 nextPointSettlementInTicks={nextPointSettlementInTicks}
+                pendingRefillOpRef={pendingRefillOpRef}
                 isPhaseLocked={isPhaseLocked}
                 busy={busy}
                 busyRef={busyRef}

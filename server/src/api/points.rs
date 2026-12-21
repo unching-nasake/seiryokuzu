@@ -187,11 +187,31 @@ pub async fn refill_faction_all_ap(
             "refill_all_ap:{faction_id}:{}",
             payload.expected_cost.map_or("none".to_string(), |v| v.to_string())
         ));
+        let check_only = headers
+            .get("x-point-op-check-only")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
+        if check_only && op_id_opt.is_none() {
+            return api_err(StatusCode::BAD_REQUEST, "結果照合には操作IDが必要です");
+        }
         // 認証・権限・スコープ確認後に、現在価格などの初回実行条件チェックより先に保存済み結果を照会する
         if let Some(ref op_id) = op_id_opt {
             match lookup_point_op(&mut tx, season_id, faction_id, "refill_all_ap", op_id, uid, &req_hash).await {
                 Ok(Some(replayed)) => return replayed,
-                Ok(None) => {}
+                Ok(None) => {
+                    if check_only {
+                        return (
+                            StatusCode::NOT_FOUND,
+                            Json(serde_json::json!({
+                                "ok": false,
+                                "found": false,
+                                "code": "point_op_not_found",
+                                "error": "前回の操作履歴が見つかりませんでした。未処理のため最新価格を確認して再実行してください。",
+                            })),
+                        )
+                            .into_response();
+                    }
+                }
                 Err(r) => return r,
             }
         }

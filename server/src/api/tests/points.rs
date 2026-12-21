@@ -385,6 +385,52 @@ async fn refill_faction_all_ap_replays_saved_result_after_price_change_and_rejec
     .await
     .unwrap();
     assert_eq!(logs_after_new, 1);
+
+    // 5. check-only 照合: 未処理IDは価格一致・残高十分・CD0でも新規実行せず 404 point_op_not_found を返す
+    state.game_rules.write().point_ap_refill_all_cost = 100_000;
+    let mut h_check_miss = logout_headers("tok_la");
+    h_check_miss.insert("x-idempotency-key", HeaderValue::from_static("op-refill-never-sent"));
+    h_check_miss.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+    let (st_miss, body_miss) = response_json(
+        refill_faction_all_ap(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_check_miss,
+            Path(1),
+            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_miss, StatusCode::NOT_FOUND, "body_miss={body_miss}");
+    assert_eq!(body_miss["code"], "point_op_not_found");
+    let pts_after_miss: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(pts_after_miss, 150_000);
+
+    // 6. check-only 照合: 確定済みIDは残高0・CD中でも保存済み成功を返す
+    sqlx::query("UPDATE factions SET points = 0, ap_grant_cooldown_ticks = 9 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let mut h_check_hit = logout_headers("tok_la");
+    h_check_hit.insert("x-idempotency-key", HeaderValue::from_static("op-refill-price-change-1"));
+    h_check_hit.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+    let (st_hit, body_hit) = response_json(
+        refill_faction_all_ap(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_check_hit,
+            Path(1),
+            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_hit, StatusCode::OK);
+    assert_eq!(body_hit, body1);
 }
 
 #[tokio::test]

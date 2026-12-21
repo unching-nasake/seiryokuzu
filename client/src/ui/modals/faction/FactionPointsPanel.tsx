@@ -12,18 +12,26 @@ import {
   PALETTE_HEX,
 } from '../../../shared/protocol';
 
+export interface PendingRefillOp {
+  scopeKey: string;
+  opId: string;
+  expectedCost: number;
+}
+
 export interface FactionPointsPanelProps {
   actor: ConfirmedActor;
   detail: FactionDetail;
   factions: FactionSummary[];
   diplomacy: DiplomacyState;
   myFactionId: number;
+  seasonId?: number;
   canManage: boolean;
   pointUnit?: string;
   pointApRefillAllCost?: number;
   pointApGrantCooldownTicks?: number;
   pointSettlementIntervalTicks?: number;
   nextPointSettlementInTicks?: number;
+  pendingRefillOpRef?: { current: PendingRefillOp | null };
   isPhaseLocked: boolean;
   busy: boolean;
   busyRef: { current: boolean };
@@ -41,12 +49,14 @@ export function FactionPointsPanel({
   factions,
   diplomacy,
   myFactionId,
+  seasonId,
   canManage,
   pointUnit = DEFAULT_POINT_UNIT,
   pointApRefillAllCost,
   pointApGrantCooldownTicks,
   pointSettlementIntervalTicks,
   nextPointSettlementInTicks,
+  pendingRefillOpRef: externalPendingRefillOpRef,
   isPhaseLocked,
   busy,
   busyRef,
@@ -59,7 +69,14 @@ export function FactionPointsPanel({
   const [confirmRefillOpen, setConfirmRefillOpen] = useState(false);
   const [targetFactionId, setTargetFactionId] = useState<string>('');
   const [transferAmountInput, setTransferAmountInput] = useState('');
-  const pendingRefillOpRef = useRef<{ factionId: number; opId: string; expectedCost: number } | null>(null);
+  const fallbackPendingRefillOpRef = useRef<PendingRefillOp | null>(null);
+  const pendingRefillOpRef = externalPendingRefillOpRef ?? fallbackPendingRefillOpRef;
+  const refillScopeKey = `${actor.id}:${myFactionId}:${seasonId ?? 0}`;
+  const [, bumpPendingTick] = useState(0);
+  const activePendingRefill =
+    pendingRefillOpRef.current && pendingRefillOpRef.current.scopeKey === refillScopeKey
+      ? pendingRefillOpRef.current
+      : null;
   const pendingSendOpRef = useRef<{ sig: string; opId: string } | null>(null);
 
   const nextOpId = () =>
@@ -67,8 +84,13 @@ export function FactionPointsPanel({
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
+  // 通信断・401（再ログイン必要）・429（レート制限）・5xx は未処理確定とみなさず照合用に操作IDを保持する
   const isUnknownMutationError = (err: unknown) =>
-    !(err instanceof ApiError) || err.status === 0 || err.status >= 500;
+    !(err instanceof ApiError) ||
+    err.status === 0 ||
+    err.status === 401 ||
+    err.status === 429 ||
+    err.status >= 500;
 
   const points = detail.points ?? 0;
   const isDeficit = Boolean(detail.ap_refill_halved) || points < 0;
@@ -125,9 +147,11 @@ export function FactionPointsPanel({
     canManage &&
     !isPhaseLocked &&
     !busy &&
+    !activePendingRefill &&
     cooldown <= 0 &&
     memberCount > 0 &&
     points >= refillCost;
+  const canCheckPendingRefill = Boolean(canManage && !busy && activePendingRefill);
 
   const parsedTransferAmount = Number(transferAmountInput.trim());
   const transferAmountValid =
@@ -189,35 +213,75 @@ export function FactionPointsPanel({
     }
   };
 
+  const clearPendingRefillOp = () => {
+    pendingRefillOpRef.current = null;
+    if (mountedRef.current) bumpPendingTick((n) => n + 1);
+  };
+
   const handleConfirmRefillAll = () => {
     if (!canRefillAll) return;
-    // 結果未確定で操作IDを保持している間は、価格が変わっていても元の操作ID・確認額で照合する
-    if (pendingRefillOpRef.current?.factionId !== myFactionId) {
-      pendingRefillOpRef.current = {
-        factionId: myFactionId,
-        opId: nextOpId(),
-        expectedCost: refillCost,
-      };
-    }
-    const opId = pendingRefillOpRef.current.opId;
-    const expectedCost = pendingRefillOpRef.current.expectedCost;
+    const op: PendingRefillOp = {
+      scopeKey: refillScopeKey,
+      opId: nextOpId(),
+      expectedCost: refillCost,
+    };
+    pendingRefillOpRef.current = op;
+    if (mountedRef.current) bumpPendingTick((n) => n + 1);
     void runAction(
       () =>
         api.refillFactionAllAp(myFactionId, actor, {
-          idempotencyKey: opId,
-          expectedCost,
+          idempotencyKey: op.opId,
+          expectedCost: op.expectedCost,
         }),
       (res) =>
         `全メンバー（${res.member_count}人）のAPを上限（${res.effective_max_ap.toLocaleString()}）まで回復しました（消費: ${formatPointsShort(res.spent_points)}${pointUnit}）`,
       {
         onSuccess: () => {
-          pendingRefillOpRef.current = null;
+          clearPendingRefillOp();
           if (mountedRef.current) setConfirmRefillOpen(false);
         },
+        onUnknownError: () => {
+          if (mountedRef.current) {
+            setConfirmRefillOpen(false);
+            bumpPendingTick((n) => n + 1);
+          }
+        },
         onKnownError: (err) => {
-          pendingRefillOpRef.current = null;
+          clearPendingRefillOp();
           if (mountedRef.current && err instanceof ApiError && err.status === 409) {
             setConfirmRefillOpen(false);
+          }
+        },
+      }
+    );
+  };
+
+  const handleCheckPendingRefill = () => {
+    const op = activePendingRefill;
+    if (!op || !canCheckPendingRefill) return;
+    void runAction(
+      () =>
+        api.refillFactionAllAp(myFactionId, actor, {
+          idempotencyKey: op.opId,
+          expectedCost: op.expectedCost,
+          checkOnly: true,
+        }),
+      (res) =>
+        `前回の全員AP満杯は確定済みでした（消費: ${formatPointsShort(res.spent_points)}${pointUnit}）`,
+      {
+        onSuccess: () => {
+          clearPendingRefillOp();
+        },
+        onUnknownError: () => {
+          if (mountedRef.current) bumpPendingTick((n) => n + 1);
+        },
+        onKnownError: (err) => {
+          clearPendingRefillOp();
+          if (err instanceof ApiError && err.status === 404) {
+            onToast(
+              '前回の操作は未処理でした。最新の価格を確認して改めて実行してください',
+              'info'
+            );
           }
         },
       }
@@ -419,6 +483,16 @@ export function FactionPointsPanel({
           >
             全メンバーAP満杯
           </button>
+          {activePendingRefill && (
+            <button
+              type="button"
+              class="btn btn-sm"
+              disabled={!canCheckPendingRefill}
+              onClick={handleCheckPendingRefill}
+            >
+              前回の結果を確認
+            </button>
+          )}
         </div>
         {confirmRefillOpen && canRefillAll && (
           <div

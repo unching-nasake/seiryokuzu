@@ -486,6 +486,7 @@ export function GameModalsHost({
             pointApGrantCooldownTicks={season.game_rules?.point_ap_grant_cooldown_ticks}
             pointSettlementIntervalTicks={season.game_rules?.point_settlement_interval_ticks}
             nextPointSettlementInTicks={season.next_point_settlement_in_ticks}
+            seasonId={season.season_id}
             phase={season.phase}
             wsConnected={wsConnected}
             initialTab={factionInitialTab}
