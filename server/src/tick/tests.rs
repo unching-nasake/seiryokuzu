@@ -1835,6 +1835,89 @@ fn isolated_expansion_inherits_elapsed_ticks_and_merge_unifies_to_max() {
 }
 
 #[test]
+fn inland_supply_recovery_clears_remote_island_ticks_even_if_cut_again_before_next_tick() {
+    use crate::board::{
+        collect_adjacent_encircled_owners, plan_supply_tick_sync_after_cell_changes,
+        CellEncirclement,
+    };
+
+    // 50x50: y=10 を海峡にして北本土と南島を分離
+    // 北本土: 中核 (5,4) - 内陸連絡路 (5,5..=8) - 沿岸港 (5,9)
+    // 南島: 孤立占領地 (5,11) が 9/10 の補給切れ状態
+    let mut terrain = vec![1u8; 50 * 50];
+    for x in 0..50 {
+        terrain[10 * 50 + x] = 0;
+    }
+    let make_board = || {
+        let mut b = Board::from_terrain(50, 50, &terrain);
+        let core = b.idx(5, 4);
+        b.cells[core].faction_id = 1;
+        b.cells[core].color_id = 1;
+        b.cells[core].layers = 1;
+        b.cells[core].set_core(true);
+        for y in [5usize, 7, 8, 9, 11] {
+            let idx = b.idx(5, y);
+            b.cells[idx].faction_id = 1;
+            b.cells[idx].color_id = 1;
+            b.cells[idx].layers = 1;
+        }
+        b.cell_encirclement.insert(
+            b.idx(5, 11),
+            CellEncirclement {
+                owner_faction_id: 1,
+                ticks: 9,
+            },
+        );
+        b
+    };
+
+    let wars: HashSet<(u16, u16)> = HashSet::new();
+    let colors: HashMap<u16, u8> = [(1, 1)].into_iter().collect();
+
+    // 1. 復旧あり: 内陸マス (5,6) を塗って中核→港を繋ぐ → 遠隔の島 (5,11) の 9/10 が消える
+    let mut board = make_board();
+    let idx_inland = board.idx(5, 6);
+    let mut inland_cell = board.cells[idx_inland];
+    inland_cell.faction_id = 1;
+    inland_cell.color_id = 1;
+    inland_cell.layers = 1;
+    let owners = collect_adjacent_encircled_owners(&board, &[(5, 6, inland_cell)]);
+    assert_eq!(owners, vec![1], "内陸変更でも遠隔の孤立所有勢力を拾うこと");
+    let plan = plan_supply_tick_sync_after_cell_changes(
+        &board,
+        &[(5, 6, inland_cell)],
+        &wars,
+        None,
+        true,
+    );
+    board.cells[idx_inland] = inland_cell;
+    board.apply_supply_tick_sync_in_place(&plan);
+    assert!(
+        !board.cell_encirclement.contains_key(&board.idx(5, 11)),
+        "内陸経由の補給復旧で遠隔の島の経過Tickが消えること"
+    );
+
+    // 次Tick前に内陸連絡路 (5,6) を再遮断 → 次Tickは 1/10 になり、島は消えない
+    board.cells[idx_inland].faction_id = 0;
+    board.cells[idx_inland].color_id = 0;
+    board.cells[idx_inland].layers = 0;
+    let rep = run_board_tick_step1(&mut board, 100, 10, 10, 10, 10, &wars, &colors, None);
+    assert_eq!(board.cells[board.idx(5, 11)].faction_id, 1, "復旧後は次Tickで消滅しないこと");
+    assert_eq!(
+        board.cell_encirclement.get(&board.idx(5, 11)).map(|e| e.ticks),
+        Some(1),
+        "再遮断後の次Tickは 1/10 になること"
+    );
+    assert_eq!(rep.supply_cut_abandons, 0);
+
+    // 2. 対照群: 復旧せず 9/10 のまま次Tickを迎えると 10/10 で空き地化する
+    let mut ctrl_board = make_board();
+    let ctrl_rep = run_board_tick_step1(&mut ctrl_board, 100, 10, 10, 10, 10, &wars, &colors, None);
+    assert_eq!(ctrl_board.cells[ctrl_board.idx(5, 11)].faction_id, 0);
+    assert_eq!(ctrl_rep.supply_cut_abandons, 1);
+}
+
+#[test]
 fn encirclement_disabled_does_not_abandon_encircled_cluster_to_empty() {
     use crate::board::war_pair_u16;
 

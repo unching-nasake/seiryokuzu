@@ -914,11 +914,26 @@ pub fn collect_adjacent_encircled_owners(
     let width = board.width;
     let height = board.height;
     let mut owners: Vec<u16> = Vec::new();
-    for &(cx_u16, cy_u16, _) in changed_cells {
+    let mut enc_owners: HashSet<u16> = HashSet::new();
+    for enc in board.cell_encirclement.values() {
+        if enc.owner_faction_id != 0 {
+            enc_owners.insert(enc.owner_faction_id);
+        }
+    }
+    for &(cx_u16, cy_u16, next_cell) in changed_cells {
         let cx = cx_u16 as usize;
         let cy = cy_u16 as usize;
         if cx >= width || cy >= height {
             continue;
+        }
+        let cidx = board.idx(cx, cy);
+        let prev_fid = board.cells[cidx].faction_id;
+        // 内陸経由で中核→港の陸上接続が復旧した場合も遠隔の孤立成分を再評価するため、
+        // 変更セル自身の旧・新所有勢力が経過Tick記録を持つ場合は対象に含める
+        for fid in [prev_fid, next_cell.faction_id] {
+            if fid != 0 && enc_owners.contains(&fid) && !owners.contains(&fid) {
+                owners.push(fid);
+            }
         }
         let min_x = cx.saturating_sub(1);
         let max_x = (cx + 1).min(width - 1);
@@ -1371,7 +1386,7 @@ pub fn plan_supply_tick_sync_after_cell_changes(
     let mut removed_set: HashSet<usize> = HashSet::new();
     let mut seeds: Vec<(usize, u16)> = Vec::new();
     let mut seen_seeds: HashSet<usize> = HashSet::new();
-    let mut coastal_changed_factions: HashSet<u16> = HashSet::new();
+    let mut sea_refresh_factions: HashSet<u16> = HashSet::new();
 
     for &(cx_u16, cy_u16, next_cell) in changed_cells {
         let cx = cx_u16 as usize;
@@ -1382,13 +1397,12 @@ pub fn plan_supply_tick_sync_after_cell_changes(
         let idx = board.idx(cx, cy);
         let prev_faction = board.cells[idx].faction_id;
         overrides.insert(idx, next_cell);
-        if super::cession::is_cell_coastal_4(&board.cells, width, height, cx, cy) {
-            if next_cell.faction_id != 0 {
-                coastal_changed_factions.insert(next_cell.faction_id);
-            }
-            if prev_faction != 0 {
-                coastal_changed_factions.insert(prev_faction);
-            }
+        // 内陸マス変更でも中核→港の陸上接続が変化し得るため、変更勢力の既存経過Tick記録を再評価対象に含める
+        if next_cell.faction_id != 0 {
+            sea_refresh_factions.insert(next_cell.faction_id);
+        }
+        if prev_faction != 0 {
+            sea_refresh_factions.insert(prev_faction);
         }
         if let Some(enc) = board.cell_encirclement.get(&idx) {
             if !next_cell.is_land()
@@ -1418,9 +1432,9 @@ pub fn plan_supply_tick_sync_after_cell_changes(
         }
     }
 
-    if !coastal_changed_factions.is_empty() {
+    if !sea_refresh_factions.is_empty() {
         for (&eidx, enc) in &board.cell_encirclement {
-            if coastal_changed_factions.contains(&enc.owner_faction_id) && seen_seeds.insert(eidx) {
+            if sea_refresh_factions.contains(&enc.owner_faction_id) && seen_seeds.insert(eidx) {
                 seeds.push((eidx, enc.owner_faction_id));
             }
         }
