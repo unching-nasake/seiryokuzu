@@ -1523,138 +1523,159 @@ pub async fn get_board_encirclement(
     let attack_discount_pct = state.current_cost_config().encirclement_attack_discount_pct;
     // 陥落のみ無効・包囲攻撃ボーナス有効時のみ、経過Tickとは別に現在の成立包囲セルを返す
     let need_active_cells = capture_ticks == 0 && attack_discount_pct > 0;
-    let has_any_encirclement = !state.board.read().cell_encirclement.is_empty();
-    let need_classify = has_any_encirclement || need_active_cells;
-    let (wars_for_active, support_for_active) = if need_classify {
-        let extinct_factions =
-            match crate::db::wars::load_extinct_faction_ids(&state.pool, season_id).await {
-                Ok(set) => set,
-                Err(e) => return api_internal_err("包囲状態用解散待ち勢力の取得失敗", e),
+    let mut force_classify = false;
+    let mut attempt = 0u8;
+    let json_vec = loop {
+        let has_any_encirclement = !state.board.read().cell_encirclement.is_empty();
+        let need_classify = force_classify || has_any_encirclement || need_active_cells;
+        let (wars_for_active, support_for_active) = if need_classify {
+            let extinct_factions =
+                match crate::db::wars::load_extinct_faction_ids(&state.pool, season_id).await {
+                    Ok(set) => set,
+                    Err(e) => return api_internal_err("包囲状態用解散待ち勢力の取得失敗", e),
+                };
+            let war_rows = match crate::db::wars::load_pairs(&state.pool, season_id).await {
+                Ok(rows) => rows,
+                Err(e) => return api_internal_err("包囲状態用戦争情報取得失敗", e),
             };
-        let war_rows = match crate::db::wars::load_pairs(&state.pool, season_id).await {
-            Ok(rows) => rows,
-            Err(e) => return api_internal_err("包囲状態用戦争情報取得失敗", e),
-        };
-        let mut wars_set = std::collections::HashSet::with_capacity(war_rows.len());
-        for (a, b) in war_rows {
-            if let (Ok(ua), Ok(ub)) = (u16::try_from(a), u16::try_from(b)) {
-                if ua != 0
-                    && ub != 0
-                    && ua != ub
-                    && !extinct_factions.contains(&ua)
-                    && !extinct_factions.contains(&ub)
-                {
-                    wars_set.insert(crate::board::war_pair_u16(ua, ub));
+            let mut wars_set = std::collections::HashSet::with_capacity(war_rows.len());
+            for (a, b) in war_rows {
+                if let (Ok(ua), Ok(ub)) = (u16::try_from(a), u16::try_from(b)) {
+                    if ua != 0
+                        && ub != 0
+                        && ua != ub
+                        && !extinct_factions.contains(&ua)
+                        && !extinct_factions.contains(&ub)
+                    {
+                        wars_set.insert(crate::board::war_pair_u16(ua, ub));
+                    }
                 }
             }
-        }
-        let support = if !wars_set.is_empty() {
-            match crate::db::support::load(&state.pool, season_id, &extinct_factions).await {
-                Ok(s) => Some(s),
-                Err(e) => return api_internal_err("包囲状態用同盟支援情報取得失敗", e),
-            }
-        } else {
-            None
-        };
-        (wars_set, support)
-    } else {
-        (std::collections::HashSet::new(), None)
-    };
-
-    let state_bg = Arc::clone(&state);
-    let json_vec = match tokio::task::spawn_blocking(move || {
-        // 盤面読み取りロック内では版番号と必要なスナップショットの取得だけを行い、
-        // 全域 BFS 走査と整列はロック解放後に実行して塗り・ティック処理を妨げない。
-        let (board_version, raw_enc_entries, classify_snapshot) = {
-            let board = state_bg.board.read();
-            let board_version = state_bg
-                .snapshot_version
-                .load(std::sync::atomic::Ordering::Acquire);
-            let raw_enc_entries: Vec<(usize, u16, u8)> = board
-                .cell_encirclement
-                .iter()
-                .map(|(&idx, enc)| (idx, enc.owner_faction_id, enc.ticks))
-                .collect();
-            let classify_snapshot = if !raw_enc_entries.is_empty()
-                || (need_active_cells && !wars_for_active.is_empty())
-            {
-                Some((
-                    board.cells.clone(),
-                    board.width,
-                    board.height,
-                    board.get_or_build_terrain_topology(),
-                ))
+            let support = if !wars_set.is_empty() {
+                match crate::db::support::load(&state.pool, season_id, &extinct_factions).await {
+                    Ok(s) => Some(s),
+                    Err(e) => return api_internal_err("包囲状態用同盟支援情報取得失敗", e),
+                }
             } else {
                 None
             };
-            (board_version, raw_enc_entries, classify_snapshot)
+            (wars_set, support)
+        } else {
+            (std::collections::HashSet::new(), None)
         };
-        let mut encircled_indices: std::collections::HashSet<usize> =
-            std::collections::HashSet::new();
-        let mut supply_cut_indices: std::collections::HashSet<usize> =
-            std::collections::HashSet::new();
-        let mut active_cells = Vec::new();
-        if let Some((snapshot_cells, width, height, topo)) = classify_snapshot {
-            let clusters = crate::board::find_unsupplied_clusters_with_port_seas(
-                &snapshot_cells,
-                width,
-                height,
-                &topo,
-                &wars_for_active,
-                None,
-                support_for_active.as_ref(),
-                supply_cut_abandon_ticks > 0,
-            );
-            for cluster in clusters {
-                match cluster.kind {
-                    crate::board::UnsuppliedClusterKind::Encircled { .. } => {
-                        let owner = u32::from(cluster.owner_faction_id);
-                        for idx in cluster.cells {
-                            encircled_indices.insert(idx);
-                            if need_active_cells {
-                                if let Ok(idx_u32) = u32::try_from(idx) {
-                                    active_cells.push([idx_u32, owner]);
+
+        let state_bg = Arc::clone(&state);
+        let built = match tokio::task::spawn_blocking(move || {
+            // 盤面読み取りロック内では版番号と必要なスナップショットの取得だけを行い、
+            // 全域 BFS 走査と整列はロック解放後に実行して塗り・ティック処理を妨げない。
+            let (board_version, raw_enc_entries, classify_snapshot) = {
+                let board = state_bg.board.read();
+                let board_version = state_bg
+                    .snapshot_version
+                    .load(std::sync::atomic::Ordering::Acquire);
+                let raw_enc_entries: Vec<(usize, u16, u8)> = board
+                    .cell_encirclement
+                    .iter()
+                    .map(|(&idx, enc)| (idx, enc.owner_faction_id, enc.ticks))
+                    .collect();
+                // 事前判定で経過記録なしと判断した後に初回包囲記録が作成された場合は、
+                // 空の交戦集合で誤分類せず外側のループで外交情報を読み直して再計算する
+                if !need_classify && !raw_enc_entries.is_empty() {
+                    return Ok(None);
+                }
+                let classify_snapshot = if !raw_enc_entries.is_empty()
+                    || (need_active_cells && !wars_for_active.is_empty())
+                {
+                    Some((
+                        board.cells.clone(),
+                        board.width,
+                        board.height,
+                        board.get_or_build_terrain_topology(),
+                    ))
+                } else {
+                    None
+                };
+                (board_version, raw_enc_entries, classify_snapshot)
+            };
+            let mut encircled_indices: std::collections::HashSet<usize> =
+                std::collections::HashSet::new();
+            let mut supply_cut_indices: std::collections::HashSet<usize> =
+                std::collections::HashSet::new();
+            let mut active_cells = Vec::new();
+            if let Some((snapshot_cells, width, height, topo)) = classify_snapshot {
+                let clusters = crate::board::find_unsupplied_clusters_with_port_seas(
+                    &snapshot_cells,
+                    width,
+                    height,
+                    &topo,
+                    &wars_for_active,
+                    None,
+                    support_for_active.as_ref(),
+                    supply_cut_abandon_ticks > 0,
+                );
+                for cluster in clusters {
+                    match cluster.kind {
+                        crate::board::UnsuppliedClusterKind::Encircled { .. } => {
+                            let owner = u32::from(cluster.owner_faction_id);
+                            for idx in cluster.cells {
+                                encircled_indices.insert(idx);
+                                if need_active_cells {
+                                    if let Ok(idx_u32) = u32::try_from(idx) {
+                                        active_cells.push([idx_u32, owner]);
+                                    }
                                 }
                             }
                         }
-                    }
-                    crate::board::UnsuppliedClusterKind::SupplyCut => {
-                        for idx in cluster.cells {
-                            supply_cut_indices.insert(idx);
+                        crate::board::UnsuppliedClusterKind::SupplyCut => {
+                            for idx in cluster.cells {
+                                supply_cut_indices.insert(idx);
+                            }
                         }
                     }
                 }
+                active_cells.sort_unstable_by_key(|pair| pair[0]);
             }
-            active_cells.sort_unstable_by_key(|pair| pair[0]);
-        }
 
-        let mut cells: Vec<[u32; 3]> = Vec::new();
-        let mut supply_cut_cells: Vec<[u32; 3]> = Vec::new();
-        for (idx, owner, ticks) in raw_enc_entries {
-            let Ok(idx_u32) = u32::try_from(idx) else {
-                continue;
-            };
-            if encircled_indices.contains(&idx) {
-                if capture_ticks > 0 {
-                    cells.push([idx_u32, u32::from(owner), u32::from(ticks)]);
+            let mut cells: Vec<[u32; 3]> = Vec::new();
+            let mut supply_cut_cells: Vec<[u32; 3]> = Vec::new();
+            for (idx, owner, ticks) in raw_enc_entries {
+                let Ok(idx_u32) = u32::try_from(idx) else {
+                    continue;
+                };
+                if encircled_indices.contains(&idx) {
+                    if capture_ticks > 0 {
+                        cells.push([idx_u32, u32::from(owner), u32::from(ticks)]);
+                    }
+                } else if supply_cut_indices.contains(&idx) && supply_cut_abandon_ticks > 0 {
+                    supply_cut_cells.push([idx_u32, u32::from(owner), u32::from(ticks)]);
                 }
-            } else if supply_cut_indices.contains(&idx) && supply_cut_abandon_ticks > 0 {
-                supply_cut_cells.push([idx_u32, u32::from(owner), u32::from(ticks)]);
             }
-        }
-        serde_json::to_vec(&EncirclementResp {
-            board_version,
-            cells,
-            supply_cut_cells,
-            supply_cut_abandon_ticks,
-            active_cells,
+            serde_json::to_vec(&EncirclementResp {
+                board_version,
+                cells,
+                supply_cut_cells,
+                supply_cut_abandon_ticks,
+                active_cells,
+            })
+            .map(Some)
         })
-    })
-    .await
-    {
-        Ok(Ok(v)) => v,
-        Ok(Err(e)) => return api_internal_err("包囲経過マップシリアライズ失敗", e),
-        Err(e) => return api_internal_err("包囲経過マップ生成タスク失敗", e),
+        .await
+        {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => return api_internal_err("包囲経過マップシリアライズ失敗", e),
+            Err(e) => return api_internal_err("包囲経過マップ生成タスク失敗", e),
+        };
+        if let Some(v) = built {
+            break v;
+        }
+        attempt += 1;
+        if attempt >= 3 {
+            return api_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "包囲状態更新中です。再取得してください",
+            );
+        }
+        force_classify = true;
     };
     let json_bytes = Bytes::from(json_vec);
     // 計算途中で包囲・補給切れ設定が変わっていた場合は古い設定の集計結果をキャッシュへ格納しない
