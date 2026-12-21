@@ -283,6 +283,34 @@ async fn abandon_port_warns_isolation_and_shows_increased_overseas_upkeep() {
     );
     let token = prev["preview_token"].as_str().unwrap().to_string();
 
+    // 放棄前に離島 (20,6) の詳細を取得し、発進港海域キャッシュが構築されていることを確認
+    let (_, before_detail) = response_json(
+        crate::api::get_board_cell(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            axum::extract::Query(crate::api::BoardCellQuery { x: 20, y: 6 }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(before_detail["supply_status"], "normal", "before={before_detail}");
+    assert_eq!(before_detail["upkeep_no_own_port"], false, "before={before_detail}");
+    assert!(
+        state.faction_port_seas_cache.contains_key(&1),
+        "port seas cache for faction 1 should be populated before abandon"
+    );
+    let port_ver_f1_before = state
+        .faction_port_seas_versions
+        .get(&1)
+        .map(|v| *v)
+        .unwrap_or(0);
+    let port_ver_f2_before = state
+        .faction_port_seas_versions
+        .get(&2)
+        .map(|v| *v)
+        .unwrap_or(0);
+
     // 放棄前のスナップショットキャッシュを作成しておき、放棄後に失効・更新されることを検証する
     let epoch_before = state
         .snapshot_cache_epoch
@@ -336,4 +364,37 @@ async fn abandon_port_warns_isolation_and_shows_increased_overseas_upkeep() {
             > ver_before,
         "abandon must bump snapshot_version"
     );
+    let port_ver_f1_after = state
+        .faction_port_seas_versions
+        .get(&1)
+        .map(|v| *v)
+        .unwrap_or(0);
+    let port_ver_f2_after = state
+        .faction_port_seas_versions
+        .get(&2)
+        .map(|v| *v)
+        .unwrap_or(0);
+    assert!(
+        port_ver_f1_after > port_ver_f1_before,
+        "abandon must bump port seas version for abandoning faction"
+    );
+    assert_eq!(
+        port_ver_f2_after, port_ver_f2_before,
+        "abandon must not unnecessarily bump unrelated faction port seas version"
+    );
+
+    // 放棄後に離島 (20,6) の詳細を再取得すると補給切れ・自勢力港なしへ切り替わること
+    let (st_after, after_detail) = response_json(
+        crate::api::get_board_cell(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            axum::extract::Query(crate::api::BoardCellQuery { x: 20, y: 6 }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_after, StatusCode::OK, "after={after_detail}");
+    assert_eq!(after_detail["supply_status"], "supply_cut", "after={after_detail}");
+    assert_eq!(after_detail["upkeep_no_own_port"], true, "after={after_detail}");
 }

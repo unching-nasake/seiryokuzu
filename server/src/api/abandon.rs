@@ -661,6 +661,8 @@ pub async fn confirm_abandon_territory(
             dirty_cids.sort_unstable();
             dirty_cids.dedup();
             board.mark_index_dirty_ids(&dirty_cids);
+            // 放棄した自勢力の港・沿岸接続が変わり得るため、対象勢力のみ発進港海域キャッシュ版を進める
+            state.bump_encirclement_port_seas_for_factions(&[fid_u16]);
             let (sv, _) = state.bump_board_version_n(chunk_count);
             let dv = if !dev_diffs.is_empty() {
                 Some(state.bump_dev_version())
