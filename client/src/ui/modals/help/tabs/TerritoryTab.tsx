@@ -129,7 +129,7 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
       </div>
       <div class="help-section">
         <h3 id="guide-territory-siege">包囲と海上補給</h3>
-        <p>中核を含まない一続きの自領について、周囲の陸地がすべて交戦相手（×）で、海上補給もなければ包囲成立です。</p>
+        <p>中核を含まない一続きの自領について、周囲の陸地がすべて<strong>同一の敵勢力</strong>または<strong>同じ戦役で共同参戦している敵同盟</strong>（×）に塞がれ、海上補給もなければ包囲成立です。</p>
         <HelpComparison>
           <BoardExample rows={siege.closed} label="成立　● の周囲8マスすべてが敵領" />
           <BoardExample rows={siege.gap} label="不成立　左上の1マスが空き地" />
@@ -137,7 +137,8 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
           <BoardExample rows={siege.supplied} label="不成立　対岸の ★ から海上補給が届く" />
         </HelpComparison>
         <BoardExample rows={siege.core} label="不成立　★ を含む塊は包囲されません。" />
-        <p>{capture ? `包囲が連続 ${capture} Tick 続くと陥落します。` : '今季の自動陥落は無効です。'}完全包囲されていない補給切れの占領地は、{(rulesCfg?.supply_cut_abandon_ticks ?? 10) > 0 ? `連続 ${rulesCfg?.supply_cut_abandon_ticks ?? 10} Tick 経過で空き地に戻ります（経過Tickは包囲と共有）。` : '今季は補給切れによる自動消滅は無効です。'}</p>
+        <p>{capture ? `包囲が連続 ${capture} Tick 続くと陥落します。` : '今季の自動陥落は無効です。'}独立した複数の敵が混在して囲んでいる場合（敵に陥落せず包囲割引もなし）や完全包囲されていない補給切れの占領地は、{(rulesCfg?.supply_cut_abandon_ticks ?? 10) > 0 ? `連続 ${rulesCfg?.supply_cut_abandon_ticks ?? 10} Tick 経過で空き地に戻ります（経過Tickは包囲と共有）。` : '今季は補給切れによる自動消滅は無効です。'}</p>
+        <p>宗主国と保護国が同じ戦役で共同参戦している場合、いずれか1勢力の支援集合に周囲の全敵勢力が含まれていれば包囲成立です（宗主国がいない状態で、保護国と宗主国の同盟国のみが囲む場合は不成立）。</p>
         <ul class="help-list" style={{ marginTop: '6px' }}>
           <li><strong>飛び地塗り禁止</strong>: 空き地を塗るには自領への8近傍隣接、または自勢力の中核連結港と同じ海域への海上補給が必要です（新規勢力設立時の最初の1マス目のみ例外）。</li>
           <li><strong>孤立地の拡張と合流</strong>: 補給切れの猶予中も隣接する空き地を塗れますが、新マスは経過Tickを引き継ぎ、経過Tickの異なる孤立地がつながると最も長い経過Tickに統一されます。</li>
