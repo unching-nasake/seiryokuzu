@@ -80,7 +80,7 @@ export interface ServerNotificationItem {
   kind: NotificationItem['kind'] | string;
   title: string;
   message: string;
-  action_kind: 'join_request' | 'ceasefire_offer' | 'cession_offer' | null;
+  action_kind: 'join_request' | 'ceasefire_offer' | 'cession_offer' | 'point_request' | null;
   action_target_id: number | null;
   highlight_cells?: Array<[number, number]>;
   read: boolean;

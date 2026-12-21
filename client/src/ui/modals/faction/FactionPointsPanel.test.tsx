@@ -5,6 +5,7 @@ import type { DiplomacyState, FactionDetail, FactionSummary } from '../../../sha
 import { handleDiplomacyServerEvent } from '../../hooks/serverEvent/diplomacyEvents';
 import type { ServerEventDeps } from '../../hooks/serverEvent/types';
 import { api } from '../../../shared/api';
+import { getNotificationCategory, mergeServerNotifications } from '../../../shared/notifications';
 import { FakeDocument } from '../../testFakeDom';
 import { FactionPointsPanel } from './FactionPointsPanel';
 
@@ -93,6 +94,39 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       { scheduleJitteredDiplomacyRefresh } as unknown as ServerEventDeps
     );
     expect(handled).toBe(true);
+    expect(scheduleJitteredDiplomacyRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('point_request 通知は外交カテゴリに分類され、point_request_notice で再同期をトリガする', () => {
+    expect(getNotificationCategory({ kind: 'diplomacy', title: 'ポイント要求' })).toBe('diplomacy');
+    const merged = mergeServerNotifications([], [
+      {
+        id: 99,
+        kind: 'diplomacy',
+        title: 'ポイント要求',
+        message: '支払い要求',
+        action_kind: 'point_request',
+        action_target_id: 2,
+        read: false,
+        created_at: '2026-12-21T00:00:00Z',
+      },
+    ]);
+    expect(merged.merged).toHaveLength(1);
+    expect(merged.merged[0].kind).toBe('diplomacy');
+    expect(merged.merged[0].actionKind).toBe('point_request');
+
+    const scheduleNotifReconnectFetch = vi.fn();
+    const scheduleJitteredDiplomacyRefresh = vi.fn();
+    const handled = handleDiplomacyServerEvent(
+      { type: 'point_request_notice' },
+      {
+        stateRef: { current: { user: { logout_id: 's1' } } },
+        scheduleNotifReconnectFetch,
+        scheduleJitteredDiplomacyRefresh,
+      } as unknown as ServerEventDeps
+    );
+    expect(handled).toBe(true);
+    expect(scheduleNotifReconnectFetch).toHaveBeenCalledWith('refresh');
     expect(scheduleJitteredDiplomacyRefresh).toHaveBeenCalledTimes(1);
   });
 

@@ -6,6 +6,7 @@ use super::*;
 
 const MAX_POINTS_I64: i64 = i64::MAX;
 const DIPLOMACY_UPDATED_EVENT_JSON: &str = r#"{"type":"diplomacy_updated"}"#;
+const POINT_REQUEST_NOTICE_EVENT_JSON: &str = r#"{"type":"point_request_notice"}"#;
 const MAX_IDEMPOTENCY_KEY_LEN: usize = 128;
 
 fn extract_idempotency_key(headers: &HeaderMap) -> Result<Option<String>, Response> {
@@ -799,7 +800,22 @@ pub async fn request_faction_points(
             return api_internal_err("ポイント要求TXコミット失敗", e);
         }
         state.invalidate_diplomacy_cache();
-        state.broadcast_event_frame(encode_event_json(DIPLOMACY_UPDATED_EVENT_JSON));
+        if !target_officer_uids.is_empty() {
+            state.send_event_to_users(
+                &target_officer_uids,
+                encode_event_json(POINT_REQUEST_NOTICE_EVENT_JSON),
+            );
+        }
+        if let Ok(party_uids) =
+            collect_two_factions_member_uids_ex(&state.pool, op_fid, payload.target_faction_id).await
+        {
+            if !party_uids.is_empty() {
+                state.send_event_to_users(
+                    &party_uids,
+                    encode_event_json(DIPLOMACY_UPDATED_EVENT_JSON),
+                );
+            }
+        }
         state.broadcast_event_frame(encode_event_json(PUBLIC_LOG_UPDATED_EVENT_JSON));
         drop(action_guard);
 
@@ -1033,7 +1049,18 @@ pub async fn respond_point_proposal(
                 })
                 .to_string(),
             ));
-            state.broadcast_event_frame(encode_event_json(DIPLOMACY_UPDATED_EVENT_JSON));
+            if !from_member_uids.is_empty() {
+                state.send_event_to_users(
+                    &from_member_uids,
+                    encode_event_json(POINT_REQUEST_NOTICE_EVENT_JSON),
+                );
+            }
+            if !party_uids.is_empty() {
+                state.send_event_to_users(
+                    &party_uids,
+                    encode_event_json(DIPLOMACY_UPDATED_EVENT_JSON),
+                );
+            }
             state.broadcast_event_frame(encode_event_json(PUBLIC_LOG_UPDATED_EVENT_JSON));
             drop(action_guard);
 
@@ -1106,7 +1133,18 @@ pub async fn respond_point_proposal(
                 return api_internal_err("ポイント要求却下TXコミット失敗", e);
             }
             state.invalidate_diplomacy_cache();
-            state.broadcast_event_frame(encode_event_json(DIPLOMACY_UPDATED_EVENT_JSON));
+            if !from_member_uids.is_empty() {
+                state.send_event_to_users(
+                    &from_member_uids,
+                    encode_event_json(POINT_REQUEST_NOTICE_EVENT_JSON),
+                );
+            }
+            if !party_uids.is_empty() {
+                state.send_event_to_users(
+                    &party_uids,
+                    encode_event_json(DIPLOMACY_UPDATED_EVENT_JSON),
+                );
+            }
             state.broadcast_event_frame(encode_event_json(PUBLIC_LOG_UPDATED_EVENT_JSON));
             drop(action_guard);
 
@@ -1234,7 +1272,22 @@ pub async fn cancel_point_proposal(
             return api_internal_err("ポイント要求取り下げTXコミット失敗", e);
         }
         state.invalidate_diplomacy_cache();
-        state.broadcast_event_frame(encode_event_json(DIPLOMACY_UPDATED_EVENT_JSON));
+        if !from_member_uids.is_empty() {
+            state.send_event_to_users(
+                &from_member_uids,
+                encode_event_json(POINT_REQUEST_NOTICE_EVENT_JSON),
+            );
+        }
+        if let Ok(party_uids) =
+            collect_two_factions_member_uids_ex(&state.pool, op_fid, from_fid).await
+        {
+            if !party_uids.is_empty() {
+                state.send_event_to_users(
+                    &party_uids,
+                    encode_event_json(DIPLOMACY_UPDATED_EVENT_JSON),
+                );
+            }
+        }
         state.broadcast_event_frame(encode_event_json(PUBLIC_LOG_UPDATED_EVENT_JSON));
         drop(action_guard);
 

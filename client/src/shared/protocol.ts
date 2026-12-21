@@ -266,12 +266,12 @@ export interface NotificationItem {
   serverId?: number;
   /** サーバーDBに永続化されないローカル専用通知（フェーズ遷移・終盤ブースト・ブラウザ通知エラー等） */
   localOnly?: boolean;
-  kind: 'war' | 'ceasefire' | 'cession' | 'join_request' | 'faction' | 'info';
+  kind: 'war' | 'ceasefire' | 'cession' | 'diplomacy' | 'join_request' | 'faction' | 'info';
   title: string;
   message: string;
   createdAt: string;
   read: boolean;
-  actionKind?: 'join_request' | 'ceasefire_offer' | 'cession_offer';
+  actionKind?: 'join_request' | 'ceasefire_offer' | 'cession_offer' | 'point_request';
   /** join_request は申請者 user_id、ceasefire_offer は提案元 faction_id、cession_offer は proposal_id */
   actionTargetId?: number;
   highlightCells?: Array<[number, number]>;
