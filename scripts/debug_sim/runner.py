@@ -1003,7 +1003,7 @@ def run_simulation(
                             f"同盟加盟上限 ({alliance_max_members}) のため "
                             f"--min-alliances {args.min_alliances} を満たせません。"
                         )
-                    auto_max_factions_check = max(10, args.users // 3)
+                    auto_max_factions_check = max(args.min_factions, args.users // 3)
                     check_upper = (
                         min(args.users, auto_max_factions_check)
                         if args.max_factions is None
@@ -1071,7 +1071,7 @@ def run_simulation(
                 )
                 print(f"  開始状態確認: season_id={season_id}, tick={cur_tick}/{max_ticks}")
 
-                auto_max_factions = max(10, args.users // 3)
+                auto_max_factions = max(args.min_factions, args.users // 3)
                 faction_upper = (
                     min(args.users, auto_max_factions)
                     if args.max_factions is None

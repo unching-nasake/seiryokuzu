@@ -137,18 +137,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--admin-id", default="admin", help="管理者 ID（既定: admin）")
     parser.add_argument("--admin-pass", default="admin", help="管理者パスワード（既定: admin）")
-    parser.add_argument("--users", type=int, default=30, help="作成するユーザー数（既定: 30）")
+    parser.add_argument("--users", type=int, default=50, help="作成するユーザー数（既定: 50）")
     parser.add_argument(
         "--min-factions",
         type=int,
-        default=2,
-        help="作成する勢力数の下限（既定: 2、1 以上）",
+        default=25,
+        help="作成する勢力数の下限（既定: 25、1 以上）",
     )
     parser.add_argument(
         "--max-factions",
         type=int,
         default=None,
-        help="作成する勢力数の上限（未指定時は自動: min(users, max(10, users // 3))、1 以上）",
+        help="作成する勢力数の上限（未指定時は自動: min(users, max(min_factions, users // 3))、1 以上）",
     )
     parser.add_argument(
         "--min-alliances",
