@@ -286,6 +286,7 @@ fn check_log_search_rate_limit(state: &AppState, ip: &str) -> Result<(), Respons
     Ok(())
 }
 
+mod abandon;
 pub(crate) mod admin;
 mod admin_debug;
 mod auth_api;
@@ -329,6 +330,7 @@ use factions::{
     normalized_faction_pair, remaining_cooldown_secs, UserFactionRole,
 };
 
+pub use abandon::*;
 pub use admin::*;
 pub use admin_debug::*;
 pub use auth_api::*;

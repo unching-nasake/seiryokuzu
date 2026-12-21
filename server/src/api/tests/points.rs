@@ -73,19 +73,27 @@ async fn setup_points_api_state() -> (Arc<AppState>, i64, i64, i64, i64) {
 }
 
 #[tokio::test]
-async fn grant_faction_ap_validates_role_bounds_cooldown_and_clamps_ap() {
+async fn legacy_grant_ap_returns_410_gone() {
+    let (status, body) = response_json(grant_faction_ap().await).await;
+    assert_eq!(status, StatusCode::GONE);
+    assert_eq!(body["code"], "legacy_grant_ap_removed");
+}
+
+#[tokio::test]
+async fn refill_faction_all_ap_validates_role_cost_cooldown_idempotency_and_clamps_ap() {
     let (state, uid_leader_a, uid_member_a, _, _) = setup_points_api_state().await;
     let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
 
-    // AP 上限を 100 として、1人は 95（クランプ対象）、1人は 120（上限超過は削らない）に設定
+    // AP 上限を 100 として、1人は 25（100へ満杯）、1人は 120（上限超過は削らない）に設定
     let mut ap_cfg = state.current_ap_config();
     ap_cfg.max_ap = 100;
     *state.ap_config.write() = ap_cfg;
     let mut rules = state.current_game_rules();
-    rules.point_ap_grant_cooldown_ticks = 5;
+    rules.point_ap_refill_all_cost = 100_000;
+    rules.point_ap_grant_cooldown_ticks = 10;
     *state.game_rules.write() = rules;
 
-    sqlx::query("UPDATE users SET ap = 95 WHERE id = ?")
+    sqlx::query("UPDATE users SET ap = 25 WHERE id = ?")
         .bind(uid_leader_a)
         .execute(&state.pool)
         .await
@@ -98,54 +106,50 @@ async fn grant_faction_ap_validates_role_bounds_cooldown_and_clamps_ap() {
 
     // 一般メンバーは 403
     let (status, _) = response_json(
-        grant_faction_ap(
+        refill_faction_all_ap(
             ConnectInfo(addr),
             State(Arc::clone(&state)),
             logout_headers("tok_ma"),
             Path(1),
-            Json(GrantFactionApPayload { ap_amount: 10, max_total_cost: None }),
+            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
         )
         .await,
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // 範囲外 ap_amount は 400（旧APIの一時的ハードコード上限 100。フェーズ5で 410 Gone 化）
-    for bad in [0i64, 101] {
-        let (status, _) = response_json(
-            grant_faction_ap(
-                ConnectInfo(addr),
-                State(Arc::clone(&state)),
-                logout_headers("tok_la"),
-                Path(1),
-                Json(GrantFactionApPayload { ap_amount: bad, max_total_cost: None }),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-    }
-
-    // 残高不足は 409 (2人 * 20AP * 10 = 400 OK なので先に残高を一時的に 100 にする)
-    sqlx::query("UPDATE factions SET points = 100 WHERE id = 1")
-        .execute(&state.pool)
-        .await
-        .unwrap();
-    let (status, _) = response_json(
-        grant_faction_ap(
+    // 確認額が現在設定と不一致なら 409 point_refill_cost_changed
+    let (status, body) = response_json(
+        refill_faction_all_ap(
             ConnectInfo(addr),
             State(Arc::clone(&state)),
             logout_headers("tok_la"),
             Path(1),
-            Json(GrantFactionApPayload { ap_amount: 10, max_total_cost: None }),
+            Json(RefillFactionAllApPayload { expected_cost: Some(50_000) }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "point_refill_cost_changed");
+    assert_eq!(body["cost"], 100_000);
+
+    // 残高不足 (500 < 100_000) は 409
+    let (status, _) = response_json(
+        refill_faction_all_ap(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            logout_headers("tok_la"),
+            Path(1),
+            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
         )
         .await,
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
 
-    // 残高を 500 に戻し、WS 購読して正常実行を確認
-    sqlx::query("UPDATE factions SET points = 500 WHERE id = 1")
+    // 残高を 100K ちょうどにし、WS 購読して正常実行を確認
+    sqlx::query("UPDATE factions SET points = 100000 WHERE id = 1")
         .execute(&state.pool)
         .await
         .unwrap();
@@ -153,30 +157,31 @@ async fn grant_faction_ap_validates_role_bounds_cooldown_and_clamps_ap() {
     let (user_tx, mut user_rx) = tokio::sync::mpsc::channel(16);
     let conn_id = state.register_ws_user_sender(uid_leader_a, "tok_la".to_string(), user_tx);
 
+    let mut h_op = logout_headers("tok_la");
+    h_op.insert("x-idempotency-key", HeaderValue::from_static("op-refill-1"));
     let (status, body) = response_json(
-        grant_faction_ap(
+        refill_faction_all_ap(
             ConnectInfo(addr),
             State(Arc::clone(&state)),
-            logout_headers("tok_la"),
+            h_op.clone(),
             Path(1),
-            Json(GrantFactionApPayload { ap_amount: 10, max_total_cost: None }),
+            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
         )
         .await,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body={body}");
-    // 2人 * 10AP * 10 = 200
-    assert_eq!(body["spent_points"], 200);
-    assert_eq!(body["remaining_points"], 300);
-    assert_eq!(body["cooldown_ticks"], 5);
+    assert_eq!(body["spent_points"], 100_000);
+    assert_eq!(body["remaining_points"], 0);
+    assert_eq!(body["effective_max_ap"], 100);
+    assert_eq!(body["cooldown_ticks"], 10);
 
     let (pts, cd): (i64, i64) =
         sqlx::query_as("SELECT points, ap_grant_cooldown_ticks FROM factions WHERE id = 1")
             .fetch_one(&state.pool)
             .await
             .unwrap();
-    assert_eq!(pts, 300);
-    assert_eq!(cd, 5);
+    assert_eq!((pts, cd), (0, 10));
 
     let leader_ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = ?")
         .bind(uid_leader_a)
@@ -217,19 +222,66 @@ async fn grant_faction_ap_validates_role_bounds_cooldown_and_clamps_ap() {
     }
     assert!(saw_pts_ev);
 
-    // クールダウン中の再実行は 409
-    let (status, _) = response_json(
-        grant_faction_ap(
+    // 同一操作IDリプレイは前回結果を返す
+    let (s_rep, b_rep) = response_json(
+        refill_faction_all_ap(
             ConnectInfo(addr),
             State(Arc::clone(&state)),
-            logout_headers("tok_la"),
+            h_op,
             Path(1),
-            Json(GrantFactionApPayload { ap_amount: 1, max_total_cost: None }),
+            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(s_rep, StatusCode::OK);
+    assert_eq!(b_rep, body);
+
+    // クールダウン中の再実行は 409（副主昇格後も拒否）
+    sqlx::query("UPDATE factions SET points = 200000 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE faction_members SET is_vice_leader = 1 WHERE faction_id = 1 AND user_id = ?")
+        .bind(uid_member_a)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let (status, _) = response_json(
+        refill_faction_all_ap(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            logout_headers("tok_ma"),
+            Path(1),
+            Json(RefillFactionAllApPayload { expected_cost: None }),
         )
         .await,
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
+
+    // クールダウン解除後は副主でも成功
+    sqlx::query("UPDATE factions SET ap_grant_cooldown_ticks = 0 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET ap = 0 WHERE id = ?")
+        .bind(uid_leader_a)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let (status, _) = response_json(
+        refill_faction_all_ap(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            logout_headers("tok_ma"),
+            Path(1),
+            Json(RefillFactionAllApPayload { expected_cost: Some(100_000) }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -720,65 +772,9 @@ async fn ceasefire_point_transfer_validation_and_detail_preview() {
 }
 
 #[tokio::test]
-async fn send_and_grant_ap_are_idempotent_per_operation_id() {
+async fn send_is_idempotent_per_operation_id() {
     let (state, _, _, _, _) = setup_points_api_state().await;
     let addr: SocketAddr = "127.0.0.5:12348".parse().unwrap();
-
-    // クールダウン 0 でも同一操作 ID の AP 配布は再引落し・再配布されない
-    let mut rules = state.current_game_rules();
-    rules.point_ap_grant_cooldown_ticks = 0;
-    *state.game_rules.write() = rules;
-
-    let mut h_grant = logout_headers("tok_la");
-    h_grant.insert("x-idempotency-key", HeaderValue::from_static("op-grant-1"));
-    let (s1, b1) = response_json(
-        grant_faction_ap(
-            ConnectInfo(addr),
-            State(Arc::clone(&state)),
-            h_grant.clone(),
-            Path(1),
-            Json(GrantFactionApPayload { ap_amount: 5, max_total_cost: None }),
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(s1, StatusCode::OK, "b1={b1}");
-    // 2人 * 5AP * 10 = 100 消費 → 400
-    assert_eq!(b1["remaining_points"], 400);
-
-    // 同一 ID 再送: 前回の結果を返し再引落ししない
-    let (s2, b2) = response_json(
-        grant_faction_ap(
-            ConnectInfo(addr),
-            State(Arc::clone(&state)),
-            h_grant.clone(),
-            Path(1),
-            Json(GrantFactionApPayload { ap_amount: 5, max_total_cost: None }),
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(s2, StatusCode::OK);
-    assert_eq!(b2, b1);
-    let pts_after_replay: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
-        .fetch_one(&state.pool)
-        .await
-        .unwrap();
-    assert_eq!(pts_after_replay, 400);
-
-    // 同一 ID で異なる内容 → 409
-    let (s_diff, _) = response_json(
-        grant_faction_ap(
-            ConnectInfo(addr),
-            State(Arc::clone(&state)),
-            h_grant,
-            Path(1),
-            Json(GrantFactionApPayload { ap_amount: 6, max_total_cost: None }),
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(s_diff, StatusCode::CONFLICT);
 
     // 送金: 同一 ID 再送は再引落ししない、別 ID は意図的な追加送金として通る
     let mut h_send1 = logout_headers("tok_la");
@@ -797,7 +793,7 @@ async fn send_and_grant_ap_are_idempotent_per_operation_id() {
     )
     .await;
     assert_eq!(ss1, StatusCode::OK);
-    assert_eq!(sb1["remaining_points"], 370);
+    assert_eq!(sb1["remaining_points"], 470);
 
     let (ss2, sb2) = response_json(
         send_faction_points(
@@ -846,75 +842,5 @@ async fn send_and_grant_ap_are_idempotent_per_operation_id() {
     )
     .await;
     assert_eq!(ss3, StatusCode::OK);
-    assert_eq!(sb3["remaining_points"], 340);
-}
-
-#[tokio::test]
-async fn grant_faction_ap_rejects_when_cost_exceeds_confirmed_max_total_cost() {
-    let (state, _, _, _, _) = setup_points_api_state().await;
-    let addr: SocketAddr = "127.0.0.6:12349".parse().unwrap();
-
-    // 初期状態: 2人 * 5AP * 単価10 = 100
-    let mut rules = state.current_game_rules();
-    rules.point_ap_grant_cooldown_ticks = 5;
-    *state.game_rules.write() = rules;
-
-    // 1) 確認後に別メンバーが加入し 3人 (150) になった → 確認額 100 を超えるため 409
-    let uid_new = insert_test_user(&state.pool, "late_joiner", "tok_lj").await;
-    sqlx::query("UPDATE users SET faction_id = 1, ap = 50 WHERE id = ?")
-        .bind(uid_new)
-        .execute(&state.pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at) VALUES (1, ?, 0, '2026')")
-        .bind(uid_new)
-        .execute(&state.pool)
-        .await
-        .unwrap();
-
-    let (st1, b1) = response_json(
-        grant_faction_ap(
-            ConnectInfo(addr),
-            State(Arc::clone(&state)),
-            logout_headers("tok_la"),
-            Path(1),
-            Json(GrantFactionApPayload {
-                ap_amount: 5,
-                max_total_cost: Some(100),
-            }),
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(st1, StatusCode::CONFLICT, "b1={b1}");
-    assert_eq!(b1["code"], "point_grant_cost_increased");
-    assert_eq!(b1["estimate"]["member_count"], 3);
-    assert_eq!(b1["estimate"]["total_cost"], 150);
-
-    // 残高・クールダウンが変化していないこと（旧単価変更検証はフェーズ5で全員AP満杯APIテストへ置換）
-    let (pts, cd): (i64, i64) =
-        sqlx::query_as("SELECT points, ap_grant_cooldown_ticks FROM factions WHERE id = 1")
-            .fetch_one(&state.pool)
-            .await
-            .unwrap();
-    assert_eq!((pts, cd), (500, 0));
-
-    // 最新見積もり (150) で再確認すれば成功
-    let (st3, b3) = response_json(
-        grant_faction_ap(
-            ConnectInfo(addr),
-            State(Arc::clone(&state)),
-            logout_headers("tok_la"),
-            Path(1),
-            Json(GrantFactionApPayload {
-                ap_amount: 5,
-                max_total_cost: Some(150),
-            }),
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(st3, StatusCode::OK, "b3={b3}");
-    assert_eq!(b3["spent_points"], 150);
-    assert_eq!(b3["member_count"], 3);
+    assert_eq!(sb3["remaining_points"], 440);
 }

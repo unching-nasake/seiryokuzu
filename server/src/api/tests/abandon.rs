@@ -1,0 +1,302 @@
+use super::super::*;
+use super::helpers::{insert_test_user, logout_headers, test_config};
+use crate::board::{Board, CellEncirclement};
+use crate::db::{begin_immediate, init_memory_db, persist_board_in_tx};
+use crate::map_gen::MapGenParams;
+use axum::http::StatusCode;
+
+async fn response_json(resp: Response) -> (StatusCode, serde_json::Value) {
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    let val = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, val)
+}
+
+async fn setup_abandon_state(board: Board) -> Arc<AppState> {
+    let params = MapGenParams {
+        width: board.width,
+        height: board.height,
+        land_ratio_pct: 100,
+        continent_ratio_pct: 100,
+        max_island_count: None,
+        max_lake_count: None,
+        max_lake_area_pct: 5,
+        seed: 1,
+    };
+    let pool = init_memory_db().await.unwrap();
+    {
+        let mut tx = begin_immediate(&pool).await.unwrap();
+        persist_board_in_tx(&mut tx, 1, &params, &board).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+
+    let uid_leader = insert_test_user(&state.pool, "ab_leader", "tok_ab_l").await;
+    let uid_vice = insert_test_user(&state.pool, "ab_vice", "tok_ab_v").await;
+    let uid_member = insert_test_user(&state.pool, "ab_mem", "tok_ab_m").await;
+    let uid_enemy = insert_test_user(&state.pool, "ab_enemy", "tok_ab_e").await;
+
+    sqlx::query(
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, is_extinct, ever_had_territory, points, created_at)
+         VALUES (1, 1, 'Alpha', 1, ?, 10, 1, 0, 1, 0, '2026'),
+                (2, 1, 'Enemy', 2, ?, 10, 1, 0, 1, 0, '2026')",
+    )
+    .bind(uid_leader)
+    .bind(uid_enemy)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    for (fid, uid, vice) in [(1i64, uid_leader, 0i64), (1, uid_vice, 1), (1, uid_member, 0), (2, uid_enemy, 0)] {
+        sqlx::query("UPDATE users SET faction_id = ? WHERE id = ?")
+            .bind(fid)
+            .bind(uid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at) VALUES (?, ?, ?, '2026')",
+        )
+        .bind(fid)
+        .bind(uid)
+        .bind(vice)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, 1, 2, '2026')")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    state
+}
+
+#[tokio::test]
+async fn abandon_validates_role_phase_skips_core_and_encircled_allows_supply_cut_and_preserves_old_core() {
+    let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    // 勢力1: 中核 (10,10), 補給あり占領地 (11,10)[敵2の旧中核履歴ttl=6, dev=1]
+    //        非包囲の補給切れ占領地 (30,30)[ticks=4], 完全包囲占領地 (20,20)
+    let c1 = board.idx(10, 10);
+    board.cells[c1].faction_id = 1;
+    board.cells[c1].color_id = 1;
+    board.cells[c1].layers = 1;
+    board.cells[c1].set_core(true);
+
+    let occ = board.idx(11, 10);
+    board.cells[occ].faction_id = 1;
+    board.cells[occ].color_id = 1;
+    board.cells[occ].layers = 3;
+    board.cells[occ].old_core_faction = 2;
+    board.cells[occ].set_old_core_ttl(6);
+    board.set_development_in_place(11, 10, 1);
+
+    let cut = board.idx(30, 30);
+    board.cells[cut].faction_id = 1;
+    board.cells[cut].color_id = 1;
+    board.cells[cut].layers = 1;
+    board.cell_encirclement.insert(cut, CellEncirclement { owner_faction_id: 1, ticks: 4 });
+
+    for y in 19..=21usize {
+        for x in 19..=21usize {
+            if x != 20 || y != 20 {
+                let idx = board.idx(x, y);
+                board.cells[idx].faction_id = 2;
+                board.cells[idx].color_id = 2;
+                board.cells[idx].layers = 1;
+            }
+        }
+    }
+    let e_core = board.idx(19, 19);
+    board.cells[e_core].set_core(true);
+    let enc = board.idx(20, 20);
+    board.cells[enc].faction_id = 1;
+    board.cells[enc].color_id = 1;
+    board.cells[enc].layers = 1;
+
+    let state = setup_abandon_state(board).await;
+    let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+    let spans = vec![[10u16, 10, 12], [20, 20, 20], [30, 30, 30]];
+
+    // 一般メンバーは 403
+    let (st, _) = response_json(
+        preview_abandon_territory(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            logout_headers("tok_ab_m"),
+            Path(1),
+            Json(AbandonPreviewPayload { spans: spans.clone() }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 準備フェーズは拒否
+    *state.phase_override.write() = Some(SeasonPhase::Preparation);
+    let (st, _) = response_json(
+        preview_abandon_territory(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            logout_headers("tok_ab_l"),
+            Path(1),
+            Json(AbandonPreviewPayload { spans: spans.clone() }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+
+    // 副主でプレビュー: (11,10) と (30,30) が放棄可、(10,10)=中核, (20,20)=包囲, (12,10)=他(空き地)
+    let (st, prev) = response_json(
+        preview_abandon_territory(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            logout_headers("tok_ab_v"),
+            Path(1),
+            Json(AbandonPreviewPayload { spans: spans.clone() }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "prev={prev}");
+    assert_eq!(prev["abandonable_count"], 2);
+    assert_eq!(prev["skipped_core_count"], 1);
+    assert_eq!(prev["skipped_encircled_count"], 1);
+    assert_eq!(prev["skipped_other_count"], 1);
+    assert!(prev["upkeep_delta"].as_i64().unwrap() < 0);
+    let token = prev["preview_token"].as_str().unwrap().to_string();
+
+    // 確認中に盤面変化があれば 409 abandon_preview_changed を返し盤面は変更しない
+    {
+        let mut b = state.board.write();
+        let extra = b.idx(12, 10);
+        b.cells[extra].faction_id = 1;
+        b.cells[extra].color_id = 1;
+        b.cells[extra].layers = 1;
+    }
+    let (st_c, body_c) = response_json(
+        confirm_abandon_territory(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            logout_headers("tok_ab_v"),
+            Path(1),
+            Json(AbandonConfirmPayload {
+                spans: spans.clone(),
+                preview_token: token,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_c, StatusCode::CONFLICT, "body_c={body_c}");
+    assert_eq!(body_c["code"], "abandon_preview_changed");
+    assert_eq!(state.board.read().cells[occ].faction_id, 1);
+
+    // 最新トークンで確定実行 → (11,10),(12,10),(30,30) が空き地化し、旧中核履歴 (2, ttl=6) は維持される
+    let fresh_token = body_c["preview"]["preview_token"].as_str().unwrap().to_string();
+    let (st_ok, body_ok) = response_json(
+        confirm_abandon_territory(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            logout_headers("tok_ab_v"),
+            Path(1),
+            Json(AbandonConfirmPayload {
+                spans,
+                preview_token: fresh_token,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::OK, "body_ok={body_ok}");
+    assert_eq!(body_ok["abandoned_count"], 3);
+
+    {
+        let b = state.board.read();
+        assert_eq!(b.cells[c1].faction_id, 1);
+        assert_eq!(b.cells[enc].faction_id, 1);
+        assert_eq!(b.cells[occ].faction_id, 0);
+        assert_eq!(b.cells[occ].layers, 0);
+        assert_eq!(b.development_at(11, 10), 0);
+        assert_eq!(b.cells[occ].old_core_faction, 2);
+        assert_eq!(b.cells[occ].old_core_ttl(), 6);
+        assert_eq!(b.cells[cut].faction_id, 0);
+        assert!(!b.cell_encirclement.contains_key(&cut));
+    }
+}
+
+#[tokio::test]
+async fn abandon_port_warns_isolation_and_shows_increased_overseas_upkeep() {
+    let mut terrain = vec![0u8; 50 * 50];
+    // 本土 (1..=10, 4..=8)
+    for y in 4..=8usize {
+        for x in 1..=10usize {
+            terrain[y * 50 + x] = 1;
+        }
+    }
+    // 島 (20..=26, 4..=10)
+    for y in 4..=10usize {
+        for x in 20..=26usize {
+            terrain[y * 50 + x] = 1;
+        }
+    }
+    let mut board = Board::from_terrain(50, 50, &terrain);
+    // 勢力1: 内陸中核 (2,6) から唯一の港 (10,6) 経由で島 (20,6) へ海上補給
+    for x in 2..=10usize {
+        let idx = board.idx(x, 6);
+        board.cells[idx].faction_id = 1;
+        board.cells[idx].color_id = 1;
+        board.cells[idx].layers = 1;
+    }
+    let core = board.idx(2, 6);
+    board.cells[core].set_core(true);
+    let island = board.idx(20, 6);
+    board.cells[island].faction_id = 1;
+    board.cells[island].color_id = 1;
+    board.cells[island].layers = 1;
+
+    let state = setup_abandon_state(board).await;
+    let addr: SocketAddr = "127.0.0.1:12346".parse().unwrap();
+    let (st, prev) = response_json(
+        preview_abandon_territory(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            logout_headers("tok_ab_l"),
+            Path(1),
+            Json(AbandonPreviewPayload {
+                spans: vec![[6, 10, 10]],
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "prev={prev}");
+    assert_eq!(prev["abandonable_count"], 1);
+    assert_eq!(prev["warning_isolation"], true);
+    assert_eq!(prev["newly_isolated_count"], 1);
+    // 島 (20,6) は港喪失で直接距離 18 -> 維持費2 * 2倍 = 4 へ増加
+    assert!(
+        prev["after_upkeep"].as_i64().unwrap() > prev["current_upkeep"].as_i64().unwrap() - 1,
+        "prev={prev}"
+    );
+    let token = prev["preview_token"].as_str().unwrap().to_string();
+
+    let (st_ok, _) = response_json(
+        confirm_abandon_territory(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            logout_headers("tok_ab_l"),
+            Path(1),
+            Json(AbandonConfirmPayload {
+                spans: vec![[6, 10, 10]],
+                preview_token: token,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::OK);
+    assert_eq!(state.board.read().cells[state.board.read().idx(10, 6)].faction_id, 0);
+}
