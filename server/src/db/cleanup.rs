@@ -219,206 +219,10 @@ pub async fn cleanup_old_data_with_shutdown(
         }
     }
 
-    const LOG_DELETE_BATCH_SIZE: i64 = 500;
-    const TIMELAPSE_DELETE_BATCH_SIZE: i64 = 50;
-    const CHUNK_DELETE_BATCH_SIZE: i64 = 50;
-    const MAX_DELETE_BATCHES_PER_PASS: usize = 512;
     let mut deleted_any = false;
 
     // 実整理と同じ可視・非表示区分（旧所属宛ての非表示申請通知は 'hidden' 別枠）で集計し、
     // 可視通知30件＋非表示通知30件のようなユーザーを毎回誤抽出して空振り再集計するのを防ぐ
-    macro_rules! retention_category_sql {
-        () => {
-            concat!(
-                "CASE WHEN ", super::notifications::visible_notification_sql!(),
-                " THEN ", super::notifications::notif_category_case_sql!(),
-                " ELSE 'hidden' END"
-            )
-        };
-    }
-    const HEAVY_NOTIF_USERS_PAGE_SIZE: usize = 500;
-    const HEAVY_NOTIF_USERS_SQL: &str = concat!(
-        "SELECT user_id FROM (",
-        "SELECT user_id, ",
-        retention_category_sql!(),
-        " AS category FROM user_notifications WHERE season_id = ? AND user_id > ?",
-        ") GROUP BY user_id HAVING ",
-        "SUM(CASE WHEN category = 'war' THEN 1 ELSE 0 END) > ? ",
-        "OR SUM(CASE WHEN category = 'diplomacy' THEN 1 ELSE 0 END) > ? ",
-        "OR SUM(CASE WHEN category = 'faction' THEN 1 ELSE 0 END) > ? ",
-        "OR SUM(CASE WHEN category = 'system' THEN 1 ELSE 0 END) > ? ",
-        "OR SUM(CASE WHEN category = 'hidden' THEN 1 ELSE 0 END) > ? ",
-        "ORDER BY user_id ASC LIMIT 500",
-    );
-    const HEAVY_NOTIF_CATEGORIES_FOR_USER_SQL: &str = concat!(
-        "SELECT ",
-        retention_category_sql!(),
-        " AS category FROM user_notifications WHERE season_id = ? AND user_id = ? GROUP BY category HAVING COUNT(*) > ?",
-    );
-    const NOTIF_CUTOFF_SQL: &str = concat!(
-        "SELECT id FROM user_notifications WHERE season_id = ? AND user_id = ? AND (",
-        retention_category_sql!(),
-        ") = ? ORDER BY id DESC LIMIT 1 OFFSET ?",
-    );
-    const NOTIF_DELETE_SQL: &str = concat!(
-        "DELETE FROM user_notifications WHERE id IN (SELECT id FROM user_notifications WHERE season_id = ? AND user_id = ? AND (",
-        retention_category_sql!(),
-        ") = ? AND id <= ? ORDER BY id ASC LIMIT ?)",
-    );
-
-    enum CleanupBatchQuery {
-        SeasonLogsTerritory { sid: i64, cutoff_id: i64 },
-        SeasonLogsOther { sid: i64, cutoff_id: i64 },
-        OldTimelapse { cutoff: i64 },
-        OldChunks { cutoff: i64 },
-        OldPainterChunks { cutoff: i64 },
-        OldDevChunks { cutoff: i64 },
-        OldPlayerLogs { cutoff: i64 },
-        UserNotifications {
-            season_id: i64,
-            user_id: i64,
-            category: String,
-            keep_per_category: i64,
-        },
-    }
-
-    enum BatchDeleteOutcome {
-        Shutdown,
-        Completed,
-        IncompleteOrError,
-    }
-
-    async fn run_cleanup_delete_batches(
-        pool: &SqlitePool,
-        query: CleanupBatchQuery,
-        max_batches: usize,
-        shutdown_rx: Option<&tokio::sync::watch::Receiver<bool>>,
-        deleted_any: &mut bool,
-    ) -> BatchDeleteOutcome {
-        let is_shutting_down = || shutdown_rx.is_some_and(|rx| *rx.borrow());
-        let (sql, batch_size, label) = match query {
-            CleanupBatchQuery::SeasonLogsTerritory { sid, .. } => (
-                "DELETE FROM player_logs WHERE id IN (SELECT id FROM player_logs WHERE season_id = ? AND category = 'territory' AND id <= ? ORDER BY id ASC LIMIT ?)",
-                LOG_DELETE_BATCH_SIZE,
-                format!("塗り行動ログのクリーンアップ (season_id={})", sid),
-            ),
-            CleanupBatchQuery::SeasonLogsOther { sid, .. } => (
-                "DELETE FROM player_logs WHERE id IN (SELECT id FROM player_logs WHERE season_id = ? AND category != 'territory' AND id <= ? ORDER BY id ASC LIMIT ?)",
-                LOG_DELETE_BATCH_SIZE,
-                format!("通常行動ログのクリーンアップ (season_id={})", sid),
-            ),
-            CleanupBatchQuery::OldTimelapse { .. } => (
-                "DELETE FROM timelapse_frames WHERE id IN (SELECT id FROM timelapse_frames WHERE season_id < ? AND season_id IN (SELECT season_id FROM timelapse_archives WHERE retained = 0) LIMIT ?)",
-                TIMELAPSE_DELETE_BATCH_SIZE,
-                "旧タイムラプス削除".to_string(),
-            ),
-            CleanupBatchQuery::OldChunks { .. } => (
-                "DELETE FROM chunks WHERE rowid IN (SELECT rowid FROM chunks WHERE season_id < ? LIMIT ?)",
-                CHUNK_DELETE_BATCH_SIZE,
-                "旧チャンク削除".to_string(),
-            ),
-            CleanupBatchQuery::OldPainterChunks { .. } => (
-                "DELETE FROM cell_painter_chunks WHERE rowid IN (SELECT rowid FROM cell_painter_chunks WHERE season_id < ? LIMIT ?)",
-                CHUNK_DELETE_BATCH_SIZE,
-                "旧塗りプレイヤーチャンク削除".to_string(),
-            ),
-            CleanupBatchQuery::OldDevChunks { .. } => (
-                "DELETE FROM cell_development_chunks WHERE rowid IN (SELECT rowid FROM cell_development_chunks WHERE season_id < ? LIMIT ?)",
-                CHUNK_DELETE_BATCH_SIZE,
-                "旧開発度チャンク削除".to_string(),
-            ),
-            CleanupBatchQuery::OldPlayerLogs { .. } => (
-                "DELETE FROM player_logs WHERE id IN (SELECT id FROM player_logs WHERE season_id < ? LIMIT ?)",
-                LOG_DELETE_BATCH_SIZE,
-                "旧シーズン行動ログのクリーンアップ".to_string(),
-            ),
-            CleanupBatchQuery::UserNotifications { user_id, ref category, .. } => (
-                NOTIF_DELETE_SQL,
-                LOG_DELETE_BATCH_SIZE,
-                format!("ユーザー通知整理 (user_id={}, category={})", user_id, category),
-            ),
-        };
-
-        for batch_idx in 0..max_batches {
-            if is_shutting_down() {
-                return BatchDeleteOutcome::Shutdown;
-            }
-            let mut tx = match begin_immediate(pool).await {
-                Ok(tx) => tx,
-                Err(e) => {
-                    tracing::error!("{}TX開始に失敗しました: {}", label, e);
-                    return BatchDeleteOutcome::IncompleteOrError;
-                }
-            };
-            let exec_res = match &query {
-                CleanupBatchQuery::SeasonLogsTerritory { sid, cutoff_id }
-                | CleanupBatchQuery::SeasonLogsOther { sid, cutoff_id } => {
-                    sqlx::query(sql).bind(sid).bind(cutoff_id).bind(batch_size).execute(&mut *tx).await
-                }
-                CleanupBatchQuery::OldTimelapse { cutoff }
-                | CleanupBatchQuery::OldChunks { cutoff }
-                | CleanupBatchQuery::OldPainterChunks { cutoff }
-                | CleanupBatchQuery::OldDevChunks { cutoff }
-                | CleanupBatchQuery::OldPlayerLogs { cutoff } => {
-                    sqlx::query(sql).bind(cutoff).bind(batch_size).execute(&mut *tx).await
-                }
-                CleanupBatchQuery::UserNotifications { season_id, user_id, category, keep_per_category } => {
-                    // 各削除トランザクション内で対象と境界を再判定し、マップ再生成後の保持対象通知を誤削除しない
-                    let cutoff_id: Option<i64> = match sqlx::query_scalar(NOTIF_CUTOFF_SQL)
-                        .bind(season_id)
-                        .bind(user_id)
-                        .bind(category)
-                        .bind(keep_per_category)
-                        .fetch_optional(&mut *tx)
-                        .await
-                    {
-                        Ok(id) => id,
-                        Err(e) => {
-                            tracing::error!("{}の境界再判定に失敗しました: {}", label, e);
-                            return BatchDeleteOutcome::IncompleteOrError;
-                        }
-                    };
-                    let Some(cid) = cutoff_id else {
-                        return BatchDeleteOutcome::Completed;
-                    };
-                    sqlx::query(sql)
-                        .bind(season_id)
-                        .bind(user_id)
-                        .bind(category)
-                        .bind(cid)
-                        .bind(batch_size)
-                        .execute(&mut *tx)
-                        .await
-                }
-            };
-            let affected = match exec_res {
-                Ok(res) => res.rows_affected(),
-                Err(e) => {
-                    tracing::error!("{}に失敗しました: {}", label, e);
-                    return BatchDeleteOutcome::IncompleteOrError;
-                }
-            };
-            if let Err(e) = tx.commit().await {
-                tracing::error!("{}TXコミットに失敗しました: {}", label, e);
-                return BatchDeleteOutcome::IncompleteOrError;
-            }
-            if affected > 0 {
-                *deleted_any = true;
-            }
-            if affected < batch_size as u64 {
-                return BatchDeleteOutcome::Completed;
-            }
-            // wal_autocheckpoint=0 運用のため、長い削除ループ中も定期的に PASSIVE チェックポイントで WAL 肥大を抑える
-            if (batch_idx + 1) % 8 == 0 {
-                let _ = sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
-                    .execute(pool)
-                    .await;
-            }
-            pause_between_cleanup_batches(shutdown_rx).await;
-        }
-        BatchDeleteOutcome::IncompleteOrError
-    }
-
     // 塗りログは件数が多くなりやすいため別枠で上限管理し、短いバッチTXに分割してロック占有を抑える
     for (sid, terr_cutoff_id, other_cutoff_id) in trim_targets {
         if is_shutting_down() {
@@ -670,6 +474,231 @@ pub async fn cleanup_old_data_with_shutdown(
     }
 
     // 現シーズンのユーザー通知がカテゴリ別上限を超えた対象のみ、各カテゴリ最新30件を残して古い通知を整理する
+    if !cleanup_excess_user_notifications(pool, current_season_id, shutdown_rx, &mut deleted_any).await {
+        return;
+    }
+
+    // 削除対象がない回でも freelist_count を監視して空きページ回収を継続する
+    let reclaimed_any = reclaim_freelist_pages(pool, shutdown_rx, deleted_any).await;
+
+    if !is_shutting_down() {
+        if deleted_any || reclaimed_any {
+            if let Err(e) = sqlx::query("PRAGMA optimize").execute(pool).await {
+                tracing::warn!("クリーンアップ後の PRAGMA optimize に失敗しました: {}", e);
+            }
+        }
+    }
+}
+
+
+macro_rules! retention_category_sql {
+    () => {
+        concat!(
+            "CASE WHEN ", super::notifications::visible_notification_sql!(),
+            " THEN ", super::notifications::notif_category_case_sql!(),
+            " ELSE 'hidden' END"
+        )
+    };
+}
+const HEAVY_NOTIF_USERS_PAGE_SIZE: usize = 500;
+const LOG_DELETE_BATCH_SIZE: i64 = 500;
+const TIMELAPSE_DELETE_BATCH_SIZE: i64 = 50;
+const CHUNK_DELETE_BATCH_SIZE: i64 = 50;
+const MAX_DELETE_BATCHES_PER_PASS: usize = 512;
+
+const HEAVY_NOTIF_USERS_SQL: &str = concat!(
+    "SELECT user_id FROM (",
+    "SELECT user_id, ",
+    retention_category_sql!(),
+    " AS category FROM user_notifications WHERE season_id = ? AND user_id > ?",
+    ") GROUP BY user_id HAVING ",
+    "SUM(CASE WHEN category = 'war' THEN 1 ELSE 0 END) > ? ",
+    "OR SUM(CASE WHEN category = 'diplomacy' THEN 1 ELSE 0 END) > ? ",
+    "OR SUM(CASE WHEN category = 'faction' THEN 1 ELSE 0 END) > ? ",
+    "OR SUM(CASE WHEN category = 'system' THEN 1 ELSE 0 END) > ? ",
+    "OR SUM(CASE WHEN category = 'hidden' THEN 1 ELSE 0 END) > ? ",
+    "ORDER BY user_id ASC LIMIT 500",
+);
+const HEAVY_NOTIF_CATEGORIES_FOR_USER_SQL: &str = concat!(
+    "SELECT ",
+    retention_category_sql!(),
+    " AS category FROM user_notifications WHERE season_id = ? AND user_id = ? GROUP BY category HAVING COUNT(*) > ?",
+);
+const NOTIF_CUTOFF_SQL: &str = concat!(
+    "SELECT id FROM user_notifications WHERE season_id = ? AND user_id = ? AND (",
+    retention_category_sql!(),
+    ") = ? ORDER BY id DESC LIMIT 1 OFFSET ?",
+);
+const NOTIF_DELETE_SQL: &str = concat!(
+    "DELETE FROM user_notifications WHERE id IN (SELECT id FROM user_notifications WHERE season_id = ? AND user_id = ? AND (",
+    retention_category_sql!(),
+    ") = ? AND id <= ? ORDER BY id ASC LIMIT ?)",
+);
+
+
+enum CleanupBatchQuery {
+    SeasonLogsTerritory { sid: i64, cutoff_id: i64 },
+    SeasonLogsOther { sid: i64, cutoff_id: i64 },
+    OldTimelapse { cutoff: i64 },
+    OldChunks { cutoff: i64 },
+    OldPainterChunks { cutoff: i64 },
+    OldDevChunks { cutoff: i64 },
+    OldPlayerLogs { cutoff: i64 },
+    UserNotifications {
+        season_id: i64,
+        user_id: i64,
+        category: String,
+        keep_per_category: i64,
+    },
+}
+
+enum BatchDeleteOutcome {
+    Shutdown,
+    Completed,
+    IncompleteOrError,
+}
+
+async fn run_cleanup_delete_batches(
+    pool: &SqlitePool,
+    query: CleanupBatchQuery,
+    max_batches: usize,
+    shutdown_rx: Option<&tokio::sync::watch::Receiver<bool>>,
+    deleted_any: &mut bool,
+) -> BatchDeleteOutcome {
+    let is_shutting_down = || shutdown_rx.is_some_and(|rx| *rx.borrow());
+    let (sql, batch_size, label) = match query {
+        CleanupBatchQuery::SeasonLogsTerritory { sid, .. } => (
+            "DELETE FROM player_logs WHERE id IN (SELECT id FROM player_logs WHERE season_id = ? AND category = 'territory' AND id <= ? ORDER BY id ASC LIMIT ?)",
+            LOG_DELETE_BATCH_SIZE,
+            format!("塗り行動ログのクリーンアップ (season_id={})", sid),
+        ),
+        CleanupBatchQuery::SeasonLogsOther { sid, .. } => (
+            "DELETE FROM player_logs WHERE id IN (SELECT id FROM player_logs WHERE season_id = ? AND category != 'territory' AND id <= ? ORDER BY id ASC LIMIT ?)",
+            LOG_DELETE_BATCH_SIZE,
+            format!("通常行動ログのクリーンアップ (season_id={})", sid),
+        ),
+        CleanupBatchQuery::OldTimelapse { .. } => (
+            "DELETE FROM timelapse_frames WHERE id IN (SELECT id FROM timelapse_frames WHERE season_id < ? AND season_id IN (SELECT season_id FROM timelapse_archives WHERE retained = 0) LIMIT ?)",
+            TIMELAPSE_DELETE_BATCH_SIZE,
+            "旧タイムラプス削除".to_string(),
+        ),
+        CleanupBatchQuery::OldChunks { .. } => (
+            "DELETE FROM chunks WHERE rowid IN (SELECT rowid FROM chunks WHERE season_id < ? LIMIT ?)",
+            CHUNK_DELETE_BATCH_SIZE,
+            "旧チャンク削除".to_string(),
+        ),
+        CleanupBatchQuery::OldPainterChunks { .. } => (
+            "DELETE FROM cell_painter_chunks WHERE rowid IN (SELECT rowid FROM cell_painter_chunks WHERE season_id < ? LIMIT ?)",
+            CHUNK_DELETE_BATCH_SIZE,
+            "旧塗りプレイヤーチャンク削除".to_string(),
+        ),
+        CleanupBatchQuery::OldDevChunks { .. } => (
+            "DELETE FROM cell_development_chunks WHERE rowid IN (SELECT rowid FROM cell_development_chunks WHERE season_id < ? LIMIT ?)",
+            CHUNK_DELETE_BATCH_SIZE,
+            "旧開発度チャンク削除".to_string(),
+        ),
+        CleanupBatchQuery::OldPlayerLogs { .. } => (
+            "DELETE FROM player_logs WHERE id IN (SELECT id FROM player_logs WHERE season_id < ? LIMIT ?)",
+            LOG_DELETE_BATCH_SIZE,
+            "旧シーズン行動ログのクリーンアップ".to_string(),
+        ),
+        CleanupBatchQuery::UserNotifications { user_id, ref category, .. } => (
+            NOTIF_DELETE_SQL,
+            LOG_DELETE_BATCH_SIZE,
+            format!("ユーザー通知整理 (user_id={}, category={})", user_id, category),
+        ),
+    };
+
+    for batch_idx in 0..max_batches {
+        if is_shutting_down() {
+            return BatchDeleteOutcome::Shutdown;
+        }
+        let mut tx = match begin_immediate(pool).await {
+            Ok(tx) => tx,
+            Err(e) => {
+                tracing::error!("{}TX開始に失敗しました: {}", label, e);
+                return BatchDeleteOutcome::IncompleteOrError;
+            }
+        };
+        let exec_res = match &query {
+            CleanupBatchQuery::SeasonLogsTerritory { sid, cutoff_id }
+            | CleanupBatchQuery::SeasonLogsOther { sid, cutoff_id } => {
+                sqlx::query(sql).bind(sid).bind(cutoff_id).bind(batch_size).execute(&mut *tx).await
+            }
+            CleanupBatchQuery::OldTimelapse { cutoff }
+            | CleanupBatchQuery::OldChunks { cutoff }
+            | CleanupBatchQuery::OldPainterChunks { cutoff }
+            | CleanupBatchQuery::OldDevChunks { cutoff }
+            | CleanupBatchQuery::OldPlayerLogs { cutoff } => {
+                sqlx::query(sql).bind(cutoff).bind(batch_size).execute(&mut *tx).await
+            }
+            CleanupBatchQuery::UserNotifications { season_id, user_id, category, keep_per_category } => {
+                // 各削除トランザクション内で対象と境界を再判定し、マップ再生成後の保持対象通知を誤削除しない
+                let cutoff_id: Option<i64> = match sqlx::query_scalar(NOTIF_CUTOFF_SQL)
+                    .bind(season_id)
+                    .bind(user_id)
+                    .bind(category)
+                    .bind(keep_per_category)
+                    .fetch_optional(&mut *tx)
+                    .await
+                {
+                    Ok(id) => id,
+                    Err(e) => {
+                        tracing::error!("{}の境界再判定に失敗しました: {}", label, e);
+                        return BatchDeleteOutcome::IncompleteOrError;
+                    }
+                };
+                let Some(cid) = cutoff_id else {
+                    return BatchDeleteOutcome::Completed;
+                };
+                sqlx::query(sql)
+                    .bind(season_id)
+                    .bind(user_id)
+                    .bind(category)
+                    .bind(cid)
+                    .bind(batch_size)
+                    .execute(&mut *tx)
+                    .await
+            }
+        };
+        let affected = match exec_res {
+            Ok(res) => res.rows_affected(),
+            Err(e) => {
+                tracing::error!("{}に失敗しました: {}", label, e);
+                return BatchDeleteOutcome::IncompleteOrError;
+            }
+        };
+        if let Err(e) = tx.commit().await {
+            tracing::error!("{}TXコミットに失敗しました: {}", label, e);
+            return BatchDeleteOutcome::IncompleteOrError;
+        }
+        if affected > 0 {
+            *deleted_any = true;
+        }
+        if affected < batch_size as u64 {
+            return BatchDeleteOutcome::Completed;
+        }
+        // wal_autocheckpoint=0 運用のため、長い削除ループ中も定期的に PASSIVE チェックポイントで WAL 肥大を抑える
+        if (batch_idx + 1) % 8 == 0 {
+            let _ = sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
+                .execute(pool)
+                .await;
+        }
+        pause_between_cleanup_batches(shutdown_rx).await;
+    }
+    BatchDeleteOutcome::IncompleteOrError
+}
+
+
+/// 現シーズンのユーザー通知がカテゴリ別上限を超えた対象のみ、各カテゴリ最新 30 件を残して古い通知を整理する。
+/// シャットダウンシグナルで中断した場合は `false` を返す。
+async fn cleanup_excess_user_notifications(
+    pool: &SqlitePool,
+    current_season_id: i64,
+    shutdown_rx: Option<&tokio::sync::watch::Receiver<bool>>,
+    deleted_any: &mut bool,
+) -> bool {
+    let is_shutting_down = || shutdown_rx.is_some_and(|rx| *rx.borrow());
     if !is_shutting_down() {
         const MAX_NOTIF_TRIM_THRESHOLD_PER_CATEGORY: i64 = 50;
         const KEEP_NOTIF_PER_CATEGORY: i64 = super::MAX_NOTIF_PER_CATEGORY;
@@ -677,7 +706,7 @@ pub async fn cleanup_old_data_with_shutdown(
         let mut notification_batches = 0usize;
         loop {
             if is_shutting_down() {
-                return;
+                return false;
             }
             let heavy_users: Vec<i64> = match sqlx::query_scalar(HEAVY_NOTIF_USERS_SQL)
                 .bind(current_season_id)
@@ -705,7 +734,7 @@ pub async fn cleanup_old_data_with_shutdown(
             }
             for target_uid in heavy_users {
                 if is_shutting_down() {
-                    return;
+                    return false;
                 }
                 let categories: Vec<String> = match sqlx::query_scalar(HEAVY_NOTIF_CATEGORIES_FOR_USER_SQL)
                     .bind(current_season_id)
@@ -726,7 +755,7 @@ pub async fn cleanup_old_data_with_shutdown(
                 };
                 for category in categories {
                     if is_shutting_down() {
-                        return;
+                        return false;
                     }
                     if matches!(
                         run_cleanup_delete_batches(
@@ -739,12 +768,12 @@ pub async fn cleanup_old_data_with_shutdown(
                             },
                             MAX_DELETE_BATCHES_PER_PASS,
                             shutdown_rx,
-                            &mut deleted_any,
+                            &mut *deleted_any,
                         )
                         .await,
                         BatchDeleteOutcome::Shutdown
                     ) {
-                        return;
+                        return false;
                     }
                     // 端数だけの削除もユーザー・カテゴリをまたいで数える。
                     notification_batches += 1;
@@ -762,7 +791,16 @@ pub async fn cleanup_old_data_with_shutdown(
         }
     }
 
-    // 削除対象がない回でも freelist_count を監視して空きページ回収を継続する
+    true
+}
+
+/// `freelist_count` を監視し、incremental vacuum が有効な場合に空きページ回収を継続する。
+async fn reclaim_freelist_pages(
+    pool: &SqlitePool,
+    shutdown_rx: Option<&tokio::sync::watch::Receiver<bool>>,
+    deleted_any: bool,
+) -> bool {
+    let is_shutting_down = || shutdown_rx.is_some_and(|rx| *rx.borrow());
     let mut reclaimed_any = false;
     if !is_shutting_down() {
         if deleted_any {
@@ -778,7 +816,7 @@ pub async fn cleanup_old_data_with_shutdown(
             const MAX_VACUUM_ROUNDS: usize = 10;
             for round_idx in 0..MAX_VACUUM_ROUNDS {
                 if is_shutting_down() {
-                    return;
+                    return reclaimed_any;
                 }
                 let before_free: i64 = sqlx::query_scalar("PRAGMA freelist_count")
                     .fetch_one(pool)
@@ -814,13 +852,7 @@ pub async fn cleanup_old_data_with_shutdown(
         }
     }
 
-    if !is_shutting_down() {
-        if deleted_any || reclaimed_any {
-            if let Err(e) = sqlx::query("PRAGMA optimize").execute(pool).await {
-                tracing::warn!("クリーンアップ後の PRAGMA optimize に失敗しました: {}", e);
-            }
-        }
-    }
+    reclaimed_any
 }
 
 /// 肥大化 WAL の RESTART / TRUNCATE を短い busy_timeout (250ms) で試行し、完了後に元の設定へ戻す
