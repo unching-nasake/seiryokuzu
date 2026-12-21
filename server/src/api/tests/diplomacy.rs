@@ -7099,3 +7099,247 @@ async fn independence_war_excludes_reconciled_extinct_suzerain_ally_through_firs
     assert!(!c_exists, "初回Tickで滅亡確定済み同盟国Cが解散されること");
     assert_eq!(wars_after, vec![(1, 2)], "初回Tick後もA-B戦が維持されること");
 }
+
+#[tokio::test]
+async fn legal_alliance_switch_through_api_and_real_tick_truce_expiry() {
+    async fn run_case(join_attackers_alliance: bool) -> (bool, i64, i64, bool) {
+        let params = MapGenParams::default_with_seed(1);
+        let mut board = Board::from_terrain(100, 100, &vec![1; 10000]);
+        for (x, y, fid) in [
+            (5usize, 5usize, 1u16), // 無所属A
+            (15, 5, 2),             // 保護国P
+            (25, 5, 3),             // 宗主国S
+            (35, 5, 4),             // Sの旧同盟国H
+            (45, 5, 5),             // 無関係同盟員U1
+        ] {
+            let idx = board.idx(x, y);
+            board.cells[idx].faction_id = fid;
+            board.cells[idx].color_id = fid as u8;
+            board.cells[idx].layers = 1;
+            board.cells[idx].set_core(true);
+        }
+        let pool = init_memory_db().await.unwrap();
+        {
+            let mut tx = crate::db::begin_immediate(&pool).await.unwrap();
+            crate::db::persist_board_in_tx(&mut tx, 1, &params, &board)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+        *state.phase_override.write() = Some(SeasonPhase::Active);
+        state.game_rules.write().alliance_rejoin_cooldown_ticks = 0;
+        let now = crate::db::now_rfc3339();
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 49200));
+
+        for (fid, name, prot_ticks) in [
+            (1i64, "無所属A", 0i64),
+            (2i64, "保護P", 0i64),
+            (3i64, "宗主S", 5i64),
+            (4i64, "同盟H", 0i64),
+            (5i64, "無関係U1", 0i64),
+        ] {
+            let uid = insert_test_user(
+                &state.pool,
+                &format!("lsw_{join_attackers_alliance}_{fid}"),
+                &format!("tok_lsw_{join_attackers_alliance}_{fid}"),
+            )
+            .await;
+            sqlx::query(
+                "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,territory_count,core_count,is_extinct,ever_had_territory,protection_remaining_ticks,created_at)
+                 VALUES(?,1,?,?,?,1,1,0,1,?,?)",
+            )
+            .bind(fid)
+            .bind(name)
+            .bind(fid)
+            .bind(uid)
+            .bind(prot_ticks)
+            .bind(&now)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE users SET faction_id=? WHERE id=?")
+                .bind(fid)
+                .bind(uid)
+                .execute(&state.pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO faction_members(faction_id,user_id,joined_at) VALUES(?,?,?)")
+                .bind(fid)
+                .bind(uid)
+                .bind(&now)
+                .execute(&state.pool)
+                .await
+                .unwrap();
+        }
+
+        // 旧同盟(SH)と無関係同盟(U)を作成
+        let sh_aid: i64 = sqlx::query_scalar(
+            "INSERT INTO alliances(season_id,name,color_id) VALUES(1,'SH同盟',10) RETURNING id",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,?,3,1),(1,?,4,0)",
+        )
+        .bind(sh_aid)
+        .bind(sh_aid)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        let u_aid: i64 = sqlx::query_scalar(
+            "INSERT INTO alliances(season_id,name,color_id) VALUES(1,'U同盟',11) RETURNING id",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,?,5,1)",
+        )
+        .bind(u_aid)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at)
+             VALUES(1,3,2,?)",
+        )
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        // 1. A-S 停戦(残り1Tick)のもとで A(1) が P(2) へ宣戦 -> S(3) は防衛待機、H(4) が防衛参戦
+        sqlx::query(
+            "INSERT INTO diplomacy_truces(season_id,faction_a,faction_b,remaining_ticks,started_at)
+             VALUES(1,1,3,1,?)",
+        )
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        let mut tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+        let war_id = crate::db::wars::declare_at_tick(&mut tx, 1, 1, 2, &now, 1)
+            .await
+            .unwrap();
+        let h_joined = crate::db::wars::join_invited(&mut tx, 1, war_id, 4, &now)
+            .await
+            .unwrap();
+        assert!(h_joined, "H(4)が防衛参戦すること");
+        tx.commit().await.unwrap();
+
+        // 2. A-H 戦を残して A-P だけ個別停戦（archive_war により A-H が残るため war_wait(1,3) は保持される）
+        sqlx::query("DELETE FROM diplomacy_wars WHERE season_id=1 AND faction_a=1 AND faction_b=2")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        let wait_before_leave: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM war_wait WHERE war_id=? AND attacker=1 AND defender=3",
+        )
+        .bind(war_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(wait_before_leave, 1, "A-H 戦が残るため A-S 防衛待機は維持されること");
+
+        // 3. S(3) が旧同盟 SH を通常APIで脱退
+        let leave_resp = change_alliance(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers(&format!("tok_lsw_{join_attackers_alliance}_3")),
+            Json(AllianceAction::Leave { alliance_id: sh_aid }),
+        )
+        .await;
+        assert_eq!(leave_resp.status(), StatusCode::OK);
+
+        // 4. A が設立した新同盟（または無関係な U 同盟）へ S(3) が通常APIで合法的に加入
+        let (target_aid, inviter_tok) = if join_attackers_alliance {
+            let create_resp = change_alliance(
+                ConnectInfo(addr),
+                State(state.clone()),
+                auth_headers(&format!("tok_lsw_{join_attackers_alliance}_1")),
+                Json(AllianceAction::Create {
+                    name: "A同盟".into(),
+                    color_id: 20,
+                }),
+            )
+            .await;
+            assert_eq!(create_resp.status(), StatusCode::OK);
+            let a_aid: i64 = sqlx::query_scalar(
+                "SELECT alliance_id FROM alliance_members WHERE season_id=1 AND faction_id=1",
+            )
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+            (a_aid, format!("tok_lsw_{join_attackers_alliance}_1"))
+        } else {
+            (u_aid, format!("tok_lsw_{join_attackers_alliance}_5"))
+        };
+        let inv_resp = change_alliance(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers(&inviter_tok),
+            Json(AllianceAction::Invite {
+                alliance_id: target_aid,
+                faction_id: 3,
+            }),
+        )
+        .await;
+        assert_eq!(inv_resp.status(), StatusCode::OK);
+        let invite_id: i64 = sqlx::query_scalar(
+            "SELECT id FROM alliance_invites WHERE season_id=1 AND alliance_id=? AND faction_id=3",
+        )
+        .bind(target_aid)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        let acc_resp = change_alliance(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers(&format!("tok_lsw_{join_attackers_alliance}_3")),
+            Json(AllianceAction::Respond {
+                invite_id,
+                accept: true,
+            }),
+        )
+        .await;
+        assert_eq!(acc_resp.status(), StatusCode::OK);
+
+        // 5. 実際の Tick 処理で A-S 停戦を満了させる
+        state.execute_hourly_tick(true).await.unwrap();
+
+        let as_war: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM diplomacy_wars WHERE season_id=1 AND faction_a=1 AND faction_b=3)",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        let wait_after: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM war_wait WHERE war_id=? AND attacker=1 AND defender=3",
+        )
+        .bind(war_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        let s_prot_after: i64 = sqlx::query_scalar(
+            "SELECT protection_remaining_ticks FROM factions WHERE id=3 AND season_id=1",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        let ah_war: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM diplomacy_wars WHERE season_id=1 AND faction_a=1 AND faction_b=4)",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        (as_war, wait_after, s_prot_after, ah_war)
+    }
+
+    let same = run_case(true).await;
+    assert_eq!(same, (false, 0, 4, true), "同盟合流後はA-S戦なし・待機解消・保護維持(5->4)・A-H戦維持");
+
+    let other = run_case(false).await;
+    assert_eq!(other, (true, 0, 0, true), "無関係同盟へ移籍した対照ではA-S戦成立・待機解消・保護解除・A-H戦維持");
+}
