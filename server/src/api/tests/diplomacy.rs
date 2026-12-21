@@ -6746,3 +6746,129 @@ async fn indirect_non_aggression_excludes_allied_suzerain_from_auto_defense_wait
         assert!(!resumed, "with_truce={with_truce}: 間接不可侵ペアは待機満了でも開戦しない");
     }
 }
+
+#[tokio::test]
+async fn independence_release_rejects_reconciled_extinct_suzerain_without_side_effects() {
+    let state = Arc::new(AppState::new(
+        test_config(),
+        init_memory_db().await.unwrap(),
+        Board::from_terrain(100, 100, &vec![1; 10000]),
+        MapGenParams::default_with_seed(1),
+        1,
+    ));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    state.game_rules.write().protectorate_rejoin_cooldown_ticks = 5;
+    let now = crate::db::now_rfc3339();
+
+    // 生存保護国A(1)、復旧で滅亡確定済みの宗主B(2)、Bの生存同盟国C(3)
+    for (fid, name, is_extinct, prot_ticks) in [
+        (1i64, "生存保護A", 0i64, 4i64),
+        (2i64, "滅亡宗主B", 1i64, 3i64),
+        (3i64, "生存同盟C", 0i64, 6i64),
+    ] {
+        let uid = insert_test_user(&state.pool, &format!("ext_{fid}"), &format!("tok_ext_{fid}")).await;
+        sqlx::query(
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,territory_count,core_count,is_extinct,ever_had_territory,protection_remaining_ticks,created_at)
+             VALUES(?,1,?,?,?,?,?,?,1,?,?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(fid)
+        .bind(uid)
+        .bind(if is_extinct == 0 { 1i64 } else { 0i64 })
+        .bind(if is_extinct == 0 { 1i64 } else { 0i64 })
+        .bind(is_extinct)
+        .bind(prot_ticks)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE users SET faction_id=? WHERE id=?")
+            .bind(fid)
+            .bind(uid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO faction_members(faction_id,user_id,joined_at) VALUES(?,?,?)")
+            .bind(fid)
+            .bind(uid)
+            .bind(&now)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+    let aid: i64 = sqlx::query_scalar("INSERT INTO alliances(season_id,name,color_id) VALUES(1,'BC同盟',10) RETURNING id")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,?,2,1),(1,?,3,0)")
+        .bind(aid)
+        .bind(aid)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let rel_id: i64 = sqlx::query_scalar(
+        "INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at)
+         VALUES(1,2,1,?) RETURNING id",
+    )
+    .bind(&now)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+
+    let resp = change_protectorate(
+        ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 49100))),
+        State(state.clone()),
+        auth_headers("tok_ext_1"),
+        Json(ProtectorateAction::Release {
+            target_faction_id: 2,
+            protectorate_id: rel_id,
+            role: "protectorate".into(),
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+
+    // 副作用（戦争・待機・保護Tick変更・通知・ログ・クールダウン）がないこと
+    let wars_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id=1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let wait_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM war_wait")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let cd_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM protectorate_cooldowns WHERE season_id=1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let notif_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_notifications WHERE season_id=1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let log_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM player_logs WHERE season_id=1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let prot_ticks: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT id, protection_remaining_ticks FROM factions WHERE season_id=1 ORDER BY id",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!((wars_cnt, wait_cnt, cd_cnt, notif_cnt, log_cnt), (0, 0, 0, 0, 0));
+    assert_eq!(prot_ticks, vec![(1, 4), (2, 3), (3, 6)]);
+
+    // 初回TickでBが解散・削除された後も A-C 戦は存在しない
+    sqlx::query("DELETE FROM factions WHERE id=2 AND season_id=1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let ac_war: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM diplomacy_wars WHERE season_id=1 AND faction_a=1 AND faction_b=3)",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert!(!ac_war);
+}

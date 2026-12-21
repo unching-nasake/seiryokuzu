@@ -727,6 +727,25 @@ async fn change(
                     "保護国関係または立場が更新されました。最新の状態を再取得してやり直してください",
                 ));
             }
+            if fid != suzerain {
+                // 独立戦争を伴う解除は、変更前に両勢力が現シーズンに存在し is_extinct=0 であることを同一TXで確認する
+                let alive_count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM factions
+                     WHERE season_id = ?1 AND id IN (?2, ?3) AND is_extinct = 0",
+                )
+                .bind(season)
+                .bind(protectorate)
+                .bind(suzerain)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?;
+                if alive_count != 2 {
+                    return Err(api_err(
+                        StatusCode::CONFLICT,
+                        "対象勢力の状態が更新されました。最新の状態を再取得してやり直してください",
+                    ));
+                }
+            }
             recipient = Some(target_faction_id);
             let target_name: String =
                 sqlx::query_scalar("SELECT name FROM factions WHERE id = ? AND season_id = ?")
