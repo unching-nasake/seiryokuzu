@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { api, ApiError, type ActorContext } from '../../shared/api';
 import { incomingProtectorateProposals } from '../../shared/diplomacy';
 import {
@@ -131,8 +131,15 @@ export function ProtectoratePanel({
   const canSubmitPropose =
     role === 'suzerain' ? canProposeAsSuzerain : canProposeAsProtectorate;
 
-  const effectiveTargetId =
-    candidates.some((c) => c.id === targetId) ? targetId : (candidates[0]?.id ?? 0);
+  const selectedCandidateValid = targetId > 0 && candidates.some((c) => c.id === targetId);
+  const effectiveTargetId = selectedCandidateValid ? targetId : 0;
+
+  // 順位逆転・設定変更・立場切替などで選択先が候補外になったら未選択へ戻し、再選択を必須にする
+  useEffect(() => {
+    if (targetId > 0 && !selectedCandidateValid) {
+      setTargetId(0);
+    }
+  }, [targetId, selectedCandidateValid]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -429,23 +436,27 @@ export function ProtectoratePanel({
               {candidates.length === 0 ? (
                 <option value={0}>対象となる勢力がありません</option>
               ) : (
-                candidates.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}（{rankByFactionId.get(c.id)}位 / {c.member_count}人 / 領土{c.territory_count}）
-                  </option>
-                ))
+                <>
+                  <option value={0}>対象勢力を選択してください</option>
+                  {candidates.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}（{rankByFactionId.get(c.id)}位 / {c.member_count}人 / 領土{c.territory_count}）
+                    </option>
+                  ))}
+                </>
               )}
             </select>
             <button
               type="button"
               class="btn btn-sm btn-primary"
               disabled={busy || !canSubmitPropose || effectiveTargetId <= 0}
-              onClick={() =>
+              onClick={() => {
+                if (effectiveTargetId <= 0) return;
                 void runAction(
                   { action: 'propose', target_faction_id: effectiveTargetId, role },
                   role === 'suzerain' ? '保護国化を提案しました' : '保護を要請しました'
-                )
-              }
+                );
+              }}
             >
               {role === 'suzerain' ? '提案を送信' : '要請を送信'}
             </button>

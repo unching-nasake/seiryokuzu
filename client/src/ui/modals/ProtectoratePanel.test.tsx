@@ -196,6 +196,7 @@ describe('ProtectoratePanel rank limit and hierarchy filtering', () => {
 
     let options = root.findAll((el) => el.tagName.toLowerCase() === 'option').map((el) => el.textContent);
     expect(options).toEqual([
+      '対象勢力を選択してください',
       '勢力4（4位 / 1人 / 領土40）',
       '勢力5（5位 / 1人 / 領土30）',
       '勢力6（6位 / 1人 / 領土20）',
@@ -210,6 +211,7 @@ describe('ProtectoratePanel rank limit and hierarchy filtering', () => {
     });
     options = root.findAll((el) => el.tagName.toLowerCase() === 'option').map((el) => el.textContent);
     expect(options).toEqual([
+      '対象勢力を選択してください',
       '勢力1（1位 / 1人 / 領土70）',
       '勢力2（2位 / 1人 / 領土60）',
     ]);
@@ -240,6 +242,7 @@ describe('ProtectoratePanel rank limit and hierarchy filtering', () => {
     });
     const options = root.findAll((el) => el.tagName.toLowerCase() === 'option').map((el) => el.textContent);
     expect(options).toEqual([
+      '対象勢力を選択してください',
       '勢力1（1位 / 1人 / 領土70）',
       '勢力2（2位 / 1人 / 領土60）',
       '勢力3（3位 / 1人 / 領土50）',
@@ -247,6 +250,36 @@ describe('ProtectoratePanel rank limit and hierarchy filtering', () => {
       '勢力5（5位 / 1人 / 領土30）',
     ]);
   });
+
+  const fireSelectChange = (select: FakeHTMLElement, nextValue: string) => {
+    select.value = nextValue;
+    const raw = select as unknown as {
+      listeners?: Map<string, Array<(e: unknown) => void>>;
+      onchange?: (e: unknown) => void;
+    };
+    for (const type of ['change', 'Change']) {
+      const ev = {
+        type,
+        bubbles: true,
+        target: select,
+        currentTarget: select,
+        defaultPrevented: false,
+        propagationStopped: false,
+        preventDefault() {
+          ev.defaultPrevented = true;
+        },
+        stopPropagation() {
+          ev.propagationStopped = true;
+        },
+      };
+      for (const cb of [...(raw.listeners?.get(type) ?? [])]) {
+        cb.call(select, ev);
+      }
+      if (type === 'change' && typeof raw.onchange === 'function') {
+        raw.onchange(ev);
+      }
+    }
+  };
 
   it('順位上限0のときは6位からも7位へ宗主国提案できる（上位制約は維持）', async () => {
     act(() => {
@@ -266,10 +299,150 @@ describe('ProtectoratePanel rank limit and hierarchy filtering', () => {
     });
 
     const options = root.findAll((el) => el.tagName.toLowerCase() === 'option').map((el) => el.textContent);
-    expect(options).toEqual(['勢力7（7位 / 1人 / 領土10）']);
-    const submitBtn = root
+    expect(options).toEqual([
+      '対象勢力を選択してください',
+      '勢力7（7位 / 1人 / 領土10）',
+    ]);
+    // 初期状態は未選択のため送信不可
+    let submitBtn = root
+      .findAll((el) => el.tagName.toLowerCase() === 'button')
+      .find((b) => b.textContent === '提案を送信');
+    expect(submitBtn?.disabled).toBe(true);
+
+    // 明示選択後に送信可能になる
+    const select = root.findAll((el) => el.tagName.toLowerCase() === 'select')[0]!;
+    await act(async () => {
+      fireSelectChange(select, '7');
+    });
+    submitBtn = root
       .findAll((el) => el.tagName.toLowerCase() === 'button')
       .find((b) => b.textContent === '提案を送信');
     expect(submitBtn?.disabled).toBe(false);
+  });
+
+  it('選択したBが候補外になったら未選択へ戻り送信0件となり、C明示選択時のみCへ1件送る', async () => {
+    const spy = vi.spyOn(api, 'changeProtectorate').mockResolvedValue({ ok: true });
+    const renderWith = (list: FactionSummary[]) => {
+      act(() => {
+        render(
+          <ProtectoratePanel
+            diplomacy={baseDiplomacy}
+            factions={list}
+            myFactionId={1}
+            canManage
+            locked={false}
+            actor={{ faction_id: 1, logout_id: 'l1' }}
+            onRefresh={vi.fn().mockResolvedValue(undefined)}
+            onToast={vi.fn()}
+          />,
+          root as unknown as Element
+        );
+      });
+    };
+
+    // 初期: A(1:50), B(2:30), C(3:10) → Bを選択
+    const initial: FactionSummary[] = [
+      makeFaction(1, 'A', 50),
+      makeFaction(2, 'B', 30),
+      makeFaction(3, 'C', 10),
+    ];
+    renderWith(initial);
+    const getSelect = () => root.findAll((el) => el.tagName.toLowerCase() === 'select')[0]!;
+    const getSubmit = () =>
+      root.findAll((el) => el.tagName.toLowerCase() === 'button').find((b) => b.textContent === '提案を送信')!;
+
+    await act(async () => {
+      fireSelectChange(getSelect(), '2');
+    });
+    expect(String(getSelect().value)).toBe('2');
+    expect(getSubmit().disabled).toBe(false);
+
+    // Bの領土変動後も候補内なら選択は維持される
+    renderWith([
+      makeFaction(1, 'A', 50),
+      makeFaction(2, 'B', 40),
+      makeFaction(3, 'C', 10),
+    ]);
+    expect(String(getSelect().value)).toBe('2');
+    expect(getSubmit().disabled).toBe(false);
+
+    // BがAを逆転して候補外になったら未選択へ戻り、送信不可＆送信0件
+    renderWith([
+      makeFaction(1, 'A', 50),
+      makeFaction(2, 'B', 60),
+      makeFaction(3, 'C', 10),
+    ]);
+    expect(String(getSelect().value)).toBe('0');
+    expect(getSubmit().disabled).toBe(true);
+    await act(async () => {
+      getSubmit().click();
+      await Promise.resolve();
+    });
+    expect(spy).not.toHaveBeenCalled();
+
+    // Bが再び候補内に戻っても勝手に再選択されない
+    renderWith(initial);
+    expect(String(getSelect().value)).toBe('0');
+    expect(getSubmit().disabled).toBe(true);
+
+    // Cを明示選択した場合のみC宛てに1件送信される
+    await act(async () => {
+      fireSelectChange(getSelect(), '3');
+    });
+    expect(getSubmit().disabled).toBe(false);
+    await act(async () => {
+      getSubmit().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith(
+      { action: 'propose', target_faction_id: 3, role: 'suzerain' },
+      { faction_id: 1, logout_id: 'l1' }
+    );
+  });
+
+  it('第三国同士の塗りで順位が6位→5位になると即提案でき、5位→6位で無効化される', () => {
+    const base: FactionSummary[] = [
+      makeFaction(1, '1位', 100),
+      makeFaction(2, '2位', 90),
+      makeFaction(3, '3位', 80),
+      makeFaction(4, '4位', 70),
+      makeFaction(5, '5位', 60),
+      makeFaction(6, '自国', 50),
+      makeFaction(7, '7位', 10),
+    ];
+    const renderWith = (list: FactionSummary[]) => {
+      act(() => {
+        render(
+          <ProtectoratePanel
+            diplomacy={baseDiplomacy}
+            factions={list}
+            myFactionId={6}
+            canManage
+            locked={false}
+            actor={{ faction_id: 6, logout_id: 'l6' }}
+            onRefresh={vi.fn().mockResolvedValue(undefined)}
+            onToast={vi.fn()}
+          />,
+          root as unknown as Element
+        );
+      });
+    };
+    const getSubmit = () =>
+      root.findAll((el) => el.tagName.toLowerCase() === 'button').find((b) => b.textContent === '提案を送信')!;
+
+    renderWith(base);
+    expect(root.textContent).toContain('現在 6 位');
+    expect(getSubmit().disabled).toBe(true);
+
+    // 第三国(5位)の領土減少で自国(6)が6位→5位に上昇
+    renderWith(base.map((f) => (f.id === 5 ? { ...f, territory_count: 40 } : f)));
+    expect(root.textContent).not.toContain('現在 6 位');
+
+    // 再び第三国(5位)が領土回復して自国(6)が5位→6位に転落
+    renderWith(base);
+    expect(root.textContent).toContain('現在 6 位');
+    expect(getSubmit().disabled).toBe(true);
   });
 });
