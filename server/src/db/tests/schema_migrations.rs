@@ -1729,13 +1729,6 @@ async fn migrate_v26_keeps_active_suzerain_representative_after_alliance_leave()
         .await
         .unwrap();
 
-    create_schema(&pool).await.unwrap();
-    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(version, SCHEMA_VERSION);
-
     let now = crate::db::now_rfc3339();
     for (fid, name) in [
         (1i64, "攻撃A"),
@@ -1787,7 +1780,7 @@ async fn migrate_v26_keeps_active_suzerain_representative_after_alliance_leave()
         .await
         .unwrap();
 
-    // A(1) が P(3) へ宣戦 -> S(4) が保護関係で自動防衛参戦
+    // 旧 v26 ビューの下で A(1) が P(3) へ宣戦 -> S(4) が保護関係で自動防衛参戦
     let mut tx = crate::db::begin_immediate(&pool).await.unwrap();
     let war_id = crate::db::wars::declare_at_tick(&mut tx, 1, 1, 3, &now, 1)
         .await
@@ -1808,6 +1801,20 @@ async fn migrate_v26_keeps_active_suzerain_representative_after_alliance_leave()
         .execute(&mut *tx)
         .await
         .unwrap();
+    sqlx::query("INSERT INTO war_wait(war_id,attacker,defender) VALUES(?,2,5)")
+        .bind(war_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO campaign_history(season_id,war_id,at,entrant,entrants,attack_key,defense_key,round,peak,world)
+         VALUES(1,?,?,1,'[1]',1,4,1,2,0)",
+    )
+    .bind(war_id)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
 
     // S(4)・L(6)・R(7) が同盟を脱退し、R の保護関係のみ解除（S-P の保護関係は維持）
@@ -1820,6 +1827,38 @@ async fn migrate_v26_keeps_active_suzerain_representative_after_alliance_leave()
         .execute(&pool)
         .await
         .unwrap();
+
+    // 移行前の旧 v26 ビューでは S(4) も representative が NULL になっていることを確認
+    let old_s_rep: Option<i64> = sqlx::query_scalar(
+        "SELECT representative FROM war_roster WHERE war_id=? AND fid=4",
+    )
+    .bind(war_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(old_s_rep, None, "移行前の旧 v26 では同盟脱退後の宗主国代表が NULL");
+
+    // v26 -> 最新版へ移行
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+
+    // 戦役・待機・履歴データが保持されていること
+    let wait_preserved: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM war_wait WHERE war_id=? AND attacker=2 AND defender=5")
+        .bind(war_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let hist_preserved: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM campaign_history WHERE war_id=?")
+        .bind(war_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(wait_preserved, 1);
+    assert!(hist_preserved >= 1);
 
     // 確認: 現役宗主国 S(4) の representative は 4、通常脱退員 L(6)・解除済み宗主 R(7) は NULL
     let reps: Vec<(i64, Option<i64>)> = sqlx::query_as(
