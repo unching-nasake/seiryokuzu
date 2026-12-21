@@ -100,6 +100,18 @@ async fn load_game_rules_rejects_each_missing_required_field() {
     save_setting(&pool, "game_rules", &legacy.to_string()).await.unwrap();
     assert_eq!(load_game_rules(&pool).await.unwrap(), defaults);
 
+    let mut legacy_prot_rank = complete.clone();
+    legacy_prot_rank
+        .as_object_mut()
+        .unwrap()
+        .remove("protectorate_suzerain_rank_limit");
+    save_setting(&pool, "game_rules", &legacy_prot_rank.to_string())
+        .await
+        .unwrap();
+    let loaded_prot_rank = load_game_rules(&pool).await.unwrap();
+    assert_eq!(loaded_prot_rank.protectorate_suzerain_rank_limit, 5);
+    assert_eq!(loaded_prot_rank, defaults);
+
     for field in [
         "timelapse_retention",
         "alliance_max_members",

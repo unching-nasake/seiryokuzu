@@ -95,6 +95,8 @@ pub struct GameRulesConfig {
     pub protectorate_ap_tribute_pct: u8,
     #[serde(default)]
     pub protectorate_max_subjects: u16,
+    #[serde(default = "default_protectorate_suzerain_rank_limit")]
+    pub protectorate_suzerain_rank_limit: u16,
     #[serde(default = "default_protectorate_rejoin_cooldown_ticks")]
     pub protectorate_rejoin_cooldown_ticks: u16,
     #[serde(default = "default_ceasefire_proposal_ticks")]
@@ -127,6 +129,7 @@ fn default_ceasefire_proposal_ticks() -> u16 { 20 }
 fn default_ceasefire_grace_ticks() -> u16 { 10 }
 fn default_ceasefire_expiry_cooldown_ticks() -> u16 { 0 }
 fn default_protectorate_ap_tribute_pct() -> u8 { 30 }
+fn default_protectorate_suzerain_rank_limit() -> u16 { 5 }
 fn default_protectorate_rejoin_cooldown_ticks() -> u16 { 6 }
 
 impl Default for GameRulesConfig {
@@ -155,6 +158,7 @@ impl Default for GameRulesConfig {
             alliance_rejoin_cooldown_ticks: 0,
             protectorate_ap_tribute_pct: default_protectorate_ap_tribute_pct(),
             protectorate_max_subjects: 0,
+            protectorate_suzerain_rank_limit: default_protectorate_suzerain_rank_limit(),
             protectorate_rejoin_cooldown_ticks: default_protectorate_rejoin_cooldown_ticks(),
             ceasefire_proposal_ticks: default_ceasefire_proposal_ticks(),
             ceasefire_grace_ticks: default_ceasefire_grace_ticks(),
@@ -263,6 +267,9 @@ impl GameRulesConfig {
         }
         if self.protectorate_max_subjects > 50 {
             return Err("保護国の最大保有数は 0（無制限）または 1〜50 の範囲で指定してください".into());
+        }
+        if self.protectorate_suzerain_rank_limit > 1000 {
+            return Err("保護国を持てる順位上限は 0（無制限）または 1〜1000 の範囲で指定してください".into());
         }
         if self.protectorate_rejoin_cooldown_ticks > 1000 {
             return Err("保護国再締結の待機期間は 0〜1000 Tick の範囲で指定してください".into());

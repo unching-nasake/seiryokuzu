@@ -2768,6 +2768,79 @@ describe('netWorkerHandler', () => {
     expect(scheduleListFactions).toHaveBeenCalledTimes(1);
   });
 
+  it('保護国タブ表示中は第三国同士の領土所有者変更でも勢力一覧を間引き再取得し、非表示時・所有者不変時は取得しない', () => {
+    const scheduleListFactions = vi.fn();
+    const modalRef = { current: 'faction' as string | null };
+    const protectorateTabOpenRef = { current: false };
+    const { deps } = makeDeps({
+      modalRef,
+      protectorateTabOpenRef,
+      scheduleListFactions,
+      stateRef: {
+        current: {
+          boardWidth: 4,
+          boardHeight: 4,
+          user: { faction_id: 1 },
+          factions: [
+            { id: 1, name: '自国', color_id: 1, territory_count: 10, initial_core_used: 5 },
+            { id: 3, name: '第三国A', color_id: 3, territory_count: 12, initial_core_used: 5 },
+            { id: 4, name: '第三国B', color_id: 4, territory_count: 8, initial_core_used: 5 },
+          ] as never,
+          diplomacy: { wars: [], truces: [], ceasefire_proposals: [], alliances: [], alliance_invites: [] },
+          season: { season_id: 1, phase: 'active', game_rules: { initial_core_quota: 5 } } as never,
+        },
+      } as never,
+    });
+    const handler = createNetWorkerMessageHandler(deps, vi.fn());
+
+    // 勢力モーダルの別タブ表示中: 自国以外の第三国同士の変更では取得しない
+    handler({
+      data: {
+        type: 'dirtyRect',
+        wsGen: 3,
+        minX: 0,
+        minY: 0,
+        maxX: 0,
+        maxY: 0,
+        hasFactionChange: true,
+        changedFactionIds: [3, 4],
+      },
+    } as MessageEvent);
+    expect(scheduleListFactions).not.toHaveBeenCalled();
+
+    // 保護国タブ表示中: 所有者変更なしでは取得しない
+    protectorateTabOpenRef.current = true;
+    handler({
+      data: {
+        type: 'dirtyRect',
+        wsGen: 3,
+        minX: 0,
+        minY: 0,
+        maxX: 0,
+        maxY: 0,
+        hasFactionChange: false,
+        changedFactionIds: [3, 4],
+      },
+    } as MessageEvent);
+    expect(scheduleListFactions).not.toHaveBeenCalled();
+
+    // 保護国タブ表示中: 第三国同士の領土所有者変更で間引き再取得（fast=false でまとめる）
+    handler({
+      data: {
+        type: 'dirtyRect',
+        wsGen: 3,
+        minX: 0,
+        minY: 0,
+        maxX: 0,
+        maxY: 0,
+        hasFactionChange: true,
+        changedFactionIds: [3, 4],
+      },
+    } as MessageEvent);
+    expect(scheduleListFactions).toHaveBeenCalledTimes(1);
+    expect(scheduleListFactions).toHaveBeenCalledWith();
+  });
+
   it('自勢力の初期中核枠が0でも支援先の枠が残っている盤面差分では勢力一覧を再取得し、無関係勢力や枠0同盟国では連発しない', () => {
     const scheduleListFactions = vi.fn();
     const state = {

@@ -5298,3 +5298,353 @@ async fn ended_protectorate_creates_no_new_war_or_wait_when_attacker_ally_joins(
             .unwrap());
     }
 }
+
+#[tokio::test]
+async fn protectorate_rank_limit_and_higher_rank_requirement() {
+    let state = Arc::new(AppState::new(
+        test_config(),
+        init_memory_db().await.unwrap(),
+        Board::from_terrain(100, 100, &vec![1; 10000]),
+        MapGenParams::default_with_seed(1),
+        1,
+    ));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let ip_seq = std::sync::atomic::AtomicU8::new(1);
+    let next_addr = || -> SocketAddr {
+        let octet = ip_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!("127.0.0.{octet}:4206").parse().unwrap()
+    };
+    let now = crate::db::now_rfc3339();
+    state.game_rules.write().protectorate_rejoin_cooldown_ticks = 0;
+
+    // 7勢力を領土差ありで用意（1位=fid1:70 ... 7位=fid7:10）
+    for fid in 1..=7_i64 {
+        let uid = insert_test_user(
+            &state.pool,
+            &format!("rk_{fid}"),
+            &format!("tok_rk_{fid}"),
+        )
+        .await;
+        let terr = (8 - fid) * 10;
+        sqlx::query(
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,territory_count,core_count,created_at)
+             VALUES(?,1,?,?,?, ?,1,?)",
+        )
+        .bind(fid)
+        .bind(format!("勢力{fid}"))
+        .bind(fid)
+        .bind(uid)
+        .bind(terr)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE users SET faction_id=? WHERE id=?")
+            .bind(fid)
+            .bind(uid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO faction_members(faction_id,user_id,is_vice_leader,joined_at) VALUES(?,?,0,?)",
+        )
+        .bind(fid)
+        .bind(uid)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+
+    // GET /api/diplomacy に既定の上位順位上限 5 が返る
+    let dip_resp = get_diplomacy(ConnectInfo(next_addr()), State(state.clone()), auth_headers("tok_rk_1")).await;
+    assert_eq!(dip_resp.status(), StatusCode::OK);
+    let dip_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(dip_resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(dip_json["protectorate_suzerain_rank_limit"], 5);
+
+    // 1. 既定上限 5: 6位→7位は宗主国提案も保護国要請も 409
+    assert_eq!(
+        change_protectorate(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_rk_6"),
+            Json(ProtectorateAction::Propose {
+                target_faction_id: 7,
+                role: "suzerain".into(),
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        change_protectorate(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_rk_7"),
+            Json(ProtectorateAction::Propose {
+                target_faction_id: 6,
+                role: "protectorate".into(),
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+
+    // 2. 順位上下違反: 2位→1位は宗主国提案も保護国要請も 409
+    assert_eq!(
+        change_protectorate(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_rk_2"),
+            Json(ProtectorateAction::Propose {
+                target_faction_id: 1,
+                role: "suzerain".into(),
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        change_protectorate(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_rk_1"),
+            Json(ProtectorateAction::Propose {
+                target_faction_id: 2,
+                role: "protectorate".into(),
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+
+    // 3. 5位→6位は提案・承諾とも成立する
+    assert_eq!(
+        change_protectorate(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_rk_5"),
+            Json(ProtectorateAction::Propose {
+                target_faction_id: 6,
+                role: "suzerain".into(),
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let prop_56: i64 = sqlx::query_scalar(
+        "SELECT id FROM protectorate_proposals WHERE season_id=1 AND suzerain_faction_id=5 AND protectorate_faction_id=6",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        change_protectorate(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_rk_6"),
+            Json(ProtectorateAction::Respond {
+                proposal_id: prop_56,
+                accept: true,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let rel_56: i64 = sqlx::query_scalar(
+        "SELECT id FROM protectorates WHERE season_id=1 AND suzerain_faction_id=5 AND protectorate_faction_id=6",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+
+    // 4. 締結後に宗主国(5)が最下位に転落しても既存保護国は維持され、通常通り解除できる
+    sqlx::query("UPDATE factions SET territory_count=1 WHERE id=5 AND season_id=1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let dip_after_drop = get_diplomacy(ConnectInfo(next_addr()), State(state.clone()), auth_headers("tok_rk_5")).await;
+    assert_eq!(dip_after_drop.status(), StatusCode::OK);
+    let dip_after_drop_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(dip_after_drop.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(dip_after_drop_json["protectorates"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        change_protectorate(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_rk_5"),
+            Json(ProtectorateAction::Release {
+                target_faction_id: 6,
+                protectorate_id: rel_56,
+                role: "suzerain".into(),
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    // 領土を元に戻す
+    sqlx::query("UPDATE factions SET territory_count=30 WHERE id=5 AND season_id=1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // 5. 提案後にリアルタイム順位が変動し、承諾時に宗主国が6位へ転落した場合は 409
+    assert_eq!(
+        change_protectorate(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_rk_5"),
+            Json(ProtectorateAction::Propose {
+                target_faction_id: 7,
+                role: "suzerain".into(),
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let prop_drop: i64 = sqlx::query_scalar(
+        "SELECT id FROM protectorate_proposals WHERE season_id=1 AND suzerain_faction_id=5 AND protectorate_faction_id=7",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    // 6位(fid=6)を 35 にして fid=5 を6位へ転落させる（5=30 > 7=10 だが圏外）
+    sqlx::query("UPDATE factions SET territory_count=35 WHERE id=6 AND season_id=1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        change_protectorate(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_rk_7"),
+            Json(ProtectorateAction::Respond {
+                proposal_id: prop_drop,
+                accept: true,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    sqlx::query("DELETE FROM protectorate_proposals WHERE id=?")
+        .bind(prop_drop)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // 6. 提案後に保護国が宗主国を逆転した場合は 409
+    // 現在順位: 1(70), 2(60), 3(50), 4(40), 6(35), 5(30), 7(10)
+    assert_eq!(
+        change_protectorate(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_rk_3"),
+            Json(ProtectorateAction::Propose {
+                target_faction_id: 4,
+                role: "suzerain".into(),
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let prop_rev: i64 = sqlx::query_scalar(
+        "SELECT id FROM protectorate_proposals WHERE season_id=1 AND suzerain_faction_id=3 AND protectorate_faction_id=4",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE factions SET territory_count=55 WHERE id=4 AND season_id=1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        change_protectorate(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_rk_4"),
+            Json(ProtectorateAction::Respond {
+                proposal_id: prop_rev,
+                accept: true,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    sqlx::query("DELETE FROM protectorate_proposals WHERE id=?")
+        .bind(prop_rev)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // 7. 上限 0（制限なし）のとき: 6位(fid=5,30)→7位(fid=7,10)は成立するが、
+    //    逆向き（下位 fid=7 → 上位 fid=6）は依然として 409
+    state.game_rules.write().protectorate_suzerain_rank_limit = 0;
+    assert_eq!(
+        change_protectorate(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_rk_7"),
+            Json(ProtectorateAction::Propose {
+                target_faction_id: 6,
+                role: "suzerain".into(),
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        change_protectorate(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_rk_5"),
+            Json(ProtectorateAction::Propose {
+                target_faction_id: 7,
+                role: "suzerain".into(),
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let prop_unlim: i64 = sqlx::query_scalar(
+        "SELECT id FROM protectorate_proposals WHERE season_id=1 AND suzerain_faction_id=5 AND protectorate_faction_id=7",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        change_protectorate(
+            ConnectInfo(next_addr()),
+            State(state.clone()),
+            auth_headers("tok_rk_7"),
+            Json(ProtectorateAction::Respond {
+                proposal_id: prop_unlim,
+                accept: true,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+}

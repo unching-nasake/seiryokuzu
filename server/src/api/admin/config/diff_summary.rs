@@ -164,6 +164,7 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         alliance_rejoin_cooldown_ticks: p_rejoin,
         protectorate_ap_tribute_pct: p_prot_tribute,
         protectorate_max_subjects: p_prot_max,
+        protectorate_suzerain_rank_limit: p_prot_rank,
         protectorate_rejoin_cooldown_ticks: p_prot_rejoin,
         ceasefire_proposal_ticks: p_ceasefire_proposal_ticks,
         ceasefire_grace_ticks: p_ceasefire_grace_ticks,
@@ -206,6 +207,7 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         alliance_rejoin_cooldown_ticks: n_rejoin,
         protectorate_ap_tribute_pct: n_prot_tribute,
         protectorate_max_subjects: n_prot_max,
+        protectorate_suzerain_rank_limit: n_prot_rank,
         protectorate_rejoin_cooldown_ticks: n_prot_rejoin,
         ceasefire_proposal_ticks: n_ceasefire_proposal_ticks,
         ceasefire_grace_ticks: n_ceasefire_grace_ticks,
@@ -315,6 +317,14 @@ pub(in crate::api) fn format_rules_config_diff_summary(
     if p_prot_max != n_prot_max {
         let fmt_max = |v: u16| if v == 0 { "無制限".to_string() } else { format!("{v}勢力") };
         changes.push(format!("保護国最大保有数 {} → {}", fmt_max(p_prot_max), fmt_max(n_prot_max)));
+    }
+    if p_prot_rank != n_prot_rank {
+        let fmt_rank = |v: u16| if v == 0 { "制限なし".to_string() } else { format!("上位{v}勢力") };
+        changes.push(format!(
+            "保護国保有順位上限 {} → {}",
+            fmt_rank(p_prot_rank),
+            fmt_rank(n_prot_rank)
+        ));
     }
     if p_prot_rejoin != n_prot_rejoin {
         changes.push(format!("保護国再締結待機 {p_prot_rejoin} Tick → {n_prot_rejoin} Tick"));
@@ -519,6 +529,7 @@ mod tests {
             season_start_day: 2,
             season_start_hour: 9,
             season_start_minute: 5,
+            protectorate_suzerain_rank_limit: 0,
             recolor_penalty_threshold: 0,
             recolor_global_max_per_sec: 0,
             ..base
@@ -549,6 +560,7 @@ mod tests {
                 "開幕日時 {}日 {:02}:{:02} → 2日 09:05",
                 base.season_start_day, base.season_start_hour, base.season_start_minute
             ),
+            "保護国保有順位上限 上位5勢力 → 制限なし".to_owned(),
             format!(
                 "色変更強化しきい値 {} 回 → 無効",
                 base.recolor_penalty_threshold

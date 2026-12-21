@@ -403,6 +403,7 @@ export interface GameRulesConfig {
   alliance_rejoin_cooldown_ticks: number;
   protectorate_ap_tribute_pct?: number;
   protectorate_max_subjects?: number;
+  protectorate_suzerain_rank_limit?: number;
   protectorate_rejoin_cooldown_ticks?: number;
   ceasefire_proposal_ticks: number;
   ceasefire_grace_ticks: number;
@@ -1000,6 +1001,7 @@ export interface DiplomacyState {
   protectorate_proposals?: ProtectorateProposal[];
   protectorate_ap_tribute_pct?: number;
   protectorate_max_subjects?: number;
+  protectorate_suzerain_rank_limit?: number;
   protectorate_rejoin_cooldown_ticks?: number;
   protectorate_rejoin_remaining_ticks?: number;
   wars: WarEntry[];

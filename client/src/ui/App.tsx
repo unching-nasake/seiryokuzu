@@ -216,6 +216,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   const boardSummaryTimerRef = useRef<number | null>(null);
   const scheduleAutoPaintSummaryRefreshRef = useRef<() => void>(() => {});
   const autoPaintModalTargetsRef = useRef<AutoPaintTargets | null>(null);
+  const protectorateTabOpenRef = useRef(false);
   const [subscribeLogsLive, setLogsLiveSignal] = useLiveSignal();
   const [logsResetSignal, setLogsResetSignal] = useState(0);
   const [subscribeOnlineUsersLive, setOnlineUsersLiveSignal] = useLiveSignal();
@@ -1110,6 +1111,11 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       scheduleListFactions(true);
     }
   }, [modal, timelapseMode, scheduleListFactions]);
+  const handleProtectorateTabOpen = useCallback(() => {
+    if (!timelapseModeRef.current) {
+      scheduleListFactions(true);
+    }
+  }, [scheduleListFactions]);
   onNeedActionableListRefreshRef.current = (kinds) => {
     if (kinds.joinRequest || kinds.diplomacy) {
       void refreshMetadata();
@@ -1166,6 +1172,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     pinnedFactionId,
     modal,
     modalRef,
+    protectorateTabOpenRef,
     unmountedRef,
     seasonInitializedRef,
     userInitializedRef,
@@ -2265,6 +2272,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         setAutoPaintDraft={setAutoPaintDraft}
         autoPaintDraftRef={autoPaintDraftRef}
         autoPaintModalTargetsRef={autoPaintModalTargetsRef}
+        protectorateTabOpenRef={protectorateTabOpenRef}
+        onProtectorateTabOpen={handleProtectorateTabOpen}
         autoPaintDraftFactionIdRef={autoPaintDraftFactionIdRef}
         autoPaintDraftRevRef={autoPaintDraftRevRef}
         autoPaintModalSaveIdRef={autoPaintModalSaveIdRef}

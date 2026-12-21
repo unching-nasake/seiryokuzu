@@ -146,6 +146,7 @@ export const DEFAULT_GAME_RULES: GameRulesConfig = {
   alliance_rejoin_cooldown_ticks: 0,
   protectorate_ap_tribute_pct: 30,
   protectorate_max_subjects: 0,
+  protectorate_suzerain_rank_limit: 5,
   protectorate_rejoin_cooldown_ticks: 6,
   ceasefire_proposal_ticks: 20,
   ceasefire_grace_ticks: 10,
@@ -210,6 +211,7 @@ export function mergeGameRulesSection(
         alliance_rejoin_cooldown_ticks: source.alliance_rejoin_cooldown_ticks,
         protectorate_ap_tribute_pct: source.protectorate_ap_tribute_pct ?? DEFAULT_GAME_RULES.protectorate_ap_tribute_pct,
         protectorate_max_subjects: source.protectorate_max_subjects ?? DEFAULT_GAME_RULES.protectorate_max_subjects,
+        protectorate_suzerain_rank_limit: source.protectorate_suzerain_rank_limit ?? DEFAULT_GAME_RULES.protectorate_suzerain_rank_limit,
         protectorate_rejoin_cooldown_ticks: source.protectorate_rejoin_cooldown_ticks ?? DEFAULT_GAME_RULES.protectorate_rejoin_cooldown_ticks,
         ceasefire_proposal_ticks: source.ceasefire_proposal_ticks,
         ceasefire_grace_ticks: source.ceasefire_grace_ticks,
@@ -262,6 +264,7 @@ export const GAME_RULES_SECTION_KEYS: Record<GameRulesSection, readonly (keyof G
     'alliance_rejoin_cooldown_ticks',
     'protectorate_ap_tribute_pct',
     'protectorate_max_subjects',
+    'protectorate_suzerain_rank_limit',
     'protectorate_rejoin_cooldown_ticks',
     'ceasefire_proposal_ticks',
     'ceasefire_grace_ticks',
@@ -806,6 +809,10 @@ export function checkGameRulesConfig(rules: GameRulesConfig): { fields: (keyof G
   const protMax = rules.protectorate_max_subjects ?? 0;
   if (!Number.isInteger(protMax) || protMax < 0 || protMax > 50) {
     return { fields: ['protectorate_max_subjects'], text: '保護国の最大保有数は0（無制限）〜50の整数で指定してください' };
+  }
+  const protRankLimit = rules.protectorate_suzerain_rank_limit ?? DEFAULT_GAME_RULES.protectorate_suzerain_rank_limit ?? 5;
+  if (!Number.isInteger(protRankLimit) || protRankLimit < 0 || protRankLimit > 1000) {
+    return { fields: ['protectorate_suzerain_rank_limit'], text: '保護国を持てる順位上限は0（無制限）〜1000の整数で指定してください' };
   }
   const protCd = rules.protectorate_rejoin_cooldown_ticks ?? 6;
   if (!Number.isInteger(protCd) || protCd < 0 || protCd > 1000) {

@@ -72,6 +72,8 @@ export interface GameModalsHostProps {
   diplomacyLoaded?: boolean;
   onOpenAlliance: () => void;
   factionInitialTab: FactionModalTab | undefined;
+  protectorateTabOpenRef?: RefBox<boolean>;
+  onProtectorateTabOpen?: () => void;
   wsConnected: boolean;
   boardWidth: number;
   boardHeight: number;
@@ -252,6 +254,8 @@ export function GameModalsHost({
   diplomacyLoaded = true,
   onOpenAlliance,
   factionInitialTab,
+  protectorateTabOpenRef,
+  onProtectorateTabOpen,
   wsConnected,
   boardWidth,
   boardHeight,
@@ -440,6 +444,8 @@ export function GameModalsHost({
             phase={season.phase}
             wsConnected={wsConnected}
             initialTab={factionInitialTab}
+            protectorateTabOpenRef={protectorateTabOpenRef}
+            onProtectorateTabOpen={onProtectorateTabOpen}
             refreshSeq={factionRefreshSeq}
             maxNameLen={season.faction_name_max_len}
             initialCoreQuota={season.game_rules?.initial_core_quota ?? DEFAULT_INITIAL_CORE_QUOTA}

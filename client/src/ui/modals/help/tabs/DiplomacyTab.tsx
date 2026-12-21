@@ -68,6 +68,7 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
         <h3>保護国システム</h3>
         <ul>
           <li>「勢力」→「保護国」から、宗主国としての保護提案・保護国としての保護要請の双方向で締結できます（勢力主・副主が操作）。保護国は同盟に加盟できませんが、宗主国は同盟加盟・複数保護国の保有が可能です{rulesCfg?.protectorate_max_subjects ? `（最大${rulesCfg.protectorate_max_subjects}勢力）` : '（保護国数の上限なし）'}。多段保護はできません。</li>
+          <li>新規締結時は宗主国が保護国よりランキング上位である必要があります{(rulesCfg?.protectorate_suzerain_rank_limit ?? 5) > 0 ? `。また、保護国を持てるのはランキング上位${rulesCfg?.protectorate_suzerain_rank_limit ?? 5}勢力のみです` : '（宗主国の順位上限はありません）'}。締結後に順位が圏外へ落ちたり逆転したりしても、既存の保護国関係は維持されます。</li>
           <li>毎Tick、保護国メンバーの補充予定APの<strong>{rulesCfg?.protectorate_ap_tribute_pct ?? 30}%</strong>（端数切捨）が宗主国メンバー全員へ均等分配されます（上限 max_ap でクランプ）。</li>
           <li>保護国が宣戦布告されると、<strong>宗主国は防衛側として自動参戦</strong>します（不可侵中の場合は満了後に自動参戦）。宗主国の同盟国は自動連鎖しませんが、同じ戦役へ防衛側として<strong>任意参戦</strong>できます。</li>
           <li>宗主国⇔保護国間、および宗主国の同盟国⇔保護国間は攻撃できません。また宗主国⇔保護国間では同盟と同等の隣接支援塗り・中核距離利用・海上補給が有効です。</li>

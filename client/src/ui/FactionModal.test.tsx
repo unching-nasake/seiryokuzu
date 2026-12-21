@@ -376,3 +376,62 @@ it('メンバーが21人から20人に減っても検索語が残る間は検索
     act(() => render(null, root));
   }
 });
+
+it('保護国タブを開いたときに最新勢力取得を通知し、他タブ切替・閉鎖で表示中フラグを下ろす', async () => {
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  const root = doc.body as unknown as Element;
+  vi.spyOn(api, 'getFactionDetail').mockResolvedValue(detail(1, '自勢力'));
+  const protectorateTabOpenRef = { current: false };
+  const onProtectorateTabOpen = vi.fn();
+
+  const draw = (timelapseMode = false) =>
+    render(
+      h(FactionModal, {
+        user: { id: 1, faction_id: 1, permissions: { is_leader: true } },
+        refreshSeq: 1,
+        factions: [],
+        diplomacy: { wars: [], ceasefire_proposals: [], protectorates: [], protectorate_proposals: [] },
+        initialCoreQuota: 1,
+        phase: 'active',
+        timelapseMode,
+        protectorateTabOpenRef,
+        onProtectorateTabOpen,
+      } as unknown as FactionModalProps),
+      root
+    );
+
+  try {
+    await act(async () => { draw(false); });
+    await vi.waitFor(() =>
+      expect(doc.body.findButtons().some((b) => b.textContent.startsWith('保護国'))).toBe(true)
+    );
+    expect(protectorateTabOpenRef.current).toBe(false);
+    expect(onProtectorateTabOpen).not.toHaveBeenCalled();
+
+    const protTabBtn = doc.body.findButtons().find((b) => b.textContent.startsWith('保護国'));
+    expect(protTabBtn).toBeDefined();
+    await act(async () => { protTabBtn!.click(); });
+    expect(protectorateTabOpenRef.current).toBe(true);
+    expect(onProtectorateTabOpen).toHaveBeenCalledTimes(1);
+
+    // タイムラプス中は保護国タブ表示扱いにならない
+    await act(async () => { draw(true); });
+    expect(protectorateTabOpenRef.current).toBe(false);
+    expect(onProtectorateTabOpen).toHaveBeenCalledTimes(1);
+
+    // タイムラプス終了で再び保護国タブ表示中になり再取得を通知
+    await act(async () => { draw(false); });
+    expect(protectorateTabOpenRef.current).toBe(true);
+    expect(onProtectorateTabOpen).toHaveBeenCalledTimes(2);
+
+    // 別タブへ切り替えるとフラグを下ろす
+    const policyTabBtn = doc.body.findButtons().find((b) => b.textContent.includes('方針'));
+    expect(policyTabBtn).toBeDefined();
+    await act(async () => { policyTabBtn!.click(); });
+    expect(protectorateTabOpenRef.current).toBe(false);
+  } finally {
+    act(() => render(null, root));
+    expect(protectorateTabOpenRef.current).toBe(false);
+  }
+});
