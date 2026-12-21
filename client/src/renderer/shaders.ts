@@ -198,7 +198,8 @@ void main() {
           color = samplePalette(factionColorId) * 0.34 + vec3(0.06);
         }
       } else if (u_overlayMode == 7) {
-        color = devHeatmap(sampleDev(cellCoord));
+        // 領有マスの開発度は仕様上1以上。未受信・遅延時の0も初期値1として描画する
+        color = devHeatmap(max(1u, sampleDev(cellCoord)));
       } else {
         if (relation == 1u) {
           color = vec3(0.16, 0.78, 0.52);
