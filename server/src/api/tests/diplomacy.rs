@@ -52,7 +52,11 @@ async fn ceasefire_expiry_cooldown_and_late_acceptance() {
     let propose = || propose_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"),
         Json(CeasefireProposePayload { target_faction_id: 2, terms: Vec::new(), counter_proposal_id: None }));
     let accept = |id| respond_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers("tok_y"),
-        Path(id), Json(CeasefireRespondPayload { accept: true }));
+        Path(id), Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: None,
+            expected_terms_version: None,
+        }));
     assert_eq!(propose().await.status(), StatusCode::OK);
     let expired = advance_ceasefires(&state, 20).await;
     assert_eq!(expired[0].expired_offer, Some((1, 2)));
@@ -368,7 +372,11 @@ async fn respond_ceasefire_records_diplomacy_log_and_get_diplomacy_returns_500_o
         .execute(&state.pool).await.unwrap();
     let stale = respond_ceasefire(
         ConnectInfo(addr), State(state.clone()), auth_headers("tok_cf2"), Path(prop_id),
-        Json(CeasefireRespondPayload { accept: true }),
+        Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: None,
+            expected_terms_version: None,
+        }),
     ).await;
     assert_eq!(stale.status(), StatusCode::CONFLICT);
     sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, ?, ?, ?)")
@@ -380,7 +388,11 @@ async fn respond_ceasefire_records_diplomacy_log_and_get_diplomacy_returns_500_o
             State(state.clone()),
             auth_headers("tok_cf2"),
             Path(prop_id),
-            Json(CeasefireRespondPayload { accept: true }),
+            Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: None,
+            expected_terms_version: None,
+        }),
         )
         .await
         .status(),
@@ -505,7 +517,11 @@ async fn ceasefire_events_notify_parties_with_names() {
             State(state.clone()),
             auth_headers("tok_cf_b"),
             Path(prop_id),
-            Json(CeasefireRespondPayload { accept: false }),
+            Json(CeasefireRespondPayload {
+                accept: false,
+                expected_proposal_id: None,
+                expected_terms_version: None,
+            }),
         )
         .await
         .status(),
@@ -558,7 +574,11 @@ async fn ceasefire_events_notify_parties_with_names() {
             State(state.clone()),
             auth_headers("tok_cf_b"),
             Path(prop_id2),
-            Json(CeasefireRespondPayload { accept: true }),
+            Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: None,
+            expected_terms_version: None,
+        }),
         )
         .await
         .status(),
@@ -819,7 +839,11 @@ async fn preparation_phase_blocks_all_faction_and_diplomacy_mutations() {
             State(state.clone()),
             auth_headers("tok_prep_l1"),
             Path(prop_id),
-            Json(CeasefireRespondPayload { accept: true }),
+            Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: None,
+            expected_terms_version: None,
+        }),
         )
         .await
         .status(),
@@ -1166,7 +1190,11 @@ async fn ceasefire_duration_rules_validation_and_truce_creation() {
         State(state.clone()),
         auth_headers("tok_truce_2"),
         Path(prop_id),
-        Json(CeasefireRespondPayload { accept: true }),
+        Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: None,
+            expected_terms_version: None,
+        }),
     )
     .await;
     assert_eq!(resp_acc.status(), StatusCode::OK);
@@ -1253,7 +1281,11 @@ async fn ceasefire_duration_rules_validation_and_truce_creation() {
             State(state.clone()),
             auth_headers("tok_truce_2"),
             Path(prop_id2),
-            Json(CeasefireRespondPayload { accept: true }),
+            Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: None,
+            expected_terms_version: None,
+        }),
         )
         .await
         .status(),
@@ -1617,7 +1649,11 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
             State(state.clone()),
             auth_headers("tok_st_b"),
             Path(prop_ab),
-            Json(CeasefireRespondPayload { accept: true }),
+            Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: None,
+            expected_terms_version: None,
+        }),
         )
         .await
         .status(),
@@ -1670,7 +1706,11 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
             State(state.clone()),
             auth_headers("tok_st_c"),
             Path(prop_ac),
-            Json(CeasefireRespondPayload { accept: true }),
+            Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: None,
+            expected_terms_version: None,
+        }),
         )
         .await
         .status(),
@@ -1808,7 +1848,11 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
             State(state.clone()),
             auth_headers("tok_st_d"),
             Path(prop_ad),
-            Json(CeasefireRespondPayload { accept: true }),
+            Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: None,
+            expected_terms_version: None,
+        }),
         )
         .await
         .status(),
@@ -2716,7 +2760,11 @@ async fn respond_ceasefire_accept_marks_reverse_mutual_proposal_notification_rea
         State(state.clone()),
         auth_headers("tok_cf2"),
         Path(pid_1_to_2),
-        Json(crate::api::diplomacy::CeasefireRespondPayload { accept: true }),
+        Json(crate::api::diplomacy::CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: None,
+            expected_terms_version: None,
+        }),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -2883,7 +2931,11 @@ async fn cancel_ceasefire_works_enforces_permissions_marks_notification_read_and
         State(state.clone()),
         auth_headers("tok_l2"),
         Path(pid),
-        Json(crate::api::diplomacy::CeasefireRespondPayload { accept: true }),
+        Json(crate::api::diplomacy::CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: None,
+            expected_terms_version: None,
+        }),
     )
     .await;
     assert_eq!(r_respond.status(), StatusCode::NOT_FOUND);
@@ -4264,7 +4316,11 @@ async fn respond_ceasefire_persists_notifications_atomically_and_rolls_back_on_e
         State(state.clone()),
         auth_headers("tok_y"),
         Path(1),
-        Json(CeasefireRespondPayload { accept: true }),
+        Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: None,
+            expected_terms_version: None,
+        }),
     )
     .await;
     assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -4303,7 +4359,11 @@ async fn respond_ceasefire_persists_notifications_atomically_and_rolls_back_on_e
         State(state.clone()),
         auth_headers("tok_y"),
         Path(1),
-        Json(CeasefireRespondPayload { accept: true }),
+        Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: None,
+            expected_terms_version: None,
+        }),
     )
     .await;
     assert_eq!(ok.status(), StatusCode::OK);
@@ -5648,12 +5708,88 @@ async fn ceasefire_terms_validation_privacy_and_counter_proposal_flow() {
         .as_i64()
         .unwrap();
 
-    let acc = respond_ceasefire(
+    // 条件付き提案は terms_version と expected_proposal_id が必須（未指定・不一致は 409 で提案・戦争状態を変えない）
+    let detail_back = get_ceasefire_proposal(
         ConnectInfo(addr),
         State(state.clone()),
         auth_headers("tok_b"),
         Path(counter_back_id),
-        Json(CeasefireRespondPayload { accept: true }),
+    )
+    .await;
+    assert_eq!(detail_back.status(), StatusCode::OK);
+    let detail_back_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(detail_back.into_body(), 1024 * 64)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let back_version = detail_back_json["terms_version"].as_str().unwrap().to_string();
+    assert!(back_version.starts_with("v1:"));
+
+    let acc_missing = respond_ceasefire(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 5], 12345))),
+        State(state.clone()),
+        auth_headers("tok_b"),
+        Path(counter_back_id),
+        Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: None,
+            expected_terms_version: None,
+        }),
+    )
+    .await;
+    assert_eq!(acc_missing.status(), StatusCode::CONFLICT);
+
+    let acc_stale = respond_ceasefire(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 4], 12345))),
+        State(state.clone()),
+        auth_headers("tok_b"),
+        Path(counter_back_id),
+        Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: Some(counter_back_id),
+            expected_terms_version: Some("v1:0000000000000000".to_string()),
+        }),
+    )
+    .await;
+    assert_eq!(acc_stale.status(), StatusCode::CONFLICT);
+
+    let acc_wrong_id = respond_ceasefire(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 2], 12345))),
+        State(state.clone()),
+        auth_headers("tok_b"),
+        Path(counter_back_id),
+        Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: Some(counter_back_id + 999),
+            expected_terms_version: Some(back_version.clone()),
+        }),
+    )
+    .await;
+    assert_eq!(acc_wrong_id.status(), StatusCode::CONFLICT);
+
+    let still_exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ceasefire_proposals WHERE id = ?")
+        .bind(counter_back_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(still_exists, 1);
+    let war_still_exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE faction_a = 1 AND faction_b = 2")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(war_still_exists, 1);
+
+    let acc = respond_ceasefire(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 3], 12345))),
+        State(state.clone()),
+        auth_headers("tok_b"),
+        Path(counter_back_id),
+        Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: Some(counter_back_id),
+            expected_terms_version: Some(back_version),
+        }),
     )
     .await;
     assert_eq!(acc.status(), StatusCode::OK);

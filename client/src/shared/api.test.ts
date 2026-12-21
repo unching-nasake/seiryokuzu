@@ -64,6 +64,30 @@ describe('api client', () => {
     expect(fetchMock).toHaveBeenCalledTimes(12);
   });
 
+  it('条件付き停戦提案・逆提案は専用経路を使い、無条件提案と分離する', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true, id: 10 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const actor = { id: 8, faction_id: 3, logout_id: 'displayed' };
+
+    await api.proposeCeasefire(4, actor);
+    await api.proposeCeasefire(4, actor, {
+      terms: [{ kind: 'protectorate', suzerain_faction_id: 3, protectorate_faction_id: 4 }],
+    });
+    await api.proposeCeasefire(4, actor, { counter_proposal_id: 77 });
+    await api.respondCeasefire(10, true, actor, { proposalId: 10, termsVersion: 'v1:0123456789abcdef' });
+
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/diplomacy/ceasefire/propose');
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ target_faction_id: 4 });
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/diplomacy/ceasefire/propose-conditional');
+    expect(fetchMock.mock.calls[2][0]).toBe('/api/diplomacy/ceasefire/propose-conditional');
+    expect(fetchMock.mock.calls[3][0]).toBe('/api/diplomacy/ceasefire/10/respond');
+    expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body))).toEqual({
+      accept: true,
+      expected_proposal_id: 10,
+      expected_terms_version: 'v1:0123456789abcdef',
+    });
+  });
+
   it('申請の失効だけを解消扱いにし、満員の409は保留する', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(
       JSON.stringify({ error: '失効', code: 'join_request_invalidated' }), { status: 409 }

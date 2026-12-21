@@ -2237,6 +2237,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
               proposalId: targetId,
               accept: true,
               incomingProposals: [{ id: targetId, from_faction_id: targetFrom, to_faction_id: targetTo, created_at: targetCreated }],
+              expectedHasTerms: ceasefirePreview.terms.length > 0,
+              expectedTermsVersion: ceasefirePreview.terms_version,
               isPhaseLocked: season.phase !== 'active',
               wsConnected,
               acceptedMessage: '停戦を承認しました。発効まで交戦は続きます',

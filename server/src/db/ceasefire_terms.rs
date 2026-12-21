@@ -8,6 +8,22 @@ use std::collections::{HashMap, HashSet};
 /// 1停戦案に含められる保護国解除条件の上限件数
 pub const MAX_CEASEFIRE_RELEASE_TERMS: usize = 20;
 
+/// 停戦条件 JSON の内容に対する安定した版トークンを返す（条件なしなら空文字）
+pub fn terms_version_token(terms_json: &str) -> String {
+    let parsed = parse_terms_json(terms_json);
+    if parsed.is_empty() {
+        return String::new();
+    }
+    let canonical = serde_json::to_string(&parsed).unwrap_or_else(|_| terms_json.to_string());
+    // FNV-1a 64-bit でプロセスや再起動をまたいでも同じ内容なら同じトークンを返す
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in canonical.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("v1:{hash:016x}")
+}
+
 /// 停戦提案・逆提案リクエストの条件入力
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]

@@ -923,6 +923,7 @@ export interface CeasefireProposalDetail {
   created_at: string | null;
   is_scheduled: boolean;
   terms: CeasefireTermDetail[];
+  terms_version?: string;
   can_accept: boolean;
   accept_block_reasons: string[];
 }
@@ -940,6 +941,7 @@ export interface CeasefireProposal extends CeasefireTiming {
   to_faction_id: number;
   created_at: string;
   terms?: CeasefireTermSummary[];
+  terms_version?: string;
 }
 
 export interface TruceEntry {

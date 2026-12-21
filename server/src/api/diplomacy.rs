@@ -126,7 +126,11 @@ pub async fn get_diplomacy(
                 for (pid, raw) in term_rows {
                     let parsed = crate::db::ceasefire_terms::parse_terms_json(&raw);
                     if !parsed.is_empty() {
-                        terms_map.insert(pid, crate::db::ceasefire_terms::summarize_terms(&parsed));
+                        let version = crate::db::ceasefire_terms::terms_version_token(&raw);
+                        terms_map.insert(
+                            pid,
+                            (crate::db::ceasefire_terms::summarize_terms(&parsed), version),
+                        );
                     }
                 }
                 let sched_rows: Vec<(i64, i64, i64, String)> = match sqlx::query_as(
@@ -236,9 +240,10 @@ pub async fn get_diplomacy(
         .map(|entry| {
             let mut val = entry.clone();
             if let Some(id) = entry.get("id").and_then(|v| v.as_i64()) {
-                if let Some(terms) = caller_ceasefire_terms.get(&id) {
+                if let Some((terms, version)) = caller_ceasefire_terms.get(&id) {
                     if let Some(obj) = val.as_object_mut() {
                         obj.insert("terms".to_string(), serde_json::json!(terms));
+                        obj.insert("terms_version".to_string(), serde_json::json!(version));
                     }
                 }
             }
@@ -865,6 +870,10 @@ pub async fn propose_ceasefire(
 #[derive(Deserialize)]
 pub struct CeasefireRespondPayload {
     pub accept: bool,
+    #[serde(default)]
+    pub expected_proposal_id: Option<i64>,
+    #[serde(default)]
+    pub expected_terms_version: Option<String>,
 }
 
 pub async fn respond_ceasefire(
@@ -902,6 +911,17 @@ pub async fn respond_ceasefire(
         };
         if let Some((_, _, ref terms_raw)) = pre_prop {
             let parsed = crate::db::ceasefire_terms::parse_terms_json(terms_raw);
+            if !parsed.is_empty() {
+                let expected_version = crate::db::ceasefire_terms::terms_version_token(terms_raw);
+                if payload.expected_proposal_id != Some(proposal_id)
+                    || payload.expected_terms_version.as_deref() != Some(expected_version.as_str())
+                {
+                    return api_err(
+                        StatusCode::CONFLICT,
+                        "停戦提案の確認情報が不足しているか、条件が更新されています。画面を更新して最新の条件を再確認してください",
+                    );
+                }
+            }
             let has_cession = parsed
                 .iter()
                 .any(|t| matches!(t, crate::db::ceasefire_terms::CeasefireTerm::Cession { .. }));
@@ -1006,6 +1026,15 @@ pub async fn respond_ceasefire(
     let has_terms = !parsed_terms.is_empty();
 
     if payload.accept && has_terms {
+        let expected_version = crate::db::ceasefire_terms::terms_version_token(&terms_json);
+        if payload.expected_proposal_id != Some(proposal_id)
+            || payload.expected_terms_version.as_deref() != Some(expected_version.as_str())
+        {
+            return api_err(
+                StatusCode::CONFLICT,
+                "停戦提案の確認情報が不足しているか、条件が更新されています。画面を更新して最新の条件を再確認してください",
+            );
+        }
         // 事前評価から TX 開始の間に内容が変わっていれば安全のため再取得を促す
         if let Some(ref pre) = pre_terms {
             if pre != &parsed_terms {
@@ -1616,7 +1645,8 @@ async fn build_ceasefire_detail_response(
     }
     let can_accept = accept_block_reasons.is_empty();
 
-    Json(serde_json::json!({
+    let terms_version = crate::db::ceasefire_terms::terms_version_token(&terms_raw);
+    let mut response_body = serde_json::json!({
         "id": id,
         "from_faction_id": from_fid,
         "to_faction_id": to_fid,
@@ -1627,8 +1657,14 @@ async fn build_ceasefire_detail_response(
         "terms": details,
         "can_accept": can_accept,
         "accept_block_reasons": accept_block_reasons,
-    }))
-    .into_response()
+    });
+    if !terms_version.is_empty() {
+        if let Some(obj) = response_body.as_object_mut() {
+            obj.insert("terms_version".to_string(), serde_json::json!(terms_version));
+        }
+    }
+
+    Json(response_body).into_response()
 }
 
 /// 停戦提案の詳細・ライブ条件評価を当事勢力メンバーへ返す

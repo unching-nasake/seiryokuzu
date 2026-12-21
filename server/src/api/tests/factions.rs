@@ -121,7 +121,11 @@ async fn stale_faction_actor_cannot_resolve_ceasefire() {
     let conn = ConnectInfo(addr);
     for accept in [true, false] {
         assert_actor_changed(respond_ceasefire(conn, app(), h.clone(), Path(2),
-            Json(CeasefireRespondPayload { accept }))).await;
+            Json(CeasefireRespondPayload {
+                accept,
+                expected_proposal_id: None,
+                expected_terms_version: None,
+            }))).await;
     }
     let mut legacy = h.clone();
     legacy.remove("x-expected-user-id");

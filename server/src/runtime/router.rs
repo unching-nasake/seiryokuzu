@@ -85,6 +85,10 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
         .route("/api/diplomacy", get(api::get_diplomacy))
         .route("/api/diplomacy/ceasefire/propose", post(api::propose_ceasefire))
         .route(
+            "/api/diplomacy/ceasefire/propose-conditional",
+            post(api::propose_ceasefire),
+        )
+        .route(
             "/api/diplomacy/ceasefire/scheduled/{target_faction_id}",
             get(api::get_scheduled_ceasefire),
         )
