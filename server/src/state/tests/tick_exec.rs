@@ -3743,8 +3743,10 @@ async fn conditional_ceasefire_point_transfer_uses_post_income_and_pre_cession_i
     use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
 
     let state = setup_conditional_ceasefire_state().await;
-    // A(1): 中核1(dev=1) => 今 Tick 産出 10。開始残高 4 + 10 = 14 >= 14 で成立する。
-    sqlx::query("UPDATE factions SET points = 4 WHERE id = 1")
+    state.game_rules.write().point_settlement_interval_ticks = 1;
+    // A(1): 中核1(dev=1) + 占領地3 => 純利益 10 - 3 = 7。開始残高 7 + 7 = 14 >= 14 で成立。
+    // B(2): 純利益 7 + 保護国D(3)純利益10の50%(=5) = 12。移譲後 (0, 12 + 14) = (0, 26)。
+    sqlx::query("UPDATE factions SET points = 7 WHERE id = 1")
         .execute(&state.pool)
         .await
         .unwrap();
@@ -3793,7 +3795,7 @@ async fn conditional_ceasefire_point_transfer_uses_post_income_and_pre_cession_i
             .fetch_one(&state.pool)
             .await
             .unwrap();
-    assert_eq!((a_pts, b_pts), (0, 24));
+    assert_eq!((a_pts, b_pts), (0, 26));
     assert_eq!(state.board.read().cells[5 * 50 + 8].faction_id, 2);
 }
 
@@ -3802,8 +3804,9 @@ async fn conditional_ceasefire_point_transfer_fails_when_insufficient_even_after
     use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
 
     let state = setup_conditional_ceasefire_state().await;
-    // A(1): 開始残高 3 + 今 Tick 産出 10 = 13 < 14 のため停戦不成立・戦争継続
-    sqlx::query("UPDATE factions SET points = 3 WHERE id = 1")
+    state.game_rules.write().point_settlement_interval_ticks = 1;
+    // A(1): 開始残高 6 + 今 Tick 純利益 7 = 13 < 14 のため停戦不成立・戦争継続
+    sqlx::query("UPDATE factions SET points = 6 WHERE id = 1")
         .execute(&state.pool)
         .await
         .unwrap();
@@ -3851,7 +3854,7 @@ async fn conditional_ceasefire_point_transfer_fails_when_insufficient_even_after
         .await
         .unwrap();
     assert_eq!(a_pts, 13);
-    assert_eq!(b_pts, 10);
+    assert_eq!(b_pts, 12);
     assert_eq!(state.board.read().cells[5 * 50 + 8].faction_id, 1);
 }
 
@@ -3890,7 +3893,7 @@ async fn unknown_or_corrupt_ceasefire_terms_do_not_execute_unconditional_or_part
         .fetch_one(&state.pool)
         .await
         .unwrap();
-    assert_eq!((a_pts, b_pts), (30, 15));
+    assert_eq!((a_pts, b_pts), (20, 5));
 
     // 2) 壊れた非空 JSON も無条件停戦にせず戦争を継続する
     sqlx::query(
@@ -3923,4 +3926,591 @@ async fn unknown_or_corrupt_ceasefire_terms_do_not_execute_unconditional_or_part
             .await
             .unwrap();
     assert_eq!(wars_after_uncond, 0);
+}
+
+#[tokio::test]
+async fn settlement_runs_every_10_ticks_with_step1_core_expiring_old_core_and_excludes_auto_paint() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let now = now_rfc3339();
+
+    // 勢力1: 本拠中核 (10,10) dev=1 (+10)
+    //        (11,10) 自然中核化まであと1Tick (tick=9, 10Tick目で昇格 -> 今回から+10)
+    //        (12,10) 戦争相手2の旧中核 (old_core_ttl=1 -> 10Tick目の決算では2倍維持費=2、その後Step3でTTL失効)
+    let c1 = board.idx(10, 10);
+    board.cells[c1].faction_id = 1;
+    board.cells[c1].color_id = 1;
+    board.cells[c1].layers = 1;
+    board.cells[c1].set_core(true);
+    board.set_development_in_place(10, 10, 1);
+
+    let promoting = board.idx(11, 10);
+    board.cells[promoting].faction_id = 1;
+    board.cells[promoting].color_id = 1;
+    board.cells[promoting].layers = 1;
+    board.cells[promoting].set_assimilation_ticks(9);
+    board.set_development_in_place(11, 10, 1);
+
+    let expiring = board.idx(12, 10);
+    board.cells[expiring].faction_id = 1;
+    board.cells[expiring].color_id = 1;
+    board.cells[expiring].layers = 1;
+    board.cells[expiring].old_core_faction = 2;
+    board.cells[expiring].set_old_core_ttl(10); // Tick1..9で1減りTick10開始時に1
+    board.set_development_in_place(12, 10, 1);
+
+    // 勢力2: 離れた本拠中核 (40,40) dev=1
+    let c2 = board.idx(40, 40);
+    board.cells[c2].faction_id = 2;
+    board.cells[c2].color_id = 2;
+    board.cells[c2].layers = 1;
+    board.cells[c2].set_core(true);
+    board.set_development_in_place(40, 40, 1);
+
+    let state = AppState::new(test_config(), pool, board, params, 1);
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    {
+        let mut r = state.game_rules.write();
+        r.assimilation_required_ticks = 19; // Tick1..9ではまだ昇格せず、Tick10で19に到達(9+10)
+        r.point_settlement_interval_ticks = 10;
+        r.supply_cut_abandon_ticks = 0;
+        r.encirclement_capture_ticks = 0;
+    }
+    {
+        let mut ap = state.ap_config.write();
+        ap.refill_min = 0;
+        ap.refill_max = 0;
+        ap.max_ap = 100;
+    }
+    for (fid, name, terr, core) in [(1i64, "F1", 3i64, 1i64), (2i64, "F2", 1i64, 1i64)] {
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, points, allow_auto_paint, created_at)
+             VALUES (?, 1, ?, ?, ?, ?, ?, 0, 1, ?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(fid)
+        .bind(fid)
+        .bind(terr)
+        .bind(core)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, ap, faction_id, created_at) VALUES (?, ?, 'h', 0, ?, ?)",
+        )
+        .bind(fid)
+        .bind(format!("u{fid}"))
+        .bind(fid)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (?, ?, ?)")
+            .bind(fid)
+            .bind(fid)
+            .bind(&now)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, 1, 2, ?)")
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // Tick 1..9: 決算なし
+    for t in 1..=9u16 {
+        state.execute_hourly_tick(true).await.unwrap();
+        assert_eq!(state.point_settlement_elapsed_ticks.load(Ordering::Acquire), t);
+        let pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(pts, 0, "Tick {t} では決算しないべき");
+    }
+    assert_eq!(state.board.read().cells[expiring].old_core_ttl(), 1);
+    assert!(!state.board.read().cells[promoting].is_core());
+
+    // Tick 10 だけ勢力1のユーザーに自動塗りを有効化し、Step5での拡張分が今回決算に含まれないことを確認する
+    let auto_targets = serde_json::json!({
+        "rects": [],
+        "cells": [{"x": 13, "y": 10}]
+    })
+    .to_string();
+    sqlx::query(
+        "UPDATE users SET ap = 10, auto_paint_enabled = 1, auto_paint_pct = 100, auto_paint_mode = 'targeted', auto_paint_target_layers = 1, auto_paint_targets = ? WHERE id = 1",
+    )
+    .bind(&auto_targets)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    let mut bcast_rx = state.broadcast_tx.subscribe();
+    state.execute_hourly_tick(true).await.unwrap();
+
+    // Tick 10 決算: 中核 (10,10)=+10, Step1昇格 (11,10)=+10, 失効直前敵旧中核 (12,10)=-2 => +18 (自動塗り(13,10)は除外)
+    let pts10: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(pts10, 18);
+    assert_eq!(state.board.read().cells[promoting].is_core(), true);
+    assert_eq!(state.board.read().cells[expiring].old_core_ttl(), 0);
+    assert_eq!(state.board.read().cells[expiring].old_core_faction, 0);
+    let auto_idx = state.board.read().idx(13, 10);
+    assert_eq!(state.board.read().cells[auto_idx].faction_id, 1);
+    assert_eq!(state.point_settlement_elapsed_ticks.load(Ordering::Acquire), 0);
+
+    let mut saw_settled = false;
+    while let Ok(frame) = bcast_rx.try_recv() {
+        if frame.first() == Some(&crate::protocol::OP_SERVER_EVENT_JSON) {
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&frame[1..]) {
+                if v["type"] == "hourly_tick" {
+                    assert_eq!(v["settled"], true);
+                    assert_eq!(v["next_point_settlement_in_ticks"], 10);
+                    saw_settled = true;
+                }
+            }
+        }
+    }
+    assert!(saw_settled);
+
+    // Tick 11: 決算なし
+    state.execute_hourly_tick(true).await.unwrap();
+    let pts11: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(pts11, 18);
+    assert_eq!(state.point_settlement_elapsed_ticks.load(Ordering::Acquire), 1);
+}
+
+#[tokio::test]
+async fn deficit_halves_ap_refill_same_tick_for_players_and_auto_paint_and_recovers_on_surplus() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let now = now_rfc3339();
+
+    // 勢力1: 中核1(dev=1 -> +10) + 占領地12(距離<=15 -> -12) => 純増減 -2
+    let core = board.idx(10, 10);
+    board.cells[core].faction_id = 1;
+    board.cells[core].color_id = 1;
+    board.cells[core].layers = 1;
+    board.cells[core].set_core(true);
+    board.set_development_in_place(10, 10, 1);
+    for dx in 1..=12usize {
+        let idx = board.idx(10 + dx, 10);
+        board.cells[idx].faction_id = 1;
+        board.cells[idx].color_id = 1;
+        board.cells[idx].layers = 1;
+    }
+
+    let state = AppState::new(test_config(), pool, board, params, 1);
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    {
+        let mut r = state.game_rules.write();
+        r.point_settlement_interval_ticks = 1;
+        r.assimilation_required_ticks = 100;
+        r.supply_cut_abandon_ticks = 0;
+        r.encirclement_capture_ticks = 0;
+    }
+    {
+        let mut ap = state.ap_config.write();
+        ap.refill_min = 15;
+        ap.refill_max = 15;
+        ap.max_ap = 100;
+    }
+    sqlx::query(
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, points, allow_auto_paint, created_at)
+         VALUES (1, 1, 'Deficit', 1, 1, 13, 1, 0, 1, ?)",
+    )
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    // u1: 自動塗りなし(補充APそのまま確認)、u2: 自動塗り100%(7APのみ使えることを確認)
+    let auto_targets = serde_json::json!({
+        "rects": [{ "x1": 10, "y1": 11, "x2": 21, "y2": 11 }],
+        "cells": []
+    })
+    .to_string();
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, created_at) VALUES (1, 'u1', 'h', 0, 1, ?)",
+    )
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at)
+         VALUES (2, 'u2', 'h', 0, 1, 1, 100, 'targeted', 1, ?, ?)",
+    )
+    .bind(&auto_targets)
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (1, 1, ?), (1, 2, ?)")
+        .bind(&now)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // 1Tick目: 残高 0 + 10 - 12 = -2 -> 同一Tickの補充 15 -> 7 (切り捨て)、自動塗りも最大7マス
+    state.execute_hourly_tick(true).await.unwrap();
+    let pts1: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(pts1, -2);
+    let ap1: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let ap2: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 2")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(ap1, 7, "赤字確定Tickから補充APは15->7に切り捨て半減するべき");
+    assert_eq!(ap2, 0, "自動塗りも7AP全額を消費しているべき");
+    let painted_row11 = (10..=21usize)
+        .filter(|&x| state.board.read().cells[state.board.read().idx(x, 11)].faction_id == 1)
+        .count();
+    assert_eq!(painted_row11, 7, "自動塗りに使われた予算も半減後の7APであるべき");
+
+    // 2Tick目: 残高を 20 へ戻して黒字着地すると同一Tickから通常補充 15 AP に復帰する
+    sqlx::query("UPDATE factions SET points = 20 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET ap = 0, auto_paint_enabled = 0 WHERE id IN (1, 2)")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    state.execute_hourly_tick(true).await.unwrap();
+    let ap1_after: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(ap1_after, 15, "残高が0以上に復帰したTickから通常補充15APに戻るべき");
+}
+
+#[tokio::test]
+async fn protectorate_settlement_transfers_50pct_positive_net_profit_only_and_logs() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let now = now_rfc3339();
+
+    // 宗主国1: 中核(5,5) dev=1 (+10)
+    let c1 = board.idx(5, 5);
+    board.cells[c1].faction_id = 1;
+    board.cells[c1].set_core(true);
+    board.set_development_in_place(5, 5, 1);
+
+    // 保護国2(黒字奇数): 中核(15,15) dev=4 (+100) + (16,15) dev=1 (+10) - 占領地9マス (-9) => 純利益 101 -> 宗主50 / 保護51
+    let c2a = board.idx(15, 15);
+    board.cells[c2a].faction_id = 2;
+    board.cells[c2a].set_core(true);
+    board.set_development_in_place(15, 15, 4);
+    let c2b = board.idx(16, 15);
+    board.cells[c2b].faction_id = 2;
+    board.cells[c2b].set_core(true);
+    board.set_development_in_place(16, 15, 1);
+    for dx in 1..=9usize {
+        let idx = board.idx(16 + dx, 15);
+        board.cells[idx].faction_id = 2;
+    }
+
+    // 保護国3(赤字): 中核(30,30) dev=1 (+10) - 占領地11マス (-11) => 純利益 -1 -> 移転なし
+    let c3 = board.idx(30, 30);
+    board.cells[c3].faction_id = 3;
+    board.cells[c3].set_core(true);
+    board.set_development_in_place(30, 30, 1);
+    for dx in 1..=11usize {
+        let idx = board.idx(30 + dx, 30);
+        board.cells[idx].faction_id = 3;
+    }
+
+    let state = AppState::new(test_config(), pool, board, params, 1);
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    {
+        let mut r = state.game_rules.write();
+        r.point_settlement_interval_ticks = 1;
+        r.protectorate_point_tribute_pct = 50;
+        r.assimilation_required_ticks = 100;
+        r.supply_cut_abandon_ticks = 0;
+        r.encirclement_capture_ticks = 0;
+    }
+    {
+        let mut ap = state.ap_config.write();
+        ap.refill_min = 20;
+        ap.refill_max = 20;
+        ap.max_ap = 100;
+    }
+    for (fid, name, terr, core) in [(1i64, "宗主", 1i64, 1i64), (2, "保護黒字", 11, 2), (3, "保護赤字", 12, 1)] {
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, points, created_at)
+             VALUES (?, 1, ?, ?, ?, ?, ?, 0, ?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(fid)
+        .bind(fid)
+        .bind(terr)
+        .bind(core)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, created_at) VALUES (?, ?, 'h', 0, ?, ?)")
+            .bind(fid)
+            .bind(format!("p{fid}"))
+            .bind(fid)
+            .bind(&now)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (?, ?, ?)")
+            .bind(fid)
+            .bind(fid)
+            .bind(&now)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO protectorates (season_id, suzerain_faction_id, protectorate_faction_id, created_at)
+         VALUES (1, 1, 2, ?), (1, 1, 3, ?)",
+    )
+    .bind(&now)
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    state.execute_hourly_tick(true).await.unwrap();
+
+    let pts: Vec<(i64, i64)> = sqlx::query_as("SELECT id, points FROM factions ORDER BY id ASC")
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(pts, vec![(1, 60), (2, 51), (3, -1)]);
+
+    let aps: Vec<(i64, i64)> = sqlx::query_as("SELECT id, ap FROM users ORDER BY id ASC")
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(aps, vec![(1, 20), (2, 20), (3, 10)], "AP上納なし・赤字保護国3のみ半減");
+
+    let transfer_logs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary LIKE '%純利益 50 ポイントが移転された%'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(transfer_logs, 1);
+}
+
+#[tokio::test]
+async fn settlement_persists_across_restart_manual_tick_and_resets_on_rollover() {
+    let dir = std::env::temp_dir().join(format!("seiryokuzu-settle-restart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("test.sqlite");
+    let pool = crate::db::init_db(&db_path).await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let mut board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
+    let c1 = board.idx(10, 10);
+    board.cells[c1].faction_id = 1;
+    board.cells[c1].set_core(true);
+    board.set_development_in_place(10, 10, 1);
+    {
+        let mut tx = begin_immediate(&pool).await.unwrap();
+        persist_board_in_tx(&mut tx, 1, &params, &board).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    let now = now_rfc3339();
+    sqlx::query(
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, points, created_at)
+         VALUES (1, 1, 'Persist', 1, 1, 1, 1, 0, ?)",
+    )
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE game_settings SET value = '9' WHERE key = 'point_settlement_elapsed_ticks'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+
+    let reopened = crate::db::init_db(&db_path).await.unwrap();
+    let (loaded_board, loaded_params) = crate::db::load_or_init_board(&reopened, 1, None).await.unwrap();
+    let state = AppState::new(test_config(), reopened, loaded_board, loaded_params, 1);
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let elapsed_saved: u16 = crate::db::load_setting(&state.pool, "point_settlement_elapsed_ticks")
+        .await
+        .unwrap()
+        .parse()
+        .unwrap();
+    state.point_settlement_elapsed_ticks.store(elapsed_saved, Ordering::Release);
+    state.game_rules.write().point_settlement_interval_ticks = 10;
+
+    // 手動Tick1回でelapsed=9->10到達し決算される
+    *state.tick_catchup_min_minute.write() = Some(i64::MAX);
+    state.execute_manual_tick().await.unwrap();
+    let pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(pts, 10);
+    assert_eq!(state.point_settlement_elapsed_ticks.load(Ordering::Acquire), 0);
+    assert_eq!(
+        crate::db::load_setting(&state.pool, "point_settlement_elapsed_ticks").await.as_deref(),
+        Some("0")
+    );
+
+    // マップ再生成／シーズンリセットで elapsed が 0 にリセットされる
+    state.point_settlement_elapsed_ticks.store(7, Ordering::Release);
+    crate::db::save_setting(&state.pool, "point_settlement_elapsed_ticks", "7").await.unwrap();
+    state.regenerate_map(loaded_params.clone()).await.unwrap();
+    assert_eq!(state.point_settlement_elapsed_ticks.load(Ordering::Acquire), 0);
+    assert_eq!(
+        crate::db::load_setting(&state.pool, "point_settlement_elapsed_ticks").await.as_deref(),
+        Some("0")
+    );
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn extinction_loot_awards_half_positive_and_zero_for_non_positive_across_encirclement_and_auto_paint() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let now = now_rfc3339();
+
+    // 勢力1(攻撃): (10,10) 中核 + (20,20) の包囲壁（(19,19)を中核にして壁が補給切れしないようにする）
+    let c1 = board.idx(10, 10);
+    board.cells[c1].faction_id = 1;
+    board.cells[c1].color_id = 1;
+    board.cells[c1].layers = 1;
+    board.cells[c1].set_core(true);
+    let w_core = board.idx(19, 19);
+    board.cells[w_core].faction_id = 1;
+    board.cells[w_core].color_id = 1;
+    board.cells[w_core].layers = 1;
+    board.cells[w_core].set_core(true);
+    for y in 19..=21usize {
+        for x in 19..=21usize {
+            if x != 20 || y != 20 {
+                let idx = board.idx(x, y);
+                board.cells[idx].faction_id = 1;
+                board.cells[idx].color_id = 1;
+                board.cells[idx].layers = 1;
+            }
+        }
+    }
+    // 勢力2(包囲滅亡対象, 残高101 -> +50): 孤立非中核 (20,20) のみ（中核なし）
+    let v2 = board.idx(20, 20);
+    board.cells[v2].faction_id = 2;
+    board.cells[v2].color_id = 2;
+    board.cells[v2].layers = 1;
+    // 勢力3(自動塗り滅亡対象, 残高-100 -> 0): 中核 (11,10)
+    let v3 = board.idx(11, 10);
+    board.cells[v3].faction_id = 3;
+    board.cells[v3].color_id = 3;
+    board.cells[v3].layers = 1;
+    board.cells[v3].set_core(true);
+    // 勢力4(自動塗り滅亡対象, 残高0 -> 0): 中核 (10,11)
+    let v4 = board.idx(10, 11);
+    board.cells[v4].faction_id = 4;
+    board.cells[v4].color_id = 4;
+    board.cells[v4].layers = 1;
+    board.cells[v4].set_core(true);
+
+    let state = AppState::new(test_config(), pool, board, params, 1);
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    {
+        let mut r = state.game_rules.write();
+        r.encirclement_capture_ticks = 1;
+        r.supply_cut_abandon_ticks = 0;
+        r.point_settlement_interval_ticks = 10;
+    }
+    {
+        let mut ap = state.ap_config.write();
+        ap.refill_min = 0;
+        ap.refill_max = 0;
+    }
+    for (fid, name, terr, core, pts) in [
+        (1i64, "Att", 9i64, 2i64, 0i64),
+        (2, "VicEncPos", 1, 1, 101),
+        (3, "VicAutoNeg", 1, 1, -100),
+        (4, "VicAutoZero", 1, 1, 0),
+    ] {
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, points, allow_auto_paint, ever_had_territory, created_at)
+             VALUES (?, 1, ?, ?, ?, ?, ?, ?, 1, 1, ?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(fid)
+        .bind(fid)
+        .bind(terr)
+        .bind(core)
+        .bind(pts)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+    for other in [2i64, 3, 4] {
+        sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, 1, ?, ?)")
+            .bind(other)
+            .bind(&now)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+    let targets = serde_json::json!({
+        "rects": [],
+        "cells": [{"x": 11, "y": 10}, {"x": 10, "y": 11}]
+    })
+    .to_string();
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at)
+         VALUES (1, 'att_auto', 'h', 100, 1, 1, 100, 'targeted', 1, ?, ?)",
+    )
+    .bind(&targets)
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (1, 1, ?)")
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    state.execute_hourly_tick(true).await.unwrap();
+
+    let att_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(att_pts, 50, "包囲滅亡101->+50、自動塗り滅亡-100->0、0->0 となり合計+50になるべき");
+    let loot_logs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary LIKE '%滅ぼした報酬として%'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(loot_logs, 1);
 }

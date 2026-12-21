@@ -143,6 +143,7 @@ pub(super) struct PaintCommitContext<'a> {
     pub(super) declared_war_campaign_active: bool,
     pub(super) core_attack_recipients: Vec<i64>,
     pub(super) pending_deferred: Option<DeferredTerritoryLog>,
+    pub(super) extinction_loot: i64,
 }
 
 /// 相手勢力滅亡を伴うセル操作をコミットし、滅亡処理・全盤面差分・通知を送出する
@@ -374,6 +375,11 @@ pub(super) async fn commit_extinction_action(
                     .broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(dv, chunk));
             }
         }
+    }
+
+    if ctx.extinction_loot > 0 {
+        ctx.state
+            .broadcast_event_frame(encode_event_json(r#"{"type":"faction_points_updated"}"#));
     }
 
     let confirmed_cell = all_diffs

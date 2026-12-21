@@ -359,7 +359,7 @@ pub(super) async fn apply_paint_in_tx<'a>(
         )
         .await;
 
-    if prev_cell.faction_id != 0 && prev_cell.faction_id != actor.my_faction_id {
+    let extinction_loot = if prev_cell.faction_id != 0 && prev_cell.faction_id != actor.my_faction_id {
         apply_defender_outcome_in_tx(
             &mut tx,
             season_id,
@@ -370,8 +370,10 @@ pub(super) async fn apply_paint_in_tx<'a>(
             defender_extinct_reason,
             i64::from(state.current_tick_number()),
         )
-        .await?;
-    }
+        .await?
+    } else {
+        0
+    };
 
     // 初撃で相手勢力が滅亡した結果、参加対象の戦役が消滅していれば同盟向け参戦案内を抑止する
     let declared_war_campaign_active = if let Some(war_id) = declared_war_id {
@@ -482,6 +484,7 @@ pub(super) async fn apply_paint_in_tx<'a>(
         declared_war_campaign_active,
         core_attack_recipients,
         pending_deferred,
+        extinction_loot,
     })
 }
 
@@ -719,8 +722,22 @@ async fn apply_defender_outcome_in_tx(
     prev_faction_name: Option<&str>,
     defender_extinct_reason: Option<&'static str>,
     tick_number: i64,
-) -> Result<(), Vec<u8>> {
+) -> Result<i64, Vec<u8>> {
     if let Some(reason) = defender_extinct_reason {
+        let victim_points: i64 = sqlx::query_scalar(
+            "SELECT points FROM factions WHERE id = ? AND season_id = ?",
+        )
+        .bind(prev_faction_id as i64)
+        .bind(season_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| {
+            tracing::error!("滅亡勢力のポイント取得に失敗しました: {}", e);
+            internal_error(actor.current_ap_wire)
+        })?
+        .unwrap_or(0);
+        let loot = crate::board::extinction_point_loot(victim_points);
+
         crate::db::dissolve_faction_in_tx_at_tick(tx, season_id, prev_faction_id as i64, tick_number)
             .await
             .map_err(|e| {
@@ -750,6 +767,42 @@ async fn apply_defender_outcome_in_tx(
             tracing::error!("滅亡ログ保存に失敗しました: {}", e);
             internal_error(actor.current_ap_wire)
         })?;
+        if loot > 0 && actor.my_faction_i64 > 0 {
+            sqlx::query(
+                "UPDATE factions SET points = CASE WHEN points >= 9223372036854775807 - ? THEN 9223372036854775807 ELSE points + ? END WHERE id = ? AND season_id = ? AND is_extinct = 0",
+            )
+            .bind(loot)
+            .bind(loot)
+            .bind(actor.my_faction_i64)
+            .bind(season_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| {
+                tracing::error!("滅亡報酬ポイント加算に失敗しました: {}", e);
+                internal_error(actor.current_ap_wire)
+            })?;
+            let loot_summary = format!(
+                "勢力「{}」を滅ぼした報酬として、勢力「{}」が {} ポイントを獲得した",
+                defender_name, actor.faction_name, loot
+            );
+            insert_player_log(
+                &mut **tx,
+                PlayerLogInput::new(
+                    season_id,
+                    0,
+                    "システム",
+                    actor.my_faction_i64,
+                    "faction",
+                    &loot_summary,
+                )
+                .with_target(prev_faction_id as i64),
+            )
+            .await
+            .map_err(|e| {
+                tracing::error!("滅亡報酬ログ保存に失敗しました: {}", e);
+                internal_error(actor.current_ap_wire)
+            })?;
+        }
         // ライブ通知 (destroyed_by_faction_id = my_faction_id) と揃え、同盟支援時も領土帰属先を記録する
         let attacker_opt = (actor.my_faction_i64 > 0).then_some(actor.my_faction_i64);
         let mut tl_payload = serde_json::json!({
@@ -774,6 +827,7 @@ async fn apply_defender_outcome_in_tx(
             tracing::error!("タイムラプス滅亡イベント記録に失敗しました: {}", e);
             internal_error(actor.current_ap_wire)
         })?;
+        Ok(loot)
     } else {
         let prev_core_loss: i64 = if prev_is_core { 1 } else { 0 };
         sqlx::query(
@@ -787,6 +841,6 @@ async fn apply_defender_outcome_in_tx(
             tracing::error!("相手勢力統計の更新に失敗しました: {}", e);
             internal_error(actor.current_ap_wire)
         })?;
+        Ok(0)
     }
-    Ok(())
 }

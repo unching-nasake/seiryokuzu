@@ -4781,3 +4781,86 @@ async fn manual_paint_extinction_records_timelapse_event_for_owner_faction_witho
     drop(restarted_state);
     reopened_pool.close().await;
 }
+
+#[tokio::test]
+async fn manual_capture_extinction_loot_awards_half_positive_and_ignores_negative() {
+    for (victim_pts, expected_loot) in [(101i64, 50i64), (-100i64, 0i64)] {
+        let pool = init_memory_db().await.unwrap();
+        let params = MapGenParams::default_with_seed(1);
+        let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+        let a_idx = board.idx(10, 10);
+        board.cells[a_idx].faction_id = 1;
+        board.cells[a_idx].color_id = 1;
+        board.cells[a_idx].layers = 1;
+        board.cells[a_idx].set_core(true);
+        let v_idx = board.idx(11, 10);
+        board.cells[v_idx].faction_id = 2;
+        board.cells[v_idx].color_id = 2;
+        board.cells[v_idx].layers = 1;
+        board.cells[v_idx].set_core(true);
+        {
+            let mut tx = begin_immediate(&pool).await.unwrap();
+            crate::db::persist_board_in_tx(&mut tx, 1, &params, &board).await.unwrap();
+            tx.commit().await.unwrap();
+        }
+        let state = AppState::new(test_config(), pool, board, params, 1);
+        *state.phase_override.write() = Some(SeasonPhase::Active);
+        let now = Utc::now().to_rfc3339();
+        sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, created_at) VALUES (1, 'att', 'h', 100, 1, ?)")
+            .bind(&now)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, points, ever_had_territory, created_at)
+             VALUES (1, 1, 'Att', 1, 1, 1, 1, 10, 1, ?), (2, 1, 'Vic', 2, 2, 1, 1, ?, 1, ?)",
+        )
+        .bind(&now)
+        .bind(victim_pts)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, 1, 2, ?)")
+            .bind(&now)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+
+        let mut rx = state.broadcast_tx.subscribe();
+        let reply = process_cell_action_for_user(
+            &state,
+            "127.0.0.1",
+            1,
+            ClientActionMsg {
+                x: 11,
+                y: 10,
+                mode: ActionMode::Paint,
+                color_id: 1,
+                confirm_war: None,
+                expected_faction_id: None,
+                condition: None,
+            },
+        )
+        .await;
+        assert_eq!(reply[1], STATUS_OK);
+
+        let att_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(att_pts, 10 + expected_loot);
+
+        let mut saw_pts_event = false;
+        while let Ok(frame) = rx.try_recv() {
+            if frame.first() == Some(&crate::protocol::OP_SERVER_EVENT_JSON) {
+                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&frame[1..]) {
+                    if v["type"] == "faction_points_updated" {
+                        saw_pts_event = true;
+                    }
+                }
+            }
+        }
+        assert_eq!(saw_pts_event, expected_loot > 0);
+    }
+}

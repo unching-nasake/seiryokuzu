@@ -412,122 +412,40 @@ fn propagate_turn_events_to_other_factions(
     }
 }
 
-/// 保護国メンバーの補充予定APから上納分を差し引き、宗主国メンバーへ均等分配する（端数切捨）。
-pub(crate) fn apply_protectorate_ap_tribute(
-    ap_gains: &mut [(i64, i64)],
-    user_faction: &HashMap<i64, i64>,
-    prot_to_suzerain: &HashMap<i64, i64>,
-    tribute_pct: u8,
-) {
-    if tribute_pct == 0 || prot_to_suzerain.is_empty() || ap_gains.is_empty() {
-        return;
-    }
-    let pct = i64::from(tribute_pct.min(100));
-    let mut suzerain_indices: HashMap<i64, Vec<usize>> = HashMap::new();
-    let suzerain_set: HashSet<i64> = prot_to_suzerain.values().copied().collect();
-    let mut tribute_pool: HashMap<i64, i64> = HashMap::new();
-
-    for (idx, (uid, gain)) in ap_gains.iter_mut().enumerate() {
-        let Some(&fid) = user_faction.get(uid) else {
-            continue;
-        };
-        if let Some(&suzerain_fid) = prot_to_suzerain.get(&fid) {
-            let base = (*gain).max(0);
-            let tribute = (base * pct) / 100;
-            *gain = base - tribute;
-            *tribute_pool.entry(suzerain_fid).or_insert(0) += tribute;
-        } else if suzerain_set.contains(&fid) {
-            suzerain_indices.entry(fid).or_default().push(idx);
-        }
-    }
-
-    for (suzerain_fid, total_tribute) in tribute_pool {
-        if total_tribute <= 0 {
-            continue;
-        }
-        if let Some(indices) = suzerain_indices.get(&suzerain_fid) {
-            let member_count = indices.len() as i64;
-            if member_count > 0 {
-                let share = total_tribute / member_count;
-                if share > 0 {
-                    for &idx in indices {
-                        ap_gains[idx].1 += share;
-                    }
-                }
-            }
-        }
-    }
-}
-
 impl AppState {
-    /// 全ユーザーの AP 補充量を算出する（DB 書き込みは行わない）
+    /// 全ユーザーの AP 補充量を算出する（DB 書き込みは行わない。赤字勢力メンバーは端数切り捨てで半減）
     pub(in crate::state) async fn compute_ap_refill_gains(
         &self,
         refill_min: i64,
         refill_max: i64,
+        faction_points: &HashMap<i64, i64>,
     ) -> Result<Vec<(i64, i64)>, String> {
-        let user_rows = sqlx::query("SELECT id FROM users")
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| format!("ユーザー取得失敗: {}", e))?;
+        let user_rows: Vec<(i64, i64)> =
+            sqlx::query_as("SELECT id, COALESCE(faction_id, 0) FROM users")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| format!("ユーザー取得失敗: {}", e))?;
 
         // ThreadRng は !Send のため .await 前に一括算出してドロップする
-        let mut ap_gains: Vec<(i64, i64)> = {
+        let ap_gains: Vec<(i64, i64)> = {
             let mut rng = rand::thread_rng();
             user_rows
                 .into_iter()
-                .map(|row| {
-                    let uid: i64 = row.get("id");
-                    let gain = if refill_min >= refill_max {
+                .map(|(uid, fid)| {
+                    let base_gain = if refill_min >= refill_max {
                         refill_min
                     } else {
                         rng.gen_range(refill_min..=refill_max)
                     };
-                    (uid, gain)
+                    let pts = if fid > 0 {
+                        faction_points.get(&fid).copied().unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    (uid, crate::board::effective_ap_refill_gain(base_gain, pts))
                 })
                 .collect()
         };
-
-        let tribute_pct = 0u8;
-        if tribute_pct > 0 && !ap_gains.is_empty() {
-            let season_id = self.current_season_id();
-            let prot_rows: Vec<(i64, i64)> = sqlx::query_as(
-                "SELECT p.suzerain_faction_id, p.protectorate_faction_id
-                 FROM protectorates p
-                 JOIN factions fs ON fs.id = p.suzerain_faction_id AND fs.season_id = p.season_id AND fs.is_extinct = 0
-                 JOIN factions fp ON fp.id = p.protectorate_faction_id AND fp.season_id = p.season_id AND fp.is_extinct = 0
-                 WHERE p.season_id = ?",
-            )
-            .bind(season_id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| format!("保護国一覧取得失敗: {}", e))?;
-            if !prot_rows.is_empty() {
-                let mut prot_to_suzerain = HashMap::with_capacity(prot_rows.len());
-                for (suz, prot) in prot_rows {
-                    prot_to_suzerain.insert(prot, suz);
-                }
-                let member_rows: Vec<(i64, i64)> = sqlx::query_as(
-                    "SELECT fm.user_id, fm.faction_id
-                     FROM faction_members fm
-                     JOIN factions f ON f.id = fm.faction_id AND f.season_id = ?",
-                )
-                .bind(season_id)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|e| format!("保護国AP配分用メンバー取得失敗: {}", e))?;
-                let mut user_faction = HashMap::with_capacity(member_rows.len());
-                for (uid, fid) in member_rows {
-                    user_faction.insert(uid, fid);
-                }
-                apply_protectorate_ap_tribute(
-                    &mut ap_gains,
-                    &user_faction,
-                    &prot_to_suzerain,
-                    tribute_pct,
-                );
-            }
-        }
 
         Ok(ap_gains)
     }
@@ -1167,6 +1085,7 @@ impl AppState {
             .map(|&(d, _, _)| d as i64)
             .collect();
 
+        let mut any_extinction_loot = false;
         if !sim.user_updates.is_empty()
             || !sim.core_increments.is_empty()
             || !sim.painted_factions.is_empty()
@@ -1188,14 +1107,62 @@ impl AppState {
                     .map_err(|e| format!("自動塗り領土履歴更新失敗: {}", e))?;
             }
             let extinct_tick = i64::from(self.current_tick_number());
-            for &(def_fid, _, _) in &sim.extinct_factions {
+            for &(def_fid, att_fid, _) in &sim.extinct_factions {
+                let victim_row: Option<(String, i64)> = sqlx::query_as(
+                    "SELECT name, points FROM factions WHERE id = ? AND season_id = ?",
+                )
+                .bind(def_fid as i64)
+                .bind(season_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| format!("自動塗り滅亡勢力ポイント取得失敗: {}", e))?;
+                let (victim_name, victim_points) =
+                    victim_row.unwrap_or_else(|| (format!("勢力#{def_fid}"), 0));
                 crate::db::dissolve_faction_in_tx_at_tick(&mut tx, season_id, def_fid as i64, extinct_tick)
                     .await
                     .map_err(|e| format!("自動塗り滅亡勢力解散失敗: {}", e))?;
+                let loot = crate::board::extinction_point_loot(victim_points);
+                if loot > 0 && att_fid > 0 && !extinct_set.contains(&(att_fid as i64)) {
+                    let att_name: String = sqlx::query_scalar(
+                        "SELECT name FROM factions WHERE id = ? AND season_id = ?",
+                    )
+                    .bind(att_fid as i64)
+                    .bind(season_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| format!("自動塗り滅亡報酬勢力名取得失敗: {}", e))?
+                    .unwrap_or_else(|| format!("勢力#{att_fid}"));
+                    sqlx::query(
+                        "UPDATE factions SET points = CASE WHEN points >= 9223372036854775807 - ? THEN 9223372036854775807 ELSE points + ? END WHERE id = ? AND season_id = ? AND is_extinct = 0",
+                    )
+                    .bind(loot)
+                    .bind(loot)
+                    .bind(att_fid as i64)
+                    .bind(season_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| format!("自動塗り滅亡報酬加算失敗: {}", e))?;
+                    let summary = format!(
+                        "勢力「{}」を滅ぼした報酬として、勢力「{}」が {} ポイントを獲得した",
+                        victim_name, att_name, loot
+                    );
+                    insert_player_log(
+                        &mut *tx,
+                        PlayerLogInput::new(season_id, 0, "システム", att_fid as i64, "faction", &summary)
+                            .with_target(def_fid as i64),
+                    )
+                    .await
+                    .map_err(|e| format!("自動塗り滅亡報酬ログ記録失敗: {}", e))?;
+                    any_extinction_loot = true;
+                }
             }
             tx.commit()
                 .await
                 .map_err(|e| format!("自動塗りDBコミット失敗: {}", e))?;
+        }
+        if any_extinction_loot {
+            self.invalidate_factions_cache();
+            self.broadcast_event_frame(encode_event_json(r#"{"type":"faction_points_updated"}"#));
         }
         *self.auto_paint_deferred_user_ids.lock() = sim.deferred_user_ids;
 

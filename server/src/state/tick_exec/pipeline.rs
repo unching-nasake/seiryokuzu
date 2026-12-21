@@ -17,6 +17,7 @@ struct PreparedTickPayloads {
 
 struct TickPlan {
     ap_cfg: ApConfig,
+    cost_cfg: crate::board::CostConfig,
     rules: GameRulesConfig,
     next_offset_to_save: Option<u32>,
     next_tick_num: u32,
@@ -27,7 +28,6 @@ struct TickPlan {
     eff_max_ap: i64,
     eff_refill_min: i64,
     eff_refill_max: i64,
-    ap_gains: Vec<(i64, i64)>,
 }
 
 struct TickWrite<'a> {
@@ -42,6 +42,11 @@ struct TickWrite<'a> {
     admin_session: Option<&'a crate::api::admin::AdminSessionGuard>,
     newly_extinct_factions: &'a [i64],
     plan: &'a TickPlan,
+    ap_gains: &'a [(i64, i64)],
+    will_settle: bool,
+    next_settlement_elapsed: u16,
+    protectorate_transfer_logs: &'a [(u16, u16, i64)],
+    extinction_loot_logs: &'a [(u16, u16, i64)],
     report: &'a crate::tick::TickBoardReport,
     auto_sim_for_tx: &'a AutoPaintSimulation,
     faction_names: &'a HashMap<u16, String>,
@@ -103,6 +108,7 @@ impl AppState {
         }
 
         let ap_cfg = self.current_ap_config();
+        let cost_cfg = self.current_cost_config();
         let rules = self.current_game_rules();
         let schedule = SeasonSchedule::from_rules(rules);
         let cycle_id = self.current_cycle_id();
@@ -144,14 +150,9 @@ impl AppState {
         let boost_for_refill = next_boost;
         let (eff_max_ap, eff_refill_min, eff_refill_max) =
             ap_cfg.effective_bounds(boost_for_refill);
-        let ap_gains = if should_refill_ap {
-            self.compute_ap_refill_gains(eff_refill_min, eff_refill_max)
-                .await?
-        } else {
-            Vec::new()
-        };
         Ok(TickPlan {
             ap_cfg,
+            cost_cfg,
             rules,
             next_offset_to_save,
             next_tick_num,
@@ -162,7 +163,6 @@ impl AppState {
             eff_max_ap,
             eff_refill_min,
             eff_refill_max,
-            ap_gains,
         })
     }
 
@@ -179,6 +179,11 @@ impl AppState {
             admin_session,
             newly_extinct_factions,
             plan,
+            ap_gains,
+            will_settle,
+            next_settlement_elapsed,
+            protectorate_transfer_logs,
+            extinction_loot_logs,
             report,
             auto_sim_for_tx,
             faction_names,
@@ -202,10 +207,10 @@ impl AppState {
             should_auto_freeze,
             was_boost,
             next_boost,
+            should_refill_ap,
             eff_max_ap,
             eff_refill_min,
             eff_refill_max,
-            ref ap_gains,
             ..
         } = *plan;
         let PreparedTickPayloads {
@@ -252,6 +257,22 @@ impl AppState {
         )
         .await?;
 
+        Self::record_supply_cut_abandons_in_tx(
+            &mut tx,
+            season_id,
+            &report.supply_cut_abandon_details,
+            faction_names,
+        )
+        .await?;
+
+        Self::record_protectorate_transfers_in_tx(
+            &mut tx,
+            season_id,
+            protectorate_transfer_logs,
+            faction_names,
+        )
+        .await?;
+
         Self::persist_auto_paint_in_tx(
             &mut tx,
             season_id,
@@ -267,6 +288,15 @@ impl AppState {
             newly_extinct_logs,
             faction_names,
             i64::from(next_tick_num),
+        )
+        .await?;
+
+        Self::record_extinction_loot_in_tx(
+            &mut tx,
+            season_id,
+            extinction_loot_logs,
+            faction_names,
+            extinct_fid_set,
         )
         .await?;
 
@@ -286,6 +316,8 @@ impl AppState {
                 report.promoted_cores,
                 report.expired_old_cores,
                 report.encircled_captures,
+                report.supply_cut_abandons,
+                will_settle,
                 is_manual,
                 log_tick_num,
             )
@@ -336,14 +368,30 @@ impl AppState {
         }
         for batch in point_updates.chunks(250) {
             let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-                "WITH p(fid,add_pts) AS (",
+                "WITH p(fid,delta) AS (",
             );
-            q.push_values(batch, |mut row, &(fid, add_pts)| {
-                row.push_bind(fid).push_bind(add_pts);
+            q.push_values(batch, |mut row, &(fid, delta)| {
+                row.push_bind(fid).push_bind(delta);
             });
-            q.push(") UPDATE factions SET points=CASE WHEN p.add_pts > 0 THEN CASE WHEN points >= 9223372036854775807 - p.add_pts THEN 9223372036854775807 ELSE points + p.add_pts END ELSE points END FROM p WHERE factions.id=p.fid");
+            q.push(
+                ") UPDATE factions SET points = CASE \
+                  WHEN p.delta > 0 THEN CASE WHEN points >= 9223372036854775807 - p.delta THEN 9223372036854775807 ELSE points + p.delta END \
+                  WHEN p.delta = -9223372036854775808 THEN CASE WHEN points <= 0 THEN -9223372036854775808 ELSE points + p.delta END \
+                  WHEN p.delta < 0 THEN CASE WHEN points <= -9223372036854775808 - p.delta THEN -9223372036854775808 ELSE points + p.delta END \
+                  ELSE points END \
+                 FROM p WHERE factions.id = p.fid",
+            );
             q.build().execute(&mut *tx).await
                 .map_err(|e| format!("勢力ポイント更新失敗: {e}"))?;
+        }
+
+        if should_refill_ap {
+            save_setting_tx(
+                &mut tx,
+                "point_settlement_elapsed_ticks",
+                &next_settlement_elapsed.to_string(),
+            )
+            .await?;
         }
 
         if let Some(next_offset) = next_offset_to_save {
@@ -757,16 +805,29 @@ impl AppState {
             .plan_tick(is_manual, is_boundary, target_now, slot_now)
             .await?;
         let TickPlan {
+            cost_cfg,
             rules,
             should_refill_ap,
             eff_max_ap,
+            eff_refill_min,
+            eff_refill_max,
             next_offset_to_save,
             should_auto_freeze,
             next_boost,
-            ref ap_gains,
             ..
         } = plan;
-        let ap_bonus_map: HashMap<i64, i64> = ap_gains.iter().copied().collect();
+        let cur_settlement_elapsed = self.point_settlement_elapsed_ticks.load(Ordering::Acquire);
+        let settlement_interval = rules.point_settlement_interval_ticks.max(1);
+        let (will_settle, next_settlement_elapsed) = if should_refill_ap {
+            let cand = cur_settlement_elapsed.saturating_add(1);
+            if cand >= settlement_interval {
+                (true, 0)
+            } else {
+                (false, cand)
+            }
+        } else {
+            (false, cur_settlement_elapsed)
+        };
 
         let clone_started = Instant::now();
         let board_lock = Arc::clone(&self.board);
@@ -811,10 +872,10 @@ impl AppState {
             })
             .collect();
 
-        // 包囲判定用に現在の戦争ペアと勢力代表色を取得（包囲ルール無効時はDBクエリを省略）
+        // 包囲・補給切れ・決算（戦争相手の旧中核維持費2倍）用に現在の戦争ペアと勢力代表色を取得
         let encirclement_capture_ticks = rules.encirclement_capture_ticks;
         let supply_cut_abandon_ticks = rules.supply_cut_abandon_ticks;
-        let war_rows = if encirclement_capture_ticks > 0 || supply_cut_abandon_ticks > 0 {
+        let war_rows = if encirclement_capture_ticks > 0 || supply_cut_abandon_ticks > 0 || will_settle {
             Some(crate::db::wars::load_pairs(&self.pool, season_id).await
                 .map_err(|e| format!("ティック用戦争情報取得失敗: {e}"))?)
         } else { None };
@@ -854,7 +915,9 @@ impl AppState {
             (HashSet::new(), HashMap::new())
         };
 
-        let support_for_tick = if !wars_for_tick.is_empty() {
+        let support_for_tick = if !wars_for_tick.is_empty()
+            && (encirclement_capture_ticks > 0 || supply_cut_abandon_ticks > 0)
+        {
             Some(
                 crate::db::support::load(&self.pool, season_id, &already_extinct_factions)
                     .await
@@ -864,7 +927,48 @@ impl AppState {
             None
         };
 
-        // 1. クローン盤面上で盤面ティック計算（旧中核TTL減算・自然中核化・包囲陥落）を先に実行する
+        let protectorates_for_economy: Vec<(u16, u16)> = if will_settle {
+            let prot_rows: Vec<(i64, i64)> = sqlx::query_as(
+                "SELECT suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id = ?",
+            )
+            .bind(season_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| format!("決算用保護国一覧取得失敗: {e}"))?;
+            prot_rows
+                .into_iter()
+                .filter_map(|(s, p)| {
+                    let su = u16::try_from(s).ok()?;
+                    let pu = u16::try_from(p).ok()?;
+                    if su == 0
+                        || pu == 0
+                        || su == pu
+                        || already_extinct_factions.contains(&su)
+                        || already_extinct_factions.contains(&pu)
+                    {
+                        None
+                    } else {
+                        Some((su, pu))
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let faction_statuses: HashMap<u16, FactionStatus> = faction_rows
+            .iter()
+            .filter_map(|row| {
+                let fid_u16 = u16::try_from(row.get::<i64, _>("id")).ok().filter(|&id| id != 0)?;
+                Some((fid_u16, FactionStatus::read(row)))
+            })
+            .collect();
+        let mut projected_points: HashMap<i64, i64> = faction_rows
+            .iter()
+            .map(|row| (row.get::<i64, _>("id"), row.get::<i64, _>("points")))
+            .collect();
+
+        // 1. Step1(自然中核化・包囲陥落・補給切れ消滅) → Step2(決算) → Step3(旧中核履歴TTL減算) を同一盤面上で連続実行
         let assimilation_ticks = rules.assimilation_required_ticks;
         let assimilation_max_distance = rules.assimilation_max_distance;
         let overseas_assimilation_max_distance = rules.overseas_assimilation_max_distance;
@@ -878,6 +982,9 @@ impl AppState {
             updated_topology,
             support_for_tick,
             faction_colors_for_tick,
+            pre_extinct_factions,
+            economy_by_faction,
+            protectorate_transfer_logs,
         ) =
             tokio::task::spawn_blocking(move || {
                 let mut tmp_board = Board::for_simulation_with_development(
@@ -891,7 +998,7 @@ impl AppState {
                 if let Some(topo) = cached_topology {
                     tmp_board.set_terrain_topology(topo);
                 }
-                let report = crate::tick::run_board_tick_with_supply_rules(
+                let mut report = crate::tick::run_board_tick_step1(
                     &mut tmp_board,
                     assimilation_ticks,
                     assimilation_max_distance,
@@ -902,6 +1009,87 @@ impl AppState {
                     &faction_colors_for_tick,
                     support_for_tick.as_ref(),
                 );
+                let mut pre_extinct_factions: HashSet<u16> = HashSet::new();
+                let mut surviving_factions: HashSet<u16> = HashSet::new();
+                for (&fid_u16, status) in &faction_statuses {
+                    let (terr, core) = report.faction_stats.get(&fid_u16).copied().unwrap_or((0, 0));
+                    if status.is_extinct(terr, core) {
+                        pre_extinct_factions.insert(fid_u16);
+                    } else {
+                        surviving_factions.insert(fid_u16);
+                    }
+                }
+                let mut economy_by_faction: HashMap<u16, crate::board::FactionEconomySnapshot> =
+                    HashMap::new();
+                let mut transfer_logs: Vec<(u16, u16, i64)> = Vec::new();
+                if will_settle {
+                    let topo_arc = tmp_board.get_or_build_terrain_topology();
+                    let wars_for_econ: HashSet<(u16, u16)> = wars_for_tick
+                        .iter()
+                        .copied()
+                        .filter(|&(a, b)| {
+                            !pre_extinct_factions.contains(&a) && !pre_extinct_factions.contains(&b)
+                        })
+                        .collect();
+                    let prots_for_econ: Vec<(u16, u16)> = protectorates_for_economy
+                        .iter()
+                        .copied()
+                        .filter(|&(s, p)| {
+                            !pre_extinct_factions.contains(&s) && !pre_extinct_factions.contains(&p)
+                        })
+                        .collect();
+                    let econ = crate::board::compute_board_economy(
+                        &tmp_board.cells,
+                        &tmp_board.cell_development,
+                        tmp_board.width,
+                        tmp_board.height,
+                        Some(topo_arc.as_ref()),
+                        &wars_for_econ,
+                        &prots_for_econ,
+                        &cost_cfg,
+                        &rules,
+                        None,
+                        Some(&surviving_factions),
+                        false,
+                    );
+                    if rules.protectorate_point_tribute_pct > 0 {
+                        for &(suz, prot) in &prots_for_econ {
+                            let raw_net = econ
+                                .by_faction
+                                .get(&prot)
+                                .map_or(0, |s| s.income.saturating_sub(s.upkeep));
+                            let (tribute, _) = crate::board::compute_protectorate_tribute(
+                                raw_net,
+                                rules.protectorate_point_tribute_pct,
+                            );
+                            if tribute > 0 {
+                                transfer_logs.push((suz, prot, tribute));
+                            }
+                        }
+                    }
+                    economy_by_faction = econ.by_faction;
+                }
+                let (expired_cells, expired_count) =
+                    crate::tick::run_board_tick_expire_old_cores(&mut tmp_board);
+                if expired_count > 0 || !expired_cells.is_empty() {
+                    report.expired_old_cores = report.expired_old_cores.saturating_add(expired_count);
+                    if report.changed_cells.is_empty() {
+                        report.changed_cells = expired_cells;
+                    } else {
+                        let mut dedup: HashMap<(u16, u16), crate::board::Cell> =
+                            HashMap::with_capacity(report.changed_cells.len() + expired_cells.len());
+                        for (x, y, c) in std::mem::take(&mut report.changed_cells) {
+                            dedup.insert((x, y), c);
+                        }
+                        for (x, y, c) in expired_cells {
+                            dedup.insert((x, y), c);
+                        }
+                        report.changed_cells = dedup
+                            .into_iter()
+                            .map(|((x, y), c)| (x, y, c))
+                            .collect();
+                    }
+                }
                 let updated_topo = tmp_board.cached_terrain_topology();
                 (
                     tmp_board.cells,
@@ -912,28 +1100,88 @@ impl AppState {
                     updated_topo,
                     support_for_tick,
                     faction_colors_for_tick,
+                    pre_extinct_factions,
+                    economy_by_faction,
+                    transfer_logs,
                 )
             })
             .await
             .map_err(|e| format!("ティック盤面計算タスク失敗: {}", e))?;
         let board_tick_ms = board_tick_started.elapsed().as_millis();
 
-        let mut pre_extinct_factions: HashSet<u16> = HashSet::new();
-        for row in &faction_rows {
-            let fid: i64 = row.get("id");
-            let Ok(fid_u16) = u16::try_from(fid) else {
-                continue;
-            };
-            if fid_u16 == 0 {
+        // 包囲陥落による滅亡時に最多奪取勢力（同数は最小ID）を攻撃側として記録するための集計
+        let mut enc_extinct_attackers: HashMap<u16, (u16, usize)> = HashMap::new();
+        for batch in &report.encirclement_capture_details {
+            let count = batch.coords.len();
+            if count == 0 || batch.capturing_faction_id == 0 {
                 continue;
             }
-            let (terr, core) = report.faction_stats.get(&fid_u16).copied().unwrap_or((0, 0));
-            if FactionStatus::read(row).is_extinct(terr, core) {
-                pre_extinct_factions.insert(fid_u16);
+            enc_extinct_attackers
+                .entry(batch.victim_faction_id)
+                .and_modify(|cur| {
+                    if count > cur.1 || (count == cur.1 && batch.capturing_faction_id < cur.0) {
+                        *cur = (batch.capturing_faction_id, count);
+                    }
+                })
+                .or_insert((batch.capturing_faction_id, count));
+        }
+
+        let mut point_deltas: HashMap<i64, i64> = HashMap::new();
+        let mut extinction_loot_logs: Vec<(u16, u16, i64)> = Vec::new();
+        // Step 1 包囲滅亡報酬（生存攻撃勢力へ決算・AP補充前に反映）
+        let mut pre_extinct_sorted: Vec<u16> = pre_extinct_factions.iter().copied().collect();
+        pre_extinct_sorted.sort_unstable();
+        for victim_u16 in pre_extinct_sorted {
+            if already_extinct_factions.contains(&victim_u16) {
+                continue;
+            }
+            let Some(&(att_u16, _)) = enc_extinct_attackers.get(&victim_u16) else {
+                continue;
+            };
+            if att_u16 == 0 || pre_extinct_factions.contains(&att_u16) {
+                continue;
+            }
+            let victim_pts = projected_points
+                .get(&i64::from(victim_u16))
+                .copied()
+                .unwrap_or(0);
+            let loot = crate::board::extinction_point_loot(victim_pts);
+            if loot > 0 {
+                let att_i64 = i64::from(att_u16);
+                let bal = projected_points.entry(att_i64).or_insert(0);
+                *bal = bal.saturating_add(loot);
+                let d = point_deltas.entry(att_i64).or_insert(0);
+                *d = d.saturating_add(loot);
+                extinction_loot_logs.push((victim_u16, att_u16, loot));
+            }
+        }
+        // Step 2 決算反映（生存勢力の純増減を投影残高と差分へ加算）
+        if will_settle {
+            for (&fid_u16, snap) in &economy_by_faction {
+                if pre_extinct_factions.contains(&fid_u16) {
+                    continue;
+                }
+                let delta = snap.net;
+                if delta != 0 {
+                    let fid_i64 = i64::from(fid_u16);
+                    let bal = projected_points.entry(fid_i64).or_insert(0);
+                    *bal = bal.saturating_add(delta);
+                    let d = point_deltas.entry(fid_i64).or_insert(0);
+                    *d = d.saturating_add(delta);
+                }
             }
         }
 
-        // 2. 盤面ティック後の状態に対して自動塗りシミュレーションを実行（最終凍結ティック・開幕直後はスキップ）
+        // Step 4 決算後の残高で AP 補充量を決定（赤字勢力メンバーは端数切り捨てで半減）
+        let ap_gains = if should_refill_ap {
+            self.compute_ap_refill_gains(eff_refill_min, eff_refill_max, &projected_points)
+                .await?
+        } else {
+            Vec::new()
+        };
+        let ap_bonus_map: HashMap<i64, i64> = ap_gains.iter().copied().collect();
+
+        // Step 5 盤面ティック・決算後の状態に対して自動塗りシミュレーションを実行（最終凍結ティック・開幕直後はスキップ）
         let auto_paint_started = Instant::now();
         let auto_sim = if !should_refill_ap {
             AutoPaintSimulation::empty_with_development(
@@ -989,23 +1237,22 @@ impl AppState {
         let mut auto_extinct_attackers: HashMap<i64, (u16, &'static str)> = HashMap::new();
         for &(def_fid, att_fid, reason) in &auto_sim.extinct_factions {
             auto_extinct_attackers.insert(def_fid as i64, (att_fid, reason));
-        }
-
-        // 包囲陥落による滅亡時に最多奪取勢力（同数は最小ID）を攻撃側として記録するための集計
-        let mut enc_extinct_attackers: HashMap<u16, (u16, usize)> = HashMap::new();
-        for batch in &report.encirclement_capture_details {
-            let count = batch.coords.len();
-            if count == 0 || batch.capturing_faction_id == 0 {
-                continue;
+            // Step 5 自動塗り滅亡報酬を投影残高と差分へ加算
+            if att_fid > 0 && !pre_extinct_factions.contains(&def_fid) {
+                let victim_pts = projected_points
+                    .get(&i64::from(def_fid))
+                    .copied()
+                    .unwrap_or(0);
+                let loot = crate::board::extinction_point_loot(victim_pts);
+                if loot > 0 {
+                    let att_i64 = i64::from(att_fid);
+                    let bal = projected_points.entry(att_i64).or_insert(0);
+                    *bal = bal.saturating_add(loot);
+                    let d = point_deltas.entry(att_i64).or_insert(0);
+                    *d = d.saturating_add(loot);
+                    extinction_loot_logs.push((def_fid, att_fid, loot));
+                }
             }
-            enc_extinct_attackers
-                .entry(batch.victim_faction_id)
-                .and_modify(|cur| {
-                    if count > cur.1 || (count == cur.1 && batch.capturing_faction_id < cur.0) {
-                        *cur = (batch.capturing_faction_id, count);
-                    }
-                })
-                .or_insert((batch.capturing_faction_id, count));
         }
 
         let mut newly_extinct_factions = Vec::new();
@@ -1013,13 +1260,11 @@ impl AppState {
         let mut fallback_extinct_fids: Vec<u16> = Vec::new();
         let mut extinct_fid_set: HashSet<i64> = HashSet::new();
         let mut faction_names: HashMap<u16, String> = HashMap::with_capacity(faction_rows.len());
-        let mut current_points: HashMap<i64, i64> = HashMap::with_capacity(faction_rows.len());
         let mut faction_updates: Vec<(i64, i64, i64, i64, i64)> =
             Vec::with_capacity(faction_rows.len());
         for row in faction_rows {
             let fid: i64 = row.get("id");
             let fname: String = row.get("name");
-            current_points.insert(fid, row.get("points"));
             if let Ok(fid_u16) = u16::try_from(fid) {
                 faction_names.insert(fid_u16, fname.clone());
             }
@@ -1125,28 +1370,13 @@ impl AppState {
         .await
         .map_err(|e| format!("条件付き停戦予定の取得失敗: {e}"))?;
 
-        // 条件付き停戦の割譲で report.faction_incomes が上書きされる前に、今 Tick の産出額を固定する
-        let tick_earned_incomes = report.faction_incomes.clone();
         let mut planned_conditional_ceasefires: Vec<
             crate::db::ceasefire_terms::PlannedConditionalCeasefire,
         > = Vec::new();
         if !due_conditional_rows.is_empty() {
-            let mut projected_points: HashMap<i64, i64> = HashMap::with_capacity(current_points.len());
-            for (&fid_i64, &pts) in &current_points {
-                if extinct_fid_set.contains(&fid_i64) {
-                    continue;
-                }
-                let earn = if should_refill_ap {
-                    u16::try_from(fid_i64)
-                        .ok()
-                        .and_then(|u| tick_earned_incomes.get(&u).copied())
-                        .unwrap_or(0)
-                        .min(i64::MAX as u64) as i64
-                } else {
-                    0
-                };
-                projected_points.insert(fid_i64, pts.saturating_add(earn));
-            }
+            // Step 1/2/5 反映後の投影残高をそのまま使用する（自動塗り変更分は次回決算）
+            let mut projected_points = projected_points.clone();
+            projected_points.retain(|fid, _| !extinct_fid_set.contains(fid));
             // 自動塗り後の包囲状態を先に取り込んでおき、割譲セルの包囲解除判定を正確に保つ
             if let Some(updated_enc) = auto_updated_encirclement.take() {
                 if updated_enc != tick_encirclement {
@@ -1697,23 +1927,13 @@ impl AppState {
             Vec::new()
         };
 
-        // 生存勢力の Tick ポイント産出加算リストを構築する（10Tick決算化は次フェーズで実装）
-        let mut point_updates: Vec<(i64, i64)> = Vec::new();
-        for (&fid_u16, _) in &faction_names {
-            let fid_i64 = i64::from(fid_u16);
-            if extinct_fid_set.contains(&fid_i64) {
-                continue;
-            }
-            let earned_u64 = tick_earned_incomes.get(&fid_u16).copied().unwrap_or(0);
-            let add_pts = if should_refill_ap {
-                earned_u64.min(i64::MAX as u64) as i64
-            } else {
-                0
-            };
-            if add_pts > 0 {
-                point_updates.push((fid_i64, add_pts));
-            }
-        }
+        // 生存勢力の符号付きポイント差分リストを構築（滅亡報酬・10Tick決算・保護国移転を合算）
+        let mut point_updates: Vec<(i64, i64)> = point_deltas
+            .into_iter()
+            .filter(|&(fid_i64, delta)| delta != 0 && !extinct_fid_set.contains(&fid_i64))
+            .collect();
+        point_updates.sort_unstable_by_key(|&(fid, _)| fid);
+        let has_point_updates = !point_updates.is_empty();
 
         // 全 DB 更新（AP 補充・自動塗り・行動ログ・勢力集計・設定・変更チャンク・未確定タイムラプス）を単一 BEGIN IMMEDIATE トランザクションで原子的にコミット
         let cleared_enc_ids = self.board.read().encirclement_cleared_cell_ids();
@@ -1743,6 +1963,11 @@ impl AppState {
                 admin_session,
                 newly_extinct_factions: &newly_extinct_factions,
                 plan: &plan,
+                ap_gains: &ap_gains,
+                will_settle,
+                next_settlement_elapsed,
+                protectorate_transfer_logs: &protectorate_transfer_logs,
+                extinction_loot_logs: &extinction_loot_logs,
                 report: &report,
                 auto_sim_for_tx: &auto_sim_for_tx,
                 faction_names: &faction_names,
@@ -1862,6 +2087,10 @@ impl AppState {
         if let Some(next_offset) = next_offset_to_save {
             *self.manual_tick_offset.write() = next_offset;
         }
+        if should_refill_ap {
+            self.point_settlement_elapsed_ticks
+                .store(next_settlement_elapsed, Ordering::Release);
+        }
         if should_auto_freeze {
             self.auto_frozen_season_id
                 .store(season_id, Ordering::Release);
@@ -1927,6 +2156,10 @@ impl AppState {
                 report.promoted_cores,
                 report.expired_old_cores,
                 report.encircled_captures,
+                report.supply_cut_abandons,
+                will_settle,
+                rules.point_settlement_interval_ticks,
+                next_settlement_elapsed,
                 &newly_extinct_factions,
                 expired_truce_infos,
                 expired_protection_infos,
@@ -1936,6 +2169,9 @@ impl AppState {
                 next_boost,
                 tick_ap_version,
             );
+        if will_settle || has_point_updates {
+            self.broadcast_event_frame(encode_event_json(r#"{"type":"faction_points_updated"}"#));
+        }
 
         let any_protectorate_changed = ceasefires.iter().any(|n| n.protectorate_changed);
         for (index, notice) in ceasefires.into_iter().enumerate() {

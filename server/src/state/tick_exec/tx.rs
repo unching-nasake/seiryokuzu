@@ -265,6 +265,118 @@ impl AppState {
         Ok(extinct_member_uids)
     }
 
+    /// 単一 TX 内で補給切れによる空き地化の行動ログを記録する
+    pub(super) async fn record_supply_cut_abandons_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        season_id: i64,
+        abandon_details: &[crate::tick::SupplyCutAbandonBatch],
+        faction_names: &HashMap<u16, String>,
+    ) -> Result<(), String> {
+        for batch in abandon_details {
+            let count = batch.coords.len();
+            if count == 0 {
+                continue;
+            }
+            let owner_i64 = i64::from(batch.owner_faction_id);
+            let owner_name = faction_names
+                .get(&batch.owner_faction_id)
+                .cloned()
+                .unwrap_or_else(|| format!("勢力#{}", batch.owner_faction_id));
+            let summary = format!(
+                "補給切れにより勢力「{}」の孤立領土 {} マスが空き地に戻った",
+                owner_name, count
+            );
+            let span_coords: Vec<(u16, u16)> = batch.coords.iter().map(|&[x, y]| (x, y)).collect();
+            let spans = crate::db::compress_cells_to_spans(&span_coords);
+            let highlight_json = crate::db::serialize_highlight_spans(&spans);
+            insert_player_log(
+                &mut **tx,
+                PlayerLogInput::new(season_id, 0, "システム", owner_i64, "faction", &summary)
+                    .with_cells(highlight_json.as_deref()),
+            )
+            .await
+            .map_err(|e| format!("補給切れ消滅ログ記録失敗: {}", e))?;
+        }
+        Ok(())
+    }
+
+    /// 単一 TX 内で保護国純利益移転の行動ログを記録する
+    pub(super) async fn record_protectorate_transfers_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        season_id: i64,
+        transfers: &[(u16, u16, i64)],
+        faction_names: &HashMap<u16, String>,
+    ) -> Result<(), String> {
+        for &(suz_fid, prot_fid, amount) in transfers {
+            if amount <= 0 {
+                continue;
+            }
+            let suz_name = faction_names
+                .get(&suz_fid)
+                .cloned()
+                .unwrap_or_else(|| format!("勢力#{}", suz_fid));
+            let prot_name = faction_names
+                .get(&prot_fid)
+                .cloned()
+                .unwrap_or_else(|| format!("勢力#{}", prot_fid));
+            let summary = format!(
+                "決算により保護国「{}」から宗主国「{}」へ純利益 {} ポイントが移転された",
+                prot_name, suz_name, amount
+            );
+            insert_player_log(
+                &mut **tx,
+                PlayerLogInput::new(
+                    season_id,
+                    0,
+                    "システム",
+                    i64::from(prot_fid),
+                    "faction",
+                    &summary,
+                )
+                .with_target(i64::from(suz_fid)),
+            )
+            .await
+            .map_err(|e| format!("保護国ポイント移転ログ記録失敗: {}", e))?;
+        }
+        Ok(())
+    }
+
+    /// 単一 TX 内で滅亡報酬獲得の行動ログを記録する
+    pub(super) async fn record_extinction_loot_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        season_id: i64,
+        loots: &[(u16, u16, i64)],
+        faction_names: &HashMap<u16, String>,
+        extinct_fid_set: &HashSet<i64>,
+    ) -> Result<(), String> {
+        for &(victim_fid, attacker_fid, loot) in loots {
+            let att_i64 = i64::from(attacker_fid);
+            if loot <= 0 || attacker_fid == 0 || extinct_fid_set.contains(&att_i64) {
+                continue;
+            }
+            let victim_name = faction_names
+                .get(&victim_fid)
+                .cloned()
+                .unwrap_or_else(|| format!("勢力#{}", victim_fid));
+            let attacker_name = faction_names
+                .get(&attacker_fid)
+                .cloned()
+                .unwrap_or_else(|| format!("勢力#{}", attacker_fid));
+            let summary = format!(
+                "勢力「{}」を滅ぼした報酬として、勢力「{}」が {} ポイントを獲得した",
+                victim_name, attacker_name, loot
+            );
+            insert_player_log(
+                &mut **tx,
+                PlayerLogInput::new(season_id, 0, "システム", att_i64, "faction", &summary)
+                    .with_target(i64::from(victim_fid)),
+            )
+            .await
+            .map_err(|e| format!("滅亡報酬ログ記録失敗: {}", e))?;
+        }
+        Ok(())
+    }
+
     /// 停戦・保護・クールダウン残Tick減算とティック進行ログを同一トランザクションへ書き込む
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn advance_tick_cooldowns_and_logs_in_tx(
@@ -277,6 +389,8 @@ impl AppState {
         promoted_cores: usize,
         expired_old_cores: usize,
         encircled_captures: usize,
+        supply_cut_abandons: usize,
+        settled: bool,
         is_manual: bool,
         next_tick_num: u32,
     ) -> Result<
@@ -479,6 +593,12 @@ impl AppState {
         }
         if encircled_captures > 0 {
             tick_notes.push(format!("包囲陥落 {} マス", encircled_captures));
+        }
+        if supply_cut_abandons > 0 {
+            tick_notes.push(format!("補給切れ消滅 {} マス", supply_cut_abandons));
+        }
+        if settled {
+            tick_notes.push("勢力ポイント決算実施".to_string());
         }
         let tick_actor = if is_manual { "管理者" } else { "システム" };
         let tick_summary = if tick_notes.is_empty() {

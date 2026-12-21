@@ -83,6 +83,10 @@ impl AppState {
         promoted_cores: usize,
         expired_old_cores: usize,
         encircled_captures: usize,
+        supply_cut_abandons: usize,
+        settled: bool,
+        point_settlement_interval_ticks: u16,
+        point_settlement_elapsed_ticks: u16,
         newly_extinct_factions: &[i64],
         expired_truce_infos: Vec<(i64, i64, String, String, Vec<i64>, bool)>,
         expired_protection_infos: Vec<(i64, String, Vec<i64>)>,
@@ -94,6 +98,8 @@ impl AppState {
     ) {
         let expired_truce_count = expired_truce_infos.len();
         let expired_protection_count = expired_protection_infos.len();
+        let next_settlement_in =
+            point_settlement_interval_ticks.saturating_sub(point_settlement_elapsed_ticks);
         let event = serde_json::json!({
             "type": "hourly_tick",
             "tick_number": tick_num,
@@ -104,6 +110,11 @@ impl AppState {
             "promoted_cores": promoted_cores,
             "expired_old_cores": expired_old_cores,
             "encircled_captures": encircled_captures,
+            "supply_cut_abandons": supply_cut_abandons,
+            "settled": settled,
+            "point_settlement_interval_ticks": point_settlement_interval_ticks,
+            "point_settlement_elapsed_ticks": point_settlement_elapsed_ticks,
+            "next_point_settlement_in_ticks": next_settlement_in,
             "newly_extinct_factions": newly_extinct_factions,
             "expired_truces": expired_truce_count,
             "expired_protections": expired_protection_count,
