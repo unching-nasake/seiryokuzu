@@ -749,6 +749,7 @@ def try_random_annexation(
     rng: random.Random,
     *,
     cession_hints: list[dict[str, Any]] | None = None,
+    adjacent_pairs: list[list[int]] | None = None,
     faction_max_members: int = 0,
     verbose: bool = False,
 ) -> dict[str, Any] | None:
@@ -780,12 +781,19 @@ def try_random_annexation(
 
     avg_terr = (sum(terr_vals) / len(terr_vals)) if terr_vals else 0.0
     alliance_of, suzerain_of, active_war_pairs, war_counts = _diplomacy_relations_summary(diplomacy)
-    adjacent_pairs: set[tuple[int, int]] = set()
-    for hint in cession_hints or []:
-        fa = int(hint.get("from_fid", 0))
-        fb = int(hint.get("to_fid", 0))
-        if fa > 0 and fb > 0:
-            adjacent_pairs.add((fa, fb))
+    adj_pair_set: set[tuple[int, int]] = set()
+    if adjacent_pairs is not None:
+        for pair in adjacent_pairs:
+            if len(pair) >= 2:
+                fa, fb = int(pair[0]), int(pair[1])
+                if fa > 0 and fb > 0:
+                    adj_pair_set.add((fa, fb))
+    else:
+        for hint in cession_hints or []:
+            fa = int(hint.get("from_fid", 0))
+            fb = int(hint.get("to_fid", 0))
+            if fa > 0 and fb > 0:
+                adj_pair_set.add((fa, fb))
 
     candidates: list[tuple[float, int, int]] = []
     fids = sorted(faction_stats.keys())
@@ -808,8 +816,8 @@ def try_random_annexation(
                 continue
             if faction_max_members > 0 and from_members + to_members > faction_max_members:
                 continue
-            # 盤面隣接ヒントがある場合は隣接ペアに限定して無駄な 400 試行を避ける
-            if adjacent_pairs and (from_fid, to_fid) not in adjacent_pairs:
+            # 盤面隣接情報がある場合は隣接ペアに限定して無駄な 400 試行を避ける
+            if adj_pair_set and (from_fid, to_fid) not in adj_pair_set:
                 continue
 
             ratio = to_terr / max(1, from_terr)
@@ -870,14 +878,15 @@ def try_random_cession_request(
     rng: random.Random,
     *,
     cession_hints: list[dict[str, Any]] | None = None,
+    adjacent_pairs: list[list[int]] | None = None,
     faction_max_members: int = 0,
     verbose: bool = False,
 ) -> dict[str, Any] | None:
     """
-    隣接ヒントを用いて強国から弱小隣国への部分割譲・併合要求を送信し、
-    相手の戦況・同盟・保護関係に応じて受諾または却下を行う。
+    隣接ペア（全領土要求用）および非中核辺境ヒント（部分要求用）を用いて
+    強国から弱小隣国への部分割譲・併合要求を送信し、実応答で失効・拒絶・成立を区別する。
     """
-    if not cession_hints:
+    if not cession_hints and not adjacent_pairs:
         return None
     try:
         diplomacy, _ = client.request("GET", "/api/diplomacy")
@@ -904,11 +913,27 @@ def try_random_cession_request(
     avg_terr = (sum(terr_vals) / len(terr_vals)) if terr_vals else 0.0
     alliance_of, suzerain_of, _active_war_pairs, war_counts = _diplomacy_relations_summary(diplomacy)
 
-    candidates: list[tuple[float, int, int, str, list[list[int]], float, int]] = []
-    for hint in cession_hints:
-        target_fid = int(hint.get("from_fid", 0))
-        requester_fid = int(hint.get("to_fid", 0))
+    partial_spans: dict[tuple[int, int], list[list[int]]] = {}
+    for hint in cession_hints or []:
+        tgt = int(hint.get("from_fid", 0))
+        req = int(hint.get("to_fid", 0))
         spans = hint.get("spans") or []
+        if tgt > 0 and req > 0 and spans:
+            partial_spans[(tgt, req)] = spans
+
+    all_pairs: set[tuple[int, int]] = set()
+    if adjacent_pairs is not None:
+        for pair in adjacent_pairs:
+            if len(pair) >= 2:
+                tgt, req = int(pair[0]), int(pair[1])
+                if tgt > 0 and req > 0:
+                    all_pairs.add((tgt, req))
+    else:
+        all_pairs.update(partial_spans.keys())
+
+    candidates: list[tuple[float, int, int, str, list[list[int]], float, int]] = []
+    for target_fid, requester_fid in sorted(all_pairs):
+        spans = partial_spans.get((target_fid, requester_fid)) or []
         if (
             requester_fid <= 0
             or target_fid <= 0
@@ -990,7 +1015,6 @@ def try_random_cession_request(
             proposal_id = int((prop_res or {}).get("id", 0))
             if proposal_id <= 0:
                 continue
-            cell_count = int((prop_res or {}).get("cell_count", 0))
 
             cookies_tgt = impersonate_user(client, admin_cookies, entity_gen, tgt_uid)
             if cookies_tgt is None:
@@ -1005,7 +1029,7 @@ def try_random_cession_request(
             has_backing = (tgt_fid in alliance_of) or (tgt_fid in suzerain_of)
             target_at_war = war_counts.get(tgt_fid, 0) >= 1
             accept = (not has_backing) and (ratio >= 4.0 or (ratio >= 2.5 and target_at_war))
-            client.request(
+            resp_data, _ = client.request(
                 "POST",
                 f"/api/diplomacy/cession/{proposal_id}/respond",
                 payload={
@@ -1015,14 +1039,19 @@ def try_random_cession_request(
                 cookies=cookies_tgt,
                 retry_network_errors=False,
             )
+            resp_obj = resp_data or {}
+            expired = bool(resp_obj.get("expired", False))
+            actual_accepted = (not expired) and bool(resp_obj.get("accepted", accept))
+            actual_cells = int(resp_obj.get("ceded_cells", 0)) if actual_accepted else 0
             return {
-                "accepted": accept,
+                "accepted": actual_accepted,
+                "expired": expired,
                 "mode": mode,
                 "requester_fid": req_fid,
                 "target_fid": tgt_fid,
                 "requester_name": str((faction_stats.get(req_fid) or {}).get("name", req_fid)),
                 "target_name": str((faction_stats.get(tgt_fid) or {}).get("name", tgt_fid)),
-                "cell_count": cell_count,
+                "cell_count": actual_cells,
             }
         except (ApiError, RuntimeError) as e:
             if proposal_id > 0:

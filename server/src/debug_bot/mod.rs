@@ -50,12 +50,15 @@ impl std::fmt::Display for DebugBotStepError {
 pub struct DebugBotStepReport {
     pub mode: DebugBotMode,
     pub step: u64,
+    pub diplomacy_ran: bool,
     pub strategy: StrategyStepReport,
     pub tactics: TacticalStepReport,
     pub tactical_actions: usize,
     pub elapsed_ms: u64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cession_hints: Vec<CessionBorderHint>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub adjacent_pairs: Vec<[u16; 2]>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unclaimed_land_hints: Vec<[u16; 2]>,
 }
@@ -152,8 +155,9 @@ pub async fn run_step_checked(
     }
 
     let mut strategy_report = StrategyStepReport::default();
+    let diplomacy_ran = config.mode.diplomacy_enabled() && step % config.diplomacy_interval_steps == 0;
 
-    if config.mode.diplomacy_enabled() && step % config.diplomacy_interval_steps == 0 {
+    if diplomacy_ran {
         run_dynamic_diplomacy_step(
             state,
             &mut tx,
@@ -318,6 +322,11 @@ pub async fn run_step_checked(
     } else {
         Vec::new()
     };
+    let adjacent_pairs = if config.mode.diplomacy_enabled() {
+        summary.build_adjacent_pairs()
+    } else {
+        Vec::new()
+    };
     let unclaimed_land_hints = if config.mode.diplomacy_enabled() {
         summary.build_unclaimed_land_hints()
     } else {
@@ -326,11 +335,13 @@ pub async fn run_step_checked(
     Ok(DebugBotStepReport {
         mode: config.mode,
         step,
+        diplomacy_ran,
         strategy: strategy_report,
         tactics: tactical_plan.report,
         tactical_actions,
         elapsed_ms: started.elapsed().as_millis() as u64,
         cession_hints,
+        adjacent_pairs,
         unclaimed_land_hints,
     })
 }

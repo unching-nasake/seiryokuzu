@@ -252,6 +252,7 @@ def advance_ticks(
     started_at = time.monotonic()
     advanced = 0
     latest_cession_hints: list[dict[str, Any]] = []
+    latest_adjacent_pairs: list[list[int]] = []
     latest_unclaimed_land_hints: list[list[int]] = []
     pending_war_grudges: list[list[int]] = []
     stats = event_stats if event_stats is not None else {}
@@ -272,6 +273,7 @@ def advance_ticks(
     stats.setdefault("annexations", 0)
     stats.setdefault("cession_requests_accepted", 0)
     stats.setdefault("cession_requests_rejected", 0)
+    stats.setdefault("cession_requests_expired", 0)
     stats.setdefault("factions_founded", 0)
     stats.setdefault("unaffiliated_joins", 0)
     stats.setdefault("member_transfers", 0)
@@ -405,10 +407,13 @@ def advance_ticks(
                     cookies=admin_cookies,
                     retry_network_errors=False,
                 )
-                pending_war_grudges.clear()
                 rep = (bot_res or {}).get("report") or {}
+                # 実際に外交処理が走った成功応答でのみ因縁を消化する
+                if bool(rep.get("diplomacy_ran", False)):
+                    pending_war_grudges.clear()
                 if "cession_hints" in rep:
                     latest_cession_hints = list(rep.get("cession_hints") or [])
+                latest_adjacent_pairs = list(rep.get("adjacent_pairs") or [])
                 if "unclaimed_land_hints" in rep:
                     latest_unclaimed_land_hints = list(rep.get("unclaimed_land_hints") or [])
                 strat = rep.get("strategy") or {}
@@ -469,6 +474,8 @@ def advance_ticks(
                     next_sid, next_gen, cur_tick, max_ticks = fetch_admin_board_state(
                         client, admin_cookies
                     )
+                    if next_sid != base_season_id or next_gen != base_entity_gen:
+                        pending_war_grudges.clear()
                     _ensure_same_board(base_season_id, base_entity_gen, next_sid, next_gen)
                     season_id, entity_gen = next_sid, next_gen
                 elif verbose:
@@ -519,6 +526,7 @@ def advance_ticks(
                     admin_cookies,
                     rng,
                     cession_hints=latest_cession_hints,
+                    adjacent_pairs=latest_adjacent_pairs,
                     faction_max_members=faction_max_members,
                     verbose=verbose,
                 )
@@ -534,12 +542,19 @@ def advance_ticks(
                     admin_cookies,
                     rng,
                     cession_hints=latest_cession_hints,
+                    adjacent_pairs=latest_adjacent_pairs,
                     faction_max_members=faction_max_members,
                     verbose=verbose,
                 )
                 if creq is not None:
                     mode_label = "併合" if creq["mode"] == "all" else "部分割譲"
-                    if creq["accepted"]:
+                    if creq.get("expired"):
+                        stats["cession_requests_expired"] += 1
+                        print(
+                            f"  [{mode_label}要求失効] tick={cur_tick}: {creq['target_name']} への "
+                            f"{creq['requester_name']} の要求は失効しました"
+                        )
+                    elif creq["accepted"]:
                         stats["cession_requests_accepted"] += 1
                         print(
                             f"  [{mode_label}要求受諾] tick={cur_tick}: {creq['target_name']} が "
@@ -671,6 +686,8 @@ def advance_ticks(
             if cession_request_prob > 0.0:
                 extras.append(f"要求受諾={stats['cession_requests_accepted']}")
                 extras.append(f"要求却下={stats['cession_requests_rejected']}")
+                if stats["cession_requests_expired"] > 0:
+                    extras.append(f"要求失効={stats['cession_requests_expired']}")
             if unaffiliated_prob > 0.0:
                 extras.append(f"建国={stats['factions_founded']}")
                 extras.append(f"無所属参加={stats['unaffiliated_joins']}")

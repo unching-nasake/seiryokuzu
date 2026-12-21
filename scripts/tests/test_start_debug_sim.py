@@ -1417,6 +1417,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "annexations": 0,
                 "cession_requests_accepted": 0,
                 "cession_requests_rejected": 0,
+                "cession_requests_expired": 0,
                 "factions_founded": 0,
                 "unaffiliated_joins": 0,
                 "member_transfers": 0,
@@ -2144,6 +2145,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         class StepClient:
             def __init__(self) -> None:
                 self.tick = 0
+                self.diplomacy_steps = set()
 
             def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
                 if path == "/api/admin/tick":
@@ -2151,42 +2153,156 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                     return {"tick_number": self.tick, "replayed": False}, {}
                 if path == "/api/admin/debug/bot/step":
                     bot_payloads.append(dict(payload or {}))
-                    return {"ok": True, "report": {"tactical_actions": 0, "strategy": {}}}, {}
+                    ran = self.tick in self.diplomacy_steps
+                    return {
+                        "ok": True,
+                        "report": {"diplomacy_ran": ran, "tactical_actions": 0, "strategy": {}},
+                    }, {}
                 raise AssertionError(f"unexpected: {method} {path}")
 
+        # 3. 既定間隔 (5/50) で 50 却下 -> 55 (外交未実行) は因縁維持 -> 100 (外交実行) で除去
+        step_client = StepClient()
+        step_client.diplomacy_steps = {100}
         stats: dict[str, int] = {}
         sim.advance_ticks(
             FakeServer(),
-            StepClient(),
+            step_client,
             {"seiryokuzu_admin_session": "adm"},
-            target_ticks=8,
+            target_ticks=100,
             season_id=1,
             entity_gen="gen-21",
             cur_tick=0,
-            max_ticks=10,
+            max_ticks=200,
             rng=sim.random.Random(1),
             cession_request_prob=1.0,
-            diplomacy_interval=4,
+            diplomacy_interval=50,
             bot_enabled=True,
-            bot_interval=2,
+            bot_interval=5,
             bot_mode="full",
             event_stats=stats,
             cession_request_fn=lambda *a, **kw: {
                 "accepted": False,
+                "expired": False,
                 "mode": "partial",
                 "requester_fid": 1,
                 "target_fid": 2,
                 "requester_name": "大帝国",
                 "target_name": "小国",
-                "cell_count": 3,
+                "cell_count": 0,
             },
         )
         self.assertEqual(stats["cession_requests_rejected"], 2)
-        self.assertEqual(len(bot_payloads), 4)
-        self.assertNotIn("war_grudges", bot_payloads[0])
-        self.assertNotIn("war_grudges", bot_payloads[1])
-        self.assertEqual(bot_payloads[2]["war_grudges"], [[1, 2]])
-        self.assertNotIn("war_grudges", bot_payloads[3])
+        by_tick = {p["expected_tick_number"]: p for p in bot_payloads}
+        self.assertNotIn("war_grudges", by_tick[50])
+        self.assertEqual(by_tick[55]["war_grudges"], [[1, 2]])
+        self.assertEqual(by_tick[100]["war_grudges"], [[1, 2]])
+
+        # 4. 失効 (expired=True)・部分成立 (ceded_cells 優先)・全中核小国の併合要求候補分離
+        class OutcomeClient:
+            def __init__(self, respond_body: dict, factions: list[dict]) -> None:
+                self._respond = respond_body
+                self._factions = factions
+                self.propose_payloads: list[dict] = []
+
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/debug/accounts":
+                    return {
+                        "entity_generation": "gen-21",
+                        "accounts": [
+                            {"id": 1, "username": "BigLeader", "faction_id": 1, "is_leader": True, "ap": 100},
+                            {"id": 2, "username": "SmallLeader", "faction_id": 2, "is_leader": True, "ap": 100},
+                        ],
+                        "factions": self._factions,
+                    }, {}
+                if path == "/api/diplomacy":
+                    return {"alliances": [], "protectorates": [], "wars": [], "campaigns": []}, {}
+                if path == "/api/admin/debug/impersonate":
+                    return {"ok": True}, {"seiryokuzu_session": f"u{payload['user_id']}"}
+                if path == "/api/diplomacy/cession/request":
+                    self.propose_payloads.append(dict(payload or {}))
+                    return {"ok": True, "id": 92, "cell_count": 99}, {}
+                if path == "/api/diplomacy/cession/92":
+                    return {"id": 92, "confirmation_token": "tok-92"}, {}
+                if path == "/api/diplomacy/cession/92/respond":
+                    return dict(self._respond), {}
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        # 失効は accepted=False, expired=True で返る
+        exp_client = OutcomeClient(
+            {"ok": True, "accepted": False, "expired": True},
+            [
+                {"id": 1, "name": "大帝国", "color_id": 1, "territory_count": 500, "core_count": 3, "member_count": 1, "join_policy": 0},
+                {"id": 2, "name": "小国", "color_id": 2, "territory_count": 20, "core_count": 1, "member_count": 1, "join_policy": 0},
+            ],
+        )
+        res_exp = sim.try_random_cession_request(
+            exp_client, {"seiryokuzu_admin_session": "adm"}, sim.random.Random(1), cession_hints=hints
+        )
+        self.assertIsNotNone(res_exp)
+        assert res_exp is not None
+        self.assertTrue(res_exp["expired"])
+        self.assertFalse(res_exp["accepted"])
+
+        # 部分成立は要求時の cell_count (99) ではなく応答の ceded_cells (4) を使う
+        part_client = OutcomeClient(
+            {"ok": True, "accepted": True, "ceded_cells": 4},
+            [
+                {"id": 1, "name": "大帝国", "color_id": 1, "territory_count": 500, "core_count": 3, "member_count": 1, "join_policy": 0},
+                {"id": 2, "name": "中堅国", "color_id": 2, "territory_count": 100, "core_count": 2, "member_count": 1, "join_policy": 0},
+            ],
+        )
+        # ratio=5.0 だが territory 100 >= avg*0.5 (150) ではないので partial にするには 100 vs 200 (ratio=2.0) にするか war 付与
+        part_client._factions[0]["territory_count"] = 450
+        part_client._factions[1]["territory_count"] = 100
+        # avg=275, avg*0.5=137.5 → faction 3 を足して avg を下げ、partial を選ぶ
+        part_client._factions.append({"id": 3, "name": "第三国", "color_id": 3, "territory_count": 10, "core_count": 1, "member_count": 1, "join_policy": 0})
+        res_part = sim.try_random_cession_request(
+            part_client, {"seiryokuzu_admin_session": "adm"}, sim.random.Random(1), cession_hints=hints
+        )
+        self.assertIsNotNone(res_part)
+        assert res_part is not None
+        self.assertTrue(res_part["accepted"])
+        self.assertEqual(res_part["mode"], "partial")
+        self.assertEqual(res_part["cell_count"], 4)
+
+        # 全中核の小国 (cession_hints なし、adjacent_pairs のみ) は併合要求候補になる
+        core_only_client = OutcomeClient(
+            {"ok": True, "accepted": True, "ceded_cells": 2},
+            [
+                {"id": 1, "name": "大帝国", "color_id": 1, "territory_count": 500, "core_count": 3, "member_count": 1, "join_policy": 0},
+                {"id": 2, "name": "全中核小国", "color_id": 2, "territory_count": 2, "core_count": 2, "member_count": 1, "join_policy": 0},
+            ],
+        )
+        res_core_all = sim.try_random_cession_request(
+            core_only_client,
+            {"seiryokuzu_admin_session": "adm"},
+            sim.random.Random(1),
+            cession_hints=[],
+            adjacent_pairs=[[2, 1]],
+        )
+        self.assertIsNotNone(res_core_all)
+        assert res_core_all is not None
+        self.assertEqual(res_core_all["mode"], "all")
+        self.assertEqual(core_only_client.propose_payloads[0]["mode"], "all")
+
+        # 部分割譲対象のみ（ratio < avg*0.5 を満たさない）の場合、cession_hints が空なら要求されない
+        core_only_no_part = OutcomeClient(
+            {"ok": True, "accepted": True, "ceded_cells": 2},
+            [
+                {"id": 1, "name": "大帝国", "color_id": 1, "territory_count": 300, "core_count": 3, "member_count": 1, "join_policy": 0},
+                {"id": 2, "name": "全中核中堅", "color_id": 2, "territory_count": 150, "core_count": 2, "member_count": 1, "join_policy": 0},
+                {"id": 3, "name": "第三国", "color_id": 3, "territory_count": 200, "core_count": 3, "member_count": 1, "join_policy": 0},
+            ],
+        )
+        res_core_skip = sim.try_random_cession_request(
+            core_only_no_part,
+            {"seiryokuzu_admin_session": "adm"},
+            sim.random.Random(1),
+            cession_hints=[],
+            adjacent_pairs=[[2, 1]],
+        )
+        self.assertIsNone(res_core_skip)
+        self.assertEqual(core_only_no_part.propose_payloads, [])
 
     # (22) 無所属ユーザーの建国・参加と弱小/交戦勢力からの勢力間移籍
     def test_22_unaffiliated_create_join_and_member_transfer(self) -> None:

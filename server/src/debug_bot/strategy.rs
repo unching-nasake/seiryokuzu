@@ -131,6 +131,18 @@ impl BoardSummary {
             .collect()
     }
 
+    /// 中核セルの有無にかかわらず隣接している有向勢力ペア `[from_fid, to_fid]` を返す。
+    pub(crate) fn build_adjacent_pairs(&self) -> Vec<[u16; 2]> {
+        let mut pairs: Vec<[u16; 2]> = Vec::new();
+        for (&from_fid, neighbors) in &self.adjacent_factions {
+            for &to_fid in neighbors {
+                pairs.push([from_fid, to_fid]);
+            }
+        }
+        pairs.sort_unstable();
+        pairs
+    }
+
     /// 非中核の隣接辺境セルを `[y, x1, x2]` スパンへ圧縮して部分割譲ヒントを生成する。
     pub(crate) fn build_cession_hints(&self) -> Vec<CessionBorderHint> {
         let mut hints = Vec::with_capacity(self.border_non_core_cells.len());
