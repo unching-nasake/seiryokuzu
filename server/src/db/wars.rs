@@ -132,6 +132,7 @@ pub async fn preview_declare_opponents(
          LEFT JOIN alliance_members m ON m.season_id=f.season_id AND m.faction_id=f.id
          LEFT JOIN protectorates p ON p.season_id=f.season_id AND p.protectorate_faction_id=?3 AND p.suzerain_faction_id=f.id
          WHERE f.season_id=?1
+           AND f.is_extinct=0
            AND (f.id=?3
                 OR m.alliance_id=(SELECT alliance_id FROM alliance_members WHERE season_id=?1 AND faction_id=?3)
                 OR p.id IS NOT NULL)
@@ -177,6 +178,7 @@ pub async fn preview_join_opponents(
          WHERE me.war_id=?1 AND me.fid=?3 AND c.season_id=?2
            AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
            AND (d.protectorate_id IS NULL OR d.protectorate_active)
+           AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=?2 AND ef.id=d.fid AND ef.is_extinct=0)
            AND NOT EXISTS(SELECT 1 FROM diplomacy_truces t
                           WHERE t.season_id=?2 AND t.faction_a=min(?3,d.fid) AND t.faction_b=max(?3,d.fid)
                             AND t.remaining_ticks>0)
@@ -201,6 +203,7 @@ pub async fn preview_join_opponents(
          WHERE me.war_id=?1 AND me.fid=?3 AND c.season_id=?2
            AND d.joined=1 AND d.alive
            AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
+           AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=?2 AND ef.id=d.fid AND ef.is_extinct=0)
            AND NOT {non_aggression}
          ORDER BY d.fid"
     );
@@ -241,7 +244,7 @@ pub async fn declare_at_tick(
         sqlx::query("INSERT INTO war_members(war_id,fid,name,seat,attacking,joined)
             SELECT ?,f.id,f.name,m.id,?,f.id=? OR NOT ?2 FROM factions f LEFT JOIN alliance_members m
              ON m.season_id=f.season_id AND m.faction_id=f.id
-            WHERE f.season_id=?4 AND (f.id=?3 OR m.alliance_id=(SELECT alliance_id FROM alliance_members WHERE season_id=?4 AND faction_id=?3))")
+            WHERE f.season_id=?4 AND f.is_extinct=0 AND (f.id=?3 OR m.alliance_id=(SELECT alliance_id FROM alliance_members WHERE season_id=?4 AND faction_id=?3))")
             .bind(war).bind(attack).bind(fid).bind(season).execute(&mut *db).await?;
     }
     // 防衛側が保護国の場合、宗主国を自動防衛参戦（joined=1, protectorate_id=pr.id）として追加し、
@@ -263,7 +266,7 @@ pub async fn declare_at_tick(
                  SELECT ?1, f.id, f.name, m.id, 0, 1, ?2
                  FROM factions f
                  LEFT JOIN alliance_members m ON m.season_id=f.season_id AND m.faction_id=f.id
-                 WHERE f.season_id=?3 AND f.id=?4",
+                 WHERE f.season_id=?3 AND f.id=?4 AND f.is_extinct=0",
             )
             .bind(war)
             .bind(prot_rel_id)
@@ -279,6 +282,7 @@ pub async fn declare_at_tick(
                  JOIN alliance_members m ON m.season_id=f.season_id AND m.faction_id=f.id
                  WHERE f.season_id=?2
                    AND f.id != ?3
+                   AND f.is_extinct=0
                    AND m.alliance_id = (SELECT alliance_id FROM alliance_members WHERE season_id=?2 AND faction_id=?3)",
             )
             .bind(war)
@@ -484,6 +488,7 @@ async fn join(
          JOIN campaigns c ON c.id=d.war_id
          WHERE d.war_id=?1 AND d.attacking!=?4 AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
            AND (d.protectorate_id IS NULL OR d.protectorate_active)
+           AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=c.season_id AND ef.id=d.fid AND ef.is_extinct=0)
            AND NOT EXISTS(
                SELECT 1 FROM diplomacy_truces t
                WHERE t.season_id=c.season_id AND t.faction_a=min(?2,d.fid) AND t.faction_b=max(?2,d.fid)
@@ -511,6 +516,7 @@ async fn join(
                AND t.faction_a=min(?2,d.fid) AND t.faction_b=max(?2,d.fid)
              WHERE d.war_id=?1 AND d.attacking!=?3 AND d.joined=1 AND d.alive
                AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
+               AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=c.season_id AND ef.id=d.fid AND ef.is_extinct=0)
                AND NOT {non_aggression}"
         );
         sqlx::query(&insert_wait_sql)
@@ -570,7 +576,9 @@ pub async fn resume_at_tick(
             SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM war_roster d JOIN war_roster x ON x.war_id=d.war_id
             WHERE d.war_id=?6 AND d.fid IN (?2,?3) AND d.attacking=0 AND d.alive
               AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
+              AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=?1 AND ef.id=d.fid AND ef.is_extinct=0)
               AND x.fid=?4 AND x.alive AND x.joined
+              AND EXISTS(SELECT 1 FROM factions exf WHERE exf.season_id=?1 AND exf.id=x.fid AND exf.is_extinct=0)
               AND NOT EXISTS(SELECT 1 FROM alliance_members am1
                 JOIN alliance_members am2 ON am2.season_id=am1.season_id AND am2.alliance_id=am1.alliance_id
                 WHERE am1.season_id=?1 AND am1.faction_id=d.fid AND am2.faction_id=x.fid)
