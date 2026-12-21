@@ -364,28 +364,50 @@ where
         if dist_ticks == 0 {
             return api_err(StatusCode::BAD_REQUEST, "AP均等配布のTick数設定が不正です");
         }
-        if let Some(expected) = payload.expected_cost {
-            if expected < 0 {
-                return api_err(StatusCode::BAD_REQUEST, "確認コストが不正です");
-            }
-            if expected != cost {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(serde_json::json!({
-                        "error": format!(
-                            "AP均等配布の費用が変更されました（確認額: {expected}{point_unit} / 最新費用: {cost}{point_unit}）"
-                        ),
-                        "code": "point_distribution_cost_changed",
-                        "cost": cost,
-                    })),
-                )
-                    .into_response();
-            }
+        let Some(expected_cost) = payload.expected_cost else {
+            return api_err(StatusCode::BAD_REQUEST, "確認済みの費用が不足しています");
+        };
+        if expected_cost < 0 {
+            return api_err(StatusCode::BAD_REQUEST, "確認コストが不正です");
         }
-        if (payload.expected_refill_min.is_some() && payload.expected_refill_min != Some(refill_min))
-            || (payload.expected_refill_max.is_some() && payload.expected_refill_max != Some(refill_max))
-            || (payload.expected_distribution_ticks.is_some()
-                && payload.expected_distribution_ticks != Some(dist_ticks))
+        let Some(expected_refill_min) = payload.expected_refill_min else {
+            return api_err(StatusCode::BAD_REQUEST, "確認済みの通常AP補充下限が不足しています");
+        };
+        let Some(expected_refill_max) = payload.expected_refill_max else {
+            return api_err(StatusCode::BAD_REQUEST, "確認済みの通常AP補充上限が不足しています");
+        };
+        if expected_refill_min < 0 || expected_refill_max < expected_refill_min {
+            return api_err(StatusCode::BAD_REQUEST, "確認済みの通常AP補充範囲が不正です");
+        }
+        let Some(expected_dist_ticks) = payload.expected_distribution_ticks else {
+            return api_err(StatusCode::BAD_REQUEST, "確認済みの配布Tick数が不足しています");
+        };
+        if expected_dist_ticks == 0 {
+            return api_err(StatusCode::BAD_REQUEST, "確認済みの配布Tick数が不正です");
+        }
+        let Some(expected_count) = payload.expected_member_count else {
+            return api_err(StatusCode::BAD_REQUEST, "確認済みの対象人数が不足しています");
+        };
+        if expected_count < 0 {
+            return api_err(StatusCode::BAD_REQUEST, "確認人数が不正です");
+        }
+
+        if expected_cost != cost {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": format!(
+                        "AP均等配布の費用が変更されました（確認額: {expected_cost}{point_unit} / 最新費用: {cost}{point_unit}）"
+                    ),
+                    "code": "point_distribution_cost_changed",
+                    "cost": cost,
+                })),
+            )
+                .into_response();
+        }
+        if expected_refill_min != refill_min
+            || expected_refill_max != refill_max
+            || expected_dist_ticks != dist_ticks
         {
             return (
                 StatusCode::CONFLICT,
@@ -445,23 +467,18 @@ where
             Err(e) => return api_internal_err("勢力メンバー一覧取得失敗", e),
         };
         let current_member_count = members.len() as i64;
-        if let Some(expected_count) = payload.expected_member_count {
-            if expected_count < 0 {
-                return api_err(StatusCode::BAD_REQUEST, "確認人数が不正です");
-            }
-            if expected_count != current_member_count {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(serde_json::json!({
-                        "error": format!(
-                            "勢力メンバー人数が変更されました（確認時: {expected_count}人 / 最新: {current_member_count}人）"
-                        ),
-                        "code": "point_distribution_members_changed",
-                        "member_count": current_member_count,
-                    })),
-                )
-                    .into_response();
-            }
+        if expected_count != current_member_count {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": format!(
+                        "勢力メンバー人数が変更されました（確認時: {expected_count}人 / 最新: {current_member_count}人）"
+                    ),
+                    "code": "point_distribution_members_changed",
+                    "member_count": current_member_count,
+                })),
+            )
+                .into_response();
         }
         if current_points < cost {
             return api_err(

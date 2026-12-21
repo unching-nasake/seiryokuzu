@@ -637,6 +637,7 @@ async fn economy_full_lifecycle_e2e() {
         .execute(&state.pool)
         .await
         .unwrap();
+    let ap_cfg_dist = state.current_ap_config();
     let mut h_dist = auth_headers("tok_e2e_1");
     h_dist.insert("x-idempotency-key", HeaderValue::from_static("e2e-dist-1"));
     let (st_r, body_r) = resp_json(
@@ -647,8 +648,8 @@ async fn economy_full_lifecycle_e2e() {
             f1 as i64,
             DistributeFactionApPayload {
                 expected_cost: Some(10_000),
-                expected_refill_min: None,
-                expected_refill_max: None,
+                expected_refill_min: Some(ap_cfg_dist.refill_min),
+                expected_refill_max: Some(ap_cfg_dist.refill_max),
                 expected_distribution_ticks: Some(100),
                 expected_member_count: Some(2),
             },

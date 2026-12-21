@@ -127,16 +127,19 @@ export function FactionPointsPanel({
     detail.point_ap_distribution_ticks ??
     pointApDistributionTicks ??
     DEFAULT_POINT_AP_DISTRIBUTION_TICKS;
-  const minTotalAp =
-    apRefillMin !== undefined ? Math.max(0, apRefillMin) * distTicks : undefined;
-  const maxTotalAp =
-    apRefillMax !== undefined
-      ? Math.max(apRefillMin ?? 0, apRefillMax) * distTicks
-      : undefined;
+  const hasValidEstimate =
+    apRefillMin !== undefined &&
+    apRefillMax !== undefined &&
+    Number.isFinite(apRefillMin) &&
+    Number.isFinite(apRefillMax) &&
+    apRefillMin >= 0 &&
+    apRefillMax >= apRefillMin;
+  const minTotalAp = hasValidEstimate ? Math.floor(apRefillMin) * distTicks : undefined;
+  const maxTotalAp = hasValidEstimate ? Math.floor(apRefillMax) * distTicks : undefined;
   const rangeLabel =
     minTotalAp !== undefined && maxTotalAp !== undefined
       ? `${minTotalAp.toLocaleString()}〜${maxTotalAp.toLocaleString()} AP`
-      : `通常補充 ${distTicks} Tick 分`;
+      : `見積もり未取得（通常補充 ${distTicks} Tick 分）`;
   const cooldownConfig =
     detail.point_ap_grant_cooldown_ticks ??
     pointApGrantCooldownTicks ??
@@ -173,6 +176,7 @@ export function FactionPointsPanel({
     !isPhaseLocked &&
     !busy &&
     !activePendingDist &&
+    hasValidEstimate &&
     cooldown <= 0 &&
     memberCount > 0 &&
     points >= distCost;
@@ -590,6 +594,11 @@ export function FactionPointsPanel({
                 キャンセル
               </button>
             </div>
+          </div>
+        )}
+        {!hasValidEstimate && (
+          <div class="muted-note" style={{ marginTop: '4px', color: '#fcd34d' }}>
+            通常AP補充の見積もり範囲を取得できていないため実行できません。
           </div>
         )}
         {cooldown > 0 && (

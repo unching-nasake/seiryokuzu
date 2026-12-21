@@ -514,6 +514,53 @@ async fn distribute_faction_ap_zero_actual_skips_charge_cooldown_and_saves_resul
     assert_eq!(draws.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
+#[tokio::test]
+async fn distribute_faction_ap_rejects_missing_or_invalid_expected_fields() {
+    let (state, _, _, _, _) = setup_points_api_state().await;
+    let addr: SocketAddr = "127.0.0.1:12355".parse().unwrap();
+    sqlx::query("UPDATE factions SET points = 10000, ap_grant_cooldown_ticks = 0 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let base_payload = || DistributeFactionApPayload {
+        expected_cost: Some(10_000),
+        expected_refill_min: Some(10),
+        expected_refill_max: Some(50),
+        expected_distribution_ticks: Some(100),
+        expected_member_count: Some(2),
+    };
+    for (key, bad_payload) in [
+        ("dist-miss-min", DistributeFactionApPayload { expected_refill_min: None, ..base_payload() }),
+        ("dist-miss-max", DistributeFactionApPayload { expected_refill_max: None, ..base_payload() }),
+        ("dist-miss-cost", DistributeFactionApPayload { expected_cost: None, ..base_payload() }),
+        ("dist-miss-ticks", DistributeFactionApPayload { expected_distribution_ticks: None, ..base_payload() }),
+        ("dist-miss-mem", DistributeFactionApPayload { expected_member_count: None, ..base_payload() }),
+        ("dist-inv-range", DistributeFactionApPayload { expected_refill_min: Some(60), expected_refill_max: Some(50), ..base_payload() }),
+    ] {
+        let mut h = logout_headers("tok_la");
+        h.insert("x-idempotency-key", HeaderValue::from_str(key).unwrap());
+        let (st, _) = response_json(
+            distribute_faction_ap_with_sampler(
+                addr,
+                Arc::clone(&state),
+                h,
+                1,
+                bad_payload,
+                |_, _, _| panic!("欠損・不正時は抽選されないべき"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "key={key}");
+    }
+    let (pts, cd): (i64, i64) =
+        sqlx::query_as("SELECT points, ap_grant_cooldown_ticks FROM factions WHERE id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!((pts, cd), (10_000, 0));
+}
+
 #[test]
 fn ap_distribution_range_and_sampler_include_both_endpoints() {
     use rand::SeedableRng;

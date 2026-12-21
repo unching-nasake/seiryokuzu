@@ -387,6 +387,108 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(sharedPendingRef.current).toBeNull();
   });
 
+  it('見積もり未取得中は購入ボタンを無効化して送信せず、取得後に全条件を送る', async ({ onTestFinished }) => {
+    const doc = new FakeDocument();
+    const root = doc.body as unknown as Element;
+    vi.stubGlobal('document', doc);
+    const distSpy = vi.spyOn(api, 'distributeFactionAp').mockResolvedValueOnce({
+      ok: true,
+      distributed: true,
+      spent_points: 10_000,
+      remaining_points: 140_000,
+      drawn_total_ap: 3_000,
+      member_count: 2,
+      per_member_ap: 1_500,
+      actual_total_ap: 3_000,
+      effective_max_ap: 10_000,
+      cooldown_ticks: 10,
+      min_total_ap: 1_000,
+      max_total_ap: 5_000,
+      distribution_ticks: 100,
+    });
+    onTestFinished(() => {
+      render(null, root);
+      distSpy.mockRestore();
+      vi.unstubAllGlobals();
+    });
+
+    const detail: FactionDetail = {
+      id: 1,
+      name: '赤国',
+      color_id: 1,
+      leader_user_id: 10,
+      initial_core_used: 1,
+      territory_count: 10,
+      core_count: 2,
+      allow_auto_paint: true,
+      points: 150_000,
+      point_ap_distribution_cost: 10_000,
+      point_ap_distribution_ticks: 100,
+      point_ap_grant_cooldown_ticks: 10,
+      ap_grant_cooldown_ticks: 0,
+      members: [
+        { user_id: 10, username: 'L1', is_leader: true, is_vice_leader: false, joined_gen: 1 },
+        { user_id: 11, username: 'M1', is_leader: false, is_vice_leader: false, joined_gen: 1 },
+      ],
+    };
+    const baseProps = {
+      actor: { id: 10, faction_id: 1, logout_id: 'tok' },
+      detail,
+      factions: [{ id: 1, name: '赤国', color_id: 1, leader_user_id: 10, leader_name: 'L1', initial_core_used: 1, territory_count: 10, core_count: 2, member_count: 2, points: 150_000 }],
+      diplomacy: { wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
+      myFactionId: 1,
+      canManage: true,
+      pointUnit: 'G',
+      isPhaseLocked: false,
+      busy: false,
+      busyRef: { current: false },
+      mountedRef: { current: true },
+      setBusy: vi.fn(),
+      onReloadDetail: vi.fn(async () => {}),
+      onRefresh: vi.fn(async () => {}),
+      onToast: vi.fn(),
+    };
+
+    // 1. 未取得（片側欠損含む）では無効かつ注意文表示・送信されない
+    act(() => render(h(FactionPointsPanel, { ...baseProps, apRefillMin: 10, apRefillMax: undefined }), root));
+    expect(root.textContent ?? '').toContain('見積もり範囲を取得できていない');
+    const disabledBtn = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
+    )[0];
+    expect(disabledBtn.disabled).toBe(true);
+    act(() => emit(disabledBtn, 'click'));
+    expect(distSpy).not.toHaveBeenCalled();
+
+    // 2. 取得完了後に有効になり、全5条件を送る
+    act(() => render(h(FactionPointsPanel, { ...baseProps, apRefillMin: 10, apRefillMax: 50 }), root));
+    const enabledBtn = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
+    )[0];
+    expect(enabledBtn.disabled).toBe(false);
+    act(() => emit(enabledBtn, 'click'));
+    const execBtn = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '実行する'
+    )[0];
+    await act(async () => {
+      emit(execBtn, 'click');
+      await Promise.resolve();
+    });
+    expect(distSpy).toHaveBeenCalledWith(
+      1,
+      baseProps.actor,
+      expect.objectContaining({
+        expectedCost: 10_000,
+        expectedRefillMin: 10,
+        expectedRefillMax: 50,
+        expectedDistributionTicks: 100,
+        expectedMemberCount: 2,
+      })
+    );
+  });
+
   it('diplomacy_updated イベントで外交再同期をスケジュールする', () => {
     const scheduleJitteredDiplomacyRefresh = vi.fn();
     const handled = handleDiplomacyServerEvent(
