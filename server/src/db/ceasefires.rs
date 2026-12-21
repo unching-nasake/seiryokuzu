@@ -49,6 +49,7 @@ pub struct Notice {
     pub body: String,
     pub pair: Option<(i64, i64)>,
     pub expired_offer: Option<(i64, i64)>,
+    pub protectorate_changed: bool,
 }
 
 pub async fn advance(
@@ -66,6 +67,16 @@ pub async fn advance_at_tick(
     rules: GameRulesConfig,
     ev_tick: i64,
 ) -> Result<Vec<Notice>, sqlx::Error> {
+    advance_at_tick_with_plans(tx, season, rules, ev_tick, &[]).await
+}
+
+pub async fn advance_at_tick_with_plans(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season: i64,
+    rules: GameRulesConfig,
+    ev_tick: i64,
+    plans: &[super::ceasefire_terms::PlannedConditionalCeasefire],
+) -> Result<Vec<Notice>, sqlx::Error> {
     let tick: i64 = sqlx::query_scalar("SELECT ticks FROM membership_clock WHERE id=1")
         .fetch_one(&mut **tx)
         .await?;
@@ -73,34 +84,34 @@ pub async fn advance_at_tick(
         .bind(tick)
         .execute(&mut **tx)
         .await?;
-    let mut expired: Vec<(i64, i64, i64)> = sqlx::query_as(
+    let mut expired: Vec<(i64, i64, i64, String)> = sqlx::query_as(
         "DELETE FROM ceasefire_proposals WHERE expires_tick<=? AND season_id=?
-         RETURNING 0,from_faction_id,to_faction_id",
+         RETURNING 0,from_faction_id,to_faction_id,'[]'",
     )
     .bind(tick)
     .bind(season)
     .fetch_all(&mut **tx)
     .await?;
-    let joint: Vec<(i64, i64, i64)> = sqlx::query_as(
+    let joint: Vec<(i64, i64, i64, String)> = sqlx::query_as(
         "DELETE FROM war_offers WHERE expires_tick<=?
          AND EXISTS(SELECT 1 FROM campaigns WHERE id=war_offers.war_id AND season_id=?)
-         RETURNING war_id,sender,recipient",
+         RETURNING war_id,sender,recipient,'[]'",
     )
     .bind(tick)
     .bind(season)
     .fetch_all(&mut **tx)
     .await?;
     expired.extend(joint);
-    let due: Vec<(i64, i64, i64)> = sqlx::query_as(
+    let due: Vec<(i64, i64, i64, String)> = sqlx::query_as(
         "DELETE FROM ceasefire_schedules WHERE season_id=? AND effective_tick<=?
-         RETURNING war_id,sender,recipient",
+         RETURNING war_id,sender,recipient,terms_json",
     )
     .bind(season)
     .bind(tick)
     .fetch_all(&mut **tx)
     .await?;
     let mut notices = Vec::new();
-    for (active, (war, a, b)) in expired
+    for (active, (war, a, b, terms_raw)) in expired
         .into_iter()
         .map(|x| (false, x))
         .chain(due.into_iter().map(|x| (true, x)))
@@ -152,6 +163,461 @@ pub async fn advance_at_tick(
             .fetch_all(&mut **tx)
             .await?
         };
+        if active && war == 0 {
+            let parsed_terms = super::ceasefire_terms::parse_terms_json(&terms_raw);
+            if !parsed_terms.is_empty() {
+                let (left, right): (String, String) = sqlx::query_as(
+                    "SELECT a.name,b.name FROM factions a,factions b WHERE a.id=? AND b.id=?",
+                )
+                .bind(a)
+                .bind(b)
+                .fetch_optional(&mut **tx)
+                .await?
+                .unwrap_or_else(|| (a.to_string(), b.to_string()));
+
+                let matched_plan = plans
+                    .iter()
+                    .find(|p| p.sender() == a && p.recipient() == b)
+                    .cloned();
+                let resolved_plan = match matched_plan {
+                    Some(p) => p,
+                    None => {
+                        // 盤面シミュレーション無しの直接呼び出し時、割譲なし・保護国条件のみなら DB 上で解決する
+                        let has_cession = parsed_terms.iter().any(|t| {
+                            matches!(t, super::ceasefire_terms::CeasefireTerm::Cession { .. })
+                        });
+                        if has_cession {
+                            super::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                sender: a,
+                                recipient: b,
+                                reason: "盤面条件の評価情報が存在しないため停戦条件を履行できませんでした".into(),
+                            }
+                        } else {
+                            let mut releases = Vec::new();
+                            let mut release_pairs = std::collections::HashSet::new();
+                            let mut formed = None;
+                            for t in &parsed_terms {
+                                match t {
+                                    super::ceasefire_terms::CeasefireTerm::ReleaseProtectorate {
+                                        suzerain_faction_id,
+                                        protectorate_faction_id,
+                                        protectorate_name,
+                                    } => {
+                                        let exists: bool = sqlx::query_scalar(
+                                            "SELECT EXISTS(SELECT 1 FROM protectorates WHERE season_id=? AND suzerain_faction_id=? AND protectorate_faction_id=?)",
+                                        )
+                                        .bind(season)
+                                        .bind(suzerain_faction_id)
+                                        .bind(protectorate_faction_id)
+                                        .fetch_one(&mut **tx)
+                                        .await?;
+                                        if exists {
+                                            let pname = sqlx::query_scalar::<_, String>(
+                                                "SELECT name FROM factions WHERE season_id=? AND id=?",
+                                            )
+                                            .bind(season)
+                                            .bind(protectorate_faction_id)
+                                            .fetch_optional(&mut **tx)
+                                            .await?
+                                            .or_else(|| protectorate_name.clone())
+                                            .unwrap_or_else(|| format!("勢力#{protectorate_faction_id}"));
+                                            release_pairs.insert((*suzerain_faction_id, *protectorate_faction_id));
+                                            releases.push(super::ceasefire_terms::AppliedCeasefireRelease {
+                                                suzerain_faction_id: *suzerain_faction_id,
+                                                protectorate_faction_id: *protectorate_faction_id,
+                                                protectorate_name: pname,
+                                            });
+                                        }
+                                    }
+                                    super::ceasefire_terms::CeasefireTerm::Protectorate {
+                                        suzerain_faction_id,
+                                        protectorate_faction_id,
+                                    } => {
+                                        formed = Some((*suzerain_faction_id, *protectorate_faction_id));
+                                    }
+                                    super::ceasefire_terms::CeasefireTerm::Cession { .. } => {}
+                                }
+                            }
+                            let prot_check = if let Some((suz, prot)) = formed {
+                                let already: bool = sqlx::query_scalar(
+                                    "SELECT EXISTS(SELECT 1 FROM protectorates WHERE season_id=? AND suzerain_faction_id=? AND protectorate_faction_id=?)",
+                                )
+                                .bind(season)
+                                .bind(suz)
+                                .bind(prot)
+                                .fetch_one(&mut **tx)
+                                .await?;
+                                if already {
+                                    Ok(())
+                                } else {
+                                    super::ceasefire_terms::validate_protectorate_term_in_db(
+                                        &mut **tx,
+                                        season,
+                                        suz,
+                                        prot,
+                                        &release_pairs,
+                                        rules.protectorate_max_subjects,
+                                        0,
+                                    )
+                                    .await
+                                }
+                            } else {
+                                Ok(())
+                            };
+                            match prot_check {
+                                Ok(()) => super::ceasefire_terms::PlannedConditionalCeasefire::Execute {
+                                    sender: a,
+                                    recipient: b,
+                                    cessions: Vec::new(),
+                                    releases,
+                                    formed_protectorate: formed,
+                                },
+                                Err(Ok(reason)) => {
+                                    super::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                        sender: a,
+                                        recipient: b,
+                                        reason,
+                                    }
+                                }
+                                Err(Err(e)) => return Err(e),
+                            }
+                        }
+                    }
+                };
+
+                let duration = i64::from(rules.ceasefire_duration_ticks);
+                let now = super::now_rfc3339();
+                match resolved_plan {
+                    super::ceasefire_terms::PlannedConditionalCeasefire::Failed { reason, .. } => {
+                        let body = format!(
+                            "「{left}」と「{right}」の条件付き停戦は発効条件を満たせなかったため不成立となり、交戦を継続します（理由: {reason}）"
+                        );
+                        super::insert_player_log(
+                            &mut **tx,
+                            super::PlayerLogInput::new(season, 0, "システム", a, "diplomacy", &body)
+                                .with_target(b),
+                        )
+                        .await?;
+                        notices.push(Notice {
+                            users,
+                            title: "停戦条件不成立",
+                            body,
+                            pair: None,
+                            expired_offer: None,
+                            protectorate_changed: false,
+                        });
+                        continue;
+                    }
+                    super::ceasefire_terms::PlannedConditionalCeasefire::Execute {
+                        cessions,
+                        releases,
+                        formed_protectorate,
+                        ..
+                    } => {
+                        let (fa, fb) = (a.min(b), a.max(b));
+                        let ended_row: Option<(i64, i64, Option<i64>, i64, i64, Option<i64>)> =
+                            sqlx::query_as(
+                                "DELETE FROM diplomacy_wars WHERE season_id=? AND faction_a=? AND faction_b=?
+                                 RETURNING faction_a, faction_b, attacker_faction_id, faction_a_captures, faction_b_captures, war_id",
+                            )
+                            .bind(season)
+                            .bind(fa)
+                            .bind(fb)
+                            .fetch_optional(&mut **tx)
+                            .await?;
+                        let Some((ea, eb, attacker, a_cap, b_cap, wid)) = ended_row else {
+                            continue;
+                        };
+                        let war_payload = serde_json::json!({
+                            "a": ea,
+                            "b": eb,
+                            "attacker": attacker,
+                            "war_id": wid,
+                            "a_captures": a_cap,
+                            "b_captures": b_cap,
+                            "reason": "ceasefire",
+                            "has_terms": true,
+                        });
+                        super::timelapse_diplomacy::record_timelapse_event_in_tx(
+                            &mut **tx,
+                            season,
+                            ev_tick,
+                            "war_ended",
+                            Some(ea),
+                            Some(eb),
+                            &war_payload,
+                            &now,
+                        )
+                        .await?;
+                        super::reconcile_auto_paint_after_war_end_in_tx(tx, season, fa, fb).await?;
+                        if duration > 0 {
+                            sqlx::query(
+                                "INSERT INTO diplomacy_truces(season_id,faction_a,faction_b,remaining_ticks,started_at)
+                                 VALUES(?,?,?,?,?) ON CONFLICT(season_id,faction_a,faction_b) DO UPDATE SET
+                                 remaining_ticks=excluded.remaining_ticks,started_at=excluded.started_at",
+                            )
+                            .bind(season)
+                            .bind(fa)
+                            .bind(fb)
+                            .bind(duration)
+                            .bind(&now)
+                            .execute(&mut **tx)
+                            .await?;
+                        }
+
+                        let fname_of = |fid: i64| -> String {
+                            if fid == a {
+                                left.clone()
+                            } else if fid == b {
+                                right.clone()
+                            } else {
+                                format!("勢力#{fid}")
+                            }
+                        };
+                        let mut applied_parts = Vec::new();
+                        for ces in &cessions {
+                            if ces.ceded_cell_count == 0 {
+                                continue;
+                            }
+                            let ces_payload = serde_json::json!({
+                                "from_faction_id": ces.from_faction_id,
+                                "to_faction_id": ces.to_faction_id,
+                                "cell_count": ces.ceded_cell_count,
+                                "core_count": ces.ceded_core_count,
+                                "is_annexation": false,
+                                "via_ceasefire": true,
+                            });
+                            super::timelapse_diplomacy::record_timelapse_event_in_tx(
+                                &mut **tx,
+                                season,
+                                ev_tick,
+                                "cession",
+                                Some(ces.from_faction_id),
+                                Some(ces.to_faction_id),
+                                &ces_payload,
+                                &now,
+                            )
+                            .await?;
+                            let hl = super::serialize_highlight_spans(&ces.ceded_spans);
+                            let log_text = format!(
+                                "停戦条件により「{}」から「{}」へ領土 {} マスが割譲された",
+                                fname_of(ces.from_faction_id),
+                                fname_of(ces.to_faction_id),
+                                ces.ceded_cell_count
+                            );
+                            super::insert_player_log(
+                                &mut **tx,
+                                super::PlayerLogInput::new(
+                                    season,
+                                    0,
+                                    "システム",
+                                    ces.from_faction_id,
+                                    "diplomacy",
+                                    &log_text,
+                                )
+                                .with_target(ces.to_faction_id)
+                                .with_cells(hl.as_deref()),
+                            )
+                            .await?;
+                            applied_parts.push(format!(
+                                "{}→{} {}マス割譲",
+                                fname_of(ces.from_faction_id),
+                                fname_of(ces.to_faction_id),
+                                ces.ceded_cell_count
+                            ));
+                        }
+
+                        let mut prot_changed = false;
+                        let mut released_suzerains = Vec::new();
+                        for rel in &releases {
+                            let del_res = sqlx::query(
+                                "DELETE FROM protectorates WHERE season_id=? AND suzerain_faction_id=? AND protectorate_faction_id=?",
+                            )
+                            .bind(season)
+                            .bind(rel.suzerain_faction_id)
+                            .bind(rel.protectorate_faction_id)
+                            .execute(&mut **tx)
+                            .await?;
+                            if del_res.rows_affected() == 0 {
+                                continue;
+                            }
+                            prot_changed = true;
+                            released_suzerains.push(rel.suzerain_faction_id);
+                            let suz_name = fname_of(rel.suzerain_faction_id);
+                            let end_payload = serde_json::json!({
+                                "suzerain_faction_id": rel.suzerain_faction_id,
+                                "protectorate_faction_id": rel.protectorate_faction_id,
+                                "suzerain_name": suz_name,
+                                "protectorate_name": rel.protectorate_name,
+                                "reason": "ceasefire_release",
+                            });
+                            super::timelapse_diplomacy::record_timelapse_event_in_tx(
+                                &mut **tx,
+                                season,
+                                ev_tick,
+                                "protectorate_ended",
+                                Some(rel.suzerain_faction_id),
+                                Some(rel.protectorate_faction_id),
+                                &end_payload,
+                                &now,
+                            )
+                            .await?;
+                            let rel_log = format!(
+                                "停戦条件により宗主国「{suz_name}」と保護国「{}」の保護関係が解除された",
+                                rel.protectorate_name
+                            );
+                            super::insert_player_log(
+                                &mut **tx,
+                                super::PlayerLogInput::new(
+                                    season,
+                                    0,
+                                    "システム",
+                                    rel.suzerain_faction_id,
+                                    "diplomacy",
+                                    &rel_log,
+                                )
+                                .with_target(rel.protectorate_faction_id),
+                            )
+                            .await?;
+                            let prot_users: Vec<i64> = sqlx::query_scalar(
+                                "SELECT user_id FROM faction_members WHERE faction_id=?",
+                            )
+                            .bind(rel.protectorate_faction_id)
+                            .fetch_all(&mut **tx)
+                            .await?;
+                            if !prot_users.is_empty() {
+                                notices.push(Notice {
+                                    users: prot_users,
+                                    title: "保護国関係の解除",
+                                    body: rel_log,
+                                    pair: None,
+                                    expired_offer: None,
+                                    protectorate_changed: true,
+                                });
+                            }
+                            applied_parts.push(format!("{}の保護解除", rel.protectorate_name));
+                        }
+
+                        if let Some((suz, prot)) = formed_protectorate {
+                            let ins_res = sqlx::query(
+                                "INSERT OR IGNORE INTO protectorates(season_id, suzerain_faction_id, protectorate_faction_id, created_at)
+                                 VALUES(?, ?, ?, ?)",
+                            )
+                            .bind(season)
+                            .bind(suz)
+                            .bind(prot)
+                            .bind(&now)
+                            .execute(&mut **tx)
+                            .await?;
+                            if ins_res.rows_affected() > 0 {
+                                prot_changed = true;
+                                sqlx::query(
+                                    "DELETE FROM protectorate_proposals
+                                     WHERE season_id = ?1
+                                       AND (suzerain_faction_id = ?2 OR protectorate_faction_id = ?2
+                                            OR protectorate_faction_id = ?3)",
+                                )
+                                .bind(season)
+                                .bind(prot)
+                                .bind(suz)
+                                .execute(&mut **tx)
+                                .await?;
+                                sqlx::query(
+                                    "DELETE FROM alliance_invites WHERE season_id = ? AND faction_id = ?",
+                                )
+                                .bind(season)
+                                .bind(prot)
+                                .execute(&mut **tx)
+                                .await?;
+                                sqlx::query(
+                                    "DELETE FROM alliance_requests WHERE season_id = ? AND faction_id = ?",
+                                )
+                                .bind(season)
+                                .bind(prot)
+                                .execute(&mut **tx)
+                                .await?;
+                                let suz_name = fname_of(suz);
+                                let prot_name = fname_of(prot);
+                                let form_payload = serde_json::json!({
+                                    "suzerain_faction_id": suz,
+                                    "protectorate_faction_id": prot,
+                                    "suzerain_name": suz_name,
+                                    "protectorate_name": prot_name,
+                                    "reason": "ceasefire",
+                                });
+                                super::timelapse_diplomacy::record_timelapse_event_in_tx(
+                                    &mut **tx,
+                                    season,
+                                    ev_tick,
+                                    "protectorate_formed",
+                                    Some(suz),
+                                    Some(prot),
+                                    &form_payload,
+                                    &now,
+                                )
+                                .await?;
+                                let form_log = format!(
+                                    "停戦条件により「{prot_name}」が宗主国「{suz_name}」の保護国となった"
+                                );
+                                super::insert_player_log(
+                                    &mut **tx,
+                                    super::PlayerLogInput::new(
+                                        season,
+                                        0,
+                                        "システム",
+                                        suz,
+                                        "diplomacy",
+                                        &form_log,
+                                    )
+                                    .with_target(prot),
+                                )
+                                .await?;
+                                applied_parts.push(format!("{suz_name}が{prot_name}を保護国化"));
+                            }
+                        }
+
+                        // 同一条約内の保護国化を妨げないよう、解除側のクールダウンは保護国化後に付与する
+                        if rules.protectorate_rejoin_cooldown_ticks > 0 {
+                            for suz in released_suzerains {
+                                sqlx::query(
+                                    "INSERT OR REPLACE INTO protectorate_cooldowns(season_id, faction_id, remaining_ticks)
+                                     VALUES(?, ?, ?)",
+                                )
+                                .bind(season)
+                                .bind(suz)
+                                .bind(rules.protectorate_rejoin_cooldown_ticks)
+                                .execute(&mut **tx)
+                                .await?;
+                            }
+                        }
+
+                        let body = if applied_parts.is_empty() {
+                            format!("「{left}」と「{right}」の条件付き停戦発効")
+                        } else {
+                            format!(
+                                "「{left}」と「{right}」の条件付き停戦発効（{}）",
+                                applied_parts.join("・")
+                            )
+                        };
+                        super::insert_player_log(
+                            &mut **tx,
+                            super::PlayerLogInput::new(season, 0, "システム", a, "diplomacy", &body)
+                                .with_target(b),
+                        )
+                        .await?;
+                        notices.push(Notice {
+                            users,
+                            title: "条件付き停戦発効",
+                            body,
+                            pair: Some((fa, fb)),
+                            expired_offer: None,
+                            protectorate_changed: prot_changed,
+                        });
+                        continue;
+                    }
+                }
+            }
+        }
         let title = if active {
             let duration = i64::from(rules.ceasefire_duration_ticks);
             let now = super::now_rfc3339();
@@ -260,6 +726,7 @@ pub async fn advance_at_tick(
             body,
             pair: (active && war == 0).then_some((a.min(b), a.max(b))),
             expired_offer: (!active && war == 0).then_some((a, b)),
+            protectorate_changed: false,
         });
     }
     Ok(notices)

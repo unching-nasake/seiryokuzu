@@ -39,7 +39,7 @@ async fn stale_campaign_and_ceasefire_actor_is_rejected_before_mutation() {
             Path(1), Json(WarAction::Join { expected_immediate: None, expected_waiting: None })).await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let response = propose_ceasefire(ConnectInfo(addr), State(state.clone()), h,
-            Json(CeasefireProposePayload { target_faction_id: 2 })).await;
+            Json(CeasefireProposePayload { target_faction_id: 2, terms: Vec::new(), counter_proposal_id: None })).await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
     }
 }
@@ -50,7 +50,7 @@ async fn ceasefire_expiry_cooldown_and_late_acceptance() {
     sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'2026')")
         .execute(&state.pool).await.unwrap();
     let propose = || propose_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"),
-        Json(CeasefireProposePayload { target_faction_id: 2 }));
+        Json(CeasefireProposePayload { target_faction_id: 2, terms: Vec::new(), counter_proposal_id: None }));
     let accept = |id| respond_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers("tok_y"),
         Path(id), Json(CeasefireRespondPayload { accept: true }));
     assert_eq!(propose().await.status(), StatusCode::OK);
@@ -350,6 +350,8 @@ async fn respond_ceasefire_records_diplomacy_log_and_get_diplomacy_returns_500_o
             auth_headers("tok_cf1"),
             Json(CeasefireProposePayload {
                 target_faction_id: fid2,
+                terms: Vec::new(),
+                counter_proposal_id: None,
             }),
         )
         .await
@@ -465,6 +467,8 @@ async fn ceasefire_events_notify_parties_with_names() {
             auth_headers("tok_cf_a"),
             Json(CeasefireProposePayload {
                 target_faction_id: fid_b,
+                terms: Vec::new(),
+                counter_proposal_id: None,
             }),
         )
         .await
@@ -533,6 +537,8 @@ async fn ceasefire_events_notify_parties_with_names() {
             auth_headers("tok_cf_a"),
             Json(CeasefireProposePayload {
                 target_faction_id: fid_b,
+                terms: Vec::new(),
+                counter_proposal_id: None,
             }),
         )
         .await
@@ -799,6 +805,8 @@ async fn preparation_phase_blocks_all_faction_and_diplomacy_mutations() {
             auth_headers("tok_prep_l1"),
             Json(CeasefireProposePayload {
                 target_faction_id: fid_b,
+                terms: Vec::new(),
+                counter_proposal_id: None,
             }),
         )
         .await
@@ -1141,7 +1149,7 @@ async fn ceasefire_duration_rules_validation_and_truce_creation() {
         ConnectInfo(addr),
         State(state.clone()),
         auth_headers("tok_truce_1"),
-        Json(CeasefireProposePayload { target_faction_id: f2 }),
+        Json(CeasefireProposePayload { target_faction_id: f2, terms: Vec::new(), counter_proposal_id: None }),
     )
     .await;
     assert_eq!(prop_resp.status(), StatusCode::OK);
@@ -1227,7 +1235,7 @@ async fn ceasefire_duration_rules_validation_and_truce_creation() {
             ConnectInfo(addr),
             State(state.clone()),
             auth_headers("tok_truce_1"),
-            Json(CeasefireProposePayload { target_faction_id: f2 }),
+            Json(CeasefireProposePayload { target_faction_id: f2, terms: Vec::new(), counter_proposal_id: None }),
         )
         .await
         .status(),
@@ -1589,7 +1597,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
             ConnectInfo(next_addr()),
             State(state.clone()),
             auth_headers("tok_st_a"),
-            Json(CeasefireProposePayload { target_faction_id: fid_b }),
+            Json(CeasefireProposePayload { target_faction_id: fid_b, terms: Vec::new(), counter_proposal_id: None }),
         )
         .await
         .status(),
@@ -1642,7 +1650,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
             ConnectInfo(next_addr()),
             State(state.clone()),
             auth_headers("tok_st_a"),
-            Json(CeasefireProposePayload { target_faction_id: fid_c }),
+            Json(CeasefireProposePayload { target_faction_id: fid_c, terms: Vec::new(), counter_proposal_id: None }),
         )
         .await
         .status(),
@@ -1780,7 +1788,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
             ConnectInfo(next_addr()),
             State(state.clone()),
             auth_headers("tok_st_a"),
-            Json(CeasefireProposePayload { target_faction_id: fid_d }),
+            Json(CeasefireProposePayload { target_faction_id: fid_d, terms: Vec::new(), counter_proposal_id: None }),
         )
         .await
         .status(),
@@ -2600,6 +2608,8 @@ async fn get_diplomacy_caches_public_data_and_invalidates_on_ceasefire_mutation(
         auth_headers("tok_dip_a"),
         Json(crate::api::diplomacy::CeasefireProposePayload {
             target_faction_id: 2,
+            terms: Vec::new(),
+            counter_proposal_id: None,
         }),
     )
     .await;
@@ -2668,7 +2678,7 @@ async fn respond_ceasefire_accept_marks_reverse_mutual_proposal_notification_rea
         ConnectInfo("127.0.0.1:1001".parse().unwrap()),
         State(state.clone()),
         auth_headers("tok_cf1"),
-        Json(crate::api::diplomacy::CeasefireProposePayload { target_faction_id: 2 }),
+        Json(crate::api::diplomacy::CeasefireProposePayload { target_faction_id: 2, terms: Vec::new(), counter_proposal_id: None }),
     )
     .await;
     assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -2681,7 +2691,7 @@ async fn respond_ceasefire_accept_marks_reverse_mutual_proposal_notification_rea
         ConnectInfo("127.0.0.1:1001".parse().unwrap()),
         State(state.clone()),
         auth_headers("tok_cf1"),
-        Json(crate::api::diplomacy::CeasefireProposePayload { target_faction_id: 2 }),
+        Json(crate::api::diplomacy::CeasefireProposePayload { target_faction_id: 2, terms: Vec::new(), counter_proposal_id: None }),
     )
     .await;
     assert_eq!(p1.status(), StatusCode::OK);
@@ -2689,7 +2699,7 @@ async fn respond_ceasefire_accept_marks_reverse_mutual_proposal_notification_rea
         ConnectInfo("127.0.0.1:1002".parse().unwrap()),
         State(state.clone()),
         auth_headers("tok_cf2"),
-        Json(crate::api::diplomacy::CeasefireProposePayload { target_faction_id: 1 }),
+        Json(crate::api::diplomacy::CeasefireProposePayload { target_faction_id: 1, terms: Vec::new(), counter_proposal_id: None }),
     )
     .await;
     assert_eq!(p2.status(), StatusCode::OK);
@@ -2793,7 +2803,7 @@ async fn cancel_ceasefire_works_enforces_permissions_marks_notification_read_and
         ConnectInfo(addr),
         State(state.clone()),
         auth_headers("tok_l1"),
-        Json(crate::api::diplomacy::CeasefireProposePayload { target_faction_id: 2 }),
+        Json(crate::api::diplomacy::CeasefireProposePayload { target_faction_id: 2, terms: Vec::new(), counter_proposal_id: None }),
     )
     .await;
     assert_eq!(p_resp.status(), StatusCode::OK);
@@ -2883,7 +2893,7 @@ async fn cancel_ceasefire_works_enforces_permissions_marks_notification_read_and
         ConnectInfo(addr),
         State(state.clone()),
         auth_headers("tok_l1"),
-        Json(crate::api::diplomacy::CeasefireProposePayload { target_faction_id: 2 }),
+        Json(crate::api::diplomacy::CeasefireProposePayload { target_faction_id: 2, terms: Vec::new(), counter_proposal_id: None }),
     )
     .await;
     assert_eq!(r_repropose.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -2895,7 +2905,7 @@ async fn cancel_ceasefire_works_enforces_permissions_marks_notification_read_and
         ConnectInfo(addr),
         State(state.clone()),
         auth_headers("tok_l1"),
-        Json(crate::api::diplomacy::CeasefireProposePayload { target_faction_id: 2 }),
+        Json(crate::api::diplomacy::CeasefireProposePayload { target_faction_id: 2, terms: Vec::new(), counter_proposal_id: None }),
     )
     .await;
     assert_eq!(r_repropose_after.status(), StatusCode::OK);
@@ -3286,7 +3296,7 @@ async fn freeze_during_write_lock_wait_rejects_dissolve_secession_settings_and_d
                 ConnectInfo(addr_la),
                 State(st),
                 auth_headers("tok_frz_la"),
-                Json(CeasefireProposePayload { target_faction_id: fid_b }),
+                Json(CeasefireProposePayload { target_faction_id: fid_b, terms: Vec::new(), counter_proposal_id: None }),
             ).await
         });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -4234,7 +4244,7 @@ async fn respond_ceasefire_persists_notifications_atomically_and_rolls_back_on_e
             ConnectInfo(addr),
             State(state.clone()),
             auth_headers("tok_x"),
-            Json(CeasefireProposePayload { target_faction_id: 2 }),
+            Json(CeasefireProposePayload { target_faction_id: 2, terms: Vec::new(), counter_proposal_id: None }),
         )
         .await
         .status(),
@@ -5297,4 +5307,381 @@ async fn ended_protectorate_creates_no_new_war_or_wait_when_attacker_ally_joins(
             .await
             .unwrap());
     }
+}
+
+#[tokio::test]
+async fn ceasefire_terms_validation_privacy_and_counter_proposal_flow() {
+    use crate::db::ceasefire_terms::CeasefireTermInput;
+
+    // 無条件停戦 JSON の後方互換デシリアライズ
+    let legacy: CeasefireProposePayload =
+        serde_json::from_str(r#"{"target_faction_id":2}"#).unwrap();
+    assert_eq!(legacy.target_faction_id, 2);
+    assert!(legacy.terms.is_empty());
+    assert!(legacy.counter_proposal_id.is_none());
+
+    let mut board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let set_cell = |b: &mut Board, x: usize, y: usize, fid: u16, color: u8, core: bool| {
+        let idx = b.idx(x, y);
+        b.cells[idx].faction_id = fid;
+        b.cells[idx].color_id = color;
+        b.cells[idx].layers = 1;
+        b.cells[idx].set_core(core);
+    };
+    // A(1): (10..=12, 10), 中核 (10,10)
+    set_cell(&mut board, 10, 10, 1, 1, true);
+    set_cell(&mut board, 11, 10, 1, 1, false);
+    set_cell(&mut board, 12, 10, 1, 1, false);
+    // B(2): (13..=15, 10), 中核 (15,10)（Aと(12,10)-(13,10)で隣接）
+    set_cell(&mut board, 13, 10, 2, 2, false);
+    set_cell(&mut board, 14, 10, 2, 2, false);
+    set_cell(&mut board, 15, 10, 2, 2, true);
+    // C(3): 第三勢力（遠方）
+    set_cell(&mut board, 30, 30, 3, 3, true);
+    // D(4): B の保護国
+    set_cell(&mut board, 25, 25, 4, 4, true);
+
+    let state = Arc::new(AppState::new(
+        test_config(),
+        init_memory_db().await.unwrap(),
+        board,
+        MapGenParams::default_with_seed(1),
+        1,
+    ));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+    for (uid, tok, fname, color, terr, core) in [
+        (1i64, "tok_a", "FacA", 1i64, 3i64, 1i64),
+        (2, "tok_b", "FacB", 2, 3, 1),
+        (3, "tok_c", "FacC", 3, 1, 1),
+        (4, "tok_d", "FacD", 4, 1, 1),
+    ] {
+        insert_test_user(&state.pool, fname, tok).await;
+        sqlx::query("UPDATE users SET faction_id = ? WHERE id = ?")
+            .bind(uid)
+            .bind(uid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, is_extinct, created_at)
+             VALUES (?, 1, ?, ?, ?, ?, ?, 0, '2026')",
+        )
+        .bind(uid)
+        .bind(fname)
+        .bind(color)
+        .bind(uid)
+        .bind(terr)
+        .bind(core)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (?, ?, '2026')")
+            .bind(uid)
+            .bind(uid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO diplomacy_wars(season_id, faction_a, faction_b, started_at) VALUES (1, 1, 2, '2026')")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO protectorates(season_id, suzerain_faction_id, protectorate_faction_id, created_at)
+         VALUES (1, 2, 4, '2026')",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    // 1. 検証エラー（非隣接・全領土・全中核・スパン上限超過・存在しない保護国解除・解除なしの多段保護）
+    let bad_non_adj = propose_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_a"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 2,
+            terms: vec![CeasefireTermInput::Cession {
+                from_faction_id: 1,
+                to_faction_id: 2,
+                spans: vec![[10, 11, 11]],
+            }],
+            counter_proposal_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(bad_non_adj.status(), StatusCode::BAD_REQUEST);
+
+    let bad_all_terr = propose_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_a"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 2,
+            terms: vec![CeasefireTermInput::Cession {
+                from_faction_id: 1,
+                to_faction_id: 2,
+                spans: vec![[10, 10, 12]],
+            }],
+            counter_proposal_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(bad_all_terr.status(), StatusCode::BAD_REQUEST);
+
+    let bad_all_core = propose_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_a"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 2,
+            terms: vec![CeasefireTermInput::Cession {
+                from_faction_id: 2,
+                to_faction_id: 1,
+                spans: vec![[10, 13, 13], [10, 15, 15]],
+            }],
+            counter_proposal_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(bad_all_core.status(), StatusCode::BAD_REQUEST);
+
+    let too_many_spans: Vec<[u16; 3]> = (0..4001)
+        .map(|i| [(i / 50) as u16, ((i % 50) * 2) as u16, ((i % 50) * 2) as u16])
+        .collect();
+    let bad_spans = propose_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_a"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 2,
+            terms: vec![CeasefireTermInput::Cession {
+                from_faction_id: 1,
+                to_faction_id: 2,
+                spans: too_many_spans,
+            }],
+            counter_proposal_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(bad_spans.status(), StatusCode::BAD_REQUEST);
+
+    let bad_missing_rel = propose_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_a"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 2,
+            terms: vec![CeasefireTermInput::ReleaseProtectorate {
+                suzerain_faction_id: 2,
+                protectorate_faction_id: 3,
+            }],
+            counter_proposal_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(bad_missing_rel.status(), StatusCode::CONFLICT);
+
+    // 解除なしでは B が D の宗主国なので保護国化不可（多段保護禁止）
+    let bad_multi_prot = propose_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_a"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 2,
+            terms: vec![CeasefireTermInput::Protectorate {
+                suzerain_faction_id: 1,
+                protectorate_faction_id: 2,
+            }],
+            counter_proposal_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(bad_multi_prot.status(), StatusCode::CONFLICT);
+
+    // 2. 同一条約内で「Dの保護解除＋AがBを保護国化」＋両方向割譲（領土交換）が成功する
+    let ok_prop = propose_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_a"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 2,
+            terms: vec![
+                CeasefireTermInput::Cession {
+                    from_faction_id: 1,
+                    to_faction_id: 2,
+                    spans: vec![[10, 12, 12]],
+                },
+                CeasefireTermInput::Cession {
+                    from_faction_id: 2,
+                    to_faction_id: 1,
+                    spans: vec![[10, 13, 13]],
+                },
+                CeasefireTermInput::ReleaseProtectorate {
+                    suzerain_faction_id: 2,
+                    protectorate_faction_id: 4,
+                },
+                CeasefireTermInput::Protectorate {
+                    suzerain_faction_id: 1,
+                    protectorate_faction_id: 2,
+                },
+            ],
+            counter_proposal_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(ok_prop.status(), StatusCode::OK);
+    let prop_body = axum::body::to_bytes(ok_prop.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let prop_json: serde_json::Value = serde_json::from_slice(&prop_body).unwrap();
+    let prop_id = prop_json["id"].as_i64().unwrap();
+
+    // 3. 秘匿性: 当事者(A, B)のみ詳細閲覧可、第三者(C)は 403 かつ GET /api/diplomacy でも terms が見えない
+    let detail_b = get_ceasefire_proposal(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_b"),
+        Path(prop_id),
+    )
+    .await;
+    assert_eq!(detail_b.status(), StatusCode::OK);
+    let detail_b_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(detail_b.into_body(), 1024 * 64)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(detail_b_json["can_accept"], true);
+    assert_eq!(detail_b_json["terms"].as_array().unwrap().len(), 4);
+
+    let detail_c = get_ceasefire_proposal(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_c"),
+        Path(prop_id),
+    )
+    .await;
+    assert_eq!(detail_c.status(), StatusCode::FORBIDDEN);
+
+    let dip_c = get_diplomacy(ConnectInfo(addr), State(state.clone()), auth_headers("tok_c")).await;
+    let dip_c_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(dip_c.into_body(), 1024 * 128)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(dip_c_json["ceasefire_proposals"][0].get("terms").is_none());
+    assert!(dip_c_json["ceasefire_schedules"].as_array().unwrap().is_empty());
+
+    let dip_a = get_diplomacy(ConnectInfo(addr), State(state.clone()), auth_headers("tok_a")).await;
+    let dip_a_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(dip_a.into_body(), 1024 * 128)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        dip_a_json["ceasefire_proposals"][0]["terms"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+
+    // 4. 逆提案: B が A の提案 ID を指定して逆提案すると、元提案が削除されクールダウンなしで新案が登録される
+    let counter_resp = propose_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_b"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 1,
+            terms: vec![CeasefireTermInput::Cession {
+                from_faction_id: 1,
+                to_faction_id: 2,
+                spans: vec![[10, 12, 12]],
+            }],
+            counter_proposal_id: Some(prop_id),
+        }),
+    )
+    .await;
+    assert_eq!(counter_resp.status(), StatusCode::OK);
+    let counter_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(counter_resp.into_body(), 1024 * 64)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let counter_id = counter_json["id"].as_i64().unwrap();
+    assert_ne!(counter_id, prop_id);
+
+    let old_exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ceasefire_proposals WHERE id = ?")
+        .bind(prop_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(old_exists, 0);
+
+    // A がさらに逆提案して承認できる（却下クールダウン未発生）
+    let counter_back = propose_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_a"),
+        Json(CeasefireProposePayload {
+            target_faction_id: 2,
+            terms: vec![CeasefireTermInput::ReleaseProtectorate {
+                suzerain_faction_id: 2,
+                protectorate_faction_id: 4,
+            }],
+            counter_proposal_id: Some(counter_id),
+        }),
+    )
+    .await;
+    assert_eq!(counter_back.status(), StatusCode::OK);
+    let counter_back_id = serde_json::from_slice::<serde_json::Value>(
+        &axum::body::to_bytes(counter_back.into_body(), 1024 * 64)
+            .await
+            .unwrap(),
+    )
+    .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+
+    let acc = respond_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_b"),
+        Path(counter_back_id),
+        Json(CeasefireRespondPayload { accept: true }),
+    )
+    .await;
+    assert_eq!(acc.status(), StatusCode::OK);
+
+    // 発効待ち詳細 API も当事者(A, B)のみ閲覧でき、第三者(C)は 403
+    let sched_a = get_scheduled_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_a"),
+        Path(2),
+    )
+    .await;
+    assert_eq!(sched_a.status(), StatusCode::OK);
+    let sched_a_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(sched_a.into_body(), 1024 * 64)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(sched_a_json["is_scheduled"], true);
+    assert_eq!(sched_a_json["terms"].as_array().unwrap().len(), 1);
+
+    let sched_c = get_scheduled_ceasefire(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_c"),
+        Path(2),
+    )
+    .await;
+    assert_eq!(sched_c.status(), StatusCode::NOT_FOUND);
 }

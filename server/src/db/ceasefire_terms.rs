@@ -1,0 +1,795 @@
+//! 個別停戦の条件提示（領土割譲・保護国化・保護国解除）のデータモデルと検証ロジック。
+
+use crate::board::{normalize_and_validate_spans, Board, CessionEvaluation, MAX_CESSION_SPANS};
+use serde::{Deserialize, Serialize};
+use sqlx::SqliteConnection;
+use std::collections::{HashMap, HashSet};
+
+/// 1停戦案に含められる保護国解除条件の上限件数
+pub const MAX_CEASEFIRE_RELEASE_TERMS: usize = 20;
+
+/// 停戦提案・逆提案リクエストの条件入力
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CeasefireTermInput {
+    Cession {
+        from_faction_id: i64,
+        to_faction_id: i64,
+        spans: Vec<[u16; 3]>,
+    },
+    Protectorate {
+        suzerain_faction_id: i64,
+        protectorate_faction_id: i64,
+    },
+    ReleaseProtectorate {
+        suzerain_faction_id: i64,
+        protectorate_faction_id: i64,
+    },
+}
+
+/// DB (`terms_json`) に永続化する停戦条件
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CeasefireTerm {
+    Cession {
+        from_faction_id: i64,
+        to_faction_id: i64,
+        spans: Vec<[u16; 3]>,
+        cell_count: u32,
+        core_count: u32,
+        bbox: Option<[u16; 4]>,
+    },
+    Protectorate {
+        suzerain_faction_id: i64,
+        protectorate_faction_id: i64,
+    },
+    ReleaseProtectorate {
+        suzerain_faction_id: i64,
+        protectorate_faction_id: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protectorate_name: Option<String>,
+    },
+}
+
+/// `GET /api/diplomacy` 用の軽量サマリ（`spans` を除外）
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CeasefireTermSummary {
+    Cession {
+        from_faction_id: i64,
+        to_faction_id: i64,
+        cell_count: u32,
+        core_count: u32,
+        bbox: Option<[u16; 4]>,
+    },
+    Protectorate {
+        suzerain_faction_id: i64,
+        protectorate_faction_id: i64,
+    },
+    ReleaseProtectorate {
+        suzerain_faction_id: i64,
+        protectorate_faction_id: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        protectorate_name: Option<String>,
+    },
+}
+
+/// 詳細 API・マッププレビュー用のライブ評価結果付き条件
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CeasefireTermDetail {
+    Cession {
+        from_faction_id: i64,
+        to_faction_id: i64,
+        proposed_cell_count: u32,
+        proposed_core_count: u32,
+        spans: Vec<[u16; 3]>,
+        active_spans: Vec<[u16; 3]>,
+        lost_spans: Vec<[u16; 3]>,
+        active_cell_count: u32,
+        active_core_count: u32,
+        lost_cell_count: u32,
+        from_total_territory: u32,
+        from_total_cores: u32,
+        would_lose_all_on_partial: bool,
+        would_lose_all_cores_on_partial: bool,
+        not_adjacent_to_target: bool,
+        bbox: Option<[u16; 4]>,
+        fulfillable: bool,
+        block_reason: Option<String>,
+    },
+    Protectorate {
+        suzerain_faction_id: i64,
+        protectorate_faction_id: i64,
+        fulfillable: bool,
+        block_reason: Option<String>,
+    },
+    ReleaseProtectorate {
+        suzerain_faction_id: i64,
+        protectorate_faction_id: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        protectorate_name: Option<String>,
+        fulfillable: bool,
+        block_reason: Option<String>,
+    },
+}
+
+/// Tick 確定時に実際に適用された領土割譲ログ用情報
+#[derive(Debug, Clone)]
+pub struct AppliedCeasefireCession {
+    pub from_faction_id: i64,
+    pub to_faction_id: i64,
+    pub ceded_spans: Vec<[u16; 3]>,
+    pub ceded_cell_count: u32,
+    pub ceded_core_count: u32,
+}
+
+/// Tick 確定時に解除する保護国関係
+#[derive(Debug, Clone)]
+pub struct AppliedCeasefireRelease {
+    pub suzerain_faction_id: i64,
+    pub protectorate_faction_id: i64,
+    pub protectorate_name: String,
+}
+
+/// Tick パイプラインが事前計算し、`ceasefires::advance_at_tick_with_plans` へ渡す実行計画
+#[derive(Debug, Clone)]
+pub enum PlannedConditionalCeasefire {
+    Execute {
+        sender: i64,
+        recipient: i64,
+        cessions: Vec<AppliedCeasefireCession>,
+        releases: Vec<AppliedCeasefireRelease>,
+        formed_protectorate: Option<(i64, i64)>,
+    },
+    Failed {
+        sender: i64,
+        recipient: i64,
+        reason: String,
+    },
+}
+
+impl PlannedConditionalCeasefire {
+    pub fn sender(&self) -> i64 {
+        match self {
+            Self::Execute { sender, .. } | Self::Failed { sender, .. } => *sender,
+        }
+    }
+
+    pub fn recipient(&self) -> i64 {
+        match self {
+            Self::Execute { recipient, .. } | Self::Failed { recipient, .. } => *recipient,
+        }
+    }
+}
+
+/// 構造検証済み条件（盤面評価前）
+#[derive(Debug, Clone)]
+pub struct ValidatedTermInputs {
+    pub cessions: Vec<(i64, i64, Vec<[u16; 3]>)>,
+    pub protectorate: Option<(i64, i64)>,
+    pub releases: Vec<(i64, i64)>,
+}
+
+/// `terms_json` を安全にデコードする（空文字や不正 JSON は空配列として扱う）
+pub fn parse_terms_json(raw: &str) -> Vec<CeasefireTerm> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "[]" {
+        return Vec::new();
+    }
+    serde_json::from_str::<Vec<CeasefireTerm>>(trimmed).unwrap_or_default()
+}
+
+/// 条件一覧を JSON 文字列へシリアライズする
+pub fn serialize_terms(terms: &[CeasefireTerm]) -> Result<String, serde_json::Error> {
+    if terms.is_empty() {
+        return Ok("[]".to_string());
+    }
+    serde_json::to_string(terms)
+}
+
+/// `CeasefireTerm` 一覧から `spans` を除いた軽量サマリ一覧を生成する
+pub fn summarize_terms(terms: &[CeasefireTerm]) -> Vec<CeasefireTermSummary> {
+    terms
+        .iter()
+        .map(|t| match t {
+            CeasefireTerm::Cession {
+                from_faction_id,
+                to_faction_id,
+                cell_count,
+                core_count,
+                bbox,
+                ..
+            } => CeasefireTermSummary::Cession {
+                from_faction_id: *from_faction_id,
+                to_faction_id: *to_faction_id,
+                cell_count: *cell_count,
+                core_count: *core_count,
+                bbox: *bbox,
+            },
+            CeasefireTerm::Protectorate {
+                suzerain_faction_id,
+                protectorate_faction_id,
+            } => CeasefireTermSummary::Protectorate {
+                suzerain_faction_id: *suzerain_faction_id,
+                protectorate_faction_id: *protectorate_faction_id,
+            },
+            CeasefireTerm::ReleaseProtectorate {
+                suzerain_faction_id,
+                protectorate_faction_id,
+                protectorate_name,
+            } => CeasefireTermSummary::ReleaseProtectorate {
+                suzerain_faction_id: *suzerain_faction_id,
+                protectorate_faction_id: *protectorate_faction_id,
+                protectorate_name: protectorate_name.clone(),
+            },
+        })
+        .collect()
+}
+
+/// 条件一覧を簡潔な日本語要約へ整形する（通知本文・WSイベント用）
+pub fn format_terms_brief(terms: &[CeasefireTerm], names: &HashMap<i64, String>) -> String {
+    let fname = |fid: i64| -> String {
+        names
+            .get(&fid)
+            .cloned()
+            .unwrap_or_else(|| format!("勢力#{fid}"))
+    };
+    let mut parts = Vec::with_capacity(terms.len());
+    for term in terms {
+        match term {
+            CeasefireTerm::Cession {
+                from_faction_id,
+                to_faction_id,
+                cell_count,
+                ..
+            } => {
+                parts.push(format!(
+                    "{}→{} {}マス割譲",
+                    fname(*from_faction_id),
+                    fname(*to_faction_id),
+                    cell_count
+                ));
+            }
+            CeasefireTerm::Protectorate {
+                suzerain_faction_id,
+                protectorate_faction_id,
+            } => {
+                parts.push(format!(
+                    "{}が{}を保護国化",
+                    fname(*suzerain_faction_id),
+                    fname(*protectorate_faction_id)
+                ));
+            }
+            CeasefireTerm::ReleaseProtectorate {
+                protectorate_faction_id,
+                protectorate_name,
+                ..
+            } => {
+                let pname = protectorate_name
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| fname(*protectorate_faction_id));
+                parts.push(format!("{}の保護解除", pname));
+            }
+        }
+    }
+    parts.join("・")
+}
+
+/// 停戦条件入力の構造・当事国・重複・スパン合計上限を検証して正規化する
+pub fn validate_terms_structure(
+    from_fid: i64,
+    to_fid: i64,
+    inputs: &[CeasefireTermInput],
+    board_width: usize,
+    board_height: usize,
+) -> Result<ValidatedTermInputs, String> {
+    let is_party_pair = |a: i64, b: i64| {
+        (a == from_fid && b == to_fid) || (a == to_fid && b == from_fid)
+    };
+    let mut cessions: Vec<(i64, i64, Vec<[u16; 3]>)> = Vec::new();
+    let mut cession_dirs: HashSet<(i64, i64)> = HashSet::new();
+    let mut protectorate: Option<(i64, i64)> = None;
+    let mut releases: Vec<(i64, i64)> = Vec::new();
+    let mut release_set: HashSet<(i64, i64)> = HashSet::new();
+    let mut total_spans: usize = 0;
+
+    for input in inputs {
+        match input {
+            CeasefireTermInput::Cession {
+                from_faction_id,
+                to_faction_id,
+                spans,
+            } => {
+                if !is_party_pair(*from_faction_id, *to_faction_id) {
+                    return Err("領土割譲条件は交戦当事国同士でのみ指定できます".into());
+                }
+                if !cession_dirs.insert((*from_faction_id, *to_faction_id)) {
+                    return Err("同一方向の領土割譲条件は1件までしか指定できません".into());
+                }
+                let normalized = normalize_and_validate_spans(spans, board_width, board_height)?;
+                if normalized.is_empty() {
+                    return Err("領土割譲条件の範囲を選択してください".into());
+                }
+                total_spans = total_spans.saturating_add(normalized.len());
+                if total_spans > MAX_CESSION_SPANS {
+                    return Err(format!(
+                        "停戦条件の割譲スパン数合計が上限（{}件）を超えています",
+                        MAX_CESSION_SPANS
+                    ));
+                }
+                cessions.push((*from_faction_id, *to_faction_id, normalized));
+            }
+            CeasefireTermInput::Protectorate {
+                suzerain_faction_id,
+                protectorate_faction_id,
+            } => {
+                if !is_party_pair(*suzerain_faction_id, *protectorate_faction_id) {
+                    return Err("保護国化条件は交戦当事国同士でのみ指定できます".into());
+                }
+                if protectorate.is_some() {
+                    return Err("保護国化条件は1停戦案につき1件まで指定できます".into());
+                }
+                protectorate = Some((*suzerain_faction_id, *protectorate_faction_id));
+            }
+            CeasefireTermInput::ReleaseProtectorate {
+                suzerain_faction_id,
+                protectorate_faction_id,
+            } => {
+                if *suzerain_faction_id != from_fid && *suzerain_faction_id != to_fid {
+                    return Err("保護国解除条件の宗主国は交戦当事国のいずれかを指定してください".into());
+                }
+                if *protectorate_faction_id <= 0 || *protectorate_faction_id == *suzerain_faction_id {
+                    return Err("保護国解除条件の対象勢力が不正です".into());
+                }
+                if !release_set.insert((*suzerain_faction_id, *protectorate_faction_id)) {
+                    return Err("同一の保護国解除条件が重複しています".into());
+                }
+                if releases.len() >= MAX_CEASEFIRE_RELEASE_TERMS {
+                    return Err(format!(
+                        "保護国解除条件は1停戦案につき最大{}件まで指定できます",
+                        MAX_CEASEFIRE_RELEASE_TERMS
+                    ));
+                }
+                releases.push((*suzerain_faction_id, *protectorate_faction_id));
+            }
+        }
+    }
+
+    Ok(ValidatedTermInputs {
+        cessions,
+        protectorate,
+        releases,
+    })
+}
+
+/// 盤面上の割譲条件評価結果
+pub struct CessionTermEval {
+    pub eval: CessionEvaluation,
+    pub would_lose_all_on_partial: bool,
+    pub would_lose_all_cores_on_partial: bool,
+    pub not_adjacent_to_target: bool,
+    pub already_owned_by_target: bool,
+    pub block_reason: Option<String>,
+}
+
+/// 指定スパン内の全陸地マスがすでに受取勢力所有になっているか判定する
+fn is_all_land_in_spans_owned_by(board: &Board, spans: &[[u16; 3]], target_fid: u16) -> bool {
+    let w = board.width;
+    let h = board.height;
+    let mut saw_land = false;
+    for &[y, raw_x1, raw_x2] in spans {
+        let uy = y as usize;
+        if uy >= h {
+            continue;
+        }
+        let (x1, x2) = if raw_x1 <= raw_x2 {
+            (raw_x1 as usize, raw_x2 as usize)
+        } else {
+            (raw_x2 as usize, raw_x1 as usize)
+        };
+        if x2 >= w {
+            continue;
+        }
+        let row = uy * w;
+        for x in x1..=x2 {
+            let c = board.cells[row + x];
+            if !c.is_land() {
+                continue;
+            }
+            saw_land = true;
+            if c.faction_id != target_fid {
+                return false;
+            }
+        }
+    }
+    saw_land
+}
+
+/// 盤面に対して停戦条件の1方向の割譲（部分割譲限定）を評価する
+pub fn evaluate_cession_term_on_board(
+    board: &Board,
+    from_u16: u16,
+    to_u16: u16,
+    spans: &[[u16; 3]],
+    collect_lost: bool,
+    allow_already_owned_noop: bool,
+) -> CessionTermEval {
+    let eval = if collect_lost {
+        board.evaluate_cession_proposal(from_u16, "partial", spans)
+    } else {
+        board.evaluate_cession_proposal_active_only(from_u16, "partial", spans)
+    };
+    let already_owned_by_target =
+        eval.active_cell_count == 0 && is_all_land_in_spans_owned_by(board, spans, to_u16);
+    if allow_already_owned_noop && already_owned_by_target {
+        return CessionTermEval {
+            eval,
+            would_lose_all_on_partial: false,
+            would_lose_all_cores_on_partial: false,
+            not_adjacent_to_target: false,
+            already_owned_by_target: true,
+            block_reason: None,
+        };
+    }
+    let would_lose_all_on_partial =
+        eval.active_cell_count > 0 && eval.active_cell_count >= eval.from_total_territory;
+    let would_lose_all_cores_on_partial =
+        eval.active_cell_count > 0 && eval.active_core_count >= eval.from_total_cores;
+    let not_adjacent_to_target =
+        eval.active_cell_count > 0 && !board.is_spans_adjacent_to_faction(&eval.active_spans, to_u16);
+    let block_reason = if eval.from_total_territory == 0 || eval.active_cell_count == 0 {
+        Some("割譲対象の領土が残っていません".into())
+    } else if would_lose_all_on_partial {
+        Some("停戦条件の割譲では全領土を失うため指定できません（最低1マス残してください）".into())
+    } else if would_lose_all_cores_on_partial {
+        Some("停戦条件の割譲では中核マスをすべて失うため指定できません（最低1マスの中核を残してください）".into())
+    } else if not_adjacent_to_target {
+        Some("割譲対象の領土が受取勢力と隣接または同一海域の沿岸で接続されていません".into())
+    } else {
+        None
+    };
+    CessionTermEval {
+        eval,
+        would_lose_all_on_partial,
+        would_lose_all_cores_on_partial,
+        not_adjacent_to_target,
+        already_owned_by_target,
+        block_reason,
+    }
+}
+
+/// 保護国解除条件の DB 検証（現存する関係であることを確認し保護国名を返す）
+pub async fn validate_release_terms_in_db(
+    conn: &mut SqliteConnection,
+    season_id: i64,
+    releases: &[(i64, i64)],
+) -> Result<Vec<(i64, i64, String)>, Result<String, sqlx::Error>> {
+    let mut out = Vec::with_capacity(releases.len());
+    for &(suz, prot) in releases {
+        let row: Option<(i64, String)> = sqlx::query_as(
+            "SELECT p.id, f.name
+             FROM protectorates p
+             JOIN factions f ON f.id = p.protectorate_faction_id AND f.season_id = p.season_id
+             WHERE p.season_id = ?1 AND p.suzerain_faction_id = ?2 AND p.protectorate_faction_id = ?3",
+        )
+        .bind(season_id)
+        .bind(suz)
+        .bind(prot)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(Err)?;
+        let Some((_rel_id, name)) = row else {
+            return Err(Ok("解除対象の保護国関係が存在しません".into()));
+        };
+        out.push((suz, prot, name));
+    }
+    Ok(out)
+}
+
+/// 保護国化条件の DB 検証（同一条約内の保護国解除を先に適用した前提・当事戦争除外・発効時クールダウン判定）
+pub async fn validate_protectorate_term_in_db(
+    conn: &mut SqliteConnection,
+    season_id: i64,
+    suzerain: i64,
+    protectorate: i64,
+    released_pairs: &HashSet<(i64, i64)>,
+    max_subjects: u16,
+    ticks_until_effective: i64,
+) -> Result<(), Result<String, sqlx::Error>> {
+    if suzerain <= 0 || protectorate <= 0 || suzerain == protectorate {
+        return Err(Ok("保護国化の対象勢力が不正です".into()));
+    }
+    let both_exist: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM factions WHERE season_id = ?1 AND id = ?2 AND is_extinct = 0)
+            AND EXISTS(SELECT 1 FROM factions WHERE season_id = ?1 AND id = ?3 AND is_extinct = 0)",
+    )
+    .bind(season_id)
+    .bind(suzerain)
+    .bind(protectorate)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(Err)?;
+    if !both_exist {
+        return Err(Ok("保護国化の対象勢力が見つかりません".into()));
+    }
+
+    let prot_in_alliance: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM alliance_members WHERE season_id = ?1 AND faction_id = ?2)",
+    )
+    .bind(season_id)
+    .bind(protectorate)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(Err)?;
+    if prot_in_alliance {
+        return Err(Ok("同盟に加盟している勢力は保護国にできません".into()));
+    }
+
+    // 既存保護国関係をすべて読み、同一条約内の解除分を除外して多段保護・上限を検査する
+    let rels: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT suzerain_faction_id, protectorate_faction_id
+         FROM protectorates WHERE season_id = ?1",
+    )
+    .bind(season_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(Err)?;
+
+    let mut suz_subject_count = 0i64;
+    for (rel_suz, rel_prot) in rels {
+        if released_pairs.contains(&(rel_suz, rel_prot)) {
+            continue;
+        }
+        if rel_prot == protectorate {
+            return Err(Ok("対象勢力は既に他国の保護国です".into()));
+        }
+        if rel_suz == protectorate {
+            return Err(Ok(
+                "他国の宗主国となっている勢力は保護国にできません（先に保護国解除条件を追加してください）"
+                    .into(),
+            ));
+        }
+        if rel_prot == suzerain {
+            return Err(Ok("保護国となっている勢力は他国の宗主国になれません".into()));
+        }
+        if rel_suz == suzerain {
+            suz_subject_count += 1;
+        }
+    }
+
+    if max_subjects > 0 && suz_subject_count >= i64::from(max_subjects) {
+        return Err(Ok(format!(
+            "宗主国の保護国保有上限（{}勢力）に達しています（先に保護国解除条件を追加してください）",
+            max_subjects
+        )));
+    }
+
+    // クールダウンは発効Tick時点で満了していれば許容する
+    let wait_limit = ticks_until_effective.max(0);
+    for (check_fid, label) in [(suzerain, "宗主国"), (protectorate, "保護国")] {
+        let cd: Option<i64> = sqlx::query_scalar(
+            "SELECT remaining_ticks FROM protectorate_cooldowns
+             WHERE season_id = ?1 AND faction_id = ?2 AND remaining_ticks > 0",
+        )
+        .bind(season_id)
+        .bind(check_fid)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(Err)?;
+        if let Some(ticks) = cd {
+            if ticks > wait_limit {
+                return Err(Ok(format!(
+                    "{label}は停戦発効時点で保護国再締結待機中です（残り {ticks} Tick / 発効まで {wait_limit} Tick）"
+                )));
+            }
+        }
+    }
+
+    // 当事国同士の戦争は発効時に終了するため除外し、宗主国の同盟国との交戦のみ拒否する
+    let ally_war: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM diplomacy_wars w
+            JOIN alliance_members m1 ON m1.season_id = w.season_id AND m1.faction_id = ?2
+            JOIN alliance_members m2 ON m2.alliance_id = m1.alliance_id AND m2.faction_id != ?2
+            WHERE w.season_id = ?1
+              AND w.faction_a = min(m2.faction_id, ?3)
+              AND w.faction_b = max(m2.faction_id, ?3)
+        )",
+    )
+    .bind(season_id)
+    .bind(suzerain)
+    .bind(protectorate)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(Err)?;
+    if ally_war {
+        return Err(Ok(
+            "宗主国の同盟国と交戦中の勢力は保護国にできません".into(),
+        ));
+    }
+
+    Ok(())
+}
+
+/// 保護国解除・保護国化条件の DB 状態をまとめて検証し、保護国名を埋めた `CeasefireTerm` を構築する
+pub async fn validate_protectorate_terms_for_schedule(
+    conn: &mut SqliteConnection,
+    season_id: i64,
+    terms: &[CeasefireTerm],
+    max_subjects: u16,
+    ticks_until_effective: i64,
+) -> Result<(), Result<String, sqlx::Error>> {
+    let mut released_pairs: HashSet<(i64, i64)> = HashSet::new();
+    let mut release_list: Vec<(i64, i64)> = Vec::new();
+    let mut prot_pair: Option<(i64, i64)> = None;
+    for t in terms {
+        match t {
+            CeasefireTerm::ReleaseProtectorate {
+                suzerain_faction_id,
+                protectorate_faction_id,
+                ..
+            } => {
+                released_pairs.insert((*suzerain_faction_id, *protectorate_faction_id));
+                release_list.push((*suzerain_faction_id, *protectorate_faction_id));
+            }
+            CeasefireTerm::Protectorate {
+                suzerain_faction_id,
+                protectorate_faction_id,
+            } => {
+                prot_pair = Some((*suzerain_faction_id, *protectorate_faction_id));
+            }
+            CeasefireTerm::Cession { .. } => {}
+        }
+    }
+    if !release_list.is_empty() {
+        validate_release_terms_in_db(conn, season_id, &release_list).await?;
+    }
+    if let Some((suz, prot)) = prot_pair {
+        validate_protectorate_term_in_db(
+            conn,
+            season_id,
+            suz,
+            prot,
+            &released_pairs,
+            max_subjects,
+            ticks_until_effective,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Tick 事前シミュレーション用のメモリ上外交状態（DB 書き込みロック外で高速評価する）
+pub struct ProtectorateSimState {
+    pub alive_factions: HashSet<i64>,
+    pub alliance_of: HashMap<i64, i64>,
+    pub protectorates: HashSet<(i64, i64)>,
+    pub protectorate_names: HashMap<(i64, i64), String>,
+    pub active_wars: HashSet<(i64, i64)>,
+    pub cooldowns: HashMap<i64, i64>,
+}
+
+impl ProtectorateSimState {
+    /// 現在の作業外交状態に対して 1 条約分の保護国解除・保護国化条件を検証する
+    pub fn check_protectorate_terms(
+        &self,
+        releases: &[(i64, i64, Option<String>)],
+        formed: Option<(i64, i64)>,
+        max_subjects: u16,
+    ) -> Result<Vec<AppliedCeasefireRelease>, String> {
+        let mut applied_releases = Vec::new();
+        let mut released_set = HashSet::new();
+        for (suz, prot, saved_name) in releases {
+            if self.protectorates.contains(&(*suz, *prot)) {
+                released_set.insert((*suz, *prot));
+                let name = self
+                    .protectorate_names
+                    .get(&(*suz, *prot))
+                    .cloned()
+                    .or_else(|| saved_name.clone())
+                    .unwrap_or_else(|| format!("勢力#{prot}"));
+                applied_releases.push(AppliedCeasefireRelease {
+                    suzerain_faction_id: *suz,
+                    protectorate_faction_id: *prot,
+                    protectorate_name: name,
+                });
+            }
+            // 発効時点で既に関係が存在しない場合は履行済み（no-op）扱い
+        }
+
+        if let Some((suz, prot)) = formed {
+            // 既にその宗主国の保護国であれば履行済み（no-op）扱い
+            if self.protectorates.contains(&(suz, prot)) {
+                return Ok(applied_releases);
+            }
+            if !self.alive_factions.contains(&suz) || !self.alive_factions.contains(&prot) {
+                return Err("保護国化の対象勢力がすでに存在しません".into());
+            }
+            if self.alliance_of.contains_key(&prot) {
+                return Err("保護国化の対象勢力が同盟に加盟しているため条件不成立です".into());
+            }
+            let mut subject_count = 0usize;
+            for &(rs, rp) in &self.protectorates {
+                if released_set.contains(&(rs, rp)) {
+                    continue;
+                }
+                if rp == prot {
+                    return Err("対象勢力が既に他国の保護国であるため条件不成立です".into());
+                }
+                if rs == prot {
+                    return Err("対象勢力が他国の宗主国であるため条件不成立です".into());
+                }
+                if rp == suz {
+                    return Err("宗主国予定勢力が他国の保護国であるため条件不成立です".into());
+                }
+                if rs == suz {
+                    subject_count += 1;
+                }
+            }
+            if max_subjects > 0 && subject_count >= usize::from(max_subjects) {
+                return Err(format!(
+                    "宗主国の保護国保有上限（{}勢力）を超過するため条件不成立です",
+                    max_subjects
+                ));
+            }
+            // advance_tick_cooldowns_and_logs_in_tx 後のクールダウンは 1 減算済みとして扱う
+            if self.cooldowns.get(&suz).copied().unwrap_or(0) > 0 {
+                return Err("宗主国予定勢力が保護国再締結待機中のため条件不成立です".into());
+            }
+            if self.cooldowns.get(&prot).copied().unwrap_or(0) > 0 {
+                return Err("保護国予定勢力が保護国再締結待機中のため条件不成立です".into());
+            }
+            if let Some(&suz_alliance) = self.alliance_of.get(&suz) {
+                for &(wa, wb) in &self.active_wars {
+                    let other = if wa == prot {
+                        wb
+                    } else if wb == prot {
+                        wa
+                    } else {
+                        continue;
+                    };
+                    if other != suz && self.alliance_of.get(&other) == Some(&suz_alliance) {
+                        return Err("宗主国の同盟国と交戦中のため保護国化できません".into());
+                    }
+                }
+            }
+        }
+        Ok(applied_releases)
+    }
+
+    /// 確定した 1 条約分の外交状態変化を作業状態へ反映する（同一 Tick の後続条約が参照する）
+    pub fn apply_committed_terms(
+        &mut self,
+        sender: i64,
+        recipient: i64,
+        releases: &[AppliedCeasefireRelease],
+        formed: Option<(i64, i64)>,
+        rejoin_cooldown_ticks: u16,
+    ) {
+        let pair = (sender.min(recipient), sender.max(recipient));
+        self.active_wars.remove(&pair);
+        let mut released_suzerains = Vec::new();
+        for rel in releases {
+            if self
+                .protectorates
+                .remove(&(rel.suzerain_faction_id, rel.protectorate_faction_id))
+            {
+                self.protectorate_names
+                    .remove(&(rel.suzerain_faction_id, rel.protectorate_faction_id));
+                released_suzerains.push(rel.suzerain_faction_id);
+            }
+        }
+        if let Some((suz, prot)) = formed {
+            self.protectorates.insert((suz, prot));
+        }
+        if rejoin_cooldown_ticks > 0 {
+            for suz in released_suzerains {
+                self.cooldowns
+                    .insert(suz, i64::from(rejoin_cooldown_ticks));
+            }
+        }
+    }
+}

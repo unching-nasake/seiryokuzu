@@ -71,7 +71,7 @@ async fn cleanup_finds_standalone_ceasefire_schedules_and_cooldowns() {
     for (table, insert_sql) in [
         (
             "ceasefire_schedules",
-            "INSERT INTO ceasefire_schedules VALUES (1,0,1,2,10),(2,0,1,2,10)",
+            "INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick) VALUES (1,0,1,2,10),(2,0,1,2,10)",
         ),
         (
             "ceasefire_cooldowns",

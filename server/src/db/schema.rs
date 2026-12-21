@@ -273,6 +273,12 @@ async fn validate_existing_db_structure(
             required_columns.push(("protectorate_cooldowns", column));
         }
     }
+    if version >= 25 {
+        required_columns.extend([
+            ("ceasefire_proposals", "terms_json"),
+            ("ceasefire_schedules", "terms_json"),
+        ]);
+    }
     let mut columns_by_table = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (table, column) in required_columns {
         columns_by_table.entry(table).or_default().push(column);
@@ -511,7 +517,7 @@ const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate_war_offer
          END";
 
 // 従来の未採番DBは user_version = 0。
-pub(super) const SCHEMA_VERSION: i64 = 24;
+pub(super) const SCHEMA_VERSION: i64 = 25;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -1114,6 +1120,23 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
              END",
         ] {
             sqlx::query(sql).execute(&mut *conn).await?;
+        }
+    }
+    if version < 25 {
+        for table in ["ceasefire_proposals", "ceasefire_schedules"] {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name = 'terms_json')",
+            )
+            .bind(table)
+            .fetch_one(&mut *conn)
+            .await?;
+            if !exists {
+                sqlx::query(&format!(
+                    "ALTER TABLE {table} ADD COLUMN terms_json TEXT NOT NULL DEFAULT '[]'"
+                ))
+                .execute(&mut *conn)
+                .await?;
+            }
         }
     }
     if version < SCHEMA_VERSION {
