@@ -22,6 +22,7 @@ LEGACY_DEFAULT_PROBS: dict[str, float] = {
     "cession_request_prob": 0.0,
     "unaffiliated_prob": 0.0,
     "transfer_prob": 0.0,
+    "vice_leader_prob": 0.0,
 }
 
 BOT_PRESETS: dict[str, dict[str, Any]] = {
@@ -40,6 +41,7 @@ BOT_PRESETS: dict[str, dict[str, Any]] = {
         "cession_request_prob": 0.02,
         "unaffiliated_prob": 0.25,
         "transfer_prob": 0.02,
+        "vice_leader_prob": 0.10,
         "secession_prob": 0.02,
         "max_tactical_actions_per_step": 30,
     },
@@ -58,6 +60,7 @@ BOT_PRESETS: dict[str, dict[str, Any]] = {
         "cession_request_prob": 0.05,
         "unaffiliated_prob": 0.30,
         "transfer_prob": 0.04,
+        "vice_leader_prob": 0.10,
         "secession_prob": 0.02,
         "max_tactical_actions_per_step": 50,
     },
@@ -76,6 +79,7 @@ BOT_PRESETS: dict[str, dict[str, Any]] = {
         "cession_request_prob": 0.01,
         "unaffiliated_prob": 0.25,
         "transfer_prob": 0.01,
+        "vice_leader_prob": 0.10,
         "secession_prob": 0.01,
         "max_tactical_actions_per_step": 25,
     },
@@ -94,6 +98,7 @@ BOT_PRESETS: dict[str, dict[str, Any]] = {
         "cession_request_prob": 0.06,
         "unaffiliated_prob": 0.40,
         "transfer_prob": 0.06,
+        "vice_leader_prob": 0.15,
         "secession_prob": 0.08,
         "max_tactical_actions_per_step": 60,
     },

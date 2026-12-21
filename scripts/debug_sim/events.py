@@ -1263,3 +1263,84 @@ def try_random_member_transfer(
                 print(f"  [移籍デバッグ] 再加入失敗 new_fid={new_fid}: {e}")
             return None
     return None
+
+
+def try_random_vice_leader_promotion(
+    client: HttpClient,
+    admin_cookies: dict[str, str],
+    rng: random.Random,
+    *,
+    verbose: bool = False,
+) -> dict[str, Any] | None:
+    """
+    副リーダーが不足している勢力（メンバー3人以上で副0人、または6人以上で副1人以下）で、
+    リーダーが AP 最大の一般メンバーを副リーダーへ自動任命する。
+    """
+    try:
+        snapshot, _ = client.request("GET", "/api/admin/debug/accounts", cookies=admin_cookies)
+    except (ApiError, RuntimeError) as e:
+        if verbose:
+            print(f"  [副リーダー任命デバッグ] アカウント取得失敗: {e}")
+        return None
+
+    entity_gen = snapshot.get("entity_generation")
+    accounts = snapshot.get("accounts") or []
+    factions = snapshot.get("factions") or []
+    faction_names = {
+        int(f["id"]): str(f.get("name", f["id"])) for f in factions if int(f.get("id", 0)) > 0
+    }
+
+    members_by_fid: dict[int, list[dict[str, Any]]] = {}
+    for acc in accounts:
+        fid = int(acc.get("faction_id", 0))
+        if fid > 0:
+            members_by_fid.setdefault(fid, []).append(acc)
+
+    candidates: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+    for fid, members in members_by_fid.items():
+        leaders = [m for m in members if bool(m.get("is_leader", False))]
+        if not leaders:
+            continue
+        vices = [m for m in members if bool(m.get("is_vice_leader", False)) and not bool(m.get("is_leader", False))]
+        regulars = [
+            m
+            for m in members
+            if not bool(m.get("is_leader", False)) and not bool(m.get("is_vice_leader", False))
+        ]
+        if not regulars:
+            continue
+        member_count = len(members)
+        need_vice = (member_count >= 3 and len(vices) == 0) or (
+            member_count >= 6 and len(vices) <= 1
+        )
+        if not need_vice:
+            continue
+        target = max(regulars, key=lambda m: (int(m.get("ap", 0)), -int(m.get("id", 0))))
+        candidates.append((fid, leaders[0], target))
+
+    if not candidates:
+        return None
+
+    rng.shuffle(candidates)
+    for fid, leader, target in candidates[:5]:
+        cookies = impersonate_user(client, admin_cookies, entity_gen, int(leader["id"]))
+        if cookies is None:
+            continue
+        target_uid = int(target["id"])
+        try:
+            client.request(
+                "PATCH",
+                f"/api/factions/{fid}/members/{target_uid}/permissions",
+                payload={"is_vice_leader": True},
+                cookies=cookies,
+                retry_network_errors=False,
+            )
+            return {
+                "faction_name": faction_names.get(fid, str(fid)),
+                "username": str(target.get("username", target_uid)),
+            }
+        except (ApiError, RuntimeError) as e:
+            if verbose:
+                print(f"  [副リーダー任命デバッグ] fid={fid}, uid={target_uid} 失敗: {e}")
+            continue
+    return None

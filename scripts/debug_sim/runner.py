@@ -22,6 +22,7 @@ from .events import (
     try_random_member_transfer,
     try_random_secession,
     try_random_unaffiliated_action,
+    try_random_vice_leader_promotion,
 )
 from .http_client import ApiError, HttpClient, admin_login, fetch_admin_board_state
 from .presets import BOT_PRESETS, resolve_effective_probs
@@ -212,6 +213,7 @@ def advance_ticks(
     cession_request_prob: float = 0.0,
     unaffiliated_prob: float = 0.0,
     transfer_prob: float = 0.0,
+    vice_leader_prob: float = 0.0,
     diplomacy_interval: int = 50,
     max_alliances: int | None = None,
     faction_max_members: int = 0,
@@ -229,6 +231,7 @@ def advance_ticks(
     cession_request_fn: Callable[..., dict[str, Any] | None] | None = None,
     unaffiliated_fn: Callable[..., dict[str, Any] | None] | None = None,
     transfer_fn: Callable[..., dict[str, Any] | None] | None = None,
+    vice_leader_fn: Callable[..., dict[str, Any] | None] | None = None,
 ) -> int:
     if target_ticks <= 0:
         print("[tick] --ticks 0 のため tick 進行をスキップします。")
@@ -243,6 +246,7 @@ def advance_ticks(
     run_cession_request = cession_request_fn or try_random_cession_request
     run_unaffiliated = unaffiliated_fn or try_random_unaffiliated_action
     run_transfer = transfer_fn or try_random_member_transfer
+    run_vice_leader = vice_leader_fn or try_random_vice_leader_promotion
 
     print(f"[tick] {target_ticks} tick 進めます (上限 max_ticks={max_ticks})...")
     started_at = time.monotonic()
@@ -271,6 +275,7 @@ def advance_ticks(
     stats.setdefault("factions_founded", 0)
     stats.setdefault("unaffiliated_joins", 0)
     stats.setdefault("member_transfers", 0)
+    stats.setdefault("vice_promotions", 0)
     stats.setdefault("tactical_actions", 0)
     op_seq = 0
     run_nonce = secrets.token_hex(6)
@@ -585,6 +590,19 @@ def advance_ticks(
                         f"  [移籍] tick={cur_tick}: {tr['username']} が "
                         f"{tr['old_faction_name']} から {tr['new_faction_name']} へ移籍しました"
                     )
+            if vice_leader_prob > 0.0 and rng.random() < vice_leader_prob:
+                vp = run_vice_leader(
+                    client,
+                    admin_cookies,
+                    rng,
+                    verbose=verbose,
+                )
+                if vp is not None:
+                    stats["vice_promotions"] += 1
+                    print(
+                        f"  [副リーダー任命] tick={cur_tick}: {vp['faction_name']} で "
+                        f"{vp['username']} が副リーダーに任命されました"
+                    )
 
         if (
             not (bot_enabled and bot_mode == "full")
@@ -658,6 +676,8 @@ def advance_ticks(
                 extras.append(f"無所属参加={stats['unaffiliated_joins']}")
             if transfer_prob > 0.0:
                 extras.append(f"移籍={stats['member_transfers']}")
+            if vice_leader_prob > 0.0:
+                extras.append(f"副任命={stats['vice_promotions']}")
             extra_str = (", " + ", ".join(extras)) if extras else ""
             print(
                 f"  tick 進捗: {advanced}/{target_ticks} "
@@ -737,6 +757,7 @@ def run_simulation(
         ("--cession-request-prob", effective_probs["cession_request_prob"]),
         ("--unaffiliated-prob", effective_probs["unaffiliated_prob"]),
         ("--transfer-prob", effective_probs["transfer_prob"]),
+        ("--vice-leader-prob", effective_probs["vice_leader_prob"]),
     ):
         if not (0.0 <= val <= 1.0):
             raise ValueError(f"{opt_name} は 0.0 から 1.0 の範囲で指定してください。")
@@ -839,6 +860,7 @@ def run_simulation(
                     cession_request_prob=effective_probs["cession_request_prob"],
                     unaffiliated_prob=effective_probs["unaffiliated_prob"],
                     transfer_prob=effective_probs["transfer_prob"],
+                    vice_leader_prob=effective_probs["vice_leader_prob"],
                     diplomacy_interval=args.diplomacy_interval,
                     max_alliances=args.max_alliances,
                     faction_max_members=0,
@@ -875,7 +897,8 @@ def run_simulation(
                     f"要求却下={event_stats.get('cession_requests_rejected', 0)} / "
                     f"建国={event_stats.get('factions_founded', 0)} / "
                     f"無所属参加={event_stats.get('unaffiliated_joins', 0)} / "
-                    f"移籍={event_stats.get('member_transfers', 0)}"
+                    f"移籍={event_stats.get('member_transfers', 0)} / "
+                    f"副任命={event_stats.get('vice_promotions', 0)}"
                 )
             else:
                 print(f"[1/6] 元 DB からマップ・ルール設定を読み取ります (RO): {source_db}")
@@ -1096,6 +1119,7 @@ def run_simulation(
                     cession_request_prob=effective_probs["cession_request_prob"],
                     unaffiliated_prob=effective_probs["unaffiliated_prob"],
                     transfer_prob=effective_probs["transfer_prob"],
+                    vice_leader_prob=effective_probs["vice_leader_prob"],
                     diplomacy_interval=args.diplomacy_interval,
                     max_alliances=args.max_alliances,
                     faction_max_members=faction_max_members,
@@ -1139,7 +1163,8 @@ def run_simulation(
                     f"要求却下={event_stats.get('cession_requests_rejected', 0)} / "
                     f"建国={event_stats.get('factions_founded', 0)} / "
                     f"無所属参加={event_stats.get('unaffiliated_joins', 0)} / "
-                    f"移籍={event_stats.get('member_transfers', 0)}"
+                    f"移籍={event_stats.get('member_transfers', 0)} / "
+                    f"副任命={event_stats.get('vice_promotions', 0)}"
                 )
 
             if args.no_serve:

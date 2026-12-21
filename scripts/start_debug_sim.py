@@ -32,6 +32,7 @@ from debug_sim.events import (
     try_random_member_transfer,
     try_random_secession,
     try_random_unaffiliated_action,
+    try_random_vice_leader_promotion,
 )
 from debug_sim.http_client import (
     ApiError,
@@ -100,6 +101,7 @@ def advance_ticks(*args: Any, **kwargs: Any) -> int:
     kwargs.setdefault("cession_request_fn", try_random_cession_request)
     kwargs.setdefault("unaffiliated_fn", try_random_unaffiliated_action)
     kwargs.setdefault("transfer_fn", try_random_member_transfer)
+    kwargs.setdefault("vice_leader_fn", try_random_vice_leader_promotion)
     return _runner.advance_ticks(*args, **kwargs)
 
 
@@ -261,6 +263,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=float,
         default=None,
         help="--diplomacy-interval ごとに 1 回、弱小・交戦勢力からの一般メンバー移籍を試行する確率 (0.0..=1.0、未指定時はプリセット値 / Bot なしは 0.0)",
+    )
+    parser.add_argument(
+        "--vice-leader-prob",
+        type=float,
+        default=None,
+        help="--diplomacy-interval ごとに 1 回、副リーダー不足勢力での自動任命を試行する確率 (0.0..=1.0、未指定時はプリセット値 / Bot なしは 0.0)",
     )
     parser.add_argument(
         "--diplomacy-interval",

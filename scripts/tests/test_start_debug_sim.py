@@ -1420,6 +1420,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "factions_founded": 0,
                 "unaffiliated_joins": 0,
                 "member_transfers": 0,
+                "vice_promotions": 0,
                 "tactical_actions": 0,
             },
         )
@@ -1581,6 +1582,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "cession_request_prob": 0.06,
                 "unaffiliated_prob": 0.40,
                 "transfer_prob": 0.06,
+                "vice_leader_prob": 0.15,
             },
         )
 
@@ -1601,6 +1603,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "--cession-request-prob", "0.0",
                 "--unaffiliated-prob", "0.5",
                 "--transfer-prob", "0.0",
+                "--vice-leader-prob", "0.2",
             ]
         )
         self.assertEqual(
@@ -1620,6 +1623,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "cession_request_prob": 0.0,
                 "unaffiliated_prob": 0.5,
                 "transfer_prob": 0.0,
+                "vice_leader_prob": 0.2,
             },
         )
 
@@ -2278,6 +2282,63 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         self.assertEqual(res_tr["new_faction_name"], "安定強国")
         seq = [path for m, path, _ in calls if m == "POST" and ("/leave" in path or "/join" in path)]
         self.assertEqual(seq, ["/api/factions/1/leave", "/api/factions/2/join"])
+
+    # (23) 副リーダー自動任命: 副0人の3人以上勢力でAP最大の一般メンバーを任命する
+    def test_23_vice_leader_promotion_assigns_highest_ap_member_when_missing(self) -> None:
+        calls: list[tuple[str, str, dict | None]] = []
+
+        class FakeClient:
+            def __init__(self, accounts: list[dict]) -> None:
+                self._accounts = accounts
+
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                calls.append((method, path, payload))
+                if path == "/api/admin/debug/accounts":
+                    return {
+                        "entity_generation": "gen-23",
+                        "accounts": self._accounts,
+                        "factions": [{"id": 1, "name": "共和連邦"}],
+                    }, {}
+                if path == "/api/admin/debug/impersonate":
+                    return {"ok": True}, {"seiryokuzu_session": f"u{payload['user_id']}"}
+                if path.endswith("/permissions"):
+                    return {"ok": True}, {}
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        # 3人・副0人 → AP最大 (uid=3, AP=400) を副リーダーに任命
+        res = sim.try_random_vice_leader_promotion(
+            FakeClient(
+                [
+                    {"id": 1, "username": "Leader", "faction_id": 1, "is_leader": True, "is_vice_leader": False, "ap": 999},
+                    {"id": 2, "username": "LowAP", "faction_id": 1, "is_leader": False, "is_vice_leader": False, "ap": 50},
+                    {"id": 3, "username": "HighAP", "faction_id": 1, "is_leader": False, "is_vice_leader": False, "ap": 400},
+                ]
+            ),
+            {"seiryokuzu_admin_session": "adm"},
+            sim.random.Random(1),
+        )
+        self.assertIsNotNone(res)
+        assert res is not None
+        self.assertEqual(res["faction_name"], "共和連邦")
+        self.assertEqual(res["username"], "HighAP")
+        patch_calls = [(m, p, body) for m, p, body in calls if m == "PATCH"]
+        self.assertEqual(patch_calls, [("PATCH", "/api/factions/1/members/3/permissions", {"is_vice_leader": True})])
+
+        # 3人・すでに副1人 → 任命不要 (None)
+        calls.clear()
+        res_skip = sim.try_random_vice_leader_promotion(
+            FakeClient(
+                [
+                    {"id": 1, "username": "Leader", "faction_id": 1, "is_leader": True, "is_vice_leader": False, "ap": 999},
+                    {"id": 2, "username": "Vice", "faction_id": 1, "is_leader": False, "is_vice_leader": True, "ap": 50},
+                    {"id": 3, "username": "Regular", "faction_id": 1, "is_leader": False, "is_vice_leader": False, "ap": 400},
+                ]
+            ),
+            {"seiryokuzu_admin_session": "adm"},
+            sim.random.Random(1),
+        )
+        self.assertIsNone(res_skip)
+        self.assertFalse(any(m == "PATCH" for m, _, _ in calls))
 
 
 if __name__ == "__main__":
