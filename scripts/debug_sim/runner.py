@@ -285,7 +285,7 @@ def advance_ticks(
     vice_leader_fn: Callable[..., dict[str, Any] | None] | None = None,
 ) -> int:
     if target_ticks <= 0:
-        print("[tick] --ticks 0 のため tick 進行をスキップします。")
+        print("[tick] 手動 tick 送りは無効（--ticks 0）のためスキップし、ゲームルールでの進行に委ねます。")
         return cur_tick
 
     run_secession = secession_fn or try_random_secession

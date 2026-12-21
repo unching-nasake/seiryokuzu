@@ -306,8 +306,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--ticks",
         type=int,
-        default=1000,
-        help="進める tick 数（既定: 1000、max_ticks 上限でクランプ）",
+        default=0,
+        help="手動で進める tick 数（既定: 0 で無効・ゲームルールの進行に委ねる、max_ticks 上限でクランプ）",
     )
     parser.add_argument("--seed", type=int, default=None, help="ランダム構成用のシード値（任意）")
     parser.add_argument("--no-auto-paint", action="store_true", help="生成ユーザーの自動塗りを無効化する")

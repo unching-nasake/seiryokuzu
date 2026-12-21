@@ -1054,11 +1054,13 @@ class StartDebugSimRegressionTests(unittest.TestCase):
         default_args = sim.parse_args([])
         self.assertEqual(default_args.users, 50)
         self.assertEqual(default_args.min_factions, 25)
+        self.assertEqual(default_args.ticks, 0)
         self.assertIsNone(default_args.max_factions)
         self.assertIsNone(default_args.max_alliances)
 
         args = sim.parse_args(
             [
+                "--ticks", "10",
                 "--min-factions", "3",
                 "--max-factions", "8",
                 "--min-alliances", "1",
@@ -1074,6 +1076,7 @@ class StartDebugSimRegressionTests(unittest.TestCase):
                 "--verbose",
             ]
         )
+        self.assertEqual(args.ticks, 10)
         self.assertEqual(args.min_factions, 3)
         self.assertEqual(args.max_factions, 8)
         self.assertEqual(args.min_alliances, 1)
