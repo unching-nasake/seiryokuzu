@@ -178,7 +178,7 @@ pub async fn advance_at_tick_with_plans(
                     .await?
                     .unwrap_or_else(|| (a.to_string(), b.to_string()));
                     let body = format!(
-                        "「{left}」と「{right}」の条件付き停戦は発効条件を読み取れなかったため不成立となり、交戦を継続します（理由: {reason}）"
+                        "「{left}」↔「{right}」条件付き停戦不成立・交戦継続（読取失敗: {reason}）"
                     );
                     super::insert_player_log(
                         &mut **tx,
@@ -369,7 +369,7 @@ pub async fn advance_at_tick_with_plans(
                 match resolved_plan {
                     super::ceasefire_terms::PlannedConditionalCeasefire::Failed { reason, .. } => {
                         let body = format!(
-                            "「{left}」と「{right}」の条件付き停戦は発効条件を満たせなかったため不成立となり、交戦を継続します（理由: {reason}）"
+                            "「{left}」↔「{right}」条件付き停戦不成立・交戦継続（{reason}）"
                         );
                         super::insert_player_log(
                             &mut **tx,
@@ -480,7 +480,7 @@ pub async fn advance_at_tick_with_plans(
                             .await?;
                             let hl = super::serialize_highlight_spans(&ces.ceded_spans);
                             let log_text = format!(
-                                "停戦条件により「{}」から「{}」へ領土 {} マスが割譲された",
+                                "停戦条件：領土割譲 「{}」→「{}」 {}マス",
                                 fname_of(ces.from_faction_id),
                                 fname_of(ces.to_faction_id),
                                 ces.ceded_cell_count
@@ -543,7 +543,7 @@ pub async fn advance_at_tick_with_plans(
                             )
                             .await?;
                             let rel_log = format!(
-                                "停戦条件により宗主国「{suz_name}」と保護国「{}」の保護関係が解除された",
+                                "停戦条件：保護解除 宗主「{suz_name}」／「{}」",
                                 rel.protectorate_name
                             );
                             super::insert_player_log(
@@ -652,7 +652,7 @@ pub async fn advance_at_tick_with_plans(
                                 )
                                 .await?;
                                 let form_log = format!(
-                                    "停戦条件により「{prot_name}」が宗主国「{suz_name}」の保護国となった"
+                                    "停戦条件：保護国化 「{prot_name}」→宗主「{suz_name}」"
                                 );
                                 super::insert_player_log(
                                     &mut **tx,
@@ -725,7 +725,7 @@ pub async fn advance_at_tick_with_plans(
                                 )));
                             }
                             let pt_log = format!(
-                                "停戦条件により「{}」から「{}」へ勢力ポイント {}{point_unit} が支払われた",
+                                "停戦条件：支払 「{}」→「{}」 {}{point_unit}",
                                 fname_of(pt.from_faction_id),
                                 fname_of(pt.to_faction_id),
                                 pt.amount
@@ -752,10 +752,10 @@ pub async fn advance_at_tick_with_plans(
                         }
 
                         let body = if applied_parts.is_empty() {
-                            format!("「{left}」と「{right}」の条件付き停戦発効")
+                            format!("「{left}」↔「{right}」条件付き停戦発効")
                         } else {
                             format!(
-                                "「{left}」と「{right}」の条件付き停戦発効（{}）",
+                                "「{left}」↔「{right}」条件付き停戦発効（{}）",
                                 applied_parts.join("・")
                             )
                         };
@@ -862,7 +862,7 @@ pub async fn advance_at_tick_with_plans(
             }
         };
         let body = if war > 0 {
-            format!("戦争 #{war} ・{title}")
+            format!("戦争#{war}・{title}")
         } else {
             let (left, right): (String, String) = sqlx::query_as(
                 "SELECT a.name,b.name FROM factions a,factions b WHERE a.id=? AND b.id=?",
@@ -872,7 +872,7 @@ pub async fn advance_at_tick_with_plans(
             .fetch_optional(&mut **tx)
             .await?
             .unwrap_or_else(|| (a.to_string(), b.to_string()));
-            format!("「{left}」と「{right}」の{title}")
+            format!("「{left}」↔「{right}」{title}")
         };
         super::insert_player_log(
             &mut **tx,

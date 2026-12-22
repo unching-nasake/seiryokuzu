@@ -1280,7 +1280,7 @@ async fn auto_paint_records_faction_only_log_for_zero_ap_recolor_and_mixed_actio
     .await
     .unwrap();
     assert_eq!(logs1.len(), 1);
-    assert!(logs1[0].0.contains("色を変更した"), "ログ内容: {}", logs1[0].0);
+    assert!(logs1[0].0.contains("色変更"), "ログ内容: {}", logs1[0].0);
     assert_eq!(logs1[0].1, LOG_VISIBILITY_FACTION);
 
     // 2) painted > 0 かつ recolored > 0 の場合に通常公開ログと自勢力限定色変更ログの両方が記録されること
@@ -1307,7 +1307,7 @@ async fn auto_paint_records_faction_only_log_for_zero_ap_recolor_and_mixed_actio
     .unwrap();
     assert_eq!(logs2.len(), 3);
     assert_eq!(logs2[1].1, crate::db::LOG_VISIBILITY_PUBLIC);
-    assert!(logs2[2].0.contains("色を変更した"));
+    assert!(logs2[2].0.contains("色変更"));
     assert_eq!(logs2[2].1, LOG_VISIBILITY_FACTION);
 }
 

@@ -192,7 +192,7 @@ pub(super) async fn execute_develop_action(
         );
     }
     let summary = format!(
-        "({}, {}) の開発度を {} → {} へ上げた ({} AP)",
+        "({},{}) 開発 Lv{}→{} (-{} AP)",
         msg.x, msg.y, cur_dev, next_dev, cost_ap
     );
     if let Err(e) = insert_player_log(

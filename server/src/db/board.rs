@@ -1076,7 +1076,7 @@ pub async fn finalize_season_rollover_in_tx(
             0,
             "system",
             &format!(
-                "シーズン #{} が開始された（{}フェーズ）",
+                "シーズン#{} 開始（{}）",
                 cycle_id, start_phase_label
             ),
         ),

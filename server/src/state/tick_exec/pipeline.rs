@@ -265,11 +265,13 @@ impl AppState {
         )
         .await?;
 
+        let point_unit = self.current_point_unit();
         Self::record_protectorate_transfers_in_tx(
             &mut tx,
             season_id,
             protectorate_transfer_logs,
             faction_names,
+            &point_unit,
         )
         .await?;
 
@@ -297,6 +299,7 @@ impl AppState {
             extinction_loot_logs,
             faction_names,
             extinct_fid_set,
+            &point_unit,
         )
         .await?;
 
@@ -332,7 +335,7 @@ impl AppState {
                     "システム",
                     0,
                     "system",
-                    "最大 Tick に到達し、凍結（結果発表）フェーズへ移行した",
+                    "最大T到達により凍結フェーズへ移行",
                 ),
             )
             .await
@@ -346,7 +349,7 @@ impl AppState {
                     "システム",
                     0,
                     "system",
-                    "開催期間が終了し、凍結（結果発表）フェーズへ移行した",
+                    "開催期間終了により凍結フェーズへ移行",
                 ),
             )
             .await
@@ -548,7 +551,7 @@ impl AppState {
                         "システム",
                         *fa,
                         "war",
-                        "停戦期間満了により防衛戦争に自動参戦",
+                        "停戦満了：防衛戦争に自動参戦",
                     )
                     .with_target(*fb),
                 )

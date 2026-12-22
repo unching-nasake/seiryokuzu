@@ -775,7 +775,7 @@ pub async fn admin_debug_seed_factions(
     if let Err(e) = insert_player_log(
         &mut *tx,
         PlayerLogInput::new(season_id, 0, "管理者", 0, "system", &format!(
-            "デバッグ勢力を {} 件一括生成した（初期中核配置 {} 件）",
+            "デバッグ勢力生成 {}件（中核配置{}件）",
             created_factions.len(),
             placed_plans.len()
         )),
@@ -1231,14 +1231,14 @@ pub async fn admin_debug_grant_ap(
         let applied_delta = previous_ap.map(|ap| next_ap.saturating_sub(ap));
         let log_summary = match applied_delta {
             Some(0) => format!(
-                "管理者の AP 操作による増減なし（指定: {:+} / 現在: {} AP）",
+                "AP操作：変化なし（指定{:+} / 現在{} AP）",
                 payload.amount, next_ap
             ),
             Some(delta) => format!(
-                "管理者により AP が {:+} 変更された（指定: {:+} / 現在: {} AP）",
+                "AP調整 {:+}（指定{:+} / 現在{} AP）",
                 delta, payload.amount, next_ap
             ),
-            None => format!("管理者により AP が {} AP に設定された", next_ap),
+            None => format!("AP設定 → {} AP", next_ap),
         };
         if let Err(e) = insert_player_log(
             &mut *tx,
@@ -1318,7 +1318,7 @@ pub async fn admin_debug_grant_ap(
         };
         if let Err(e) = insert_player_log(
             &mut *tx,
-            PlayerLogInput::new(season_id, 0, "管理者", 0, "ap", &format!("全プレイヤーの AP を {:+} 調整した（各残高の上下限を適用）", delta))
+            PlayerLogInput::new(season_id, 0, "管理者", 0, "ap", &format!("全体AP調整 {:+}（上下限適用）", delta))
                 .with_visibility(LOG_VISIBILITY_ADMIN_ONLY),
         )
         .await
@@ -1391,7 +1391,7 @@ pub async fn admin_debug_grant_ap(
         };
         if let Err(e) = insert_player_log(
             &mut *tx,
-            PlayerLogInput::new(season_id, 0, "管理者", 0, "ap", &format!("全プレイヤーの AP を {} AP に設定した", target))
+            PlayerLogInput::new(season_id, 0, "管理者", 0, "ap", &format!("全体AP設定 → {} AP", target))
                 .with_visibility(LOG_VISIBILITY_ADMIN_ONLY),
         )
         .await

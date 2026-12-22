@@ -114,7 +114,7 @@ async fn change(
         .bind(uid).bind(a).bind(b).bind(joining||accepting).bind(war).fetch_all(&mut *tx).await.map_err(db)?;
     let mut reject_cd_key = None;
     let msg = if joining {
-        "侵略側に参戦しました"
+        "侵略参戦"
     } else {
         let other = if fid == a {
             b
@@ -170,7 +170,7 @@ async fn change(
                 if res.rows_affected() == 0 {
                     return Err(stale());
                 }
-                "一括停戦を提案しました"
+                "一括停戦提案"
             }
             WarAction::Cancel { offer_id } => {
                 if sqlx::query("DELETE FROM war_offers WHERE id=? AND war_id=? AND sender=?")
@@ -185,7 +185,7 @@ async fn change(
                 {
                     return Err(stale());
                 }
-                "一括停戦の提案を取り消しました"
+                "一括停戦取消"
             }
             WarAction::Respond { offer_id, accept } => {
                 let effective:i64 = sqlx::query_scalar(
@@ -195,10 +195,10 @@ async fn change(
                     sqlx::query("DELETE FROM war_offers WHERE war_id=?").bind(war).execute(&mut *tx).await.map_err(db)?;
                     sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick) VALUES(?,?,?,?,?)")
                         .bind(season).bind(war).bind(other).bind(fid).bind(effective).execute(&mut *tx).await.map_err(db)?;
-                    "一括停戦を承認しました。発効まで交戦は続きます"
+                    "一括停戦承認（発効待ち）"
                 } else {
                     reject_cd_key = Some((war, other));
-                    "一括停戦の提案を拒否しました"
+                    "一括停戦拒否"
                 }
             }
             WarAction::Join { .. } => unreachable!(),
@@ -219,7 +219,7 @@ async fn change(
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-    let body = format!("戦争 #{war} ・{name}　{msg}");
+    let body = format!("戦争#{war} 「{name}」：{msg}");
     insert_player_log(
         &mut *tx,
         PlayerLogInput::new(season, uid, &role.username, fid, "diplomacy", &body),

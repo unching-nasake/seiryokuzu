@@ -115,7 +115,7 @@ pub async fn admin_rename_faction(
                 }
                 if let Err(e) = insert_player_log(
                     &mut *tx,
-                    PlayerLogInput::new(season_id, 0, "管理者", faction_id, "faction", &format!("勢力名を「{}」から「{}」へ変更した", old_name, name)),
+                    PlayerLogInput::new(season_id, 0, "管理者", faction_id, "faction", &format!("勢力名変更「{}」→「{}」", old_name, name)),
                 )
                 .await
                 {
@@ -496,14 +496,14 @@ pub(in crate::api) async fn dissolve_and_sync(
             crate::api::factions::set_faction_create_cooldown_tx(
                 &mut tx, season_id, uid, state.current_game_rules().faction_create_cooldown_ticks,
             ).await?;
-            (uid, username, format!("勢力「{}」を解散した", name), "leader")
+            (uid, username, format!("「{}」解散", name), "leader")
         }
-        Dissolution::Admin(_) => (0, "管理者", format!("勢力「{}」を削除した", name), "admin_deleted"),
+        Dissolution::Admin(_) => (0, "管理者", format!("「{}」削除", name), "admin_deleted"),
         Dissolution::DeleteLeader(uid, username, _) => {
             if delete_user_records_in_tx(&mut tx, season_id, uid).await? == 0 {
                 return Err(api_err(StatusCode::NOT_FOUND, "ユーザーが見つかりません"));
             }
-            (0, "管理者", format!("勢力主「{}」を削除したため、勢力「{}」が解散された", username, name), "leader_deleted")
+            (0, "管理者", format!("勢力主「{}」削除により「{}」解散", username, name), "leader_deleted")
         }
     };
     let dissolve_tl_payload = serde_json::json!({
@@ -1066,9 +1066,9 @@ pub async fn admin_delete_user(
     }
 
     let delete_log_summary = if deleted_faction_id > 0 {
-        format!("ユーザー「{}」（勢力「{}」）を削除した", deleted_username, fname)
+        format!("ユーザー「{}」削除（所属:「{}」）", deleted_username, fname)
     } else {
-        format!("ユーザー「{}」を削除した", deleted_username)
+        format!("ユーザー「{}」削除", deleted_username)
     };
     if let Err(e) = insert_player_log(
         &mut *tx,
@@ -1082,7 +1082,7 @@ pub async fn admin_delete_user(
     if let Some((new_leader_uid, new_leader_username)) = &next_leader {
         if let Err(e) = insert_player_log(
             &mut *tx,
-            PlayerLogInput::new(season_id, *new_leader_uid, new_leader_username, deleted_faction_id, "faction", &format!("勢力「{}」の新リーダーに就任した", fname)),
+            PlayerLogInput::new(season_id, *new_leader_uid, new_leader_username, deleted_faction_id, "faction", &format!("「{}」新リーダー就任", fname)),
         )
         .await
         {
@@ -1505,7 +1505,7 @@ pub async fn admin_merge_user(
         }
 
         let merge_log_summary = format!(
-            "アカウント「{}」(ID:{}) のログイン情報を「{}」(ID:{}) へ引き継ぎ統合した",
+            "アカウント統合：「{}」({}) → 「{}」({})",
             source_username, source_user_id, target_username, target_user_id
         );
         if let Err(e) = insert_player_log(

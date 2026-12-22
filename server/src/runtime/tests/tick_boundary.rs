@@ -868,7 +868,7 @@ async fn admin_save_before_opening_sync_preserves_the_log_across_restart() {
         assert!(state.is_phase_already_synced(1, SeasonPhase::Active));
         assert!(!state.sync_phase_transition_if_needed(now).await);
         let logs: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM player_logs WHERE summary = '開催フェーズへ移行した'",
+            "SELECT COUNT(*) FROM player_logs WHERE summary = 'フェーズ移行 → 開催'",
         )
         .fetch_one(&state.pool)
         .await
@@ -1380,7 +1380,7 @@ async fn regenerate_map_uses_committed_phase_across_opening() {
     assert!(state.sync_phase_transition_if_needed(opening).await);
     assert!(!state.sync_phase_transition_if_needed(opening).await);
     assert_eq!(sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = ? AND summary = '開催フェーズへ移行した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = ? AND summary = 'フェーズ移行 → 開催'",
     ).bind(sid).fetch_one(&state.pool).await.unwrap(), 1);
     state.pool.close().await;
     drop(ctx);
@@ -1531,7 +1531,7 @@ async fn clock_boundary_crossing_keeps_catchup_min_and_persisted_phase_consisten
     );
     assert!(ctx_p.state.is_phase_already_synced(sid, SeasonPhase::Active));
     let active_logs: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = ? AND summary = '開催フェーズへ移行した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = ? AND summary = 'フェーズ移行 → 開催'",
     )
     .bind(sid)
     .fetch_one(&ctx_p.state.pool)
@@ -1584,7 +1584,7 @@ async fn regeneration_crossing_opening_keeps_unsaved_phase_transition_pending() 
         Some("1:active"),
     );
     let logs: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE summary = '開催フェーズへ移行した'",
+        "SELECT COUNT(*) FROM player_logs WHERE summary = 'フェーズ移行 → 開催'",
     )
     .fetch_one(&state.pool)
     .await
@@ -1713,7 +1713,7 @@ async fn fresh_boot_before_end_boundary_runs_end_tick_once_continuously_and_afte
             .await
             .unwrap();
         let freeze_logs: Vec<String> = sqlx::query_scalar(
-            "SELECT summary FROM player_logs WHERE season_id = ? AND category = 'system' AND summary LIKE '%凍結（結果発表）%' ORDER BY id ASC",
+            "SELECT summary FROM player_logs WHERE season_id = ? AND category = 'system' AND summary LIKE '%凍結フェーズへ移行%' ORDER BY id ASC",
         )
         .bind(sid)
         .fetch_all(&ctx_watch.state.pool)
@@ -3142,7 +3142,7 @@ async fn crossing_natural_end_after_candidate_selection_still_runs_end_tick_once
         };
         let freeze_log_count = || async {
             sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM player_logs WHERE season_id = ? AND category = 'system' AND summary LIKE '%凍結（結果発表）%'",
+                "SELECT COUNT(*) FROM player_logs WHERE season_id = ? AND category = 'system' AND summary LIKE '%凍結フェーズへ移行%'",
             )
             .bind(season_id)
             .fetch_one(&ctx.state.pool)

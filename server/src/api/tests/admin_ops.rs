@@ -811,10 +811,10 @@ async fn admin_grant_ap_add_preserves_over_cap_and_subtracts_negative_delta() {
     state.register_ws_user_sender(u_over, String::new(), sender.clone());
     state.register_ws_user_sender(u_norm, String::new(), sender);
     for (uid, amount, next, delta, summary) in [
-        (u_over, 10, 130, 0, "増減なし"),
-        (u_norm, -80, 0, -40, "AP が -40 変更された"),
-        (u_norm, 95, 95, 95, "AP が +95 変更された"),
-        (u_norm, 10, 100, 5, "AP が +5 変更された"),
+        (u_over, 10, 130, 0, "変化なし"),
+        (u_norm, -80, 0, -40, "AP調整 -40"),
+        (u_norm, 95, 95, 95, "AP調整 +95"),
+        (u_norm, 10, 100, 5, "AP調整 +5"),
     ] {
         let response = admin_debug_grant_ap(
             ConnectInfo(addr),
@@ -2009,8 +2009,8 @@ async fn admin_delete_user_leader_transfers_to_vice_leader_first() {
         .fetch_all(&state.pool)
         .await
         .unwrap();
-    assert!(summaries.iter().any(|s| s == "ユーザー「del_v_leader」（勢力「副主継承国」）を削除した"));
-    assert!(summaries.iter().any(|s| s == "勢力「副主継承国」の新リーダーに就任した"));
+    assert!(summaries.iter().any(|s| s == "ユーザー「del_v_leader」削除（所属:「副主継承国」）"));
+    assert!(summaries.iter().any(|s| s == "「副主継承国」新リーダー就任"));
 }
 
 #[tokio::test]
@@ -2841,7 +2841,7 @@ async fn admin_merge_user_transfers_password_preserves_target_state_and_revokes_
             faction_id: None,
             visibility: Some("all".into()),
             season_id: None,
-            q: Some("引き継ぎ統合".into()),
+            q: Some("アカウント統合".into()),
             order: None,
         }),
     )
@@ -2874,7 +2874,7 @@ async fn admin_merge_user_transfers_password_preserves_target_state_and_revokes_
             faction_id: None,
             visibility: Some("faction".into()),
             season_id: None,
-            q: Some("引き継ぎ統合".into()),
+            q: Some("アカウント統合".into()),
             order: None,
         }),
     )

@@ -178,9 +178,9 @@ pub async fn update_member_permissions(
             Err(e) => return api_internal_err("役職対象者名取得失敗", e),
         };
         let log_summary = if eff_vice {
-            format!("{} を副主に任命した", target_name)
+            format!("{} 副主任命", target_name)
         } else {
-            format!("{} の副主を解任した", target_name)
+            format!("{} 副主解任", target_name)
         };
         if let Err(e) = insert_player_log(
             &mut *tx,
@@ -649,22 +649,22 @@ pub async fn update_faction_settings(
         if public_settings_changed {
             let mut public_changes = Vec::new();
             if color_changed {
-                public_changes.push("代表色を変更");
+                public_changes.push("代表色変更");
             }
             if join_policy_changed {
                 match join_policy {
                     Some(JOIN_POLICY_APPROVAL) => {
-                        public_changes.push("参加方針を「参加許可制」に変更")
+                        public_changes.push("参加方針「参加許可制」")
                     }
                     Some(JOIN_POLICY_CLOSED) => {
-                        public_changes.push("参加方針を「参加禁止」に変更")
+                        public_changes.push("参加方針「参加禁止」")
                     }
-                    _ => public_changes.push("参加方針を「自由参加」に変更"),
+                    _ => public_changes.push("参加方針「自由参加」"),
                 }
             }
             if let Err(e) = insert_player_log(
                 &mut *tx,
-                PlayerLogInput::new(season_id, uid, &actor_name, faction_id, "faction", &format!("{}した", public_changes.join("・"))),
+                PlayerLogInput::new(season_id, uid, &actor_name, faction_id, "faction", &public_changes.join("・")),
             )
             .await
             {
@@ -675,7 +675,7 @@ pub async fn update_faction_settings(
             if let Err(e) = insert_player_log(
                 &mut *tx,
                 PlayerLogInput::new(season_id, uid, &actor_name, faction_id, "faction", &format!(
-                    "自動塗り許可を{}に変更した",
+                    "自動塗り許可 {}",
                     if next_allow_auto_paint { "ON" } else { "OFF" }
                 )).with_visibility(LOG_VISIBILITY_FACTION),
             )
@@ -688,7 +688,7 @@ pub async fn update_faction_settings(
             if let Err(e) = insert_player_log(
                 &mut *tx,
                 PlayerLogInput::new(season_id, uid, &actor_name, faction_id, "faction", &format!(
-                    "メンバーの開戦許可を{}に変更した",
+                    "メンバー開戦許可 {}",
                     if next_allow_member_declare_war { "ON" } else { "OFF" }
                 )).with_visibility(LOG_VISIBILITY_FACTION),
             )
@@ -701,7 +701,7 @@ pub async fn update_faction_settings(
             if let Err(e) = insert_player_log(
                 &mut *tx,
                 PlayerLogInput::new(season_id, uid, &actor_name, faction_id, "faction", &format!(
-                    "メンバーのマス色変更許可を{}に変更した",
+                    "メンバー色変更許可 {}",
                     if next_allow_member_recolor { "ON" } else { "OFF" }
                 )).with_visibility(LOG_VISIBILITY_FACTION),
             )
@@ -1036,7 +1036,7 @@ pub async fn rename_faction(
             &actor_name,
             faction_id,
             "faction",
-            &format!("勢力名を「{}」から「{}」へ変更した", old_name, name),
+            &format!("勢力名変更「{}」→「{}」", old_name, name),
         ),
     )
     .await

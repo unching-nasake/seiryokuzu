@@ -212,7 +212,7 @@ pub async fn request_join_faction(
 
     if let Err(e) = insert_player_log(
         &mut *tx,
-        PlayerLogInput::new(season_id, uid, &username, faction_id, "faction", &format!("勢力「{}」へ参加申請を送信した", faction_name)).with_visibility(LOG_VISIBILITY_FACTION_MANAGER),
+        PlayerLogInput::new(season_id, uid, &username, faction_id, "faction", &format!("「{}」参加申請", faction_name)).with_visibility(LOG_VISIBILITY_FACTION_MANAGER),
     )
     .await
     {
@@ -345,7 +345,7 @@ pub async fn cancel_join_request(
 
     if let Err(e) = insert_player_log(
         &mut *tx,
-        PlayerLogInput::new(season_id, uid, &username, faction_id, "faction", &format!("勢力「{}」への参加申請を取り下げた", faction_name)).with_visibility(LOG_VISIBILITY_FACTION_MANAGER),
+        PlayerLogInput::new(season_id, uid, &username, faction_id, "faction", &format!("「{}」参加申請取下", faction_name)).with_visibility(LOG_VISIBILITY_FACTION_MANAGER),
     )
     .await
     {
@@ -635,7 +635,7 @@ pub async fn accept_join_request(
 
     if let Err(e) = insert_player_log(
         &mut *tx,
-        PlayerLogInput::new(season_id, target_uid, &target_username, faction_id, "faction", &format!("勢力「{}」に参加した（承認: {}）", faction_name, approver_name)).with_actor(uid),
+        PlayerLogInput::new(season_id, target_uid, &target_username, faction_id, "faction", &format!("「{}」参加（承認:{}）", faction_name, approver_name)).with_actor(uid),
     )
     .await
     {
@@ -644,7 +644,7 @@ pub async fn accept_join_request(
     if promoted_to_leader {
         if let Err(e) = insert_player_log(
             &mut *tx,
-            PlayerLogInput::new(season_id, target_uid, &target_username, faction_id, "faction", &format!("勢力「{}」の新リーダーに就任した", faction_name)),
+            PlayerLogInput::new(season_id, target_uid, &target_username, faction_id, "faction", &format!("「{}」新リーダー就任", faction_name)),
         )
         .await
         {
@@ -869,7 +869,7 @@ pub async fn reject_join_request(
     };
     if let Err(e) = insert_player_log(
         &mut *tx,
-        PlayerLogInput::new(season_id, uid, &actor_name, faction_id, "faction", &format!("{} の参加申請を拒否した", target_username)).with_visibility(LOG_VISIBILITY_FACTION_MANAGER_ONLY),
+        PlayerLogInput::new(season_id, uid, &actor_name, faction_id, "faction", &format!("{} の参加申請を却下", target_username)).with_visibility(LOG_VISIBILITY_FACTION_MANAGER_ONLY),
     )
     .await
     {

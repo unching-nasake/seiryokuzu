@@ -102,7 +102,7 @@ async fn hourly_tick_grants_ap_and_detects_extinct_faction() {
     .unwrap();
     assert_eq!(log_row.get::<i64, _>("user_id"), 0);
     assert_eq!(log_row.get::<String, _>("username"), "システム");
-    assert_eq!(log_row.get::<String, _>("summary"), "勢力「滅亡予定国」が中核マスを全て失い滅亡した");
+    assert_eq!(log_row.get::<String, _>("summary"), "「滅亡予定国」滅亡（中核喪失）");
 }
 
 #[tokio::test]
@@ -372,8 +372,8 @@ async fn tick_records_ap_system_and_endgame_boost_logs() {
         !logs.iter().any(|(_, s)| s.contains("AP 補充を実施した")),
         "AP 補充のシステムメッセージは行動ログに記録されないべきです"
     );
-    assert!(logs.iter().any(|(c, s)| c == "system" && s.contains("終盤 AP ブーストが発動した")));
-    assert!(logs.iter().any(|(c, s)| c == "system" && s.contains("Tick #8 が完了した")));
+    assert!(logs.iter().any(|(c, s)| c == "system" && s.contains("終盤APブースト発動")));
+    assert!(logs.iter().any(|(c, s)| c == "system" && s.contains("T#8 完了")));
 }
 
 #[tokio::test]
@@ -483,7 +483,7 @@ async fn regenerate_map_preserves_past_season_logs() {
             .await
             .unwrap();
     assert_eq!(s2_logs.len(), 1);
-    assert!(s2_logs[0].contains("マップを再生成した") && !s2_logs[0].contains("管理者が"));
+    assert!(s2_logs[0].contains("マップ再生成") && !s2_logs[0].contains("管理者が"));
 }
 
 #[tokio::test]
@@ -499,24 +499,24 @@ async fn sync_phase_transition_deduplicates_and_manual_tick_logs_admin_actor() {
     assert!(!state.sync_phase_transition_if_needed(now).await);
 
     let phase_logs: Vec<String> = sqlx::query_scalar(
-        "SELECT summary FROM player_logs WHERE category = 'system' AND summary LIKE '%フェーズへ移行した%'",
+        "SELECT summary FROM player_logs WHERE category = 'system' AND summary LIKE '%フェーズ移行%'",
     )
     .fetch_all(&state.pool)
     .await
     .unwrap();
-    assert_eq!(phase_logs, vec!["開催フェーズへ移行した".to_string()]);
+    assert_eq!(phase_logs, vec!["フェーズ移行 → 開催".to_string()]);
 
     *state.tick_catchup_min_minute.write() = Some(i64::MAX);
     state.execute_manual_tick().await.unwrap();
     let manual_tick_rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT username, summary FROM player_logs WHERE category = 'system' AND summary LIKE '%Tick #%'",
+        "SELECT username, summary FROM player_logs WHERE category = 'system' AND summary LIKE '%T#%'",
     )
     .fetch_all(&state.pool)
     .await
     .unwrap();
     assert_eq!(manual_tick_rows.len(), 1);
     assert_eq!(manual_tick_rows[0].0, "管理者");
-    assert_eq!(manual_tick_rows[0].1, "Tick #1 が完了した");
+    assert_eq!(manual_tick_rows[0].1, "T#1 完了");
 }
 
 #[tokio::test]
@@ -545,14 +545,14 @@ async fn boundary_tick_records_frozen_transition_log() {
     assert!(res.is_some());
 
     let frozen_logs: Vec<String> = sqlx::query_scalar(
-        "SELECT summary FROM player_logs WHERE category = 'system' AND summary LIKE '%凍結（結果発表）フェーズへ移行した%'",
+        "SELECT summary FROM player_logs WHERE category = 'system' AND summary LIKE '%凍結フェーズへ移行%'",
     )
     .fetch_all(&state.pool)
     .await
     .unwrap();
     assert_eq!(
         frozen_logs,
-        vec!["開催期間が終了し、凍結（結果発表）フェーズへ移行した".to_string()]
+        vec!["開催期間終了により凍結フェーズへ移行".to_string()]
     );
 }
 
@@ -621,7 +621,7 @@ async fn sync_phase_transition_does_not_mark_synced_when_db_fails() {
         .unwrap();
     assert_eq!(saved_phase.as_deref(), Some("1:active"));
     let log_cnt: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary = '開催フェーズへ移行した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary = 'フェーズ移行 → 開催'",
     )
     .fetch_one(&state.pool)
     .await
@@ -663,7 +663,7 @@ async fn normal_tick_in_same_iteration_as_natural_opening_still_persists_phase_t
     );
     assert!(state.is_phase_already_synced(1, SeasonPhase::Active));
     let log_cnt: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary = '開催フェーズへ移行した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary = 'フェーズ移行 → 開催'",
     )
     .fetch_one(&state.pool)
     .await
@@ -697,7 +697,7 @@ async fn endgame_boost_state_prevents_duplicate_log_across_phase_and_tick() {
     // 続くティック実行（Tick 9）でも二重に発動ログが記録されない
     state.execute_hourly_tick(true).await.unwrap();
     let boost_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤 AP ブーストが発動した%'",
+        "SELECT COUNT(*) FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤APブースト発動%'",
     )
     .fetch_one(&state.pool)
     .await
@@ -1210,7 +1210,7 @@ async fn hourly_tick_decrements_and_expires_truces_and_clears_extinct_faction_tr
     .fetch_all(&state.pool)
     .await
     .unwrap();
-    assert!(dip_logs.iter().any(|s| s == "勢力「甲国」と勢力「乙国」の停戦期間が終了した"));
+    assert!(dip_logs.iter().any(|s| s == "「甲国」↔「乙国」停戦満了"));
     assert!(!dip_logs.iter().any(|s| s.contains("滅亡予定国")));
 }
 
@@ -1523,7 +1523,7 @@ async fn execute_hourly_tick_persists_encirclement_and_captures_after_threshold(
     assert_eq!(cap_a, 1);
 
     let (log_cat, log_target_fid, log_hl): (String, i64, Option<String>) = sqlx::query_as(
-        "SELECT category, target_faction_id, highlight_cells FROM player_logs WHERE season_id = 1 AND summary LIKE '%包囲により%'",
+        "SELECT category, target_faction_id, highlight_cells FROM player_logs WHERE season_id = 1 AND summary LIKE '%包囲制圧：%'",
     )
     .fetch_one(&state.pool)
     .await
@@ -1803,12 +1803,12 @@ async fn auto_freeze_clamps_tick_completion_log_number_to_max_ticks() {
     .await
     .unwrap();
     assert!(
-        summaries.iter().any(|s| s.starts_with("Tick #5 が完了した")),
+        summaries.iter().any(|s| s.starts_with("T#5 完了")),
         "自動凍結時のTick完了ログ番号は max_ticks(5) にクランプされるべき: {:?}",
         summaries
     );
     assert!(
-        summaries.iter().any(|s| s.contains("最大 Tick に到達し")),
+        summaries.iter().any(|s| s.contains("最大T到達")),
         "自動凍結移行ログが記録されるべき: {:?}",
         summaries
     );
@@ -2364,7 +2364,7 @@ async fn issue8_encirclement_capture_log_precedes_auto_paint_reinforcement_log_o
     .unwrap();
     let enc_id = logs
         .iter()
-        .find(|(_, cat, sum)| cat == "war" && sum.contains("包囲により"))
+        .find(|(_, cat, sum)| cat == "war" && sum.contains("包囲制圧："))
         .map(|(id, _, _)| *id)
         .expect("包囲陥落ログが存在するべきです");
     let auto_id = logs
@@ -4500,7 +4500,7 @@ async fn protectorate_settlement_transfers_50pct_positive_net_profit_only_and_lo
     assert_eq!(aps, vec![(1, 20), (2, 20), (3, 10)], "AP上納なし・赤字保護国3のみ半減");
 
     let transfer_logs: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary LIKE '%純利益 50 ポイントが移転された%'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary LIKE '%保護国決算：%50%'",
     )
     .fetch_one(&state.pool)
     .await
@@ -4697,7 +4697,7 @@ async fn extinction_loot_awards_half_positive_and_zero_for_non_positive_across_e
         .unwrap();
     assert_eq!(att_pts, 50, "包囲滅亡101->+50、自動塗り滅亡-100->0、0->0 となり合計+50になるべき");
     let loot_logs: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary LIKE '%滅ぼした報酬として%'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary LIKE '%滅亡報酬：%'",
     )
     .fetch_one(&state.pool)
     .await

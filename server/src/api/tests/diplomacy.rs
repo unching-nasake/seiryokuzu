@@ -2419,7 +2419,7 @@ async fn secede_from_faction_creates_new_faction_updates_board_starts_war_and_en
             rebel,
             orig_fid,
             crate::db::LOG_VISIBILITY_PUBLIC,
-            "勢力「本国藩」から勢力「独立連邦」が独立した".into(),
+            "「本国藩」から「独立連邦」が独立".into(),
         )]
     );
 
@@ -2433,7 +2433,7 @@ async fn secede_from_faction_creates_new_faction_updates_board_starts_war_and_en
     assert_eq!(
         sec_log_summary,
         format!(
-            "勢力「本国藩」から {} マスで分離独立し、勢力「独立連邦」を設立して開戦した",
+            "「本国藩」から分離独立し「独立連邦」設立・開戦（{}マス）",
             seceded_cells
         )
     );
@@ -2935,7 +2935,7 @@ async fn cancel_ceasefire_works_enforces_permissions_marks_notification_read_and
     .fetch_one(&state.pool)
     .await
     .unwrap();
-    assert!(log_summary.contains("青国") && log_summary.contains("取り下げた"));
+    assert!(log_summary.contains("青国") && log_summary.contains("取下"));
 
     // 4. 取り下げ後に相手が応答しても 404
     let r_respond = respond_ceasefire(

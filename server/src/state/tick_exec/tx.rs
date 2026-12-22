@@ -164,8 +164,8 @@ impl AppState {
                 .cloned()
                 .unwrap_or_else(|| format!("勢力#{}", batch.capturing_faction_id));
             let summary = format!(
-                "包囲により勢力「{}」の孤立領土 {} マスを勢力「{}」が制圧した",
-                victim_name, count, capturer_name
+                "包囲制圧：「{}」が「{}」{}マス獲得",
+                capturer_name, victim_name, count
             );
             let span_coords: Vec<(u16, u16)> = batch.coords.iter().map(|&[x, y]| (x, y)).collect();
             let spans = crate::db::compress_cells_to_spans(&span_coords);
@@ -283,7 +283,7 @@ impl AppState {
                 .cloned()
                 .unwrap_or_else(|| format!("勢力#{}", batch.owner_faction_id));
             let summary = format!(
-                "補給切れにより勢力「{}」の孤立領土 {} マスが空き地に戻った",
+                "補給切れ：「{}」の孤立 {}マス消滅",
                 owner_name, count
             );
             let span_coords: Vec<(u16, u16)> = batch.coords.iter().map(|&[x, y]| (x, y)).collect();
@@ -306,6 +306,7 @@ impl AppState {
         season_id: i64,
         transfers: &[(u16, u16, i64)],
         faction_names: &HashMap<u16, String>,
+        point_unit: &str,
     ) -> Result<(), String> {
         for &(suz_fid, prot_fid, amount) in transfers {
             if amount <= 0 {
@@ -320,8 +321,8 @@ impl AppState {
                 .cloned()
                 .unwrap_or_else(|| format!("勢力#{}", prot_fid));
             let summary = format!(
-                "決算により保護国「{}」から宗主国「{}」へ純利益 {} ポイントが移転された",
-                prot_name, suz_name, amount
+                "保護国決算：「{}」→「{}」 {}{}",
+                prot_name, suz_name, amount, point_unit
             );
             insert_player_log(
                 &mut **tx,
@@ -348,6 +349,7 @@ impl AppState {
         loots: &[(u16, u16, i64)],
         faction_names: &HashMap<u16, String>,
         extinct_fid_set: &HashSet<i64>,
+        point_unit: &str,
     ) -> Result<(), String> {
         for &(victim_fid, attacker_fid, loot) in loots {
             let att_i64 = i64::from(attacker_fid);
@@ -363,8 +365,8 @@ impl AppState {
                 .cloned()
                 .unwrap_or_else(|| format!("勢力#{}", attacker_fid));
             let summary = format!(
-                "勢力「{}」を滅ぼした報酬として、勢力「{}」が {} ポイントを獲得した",
-                victim_name, attacker_name, loot
+                "滅亡報酬：「{}」が「{}」から {}{} 獲得",
+                attacker_name, victim_name, loot, point_unit
             );
             insert_player_log(
                 &mut **tx,
@@ -504,7 +506,7 @@ impl AppState {
                     "システム",
                     fa,
                     "diplomacy",
-                    &format!("勢力「{}」と勢力「{}」の停戦期間が終了した", name_a, name_b),
+                    &format!("「{}」↔「{}」停戦満了", name_a, name_b),
                 )
                 .with_target(fb),
             )
@@ -553,7 +555,7 @@ impl AppState {
                     "システム",
                     fid,
                     "faction",
-                    &format!("勢力「{}」の設立後保護期間が終了した", fname),
+                    &format!("「{}」設立保護終了", fname),
                 ),
             )
             .await
@@ -586,26 +588,26 @@ impl AppState {
 
         let mut tick_notes: Vec<String> = Vec::new();
         if promoted_cores > 0 {
-            tick_notes.push(format!("自然中核化 {} マス", promoted_cores));
+            tick_notes.push(format!("自然中核化{}マス", promoted_cores));
         }
         if expired_old_cores > 0 {
-            tick_notes.push(format!("旧中核消滅 {} マス", expired_old_cores));
+            tick_notes.push(format!("旧中核消滅{}マス", expired_old_cores));
         }
         if encircled_captures > 0 {
-            tick_notes.push(format!("包囲陥落 {} マス", encircled_captures));
+            tick_notes.push(format!("包囲陥落{}マス", encircled_captures));
         }
         if supply_cut_abandons > 0 {
-            tick_notes.push(format!("補給切れ消滅 {} マス", supply_cut_abandons));
+            tick_notes.push(format!("補給切れ消滅{}マス", supply_cut_abandons));
         }
         if settled {
-            tick_notes.push("勢力ポイント決算実施".to_string());
+            tick_notes.push("ポイント決算実施".to_string());
         }
         let tick_actor = if is_manual { "管理者" } else { "システム" };
         let tick_summary = if tick_notes.is_empty() {
-            format!("Tick #{} が完了した", next_tick_num)
+            format!("T#{} 完了", next_tick_num)
         } else {
             format!(
-                "Tick #{} が完了した（{}）",
+                "T#{} 完了（{}）",
                 next_tick_num,
                 tick_notes.join(" / ")
             )

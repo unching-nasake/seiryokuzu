@@ -221,5 +221,63 @@ describe('logFormatters', () => {
       areaLabel: 'dave の対象範囲（6マス）',
       title: 'dave の対象範囲（6マス）をマップ上でハイライト表示',
     });
+
+    // 新フォーマットの割譲・包囲制圧・混合塗りも正しく判定する
+    expect(
+      resolveLogHighlightMeta(
+        {
+          category: 'diplomacy',
+          username: 'alice',
+          summary: '「B」へ割譲提案（12マス）',
+        },
+        12
+      )
+    ).toEqual({
+      buttonLabel: '割譲範囲を表示',
+      areaLabel: '割譲範囲（12マス）',
+      title: '割譲範囲（12マス）をマップ上でハイライト表示',
+    });
+    expect(
+      resolveLogHighlightMeta(
+        {
+          category: 'diplomacy',
+          username: 'alice',
+          summary: '「B」を併合承認（12マス / 移籍2人）',
+        },
+        12
+      )
+    ).toEqual({
+      buttonLabel: '割譲範囲を表示',
+      areaLabel: '割譲範囲（12マス）',
+      title: '割譲範囲（12マス）をマップ上でハイライト表示',
+    });
+    expect(
+      resolveLogHighlightMeta(
+        {
+          category: 'war',
+          username: 'システム',
+          summary: '包囲制圧：「包囲国」が「孤立国」15マス獲得',
+        },
+        15
+      )
+    ).toEqual({
+      buttonLabel: '範囲を表示',
+      areaLabel: '包囲陥落範囲（15マス）',
+      title: '包囲陥落範囲（15マス）をマップ上でハイライト表示',
+    });
+    expect(
+      resolveLogHighlightMeta(
+        {
+          category: 'war',
+          username: 'eve',
+          summary: '10マス塗り（「敵国」1マス奪取 / -12 AP）',
+        },
+        10
+      )
+    ).toEqual({
+      buttonLabel: '範囲を表示',
+      areaLabel: 'eve が塗った範囲（10マス）',
+      title: '塗った範囲（10マス）をマップ上でハイライト表示',
+    });
   });
 });

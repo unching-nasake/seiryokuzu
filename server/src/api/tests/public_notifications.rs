@@ -248,7 +248,7 @@ fn config_diff_summary_formats_only_changed_fields_with_before_and_after() {
         format_ap_config_diff_summary(&ap_base, &ap_next).as_deref(),
         Some(
             format!(
-                "AP 設定を変更した（初期 {} AP → {} AP / 毎Tick補充 {}〜{} AP → {}〜{} AP / 終盤ブースト発動ライン 残り{}% → 無効 / 終盤ブースト倍率 ×{} → ×3.5）",
+                "AP設定変更（初期 {} AP → {} AP / 毎T補充 {}〜{} AP → {}〜{} AP / 終盤ブースト発動ライン 残り{}% → 無効 / 終盤ブースト倍率 ×{} → ×3.5）",
                 ap_base.initial_ap,
                 ap_next.initial_ap,
                 ap_base.refill_min,
@@ -275,7 +275,7 @@ fn config_diff_summary_formats_only_changed_fields_with_before_and_after() {
         format_cost_config_diff_summary(&cost_base, &cost_next).as_deref(),
         Some(
             format!(
-                "コスト設定を変更した（敵地 ×{} → ×1.5 / 中核距離閾値 {}マス → 20マス / 包囲攻撃ボーナス -{}% → 無効）",
+                "コスト設定変更（敵地 ×{} → ×1.5 / 中核距離閾値 {}マス → 20マス / 包囲攻撃ボーナス -{}% → 無効）",
                 cost_base.enemy_normal_multiplier,
                 cost_base.core_distance_threshold,
                 cost_base.encirclement_attack_discount_pct,
@@ -302,13 +302,13 @@ fn config_diff_summary_formats_only_changed_fields_with_before_and_after() {
         ..rules_base
     };
     let rules_summary = format_rules_config_diff_summary(&rules_base, &rules_next).unwrap();
-    assert!(rules_summary.starts_with("ゲームルールを変更した（"));
+    assert!(rules_summary.starts_with("ルール変更（"));
     assert!(rules_summary.contains(&format!(
         "同化範囲 {} マス → 無制限",
         rules_base.assimilation_max_distance
     )));
     assert!(rules_summary.contains(&format!(
-        "包囲陥落 {} Tick → 無効",
+        "包囲陥落 {}T → 無効",
         rules_base.encirclement_capture_ticks
     )));
     assert!(rules_summary.contains("開幕日時 1日 00:00 → 6日 20:30"));
@@ -424,7 +424,7 @@ async fn noop_admin_config_updates_do_not_broadcast_events() {
     assert_eq!(
         ev["summary"],
         format!(
-            "コスト設定を変更した（空き地 {} AP → {} AP）",
+            "コスト設定変更（空き地 {} AP → {} AP）",
             prev_claim_cost, next_cost.claim_cost
         )
     );

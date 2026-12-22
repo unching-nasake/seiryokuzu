@@ -523,7 +523,7 @@ async fn phase_change_to_active_in_endgame_records_boost_once_and_tick_does_not_
     assert!(state.endgame_boost_active.load(Ordering::Acquire));
 
     let count_after_phase: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤 AP ブーストが発動した%'",
+        "SELECT COUNT(*) FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤APブースト発動%'",
     )
     .fetch_one(&state.pool)
     .await
@@ -555,7 +555,7 @@ async fn phase_change_to_active_in_endgame_records_boost_once_and_tick_does_not_
     state.execute_hourly_tick(true).await.unwrap();
 
     let count_final: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤 AP ブーストが発動した%'",
+        "SELECT COUNT(*) FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤APブースト発動%'",
     )
     .fetch_one(&state.pool)
     .await

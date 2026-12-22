@@ -68,9 +68,9 @@ async fn initial_core_does_not_exceed_initial_core_quota() {
     .await
     .unwrap();
     assert_eq!(log_summaries.len(), 3);
-    assert_eq!(log_summaries[0], "(10, 10) の空き地を塗った (-1 AP)");
-    assert_eq!(log_summaries[1], "(11, 10) の空き地を塗った (-1 AP)");
-    assert_eq!(log_summaries[2], "(12, 10) の空き地を塗った (-1 AP)");
+    assert_eq!(log_summaries[0], "(10,10) 空き地 (-1 AP)");
+    assert_eq!(log_summaries[1], "(11,10) 空き地 (-1 AP)");
+    assert_eq!(log_summaries[2], "(12,10) 空き地 (-1 AP)");
     assert!(
         log_summaries.iter().all(|s| !s.contains("初期中核")),
         "空き地塗抹の行動ログに初期中核表記が含まれてはいけません: {:?}",
@@ -294,7 +294,7 @@ async fn capture_enemy_core_notifies_defender_with_cooldown() {
     .unwrap();
     assert!(logs
         .iter()
-        .any(|(c, s)| c == "war" && s.contains("「防衛国」中核を奪った")));
+        .any(|(c, s)| c == "war" && s.contains("「防衛国」中核奪取")));
 }
 
 #[tokio::test]
@@ -353,16 +353,16 @@ async fn war_declare_and_last_core_capture_records_logs_in_chronological_order()
     .unwrap();
     let dip_idx = logs
         .iter()
-        .position(|(_, c, s)| c == "diplomacy" && s == "勢力「対象国」へ宣戦布告した")
+        .position(|(_, c, s)| c == "diplomacy" && s == "「対象国」へ宣戦布告")
         .expect("宣戦布告ログが記録されるべきです");
     let terr_idx = logs
         .iter()
-        .position(|(_, c, s)| c == "war" && s.contains("「対象国」中核を奪った"))
+        .position(|(_, c, s)| c == "war" && s.contains("「対象国」中核奪取"))
         .expect("中核奪取ログが記録されるべきです");
     let extinct_idx = logs
         .iter()
         .position(|(_, c, s)| {
-            c == "faction" && s == "勢力「対象国」が勢力「攻撃国」によって中核マスを全て失い滅亡した"
+            c == "faction" && s == "「対象国」滅亡（中核喪失・原因:「攻撃国」）"
         })
         .expect("滅亡ログが記録されるべきです");
     assert!(
@@ -628,7 +628,7 @@ async fn capture_enemy_normal_does_not_consume_initial_core_quota_and_stays_non_
         log_summary
     );
     assert!(
-        log_summary.contains("「防衛国」領土を奪った"),
+        log_summary.contains("「防衛国」領土奪取"),
         "奪取内容の記録は維持されるべきです: {}",
         log_summary
     );
@@ -1169,7 +1169,7 @@ async fn capturing_last_core_dissolves_faction_and_clears_remaining_territory_an
     }
 
     let log_cnt: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE faction_id = 2 AND target_faction_id = 1 AND category = 'faction' AND summary = '勢力「防衛国」が勢力「攻撃国」によって中核マスを全て失い滅亡した'",
+        "SELECT COUNT(*) FROM player_logs WHERE faction_id = 2 AND target_faction_id = 1 AND category = 'faction' AND summary = '「防衛国」滅亡（中核喪失・原因:「攻撃国」）'",
     )
     .fetch_one(&state.pool)
     .await
@@ -1376,7 +1376,7 @@ async fn capturing_last_non_core_territory_dissolves_faction_with_no_territory_r
     assert_eq!(u2_fid, 0);
 
     let log_cnt: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE faction_id = 2 AND category = 'faction' AND summary = '勢力「非中核小国」が勢力「攻撃国」によって全領土を失い滅亡した'",
+        "SELECT COUNT(*) FROM player_logs WHERE faction_id = 2 AND category = 'faction' AND summary = '「非中核小国」滅亡（全領土喪失・原因:「攻撃国」）'",
     )
     .fetch_one(&state.pool)
     .await
@@ -2358,7 +2358,7 @@ async fn cell_action_rejects_attack_on_protected_faction_and_breaks_self_protect
     .unwrap();
     assert_eq!(
         prot_break_log.as_deref(),
-        Some("他勢力への開戦により勢力「保護攻撃国」の保護期間が解除された")
+        Some("「保護攻撃国」保護解除（開戦）")
     );
 }
 
@@ -2832,9 +2832,9 @@ async fn old_core_reclaim_logs_omit_core_revival_label() {
     .await
     .unwrap();
     assert_eq!(log_summaries.len(), 3);
-    assert_eq!(log_summaries[0], "(11, 10) の空き地を塗った (-1 AP)");
-    assert_eq!(log_summaries[1], "(12, 10) の「相手国」領土を奪った (-1 AP)");
-    assert_eq!(log_summaries[2], "2 マス塗った (-2 AP)");
+    assert_eq!(log_summaries[0], "(11,10) 空き地 (-1 AP)");
+    assert_eq!(log_summaries[1], "(12,10) 「相手国」領土奪取 (-1 AP)");
+    assert_eq!(log_summaries[2], "2マス塗り (-2 AP)");
     assert!(
         log_summaries.iter().all(|s| !s.contains("中核復活")),
         "行動ログ出力に「中核復活」表記が含まれてはいけません: {:?}",

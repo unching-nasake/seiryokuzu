@@ -834,7 +834,7 @@ pub async fn secede_from_faction(
     let [orig_member_uids, _, defense_ally_uids, defense_suzerain_uids, defense_suzerain_ally_uids] =
         recipients.users;
 
-    let faction_summary = format!("勢力「{}」から勢力「{}」が独立した", orig_faction_name, name);
+    let faction_summary = format!("「{}」から「{}」が独立", orig_faction_name, name);
     if let Err(e) = insert_player_log(
         &mut *tx,
         PlayerLogInput::new(season_id, uid, &username, new_fid, "faction", &faction_summary)
@@ -846,8 +846,8 @@ pub async fn secede_from_faction(
     }
 
     let log_summary = format!(
-        "勢力「{}」から {} マスで分離独立し、勢力「{}」を設立して開戦した",
-        orig_faction_name, plan.seceded_cell_count, name
+        "「{}」から分離独立し「{}」設立・開戦（{}マス）",
+        orig_faction_name, name, plan.seceded_cell_count
     );
     let hl_cells: Vec<[u16; 2]> = plan
         .seceded_coords

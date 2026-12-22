@@ -701,7 +701,7 @@ async fn kick_and_leader_transfer_and_permissions_notify_targets() {
     assert_eq!(ev_bcast["type"], "public_log_updated");
     assert!(bcast_rx.try_recv().is_err(), "余分な全体ブロードキャストがないべきです");
     let log_vis: i64 = sqlx::query_scalar(
-        "SELECT visibility FROM player_logs WHERE faction_id = ? AND category = 'faction' AND summary LIKE '% を副主に任命した' ORDER BY id DESC LIMIT 1",
+        "SELECT visibility FROM player_logs WHERE faction_id = ? AND category = 'faction' AND summary LIKE '% 副主任命' ORDER BY id DESC LIMIT 1",
     )
     .bind(fid)
     .fetch_one(&state.pool)
@@ -1334,8 +1334,8 @@ async fn scope_mine_includes_actor_for_accept_and_kick_and_search_validates_max_
         .await,
     )
     .await;
-    assert!(lead_mine.iter().any(|s| s.contains("に参加した（承認: mine_lead）")));
-    assert!(lead_mine.iter().any(|s| s.contains("から追放された（実行: mine_lead）")));
+    assert!(lead_mine.iter().any(|s| s.contains("参加（承認:mine_lead）")));
+    assert!(lead_mine.iter().any(|s| s.contains("追放（実行:mine_lead）")));
 
     // 対象者 (mine_app) の scope=mine にも両ログが含まれること
     let app_mine = parse_summaries(
@@ -1357,8 +1357,8 @@ async fn scope_mine_includes_actor_for_accept_and_kick_and_search_validates_max_
         .await,
     )
     .await;
-    assert!(app_mine.iter().any(|s| s.contains("に参加した（承認: mine_lead）")));
-    assert!(app_mine.iter().any(|s| s.contains("から追放された（実行: mine_lead）")));
+    assert!(app_mine.iter().any(|s| s.contains("参加（承認:mine_lead）")));
+    assert!(app_mine.iter().any(|s| s.contains("追放（実行:mine_lead）")));
 
     // 検索文字列 64 文字は 200 OK、65 文字は 400 Bad Request
     state.cache_admin_session(
@@ -1527,7 +1527,7 @@ async fn rules_config_ending_boost_updates_state_and_seed_factions_uses_max_ap()
     assert_eq!(ev["endgame_boost"], false);
     assert_eq!(
         ev["summary"],
-        "ゲームルールを変更した（最大 10 Tick → 100 Tick）"
+        "ルール変更（最大 10T → 100T）"
     );
 }
 
@@ -3370,7 +3370,7 @@ async fn join_policy_closed_blocks_join_and_requests_and_clears_pending() {
     assert_eq!(unread_after, 1);
 
     let log_cnt: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND faction_id = ? AND summary LIKE '%参加方針を「参加禁止」に変更%'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND faction_id = ? AND summary LIKE '%参加方針「参加禁止」%'",
     )
     .bind(fid)
     .fetch_one(&state.pool)

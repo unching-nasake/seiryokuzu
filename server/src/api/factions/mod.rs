@@ -393,7 +393,7 @@ pub(super) async fn invalidate_pending_join_requests_on_join_tx(
         if let Err(e) = insert_player_log(
             &mut **tx,
             PlayerLogInput::new(season_id, uid, username, target_fid, "faction", &format!(
-                "別勢力「{}」へ参加したため参加申請が無効になった",
+                "参加申請失効（「{}」参加）",
                 joined_faction_name
             )).with_visibility(LOG_VISIBILITY_FACTION_MANAGER),
         )

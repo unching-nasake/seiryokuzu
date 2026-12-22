@@ -1142,9 +1142,10 @@ impl AppState {
                     .execute(&mut *tx)
                     .await
                     .map_err(|e| format!("自動塗り滅亡報酬加算失敗: {}", e))?;
+                    let point_unit = self.current_point_unit();
                     let summary = format!(
-                        "勢力「{}」を滅ぼした報酬として、勢力「{}」が {} ポイントを獲得した",
-                        victim_name, att_name, loot
+                        "滅亡報酬：「{}」が「{}」から {}{} 獲得",
+                        att_name, victim_name, loot, point_unit
                     );
                     insert_player_log(
                         &mut *tx,

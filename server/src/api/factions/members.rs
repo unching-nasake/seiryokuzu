@@ -316,12 +316,12 @@ pub async fn create_faction(
 
     let create_log_desc = if protection_ticks > 0 {
         format!(
-            "({}, {}) に勢力「{}」を設立した（-{} AP / 保護期間 {} Tick）",
+            "({},{}) 「{}」設立 (-{} AP / 保護{}T)",
             x_u16, y_u16, name, claim_cost, protection_ticks
         )
     } else {
         format!(
-            "({}, {}) に勢力「{}」を設立した（-{} AP）",
+            "({},{}) 「{}」設立 (-{} AP)",
             x_u16, y_u16, name, claim_cost
         )
     };
@@ -755,7 +755,7 @@ pub async fn join_faction(
     if !suppress_join_notify {
         if let Err(e) = insert_player_log(
             &mut *tx,
-            PlayerLogInput::new(season_id, uid, &username, faction_id, "faction", &format!("勢力「{}」に参加した", faction_name)),
+            PlayerLogInput::new(season_id, uid, &username, faction_id, "faction", &format!("「{}」参加", faction_name)),
         )
         .await
         {
@@ -765,7 +765,7 @@ pub async fn join_faction(
     if promoted_to_leader {
         if let Err(e) = insert_player_log(
             &mut *tx,
-            PlayerLogInput::new(season_id, uid, &username, faction_id, "faction", &format!("勢力「{}」の新リーダーに就任した", faction_name)),
+            PlayerLogInput::new(season_id, uid, &username, faction_id, "faction", &format!("「{}」新リーダー就任", faction_name)),
         )
         .await
         {
@@ -1061,7 +1061,7 @@ pub async fn leave_faction(
     .is_some();
 
     if !suppress_leave_notify {
-        let leave_summary = format!("勢力「{}」から脱退した", faction_name);
+        let leave_summary = format!("「{}」脱退", faction_name);
         if let Err(e) = insert_player_log(
             &mut *tx,
             PlayerLogInput::new(season_id, uid, &username, faction_id, "faction", &leave_summary),
@@ -1296,7 +1296,7 @@ pub async fn transfer_faction_leader(
 
     if let Err(e) = insert_player_log(
         &mut *tx,
-        PlayerLogInput::new(season_id, uid, &actor_username, faction_id, "faction", &format!("勢力「{}」の勢力主を {} へ移譲した", faction_name, target_username)),
+        PlayerLogInput::new(season_id, uid, &actor_username, faction_id, "faction", &format!("「{}」勢力主移譲→{}", faction_name, target_username)),
     )
     .await
     {
@@ -1304,7 +1304,7 @@ pub async fn transfer_faction_leader(
     }
     if let Err(e) = insert_player_log(
         &mut *tx,
-        PlayerLogInput::new(season_id, payload.target_user_id, &target_username, faction_id, "faction", &format!("勢力「{}」の新リーダーに就任した", faction_name)),
+        PlayerLogInput::new(season_id, payload.target_user_id, &target_username, faction_id, "faction", &format!("「{}」新リーダー就任", faction_name)),
     )
     .await
     {
@@ -1732,7 +1732,7 @@ pub async fn kick_member(
     if let Err(e) = insert_player_log(
         &mut *tx,
         PlayerLogInput::new(season_id, payload.user_id, &target_username_str, faction_id, "faction", &format!(
-            "勢力「{}」から追放された（実行: {}）",
+            "「{}」追放（実行:{}）",
             faction_name, actor_username
         )).with_actor(uid),
     )

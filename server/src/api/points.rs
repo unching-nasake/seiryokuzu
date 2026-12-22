@@ -626,7 +626,7 @@ where
 
         let member_uids: Vec<i64> = members.iter().map(|&(m_uid, _)| m_uid).collect();
         let log_msg = format!(
-            "勢力ポイント {cost}{point_unit} を消費してAP均等配布を実行（抽選総AP: {} / 対象: {}人 / 1人あたり: {}AP / 実配布: {}AP）",
+            "AP均等配布 (-{cost}{point_unit} / 抽選{} / {}人 / 各{}・実計{} AP)",
             plan.drawn_total_ap, plan.member_count, plan.per_member_ap, plan.actual_total_ap
         );
         if let Err(e) = insert_player_log(
@@ -848,7 +848,7 @@ pub async fn send_faction_points(
         }
 
         let log_msg = format!(
-            "勢力「{to_name}」へ勢力ポイント {}{point_unit} を送金した",
+            "「{to_name}」へ {}{point_unit} 送金",
             payload.amount
         );
         if let Err(e) = insert_player_log(
@@ -1039,7 +1039,7 @@ pub async fn request_faction_points(
         let proposal_id = insert_res.last_insert_rowid();
 
         let log_msg = format!(
-            "勢力「{target_name}」へ勢力ポイント {}{point_unit} の支払いを要求した",
+            "「{target_name}」へ {}{point_unit} 支払要求",
             payload.amount
         );
         if let Err(e) = insert_player_log(
@@ -1280,7 +1280,7 @@ pub async fn respond_point_proposal(
             }
 
             let log_msg = format!(
-                "勢力「{to_name}」からの要求に応じ、勢力ポイント {amount}{point_unit} を支払った"
+                "「{to_name}」の要求に応じ {amount}{point_unit} 支払"
             );
             if let Err(e) = insert_player_log(
                 &mut *tx,
@@ -1372,7 +1372,7 @@ pub async fn respond_point_proposal(
             }
 
             let log_msg = format!(
-                "勢力「{to_name}」からのポイント要求（{amount}{point_unit}）を却下した"
+                "「{to_name}」の支払要求（{amount}{point_unit}）を却下"
             );
             if let Err(e) = insert_player_log(
                 &mut *tx,
@@ -1530,7 +1530,7 @@ pub async fn cancel_point_proposal(
             return api_internal_err("ポイント要求通知既読化失敗", e);
         }
 
-        let log_msg = format!("勢力「{from_name}」へのポイント要求を取り下げた");
+        let log_msg = format!("「{from_name}」への支払要求を取下");
         if let Err(e) = insert_player_log(
             &mut *tx,
             PlayerLogInput::new(season_id, uid, &role.username, op_fid, "diplomacy", &log_msg)

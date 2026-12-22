@@ -189,7 +189,7 @@ impl ApConfig {
     /// 終盤 AP ブースト発動時の行動ログ文言を生成する
     pub fn endgame_boost_log_summary(&self) -> String {
         format!(
-            "終盤 AP ブーストが発動した（補充 ×{:.1}倍）",
+            "終盤APブースト発動（補充×{:.1}）",
             self.endgame_ap_multiplier
         )
     }

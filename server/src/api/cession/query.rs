@@ -302,14 +302,14 @@ pub async fn cancel_cession(
 
         let summary = if is_request {
             if mode == "all" {
-                format!("勢力「{}」への全領土割譲（併合）要求を取り下げた", from_faction_name)
+                format!("「{}」への併合要求を取下", from_faction_name)
             } else {
-                format!("勢力「{}」への領土割譲要求を取り下げた", from_faction_name)
+                format!("「{}」への割譲要求を取下", from_faction_name)
             }
         } else if mode == "all" {
-            format!("勢力「{}」への全領土割譲（併合）提案を取り下げた", to_faction_name)
+            format!("「{}」への併合提案を取下", to_faction_name)
         } else {
-            format!("勢力「{}」への領土割譲提案を取り下げた", to_faction_name)
+            format!("「{}」への割譲提案を取下", to_faction_name)
         };
         if let Err(e) = insert_player_log(
             &mut *tx,

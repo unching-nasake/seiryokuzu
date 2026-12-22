@@ -107,11 +107,11 @@ async fn join_leave_and_kick_record_faction_player_logs() {
     assert_eq!(
         summaries,
         vec![
-            (1, "leader1".into(), "faction".into(), "(99, 1) に勢力「木漏れ日藩」を設立した（-1 AP / 保護期間 20 Tick）".into()),
-            (2, "member2".into(), "faction".into(), "勢力「木漏れ日藩」に参加した".into()),
-            (2, "member2".into(), "faction".into(), "勢力「木漏れ日藩」から脱退した".into()),
-            (3, "member3".into(), "faction".into(), "勢力「木漏れ日藩」に参加した".into()),
-            (3, "member3".into(), "faction".into(), "勢力「木漏れ日藩」から追放された（実行: leader1）".into()),
+            (1, "leader1".into(), "faction".into(), "(99,1) 「木漏れ日藩」設立 (-1 AP / 保護20T)".into()),
+            (2, "member2".into(), "faction".into(), "「木漏れ日藩」参加".into()),
+            (2, "member2".into(), "faction".into(), "「木漏れ日藩」脱退".into()),
+            (3, "member3".into(), "faction".into(), "「木漏れ日藩」参加".into()),
+            (3, "member3".into(), "faction".into(), "「木漏れ日藩」追放（実行:leader1）".into()),
         ]
     );
 }
@@ -381,7 +381,7 @@ async fn leader_transfer_records_named_log() {
         .fetch_all(&state.pool)
         .await
         .unwrap();
-    assert!(summaries.iter().any(|s| s == "勢力「東雲藩」の新リーダーに就任した"));
+    assert!(summaries.iter().any(|s| s == "「東雲藩」新リーダー就任"));
 }
 
 #[tokio::test]
@@ -458,7 +458,7 @@ async fn check_leader_promotion(keep_member: bool) {
         .fetch_all(&state.pool)
         .await
         .unwrap();
-    assert!(summaries.iter().any(|s| s == "勢力「無人予定国」の新リーダーに就任した"));
+    assert!(summaries.iter().any(|s| s == "「無人予定国」新リーダー就任"));
     if keep_member {
         assert!(std::iter::from_fn(|| other_rx.try_recv().ok()).any(|frame| {
             serde_json::from_slice::<serde_json::Value>(&frame[1..]).unwrap() == ev
@@ -655,34 +655,34 @@ async fn get_player_logs_matches_target_faction_id_and_after_id_and_admin_config
     assert_eq!(diff_summaries.len(), 3);
     let ap_log = diff_summaries
         .iter()
-        .find(|s| s.starts_with("AP 設定を変更した"))
+        .find(|s| s.starts_with("AP設定変更"))
         .expect("AP設定変更ログが存在すること");
     assert_eq!(
         ap_log,
         &format!(
-            "AP 設定を変更した（上限 {} AP → 120 AP）",
+            "AP設定変更（上限 {} AP → 120 AP）",
             crate::state::ApConfig::default().max_ap
         )
     );
     let cost_log = diff_summaries
         .iter()
-        .find(|s| s.starts_with("コスト設定を変更した"))
+        .find(|s| s.starts_with("コスト設定変更"))
         .expect("コスト設定変更ログが存在すること");
     assert_eq!(
         cost_log,
         &format!(
-            "コスト設定を変更した（空き地 {} AP → 2 AP）",
+            "コスト設定変更（空き地 {} AP → 2 AP）",
             crate::board::CostConfig::default().claim_cost
         )
     );
     let rules_log = diff_summaries
         .iter()
-        .find(|s| s.starts_with("ゲームルールを変更した"))
-        .expect("ゲームルール変更ログが存在すること");
+        .find(|s| s.starts_with("ルール変更"))
+        .expect("ルール変更ログが存在すること");
     assert_eq!(
         rules_log,
         &format!(
-            "ゲームルールを変更した（最大層数 {} 層 → 6 層）",
+            "ルール変更（最大層数 {} 層 → 6 層）",
             crate::board::GameRulesConfig::default().max_layers
         )
     );
@@ -806,7 +806,7 @@ async fn reject_log_hidden_after_manager_demotion_and_leave() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|v| v["summary"].as_str().unwrap().contains("参加申請を拒否した"))
+            .any(|v| v["summary"].as_str().unwrap().contains("参加申請を却下"))
     };
 
     // 権限保持中は操作者本人（副主）にも拒否ログが見える
@@ -951,7 +951,7 @@ async fn reject_log_hidden_after_manager_demotion_and_leave() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|v| v["summary"].as_str().unwrap().contains("参加申請を送信した")));
+        .any(|v| v["summary"].as_str().unwrap().contains("参加申請")));
     assert!(!has_reject_log(&app_json));
 }
 
@@ -1022,7 +1022,7 @@ async fn player_and_admin_logs_support_visibility_order_asc_union_validation_and
     .await;
     assert_eq!(seed_resp.status(), StatusCode::OK);
     let seed_logs: Vec<String> = sqlx::query_scalar(
-        "SELECT summary FROM player_logs WHERE category = 'system' AND summary LIKE '%デバッグ勢力を%'",
+        "SELECT summary FROM player_logs WHERE category = 'system' AND summary LIKE '%デバッグ勢力生成%'",
     )
     .fetch_all(&state.pool)
     .await
@@ -1412,7 +1412,7 @@ async fn config_changes_entering_endgame_boost_record_boost_log() {
         .unwrap();
 
     let boost_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤 AP ブーストが発動した%'",
+        "SELECT COUNT(*) FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤APブースト発動%'",
     )
     .fetch_one(&state.pool)
     .await
@@ -1908,7 +1908,7 @@ async fn faction_protection_ticks_decrement_and_expire_with_log_and_notification
     assert!(saw_direct_prot_exp, "対象勢力メンバーへ protection_expired イベントが届くべきです");
 
     let exp_log: Option<String> = sqlx::query_scalar(
-        "SELECT summary FROM player_logs WHERE faction_id = ? AND category = 'faction' AND summary LIKE '%保護期間が終了した'",
+        "SELECT summary FROM player_logs WHERE faction_id = ? AND category = 'faction' AND summary LIKE '%設立保護終了'",
     )
     .bind(fid1)
     .fetch_optional(&state.pool)
@@ -1916,7 +1916,7 @@ async fn faction_protection_ticks_decrement_and_expire_with_log_and_notification
     .unwrap();
     assert_eq!(
         exp_log.as_deref(),
-        Some("勢力「満了検証国」の設立後保護期間が終了した")
+        Some("「満了検証国」設立保護終了")
     );
 
     let notif_rows: Vec<(i64, String, String)> = sqlx::query_as(
@@ -2121,7 +2121,7 @@ async fn rapid_join_leave_suppresses_duplicate_notifications_and_logs() {
     assert_eq!(leave_notif_cnt, 1, "脱退永続通知は1回のみ保存されるべきです");
 
     let join_log_cnt: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND user_id = ? AND faction_id = ? AND summary LIKE '%に参加した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND user_id = ? AND faction_id = ? AND summary LIKE '%参加'",
     )
     .bind(member)
     .bind(fid)
@@ -2129,7 +2129,7 @@ async fn rapid_join_leave_suppresses_duplicate_notifications_and_logs() {
     .await
     .unwrap();
     let leave_log_cnt: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND user_id = ? AND faction_id = ? AND summary LIKE '%から脱退した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND user_id = ? AND faction_id = ? AND summary LIKE '%脱退'",
     )
     .bind(member)
     .bind(fid)
@@ -2275,7 +2275,7 @@ async fn rename_faction_allows_only_leader_logs_publicly_and_enforces_cooldown()
     assert_eq!(hist_name, "新名勢力");
 
     let log_row = sqlx::query(
-        "SELECT user_id, username, faction_id, category, summary, visibility FROM player_logs WHERE faction_id = ? AND summary LIKE '勢力名を%'",
+        "SELECT user_id, username, faction_id, category, summary, visibility FROM player_logs WHERE faction_id = ? AND summary LIKE '勢力名変更%'",
     )
     .bind(fid)
     .fetch_one(&state.pool)
@@ -2286,7 +2286,7 @@ async fn rename_faction_allows_only_leader_logs_publicly_and_enforces_cooldown()
     assert_eq!(log_row.get::<String, _>("category"), "faction");
     assert_eq!(
         log_row.get::<String, _>("summary"),
-        "勢力名を「旧名勢力」から「新名勢力」へ変更した"
+        "勢力名変更「旧名勢力」→「新名勢力」"
     );
     assert_eq!(log_row.get::<i64, _>("visibility"), LOG_VISIBILITY_PUBLIC);
 
@@ -2618,13 +2618,13 @@ async fn ap_category_logs_are_visible_only_in_admin_audit_logs() {
         assert!(
             a_logs
                 .iter()
-                .any(|v| v["category"] == "ap" && v["summary"].as_str().unwrap().contains("管理者により AP が +15 変更された")),
+                .any(|v| v["category"] == "ap" && v["summary"].as_str().unwrap().contains("AP調整 +15")),
             "管理者監査ログでは個別 AP 変更ログが取得できるべきです"
         );
         assert!(
             a_logs
                 .iter()
-                .any(|v| v["category"] == "ap" && v["summary"].as_str().unwrap().contains("全プレイヤーの AP を 50 AP に設定した")),
+                .any(|v| v["category"] == "ap" && v["summary"].as_str().unwrap().contains("全体AP設定 → 50 AP")),
             "管理者監査ログでは全体 AP 設定ログが取得できるべきです"
         );
     }

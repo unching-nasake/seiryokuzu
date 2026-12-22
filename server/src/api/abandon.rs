@@ -610,11 +610,11 @@ pub async fn confirm_abandon_territory(
         let highlight_json = crate::db::serialize_highlight_spans(&highlight_spans);
         let summary_text = if fresh.newly_isolated_count > 0 {
             format!(
-                "占領地 {} マスを放棄した（残る {} マスが補給切れ）",
+                "占領地 {}マス放棄（補給切れ{}マス）",
                 fresh.abandonable_count, fresh.newly_isolated_count
             )
         } else {
-            format!("占領地 {} マスを放棄した", fresh.abandonable_count)
+            format!("占領地 {}マス放棄", fresh.abandonable_count)
         };
         if let Err(e) = insert_player_log(
             &mut *tx,
