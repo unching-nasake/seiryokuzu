@@ -291,11 +291,38 @@ async fn handle_accept_cession(
         Ok(None) => return api_err(StatusCode::NOT_FOUND, "受取勢力が見つかりません"),
         Err(e) => return api_internal_err("受取勢力色取得失敗", e),
     };
-    if ctx.mode == "all" && to_is_extinct != 0 {
+    if to_is_extinct != 0 {
         return api_err(
             StatusCode::CONFLICT,
-            "受取勢力が滅亡しているため併合できません",
+            if ctx.mode == "all" {
+                "受取勢力が滅亡しているため併合できません"
+            } else {
+                "受取勢力が滅亡しているため割譲できません"
+            },
         );
+    }
+    let from_is_extinct: Option<i64> = match sqlx::query_scalar(
+        "SELECT is_extinct FROM factions WHERE id = ? AND season_id = ?",
+    )
+    .bind(ctx.from_fid)
+    .bind(ctx.season_id)
+    .fetch_optional(&state.pool)
+    .await
+    {
+        Ok(opt) => opt,
+        Err(e) => return api_internal_err("割譲元勢力滅亡状態取得失敗", e),
+    };
+    if let Some(ext) = from_is_extinct {
+        if ext != 0 {
+            return api_err(
+                StatusCode::CONFLICT,
+                if ctx.mode == "all" {
+                    "割譲元勢力が滅亡しているため併合できません"
+                } else {
+                    "割譲元勢力が滅亡しているため割譲できません"
+                },
+            );
+        }
     }
     let to_color_id = to_color_id_raw.clamp(0, crate::palette::MAX_COLOR_ID as i64) as u8;
     let is_annexation = ctx.mode == "all";

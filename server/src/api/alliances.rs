@@ -91,7 +91,7 @@ async fn check_join(
 ) -> Result<(), Response> {
     let db_err = |e| api_internal_err("加盟条件の確認失敗", e);
     let valid: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM factions WHERE season_id=?1 AND id=?2)
+        "SELECT EXISTS(SELECT 1 FROM factions WHERE season_id=?1 AND id=?2 AND is_extinct=0)
          AND EXISTS(SELECT 1 FROM alliances WHERE season_id=?1 AND id=?3)
          AND NOT EXISTS(SELECT 1 FROM alliance_members WHERE season_id=?1 AND faction_id=?2)")
         .bind(season).bind(fid).bind(id).fetch_one(&mut *tx).await.map_err(db_err)?;
@@ -248,6 +248,20 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
         return Err(api_err(
             StatusCode::FORBIDDEN,
             "勢力主・副主のみ同盟操作ができます",
+        ));
+    }
+    let caller_alive: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM factions WHERE season_id=?1 AND id=?2 AND is_extinct=0)",
+    )
+    .bind(season)
+    .bind(fid)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    if !caller_alive {
+        return Err(api_err(
+            StatusCode::CONFLICT,
+            "滅亡した勢力は同盟操作できません",
         ));
     }
     if !state
@@ -439,6 +453,20 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             if faction_id == fid {
                 return Err(conflict());
             }
+            let target_alive: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM factions WHERE season_id=?1 AND id=?2 AND is_extinct=0)",
+            )
+            .bind(season)
+            .bind(faction_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            if !target_alive {
+                return Err(api_err(
+                    StatusCode::CONFLICT,
+                    "滅亡した勢力へ盟主を委譲できません",
+                ));
+            }
             let changed = sqlx::query("UPDATE alliance_members SET designated=1
                 WHERE alliance_id=? AND faction_id=?")
                 .bind(alliance_id).bind(faction_id).execute(&mut *tx).await.map_err(db_err)?;
@@ -553,7 +581,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             }
             let res = sqlx::query(
                 "INSERT OR IGNORE INTO alliance_invites(season_id,alliance_id,faction_id)
-                SELECT season_id,?,id FROM factions f WHERE season_id=? AND id=? AND NOT EXISTS
+                SELECT season_id,?,id FROM factions f WHERE season_id=? AND id=? AND is_extinct=0 AND NOT EXISTS
                 (SELECT 1 FROM alliance_members WHERE season_id=f.season_id AND faction_id=f.id)",
             )
             .bind(alliance_id)

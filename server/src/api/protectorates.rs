@@ -342,7 +342,7 @@ async fn check_protectorate_eligibility(
             "SELECT EXISTS(
                 SELECT 1 FROM (
                     SELECT id FROM factions
-                    WHERE season_id = ?1
+                    WHERE season_id = ?1 AND is_extinct = 0
                     ORDER BY territory_count DESC, core_count DESC, id ASC
                     LIMIT ?2
                 ) WHERE id = ?3

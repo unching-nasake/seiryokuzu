@@ -127,6 +127,7 @@ pub async fn preview_secession(
     let row = match sqlx::query(
         r#"
         SELECT u.faction_id AS user_faction_id, f.id AS faction_exists_id, f.leader_user_id,
+               f.is_extinct AS faction_is_extinct,
                u.ap, CASE WHEN fm.user_id IS NULL THEN 0 ELSE clock.ticks - fm.joined_tick END AS membership_ticks
         FROM users u
         LEFT JOIN factions f ON f.id = ? AND f.season_id = ?
@@ -149,11 +150,15 @@ pub async fn preview_secession(
     let user_fid: i64 = row.get("user_faction_id");
     let faction_exists_id: Option<i64> = row.try_get("faction_exists_id").ok();
     let leader_opt: Option<i64> = row.try_get("leader_user_id").ok();
+    let faction_is_extinct: i64 = row.try_get::<Option<i64>, _>("faction_is_extinct").ok().flatten().unwrap_or(0);
     if faction_exists_id.is_none() {
         return api_err(StatusCode::NOT_FOUND, "指定された勢力が見つかりません");
     }
     if user_fid != faction_id {
         return api_err(StatusCode::FORBIDDEN, "この勢力に所属していません");
+    }
+    if faction_is_extinct != 0 {
+        return api_err(StatusCode::CONFLICT, "滅亡確定済みの勢力からは分離独立できません");
     }
 
     let cooldown_remaining_ticks =
@@ -383,6 +388,7 @@ pub async fn secede_from_faction(
         r#"
         SELECT u.username, u.faction_id AS user_faction_id,
                f.id AS faction_exists_id, f.name AS orig_faction_name, f.leader_user_id,
+               f.is_extinct AS faction_is_extinct,
                u.ap, CASE WHEN fm.user_id IS NULL THEN 0 ELSE clock.ticks - fm.joined_tick END AS membership_ticks
         FROM users u
         LEFT JOIN factions f ON f.id = ? AND f.season_id = ?
@@ -411,12 +417,16 @@ pub async fn secede_from_faction(
         .flatten()
         .unwrap_or_else(|| format!("勢力#{}", faction_id));
     let leader_opt: Option<i64> = auth_row.try_get("leader_user_id").ok();
+    let faction_is_extinct: i64 = auth_row.try_get::<Option<i64>, _>("faction_is_extinct").ok().flatten().unwrap_or(0);
 
     if faction_exists_id.is_none() {
         return api_err(StatusCode::NOT_FOUND, "指定された勢力が見つかりません");
     }
     if user_fid != faction_id {
         return api_err(StatusCode::FORBIDDEN, "この勢力に所属していません");
+    }
+    if faction_is_extinct != 0 {
+        return api_err(StatusCode::CONFLICT, "滅亡確定済みの勢力からは分離独立できません");
     }
     if leader_opt == Some(uid) {
         return api_err(
@@ -623,7 +633,7 @@ pub async fn secede_from_faction(
     }
     let tx_member_row = match sqlx::query(
         r#"
-        SELECT u.faction_id AS user_faction_id, f.id AS faction_exists_id, f.leader_user_id
+        SELECT u.faction_id AS user_faction_id, f.id AS faction_exists_id, f.leader_user_id, f.is_extinct AS faction_is_extinct
         FROM users u
         LEFT JOIN factions f ON f.id = ? AND f.season_id = ?
         WHERE u.id = ?
@@ -642,11 +652,15 @@ pub async fn secede_from_faction(
     let tx_user_fid: i64 = tx_member_row.get("user_faction_id");
     let tx_faction_exists: Option<i64> = tx_member_row.try_get("faction_exists_id").ok();
     let tx_leader: Option<i64> = tx_member_row.try_get("leader_user_id").ok();
+    let tx_is_extinct: i64 = tx_member_row.try_get::<Option<i64>, _>("faction_is_extinct").ok().flatten().unwrap_or(0);
     if tx_faction_exists.is_none() || tx_user_fid != faction_id || tx_leader == Some(uid) {
         return api_err(
             StatusCode::CONFLICT,
             "確認時のアカウント・セッション・所属が一致しないため、分離独立の条件を再確認してから実行してください",
         );
+    }
+    if tx_is_extinct != 0 {
+        return api_err(StatusCode::CONFLICT, "滅亡確定済みの勢力からは分離独立できません");
     }
     let ins_res = sqlx::query(
         r#"

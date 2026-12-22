@@ -79,7 +79,7 @@ pub async fn request_join_faction(
         return r;
     }
     let frow = match sqlx::query(
-        "SELECT name, join_policy FROM factions WHERE id = ? AND season_id = ?",
+        "SELECT name, join_policy, is_extinct FROM factions WHERE id = ? AND season_id = ?",
     )
     .bind(faction_id)
     .bind(season_id)
@@ -92,6 +92,10 @@ pub async fn request_join_faction(
     };
     let join_policy: i64 = frow.get("join_policy");
     let faction_name: String = frow.get("name");
+    let is_extinct: i64 = frow.get("is_extinct");
+    if is_extinct != 0 {
+        return api_err(StatusCode::CONFLICT, "滅亡した勢力には参加申請できません");
+    }
     if join_policy == JOIN_POLICY_CLOSED {
         return api_err(
             StatusCode::FORBIDDEN,
@@ -458,7 +462,7 @@ async fn load_and_validate_join_request_for_manager<'a>(
         FROM faction_join_requests jr
         JOIN users u ON u.id = jr.user_id
         JOIN factions f ON f.id = jr.faction_id
-        WHERE jr.id = ? AND jr.faction_id = ? AND f.season_id = ?
+        WHERE jr.id = ? AND jr.faction_id = ? AND f.season_id = ? AND f.is_extinct = 0
         "#,
     )
     .bind(season_id)

@@ -142,15 +142,15 @@ async fn create_cession_proposal(
                     "全領土の割譲（併合）を提案できるのは勢力主のみです",
                 ));
             }
-            let target_exists = match sqlx::query_scalar::<_, i64>(
-                "SELECT 1 FROM factions WHERE id = ? AND season_id = ?",
+            let target_extinct: Option<i64> = match sqlx::query_scalar(
+                "SELECT is_extinct FROM factions WHERE id = ? AND season_id = ?",
             )
             .bind(other_fid)
             .bind(season_id)
             .fetch_optional(&state.pool)
             .await
             {
-                Ok(opt) => opt.is_some(),
+                Ok(opt) => opt,
                 Err(e) => {
                     return Err(api_internal_err(
                         if is_req {
@@ -162,7 +162,7 @@ async fn create_cession_proposal(
                     ));
                 }
             };
-            if !target_exists {
+            let Some(target_is_extinct) = target_extinct else {
                 return Err(api_err(
                     StatusCode::NOT_FOUND,
                     if is_req {
@@ -170,6 +170,33 @@ async fn create_cession_proposal(
                     } else {
                         "指定された割譲先勢力が見つかりません"
                     },
+                ));
+            };
+            if target_is_extinct != 0 {
+                return Err(api_err(
+                    StatusCode::CONFLICT,
+                    if is_req {
+                        "要求先の勢力は滅亡しているため割譲を要求できません"
+                    } else {
+                        "割譲先の勢力は滅亡しているため割譲を提案できません"
+                    },
+                ));
+            }
+            let op_extinct: Option<i64> = match sqlx::query_scalar(
+                "SELECT is_extinct FROM factions WHERE id = ? AND season_id = ?",
+            )
+            .bind(op_fid)
+            .bind(season_id)
+            .fetch_optional(&state.pool)
+            .await
+            {
+                Ok(opt) => opt,
+                Err(e) => return Err(api_internal_err("自勢力滅亡状態確認失敗", e)),
+            };
+            if op_extinct.unwrap_or(1) != 0 {
+                return Err(api_err(
+                    StatusCode::CONFLICT,
+                    "自勢力は滅亡しているため割譲操作できません",
                 ));
             }
 
