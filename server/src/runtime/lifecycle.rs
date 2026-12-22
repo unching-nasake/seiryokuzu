@@ -427,6 +427,7 @@ where
                 }
             }
             _ = &mut shutdown_timeout_fut => {
+                abnormal_bg_exit = true;
                 warn!("シャットダウン時の HTTP 接続完了待機がタイムアウトしました（8秒）。後続の終了処理へ移行します");
                 break;
             }
