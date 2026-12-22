@@ -1,0 +1,792 @@
+use super::*;
+
+#[tokio::test]
+async fn conditional_ceasefire_executes_territory_swap_and_protectorate_terms_atomically() {
+    use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
+
+    let state = setup_conditional_ceasefire_state().await;
+    let terms = vec![
+        CeasefireTerm::Cession {
+            from_faction_id: 1,
+            to_faction_id: 2,
+            spans: vec![[5, 8, 8]],
+            cell_count: 1,
+            core_count: 0,
+            bbox: Some([8, 5, 8, 5]),
+        },
+        CeasefireTerm::Cession {
+            from_faction_id: 2,
+            to_faction_id: 1,
+            spans: vec![[5, 9, 9]],
+            cell_count: 1,
+            core_count: 0,
+            bbox: Some([9, 5, 9, 5]),
+        },
+        CeasefireTerm::ReleaseProtectorate {
+            suzerain_faction_id: 2,
+            protectorate_faction_id: 3,
+            protectorate_name: Some("D".into()),
+        },
+        CeasefireTerm::Protectorate {
+            suzerain_faction_id: 1,
+            protectorate_faction_id: 2,
+        },
+    ];
+    sqlx::query(
+        "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick, terms_json)
+         VALUES (1, 0, 1, 2, 1, ?)",
+    )
+    .bind(serialize_terms(&terms).unwrap())
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    state.execute_hourly_tick(true).await.unwrap();
+
+    // 戦争終了・不可侵期間開始
+    let wars: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(wars, 0);
+    let truces: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_truces WHERE season_id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(truces, 1);
+
+    // 盤面セル交換・色更新・塗り記録クリア・非中核維持
+    {
+        let board = state.board.read();
+        let i8 = board.idx(8, 5);
+        let i9 = board.idx(9, 5);
+        assert_eq!(board.cells[i8].faction_id, 2);
+        assert_eq!(board.cells[i8].color_id, 2);
+        assert_eq!(board.cells[i8].layers, 2);
+        assert!(!board.cells[i8].is_core());
+        assert_eq!(board.cell_painters[i8], 0);
+        assert_eq!(board.cells[i9].faction_id, 1);
+        assert_eq!(board.cells[i9].color_id, 1);
+        assert_eq!(board.cells[i9].layers, 2);
+        assert!(!board.cells[i9].is_core());
+        assert_eq!(board.cell_painters[i9], 0);
+    }
+
+    // 保護国関係: (2, 3) 解除・(1, 2) 成立
+    let prots: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id = 1 ORDER BY suzerain_faction_id",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(prots, vec![(1, 2)]);
+
+    // タイムラプスイベント・通知タイトル検証
+    let notif_titles: Vec<String> = sqlx::query_scalar(
+        "SELECT title FROM user_notifications WHERE season_id = 1 AND user_id = 1",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert!(
+        notif_titles.iter().any(|t| t == "条件付き停戦発効"),
+        "expected 条件付き停戦発効, got {notif_titles:?}"
+    );
+    let ev_kinds: Vec<String> = sqlx::query_scalar(
+        "SELECT kind FROM timelapse_events WHERE season_id = 1 ORDER BY id ASC",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert!(ev_kinds.contains(&"war_ended".to_string()));
+    assert!(ev_kinds.contains(&"cession".to_string()));
+    assert!(ev_kinds.contains(&"protectorate_ended".to_string()));
+    assert!(ev_kinds.contains(&"protectorate_formed".to_string()));
+}
+
+#[tokio::test]
+async fn conditional_ceasefire_rolls_back_all_when_condition_becomes_unfulfillable() {
+    use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
+
+    let state = setup_conditional_ceasefire_state().await;
+    let terms = vec![
+        CeasefireTerm::Cession {
+            from_faction_id: 2,
+            to_faction_id: 1,
+            spans: vec![[5, 9, 9]],
+            cell_count: 1,
+            core_count: 0,
+            bbox: Some([9, 5, 9, 5]),
+        },
+        CeasefireTerm::ReleaseProtectorate {
+            suzerain_faction_id: 2,
+            protectorate_faction_id: 3,
+            protectorate_name: Some("D".into()),
+        },
+        CeasefireTerm::Protectorate {
+            suzerain_faction_id: 1,
+            protectorate_faction_id: 2,
+        },
+    ];
+    sqlx::query(
+        "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick, terms_json)
+         VALUES (1, 0, 1, 2, 1, ?)",
+    )
+    .bind(serialize_terms(&terms).unwrap())
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    // 猶予期間中に B(2) が同盟へ加盟したため保護国化が不成立になる
+    sqlx::query("INSERT INTO alliances(id, season_id, name, color_id) VALUES (1, 1, 'Ally', 9)")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id, alliance_id, faction_id) VALUES (1, 1, 2)")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    state.execute_hourly_tick(true).await.unwrap();
+
+    // 交戦継続・不可侵なし・割譲と保護国解除も一切適用されない
+    let wars: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(wars, 1);
+    let truces: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_truces WHERE season_id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(truces, 0);
+    let prots: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id = 1",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(prots, vec![(2, 3)]);
+    assert_eq!(state.board.read().cells[state.board.read().idx(9, 5)].faction_id, 2);
+    let notif_titles: Vec<String> = sqlx::query_scalar(
+        "SELECT title FROM user_notifications WHERE season_id = 1 AND user_id = 1",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert!(
+        notif_titles.iter().any(|t| t == "停戦条件不成立"),
+        "expected 停戦条件不成立, got {notif_titles:?}"
+    );
+}
+
+#[tokio::test]
+async fn conditional_ceasefire_handles_partial_loss_and_already_fulfilled_noop() {
+    use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
+
+    // ケース1: 対象2マスのうち1マスが第三者に奪われても残存1マスが有効なら割譲して成立
+    let state = setup_conditional_ceasefire_state().await;
+    {
+        let mut board = state.board.write();
+        let i10 = board.idx(10, 5);
+        board.cells[i10].faction_id = 3;
+        board.cells[i10].color_id = 3;
+        let cid = (5 / crate::board::CHUNK_SIZE) * board.chunks_x + (10 / crate::board::CHUNK_SIZE);
+        board.mark_index_dirty_ids(&[cid]);
+    }
+    let terms = vec![CeasefireTerm::Cession {
+        from_faction_id: 2,
+        to_faction_id: 1,
+        spans: vec![[5, 9, 10]],
+        cell_count: 2,
+        core_count: 0,
+        bbox: Some([9, 5, 10, 5]),
+    }];
+    sqlx::query(
+        "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick, terms_json)
+         VALUES (1, 0, 1, 2, 1, ?)",
+    )
+    .bind(serialize_terms(&terms).unwrap())
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    state.execute_hourly_tick(true).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+        0
+    );
+    {
+        let board = state.board.read();
+        assert_eq!(board.cells[board.idx(9, 5)].faction_id, 1);
+        assert_eq!(board.cells[board.idx(10, 5)].faction_id, 3);
+    }
+
+    // ケース2: 対象割譲が既に受取側所有＋保護国解除対象が既に解除済みなら no-op で成立
+    let state2 = setup_conditional_ceasefire_state().await;
+    {
+        let mut board = state2.board.write();
+        let i9 = board.idx(9, 5);
+        board.cells[i9].faction_id = 1;
+        board.cells[i9].color_id = 1;
+        let cid = (5 / crate::board::CHUNK_SIZE) * board.chunks_x + (9 / crate::board::CHUNK_SIZE);
+        board.mark_index_dirty_ids(&[cid]);
+    }
+    sqlx::query("DELETE FROM protectorates WHERE season_id = 1")
+        .execute(&state2.pool)
+        .await
+        .unwrap();
+    let noop_terms = vec![
+        CeasefireTerm::Cession {
+            from_faction_id: 2,
+            to_faction_id: 1,
+            spans: vec![[5, 9, 9]],
+            cell_count: 1,
+            core_count: 0,
+            bbox: Some([9, 5, 9, 5]),
+        },
+        CeasefireTerm::ReleaseProtectorate {
+            suzerain_faction_id: 2,
+            protectorate_faction_id: 3,
+            protectorate_name: Some("D".into()),
+        },
+    ];
+    sqlx::query(
+        "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick, terms_json)
+         VALUES (1, 0, 1, 2, 1, ?)",
+    )
+    .bind(serialize_terms(&noop_terms).unwrap())
+    .execute(&state2.pool)
+    .await
+    .unwrap();
+    state2.execute_hourly_tick(true).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = 1")
+            .fetch_one(&state2.pool)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn same_tick_conditional_ceasefires_match_regardless_of_insert_order() {
+    use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
+
+    async fn run_case(insert_protectorate_first: bool) -> (Vec<(i64, i64)>, Vec<(i64, i64)>, Vec<String>, Vec<String>) {
+        let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+        for (x, y, fid, color, painter) in [
+            (5, 5, 1u16, 1u8, 1u32), // C(1): B(2) の現宗主国
+            (10, 5, 2, 2, 2),        // B(2): 保護国
+            (11, 5, 3, 3, 3),        // A(3): B(2) を新たに保護国化したい（Bより上位にするため2マス・Bと隣接）
+            (12, 5, 3, 3, 3),
+            (20, 5, 4, 4, 4),        // D(4): A(3) の交戦相手
+        ] {
+            let idx = board.idx(x, y);
+            board.cells[idx].faction_id = fid;
+            board.cells[idx].color_id = color;
+            board.cells[idx].layers = 2;
+            board.cells[idx].set_core(true);
+            board.cell_painters[idx] = painter;
+        }
+        let state = AppState::new(
+            test_config(),
+            init_memory_db().await.unwrap(),
+            board,
+            MapGenParams::default_with_seed(1),
+            1,
+        );
+        *state.phase_override.write() = Some(SeasonPhase::Active);
+        for (id, name, color) in [(1i64, "C", 1i64), (2, "B", 2), (3, "A", 3), (4, "D", 4)] {
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, created_at)
+                 VALUES (?, ?, 'h', 100, ?, '2026')",
+            )
+            .bind(id)
+            .bind(format!("u{id}"))
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, is_extinct, ever_had_territory, created_at)
+                 VALUES (?, 1, ?, ?, ?, ?, 1, 0, 1, '2026')",
+            )
+            .bind(id)
+            .bind(name)
+            .bind(color)
+            .bind(id)
+            .bind(if id == 3 { 2i64 } else { 1i64 })
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (?, ?, '2026')")
+                .bind(id)
+                .bind(id)
+                .execute(&state.pool)
+                .await
+                .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO diplomacy_wars(season_id, faction_a, faction_b, started_at)
+             VALUES (1, 1, 2, '2026'), (1, 3, 4, '2026')",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO protectorates(season_id, suzerain_faction_id, protectorate_faction_id, created_at)
+             VALUES (1, 1, 2, '2026')",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        let release_terms = serialize_terms(&[CeasefireTerm::ReleaseProtectorate {
+            suzerain_faction_id: 1,
+            protectorate_faction_id: 2,
+            protectorate_name: Some("B".into()),
+        }])
+        .unwrap();
+        let form_terms = serialize_terms(&[CeasefireTerm::Protectorate {
+            suzerain_faction_id: 3,
+            protectorate_faction_id: 2,
+        }])
+        .unwrap();
+
+        let inserts = if insert_protectorate_first {
+            [(3i64, 4i64, form_terms), (1i64, 2i64, release_terms)]
+        } else {
+            [(1i64, 2i64, release_terms), (3i64, 4i64, form_terms)]
+        };
+        for (sender, recipient, json) in inserts {
+            sqlx::query(
+                "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick, terms_json)
+                 VALUES (1, 0, ?, ?, 1, ?)",
+            )
+            .bind(sender)
+            .bind(recipient)
+            .bind(json)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+
+        state.execute_hourly_tick(true).await.unwrap();
+
+        let wars: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT faction_a, faction_b FROM diplomacy_wars WHERE season_id = 1 ORDER BY faction_a, faction_b",
+        )
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        let prots: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id = 1 ORDER BY suzerain_faction_id, protectorate_faction_id",
+        )
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        let logs: Vec<String> = sqlx::query_scalar(
+            "SELECT summary FROM player_logs WHERE season_id = 1 ORDER BY id",
+        )
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        let notifs: Vec<String> = sqlx::query_scalar(
+            "SELECT title || ':' || message FROM user_notifications WHERE season_id = 1 ORDER BY user_id, title, message",
+        )
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        (wars, prots, logs, notifs)
+    }
+
+    let r1 = run_case(false).await;
+    let r2 = run_case(true).await;
+
+    assert_eq!(r1.0, Vec::<(i64, i64)>::new(), "両戦争とも発効すること");
+    assert_eq!(r1.1, vec![(3, 2)], "C→B解放後にA→B保護国化が成立すること");
+    assert_eq!(r1, r2, "保存順にかかわらず戦争・保護関係・ログ・通知が一致すること");
+}
+
+#[tokio::test]
+async fn conditional_ceasefire_revalidates_protectorate_connectivity_after_cessions() {
+    use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm, PROTECTORATE_CONNECTIVITY_ERR};
+
+    // helper: A(1) の本土(2,2)/(3,2)/(4,2) と B(2) の本土(35,35) を離して配置する。
+    // keep_second_contact が true なら A(1) の第2飛び地(35,36) を残す。
+    // drop_before_tick が true なら発効前に唯一の飛び地(34,35) を消去する。
+    async fn run_case(
+        keep_second_contact: bool,
+        drop_before_tick: bool,
+    ) -> (bool, bool, i64, i64, u16, bool, bool) {
+        let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+        let mut set_cell = |x: usize, y: usize, fid: u16, color: u8, is_core: bool| {
+            let idx = board.idx(x, y);
+            board.cells[idx].faction_id = fid;
+            board.cells[idx].color_id = color;
+            board.cells[idx].layers = 2;
+            board.cells[idx].set_core(is_core);
+            board.cell_painters[idx] = u32::from(fid);
+        };
+        // A(1) 本土（中核3マス）
+        set_cell(2, 2, 1, 1, true);
+        set_cell(3, 2, 1, 1, true);
+        set_cell(4, 2, 1, 1, true);
+        // A(1) の飛び地（B の中核 (35,35) に隣接する唯一の接点）
+        if !drop_before_tick {
+            set_cell(34, 35, 1, 1, false);
+        }
+        // 対照ケース用: A(1) の第2の接点
+        if keep_second_contact {
+            set_cell(35, 36, 1, 1, false);
+        }
+        // B(2) 本土（中核1マス）
+        set_cell(35, 35, 2, 2, true);
+        // 既存保護国関係の確認用: 離れた C(3) -> D(4)
+        set_cell(45, 5, 3, 3, true);
+        set_cell(46, 5, 3, 3, true);
+        set_cell(5, 45, 4, 4, true);
+
+        let state = AppState::new(
+            test_config(),
+            init_memory_db().await.unwrap(),
+            board,
+            MapGenParams::default_with_seed(1),
+            1,
+        );
+        *state.phase_override.write() = Some(SeasonPhase::Active);
+        for (id, name, color, terr, core, pts) in [
+            (1i64, "A", 1i64, 4i64, 3i64, 100i64),
+            (2, "B", 2, 1, 1, 50),
+            (3, "C", 3, 2, 1, 100),
+            (4, "D", 4, 1, 1, 50),
+        ] {
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, created_at)
+                 VALUES (?, ?, 'h', 100, ?, '2026')",
+            )
+            .bind(id)
+            .bind(format!("u{id}"))
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, points, is_extinct, ever_had_territory, created_at)
+                 VALUES (?, 1, ?, ?, ?, ?, ?, ?, 0, 1, '2026')",
+            )
+            .bind(id)
+            .bind(name)
+            .bind(color)
+            .bind(id)
+            .bind(terr)
+            .bind(core)
+            .bind(pts)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (?, ?, '2026')",
+            )
+            .bind(id)
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query("INSERT INTO diplomacy_wars(season_id, faction_a, faction_b, started_at) VALUES (1, 1, 2, '2026')")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        // 既存の保護国関係 (C -> D): 地理的に離れていても解除されないことを確認
+        sqlx::query("INSERT INTO protectorates(season_id, suzerain_faction_id, protectorate_faction_id, created_at) VALUES (1, 3, 4, '2026')")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+
+        let terms = serialize_terms(&[
+            CeasefireTerm::Cession {
+                from_faction_id: 1,
+                to_faction_id: 2,
+                spans: vec![[35, 34, 34]],
+                cell_count: 1,
+                core_count: 0,
+                bbox: Some([34, 35, 34, 35]),
+            },
+            CeasefireTerm::PointTransfer {
+                from_faction_id: 2,
+                to_faction_id: 1,
+                amount: 10,
+            },
+            CeasefireTerm::Protectorate {
+                suzerain_faction_id: 1,
+                protectorate_faction_id: 2,
+            },
+        ])
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick, terms_json)
+             VALUES (1, 0, 1, 2, 1, ?)",
+        )
+        .bind(terms)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        state.execute_hourly_tick(true).await.unwrap();
+
+        let war_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM diplomacy_wars WHERE season_id=1 AND faction_a=1 AND faction_b=2)",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        let ab_prot: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM protectorates WHERE season_id=1 AND suzerain_faction_id=1 AND protectorate_faction_id=2)",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        let cd_prot: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM protectorates WHERE season_id=1 AND suzerain_faction_id=3 AND protectorate_faction_id=4)",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        let a_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE season_id=1 AND id=1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        let b_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE season_id=1 AND id=2")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        let enclave_owner = {
+            let b = state.board.read();
+            b.cells[b.idx(34, 35)].faction_id
+        };
+        let fail_logged: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM player_logs WHERE season_id=1 AND summary LIKE ?)",
+        )
+        .bind(format!("%{PROTECTORATE_CONNECTIVITY_ERR}%"))
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        (war_exists, ab_prot, a_pts, b_pts, enclave_owner, cd_prot, fail_logged)
+    }
+
+    // 1. 唯一の接点を割譲して切断 → すべて未適用・戦争継続・既存C->Dは維持
+    let (war, ab, a_pts, b_pts, owner, cd, fail_log) = run_case(false, false).await;
+    assert!(war, "唯一の接点を譲って切断する複合停戦は不成立で戦争継続");
+    assert!(!ab, "保護国化されないこと");
+    assert_eq!(owner, 1, "割譲も適用されないこと");
+    assert!(b_pts >= 50 && a_pts < 110 + 30, "ポイント移譲も適用されないこと (a={a_pts}, b={b_pts})");
+    assert!(cd, "既存の保護国関係は切断だけで解除されないこと");
+    assert!(fail_log, "不成立理由に地理条件エラーが記録されること");
+
+    // 2. 対照: 第2接点が残る → 割譲・保護国化・停戦がすべて成立
+    let (war2, ab2, _a2, _b2, owner2, cd2, _fl2) = run_case(true, false).await;
+    assert!(!war2, "接点が残る複合停戦は成立して戦争終了");
+    assert!(ab2, "保護国化が成立すること");
+    assert_eq!(owner2, 2, "割譲が適用されること");
+    assert!(cd2, "既存の保護国関係が維持されること");
+
+    // 3. 承認後に接点を失ったケース → 発効時に不成立・既存C->Dは維持
+    let (war3, ab3, _a3, _b3, _owner3, cd3, _fl3) = run_case(false, true).await;
+    assert!(war3, "承認後に接点を失った場合は不成立で戦争継続");
+    assert!(!ab3, "保護国化されないこと");
+    assert!(cd3, "既存の保護国関係が維持されること");
+}
+
+#[tokio::test]
+async fn conditional_ceasefire_point_transfer_uses_post_income_and_pre_cession_income() {
+    use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
+
+    let state = setup_conditional_ceasefire_state().await;
+    state.game_rules.write().point_settlement_interval_ticks = 1;
+    // A(1): 中核1(dev=1) + 占領地3 => 純利益 10 - 3 = 7。開始残高 7 + 7 = 14 >= 14 で成立。
+    // B(2): 純利益 7 + 保護国D(3)純利益10の50%(=5) = 12。移譲後 (0, 12 + 14) = (0, 26)。
+    sqlx::query("UPDATE factions SET points = 7 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE factions SET points = 0 WHERE id = 2")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let terms = vec![
+        CeasefireTerm::Cession {
+            from_faction_id: 1,
+            to_faction_id: 2,
+            spans: vec![[5, 8, 8]],
+            cell_count: 1,
+            core_count: 0,
+            bbox: Some([8, 5, 8, 5]),
+        },
+        CeasefireTerm::PointTransfer {
+            from_faction_id: 1,
+            to_faction_id: 2,
+            amount: 14,
+        },
+    ];
+    sqlx::query(
+        "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick, terms_json)
+         VALUES (1, 0, 1, 2, 1, ?)",
+    )
+    .bind(serialize_terms(&terms).unwrap())
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    state.execute_hourly_tick(true).await.unwrap();
+
+    let wars: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(wars, 0);
+    let a_pts: i64 =
+        sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    let b_pts: i64 =
+        sqlx::query_scalar("SELECT points FROM factions WHERE id = 2")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!((a_pts, b_pts), (0, 26));
+    assert_eq!(state.board.read().cells[5 * 50 + 8].faction_id, 2);
+}
+
+#[tokio::test]
+async fn conditional_ceasefire_point_transfer_fails_when_insufficient_even_after_income() {
+    use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
+
+    let state = setup_conditional_ceasefire_state().await;
+    state.game_rules.write().point_settlement_interval_ticks = 1;
+    // A(1): 開始残高 6 + 今 Tick 純利益 7 = 13 < 14 のため停戦不成立・戦争継続
+    sqlx::query("UPDATE factions SET points = 6 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE factions SET points = 0 WHERE id = 2")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let terms = vec![
+        CeasefireTerm::Cession {
+            from_faction_id: 1,
+            to_faction_id: 2,
+            spans: vec![[5, 8, 8]],
+            cell_count: 1,
+            core_count: 0,
+            bbox: Some([8, 5, 8, 5]),
+        },
+        CeasefireTerm::PointTransfer {
+            from_faction_id: 1,
+            to_faction_id: 2,
+            amount: 14,
+        },
+    ];
+    sqlx::query(
+        "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick, terms_json)
+         VALUES (1, 0, 1, 2, 1, ?)",
+    )
+    .bind(serialize_terms(&terms).unwrap())
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    state.execute_hourly_tick(true).await.unwrap();
+
+    let wars: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(wars, 1, "残高不足の賠償条件では戦争が継続するべき");
+    let a_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let b_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 2")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(a_pts, 13);
+    assert_eq!(b_pts, 12);
+    assert_eq!(state.board.read().cells[5 * 50 + 8].faction_id, 1);
+}
+
+#[tokio::test]
+async fn unknown_or_corrupt_ceasefire_terms_do_not_execute_unconditional_or_partial() {
+    // 1) 未知タグ混在（割譲 + 未知タグ）は不成立となり、戦争継続・割譲未適用・ポイント移譲なし
+    let state = setup_conditional_ceasefire_state().await;
+    sqlx::query("UPDATE factions SET points = 20 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE factions SET points = 5 WHERE id = 2")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick, terms_json)
+         VALUES (1, 0, 1, 2, 1, '[{\"kind\":\"cession\",\"from_faction_id\":1,\"to_faction_id\":2,\"spans\":[[5,8,8]],\"cell_count\":1,\"core_count\":0,\"bbox\":[8,5,8,5]},{\"kind\":\"future_reparation\",\"amount\":10}]')",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    state.execute_hourly_tick(true).await.unwrap();
+    let wars: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(wars, 1, "未知タグ混在の停戦は無条件成立や一部適用をせず戦争を継続するべき");
+    assert_eq!(state.board.read().cells[5 * 50 + 8].faction_id, 1);
+    let a_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let b_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 2")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!((a_pts, b_pts), (20, 5));
+
+    // 2) 壊れた非空 JSON も無条件停戦にせず戦争を継続する
+    sqlx::query(
+        "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick, terms_json)
+         VALUES (1, 0, 1, 2, 1, '{broken')",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    state.execute_hourly_tick(true).await.unwrap();
+    let wars_after_corrupt: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(wars_after_corrupt, 1);
+
+    // 3) 明示的な "[]"（正式な無条件停戦）は従来どおり成立する
+    sqlx::query(
+        "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick, terms_json)
+         VALUES (1, 0, 1, 2, 1, '[]')",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    state.execute_hourly_tick(true).await.unwrap();
+    let wars_after_uncond: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(wars_after_uncond, 0);
+}
