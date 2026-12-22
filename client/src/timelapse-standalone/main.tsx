@@ -761,8 +761,10 @@ function StandaloneTimelapseApp({
         }
         return;
       }
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const targetEl = e.target as HTMLElement | null;
+      if (e.key === ' ' && targetEl?.closest?.('button, [role="button"]')) return;
+      const tag = targetEl?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || targetEl?.isContentEditable) return;
 
       const action = resolveTimelapseKeyAction(e, { standaloneMode: true });
       if (!action) return;
