@@ -828,10 +828,9 @@ export function HoverInspectorPanel({
                   class="hover-row"
                   title={`APを消費して開発度を上げると、${settlementInterval}Tickごとの決算で産出される勢力ポイントが増えます（中核マスのみ）`}
                 >
-                  <span>開発 / 決算産出</span>
-                  <strong title={`${income.toLocaleString()} ${pointUnit}/${settlementInterval}T`}>
-                    {dev} / {maxDevelopment} · +{formatPointsShort(income)} {pointUnit}/{settlementInterval}T
-                    {devSuffix}
+                  <span>開発度</span>
+                  <strong title={`${dev} / ${maxDevelopment} · +${income.toLocaleString()} ${pointUnit}/${settlementInterval}T${devSuffix}`}>
+                    {dev}
                   </strong>
                 </div>
               );
