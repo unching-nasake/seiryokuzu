@@ -67,7 +67,7 @@ export function AdminRulesTab(props: AdminRulesTabProps) {
           }}
         >
           <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-            各項目は個別にも保存できます。開幕日程とタイムラプス保持数は「マップ・進行」で別に保存してください。
+            各項目は個別にも保存できます。勢力ポイント単位は「まとめて保存」の対象外のため「単位を保存」で、開幕日程とタイムラプス保持数は「マップ・進行」で別に保存してください。
           </span>
           <button
             type="button"

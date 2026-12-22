@@ -1054,6 +1054,12 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
       apConfig, costConfig, gameRules, apBaseRef, costBaseRef, rulesBaseRef, busyRef, statusGenRef, isCurrent, clearAdminSession, matchesSession,
       beginBusy, endBusy, setApConfig, setCostConfig, setGameRules, setStatus,
       setNotice, setSeedInitialAp, loadDebugAccounts,
+      hasUnsavedPointUnit: () => {
+        const base = pointUnitBaseRef.current;
+        const latest = status?.point_unit || DEFAULT_POINT_UNIT;
+        const draft = pointUnitInput.trim();
+        return draft !== base && draft !== latest;
+      },
     });
 
   if (checking || !status) {
@@ -1144,6 +1150,15 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
       });
       return;
     }
+    if (
+      currentPointUnit !== pointUnitBaseRef.current &&
+      currentPointUnit !== trimmed &&
+      !window.confirm(
+        `別画面で勢力ポイント単位が「${currentPointUnit}」に変更されました。「${trimmed}」に上書きしますか？`
+      )
+    ) {
+      return;
+    }
     if (!beginBusy()) return;
     const generation = statusGenRef.current;
     setNotice(null);
@@ -1151,7 +1166,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
       const res = await api.adminUpdatePointUnit(trimmed, currentPointUnit);
       if (!isCurrent(generation)) return;
       pointUnitBaseRef.current = res.point_unit;
-      setPointUnitInput(res.point_unit);
+      setPointUnitInput((prev) => (prev === pointUnitInput ? res.point_unit : prev));
       setStatus((prev) => (prev ? { ...prev, point_unit: res.point_unit } : prev));
       setNotice({
         target: 'point_unit',
