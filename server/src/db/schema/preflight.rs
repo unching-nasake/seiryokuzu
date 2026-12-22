@@ -255,6 +255,7 @@ async fn validate_existing_db_structure(
     }
     if version >= 18 {
         required_columns.push(("faction_members", "joined_gen"));
+        required_columns.push(("faction_member_gen_seq", "next_gen"));
     }
     if version >= 21 {
         required_columns.push(("campaign_history", "entrants"));
@@ -348,14 +349,20 @@ async fn validate_existing_db_structure(
         }
     }
     if version >= 18 {
-        let has_gen_seq_row: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM faction_member_gen_seq WHERE id = 1)",
+        let next_gen_row: Option<(String, Option<i64>)> = sqlx::query_as(
+            "SELECT typeof(next_gen), CASE WHEN typeof(next_gen) = 'integer' THEN next_gen ELSE NULL END \
+             FROM faction_member_gen_seq WHERE id = 1",
         )
-        .fetch_one(&mut *conn)
+        .fetch_optional(&mut *conn)
         .await?;
-        if !has_gen_seq_row {
+        let Some((val_type, next_gen_opt)) = next_gen_row else {
             return Err(sqlx::Error::Protocol(format!(
                 "DBの必須行が不足しています (user_version={version}, missing=faction_member_gen_seq[id=1])。破損または不完全な復元DBの可能性があります"
+            )));
+        };
+        if val_type != "integer" || !matches!(next_gen_opt, Some(n) if n >= 1) {
+            return Err(sqlx::Error::Protocol(format!(
+                "DBの加入採番器が不正です (user_version={version}, table=faction_member_gen_seq, next_gen_type={val_type}, next_gen={next_gen_opt:?})。破損または不完全な復元DBの可能性があります"
             )));
         }
     }
