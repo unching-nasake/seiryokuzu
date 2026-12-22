@@ -188,6 +188,34 @@ pub fn resolve_rayon_threads(
     }
 }
 
+/// 確定済み公開ルートの実体配下にある通常ファイルに限定して UTF-8 テキストを読み込む
+pub(crate) fn read_contained_static_text(
+    static_root: &Path,
+    rel_name: &str,
+) -> Result<String, String> {
+    let canon_root = std::fs::canonicalize(static_root)
+        .map(normalize_verbatim_prefix)
+        .map_err(|e| format!("公開ルート {} を解決できません: {e}", static_root.display()))?;
+    let target = canon_root.join(rel_name);
+    let canon_target = std::fs::canonicalize(&target)
+        .map(normalize_verbatim_prefix)
+        .map_err(|e| format!("{} を解決できません: {e}", target.display()))?;
+    if !path_starts_with_os(&canon_target, &canon_root) {
+        return Err(format!(
+            "{} が公開ルート ({}) の外部を指しているため読み込めません",
+            target.display(),
+            canon_root.display()
+        ));
+    }
+    let meta = std::fs::metadata(&canon_target)
+        .map_err(|e| format!("{} のメタデータを取得できません: {e}", canon_target.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} は通常ファイルではありません", canon_target.display()));
+    }
+    std::fs::read_to_string(&canon_target)
+        .map_err(|e| format!("{} を読み込めません: {e}", canon_target.display()))
+}
+
 /// サーバー動作設定
 #[derive(Clone)]
 pub struct Config {
@@ -934,11 +962,9 @@ impl Config {
             tracing::warn!("{}（dev_mode のため Turnstile を無効化して継続します）", msg);
         }
         if self.requires_static_index_html() && !is_memory_db_path(&self.db_path) {
-            let index_path = self.static_dir.join("index.html");
-            if let Err(e) = std::fs::read_to_string(&index_path) {
+            if let Err(e) = read_contained_static_text(&self.static_dir, "index.html") {
                 return Err(format!(
-                    "本番の同時配信モードで {} を読み込めません: {}（クライアントビルド `npm run build` を配置するか、API専用起動の場合は SEIRYOKUZU_STATIC_DIR=\"\" を指定してください）",
-                    index_path.display(),
+                    "本番の同時配信モードで index.html を読み込めません: {}（クライアントビルド `npm run build` を配置するか、API専用起動の場合は SEIRYOKUZU_STATIC_DIR=\"\" を指定してください）",
                     e
                 ));
             }

@@ -126,6 +126,7 @@ Turnstile を有効にするには両方のキーを設定します。両方と�
 | `SEIRYOKUZU_REGISTER_DAILY_LIMIT_PER_IP` | `10`                  | IP（IPv6 は `/64` 単位）ごとの登録枠。設定値を容量とし、24時間で同数を連続補充する（`10` なら満杯から10件分、以後平均144分に1件分。`0` でこの制限を無効化） |
 | `SEIRYOKUZU_DB_SYNCHRONOUS`              | `normal`              | SQLite の `PRAGMA synchronous` 設定（`normal` / `full`）                                                                                                    |
 | `SEIRYOKUZU_BACKUP_DIR`                  | `<db_path親>/backups` | オンライン DB バックアップ保存先ディレクトリ                                                                                                                |
+| `SEIRYOKUZU_BACKUP_INSTANCE_ID`          | 未設定                | バックアップ世代を環境ごとに分離する明示 ID（未指定時は DB 親ディレクトリの `.seiryokuzu_deploy_id` を自動利用）                                            |
 | `SEIRYOKUZU_BACKUP_INTERVAL_HOURS`       | `0`                   | 自動バックアップ間隔（時間、`0` で無効）                                                                                                                    |
 | `SEIRYOKUZU_BACKUP_KEEP`                 | `7`                   | 保持する最大世代数（`1..=100`、`101` 以上は警告の上 `100`、`0`/非数値は `7`）。自動削除は Unix のみ実行。詳細は後述 |
 
