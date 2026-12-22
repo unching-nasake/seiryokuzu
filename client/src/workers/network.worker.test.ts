@@ -2348,4 +2348,455 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     expect(diffMsg).toBeDefined();
     expect(diffMsg!.patchBytes).toBeUndefined();
   });
+
+  it('再接続（サーバー再起動）で旧開発度版40・遅延HTTP・旧差分を失効させ新全量0→差分1を適用する', async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const makeDevFrame = (ver: bigint, x: number, y: number, dev: number) => {
+      const frame = new ArrayBuffer(DEV_DIFF_HEADER_BYTES + 5);
+      const dv = new DataView(frame);
+      const u8 = new Uint8Array(frame);
+      u8[0] = OP_SERVER_DEV_DIFF;
+      dv.setBigUint64(1, ver, true);
+      dv.setUint32(9, 1, true);
+      dv.setUint16(13, x, true);
+      dv.setUint16(15, y, true);
+      u8[17] = dev;
+      return frame;
+    };
+    let devFetchCount = 0;
+    let resolveStaleDev!: (res: Response) => void;
+    const staleDevPromise = new Promise<Response>((resolve) => {
+      resolveStaleDev = resolve;
+    });
+    let resolveNewDev!: (res: Response) => void;
+    const newDevPromise = new Promise<Response>((resolve) => {
+      resolveNewDev = resolve;
+    });
+    const fetchMock = vi.fn((url: string) => {
+      if (url === '/api/board/development') {
+        devFetchCount += 1;
+        if (devFetchCount === 1) {
+          const arr = new Uint8Array(16 * 16);
+          arr[0] = 4;
+          return Promise.resolve(
+            new Response(arr, {
+              status: 200,
+              headers: {
+                'x-board-width': '16',
+                'x-board-height': '16',
+                'x-snapshot-version': '40',
+              },
+            })
+          );
+        }
+        if (devFetchCount === 2) return staleDevPromise;
+        return newDevPromise;
+      }
+      const boardBytes = new Uint8Array(16 * 16 * CELL_BYTES);
+      return Promise.resolve(
+        new Response(boardBytes, {
+          status: 200,
+          headers: {
+            'x-board-width': '16',
+            'x-board-height': '16',
+            'x-snapshot-version': '1',
+          },
+        })
+      );
+    });
+    const { posted, mockSelf, getSocket } = await setupWorkerEnv(fetchMock);
+    mockSelf.onmessage!({
+      data: {
+        type: 'init',
+        wsUrl: 'ws://localhost/ws',
+        snapshotUrl: '/api/board/snapshot',
+        devSnapshotUrl: '/api/board/development',
+        boardWidth: 16,
+        boardHeight: 16,
+        sabEnabled: false,
+        bufferGen: 1,
+        wsGen: 1,
+      },
+    } as MessageEvent);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(devFetchCount).toBe(1);
+    const oldSocket = getSocket()!;
+    oldSocket.onopen?.();
+    const oldOnMessage = oldSocket.onmessage!;
+
+    // 旧接続上で2回目の開発度HTTPを開始させて待機状態にする（未完了のまま再接続）
+    const tickFrame = new ArrayBuffer(26);
+    new Uint8Array(tickFrame)[0] = OP_SERVER_TICK_SYNC;
+    oldOnMessage({ data: tickFrame } as MessageEvent);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(devFetchCount).toBe(2);
+
+    // 2回目の旧接続HTTPを待機状態のまま再接続（同寸・同バッファ世代）
+    mockSelf.onmessage!({
+      data: {
+        type: 'reconnect',
+        wsUrl: 'ws://localhost/ws',
+        wsGen: 2,
+      },
+    } as MessageEvent);
+    const newSocket = getSocket()!;
+    expect(newSocket).not.toBe(oldSocket);
+
+    // 旧接続の遅延HTTP(ver=41)と旧差分(ver=42)は無視される
+    const staleArr = new Uint8Array(16 * 16);
+    staleArr[5] = 99;
+    resolveStaleDev(
+      new Response(staleArr, {
+        status: 200,
+        headers: {
+          'x-board-width': '16',
+          'x-board-height': '16',
+          'x-snapshot-version': '41',
+        },
+      })
+    );
+    oldOnMessage({ data: makeDevFrame(42n, 5, 0, 88) } as MessageEvent);
+
+    // 新接続を開通させて初回Tickを受信すると新全量HTTP(ver=0)→差分(ver=1)を取得
+    posted.length = 0;
+    newSocket.onopen?.();
+    newSocket.onmessage!({ data: tickFrame } as MessageEvent);
+    await vi.advanceTimersByTimeAsync(0);
+
+    // 再接続後の新接続で全量 ver=0、続けて差分 ver=1 を適用
+    expect(devFetchCount).toBe(3);
+    const newArr = new Uint8Array(16 * 16);
+    newArr[2] = 3;
+    resolveNewDev(
+      new Response(newArr, {
+        status: 200,
+        headers: {
+          'x-board-width': '16',
+          'x-board-height': '16',
+          'x-snapshot-version': '0',
+        },
+      })
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    newSocket.onmessage!({ data: makeDevFrame(1n, 2, 0, 7) } as MessageEvent);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const readyMsgs = posted.filter((m) => (m as { type?: string }).type === 'devSnapshotReady') as Array<{
+      snapshotVersion: number | null;
+      devBytes?: ArrayBuffer;
+    }>;
+    // 旧接続の ver=41 は反映されない
+    expect(readyMsgs.every((m) => m.snapshotVersion !== 41)).toBe(true);
+    const diffMsgs = posted.filter((m) => (m as { type?: string }).type === 'devDiff') as Array<{
+      devVersion: number;
+      minX: number;
+      patchBytes?: ArrayBuffer;
+    }>;
+    expect(diffMsgs.some((m) => m.devVersion === 42)).toBe(false);
+    expect(diffMsgs.some((m) => m.devVersion === 1 && m.minX === 2 && new Uint8Array(m.patchBytes!)[4] === 7)).toBe(
+      true
+    );
+  });
+
+  it('開発度HTTP中に保留差分が512件を超えた場合はオーバーフローを明示し全量再取得で復旧する', async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const makeDevFrame = (ver: bigint, x: number, y: number, dev: number) => {
+      const frame = new ArrayBuffer(DEV_DIFF_HEADER_BYTES + 5);
+      const dv = new DataView(frame);
+      const u8 = new Uint8Array(frame);
+      u8[0] = OP_SERVER_DEV_DIFF;
+      dv.setBigUint64(1, ver, true);
+      dv.setUint32(9, 1, true);
+      dv.setUint16(13, x, true);
+      dv.setUint16(15, y, true);
+      u8[17] = dev;
+      return frame;
+    };
+    let devFetchCount = 0;
+    let resolveFirst!: (res: Response) => void;
+    const firstPromise = new Promise<Response>((resolve) => {
+      resolveFirst = resolve;
+    });
+    let resolveSecond!: (res: Response) => void;
+    const secondPromise = new Promise<Response>((resolve) => {
+      resolveSecond = resolve;
+    });
+    const fetchMock = vi.fn((url: string) => {
+      if (url === '/api/board/development') {
+        devFetchCount += 1;
+        return devFetchCount === 1 ? firstPromise : secondPromise;
+      }
+      const boardBytes = new Uint8Array(16 * 16 * CELL_BYTES);
+      return Promise.resolve(
+        new Response(boardBytes, {
+          status: 200,
+          headers: {
+            'x-board-width': '16',
+            'x-board-height': '16',
+            'x-snapshot-version': '1',
+          },
+        })
+      );
+    });
+    const { posted, mockSelf, getSocket } = await setupWorkerEnv(fetchMock);
+    mockSelf.onmessage!({
+      data: {
+        type: 'init',
+        wsUrl: 'ws://localhost/ws',
+        snapshotUrl: '/api/board/snapshot',
+        devSnapshotUrl: '/api/board/development',
+        boardWidth: 16,
+        boardHeight: 16,
+        sabEnabled: false,
+        bufferGen: 1,
+        wsGen: 1,
+      },
+    } as MessageEvent);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(devFetchCount).toBe(1);
+
+    const sock = getSocket()!;
+    // HTTP 中に 513 件の差分を送信（最後だけ別セル (10,10) 値 55）
+    for (let i = 1; i <= 512; i++) {
+      sock.onmessage!({ data: makeDevFrame(BigInt(10 + i), i % 16, 0, 1) } as MessageEvent);
+    }
+    sock.onmessage!({ data: makeDevFrame(600n, 10, 10, 55) } as MessageEvent);
+
+    // 1回目 HTTP (ver=10) が成功 → オーバーフロー通知 + まとめて1回の全量再取得
+    const firstArr = new Uint8Array(16 * 16);
+    resolveFirst(
+      new Response(firstArr, {
+        status: 200,
+        headers: {
+          'x-board-width': '16',
+          'x-board-height': '16',
+          'x-snapshot-version': '10',
+        },
+      })
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(posted.some((m) => (m as { type?: string }).type === 'devSnapshotOverflow')).toBe(true);
+    expect(devFetchCount).toBe(2);
+
+    // 2回目 HTTP (ver=600) がセル (10,10)=55 を含んで復旧
+    const secondArr = new Uint8Array(16 * 16);
+    secondArr[10 * 16 + 10] = 55;
+    resolveSecond(
+      new Response(secondArr, {
+        status: 200,
+        headers: {
+          'x-board-width': '16',
+          'x-board-height': '16',
+          'x-snapshot-version': '600',
+        },
+      })
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    const readyMsgs = posted.filter((m) => (m as { type?: string }).type === 'devSnapshotReady') as Array<{
+      snapshotVersion: number | null;
+      devBytes?: ArrayBuffer;
+    }>;
+    const latest = readyMsgs[readyMsgs.length - 1];
+    expect(latest.snapshotVersion).toBe(600);
+    expect(new Uint8Array(latest.devBytes!)[10 * 16 + 10]).toBe(55);
+  });
+
+  it('開発度HTTP本文が停止してもタイムアウト中断・再試行で復旧し保留差分も反映する', async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const makeDevFrame = (ver: bigint, x: number, y: number, dev: number) => {
+      const frame = new ArrayBuffer(DEV_DIFF_HEADER_BYTES + 5);
+      const dv = new DataView(frame);
+      const u8 = new Uint8Array(frame);
+      u8[0] = OP_SERVER_DEV_DIFF;
+      dv.setBigUint64(1, ver, true);
+      dv.setUint32(9, 1, true);
+      dv.setUint16(13, x, true);
+      dv.setUint16(15, y, true);
+      u8[17] = dev;
+      return frame;
+    };
+    let devFetchCount = 0;
+    let firstAborted = false;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/board/development') {
+        devFetchCount += 1;
+        if (devFetchCount === 1) {
+          const fakeRes = {
+            ok: true,
+            status: 200,
+            headers: new Headers({
+              'x-board-width': '16',
+              'x-board-height': '16',
+              'x-snapshot-version': '5',
+            }),
+            arrayBuffer: () =>
+              new Promise<ArrayBuffer>((_resolve, reject) => {
+                init?.signal?.addEventListener('abort', () => {
+                  firstAborted = true;
+                  reject(new DOMException('aborted', 'AbortError'));
+                });
+              }),
+          } as unknown as Response;
+          return Promise.resolve(fakeRes);
+        }
+        const arr = new Uint8Array(16 * 16);
+        arr[1 * 16 + 1] = 25;
+        return Promise.resolve(
+          new Response(arr, {
+            status: 200,
+            headers: {
+              'x-board-width': '16',
+              'x-board-height': '16',
+              'x-snapshot-version': '10',
+            },
+          })
+        );
+      }
+      const boardBytes = new Uint8Array(16 * 16 * CELL_BYTES);
+      return Promise.resolve(
+        new Response(boardBytes, {
+          status: 200,
+          headers: {
+            'x-board-width': '16',
+            'x-board-height': '16',
+            'x-snapshot-version': '1',
+          },
+        })
+      );
+    });
+    const { posted, mockSelf, getSocket } = await setupWorkerEnv(fetchMock);
+    mockSelf.onmessage!({
+      data: {
+        type: 'init',
+        wsUrl: 'ws://localhost/ws',
+        snapshotUrl: '/api/board/snapshot',
+        devSnapshotUrl: '/api/board/development',
+        boardWidth: 16,
+        boardHeight: 16,
+        sabEnabled: false,
+        bufferGen: 1,
+        wsGen: 1,
+      },
+    } as MessageEvent);
+
+    // 正常WSを開通状態に保ったまま開発度HTTP本文だけを停止させる
+    const ws = getSocket()!;
+    ws.readyState = 1;
+    ws.onopen?.();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(devFetchCount).toBe(1);
+    ws.onmessage!({ data: makeDevFrame(12n, 4, 4, 66) } as MessageEvent);
+
+    // 15秒タイムアウトで本文停止中の HTTP を中断し、500ms 後の再試行で復旧
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(firstAborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(devFetchCount).toBe(2);
+
+    const readyMsgs = posted.filter((m) => (m as { type?: string }).type === 'devSnapshotReady') as Array<{
+      snapshotVersion: number | null;
+      devBytes?: ArrayBuffer;
+    }>;
+    expect(readyMsgs).toHaveLength(1);
+    expect(readyMsgs[0].snapshotVersion).toBe(10);
+    expect(new Uint8Array(readyMsgs[0].devBytes!)[1 * 16 + 1]).toBe(25);
+    const diffMsgs = posted.filter((m) => (m as { type?: string }).type === 'devDiff') as Array<{
+      devVersion: number;
+      minX: number;
+    }>;
+    expect(diffMsgs).toHaveLength(1);
+    expect(diffMsgs[0].devVersion).toBe(12);
+    expect(diffMsgs[0].minX).toBe(4);
+  });
+
+  it('初回＋4回の503連続失敗で未同期状態とし、API回復後の再照合で既開発セルを復旧する', async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    let devFetchCount = 0;
+    const fetchMock = vi.fn((url: string) => {
+      if (url === '/api/board/development') {
+        devFetchCount += 1;
+        if (devFetchCount <= 5) {
+          return Promise.resolve(new Response(null, { status: 503 }));
+        }
+        const arr = new Uint8Array(16 * 16);
+        arr[2 * 16 + 3] = 42;
+        return Promise.resolve(
+          new Response(arr, {
+            status: 200,
+            headers: {
+              'x-board-width': '16',
+              'x-board-height': '16',
+              'x-snapshot-version': '9',
+            },
+          })
+        );
+      }
+      const boardBytes = new Uint8Array(16 * 16 * CELL_BYTES);
+      return Promise.resolve(
+        new Response(boardBytes, {
+          status: 200,
+          headers: {
+            'x-board-width': '16',
+            'x-board-height': '16',
+            'x-snapshot-version': '1',
+          },
+        })
+      );
+    });
+    const { posted, mockSelf, getSocket } = await setupWorkerEnv(fetchMock);
+    mockSelf.onmessage!({
+      data: {
+        type: 'init',
+        wsUrl: 'ws://localhost/ws',
+        snapshotUrl: '/api/board/snapshot',
+        devSnapshotUrl: '/api/board/development',
+        boardWidth: 16,
+        boardHeight: 16,
+        sabEnabled: false,
+        bufferGen: 1,
+        wsGen: 1,
+      },
+    } as MessageEvent);
+
+    const ws = getSocket()!;
+    ws.readyState = 1;
+    ws.onopen?.();
+    await vi.advanceTimersByTimeAsync(3_000);
+    // 500 + 1000 + 2000 + 4000 = 7500ms で初回＋4回の計5回すべて失敗
+    await vi.advanceTimersByTimeAsync(7_500);
+    expect(devFetchCount).toBe(5);
+    expect(posted.some((m) => (m as { type?: string }).type === 'devSnapshotUnsynced')).toBe(true);
+    expect(posted.some((m) => (m as { type?: string }).type === 'devSnapshotReady')).toBe(false);
+
+    // 正常WSのハートビート応答を維持したまま 30秒後の低頻度再照合で復旧（以後差分なしでも既開発セル 42 が反映される）
+    const pongFrame = new Uint8Array([OP_SERVER_PONG]).buffer;
+    for (let i = 0; i < 6; i++) {
+      await vi.advanceTimersByTimeAsync(5_000);
+      ws.onmessage?.({ data: pongFrame } as MessageEvent);
+    }
+    expect(devFetchCount).toBe(6);
+    const readyMsgs = posted.filter((m) => (m as { type?: string }).type === 'devSnapshotReady') as Array<{
+      snapshotVersion: number | null;
+      devBytes?: ArrayBuffer;
+    }>;
+    expect(readyMsgs).toHaveLength(1);
+    expect(readyMsgs[0].snapshotVersion).toBe(9);
+    expect(new Uint8Array(readyMsgs[0].devBytes!)[2 * 16 + 3]).toBe(42);
+  });
 });

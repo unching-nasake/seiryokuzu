@@ -2,6 +2,8 @@ import { DEV_DIFF_HEADER_BYTES, FALLBACK_DEV_PATCH_STRIDE } from '../shared/prot
 
 const MAX_DEV_SNAPSHOT_RETRIES = 4;
 const MAX_PENDING_DEV_DIFF_COUNT = 512;
+const DEV_SNAPSHOT_TIMEOUT_MS = 15_000;
+const DEV_RECONCILE_INTERVAL_MS = 30_000;
 
 export interface DevelopmentSyncContext {
   boardWidth: number;
@@ -21,6 +23,7 @@ export interface DevelopmentSync {
   reset: () => void;
   handleDiff: (bytes: Uint8Array) => void;
   fetchSnapshot: (devUrl: string, myBufGen: number, myConnSeq: number, isRetry?: boolean) => void;
+  retrySnapshot: (devUrl?: string) => boolean;
 }
 
 /**
@@ -31,10 +34,15 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
   let devSnapshotVersion: number | null = null;
   let lastDevDiffVersion: number | null = null;
   let isFetchingDevSnapshot = false;
+  let devSyncUnsynced = false;
   let devSnapshotGen = 0;
   let devRetryAttempt = 0;
   let devRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let devTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  let devSnapshotAbort: AbortController | null = null;
   let pendingDevDiffsDuringSnapshot: Array<{ devVersion: number; bytes: Uint8Array }> = [];
+  let pendingDevDiffOverflow = false;
+  let lastDevUrl = '';
 
   function clearDevRetryTimer() {
     if (devRetryTimer !== null) {
@@ -43,14 +51,34 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
     }
   }
 
+  function clearDevTimeoutTimer() {
+    if (devTimeoutTimer !== null) {
+      clearTimeout(devTimeoutTimer);
+      devTimeoutTimer = null;
+    }
+  }
+
+  function abortInFlightDevFetch() {
+    if (devSnapshotAbort !== null) {
+      const controller = devSnapshotAbort;
+      devSnapshotAbort = null;
+      controller.abort();
+    }
+  }
+
   function reset() {
     clearDevRetryTimer();
+    clearDevTimeoutTimer();
+    abortInFlightDevFetch();
     devSnapshotGen++;
     isFetchingDevSnapshot = false;
+    devSyncUnsynced = false;
     devSnapshotVersion = null;
     lastDevDiffVersion = null;
     devRetryAttempt = 0;
     pendingDevDiffsDuringSnapshot = [];
+    pendingDevDiffOverflow = false;
+    lastDevUrl = '';
   }
 
   function applyDevDiffBytes(bytes: Uint8Array) {
@@ -152,11 +180,18 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
     if (bytes.length < DEV_DIFF_HEADER_BYTES + count * FALLBACK_DEV_PATCH_STRIDE) return;
     if (count === 0) return;
     if (isFetchingDevSnapshot) {
+      if (pendingDevDiffOverflow) {
+        return;
+      }
       if (pendingDevDiffsDuringSnapshot.length < MAX_PENDING_DEV_DIFF_COUNT) {
         pendingDevDiffsDuringSnapshot.push({
           devVersion,
           bytes: new Uint8Array(bytes),
         });
+      } else {
+        // 保留上限を超えた場合は欠損を防ぐためキューを破棄し、現行 HTTP 完了後に全量再取得する
+        pendingDevDiffOverflow = true;
+        pendingDevDiffsDuringSnapshot = [];
       }
       return;
     }
@@ -166,27 +201,77 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
   function fetchSnapshot(devUrl: string, myBufGen: number, myConnSeq: number, isRetry = false) {
     if (!devUrl) return;
     clearDevRetryTimer();
+    clearDevTimeoutTimer();
+    abortInFlightDevFetch();
     const gen = ++devSnapshotGen;
+    lastDevUrl = devUrl;
     isFetchingDevSnapshot = true;
     if (!isRetry) {
       devRetryAttempt = 0;
       pendingDevDiffsDuringSnapshot = [];
+      pendingDevDiffOverflow = false;
     }
+
+    const controller = new AbortController();
+    devSnapshotAbort = controller;
+    let timedOut = false;
+    devTimeoutTimer = setTimeout(() => {
+      devTimeoutTimer = null;
+      if (gen !== devSnapshotGen) return;
+      timedOut = true;
+      controller.abort();
+    }, DEV_SNAPSHOT_TIMEOUT_MS);
 
     const isStale = () => {
       const ctx = deps.getContext();
       return gen !== devSnapshotGen || myBufGen !== ctx.bufferGen || myConnSeq !== ctx.wsConnSeq;
     };
 
-    const scheduleRetry = () => {
+    const cleanupAttempt = () => {
+      if (gen === devSnapshotGen) {
+        clearDevTimeoutTimer();
+      }
+      if (devSnapshotAbort === controller) {
+        devSnapshotAbort = null;
+      }
+    };
+
+    const scheduleReconcile = () => {
+      if (isStale()) return;
+      clearDevRetryTimer();
+      devRetryTimer = setTimeout(() => {
+        devRetryTimer = null;
+        const ctx = deps.getContext();
+        if (myBufGen !== ctx.bufferGen || myConnSeq !== ctx.wsConnSeq) return;
+        fetchSnapshot(devUrl, myBufGen, myConnSeq, true);
+      }, DEV_RECONCILE_INTERVAL_MS);
+    };
+
+    const scheduleRetry = (reason: string) => {
+      cleanupAttempt();
       if (isStale()) return;
       if (devRetryAttempt >= MAX_DEV_SNAPSHOT_RETRIES) {
         isFetchingDevSnapshot = false;
-        flushPendingDevDiffs(devSnapshotVersion);
+        devSyncUnsynced = true;
+        const hadOverflow = pendingDevDiffOverflow;
+        pendingDevDiffOverflow = false;
+        deps.postMessage({
+          type: 'devSnapshotUnsynced',
+          bufferGen: myBufGen,
+          reason,
+        });
+        if (!hadOverflow) {
+          flushPendingDevDiffs(devSnapshotVersion);
+        } else {
+          pendingDevDiffsDuringSnapshot = [];
+        }
+        // 連続失敗後は初期値を正式同期とみなさず、低頻度の再照合を予約する
+        scheduleReconcile();
         return;
       }
       const delayMs = 500 * Math.pow(2, devRetryAttempt);
       devRetryAttempt += 1;
+      clearDevRetryTimer();
       devRetryTimer = setTimeout(() => {
         devRetryTimer = null;
         const ctx = deps.getContext();
@@ -195,11 +280,14 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
       }, delayMs);
     };
 
-    void fetch(devUrl, { cache: 'no-store' })
+    void fetch(devUrl, { cache: 'no-store', signal: controller.signal })
       .then(async (devRes) => {
-        if (isStale()) return;
+        if (isStale()) {
+          cleanupAttempt();
+          return;
+        }
         if (!devRes.ok) {
-          scheduleRetry();
+          scheduleRetry(`HTTP ${devRes.status}`);
           return;
         }
         const ctxBeforeBody = deps.getContext();
@@ -209,18 +297,34 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
         const parsedVer = verRaw !== null && verRaw.trim() !== '' ? Number(verRaw) : NaN;
         const snapVer = Number.isFinite(parsedVer) ? parsedVer : null;
         if (dw !== ctxBeforeBody.boardWidth || dh !== ctxBeforeBody.boardHeight) {
-          scheduleRetry();
+          scheduleRetry(`size mismatch ${dw}x${dh}`);
           return;
         }
         const devBuf = await devRes.arrayBuffer();
-        if (isStale()) return;
+        if (isStale()) {
+          cleanupAttempt();
+          return;
+        }
         const { boardWidth, boardHeight, sabEnabled, devCells } = deps.getContext();
         const devArr = new Uint8Array(devBuf);
         if (devArr.byteLength !== boardWidth * boardHeight) {
-          scheduleRetry();
+          scheduleRetry(`body size mismatch ${devArr.byteLength}`);
           return;
         }
+        cleanupAttempt();
+        const hadOverflow = pendingDevDiffOverflow;
         if (devSnapshotVersion !== null && snapVer !== null && snapVer < devSnapshotVersion) {
+          if (hadOverflow) {
+            pendingDevDiffOverflow = false;
+            pendingDevDiffsDuringSnapshot = [];
+            deps.postMessage({
+              type: 'devSnapshotOverflow',
+              bufferGen: myBufGen,
+              snapshotVersion: devSnapshotVersion,
+            });
+            fetchSnapshot(devUrl, myBufGen, myConnSeq, false);
+            return;
+          }
           isFetchingDevSnapshot = false;
           flushPendingDevDiffs(devSnapshotVersion);
           return;
@@ -234,6 +338,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
             ? lastDevDiffVersion
             : Math.max(lastDevDiffVersion ?? snapVer, snapVer);
         isFetchingDevSnapshot = false;
+        devSyncUnsynced = false;
         devRetryAttempt = 0;
         if (sabEnabled) {
           deps.postMessage({
@@ -257,17 +362,43 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
             [devTransfer]
           );
         }
+        if (hadOverflow) {
+          // 保留上限を超えた差分が失われている可能性があるため、現行版を対象に全量再取得する
+          pendingDevDiffOverflow = false;
+          pendingDevDiffsDuringSnapshot = [];
+          deps.postMessage({
+            type: 'devSnapshotOverflow',
+            bufferGen: myBufGen,
+            snapshotVersion: snapVer,
+          });
+          fetchSnapshot(devUrl, myBufGen, myConnSeq, false);
+          return;
+        }
         // HTTP 全量適用後に、その版より新しい WS 差分だけを順序どおり再生する
         flushPendingDevDiffs(snapVer);
       })
-      .catch(() => {
-        scheduleRetry();
+      .catch((err) => {
+        if (!timedOut && (controller.signal.aborted || isStale())) {
+          cleanupAttempt();
+          return;
+        }
+        scheduleRetry(timedOut ? 'timeout' : String(err));
       });
+  }
+
+  function retrySnapshot(devUrl?: string): boolean {
+    const url = devUrl || lastDevUrl;
+    if (!url) return false;
+    const ctx = deps.getContext();
+    if (!devSyncUnsynced && isFetchingDevSnapshot) return false;
+    fetchSnapshot(url, ctx.bufferGen, ctx.wsConnSeq, false);
+    return true;
   }
 
   return {
     reset,
     handleDiff,
     fetchSnapshot,
+    retrySnapshot,
   };
 }
