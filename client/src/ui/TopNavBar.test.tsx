@@ -228,4 +228,26 @@ describe('TopNavBar 表示モード一覧', () => {
       '外交',
     ]);
   });
+
+  it('勢力参加中ユーザーでもトップバーに勢力ポイントピルを表示しない', () => {
+    const tree = TopNavBar({
+      ...baseProps(),
+      season: {
+        ...baseProps().season,
+        point_unit: 'Pt',
+      },
+      myFaction: {
+        id: 1,
+        name: 'テスト勢力',
+        color_id: 1,
+        points: -50,
+        settlement_net: -10,
+        ap_refill_halved: true,
+      } as TopNavBarProps['myFaction'],
+    });
+    const text = JSON.stringify(tree);
+    expect(text).not.toContain('勢力ポイント:');
+    expect(text).not.toContain('赤字: AP半減');
+    expect(text).not.toContain('Pt ');
+  });
 });
