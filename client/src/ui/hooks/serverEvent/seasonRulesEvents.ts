@@ -237,6 +237,24 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
         ...(typeof e.endgame_boost === 'boolean' ? { endgame_boost_active: e.endgame_boost } : {}),
       }));
       syncUserMaxAp(deps, nextEffMax);
+      const apVer =
+        typeof e.ap_version === 'number' && Number.isFinite(e.ap_version) && e.ap_version > 0
+          ? e.ap_version
+          : null;
+      if (apVer !== null) {
+        if (deps.lastServerApSyncVersionRef && apVer > deps.lastServerApSyncVersionRef.current) {
+          deps.lastServerApSyncVersionRef.current = apVer;
+        }
+        if (deps.apVersionRef) {
+          deps.apVersionRef.current += 1;
+        }
+        for (const queued of deps.sentActionQueueRef.current) {
+          if (queued && typeof queued === 'object') {
+            (queued as { needsApRefresh?: boolean }).needsApRefresh = true;
+          }
+        }
+        deps.scheduleUserRefresh();
+      }
       if (deps.seasonInitializedRef.current && typeof e.endgame_boost === 'boolean') {
         deps.syncEndgameBoostAndNotify(
           e.endgame_boost,

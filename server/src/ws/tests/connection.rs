@@ -1956,3 +1956,118 @@ async fn read_consistent_user_init_skips_mutex_on_other_user_update_and_rechecks
     assert_eq!(sql_cnt, 2);
     assert_eq!(lock_cnt, 1);
 }
+
+#[tokio::test]
+async fn admin_ap_cap_decrease_advances_global_ap_version_for_ws_init_and_event() {
+    use crate::api::{admin_update_ap_config, AdminConfigUpdate};
+    use crate::protocol::OP_SERVER_EVENT_JSON;
+    use crate::state::ApConfig;
+    use axum::extract::{ConnectInfo, State};
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+    use axum::Json;
+    use std::net::SocketAddr;
+
+    let pool = init_memory_db().await.unwrap();
+    let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let state = Arc::new(AppState::new(
+        test_config(),
+        pool,
+        board,
+        MapGenParams::default_with_seed(1),
+        1,
+    ));
+    let mut init_ap = state.current_ap_config();
+    init_ap.max_ap = 1000;
+    *state.ap_config.write() = init_ap;
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, created_at) VALUES
+         (1, 'u1', 'h', 900, 0, '2026')",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO admin_sessions (token, admin_id, created_at, expires_at_unix)
+         VALUES (?, 'admin', '2026-01-01T00:00:00Z', 4102444800)",
+    )
+    .bind(crate::auth::hash_session_token("adm_tok_cap"))
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    let mut ev_rx = state.broadcast_tx.subscribe();
+    let addr: SocketAddr = "127.0.0.1:22345".parse().unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("x-admin-token", HeaderValue::from_static("adm_tok_cap"));
+
+    // 初回WS読取(900)の直後に管理者が max_ap を 1000 -> 500 へ切下げ
+    let state_for_admin = Arc::clone(&state);
+    let headers_for_admin = headers.clone();
+    let (ap, _, ver, sql_cnt, lock_cnt) =
+        crate::ws::connection::read_consistent_user_init_inner(&state, 1, move || async move {
+            let mut next_cfg = state_for_admin.current_ap_config();
+            next_cfg.max_ap = 500;
+            let resp = admin_update_ap_config(
+                ConnectInfo(addr),
+                State(state_for_admin),
+                headers_for_admin,
+                Json(AdminConfigUpdate {
+                    config: next_cfg,
+                    patch: None,
+                }),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK);
+        })
+        .await;
+
+    assert_eq!(ap, 500);
+    assert!(ver > 0, "上限切下げで ap_version が進むこと");
+    assert_eq!(sql_cnt, 2);
+    assert_eq!(lock_cnt, 1);
+
+    let mut saw_ap_cfg_ver = None;
+    while let Ok(frame) = ev_rx.try_recv() {
+        if frame.first() == Some(&OP_SERVER_EVENT_JSON) {
+            let ev: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+            if ev["type"] == "ap_config_updated" {
+                saw_ap_cfg_ver = ev.get("ap_version").and_then(|v| v.as_u64());
+            }
+        }
+    }
+    assert_eq!(saw_ap_cfg_ver, Some(ver));
+
+    // 対照: max_ap を下げない更新（例: refill_min のみ変更）では ap_version を付与せず超過残高をクランプしない
+    sqlx::query("UPDATE users SET ap = 700 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let mut non_clamp_cfg: ApConfig = state.current_ap_config();
+    non_clamp_cfg.refill_min = non_clamp_cfg.refill_min.saturating_add(1).min(non_clamp_cfg.refill_max);
+    let resp2 = admin_update_ap_config(
+        ConnectInfo(addr),
+        State(Arc::clone(&state)),
+        headers,
+        Json(AdminConfigUpdate {
+            config: non_clamp_cfg,
+            patch: None,
+        }),
+    )
+    .await;
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let ap_after_non_clamp: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(ap_after_non_clamp, 700);
+    let mut saw_second_ver: Option<u64> = None;
+    while let Ok(frame) = ev_rx.try_recv() {
+        if frame.first() == Some(&OP_SERVER_EVENT_JSON) {
+            let ev: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+            if ev["type"] == "ap_config_updated" {
+                saw_second_ver = ev.get("ap_version").and_then(|v| v.as_u64());
+            }
+        }
+    }
+    assert_eq!(saw_second_ver, None);
+}
