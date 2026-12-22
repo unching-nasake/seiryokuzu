@@ -393,7 +393,7 @@ pub(in crate::db) async fn is_empty_db(conn: &mut SqliteConnection) -> Result<bo
 }
 
 /// 初回シーズン確定前の起動メタデータ以外の実データを保持するテーブル一覧（旧スキーマ互換のため存在確認後に走査する）
-const PERSISTENT_DATA_TABLES: &[&str] = &[
+pub(crate) const PERSISTENT_DATA_TABLES: &[&str] = &[
     "season_map_meta",
     "chunks",
     "cell_painter_chunks",
@@ -442,10 +442,13 @@ const PERSISTENT_DATA_TABLES: &[&str] = &[
     "war_wait",
     "war_offers",
     "account_access_stats",
+    "admin_ap_grant_ops",
+    "admin_seed_factions_ops",
+    "admin_timelapse_capture_ops",
 ];
 
 /// 初回起動途中で書き込み得る起動メタデータキー（これらのみが残る DB は初回再試行を許可する）
-const STARTUP_METADATA_ONLY_KEYS: &[&str] = &[
+pub(crate) const STARTUP_METADATA_ONLY_KEYS: &[&str] = &[
     "game_rules",
     "point_settlement_elapsed_ticks",
     "admin_auth_fingerprint",

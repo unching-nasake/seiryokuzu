@@ -6,6 +6,7 @@ use migrations::{
     migrate_schema_v18_to_v30, migrate_schema_v1_to_v17, migrate_schema_v31, migrate_schema_v32,
 };
 pub(in crate::db) use preflight::{is_empty_db, preflight_existing_db_readonly};
+pub(crate) use preflight::{PERSISTENT_DATA_TABLES, STARTUP_METADATA_ONLY_KEYS};
 use sqlx::{SqliteConnection, SqlitePool};
 
 const ALLIANCE_COOLDOWNS: &str = "CREATE TABLE alliance_cooldowns (season_id INTEGER NOT NULL, faction_id INTEGER NOT NULL,
