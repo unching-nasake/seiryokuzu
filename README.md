@@ -91,6 +91,12 @@ npm test
 npm run build
 ```
 
+デバッグ用シミュレーションスクリプト（回帰テスト）:
+
+```sh
+python -m unittest discover -s scripts/tests -p "test_start_debug_sim*.py"
+```
+
 ## 関連ドキュメント
 
 - [開発環境のセットアップ](docs/setup.md) — ブラウザ要件と Windows・macOS・Linux の導入手順
