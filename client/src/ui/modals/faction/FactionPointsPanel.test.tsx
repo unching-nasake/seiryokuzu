@@ -942,4 +942,96 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       'info'
     );
   });
+
+  it('モーダル表示中は detail の旧スナップショットよりライブの次回決算カウントと間隔を優先する', ({
+    onTestFinished,
+  }) => {
+    const doc = new FakeDocument();
+    const root = doc.body as unknown as Element;
+    vi.stubGlobal('document', doc);
+    onTestFinished(() => {
+      render(null, root);
+      vi.unstubAllGlobals();
+    });
+
+    const detail: FactionDetail = {
+      id: 1,
+      name: '赤国',
+      color_id: 1,
+      leader_user_id: 10,
+      initial_core_used: 1,
+      territory_count: 10,
+      core_count: 2,
+      allow_auto_paint: true,
+      points: 500,
+      settlement_income: 100,
+      settlement_upkeep: 20,
+      settlement_tribute_delta: 0,
+      settlement_net: 80,
+      ap_refill_halved: false,
+      point_settlement_interval_ticks: 10,
+      next_point_settlement_in_ticks: 9,
+      point_ap_distribution_cost: 10_000,
+      point_ap_distribution_ticks: 100,
+      point_ap_grant_cooldown_ticks: 10,
+      ap_grant_cooldown_ticks: 0,
+      members: [
+        { user_id: 10, username: 'L1', is_leader: true, is_vice_leader: false, joined_gen: 1 },
+      ],
+    };
+    const baseProps = {
+      actor: { id: 10, faction_id: 1, logout_id: 'tok' },
+      detail,
+      factions: [
+        {
+          id: 1,
+          name: '赤国',
+          color_id: 1,
+          leader_user_id: 10,
+          leader_name: 'L1',
+          initial_core_used: 1,
+          territory_count: 10,
+          core_count: 2,
+          member_count: 1,
+          points: 500,
+        },
+      ],
+      diplomacy: { wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
+      myFactionId: 1,
+      canManage: true,
+      pointUnit: 'G',
+      isPhaseLocked: false,
+      busy: false,
+      busyRef: { current: false },
+      mountedRef: { current: true },
+      setBusy: vi.fn(),
+      onReloadDetail: vi.fn(async () => {}),
+      onRefresh: vi.fn(async () => {}),
+      onToast: vi.fn(),
+    };
+
+    act(() =>
+      render(
+        h(FactionPointsPanel, {
+          ...baseProps,
+          pointSettlementIntervalTicks: 10,
+          nextPointSettlementInTicks: 7,
+        }),
+        root
+      )
+    );
+    expect(root.textContent ?? '').toContain('10Tごと / 残7T');
+
+    act(() =>
+      render(
+        h(FactionPointsPanel, {
+          ...baseProps,
+          pointSettlementIntervalTicks: 12,
+          nextPointSettlementInTicks: 6,
+        }),
+        root
+      )
+    );
+    expect(root.textContent ?? '').toContain('12Tごと / 残6T');
+  });
 });

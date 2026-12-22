@@ -110,13 +110,13 @@ export function FactionPointsPanel({
   const settlementTributeDelta = detail.settlement_tribute_delta ?? 0;
   const settlementNet = detail.settlement_net ?? 0;
   const settlementInterval =
-    detail.point_settlement_interval_ticks ??
     pointSettlementIntervalTicks ??
+    detail.point_settlement_interval_ticks ??
     DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS;
   const nextSettlementIn = Math.max(
     1,
-    detail.next_point_settlement_in_ticks ??
-      nextPointSettlementInTicks ??
+    nextPointSettlementInTicks ??
+      detail.next_point_settlement_in_ticks ??
       settlementInterval
   );
   const distCost =
