@@ -1,0 +1,756 @@
+use super::*;
+
+#[tokio::test]
+async fn migrate_v15_adds_alliance_requests_and_preserves_invites() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP TRIGGER remove_applicant", "DROP TRIGGER remove_alliance_requests",
+        "DROP TABLE alliance_requests", "PRAGMA user_version = 15",
+        "INSERT INTO alliances(season_id,name,color_id) VALUES(1,'旧同盟',1)",
+        "INSERT INTO alliance_invites(season_id,alliance_id,faction_id) VALUES(1,1,2)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    sqlx::query("INSERT INTO alliance_requests(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+        .execute(&pool).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT faction_id FROM alliance_invites").fetch_one(&pool).await.unwrap(), 2);
+    sqlx::query("DELETE FROM alliances").execute(&pool).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM alliance_requests").fetch_one(&pool).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn migrate_v7_creates_timelapse_pending_captures_table() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP TABLE timelapse_pending_captures",
+        "PRAGMA user_version = 7",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&pool).await.unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+
+    sqlx::query(
+        "INSERT INTO timelapse_pending_captures (season_id, map_generation, capture_seq, tick_number, board_width, board_height, snapshot_gz, faction_names_json, created_at) VALUES (1, 0, 1, 1, 10, 10, X'1f8b', '[]', '2026-12-16T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM timelapse_pending_captures")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn migrate_v8_adds_timelapse_render_rules_and_faction_colors() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP TABLE timelapse_faction_colors",
+        "ALTER TABLE timelapse_frames DROP COLUMN max_layers",
+        "ALTER TABLE timelapse_frames DROP COLUMN assimilation_required_ticks",
+        "ALTER TABLE timelapse_pending_captures DROP COLUMN max_layers",
+        "ALTER TABLE timelapse_pending_captures DROP COLUMN assimilation_required_ticks",
+        "ALTER TABLE timelapse_pending_captures DROP COLUMN faction_colors_json",
+        "PRAGMA user_version = 8",
+        "INSERT INTO timelapse_frames (season_id, tick_number, board_width, board_height, snapshot_gz, encoding, keyframe_id, created_at) VALUES (1, 0, 10, 10, X'1f8b', 0, NULL, '2026-12-16T00:00:00Z')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&pool).await.unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+
+    // 旧録画の描画ルール列は NULL のまま保持されること
+    let legacy_rules: (Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT max_layers, assimilation_required_ticks FROM timelapse_frames WHERE season_id = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(legacy_rules, (None, None));
+
+    sqlx::query(
+        "INSERT INTO timelapse_faction_colors (season_id, frame_id, faction_id, color_id) VALUES (1, 1, 2, 7)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let color: i64 = sqlx::query_scalar(
+        "SELECT color_id FROM timelapse_faction_colors WHERE season_id = 1 AND frame_id = 1 AND faction_id = 2",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(color, 7);
+}
+
+#[tokio::test]
+async fn migrate_v9_adds_timelapse_content_hash_column() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "ALTER TABLE timelapse_frames DROP COLUMN content_hash",
+        "PRAGMA user_version = 9",
+        "INSERT INTO timelapse_frames (season_id, tick_number, board_width, board_height, snapshot_gz, encoding, keyframe_id, created_at) VALUES (1, 0, 10, 10, X'1f8b', 0, NULL, '2026-12-16T00:00:00Z')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&pool).await.unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+
+    let hash: Option<String> =
+        sqlx::query_scalar("SELECT content_hash FROM timelapse_frames WHERE season_id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(hash, None);
+}
+
+#[tokio::test]
+async fn migrate_v6_caps_extended_sessions_across_batches_without_extending_short_ones() {
+    let pool = init_memory_db().await.unwrap();
+    let issued = "2026-01-01T09:00:00.999999999+09:00";
+    let cap = chrono::DateTime::parse_from_rfc3339(issued).unwrap().timestamp() + 7 * 86400;
+    sqlx::query("PRAGMA user_version = 6").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO users (id, username, password_hash, created_at) VALUES (1, 'legacy', 'h', ?)")
+        .bind(issued).execute(&pool).await.unwrap();
+    sqlx::query(
+        "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM ids WHERE i < 501)
+         INSERT INTO sessions (token, user_id, created_at, expires_at_unix)
+         SELECT 'legacy-' || i, 1, ?, ? FROM ids",
+    )
+    .bind(issued).bind(cap + 86400).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO sessions (token, user_id, created_at, expires_at_unix)
+                 VALUES ('short', 1, ?, ?), ('invalid', 1, 'invalid', ?)")
+        .bind(issued).bind(cap - 1).bind(cap + 86400).execute(&pool).await.unwrap();
+
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&pool).await.unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let capped: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE expires_at_unix = ?")
+        .bind(cap).fetch_one(&pool).await.unwrap();
+    assert_eq!(capped, 501);
+    let short: i64 = sqlx::query_scalar("SELECT expires_at_unix FROM sessions WHERE token = 'short'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(short, cap - 1);
+    let invalid: i64 = sqlx::query_scalar("SELECT expires_at_unix FROM sessions WHERE token = 'invalid'")
+        .fetch_one(&pool).await.unwrap();
+    assert!(invalid <= 0);
+}
+
+#[tokio::test]
+async fn migrate_push_session_from_v5_preserves_subscriptions() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP INDEX idx_push_session",
+        "ALTER TABLE push_subscriptions DROP COLUMN session_token",
+        "PRAGMA user_version = 5",
+        "INSERT INTO users (id, username, password_hash, created_at) VALUES (42, 'push', 'hash', 'now')",
+        "INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, created_at, updated_at)
+         VALUES (42, 'legacy', 'key', 'auth', 'now', 'now')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&pool).await.unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let row: (String, Option<String>) = sqlx::query_as("SELECT endpoint, session_token FROM push_subscriptions")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(row, ("legacy".into(), None));
+}
+
+#[tokio::test]
+async fn migrate_access_stats_from_v4_preserves_existing_data() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP TABLE account_access_stats",
+        "UPDATE membership_clock SET ticks = 123",
+        "PRAGMA user_version = 4",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&pool).await.unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    sqlx::query("INSERT INTO account_access_stats VALUES (1, 7)").execute(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    let row: (i64, i64) = sqlx::query_as("SELECT ticks, peak FROM membership_clock, account_access_stats")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(row, (123, 7));
+}
+
+#[tokio::test]
+async fn migrate_pending_ceasefires_from_v3() {
+    let pool = init_memory_db().await.unwrap();
+    for table in ["ceasefire_proposals", "war_offers"] {
+        for sql in [
+            format!("DROP INDEX idx_{table}_expiry"),
+            format!("ALTER TABLE {table} DROP COLUMN expires_tick"),
+            format!("ALTER TABLE {table} DROP COLUMN effective_tick"),
+        ] {
+            sqlx::query(&sql).execute(&pool).await.unwrap();
+        }
+    }
+    sqlx::query("ALTER TABLE ceasefire_proposals DROP COLUMN terms_json")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE ceasefire_schedules DROP COLUMN terms_json")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for sql in [
+        "PRAGMA user_version=3",
+        "UPDATE membership_clock SET ticks=123",
+        "INSERT INTO ceasefire_proposals VALUES(1,1,1,2,1,'2026')",
+        "INSERT INTO war_offers VALUES(1,1,2,1)",
+        "UPDATE game_settings SET value=json_remove(value,'$.ceasefire_proposal_ticks','$.ceasefire_grace_ticks','$.ceasefire_expiry_cooldown_ticks') WHERE key='game_rules'",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    let rules=load_game_rules(&pool).await.unwrap();
+    assert_eq!((rules.ceasefire_proposal_ticks,rules.ceasefire_grace_ticks,rules.ceasefire_expiry_cooldown_ticks),(20,10,0));
+    for table in ["ceasefire_proposals", "war_offers"] {
+        assert_eq!(sqlx::query_as::<_,(i64,i64)>(&format!("SELECT expires_tick,effective_tick FROM {table}"))
+            .fetch_one(&pool).await.unwrap(),(143,153));
+    }
+}
+
+#[tokio::test]
+async fn migrate_membership_clock_and_legacy_rules() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP TRIGGER record_join_tick",
+        "DROP TABLE membership_clock",
+        "ALTER TABLE faction_members DROP COLUMN joined_tick",
+        "PRAGMA user_version = 0",
+        "INSERT INTO faction_members(faction_id,user_id,joined_at) VALUES(1,2,'2026')",
+        "UPDATE game_settings SET value = json_remove(value, '$.secession_min_cluster',
+         '$.secession_ap_cost', '$.secession_min_ticks') WHERE key = 'game_rules'",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let rules = load_game_rules(&pool).await.unwrap();
+    assert_eq!(
+        (
+            rules.secession_min_cluster,
+            rules.secession_ap_cost,
+            rules.secession_min_ticks
+        ),
+        (100, 500, 30)
+    );
+    sqlx::query("UPDATE membership_clock SET ticks = 42")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO faction_members(faction_id,user_id,joined_at) VALUES(1,3,'2026')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    create_schema(&pool).await.unwrap();
+    let joined: Vec<Option<i64>> =
+        sqlx::query_scalar("SELECT joined_tick FROM faction_members ORDER BY user_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(joined, vec![None, Some(42)]);
+}
+
+#[tokio::test]
+async fn migrate_recent_disconnect_index_preserves_users() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP INDEX idx_users_recent_disconnect",
+        "PRAGMA user_version = 1",
+        "INSERT INTO users(username,password_hash,created_at,last_disconnected_at)
+         VALUES ('old', '', '2026', 42), ('initial', '', '2026', NULL)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&pool).await.unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT username FROM users INDEXED BY idx_users_recent_disconnect WHERE last_disconnected_at >= 42",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(names, ["old"]);
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users").fetch_one(&pool).await.unwrap();
+    assert_eq!(count, 2);
+}
+
+#[tokio::test]
+async fn migrate_notification_index_includes_category_title() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP INDEX idx_user_notifications_season_user_kind",
+        "CREATE INDEX idx_user_notifications_season_user_kind ON user_notifications(season_id,user_id,kind)",
+        "PRAGMA user_version = 2",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    let cols: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_index_info('idx_user_notifications_season_user_kind') ORDER BY seqno"
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(cols, ["season_id", "user_id", "kind", "title"]);
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&pool).await.unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+}
+
+#[tokio::test]
+async fn migrate_v7_updates_invalidate_war_offers_trigger_for_existing_db() {
+    let pool = init_memory_db().await.unwrap();
+    // 旧 v7 トリガーへ戻して移行対象 DB を再現する
+    for sql in [
+        "DROP TRIGGER invalidate_war_offers",
+        "CREATE TRIGGER invalidate_war_offers AFTER DELETE ON alliance_members BEGIN
+          DELETE FROM war_offers WHERE sender=OLD.faction_id OR recipient=OLD.faction_id
+            OR war_id IN (SELECT war_id FROM war_members WHERE seat=OLD.id);
+          DELETE FROM war_wait WHERE war_id IN (SELECT war_id FROM war_members WHERE seat=OLD.id)
+            AND defender=OLD.faction_id;
+         END",
+        "PRAGMA user_version = 7",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+
+    // 勢力1(単独参戦) vs 同盟Y(勢力2,3) の戦争1 と、勢力1が後から加入した無関係同盟Z を用意
+    for sql in [
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+         VALUES(1,1,'A',1,1,'2026'),(2,1,'B',2,2,'2026'),(3,1,'C',3,3,'2026'),(4,1,'D',4,4,'2026')",
+        "INSERT INTO alliances VALUES(1,1,'Y',1),(2,1,'Z',2)",
+        "INSERT INTO alliance_members(id,season_id,alliance_id,faction_id)
+         VALUES(10,1,1,2),(11,1,1,3),(20,1,2,1),(21,1,2,4)",
+        "INSERT INTO campaigns(id,season_id,origin,target,started_at,defense_name) VALUES(1,1,1,2,'2026','Y')",
+        "INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at,war_id) VALUES(1,1,2,'2026',1)",
+        "INSERT INTO war_members(war_id,fid,name,seat,attacking,joined)
+         VALUES(1,1,'A',NULL,1,1),(1,2,'B',10,0,1)",
+        "INSERT INTO war_offers(war_id,sender,recipient,expires_tick,effective_tick) VALUES(1,1,2,20,30)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+
+    // 1) 戦争1に無関係な同盟Zから勢力1が離脱しても、戦争1の一括停戦提案は消えないこと
+    sqlx::query("DELETE FROM alliance_members WHERE id = 20")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let offers_after_unrelated: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM war_offers WHERE war_id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        offers_after_unrelated, 1,
+        "無関係な同盟離脱では戦争1の一括停戦提案が消えてはいけません"
+    );
+
+    // 2) 戦争1の参加席・代表である勢力2が同盟Yから離脱した場合は一括停戦提案が消えること
+    sqlx::query("DELETE FROM alliance_members WHERE id = 10")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let offers_after_rep_change: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM war_offers WHERE war_id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        offers_after_rep_change, 0,
+        "参加席・代表が変わった場合は一括停戦提案が削除されるべきです"
+    );
+}
+
+#[tokio::test]
+async fn migrate_both_v8_branches_and_v10_to_v11() {
+    for (version, has_pending) in [(8, false), (8, true), (10, true)] {
+        let pool = init_memory_db().await.unwrap();
+        if !has_pending {
+            sqlx::query("DROP TABLE timelapse_pending_captures").execute(&pool).await.unwrap();
+        } else {
+            sqlx::query("INSERT INTO timelapse_pending_captures (season_id, map_generation, capture_seq, tick_number, board_width, board_height, snapshot_gz, faction_names_json, created_at) VALUES (1, 0, 1, 1, 10, 10, X'1f8b', '[]', '2026-12-16T00:00:00Z')")
+                .execute(&pool).await.unwrap();
+        }
+        for sql in [
+            "DROP TRIGGER invalidate_war_offers",
+            &format!("PRAGMA user_version = {version}"),
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        create_schema(&pool).await.unwrap();
+        create_schema(&pool).await.unwrap();
+        let row: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT user_version FROM pragma_user_version),
+                    (SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='invalidate_war_offers'),
+                    (SELECT COUNT(*) FROM timelapse_pending_captures WHERE snapshot_gz=X'1f8b')",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(row, (SCHEMA_VERSION, 1, i64::from(has_pending)));
+    }
+}
+
+#[tokio::test]
+async fn v11_preserves_auto_paint_settings_and_initializes_versions() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "ALTER TABLE users DROP COLUMN auto_paint_versions",
+        "INSERT INTO users (id, username, password_hash, created_at, auto_paint_pct) VALUES (1, 'legacy', 'h', 'now', 75)",
+        "PRAGMA user_version = 11",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    let row: (i64, String) = sqlx::query_as("SELECT auto_paint_pct, auto_paint_versions FROM users WHERE id = 1")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(row, (75, "{}".to_owned()));
+}
+
+#[tokio::test]
+async fn migrate_v13_splits_pair_and_representative_invalidation() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP TRIGGER invalidate_leaving_pair",
+        "DROP TRIGGER invalidate_war_offers",
+        "CREATE TRIGGER invalidate_war_offers AFTER DELETE ON alliance_members BEGIN
+          DELETE FROM war_offers WHERE war_id IN (SELECT war_id FROM war_members WHERE seat=OLD.id);
+         END",
+        "PRAGMA user_version = 13",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN
+         ('invalidate_leaving_pair','invalidate_war_offers') AND sql LIKE '%war_joint%'"
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(count, 2);
+}
+
+#[tokio::test]
+async fn migrate_v12_creates_admin_ap_grant_ops_table() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP TABLE admin_ap_grant_ops",
+        "PRAGMA user_version = 12",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let cols: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info('admin_ap_grant_ops') ORDER BY cid",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        cols,
+        [
+            "operation_id",
+            "admin_id",
+            "target_user_id",
+            "mode",
+            "amount",
+            "response_json",
+            "created_at_unix",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn migrate_v16_creates_admin_ops_idempotency_tables() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP TABLE admin_seed_factions_ops",
+        "DROP TABLE admin_timelapse_capture_ops",
+        "PRAGMA user_version = 16",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let seed_cols: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info('admin_seed_factions_ops') ORDER BY cid",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        seed_cols,
+        [
+            "operation_id",
+            "admin_id",
+            "season_id",
+            "entity_generation",
+            "request_hash",
+            "response_json",
+            "created_at_unix",
+        ]
+    );
+    let tl_cols: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info('admin_timelapse_capture_ops') ORDER BY cid",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        tl_cols,
+        [
+            "operation_id",
+            "admin_id",
+            "season_id",
+            "entity_generation",
+            "tick_number",
+            "frame_id",
+            "created_at_unix",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn v14_defaults_lake_area_and_preserves_saved_terrain() {
+    use crate::db::{begin_immediate, load_existing_board_only, persist_board_in_tx};
+    use crate::{board::Board, map_gen::MapGenParams};
+
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams {
+        max_lake_count: Some(2),
+        ..MapGenParams::default_with_seed(123)
+    };
+    // 既定の5%を超える湖を持つ旧盤面。移行時に埋め戻されないこと。
+    let mut terrain = vec![0; 250 * 250];
+    for y in 10..110 {
+        terrain[y * 250 + 10..y * 250 + 110].fill(1);
+    }
+    for y in 40..70 {
+        terrain[y * 250 + 40..y * 250 + 70].fill(0);
+    }
+    let board = Board::from_terrain(250, 250, &terrain);
+    let mut tx = begin_immediate(&pool).await.unwrap();
+    persist_board_in_tx(&mut tx, 1, &params, &board).await.unwrap();
+    tx.commit().await.unwrap();
+    for sql in [
+        "ALTER TABLE season_map_meta DROP COLUMN max_lake_area_pct",
+        "PRAGMA user_version = 14",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    let (loaded, meta) = load_existing_board_only(&pool, 1).await.unwrap().unwrap();
+    assert_eq!(meta.max_lake_area_pct, 5);
+    assert_eq!(meta, params);
+    assert!(loaded.cells == board.cells);
+}
+
+#[tokio::test]
+async fn migrate_v17_adds_faction_member_joined_gen_and_trigger() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP TRIGGER IF EXISTS assign_faction_member_gen",
+        "DROP TABLE IF EXISTS faction_member_gen_seq",
+        "ALTER TABLE faction_members DROP COLUMN joined_gen",
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at) VALUES (1, 1, 'F1', 1, 1, '2026')",
+        "INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (1, 1, '2026-01-01T00:00:00Z'), (1, 2, '2026-01-02T00:00:00Z')",
+        "PRAGMA user_version = 17",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    create_schema(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let gens: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT user_id, joined_gen FROM faction_members WHERE faction_id = 1 ORDER BY user_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(gens, vec![(1, 1), (2, 2)]);
+
+    // 削除後に同じ勢力へ再加入しても世代を再利用しない
+    sqlx::query("DELETE FROM faction_members WHERE faction_id = 1 AND user_id = 2")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (1, 2, '2026-01-03T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let rejoined_gen: i64 = sqlx::query_scalar(
+        "SELECT joined_gen FROM faction_members WHERE faction_id = 1 AND user_id = 2",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rejoined_gen, 3);
+}
+
+#[tokio::test]
+async fn migrate_v17_bulk_backfills_mixed_same_timestamp_thousands_and_preserves_v18() {
+    let pool = init_memory_db().await.unwrap();
+    sqlx::query("DROP TRIGGER IF EXISTS assign_faction_member_gen")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE IF EXISTS faction_member_gen_seq")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at) VALUES
+         (1, 1, 'F1', 1, 1, '2026'),
+         (2, 1, 'F2', 2, 2, '2026')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 既採番(joined_gen=10, 12)と同時刻の未採番(joined_gen=0)を混在させる
+    sqlx::query(
+        "INSERT INTO faction_members (faction_id, user_id, joined_at, joined_gen) VALUES
+         (1, 1, '2026-01-01T00:00:00Z', 10),
+         (2, 2, '2026-01-02T00:00:00Z', 12),
+         (2, 3, '2026-01-01T00:00:00Z', 0),
+         (1, 4, '2026-01-01T00:00:00Z', 0),
+         (1, 2, '2026-01-01T00:00:00Z', 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // さらに数千件(2,500件)の未採番を追加して集合バックフィルを検証
+    let mut tx = pool.begin().await.unwrap();
+    for uid in 100..2600_i64 {
+        let fid = if uid % 2 == 0 { 1 } else { 2 };
+        let ts = if uid < 1350 {
+            "2026-01-03T00:00:00Z"
+        } else {
+            "2026-01-04T00:00:00Z"
+        };
+        sqlx::query(
+            "INSERT INTO faction_members (faction_id, user_id, joined_at, joined_gen) VALUES (?, ?, ?, 0)",
+        )
+        .bind(fid)
+        .bind(uid)
+        .bind(ts)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    sqlx::query("PRAGMA user_version = 17")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    // v17 -> 現行スキーマへ移行
+    create_schema(&pool).await.unwrap();
+
+    // 既採番値は変更されない
+    let existing: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT faction_id, user_id, joined_gen FROM faction_members WHERE (faction_id, user_id) IN ((1, 1), (2, 2)) ORDER BY faction_id, user_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(existing, vec![(1, 1, 10), (2, 2, 12)]);
+
+    // 同時刻未採番は faction_id ASC, user_id ASC 順で max_existing+1 (13) から採番される
+    let same_ts: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT faction_id, user_id, joined_gen FROM faction_members
+         WHERE (faction_id, user_id) IN ((1, 2), (1, 4), (2, 3))
+         ORDER BY joined_gen ASC",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(same_ts, vec![(1, 2, 13), (1, 4, 14), (2, 3, 15)]);
+
+    let (total_rows, min_new, max_new, next_gen): (i64, i64, i64, i64) = (
+        sqlx::query_scalar("SELECT COUNT(*) FROM faction_members").fetch_one(&pool).await.unwrap(),
+        sqlx::query_scalar("SELECT MIN(joined_gen) FROM faction_members WHERE joined_gen >= 13").fetch_one(&pool).await.unwrap(),
+        sqlx::query_scalar("SELECT MAX(joined_gen) FROM faction_members").fetch_one(&pool).await.unwrap(),
+        sqlx::query_scalar("SELECT next_gen FROM faction_member_gen_seq WHERE id = 1").fetch_one(&pool).await.unwrap(),
+    );
+    assert_eq!(total_rows, 2505);
+    assert_eq!(min_new, 13);
+    assert_eq!(max_new, 12 + 2503);
+    assert_eq!(next_gen, max_new + 1);
+
+    // 再起動相当（すでに v18+）では既存世代を一切書き換えない
+    create_schema(&pool).await.unwrap();
+    let max_after: i64 = sqlx::query_scalar("SELECT MAX(joined_gen) FROM faction_members")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let next_after: i64 = sqlx::query_scalar("SELECT next_gen FROM faction_member_gen_seq WHERE id = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(max_after, max_new);
+    assert_eq!(next_after, next_gen);
+
+    // 再加入時は世代を再利用しない
+    sqlx::query("DELETE FROM faction_members WHERE faction_id = 1 AND user_id = 4")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (1, 4, '2026-01-05T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let rejoined: i64 = sqlx::query_scalar(
+        "SELECT joined_gen FROM faction_members WHERE faction_id = 1 AND user_id = 4",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rejoined, next_gen);
+}
