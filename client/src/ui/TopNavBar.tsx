@@ -260,7 +260,7 @@ export function TopNavBar(props: TopNavBarProps) {
             <div class="map-settings-menu">
               <div class="map-settings-title">表示モード</div>
               <div class="map-settings-modes">
-                {OVERLAY_LABELS.map((item) => {
+                {OVERLAY_LABELS.filter((item) => item.mode !== 5 || Boolean(myFaction)).map((item) => {
                   const isDisabled = timelapseMode && (item.mode === 4 || item.mode === 7);
                   return (
                     <button

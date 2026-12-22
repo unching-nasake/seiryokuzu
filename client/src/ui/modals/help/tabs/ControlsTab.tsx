@@ -130,7 +130,7 @@ export function ControlsTab({ season }: { season: SeasonStatus }) {
                 マップ表示・サウンド
               </p>
               <table><thead><tr><th>キー</th><th>操作</th></tr></thead><tbody>
-                <tr><td><kbd>1〜6</kbd></td><td>表示モード切替（1:標準 / 2:勢力色 / 3:重ね塗り層数 / 4:中核/同化 / 5:同盟 / 6:外交）</td></tr>
+                <tr><td><kbd>1〜8</kbd></td><td>表示モード切替（1:標準 / 2:勢力色 / 3:重ね塗り層数 / 4:開発度 / 5:中核/同化 / 6:同盟 / 7:保護国 / 8:外交 ※外交は勢力参加時のみ）</td></tr>
                 <tr><td><kbd>N</kbd> / <kbd>G</kbd> / <kbd>K</kbd> / <kbd>Shift+M</kbd></td><td>勢力名表示 / グリッド線 / 中核マスの印 / ミニマップの ON/OFF</td></tr>
                 <tr><td><kbd>Shift+S</kbd></td><td>効果音の ON/OFF 切替</td></tr>
               </tbody></table>

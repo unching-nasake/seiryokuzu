@@ -634,6 +634,10 @@ export function useKeyboardShortcuts({
             toggleTimelapse();
             break;
           case 'selectOverlayMode':
+            // 外交モード(5)は勢力参加中ユーザーのみ切替を許可する
+            if (liveAction.mode === 5 && !stateRef.current.user?.faction_id) {
+              break;
+            }
             setOverlayMode(liveAction.mode);
             break;
           case 'toggleMultiSelect':
