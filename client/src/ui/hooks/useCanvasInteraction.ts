@@ -104,7 +104,9 @@ export type PointerClickIntent =
   | 'normal-paint-confirm'
   | 'normal-paint-immediate'
   | 'normal-recolor-confirm'
-  | 'normal-recolor-immediate';
+  | 'normal-recolor-immediate'
+  | 'normal-develop-confirm'
+  | 'normal-develop-immediate';
 
 export type PointerClickIntentDeps = Pick<
   UseCanvasInteractionParams,
@@ -185,6 +187,9 @@ export function resolvePointerClickIntent(
   if (params.factionSpawnPickActiveRef.current) return 'faction-spawn-pick';
   if (cur.actionMode === 0) {
     return cur.confirmTapMode ? 'normal-paint-confirm' : 'normal-paint-immediate';
+  }
+  if (cur.actionMode === 2) {
+    return cur.confirmTapMode ? 'normal-develop-confirm' : 'normal-develop-immediate';
   }
   return cur.confirmTapMode ? 'normal-recolor-confirm' : 'normal-recolor-immediate';
 }

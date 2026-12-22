@@ -13,7 +13,7 @@ import {
 } from './useCanvasInteraction';
 
 function createIntentDeps(overrides: Partial<{
-  actionMode: 0 | 1;
+  actionMode: 0 | 1 | 2;
   eyedropperActive: boolean;
   canRecolor: boolean;
   timelapseMode: boolean;
@@ -175,6 +175,29 @@ describe('resolvePointerClickIntent / shouldExecutePointerClick', () => {
     const clusterDeps = createIntentDeps({ multiSelectActive: true, multiSelectTool: 'cluster' });
     const clusterPress = resolvePointerClickIntent(clusterDeps, false);
     expect(shouldExecutePointerClick(clusterPress, resolvePointerClickIntent(clusterDeps, false))).toBe(true);
+  });
+
+  it('再着色(actionMode=1)と開発(actionMode=2)の押下目的を区別し、確認あり/なし双方で切替後の確定を拒否する', () => {
+    for (const confirmTapMode of [false, true]) {
+      const deps = createIntentDeps({ actionMode: 2 });
+      deps.stateRef.current.confirmTapMode = confirmTapMode;
+      const devPress = resolvePointerClickIntent(deps, false);
+      expect(devPress).toBe(confirmTapMode ? 'normal-develop-confirm' : 'normal-develop-immediate');
+
+      // 同じ開発モードなら許可
+      expect(shouldExecutePointerClick(devPress, resolvePointerClickIntent(deps, false))).toBe(true);
+
+      // 開発押下 -> M 2回相当で再着色(1)へ切替 -> 解放は拒否
+      deps.stateRef.current.actionMode = 0;
+      deps.stateRef.current.actionMode = 1;
+      const recolorIntent = resolvePointerClickIntent(deps, false);
+      expect(recolorIntent).toBe(confirmTapMode ? 'normal-recolor-confirm' : 'normal-recolor-immediate');
+      expect(shouldExecutePointerClick(devPress, recolorIntent)).toBe(false);
+
+      // 逆方向: 再着色押下 -> 開発(2)へ切替 -> 解放は拒否
+      deps.stateRef.current.actionMode = 2;
+      expect(shouldExecutePointerClick(recolorIntent, resolvePointerClickIntent(deps, false))).toBe(false);
+    }
   });
 });
 
