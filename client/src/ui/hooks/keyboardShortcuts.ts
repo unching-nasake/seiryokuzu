@@ -44,6 +44,9 @@ export interface LiveKeyContext {
   isAutoPaintEdit: boolean;
   isCessionEdit: boolean;
   isCessionPreview: boolean;
+  isAbandonEdit?: boolean;
+  isAbandonPreview?: boolean;
+  isAbandonBusy?: boolean;
   isMultiSelectActive: boolean;
   isMultiSelectRunning: boolean;
   isFactionSpawnPick: boolean;
@@ -93,7 +96,7 @@ export function resolveLiveKeyAction(
   ctx: LiveKeyContext
 ): LiveKeyAction | null {
   if (e.ctrlKey || e.metaKey || e.altKey) return null;
-  if (ctx.hasConfirmDialog) return null;
+  if (ctx.hasConfirmDialog || ctx.isAbandonPreview || ctx.isAbandonBusy) return null;
 
   // モーダル表示中は同じモーダルのショートカットキーのみトグル閉鎖として許可する
   if (ctx.modal !== null) {
@@ -108,6 +111,7 @@ export function resolveLiveKeyAction(
     ctx.isAutoPaintEdit ||
     ctx.isCessionEdit ||
     ctx.isCessionPreview ||
+    Boolean(ctx.isAbandonEdit) ||
     ctx.isMultiSelectActive ||
     ctx.isMultiSelectRunning ||
     ctx.isFactionSpawnPick;
@@ -146,6 +150,7 @@ export function resolveLiveKeyAction(
     !ctx.isAutoPaintEdit &&
     !ctx.isCessionEdit &&
     !ctx.isCessionPreview &&
+    !ctx.isAbandonEdit &&
     !ctx.isMultiSelectRunning;
 
   if (!e.shiftKey && lower === 'b' && canUsePaintTools) {

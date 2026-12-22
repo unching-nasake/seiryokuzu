@@ -892,12 +892,19 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     buffersRef,
     user,
     seasonPhase: season.phase,
+    boardGeneration: diplomacy.map_generation ?? 0,
     timelapseMode,
     timelapseModeRef,
     autoPaintEditActiveRef,
     exitAutoPaintEditMode,
     exitMultiSelectModeRef,
     resetCessionState,
+    clearSelectedCell: () => {
+      setSelectedCell(null);
+      selectedInfoRef.current = null;
+      clearHoverState();
+      notifyInspectListeners();
+    },
     requestOverlayRedraw: requestOverlayRedrawStable,
     closeModal: closeModalCallback,
     openFactionModal: () => openFactionModalCallback(),
@@ -920,8 +927,10 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     abandonSelectedCount,
     abandonSpanCount,
     abandonBusy,
+    abandonBusyRef,
     abandonPreview,
     abandonPreviewOpen,
+    abandonPreviewOpenRef,
     setAbandonPreviewOpen,
     abandonPreviewChangedNotice,
     syncAbandonSelectedKeys,
@@ -934,10 +943,14 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   } = abandonController;
 
   useEffect(() => {
-    if ((cessionEditActive || autoPaintEditActive || multiSelectActive) && abandonEditActiveRef.current) {
+    if (
+      (cessionEditActive || autoPaintEditActive || multiSelectActive) &&
+      abandonEditActiveRef.current &&
+      !abandonBusyRef.current
+    ) {
       resetAbandonState();
     }
-  }, [abandonEditActiveRef, autoPaintEditActive, cessionEditActive, multiSelectActive, resetAbandonState]);
+  }, [abandonBusyRef, abandonEditActiveRef, autoPaintEditActive, cessionEditActive, multiSelectActive, resetAbandonState]);
 
   const ceasefireTermsController = useCeasefireTermsController({
     stateRef,
@@ -1478,10 +1491,17 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   });
 
   const enterMultiSelectWithReset = useCallback(() => {
+    if (
+      abandonEditActiveRef.current ||
+      abandonPreviewOpenRef.current ||
+      abandonBusyRef.current
+    ) {
+      return;
+    }
     resetCessionState();
     resetCeasefireTermsState();
     enterMultiSelectMode();
-  }, [enterMultiSelectMode, resetCeasefireTermsState, resetCessionState]);
+  }, [abandonBusyRef, abandonEditActiveRef, abandonPreviewOpenRef, enterMultiSelectMode, resetCeasefireTermsState, resetCessionState]);
 
   const openAuthModalCallback = useCallback(() => setModal('auth'), []);
   const openFactionModalCallback = useCallback(() => setModal('faction'), []);
@@ -1573,6 +1593,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     cessionPreviewRef,
     ceasefirePreviewRef,
     abandonEditActiveRef,
+    abandonBusyRef,
+    abandonPreviewOpenRef,
     abandonEditToolRef,
     abandonSpacePanRef,
     abandonSelectedKeysRef,
@@ -1761,6 +1783,9 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     modalRef,
     notifModalBusyRef,
     multiSelectRunningRef,
+    abandonEditActiveRef,
+    abandonPreviewOpenRef,
+    abandonBusyRef,
     selectedInfoRef,
     fetchServerNotificationsRef,
     onBrowserNotifClickRef,
@@ -1833,6 +1858,9 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       }
     },
     cessionSelectedKeysRef,
+    abandonEditActiveRef,
+    abandonPreviewOpenRef,
+    abandonBusyRef,
     factionSpawnPickActiveRef,
     highlightedLogAreaRef,
     selectedInfoRef,

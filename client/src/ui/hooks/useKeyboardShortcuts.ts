@@ -70,6 +70,9 @@ export interface UseKeyboardShortcutsParams {
   ceasefireTermsBusyRef?: RefBox<boolean>;
   closeCeasefireModal?: () => void;
   cessionSelectedKeysRef: RefBox<Set<number>>;
+  abandonEditActiveRef?: RefBox<boolean>;
+  abandonPreviewOpenRef?: RefBox<boolean>;
+  abandonBusyRef?: RefBox<boolean>;
   factionSpawnPickActiveRef: RefBox<boolean>;
   highlightedLogAreaRef: RefBox<unknown | null>;
   selectedInfoRef: RefBox<unknown | null>;
@@ -183,6 +186,9 @@ export function useKeyboardShortcuts({
   ceasefireTermsBusyRef,
   closeCeasefireModal,
   cessionSelectedKeysRef,
+  abandonEditActiveRef,
+  abandonPreviewOpenRef,
+  abandonBusyRef,
   factionSpawnPickActiveRef,
   highlightedLogAreaRef,
   selectedInfoRef,
@@ -599,6 +605,9 @@ export function useKeyboardShortcuts({
           isCessionEdit: cessionEditActiveRef.current,
           isCessionPreview:
             cessionPreviewRef.current !== null || Boolean(ceasefirePreviewRef?.current),
+          isAbandonEdit: Boolean(abandonEditActiveRef?.current),
+          isAbandonPreview: Boolean(abandonPreviewOpenRef?.current),
+          isAbandonBusy: Boolean(abandonBusyRef?.current),
           isMultiSelectActive: multiSelectActiveRef.current,
           isMultiSelectRunning: multiSelectRunningRef.current,
           isFactionSpawnPick: factionSpawnPickActiveRef.current,
