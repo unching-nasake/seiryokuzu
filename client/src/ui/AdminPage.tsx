@@ -151,11 +151,10 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
   const logoutIdRef = useRef<string | null>(null);
   const statusGenRef = useRef(0);
   const pendingSeedOpRef = useRef<{ key: string; operationId: string } | null>(null);
-  const pendingCaptureOpRef = useRef<{ entityGeneration: string; operationId: string } | null>(null);
   const backupsSeqRef = useRef(0);
-  // タイムアウト等で結果不明になった手動Tickの操作IDと対象（管理者・シーズン・盤面世代）を分離保持し、
-  // 401再認証後も同じ管理者・同じ対象と確認できた場合のみ再確認に使う
-  const { pendingManualTickOpRef, pendingApGrants } = usePendingAdminOperations();
+  // タイムアウト等で結果不明になった手動Tick・手動撮影の操作IDと対象（管理者・シーズン・盤面世代）を分離保持し、
+  // 401再認証やゲーム画面との往復後も同じ管理者・同じ対象と確認できた場合のみ再確認に使う
+  const { pendingManualTickOpRef, pendingCaptureOpRef, pendingApGrants } = usePendingAdminOperations();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -834,17 +833,22 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
     const entityGeneration = getBoardGeneration();
     if (!entityGeneration || !beginBusy()) return;
     const generation = statusGenRef.current;
+    const adminKey = `${status?.admin_id ?? ''}:${logoutIdRef.current ?? ''}`;
     const prevOp = pendingCaptureOpRef.current;
-    const op =
-      prevOp && prevOp.entityGeneration === entityGeneration
-        ? prevOp
-        : {
-            entityGeneration,
-            operationId:
-              typeof globalThis.crypto?.randomUUID === 'function'
-                ? globalThis.crypto.randomUUID()
-                : `tl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`,
-          };
+    const matchesPrev =
+      prevOp !== null &&
+      prevOp.entityGeneration === entityGeneration &&
+      prevOp.adminKey === adminKey;
+    const op = matchesPrev
+      ? prevOp
+      : {
+          entityGeneration,
+          adminKey,
+          operationId:
+            typeof globalThis.crypto?.randomUUID === 'function'
+              ? globalThis.crypto.randomUUID()
+              : `tl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`,
+        };
     pendingCaptureOpRef.current = op;
     setNotice(null);
     try {
@@ -858,7 +862,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
         kind: 'ok',
       });
     } catch (err) {
-      if (!isUncertainAdminOperation(err, prevOp !== null && prevOp.entityGeneration === entityGeneration)) {
+      if (!isUncertainAdminOperation(err, matchesPrev)) {
         if (pendingCaptureOpRef.current === op) pendingCaptureOpRef.current = null;
       }
       await handleBoardCommitError(err, generation);
