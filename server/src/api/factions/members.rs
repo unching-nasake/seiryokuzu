@@ -506,152 +506,190 @@ pub async fn get_faction_detail(
     if let Err(r) = check_read_rate_limit(&state, &ip) {
         return r;
     }
+    get_faction_detail_with_hook(state, headers, faction_id, |_| async {}).await
+}
+
+pub(crate) async fn get_faction_detail_with_hook<F, Fut>(
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    faction_id: i64,
+    mut after_db_read: F,
+) -> Response
+where
+    F: FnMut(usize) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    const MAX_CONSISTENT_ATTEMPTS: usize = 3;
     // 勢力メンバー・内部権限・方針を含むため、ログイン済みかつ対象勢力に所属する本人限定とする
     let _lifecycle = state.season_lifecycle_lock.read().await;
-    let version = FactionReadVersion::capture(&state);
-    let season_id = version.season_id;
-    let (uid, mut tx) = match faction_read_session(&state, &headers).await {
-        Ok(session) => session,
-        Err(response) => return response,
-    };
-    let user_faction_id: i64 = match sqlx::query_scalar("SELECT faction_id FROM users WHERE id = ?")
-        .bind(uid)
+    for attempt in 0..MAX_CONSISTENT_ATTEMPTS {
+        let version = FactionReadVersion::capture(&state);
+        let season_id = version.season_id;
+        let (uid, mut tx) = match faction_read_session(&state, &headers).await {
+            Ok(session) => session,
+            Err(response) => return response,
+        };
+        let user_faction_id: i64 =
+            match sqlx::query_scalar("SELECT faction_id FROM users WHERE id = ?")
+                .bind(uid)
+                .fetch_optional(&mut *tx)
+                .await
+            {
+                Ok(Some(fid)) => fid,
+                Ok(None) => return api_err(StatusCode::UNAUTHORIZED, "ログインが必要です"),
+                Err(e) => return api_internal_err("ユーザー所属勢力確認失敗", e),
+            };
+        if user_faction_id <= 0 || user_faction_id != faction_id {
+            return api_err(
+                StatusCode::FORBIDDEN,
+                "所属していない勢力の詳細情報は閲覧できません",
+            );
+        }
+
+        let frow = match sqlx::query(
+            r#"
+            SELECT id, name, color_id, leader_user_id, initial_core_used, territory_count, core_count,
+                   allow_auto_paint, allow_member_declare_war, allow_member_recolor, join_policy,
+                   protection_remaining_ticks, points, ap_grant_cooldown_ticks
+            FROM factions WHERE id = ? AND season_id = ?
+            "#,
+        )
+        .bind(faction_id)
+        .bind(season_id)
         .fetch_optional(&mut *tx)
         .await
-    {
-        Ok(Some(fid)) => fid,
-        Ok(None) => return api_err(StatusCode::UNAUTHORIZED, "ログインが必要です"),
-        Err(e) => return api_internal_err("ユーザー所属勢力確認失敗", e),
-    };
-    if user_faction_id <= 0 || user_faction_id != faction_id {
-        return api_err(
-            StatusCode::FORBIDDEN,
-            "所属していない勢力の詳細情報は閲覧できません",
-        );
-    }
+        {
+            Ok(Some(r)) => r,
+            Ok(None) => return api_err(StatusCode::NOT_FOUND, "勢力が見つかりません"),
+            Err(e) => return api_internal_err("勢力詳細取得失敗", e),
+        };
 
-    let frow = match sqlx::query(
-        r#"
-        SELECT id, name, color_id, leader_user_id, initial_core_used, territory_count, core_count,
-               allow_auto_paint, allow_member_declare_war, allow_member_recolor, join_policy,
-               protection_remaining_ticks, points, ap_grant_cooldown_ticks
-        FROM factions WHERE id = ? AND season_id = ?
-        "#,
-    )
-    .bind(faction_id)
-    .bind(season_id)
-    .fetch_optional(&mut *tx)
-    .await
-    {
-        Ok(Some(r)) => r,
-        Ok(None) => return api_err(StatusCode::NOT_FOUND, "勢力が見つかりません"),
-        Err(e) => return api_internal_err("勢力詳細取得失敗", e),
-    };
+        let leader_id: i64 = frow.get("leader_user_id");
+        let mrows = match sqlx::query(
+            r#"
+            SELECT fm.user_id, u.username, fm.is_vice_leader, fm.joined_gen
+            FROM faction_members fm
+            JOIN users u ON u.id = fm.user_id
+            WHERE fm.faction_id = ?
+            ORDER BY (fm.user_id = ?) DESC, fm.is_vice_leader DESC, fm.joined_at ASC
+            "#,
+        )
+        .bind(faction_id)
+        .bind(leader_id)
+        .fetch_all(&mut *tx)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(e) => return api_internal_err("勢力メンバー一覧取得失敗", e),
+        };
 
-    let leader_id: i64 = frow.get("leader_user_id");
-    let mrows = match sqlx::query(
-        r#"
-        SELECT fm.user_id, u.username, fm.is_vice_leader, fm.joined_gen
-        FROM faction_members fm
-        JOIN users u ON u.id = fm.user_id
-        WHERE fm.faction_id = ?
-        ORDER BY (fm.user_id = ?) DESC, fm.is_vice_leader DESC, fm.joined_at ASC
-        "#,
-    )
-    .bind(faction_id)
-    .bind(leader_id)
-    .fetch_all(&mut *tx)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(e) => return api_internal_err("勢力メンバー一覧取得失敗", e),
-    };
+        if let Err(e) = tx.commit().await {
+            return api_internal_err("読み取り終了失敗", e);
+        }
 
-    if let Err(e) = tx.commit().await {
-        return api_internal_err("読み取り終了失敗", e);
-    }
+        after_db_read(attempt).await;
 
-    let members: Vec<FactionMemberInfo> = mrows
-        .into_iter()
-        .map(|r| {
-            let uid: i64 = r.get("user_id");
-            FactionMemberInfo {
-                user_id: uid,
-                username: r.get("username"),
-                is_leader: uid == leader_id,
-                is_vice_leader: uid != leader_id && r.get::<i64, _>("is_vice_leader") != 0,
-                joined_gen: r.get("joined_gen"),
+        let members: Vec<FactionMemberInfo> = mrows
+            .into_iter()
+            .map(|r| {
+                let uid: i64 = r.get("user_id");
+                FactionMemberInfo {
+                    user_id: uid,
+                    username: r.get("username"),
+                    is_leader: uid == leader_id,
+                    is_vice_leader: uid != leader_id && r.get::<i64, _>("is_vice_leader") != 0,
+                    joined_gen: r.get("joined_gen"),
+                }
+            })
+            .collect();
+
+        let pts: i64 = frow.get("points");
+        let rules_cfg = state.current_game_rules();
+        let cost_cfg = state.current_cost_config();
+        let settlement_elapsed = state.point_settlement_elapsed_ticks.load(Ordering::Acquire);
+        let next_settlement_in = rules_cfg
+            .point_settlement_interval_ticks
+            .saturating_sub(settlement_elapsed)
+            .max(1);
+        let (wars, protectorates) =
+            match crate::api::public::load_active_economy_diplomacy(&state.pool, season_id).await {
+                Ok(v) => v,
+                Err(e) => return api_internal_err("勢力収支計算用の外交情報取得失敗", e),
+            };
+        let econ = if let Ok(fid_u16) = u16::try_from(faction_id) {
+            let board_arc = Arc::clone(&state.board);
+            let rules_bg = rules_cfg;
+            let cost_bg = cost_cfg;
+            match tokio::task::spawn_blocking(move || {
+                let board = board_arc.read();
+                crate::board::compute_faction_economy_with_upkeep_details(
+                    &board,
+                    fid_u16,
+                    &wars,
+                    &protectorates,
+                    &cost_bg,
+                    &rules_bg,
+                    None,
+                )
+                .by_faction
+                .get(&fid_u16)
+                .copied()
+                .unwrap_or_default()
+            })
+            .await
+            {
+                Ok(v) => v,
+                Err(e) => return api_internal_err("勢力収支計算タスク失敗", e),
             }
-        })
-        .collect();
+        } else {
+            crate::board::FactionEconomySnapshot::default()
+        };
 
-    if !version.unchanged(&state) {
-        return api_err(StatusCode::CONFLICT, "盤面が更新されました。再取得してください");
+        // DB・決算カウント・外交・盤面収支の取得開始から応答確定まで同一確定状態であることを検証する
+        if !version.unchanged(&state) {
+            if attempt + 1 < MAX_CONSISTENT_ATTEMPTS {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            return api_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "勢力状態が更新中のため再取得してください",
+            );
+        }
+
+        return Json(serde_json::json!({
+            "id": frow.get::<i64, _>("id"),
+            "name": frow.get::<String, _>("name"),
+            "color_id": frow.get::<i64, _>("color_id"),
+            "leader_user_id": leader_id,
+            "initial_core_used": frow.get::<i64, _>("initial_core_used"),
+            "territory_count": frow.get::<i64, _>("territory_count"),
+            "core_count": frow.get::<i64, _>("core_count"),
+            "allow_auto_paint": frow.get::<i64, _>("allow_auto_paint") != 0,
+            "allow_member_declare_war": frow.get::<i64, _>("allow_member_declare_war") != 0,
+            "allow_member_recolor": frow.get::<i64, _>("allow_member_recolor") != 0,
+            "join_policy": frow.get::<i64, _>("join_policy"),
+            "protection_remaining_ticks": frow.get::<i64, _>("protection_remaining_ticks"),
+            "points": pts,
+            "settlement_income": econ.income,
+            "settlement_upkeep": econ.upkeep,
+            "settlement_tribute_delta": econ.tribute_delta,
+            "settlement_net": econ.net,
+            "ap_refill_halved": pts < 0,
+            "point_settlement_interval_ticks": rules_cfg.point_settlement_interval_ticks,
+            "next_point_settlement_in_ticks": next_settlement_in,
+            "point_ap_distribution_cost": rules_cfg.point_ap_distribution_cost,
+            "point_ap_distribution_ticks": rules_cfg.point_ap_distribution_ticks,
+            "point_ap_grant_cooldown_ticks": rules_cfg.point_ap_grant_cooldown_ticks,
+            "ap_grant_cooldown_ticks": frow.get::<i64, _>("ap_grant_cooldown_ticks"),
+            "members": members,
+        }))
+        .into_response();
     }
-    let pts: i64 = frow.get("points");
-    let rules_cfg = state.current_game_rules();
-    let cost_cfg = state.current_cost_config();
-    let settlement_elapsed = state.point_settlement_elapsed_ticks.load(Ordering::Acquire);
-    let next_settlement_in = rules_cfg
-        .point_settlement_interval_ticks
-        .saturating_sub(settlement_elapsed)
-        .max(1);
-    let (wars, protectorates) = crate::api::public::load_active_economy_diplomacy(&state.pool, season_id)
-        .await
-        .unwrap_or_default();
-    let econ = if let Ok(fid_u16) = u16::try_from(faction_id) {
-        let board_arc = Arc::clone(&state.board);
-        let rules_bg = rules_cfg;
-        let cost_bg = cost_cfg;
-        tokio::task::spawn_blocking(move || {
-            let board = board_arc.read();
-            crate::board::compute_faction_economy_with_upkeep_details(
-                &board,
-                fid_u16,
-                &wars,
-                &protectorates,
-                &cost_bg,
-                &rules_bg,
-                None,
-            )
-            .by_faction
-            .get(&fid_u16)
-            .copied()
-            .unwrap_or_default()
-        })
-        .await
-        .unwrap_or_default()
-    } else {
-        crate::board::FactionEconomySnapshot::default()
-    };
-    Json(serde_json::json!({
-        "id": frow.get::<i64, _>("id"),
-        "name": frow.get::<String, _>("name"),
-        "color_id": frow.get::<i64, _>("color_id"),
-        "leader_user_id": leader_id,
-        "initial_core_used": frow.get::<i64, _>("initial_core_used"),
-        "territory_count": frow.get::<i64, _>("territory_count"),
-        "core_count": frow.get::<i64, _>("core_count"),
-        "allow_auto_paint": frow.get::<i64, _>("allow_auto_paint") != 0,
-        "allow_member_declare_war": frow.get::<i64, _>("allow_member_declare_war") != 0,
-        "allow_member_recolor": frow.get::<i64, _>("allow_member_recolor") != 0,
-        "join_policy": frow.get::<i64, _>("join_policy"),
-        "protection_remaining_ticks": frow.get::<i64, _>("protection_remaining_ticks"),
-        "points": pts,
-        "settlement_income": econ.income,
-        "settlement_upkeep": econ.upkeep,
-        "settlement_tribute_delta": econ.tribute_delta,
-        "settlement_net": econ.net,
-        "ap_refill_halved": pts < 0,
-        "point_settlement_interval_ticks": rules_cfg.point_settlement_interval_ticks,
-        "next_point_settlement_in_ticks": next_settlement_in,
-        "point_ap_distribution_cost": rules_cfg.point_ap_distribution_cost,
-        "point_ap_distribution_ticks": rules_cfg.point_ap_distribution_ticks,
-        "point_ap_grant_cooldown_ticks": rules_cfg.point_ap_grant_cooldown_ticks,
-        "ap_grant_cooldown_ticks": frow.get::<i64, _>("ap_grant_cooldown_ticks"),
-        "members": members,
-    }))
-    .into_response()
+    api_err(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "勢力状態が更新中のため再取得してください",
+    )
 }
 
 pub async fn join_faction(

@@ -1456,6 +1456,163 @@ async fn send_check_only_replays_when_frozen_or_zero_balance_and_isolates_actor(
 }
 
 #[tokio::test]
+async fn faction_detail_and_list_never_mix_pre_and_post_settlement_or_territory_state() {
+    use super::super::factions::get_faction_detail_with_hook;
+    use super::super::public::list_factions_with_hook;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (state, _, _, _, _) = setup_points_api_state().await;
+    {
+        let mut rules = state.game_rules.write();
+        rules.point_settlement_interval_ticks = 2;
+    }
+    state.point_settlement_elapsed_ticks.store(1, Ordering::Release);
+    sqlx::query("UPDATE factions SET points = 100, territory_count = 1, core_count = 1 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    {
+        let mut board = state.board.write();
+        let idx = 2 * board.width + 2;
+        board.cells[idx] = crate::board::Cell {
+            terrain: 1,
+            color_id: 1,
+            layers: 1,
+            flags: 1,
+            faction_id: 1,
+            old_core_faction: 0,
+        };
+        board.cell_development[idx] = 2;
+    }
+
+    // 1) 勢力詳細: DB読取直後に盤面差分なし決算が確定 -> 旧残高(100)+新決算待ち(2)を返さず再集計して整合200を返す
+    let detail_attempts = Arc::new(AtomicUsize::new(0));
+    let state_hook = Arc::clone(&state);
+    let attempts_hook = Arc::clone(&detail_attempts);
+    let (st_det, body_det) = response_json(
+        get_faction_detail_with_hook(
+            Arc::clone(&state),
+            logout_headers("tok_la"),
+            1,
+            move |attempt| {
+                let st = Arc::clone(&state_hook);
+                let cnt = Arc::clone(&attempts_hook);
+                async move {
+                    cnt.fetch_add(1, Ordering::SeqCst);
+                    if attempt == 0 {
+                        // 盤面差分なし（snapshot_version 不変）の決算確定を模擬
+                        sqlx::query("UPDATE factions SET points = 300 WHERE id = 1")
+                            .execute(&st.pool)
+                            .await
+                            .unwrap();
+                        st.point_settlement_elapsed_ticks.store(0, Ordering::Release);
+                        st.invalidate_factions_cache();
+                    }
+                }
+            },
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_det, StatusCode::OK, "body={body_det}");
+    assert_eq!(detail_attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(body_det["points"], 300);
+    assert_eq!(body_det["next_point_settlement_in_ticks"], 2);
+
+    // 2) 勢力詳細: 競合が継続する場合は矛盾200ではなく 503 を返す
+    let state_hook2 = Arc::clone(&state);
+    let (st_det_503, _) = response_json(
+        get_faction_detail_with_hook(
+            Arc::clone(&state),
+            logout_headers("tok_la"),
+            1,
+            move |_| {
+                let st = Arc::clone(&state_hook2);
+                async move {
+                    st.invalidate_factions_cache();
+                }
+            },
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_det_503, StatusCode::SERVICE_UNAVAILABLE);
+
+    // 3) 公開一覧: SQL読取と盤面コピーの間で領土が変わる -> 再集計してSQLと盤面収支が一致した200を返す
+    state.invalidate_factions_cache();
+    let list_attempts = Arc::new(AtomicUsize::new(0));
+    let state_list_hook = Arc::clone(&state);
+    let list_attempts_hook = Arc::clone(&list_attempts);
+    let (st_list, body_list) = response_json(
+        list_factions_with_hook(
+            Arc::clone(&state),
+            std::time::Duration::from_secs(60),
+            move |attempt| {
+                let st = Arc::clone(&state_list_hook);
+                let cnt = Arc::clone(&list_attempts_hook);
+                async move {
+                    cnt.fetch_add(1, Ordering::SeqCst);
+                    if attempt == 0 {
+                        {
+                            let mut board = st.board.write();
+                            let idx2 = 2 * board.width + 3;
+                            board.cells[idx2] = crate::board::Cell {
+                                terrain: 1,
+                                color_id: 1,
+                                layers: 1,
+                                flags: 1,
+                                faction_id: 1,
+                                old_core_faction: 0,
+                            };
+                            board.cell_development[idx2] = 2;
+                        }
+                        sqlx::query("UPDATE factions SET territory_count = 2, core_count = 2 WHERE id = 1")
+                            .execute(&st.pool)
+                            .await
+                            .unwrap();
+                        st.snapshot_version.fetch_add(1, Ordering::AcqRel);
+                        st.invalidate_factions_cache();
+                    }
+                }
+            },
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_list, StatusCode::OK, "body={body_list}");
+    assert_eq!(list_attempts.load(Ordering::SeqCst), 2);
+    let f1 = body_list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == 1)
+        .unwrap();
+    assert_eq!(f1["territory_count"], 2);
+    assert_eq!(f1["core_count"], 2);
+    assert!(f1["settlement_income"].as_i64().unwrap() > body_det["settlement_income"].as_i64().unwrap());
+
+    // 4) 公開一覧: 競合が継続する場合はキャッシュせず 503 を返す
+    state.invalidate_factions_cache();
+    let state_list_hook2 = Arc::clone(&state);
+    let (st_list_503, _) = response_json(
+        list_factions_with_hook(
+            Arc::clone(&state),
+            std::time::Duration::from_secs(60),
+            move |_| {
+                let st = Arc::clone(&state_list_hook2);
+                async move {
+                    st.invalidate_factions_cache();
+                }
+            },
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_list_503, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(state.read_factions_cache(1, std::time::Duration::from_secs(60)).is_err());
+}
+
+#[tokio::test]
 async fn transfer_faction_points_saturates_payee_and_rolls_back_on_credit_failure() {
     use super::super::points::{transfer_faction_points_in_tx, PointTransferBalanceMessages};
     let (state, _, _, _, _) = setup_points_api_state().await;

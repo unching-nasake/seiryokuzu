@@ -686,126 +686,170 @@ pub async fn list_factions(
         return ([(header::CONTENT_TYPE, "application/json")], json_bytes).into_response();
     }
 
+    list_factions_with_hook(state, ttl, |_| async {}).await
+}
+
+pub(crate) async fn list_factions_with_hook<F, Fut>(
+    state: Arc<AppState>,
+    ttl: std::time::Duration,
+    mut after_sql_read: F,
+) -> Response
+where
+    F: FnMut(usize) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    const MAX_CONSISTENT_ATTEMPTS: usize = 3;
     // キャッシュミス時は singleflight ロックで同時 SQL クエリを 1 回に集約する
     let _refresh_guard = state.factions_refresh_lock.lock().await;
-    let season_id = state.current_season_id();
-    let epoch_before = match state.read_factions_cache(season_id, ttl) {
-        Ok(json_bytes) => {
-            return ([(header::CONTENT_TYPE, "application/json")], json_bytes).into_response();
-        }
-        Err(epoch) => epoch,
-    };
-
-    let rows = match sqlx::query(
-        r#"
-        SELECT f.id, f.name, f.color_id, f.leader_user_id, COALESCE(u.username, '(不在)') AS leader_name,
-               f.initial_core_used, f.territory_count, f.core_count, f.join_policy,
-               f.protection_remaining_ticks, f.points, f.ap_grant_cooldown_ticks,
-               COALESCE(mc.member_count, 0) AS member_count
-        FROM factions f
-        LEFT JOIN users u ON u.id = f.leader_user_id
-        LEFT JOIN (
-            SELECT faction_id, COUNT(*) AS member_count
-            FROM faction_members
-            GROUP BY faction_id
-        ) mc ON mc.faction_id = f.id
-        WHERE f.season_id = ?
-        ORDER BY f.territory_count DESC, f.core_count DESC, f.id ASC
-        "#,
-    )
-    .bind(season_id)
-    .fetch_all(&state.pool)
-    .await
-    {
-        Ok(r) => r,
-        Err(e) => return api_internal_err("勢力一覧取得失敗", e),
-    };
-
-    let (wars, protectorates) = match load_active_economy_diplomacy(&state.pool, season_id).await {
-        Ok(v) => v,
-        Err(e) => return api_internal_err("勢力収支計算用の外交情報取得失敗", e),
-    };
-    let rules_cfg = state.current_game_rules();
-    let cost_cfg = state.current_cost_config();
-    let board_arc = Arc::clone(&state.board);
-    let economy_by_fid = match tokio::task::spawn_blocking(move || {
-        // 盤面ロック内ではスナップショット取得のみ行い、全勢力収支計算はロック外で実行して書き込み待ちを抑える
-        let (cells, dev, w, h, topo) = {
-            let board = board_arc.read();
-            (
-                board.cells.clone(),
-                board.cell_development.clone(),
-                board.width,
-                board.height,
-                board.get_or_build_terrain_topology(),
-            )
-        };
-        crate::board::compute_board_economy(
-            &cells,
-            &dev,
-            w,
-            h,
-            Some(topo.as_ref()),
-            &wars,
-            &protectorates,
-            &cost_cfg,
-            &rules_cfg,
-            None,
-            None,
-            false,
-        )
-        .by_faction
-    })
-    .await
-    {
-        Ok(m) => m,
-        Err(e) => return api_internal_err("勢力収支計算タスク失敗", e),
-    };
-
-    let list: Vec<FactionSummary> = rows
-        .into_iter()
-        .map(|r| {
-            let fid: i64 = r.get("id");
-            let pts: i64 = r.get("points");
-            let econ = u16::try_from(fid)
-                .ok()
-                .and_then(|u| economy_by_fid.get(&u).copied())
-                .unwrap_or_default();
-            FactionSummary {
-                id: fid,
-                name: r.get("name"),
-                color_id: r.get("color_id"),
-                leader_user_id: r.get("leader_user_id"),
-                leader_name: r.get("leader_name"),
-                initial_core_used: r.get("initial_core_used"),
-                territory_count: r.get("territory_count"),
-                core_count: r.get("core_count"),
-                join_policy: r.get("join_policy"),
-                member_count: r.get("member_count"),
-                protection_remaining_ticks: r.get("protection_remaining_ticks"),
-                points: pts,
-                settlement_income: econ.income,
-                settlement_upkeep: econ.upkeep,
-                settlement_tribute_delta: econ.tribute_delta,
-                settlement_net: econ.net,
-                ap_refill_halved: pts < 0,
-                ap_grant_cooldown_ticks: r.get("ap_grant_cooldown_ticks"),
+    for attempt in 0..MAX_CONSISTENT_ATTEMPTS {
+        let version = super::FactionReadVersion::capture(&state);
+        let season_id = version.season_id;
+        let epoch_before = match state.read_factions_cache(season_id, ttl) {
+            Ok(json_bytes) => {
+                return ([(header::CONTENT_TYPE, "application/json")], json_bytes).into_response();
             }
+            Err(epoch) => epoch,
+        };
+        if epoch_before != version.factions_epoch {
+            if attempt + 1 < MAX_CONSISTENT_ATTEMPTS {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            return api_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "勢力一覧が更新中のため再取得してください",
+            );
+        }
+
+        let rows = match sqlx::query(
+            r#"
+            SELECT f.id, f.name, f.color_id, f.leader_user_id, COALESCE(u.username, '(不在)') AS leader_name,
+                   f.initial_core_used, f.territory_count, f.core_count, f.join_policy,
+                   f.protection_remaining_ticks, f.points, f.ap_grant_cooldown_ticks,
+                   COALESCE(mc.member_count, 0) AS member_count
+            FROM factions f
+            LEFT JOIN users u ON u.id = f.leader_user_id
+            LEFT JOIN (
+                SELECT faction_id, COUNT(*) AS member_count
+                FROM faction_members
+                GROUP BY faction_id
+            ) mc ON mc.faction_id = f.id
+            WHERE f.season_id = ?
+            ORDER BY f.territory_count DESC, f.core_count DESC, f.id ASC
+            "#,
+        )
+        .bind(season_id)
+        .fetch_all(&state.pool)
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => return api_internal_err("勢力一覧取得失敗", e),
+        };
+
+        after_sql_read(attempt).await;
+
+        let (wars, protectorates) = match load_active_economy_diplomacy(&state.pool, season_id).await {
+            Ok(v) => v,
+            Err(e) => return api_internal_err("勢力収支計算用の外交情報取得失敗", e),
+        };
+        let rules_cfg = state.current_game_rules();
+        let cost_cfg = state.current_cost_config();
+        let board_arc = Arc::clone(&state.board);
+        let economy_by_fid = match tokio::task::spawn_blocking(move || {
+            // 盤面ロック内ではスナップショット取得のみ行い、全勢力収支計算はロック外で実行して書き込み待ちを抑える
+            let (cells, dev, w, h, topo) = {
+                let board = board_arc.read();
+                (
+                    board.cells.clone(),
+                    board.cell_development.clone(),
+                    board.width,
+                    board.height,
+                    board.get_or_build_terrain_topology(),
+                )
+            };
+            crate::board::compute_board_economy(
+                &cells,
+                &dev,
+                w,
+                h,
+                Some(topo.as_ref()),
+                &wars,
+                &protectorates,
+                &cost_cfg,
+                &rules_cfg,
+                None,
+                None,
+                false,
+            )
+            .by_faction
         })
-        .collect();
+        .await
+        {
+            Ok(m) => m,
+            Err(e) => return api_internal_err("勢力収支計算タスク失敗", e),
+        };
 
-    let json_vec = match serde_json::to_vec(&list) {
-        Ok(v) => v,
-        Err(e) => return api_internal_err("勢力一覧シリアライズ失敗", e),
-    };
-    let json_bytes = Bytes::from(json_vec);
-    let _ = state.store_factions_cache_if_fresh(season_id, epoch_before, json_bytes.clone());
+        // SQL 読取・外交・盤面コピーの間で状態が更新されていた場合はキャッシュ保存も 200 返却もせず再集計する
+        if !version.unchanged(&state) {
+            if attempt + 1 < MAX_CONSISTENT_ATTEMPTS {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            return api_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "勢力一覧が更新中のため再取得してください",
+            );
+        }
 
-    (
-        [(header::CONTENT_TYPE, "application/json")],
-        json_bytes,
+        let list: Vec<FactionSummary> = rows
+            .into_iter()
+            .map(|r| {
+                let fid: i64 = r.get("id");
+                let pts: i64 = r.get("points");
+                let econ = u16::try_from(fid)
+                    .ok()
+                    .and_then(|u| economy_by_fid.get(&u).copied())
+                    .unwrap_or_default();
+                FactionSummary {
+                    id: fid,
+                    name: r.get("name"),
+                    color_id: r.get("color_id"),
+                    leader_user_id: r.get("leader_user_id"),
+                    leader_name: r.get("leader_name"),
+                    initial_core_used: r.get("initial_core_used"),
+                    territory_count: r.get("territory_count"),
+                    core_count: r.get("core_count"),
+                    join_policy: r.get("join_policy"),
+                    member_count: r.get("member_count"),
+                    protection_remaining_ticks: r.get("protection_remaining_ticks"),
+                    points: pts,
+                    settlement_income: econ.income,
+                    settlement_upkeep: econ.upkeep,
+                    settlement_tribute_delta: econ.tribute_delta,
+                    settlement_net: econ.net,
+                    ap_refill_halved: pts < 0,
+                    ap_grant_cooldown_ticks: r.get("ap_grant_cooldown_ticks"),
+                }
+            })
+            .collect();
+
+        let json_vec = match serde_json::to_vec(&list) {
+            Ok(v) => v,
+            Err(e) => return api_internal_err("勢力一覧シリアライズ失敗", e),
+        };
+        let json_bytes = Bytes::from(json_vec);
+        let _ = state.store_factions_cache_if_fresh(season_id, epoch_before, json_bytes.clone());
+
+        return (
+            [(header::CONTENT_TYPE, "application/json")],
+            json_bytes,
+        )
+            .into_response();
+    }
+    api_err(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "勢力一覧が更新中のため再取得してください",
     )
-        .into_response()
 }
 
 #[derive(Serialize)]
