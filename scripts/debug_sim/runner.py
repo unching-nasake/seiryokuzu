@@ -39,6 +39,7 @@ from .safety import (
     lock_path_for,
     make_default_target_db,
     marker_path_for,
+    reject_symlink_db_paths,
     remove_db_files_safely,
     validate_db_target,
     validate_loopback_bind,
@@ -809,8 +810,10 @@ def run_simulation(
     _, _, normalized_bind = validate_loopback_bind(args.bind)
     expected_base_url = f"http://{normalized_bind}"
 
+    raw_target_db = args.db_path or make_default_target_db()
+    reject_symlink_db_paths(raw_target_db, "--db-path")
     source_db = args.source_db.resolve()
-    target_db = (args.db_path or make_default_target_db()).resolve()
+    target_db = raw_target_db.resolve()
 
     if args.no_reset and args.db_path is None:
         raise SafetyError("--no-reset を使用する場合は再開対象の --db-path を明示指定してください。")
@@ -883,7 +886,13 @@ def run_simulation(
     backup_dir = target_db.parent / "debug-sim-backups"
 
     with InstanceLock(lock_path_for(target_db)):
-        validate_db_target(source_db, target_db, reset=args.reset, no_reset=args.no_reset)
+        validate_db_target(
+            source_db,
+            target_db,
+            reset=args.reset,
+            no_reset=args.no_reset,
+            raw_target_db=raw_target_db,
+        )
 
         server_bin = resolve_server_binary(args.server_bin, auto_build=not args.no_build)
         server_cmd = build_server_command(server_bin)

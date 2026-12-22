@@ -507,6 +507,75 @@ class StartDebugSimLifecycleTests(StartDebugSimTestBase):
                     self.source_db, symlink_db, reset=False, no_reset=False
                 )
 
+    def test_cli_rejects_symlink_db_path_before_resolve(self) -> None:
+        real_dir = self.tmp / "real_target"
+        real_dir.mkdir(parents=True, exist_ok=True)
+        existing_target = real_dir / "existing.db"
+        existing_target.write_bytes(b"original-bytes")
+        dangling_target = real_dir / "dangling.db"
+        link_existing = self.tmp / "link_existing.db"
+        link_dangling = self.tmp / "link_dangling.db"
+
+        # OS にリンク作成権限がない場合でも実 CLI 経路（parse_args -> run_simulation）をモックで検証する
+        orig_is_symlink = Path.is_symlink
+        orig_islink = os.path.islink
+        with (
+            mock.patch.object(
+                Path,
+                "is_symlink",
+                autospec=True,
+                side_effect=lambda p: p == link_dangling or orig_is_symlink(p),
+            ),
+            mock.patch(
+                "scripts.debug_sim.safety.os.path.islink",
+                side_effect=lambda p: Path(p) == link_dangling or orig_islink(p),
+            ),
+        ):
+            args = sim.parse_args(
+                [
+                    "--source-db", str(self.source_db),
+                    "--db-path", str(link_dangling),
+                    "--server-bin", str(self.fake_server),
+                    "--bind", f"127.0.0.1:{free_loopback_port()}",
+                    "--no-build",
+                    "--no-serve",
+                ]
+            )
+            with self.assertRaises(sim.SafetyError):
+                sim.run_simulation(args)
+        self.assertFalse(dangling_target.exists())
+        self.assertFalse(sim.marker_path_for(dangling_target).exists())
+        self.assertFalse(sim.marker_path_for(link_dangling).exists())
+
+        # 実シンボリックリンクが作成できる環境では既存先・未作成先の両方を実ファイルで検証する
+        try:
+            os.symlink(existing_target, link_existing)
+            os.symlink(dangling_target, link_dangling)
+        except OSError as exc:
+            self.skipTest(f"OS がシンボリックリンク作成を許可していないため実リンク検証をスキップ: {exc}")
+
+        for link_path, target_path in (
+            (link_existing, existing_target),
+            (link_dangling, dangling_target),
+        ):
+            args = sim.parse_args(
+                [
+                    "--source-db", str(self.source_db),
+                    "--db-path", str(link_path),
+                    "--server-bin", str(self.fake_server),
+                    "--bind", f"127.0.0.1:{free_loopback_port()}",
+                    "--no-build",
+                    "--no-serve",
+                ]
+            )
+            with self.assertRaises(sim.SafetyError):
+                sim.run_simulation(args)
+            self.assertFalse(sim.marker_path_for(target_path).exists())
+            self.assertFalse(Path(f"{target_path}-wal").exists())
+            self.assertFalse(Path(f"{target_path}-shm").exists())
+        self.assertEqual(existing_target.read_bytes(), b"original-bytes")
+        self.assertFalse(dangling_target.exists())
+
     def test_default_source_db_is_relative_to_repo_root(self) -> None:
         self.assertEqual(
             sim.DEFAULT_SOURCE_DB,
