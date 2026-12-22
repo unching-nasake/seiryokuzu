@@ -36,6 +36,51 @@ describe('multiPaint (alliance & core)', () => {
     expect(alone.skipped[0].reason).toContain('保護期間中');
   });
 
+  it('保護国への先行開戦で非同盟の宗主国が自動防衛参戦し、宗主国の同盟員は任意参戦のままとなる', () => {
+    const buf = createLandBoard(6);
+    setCell(buf, 6, 1, 1, { factionId: 1, layers: 1, isCore: true });
+    setCell(buf, 6, 2, 1, { factionId: 2, layers: 1 }); // 保護国
+    setCell(buf, 6, 1, 2, { factionId: 3, layers: 1 }); // 非同盟の宗主国（設立保護中）
+    setCell(buf, 6, 0, 1, { factionId: 4, layers: 1 }); // 宗主国の同盟員（設立保護中）
+    const cells = [
+      { x: 1, y: 2 },
+      { x: 2, y: 1 },
+      { x: 0, y: 1 },
+    ];
+    const plan = (options: Partial<MultiSelectPlanParams> = {}, selected = cells) =>
+      planMultiSelectExecution(
+        buf,
+        6,
+        selected,
+        baseParams({
+          protectedFactionTicks: new Map([
+            [3, 5],
+            [4, 5],
+          ]),
+          allianceGroups: [[3, 4]], // 宗主国と 4 は同盟だが保護国 2 とは非同盟
+          protectorates: [{ suzerain_faction_id: 3, protectorate_faction_id: 2 }],
+          ...options,
+        }),
+        (x, y, fid) => naiveNearestOwnedDist(buf, 6, x, y, fid)
+      );
+
+    // 保護国 2 への先行開戦 -> 宗主国 3 は自動参戦で解放、宗主国の同盟員 4 は保護中のまま拒否
+    const joined = plan();
+    expect(joined.executable.map((c) => c.targetFactionId)).toEqual([2, 3]);
+    expect(joined.executable[1]).toMatchObject({ needsWarConfirm: false, requiresAutoJoin: true });
+    expect(joined.skipped.map((s) => [s.x, s.y])).toEqual([[0, 1]]);
+    expect(joined.skipped[0].reason).toContain('保護期間中');
+
+    // 宗主国 3 単独選択では保護中のまま拒否
+    const suzAlone = plan({}, [{ x: 1, y: 2 }]);
+    expect(suzAlone.executable).toHaveLength(0);
+    expect(suzAlone.skipped[0].reason).toContain('保護期間中');
+
+    // 宗主国 3 が停戦中の場合は待機となり解放しない
+    const suzTruce = plan({ truceFactionTicks: new Map([[3, 2]]) }, [{ x: 1, y: 2 }, { x: 2, y: 1 }]);
+    expect(suzTruce.executable.map((c) => c.targetFactionId)).toEqual([2]);
+  });
+
 
   it('同じ敵と交戦中の同盟国だけを攻撃の起点にし、同盟国内の攻撃は拒否する', () => {
     const size = 50;

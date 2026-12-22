@@ -1,4 +1,4 @@
-import { nonAggressionBlockReason, supportedDistance } from '../diplomacy';
+import { isProtectorateNonAggression, nonAggressionBlockReason, supportedDistance } from '../diplomacy';
 import {
   addCoastalCellBySea,
   applyWeightedAttackDiscountTotal,
@@ -421,6 +421,25 @@ export function planMultiSelectExecution(
       }
     }
   }
+  let suzerainByProtectorate: Map<number, number> | null = null;
+  let suzerainIds: Set<number> | null = null;
+  if (params.protectorates && params.protectorates.length > 0) {
+    suzerainByProtectorate = new Map<number, number>();
+    suzerainIds = new Set<number>();
+    for (const p of params.protectorates) {
+      if (p.protectorate_faction_id > 0 && p.suzerain_faction_id > 0) {
+        suzerainByProtectorate.set(p.protectorate_faction_id, p.suzerain_faction_id);
+        suzerainIds.add(p.suzerain_faction_id);
+      }
+    }
+  }
+  const diplomacyForProt =
+    params.protectorates && params.protectorates.length > 0
+      ? ({
+          protectorates: params.protectorates,
+          alliances: params.allianceGroups?.map((members) => ({ members })),
+        } as unknown as Parameters<typeof isProtectorateNonAggression>[0])
+      : undefined;
   const encScanCache =
     params.encirclementCache &&
     params.encirclementCache.boardWidth === boardWidth &&
@@ -518,7 +537,10 @@ export function planMultiSelectExecution(
         continue;
       }
       const protRem = !atWar ? (params.protectedFactionTicks?.get(factionId) ?? 0) : 0;
-      if (protRem > 0 && (!params.canDeclareWar || !allianceMembersByFaction?.has(factionId))) {
+      const canAutoJoinOnOtherDeclare = Boolean(
+        allianceMembersByFaction?.has(factionId) || suzerainIds?.has(factionId)
+      );
+      if (protRem > 0 && (!params.canDeclareWar || !canAutoJoinOnOtherDeclare)) {
         skipped.push({
           x: c.x,
           y: c.y,
@@ -1193,6 +1215,29 @@ export function planMultiSelectExecution(
             continue;
           }
           autoDefenders.push(allyFid);
+        }
+      }
+      // 保護国への宣戦で、非同盟の宗主国もサーバーと同じ条件で自動防衛参戦する。
+      // 宗主国の同盟員は任意参戦(joined=0)のため自動参戦リストには含めない。
+      const suzerainFid = suzerainByProtectorate?.get(targetFid);
+      if (
+        suzerainFid &&
+        suzerainFid > 0 &&
+        suzerainFid !== targetFid &&
+        suzerainFid !== params.myFactionId &&
+        !extinct.has(suzerainFid) &&
+        !autoDefenders.includes(suzerainFid) &&
+        (params.truceFactionTicks?.get(suzerainFid) ?? 0) <= 0 &&
+        !params.warFactionIds.has(suzerainFid) &&
+        !warAdjMap?.get(params.myFactionId)?.has(suzerainFid) &&
+        !isProtectorateNonAggression(diplomacyForProt, params.myFactionId, suzerainFid)
+      ) {
+        const suzCount = factionCounts.get(suzerainFid);
+        const suzAlive = suzCount
+          ? suzCount.territory > 0
+          : !params.getFactionCounts || params.getFactionCounts(suzerainFid).territory > 0;
+        if (suzAlive) {
+          autoDefenders.push(suzerainFid);
         }
       }
       for (const defFid of autoDefenders) {

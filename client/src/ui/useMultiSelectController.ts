@@ -764,6 +764,10 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         selectedColorId: cur.selectedColorId,
         support,
         allianceGroups: cur.diplomacy.alliances?.map((a) => a.members),
+        protectorates: cur.diplomacy.protectorates?.map((p) => ({
+          suzerain_faction_id: p.suzerain_faction_id,
+          protectorate_faction_id: p.protectorate_faction_id,
+        })),
         warFactionIds: warIds,
         allWarPairs: cur.diplomacy.wars.map((w) => [w.faction_a, w.faction_b] as [number, number]),
         encirclementCaptureTicks: cur.season.game_rules?.encirclement_capture_ticks,
