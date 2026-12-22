@@ -1,6 +1,10 @@
 # Rust ビルド成果物・SQLite DB データ
 server/target/
 server/data/
+*.db
+*.sqlite*
+*-wal
+*-shm
 
 # フロントエンド依存関係・ビルド成果物
 client/node_modules/
