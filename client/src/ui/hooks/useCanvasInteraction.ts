@@ -73,6 +73,8 @@ export type UseCanvasInteractionParams = Omit<UseCanvasInspectParams, 'stateRef'
     glContextStatus?: GlContextStatus;
     glContextLossSeqRef?: RefBox<number>;
     liveViewGenRef?: RefBox<number>;
+    modalOpen?: boolean;
+    modalRef?: RefBox<unknown | null>;
     stateRef: RefBox<{
       boardWidth: number;
       boardHeight: number;
@@ -204,6 +206,40 @@ export function isSamePointerClickCell(
   return pressCell !== null && pressCell.x === releaseCell.x && pressCell.y === releaseCell.y;
 }
 
+interface PressSnapshot {
+  userId: number;
+  logoutId: string | null;
+  factionId: number;
+  wsGen: number;
+  liveViewGen: number;
+}
+
+function readPressSnapshot(
+  stateRef: UseCanvasInteractionParams['stateRef'],
+  wsGenRef: RefBox<number>,
+  liveViewGenRef?: RefBox<number>
+): PressSnapshot {
+  const user = stateRef.current.user;
+  return {
+    userId: user?.id ?? 0,
+    logoutId: user?.logout_id ?? null,
+    factionId: user?.faction_id ?? 0,
+    wsGen: wsGenRef.current,
+    liveViewGen: liveViewGenRef?.current ?? 0,
+  };
+}
+
+function isSamePressSnapshot(a: PressSnapshot | null, b: PressSnapshot): boolean {
+  return (
+    a !== null &&
+    a.userId === b.userId &&
+    a.logoutId === b.logoutId &&
+    a.factionId === b.factionId &&
+    a.wsGen === b.wsGen &&
+    a.liveViewGen === b.liveViewGen
+  );
+}
+
 interface DragState {
   active: boolean;
   moved: boolean;
@@ -219,6 +255,7 @@ interface DragState {
   suppressMultiSelectClick: boolean;
   clickIntent: PointerClickIntent;
   pressCell: { x: number; y: number } | null;
+  pressSnapshot: PressSnapshot | null;
 }
 
 /** 2本指ピンチから残り1本指へパンを継続するためのドラッグ状態を生成する */
@@ -241,6 +278,7 @@ function createContinuationDragState(
     suppressMultiSelectClick: false,
     clickIntent: 'pan',
     pressCell: null,
+    pressSnapshot: null,
   };
 }
 
@@ -264,6 +302,8 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
     glContextStatusRef,
     glContextLossSeqRef,
     liveViewGenRef,
+    modalOpen,
+    modalRef,
     boardSyncedRef,
     boardSyncConnSeqRef,
     stateRef,
@@ -362,6 +402,7 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
     suppressMultiSelectClick: false,
     clickIntent: 'none',
     pressCell: null,
+    pressSnapshot: null,
   });
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchRef = useRef<PinchState | null>(null);
@@ -423,6 +464,7 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
     ds.vy = 0;
     ds.suppressMultiSelectClick = false;
     ds.pressCell = null;
+    ds.pressSnapshot = null;
     stopPanInertia();
     setIsDragging(false);
     lastMouseClientRef.current = null;
@@ -437,6 +479,36 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
       invalidateActiveGestures();
     }
   }, [glContextStatus]);
+
+  useEffect(() => {
+    if (modalOpen) {
+      invalidateActiveGestures();
+    }
+  }, [modalOpen]);
+
+  const identityUserId = params.user?.id ?? 0;
+  const identityLogoutId = params.user?.logout_id ?? null;
+  const identityFactionId = params.user?.faction_id ?? 0;
+  const prevIdentityRef = useRef({
+    userId: identityUserId,
+    logoutId: identityLogoutId,
+    factionId: identityFactionId,
+  });
+  useEffect(() => {
+    const prev = prevIdentityRef.current;
+    if (
+      prev.userId !== identityUserId ||
+      prev.logoutId !== identityLogoutId ||
+      prev.factionId !== identityFactionId
+    ) {
+      prevIdentityRef.current = {
+        userId: identityUserId,
+        logoutId: identityLogoutId,
+        factionId: identityFactionId,
+      };
+      invalidateActiveGestures();
+    }
+  }, [identityUserId, identityLogoutId, identityFactionId]);
   const isRenderInteractive = () =>
     !glContextStatusRef || glContextStatusRef.current === 'ok';
 
@@ -507,8 +579,10 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
     [rendererRef, stopPanInertia]
   );
 
+  const isModalOpenNow = () => Boolean(modalOpen) || Boolean(modalRef?.current);
+
   const handlePointerDown = (e: PointerEvent) => {
-    if (isGlContextBlocked(glContextStatusRef?.current)) return;
+    if (isGlContextBlocked(glContextStatusRef?.current) || isModalOpenNow()) return;
     if (
       glContextLossSeqRef !== undefined &&
       gestureEpochRef.current !== glContextLossSeqRef.current
@@ -570,6 +644,7 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
         suppressMultiSelectClick: shouldSuppressMultiSelectClick(params, isMiddleMouse),
         clickIntent: resolvePointerClickIntent(params, isMiddleMouse),
         pressCell: pressPos ? { x: pressPos.x, y: pressPos.y } : null,
+        pressSnapshot: readPressSnapshot(stateRef, wsGenRef, liveViewGenRef),
       };
     }
   };
@@ -711,7 +786,7 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
     const isStaleGesture =
       glContextLossSeqRef !== undefined &&
       gestureEpochRef.current !== glContextLossSeqRef.current;
-    if (isGlContextBlocked(glContextStatusRef?.current) || isStaleGesture) {
+    if (isGlContextBlocked(glContextStatusRef?.current) || isStaleGesture || isModalOpenNow()) {
       invalidateActiveGestures(e);
       return;
     }
@@ -764,6 +839,7 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
     const pressClickIntent: PointerClickIntent =
       ds.pointerId === e.pointerId ? ds.clickIntent : 'none';
     const pressCell = ds.pointerId === e.pointerId ? ds.pressCell : null;
+    const pressSnapshot = ds.pointerId === e.pointerId ? ds.pressSnapshot : null;
     if (ds.pointerId === e.pointerId) {
       ds.active = false;
       ds.pointerId = -1;
@@ -773,6 +849,7 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
       ds.suppressMultiSelectClick = false;
       ds.clickIntent = 'none';
       ds.pressCell = null;
+      ds.pressSnapshot = null;
     }
     // 2本指ピンチから片方の指を離した場合、残りの1本指でパンを継続できるようにする
     if (pointers.size === 1) {
@@ -813,6 +890,11 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
     }
 
     if (!wasClick || timelapseModeRef.current) return;
+    if (
+      !isSamePressSnapshot(pressSnapshot, readPressSnapshot(stateRef, wsGenRef, liveViewGenRef))
+    ) {
+      return;
+    }
     if (!shouldExecutePointerClick(pressClickIntent, resolvePointerClickIntent(params, false))) {
       return;
     }
