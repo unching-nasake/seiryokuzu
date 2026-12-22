@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBoardBuffers } from '../shared/sab';
 import { syncNonSabDisplayRulesToBoard } from '../ui/hooks/gameWorkers/useRendererDisplaySync';
 import { drawLayerHeatmapValues } from '../ui/overlayRenderer';
-import { BoardGLRenderer } from './glRenderer';
+import { BoardGLRenderer, subscribeReducedMotion } from './glRenderer';
 
 interface MockGlContext {
   gl: WebGL2RenderingContext;
@@ -1535,5 +1535,75 @@ describe('BoardGLRenderer', () => {
     expect(renderer.getDevCommittedBufferGen()).toBe(1);
 
     renderer.dispose();
+  });
+
+  it('prefers-reduced-motion の動的変更を購読し、解除時にリスナーを外して継続RAFを軽減設定へ追従させる', () => {
+    const listeners = new Set<(ev: MediaQueryListEvent) => void>();
+    const origMatchMedia = window.matchMedia;
+    const mql = {
+      matches: false,
+      addEventListener: vi.fn((_type: string, cb: (ev: MediaQueryListEvent) => void) => {
+        listeners.add(cb);
+      }),
+      removeEventListener: vi.fn((_type: string, cb: (ev: MediaQueryListEvent) => void) => {
+        listeners.delete(cb);
+      }),
+    };
+    window.matchMedia = vi.fn((query: string) =>
+      query === '(prefers-reduced-motion: reduce)'
+        ? (mql as unknown as MediaQueryList)
+        : ({
+            matches: false,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          } as unknown as MediaQueryList)
+    );
+    const mock = createMockGl();
+    const { canvas } = createMockCanvas(mock.gl);
+    const renderer = new BoardGLRenderer(canvas, 16, 16);
+    const seen: boolean[] = [];
+
+    try {
+      const unsubscribe = subscribeReducedMotion((reduced) => {
+        seen.push(reduced);
+        renderer.reducedMotion = reduced;
+      });
+      expect(seen).toEqual([false]);
+
+      // 選択枠の連続アニメーションを有効にする
+      renderer.selectedX = 1;
+      renderer.selectedY = 1;
+      // 1フレームだけ実行して継続RAFが再予約されるか確認する
+      const runOneFrame = (ts: number) => {
+        const batch = rafQueue.splice(0, rafQueue.length);
+        for (const item of batch) item.cb(ts);
+      };
+      runOneFrame(16);
+      expect(rafQueue.length).toBe(1);
+
+      // 表示中に reduced-motion を ON に変更 → 継続RAFが停止する
+      for (const cb of listeners) {
+        cb({ matches: true } as MediaQueryListEvent);
+      }
+      expect(seen).toEqual([false, true]);
+      runOneFrame(32);
+      expect(rafQueue.length).toBe(0);
+
+      // 再度 OFF に戻す → 継続RAFが再開する
+      for (const cb of listeners) {
+        cb({ matches: false } as MediaQueryListEvent);
+      }
+      expect(seen).toEqual([false, true, false]);
+      runOneFrame(48);
+      expect(rafQueue.length).toBe(1);
+
+      // 解除時にリスナーが外れる
+      unsubscribe();
+      expect(mql.removeEventListener).toHaveBeenCalledTimes(1);
+      expect(listeners.size).toBe(0);
+    } finally {
+      window.matchMedia = origMatchMedia;
+      renderer.dispose();
+    }
   });
 });

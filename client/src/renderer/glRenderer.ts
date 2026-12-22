@@ -13,6 +13,31 @@ import {
 import { sabLoadSeq, sabReadSeq } from '../shared/sab';
 import { FRAGMENT_SHADER_SRC, VERTEX_SHADER_SRC } from './shaders';
 
+/** OS の prefers-reduced-motion 設定を初期反映し、表示中の変更を購読する */
+export function subscribeReducedMotion(onChange: (reduced: boolean) => void): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return () => {};
+  }
+  const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
+  onChange(mql.matches);
+  const handleChange = (ev: MediaQueryListEvent) => {
+    onChange(ev.matches);
+  };
+  if (typeof mql.addEventListener === 'function') {
+    mql.addEventListener('change', handleChange);
+    return () => {
+      mql.removeEventListener('change', handleChange);
+    };
+  }
+  if (typeof mql.addListener === 'function') {
+    mql.addListener(handleChange);
+    return () => {
+      mql.removeListener(handleChange);
+    };
+  }
+  return () => {};
+}
+
 export interface CameraState {
   cx: number;
   cy: number;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { BoardGLRenderer } from '../../renderer/glRenderer';
+import { BoardGLRenderer, subscribeReducedMotion } from '../../renderer/glRenderer';
 import {
   DEFAULT_BOARD_SIZE,
   DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS,
@@ -687,11 +687,11 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       return;
     }
     rendererRef.current = renderer;
-    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const unsubscribeReducedMotion = subscribeReducedMotion((reduced) => {
       renderer.reducedMotion = reduced;
       reducedMotionRef.current = reduced;
-    }
+      labelDirtyRef.current = true;
+    });
 
     let pendingRestoreRender = false;
     renderer.onContextLost = () => {
@@ -929,6 +929,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       logicWorkerRef.current = null;
       rendererRef.current = null;
       buffersRef.current = null;
+      unsubscribeReducedMotion();
       renderer.dispose();
     };
 
