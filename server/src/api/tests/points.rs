@@ -616,7 +616,7 @@ async fn send_request_respond_cancel_and_diplomacy_point_proposals() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // 残高不足は 409
+    // 残高不足は 409（双方の残高は不変）
     let (status, _) = response_json(
         send_faction_points(
             ConnectInfo(addr),
@@ -631,6 +631,12 @@ async fn send_request_respond_cancel_and_diplomacy_point_proposals() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
+    let (a_pts, b_pts): (i64, i64) =
+        sqlx::query_as("SELECT (SELECT points FROM factions WHERE id=1), (SELECT points FROM factions WHERE id=2)")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!((a_pts, b_pts), (500, 10));
 
     // 滅亡勢力への送金は 409
     sqlx::query(
@@ -1089,6 +1095,18 @@ async fn send_is_idempotent_per_operation_id() {
     .await;
     assert_eq!(ss1, StatusCode::OK);
     assert_eq!(sb1["remaining_points"], 470);
+    let b_pts_after_first: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 2")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let notif_count_after_first: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE title = 'ポイント送金'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(b_pts_after_first, 40);
+    assert!(notif_count_after_first > 0);
 
     let (ss2, sb2) = response_json(
         send_faction_points(
@@ -1105,6 +1123,18 @@ async fn send_is_idempotent_per_operation_id() {
     .await;
     assert_eq!(ss2, StatusCode::OK);
     assert_eq!(sb2, sb1);
+    let b_pts_after_replay: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 2")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let notif_count_after_replay: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE title = 'ポイント送金'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(b_pts_after_replay, b_pts_after_first);
+    assert_eq!(notif_count_after_replay, notif_count_after_first);
 
     let (ss_conflict, _) = response_json(
         send_faction_points(
@@ -1138,4 +1168,73 @@ async fn send_is_idempotent_per_operation_id() {
     .await;
     assert_eq!(ss3, StatusCode::OK);
     assert_eq!(sb3["remaining_points"], 440);
+}
+
+#[tokio::test]
+async fn transfer_faction_points_saturates_payee_and_rolls_back_on_credit_failure() {
+    use super::super::points::{transfer_faction_points_in_tx, PointTransferBalanceMessages};
+    let (state, _, _, _, _) = setup_points_api_state().await;
+    let addr: SocketAddr = "127.0.0.6:12349".parse().unwrap();
+
+    // 受取側を i64::MAX - 10 にして送金 50 -> i64::MAX で飽和
+    sqlx::query("UPDATE factions SET points = ? WHERE id = 2")
+        .bind(i64::MAX - 10)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let (status, body) = response_json(
+        send_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            logout_headers("tok_la"),
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 50,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body={body}");
+    let (a_pts, b_pts): (i64, i64) =
+        sqlx::query_as("SELECT (SELECT points FROM factions WHERE id=1), (SELECT points FROM factions WHERE id=2)")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!((a_pts, b_pts), (450, i64::MAX));
+
+    // 加算側が失敗（受取勢力が滅亡済み）した場合、TX を破棄すると減算側もロールバックされる
+    sqlx::query(
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, is_extinct, created_at)
+         VALUES (9, 1, 'Extinct', 9, 0, 1, '2026')",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    {
+        let mut tx = state.pool.begin().await.unwrap();
+        let err = transfer_faction_points_in_tx(
+            &mut tx,
+            1,
+            1,
+            9,
+            100,
+            PointTransferBalanceMessages {
+                debit_err_label: "減算失敗",
+                credit_err_label: "加算失敗",
+                credit_conflict_msg: "送金先の勢力状態が変化しました",
+            },
+        )
+        .await
+        .expect_err("滅亡勢力への加算は失敗するべき");
+        let (err_status, err_body) = response_json(err).await;
+        assert_eq!(err_status, StatusCode::CONFLICT);
+        assert_eq!(err_body["error"], "送金先の勢力状態が変化しました");
+        // drop(tx) でロールバック
+    }
+    let a_pts_after: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(a_pts_after, 450);
 }

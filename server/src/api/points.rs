@@ -34,6 +34,51 @@ pub(crate) fn canonical_request_hash(raw: &str) -> String {
     format!("{hash:016x}")
 }
 
+pub(super) struct PointTransferBalanceMessages {
+    pub(super) debit_err_label: &'static str,
+    pub(super) credit_err_label: &'static str,
+    pub(super) credit_conflict_msg: &'static str,
+}
+
+pub(super) async fn transfer_faction_points_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    payer_faction_id: i64,
+    payee_faction_id: i64,
+    amount: i64,
+    messages: PointTransferBalanceMessages,
+) -> Result<(), Response> {
+    let deb = sqlx::query(
+        "UPDATE factions SET points = points - ? WHERE id = ? AND season_id = ? AND is_extinct = 0 AND points >= ?",
+    )
+    .bind(amount)
+    .bind(payer_faction_id)
+    .bind(season_id)
+    .bind(amount)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| api_internal_err(messages.debit_err_label, e))?;
+    if deb.rows_affected() != 1 {
+        return Err(api_err(StatusCode::CONFLICT, "勢力ポイントが不足しています"));
+    }
+
+    let cred = sqlx::query(
+        "UPDATE factions SET points = CASE WHEN points >= 9223372036854775807 - ? THEN 9223372036854775807 ELSE points + ? END WHERE id = ? AND season_id = ? AND is_extinct = 0",
+    )
+    .bind(amount)
+    .bind(amount)
+    .bind(payee_faction_id)
+    .bind(season_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| api_internal_err(messages.credit_err_label, e))?;
+    if cred.rows_affected() != 1 {
+        return Err(api_err(StatusCode::CONFLICT, messages.credit_conflict_msg));
+    }
+
+    Ok(())
+}
+
 async fn lookup_point_op(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
@@ -785,38 +830,21 @@ pub async fn send_faction_points(
             );
         }
 
-        let deb = match sqlx::query(
-            "UPDATE factions SET points = points - ? WHERE id = ? AND season_id = ? AND is_extinct = 0 AND points >= ?",
+        if let Err(resp) = transfer_faction_points_in_tx(
+            &mut tx,
+            season_id,
+            op_fid,
+            payload.target_faction_id,
+            payload.amount,
+            PointTransferBalanceMessages {
+                debit_err_label: "送金元ポイント減算失敗",
+                credit_err_label: "送金先ポイント加算失敗",
+                credit_conflict_msg: "送金先の勢力状態が変化しました",
+            },
         )
-        .bind(payload.amount)
-        .bind(op_fid)
-        .bind(season_id)
-        .bind(payload.amount)
-        .execute(&mut *tx)
         .await
         {
-            Ok(r) => r,
-            Err(e) => return api_internal_err("送金元ポイント減算失敗", e),
-        };
-        if deb.rows_affected() != 1 {
-            return api_err(StatusCode::CONFLICT, "勢力ポイントが不足しています");
-        }
-
-        let cred = match sqlx::query(
-            "UPDATE factions SET points = CASE WHEN points >= 9223372036854775807 - ? THEN 9223372036854775807 ELSE points + ? END WHERE id = ? AND season_id = ? AND is_extinct = 0",
-        )
-        .bind(payload.amount)
-        .bind(payload.amount)
-        .bind(payload.target_faction_id)
-        .bind(season_id)
-        .execute(&mut *tx)
-        .await
-        {
-            Ok(r) => r,
-            Err(e) => return api_internal_err("送金先ポイント加算失敗", e),
-        };
-        if cred.rows_affected() != 1 {
-            return api_err(StatusCode::CONFLICT, "送金先の勢力状態が変化しました");
+            return resp;
         }
 
         let log_msg = format!(
@@ -1207,38 +1235,21 @@ pub async fn respond_point_proposal(
                 );
             }
 
-            let deb = match sqlx::query(
-                "UPDATE factions SET points = points - ? WHERE id = ? AND season_id = ? AND is_extinct = 0 AND points >= ?",
+            if let Err(resp) = transfer_faction_points_in_tx(
+                &mut tx,
+                season_id,
+                from_fid,
+                to_fid,
+                amount,
+                PointTransferBalanceMessages {
+                    debit_err_label: "ポイント要求支払減算失敗",
+                    credit_err_label: "ポイント要求支払加算失敗",
+                    credit_conflict_msg: "要求元の勢力状態が変化しました",
+                },
             )
-            .bind(amount)
-            .bind(from_fid)
-            .bind(season_id)
-            .bind(amount)
-            .execute(&mut *tx)
             .await
             {
-                Ok(r) => r,
-                Err(e) => return api_internal_err("ポイント要求支払減算失敗", e),
-            };
-            if deb.rows_affected() != 1 {
-                return api_err(StatusCode::CONFLICT, "勢力ポイントが不足しています");
-            }
-
-            let cred = match sqlx::query(
-                "UPDATE factions SET points = CASE WHEN points >= 9223372036854775807 - ? THEN 9223372036854775807 ELSE points + ? END WHERE id = ? AND season_id = ? AND is_extinct = 0",
-            )
-            .bind(amount)
-            .bind(amount)
-            .bind(to_fid)
-            .bind(season_id)
-            .execute(&mut *tx)
-            .await
-            {
-                Ok(r) => r,
-                Err(e) => return api_internal_err("ポイント要求支払加算失敗", e),
-            };
-            if cred.rows_affected() != 1 {
-                return api_err(StatusCode::CONFLICT, "要求元の勢力状態が変化しました");
+                return resp;
             }
 
             let del = match sqlx::query(
