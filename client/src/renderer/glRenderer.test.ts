@@ -1537,6 +1537,51 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('開発度全量転送中に元SABが3→4へ変化してもGPU転送データとcommittedDevCellsは双方3で一致し、次の差分転送後に双方4になる', () => {
+    const mock = createMockGl();
+    const { canvas } = createMockCanvas(mock.gl);
+    const renderer = new BoardGLRenderer(canvas, 16, 16);
+    flushFrames(16);
+
+    const sab = new SharedArrayBuffer(16 * 16);
+    const dev = new Uint8Array(sab);
+    dev[5] = 3;
+
+    let uploadedFullVal = -1;
+    let uploadedSubVal = -1;
+    const origTexImage2D = mock.texImage2D.getMockImplementation() as
+      | ((...args: unknown[]) => unknown)
+      | undefined;
+    mock.texImage2D.mockImplementation((...args: unknown[]) => {
+      if (args[2] === mock.gl.R8UI && args[8] instanceof Uint8Array) {
+        uploadedFullVal = args[8][5];
+        // texImage2D 実行中に別スレッドが元 SAB を 3 -> 4 に書き換えた競合を再現
+        dev[5] = 4;
+      }
+      return origTexImage2D?.(...args);
+    });
+    const origTexSubImage2D = mock.texSubImage2D.getMockImplementation() as
+      | ((...args: unknown[]) => unknown)
+      | undefined;
+    mock.texSubImage2D.mockImplementation((...args: unknown[]) => {
+      if (args[8] instanceof Uint8Array) {
+        uploadedSubVal = args[8][0];
+      }
+      return origTexSubImage2D?.(...args);
+    });
+
+    expect(renderer.uploadDevFull(dev, 16, 16, 1)).toBe(true);
+    expect(uploadedFullVal).toBe(3);
+    expect(renderer.getCommittedDevCells()?.[5]).toBe(3);
+
+    // 次の差分転送後は GPU・数字ともに 4 になる
+    expect(renderer.uploadDevSubRect(dev, 16, 16, 5, 0, 5, 0, 1)).toBe(true);
+    expect(uploadedSubVal).toBe(4);
+    expect(renderer.getCommittedDevCells()?.[5]).toBe(4);
+
+    renderer.dispose();
+  });
+
   it('prefers-reduced-motion の動的変更を購読し、解除時にリスナーを外して継続RAFを軽減設定へ追従させる', () => {
     const listeners = new Set<(ev: MediaQueryListEvent) => void>();
     const origMatchMedia = window.matchMedia;
