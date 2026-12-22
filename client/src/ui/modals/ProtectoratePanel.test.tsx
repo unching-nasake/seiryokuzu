@@ -445,4 +445,74 @@ describe('ProtectoratePanel rank limit and hierarchy filtering', () => {
     expect(root.textContent).toContain('現在 6 位');
     expect(getSubmit().disabled).toBe(true);
   });
+
+  it('同一Tick・同領土数のまま boardSyncSeq が進むと地理条件を再照会し、遅延した旧応答で新しい可否を戻さない', async () => {
+    let resolveFirst!: (v: { ok: boolean; connected: boolean; reason: string | null }) => void;
+    let resolveSecond!: (v: { ok: boolean; connected: boolean; reason: string | null }) => void;
+    const firstPromise = new Promise<{ ok: boolean; connected: boolean; reason: string | null }>((r) => {
+      resolveFirst = r;
+    });
+    const secondPromise = new Promise<{ ok: boolean; connected: boolean; reason: string | null }>((r) => {
+      resolveSecond = r;
+    });
+    const checkSpy = vi
+      .spyOn(api, 'checkProtectorateConnectivity')
+      .mockReturnValueOnce(firstPromise)
+      .mockReturnValueOnce(secondPromise);
+    try {
+      const list: FactionSummary[] = [
+        makeFaction(1, '自国', 100),
+        makeFaction(2, '隣国', 50),
+      ];
+      const renderSeq = (boardSyncSeq: number) => {
+        act(() => {
+          render(
+            <ProtectoratePanel
+              diplomacy={baseDiplomacy}
+              factions={list}
+              myFactionId={1}
+              canManage
+              locked={false}
+              actor={{ faction_id: 1, logout_id: 'l1' }}
+              boardSyncSeq={boardSyncSeq}
+              onRefresh={vi.fn().mockResolvedValue(undefined)}
+              onToast={vi.fn()}
+            />,
+            root as unknown as Element
+          );
+        });
+      };
+      renderSeq(1);
+      const select = root.findAll((el) => el.tagName.toLowerCase() === 'select')[0];
+      await act(async () => {
+        fireSelectChange(select, '2');
+        await Promise.resolve();
+      });
+      expect(checkSpy).toHaveBeenCalledTimes(1);
+
+      // 領土数・Tick不変のまま boardSyncSeq が 1 -> 2 へ進む（国境の隣接が消滅した盤面更新）
+      renderSeq(2);
+      expect(checkSpy).toHaveBeenCalledTimes(2);
+
+      // 新応答（非隣接: connected=false）が先に返る
+      await act(async () => {
+        resolveSecond({ ok: true, connected: false, reason: '隣接していません' });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const getSubmit = () =>
+        root.findAll((el) => el.tagName.toLowerCase() === 'button').find((b) => b.textContent === '提案を送信')!;
+      expect(getSubmit().disabled).toBe(true);
+
+      // 遅延していた旧応答（隣接あり: connected=true）が後から返っても上書きされない
+      await act(async () => {
+        resolveFirst({ ok: true, connected: true, reason: null });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(getSubmit().disabled).toBe(true);
+    } finally {
+      checkSpy.mockRestore();
+    }
+  });
 });

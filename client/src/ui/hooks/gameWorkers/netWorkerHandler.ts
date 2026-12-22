@@ -483,12 +483,16 @@ function finalizeDirtyRectUpdate(
         : msg.changedFactionIds;
     const isProtectorateTabOpen =
       params.modalRef.current === 'faction' && Boolean(params.protectorateTabOpenRef?.current);
+    const isCeasefireModalOpen = Boolean(params.ceasefireModalOpenRef?.current);
     if (
       shouldRefreshFactionsForCoreSync(myFid, remaining, coreSyncChangedIds, trackedAllyIds) ||
       params.modalRef.current === 'ranking' ||
       isProtectorateTabOpen
     ) {
       params.scheduleListFactions();
+    }
+    if (isProtectorateTabOpen || isCeasefireModalOpen) {
+      params.scheduleAutoPaintSummaryRefreshRef.current();
     }
   }
   deps.scheduleActiveInspectRefresh();
@@ -750,7 +754,13 @@ params.labelDirtyRef.current = true;
 renderer.requestRender();
 params.refreshActiveInspectRef.current();
 params.scheduleMultiSelectPlanRef.current();
-if (params.autoPaintEditActiveRef.current || params.modalRef.current === 'autopaint') {
+if (
+  params.autoPaintEditActiveRef.current ||
+  params.modalRef.current === 'autopaint' ||
+  params.cessionEditActiveRef.current ||
+  (params.modalRef.current === 'faction' && Boolean(params.protectorateTabOpenRef?.current)) ||
+  Boolean(params.ceasefireModalOpenRef?.current)
+) {
   params.scheduleAutoPaintSummaryRefreshRef.current();
 }
 if (!deps.initialUrlFocusedRef.current) {

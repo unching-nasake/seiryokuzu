@@ -210,6 +210,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   const scheduleAutoPaintSummaryRefreshRef = useRef<() => void>(() => {});
   const autoPaintModalTargetsRef = useRef<AutoPaintTargets | null>(null);
   const protectorateTabOpenRef = useRef(false);
+  const ceasefireModalOpenRef = useRef(false);
   const [subscribeLogsLive, setLogsLiveSignal] = useLiveSignal();
   const [logsResetSignal, setLogsResetSignal] = useState(0);
   const [subscribeOnlineUsersLive, setOnlineUsersLiveSignal] = useLiveSignal();
@@ -998,6 +999,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     handleFocusCeasefirePreview,
     submitDraft: submitCeasefireDraft,
   } = ceasefireTermsController;
+  ceasefireModalOpenRef.current =
+    !timelapseMode && modal === null && ceasefireModalDraft !== null && !pickingCessionForDraft;
   // 既存のライフサイクルリセット（map_regenerated / season_reset / タイムラプス開始 / ログアウト等）で停戦条件状態も同時に掃除する
   resetCessionStateRef.current = () => {
     resetCessionState();
@@ -1228,6 +1231,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     modal,
     modalRef,
     protectorateTabOpenRef,
+    ceasefireModalOpenRef,
     unmountedRef,
     seasonInitializedRef,
     userInitializedRef,
@@ -1437,6 +1441,12 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     onActionApplied: () => {
       refreshActiveInspectRef.current();
       if (cessionEditActiveRef.current) setCessionActionSeq(n => n + 1);
+      if (
+        (modalRef.current === 'faction' && protectorateTabOpenRef.current) ||
+        ceasefireModalOpenRef.current
+      ) {
+        scheduleAutoPaintSummaryRefreshRef.current();
+      }
       if (autoPaintEditActiveRef.current || modalRef.current === 'autopaint') notifySummary(0);
     },
     setUser,
@@ -1742,7 +1752,13 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       boardSummaryTimerRef.current = null;
       if (!unmountedRef.current) {
         notifySummary(0);
-        if (cessionEditActiveRef.current) setBoardSummarySeq((n) => n + 1);
+        if (
+          cessionEditActiveRef.current ||
+          (modalRef.current === 'faction' && protectorateTabOpenRef.current) ||
+          ceasefireModalOpenRef.current
+        ) {
+          setBoardSummarySeq((n) => n + 1);
+        }
       }
     }, 150);
   }, []);
