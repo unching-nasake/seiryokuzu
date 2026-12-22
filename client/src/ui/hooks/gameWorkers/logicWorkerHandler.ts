@@ -41,6 +41,7 @@ export interface LogicWorkerHandlerDeps {
   pendingFocusFactionRef: RefBox<number | null>;
   focusFactionAnchorRef: RefBox<(fid: number) => void>;
   showFactionNamesRef: RefBox<boolean>;
+  rendererRef?: RefBox<{ overlayMode: number } | null>;
   timelapseModeRef: RefBox<boolean>;
   timelapseCacheRef: RefBox<Map<number, TimelapseCacheEntry>>;
   lastTimelapseFrameIdRef: RefBox<number | null>;
@@ -58,6 +59,13 @@ export interface LogicWorkerHandlerDeps {
 }
 
 const MAX_INSPECT_FAIL_RETRIES = 3;
+
+/** 勢力名表示またはライブ保護国モード（関係線の端点が必要）のいずれかでアンカー更新が要るか */
+function needsLiveFactionAnchors(
+  deps: Pick<LogicWorkerHandlerDeps, 'showFactionNamesRef' | 'rendererRef'>
+): boolean {
+  return deps.showFactionNamesRef.current || deps.rendererRef?.current?.overlayMode === 6;
+}
 
 /** Logic Worker のメッセージ受信ハンドラを生成する */
 export function createLogicWorkerMessageHandler(
@@ -290,7 +298,7 @@ export function createLogicWorkerMessageHandler(
       } else if (
         hasNewerBoardChange &&
         !deps.timelapseModeRef.current &&
-        deps.showFactionNamesRef.current &&
+        needsLiveFactionAnchors(deps) &&
         deps.recomputeTimerRef.current === null &&
         deps.logicWorkerRef.current
       ) {
@@ -312,7 +320,7 @@ export function createLogicWorkerMessageHandler(
       if (!deps.timelapseModeRef.current) {
         deps.labelsStaleRef.current = true;
         if (
-          (deps.showFactionNamesRef.current || deps.factionLabelsRef.current.length === 0) &&
+          (needsLiveFactionAnchors(deps) || deps.factionLabelsRef.current.length === 0) &&
           deps.recomputeTimerRef.current === null &&
           deps.labelFailRetryTimerRef.current === null &&
           deps.labelFailRetryCountRef.current < 5 &&
@@ -326,7 +334,7 @@ export function createLogicWorkerMessageHandler(
               deps.unmountedRef.current ||
               deps.timelapseModeRef.current ||
               deps.labelRecomputeInFlightRef.current ||
-              (!deps.showFactionNamesRef.current && deps.factionLabelsRef.current.length > 0) ||
+              (!needsLiveFactionAnchors(deps) && deps.factionLabelsRef.current.length > 0) ||
               !deps.logicWorkerRef.current
             ) {
               return;
@@ -357,6 +365,7 @@ export function createScheduleLabelRecompute(
     LogicWorkerHandlerDeps,
     | 'boardLabelVersionRef'
     | 'showFactionNamesRef'
+    | 'rendererRef'
     | 'labelsStaleRef'
     | 'clearLabelFailRetry'
     | 'recomputeTimerRef'
@@ -370,7 +379,7 @@ export function createScheduleLabelRecompute(
 ): () => void {
   return () => {
     deps.boardLabelVersionRef.current += 1;
-    if (!deps.showFactionNamesRef.current) {
+    if (!needsLiveFactionAnchors(deps)) {
       deps.labelsStaleRef.current = true;
       return;
     }
@@ -391,7 +400,7 @@ export function createScheduleLabelRecompute(
     deps.recomputeTimerRef.current = window.setTimeout(() => {
       deps.recomputeTimerRef.current = null;
       deps.recomputeFirstPendingAtRef.current = null;
-      if (deps.timelapseModeRef.current || !deps.showFactionNamesRef.current) return;
+      if (deps.timelapseModeRef.current || !needsLiveFactionAnchors(deps)) return;
       if (deps.labelRecomputeInFlightRef.current) {
         deps.labelsStaleRef.current = true;
         return;

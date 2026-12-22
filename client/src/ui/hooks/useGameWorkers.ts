@@ -1042,6 +1042,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       pendingFocusFactionRef,
       focusFactionAnchorRef,
       showFactionNamesRef,
+      rendererRef,
       timelapseModeRef,
       timelapseCacheRef,
       lastTimelapseFrameIdRef,

@@ -241,6 +241,10 @@ export function useRendererDisplaySync({
     labelDirtyRef.current = true;
     rendererRef.current?.requestRender();
     if (!showFactionNames) {
+      // ライブ保護国モード中は関係線の端点更新が必要なため再計算を中止しない
+      const needAnchors =
+        !timelapseModeRef.current && rendererRef.current?.overlayMode === 6;
+      if (needAnchors) return;
       if (recomputeTimerRef.current !== null) {
         clearScheduledLabelRecompute();
         labelsStaleRef.current = true;
@@ -330,8 +334,38 @@ export function useRendererDisplaySync({
       rendererRef.current.overlayMode = effectiveOverlayMode;
       labelDirtyRef.current = true;
       rendererRef.current.requestRender();
+      if (
+        effectiveOverlayMode === 6 &&
+        !timelapseModeRef.current &&
+        labelsStaleRef.current &&
+        !labelRecomputeInFlightRef.current &&
+        logicWorkerRef.current
+      ) {
+        clearScheduledLabelRecompute();
+        clearLabelFailRetry();
+        labelFailRetryCountRef.current = 0;
+        labelsStaleRef.current = false;
+        labelRecomputeInFlightRef.current = true;
+        inFlightLabelBoardVersionRef.current = boardLabelVersionRef.current;
+        const labelGen = ++labelGenRef.current;
+        logicWorkerRef.current.postMessage({ type: 'recomputeLabels', labelGen });
+      }
     }
-  }, [effectiveOverlayMode, labelDirtyRef, rendererRef]);
+  }, [
+    effectiveOverlayMode,
+    boardLabelVersionRef,
+    clearLabelFailRetry,
+    clearScheduledLabelRecompute,
+    inFlightLabelBoardVersionRef,
+    labelDirtyRef,
+    labelFailRetryCountRef,
+    labelGenRef,
+    labelRecomputeInFlightRef,
+    labelsStaleRef,
+    logicWorkerRef,
+    rendererRef,
+    timelapseModeRef,
+  ]);
 
   useEffect(() => {
     saveBoolPref('seiryokuzu_show_core_marker', showCoreMarker);
