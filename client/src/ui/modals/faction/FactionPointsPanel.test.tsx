@@ -941,6 +941,79 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       '前回の操作は未処理でした。最新の条件を確認して改めて実行してください',
       'info'
     );
+
+    // 3) 開催中は「同じ条件で再試行」が同じ操作ID・確認条件のまま checkOnly なしで送れる（凍結時は無効）
+    pendingRef.current = {
+      scopeKey: '10:1:1',
+      opId: 'retry-op-1',
+      expectedCost: 10_000,
+      expectedRefillMin: 5,
+      expectedRefillMax: 25,
+      expectedDistributionTicks: 100,
+      expectedMemberCount: 2,
+    };
+    act(() =>
+      render(
+        h(FactionPointsPanel, {
+          ...baseProps,
+          isPhaseLocked: true,
+          pendingDistributionOpRef: pendingRef,
+        }),
+        root
+      )
+    );
+    const retryBtnFrozen = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '同じ条件で再試行'
+    )[0];
+    expect(retryBtnFrozen.disabled).toBe(true);
+
+    distSpy.mockResolvedValueOnce({
+      ok: true,
+      distributed: true,
+      spent_points: 10_000,
+      remaining_points: 140_000,
+      drawn_total_ap: 5_000,
+      member_count: 2,
+      per_member_ap: 2_500,
+      actual_total_ap: 5_000,
+      effective_max_ap: 10_000,
+      cooldown_ticks: 10,
+      min_total_ap: 1_000,
+      max_total_ap: 5_000,
+      distribution_ticks: 100,
+    });
+    act(() =>
+      render(
+        h(FactionPointsPanel, {
+          ...baseProps,
+          isPhaseLocked: false,
+          pendingDistributionOpRef: pendingRef,
+        }),
+        root
+      )
+    );
+    const retryBtnActive = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '同じ条件で再試行'
+    )[0];
+    expect(retryBtnActive.disabled).toBe(false);
+    await act(async () => {
+      emit(retryBtnActive, 'click');
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(distSpy).toHaveBeenLastCalledWith(
+      1,
+      baseProps.actor,
+      expect.objectContaining({
+        idempotencyKey: 'retry-op-1',
+        expectedCost: 10_000,
+      })
+    );
+    expect(distSpy.mock.calls[distSpy.mock.calls.length - 1][2]?.checkOnly).toBeUndefined();
+    expect(pendingRef.current).toBeNull();
   });
 
   it('直接送金の結果不明IDはタブ往復・再マウント・別入力で失われず、別本人に再利用せず、残高不足/凍結でも照会できる', async ({

@@ -221,6 +221,9 @@ export function FactionPointsPanel({
     memberCount > 0 &&
     points >= distCost;
   const canCheckPendingDist = Boolean(canManage && !busy && activePendingDist);
+  const canRetryPendingDist = Boolean(
+    canManage && !isPhaseLocked && !busy && activePendingDist
+  );
 
   const parsedTransferAmount = Number(transferAmountInput.trim());
   const transferAmountValid =
@@ -380,6 +383,38 @@ export function FactionPointsPanel({
               '前回の操作は未処理でした。最新の条件を確認して改めて実行してください',
               'info'
             );
+          }
+        },
+      }
+    );
+  };
+
+  const handleRetryPendingDist = () => {
+    const op = activePendingDist;
+    if (!op || !canRetryPendingDist) return;
+    void runAction(
+      () =>
+        api.distributeFactionAp(myFactionId, actor, {
+          idempotencyKey: op.opId,
+          expectedCost: op.expectedCost,
+          expectedRefillMin: op.expectedRefillMin,
+          expectedRefillMax: op.expectedRefillMax,
+          expectedDistributionTicks: op.expectedDistributionTicks,
+          expectedMemberCount: op.expectedMemberCount,
+        }),
+      (res) => formatDistResultToast(res, res.distributed ? 'AP均等配布を完了しました' : undefined),
+      {
+        onSuccess: () => {
+          clearPendingDistOp();
+          if (mountedRef.current) setConfirmDistOpen(false);
+        },
+        onUnknownError: () => {
+          if (mountedRef.current) bumpPendingTick((n) => n + 1);
+        },
+        onKnownError: (err) => {
+          clearPendingDistOp();
+          if (mountedRef.current && err instanceof ApiError && err.status === 409) {
+            setConfirmDistOpen(false);
           }
         },
       }
@@ -628,14 +663,24 @@ export function FactionPointsPanel({
             AP均等配布
           </button>
           {activePendingDist && (
-            <button
-              type="button"
-              class="btn btn-sm"
-              disabled={!canCheckPendingDist}
-              onClick={handleCheckPendingDist}
-            >
-              前回の結果を確認
-            </button>
+            <>
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={!canCheckPendingDist}
+                onClick={handleCheckPendingDist}
+              >
+                前回の結果を確認
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={!canRetryPendingDist}
+                onClick={handleRetryPendingDist}
+              >
+                同じ条件で再試行
+              </button>
+            </>
           )}
         </div>
         {confirmDistOpen && canDistribute && (

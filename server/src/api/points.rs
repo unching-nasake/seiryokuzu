@@ -94,6 +94,7 @@ async fn lookup_point_op(
     op_id: &str,
     actor_uid: i64,
     request_hash: &str,
+    check_only: bool,
 ) -> Result<Option<Response>, Response> {
     let row: Option<(i64, String, String)> = sqlx::query_as(
         "SELECT actor_user_id, request_hash, response_json
@@ -118,6 +119,21 @@ async fn lookup_point_op(
     }
     let val: serde_json::Value = serde_json::from_str(&saved_response)
         .unwrap_or_else(|_| serde_json::json!({ "ok": true }));
+    if val.get("cancelled").and_then(|v| v.as_bool()) == Some(true) {
+        if check_only {
+            return Ok(Some((StatusCode::NOT_FOUND, Json(val)).into_response()));
+        }
+        return Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "ok": false,
+                "cancelled": true,
+                "code": "point_op_cancelled",
+                "error": "この操作IDは結果照会により無効化されています。最新条件を確認して改めて実行してください。",
+            })),
+        )
+            .into_response());
+    }
     Ok(Some(Json(val).into_response()))
 }
 
@@ -255,7 +271,7 @@ pub async fn refill_faction_all_ap(
         "refill_all_ap:{faction_id}:{}",
         payload.expected_cost.map_or("none".to_string(), |v| v.to_string())
     ));
-    match lookup_point_op(&mut tx, season_id, faction_id, "refill_all_ap", op_id, uid, &req_hash)
+    match lookup_point_op(&mut tx, season_id, faction_id, "refill_all_ap", op_id, uid, &req_hash, check_only)
         .await
     {
         Ok(Some(replayed)) => replayed,
@@ -388,22 +404,48 @@ where
         ));
 
         // 認証・権限・スコープ確認後に、現在価格・範囲・人数などの再検査より先に保存済み結果を照会する
-        match lookup_point_op(&mut tx, season_id, faction_id, "distribute_ap", &op_id, uid, &req_hash)
-            .await
+        match lookup_point_op(
+            &mut tx,
+            season_id,
+            faction_id,
+            "distribute_ap",
+            &op_id,
+            uid,
+            &req_hash,
+            check_only,
+        )
+        .await
         {
             Ok(Some(replayed)) => return replayed,
             Ok(None) => {
                 if check_only {
-                    return (
-                        StatusCode::NOT_FOUND,
-                        Json(serde_json::json!({
-                            "ok": false,
-                            "found": false,
-                            "code": "point_op_not_found",
-                            "error": "前回の操作履歴が見つかりませんでした。未処理のため最新条件を確認して再実行してください。",
-                        })),
+                    // 未処理の照会が先着した場合、遅着した元の購入リクエストが後続で二重実行されないよう
+                    // 排他/TX内で取消結果（トゥームストーン）を永続化してから 404 を返す
+                    let cancel_body = serde_json::json!({
+                        "ok": false,
+                        "found": false,
+                        "cancelled": true,
+                        "code": "point_op_not_found",
+                        "error": "前回の操作履歴が見つかりませんでした。遅着した旧操作は無効化済みのため、最新条件を確認して再実行してください。",
+                    });
+                    if let Err(e) = save_point_op(
+                        &mut tx,
+                        season_id,
+                        faction_id,
+                        uid,
+                        "distribute_ap",
+                        &op_id,
+                        &req_hash,
+                        &cancel_body,
                     )
-                        .into_response();
+                    .await
+                    {
+                        return api_internal_err("AP均等配布取消結果の保存失敗", e);
+                    }
+                    if let Err(e) = tx.commit().await {
+                        return api_internal_err("AP均等配布取消TXコミット失敗", e);
+                    }
+                    return (StatusCode::NOT_FOUND, Json(cancel_body)).into_response();
                 }
             }
             Err(r) => return r,
@@ -795,7 +837,7 @@ pub async fn send_faction_points(
             payload.target_faction_id, payload.amount
         ));
         if let Some(ref op_id) = op_id_opt {
-            match lookup_point_op(&mut tx, season_id, op_fid, "send", op_id, uid, &req_hash).await {
+            match lookup_point_op(&mut tx, season_id, op_fid, "send", op_id, uid, &req_hash, check_only).await {
                 Ok(Some(replayed)) => return replayed,
                 Ok(None) => {
                     if check_only {

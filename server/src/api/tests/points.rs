@@ -423,6 +423,171 @@ async fn distribute_faction_ap_validates_role_conditions_floor_division_caps_and
 }
 
 #[tokio::test]
+async fn distribute_check_only_cancels_late_original_purchase_preventing_double_charge() {
+    let (state, uid_leader_a, uid_member_a, _, _) = setup_points_api_state().await;
+    let addr: SocketAddr = "127.0.0.1:12359".parse().unwrap();
+
+    // 待機0・AP空き十分・残高2回分（20,000pt）の条件を作る
+    {
+        let mut rules = state.game_rules.write();
+        rules.point_ap_distribution_cost = 10_000;
+        rules.point_ap_distribution_ticks = 100;
+        rules.point_ap_grant_cooldown_ticks = 0;
+    }
+    {
+        let mut ap_cfg = state.ap_config.write();
+        ap_cfg.max_ap = 20_000;
+        ap_cfg.refill_min = 10;
+        ap_cfg.refill_max = 50;
+    }
+    sqlx::query("UPDATE users SET ap = 0 WHERE id IN (?, ?)")
+        .bind(uid_leader_a)
+        .bind(uid_member_a)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE factions SET points = 20000, ap_grant_cooldown_ticks = 0 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let base_payload = || DistributeFactionApPayload {
+        expected_cost: Some(10_000),
+        expected_refill_min: Some(10),
+        expected_refill_max: Some(50),
+        expected_distribution_ticks: Some(100),
+        expected_member_count: Some(2),
+    };
+
+    // 1) 購入Aを排他取得前でゲート保留する
+    let (a_ready_tx, a_ready_rx) = tokio::sync::oneshot::channel::<()>();
+    let (a_release_tx, a_release_rx) = tokio::sync::oneshot::channel::<()>();
+    let draw_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let state_a = Arc::clone(&state);
+    let draw_calls_a = Arc::clone(&draw_calls);
+    let handle_a = tokio::spawn(async move {
+        let mut h_a = logout_headers("tok_la");
+        h_a.insert("x-idempotency-key", HeaderValue::from_static("dist-race-a"));
+        let _ = a_ready_tx.send(());
+        let _ = a_release_rx.await;
+        response_json(
+            distribute_faction_ap_with_sampler(
+                addr,
+                state_a,
+                h_a,
+                1,
+                base_payload(),
+                move |_, _, _| {
+                    draw_calls_a.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    4_000
+                },
+            )
+            .await,
+        )
+        .await
+    });
+    a_ready_rx.await.unwrap();
+
+    // 2) 購入Aより先に照会（check_only）が到達 → 404 かつ取消トゥームストーン永続化
+    let mut h_check = logout_headers("tok_la");
+    h_check.insert("x-idempotency-key", HeaderValue::from_static("dist-race-a"));
+    h_check.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+    let (st_chk, body_chk) = response_json(
+        distribute_faction_ap_with_sampler(
+            addr,
+            Arc::clone(&state),
+            h_check.clone(),
+            1,
+            base_payload(),
+            |_, _, _| 4_000,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_chk, StatusCode::NOT_FOUND, "resp={body_chk}");
+    assert_eq!(body_chk["code"], "point_op_not_found");
+    assert_eq!(body_chk["cancelled"], true);
+
+    // 3) ユーザーが新ID Bで再確認購入 → 1回だけ成功
+    let mut h_b = logout_headers("tok_la");
+    h_b.insert("x-idempotency-key", HeaderValue::from_static("dist-race-b"));
+    let draw_calls_b = Arc::clone(&draw_calls);
+    let (st_b, body_b) = response_json(
+        distribute_faction_ap_with_sampler(
+            addr,
+            Arc::clone(&state),
+            h_b.clone(),
+            1,
+            base_payload(),
+            move |_, _, _| {
+                draw_calls_b.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                4_000
+            },
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_b, StatusCode::OK, "resp={body_b}");
+    assert_eq!(body_b["spent_points"], 10_000);
+    assert_eq!(body_b["remaining_points"], 10_000);
+
+    // 4) 遅着した購入Aを解放 → 取消済みのため 409 で拒否され二重購入は起きない
+    a_release_tx.send(()).unwrap();
+    let (st_a, body_a) = handle_a.await.unwrap();
+    assert_eq!(st_a, StatusCode::CONFLICT, "resp={body_a}");
+    assert_eq!(body_a["code"], "point_op_cancelled");
+    assert_eq!(draw_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let pts_after: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let ap_leader: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = ?")
+        .bind(uid_leader_a)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(pts_after, 10_000);
+    assert_eq!(ap_leader, 2_000);
+
+    // 5) 凍結後の既存確定結果B照会は引き続き再生でき、価格改定後の新規IDは拒否される
+    *state.phase_override.write() = Some(SeasonPhase::Frozen);
+    let mut h_b_check = h_b;
+    h_b_check.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+    let (st_b_rep, body_b_rep) = response_json(
+        distribute_faction_ap_with_sampler(
+            addr,
+            Arc::clone(&state),
+            h_b_check,
+            1,
+            base_payload(),
+            |_, _, _| 9_999,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_b_rep, StatusCode::OK, "resp={body_b_rep}");
+    assert_eq!(body_b_rep, body_b);
+
+    *state.phase_override.write() = None;
+    state.game_rules.write().point_ap_distribution_cost = 15_000;
+    let mut h_c = logout_headers("tok_la");
+    h_c.insert("x-idempotency-key", HeaderValue::from_static("dist-race-c"));
+    let (st_c, _) = response_json(
+        distribute_faction_ap_with_sampler(
+            addr,
+            Arc::clone(&state),
+            h_c,
+            1,
+            base_payload(),
+            |_, _, _| 4_000,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_c, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
 async fn distribute_faction_ap_zero_actual_skips_charge_cooldown_and_saves_result() {
     let (state, uid_leader_a, uid_member_a, _, _) = setup_points_api_state().await;
     let addr: SocketAddr = "127.0.0.1:12349".parse().unwrap();
