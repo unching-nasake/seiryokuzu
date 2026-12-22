@@ -13,6 +13,31 @@ import {
 import { sabLoadSeq, sabReadSeq } from '../shared/sab';
 import { FRAGMENT_SHADER_SRC, VERTEX_SHADER_SRC } from './shaders';
 
+/** OS の prefers-reduced-motion 設定を初期反映し、表示中の変更を購読する */
+export function subscribeReducedMotion(onChange: (reduced: boolean) => void): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return () => {};
+  }
+  const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
+  onChange(mql.matches);
+  const handleChange = (ev: MediaQueryListEvent) => {
+    onChange(ev.matches);
+  };
+  if (typeof mql.addEventListener === 'function') {
+    mql.addEventListener('change', handleChange);
+    return () => {
+      mql.removeEventListener('change', handleChange);
+    };
+  }
+  if (typeof mql.addListener === 'function') {
+    mql.addListener(handleChange);
+    return () => {
+      mql.removeListener(handleChange);
+    };
+  }
+  return () => {};
+}
+
 export interface CameraState {
   cx: number;
   cy: number;
@@ -33,6 +58,10 @@ export class BoardGLRenderer {
   private lastDevCells: Uint8Array | null = null;
   private lastDevWidth = 0;
   private lastDevHeight = 0;
+  private lastDevBufferGen: number | null = null;
+  private committedDevBufferGen: number | null = null;
+  private committedDevCells: Uint8Array | null = null;
+  private devUploadVersion = 0;
   private plainFactionColors: Map<number, number> | null = null;
   private factionMetaBuf = new Uint8Array(256 * 256 * 4);
   private lastUploadedFactionMeta: Uint8Array | null = null;
@@ -337,7 +366,15 @@ export class BoardGLRenderer {
       this.contextLost = false;
       this.restorePhase = 'awaiting_upload';
       if (this.lastDevCells && this.lastDevWidth > 0 && this.lastDevHeight > 0) {
-        this.uploadDevFull(this.lastDevCells, this.lastDevWidth, this.lastDevHeight);
+        const devOk = this.uploadDevFull(
+          this.lastDevCells,
+          this.lastDevWidth,
+          this.lastDevHeight,
+          this.lastDevBufferGen ?? undefined
+        );
+        if (!devOk) {
+          return;
+        }
       }
       this.resize();
     } catch (err) {
@@ -646,10 +683,38 @@ export class BoardGLRenderer {
     this.assertNoGlError('盤面テクスチャの領域確保に失敗しました');
   }
 
+  /** 開発度テクスチャの保持バッファと確定世代を無効化する（盤面再確保・世代切替時） */
+  public invalidateDevTexture(): void {
+    this.lastDevCells = null;
+    this.lastDevWidth = 0;
+    this.lastDevHeight = 0;
+    this.devTexWidth = 0;
+    this.devTexHeight = 0;
+    this.lastDevBufferGen = null;
+    this.committedDevBufferGen = null;
+    this.committedDevCells = null;
+  }
+
+  /** GPU へ転送確定済みの開発度バッファ写し（色と数字の一致描画用） */
+  public getCommittedDevCells(): Uint8Array | null {
+    return this.committedDevCells;
+  }
+
+  /** GPU へ転送確定済みの開発度バッファ世代（未転送時は null） */
+  public getDevCommittedBufferGen(): number | null {
+    return this.committedDevBufferGen;
+  }
+
+  /** 開発度テクスチャが有効寸法で転送確定済みか */
+  public isDevTextureReady(width: number, height: number): boolean {
+    return this.devTexWidth === width && this.devTexHeight === height && width > 0 && height > 0;
+  }
+
   /** 盤面再確保・表示対象切替時に、旧対象の保留全量転送・差分と直前の復旧転送完了を破棄する */
   public invalidateRestoreUpload(): void {
     this.pendingUpload = null;
     this.pendingDirtyRects = [];
+    this.invalidateDevTexture();
     if (this.restorePhase === 'awaiting_render') {
       this.restorePhase = 'awaiting_upload';
     }
@@ -1730,18 +1795,32 @@ export class BoardGLRenderer {
   }
 
   /** 開発度テクスチャ (R8UI) を全量転送する */
-  public uploadDevFull(devCells: Uint8Array, width: number, height: number): void {
-    if (this.disposed || this.contextLost || !this.devTex) return;
-    if (width <= 0 || height <= 0 || devCells.byteLength < width * height) return;
-    const gl = this.gl;
+  public uploadDevFull(
+    devCells: Uint8Array,
+    width: number,
+    height: number,
+    bufferGen?: number
+  ): boolean {
+    if (this.disposed) return false;
+    if (width <= 0 || height <= 0 || devCells.byteLength < width * height) return false;
+    // GL 喪失中でも現行世代の開発度バッファを保持し、復旧時に再転送できるようにする
     this.lastDevCells = devCells;
     this.lastDevWidth = width;
     this.lastDevHeight = height;
+    if (bufferGen !== undefined) {
+      this.lastDevBufferGen = bufferGen;
+    }
+    if (this.contextLost || !this.devTex) return false;
+    const gl = this.gl;
     const view =
       devCells.byteLength === width * height ? devCells : devCells.subarray(0, width * height);
+    const checkRestoreDev = this.restorePhase !== 'idle';
     gl.activeTexture(gl.TEXTURE0 + 3);
     gl.bindTexture(gl.TEXTURE_2D, this.devTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    if (checkRestoreDev) {
+      this.drainGlErrors();
+    }
     gl.texImage2D(
       gl.TEXTURE_2D,
       0,
@@ -1753,11 +1832,34 @@ export class BoardGLRenderer {
       gl.UNSIGNED_BYTE,
       view
     );
+    if (checkRestoreDev) {
+      try {
+        this.assertNoGlError('開発度テクスチャの復旧転送に失敗しました');
+      } catch (err) {
+        this.devTexWidth = 0;
+        this.devTexHeight = 0;
+        this.committedDevBufferGen = null;
+        this.failContextRecovery('[BoardGLRenderer] 開発度テクスチャの復旧転送に失敗しました:', err);
+        return false;
+      }
+    }
     this.devTexWidth = width;
     this.devTexHeight = height;
+    // SAB 競合時でもヒートマップ数字を GPU 転送済み色と一致させるため確定写しを更新する
+    if (!this.committedDevCells || this.committedDevCells.byteLength !== width * height) {
+      this.committedDevCells = new Uint8Array(width * height);
+    }
+    this.committedDevCells.set(view);
+    if (bufferGen !== undefined) {
+      this.committedDevBufferGen = bufferGen;
+    } else if (this.lastDevBufferGen !== null) {
+      this.committedDevBufferGen = this.lastDevBufferGen;
+    }
+    this.devUploadVersion += 1;
     if (this._overlayMode === 7) {
       this.requestRender();
     }
+    return true;
   }
 
   /** 開発度テクスチャ (R8UI) の指定矩形を部分転送する */
@@ -1768,18 +1870,26 @@ export class BoardGLRenderer {
     minX: number,
     minY: number,
     maxX: number,
-    maxY: number
-  ): void {
-    if (this.disposed || this.contextLost || !this.devTex) return;
+    maxY: number,
+    bufferGen?: number
+  ): boolean {
+    if (this.disposed) return false;
+    if (width <= 0 || height <= 0 || devCells.byteLength < width * height) return false;
+    this.lastDevCells = devCells;
+    this.lastDevWidth = width;
+    this.lastDevHeight = height;
+    if (bufferGen !== undefined) {
+      this.lastDevBufferGen = bufferGen;
+    }
+    if (this.contextLost || !this.devTex) return false;
     if (this.devTexWidth !== width || this.devTexHeight !== height) {
-      this.uploadDevFull(devCells, width, height);
-      return;
+      return this.uploadDevFull(devCells, width, height, bufferGen);
     }
     const x0 = Math.max(0, minX);
     const y0 = Math.max(0, minY);
     const x1 = Math.min(width - 1, maxX);
     const y1 = Math.min(height - 1, maxY);
-    if (x0 > x1 || y0 > y1) return;
+    if (x0 > x1 || y0 > y1) return true;
     const rw = x1 - x0 + 1;
     const rh = y1 - y0 + 1;
     const sub = new Uint8Array(rw * rh);
@@ -1788,9 +1898,13 @@ export class BoardGLRenderer {
       sub.set(devCells.subarray(srcStart, srcStart + rw), row * rw);
     }
     const gl = this.gl;
+    const checkRestoreDev = this.restorePhase !== 'idle';
     gl.activeTexture(gl.TEXTURE0 + 3);
     gl.bindTexture(gl.TEXTURE_2D, this.devTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    if (checkRestoreDev) {
+      this.drainGlErrors();
+    }
     gl.texSubImage2D(
       gl.TEXTURE_2D,
       0,
@@ -1802,8 +1916,33 @@ export class BoardGLRenderer {
       gl.UNSIGNED_BYTE,
       sub
     );
+    if (checkRestoreDev) {
+      try {
+        this.assertNoGlError('開発度テクスチャの復旧部分転送に失敗しました');
+      } catch (err) {
+        this.devTexWidth = 0;
+        this.devTexHeight = 0;
+        this.committedDevBufferGen = null;
+        this.failContextRecovery(
+          '[BoardGLRenderer] 開発度テクスチャの復旧部分転送に失敗しました:',
+          err
+        );
+        return false;
+      }
+    }
+    if (this.committedDevCells && this.committedDevCells.byteLength === width * height) {
+      for (let row = 0; row < rh; row++) {
+        const dstStart = (y0 + row) * width + x0;
+        this.committedDevCells.set(sub.subarray(row * rw, (row + 1) * rw), dstStart);
+      }
+    }
+    if (bufferGen !== undefined) {
+      this.committedDevBufferGen = bufferGen;
+    }
+    this.devUploadVersion += 1;
     if (this._overlayMode === 7) {
       this.requestRender();
     }
+    return true;
   }
 }

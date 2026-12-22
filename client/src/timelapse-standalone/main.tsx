@@ -10,7 +10,7 @@ import { createLabelQueue, needsLayerData, restoreFrame } from './playback';
 import LabelWorker from './labels.worker?worker&inline';
 import { render } from 'preact';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { BoardGLRenderer } from '../renderer/glRenderer';
+import { BoardGLRenderer, subscribeReducedMotion } from '../renderer/glRenderer';
 import {
   type ClusterScanScratch,
   computeFactionLabelAnchors,
@@ -367,9 +367,10 @@ function StandaloneTimelapseApp({
       resolveProtectoratesForFrame(initialFrameId),
       initialNames
     );
-    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-      renderer.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    }
+    const unsubscribeReducedMotion = subscribeReducedMotion((reduced) => {
+      renderer.reducedMotion = reduced;
+      labelDirtyRef.current = true;
+    });
 
     let pendingRestoreRender = false;
     renderer.onContextLost = () => {
@@ -527,6 +528,7 @@ function StandaloneTimelapseApp({
     };
 
     return () => {
+      unsubscribeReducedMotion();
       renderer.dispose();
       rendererRef.current = null;
     };

@@ -55,7 +55,9 @@ export function renderLayerHeatmapCells(
   cam: CameraState,
   cssW: number,
   cssH: number,
-  cells: readonly LayerHeatmapCell[]
+  cells: readonly LayerHeatmapCell[],
+  hiddenKeys?: ReadonlySet<number>,
+  boardWidth?: number
 ): void {
   if (cells.length === 0) return;
 
@@ -69,6 +71,9 @@ export function renderLayerHeatmapCells(
 
   for (let i = 0; i < cells.length; i++) {
     const cell = cells[i];
+    if (hiddenKeys && boardWidth !== undefined && hiddenKeys.has(cell.y * boardWidth + cell.x)) {
+      continue;
+    }
     const screenX = (cell.x + 0.5 - cam.cx) * cam.zoom + cssW * 0.5;
     const screenY = (cell.y + 0.5 - cam.cy) * cam.zoom + cssH * 0.5;
     const text = String(cell.layers);
@@ -146,7 +151,9 @@ export function renderDevHeatmapCells(
   cam: CameraState,
   cssW: number,
   cssH: number,
-  cells: readonly DevHeatmapCell[]
+  cells: readonly DevHeatmapCell[],
+  hiddenKeys?: ReadonlySet<number>,
+  boardWidth?: number
 ): void {
   if (cells.length === 0) return;
 
@@ -160,6 +167,9 @@ export function renderDevHeatmapCells(
 
   for (let i = 0; i < cells.length; i++) {
     const cell = cells[i];
+    if (hiddenKeys && boardWidth !== undefined && hiddenKeys.has(cell.y * boardWidth + cell.x)) {
+      continue;
+    }
     const screenX = (cell.x + 0.5 - cam.cx) * cam.zoom + cssW * 0.5;
     const screenY = (cell.y + 0.5 - cam.cy) * cam.zoom + cssH * 0.5;
     const text = String(cell.dev);

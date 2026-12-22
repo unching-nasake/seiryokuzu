@@ -1,5 +1,9 @@
 import { expect, it, vi } from 'vitest';
-import { createLogicWorkerMessageHandler, type LogicWorkerHandlerDeps } from './logicWorkerHandler';
+import {
+  createLogicWorkerMessageHandler,
+  createScheduleLabelRecompute,
+  type LogicWorkerHandlerDeps,
+} from './logicWorkerHandler';
 
 it('最新の開戦確認で対象勢力が変化したときだけ確認を取り消す', () => {
   const setPendingWar = vi.fn();
@@ -298,6 +302,51 @@ it('Aの再試行待ち中に別セルBを選択して失敗したら旧タイ�
     handle({ data: { type: 'inspectFailed', requestId: selectInspectReqIdRef.current, slot: 'selected' } } as MessageEvent);
     vi.advanceTimersByTime(5000);
     expect(refreshedCells).toHaveLength(3);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('勢力名OFFでもライブ保護国モード(overlayMode=6)なら関係線アンカー再計算を実行し、通常モードでは抑止する', () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', {
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+  });
+  try {
+    const postMessage = vi.fn();
+    const logicWorker = { postMessage } as unknown as Worker;
+    const rendererRef = { current: { overlayMode: 0 } };
+    const labelsStaleRef = { current: false };
+    const schedule = createScheduleLabelRecompute(logicWorker, {
+      boardLabelVersionRef: { current: 0 },
+      showFactionNamesRef: { current: false },
+      rendererRef,
+      labelsStaleRef,
+      clearLabelFailRetry: vi.fn(),
+      recomputeTimerRef: { current: null },
+      recomputeFirstPendingAtRef: { current: null },
+      stateRef: { current: { boardWidth: 16, boardHeight: 16 } } as unknown as LogicWorkerHandlerDeps['stateRef'],
+      timelapseModeRef: { current: false },
+      labelRecomputeInFlightRef: { current: false },
+      inFlightLabelBoardVersionRef: { current: 0 },
+      labelGenRef: { current: 0 },
+    });
+
+    // 通常モード + 勢力名OFF: 再計算せず stale のみ立てる
+    schedule();
+    vi.advanceTimersByTime(2000);
+    expect(postMessage).not.toHaveBeenCalled();
+    expect(labelsStaleRef.current).toBe(true);
+
+    // ライブ保護国モード(6) + 勢力名OFF: アンカー更新のため再計算を実行する
+    rendererRef.current.overlayMode = 6;
+    schedule();
+    vi.advanceTimersByTime(2000);
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(postMessage).toHaveBeenCalledWith({ type: 'recomputeLabels', labelGen: 1 });
+    expect(labelsStaleRef.current).toBe(false);
   } finally {
     vi.useRealTimers();
     vi.unstubAllGlobals();

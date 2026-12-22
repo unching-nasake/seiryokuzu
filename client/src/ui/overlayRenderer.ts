@@ -300,6 +300,10 @@ export interface OverlayRenderParams {
   cessionOverlay?: CessionOverlayState | null;
   reducedMotion: boolean;
   buffers: SharedBoardBuffers | null;
+  currentBufferGen?: number | null;
+  devCommittedBufferGen?: number | null;
+  devTextureReady?: boolean;
+  committedDevCells?: Uint8Array | null;
   committedSabSeq?: number | null;
   hasPendingBoardUpload?: boolean;
   showFactionNames: boolean;
@@ -307,6 +311,7 @@ export interface OverlayRenderParams {
   factionMap: ReadonlyMap<number, FactionSummary>;
   allianceLabels: ReadonlyMap<number, string> | undefined;
   timelapseFactionMap: ReadonlyMap<number, TimelapseFactionMeta>;
+  timelapseFrameFactions?: ReadonlyArray<{ id: number; color_id: number }>;
   timelapseFrameId?: number | null;
   timelapseRawCells?: {
     raw: Uint8Array;
@@ -892,7 +897,8 @@ export function drawLayerHeatmapValues(
   cssH: number,
   buf: SharedBoardBuffers,
   committedSabSeq?: number | null,
-  hasPendingBoardUpload = false
+  hasPendingBoardUpload = false,
+  hiddenKeys?: ReadonlySet<number>
 ): boolean {
   if (buf.ctrl && hasPendingBoardUpload) {
     // WebGL 側の転送が競合で保留中のため、別世代の層数数値を重ねず次フレームで再試行する
@@ -919,7 +925,60 @@ export function drawLayerHeatmapValues(
   ) {
     return true;
   }
-  renderLayerHeatmapCells(ctx, cam, cssW, cssH, snap.value);
+  renderLayerHeatmapCells(ctx, cam, cssW, cssH, snap.value, hiddenKeys, boardWidth);
+  return false;
+}
+
+function drawDevHeatmapValues(
+  ctx: CanvasRenderingContext2D,
+  cam: CameraState,
+  cssW: number,
+  cssH: number,
+  buf: SharedBoardBuffers,
+  committedSabSeq?: number | null,
+  hasPendingBoardUpload = false,
+  currentBufferGen?: number | null,
+  devCommittedBufferGen?: number | null,
+  devTextureReady?: boolean,
+  committedDevCells?: Uint8Array | null,
+  hiddenKeys?: ReadonlySet<number>
+): boolean {
+  if (buf.ctrl && hasPendingBoardUpload) {
+    return true;
+  }
+  if (devTextureReady === false) {
+    return true;
+  }
+  if (
+    currentBufferGen !== undefined &&
+    currentBufferGen !== null &&
+    devCommittedBufferGen !== undefined &&
+    devCommittedBufferGen !== currentBufferGen
+  ) {
+    return true;
+  }
+  const sourceDevCells = committedDevCells ?? buf.devCells;
+  if (!sourceDevCells) return false;
+  const boardWidth = buf.boardWidth;
+  const boardHeight = buf.boardHeight;
+  const snap = sabTrySnapshotReadWithSeq(
+    buf.ctrl,
+    () =>
+      collectDevHeatmapCells(buf.rawCells, sourceDevCells, boardWidth, cam, cssW, cssH, boardHeight),
+    2
+  );
+  if (!snap.ok) {
+    return true;
+  }
+  if (
+    buf.ctrl &&
+    committedSabSeq !== undefined &&
+    committedSabSeq !== null &&
+    snap.seq !== committedSabSeq
+  ) {
+    return true;
+  }
+  renderDevHeatmapCells(ctx, cam, cssW, cssH, snap.value, hiddenKeys, boardWidth);
   return false;
 }
 
@@ -1699,6 +1758,19 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
     );
   }
 
+  let hiddenHeatmapKeys: Set<number> | undefined;
+  if (params.multiSelectActive && !params.timelapseMode && cam.zoom >= 18 && params.multiSelectCells.size > 0) {
+    const { execByKey, satisfiedKeys, skipKeys } = getPlanOverlayLookup(params.multiSelectPlan);
+    for (const cell of params.multiSelectCells.values()) {
+      const k = cellKey(cell.x, cell.y, params.boardWidth);
+      if (skipKeys.has(k)) continue;
+      if (satisfiedKeys.has(k) || execByKey.has(k)) {
+        if (!hiddenHeatmapKeys) hiddenHeatmapKeys = new Set<number>();
+        hiddenHeatmapKeys.add(k);
+      }
+    }
+  }
+
   let needsRetryRedraw = false;
   if (params.overlayMode === 2 && cam.zoom >= LAYER_HEATMAP_VALUE_MIN_ZOOM) {
     if (!params.timelapseMode && params.buffers) {
@@ -1709,7 +1781,8 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
         cssH,
         params.buffers,
         params.committedSabSeq,
-        params.hasPendingBoardUpload
+        params.hasPendingBoardUpload,
+        hiddenHeatmapKeys
       );
     } else if (params.timelapseMode && params.timelapseRawCells) {
       drawLayerHeatmapValuesFromRaw(
@@ -1728,16 +1801,20 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
     !params.timelapseMode &&
     params.buffers?.devCells
   ) {
-    const devCells = collectDevHeatmapCells(
-      params.buffers.rawCells,
-      params.buffers.devCells,
-      params.buffers.boardWidth,
+    needsRetryRedraw = drawDevHeatmapValues(
+      ctx,
       cam,
       cssW,
       cssH,
-      params.buffers.boardHeight
+      params.buffers,
+      params.committedSabSeq,
+      params.hasPendingBoardUpload,
+      params.currentBufferGen,
+      params.devCommittedBufferGen,
+      params.devTextureReady,
+      params.committedDevCells,
+      hiddenHeatmapKeys
     );
-    renderDevHeatmapCells(ctx, cam, cssW, cssH, devCells);
   }
 
   if (
@@ -1762,8 +1839,14 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
   ) {
     const factionColorById = new Map<number, number>();
     if (params.timelapseMode) {
-      for (const [id, meta] of params.timelapseFactionMap) {
-        factionColorById.set(id, meta.color_id);
+      if (params.timelapseFrameFactions && params.timelapseFrameFactions.length > 0) {
+        for (const f of params.timelapseFrameFactions) {
+          factionColorById.set(f.id, f.color_id);
+        }
+      } else {
+        for (const [id, meta] of params.timelapseFactionMap) {
+          factionColorById.set(id, meta.color_id);
+        }
       }
     } else {
       for (const [id, f] of params.factionMap) {

@@ -682,13 +682,13 @@ if (msg.rawBytes && msg.gpuBytes) {
     [msg.rawBytes]
   );
   if (curBuf.devCells && curBuf.devCells.byteLength === msgW * msgH) {
-    renderer.uploadDevFull(curBuf.devCells, msgW, msgH);
+    renderer.uploadDevFull(curBuf.devCells, msgW, msgH, params.bufferGenRef.current);
   }
 } else if (curBuf.sabEnabled) {
   curBuf.terrainRev = (curBuf.terrainRev ?? 0) + 1;
   renderer.uploadFullBoard(curBuf.gpuTex, msgW, curBuf.ctrl, msgH);
   if (curBuf.devCells && curBuf.devCells.byteLength === msgW * msgH) {
-    renderer.uploadDevFull(curBuf.devCells, msgW, msgH);
+    renderer.uploadDevFull(curBuf.devCells, msgW, msgH, params.bufferGenRef.current);
   }
   params.labelDirtyRef.current = true;
   // 初回読み込み時は自勢力ジャンプ（Hキー）やランキングジャンプ用に常にラベルを計算する
@@ -1523,7 +1523,12 @@ export function createNetWorkerMessageHandler(
           );
         }
         if (curBuf.devCells) {
-          renderer.uploadDevFull(curBuf.devCells, msgW, msgH);
+          renderer.uploadDevFull(
+            curBuf.devCells,
+            msgW,
+            msgH,
+            msg.bufferGen ?? params.bufferGenRef.current
+          );
         }
         params.requestOverlayRedrawRef.current();
         deps.scheduleActiveInspectRefresh();
@@ -1569,7 +1574,8 @@ export function createNetWorkerMessageHandler(
             msg.minX,
             msg.minY,
             msg.maxX,
-            msg.maxY
+            msg.maxY,
+            msg.bufferGen ?? params.bufferGenRef.current
           );
         }
         params.requestOverlayRedrawRef.current();

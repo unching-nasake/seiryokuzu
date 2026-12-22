@@ -804,9 +804,9 @@ export function HoverInspectorPanel({
               season.game_rules?.point_settlement_interval_ticks ??
               DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS;
             if (activeInfo.isCore) {
+              // Worker の暫定産出は既定ルール計算になり得るため、HTTP 未着・失敗時は現行 season.game_rules で算出する
               const income =
                 cachedMeta?.settlement_income ??
-                activeInfo.incomePerTick ??
                 cachedMeta?.income_per_tick ??
                 computeCellTickIncome(true, dev, season.game_rules?.dev1_core_point_income);
               const nextDevCost =

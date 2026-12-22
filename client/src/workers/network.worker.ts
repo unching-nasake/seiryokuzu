@@ -67,6 +67,10 @@ interface ResumeMsg {
   type: 'resume';
 }
 
+interface RetryDevSnapshotMsg {
+  type: 'retryDevSnapshot';
+}
+
 interface ActionMsg {
   type: 'sendAction';
   actionId: number;
@@ -116,6 +120,7 @@ type WorkerInbound =
   | ResizeBuffersMsg
   | ReconnectMsg
   | ResumeMsg
+  | RetryDevSnapshotMsg
   | ActionMsg
   | SyncScreenIdentityMsg
   | BatchEndMsg
@@ -812,6 +817,8 @@ function connectWs(url: string, wsGen: number = currentWsGen): void {
   pendingDiffOverflow = false;
   snapshotFloorVersion = null;
   lastDiffVersion = null;
+  // サーバー再起動で開発度版が 0 から再開しても追従できるよう旧接続の開発度同期を失効させる
+  devSync.reset();
   clearWsTimers();
 
   if (ws) {
@@ -931,6 +938,7 @@ function handleBinaryMessage(
 
   switch (op) {
     case OP_SERVER_DEV_DIFF: {
+      if (wsGen !== currentWsGen || connSeq !== wsPhysicalConnSeq) return;
       devSync.handleDiff(bytes);
       return;
     }
@@ -1557,6 +1565,12 @@ if (typeof self !== 'undefined') {
     }
     case 'resume': {
       handleResume();
+      break;
+    }
+    case 'retryDevSnapshot': {
+      if (currentDevSnapshotUrl) {
+        devSync.retrySnapshot(currentDevSnapshotUrl);
+      }
       break;
     }
     case 'syncScreenIdentity': {

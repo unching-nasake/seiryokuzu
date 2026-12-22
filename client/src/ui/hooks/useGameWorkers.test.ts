@@ -24,6 +24,7 @@ const mockRendererInstances: Array<{
 }> = [];
 
 vi.mock('../../renderer/glRenderer', () => ({
+  subscribeReducedMotion: () => () => {},
   BoardGLRenderer: vi.fn(function () {
     const inst = {
       resize: vi.fn(),

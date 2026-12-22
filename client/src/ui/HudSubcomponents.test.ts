@@ -564,4 +564,47 @@ describe('HoverInspectorPanel 所有勢力の同盟名表示', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('マス詳細のHTTP未着時はWorker暫定既定値(10)ではなく現行ルール(40)の中核産出を表示する', () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', globalThis);
+    const root = doc.createElement('div') as unknown as HTMLElement;
+    const cell = {
+      x: 1,
+      y: 2,
+      terrain: 1,
+      factionId: 7,
+      isCore: true,
+      development: 1,
+      incomePerTick: 10, // Worker が既定ルールで算出した古い暫定値
+    };
+    const baseProps = {
+      subscribeInspect: () => () => {},
+      getActiveInfo: () => cell,
+      selectedCell: null,
+      factionMap: new Map([[7, { id: 7, name: '赤帝国', color_id: 1 }]]),
+      alliances: [],
+      season: {
+        season_id: 1,
+        game_rules: {
+          dev1_core_point_income: 40,
+          point_settlement_interval_ticks: 10,
+        },
+      },
+      user: null,
+      onTogglePinFaction: vi.fn(),
+    } as unknown as Parameters<typeof HoverInspectorPanel>[0];
+
+    try {
+      act(() => render(h(HoverInspectorPanel, baseProps), root));
+      expect(root.textContent).toContain('40');
+      expect(root.textContent).not.toContain('+10');
+    } finally {
+      render(null, root);
+      clearCellMetaCache();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
 });

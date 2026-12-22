@@ -56,6 +56,7 @@ export interface OverlayBridgeDeps {
     pinnedFactionId: number;
   }>;
   buffersRef: RefBox<SharedBoardBuffers | null>;
+  bufferGenRef?: RefBox<number>;
   timelapseModeRef: RefBox<boolean>;
   showTimelapseWarLinesRef?: RefBox<boolean>;
   timelapseWarsRef?: RefBox<readonly TimelapseWarSnapshotEntry[]>;
@@ -90,6 +91,7 @@ export interface OverlayBridgeDeps {
   factionLabelsRef: RefBox<FactionClusterAnchor[]>;
   factionMapRef: RefBox<Map<number, FactionSummary>>;
   timelapseFactionMapRef: RefBox<Map<number, TimelapseFactionMeta>>;
+  timelapseFrameFactionsRef?: RefBox<ReadonlyArray<{ id: number; color_id: number }>>;
   lastTimelapseFrameIdRef: RefBox<number | null>;
   lastTimelapseGpuRef: RefBox<{
     gpu: Uint8Array;
@@ -295,6 +297,15 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
       cessionOverlay,
       reducedMotion: deps.reducedMotionRef.current,
       buffers: deps.buffersRef.current,
+      currentBufferGen: deps.bufferGenRef?.current ?? null,
+      devCommittedBufferGen: renderer.getDevCommittedBufferGen(),
+      devTextureReady: deps.buffersRef.current
+        ? renderer.isDevTextureReady(
+            deps.buffersRef.current.boardWidth,
+            deps.buffersRef.current.boardHeight
+          )
+        : false,
+      committedDevCells: renderer.getCommittedDevCells(),
       committedSabSeq: renderer.lastCommittedSabSeq,
       hasPendingBoardUpload: renderer.hasPendingBoardUpload,
       showFactionNames: deps.showFactionNamesRef.current,
@@ -302,6 +313,7 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
       factionMap: deps.factionMapRef.current,
       allianceLabels: renderer.activeAllianceLabels,
       timelapseFactionMap: deps.timelapseFactionMapRef.current,
+      timelapseFrameFactions: deps.timelapseFrameFactionsRef?.current,
       timelapseFrameId: deps.lastTimelapseFrameIdRef.current,
       timelapseRawCells:
         deps.timelapseModeRef.current && deps.lastTimelapseGpuRef.current?.raw
