@@ -12,6 +12,7 @@ import {
 import { PHASE_LABELS } from './appHelpers';
 import { phaseConfirmation, phaseResult } from './admin/confirmations';
 import {
+  describeDebugManualTickAction,
   manualTickPayload,
   matchesManualTickBoardGuard,
   runManualTickOperation,
@@ -53,6 +54,8 @@ export function DebugPanel({
   const [busy, setBusy] = useState(false);
   const [loadingAccounts, setLoadingAccounts] = useState(true);
   const [access, setAccess] = useState<'unknown' | 'login' | 'ready'>('unknown');
+  // ref 更新だけの結果不明遷移（再試行・照会ラベル切替）を確実に再描画する。
+  const [, setManualTickRevision] = useState(0);
 
   // 非同期操作の同期的な多重実行防止とアンマウント後状態更新・リクエスト世代競合を防止する
   const busyRef = useRef(false);
@@ -353,6 +356,13 @@ export function DebugPanel({
     : null;
   const retryingTick = matchesManualTickBoardGuard(pendingManualTickOpRef.current, tickGuard);
   const lookupOnly = currentPhase !== 'active' && retryingTick;
+  const tickAction = describeDebugManualTickAction({
+    tickNumber: retryingTick ? pendingManualTickOpRef.current?.expectedTickNumber : tickNumber,
+    maxTicks: retryingTick ? pendingManualTickOpRef.current?.expectedMaxTicks : maxTicks,
+    retryingUncertain: retryingTick,
+    lookupOnly,
+    phaseActive: currentPhase === 'active',
+  });
 
   const handleTick = async () => {
     if (busyRef.current || !isCurrentSession()) return;
@@ -394,6 +404,7 @@ export function DebugPanel({
       busyRef.current = false;
       if (mountedRef.current) {
         setBusy(false);
+        setManualTickRevision(v => v + 1);
       }
     }
   };
@@ -574,12 +585,17 @@ export function DebugPanel({
               <button
                 class="btn btn-sm"
                 disabled={busy || (!lookupOnly && currentPhase !== 'active')}
-                title={!lookupOnly && currentPhase !== 'active' ? '開催フェーズ中のみ実行できます' : undefined}
+                title={tickAction.title}
                 onClick={() => void handleTick()}
               >
-                {lookupOnly ? 'Tick結果確認' : 'Tick実行'}
+                {tickAction.label}
               </button>
             </div>
+            {tickAction.note && (
+              <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                {tickAction.note}
+              </div>
+            )}
           </div>
         </>
       )}
