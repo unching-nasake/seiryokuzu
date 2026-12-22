@@ -93,6 +93,159 @@ function minHeapPop(heap: number[]): number {
   return top;
 }
 
+interface UniqueSelectedCell {
+  x: number;
+  y: number;
+  key: number;
+  colorId: number | null;
+}
+
+/** マス色変更モード（mode === 1）の実行計画を組み立てる */
+function planRecolorSelection(
+  rawCells: Uint8Array<ArrayBufferLike>,
+  uniqueCells: readonly UniqueSelectedCell[],
+  params: MultiSelectPlanParams,
+  executable: MultiSelectPlannedItem[],
+  alreadySatisfied: MultiSelectSatisfiedItem[],
+  skipped: MultiSelectSkippedItem[],
+  counts: MultiSelectPlan['counts']
+): MultiSelectPlan {
+  for (const c of uniqueCells) {
+    const off = c.key * CELL_BYTES;
+    const terrain = rawCells[off] & 0x01;
+    const colorId = rawCells[off + 1] & 0xff;
+    const factionId = rawCells[off + 4] | (rawCells[off + 5] << 8);
+    if (terrain === 0) {
+      skipped.push({ x: c.x, y: c.y, key: c.key, reason: '海域' });
+    } else if (factionId !== params.myFactionId) {
+      skipped.push({ x: c.x, y: c.y, key: c.key, reason: '自勢力のマスのみ色変更可能です' });
+    } else if (colorId === params.selectedColorId) {
+      skipped.push({ x: c.x, y: c.y, key: c.key, reason: '現在と同じ色です' });
+    } else {
+      executable.push({
+        x: c.x,
+        y: c.y,
+        key: c.key,
+        kind: 'recolor',
+        colorId: params.selectedColorId,
+        costAp: 0,
+        firstStepCostAp: 0,
+        baseCostAp: 0,
+        actionCount: 1,
+        isEnclave: false,
+        coreDistance: 0,
+        coreDistanceAddedAp: 0,
+        targetFactionId: params.myFactionId,
+        needsWarConfirm: false,
+        order: executable.length + 1,
+      });
+      counts.recolor += 1;
+    }
+  }
+  return {
+    executable,
+    alreadySatisfied,
+    skipped,
+    totalCostAp: 0,
+    totalActionCount: executable.length,
+    targetLayers: null,
+    insufficientAp: false,
+    counts,
+    warTargets: [],
+    enclaveCount: 0,
+    coreDistancePenaltyCount: 0,
+    reorderedForAdjacency: false,
+  };
+}
+
+/** 開発モード（mode === 2）の実行計画を組み立てる */
+function planDevelopSelection(
+  rawCells: Uint8Array<ArrayBufferLike>,
+  uniqueCells: readonly UniqueSelectedCell[],
+  params: MultiSelectPlanParams,
+  maxDevelopment: number,
+  effectiveTargetLayers: number | null,
+  executable: MultiSelectPlannedItem[],
+  alreadySatisfied: MultiSelectSatisfiedItem[],
+  skipped: MultiSelectSkippedItem[],
+  counts: MultiSelectPlan['counts']
+): MultiSelectPlan {
+  const devCfg = { ...DEFAULT_COST_CONFIG, ...(params.costConfig ?? {}) };
+  const devCells = params.devCells;
+  let totalCostAp = 0;
+  let totalActionCount = 0;
+  let devCount = 0;
+  for (const c of uniqueCells) {
+    const off = c.key * CELL_BYTES;
+    const terrain = rawCells[off] & 0x01;
+    const factionId = rawCells[off + 4] | (rawCells[off + 5] << 8);
+    const isCoreCell = (rawCells[off + 3] & 0x01) !== 0;
+    if (terrain === 0) {
+      skipped.push({ x: c.x, y: c.y, key: c.key, reason: '海域' });
+    } else if (factionId !== params.myFactionId) {
+      skipped.push({ x: c.x, y: c.y, key: c.key, reason: '自勢力のマスのみ開発可能です' });
+    } else if (!isCoreCell) {
+      skipped.push({ x: c.x, y: c.y, key: c.key, reason: '中核マスのみ開発できます' });
+    } else if (maxDevelopment <= 1) {
+      skipped.push({ x: c.x, y: c.y, key: c.key, reason: '現在マス開発は無効になっています' });
+    } else {
+      const rawCurDev = devCells && c.key < devCells.length ? devCells[c.key] : 1;
+      const curDev = Math.max(1, rawCurDev);
+      const goalDev = effectiveTargetLayers ?? Math.min(maxDevelopment, curDev + 1);
+      if (curDev >= maxDevelopment) {
+        alreadySatisfied.push({ x: c.x, y: c.y, key: c.key, layers: curDev });
+        continue;
+      }
+      if (curDev >= goalDev) {
+        alreadySatisfied.push({ x: c.x, y: c.y, key: c.key, layers: curDev });
+        continue;
+      }
+      const steps = goalDev - curDev;
+      let cellCost = 0;
+      for (let d = curDev; d < goalDev; d++) {
+        cellCost += computeDevelopApCost(d, devCfg);
+      }
+      const firstStepCost = computeDevelopApCost(curDev, devCfg);
+      executable.push({
+        x: c.x,
+        y: c.y,
+        key: c.key,
+        kind: 'develop',
+        colorId: null,
+        costAp: cellCost,
+        firstStepCostAp: firstStepCost,
+        baseCostAp: firstStepCost,
+        actionCount: steps,
+        startLayers: curDev,
+        targetLayers: goalDev,
+        isEnclave: false,
+        coreDistance: 0,
+        coreDistanceAddedAp: 0,
+        targetFactionId: params.myFactionId,
+        needsWarConfirm: false,
+        order: executable.length + 1,
+      });
+      totalCostAp += cellCost;
+      totalActionCount += steps;
+      devCount += 1;
+    }
+  }
+  return {
+    executable,
+    alreadySatisfied,
+    skipped,
+    totalCostAp,
+    totalActionCount,
+    targetLayers: effectiveTargetLayers,
+    insufficientAp: totalCostAp > params.availableAp,
+    counts: { ...counts, develop: devCount },
+    warTargets: [],
+    enclaveCount: 0,
+    coreDistancePenaltyCount: 0,
+    reorderedForAdjacency: false,
+  };
+}
+
 /**
  * 選択された複数マスの実行計画（隣接優先ソート・飛び地最小化・中核距離見積もり・AP見積もり・除外理由）を作成する
  */
@@ -142,7 +295,7 @@ export function planMultiSelectExecution(
   }
 
   const seen = new Set<number>();
-  const uniqueCells: Array<{ x: number; y: number; key: number; colorId: number | null }> = [];
+  const uniqueCells: UniqueSelectedCell[] = [];
   for (const c of selectedCells) {
     if (!Number.isInteger(c.x) || !Number.isInteger(c.y)) continue;
     if (c.x < 0 || c.y < 0 || c.x >= boardWidth || c.y >= boardHeight) {
@@ -216,130 +369,30 @@ export function planMultiSelectExecution(
 
   // マス色変更モード
   if (params.mode === 1) {
-    for (const c of uniqueCells) {
-      const off = c.key * CELL_BYTES;
-      const terrain = rawCells[off] & 0x01;
-      const colorId = rawCells[off + 1] & 0xff;
-      const factionId = rawCells[off + 4] | (rawCells[off + 5] << 8);
-      if (terrain === 0) {
-        skipped.push({ x: c.x, y: c.y, key: c.key, reason: '海域' });
-      } else if (factionId !== params.myFactionId) {
-        skipped.push({ x: c.x, y: c.y, key: c.key, reason: '自勢力のマスのみ色変更可能です' });
-      } else if (colorId === params.selectedColorId) {
-        skipped.push({ x: c.x, y: c.y, key: c.key, reason: '現在と同じ色です' });
-      } else {
-        executable.push({
-          x: c.x,
-          y: c.y,
-          key: c.key,
-          kind: 'recolor',
-          colorId: params.selectedColorId,
-          costAp: 0,
-          firstStepCostAp: 0,
-          baseCostAp: 0,
-          actionCount: 1,
-          isEnclave: false,
-          coreDistance: 0,
-          coreDistanceAddedAp: 0,
-          targetFactionId: params.myFactionId,
-          needsWarConfirm: false,
-          order: executable.length + 1,
-        });
-        counts.recolor += 1;
-      }
-    }
-    return {
+    return planRecolorSelection(
+      rawCells,
+      uniqueCells,
+      params,
       executable,
       alreadySatisfied,
       skipped,
-      totalCostAp: 0,
-      totalActionCount: executable.length,
-      targetLayers: null,
-      insufficientAp: false,
-      counts,
-      warTargets: [],
-      enclaveCount: 0,
-      coreDistancePenaltyCount: 0,
-      reorderedForAdjacency: false,
-    };
+      counts
+    );
   }
 
   // 開発モード（AP消費のみ）
   if (params.mode === 2) {
-    const devCfg = { ...DEFAULT_COST_CONFIG, ...(params.costConfig ?? {}) };
-    const devCells = params.devCells;
-    let totalCostAp = 0;
-    let totalActionCount = 0;
-    let devCount = 0;
-    for (const c of uniqueCells) {
-      const off = c.key * CELL_BYTES;
-      const terrain = rawCells[off] & 0x01;
-      const factionId = rawCells[off + 4] | (rawCells[off + 5] << 8);
-      const isCoreCell = (rawCells[off + 3] & 0x01) !== 0;
-      if (terrain === 0) {
-        skipped.push({ x: c.x, y: c.y, key: c.key, reason: '海域' });
-      } else if (factionId !== params.myFactionId) {
-        skipped.push({ x: c.x, y: c.y, key: c.key, reason: '自勢力のマスのみ開発可能です' });
-      } else if (!isCoreCell) {
-        skipped.push({ x: c.x, y: c.y, key: c.key, reason: '中核マスのみ開発できます' });
-      } else if (maxDevelopment <= 1) {
-        skipped.push({ x: c.x, y: c.y, key: c.key, reason: '現在マス開発は無効になっています' });
-      } else {
-        const rawCurDev = devCells && c.key < devCells.length ? devCells[c.key] : 1;
-        const curDev = Math.max(1, rawCurDev);
-        const goalDev = effectiveTargetLayers ?? Math.min(maxDevelopment, curDev + 1);
-        if (curDev >= maxDevelopment) {
-          alreadySatisfied.push({ x: c.x, y: c.y, key: c.key, layers: curDev });
-          continue;
-        }
-        if (curDev >= goalDev) {
-          alreadySatisfied.push({ x: c.x, y: c.y, key: c.key, layers: curDev });
-          continue;
-        }
-        const steps = goalDev - curDev;
-        let cellCost = 0;
-        for (let d = curDev; d < goalDev; d++) {
-          cellCost += computeDevelopApCost(d, devCfg);
-        }
-        const firstStepCost = computeDevelopApCost(curDev, devCfg);
-        executable.push({
-          x: c.x,
-          y: c.y,
-          key: c.key,
-          kind: 'develop',
-          colorId: null,
-          costAp: cellCost,
-          firstStepCostAp: firstStepCost,
-          baseCostAp: firstStepCost,
-          actionCount: steps,
-          startLayers: curDev,
-          targetLayers: goalDev,
-          isEnclave: false,
-          coreDistance: 0,
-          coreDistanceAddedAp: 0,
-          targetFactionId: params.myFactionId,
-          needsWarConfirm: false,
-          order: executable.length + 1,
-        });
-        totalCostAp += cellCost;
-        totalActionCount += steps;
-        devCount += 1;
-      }
-    }
-    return {
+    return planDevelopSelection(
+      rawCells,
+      uniqueCells,
+      params,
+      maxDevelopment,
+      effectiveTargetLayers,
       executable,
       alreadySatisfied,
       skipped,
-      totalCostAp,
-      totalActionCount,
-      targetLayers: effectiveTargetLayers,
-      insufficientAp: totalCostAp > params.availableAp,
-      counts: { ...counts, develop: devCount },
-      warTargets: [],
-      enclaveCount: 0,
-      coreDistancePenaltyCount: 0,
-      reorderedForAdjacency: false,
-    };
+      counts
+    );
   }
 
   // 塗るモード

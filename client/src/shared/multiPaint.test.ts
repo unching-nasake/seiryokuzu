@@ -3664,4 +3664,95 @@ describe('multiPaint', () => {
       [4, 4, 300],
     ]);
   });
+
+  it('色変更と開発で重複座標・範囲外・実行不可・達成済みが混在しても順序と見積もりを維持する', () => {
+    const size = 6;
+    const buf = createLandBoard(size);
+    const devCells = new Uint8Array(size * size);
+
+    // 色変更: (3,1)と(1,1)が対象、(2,1)は同色、(4,1)は他勢力、(5,1)は海域、(1,1)は重複
+    setCell(buf, size, 1, 1, { factionId: 1, layers: 1, colorId: 2, isCore: true });
+    devCells[1 * size + 1] = 1;
+    setCell(buf, size, 2, 1, { factionId: 1, layers: 1, colorId: 5, isCore: true });
+    devCells[1 * size + 2] = 4;
+    setCell(buf, size, 3, 1, { factionId: 1, layers: 1, colorId: 3, isCore: true });
+    devCells[1 * size + 3] = 2;
+    setCell(buf, size, 4, 1, { factionId: 2, layers: 1, colorId: 1 });
+    setCell(buf, size, 5, 1, { land: false });
+    // 非中核自領土 (0,1)
+    setCell(buf, size, 0, 1, { factionId: 1, layers: 1, colorId: 1, isCore: false });
+
+    const mixedSelection: MultiSelectCell[] = [
+      { x: 3, y: 1 },
+      { x: -1, y: 0 },
+      { x: 1, y: 1 },
+      { x: 3, y: 1 }, // 重複
+      { x: 2, y: 1 },
+      { x: 0, y: 1 },
+      { x: 4, y: 1 },
+      { x: 5, y: 1 },
+    ];
+
+    const recolorPlan = planMultiSelectExecution(
+      buf,
+      size,
+      mixedSelection,
+      baseParams({ mode: 1, selectedColorId: 5, availableAp: 0 }),
+      () => -1
+    );
+    expect(recolorPlan.executable.map((e) => [e.x, e.y, e.order])).toEqual([
+      [3, 1, 1],
+      [1, 1, 2],
+      [0, 1, 3],
+    ]);
+    expect(recolorPlan.totalCostAp).toBe(0);
+    expect(recolorPlan.totalActionCount).toBe(3);
+    expect(recolorPlan.counts).toEqual({ claim: 0, reinforce: 0, capture: 0, recolor: 3 });
+    expect(recolorPlan.skipped.map((s) => [s.x, s.y, s.reason])).toEqual([
+      [-1, 0, '盤面範囲外です'],
+      [2, 1, '現在と同じ色です'],
+      [4, 1, '自勢力のマスのみ色変更可能です'],
+      [5, 1, '海域'],
+    ]);
+
+    const developPlan = planMultiSelectExecution(
+      buf,
+      size,
+      mixedSelection,
+      baseParams({
+        mode: 2,
+        selectedColorId: 0,
+        maxDevelopment: 5,
+        devCells,
+        targetLayers: 4,
+        availableAp: 500,
+      }),
+      () => 0
+    );
+    expect(developPlan.executable.map((e) => [e.x, e.y, e.order, e.startLayers, e.targetLayers, e.costAp])).toEqual([
+      [3, 1, 1, 2, 4, 500],
+      [1, 1, 2, 1, 4, 600],
+    ]);
+    expect(developPlan.totalCostAp).toBe(1100);
+    expect(developPlan.totalActionCount).toBe(5);
+    expect(developPlan.insufficientAp).toBe(true);
+    expect(developPlan.counts.develop).toBe(2);
+    expect(developPlan.alreadySatisfied).toEqual([
+      { x: 2, y: 1, key: cellKey(2, 1, size), layers: 4 },
+    ]);
+    expect(developPlan.skipped.map((s) => [s.x, s.y, s.reason])).toEqual([
+      [-1, 0, '盤面範囲外です'],
+      [0, 1, '中核マスのみ開発できます'],
+      [4, 1, '自勢力のマスのみ開発可能です'],
+      [5, 1, '海域'],
+    ]);
+    const steps = buildMultiSelectExecutionSteps(developPlan.executable, developPlan.targetLayers);
+    expect(steps.map((s) => [s.x, s.y, s.stepTargetLayer, s.stepCostAp])).toEqual([
+      [1, 1, 2, 100],
+      [3, 1, 3, 200],
+      [1, 1, 3, 200],
+      [3, 1, 4, 300],
+      [1, 1, 4, 300],
+    ]);
+  });
 });
