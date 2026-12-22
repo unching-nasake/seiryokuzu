@@ -6,6 +6,7 @@ import { uint8ArrayToBase64 } from '../shared/timelapse';
 
 const { upload, dispose } = vi.hoisted(() => ({ upload: vi.fn(), dispose: vi.fn() }));
 vi.mock('../renderer/glRenderer', () => ({
+  subscribeReducedMotion: () => () => {},
   BoardGLRenderer: class {
     camera = { zoom: 1 };
     uploadFullBoard = upload;

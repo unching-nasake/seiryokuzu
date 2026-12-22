@@ -20,6 +20,7 @@ const {
 let capturedOnAfterRender: (() => void) | null = null;
 
 vi.mock('../renderer/glRenderer', () => ({
+  subscribeReducedMotion: () => () => {},
   BoardGLRenderer: class {
     camera = { cx: 2, cy: 1, zoom: 10 };
     overlayMode = 6;
