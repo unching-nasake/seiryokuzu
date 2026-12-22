@@ -74,6 +74,7 @@ export interface UseKeyboardShortcutsParams {
   factionSpawnPickActiveRef: RefBox<boolean>;
   highlightedLogAreaRef: RefBox<unknown | null>;
   selectedInfoRef: RefBox<unknown | null>;
+  pendingFocusFactionRef?: RefBox<number | null>;
   refreshHoverFromLastMouseRef: RefBox<() => void>;
   setCessionConfirm: Dispatch<StateUpdater<CessionConfirmState>>;
   setPendingBatchWar: Dispatch<StateUpdater<PendingBatchWar | null>>;
@@ -188,6 +189,7 @@ export function useKeyboardShortcuts({
   factionSpawnPickActiveRef,
   highlightedLogAreaRef,
   selectedInfoRef,
+  pendingFocusFactionRef,
   refreshHoverFromLastMouseRef,
   setCessionConfirm,
   setPendingBatchWar,
@@ -755,16 +757,19 @@ export function useKeyboardShortcuts({
             }
             break;
           case 'fitBoard':
+            if (pendingFocusFactionRef) pendingFocusFactionRef.current = null;
             rendererRef.current?.fitBoard();
             refreshHoverFromLastMouseRef.current();
             break;
           case 'pan':
             e.preventDefault();
+            if (pendingFocusFactionRef) pendingFocusFactionRef.current = null;
             rendererRef.current?.panBy(liveAction.dx, liveAction.dy);
             refreshHoverFromLastMouseRef.current();
             break;
           case 'zoom':
             e.preventDefault();
+            if (pendingFocusFactionRef) pendingFocusFactionRef.current = null;
             rendererRef.current?.zoomAt(window.innerWidth / 2, window.innerHeight / 2, liveAction.factor);
             refreshHoverFromLastMouseRef.current();
             break;

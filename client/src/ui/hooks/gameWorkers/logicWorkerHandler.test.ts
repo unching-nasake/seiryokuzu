@@ -303,3 +303,49 @@ it('Aの再試行待ち中に別セルBを選択して失敗したら旧タイ�
     vi.unstubAllGlobals();
   }
 });
+
+it('後続カメラ操作で pendingFocusFactionRef がクリアされた場合、旧ラベル応答を反映しつつジャンプは行わない', () => {
+  const factionLabelsRef = { current: [] as unknown[] };
+  const pendingFocusFactionRef: { current: number | null } = { current: 5 };
+  const focusFactionAnchorRef = { current: vi.fn() };
+  const renderer = { requestRender: vi.fn() };
+  const labelGenRef = { current: 3 };
+  const labels = [{ factionId: 5, centerX: 10, centerY: 10, spanW: 2, spanH: 2, isPrimary: true }];
+
+  const handle = createLogicWorkerMessageHandler({
+    renderer,
+    factionLabelsRef,
+    pendingFocusFactionRef,
+    focusFactionAnchorRef,
+    labelGenRef,
+    labelRecomputeInFlightRef: { current: true },
+    inFlightLabelBoardVersionRef: { current: 1 },
+    boardLabelVersionRef: { current: 1 },
+    labelsStaleRef: { current: false },
+    labelDirtyRef: { current: false },
+    showFactionNamesRef: { current: true },
+    recomputeTimerRef: { current: null },
+    logicWorkerRef: { current: null },
+    timelapseModeRef: { current: false },
+    unmountedRef: { current: false },
+    clearScheduledLabelRecompute: vi.fn(),
+    clearLabelFailRetry: vi.fn(),
+    labelFailRetryCountRef: { current: 0 },
+    inFlightTimelapseLabelsRef: { current: new Map() },
+    resolveTimelapseLabelWaiter: vi.fn(),
+  } as unknown as LogicWorkerHandlerDeps);
+
+  // 後続のカメラ操作（ミニマップ移動 / F全体表示等）で保留ジャンプを失効させる
+  pendingFocusFactionRef.current = null;
+
+  // 旧ラベル成功応答が届いてもラベル反映は維持し、ジャンプは呼ばない
+  handle({ data: { type: 'factionLabels', labelGen: 3, labels } } as MessageEvent);
+  expect(factionLabelsRef.current).toEqual(labels);
+  expect(renderer.requestRender).toHaveBeenCalledTimes(1);
+  expect(focusFactionAnchorRef.current).not.toHaveBeenCalled();
+
+  // 対照: 後続操作がなければ従来どおりジャンプする
+  pendingFocusFactionRef.current = 5;
+  handle({ data: { type: 'factionLabels', labelGen: 3, labels } } as MessageEvent);
+  expect(focusFactionAnchorRef.current).toHaveBeenCalledWith(5);
+});

@@ -314,10 +314,11 @@ export function useBoardNavigation({
   );
   const handleMinimapJumpTo = useCallback(
     (bx: number, by: number) => {
+      pendingFocusFactionRef.current = null;
       rendererRef.current?.focusOn(bx, by);
       refreshHoverFromLastMouseRef.current();
     },
-    [refreshHoverFromLastMouseRef, rendererRef]
+    [pendingFocusFactionRef, refreshHoverFromLastMouseRef, rendererRef]
   );
 
   return {

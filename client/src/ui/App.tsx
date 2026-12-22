@@ -1840,6 +1840,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     factionSpawnPickActiveRef,
     highlightedLogAreaRef,
     selectedInfoRef,
+    pendingFocusFactionRef,
     refreshHoverFromLastMouseRef,
     setCessionConfirm,
     setPendingBatchWar,
