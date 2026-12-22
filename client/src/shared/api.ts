@@ -817,13 +817,14 @@ export const api = {
     targetFactionId: number,
     amount: number,
     actor: ConfirmedActor,
-    opts?: { idempotencyKey?: string }
+    opts?: { idempotencyKey?: string; checkOnly?: boolean }
   ) =>
     request<{ ok: boolean; amount: number; remaining_points: number }>('/api/diplomacy/points/send', {
       method: 'POST',
       headers: {
         ...confirmedHeaders(actor),
         ...(opts?.idempotencyKey ? { 'x-idempotency-key': opts.idempotencyKey } : {}),
+        ...(opts?.checkOnly ? { 'x-point-op-check-only': '1' } : {}),
       },
       body: JSON.stringify({ target_faction_id: targetFactionId, amount }),
     }),

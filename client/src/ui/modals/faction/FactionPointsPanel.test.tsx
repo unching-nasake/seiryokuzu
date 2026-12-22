@@ -7,7 +7,7 @@ import type { ServerEventDeps } from '../../hooks/serverEvent/types';
 import { api, ApiError } from '../../../shared/api';
 import { getNotificationCategory, mergeServerNotifications } from '../../../shared/notifications';
 import { FakeDocument } from '../../testFakeDom';
-import { FactionPointsPanel } from './FactionPointsPanel';
+import { clearStoredPendingSendOpsForTests, FactionPointsPanel } from './FactionPointsPanel';
 
 type FakeEl = {
   tagName?: string;
@@ -941,5 +941,169 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       '前回の操作は未処理でした。最新の条件を確認して改めて実行してください',
       'info'
     );
+  });
+
+  it('直接送金の結果不明IDはタブ往復・再マウント・別入力で失われず、別本人に再利用せず、残高不足/凍結でも照会できる', async ({
+    onTestFinished,
+  }) => {
+    clearStoredPendingSendOpsForTests();
+    const doc = new FakeDocument();
+    const root = doc.body as unknown as Element;
+    vi.stubGlobal('document', doc);
+    const sendSpy = vi.spyOn(api, 'sendFactionPoints');
+    onTestFinished(() => {
+      clearStoredPendingSendOpsForTests();
+      render(null, root);
+      sendSpy.mockRestore();
+      vi.unstubAllGlobals();
+    });
+
+    const onToast = vi.fn();
+    const baseDetail: FactionDetail = {
+      id: 1,
+      name: '赤国',
+      color_id: 1,
+      leader_user_id: 10,
+      initial_core_used: 1,
+      territory_count: 10,
+      core_count: 2,
+      allow_auto_paint: true,
+      points: 500,
+      members: [
+        { user_id: 10, username: 'leader', is_leader: true, is_vice_leader: false, joined_gen: 1 },
+      ],
+    };
+    const factions: FactionSummary[] = [
+      { id: 1, name: '赤国', color_id: 1, leader_user_id: 10, leader_name: 'leader', initial_core_used: 1, territory_count: 10, core_count: 2, member_count: 1, points: 500 },
+      { id: 2, name: '青国', color_id: 2, leader_user_id: 20, leader_name: 'L2', initial_core_used: 1, territory_count: 10, core_count: 1, member_count: 1, points: 10 },
+      { id: 3, name: '緑国', color_id: 3, leader_user_id: 30, leader_name: 'L3', initial_core_used: 1, territory_count: 10, core_count: 1, member_count: 1, points: 10 },
+    ];
+    const baseProps = {
+      actor: { id: 10, faction_id: 1, logout_id: 'l-10' },
+      detail: baseDetail,
+      factions,
+      diplomacy: {
+        wars: [],
+        ceasefire_proposals: [],
+        truces: [],
+        point_proposals: [],
+      } as DiplomacyState,
+      myFactionId: 1,
+      seasonId: 1,
+      canManage: true,
+      isPhaseLocked: false,
+      busy: false,
+      busyRef: { current: false },
+      mountedRef: { current: true },
+      setBusy: () => {},
+      onReloadDetail: async () => {},
+      onRefresh: async () => {},
+      onToast,
+    };
+
+    // 1) 初回送金で応答喪失（500）
+    sendSpy.mockRejectedValueOnce(new ApiError(500, 'gateway timeout'));
+    act(() => render(h(FactionPointsPanel, baseProps), root));
+    const sel = findAll(root as unknown as FakeEl, (n) => String(n.tagName ?? '').toUpperCase() === 'SELECT')[0];
+    const inp = findAll(root as unknown as FakeEl, (n) => String(n.tagName ?? '').toUpperCase() === 'INPUT')[0];
+    act(() => {
+      emit(sel, 'change', '2');
+      emit(inp, 'input', '500');
+    });
+    const sendBtn = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '送金する'
+    )[0];
+    await act(async () => {
+      emit(sendBtn, 'click');
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    const firstOpId = sendSpy.mock.calls[0][3]?.idempotencyKey;
+    expect(firstOpId).toBeTruthy();
+
+    // 2) タブ往復・モーダル再表示を模擬してアンマウント→再マウント、さらに別入力を行っても未確定送金は残る
+    act(() => render(null, root));
+    act(() => render(h(FactionPointsPanel, baseProps), root));
+    const sel2 = findAll(root as unknown as FakeEl, (n) => String(n.tagName ?? '').toUpperCase() === 'SELECT')[0];
+    const inp2 = findAll(root as unknown as FakeEl, (n) => String(n.tagName ?? '').toUpperCase() === 'INPUT')[0];
+    act(() => {
+      emit(sel2, 'change', '3');
+      emit(inp2, 'input', '100');
+    });
+
+    // 明示的な別送金は新しい操作IDで実行できる
+    sendSpy.mockResolvedValueOnce({ ok: true, amount: 100, remaining_points: 400 });
+    const sendBtn2 = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '送金する'
+    )[0];
+    await act(async () => {
+      emit(sendBtn2, 'click');
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const secondOpId = sendSpy.mock.calls[1][3]?.idempotencyKey;
+    expect(secondOpId).toBeTruthy();
+    expect(secondOpId).not.toBe(firstOpId);
+
+    // 3) 別本人には旧本人の保留送金を表示・再利用しない
+    act(() =>
+      render(
+        h(FactionPointsPanel, {
+          ...baseProps,
+          actor: { id: 11, faction_id: 1, logout_id: 'l-11' },
+        }),
+        root
+      )
+    );
+    expect(
+      findAll(
+        root as unknown as FakeEl,
+        (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '前回の送金結果を確認'
+      )
+    ).toHaveLength(0);
+
+    // 4) 元本人で残高0かつ凍結状態でも「前回の送金結果を確認」は押せて checkOnly: true で元IDを照会できる
+    sendSpy.mockResolvedValueOnce({ ok: true, amount: 500, remaining_points: 0 });
+    act(() =>
+      render(
+        h(FactionPointsPanel, {
+          ...baseProps,
+          detail: { ...baseDetail, points: 0 },
+          isPhaseLocked: true,
+        }),
+        root
+      )
+    );
+    const checkBtn = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '前回の送金結果を確認'
+    )[0];
+    expect(checkBtn).toBeDefined();
+    expect(checkBtn.disabled).toBe(false);
+    await act(async () => {
+      emit(checkBtn, 'click');
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(sendSpy).toHaveBeenNthCalledWith(
+      3,
+      2,
+      500,
+      baseProps.actor,
+      expect.objectContaining({ idempotencyKey: firstOpId, checkOnly: true })
+    );
+    // 照会完了後は保留UIが消える
+    expect(
+      findAll(
+        root as unknown as FakeEl,
+        (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '前回の送金結果を確認'
+      )
+    ).toHaveLength(0);
   });
 });

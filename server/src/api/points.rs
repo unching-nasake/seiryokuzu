@@ -25,6 +25,13 @@ fn extract_idempotency_key(headers: &HeaderMap) -> Result<Option<String>, Respon
     Ok(Some(s.to_string()))
 }
 
+fn is_point_op_check_only(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-point-op-check-only")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
+}
+
 pub(crate) fn canonical_request_hash(raw: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in raw.as_bytes() {
@@ -207,10 +214,7 @@ pub async fn refill_faction_all_ap(
         Ok(k) => k,
         Err(r) => return r,
     };
-    let check_only = headers
-        .get("x-point-op-check-only")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
+    let check_only = is_point_op_check_only(&headers);
 
     let Some(ref op_id) = op_id_opt else {
         if check_only {
@@ -321,10 +325,7 @@ where
         }
         Err(r) => return r,
     };
-    let check_only = headers
-        .get("x-point-op-check-only")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
+    let check_only = is_point_op_check_only(&headers);
 
     run_uncancellable_mutation(async move {
         let action_guard = state.action_mutex.lock().await;
@@ -740,11 +741,21 @@ pub async fn send_faction_points(
         Ok(k) => k,
         Err(r) => return r,
     };
+    let check_only = is_point_op_check_only(&headers);
+    if check_only && op_id_opt.is_none() {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "送金結果の照会には操作ID（x-idempotency-key）が必要です",
+        );
+    }
 
     run_uncancellable_mutation(async move {
         let action_guard = state.action_mutex.lock().await;
-        if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント送金") {
-            return r;
+        // 既存操作の結果照会（check_only）は凍結後も許可し、新規送金のみ開催中に限定する
+        if !check_only {
+            if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント送金") {
+                return r;
+            }
         }
 
         let season_id = state.current_season_id();
@@ -756,8 +767,10 @@ pub async fn send_faction_points(
         if let Err(response) = verify_write_session(&mut tx, &headers, uid).await {
             return response;
         }
-        if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント送金") {
-            return r;
+        if !check_only {
+            if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント送金") {
+                return r;
+            }
         }
 
         let role = match fetch_user_faction_role_ex(&mut *tx, season_id, uid).await {
@@ -784,7 +797,20 @@ pub async fn send_faction_points(
         if let Some(ref op_id) = op_id_opt {
             match lookup_point_op(&mut tx, season_id, op_fid, "send", op_id, uid, &req_hash).await {
                 Ok(Some(replayed)) => return replayed,
-                Ok(None) => {}
+                Ok(None) => {
+                    if check_only {
+                        return (
+                            StatusCode::NOT_FOUND,
+                            Json(serde_json::json!({
+                                "ok": false,
+                                "found": false,
+                                "code": "point_op_not_found",
+                                "error": "前回の送金履歴が見つかりませんでした。未処理のため必要に応じて改めて送金してください。",
+                            })),
+                        )
+                            .into_response();
+                    }
+                }
                 Err(r) => return r,
             }
         }

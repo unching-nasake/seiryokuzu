@@ -1171,6 +1171,126 @@ async fn send_is_idempotent_per_operation_id() {
 }
 
 #[tokio::test]
+async fn send_check_only_replays_when_frozen_or_zero_balance_and_isolates_actor() {
+    let (state, _, uid_member_a, _, _) = setup_points_api_state().await;
+    let addr: SocketAddr = "127.0.0.5:12358".parse().unwrap();
+
+    // 1) 全額 500pt を送金して確定させる（残高は 0 になる）
+    let mut h_send = logout_headers("tok_la");
+    h_send.insert("x-idempotency-key", HeaderValue::from_static("op-send-frozen-1"));
+    let (s1, b1) = response_json(
+        send_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_send.clone(),
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 500,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(s1, StatusCode::OK, "resp={b1}");
+    assert_eq!(b1["remaining_points"], 0);
+
+    let logs_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM player_logs WHERE category = 'diplomacy'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let notifs_before: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE title = 'ポイント送金'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+
+    // 2) シーズンを凍結しても check_only なら確定済み結果を再生でき、残高・履歴・通知が増えない
+    *state.phase_override.write() = Some(SeasonPhase::Frozen);
+    let mut h_check = h_send.clone();
+    h_check.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+    let (s2, b2) = response_json(
+        send_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_check.clone(),
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 500,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(s2, StatusCode::OK, "resp={b2}");
+    assert_eq!(b2, b1);
+
+    let (a_pts, b_pts): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT points FROM factions WHERE id = 1), (SELECT points FROM factions WHERE id = 2)",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    let logs_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM player_logs WHERE category = 'diplomacy'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let notifs_after: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE title = 'ポイント送金'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!((a_pts, b_pts), (0, 510));
+    assert_eq!(logs_after, logs_before);
+    assert_eq!(notifs_after, notifs_before);
+
+    // 3) 未処理IDの check_only は 404 (point_op_not_found)
+    let mut h_missing = logout_headers("tok_la");
+    h_missing.insert("x-idempotency-key", HeaderValue::from_static("op-send-missing"));
+    h_missing.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+    let (s3, b3) = response_json(
+        send_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_missing,
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 500,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(s3, StatusCode::NOT_FOUND, "resp={b3}");
+    assert_eq!(b3["code"], "point_op_not_found");
+
+    // 4) 同一勢力の別本人（副主）が旧本人の操作IDを照会しても再利用できない（409）
+    sqlx::query("UPDATE faction_members SET is_vice_leader = 1 WHERE user_id = ?")
+        .bind(uid_member_a)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let mut h_other = logout_headers("tok_ma");
+    h_other.insert("x-idempotency-key", HeaderValue::from_static("op-send-frozen-1"));
+    h_other.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+    let (s4, _) = response_json(
+        send_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_other,
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 500,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(s4, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
 async fn transfer_faction_points_saturates_payee_and_rolls_back_on_credit_failure() {
     use super::super::points::{transfer_faction_points_in_tx, PointTransferBalanceMessages};
     let (state, _, _, _, _) = setup_points_api_state().await;
