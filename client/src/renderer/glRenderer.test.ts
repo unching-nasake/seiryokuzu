@@ -1429,4 +1429,111 @@ describe('BoardGLRenderer', () => {
 
     renderer.dispose();
   });
+
+  it('GL喪失中に同寸バッファBへ切り替えて開発度B(Lv1)を受信すると、復旧後に旧世代A(Lv5)ではなくB(Lv1)を全量転送する', () => {
+    const mock = createMockGl();
+    const { canvas, emit } = createMockCanvas(mock.gl);
+    const renderer = new BoardGLRenderer(canvas, 16, 16);
+    flushFrames(16);
+
+    // 世代1 (盤面A): 対象セル Lv5 を転送済み
+    const devA = new Uint8Array(16 * 16);
+    devA[2 * 16 + 3] = 5;
+    expect(renderer.uploadDevFull(devA, 16, 16, 1)).toBe(true);
+    expect(renderer.getDevCommittedBufferGen()).toBe(1);
+
+    // GL 喪失
+    emit('webglcontextlost');
+
+    // 同寸の世代2 (盤面B) へ切替: 旧世代Aの lastDevCells を無効化
+    renderer.invalidateRestoreUpload();
+    renderer.resizeBoard(16, 16, true);
+    expect(renderer.getDevCommittedBufferGen()).toBeNull();
+
+    // GL 喪失中に B の全量 (Lv1) を受信 → まだ GPU 未転送だが最新世代として保持される
+    const devB = new Uint8Array(16 * 16);
+    devB[2 * 16 + 3] = 1;
+    expect(renderer.uploadDevFull(devB, 16, 16, 2)).toBe(false);
+
+    // GL 復旧: 差分なしでも B の Lv1 が全量転送され、A の Lv5 は出ない
+    mock.texImage2D.mockClear();
+    emit('webglcontextrestored');
+    const r8uiCalls = mock.texImage2D.mock.calls.filter((c) => c[2] === mock.gl.R8UI);
+    expect(r8uiCalls.length).toBeGreaterThanOrEqual(1);
+    const uploadedData = r8uiCalls[r8uiCalls.length - 1][8] as Uint8Array;
+    expect(uploadedData[2 * 16 + 3]).toBe(1);
+    expect(renderer.getDevCommittedBufferGen()).toBe(2);
+
+    renderer.dispose();
+  });
+
+  it('初回開発度受信がGL喪失中でも、復旧時にそのバッファが全量転送される', () => {
+    const mock = createMockGl();
+    const { canvas, emit } = createMockCanvas(mock.gl);
+    const renderer = new BoardGLRenderer(canvas, 16, 16);
+    flushFrames(16);
+
+    emit('webglcontextlost');
+    const devFirst = new Uint8Array(16 * 16);
+    devFirst[1 * 16 + 1] = 3;
+    expect(renderer.uploadDevFull(devFirst, 16, 16, 1)).toBe(false);
+
+    mock.texImage2D.mockClear();
+    emit('webglcontextrestored');
+    const r8uiCalls = mock.texImage2D.mock.calls.filter((c) => c[2] === mock.gl.R8UI);
+    expect(r8uiCalls.length).toBeGreaterThanOrEqual(1);
+    const uploadedData = r8uiCalls[r8uiCalls.length - 1][8] as Uint8Array;
+    expect(uploadedData[1 * 16 + 1]).toBe(3);
+    expect(renderer.getDevCommittedBufferGen()).toBe(1);
+
+    renderer.dispose();
+  });
+
+  it('復旧時にR8UI開発度テクスチャだけOUT_OF_MEMORYになった場合は復旧完了とせず、再試行成功で寸法と世代を確定する', () => {
+    const mock = createMockGl();
+    const { canvas, emit } = createMockCanvas(mock.gl);
+    const renderer = new BoardGLRenderer(canvas, 16, 16);
+    const onRestoreFailed = vi.fn();
+    const onRestored = vi.fn();
+    renderer.onContextRestoreFailed = onRestoreFailed;
+    renderer.onContextRestored = onRestored;
+    flushFrames(16);
+
+    const dev = new Uint8Array(16 * 16);
+    dev[0] = 4;
+    expect(renderer.uploadDevFull(dev, 16, 16, 1)).toBe(true);
+
+    // 通常描画で毎回 getError を呼ばないことを確認
+    mock.getError.mockClear();
+    flushFrames(32);
+    expect(mock.getError).not.toHaveBeenCalled();
+
+    emit('webglcontextlost');
+
+    // 復旧時: R8UI だけ OUT_OF_MEMORY を返す（RGBA 盤面転送と draw は成功する想定）
+    const origTexImage2D = mock.texImage2D.getMockImplementation() as
+      | ((...args: unknown[]) => unknown)
+      | undefined;
+    mock.texImage2D.mockImplementation((...args: unknown[]) => {
+      if (args[2] === mock.gl.R8UI && args[8] !== null) {
+        mock.nextTexImageError = 0x0505; // OUT_OF_MEMORY
+      }
+      return origTexImage2D?.(...args);
+    });
+    emit('webglcontextrestored');
+    expect(onRestoreFailed).toHaveBeenCalledTimes(1);
+    expect(onRestored).not.toHaveBeenCalled();
+    expect(renderer.isDevTextureReady(16, 16)).toBe(false);
+    expect(renderer.getDevCommittedBufferGen()).toBeNull();
+
+    // 再試行で R8UI が成功すれば復旧完了となり、寸法・世代が確定する
+    mock.texImage2D.mockImplementation(origTexImage2D ?? (() => undefined));
+    mock.nextTexImageError = 0;
+    emit('webglcontextrestored');
+    expect(onRestored).toHaveBeenCalledTimes(1);
+    expect(renderer.isDevTextureReady(16, 16)).toBe(true);
+    expect(renderer.getDevCommittedBufferGen()).toBe(1);
+
+    renderer.dispose();
+  });
 });

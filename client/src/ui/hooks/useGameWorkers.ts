@@ -729,6 +729,18 @@ export function useGameWorkers(params: UseGameWorkersParams) {
             curBuf.boardHeight
           );
         }
+        if (
+          curBuf &&
+          curBuf.devCells &&
+          curBuf.devCells.byteLength === curBuf.boardWidth * curBuf.boardHeight
+        ) {
+          renderer.uploadDevFull(
+            curBuf.devCells,
+            curBuf.boardWidth,
+            curBuf.boardHeight,
+            bufferGenRef.current
+          );
+        }
       }
       const cur = stateRef.current;
       const isTimelapse = timelapseModeRef.current;
