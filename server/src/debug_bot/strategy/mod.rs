@@ -1,0 +1,143 @@
+//! デバッグ Bot の戦略層（盤面 1 パス要約・自動塗り方針切替・動的ランダム外交）。
+
+mod alliance;
+mod auto_paint;
+mod board_summary;
+mod context;
+mod economy;
+mod protectorate;
+mod war_ceasefire;
+
+pub(crate) use auto_paint::apply_auto_paint_strategy_updates;
+pub use board_summary::CessionBorderHint;
+pub(crate) use board_summary::BoardSummary;
+pub(crate) use economy::run_economy_actions_step;
+
+use super::profile::{BotPersonality, BotRng, DebugBotConfig};
+use crate::state::AppState;
+use alliance::{
+    step_alliance_formations, step_alliance_joins, step_alliance_leadership, step_alliance_leaves,
+};
+use context::load_dynamic_diplomacy_context;
+use protectorate::{step_protectorate_formations, step_protectorate_releases};
+use serde::Serialize;
+use std::collections::HashMap;
+use war_ceasefire::{step_ally_joins, step_ceasefires, step_war_declarations};
+
+#[derive(Default, Debug, Serialize)]
+pub struct StrategyStepReport {
+    pub strategy_updates: usize,
+    pub wars_declared: usize,
+    pub ally_joins: usize,
+    pub ceasefires_scheduled: usize,
+    pub ceasefires_proposed: usize,
+    pub ceasefires_rejected: usize,
+    pub campaign_ceasefires_scheduled: usize,
+    pub alliances_formed: usize,
+    pub alliances_joined: usize,
+    pub alliances_left: usize,
+    pub alliances_transferred: usize,
+    pub alliances_kicked: usize,
+    pub protectorates_formed: usize,
+    pub protectorates_released: usize,
+    pub protectorate_revolts: usize,
+    pub ap_refills_triggered: usize,
+}
+
+pub(super) const BOT_ALLIANCE_NAMES: &[&str] = &[
+    "北方防衛同盟",
+    "中央協調機構",
+    "黎明盟約",
+    "黄金商業同盟",
+    "星辰連合",
+    "蒼海条約機構",
+    "鉄壁防衛条約",
+    "翡翠協調同盟",
+    "暁光同盟",
+    "極東安全保障条約",
+];
+
+
+/// `tx.commit()` 成功後にのみメモリ上・WS へ反映する外交・経済副作用（ロールバック時の漏洩防止）
+#[derive(Default, Debug)]
+pub(crate) struct DiplomacyPostCommitEffects {
+    pub rejected_individual_cooldowns: Vec<(i64, i64)>,
+    pub accepted_individual_cooldowns: Vec<(i64, i64)>,
+    pub rejected_campaign_cooldowns: Vec<(i64, i64)>,
+    /// `(recipient_uids, title, body)`
+    pub alliance_notices: Vec<(Vec<i64>, &'static str, String)>,
+    /// AP均等配布で AP が変化した `(user_id, next_ap)`
+    pub ap_synced_users: Vec<(i64, i64)>,
+    /// AP均等配布を実行した勢力 ID
+    pub refilled_factions: Vec<i64>,
+}
+
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_dynamic_diplomacy_step(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    summary: &BoardSummary,
+    economy_by_fid: &HashMap<u16, crate::board::FactionEconomySnapshot>,
+    faction_points: &HashMap<i64, i64>,
+    config: &DebugBotConfig,
+    personalities: &HashMap<i64, BotPersonality>,
+    rng: &mut BotRng,
+    war_grudges: &[(i64, i64)],
+    report: &mut StrategyStepReport,
+) -> Result<DiplomacyPostCommitEffects, sqlx::Error> {
+    run_dynamic_diplomacy_step_with_ev_tick(
+        state,
+        tx,
+        season_id,
+        summary,
+        economy_by_fid,
+        faction_points,
+        config,
+        personalities,
+        rng,
+        war_grudges,
+        report,
+        || state.current_tick_number(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn run_dynamic_diplomacy_step_with_ev_tick<F>(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    summary: &BoardSummary,
+    economy_by_fid: &HashMap<u16, crate::board::FactionEconomySnapshot>,
+    faction_points: &HashMap<i64, i64>,
+    config: &DebugBotConfig,
+    personalities: &HashMap<i64, BotPersonality>,
+    rng: &mut BotRng,
+    war_grudges: &[(i64, i64)],
+    report: &mut StrategyStepReport,
+    read_ev_tick: F,
+) -> Result<DiplomacyPostCommitEffects, sqlx::Error>
+where
+    F: FnOnce() -> u32,
+{
+    let mut effects = DiplomacyPostCommitEffects::default();
+    let mut ctx = load_dynamic_diplomacy_context(tx, season_id, summary).await?;
+    let rules = state.current_game_rules();
+
+    step_war_declarations(tx, season_id, summary, economy_by_fid, faction_points, config, personalities, rng, war_grudges, &mut ctx, report).await?;
+    step_ally_joins(tx, season_id, summary, config, personalities, rng, &mut ctx, report).await?;
+    step_ceasefires(state, tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, &mut effects, report).await?;
+    // 旧実装と同様、宣戦・途中参戦・停戦完了後かつ同盟脱退直前に記録用 Tick を一度だけ採番する。
+    ctx.ev_tick = i64::from(read_ev_tick());
+    step_alliance_leaves(tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, report).await?;
+    step_alliance_leadership(tx, season_id, summary, config, personalities, rng, &mut ctx, &mut effects, report).await?;
+    step_alliance_formations(tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, report).await?;
+    step_alliance_joins(tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, report).await?;
+    step_protectorate_releases(tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, report).await?;
+    step_protectorate_formations(state, tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, report).await?;
+
+    Ok(effects)
+}
+

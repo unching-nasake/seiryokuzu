@@ -1,0 +1,208 @@
+use super::board_summary::BoardSummary;
+use super::context::war_pair;
+use crate::debug_bot::profile::{BotPersonality, BotRng};
+use sqlx::{Row, SqliteConnection};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// 勢力別の自動塗り設定（方針・対象勢力・範囲・AP温存）を戦況と性格に応じて更新する。
+pub(crate) async fn apply_auto_paint_strategy_updates(
+    tx: &mut SqliteConnection,
+    summary: &BoardSummary,
+    personalities: &HashMap<i64, BotPersonality>,
+    active_wars: &HashSet<(i64, i64)>,
+    subjects_of: &HashMap<i64, Vec<i64>>,
+    max_ap: i64,
+    rng: &mut BotRng,
+) -> Result<usize, sqlx::Error> {
+    // 勢力ごとの敵一覧をまとめる
+    let mut enemies_by_fid: HashMap<i64, Vec<i64>> = HashMap::new();
+    for &(a, b) in active_wars {
+        enemies_by_fid.entry(a).or_default().push(b);
+        enemies_by_fid.entry(b).or_default().push(a);
+    }
+
+    // 所属かつ自動塗り有効なユーザーを取得
+    let user_rows = sqlx::query(
+        "SELECT id, faction_id, ap FROM users
+         WHERE faction_id > 0 AND auto_paint_enabled = 1
+         ORDER BY faction_id ASC, id ASC",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let mut members_by_fid: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
+    for row in user_rows {
+        let uid: i64 = row.get("id");
+        let fid: i64 = row.get("faction_id");
+        let ap: i64 = row.get("ap");
+        members_by_fid.entry(fid).or_default().push((uid, ap));
+    }
+
+    let mut updated = 0usize;
+    let reserve_level = (max_ap / 3).clamp(10, 150);
+
+    for (fid, members) in members_by_fid {
+        let Ok(fid_u16) = u16::try_from(fid) else {
+            continue;
+        };
+        let personality = personalities
+            .get(&fid)
+            .copied()
+            .unwrap_or(BotPersonality::Expansionist);
+
+        let enemies = enemies_by_fid.get(&fid);
+        let has_war = enemies.is_some_and(|e| !e.is_empty());
+
+        if !has_war {
+            // 平時: default + all に戻しつつ、好戦系は一定確率で AP を少し温存する
+            let want_reserve = matches!(
+                personality,
+                BotPersonality::Aggressive | BotPersonality::Opportunist
+            ) && rng.next_f64() < 0.35;
+            for (uid, _ap) in members {
+                let (ap_mode, reserve_ap) = if want_reserve {
+                    ("reserve", reserve_level)
+                } else {
+                    ("ratio", 0)
+                };
+                let res = sqlx::query(
+                    "UPDATE users
+                     SET auto_paint_mode = 'all',
+                         auto_paint_targets = '{}',
+                         auto_paint_strategy = 'default',
+                         auto_paint_strategy_faction_id = 0,
+                         auto_paint_ap_mode = ?,
+                         auto_paint_reserve_ap = ?
+                     WHERE id = ?
+                       AND (auto_paint_mode != 'all'
+                            OR auto_paint_strategy != 'default'
+                            OR auto_paint_strategy_faction_id != 0
+                            OR auto_paint_ap_mode != ?)",
+                )
+                .bind(ap_mode)
+                .bind(reserve_ap)
+                .bind(uid)
+                .bind(ap_mode)
+                .execute(&mut *tx)
+                .await?;
+                if res.rows_affected() > 0 {
+                    updated += 1;
+                }
+            }
+            continue;
+        }
+
+        let enemy_list = enemies.unwrap();
+        // 保護国の中核を脅かしている交戦敵を最優先し、次に最も領土が少ない隣接敵を優先標的とする
+        let adj_set = summary.adjacent_factions.get(&fid_u16);
+        let subj_list = subjects_of.get(&fid);
+        let focus_enemy = enemy_list
+            .iter()
+            .copied()
+            .min_by_key(|&efid| {
+                let eu16 = u16::try_from(efid).unwrap_or(0);
+                let threatens_subject = subj_list.is_some_and(|subs| {
+                    subs.iter().any(|&sub| {
+                        u16::try_from(sub).ok().is_some_and(|sub_u16| {
+                            summary
+                                .core_threatened_by
+                                .get(&sub_u16)
+                                .is_some_and(|s| s.contains(&eu16))
+                        })
+                    })
+                });
+                let is_adj = adj_set.is_some_and(|s| s.contains(&eu16));
+                let terr = summary.territory.get(&eu16).copied().unwrap_or(usize::MAX);
+                (
+                    if threatens_subject { 0u8 } else { 1u8 },
+                    if is_adj { 0u8 } else { 1u8 },
+                    terr,
+                    efid,
+                )
+            })
+            .unwrap_or(enemy_list[0]);
+
+        // 自国中核が交戦中の敵に隣接されているか
+        let under_core_threat = summary.core_threatened_by.get(&fid_u16).is_some_and(|set| {
+            set.iter()
+                .any(|&tfid| active_wars.contains(&war_pair(fid, i64::from(tfid))))
+        });
+
+        let defend_count = if under_core_threat {
+            ((members.len() as f64) * personality.defense_member_ratio()).ceil() as usize
+        } else if personality == BotPersonality::Defensive && members.len() >= 2 {
+            1
+        } else {
+            0
+        };
+
+        // 重点標的の敵中核があれば、攻撃役のうち 1 人だけ targeted で中核周辺 7x7 を集中攻略
+        let target_core_rect_json = u16::try_from(focus_enemy)
+            .ok()
+            .and_then(|eu16| summary.cores.get(&eu16))
+            .and_then(|cores| cores.first().copied())
+            .map(|(cx, cy)| {
+                let x1 = cx.saturating_sub(3);
+                let y1 = cy.saturating_sub(3);
+                let x2 = (usize::from(cx) + 3).min(summary.width.saturating_sub(1)) as u16;
+                let y2 = (usize::from(cy) + 3).min(summary.height.saturating_sub(1)) as u16;
+                format!(
+                    "{{\"rects\":[{{\"x1\":{},\"y1\":{},\"x2\":{},\"y2\":{}}}],\"cells\":[]}}",
+                    x1, y1, x2, y2
+                )
+            });
+
+        let mut assigned_targeted = false;
+        for (idx, (uid, _ap)) in members.into_iter().enumerate() {
+            let (mode, targets, strategy, strategy_fid) = if idx < defend_count {
+                ("all", "{}".to_string(), "defend", 0i64)
+            } else if !assigned_targeted
+                && personality == BotPersonality::Aggressive
+                && target_core_rect_json.is_some()
+            {
+                assigned_targeted = true;
+                (
+                    "targeted",
+                    target_core_rect_json.clone().unwrap(),
+                    "default",
+                    0i64,
+                )
+            } else {
+                ("all", "{}".to_string(), "invade", focus_enemy)
+            };
+
+            let res = sqlx::query(
+                "UPDATE users
+                 SET auto_paint_mode = ?,
+                     auto_paint_targets = ?,
+                     auto_paint_strategy = ?,
+                     auto_paint_strategy_faction_id = ?,
+                     auto_paint_ap_mode = 'ratio',
+                     auto_paint_reserve_ap = 0
+                 WHERE id = ?
+                   AND (auto_paint_mode != ?
+                        OR auto_paint_targets != ?
+                        OR auto_paint_strategy != ?
+                        OR auto_paint_strategy_faction_id != ?
+                        OR auto_paint_ap_mode != 'ratio')",
+            )
+            .bind(mode)
+            .bind(&targets)
+            .bind(strategy)
+            .bind(strategy_fid)
+            .bind(uid)
+            .bind(mode)
+            .bind(&targets)
+            .bind(strategy)
+            .bind(strategy_fid)
+            .execute(&mut *tx)
+            .await?;
+            if res.rows_affected() > 0 {
+                updated += 1;
+            }
+        }
+    }
+
+    Ok(updated)
+}
+
