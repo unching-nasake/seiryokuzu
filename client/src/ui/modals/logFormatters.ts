@@ -76,7 +76,7 @@ export function resolveLogHighlightMeta(
   cellCount: number
 ): LogHighlightMeta {
   const countText = cellCount.toLocaleString();
-  if (log.summary.startsWith('包囲により')) {
+  if (log.summary.startsWith('包囲により') || log.summary.startsWith('包囲制圧：')) {
     const areaLabel = `包囲陥落範囲（${countText}マス）`;
     return {
       buttonLabel: '範囲を表示',
@@ -84,7 +84,12 @@ export function resolveLogHighlightMeta(
       title: `${areaLabel}をマップ上でハイライト表示`,
     };
   }
-  if (log.category === 'diplomacy' && /(?:の割譲|領土割譲を|を割譲した)/.test(log.summary)) {
+  if (
+    log.category === 'diplomacy' &&
+    /(?:の割譲|領土割譲を|を割譲した|」へ(?:割譲|併合)(?:提案|要求)|」(?:の|からの)(?:割譲|併合)(?:承認|要求を承認)|」を併合承認)/.test(
+      log.summary
+    )
+  ) {
     const areaLabel = `割譲範囲（${countText}マス）`;
     return {
       buttonLabel: '割譲範囲を表示',
@@ -92,7 +97,11 @@ export function resolveLogHighlightMeta(
       title: `${areaLabel}をマップ上でハイライト表示`,
     };
   }
-  if (log.category === 'war' && !log.summary.includes('マス塗った')) {
+  if (
+    log.category === 'war' &&
+    !log.summary.includes('マス塗った') &&
+    !log.summary.includes('マス塗り')
+  ) {
     return {
       buttonLabel: '範囲を表示',
       areaLabel: `${log.username} が奪った範囲（${countText}マス）`,

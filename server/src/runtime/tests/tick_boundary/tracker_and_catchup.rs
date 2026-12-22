@@ -547,7 +547,7 @@ async fn clock_boundary_crossing_keeps_catchup_min_and_persisted_phase_consisten
     );
     assert!(ctx_p.state.is_phase_already_synced(sid, SeasonPhase::Active));
     let active_logs: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = ? AND summary = '開催フェーズへ移行した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = ? AND summary = 'フェーズ移行 → 開催'",
     )
     .bind(sid)
     .fetch_one(&ctx_p.state.pool)

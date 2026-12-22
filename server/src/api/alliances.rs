@@ -351,7 +351,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
                 .bind(fid).fetch_one(&mut *tx).await.map_err(db_err)?;
             notify_all(collect_faction_member_uids_ex(&mut *tx, target).await?,
                 "同盟加盟申請", format!("「{name}」から加盟申請が届きました。勢力の「同盟」で確認できます。"));
-            "同盟への加盟を申請した".into()
+            "同盟加盟申請".into()
         }
         AllianceAction::Withdraw { request_id } => {
             if own.is_some() { return Err(conflict()); }
@@ -364,7 +364,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
                 .bind(fid).fetch_one(&mut *tx).await.map_err(db_err)?;
             notify_all(collect_faction_member_uids_ex(&mut *tx, target).await?,
                 "同盟加盟申請の取り下げ", format!("「{name}」が加盟申請を取り下げました。"));
-            "加盟申請を取り下げた".into()
+            "加盟申請取下".into()
         }
         AllianceAction::Review { request_id, approve } => {
             let aid = own.ok_or_else(conflict)?;
@@ -380,9 +380,9 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
                 "同盟加盟申請の結果", format!("同盟「{name}」への加盟申請が{result}されました。"));
             if approve {
                 join = Some((aid, applicant));
-                "自同盟への加盟を承認した".into()
+                "加盟承認".into()
             } else {
-                "加盟申請を却下した".into()
+                "加盟却下".into()
             }
         }
         AllianceAction::Update { alliance_id, name, color_id, expected_name, expected_color_id } => {
@@ -432,7 +432,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
                 .await
                 .map_err(db_err)?;
             }
-            format!("同盟情報を「{name}」（色番号{color_id}）に変更した")
+            format!("同盟情報変更「{name}」（色{color_id}）")
         }
         AllianceAction::Transfer { alliance_id, faction_id } => {
             require_leader(alliance_id)?;
@@ -453,7 +453,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             recipient = Some(faction_id);
             notify_all(collect_faction_member_uids_ex(&mut *tx, faction_id).await?,
                 "盟主交代", "盟主の委譲により、自勢力が盟主になりました。".into());
-            "盟主を委譲した".into()
+            "盟主委譲".into()
         }
         AllianceAction::Create { name, color_id } => {
             if own.is_some() {
@@ -512,7 +512,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             )
             .await
             .map_err(db_err)?;
-            format!("同盟「{name}」を設立した")
+            format!("同盟「{name}」設立")
         }
         AllianceAction::Invite {
             alliance_id,
@@ -570,7 +570,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
                 .bind(alliance_id).fetch_one(&mut *tx).await.map_err(db_err)?;
             notify_all(collect_faction_member_uids_ex(&mut *tx, faction_id).await?,
                 "同盟招待", format!("同盟「{name}」から招待が届きました。勢力の「同盟」で確認できます。"));
-            "同盟に招待した".into()
+            "同盟招待".into()
         }
         AllianceAction::Respond { invite_id, accept } => {
             let id:i64=sqlx::query_scalar("DELETE FROM alliance_invites WHERE id=? AND season_id=? AND faction_id=? RETURNING alliance_id")
@@ -580,7 +580,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
                     return Err(conflict());
                 }
                 join = Some((id, fid));
-                "同盟に加盟した".into()
+                "同盟加盟".into()
             } else {
                 invitation_alliance = Some(id);
                 recipient = Some(sqlx::query_scalar(
@@ -592,7 +592,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
                 .await
                 .map_err(db_err)?
                 .ok_or_else(conflict)?);
-                "同盟招待を辞退した".into()
+                "同盟招待辞退".into()
             }
         }
         AllianceAction::Cancel { invite_id } => {
@@ -607,7 +607,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             .await
             .map_err(db_err)?
             .ok_or_else(conflict)?);
-            "同盟招待を取り消した".into()
+            "同盟招待取消".into()
         }
         AllianceAction::Leave { alliance_id } => {
             if own != Some(alliance_id) {
@@ -671,7 +671,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
                 .bind(fid).bind(alliance_id).bind(leader != Some(fid)).bind(successor)
                 .fetch_all(&mut *tx).await.map_err(db_err)?;
             notify_all(users, "同盟脱退", format!("「{name}」が同盟から脱退しました。"));
-            "同盟から脱退した".into()
+            "同盟脱退".into()
         }
         AllianceAction::Remove {
             alliance_id,
@@ -713,7 +713,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             recipient = Some(faction_id);
             notify_all(collect_faction_member_uids_ex(&mut *tx, faction_id).await?,
                 "同盟除名", "自勢力が同盟から除名されました。".into());
-            "同盟から除名した".into()
+            "同盟除名".into()
         }
         AllianceAction::Disband { alliance_id } => {
             require_leader(alliance_id)?;
@@ -744,7 +744,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             )
             .await
             .map_err(db_err)?;
-            "同盟を解散した".into()
+            "同盟解散".into()
         }
     };
     if let Some((id, joining)) = join {

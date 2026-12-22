@@ -100,7 +100,7 @@ async fn hourly_tick_grants_ap_and_detects_extinct_faction() {
     .unwrap();
     assert_eq!(log_row.get::<i64, _>("user_id"), 0);
     assert_eq!(log_row.get::<String, _>("username"), "システム");
-    assert_eq!(log_row.get::<String, _>("summary"), "勢力「滅亡予定国」が中核マスを全て失い滅亡した");
+    assert_eq!(log_row.get::<String, _>("summary"), "「滅亡予定国」滅亡（中核喪失）");
 }
 
 #[tokio::test]
@@ -456,7 +456,7 @@ async fn execute_hourly_tick_persists_encirclement_and_captures_after_threshold(
     assert_eq!(cap_a, 1);
 
     let (log_cat, log_target_fid, log_hl): (String, i64, Option<String>) = sqlx::query_as(
-        "SELECT category, target_faction_id, highlight_cells FROM player_logs WHERE season_id = 1 AND summary LIKE '%包囲により%'",
+        "SELECT category, target_faction_id, highlight_cells FROM player_logs WHERE season_id = 1 AND summary LIKE '%包囲制圧：%'",
     )
     .fetch_one(&state.pool)
     .await
@@ -1011,7 +1011,7 @@ async fn issue8_encirclement_capture_log_precedes_auto_paint_reinforcement_log_o
     .unwrap();
     let enc_id = logs
         .iter()
-        .find(|(_, cat, sum)| cat == "war" && sum.contains("包囲により"))
+        .find(|(_, cat, sum)| cat == "war" && sum.contains("包囲制圧："))
         .map(|(id, _, _)| *id)
         .expect("包囲陥落ログが存在するべきです");
     let auto_id = logs

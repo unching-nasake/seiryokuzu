@@ -52,7 +52,7 @@ async fn admin_save_before_opening_sync_preserves_the_log_across_restart() {
         assert!(state.is_phase_already_synced(1, SeasonPhase::Active));
         assert!(!state.sync_phase_transition_if_needed(now).await);
         let logs: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM player_logs WHERE summary = '開催フェーズへ移行した'",
+            "SELECT COUNT(*) FROM player_logs WHERE summary = 'フェーズ移行 → 開催'",
         )
         .fetch_one(&state.pool)
         .await
@@ -88,7 +88,7 @@ async fn regenerate_map_uses_committed_phase_across_opening() {
     assert!(state.sync_phase_transition_if_needed(opening).await);
     assert!(!state.sync_phase_transition_if_needed(opening).await);
     assert_eq!(sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = ? AND summary = '開催フェーズへ移行した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = ? AND summary = 'フェーズ移行 → 開催'",
     ).bind(sid).fetch_one(&state.pool).await.unwrap(), 1);
     state.pool.close().await;
     drop(ctx);
@@ -178,7 +178,7 @@ async fn regeneration_crossing_opening_keeps_unsaved_phase_transition_pending() 
         Some("1:active"),
     );
     let logs: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE summary = '開催フェーズへ移行した'",
+        "SELECT COUNT(*) FROM player_logs WHERE summary = 'フェーズ移行 → 開催'",
     )
     .fetch_one(&state.pool)
     .await

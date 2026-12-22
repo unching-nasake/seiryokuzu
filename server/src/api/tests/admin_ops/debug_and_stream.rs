@@ -601,10 +601,10 @@ async fn admin_grant_ap_add_preserves_over_cap_and_subtracts_negative_delta() {
     state.register_ws_user_sender(u_over, String::new(), sender.clone());
     state.register_ws_user_sender(u_norm, String::new(), sender);
     for (uid, amount, next, delta, summary) in [
-        (u_over, 10, 130, 0, "増減なし"),
-        (u_norm, -80, 0, -40, "AP が -40 変更された"),
-        (u_norm, 95, 95, 95, "AP が +95 変更された"),
-        (u_norm, 10, 100, 5, "AP が +5 変更された"),
+        (u_over, 10, 130, 0, "変化なし"),
+        (u_norm, -80, 0, -40, "AP調整 -40"),
+        (u_norm, 95, 95, 95, "AP調整 +95"),
+        (u_norm, 10, 100, 5, "AP調整 +5"),
     ] {
         let response = admin_debug_grant_ap(
             ConnectInfo(addr),

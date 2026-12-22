@@ -29,7 +29,7 @@ pub(in crate::api) fn format_ap_config_diff_summary(
     }
     if p_rmin != n_rmin || p_rmax != n_rmax {
         changes.push(format!(
-            "毎Tick補充 {}〜{} AP → {}〜{} AP",
+            "毎T補充 {}〜{} AP → {}〜{} AP",
             p_rmin, p_rmax, n_rmin, n_rmax
         ));
     }
@@ -53,7 +53,7 @@ pub(in crate::api) fn format_ap_config_diff_summary(
     if changes.is_empty() {
         None
     } else {
-        Some(format!("AP 設定を変更した（{}）", changes.join(" / ")))
+        Some(format!("AP設定変更（{}）", changes.join(" / ")))
     }
 }
 
@@ -136,7 +136,7 @@ pub(in crate::api) fn format_cost_config_diff_summary(
     if changes.is_empty() {
         None
     } else {
-        Some(format!("コスト設定を変更した（{}）", changes.join(" / ")))
+        Some(format!("コスト設定変更（{}）", changes.join(" / ")))
     }
 }
 
@@ -259,7 +259,7 @@ pub(in crate::api) fn format_rules_config_diff_summary(
     }
     if p_assim_ticks != n_assim_ticks {
         changes.push(format!(
-            "同化必要 {} Tick → {} Tick",
+            "同化必要 {}T → {}T",
             p_assim_ticks, n_assim_ticks
         ));
     }
@@ -286,7 +286,7 @@ pub(in crate::api) fn format_rules_config_diff_summary(
     }
     if p_old_core_ttl != n_old_core_ttl {
         changes.push(format!(
-            "旧中核保持 {} Tick → {} Tick",
+            "旧中核保持 {}T → {}T",
             p_old_core_ttl, n_old_core_ttl
         ));
     }
@@ -295,7 +295,7 @@ pub(in crate::api) fn format_rules_config_diff_summary(
             if v == 0 {
                 "無効".to_string()
             } else {
-                format!("{} Tick", v)
+                format!("{}T", v)
             }
         };
         changes.push(format!(
@@ -305,10 +305,10 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         ));
     }
     if p_tick_iv != n_tick_iv {
-        changes.push(format!("Tick 間隔 {} 分 → {} 分", p_tick_iv, n_tick_iv));
+        changes.push(format!("T間隔 {}分 → {}分", p_tick_iv, n_tick_iv));
     }
     if p_max_ticks != n_max_ticks {
-        changes.push(format!("最大 {} Tick → {} Tick", p_max_ticks, n_max_ticks));
+        changes.push(format!("最大 {}T → {}T", p_max_ticks, n_max_ticks));
     }
     if p_keep != n_keep {
         let label = |n| if n == 0 { "無制限".to_owned() } else { format!("過去{n}シーズン") };
@@ -330,7 +330,7 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         changes.push(format!("同盟加盟上限 {p_members} → {n_members}"));
     }
     if p_rejoin != n_rejoin {
-        changes.push(format!("同盟再加盟待機 {p_rejoin} Tick → {n_rejoin} Tick"));
+        changes.push(format!("同盟再加盟待機 {p_rejoin}T → {n_rejoin}T"));
     }
     if p_prot_tribute != n_prot_tribute {
         changes.push(format!("保護国純利益移転割合 {p_prot_tribute}% → {n_prot_tribute}%"));
@@ -348,7 +348,7 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         ));
     }
     if p_prot_rejoin != n_prot_rejoin {
-        changes.push(format!("保護国再締結待機 {p_prot_rejoin} Tick → {n_prot_rejoin} Tick"));
+        changes.push(format!("保護国再締結待機 {p_prot_rejoin}T → {n_prot_rejoin}T"));
     }
     if p_ceasefire_proposal_ticks != n_ceasefire_proposal_ticks {
         changes.push(format!("停戦提案の有効期限 {} → {}", p_ceasefire_proposal_ticks, n_ceasefire_proposal_ticks));
@@ -361,16 +361,16 @@ pub(in crate::api) fn format_rules_config_diff_summary(
     }
     if p_ceasefire != n_ceasefire {
         changes.push(format!(
-            "停戦期間 {} Tick → {} Tick",
+            "停戦期間 {}T → {}T",
             p_ceasefire, n_ceasefire
         ));
     }
     if p_prot != n_prot {
-        changes.push(format!("保護期間 {} Tick → {} Tick", p_prot, n_prot));
+        changes.push(format!("保護期間 {}T → {}T", p_prot, n_prot));
     }
     if p_create_cd != n_create_cd {
         changes.push(format!(
-            "設立間隔 {} Tick → {} Tick",
+            "設立間隔 {}T → {}T",
             p_create_cd, n_create_cd
         ));
     }
@@ -381,7 +381,7 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         changes.push(format!("独立消費AP {} → {}", p_secession_ap_cost, n_secession_ap_cost));
     }
     if p_secession_min_ticks != n_secession_min_ticks {
-        changes.push(format!("独立所属Tick {} → {}", p_secession_min_ticks, n_secession_min_ticks));
+        changes.push(format!("独立所属T {} → {}", p_secession_min_ticks, n_secession_min_ticks));
     }
     if p_sec_min != n_sec_min || p_sec_max != n_sec_max {
         changes.push(format!(
@@ -457,20 +457,20 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         changes.push(format!("占領地基本維持費 {} → {}", p_base_upkeep, n_base_upkeep));
     }
     if p_settle_interval != n_settle_interval {
-        changes.push(format!("決算間隔 {} Tick → {} Tick", p_settle_interval, n_settle_interval));
+        changes.push(format!("決算間隔 {}T → {}T", p_settle_interval, n_settle_interval));
     }
     if p_ap_dist_cost != n_ap_dist_cost {
         changes.push(format!("AP均等配布費用 {} → {}", p_ap_dist_cost, n_ap_dist_cost));
     }
     if p_ap_dist_ticks != n_ap_dist_ticks {
         changes.push(format!(
-            "AP均等配布Tick数 {} Tick → {} Tick",
+            "AP均等配布T数 {}T → {}T",
             p_ap_dist_ticks, n_ap_dist_ticks
         ));
     }
     if p_ap_grant_cd != n_ap_grant_cd {
         changes.push(format!(
-            "AP均等配布クールダウン {} Tick → {} Tick",
+            "AP均等配布クールダウン {}T → {}T",
             p_ap_grant_cd, n_ap_grant_cd
         ));
     }
@@ -479,7 +479,7 @@ pub(in crate::api) fn format_rules_config_diff_summary(
             if v == 0 {
                 "無効".to_string()
             } else {
-                format!("{} Tick", v)
+                format!("{}T", v)
             }
         };
         changes.push(format!(
@@ -491,7 +491,7 @@ pub(in crate::api) fn format_rules_config_diff_summary(
     if changes.is_empty() {
         None
     } else {
-        Some(format!("ゲームルールを変更した（{}）", changes.join(" / ")))
+        Some(format!("ルール変更（{}）", changes.join(" / ")))
     }
 }
 
@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(
             format_ap_config_diff_summary(&base, &next).as_deref(),
             Some(
-                "AP 設定を変更した（初期 10 AP → 15 AP / 上限 100 AP → 120 AP / 毎Tick補充 1〜5 AP → 2〜6 AP / 終盤ブースト発動ライン 残り20% → 無効 / 終盤ブースト倍率 ×2 → ×3）"
+                "AP設定変更（初期 10 AP → 15 AP / 上限 100 AP → 120 AP / 毎T補充 1〜5 AP → 2〜6 AP / 終盤ブースト発動ライン 残り20% → 無効 / 終盤ブースト倍率 ×2 → ×3）"
             )
         );
 
@@ -532,7 +532,7 @@ mod tests {
         };
         assert_eq!(
             format_ap_config_diff_summary(&next, &reenabled).as_deref(),
-            Some("AP 設定を変更した（終盤ブースト発動ライン 無効 → 残り25%）")
+            Some("AP設定変更（終盤ブースト発動ライン 無効 → 残り25%）")
         );
     }
 
@@ -565,7 +565,7 @@ mod tests {
         assert_eq!(
             format_cost_config_diff_summary(&base, &next).as_deref(),
             Some(
-                "コスト設定を変更した（空き地 1 AP → 2 AP / 重ね塗り 2 AP → 3 AP / 敵地 ×2 → ×2.5 / 敵中核 ×3 → ×4 / 中核距離閾値 10マス → 15マス / 中核距離ステップ 5マス → 8マス / 中核距離コスト増加数 +1 AP → +2 AP / 包囲攻撃ボーナス -25% → 無効）"
+                "コスト設定変更（空き地 1 AP → 2 AP / 重ね塗り 2 AP → 3 AP / 敵地 ×2 → ×2.5 / 敵中核 ×3 → ×4 / 中核距離閾値 10マス → 15マス / 中核距離ステップ 5マス → 8マス / 中核距離コスト増加数 +1 AP → +2 AP / 包囲攻撃ボーナス -25% → 無効）"
             )
         );
     }
@@ -604,7 +604,7 @@ mod tests {
                 "海越え同化範囲 {} マス → 無制限",
                 base.overseas_assimilation_max_distance
             ),
-            format!("包囲陥落 {} Tick → 無効", base.encirclement_capture_ticks),
+            format!("包囲陥落 {}T → 無効", base.encirclement_capture_ticks),
             format!(
                 "タイムラプス保存数 {} → {}",
                 if base.timelapse_retention == 0 {
@@ -634,7 +634,7 @@ mod tests {
         ];
         assert_eq!(
             summary,
-            format!("ゲームルールを変更した（{}）", expected_parts.join(" / "))
+            format!("ルール変更（{}）", expected_parts.join(" / "))
         );
     }
 }

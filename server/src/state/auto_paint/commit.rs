@@ -53,12 +53,12 @@ pub(in crate::state) async fn record_auto_paint_logs_tx(
             let painted_hl = serialize_highlight_cells(&u.painted_cells);
             if u.war_captures.is_empty() {
                 let summary = if u.reinforced == 0 {
-                    format!("自動塗りで {} マス塗った (-{} AP)", u.painted, u.used_ap)
+                    format!("自動塗り {}マス塗り (-{} AP)", u.painted, u.used_ap)
                 } else if u.reinforced == u.painted {
-                    format!("自動塗りで {} 回重ね塗り (-{} AP)", u.reinforced, u.used_ap)
+                    format!("自動塗り 重ね塗り{}回 (-{} AP)", u.reinforced, u.used_ap)
                 } else {
                     format!(
-                        "自動塗りで {} マス塗った（うち重ね塗り {} 回 / -{} AP）",
+                        "自動塗り {}マス塗り（重ね塗り{}回 / -{} AP）",
                         u.painted, u.reinforced, u.used_ap
                     )
                 };
@@ -78,17 +78,17 @@ pub(in crate::state) async fn record_auto_paint_logs_tx(
                 let target_name = resolve_name(target_fid);
                 let summary = if cap_cnt == u.painted as i64 {
                     format!(
-                        "自動塗りで「{}」領土を {} マス奪取 (-{} AP)",
+                        "自動塗り 「{}」{}マス奪取 (-{} AP)",
                         target_name, cap_cnt, u.used_ap
                     )
                 } else if u.reinforced > 0 {
                     format!(
-                        "自動塗りで {} マス塗った（うち「{}」領土 {} マス奪取・重ね塗り {} 回 / -{} AP）",
+                        "自動塗り {}マス塗り（「{}」{}マス奪取・重ね塗り{}回 / -{} AP）",
                         u.painted, target_name, cap_cnt, u.reinforced, u.used_ap
                     )
                 } else {
                     format!(
-                        "自動塗りで {} マス塗った（うち「{}」領土 {} マス奪取 / -{} AP）",
+                        "自動塗り {}マス塗り（「{}」{}マス奪取 / -{} AP）",
                         u.painted, target_name, cap_cnt, u.used_ap
                     )
                 };
@@ -105,11 +105,11 @@ pub(in crate::state) async fn record_auto_paint_logs_tx(
                 // 複数の交戦ペアまたは同盟支援では、消費 AP は操作者の集計にだけ記録する。
                 let summary = if u.reinforced > 0 {
                     format!(
-                        "自動塗りで {} マス塗った（うち重ね塗り {} 回 / -{} AP）",
+                        "自動塗り {}マス塗り（重ね塗り{}回 / -{} AP）",
                         u.painted, u.reinforced, u.used_ap
                     )
                 } else {
-                    format!("自動塗りで {} マス塗った (-{} AP)", u.painted, u.used_ap)
+                    format!("自動塗り {}マス塗り (-{} AP)", u.painted, u.used_ap)
                 };
                 log_entries.push(AutoPaintLogEntry {
                     uid: u.uid,
@@ -126,9 +126,9 @@ pub(in crate::state) async fn record_auto_paint_logs_tx(
                         .enemy_captured_cells
                         .get(&(owner, target))
                         .and_then(|cells| serialize_highlight_cells(cells));
-                    let mut summary = format!("自動塗りで「{}」領土を {} マス奪取", target_name, cap_cnt);
+                    let mut summary = format!("自動塗り 「{}」{}マス奪取", target_name, cap_cnt);
                     if i64::from(owner) != u.faction_id {
-                        summary.push_str(&format!("（「{}」からの同盟支援）", resolve_name(u.faction_id)));
+                        summary.push_str(&format!("（同盟支援:「{}」）", resolve_name(u.faction_id)));
                     }
                     log_entries.push(AutoPaintLogEntry {
                         uid: u.uid,
@@ -149,7 +149,7 @@ pub(in crate::state) async fn record_auto_paint_logs_tx(
                 username: &u.username,
                 faction_id: u.faction_id,
                 target_faction_id: 0,
-                summary: format!("自動塗りで {} マスの色を変更した", u.recolored),
+                summary: format!("自動塗り 色変更 {}マス", u.recolored),
                 visibility: LOG_VISIBILITY_FACTION,
                 highlight_cells: recolored_hl,
             });

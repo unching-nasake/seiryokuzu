@@ -165,7 +165,7 @@ async fn capture_enemy_core_notifies_defender_with_cooldown() {
     .unwrap();
     assert!(logs
         .iter()
-        .any(|(c, s)| c == "war" && s.contains("「防衛国」中核を奪った")));
+        .any(|(c, s)| c == "war" && s.contains("「防衛国」中核奪取")));
 }
 
 #[tokio::test]
@@ -224,16 +224,16 @@ async fn war_declare_and_last_core_capture_records_logs_in_chronological_order()
     .unwrap();
     let dip_idx = logs
         .iter()
-        .position(|(_, c, s)| c == "diplomacy" && s == "勢力「対象国」へ宣戦布告した")
+        .position(|(_, c, s)| c == "diplomacy" && s == "「対象国」へ宣戦布告")
         .expect("宣戦布告ログが記録されるべきです");
     let terr_idx = logs
         .iter()
-        .position(|(_, c, s)| c == "war" && s.contains("「対象国」中核を奪った"))
+        .position(|(_, c, s)| c == "war" && s.contains("「対象国」中核奪取"))
         .expect("中核奪取ログが記録されるべきです");
     let extinct_idx = logs
         .iter()
         .position(|(_, c, s)| {
-            c == "faction" && s == "勢力「対象国」が勢力「攻撃国」によって中核マスを全て失い滅亡した"
+            c == "faction" && s == "「対象国」滅亡（中核喪失・原因:「攻撃国」）"
         })
         .expect("滅亡ログが記録されるべきです");
     assert!(

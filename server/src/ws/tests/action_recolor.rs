@@ -102,7 +102,7 @@ async fn tick_saves_recolor_and_its_log_before_tick_logs_even_after_retry() {
     for fail_once in [false, true] {
         let path = std::env::temp_dir().join(format!("tick-recolor-{}.db", rand::random::<u64>()));
         let state = pending_recolor(crate::db::init_db(&path).await.unwrap()).await;
-        let summary = "(10, 11) のマス色を変更した";
+        let summary = "(10,11) 色変更";
         if fail_once {
             sqlx::query("CREATE TRIGGER fail_tick BEFORE INSERT ON timelapse_pending_captures BEGIN SELECT RAISE(ABORT,'failed'); END")
                 .execute(&state.pool).await.unwrap();
@@ -124,7 +124,7 @@ async fn tick_saves_recolor_and_its_log_before_tick_logs_even_after_retry() {
         let (board, _) = crate::db::load_or_init_board(&pool, 1, None).await.unwrap();
         assert_eq!(board.cells[board.idx(10, 11)].color_id, 12);
         let logs: Vec<String> = sqlx::query_scalar(
-            "SELECT summary FROM player_logs WHERE summary=? OR (category='system' AND summary LIKE '%Tick #%') ORDER BY id",
+            "SELECT summary FROM player_logs WHERE summary=? OR (category='system' AND summary LIKE '%T#%') ORDER BY id",
         ).bind(summary).fetch_all(&pool).await.unwrap();
         assert_eq!(logs.len(), 2);
         assert_eq!(logs[0], summary);
@@ -583,7 +583,7 @@ async fn recolor_checks_faction_policy_and_member_permission_with_cooldown_log()
     // 再着色ログは盤面チャンクと同一TXでフラッシュ保存されるため、フラッシュ後に1件のみ記録されていることを確認
     state.flush_dirty_chunks().await.unwrap();
     let recolor_logs: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT user_id, visibility FROM player_logs WHERE season_id = 1 AND summary LIKE '%マス色を変更した'",
+        "SELECT user_id, visibility FROM player_logs WHERE season_id = 1 AND summary LIKE '%色変更'",
     )
     .fetch_all(&state.pool)
     .await

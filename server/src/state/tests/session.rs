@@ -663,7 +663,7 @@ async fn check_season_rollover_resets_entities_and_sessions_like_regenerate_map(
             .await
             .unwrap();
     assert_eq!(new_logs.len(), 1);
-    assert!(new_logs[0].contains(&format!("シーズン #{} が開始された", current_target)));
+    assert!(new_logs[0].contains(&format!("シーズン#{} 開始", current_target)));
 
     // season_reset イベントがブロードキャストされていること
     let mut found_event = false;

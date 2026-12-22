@@ -102,8 +102,8 @@ async fn tick_records_ap_system_and_endgame_boost_logs() {
         !logs.iter().any(|(_, s)| s.contains("AP 補充を実施した")),
         "AP 補充のシステムメッセージは行動ログに記録されないべきです"
     );
-    assert!(logs.iter().any(|(c, s)| c == "system" && s.contains("終盤 AP ブーストが発動した")));
-    assert!(logs.iter().any(|(c, s)| c == "system" && s.contains("Tick #8 が完了した")));
+    assert!(logs.iter().any(|(c, s)| c == "system" && s.contains("終盤APブースト発動")));
+    assert!(logs.iter().any(|(c, s)| c == "system" && s.contains("T#8 完了")));
 }
 
 #[tokio::test]
@@ -213,7 +213,7 @@ async fn regenerate_map_preserves_past_season_logs() {
             .await
             .unwrap();
     assert_eq!(s2_logs.len(), 1);
-    assert!(s2_logs[0].contains("マップを再生成した") && !s2_logs[0].contains("管理者が"));
+    assert!(s2_logs[0].contains("マップ再生成") && !s2_logs[0].contains("管理者が"));
 }
 
 #[tokio::test]
@@ -229,24 +229,24 @@ async fn sync_phase_transition_deduplicates_and_manual_tick_logs_admin_actor() {
     assert!(!state.sync_phase_transition_if_needed(now).await);
 
     let phase_logs: Vec<String> = sqlx::query_scalar(
-        "SELECT summary FROM player_logs WHERE category = 'system' AND summary LIKE '%フェーズへ移行した%'",
+        "SELECT summary FROM player_logs WHERE category = 'system' AND summary LIKE '%フェーズ移行%'",
     )
     .fetch_all(&state.pool)
     .await
     .unwrap();
-    assert_eq!(phase_logs, vec!["開催フェーズへ移行した".to_string()]);
+    assert_eq!(phase_logs, vec!["フェーズ移行 → 開催".to_string()]);
 
     *state.tick_catchup_min_minute.write() = Some(i64::MAX);
     state.execute_manual_tick().await.unwrap();
     let manual_tick_rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT username, summary FROM player_logs WHERE category = 'system' AND summary LIKE '%Tick #%'",
+        "SELECT username, summary FROM player_logs WHERE category = 'system' AND summary LIKE '%T#%'",
     )
     .fetch_all(&state.pool)
     .await
     .unwrap();
     assert_eq!(manual_tick_rows.len(), 1);
     assert_eq!(manual_tick_rows[0].0, "管理者");
-    assert_eq!(manual_tick_rows[0].1, "Tick #1 が完了した");
+    assert_eq!(manual_tick_rows[0].1, "T#1 完了");
 }
 
 #[tokio::test]
@@ -275,14 +275,14 @@ async fn boundary_tick_records_frozen_transition_log() {
     assert!(res.is_some());
 
     let frozen_logs: Vec<String> = sqlx::query_scalar(
-        "SELECT summary FROM player_logs WHERE category = 'system' AND summary LIKE '%凍結（結果発表）フェーズへ移行した%'",
+        "SELECT summary FROM player_logs WHERE category = 'system' AND summary LIKE '%凍結フェーズへ移行%'",
     )
     .fetch_all(&state.pool)
     .await
     .unwrap();
     assert_eq!(
         frozen_logs,
-        vec!["開催期間が終了し、凍結（結果発表）フェーズへ移行した".to_string()]
+        vec!["開催期間終了により凍結フェーズへ移行".to_string()]
     );
 }
 
@@ -351,7 +351,7 @@ async fn sync_phase_transition_does_not_mark_synced_when_db_fails() {
         .unwrap();
     assert_eq!(saved_phase.as_deref(), Some("1:active"));
     let log_cnt: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary = '開催フェーズへ移行した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary = 'フェーズ移行 → 開催'",
     )
     .fetch_one(&state.pool)
     .await
@@ -393,7 +393,7 @@ async fn normal_tick_in_same_iteration_as_natural_opening_still_persists_phase_t
     );
     assert!(state.is_phase_already_synced(1, SeasonPhase::Active));
     let log_cnt: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary = '開催フェーズへ移行した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary = 'フェーズ移行 → 開催'",
     )
     .fetch_one(&state.pool)
     .await
@@ -427,7 +427,7 @@ async fn endgame_boost_state_prevents_duplicate_log_across_phase_and_tick() {
     // 続くティック実行（Tick 9）でも二重に発動ログが記録されない
     state.execute_hourly_tick(true).await.unwrap();
     let boost_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤 AP ブーストが発動した%'",
+        "SELECT COUNT(*) FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤APブースト発動%'",
     )
     .fetch_one(&state.pool)
     .await
@@ -573,12 +573,12 @@ async fn auto_freeze_clamps_tick_completion_log_number_to_max_ticks() {
     .await
     .unwrap();
     assert!(
-        summaries.iter().any(|s| s.starts_with("Tick #5 が完了した")),
+        summaries.iter().any(|s| s.starts_with("T#5 完了")),
         "自動凍結時のTick完了ログ番号は max_ticks(5) にクランプされるべき: {:?}",
         summaries
     );
     assert!(
-        summaries.iter().any(|s| s.contains("最大 Tick に到達し")),
+        summaries.iter().any(|s| s.contains("最大T到達")),
         "自動凍結移行ログが記録されるべき: {:?}",
         summaries
     );

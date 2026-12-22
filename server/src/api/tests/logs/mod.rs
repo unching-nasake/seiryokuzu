@@ -74,7 +74,7 @@ async fn check_leader_promotion(keep_member: bool) {
         .fetch_all(&state.pool)
         .await
         .unwrap();
-    assert!(summaries.iter().any(|s| s == "勢力「無人予定国」の新リーダーに就任した"));
+    assert!(summaries.iter().any(|s| s == "「無人予定国」新リーダー就任"));
     if keep_member {
         assert!(std::iter::from_fn(|| other_rx.try_recv().ok()).any(|frame| {
             serde_json::from_slice::<serde_json::Value>(&frame[1..]).unwrap() == ev

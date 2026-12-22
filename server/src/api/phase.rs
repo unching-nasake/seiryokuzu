@@ -194,7 +194,7 @@ pub(crate) async fn apply_phase_override_change_with_clock_and_session(
         };
         insert_player_log(
             &mut *tx,
-            PlayerLogInput::new(season_id, 0, "管理者", 0, "system", &format!("フェーズを「{}」へ変更した", phase_label)),
+            PlayerLogInput::new(season_id, 0, "管理者", 0, "system", &format!("フェーズ変更 → {}", phase_label)),
         )
         .await
         .map_err(|e| api_internal_err("行動ログ記録失敗", e))?;

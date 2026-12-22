@@ -570,6 +570,6 @@ async fn cell_action_rejects_attack_on_protected_faction_and_breaks_self_protect
     .unwrap();
     assert_eq!(
         prot_break_log.as_deref(),
-        Some("他勢力への開戦により勢力「保護攻撃国」の保護期間が解除された")
+        Some("「保護攻撃国」保護解除（開戦）")
     );
 }

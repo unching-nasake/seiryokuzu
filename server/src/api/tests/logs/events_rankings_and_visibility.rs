@@ -55,7 +55,7 @@ async fn config_changes_entering_endgame_boost_record_boost_log() {
         .unwrap();
 
     let boost_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤 AP ブーストが発動した%'",
+        "SELECT COUNT(*) FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤APブースト発動%'",
     )
     .fetch_one(&state.pool)
     .await
@@ -551,7 +551,7 @@ async fn faction_protection_ticks_decrement_and_expire_with_log_and_notification
     assert!(saw_direct_prot_exp, "対象勢力メンバーへ protection_expired イベントが届くべきです");
 
     let exp_log: Option<String> = sqlx::query_scalar(
-        "SELECT summary FROM player_logs WHERE faction_id = ? AND category = 'faction' AND summary LIKE '%保護期間が終了した'",
+        "SELECT summary FROM player_logs WHERE faction_id = ? AND category = 'faction' AND summary LIKE '%設立保護終了'",
     )
     .bind(fid1)
     .fetch_optional(&state.pool)
@@ -559,7 +559,7 @@ async fn faction_protection_ticks_decrement_and_expire_with_log_and_notification
     .unwrap();
     assert_eq!(
         exp_log.as_deref(),
-        Some("勢力「満了検証国」の設立後保護期間が終了した")
+        Some("「満了検証国」設立保護終了")
     );
 
     let notif_rows: Vec<(i64, String, String)> = sqlx::query_as(
@@ -764,7 +764,7 @@ async fn rapid_join_leave_suppresses_duplicate_notifications_and_logs() {
     assert_eq!(leave_notif_cnt, 1, "脱退永続通知は1回のみ保存されるべきです");
 
     let join_log_cnt: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND user_id = ? AND faction_id = ? AND summary LIKE '%に参加した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND user_id = ? AND faction_id = ? AND summary LIKE '%参加'",
     )
     .bind(member)
     .bind(fid)
@@ -772,7 +772,7 @@ async fn rapid_join_leave_suppresses_duplicate_notifications_and_logs() {
     .await
     .unwrap();
     let leave_log_cnt: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND user_id = ? AND faction_id = ? AND summary LIKE '%から脱退した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND user_id = ? AND faction_id = ? AND summary LIKE '%脱退'",
     )
     .bind(member)
     .bind(fid)
@@ -918,7 +918,7 @@ async fn rename_faction_allows_only_leader_logs_publicly_and_enforces_cooldown()
     assert_eq!(hist_name, "新名勢力");
 
     let log_row = sqlx::query(
-        "SELECT user_id, username, faction_id, category, summary, visibility FROM player_logs WHERE faction_id = ? AND summary LIKE '勢力名を%'",
+        "SELECT user_id, username, faction_id, category, summary, visibility FROM player_logs WHERE faction_id = ? AND summary LIKE '勢力名変更%'",
     )
     .bind(fid)
     .fetch_one(&state.pool)
@@ -929,7 +929,7 @@ async fn rename_faction_allows_only_leader_logs_publicly_and_enforces_cooldown()
     assert_eq!(log_row.get::<String, _>("category"), "faction");
     assert_eq!(
         log_row.get::<String, _>("summary"),
-        "勢力名を「旧名勢力」から「新名勢力」へ変更した"
+        "勢力名変更「旧名勢力」→「新名勢力」"
     );
     assert_eq!(log_row.get::<i64, _>("visibility"), LOG_VISIBILITY_PUBLIC);
 
@@ -1261,13 +1261,13 @@ async fn ap_category_logs_are_visible_only_in_admin_audit_logs() {
         assert!(
             a_logs
                 .iter()
-                .any(|v| v["category"] == "ap" && v["summary"].as_str().unwrap().contains("管理者により AP が +15 変更された")),
+                .any(|v| v["category"] == "ap" && v["summary"].as_str().unwrap().contains("AP調整 +15")),
             "管理者監査ログでは個別 AP 変更ログが取得できるべきです"
         );
         assert!(
             a_logs
                 .iter()
-                .any(|v| v["category"] == "ap" && v["summary"].as_str().unwrap().contains("全プレイヤーの AP を 50 AP に設定した")),
+                .any(|v| v["category"] == "ap" && v["summary"].as_str().unwrap().contains("全体AP設定 → 50 AP")),
             "管理者監査ログでは全体 AP 設定ログが取得できるべきです"
         );
     }

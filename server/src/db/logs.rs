@@ -187,20 +187,20 @@ pub fn format_faction_extinction_summary(
     reason: &str,
 ) -> String {
     if reason == "empty_faction" {
-        return format!("無人・無領土のため勢力「{}」を解散した", defender_name);
+        return format!("「{}」解散（無人・無領土）", defender_name);
     }
     match (attacker_name, reason) {
         (Some(att), "no_territory") => {
-            format!("勢力「{}」が勢力「{}」によって全領土を失い滅亡した", defender_name, att)
+            format!("「{}」滅亡（全領土喪失・原因:「{}」）", defender_name, att)
         }
         (Some(att), _) => {
-            format!("勢力「{}」が勢力「{}」によって中核マスを全て失い滅亡した", defender_name, att)
+            format!("「{}」滅亡（中核喪失・原因:「{}」）", defender_name, att)
         }
         (None, "no_territory") => {
-            format!("勢力「{}」が全領土を失い滅亡した", defender_name)
+            format!("「{}」滅亡（全領土喪失）", defender_name)
         }
         (None, _) => {
-            format!("勢力「{}」が中核マスを全て失い滅亡した", defender_name)
+            format!("「{}」滅亡（中核喪失）", defender_name)
         }
     }
 }

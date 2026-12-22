@@ -253,8 +253,8 @@ async fn cession_partial_permissions_demotes_core_and_records_highlight_spans() 
     assert!(logs[0].get("highlight_cells").is_none());
     let acc_log_summary = logs[0]["summary"].as_str().unwrap();
     let prop_log_summary = logs[1]["summary"].as_str().unwrap();
-    assert_eq!(acc_log_summary, "勢力「CessA」から領土 2 マスの割譲を承認した");
-    assert_eq!(prop_log_summary, "勢力「CessB」へ領土 2 マスの割譲を提案した");
+    assert_eq!(acc_log_summary, "「CessA」からの割譲承認（2 マス）");
+    assert_eq!(prop_log_summary, "「CessB」へ割譲提案（2 マス）");
     assert!(!acc_log_summary.contains("うち中核") && !acc_log_summary.contains("非中核化"));
     assert!(!prop_log_summary.contains("うち中核") && !prop_log_summary.contains("非中核化"));
 }

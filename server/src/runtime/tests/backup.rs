@@ -1549,7 +1549,7 @@ async fn backup_recolor_log_and_restored_board_color_stay_consistent_without_per
     let backup1_path = cfg.backup_dir.join(&backup1.filename);
     let backup1_pool = db::init_db(&backup1_path).await.unwrap();
     let log_count1: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = ? AND category = 'territory' AND summary LIKE '%マス色を変更した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = ? AND category = 'territory' AND summary LIKE '%色変更'",
     )
     .bind(season_id)
     .fetch_one(&backup1_pool)
@@ -1576,7 +1576,7 @@ async fn backup_recolor_log_and_restored_board_color_stay_consistent_without_per
     let backup2_path = cfg.backup_dir.join(&backup2.filename);
     let backup2_pool = db::init_db(&backup2_path).await.unwrap();
     let log_count2: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = ? AND category = 'territory' AND summary LIKE '%マス色を変更した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = ? AND category = 'territory' AND summary LIKE '%色変更'",
     )
     .bind(season_id)
     .fetch_one(&backup2_pool)

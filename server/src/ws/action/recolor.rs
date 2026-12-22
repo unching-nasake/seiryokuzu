@@ -176,7 +176,7 @@ pub(super) async fn execute_recolor_fast_path(
             user_id: uid,
             username,
             faction_id: my_faction_i64,
-            summary: format!("({}, {}) のマス色を変更した", msg.x, msg.y),
+            summary: format!("({},{}) 色変更", msg.x, msg.y),
         });
     }
 

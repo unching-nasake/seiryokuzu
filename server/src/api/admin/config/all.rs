@@ -531,14 +531,14 @@ async fn admin_update_all_config_with_clock_and_preserve(
             let phase_log = if next_phase == SeasonPhase::Frozen
                 && new_auto_frozen_season_id == season_id
             {
-                ("システム", "最大 Tick に到達し、凍結（結果発表）フェーズへ移行した".to_string())
+                ("システム", "最大T到達により凍結フェーズへ移行".to_string())
             } else {
                 let phase_label = match next_phase {
                     SeasonPhase::Preparation => "準備",
                     SeasonPhase::Active => "開催",
                     SeasonPhase::Frozen => "凍結（結果発表）",
                 };
-                ("管理者", format!("ルール変更により{}フェーズへ移行した", phase_label))
+                ("管理者", format!("フェーズ移行 → {}（ルール変更）", phase_label))
             };
             if let Err(e) = insert_player_log(
                 &mut *tx,

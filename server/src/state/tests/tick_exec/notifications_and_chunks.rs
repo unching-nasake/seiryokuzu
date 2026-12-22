@@ -381,7 +381,7 @@ async fn hourly_tick_decrements_and_expires_truces_and_clears_extinct_faction_tr
     .fetch_all(&state.pool)
     .await
     .unwrap();
-    assert!(dip_logs.iter().any(|s| s == "勢力「甲国」と勢力「乙国」の停戦期間が終了した"));
+    assert!(dip_logs.iter().any(|s| s == "「甲国」↔「乙国」停戦満了"));
     assert!(!dip_logs.iter().any(|s| s.contains("滅亡予定国")));
 }
 

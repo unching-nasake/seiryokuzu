@@ -373,7 +373,7 @@ async fn rules_config_ending_boost_updates_state_and_seed_factions_uses_max_ap()
     assert_eq!(ev["endgame_boost"], false);
     assert_eq!(
         ev["summary"],
-        "ゲームルールを変更した（最大 10 Tick → 100 Tick）"
+        "ルール変更（最大 10T → 100T）"
     );
 }
 

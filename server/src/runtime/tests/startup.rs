@@ -164,7 +164,7 @@ async fn reconcile_startup_endgame_boost_handles_entry_and_exit() {
         Some("1")
     );
     let log_cnt: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤 AP ブーストが発動した%'",
+        "SELECT COUNT(*) FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤APブースト発動%'",
     )
     .fetch_one(&state.pool)
     .await
@@ -224,7 +224,7 @@ async fn startup_does_not_activate_boost_at_or_after_the_last_custom_tick() {
         );
     }
     let logs: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE summary LIKE '%終盤 AP ブーストが発動した%'",
+        "SELECT COUNT(*) FROM player_logs WHERE summary LIKE '%終盤APブースト発動%'",
     )
     .fetch_one(&state.pool)
     .await
@@ -294,7 +294,7 @@ async fn reconcile_startup_phase_transition_backfills_missed_logs_without_duplic
         Some("1:active")
     );
     let active_cnt: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary = '開催フェーズへ移行した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary = 'フェーズ移行 → 開催'",
     )
     .fetch_one(&pool)
     .await
@@ -313,7 +313,7 @@ async fn reconcile_startup_phase_transition_backfills_missed_logs_without_duplic
     .unwrap();
     assert!(!rec2);
     let active_cnt_after: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary = '開催フェーズへ移行した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary = 'フェーズ移行 → 開催'",
     )
     .fetch_one(&pool)
     .await
@@ -341,7 +341,7 @@ async fn reconcile_startup_phase_transition_backfills_missed_logs_without_duplic
     .unwrap();
     assert!(!rec3);
     let frozen_cnt_before: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary = '凍結（結果発表）フェーズへ移行した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary = 'フェーズ移行 → 凍結（結果発表）'",
     )
     .fetch_one(&pool)
     .await
@@ -370,7 +370,7 @@ async fn reconcile_startup_phase_transition_backfills_missed_logs_without_duplic
     .unwrap();
     assert!(!rec3b);
     let frozen_cnt_before_3b: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary = '凍結（結果発表）フェーズへ移行した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary = 'フェーズ移行 → 凍結（結果発表）'",
     )
     .fetch_one(&pool)
     .await
@@ -399,7 +399,7 @@ async fn reconcile_startup_phase_transition_backfills_missed_logs_without_duplic
         Some("1:frozen")
     );
     let frozen_cnt_after: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary = '凍結（結果発表）フェーズへ移行した'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary = 'フェーズ移行 → 凍結（結果発表）'",
     )
     .fetch_one(&pool)
     .await
@@ -592,7 +592,7 @@ async fn bootstrap_server_preserves_manual_ticks_at_regenerated_map_boundary() {
     let frame: i64 = sqlx::query_scalar("SELECT tick_number FROM timelapse_frames ORDER BY id DESC LIMIT 1")
         .fetch_one(&state.pool).await.unwrap();
     assert_eq!(frame, 352);
-    let logs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM player_logs WHERE summary LIKE 'Tick #352 が完了した%'")
+    let logs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM player_logs WHERE summary LIKE 'T#352 完了%'")
         .fetch_one(&state.pool).await.unwrap();
     assert_eq!(logs, 1);
 
@@ -645,7 +645,7 @@ async fn boost_from_tick_zero_is_consistent_across_map_resets_and_restart() {
     let resumed = boost_status(&state, active(3)).await;
     // 初期状態から有効なため、最初の補充や再起動は発動の契機にならない。
     let logs: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE summary LIKE '%終盤 AP ブーストが発動した%'",
+        "SELECT COUNT(*) FROM player_logs WHERE summary LIKE '%終盤APブースト発動%'",
     )
     .fetch_one(&state.pool)
     .await

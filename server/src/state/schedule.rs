@@ -365,7 +365,7 @@ impl AppState {
             };
             insert_player_log(
                 &mut *tx,
-                PlayerLogInput::new(season_id, 0, "システム", 0, "system", &format!("{}フェーズへ移行した", phase_label)),
+                PlayerLogInput::new(season_id, 0, "システム", 0, "system", &format!("フェーズ移行 → {}", phase_label)),
             )
             .await
             .map_err(|e| format!("準備フェーズ自動開幕ログ記録失敗: {}", e))?;
@@ -800,7 +800,7 @@ impl AppState {
             .map_err(|e| format!("last_tick_hour / last_tick_minute リセット失敗: {}", e))?;
 
         let log_detail = format!(
-            "マップを再生成した（サイズ {}×{} / シード {}）",
+            "マップ再生成（{}×{} / seed:{}）",
             params.width, params.height, params.seed
         );
         insert_player_log(&mut *tx, PlayerLogInput::new(season_id, 0, "管理者", 0, "system", &log_detail))

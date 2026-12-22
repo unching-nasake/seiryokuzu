@@ -378,7 +378,7 @@ async fn kick_and_leader_transfer_and_permissions_notify_targets() {
     assert_eq!(ev_bcast["type"], "public_log_updated");
     assert!(bcast_rx.try_recv().is_err(), "余分な全体ブロードキャストがないべきです");
     let log_vis: i64 = sqlx::query_scalar(
-        "SELECT visibility FROM player_logs WHERE faction_id = ? AND category = 'faction' AND summary LIKE '% を副主に任命した' ORDER BY id DESC LIMIT 1",
+        "SELECT visibility FROM player_logs WHERE faction_id = ? AND category = 'faction' AND summary LIKE '% 副主任命' ORDER BY id DESC LIMIT 1",
     )
     .bind(fid)
     .fetch_one(&state.pool)
@@ -751,8 +751,8 @@ async fn scope_mine_includes_actor_for_accept_and_kick_and_search_validates_max_
         .await,
     )
     .await;
-    assert!(lead_mine.iter().any(|s| s.contains("に参加した（承認: mine_lead）")));
-    assert!(lead_mine.iter().any(|s| s.contains("から追放された（実行: mine_lead）")));
+    assert!(lead_mine.iter().any(|s| s.contains("参加（承認:mine_lead）")));
+    assert!(lead_mine.iter().any(|s| s.contains("追放（実行:mine_lead）")));
 
     // 対象者 (mine_app) の scope=mine にも両ログが含まれること
     let app_mine = parse_summaries(
@@ -774,8 +774,8 @@ async fn scope_mine_includes_actor_for_accept_and_kick_and_search_validates_max_
         .await,
     )
     .await;
-    assert!(app_mine.iter().any(|s| s.contains("に参加した（承認: mine_lead）")));
-    assert!(app_mine.iter().any(|s| s.contains("から追放された（実行: mine_lead）")));
+    assert!(app_mine.iter().any(|s| s.contains("参加（承認:mine_lead）")));
+    assert!(app_mine.iter().any(|s| s.contains("追放（実行:mine_lead）")));
 
     // 検索文字列 64 文字は 200 OK、65 文字は 400 Bad Request
     state.cache_admin_session(

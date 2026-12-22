@@ -523,23 +523,23 @@ async fn painter_chunks_persist_sparse_delete_and_startup_reconcile() {
 fn format_faction_extinction_summary_includes_attacker_when_known() {
     assert_eq!(
         format_faction_extinction_summary("滅亡国", Some("侵攻国"), "no_core"),
-        "勢力「滅亡国」が勢力「侵攻国」によって中核マスを全て失い滅亡した"
+        "「滅亡国」滅亡（中核喪失・原因:「侵攻国」）"
     );
     assert_eq!(
         format_faction_extinction_summary("滅亡国", Some("侵攻国"), "no_territory"),
-        "勢力「滅亡国」が勢力「侵攻国」によって全領土を失い滅亡した"
+        "「滅亡国」滅亡（全領土喪失・原因:「侵攻国」）"
     );
     assert_eq!(
         format_faction_extinction_summary("滅亡国", None, "no_core"),
-        "勢力「滅亡国」が中核マスを全て失い滅亡した"
+        "「滅亡国」滅亡（中核喪失）"
     );
     assert_eq!(
         format_faction_extinction_summary("滅亡国", None, "no_territory"),
-        "勢力「滅亡国」が全領土を失い滅亡した"
+        "「滅亡国」滅亡（全領土喪失）"
     );
     assert_eq!(
         format_faction_extinction_summary("空勢力", None, "empty_faction"),
-        "無人・無領土のため勢力「空勢力」を解散した"
+        "「空勢力」解散（無人・無領土）"
     );
 }
 

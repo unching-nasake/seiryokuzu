@@ -921,7 +921,7 @@ async fn fresh_boot_before_end_boundary_runs_end_tick_once_continuously_and_afte
             .await
             .unwrap();
         let freeze_logs: Vec<String> = sqlx::query_scalar(
-            "SELECT summary FROM player_logs WHERE season_id = ? AND category = 'system' AND summary LIKE '%凍結（結果発表）%' ORDER BY id ASC",
+            "SELECT summary FROM player_logs WHERE season_id = ? AND category = 'system' AND summary LIKE '%凍結フェーズへ移行%' ORDER BY id ASC",
         )
         .bind(sid)
         .fetch_all(&ctx_watch.state.pool)
@@ -1038,7 +1038,7 @@ async fn crossing_natural_end_after_candidate_selection_still_runs_end_tick_once
         };
         let freeze_log_count = || async {
             sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM player_logs WHERE season_id = ? AND category = 'system' AND summary LIKE '%凍結（結果発表）%'",
+                "SELECT COUNT(*) FROM player_logs WHERE season_id = ? AND category = 'system' AND summary LIKE '%凍結フェーズへ移行%'",
             )
             .bind(season_id)
             .fetch_one(&ctx.state.pool)

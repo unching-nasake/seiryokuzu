@@ -927,8 +927,8 @@ async fn join_request_and_reject_logs_visible_to_applicant_and_managers_only() {
         .iter()
         .map(|v| v["summary"].as_str().unwrap().to_string())
         .collect();
-    assert!(app_summaries.iter().any(|s| s.contains("参加申請を送信した")));
-    assert!(!app_summaries.iter().any(|s| s.contains("参加申請を拒否した")));
+    assert!(app_summaries.iter().any(|s| s.contains("参加申請")));
+    assert!(!app_summaries.iter().any(|s| s.contains("参加申請を却下")));
 
     // リーダー（管理権限あり）は申請・拒否ログの両方を閲覧できる
     let leader_fac = parse(
@@ -956,8 +956,8 @@ async fn join_request_and_reject_logs_visible_to_applicant_and_managers_only() {
         .iter()
         .map(|v| v["summary"].as_str().unwrap().to_string())
         .collect();
-    assert!(leader_summaries.iter().any(|s| s.contains("参加申請を送信した")));
-    assert!(leader_summaries.iter().any(|s| s.contains("参加申請を拒否した")));
+    assert!(leader_summaries.iter().any(|s| s.contains("参加申請")));
+    assert!(leader_summaries.iter().any(|s| s.contains("参加申請を却下")));
 
     // 自勢力の管理権限なし一般メンバーには申請・拒否ログは見えない
     let member_fac = parse(
@@ -1043,6 +1043,6 @@ async fn join_request_and_reject_logs_visible_to_applicant_and_managers_only() {
         .iter()
         .map(|v| v["summary"].as_str().unwrap().to_string())
         .collect();
-    assert!(adm_summaries.iter().any(|s| s.contains("参加申請を送信した")));
-    assert!(adm_summaries.iter().any(|s| s.contains("参加申請を拒否した")));
+    assert!(adm_summaries.iter().any(|s| s.contains("参加申請")));
+    assert!(adm_summaries.iter().any(|s| s.contains("参加申請を却下")));
 }

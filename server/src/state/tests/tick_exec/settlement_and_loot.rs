@@ -1077,7 +1077,7 @@ async fn protectorate_settlement_transfers_50pct_positive_net_profit_only_and_lo
     assert_eq!(aps, vec![(1, 20), (2, 20), (3, 10)], "AP上納なし・赤字保護国3のみ半減");
 
     let transfer_logs: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary LIKE '%純利益 50 ポイントが移転された%'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary LIKE '%保護国決算：%50%'",
     )
     .fetch_one(&state.pool)
     .await
@@ -1274,7 +1274,7 @@ async fn extinction_loot_awards_half_positive_and_zero_for_non_positive_across_e
         .unwrap();
     assert_eq!(att_pts, 50, "包囲滅亡101->+50、自動塗り滅亡-100->0、0->0 となり合計+50になるべき");
     let loot_logs: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary LIKE '%滅ぼした報酬として%'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary LIKE '%滅亡報酬：%'",
     )
     .fetch_one(&state.pool)
     .await

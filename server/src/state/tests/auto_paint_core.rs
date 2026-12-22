@@ -693,14 +693,14 @@ async fn execute_tick_preserves_auto_paint_old_core_ttl_and_does_not_immediately
     assert_eq!(s2.promoted_cores, 2);
     assert_eq!(s2.expired_old_cores, 1);
     let s2_tick_log: String = sqlx::query_scalar(
-        "SELECT summary FROM player_logs WHERE category = 'system' AND summary LIKE 'Tick #2 %'",
+        "SELECT summary FROM player_logs WHERE category = 'system' AND summary LIKE 'T#2 %'",
     )
     .fetch_one(&state.pool)
     .await
     .unwrap();
     assert_eq!(
         s2_tick_log,
-        "Tick #2 が完了した（自然中核化 2 マス / 旧中核消滅 1 マス）"
+        "T#2 完了（自然中核化2マス / 旧中核消滅1マス）"
     );
     {
         let b = state.board.read();
@@ -724,12 +724,12 @@ async fn execute_tick_preserves_auto_paint_old_core_ttl_and_does_not_immediately
     assert_eq!(s3.expired_old_cores, 0);
     assert!(state.board.read().cells[idx_f2_target].is_core());
     let s3_tick_log: String = sqlx::query_scalar(
-        "SELECT summary FROM player_logs WHERE category = 'system' AND summary LIKE 'Tick #3 %'",
+        "SELECT summary FROM player_logs WHERE category = 'system' AND summary LIKE 'T#3 %'",
     )
     .fetch_one(&state.pool)
     .await
     .unwrap();
-    assert_eq!(s3_tick_log, "Tick #3 が完了した（自然中核化 1 マス）");
+    assert_eq!(s3_tick_log, "T#3 完了（自然中核化1マス）");
 }
 
 #[tokio::test]
@@ -1007,7 +1007,7 @@ async fn auto_paint_log_uses_nuttamasu_wording_instead_of_tomatsu() {
     .await
     .unwrap();
     assert!(
-        summary.contains("マス塗った"),
+        summary.contains("マス塗り"),
         "自動塗りログは「塗った」表現であるべきです: {}",
         summary
     );

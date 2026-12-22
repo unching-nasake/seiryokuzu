@@ -83,7 +83,7 @@ async fn admin_grant_ap_clamps_delta_and_ap_config_emits_event_and_delete_orders
     assert_eq!(ev_cfg["ap_config"]["max_ap"], 120);
     assert_eq!(
         ev_cfg["summary"],
-        format!("AP 設定を変更した（上限 {} AP → 120 AP）", prev_max_ap)
+        format!("AP設定変更（上限 {} AP → 120 AP）", prev_max_ap)
     );
 
     // 3) 勢力削除で faction_deleted が重要イベントチャネル、セル差分が差分チャネルへブロードキャストされる
@@ -256,9 +256,9 @@ async fn admin_delete_user_and_rules_auto_freeze_and_negative_season_logs_work()
         .fetch_all(&state.pool)
         .await
         .unwrap();
-    assert!(summaries.iter().any(|s| s == "ユーザー「du_m」（勢力「監査国」）を削除した"));
-    assert!(summaries.iter().any(|s| s == "ユーザー「du_s」を削除した"));
-    assert!(summaries.iter().any(|s| s == "最大 Tick に到達し、凍結（結果発表）フェーズへ移行した"));
+    assert!(summaries.iter().any(|s| s == "ユーザー「du_m」削除（所属:「監査国」）"));
+    assert!(summaries.iter().any(|s| s == "ユーザー「du_s」削除"));
+    assert!(summaries.iter().any(|s| s == "最大T到達により凍結フェーズへ移行"));
 
     // 別シーズン(season_id=2)ログがある状態で season_id=-5 を指定しても 0 正規化＆降順になることを検証
     crate::db::insert_player_log_logged(

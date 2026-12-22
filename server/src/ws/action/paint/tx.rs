@@ -286,7 +286,7 @@ pub(super) async fn apply_paint_in_tx<'a>(
                     actor.my_faction_i64,
                     "faction",
                     &format!(
-                        "他勢力への開戦により勢力「{}」の保護期間が解除された",
+                        "「{}」保護解除（開戦）",
                         actor.faction_name
                     ),
                 ),
@@ -359,6 +359,7 @@ pub(super) async fn apply_paint_in_tx<'a>(
         )
         .await;
 
+    let point_unit = state.current_point_unit();
     let extinction_loot = if prev_cell.faction_id != 0 && prev_cell.faction_id != actor.my_faction_id {
         apply_defender_outcome_in_tx(
             &mut tx,
@@ -369,6 +370,7 @@ pub(super) async fn apply_paint_in_tx<'a>(
             prev_faction_name.as_deref(),
             defender_extinct_reason,
             i64::from(state.current_tick_number()),
+            &point_unit,
         )
         .await?
     } else {
@@ -539,8 +541,8 @@ async fn record_war_declaration_in_tx(
         internal_error(actor.current_ap_wire)
     })?;
     let log_summary = match suzerain_name {
-        Some(ref suz) => format!("保護国「{}」（宗主国:「{}」）へ宣戦布告した", defender_name, suz),
-        None => format!("勢力「{}」へ宣戦布告した", defender_name),
+        Some(ref suz) => format!("保護国「{}」（宗主:「{}」）へ宣戦布告", defender_name, suz),
+        None => format!("「{}」へ宣戦布告", defender_name),
     };
 
     insert_player_log(
@@ -585,25 +587,25 @@ async fn record_action_log_or_build_deferred(
     // Recolor はコスト0のため DB 肥大化とログフラッディング防止のため行動ログ記録を省略する
     let action_desc_opt = match eval.kind {
         ActionKind::ClaimNeutral => Some(format!(
-            "({}, {}) の空き地を塗った (-{} AP)",
+            "({},{}) 空き地 (-{} AP)",
             msg.x, msg.y, eval.cost
         )),
         ActionKind::Reinforce => Some(format!(
-            "({}, {}) を重ね塗りした ({}層 / -{} AP)",
+            "({},{}) 重ね塗り {}層 (-{} AP)",
             msg.x, msg.y, next_layers_preview, eval.cost
         )),
         ActionKind::Recolor | ActionKind::Develop => None,
         ActionKind::CaptureEnemyNormal => {
             let target_name = prev_faction_name.unwrap_or("相手");
             Some(format!(
-                "({}, {}) の「{}」領土を奪った (-{} AP)",
+                "({},{}) 「{}」領土奪取 (-{} AP)",
                 msg.x, msg.y, target_name, eval.cost
             ))
         }
         ActionKind::CaptureEnemyCore => {
             let target_name = prev_faction_name.unwrap_or("相手");
             Some(format!(
-                "({}, {}) の「{}」中核を奪った (-{} AP)",
+                "({},{}) 「{}」中核奪取 (-{} AP)",
                 msg.x, msg.y, target_name, eval.cost
             ))
         }
@@ -722,6 +724,7 @@ async fn apply_defender_outcome_in_tx(
     prev_faction_name: Option<&str>,
     defender_extinct_reason: Option<&'static str>,
     tick_number: i64,
+    point_unit: &str,
 ) -> Result<i64, Vec<u8>> {
     if let Some(reason) = defender_extinct_reason {
         let victim_points: i64 = sqlx::query_scalar(
@@ -782,8 +785,8 @@ async fn apply_defender_outcome_in_tx(
                 internal_error(actor.current_ap_wire)
             })?;
             let loot_summary = format!(
-                "勢力「{}」を滅ぼした報酬として、勢力「{}」が {} ポイントを獲得した",
-                defender_name, actor.faction_name, loot
+                "滅亡報酬：「{}」が「{}」から {}{} 獲得",
+                actor.faction_name, defender_name, loot, point_unit
             );
             insert_player_log(
                 &mut **tx,

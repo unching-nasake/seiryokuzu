@@ -268,7 +268,7 @@ impl AppState {
                         "システム",
                         0,
                         "system",
-                        &format!("{}フェーズへ移行した", phase_label),
+                        &format!("フェーズ移行 → {}", phase_label),
                     ),
                 )
                 .await

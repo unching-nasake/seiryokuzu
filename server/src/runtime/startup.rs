@@ -417,7 +417,7 @@ pub(super) async fn bootstrap_server_with_clock(
             };
             if let Err(e) = db::insert_player_log(
                 &mut *tx,
-                db::PlayerLogInput::new(season_id, 0, "システム", 0, "system", &format!("シーズン #{} が開始された（{}フェーズ）", season_cycle_id, start_phase_label)),
+                db::PlayerLogInput::new(season_id, 0, "システム", 0, "system", &format!("シーズン#{} 開始（{}）", season_cycle_id, start_phase_label)),
             )
             .await
             {
@@ -954,7 +954,7 @@ pub(super) async fn reconcile_startup_phase_transition(
                 .map_err(|e| format!("起動時フェーズ移行ログ補完TX開始エラー: {}", e))?;
             db::insert_player_log(
                 &mut *tx,
-                db::PlayerLogInput::new(season_id, 0, "システム", 0, "system", &format!("{}フェーズへ移行した", phase_label)),
+                db::PlayerLogInput::new(season_id, 0, "システム", 0, "system", &format!("フェーズ移行 → {}", phase_label)),
             )
             .await
             .map_err(|e| format!("起動時フェーズ移行ログ記録エラー: {}", e))?;

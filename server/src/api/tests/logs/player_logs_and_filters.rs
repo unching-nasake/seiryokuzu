@@ -104,11 +104,11 @@ async fn join_leave_and_kick_record_faction_player_logs() {
     assert_eq!(
         summaries,
         vec![
-            (1, "leader1".into(), "faction".into(), "(99, 1) に勢力「木漏れ日藩」を設立した（-1 AP / 保護期間 20 Tick）".into()),
-            (2, "member2".into(), "faction".into(), "勢力「木漏れ日藩」に参加した".into()),
-            (2, "member2".into(), "faction".into(), "勢力「木漏れ日藩」から脱退した".into()),
-            (3, "member3".into(), "faction".into(), "勢力「木漏れ日藩」に参加した".into()),
-            (3, "member3".into(), "faction".into(), "勢力「木漏れ日藩」から追放された（実行: leader1）".into()),
+            (1, "leader1".into(), "faction".into(), "(99,1) 「木漏れ日藩」設立 (-1 AP / 保護20T)".into()),
+            (2, "member2".into(), "faction".into(), "「木漏れ日藩」参加".into()),
+            (2, "member2".into(), "faction".into(), "「木漏れ日藩」脱退".into()),
+            (3, "member3".into(), "faction".into(), "「木漏れ日藩」参加".into()),
+            (3, "member3".into(), "faction".into(), "「木漏れ日藩」追放（実行:leader1）".into()),
         ]
     );
 }
@@ -378,7 +378,7 @@ async fn leader_transfer_records_named_log() {
         .fetch_all(&state.pool)
         .await
         .unwrap();
-    assert!(summaries.iter().any(|s| s == "勢力「東雲藩」の新リーダーに就任した"));
+    assert!(summaries.iter().any(|s| s == "「東雲藩」新リーダー就任"));
 }
 
 #[tokio::test]
@@ -573,34 +573,34 @@ async fn get_player_logs_matches_target_faction_id_and_after_id_and_admin_config
     assert_eq!(diff_summaries.len(), 3);
     let ap_log = diff_summaries
         .iter()
-        .find(|s| s.starts_with("AP 設定を変更した"))
+        .find(|s| s.starts_with("AP設定変更"))
         .expect("AP設定変更ログが存在すること");
     assert_eq!(
         ap_log,
         &format!(
-            "AP 設定を変更した（上限 {} AP → 120 AP）",
+            "AP設定変更（上限 {} AP → 120 AP）",
             crate::state::ApConfig::default().max_ap
         )
     );
     let cost_log = diff_summaries
         .iter()
-        .find(|s| s.starts_with("コスト設定を変更した"))
+        .find(|s| s.starts_with("コスト設定変更"))
         .expect("コスト設定変更ログが存在すること");
     assert_eq!(
         cost_log,
         &format!(
-            "コスト設定を変更した（空き地 {} AP → 2 AP）",
+            "コスト設定変更（空き地 {} AP → 2 AP）",
             crate::board::CostConfig::default().claim_cost
         )
     );
     let rules_log = diff_summaries
         .iter()
-        .find(|s| s.starts_with("ゲームルールを変更した"))
-        .expect("ゲームルール変更ログが存在すること");
+        .find(|s| s.starts_with("ルール変更"))
+        .expect("ルール変更ログが存在すること");
     assert_eq!(
         rules_log,
         &format!(
-            "ゲームルールを変更した（最大層数 {} 層 → 6 層）",
+            "ルール変更（最大層数 {} 層 → 6 層）",
             crate::board::GameRulesConfig::default().max_layers
         )
     );
@@ -724,7 +724,7 @@ async fn reject_log_hidden_after_manager_demotion_and_leave() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|v| v["summary"].as_str().unwrap().contains("参加申請を拒否した"))
+            .any(|v| v["summary"].as_str().unwrap().contains("参加申請を却下"))
     };
 
     // 権限保持中は操作者本人（副主）にも拒否ログが見える
@@ -869,7 +869,7 @@ async fn reject_log_hidden_after_manager_demotion_and_leave() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|v| v["summary"].as_str().unwrap().contains("参加申請を送信した")));
+        .any(|v| v["summary"].as_str().unwrap().contains("参加申請")));
     assert!(!has_reject_log(&app_json));
 }
 
@@ -927,7 +927,7 @@ async fn player_and_admin_logs_support_visibility_order_asc_union_validation_and
     .await;
     assert_eq!(seed_resp.status(), StatusCode::OK);
     let seed_logs: Vec<String> = sqlx::query_scalar(
-        "SELECT summary FROM player_logs WHERE category = 'system' AND summary LIKE '%デバッグ勢力を%'",
+        "SELECT summary FROM player_logs WHERE category = 'system' AND summary LIKE '%デバッグ勢力生成%'",
     )
     .fetch_all(&state.pool)
     .await

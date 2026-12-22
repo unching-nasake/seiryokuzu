@@ -607,7 +607,7 @@ async fn change(
                     format!(
                         "「{my_name}」から保護国化の提案が届きました。勢力の「保護国」タブで確認できます。"
                     ),
-                    format!("「{target_name}」へ保護国化を提案した"),
+                    format!("「{target_name}」へ保護国化提案"),
                 )
             } else {
                 (
@@ -615,7 +615,7 @@ async fn change(
                     format!(
                         "「{my_name}」から保護国としての保護要請が届きました。勢力の「保護国」タブで確認できます。"
                     ),
-                    format!("「{target_name}」へ保護を要請した"),
+                    format!("「{target_name}」へ保護要請"),
                 )
             };
             notify_all(
@@ -682,7 +682,7 @@ async fn change(
                     "保護国提案の却下",
                     format!("「{my_name}」が保護国の提案・要請を却下しました。"),
                 );
-                format!("「{sender_name}」からの保護国提案を却下した")
+                format!("「{sender_name}」の保護国提案を却下")
             } else {
                 check_protectorate_eligibility(
                     state,
@@ -761,7 +761,7 @@ async fn change(
                     "保護国関係の成立",
                     format!("「{prot_name}」が宗主国「{suz_name}」の保護国となりました。"),
                 );
-                format!("「{prot_name}」が宗主国「{suz_name}」の保護国となった")
+                format!("「{prot_name}」が宗主「{suz_name}」の保護国に")
             }
         }
         ProtectorateAction::Cancel { proposal_id } => {
@@ -807,7 +807,7 @@ async fn change(
                 "保護国提案の取り下げ",
                 format!("「{my_name}」が保護国の提案・要請を取り下げました。"),
             );
-            "保護国の提案・要請を取り下げた".into()
+            "保護国提案を取下".into()
         }
         ProtectorateAction::Release {
             target_faction_id,
@@ -925,7 +925,7 @@ async fn change(
                     "保護国関係の解除",
                     format!("宗主国「{my_name}」が保護国関係を解除しました。"),
                 );
-                format!("保護国「{target_name}」の保護を解除した")
+                format!("「{target_name}」の保護解除")
             } else {
                 // 保護国側からの解除 → 宗主国への自動開戦（独立戦争）
                 if rules.protectorate_rejoin_cooldown_ticks > 0 {
@@ -1098,7 +1098,7 @@ async fn change(
                     broken_prot_fids,
                 ));
                 format!(
-                    "保護国「{my_name}」が宗主国「{target_name}」からの保護を解除し、独立戦争を宣言した"
+                    "「{my_name}」が「{target_name}」から独立・開戦"
                 )
             }
         }

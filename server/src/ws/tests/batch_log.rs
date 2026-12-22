@@ -112,9 +112,9 @@ async fn batch_paint_aggregates_multiple_cells_into_single_log_with_highlight_ce
     let target_fid: i64 = rows[0].get("target_faction_id");
     let hl_raw: Option<String> = rows[0].get("highlight_cells");
     assert_eq!(target_fid, 2);
-    assert!(summary.contains("3 マス塗った") && !summary.contains("複数選択で"), "summary={}", summary);
+    assert!(summary.contains("3マス塗り") && !summary.contains("複数選択で"), "summary={}", summary);
     assert!(summary.contains("対象国"), "summary={}", summary);
-    assert!(summary.contains("重ね塗り 1 回"), "summary={}", summary);
+    assert!(summary.contains("重ね塗り1回"), "summary={}", summary);
     assert!(!summary.contains("(11, 10)"), "集約ログに個別座標を含めないこと: {}", summary);
 
     let hl_cells: Vec<[u16; 2]> =
@@ -190,7 +190,7 @@ async fn batch_paint_single_success_falls_back_to_single_coord_log() {
     .unwrap();
     let summary: String = row.get("summary");
     let hl: Option<String> = row.get("highlight_cells");
-    assert_eq!(summary, "(11, 10) の空き地を塗った (-1 AP)");
+    assert_eq!(summary, "(11,10) 空き地 (-1 AP)");
     assert!(hl.is_none(), "1マスのみの場合は単セル形式（highlight_cells=NULL）になるべきです");
 }
 
@@ -745,14 +745,14 @@ async fn ws_batch_paint_log_formats_multi_layer_reinforce_counts() {
     .await
     .unwrap();
     assert!(
-        summary_1.contains("2 マスを合計 5 回重ね塗りした") && !summary_1.contains("複数選択で"),
+        summary_1.contains("2マス重ね塗り 計5回") && !summary_1.contains("複数選択で"),
         "summary_1={}",
         summary_1
     );
     assert!(
-        summary_2.contains("2 マス塗った")
+        summary_2.contains("2マス塗り")
             && !summary_2.contains("複数選択で")
-            && summary_2.contains("重ね塗り 4 回"),
+            && summary_2.contains("重ね塗り4回"),
         "summary_2={}",
         summary_2
     );
@@ -1044,8 +1044,8 @@ async fn batch_paint_persists_pre_aggregation_logs_and_recovers_without_duplicat
     assert_eq!(
         summaries,
         vec![
-            "2 マス塗った (-2 AP)".to_string(),
-            "2 マス塗った (-2 AP)".to_string(),
+            "2マス塗り (-2 AP)".to_string(),
+            "2マス塗り (-2 AP)".to_string(),
         ]
     );
 

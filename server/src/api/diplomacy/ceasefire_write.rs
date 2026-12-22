@@ -534,14 +534,14 @@ pub async fn propose_ceasefire(
     // 公開ログには交渉条件の詳細や座標を漏らさず種別のみ記録する
     let public_log_text = if is_counter {
         if has_terms {
-            format!("勢力「{}」へ条件を変更して停戦を逆提案した", to_faction_name)
+            format!("「{}」へ停戦逆提案（条件変更）", to_faction_name)
         } else {
-            format!("勢力「{}」へ無条件停戦を逆提案した", to_faction_name)
+            format!("「{}」へ停戦逆提案（無条件）", to_faction_name)
         }
     } else if has_terms {
-        format!("勢力「{}」へ条件付き停戦を提案した", to_faction_name)
+        format!("「{}」へ条件付き停戦提案", to_faction_name)
     } else {
-        format!("勢力「{}」へ停戦を提案した", to_faction_name)
+        format!("「{}」へ停戦提案", to_faction_name)
     };
     if let Err(e) = insert_player_log(
         &mut *tx,
@@ -1017,9 +1017,9 @@ pub async fn respond_ceasefire(
     };
 
     let cf_log_summary = if let Some((_, _, remaining, _)) = accepted_pair {
-        format!("勢力「{from_faction_name}」との停戦を承認した（発効まであと {remaining} Tick）")
+        format!("「{from_faction_name}」との停戦承認（発効まで{remaining}T）")
     } else {
-        format!("勢力「{}」からの停戦提案を却下した", from_faction_name)
+        format!("「{}」の停戦提案を却下", from_faction_name)
     };
     if let Err(e) = insert_player_log(
         &mut *tx,
@@ -1250,7 +1250,7 @@ pub async fn cancel_ceasefire(
             &username,
             op_fid,
             "diplomacy",
-            &format!("勢力「{}」への停戦提案を取り下げた", to_faction_name),
+            &format!("「{}」への停戦提案を取下", to_faction_name),
         )
         .with_target(to_fid),
     )

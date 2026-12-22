@@ -540,8 +540,8 @@ async fn admin_delete_user_leader_transfers_to_vice_leader_first() {
         .fetch_all(&state.pool)
         .await
         .unwrap();
-    assert!(summaries.iter().any(|s| s == "ユーザー「del_v_leader」（勢力「副主継承国」）を削除した"));
-    assert!(summaries.iter().any(|s| s == "勢力「副主継承国」の新リーダーに就任した"));
+    assert!(summaries.iter().any(|s| s == "ユーザー「del_v_leader」削除（所属:「副主継承国」）"));
+    assert!(summaries.iter().any(|s| s == "「副主継承国」新リーダー就任"));
 }
 
 #[tokio::test]
@@ -1090,7 +1090,7 @@ async fn admin_merge_user_transfers_password_preserves_target_state_and_revokes_
             faction_id: None,
             visibility: Some("all".into()),
             season_id: None,
-            q: Some("引き継ぎ統合".into()),
+            q: Some("アカウント統合".into()),
             order: None,
         }),
     )
@@ -1123,7 +1123,7 @@ async fn admin_merge_user_transfers_password_preserves_target_state_and_revokes_
             faction_id: None,
             visibility: Some("faction".into()),
             season_id: None,
-            q: Some("引き継ぎ統合".into()),
+            q: Some("アカウント統合".into()),
             order: None,
         }),
     )

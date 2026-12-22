@@ -760,7 +760,7 @@ async fn join_policy_closed_blocks_join_and_requests_and_clears_pending() {
     assert_eq!(unread_after, 1);
 
     let log_cnt: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND faction_id = ? AND summary LIKE '%参加方針を「参加禁止」に変更%'",
+        "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND faction_id = ? AND summary LIKE '%参加方針「参加禁止」%'",
     )
     .bind(fid)
     .fetch_one(&state.pool)

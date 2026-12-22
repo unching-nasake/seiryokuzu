@@ -588,13 +588,13 @@ async fn create_cession_proposal(
         };
         let log_summary = if effective_mode == "all" {
             format!(
-                "勢力「{}」へ全領土 {}の割譲（併合）を{}した",
-                other_faction_name, count_desc, action_verb
+                "「{}」へ併合{}（{}）",
+                other_faction_name, action_verb, count_desc.trim()
             )
         } else {
             format!(
-                "勢力「{}」へ領土 {}の割譲を{}した",
-                other_faction_name, count_desc, action_verb
+                "「{}」へ割譲{}（{}）",
+                other_faction_name, action_verb, count_desc.trim()
             )
         };
         let hl_json = serialize_highlight_spans(&eval.active_spans);

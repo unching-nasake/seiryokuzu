@@ -273,25 +273,25 @@ impl ActivePaintBatch {
         let capture_total = self.capture_normal_count + self.capture_core_count;
         let mut notes: Vec<String> = Vec::new();
         let base = if self.claim_count == self.total_actions {
-            format!("{} マス塗った", unique_cells)
+            format!("{}マス塗り", unique_cells)
         } else if self.reinforce_count == self.total_actions {
             if unique_cells as u32 == self.total_actions {
-                format!("{} マス重ね塗りした", unique_cells)
+                format!("{}マス重ね塗り", unique_cells)
             } else {
                 format!(
-                    "{} マスを合計 {} 回重ね塗りした",
+                    "{}マス重ね塗り 計{}回",
                     unique_cells, self.total_actions
                 )
             }
         } else if capture_total == self.total_actions && self.enemy_captures.len() == 1 {
             let stat = self.enemy_captures.values().next().unwrap();
             if stat.normal == 0 {
-                format!("「{}」中核を {} マス奪った", stat.name, stat.core)
+                format!("「{}」中核 {}マス奪取", stat.name, stat.core)
             } else if stat.core == 0 {
-                format!("「{}」領土を {} マス奪った", stat.name, stat.normal)
+                format!("「{}」領土 {}マス奪取", stat.name, stat.normal)
             } else {
-                notes.push(format!("うち中核 {} マス", stat.core));
-                format!("「{}」領土を {} マス奪った", stat.name, capture_total)
+                notes.push(format!("中核{}", stat.core));
+                format!("「{}」{}マス奪取", stat.name, capture_total)
             }
         } else if capture_total == self.total_actions && self.enemy_captures.len() > 1 {
             let parts: Vec<String> = self
@@ -308,21 +308,21 @@ impl ActivePaintBatch {
                     }
                 })
                 .collect();
-            notes.push(format!("うち{}", parts.join("・")));
-            format!("他勢力領土を {} マス奪った", capture_total)
+            notes.push(parts.join("・"));
+            format!("計{}マス奪取", capture_total)
         } else {
             if self.enemy_captures.len() == 1 {
                 let stat = self.enemy_captures.values().next().unwrap();
                 let total = stat.normal + stat.core;
                 if stat.normal == 0 {
-                    notes.push(format!("うち「{}」中核 {} マス奪取", stat.name, stat.core));
+                    notes.push(format!("「{}」中核{}マス奪取", stat.name, stat.core));
                 } else if stat.core > 0 {
                     notes.push(format!(
-                        "うち「{}」領土 {} マス奪取（中核{}）",
+                        "「{}」{}マス奪取（中核{}）",
                         stat.name, total, stat.core
                     ));
                 } else {
-                    notes.push(format!("うち「{}」領土 {} マス奪取", stat.name, total));
+                    notes.push(format!("「{}」{}マス奪取", stat.name, total));
                 }
             } else if self.enemy_captures.len() > 1 {
                 let parts: Vec<String> = self
@@ -330,12 +330,12 @@ impl ActivePaintBatch {
                     .values()
                     .map(|stat| format!("「{}」{}マス奪取", stat.name, stat.normal + stat.core))
                     .collect();
-                notes.push(format!("うち{}", parts.join("・")));
+                notes.push(parts.join("・"));
             }
             if self.reinforce_count > 0 {
-                notes.push(format!("重ね塗り {} 回", self.reinforce_count));
+                notes.push(format!("重ね塗り{}回", self.reinforce_count));
             }
-            format!("{} マス塗った", unique_cells)
+            format!("{}マス塗り", unique_cells)
         };
 
         let summary = if notes.is_empty() {

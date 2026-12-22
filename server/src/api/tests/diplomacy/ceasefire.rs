@@ -832,7 +832,7 @@ async fn cancel_ceasefire_works_enforces_permissions_marks_notification_read_and
     .fetch_one(&state.pool)
     .await
     .unwrap();
-    assert!(log_summary.contains("青国") && log_summary.contains("取り下げた"));
+    assert!(log_summary.contains("青国") && log_summary.contains("取下"));
 
     // 4. 取り下げ後に相手が応答しても 404
     let r_respond = respond_ceasefire(

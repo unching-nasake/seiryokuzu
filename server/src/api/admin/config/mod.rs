@@ -532,7 +532,7 @@ async fn apply_confirmed_rules_change_with_clock_and_preserve(
         if next_phase == SeasonPhase::Frozen && new_auto_frozen_season_id == season_id {
             insert_player_log(
                 &mut *tx,
-                PlayerLogInput::new(season_id, 0, "システム", 0, "system", "最大 Tick に到達し、凍結（結果発表）フェーズへ移行した"),
+                PlayerLogInput::new(season_id, 0, "システム", 0, "system", "最大T到達により凍結フェーズへ移行"),
             )
             .await
             .map_err(|e| api_internal_err("行動ログ記録失敗", e))?;
@@ -544,7 +544,7 @@ async fn apply_confirmed_rules_change_with_clock_and_preserve(
             };
             insert_player_log(
                 &mut *tx,
-                PlayerLogInput::new(season_id, 0, "管理者", 0, "system", &format!("ルール変更により{}フェーズへ移行した", phase_label)),
+                PlayerLogInput::new(season_id, 0, "管理者", 0, "system", &format!("フェーズ移行 → {}（ルール変更）", phase_label)),
             )
             .await
             .map_err(|e| api_internal_err("行動ログ記録失敗", e))?;

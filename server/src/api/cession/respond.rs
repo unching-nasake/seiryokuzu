@@ -155,26 +155,14 @@ async fn handle_reject_cession(
 
     let rej_summary = if ctx.is_request {
         if ctx.mode == "all" {
-            format!(
-                "勢力「{}」からの全領土割譲（併合）要求を却下した",
-                ctx.to_faction_name
-            )
+            format!("「{}」の併合要求を却下", ctx.to_faction_name)
         } else {
-            format!(
-                "勢力「{}」からの領土割譲要求を却下した",
-                ctx.to_faction_name
-            )
+            format!("「{}」の割譲要求を却下", ctx.to_faction_name)
         }
     } else if ctx.mode == "all" {
-        format!(
-            "勢力「{}」からの全領土割譲（併合）提案を却下した",
-            ctx.from_faction_name
-        )
+        format!("「{}」の併合提案を却下", ctx.from_faction_name)
     } else {
-        format!(
-            "勢力「{}」からの領土割譲提案を却下した",
-            ctx.from_faction_name
-        )
+        format!("「{}」の割譲提案を却下", ctx.from_faction_name)
     };
     if let Err(e) = insert_player_log(
         &mut *tx,
@@ -792,28 +780,30 @@ async fn handle_accept_cession(
     let acc_summary = if ctx.is_request {
         if is_annexation {
             format!(
-                "勢力「{}」からの併合要求を承認し全領土 {}を割譲した（メンバー {} 人が移籍{debt_note}）",
+                "「{}」の併合要求を承認（{} / 移籍{}人{debt_note}）",
                 ctx.to_faction_name,
-                count_desc,
+                count_desc.trim(),
                 transferred_member_uids.len()
             )
         } else {
             format!(
-                "勢力「{}」からの要求に応じ領土 {}を割譲した",
-                ctx.to_faction_name, count_desc
+                "「{}」の割譲要求を承認（{}）",
+                ctx.to_faction_name,
+                count_desc.trim()
             )
         }
     } else if is_annexation {
         format!(
-            "勢力「{}」から全領土 {}の割譲を承認し併合した（メンバー {} 人が移籍{debt_note}）",
+            "「{}」を併合承認（{} / 移籍{}人{debt_note}）",
             ctx.from_faction_name,
-            count_desc,
+            count_desc.trim(),
             transferred_member_uids.len()
         )
     } else {
         format!(
-            "勢力「{}」から領土 {}の割譲を承認した",
-            ctx.from_faction_name, count_desc
+            "「{}」からの割譲承認（{}）",
+            ctx.from_faction_name,
+            count_desc.trim()
         )
     };
     let hl_json = serialize_highlight_spans(&diff_res.ceded_spans);

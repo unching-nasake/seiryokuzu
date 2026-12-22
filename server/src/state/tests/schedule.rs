@@ -905,7 +905,7 @@ async fn standard_auto_schedule_records_endgame_boost_log_once() {
         .expect("Tick 40 が実行されるべきです");
 
     let boost_log_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤 AP ブーストが発動した%'",
+        "SELECT COUNT(*) FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤APブースト発動%'",
     )
     .fetch_one(&state.pool)
     .await
@@ -927,13 +927,13 @@ async fn standard_auto_schedule_records_endgame_boost_log_once() {
     );
 
     let boost_log_id: i64 = sqlx::query_scalar(
-        "SELECT id FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤 AP ブーストが発動した%'",
+        "SELECT id FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤APブースト発動%'",
     )
     .fetch_one(&state.pool)
     .await
     .unwrap();
     let tick39_log_id: i64 = sqlx::query_scalar(
-        "SELECT id FROM player_logs WHERE category = 'system' AND summary LIKE '%Tick #39 が完了した%'",
+        "SELECT id FROM player_logs WHERE category = 'system' AND summary LIKE '%T#39 完了%'",
     )
     .fetch_one(&state.pool)
     .await
@@ -1003,7 +1003,7 @@ async fn scheduled_tick_ap_refill_applies_endgame_boost_immediately_at_entry_tic
     assert_eq!(ap_cap_after, 100, "終盤ブースト中でもAP上限 100 を超えないべきです");
 
     let boost_log_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤 AP ブーストが発動した%'",
+        "SELECT COUNT(*) FROM player_logs WHERE category = 'system' AND summary LIKE '%終盤APブースト発動%'",
     )
     .fetch_one(&state.pool)
     .await
@@ -1731,7 +1731,7 @@ async fn release_preparation_override_if_due_transitions_to_active_at_scheduled_
     .fetch_one(&state.pool)
     .await
     .unwrap();
-    assert_eq!(log_summary, "開催フェーズへ移行した");
+    assert_eq!(log_summary, "フェーズ移行 → 開催");
 
     let frame = bcast_rx
         .try_recv()
