@@ -779,6 +779,420 @@ def advance_ticks(
     return cur_tick
 
 
+def _has_any_live_automation(
+    *,
+    bot_enabled: bool,
+    secession_prob: float,
+    secession_interval: int,
+    ally_join_prob: float,
+    ceasefire_prob: float,
+    alliance_prob: float,
+    cession_prob: float,
+    annex_prob: float,
+    cession_request_prob: float,
+    unaffiliated_prob: float,
+    transfer_prob: float,
+    vice_leader_prob: float,
+    diplomacy_interval: int,
+) -> bool:
+    """自然進行中に定期実行する Bot / イベントが 1 つ以上有効かを返す。"""
+    if bot_enabled:
+        return True
+    if secession_prob > 0.0 and secession_interval > 0:
+        return True
+    if diplomacy_interval > 0 and any(
+        p > 0.0
+        for p in (
+            ally_join_prob,
+            ceasefire_prob,
+            alliance_prob,
+            cession_prob,
+            annex_prob,
+            cession_request_prob,
+            unaffiliated_prob,
+            transfer_prob,
+            vice_leader_prob,
+        )
+    ):
+        return True
+    return False
+
+
+def run_live_bot_loop(
+    server: ManagedServer,
+    client: HttpClient,
+    admin_cookies: dict[str, str],
+    *,
+    season_id: int,
+    entity_gen: str,
+    cur_tick: int,
+    max_ticks: int,
+    rng: random.Random | None = None,
+    secession_prob: float = 0.0,
+    secession_interval: int = 50,
+    ally_join_prob: float = 0.0,
+    ceasefire_prob: float = 0.0,
+    alliance_prob: float = 0.0,
+    cession_prob: float = 0.0,
+    annex_prob: float = 0.0,
+    cession_request_prob: float = 0.0,
+    unaffiliated_prob: float = 0.0,
+    transfer_prob: float = 0.0,
+    vice_leader_prob: float = 0.0,
+    diplomacy_interval: int = 50,
+    max_alliances: int | None = None,
+    faction_max_members: int = 0,
+    verbose: bool = False,
+    event_stats: dict[str, int] | None = None,
+    bot_enabled: bool = False,
+    bot_interval: int = 5,
+    bot_mode: str = "off",
+    poll_interval_secs: float = 0.5,
+    max_polls: int | None = None,
+    secession_fn: Callable[..., dict[str, Any] | None] | None = None,
+    ally_join_fn: Callable[..., dict[str, Any] | None] | None = None,
+    ceasefire_fn: Callable[..., dict[str, Any] | None] | None = None,
+    alliance_fn: Callable[..., dict[str, Any] | None] | None = None,
+    cession_fn: Callable[..., dict[str, Any] | None] | None = None,
+    annexation_fn: Callable[..., dict[str, Any] | None] | None = None,
+    cession_request_fn: Callable[..., dict[str, Any] | None] | None = None,
+    unaffiliated_fn: Callable[..., dict[str, Any] | None] | None = None,
+    transfer_fn: Callable[..., dict[str, Any] | None] | None = None,
+    vice_leader_fn: Callable[..., dict[str, Any] | None] | None = None,
+) -> int:
+    """
+    サーバー待受中、ゲームの自然進行（tick 増加）を監視して Bot ステップとイベントを継続実行する。
+    `max_polls` はテスト用の終了上限（通常運用では None）。
+    """
+    assert server.proc is not None
+    if not _has_any_live_automation(
+        bot_enabled=bot_enabled,
+        secession_prob=secession_prob,
+        secession_interval=secession_interval,
+        ally_join_prob=ally_join_prob,
+        ceasefire_prob=ceasefire_prob,
+        alliance_prob=alliance_prob,
+        cession_prob=cession_prob,
+        annex_prob=annex_prob,
+        cession_request_prob=cession_request_prob,
+        unaffiliated_prob=unaffiliated_prob,
+        transfer_prob=transfer_prob,
+        vice_leader_prob=vice_leader_prob,
+        diplomacy_interval=diplomacy_interval,
+    ):
+        return _wait_for_server_exit(server.proc)
+
+    run_secession = secession_fn or try_random_secession
+    run_ally_join = ally_join_fn or try_random_ally_join
+    run_ceasefire = ceasefire_fn or try_random_ceasefire
+    run_alliance = alliance_fn or try_random_alliance
+    run_cession = cession_fn or try_random_cession
+    run_annexation = annexation_fn or try_random_annexation
+    run_cession_request = cession_request_fn or try_random_cession_request
+    run_unaffiliated = unaffiliated_fn or try_random_unaffiliated_action
+    run_transfer = transfer_fn or try_random_member_transfer
+    run_vice_leader = vice_leader_fn or try_random_vice_leader_promotion
+
+    stats = event_stats if event_stats is not None else {}
+    for key in (
+        "secessions",
+        "wars_declared",
+        "ally_joins",
+        "ceasefires",
+        "ceasefires_rejected",
+        "alliances_formed",
+        "alliances_joined",
+        "alliances_left",
+        "alliances_transferred",
+        "alliances_kicked",
+        "protectorates_formed",
+        "protectorates_released",
+        "protectorate_revolts",
+        "cessions",
+        "annexations",
+        "cession_requests_accepted",
+        "cession_requests_rejected",
+        "cession_requests_expired",
+        "factions_founded",
+        "unaffiliated_joins",
+        "member_transfers",
+        "member_transfers_stranded",
+        "vice_promotions",
+        "tactical_actions",
+        "developments",
+        "ap_refills",
+    ):
+        stats.setdefault(key, 0)
+
+    latest_cession_hints: list[dict[str, Any]] = []
+    latest_adjacent_pairs: list[list[int]] = []
+    latest_unclaimed_land_hints: list[list[int]] = []
+    pending_war_grudges: list[list[int]] = []
+
+    print(
+        f"[自然進行] tick 監視ループを開始します "
+        f"(現在 tick={cur_tick}/{max_ticks}, bot={'ON' if bot_enabled else 'OFF'}, poll={poll_interval_secs:.1f}s)"
+    )
+
+    last_tick = cur_tick
+    cur_season_id = season_id
+    cur_entity_gen = entity_gen
+    cur_max_ticks = max_ticks
+    polls = 0
+
+    while True:
+        rc = server.proc.poll()
+        if rc is not None:
+            return rc
+        if max_polls is not None and polls >= max_polls:
+            return 0
+        polls += 1
+
+        try:
+            next_sid, next_gen, next_tick, next_max = fetch_admin_board_state(
+                client, admin_cookies
+            )
+        except (ApiError, RuntimeError) as e:
+            if verbose:
+                print(f"  [自然進行デバッグ] 状態取得スキップ: {e}")
+            time.sleep(poll_interval_secs)
+            continue
+
+        if next_sid != cur_season_id or next_gen != cur_entity_gen:
+            if verbose:
+                print(
+                    f"  [自然進行] 盤面/シーズン変更を検知しました "
+                    f"({cur_season_id}/{cur_entity_gen} -> {next_sid}/{next_gen})"
+                )
+            cur_season_id = next_sid
+            cur_entity_gen = next_gen
+            cur_max_ticks = next_max
+            last_tick = next_tick
+            latest_cession_hints.clear()
+            latest_adjacent_pairs.clear()
+            latest_unclaimed_land_hints.clear()
+            pending_war_grudges.clear()
+            time.sleep(poll_interval_secs)
+            continue
+
+        cur_max_ticks = next_max
+        if next_tick > last_tick:
+            crossed = range(last_tick + 1, next_tick + 1)
+            last_tick = next_tick
+            if next_tick < cur_max_ticks:
+                if bot_enabled and bot_interval > 0 and any(t % bot_interval == 0 for t in crossed):
+                    try:
+                        step_payload: dict[str, Any] = {
+                            "expected_season_id": cur_season_id,
+                            "entity_generation": cur_entity_gen,
+                            "expected_tick_number": next_tick,
+                        }
+                        if pending_war_grudges:
+                            step_payload["war_grudges"] = list(pending_war_grudges)
+                        bot_res, _ = client.request(
+                            "POST",
+                            "/api/admin/debug/bot/step",
+                            payload=step_payload,
+                            cookies=admin_cookies,
+                            retry_network_errors=False,
+                        )
+                        rep = (bot_res or {}).get("report") or {}
+                        if bool(rep.get("diplomacy_ran", False)):
+                            pending_war_grudges.clear()
+                        if "cession_hints" in rep:
+                            latest_cession_hints = list(rep.get("cession_hints") or [])
+                        latest_adjacent_pairs = list(rep.get("adjacent_pairs") or [])
+                        latest_unclaimed_land_hints = list(rep.get("unclaimed_land_hints") or [])
+                        strat = rep.get("strategy") or {}
+                        tactics = rep.get("tactics") or {}
+                        stats["tactical_actions"] += int(rep.get("tactical_actions", 0))
+                        stats["developments"] += int(tactics.get("developments", 0))
+                        stats["ap_refills"] += int(strat.get("ap_refills_triggered", 0))
+                        stats["wars_declared"] += int(strat.get("wars_declared", 0))
+                        stats["ally_joins"] += int(strat.get("ally_joins", 0))
+                        stats["ceasefires"] += int(strat.get("ceasefires_scheduled", 0)) + int(
+                            strat.get("campaign_ceasefires_scheduled", 0)
+                        )
+                        stats["ceasefires_rejected"] += int(strat.get("ceasefires_rejected", 0))
+                        stats["alliances_formed"] += int(strat.get("alliances_formed", 0))
+                        stats["alliances_joined"] += int(strat.get("alliances_joined", 0))
+                        stats["alliances_left"] += int(strat.get("alliances_left", 0))
+                        stats["alliances_transferred"] += int(strat.get("alliances_transferred", 0))
+                        stats["alliances_kicked"] += int(strat.get("alliances_kicked", 0))
+                        stats["protectorates_formed"] += int(strat.get("protectorates_formed", 0))
+                        stats["protectorates_released"] += int(
+                            strat.get("protectorates_released", 0)
+                        )
+                        stats["protectorate_revolts"] += int(strat.get("protectorate_revolts", 0))
+                    except (ApiError, RuntimeError) as e:
+                        if verbose:
+                            print(f"  [Botデバッグ] 自然進行 step スキップ: {e}")
+
+                if (
+                    rng is not None
+                    and secession_prob > 0.0
+                    and secession_interval > 0
+                    and any(t % secession_interval == 0 for t in crossed)
+                    and rng.random() < secession_prob
+                ):
+                    seceded = run_secession(client, admin_cookies, rng, verbose=verbose)
+                    if seceded is not None:
+                        stats["secessions"] += 1
+                        print(
+                            f"  [分離独立] tick={next_tick}: {seceded['username']} が "
+                            f"{seceded['old_faction_name']} から {seceded['new_faction_name']} として分離独立しました"
+                        )
+
+                if (
+                    rng is not None
+                    and diplomacy_interval > 0
+                    and any(t % diplomacy_interval == 0 for t in crossed)
+                ):
+                    if cession_prob > 0.0 and rng.random() < cession_prob:
+                        ces = run_cession(
+                            client,
+                            admin_cookies,
+                            rng,
+                            cession_hints=latest_cession_hints,
+                            verbose=verbose,
+                        )
+                        if ces is not None:
+                            stats["cessions"] += 1
+                            print(
+                                f"  [部分割譲] tick={next_tick}: {ces['from_faction_name']} が "
+                                f"{ces['to_faction_name']} へ {ces['cell_count']} マスを割譲しました"
+                            )
+                    if annex_prob > 0.0 and rng.random() < annex_prob:
+                        anx = run_annexation(
+                            client,
+                            admin_cookies,
+                            rng,
+                            cession_hints=latest_cession_hints,
+                            adjacent_pairs=latest_adjacent_pairs,
+                            faction_max_members=faction_max_members,
+                            verbose=verbose,
+                        )
+                        if anx is not None:
+                            stats["annexations"] += 1
+                            print(
+                                f"  [併合] tick={next_tick}: {anx['from_faction_name']} が "
+                                f"{anx['to_faction_name']} へ全領土割譲（併合）されました"
+                            )
+                    if cession_request_prob > 0.0 and rng.random() < cession_request_prob:
+                        creq = run_cession_request(
+                            client,
+                            admin_cookies,
+                            rng,
+                            cession_hints=latest_cession_hints,
+                            adjacent_pairs=latest_adjacent_pairs,
+                            faction_max_members=faction_max_members,
+                            verbose=verbose,
+                        )
+                        if creq is not None:
+                            mode_label = "併合" if creq["mode"] == "all" else "部分割譲"
+                            if creq.get("expired"):
+                                stats["cession_requests_expired"] += 1
+                            elif creq["accepted"]:
+                                stats["cession_requests_accepted"] += 1
+                                print(
+                                    f"  [{mode_label}要求受諾] tick={next_tick}: {creq['target_name']} が "
+                                    f"{creq['requester_name']} の要求を受諾しました ({creq['cell_count']} マス)"
+                                )
+                            else:
+                                stats["cession_requests_rejected"] += 1
+                                pair = [int(creq["requester_fid"]), int(creq["target_fid"])]
+                                if pair not in pending_war_grudges:
+                                    pending_war_grudges.append(pair)
+                                print(
+                                    f"  [{mode_label}要求却下] tick={next_tick}: {creq['target_name']} が "
+                                    f"{creq['requester_name']} の要求を却下しました"
+                                )
+                    if unaffiliated_prob > 0.0 and rng.random() < unaffiliated_prob:
+                        uact = run_unaffiliated(
+                            client,
+                            admin_cookies,
+                            rng,
+                            unclaimed_land_hints=latest_unclaimed_land_hints,
+                            faction_max_members=faction_max_members,
+                            verbose=verbose,
+                        )
+                        if uact is not None:
+                            if uact["action"] == "create":
+                                stats["factions_founded"] += 1
+                                print(
+                                    f"  [建国] tick={next_tick}: 無所属の {uact['username']} が "
+                                    f"{uact['faction_name']} を建国しました"
+                                )
+                            else:
+                                stats["unaffiliated_joins"] += 1
+                                print(
+                                    f"  [参加] tick={next_tick}: 無所属の {uact['username']} が "
+                                    f"{uact['faction_name']} に参加しました"
+                                )
+                    if transfer_prob > 0.0 and rng.random() < transfer_prob:
+                        tr = run_transfer(
+                            client,
+                            admin_cookies,
+                            rng,
+                            faction_max_members=faction_max_members,
+                            verbose=verbose,
+                        )
+                        if tr is not None:
+                            if tr.get("stranded"):
+                                stats["member_transfers_stranded"] += 1
+                            else:
+                                stats["member_transfers"] += 1
+                                print(
+                                    f"  [移籍] tick={next_tick}: {tr['username']} が "
+                                    f"{tr['old_faction_name']} から {tr['new_faction_name']} へ移籍しました"
+                                )
+                    if vice_leader_prob > 0.0 and rng.random() < vice_leader_prob:
+                        vp = run_vice_leader(
+                            client,
+                            admin_cookies,
+                            rng,
+                            verbose=verbose,
+                        )
+                        if vp is not None:
+                            stats["vice_promotions"] += 1
+                            print(
+                                f"  [副リーダー任命] tick={next_tick}: {vp['faction_name']} で "
+                                f"{vp['username']} が副リーダーに任命されました"
+                            )
+
+                    if not (bot_enabled and bot_mode == "full"):
+                        if ally_join_prob > 0.0 and rng.random() < ally_join_prob:
+                            joined = run_ally_join(client, admin_cookies, rng, verbose=verbose)
+                            if joined is not None:
+                                stats["ally_joins"] += 1
+                                print(
+                                    f"  [途中参戦] tick={next_tick}: {joined['faction_name']} が "
+                                    f"戦役#{joined['war_id']} の侵略側に参戦しました"
+                                )
+                        if ceasefire_prob > 0.0 and rng.random() < ceasefire_prob:
+                            cf = run_ceasefire(client, admin_cookies, rng, verbose=verbose)
+                            if cf is not None:
+                                stats["ceasefires"] += 1
+                                print(
+                                    f"  [停戦] tick={next_tick}: {cf['faction_a']} と {cf['faction_b']} が停戦を受諾しました"
+                                )
+                        if alliance_prob > 0.0 and rng.random() < alliance_prob:
+                            al = run_alliance(
+                                client,
+                                admin_cookies,
+                                rng,
+                                max_alliances=max_alliances,
+                                verbose=verbose,
+                            )
+                            if al is not None:
+                                stats["alliances_formed"] += 1
+                                print(
+                                    f"  [同盟結成] tick={next_tick}: {al['alliance_name']} ({', '.join(al['members'])}) が結成されました"
+                                )
+
+        time.sleep(poll_interval_secs)
+
+
 def _wait_for_server_exit(proc: Any, poll_interval_secs: float = 0.2) -> int:
     """
     Windows ではタイムアウト無しの Popen.wait() が WaitForSingleObject(INFINITE) でブロックし
@@ -972,6 +1386,7 @@ def run_simulation(
                     bot_interval=getattr(args, "bot_interval", 5),
                     bot_mode=getattr(args, "bot_mode", "off"),
                 )
+                live_faction_max_members = resume_faction_max_members
                 print("\n=== シミュレーション再開完了 ===")
                 print(f"URL:        {active_server.actual_base_url}")
                 print(f"DB:         {target_db}")
@@ -1209,6 +1624,7 @@ def run_simulation(
                     bot_mode=getattr(args, "bot_mode", "off"),
                 )
 
+                live_faction_max_members = faction_max_members
                 print("\n=== シミュレーション準備完了 ===")
                 print(f"URL:        {active_server.actual_base_url}")
                 print(f"DB:         {target_db}")
@@ -1231,7 +1647,35 @@ def run_simulation(
 
             print("サーバーを実行中です。終了するには Ctrl+C を押してください。")
             assert active_server is not None and active_server.proc is not None
-            rc = _wait_for_server_exit(active_server.proc)
+            rc = run_live_bot_loop(
+                active_server,
+                client,
+                admin_cookies,
+                season_id=season_id,
+                entity_gen=entity_gen,
+                cur_tick=cur_tick,
+                max_ticks=max_ticks,
+                rng=rng,
+                secession_prob=effective_probs["secession_prob"],
+                secession_interval=args.secession_interval,
+                ally_join_prob=effective_probs["ally_join_prob"],
+                ceasefire_prob=effective_probs["ceasefire_prob"],
+                alliance_prob=effective_probs["alliance_prob"],
+                cession_prob=effective_probs["cession_prob"],
+                annex_prob=effective_probs["annex_prob"],
+                cession_request_prob=effective_probs["cession_request_prob"],
+                unaffiliated_prob=effective_probs["unaffiliated_prob"],
+                transfer_prob=effective_probs["transfer_prob"],
+                vice_leader_prob=effective_probs["vice_leader_prob"],
+                diplomacy_interval=args.diplomacy_interval,
+                max_alliances=args.max_alliances,
+                faction_max_members=live_faction_max_members,
+                verbose=args.verbose,
+                event_stats=event_stats,
+                bot_enabled=bot_enabled,
+                bot_interval=getattr(args, "bot_interval", 5),
+                bot_mode=getattr(args, "bot_mode", "off"),
+            )
             active_server.stop_gracefully()
             active_server = None
             return rc
