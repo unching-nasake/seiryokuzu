@@ -64,8 +64,20 @@ async fn mark_dissolved_faction_notifications_read_in_tx(
         r#"
         UPDATE user_notifications
         SET is_read = 1
+        WHERE season_id = ? AND is_read = 0 AND action_kind = 'point_request' AND action_target_id = ?
+        "#,
+    )
+    .bind(season_id)
+    .bind(faction_id)
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        UPDATE user_notifications
+        SET is_read = 1
         WHERE season_id = ? AND is_read = 0
-          AND action_kind IN ('join_request', 'ceasefire_offer', 'cession_offer')
+          AND action_kind IN ('join_request', 'ceasefire_offer', 'cession_offer', 'point_request')
           AND user_id IN (SELECT user_id FROM faction_members WHERE faction_id = ?)
         "#,
     )

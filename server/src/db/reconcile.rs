@@ -513,14 +513,38 @@ async fn cleanup_orphaned_diplomacy_records(
     .await
     .map_err(|e| format!("起動時孤立割譲提案削除失敗: {}", e))?
     .rows_affected();
-    if orphan_wars > 0 || orphan_proposals > 0 || orphan_schedules > 0 || orphan_truces > 0 || orphan_cessions > 0 {
+    let orphan_point_requests = sqlx::query(
+        r#"
+        DELETE FROM point_transfer_proposals
+        WHERE season_id = ?
+          AND (
+              from_faction_id NOT IN (SELECT id FROM factions WHERE season_id = ?)
+              OR to_faction_id NOT IN (SELECT id FROM factions WHERE season_id = ?)
+          )
+        "#,
+    )
+    .bind(season_id)
+    .bind(season_id)
+    .bind(season_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| format!("起動時孤立ポイント要求削除失敗: {}", e))?
+    .rows_affected();
+    if orphan_wars > 0
+        || orphan_proposals > 0
+        || orphan_schedules > 0
+        || orphan_truces > 0
+        || orphan_cessions > 0
+        || orphan_point_requests > 0
+    {
         tracing::warn!(
-            "起動時整合性リカバリ: 孤立した外交レコードを削除しました (wars={}, proposals={}, schedules={}, truces={}, cessions={})",
+            "起動時整合性リカバリ: 孤立した外交レコードを削除しました (wars={}, proposals={}, schedules={}, truces={}, cessions={}, point_requests={})",
             orphan_wars,
             orphan_proposals,
             orphan_schedules,
             orphan_truces,
-            orphan_cessions
+            orphan_cessions,
+            orphan_point_requests
         );
     }
 
@@ -626,7 +650,7 @@ async fn cleanup_orphaned_diplomacy_records(
         SET is_read = 1
         WHERE season_id = ?
           AND is_read = 0
-          AND action_kind IN ('join_request', 'ceasefire_offer', 'cession_offer')
+          AND action_kind IN ('join_request', 'ceasefire_offer', 'cession_offer', 'point_request')
           AND NOT (
               (
                   action_kind = 'join_request'
@@ -682,6 +706,27 @@ async fn cleanup_orphaned_diplomacy_records(
                       END
                       WHERE ces.season_id = user_notifications.season_id
                         AND ces.id = user_notifications.action_target_id
+                        AND f.season_id = user_notifications.season_id
+                        AND (
+                            f.leader_user_id = user_notifications.user_id
+                            OR EXISTS (
+                                SELECT 1 FROM faction_members fm
+                                WHERE fm.faction_id = f.id
+                                  AND fm.user_id = user_notifications.user_id
+                                  AND fm.is_vice_leader = 1
+                            )
+                        )
+                  )
+              )
+              OR (
+                  action_kind = 'point_request'
+                  AND action_target_id IS NOT NULL
+                  AND EXISTS (
+                      SELECT 1
+                      FROM point_transfer_proposals ptp
+                      JOIN factions f ON f.id = ptp.from_faction_id
+                      WHERE ptp.season_id = user_notifications.season_id
+                        AND ptp.to_faction_id = user_notifications.action_target_id
                         AND f.season_id = user_notifications.season_id
                         AND (
                             f.leader_user_id = user_notifications.user_id
