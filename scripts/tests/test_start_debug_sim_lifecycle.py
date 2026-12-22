@@ -576,6 +576,114 @@ class StartDebugSimLifecycleTests(StartDebugSimTestBase):
         self.assertEqual(existing_target.read_bytes(), b"original-bytes")
         self.assertFalse(dangling_target.exists())
 
+    def test_startup_failure_cleanup_preserves_marker_until_stop_and_delete_succeed(self) -> None:
+        # 1) 疑似子が部分 DB/WAL を作成して起動失敗し、削除失敗注入中はマーカー・DB を保持する
+        target_dir = self.tmp / "delete_fail_cleanup"
+        target_db = target_dir / "debug-sim.db"
+        pre_existing_backup = target_dir / "debug-sim-backups"
+        pre_existing_backup.mkdir(parents=True, exist_ok=True)
+        args = sim.parse_args(
+            [
+                "--source-db", str(self.source_db),
+                "--db-path", str(target_db),
+                "--server-bin", str(self.fake_server),
+                "--bind", f"127.0.0.1:{free_loopback_port()}",
+                "--ticks", "1",
+                "--no-build",
+                "--no-serve",
+                "--startup-timeout", "0.5",
+                "--stop-timeout", "2.0",
+            ]
+        )
+        env = self._base_env_patch("hang_no_ready")
+        env["FAKE_WRITE_PARTIAL_DB"] = "1"
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch(
+                "debug_sim.runner.remove_db_files_safely",
+                side_effect=OSError("locked"),
+            ),
+        ):
+            with self.assertRaises(sim.SafetyError):
+                sim.run_simulation(args)
+        self.assertTrue(sim.marker_path_for(target_db).exists(), "削除失敗時は管理マーカーを保持するべき")
+        self.assertTrue(target_db.exists(), "削除失敗時は部分 DB を保持するべき")
+        self.assertTrue(Path(f"{target_db}-wal").exists(), "削除失敗時は部分 WAL を保持するべき")
+        self.assertTrue(pre_existing_backup.exists(), "既設の空バックアップディレクトリは削除しないべき")
+
+        # 2) ロック解除後は保持された管理マーカーの下で --reset 再試行が可能であること
+        retry_args = sim.parse_args(
+            [
+                "--source-db", str(self.source_db),
+                "--db-path", str(target_db),
+                "--server-bin", str(self.fake_server),
+                "--bind", f"127.0.0.1:{free_loopback_port()}",
+                "--ticks", "1",
+                "--reset",
+                "--no-build",
+                "--no-serve",
+                "--startup-timeout", "0.5",
+                "--stop-timeout", "2.0",
+            ]
+        )
+        with mock.patch.dict(os.environ, self._base_env_patch("hang_no_ready")):
+            with self.assertRaises(sim.SafetyError):
+                sim.run_simulation(retry_args)
+        self.assertTrue(sim.marker_path_for(target_db).exists(), "既存の管理マーカーは起動失敗でも保持するべき")
+
+        # 3) 新規対象への --reset 失敗は今回作成したマーカーと空のバックアップディレクトリを掃除する
+        fresh_reset_db = self.tmp / "fresh_reset_fail" / "debug-sim.db"
+        fresh_reset_backup = fresh_reset_db.parent / "debug-sim-backups"
+        fresh_reset_args = sim.parse_args(
+            [
+                "--source-db", str(self.source_db),
+                "--db-path", str(fresh_reset_db),
+                "--server-bin", str(self.fake_server),
+                "--bind", f"127.0.0.1:{free_loopback_port()}",
+                "--ticks", "1",
+                "--reset",
+                "--no-build",
+                "--no-serve",
+                "--startup-timeout", "0.5",
+                "--stop-timeout", "2.0",
+            ]
+        )
+        with mock.patch.dict(os.environ, self._base_env_patch("hang_no_ready")):
+            with self.assertRaises(sim.SafetyError):
+                sim.run_simulation(fresh_reset_args)
+        self.assertFalse(sim.marker_path_for(fresh_reset_db).exists(), "新規 --reset 失敗後は今回作成のマーカーを掃除するべき")
+        self.assertFalse(fresh_reset_backup.exists(), "新規作成した空のバックアップディレクトリは掃除するべき")
+
+        # 4) 子プロセス停止未確認時は DB・マーカー・バックアップディレクトリを保持する
+        unconfirmed_db = self.tmp / "stop_unconfirmed" / "debug-sim.db"
+        unconfirmed_args = sim.parse_args(
+            [
+                "--source-db", str(self.source_db),
+                "--db-path", str(unconfirmed_db),
+                "--server-bin", str(self.fake_server),
+                "--bind", f"127.0.0.1:{free_loopback_port()}",
+                "--ticks", "1",
+                "--no-build",
+                "--no-serve",
+                "--startup-timeout", "0.5",
+                "--stop-timeout", "2.0",
+            ]
+        )
+        orig_stop = sim.ManagedServer.stop_gracefully
+
+        def stop_then_report_failed(srv: sim.ManagedServer):
+            orig_stop(srv)
+            raise RuntimeError("stop unconfirmed")
+
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(sim.ManagedServer, "stop_gracefully", autospec=True, side_effect=stop_then_report_failed),
+        ):
+            with self.assertRaises((sim.SafetyError, RuntimeError)):
+                sim.run_simulation(unconfirmed_args)
+        self.assertTrue(sim.marker_path_for(unconfirmed_db).exists(), "停止未確認時は管理マーカーを保持するべき")
+        self.assertTrue(unconfirmed_db.exists(), "停止未確認時は DB を保持するべき")
+
     def test_default_source_db_is_relative_to_repo_root(self) -> None:
         self.assertEqual(
             sim.DEFAULT_SOURCE_DB,
