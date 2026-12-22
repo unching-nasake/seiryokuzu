@@ -52,7 +52,7 @@ impl AppState {
         encircled_victim_infos: &[super::tx::EncircledVictimInfo],
         auto_cancelled_cessions: &[crate::api::AutoCancelledCession],
         auto_user_updates: Vec<AutoPaintUserUpdate>,
-        alerts: Vec<super::pipeline::TickAlert>,
+        alerts: Vec<super::commit::TickAlert>,
     ) {
         // イベント順序逆転を防ぐため、滅亡通知・分割差分・tick_sync・各種イベントのブロードキャストを action_mutex 解放前（タイムラプス保存前）に実行する
         // 1. 新たに滅亡（解散）した勢力のクールダウン削除・faction_extinct ブロードキャスト（cell_diff / hourly_tick より先行）

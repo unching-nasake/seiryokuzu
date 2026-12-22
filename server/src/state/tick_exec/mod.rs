@@ -1,4 +1,5 @@
 mod broadcast;
+mod commit;
 mod conditional_ceasefire;
 mod notify;
 mod pipeline;
