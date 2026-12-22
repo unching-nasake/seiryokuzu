@@ -67,6 +67,7 @@ export interface FactionModalProps {
   protectorateTabOpenRef?: { current: boolean };
   onProtectorateTabOpen?: () => void;
   refreshSeq: number;
+  boardSyncSeq?: number;
   maxNameLen?: number;
   initialCoreQuota: number;
   factionProtectionTicks?: number;
@@ -129,6 +130,7 @@ export function FactionModal({
   protectorateTabOpenRef,
   onProtectorateTabOpen,
   refreshSeq,
+  boardSyncSeq = 0,
   maxNameLen: configuredMaxNameLen,
   initialCoreQuota,
   factionProtectionTicks = 5,
@@ -914,6 +916,7 @@ export function FactionModal({
                 canManage={isLeader || isVice}
                 locked={busy || isPhaseLocked}
                 actor={{ faction_id: myFactionId, logout_id: user?.logout_id }}
+                boardSyncSeq={boardSyncSeq}
                 onRefresh={onRefresh}
                 onToast={onToast}
               />

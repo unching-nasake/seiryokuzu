@@ -2461,6 +2461,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         onlineCountWsGenRef={onlineCountWsGenRef}
         setOnlineUserCount={setOnlineUserCount}
         factionRefreshSeq={factionRefreshSeq}
+        boardSyncSeq={boardSummarySeq + cessionActionSeq}
         subscribeLogsLive={subscribeLogsLive}
         logsResetSignal={logsResetSignal}
         subscribeOnlineUsersLive={subscribeOnlineUsersLive}

@@ -15,6 +15,7 @@ export interface ProtectoratePanelProps {
   canManage: boolean;
   locked: boolean;
   actor: ActorContext;
+  boardSyncSeq?: number;
   onRefresh: () => Promise<void>;
   onToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
 }
@@ -26,6 +27,7 @@ export function ProtectoratePanel({
   canManage,
   locked,
   actor,
+  boardSyncSeq = 0,
   onRefresh,
   onToast,
 }: ProtectoratePanelProps) {
@@ -134,12 +136,12 @@ export function ProtectoratePanel({
   const selectedCandidateValid = targetId > 0 && candidates.some((c) => c.id === targetId);
   const effectiveTargetId = selectedCandidateValid ? targetId : 0;
 
-  // 選択中の相手との地理的可否を版付きで事前照会する（相手や領土情報が変わったら古い結果を破棄）
+  // 選択中の相手との地理的可否を版付きで事前照会する（領土数が同じでも盤面更新・世代切替時は古い結果を破棄）
   const myFactionTerr = fMap.get(myFactionId)?.territory_count ?? 0;
   const targetFactionTerr = fMap.get(effectiveTargetId)?.territory_count ?? 0;
   const connKey =
     canSubmitPropose && effectiveTargetId > 0
-      ? `${myFactionId}:${effectiveTargetId}:${myFactionTerr}:${targetFactionTerr}`
+      ? `${myFactionId}:${effectiveTargetId}:${myFactionTerr}:${targetFactionTerr}:${boardSyncSeq}:${diplomacy.map_generation ?? 0}:${diplomacy.clock_ticks ?? 0}`
       : '';
   const connSeqRef = useRef(0);
   const [connCheck, setConnCheck] = useState<{

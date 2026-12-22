@@ -87,6 +87,7 @@ export interface GameModalsHostProps {
   onlineCountWsGenRef?: RefBox<number>;
   setOnlineUserCount: Dispatch<StateUpdater<number | null>>;
   factionRefreshSeq: number;
+  boardSyncSeq?: number;
   subscribeLogsLive: (listener: () => void) => () => void;
   logsResetSignal: number;
   subscribeOnlineUsersLive: (listener: () => void) => () => void;
@@ -296,6 +297,7 @@ export function GameModalsHost({
   onlineCountWsGenRef,
   setOnlineUserCount,
   factionRefreshSeq,
+  boardSyncSeq = 0,
   subscribeLogsLive,
   logsResetSignal,
   subscribeOnlineUsersLive,
@@ -505,6 +507,7 @@ export function GameModalsHost({
             protectorateTabOpenRef={protectorateTabOpenRef}
             onProtectorateTabOpen={onProtectorateTabOpen}
             refreshSeq={factionRefreshSeq}
+            boardSyncSeq={boardSyncSeq}
             maxNameLen={season.faction_name_max_len}
             initialCoreQuota={season.game_rules?.initial_core_quota ?? DEFAULT_INITIAL_CORE_QUOTA}
             factionProtectionTicks={season.game_rules?.faction_protection_ticks ?? 20}
@@ -1067,6 +1070,7 @@ export function GameModalsHost({
             ceasefireGraceTicks={season.game_rules?.ceasefire_grace_ticks ?? 10}
             ceasefireDurationTicks={season.game_rules?.ceasefire_duration_ticks ?? 20}
             pointUnit={season.point_unit}
+            boardSyncSeq={boardSyncSeq}
             busy={ceasefireTermsBusy}
             onUpdateDraft={onUpdateCeasefireDraft}
             onPickCession={onPickCeasefireCession}
