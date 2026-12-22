@@ -45,6 +45,8 @@ export function handleFactionMemberServerEvent(e: any, deps: ServerEventDeps): b
     const curUser = deps.stateRef.current.user;
     const fid = Number(e.faction_id ?? 0);
     if (fid > 0) {
+      // 受信前に開始された旧勢力一覧応答が保護残Tickを巻き戻さないよう世代を進める
+      deps.listFactionsGenRef.current += 1;
       const clearProt = (list: FactionSummary[]): FactionSummary[] =>
         list.map((f) => (f.id === fid ? { ...f, protection_remaining_ticks: 0 } : f));
       deps.stateRef.current = {
