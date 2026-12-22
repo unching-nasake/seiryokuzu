@@ -128,6 +128,8 @@ export function HelpModal({ season, onClose }: HelpModalProps) {
             href="https://github.com/unching-nasake/seiryokuzu"
             target="_blank"
             rel="noopener noreferrer"
+            title="GitHubで勢力図のリポジトリを開く（新しいタブ）"
+            aria-label="GitHubで勢力図のリポジトリを開く（新しいタブ）"
           >
             <IconGitHub />
             <span>GitHub（ソースコード・不具合報告）</span>

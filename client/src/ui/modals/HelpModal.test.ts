@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { computeCoreDistanceExample, formatHelpTickInterval, HELP_TABS } from './HelpModal';
+import { h, render } from 'preact';
+import { act } from 'preact/test-utils';
+import { describe, expect, it, vi } from 'vitest';
+import type { SeasonStatus } from '../../shared/protocol';
+import { FakeDocument, FakeEventTarget, FakeHTMLElement, FakeNode } from '../testFakeDom';
+import { computeCoreDistanceExample, formatHelpTickInterval, HelpModal, HELP_TABS } from './HelpModal';
 
 describe('HelpModal helpers', () => {
   describe('HELP_TABS', () => {
@@ -68,5 +72,133 @@ describe('HelpModal helpers', () => {
         cost: 1,
       });
     });
+  });
+});
+
+class HelpFakeElement extends FakeHTMLElement {
+  querySelectorAll(selector: string): FakeHTMLElement[] {
+    if (selector === 'h3') {
+      return this.findAll((el) => el.tagName === 'H3');
+    }
+    return [];
+  }
+
+  querySelector(): null {
+    return null;
+  }
+
+  contains(target: unknown): boolean {
+    let cur: FakeNode | null = target instanceof FakeNode ? target : null;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  focus(): void {
+    // テスト環境ではフォーカス移動を no-op とする
+  }
+
+  scrollIntoView(): void {
+    // テスト環境ではスクロールを no-op とする
+  }
+}
+
+class HelpFakeDocument extends FakeDocument {
+  activeElement: FakeHTMLElement | null = null;
+
+  constructor() {
+    super();
+    this.body = new HelpFakeElement(this, 'body');
+  }
+
+  override createElement(tagName: string): FakeHTMLElement {
+    return new HelpFakeElement(this, tagName);
+  }
+
+  override createElementNS(_ns: string, tagName: string): FakeHTMLElement {
+    return new HelpFakeElement(this, tagName);
+  }
+}
+
+class NoopMutationObserver {
+  observe(): void {}
+  disconnect(): void {}
+}
+
+describe('HelpModal GitHubリンク', () => {
+  const EXPECTED_URL = 'https://github.com/unching-nasake/seiryokuzu';
+
+  it('フッターに正しいGitHubリンクが1件だけあり、タブ切替後も維持される', () => {
+    const doc = new HelpFakeDocument();
+    const win = Object.assign(new FakeEventTarget(), {
+      innerWidth: 1024,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+    });
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', win);
+    vi.stubGlobal('HTMLElement', FakeHTMLElement);
+    vi.stubGlobal('MutationObserver', NoopMutationObserver);
+
+    const root = doc.body as unknown as Element;
+    const season = {
+      season_id: 1,
+      season_number: 1,
+      phase: 'active',
+      tick_number: 1,
+      max_ticks: 100,
+      next_tick_unix: 0,
+      online_count: 1,
+      dev_mode: false,
+      board_width: 100,
+      board_height: 100,
+    } as SeasonStatus;
+
+    const assertFooterGithubLink = () => {
+      const footers = doc.body.findAll((el) => el.tagName === 'FOOTER');
+      expect(footers).toHaveLength(1);
+      const footer = footers[0];
+      expect(footer.className).toContain('guide-footer');
+
+      const allGithubLinks = doc.body.findAll(
+        (el) => el.tagName === 'A' && (el.getAttribute('href') ?? '').includes('github.com')
+      );
+      expect(allGithubLinks).toHaveLength(1);
+
+      const footerGithubLinks = footer.findAll(
+        (el) => el.tagName === 'A' && (el.getAttribute('href') ?? '').includes('github.com')
+      );
+      expect(footerGithubLinks).toHaveLength(1);
+
+      const link = footerGithubLinks[0];
+      expect(link.getAttribute('href')).toBe(EXPECTED_URL);
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+      expect(link.textContent.trim()).toContain('GitHub');
+      expect(link.getAttribute('aria-label')).toContain('新しいタブ');
+      expect(link.getAttribute('title')).toContain('新しいタブ');
+    };
+
+    try {
+      act(() => {
+        render(h(HelpModal, { season, onClose: vi.fn() }), root);
+      });
+
+      assertFooterGithubLink();
+
+      for (const item of HELP_TABS) {
+        const tabBtn = doc.body.findAll(
+          (el) => el.tagName === 'BUTTON' && el.getAttribute('role') === 'tab' && el.textContent === item.label
+        )[0];
+        expect(tabBtn).toBeDefined();
+        act(() => tabBtn.click());
+        expect(tabBtn.getAttribute('aria-selected')).toBe('true');
+        assertFooterGithubLink();
+      }
+    } finally {
+      render(null, root);
+      vi.unstubAllGlobals();
+    }
   });
 });
