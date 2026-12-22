@@ -68,6 +68,8 @@ impl AppState {
         }
         self.pending_last_disconnected.clear();
         self.pending_client_meta.clear();
+        self.user_ap_sync_versions.clear();
+        self.next_global_ap_version();
         self.auto_paint_deferred_user_ids.lock().clear();
         // シーズン切替・マップ再生成で採番リセットされた新エンティティへ旧制限を引き継がないよう ID キーのリミッタを初期化する
         self.account_limiter.clear();

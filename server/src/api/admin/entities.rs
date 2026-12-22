@@ -770,6 +770,7 @@ pub(in crate::api) fn apply_user_painter_clear(
 fn clear_deleted_user_runtime_state(state: &AppState, user_id: i64) {
     state.pending_last_disconnected.remove(&user_id);
     state.pending_client_meta.remove(&user_id);
+    state.user_ap_sync_versions.remove(&user_id);
     state
         .auto_paint_deferred_user_ids
         .lock()
