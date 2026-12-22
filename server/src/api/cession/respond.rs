@@ -286,18 +286,24 @@ async fn handle_accept_cession(
         Ok(id) => id,
         Err(r) => return r,
     };
-    let to_color_id_raw: i64 = match sqlx::query_scalar(
-        "SELECT color_id FROM factions WHERE id = ? AND season_id = ?",
+    let (to_color_id_raw, to_is_extinct): (i64, i64) = match sqlx::query_as(
+        "SELECT color_id, is_extinct FROM factions WHERE id = ? AND season_id = ?",
     )
     .bind(ctx.to_fid)
     .bind(ctx.season_id)
     .fetch_optional(&state.pool)
     .await
     {
-        Ok(Some(cid)) => cid,
+        Ok(Some(row)) => row,
         Ok(None) => return api_err(StatusCode::NOT_FOUND, "受取勢力が見つかりません"),
         Err(e) => return api_internal_err("受取勢力色取得失敗", e),
     };
+    if ctx.mode == "all" && to_is_extinct != 0 {
+        return api_err(
+            StatusCode::CONFLICT,
+            "受取勢力が滅亡しているため併合できません",
+        );
+    }
     let to_color_id = to_color_id_raw.clamp(0, crate::palette::MAX_COLOR_ID as i64) as u8;
     let is_annexation = ctx.mode == "all";
     let limit = state.current_game_rules().faction_max_members;
@@ -596,6 +602,13 @@ async fn handle_accept_cession(
         let annex_res =
             match crate::db::annex_faction_in_tx_at_tick(&mut tx, ctx.season_id, ctx.from_fid, ctx.to_fid, i64::from(state.current_tick_number())).await {
                 Ok(r) => r,
+                Err(sqlx::Error::RowNotFound) => {
+                    drop(tx);
+                    return api_err(
+                        StatusCode::CONFLICT,
+                        "受取勢力が滅亡しているか存在しないため併合できません",
+                    );
+                }
                 Err(e) => return api_internal_err("併合処理失敗", e),
             };
         if has_confirmation_token && annex_res.transferred_points.min(0) != initial_absorbed_debt {

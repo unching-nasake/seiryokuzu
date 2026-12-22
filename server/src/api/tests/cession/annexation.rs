@@ -733,3 +733,144 @@ async fn annex_faction_in_tx_carries_positive_points_and_saturates() {
         .unwrap();
     assert_eq!(b_points, 350);
 }
+
+#[tokio::test]
+async fn annexation_rejects_extinct_recipient_and_rolls_back_all_changes() {
+    let (state, addr, fid_a, fid_b, a_lead, _) = setup_annexation().await;
+    // 残高 0 でも、また非ゼロ残高でも、復旧処理で is_extinct=1 になった隣接受取勢力への併合は 409 で拒否される
+    for from_points in [0i64, -200i64, 300i64] {
+        sqlx::query("UPDATE factions SET points = ? WHERE id = ?")
+            .bind(from_points)
+            .bind(fid_a)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE factions SET points = 50, is_extinct = 0 WHERE id = ?")
+            .bind(fid_b)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM cession_proposals WHERE season_id = 1")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+
+        let prop_resp = propose_cession(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_anx_al"),
+            Json(CessionProposePayload {
+                target_faction_id: fid_b,
+                mode: "all".into(),
+                spans: vec![],
+                expected_core_count: None,
+            }),
+        )
+        .await;
+        assert_eq!(prop_resp.status(), StatusCode::OK);
+        let prop_id = serde_json::from_slice::<serde_json::Value>(
+            &axum::body::to_bytes(prop_resp.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+
+        // 復旧滅亡確定済み（領土は盤面に残っているが DB 上は is_extinct = 1）を再現
+        sqlx::query("UPDATE factions SET is_extinct = 1 WHERE id = ?")
+            .bind(fid_b)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+
+        let resp = respond_cession(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_anx_bl"),
+            Path(prop_id),
+            Json(CessionRespondPayload {
+                accept: true,
+                expire_if_empty: false,
+                confirmation_token: None,
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+
+        // 提案・領土・所属・残高が不変であること
+        let prop_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cession_proposals WHERE id = ?")
+            .bind(prop_id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(prop_count, 1);
+        let (a_pts, b_pts): (i64, i64) = (
+            sqlx::query_scalar("SELECT points FROM factions WHERE id = ?")
+                .bind(fid_a)
+                .fetch_one(&state.pool)
+                .await
+                .unwrap(),
+            sqlx::query_scalar("SELECT points FROM factions WHERE id = ?")
+                .bind(fid_b)
+                .fetch_one(&state.pool)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(a_pts, from_points);
+        assert_eq!(b_pts, 50);
+        let leader_fid: i64 = sqlx::query_scalar("SELECT faction_id FROM users WHERE id = ?")
+            .bind(a_lead)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(leader_fid, fid_a);
+        {
+            let b = state.board.read();
+            let idx = b.idx(10, 10);
+            assert_eq!(b.cells[idx].faction_id, fid_a as u16);
+        }
+
+        // DB関数を直接呼んでもロールバックされ何も変更されないこと
+        let mut tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+        let err = crate::db::annex_faction_in_tx(&mut tx, 1, fid_a, fid_b)
+            .await
+            .err()
+            .expect("滅亡確定済みの受取勢力への併合は失敗するべき");
+        assert!(matches!(err, sqlx::Error::RowNotFound));
+        tx.rollback().await.unwrap();
+        let a_still_exists: Option<i64> = sqlx::query_scalar("SELECT id FROM factions WHERE id = ?")
+            .bind(fid_a)
+            .fetch_optional(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(a_still_exists, Some(fid_a));
+    }
+
+    // 双方生存時は通常成立する
+    sqlx::query("UPDATE factions SET is_extinct = 0 WHERE id = ?")
+        .bind(fid_b)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let prop_id: i64 = sqlx::query_scalar("SELECT id FROM cession_proposals WHERE season_id = 1 LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let ok_resp = respond_cession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_anx_bl"),
+        Path(prop_id),
+        Json(CessionRespondPayload {
+            accept: true,
+            expire_if_empty: false,
+            confirmation_token: None,
+        }),
+    )
+    .await;
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    {
+        let b = state.board.read();
+        let idx = b.idx(10, 10);
+        assert_eq!(b.cells[idx].faction_id, fid_b as u16);
+    }
+}

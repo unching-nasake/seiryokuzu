@@ -432,6 +432,18 @@ pub async fn annex_faction_in_tx_at_tick(
     to_faction_id: i64,
     ev_tick: i64,
 ) -> Result<AnnexFactionResult, sqlx::Error> {
+    // 残高が0でも滅亡確定済み・存在しない受取勢力への併合は成立させない
+    let recipient_alive: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM factions WHERE id = ? AND season_id = ? AND is_extinct = 0",
+    )
+    .bind(to_faction_id)
+    .bind(season_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if recipient_alive.is_none() {
+        return Err(sqlx::Error::RowNotFound);
+    }
+
     prepare_removed_faction_history_in_tx(tx, season_id, from_faction_id).await?;
 
     let transferred_member_uids: Vec<i64> = sqlx::query_scalar(
@@ -491,7 +503,7 @@ pub async fn annex_faction_in_tx_at_tick(
 
     if transferred_points != 0 && from_faction_id != to_faction_id {
         // 併合では負債（負値）も含めてそのまま受取勢力の残高へ加算する（i64 飽和）
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE factions SET points = CASE \
                 WHEN ? > 0 THEN CASE WHEN points >= 9223372036854775807 - ? THEN 9223372036854775807 ELSE points + ? END \
                 WHEN ? = -9223372036854775808 THEN CASE WHEN points <= 0 THEN -9223372036854775808 ELSE points + ? END \
@@ -510,6 +522,9 @@ pub async fn annex_faction_in_tx_at_tick(
         .bind(season_id)
         .execute(&mut **tx)
         .await?;
+        if updated.rows_affected() != 1 {
+            return Err(sqlx::Error::RowNotFound);
+        }
     }
 
     cleanup_removed_faction_relations_in_tx(tx, season_id, from_faction_id, ev_tick).await?;
