@@ -309,3 +309,69 @@ async fn v15_rejects_missing_lake_area_before_wal() {
     assert!(err.contains("missing=season_map_meta.max_lake_area_pct"), "{err}");
     assert!(unchanged && !wal);
 }
+
+#[tokio::test]
+async fn v12_v18_v32_reject_missing_structures_and_rows_before_wal() {
+    use sqlx::{sqlite::SqliteConnectOptions, Connection, SqliteConnection};
+
+    let cases: &[(i64, &[&str], &str)] = &[
+        (
+            12,
+            &["ALTER TABLE users DROP COLUMN auto_paint_versions"],
+            "missing=users.auto_paint_versions",
+        ),
+        (
+            18,
+            &["DROP TRIGGER assign_faction_member_gen"],
+            "missing=trigger:assign_faction_member_gen",
+        ),
+        (
+            18,
+            &["DELETE FROM faction_member_gen_seq WHERE id = 1"],
+            "missing=faction_member_gen_seq[id=1]",
+        ),
+        (
+            18,
+            &[
+                "DROP TRIGGER assign_faction_member_gen",
+                "DROP TABLE faction_member_gen_seq",
+            ],
+            "table:faction_member_gen_seq",
+        ),
+        (
+            32,
+            &["ALTER TABLE cession_proposals DROP COLUMN agreed_debt_floor"],
+            "missing=cession_proposals.agreed_debt_floor",
+        ),
+    ];
+
+    for (idx, &(version, sqls, expected_err)) in cases.iter().enumerate() {
+        let path = std::env::temp_dir().join(format!(
+            "v12_v18_v32_preflight_{}_{}.db",
+            idx,
+            rand::random::<u64>()
+        ));
+        let pool = crate::db::init_db(&path).await.unwrap();
+        pool.close().await;
+
+        let opts = SqliteConnectOptions::new().filename(&path);
+        let mut conn = SqliteConnection::connect_with(&opts).await.unwrap();
+        sqlx::query("PRAGMA journal_mode = DELETE").execute(&mut conn).await.unwrap();
+        for sql in sqls {
+            sqlx::query(sql).execute(&mut conn).await.unwrap();
+        }
+        sqlx::query(&format!("PRAGMA user_version = {version}"))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn.close().await.unwrap();
+
+        let before = std::fs::read(&path).unwrap();
+        let err = crate::db::init_db(&path).await.unwrap_err().to_string();
+        let unchanged = std::fs::read(&path).unwrap() == before;
+        let wal = std::path::PathBuf::from(format!("{}-wal", path.display())).exists();
+        let _ = std::fs::remove_file(&path);
+        assert!(err.contains(expected_err), "case={idx}: {err}");
+        assert!(unchanged && !wal, "case={idx}: preflight 拒否時は原本・WAL を変更しないこと");
+    }
+}

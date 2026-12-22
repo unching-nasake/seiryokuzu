@@ -101,6 +101,16 @@ async fn validate_existing_db_structure(
             }
         }
     }
+    if version >= 18 {
+        for (kind, name) in [
+            ("table", "faction_member_gen_seq"),
+            ("trigger", "assign_faction_member_gen"),
+        ] {
+            if !existing_objects.contains(&(kind.to_string(), name.to_string())) {
+                missing.push(format!("{kind}:{name}"));
+            }
+        }
+    }
     if version >= 19 && !existing_objects.contains(&("table".to_string(), "campaign_history".to_string())) {
         missing.push("table:campaign_history".to_string());
     }
@@ -189,6 +199,9 @@ async fn validate_existing_db_structure(
     if version >= 10 {
         required_columns.push(("timelapse_frames", "content_hash"));
     }
+    if version >= 12 {
+        required_columns.push(("users", "auto_paint_versions"));
+    }
     if version >= 22 {
         required_columns.push(("timelapse_pending_captures", "alliances_json"));
         for column in ["season_id", "frame_id", "alliances_json"] {
@@ -239,6 +252,9 @@ async fn validate_existing_db_structure(
         ] {
             required_columns.push(("admin_timelapse_capture_ops", column));
         }
+    }
+    if version >= 18 {
+        required_columns.push(("faction_members", "joined_gen"));
     }
     if version >= 21 {
         required_columns.push(("campaign_history", "entrants"));
@@ -299,6 +315,9 @@ async fn validate_existing_db_structure(
             required_columns.push(("factions", "points_per_tick"));
         }
     }
+    if version >= 32 {
+        required_columns.push(("cession_proposals", "agreed_debt_floor"));
+    }
     let mut columns_by_table = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (table, column) in required_columns {
         columns_by_table.entry(table).or_default().push(column);
@@ -325,6 +344,18 @@ async fn validate_existing_db_structure(
         if !has_clock_row {
             return Err(sqlx::Error::Protocol(format!(
                 "DBの必須行が不足しています (user_version={version}, missing=membership_clock[id=1])。破損または不完全な復元DBの可能性があります"
+            )));
+        }
+    }
+    if version >= 18 {
+        let has_gen_seq_row: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM faction_member_gen_seq WHERE id = 1)",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if !has_gen_seq_row {
+            return Err(sqlx::Error::Protocol(format!(
+                "DBの必須行が不足しています (user_version={version}, missing=faction_member_gen_seq[id=1])。破損または不完全な復元DBの可能性があります"
             )));
         }
     }
