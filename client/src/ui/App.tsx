@@ -2447,6 +2447,10 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           setFactionInitialTab('alliance');
           setModal('faction');
         }}
+        onOpenPoints={() => {
+          setFactionInitialTab('points');
+          setModal('faction');
+        }}
         factionInitialTab={factionInitialTab}
         wsConnected={wsConnected}
         boardWidth={boardWidth}

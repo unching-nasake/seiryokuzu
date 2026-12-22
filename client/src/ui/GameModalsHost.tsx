@@ -74,6 +74,7 @@ export interface GameModalsHostProps {
   diplomacy: DiplomacyState;
   diplomacyLoaded?: boolean;
   onOpenAlliance: () => void;
+  onOpenPoints?: () => void;
   factionInitialTab: FactionModalTab | undefined;
   protectorateTabOpenRef?: RefBox<boolean>;
   onProtectorateTabOpen?: () => void;
@@ -282,6 +283,7 @@ export function GameModalsHost({
   diplomacy,
   diplomacyLoaded = true,
   onOpenAlliance,
+  onOpenPoints,
   factionInitialTab,
   protectorateTabOpenRef,
   onProtectorateTabOpen,
@@ -747,6 +749,7 @@ export function GameModalsHost({
         <LazyNotificationsModal
           key={authGenRef?.current}
           onOpenAlliance={onOpenAlliance}
+          onOpenPoints={onOpenPoints}
           user={user}
           factions={factions}
           diplomacy={diplomacy}
