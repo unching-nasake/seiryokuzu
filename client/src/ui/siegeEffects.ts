@@ -264,6 +264,10 @@ export interface SiegeClusterVisibilityCache {
   captureTicks: number;
   hasTickSiege: boolean;
   mapRef: EncirclementTicksMap | EncirclementActiveMap | null;
+  supplyCutMapRef?: EncirclementTicksMap | null;
+  activeMapRef?: EncirclementActiveMap | null;
+  supplyCutLimitTicks?: number;
+  clusters?: readonly SiegeClusterGeometry[] | null;
   visible: boolean;
 }
 
@@ -705,6 +709,9 @@ export function resolveVisibleOngoingSiege(
   if (!hasTickSiege && !hasActiveOnlySiege && !hasSupplyCut) {
     if (visCache) {
       visCache.mapRef = null;
+      visCache.supplyCutMapRef = null;
+      visCache.activeMapRef = null;
+      visCache.clusters = null;
       visCache.visible = false;
       visCache.encVersion = encVersion;
     }
@@ -715,9 +722,11 @@ export function resolveVisibleOngoingSiege(
     : hasActiveOnlySiege
       ? (activeMap ?? null)
       : (supplyCutMap ?? null);
+  const supplyCutMapRef = hasSupplyCut ? (supplyCutMap ?? null) : null;
+  const activeMapRef = hasActiveOnlySiege ? (activeMap ?? null) : null;
   const reqTicks = hasTickSiege ? Math.max(0, Math.trunc(captureTicks)) : 0;
+  const reqSupplyLimit = hasSupplyCut ? Math.max(0, Math.trunc(supplyCutLimitTicks)) : 0;
   if (
-    !hasSupplyCut &&
     visCache &&
     visCache.camCx === cam.cx &&
     visCache.camCy === cam.cy &&
@@ -728,13 +737,16 @@ export function resolveVisibleOngoingSiege(
     visCache.boardWidth === boardWidth &&
     visCache.boardHeight === boardHeight &&
     visCache.captureTicks === reqTicks &&
+    visCache.supplyCutLimitTicks === reqSupplyLimit &&
     visCache.hasTickSiege === hasTickSiege &&
-    visCache.mapRef === mapRef
+    visCache.mapRef === mapRef &&
+    visCache.activeMapRef === activeMapRef &&
+    visCache.supplyCutMapRef === supplyCutMapRef
   ) {
     return {
       hasOngoingSiege: true,
       hasVisibleSiege: visCache.visible,
-      clusters: null,
+      clusters: visCache.clusters ?? null,
     };
   }
   const baseClusters =
@@ -749,7 +761,7 @@ export function resolveVisibleOngoingSiege(
         encVersion,
         boardWidth,
         boardHeight,
-        supplyCutLimitTicks
+        reqSupplyLimit
       )
     : [];
   const clusters =
@@ -759,7 +771,7 @@ export function resolveVisibleOngoingSiege(
         ? supplyClusters
         : [...baseClusters, ...supplyClusters];
   const visible = hasVisibleSiegeCluster(clusters, cam, cssW, cssH);
-  if (!hasSupplyCut && visCache) {
+  if (visCache) {
     visCache.camCx = cam.cx;
     visCache.camCy = cam.cy;
     visCache.camZoom = cam.zoom;
@@ -769,8 +781,12 @@ export function resolveVisibleOngoingSiege(
     visCache.boardWidth = boardWidth;
     visCache.boardHeight = boardHeight;
     visCache.captureTicks = reqTicks;
+    visCache.supplyCutLimitTicks = reqSupplyLimit;
     visCache.hasTickSiege = hasTickSiege;
     visCache.mapRef = mapRef;
+    visCache.activeMapRef = activeMapRef;
+    visCache.supplyCutMapRef = supplyCutMapRef;
+    visCache.clusters = clusters;
     visCache.visible = visible;
   }
   return {

@@ -1622,4 +1622,63 @@ describe('drawAutoPaintOverlay', () => {
     expect(drawnTexts).toContain('4');
     expect(drawnTexts).not.toContain('2');
   });
+
+  it('包囲と補給切れ併存時も固定カメラ100フレームで結合クラスタ配列と可視判定キャッシュを再利用し、条件変更時は失効する', () => {
+    resetSiegeClusterGeometryCache();
+    const w = 16;
+    const h = 16;
+    const ticksMap = new Map([
+      [1 * w + 1, { ownerFactionId: 1, ticks: 2 }],
+      [1 * w + 2, { ownerFactionId: 1, ticks: 2 }],
+    ]);
+    const supplyCutMap = new Map([
+      [8 * w + 8, { ownerFactionId: 2, ticks: 1 }],
+      [8 * w + 9, { ownerFactionId: 2, ticks: 1 }],
+    ]);
+    const visCache: SiegeClusterVisibilityCache = {
+      camCx: Number.NaN,
+      camCy: Number.NaN,
+      camZoom: Number.NaN,
+      cssW: 0,
+      cssH: 0,
+      encVersion: -1,
+      boardWidth: 0,
+      boardHeight: 0,
+      captureTicks: -1,
+      hasTickSiege: false,
+      mapRef: null,
+      visible: false,
+    };
+    const cam = { cx: 8, cy: 8, zoom: 16 };
+    const first = resolveVisibleOngoingSiege(
+      visCache, cam, 400, 300, ticksMap, null, 1, w, h, 3, false, supplyCutMap, 5
+    );
+    expect(first.hasOngoingSiege).toBe(true);
+    expect(first.hasVisibleSiege).toBe(true);
+    expect(first.clusters).not.toBeNull();
+    expect(first.clusters!).toHaveLength(2);
+
+    let reallocCount = 0;
+    for (let i = 0; i < 99; i++) {
+      const next = resolveVisibleOngoingSiege(
+        visCache, cam, 400, 300, ticksMap, null, 1, w, h, 3, false, supplyCutMap, 5
+      );
+      if (next.clusters !== first.clusters) reallocCount += 1;
+      expect(next.hasVisibleSiege).toBe(true);
+    }
+    expect(reallocCount).toBe(0);
+
+    // 補給切れの閾値変更でキャッシュが失効し再構築される
+    const thresholdChanged = resolveVisibleOngoingSiege(
+      visCache, cam, 400, 300, ticksMap, null, 1, w, h, 3, false, supplyCutMap, 10
+    );
+    expect(thresholdChanged.clusters).not.toBe(first.clusters);
+    expect(thresholdChanged.clusters).toHaveLength(2);
+
+    // 版変更でも失効し再構築される
+    const versionChanged = resolveVisibleOngoingSiege(
+      visCache, cam, 400, 300, ticksMap, null, 2, w, h, 3, false, supplyCutMap, 10
+    );
+    expect(versionChanged.clusters).not.toBe(thresholdChanged.clusters);
+  });
 });
