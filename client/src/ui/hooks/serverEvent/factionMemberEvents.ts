@@ -399,6 +399,7 @@ export function handleFactionMemberServerEvent(e: any, deps: ServerEventDeps): b
     const isMyFaction = Boolean((curUser && curUser.faction_id === extinctFid) || wasMyFactionBeforeReload);
     if (extinctFid > 0) {
       deps.markActionNotificationsRead('ceasefire_offer', extinctFid);
+      deps.markActionNotificationsRead('point_request', extinctFid);
       deps.listFactionsGenRef.current += 1;
       deps.setFactions((prev) => prev.filter((f) => f.id !== extinctFid));
       deps.setPinnedFactionId((prev) => (prev === extinctFid ? 0 : prev));
@@ -695,6 +696,7 @@ export function handleFactionMemberServerEvent(e: any, deps: ServerEventDeps): b
     const deletedFid = Number(e.faction_id ?? 0);
     if (deletedFid > 0) {
       deps.markActionNotificationsRead('ceasefire_offer', deletedFid);
+      deps.markActionNotificationsRead('point_request', deletedFid);
       deps.listFactionsGenRef.current += 1;
       deps.setFactions((prev) => prev.filter((f) => f.id !== deletedFid));
       deps.setPinnedFactionId((prev) => (prev === deletedFid ? 0 : prev));
@@ -723,6 +725,7 @@ export function handleFactionMemberServerEvent(e: any, deps: ServerEventDeps): b
         deps.markActionNotificationsRead('join_request');
         deps.markActionNotificationsRead('ceasefire_offer');
         deps.markActionNotificationsRead('cession_offer');
+        deps.markActionNotificationsRead('point_request');
         if (curUser.faction_id === deletedFid) {
           if (deps.factionRoleVersionRef) deps.factionRoleVersionRef.current += 1;
           const cleared = clearUserFactionMembership(curUser);
