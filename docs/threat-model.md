@@ -37,21 +37,21 @@
 
 | 状態の変化 | 期待結果 | 回帰テスト |
 | --- | --- | --- |
-| 加入前 → 加入 → 脱退・追放 | 勢力詳細は所属中だけ閲覧可能。勢力主は引き続き閲覧可能 | [join_leave_and_kick_record_faction_player_logs](../server/src/api/tests/logs.rs) |
-| 一般 → 副主 → 一般 | 昇格中の管理権限は降格時に解除され、勢力方針の一般権限に戻る | [demoting_vice_leader_does_not_leave_residual_permissions](../server/src/api/tests/factions.rs) |
-| 副主 → 降格 → 脱退 | 管理権限者限定の申請拒否ログは実行者本人にも非公開になる | [reject_log_hidden_after_manager_demotion_and_leave](../server/src/api/tests/logs.rs) |
-| アカウント削除 | 削除済みユーザーへ非公開ログを返さない | [get_player_logs_treats_deleted_cached_user_as_anonymous](../server/src/api/tests/logs.rs) |
+| 加入前 → 加入 → 脱退・追放 | 勢力詳細は所属中だけ閲覧可能。勢力主は引き続き閲覧可能 | [join_leave_and_kick_record_faction_player_logs](../server/src/api/tests/logs/player_logs_and_filters.rs) |
+| 一般 → 副主 → 一般 | 昇格中の管理権限は降格時に解除され、勢力方針の一般権限に戻る | [demoting_vice_leader_does_not_leave_residual_permissions](../server/src/api/tests/factions/membership_and_roles.rs) |
+| 副主 → 降格 → 脱退 | 管理権限者限定の申請拒否ログは実行者本人にも非公開になる | [reject_log_hidden_after_manager_demotion_and_leave](../server/src/api/tests/logs/player_logs_and_filters.rs) |
+| アカウント削除 | 削除済みユーザーへ非公開ログを返さない | [get_player_logs_treats_deleted_cached_user_as_anonymous](../server/src/api/tests/logs/events_rankings_and_visibility.rs) |
 | 期限切れ | 期限切れのセッションは無効になる | [expired_sessions_are_rejected_and_deleted](../server/src/state/tests/session.rs) |
 | プレイヤーの WebSocket 初期化中・待機中にセッションが期限切れ | 初期化中に失効を検知したら認証済みの接続完了を通知しない。認証枠を返し、匿名接続に移る場合は失効を通知する | [初期化中の失効](../server/src/ws/tests/connection.rs)、[待機中の実接続](../server/src/ws/tests/e2e.rs) |
-| プレイヤー・管理者がログインを中断 | 照合前は予約した試行枠を返し、照合開始後は結果に応じて失敗回数を確定する | [login_verification_settles_limits_after_request_drop](../server/src/api/tests/auth.rs) |
+| プレイヤー・管理者がログインを中断 | 照合前は予約した試行枠を返し、照合開始後は結果に応じて失敗回数を確定する | [login_verification_settles_limits_after_request_drop](../server/src/api/tests/auth/register_and_login.rs) |
 | レート制限の記録が上限に達した状態で並行更新 | 既存の記録はそのまま更新し、新規の記録は空き枠を確保してから追加する | [rate_limiter_at_capacity_does_not_skip_concurrent_eviction](../server/src/auth/tests.rs) |
 | プレイヤーの塗り・色変更の休止中に履歴を定期整理 | 操作枠の補充が終わるまで記録を残す | [periodic_action_cleanup_waits_for_refill_of_each_mode](../server/src/runtime/tasks.rs) |
-| 管理者が色変更のペナルティを無効化 → 再有効化 | 休止中の利用者も以前のカウントとペナルティを引き継がない。通常枠の残量は維持する | [個別・一括設定](../server/src/api/tests/admin_config_phase.rs)、[集計期間](../server/src/auth/tests.rs) |
-| 管理者が許可済みオリジンから更新 | `X-Admin-Session-Id` を許可し、送信された値が現在のセッションと異なる場合は更新を拒否する | [CORS 事前確認](../server/src/runtime/tests/router.rs)、[更新時の照合](../server/src/api/tests/admin_ops.rs) |
+| 管理者が色変更のペナルティを無効化 → 再有効化 | 休止中の利用者も以前のカウントとペナルティを引き継がない。通常枠の残量は維持する | [個別・一括設定](../server/src/api/tests/admin_config_phase/rules_and_ap_config.rs)、[集計期間](../server/src/auth/tests.rs) |
+| 管理者が許可済みオリジンから更新 | `X-Admin-Session-Id` を許可し、送信された値が現在のセッションと異なる場合は更新を拒否する | [CORS 事前確認](../server/src/runtime/tests/router.rs)、[更新時の照合](../server/src/api/tests/admin_ops/login_and_auth.rs) |
 | 管理者セッションを使った監視中に期限切れ・失効 | 監視情報を返さず、キャッシュが残っていても認証失敗を一度だけ数える | [metrics_charges_expired_and_revoked_cached_admin_sessions_only_once](../server/src/runtime/tests/router.rs) |
-| 管理者の接続元の記録が上限に到達 → 再ログイン | 既存の接続元は時刻だけ更新する。新規追加時は期限切れを先に整理し、同時に追加しても上限を守る | [trusted_admin_ip_refresh_at_capacity_preserves_other_logins](../server/src/api/tests/admin_ops.rs) |
-| プレイヤー・管理者が同じ接続元からログを連続検索 | 検索枠の補充前は最初の 8 回が成功し、9 回目は 429 を返す。検索条件なしの閲覧は引き続き可能 | [一般・管理者の検索制限](../server/src/api/tests/logs.rs) |
-| 登録時の Turnstile 読み込み・検証の失敗 → 再試行 | スクリプトの読み込み失敗後は再取得できる。検証応答が HTTP 200 以外の場合や成功とエラーが混在する場合は登録せず、登録枠を返す | [読み込み](../client/src/shared/turnstile.test.ts)、[模擬応答](../server/src/turnstile.rs)、[登録処理](../server/src/api/tests/auth.rs) |
+| 管理者の接続元の記録が上限に到達 → 再ログイン | 既存の接続元は時刻だけ更新する。新規追加時は期限切れを先に整理し、同時に追加しても上限を守る | [trusted_admin_ip_refresh_at_capacity_preserves_other_logins](../server/src/api/tests/admin_ops/login_and_auth.rs) |
+| プレイヤー・管理者が同じ接続元からログを連続検索 | 検索枠の補充前は最初の 8 回が成功し、9 回目は 429 を返す。検索条件なしの閲覧は引き続き可能 | [一般・管理者の検索制限](../server/src/api/tests/logs/player_logs_and_filters.rs) |
+| 登録時の Turnstile 読み込み・検証の失敗 → 再試行 | スクリプトの読み込み失敗後は再取得できる。検証応答が HTTP 200 以外の場合や成功とエラーが混在する場合は登録せず、登録枠を返す | [読み込み](../client/src/shared/turnstile.test.ts)、[模擬応答](../server/src/turnstile.rs)、[登録処理](../server/src/api/tests/auth/register_and_login.rs) |
 
 ## Surfaces
 
@@ -72,7 +72,7 @@
 - reached by: P2, P3
 - input: セル座標、塗り方、色、複数選択の範囲
 - invariants:
-  - I4 サーバーが開催状態と操作可否を判定し、AP が足りない操作で盤面を変更しない。`server/src/ws/action/mod.rs` の `process_cell_action_exec` と [AP 不足時のテスト](../server/src/ws/tests/action_paint.rs)。
+  - I4 サーバーが開催状態と操作可否を判定し、AP が足りない操作で盤面を変更しない。`server/src/ws/action/mod.rs` の `process_cell_action_exec` と [AP 不足時のテスト](../server/src/ws/tests/action_paint/core_and_extinction.rs)。
 - sinks: 所持 AP、領土、盤面の差分配信
 
 ### S3 管理操作と永続化
@@ -91,7 +91,7 @@
 - reached by: P1, P2, P3, P4, P5
 - input: 登録・ログイン情報、セッション Cookie、接続元と転送ヘッダ
 - invariants:
-  - I7 信頼するプロキシの範囲を限定し、本番で転送元を使う場合は前段が上書きするヘッダを明示する。[接続元の判定](../server/src/auth/tests.rs) と [ログイン回数・セッション数の制限](../server/src/api/tests/auth.rs) を検証する。
+  - I7 信頼するプロキシの範囲を限定し、本番で転送元を使う場合は前段が上書きするヘッダを明示する。[接続元の判定](../server/src/auth/tests.rs) と [ログイン回数・セッション数の制限](../server/src/api/tests/auth/register_and_login.rs) を検証する。
   - I8 WS の再検証で失効が確定したら認証枠を解放し、匿名で接続を続ける場合は失効を通知する。管理画面は現在の操作への 401 で私的状態を消去する。[WS の失効処理](../server/src/ws/tests/connection.rs) と [管理画面の判定](../client/src/ui/admin/adminSession.test.ts) を検証する。
 - sinks: セッション、認証枠、利用者別イベント、管理画面
 
@@ -101,7 +101,7 @@
 - reached by: P1, P5
 - input: 登録時の確認トークン、Siteverify 応答、想定ホスト名
 - invariants:
-  - I9 有効時は外部照会前に登録頻度を制限し、検証失敗・通信障害・設定したホスト名との不一致では登録を許可しない。秘密鍵を公開レスポンスに含めない。[登録 API](../server/src/api/tests/auth.rs) と [模擬 Siteverify サーバー](../server/src/turnstile.rs) で検証する。
+  - I9 有効時は外部照会前に登録頻度を制限し、検証失敗・通信障害・設定したホスト名との不一致では登録を許可しない。秘密鍵を公開レスポンスに含めない。[登録 API](../server/src/api/tests/auth/register_and_login.rs) と [模擬 Siteverify サーバー](../server/src/turnstile.rs) で検証する。
   - I10 検証用 HTTP クライアントはリダイレクトを禁止し、接続と要求に期限を設ける。構築できなければ起動を中止する。
 - sinks: Siteverify への送信、アカウント作成
 
