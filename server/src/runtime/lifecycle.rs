@@ -121,7 +121,7 @@ pub async fn serve_and_shutdown(
         Duration::from_secs(5),
         "同接人数配信タスク",
     );
-    // VACUUM の中断処理は破棄せず、定期・手動を合わせて最大10秒待つ。
+    // VACUUM の中断処理は破棄せず、task2 (18秒) より長い最大20秒待つ。
     // task6 の終了結果は後続の db_backup_lock 待機タイムアウトで失われないよう別フラグで保持する。
     let task6_failed = std::sync::atomic::AtomicBool::new(false);
     let backup_wait = async {
@@ -140,7 +140,7 @@ pub async fn serve_and_shutdown(
         task3_wait_fut,
         task4_wait_fut,
         task5_wait_fut,
-        tokio::time::timeout(Duration::from_secs(10), backup_wait)
+        tokio::time::timeout(Duration::from_secs(20), backup_wait)
     );
     let backup_timed_out = backup_guard.is_err();
     if backup_timed_out {
