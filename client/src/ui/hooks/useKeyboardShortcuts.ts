@@ -658,6 +658,9 @@ export function useKeyboardShortcuts({
           }
           case 'toggleEyedropper': {
             const curSt = stateRef.current;
+            if (curSt.actionMode === 2) {
+              return;
+            }
             if (curSt.actionMode === 0 && !curSt.user?.permissions.can_recolor) {
               addToast('所属勢力でマス色変更権限がないため塗る色を指定できません', 'info');
             } else {
@@ -677,6 +680,9 @@ export function useKeyboardShortcuts({
           }
           case 'togglePaintPalette': {
             const curSt = stateRef.current;
+            if (curSt.actionMode === 2) {
+              return;
+            }
             if (curSt.actionMode !== 0) {
               if (multiSelectActiveRef.current) {
                 setPaintPaletteOpen((prev) => !prev);

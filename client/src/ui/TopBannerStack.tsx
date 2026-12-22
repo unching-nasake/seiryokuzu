@@ -80,7 +80,7 @@ export function TopBannerStack({
 }: TopBannerStackProps) {
   const showNormalEyedropper =
     eyedropperActive &&
-    (actionMode === 1 || canRecolor) &&
+    (actionMode === 1 || (actionMode === 0 && canRecolor)) &&
     !timelapseMode &&
     !autoPaintEditActive;
   const showAutoPaintEyedropper =

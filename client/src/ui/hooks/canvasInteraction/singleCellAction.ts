@@ -361,7 +361,7 @@ export function handleNormalBoardClick(
   const cur = deps.stateRef.current;
   if (
     cur.eyedropperActive &&
-    (cur.actionMode === 1 || Boolean(cur.user?.permissions.can_recolor)) &&
+    (cur.actionMode === 1 || (cur.actionMode === 0 && Boolean(cur.user?.permissions.can_recolor))) &&
     !deps.multiSelectRunningRef.current
   ) {
     deps.pickColorAt(pos.x, pos.y);

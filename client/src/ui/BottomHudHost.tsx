@@ -459,7 +459,9 @@ export function BottomHudHost(props: BottomHudHostProps) {
         onChangeActionMode={(nextMode) => {
           tools.onClosePaintPalette();
           tools.onChangeActionMode(nextMode);
-          if (nextMode === 0 && !props.canRecolor) tools.onSetEyedropperActive(false);
+          if (nextMode === 2 || (nextMode === 0 && !props.canRecolor)) {
+            tools.onSetEyedropperActive(false);
+          }
         }}
         selectedColorId={tools.selectedColorId}
         onSelectColor={(cid) => {

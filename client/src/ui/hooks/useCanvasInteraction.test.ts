@@ -199,6 +199,21 @@ describe('resolvePointerClickIntent / shouldExecutePointerClick', () => {
       expect(shouldExecutePointerClick(recolorIntent, resolvePointerClickIntent(deps, false))).toBe(false);
     }
   });
+
+  it('開発モード(actionMode=2)では eyedropperActive が残っていてもスポイト目的にしない', () => {
+    for (const canRecolor of [false, true]) {
+      const devDeps = createIntentDeps({ actionMode: 2, eyedropperActive: true, canRecolor });
+      expect(resolvePointerClickIntent(devDeps, false)).toBe('normal-develop-immediate');
+      devDeps.multiSelectActiveRef.current = true;
+      devDeps.multiSelectToolRef.current = 'cluster';
+      expect(resolvePointerClickIntent(devDeps, false)).toBe('multiSelect-cluster');
+    }
+
+    const paintWithPerm = createIntentDeps({ actionMode: 0, eyedropperActive: true, canRecolor: true });
+    expect(resolvePointerClickIntent(paintWithPerm, false)).toBe('normal-eyedropper');
+    const recolorNoPerm = createIntentDeps({ actionMode: 1, eyedropperActive: true, canRecolor: false });
+    expect(resolvePointerClickIntent(recolorNoPerm, false)).toBe('normal-eyedropper');
+  });
 });
 
 describe('useCanvasInteraction 描画喪失ガード', () => {

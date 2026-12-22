@@ -171,7 +171,8 @@ export function resolvePointerClickIntent(
 
   const cur = params.stateRef.current;
   const isEyedropperNow =
-    cur.eyedropperActive && (cur.actionMode === 1 || Boolean(cur.user?.permissions.can_recolor));
+    cur.eyedropperActive &&
+    (cur.actionMode === 1 || (cur.actionMode === 0 && Boolean(cur.user?.permissions.can_recolor)));
 
   if (params.multiSelectActiveRef.current) {
     if (params.multiSelectRunningRef.current) return 'none';

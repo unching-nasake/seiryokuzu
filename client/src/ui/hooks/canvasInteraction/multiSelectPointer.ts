@@ -127,12 +127,15 @@ export function handleMultiSelectClusterClick(
   pos: { x: number; y: number }
 ): boolean {
   const cur = deps.stateRef.current;
+  const isEyedropperNow =
+    cur.eyedropperActive &&
+    (cur.actionMode === 1 || (cur.actionMode === 0 && Boolean(cur.user?.permissions.can_recolor)));
   if (
     !deps.multiSelectActiveRef.current ||
     deps.multiSelectToolRef.current !== 'cluster' ||
     deps.multiSelectRunningRef.current ||
     deps.multiSelectSpacePanRef.current ||
-    cur.eyedropperActive
+    isEyedropperNow
   ) return false;
 
   const buf = deps.buffersRef.current;
@@ -220,7 +223,8 @@ export function handleMultiSelectPointerDown(
   const tool = deps.multiSelectToolRef.current;
   const cur = deps.stateRef.current;
   const isEyedropperNow =
-    cur.eyedropperActive && (cur.actionMode === 1 || Boolean(cur.user?.permissions.can_recolor));
+    cur.eyedropperActive &&
+    (cur.actionMode === 1 || (cur.actionMode === 0 && Boolean(cur.user?.permissions.can_recolor)));
   if (deps.multiSelectSpacePanRef.current || isEyedropperNow) {
     // Space一時パン中またはスポイト中はドラッグ移動を通常パンとして扱う
     return false;
