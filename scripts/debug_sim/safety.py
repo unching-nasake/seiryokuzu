@@ -21,7 +21,7 @@ else:
 
 # リポジトリルート（scripts/debug_sim/ の 2 つ上）
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-DEFAULT_SOURCE_DB = Path(r"D:\Projects\seiryokuzu\server\data\seiryokuzu.db")
+DEFAULT_SOURCE_DB = REPO_ROOT / "server" / "data" / "seiryokuzu.db"
 DEFAULT_SIM_ROOT = REPO_ROOT / "server" / "data" / "debug-sim"
 MARKER_FILENAME = ".seiryokuzu-debug-sim-marker.json"
 LOCK_FILENAME = ".seiryokuzu-debug-sim.lock"

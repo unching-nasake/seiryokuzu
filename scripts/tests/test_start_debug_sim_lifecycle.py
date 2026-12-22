@@ -507,6 +507,12 @@ class StartDebugSimLifecycleTests(StartDebugSimTestBase):
                     self.source_db, symlink_db, reset=False, no_reset=False
                 )
 
+    def test_default_source_db_is_relative_to_repo_root(self) -> None:
+        self.assertEqual(
+            sim.DEFAULT_SOURCE_DB,
+            sim.REPO_ROOT / "server" / "data" / "seiryokuzu.db",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
