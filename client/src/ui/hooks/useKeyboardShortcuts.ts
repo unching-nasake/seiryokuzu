@@ -50,6 +50,8 @@ export interface UseKeyboardShortcutsParams {
   multiSelectRunningRef: RefBox<boolean>;
   multiSelectSpacePanRef: RefBox<boolean>;
   multiSelectCellsRef: RefBox<Map<number, unknown>>;
+  multiSelectRectDragRef?: RefBox<unknown | null>;
+  multiSelectCellStrokeRef?: RefBox<unknown | null>;
   multiSelectPlanRef: RefBox<MultiSelectPlan | null>;
   multiSelectPlanPendingRef: RefBox<boolean>;
   autoPaintEditActiveRef: RefBox<boolean>;
@@ -72,6 +74,7 @@ export interface UseKeyboardShortcutsParams {
   factionSpawnPickActiveRef: RefBox<boolean>;
   highlightedLogAreaRef: RefBox<unknown | null>;
   selectedInfoRef: RefBox<unknown | null>;
+  pendingFocusFactionRef?: RefBox<number | null>;
   refreshHoverFromLastMouseRef: RefBox<() => void>;
   setCessionConfirm: Dispatch<StateUpdater<CessionConfirmState>>;
   setPendingBatchWar: Dispatch<StateUpdater<PendingBatchWar | null>>;
@@ -162,6 +165,8 @@ export function useKeyboardShortcuts({
   multiSelectRunningRef,
   multiSelectSpacePanRef,
   multiSelectCellsRef,
+  multiSelectRectDragRef,
+  multiSelectCellStrokeRef,
   multiSelectPlanRef,
   multiSelectPlanPendingRef,
   autoPaintEditActiveRef,
@@ -184,6 +189,7 @@ export function useKeyboardShortcuts({
   factionSpawnPickActiveRef,
   highlightedLogAreaRef,
   selectedInfoRef,
+  pendingFocusFactionRef,
   refreshHoverFromLastMouseRef,
   setCessionConfirm,
   setPendingBatchWar,
@@ -658,6 +664,9 @@ export function useKeyboardShortcuts({
           }
           case 'toggleEyedropper': {
             const curSt = stateRef.current;
+            if (curSt.actionMode === 2) {
+              return;
+            }
             if (curSt.actionMode === 0 && !curSt.user?.permissions.can_recolor) {
               addToast('所属勢力でマス色変更権限がないため塗る色を指定できません', 'info');
             } else {
@@ -677,6 +686,9 @@ export function useKeyboardShortcuts({
           }
           case 'togglePaintPalette': {
             const curSt = stateRef.current;
+            if (curSt.actionMode === 2) {
+              return;
+            }
             if (curSt.actionMode !== 0) {
               if (multiSelectActiveRef.current) {
                 setPaintPaletteOpen((prev) => !prev);
@@ -692,10 +704,15 @@ export function useKeyboardShortcuts({
           }
           case 'clearMultiSelect': {
             const count = multiSelectCellsRef.current.size;
-            if (count > 0) {
+            const hasActiveGesture =
+              Boolean(multiSelectRectDragRef?.current) ||
+              Boolean(multiSelectCellStrokeRef?.current);
+            if (count > 0 || hasActiveGesture) {
               e.preventDefault();
               clearMultiSelectCells();
-              addToast(`選択をクリアしました（${count}マス）`, 'info');
+              if (count > 0) {
+                addToast(`選択をクリアしました（${count}マス）`, 'info');
+              }
             }
             break;
           }
@@ -744,16 +761,19 @@ export function useKeyboardShortcuts({
             }
             break;
           case 'fitBoard':
+            if (pendingFocusFactionRef) pendingFocusFactionRef.current = null;
             rendererRef.current?.fitBoard();
             refreshHoverFromLastMouseRef.current();
             break;
           case 'pan':
             e.preventDefault();
+            if (pendingFocusFactionRef) pendingFocusFactionRef.current = null;
             rendererRef.current?.panBy(liveAction.dx, liveAction.dy);
             refreshHoverFromLastMouseRef.current();
             break;
           case 'zoom':
             e.preventDefault();
+            if (pendingFocusFactionRef) pendingFocusFactionRef.current = null;
             rendererRef.current?.zoomAt(window.innerWidth / 2, window.innerHeight / 2, liveAction.factor);
             refreshHoverFromLastMouseRef.current();
             break;

@@ -1300,12 +1300,18 @@ export async function executeMultiSelectBatch(
       if (latestMyFactionId > 0 && buf) {
         const stillSatisfied = plan.alreadySatisfied.filter((s) => {
           const live = readLiveCellFromBuffers(buf, s.x, s.y, latestMyFactionId);
-          return (
-            live !== null &&
-            live.terrain === 1 &&
-            live.factionId === latestMyFactionId &&
-            live.layers >= effectiveTargetLayers
-          );
+          if (live === null || live.terrain !== 1 || live.factionId !== latestMyFactionId) {
+            return false;
+          }
+          if (opts.mode === 2) {
+            const devBuf = buf.devCells;
+            if (!devBuf) return false;
+            const idx = s.y * buf.boardWidth + s.x;
+            const isCore = (buf.rawCells[idx * CELL_BYTES + 3] & 1) !== 0;
+            const curDev = devBuf[idx] ?? 0;
+            return isCore && curDev >= effectiveTargetLayers;
+          }
+          return live.layers >= effectiveTargetLayers;
         });
         if (stillSatisfied.length > 0) {
           ctx.removeMultiSelectCells(stillSatisfied.map((s) => ({ x: s.x, y: s.y })));

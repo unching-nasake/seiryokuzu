@@ -87,6 +87,7 @@ export interface UseGameSessionActionsParams {
   setSelectedCell: (v: { x: number; y: number } | null) => void;
   setPinnedFactionId: (v: number) => void;
   exitAutoPaintEditMode: (restoreModal: boolean) => void;
+  onBeforeOpenModal?: () => void;
   resetAutoPaintEditSession: () => void;
   resetCessionState: (opts?: { notifyCeasefireCancel?: boolean }) => void;
   resetPrivateStateOnAuthLoss: () => void;
@@ -139,6 +140,7 @@ export function restoreModalOpenerFocus(
 /** セッション切替・ログアウト・モーダル遷移安全性・各種 UI 状態のガード/永続化効果を集約するフック */
 export function useGameSessionActions({
   user,
+  onBeforeOpenModal,
   seasonPhase,
   factionMap,
   timelapseMode,
@@ -355,6 +357,7 @@ export function useGameSessionActions({
       if (cessionEditActiveRef.current || cessionPreviewRef.current !== null) {
         resetCessionState({ notifyCeasefireCancel: true });
       }
+      onBeforeOpenModal?.();
       setModal(nextModal);
     },
     [
@@ -364,6 +367,7 @@ export function useGameSessionActions({
       exitAutoPaintEditMode,
       mobileMenuOpen,
       modalRef,
+      onBeforeOpenModal,
       resetCessionState,
       setModal,
     ]

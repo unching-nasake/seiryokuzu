@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createEncirclementScanCache, ensureFactionCoreConnectedCells } from './encirclement';
 import {
   buildMultiSelectExecutionSteps,
   DEFAULT_COST_CONFIG,
@@ -33,6 +34,51 @@ describe('multiPaint (alliance & core)', () => {
     const alone = plan({}, cells.slice(0, 1));
     expect(alone.executable).toHaveLength(0);
     expect(alone.skipped[0].reason).toContain('保護期間中');
+  });
+
+  it('保護国への先行開戦で非同盟の宗主国が自動防衛参戦し、宗主国の同盟員は任意参戦のままとなる', () => {
+    const buf = createLandBoard(6);
+    setCell(buf, 6, 1, 1, { factionId: 1, layers: 1, isCore: true });
+    setCell(buf, 6, 2, 1, { factionId: 2, layers: 1 }); // 保護国
+    setCell(buf, 6, 1, 2, { factionId: 3, layers: 1 }); // 非同盟の宗主国（設立保護中）
+    setCell(buf, 6, 0, 1, { factionId: 4, layers: 1 }); // 宗主国の同盟員（設立保護中）
+    const cells = [
+      { x: 1, y: 2 },
+      { x: 2, y: 1 },
+      { x: 0, y: 1 },
+    ];
+    const plan = (options: Partial<MultiSelectPlanParams> = {}, selected = cells) =>
+      planMultiSelectExecution(
+        buf,
+        6,
+        selected,
+        baseParams({
+          protectedFactionTicks: new Map([
+            [3, 5],
+            [4, 5],
+          ]),
+          allianceGroups: [[3, 4]], // 宗主国と 4 は同盟だが保護国 2 とは非同盟
+          protectorates: [{ suzerain_faction_id: 3, protectorate_faction_id: 2 }],
+          ...options,
+        }),
+        (x, y, fid) => naiveNearestOwnedDist(buf, 6, x, y, fid)
+      );
+
+    // 保護国 2 への先行開戦 -> 宗主国 3 は自動参戦で解放、宗主国の同盟員 4 は保護中のまま拒否
+    const joined = plan();
+    expect(joined.executable.map((c) => c.targetFactionId)).toEqual([2, 3]);
+    expect(joined.executable[1]).toMatchObject({ needsWarConfirm: false, requiresAutoJoin: true });
+    expect(joined.skipped.map((s) => [s.x, s.y])).toEqual([[0, 1]]);
+    expect(joined.skipped[0].reason).toContain('保護期間中');
+
+    // 宗主国 3 単独選択では保護中のまま拒否
+    const suzAlone = plan({}, [{ x: 1, y: 2 }]);
+    expect(suzAlone.executable).toHaveLength(0);
+    expect(suzAlone.skipped[0].reason).toContain('保護期間中');
+
+    // 宗主国 3 が停戦中の場合は待機となり解放しない
+    const suzTruce = plan({ truceFactionTicks: new Map([[3, 2]]) }, [{ x: 1, y: 2 }, { x: 2, y: 1 }]);
+    expect(suzTruce.executable.map((c) => c.targetFactionId)).toEqual([2]);
   });
 
 
@@ -281,4 +327,86 @@ describe('multiPaint (alliance & core)', () => {
     expect(plan.executable[2].expectedNewCoreCoords).toBeUndefined();
   });
 
+  it('新規発進港を使う一括計画は冷キャッシュと温キャッシュで一致する', () => {
+    const w = 10;
+    const h = 6;
+    const buf = new Uint8Array(w * h * CELL_BYTES); // 全面を海(0)で初期化
+    // 北側西の陸地: (0..2, 0..2) と (3, 0..2) -> (1,1)=自国中核, (2,1)=既存内陸非中核, (3,1)=空き沿岸A
+    for (let y = 0; y <= 2; y++) {
+      for (let x = 0; x <= 3; x++) {
+        setCell(buf, w, x, y, { land: true });
+      }
+    }
+    setCell(buf, w, 1, 1, { land: true, factionId: 1, layers: 1, isCore: true });
+    setCell(buf, w, 2, 1, { land: true, factionId: 1, layers: 1, isCore: false });
+    // (3,1) は x=4 の北海に接する空き沿岸A
+    // 北側東の陸地: (7,1)=空き沿岸B (x=6 の北海に接する)
+    setCell(buf, w, 7, 1, { land: true });
+    // 北の海 (y=0..2, x=4..6) と南の海 (y=4..5, x=8..9) を y=3 の陸地帯で完全分断
+    for (let x = 0; x < w; x++) {
+      setCell(buf, w, x, 3, { land: true });
+    }
+    // 南の海に接する別海域の空き沿岸 C=(9,5)
+    setCell(buf, w, 9, 5, { land: true });
+
+    const findNearestOwned = (x: number, y: number, fid: number) => {
+      let best = Number.MAX_SAFE_INTEGER;
+      for (let cy = 0; cy < h; cy++) {
+        for (let cx = 0; cx < w; cx++) {
+          const off = (cy * w + cx) * CELL_BYTES;
+          if ((buf[off] & 1) === 1 && (buf[off + 4] | (buf[off + 5] << 8)) === fid) {
+            const d = Math.max(Math.abs(cx - x), Math.abs(cy - y));
+            if (d < best) best = d;
+          }
+        }
+      }
+      return best === Number.MAX_SAFE_INTEGER ? -1 : best;
+    };
+
+    const selected = [{ x: 3, y: 1 }, { x: 7, y: 1 }];
+    const coldCache = createEncirclementScanCache(w, h);
+    const coldPlan = planMultiSelectExecution(
+      buf,
+      w,
+      selected,
+      baseParams({ encirclementCache: coldCache, initialCoreRemaining: 0 }),
+      findNearestOwned,
+      undefined,
+      h
+    );
+
+    const warmCache = createEncirclementScanCache(w, h);
+    ensureFactionCoreConnectedCells(buf, w, h, 1, warmCache);
+    const warmPlan = planMultiSelectExecution(
+      buf,
+      w,
+      selected,
+      baseParams({ encirclementCache: warmCache, initialCoreRemaining: 0 }),
+      findNearestOwned,
+      undefined,
+      h
+    );
+
+    // 初回(冷キャッシュ)から A→B の両方が計画に入り、温キャッシュと完全一致する
+    expect(coldPlan.executable.map((e) => [e.x, e.y])).toEqual([
+      [3, 1],
+      [7, 1],
+    ]);
+    expect(warmPlan.executable.map((e) => [e.x, e.y])).toEqual(
+      coldPlan.executable.map((e) => [e.x, e.y])
+    );
+
+    // 別海域の空き沿岸 C は A を取得しても到達できない
+    const separateSeaPlan = planMultiSelectExecution(
+      buf,
+      w,
+      [{ x: 3, y: 1 }, { x: 9, y: 5 }],
+      baseParams({ encirclementCache: createEncirclementScanCache(w, h), initialCoreRemaining: 0 }),
+      findNearestOwned,
+      undefined,
+      h
+    );
+    expect(separateSeaPlan.executable.map((e) => [e.x, e.y])).toEqual([[3, 1]]);
+    expect(separateSeaPlan.skipped.map((s) => [s.x, s.y])).toEqual([[9, 5]]);
+  });
 });

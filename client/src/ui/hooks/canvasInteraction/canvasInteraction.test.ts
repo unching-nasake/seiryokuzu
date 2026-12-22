@@ -507,6 +507,121 @@ describe('executeSingleCellAction', () => {
     });
   });
 
+  it('色指定の単発塗り(wireMode=2)は warMaxCostAp を携行し、無料色変更(wireMode=1)は付けない', () => {
+    const colored = makeDeps(
+      {},
+      {
+        actionMode: 0,
+        paintColorId: 9,
+        user: makeUser({ faction_id: 2, permissions: { ...makeUser().permissions, can_recolor: true } }),
+      }
+    );
+    executeSingleCellAction(colored.deps, 2, 3, {
+      x: 2,
+      y: 3,
+      terrain: 1,
+      factionId: 5,
+      canExecute: true,
+      costAp: 4,
+      needsWarConfirm: false,
+    } as unknown as HoverInfo);
+    expect(colored.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'sendAction',
+        x: 2,
+        y: 3,
+        mode: 2,
+        colorId: 9,
+        confirmWar: false,
+        warMaxCostAp: 4,
+      })
+    );
+
+    const recolor = makeDeps(
+      {},
+      {
+        actionMode: 1,
+        selectedColorId: 7,
+        user: makeUser({ faction_id: 2, permissions: { ...makeUser().permissions, can_recolor: true } }),
+      }
+    );
+    executeSingleCellAction(recolor.deps, 2, 3, {
+      x: 2,
+      y: 3,
+      terrain: 1,
+      factionId: 2,
+      canExecute: true,
+      costAp: 0,
+      needsWarConfirm: false,
+    } as unknown as HoverInfo);
+    const recolorPayload = recolor.postMessage.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(recolorPayload.mode).toBe(1);
+    expect(recolorPayload.colorId).toBe(7);
+    expect(recolorPayload).not.toHaveProperty('warMaxCostAp');
+  });
+
+  it('単発開発で旧マスの inspect 結果しか無い場合は誤拒否・未確認送信をせず、一致時は warMaxCostAp 付きで送る', () => {
+    const staleInfo = {
+      x: 1,
+      y: 1,
+      terrain: 1,
+      factionId: 2,
+      isCore: false,
+      canExecute: false,
+      blockedReason: '中核マスのみ開発できます',
+      costAp: 0,
+      needsWarConfirm: false,
+    } as unknown as HoverInfo;
+
+    // 非中核 A(1,1) の旧 info を持ったまま Lv4 中核 B(2,2) をクリック -> 誤拒否せず送信もしない
+    const staleNonCore = makeDeps(
+      {
+        readLiveCellForBatch: () => ({ terrain: 1, factionId: 2, colorId: 2, layers: 1, adjacent: true }),
+      },
+      { actionMode: 2, user: makeUser({ faction_id: 2, ap: 500 }) }
+    );
+    executeSingleCellAction(staleNonCore.deps, 2, 2, staleInfo);
+    expect(staleNonCore.postMessage).not.toHaveBeenCalled();
+    expect(staleNonCore.addToast).not.toHaveBeenCalledWith('中核マスのみ開発できます', 'error');
+    expect(staleNonCore.addToast).toHaveBeenCalledWith(
+      'このマスの開発情報を確認中です。少し待ってから再度お試しください',
+      'info'
+    );
+
+    // 逆方向: live が取得できない場合も未確認のまま送信しない
+    const noLive = makeDeps(
+      { readLiveCellForBatch: () => null },
+      { actionMode: 2, user: makeUser({ faction_id: 2, ap: 500 }) }
+    );
+    executeSingleCellAction(noLive.deps, 2, 2, { ...staleInfo, isCore: true, canExecute: true, costAp: 400 });
+    expect(noLive.postMessage).not.toHaveBeenCalled();
+
+    // 対象マスと一致した情報があれば warMaxCostAp 付きで送信する
+    const valid = makeDeps(
+      {},
+      { actionMode: 2, user: makeUser({ faction_id: 2, ap: 500 }) }
+    );
+    executeSingleCellAction(valid.deps, 2, 2, {
+      x: 2,
+      y: 2,
+      terrain: 1,
+      factionId: 2,
+      isCore: true,
+      canExecute: true,
+      costAp: 400,
+      needsWarConfirm: false,
+    } as unknown as HoverInfo);
+    expect(valid.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'sendAction',
+        x: 2,
+        y: 2,
+        mode: 3,
+        warMaxCostAp: 400,
+      })
+    );
+  });
+
   it('割譲の矩形ツールで1本目が申請先勢力を自動選択してもピンチ移行時に元の申請先へ戻す', () => {
     const targetFactionIdRef = { current: 0 };
     const onAutoSelect = vi.fn((fid: number) => {

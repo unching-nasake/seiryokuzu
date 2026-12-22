@@ -173,7 +173,17 @@ export function MultiSelectBar({
   const totalActionCount = plan?.totalActionCount ?? execCount;
   const isMultiStepPaint = (actionMode === 0 || actionMode === 2) && totalActionCount > execCount;
   const allAlreadySatisfied = Boolean(
-    (actionMode === 0 || actionMode === 2) && !hasUnpaintable && execCount === 0 && alreadySatisfiedCount > 0
+    (actionMode === 0 || actionMode === 2) &&
+      !hasUnpaintable &&
+      execCount === 0 &&
+      alreadySatisfiedCount > 0 &&
+      (actionMode !== 2 || skippedCount === 0)
+  );
+  const allDevelopSkipped = Boolean(
+    actionMode === 2 && execCount === 0 && alreadySatisfiedCount === 0 && skippedCount > 0
+  );
+  const mixedDevelopNoExec = Boolean(
+    actionMode === 2 && execCount === 0 && alreadySatisfiedCount > 0 && skippedCount > 0
   );
   const insufficientAp = Boolean((actionMode === 0 || actionMode === 2) && plan?.insufficientAp);
   const withoutWar = plan?.withoutWar;
@@ -210,9 +220,13 @@ export function MultiSelectBar({
     actionMode === 2
       ? allAlreadySatisfied
         ? `すべて到達済み (${alreadySatisfiedCount}マス)`
-        : isMultiStepPaint
-          ? `一括開発 (${execCount}マス・${totalActionCount}回 / ${formatAp(totalCostAp)} AP)`
-          : `一括開発 (${execCount}マス / ${formatAp(totalCostAp)} AP)`
+        : allDevelopSkipped
+          ? `開発対象外 (${skippedCount}マス)`
+          : mixedDevelopNoExec
+            ? `到達 ${alreadySatisfiedCount} / 対象外 ${skippedCount}`
+            : isMultiStepPaint
+              ? `一括開発 (${execCount}マス・${totalActionCount}回 / ${formatAp(totalCostAp)} AP)`
+              : `一括開発 (${execCount}マス / ${formatAp(totalCostAp)} AP)`
       : actionMode === 0
       ? hasUnpaintable
         ? `塗れないマスあり (${skippedCount}マス)`
@@ -276,15 +290,26 @@ export function MultiSelectBar({
       <div class="auto-paint-editor-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <span class={`debug-badge ${actionMode === 1 ? 'multi-select-badge-recolor' : ''}`}>
-            {actionMode === 2
-              ? targetLayers !== null
-                ? `複数選択: 開発度${targetLayers}まで`
-                : '複数選択: 開発 (+1)'
-              : actionMode === 0
-                ? targetLayers !== null
-                  ? `複数選択: ${targetLayers}層まで塗る`
-                  : '複数選択: 塗る (+1層)'
-                : '複数選択: マス色変更'}
+            {(() => {
+              const devMax = Math.max(1, maxDevelopment ?? 100);
+              const badgeTarget =
+                actionMode === 2
+                  ? normalizeMultiSelectTargetLayers(targetLayers, devMax)
+                  : actionMode === 0
+                    ? normalizeMultiSelectTargetLayers(targetLayers, maxLayers)
+                    : null;
+              if (actionMode === 2) {
+                return badgeTarget !== null
+                  ? `複数選択: 開発度${badgeTarget}まで`
+                  : '複数選択: 開発 (+1)';
+              }
+              if (actionMode === 0) {
+                return badgeTarget !== null
+                  ? `複数選択: ${badgeTarget}層まで塗る`
+                  : '複数選択: 塗る (+1層)';
+              }
+              return '複数選択: マス色変更';
+            })()}
           </span>
           <span style={{ fontSize: '12px', fontWeight: 700 }}>
             {running ? `残り ${selectedCount} マス` : `選択 ${selectedCount} / ${maxCells} マス`}
@@ -309,11 +334,15 @@ export function MultiSelectBar({
                 : actionMode === 2
                   ? allAlreadySatisfied
                     ? `すべて目標開発度以上に到達済み`
-                    : insufficientAp
-                      ? `AP不足 (必要 ${formatAp(totalCostAp)} / 保有 ${formatAp(availableAp)} AP)`
-                      : isMultiStepPaint
-                        ? `開発 ${execCount}マス (計${totalActionCount}回) · 消費 ${formatAp(totalCostAp)} AP${durationSec > 0 ? ` (約${durationSec}秒)` : ''}`
-                        : `開発 ${execCount}マス · 消費 ${formatAp(totalCostAp)} AP`
+                    : allDevelopSkipped
+                      ? `開発対象外 (${skippedCount}マス)`
+                      : mixedDevelopNoExec
+                        ? `到達済み ${alreadySatisfiedCount}マス · 開発対象外 ${skippedCount}マス`
+                        : insufficientAp
+                          ? `AP不足 (必要 ${formatAp(totalCostAp)} / 保有 ${formatAp(availableAp)} AP)`
+                          : isMultiStepPaint
+                            ? `開発 ${execCount}マス (計${totalActionCount}回) · 消費 ${formatAp(totalCostAp)} AP${durationSec > 0 ? ` (約${durationSec}秒)` : ''}`
+                            : `開発 ${execCount}マス · 消費 ${formatAp(totalCostAp)} AP${skippedCount > 0 ? ` (対象外 ${skippedCount}マス)` : ''}`
                   : actionMode === 0
                   ? hasUnpaintable
                     ? `塗れないマスあり (${skippedCount}マス)`
@@ -554,7 +583,7 @@ export function MultiSelectBar({
             return (
               <div
                 class="multi-select-target-layer"
-                title="選択した自勢力マスが指定した開発度になるまで AP のみで開発します"
+                title="選択した自勢力の中核マスが指定した開発度になるまで AP のみで開発します"
               >
                 <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>目標開発度:</span>
                 <button
@@ -578,7 +607,7 @@ export function MultiSelectBar({
             );
           })()}
           <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-            ※AP消費のみ・自勢力マスのみ対象
+            ※AP消費のみ・自勢力の中核マスのみ対象
           </span>
         </div>
       ) : actionMode === 0 ? (

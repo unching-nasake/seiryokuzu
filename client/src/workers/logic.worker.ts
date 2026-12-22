@@ -117,6 +117,7 @@ interface InspectMsg {
   support?: AllianceSupport;
   seaSupplySupport?: SeaSupplySupport;
   allianceGroups?: number[][];
+  protectorates?: Array<{ suzerain_faction_id: number; protectorate_faction_id: number }>;
   warFactionIds: number[];
   allWarPairs?: Array<[number, number]>;
   encirclementCaptureTicks?: number;
@@ -155,6 +156,7 @@ interface PlanMultiSelectMsg {
   support?: AllianceSupport;
   seaSupplySupport?: SeaSupplySupport;
   allianceGroups?: number[][];
+  protectorates?: Array<{ suzerain_faction_id: number; protectorate_faction_id: number }>;
   warFactionIds: number[];
   allWarPairs?: Array<[number, number]>;
   encirclementCaptureTicks?: number;
@@ -1225,6 +1227,7 @@ function executePlanMultiSelect(
       support: msg.support,
       seaSupplySupport: msg.seaSupplySupport,
       allianceGroups: msg.allianceGroups,
+      protectorates: msg.protectorates,
       warFactionIds: warSet,
       allWarPairs: msg.allWarPairs,
       encirclementCaptureTicks: msg.encirclementCaptureTicks,

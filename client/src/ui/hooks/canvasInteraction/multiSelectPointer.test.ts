@@ -4,6 +4,7 @@ import { createBoardBuffers } from '../../../shared/sab';
 import {
   handleMultiSelectClusterClick,
   handleMultiSelectPointerUp,
+  interruptMultiSelectForPinch,
   type MultiSelectPointerDeps,
 } from './multiSelectPointer';
 
@@ -173,5 +174,121 @@ describe('複数選択の矩形選択（海マス除外と上限計数）', () =
     // 既選択マスの色上書きだけは実行され、海マスによる上限超過警告は出ない
     expect(deps.addMultiSelectCells).toHaveBeenCalledWith([{ x: 0, y: 0, colorId: 7 }], false);
     expect(deps.addToast).not.toHaveBeenCalled();
+  });
+
+  it('全クリアで selectionGen が進んだ後の旧矩形解放とピンチ移行は旧選択を復活させない', () => {
+    let nowMs = 1000;
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+    try {
+      const selectionGenRef = { current: 1 };
+      const buf = createBoardBuffers(4, 1);
+      for (let i = 0; i < 4; i++) buf.rawCells[i * 8] = 1;
+      const cellX = { x: 0, y: 0, colorId: null };
+      const snapshotBefore = new Map([[0, cellX]]);
+      const cellsRef = { current: new Map<number, { x: number; y: number; colorId: number | null }>() };
+      const setMultiSelectCells = vi.fn((next: Map<number, { x: number; y: number; colorId: number | null }>) => {
+        cellsRef.current = next;
+      });
+      const addMultiSelectCells = vi.fn(() => 1);
+      const deps = {
+        buffersRef: { current: buf },
+        rendererRef: { current: { screenToBoard: () => ({ x: 2, y: 0 }) } },
+        stateRef: {
+          current: {
+            boardWidth: 4,
+            boardHeight: 1,
+            season: { effective_max_ap: 10 },
+            user: { faction_id: 1, permissions: { can_recolor: false } },
+            actionMode: 0,
+            paintColorId: null,
+            eyedropperActive: false,
+          },
+        },
+        multiSelectActiveRef: { current: true },
+        multiSelectRunningRef: { current: false },
+        multiSelectSpacePanRef: { current: false },
+        multiSelectToolRef: { current: 'rect' },
+        multiSelectCellsRef: cellsRef,
+        multiSelectSelectionGenRef: selectionGenRef,
+        multiSelectRectDragRef: {
+          current: {
+            active: true,
+            pointerId: 1,
+            mode: 'add',
+            startX: 0,
+            startY: 0,
+            curX: 2,
+            curY: 0,
+            selectionGen: 1,
+          },
+        },
+        multiSelectCellStrokeRef: {
+          current: {
+            active: true,
+            pointerId: 2,
+            mode: 'add',
+            visited: new Set([1]),
+            lastX: 1,
+            lastY: 0,
+            snapshotBefore,
+            startedAt: 1000,
+            movedCell: false,
+            lastSoundAt: 0,
+            limitNotified: false,
+            selectionGen: 1,
+          },
+        },
+        setMultiSelectCells,
+        addMultiSelectCells,
+        removeMultiSelectCells: vi.fn(() => 0),
+        requestOverlayRedraw: vi.fn(),
+        addToast: vi.fn(),
+      } as unknown as MultiSelectPointerDeps;
+
+      // 全クリアで selectionGen を進める
+      selectionGenRef.current = 2;
+      nowMs = 1100; // 400ms 未満
+
+      // ピンチ移行でも X を復元しない
+      interruptMultiSelectForPinch(deps);
+      expect(setMultiSelectCells).not.toHaveBeenCalled();
+      expect(cellsRef.current.size).toBe(0);
+
+      // 旧矩形の解放でも追加しない
+      deps.multiSelectRectDragRef.current = {
+        active: true,
+        pointerId: 1,
+        mode: 'add',
+        startX: 0,
+        startY: 0,
+        curX: 2,
+        curY: 0,
+        selectionGen: 1,
+      };
+      handleMultiSelectPointerUp(deps, { pointerId: 1, clientX: 20, clientY: 0 } as PointerEvent);
+      expect(addMultiSelectCells).not.toHaveBeenCalled();
+
+      // 対照: 同一 selectionGen の通常ピンチ取り消しは X を復元する
+      deps.multiSelectCellStrokeRef.current = {
+        active: true,
+        pointerId: 3,
+        mode: 'add',
+        visited: new Set([1]),
+        lastX: 1,
+        lastY: 0,
+        snapshotBefore,
+        startedAt: 1100,
+        movedCell: false,
+        lastSoundAt: 0,
+        limitNotified: false,
+        selectionGen: 2,
+      };
+      nowMs = 1200;
+      interruptMultiSelectForPinch(deps);
+      expect(setMultiSelectCells).toHaveBeenCalledWith(snapshotBefore);
+      expect(cellsRef.current.get(0)).toEqual(cellX);
+    } finally {
+      perfSpy.mockRestore();
+    }
   });
 });

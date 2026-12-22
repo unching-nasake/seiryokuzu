@@ -778,6 +778,23 @@ export function hasOwnCoreConnectedSeaSupply(
 }
 
 /**
+ * 指定勢力の中核連結セル集合をキャッシュへ遅延初期化して返す（既に構築済みなら再走査しない）。
+ */
+export function ensureFactionCoreConnectedCells(
+  rawCells: Uint8Array,
+  boardWidth: number,
+  boardHeight: number,
+  factionId: number,
+  cache: EncirclementScanCache
+): Set<number> {
+  const existing = cache.coreConnectedCellsByFaction.get(factionId);
+  if (existing) return existing;
+  const { seaRegionId } = ensureSeaRegions(rawCells, boardWidth, boardHeight, cache);
+  getFactionPortSeas(rawCells, boardWidth, boardHeight, factionId, seaRegionId, cache);
+  return cache.coreConnectedCellsByFaction.get(factionId) ?? new Set<number>();
+}
+
+/**
  * 指定セルが4近傍で海に接する沿岸であり、かつ自勢力が同じ海域に4近傍で接する沿岸マスを持つ場合、
  * 対象セルからのチェビシェフ距離が最小となる自勢力沿岸マス群と、その距離を返す。
  * `extraCoastalCellsBySea` を渡すと、仮想所有マスやバッチ先行獲得マスの沿岸も合算して探索する。

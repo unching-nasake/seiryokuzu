@@ -109,6 +109,8 @@ export interface MultiSelectPlanParams {
   seaSupplySupport?: import('../diplomacy').SeaSupplySupport;
   /** 各同盟の加盟勢力ID一覧（開戦時の防衛同盟自動参戦による仮想海上補給反映用） */
   allianceGroups?: ReadonlyArray<ReadonlyArray<number>>;
+  /** 保護関係一覧（保護国への開戦時に非同盟の宗主国が自動防衛参戦する条件の反映用） */
+  protectorates?: ReadonlyArray<{ suzerain_faction_id: number; protectorate_faction_id: number }>;
   warFactionIds: ReadonlySet<number>;
   allWarPairs?: ReadonlyArray<readonly [number, number]>;
   encirclementCaptureTicks?: number;

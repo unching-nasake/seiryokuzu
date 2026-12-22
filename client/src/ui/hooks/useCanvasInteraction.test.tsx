@@ -291,6 +291,63 @@ describe('useCanvasInteraction', () => {
     );
   });
 
+  it('モーダル進入（開いたまま解放・開いて閉じてから解放）と所属切替を跨いだ旧押下は送信0件、通常AP更新のみなら1件送信される', () => {
+    const modalRef: { current: string | null } = { current: null };
+    const { params, sendMessage } = makeInteractionParams({
+      panOffsetX: { current: 0 },
+      confirmTapMode: false,
+    });
+    params.modalRef = modalRef;
+    let api!: ReturnType<typeof useCanvasInteraction>;
+    function Harness() {
+      api = useCanvasInteraction(params);
+      return null;
+    }
+    const host = createHost();
+    render(<Harness />, host);
+
+    // 1. 押下 -> モーダル開く -> 開いたまま解放 -> 0件
+    api.handlePointerDown(makePointerEvent('pointerdown', { clientX: 40, clientY: 40 }));
+    modalRef.current = 'ranking';
+    api.cancelAllGestures();
+    api.handlePointerUp(makePointerEvent('pointerup', { clientX: 40, clientY: 40 }));
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    // 2. 押下 -> モーダル開く -> 閉じる -> 解放 -> 0件
+    modalRef.current = null;
+    api.handlePointerDown(makePointerEvent('pointerdown', { clientX: 40, clientY: 40 }));
+    modalRef.current = 'help';
+    api.cancelAllGestures();
+    modalRef.current = null;
+    api.handlePointerUp(makePointerEvent('pointerup', { clientX: 40, clientY: 40 }));
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    // 3. 押下(A: faction_id=2) -> 所属変更(B: faction_id=9) -> 解放 -> 0件
+    api.handlePointerDown(makePointerEvent('pointerdown', { clientX: 40, clientY: 40 }));
+    params.stateRef.current = {
+      ...params.stateRef.current,
+      user: params.stateRef.current.user
+        ? { ...params.stateRef.current.user, faction_id: 9 }
+        : null,
+    };
+    api.handlePointerUp(makePointerEvent('pointerup', { clientX: 40, clientY: 40 }));
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    // 4. 通常の AP 更新のみなら取り消さず 1 件送信される
+    api.handlePointerDown(makePointerEvent('pointerdown', { clientX: 40, clientY: 40 }));
+    params.stateRef.current = {
+      ...params.stateRef.current,
+      user: params.stateRef.current.user
+        ? { ...params.stateRef.current.user, ap: 42 }
+        : null,
+    };
+    api.handlePointerUp(makePointerEvent('pointerup', { clientX: 40, clientY: 40 }));
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'sendAction', expectedFactionId: 9 })
+    );
+  });
+
   it('制御した rAF でタブ非表示→復帰後に慣性 panBy が 0 回になり、通常フレームでは減衰して移動する', () => {
     let nowMs = 1000;
     const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowMs);

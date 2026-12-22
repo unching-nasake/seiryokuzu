@@ -79,3 +79,73 @@ it('独立ビューアの失敗時は表示位置を保持し、再試行・前�
   }
   expect(dispose).toHaveBeenCalledOnce();
 });
+
+it('独立ビューアでボタンやその内部要素にフォーカスしたまま Space を押しても再生切替へ横取りしない', async () => {
+  vi.resetModules();
+  const doc = new FakeDocument();
+  doc.hidden = true;
+  const meta = {
+    version: 2, season_id: 1, max_layers: 10, assimilation_required_ticks: 10, factions: [],
+    initial_settings: { overlayMode: 0, showFactionNames: false, showLeaderboard: false },
+    frames: [0, 1].map(i => ({
+      id: i + 1, tick_number: i * 10, board_width: 4, board_height: 2,
+      created_at: '2026-12-16T00:00:00Z', encoding: 0,
+    })),
+  };
+  const data = new Blob([new Uint8Array(4 * 2 * 8)]).stream().pipeThrough(new CompressionStream('gzip'));
+  const valid = uint8ArrayToBase64(new Uint8Array(await new Response(data).arrayBuffer()));
+  const elements = [valid, valid].map(textContent => ({ textContent }));
+  Object.assign(doc, {
+    getElementById(id: string) {
+      if (id === 'app') return doc.body;
+      if (id === 'seiryokuzu-timelapse-meta') return { textContent: JSON.stringify(meta) };
+      if (id === 'seiryokuzu-timelapse-standalone-style') return {};
+      return null;
+    },
+    querySelectorAll: () => elements,
+  });
+  const win = Object.assign(new EventTarget(), { innerWidth: 1200, innerHeight: 800 });
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('window', win);
+  const dispatchKey = (target: unknown, key: string) => {
+    const ev = new Event('keydown', { cancelable: true }) as KeyboardEvent;
+    Object.defineProperties(ev, {
+      key: { value: key },
+      target: { value: target },
+      isComposing: { value: false },
+      keyCode: { value: key === ' ' ? 32 : 0 },
+      ctrlKey: { value: false },
+      metaKey: { value: false },
+      altKey: { value: false },
+      shiftKey: { value: false },
+    });
+    win.dispatchEvent(ev);
+    return ev;
+  };
+  try {
+    await act(async () => { await import('./main'); });
+    const tick = () => doc.body.findAll(el => el.tagName === 'SPAN' && el.textContent.startsWith('Tick #'))[0]?.textContent;
+    await vi.waitFor(() => expect(tick()).toBe('Tick #0'));
+
+    const btn = doc.body.findButtons()[0]!;
+    Object.assign(btn, {
+      closest: (sel: string) => (sel.includes('button') ? btn : null),
+    });
+    const btnSpace = dispatchKey(btn, ' ');
+    expect(btnSpace.defaultPrevented).toBe(false);
+
+    const innerChild = {
+      tagName: 'SPAN',
+      closest: (sel: string) => (sel.includes('button') ? btn : null),
+    };
+    const innerSpace = dispatchKey(innerChild, ' ');
+    expect(innerSpace.defaultPrevented).toBe(false);
+
+    // 対照: 背景(body)の Space は再生切替として処理(preventDefault)される
+    const bgSpace = dispatchKey(doc.body, ' ');
+    expect(bgSpace.defaultPrevented).toBe(true);
+  } finally {
+    act(() => render(null, doc.body as unknown as Element));
+    vi.unstubAllGlobals();
+  }
+});

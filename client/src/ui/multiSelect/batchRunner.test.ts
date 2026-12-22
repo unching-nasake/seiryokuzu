@@ -2031,4 +2031,149 @@ describe('batchRunner helpers', () => {
       expect(removeMultiSelectCells).not.toHaveBeenCalled();
     }
   });
+
+  it('一括開発(mode=2)終了時の alreadySatisfied 整理は塗り層ではなく開発度・中核・所属で確認する', async () => {
+    const bw = 4;
+    const bh = 2;
+    const buf = createBoardBuffers(bw, bh);
+    const devCells = new Uint8Array(bw * bh);
+    buf.devCells = devCells;
+    buf.devCellsBuffer = devCells.buffer;
+    const idxA = 1; // (1,0): 塗り層1, 開発度3, 中核 (既達)
+    const idxB = 2; // (2,0): 塗り層1, 開発度2->3, 中核 (実行)
+    const idxC = 3; // (3,0): 塗り層1, 開発度3, 非中核 (中核喪失 -> 達成扱いしない)
+    for (const idx of [idxA, idxB, idxC]) {
+      const off = idx * CELL_BYTES;
+      buf.rawCells[off] = 1;
+      buf.rawCells[off + 2] = 1; // layers = 1 (< target 3)
+      buf.rawCells[off + 3] = idx === idxC ? 0 : 1; // isCore
+      buf.rawCells[off + 4] = 1; // factionId = 1
+    }
+    devCells[idxA] = 3;
+    devCells[idxB] = 2;
+    devCells[idxC] = 3;
+
+    const removeMultiSelectCells = vi.fn();
+    const batchWaitersRef = { current: new Map<number, (res: never) => void>() };
+    const netWorker = {
+      postMessage: vi.fn((msg: { type?: string; actionId?: number }) => {
+        if (msg.type === 'sendAction' && typeof msg.actionId === 'number') {
+          devCells[idxB] = 3;
+          queueMicrotask(() => {
+            batchWaitersRef.current.get(msg.actionId!)?.({
+              kind: 'ok',
+              ap: 50,
+              costAp: 20,
+              boardVersion: 20,
+              appliedOwner: 1,
+              appliedLayers: 3,
+            } as never);
+          });
+        }
+      }),
+    } as unknown as Worker;
+
+    const ctx: MultiSelectBatchRunnerContext = {
+      buffersRef: { current: buf },
+      netWorkerRef: { current: netWorker },
+      stateRef: {
+        current: {
+          boardWidth: bw,
+          boardHeight: bh,
+          user: { id: 10, logout_id: 's', username: 'u', role: 'user', faction_id: 1, ap: 100, last_ap_refill: '' } as never,
+          factions: [{ id: 1, name: 'F1', color_id: 1, leader_user_id: 10, territory_count: 3, core_count: 2, member_count: 1 }] as never,
+          diplomacy: { wars: [], truces: [], alliances: [], pact_requests: [] } as never,
+          myWarSet: new Set<number>(),
+          season: {
+            phase: 'active',
+            season_id: 1,
+            tick_number: 1,
+            next_tick_unix: 0,
+            cost_config: DEFAULT_COST_CONFIG,
+            game_rules: { max_layers: 10, max_development: 5 } as never,
+          } as never,
+          actionMode: 2,
+          selectedColorId: 1,
+          paintColorId: null,
+        },
+      },
+      wsConnectedRef: { current: true },
+      boardSyncedRef: { current: true },
+      wsGenRef: { current: 1 },
+      timelapseModeRef: { current: false },
+      unmountedRef: { current: false },
+      multiSelectActiveRef: { current: true },
+      multiSelectRunningRef: { current: false },
+      multiSelectCancelRef: { current: false },
+      multiSelectCancelWakeRef: { current: null },
+      multiSelectCurrentCellRef: { current: null },
+      multiSelectCellsRef: {
+        current: new Map([
+          [idxA, { x: 1, y: 0 }],
+          [idxB, { x: 2, y: 0 }],
+          [idxC, { x: 3, y: 0 }],
+        ]),
+      },
+      multiSelectSelectionGenRef: { current: 1 },
+      nextActionIdRef: { current: 0 },
+      nextBatchIdRef: { current: 0 },
+      sentActionQueueRef: { current: [] },
+      batchActionWaitersRef: batchWaitersRef as never,
+      unknownBatchCellsRef: { current: new Map() },
+      setMultiSelectRunning: vi.fn(),
+      setMultiSelectProgress: vi.fn(),
+      setPendingBatchWar: vi.fn(),
+      addToast: vi.fn(),
+      refreshFactionsNow: vi.fn(),
+      removeMultiSelectCells,
+      scheduleMultiSelectPlan: vi.fn(),
+      requestOverlayRedraw: vi.fn(),
+    };
+
+    const plan: MultiSelectPlan = {
+      executable: [
+        {
+          x: 2,
+          y: 0,
+          key: idxB,
+          kind: 'develop',
+          startLayers: 2,
+          colorId: null,
+          costAp: 20,
+          targetFactionId: 1,
+          needsWarConfirm: false,
+          isEnclave: false,
+          coreDistance: 0,
+          coreDistanceAddedAp: 0,
+          order: 1,
+        },
+      ],
+      skipped: [],
+      alreadySatisfied: [
+        { x: 1, y: 0, key: idxA, layers: 3 },
+        { x: 3, y: 0, key: idxC, layers: 3 },
+      ],
+      warTargets: [],
+      totalCostAp: 20,
+      insufficientAp: false,
+      targetLayers: 3,
+      counts: { claim: 0, reinforce: 0, capture: 0, recolor: 0, develop: 1 } as never,
+      enclaveCount: 0,
+      coreDistancePenaltyCount: 0,
+      reorderedForAdjacency: false,
+    };
+
+    await executeMultiSelectBatch(ctx, plan, {
+      mode: 2,
+      colorId: 0,
+      approvedWarFactionIds: new Set<number>(),
+    });
+
+    const removedCoords = removeMultiSelectCells.mock.calls
+      .flatMap((c) => c[0] as Array<{ x: number; y: number }>)
+      .map((p) => `${p.x},${p.y}`);
+    expect(removedCoords).toContain('1,0'); // A: 開発度3・中核 -> 解除
+    expect(removedCoords).toContain('2,0'); // B: 開発成功 -> 解除
+    expect(removedCoords).not.toContain('3,0'); // C: 中核喪失 -> 達成扱いしない
+  });
 });

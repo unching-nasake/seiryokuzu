@@ -1183,6 +1183,124 @@ async fn single_paint_at_war_enforces_max_cost_ap_without_war_confirm() {
     assert_eq!(state.board.read().cells[idx_b].faction_id, 1);
 }
 
+#[tokio::test]
+async fn single_paint_colored_at_war_enforces_max_cost_ap_without_war_confirm() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let mut board = Board::from_terrain(50, 50, &vec![1u8; 2500]);
+    let idx_a = board.idx(10, 10);
+    let idx_b = board.idx(11, 10);
+    board.cells[idx_a].faction_id = 1;
+    board.cells[idx_a].color_id = 1;
+    board.cells[idx_a].layers = 1;
+    board.cells[idx_a].set_core(true);
+    board.cells[idx_b].faction_id = 2;
+    board.cells[idx_b].color_id = 2;
+    board.cells[idx_b].layers = 2;
+    board.cells[idx_b].set_core(false);
+    let state = AppState::new(test_config(), pool, board, params, 1);
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let now = crate::db::now_rfc3339();
+    for (fid, name, color) in [(1i64, "A", 1i64), (2i64, "B", 2i64)] {
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at) VALUES (?, 1, ?, ?, ?, ?)",
+        )
+        .bind(fid).bind(name).bind(color).bind(fid).bind(&now)
+        .execute(&state.pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, ap, faction_id, created_at) VALUES (?, ?, 'hash', 50, ?, ?)",
+        )
+        .bind(fid).bind(format!("u{fid}")).bind(fid).bind(&now)
+        .execute(&state.pool).await.unwrap();
+        sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (?, ?, ?)")
+            .bind(fid).bind(fid).bind(&now)
+            .execute(&state.pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,attacker_faction_id,started_at) VALUES(1,1,2,1,?)")
+        .bind(&now).execute(&state.pool).await.unwrap();
+
+    let ap_before: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id=1")
+        .fetch_one(&state.pool).await.unwrap();
+
+    // 色指定通常塗り(PaintColored): 上限 1 AP を超えるなら STATUS_ERROR で AP・盤面を変更しない
+    let rejected = process_cell_action_for_user(
+        &state,
+        "127.0.0.1",
+        1,
+        ClientActionMsg {
+            x: 11,
+            y: 10,
+            mode: ActionMode::PaintColored,
+            color_id: 9,
+            confirm_war: None,
+            expected_faction_id: Some(1),
+            condition: Some(PaintCondition {
+                expected_owner: None,
+                disable_alliance_support: false,
+                target_layers: 0,
+                reinforce_only: false,
+                max_cost_ap: Some(1),
+            }),
+        },
+    )
+    .await;
+    assert_eq!(rejected[1], STATUS_ERROR);
+    let quoted_cost = u16::from_le_bytes([rejected[8], rejected[9]]);
+    assert!(quoted_cost > 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT ap FROM users WHERE id=1").fetch_one(&state.pool).await.unwrap(),
+        ap_before
+    );
+    assert_eq!(state.board.read().cells[idx_b].faction_id, 2);
+    assert_eq!(state.board.read().cells[idx_b].color_id, 2);
+    assert_eq!(state.board.read().cells[idx_b].layers, 2);
+
+    // 同額上限なら指定色(9)で成功
+    let ok = process_cell_action_for_user(
+        &state,
+        "127.0.0.1",
+        1,
+        ClientActionMsg {
+            x: 11,
+            y: 10,
+            mode: ActionMode::PaintColored,
+            color_id: 9,
+            confirm_war: None,
+            expected_faction_id: Some(1),
+            condition: Some(PaintCondition {
+                expected_owner: None,
+                disable_alliance_support: false,
+                target_layers: 0,
+                reinforce_only: false,
+                max_cost_ap: Some(quoted_cost),
+            }),
+        },
+    )
+    .await;
+    assert_eq!(ok[1], STATUS_OK);
+    assert_eq!(state.board.read().cells[idx_b].faction_id, 1);
+    assert_eq!(state.board.read().cells[idx_b].color_id, 9);
+
+    // 無料の色変更(Recolor)は max_cost_ap なしでも維持される
+    let recolor_ok = process_cell_action_for_user(
+        &state,
+        "127.0.0.1",
+        1,
+        ClientActionMsg {
+            x: 11,
+            y: 10,
+            mode: ActionMode::Recolor,
+            color_id: 5,
+            confirm_war: None,
+            expected_faction_id: Some(1),
+            condition: None,
+        },
+    )
+    .await;
+    assert_eq!(recolor_ok[1], STATUS_OK);
+    assert_eq!(state.board.read().cells[idx_b].color_id, 5);
+}
+
 /// 課題2: 開戦確認後に防衛同盟へ新勢力が加盟した場合、単発開戦は STATUS_WAR_CONFIRM で拒否され、
 /// 交戦・待機・AP・盤面・設立保護が一切変更されないことを検証。
 #[tokio::test]

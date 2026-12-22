@@ -775,7 +775,21 @@ describe('重ね塗りの遅延成功応答と確定層数の照合', () => {
       isDevelop: true,
     });
     const rec = createBatchCellReconciler(ctx.deps);
-    rec.noteSnapshot(2, 20, 1);
+    rec.noteSnapshot(2, 20, 1, 1);
+    // 通常盤面だけでは開発度未同期のため結果不明のまま維持する
+    rec.reconcile(board.buf, true);
+    expect(ctx.unknownBatchCells.size).toBe(1);
+    expect(ctx.restoreMultiSelectCells).not.toHaveBeenCalled();
+    expect(ctx.removeMultiSelectCells).not.toHaveBeenCalled();
+
+    // 旧世代の devSnapshot は無視される
+    expect(rec.noteDevSnapshot(0, 1)).toBe(false);
+    expect(rec.noteDevSnapshot(1, 0)).toBe(false);
+    rec.reconcile(board.buf, true);
+    expect(ctx.unknownBatchCells.size).toBe(1);
+
+    // 正式な開発度同期後に再照合して復元する
+    expect(rec.noteDevSnapshot(1, 1)).toBe(true);
     rec.reconcile(board.buf, true);
     expect(ctx.unknownBatchCells.size).toBe(0);
     expect(ctx.restoreMultiSelectCells).toHaveBeenCalledWith([{ x: 1, y: 1, colorId: null }]);
@@ -799,6 +813,48 @@ describe('重ね塗りの遅延成功応答と確定層数の照合', () => {
     });
     rec.reconcile(board.buf, true);
     expect(ctx.removeMultiSelectCells).toHaveBeenCalledWith([{ x: 1, y: 1 }]);
+    expect(ctx.restoreMultiSelectCells).not.toHaveBeenCalled();
+  });
+
+  it('再接続時に通常盤面(Lv1)→開発度(Lv2)の順で届いた場合、正式な開発度受信まで保留しLv2到達後は復元しない', () => {
+    const board = makeBoard({ bw: 4, bh: 4 });
+    const devCells = new Uint8Array(16);
+    board.buf.devCells = devCells;
+    board.buf.devCellsBuffer = devCells.buffer;
+    board.setCell(2, 2, 2, 1);
+    devCells[2 * 4 + 2] = 1; // 通常盤面到着時点ではまだ旧開発度 1
+    const actor = { wsGen: 1, userId: 7, logoutId: 's1', factionId: 2 };
+    const ctx = makeDeps(board.buf, {
+      stateRef: { current: { user: { id: 7, logout_id: 's1', faction_id: 2 } } },
+    });
+    ctx.unknownBatchCells.set('2,2', {
+      ...actor,
+      actionId: 9,
+      x: 2,
+      y: 2,
+      colorId: null,
+      selectionGen: 10,
+      expectedOwner: 2,
+      expectedNextLayer: 2,
+      targetLayer: 2,
+      maxLayers: 5,
+      isDevelop: true,
+    });
+
+    const rec = createBatchCellReconciler(ctx.deps);
+    // 1. 通常盤面が到着しても結果不明を維持する
+    rec.noteSnapshot(5, 50, 2, 3);
+    rec.reconcile(board.buf, true);
+    expect(ctx.unknownBatchCells.has('2,2')).toBe(true);
+    expect(ctx.restoreMultiSelectCells).not.toHaveBeenCalled();
+    expect(ctx.removeMultiSelectCells).not.toHaveBeenCalled();
+
+    // 2. サーバーで成功していた Lv2 が正式な開発度スナップショットで到着 -> 達成済みとして選択解除（復元しない）
+    devCells[2 * 4 + 2] = 2;
+    expect(rec.noteDevSnapshot(3, 2)).toBe(true);
+    rec.reconcile(board.buf, true);
+    expect(ctx.unknownBatchCells.size).toBe(0);
+    expect(ctx.removeMultiSelectCells).toHaveBeenCalledWith([{ x: 2, y: 2 }]);
     expect(ctx.restoreMultiSelectCells).not.toHaveBeenCalled();
   });
 });

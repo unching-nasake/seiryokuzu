@@ -12,7 +12,6 @@ import {
   HoverInfo,
   MAX_LAYERS,
   DEFAULT_MAX_DEVELOPMENT,
-  computeDevelopApCost,
   SeasonStatus,
   UserProfile,
   WireActionMode,
@@ -266,20 +265,13 @@ export function executeSingleCellAction(
           deps.addToast('自勢力のマスのみ開発できます', 'error');
           return;
         }
-        if (info && !info.isCore) {
-          deps.addToast('中核マスのみ開発できます', 'error');
-          return;
-        }
         const maxDevCfg = cur.season.game_rules?.max_development ?? DEFAULT_MAX_DEVELOPMENT;
         if (maxDevCfg <= 1) {
           deps.addToast('現在マス開発は無効になっています', 'error');
           return;
         }
-        const estCost = computeDevelopApCost(1, cur.season.cost_config);
-        if (cur.user.ap < estCost) {
-          deps.addToast(`APが不足しています（保有: ${formatAp(cur.user.ap)} AP）`, 'error');
-          return;
-        }
+        deps.addToast('このマスの開発情報を確認中です。少し待ってから再度お試しください', 'info');
+        return;
       } else {
         if (cur.user.ap <= 0) {
           deps.addToast(`APが不足しています（保有: ${formatAp(cur.user.ap)} AP）`, 'error');
@@ -300,6 +292,10 @@ export function executeSingleCellAction(
           return;
         }
       }
+    }
+    if (cur.actionMode === 2) {
+      deps.addToast('このマスの開発情報を確認中です。少し待ってから再度お試しください', 'info');
+      return;
     }
   }
   const { wireMode, wireColorId } = resolveWireAction(
@@ -341,7 +337,9 @@ export function executeSingleCellAction(
     costAp: hasMatchedInfo ? matchedInfo!.costAp : 1,
     costKnown: hasMatchedInfo,
     confirmWar: false,
-    ...(hasMatchedInfo && (wireMode === 0 || wireMode === 3) ? { warMaxCostAp: matchedInfo!.costAp } : {}),
+    ...(hasMatchedInfo && (wireMode === 0 || wireMode === 2 || wireMode === 3)
+      ? { warMaxCostAp: matchedInfo!.costAp }
+      : {}),
     disableAllianceSupport: cur.singleSupport === false,
     expectedFactionId: cur.user.faction_id,
     expectedUserId: cur.user.id,
@@ -363,7 +361,7 @@ export function handleNormalBoardClick(
   const cur = deps.stateRef.current;
   if (
     cur.eyedropperActive &&
-    (cur.actionMode === 1 || Boolean(cur.user?.permissions.can_recolor)) &&
+    (cur.actionMode === 1 || (cur.actionMode === 0 && Boolean(cur.user?.permissions.can_recolor))) &&
     !deps.multiSelectRunningRef.current
   ) {
     deps.pickColorAt(pos.x, pos.y);

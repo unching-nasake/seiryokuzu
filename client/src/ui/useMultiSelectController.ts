@@ -285,11 +285,21 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
   const [multiSelectTool, setMultiSelectTool] = useState<MultiSelectTool>('cell');
   const multiSelectToolRef = useRef<MultiSelectTool>('cell');
   multiSelectToolRef.current = multiSelectTool;
-  const [multiSelectTargetLayers, setMultiSelectTargetLayersState] = useState<number | null>(() =>
-    loadMultiSelectTargetLayersPref()
+  const [multiSelectTargetPaintLayers, setMultiSelectTargetPaintLayersState] = useState<
+    number | null
+  >(() => loadMultiSelectTargetLayersPref());
+  const [multiSelectTargetDevLevel, setMultiSelectTargetDevLevelState] = useState<number | null>(
+    null
   );
+  const multiSelectTargetLayers =
+    actionMode === 2
+      ? multiSelectTargetDevLevel
+      : actionMode === 0
+        ? multiSelectTargetPaintLayers
+        : null;
   const multiSelectTargetLayersRef = useRef<number | null>(multiSelectTargetLayers);
   multiSelectTargetLayersRef.current = multiSelectTargetLayers;
+  const maxDevelopment = stateRef.current.season.game_rules?.max_development;
   const [multiSelectCells, setMultiSelectCells] = useState<Map<number, MultiSelectCell>>(
     () => new Map()
   );
@@ -352,14 +362,24 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
 
   const setMultiSelectTargetLayers = useCallback(
     (next: number | null) => {
-      if (multiSelectTargetLayersRef.current !== next) {
-        multiSelectTargetLayersRef.current = next;
+      const curMode = stateRef.current.actionMode;
+      const effMax =
+        curMode === 2
+          ? Math.max(1, stateRef.current.season.game_rules?.max_development ?? 100)
+          : Math.max(1, stateRef.current.season.game_rules?.max_layers ?? MAX_LAYERS);
+      const normalized = normalizeMultiSelectTargetLayers(next, effMax);
+      if (multiSelectTargetLayersRef.current !== normalized) {
+        multiSelectTargetLayersRef.current = normalized;
         invalidateMultiSelectPlan();
       }
-      setMultiSelectTargetLayersState(next);
-      saveMultiSelectTargetLayersPref(next);
+      if (curMode === 2) {
+        setMultiSelectTargetDevLevelState(normalized);
+      } else {
+        setMultiSelectTargetPaintLayersState(normalized);
+        saveMultiSelectTargetLayersPref(normalized);
+      }
     },
-    [invalidateMultiSelectPlan]
+    [invalidateMultiSelectPlan, stateRef]
   );
   const multiSelectPlanQueuedAtRef = useRef<number | null>(null);
   const multiSelectRectDragRef = useRef<MultiSelectRectDragState | null>(null);
@@ -631,8 +651,14 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
   useEffect(() => {
     if (maxLayers === undefined) return;
     const effMax = Math.max(1, maxLayers);
-    setMultiSelectTargetLayersState((prev) => (prev !== null && prev > effMax ? effMax : prev));
+    setMultiSelectTargetPaintLayersState((prev) => (prev !== null && prev > effMax ? effMax : prev));
   }, [maxLayers]);
+
+  useEffect(() => {
+    if (maxDevelopment === undefined) return;
+    const effMax = Math.max(1, maxDevelopment);
+    setMultiSelectTargetDevLevelState((prev) => (prev !== null && prev > effMax ? effMax : prev));
+  }, [maxDevelopment]);
 
   const rejectAllBatchWaiters = useCallback((reason: string) => {
     const waiters = batchActionWaitersRef.current;
@@ -663,6 +689,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     if (multiSelectCellsRef.current.size === 0) {
       multiSelectPlanQueuedAtRef.current = null;
       const curMaxLayers = stateRef.current.season.game_rules?.max_layers ?? MAX_LAYERS;
+      const curMaxDev = stateRef.current.season.game_rules?.max_development ?? 100;
       const emptyPlan: MultiSelectPlan = {
         executable: [],
         alreadySatisfied: [],
@@ -672,7 +699,9 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         targetLayers:
           stateRef.current.actionMode === 0
             ? normalizeMultiSelectTargetLayers(multiSelectTargetLayersRef.current, curMaxLayers)
-            : null,
+            : stateRef.current.actionMode === 2
+              ? normalizeMultiSelectTargetLayers(multiSelectTargetLayersRef.current, curMaxDev)
+              : null,
         insufficientAp: false,
         counts: { claim: 0, reinforce: 0, capture: 0, recolor: 0 },
         warTargets: [],
@@ -764,6 +793,10 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         selectedColorId: cur.selectedColorId,
         support,
         allianceGroups: cur.diplomacy.alliances?.map((a) => a.members),
+        protectorates: cur.diplomacy.protectorates?.map((p) => ({
+          suzerain_faction_id: p.suzerain_faction_id,
+          protectorate_faction_id: p.protectorate_faction_id,
+        })),
         warFactionIds: warIds,
         allWarPairs: cur.diplomacy.wars.map((w) => [w.faction_a, w.faction_b] as [number, number]),
         encirclementCaptureTicks: cur.season.game_rules?.encirclement_capture_ticks,
@@ -1030,6 +1063,8 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     unknownBatchCellsRef.current.clear();
     multiSelectPlanVersionRef.current = -1;
     multiSelectPlanReqIdRef.current += 1;
+    multiSelectRectDragRef.current = null;
+    multiSelectCellStrokeRef.current = null;
     const empty = new Map<number, MultiSelectCell>();
     multiSelectCellsRef.current = empty;
     setMultiSelectCells(empty);

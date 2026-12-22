@@ -24,8 +24,15 @@ export interface DelayedBatchActionResultInput {
 }
 
 export interface BatchCellReconciler {
-  /** 全量盤面到着時に snapshotGen / boardVersion / wsConnSeq を記録する */
-  noteSnapshot: (snapshotGen?: number, boardVersion?: number, wsConnSeq?: number) => void;
+  /** 全量盤面到着時に snapshotGen / boardVersion / wsConnSeq / bufferGen を記録する */
+  noteSnapshot: (
+    snapshotGen?: number,
+    boardVersion?: number,
+    wsConnSeq?: number,
+    bufferGen?: number
+  ) => void;
+  /** 開発度スナップショット到着時に現行の接続・バッファ世代と一致する場合のみ同期済みとして記録する */
+  noteDevSnapshot: (bufferGen?: number, wsConnSeq?: number) => boolean;
   /** 差分盤面到着時に boardVersion を記録する */
   noteDiff: (boardVersion?: number) => void;
   /** 保留中の一括塗り結果不明セルを最新盤面と照合し、選択解除・復元・再試行を行う */
@@ -110,6 +117,8 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
   let latestSnapshotGen = 0;
   let latestBoardVersion: number | null = null;
   let latestWsConnSeq: number | null = null;
+  let latestBufferGen: number | null = null;
+  let devSnapshotSynced = false;
 
   const noteBoardVersion = (boardVersion?: number, wsConnSeq?: number, isSnapshot = false) => {
     if (isSnapshot && typeof wsConnSeq === 'number' && Number.isFinite(wsConnSeq)) {
@@ -125,11 +134,42 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
     }
   };
 
-  const noteSnapshot = (snapshotGen?: number, boardVersion?: number, wsConnSeq?: number) => {
+  const noteSnapshot = (
+    snapshotGen?: number,
+    boardVersion?: number,
+    wsConnSeq?: number,
+    bufferGen?: number
+  ) => {
     if (typeof snapshotGen === 'number' && Number.isFinite(snapshotGen)) {
       if (snapshotGen > latestSnapshotGen) latestSnapshotGen = snapshotGen;
     }
+    if (typeof bufferGen === 'number' && Number.isFinite(bufferGen)) {
+      latestBufferGen = bufferGen;
+    }
+    // 新しい全量盤面到着後は、対応する正式な開発度スナップショット到着まで isDevelop の照合を保留する
+    devSnapshotSynced = false;
     noteBoardVersion(boardVersion, wsConnSeq, true);
+  };
+
+  const noteDevSnapshot = (bufferGen?: number, wsConnSeq?: number): boolean => {
+    if (
+      typeof bufferGen === 'number' &&
+      Number.isFinite(bufferGen) &&
+      latestBufferGen !== null &&
+      bufferGen !== latestBufferGen
+    ) {
+      return false;
+    }
+    if (
+      typeof wsConnSeq === 'number' &&
+      Number.isFinite(wsConnSeq) &&
+      latestWsConnSeq !== null &&
+      wsConnSeq !== latestWsConnSeq
+    ) {
+      return false;
+    }
+    devSnapshotSynced = true;
+    return true;
   };
 
   const noteDiff = (boardVersion?: number) => {
@@ -166,7 +206,10 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
         pending.delete(key);
         continue;
       }
-      if (full) entry.recheck ??= 'snapshot';
+      if (full && (!entry.isDevelop || devSnapshotSynced)) {
+        entry.recheck ??= 'snapshot';
+      }
+      if (entry.isDevelop && !devSnapshotSynced) continue;
       if (!entry.recheck || myFid <= 0) continue;
       const { x, y, colorId, expectedNextLayer, targetLayer } = entry;
       if (x < 0 || y < 0 || x >= buf.boardWidth || y >= buf.boardHeight) continue;
@@ -464,6 +507,7 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
 
   return {
     noteSnapshot,
+    noteDevSnapshot,
     noteDiff,
     reconcile,
     reconcileDelayedActionResult,

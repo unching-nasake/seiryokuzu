@@ -131,6 +131,7 @@ export interface MultiSelectRectDragState {
   startY: number;
   curX: number;
   curY: number;
+  selectionGen?: number;
 }
 
 export interface MultiSelectCellStrokeState {
@@ -145,6 +146,7 @@ export interface MultiSelectCellStrokeState {
   movedCell: boolean;
   lastSoundAt: number;
   limitNotified: boolean;
+  selectionGen?: number;
 }
 
 export interface BatchDiscountDebtMeta {
