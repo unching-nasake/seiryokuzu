@@ -940,23 +940,33 @@ impl AppState {
                 "シャットダウン中のためバックアップを中止しました".into(),
             ));
         }
-        self.flush_pending_last_disconnected()
+        self.flush_pending_last_disconnected_with_shutdown(Some(&mut shutdown_rx))
             .await
             .map_err(crate::db::BackupCreateError::PrePublish)?;
-        self.flush_pending_client_meta()
+        self.flush_pending_client_meta_with_shutdown(Some(&mut shutdown_rx))
             .await
             .map_err(crate::db::BackupCreateError::PrePublish)?;
+        if *shutdown_rx.borrow() {
+            return Err(crate::db::BackupCreateError::PrePublish(
+                "シャットダウン中のためバックアップを中止しました".into(),
+            ));
+        }
         self.flush_access_stats()
             .await
             .map_err(|e| {
                 crate::db::BackupCreateError::PrePublish(format!("アクセス統計保存失敗: {e}"))
             })?;
+        if *shutdown_rx.borrow() {
+            return Err(crate::db::BackupCreateError::PrePublish(
+                "シャットダウン中のためバックアップを中止しました".into(),
+            ));
+        }
         let outcome = crate::db::create_timestamped_backup_with_shutdown_classified(
             &self.pool,
             &self.config.backup_dir,
             if cfg!(unix) { self.config.backup_keep_count } else { 0 },
             self.config.backup_instance_id.as_deref(),
-            Some(&self.subscribe_shutdown()),
+            Some(&shutdown_rx),
         )
         .await?;
         // 保護情報は保存先の環境別状態ファイルに確定済み。確定失敗時はメモリキャッシュにも古い値を残さない
