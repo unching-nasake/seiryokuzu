@@ -52,6 +52,44 @@ export interface InspectMessagePayload {
   costConfig: SeasonStatus['cost_config'];
   maxLayers: number | undefined;
   maxDevelopment: number | undefined;
+  conditionKey: string;
+}
+
+/** 同一マスの inspect 結果が現操作モード・ルール条件と一致するか照合するためのキーを生成する */
+export function computeInspectConditionKey(
+  cur: Pick<
+    CanvasInspectStateSnapshot,
+    'actionMode' | 'selectedColorId' | 'singleSupport' | 'user' | 'season'
+  >,
+  modeOverride?: ActionMode
+): string {
+  const mode = modeOverride ?? cur.actionMode;
+  const colorPart = mode === 1 ? cur.selectedColorId : -1;
+  const fid = cur.user?.faction_id ?? 0;
+  const canRecolor = cur.user?.permissions.can_recolor ? 1 : 0;
+  const canWar = cur.user?.permissions.can_declare_war ? 1 : 0;
+  const support = cur.singleSupport === false ? 0 : 1;
+  const rules = cur.season.game_rules;
+  const cost = cur.season.cost_config;
+  const effMaxAp = cur.season.effective_max_ap ?? cur.season.ap_config?.max_ap ?? '';
+  return [
+    mode,
+    colorPart,
+    fid,
+    canRecolor,
+    canWar,
+    support,
+    cur.season.phase,
+    rules?.max_layers ?? '',
+    rules?.max_development ?? '',
+    cost?.claim_cost ?? '',
+    cost?.reinforce_cost ?? '',
+    cost?.dev_ap_base_cost ?? '',
+    cost?.enemy_normal_multiplier ?? '',
+    cost?.enemy_core_multiplier ?? '',
+    cost?.encirclement_attack_discount_pct ?? '',
+    effMaxAp,
+  ].join('|');
 }
 
 /** logicWorker へ送信する inspect メッセージのペイロードを組み立てる */
@@ -88,6 +126,7 @@ export function buildInspectPayload(
       }
     }
   }
+  const effectiveMode: ActionMode = target === 'pendingWar' ? 0 : cur.actionMode;
   return {
     type: 'inspect',
     requestId,
@@ -96,7 +135,7 @@ export function buildInspectPayload(
     y,
     myFactionId: myFid,
     isLoggedIn: Boolean(cur.user),
-    mode: target === 'pendingWar' ? 0 : cur.actionMode,
+    mode: effectiveMode,
     selectedColorId: cur.selectedColorId,
     support: resolveSupport(cur.diplomacy, myFid, cur.singleSupport),
     warFactionIds: warIds,
@@ -110,6 +149,7 @@ export function buildInspectPayload(
     costConfig: cur.season.cost_config,
     maxLayers: cur.season.game_rules?.max_layers,
     maxDevelopment: cur.season.game_rules?.max_development,
+    conditionKey: computeInspectConditionKey(cur, effectiveMode),
   };
 }
 
@@ -290,6 +330,9 @@ export function useCanvasInspect({
     season.phase,
     season.cost_config,
     season.game_rules?.max_layers,
+    season.game_rules?.max_development,
+    season.effective_max_ap,
+    season.ap_config?.max_ap,
     rendererRef,
     requestInspect,
   ]);

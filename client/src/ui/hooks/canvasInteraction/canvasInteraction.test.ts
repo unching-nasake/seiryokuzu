@@ -1,3 +1,4 @@
+import { computeInspectConditionKey } from './useCanvasInspect';
 import { describe, expect, it, vi } from 'vitest';
 import {
   AutoPaintRect,
@@ -321,6 +322,124 @@ describe('computeHudClearanceShift', () => {
       vi.stubGlobal('window', origWindow);
       vi.stubGlobal('document', origDocument);
     }
+  });
+});
+
+describe('executeSingleCellAction: inspect mode and condition matching', () => {
+  it('同一マスでも開発不可inspect→塗り切替時は旧エラーを出さず待機し、最新inspect取得後に1回送信する（逆方向・AP上限変更含む）', () => {
+    const postMessage = vi.fn();
+    const addToast = vi.fn();
+    const stateRef = {
+      current: {
+        user: {
+          id: 1,
+          username: 'u1',
+          ap: 500,
+          max_ap: 1000,
+          faction_id: 2,
+          permissions: { is_leader: true, is_vice_leader: false, can_declare_war: true, can_manage_members: true, can_recolor: true },
+        } as never,
+        factions: [],
+        season: {
+          season_id: 1,
+          phase: 'active' as const,
+          effective_max_ap: 1000,
+          cost_config: { claim_cost: 10, reinforce_cost: 5, enemy_normal_multiplier: 1, enemy_core_multiplier: 1.5, core_distance_threshold: 15, core_distance_step: 10, core_distance_rate: 1, encirclement_attack_discount_pct: 0, dev_ap_base_cost: 100 },
+          game_rules: { max_layers: 10, max_development: 5 },
+        } as never,
+        actionMode: 2 as 0 | 1 | 2,
+        selectedColorId: 1,
+        paintColorId: null,
+        eyedropperActive: false,
+        selectedCell: { x: 4, y: 4 },
+        confirmTapMode: false,
+      },
+    };
+    const deps = {
+      netWorkerRef: { current: { postMessage } as never },
+      boardSyncedRef: { current: true },
+      stateRef,
+      nextActionIdRef: { current: 1 },
+      wsGenRef: { current: 1 },
+      sentActionQueueRef: { current: [] },
+      readCellOwnerAndTerrain: vi.fn(),
+      readLiveCellForBatch: vi.fn(() => ({ terrain: 1, factionId: 2, colorId: 1, layers: 1, adjacent: true })),
+      checkLiveOverseasCoastalAccess: vi.fn(() => true),
+      openAuthModal: vi.fn(),
+      openFactionModal: vi.fn(),
+      setFactionSpawnCell: vi.fn(),
+      setPendingJoinFactionId: vi.fn(),
+      setPendingWar: vi.fn(),
+      setSelectedCell: vi.fn(),
+      addToast,
+    };
+
+    // 1) 非中核セルの開発不可 inspect を保持した状態で塗りモード(0)へ切替
+    const staleDevInfo = {
+      x: 4,
+      y: 4,
+      terrain: 1,
+      colorId: 1,
+      layers: 1,
+      isCore: false,
+      assimilationTicks: 0,
+      oldCoreFaction: 0,
+      oldCoreTtl: 0,
+      factionId: 2,
+      isEnclave: false,
+      coreDistance: 1,
+      coreDistanceAddedAp: 0,
+      canExecute: false,
+      actionLabel: 'マス開発',
+      costAp: 0,
+      needsWarConfirm: false,
+      blockedReason: '中核マスのみ開発できます（先に中核化してください）',
+      inspectMode: 2 as const,
+      inspectConditionKey: computeInspectConditionKey(stateRef.current, 2),
+    };
+    stateRef.current.actionMode = 0;
+
+    // 新 inspect 保留中にクリックしても旧開発エラーは出さず送信もしない
+    executeSingleCellAction(deps, 4, 4, staleDevInfo);
+    expect(postMessage).not.toHaveBeenCalled();
+    expect(addToast).toHaveBeenCalledWith(
+      '操作条件の変更を反映中です。少し待ってから再度お試しください',
+      'info'
+    );
+    expect(addToast).not.toHaveBeenCalledWith(
+      '中核マスのみ開発できます（先に中核化してください）',
+      'error'
+    );
+
+    // 2) 塗りモードの最新 inspect が届いたら適切に1回だけ送信する
+    const freshPaintInfo = {
+      ...staleDevInfo,
+      canExecute: true,
+      actionLabel: '自領地を重ね塗り',
+      costAp: 5,
+      blockedReason: '',
+      inspectMode: 0 as const,
+      inspectConditionKey: computeInspectConditionKey(stateRef.current, 0),
+    };
+    executeSingleCellAction(deps, 4, 4, freshPaintInfo);
+    expect(postMessage).toHaveBeenCalledTimes(1);
+
+    // 3) 逆方向: 塗り可能 inspect を保持したまま開発モード(2)へ切替 -> 未確認費用で送信しない
+    postMessage.mockClear();
+    addToast.mockClear();
+    stateRef.current.actionMode = 2;
+    executeSingleCellAction(deps, 4, 4, freshPaintInfo);
+    expect(postMessage).not.toHaveBeenCalled();
+    expect(addToast).toHaveBeenCalledWith(
+      '操作条件の変更を反映中です。少し待ってから再度お試しください',
+      'info'
+    );
+
+    // 4) AP上限変更後も旧条件の inspect では送信せず待機する
+    stateRef.current.actionMode = 0;
+    (stateRef.current.season as unknown as { effective_max_ap: number }).effective_max_ap = 500;
+    executeSingleCellAction(deps, 4, 4, freshPaintInfo);
+    expect(postMessage).not.toHaveBeenCalled();
   });
 });
 

@@ -23,6 +23,7 @@ import { isAtWarInDiplomacy } from '../serverEvent/helpers';
 import { GlContextStatus, guardGlContextAction } from '../glContextGuard';
 import { AddToastFn, RefBox } from '../useNotificationController';
 import { sendSingleAction } from './sendSingleAction';
+import { computeInspectConditionKey } from './useCanvasInspect';
 
 export interface SingleCellActionStateSnapshot {
   singleSupport?: boolean;
@@ -245,7 +246,19 @@ export function executeSingleCellAction(
     deps.addToast('所属勢力でマス色変更権限がありません', 'error');
     return;
   }
-  const matchedInfo = info && info.x === x && info.y === y ? info : null;
+  const sameCoordInfo = info && info.x === x && info.y === y ? info : null;
+  const expectedConditionKey = computeInspectConditionKey(cur);
+  if (
+    sameCoordInfo &&
+    ((sameCoordInfo.inspectMode !== undefined && sameCoordInfo.inspectMode !== cur.actionMode) ||
+      (sameCoordInfo.inspectConditionKey !== undefined &&
+        sameCoordInfo.inspectConditionKey !== expectedConditionKey))
+  ) {
+    // モード切替・ルール/AP上限変更直後の旧 inspect 結果は流用せず、現条件の再照合完了を安全に待つ
+    deps.addToast('操作条件の変更を反映中です。少し待ってから再度お試しください', 'info');
+    return;
+  }
+  const matchedInfo = sameCoordInfo;
   if (matchedInfo) {
     if (!matchedInfo.canExecute) {
       if (matchedInfo.blockedReason) {

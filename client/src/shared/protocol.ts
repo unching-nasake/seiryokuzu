@@ -1317,6 +1317,10 @@ export interface HoverInfo {
   development?: number;
   incomePerTick?: number;
   nextDevApCost?: number | null;
+  /** この inspect 結果を算出した操作モード（モード切替直後の旧結果流用防止） */
+  inspectMode?: ActionMode;
+  /** この inspect 結果を算出した操作条件キー（モード・色・費用・上限変更時の照合用） */
+  inspectConditionKey?: string;
 }
 
 /** 生セル 8B バッファから 7bit の自然中核化カウント (0..=127) を読み取る */
