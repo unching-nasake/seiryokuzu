@@ -2146,4 +2146,206 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     expect(diffMsgs[0].devVersion).toBe(12);
     expect(new Uint8Array(diffMsgs[0].patchBytes!)[4]).toBe(77);
   });
+
+  it('同じ WS 版の別差分を破棄せず両方適用する', async () => {
+    const fetchMock = vi.fn();
+    const { posted, mockSelf, getSocket } = await setupWorkerEnv(fetchMock);
+    mockSelf.onmessage!({
+      data: {
+        type: 'init',
+        wsUrl: 'ws://localhost/ws',
+        snapshotUrl: '/api/board/snapshot',
+        boardWidth: 16,
+        boardHeight: 16,
+        sabEnabled: false,
+        bufferGen: 1,
+        wsGen: 1,
+      },
+    } as MessageEvent);
+
+    const makeDevFrame = (ver: bigint, x: number, y: number, dev: number) => {
+      const frame = new ArrayBuffer(DEV_DIFF_HEADER_BYTES + 5);
+      const dv = new DataView(frame);
+      const u8 = new Uint8Array(frame);
+      u8[0] = OP_SERVER_DEV_DIFF;
+      dv.setBigUint64(1, ver, true);
+      dv.setUint32(9, 1, true);
+      dv.setUint16(13, x, true);
+      dv.setUint16(15, y, true);
+      u8[17] = dev;
+      return frame;
+    };
+
+    getSocket()!.onmessage!({ data: makeDevFrame(12n, 1, 2, 11) } as MessageEvent);
+    getSocket()!.onmessage!({ data: makeDevFrame(12n, 3, 4, 22) } as MessageEvent);
+
+    const diffMsgs = posted.filter((m) => (m as { type?: string }).type === 'devDiff') as Array<{
+      devVersion: number;
+      minX: number;
+      minY: number;
+      patchBytes?: ArrayBuffer;
+    }>;
+    expect(diffMsgs).toHaveLength(2);
+    expect(diffMsgs.map((m) => [m.devVersion, m.minX, m.minY, new Uint8Array(m.patchBytes!)[4]])).toEqual([
+      [12, 1, 2, 11],
+      [12, 3, 4, 22],
+    ]);
+  });
+
+  it('resizeBuffers によるバッファ切替後は旧 HTTP 開発度応答と旧再試行タイマーを無効化する', async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    let resolveOldDev!: (res: Response) => void;
+    const oldDevPromise = new Promise<Response>((resolve) => {
+      resolveOldDev = resolve;
+    });
+    let devFetchCount = 0;
+    const fetchMock = vi.fn((url: string) => {
+      if (url === '/api/board/development') {
+        devFetchCount += 1;
+        return oldDevPromise;
+      }
+      const boardBytes = new Uint8Array(16 * 16 * CELL_BYTES);
+      return Promise.resolve(
+        new Response(boardBytes, {
+          status: 200,
+          headers: {
+            'x-board-width': '16',
+            'x-board-height': '16',
+            'x-snapshot-version': '1',
+          },
+        })
+      );
+    });
+    const { posted, mockSelf } = await setupWorkerEnv(fetchMock);
+    mockSelf.onmessage!({
+      data: {
+        type: 'init',
+        wsUrl: 'ws://localhost/ws',
+        snapshotUrl: '/api/board/snapshot',
+        devSnapshotUrl: '/api/board/development',
+        boardWidth: 16,
+        boardHeight: 16,
+        sabEnabled: false,
+        bufferGen: 1,
+        wsGen: 1,
+      },
+    } as MessageEvent);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(devFetchCount).toBe(1);
+
+    // バッファ切替で旧 devSnapshotGen を無効化
+    mockSelf.onmessage!({
+      data: {
+        type: 'resizeBuffers',
+        snapshotUrl: '/api/board/snapshot',
+        devSnapshotUrl: '',
+        boardWidth: 16,
+        boardHeight: 16,
+        sabEnabled: false,
+        bufferGen: 2,
+      },
+    } as MessageEvent);
+
+    const oldDevArr = new Uint8Array(16 * 16);
+    oldDevArr.fill(99);
+    resolveOldDev(
+      new Response(oldDevArr, {
+        status: 200,
+        headers: {
+          'x-board-width': '16',
+          'x-board-height': '16',
+          'x-snapshot-version': '10',
+        },
+      })
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posted.some((m) => (m as { type?: string }).type === 'devSnapshotReady')).toBe(false);
+  });
+
+  it('SAB 有効時は devCells を直接更新し devSnapshotReady/devDiff に転送バッファを含めない', async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const devArr = new Uint8Array(16 * 16);
+    devArr[1 * 16 + 2] = 33;
+    const fetchMock = vi.fn((url: string) => {
+      if (url === '/api/board/development') {
+        return Promise.resolve(
+          new Response(devArr, {
+            status: 200,
+            headers: {
+              'x-board-width': '16',
+              'x-board-height': '16',
+              'x-snapshot-version': '5',
+            },
+          })
+        );
+      }
+      const boardBytes = new Uint8Array(16 * 16 * CELL_BYTES);
+      return Promise.resolve(
+        new Response(boardBytes, {
+          status: 200,
+          headers: {
+            'x-board-width': '16',
+            'x-board-height': '16',
+            'x-snapshot-version': '1',
+          },
+        })
+      );
+    });
+    const rawCellsBuffer = new SharedArrayBuffer(16 * 16 * CELL_BYTES);
+    const gpuTexBuffer = new SharedArrayBuffer(16 * 16 * 4);
+    const devCellsBuffer = new SharedArrayBuffer(16 * 16);
+    const ctrlBuffer = new SharedArrayBuffer(16);
+    const { posted, mockSelf, getSocket } = await setupWorkerEnv(fetchMock);
+    mockSelf.onmessage!({
+      data: {
+        type: 'init',
+        wsUrl: 'ws://localhost/ws',
+        snapshotUrl: '/api/board/snapshot',
+        devSnapshotUrl: '/api/board/development',
+        boardWidth: 16,
+        boardHeight: 16,
+        sabEnabled: true,
+        rawCellsBuffer,
+        gpuTexBuffer,
+        devCellsBuffer,
+        ctrlBuffer,
+        bufferGen: 1,
+        wsGen: 1,
+      },
+    } as MessageEvent);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    const devView = new Uint8Array(devCellsBuffer);
+    expect(devView[1 * 16 + 2]).toBe(33);
+    const readyMsg = posted.find((m) => (m as { type?: string }).type === 'devSnapshotReady') as
+      | Record<string, unknown>
+      | undefined;
+    expect(readyMsg).toBeDefined();
+    expect(readyMsg!.devBytes).toBeUndefined();
+
+    const frame = new ArrayBuffer(DEV_DIFF_HEADER_BYTES + 5);
+    const dv = new DataView(frame);
+    const u8 = new Uint8Array(frame);
+    u8[0] = OP_SERVER_DEV_DIFF;
+    dv.setBigUint64(1, 6n, true);
+    dv.setUint32(9, 1, true);
+    dv.setUint16(13, 3, true);
+    dv.setUint16(15, 4, true);
+    u8[17] = 44;
+    getSocket()!.onmessage!({ data: frame } as MessageEvent);
+
+    expect(devView[4 * 16 + 3]).toBe(44);
+    const diffMsg = posted.find((m) => (m as { type?: string }).type === 'devDiff') as
+      | Record<string, unknown>
+      | undefined;
+    expect(diffMsg).toBeDefined();
+    expect(diffMsg!.patchBytes).toBeUndefined();
+  });
 });
