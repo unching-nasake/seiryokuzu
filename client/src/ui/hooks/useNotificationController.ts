@@ -425,9 +425,10 @@ export function useNotificationController({
     }
   }, [interruptNotificationFetch, scheduleNotifReconnectFetch]);
 
-  const onNotificationsCleared = useCallback((event?: { up_to_id?: unknown }) => {
+  const onNotificationsCleared = useCallback((event?: { up_to_id?: unknown; clearLocalIds?: ReadonlySet<string> }) => {
     interruptNotificationFetch();
     const rawUpTo = event?.up_to_id;
+    const clearLocalIds = event?.clearLocalIds;
     const upToId =
       typeof rawUpTo === 'number' && Number.isInteger(rawUpTo) && rawUpTo >= 0
         ? rawUpTo
@@ -439,7 +440,12 @@ export function useNotificationController({
     const kept: NotificationItem[] = [];
     for (const item of notificationsRef.current) {
       if (item.localOnly === true) {
-        kept.push(item);
+        if (clearLocalIds?.has(item.id)) {
+          notifSeqMapRef.current.delete(item.id);
+          historyOnlyIds.current.delete(item.id);
+        } else {
+          kept.push(item);
+        }
         continue;
       }
       if (upToId !== null) {
@@ -521,12 +527,15 @@ export function useNotificationController({
 
   const handleClearNotificationHistory = useCallback(() => {
     const before = notificationsRef.current;
+    const localIdsAtStart = new Set(
+      before.filter((item) => item.localOnly === true).map((item) => item.id)
+    );
     mutateNotifications(api.clearNotifications, (res) => {
       const rawUpTo = res?.up_to_id;
       const hasBoundary =
         typeof rawUpTo === 'number' && Number.isInteger(rawUpTo) && rawUpTo >= 0;
       if (hasBoundary) {
-        onNotificationsCleared({ up_to_id: rawUpTo });
+        onNotificationsCleared({ up_to_id: rawUpTo, clearLocalIds: localIdsAtStart });
         return;
       }
       // WS で削除済みなら、その後に届いた通知を遅い HTTP 応答で消さない。
