@@ -907,3 +907,117 @@ async fn debug_bot_aggressive_switches_target_rect_to_new_protectorate_enemy() {
     let rep3 = run_step(&state).await.expect("step 3");
     assert_eq!(rep3.strategy.strategy_updates, 0);
 }
+
+#[tokio::test]
+async fn online_user_and_human_led_faction_are_skipped_by_bot() {
+    let state = setup_test_state().await;
+    let season_id = state.current_season_id();
+    let w = state.board.read().width;
+
+    // 2勢力を隣接させ、ユーザー1（オンライン・勢力1リーダー）とユーザー2（オフライン・勢力2リーダー）を配置
+    {
+        let mut board = state.board.write();
+        for x in 10..15 {
+            board.cells[10 * w + x].terrain = 1;
+            board.cells[10 * w + x].faction_id = 1;
+            board.cells[10 * w + x].color_id = 1;
+            board.cells[10 * w + x].layers = 1;
+            board.cells[10 * w + x].flags = 0;
+        }
+        board.cells[10 * w + 10].set_core(true);
+        for x in 15..20 {
+            board.cells[10 * w + x].terrain = 1;
+            board.cells[10 * w + x].faction_id = 2;
+            board.cells[10 * w + x].color_id = 2;
+            board.cells[10 * w + x].layers = 1;
+            board.cells[10 * w + x].flags = 0;
+        }
+        board.cells[10 * w + 19].set_core(true);
+        board.cells[10 * w + 20].terrain = 1;
+        board.cells[10 * w + 20].faction_id = 0;
+    }
+
+    for (id, name, color_id, leader_id) in [(1i64, "人間勢力", 1i64, 1i64), (2, "Bot勢力", 2, 2)] {
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+             VALUES (?, ?, ?, ?, ?, 0, '2026')",
+        )
+        .bind(id)
+        .bind(season_id)
+        .bind(name)
+        .bind(color_id)
+        .bind(leader_id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+    for (uid, uname, fid) in [(1i64, "human_u", 1i64), (2, "bot_u", 2)] {
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_mode, auto_paint_strategy, created_at)
+             VALUES (?, ?, 'h', 50, ?, 1, 'targeted', 'defend', '2026')",
+        )
+        .bind(uid)
+        .bind(uname)
+        .bind(fid)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at, joined_tick, joined_gen)
+             VALUES (?, ?, 0, '2026', 0, 0)",
+        )
+            .bind(fid)
+            .bind(uid)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+
+    // ユーザー1を現行盤面世代のアクティブ WS 接続（オンライン）として登録
+    let mgen = state.map_generation.load(std::sync::atomic::Ordering::Acquire);
+    state.ws_user_counts.insert((mgen, 1), 1);
+
+    update_config(
+        &state,
+        DebugBotConfig {
+            mode: DebugBotMode::Full,
+            seed: 933,
+            war_declare_prob: 1.0,
+            ally_join_prob: 0.0,
+            ceasefire_prob: 0.0,
+            alliance_prob: 0.0,
+            alliance_join_prob: 0.0,
+            alliance_leave_prob: 0.0,
+            alliance_manage_prob: 0.0,
+            protectorate_prob: 0.0,
+            protectorate_release_prob: 0.0,
+            diplomacy_interval_steps: 1,
+            max_tactical_actions_per_step: 10,
+            ..Default::default()
+        },
+    );
+
+    let rep = run_step(&state).await.expect("step with online user");
+    // 人間リーダー勢力が関わるため宣戦されない
+    assert_eq!(rep.strategy.wars_declared, 0);
+
+    // ユーザー1（オンライン）の自動塗り設定と AP は変更されない
+    let (u1_ap, u1_mode, u1_strat): (i64, String, String) =
+        sqlx::query_as("SELECT ap, auto_paint_mode, auto_paint_strategy FROM users WHERE id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(u1_ap, 50);
+    assert_eq!(u1_mode, "targeted");
+    assert_eq!(u1_strat, "defend");
+
+    // ユーザー2（オフライン）の自動塗り設定は平時リセットされる
+    let (u2_mode, u2_strat): (String, String) =
+        sqlx::query_as("SELECT auto_paint_mode, auto_paint_strategy FROM users WHERE id = 2")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(u2_mode, "all");
+    assert_eq!(u2_strat, "default");
+}
+

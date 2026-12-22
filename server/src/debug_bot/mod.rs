@@ -144,6 +144,25 @@ pub async fn run_step_checked(
         BoardSummary::from_board(&board)
     };
 
+    // アクティブな WS 接続を持つログイン中ユーザー（人間操作中）は Bot 操作対象から除外する
+    let online_user_ids: HashSet<i64> = state.current_online_user_ids().into_iter().collect();
+    let human_fids: HashSet<i64> = if online_user_ids.is_empty() {
+        HashSet::new()
+    } else {
+        let leader_rows: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT id, leader_user_id FROM factions
+             WHERE season_id = ? AND is_extinct = 0 AND leader_user_id > 0",
+        )
+        .bind(season_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 勢力リーダー取得失敗: {e}")))?;
+        leader_rows
+            .into_iter()
+            .filter_map(|(fid, leader_uid)| online_user_ids.contains(&leader_uid).then_some(fid))
+            .collect()
+    };
+
     // 生存勢力すべてに決定論的な性格プロファイルを割り当て
     let mut alive_fids: Vec<i64> = summary.territory.keys().map(|&f| i64::from(f)).collect();
     alive_fids.sort_unstable();
@@ -176,6 +195,7 @@ pub async fn run_step_checked(
             &personalities,
             &mut rng,
             &req.war_grudges,
+            &human_fids,
             &mut strategy_report,
         )
         .await
@@ -210,6 +230,7 @@ pub async fn run_step_checked(
             &summary,
             &active_wars,
             econ_for_refill,
+            &human_fids,
             &mut rng,
             &mut strategy_report,
         )
@@ -225,6 +246,7 @@ pub async fn run_step_checked(
         &personalities,
         &active_wars,
         &subjects_of_i64,
+        &online_user_ids,
         max_ap,
         &mut rng,
     )
@@ -242,6 +264,7 @@ pub async fn run_step_checked(
             &subjects_of_u16,
             econ_for_tactics,
             &faction_points_u16,
+            &online_user_ids,
             &config,
             &personalities,
             &mut rng,

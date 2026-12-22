@@ -486,6 +486,7 @@ pub(crate) async fn run_tactical_step(
     subjects_of: &HashMap<u16, Vec<u16>>,
     economy_by_fid: &HashMap<u16, FactionEconomySnapshot>,
     faction_points: &HashMap<u16, i64>,
+    online_user_ids: &HashSet<i64>,
     config: &DebugBotConfig,
     personalities: &HashMap<i64, BotPersonality>,
     rng: &mut BotRng,
@@ -532,6 +533,9 @@ pub(crate) async fn run_tactical_step(
     let mut actors_by_fid: HashMap<u16, Vec<(i64, i64)>> = HashMap::new();
     for r in user_rows {
         let uid: i64 = r.get("id");
+        if online_user_ids.contains(&uid) {
+            continue;
+        }
         let fid_i: i64 = r.get("faction_id");
         let ap: i64 = r.get("ap");
         if let Ok(fid) = u16::try_from(fid_i) {

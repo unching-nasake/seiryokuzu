@@ -85,9 +85,10 @@ pub(crate) async fn run_dynamic_diplomacy_step(
     personalities: &HashMap<i64, BotPersonality>,
     rng: &mut BotRng,
     war_grudges: &[(i64, i64)],
+    human_fids: &std::collections::HashSet<i64>,
     report: &mut StrategyStepReport,
 ) -> Result<DiplomacyPostCommitEffects, sqlx::Error> {
-    run_dynamic_diplomacy_step_with_ev_tick(
+    run_dynamic_diplomacy_step_inner(
         state,
         tx,
         season_id,
@@ -98,6 +99,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         personalities,
         rng,
         war_grudges,
+        human_fids,
         report,
         || state.current_tick_number(),
     )
@@ -122,8 +124,47 @@ pub(super) async fn run_dynamic_diplomacy_step_with_ev_tick<F>(
 where
     F: FnOnce() -> u32,
 {
+    let empty = std::collections::HashSet::new();
+    run_dynamic_diplomacy_step_inner(
+        state,
+        tx,
+        season_id,
+        summary,
+        economy_by_fid,
+        faction_points,
+        config,
+        personalities,
+        rng,
+        war_grudges,
+        &empty,
+        report,
+        read_ev_tick,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_dynamic_diplomacy_step_inner<F>(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    summary: &BoardSummary,
+    economy_by_fid: &HashMap<u16, crate::board::FactionEconomySnapshot>,
+    faction_points: &HashMap<i64, i64>,
+    config: &DebugBotConfig,
+    personalities: &HashMap<i64, BotPersonality>,
+    rng: &mut BotRng,
+    war_grudges: &[(i64, i64)],
+    human_fids: &std::collections::HashSet<i64>,
+    report: &mut StrategyStepReport,
+    read_ev_tick: F,
+) -> Result<DiplomacyPostCommitEffects, sqlx::Error>
+where
+    F: FnOnce() -> u32,
+{
     let mut effects = DiplomacyPostCommitEffects::default();
     let mut ctx = load_dynamic_diplomacy_context(tx, season_id, summary).await?;
+    ctx.human_fids = human_fids.clone();
     let rules = state.current_game_rules();
 
     step_war_declarations(tx, season_id, summary, economy_by_fid, faction_points, config, personalities, rng, war_grudges, &mut ctx, report).await?;

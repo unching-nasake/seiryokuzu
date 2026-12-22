@@ -27,6 +27,9 @@ pub(super) async fn step_alliance_leaves(
     {
         let mut leave_candidates: Vec<(i64, i64, f64)> = Vec::new();
         for &fid in &ctx.alive_fids {
+            if ctx.human_fids.contains(&fid) {
+                continue;
+            }
             let Some(&aid) = ctx.alliance_of.get(&fid) else {
                 continue;
             };
@@ -268,6 +271,9 @@ pub(super) async fn step_alliance_leadership(
                 continue;
             }
             let cur_leader = members[0];
+            if ctx.human_fids.contains(&cur_leader) {
+                continue;
+            }
             let Some(&strongest) = members
                 .iter()
                 .max_by_key(|&&m| (ctx.territory_of(summary, m), std::cmp::Reverse(m)))
@@ -350,6 +356,9 @@ pub(super) async fn step_alliance_leadership(
                     continue;
                 }
                 let cur_leader = members[0];
+                if ctx.human_fids.contains(&cur_leader) {
+                    continue;
+                }
                 let leader_p = personalities
                     .get(&cur_leader)
                     .copied()
@@ -473,7 +482,8 @@ pub(super) async fn step_alliance_formations(
             .iter()
             .copied()
             .filter(|fid| {
-                !ctx.alliance_of.contains_key(fid)
+                !ctx.human_fids.contains(fid)
+                    && !ctx.alliance_of.contains_key(fid)
                     && !ctx.suzerain_of.contains_key(fid)
                     && !ctx.alliance_cooldown_fids.contains(fid)
                     && !ctx.left_this_step.contains(fid)
@@ -705,7 +715,8 @@ pub(super) async fn step_alliance_joins(
             .iter()
             .copied()
             .filter(|fid| {
-                !ctx.alliance_of.contains_key(fid)
+                !ctx.human_fids.contains(fid)
+                    && !ctx.alliance_of.contains_key(fid)
                     && !ctx.suzerain_of.contains_key(fid)
                     && !ctx.alliance_cooldown_fids.contains(fid)
                     && !ctx.left_this_step.contains(fid)

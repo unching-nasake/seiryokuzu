@@ -430,7 +430,7 @@ class StartDebugSimLifecycleTests(StartDebugSimTestBase):
             raise KeyboardInterrupt("signal 2")
 
         with mock.patch.dict(os.environ, self._base_env_patch("normal")):
-            with mock.patch.object(sim._runner, "_wait_for_server_exit", side_effect=interrupting_wait):
+            with mock.patch.object(sim._runner, "run_live_bot_loop", side_effect=lambda server, *a, **kw: interrupting_wait(server.proc)):
                 with self.assertRaises(KeyboardInterrupt):
                     sim.run_simulation(args)
 
@@ -439,6 +439,58 @@ class StartDebugSimLifecycleTests(StartDebugSimTestBase):
         pids = self._read_pids()
         self.assertEqual(len(pids), 1)
         self.assertFalse(is_pid_alive(pids[0]), f"Ctrl+C 中断後に子プロセスが残っています: pid={pids[0]}")
+
+    def test_live_bot_loop_runs_on_natural_tick_progression(self) -> None:
+        from debug_sim.runner import run_live_bot_loop
+
+        class DummyProc:
+            def poll(self):
+                return None
+
+        class DummyServer:
+            proc = DummyProc()
+
+        bot_steps: list[int] = []
+        event_calls: list[int] = []
+        ticks_seq = iter([10, 12, 15, 20])
+
+        class DummyClient:
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/debug/bot/step":
+                    bot_steps.append(int(payload["expected_tick_number"]))
+                    return {"report": {"tactical_actions": 2, "diplomacy_ran": True}}, {}
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        def fake_board_state(_client, _cookies):
+            return 1, "gen-1", next(ticks_seq), 20
+
+        stats: dict[str, int] = {}
+        with mock.patch.object(sim._runner, "fetch_admin_board_state", side_effect=fake_board_state):
+            rc = run_live_bot_loop(
+                DummyServer(),  # type: ignore[arg-type]
+                DummyClient(),  # type: ignore[arg-type]
+                {"seiryokuzu_admin_session": "adm"},
+                season_id=1,
+                entity_gen="gen-1",
+                cur_tick=9,
+                max_ticks=20,
+                rng=sim.random.Random(1),
+                unaffiliated_prob=1.0,
+                diplomacy_interval=5,
+                bot_enabled=True,
+                bot_interval=5,
+                bot_mode="full",
+                event_stats=stats,
+                poll_interval_secs=0.0,
+                max_polls=4,
+                unaffiliated_fn=lambda *a, **kw: (event_calls.append(1), None)[1],
+            )
+
+        self.assertEqual(rc, 0)
+        # 10 と 15 で bot step が実行され、20 (max_ticks 到達) では実行されない
+        self.assertEqual(bot_steps, [10, 15])
+        self.assertEqual(len(event_calls), 2)
+        self.assertEqual(stats["tactical_actions"], 4)
 
 
 if __name__ == "__main__":

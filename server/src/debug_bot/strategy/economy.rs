@@ -29,6 +29,7 @@ pub(crate) async fn run_economy_actions_step(
     summary: &BoardSummary,
     active_wars: &HashSet<(i64, i64)>,
     economy_by_fid: &HashMap<u16, crate::board::FactionEconomySnapshot>,
+    human_fids: &HashSet<i64>,
     rng: &mut crate::debug_bot::profile::BotRng,
     report: &mut StrategyStepReport,
 ) -> Result<DiplomacyPostCommitEffects, sqlx::Error> {
@@ -74,7 +75,7 @@ pub(crate) async fn run_economy_actions_step(
     let now = crate::db::now_rfc3339();
     for row in faction_rows {
         let fid: i64 = row.get("id");
-        if !war_fids.contains(&fid) {
+        if !war_fids.contains(&fid) || human_fids.contains(&fid) {
             continue;
         }
         let Ok(fid_u16) = u16::try_from(fid) else {

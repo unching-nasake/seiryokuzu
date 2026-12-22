@@ -27,7 +27,11 @@ pub(super) async fn step_protectorate_releases(
         // (rel_id, suzerain, protectorate, is_revolt, score)
         let mut rel_candidates: Vec<(i64, i64, i64, bool, f64)> = Vec::new();
         for &(rel_id, suz, sub) in &ctx.protectorate_rels {
-            if !ctx.faction_names.contains_key(&suz) || !ctx.faction_names.contains_key(&sub) {
+            if !ctx.faction_names.contains_key(&suz)
+                || !ctx.faction_names.contains_key(&sub)
+                || ctx.human_fids.contains(&suz)
+                || ctx.human_fids.contains(&sub)
+            {
                 continue;
             }
             let suz_terr = ctx.territory_of(summary, suz).max(1) as f64;
@@ -270,7 +274,8 @@ pub(super) async fn step_protectorate_formations(
         let mut port_seas_cache: HashMap<u16, HashSet<u32>> = HashMap::new();
         for &suz in &ctx.alive_fids {
             // 宗主国は他国の保護国でなく、クールダウン中でなく、保有上限未満であること
-            if ctx.suzerain_of.contains_key(&suz)
+            if ctx.human_fids.contains(&suz)
+                || ctx.suzerain_of.contains_key(&suz)
                 || ctx.protectorate_cooldown_fids.contains(&suz)
                 || ctx.prot_released_this_step.contains(&suz)
             {
@@ -290,7 +295,7 @@ pub(super) async fn step_protectorate_formations(
                 .and_then(|aid| ctx.alliance_members_map.get(aid));
 
             for &sub in &ctx.alive_fids {
-                if sub == suz {
+                if sub == suz || ctx.human_fids.contains(&sub) {
                     continue;
                 }
                 // 保護国候補は同盟未加盟・既存保護関係なし（多段保護禁止）・クールダウンなし
