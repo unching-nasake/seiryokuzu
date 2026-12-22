@@ -2,6 +2,22 @@ use super::super::INVALIDATE_WAR_OFFERS_TRIGGER;
 use crate::db::wars;
 use sqlx::SqliteConnection;
 
+async fn ensure_campaign_history_entrants_column(
+    conn: &mut SqliteConnection,
+) -> Result<(), sqlx::Error> {
+    let has_entrants: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('campaign_history') WHERE name = 'entrants')",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if !has_entrants {
+        sqlx::query("ALTER TABLE campaign_history ADD COLUMN entrants TEXT")
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
 pub(in crate::db::schema) async fn migrate_schema_v18_to_v30(
     conn: &mut SqliteConnection,
     version: i64,
@@ -130,6 +146,9 @@ pub(in crate::db::schema) async fn migrate_schema_v18_to_v30(
         ] {
             sqlx::query(sql).execute(&mut *conn).await?;
         }
+        // 正規 v19 (4dc048c4) の campaign_history には entrants 列がないため、
+        // 戦役統合のバックフィル (merge_related -> save_event) より前に追加する。
+        ensure_campaign_history_entrants_column(conn).await?;
         let seasons = sqlx::query_scalar::<_, i64>("SELECT DISTINCT season_id FROM campaigns")
             .fetch_all(&mut *conn).await?;
         for season in seasons {
@@ -137,16 +156,7 @@ pub(in crate::db::schema) async fn migrate_schema_v18_to_v30(
         }
     }
     if version < 21 {
-        let has_entrants: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('campaign_history') WHERE name = 'entrants')",
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-        if !has_entrants {
-            sqlx::query("ALTER TABLE campaign_history ADD COLUMN entrants TEXT")
-                .execute(&mut *conn)
-                .await?;
-        }
+        ensure_campaign_history_entrants_column(conn).await?;
         sqlx::query("DROP VIEW IF EXISTS campaign_events")
             .execute(&mut *conn)
             .await?;

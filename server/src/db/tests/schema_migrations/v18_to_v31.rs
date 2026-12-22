@@ -126,6 +126,115 @@ async fn migrate_v20_adds_entrants_column_and_keeps_legacy_history() {
 }
 
 #[tokio::test]
+async fn migrate_authentic_v19_merges_two_active_campaigns_and_records_history() {
+    use sqlx::sqlite::SqliteConnectOptions;
+    use sqlx::{Connection, SqliteConnection};
+
+    let path = std::env::temp_dir().join(format!(
+        "seiryokuzu_authentic_v19_merge_{}.db",
+        rand::random::<u64>()
+    ));
+    let pool = crate::db::init_db(&path).await.unwrap();
+    pool.close().await;
+
+    let opts = SqliteConnectOptions::new().filename(&path);
+    let mut conn = SqliteConnection::connect_with(&opts).await.unwrap();
+    for sql in [
+        "PRAGMA journal_mode = DELETE",
+        // 4dc048c4 (正規 v19) と同じ構造: campaign_history に entrants 列がなく、
+        // v20 の campaign_groups / v22 の timelapse_alliances 等も未作成
+        "DROP TRIGGER IF EXISTS archive_group_member",
+        "DROP VIEW IF EXISTS campaign_events",
+        "DROP TABLE IF EXISTS campaign_groups",
+        "DROP TABLE IF EXISTS campaign_history",
+        "CREATE TABLE campaign_history (
+            id INTEGER PRIMARY KEY, season_id INTEGER NOT NULL, war_id INTEGER NOT NULL,
+            at TEXT, entrant INTEGER, attack_key INTEGER NOT NULL, defense_key INTEGER NOT NULL,
+            round INTEGER NOT NULL, peak INTEGER NOT NULL, world INTEGER NOT NULL
+        )",
+        "CREATE INDEX idx_history_war ON campaign_history(war_id,id)",
+        "CREATE INDEX idx_history_pair ON campaign_history(
+            season_id,min(attack_key,defense_key),max(attack_key,defense_key),round)",
+        "CREATE INDEX idx_history_world ON campaign_history(season_id,world)",
+        "DROP TABLE IF EXISTS timelapse_alliances",
+        "DROP TABLE IF EXISTS timelapse_pending_captures",
+        "CREATE TABLE timelapse_pending_captures (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            season_id INTEGER NOT NULL,
+            map_generation INTEGER NOT NULL,
+            capture_seq INTEGER NOT NULL,
+            tick_number INTEGER NOT NULL,
+            board_width INTEGER NOT NULL,
+            board_height INTEGER NOT NULL,
+            snapshot_gz BLOB NOT NULL,
+            faction_names_json TEXT NOT NULL,
+            faction_colors_json TEXT NOT NULL DEFAULT '[]',
+            max_layers INTEGER NOT NULL DEFAULT 10,
+            assimilation_required_ticks INTEGER NOT NULL DEFAULT 10,
+            created_at TEXT NOT NULL
+        )",
+        // 同一攻守関係 (-10, 3) に統合される進行中の 2 戦役
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES
+            (1,1,'F1',1,1,'2026'),
+            (2,1,'F2',2,2,'2026'),
+            (3,1,'F3',3,3,'2026')",
+        "INSERT INTO alliances(id,season_id,name,color_id) VALUES (10,1,'同盟A',10)",
+        "INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES
+            (1,10,1,1),
+            (1,10,2,0)",
+        "INSERT INTO campaigns(id,season_id,origin,target,started_at) VALUES
+            (1,1,1,3,'2026'),
+            (2,1,2,3,'2026')",
+        "INSERT INTO war_members(war_id,fid,name,attacking,joined) VALUES
+            (1,1,'F1',1,1),(1,3,'F3',0,1),
+            (2,2,'F2',1,1),(2,3,'F3',0,1)",
+        "INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at,war_id) VALUES
+            (1,1,3,'2026',1),
+            (1,2,3,'2026',2)",
+        "INSERT INTO campaign_history(season_id,war_id,at,entrant,attack_key,defense_key,round,peak,world) VALUES
+            (1,1,NULL,NULL,1,3,1,2,0),
+            (1,2,NULL,NULL,2,3,1,2,0)",
+        "PRAGMA user_version = 19",
+    ] {
+        sqlx::query(sql).execute(&mut conn).await.unwrap();
+    }
+    conn.close().await.unwrap();
+
+    let migrated = crate::db::init_db(&path)
+        .await
+        .expect("正規 v19 DB からの移行・戦役統合に成功すべき");
+    let ver: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&migrated)
+        .await
+        .unwrap();
+    assert_eq!(ver, SCHEMA_VERSION);
+
+    let grouped_parents: Vec<(i64, i64)> =
+        sqlx::query_as("SELECT war_id, parent FROM campaign_groups ORDER BY war_id")
+            .fetch_all(&migrated)
+            .await
+            .unwrap();
+    assert_eq!(grouped_parents, vec![(1, 1), (2, 1)]);
+
+    let merged_hist: Vec<(i64, i64, i64, i64, Option<String>)> = sqlx::query_as(
+        "SELECT war_id, attack_key, defense_key, peak, entrants FROM campaign_history WHERE war_id = -1",
+    )
+    .fetch_all(&migrated)
+    .await
+    .unwrap();
+    assert_eq!(merged_hist.len(), 1);
+    assert_eq!(merged_hist[0].1, -10);
+    assert_eq!(merged_hist[0].2, 3);
+    assert_eq!(merged_hist[0].3, 3);
+    assert!(merged_hist[0].4.is_none());
+
+    migrated.close().await;
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{}", path.display(), suffix));
+    }
+}
+
+#[tokio::test]
 async fn migrate_v19_to_v21_file_db_without_timelapse_alliances_passes_preflight() {
     use sqlx::sqlite::SqliteConnectOptions;
     use sqlx::{Connection, SqliteConnection};
