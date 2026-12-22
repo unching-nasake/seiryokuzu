@@ -32,6 +32,7 @@ export interface AuthModalProps {
   turnstileSiteKey?: string | null;
   registrationPolicyStatus?: 'loading' | 'ready' | 'error';
   onRetryRegistrationPolicy?: () => void;
+  onBusyChange?: (busy: boolean) => void;
   onClose: () => void;
   onAuthSuccess: (user: UserProfile) => void;
   onToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
@@ -42,6 +43,7 @@ export function AuthModal({
   turnstileSiteKey = null,
   registrationPolicyStatus = 'ready',
   onRetryRegistrationPolicy,
+  onBusyChange,
   onClose,
   onAuthSuccess,
   onToast,
@@ -59,6 +61,8 @@ export function AuthModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
   const turnstileContainerRef = useRef<HTMLDivElement>(null);
   const turnstileWidgetIdRef = useRef<string | null>(null);
   const registrationPolicyReady = registrationPolicyStatus === 'ready';
@@ -75,6 +79,7 @@ export function AuthModal({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      onBusyChangeRef.current?.(false);
     };
   }, []);
 
@@ -160,6 +165,7 @@ export function AuthModal({
       return;
     }
     submittingRef.current = true;
+    onBusyChangeRef.current?.(true);
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -203,6 +209,7 @@ export function AuthModal({
       }
     } finally {
       submittingRef.current = false;
+      onBusyChangeRef.current?.(false);
       if (mountedRef.current) {
         setBusy(false);
       }

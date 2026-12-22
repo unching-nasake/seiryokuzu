@@ -134,6 +134,7 @@ export interface GameModalsHostProps {
   webPushSubscribed: boolean;
   iosPwaHint: boolean;
   notifModalBusyRef: RefBox<boolean>;
+  authModalBusyRef?: RefBox<boolean>;
   pendingJoinFactionId: number | null;
   setPendingJoinFactionId: Dispatch<StateUpdater<number | null>>;
   pendingWar: PendingWarAction | null;
@@ -341,6 +342,7 @@ export function GameModalsHost({
   webPushSubscribed,
   iosPwaHint,
   notifModalBusyRef,
+  authModalBusyRef,
   pendingJoinFactionId,
   setPendingJoinFactionId,
   pendingWar,
@@ -455,6 +457,11 @@ export function GameModalsHost({
           registrationPolicyStatus={registrationPolicyStatus}
           onRetryRegistrationPolicy={() => {
             void forceRefreshMetadata();
+          }}
+          onBusyChange={(b) => {
+            if (authModalBusyRef) {
+              authModalBusyRef.current = b;
+            }
           }}
           onClose={() => setModal(null)}
           onAuthSuccess={handleAuthSuccess}

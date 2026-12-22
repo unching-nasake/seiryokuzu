@@ -243,6 +243,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   const autoPaintVersionRef = useRef(0);
   const factionRoleVersionRef = useRef(0);
   const autoPaintModalDirtyRef = useRef(false);
+  const authModalBusyRef = useRef(false);
   const clientInstanceIdRef = useRef<string>(
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
@@ -1803,6 +1804,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     timelapseShortcutsOpen,
     timelapseControls,
     notifModalBusyRef,
+    authModalBusyRef,
     autoPaintModalCloseRef,
     multiSelectActiveRef,
     multiSelectRunningRef,
@@ -2477,6 +2479,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         webPushSubscribed={webPushSubscribed}
         iosPwaHint={iosPwaHint}
         notifModalBusyRef={notifModalBusyRef}
+        authModalBusyRef={authModalBusyRef}
         pendingJoinFactionId={pendingJoinFactionId}
         setPendingJoinFactionId={setPendingJoinFactionId}
         pendingWar={pendingWar}

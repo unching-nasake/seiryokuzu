@@ -45,6 +45,7 @@ export interface UseKeyboardShortcutsParams {
   timelapseShortcutsOpen: boolean;
   timelapseControls: TimelapseControls;
   notifModalBusyRef: RefBox<boolean>;
+  authModalBusyRef?: RefBox<boolean>;
   autoPaintModalCloseRef: RefBox<(() => void) | null>;
   multiSelectActiveRef: RefBox<boolean>;
   multiSelectRunningRef: RefBox<boolean>;
@@ -157,6 +158,7 @@ export function useKeyboardShortcuts({
   timelapseShortcutsOpen,
   timelapseControls,
   notifModalBusyRef,
+  authModalBusyRef,
   autoPaintModalCloseRef,
   multiSelectActiveRef,
   multiSelectRunningRef,
@@ -275,6 +277,7 @@ export function useKeyboardShortcuts({
 
   {
     const closeActiveModal = () => {
+      if (modal === 'auth' && authModalBusyRef?.current) return;
       if (modal === 'notifications' && notifModalBusyRef.current) return;
       if (modal === 'autopaint' && autoPaintModalCloseRef.current) {
         autoPaintModalCloseRef.current();

@@ -190,4 +190,55 @@ describe('AuthModal registration policy handling', () => {
     await flushEffects();
     expect(registerSpy).toHaveBeenCalledWith(validMaxName, 'password123', undefined, undefined);
   });
+
+  it('送信中は onBusyChange(true) を通知し、完了後に onBusyChange(false) を通知する', async () => {
+    let resolveLogin!: (value: Awaited<ReturnType<typeof api.login>>) => void;
+    vi.spyOn(api, 'login').mockImplementation(
+      () => new Promise((resolve) => { resolveLogin = resolve; })
+    );
+    const onBusyChange = vi.fn();
+    render(
+      <AuthModal
+        registrationPolicyStatus="ready"
+        onBusyChange={onBusyChange}
+        onClose={() => {}}
+        onAuthSuccess={() => {}}
+        onToast={() => {}}
+      />,
+      container as unknown as Element
+    );
+    await flushEffects();
+
+    const toggleBtn = findElements(
+      container,
+      (el) => el.tagName === 'BUTTON' && el.textContent.includes('ログインへ切替')
+    )[0];
+    toggleBtn.click();
+    await flushEffects();
+
+    const usernameInput = findElements(
+      container,
+      (el) => el.tagName === 'INPUT' && el.getAttribute('id') === 'auth-username'
+    )[0];
+    usernameInput.triggerInput('alice');
+    await flushEffects();
+
+    const form = findElements(container, (el) => el.tagName === 'FORM')[0];
+    const formListeners = (
+      form as unknown as { listeners: Map<string, Array<(e: unknown) => void>> }
+    ).listeners;
+    const handlers = formListeners.get('submit') ?? formListeners.get('Submit') ?? [];
+    handlers[0].call(form, {
+      type: formListeners.has('submit') ? 'submit' : 'Submit',
+      preventDefault: () => {},
+    });
+    expect(onBusyChange).toHaveBeenCalledWith(true);
+
+    resolveLogin({
+      ok: true,
+      user: { id: 1, username: 'alice', ap: 100 } as Awaited<ReturnType<typeof api.login>>['user'],
+    });
+    await flushEffects();
+    expect(onBusyChange).toHaveBeenLastCalledWith(false);
+  });
 });
