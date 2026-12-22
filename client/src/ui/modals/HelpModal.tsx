@@ -1,6 +1,7 @@
 import { DemoGroup } from './help/HelpDemo';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { useModalFocusTrap } from '../useModalFocusTrap';
+import { IconGitHub } from '../Icons';
 import type { SeasonStatus } from '../../shared/protocol';
 import './help/help.css';
 export { computeCoreDistanceExample, formatHelpTickInterval } from './help/helpExamples';
@@ -120,6 +121,18 @@ export function HelpModal({ season, onClose }: HelpModalProps) {
             }} />}
           </DemoGroup>
         </div>
+
+        <footer class="guide-footer">
+          <a
+            class="guide-footer-link"
+            href="https://github.com/unching-nasake/seiryokuzu"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <IconGitHub />
+            <span>GitHub（ソースコード・不具合報告）</span>
+          </a>
+        </footer>
       </div>
     </div>
   );

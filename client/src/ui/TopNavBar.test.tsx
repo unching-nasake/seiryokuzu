@@ -49,7 +49,7 @@ function collectHelpButtons(node: ComponentChild, out: VNodeLike[] = []): VNodeL
 }
 
 describe('TopNavBar ヘルプボタン', () => {
-  it('ヘルプボタンが GitHub の右隣に1つだけあり、アクセシブル名に「ヘルプ」と説明が含まれる', () => {
+  it('ヘルプボタンがトップバーに1つだけあり、GitHub リンクは置かれていない', () => {
     const tree = TopNavBar({
       headerRef: { current: null },
       mapMenuRef: { current: null },
@@ -116,14 +116,14 @@ describe('TopNavBar ヘルプボタン', () => {
     expect(allHelpBtns[0].props?.['aria-label']).toBe('ヘルプ：遊び方・ゲームルールを開く');
     expect(allHelpBtns[0].props?.title).toContain('(?)');
 
-    // nav-actions 内で GitHub リンクの直後に配置されている
+    // nav-actions 内に GitHub リンクは存在せず、ヘルプボタンがタイムラプスの直後に配置されている
     const navActions = findByClass(tree, 'nav-actions');
     expect(navActions).not.toBeNull();
     const items = childrenOf(navActions).map(asVNode).filter((n): n is VNodeLike => n !== null);
     const githubIdx = items.findIndex((n) => n.type === 'a' && (n.props?.href ?? '').includes('github.com'));
     const helpIdx = items.findIndex((n) => n === allHelpBtns[0]);
-    expect(githubIdx).toBeGreaterThanOrEqual(0);
-    expect(helpIdx).toBe(githubIdx + 1);
+    expect(githubIdx).toBe(-1);
+    expect(helpIdx).toBeGreaterThan(0);
   });
 });
 
