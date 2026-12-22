@@ -603,14 +603,6 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     const isMyInvolved = Boolean(
       curUser && (curUser.faction_id === fromFid || curUser.faction_id === toFid || isTransferredMe)
     );
-    if (isMyInvolved && curUser && curUser.id !== Number(e.actor_user_id)) {
-      const title = isAnnex ? '併合成立' : '領土割譲成立';
-      const countDesc = formatCessionCells(Number(e.ceded_cells ?? 0));
-      const msg = isAnnex
-        ? `「${e.to_faction_name}」が「${e.from_faction_name}」の領土（${countDesc}）を割譲により併合し、メンバー ${Number(e.transferred_members ?? 0)} 人が移籍しました`
-        : `「${e.from_faction_name}」から「${e.to_faction_name}」へ領土 ${countDesc}が割譲されました`;
-      deps.pushNotification('cession', title, msg, 'success', { pushTarget: true });
-    }
     clearCellMetaCache();
     deps.setFactionRefreshSeq((n) => n + 1);
     deps.scheduleDiplomacyRefreshNow();
@@ -620,6 +612,15 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     }
     deps.labelDirtyRef.current = true;
     deps.requestRender();
+    return true;
+  }
+
+  if (e.type === 'cession_accepted_notice') {
+    const title = String(e.title ?? '領土割譲成立');
+    const msg = String(e.message ?? '');
+    if (msg) {
+      deps.pushNotification('cession', title, msg, 'success', { pushTarget: true });
+    }
     return true;
   }
 

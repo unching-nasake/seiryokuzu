@@ -13,6 +13,9 @@ pub struct CessionRespondPayload {
     #[serde(default)]
     pub expire_if_empty: bool,
     pub confirmation_token: Option<String>,
+    /// 提案方向の併合で負債を背負う側が明示的に確認した負債下限額（0または負値）
+    #[serde(default)]
+    pub accepted_debt_floor: Option<i64>,
 }
 
 struct CessionRespondContext {
@@ -32,6 +35,7 @@ struct CessionRespondContext {
     target_spans_raw: String,
     from_faction_name: String,
     to_faction_name: String,
+    agreed_debt_floor: Option<i64>,
     responder_member_uids: Vec<i64>,
     to_member_uids: Vec<i64>,
 }
@@ -277,6 +281,7 @@ async fn handle_accept_cession(
     action_guard: tokio::sync::MutexGuard<'_, ()>,
     ctx: CessionRespondContext,
     confirmation_token: Option<String>,
+    accepted_debt_floor: Option<i64>,
 ) -> Response {
     let from_u16 = match validate_faction_id_u16(ctx.from_fid) {
         Ok(id) => id,
@@ -286,18 +291,24 @@ async fn handle_accept_cession(
         Ok(id) => id,
         Err(r) => return r,
     };
-    let to_color_id_raw: i64 = match sqlx::query_scalar(
-        "SELECT color_id FROM factions WHERE id = ? AND season_id = ?",
+    let (to_color_id_raw, to_is_extinct): (i64, i64) = match sqlx::query_as(
+        "SELECT color_id, is_extinct FROM factions WHERE id = ? AND season_id = ?",
     )
     .bind(ctx.to_fid)
     .bind(ctx.season_id)
     .fetch_optional(&state.pool)
     .await
     {
-        Ok(Some(cid)) => cid,
+        Ok(Some(row)) => row,
         Ok(None) => return api_err(StatusCode::NOT_FOUND, "受取勢力が見つかりません"),
         Err(e) => return api_internal_err("受取勢力色取得失敗", e),
     };
+    if ctx.mode == "all" && to_is_extinct != 0 {
+        return api_err(
+            StatusCode::CONFLICT,
+            "受取勢力が滅亡しているため併合できません",
+        );
+    }
     let to_color_id = to_color_id_raw.clamp(0, crate::palette::MAX_COLOR_ID as i64) as u8;
     let is_annexation = ctx.mode == "all";
     let limit = state.current_game_rules().faction_max_members;
@@ -309,6 +320,53 @@ async fn handle_accept_cession(
     } else {
         0
     };
+    let initial_absorbed_debt = if is_annexation && (confirmation_token.is_some() || !ctx.is_request) {
+        match sqlx::query_scalar::<_, i64>(
+            "SELECT points FROM factions WHERE id = ? AND season_id = ?",
+        )
+        .bind(ctx.from_fid)
+        .bind(ctx.season_id)
+        .fetch_optional(&state.pool)
+        .await
+        {
+            Ok(pts) => pts.unwrap_or(0).min(0),
+            Err(e) => return api_internal_err("割譲元勢力ポイント取得失敗", e),
+        }
+    } else {
+        0
+    };
+    if is_annexation && !ctx.is_request && initial_absorbed_debt < 0 {
+        if confirmation_token.is_none() {
+            return api_err(
+                StatusCode::CONFLICT,
+                "負債を伴う併合の承認には最新の確認トークンと負債確認額が必要です。画面を再読み込みして再確認してください",
+            );
+        }
+        match accepted_debt_floor {
+            Some(floor) if floor <= 0 && initial_absorbed_debt >= floor => {}
+            Some(floor) if floor > 0 => {
+                return api_err(
+                    StatusCode::BAD_REQUEST,
+                    "負債の確認額は0または負の整数で指定してください",
+                );
+            }
+            Some(floor) => {
+                return api_err(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "確認後に相手の負債が悪化しました（確認下限: {} / 現在: {}）。画面を再読み込みして再確認してください",
+                        floor, initial_absorbed_debt
+                    ),
+                );
+            }
+            None => {
+                return api_err(
+                    StatusCode::CONFLICT,
+                    "負債を伴う併合の承認には最新の負債確認情報が必要です。画面を再読み込みして内容を確認のうえ再度承認してください",
+                );
+            }
+        }
+    }
     if is_annexation {
         if let Err(resp) = factions::check_faction_capacity(
             &state.pool, ctx.to_fid, transferred_members, limit,
@@ -328,6 +386,7 @@ async fn handle_accept_cession(
     let board_lock = Arc::clone(&state.board);
     let mode_for_eval = ctx.mode.clone();
     let spans_for_eval = parsed_spans.clone();
+    let has_confirmation_token = confirmation_token.is_some();
     let (
         diff_res,
         not_adjacent_to_target,
@@ -348,7 +407,10 @@ async fn handle_accept_cession(
             );
             if res.ceded_cell_count > 0 && confirmation_token.is_some_and(|token| {
                 token != super::confirmation_token(
-                    &res.ceded_spans, res.ceded_core_count, transferred_members,
+                    &res.ceded_spans,
+                    res.ceded_core_count,
+                    transferred_members,
+                    initial_absorbed_debt,
                 )
             }) {
                 return None;
@@ -429,7 +491,7 @@ async fn handle_accept_cession(
             Ok(Some(res)) => res,
             Ok(None) => return api_err(
                 StatusCode::CONFLICT,
-                "対象領土・中核数・移籍人数のいずれかが変わりました。最新の内容を確認して再度承認してください",
+                "対象領土・中核数・移籍人数・引き継ぐ負債のいずれかが変わりました。最新の内容を確認して再度承認してください",
             ),
             Err(e) => return api_internal_err("割譲差分生成タスク失敗", e),
         };
@@ -559,6 +621,7 @@ async fn handle_accept_cession(
 
     let mut transferred_member_uids: Vec<i64> = Vec::new();
     let mut cleared_applicant_uids: Vec<i64> = Vec::new();
+    let mut transferred_points: i64 = 0;
     let mut from_member_uids: Vec<i64> = Vec::new();
 
     let mut changed_groups = (false, false);
@@ -576,10 +639,84 @@ async fn handle_accept_cession(
         let annex_res =
             match crate::db::annex_faction_in_tx_at_tick(&mut tx, ctx.season_id, ctx.from_fid, ctx.to_fid, i64::from(state.current_tick_number())).await {
                 Ok(r) => r,
+                Err(sqlx::Error::RowNotFound) => {
+                    drop(tx);
+                    return api_err(
+                        StatusCode::CONFLICT,
+                        "受取勢力が滅亡しているか存在しないため併合できません",
+                    );
+                }
                 Err(e) => return api_internal_err("併合処理失敗", e),
             };
+        if has_confirmation_token && annex_res.transferred_points.min(0) != initial_absorbed_debt {
+            drop(tx);
+            return api_err(
+                StatusCode::CONFLICT,
+                "対象領土・中核数・移籍人数・引き継ぐ負債のいずれかが変わりました。最新の内容を確認して再度承認してください",
+            );
+        }
+        if !ctx.is_request && annex_res.transferred_points < 0 {
+            if !has_confirmation_token {
+                drop(tx);
+                return api_err(
+                    StatusCode::CONFLICT,
+                    "負債を伴う併合の承認には最新の確認トークンと負債確認額が必要です。画面を再読み込みして再確認してください",
+                );
+            }
+            match accepted_debt_floor {
+                Some(floor) if floor <= 0 && annex_res.transferred_points >= floor => {}
+                Some(floor) if floor > 0 => {
+                    drop(tx);
+                    return api_err(
+                        StatusCode::BAD_REQUEST,
+                        "負債の確認額は0または負の整数で指定してください",
+                    );
+                }
+                Some(floor) => {
+                    drop(tx);
+                    return api_err(
+                        StatusCode::CONFLICT,
+                        format!(
+                            "確認後に相手の負債が悪化しました（確認下限: {} / 現在: {}）。画面を再読み込みして再確認してください",
+                            floor, annex_res.transferred_points
+                        ),
+                    );
+                }
+                None => {
+                    drop(tx);
+                    return api_err(
+                        StatusCode::CONFLICT,
+                        "負債を伴う併合の承認には最新の負債確認情報が必要です。画面を再読み込みして内容を確認のうえ再度承認してください",
+                    );
+                }
+            }
+        }
+        if ctx.is_request {
+            let actual_debt = annex_res.transferred_points.min(0);
+            match ctx.agreed_debt_floor {
+                None if actual_debt < 0 => {
+                    drop(tx);
+                    return api_err(
+                        StatusCode::CONFLICT,
+                        "受取側が負債額に同意していない旧要求のため負債を引き継げません。取り下げ・却下のうえ再要求してください",
+                    );
+                }
+                Some(floor) if actual_debt < floor => {
+                    drop(tx);
+                    return api_err(
+                        StatusCode::CONFLICT,
+                        format!(
+                            "相手の負債が要求時に同意した上限額を超えて悪化したため承認できません（同意下限: {} / 現在: {}）。受取側で再確認・再要求してください",
+                            floor, annex_res.transferred_points
+                        ),
+                    );
+                }
+                _ => {}
+            }
+        }
         transferred_member_uids = annex_res.transferred_member_uids;
         cleared_applicant_uids = annex_res.cleared_applicant_uids;
+        transferred_points = annex_res.transferred_points;
 
         if let Err(e) = sqlx::query(
             "UPDATE factions SET territory_count = ?, core_count = ?, ever_had_territory = 1 WHERE id = ? AND season_id = ?",
@@ -646,10 +783,16 @@ async fn handle_accept_cession(
     {
         return api_internal_err("タイムラプス割譲イベント記録失敗", e);
     }
+    let point_unit = state.current_point_unit();
+    let debt_note = if is_annexation && transferred_points < 0 {
+        format!("・負債 {}{point_unit} を継承", transferred_points)
+    } else {
+        String::new()
+    };
     let acc_summary = if ctx.is_request {
         if is_annexation {
             format!(
-                "勢力「{}」からの併合要求を承認し全領土 {}を割譲した（メンバー {} 人が移籍）",
+                "勢力「{}」からの併合要求を承認し全領土 {}を割譲した（メンバー {} 人が移籍{debt_note}）",
                 ctx.to_faction_name,
                 count_desc,
                 transferred_member_uids.len()
@@ -662,7 +805,7 @@ async fn handle_accept_cession(
         }
     } else if is_annexation {
         format!(
-            "勢力「{}」から全領土 {}の割譲を承認し併合した（メンバー {} 人が移籍）",
+            "勢力「{}」から全領土 {}の割譲を承認し併合した（メンバー {} 人が移籍{debt_note}）",
             ctx.from_faction_name,
             count_desc,
             transferred_member_uids.len()
@@ -737,11 +880,16 @@ async fn handle_accept_cession(
         (
             "併合成立",
             format!(
-                "「{}」が「{}」の領土（{}）を割譲により併合し、メンバー {} 人が移籍しました",
+                "「{}」が「{}」の領土（{}）を割譲により併合し、メンバー {} 人が移籍しました{}",
                 ctx.to_faction_name,
                 ctx.from_faction_name,
                 count_desc,
-                transferred_member_uids.len()
+                transferred_member_uids.len(),
+                if transferred_points < 0 {
+                    format!("（負債 {}{point_unit} を継承）", transferred_points)
+                } else {
+                    String::new()
+                }
             ),
         )
     } else {
@@ -852,6 +1000,19 @@ async fn handle_accept_cession(
         "actor_user_id": ctx.uid,
     });
     state.broadcast_event_frame(encode_event_json(&accept_event.to_string()));
+    // 負債継承など非公開情報を含む成立通知は当事者のみへ DB 履歴と同一本文で個別送信する
+    if !push_party_uids.is_empty() {
+        let party_notice = serde_json::json!({
+            "type": "cession_accepted_notice",
+            "proposal_id": ctx.proposal_id,
+            "title": notif_title,
+            "message": acc_msg,
+        });
+        state.send_event_to_users(
+            &push_party_uids,
+            encode_event_json(&party_notice.to_string()),
+        );
+    }
     if changed_groups.0 {
         state.invalidate_encirclement_cache();
         state.broadcast_event_frame(encode_event_json(r#"{"type":"alliance_changed"}"#));
@@ -880,6 +1041,7 @@ async fn handle_accept_cession(
         "ceded_cells": diff_res.ceded_cell_count,
         "ceded_cores": diff_res.ceded_core_count,
         "transferred_members": transferred_member_uids.len(),
+        "transferred_points": transferred_points,
     }))
     .into_response()
 }
@@ -925,7 +1087,7 @@ pub async fn respond_cession(
 
         let prop = match sqlx::query(
             r#"
-            SELECT from_faction_id, to_faction_id, direction, mode, target_spans
+            SELECT from_faction_id, to_faction_id, direction, mode, target_spans, agreed_debt_floor
             FROM cession_proposals
             WHERE id = ? AND season_id = ?
             "#,
@@ -947,6 +1109,7 @@ pub async fn respond_cession(
         let (initiator_fid, responder_fid) = initiator_and_responder(&direction, from_fid, to_fid);
         let mode: String = prop.get("mode");
         let target_spans_raw: String = prop.get("target_spans");
+        let agreed_debt_floor: Option<i64> = prop.get("agreed_debt_floor");
         if responder_fid != op_fid {
             return api_err(
                 StatusCode::FORBIDDEN,
@@ -1010,6 +1173,7 @@ pub async fn respond_cession(
             target_spans_raw,
             from_faction_name,
             to_faction_name,
+            agreed_debt_floor,
             responder_member_uids,
             to_member_uids,
         };
@@ -1017,7 +1181,14 @@ pub async fn respond_cession(
         if !payload.accept {
             handle_reject_cession(&state, action_guard, ctx, payload.expire_if_empty).await
         } else {
-            handle_accept_cession(&state, action_guard, ctx, payload.confirmation_token).await
+            handle_accept_cession(
+                &state,
+                action_guard,
+                ctx,
+                payload.confirmation_token,
+                payload.accepted_debt_floor,
+            )
+            .await
         }
     })
     .await

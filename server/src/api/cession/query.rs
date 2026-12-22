@@ -38,7 +38,7 @@ pub async fn get_cession_proposal(
     };
     let prop = match sqlx::query(
         r#"
-        SELECT id, from_faction_id, to_faction_id, direction, mode, target_spans, cell_count, core_count, created_at
+        SELECT id, from_faction_id, to_faction_id, direction, mode, target_spans, cell_count, core_count, created_at, agreed_debt_floor
         FROM cession_proposals
         WHERE id = ? AND season_id = ?
         "#,
@@ -67,6 +67,7 @@ pub async fn get_cession_proposal(
     let proposed_cell_count: i64 = prop.get("cell_count");
     let proposed_core_count: i64 = prop.get("core_count");
     let created_at: String = prop.get("created_at");
+    let agreed_debt_floor: Option<i64> = prop.get("agreed_debt_floor");
 
     let from_u16 = match validate_faction_id_u16(from_fid) {
         Ok(id) => id,
@@ -91,6 +92,22 @@ pub async fn get_cession_proposal(
         None
     };
 
+    let from_points: Option<i64> = if mode == "all" {
+        match sqlx::query_scalar::<_, i64>(
+            "SELECT points FROM factions WHERE id = ? AND season_id = ?",
+        )
+        .bind(from_fid)
+        .bind(season_id)
+        .fetch_optional(&mut *tx)
+        .await
+        {
+            Ok(pts) => Some(pts.unwrap_or(0)),
+            Err(e) => return api_internal_err("割譲元勢力ポイント取得失敗", e),
+        }
+    } else {
+        None
+    };
+
     if let Err(e) = tx.commit().await {
         return api_internal_err("読み取り終了失敗", e);
     }
@@ -108,6 +125,11 @@ pub async fn get_cession_proposal(
     };
     let board_lock = Arc::clone(&state.board);
     let mode_for_eval = mode.clone();
+    let absorbed_debt = if mode_for_eval == "all" {
+        from_points.unwrap_or(0).min(0)
+    } else {
+        0
+    };
     let (eval, not_adjacent_to_target, confirmation_token) = match tokio::task::spawn_blocking(move || {
         let _diag_permit = diag_permit;
         let board = board_lock.read();
@@ -118,6 +140,7 @@ pub async fn get_cession_proposal(
             &eval.active_spans,
             eval.active_core_count,
             if mode_for_eval == "all" { member_count } else { 0 },
+            absorbed_debt,
         );
         (eval, not_adj, token)
     })
@@ -154,6 +177,8 @@ pub async fn get_cession_proposal(
         "from_total_cores": eval.from_total_cores,
         "member_count": member_count,
         "to_member_count": to_member_count,
+        "from_points": from_points,
+        "agreed_debt_floor": agreed_debt_floor,
         "faction_max_members": state.current_game_rules().faction_max_members,
         "would_lose_all_on_partial": would_lose_all_on_partial,
         "would_lose_all_cores_on_partial": would_lose_all_cores_on_partial,

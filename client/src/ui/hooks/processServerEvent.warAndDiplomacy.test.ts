@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mergeServerNotifications } from '../../shared/notifications';
+import { mergeServerNotifications, sameNotificationEvent } from '../../shared/notifications';
 import { NotificationItem, SeasonStatus } from '../../shared/protocol';
 import { processServerEvent } from './processServerEvent';
 import { createMockDeps, createMockSeason, createMockUser } from './processServerEvent.testHelpers';
@@ -412,7 +412,7 @@ describe('processServerEvent (war & diplomacy)', () => {
       },
       deps
     );
-    // 2. 併合成立（移籍者本人でも共通サーバー文言と一致すること）
+    // 2. 併合成立（当事者向け通知イベントが DB 履歴と一致すること）
     processServerEvent(
       {
         type: 'cession_accepted',
@@ -428,6 +428,15 @@ describe('processServerEvent (war & diplomacy)', () => {
         transferred_members: 4,
         transferred_member_uids: [20],
         actor_user_id: 30,
+      },
+      deps
+    );
+    processServerEvent(
+      {
+        type: 'cession_accepted_notice',
+        proposal_id: 102,
+        title: '併合成立',
+        message: '「青国」が「自勢力」の領土（1500 マス）を割譲により併合し、メンバー 4 人が移籍しました',
       },
       deps
     );
@@ -598,6 +607,103 @@ describe('processServerEvent (war & diplomacy)', () => {
     const update = vi.mocked(deps.setPendingWar).mock.calls[0][0];
     const pending = { x: 1, y: 1, mode: 0 as const, colorId: 1, targetFactionId: 4, costAp: 1 };
     expect(typeof update === 'function' && update(pending)).toBe(pending);
+  });
+
+  it('負債付き併合通知は独自ポイント単位を含めて履歴先着→WS・WS先着→既読→履歴の両順で1件に同期され既読が維持される', () => {
+    const nowIso = new Date().toISOString();
+    const debtMsg = '「青国」が「赤字国」の領土（120 マス）を割譲により併合し、メンバー 3 人が移籍しました（負債 -450💎 を継承）';
+    const serverItem = {
+      id: 901,
+      kind: 'cession' as const,
+      title: '併合成立',
+      message: debtMsg,
+      action_kind: null,
+      action_target_id: null,
+      read: false,
+      created_at: nowIso,
+    };
+
+    // 1) WS先着 → 既読 → 履歴
+    const wsFirstNotifs: NotificationItem[] = [];
+    const deps1 = createMockDeps();
+    deps1.pushNotification = vi.fn((kind, title, message, _tone, _opts) => {
+      const id = `ws-${wsFirstNotifs.length + 1}`;
+      wsFirstNotifs.push({
+        id,
+        kind: kind as NotificationItem['kind'],
+        title,
+        message,
+        read: true, // WS 受信後にユーザーが既読化
+        createdAt: nowIso,
+      });
+      return id;
+    });
+    processServerEvent(
+      {
+        type: 'cession_accepted',
+        proposal_id: 201,
+        from_faction_id: 2,
+        to_faction_id: 3,
+        from_faction_name: '赤字国',
+        to_faction_name: '青国',
+        mode: 'all',
+        is_annexation: true,
+        ceded_cells: 120,
+        transferred_members: 3,
+        actor_user_id: 30,
+      },
+      deps1
+    );
+    processServerEvent(
+      {
+        type: 'cession_accepted_notice',
+        proposal_id: 201,
+        title: '併合成立',
+        message: debtMsg,
+      },
+      deps1
+    );
+    expect(wsFirstNotifs).toHaveLength(1);
+    const mergedWsFirst = mergeServerNotifications(wsFirstNotifs, [serverItem]);
+    expect(mergedWsFirst.merged).toHaveLength(1);
+    expect(mergedWsFirst.merged[0].message).toBe(debtMsg);
+    expect(mergedWsFirst.merged[0].read).toBe(true);
+    expect(mergedWsFirst.syncReadIds).toEqual([901]);
+
+    // 2) 履歴先着 → WS
+    const histFirst = mergeServerNotifications([], [serverItem]).merged;
+    expect(histFirst).toHaveLength(1);
+    const wsArrived: NotificationItem[] = [];
+    const deps2 = createMockDeps();
+    deps2.pushNotification = vi.fn((kind, title, message) => {
+      const id = 'ws-after-hist';
+      wsArrived.push({
+        id,
+        kind: kind as NotificationItem['kind'],
+        title,
+        message,
+        read: false,
+        createdAt: nowIso,
+      });
+      return id;
+    });
+    processServerEvent(
+      {
+        type: 'cession_accepted_notice',
+        proposal_id: 201,
+        title: '併合成立',
+        message: debtMsg,
+      },
+      deps2
+    );
+    const alreadyMerged = histFirst.some((n) => sameNotificationEvent(wsArrived[0], n));
+    expect(alreadyMerged).toBe(true);
+    const mergedHistFirst = alreadyMerged
+      ? histFirst
+      : mergeServerNotifications([...histFirst, ...wsArrived], [serverItem]).merged;
+    expect(mergedHistFirst).toHaveLength(1);
+    expect(mergedHistFirst[0].message).toBe(debtMsg);
+    expect(mergedHistFirst[0].serverId).toBe(901);
   });
 
 });

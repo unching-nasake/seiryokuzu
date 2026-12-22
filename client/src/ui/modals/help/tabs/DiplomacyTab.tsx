@@ -116,6 +116,9 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
             <li>
               <strong>割譲・併合後のマス状態</strong>: 各マスの重ね塗り数は承認時のまま維持されます。すべて受取勢力の代表色に変わり、非中核マスになります（第三勢力の有効な旧中核履歴のみ保持されます）。
             </li>
+            <li>
+              <strong>併合時の勢力ポイント</strong>: 元勢力の勢力ポイントは<strong>負債（マイナス）も含め</strong>、そのまま受取勢力の残高へ加算されます。
+            </li>
           </ul>
         </Details>
       </div>

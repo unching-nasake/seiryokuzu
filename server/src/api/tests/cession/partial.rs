@@ -172,7 +172,7 @@ async fn cession_partial_permissions_demotes_core_and_records_highlight_spans() 
         respond_cession(
             ConnectInfo(addr), State(state.clone()), auth_headers("tok_ces_bl"), Path(prop_id),
             Json(CessionRespondPayload {
-                accept: true, expire_if_empty: false, confirmation_token: Some(token.clone()),
+                accept: true, expire_if_empty: false, confirmation_token: Some(token.clone()), accepted_debt_floor: None,
             }),
         ).await.status(),
         StatusCode::CONFLICT
@@ -190,7 +190,7 @@ async fn cession_partial_permissions_demotes_core_and_records_highlight_spans() 
         State(state.clone()),
         auth_headers("tok_ces_bl"),
         Path(prop_id),
-        Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: Some(token) }),
+        Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: Some(token), accepted_debt_floor: None }),
     ).await;
     assert_eq!(acc_resp.status(), StatusCode::OK);
     let acc_json: serde_json::Value = serde_json::from_slice(
@@ -332,7 +332,7 @@ async fn cession_partial_guards_against_unexpected_total_loss() {
     // partial なのに全領土を失う状態になったため 409 Conflict で拒否されること
     let acc_resp = respond_cession(
         ConnectInfo(addr), State(state.clone()), auth_headers("tok_grd_b"),
-        Path(prop_id), Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None }),
+        Path(prop_id), Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
     ).await;
     assert_eq!(acc_resp.status(), StatusCode::CONFLICT);
 }
@@ -468,7 +468,7 @@ async fn cession_partial_rejects_total_coverage_auto_promotion_and_all_core_loss
     assert_eq!(
         respond_cession(
             ConnectInfo(addr), State(state.clone()), auth_headers("tok_cg_b"),
-            Path(prop_id), Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None }),
+            Path(prop_id), Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
         ).await.status(),
         StatusCode::CONFLICT
     );
@@ -741,7 +741,7 @@ async fn cession_requires_adjacency_on_propose_and_accept() {
             State(state.clone()),
             auth_headers("tok_adj_b"),
             Path(prop_id),
-            Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None }),
+            Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
         )
         .await
         .status(),
@@ -894,7 +894,7 @@ async fn cession_preserves_third_party_old_core_and_clears_recipient_old_core() 
         State(state.clone()),
         auth_headers("tok_cp_b"),
         Path(prop_id),
-        Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None }),
+        Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
     )
     .await;
     assert_eq!(acc_resp.status(), StatusCode::OK);
@@ -1207,7 +1207,7 @@ async fn cession_offer_and_request_support_overseas_coastal_and_validate_on_acce
             State(state.clone()),
             auth_headers("tok_sea_b"),
             Path(offer_id),
-            Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None }),
+            Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
         )
         .await
         .status(),
@@ -1229,6 +1229,7 @@ async fn cession_offer_and_request_support_overseas_coastal_and_validate_on_acce
                 from_faction_id: fid_b,
                 mode: "partial".into(),
                 spans: vec![[6, 23, 23]],
+                agreed_debt_floor: None,
             }),
         )
         .await
@@ -1244,6 +1245,7 @@ async fn cession_offer_and_request_support_overseas_coastal_and_validate_on_acce
                 from_faction_id: fid_c,
                 mode: "all".into(),
                 spans: vec![],
+                agreed_debt_floor: Some(0),
             }),
         )
         .await
@@ -1260,6 +1262,7 @@ async fn cession_offer_and_request_support_overseas_coastal_and_validate_on_acce
             from_faction_id: fid_b,
             mode: "partial".into(),
             spans: vec![[6, 20, 20]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -1304,7 +1307,7 @@ async fn cession_offer_and_request_support_overseas_coastal_and_validate_on_acce
             State(state.clone()),
             auth_headers("tok_sea_b"),
             Path(req_id),
-            Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None }),
+            Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
         )
         .await
         .status(),
@@ -1327,7 +1330,7 @@ async fn cession_offer_and_request_support_overseas_coastal_and_validate_on_acce
             State(state.clone()),
             auth_headers("tok_sea_b"),
             Path(req_id),
-            Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None }),
+            Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
         )
         .await
         .status(),
@@ -1365,6 +1368,7 @@ async fn cession_offer_and_request_support_overseas_coastal_and_validate_on_acce
             from_faction_id: fid_b,
             mode: "all".into(),
             spans: vec![],
+            agreed_debt_floor: Some(0),
         }),
     )
     .await;

@@ -69,7 +69,7 @@ async fn cession_cancel_and_reject_cooldown_work() {
     assert_eq!(
         respond_cession(
             ConnectInfo(addr), State(state.clone()), auth_headers("tok_cr_b"),
-            Path(p2_id), Json(CessionRespondPayload { accept: false, expire_if_empty: false, confirmation_token: None }),
+            Path(p2_id), Json(CessionRespondPayload { accept: false, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
         ).await.status(),
         StatusCode::OK
     );
@@ -174,7 +174,7 @@ async fn cession_reject_cooldown_is_scoped_by_direction_and_empty_expire_skips_c
             State(state.clone()),
             auth_headers("tok_cdc_b"),
             Path(off_id),
-            Json(CessionRespondPayload { accept: false, expire_if_empty: false, confirmation_token: None }),
+            Json(CessionRespondPayload { accept: false, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
         )
         .await
         .status(),
@@ -205,6 +205,7 @@ async fn cession_reject_cooldown_is_scoped_by_direction_and_empty_expire_skips_c
             from_faction_id: fid_b,
             mode: "partial".into(),
             spans: vec![[11, 11, 11]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -223,7 +224,7 @@ async fn cession_reject_cooldown_is_scoped_by_direction_and_empty_expire_skips_c
             State(state.clone()),
             auth_headers("tok_cdc_b"),
             Path(req_id),
-            Json(CessionRespondPayload { accept: false, expire_if_empty: true, confirmation_token: None }),
+            Json(CessionRespondPayload { accept: false, expire_if_empty: true, confirmation_token: None, accepted_debt_floor: None }),
         )
         .await
         .status(),
@@ -251,7 +252,7 @@ async fn cession_reject_cooldown_is_scoped_by_direction_and_empty_expire_skips_c
         State(state.clone()),
         auth_headers("tok_cdc_b"),
         Path(req_id),
-        Json(CessionRespondPayload { accept: false, expire_if_empty: true, confirmation_token: None }),
+        Json(CessionRespondPayload { accept: false, expire_if_empty: true, confirmation_token: None, accepted_debt_floor: None }),
     )
     .await;
     assert_eq!(exp_resp.status(), StatusCode::OK);
@@ -280,6 +281,7 @@ async fn cession_reject_cooldown_is_scoped_by_direction_and_empty_expire_skips_c
             from_faction_id: fid_b,
             mode: "partial".into(),
             spans: vec![[11, 11, 11]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -299,7 +301,7 @@ async fn cession_reject_cooldown_is_scoped_by_direction_and_empty_expire_skips_c
             State(state.clone()),
             auth_headers("tok_cdc_b"),
             Path(req2_id),
-            Json(CessionRespondPayload { accept: false, expire_if_empty: false, confirmation_token: None }),
+            Json(CessionRespondPayload { accept: false, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
         )
         .await
         .status(),
@@ -314,6 +316,7 @@ async fn cession_reject_cooldown_is_scoped_by_direction_and_empty_expire_skips_c
                 from_faction_id: fid_b,
                 mode: "partial".into(),
                 spans: vec![[11, 11, 11]],
+                agreed_debt_floor: None,
             }),
         )
         .await
@@ -575,6 +578,7 @@ async fn cession_cancel_cooldown_is_scoped_by_direction_and_empty_cancel_skips_c
                 from_faction_id: fid_b,
                 mode: "partial".into(),
                 spans: vec![[11, 11, 11]],
+                agreed_debt_floor: None,
             }),
         )
         .await
@@ -1060,6 +1064,7 @@ async fn cession_auto_cancels_when_overlapping_cession_accept_takes_all_target_c
             accept: true,
             expire_if_empty: false,
             confirmation_token: None,
+            accepted_debt_floor: None,
         }),
     )
     .await;
@@ -1561,6 +1566,7 @@ async fn cession_respond_commits_notifications_atomically_and_recovers_on_retry(
             accept: false,
             expire_if_empty: false,
             confirmation_token: None,
+            accepted_debt_floor: None,
         }),
     )
     .await;
@@ -1586,6 +1592,7 @@ async fn cession_respond_commits_notifications_atomically_and_recovers_on_retry(
             accept: false,
             expire_if_empty: false,
             confirmation_token: None,
+            accepted_debt_floor: None,
         }),
     )
     .await;
@@ -1664,6 +1671,7 @@ async fn cession_respond_commits_notifications_atomically_and_recovers_on_retry(
             accept: true,
             expire_if_empty: false,
             confirmation_token: None,
+            accepted_debt_floor: None,
         }),
     )
     .await;
@@ -1694,6 +1702,7 @@ async fn cession_respond_commits_notifications_atomically_and_recovers_on_retry(
             accept: true,
             expire_if_empty: false,
             confirmation_token: None,
+            accepted_debt_floor: None,
         }),
     )
     .await;

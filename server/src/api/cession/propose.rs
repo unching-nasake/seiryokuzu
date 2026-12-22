@@ -29,6 +29,7 @@ async fn create_cession_proposal(
     raw_mode: String,
     spans: Vec<[u16; 3]>,
     expected_core_count: Option<u32>,
+    agreed_debt_floor: Option<i64>,
 ) -> Response {
     let is_req = matches!(direction, CessionCreateDirection::Request);
     let action_verb = if is_req { "要求" } else { "提案" };
@@ -436,6 +437,25 @@ async fn create_cession_proposal(
             );
         }
         let effective_mode = req_mode;
+        let stored_agreed_debt_floor: Option<i64> = if is_req && effective_mode == "all" {
+            match agreed_debt_floor {
+                Some(floor) if floor <= 0 => Some(floor),
+                Some(_) => {
+                    return api_err(
+                        StatusCode::BAD_REQUEST,
+                        "同意する負債下限額は0または負の整数で指定してください",
+                    );
+                }
+                None => {
+                    return api_err(
+                        StatusCode::BAD_REQUEST,
+                        "併合要求では相手の勢力ポイント残高を確認した同意額が必要です。画面を再読み込みして再試行してください",
+                    );
+                }
+            }
+        } else {
+            None
+        };
 
         let mut tx = match crate::db::begin_immediate(&state.pool).await {
             Ok(t) => t,
@@ -457,6 +477,31 @@ async fn create_cession_proposal(
             return r;
         }
 
+        if let Some(floor) = stored_agreed_debt_floor {
+            let from_points: i64 = match sqlx::query_scalar::<_, i64>(
+                "SELECT points FROM factions WHERE id = ? AND season_id = ?",
+            )
+            .bind(from_fid)
+            .bind(season_id)
+            .fetch_optional(&mut *tx)
+            .await
+            {
+                Ok(Some(pts)) => pts,
+                Ok(None) => return api_err(StatusCode::NOT_FOUND, "相手勢力が見つかりません"),
+                Err(e) => return api_internal_err("相手勢力ポイント取得失敗", e),
+            };
+            let actual_debt = from_points.min(0);
+            if actual_debt < floor {
+                return api_err(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "相手勢力の負債が同意した上限額を超えています（現在残高: {}）。最新残高を確認して再度要求してください",
+                        from_points
+                    ),
+                );
+            }
+        }
+
         let stored_spans_json = if effective_mode == "all" {
             "[]".to_string()
         } else {
@@ -471,8 +516,8 @@ async fn create_cession_proposal(
         let insert_res = match sqlx::query(
             r#"
             INSERT OR IGNORE INTO cession_proposals
-            (season_id, from_faction_id, to_faction_id, proposed_by, direction, mode, target_spans, cell_count, core_count, bbox_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (season_id, from_faction_id, to_faction_id, proposed_by, direction, mode, target_spans, cell_count, core_count, bbox_json, created_at, agreed_debt_floor)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(season_id)
@@ -486,6 +531,7 @@ async fn create_cession_proposal(
         .bind(eval.active_core_count as i64)
         .bind(&bbox_json)
         .bind(&now)
+        .bind(stored_agreed_debt_floor)
         .execute(&mut *tx)
         .await
         {
@@ -686,6 +732,7 @@ pub async fn propose_cession(
         payload.mode,
         payload.spans,
         payload.expected_core_count,
+        None,
     )
     .await
 }
@@ -696,6 +743,8 @@ pub struct CessionRequestPayload {
     pub mode: String,
     #[serde(default)]
     pub spans: Vec<[u16; 3]>,
+    #[serde(default)]
+    pub agreed_debt_floor: Option<i64>,
 }
 
 /// 他勢力に対して、相手領土の一部または全領土を自勢力へ割譲するよう要求する
@@ -714,6 +763,7 @@ pub async fn request_cession(
         payload.mode,
         payload.spans,
         None,
+        payload.agreed_debt_floor,
     )
     .await
 }

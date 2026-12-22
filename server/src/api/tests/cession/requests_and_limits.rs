@@ -155,7 +155,7 @@ async fn cession_negotiation_is_private_to_parties_only() {
             State(state.clone()),
             auth_headers("tok_pv_b"),
             Path(prop_id),
-            Json(CessionRespondPayload { accept: false, expire_if_empty: false, confirmation_token: None }),
+            Json(CessionRespondPayload { accept: false, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
         )
         .await
         .status(),
@@ -591,6 +591,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
                 from_faction_id: fid_b,
                 mode: "partial".into(),
                 spans: vec![[11, 11, 11]],
+                agreed_debt_floor: None,
             }),
         )
         .await
@@ -606,6 +607,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
                 from_faction_id: fid_c,
                 mode: "partial".into(),
                 spans: vec![[50, 51, 51]],
+                agreed_debt_floor: None,
             }),
         )
         .await
@@ -621,6 +623,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
                 from_faction_id: fid_c,
                 mode: "all".into(),
                 spans: vec![],
+                agreed_debt_floor: Some(0),
             }),
         )
         .await
@@ -638,6 +641,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
                 from_faction_id: fid_b,
                 mode: "partial".into(),
                 spans: vec![[11, 11, 12]],
+                agreed_debt_floor: None,
             }),
         )
         .await
@@ -653,6 +657,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
                 from_faction_id: fid_b,
                 mode: "partial".into(),
                 spans: vec![[11, 11, 13], [12, 12, 12]],
+                agreed_debt_floor: None,
             }),
         )
         .await
@@ -669,6 +674,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
             from_faction_id: fid_b,
             mode: "partial".into(),
             spans: vec![[11, 11, 11], [12, 12, 12]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -694,6 +700,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
                 from_faction_id: fid_b,
                 mode: "partial".into(),
                 spans: vec![[11, 11, 11]],
+                agreed_debt_floor: None,
             }),
         )
         .await
@@ -758,7 +765,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
             State(state.clone()),
             auth_headers("tok_creq_al"),
             Path(req_id),
-            Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None }),
+            Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
         )
         .await
         .status(),
@@ -773,7 +780,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
             State(state.clone()),
             auth_headers("tok_creq_bv"),
             Path(req_id),
-            Json(CessionRespondPayload { accept: false, expire_if_empty: false, confirmation_token: None }),
+            Json(CessionRespondPayload { accept: false, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
         )
         .await
         .status(),
@@ -797,6 +804,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
             from_faction_id: fid_b,
             mode: "partial".into(),
             spans: vec![[11, 11, 11]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -826,6 +834,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
             from_faction_id: fid_b,
             mode: "partial".into(),
             spans: vec![[11, 11, 11]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -869,6 +878,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
             from_faction_id: fid_b,
             mode: "partial".into(),
             spans: vec![[11, 11, 11]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -899,6 +909,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
             from_faction_id: fid_b,
             mode: "partial".into(),
             spans: vec![[11, 11, 11], [12, 12, 12]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -917,7 +928,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
         State(state.clone()),
         auth_headers("tok_creq_bv"),
         Path(req3_id),
-        Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None }),
+        Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
     )
     .await;
     assert_eq!(acc_resp.status(), StatusCode::OK);
@@ -951,6 +962,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
             from_faction_id: fid_b,
             mode: "partial".into(),
             spans: vec![[11, 13, 13]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -1082,6 +1094,7 @@ async fn cession_combined_outgoing_limit_counts_offers_and_requests() {
                     from_faction_id: tfid,
                     mode: "partial".into(),
                     spans: vec![[20, (x + 2) as u16, (x + 2) as u16]],
+                    agreed_debt_floor: None,
                 }),
             )
             .await
@@ -1099,6 +1112,7 @@ async fn cession_combined_outgoing_limit_counts_offers_and_requests() {
             from_faction_id: tfid6,
             mode: "partial".into(),
             spans: vec![[20, (x6 + 2) as u16, (x6 + 2) as u16]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -1523,6 +1537,7 @@ async fn cession_round_trip_clears_db_encirclement_without_revival_on_reload() {
                 accept: true,
                 expire_if_empty: false,
                 confirmation_token: None,
+                accepted_debt_floor: None,
             }),
         )
         .await
@@ -1579,6 +1594,7 @@ async fn cession_round_trip_clears_db_encirclement_without_revival_on_reload() {
                 accept: true,
                 expire_if_empty: false,
                 confirmation_token: None,
+                accepted_debt_floor: None,
             }),
         )
         .await

@@ -1141,6 +1141,8 @@ export interface CessionProposalDetail {
   from_total_cores?: number;
   member_count: number;
   to_member_count?: number | null;
+  from_points?: number | null;
+  agreed_debt_floor?: number | null;
   faction_max_members?: number;
   would_lose_all_on_partial: boolean;
   would_lose_all_cores_on_partial?: boolean;

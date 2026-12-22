@@ -343,18 +343,28 @@ export function BottomHudHost(props: BottomHudHostProps) {
         onFocusSelection={cession.onFocusCessionSelection}
         onBackToFaction={() => cession.onExitCessionMode(true)}
         onExit={() => cession.onExitCessionMode(false)}
-        onSubmitClick={() =>
+        onSubmitClick={() => {
+          const isAnnex = cession.cessionSummary.isAnnexation;
+          const isReq = cession.cessionEditDirection === 'request';
+          const targetFac = props.factionMap.get(cession.cessionTargetFactionId);
+          const fromPts = isReq ? targetFac?.points : myFaction.points;
+          const agreedDebtFloor =
+            isAnnex && isReq && typeof fromPts === 'number' ? Math.min(0, fromPts) : null;
+          const absorbedDebt =
+            isAnnex && typeof fromPts === 'number' && fromPts < 0 ? fromPts : null;
           cession.onOpenCessionProposeConfirm({
             kind: 'propose',
             direction: cession.cessionEditDirection,
             targetFactionId: cession.cessionTargetFactionId,
-            mode: cession.cessionSummary.isAnnexation ? 'all' : 'partial',
+            mode: isAnnex ? 'all' : 'partial',
             spans: [...cession.cessionSelectedSpansRef.current],
             cellCount: cession.cessionSummary.selectedCount,
             coreCount: cession.cessionSummary.selectedCoreCount,
             annexationMembers,
-          })
-        }
+            agreedDebtFloor,
+            absorbedDebt,
+          });
+        }}
         onZoomIn={props.onZoomIn}
         onZoomOut={props.onZoomOut}
       />

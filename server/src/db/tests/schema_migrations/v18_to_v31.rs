@@ -1892,3 +1892,70 @@ async fn migrate_v31_corrupted_board_rolls_back_without_resetting_points_or_dev(
         assert_eq!(tl_count, 1, "case {label}: timelapse must be unchanged");
     }
 }
+
+#[tokio::test]
+async fn migrate_schema_v31_to_v32_adds_nullable_agreed_debt_floor_idempotently() {
+    let pool = init_memory_db().await.unwrap();
+    // v31 相当の状態（agreed_debt_floor カラムなし）を作る
+    sqlx::query("DROP TABLE cession_proposals")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        r#"
+        CREATE TABLE cession_proposals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            season_id INTEGER NOT NULL,
+            from_faction_id INTEGER NOT NULL,
+            to_faction_id INTEGER NOT NULL,
+            proposed_by INTEGER NOT NULL,
+            direction TEXT NOT NULL DEFAULT 'offer',
+            mode TEXT NOT NULL,
+            target_spans TEXT NOT NULL DEFAULT '[]',
+            cell_count INTEGER NOT NULL DEFAULT 0,
+            core_count INTEGER NOT NULL DEFAULT 0,
+            bbox_json TEXT NOT NULL DEFAULT 'null',
+            created_at TEXT NOT NULL,
+            UNIQUE (season_id, from_faction_id, to_faction_id, direction)
+        )
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO cession_proposals (season_id, from_faction_id, to_faction_id, proposed_by, direction, mode, created_at) \
+         VALUES (1, 1, 2, 1, 'request', 'all', '2026-01-01T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("PRAGMA user_version = 31")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    create_schema(&pool).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("PRAGMA user_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        SCHEMA_VERSION
+    );
+    let agreed: Option<i64> =
+        sqlx::query_scalar("SELECT agreed_debt_floor FROM cession_proposals WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(agreed, None, "旧要求の agreed_debt_floor は NULL のまま保持されること");
+
+    // 再実行しても冪等であること
+    create_schema(&pool).await.unwrap();
+    let cols: Vec<(i64, String, String, i64, Option<String>, i64)> =
+        sqlx::query_as("PRAGMA table_info(cession_proposals)")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(cols.iter().any(|c| c.1 == "agreed_debt_floor"));
+}

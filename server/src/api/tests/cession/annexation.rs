@@ -11,7 +11,7 @@ async fn annexation_offer_and_request_reject_combined_members_over_limit() {
     ).await;
     let request = request_cession(
         ConnectInfo(addr), State(state.clone()), auth_headers("tok_anx_bl"),
-        Json(CessionRequestPayload { from_faction_id: fid_a, mode: "all".into(), spans: vec![] }),
+        Json(CessionRequestPayload { from_faction_id: fid_a, mode: "all".into(), spans: vec![], agreed_debt_floor: Some(0) }),
     ).await;
     for resp in [offer, request] {
         assert_eq!(resp.status(), StatusCode::CONFLICT);
@@ -43,7 +43,7 @@ async fn expired_annexation_is_cancelled_even_when_over_capacity() {
     }
     let resp = respond_cession(
         ConnectInfo(addr), State(state.clone()), auth_headers("tok_anx_bl"), Path(id),
-        Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None }),
+        Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
     ).await;
     assert_eq!(resp.status(), StatusCode::CONFLICT);
     let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cession_proposals WHERE id = ?")
@@ -138,7 +138,7 @@ async fn cession_all_annexes_faction_transfers_all_members_and_cleans_state() {
         respond_cession(
             ConnectInfo(addr), State(state.clone()), auth_headers("tok_anx_bl"), Path(prop_id),
             Json(CessionRespondPayload {
-                accept: true, expire_if_empty: false, confirmation_token: Some(old_token),
+                accept: true, expire_if_empty: false, confirmation_token: Some(old_token), accepted_debt_floor: None,
             }),
         ).await.status(),
         StatusCode::CONFLICT
@@ -167,7 +167,7 @@ async fn cession_all_annexes_faction_transfers_all_members_and_cleans_state() {
     state.game_rules.write().faction_max_members = 3;
     let over_limit = respond_cession(
         ConnectInfo(addr), State(state.clone()), auth_headers("tok_anx_bl"),
-        Path(prop_id), Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None }),
+        Path(prop_id), Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
     ).await;
     assert_eq!(over_limit.status(), StatusCode::CONFLICT);
     state.game_rules.write().faction_max_members = 4;
@@ -182,7 +182,7 @@ async fn cession_all_annexes_faction_transfers_all_members_and_cleans_state() {
     *state.annexation_committed_hook.lock() = Some((committed.clone(), resume.clone()));
     let accept = respond_cession(
         ConnectInfo(addr), State(state.clone()), auth_headers("tok_anx_bl"),
-        Path(prop_id), Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: Some(token) }),
+        Path(prop_id), Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: Some(token), accepted_debt_floor: None }),
     );
     let check_boundary = async {
         tokio::time::timeout(std::time::Duration::from_secs(10), committed.notified()).await.unwrap();
@@ -346,7 +346,7 @@ async fn cession_annexation_marks_third_party_cession_and_member_notifications_r
     assert_eq!(
         respond_cession(
             ConnectInfo(addr), State(state.clone()), auth_headers("tok_nr_b"),
-            Path(ab_id), Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None }),
+            Path(ab_id), Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
         ).await.status(),
         StatusCode::OK
     );
@@ -452,6 +452,7 @@ async fn cession_request_annexation_permissions_and_execution() {
             from_faction_id: fid_b,
             mode: "all".into(),
             spans: vec![],
+            agreed_debt_floor: Some(0),
         }),
     )
     .await;
@@ -488,6 +489,7 @@ async fn cession_request_annexation_permissions_and_execution() {
             from_faction_id: fid_b,
             mode: "all".into(),
             spans: vec![],
+            agreed_debt_floor: Some(0),
         }),
     )
     .await;
@@ -534,7 +536,7 @@ async fn cession_request_annexation_permissions_and_execution() {
             State(state.clone()),
             auth_headers("tok_creq_ax_bv"),
             Path(req_id),
-            Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None }),
+            Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
         )
         .await
         .status(),
@@ -547,7 +549,7 @@ async fn cession_request_annexation_permissions_and_execution() {
         State(state.clone()),
         auth_headers("tok_creq_ax_bl"),
         Path(req_id),
-        Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None }),
+        Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
     )
     .await;
     assert_eq!(acc_resp.status(), StatusCode::OK);
@@ -589,4 +591,684 @@ async fn cession_request_annexation_permissions_and_execution() {
     .await
     .unwrap();
     assert_eq!(b_unread, 0);
+}
+
+#[tokio::test]
+async fn annexation_transfers_debt_and_positive_points_and_guards_debt_token() {
+    let (state, addr, fid_a, fid_b, _, _) = setup_annexation().await;
+    // A は負債 -350、B は残高 100
+    sqlx::query("UPDATE factions SET points = -350 WHERE id = ?")
+        .bind(fid_a)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE factions SET points = 100 WHERE id = ?")
+        .bind(fid_b)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let prop_resp = propose_cession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_anx_al"),
+        Json(CessionProposePayload {
+            target_faction_id: fid_b,
+            mode: "all".into(),
+            spans: vec![],
+            expected_core_count: None,
+        }),
+    )
+    .await;
+    assert_eq!(prop_resp.status(), StatusCode::OK);
+    let prop_id = serde_json::from_slice::<serde_json::Value>(
+        &axum::body::to_bytes(prop_resp.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+
+    let preview = |tok: &'static str| {
+        let state = state.clone();
+        async move {
+            let resp = get_cession_proposal(
+                ConnectInfo(addr),
+                State(state),
+                auth_headers(tok),
+                Path(prop_id),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            serde_json::from_slice::<serde_json::Value>(
+                &axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap(),
+            )
+            .unwrap()
+        }
+    };
+
+    let detail = preview("tok_anx_bl").await;
+    assert_eq!(detail["from_points"], -350);
+    let stale_token = detail["confirmation_token"].as_str().unwrap().to_owned();
+
+    // 承認直前の決算で A の負債が悪化した場合、古い確認トークンでは 409 で再確認を求める
+    sqlx::query("UPDATE factions SET points = -500 WHERE id = ?")
+        .bind(fid_a)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let conflict_resp = respond_cession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_anx_bl"),
+        Path(prop_id),
+        Json(CessionRespondPayload {
+            accept: true,
+            expire_if_empty: false,
+            confirmation_token: Some(stale_token),
+            accepted_debt_floor: Some(-350),
+        }),
+    )
+    .await;
+    assert_eq!(conflict_resp.status(), StatusCode::CONFLICT);
+
+    // 最新詳細を取り直して承認すると、負債 -500 がそのまま B の 100 に加算され -400 になる
+    let refreshed = preview("tok_anx_bl").await;
+    assert_eq!(refreshed["from_points"], -500);
+    let fresh_token = refreshed["confirmation_token"].as_str().unwrap().to_owned();
+    let acc_resp = respond_cession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_anx_bl"),
+        Path(prop_id),
+        Json(CessionRespondPayload {
+            accept: true,
+            expire_if_empty: false,
+            confirmation_token: Some(fresh_token),
+            accepted_debt_floor: Some(-500),
+        }),
+    )
+    .await;
+    assert_eq!(acc_resp.status(), StatusCode::OK);
+    let acc_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(acc_resp.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(acc_json["transferred_points"], -500);
+
+    let b_points: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = ?")
+        .bind(fid_b)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(b_points, -400);
+
+    let debt_notif: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE season_id = 1 AND message LIKE '%-500%'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert!(debt_notif >= 1, "負債継承が通知本文に含まれるべき");
+}
+
+#[tokio::test]
+async fn annex_faction_in_tx_carries_positive_points_and_saturates() {
+    let (state, _, fid_a, fid_b, _, _) = setup_annexation().await;
+    sqlx::query("UPDATE factions SET points = 250 WHERE id = ?")
+        .bind(fid_a)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE factions SET points = 100 WHERE id = ?")
+        .bind(fid_b)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let mut tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+    let res = crate::db::annex_faction_in_tx(&mut tx, 1, fid_a, fid_b)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(res.transferred_points, 250);
+    let b_points: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = ?")
+        .bind(fid_b)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(b_points, 350);
+}
+
+#[tokio::test]
+async fn annexation_rejects_extinct_recipient_and_rolls_back_all_changes() {
+    let (state, addr, fid_a, fid_b, a_lead, _) = setup_annexation().await;
+    // 残高 0 でも、また非ゼロ残高でも、復旧処理で is_extinct=1 になった隣接受取勢力への併合は 409 で拒否される
+    for from_points in [0i64, -200i64, 300i64] {
+        sqlx::query("UPDATE factions SET points = ? WHERE id = ?")
+            .bind(from_points)
+            .bind(fid_a)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE factions SET points = 50, is_extinct = 0 WHERE id = ?")
+            .bind(fid_b)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM cession_proposals WHERE season_id = 1")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+
+        let prop_resp = propose_cession(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_anx_al"),
+            Json(CessionProposePayload {
+                target_faction_id: fid_b,
+                mode: "all".into(),
+                spans: vec![],
+                expected_core_count: None,
+            }),
+        )
+        .await;
+        assert_eq!(prop_resp.status(), StatusCode::OK);
+        let prop_id = serde_json::from_slice::<serde_json::Value>(
+            &axum::body::to_bytes(prop_resp.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+
+        // 復旧滅亡確定済み（領土は盤面に残っているが DB 上は is_extinct = 1）を再現
+        sqlx::query("UPDATE factions SET is_extinct = 1 WHERE id = ?")
+            .bind(fid_b)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+
+        let resp = respond_cession(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_anx_bl"),
+            Path(prop_id),
+            Json(CessionRespondPayload {
+                accept: true,
+                expire_if_empty: false,
+                confirmation_token: None,
+                accepted_debt_floor: None,
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+
+        // 提案・領土・所属・残高が不変であること
+        let prop_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cession_proposals WHERE id = ?")
+            .bind(prop_id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(prop_count, 1);
+        let (a_pts, b_pts): (i64, i64) = (
+            sqlx::query_scalar("SELECT points FROM factions WHERE id = ?")
+                .bind(fid_a)
+                .fetch_one(&state.pool)
+                .await
+                .unwrap(),
+            sqlx::query_scalar("SELECT points FROM factions WHERE id = ?")
+                .bind(fid_b)
+                .fetch_one(&state.pool)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(a_pts, from_points);
+        assert_eq!(b_pts, 50);
+        let leader_fid: i64 = sqlx::query_scalar("SELECT faction_id FROM users WHERE id = ?")
+            .bind(a_lead)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(leader_fid, fid_a);
+        {
+            let b = state.board.read();
+            let idx = b.idx(10, 10);
+            assert_eq!(b.cells[idx].faction_id, fid_a as u16);
+        }
+
+        // DB関数を直接呼んでもロールバックされ何も変更されないこと
+        let mut tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+        let err = crate::db::annex_faction_in_tx(&mut tx, 1, fid_a, fid_b)
+            .await
+            .err()
+            .expect("滅亡確定済みの受取勢力への併合は失敗するべき");
+        assert!(matches!(err, sqlx::Error::RowNotFound));
+        tx.rollback().await.unwrap();
+        let a_still_exists: Option<i64> = sqlx::query_scalar("SELECT id FROM factions WHERE id = ?")
+            .bind(fid_a)
+            .fetch_optional(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(a_still_exists, Some(fid_a));
+    }
+
+    // 双方生存時は通常成立する
+    sqlx::query("UPDATE factions SET is_extinct = 0 WHERE id = ?")
+        .bind(fid_b)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let prop_id: i64 = sqlx::query_scalar("SELECT id FROM cession_proposals WHERE season_id = 1 LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let ok_resp = respond_cession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_anx_bl"),
+        Path(prop_id),
+        Json(CessionRespondPayload {
+            accept: true,
+            expire_if_empty: false,
+            confirmation_token: None,
+            accepted_debt_floor: None,
+        }),
+    )
+    .await;
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    {
+        let b = state.board.read();
+        let idx = b.idx(10, 10);
+        assert_eq!(b.cells[idx].faction_id, fid_b as u16);
+    }
+}
+
+#[tokio::test]
+async fn annexation_request_enforces_agreed_debt_floor_and_rejects_unknown_legacy_debt() {
+    let (state, addr, fid_a, fid_b, a_lead, _) = setup_annexation().await;
+    // 要求送信側: B（受取側）、承認側: A（消滅側）
+    let assert_unchanged = |expected_a_pts: i64, expected_b_pts: i64, prop_id: i64, expected_notifs: i64| {
+        let state = state.clone();
+        async move {
+            let a_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = ?")
+                .bind(fid_a)
+                .fetch_one(&state.pool)
+                .await
+                .unwrap();
+            let b_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = ?")
+                .bind(fid_b)
+                .fetch_one(&state.pool)
+                .await
+                .unwrap();
+            assert_eq!((a_pts, b_pts), (expected_a_pts, expected_b_pts));
+            let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cession_proposals WHERE id = ?")
+                .bind(prop_id)
+                .fetch_one(&state.pool)
+                .await
+                .unwrap();
+            assert_eq!(exists, 1);
+            let notif_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_notifications WHERE season_id = 1")
+                .fetch_one(&state.pool)
+                .await
+                .unwrap();
+            assert_eq!(notif_cnt, expected_notifs);
+            let leader_fid: i64 = sqlx::query_scalar("SELECT faction_id FROM users WHERE id = ?")
+                .bind(a_lead)
+                .fetch_one(&state.pool)
+                .await
+                .unwrap();
+            assert_eq!(leader_fid, fid_a);
+            let b = state.board.read();
+            let idx = b.idx(10, 10);
+            assert_eq!(b.cells[idx].faction_id, fid_a as u16);
+        }
+    };
+
+    // 1) 要求送信前に残高が悪化した場合（同意額 -100 < 実残高 -500 なので 409 で作成拒否）
+    sqlx::query("UPDATE factions SET points = -500 WHERE id = ?")
+        .bind(fid_a)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let stale_req = request_cession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_anx_bl"),
+        Json(CessionRequestPayload {
+            from_faction_id: fid_a,
+            mode: "all".into(),
+            spans: vec![],
+            agreed_debt_floor: Some(-100),
+        }),
+    )
+    .await;
+    assert_eq!(stale_req.status(), StatusCode::CONFLICT);
+    let cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cession_proposals WHERE season_id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(cnt, 0);
+
+    // 2) 残高 0 → -500: 同意額 0 で要求後、承認前に -500 に悪化 -> 409 無変更停止
+    sqlx::query("UPDATE factions SET points = 0 WHERE id = ?")
+        .bind(fid_a)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE factions SET points = 100 WHERE id = ?")
+        .bind(fid_b)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let req_resp = request_cession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_anx_bl"),
+        Json(CessionRequestPayload {
+            from_faction_id: fid_a,
+            mode: "all".into(),
+            spans: vec![],
+            agreed_debt_floor: Some(0),
+        }),
+    )
+    .await;
+    assert_eq!(req_resp.status(), StatusCode::OK);
+    let prop_id = serde_json::from_slice::<serde_json::Value>(
+        &axum::body::to_bytes(req_resp.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let notifs_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_notifications WHERE season_id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE factions SET points = -500 WHERE id = ?")
+        .bind(fid_a)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let rej_0_to_500 = respond_cession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_anx_al"),
+        Path(prop_id),
+        Json(CessionRespondPayload {
+            accept: true,
+            expire_if_empty: false,
+            confirmation_token: None,
+            accepted_debt_floor: None,
+        }),
+    )
+    .await;
+    assert_eq!(rej_0_to_500.status(), StatusCode::CONFLICT);
+    assert_unchanged(-500, 100, prop_id, notifs_before).await;
+
+    // 3) 同意額 -100 → 実残高 -500 -> 409 無変更停止
+    sqlx::query("UPDATE cession_proposals SET agreed_debt_floor = -100 WHERE id = ?")
+        .bind(prop_id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let rej_100_to_500 = respond_cession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_anx_al"),
+        Path(prop_id),
+        Json(CessionRespondPayload {
+            accept: true,
+            expire_if_empty: false,
+            confirmation_token: None,
+            accepted_debt_floor: None,
+        }),
+    )
+    .await;
+    assert_eq!(rej_100_to_500.status(), StatusCode::CONFLICT);
+    assert_unchanged(-500, 100, prop_id, notifs_before).await;
+
+    // 4) 旧要求（agreed_debt_floor IS NULL）で負債あり -> 消滅側が accepted_debt_floor を送っても 409 無変更停止
+    sqlx::query("UPDATE cession_proposals SET agreed_debt_floor = NULL WHERE id = ?")
+        .bind(prop_id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let rej_legacy = respond_cession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_anx_al"),
+        Path(prop_id),
+        Json(CessionRespondPayload {
+            accept: true,
+            expire_if_empty: false,
+            confirmation_token: None,
+            accepted_debt_floor: Some(-500),
+        }),
+    )
+    .await;
+    assert_eq!(rej_legacy.status(), StatusCode::CONFLICT);
+    assert_unchanged(-500, 100, prop_id, notifs_before).await;
+
+    // 5) 負債が改善した場合（同意額 -500 → 実残高 -100）は承認 OK、B の残高は 100 + (-100) = 0
+    sqlx::query("UPDATE cession_proposals SET agreed_debt_floor = -500 WHERE id = ?")
+        .bind(prop_id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE factions SET points = -100 WHERE id = ?")
+        .bind(fid_a)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let ok_improved = respond_cession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_anx_al"),
+        Path(prop_id),
+        Json(CessionRespondPayload {
+            accept: true,
+            expire_if_empty: false,
+            confirmation_token: None,
+            accepted_debt_floor: None,
+        }),
+    )
+    .await;
+    assert_eq!(ok_improved.status(), StatusCode::OK);
+    let b_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = ?")
+        .bind(fid_b)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(b_pts, 0);
+}
+
+#[tokio::test]
+async fn annexation_offer_requires_explicit_debt_confirmation_and_keeps_request_separate() {
+    let (state, addr, fid_a, fid_b, _, _) = setup_annexation().await;
+    // A（負債あり）から B への併合提案を作成
+    sqlx::query("UPDATE factions SET points = -400 WHERE id = ?")
+        .bind(fid_a)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE factions SET points = 100 WHERE id = ?")
+        .bind(fid_b)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let prop_resp = propose_cession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_anx_al"),
+        Json(CessionProposePayload {
+            target_faction_id: fid_b,
+            mode: "all".into(),
+            spans: vec![],
+            expected_core_count: None,
+        }),
+    )
+    .await;
+    assert_eq!(prop_resp.status(), StatusCode::OK);
+    let prop_id = serde_json::from_slice::<serde_json::Value>(
+        &axum::body::to_bytes(prop_resp.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+
+    // 1) 旧タブ・確認情報なし（token も accepted_debt_floor も None） -> 409 無変更
+    let no_confirm = respond_cession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_anx_bl"),
+        Path(prop_id),
+        Json(CessionRespondPayload {
+            accept: true,
+            expire_if_empty: false,
+            confirmation_token: None,
+            accepted_debt_floor: None,
+        }),
+    )
+    .await;
+    assert_eq!(no_confirm.status(), StatusCode::CONFLICT);
+
+    // 2) token はあるが accepted_debt_floor を省略した旧タブ -> 409 無変更
+    let detail: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(
+            get_cession_proposal(
+                ConnectInfo(addr),
+                State(state.clone()),
+                auth_headers("tok_anx_bl"),
+                Path(prop_id),
+            )
+            .await
+            .into_body(),
+            usize::MAX,
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let token = detail["confirmation_token"].as_str().unwrap().to_owned();
+    let omitted_floor = respond_cession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_anx_bl"),
+        Path(prop_id),
+        Json(CessionRespondPayload {
+            accept: true,
+            expire_if_empty: false,
+            confirmation_token: Some(token.clone()),
+            accepted_debt_floor: None,
+        }),
+    )
+    .await;
+    assert_eq!(omitted_floor.status(), StatusCode::CONFLICT);
+
+    // 3) 0 確認後に負債 -400 が発生した場合 -> 409 無変更
+    let zero_floor = respond_cession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_anx_bl"),
+        Path(prop_id),
+        Json(CessionRespondPayload {
+            accept: true,
+            expire_if_empty: false,
+            confirmation_token: Some(token.clone()),
+            accepted_debt_floor: Some(0),
+        }),
+    )
+    .await;
+    assert_eq!(zero_floor.status(), StatusCode::CONFLICT);
+
+    // 4) token 省略・accepted_debt_floor のみ -> 409 無変更
+    let omitted_token = respond_cession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_anx_bl"),
+        Path(prop_id),
+        Json(CessionRespondPayload {
+            accept: true,
+            expire_if_empty: false,
+            confirmation_token: None,
+            accepted_debt_floor: Some(-400),
+        }),
+    )
+    .await;
+    assert_eq!(omitted_token.status(), StatusCode::CONFLICT);
+
+    // 5) 最新確認トークン + 負債下限額 -400 で正当に承認 OK
+    let ok_resp = respond_cession(
+        ConnectInfo(addr),
+        State(state.clone()),
+        auth_headers("tok_anx_bl"),
+        Path(prop_id),
+        Json(CessionRespondPayload {
+            accept: true,
+            expire_if_empty: false,
+            confirmation_token: Some(token),
+            accepted_debt_floor: Some(-400),
+        }),
+    )
+    .await;
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let b_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = ?")
+        .bind(fid_b)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(b_pts, -300);
+}
+
+#[tokio::test]
+async fn annex_faction_in_tx_saturates_all_i64_boundaries_and_deletes_source() {
+    let cases: &[(i64, i64, i64, &str)] = &[
+        (i64::MAX - 1, 2, i64::MAX, "i64::MAX-1 + 2"),
+        (i64::MIN + 1, -2, i64::MIN, "i64::MIN+1 + (-2)"),
+        (1, i64::MIN, i64::MIN + 1, "1 + i64::MIN"),
+        (-1, i64::MIN, i64::MIN, "-1 + i64::MIN"),
+        (0, i64::MIN, i64::MIN, "0 + i64::MIN"),
+        (i64::MIN, i64::MAX, -1, "i64::MIN + i64::MAX (符号交差)"),
+        (i64::MAX, i64::MIN, -1, "i64::MAX + i64::MIN (符号交差)"),
+        (50, -120, -70, "50 + (-120) (正→負交差)"),
+        (-50, 120, 70, "-50 + 120 (負→正交差)"),
+    ];
+    for &(to_init, from_init, expected, label) in cases {
+        let (state, _, fid_a, fid_b, _, _) = setup_annexation().await;
+        sqlx::query("UPDATE factions SET points = ? WHERE id = ?")
+            .bind(from_init)
+            .bind(fid_a)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE factions SET points = ? WHERE id = ?")
+            .bind(to_init)
+            .bind(fid_b)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        let mut tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+        let res = crate::db::annex_faction_in_tx(&mut tx, 1, fid_a, fid_b)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        assert_eq!(res.transferred_points, from_init, "case {label}");
+        let b_points: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = ?")
+            .bind(fid_b)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(b_points, expected, "case {label}");
+        assert_eq!(b_points.signum(), expected.signum(), "case {label}: sign");
+        let typeof_pts: String = sqlx::query_scalar("SELECT typeof(points) FROM factions WHERE id = ?")
+            .bind(fid_b)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(typeof_pts, "integer", "case {label}: SQLite storage class");
+        let a_exists: Option<i64> = sqlx::query_scalar("SELECT id FROM factions WHERE id = ?")
+            .bind(fid_a)
+            .fetch_optional(&state.pool)
+            .await
+            .unwrap();
+        assert!(a_exists.is_none(), "case {label}: source faction must be deleted");
+    }
 }

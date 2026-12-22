@@ -84,6 +84,8 @@ export type CessionConfirmState =
       cellCount: number;
       coreCount: number;
       annexationMembers: string | null;
+      agreedDebtFloor?: number | null;
+      absorbedDebt?: number | null;
     }
   | {
       kind: 'accept';
@@ -97,6 +99,8 @@ export type CessionConfirmState =
       cellCount: number;
       coreCount: number;
       annexationMembers: string | null;
+      absorbedDebt?: number | null;
+      acceptedDebtFloor?: number | null;
     }
   | {
       kind: 'reject';
@@ -945,6 +949,14 @@ export function useCessionController({
             cellCount: detail.active_cell_count,
             coreCount: detail.active_core_count,
             annexationMembers: detail.mode === 'all' ? formatAnnexationMembers(detail) : null,
+            absorbedDebt:
+              detail.mode === 'all' && typeof detail.from_points === 'number' && detail.from_points < 0
+                ? detail.from_points
+                : null,
+            acceptedDebtFloor:
+              detail.mode === 'all' && !detailIsReq && typeof detail.from_points === 'number'
+                ? Math.min(0, detail.from_points)
+                : null,
           });
         } catch (err) {
           if (!currentOfficer() || !cessionFetchGuardRef.current.isCurrent(proposal.id, fetchGen)) return;
@@ -1077,10 +1089,16 @@ export function useCessionController({
         const spans = mode === 'all' ? undefined : confirmTarget.spans;
         const targetName = factionMapRef.current.get(targetId)?.name ?? `勢力 #${targetId}`;
         if (confirmTarget.direction === 'request') {
+          if (mode === 'all' && typeof confirmTarget.agreedDebtFloor !== 'number') {
+            addToast('相手の勢力ポイント残高を確認できませんでした。画面を再読み込みして再試行してください', 'error');
+            setCessionConfirm(null);
+            return;
+          }
           const res = await api.requestCession({
             from_faction_id: targetId,
             mode,
             spans,
+            ...(mode === 'all' ? { agreed_debt_floor: confirmTarget.agreedDebtFloor as number } : {}),
           }, confirmTarget.owner);
           if (unmountedRef.current || !sameCessionViewer(officer, stateRef.current.user)) return;
           addToast(
@@ -1144,6 +1162,11 @@ export function useCessionController({
         const res = await api.respondCession(confirmTarget.proposalId, {
           accept: true,
           confirmation_token: confirmTarget.confirmationToken,
+          ...(confirmTarget.mode === 'all' &&
+          confirmTarget.direction !== 'request' &&
+          typeof confirmTarget.acceptedDebtFloor === 'number'
+            ? { accepted_debt_floor: confirmTarget.acceptedDebtFloor }
+            : {}),
         }, confirmTarget.owner);
         if (unmountedRef.current || !sameCessionViewer(officer, stateRef.current.user)) return;
         if (confirmTarget.direction === 'request') {
