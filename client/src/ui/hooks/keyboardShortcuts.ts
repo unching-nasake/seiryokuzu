@@ -54,6 +54,18 @@ export interface LiveKeyContext {
 export const LIVE_PAN_STEP_PX = 56;
 export const LIVE_FAST_PAN_STEP_PX = 224;
 
+/** ライブ時の表示モード切替キー (1〜8) と内部 OverlayMode の対応 */
+const OVERLAY_MODE_BY_KEY: Record<string, OverlayMode> = {
+  '1': 0, // 標準
+  '2': 1, // 勢力色
+  '3': 2, // 重ね塗り層数
+  '4': 7, // 開発度
+  '5': 3, // 中核/同化
+  '6': 4, // 同盟
+  '7': 6, // 保護国
+  '8': 5, // 外交
+};
+
 type KeyEventLike = Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey'> & {
   repeat?: boolean;
 };
@@ -137,9 +149,9 @@ export function resolveLiveKeyAction(
     }
   }
 
-  // 表示モード切替 (1〜6)
-  if (!e.shiftKey && e.key >= '1' && e.key <= '6') {
-    return { type: 'selectOverlayMode', mode: (Number(e.key) - 1) as OverlayMode };
+  // 表示モード切替 (1〜8)
+  if (!e.shiftKey && Object.prototype.hasOwnProperty.call(OVERLAY_MODE_BY_KEY, e.key)) {
+    return { type: 'selectOverlayMode', mode: OVERLAY_MODE_BY_KEY[e.key] };
   }
 
   const canUsePaintTools =

@@ -68,9 +68,16 @@ describe('resolveLiveKeyAction', () => {
     });
   });
 
-  it('5 キーで同盟マップ、6 キーで外交マップを表示する', () => {
-    expect(resolveLiveKeyAction(key('5'), BASE_CTX)).toEqual({ type: 'selectOverlayMode', mode: 4 });
-    expect(resolveLiveKeyAction(key('6'), BASE_CTX)).toEqual({ type: 'selectOverlayMode', mode: 5 });
+  it('1〜8 キーで指定順の表示モードへ切り替える', () => {
+    expect(resolveLiveKeyAction(key('1'), BASE_CTX)).toEqual({ type: 'selectOverlayMode', mode: 0 });
+    expect(resolveLiveKeyAction(key('2'), BASE_CTX)).toEqual({ type: 'selectOverlayMode', mode: 1 });
+    expect(resolveLiveKeyAction(key('3'), BASE_CTX)).toEqual({ type: 'selectOverlayMode', mode: 2 });
+    expect(resolveLiveKeyAction(key('4'), BASE_CTX)).toEqual({ type: 'selectOverlayMode', mode: 7 });
+    expect(resolveLiveKeyAction(key('5'), BASE_CTX)).toEqual({ type: 'selectOverlayMode', mode: 3 });
+    expect(resolveLiveKeyAction(key('6'), BASE_CTX)).toEqual({ type: 'selectOverlayMode', mode: 4 });
+    expect(resolveLiveKeyAction(key('7'), BASE_CTX)).toEqual({ type: 'selectOverlayMode', mode: 6 });
+    expect(resolveLiveKeyAction(key('8'), BASE_CTX)).toEqual({ type: 'selectOverlayMode', mode: 5 });
+    expect(resolveLiveKeyAction(key('9'), BASE_CTX)).toBeNull();
   });
 
   it('マップ表示オプションと効果音のトグルショートカットを解決する', () => {

@@ -126,3 +126,106 @@ describe('TopNavBar ヘルプボタン', () => {
     expect(helpIdx).toBe(githubIdx + 1);
   });
 });
+
+function collectOverlayModeLabels(node: ComponentChild): string[] {
+  const modesContainer = findByClass(node, 'map-settings-modes');
+  if (!modesContainer) return [];
+  const labels: string[] = [];
+  for (const child of childrenOf(modesContainer)) {
+    const btn = asVNode(child);
+    if (!btn || btn.type !== 'button') continue;
+    const firstDiv = asVNode(childrenOf(btn)[0]);
+    const text = firstDiv?.props?.children;
+    if (typeof text === 'string') labels.push(text);
+  }
+  return labels;
+}
+
+describe('TopNavBar 表示モード一覧', () => {
+  const baseProps = (): TopNavBarProps =>
+    ({
+      headerRef: { current: null },
+      mapMenuRef: { current: null },
+      season: {
+        season_id: 1,
+        season_number: 1,
+        phase: 'active',
+        tick_number: 1,
+        max_ticks: 100,
+        next_tick_unix: 0,
+      },
+      tickIntervalMin: 60,
+      wsConnected: true,
+      onlineUserCount: 3,
+      user: null,
+      myFaction: null,
+      diplomacyWarCount: 0,
+      incomingJoinRequestCount: 0,
+      ceasefireOfferCount: 0,
+      allianceActionCount: 0,
+      notificationBadgeCount: 0,
+      isAutoPaintRunning: false,
+      multiSelectRunning: false,
+      timelapseMode: false,
+      soundMuted: false,
+      logoutBusy: false,
+      logoutUnconfirmed: false,
+      mobileMenuOpen: true,
+      mapSettingsOpen: true,
+      overlayMode: 0,
+      showCoreMarker: true,
+      showFactionNames: true,
+      showGrid: true,
+      showMinimap: true,
+      onOpenOnlineModal: vi.fn(),
+      onScheduleJitteredMetadataRefresh: vi.fn(),
+      onOpenAutoPaintModal: vi.fn(),
+      onOpenHelpModal: vi.fn(),
+      onToggleMobileMenu: vi.fn(),
+      onToggleMapSettings: vi.fn(),
+      onSelectOverlayMode: vi.fn(),
+      onToggleShowCoreMarker: vi.fn(),
+      onToggleShowFactionNames: vi.fn(),
+      onToggleShowGrid: vi.fn(),
+      onToggleShowMinimap: vi.fn(),
+      onOpenFactionModal: vi.fn(),
+      onOpenDiplomacyModal: vi.fn(),
+      onOpenRankingModal: vi.fn(),
+      onOpenLogsModal: vi.fn(),
+      onOpenNotificationsModal: vi.fn(),
+      onToggleTimelapse: vi.fn(),
+      onToggleSoundMuted: vi.fn(),
+      onOpenAuthModal: vi.fn(),
+      onLogout: vi.fn(),
+    }) as unknown as TopNavBarProps;
+
+  it('勢力未参加ユーザーには外交を除く7モードが指定順で表示される', () => {
+    const tree = TopNavBar(baseProps());
+    expect(collectOverlayModeLabels(tree)).toEqual([
+      '標準',
+      '勢力色',
+      '重ね塗り層数',
+      '開発度',
+      '中核/同化',
+      '同盟',
+      '保護国',
+    ]);
+  });
+
+  it('勢力参加中ユーザーには外交を含む全8モードが指定順で表示される', () => {
+    const tree = TopNavBar({
+      ...baseProps(),
+      myFaction: { id: 1, name: 'テスト勢力', color_id: 1 } as TopNavBarProps['myFaction'],
+    });
+    expect(collectOverlayModeLabels(tree)).toEqual([
+      '標準',
+      '勢力色',
+      '重ね塗り層数',
+      '開発度',
+      '中核/同化',
+      '同盟',
+      '保護国',
+      '外交',
+    ]);
+  });
+});
