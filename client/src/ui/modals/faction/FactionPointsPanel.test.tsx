@@ -1179,4 +1179,121 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       )
     ).toHaveLength(0);
   });
+
+  it('支払要求の結果不明IDは画面再マウント後も保持され、checkOnly照会と明示的な別要求を分離できる', async ({
+    onTestFinished,
+  }) => {
+    clearStoredPendingSendOpsForTests();
+    const doc = new FakeDocument();
+    const root = doc.body as unknown as Element;
+    vi.stubGlobal('document', doc);
+    const reqSpy = vi.spyOn(api, 'requestFactionPoints');
+    onTestFinished(() => {
+      clearStoredPendingSendOpsForTests();
+      render(null, root);
+      reqSpy.mockRestore();
+      vi.unstubAllGlobals();
+    });
+
+    const baseDetail: FactionDetail = {
+      id: 1,
+      name: '赤国',
+      color_id: 1,
+      leader_user_id: 10,
+      initial_core_used: 1,
+      territory_count: 10,
+      core_count: 2,
+      allow_auto_paint: true,
+      points: 500,
+      members: [
+        { user_id: 10, username: 'leader', is_leader: true, is_vice_leader: false, joined_gen: 1 },
+      ],
+    };
+    const factions: FactionSummary[] = [
+      { id: 1, name: '赤国', color_id: 1, leader_user_id: 10, leader_name: 'leader', initial_core_used: 1, territory_count: 10, core_count: 2, member_count: 1, points: 500 },
+      { id: 2, name: '青国', color_id: 2, leader_user_id: 20, leader_name: 'L2', initial_core_used: 1, territory_count: 10, core_count: 1, member_count: 1, points: 10 },
+    ];
+    const baseProps = {
+      actor: { id: 10, faction_id: 1, logout_id: 'l-10' },
+      detail: baseDetail,
+      factions,
+      diplomacy: {
+        wars: [],
+        ceasefire_proposals: [],
+        truces: [],
+        point_proposals: [],
+      } as DiplomacyState,
+      myFactionId: 1,
+      seasonId: 1,
+      canManage: true,
+      isPhaseLocked: false,
+      busy: false,
+      busyRef: { current: false },
+      mountedRef: { current: true },
+      setBusy: () => {},
+      onReloadDetail: async () => {},
+      onRefresh: async () => {},
+      onToast: vi.fn(),
+    };
+
+    // 1) 初回要求で応答喪失（500）
+    reqSpy.mockRejectedValueOnce(new ApiError(500, 'timeout'));
+    act(() => render(h(FactionPointsPanel, baseProps), root));
+    const sel = findAll(root as unknown as FakeEl, (n) => String(n.tagName ?? '').toUpperCase() === 'SELECT')[0];
+    const inp = findAll(root as unknown as FakeEl, (n) => String(n.tagName ?? '').toUpperCase() === 'INPUT')[0];
+    act(() => {
+      emit(sel, 'change', '2');
+      emit(inp, 'input', '100');
+    });
+    const reqBtn = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '要求する'
+    )[0];
+    await act(async () => {
+      emit(reqBtn, 'click');
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const firstReqOpId = reqSpy.mock.calls[0][3]?.idempotencyKey;
+    expect(firstReqOpId).toBeTruthy();
+
+    // 2) アンマウント→再マウント後も未確定要求の確認ボタンが残る（直接送金と混同しない）
+    act(() => render(null, root));
+    act(() => render(h(FactionPointsPanel, { ...baseProps, isPhaseLocked: true }), root));
+    const checkBtn = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '前回の要求結果を確認'
+    )[0];
+    expect(checkBtn).toBeDefined();
+    expect(checkBtn.disabled).toBe(false);
+    expect(
+      findAll(
+        root as unknown as FakeEl,
+        (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '前回の送金結果を確認'
+      )
+    ).toHaveLength(0);
+
+    // 3) 照会で checkOnly: true が元IDのまま送信され、確定済み再生で保留UIが消える
+    reqSpy.mockResolvedValueOnce({ ok: true, id: 42 });
+    await act(async () => {
+      emit(checkBtn, 'click');
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(reqSpy).toHaveBeenNthCalledWith(
+      2,
+      2,
+      100,
+      baseProps.actor,
+      expect.objectContaining({ idempotencyKey: firstReqOpId, checkOnly: true })
+    );
+    expect(
+      findAll(
+        root as unknown as FakeEl,
+        (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '前回の要求結果を確認'
+      )
+    ).toHaveLength(0);
+  });
 });

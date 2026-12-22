@@ -1020,11 +1020,24 @@ pub async fn request_faction_points(
     if payload.amount <= 0 {
         return api_err(StatusCode::BAD_REQUEST, "要求ポイントは1以上で指定してください");
     }
+    let op_id_opt = match extract_idempotency_key(&headers) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let check_only = is_point_op_check_only(&headers);
+    if check_only && op_id_opt.is_none() {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "支払要求結果の照会には操作ID（x-idempotency-key）が必要です",
+        );
+    }
 
     run_uncancellable_mutation(async move {
         let action_guard = state.action_mutex.lock().await;
-        if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント要求") {
-            return r;
+        if !check_only {
+            if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント要求") {
+                return r;
+            }
         }
 
         let season_id = state.current_season_id();
@@ -1036,8 +1049,10 @@ pub async fn request_faction_points(
         if let Err(response) = verify_write_session(&mut tx, &headers, uid).await {
             return response;
         }
-        if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント要求") {
-            return r;
+        if !check_only {
+            if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント要求") {
+                return r;
+            }
         }
 
         let role = match fetch_user_faction_role_ex(&mut *tx, season_id, uid).await {
@@ -1056,6 +1071,41 @@ pub async fn request_faction_points(
         let op_fid = role.faction_id;
         if op_fid == payload.target_faction_id {
             return api_err(StatusCode::BAD_REQUEST, "自勢力には要求できません");
+        }
+        let req_hash = canonical_request_hash(&format!(
+            "request:{op_fid}:{}:{}",
+            payload.target_faction_id, payload.amount
+        ));
+        if let Some(ref op_id) = op_id_opt {
+            match lookup_point_op(
+                &mut tx,
+                season_id,
+                op_fid,
+                "request",
+                op_id,
+                uid,
+                &req_hash,
+                check_only,
+            )
+            .await
+            {
+                Ok(Some(replayed)) => return replayed,
+                Ok(None) => {
+                    if check_only {
+                        return (
+                            StatusCode::NOT_FOUND,
+                            Json(serde_json::json!({
+                                "ok": false,
+                                "found": false,
+                                "code": "point_op_not_found",
+                                "error": "前回の支払要求履歴が見つかりませんでした。未処理のため必要に応じて改めて要求してください。",
+                            })),
+                        )
+                            .into_response();
+                    }
+                }
+                Err(r) => return r,
+            }
         }
 
         let target_row: Option<(String, i64)> = match sqlx::query_as(
@@ -1156,6 +1206,27 @@ pub async fn request_faction_points(
                 crate::db::insert_user_notifications_in_tx(&mut tx, season_id, &notifs).await
             {
                 return api_internal_err("ポイント要求通知保存失敗", e);
+            }
+        }
+
+        let response_body = serde_json::json!({
+            "ok": true,
+            "id": proposal_id,
+        });
+        if let Some(ref op_id) = op_id_opt {
+            if let Err(e) = save_point_op(
+                &mut tx,
+                season_id,
+                op_fid,
+                uid,
+                "request",
+                op_id,
+                &req_hash,
+                &response_body,
+            )
+            .await
+            {
+                return api_internal_err("ポイント要求操作IDの保存失敗", e);
             }
         }
 

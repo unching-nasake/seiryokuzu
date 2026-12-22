@@ -1613,6 +1613,121 @@ async fn faction_detail_and_list_never_mix_pre_and_post_settlement_or_territory_
 }
 
 #[tokio::test]
+async fn request_faction_points_replays_after_target_responds_and_does_not_collide_with_send() {
+    let (state, _, _, _, _) = setup_points_api_state().await;
+    let addr: SocketAddr = "127.0.0.7:12360".parse().unwrap();
+
+    // 1) op-req-1 で支払要求を作成
+    let mut h_req1 = logout_headers("tok_la");
+    h_req1.insert("x-idempotency-key", HeaderValue::from_static("op-req-1"));
+    let (s1, b1) = response_json(
+        request_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_req1.clone(),
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 10,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(s1, StatusCode::OK, "resp={b1}");
+    let prop_id = b1["id"].as_i64().unwrap();
+    let notifs_after_create: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE title = 'ポイント要求'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert!(notifs_after_create > 0);
+
+    // 2) 相手勢力が要求を拒否（point_transfer_proposals から削除される）
+    let (sr, br) = response_json(
+        respond_point_proposal(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            logout_headers("tok_lb"),
+            Path(prop_id),
+            Json(PointProposalRespondPayload { accept: false }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(sr, StatusCode::OK, "resp={br}");
+
+    // 3) 応答喪失後の元操作照会（check_only）と再送は、既存提案が消えていても新要求・通知を増やさない
+    let mut h_check = h_req1.clone();
+    h_check.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+    let (sc, bc) = response_json(
+        request_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_check,
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 10,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(sc, StatusCode::OK, "resp={bc}");
+    assert_eq!(bc["id"], prop_id);
+
+    let active_props: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM point_transfer_proposals WHERE season_id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    let notifs_after_check: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE title = 'ポイント要求'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(active_props, 0);
+    assert_eq!(notifs_after_check, notifs_after_create);
+
+    // 4) 明示的な別要求（新ID op-req-2）は従来どおり作成できる
+    let mut h_req2 = logout_headers("tok_la");
+    h_req2.insert("x-idempotency-key", HeaderValue::from_static("op-req-2"));
+    let (s2, b2) = response_json(
+        request_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_req2,
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 10,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(s2, StatusCode::OK, "resp={b2}");
+    assert_ne!(b2["id"].as_i64().unwrap(), prop_id);
+
+    // 5) 同じID文字列 op-req-1 でも op_kind が異なる直接送金（send）とは混同しない
+    let (ss, bs) = response_json(
+        send_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_req1,
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 10,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(ss, StatusCode::OK, "resp={bs}");
+    assert_eq!(bs["remaining_points"], 490);
+}
+
+#[tokio::test]
 async fn transfer_faction_points_saturates_payee_and_rolls_back_on_credit_failure() {
     use super::super::points::{transfer_faction_points_in_tx, PointTransferBalanceMessages};
     let (state, _, _, _, _) = setup_points_api_state().await;

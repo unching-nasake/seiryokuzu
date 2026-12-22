@@ -31,8 +31,17 @@ export interface PendingSendOp {
   amount: number;
 }
 
+export interface PendingRequestOp {
+  scopeKey: string;
+  opId: string;
+  targetFactionId: number;
+  targetFactionName: string;
+  amount: number;
+}
+
 const MAX_PENDING_SEND_OPS_PER_SCOPE = 10;
 const pendingSendOpsByScope = new Map<string, PendingSendOp[]>();
+const pendingRequestOpsByScope = new Map<string, PendingRequestOp[]>();
 
 function getStoredPendingSendOps(scopeKey: string): PendingSendOp[] {
   return pendingSendOpsByScope.get(scopeKey) ?? [];
@@ -57,9 +66,33 @@ function removeStoredPendingSendOp(scopeKey: string, opId: string): void {
   }
 }
 
-/** テスト用: モジュール保持中の未確定直接送金IDを初期化する */
+function getStoredPendingRequestOps(scopeKey: string): PendingRequestOp[] {
+  return pendingRequestOpsByScope.get(scopeKey) ?? [];
+}
+
+function addStoredPendingRequestOp(op: PendingRequestOp): void {
+  const existing = pendingRequestOpsByScope.get(op.scopeKey) ?? [];
+  const next = [...existing.filter((item) => item.opId !== op.opId), op].slice(
+    -MAX_PENDING_SEND_OPS_PER_SCOPE
+  );
+  pendingRequestOpsByScope.set(op.scopeKey, next);
+}
+
+function removeStoredPendingRequestOp(scopeKey: string, opId: string): void {
+  const existing = pendingRequestOpsByScope.get(scopeKey);
+  if (!existing) return;
+  const next = existing.filter((item) => item.opId !== opId);
+  if (next.length === 0) {
+    pendingRequestOpsByScope.delete(scopeKey);
+  } else {
+    pendingRequestOpsByScope.set(scopeKey, next);
+  }
+}
+
+/** テスト用: モジュール保持中の未確定直接送金・支払要求IDを初期化する */
 export function clearStoredPendingSendOpsForTests(): void {
   pendingSendOpsByScope.clear();
+  pendingRequestOpsByScope.clear();
 }
 
 export interface FactionPointsPanelProps {
@@ -129,6 +162,7 @@ export function FactionPointsPanel({
       ? pendingDistOpRef.current
       : null;
   const activePendingSends = getStoredPendingSendOps(sendScopeKey);
+  const activePendingRequests = getStoredPendingRequestOps(sendScopeKey);
 
   const nextOpId = () =>
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -496,14 +530,72 @@ export function FactionPointsPanel({
 
   const handleRequest = () => {
     if (!canRequest) return;
+    const targetId = selectedTargetId;
+    const amount = parsedTransferAmount;
     const targetName =
-      otherFactions.find((f) => f.id === selectedTargetId)?.name ?? `勢力 #${selectedTargetId}`;
+      otherFactions.find((f) => f.id === targetId)?.name ?? `勢力 #${targetId}`;
+    const op: PendingRequestOp = {
+      scopeKey: sendScopeKey,
+      opId: nextOpId(),
+      targetFactionId: targetId,
+      targetFactionName: targetName,
+      amount,
+    };
     void runAction(
-      () => api.requestFactionPoints(selectedTargetId, parsedTransferAmount, actor),
-      `「${targetName}」へ ${formatPointsShort(parsedTransferAmount)}${pointUnit} の支払いを要求しました`,
+      () =>
+        api.requestFactionPoints(targetId, amount, actor, {
+          idempotencyKey: op.opId,
+        }),
+      `「${targetName}」へ ${formatPointsShort(amount)}${pointUnit} の支払いを要求しました`,
       {
         onSuccess: () => {
-          if (mountedRef.current) setTransferAmountInput('');
+          removeStoredPendingRequestOp(op.scopeKey, op.opId);
+          if (mountedRef.current) {
+            setTransferAmountInput('');
+            bumpPendingTick((n) => n + 1);
+          }
+        },
+        onUnknownError: () => {
+          addStoredPendingRequestOp(op);
+          if (mountedRef.current) bumpPendingTick((n) => n + 1);
+        },
+        onKnownError: () => {
+          removeStoredPendingRequestOp(op.scopeKey, op.opId);
+          if (mountedRef.current) bumpPendingTick((n) => n + 1);
+        },
+      }
+    );
+  };
+
+  const handleCheckPendingRequest = (op: PendingRequestOp) => {
+    if (!canManage || busy) return;
+    const targetName =
+      otherFactions.find((f) => f.id === op.targetFactionId)?.name ?? op.targetFactionName;
+    void runAction(
+      () =>
+        api.requestFactionPoints(op.targetFactionId, op.amount, actor, {
+          idempotencyKey: op.opId,
+          checkOnly: true,
+        }),
+      `前回の支払要求は確定済みでした（「${targetName}」へ ${formatPointsShort(op.amount)}${pointUnit}）`,
+      {
+        allowWhenPhaseLocked: true,
+        onSuccess: () => {
+          removeStoredPendingRequestOp(op.scopeKey, op.opId);
+          if (mountedRef.current) bumpPendingTick((n) => n + 1);
+        },
+        onUnknownError: () => {
+          if (mountedRef.current) bumpPendingTick((n) => n + 1);
+        },
+        onKnownError: (err) => {
+          removeStoredPendingRequestOp(op.scopeKey, op.opId);
+          if (mountedRef.current) bumpPendingTick((n) => n + 1);
+          if (err instanceof ApiError && err.status === 404) {
+            onToast(
+              '前回の支払要求は未処理でした。必要に応じて改めて要求してください',
+              'info'
+            );
+          }
         },
       }
     );
@@ -798,6 +890,59 @@ export function FactionPointsPanel({
                   onClick={() => handleCheckPendingSend(op)}
                 >
                   前回の送金結果を確認
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {activePendingRequests.length > 0 && (
+        <div
+          role="region"
+          aria-label="未確定の支払要求"
+          style={{
+            padding: '8px 10px',
+            borderRadius: '8px',
+            background: 'rgba(59,130,246,0.12)',
+            border: '1px solid rgba(96,165,250,0.35)',
+            marginBottom: '10px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '6px',
+          }}
+        >
+          <div class="muted-note" style={{ color: '#bfdbfe' }}>
+            結果未確定の支払要求があります。重複作成を避けるため先に結果を確認できます。
+          </div>
+          {activePendingRequests.map((op) => {
+            const labelName =
+              otherFactions.find((f) => f.id === op.targetFactionId)?.name ?? op.targetFactionName;
+            return (
+              <div
+                key={op.opId}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '8px',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div>
+                  「<strong>{labelName}</strong>」へ{' '}
+                  <strong title={`${op.amount.toLocaleString()} ${pointUnit}`}>
+                    {formatPointsShort(op.amount)}
+                    {pointUnit}
+                  </strong>{' '}
+                  の支払要求
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={!canManage || busy}
+                  onClick={() => handleCheckPendingRequest(op)}
+                >
+                  前回の要求結果を確認
                 </button>
               </div>
             );
