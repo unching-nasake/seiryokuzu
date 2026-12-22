@@ -2194,8 +2194,14 @@ async fn commit_after_old_debt_expiry_and_replacement_preserves_new_generation_d
         .insert((1, 1, map_gen, 1), (40, now_std, 10));
     let mut batch_a: Option<BatchEncirclementDiscountState> = None;
 
-    // 確定TX開始を待つ間に旧残高を失効させ、別タブの新バッチ(端数30)で新世代へ置換する
-    let hold_tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+    // 確定TX開始直前で一時停止させ、旧残高を失効させて別タブの新バッチ(端数30)で新世代へ置換する
+    let entered_a = std::sync::Arc::new(tokio::sync::Notify::new());
+    let proceed_a = std::sync::Arc::new(tokio::sync::Notify::new());
+    let _hook_a = crate::ws::action::paint::install_before_apply_paint_tx_hook(
+        &state,
+        entered_a.clone(),
+        proceed_a.clone(),
+    );
     let st_clone = state.clone();
     let task_a = tokio::spawn(async move {
         let mut b = batch_a;
@@ -2221,8 +2227,10 @@ async fn commit_after_old_debt_expiry_and_replacement_preserves_new_generation_d
         (reply, b)
     });
 
-    // Tab A が action_mutex を取り、割引計算(carried_debt=40, gen=10)を終えて BEGIN IMMEDIATE 待ちに入るまで待機
-    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    // Tab A が action_mutex を取り、割引計算(carried_debt=40, gen=10)を終えて TX 開始直前で待機するまで待つ
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered_a.notified())
+        .await
+        .expect("Tab A が prepare_paint_plan 完了後に一時停止するべき");
     // 旧残高を期限切れにし、別タブが新残高30を登録（新世代へ置換される）
     state.batch_discount_rounding_debt.insert(
         (1, 1, map_gen, 1),
@@ -2257,8 +2265,8 @@ async fn commit_after_old_debt_expiry_and_replacement_preserves_new_generation_d
     let new_gen = state.batch_discount_rounding_debt.get(&(1, 1, map_gen, 1)).unwrap().value().2;
     assert_ne!(new_gen, 10);
 
-    // 書き込みロック解放 → Tab A が確定
-    drop(hold_tx);
+    // 一時停止解除 → Tab A が確定
+    proceed_a.notify_one();
     let (reply_a, b_after_a) = task_a.await.unwrap();
     assert_eq!(reply_a[1], STATUS_OK);
     batch_a = b_after_a;
@@ -2276,7 +2284,13 @@ async fn commit_after_old_debt_expiry_and_replacement_preserves_new_generation_d
 
     // 2) 対照ケース: 同一世代(new_gen)へ後着加算(+25 => 合計55)された状態で確定した場合は、
     //    参照した30だけ差し引かれ後着加算25が保持されること
-    let hold_tx2 = crate::db::begin_immediate(&state.pool).await.unwrap();
+    let entered_c = std::sync::Arc::new(tokio::sync::Notify::new());
+    let proceed_c = std::sync::Arc::new(tokio::sync::Notify::new());
+    let _hook_c = crate::ws::action::paint::install_before_apply_paint_tx_hook(
+        &state,
+        entered_c.clone(),
+        proceed_c.clone(),
+    );
     let st_clone2 = state.clone();
     let task_c = tokio::spawn(async move {
         let mut b: Option<BatchEncirclementDiscountState> = None;
@@ -2301,7 +2315,9 @@ async fn commit_after_old_debt_expiry_and_replacement_preserves_new_generation_d
         .await;
         (reply, b)
     });
-    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered_c.notified())
+        .await
+        .expect("Tab C が prepare_paint_plan 完了後に一時停止するべき");
     let tab_d_ended = BatchEncirclementDiscountState {
         batch_id: 404,
         season_id: 1,
@@ -2328,7 +2344,7 @@ async fn commit_after_old_debt_expiry_and_replacement_preserves_new_generation_d
         new_gen
     );
 
-    drop(hold_tx2);
+    proceed_c.notify_one();
     let (reply_c, _) = task_c.await.unwrap();
     assert_eq!(reply_c[1], STATUS_OK);
     let (after_same_gen_debt, _) =

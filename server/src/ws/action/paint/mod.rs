@@ -96,6 +96,9 @@ pub(super) async fn execute_paint_action(
 
     let defender_extinct = plan.defender_extinct_reason.is_some();
 
+    #[cfg(test)]
+    notify_before_apply_paint_tx(state).await;
+
     let batch_id_for_log = batch_discount.as_ref().map(|(bid, _)| *bid).unwrap_or(0);
     let commit_ctx = match tx::apply_paint_in_tx(
         state,
@@ -837,5 +840,57 @@ fn update_batch_discount_after_commit(
                 existing.last_updated_at = tokio::time::Instant::now();
             }
         }
+    }
+}
+
+#[cfg(test)]
+type BeforeApplyPaintTxHookEntry = (
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+);
+
+#[cfg(test)]
+fn before_apply_paint_tx_hooks() -> &'static parking_lot::Mutex<
+    std::collections::HashMap<usize, BeforeApplyPaintTxHookEntry>,
+> {
+    static HOOKS: std::sync::OnceLock<
+        parking_lot::Mutex<std::collections::HashMap<usize, BeforeApplyPaintTxHookEntry>>,
+    > = std::sync::OnceLock::new();
+    HOOKS.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()))
+}
+
+#[cfg(test)]
+pub(crate) struct BeforeApplyPaintTxHookGuard {
+    key: usize,
+}
+
+#[cfg(test)]
+impl Drop for BeforeApplyPaintTxHookGuard {
+    fn drop(&mut self) {
+        before_apply_paint_tx_hooks().lock().remove(&self.key);
+    }
+}
+
+/// 指定した AppState の `prepare_paint_plan` 完了直後・`apply_paint_in_tx` 開始直前で一時停止するテスト用フック
+#[cfg(test)]
+pub(crate) fn install_before_apply_paint_tx_hook(
+    state: &AppState,
+    entered: std::sync::Arc<tokio::sync::Notify>,
+    proceed: std::sync::Arc<tokio::sync::Notify>,
+) -> BeforeApplyPaintTxHookGuard {
+    let key = std::sync::Arc::as_ptr(&state.board) as usize;
+    before_apply_paint_tx_hooks()
+        .lock()
+        .insert(key, (entered, proceed));
+    BeforeApplyPaintTxHookGuard { key }
+}
+
+#[cfg(test)]
+async fn notify_before_apply_paint_tx(state: &AppState) {
+    let key = std::sync::Arc::as_ptr(&state.board) as usize;
+    let hook = before_apply_paint_tx_hooks().lock().remove(&key);
+    if let Some((entered, proceed)) = hook {
+        entered.notify_one();
+        proceed.notified().await;
     }
 }
