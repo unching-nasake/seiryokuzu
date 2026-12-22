@@ -440,6 +440,31 @@ class StartDebugSimLifecycleTests(StartDebugSimTestBase):
         self.assertEqual(len(pids), 1)
         self.assertFalse(is_pid_alive(pids[0]), f"Ctrl+C 中断後に子プロセスが残っています: pid={pids[0]}")
 
+    def test_build_server_env_strips_inherited_seiryokuzu_vars_and_pins_rust_log(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {
+                "RUST_LOG": "error",
+                "SEIRYOKUZU_VAPID_PRIVATE_KEY": "secret-should-not-leak",
+                "SEIRYOKUZU_INVITE_CODE": "invite-123",
+                "SEIRYOKUZU_MAP_SEED": "999",
+            },
+            clear=False,
+        ):
+            env = sim.build_server_env(
+                db_path=self.tmp / "sim.db",
+                bind_addr="127.0.0.1:3999",
+                admin_id="admin",
+                admin_pass="pass",
+                static_dir=None,
+                backup_dir=self.tmp / "backups",
+            )
+        self.assertEqual(env["RUST_LOG"], "info,sqlx=warn")
+        self.assertEqual(env["SEIRYOKUZU_DISABLE_PUSH"], "1")
+        self.assertNotIn("SEIRYOKUZU_VAPID_PRIVATE_KEY", env)
+        self.assertNotIn("SEIRYOKUZU_INVITE_CODE", env)
+        self.assertNotIn("SEIRYOKUZU_MAP_SEED", env)
+
 
 if __name__ == "__main__":
     unittest.main()
