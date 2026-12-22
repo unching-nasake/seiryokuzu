@@ -1113,7 +1113,9 @@ export function CessionConfirmModal({
                       ? '承認して併合を受け入れる'
                       : '承認して領土を割譲する'
                     : isAnnex
-                      ? '承認して併合を実行'
+                      ? absorbedDebt !== null && absorbedDebt < 0
+                        ? '負債を承知して併合を実行'
+                        : '承認して併合を実行'
                       : '承認して割譲を実行'}
           </button>
         </div>

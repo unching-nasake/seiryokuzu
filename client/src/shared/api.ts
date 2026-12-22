@@ -722,7 +722,9 @@ export const api = {
     }),
   respondCession: (
     proposalId: number,
-    payload: { accept: true; confirmation_token: string } | { accept: false; expire_if_empty?: boolean },
+    payload:
+      | { accept: true; confirmation_token: string; accepted_debt_floor?: number }
+      | { accept: false; expire_if_empty?: boolean },
     owner: Pick<UserProfile, 'logout_id' | 'faction_id'>
   ) =>
     request<{

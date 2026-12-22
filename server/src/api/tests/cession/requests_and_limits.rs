@@ -155,7 +155,7 @@ async fn cession_negotiation_is_private_to_parties_only() {
             State(state.clone()),
             auth_headers("tok_pv_b"),
             Path(prop_id),
-            Json(CessionRespondPayload { accept: false, expire_if_empty: false, confirmation_token: None }),
+            Json(CessionRespondPayload { accept: false, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
         )
         .await
         .status(),
@@ -765,7 +765,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
             State(state.clone()),
             auth_headers("tok_creq_al"),
             Path(req_id),
-            Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None }),
+            Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
         )
         .await
         .status(),
@@ -780,7 +780,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
             State(state.clone()),
             auth_headers("tok_creq_bv"),
             Path(req_id),
-            Json(CessionRespondPayload { accept: false, expire_if_empty: false, confirmation_token: None }),
+            Json(CessionRespondPayload { accept: false, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
         )
         .await
         .status(),
@@ -928,7 +928,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
         State(state.clone()),
         auth_headers("tok_creq_bv"),
         Path(req3_id),
-        Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None }),
+        Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
     )
     .await;
     assert_eq!(acc_resp.status(), StatusCode::OK);
@@ -1537,6 +1537,7 @@ async fn cession_round_trip_clears_db_encirclement_without_revival_on_reload() {
                 accept: true,
                 expire_if_empty: false,
                 confirmation_token: None,
+                accepted_debt_floor: None,
             }),
         )
         .await
@@ -1593,6 +1594,7 @@ async fn cession_round_trip_clears_db_encirclement_without_revival_on_reload() {
                 accept: true,
                 expire_if_empty: false,
                 confirmation_token: None,
+                accepted_debt_floor: None,
             }),
         )
         .await

@@ -13,6 +13,9 @@ pub struct CessionRespondPayload {
     #[serde(default)]
     pub expire_if_empty: bool,
     pub confirmation_token: Option<String>,
+    /// 提案方向の併合で負債を背負う側が明示的に確認した負債下限額（0または負値）
+    #[serde(default)]
+    pub accepted_debt_floor: Option<i64>,
 }
 
 struct CessionRespondContext {
@@ -278,6 +281,7 @@ async fn handle_accept_cession(
     action_guard: tokio::sync::MutexGuard<'_, ()>,
     ctx: CessionRespondContext,
     confirmation_token: Option<String>,
+    accepted_debt_floor: Option<i64>,
 ) -> Response {
     let from_u16 = match validate_faction_id_u16(ctx.from_fid) {
         Ok(id) => id,
@@ -316,7 +320,7 @@ async fn handle_accept_cession(
     } else {
         0
     };
-    let initial_absorbed_debt = if is_annexation && confirmation_token.is_some() {
+    let initial_absorbed_debt = if is_annexation && (confirmation_token.is_some() || !ctx.is_request) {
         match sqlx::query_scalar::<_, i64>(
             "SELECT points FROM factions WHERE id = ? AND season_id = ?",
         )
@@ -331,6 +335,38 @@ async fn handle_accept_cession(
     } else {
         0
     };
+    if is_annexation && !ctx.is_request && initial_absorbed_debt < 0 {
+        if confirmation_token.is_none() {
+            return api_err(
+                StatusCode::CONFLICT,
+                "負債を伴う併合の承認には最新の確認トークンと負債確認額が必要です。画面を再読み込みして再確認してください",
+            );
+        }
+        match accepted_debt_floor {
+            Some(floor) if floor <= 0 && initial_absorbed_debt >= floor => {}
+            Some(floor) if floor > 0 => {
+                return api_err(
+                    StatusCode::BAD_REQUEST,
+                    "負債の確認額は0または負の整数で指定してください",
+                );
+            }
+            Some(floor) => {
+                return api_err(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "確認後に相手の負債が悪化しました（確認下限: {} / 現在: {}）。画面を再読み込みして再確認してください",
+                        floor, initial_absorbed_debt
+                    ),
+                );
+            }
+            None => {
+                return api_err(
+                    StatusCode::CONFLICT,
+                    "負債を伴う併合の承認には最新の負債確認情報が必要です。画面を再読み込みして内容を確認のうえ再度承認してください",
+                );
+            }
+        }
+    }
     if is_annexation {
         if let Err(resp) = factions::check_faction_capacity(
             &state.pool, ctx.to_fid, transferred_members, limit,
@@ -618,6 +654,42 @@ async fn handle_accept_cession(
                 StatusCode::CONFLICT,
                 "対象領土・中核数・移籍人数・引き継ぐ負債のいずれかが変わりました。最新の内容を確認して再度承認してください",
             );
+        }
+        if !ctx.is_request && annex_res.transferred_points < 0 {
+            if !has_confirmation_token {
+                drop(tx);
+                return api_err(
+                    StatusCode::CONFLICT,
+                    "負債を伴う併合の承認には最新の確認トークンと負債確認額が必要です。画面を再読み込みして再確認してください",
+                );
+            }
+            match accepted_debt_floor {
+                Some(floor) if floor <= 0 && annex_res.transferred_points >= floor => {}
+                Some(floor) if floor > 0 => {
+                    drop(tx);
+                    return api_err(
+                        StatusCode::BAD_REQUEST,
+                        "負債の確認額は0または負の整数で指定してください",
+                    );
+                }
+                Some(floor) => {
+                    drop(tx);
+                    return api_err(
+                        StatusCode::CONFLICT,
+                        format!(
+                            "確認後に相手の負債が悪化しました（確認下限: {} / 現在: {}）。画面を再読み込みして再確認してください",
+                            floor, annex_res.transferred_points
+                        ),
+                    );
+                }
+                None => {
+                    drop(tx);
+                    return api_err(
+                        StatusCode::CONFLICT,
+                        "負債を伴う併合の承認には最新の負債確認情報が必要です。画面を再読み込みして内容を確認のうえ再度承認してください",
+                    );
+                }
+            }
         }
         if ctx.is_request {
             let actual_debt = annex_res.transferred_points.min(0);
@@ -1096,7 +1168,14 @@ pub async fn respond_cession(
         if !payload.accept {
             handle_reject_cession(&state, action_guard, ctx, payload.expire_if_empty).await
         } else {
-            handle_accept_cession(&state, action_guard, ctx, payload.confirmation_token).await
+            handle_accept_cession(
+                &state,
+                action_guard,
+                ctx,
+                payload.confirmation_token,
+                payload.accepted_debt_floor,
+            )
+            .await
         }
     })
     .await

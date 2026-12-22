@@ -148,7 +148,7 @@ async fn board_cell_api_and_painter_lifecycle_work() {
         State(state.clone()),
         auth_headers("tok_p_u2"),
         Path(pid),
-        Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None }),
+        Json(CessionRespondPayload { accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None }),
     )
     .await;
     assert_eq!(acc_resp.status(), StatusCode::OK);
