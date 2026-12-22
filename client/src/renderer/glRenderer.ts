@@ -35,6 +35,7 @@ export class BoardGLRenderer {
   private lastDevHeight = 0;
   private lastDevBufferGen: number | null = null;
   private committedDevBufferGen: number | null = null;
+  private committedDevCells: Uint8Array | null = null;
   private devUploadVersion = 0;
   private plainFactionColors: Map<number, number> | null = null;
   private factionMetaBuf = new Uint8Array(256 * 256 * 4);
@@ -666,6 +667,12 @@ export class BoardGLRenderer {
     this.devTexHeight = 0;
     this.lastDevBufferGen = null;
     this.committedDevBufferGen = null;
+    this.committedDevCells = null;
+  }
+
+  /** GPU へ転送確定済みの開発度バッファ写し（色と数字の一致描画用） */
+  public getCommittedDevCells(): Uint8Array | null {
+    return this.committedDevCells;
   }
 
   /** GPU へ転送確定済みの開発度バッファ世代（未転送時は null） */
@@ -1813,6 +1820,11 @@ export class BoardGLRenderer {
     }
     this.devTexWidth = width;
     this.devTexHeight = height;
+    // SAB 競合時でもヒートマップ数字を GPU 転送済み色と一致させるため確定写しを更新する
+    if (!this.committedDevCells || this.committedDevCells.byteLength !== width * height) {
+      this.committedDevCells = new Uint8Array(width * height);
+    }
+    this.committedDevCells.set(view);
     if (bufferGen !== undefined) {
       this.committedDevBufferGen = bufferGen;
     } else if (this.lastDevBufferGen !== null) {
@@ -1891,6 +1903,12 @@ export class BoardGLRenderer {
           err
         );
         return false;
+      }
+    }
+    if (this.committedDevCells && this.committedDevCells.byteLength === width * height) {
+      for (let row = 0; row < rh; row++) {
+        const dstStart = (y0 + row) * width + x0;
+        this.committedDevCells.set(sub.subarray(row * rw, (row + 1) * rw), dstStart);
       }
     }
     if (bufferGen !== undefined) {

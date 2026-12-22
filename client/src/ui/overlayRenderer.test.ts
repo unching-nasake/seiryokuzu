@@ -1316,7 +1316,6 @@ describe('drawAutoPaintOverlay', () => {
       pinnedFactionId: 0,
       showAutoPaintTargets: false,
       autoPaintEditActive: false,
-      autoPaintEditTool: 'rect' as const,
       autoPaintDraft: null,
       autoPaintBrushColor: null,
       autoPaintSelectedRectIndex: null,
@@ -1372,5 +1371,255 @@ describe('drawAutoPaintOverlay', () => {
     renderOverlayFrame({ ...baseParams, timelapseFrameFactions: undefined });
     expect(strokeStyles.length).toBeGreaterThan(0);
     expect(strokeStyles).not.toEqual(frameColorStyles);
+  });
+
+  it('モード7の開発度数字はGPU転送確定済みの写しを使い、SAB先行書込や未確定世代では古い色と新数字を混在させない', () => {
+    const mock = createMockCtx();
+    const canvas = { width: 400, height: 300 } as HTMLCanvasElement;
+    const drawnTexts: string[] = [];
+    Object.assign(mock.ctx, {
+      canvas,
+      setTransform: vi.fn(),
+      measureText: () => ({ width: 20 }),
+      strokeText: vi.fn(),
+      fillText: (text: string) => {
+        drawnTexts.push(text);
+      },
+    });
+    const w = 16;
+    const h = 16;
+    const rawCells = new Uint8Array(w * h * 8);
+    // セル (2,2) を領有・勢力1 に設定
+    const idx = 2 * w + 2;
+    rawCells[idx * 8] = 1;
+    rawCells[idx * 8 + 4] = 1;
+    const devCells = new Uint8Array(w * h);
+    devCells[idx] = 2;
+    const committedDevCells = new Uint8Array(devCells);
+    const ctrl = new Int32Array(2);
+    Atomics.store(ctrl, 0, 2);
+
+    const baseParams = {
+      canvas,
+      ctx: mock.ctx,
+      dpr: 1,
+      cssW: 400,
+      cssH: 300,
+      cam: { cx: 2.5, cy: 2.5, zoom: 24 },
+      boardWidth: w,
+      boardHeight: h,
+      overlayMode: 7 as const,
+      timelapseMode: false,
+      showFactionNames: false,
+      factionLabels: [],
+      factionMap: new Map(),
+      allianceLabels: new Map(),
+      timelapseFactionMap: new Map(),
+      user: null,
+      actionMode: 0 as const,
+      selectedColorId: 0,
+      paintColorId: null,
+      pinnedFactionId: 0,
+      showAutoPaintTargets: false,
+      autoPaintEditActive: false,
+      autoPaintDraft: null,
+      autoPaintBrushColor: null,
+      autoPaintSelectedRectIndex: null,
+      autoPaintRectTransform: null,
+      autoPaintRectDrag: null,
+      multiSelectActive: false,
+      multiSelectCells: new Map(),
+      multiSelectPlan: null,
+      multiSelectCurrentCell: null,
+      multiSelectRectDrag: null,
+      highlightedLogCells: null,
+      reducedMotion: false,
+      buffers: {
+        boardWidth: w,
+        boardHeight: h,
+        sabEnabled: true,
+        rawCellsBuffer: rawCells.buffer,
+        gpuTexBuffer: new ArrayBuffer(w * h * 4),
+        rawCells,
+        gpuTex: new Uint8Array(w * h * 4),
+        devCells,
+        ctrl,
+      },
+      currentBufferGen: 1,
+      devCommittedBufferGen: 1,
+      devTextureReady: true,
+      committedDevCells,
+      committedSabSeq: 2,
+      hasPendingBoardUpload: false,
+      fxList: [],
+      siegeFxList: [],
+      encirclementTicksMap: null,
+      encirclementVersion: 0,
+      now: 0,
+      labelDirty: true,
+      cache: {
+        lastCx: Number.NaN,
+        lastCy: Number.NaN,
+        lastZoom: Number.NaN,
+        lastW: 0,
+        lastH: 0,
+        hadActiveFx: false,
+        hadLogHighlight: false,
+        hadCessionOverlay: false,
+        siegeVisibilityCache: {
+          camCx: Number.NaN,
+          camCy: Number.NaN,
+          camZoom: Number.NaN,
+          cssW: 0,
+          cssH: 0,
+          encVersion: -1,
+          boardWidth: 0,
+          boardHeight: 0,
+          captureTicks: -1,
+          hasTickSiege: false,
+          mapRef: null,
+          visible: false,
+        },
+        labelWidthCache: new Map<string, number>(),
+      },
+    };
+
+    // Worker が SAB に Lv5 を先行書込しても、GPU 転送確定写しが Lv2 なら 2 を描く
+    devCells[idx] = 5;
+    drawnTexts.length = 0;
+    const res1 = renderOverlayFrame(baseParams);
+    expect(res1.needsRetryRedraw).toBe(false);
+    expect(drawnTexts).toEqual(['2']);
+
+    // 開発度テクスチャ未確定世代なら数字を保留し再描画を要求する
+    drawnTexts.length = 0;
+    const res2 = renderOverlayFrame({ ...baseParams, devCommittedBufferGen: 0 });
+    expect(res2.needsRetryRedraw).toBe(true);
+    expect(drawnTexts).toEqual([]);
+
+    // GPU 転送確定後に写しも Lv5 になれば 5 を描く
+    committedDevCells[idx] = 5;
+    drawnTexts.length = 0;
+    const res3 = renderOverlayFrame(baseParams);
+    expect(res3.needsRetryRedraw).toBe(false);
+    expect(drawnTexts).toEqual(['5']);
+  });
+
+  it('モード7の高倍率表示で一括選択の文字(+3)があるマスだけ開発度数字を省略し非選択マスは保持する', () => {
+    const mock = createMockCtx();
+    const canvas = { width: 400, height: 300 } as HTMLCanvasElement;
+    const drawnTexts: string[] = [];
+    Object.assign(mock.ctx, {
+      canvas,
+      setTransform: vi.fn(),
+      measureText: () => ({ width: 20 }),
+      strokeText: vi.fn(),
+      fillText: (text: string) => {
+        drawnTexts.push(text);
+      },
+    });
+    const w = 16;
+    const h = 16;
+    const rawCells = new Uint8Array(w * h * 8);
+    const devCells = new Uint8Array(w * h);
+    const idxSelected = 2 * w + 2;
+    const idxUnselected = 2 * w + 3;
+    rawCells[idxSelected * 8] = 1;
+    rawCells[idxSelected * 8 + 4] = 1;
+    devCells[idxSelected] = 2;
+    rawCells[idxUnselected * 8] = 1;
+    rawCells[idxUnselected * 8 + 4] = 1;
+    devCells[idxUnselected] = 4;
+
+    renderOverlayFrame({
+      canvas,
+      ctx: mock.ctx,
+      dpr: 1,
+      cssW: 400,
+      cssH: 300,
+      cam: { cx: 2.5, cy: 2.5, zoom: 24 },
+      boardWidth: w,
+      boardHeight: h,
+      overlayMode: 7,
+      timelapseMode: false,
+      showFactionNames: false,
+      factionLabels: [],
+      factionMap: new Map(),
+      allianceLabels: new Map(),
+      timelapseFactionMap: new Map(),
+      user: null,
+      actionMode: 2,
+      selectedColorId: 0,
+      paintColorId: null,
+      pinnedFactionId: 0,
+      showAutoPaintTargets: false,
+      autoPaintEditActive: false,
+      autoPaintDraft: null,
+      autoPaintBrushColor: null,
+      autoPaintSelectedRectIndex: null,
+      autoPaintRectTransform: null,
+      autoPaintRectDrag: null,
+      multiSelectActive: true,
+      multiSelectCells: new Map([[idxSelected, { x: 2, y: 2 }]]),
+      multiSelectPlan: {
+        executable: [{ key: idxSelected, x: 2, y: 2, kind: 'develop', actionCount: 3, cost: 30 }],
+        satisfied: [],
+        skipped: [],
+        targetLayers: 5,
+      } as unknown as Parameters<typeof renderOverlayFrame>[0]['multiSelectPlan'],
+      multiSelectCurrentCell: null,
+      multiSelectRectDrag: null,
+      highlightedLogCells: null,
+      reducedMotion: false,
+      buffers: {
+        boardWidth: w,
+        boardHeight: h,
+        sabEnabled: false,
+        rawCellsBuffer: rawCells.buffer,
+        gpuTexBuffer: new ArrayBuffer(w * h * 4),
+        rawCells,
+        gpuTex: new Uint8Array(w * h * 4),
+        devCells,
+      },
+      currentBufferGen: 1,
+      devCommittedBufferGen: 1,
+      devTextureReady: true,
+      committedDevCells: new Uint8Array(devCells),
+      fxList: [],
+      siegeFxList: [],
+      encirclementTicksMap: null,
+      encirclementVersion: 0,
+      now: 0,
+      labelDirty: true,
+      cache: {
+        lastCx: Number.NaN,
+        lastCy: Number.NaN,
+        lastZoom: Number.NaN,
+        lastW: 0,
+        lastH: 0,
+        hadActiveFx: false,
+        hadLogHighlight: false,
+        hadCessionOverlay: false,
+        siegeVisibilityCache: {
+          camCx: Number.NaN,
+          camCy: Number.NaN,
+          camZoom: Number.NaN,
+          cssW: 0,
+          cssH: 0,
+          encVersion: -1,
+          boardWidth: 0,
+          boardHeight: 0,
+          captureTicks: -1,
+          hasTickSiege: false,
+          mapRef: null,
+          visible: false,
+        },
+        labelWidthCache: new Map<string, number>(),
+      },
+    });
+
+    expect(drawnTexts).toContain('+3');
+    expect(drawnTexts).toContain('4');
+    expect(drawnTexts).not.toContain('2');
   });
 });

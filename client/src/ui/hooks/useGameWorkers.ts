@@ -784,6 +784,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       labelDirtyRef,
       stateRef,
       buffersRef,
+      bufferGenRef,
       timelapseModeRef,
       showAutoPaintTargetsRef,
       autoPaintEditActiveRef,
