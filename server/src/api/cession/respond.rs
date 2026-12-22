@@ -32,6 +32,7 @@ struct CessionRespondContext {
     target_spans_raw: String,
     from_faction_name: String,
     to_faction_name: String,
+    agreed_debt_floor: Option<i64>,
     responder_member_uids: Vec<i64>,
     to_member_uids: Vec<i64>,
 }
@@ -618,6 +619,29 @@ async fn handle_accept_cession(
                 "対象領土・中核数・移籍人数・引き継ぐ負債のいずれかが変わりました。最新の内容を確認して再度承認してください",
             );
         }
+        if ctx.is_request {
+            let actual_debt = annex_res.transferred_points.min(0);
+            match ctx.agreed_debt_floor {
+                None if actual_debt < 0 => {
+                    drop(tx);
+                    return api_err(
+                        StatusCode::CONFLICT,
+                        "受取側が負債額に同意していない旧要求のため負債を引き継げません。取り下げ・却下のうえ再要求してください",
+                    );
+                }
+                Some(floor) if actual_debt < floor => {
+                    drop(tx);
+                    return api_err(
+                        StatusCode::CONFLICT,
+                        format!(
+                            "相手の負債が要求時に同意した上限額を超えて悪化したため承認できません（同意下限: {} / 現在: {}）。受取側で再確認・再要求してください",
+                            floor, annex_res.transferred_points
+                        ),
+                    );
+                }
+                _ => {}
+            }
+        }
         transferred_member_uids = annex_res.transferred_member_uids;
         cleared_applicant_uids = annex_res.cleared_applicant_uids;
         transferred_points = annex_res.transferred_points;
@@ -978,7 +1002,7 @@ pub async fn respond_cession(
 
         let prop = match sqlx::query(
             r#"
-            SELECT from_faction_id, to_faction_id, direction, mode, target_spans
+            SELECT from_faction_id, to_faction_id, direction, mode, target_spans, agreed_debt_floor
             FROM cession_proposals
             WHERE id = ? AND season_id = ?
             "#,
@@ -1000,6 +1024,7 @@ pub async fn respond_cession(
         let (initiator_fid, responder_fid) = initiator_and_responder(&direction, from_fid, to_fid);
         let mode: String = prop.get("mode");
         let target_spans_raw: String = prop.get("target_spans");
+        let agreed_debt_floor: Option<i64> = prop.get("agreed_debt_floor");
         if responder_fid != op_fid {
             return api_err(
                 StatusCode::FORBIDDEN,
@@ -1063,6 +1088,7 @@ pub async fn respond_cession(
             target_spans_raw,
             from_faction_name,
             to_faction_name,
+            agreed_debt_floor,
             responder_member_uids,
             to_member_uids,
         };

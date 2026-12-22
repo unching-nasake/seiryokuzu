@@ -706,6 +706,7 @@ export const api = {
     from_faction_id: number;
     mode: CessionMode;
     spans?: CessionSpan[];
+    agreed_debt_floor?: number;
   }, owner: Pick<UserProfile, 'logout_id' | 'faction_id'>) =>
     request<{
       ok: boolean;

@@ -205,6 +205,7 @@ async fn cession_reject_cooldown_is_scoped_by_direction_and_empty_expire_skips_c
             from_faction_id: fid_b,
             mode: "partial".into(),
             spans: vec![[11, 11, 11]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -280,6 +281,7 @@ async fn cession_reject_cooldown_is_scoped_by_direction_and_empty_expire_skips_c
             from_faction_id: fid_b,
             mode: "partial".into(),
             spans: vec![[11, 11, 11]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -314,6 +316,7 @@ async fn cession_reject_cooldown_is_scoped_by_direction_and_empty_expire_skips_c
                 from_faction_id: fid_b,
                 mode: "partial".into(),
                 spans: vec![[11, 11, 11]],
+                agreed_debt_floor: None,
             }),
         )
         .await
@@ -575,6 +578,7 @@ async fn cession_cancel_cooldown_is_scoped_by_direction_and_empty_cancel_skips_c
                 from_faction_id: fid_b,
                 mode: "partial".into(),
                 spans: vec![[11, 11, 11]],
+                agreed_debt_floor: None,
             }),
         )
         .await

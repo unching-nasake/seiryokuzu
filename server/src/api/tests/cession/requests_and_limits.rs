@@ -591,6 +591,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
                 from_faction_id: fid_b,
                 mode: "partial".into(),
                 spans: vec![[11, 11, 11]],
+                agreed_debt_floor: None,
             }),
         )
         .await
@@ -606,6 +607,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
                 from_faction_id: fid_c,
                 mode: "partial".into(),
                 spans: vec![[50, 51, 51]],
+                agreed_debt_floor: None,
             }),
         )
         .await
@@ -621,6 +623,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
                 from_faction_id: fid_c,
                 mode: "all".into(),
                 spans: vec![],
+                agreed_debt_floor: Some(0),
             }),
         )
         .await
@@ -638,6 +641,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
                 from_faction_id: fid_b,
                 mode: "partial".into(),
                 spans: vec![[11, 11, 12]],
+                agreed_debt_floor: None,
             }),
         )
         .await
@@ -653,6 +657,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
                 from_faction_id: fid_b,
                 mode: "partial".into(),
                 spans: vec![[11, 11, 13], [12, 12, 12]],
+                agreed_debt_floor: None,
             }),
         )
         .await
@@ -669,6 +674,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
             from_faction_id: fid_b,
             mode: "partial".into(),
             spans: vec![[11, 11, 11], [12, 12, 12]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -694,6 +700,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
                 from_faction_id: fid_b,
                 mode: "partial".into(),
                 spans: vec![[11, 11, 11]],
+                agreed_debt_floor: None,
             }),
         )
         .await
@@ -797,6 +804,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
             from_faction_id: fid_b,
             mode: "partial".into(),
             spans: vec![[11, 11, 11]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -826,6 +834,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
             from_faction_id: fid_b,
             mode: "partial".into(),
             spans: vec![[11, 11, 11]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -869,6 +878,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
             from_faction_id: fid_b,
             mode: "partial".into(),
             spans: vec![[11, 11, 11]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -899,6 +909,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
             from_faction_id: fid_b,
             mode: "partial".into(),
             spans: vec![[11, 11, 11], [12, 12, 12]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -951,6 +962,7 @@ async fn cession_request_partial_accept_reject_cancel_and_limits() {
             from_faction_id: fid_b,
             mode: "partial".into(),
             spans: vec![[11, 13, 13]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -1082,6 +1094,7 @@ async fn cession_combined_outgoing_limit_counts_offers_and_requests() {
                     from_faction_id: tfid,
                     mode: "partial".into(),
                     spans: vec![[20, (x + 2) as u16, (x + 2) as u16]],
+                    agreed_debt_floor: None,
                 }),
             )
             .await
@@ -1099,6 +1112,7 @@ async fn cession_combined_outgoing_limit_counts_offers_and_requests() {
             from_faction_id: tfid6,
             mode: "partial".into(),
             spans: vec![[20, (x6 + 2) as u16, (x6 + 2) as u16]],
+            agreed_debt_floor: None,
         }),
     )
     .await;

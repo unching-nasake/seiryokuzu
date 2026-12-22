@@ -2,7 +2,9 @@ mod migrations;
 mod preflight;
 
 use super::begin_immediate;
-use migrations::{migrate_schema_v18_to_v30, migrate_schema_v1_to_v17, migrate_schema_v31};
+use migrations::{
+    migrate_schema_v18_to_v30, migrate_schema_v1_to_v17, migrate_schema_v31, migrate_schema_v32,
+};
 pub(in crate::db) use preflight::{is_empty_db, preflight_existing_db_readonly};
 use sqlx::{SqliteConnection, SqlitePool};
 
@@ -46,7 +48,8 @@ pub(self) const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate
 // 従来の未採番DBは user_version = 0。
 // v30: 領土開発・勢力ポイント・冪等操作テーブルの追加、および停戦条件 point_transfer タグ非対応の旧バイナリによる無条件停戦化防止のため版を更新。
 // v31: factions の負残高許可・points_per_tick 削除、進行中シーズンの開発度1・全勢力残高0への一回リセット、新経済設定への移行。
-pub(in crate::db) const SCHEMA_VERSION: i64 = 31;
+// v32: cession_proposals に agreed_debt_floor（併合要求時に受取側が同意した負債下限額）を追加。
+pub(in crate::db) const SCHEMA_VERSION: i64 = 32;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 pub(self) async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -88,6 +91,9 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
     migrate_schema_v18_to_v30(conn, version).await?;
     if version < 31 {
         migrate_schema_v31(conn).await?;
+    }
+    if version < 32 {
+        migrate_schema_v32(conn).await?;
     }
     if version < SCHEMA_VERSION {
         sqlx::query(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
@@ -407,6 +413,7 @@ pub(in crate::db) async fn create_schema(pool: &SqlitePool) -> Result<(), sqlx::
             core_count INTEGER NOT NULL DEFAULT 0,
             bbox_json TEXT NOT NULL DEFAULT 'null',
             created_at TEXT NOT NULL,
+            agreed_debt_floor INTEGER,
             UNIQUE (season_id, from_faction_id, to_faction_id, direction)
         );
         "#,

@@ -38,7 +38,7 @@ pub async fn get_cession_proposal(
     };
     let prop = match sqlx::query(
         r#"
-        SELECT id, from_faction_id, to_faction_id, direction, mode, target_spans, cell_count, core_count, created_at
+        SELECT id, from_faction_id, to_faction_id, direction, mode, target_spans, cell_count, core_count, created_at, agreed_debt_floor
         FROM cession_proposals
         WHERE id = ? AND season_id = ?
         "#,
@@ -67,6 +67,7 @@ pub async fn get_cession_proposal(
     let proposed_cell_count: i64 = prop.get("cell_count");
     let proposed_core_count: i64 = prop.get("core_count");
     let created_at: String = prop.get("created_at");
+    let agreed_debt_floor: Option<i64> = prop.get("agreed_debt_floor");
 
     let from_u16 = match validate_faction_id_u16(from_fid) {
         Ok(id) => id,
@@ -177,6 +178,7 @@ pub async fn get_cession_proposal(
         "member_count": member_count,
         "to_member_count": to_member_count,
         "from_points": from_points,
+        "agreed_debt_floor": agreed_debt_floor,
         "faction_max_members": state.current_game_rules().faction_max_members,
         "would_lose_all_on_partial": would_lose_all_on_partial,
         "would_lose_all_cores_on_partial": would_lose_all_cores_on_partial,

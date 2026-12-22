@@ -1229,6 +1229,7 @@ async fn cession_offer_and_request_support_overseas_coastal_and_validate_on_acce
                 from_faction_id: fid_b,
                 mode: "partial".into(),
                 spans: vec![[6, 23, 23]],
+                agreed_debt_floor: None,
             }),
         )
         .await
@@ -1244,6 +1245,7 @@ async fn cession_offer_and_request_support_overseas_coastal_and_validate_on_acce
                 from_faction_id: fid_c,
                 mode: "all".into(),
                 spans: vec![],
+                agreed_debt_floor: Some(0),
             }),
         )
         .await
@@ -1260,6 +1262,7 @@ async fn cession_offer_and_request_support_overseas_coastal_and_validate_on_acce
             from_faction_id: fid_b,
             mode: "partial".into(),
             spans: vec![[6, 20, 20]],
+            agreed_debt_floor: None,
         }),
     )
     .await;
@@ -1365,6 +1368,7 @@ async fn cession_offer_and_request_support_overseas_coastal_and_validate_on_acce
             from_faction_id: fid_b,
             mode: "all".into(),
             spans: vec![],
+            agreed_debt_floor: Some(0),
         }),
     )
     .await;

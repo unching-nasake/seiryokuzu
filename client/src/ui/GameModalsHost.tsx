@@ -996,11 +996,15 @@ export function GameModalsHost({
               cellCount={cessionConfirm.cellCount}
               coreCount={cessionConfirm.coreCount}
               annexationMembers={cessionConfirm.annexationMembers}
-              absorbedDebt={(() => {
-                if (cessionConfirm.mode !== 'all') return null;
-                const fromPts = isRequest ? targetFac?.points : myFaction.points;
-                return typeof fromPts === 'number' && fromPts < 0 ? fromPts : null;
-              })()}
+              absorbedDebt={
+                cessionConfirm.absorbedDebt !== undefined
+                  ? cessionConfirm.absorbedDebt
+                  : (() => {
+                      if (cessionConfirm.mode !== 'all') return null;
+                      const fromPts = isRequest ? targetFac?.points : myFaction.points;
+                      return typeof fromPts === 'number' && fromPts < 0 ? fromPts : null;
+                    })()
+              }
               pointUnit={season.point_unit}
               busy={cessionBusy}
               onCancel={() => setCessionConfirm(null)}

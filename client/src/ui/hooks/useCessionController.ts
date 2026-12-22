@@ -84,6 +84,7 @@ export type CessionConfirmState =
       cellCount: number;
       coreCount: number;
       annexationMembers: string | null;
+      agreedDebtFloor?: number | null;
       absorbedDebt?: number | null;
     }
   | {
@@ -1083,10 +1084,16 @@ export function useCessionController({
         const spans = mode === 'all' ? undefined : confirmTarget.spans;
         const targetName = factionMapRef.current.get(targetId)?.name ?? `勢力 #${targetId}`;
         if (confirmTarget.direction === 'request') {
+          if (mode === 'all' && typeof confirmTarget.agreedDebtFloor !== 'number') {
+            addToast('相手の勢力ポイント残高を確認できませんでした。画面を再読み込みして再試行してください', 'error');
+            setCessionConfirm(null);
+            return;
+          }
           const res = await api.requestCession({
             from_faction_id: targetId,
             mode,
             spans,
+            ...(mode === 'all' ? { agreed_debt_floor: confirmTarget.agreedDebtFloor as number } : {}),
           }, confirmTarget.owner);
           if (unmountedRef.current || !sameCessionViewer(officer, stateRef.current.user)) return;
           addToast(
