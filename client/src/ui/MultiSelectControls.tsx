@@ -276,15 +276,26 @@ export function MultiSelectBar({
       <div class="auto-paint-editor-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <span class={`debug-badge ${actionMode === 1 ? 'multi-select-badge-recolor' : ''}`}>
-            {actionMode === 2
-              ? targetLayers !== null
-                ? `複数選択: 開発度${targetLayers}まで`
-                : '複数選択: 開発 (+1)'
-              : actionMode === 0
-                ? targetLayers !== null
-                  ? `複数選択: ${targetLayers}層まで塗る`
-                  : '複数選択: 塗る (+1層)'
-                : '複数選択: マス色変更'}
+            {(() => {
+              const devMax = Math.max(1, maxDevelopment ?? 100);
+              const badgeTarget =
+                actionMode === 2
+                  ? normalizeMultiSelectTargetLayers(targetLayers, devMax)
+                  : actionMode === 0
+                    ? normalizeMultiSelectTargetLayers(targetLayers, maxLayers)
+                    : null;
+              if (actionMode === 2) {
+                return badgeTarget !== null
+                  ? `複数選択: 開発度${badgeTarget}まで`
+                  : '複数選択: 開発 (+1)';
+              }
+              if (actionMode === 0) {
+                return badgeTarget !== null
+                  ? `複数選択: ${badgeTarget}層まで塗る`
+                  : '複数選択: 塗る (+1層)';
+              }
+              return '複数選択: マス色変更';
+            })()}
           </span>
           <span style={{ fontSize: '12px', fontWeight: 700 }}>
             {running ? `残り ${selectedCount} マス` : `選択 ${selectedCount} / ${maxCells} マス`}

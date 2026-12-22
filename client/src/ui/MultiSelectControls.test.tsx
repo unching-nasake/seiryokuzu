@@ -293,6 +293,34 @@ describe('MultiSelectBar', () => {
     execBtn!.click();
     expect(props.onExecute).toHaveBeenCalledTimes(1);
   });
+
+  it('開発モードで目標値が maxDevelopment を超えても見出しとボタンは正規化した値を表示する', async () => {
+    renderBar({
+      actionMode: 2,
+      targetLayers: 100,
+      maxLayers: 100,
+      maxDevelopment: 5,
+      selectedCount: 1,
+      plan: {
+        executable: [],
+        alreadySatisfied: [],
+        skipped: [],
+        totalCostAp: 0,
+        targetLayers: 5,
+        insufficientAp: false,
+        counts: { claim: 0, reinforce: 0, capture: 0, recolor: 0 },
+        warTargets: [],
+        enclaveCount: 0,
+        coreDistancePenaltyCount: 0,
+        reorderedForAdjacency: false,
+      },
+    });
+    await flushEffects();
+    const text = container.textContent;
+    expect(text).toContain('複数選択: 開発度5まで');
+    expect(text).toContain('開発度5まで');
+    expect(text).not.toContain('開発度100まで');
+  });
 });
 
 it('一括開戦は確認を開いた時の相手集合だけを承認する', () => {
