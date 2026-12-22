@@ -452,3 +452,37 @@ it('表示中の盤面・人数・上限を送信し、IDだけが一致する�
     vi.unstubAllGlobals();
   }
 });
+
+it('手動Tickは確認メッセージなしで即時実行する', async () => {
+  const doc = new FakeDocument();
+  const root = doc.body as unknown as Element;
+  vi.stubGlobal('document', doc);
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal('window', { confirm });
+  vi.spyOn(api, 'adminDebugListAccounts').mockResolvedValue(initialList);
+  const tick = vi.spyOn(api, 'adminTriggerTick').mockResolvedValue({
+    tick_number: 1,
+    promoted_cores: 0,
+    expired_old_cores: 0,
+    changed_cell_count: 0,
+    newly_extinct_factions: [],
+  });
+  try {
+    act(() => render(
+      <DebugPanel currentUser={null} seasonId={1} currentPhase="active" devMode wsConnected={false}
+        onSwitchUser={vi.fn()} onRefresh={vi.fn().mockResolvedValue(undefined)} onOpenAdmin={vi.fn()} onToast={vi.fn()} />,
+      root
+    ));
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => {
+      doc.body.findAll(el => el.tagName === 'BUTTON' && el.textContent === 'Tick実行')[0].click();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(tick).toHaveBeenCalledOnce();
+  } finally {
+    render(null, root);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});

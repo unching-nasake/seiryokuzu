@@ -12,7 +12,6 @@ import {
 import { PHASE_LABELS } from './appHelpers';
 import { phaseConfirmation, phaseResult } from './admin/confirmations';
 import {
-  buildManualTickConfirmMessage,
   manualTickPayload,
   matchesManualTickBoardGuard,
   runManualTickOperation,
@@ -363,13 +362,6 @@ export function DebugPanel({
         'error'
       );
       void loadAccounts();
-      return;
-    }
-    if (
-      !window.confirm(
-        buildManualTickConfirmMessage(tickNumber, maxTicks, retryingTick, lookupOnly)
-      )
-    ) {
       return;
     }
     busyRef.current = true;
