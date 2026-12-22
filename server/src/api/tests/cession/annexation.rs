@@ -1216,3 +1216,59 @@ async fn annexation_offer_requires_explicit_debt_confirmation_and_keeps_request_
         .unwrap();
     assert_eq!(b_pts, -300);
 }
+
+#[tokio::test]
+async fn annex_faction_in_tx_saturates_all_i64_boundaries_and_deletes_source() {
+    let cases: &[(i64, i64, i64, &str)] = &[
+        (i64::MAX - 1, 2, i64::MAX, "i64::MAX-1 + 2"),
+        (i64::MIN + 1, -2, i64::MIN, "i64::MIN+1 + (-2)"),
+        (1, i64::MIN, i64::MIN + 1, "1 + i64::MIN"),
+        (-1, i64::MIN, i64::MIN, "-1 + i64::MIN"),
+        (0, i64::MIN, i64::MIN, "0 + i64::MIN"),
+        (i64::MIN, i64::MAX, -1, "i64::MIN + i64::MAX (符号交差)"),
+        (i64::MAX, i64::MIN, -1, "i64::MAX + i64::MIN (符号交差)"),
+        (50, -120, -70, "50 + (-120) (正→負交差)"),
+        (-50, 120, 70, "-50 + 120 (負→正交差)"),
+    ];
+    for &(to_init, from_init, expected, label) in cases {
+        let (state, _, fid_a, fid_b, _, _) = setup_annexation().await;
+        sqlx::query("UPDATE factions SET points = ? WHERE id = ?")
+            .bind(from_init)
+            .bind(fid_a)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE factions SET points = ? WHERE id = ?")
+            .bind(to_init)
+            .bind(fid_b)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        let mut tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+        let res = crate::db::annex_faction_in_tx(&mut tx, 1, fid_a, fid_b)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        assert_eq!(res.transferred_points, from_init, "case {label}");
+        let b_points: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = ?")
+            .bind(fid_b)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(b_points, expected, "case {label}");
+        assert_eq!(b_points.signum(), expected.signum(), "case {label}: sign");
+        let typeof_pts: String = sqlx::query_scalar("SELECT typeof(points) FROM factions WHERE id = ?")
+            .bind(fid_b)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(typeof_pts, "integer", "case {label}: SQLite storage class");
+        let a_exists: Option<i64> = sqlx::query_scalar("SELECT id FROM factions WHERE id = ?")
+            .bind(fid_a)
+            .fetch_optional(&state.pool)
+            .await
+            .unwrap();
+        assert!(a_exists.is_none(), "case {label}: source faction must be deleted");
+    }
+}
