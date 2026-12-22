@@ -1,10 +1,11 @@
+use super::ap_plan::{invasion_prep_deadline, ApScale, FactionApStats};
 use super::board_summary::BoardSummary;
 use super::context::{
     is_in_cooldown, mark_ceasefire_offer_read, reload_active_wars,
     war_pair, DynamicDiplomacyContext,
 };
 use super::{DiplomacyPostCommitEffects, StrategyStepReport};
-use crate::debug_bot::profile::{BotPersonality, BotRng, DebugBotConfig};
+use crate::debug_bot::profile::{BotPersonality, BotRng, DebugBotConfig, FactionApPlan};
 use crate::state::AppState;
 use sqlx::Row;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -13,9 +14,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 pub(super) async fn step_war_declarations(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
+    step: u64,
     summary: &BoardSummary,
     economy_by_fid: &HashMap<u16, crate::board::FactionEconomySnapshot>,
     faction_points: &HashMap<i64, i64>,
+    ap_scale: &ApScale,
+    faction_ap_stats: &HashMap<i64, FactionApStats>,
+    ap_plans: &mut HashMap<i64, FactionApPlan>,
     config: &DebugBotConfig,
     personalities: &HashMap<i64, BotPersonality>,
     rng: &mut BotRng,
@@ -23,7 +28,123 @@ pub(super) async fn step_war_declarations(
     ctx: &mut DynamicDiplomacyContext,
     report: &mut StrategyStepReport,
 ) -> Result<(), sqlx::Error> {
-    // 1. 途中宣戦布告（戦力比・相手の疲弊・自国の余力・性格・割譲要求却下の因縁による状況判断）
+    // 1a. 侵攻準備が完了した勢力からの計画宣戦（AP 備蓄達成後に一斉開戦する）
+    if config.war_declare_prob > 0.0 {
+        let mut planned_fids: Vec<i64> = ap_plans
+            .iter()
+            .filter_map(|(&fid, plan)| {
+                matches!(plan, FactionApPlan::PreparingInvasion { .. }).then_some(fid)
+            })
+            .collect();
+        planned_fids.sort_unstable();
+
+        let mut ready_candidates: Vec<(i64, i64, f64)> = Vec::new();
+        for att in planned_fids {
+            let Some(FactionApPlan::PreparingInvasion {
+                target_fid: def,
+                target_ap,
+                deadline_step,
+                ..
+            }) = ap_plans.get(&att).copied()
+            else {
+                continue;
+            };
+            if step > deadline_step
+                || !ctx.faction_names.contains_key(&att)
+                || !ctx.faction_names.contains_key(&def)
+                || ctx.protected_fids.contains(&att)
+                || ctx.protected_fids.contains(&def)
+                || ctx.human_fids.contains(&att)
+                || ctx.human_fids.contains(&def)
+                || !ctx.is_adjacent(summary, att, def)
+            {
+                continue;
+            }
+            if ctx.alliance_of.get(&att).is_some()
+                && ctx.alliance_of.get(&att) == ctx.alliance_of.get(&def)
+            {
+                continue;
+            }
+            if ctx.is_protectorate_blocked(att, def) {
+                continue;
+            }
+            let pair = war_pair(att, def);
+            if ctx.active_wars.contains(&pair) || ctx.active_truces.contains(&pair) {
+                continue;
+            }
+            let Some(att_u16) = u16::try_from(att).ok() else {
+                continue;
+            };
+            let att_enemies_cnt = ctx.enemies_by_fid.get(&att).map_or(0, HashSet::len);
+            let att_threatened = summary.core_threatened_by.get(&att_u16).is_some_and(|set| {
+                set.iter()
+                    .any(|&tfid| ctx.active_wars.contains(&war_pair(att, i64::from(tfid))))
+            });
+            let att_pts = faction_points.get(&att).copied().unwrap_or(0);
+            let att_net = economy_by_fid.get(&att_u16).map_or(0, |s| s.net);
+            if att_threatened || att_enemies_cnt > 0 || att_pts < 0 || att_net < 0 {
+                continue;
+            }
+            let ready = faction_ap_stats
+                .get(&att)
+                .is_some_and(|s| s.member_count > 0 && s.avg_ap >= target_ap);
+            if !ready {
+                continue;
+            }
+            let p = personalities
+                .get(&att)
+                .copied()
+                .unwrap_or(BotPersonality::Expansionist);
+            let att_bloc = ctx.bloc_territory(summary, att).max(1) as f64;
+            let def_bloc = ctx.bloc_territory(summary, def).max(1) as f64;
+            let score = p.aggression_weight() + (att_bloc / def_bloc) + rng.next_f64() * 0.25;
+            ready_candidates.push((att, def, score));
+        }
+
+        if !ready_candidates.is_empty() {
+            ready_candidates
+                .sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+            for (att, def, _) in ready_candidates {
+                let (immediate, _) =
+                    crate::db::wars::preview_declare_opponents(&mut **tx, season_id, att, def)
+                        .await?;
+                if immediate.is_empty() {
+                    continue;
+                }
+                let _war_id =
+                    crate::db::wars::declare(&mut **tx, season_id, att, def, &ctx.now).await?;
+                let att_name = ctx.faction_names.get(&att).cloned().unwrap_or_default();
+                let def_name = ctx.faction_names.get(&def).cloned().unwrap_or_default();
+                let _ = sqlx::query(
+                    "INSERT INTO player_logs(season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+                     VALUES (?, 0, 0, 'システム', ?, ?, 'war', ?, 0, ?)",
+                )
+                .bind(season_id)
+                .bind(att)
+                .bind(def)
+                .bind(format!("{} が {} に宣戦布告した", att_name, def_name))
+                .bind(&ctx.now)
+                .execute(&mut **tx)
+                .await;
+                let (refreshed_wars, refreshed_enemies) =
+                    reload_active_wars(&mut **tx, season_id).await?;
+                ctx.active_wars = refreshed_wars;
+                ctx.enemies_by_fid = refreshed_enemies;
+                ap_plans.insert(
+                    att,
+                    FactionApPlan::OffensiveBurst {
+                        until_step: step.saturating_add(2),
+                    },
+                );
+                ap_plans.remove(&def);
+                report.wars_declared += 1;
+                report.invasion_preps_launched += 1;
+                return Ok(());
+            }
+        }
+    }
+
+    // 1b. 途中宣戦布告（戦力比・相手の疲弊・自国の余力・性格・AP 充足度・割譲要求却下の因縁による状況判断）
     let grudge_set: HashSet<(i64, i64)> = war_grudges.iter().copied().collect();
     let war_roll = config.war_declare_prob > 0.0 && rng.next_f64() < config.war_declare_prob;
     let grudge_roll = !grudge_set.is_empty() && rng.next_f64() < 0.75;
@@ -50,6 +171,8 @@ pub(super) async fn step_war_declarations(
             });
             let att_bloc = ctx.bloc_territory(summary, att).max(1) as f64;
             let att_terr = ctx.territory_of(summary, att) as f64;
+            let att_ap_stats = faction_ap_stats.get(&att).copied();
+            let att_plan = ap_plans.get(&att).copied();
 
             for &def_u16 in adjs {
                 let def = i64::from(def_u16);
@@ -74,6 +197,19 @@ pub(super) async fn step_war_declarations(
                 let is_grudge = grudge_set.contains(&(att, def));
                 if !war_roll && !is_grudge {
                     continue;
+                }
+
+                // 侵攻準備（期限内）で AP 備蓄中なら、因縁でない限り目標 AP 到達まで早期開戦を控える
+                if let Some(FactionApPlan::PreparingInvasion {
+                    target_ap,
+                    deadline_step,
+                    ..
+                }) = att_plan
+                {
+                    let avg_ap = att_ap_stats.map_or(0, |s| s.avg_ap);
+                    if !is_grudge && step <= deadline_step && avg_ap < target_ap {
+                        continue;
+                    }
                 }
 
                 let mut score = p.aggression_weight();
@@ -137,6 +273,15 @@ pub(super) async fn step_war_declarations(
                     };
                 }
 
+                // AP 充足度: 備蓄十分なら積極化、枯渇中なら通常開戦を控えさせる
+                if let Some(stats) = att_ap_stats.filter(|s| s.member_count > 0) {
+                    if stats.avg_ap >= ap_scale.invasion_target_ap(p) {
+                        score += 1.2;
+                    } else if !is_grudge && stats.avg_ap < ap_scale.min_immediate_war_ap() {
+                        score -= 1.5;
+                    }
+                }
+
                 if score > 0.0 {
                     let jitter = rng.next_f64() * 0.6;
                     candidates.push((att, def, score + jitter));
@@ -147,6 +292,36 @@ pub(super) async fn step_war_declarations(
             candidates.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
             let pick_pool = candidates.len().min(4);
             let (att, def, _) = candidates[rng.gen_range(pick_pool)];
+            let is_grudge = grudge_set.contains(&(att, def));
+            let att_stats = faction_ap_stats.get(&att).copied();
+            if !is_grudge
+                && att_stats.is_some_and(|s| {
+                    s.member_count > 0 && s.avg_ap < ap_scale.min_immediate_war_ap()
+                })
+            {
+                let p = personalities
+                    .get(&att)
+                    .copied()
+                    .unwrap_or(BotPersonality::Expansionist);
+                let target_ap = ap_scale.invasion_target_ap(p);
+                if target_ap > 0 {
+                    ap_plans.insert(
+                        att,
+                        FactionApPlan::PreparingInvasion {
+                            target_fid: def,
+                            target_ap,
+                            started_step: step,
+                            deadline_step: invasion_prep_deadline(
+                                step,
+                                config.diplomacy_interval_steps,
+                            ),
+                        },
+                    );
+                    report.invasion_preps_started += 1;
+                }
+                return Ok(());
+            }
+
             let (immediate, _) =
                 crate::db::wars::preview_declare_opponents(&mut **tx, season_id, att, def).await?;
             if !immediate.is_empty() {
@@ -167,6 +342,27 @@ pub(super) async fn step_war_declarations(
                 let (refreshed_wars, refreshed_enemies) = reload_active_wars(&mut **tx, season_id).await?;
                 ctx.active_wars = refreshed_wars;
                 ctx.enemies_by_fid = refreshed_enemies;
+                let prev_plan = ap_plans.get(&att).copied();
+                if matches!(prev_plan, Some(FactionApPlan::PreparingInvasion { .. })) {
+                    report.invasion_preps_launched += 1;
+                }
+                if matches!(
+                    prev_plan,
+                    Some(
+                        FactionApPlan::PreparingInvasion { .. }
+                            | FactionApPlan::TrucePrep { .. }
+                    )
+                ) {
+                    ap_plans.insert(
+                        att,
+                        FactionApPlan::OffensiveBurst {
+                            until_step: step.saturating_add(2),
+                        },
+                    );
+                } else {
+                    ap_plans.remove(&att);
+                }
+                ap_plans.remove(&def);
                 report.wars_declared += 1;
             }
         }
@@ -180,6 +376,9 @@ pub(super) async fn step_ally_joins(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
     summary: &BoardSummary,
+    ap_scale: &ApScale,
+    faction_ap_stats: &HashMap<i64, FactionApStats>,
+    ap_plans: &mut HashMap<i64, FactionApPlan>,
     config: &DebugBotConfig,
     personalities: &HashMap<i64, BotPersonality>,
     rng: &mut BotRng,
@@ -290,6 +489,15 @@ pub(super) async fn step_ally_joins(
                     score -= 2.0;
                 }
 
+                // AP 充足度を参戦意欲へ反映する
+                if let Some(stats) = faction_ap_stats.get(&fid).filter(|s| s.member_count > 0) {
+                    if stats.avg_ap >= ap_scale.invasion_target_ap(p) {
+                        score += 0.8;
+                    } else if stats.avg_ap < ap_scale.min_immediate_war_ap() {
+                        score -= 1.5;
+                    }
+                }
+
                 if score > 0.0 {
                     let jitter = rng.next_f64() * 0.6;
                     join_candidates.push((war_id, fid, score + jitter));
@@ -316,6 +524,7 @@ pub(super) async fn step_ally_joins(
                         reload_active_wars(&mut **tx, season_id).await?;
                     ctx.active_wars = refreshed_wars;
                     ctx.enemies_by_fid = refreshed_enemies;
+                    ap_plans.remove(&fid);
                     report.ally_joins += 1;
                     break;
                 }

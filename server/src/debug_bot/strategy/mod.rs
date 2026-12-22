@@ -1,6 +1,7 @@
 //! デバッグ Bot の戦略層（盤面 1 パス要約・自動塗り方針切替・動的ランダム外交）。
 
 mod alliance;
+mod ap_plan;
 mod auto_paint;
 mod board_summary;
 mod context;
@@ -8,12 +9,16 @@ mod economy;
 mod protectorate;
 mod war_ceasefire;
 
+pub(crate) use ap_plan::{
+    load_faction_ap_stats_in_tx, load_truce_remaining_in_tx, refresh_faction_ap_plans,
+    ApPlanRefreshInput, ApScale, FactionApStats,
+};
 pub(crate) use auto_paint::apply_auto_paint_strategy_updates;
 pub use board_summary::CessionBorderHint;
 pub(crate) use board_summary::BoardSummary;
 pub(crate) use economy::run_economy_actions_step;
 
-use super::profile::{BotPersonality, BotRng, DebugBotConfig};
+use super::profile::{BotPersonality, BotRng, DebugBotConfig, FactionApPlan};
 use crate::state::AppState;
 use alliance::{
     step_alliance_formations, step_alliance_joins, step_alliance_leadership, step_alliance_leaves,
@@ -42,6 +47,10 @@ pub struct StrategyStepReport {
     pub protectorates_released: usize,
     pub protectorate_revolts: usize,
     pub ap_refills_triggered: usize,
+    pub invasion_preps_started: usize,
+    pub invasion_preps_launched: usize,
+    pub truce_preps_active: usize,
+    pub defense_reserves_active: usize,
 }
 
 pub(super) const BOT_ALLIANCE_NAMES: &[&str] = &[
@@ -78,9 +87,13 @@ pub(crate) async fn run_dynamic_diplomacy_step(
     state: &AppState,
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
+    step: u64,
     summary: &BoardSummary,
     economy_by_fid: &HashMap<u16, crate::board::FactionEconomySnapshot>,
     faction_points: &HashMap<i64, i64>,
+    ap_scale: &ApScale,
+    faction_ap_stats: &HashMap<i64, FactionApStats>,
+    ap_plans: &mut HashMap<i64, FactionApPlan>,
     config: &DebugBotConfig,
     personalities: &HashMap<i64, BotPersonality>,
     rng: &mut BotRng,
@@ -92,9 +105,13 @@ pub(crate) async fn run_dynamic_diplomacy_step(
         state,
         tx,
         season_id,
+        step,
         summary,
         economy_by_fid,
         faction_points,
+        ap_scale,
+        faction_ap_stats,
+        ap_plans,
         config,
         personalities,
         rng,
@@ -125,13 +142,20 @@ where
     F: FnOnce() -> u32,
 {
     let empty = std::collections::HashSet::new();
+    let ap_scale = ApScale::from_state(state);
+    let empty_ap_stats = HashMap::new();
+    let mut empty_ap_plans = HashMap::new();
     run_dynamic_diplomacy_step_inner(
         state,
         tx,
         season_id,
+        0,
         summary,
         economy_by_fid,
         faction_points,
+        &ap_scale,
+        &empty_ap_stats,
+        &mut empty_ap_plans,
         config,
         personalities,
         rng,
@@ -148,9 +172,13 @@ async fn run_dynamic_diplomacy_step_inner<F>(
     state: &AppState,
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
+    step: u64,
     summary: &BoardSummary,
     economy_by_fid: &HashMap<u16, crate::board::FactionEconomySnapshot>,
     faction_points: &HashMap<i64, i64>,
+    ap_scale: &ApScale,
+    faction_ap_stats: &HashMap<i64, FactionApStats>,
+    ap_plans: &mut HashMap<i64, FactionApPlan>,
     config: &DebugBotConfig,
     personalities: &HashMap<i64, BotPersonality>,
     rng: &mut BotRng,
@@ -167,8 +195,8 @@ where
     ctx.human_fids = human_fids.clone();
     let rules = state.current_game_rules();
 
-    step_war_declarations(tx, season_id, summary, economy_by_fid, faction_points, config, personalities, rng, war_grudges, &mut ctx, report).await?;
-    step_ally_joins(tx, season_id, summary, config, personalities, rng, &mut ctx, report).await?;
+    step_war_declarations(tx, season_id, step, summary, economy_by_fid, faction_points, ap_scale, faction_ap_stats, ap_plans, config, personalities, rng, war_grudges, &mut ctx, report).await?;
+    step_ally_joins(tx, season_id, summary, ap_scale, faction_ap_stats, ap_plans, config, personalities, rng, &mut ctx, report).await?;
     step_ceasefires(state, tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, &mut effects, report).await?;
     // 旧実装と同様、宣戦・途中参戦・停戦完了後かつ同盟脱退直前に記録用 Tick を一度だけ採番する。
     ctx.ev_tick = i64::from(read_ev_tick());

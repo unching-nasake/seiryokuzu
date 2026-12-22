@@ -331,6 +331,7 @@ fn debug_bot_deficit_faction_prioritizes_core_development() {
         economy_by_fid: &economy_by_fid,
         faction_points: &faction_points,
         max_actor_ap_by_fid: None,
+        reserve_ap_by_fid: None,
     };
     let mut rng = profile::BotRng::new(77);
     let (cands, _) = tactics::collect_tactical_candidates_with_economy(

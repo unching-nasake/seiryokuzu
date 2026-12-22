@@ -1,19 +1,22 @@
 use super::board_summary::BoardSummary;
 use super::context::war_pair;
-use crate::debug_bot::profile::{BotPersonality, BotRng};
+use crate::board::MAX_AUTO_PAINT_RESERVE_AP;
+use crate::debug_bot::profile::{BotPersonality, FactionApPlan};
 use sqlx::{Row, SqliteConnection};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// 勢力別の自動塗り設定（方針・対象勢力・範囲・AP温存）を戦況と性格に応じて更新する。
+/// 勢力別の自動塗り設定（方針・対象勢力・範囲・AP温存）を戦況・AP 計画・性格に応じて更新する。
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn apply_auto_paint_strategy_updates(
     tx: &mut SqliteConnection,
+    step: u64,
     summary: &BoardSummary,
     personalities: &HashMap<i64, BotPersonality>,
     active_wars: &HashSet<(i64, i64)>,
     subjects_of: &HashMap<i64, Vec<i64>>,
+    ap_plans: &HashMap<i64, FactionApPlan>,
     online_user_ids: &HashSet<i64>,
-    max_ap: i64,
-    rng: &mut BotRng,
+    eff_max_ap: i64,
 ) -> Result<usize, sqlx::Error> {
     // 勢力ごとの敵一覧をまとめる
     let mut enemies_by_fid: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -43,7 +46,7 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
     }
 
     let mut updated = 0usize;
-    let reserve_level = (max_ap / 3).clamp(10, 150);
+    let reserve_cap = eff_max_ap.max(0).min(MAX_AUTO_PAINT_RESERVE_AP);
 
     for (fid, members) in members_by_fid {
         let Ok(fid_u16) = u16::try_from(fid) else {
@@ -58,17 +61,17 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
         let has_war = enemies.is_some_and(|e| !e.is_empty());
 
         if !has_war {
-            // 平時: default + all に戻しつつ、好戦系は一定確率で AP を少し温存する
-            let want_reserve = matches!(
-                personality,
-                BotPersonality::Aggressive | BotPersonality::Opportunist
-            ) && rng.next_f64() < 0.35;
+            // 平時: AP 計画（侵攻準備・停戦明け備蓄・防衛備蓄）があれば reserve を一貫維持する
+            let reserve_ap = ap_plans
+                .get(&fid)
+                .map_or(0, FactionApPlan::reserve_ap)
+                .clamp(0, reserve_cap);
+            let (ap_mode, ap_pct) = if reserve_ap > 0 {
+                ("reserve", 50i64)
+            } else {
+                ("ratio", 50i64)
+            };
             for (uid, _ap) in members {
-                let (ap_mode, reserve_ap) = if want_reserve {
-                    ("reserve", reserve_level)
-                } else {
-                    ("ratio", 0)
-                };
                 let res = sqlx::query(
                     "UPDATE users
                      SET auto_paint_mode = 'all',
@@ -76,17 +79,23 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
                          auto_paint_strategy = 'default',
                          auto_paint_strategy_faction_id = 0,
                          auto_paint_ap_mode = ?,
-                         auto_paint_reserve_ap = ?
+                         auto_paint_reserve_ap = ?,
+                         auto_paint_pct = ?
                      WHERE id = ?
                        AND (auto_paint_mode != 'all'
                             OR auto_paint_strategy != 'default'
                             OR auto_paint_strategy_faction_id != 0
-                            OR auto_paint_ap_mode != ?)",
+                            OR auto_paint_ap_mode != ?
+                            OR auto_paint_reserve_ap != ?
+                            OR auto_paint_pct != ?)",
                 )
                 .bind(ap_mode)
                 .bind(reserve_ap)
+                .bind(ap_pct)
                 .bind(uid)
                 .bind(ap_mode)
+                .bind(reserve_ap)
+                .bind(ap_pct)
                 .execute(&mut *tx)
                 .await?;
                 if res.rows_affected() > 0 {
@@ -156,6 +165,15 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
                 )
             });
 
+        let is_burst = ap_plans
+            .get(&fid)
+            .is_some_and(|plan| plan.is_offensive_burst(step));
+        let ap_pct = if is_burst || under_core_threat {
+            100i64
+        } else {
+            75i64
+        };
+
         let mut assigned_targeted = false;
         for (idx, (uid, _ap)) in members.into_iter().enumerate() {
             let (mode, targets, strategy, strategy_fid) = if idx < defend_count {
@@ -182,23 +200,28 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
                      auto_paint_strategy = ?,
                      auto_paint_strategy_faction_id = ?,
                      auto_paint_ap_mode = 'ratio',
-                     auto_paint_reserve_ap = 0
+                     auto_paint_reserve_ap = 0,
+                     auto_paint_pct = ?
                  WHERE id = ?
                    AND (auto_paint_mode != ?
                         OR auto_paint_targets != ?
                         OR auto_paint_strategy != ?
                         OR auto_paint_strategy_faction_id != ?
-                        OR auto_paint_ap_mode != 'ratio')",
+                        OR auto_paint_ap_mode != 'ratio'
+                        OR auto_paint_reserve_ap != 0
+                        OR auto_paint_pct != ?)",
             )
             .bind(mode)
             .bind(&targets)
             .bind(strategy)
             .bind(strategy_fid)
+            .bind(ap_pct)
             .bind(uid)
             .bind(mode)
             .bind(&targets)
             .bind(strategy)
             .bind(strategy_fid)
+            .bind(ap_pct)
             .execute(&mut *tx)
             .await?;
             if res.rows_affected() > 0 {

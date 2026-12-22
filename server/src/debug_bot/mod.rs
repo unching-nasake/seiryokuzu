@@ -10,11 +10,12 @@ pub mod tactics;
 use profile::{DebugBotConfig, DebugBotMode};
 use serde::Serialize;
 use sqlx::Row;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 use strategy::{
-    apply_auto_paint_strategy_updates, run_dynamic_diplomacy_step, run_economy_actions_step,
-    BoardSummary, CessionBorderHint, StrategyStepReport,
+    apply_auto_paint_strategy_updates, load_faction_ap_stats_in_tx, load_truce_remaining_in_tx,
+    refresh_faction_ap_plans, run_dynamic_diplomacy_step, run_economy_actions_step,
+    ApPlanRefreshInput, ApScale, BoardSummary, CessionBorderHint, StrategyStepReport,
 };
 use tactics::{run_tactical_step, TacticalPlan, TacticalStepReport};
 
@@ -118,7 +119,7 @@ pub async fn run_step_checked(
         }
     }
 
-    let (config, mut rng, mut personalities, next_step) = {
+    let (config, mut rng, mut personalities, mut ap_plans, next_step) = {
         let rt = state.debug_bot.lock();
         if !rt.config.mode.strategy_enabled() {
             return Ok(DebugBotStepReport {
@@ -132,11 +133,12 @@ pub async fn run_step_checked(
             rt.config.clone(),
             rt.rng.clone(),
             rt.personalities.clone(),
+            rt.ap_plans.clone(),
             rt.step_count.saturating_add(1),
         )
     };
     let step = next_step;
-    let max_ap = state.current_ap_config().max_ap as i64;
+    let ap_scale = ApScale::from_state(state);
 
     // 盤面の 1 パス軽量要約（read ロックは即解放する）
     let summary = {
@@ -175,22 +177,28 @@ pub async fn run_step_checked(
     let mut strategy_report = StrategyStepReport::default();
     let diplomacy_ran = config.mode.diplomacy_enabled() && step % config.diplomacy_interval_steps == 0;
 
-    // 経済計算キャッシュ（入力不変なら再利用し、外交・戦術・AP均等配布判定のいずれにも不要なら計算しない）
-    let (mut active_wars, mut subjects_of_i64, mut subjects_of_u16, mut wars_u16, mut prot_u16, faction_points_i64, mut faction_points_u16) =
-        load_diplomacy_and_points_in_tx(&mut tx, season_id)
-            .await
-            .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 経済入力取得失敗: {e}")))?;
+    // 経済計算キャッシュ（入力不変なら再利用し、不要な再計算を避ける）
+    let mut dip = load_step_diplomacy_snapshot_in_tx(&mut tx, season_id)
+        .await
+        .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 経済入力取得失敗: {e}")))?;
+    let mut faction_ap_stats = load_faction_ap_stats_in_tx(&mut tx, &online_user_ids)
+        .await
+        .map_err(|e| DebugBotStepError::Internal(format!("debug_bot AP集計取得失敗: {e}")))?;
     let mut econ_cache = StepEconomyCache::new();
 
     let diplomacy_effects = if diplomacy_ran {
-        let econ_for_diplomacy = econ_cache.get_or_compute(state, &wars_u16, &prot_u16);
+        let econ_for_diplomacy = econ_cache.get_or_compute(state, &dip.wars_u16, &dip.prot_u16);
         run_dynamic_diplomacy_step(
             state,
             &mut tx,
             season_id,
+            step,
             &summary,
             econ_for_diplomacy,
-            &faction_points_i64,
+            &dip.faction_points_i64,
+            &ap_scale,
+            &faction_ap_stats,
+            &mut ap_plans,
             &config,
             &personalities,
             &mut rng,
@@ -204,31 +212,25 @@ pub async fn run_step_checked(
         strategy::DiplomacyPostCommitEffects::default()
     };
 
-    // 外交が実行された場合は最新の戦争・保護国・ポイント状態を再取得する
+    // 外交が実行された場合は最新の戦争・保護国・同盟・不可侵・ポイント状態を再取得する
     if diplomacy_ran {
-        let reloaded = load_diplomacy_and_points_in_tx(&mut tx, season_id)
+        dip = load_step_diplomacy_snapshot_in_tx(&mut tx, season_id)
             .await
             .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 戦争/保護国再取得失敗: {e}")))?;
-        active_wars = reloaded.0;
-        subjects_of_i64 = reloaded.1;
-        subjects_of_u16 = reloaded.2;
-        wars_u16 = reloaded.3;
-        prot_u16 = reloaded.4;
-        faction_points_u16 = reloaded.6;
     }
 
     let need_refill_economy =
-        !active_wars.is_empty() && state.current_game_rules().point_ap_distribution_cost > 0;
+        !dip.active_wars.is_empty() && state.current_game_rules().point_ap_distribution_cost > 0;
     let need_tactics_economy =
         config.mode.tactics_enabled() && config.max_tactical_actions_per_step > 0;
     let economy_effects = if need_refill_economy {
-        let econ_for_refill = econ_cache.get_or_compute(state, &wars_u16, &prot_u16);
+        let econ_for_refill = econ_cache.get_or_compute(state, &dip.wars_u16, &dip.prot_u16);
         run_economy_actions_step(
             state,
             &mut tx,
             season_id,
             &summary,
-            &active_wars,
+            &dip.active_wars,
             econ_for_refill,
             &human_fids,
             &mut rng,
@@ -240,30 +242,63 @@ pub async fn run_step_checked(
         strategy::DiplomacyPostCommitEffects::default()
     };
 
+    if !economy_effects.ap_synced_users.is_empty() {
+        faction_ap_stats = load_faction_ap_stats_in_tx(&mut tx, &online_user_ids)
+            .await
+            .map_err(|e| DebugBotStepError::Internal(format!("debug_bot AP再集計取得失敗: {e}")))?;
+    }
+
+    let rules_cfg = state.current_game_rules();
+    let econ_for_plan = econ_cache.get_or_compute(state, &dip.wars_u16, &dip.prot_u16);
+    refresh_faction_ap_plans(
+        &ApPlanRefreshInput {
+            step,
+            summary: &summary,
+            active_wars: &dip.active_wars,
+            truce_remaining: &dip.truce_remaining,
+            alliance_of: &dip.alliance_of,
+            alliance_members: &dip.alliance_members,
+            suzerain_of: &dip.suzerain_of,
+            protected_fids: &dip.protected_fids,
+            human_fids: &human_fids,
+            economy_by_fid: econ_for_plan,
+            faction_points: &dip.faction_points_i64,
+            faction_ap_stats: &faction_ap_stats,
+            ap_scale: &ap_scale,
+            rules: &rules_cfg,
+            config: &config,
+            personalities: &personalities,
+        },
+        &mut ap_plans,
+        &mut rng,
+        &mut strategy_report,
+    );
+
     strategy_report.strategy_updates = apply_auto_paint_strategy_updates(
         &mut tx,
+        step,
         &summary,
         &personalities,
-        &active_wars,
-        &subjects_of_i64,
+        &dip.active_wars,
+        &dip.subjects_of_i64,
+        &ap_plans,
         &online_user_ids,
-        max_ap,
-        &mut rng,
+        ap_scale.eff_max_ap,
     )
     .await
     .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 自動塗り方針更新失敗: {e}")))?;
 
     let tactical_plan = if need_tactics_economy {
-        let econ_for_tactics = econ_cache.get_or_compute(state, &wars_u16, &prot_u16);
         run_tactical_step(
             state,
             &mut tx,
             season_id,
             &summary,
-            &active_wars,
-            &subjects_of_u16,
-            econ_for_tactics,
-            &faction_points_u16,
+            &dip.active_wars,
+            &dip.subjects_of_u16,
+            econ_for_plan,
+            &dip.faction_points_u16,
+            &ap_plans,
             &online_user_ids,
             &config,
             &personalities,
@@ -436,12 +471,13 @@ pub async fn run_step_checked(
         state.send_event_to_users(&uids, crate::protocol::encode_event_json(&ev.to_string()));
     }
 
-    // 乱数・性格マップ・ステップ番号は TX コミット成功後にだけ進める
+    // 乱数・性格マップ・AP 計画・ステップ番号は TX コミット成功後にだけ進める
     {
         let mut rt = state.debug_bot.lock();
         rt.step_count = step;
         rt.rng = rng;
         rt.personalities = personalities;
+        rt.ap_plans = ap_plans;
     }
 
     let tactical_actions = tactical_plan.report.actions_applied;
@@ -533,20 +569,25 @@ impl StepEconomyCache {
     }
 }
 
-type BotDiplomacyPointsSnapshot = (
-    HashSet<(i64, i64)>,
-    HashMap<i64, Vec<i64>>,
-    HashMap<u16, Vec<u16>>,
-    HashSet<(u16, u16)>,
-    Vec<(u16, u16)>,
-    HashMap<i64, i64>,
-    HashMap<u16, i64>,
-);
+struct BotStepDiplomacySnapshot {
+    active_wars: HashSet<(i64, i64)>,
+    subjects_of_i64: HashMap<i64, Vec<i64>>,
+    subjects_of_u16: HashMap<u16, Vec<u16>>,
+    wars_u16: HashSet<(u16, u16)>,
+    prot_u16: Vec<(u16, u16)>,
+    faction_points_i64: HashMap<i64, i64>,
+    faction_points_u16: HashMap<u16, i64>,
+    alliance_of: HashMap<i64, i64>,
+    alliance_members: BTreeMap<i64, Vec<i64>>,
+    suzerain_of: HashMap<i64, i64>,
+    protected_fids: HashSet<i64>,
+    truce_remaining: HashMap<(i64, i64), i64>,
+}
 
-async fn load_diplomacy_and_points_in_tx(
+async fn load_step_diplomacy_snapshot_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
-) -> Result<BotDiplomacyPointsSnapshot, sqlx::Error> {
+) -> Result<BotStepDiplomacySnapshot, sqlx::Error> {
     let war_rows = sqlx::query(
         "SELECT faction_a, faction_b FROM diplomacy_wars WHERE season_id = ?",
     )
@@ -572,33 +613,58 @@ async fn load_diplomacy_and_points_in_tx(
     .await?;
     let mut subjects_of_i64: HashMap<i64, Vec<i64>> = HashMap::new();
     let mut subjects_of_u16: HashMap<u16, Vec<u16>> = HashMap::new();
+    let mut suzerain_of: HashMap<i64, i64> = HashMap::new();
     let mut prot_u16: Vec<(u16, u16)> = Vec::with_capacity(prot_rows.len());
     for (suz, sub) in prot_rows {
+        suzerain_of.insert(sub, suz);
         subjects_of_i64.entry(suz).or_default().push(sub);
         if let (Ok(suz_u16), Ok(sub_u16)) = (u16::try_from(suz), u16::try_from(sub)) {
             subjects_of_u16.entry(suz_u16).or_default().push(sub_u16);
             prot_u16.push((suz_u16, sub_u16));
         }
     }
-
     prot_u16.sort_unstable();
 
-    let point_rows: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT id, points FROM factions WHERE season_id = ? AND is_extinct = 0",
+    let faction_rows: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT id, points, protection_remaining_ticks
+         FROM factions WHERE season_id = ? AND is_extinct = 0",
     )
     .bind(season_id)
     .fetch_all(&mut **tx)
     .await?;
-    let mut faction_points_i64: HashMap<i64, i64> = HashMap::with_capacity(point_rows.len());
-    let mut faction_points_u16: HashMap<u16, i64> = HashMap::with_capacity(point_rows.len());
-    for (fid, pts) in point_rows {
+    let mut faction_points_i64: HashMap<i64, i64> = HashMap::with_capacity(faction_rows.len());
+    let mut faction_points_u16: HashMap<u16, i64> = HashMap::with_capacity(faction_rows.len());
+    let mut protected_fids: HashSet<i64> = HashSet::new();
+    for (fid, pts, prot) in faction_rows {
         faction_points_i64.insert(fid, pts);
         if let Ok(fu) = u16::try_from(fid) {
             faction_points_u16.insert(fu, pts);
         }
+        if prot > 0 {
+            protected_fids.insert(fid);
+        }
     }
 
-    Ok((
+    let ally_rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT a.id, m.faction_id
+         FROM alliances a
+         JOIN alliance_members m ON m.alliance_id = a.id
+         WHERE a.season_id = ?
+         ORDER BY a.id ASC, m.designated DESC, m.id ASC",
+    )
+    .bind(season_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut alliance_of: HashMap<i64, i64> = HashMap::new();
+    let mut alliance_members: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+    for (aid, fid) in ally_rows {
+        alliance_of.insert(fid, aid);
+        alliance_members.entry(aid).or_default().push(fid);
+    }
+
+    let truce_remaining = load_truce_remaining_in_tx(&mut **tx, season_id).await?;
+
+    Ok(BotStepDiplomacySnapshot {
         active_wars,
         subjects_of_i64,
         subjects_of_u16,
@@ -606,7 +672,12 @@ async fn load_diplomacy_and_points_in_tx(
         prot_u16,
         faction_points_i64,
         faction_points_u16,
-    ))
+        alliance_of,
+        alliance_members,
+        suzerain_of,
+        protected_fids,
+        truce_remaining,
+    })
 }
 
 pub fn update_config(state: &AppState, config: DebugBotConfig) -> DebugBotConfig {
