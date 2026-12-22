@@ -1259,4 +1259,118 @@ describe('drawAutoPaintOverlay', () => {
     expect(stats.geometryBuilds).toBe(buildsAfterA1);
     expect(a2).toBe(a1);
   });
+
+  it('タイムラプスの保護国関係線は最新色ではなくフレーム時点の宗主国色を使う', () => {
+    const mock = createMockCtx();
+    const canvas = { width: 400, height: 300 } as HTMLCanvasElement;
+    const strokeStyles: string[] = [];
+    Object.assign(mock.ctx, {
+      canvas,
+      setTransform: vi.fn(),
+      measureText: () => ({ width: 20 }),
+      arc: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      setLineDash: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      stroke: () => {
+        strokeStyles.push(String(mock.ctx.strokeStyle));
+      },
+      fill: vi.fn(),
+    });
+    const baseParams = {
+      canvas,
+      ctx: mock.ctx,
+      dpr: 1,
+      cssW: 400,
+      cssH: 300,
+      cam: { cx: 8, cy: 8, zoom: 16 },
+      boardWidth: 16,
+      boardHeight: 16,
+      overlayMode: 6 as const,
+      timelapseMode: true,
+      showFactionNames: false,
+      factionLabels: [
+        { factionId: 1, centerX: 2, centerY: 2, spanW: 4, spanH: 4, cellCount: 10, isPrimary: true },
+        { factionId: 2, centerX: 6, centerY: 6, spanW: 4, spanH: 4, cellCount: 5, isPrimary: true },
+      ],
+      factionMap: new Map(),
+      allianceLabels: new Map(),
+      // 最新メタでは色 10、フレーム時点では色 2
+      timelapseFactionMap: new Map([
+        [1, { id: 1, name: '宗主', color_id: 10 }],
+        [2, { id: 2, name: '保護国', color_id: 3 }],
+      ]),
+      timelapseFrameFactions: [
+        { id: 1, color_id: 2 },
+        { id: 2, color_id: 3 },
+      ],
+      protectorates: [{ suzerain_faction_id: 1, protectorate_faction_id: 2 }],
+      user: null,
+      actionMode: 0 as const,
+      selectedColorId: 0,
+      paintColorId: null,
+      pinnedFactionId: 0,
+      showAutoPaintTargets: false,
+      autoPaintEditActive: false,
+      autoPaintEditTool: 'rect' as const,
+      autoPaintDraft: null,
+      autoPaintBrushColor: null,
+      autoPaintSelectedRectIndex: null,
+      autoPaintRectTransform: null,
+      autoPaintRectDrag: null,
+      multiSelectActive: false,
+      multiSelectCells: new Map(),
+      multiSelectPlan: null,
+      multiSelectCurrentCell: null,
+      multiSelectRectDrag: null,
+      highlightedLogCells: null,
+      reducedMotion: false,
+      buffers: null,
+      fxList: [],
+      siegeFxList: [],
+      encirclementTicksMap: null,
+      encirclementVersion: 0,
+      now: 0,
+      labelDirty: true,
+      cache: {
+        lastCx: Number.NaN,
+        lastCy: Number.NaN,
+        lastZoom: Number.NaN,
+        lastW: 0,
+        lastH: 0,
+        hadActiveFx: false,
+        hadLogHighlight: false,
+        hadCessionOverlay: false,
+        siegeVisibilityCache: {
+          camCx: Number.NaN,
+          camCy: Number.NaN,
+          camZoom: Number.NaN,
+          cssW: 0,
+          cssH: 0,
+          encVersion: -1,
+          boardWidth: 0,
+          boardHeight: 0,
+          captureTicks: -1,
+          hasTickSiege: false,
+          mapRef: null,
+          visible: false,
+        },
+        labelWidthCache: new Map<string, number>(),
+      },
+    };
+
+    renderOverlayFrame(baseParams);
+    expect(strokeStyles.length).toBeGreaterThan(0);
+    const frameColorStyles = [...strokeStyles];
+
+    // 履歴色なし（旧録画フォールバック）の場合は最新 timelapseFactionMap を使う
+    strokeStyles.length = 0;
+    renderOverlayFrame({ ...baseParams, timelapseFrameFactions: undefined });
+    expect(strokeStyles.length).toBeGreaterThan(0);
+    expect(strokeStyles).not.toEqual(frameColorStyles);
+  });
 });

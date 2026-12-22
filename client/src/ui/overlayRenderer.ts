@@ -307,6 +307,7 @@ export interface OverlayRenderParams {
   factionMap: ReadonlyMap<number, FactionSummary>;
   allianceLabels: ReadonlyMap<number, string> | undefined;
   timelapseFactionMap: ReadonlyMap<number, TimelapseFactionMeta>;
+  timelapseFrameFactions?: ReadonlyArray<{ id: number; color_id: number }>;
   timelapseFrameId?: number | null;
   timelapseRawCells?: {
     raw: Uint8Array;
@@ -1762,8 +1763,14 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
   ) {
     const factionColorById = new Map<number, number>();
     if (params.timelapseMode) {
-      for (const [id, meta] of params.timelapseFactionMap) {
-        factionColorById.set(id, meta.color_id);
+      if (params.timelapseFrameFactions && params.timelapseFrameFactions.length > 0) {
+        for (const f of params.timelapseFrameFactions) {
+          factionColorById.set(f.id, f.color_id);
+        }
+      } else {
+        for (const [id, meta] of params.timelapseFactionMap) {
+          factionColorById.set(id, meta.color_id);
+        }
       }
     } else {
       for (const [id, f] of params.factionMap) {

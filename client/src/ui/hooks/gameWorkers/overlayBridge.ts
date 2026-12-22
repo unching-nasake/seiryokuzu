@@ -90,6 +90,7 @@ export interface OverlayBridgeDeps {
   factionLabelsRef: RefBox<FactionClusterAnchor[]>;
   factionMapRef: RefBox<Map<number, FactionSummary>>;
   timelapseFactionMapRef: RefBox<Map<number, TimelapseFactionMeta>>;
+  timelapseFrameFactionsRef?: RefBox<ReadonlyArray<{ id: number; color_id: number }>>;
   lastTimelapseFrameIdRef: RefBox<number | null>;
   lastTimelapseGpuRef: RefBox<{
     gpu: Uint8Array;
@@ -302,6 +303,7 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
       factionMap: deps.factionMapRef.current,
       allianceLabels: renderer.activeAllianceLabels,
       timelapseFactionMap: deps.timelapseFactionMapRef.current,
+      timelapseFrameFactions: deps.timelapseFrameFactionsRef?.current,
       timelapseFrameId: deps.lastTimelapseFrameIdRef.current,
       timelapseRawCells:
         deps.timelapseModeRef.current && deps.lastTimelapseGpuRef.current?.raw

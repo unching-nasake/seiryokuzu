@@ -37,7 +37,11 @@ import {
 import { attachOverlayBridge } from './gameWorkers/overlayBridge';
 import { GlContextStatus } from './glContextGuard';
 import { UseGameWorkersParams } from './gameWorkers/types';
-import { useRendererDisplaySync } from './gameWorkers/useRendererDisplaySync';
+import {
+  buildFactionNamesMap,
+  syncRendererFactionMetadata,
+  useRendererDisplaySync,
+} from './gameWorkers/useRendererDisplaySync';
 
 export { reconcileSabDirtyRectEncirclement } from './gameWorkers/encirclementSync';
 export type { UseGameWorkersParams } from './gameWorkers/types';
@@ -619,14 +623,16 @@ export function useGameWorkers(params: UseGameWorkersParams) {
   const protectoratesRef = useRef(effectiveProtectoratesForRender);
   protectoratesRef.current = effectiveProtectoratesForRender;
   const effectiveFactionNamesForRender = useMemo(() => {
-    const map = new Map<number, string>();
     if (timelapseMode) {
-      for (const f of timelapseFactions) map.set(f.id, f.name);
-    } else {
-      for (const f of factions) map.set(f.id, f.name);
+      return buildFactionNamesMap(
+        timelapseFactions,
+        timelapseDisplayedFrameId ?? lastTimelapseFrameIdRef.current
+      );
     }
-    return map;
-  }, [timelapseMode, timelapseFactions, factions]);
+    return buildFactionNamesMap(factions);
+  }, [timelapseMode, timelapseFactions, timelapseDisplayedFrameId, lastTimelapseFrameIdRef, factions]);
+  const timelapseFrameFactionsRef = useRef<ReadonlyArray<{ id: number; color_id: number }>>([]);
+  timelapseFrameFactionsRef.current = timelapseMode ? effectiveFactionsForRender : [];
 
   useEffect(() => {
     if (!timelapseMode) return;
@@ -744,24 +750,23 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       }
       const cur = stateRef.current;
       const isTimelapse = timelapseModeRef.current;
+      const tlFrameId = lastTimelapseFrameIdRef.current;
       const restoredFactions = isTimelapse
-        ? resolveTimelapseFactionsForFrame(
-            timelapseFactionsRef.current,
-            lastTimelapseFrameIdRef.current
-          )
+        ? resolveTimelapseFactionsForFrame(timelapseFactionsRef.current, tlFrameId)
         : liveFactionsRef.current;
-      renderer.updateFactionMetadata(
-        restoredFactions,
-        isTimelapse ? 0 : (cur.user?.faction_id ?? 0),
-        isTimelapse ? EMPTY_WAR_SET : cur.myWarSet,
-        isTimelapse
-          ? resolveTimelapseAlliancesForFrame(
-              timelapseAllianceHistoryRef.current,
-              lastTimelapseFrameIdRef.current
-            )
+      syncRendererFactionMetadata(renderer, {
+        factions: restoredFactions,
+        myFactionId: isTimelapse ? 0 : (cur.user?.faction_id ?? 0),
+        myWarSet: isTimelapse ? EMPTY_WAR_SET : cur.myWarSet,
+        alliances: isTimelapse
+          ? resolveTimelapseAlliancesForFrame(timelapseAllianceHistoryRef.current, tlFrameId)
           : cur.diplomacy.alliances,
-        isTimelapse ? undefined : cur.myTruceSet
-      );
+        myTruceSet: isTimelapse ? undefined : cur.myTruceSet,
+        protectorates: protectoratesRef.current,
+        factionNames: isTimelapse
+          ? buildFactionNamesMap(timelapseFactionsRef.current, tlFrameId)
+          : buildFactionNamesMap(liveFactionsRef.current),
+      });
       pendingRestoreRender = true;
       renderer.requestRender();
       labelDirtyRef.current = true;
@@ -810,6 +815,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       factionLabelsRef,
       factionMapRef,
       timelapseFactionMapRef,
+      timelapseFrameFactionsRef,
       showTimelapseWarLinesRef,
       timelapseWarsRef,
       protectoratesRef,

@@ -30,6 +30,7 @@ import {
   putTimelapseCacheEntry,
   touchTimelapseCacheEntry,
   resolveTimelapseAlliancesForFrame,
+  resolveTimelapseDiplomacyState,
   resolveTimelapseFactionsForFrame,
   resolveTimelapseFrameRenderRules,
   resolveTimelapseLeaderboardState,
@@ -40,6 +41,10 @@ import {
   TimelapseLeaderboardState,
   viewerSupportsSplitTimelapseFormat,
 } from '../../shared/timelapse';
+import {
+  buildFactionNamesMap,
+  syncRendererFactionMetadata,
+} from './gameWorkers/useRendererDisplaySync';
 
 const FRAME_TIMEOUT_MS = 15_000;
 
@@ -302,6 +307,8 @@ export function useTimelapseController({
   const [timelapseDiplomacySnapshots, setTimelapseDiplomacySnapshots] = useState<
     TimelapseDiplomacySnapshotEntry[]
   >([]);
+  const timelapseDiplomacySnapshotsRef = useRef<TimelapseDiplomacySnapshotEntry[]>([]);
+  timelapseDiplomacySnapshotsRef.current = timelapseDiplomacySnapshots;
   const [timelapseEvents, setTimelapseEvents] = useState<TimelapseEvent[]>([]);
   const hasTimelapseDiplomacyRef = useRef(false);
   const timelapseFactionsRef = useRef<TimelapseFactionMeta[]>([]);
@@ -538,12 +545,23 @@ export function useTimelapseController({
       const rules = resolveTimelapseFrameRenderRules(meta, selected);
       renderer.maxLayers = rules.maxLayers;
       renderer.assimilationRequiredTicks = rules.assimilationRequiredTicks;
-      renderer.updateFactionMetadata(
-        resolveTimelapseFactionsForFrame(timelapseFactionsRef.current, meta.id),
-        0,
-        new Set(),
-        resolveTimelapseAlliancesForFrame(timelapseAllianceHistoryRef.current, meta.id)
+      const frameDiplomacy = resolveTimelapseDiplomacyState(
+        timelapseDiplomacySnapshotsRef.current,
+        meta.id
       );
+      const frameProtectorates = (frameDiplomacy?.protectorates ?? []).map((p) => ({
+        suzerain_faction_id: p.suzerain,
+        protectorate_faction_id: p.protectorate,
+      }));
+      syncRendererFactionMetadata(renderer, {
+        factions: resolveTimelapseFactionsForFrame(timelapseFactionsRef.current, meta.id),
+        myFactionId: 0,
+        myWarSet: new Set(),
+        alliances: resolveTimelapseAlliancesForFrame(timelapseAllianceHistoryRef.current, meta.id),
+        myTruceSet: undefined,
+        protectorates: frameProtectorates,
+        factionNames: buildFactionNamesMap(timelapseFactionsRef.current, meta.id),
+      });
       renderer.uploadFullBoard(
         cached.gpu,
         cachedW,
@@ -653,6 +671,7 @@ export function useTimelapseController({
       const nextSnaps = res.diplomacy_snapshots ?? [];
       const nextEvents = res.events ?? [];
       hasTimelapseDiplomacyRef.current = nextSnaps.length > 0 || nextEvents.length > 0;
+      timelapseDiplomacySnapshotsRef.current = nextSnaps;
       setTimelapseDiplomacySnapshots(nextSnaps);
       setTimelapseEvents(nextEvents);
       timelapseFactionsRef.current = res.factions ?? [];
@@ -725,6 +744,7 @@ export function useTimelapseController({
     setTimelapseAllianceHistory([]);
     timelapseAllianceHistoryRef.current = [];
     hasTimelapseDiplomacyRef.current = false;
+    timelapseDiplomacySnapshotsRef.current = [];
     setTimelapseDiplomacySnapshots([]);
     setTimelapseEvents([]);
     setTimelapseLeaderboard(null);
@@ -774,6 +794,7 @@ export function useTimelapseController({
     setTimelapseAllianceHistory([]);
     timelapseAllianceHistoryRef.current = [];
     hasTimelapseDiplomacyRef.current = false;
+    timelapseDiplomacySnapshotsRef.current = [];
     setTimelapseDiplomacySnapshots([]);
     setTimelapseEvents([]);
     setTimelapseLeaderboard(null);

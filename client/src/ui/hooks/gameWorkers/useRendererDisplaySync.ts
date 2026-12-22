@@ -10,14 +10,57 @@ import {
   DEFAULT_MAX_DEVELOPMENT,
   OverlayMode,
   packAllCellsToRgba8ui,
+  TimelapseFactionMeta,
   UserProfile,
 } from '../../../shared/protocol';
 import { isLiveBoardBufferReady, SharedBoardBuffers } from '../../../shared/sab';
+import { resolveTimelapseFactionName } from '../../../shared/timelapse';
 import { saveBoolPref } from '../../appHelpers';
 import { RefBox } from '../useNotificationController';
 import { TimelapseCacheEntry } from '../useTimelapseController';
 
 const EMPTY_WAR_SET = new Set<number>();
+
+/** ライブ/タイムラプス共通の勢力名マップ構築（録画ではフレーム時点の名前を優先する） */
+export function buildFactionNamesMap(
+  factions: ReadonlyArray<{ id: number; name: string }>,
+  frameId?: number | null
+): Map<number, string> {
+  const namesMap = new Map<number, string>();
+  for (const f of factions) {
+    namesMap.set(
+      f.id,
+      frameId !== undefined
+        ? (resolveTimelapseFactionName(f as TimelapseFactionMeta, frameId) ?? f.name)
+        : f.name
+    );
+  }
+  return namesMap;
+}
+
+/** 通常描画・フレーム適用・GL復旧で共通の勢力メタデータ更新経路 */
+export function syncRendererFactionMetadata(
+  renderer: Pick<BoardGLRenderer, 'updateFactionMetadata'> | null | undefined,
+  params: {
+    factions: Pick<FactionSummary, 'id' | 'color_id'>[];
+    myFactionId: number;
+    myWarSet: Set<number>;
+    alliances: Parameters<BoardGLRenderer['updateFactionMetadata']>[3];
+    myTruceSet?: ReadonlySet<number>;
+    protectorates?: Parameters<BoardGLRenderer['updateFactionMetadata']>[5];
+    factionNames?: Parameters<BoardGLRenderer['updateFactionMetadata']>[6];
+  }
+): void {
+  renderer?.updateFactionMetadata(
+    params.factions,
+    params.myFactionId,
+    params.myWarSet,
+    params.alliances,
+    params.myTruceSet,
+    params.protectorates,
+    params.factionNames
+  );
+}
 
 /** 非SABのルール変更時に現行バッファがスナップショット受理済みなら再パック＋全量転送する */
 export function syncNonSabDisplayRulesToBoard(
@@ -161,16 +204,16 @@ export function useRendererDisplaySync({
 }: UseRendererDisplaySyncParams): void {
   useEffect(() => {
     const namesMap =
-      effectiveFactionNamesForRender ?? new Map(factions.map((f) => [f.id, f.name]));
-    rendererRef.current?.updateFactionMetadata(
-      effectiveFactionsForRender,
-      timelapseMode ? 0 : (user?.faction_id ?? 0),
-      timelapseMode ? EMPTY_WAR_SET : myWarSet,
+      effectiveFactionNamesForRender ?? buildFactionNamesMap(factions);
+    syncRendererFactionMetadata(rendererRef.current, {
+      factions: effectiveFactionsForRender,
+      myFactionId: timelapseMode ? 0 : (user?.faction_id ?? 0),
+      myWarSet: timelapseMode ? EMPTY_WAR_SET : myWarSet,
       alliances,
-      timelapseMode ? undefined : myTruceSet,
+      myTruceSet: timelapseMode ? undefined : myTruceSet,
       protectorates,
-      namesMap
-    );
+      factionNames: namesMap,
+    });
     labelDirtyRef.current = true;
     rendererRef.current?.requestRender();
     // 勢力削除後などに存在しない勢力のハイライトが残らないようクリアする（タイムラプス再生中は維持）
