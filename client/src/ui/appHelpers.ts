@@ -187,12 +187,12 @@ export const OVERLAY_LABELS: Array<{ mode: OverlayMode; label: string; desc: str
   { mode: 7, label: '開発度', desc: 'マスの開発度（ポイント産出倍率）をヒートマップ表示' },
 ];
 
-/** タイムラプス再生時は外交モード(4)・開発度モード(7)を標準(0)へフォールバックした実効表示モードを返す */
+/** タイムラプス再生時は外交モード(5)・開発度モード(7)を標準(0)へフォールバックした実効表示モードを返す */
 export function resolveEffectiveOverlayMode(
   overlayMode: OverlayMode,
   timelapseMode: boolean
 ): OverlayMode {
-  return timelapseMode && (overlayMode === 4 || overlayMode === 7) ? 0 : overlayMode;
+  return timelapseMode && (overlayMode === 5 || overlayMode === 7) ? 0 : overlayMode;
 }
 
 /** 設定メニューやキー入力による表示モード切替の遷移先を返す */
@@ -202,9 +202,9 @@ export function resolveNextOverlayMode(
   timelapseMode: boolean
 ): OverlayMode {
   if (!timelapseMode) return next;
-  if (next === 4 || next === 7) return prev;
+  if (next === 5 || next === 7) return prev;
   // ライブ外交表示がタイムラプス中だけ標準に見えている場合、再生終了時に外交へ戻せるよう維持する
-  if (prev === 4 && next === 0) return prev;
+  if (prev === 5 && next === 0) return prev;
   return next;
 }
 

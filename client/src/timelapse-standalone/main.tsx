@@ -805,7 +805,7 @@ function StandaloneTimelapseApp({
           rendererRef.current?.zoomAt(window.innerWidth / 2, window.innerHeight / 2, action.factor);
           break;
         case 'selectOverlayMode':
-          if (action.mode === 0 || action.mode === 1 || action.mode === 2 || action.mode === 5) {
+          if (action.mode === 0 || action.mode === 1 || action.mode === 2 || action.mode === 4) {
             setOverlayMode(action.mode);
           }
           break;
@@ -937,7 +937,7 @@ function StandaloneTimelapseApp({
         </div>
       )}
 
-      {overlayMode === 5 && (
+      {overlayMode === 4 && (
         <div class="standalone-overlay-legend alliance-legend" aria-label="同盟凡例">
           <span class="legend-title">同盟</span>
           {resolveTimelapseAlliancesForFrame(
