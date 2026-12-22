@@ -25,6 +25,7 @@ import {
 } from './multiSelectPointer';
 import {
   computeHudClearanceShift,
+  handleNormalBoardClick,
   executeSingleCellAction,
   ExecuteSingleCellActionDeps,
   resolveWireAction,
@@ -195,6 +196,131 @@ describe('computeHudClearanceShift', () => {
         topBarBottom: 50,
       })
     ).toBe(0);
+  });
+
+  it('タッチ選択の遅延HUD避けパンはミニマップ移動・選択解除・盤面再生成・タイムラプス切替後に実行せず、未変更時のみ実行する', () => {
+    const rafQueue: Array<() => void> = [];
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    vi.stubGlobal('window', {
+      requestAnimationFrame: (cb: () => void) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+    });
+    vi.stubGlobal('document', {
+      querySelector: (sel: string) => {
+        if (sel === '.bottom-hud') return { getBoundingClientRect: () => ({ top: 400 }) };
+        if (sel === '.top-bar') return { getBoundingClientRect: () => ({ bottom: 50 }) };
+        return null;
+      },
+    });
+    const flushDoubleRaf = () => {
+      const first = rafQueue.splice(0);
+      for (const cb of first) cb();
+      const second = rafQueue.splice(0);
+      for (const cb of second) cb();
+    };
+    try {
+      const makeCtx = () => {
+        const renderer = {
+          camera: { cx: 10, cy: 10, zoom: 20 },
+          cameraVersion: 1,
+          panBy: vi.fn(),
+          focusOn(cx: number, cy: number) {
+            this.camera.cx = cx;
+            this.camera.cy = cy;
+            this.cameraVersion += 1;
+          },
+        };
+        const stateRef = {
+          current: {
+            user: null,
+            factions: [],
+            season: { season_id: 1, phase: 'active' } as never,
+            actionMode: 0 as const,
+            selectedColorId: 1,
+            paintColorId: null,
+            eyedropperActive: false,
+            selectedCell: null as { x: number; y: number } | null,
+            confirmTapMode: false,
+            timelapseMode: false,
+            boardWidth: 100,
+            boardHeight: 100,
+          },
+        };
+        const liveViewGenRef = { current: 1 };
+        const deps = {
+          canvasRef: { current: { getBoundingClientRect: () => ({ top: 0, height: 600 }) } as never },
+          rendererRef: { current: renderer as never },
+          stateRef,
+          liveViewGenRef,
+          hoverInfoRef: { current: null },
+          selectedInfoRef: { current: null },
+          cessionPreviewRef: { current: null },
+          multiSelectActiveRef: { current: false },
+          multiSelectRunningRef: { current: false },
+          factionSpawnPickActiveRef: { current: false },
+          setFactionSpawnPickActive: vi.fn(),
+          setFactionSpawnCell: vi.fn(),
+          readCellOwnerAndTerrain: vi.fn(),
+          pickColorAt: vi.fn(),
+          notifyInspectListeners: vi.fn(),
+          openFactionModal: vi.fn(),
+          setSelectedCell: vi.fn(
+            (
+              next:
+                | { x: number; y: number }
+                | null
+                | ((prev: { x: number; y: number } | null) => { x: number; y: number } | null)
+            ) => {
+              stateRef.current.selectedCell =
+                typeof next === 'function' ? next(stateRef.current.selectedCell) : next;
+            }
+          ),
+          setPinnedFactionId: vi.fn(),
+          addToast: vi.fn(),
+        };
+        return { renderer, stateRef, liveViewGenRef, deps };
+      };
+
+      // 1) Aを選択 -> RAF保留 -> ミニマップでBへ移動 -> RAF解放でもBを維持し panBy しない
+      const c1 = makeCtx();
+      handleNormalBoardClick(c1.deps, { x: 10, y: 15 }, true, vi.fn());
+      c1.renderer.focusOn(80, 80);
+      flushDoubleRaf();
+      expect(c1.renderer.panBy).not.toHaveBeenCalled();
+      expect(c1.renderer.camera.cx).toBe(80);
+      expect(c1.renderer.camera.cy).toBe(80);
+
+      // 2) 選択解除後・盤面再生成(liveViewGen変化)後・タイムラプス切替後も panBy しない
+      const c2 = makeCtx();
+      handleNormalBoardClick(c2.deps, { x: 10, y: 15 }, true, vi.fn());
+      c2.stateRef.current.selectedCell = null;
+      flushDoubleRaf();
+      expect(c2.renderer.panBy).not.toHaveBeenCalled();
+
+      const c3 = makeCtx();
+      handleNormalBoardClick(c3.deps, { x: 10, y: 15 }, true, vi.fn());
+      c3.liveViewGenRef.current += 1;
+      flushDoubleRaf();
+      expect(c3.renderer.panBy).not.toHaveBeenCalled();
+
+      const c4 = makeCtx();
+      handleNormalBoardClick(c4.deps, { x: 10, y: 15 }, true, vi.fn());
+      c4.stateRef.current.timelapseMode = true;
+      flushDoubleRaf();
+      expect(c4.renderer.panBy).not.toHaveBeenCalled();
+
+      // 3) 通常のタッチ選択（操作・世代不変）では従来どおり HUD 補正パンが実行される
+      const c5 = makeCtx();
+      handleNormalBoardClick(c5.deps, { x: 10, y: 15 }, true, vi.fn());
+      flushDoubleRaf();
+      expect(c5.renderer.panBy).toHaveBeenCalledWith(0, -44);
+    } finally {
+      vi.stubGlobal('window', origWindow);
+      vi.stubGlobal('document', origDocument);
+    }
   });
 });
 

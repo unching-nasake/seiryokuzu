@@ -94,6 +94,8 @@ export class BoardGLRenderer {
   private _maxDevelopment = DEFAULT_MAX_DEVELOPMENT;
   private _assimilationRequiredTicks = 10;
   public camera: CameraState = { cx: DEFAULT_BOARD_SIZE / 2, cy: DEFAULT_BOARD_SIZE / 2, zoom: 2.0 };
+  /** カメラ操作世代（遅延RAFによる旧HUD補正が最新カメラ移動を上書きするのを防ぐ） */
+  public cameraVersion = 0;
   private _overlayMode: OverlayMode = 0;
   private _showCoreMarker = true;
   private _showGrid = true;
@@ -1495,6 +1497,7 @@ export class BoardGLRenderer {
     this.camera.zoom = nextZoom;
     this.camera.cx = beforeX - (sx - halfW) / nextZoom;
     this.camera.cy = beforeY - (sy - halfH) / nextZoom;
+    this.cameraVersion += 1;
     this.clampCamera();
     this.requestRender();
   }
@@ -1504,6 +1507,7 @@ export class BoardGLRenderer {
     this.needsInitialFit = false;
     this.camera.cx -= dxPx / this.camera.zoom;
     this.camera.cy -= dyPx / this.camera.zoom;
+    this.cameraVersion += 1;
     this.clampCamera();
     this.requestRender();
   }
@@ -1518,6 +1522,7 @@ export class BoardGLRenderer {
     }
     this.camera.cx = cx;
     this.camera.cy = cy;
+    this.cameraVersion += 1;
     this.clampCamera();
     this.requestRender();
   }
