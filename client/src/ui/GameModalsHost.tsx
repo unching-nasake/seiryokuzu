@@ -74,6 +74,7 @@ export interface GameModalsHostProps {
   diplomacy: DiplomacyState;
   diplomacyLoaded?: boolean;
   onOpenAlliance: () => void;
+  onOpenPoints?: () => void;
   factionInitialTab: FactionModalTab | undefined;
   protectorateTabOpenRef?: RefBox<boolean>;
   onProtectorateTabOpen?: () => void;
@@ -86,6 +87,7 @@ export interface GameModalsHostProps {
   onlineCountWsGenRef?: RefBox<number>;
   setOnlineUserCount: Dispatch<StateUpdater<number | null>>;
   factionRefreshSeq: number;
+  boardSyncSeq?: number;
   subscribeLogsLive: (listener: () => void) => () => void;
   logsResetSignal: number;
   subscribeOnlineUsersLive: (listener: () => void) => () => void;
@@ -134,6 +136,7 @@ export interface GameModalsHostProps {
   webPushSubscribed: boolean;
   iosPwaHint: boolean;
   notifModalBusyRef: RefBox<boolean>;
+  authModalBusyRef?: RefBox<boolean>;
   pendingJoinFactionId: number | null;
   setPendingJoinFactionId: Dispatch<StateUpdater<number | null>>;
   pendingWar: PendingWarAction | null;
@@ -281,6 +284,7 @@ export function GameModalsHost({
   diplomacy,
   diplomacyLoaded = true,
   onOpenAlliance,
+  onOpenPoints,
   factionInitialTab,
   protectorateTabOpenRef,
   onProtectorateTabOpen,
@@ -293,6 +297,7 @@ export function GameModalsHost({
   onlineCountWsGenRef,
   setOnlineUserCount,
   factionRefreshSeq,
+  boardSyncSeq = 0,
   subscribeLogsLive,
   logsResetSignal,
   subscribeOnlineUsersLive,
@@ -341,6 +346,7 @@ export function GameModalsHost({
   webPushSubscribed,
   iosPwaHint,
   notifModalBusyRef,
+  authModalBusyRef,
   pendingJoinFactionId,
   setPendingJoinFactionId,
   pendingWar,
@@ -456,6 +462,11 @@ export function GameModalsHost({
           onRetryRegistrationPolicy={() => {
             void forceRefreshMetadata();
           }}
+          onBusyChange={(b) => {
+            if (authModalBusyRef) {
+              authModalBusyRef.current = b;
+            }
+          }}
           onClose={() => setModal(null)}
           onAuthSuccess={handleAuthSuccess}
           onToast={addToast}
@@ -496,6 +507,7 @@ export function GameModalsHost({
             protectorateTabOpenRef={protectorateTabOpenRef}
             onProtectorateTabOpen={onProtectorateTabOpen}
             refreshSeq={factionRefreshSeq}
+            boardSyncSeq={boardSyncSeq}
             maxNameLen={season.faction_name_max_len}
             initialCoreQuota={season.game_rules?.initial_core_quota ?? DEFAULT_INITIAL_CORE_QUOTA}
             factionProtectionTicks={season.game_rules?.faction_protection_ticks ?? 20}
@@ -682,6 +694,8 @@ export function GameModalsHost({
           phase={season.phase}
           seasonId={season.season_number ?? season.season_id}
           apiSeasonId={season.season_id}
+          mapGeneration={diplomacy.map_generation ?? 0}
+          resetSignal={logsResetSignal}
           pointUnit={season.point_unit}
           pointSettlementIntervalTicks={season.game_rules?.point_settlement_interval_ticks}
           onHighlightFaction={(fid) => {
@@ -740,6 +754,7 @@ export function GameModalsHost({
         <LazyNotificationsModal
           key={authGenRef?.current}
           onOpenAlliance={onOpenAlliance}
+          onOpenPoints={onOpenPoints}
           user={user}
           factions={factions}
           diplomacy={diplomacy}
@@ -1057,6 +1072,7 @@ export function GameModalsHost({
             ceasefireGraceTicks={season.game_rules?.ceasefire_grace_ticks ?? 10}
             ceasefireDurationTicks={season.game_rules?.ceasefire_duration_ticks ?? 20}
             pointUnit={season.point_unit}
+            boardSyncSeq={boardSyncSeq}
             busy={ceasefireTermsBusy}
             onUpdateDraft={onUpdateCeasefireDraft}
             onPickCession={onPickCeasefireCession}

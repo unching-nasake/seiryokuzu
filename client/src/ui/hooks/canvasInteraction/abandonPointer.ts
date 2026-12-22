@@ -23,6 +23,8 @@ export interface AbandonPointerDeps {
   autoPaintEditActiveRef: RefBox<boolean>;
   cessionEditActiveRef: RefBox<boolean>;
   abandonEditActiveRef?: RefBox<boolean>;
+  abandonBusyRef?: RefBox<boolean>;
+  abandonPreviewOpenRef?: RefBox<boolean>;
   abandonEditToolRef?: RefBox<AbandonEditTool>;
   abandonSpacePanRef?: RefBox<boolean>;
   abandonSelectedKeysRef?: RefBox<Set<number>>;
@@ -104,6 +106,8 @@ export function handleAbandonPointerDown(
   if (
     isMiddleMouse ||
     !deps.abandonEditActiveRef?.current ||
+    deps.abandonBusyRef?.current ||
+    deps.abandonPreviewOpenRef?.current ||
     deps.timelapseModeRef.current ||
     deps.autoPaintEditActiveRef.current ||
     deps.cessionEditActiveRef.current
@@ -208,7 +212,11 @@ export function handleAbandonPointerMove(
   const curEpoch = deps.abandonEditEpochRef?.current;
   const rectDrag = deps.abandonRectDragRef?.current;
   if (rectDrag && rectDrag.active && rectDrag.pointerId === e.pointerId) {
-    if (curEpoch !== undefined && rectDrag.editEpoch !== curEpoch) {
+    if (
+      deps.abandonBusyRef?.current ||
+      deps.abandonPreviewOpenRef?.current ||
+      (curEpoch !== undefined && rectDrag.editEpoch !== curEpoch)
+    ) {
       deps.abandonRectDragRef!.current = null;
       deps.requestOverlayRedraw();
       return true;
@@ -228,7 +236,11 @@ export function handleAbandonPointerMove(
 
   const stroke = deps.abandonCellStrokeRef?.current;
   if (stroke && stroke.active && stroke.pointerId === e.pointerId) {
-    if (curEpoch !== undefined && stroke.editEpoch !== curEpoch) {
+    if (
+      deps.abandonBusyRef?.current ||
+      deps.abandonPreviewOpenRef?.current ||
+      (curEpoch !== undefined && stroke.editEpoch !== curEpoch)
+    ) {
       deps.abandonCellStrokeRef!.current = null;
       return true;
     }
@@ -288,7 +300,11 @@ export function handleAbandonPointerUp(deps: AbandonPointerDeps, e: PointerEvent
   const curEpoch = deps.abandonEditEpochRef?.current;
   const rectDrag = deps.abandonRectDragRef?.current;
   if (rectDrag && rectDrag.active && rectDrag.pointerId === e.pointerId) {
-    if (curEpoch !== undefined && rectDrag.editEpoch !== curEpoch) {
+    if (
+      deps.abandonBusyRef?.current ||
+      deps.abandonPreviewOpenRef?.current ||
+      (curEpoch !== undefined && rectDrag.editEpoch !== curEpoch)
+    ) {
       deps.abandonRectDragRef!.current = null;
       deps.requestOverlayRedraw();
       return true;

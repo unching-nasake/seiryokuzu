@@ -1961,9 +1961,11 @@ describe('timelapse shared helpers', () => {
     expect(resolveStandaloneOverlayMode(0)).toBe(0);
     expect(resolveStandaloneOverlayMode(1)).toBe(1);
     expect(resolveStandaloneOverlayMode(2)).toBe(2);
-    expect(resolveStandaloneOverlayMode(5)).toBe(5);
+    expect(resolveStandaloneOverlayMode(4)).toBe(4);
+    expect(resolveStandaloneOverlayMode(6)).toBe(6);
     expect(resolveStandaloneOverlayMode(3)).toBe(0);
-    expect(resolveStandaloneOverlayMode(4)).toBe(0);
+    expect(resolveStandaloneOverlayMode(5)).toBe(0);
+    expect(resolveStandaloneOverlayMode(7)).toBe(0);
     expect(resolveStandaloneOverlayMode(undefined)).toBe(0);
   });
 
@@ -2001,14 +2003,14 @@ describe('timelapse shared helpers', () => {
     const viewerScript = `/* ${STANDALONE_TIMELAPSE_VIEWER_SPLIT_FORMAT_MARKER} */`;
 
     const htmlBlob = buildStandaloneTimelapseHtml(parsed, viewerScript, {
-      overlayMode: 5,
+      overlayMode: 4,
       showFactionNames: true,
     });
     const html = await htmlBlob.text();
     const metaMatch = html.match(/<script id="seiryokuzu-timelapse-meta" type="application\/json">([\s\S]*?)<\/script>/);
     expect(metaMatch).not.toBeNull();
     const meta = JSON.parse(metaMatch![1]);
-    expect(meta.initial_settings.overlayMode).toBe(5);
+    expect(meta.initial_settings.overlayMode).toBe(4);
     expect(meta.alliance_history).toEqual(header.alliance_history);
 
     const stream = new ReadableStream<Uint8Array>({
@@ -2018,14 +2020,14 @@ describe('timelapse shared helpers', () => {
       },
     });
     const streamed = await buildStandaloneTimelapseHtmlFromStream(stream, viewerScript, {
-      overlayMode: 5,
+      overlayMode: 4,
       showFactionNames: true,
     });
     const streamedHtml = await streamed.blob.text();
     const streamedMatch = streamedHtml.match(/<script id="seiryokuzu-timelapse-meta" type="application\/json">([\s\S]*?)<\/script>/);
     expect(streamedMatch).not.toBeNull();
     const streamedMeta = JSON.parse(streamedMatch![1]);
-    expect(streamedMeta.initial_settings.overlayMode).toBe(5);
+    expect(streamedMeta.initial_settings.overlayMode).toBe(4);
     expect(streamedMeta.alliance_history).toEqual(header.alliance_history);
   });
 

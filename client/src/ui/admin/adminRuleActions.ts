@@ -63,12 +63,13 @@ interface RuleActionParams {
   setNotice: Setter<AdminNotice | null>;
   setSeedInitialAp: Setter<number>;
   loadDebugAccounts: () => Promise<void>;
+  hasUnsavedPointUnit?: () => boolean;
 }
 
 export function createAdminRuleActions({
   apConfig, costConfig, gameRules, apBaseRef, costBaseRef, rulesBaseRef, busyRef, statusGenRef, isCurrent, clearAdminSession, matchesSession,
   beginBusy, endBusy, setApConfig, setCostConfig, setGameRules, setStatus,
-  setNotice, setSeedInitialAp, loadDebugAccounts,
+  setNotice, setSeedInitialAp, loadDebugAccounts, hasUnsavedPointUnit,
 }: RuleActionParams) {
   // 保存失敗時は未保存の下書きを消さず、サーバー側の確定値（status）のみ再同期する
   const syncConfirmedStatusFromAdminMe = async () => {
@@ -345,9 +346,12 @@ export function createAdminRuleActions({
         );
       }
       setSeedInitialAp((prev) => Math.min(prev, nextSeedMax));
+      const unsavedUnit = Boolean(hasUnsavedPointUnit?.());
       setNotice({
         target: 'all',
-        text: 'このタブの変更をまとめて保存しました',
+        text: unsavedUnit
+          ? 'このタブの変更をまとめて保存しました（勢力ポイント単位は未保存のため「単位を保存」から個別に保存してください）。'
+          : 'このタブの変更をまとめて保存しました（勢力ポイント単位は対象外です）。',
         kind: 'ok',
       });
       await loadDebugAccounts();

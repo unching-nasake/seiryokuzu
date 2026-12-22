@@ -636,7 +636,10 @@ export function useGameWorkers(params: UseGameWorkersParams) {
 
   useEffect(() => {
     if (!timelapseMode) return;
-    if (showTimelapseWarLines && lastTimelapseFrameIdRef.current !== null) {
+    const needsLabels =
+      showTimelapseWarLines ||
+      (overlayMode === 6 && (timelapseProtectorates?.length ?? 0) > 0);
+    if (needsLabels && lastTimelapseFrameIdRef.current !== null) {
       const frameId = lastTimelapseFrameIdRef.current;
       const cached = timelapseCacheRef.current.get(frameId);
       const entry = cached ?? lastTimelapseGpuRef.current;
@@ -653,6 +656,8 @@ export function useGameWorkers(params: UseGameWorkersParams) {
   }, [
     timelapseMode,
     showTimelapseWarLines,
+    overlayMode,
+    timelapseProtectorates,
     timelapseWars,
     factionLabelsRef,
     labelDirtyRef,

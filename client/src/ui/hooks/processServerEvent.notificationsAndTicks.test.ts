@@ -860,6 +860,52 @@ describe('processServerEvent (notifications & ticks)', () => {
     expect(deps.scheduleListFactions).toHaveBeenCalledTimes(1);
   });
 
+  it('protection_expired 受信時は listFactionsGenRef を進めて保護残Tickを0にする', () => {
+    const deps = createMockDeps();
+    deps.stateRef.current = {
+      ...deps.stateRef.current,
+      factions: [
+        { id: 2, name: '新興勢力', protection_remaining_ticks: 3 } as never,
+      ],
+    };
+    processServerEvent(
+      { type: 'protection_expired', faction_id: 2, faction_name: '新興勢力' },
+      deps
+    );
+    expect(deps.listFactionsGenRef.current).toBe(1);
+    expect(deps.stateRef.current.factions[0].protection_remaining_ticks).toBe(0);
+    expect(deps.scheduleListFactions).toHaveBeenCalledTimes(1);
+  });
+
+  it('hourly_tick で保護残Tickを減算するときは listFactionsGenRef を進め、該当なしなら進めない', () => {
+    const depsNoProt = createMockDeps();
+    depsNoProt.stateRef.current = {
+      ...depsNoProt.stateRef.current,
+      factions: [
+        { id: 1, name: '既存勢力', protection_remaining_ticks: 0 } as never,
+      ],
+    };
+    processServerEvent(
+      { type: 'hourly_tick', tick_number: 6, promoted_cores: 0, encircled_captures: 0 },
+      depsNoProt
+    );
+    expect(depsNoProt.listFactionsGenRef.current).toBe(0);
+
+    const depsWithProt = createMockDeps();
+    depsWithProt.stateRef.current = {
+      ...depsWithProt.stateRef.current,
+      factions: [
+        { id: 2, name: '新興勢力', protection_remaining_ticks: 3 } as never,
+      ],
+    };
+    processServerEvent(
+      { type: 'hourly_tick', tick_number: 6, promoted_cores: 0, encircled_captures: 0 },
+      depsWithProt
+    );
+    expect(depsWithProt.listFactionsGenRef.current).toBe(1);
+    expect(depsWithProt.stateRef.current.factions[0].protection_remaining_ticks).toBe(2);
+  });
+
   it('設立インターバル変更時だけ factionRefreshSeq を進め、無関係なルール変更では増やさない', () => {
     const baseRules = {
       max_layers: 5,

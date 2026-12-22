@@ -40,6 +40,9 @@ export interface SingleCellActionStateSnapshot {
 
 export interface ExecuteSingleCellActionDeps {
   netWorkerRef: RefBox<Worker | null>;
+  abandonEditActiveRef?: RefBox<boolean>;
+  abandonPreviewOpenRef?: RefBox<boolean>;
+  abandonBusyRef?: RefBox<boolean>;
   boardSyncedRef?: RefBox<boolean>;
   boardSyncConnSeqRef?: RefBox<number | null>;
   stateRef: RefBox<SingleCellActionStateSnapshot>;
@@ -150,6 +153,13 @@ export function executeSingleCellAction(
   info: HoverInfo | null
 ): void {
   if (guardGlContextAction(deps.glContextStatusRef?.current, deps.addToast)) {
+    return;
+  }
+  if (
+    deps.abandonEditActiveRef?.current ||
+    deps.abandonPreviewOpenRef?.current ||
+    deps.abandonBusyRef?.current
+  ) {
     return;
   }
   if (deps.boardSyncedRef && !deps.boardSyncedRef.current) {

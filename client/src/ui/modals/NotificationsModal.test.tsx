@@ -90,6 +90,33 @@ describe('NotificationsModal', () => {
     expect(container.textContent).not.toContain('同盟タブで確認');
   });
 
+  it('未処理のポイント支払い要求を要対応に表示し、勢力ポイントタブへの導線を出す', () => {
+    const onOpenPoints = vi.fn();
+    const leader = { faction_id: 1, permissions: { is_leader: true } } as NotificationsModalProps['user'];
+    const member = { faction_id: 1, permissions: { is_leader: false, is_vice_leader: false } } as NotificationsModalProps['user'];
+    const diplomacy = {
+      ...EMPTY_DIPLOMACY,
+      point_proposals: [
+        { id: 9, from_faction_id: 1, to_faction_id: 2, amount: 100, created_at: '' },
+      ],
+    } as NotificationsModalProps['diplomacy'];
+
+    renderModal({ user: leader, diplomacy, onOpenPoints });
+    expect(container.textContent).not.toContain('現在対応が必要な通知はありません');
+    const btn = container.findAll((el) => el.tagName === 'BUTTON' && el.textContent.includes('勢力ポイントで確認'))[0];
+    expect(btn).toBeDefined();
+    btn.click();
+    expect(onOpenPoints).toHaveBeenCalledOnce();
+
+    // 一般メンバーには表示しない
+    renderModal({ user: member, diplomacy, onOpenPoints });
+    expect(container.textContent).not.toContain('勢力ポイントで確認');
+
+    // 承認・拒否・取消後（一覧が空）は表示しない
+    renderModal({ user: leader, diplomacy: { ...EMPTY_DIPLOMACY, point_proposals: [] }, onOpenPoints });
+    expect(container.textContent).not.toContain('勢力ポイントで確認');
+  });
+
   it('排他非対応のログイン中だけ通知の停止範囲を案内する', () => {
     vi.stubGlobal('navigator', {});
     vi.stubGlobal('Notification', class { static permission = 'granted'; });

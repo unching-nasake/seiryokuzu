@@ -124,26 +124,28 @@ describe('appHelpers pure utilities', () => {
     expect(resolveEffectiveOverlayMode(1, true)).toBe(1);
     expect(resolveEffectiveOverlayMode(2, true)).toBe(2);
     expect(resolveEffectiveOverlayMode(3, true)).toBe(3);
-    expect(resolveEffectiveOverlayMode(4, true)).toBe(0);
-    expect(resolveEffectiveOverlayMode(5, true)).toBe(5);
+    expect(resolveEffectiveOverlayMode(4, true)).toBe(4);
+    expect(resolveEffectiveOverlayMode(5, true)).toBe(0);
+    expect(resolveEffectiveOverlayMode(7, true)).toBe(0);
   });
 
   it('resolveNextOverlayMode allows switching between standard and alliance in timelapse while preserving live diplomacy', () => {
-    // タイムラプス中: 標準 <-> 同盟を切り替えられる
-    expect(resolveNextOverlayMode(0, 5, true)).toBe(5);
-    expect(resolveNextOverlayMode(5, 0, true)).toBe(0);
-    // タイムラプス中: 外交モードは選択不可
-    expect(resolveNextOverlayMode(0, 4, true)).toBe(0);
-    expect(resolveNextOverlayMode(5, 4, true)).toBe(5);
-    // ライブ外交表示でタイムラプスに入った直後 (表示上は標準) に標準を選んでも外交を維持し、再生終了時に復帰できる
-    expect(resolveNextOverlayMode(4, 0, true)).toBe(4);
-    expect(resolveEffectiveOverlayMode(resolveNextOverlayMode(4, 0, true), false)).toBe(4);
-    // ライブ外交状態から明示的に同盟を選んだ後は標準に戻せる
-    expect(resolveNextOverlayMode(4, 5, true)).toBe(5);
-    expect(resolveNextOverlayMode(5, 0, true)).toBe(0);
+    // タイムラプス中: 標準 <-> 同盟(4) を切り替えられる
+    expect(resolveNextOverlayMode(0, 4, true)).toBe(4);
+    expect(resolveNextOverlayMode(4, 0, true)).toBe(0);
+    // タイムラプス中: 外交(5)・開発度(7)モードは選択不可
+    expect(resolveNextOverlayMode(0, 5, true)).toBe(0);
+    expect(resolveNextOverlayMode(4, 5, true)).toBe(4);
+    expect(resolveNextOverlayMode(0, 7, true)).toBe(0);
+    // ライブ外交(5)表示でタイムラプスに入った直後 (表示上は標準) に標準を選んでも外交を維持し、再生終了時に復帰できる
+    expect(resolveNextOverlayMode(5, 0, true)).toBe(5);
+    expect(resolveEffectiveOverlayMode(resolveNextOverlayMode(5, 0, true), false)).toBe(5);
+    // ライブ外交状態から明示的に同盟(4)を選んだ後は標準に戻せる
+    expect(resolveNextOverlayMode(5, 4, true)).toBe(4);
+    expect(resolveNextOverlayMode(4, 0, true)).toBe(0);
     // 通常モードでは制限しない
-    expect(resolveNextOverlayMode(4, 0, false)).toBe(0);
-    expect(resolveNextOverlayMode(0, 4, false)).toBe(4);
+    expect(resolveNextOverlayMode(5, 0, false)).toBe(0);
+    expect(resolveNextOverlayMode(0, 5, false)).toBe(5);
   });
 
   it('formatRemainingDuration and formatPhaseBadgeLabel format remaining time', () => {

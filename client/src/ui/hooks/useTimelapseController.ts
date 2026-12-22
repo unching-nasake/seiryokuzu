@@ -401,9 +401,12 @@ export function useTimelapseController({
         }
         return Promise.resolve();
       }
+      const needsProtectorateLabels =
+        rendererRef?.current?.overlayMode === 6 && hasTimelapseDiplomacyRef.current;
       if (
         !showFactionNamesRef.current &&
-        !(showTimelapseWarLinesRef?.current && hasTimelapseDiplomacyRef.current)
+        !(showTimelapseWarLinesRef?.current && hasTimelapseDiplomacyRef.current) &&
+        !needsProtectorateLabels
       ) {
         resolveTimelapseLabelWaiter();
         labelGenRef.current++;
@@ -538,7 +541,8 @@ export function useTimelapseController({
       };
       factionLabelsRef.current =
         showFactionNamesRef.current ||
-        (showTimelapseWarLinesRef?.current && hasTimelapseDiplomacyRef.current)
+        (showTimelapseWarLinesRef?.current && hasTimelapseDiplomacyRef.current) ||
+        (renderer.overlayMode === 6 && hasTimelapseDiplomacyRef.current)
           ? (cached.labels ?? [])
           : [];
       labelDirtyRef.current = true;

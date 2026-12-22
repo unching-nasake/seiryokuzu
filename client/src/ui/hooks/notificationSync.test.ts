@@ -1946,10 +1946,16 @@ it('操作元の全既読・一括削除応答が遅れて新着が先着して�
   expect(c.notificationsRef.current.find((n) => n.localOnly)?.read).toBe(true);
 
   c.handleClearNotificationHistory();
+  // 一括削除の応答前に届いた新着ローカル通知は残す
+  c.pushNotification('info', '新着ローカル通知', 'new-local', 'success', {
+    skipToast: true,
+    localOnly: true,
+  });
   resolveClear();
   await flushMicrotasks();
 
   expect(c.notificationsRef.current.find((n) => n.serverId === 200)).toBeUndefined();
   expect(c.notificationsRef.current.find((n) => n.serverId === 201)?.read).toBe(false);
-  expect(c.notificationsRef.current.find((n) => n.localOnly)).toBeTruthy();
+  expect(c.notificationsRef.current.find((n) => n.title === 'ローカル通知')).toBeUndefined();
+  expect(c.notificationsRef.current.find((n) => n.title === '新着ローカル通知')).toBeTruthy();
 });

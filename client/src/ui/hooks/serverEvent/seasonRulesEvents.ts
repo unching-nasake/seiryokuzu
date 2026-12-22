@@ -150,6 +150,8 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
     }
     const curFactions = deps.stateRef.current.factions;
     if (curFactions.some((f) => (f.protection_remaining_ticks ?? 0) > 0)) {
+      // 受信前に開始された旧勢力一覧応答が減算前の保護残Tickを書き戻さないよう世代を進める
+      deps.listFactionsGenRef.current += 1;
       const decFactions = (list: FactionSummary[]): FactionSummary[] =>
         list.map((f) =>
           (f.protection_remaining_ticks ?? 0) > 0

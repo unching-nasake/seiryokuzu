@@ -20,6 +20,7 @@ import {
 import {
   filterNotificationsByCategory,
   hasPushLock,
+  incomingPointProposals,
   NOTIFICATION_CATEGORY_TABS,
   NotificationCategory,
   resolveNotificationHighlight,
@@ -66,6 +67,7 @@ export interface NotificationsModalProps {
   ) => void;
   onCeasefireResponded?: (fromFactionId: number, accept: boolean) => void;
   onOpenAlliance: () => void;
+  onOpenPoints?: () => void;
   onInspectCession?: (proposalId: number) => void;
   onCancelCessionPreview?: () => void;
   onRequestRespondCession?: (proposal: CessionProposalSummary, accept: boolean) => void;
@@ -106,6 +108,7 @@ export function NotificationsModal({
   onCeasefireAcceptConfirmed,
   onCeasefireResponded,
   onOpenAlliance,
+  onOpenPoints,
   onInspectCession,
   onCancelCessionPreview,
   onRequestRespondCession,
@@ -465,8 +468,12 @@ export function NotificationsModal({
     !isPhaseLocked && (user?.permissions.is_leader || user?.permissions.is_vice_leader)
       ? incomingProtectorateProposals(diplomacy, myFid)
       : [];
+  const incomingPointRequests = canManageCession
+    ? incomingPointProposals(diplomacy, myFid)
+    : [];
   const hasActionItems = requestCount > 0 ||
     incomingProtectorates.length > 0 ||
+    incomingPointRequests.length > 0 ||
     pendingCampaigns.length > 0 || invites > 0 ||
     incomingCeasefires.length > 0 ||
     incomingCessions.length > 0 ||
@@ -546,6 +553,11 @@ export function NotificationsModal({
           {requestCount > 0 && <button class="btn" disabled={busy} onClick={onOpenAlliance}>
             加盟申請{requestCount}件を同盟タブで確認
           </button>}
+          {incomingPointRequests.length > 0 && onOpenPoints && (
+            <button type="button" class="btn" disabled={busy} onClick={onOpenPoints}>
+              ポイント支払い要求{incomingPointRequests.length}件を勢力ポイントで確認
+            </button>
+          )}
           {pendingCampaigns.length > 0 && <Campaigns diplomacy={{ ...diplomacy, campaigns: pendingCampaigns }} actor={user} locked={busy} onRefresh={onRefresh} onToast={onToast} />}
           {canManageCeasefire && <AlliancePanel invitesOnly diplomacy={diplomacy} factions={factions}
             fid={myFid} logoutId={user?.logout_id} manage locked={busy} onRefresh={onRefresh} onToast={onToast} />}

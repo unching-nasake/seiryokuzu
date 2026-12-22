@@ -144,7 +144,7 @@ export function handleLifecycleNotificationServerEvent(e: any, deps: ServerEvent
     );
     deps.reallocateForBoardSize(nextW, nextH);
     deps.scheduleJitteredMetadataRefresh();
-    if (deps.modalRef.current === 'logs') {
+    if (deps.modalRef.current === 'logs' || deps.modalRef.current === 'ranking') {
       deps.setLogsResetSignal((n) => n + 1);
     }
     return true;

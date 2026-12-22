@@ -286,4 +286,81 @@ describe('useAbandonController', () => {
     expect(h.ctrl.abandonPreview).toBeNull();
     expect(h.ctrl.abandonBusy).toBe(false);
   });
+
+  it('A副主→B勢力主のように権限が維持されたまま所属勢力・本人・盤面世代が変わると旧放棄編集と遅延応答を失効する', async ({
+    onTestFinished,
+  }) => {
+    const h = setupHarness();
+    onTestFinished(() => h.cleanup());
+
+    const d = deferred<AbandonPreviewSummary>();
+    apiMocks.previewAbandonTerritory.mockReturnValueOnce(d.promise);
+
+    act(() => {
+      h.ctrl.startAbandonEdit();
+      h.ctrl.syncAbandonSelectedKeys(new Set([5]));
+    });
+    let p!: Promise<void>;
+    act(() => {
+      p = h.ctrl.requestAbandonPreview();
+    });
+    expect(h.ctrl.abandonBusy).toBe(true);
+
+    // A副主 -> B勢力主（canManageAbandon は true のまま）
+    const nextFactionLeader = makeUser({
+      faction_id: 2,
+      permissions: { ...makeUser().permissions, is_leader: true, is_vice_leader: false },
+    });
+    h.rerender(nextFactionLeader, 'active');
+
+    expect(h.ctrl.abandonEditActive).toBe(false);
+    expect(h.ctrl.abandonSelectedCount).toBe(0);
+    expect(h.ctrl.abandonPreview).toBeNull();
+    expect(h.ctrl.abandonPreviewOpen).toBe(false);
+    expect(h.ctrl.abandonBusy).toBe(false);
+
+    await act(async () => {
+      d.resolve(makePreview('stale-a-tok', 1));
+      await p;
+    });
+    expect(h.ctrl.abandonPreview).toBeNull();
+    expect(h.ctrl.abandonPreviewOpen).toBe(false);
+    expect(apiMocks.previewAbandonTerritory).toHaveBeenCalledTimes(1);
+  });
+
+  it('見積もり通信中に選択範囲を変更すると旧応答を破棄し、変更後の範囲で古い確認・確定を実行できない', async ({
+    onTestFinished,
+  }) => {
+    const h = setupHarness();
+    onTestFinished(() => h.cleanup());
+
+    const d1 = deferred<AbandonPreviewSummary>();
+    apiMocks.previewAbandonTerritory.mockReturnValueOnce(d1.promise);
+
+    act(() => {
+      h.ctrl.startAbandonEdit();
+      h.ctrl.syncAbandonSelectedKeys(new Set([1]));
+    });
+    let p1!: Promise<void>;
+    act(() => {
+      p1 = h.ctrl.requestAbandonPreview();
+    });
+    expect(h.ctrl.abandonBusy).toBe(true);
+
+    // 通信待ち中に B (2) を追加
+    act(() => {
+      h.ctrl.syncAbandonSelectedKeys(new Set([1, 2]));
+    });
+    expect(h.ctrl.abandonPreview).toBeNull();
+    expect(h.ctrl.abandonPreviewOpen).toBe(false);
+
+    // 旧 A の見積もり応答が返っても破棄され、確認モーダルは開かない
+    await act(async () => {
+      d1.resolve(makePreview('old-a-tok', 1));
+      await p1;
+    });
+    expect(h.ctrl.abandonPreview).toBeNull();
+    expect(h.ctrl.abandonPreviewOpen).toBe(false);
+    expect(apiMocks.confirmAbandonTerritory).not.toHaveBeenCalled();
+  });
 });

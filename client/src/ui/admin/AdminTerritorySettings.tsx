@@ -617,6 +617,9 @@ export function AdminTerritorySettings({
         <form onSubmit={(e) => void onSavePointUnit(e)} style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid var(--border)' }}>
           <div class="form-field" style={{ maxWidth: '320px' }}>
             <label htmlFor="admin-point-unit">勢力ポイント単位（1〜{MAX_POINT_UNIT_LEN}文字 / 標準: 💰️）</label>
+            <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px' }}>
+              「このタブの変更をまとめて保存」の対象外です。変更後は「単位を保存」を押してください。
+            </div>
             <div style={{ display: 'flex', gap: '8px' }}>
               <input
                 {...fieldError('point_unit')}

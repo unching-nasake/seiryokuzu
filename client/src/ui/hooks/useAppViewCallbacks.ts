@@ -31,6 +31,9 @@ export interface UseAppViewCallbacksParams {
   modalRef: RefBox<AppModal>;
   notifModalBusyRef: RefBox<boolean>;
   multiSelectRunningRef: RefBox<boolean>;
+  abandonEditActiveRef?: RefBox<boolean>;
+  abandonPreviewOpenRef?: RefBox<boolean>;
+  abandonBusyRef?: RefBox<boolean>;
   selectedInfoRef: RefBox<HoverInfo | null>;
   fetchServerNotificationsRef: RefBox<(opts?: { force?: boolean }) => Promise<void>>;
   onBrowserNotifClickRef: RefBox<() => void>;
@@ -74,6 +77,9 @@ export function useAppViewCallbacks({
   modalRef,
   notifModalBusyRef,
   multiSelectRunningRef,
+  abandonEditActiveRef,
+  abandonPreviewOpenRef,
+  abandonBusyRef,
   selectedInfoRef,
   fetchServerNotificationsRef,
   onBrowserNotifClickRef,
@@ -216,9 +222,16 @@ export function useAppViewCallbacks({
 
   const executeSelectedCellByShortcut = useCallback(
     (x: number, y: number) => {
+      if (
+        abandonEditActiveRef?.current ||
+        abandonPreviewOpenRef?.current ||
+        abandonBusyRef?.current
+      ) {
+        return;
+      }
       executeActionAt(x, y, selectedInfoRef.current);
     },
-    [executeActionAt, selectedInfoRef]
+    [abandonBusyRef, abandonEditActiveRef, abandonPreviewOpenRef, executeActionAt, selectedInfoRef]
   );
 
   useEffect(() => {

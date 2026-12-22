@@ -38,21 +38,32 @@ export interface AbandonCellStrokeState {
   editEpoch?: number;
 }
 
+export interface AbandonSessionIdentity {
+  userId: number;
+  logoutId: string;
+  factionId: number;
+  boardGeneration: number;
+}
+
 export interface UseAbandonControllerParams {
   stateRef: RefBox<{
     user: UserProfile | null;
     boardWidth: number;
     boardHeight: number;
+    diplomacy?: { map_generation?: number };
+    season?: { season_id?: number };
   }>;
   buffersRef: RefBox<SharedBoardBuffers | null>;
   user: UserProfile | null;
   seasonPhase: SeasonPhase;
+  boardGeneration?: number;
   timelapseMode: boolean;
   timelapseModeRef: RefBox<boolean>;
   autoPaintEditActiveRef: RefBox<boolean>;
   exitAutoPaintEditMode: (restoreModal: boolean) => void;
   exitMultiSelectModeRef: RefBox<() => void>;
   resetCessionState: () => void;
+  clearSelectedCell?: () => void;
   requestOverlayRedraw: () => void;
   closeModal: () => void;
   openFactionModal: () => void;
@@ -66,12 +77,14 @@ export function useAbandonController({
   buffersRef,
   user,
   seasonPhase,
+  boardGeneration = 0,
   timelapseMode,
   timelapseModeRef,
   autoPaintEditActiveRef,
   exitAutoPaintEditMode,
   exitMultiSelectModeRef,
   resetCessionState,
+  clearSelectedCell,
   requestOverlayRedraw,
   closeModal,
   openFactionModal,
@@ -92,9 +105,35 @@ export function useAbandonController({
 
   const abandonSelectedKeysRef = useRef<Set<number>>(new Set());
   const abandonSelectedSpansRef = useRef<CessionSpan[]>([]);
+  const abandonPreviewSpansRef = useRef<CessionSpan[]>([]);
+  const abandonSessionRef = useRef<AbandonSessionIdentity | null>(null);
   const abandonRectDragRef = useRef<AbandonRectDragState | null>(null);
   const abandonCellStrokeRef = useRef<AbandonCellStrokeState | null>(null);
   const abandonEditEpochRef = useRef(0);
+  const boardGenerationRef = useRef(boardGeneration);
+  boardGenerationRef.current = boardGeneration;
+
+  const getCurrentBoardGeneration = useCallback((): number => {
+    const fromState = stateRef.current.diplomacy?.map_generation;
+    return typeof fromState === 'number' && Number.isFinite(fromState)
+      ? fromState
+      : boardGenerationRef.current;
+  }, [stateRef]);
+
+  const matchesAbandonSession = useCallback(
+    (expected: AbandonSessionIdentity | null): boolean => {
+      if (!expected) return false;
+      const curUser = stateRef.current.user;
+      if (!curUser || curUser.faction_id <= 0) return false;
+      return (
+        curUser.id === expected.userId &&
+        (curUser.logout_id ?? '') === expected.logoutId &&
+        curUser.faction_id === expected.factionId &&
+        getCurrentBoardGeneration() === expected.boardGeneration
+      );
+    },
+    [getCurrentBoardGeneration, stateRef]
+  );
 
   const [abandonSelectedCount, setAbandonSelectedCount] = useState(0);
   const [abandonSpanCount, setAbandonSpanCount] = useState(0);
@@ -102,6 +141,8 @@ export function useAbandonController({
   const abandonBusyRef = useRef(false);
   const [abandonPreview, setAbandonPreview] = useState<AbandonPreviewSummary | null>(null);
   const [abandonPreviewOpen, setAbandonPreviewOpen] = useState(false);
+  const abandonPreviewOpenRef = useRef(false);
+  abandonPreviewOpenRef.current = abandonPreviewOpen;
   const [abandonPreviewChangedNotice, setAbandonPreviewChangedNotice] = useState<string | null>(null);
   const previewReqGenRef = useRef(0);
   const opSeqRef = useRef(0);
@@ -120,6 +161,14 @@ export function useAbandonController({
 
   const syncAbandonSelectedKeys = useCallback(
     (nextSet: Set<number>) => {
+      // 選択範囲が変わったら未確定の見積もり・遅延応答・確認状態を即座に失効させる
+      previewReqGenRef.current += 1;
+      abandonEditEpochRef.current += 1;
+      abandonPreviewSpansRef.current = [];
+      setAbandonPreview(null);
+      setAbandonPreviewOpen(false);
+      abandonPreviewOpenRef.current = false;
+      setAbandonPreviewChangedNotice(null);
       abandonSelectedKeysRef.current = nextSet;
       const bw = stateRef.current.boardWidth;
       const bh = stateRef.current.boardHeight;
@@ -133,14 +182,9 @@ export function useAbandonController({
   );
 
   const clearAbandonSelection = useCallback(() => {
-    previewReqGenRef.current += 1;
-    abandonEditEpochRef.current += 1;
     abandonRectDragRef.current = null;
     abandonCellStrokeRef.current = null;
     syncAbandonSelectedKeys(new Set());
-    setAbandonPreview(null);
-    setAbandonPreviewOpen(false);
-    setAbandonPreviewChangedNotice(null);
   }, [syncAbandonSelectedKeys]);
 
   const resetAbandonState = useCallback(() => {
@@ -148,10 +192,12 @@ export function useAbandonController({
     activeOpIdRef.current = 0;
     abandonBusyRef.current = false;
     abandonEditEpochRef.current += 1;
+    abandonSessionRef.current = null;
     abandonRectDragRef.current = null;
     abandonCellStrokeRef.current = null;
     abandonSelectedKeysRef.current = new Set();
     abandonSelectedSpansRef.current = [];
+    abandonPreviewSpansRef.current = [];
     abandonEditActiveRef.current = false;
     setAbandonEditActive(false);
     setAbandonBusy(false);
@@ -161,6 +207,7 @@ export function useAbandonController({
     setAbandonSpanCount(0);
     setAbandonPreview(null);
     setAbandonPreviewOpen(false);
+    abandonPreviewOpenRef.current = false;
     setAbandonPreviewChangedNotice(null);
     requestOverlayRedraw();
   }, [requestOverlayRedraw]);
@@ -194,7 +241,14 @@ export function useAbandonController({
     exitMultiSelectModeRef.current();
     resetCessionState();
     resetAbandonState();
+    clearSelectedCell?.();
     closeModal();
+    abandonSessionRef.current = {
+      userId: curUser.id,
+      logoutId: curUser.logout_id ?? '',
+      factionId: curUser.faction_id,
+      boardGeneration: getCurrentBoardGeneration(),
+    };
     abandonEditActiveRef.current = true;
     setAbandonEditActive(true);
     setAbandonEditTool('rect');
@@ -203,9 +257,11 @@ export function useAbandonController({
   }, [
     addToast,
     autoPaintEditActiveRef,
+    clearSelectedCell,
     closeModal,
     exitAutoPaintEditMode,
     exitMultiSelectModeRef,
+    getCurrentBoardGeneration,
     requestOverlayRedraw,
     resetAbandonState,
     resetCessionState,
@@ -219,13 +275,34 @@ export function useAbandonController({
       user.faction_id > 0 &&
       (user.permissions.is_leader || user.permissions.is_vice_leader)
   );
+  const currentBoardGen =
+    typeof stateRef.current.diplomacy?.map_generation === 'number' &&
+    Number.isFinite(stateRef.current.diplomacy.map_generation)
+      ? stateRef.current.diplomacy.map_generation
+      : boardGeneration;
 
   useEffect(() => {
     if (!abandonEditActive) return;
-    if (!canManageAbandon || timelapseMode || seasonPhase !== 'active') {
+    if (
+      !canManageAbandon ||
+      timelapseMode ||
+      seasonPhase !== 'active' ||
+      !matchesAbandonSession(abandonSessionRef.current)
+    ) {
       resetAbandonState();
     }
-  }, [abandonEditActive, canManageAbandon, resetAbandonState, seasonPhase, timelapseMode]);
+  }, [
+    abandonEditActive,
+    canManageAbandon,
+    currentBoardGen,
+    matchesAbandonSession,
+    resetAbandonState,
+    seasonPhase,
+    timelapseMode,
+    user?.faction_id,
+    user?.id,
+    user?.logout_id,
+  ]);
 
   const readAbandonRawCells = useCallback(
     (buf: SharedBoardBuffers): { ok: true; value: Uint8Array } | { ok: false } => {
@@ -238,7 +315,12 @@ export function useAbandonController({
   const requestAbandonPreview = useCallback(async () => {
     const curUser = stateRef.current.user;
     if (!curUser || curUser.faction_id <= 0 || abandonBusyRef.current) return;
-    const spans = abandonSelectedSpansRef.current;
+    const session = abandonSessionRef.current;
+    if (!matchesAbandonSession(session)) {
+      resetAbandonState();
+      return;
+    }
+    const spans = [...abandonSelectedSpansRef.current];
     if (spans.length === 0) {
       addToast('放棄する占領地を1マス以上選択してください', 'info');
       return;
@@ -248,18 +330,35 @@ export function useAbandonController({
       return;
     }
     const gen = ++previewReqGenRef.current;
+    const reqEpoch = abandonEditEpochRef.current;
     const opId = ++opSeqRef.current;
     activeOpIdRef.current = opId;
     abandonBusyRef.current = true;
     setAbandonBusy(true);
     try {
       const preview = await api.previewAbandonTerritory(curUser.faction_id, spans, curUser);
-      if (!mountedRef.current || gen !== previewReqGenRef.current) return;
+      if (
+        !mountedRef.current ||
+        gen !== previewReqGenRef.current ||
+        reqEpoch !== abandonEditEpochRef.current ||
+        !matchesAbandonSession(session)
+      ) {
+        return;
+      }
+      abandonPreviewSpansRef.current = spans;
       setAbandonPreview(preview);
       setAbandonPreviewOpen(true);
+      abandonPreviewOpenRef.current = true;
       setAbandonPreviewChangedNotice(null);
     } catch (err) {
-      if (!mountedRef.current || gen !== previewReqGenRef.current) return;
+      if (
+        !mountedRef.current ||
+        gen !== previewReqGenRef.current ||
+        reqEpoch !== abandonEditEpochRef.current ||
+        !matchesAbandonSession(session)
+      ) {
+        return;
+      }
       addToast((err as Error).message || '放棄見積もりの取得に失敗しました', 'error');
     } finally {
       if (opId === activeOpIdRef.current) {
@@ -268,16 +367,22 @@ export function useAbandonController({
         if (mountedRef.current) setAbandonBusy(false);
       }
     }
-  }, [addToast, stateRef]);
+  }, [addToast, matchesAbandonSession, resetAbandonState, stateRef]);
 
   const confirmAbandon = useCallback(async () => {
     const curUser = stateRef.current.user;
     if (!curUser || curUser.faction_id <= 0 || abandonBusyRef.current) return;
+    const session = abandonSessionRef.current;
+    if (!matchesAbandonSession(session)) {
+      resetAbandonState();
+      return;
+    }
     const preview = abandonPreview;
-    const spans = [...abandonSelectedSpansRef.current];
+    const spans = [...abandonPreviewSpansRef.current];
     if (!preview || spans.length === 0 || preview.abandonable_count <= 0) return;
 
     const gen = ++previewReqGenRef.current;
+    const reqEpoch = abandonEditEpochRef.current;
     const opId = ++opSeqRef.current;
     activeOpIdRef.current = opId;
     abandonBusyRef.current = true;
@@ -289,18 +394,41 @@ export function useAbandonController({
         preview.preview_token,
         curUser
       );
-      if (!mountedRef.current || gen !== previewReqGenRef.current) return;
+      if (
+        !mountedRef.current ||
+        gen !== previewReqGenRef.current ||
+        reqEpoch !== abandonEditEpochRef.current ||
+        !matchesAbandonSession(session)
+      ) {
+        return;
+      }
       addToast(`占領地 ${res.abandoned_count.toLocaleString()} マスを放棄しました`, 'success');
       resetAbandonState();
       await forceRefreshMetadataRef.current().catch(() => {});
     } catch (err) {
-      if (!mountedRef.current || gen !== previewReqGenRef.current) return;
+      if (
+        !mountedRef.current ||
+        gen !== previewReqGenRef.current ||
+        reqEpoch !== abandonEditEpochRef.current ||
+        !matchesAbandonSession(session)
+      ) {
+        return;
+      }
       if (err instanceof ApiError && err.status === 409) {
         try {
           const refreshed = await api.previewAbandonTerritory(curUser.faction_id, spans, curUser);
-          if (!mountedRef.current || gen !== previewReqGenRef.current) return;
+          if (
+            !mountedRef.current ||
+            gen !== previewReqGenRef.current ||
+            reqEpoch !== abandonEditEpochRef.current ||
+            !matchesAbandonSession(session)
+          ) {
+            return;
+          }
+          abandonPreviewSpansRef.current = spans;
           setAbandonPreview(refreshed);
           setAbandonPreviewOpen(true);
+          abandonPreviewOpenRef.current = true;
           setAbandonPreviewChangedNotice(
             '選択範囲の状態が変化したため見積もりを更新しました。内容を確認して再度実行してください。'
           );
@@ -308,7 +436,14 @@ export function useAbandonController({
           await forceRefreshMetadataRef.current().catch(() => {});
           return;
         } catch (previewErr) {
-          if (!mountedRef.current || gen !== previewReqGenRef.current) return;
+          if (
+            !mountedRef.current ||
+            gen !== previewReqGenRef.current ||
+            reqEpoch !== abandonEditEpochRef.current ||
+            !matchesAbandonSession(session)
+          ) {
+            return;
+          }
           addToast((previewErr as Error).message || (err as Error).message, 'error');
           return;
         }
@@ -321,7 +456,7 @@ export function useAbandonController({
         if (mountedRef.current) setAbandonBusy(false);
       }
     }
-  }, [abandonPreview, addToast, forceRefreshMetadataRef, resetAbandonState, stateRef]);
+  }, [abandonPreview, addToast, forceRefreshMetadataRef, matchesAbandonSession, resetAbandonState, stateRef]);
 
   useEffect(() => {
     if (!abandonEditActive) return;
@@ -334,7 +469,16 @@ export function useAbandonController({
         } else {
           exitAbandonMode(true);
         }
-      } else if (e.code === 'Space' && !abandonPreviewOpen && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement)) {
+      } else if (
+        e.code === 'Space' &&
+        !abandonPreviewOpen &&
+        !abandonBusyRef.current &&
+        !(
+          e.target instanceof HTMLInputElement ||
+          e.target instanceof HTMLTextAreaElement ||
+          e.target instanceof HTMLSelectElement
+        )
+      ) {
         e.preventDefault();
         abandonSpacePanRef.current = true;
         setAbandonSpacePan(true);
@@ -392,8 +536,10 @@ export function useAbandonController({
     abandonSelectedCount,
     abandonSpanCount,
     abandonBusy,
+    abandonBusyRef,
     abandonPreview,
     abandonPreviewOpen,
+    abandonPreviewOpenRef,
     setAbandonPreviewOpen,
     abandonPreviewChangedNotice,
     readAbandonRawCells,

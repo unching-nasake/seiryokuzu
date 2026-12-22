@@ -29,6 +29,7 @@ export interface CeasefireTermsModalProps {
   ceasefireGraceTicks: number;
   ceasefireDurationTicks: number;
   pointUnit?: string;
+  boardSyncSeq?: number;
   busy: boolean;
   onUpdateDraft: (updater: (prev: CeasefireTermsModalDraft) => CeasefireTermsModalDraft) => void;
   onPickCession: (direction: CessionDirection) => void;
@@ -46,6 +47,7 @@ export function CeasefireTermsModal({
   ceasefireGraceTicks,
   ceasefireDurationTicks,
   pointUnit = DEFAULT_POINT_UNIT,
+  boardSyncSeq = 0,
   busy,
   onUpdateDraft,
   onPickCession,
@@ -150,9 +152,21 @@ export function CeasefireTermsModal({
       t: draft.targetFactionId,
       mt: myTerr,
       tt: targetTerr,
+      b: boardSyncSeq,
+      mg: diplomacy.map_generation ?? 0,
+      ct: diplomacy.clock_ticks ?? 0,
       c: protCessions,
     });
-  }, [draft.protectorateChoice, draft.targetFactionId, myTerr, targetTerr, protCessions]);
+  }, [
+    draft.protectorateChoice,
+    draft.targetFactionId,
+    myTerr,
+    targetTerr,
+    boardSyncSeq,
+    diplomacy.map_generation,
+    diplomacy.clock_ticks,
+    protCessions,
+  ]);
 
   const protConnSeqRef = useRef(0);
   const [protConnCheck, setProtConnCheck] = useState<{

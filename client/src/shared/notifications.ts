@@ -932,6 +932,15 @@ export function applyNotificationsReadEvent(
 }
 
 /** フェーズ・権限・未処理要対応・通知履歴からヘッダー通知バッジ件数を集計する */
+/** 自勢力宛ての未処理ポイント支払い要求を抽出する */
+export function incomingPointProposals(
+  diplomacy: DiplomacyState,
+  factionId: number
+): NonNullable<DiplomacyState['point_proposals']> {
+  if (factionId <= 0) return [];
+  return (diplomacy.point_proposals ?? []).filter((p) => p.from_faction_id === factionId);
+}
+
 export function computeNotificationBadgeCount(params: {
   phase: SeasonPhase;
   user: UserProfile | null;
@@ -979,8 +988,7 @@ export function computeNotificationBadgeCount(params: {
       : 0;
   const pointRequestOfferCount =
     canManageCession && user
-      ? (diplomacy.point_proposals ?? []).filter((p) => p.from_faction_id === user.faction_id)
-          .length
+      ? incomingPointProposals(diplomacy, user.faction_id).length
       : 0;
 
   const pending = canManageCeasefire && user ? pendingDiplomacy(diplomacy, user.faction_id) : undefined;

@@ -45,6 +45,7 @@ export interface UseKeyboardShortcutsParams {
   timelapseShortcutsOpen: boolean;
   timelapseControls: TimelapseControls;
   notifModalBusyRef: RefBox<boolean>;
+  authModalBusyRef?: RefBox<boolean>;
   autoPaintModalCloseRef: RefBox<(() => void) | null>;
   multiSelectActiveRef: RefBox<boolean>;
   multiSelectRunningRef: RefBox<boolean>;
@@ -71,6 +72,9 @@ export interface UseKeyboardShortcutsParams {
   ceasefireTermsBusyRef?: RefBox<boolean>;
   closeCeasefireModal?: () => void;
   cessionSelectedKeysRef: RefBox<Set<number>>;
+  abandonEditActiveRef?: RefBox<boolean>;
+  abandonPreviewOpenRef?: RefBox<boolean>;
+  abandonBusyRef?: RefBox<boolean>;
   factionSpawnPickActiveRef: RefBox<boolean>;
   highlightedLogAreaRef: RefBox<unknown | null>;
   selectedInfoRef: RefBox<unknown | null>;
@@ -160,6 +164,7 @@ export function useKeyboardShortcuts({
   timelapseShortcutsOpen,
   timelapseControls,
   notifModalBusyRef,
+  authModalBusyRef,
   autoPaintModalCloseRef,
   multiSelectActiveRef,
   multiSelectRunningRef,
@@ -186,6 +191,9 @@ export function useKeyboardShortcuts({
   ceasefireTermsBusyRef,
   closeCeasefireModal,
   cessionSelectedKeysRef,
+  abandonEditActiveRef,
+  abandonPreviewOpenRef,
+  abandonBusyRef,
   factionSpawnPickActiveRef,
   highlightedLogAreaRef,
   selectedInfoRef,
@@ -281,6 +289,7 @@ export function useKeyboardShortcuts({
 
   {
     const closeActiveModal = () => {
+      if (modal === 'auth' && authModalBusyRef?.current) return;
       if (modal === 'notifications' && notifModalBusyRef.current) return;
       if (modal === 'autopaint' && autoPaintModalCloseRef.current) {
         autoPaintModalCloseRef.current();
@@ -602,6 +611,9 @@ export function useKeyboardShortcuts({
           isCessionEdit: cessionEditActiveRef.current,
           isCessionPreview:
             cessionPreviewRef.current !== null || Boolean(ceasefirePreviewRef?.current),
+          isAbandonEdit: Boolean(abandonEditActiveRef?.current),
+          isAbandonPreview: Boolean(abandonPreviewOpenRef?.current),
+          isAbandonBusy: Boolean(abandonBusyRef?.current),
           isMultiSelectActive: multiSelectActiveRef.current,
           isMultiSelectRunning: multiSelectRunningRef.current,
           isFactionSpawnPick: factionSpawnPickActiveRef.current,

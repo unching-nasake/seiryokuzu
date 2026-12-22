@@ -6,11 +6,11 @@ import {
   TimelapseFrameMeta,
 } from '../protocol';
 
-export type StandaloneOverlayMode = 0 | 1 | 2 | 5 | 6;
+export type StandaloneOverlayMode = 0 | 1 | 2 | 4 | 6;
 
 /** 単体HTMLビューアが対応する表示モードへ丸める（未対応モードは標準 0 へフォールバック） */
 export function resolveStandaloneOverlayMode(mode: number | undefined): StandaloneOverlayMode {
-  return mode === 1 || mode === 2 || mode === 5 || mode === 6 ? mode : 0;
+  return mode === 1 || mode === 2 || mode === 4 || mode === 6 ? mode : 0;
 }
 export type TimelapseFrameEncoding = 0 | 1;
 

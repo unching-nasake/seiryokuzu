@@ -86,6 +86,8 @@ export interface RankingModalProps {
   phase: SeasonPhase;
   seasonId: number;
   apiSeasonId?: number;
+  mapGeneration?: number;
+  resetSignal?: number;
   pointUnit?: string;
   pointSettlementIntervalTicks?: number;
   onHighlightFaction?: (factionId: number) => void;
@@ -98,6 +100,8 @@ export function RankingModal({
   phase,
   seasonId,
   apiSeasonId,
+  mapGeneration = 0,
+  resetSignal = 0,
   pointUnit = DEFAULT_POINT_UNIT,
   pointSettlementIntervalTicks = DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
   onHighlightFaction,
@@ -152,7 +156,7 @@ export function RankingModal({
     setAllianceLoading(false);
     setAllianceError(null);
     setExpandedAllianceIds(new Set());
-  }, [seasonId, expectedApiSeasonId]);
+  }, [seasonId, expectedApiSeasonId, mapGeneration, resetSignal]);
 
   const toggleAllianceExpanded = useCallback((allianceId: number) => {
     setExpandedAllianceIds((prev) => {
@@ -272,7 +276,7 @@ export function RankingModal({
       window.clearInterval(pollId);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [activeTab, phase, seasonId, expectedApiSeasonId, loadPlayers]);
+  }, [activeTab, phase, seasonId, expectedApiSeasonId, mapGeneration, resetSignal, loadPlayers]);
 
   useEffect(() => {
     if (activeTab !== 'alliances') return;
@@ -294,7 +298,7 @@ export function RankingModal({
       window.clearInterval(pollId);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [activeTab, phase, seasonId, expectedApiSeasonId, loadAlliances]);
+  }, [activeTab, phase, seasonId, expectedApiSeasonId, mapGeneration, resetSignal, loadAlliances]);
 
   // 全勢力の領土合計と上位10勢力＋その他の占有率を算出する
   const totalTerritory = factions.reduce((sum, f) => sum + f.territory_count, 0);
