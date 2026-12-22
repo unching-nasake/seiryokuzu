@@ -707,7 +707,7 @@ if (msg.rawBytes && msg.gpuBytes) {
 }
 const isAuthoritativeSnapshot = msg.authoritative !== false;
 const snapBufferGen = msg.bufferGen ?? params.bufferGenRef.current;
-state.batchReconciler.noteSnapshot(msg.snapshotGen, msg.boardVersion, msg.wsConnSeq);
+state.batchReconciler.noteSnapshot(msg.snapshotGen, msg.boardVersion, msg.wsConnSeq, snapBufferGen);
 if (isAuthoritativeSnapshot) {
   params.encirclementTicksMapRef.current = new Map();
   if (params.supplyCutTicksMapRef) {
@@ -1509,6 +1509,14 @@ export function createNetWorkerMessageHandler(
       case 'devSnapshotReady': {
         if (params.timelapseModeRef.current || !curBuf) break;
         if (msg.bufferGen !== undefined && msg.bufferGen !== params.bufferGenRef.current) break;
+        if (
+          msg.wsConnSeq !== undefined &&
+          params.boardSyncConnSeqRef?.current !== null &&
+          params.boardSyncConnSeqRef?.current !== undefined &&
+          msg.wsConnSeq !== params.boardSyncConnSeqRef.current
+        ) {
+          break;
+        }
         const msgW = msg.boardWidth;
         const msgH = msg.boardHeight;
         if (msgW !== curBuf.boardWidth || msgH !== curBuf.boardHeight) break;
@@ -1525,9 +1533,16 @@ export function createNetWorkerMessageHandler(
         if (curBuf.devCells) {
           renderer.uploadDevFull(curBuf.devCells, msgW, msgH);
         }
+        const devAccepted = state.batchReconciler.noteDevSnapshot(
+          msg.bufferGen ?? params.bufferGenRef.current,
+          msg.wsConnSeq
+        );
+        if (devAccepted) {
+          state.batchReconciler.reconcile(curBuf, true);
+        }
         params.requestOverlayRedrawRef.current();
         deps.scheduleActiveInspectRefresh();
-        if (params.stateRef.current.actionMode === 2) {
+        if (params.stateRef.current.actionMode === 2 || devAccepted) {
           params.scheduleMultiSelectPlanRef.current();
         }
         break;

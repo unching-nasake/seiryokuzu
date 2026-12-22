@@ -241,6 +241,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
             boardWidth,
             boardHeight,
             bufferGen: myBufGen,
+            wsConnSeq: myConnSeq,
             snapshotVersion: snapVer,
           });
         } else {
@@ -251,6 +252,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
               boardWidth,
               boardHeight,
               bufferGen: myBufGen,
+              wsConnSeq: myConnSeq,
               snapshotVersion: snapVer,
               devBytes: devTransfer,
             },
