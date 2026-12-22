@@ -7,6 +7,7 @@ export interface UserFetchContext {
   userGen: number;
   refreshGen?: number;
   apVerAtStart: number;
+  seasonStatusGenAtStart?: number;
   autoPaintVerAtStart: number;
   factionRoleVerAtStart?: number;
   discountDebtVerAtStart?: number;
@@ -23,6 +24,8 @@ export interface UserSyncLatestState {
   refreshGen: number;
   currentUser: UserProfile | null;
   apVersion: number;
+  seasonStatusGen?: number;
+  latestEffectiveMaxAp?: number;
   autoPaintVersion: number;
   factionRoleVersion?: number;
   wsGen: number;
@@ -72,19 +75,49 @@ export function isUserFetchContextCurrent(
  */
 export function mergeFetchedUserProfile(
   me: UserProfile,
-  ctx: Pick<UserFetchContext, 'apVerAtStart' | 'autoPaintVerAtStart' | 'factionRoleVerAtStart'>,
+  ctx: Pick<
+    UserFetchContext,
+    'apVerAtStart' | 'seasonStatusGenAtStart' | 'autoPaintVerAtStart' | 'factionRoleVerAtStart'
+  >,
   latest: Pick<
     UserSyncLatestState,
-    'currentUser' | 'apVersion' | 'autoPaintVersion' | 'factionRoleVersion'
+    | 'currentUser'
+    | 'apVersion'
+    | 'seasonStatusGen'
+    | 'latestEffectiveMaxAp'
+    | 'autoPaintVersion'
+    | 'factionRoleVersion'
   >
 ): UserProfile {
   const curUser = latest.currentUser;
+  const maxApStale =
+    ctx.seasonStatusGenAtStart !== undefined &&
+    latest.seasonStatusGen !== undefined &&
+    ctx.seasonStatusGenAtStart !== latest.seasonStatusGen;
   if (!curUser || curUser.id !== me.id) {
+    if (
+      maxApStale &&
+      typeof latest.latestEffectiveMaxAp === 'number' &&
+      Number.isFinite(latest.latestEffectiveMaxAp) &&
+      latest.latestEffectiveMaxAp > 0
+    ) {
+      return { ...me, max_ap: Math.round(latest.latestEffectiveMaxAp) };
+    }
     return me;
   }
   let result = me;
   if (ctx.apVerAtStart !== latest.apVersion) {
     result = { ...result, ap: curUser.ap };
+  }
+  // AP残高版(apVersion)とは別に、飛行中に設定通知や終盤変更で上限が進んだ場合は旧/meのmax_apで巻き戻さない
+  if (maxApStale) {
+    const newerMaxAp =
+      typeof latest.latestEffectiveMaxAp === 'number' &&
+      Number.isFinite(latest.latestEffectiveMaxAp) &&
+      latest.latestEffectiveMaxAp > 0
+        ? Math.round(latest.latestEffectiveMaxAp)
+        : curUser.max_ap;
+    result = { ...result, max_ap: newerMaxAp };
   }
   // /api/auth/me 飛行中に WS で所属・役職・勢力方針の変更を受けた場合は、古い応答での巻き戻りを防ぐ
   if (
