@@ -321,6 +321,66 @@ describe('MultiSelectBar', () => {
     expect(text).toContain('開発度5まで');
     expect(text).not.toContain('開発度100まで');
   });
+
+  it('一括開発で全達成・全対象外・混在・実行可能+対象外を正しく区別して表示する', async () => {
+    const basePlan = {
+      totalCostAp: 0,
+      targetLayers: 3,
+      insufficientAp: false,
+      counts: { claim: 0, reinforce: 0, capture: 0, recolor: 0 },
+      warTargets: [],
+      enclaveCount: 0,
+      coreDistancePenaltyCount: 0,
+      reorderedForAdjacency: false,
+    };
+    const sat = [{ x: 1, y: 1, key: 11, layers: 3 }];
+    const skp = [{ x: 2, y: 1, key: 12, reason: '中核マスのみ開発できます' }];
+    const exe = [
+      {
+        x: 3,
+        y: 1,
+        key: 13,
+        kind: 'develop' as const,
+        costAp: 20,
+        targetFactionId: 1,
+        needsWarConfirm: false,
+        colorId: null,
+        isEnclave: false,
+        coreDistance: 0,
+        coreDistanceAddedAp: 0,
+        order: 1,
+      },
+    ];
+
+    // 1. 全達成
+    renderBar({ actionMode: 2, targetLayers: 3, maxDevelopment: 5, selectedCount: 1, plan: { ...basePlan, executable: [], alreadySatisfied: sat, skipped: [] } });
+    await flushEffects();
+    expect(container.textContent).toContain('すべて目標開発度以上に到達済み');
+    expect(container.textContent).toContain('※AP消費のみ・自勢力の中核マスのみ対象');
+    expect(container.findButtons().find((b) => b.textContent.includes('到達済み'))?.disabled).toBe(true);
+
+    // 2. 全対象外
+    renderBar({ actionMode: 2, targetLayers: 3, maxDevelopment: 5, selectedCount: 1, plan: { ...basePlan, executable: [], alreadySatisfied: [], skipped: skp } });
+    await flushEffects();
+    expect(container.textContent).toContain('開発対象外 (1マス)');
+    expect(container.textContent).not.toContain('すべて目標開発度以上に到達済み');
+    expect(container.findButtons().find((b) => b.textContent.includes('開発対象外'))?.disabled).toBe(true);
+
+    // 3. 混在（到達済み + 対象外）
+    renderBar({ actionMode: 2, targetLayers: 3, maxDevelopment: 5, selectedCount: 2, plan: { ...basePlan, executable: [], alreadySatisfied: sat, skipped: skp } });
+    await flushEffects();
+    expect(container.textContent).toContain('到達済み 1マス · 開発対象外 1マス');
+    expect(container.textContent).not.toContain('すべて目標開発度以上に到達済み');
+    expect(container.findButtons().find((b) => b.textContent.includes('到達 1 / 対象外 1'))?.disabled).toBe(true);
+
+    // 4. 実行可能 + 対象外（実行ボタンは有効）
+    renderBar({ actionMode: 2, targetLayers: 3, maxDevelopment: 5, selectedCount: 2, availableAp: 50, plan: { ...basePlan, totalCostAp: 20, executable: exe, alreadySatisfied: [], skipped: skp } });
+    await flushEffects();
+    expect(container.textContent).toContain('開発 1マス · 消費 20 AP (対象外 1マス)');
+    const runBtn = container.findButtons().find((b) => b.textContent.includes('一括開発'));
+    expect(runBtn).toBeDefined();
+    expect(runBtn!.disabled).toBe(false);
+  });
 });
 
 it('一括開戦は確認を開いた時の相手集合だけを承認する', () => {
