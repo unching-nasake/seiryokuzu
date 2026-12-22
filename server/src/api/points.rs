@@ -328,8 +328,11 @@ where
 
     run_uncancellable_mutation(async move {
         let action_guard = state.action_mutex.lock().await;
-        if let Err(r) = ensure_active_phase(state.current_phase(), "AP均等配布") {
-            return r;
+        // 既存操作の結果照会（check_only）は凍結後も許可し、新規購入のみ開催中に限定する
+        if !check_only {
+            if let Err(r) = ensure_active_phase(state.current_phase(), "AP均等配布") {
+                return r;
+            }
         }
 
         let season_id = state.current_season_id();
@@ -351,8 +354,10 @@ where
         if let Err(response) = verify_write_session(&mut tx, &headers, uid).await {
             return response;
         }
-        if let Err(r) = ensure_active_phase(state.current_phase(), "AP均等配布") {
-            return r;
+        if !check_only {
+            if let Err(r) = ensure_active_phase(state.current_phase(), "AP均等配布") {
+                return r;
+            }
         }
 
         let role = match fetch_user_faction_role_ex(&mut *tx, season_id, uid).await {

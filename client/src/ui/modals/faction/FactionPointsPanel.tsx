@@ -203,12 +203,13 @@ export function FactionPointsPanel({
     fn: () => Promise<T>,
     successMsg: string | ((result: T) => string),
     opts?: {
+      allowWhenPhaseLocked?: boolean;
       onSuccess?: () => void;
       onKnownError?: (err: unknown) => void;
       onUnknownError?: () => void;
     }
   ) => {
-    if (busyRef.current || isPhaseLocked || !canManage) return;
+    if (busyRef.current || (!opts?.allowWhenPhaseLocked && isPhaseLocked) || !canManage) return;
     busyRef.current = true;
     setBusy(true);
     try {
@@ -325,6 +326,7 @@ export function FactionPointsPanel({
         }),
       (res) => formatDistResultToast(res, '前回のAP均等配布は確定済みでした'),
       {
+        allowWhenPhaseLocked: true,
         onSuccess: () => {
           clearPendingDistOp();
         },

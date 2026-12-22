@@ -809,4 +809,137 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(sendSpy).not.toHaveBeenCalled();
     expect(reqSpy).not.toHaveBeenCalled();
   });
+
+  it('凍結フェーズ後も新規購入は無効のまま「前回の結果を確認」で確定結果・未処理404を照会できる', async ({ onTestFinished }) => {
+    const doc = new FakeDocument();
+    const root = doc.body as unknown as Element;
+    vi.stubGlobal('document', doc);
+    onTestFinished(() => {
+      render(null, root);
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    });
+    const onToast = vi.fn();
+    const distSpy = vi.spyOn(api, 'distributeFactionAp');
+    const detail: FactionDetail = {
+      id: 1,
+      name: '自勢力',
+      color_id: 1,
+      leader_user_id: 10,
+      territory_count: 10,
+      core_count: 1,
+      join_policy: 0,
+      allow_auto_paint: true,
+      allow_member_declare_war: false,
+      allow_member_recolor: false,
+      members: [
+        { user_id: 10, username: 'alice', is_leader: true, is_vice_leader: false, permissions: {} as never },
+        { user_id: 11, username: 'bob', is_leader: false, is_vice_leader: false, permissions: {} as never },
+      ],
+      points: 150_000,
+      last_point_settlement_delta: 0,
+      ap_grant_cooldown_ticks: 0,
+      point_ap_distribution_cost: 10_000,
+      point_ap_distribution_ticks: 100,
+      ap_refill_min: 5,
+      ap_refill_max: 25,
+      point_ap_grant_cooldown_ticks: 10,
+    } as unknown as FactionDetail;
+    const baseProps = {
+      myFactionId: 1,
+      actor: { id: 10, username: 'alice', logout_id: 's1', faction_id: 1, permissions: { is_leader: true, is_vice_leader: false } } as never,
+      detail,
+      factions: [],
+      diplomacy: { wars: [], ceasefire_proposals: [], truces: [], cession_proposals: [], point_proposals: [] },
+      isPhaseLocked: true,
+      seasonId: 1,
+      canManage: true,
+      busyRef: { current: false },
+      busy: false,
+      setBusy: () => {},
+      mountedRef: { current: true },
+      onReloadDetail: vi.fn(async () => {}),
+      onRefresh: vi.fn(async () => {}),
+      onToast,
+    };
+
+    const pendingRef = {
+      current: {
+        scopeKey: '10:1:1',
+        opId: 'frozen-op-1',
+        expectedCost: 10_000,
+        expectedRefillMin: 5,
+        expectedRefillMax: 25,
+        expectedDistributionTicks: 100,
+        expectedMemberCount: 2,
+      },
+    };
+    // 1) 確定済み結果の再生
+    distSpy.mockResolvedValueOnce({
+      ok: true,
+      distributed: true,
+      spent_points: 10_000,
+      remaining_points: 140_000,
+      drawn_total_ap: 5_000,
+      member_count: 2,
+      per_member_ap: 2_500,
+      actual_total_ap: 5_000,
+      effective_max_ap: 10_000,
+      cooldown_ticks: 10,
+      min_total_ap: 1_000,
+      max_total_ap: 5_000,
+      distribution_ticks: 100,
+    });
+    act(() => render(h(FactionPointsPanel, { ...baseProps, pendingDistributionOpRef: pendingRef }), root));
+    const newBtn = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
+    )[0];
+    expect(newBtn.disabled).toBe(true);
+    const checkBtn = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '前回の結果を確認'
+    )[0];
+    expect(checkBtn.disabled).toBe(false);
+    await act(async () => {
+      emit(checkBtn, 'click');
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(distSpy).toHaveBeenCalledWith(
+      1,
+      baseProps.actor,
+      expect.objectContaining({ idempotencyKey: 'frozen-op-1', checkOnly: true })
+    );
+    expect(pendingRef.current).toBeNull();
+
+    // 2) 未処理404の確認
+    pendingRef.current = {
+      scopeKey: '10:1:1',
+      opId: 'frozen-op-2',
+      expectedCost: 10_000,
+      expectedRefillMin: 5,
+      expectedRefillMax: 25,
+      expectedDistributionTicks: 100,
+      expectedMemberCount: 2,
+    };
+    distSpy.mockRejectedValueOnce(new ApiError(404, 'not found'));
+    act(() => render(h(FactionPointsPanel, { ...baseProps, pendingDistributionOpRef: pendingRef }), root));
+    const checkBtn2 = findAll(
+      root as unknown as FakeEl,
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '前回の結果を確認'
+    )[0];
+    await act(async () => {
+      emit(checkBtn2, 'click');
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(pendingRef.current).toBeNull();
+    expect(onToast).toHaveBeenCalledWith(
+      '前回の操作は未処理でした。最新の条件を確認して改めて実行してください',
+      'info'
+    );
+  });
 });
