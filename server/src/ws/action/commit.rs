@@ -877,8 +877,18 @@ pub(super) async fn commit_standard_action(
             (had_encirclement && !board.cell_encirclement.contains_key(&idx))
                 || promo_encirclement_removed;
         if let Some(ref plan) = supply_tick_sync_plan {
-            if board.apply_supply_tick_sync_in_place(plan) {
-                encirclement_removed = true;
+            // DB 側（L731）および自動塗り（sim_context.rs）と揃え、補給切れ消滅 OFF 時は削除分のみメモリへ反映する
+            if ctx.rules_cfg.supply_cut_abandon_ticks > 0 {
+                if board.apply_supply_tick_sync_in_place(plan) {
+                    encirclement_removed = true;
+                }
+            } else {
+                for &ridx in &plan.removed {
+                    if board.cell_encirclement.remove(&ridx).is_some() {
+                        board.record_encirclement_cleared(ridx);
+                        encirclement_removed = true;
+                    }
+                }
             }
         }
         for &cidx in &cleared_encirclement_indices {
