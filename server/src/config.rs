@@ -122,6 +122,48 @@ pub fn default_loopback_proxies() -> Vec<IpNet> {
 pub const MAX_RAYON_THREADS: usize = 64;
 /// 自動算出時の Rayon グローバルスレッド数上限
 pub const DEFAULT_AUTO_MAX_RAYON_THREADS: usize = 16;
+/// `SEIRYOKUZU_BACKUP_INTERVAL_HOURS` の許容上限（1年 = 8760時間）
+pub const MAX_BACKUP_INTERVAL_HOURS: u64 = 8760;
+
+/// `SEIRYOKUZU_DB_SYNCHRONOUS` を厳格に解釈する（未指定・空は `normal` = `false`）
+pub(crate) fn parse_db_synchronous_env(raw: Option<&str>) -> Result<bool, String> {
+    let Some(v) = raw else {
+        return Ok(false);
+    };
+    let norm = v.trim().to_ascii_lowercase();
+    match norm.as_str() {
+        "" | "normal" => Ok(false),
+        "full" => Ok(true),
+        other => Err(format!(
+            "SEIRYOKUZU_DB_SYNCHRONOUS に未対応の値 {:?} が指定されました（normal または full を指定してください）",
+            other
+        )),
+    }
+}
+
+/// `SEIRYOKUZU_BACKUP_INTERVAL_HOURS` を厳格に解釈する（未指定・空は `0` = 無効、上限 8760 時間）
+pub(crate) fn parse_backup_interval_hours_env(raw: Option<&str>) -> Result<u64, String> {
+    let Some(v) = raw else {
+        return Ok(0);
+    };
+    let trimmed = v.trim();
+    if trimmed.is_empty() {
+        return Ok(0);
+    }
+    let hours = trimmed.parse::<u64>().map_err(|_| {
+        format!(
+            "SEIRYOKUZU_BACKUP_INTERVAL_HOURS に不正な値 {:?} が指定されました（0〜{} の整数を指定してください）",
+            trimmed, MAX_BACKUP_INTERVAL_HOURS
+        )
+    })?;
+    if hours > MAX_BACKUP_INTERVAL_HOURS {
+        return Err(format!(
+            "SEIRYOKUZU_BACKUP_INTERVAL_HOURS ({}) が上限 ({} 時間) を超えています",
+            hours, MAX_BACKUP_INTERVAL_HOURS
+        ));
+    }
+    Ok(hours)
+}
 
 /// 環境変数設定と利用可能コア数から Rayon グローバルプールへ適用するスレッド数を解決する
 /// - `explicit` (`SEIRYOKUZU_RAYON_THREADS`) が指定されていればそれを採用
@@ -864,6 +906,12 @@ impl Config {
                 }
             }
         }
+        if self.backup_interval_hours > MAX_BACKUP_INTERVAL_HOURS {
+            return Err(format!(
+                "SEIRYOKUZU_BACKUP_INTERVAL_HOURS ({}) が上限 ({} 時間) を超えています",
+                self.backup_interval_hours, MAX_BACKUP_INTERVAL_HOURS
+            ));
+        }
         if let Some(ref code) = self.invite_code {
             let utf16_len = code.encode_utf16().count();
             if utf16_len > MAX_INVITE_CODE_UTF16_UNITS {
@@ -911,8 +959,18 @@ impl Config {
         resolve_rayon_threads(self.rayon_threads, rayon_env.as_deref(), cores)
     }
 
-    /// 環境変数から設定を読み込む
+    /// 環境変数から設定を読み込む（テスト互換用：不正値は警告して規定値にフォールバック）
+    #[cfg(test)]
     pub fn from_env() -> Self {
+        Self::from_env_inner(false).expect("non-strict config parse must not fail")
+    }
+
+    /// 環境変数から設定を厳格に読み込む（耐久性・バックアップ間隔の非空不正値は起動エラーとする）
+    pub fn from_env_strict() -> Result<Self, String> {
+        Self::from_env_inner(true)
+    }
+
+    fn from_env_inner(strict: bool) -> Result<Self, String> {
         let bind_addr =
             env_non_empty("SEIRYOKUZU_BIND_ADDR").unwrap_or_else(|| "127.0.0.1:3000".to_string());
         let db_path = match env::var("SEIRYOKUZU_DB_PATH") {
@@ -948,23 +1006,16 @@ impl Config {
             }
             Some(parsed)
         });
-        let db_synchronous_full = env::var("SEIRYOKUZU_DB_SYNCHRONOUS")
-            .ok()
-            .map(|v| {
-                let norm = v.trim().to_ascii_lowercase();
-                match norm.as_str() {
-                    "" | "normal" => false,
-                    "full" => true,
-                    other => {
-                        tracing::warn!(
-                            "SEIRYOKUZU_DB_SYNCHRONOUS に未対応の値 {:?} が指定されたため NORMAL を使用します",
-                            other
-                        );
-                        false
-                    }
-                }
-            })
-            .unwrap_or(false);
+        let db_synchronous_full = match parse_db_synchronous_env(
+            env::var("SEIRYOKUZU_DB_SYNCHRONOUS").ok().as_deref(),
+        ) {
+            Ok(v) => v,
+            Err(msg) if strict => return Err(msg),
+            Err(msg) => {
+                tracing::warn!("{}（NORMAL を使用します）", msg);
+                false
+            }
+        };
         let admin_id = env::var("SEIRYOKUZU_ADMIN_ID")
             .ok()
             .filter(|v| !v.is_empty())
@@ -1052,25 +1103,16 @@ impl Config {
                 }
             });
         let backup_instance_id = env_non_empty("SEIRYOKUZU_BACKUP_INSTANCE_ID");
-        let backup_interval_hours = env::var("SEIRYOKUZU_BACKUP_INTERVAL_HOURS")
-            .ok()
-            .map(|v| {
-                let trimmed = v.trim();
-                if trimmed.is_empty() {
-                    return 0;
-                }
-                match trimmed.parse::<u64>() {
-                    Ok(h) => h,
-                    Err(_) => {
-                        tracing::warn!(
-                            "SEIRYOKUZU_BACKUP_INTERVAL_HOURS に不正な値 {:?} が指定されたため自動バックアップを無効化します",
-                            trimmed
-                        );
-                        0
-                    }
-                }
-            })
-            .unwrap_or(0);
+        let backup_interval_hours = match parse_backup_interval_hours_env(
+            env::var("SEIRYOKUZU_BACKUP_INTERVAL_HOURS").ok().as_deref(),
+        ) {
+            Ok(h) => h,
+            Err(msg) if strict => return Err(msg),
+            Err(msg) => {
+                tracing::warn!("{}（自動バックアップを無効化します）", msg);
+                0
+            }
+        };
         let backup_keep_count = parse_env_usize_in_range(
             env::var("SEIRYOKUZU_BACKUP_KEEP").ok().as_deref(),
             "SEIRYOKUZU_BACKUP_KEEP",
@@ -1125,7 +1167,7 @@ impl Config {
             }
         });
 
-        Self {
+        Ok(Self {
             bind_addr,
             db_path,
             static_dir,
@@ -1155,7 +1197,7 @@ impl Config {
             vapid_subject,
             push_allowed_hosts,
             rayon_threads,
-        }
+        })
     }
 }
 
@@ -1786,5 +1828,31 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parse_db_synchronous_and_backup_interval_reject_invalid_non_empty_values() {
+        assert_eq!(parse_db_synchronous_env(None).unwrap(), false);
+        assert_eq!(parse_db_synchronous_env(Some("")).unwrap(), false);
+        assert_eq!(parse_db_synchronous_env(Some("  normal ")).unwrap(), false);
+        assert_eq!(parse_db_synchronous_env(Some("FULL")).unwrap(), true);
+        assert!(parse_db_synchronous_env(Some("extra")).is_err());
+        assert!(parse_db_synchronous_env(Some("2")).is_err());
+
+        assert_eq!(parse_backup_interval_hours_env(None).unwrap(), 0);
+        assert_eq!(parse_backup_interval_hours_env(Some("   ")).unwrap(), 0);
+        assert_eq!(parse_backup_interval_hours_env(Some("0")).unwrap(), 0);
+        assert_eq!(parse_backup_interval_hours_env(Some("24")).unwrap(), 24);
+        assert_eq!(
+            parse_backup_interval_hours_env(Some("8760")).unwrap(),
+            MAX_BACKUP_INTERVAL_HOURS
+        );
+        assert!(parse_backup_interval_hours_env(Some("6h")).is_err());
+        assert!(parse_backup_interval_hours_env(Some("-1")).is_err());
+        assert!(parse_backup_interval_hours_env(Some("8761")).is_err());
+
+        let mut cfg = dummy_config(PathBuf::new(), PathBuf::from(":memory:"), false);
+        cfg.backup_interval_hours = MAX_BACKUP_INTERVAL_HOURS + 1;
+        assert!(cfg.validate_production_readiness().is_err());
     }
 }
