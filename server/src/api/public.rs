@@ -669,6 +669,9 @@ pub struct FactionSummary {
     pub settlement_net: i64,
     pub ap_refill_halved: bool,
     pub ap_grant_cooldown_ticks: i64,
+    pub season_id: i64,
+    pub map_generation: u64,
+    pub clock_ticks: i64,
 }
 
 pub async fn list_factions(
@@ -745,6 +748,13 @@ where
             Ok(r) => r,
             Err(e) => return api_internal_err("勢力一覧取得失敗", e),
         };
+
+        let clock_ticks: i64 = sqlx::query_scalar("SELECT ticks FROM membership_clock WHERE id = 1")
+            .fetch_optional(&state.pool)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0);
 
         after_sql_read(attempt).await;
 
@@ -829,6 +839,9 @@ where
                     settlement_net: econ.net,
                     ap_refill_halved: pts < 0,
                     ap_grant_cooldown_ticks: r.get("ap_grant_cooldown_ticks"),
+                    season_id,
+                    map_generation: version.map,
+                    clock_ticks,
                 }
             })
             .collect();

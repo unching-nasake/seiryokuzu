@@ -58,6 +58,9 @@ pub struct UserProfile {
     pub outgoing_join_request_faction_ids: Vec<i64>,
     pub faction_create_cooldown_ticks: i64,
     pub join_request_cooldowns: std::collections::BTreeMap<i64, i64>,
+    pub season_id: i64,
+    pub map_generation: u64,
+    pub clock_ticks: i64,
     pub batch_discount_debt_x100: u64,
     pub batch_discount_debt_ttl_ms: u64,
     pub batch_discount_debt_season_id: i64,
@@ -357,6 +360,12 @@ pub(super) async fn load_user_profile_in_tx(
     .unwrap_or(0)
     .max(0);
 
+    let clock_ticks: i64 = sqlx::query_scalar("SELECT ticks FROM membership_clock WHERE id = 1")
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(profile_db_error)?
+        .unwrap_or(0);
+
     let now_unix = Utc::now().timestamp();
     let join_cooldown_rows = sqlx::query(
         r#"
@@ -447,6 +456,9 @@ pub(super) async fn load_user_profile_in_tx(
         outgoing_join_request_faction_ids,
         faction_create_cooldown_ticks,
         join_request_cooldowns,
+        season_id,
+        map_generation: map_gen,
+        clock_ticks,
         batch_discount_debt_x100,
         batch_discount_debt_ttl_ms,
         batch_discount_debt_season_id: season_id,

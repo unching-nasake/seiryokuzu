@@ -115,3 +115,113 @@ describe('handleSeasonRulesServerEvent: admin AP cap versioning', () => {
     expect(ctx.scheduleUserRefresh).not.toHaveBeenCalled();
   });
 });
+
+describe('handleSeasonRulesServerEvent: hourly_tick clock deduplication', () => {
+  it('GET先着で取得済みの同一Tickでは保護残Tickと建国待ちを二重減算せず、次Tickでは正当に減算し、別盤面では誤減算しない', () => {
+    let user: Record<string, unknown> = {
+      id: 1,
+      ap: 100,
+      max_ap: 1000,
+      faction_id: 0,
+      faction_create_cooldown_ticks: 1,
+      season_id: 1,
+      map_generation: 2,
+      clock_ticks: 10,
+    };
+    let factions: Array<Record<string, unknown>> = [
+      {
+        id: 1,
+        name: 'A',
+        color_id: 1,
+        leader_user_id: 10,
+        leader_name: 'L',
+        initial_core_used: 1,
+        territory_count: 5,
+        core_count: 1,
+        member_count: 1,
+        protection_remaining_ticks: 1,
+        season_id: 1,
+        map_generation: 2,
+        clock_ticks: 10,
+      },
+    ];
+    const stateRef = {
+      current: {
+        user,
+        factions,
+        diplomacy: { wars: [], ceasefire_proposals: [], truces: [], season_id: 1, map_generation: 2, clock_ticks: 10 },
+        season: { season_id: 1, game_rules: { point_settlement_interval_ticks: 10 } },
+      },
+    };
+    const listFactionsGenRef = { current: 5 };
+    const deps = {
+      stateRef,
+      seasonStatusGenRef: { current: 0 },
+      seasonInitializedRef: { current: true },
+      listFactionsGenRef,
+      setUser: vi.fn((updater: (prev: typeof user) => typeof user) => {
+        user = updater(user);
+        stateRef.current = { ...stateRef.current, user };
+      }),
+      setFactions: vi.fn((updater: (prev: typeof factions) => typeof factions) => {
+        factions = updater(factions);
+        stateRef.current = { ...stateRef.current, factions };
+      }),
+      setDiplomacy: vi.fn(),
+      updateSeasonState: vi.fn(),
+      syncEndgameBoostAndNotify: vi.fn(),
+      pushNotification: vi.fn(),
+      addToast: vi.fn(),
+      setFactionRefreshSeq: vi.fn(),
+      scheduleJitteredMetadataRefresh: vi.fn(),
+      refreshEncirclementTicks: vi.fn(),
+    } as unknown as ServerEventDeps;
+
+    // 1) 残2 -> DBで1 -> GETが先着(clock_ticks=10) -> 同TickのWS(clock_ticks=10)後着: 1を維持し二重減算しない
+    handleSeasonRulesServerEvent(
+      {
+        type: 'hourly_tick',
+        tick_number: 10,
+        promoted_cores: 0,
+        season_id: 1,
+        map_generation: 2,
+        clock_ticks: 10,
+      },
+      deps
+    );
+    expect(factions[0].protection_remaining_ticks).toBe(1);
+    expect(user.faction_create_cooldown_ticks).toBe(1);
+    expect(listFactionsGenRef.current).toBe(5);
+
+    // 2) 別盤面世代(map_generation=3)の通知では旧盤面の残Tickを誤減算しない
+    handleSeasonRulesServerEvent(
+      {
+        type: 'hourly_tick',
+        tick_number: 11,
+        promoted_cores: 0,
+        season_id: 1,
+        map_generation: 3,
+        clock_ticks: 11,
+      },
+      deps
+    );
+    expect(factions[0].protection_remaining_ticks).toBe(1);
+    expect(user.faction_create_cooldown_ticks).toBe(1);
+
+    // 3) 同一盤面世代の次のTick(clock_ticks=11)では正当に1減算して0になり、旧GET巻き戻し防止の世代が進む
+    handleSeasonRulesServerEvent(
+      {
+        type: 'hourly_tick',
+        tick_number: 11,
+        promoted_cores: 0,
+        season_id: 1,
+        map_generation: 2,
+        clock_ticks: 11,
+      },
+      deps
+    );
+    expect(factions[0].protection_remaining_ticks).toBe(0);
+    expect(user.faction_create_cooldown_ticks).toBe(0);
+    expect(listFactionsGenRef.current).toBe(6);
+  });
+});
