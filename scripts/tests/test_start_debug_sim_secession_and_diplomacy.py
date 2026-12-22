@@ -996,6 +996,83 @@ class StartDebugSimSecessionAndDiplomacyTests(StartDebugSimTestBase):
         )
         self.assertEqual(seen_hints, [[[10, 20]], [], []])
 
+    # (24) オンライン中（人間ログイン中）のアカウントとリーダー勢力は操作対象から除外する
+    def test_24_online_accounts_and_leaders_are_excluded(self) -> None:
+        from debug_sim.events import _strict_faction_leader_map
+
+        accounts = [
+            {"id": 1, "username": "HumanLeader", "faction_id": 1, "is_leader": True, "is_vice_leader": False, "is_online": True, "ap": 100},
+            {"id": 2, "username": "BotVice", "faction_id": 1, "is_leader": False, "is_vice_leader": True, "is_online": False, "ap": 100},
+            {"id": 3, "username": "BotLeader", "faction_id": 2, "is_leader": True, "is_vice_leader": False, "is_online": False, "ap": 100},
+        ]
+        # リーダーがオンライン中の勢力1は副リーダーへフォールバックせず除外する
+        leaders = sim._faction_leader_map(accounts)
+        self.assertNotIn(1, leaders)
+        self.assertEqual(leaders[2]["id"], 3)
+        strict = _strict_faction_leader_map(accounts)
+        self.assertNotIn(1, strict)
+        self.assertEqual(strict[2]["id"], 3)
+
+        # 無所属ユーザーが全員オンライン中なら建国・参加しない
+        calls: list[tuple[str, str]] = []
+
+        class OnlineOnlyClient:
+            def __init__(self, accs: list[dict], facs: list[dict]) -> None:
+                self.accs = accs
+                self.facs = facs
+
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                calls.append((method, path))
+                if path == "/api/admin/debug/accounts":
+                    return {"entity_generation": "gen-24", "accounts": self.accs, "factions": self.facs}, {}
+                if path == "/api/diplomacy":
+                    return {"alliances": [], "protectorates": [], "wars": [], "campaigns": []}, {}
+                raise AssertionError(f"unexpected call for online user: {method} {path}")
+
+        res_u = sim.try_random_unaffiliated_action(
+            OnlineOnlyClient(
+                [{"id": 10, "username": "Human", "faction_id": 0, "is_online": True, "ap": 100}],
+                [{"id": 1, "name": "開放国", "color_id": 1, "territory_count": 50, "member_count": 1, "join_policy": 0}],
+            ),
+            {"seiryokuzu_admin_session": "adm"},
+            sim.random.Random(1),
+            unclaimed_land_hints=[[10, 20]],
+        )
+        self.assertIsNone(res_u)
+
+        # 移籍候補がオンライン中なら移籍しない
+        res_tr = sim.try_random_member_transfer(
+            OnlineOnlyClient(
+                [
+                    {"id": 1, "username": "Leader", "faction_id": 1, "is_leader": True, "is_vice_leader": False, "is_online": False, "ap": 100},
+                    {"id": 2, "username": "HumanMem", "faction_id": 1, "is_leader": False, "is_vice_leader": False, "is_online": True, "ap": 100},
+                ],
+                [
+                    {"id": 1, "name": "弱小国", "color_id": 1, "territory_count": 20, "member_count": 2, "join_policy": 0},
+                    {"id": 2, "name": "安定強国", "color_id": 2, "territory_count": 300, "member_count": 2, "join_policy": 0},
+                ],
+            ),
+            {"seiryokuzu_admin_session": "adm"},
+            sim.random.Random(1),
+            faction_max_members=5,
+        )
+        self.assertIsNone(res_tr)
+
+        # リーダーがオンライン中の勢力は副リーダー任命しない
+        res_vp = sim.try_random_vice_leader_promotion(
+            OnlineOnlyClient(
+                [
+                    {"id": 1, "username": "HumanLeader", "faction_id": 1, "is_leader": True, "is_vice_leader": False, "is_online": True, "ap": 100},
+                    {"id": 2, "username": "MemA", "faction_id": 1, "is_leader": False, "is_vice_leader": False, "is_online": False, "ap": 50},
+                    {"id": 3, "username": "MemB", "faction_id": 1, "is_leader": False, "is_vice_leader": False, "is_online": False, "ap": 80},
+                ],
+                [{"id": 1, "name": "人間国"}],
+            ),
+            {"seiryokuzu_admin_session": "adm"},
+            sim.random.Random(1),
+        )
+        self.assertIsNone(res_vp)
+
 
 if __name__ == "__main__":
     unittest.main()

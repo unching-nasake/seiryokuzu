@@ -11,6 +11,7 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
     personalities: &HashMap<i64, BotPersonality>,
     active_wars: &HashSet<(i64, i64)>,
     subjects_of: &HashMap<i64, Vec<i64>>,
+    online_user_ids: &HashSet<i64>,
     max_ap: i64,
     rng: &mut BotRng,
 ) -> Result<usize, sqlx::Error> {
@@ -33,6 +34,9 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
     let mut members_by_fid: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
     for row in user_rows {
         let uid: i64 = row.get("id");
+        if online_user_ids.contains(&uid) {
+            continue;
+        }
         let fid: i64 = row.get("faction_id");
         let ap: i64 = row.get("ap");
         members_by_fid.entry(fid).or_default().push((uid, ap));

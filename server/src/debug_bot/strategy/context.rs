@@ -88,6 +88,7 @@ pub(super) struct DynamicDiplomacyContext {
     pub(super) cur_tick: i64,
     pub(super) ev_tick: i64,
     pub(super) alive_fids: Vec<i64>,
+    pub(super) human_fids: HashSet<i64>,
     pub(super) faction_names: HashMap<i64, String>,
     pub(super) protected_fids: HashSet<i64>,
     pub(super) alliance_of: HashMap<i64, i64>,
@@ -299,6 +300,7 @@ pub(super) async fn load_dynamic_diplomacy_context(
         // 同盟脱退ステップ直前に表示用 Tick を一度だけ採番し、membership_clock の cur_tick と混同しない。
         ev_tick: 0,
         alive_fids,
+        human_fids: HashSet::new(),
         faction_names,
         protected_fids,
         alliance_of,

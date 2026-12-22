@@ -16,8 +16,13 @@ from .world_seed import (
 )
 
 
+def _is_online(acc: dict[str, Any]) -> bool:
+    """アカウントが現在 WebSocket 接続中（人間ログイン中）かを返す。"""
+    return bool(acc.get("is_online", False))
+
+
 def _faction_leader_map(accounts: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
-    """各勢力の代表者（リーダー優先、次点で副リーダー）を返す。"""
+    """各勢力の代表者（リーダー優先、次点で副リーダー）を返す。代表者がオンライン中の勢力は除外する。"""
     leaders: dict[int, dict[str, Any]] = {}
     for acc in accounts:
         fid = int(acc.get("faction_id", 0))
@@ -29,7 +34,7 @@ def _faction_leader_map(accounts: list[dict[str, Any]]) -> dict[int, dict[str, A
             leaders[fid] = acc
         elif is_vice and fid not in leaders:
             leaders[fid] = acc
-    return leaders
+    return {fid: acc for fid, acc in leaders.items() if not _is_online(acc)}
 
 
 def _score_secession_candidate(
@@ -154,6 +159,7 @@ def try_random_secession(
         for acc in accounts
         if int(acc.get("faction_id", 0)) > 0
         and not bool(acc.get("is_leader", False))
+        and not _is_online(acc)
         and int(acc.get("ap", 1)) > 0
     ]
     if not candidates:
@@ -511,11 +517,11 @@ def try_random_alliance(
 
 
 def _strict_faction_leader_map(accounts: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
-    """各勢力の勢力主（is_leader=True）だけを返す。"""
+    """各勢力の勢力主（is_leader=True かつオフライン）だけを返す。"""
     leaders: dict[int, dict[str, Any]] = {}
     for acc in accounts:
         fid = int(acc.get("faction_id", 0))
-        if fid > 0 and bool(acc.get("is_leader", False)):
+        if fid > 0 and bool(acc.get("is_leader", False)) and not _is_online(acc):
             leaders[fid] = acc
     return leaders
 
@@ -1094,7 +1100,9 @@ def try_random_unaffiliated_action(
     entity_gen = snapshot.get("entity_generation")
     accounts = snapshot.get("accounts") or []
     factions = snapshot.get("factions") or []
-    unaffiliated = [a for a in accounts if int(a.get("faction_id", 0)) == 0]
+    unaffiliated = [
+        a for a in accounts if int(a.get("faction_id", 0)) == 0 and not _is_online(a)
+    ]
     if not unaffiliated:
         return None
 
@@ -1225,6 +1233,7 @@ def try_random_member_transfer(
             old_fid <= 0
             or bool(acc.get("is_leader", False))
             or bool(acc.get("is_vice_leader", False))
+            or _is_online(acc)
         ):
             continue
         old_f = faction_stats.get(old_fid)
@@ -1360,13 +1369,15 @@ def try_random_vice_leader_promotion(
     candidates: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
     for fid, members in members_by_fid.items():
         leaders = [m for m in members if bool(m.get("is_leader", False))]
-        if not leaders:
+        if not leaders or _is_online(leaders[0]):
             continue
         vices = [m for m in members if bool(m.get("is_vice_leader", False)) and not bool(m.get("is_leader", False))]
         regulars = [
             m
             for m in members
-            if not bool(m.get("is_leader", False)) and not bool(m.get("is_vice_leader", False))
+            if not bool(m.get("is_leader", False))
+            and not bool(m.get("is_vice_leader", False))
+            and not _is_online(m)
         ]
         if not regulars:
             continue

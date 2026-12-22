@@ -30,7 +30,7 @@ pub(super) async fn step_war_declarations(
     if war_roll || grudge_roll {
         let mut candidates: Vec<(i64, i64, f64)> = Vec::new();
         for &att in &ctx.alive_fids {
-            if ctx.protected_fids.contains(&att) {
+            if ctx.protected_fids.contains(&att) || ctx.human_fids.contains(&att) {
                 continue;
             }
             let Ok(att_u16) = u16::try_from(att) else {
@@ -53,7 +53,10 @@ pub(super) async fn step_war_declarations(
 
             for &def_u16 in adjs {
                 let def = i64::from(def_u16);
-                if def == att || !ctx.faction_names.contains_key(&def) || ctx.protected_fids.contains(&def)
+                if def == att
+                    || !ctx.faction_names.contains_key(&def)
+                    || ctx.protected_fids.contains(&def)
+                    || ctx.human_fids.contains(&def)
                 {
                     continue;
                 }
@@ -218,7 +221,7 @@ pub(super) async fn step_ally_joins(
             for r in join_rows {
                 let war_id: i64 = r.get("war_id");
                 let fid: i64 = r.get("fid");
-                if !ctx.faction_names.contains_key(&fid) {
+                if !ctx.faction_names.contains_key(&fid) || ctx.human_fids.contains(&fid) {
                     continue;
                 }
                 // 現在の参戦資格と実際に追加できる相手を確認してから上位候補へ入れる
@@ -443,6 +446,7 @@ pub(super) async fn step_ceasefires(
             if !ctx.active_wars.contains(&pair)
                 || joint_pairs.contains(&pair)
                 || scheduled_ceasefires.contains(&pair)
+                || ctx.human_fids.contains(&to_fid)
             {
                 continue;
             }
@@ -535,6 +539,8 @@ pub(super) async fn step_ceasefires(
                 || scheduled_ceasefires.contains(&pair)
                 || pending_individual.contains(&pair)
                 || handled_individual.contains(&pair)
+                || ctx.human_fids.contains(&fa)
+                || ctx.human_fids.contains(&fb)
             {
                 continue;
             }
@@ -687,7 +693,7 @@ pub(super) async fn step_ceasefires(
         .fetch_all(&mut **tx)
         .await?;
         for (offer_id, wid, sender_rep, recv_rep, effective_tick) in offer_rows {
-            if scheduled_war_ids.contains(&wid) {
+            if scheduled_war_ids.contains(&wid) || ctx.human_fids.contains(&recv_rep) {
                 continue;
             }
             let Some((rep_a, rep_b, camp_a, camp_b)) = joint_wars.get(&wid) else {
@@ -763,6 +769,8 @@ pub(super) async fn step_ceasefires(
             if scheduled_war_ids.contains(&wid)
                 || pending_war_ids.contains(&wid)
                 || handled_war_ids.contains(&wid)
+                || ctx.human_fids.contains(rep_a)
+                || ctx.human_fids.contains(rep_b)
             {
                 continue;
             }
