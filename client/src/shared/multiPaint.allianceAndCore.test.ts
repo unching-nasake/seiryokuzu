@@ -1,0 +1,284 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildMultiSelectExecutionSteps,
+  DEFAULT_COST_CONFIG,
+  MultiSelectPlanParams,
+  planMultiSelectExecution,
+} from './multiPaint';
+import { CELL_BYTES } from './protocol';
+import { baseParams, createLandBoard, naiveNearestOwnedDist, setCell } from './multiPaint.testHelpers';
+
+describe('multiPaint (alliance & core)', () => {
+  it('先行開戦で自動参戦する場合だけ保護中の同盟員を後続候補に戻す', () => {
+    const buf = createLandBoard(6);
+    setCell(buf, 6, 1, 1, { factionId: 1, layers: 1, isCore: true });
+    setCell(buf, 6, 2, 1, { factionId: 2, layers: 1 });
+    setCell(buf, 6, 1, 2, { factionId: 3, layers: 1 });
+    const cells = [{ x: 1, y: 2 }, { x: 2, y: 1 }];
+    const plan = (options: Partial<MultiSelectPlanParams> = {}, selected = cells) =>
+      planMultiSelectExecution(buf, 6, selected, baseParams({
+        protectedFactionTicks: new Map([[3, 5]]),
+        allianceGroups: [[2, 3]],
+        ...options,
+      }), (x, y, fid) => naiveNearestOwnedDist(buf, 6, x, y, fid));
+
+    const joined = plan();
+    expect(joined.executable.map(c => c.targetFactionId)).toEqual([2, 3]);
+    expect(joined.executable[1]).toMatchObject({ needsWarConfirm: false, requiresAutoJoin: true });
+    expect(joined.warTargets.map(w => w.factionId)).toEqual([2]);
+    expect(joined.withoutWar?.executable).toHaveLength(0);
+    expect(plan({ truceFactionTicks: new Map([[3, 2]]) }).executable.map(c => c.targetFactionId)).toEqual([2]);
+    expect(plan({ warFactionIds: new Set([2]) }).executable.map(c => c.targetFactionId)).toEqual([2]);
+    expect(plan({ canDeclareWar: false }).executable).toHaveLength(0);
+    const alone = plan({}, cells.slice(0, 1));
+    expect(alone.executable).toHaveLength(0);
+    expect(alone.skipped[0].reason).toContain('保護期間中');
+  });
+
+
+  it('同じ敵と交戦中の同盟国だけを攻撃の起点にし、同盟国内の攻撃は拒否する', () => {
+    const size = 50;
+    const buf = createLandBoard(size);
+    setCell(buf, size, 1, 1, { factionId: 1, isCore: true, layers: 1 });
+    setCell(buf, size, 40, 1, { factionId: 2, isCore: true, layers: 1 });
+    setCell(buf, size, 41, 1, { factionId: 3, layers: 1 });
+    const plan = (allies: Record<number, number[]>) => planMultiSelectExecution(
+      buf, size, [{x:40,y:1},{x:41,y:1}],
+      baseParams({targetLayers: 3, warFactionIds:new Set([3]), support:{ allies, invitations:[] }}),
+      (x,y,id) => naiveNearestOwnedDist(buf,size,x,y,id)
+    );
+    expect(plan({0:[2]}).executable).toHaveLength(0);
+    const shared = plan({0:[2],3:[2]});
+    expect(shared.executable).toHaveLength(1);
+    expect(shared.executable[0]).toMatchObject({targetFactionId:3,coreDistanceAddedAp:0,isEnclave:false,actionCount:1,targetLayers:1});
+    expect(buildMultiSelectExecutionSteps(shared.executable, shared.targetLayers)).toHaveLength(1);
+    expect(shared.skipped[0].reason).toContain('同盟国');
+  });
+
+  it.each([
+    { ttl: 5, quota: 0, distance: 2 },
+    { ttl: 5, quota: 1, distance: 0 },
+    { ttl: 0, quota: 1, distance: 7 },
+  ])('同盟国の旧中核復活と連結昇格を共同参戦先だけの距離に反映する %o', ({ ttl, quota, distance }) => {
+    const size = 12;
+    const buf = createLandBoard(size);
+    setCell(buf, size, 0, 1, { factionId: 1, layers: 1, isCore: true });
+    setCell(buf, size, 1, 1, { factionId: 3, layers: 1, isCore: true });
+    setCell(buf, size, 6, 1, { factionId: 2, layers: 1, oldCoreFaction: 3, oldCoreTtl: ttl });
+    setCell(buf, size, 7, 1, { factionId: 3, layers: 1 });
+    setCell(buf, size, 8, 1, { factionId: 2, layers: 1 });
+    setCell(buf, size, 9, 1, { factionId: 2, layers: 1, isCore: true });
+    setCell(buf, size, 6, 3, { factionId: 4, layers: 1 });
+    setCell(buf, size, 6, 4, { factionId: 1, layers: 1 });
+    const plan = planMultiSelectExecution(
+      buf, size, [{ x: 6, y: 1 }, { x: 8, y: 1 }, { x: 6, y: 3 }, { x: 6, y: 2 }],
+      baseParams({
+        warFactionIds: new Set([2, 4]),
+        support: { allies: { 0: [3], 2: [3] }, invitations: [] },
+        initialCoreRemaining: 1,
+        allyInitialCoreRemaining: { 3: quota },
+        costConfig: {
+          ...DEFAULT_COST_CONFIG, core_distance_threshold: 1, core_distance_step: 1, core_distance_rate: 1,
+        },
+      }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+    );
+    const [restore, joint, separate, neutral] = plan.executable;
+    expect(restore).toMatchObject({ x: 6, y: 1, supportOwner: 3 });
+    expect(restore.expectedNewCoreCoords).toBeUndefined();
+    expect(joint).toMatchObject({ x: 8, y: 1, supportOwner: 3, coreDistance: distance });
+    expect(separate).toMatchObject({ x: 6, y: 3, coreDistance: 6 });
+    expect(neutral).toMatchObject({ x: 6, y: 2, coreDistance: ttl ? 0 : 5 });
+    expect(neutral.expectedNewCoreCoords).toBeUndefined();
+  });
+
+  it('自勢力Aの枠0で支援先Bの枠が1から0へ変わったとき、旧中核復活は維持しつつ周囲占領地の初期中核化と後続AP割安見積もりをなくす', () => {
+    const size = 12;
+    const buf = createLandBoard(size);
+    // A(1)は離れた中核(0,1)、B(2)は中核(1,1)と敵C(3)が持つBの旧中核(5,1)に隣接する占領地(6,1)を持つ
+    setCell(buf, size, 0, 1, { factionId: 1, layers: 1, isCore: true });
+    setCell(buf, size, 1, 1, { factionId: 2, layers: 1, isCore: true });
+    setCell(buf, size, 5, 1, { factionId: 3, layers: 1, oldCoreFaction: 2, oldCoreTtl: 5 });
+    setCell(buf, size, 6, 1, { factionId: 2, layers: 1 });
+    setCell(buf, size, 7, 1, { factionId: 3, layers: 1 });
+    setCell(buf, size, 8, 1, { factionId: 3, layers: 1, isCore: true });
+    const runPlan = (bQuota: number) =>
+      planMultiSelectExecution(
+        buf,
+        size,
+        [
+          { x: 5, y: 1 },
+          { x: 7, y: 1 },
+        ],
+        baseParams({
+          warFactionIds: new Set([3]),
+          support: { allies: { 0: [2], 3: [2] }, invitations: [] },
+          initialCoreRemaining: 0,
+          allyInitialCoreRemaining: { 2: bQuota },
+          costConfig: {
+            ...DEFAULT_COST_CONFIG,
+            core_distance_threshold: 1,
+            core_distance_step: 1,
+            core_distance_rate: 1,
+          },
+        }),
+        (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+      );
+
+    // 対照: Bの枠1残り -> (5,1)旧中核復活で隣接の(6,1)も初期中核化 -> 後続(7,1)の中核距離は0
+    const withQuota = runPlan(1);
+    expect(withQuota.executable[0]).toMatchObject({ x: 5, y: 1, supportOwner: 2 });
+    expect(withQuota.executable[1]).toMatchObject({
+      x: 7,
+      y: 1,
+      supportOwner: 2,
+      coreDistance: 0,
+      coreDistanceAddedAp: 0,
+    });
+
+    // Bの枠0 -> (5,1)の旧中核復活自体は維持するが(6,1)は昇格しない -> 後続(7,1)の中核距離は2で割安にならない
+    const withoutQuota = runPlan(0);
+    expect(withoutQuota.executable[0]).toMatchObject({ x: 5, y: 1, supportOwner: 2 });
+    expect(withoutQuota.executable[1]).toMatchObject({
+      x: 7,
+      y: 1,
+      supportOwner: 2,
+      coreDistance: 2,
+    });
+    expect(withoutQuota.executable[1].coreDistanceAddedAp).toBeGreaterThan(0);
+  });
+
+  it('同盟国の非中核数を索引から一度だけ取得し、通常領土を得た後の連結昇格に反映する', () => {
+    const size = 10;
+    const buf = createLandBoard(size);
+    setCell(buf, size, 4, 3, { factionId: 1, layers: 1 });
+    setCell(buf, size, 9, 8, { factionId: 1, layers: 1, isCore: true });
+    setCell(buf, size, 0, 1, { factionId: 3, layers: 1, isCore: true });
+    const cells = Array.from({ length: 7 }, (_, i) => ({ x: i + 1, y: 1 }));
+    for (const { x, y } of cells) {
+      setCell(buf, size, x, y, {
+        factionId: 2, layers: 1,
+        ...(x === 1 || x === 7 ? { oldCoreFaction: 3, oldCoreTtl: 5 } : {}),
+      });
+    }
+    setCell(buf, size, 8, 1, { factionId: 2, layers: 1, isCore: true });
+    let allyLookups = 0;
+    const plan = planMultiSelectExecution(
+      buf, size, [...cells, { x: 4, y: 2 }],
+      baseParams({
+        warFactionIds: new Set([2]),
+        support: { allies: { 0: [3], 2: [3] }, invitations: [] },
+        allyInitialCoreRemaining: { 3: 5 },
+        getFactionCounts(fid) {
+          if (fid === 3) allyLookups++;
+          return { territory: fid === 3 ? 1 : fid === 2 ? 8 : 2, cores: 1 };
+        },
+        costConfig: {
+          ...DEFAULT_COST_CONFIG, core_distance_threshold: 1, core_distance_step: 1, core_distance_rate: 1,
+        },
+      }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+    );
+    expect(plan.executable.slice(0, 7).map((e) => e.supportOwner)).toEqual(Array(7).fill(3));
+    expect(plan.executable[7]).toMatchObject({ x: 4, y: 2, coreDistanceAddedAp: 0 });
+    expect(allyLookups).toBe(1);
+  });
+
+  it('海越え攻撃の出港地からの距離に同盟国が奪還した中核を使う', () => {
+    const size = 10;
+    const buf = createLandBoard(size);
+    for (let x = 0; x < size; x++) setCell(buf, size, x, 3, { land: false });
+    setCell(buf, size, 0, 0, { factionId: 1, layers: 1, isCore: true });
+    setCell(buf, size, 6, 1, { factionId: 3, layers: 1 });
+    setCell(buf, size, 6, 2, { factionId: 2, layers: 1, oldCoreFaction: 3, oldCoreTtl: 5 });
+    setCell(buf, size, 6, 4, { factionId: 2, layers: 1 });
+    setCell(buf, size, 6, 5, { factionId: 2, layers: 1, isCore: true });
+    const plan = planMultiSelectExecution(
+      buf, size, [{ x: 6, y: 2 }, { x: 6, y: 4 }],
+      baseParams({
+        warFactionIds: new Set([2]),
+        support: { allies: { 0: [3], 2: [3] }, invitations: [] },
+        costConfig: {
+          ...DEFAULT_COST_CONFIG, core_distance_threshold: 1, core_distance_step: 1, core_distance_rate: 1,
+        },
+      }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+    );
+    expect(plan.executable[1]).toMatchObject({ x: 6, y: 4, supportOwner: 3, coreDistance: 2 });
+  });
+
+  it.each([
+    { selfX: 0, order: [2, 1], supportOwner: 3 },
+    { selfX: 1, order: [1, 2], supportOwner: undefined },
+  ])('海越えの同コスト候補は最寄りの出港勢力が復活できる旧中核を優先する %o', ({ selfX, order, supportOwner }) => {
+    const size = 8;
+    const buf = new Uint8Array(size * size * CELL_BYTES);
+    setCell(buf, size, selfX, 3, { factionId: 1, layers: 1, isCore: true });
+    setCell(buf, size, 1, 1, { factionId: 3, layers: 1, isCore: true });
+    setCell(buf, size, 1, 0, { factionId: 4, layers: 1, isCore: true });
+    setCell(buf, size, 5, 1, { factionId: 2, layers: 1, oldCoreFaction: 1, oldCoreTtl: 5 });
+    setCell(buf, size, 5, 2, { factionId: 2, layers: 1, oldCoreFaction: 3, oldCoreTtl: 5 });
+    const plan = planMultiSelectExecution(
+      buf, size, [{ x: 5, y: 1 }, { x: 5, y: 2 }],
+      baseParams({
+        warFactionIds: new Set([2]),
+        support: { allies: { 0: [4, 3], 2: [4, 3] }, invitations: [] },
+        costConfig: {
+          ...DEFAULT_COST_CONFIG, core_distance_threshold: 1, core_distance_step: 1, core_distance_rate: 1,
+        },
+      }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+    );
+    expect(plan.executable.map((e) => e.y)).toEqual(order);
+    expect(plan.executable[0].supportOwner).toBe(supportOwner);
+    expect(plan.executable[1].coreDistanceAddedAp).toBe(0);
+  });
+
+  it('先行手で自国の港の方が近くなったら、取得先と旧中核の優先度を両方更新する', () => {
+    const size = 8;
+    const buf = new Uint8Array(size * size * CELL_BYTES);
+    setCell(buf, size, 0, 5, { factionId: 1, layers: 1, isCore: true });
+    setCell(buf, size, 1, 1, { factionId: 3, layers: 1, isCore: true });
+    const restore = { factionId: 2, layers: 1, oldCoreFaction: 1, oldCoreTtl: 5 };
+    setCell(buf, size, 3, 4, restore);
+    setCell(buf, size, 5, 2, { ...restore, oldCoreFaction: 3 });
+    setCell(buf, size, 5, 3, restore);
+    const plan = planMultiSelectExecution(
+      buf, size, [{ x: 3, y: 4 }, { x: 5, y: 2 }, { x: 5, y: 3 }],
+      baseParams({
+        warFactionIds: new Set([2]),
+        support: { allies: { 0: [3], 2: [3] }, invitations: [] },
+        costConfig: {
+          ...DEFAULT_COST_CONFIG, core_distance_threshold: 1, core_distance_step: 1, core_distance_rate: 1,
+        },
+      }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+    );
+    expect(plan.executable.map((e) => e.y)).toEqual([4, 3, 2]);
+    expect(plan.executable.every((e) => e.supportOwner === undefined)).toBe(true);
+    expect(plan.executable[1].coreDistance).toBe(2);
+  });
+
+  it('同盟国の旧中核に自国が隣接したら、復活できる別の中核を先に取る', () => {
+    const size = 6;
+    const buf = createLandBoard(size);
+    setCell(buf, size, 1, 1, { factionId: 1, layers: 1, isCore: true });
+    setCell(buf, size, 4, 1, { factionId: 3, layers: 1, isCore: true });
+    const restore = { factionId: 2, layers: 1, oldCoreFaction: 1, oldCoreTtl: 5 };
+    setCell(buf, size, 2, 1, restore);
+    setCell(buf, size, 3, 1, { ...restore, oldCoreFaction: 3 });
+    setCell(buf, size, 1, 2, restore);
+    const plan = planMultiSelectExecution(
+      buf, size, [{ x: 2, y: 1 }, { x: 3, y: 1 }, { x: 1, y: 2 }],
+      baseParams({
+        warFactionIds: new Set([2]),
+        support: { allies: { 0: [3], 2: [3] }, invitations: [] },
+      }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+    );
+    expect(plan.executable.map((e) => e.x)).toEqual([2, 1, 3]);
+    expect(plan.executable[2].supportOwner).toBeUndefined();
+    expect(plan.executable[2].expectedNewCoreCoords).toBeUndefined();
+  });
+
+});
