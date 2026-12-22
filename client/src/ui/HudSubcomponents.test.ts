@@ -565,7 +565,7 @@ describe('HoverInspectorPanel 所有勢力の同盟名表示', () => {
     }
   });
 
-  it('マス詳細のHTTP未着時はWorker暫定既定値(10)ではなく現行ルール(40)の中核産出を表示する', () => {
+  it('中核マスの開発度は項目名「開発度」と開発値のみを表示し、詳細ツールチップでは現行ルール(40)の中核産出を使う', () => {
     const doc = new FakeDocument();
     vi.stubGlobal('document', doc);
     vi.stubGlobal('window', globalThis);
@@ -576,7 +576,7 @@ describe('HoverInspectorPanel 所有勢力の同盟名表示', () => {
       terrain: 1,
       factionId: 7,
       isCore: true,
-      development: 1,
+      development: 3,
       incomePerTick: 10, // Worker が既定ルールで算出した古い暫定値
     };
     const baseProps = {
@@ -598,8 +598,23 @@ describe('HoverInspectorPanel 所有勢力の同盟名表示', () => {
 
     try {
       act(() => render(h(HoverInspectorPanel, baseProps), root));
-      expect(root.textContent).toContain('40');
-      expect(root.textContent).not.toContain('+10');
+      const allStrong = (node: unknown): HTMLElement[] => {
+        const el = node as { tagName?: string; childNodes?: unknown[] };
+        const result: HTMLElement[] = [];
+        if (typeof el.tagName === 'string' && el.tagName.toLowerCase() === 'strong') {
+          result.push(el as unknown as HTMLElement);
+        }
+        for (const child of el.childNodes ?? []) {
+          result.push(...allStrong(child));
+        }
+        return result;
+      };
+      expect(root.textContent).toContain('開発度3');
+      expect(root.textContent).not.toContain('開発 / 決算産出');
+      const devStrong = allStrong(root).find((el) => el.textContent === '3');
+      expect(devStrong).toBeDefined();
+      expect(devStrong!.getAttribute('title')).toContain('+200');
+      expect(devStrong!.getAttribute('title')).not.toContain('+10');
     } finally {
       render(null, root);
       clearCellMetaCache();
