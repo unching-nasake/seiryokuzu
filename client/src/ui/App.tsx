@@ -2164,6 +2164,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         singleSupport={{ checked: singleSupport, onChange: setSingleSupport }}
         multiSupport={{ checked: multiSupport, onChange: setMultiSupport }}
         onOpenAuthModal={() => setModal('auth')}
+        onOpenHelpModal={() => openModalSafely('help')}
         user={user}
         season={season}
         factions={factions}

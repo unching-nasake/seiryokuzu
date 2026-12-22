@@ -51,6 +51,7 @@ export interface BottomHudHostProps {
   subscribeInspect: (cb: () => void) => () => void;
   getActiveInfo: () => HoverInfo | null;
   onOpenAuthModal: () => void;
+  onOpenHelpModal: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
 
@@ -531,6 +532,7 @@ export function BottomHudHost(props: BottomHudHostProps) {
       <ToolPanel
         supportOption={hasSupportRelation(props.diplomacy, props.user?.faction_id ?? 0) ? props.singleSupport : undefined}
         onOpenAuthModal={props.onOpenAuthModal}
+        onOpenHelpModal={props.onOpenHelpModal}
         actionMode={tools.actionMode}
         availableAp={props.availableAp}
         phase={props.season.phase}

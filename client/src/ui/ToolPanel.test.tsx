@@ -12,11 +12,13 @@ it('スマホ幅で操作パネルを開閉でき、畳んだままPC幅にし�
   vi.stubGlobal('window', win);
   const root = doc.body as unknown as Element;
   const noop = vi.fn();
+  const onOpenHelpModal = vi.fn();
   try {
     const show = (user: UserProfile | null) => act(() => {
       render(
         <ToolPanel
           actionMode={0} availableAp={10} phase="active" user={user} onOpenAuthModal={noop}
+          onOpenHelpModal={onOpenHelpModal}
           canRecolor={false} effectivePaintColorId={null} myFactionColorId={null}
           paintPaletteOpen={false} eyedropperActive={false} selectedColorId={0}
           recentColors={[]} isAutoPaintRunning={user?.faction_id === 1} hasAutoPaintDraft={user?.faction_id === 1}
@@ -32,7 +34,9 @@ it('スマホ幅で操作パネルを開閉でき、畳んだままPC幅にし�
     });
     const checkRoles = () => {
       show(null);
-      expect(doc.body.textContent).toBe('＋－ログイン / 登録');
+      expect(doc.body.textContent).toBe('＋－遊び方ログイン / 登録');
+      const helpBtn = doc.body.findAll((el) => el.getAttribute('aria-label') === '遊び方：ゲームルールを開く')[0];
+      expect(helpBtn).toBeDefined();
       show({ faction_id: 0 } as UserProfile);
       expect(doc.body.textContent).toContain('複数選択');
       expect(doc.body.textContent).toContain('自動 OFF');
@@ -43,6 +47,11 @@ it('スマホ幅で操作パネルを開閉でき、畳んだままPC幅にし�
       expect(auto.getAttribute('aria-label')).toContain('稼働中、未保存の下書きあり');
     };
     checkRoles();
+    show(null);
+    const helpBtn = doc.body.findAll((el) => el.getAttribute('aria-label') === '遊び方：ゲームルールを開く')[0];
+    act(() => helpBtn.click());
+    expect(onOpenHelpModal).toHaveBeenCalledTimes(1);
+    show({ faction_id: 0 } as UserProfile);
     const toggle = doc.body.findAll((el) => el.className.includes('tool-panel-toggle'))[0];
     expect(doc.body.textContent).toContain('複数選択');
     act(() => toggle.click());

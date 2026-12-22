@@ -8,7 +8,7 @@ import {
   UserProfile,
 } from '../shared/protocol';
 import { PaintActionButton } from './HudSubcomponents';
-import { IconAuto, IconPalette, IconPipette, IconSelectBox } from './Icons';
+import { IconAuto, IconHelp, IconPalette, IconPipette, IconSelectBox } from './Icons';
 import { useCompactViewport } from './useCompactViewport';
 import { ColorPaletteGrid } from './ColorPaletteGrid';
 
@@ -41,6 +41,7 @@ export interface ToolPanelProps {
   onSelectPaintColor: (colorId: number) => void;
   onSelectRecolorColor: (colorId: number) => void;
   onOpenAuthModal: () => void;
+  onOpenHelpModal: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onToggleConfirmTapMode: (checked: boolean) => void;
@@ -55,6 +56,16 @@ export function ToolPanel(props: ToolPanelProps) {
     return (
       <aside class="tool-panel viewer-bar" aria-label="盤面の閲覧">
         <ZoomButtons {...props} isTouchUi={isTouchUi} />
+        <button
+          type="button"
+          class="btn btn-sm btn-with-icon"
+          title="遊び方・操作方法・ルールのマニュアルを開く (?)"
+          aria-label="遊び方：ゲームルールを開く"
+          onClick={props.onOpenHelpModal}
+        >
+          <IconHelp class="ui-icon-sm" />
+          <span>遊び方</span>
+        </button>
         <button type="button" class="btn btn-primary btn-sm" onClick={props.onOpenAuthModal}>
           ログイン / 登録
         </button>
