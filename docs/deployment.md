@@ -138,6 +138,7 @@ Turnstile を有効にするには両方のキーを設定します。両方と�
 | `SEIRYOKUZU_VAPID_PRIVATE_KEY`  | 自動生成                          | Web Push 用 VAPID 秘密鍵（P-256 32B スカラー Base64URL、`PUBLIC_KEY` とペア指定。未設定時は自動生成して SQLite DB に永続化） |
 | `SEIRYOKUZU_VAPID_SUBJECT`      | `mailto:noreply@seiryokuzu.local` | VAPID `sub` クレーム（`mailto:` または `https://`）                                                                          |
 | `SEIRYOKUZU_PUSH_ALLOWED_HOSTS` | 未設定                            | 標準ブラウザ以外の Web Push 配信先を追加許可するホスト一覧（カンマ区切り、完全一致または `.` 始まりでサフィックス一致）      |
+| `SEIRYOKUZU_DISABLE_PUSH`       | `0`                               | `1` で Web Push 配信ワーカーと送信キュー投入を抑止（復旧訓練・隔離検証環境での誤送信防止用）                                 |
 | `SEIRYOKUZU_RAYON_THREADS`      | 自動算出                          | CPU 並列処理 (Rayon) スレッド数（`1..=64`。未指定時は `RAYON_NUM_THREADS` を優先、両方未指定なら利用可能コア数から自動算出） |
 | `RUST_LOG`                      | `info,sqlx=warn`                  | ログ出力レベル・フィルタ（`tracing-subscriber` の `EnvFilter` 形式）                                                         |
 
@@ -151,7 +152,7 @@ Turnstile を有効にするには両方のキーを設定します。両方と�
   - Nginx / Caddy で `X-Real-IP` を渡す場合、サーバーは `.env` を自動読込しないため、`SEIRYOKUZU_TRUST_PROXY=1`・`SEIRYOKUZU_TRUSTED_PROXIES`（接続元プロキシの IP/CIDR）・`SEIRYOKUZU_PROXY_IP_HEADER=x-real-ip` を必ずセットで注入する（転送元信頼が無効だと全員がプロキシ IP 扱いとなり、11本目以降の同時 WebSocket 接続が拒否されます）。
   - [`deploy/Caddyfile.example`](../deploy/Caddyfile.example) 単体では Nginx の `limit_conn` のような IP 単位の同時接続数制限を満たさないため、必要なら前段の L4/ファイアウォール制限や接続制限モジュールを併用する。
 - **COOP / COEP ヘッダと `SharedArrayBuffer`**: バックエンドと開発用 Vite サーバーは `Cross-Origin-Opener-Policy: same-origin` を付与します。`Cross-Origin-Embedder-Policy` はバックエンドでは通常 `require-corp`、Turnstile 有効時は `credentialless` です。Vite は常に `credentialless` を使います。リバースプロキシや CDN 側でこれらを削除・上書きせずそのまま透過させてください。なお、ヘッダが欠落した場合や `SharedArrayBuffer` 非対応環境でも、クライアントは通常の `ArrayBuffer` 転送方式へ自動フォールバックして動作します。
-- **DB / バックアップ配置の制約**: `SEIRYOKUZU_STATIC_DIR` 配下に DB ファイルやバックアップディレクトリを置くと、本番モード（`SEIRYOKUZU_DEVMODE=0`）では静的配信による漏洩防止のため起動エラーで拒否されます。また、同一 DB に対するサーバーバイナリの更新・切り戻しでは、旧版と新版を混在起動せず必ず全プロセスを停止してから起動してください。
+- **DB / バックアップ配置の制約**: `SEIRYOKUZU_STATIC_DIR` 配下に DB ファイルやバックアップディレクトリを置くと、本番モード（`SEIRYOKUZU_DEVMODE=0`）では静的配信による漏洩防止のため起動エラーで拒否されます。また、同一 DB に対するサーバーバイナリの更新・切り戻しでは、旧版と新版を混在起動せず必ず全プロセスを停止してから起動してください。なお、SQLite スキーマ版（`SCHEMA_VERSION`）が上がる更新後は旧バイナリで同一 DB を開けないため（起動前検査で拒否されます）、更新前に必ずバックアップを取得し、切り戻し時は更新前バックアップから DB を復元してください。
 ### 環境識別子 (`.seiryokuzu_deploy_id`) とバックアップの保全・確認
 
 - **世代の分離**: 定期・手動バックアップは DB 内の所有元 ID、環境識別子、正規化した DB パスの組み合わせで世代を分離します。環境識別子には `SEIRYOKUZU_BACKUP_INSTANCE_ID` を優先し、未指定時は DB の実体親ディレクトリに自動生成する `.seiryokuzu_deploy_id` を使います。別環境にコピーせず各環境で保持してください。

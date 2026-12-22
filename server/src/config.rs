@@ -251,6 +251,11 @@ pub struct Config {
     pub rayon_threads: Option<usize>,
 }
 
+/// `SEIRYOKUZU_DISABLE_PUSH` による Web Push 送信抑止（復旧訓練・隔離検証向け）を返す
+pub(crate) fn is_push_disabled_env() -> bool {
+    parse_env_bool_warn("SEIRYOKUZU_DISABLE_PUSH", false)
+}
+
 /// 環境変数文字列を真偽値として解釈し、未対応の非空値時は警告を出して規定値を返す
 fn parse_env_bool_warn(key: &str, default: bool) -> bool {
     let Ok(val) = env::var(key) else {

@@ -30,15 +30,23 @@ pub fn spawn_all(ctx: &StartupContext) -> BackgroundTasks {
         task1: tokio::spawn(flush_board(Arc::clone(state), state.subscribe_shutdown())),
         task2: tokio::spawn(watch_ticks(Arc::clone(state), state.subscribe_shutdown(), ctx.is_resumed_existing_season, ctx.init_last_tick_hour, ctx.init_last_tick_minute)),
         task3: tokio::spawn(maintain_database(Arc::clone(state), state.subscribe_shutdown(), ctx.checkpoint.clone())),
-        task4: tokio::spawn(push::run_push_worker(
-            state.pool.clone(),
-            state.vapid_keys.read().clone().expect("VAPID keys initialized"),
-            state.config.push_allowed_hosts.clone(),
-            Arc::clone(&state.web_push_sent_count),
-            Arc::clone(&state.web_push_failed_count),
-            state.take_push_receiver().expect("push_rx exists once"),
-            state.subscribe_shutdown(),
-        )),
+        task4: if state.push_disabled.load(Ordering::Acquire) {
+            let mut rx = state.subscribe_shutdown();
+            let _unused_rx = state.take_push_receiver();
+            tokio::spawn(async move {
+                wait_for_shutdown_watch(&mut rx).await;
+            })
+        } else {
+            tokio::spawn(push::run_push_worker(
+                state.pool.clone(),
+                state.vapid_keys.read().clone().expect("VAPID keys initialized"),
+                state.config.push_allowed_hosts.clone(),
+                Arc::clone(&state.web_push_sent_count),
+                Arc::clone(&state.web_push_failed_count),
+                state.take_push_receiver().expect("push_rx exists once"),
+                state.subscribe_shutdown(),
+            ))
+        },
         task5: tokio::spawn(ws::run_online_users_broadcaster(Arc::clone(state), Duration::from_secs(2))),
         task6: tokio::spawn(backup_database(Arc::clone(state), state.subscribe_shutdown())),
     }

@@ -215,6 +215,10 @@ pub(super) async fn bootstrap_server_with_clock(
         .init_vapid_keys()
         .await
         .map_err(|e| format!("Web Push VAPID 鍵の初期化に失敗しました: {}", e))?;
+    if crate::config::is_push_disabled_env() {
+        state.push_disabled.store(true, Ordering::Release);
+        warn!("SEIRYOKUZU_DISABLE_PUSH=1 のため Web Push 送信を抑止します");
+    }
     // 初回起動時は盤面・シーズン情報と同一トランザクションで起動エポックを確定し、
     // 途中失敗（設定ミス等）の後に server_boot_epoch だけが残って再試行不能になるのを防ぐ。
     if recorded_season_id.is_some() {
