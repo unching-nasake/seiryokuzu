@@ -728,7 +728,21 @@ pub async fn respond_ceasefire(
 
     let season_id = state.current_season_id();
     // 承認時の条件検証は書き込みロック取得前に盤面評価を実行し、不成立なら提案を削除せず 409 を返す
+    // 条件種別や確認情報エラーを第三者・旧セッションへ漏らさないよう、権限・宛先を先に照合する
     let pre_terms = if payload.accept {
+        let pre_role = match fetch_user_faction_role_ex(&state.pool, season_id, uid).await {
+            Ok(role) => role,
+            Err(resp) => return resp,
+        };
+        if let Err(r) = verify_faction_update_actor(&headers, uid, pre_role.faction_id) {
+            return r;
+        }
+        if pre_role.faction_id <= 0
+            || pre_role.leader_user_id.is_none()
+            || (!pre_role.is_leader && !pre_role.is_vice_leader)
+        {
+            return api_err(StatusCode::FORBIDDEN, "停戦権限がありません");
+        }
         let pre_prop: Option<(i64, i64, String)> = match sqlx::query_as(
             "SELECT from_faction_id, to_faction_id, terms_json
              FROM ceasefire_proposals CROSS JOIN membership_clock
@@ -742,7 +756,10 @@ pub async fn respond_ceasefire(
             Ok(opt) => opt,
             Err(e) => return api_internal_err("停戦提案事前確認失敗", e),
         };
-        if let Some((_, _, ref terms_raw)) = pre_prop {
+        if let Some((_, to_fid, ref terms_raw)) = pre_prop {
+            if to_fid != pre_role.faction_id {
+                return api_err(StatusCode::FORBIDDEN, "自勢力宛ての停戦提案ではありません");
+            }
             let parsed = match crate::db::ceasefire_terms::parse_terms_json_strict(terms_raw) {
                 Ok(t) => t,
                 Err(reason) => return api_err(StatusCode::CONFLICT, reason),

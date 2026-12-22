@@ -2156,3 +2156,82 @@ async fn ceasefire_composite_protectorate_rejects_disconnecting_cession_on_propo
         "unexpected accept body: {accept_body}"
     );
 }
+
+#[tokio::test]
+async fn third_party_cannot_probe_ceasefire_terms_via_respond() {
+    use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
+
+    let state = Arc::new(AppState::new(
+        test_config(),
+        init_memory_db().await.unwrap(),
+        Board::from_terrain(50, 50, &vec![1u8; 50 * 50]),
+        MapGenParams::default_with_seed(1),
+        1,
+    ));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    for (id, name, tok) in [
+        (1i64, "A", "tok_probe_a"),
+        (2, "B", "tok_probe_b"),
+        (3, "C", "tok_probe_c"),
+    ] {
+        insert_test_user(&state.pool, name, tok).await;
+        sqlx::query("UPDATE users SET faction_id = ? WHERE id = ?")
+            .bind(id)
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, is_extinct, ever_had_territory, created_at)
+             VALUES (?, 1, ?, ?, ?, 1, 1, 0, 1, '2026')",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(id)
+        .bind(id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (?, ?, '2026')")
+            .bind(id)
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO diplomacy_wars(season_id, faction_a, faction_b, started_at) VALUES (1, 1, 2, '2026')")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let terms_json = serialize_terms(&[CeasefireTerm::PointTransfer {
+        from_faction_id: 2,
+        to_faction_id: 1,
+        amount: 500,
+    }])
+    .unwrap();
+    let pid: i64 = sqlx::query_scalar(
+        "INSERT INTO ceasefire_proposals(season_id, from_faction_id, to_faction_id, proposed_by, created_at, expires_tick, effective_tick, terms_json)
+         VALUES (1, 1, 2, 1, '2026', 10, 20, ?) RETURNING id",
+    )
+    .bind(&terms_json)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+
+    // 第三者 (勢力3 leader=u3) が承認APIを叩いても条件エラー (409 client_upgrade_required) を漏らさず 403 を返す
+    let resp = respond_ceasefire(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 9], 4609))),
+        State(state.clone()),
+        auth_headers("tok_probe_c"),
+        Path(pid),
+        Json(CeasefireRespondPayload {
+            accept: true,
+            expected_proposal_id: None,
+            expected_terms_version: None,
+            terms_display_version: None,
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}
