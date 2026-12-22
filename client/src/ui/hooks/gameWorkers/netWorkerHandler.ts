@@ -706,9 +706,16 @@ if (msg.rawBytes && msg.gpuBytes) {
   return;
 }
 const isAuthoritativeSnapshot = msg.authoritative !== false;
+const reconcileDeferred = msg.reconcileDeferred === true;
 const snapBufferGen = msg.bufferGen ?? params.bufferGenRef.current;
-state.batchReconciler.noteSnapshot(msg.snapshotGen, msg.boardVersion, msg.wsConnSeq, snapBufferGen);
 if (isAuthoritativeSnapshot) {
+  state.batchReconciler.noteSnapshot(
+    msg.snapshotGen,
+    msg.boardVersion,
+    msg.wsConnSeq,
+    snapBufferGen,
+    !reconcileDeferred
+  );
   params.encirclementTicksMapRef.current = new Map();
   if (params.supplyCutTicksMapRef) {
     params.supplyCutTicksMapRef.current = new Map();
@@ -726,6 +733,9 @@ if (isAuthoritativeSnapshot) {
     snapBufferGen
   );
   deps.scheduleJitteredEncirclementTicksRefresh(true);
+  if (!reconcileDeferred) {
+    state.batchReconciler.reconcile(curBuf, true);
+  }
 } else {
   deps.noteEncirclementSnapshotVersion?.(
     msg.boardVersion,
@@ -734,7 +744,6 @@ if (isAuthoritativeSnapshot) {
     snapBufferGen
   );
 }
-state.batchReconciler.reconcile(curBuf, true);
 params.notifyMinimapListeners();
 params.setBoardLoaded(true);
 params.labelDirtyRef.current = true;
@@ -1538,16 +1547,64 @@ export function createNetWorkerMessageHandler(
             msg.bufferGen ?? params.bufferGenRef.current
           );
         }
+        const isAuthoritativeDev = msg.authoritative !== false;
+        const devReconcileDeferred = msg.reconcileDeferred === true;
+        let devAccepted = false;
+        if (isAuthoritativeDev && !devReconcileDeferred) {
+          devAccepted = state.batchReconciler.noteDevSnapshot(
+            msg.bufferGen ?? params.bufferGenRef.current,
+            msg.wsConnSeq
+          );
+          if (devAccepted) {
+            state.batchReconciler.reconcile(curBuf, true);
+          }
+        }
+        params.requestOverlayRedrawRef.current();
+        deps.scheduleActiveInspectRefresh();
+        if (params.stateRef.current.actionMode === 2 || devAccepted) {
+          params.scheduleMultiSelectPlanRef.current();
+        }
+        break;
+      }
+      case 'devSnapshotReconcileReady': {
+        if (params.timelapseModeRef.current || !curBuf) break;
+        if (msg.bufferGen !== undefined && msg.bufferGen !== params.bufferGenRef.current) break;
+        if (
+          msg.wsConnSeq !== undefined &&
+          params.boardSyncConnSeqRef?.current !== null &&
+          params.boardSyncConnSeqRef?.current !== undefined &&
+          msg.wsConnSeq !== params.boardSyncConnSeqRef.current
+        ) {
+          break;
+        }
         const devAccepted = state.batchReconciler.noteDevSnapshot(
           msg.bufferGen ?? params.bufferGenRef.current,
           msg.wsConnSeq
         );
         if (devAccepted) {
           state.batchReconciler.reconcile(curBuf, true);
+          params.scheduleMultiSelectPlanRef.current();
         }
-        params.requestOverlayRedrawRef.current();
-        deps.scheduleActiveInspectRefresh();
-        if (params.stateRef.current.actionMode === 2 || devAccepted) {
+        break;
+      }
+      case 'snapshotReconcileReady': {
+        if (params.timelapseModeRef.current || !curBuf) break;
+        if (msg.bufferGen !== undefined && msg.bufferGen !== params.bufferGenRef.current) break;
+        if (
+          msg.wsConnSeq !== undefined &&
+          params.boardSyncConnSeqRef?.current !== null &&
+          params.boardSyncConnSeqRef?.current !== undefined &&
+          msg.wsConnSeq !== params.boardSyncConnSeqRef.current
+        ) {
+          break;
+        }
+        const accepted = state.batchReconciler.noteBoardReconcileReady(
+          msg.bufferGen ?? params.bufferGenRef.current,
+          msg.wsConnSeq,
+          msg.boardVersion
+        );
+        if (accepted) {
+          state.batchReconciler.reconcile(curBuf, true);
           params.scheduleMultiSelectPlanRef.current();
         }
         break;
@@ -1595,6 +1652,7 @@ export function createNetWorkerMessageHandler(
         }
         params.requestOverlayRedrawRef.current();
         deps.scheduleActiveInspectRefresh();
+        state.batchReconciler.reconcile(curBuf, false);
         if (params.stateRef.current.actionMode === 2) {
           params.scheduleMultiSelectPlanRef.current();
         }

@@ -857,4 +857,60 @@ describe('重ね塗りの遅延成功応答と確定層数の照合', () => {
     expect(ctx.removeMultiSelectCells).toHaveBeenCalledWith([{ x: 2, y: 2 }]);
     expect(ctx.restoreMultiSelectCells).not.toHaveBeenCalled();
   });
+
+  it('保留差分がある正式全量では差分再生完了(noteBoardReconcileReady)まで結果不明を確定せず、成功セルを復元しない（SAB/非SAB・正当失敗）', () => {
+    for (const sabEnabled of [false, true]) {
+      const board = makeBoard({ bw: 4, bh: 4, sabEnabled });
+      board.setCell(1, 1, 2, 1); // +1確定前の全量（層1）
+      board.setCell(2, 2, 2, 1); // 正当に失敗したセル（層1のまま）
+      const actor = { wsGen: 1, userId: 7, logoutId: 's1', factionId: 2 };
+      const ctx = makeDeps(board.buf, {
+        stateRef: { current: { user: { id: 7, logout_id: 's1', faction_id: 2 } } },
+      });
+      ctx.unknownBatchCells.set('1,1', {
+        ...actor,
+        actionId: 10,
+        x: 1,
+        y: 1,
+        colorId: 3,
+        selectionGen: 10,
+        expectedOwner: 2,
+        expectedNextLayer: 2,
+        targetLayer: 2,
+        maxLayers: 10,
+      });
+      ctx.unknownBatchCells.set('2,2', {
+        ...actor,
+        actionId: 11,
+        x: 2,
+        y: 2,
+        colorId: 3,
+        selectionGen: 10,
+        expectedOwner: 2,
+        expectedNextLayer: 2,
+        targetLayer: 2,
+        maxLayers: 10,
+      });
+
+      const rec = createBatchCellReconciler(ctx.deps);
+      // 保留差分ありの正式全量（synced = false）ではまだ確定・復元しない
+      rec.noteSnapshot(2, 10, 1, 1, false);
+      rec.reconcile(board.buf, true);
+      expect(ctx.unknownBatchCells.size).toBe(2);
+      expect(ctx.restoreMultiSelectCells).not.toHaveBeenCalled();
+      expect(ctx.removeMultiSelectCells).not.toHaveBeenCalled();
+
+      // 保留差分が適用されて (1,1) が層2になる（(2,2) は層1のまま）
+      board.setCell(1, 1, 2, 2);
+      // 旧世代の reconcileReady は無視
+      expect(rec.noteBoardReconcileReady(0, 1, 11)).toBe(false);
+      expect(rec.noteBoardReconcileReady(1, 99, 11)).toBe(false);
+      // 現世代の reconcileReady で確定：(1,1) は解除、(2,2) は正当失敗として復元
+      expect(rec.noteBoardReconcileReady(1, 1, 11)).toBe(true);
+      rec.reconcile(board.buf, true);
+      expect(ctx.unknownBatchCells.size).toBe(0);
+      expect(ctx.removeMultiSelectCells).toHaveBeenCalledWith([{ x: 1, y: 1 }]);
+      expect(ctx.restoreMultiSelectCells).toHaveBeenCalledWith([{ x: 2, y: 2, colorId: 3 }]);
+    }
+  });
 });
