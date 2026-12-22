@@ -111,7 +111,7 @@ export function glossary(season: SeasonStatus): Term[] {
     },
     {
       category: '勢力・外交・見た目', title: '部分割譲 / 併合', link: 'guide-diplomacy-transfer',
-      text: '部分割譲は最低1領土・1中核を残して領土を譲ります。併合では全領土と全メンバーが受取勢力に移り、元勢力は消滅します。',
+      text: '部分割譲は最低1領土・1中核を残して領土を譲ります。併合では全領土・全メンバー・勢力ポイント（負債含む）が受取勢力に移り、元勢力は消滅します。',
     },
     {
       category: '勢力・外交・見た目', title: '分離独立', link: 'guide-diplomacy-secession',

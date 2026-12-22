@@ -84,6 +84,7 @@ export type CessionConfirmState =
       cellCount: number;
       coreCount: number;
       annexationMembers: string | null;
+      absorbedDebt?: number | null;
     }
   | {
       kind: 'accept';
@@ -97,6 +98,7 @@ export type CessionConfirmState =
       cellCount: number;
       coreCount: number;
       annexationMembers: string | null;
+      absorbedDebt?: number | null;
     }
   | {
       kind: 'reject';
@@ -945,6 +947,10 @@ export function useCessionController({
             cellCount: detail.active_cell_count,
             coreCount: detail.active_core_count,
             annexationMembers: detail.mode === 'all' ? formatAnnexationMembers(detail) : null,
+            absorbedDebt:
+              detail.mode === 'all' && typeof detail.from_points === 'number' && detail.from_points < 0
+                ? detail.from_points
+                : null,
           });
         } catch (err) {
           if (!currentOfficer() || !cessionFetchGuardRef.current.isCurrent(proposal.id, fetchGen)) return;

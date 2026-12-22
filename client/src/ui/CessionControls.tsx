@@ -13,6 +13,7 @@ import {
   CessionDirection,
   CessionMode,
   CessionProposalDetail,
+  DEFAULT_POINT_UNIT,
   DiplomacyState,
   FactionSummary,
   HoverInfo,
@@ -887,6 +888,8 @@ interface CessionConfirmModalProps {
   cellCount: number;
   coreCount: number;
   annexationMembers: string | null;
+  absorbedDebt?: number | null;
+  pointUnit?: string;
   isExpired?: boolean;
   busy: boolean;
   onCancel: () => void;
@@ -905,6 +908,8 @@ export function CessionConfirmModal({
   cellCount,
   coreCount,
   annexationMembers,
+  absorbedDebt = null,
+  pointUnit = DEFAULT_POINT_UNIT,
   isExpired = false,
   busy,
   onCancel,
@@ -1032,6 +1037,25 @@ export function CessionConfirmModal({
               ⚠️ {isRequest && kind === 'accept' ? '併合受け入れ（自勢力消滅）の重要注意' : '併合（全領土割譲）の重要注意'}
             </strong>
             <div><strong>{annexationMembers}</strong></div>
+            {absorbedDebt !== null && absorbedDebt < 0 && (
+              <div
+                style={{
+                  marginTop: '6px',
+                  padding: '6px 8px',
+                  borderRadius: '4px',
+                  background: 'rgba(239, 68, 68, 0.16)',
+                  border: '1px solid rgba(248, 113, 113, 0.5)',
+                  color: '#fecaca',
+                  fontWeight: 700,
+                }}
+              >
+                ⚠️ 負債の引き継ぎ警告: 「{fromFactionName}」の勢力ポイント負債{' '}
+                <strong>
+                  {absorbedDebt.toLocaleString()} {pointUnit}
+                </strong>{' '}
+                も「{toFactionName}」がそのまま背負います（残高からマイナスされます）。
+              </div>
+            )}
             <div>人数と上限は確認時点の情報です。送信時・承認時にサーバーで再判定します。</div>
             <ul>
               <li>

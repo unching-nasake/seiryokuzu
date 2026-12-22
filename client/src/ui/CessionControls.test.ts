@@ -2,8 +2,10 @@ import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { expect, it, vi } from 'vitest';
 import { FakeDocument } from './testFakeDom';
-import { CessionEditorBar } from './CessionControls';
+import { CessionConfirmModal, CessionEditorBar } from './CessionControls';
 import type { DiplomacyState, FactionSummary } from '../shared/protocol';
+
+vi.mock('./useModalFocusTrap', () => ({ useModalFocusTrap: () => {} }));
 
 it('割譲先・要求先一覧で同盟相手を「同盟」と表示し、戦争中・有効停戦・中立・提案中/要求中を保つ', ({ onTestFinished }) => {
   const doc = new FakeDocument();
@@ -232,4 +234,65 @@ it('ceasefirePickMode では対象勢力を固定し全領土併合ボタンを�
   expect(text).toContain('この範囲を停戦条件に設定');
   expect(text).not.toContain('全領土を選択');
   expect(text).not.toContain('既に割譲を提案中');
+});
+
+it('併合の承諾確認モーダルで負債を引き継ぐ場合に警告を表示し、0以上では表示しない', ({ onTestFinished }) => {
+  const doc = new FakeDocument();
+  const root = doc.body as unknown as Element;
+  vi.stubGlobal('document', doc);
+  onTestFinished(() => {
+    render(null, root);
+    vi.unstubAllGlobals();
+  });
+
+  act(() =>
+    render(
+      h(CessionConfirmModal, {
+        kind: 'accept',
+        direction: 'offer',
+        mode: 'all',
+        fromFactionName: '赤字国',
+        fromColorId: 1,
+        toFactionName: '吸収国',
+        toColorId: 2,
+        cellCount: 5,
+        coreCount: 1,
+        annexationMembers: '受取1人＋移籍2人＝3人／上限10人',
+        absorbedDebt: -1234,
+        pointUnit: 'G',
+        busy: false,
+        onCancel: vi.fn(),
+        onConfirm: vi.fn(),
+      }),
+      root
+    )
+  );
+  const debtText = root.textContent ?? '';
+  expect(debtText).toContain('負債の引き継ぎ警告');
+  expect(debtText).toContain('-1,234 G');
+  expect(debtText).toContain('吸収国');
+
+  act(() =>
+    render(
+      h(CessionConfirmModal, {
+        kind: 'accept',
+        direction: 'offer',
+        mode: 'all',
+        fromFactionName: '黒字国',
+        fromColorId: 1,
+        toFactionName: '吸収国',
+        toColorId: 2,
+        cellCount: 5,
+        coreCount: 1,
+        annexationMembers: '受取1人＋移籍2人＝3人／上限10人',
+        absorbedDebt: null,
+        pointUnit: 'G',
+        busy: false,
+        onCancel: vi.fn(),
+        onConfirm: vi.fn(),
+      }),
+      root
+    )
+  );
+  expect(root.textContent ?? '').not.toContain('負債の引き継ぎ警告');
 });

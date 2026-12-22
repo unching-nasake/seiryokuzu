@@ -22,11 +22,18 @@ pub(super) fn matches_cession_owner(headers: &axum::http::HeaderMap, faction_id:
 }
 
 // 重ね塗り数は承認時の値を引き継ぐため照合対象に含めない。
-fn confirmation_token(spans: &[[u16; 3]], cores: u32, transferred_members: i64) -> String {
+// 併合時は負債額（負値、0以上なら0）も含め、承認直前の決算で負債が発生・増加した場合に再確認させる。
+fn confirmation_token(
+    spans: &[[u16; 3]],
+    cores: u32,
+    transferred_members: i64,
+    absorbed_debt: i64,
+) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     hash.update(cores.to_le_bytes());
     hash.update(transferred_members.to_le_bytes());
+    hash.update(absorbed_debt.min(0).to_le_bytes());
     for span in spans {
         for value in span {
             hash.update(value.to_le_bytes());
@@ -38,8 +45,24 @@ fn confirmation_token(spans: &[[u16; 3]], cores: u32, transferred_members: i64) 
 #[test]
 fn cession_confirmation_distinguishes_equal_size_territories() {
     assert_ne!(
-        confirmation_token(&[[10, 10, 12]], 1, 0),
-        confirmation_token(&[[10, 11, 13]], 1, 0)
+        confirmation_token(&[[10, 10, 12]], 1, 0, 0),
+        confirmation_token(&[[10, 11, 13]], 1, 0, 0)
+    );
+}
+
+#[test]
+fn cession_confirmation_distinguishes_absorbed_debt() {
+    assert_ne!(
+        confirmation_token(&[[10, 10, 12]], 1, 1, 0),
+        confirmation_token(&[[10, 10, 12]], 1, 1, -100)
+    );
+    assert_ne!(
+        confirmation_token(&[[10, 10, 12]], 1, 1, -100),
+        confirmation_token(&[[10, 10, 12]], 1, 1, -200)
+    );
+    assert_eq!(
+        confirmation_token(&[[10, 10, 12]], 1, 1, 0),
+        confirmation_token(&[[10, 10, 12]], 1, 1, 50)
     );
 }
 

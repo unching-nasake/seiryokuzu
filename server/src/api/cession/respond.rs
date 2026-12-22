@@ -309,6 +309,21 @@ async fn handle_accept_cession(
     } else {
         0
     };
+    let initial_absorbed_debt = if is_annexation && confirmation_token.is_some() {
+        match sqlx::query_scalar::<_, i64>(
+            "SELECT points FROM factions WHERE id = ? AND season_id = ?",
+        )
+        .bind(ctx.from_fid)
+        .bind(ctx.season_id)
+        .fetch_optional(&state.pool)
+        .await
+        {
+            Ok(pts) => pts.unwrap_or(0).min(0),
+            Err(e) => return api_internal_err("割譲元勢力ポイント取得失敗", e),
+        }
+    } else {
+        0
+    };
     if is_annexation {
         if let Err(resp) = factions::check_faction_capacity(
             &state.pool, ctx.to_fid, transferred_members, limit,
@@ -328,6 +343,7 @@ async fn handle_accept_cession(
     let board_lock = Arc::clone(&state.board);
     let mode_for_eval = ctx.mode.clone();
     let spans_for_eval = parsed_spans.clone();
+    let has_confirmation_token = confirmation_token.is_some();
     let (
         diff_res,
         not_adjacent_to_target,
@@ -348,7 +364,10 @@ async fn handle_accept_cession(
             );
             if res.ceded_cell_count > 0 && confirmation_token.is_some_and(|token| {
                 token != super::confirmation_token(
-                    &res.ceded_spans, res.ceded_core_count, transferred_members,
+                    &res.ceded_spans,
+                    res.ceded_core_count,
+                    transferred_members,
+                    initial_absorbed_debt,
                 )
             }) {
                 return None;
@@ -429,7 +448,7 @@ async fn handle_accept_cession(
             Ok(Some(res)) => res,
             Ok(None) => return api_err(
                 StatusCode::CONFLICT,
-                "対象領土・中核数・移籍人数のいずれかが変わりました。最新の内容を確認して再度承認してください",
+                "対象領土・中核数・移籍人数・引き継ぐ負債のいずれかが変わりました。最新の内容を確認して再度承認してください",
             ),
             Err(e) => return api_internal_err("割譲差分生成タスク失敗", e),
         };
@@ -559,6 +578,7 @@ async fn handle_accept_cession(
 
     let mut transferred_member_uids: Vec<i64> = Vec::new();
     let mut cleared_applicant_uids: Vec<i64> = Vec::new();
+    let mut transferred_points: i64 = 0;
     let mut from_member_uids: Vec<i64> = Vec::new();
 
     let mut changed_groups = (false, false);
@@ -578,8 +598,16 @@ async fn handle_accept_cession(
                 Ok(r) => r,
                 Err(e) => return api_internal_err("併合処理失敗", e),
             };
+        if has_confirmation_token && annex_res.transferred_points.min(0) != initial_absorbed_debt {
+            drop(tx);
+            return api_err(
+                StatusCode::CONFLICT,
+                "対象領土・中核数・移籍人数・引き継ぐ負債のいずれかが変わりました。最新の内容を確認して再度承認してください",
+            );
+        }
         transferred_member_uids = annex_res.transferred_member_uids;
         cleared_applicant_uids = annex_res.cleared_applicant_uids;
+        transferred_points = annex_res.transferred_points;
 
         if let Err(e) = sqlx::query(
             "UPDATE factions SET territory_count = ?, core_count = ?, ever_had_territory = 1 WHERE id = ? AND season_id = ?",
@@ -646,10 +674,16 @@ async fn handle_accept_cession(
     {
         return api_internal_err("タイムラプス割譲イベント記録失敗", e);
     }
+    let point_unit = state.current_point_unit();
+    let debt_note = if is_annexation && transferred_points < 0 {
+        format!("・負債 {}{point_unit} を継承", transferred_points)
+    } else {
+        String::new()
+    };
     let acc_summary = if ctx.is_request {
         if is_annexation {
             format!(
-                "勢力「{}」からの併合要求を承認し全領土 {}を割譲した（メンバー {} 人が移籍）",
+                "勢力「{}」からの併合要求を承認し全領土 {}を割譲した（メンバー {} 人が移籍{debt_note}）",
                 ctx.to_faction_name,
                 count_desc,
                 transferred_member_uids.len()
@@ -662,7 +696,7 @@ async fn handle_accept_cession(
         }
     } else if is_annexation {
         format!(
-            "勢力「{}」から全領土 {}の割譲を承認し併合した（メンバー {} 人が移籍）",
+            "勢力「{}」から全領土 {}の割譲を承認し併合した（メンバー {} 人が移籍{debt_note}）",
             ctx.from_faction_name,
             count_desc,
             transferred_member_uids.len()
@@ -737,11 +771,16 @@ async fn handle_accept_cession(
         (
             "併合成立",
             format!(
-                "「{}」が「{}」の領土（{}）を割譲により併合し、メンバー {} 人が移籍しました",
+                "「{}」が「{}」の領土（{}）を割譲により併合し、メンバー {} 人が移籍しました{}",
                 ctx.to_faction_name,
                 ctx.from_faction_name,
                 count_desc,
-                transferred_member_uids.len()
+                transferred_member_uids.len(),
+                if transferred_points < 0 {
+                    format!("（負債 {}{point_unit} を継承）", transferred_points)
+                } else {
+                    String::new()
+                }
             ),
         )
     } else {
@@ -880,6 +919,7 @@ async fn handle_accept_cession(
         "ceded_cells": diff_res.ceded_cell_count,
         "ceded_cores": diff_res.ceded_core_count,
         "transferred_members": transferred_member_uids.len(),
+        "transferred_points": transferred_points,
     }))
     .into_response()
 }

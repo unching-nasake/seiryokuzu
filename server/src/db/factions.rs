@@ -410,6 +410,8 @@ pub async fn dissolve_faction_in_tx_at_tick(
 pub struct AnnexFactionResult {
     pub transferred_member_uids: Vec<i64>,
     pub cleared_applicant_uids: Vec<i64>,
+    /// 吸収元勢力から受取勢力へそのまま引き継いだ勢力ポイント（負債時は負値）
+    pub transferred_points: i64,
 }
 
 /// 割譲元勢力を受取勢力へ併合し、全メンバーを一般メンバーとして移籍・旧勢力を消滅させる
@@ -478,11 +480,44 @@ pub async fn annex_faction_in_tx_at_tick(
     .execute(&mut **tx)
     .await?;
 
+    let transferred_points: i64 = sqlx::query_scalar(
+        "SELECT points FROM factions WHERE id = ? AND season_id = ?",
+    )
+    .bind(from_faction_id)
+    .bind(season_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .unwrap_or(0);
+
+    if transferred_points != 0 && from_faction_id != to_faction_id {
+        // 併合では負債（負値）も含めてそのまま受取勢力の残高へ加算する（i64 飽和）
+        sqlx::query(
+            "UPDATE factions SET points = CASE \
+                WHEN ? > 0 THEN CASE WHEN points >= 9223372036854775807 - ? THEN 9223372036854775807 ELSE points + ? END \
+                WHEN ? = -9223372036854775808 THEN CASE WHEN points <= 0 THEN -9223372036854775808 ELSE points + ? END \
+                ELSE CASE WHEN points <= -9223372036854775808 - ? THEN -9223372036854775808 ELSE points + ? END \
+             END \
+             WHERE id = ? AND season_id = ? AND is_extinct = 0",
+        )
+        .bind(transferred_points)
+        .bind(transferred_points)
+        .bind(transferred_points)
+        .bind(transferred_points)
+        .bind(transferred_points)
+        .bind(transferred_points)
+        .bind(transferred_points)
+        .bind(to_faction_id)
+        .bind(season_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+
     cleanup_removed_faction_relations_in_tx(tx, season_id, from_faction_id, ev_tick).await?;
 
     Ok(AnnexFactionResult {
         transferred_member_uids,
         cleared_applicant_uids,
+        transferred_points,
     })
 }
 
