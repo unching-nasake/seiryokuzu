@@ -2015,3 +2015,42 @@ async fn bootstrap_server_can_retry_after_first_boot_vapid_config_failure() {
     drop(ctx);
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn bootstrap_push_disabled_flag_suppresses_worker_and_default_enables_it() {
+    let (temp_dir, cfg_disabled) = temp_bootstrap_config("push_disabled_true");
+    let ctx_dis = bootstrap_server_with_clock_and_push_flag(cfg_disabled, Utc::now, true)
+        .await
+        .expect("push_disabled=true で起動できること");
+    assert!(ctx_dis.state.push_disabled.load(std::sync::atomic::Ordering::Acquire));
+    let bg_dis = crate::runtime::tasks::spawn_all(&ctx_dis);
+    assert_eq!(
+        ctx_dis.state.enqueue_push_to_users(&[1], "t", "b", "war", "tag"),
+        0,
+        "抑止時は Web Push ジョブを投入しないこと"
+    );
+    ctx_dis.state.trigger_shutdown();
+    let _ = tokio::join!(bg_dis.task1, bg_dis.task2, bg_dis.task3, bg_dis.task4, bg_dis.task5, bg_dis.task6);
+    ctx_dis.state.pool.close().await;
+    drop(ctx_dis);
+
+    let (temp_dir2, cfg_enabled) = temp_bootstrap_config("push_disabled_false");
+    let ctx_en = bootstrap_server_with_clock_and_push_flag(cfg_enabled, Utc::now, false)
+        .await
+        .expect("既定(push_disabled=false)で起動できること");
+    assert!(!ctx_en.state.push_disabled.load(std::sync::atomic::Ordering::Acquire));
+    let bg_en = crate::runtime::tasks::spawn_all(&ctx_en);
+    // 宛先購読者がない隔離DBのため実通知は送信されないが、キュー投入は通常通り有効
+    assert_eq!(
+        ctx_en.state.enqueue_push_to_users(&[99999], "t", "b", "war", "tag"),
+        1,
+        "既定時は Web Push ジョブを投入できること"
+    );
+    ctx_en.state.trigger_shutdown();
+    let _ = tokio::join!(bg_en.task1, bg_en.task2, bg_en.task3, bg_en.task4, bg_en.task5, bg_en.task6);
+    ctx_en.state.pool.close().await;
+    drop(ctx_en);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    let _ = std::fs::remove_dir_all(&temp_dir2);
+}

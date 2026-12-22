@@ -36,6 +36,10 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    if let Err(msg) = config::is_push_disabled_env_strict() {
+        error!("{}", msg);
+        std::process::exit(1);
+    }
     if let Err(msg) = config.validate_db_path_for_runtime() {
         error!("{}", msg);
         std::process::exit(1);

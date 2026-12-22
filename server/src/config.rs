@@ -279,9 +279,35 @@ pub struct Config {
     pub rayon_threads: Option<usize>,
 }
 
-/// `SEIRYOKUZU_DISABLE_PUSH` による Web Push 送信抑止（復旧訓練・隔離検証向け）を返す
-pub(crate) fn is_push_disabled_env() -> bool {
-    parse_env_bool_warn("SEIRYOKUZU_DISABLE_PUSH", false)
+/// `SEIRYOKUZU_DISABLE_PUSH` の値を厳格に解釈する（未指定・空は `false`、非Unicode・未対応値はエラー）
+pub(crate) fn parse_disable_push_env(raw: Result<String, env::VarError>) -> Result<bool, String> {
+    let val = match raw {
+        Ok(v) => v,
+        Err(env::VarError::NotPresent) => return Ok(false),
+        Err(env::VarError::NotUnicode(_)) => {
+            return Err(
+                "SEIRYOKUZU_DISABLE_PUSH に非 UTF-8 値が指定されたため起動を中止します（0/1/true/false を指定してください）"
+                    .to_string(),
+            );
+        }
+    };
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "1" | "true" => Ok(true),
+        "0" | "false" => Ok(false),
+        other => Err(format!(
+            "SEIRYOKUZU_DISABLE_PUSH に未対応の値 {:?} が指定されたため起動を中止します（0/1/true/false を指定してください）",
+            other
+        )),
+    }
+}
+
+/// `SEIRYOKUZU_DISABLE_PUSH` による Web Push 送信抑止（復旧訓練・隔離検証向け）を厳格に解決する
+pub(crate) fn is_push_disabled_env_strict() -> Result<bool, String> {
+    parse_disable_push_env(env::var("SEIRYOKUZU_DISABLE_PUSH"))
 }
 
 /// 環境変数文字列を真偽値として解釈し、未対応の非空値時は警告を出して規定値を返す
@@ -1885,5 +1911,22 @@ mod tests {
         let mut cfg = dummy_config(PathBuf::new(), PathBuf::from(":memory:"), false);
         cfg.backup_interval_hours = MAX_BACKUP_INTERVAL_HOURS + 1;
         assert!(cfg.validate_production_readiness().is_err());
+    }
+
+    #[test]
+    fn parse_disable_push_env_rejects_invalid_and_non_unicode_values() {
+        assert_eq!(parse_disable_push_env(Err(env::VarError::NotPresent)).unwrap(), false);
+        assert_eq!(parse_disable_push_env(Ok("".into())).unwrap(), false);
+        assert_eq!(parse_disable_push_env(Ok("   ".into())).unwrap(), false);
+        assert_eq!(parse_disable_push_env(Ok("0".into())).unwrap(), false);
+        assert_eq!(parse_disable_push_env(Ok("false".into())).unwrap(), false);
+        assert_eq!(parse_disable_push_env(Ok("FALSE".into())).unwrap(), false);
+        assert_eq!(parse_disable_push_env(Ok("1".into())).unwrap(), true);
+        assert_eq!(parse_disable_push_env(Ok("true".into())).unwrap(), true);
+        assert_eq!(parse_disable_push_env(Ok(" TRUE ".into())).unwrap(), true);
+        assert!(parse_disable_push_env(Ok("on".into())).is_err());
+        assert!(parse_disable_push_env(Ok("yes".into())).is_err());
+        assert!(parse_disable_push_env(Ok("2".into())).is_err());
+        assert!(parse_disable_push_env(Err(env::VarError::NotUnicode("x".into()))).is_err());
     }
 }

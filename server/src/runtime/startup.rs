@@ -40,8 +40,17 @@ pub async fn bootstrap_server(config: Config) -> Result<StartupContext, String> 
 }
 
 pub(super) async fn bootstrap_server_with_clock(
+    config: Config,
+    clock: impl Fn() -> chrono::DateTime<Utc>,
+) -> Result<StartupContext, String> {
+    let push_disabled = crate::config::is_push_disabled_env_strict()?;
+    bootstrap_server_with_clock_and_push_flag(config, clock, push_disabled).await
+}
+
+pub(super) async fn bootstrap_server_with_clock_and_push_flag(
     mut config: Config,
     clock: impl Fn() -> chrono::DateTime<Utc>,
+    push_disabled: bool,
 ) -> Result<StartupContext, String> {
     config.validate_db_path_for_runtime()?;
     // DB実体パスを一度確定し、静的配信・バックアップ先の安全検査・排他ロック・SQLite・一時掃除で同一パスを共有する
@@ -215,7 +224,7 @@ pub(super) async fn bootstrap_server_with_clock(
         .init_vapid_keys()
         .await
         .map_err(|e| format!("Web Push VAPID 鍵の初期化に失敗しました: {}", e))?;
-    if crate::config::is_push_disabled_env() {
+    if push_disabled {
         state.push_disabled.store(true, Ordering::Release);
         warn!("SEIRYOKUZU_DISABLE_PUSH=1 のため Web Push 送信を抑止します");
     }
