@@ -1,10 +1,7 @@
 import { RefObject } from 'preact';
 import { formatAp } from '../shared/apFormat';
-import { formatPointsShort, formatPointsSigned } from '../shared/pointFormat';
 import {
   DEFAULT_GAME_TITLE,
-  DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
-  DEFAULT_POINT_UNIT,
   DiplomacyState,
   FactionSummary,
   OverlayMode,
@@ -142,7 +139,6 @@ export function TopNavBar(props: TopNavBarProps) {
   const factionBadgeCount =
     incomingJoinRequestCount + ceasefireOfferCount + allianceActionCount + cessionOfferCount;
   const gameTitle = season.game_title?.trim() || DEFAULT_GAME_TITLE;
-  const pointUnit = season.point_unit || DEFAULT_POINT_UNIT;
 
   return (
     <header class="top-bar" ref={headerRef}>
@@ -387,57 +383,11 @@ export function TopNavBar(props: TopNavBarProps) {
             </div>
           )}
 
-          {myFaction && (() => {
-            const pts = myFaction.points ?? 0;
-            const interval =
-              season.game_rules?.point_settlement_interval_ticks ??
-              DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS;
-            const nextIn = season.next_point_settlement_in_ticks;
-            const net = myFaction.settlement_net ?? 0;
-            const inc = myFaction.settlement_income ?? 0;
-            const upk = myFaction.settlement_upkeep ?? 0;
-            const trib = myFaction.settlement_tribute_delta ?? 0;
-            const isDeficit = Boolean(myFaction.ap_refill_halved) || pts < 0;
-            const tooltip = [
-              `勢力ポイント: ${pts.toLocaleString()} ${pointUnit}`,
-              `決算（${interval}Tickごと${nextIn !== undefined ? `・次回まで残${nextIn}Tick` : ''}）`,
-              `産出 +${inc.toLocaleString()} / 維持費 -${upk.toLocaleString()}${trib !== 0 ? ` / 保護国移転 ${trib > 0 ? '+' : ''}${trib.toLocaleString()}` : ''} / 純増減 ${net > 0 ? '+' : ''}${net.toLocaleString()}`,
-              ...(isDeficit ? ['赤字のため毎TickのAP補充が半減中（端数切捨）'] : []),
-            ].join('\n');
-            return (
-              <div
-                class="ap-pill desktop-only-ap"
-                title={tooltip}
-                style={isDeficit ? { borderColor: 'rgba(248, 113, 113, 0.7)' } : undefined}
-              >
-                <span style={isDeficit ? { color: '#fca5a5' } : undefined}>
-                  {pointUnit} {formatPointsShort(pts)}
-                  <small style={{ marginLeft: '4px', opacity: 0.85 }}>
-                    {formatPointsSigned(net)}/{interval}T
-                  </small>
-                </span>
-                {isDeficit && (
-                  <span
-                    class="mini-badge"
-                    style={{
-                      marginLeft: '6px',
-                      background: 'rgba(220, 38, 38, 0.25)',
-                      color: '#fca5a5',
-                      border: '1px solid rgba(248, 113, 113, 0.5)',
-                    }}
-                  >
-                    赤字: AP半減
-                  </span>
-                )}
-              </div>
-            );
-          })()}
-
           <button
             class="btn nav-btn"
             title={
               myFaction
-                ? `勢力「${myFaction.name}」の情報・方針・メンバー・戦争・領土割譲管理 (E)`
+                ? `勢力「${myFaction.name}」の情報・ポイント・方針・メンバー・戦争・領土割譲管理 (E)`
                 : '勢力の設立・参加・方針・メンバー権限 (E)'
             }
             onClick={onOpenFactionModal}
