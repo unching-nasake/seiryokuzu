@@ -507,6 +507,59 @@ describe('executeSingleCellAction', () => {
     });
   });
 
+  it('色指定の単発塗り(wireMode=2)は warMaxCostAp を携行し、無料色変更(wireMode=1)は付けない', () => {
+    const colored = makeDeps(
+      {},
+      {
+        actionMode: 0,
+        paintColorId: 9,
+        user: makeUser({ faction_id: 2, permissions: { ...makeUser().permissions, can_recolor: true } }),
+      }
+    );
+    executeSingleCellAction(colored.deps, 2, 3, {
+      x: 2,
+      y: 3,
+      terrain: 1,
+      factionId: 5,
+      canExecute: true,
+      costAp: 4,
+      needsWarConfirm: false,
+    } as unknown as HoverInfo);
+    expect(colored.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'sendAction',
+        x: 2,
+        y: 3,
+        mode: 2,
+        colorId: 9,
+        confirmWar: false,
+        warMaxCostAp: 4,
+      })
+    );
+
+    const recolor = makeDeps(
+      {},
+      {
+        actionMode: 1,
+        selectedColorId: 7,
+        user: makeUser({ faction_id: 2, permissions: { ...makeUser().permissions, can_recolor: true } }),
+      }
+    );
+    executeSingleCellAction(recolor.deps, 2, 3, {
+      x: 2,
+      y: 3,
+      terrain: 1,
+      factionId: 2,
+      canExecute: true,
+      costAp: 0,
+      needsWarConfirm: false,
+    } as unknown as HoverInfo);
+    const recolorPayload = recolor.postMessage.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(recolorPayload.mode).toBe(1);
+    expect(recolorPayload.colorId).toBe(7);
+    expect(recolorPayload).not.toHaveProperty('warMaxCostAp');
+  });
+
   it('割譲の矩形ツールで1本目が申請先勢力を自動選択してもピンチ移行時に元の申請先へ戻す', () => {
     const targetFactionIdRef = { current: 0 };
     const onAutoSelect = vi.fn((fid: number) => {

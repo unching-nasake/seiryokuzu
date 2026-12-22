@@ -341,7 +341,9 @@ export function executeSingleCellAction(
     costAp: hasMatchedInfo ? matchedInfo!.costAp : 1,
     costKnown: hasMatchedInfo,
     confirmWar: false,
-    ...(hasMatchedInfo && (wireMode === 0 || wireMode === 3) ? { warMaxCostAp: matchedInfo!.costAp } : {}),
+    ...(hasMatchedInfo && (wireMode === 0 || wireMode === 2 || wireMode === 3)
+      ? { warMaxCostAp: matchedInfo!.costAp }
+      : {}),
     disableAllianceSupport: cur.singleSupport === false,
     expectedFactionId: cur.user.faction_id,
     expectedUserId: cur.user.id,
