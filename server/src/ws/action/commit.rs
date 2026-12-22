@@ -728,13 +728,13 @@ pub(super) async fn commit_standard_action(
                 cleared_encirclement_indices.sort_unstable();
                 cleared_encirclement_indices.dedup();
             }
-            if supply_cut_enabled {
-                supply_tick_upserts = plan.upserts.clone();
-                if !supply_tick_upserts.is_empty() {
-                    let upsert_ids: std::collections::HashSet<usize> =
-                        supply_tick_upserts.iter().map(|&(idx, _)| idx).collect();
-                    cleared_encirclement_indices.retain(|idx| !upsert_ids.contains(idx));
-                }
+            // plan_supply_tick_sync_after_cell_changes は補給切れ消滅 OFF 時に「実際に包囲継続中の成分のみ」upserts を返す。
+            // DB・メモリ・詳細表示・AP 割引を一致させるため、包囲有効時も upserts を DB とメモリの双方へ適用する。
+            supply_tick_upserts = plan.upserts.clone();
+            if !supply_tick_upserts.is_empty() {
+                let upsert_ids: std::collections::HashSet<usize> =
+                    supply_tick_upserts.iter().map(|&(idx, _)| idx).collect();
+                cleared_encirclement_indices.retain(|idx| !upsert_ids.contains(idx));
             }
             supply_tick_sync_plan = Some(plan);
         }
@@ -877,18 +877,9 @@ pub(super) async fn commit_standard_action(
             (had_encirclement && !board.cell_encirclement.contains_key(&idx))
                 || promo_encirclement_removed;
         if let Some(ref plan) = supply_tick_sync_plan {
-            // DB 側（L731）および自動塗り（sim_context.rs）と揃え、補給切れ消滅 OFF 時は削除分のみメモリへ反映する
-            if ctx.rules_cfg.supply_cut_abandon_ticks > 0 {
-                if board.apply_supply_tick_sync_in_place(plan) {
-                    encirclement_removed = true;
-                }
-            } else {
-                for &ridx in &plan.removed {
-                    if board.cell_encirclement.remove(&ridx).is_some() {
-                        board.record_encirclement_cleared(ridx);
-                        encirclement_removed = true;
-                    }
-                }
+            // DB 側と揃えて同一計画（removed / upserts）をメモリへ適用し、継続包囲の経過・割引・永続化を一致させる
+            if board.apply_supply_tick_sync_in_place(plan) {
+                encirclement_removed = true;
             }
         }
         for &cidx in &cleared_encirclement_indices {
