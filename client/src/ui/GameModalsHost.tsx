@@ -694,6 +694,8 @@ export function GameModalsHost({
           phase={season.phase}
           seasonId={season.season_number ?? season.season_id}
           apiSeasonId={season.season_id}
+          mapGeneration={diplomacy.map_generation ?? 0}
+          resetSignal={logsResetSignal}
           pointUnit={season.point_unit}
           pointSettlementIntervalTicks={season.game_rules?.point_settlement_interval_ticks}
           onHighlightFaction={(fid) => {
