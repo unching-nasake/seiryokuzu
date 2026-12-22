@@ -1047,6 +1047,58 @@ impl Board {
         initial_core_remaining: bool,
         rules: &GameRulesConfig,
     ) -> (Cell, bool) {
+        self.apply_evaluated_action_with_rules_inner(
+            x,
+            y,
+            faction_id,
+            faction_color_id,
+            requested_color_id,
+            eval,
+            initial_core_remaining,
+            rules,
+            true,
+        )
+    }
+
+    /// 呼び出し側が戦争・同盟支援情報付きで供給同期を実行する場合のセル適用ヘルパ
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_evaluated_action_with_rules_without_supply_sync(
+        &mut self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        faction_color_id: u8,
+        requested_color_id: u8,
+        eval: EvaluatedAction,
+        initial_core_remaining: bool,
+        rules: &GameRulesConfig,
+    ) -> (Cell, bool) {
+        self.apply_evaluated_action_with_rules_inner(
+            x,
+            y,
+            faction_id,
+            faction_color_id,
+            requested_color_id,
+            eval,
+            initial_core_remaining,
+            rules,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_evaluated_action_with_rules_inner(
+        &mut self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        faction_color_id: u8,
+        requested_color_id: u8,
+        eval: EvaluatedAction,
+        initial_core_remaining: bool,
+        rules: &GameRulesConfig,
+        run_fallback_supply_sync: bool,
+    ) -> (Cell, bool) {
         let idx = self.idx(x, y);
         let old = self.cells[idx];
         let (next, consumed_initial_core) = self.compute_evaluated_action_with_rules(
@@ -1060,40 +1112,55 @@ impl Board {
             rules,
         );
 
+        let topology_changed = old.faction_id != next.faction_id
+            || old.is_land() != next.is_land()
+            || old.is_core() != next.is_core();
+        let fallback_sync_plan = if run_fallback_supply_sync
+            && topology_changed
+            && !self.cell_encirclement.is_empty()
+            && rules.supply_cut_abandon_ticks > 0
+        {
+            Some(crate::board::plan_supply_tick_sync_after_cell_changes(
+                self,
+                &[(x as u16, y as u16, next)],
+                &std::collections::HashSet::new(),
+                None,
+                true,
+            ))
+        } else {
+            None
+        };
+        let fallback_relieved = if run_fallback_supply_sync
+            && topology_changed
+            && !self.cell_encirclement.is_empty()
+            && rules.supply_cut_abandon_ticks == 0
+        {
+            Some(crate::board::collect_relieved_encirclement_cells(
+                self,
+                &[(x as u16, y as u16, next)],
+                None,
+            ))
+        } else {
+            None
+        };
+
         self.cells[idx] = next;
         if let Some(next_dev) =
             Self::next_development_for_action(eval.kind, self.cell_development[idx], rules.max_development)
         {
             self.set_development_in_place(x, y, next_dev);
         }
-        let topology_changed = old.faction_id != next.faction_id
-            || old.is_land() != next.is_land()
-            || old.is_core() != next.is_core();
         if (old.faction_id != next.faction_id || !next.is_land() || next.is_core())
             && self.cell_encirclement.remove(&idx).is_some()
         {
             self.record_encirclement_cleared(idx);
         }
-        if topology_changed && !self.cell_encirclement.is_empty() {
-            if rules.supply_cut_abandon_ticks > 0 {
-                let sync_plan = crate::board::plan_supply_tick_sync_after_cell_changes(
-                    self,
-                    &[(x as u16, y as u16, next)],
-                    &std::collections::HashSet::new(),
-                    None,
-                    true,
-                );
-                self.apply_supply_tick_sync_in_place(&sync_plan);
-            } else {
-                let relieved = crate::board::collect_relieved_encirclement_cells(
-                    self,
-                    &[(x as u16, y as u16, next)],
-                    None,
-                );
-                for ridx in relieved {
-                    if self.cell_encirclement.remove(&ridx).is_some() {
-                        self.record_encirclement_cleared(ridx);
-                    }
+        if let Some(ref sync_plan) = fallback_sync_plan {
+            self.apply_supply_tick_sync_in_place(sync_plan);
+        } else if let Some(relieved) = fallback_relieved {
+            for ridx in relieved {
+                if self.cell_encirclement.remove(&ridx).is_some() {
+                    self.record_encirclement_cleared(ridx);
                 }
             }
         }

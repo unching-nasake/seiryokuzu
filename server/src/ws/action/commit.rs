@@ -659,7 +659,8 @@ pub(super) async fn commit_standard_action(
         || (topology_changed_for_support && !ctx.state.board.read().cell_encirclement.is_empty());
     if needs_supply_eval {
         let mut target_owners = adjacent_enc_owners.clone();
-        if target_owners.is_empty() {
+        {
+            // 同盟港を経由して再評価対象に入る共同参戦同盟国の戦争も取りこぼさないよう全包囲所有勢力を集める
             let board = ctx.state.board.read();
             for enc in board.cell_encirclement.values() {
                 if enc.owner_faction_id != 0 && !target_owners.contains(&enc.owner_faction_id) {
@@ -728,13 +729,11 @@ pub(super) async fn commit_standard_action(
                 cleared_encirclement_indices.sort_unstable();
                 cleared_encirclement_indices.dedup();
             }
-            if supply_cut_enabled {
+            if !plan.upserts.is_empty() {
                 supply_tick_upserts = plan.upserts.clone();
-                if !supply_tick_upserts.is_empty() {
-                    let upsert_ids: std::collections::HashSet<usize> =
-                        supply_tick_upserts.iter().map(|&(idx, _)| idx).collect();
-                    cleared_encirclement_indices.retain(|idx| !upsert_ids.contains(idx));
-                }
+                let upsert_ids: std::collections::HashSet<usize> =
+                    supply_tick_upserts.iter().map(|&(idx, _)| idx).collect();
+                cleared_encirclement_indices.retain(|idx| !upsert_ids.contains(idx));
             }
             supply_tick_sync_plan = Some(plan);
         }
@@ -861,7 +860,7 @@ pub(super) async fn commit_standard_action(
         let mut board = ctx.state.board.write();
         let idx = board.idx(ctx.msg.x as usize, ctx.msg.y as usize);
         let had_encirclement = board.cell_encirclement.contains_key(&idx);
-        let res = board.apply_evaluated_action_with_rules(
+        let res = board.apply_evaluated_action_with_rules_without_supply_sync(
             ctx.msg.x as usize,
             ctx.msg.y as usize,
             ctx.my_faction_id,

@@ -434,25 +434,24 @@ impl SimWorld {
         let will_consume_initial_core = self
             .board
             .should_consume_initial_core_for_action(tx, ty, owner, eval, rem_quota);
-        let (mut next_cell, consumed) = self.board.apply_evaluated_action_with_rules(
-            tx,
-            ty,
-            owner,
-            paint_color,
-            paint_color,
-            eval,
-            will_consume_initial_core,
-            &cfg.rules_cfg,
-        );
-        // 補給切れ消滅OFF時は確定した交戦・共同参戦情報を用いて、
-        // 独立敵の混在や非交戦勢力隣接による解囲でも手動塗りと同様に経過を解除する。
+        let (mut next_cell, consumed) = self
+            .board
+            .apply_evaluated_action_with_rules_without_supply_sync(
+                tx,
+                ty,
+                owner,
+                paint_color,
+                paint_color,
+                eval,
+                will_consume_initial_core,
+                &cfg.rules_cfg,
+            );
+        // 確定した交戦・共同参戦情報を用いて、手動塗りと同様に包囲・補給切れの経過を同期する
         let topology_changed = prev_cell.faction_id != next_cell.faction_id
             || prev_cell.is_land() != next_cell.is_land()
             || prev_cell.is_core() != next_cell.is_core();
-        if topology_changed
-            && cfg.rules_cfg.supply_cut_abandon_ticks == 0
-            && !self.board.cell_encirclement.is_empty()
-        {
+        if topology_changed && !self.board.cell_encirclement.is_empty() {
+            let supply_cut_enabled = cfg.rules_cfg.supply_cut_abandon_ticks > 0;
             let wars_u16: HashSet<(u16, u16)> = cfg
                 .wars
                 .iter()
@@ -476,13 +475,17 @@ impl SimWorld {
                 &[(tx as u16, ty as u16, next_cell)],
                 &wars_u16,
                 support_opt,
-                false,
+                supply_cut_enabled,
             );
-            // 手動塗り(ws/action/commit.rs)と揃え、補給切れ消滅OFF時は削除分のみ反映して
-            // 同一Tick内で奪取→奪還されたセルへ旧成分の経過Tickを書き戻さない
-            for ridx in sync_plan.removed {
-                if self.board.cell_encirclement.remove(&ridx).is_some() {
-                    self.board.record_encirclement_cleared(ridx);
+            if supply_cut_enabled {
+                self.board.apply_supply_tick_sync_in_place(&sync_plan);
+            } else {
+                // 手動塗り(ws/action/commit.rs)と揃え、補給切れ消滅OFF時は削除分のみ反映して
+                // 同一Tick内で奪取→奪還されたセルへ旧成分の経過Tickを書き戻さない
+                for ridx in sync_plan.removed {
+                    if self.board.cell_encirclement.remove(&ridx).is_some() {
+                        self.board.record_encirclement_cleared(ridx);
+                    }
                 }
             }
         }
