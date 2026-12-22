@@ -1030,6 +1030,8 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     unknownBatchCellsRef.current.clear();
     multiSelectPlanVersionRef.current = -1;
     multiSelectPlanReqIdRef.current += 1;
+    multiSelectRectDragRef.current = null;
+    multiSelectCellStrokeRef.current = null;
     const empty = new Map<number, MultiSelectCell>();
     multiSelectCellsRef.current = empty;
     setMultiSelectCells(empty);

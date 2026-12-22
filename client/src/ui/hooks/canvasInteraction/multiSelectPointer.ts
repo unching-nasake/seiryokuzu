@@ -42,6 +42,7 @@ export interface MultiSelectPointerDeps {
   multiSelectToolRef: RefBox<MultiSelectTool>;
   multiSelectSpacePanRef: RefBox<boolean>;
   multiSelectCellsRef: RefBox<Map<number, MultiSelectCell>>;
+  multiSelectSelectionGenRef?: RefBox<number>;
   multiSelectRectDragRef: RefBox<MultiSelectRectDragState | null>;
   multiSelectCellStrokeRef: RefBox<MultiSelectCellStrokeState | null>;
   setMultiSelectCells: Dispatch<StateUpdater<Map<number, MultiSelectCell>>>;
@@ -104,7 +105,15 @@ export function isMultiSelectPanClick(
 export function interruptMultiSelectForPinch(deps: MultiSelectPointerDeps): void {
   deps.multiSelectRectDragRef.current = null;
   const stroke = deps.multiSelectCellStrokeRef.current;
-  if (stroke && shouldRollbackMultiSelectStrokeOnPinch(stroke.movedCell, stroke.startedAt, performance.now())) {
+  const sameGen =
+    stroke?.selectionGen === undefined ||
+    deps.multiSelectSelectionGenRef === undefined ||
+    stroke.selectionGen === deps.multiSelectSelectionGenRef.current;
+  if (
+    stroke &&
+    sameGen &&
+    shouldRollbackMultiSelectStrokeOnPinch(stroke.movedCell, stroke.startedAt, performance.now())
+  ) {
     deps.multiSelectCellsRef.current = stroke.snapshotBefore;
     deps.invalidateMultiSelectPlan?.();
     deps.setMultiSelectCells(stroke.snapshotBefore);
@@ -227,6 +236,7 @@ export function handleMultiSelectPointerDown(
       startY: rawPos.y,
       curX: rawPos.x,
       curY: rawPos.y,
+      selectionGen: deps.multiSelectSelectionGenRef?.current,
     };
     deps.requestOverlayRedraw();
     return true;
@@ -256,6 +266,7 @@ export function handleMultiSelectPointerDown(
         movedCell: false,
         lastSoundAt: 0,
         limitNotified: false,
+        selectionGen: deps.multiSelectSelectionGenRef?.current,
       };
       if (strokeMode === 'add') {
         const maxCells = resolveMultiSelectMaxCells(
@@ -308,6 +319,15 @@ export function handleMultiSelectPointerMove(
 ): boolean {
   const multiRectDrag = deps.multiSelectRectDragRef.current;
   if (multiRectDrag && multiRectDrag.active && multiRectDrag.pointerId === e.pointerId) {
+    if (
+      multiRectDrag.selectionGen !== undefined &&
+      deps.multiSelectSelectionGenRef !== undefined &&
+      multiRectDrag.selectionGen !== deps.multiSelectSelectionGenRef.current
+    ) {
+      deps.multiSelectRectDragRef.current = null;
+      deps.requestOverlayRedraw();
+      return true;
+    }
     const rawPos = renderer.screenToBoard(e.clientX, e.clientY);
     if (multiRectDrag.curX !== rawPos.x || multiRectDrag.curY !== rawPos.y) {
       multiRectDrag.curX = rawPos.x;
@@ -319,6 +339,14 @@ export function handleMultiSelectPointerMove(
 
   const multiStroke = deps.multiSelectCellStrokeRef.current;
   if (multiStroke && multiStroke.active && multiStroke.pointerId === e.pointerId) {
+    if (
+      multiStroke.selectionGen !== undefined &&
+      deps.multiSelectSelectionGenRef !== undefined &&
+      multiStroke.selectionGen !== deps.multiSelectSelectionGenRef.current
+    ) {
+      deps.multiSelectCellStrokeRef.current = null;
+      return true;
+    }
     const bw = deps.stateRef.current.boardWidth;
     const bh = deps.stateRef.current.boardHeight;
     const pos = renderer.screenToBoard(e.clientX, e.clientY);
@@ -379,6 +407,15 @@ export function handleMultiSelectPointerMove(
 export function handleMultiSelectPointerUp(deps: MultiSelectPointerDeps, e: PointerEvent): boolean {
   const multiRectDrag = deps.multiSelectRectDragRef.current;
   if (multiRectDrag && multiRectDrag.active && multiRectDrag.pointerId === e.pointerId) {
+    if (
+      multiRectDrag.selectionGen !== undefined &&
+      deps.multiSelectSelectionGenRef !== undefined &&
+      multiRectDrag.selectionGen !== deps.multiSelectSelectionGenRef.current
+    ) {
+      deps.multiSelectRectDragRef.current = null;
+      deps.requestOverlayRedraw();
+      return true;
+    }
     const bw = deps.stateRef.current.boardWidth;
     const bh = deps.stateRef.current.boardHeight;
     const renderer = deps.rendererRef.current;

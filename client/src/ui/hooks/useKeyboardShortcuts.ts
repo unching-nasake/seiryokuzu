@@ -50,6 +50,8 @@ export interface UseKeyboardShortcutsParams {
   multiSelectRunningRef: RefBox<boolean>;
   multiSelectSpacePanRef: RefBox<boolean>;
   multiSelectCellsRef: RefBox<Map<number, unknown>>;
+  multiSelectRectDragRef?: RefBox<unknown | null>;
+  multiSelectCellStrokeRef?: RefBox<unknown | null>;
   multiSelectPlanRef: RefBox<MultiSelectPlan | null>;
   multiSelectPlanPendingRef: RefBox<boolean>;
   autoPaintEditActiveRef: RefBox<boolean>;
@@ -162,6 +164,8 @@ export function useKeyboardShortcuts({
   multiSelectRunningRef,
   multiSelectSpacePanRef,
   multiSelectCellsRef,
+  multiSelectRectDragRef,
+  multiSelectCellStrokeRef,
   multiSelectPlanRef,
   multiSelectPlanPendingRef,
   autoPaintEditActiveRef,
@@ -688,10 +692,15 @@ export function useKeyboardShortcuts({
           }
           case 'clearMultiSelect': {
             const count = multiSelectCellsRef.current.size;
-            if (count > 0) {
+            const hasActiveGesture =
+              Boolean(multiSelectRectDragRef?.current) ||
+              Boolean(multiSelectCellStrokeRef?.current);
+            if (count > 0 || hasActiveGesture) {
               e.preventDefault();
               clearMultiSelectCells();
-              addToast(`選択をクリアしました（${count}マス）`, 'info');
+              if (count > 0) {
+                addToast(`選択をクリアしました（${count}マス）`, 'info');
+              }
             }
             break;
           }
