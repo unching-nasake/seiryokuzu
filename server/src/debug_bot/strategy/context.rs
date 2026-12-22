@@ -334,4 +334,3 @@ pub(super) fn is_core_threatened(
         })
     })
 }
-

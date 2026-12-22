@@ -872,4 +872,3 @@ pub(super) async fn step_ceasefires(
 
     Ok(())
 }
-

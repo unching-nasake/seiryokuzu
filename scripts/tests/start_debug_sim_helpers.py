@@ -292,4 +292,3 @@ class StartDebugSimTestBase(unittest.TestCase):
         if not self.pid_file.exists():
             return []
         return [int(line.strip()) for line in self.pid_file.read_text(encoding="utf-8").splitlines() if line.strip()]
-

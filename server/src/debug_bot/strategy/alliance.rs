@@ -849,4 +849,3 @@ pub(super) async fn step_alliance_joins(
 
     Ok(())
 }
-

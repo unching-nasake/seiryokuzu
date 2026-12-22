@@ -205,4 +205,3 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
 
     Ok(updated)
 }
-

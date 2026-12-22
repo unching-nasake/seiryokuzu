@@ -342,4 +342,3 @@ pub(in crate::db::schema) async fn migrate_schema_v31(conn: &mut SqliteConnectio
         .await?;
     Ok(())
 }
-

@@ -463,4 +463,3 @@ pub(super) async fn step_protectorate_formations(
 
     Ok(())
 }
-
