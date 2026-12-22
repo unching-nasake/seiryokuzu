@@ -5,6 +5,7 @@ import {
   buildWarAdjacencyMap,
   computeEffectiveEncirclementDiscountPct,
   createEncirclementScanCache,
+  ensureFactionCoreConnectedCells,
   findNearestOverseasCoastalCells,
   getCellAdjacentSeaRegions,
   getCellEncirclementTicks,
@@ -1115,7 +1116,14 @@ export function planMultiSelectExecution(
       if (corePrio === 1) remainingByOwner[owner] -= 1;
     } else if (owner === params.myFactionId) {
       // 既に中核連結している自勢力マスに隣接して取得した場合は発進港海域を更新する
-      const baseConnected = encScanCache.coreConnectedCellsByFaction.get(params.myFactionId);
+      // 冷キャッシュ時でも実盤面の中核連結集合を遅延初期化して判定する（候補ごとの全走査なし）
+      const baseConnected = ensureFactionCoreConnectedCells(
+        rawCells,
+        boardWidth,
+        boardHeight,
+        params.myFactionId,
+        encScanCache
+      );
       const minY = Math.max(0, chosen.y - 1);
       const maxY = Math.min(boardHeight - 1, chosen.y + 1);
       const minX = Math.max(0, chosen.x - 1);

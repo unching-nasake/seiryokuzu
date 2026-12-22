@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createEncirclementScanCache, ensureFactionCoreConnectedCells } from './encirclement';
 import {
   buildMultiSelectExecutionSteps,
   DEFAULT_COST_CONFIG,
@@ -281,4 +282,86 @@ describe('multiPaint (alliance & core)', () => {
     expect(plan.executable[2].expectedNewCoreCoords).toBeUndefined();
   });
 
+  it('新規発進港を使う一括計画は冷キャッシュと温キャッシュで一致する', () => {
+    const w = 10;
+    const h = 6;
+    const buf = new Uint8Array(w * h * CELL_BYTES); // 全面を海(0)で初期化
+    // 北側西の陸地: (0..2, 0..2) と (3, 0..2) -> (1,1)=自国中核, (2,1)=既存内陸非中核, (3,1)=空き沿岸A
+    for (let y = 0; y <= 2; y++) {
+      for (let x = 0; x <= 3; x++) {
+        setCell(buf, w, x, y, { land: true });
+      }
+    }
+    setCell(buf, w, 1, 1, { land: true, factionId: 1, layers: 1, isCore: true });
+    setCell(buf, w, 2, 1, { land: true, factionId: 1, layers: 1, isCore: false });
+    // (3,1) は x=4 の北海に接する空き沿岸A
+    // 北側東の陸地: (7,1)=空き沿岸B (x=6 の北海に接する)
+    setCell(buf, w, 7, 1, { land: true });
+    // 北の海 (y=0..2, x=4..6) と南の海 (y=4..5, x=8..9) を y=3 の陸地帯で完全分断
+    for (let x = 0; x < w; x++) {
+      setCell(buf, w, x, 3, { land: true });
+    }
+    // 南の海に接する別海域の空き沿岸 C=(9,5)
+    setCell(buf, w, 9, 5, { land: true });
+
+    const findNearestOwned = (x: number, y: number, fid: number) => {
+      let best = Number.MAX_SAFE_INTEGER;
+      for (let cy = 0; cy < h; cy++) {
+        for (let cx = 0; cx < w; cx++) {
+          const off = (cy * w + cx) * CELL_BYTES;
+          if ((buf[off] & 1) === 1 && (buf[off + 4] | (buf[off + 5] << 8)) === fid) {
+            const d = Math.max(Math.abs(cx - x), Math.abs(cy - y));
+            if (d < best) best = d;
+          }
+        }
+      }
+      return best === Number.MAX_SAFE_INTEGER ? -1 : best;
+    };
+
+    const selected = [{ x: 3, y: 1 }, { x: 7, y: 1 }];
+    const coldCache = createEncirclementScanCache(w, h);
+    const coldPlan = planMultiSelectExecution(
+      buf,
+      w,
+      selected,
+      baseParams({ encirclementCache: coldCache, initialCoreRemaining: 0 }),
+      findNearestOwned,
+      undefined,
+      h
+    );
+
+    const warmCache = createEncirclementScanCache(w, h);
+    ensureFactionCoreConnectedCells(buf, w, h, 1, warmCache);
+    const warmPlan = planMultiSelectExecution(
+      buf,
+      w,
+      selected,
+      baseParams({ encirclementCache: warmCache, initialCoreRemaining: 0 }),
+      findNearestOwned,
+      undefined,
+      h
+    );
+
+    // 初回(冷キャッシュ)から A→B の両方が計画に入り、温キャッシュと完全一致する
+    expect(coldPlan.executable.map((e) => [e.x, e.y])).toEqual([
+      [3, 1],
+      [7, 1],
+    ]);
+    expect(warmPlan.executable.map((e) => [e.x, e.y])).toEqual(
+      coldPlan.executable.map((e) => [e.x, e.y])
+    );
+
+    // 別海域の空き沿岸 C は A を取得しても到達できない
+    const separateSeaPlan = planMultiSelectExecution(
+      buf,
+      w,
+      [{ x: 3, y: 1 }, { x: 9, y: 5 }],
+      baseParams({ encirclementCache: createEncirclementScanCache(w, h), initialCoreRemaining: 0 }),
+      findNearestOwned,
+      undefined,
+      h
+    );
+    expect(separateSeaPlan.executable.map((e) => [e.x, e.y])).toEqual([[3, 1]]);
+    expect(separateSeaPlan.skipped.map((s) => [s.x, s.y])).toEqual([[9, 5]]);
+  });
 });
