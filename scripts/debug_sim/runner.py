@@ -11,6 +11,7 @@ import random
 import secrets
 import signal
 import sqlite3
+import subprocess
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -778,6 +779,18 @@ def advance_ticks(
     return cur_tick
 
 
+def _wait_for_server_exit(proc: Any, poll_interval_secs: float = 0.2) -> int:
+    """
+    Windows ではタイムアウト無しの Popen.wait() が WaitForSingleObject(INFINITE) でブロックし
+    SIGINT (Ctrl+C) ハンドラが実行されないため、短いタイムアウトで待機してシグナルを受け付ける。
+    """
+    while True:
+        try:
+            return proc.wait(timeout=poll_interval_secs)
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def run_simulation(
     args: argparse.Namespace,
     *,
@@ -1218,7 +1231,7 @@ def run_simulation(
 
             print("サーバーを実行中です。終了するには Ctrl+C を押してください。")
             assert active_server is not None and active_server.proc is not None
-            rc = active_server.proc.wait()
+            rc = _wait_for_server_exit(active_server.proc)
             active_server.stop_gracefully()
             active_server = None
             return rc

@@ -4,6 +4,7 @@ import http.server
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -383,6 +384,61 @@ class StartDebugSimLifecycleTests(StartDebugSimTestBase):
             )
 
     # (6) 重複交戦ペアで空の戦役・名簿が残らない
+    def test_wait_for_server_exit_uses_finite_timeout_and_allows_sigint(self) -> None:
+        timeouts: list[float | None] = []
+
+        class FakeProc:
+            def wait(self, timeout=None):
+                timeouts.append(timeout)
+                if len(timeouts) == 1:
+                    raise subprocess.TimeoutExpired(cmd="fake", timeout=timeout or 0.0)
+                if len(timeouts) == 2:
+                    raise KeyboardInterrupt("signal 2")
+                return 0
+
+        with self.assertRaises(KeyboardInterrupt):
+            sim._runner._wait_for_server_exit(FakeProc(), poll_interval_secs=0.2)
+
+        self.assertEqual(timeouts, [0.2, 0.2])
+        self.assertTrue(all(t is not None and t > 0 for t in timeouts))
+
+    def test_serve_mode_sigint_stops_child_gracefully(self) -> None:
+        target_db = self.tmp / "serve_sigint" / "debug-sim.db"
+        target_db.parent.mkdir()
+        create_managed_sim_db(target_db)
+
+        args = sim.parse_args(
+            [
+                "--source-db", str(self.source_db),
+                "--db-path", str(target_db),
+                "--server-bin", str(self.fake_server),
+                "--bind", f"127.0.0.1:{free_loopback_port()}",
+                "--ticks", "1",
+                "--no-reset",
+                "--no-build",
+            ]
+        )
+        orig_wait = sim._runner._wait_for_server_exit
+        calls = 0
+
+        def interrupting_wait(proc, poll_interval_secs: float = 0.2):
+            nonlocal calls
+            calls += 1
+            # 1回だけ有限タイムアウト待機が機能したことを確認し、SIGINT を送出する
+            with self.assertRaises(subprocess.TimeoutExpired):
+                proc.wait(timeout=0.05)
+            raise KeyboardInterrupt("signal 2")
+
+        with mock.patch.dict(os.environ, self._base_env_patch("normal")):
+            with mock.patch.object(sim._runner, "_wait_for_server_exit", side_effect=interrupting_wait):
+                with self.assertRaises(KeyboardInterrupt):
+                    sim.run_simulation(args)
+
+        self.assertEqual(calls, 1)
+        self.assertIsNotNone(orig_wait)
+        pids = self._read_pids()
+        self.assertEqual(len(pids), 1)
+        self.assertFalse(is_pid_alive(pids[0]), f"Ctrl+C 中断後に子プロセスが残っています: pid={pids[0]}")
 
 
 if __name__ == "__main__":
