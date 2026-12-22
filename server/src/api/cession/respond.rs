@@ -1000,6 +1000,19 @@ async fn handle_accept_cession(
         "actor_user_id": ctx.uid,
     });
     state.broadcast_event_frame(encode_event_json(&accept_event.to_string()));
+    // 負債継承など非公開情報を含む成立通知は当事者のみへ DB 履歴と同一本文で個別送信する
+    if !push_party_uids.is_empty() {
+        let party_notice = serde_json::json!({
+            "type": "cession_accepted_notice",
+            "proposal_id": ctx.proposal_id,
+            "title": notif_title,
+            "message": acc_msg,
+        });
+        state.send_event_to_users(
+            &push_party_uids,
+            encode_event_json(&party_notice.to_string()),
+        );
+    }
     if changed_groups.0 {
         state.invalidate_encirclement_cache();
         state.broadcast_event_frame(encode_event_json(r#"{"type":"alliance_changed"}"#));
