@@ -192,7 +192,7 @@ impl DebugBotConfig {
         self.protectorate_release_prob = self.protectorate_release_prob.clamp(0.0, 1.0);
         self.step_budget_ms = self.step_budget_ms.clamp(1, 5000);
         self.max_tactical_actions_per_step = self.max_tactical_actions_per_step.min(500);
-        self.diplomacy_interval_steps = self.diplomacy_interval_steps.max(1);
+        // 0 は「外交無効」の正式な設定値としてそのまま保持する
         self
     }
 }
@@ -237,6 +237,14 @@ impl BotRng {
     }
 }
 
+/// AP 計画の有効範囲（シーズンID・永続盤面世代・Bot設定世代）
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApPlanScope {
+    pub season_id: i64,
+    pub entity_generation: String,
+    pub config_generation: u64,
+}
+
 /// `AppState` がメモリ上に保持するデバッグ Bot ランタイム状態
 #[derive(Clone, Debug)]
 pub struct DebugBotRuntime {
@@ -244,6 +252,8 @@ pub struct DebugBotRuntime {
     pub rng: BotRng,
     pub personalities: HashMap<i64, BotPersonality>,
     pub ap_plans: HashMap<i64, FactionApPlan>,
+    pub ap_plan_scope: Option<ApPlanScope>,
+    pub config_generation: u64,
     pub step_count: u64,
 }
 
@@ -256,6 +266,8 @@ impl Default for DebugBotRuntime {
             rng,
             personalities: HashMap::new(),
             ap_plans: HashMap::new(),
+            ap_plan_scope: None,
+            config_generation: 0,
             step_count: 0,
         }
     }
@@ -268,6 +280,8 @@ impl DebugBotRuntime {
         self.config = clean;
         self.personalities.clear();
         self.ap_plans.clear();
+        self.ap_plan_scope = None;
+        self.config_generation = self.config_generation.saturating_add(1);
         self.step_count = 0;
     }
 

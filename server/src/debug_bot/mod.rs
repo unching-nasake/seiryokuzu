@@ -7,15 +7,16 @@ pub mod profile;
 pub mod strategy;
 pub mod tactics;
 
-use profile::{DebugBotConfig, DebugBotMode};
+use profile::{ApPlanScope, DebugBotConfig, DebugBotMode};
 use serde::Serialize;
 use sqlx::Row;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 use strategy::{
-    apply_auto_paint_strategy_updates, load_faction_ap_stats_in_tx, load_truce_remaining_in_tx,
-    refresh_faction_ap_plans, run_dynamic_diplomacy_step, run_economy_actions_step,
-    ApPlanRefreshInput, ApScale, BoardSummary, CessionBorderHint, StrategyStepReport,
+    apply_auto_paint_strategy_updates, can_diplomacy_declare, load_faction_ap_stats_in_tx,
+    load_truce_remaining_in_tx, refresh_faction_ap_plans, run_dynamic_diplomacy_step,
+    run_economy_actions_step, ApPlanRefreshInput, ApScale, BoardSummary, CessionBorderHint,
+    StrategyStepReport,
 };
 use tactics::{run_tactical_step, TacticalPlan, TacticalStepReport};
 
@@ -72,11 +73,27 @@ pub async fn run_step(state: &AppState) -> Result<DebugBotStepReport, String> {
 }
 
 /// 排他取得後にフェーズ・シーズン・盤面世代・Tick を照合してから 1 ステップ実行する。
-/// 準備・凍結中や不一致の場合は盤面・AP・外交・Bot 進捗 (`step_count` / `rng` / `personalities`) を変更しない。
+/// 準備・凍結中や不一致の場合は盤面・AP・外交・Bot 進捗 (`step_count` / `rng` / `personalities` / `ap_plans`) を変更しない。
 pub async fn run_step_checked(
     state: &AppState,
     req: &DebugBotStepRequest,
 ) -> Result<DebugBotStepReport, DebugBotStepError> {
+    let (report, _econ_count) = run_step_checked_inner(state, req, None).await?;
+    Ok(report)
+}
+
+#[cfg(test)]
+pub(crate) struct StepTestHook {
+    pub(crate) before_commit_entered: tokio::sync::Notify,
+    pub(crate) before_commit_release: tokio::sync::Notify,
+}
+
+async fn run_step_checked_inner(
+    state: &AppState,
+    req: &DebugBotStepRequest,
+    #[cfg(test)] hook: Option<&StepTestHook>,
+    #[cfg(not(test))] _hook: Option<()>,
+) -> Result<(DebugBotStepReport, usize), DebugBotStepError> {
     let started = Instant::now();
     let _action_guard = state.action_mutex.lock().await;
 
@@ -107,11 +124,11 @@ pub async fn run_step_checked(
         .await
         .map_err(|e| DebugBotStepError::Internal(format!("debug_bot TX開始失敗: {e}")))?;
 
+    let cur_gen = state
+        .current_entity_generation_in_executor(&mut *tx)
+        .await
+        .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 盤面世代取得失敗: {e}")))?;
     if let Some(ref exp_gen) = req.entity_generation {
-        let cur_gen = state
-            .current_entity_generation_in_executor(&mut *tx)
-            .await
-            .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 盤面世代取得失敗: {e}")))?;
         if cur_gen != *exp_gen {
             return Err(DebugBotStepError::Conflict(
                 "盤面世代が変更されたため Bot ステップを中止しました".to_string(),
@@ -119,22 +136,46 @@ pub async fn run_step_checked(
         }
     }
 
-    let (config, mut rng, mut personalities, mut ap_plans, next_step) = {
+    let (config, config_generation, mut rng, mut personalities, mut ap_plans, next_step, current_scope) = {
         let rt = state.debug_bot.lock();
         if !rt.config.mode.strategy_enabled() {
-            return Ok(DebugBotStepReport {
-                mode: rt.config.mode,
-                step: rt.step_count,
-                elapsed_ms: started.elapsed().as_millis() as u64,
-                ..Default::default()
-            });
+            return Ok((
+                DebugBotStepReport {
+                    mode: rt.config.mode,
+                    step: rt.step_count,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    ..Default::default()
+                },
+                0,
+            ));
         }
+        let scope = ApPlanScope {
+            season_id,
+            entity_generation: cur_gen,
+            config_generation: rt.config_generation,
+        };
+        // シーズンID・永続盤面世代・Bot設定世代が一致する場合のみ旧 AP 計画を引き継ぐ
+        let scoped_plans = if rt.ap_plan_scope.as_ref() == Some(&scope) {
+            rt.ap_plans.clone()
+        } else {
+            HashMap::new()
+        };
+        let scoped_personalities = if rt.ap_plan_scope.as_ref().is_some_and(|prev| {
+            prev.season_id == scope.season_id && prev.entity_generation == scope.entity_generation
+        }) || rt.ap_plan_scope.is_none()
+        {
+            rt.personalities.clone()
+        } else {
+            HashMap::new()
+        };
         (
             rt.config.clone(),
+            rt.config_generation,
             rt.rng.clone(),
-            rt.personalities.clone(),
-            rt.ap_plans.clone(),
+            scoped_personalities,
+            scoped_plans,
             rt.step_count.saturating_add(1),
+            scope,
         )
     };
     let step = next_step;
@@ -175,7 +216,9 @@ pub async fn run_step_checked(
     }
 
     let mut strategy_report = StrategyStepReport::default();
-    let diplomacy_ran = config.mode.diplomacy_enabled() && step % config.diplomacy_interval_steps == 0;
+    let diplomacy_ran = config.mode.diplomacy_enabled()
+        && config.diplomacy_interval_steps > 0
+        && step % config.diplomacy_interval_steps == 0;
 
     // 経済計算キャッシュ（入力不変なら再利用し、不要な再計算を避ける）
     let mut dip = load_step_diplomacy_snapshot_in_tx(&mut tx, season_id)
@@ -249,7 +292,12 @@ pub async fn run_step_checked(
     }
 
     let rules_cfg = state.current_game_rules();
-    let econ_for_plan = econ_cache.get_or_compute(state, &dip.wars_u16, &dip.prot_u16);
+    let need_plan_economy = can_diplomacy_declare(&config);
+    let econ_for_plan = if need_plan_economy || need_tactics_economy {
+        Some(econ_cache.get_or_compute(state, &dip.wars_u16, &dip.prot_u16))
+    } else {
+        None
+    };
     refresh_faction_ap_plans(
         &ApPlanRefreshInput {
             step,
@@ -289,6 +337,7 @@ pub async fn run_step_checked(
     .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 自動塗り方針更新失敗: {e}")))?;
 
     let tactical_plan = if need_tactics_economy {
+        let econ_for_tactics = econ_cache.get_or_compute(state, &dip.wars_u16, &dip.prot_u16);
         run_tactical_step(
             state,
             &mut tx,
@@ -296,7 +345,7 @@ pub async fn run_step_checked(
             &summary,
             &dip.active_wars,
             &dip.subjects_of_u16,
-            econ_for_plan,
+            econ_for_tactics,
             &dip.faction_points_u16,
             &ap_plans,
             &online_user_ids,
@@ -309,6 +358,19 @@ pub async fn run_step_checked(
     } else {
         TacticalPlan::default()
     };
+
+    #[cfg(test)]
+    if let Some(h) = hook {
+        h.before_commit_entered.notify_one();
+        h.before_commit_release.notified().await;
+    }
+
+    // 進行中に Bot 設定が変更された場合は、旧設定による DB 書込み・計画復活を中止する
+    if state.debug_bot.lock().config_generation != config_generation {
+        return Err(DebugBotStepError::Conflict(
+            "Bot設定が変更されたためステップを中止しました".to_string(),
+        ));
+    }
 
     tx.commit()
         .await
@@ -471,13 +533,16 @@ pub async fn run_step_checked(
         state.send_event_to_users(&uids, crate::protocol::encode_event_json(&ev.to_string()));
     }
 
-    // 乱数・性格マップ・AP 計画・ステップ番号は TX コミット成功後にだけ進める
+    // 乱数・性格マップ・AP 計画・ステップ番号は TX コミット成功後かつ設定世代一致時のみ進める
     {
         let mut rt = state.debug_bot.lock();
-        rt.step_count = step;
-        rt.rng = rng;
-        rt.personalities = personalities;
-        rt.ap_plans = ap_plans;
+        if rt.config_generation == config_generation {
+            rt.step_count = step;
+            rt.rng = rng;
+            rt.personalities = personalities;
+            rt.ap_plans = ap_plans;
+            rt.ap_plan_scope = Some(current_scope);
+        }
     }
 
     let tactical_actions = tactical_plan.report.actions_applied;
@@ -507,18 +572,21 @@ pub async fn run_step_checked(
     } else {
         Vec::new()
     };
-    Ok(DebugBotStepReport {
-        mode: config.mode,
-        step,
-        diplomacy_ran,
-        strategy: strategy_report,
-        tactics: tactical_plan.report,
-        tactical_actions,
-        elapsed_ms: started.elapsed().as_millis() as u64,
-        cession_hints,
-        adjacent_pairs,
-        unclaimed_land_hints,
-    })
+    Ok((
+        DebugBotStepReport {
+            mode: config.mode,
+            step,
+            diplomacy_ran,
+            strategy: strategy_report,
+            tactics: tactical_plan.report,
+            tactical_actions,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            cession_hints,
+            adjacent_pairs,
+            unclaimed_land_hints,
+        },
+        econ_cache.computed_count,
+    ))
 }
 
 /// 1 ステップ内で外交・AP均等配布判定・戦術が経済計算結果を共有する軽量キャッシュ。

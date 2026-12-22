@@ -10,8 +10,8 @@ mod protectorate;
 mod war_ceasefire;
 
 pub(crate) use ap_plan::{
-    load_faction_ap_stats_in_tx, load_truce_remaining_in_tx, refresh_faction_ap_plans,
-    ApPlanRefreshInput, ApScale, FactionApStats,
+    can_diplomacy_declare, load_faction_ap_stats_in_tx, load_truce_remaining_in_tx,
+    refresh_faction_ap_plans, ApPlanRefreshInput, ApScale, FactionApStats,
 };
 pub(crate) use auto_paint::apply_auto_paint_strategy_updates;
 pub use board_summary::CessionBorderHint;

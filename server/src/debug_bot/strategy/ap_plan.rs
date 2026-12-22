@@ -98,9 +98,28 @@ impl ApScale {
     }
 }
 
+/// 同時侵攻準備の上限数を算出する。
+pub(crate) fn max_concurrent_invasion_preps(alive_bot_count: usize) -> usize {
+    (alive_bot_count / 2).max(1)
+}
+
 /// 侵攻準備の上限ステップ数を算出する。
+///
+/// 正の外交間隔では最低限次の外交機会（`diplomacy_interval_steps`）を含め、
+/// 一律上限で発動機会が消えないようにする。`0`（外交無効）の場合は `step` を返す。
 pub(crate) fn invasion_prep_deadline(step: u64, diplomacy_interval_steps: u64) -> u64 {
-    step.saturating_add(diplomacy_interval_steps.saturating_mul(3).clamp(8, 30))
+    if diplomacy_interval_steps == 0 {
+        return step;
+    }
+    let span = diplomacy_interval_steps.saturating_mul(3).max(8);
+    step.saturating_add(span)
+}
+
+/// Bot 設定上、宣戦布告を伴う侵攻準備が有効かどうかを返す。
+pub(crate) fn can_diplomacy_declare(config: &DebugBotConfig) -> bool {
+    config.mode.diplomacy_enabled()
+        && config.diplomacy_interval_steps > 0
+        && config.war_declare_prob > 0.0
 }
 
 /// オンライン人間ユーザーを除いた勢力別 AP 集計を読み込む。
@@ -223,7 +242,7 @@ pub(crate) struct ApPlanRefreshInput<'a> {
     pub(crate) suzerain_of: &'a HashMap<i64, i64>,
     pub(crate) protected_fids: &'a HashSet<i64>,
     pub(crate) human_fids: &'a HashSet<i64>,
-    pub(crate) economy_by_fid: &'a HashMap<u16, FactionEconomySnapshot>,
+    pub(crate) economy_by_fid: Option<&'a HashMap<u16, FactionEconomySnapshot>>,
     pub(crate) faction_points: &'a HashMap<i64, i64>,
     pub(crate) faction_ap_stats: &'a HashMap<i64, FactionApStats>,
     pub(crate) ap_scale: &'a ApScale,
@@ -252,13 +271,12 @@ pub(crate) fn refresh_faction_ap_plans(
         war_fids.insert(b);
     }
 
-    let diplomacy_can_declare =
-        input.config.mode.diplomacy_enabled() && input.config.war_declare_prob > 0.0;
+    let diplomacy_can_declare = can_diplomacy_declare(input.config);
     let alive_bot_count = alive_fids
         .iter()
         .filter(|fid| !input.human_fids.contains(fid))
         .count();
-    let max_concurrent_preps = (alive_bot_count / 2).max(1);
+    let max_concurrent_preps = max_concurrent_invasion_preps(alive_bot_count);
     let truce_window = ApScale::truce_prep_window_ticks(input.rules);
 
     // 1 パス目: 交戦中ステート整理と既存 InvasionPrep の有効性検証・目標値更新
@@ -299,7 +317,10 @@ pub(crate) fn refresh_faction_ap_plans(
                     continue;
                 };
                 let pts = input.faction_points.get(&fid).copied().unwrap_or(0);
-                let net = input.economy_by_fid.get(&fid_u16).map_or(0, |s| s.net);
+                let net = input
+                    .economy_by_fid
+                    .and_then(|econ| econ.get(&fid_u16))
+                    .map_or(0, |s| s.net);
                 let severe_deficit = pts < 0 && net < 0;
                 let still_adjacent = input
                     .summary
@@ -422,7 +443,10 @@ pub(crate) fn refresh_faction_ap_plans(
 
         // 優先 2: 好機のある隣接相手がいれば侵攻準備フェーズに入る
         let pts = input.faction_points.get(&fid).copied().unwrap_or(0);
-        let net = input.economy_by_fid.get(&fid_u16).map_or(0, |s| s.net);
+        let net = input
+            .economy_by_fid
+            .and_then(|econ| econ.get(&fid_u16))
+            .map_or(0, |s| s.net);
         let has_bot_members = input
             .faction_ap_stats
             .get(&fid)

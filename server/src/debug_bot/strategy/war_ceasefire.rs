@@ -1,4 +1,7 @@
-use super::ap_plan::{invasion_prep_deadline, ApScale, FactionApStats};
+use super::ap_plan::{
+    can_diplomacy_declare, invasion_prep_deadline, is_protectorate_blocked,
+    max_concurrent_invasion_preps, ApScale, FactionApStats,
+};
 use super::board_summary::BoardSummary;
 use super::context::{
     is_in_cooldown, mark_ceasefire_offer_read, reload_active_wars,
@@ -42,7 +45,6 @@ pub(super) async fn step_war_declarations(
         for att in planned_fids {
             let Some(FactionApPlan::PreparingInvasion {
                 target_fid: def,
-                target_ap,
                 deadline_step,
                 ..
             }) = ap_plans.get(&att).copied()
@@ -85,16 +87,18 @@ pub(super) async fn step_war_declarations(
             if att_threatened || att_enemies_cnt > 0 || att_pts < 0 || att_net < 0 {
                 continue;
             }
-            let ready = faction_ap_stats
-                .get(&att)
-                .is_some_and(|s| s.member_count > 0 && s.avg_ap >= target_ap);
-            if !ready {
-                continue;
-            }
             let p = personalities
                 .get(&att)
                 .copied()
                 .unwrap_or(BotPersonality::Expansionist);
+            // 計画保存時の旧 target_ap ではなく、現行 AP 設定と性格に基づく最新目標で照合する
+            let current_target_ap = ap_scale.invasion_target_ap(p);
+            let ready = faction_ap_stats
+                .get(&att)
+                .is_some_and(|s| s.member_count > 0 && s.avg_ap >= current_target_ap);
+            if !ready {
+                continue;
+            }
             let att_bloc = ctx.bloc_territory(summary, att).max(1) as f64;
             let def_bloc = ctx.bloc_territory(summary, def).max(1) as f64;
             let score = p.aggression_weight() + (att_bloc / def_bloc) + rng.next_f64() * 0.25;
@@ -199,15 +203,14 @@ pub(super) async fn step_war_declarations(
                     continue;
                 }
 
-                // 侵攻準備（期限内）で AP 備蓄中なら、因縁でない限り目標 AP 到達まで早期開戦を控える
+                // 侵攻準備（期限内）で AP 備蓄中なら、因縁でない限り現行目標 AP 到達まで早期開戦を控える
                 if let Some(FactionApPlan::PreparingInvasion {
-                    target_ap,
-                    deadline_step,
-                    ..
+                    deadline_step, ..
                 }) = att_plan
                 {
                     let avg_ap = att_ap_stats.map_or(0, |s| s.avg_ap);
-                    if !is_grudge && step <= deadline_step && avg_ap < target_ap {
+                    let current_target_ap = ap_scale.invasion_target_ap(p);
+                    if !is_grudge && step <= deadline_step && avg_ap < current_target_ap {
                         continue;
                     }
                 }
@@ -299,6 +302,85 @@ pub(super) async fn step_war_declarations(
                     s.member_count > 0 && s.avg_ap < ap_scale.min_immediate_war_ap()
                 })
             {
+                if !can_diplomacy_declare(config) {
+                    return Ok(());
+                }
+                let alive_bot_count = ctx
+                    .alive_fids
+                    .iter()
+                    .filter(|fid| !ctx.human_fids.contains(fid))
+                    .count();
+                let max_preps = max_concurrent_invasion_preps(alive_bot_count);
+                let active_preps = ap_plans
+                    .iter()
+                    .filter(|(&fid, plan)| {
+                        let FactionApPlan::PreparingInvasion {
+                            target_fid,
+                            deadline_step,
+                            ..
+                        } = **plan
+                        else {
+                            return false;
+                        };
+                        if fid == att || step > deadline_step {
+                            return false;
+                        }
+                        if !ctx.faction_names.contains_key(&fid)
+                            || !ctx.faction_names.contains_key(&target_fid)
+                            || ctx.human_fids.contains(&fid)
+                            || ctx.human_fids.contains(&target_fid)
+                            || ctx.protected_fids.contains(&fid)
+                            || ctx.protected_fids.contains(&target_fid)
+                            || !ctx.is_adjacent(summary, fid, target_fid)
+                        {
+                            return false;
+                        }
+                        if ctx.alliance_of.get(&fid).is_some()
+                            && ctx.alliance_of.get(&fid) == ctx.alliance_of.get(&target_fid)
+                        {
+                            return false;
+                        }
+                        if is_protectorate_blocked(&ctx.suzerain_of, &ctx.alliance_of, fid, target_fid)
+                        {
+                            return false;
+                        }
+                        let pair = war_pair(fid, target_fid);
+                        if ctx.active_wars.contains(&pair) || ctx.active_truces.contains(&pair) {
+                            return false;
+                        }
+                        let pts = faction_points.get(&fid).copied().unwrap_or(0);
+                        let net = u16::try_from(fid)
+                            .ok()
+                            .and_then(|fu| economy_by_fid.get(&fu))
+                            .map_or(0, |s| s.net);
+                        !(pts < 0 && net < 0)
+                    })
+                    .count();
+                let att_pts = faction_points.get(&att).copied().unwrap_or(0);
+                let att_net = u16::try_from(att)
+                    .ok()
+                    .and_then(|au| economy_by_fid.get(&au))
+                    .map_or(0, |s| s.net);
+                let att_enemies_cnt = ctx.enemies_by_fid.get(&att).map_or(0, HashSet::len);
+                let att_threatened = u16::try_from(att).ok().is_some_and(|au| {
+                    summary.core_threatened_by.get(&au).is_some_and(|set| {
+                        set.iter()
+                            .any(|&tfid| ctx.active_wars.contains(&war_pair(att, i64::from(tfid))))
+                    })
+                });
+                let already_preparing = matches!(
+                    ap_plans.get(&att),
+                    Some(FactionApPlan::PreparingInvasion { .. })
+                );
+                if already_preparing
+                    || active_preps >= max_preps
+                    || att_pts < 0
+                    || att_net < 0
+                    || att_enemies_cnt > 0
+                    || att_threatened
+                {
+                    return Ok(());
+                }
                 let p = personalities
                     .get(&att)
                     .copied()
@@ -343,16 +425,24 @@ pub(super) async fn step_war_declarations(
                 ctx.active_wars = refreshed_wars;
                 ctx.enemies_by_fid = refreshed_enemies;
                 let prev_plan = ap_plans.get(&att).copied();
-                if matches!(prev_plan, Some(FactionApPlan::PreparingInvasion { .. })) {
+                let pair = war_pair(att, def);
+                let matched_invasion = matches!(
+                    prev_plan,
+                    Some(FactionApPlan::PreparingInvasion {
+                        target_fid,
+                        deadline_step,
+                        ..
+                    }) if target_fid == def && step <= deadline_step
+                );
+                let matched_truce = matches!(
+                    prev_plan,
+                    Some(FactionApPlan::TrucePrep { opponent_fid, .. })
+                        if opponent_fid == def && !ctx.active_truces.contains(&pair)
+                );
+                if matched_invasion {
                     report.invasion_preps_launched += 1;
                 }
-                if matches!(
-                    prev_plan,
-                    Some(
-                        FactionApPlan::PreparingInvasion { .. }
-                            | FactionApPlan::TrucePrep { .. }
-                    )
-                ) {
+                if matched_invasion || matched_truce {
                     ap_plans.insert(
                         att,
                         FactionApPlan::OffensiveBurst {
