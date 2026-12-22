@@ -159,7 +159,7 @@ def db_related_files(db_path: Path) -> list[Path]:
 
 
 def existing_db_files(db_path: Path) -> list[Path]:
-    return [p for p in db_related_files(db_path) if p.exists()]
+    return [p for p in db_related_files(db_path) if p.exists() or p.is_symlink()]
 
 
 def marker_path_for(db_path: Path) -> Path:
@@ -208,6 +208,11 @@ def validate_db_target(
     no_reset: bool,
 ) -> None:
     """ロック取得後に、対象 DB パスへの操作 (新規作成 / --reset / --no-reset) が安全か検証する。"""
+    for target_file in db_related_files(target_db):
+        if target_file.is_symlink():
+            raise SafetyError(
+                f"--db-path 関連ファイルにシンボリックリンクは指定できません: {target_file}"
+            )
     for candidate in db_related_files(source_db):
         if paths_refer_to_same_file(candidate, target_db):
             raise SafetyError(

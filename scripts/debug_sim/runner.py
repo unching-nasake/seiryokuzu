@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import random
@@ -37,6 +38,7 @@ from .safety import (
     load_source_db_config,
     lock_path_for,
     make_default_target_db,
+    marker_path_for,
     remove_db_files_safely,
     validate_db_target,
     validate_loopback_bind,
@@ -1028,6 +1030,11 @@ def run_simulation(
                             f"(必要勢力数: {args.min_alliances * 2}) を結成できません。"
                         )
 
+                marker_created_fresh = (
+                    (not args.reset)
+                    and (not args.no_reset)
+                    and (not marker_path_for(target_db).exists())
+                )
                 target_db.parent.mkdir(parents=True, exist_ok=True)
                 backup_dir.mkdir(parents=True, exist_ok=True)
                 if args.reset:
@@ -1045,7 +1052,19 @@ def run_simulation(
                     stop_timeout_secs=args.stop_timeout,
                     startup_timeout_secs=args.startup_timeout,
                 )
-                active_server.start()
+                try:
+                    active_server.start()
+                except BaseException:
+                    with contextlib.suppress(Exception):
+                        active_server.stop_gracefully()
+                    if marker_created_fresh:
+                        with contextlib.suppress(OSError):
+                            remove_db_files_safely(target_db)
+                        with contextlib.suppress(OSError):
+                            marker_path_for(target_db).unlink(missing_ok=True)
+                        with contextlib.suppress(OSError):
+                            backup_dir.rmdir()
+                    raise
                 first_boot_epoch = active_server.boot_epoch
                 client = HttpClient(active_server.actual_base_url or expected_base_url)
                 active_server.ensure_alive()

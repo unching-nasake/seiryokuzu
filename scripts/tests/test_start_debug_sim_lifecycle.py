@@ -465,6 +465,48 @@ class StartDebugSimLifecycleTests(StartDebugSimTestBase):
         self.assertNotIn("SEIRYOKUZU_INVITE_CODE", env)
         self.assertNotIn("SEIRYOKUZU_MAP_SEED", env)
 
+    def test_fresh_startup_failure_cleans_up_newly_created_marker_and_rejects_symlink(self) -> None:
+        target_db = self.tmp / "fresh_fail_cleanup" / "debug-sim.db"
+        args = sim.parse_args(
+            [
+                "--source-db", str(self.source_db),
+                "--db-path", str(target_db),
+                "--server-bin", str(self.fake_server),
+                "--bind", f"127.0.0.1:{free_loopback_port()}",
+                "--ticks", "1",
+                "--no-build",
+                "--no-serve",
+                "--startup-timeout", "0.5",
+                "--stop-timeout", "2.0",
+            ]
+        )
+        with mock.patch.dict(os.environ, self._base_env_patch("hang_no_ready")):
+            with self.assertRaises(sim.SafetyError):
+                sim.run_simulation(args)
+
+        self.assertFalse(
+            sim.marker_path_for(target_db).exists(),
+            "新規起動失敗後に管理マーカーが残留してはならない",
+        )
+        self.assertFalse(
+            target_db.exists(),
+            "新規起動失敗後に部分作成 DB が残留してはならない",
+        )
+
+        # シンボリックリンク対象は validate_db_target で拒否されること
+        symlink_db = self.tmp / "symlink_target" / "link.db"
+        orig_is_symlink = Path.is_symlink
+        with mock.patch.object(
+            Path,
+            "is_symlink",
+            autospec=True,
+            side_effect=lambda p: p == symlink_db or orig_is_symlink(p),
+        ):
+            with self.assertRaises(sim.SafetyError):
+                sim.validate_db_target(
+                    self.source_db, symlink_db, reset=False, no_reset=False
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
