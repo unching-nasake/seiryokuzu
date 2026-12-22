@@ -6,8 +6,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   campaignStats,
   groupWarsByCampaignId,
-  resolveStableTrucePartnerSet,
-  warCount,
 } from '../shared/diplomacy';
 import { isIosNonStandaloneBrowser } from '../shared/notifications';
 import {
@@ -22,11 +20,7 @@ import {
   WireActionMode,
 } from '../shared/protocol';
 import { isSoundMuted } from '../shared/sound';
-import {
-  buildTimelapseEventFrameIdMap,
-  resolveTimelapseAlliancesForFrame,
-  resolveTimelapsePanelVisibility,
-} from '../shared/timelapse';
+import { resolveTimelapsePanelVisibility } from '../shared/timelapse';
 import { setPreloadReloadBlocker } from '../shared/preloadRecovery';
 import { LazyAdminPage, LazyDebugPanel } from './HudSubcomponents';
 import type { FactionModalTab } from './FactionModal';
@@ -62,14 +56,9 @@ import { useAbandonController } from './hooks/useAbandonController';
 import { useGameWorkers } from './hooks/useGameWorkers';
 import type { WsAuthIdentity, WsSessionIdentityState } from './hooks/gameWorkers/types';
 import { GlContextStatus } from './hooks/glContextGuard';
+import { useAppDiplomacySets } from './hooks/useAppDiplomacySets';
 import { useTimelapseController } from './hooks/useTimelapseController';
-import {
-  buildTimelapseSeekbarEventMarkers,
-  findFrameIndexForEvent,
-  resolveTimelapseDiplomacyState,
-  resolveTimelapseRankingAlliances,
-  resolveTimelapseFrameEvents,
-} from '../shared/timelapse';
+import { useTimelapseDerivedState } from './hooks/useTimelapseDerivedState';
 import { useInspectBridge } from './hooks/useInspectBridge';
 import {
   getBoardCanvasClassName,
@@ -303,27 +292,17 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     }>
   >([]);
 
-  const activeWarCount = useMemo(() => warCount(diplomacy.wars, diplomacy.campaigns), [diplomacy.wars, diplomacy.campaigns]);
-  const myWarSet = useMemo(() => {
-    const set = new Set<number>();
-    const myFid = user?.faction_id ?? 0;
-    if (myFid <= 0) return set;
-    for (const w of diplomacy.wars) {
-      if (w.faction_a === myFid) set.add(w.faction_b);
-      if (w.faction_b === myFid) set.add(w.faction_a);
-    }
-    return set;
-  }, [diplomacy.wars, user?.faction_id]);
-  const myTruceSetRef = useRef<Set<number>>(new Set());
-  const myTruceSet = useMemo(() => {
-    const stable = resolveStableTrucePartnerSet(
-      myTruceSetRef.current,
-      diplomacy.truces,
-      user?.faction_id ?? 0
-    );
-    myTruceSetRef.current = stable;
-    return stable;
-  }, [diplomacy.truces, user?.faction_id]);
+  const {
+    activeWarCount,
+    myWarSet,
+    myTruceSet,
+    factionMap,
+    factionMapRef,
+  } = useAppDiplomacySets({
+    diplomacy,
+    userFactionId: user?.faction_id,
+    factions,
+  });
 
   const stateRef = useRef({
     boardWidth,
@@ -407,9 +386,6 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   const focusLogAreaSpansRef = useRef<(spans: ReadonlyArray<CessionSpan>) => boolean>(() => false);
   const focusFactionRef = useRef<(fid: number) => void>(() => {});
 
-  const factionMap = useMemo(() => new Map(factions.map((f) => [f.id, f])), [factions]);
-  const factionMapRef = useRef(factionMap);
-  factionMapRef.current = factionMap;
   const myFaction = user && user.faction_id > 0 ? factionMap.get(user.faction_id) : undefined;
   const maxLayers = season.game_rules?.max_layers ?? MAX_LAYERS;
 
@@ -602,90 +578,36 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     syncRendererHoverVisuals();
   }, [viewingArchive, syncRendererHoverVisuals]);
 
-  const timelapseFactionMap = useMemo(
-    () => new Map(timelapseFactions.map((f) => [f.id, f])),
-    [timelapseFactions]
-  );
-  const timelapseDisplayedFrameId = timelapseFrames[timelapseDisplayedIndex]?.id ?? null;
-  const effectiveTopBannerAlliances = useMemo(
-    () =>
-      timelapseMode
-        ? resolveTimelapseAlliancesForFrame(timelapseAllianceHistory, timelapseDisplayedFrameId)
-        : diplomacy.alliances,
-    [timelapseMode, timelapseAllianceHistory, timelapseDisplayedFrameId, diplomacy.alliances]
-  );
-  const hasTimelapseDiplomacyData =
-    timelapseDiplomacySnapshots.length > 0 || timelapseEvents.length > 0;
-  const hasTimelapseAllianceData = useMemo(
-    () =>
-      timelapseAllianceHistory.length > 0 ||
-      timelapseDiplomacySnapshots.some((s) => (s.state.alliances?.length ?? 0) > 0),
-    [timelapseAllianceHistory, timelapseDiplomacySnapshots]
-  );
-  const hasTimelapseEvents = timelapseEvents.length > 0;
-  const currentTimelapseDiplomacySnapshot = useMemo(
-    () => resolveTimelapseDiplomacyState(timelapseDiplomacySnapshots, timelapseDisplayedFrameId),
-    [timelapseDiplomacySnapshots, timelapseDisplayedFrameId]
-  );
-  const prevTimelapseFrameId =
-    timelapseDisplayedIndex > 0 ? timelapseFrames[timelapseDisplayedIndex - 1]?.id ?? null : null;
-  const currentTimelapseRankingAlliances = useMemo(
-    () =>
-      timelapseMode
-        ? resolveTimelapseRankingAlliances(
-            timelapseAllianceHistory,
-            timelapseDiplomacySnapshots,
-            timelapseDisplayedFrameId
-          )
-        : null,
-    [timelapseMode, timelapseAllianceHistory, timelapseDiplomacySnapshots, timelapseDisplayedFrameId]
-  );
-  const prevTimelapseRankingAlliances = useMemo(
-    () =>
-      timelapseMode && prevTimelapseFrameId !== null
-        ? resolveTimelapseRankingAlliances(
-            timelapseAllianceHistory,
-            timelapseDiplomacySnapshots,
-            prevTimelapseFrameId
-          )
-        : null,
-    [timelapseMode, timelapseAllianceHistory, timelapseDiplomacySnapshots, prevTimelapseFrameId]
-  );
-  const currentTimelapseWars = currentTimelapseDiplomacySnapshot?.wars ?? [];
-  const currentTimelapseProtectorates = useMemo(
-    () =>
-      (currentTimelapseDiplomacySnapshot?.protectorates ?? []).map((p) => ({
-        suzerain_faction_id: p.suzerain,
-        protectorate_faction_id: p.protectorate,
-      })),
-    [currentTimelapseDiplomacySnapshot]
-  );
-  const { frameEvents: timelapseFrameEvents, cumulativeEvents: timelapseCumulativeEvents } =
-    useMemo(
-      () => resolveTimelapseFrameEvents(timelapseEvents, timelapseFrames, timelapseDisplayedIndex),
-      [timelapseEvents, timelapseFrames, timelapseDisplayedIndex]
-    );
-  const timelapseEventMarkers = useMemo(
-    () => buildTimelapseSeekbarEventMarkers(timelapseEvents, timelapseFrames),
-    [timelapseEvents, timelapseFrames]
-  );
-  const timelapseEventFrameIdMap = useMemo(
-    () => buildTimelapseEventFrameIdMap(timelapseEvents, timelapseFrames),
-    [timelapseEvents, timelapseFrames]
-  );
-  const toggleTimelapseWarLines = useCallback(() => {
-    if (!hasTimelapseDiplomacyData) return;
-    setShowTimelapseWarLines((v) => !v);
-  }, [hasTimelapseDiplomacyData]);
-  const handleSeekToTimelapseEvent = useCallback(
-    (eventId: number) => {
-      const targetIdx = findFrameIndexForEvent(timelapseFrames, eventId);
-      if (targetIdx !== null) {
-        timelapseControls.bar.onSeekIndex(targetIdx);
-      }
-    },
-    [timelapseFrames, timelapseControls]
-  );
+  const {
+    timelapseFactionMap,
+    timelapseDisplayedFrameId,
+    effectiveTopBannerAlliances,
+    hasTimelapseDiplomacyData,
+    hasTimelapseAllianceData,
+    hasTimelapseEvents,
+    currentTimelapseDiplomacySnapshot,
+    currentTimelapseRankingAlliances,
+    prevTimelapseRankingAlliances,
+    currentTimelapseWars,
+    currentTimelapseProtectorates,
+    timelapseFrameEvents,
+    timelapseCumulativeEvents,
+    timelapseEventMarkers,
+    timelapseEventFrameIdMap,
+    toggleTimelapseWarLines,
+    handleSeekToTimelapseEvent,
+  } = useTimelapseDerivedState({
+    timelapseMode,
+    timelapseFrames,
+    timelapseFactions,
+    timelapseAllianceHistory,
+    timelapseDiplomacySnapshots,
+    timelapseEvents,
+    timelapseDisplayedIndex,
+    timelapseControls,
+    diplomacyAlliances: diplomacy.alliances,
+    setShowTimelapseWarLines,
+  });
 
   const refreshFactionsNowRef = useRef<() => void>(() => {});
   const refreshFactionsNowStable = useCallback(() => {
