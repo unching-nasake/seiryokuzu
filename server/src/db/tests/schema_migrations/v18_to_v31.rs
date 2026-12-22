@@ -126,6 +126,82 @@ async fn migrate_v20_adds_entrants_column_and_keeps_legacy_history() {
 }
 
 #[tokio::test]
+async fn migrate_v19_to_v21_file_db_without_timelapse_alliances_passes_preflight() {
+    use sqlx::sqlite::SqliteConnectOptions;
+    use sqlx::{Connection, SqliteConnection};
+
+    for old_ver in [19i64, 20, 21] {
+        let path = std::env::temp_dir().join(format!(
+            "seiryokuzu_v{}_preflight_{}.db",
+            old_ver,
+            rand::random::<u64>()
+        ));
+        let pool = crate::db::init_db(&path).await.unwrap();
+        pool.close().await;
+
+        let opts = SqliteConnectOptions::new().filename(&path);
+        let mut conn = SqliteConnection::connect_with(&opts).await.unwrap();
+        sqlx::query("PRAGMA journal_mode = DELETE").execute(&mut conn).await.unwrap();
+        sqlx::query("DROP TABLE IF EXISTS timelapse_alliances").execute(&mut conn).await.unwrap();
+        sqlx::query("DROP TABLE IF EXISTS timelapse_pending_captures").execute(&mut conn).await.unwrap();
+        sqlx::query(
+            r#"
+            CREATE TABLE timelapse_pending_captures (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                season_id INTEGER NOT NULL,
+                map_generation INTEGER NOT NULL,
+                capture_seq INTEGER NOT NULL,
+                tick_number INTEGER NOT NULL,
+                board_width INTEGER NOT NULL,
+                board_height INTEGER NOT NULL,
+                snapshot_gz BLOB NOT NULL,
+                faction_names_json TEXT NOT NULL,
+                faction_colors_json TEXT NOT NULL DEFAULT '[]',
+                max_layers INTEGER NOT NULL DEFAULT 10,
+                assimilation_required_ticks INTEGER NOT NULL DEFAULT 10,
+                created_at TEXT NOT NULL
+            )
+            "#,
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(&format!("PRAGMA user_version = {old_ver}"))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn.close().await.unwrap();
+
+        let migrated = crate::db::init_db(&path)
+            .await
+            .unwrap_or_else(|e| panic!("v{old_ver} 既存DBの起動・移行に失敗: {e}"));
+        let ver: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&migrated)
+            .await
+            .unwrap();
+        assert_eq!(ver, SCHEMA_VERSION);
+        let has_table: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'timelapse_alliances')",
+        )
+        .fetch_one(&migrated)
+        .await
+        .unwrap();
+        assert!(has_table);
+        let has_col: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('timelapse_pending_captures') WHERE name = 'alliances_json')",
+        )
+        .fetch_one(&migrated)
+        .await
+        .unwrap();
+        assert!(has_col);
+        migrated.close().await;
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{}", path.display(), suffix));
+        }
+    }
+}
+
+#[tokio::test]
 async fn migrate_v18_adds_timelapse_alliances_table_and_pending_column() {
     let pool = init_memory_db().await.unwrap();
     // 履歴テーブルと alliances_json 列の両方がない実 v18 相当の構造を構築し、既存の未確定撮影を残す

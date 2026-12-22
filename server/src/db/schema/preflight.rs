@@ -189,7 +189,7 @@ async fn validate_existing_db_structure(
     if version >= 10 {
         required_columns.push(("timelapse_frames", "content_hash"));
     }
-    if version >= 19 {
+    if version >= 22 {
         required_columns.push(("timelapse_pending_captures", "alliances_json"));
         for column in ["season_id", "frame_id", "alliances_json"] {
             required_columns.push(("timelapse_alliances", column));
