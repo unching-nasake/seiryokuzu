@@ -19,7 +19,7 @@ pub const MAX_GAME_TITLE_LEN: usize = 32;
 /// デフォルトの勢力ポイント単位文字列
 pub const DEFAULT_POINT_UNIT: &str = "💰️";
 /// 勢力ポイント単位文字列の最大文字数（絵文字・異体字セレクタ対応）
-pub const MAX_POINT_UNIT_LEN: usize = 8;
+pub const MAX_POINT_UNIT_LEN: usize = 2;
 
 /// 勢力ポイント単位文字列の前後空白を除去し、空文字・文字数上限・制御文字を検証して返す
 pub fn normalize_and_validate_point_unit(raw: &str) -> Result<String, String> {

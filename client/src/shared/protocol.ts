@@ -13,7 +13,7 @@ export const MAX_DEVELOPMENT_LIMIT = 5;
 /** 勢力ポイント単位のデフォルト値 */
 export const DEFAULT_POINT_UNIT = '💰️';
 /** 勢力ポイント単位の最大文字数 */
-export const MAX_POINT_UNIT_LEN = 8;
+export const MAX_POINT_UNIT_LEN = 2;
 /** 開発度1の中核マス1マスあたりの決算産出デフォルト値 */
 export const DEFAULT_DEV1_CORE_POINT_INCOME = 10;
 /** 占領地1マスあたりの基本維持費デフォルト値 */

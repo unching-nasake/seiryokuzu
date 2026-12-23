@@ -41,6 +41,8 @@ async fn admin_save_before_opening_sync_preserves_the_log_across_restart() {
                         ap_config_patch: None,
                         cost_config_patch: None,
                         game_rules_patch: None,
+                        point_unit: None,
+                        expected_point_unit: None,
                     }),
                     move || now,
                 ).await;
