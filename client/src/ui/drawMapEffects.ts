@@ -1,5 +1,5 @@
 import type { CameraState } from '../renderer/glRenderer';
-import { level, type MapFx } from './mapEffects';
+import { level, MAX_RING_RADIUS, type MapFx } from './mapEffects';
 
 const tau = Math.PI * 2;
 export function drawMapEffects(
@@ -71,7 +71,11 @@ export function drawMapEffects(
     if (f.banner && k !== 'extinct' && k !== 'victory') continue;
     if (x < -80 || y < -80 || x > w + 80 || y > h + 80) continue;
     const r = Math.max(5, cam.zoom / 2);
-    const radius = r + p * Math.max(16, cam.zoom);
+    const start = Math.min(r, 16);
+    const end = k === 'wave' || k === 'victory'
+      ? MAX_RING_RADIUS
+      : Math.min(32, start + Math.max(12, cam.zoom));
+    const radius = start + (end - start) * p;
     ctx.strokeStyle = f.color;
     if (k === 'error' || k === 'guard') {
       const size = r + (k === 'guard' ? 14 * (1 - p) : 1);
@@ -130,16 +134,7 @@ export function drawMapEffects(
         ctx.fillRect(x - r * p, y - r * p, 2 * r * p, 2 * r * p);
         ctx.globalAlpha = alpha;
       }
-      ring(
-        x,
-        y,
-        k === 'wave'
-          ? r + p * Math.max(36, (f.strength ?? 1) * cam.zoom)
-          : k === 'victory'
-            ? r + p * Math.max(w, h)
-            : radius,
-        f.color
-      );
+      ring(x, y, radius, f.color);
     }
     if (
       !quiet &&

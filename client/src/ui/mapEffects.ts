@@ -9,6 +9,8 @@ import type { VisualChange } from '../shared/visualChange';
 import type { CameraState } from '../renderer/glRenderer';
 import type { EncirclementTicksMap } from '../shared/encirclement';
 
+// 盤面全体に広がらないよう、大規模な演出も CSS ピクセルで制限する。
+export const MAX_RING_RADIUS = 48;
 export const levels = ['なし', '軽量', '標準', '豪華'];
 const key = 'map-effect-level';
 export let level = 2;
@@ -106,7 +108,6 @@ export function boardChanges(
         text: '',
         startedAt: now,
         duration: 1050,
-        strength: Math.max(...cells.map((c) => Math.hypot(c.x - x, c.y - y))),
       });
     }
   }

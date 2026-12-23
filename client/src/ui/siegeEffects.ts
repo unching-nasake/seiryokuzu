@@ -1,4 +1,4 @@
-import { level } from './mapEffects';
+import { level, MAX_RING_RADIUS } from './mapEffects';
 import type { CameraState } from '../renderer/glRenderer';
 import { compressCellKeysToSpans } from '../shared/cession';
 import type { EncirclementActiveMap, EncirclementTicksMap } from '../shared/encirclement';
@@ -1324,7 +1324,7 @@ export function drawSiegeFx(
 
     const sx = (fx.centerX - cam.cx) * cam.zoom + cssW * 0.5;
     const sy = (fx.centerY - cam.cy) * cam.zoom + cssH * 0.5;
-    const baseRadiusPx = Math.max(14, fx.radiusCells * cam.zoom);
+    const baseRadiusPx = Math.min(20, Math.max(14, fx.radiusCells * cam.zoom));
 
     if (fx.kind === 'encircled') {
       // 包囲発生・進行: 領域警戒フラッシュ + 外→内へ締まる収束リング
@@ -1418,18 +1418,20 @@ export function drawSiegeFx(
         ctx.arc(sx, sy, baseRadiusPx * (1.6 - 4*t), 0, Math.PI*2);
         ctx.stroke();
       }
-      const wave1R = baseRadiusPx * 0.45 + easeOutCubic * Math.max(36, baseRadiusPx * 1.9);
+      const startR = baseRadiusPx * 0.45;
+      const endR = count < 10 ? 22 : count < 50 ? 34 : count < 200 ? 40 : MAX_RING_RADIUS;
+      const wave1R = startR + easeOutCubic * (endR - startR);
       ctx.globalAlpha = (1 - t) * 0.9;
       ctx.lineWidth = Math.max(1.5, 4.2 * (1 - t * 0.65));
       ctx.strokeStyle = fx.color;
       ctx.beginPath();
-      ctx.arc(sx, sy, count < 10 ? wave1R * .5 : count >= 200 ? wave1R * 1.45 : wave1R, 0, Math.PI * 2);
+      ctx.arc(sx, sy, wave1R, 0, Math.PI * 2);
       ctx.stroke();
 
       if (count >= 10 && t > 0.08) {
         const t2 = Math.min(1, (t - 0.08) / 0.92);
         const ease2 = 1 - Math.pow(1 - t2, 3);
-        const wave2R = baseRadiusPx * 0.3 + ease2 * Math.max(28, baseRadiusPx * 1.45);
+        const wave2R = baseRadiusPx * 0.3 + ease2 * endR * 0.55;
         ctx.globalAlpha = (1 - t2) * 0.78;
         ctx.lineWidth = Math.max(1.2, 2.4 * (1 - t2 * 0.5));
         ctx.strokeStyle = fx.accentColor;

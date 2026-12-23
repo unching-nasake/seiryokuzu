@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { drawMapEffects } from './drawMapEffects';
 import type { EncirclementActiveMap, EncirclementTicksMap } from '../shared/encirclement';
 import { FactionSummary, PALETTE_HEX } from '../shared/protocol';
 import {
@@ -22,6 +23,7 @@ function createMockCtx() {
   return {
     save: vi.fn(),
     restore: vi.fn(),
+    closePath: vi.fn(),
     beginPath: vi.fn(),
     moveTo: vi.fn(),
     lineTo: vi.fn(),
@@ -222,6 +224,24 @@ describe('siegeEffects', () => {
     drawSiegeFx(ctx, cam, 400, 300, items, 2200, false);
     expect(ctx.arc).toHaveBeenCalled();
     expect(ctx.strokeText).toHaveBeenCalled();
+
+    vi.mocked(ctx.arc).mockClear();
+    const large = { ...items[0], cellCount: 500, radiusCells: 300 };
+    drawSiegeFx(ctx, cam, 400, 300, [large], 3200, false);
+    expect(vi.mocked(ctx.arc).mock.calls.length).toBeGreaterThan(0);
+    for (const [, , radius] of vi.mocked(ctx.arc).mock.calls) expect(radius).toBeLessThanOrEqual(48);
+  });
+
+  it('大画面・高ズームでも塗り・領土変動・シーズン終了の輪が局所に収まる', () => {
+    const ctx = createMockCtx();
+    const cam = { cx: 0.5, cy: 0.5, zoom: 128 };
+    const base = { x: 0, y: 0, color: '#fff', startedAt: 0, text: '' };
+    for (const kind of ['claim', 'wave', 'victory'] as const) {
+      vi.mocked(ctx.arc).mockClear();
+      drawMapEffects(ctx, cam, 3840, 2160, [{ ...base, kind, strength: 500 }], 600, false);
+      expect(ctx.arc).toHaveBeenCalledOnce();
+      expect(vi.mocked(ctx.arc).mock.calls[0][2]).toBeLessThanOrEqual(kind === 'claim' ? 32 : 48);
+    }
   });
 
   it('補給切れ 2/10 を包囲設定 3 の「陥落間近 2/3」と誤表示せず、陥落OFF時でも本物の包囲と同時表示する', () => {
