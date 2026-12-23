@@ -658,6 +658,9 @@ pub async fn confirm_abandon_territory(
             }
             let _ = board.take_development_dirty_chunks();
             board.apply_supply_tick_sync_in_place(&sync_plan);
+            if !removed_enc.is_empty() {
+                board.remove_encirclement_cleared_cells(&removed_enc);
+            }
             dirty_cids.sort_unstable();
             dirty_cids.dedup();
             board.mark_index_dirty_ids(&dirty_cids);

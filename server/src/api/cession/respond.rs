@@ -614,6 +614,74 @@ async fn handle_accept_cession(
     {
         return api_internal_err("割譲塗りプレイヤーチャンク保存失敗", e);
     }
+    let cession_rules = state.current_game_rules();
+    let cession_supply_cut_enabled = cession_rules.supply_cut_abandon_ticks > 0;
+    let cession_enc_enabled = cession_rules.encirclement_capture_ticks > 0;
+    let mut cleared_encirclement_indices = cleared_encirclement_indices;
+    let mut cession_supply_sync_plan: Option<crate::board::SupplyTickSyncPlan> = None;
+    let mut cession_supply_upserts: Vec<(usize, crate::board::CellEncirclement)> = Vec::new();
+    if (cession_supply_cut_enabled || cession_enc_enabled)
+        && !diff_res.diffs.is_empty()
+        && !state.board.read().cell_encirclement.is_empty()
+    {
+        let target_owners: Vec<u16> = {
+            let board = state.board.read();
+            let mut owners = Vec::new();
+            for enc in board.cell_encirclement.values() {
+                if enc.owner_faction_id != 0 && !owners.contains(&enc.owner_faction_id) {
+                    owners.push(enc.owner_faction_id);
+                }
+            }
+            owners
+        };
+        let enemies_by_owner = match crate::db::wars::load_active_enemies_by_owners(
+            &mut *tx,
+            ctx.season_id,
+            &target_owners,
+        )
+        .await
+        {
+            Ok(m) => m,
+            Err(e) => return api_internal_err("割譲の解囲判定用戦争状態取得失敗", e),
+        };
+        let mut wars_set = std::collections::HashSet::new();
+        for (&owner_fid, enemies) in &enemies_by_owner {
+            for &enemy_fid in enemies {
+                wars_set.insert(crate::board::war_pair_u16(owner_fid, enemy_fid));
+            }
+        }
+        let support_opt = if !wars_set.is_empty() {
+            let excluded = std::collections::HashSet::new();
+            match crate::db::support::load_in_tx(&mut *tx, ctx.season_id, &excluded).await {
+                Ok(s) => Some(s),
+                Err(e) => return api_internal_err("割譲の解囲判定用同盟支援取得失敗", e),
+            }
+        } else {
+            None
+        };
+        let sync_plan = {
+            let board = state.board.read();
+            crate::board::plan_supply_tick_sync_after_cell_changes(
+                &board,
+                &diff_res.diffs,
+                &wars_set,
+                support_opt.as_ref(),
+                cession_supply_cut_enabled,
+            )
+        };
+        if !sync_plan.removed.is_empty() {
+            cleared_encirclement_indices.extend(sync_plan.removed.iter().copied());
+            cleared_encirclement_indices.sort_unstable();
+            cleared_encirclement_indices.dedup();
+        }
+        if !sync_plan.upserts.is_empty() {
+            cession_supply_upserts = sync_plan.upserts.clone();
+            let upsert_ids: std::collections::HashSet<usize> =
+                cession_supply_upserts.iter().map(|&(idx, _)| idx).collect();
+            cleared_encirclement_indices.retain(|idx| !upsert_ids.contains(idx));
+        }
+        cession_supply_sync_plan = Some(sync_plan);
+    }
     if let Err(e) = crate::db::delete_encirclement_cells_in_tx(
         &mut tx,
         ctx.season_id,
@@ -622,6 +690,12 @@ async fn handle_accept_cession(
     .await
     {
         return api_internal_err("割譲包囲解除保存失敗", e);
+    }
+    if let Err(e) =
+        crate::db::upsert_encirclement_cells_in_tx(&mut tx, ctx.season_id, &cession_supply_upserts)
+            .await
+    {
+        return api_internal_err("割譲補給切れ経過Tick同期保存失敗", e);
     }
 
     match sqlx::query("DELETE FROM cession_proposals WHERE id = ?")
@@ -965,11 +1039,14 @@ async fn handle_accept_cession(
         &painter_diffs,
         &saved_painter_cids,
     );
-    if !cleared_encirclement_indices.is_empty() {
-        state
-            .board
-            .read()
-            .remove_encirclement_cleared_cells(&cleared_encirclement_indices);
+    if cession_supply_sync_plan.is_some() || !cleared_encirclement_indices.is_empty() {
+        let mut board = state.board.write();
+        if let Some(ref sync_plan) = cession_supply_sync_plan {
+            board.apply_supply_tick_sync_in_place(sync_plan);
+        }
+        if !cleared_encirclement_indices.is_empty() {
+            board.remove_encirclement_cleared_cells(&cleared_encirclement_indices);
+        }
     }
     if let Some(guard) = rankings_guard {
         drop(guard); // キャッシュを無効化してから更新中フラグを解除

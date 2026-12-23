@@ -1879,6 +1879,10 @@ impl Board {
                 changed = true;
             }
         }
+        if !plan.upserts.is_empty() {
+            let upsert_ids: Vec<usize> = plan.upserts.iter().map(|&(idx, _)| idx).collect();
+            self.remove_encirclement_cleared_cells(&upsert_ids);
+        }
         for &(idx, entry) in &plan.upserts {
             if self.cell_encirclement.insert(idx, entry) != Some(entry) {
                 changed = true;
