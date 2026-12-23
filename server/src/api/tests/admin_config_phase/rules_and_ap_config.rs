@@ -403,6 +403,8 @@ async fn disabling_recolor_penalties_resets_idle_users_on_both_settings_routes()
                         ap_config_patch: None,
                         cost_config_patch: None,
                         game_rules_patch: None,
+                        point_unit: None,
+                        expected_point_unit: None,
                     }),
                 ).await
             } else {
@@ -656,6 +658,8 @@ async fn admin_update_rules_config_allows_unrelated_update_for_legacy_cost_at_83
                 changes: rules_changes,
                 base: rules_base,
             }),
+            point_unit: None,
+            expected_point_unit: None,
         }),
     )
     .await;
@@ -700,6 +704,8 @@ async fn admin_update_rules_config_allows_unrelated_update_for_legacy_cost_at_83
                 changes: serde_json::Map::new(),
                 base: serde_json::Map::new(),
             }),
+            point_unit: None,
+            expected_point_unit: None,
         }),
     )
     .await;
@@ -732,6 +738,8 @@ async fn admin_update_rules_config_allows_unrelated_update_for_legacy_cost_at_83
                 changes: raise_changes,
                 base: raise_base,
             }),
+            point_unit: None,
+            expected_point_unit: None,
         }),
     )
     .await;
@@ -1236,6 +1244,8 @@ async fn create_faction_and_admin_max_ap_clamp_advance_ap_sync_versions() {
             ap_config_patch: None,
             cost_config_patch: None,
             game_rules_patch: None,
+            point_unit: None,
+            expected_point_unit: None,
         }),
     )
     .await;
@@ -1245,4 +1255,89 @@ async fn create_faction_and_admin_max_ap_clamp_advance_ap_sync_versions() {
         global_after_all > global_after_single,
         "admin_update_all_config の max_ap 引き下げで global_ap_sync_seq が進むべき"
     );
+}
+
+#[tokio::test]
+async fn admin_update_all_config_updates_point_unit_and_enforces_max_len_2() {
+    let (state, headers, addr) = setup_phase_admin().await;
+    let mut rx = state.broadcast_tx.subscribe();
+
+    // デフォルト「💰️」(2コードポイント) は許可、3文字は拒否
+    assert!(crate::state::normalize_and_validate_point_unit("💰️").is_ok());
+    assert!(crate::state::normalize_and_validate_point_unit("PT").is_ok());
+    assert!(crate::state::normalize_and_validate_point_unit("PTS").is_err());
+
+    let too_long = admin_update_all_config(
+        ConnectInfo(addr),
+        State(state.clone()),
+        headers.clone(),
+        Json(AdminUpdateAllConfigPayload {
+            ap_config: state.current_ap_config(),
+            cost_config: state.current_cost_config(),
+            game_rules: state.current_game_rules(),
+            ap_config_patch: None,
+            cost_config_patch: None,
+            game_rules_patch: None,
+            point_unit: Some("PTS".into()),
+            expected_point_unit: Some("💰️".into()),
+        }),
+    )
+    .await;
+    assert_eq!(too_long.status(), StatusCode::BAD_REQUEST);
+
+    let mut next_cost = state.current_cost_config();
+    next_cost.claim_cost += 1;
+    let conflict = admin_update_all_config(
+        ConnectInfo(addr),
+        State(state.clone()),
+        headers.clone(),
+        Json(AdminUpdateAllConfigPayload {
+            ap_config: state.current_ap_config(),
+            cost_config: next_cost,
+            game_rules: state.current_game_rules(),
+            ap_config_patch: None,
+            cost_config_patch: None,
+            game_rules_patch: None,
+            point_unit: Some("PT".into()),
+            expected_point_unit: Some("G".into()),
+        }),
+    )
+    .await;
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert_eq!(state.current_point_unit(), "💰️");
+
+    let ok = admin_update_all_config(
+        ConnectInfo(addr),
+        State(state.clone()),
+        headers,
+        Json(AdminUpdateAllConfigPayload {
+            ap_config: state.current_ap_config(),
+            cost_config: state.current_cost_config(),
+            game_rules: state.current_game_rules(),
+            ap_config_patch: None,
+            cost_config_patch: None,
+            game_rules_patch: None,
+            point_unit: Some("PT".into()),
+            expected_point_unit: Some("💰️".into()),
+        }),
+    )
+    .await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(ok.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(body["point_unit"], "PT");
+    assert_eq!(state.current_point_unit(), "PT");
+
+    let mut saw_unit_ev = false;
+    while let Ok(frame) = rx.try_recv() {
+        if frame.first() == Some(&crate::protocol::OP_SERVER_EVENT_JSON) {
+            let ev: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+            if ev["type"] == "point_unit_updated" {
+                assert_eq!(ev["point_unit"], "PT");
+                saw_unit_ev = true;
+            }
+        }
+    }
+    assert!(saw_unit_ev);
 }

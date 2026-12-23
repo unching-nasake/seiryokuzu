@@ -1060,12 +1060,10 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
       apConfig, costConfig, gameRules, apBaseRef, costBaseRef, rulesBaseRef, busyRef, statusGenRef, isCurrent, clearAdminSession, matchesSession,
       beginBusy, endBusy, setApConfig, setCostConfig, setGameRules, setStatus,
       setNotice, setSeedInitialAp, loadDebugAccounts,
-      hasUnsavedPointUnit: () => {
-        const base = pointUnitBaseRef.current;
-        const latest = status?.point_unit || DEFAULT_POINT_UNIT;
-        const draft = pointUnitInput.trim();
-        return draft !== base && draft !== latest;
-      },
+      pointUnitInput,
+      pointUnitBaseRef,
+      setPointUnitInput,
+      currentPointUnit: status?.point_unit || DEFAULT_POINT_UNIT,
     });
 
   if (checking || !status) {

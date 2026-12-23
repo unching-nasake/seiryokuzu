@@ -590,4 +590,89 @@ describe('createAdminRuleActions (timelapse_retention polling & conflict)', () =
     expect(updateAllSpy).toHaveBeenCalledTimes(1);
     expect(setNotice).toHaveBeenCalledWith(expect.objectContaining({ target: 'all', kind: 'err' }));
   });
+
+  it('一括保存に勢力ポイント単位を含め、1〜2文字検証と成功時の同期を行う', async () => {
+    const setNotice = vi.fn();
+    const busyRef = { current: false };
+    const statusGenRef = { current: 1 };
+    const pointUnitBaseRef = { current: '💰️' };
+    let pointUnitInput = 'PTS';
+    const setPointUnitInput = vi.fn((update: string | ((prev: string) => string)) => {
+      pointUnitInput = typeof update === 'function' ? update(pointUnitInput) : update;
+    });
+    const updateAllSpy = vi.spyOn(api, 'adminUpdateAllConfig').mockResolvedValue({
+      ok: true,
+      ap_config: { ...DEFAULT_AP_CONFIG },
+      cost_config: { ...DEFAULT_COST_CONFIG },
+      game_rules: makeRules({}),
+      point_unit: 'PT',
+    });
+    vi.spyOn(api, 'adminMe').mockResolvedValue({
+      ...makeStatus(makeRules({})),
+      point_unit: 'PT',
+    });
+
+    const mk = () =>
+      createAdminRuleActions({
+        apConfig: { ...DEFAULT_AP_CONFIG },
+        costConfig: { ...DEFAULT_COST_CONFIG },
+        gameRules: makeRules({}),
+        apBaseRef: { current: { ...DEFAULT_AP_CONFIG } },
+        costBaseRef: { current: { ...DEFAULT_COST_CONFIG } },
+        rulesBaseRef: { current: makeRules({}) },
+        busyRef,
+        statusGenRef,
+        isCurrent: (gen) => gen === statusGenRef.current,
+        clearAdminSession: vi.fn(),
+        matchesSession: () => true,
+        beginBusy: () => {
+          busyRef.current = true;
+          return true;
+        },
+        endBusy: () => {
+          busyRef.current = false;
+        },
+        setApConfig: vi.fn(),
+        setCostConfig: vi.fn(),
+        setGameRules: vi.fn(),
+        setStatus: vi.fn(),
+        setNotice,
+        setSeedInitialAp: vi.fn(),
+        loadDebugAccounts: vi.fn(async () => {}),
+        pointUnitInput,
+        pointUnitBaseRef,
+        setPointUnitInput,
+        currentPointUnit: '💰️',
+      });
+
+    // 3文字は送信前にエラー
+    await mk().handleSaveAllRules();
+    expect(updateAllSpy).not.toHaveBeenCalled();
+    expect(setNotice).toHaveBeenCalledWith(
+      expect.objectContaining({ target: 'all', fields: ['point_unit'], kind: 'err' })
+    );
+
+    // 2文字はまとめて保存に含めて送信し、成功後に同期する
+    setNotice.mockClear();
+    pointUnitInput = 'PT';
+    await mk().handleSaveAllRules();
+    expect(updateAllSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        point_unit: 'PT',
+        expected_point_unit: '💰️',
+      }),
+      [],
+      true,
+      expect.anything()
+    );
+    expect(pointUnitBaseRef.current).toBe('PT');
+    expect(pointUnitInput).toBe('PT');
+    expect(setNotice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: 'all',
+        kind: 'ok',
+        text: 'このタブの変更をまとめて保存しました。',
+      })
+    );
+  });
 });

@@ -650,6 +650,8 @@ async fn admin_update_all_config_defers_auto_freeze_within_grace_and_freezes_aft
             ap_config_patch: None,
             cost_config_patch: None,
             game_rules_patch: None,
+            point_unit: None,
+            expected_point_unit: None,
         }),
         move || within_grace,
     )
@@ -712,6 +714,8 @@ async fn admin_update_all_config_defers_auto_freeze_within_grace_and_freezes_aft
             ap_config_patch: None,
             cost_config_patch: None,
             game_rules_patch: None,
+            point_unit: None,
+            expected_point_unit: None,
         }),
         move || after_grace,
     )

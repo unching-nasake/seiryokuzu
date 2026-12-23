@@ -2,7 +2,7 @@ import { clearIfUnauthorized } from './adminSession';
 import { confirmExpiredSeasons } from './confirmations';
 import type { Dispatch, StateUpdater } from 'preact/hooks';
 import { api } from '../../shared/api';
-import type { AdminStatus, ApConfig, CostConfig, GameRulesConfig } from '../../shared/protocol';
+import { AdminStatus, ApConfig, CostConfig, GameRulesConfig, MAX_POINT_UNIT_LEN } from '../../shared/protocol';
 import {
   buildObjectConfigPatch, buildRulesConfigPatch, GameRulesSection, mergeGameRulesSection,
   syncRulesAfterSave, syncRulesBaseAfterSave,
@@ -63,13 +63,17 @@ interface RuleActionParams {
   setNotice: Setter<AdminNotice | null>;
   setSeedInitialAp: Setter<number>;
   loadDebugAccounts: () => Promise<void>;
-  hasUnsavedPointUnit?: () => boolean;
+  pointUnitInput?: string;
+  pointUnitBaseRef?: { current: string };
+  setPointUnitInput?: Setter<string>;
+  currentPointUnit?: string;
 }
 
 export function createAdminRuleActions({
   apConfig, costConfig, gameRules, apBaseRef, costBaseRef, rulesBaseRef, busyRef, statusGenRef, isCurrent, clearAdminSession, matchesSession,
   beginBusy, endBusy, setApConfig, setCostConfig, setGameRules, setStatus,
-  setNotice, setSeedInitialAp, loadDebugAccounts, hasUnsavedPointUnit,
+  setNotice, setSeedInitialAp, loadDebugAccounts,
+  pointUnitInput, pointUnitBaseRef, setPointUnitInput, currentPointUnit,
 }: RuleActionParams) {
   // 保存失敗時は未保存の下書きを消さず、サーバー側の確定値（status）のみ再同期する
   const syncConfirmedStatusFromAdminMe = async () => {
@@ -288,6 +292,44 @@ export function createAdminRuleActions({
       'diplomacy',
       'recolor',
     ]);
+    let pointUnitPayload: { point_unit: string; expected_point_unit?: string } | null = null;
+    if (pointUnitInput !== undefined) {
+      const trimmedUnit = pointUnitInput.trim();
+      if (!trimmedUnit) {
+        setNotice({ target: 'all', fields: ['point_unit'], text: '勢力ポイントの単位を入力してください', kind: 'err' });
+        return;
+      }
+      if (Array.from(trimmedUnit).length > MAX_POINT_UNIT_LEN) {
+        setNotice({
+          target: 'all',
+          fields: ['point_unit'],
+          text: `勢力ポイントの単位は ${MAX_POINT_UNIT_LEN} 文字以内で入力してください`,
+          kind: 'err',
+        });
+        return;
+      }
+      const baseUnit = pointUnitBaseRef?.current;
+      const pointUnitEdited = baseUnit === undefined || trimmedUnit !== baseUnit;
+      if (pointUnitEdited) {
+        if (
+          baseUnit !== undefined &&
+          currentPointUnit !== undefined &&
+          currentPointUnit !== baseUnit &&
+          currentPointUnit !== trimmedUnit &&
+          !window.confirm(
+            `別画面で勢力ポイント単位が「${currentPointUnit}」に変更されました。「${trimmedUnit}」に上書きしますか？`
+          )
+        ) {
+          return;
+        }
+        pointUnitPayload = {
+          point_unit: trimmedUnit,
+          ...(currentPointUnit !== undefined || baseUnit !== undefined
+            ? { expected_point_unit: currentPointUnit ?? baseUnit }
+            : {}),
+        };
+      }
+    }
     if (!beginBusy()) return;
     const generation = statusGenRef.current;
     setNotice(null);
@@ -302,6 +344,7 @@ export function createAdminRuleActions({
           ...(apPatch ? { ap_config_patch: apPatch } : {}),
           ...(costPatch ? { cost_config_patch: costPatch } : {}),
           game_rules_patch: rulesPatch,
+          ...(pointUnitPayload ?? {}),
         },
         [],
         !resetMaxTicksAuto,
@@ -318,6 +361,11 @@ export function createAdminRuleActions({
       applySavedDraft(setGameRules, rulesBaseRef, gameRules,
         mergeRulesTabSections(rulesBaseRef.current, allRes.game_rules),
         mergeRulesTabSections(gameRules, allRes.game_rules));
+      if (pointUnitPayload && allRes.point_unit !== undefined) {
+        const savedUnit = allRes.point_unit;
+        if (pointUnitBaseRef) pointUnitBaseRef.current = savedUnit;
+        setPointUnitInput?.((prev) => (prev === pointUnitInput ? savedUnit : prev));
+      }
       let nextSeedMax = allRes.effective_max_ap ?? allRes.ap_config.max_ap;
       try {
         const me = await api.adminMe();
@@ -341,17 +389,15 @@ export function createAdminRuleActions({
                   : {}),
                 cost_config: allRes.cost_config,
                 game_rules: allRes.game_rules,
+                ...(allRes.point_unit !== undefined ? { point_unit: allRes.point_unit } : {}),
               }
             : prev
         );
       }
       setSeedInitialAp((prev) => Math.min(prev, nextSeedMax));
-      const unsavedUnit = Boolean(hasUnsavedPointUnit?.());
       setNotice({
         target: 'all',
-        text: unsavedUnit
-          ? 'このタブの変更をまとめて保存しました（勢力ポイント単位は未保存のため「単位を保存」から個別に保存してください）。'
-          : 'このタブの変更をまとめて保存しました（勢力ポイント単位は対象外です）。',
+        text: 'このタブの変更をまとめて保存しました。',
         kind: 'ok',
       });
       await loadDebugAccounts();

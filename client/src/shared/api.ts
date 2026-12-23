@@ -979,6 +979,8 @@ export const api = {
       ap_config_patch?: { changes: Partial<ApConfig>; base: Partial<ApConfig> };
       cost_config_patch?: { changes: Partial<CostConfig>; base: Partial<CostConfig> };
       game_rules_patch?: { changes: Partial<GameRulesConfig>; base: Partial<GameRulesConfig> };
+      point_unit?: string;
+      expected_point_unit?: string;
     },
     confirmedIds: number[] = [],
     explicitMaxTicks = false,
@@ -995,6 +997,7 @@ export const api = {
       endgame_boost_active?: boolean;
       cost_config: CostConfig;
       game_rules: GameRulesConfig;
+      point_unit?: string;
     }>('/api/admin/all_config', {
       method: 'POST',
       headers: {

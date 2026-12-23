@@ -798,6 +798,8 @@ async fn admin_update_all_config_is_atomic_and_preserves_ap_settings_and_logs_on
             ap_config_patch: None,
             cost_config_patch: None,
             game_rules_patch: None,
+            point_unit: None,
+            expected_point_unit: None,
         }),
     )
     .await;
@@ -833,6 +835,8 @@ async fn admin_update_all_config_is_atomic_and_preserves_ap_settings_and_logs_on
             ap_config_patch: None,
             cost_config_patch: None,
             game_rules_patch: None,
+            point_unit: None,
+            expected_point_unit: None,
         }),
     )
     .await;
@@ -966,6 +970,8 @@ async fn admin_update_all_config_persists_max_ticks_auto_across_restart_and_next
             ap_config_patch: None,
             cost_config_patch: None,
             game_rules_patch: None,
+            point_unit: None,
+            expected_point_unit: None,
         }),
     )
     .await;
@@ -991,6 +997,8 @@ async fn admin_update_all_config_persists_max_ticks_auto_across_restart_and_next
             ap_config_patch: None,
             cost_config_patch: None,
             game_rules_patch: None,
+            point_unit: None,
+            expected_point_unit: None,
         }),
     )
     .await;
@@ -1019,6 +1027,8 @@ async fn admin_update_all_config_persists_max_ticks_auto_across_restart_and_next
             ap_config_patch: None,
             cost_config_patch: None,
             game_rules_patch: None,
+            point_unit: None,
+            expected_point_unit: None,
         }),
     )
     .await;
@@ -1049,6 +1059,8 @@ async fn admin_update_all_config_persists_max_ticks_auto_across_restart_and_next
             ap_config_patch: None,
             cost_config_patch: None,
             game_rules_patch: None,
+            point_unit: None,
+            expected_point_unit: None,
         }),
     )
     .await;
@@ -1156,6 +1168,8 @@ async fn admin_reset_max_ticks_auto_switches_same_fixed_value_to_calendar_follow
                 changes: serde_json::Map::new(),
                 base: serde_json::Map::new(),
             }),
+            point_unit: None,
+            expected_point_unit: None,
         }),
     )
     .await;
@@ -1294,6 +1308,8 @@ async fn admin_update_all_config_preserves_unmodified_ap_and_cost_and_rejects_sa
                 changes: rule_changes,
                 base: rule_base,
             }),
+            point_unit: None,
+            expected_point_unit: None,
         }),
     )
     .await;
@@ -1336,6 +1352,8 @@ async fn admin_update_all_config_preserves_unmodified_ap_and_cost_and_rejects_sa
                 changes: serde_json::Map::new(),
                 base: serde_json::Map::new(),
             }),
+            point_unit: None,
+            expected_point_unit: None,
         }),
     )
     .await;
@@ -1421,6 +1439,8 @@ async fn admin_update_all_config_protects_timelapse_retention_against_stale_full
             ap_config_patch: None,
             cost_config_patch: None,
             game_rules_patch: None,
+            point_unit: None,
+            expected_point_unit: None,
         }),
     )
     .await;
@@ -1442,6 +1462,8 @@ async fn admin_update_all_config_protects_timelapse_retention_against_stale_full
             ap_config_patch: None,
             cost_config_patch: None,
             game_rules_patch: None,
+            point_unit: None,
+            expected_point_unit: None,
         }),
     )
     .await;
@@ -1463,6 +1485,8 @@ async fn admin_update_all_config_protects_timelapse_retention_against_stale_full
             ap_config_patch: None,
             cost_config_patch: None,
             game_rules_patch: None,
+            point_unit: None,
+            expected_point_unit: None,
         }),
     )
     .await;

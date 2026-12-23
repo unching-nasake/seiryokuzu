@@ -17,6 +17,10 @@ pub struct AdminUpdateAllConfigPayload {
     pub cost_config_patch: Option<RulesPatchPayload>,
     #[serde(default)]
     pub game_rules_patch: Option<RulesPatchPayload>,
+    #[serde(default)]
+    pub point_unit: Option<String>,
+    #[serde(default)]
+    pub expected_point_unit: Option<String>,
 }
 
 pub(super) fn parse_confirmed_timelapse_ids(headers: &HeaderMap) -> Result<Vec<i64>, Response> {
@@ -161,6 +165,13 @@ async fn admin_update_all_config_with_clock_and_preserve_all(
             return api_err(StatusCode::BAD_REQUEST, msg);
         }
     }
+    let next_point_unit = match payload.point_unit.as_deref() {
+        Some(raw) => match crate::state::normalize_and_validate_point_unit(raw) {
+            Ok(unit) => Some(unit),
+            Err(msg) => return api_err(StatusCode::BAD_REQUEST, msg),
+        },
+        None => None,
+    };
     let confirmed_ids = match parse_confirmed_timelapse_ids(&headers) {
         Ok(ids) => ids,
         Err(resp) => return resp,
@@ -188,6 +199,22 @@ async fn admin_update_all_config_with_clock_and_preserve_all(
         let prev_ap = state_clone.current_ap_config();
         let prev_cost = state_clone.current_cost_config();
         let cur_rules = state_clone.current_game_rules();
+        let cur_point_unit = state_clone.current_point_unit();
+        let mut point_unit_changed = false;
+        if let Some(ref unit) = next_point_unit {
+            if cur_point_unit != *unit {
+                if let Some(ref expected) = payload.expected_point_unit {
+                    if cur_point_unit != *expected {
+                        return api_err_with_code(
+                            StatusCode::CONFLICT,
+                            "config_conflict",
+                            "別画面で勢力ポイント単位が変更されています。現在の設定を確認してから再度保存してください",
+                        );
+                    }
+                }
+                point_unit_changed = true;
+            }
+        }
         let next_ap = match payload.ap_config_patch.as_ref() {
             Some(patch) => match merge_ap_patch_with_conflict_check(&prev_ap, patch) {
                 Ok(a) => a,
@@ -486,6 +513,13 @@ async fn admin_update_all_config_with_clock_and_preserve_all(
         if let Err(e) = save_setting_in_tx(&mut tx, "game_rules", &rules_json).await {
             return api_internal_err("ゲームルール保存失敗", e);
         }
+        if point_unit_changed {
+            if let Some(ref unit) = next_point_unit {
+                if let Err(e) = save_setting_in_tx(&mut tx, "point_unit", unit).await {
+                    return api_internal_err("ポイント単位保存エラー", e);
+                }
+            }
+        }
         if let Err(e) =
             save_setting_in_tx(&mut tx, "manual_tick_offset", &new_offset.to_string()).await
         {
@@ -652,6 +686,11 @@ async fn admin_update_all_config_with_clock_and_preserve_all(
             (next_ap.max_ap < prev_ap.max_ap).then(|| state_clone.next_global_ap_version());
         *state_clone.ap_config.write() = next_ap;
         *state_clone.cost_config.write() = next_cost;
+        if point_unit_changed {
+            if let Some(ref unit) = next_point_unit {
+                *state_clone.point_unit.write() = unit.clone();
+            }
+        }
         publish_game_rules(&state_clone, next_rules);
         state_clone.invalidate_timelapse_frames(None);
         let all_encirclement_cache_stale =
@@ -743,6 +782,20 @@ async fn admin_update_all_config_with_clock_and_preserve_all(
             }
             state_clone.broadcast_event_frame(encode_event_json(&event.to_string()));
         }
+        if point_unit_changed {
+            if let Some(ref unit) = next_point_unit {
+                tracing::warn!(
+                    "管理者監査ログ: admin_id={} が勢力ポイント単位を変更 (point_unit={:?})",
+                    admin_id,
+                    unit
+                );
+                let ev = serde_json::json!({
+                    "type": "point_unit_updated",
+                    "point_unit": unit,
+                });
+                state_clone.broadcast_event_frame(encode_event_json(&ev.to_string()));
+            }
+        }
         if rules_changed {
             let mut event = serde_json::json!({
                 "type": "rules_config_updated",
@@ -786,6 +839,11 @@ async fn admin_update_all_config_with_clock_and_preserve_all(
             old_core_diffs.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD,
         );
 
+        let response_point_unit = if point_unit_changed {
+            next_point_unit.unwrap_or(cur_point_unit)
+        } else {
+            cur_point_unit
+        };
         Json(serde_json::json!({
             "ok": true,
             "ap_config": next_ap,
@@ -793,6 +851,7 @@ async fn admin_update_all_config_with_clock_and_preserve_all(
             "endgame_boost_active": next_boost_active,
             "cost_config": next_cost,
             "game_rules": next_rules,
+            "point_unit": response_point_unit,
         }))
         .into_response()
     })
