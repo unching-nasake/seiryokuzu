@@ -452,6 +452,8 @@ export function planMultiSelectExecution(
   const virtualCoreConnected = new Set<number>();
   const virtualCorePortSeas = new Set<number>();
   const virtualSupplied = new Set<number>();
+  const virtualUnsupplied = new Set<number>();
+  const virtualSuppliedByAlly = new Map<number, Set<number>>();
   const resolveNearestCoreDist =
     findNearestCoreDist ??
     ((x: number, y: number, fid: number) =>
@@ -683,6 +685,7 @@ export function planMultiSelectExecution(
 
   const isOwnCellSuppliedAt = (key: number): boolean => {
     if (virtualSupplied.has(key)) return true;
+    if (virtualUnsupplied.has(key)) return false;
     if (ownerAt(key) !== params.myFactionId) return false;
     const x = key % boardWidth;
     const y = (key - x) / boardWidth;
@@ -700,7 +703,8 @@ export function planMultiSelectExecution(
       encScanCache,
       boardHeight,
       virtualCorePortSeas,
-      virtualSupplied
+      virtualSupplied,
+      virtualUnsupplied
     );
     if (ok) {
       virtualSupplied.add(key);
@@ -728,6 +732,7 @@ export function planMultiSelectExecution(
         ) {
           if (
             virtualAllies.get(key) === adjFid ||
+            virtualSuppliedByAlly.get(adjFid)?.has(key) ||
             isCellSupplied(
               rawCells,
               boardWidth,
@@ -815,20 +820,37 @@ export function planMultiSelectExecution(
     return res;
   };
 
-  const propagateVirtualCoreConnected = (startKey: number): void => {
-    if (virtualCoreConnected.has(startKey)) return;
+  const propagateVirtualCoreConnected = (startKey: number): boolean => {
+    if (virtualCoreConnected.has(startKey)) return false;
     const baseConnected = encScanCache.coreConnectedCellsByFaction.get(params.myFactionId);
-    if (baseConnected?.has(startKey)) return;
+    if (baseConnected?.has(startKey)) return false;
     const queue: number[] = [startKey];
     virtualCoreConnected.add(startKey);
+    let addedPortSea = false;
     let head = 0;
     while (head < queue.length) {
       const k = queue[head++];
       const kx = k % boardWidth;
       const ky = (k - kx) / boardWidth;
+      if (
+        addCoastalCellBySea(
+          rawCells,
+          boardWidth,
+          kx,
+          ky,
+          encScanCache,
+          virtualCoastalCellsBySea,
+          boardHeight
+        )
+      ) {
+        virtualCoastalVersion += 1;
+      }
       const seas = getCellAdjacentSeaRegions(rawCells, boardWidth, kx, ky, encScanCache, boardHeight);
       for (let i = 0; i < seas.length; i++) {
-        virtualCorePortSeas.add(seas[i]);
+        if (!virtualCorePortSeas.has(seas[i])) {
+          virtualCorePortSeas.add(seas[i]);
+          addedPortSea = true;
+        }
       }
       const minY = Math.max(0, ky - 1);
       const maxY = Math.min(boardHeight - 1, ky + 1);
@@ -845,17 +867,19 @@ export function planMultiSelectExecution(
         }
       }
     }
+    return addedPortSea;
   };
 
-  const promoteVirtualCore = (x: number, y: number, key: number, owner: number): void => {
+  const promoteVirtualCore = (x: number, y: number, key: number, owner: number): boolean => {
     if (!virtualCore.has(key)) {
       virtualCore.add(key);
       virtualCoreCoords.push({ x, y, owner });
       if (owner === params.myFactionId) {
         cachedHasExistingCore = true;
-        propagateVirtualCoreConnected(key);
+        return propagateVirtualCoreConnected(key);
       }
     }
+    return false;
   };
 
   const getCorePriorityIfChosen = (c: PaintCandidate, owner = params.myFactionId): 0 | 1 | 2 => {
@@ -935,7 +959,10 @@ export function planMultiSelectExecution(
           }
           continue;
         }
-        const owner = virtualAllies.size ? adjacentOwner(nx, ny, nc.targetFactionId) : params.myFactionId;
+        const owner =
+          virtualAllies.size || virtualSuppliedByAlly.size
+            ? adjacentOwner(nx, ny, nc.targetFactionId)
+            : params.myFactionId;
         if (!owner) continue;
         const p = getCorePriorityIfChosen(nc, owner);
         if (p === 2) minHeapPush(tier2Heap, nIdx);
@@ -948,11 +975,13 @@ export function planMultiSelectExecution(
   /** 自勢力セルが新たに補給可能になったとき、陸続きの既存孤立クラスタと隣接候補をフロンティアへ解放する */
   const propagateVirtualSupplied = (startKey: number): void => {
     if (virtualSupplied.has(startKey)) return;
+    virtualUnsupplied.delete(startKey);
     const queue: number[] = [startKey];
     virtualSupplied.add(startKey);
     let head = 0;
     while (head < queue.length) {
       const k = queue[head++];
+      virtualUnsupplied.delete(k);
       const kx = k % boardWidth;
       const ky = (k - kx) / boardWidth;
       const selfCandIdx = candIdxByKey.get(k);
@@ -973,6 +1002,63 @@ export function planMultiSelectExecution(
           virtualSupplied.add(nk);
           queue.push(nk);
         }
+      }
+    }
+  };
+
+  /** 同盟国が支援でマスを取得したとき、陸続きの同盟既存領土を仮補給済みにし隣接候補を解放する */
+  const propagateVirtualAlliedSupplied = (startKey: number, allyFid: number): void => {
+    let set = virtualSuppliedByAlly.get(allyFid);
+    if (!set) {
+      set = new Set<number>();
+      virtualSuppliedByAlly.set(allyFid, set);
+    }
+    if (set.has(startKey)) return;
+    const queue: number[] = [startKey];
+    set.add(startKey);
+    let head = 0;
+    while (head < queue.length) {
+      const k = queue[head++];
+      const kx = k % boardWidth;
+      const ky = (k - kx) / boardWidth;
+      enqueueAdjacentNeighbors(kx, ky);
+      const minY = Math.max(0, ky - 1);
+      const maxY = Math.min(boardHeight - 1, ky + 1);
+      const minX = Math.max(0, kx - 1);
+      const maxX = Math.min(boardWidth - 1, kx + 1);
+      for (let ny = minY; ny <= maxY; ny++) {
+        for (let nx = minX; nx <= maxX; nx++) {
+          if (nx === kx && ny === ky) continue;
+          const nk = cellKey(nx, ny, boardWidth);
+          if (set.has(nk)) continue;
+          if (ownerAt(nk) !== allyFid) continue;
+          set.add(nk);
+          queue.push(nk);
+        }
+      }
+    }
+  };
+
+  /** 新設された発進港海域が既存の孤立自領候補の補給を回復した場合に再評価・解放する */
+  const reevaluateUnsuppliedCandidatesForNewPortSea = (): void => {
+    if (virtualUnsupplied.size === 0) return;
+    virtualUnsupplied.clear();
+    for (let i = 0; i < candCount; i++) {
+      if (processed[i]) continue;
+      const c = candidates[i];
+      if (protectedIndices.has(c.targetFactionId)) continue;
+      if (c.kind === 'reinforce') {
+        if (isOwnCellSuppliedAt(c.key)) {
+          propagateVirtualSupplied(c.key);
+          minHeapPush(reinforceHeap, i);
+        }
+      } else {
+        const owner = adjacentOwner(c.x, c.y, c.targetFactionId);
+        if (!owner) continue;
+        const p = getCorePriorityIfChosen(c, owner);
+        if (p === 2) minHeapPush(tier2Heap, i);
+        else if (p === 1) minHeapPush(tier1Heap, i);
+        else minHeapPush(tier0Heap, i);
       }
     }
   };
@@ -1215,29 +1301,30 @@ export function planMultiSelectExecution(
     const owner = ally || params.myFactionId;
     const corePrio = getCorePriorityIfChosen(chosen, owner);
     virtualAcquired.add(chosen.key);
+    let addedNewPortSea = false;
     if (ally) {
       virtualAllies.set(chosen.key, ally);
+      propagateVirtualAlliedSupplied(chosen.key, ally);
     } else {
       virtualOwnedCoords.push({ x: chosen.x, y: chosen.y });
     }
-    if (
-      addCoastalCellBySea(
-        rawCells,
-        boardWidth,
-        chosen.x,
-        chosen.y,
-        encScanCache,
-        virtualCoastalCellsBySea,
-        boardHeight
-      )
-    ) {
-      virtualCoastalVersion += 1;
-    }
     if (corePrio > 0) {
-      promoteVirtualCore(chosen.x, chosen.y, chosen.key, owner);
+      addedNewPortSea = promoteVirtualCore(chosen.x, chosen.y, chosen.key, owner) || addedNewPortSea;
       if (corePrio === 1) remainingByOwner[owner] -= 1;
       if (owner === params.myFactionId) {
         propagateVirtualSupplied(chosen.key);
+      } else if (
+        addCoastalCellBySea(
+          rawCells,
+          boardWidth,
+          chosen.x,
+          chosen.y,
+          encScanCache,
+          virtualCoastalCellsBySea,
+          boardHeight
+        )
+      ) {
+        virtualCoastalVersion += 1;
       }
     } else if (owner === params.myFactionId) {
       // 既に中核連結している自勢力マスに隣接して取得した場合は発進港海域を更新する
@@ -1269,10 +1356,13 @@ export function planMultiSelectExecution(
         }
       }
       if (touchesCoreConnected) {
-        propagateVirtualCoreConnected(chosen.key);
+        addedNewPortSea = propagateVirtualCoreConnected(chosen.key);
       }
       // 取得したマスが補給可能（中核連結・海上補給・補給済み隣接）なら連結クラスタ全体を解放
       propagateVirtualSupplied(chosen.key);
+    }
+    if (addedNewPortSea) {
+      reevaluateUnsuppliedCandidatesForNewPortSea();
     }
     if (remainingByOwner[owner] > 0) {
       // 取得先ごとに非中核数を差分更新し、全領土が中核なら連結探索を省く。

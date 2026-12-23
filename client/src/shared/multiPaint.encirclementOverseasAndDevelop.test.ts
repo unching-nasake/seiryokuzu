@@ -1510,8 +1510,8 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
     expect(rescuePlan.executable[0]).toMatchObject({ x: 3, y: 5 });
     expect(rescuePlan.executable.map((e) => [e.x, e.y])).toEqual([
       [3, 5],
-      [4, 6],
       [5, 5],
+      [4, 6],
       [4, 5],
     ]);
     expect(rescuePlan.reorderedForAdjacency).toBe(true);
@@ -1519,7 +1519,7 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
     expect(rescuePlan.skipped[0]).toMatchObject({ x: 15, y: 15 });
   });
 
-  it('海越えの敵地奪取で孤立沿岸は発進港として使えない', () => {
+  it('海越えの敵地奪取で孤立沿岸は発進港として使えず、有効港のみを最近接比較する', () => {
     const size = 20;
     const buf = new Uint8Array(size * size * CELL_BYTES);
     const setLand = (x: number, y: number, factionId = 0, layers = 0, isCore = false) => {
@@ -1536,22 +1536,187 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
       for (let x = 2; x <= 4; x++) setLand(x, y);
       for (let x = 8; x <= 10; x++) setLand(x, y);
     }
-    // 勢力1の中核は内陸の離れた場所 (15, 15) にあり、左島の沿岸 (4, 4) は孤立している
+    // 勢力1の中核 (15, 15) を全海盤面上に直接置く場合は正規港となり、対岸 (8, 4) を奪取可能
     setLand(15, 15, 1, 1, true);
     setLand(4, 4, 1, 1, false);
-    // 右島の敵地沿岸 (8, 4)
     setLand(8, 4, 2, 1, false);
     setLand(10, 4, 2, 1, true);
 
-    const plan = planMultiSelectExecution(
+    const allowedWhenCoreOnSea = planMultiSelectExecution(
       buf,
       size,
       [{ x: 8, y: 4 }],
       baseParams({ warFactionIds: new Set([2]), availableAp: 20 }),
       (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
     );
-    expect(plan.executable).toHaveLength(0);
+    expect(allowedWhenCoreOnSea.executable).toHaveLength(1);
+    expect(allowedWhenCoreOnSea.executable[0]).toMatchObject({ x: 8, y: 4, isEnclave: true });
+
+    // (15, 15) の四近傍を中立陸地で囲んで内陸化すると、正規港がなく孤立沿岸 (4, 4) も使えないため不可
+    for (const [nx, ny] of [
+      [14, 15],
+      [16, 15],
+      [15, 14],
+      [15, 16],
+    ]) {
+      setLand(nx, ny, 0, 0, false);
+    }
+    const blockedWhenInland = planMultiSelectExecution(
+      buf,
+      size,
+      [{ x: 8, y: 4 }],
+      baseParams({ warFactionIds: new Set([2]), availableAp: 20 }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+    );
+    expect(blockedWhenInland.executable).toHaveLength(0);
+    expect(blockedWhenInland.skipped).toHaveLength(1);
+    expect(blockedWhenInland.skipped[0]).toMatchObject({
+      x: 8,
+      y: 4,
+      reason: ENEMY_REQUIRES_ADJACENCY_REASON,
+    });
+  });
+
+  it('港取得で補給回復した既存の遠方島を再評価し、[Q,P]選択でも[P,Q]で計画する', () => {
+    const size = 20;
+    const buf = new Uint8Array(size * size * CELL_BYTES);
+    const setLand = (x: number, y: number, factionId = 0, layers = 0, isCore = false) => {
+      const off = (y * size + x) * CELL_BYTES;
+      buf[off] = 1;
+      buf[off + 1] = factionId;
+      buf[off + 2] = layers;
+      buf[off + 3] = isCore ? 1 : 0;
+      buf[off + 4] = factionId & 0xff;
+      buf[off + 5] = (factionId >> 8) & 0xff;
+    };
+    // 本土: (2..=4, 2..=4)、内陸中核 (3, 3) の四近傍はすべて中立陸地（港なし）
+    for (let y = 2; y <= 4; y++) {
+      for (let x = 2; x <= 4; x++) setLand(x, y);
+    }
+    setLand(3, 3, 1, 1, true);
+    // 同じ海域の遠方非中核島 Q=(12, 3)（1層）
+    setLand(12, 3, 1, 1, false);
+    const P = { x: 4, y: 3 }; // 中核 (3,3) に隣接する沿岸空き地（取得すると発進港になる）
+    const Q = { x: 12, y: 3 };
+
+    // 港未取得の対照では Q の重ね塗りは不可
+    const blocked = planMultiSelectExecution(
+      buf,
+      size,
+      [Q],
+      baseParams({ initialCoreRemaining: 0, availableAp: 20 }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+    );
+    expect(blocked.executable).toHaveLength(0);
+    expect(blocked.skipped).toHaveLength(1);
+
+    // [Q, P] の逆順選択でも [P, Q] で計画される
+    const plan = planMultiSelectExecution(
+      buf,
+      size,
+      [Q, P],
+      baseParams({ initialCoreRemaining: 0, availableAp: 20 }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+    );
+    expect(plan.executable.map((e) => [e.x, e.y])).toEqual([
+      [P.x, P.y],
+      [Q.x, Q.y],
+    ]);
+    expect(plan.reorderedForAdjacency).toBe(true);
+  });
+
+  it('仮取得した味方領を経由して先の敵地を支援取得でき、支援関係失効時は不可となる', () => {
+    const size = 20;
+    const buf = createLandBoard(size);
+    // A(1)は離れた中核(0,0)、B(2)中核(2,5) - C(3)橋(3,5) - B既存領(4,5)(5,5) - C目的地(6,5)
+    setCell(buf, size, 0, 0, { factionId: 1, layers: 1, isCore: true });
+    setCell(buf, size, 2, 5, { factionId: 2, layers: 1, isCore: true });
+    setCell(buf, size, 3, 5, { factionId: 3, layers: 1, isCore: false });
+    setCell(buf, size, 4, 5, { factionId: 2, layers: 1, isCore: false });
+    setCell(buf, size, 5, 5, { factionId: 2, layers: 1, isCore: false });
+    setCell(buf, size, 6, 5, { factionId: 3, layers: 1, isCore: false });
+    // C中核は別途生存
+    setCell(buf, size, 15, 15, { factionId: 3, layers: 1, isCore: true });
+
+    const supported = planMultiSelectExecution(
+      buf,
+      size,
+      [
+        { x: 6, y: 5 },
+        { x: 3, y: 5 },
+      ],
+      baseParams({
+        warFactionIds: new Set([3]),
+        support: { allies: { 0: [2], 3: [2] }, invitations: [] },
+        initialCoreRemaining: 0,
+        allyInitialCoreRemaining: { 2: 0 },
+        availableAp: 20,
+      }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+    );
+    expect(supported.executable.map((e) => [e.x, e.y, e.supportOwner])).toEqual([
+      [3, 5, 2],
+      [6, 5, 2],
+    ]);
+    expect(supported.totalCostAp).toBe(2);
+
+    // 支援関係失効時は不可
+    const unsupported = planMultiSelectExecution(
+      buf,
+      size,
+      [
+        { x: 6, y: 5 },
+        { x: 3, y: 5 },
+      ],
+      baseParams({
+        warFactionIds: new Set([3]),
+        initialCoreRemaining: 0,
+        availableAp: 20,
+      }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+    );
+    expect(unsupported.executable).toHaveLength(0);
+    expect(unsupported.skipped).toHaveLength(2);
+  });
+
+  it('仮取得した海上補給のみの橋頭堡を別海域の発進港にしない', () => {
+    const size = 20;
+    const buf = new Uint8Array(size * size * CELL_BYTES);
+    const setLand = (x: number, y: number, factionId = 0, layers = 0, isCore = false) => {
+      const off = (y * size + x) * CELL_BYTES;
+      buf[off] = 1;
+      buf[off + 1] = factionId;
+      buf[off + 2] = layers;
+      buf[off + 3] = isCore ? 1 : 0;
+      buf[off + 4] = factionId & 0xff;
+      buf[off + 5] = (factionId >> 8) & 0xff;
+    };
+    // 海域1(北) と 海域2(南) を中央の横帯陸地で分断
+    for (let x = 0; x < size; x++) setLand(x, 10, 0, 0, false);
+    // 左端の本土に勢力1の中核港 (2, 10) は北・南どちらにも接するのを避け、北側のみに配置
+    setLand(2, 5, 1, 1, true);
+    // 北と南の海域を隔てる島（(10, 10) は北と南の両方の海に接する空き地）
+    // 南の海域にだけ接する敵地 (15, 15) を選択
+    setLand(15, 15, 2, 1, false);
+    setLand(17, 15, 2, 1, true);
+
+    // (10, 10) を海上補給で仮取得しても中核と陸路接続しないため、南の海域の発進港にはならない
+    const plan = planMultiSelectExecution(
+      buf,
+      size,
+      [
+        { x: 10, y: 10 },
+        { x: 15, y: 15 },
+      ],
+      baseParams({
+        warFactionIds: new Set([2]),
+        initialCoreRemaining: 0,
+        availableAp: 20,
+      }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+    );
+    expect(plan.executable.map((e) => [e.x, e.y])).toEqual([[10, 10]]);
     expect(plan.skipped).toHaveLength(1);
-    expect(plan.skipped[0]).toMatchObject({ x: 8, y: 4, reason: ENEMY_REQUIRES_ADJACENCY_REASON });
+    expect(plan.skipped[0]).toMatchObject({ x: 15, y: 15, reason: ENEMY_REQUIRES_ADJACENCY_REASON });
   });
 });
