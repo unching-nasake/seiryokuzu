@@ -1128,6 +1128,7 @@ where
     port_cache.get_or_build_ports(board, owned_cells, fid, fid_rev, sim_started)?;
     let mut all_seas = Vec::new();
     let own_seas = &port_cache.ports_by_faction[&fid].1;
+    let own_port_seas: HashSet<(u16, u32)> = own_seas.iter().map(|&sid| (fid, sid)).collect();
     let sea_ids = if use_allied_ports {
         all_seas.extend_from_slice(own_seas);
         for (&(actor, enemy), ids) in &board.support {
@@ -1200,11 +1201,7 @@ where
             if deferred_set.contains(&(cx, cy)) || !seen_pos.insert((cx, cy)) {
                 continue;
             }
-            if board.has_supplied_adjacent_faction(cx, cy, fid, None) {
-                continue;
-            }
-
-            // 既に確定した最良 (コスト, 距離) より下界が厳密に悪い場合は高価な評価をスキップする
+            // 安価なAP下限による枝刈りを、補給BFSより先に行う
             let lower_bound =
                 overseas_cell_cost_lower_bound(c, discount_state, cost_cfg, max_normal_discount_pct);
             if lower_bound > cap_ap {
@@ -1214,6 +1211,9 @@ where
                 if lower_bound > best_cost {
                     continue;
                 }
+            }
+            if board.has_supplied_adjacent_faction(cx, cy, fid, Some(&own_port_seas)) {
+                continue;
             }
             // 複数海域に接する対岸マスは、自勢力が港を持つ全隣接海域のうち最短の距離を採用する
             let mut adj_seas = [0u32; 4];
