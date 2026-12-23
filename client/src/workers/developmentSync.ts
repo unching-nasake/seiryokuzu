@@ -114,6 +114,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
     const patchBuf = !sabEnabled ? new ArrayBuffer(count * FALLBACK_DEV_PATCH_STRIDE) : null;
     const patchU8 = patchBuf ? new Uint8Array(patchBuf) : null;
     const patchView = patchBuf ? new DataView(patchBuf) : null;
+    const changes: import('../shared/visualChange').VisualChange[] = [];
     let offset = DEV_DIFF_HEADER_BYTES;
     for (let i = 0; i < count; i++) {
       const x = view.getUint16(offset, true);
@@ -123,6 +124,8 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
       if (x >= boardWidth || y >= boardHeight) continue;
       const idx = y * boardWidth + x;
       if (idx < devCells.length) {
+        if (dev > devCells[idx] && changes.length < 32)
+          changes.push({x,y,kind:'development',amount:dev-devCells[idx]});
         devCells[idx] = dev;
       }
       if (x < minX) minX = x;
@@ -159,7 +162,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
         : undefined;
     if (sabEnabled) {
       deps.postMessage({
-        type: 'devDiff',
+        type: 'devDiff', changes,
         boardWidth,
         boardHeight,
         bufferGen,
@@ -176,7 +179,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
         applied === count ? patchBuf : patchBuf.slice(0, applied * FALLBACK_DEV_PATCH_STRIDE);
       deps.postMessage(
         {
-          type: 'devDiff',
+          type: 'devDiff', changes,
           boardWidth,
           boardHeight,
           bufferGen,

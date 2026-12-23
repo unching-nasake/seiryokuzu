@@ -1,3 +1,4 @@
+import { level, levels, setLevel } from './mapEffects';
 import { RefObject } from 'preact';
 import { formatAp } from '../shared/apFormat';
 import {
@@ -322,6 +323,11 @@ export function TopNavBar(props: TopNavBarProps) {
                 </span>
               </label>
               <div class="map-settings-divider" />
+              <label class="map-settings-check">盤面演出
+                <select value={level} onChange={e => setLevel(Number(e.currentTarget.value))}>
+                  {levels.map((name, i) => <option key={i} value={i}>{name}</option>)}
+                </select>
+              </label>
               <div class="map-settings-title">サウンド</div>
               <button
                 type="button"

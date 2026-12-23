@@ -1,3 +1,4 @@
+import { level } from '../mapEffects';
 import { Dispatch, StateUpdater, useEffect, useRef } from 'preact/hooks';
 import { BoardGLRenderer } from '../../renderer/glRenderer';
 import { AutoPaintEditTool } from '../../shared/autoPaint';
@@ -262,7 +263,7 @@ export function useKeyboardShortcuts({
     const apply = () => {
       reducedMotionRef.current = mq.matches;
       if (rendererRef.current) {
-        rendererRef.current.reducedMotion = mq.matches;
+        rendererRef.current.reducedMotion = !level || mq.matches;
       }
       requestOverlayRedraw();
     };

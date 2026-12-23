@@ -70,6 +70,14 @@
   cursor: pointer;
   padding: 2px 4px;
 }
+.map-settings-check select {
+  margin-left: auto;
+  padding: 4px 8px;
+  color: var(--text-main);
+  background: #172337;
+  border: 1px solid var(--border-glass);
+  border-radius: 6px;
+}
 .map-settings-sound-toggle {
   display: flex;
   align-items: center;

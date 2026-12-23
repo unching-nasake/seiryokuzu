@@ -38,6 +38,7 @@ uniform int u_showCoreMarker;     // 1: 中核マスの右上印を表示, 0: �
 uniform int u_showGrid;           // 1: ズーム時に陸マスグリッド線を表示, 0: 非表示
 uniform ivec2 u_hoverCell;        // ホバー中セル座標（範囲外は -1,-1）
 uniform ivec2 u_selectedCell;     // 選択中セル座標（範囲外は -1,-1）
+uniform vec3 u_territoryWave;
 uniform uint u_highlightFaction;  // 点滅ハイライト中の勢力ID（0は無効）
 uniform vec3 u_hoverAccent;       // ホバー・選択マスの強調アクセント色
 uniform ivec2 u_boardSize;        // 盤面サイズ (width, height)
@@ -291,6 +292,17 @@ void main() {
       }
 
       // 注目勢力（ホバー・タップ対象）の点滅ハイライト
+      if (u_territoryWave.x > 0.0) {
+        uint a = uint(u_territoryWave.x);
+        uint b = uint(u_territoryWave.y);
+        uint other = fid == a ? b : a;
+        bool sharedEdge = fLeft == other || fRight == other || fUp == other || fDown == other;
+        if ((b == 0u && fid == a) || (b != 0u && (fid == a || fid == b) && sharedEdge)) {
+          float phase = dot(vec2(cellCoord) / fBoardSize, vec2(0.5)) * 3.0 - u_territoryWave.z * 4.0;
+          float light = (0.5 + 0.5 * cos(phase * 6.283185)) * sin(u_territoryWave.z * 3.14159);
+          color = mix(color, b == 0u ? vec3(1.0,0.88,0.36) : vec3(1.0), light * 0.88);
+        }
+      }
       if (u_highlightFaction > 0u && fid == u_highlightFaction) {
         float hlPulse = 0.5 + 0.5 * sin(u_time * 7.5);
         float hlLuma = dot(color, vec3(0.2126, 0.7152, 0.0722));
