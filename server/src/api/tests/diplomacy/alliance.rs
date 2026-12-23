@@ -715,3 +715,33 @@ async fn legal_alliance_switch_through_api_and_real_tick_truce_expiry() {
     let other = run_case(false).await;
     assert_eq!(other, (true, 0, 0, true), "無関係同盟へ移籍した対照ではA-S戦成立・待機解消・保護解除・A-H戦維持");
 }
+
+#[tokio::test]
+async fn campaign_ceasefire_only_ends_consenting_representatives() {
+    use WarAction::*;
+    let (state, addr, _) = alliance_fixture().await;
+    insert_test_user(&state.pool, "ally", "ally").await;
+    let created = create_faction(ConnectInfo(addr), State(state.clone()), auth_headers("ally"),
+        Json(CreateFactionPayload { name: "ally".into(), color_id: 4, x: Some(1), y: Some(4), expected_ap_cost: None })).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let war = {
+        let mut db = state.pool.acquire().await.unwrap();
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,4)").execute(&mut *db).await.unwrap();
+        sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,3,2,'2026')").execute(&mut *db).await.unwrap();
+        crate::db::wars::declare(&mut db, 1, 1, 2, "2026").await.unwrap()
+    };
+    let run = |token: &str, action| change_campaign(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
+    );
+    assert_eq!(run("tok_x", Propose).await.status(), StatusCode::CONFLICT);
+    assert_eq!(run("tok_x", ProposeTo { recipient: 2 }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    sqlx::query("UPDATE diplomacy_wars SET faction_a_captures=7 WHERE faction_b=3").execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE membership_clock SET ticks=29").execute(&state.pool).await.unwrap();
+    state.execute_hourly_tick(true).await.unwrap();
+    let rows: Vec<(i64,i64)> = sqlx::query_as("SELECT faction_b,faction_a_captures FROM diplomacy_wars WHERE war_id=?")
+        .bind(war).fetch_all(&state.pool).await.unwrap();
+    assert_eq!(rows, vec![(3,7)]);
+    assert!(crate::db::wars::has_invitation(&state.pool,1,4,Some(war),Some(3)).await.unwrap());
+    assert_eq!(run("tok_z", Propose).await.status(), StatusCode::OK);
+}

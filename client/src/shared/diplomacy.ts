@@ -566,6 +566,7 @@ export function groupWarsByCampaignId(wars: ReadonlyArray<WarEntry>): Map<number
 export function campaignStats(c: Campaign, wars: WarEntry[]) {
   const roster = new Map(c.members.map(m => [m.id, { ...m, enemies: [] as number[] }]));
   const joint = new Set<WarEntry>();
+  const representatives = new Map<number, Set<number>>();
   const leaders = new Set<number>();
   for (const w of wars) {
     if (w.war_id !== c.id) continue;
@@ -587,11 +588,15 @@ export function campaignStats(c: Campaign, wars: WarEntry[]) {
       joint.add(w);
       leaders.add(a.leader);
       leaders.add(b.leader);
+      for (const [from, to] of [[a.leader, b.leader], [b.leader, a.leader]]) {
+        if (!representatives.has(from)) representatives.set(from, new Set());
+        representatives.get(from)!.add(to);
+      }
     }
   }
   const members = Array.from(roster.values());
   const sum = (attack: boolean) => members.reduce((n, m) => n + (Boolean(m.attacking) === attack ? m.captured : 0), 0);
-  return { roster, members, leaders, joint, attack: sum(true), defense: sum(false) };
+  return { roster, members, leaders, representatives, joint, attack: sum(true), defense: sum(false) };
 }
 
 export interface WarScope {

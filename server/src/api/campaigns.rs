@@ -10,6 +10,7 @@ pub enum WarAction {
         expected_waiting: Option<Vec<i64>>,
     },
     Propose,
+    ProposeTo { recipient: i64 },
     Respond { offer_id: i64, accept: bool },
     Cancel { offer_id: i64 },
 }
@@ -105,29 +106,40 @@ async fn change(
     if joining && !crate::db::wars::join_invited_at_tick(&mut tx, season, war, fid, &now, i64::from(state.current_tick_number())).await.map_err(db)? {
         return Err(stale());
     }
-    let reps:Option<(i64,i64)>=sqlx::query_as("SELECT rep_a,rep_b FROM war_joint j JOIN campaigns c ON j.war_id=c.id WHERE j.war_id=? AND c.season_id=? LIMIT 1")
-      .bind(war).bind(season).fetch_optional(&mut *tx).await.map_err(db)?;
-    let (a, b) = reps.ok_or_else(stale)?;
+    // 旧形式では相手が一意のときだけ提案できる。回答・取消は保存済みの相手に固定する。
+    let target = match action {
+        WarAction::ProposeTo { recipient } => Some(recipient),
+        WarAction::Respond { offer_id, .. } | WarAction::Cancel { offer_id } => Some(
+            sqlx::query_scalar::<_, i64>("SELECT CASE WHEN sender=?1 THEN recipient ELSE sender END
+                FROM war_offers WHERE id=?2 AND war_id=?3 AND ?1 IN (sender,recipient)")
+                .bind(fid).bind(offer_id).bind(war).fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(stale)?
+        ),
+        _ => None,
+    };
+    let a = fid;
+    let b = if joining { fid } else {
+        let opponents: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT CASE WHEN rep_a=?1 THEN rep_b ELSE rep_a END
+             FROM war_joint j JOIN campaigns c ON j.war_id=c.id
+             WHERE j.war_id=?2 AND c.season_id=?3 AND ?1 IN (rep_a,rep_b)")
+            .bind(fid).bind(war).bind(season).fetch_all(&mut *tx).await.map_err(db)?;
+        if opponents.is_empty() {
+            return Err(api_err(StatusCode::FORBIDDEN, "陣営の代表勢力のみ一括停戦できます"));
+        }
+        target.or_else(|| (opponents.len()==1).then(|| opponents[0]))
+            .filter(|id| opponents.contains(id)).ok_or_else(stale)?
+    };
     let accepting = matches!(action, WarAction::Respond { accept: true, .. });
     let recipients:Vec<i64>=sqlx::query_scalar("SELECT DISTINCT user_id FROM faction_members WHERE user_id!=?1 AND
-        (faction_id IN (?2,?3) OR (?4 AND faction_id IN (SELECT faction_a FROM war_joint WHERE war_id=?5 UNION SELECT faction_b FROM war_joint WHERE war_id=?5)))")
-        .bind(uid).bind(a).bind(b).bind(joining||accepting).bind(war).fetch_all(&mut *tx).await.map_err(db)?;
+        (faction_id IN (?2,?3) OR (?4 AND EXISTS(SELECT 1 FROM war_joint WHERE war_id=?5 AND faction_id IN (faction_a,faction_b) AND (?6 OR (rep_a IN (?2,?3) AND rep_b IN (?2,?3))))))")
+        .bind(uid).bind(a).bind(b).bind(joining||accepting).bind(war).bind(joining).fetch_all(&mut *tx).await.map_err(db)?;
     let mut reject_cd_key = None;
     let msg = if joining {
         "侵略参戦"
     } else {
-        let other = if fid == a {
-            b
-        } else if fid == b {
-            a
-        } else {
-            return Err(api_err(
-                StatusCode::FORBIDDEN,
-                "陣営の代表勢力のみ一括停戦できます",
-            ));
-        };
+        let other = b;
         match action {
-            WarAction::Propose => {
+            WarAction::Propose | WarAction::ProposeTo { .. } => {
                 if let Some(remain) = remaining_cooldown_secs(
                     &state.campaign_ceasefire_reject_cooldown,
                     &(war, fid),
@@ -227,7 +239,7 @@ async fn change(
     .await
     .map_err(db)?;
     let kind = if joining { "war" } else { "ceasefire" };
-    let title = if matches!(action, WarAction::Propose) { "一括停戦提案" } else { "戦況更新" };
+    let title = if matches!(action, WarAction::Propose | WarAction::ProposeTo { .. }) { "一括停戦提案" } else { "戦況更新" };
     let notices = AppState::build_bulk_user_notifications(
         &recipients,
         kind,

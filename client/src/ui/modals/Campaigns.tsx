@@ -195,14 +195,14 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
     const attackers = new Set(sources.map(s => s.attacker));
     const wars = sources.length === 1 ? pairs.get(c.id) ?? []
       : sources.flatMap(s => (pairs.get(s.id) ?? []).map(w => ({ ...w, war_id: c.id })));
-    const {members, roster, leaders, attack, defense} = campaignStats(c, wars);
+    const {members, roster, leaders, representatives, attack, defense} = campaignStats(c, wars);
     const latest = c.history?.at(-1);
     const heading = latest && campaignTitle(c, latest);
     const active = members.filter(m => m.enemies.length > 0).length;
     const me = fid ? roster.get(fid) : undefined;
     const leader = !!fid && leaders.has(fid);
     const canJoin = !!fid && hasJoinInvitation(c, fid, diplomacy);
-    const incoming = c.offers.find(p => p.to === fid);
+    const incoming = c.offers.filter(p => p.to === fid);
     const outgoing = c.offers.find(p => p.from === fid);
     if (fid && !me && !leader) return null;
     const act = async (action: WarAction, warning?: string) => {
@@ -223,7 +223,7 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
       return m ? (m.current_name ?? m.name) : '#' + id;
     };
     const joinPlan = canJoin && fid ? buildCampaignJoinConfirmMessage(members, fid, diplomacy) : null;
-    const cease = '承認後も発効まで交戦は続きます。発効時に同盟に残る参戦勢力の交戦を一括で終了します。脱退済みの勢力との戦争は継続します。';
+    const cease = '承認後も発効まで交戦は続きます。合意した両代表の間で、発効時に同盟に残る参戦勢力の交戦のみを終了します。脱退済みの勢力との戦争は継続します。';
     const otherWars = new Set<number>();
     const checkOtherWars = members.some(m => m.joined && !m.enemies.length);
     for (const w of checkOtherWars ? diplomacy.wars : []) {
@@ -315,12 +315,13 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
       </strong>)}
       {leader && c.effective_in == null && <>
         {outgoing && <div>一括停戦提案中{ceasefireTiming(outgoing)}</div>}
-        {incoming && <div>一括停戦の提案が届いています。{ceasefireTiming(incoming)}{' '}
-          <button class="btn btn-primary" disabled={disabled} onClick={() => act({action:'respond',offer_id:incoming.id,accept:true},cease)}>承認</button>{' '}
-          <button class="btn" disabled={disabled} onClick={() => act({action:'respond',offer_id:incoming.id,accept:false})}>拒否</button>
-        </div>}
+        {incoming.map(offer => <div key={offer.id}>{name(offer.from)} から一括停戦の提案が届いています。{ceasefireTiming(offer)}{' '}
+          <button class="btn btn-primary" disabled={disabled} onClick={() => act({action:'respond',offer_id:offer.id,accept:true},name(offer.from)+" との停戦です。"+cease)}>承認</button>{' '}
+          <button class="btn" disabled={disabled} onClick={() => act({action:'respond',offer_id:offer.id,accept:false})}>拒否</button>
+        </div>)}
         {outgoing ? <button class="btn" disabled={disabled} onClick={() => act({action:'cancel',offer_id:outgoing.id})}>一括停戦の提案を取消</button>
-          : !incoming && <button class="btn" disabled={disabled} onClick={() => act({action:'propose'},cease+' 提案しますか？')}>一括停戦を提案</button>}
+          : [...(representatives.get(fid!) ?? [])].filter(id => !incoming.some(o => o.from === id)).map(id =>
+            <button key={id} class="btn" disabled={disabled} onClick={() => act({action:'propose_to',recipient:id},name(id)+' との停戦です。'+cease+' 提案しますか？')}>{name(id)} に一括停戦を提案</button>)}
       </>}
     </section>;
   })}</>;
