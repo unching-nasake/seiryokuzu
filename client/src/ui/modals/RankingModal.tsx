@@ -543,7 +543,7 @@ export function RankingModal({
                       const isDeficit = Boolean(f.ap_refill_halved) || pts < 0;
                       return (
                         <div
-                          title={`残高 ${pts.toLocaleString()}${pointUnit} / 決算純増減 ${net > 0 ? '+' : ''}${net.toLocaleString()}${pointUnit}`}
+                          title={`残高 ${pts.toLocaleString()}${pointUnit} / 決算純増減 ${net > 0 ? '+' : ''}${net.toLocaleString()}${pointUnit}（${interval}Tごと）`}
                         >
                           <span style={isDeficit ? { color: '#fca5a5', fontWeight: 700 } : undefined}>
                             {pointUnit} {formatPointsShort(pts)}
@@ -561,7 +561,7 @@ export function RankingModal({
                             </span>
                           )}
                           <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                            {formatPointsSigned(net)}/{interval}T
+                            {formatPointsSigned(net)}
                           </div>
                         </div>
                       );

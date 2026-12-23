@@ -590,4 +590,22 @@ describe('RankingModal', () => {
     expect(container.textContent).toContain('赤城藩');
     expect(getToggle()!.getAttribute('aria-expanded')).toBe('true');
   });
+
+  it('勢力ランキングのポイント純増減に /10T 表記を出さず、ツールチップで決算間隔を確認できる', () => {
+    renderModal({
+      factions: [
+        {
+          ...SAMPLE_FACTIONS[0],
+          points: 250,
+          settlement_net: 12,
+        },
+      ],
+    });
+
+    expect(container.textContent).toContain('+12');
+    expect(container.textContent).not.toContain('/10T');
+    const tooltipDiv = container
+      .findAll((el) => el.tagName === 'DIV' && el.getAttribute('title')?.includes('決算純増減') === true)[0];
+    expect(tooltipDiv?.getAttribute('title')).toContain('（10Tごと）');
+  });
 });
