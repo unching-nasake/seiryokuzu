@@ -519,7 +519,7 @@ export function AdminTerritorySettings({
             />
           </div>
           <div class="form-field">
-            <label>AP均等配布の費用（1〜1000000000 / 標準: {DEFAULT_POINT_AP_DISTRIBUTION_COST.toLocaleString()} (10K)）</label>
+            <label>APチャージの費用（1〜1000000000 / 標準: {DEFAULT_POINT_AP_DISTRIBUTION_COST.toLocaleString()} (10K)）</label>
             <input
               {...fieldError('point_ap_distribution_cost')}
               type="number"
@@ -545,7 +545,7 @@ export function AdminTerritorySettings({
             />
           </div>
           <div class="form-field">
-            <label>AP均等配布の配布Tick数（1〜1000 Tick / 標準: {DEFAULT_POINT_AP_DISTRIBUTION_TICKS}）</label>
+            <label>APチャージの配布Tick数（1〜1000 Tick / 標準: {DEFAULT_POINT_AP_DISTRIBUTION_TICKS}）</label>
             <input
               {...fieldError('point_ap_distribution_ticks')}
               type="number"
@@ -574,7 +574,7 @@ export function AdminTerritorySettings({
             />
           </div>
           <div class="form-field">
-            <label>AP均等配布クールダウン（0〜1000 Tick / 標準: {DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS}）</label>
+            <label>APチャージクールダウン（0〜1000 Tick / 標準: {DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS}）</label>
             <input
               {...fieldError('point_ap_grant_cooldown_ticks')}
               type="number"

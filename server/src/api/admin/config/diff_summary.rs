@@ -460,17 +460,17 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         changes.push(format!("決算間隔 {}T → {}T", p_settle_interval, n_settle_interval));
     }
     if p_ap_dist_cost != n_ap_dist_cost {
-        changes.push(format!("AP均等配布費用 {} → {}", p_ap_dist_cost, n_ap_dist_cost));
+        changes.push(format!("APチャージ費用 {} → {}", p_ap_dist_cost, n_ap_dist_cost));
     }
     if p_ap_dist_ticks != n_ap_dist_ticks {
         changes.push(format!(
-            "AP均等配布T数 {}T → {}T",
+            "APチャージT数 {}T → {}T",
             p_ap_dist_ticks, n_ap_dist_ticks
         ));
     }
     if p_ap_grant_cd != n_ap_grant_cd {
         changes.push(format!(
-            "AP均等配布クールダウン {}T → {}T",
+            "APチャージクールダウン {}T → {}T",
             p_ap_grant_cd, n_ap_grant_cd
         ));
     }

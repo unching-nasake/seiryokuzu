@@ -175,7 +175,7 @@ async fn debug_bot_triggers_distribute_ap_during_war_when_points_sufficient() {
         "u1_ap={u1_ap} should be in {expected_lo}..={expected_hi}"
     );
 
-    // 勢力通知履歴に「AP均等配布」が保存されていること
+    // 勢力通知履歴に「APチャージ」が保存されていること
     let notifs: Vec<(i64, String, String)> = sqlx::query_as(
         "SELECT user_id, kind, title FROM user_notifications WHERE season_id = ?",
     )
@@ -185,7 +185,7 @@ async fn debug_bot_triggers_distribute_ap_during_war_when_points_sufficient() {
     .unwrap();
     assert_eq!(
         notifs,
-        vec![(1, "faction".to_string(), "AP均等配布".to_string())]
+        vec![(1, "faction".to_string(), "APチャージ".to_string())]
     );
 }
 

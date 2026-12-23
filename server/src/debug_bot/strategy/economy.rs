@@ -158,7 +158,7 @@ pub(crate) async fn run_economy_actions_step(
         report.ap_refills_triggered += 1;
 
         let log_msg = format!(
-            "勢力「{name}」が {cost}{point_unit} を消費してAP均等配布を実行（抽選総AP: {} / 対象: {}人 / 1人あたり: {}AP / 実配布: {}AP）",
+            "勢力「{name}」が {cost}{point_unit} を消費してAPチャージを実行（抽選総AP: {} / 対象: {}人 / 1人あたり: {}AP / 実配布: {}AP）",
             plan.drawn_total_ap, plan.member_count, plan.per_member_ap, plan.actual_total_ap
         );
         sqlx::query(
@@ -173,13 +173,13 @@ pub(crate) async fn run_economy_actions_step(
         .await?;
 
         let notif_msg = format!(
-            "勢力「{name}」が {cost}{point_unit} を消費してAP均等配布を実施しました（抽選総AP: {} / 対象: {}人 / 1人あたり: {}AP / 実配布: {}AP）",
+            "勢力「{name}」が {cost}{point_unit} を消費してAPチャージを実施しました（抽選総AP: {} / 対象: {}人 / 1人あたり: {}AP / 実配布: {}AP）",
             plan.drawn_total_ap, plan.member_count, plan.per_member_ap, plan.actual_total_ap
         );
         let notifs = AppState::build_bulk_user_notifications(
             &member_uids,
             "faction",
-            "AP均等配布",
+            "APチャージ",
             &notif_msg,
             None,
             None,

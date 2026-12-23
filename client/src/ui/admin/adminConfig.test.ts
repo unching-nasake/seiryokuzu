@@ -508,8 +508,8 @@ describe('adminConfig', () => {
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, occupied_base_upkeep: 10001 })).toContain('基本維持費');
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_settlement_interval_ticks: 0 })).toContain('決算間隔');
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_settlement_interval_ticks: 1001 })).toContain('決算間隔');
-    expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_ap_distribution_cost: 0 })).toContain('AP均等配布');
-    expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_ap_distribution_cost: 1_000_000_001 })).toContain('AP均等配布');
+    expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_ap_distribution_cost: 0 })).toContain('APチャージ');
+    expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_ap_distribution_cost: 1_000_000_001 })).toContain('APチャージ');
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_ap_distribution_ticks: 0 })).toContain('配布Tick数');
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_ap_distribution_ticks: 1001 })).toContain('配布Tick数');
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_ap_grant_cooldown_ticks: 0 })).toBeNull();

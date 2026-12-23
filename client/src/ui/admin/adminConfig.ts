@@ -773,15 +773,15 @@ export function checkGameRulesConfig(rules: GameRulesConfig): { fields: (keyof G
   }
   const distCost = rules.point_ap_distribution_cost ?? DEFAULT_POINT_AP_DISTRIBUTION_COST;
   if (!Number.isInteger(distCost) || distCost < 1 || distCost > 1_000_000_000) {
-    return { fields: ['point_ap_distribution_cost'], text: 'AP均等配布の費用は 1〜1000000000 の整数で指定してください' };
+    return { fields: ['point_ap_distribution_cost'], text: 'APチャージの費用は 1〜1000000000 の整数で指定してください' };
   }
   const distTicks = rules.point_ap_distribution_ticks ?? DEFAULT_POINT_AP_DISTRIBUTION_TICKS;
   if (!Number.isInteger(distTicks) || distTicks < 1 || distTicks > 1000) {
-    return { fields: ['point_ap_distribution_ticks'], text: 'AP均等配布の配布Tick数は 1〜1000 Tick の整数で指定してください' };
+    return { fields: ['point_ap_distribution_ticks'], text: 'APチャージの配布Tick数は 1〜1000 Tick の整数で指定してください' };
   }
   const grantCd = rules.point_ap_grant_cooldown_ticks ?? DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS;
   if (!Number.isInteger(grantCd) || grantCd < 0 || grantCd > 1000) {
-    return { fields: ['point_ap_grant_cooldown_ticks'], text: 'AP均等配布クールダウンは 0〜1000 Tick の整数で指定してください' };
+    return { fields: ['point_ap_grant_cooldown_ticks'], text: 'APチャージクールダウンは 0〜1000 Tick の整数で指定してください' };
   }
   const supplyCutTicks = rules.supply_cut_abandon_ticks ?? DEFAULT_SUPPLY_CUT_ABANDON_TICKS;
   if (!Number.isInteger(supplyCutTicks) || supplyCutTicks < 0 || supplyCutTicks > 100) {

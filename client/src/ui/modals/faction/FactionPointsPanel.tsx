@@ -365,7 +365,7 @@ export function FactionPointsPanel({
           expectedDistributionTicks: op.expectedDistributionTicks,
           expectedMemberCount: op.expectedMemberCount,
         }),
-      (res) => formatDistResultToast(res, res.distributed ? 'AP均等配布を完了しました' : undefined),
+      (res) => formatDistResultToast(res, res.distributed ? 'APチャージを完了しました' : undefined),
       {
         onSuccess: () => {
           clearPendingDistOp();
@@ -401,7 +401,7 @@ export function FactionPointsPanel({
           expectedMemberCount: op.expectedMemberCount,
           checkOnly: true,
         }),
-      (res) => formatDistResultToast(res, '前回のAP均等配布は確定済みでした'),
+      (res) => formatDistResultToast(res, '前回のAPチャージは確定済みでした'),
       {
         allowWhenPhaseLocked: true,
         onSuccess: () => {
@@ -436,7 +436,7 @@ export function FactionPointsPanel({
           expectedDistributionTicks: op.expectedDistributionTicks,
           expectedMemberCount: op.expectedMemberCount,
         }),
-      (res) => formatDistResultToast(res, res.distributed ? 'AP均等配布を完了しました' : undefined),
+      (res) => formatDistResultToast(res, res.distributed ? 'APチャージを完了しました' : undefined),
       {
         onSuccess: () => {
           clearPendingDistOp();
@@ -644,7 +644,7 @@ export function FactionPointsPanel({
           </div>
         </div>
         <div>
-          <div class="muted-note">AP配布待機</div>
+          <div class="muted-note">APチャージ待機</div>
           <div
             style={{
               fontSize: '15px',
@@ -723,11 +723,11 @@ export function FactionPointsPanel({
 
       {!canManage && (
         <p class="muted-note" style={{ marginBottom: '10px' }}>
-          ※ AP均等配布・ポイント送金・要求・要求への応答は勢力主および副主のみ実行できます。
+          ※ APチャージ・ポイント送金・要求・要求への応答は勢力主および副主のみ実行できます。
         </p>
       )}
 
-      <div class="section-title">AP均等配布</div>
+      <div class="section-title">APチャージ</div>
       <div
         style={{
           padding: '10px 12px',
@@ -752,7 +752,7 @@ export function FactionPointsPanel({
             disabled={!canDistribute}
             onClick={() => setConfirmDistOpen(true)}
           >
-            AP均等配布
+            APチャージ
           </button>
           {activePendingDist && (
             <>
@@ -778,7 +778,7 @@ export function FactionPointsPanel({
         {confirmDistOpen && canDistribute && (
           <div
             role="region"
-            aria-label="AP均等配布の確認"
+            aria-label="APチャージの確認"
             style={{
               marginTop: '8px',
               padding: '8px 10px',
@@ -796,7 +796,7 @@ export function FactionPointsPanel({
                 {pointUnit}
               </strong>{' '}
               を消費して、総AP抽選範囲 <strong>{rangeLabel}</strong>（{distTicks} Tick分）を対象メンバー{' '}
-              <strong>{memberCount}人</strong> へ均等配布しますか？
+              <strong>{memberCount}人</strong> へAPチャージ（均等配布）しますか？
             </div>
             <div class="muted-note">
               ※ 抽選総量を対象人数で切り捨て等分します。個人AP上限で切り捨てられた分や余りは再配分されないため、実際の付与量は抽選値より少なくなる場合があります。

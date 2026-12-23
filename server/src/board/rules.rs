@@ -610,13 +610,13 @@ impl GameRulesConfig {
             return Err("勢力ポイント決算間隔は 1〜1000 Tick の範囲で指定してください".into());
         }
         if !(1..=1_000_000_000).contains(&self.point_ap_distribution_cost) {
-            return Err("AP均等配布の費用は 1〜1000000000 の範囲で指定してください".into());
+            return Err("APチャージの費用は 1〜1000000000 の範囲で指定してください".into());
         }
         if !(1..=1000).contains(&self.point_ap_distribution_ticks) {
-            return Err("AP均等配布の配布Tick数は 1〜1000 Tick の範囲で指定してください".into());
+            return Err("APチャージの配布Tick数は 1〜1000 Tick の範囲で指定してください".into());
         }
         if self.point_ap_grant_cooldown_ticks > 1000 {
-            return Err("AP均等配布クールダウンは 0〜1000 Tick の範囲で指定してください".into());
+            return Err("APチャージクールダウンは 0〜1000 Tick の範囲で指定してください".into());
         }
         if self.supply_cut_abandon_ticks > MAX_SUPPLY_CUT_ABANDON_TICKS {
             return Err(format!(

@@ -36,7 +36,7 @@ const emit = (el: FakeEl, type: string, value?: string) => {
 };
 
 describe('FactionPointsPanel & diplomacy_updated', () => {
-  it('K/M表記・決算内訳・赤字AP半減警告・AP均等配布ボタン・受信/送信要求を表示する', ({
+  it('K/M表記・決算内訳・赤字AP半減警告・APチャージボタン・受信/送信要求を表示する', ({
     onTestFinished,
   }) => {
     const doc = new FakeDocument();
@@ -131,12 +131,12 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
 
     const distBtn = findAll(
       root as unknown as FakeEl,
-      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'APチャージ'
     )[0];
     expect(distBtn.disabled).toBe(true);
   });
 
-  it('AP均等配布の確認・送信・実配布表示・409条件変更時の再同期・再マウント後の結果照合を行う', async ({ onTestFinished }) => {
+  it('APチャージの確認・送信・実配布表示・409条件変更時の再同期・再マウント後の結果照合を行う', async ({ onTestFinished }) => {
     const doc = new FakeDocument();
     const root = doc.body as unknown as Element;
     vi.stubGlobal('document', doc);
@@ -213,7 +213,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     act(() => render(h(FactionPointsPanel, baseProps), root));
     const openBtn = findAll(
       root as unknown as FakeEl,
-      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'APチャージ'
     )[0];
     expect(openBtn.disabled).toBe(false);
     act(() => emit(openBtn, 'click'));
@@ -313,7 +313,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     );
     const openBtn3 = findAll(
       root as unknown as FakeEl,
-      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'APチャージ'
     )[0];
     act(() => emit(openBtn3, 'click'));
     const execBtn3 = findAll(
@@ -355,7 +355,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     );
     const newBtnDuringPending = findAll(
       root as unknown as FakeEl,
-      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'APチャージ'
     )[0];
     expect(newBtnDuringPending.disabled).toBe(true);
     const checkBtn = findAll(
@@ -458,7 +458,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(root.textContent ?? '').toContain('見積もり範囲を取得できていない');
     const disabledBtn = findAll(
       root as unknown as FakeEl,
-      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'APチャージ'
     )[0];
     expect(disabledBtn.disabled).toBe(true);
     act(() => emit(disabledBtn, 'click'));
@@ -468,7 +468,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     act(() => render(h(FactionPointsPanel, { ...baseProps, apRefillMin: 10, apRefillMax: 50 }), root));
     const enabledBtn = findAll(
       root as unknown as FakeEl,
-      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'APチャージ'
     )[0];
     expect(enabledBtn.disabled).toBe(false);
     act(() => emit(enabledBtn, 'click'));
@@ -561,7 +561,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     act(() => render(h(FactionPointsPanel, { ...baseProps, pointApDistributionTicks: 100 }), root));
     const openBtn = findAll(
       root as unknown as FakeEl,
-      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'APチャージ'
     )[0];
     act(() => emit(openBtn, 'click'));
     expect(root.textContent ?? '').toContain('1,000〜5,000 AP');
@@ -579,7 +579,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     // 3. 最新条件で再確認・送信すると expectedDistributionTicks: 20 が送られる
     const openBtn2 = findAll(
       root as unknown as FakeEl,
-      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'APチャージ'
     )[0];
     act(() => emit(openBtn2, 'click'));
     const execBtn = findAll(
@@ -669,7 +669,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     );
     const openBtn = findAll(
       root as unknown as FakeEl,
-      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'APチャージ'
     )[0];
     act(() => emit(openBtn, 'click'));
     const execBtn = findAll(
@@ -893,7 +893,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     act(() => render(h(FactionPointsPanel, { ...baseProps, pendingDistributionOpRef: pendingRef }), root));
     const newBtn = findAll(
       root as unknown as FakeEl,
-      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'AP均等配布'
+      (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === 'APチャージ'
     )[0];
     expect(newBtn.disabled).toBe(true);
     const checkBtn = findAll(

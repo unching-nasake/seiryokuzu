@@ -203,7 +203,7 @@ pub async fn grant_faction_ap() -> Response {
     (
         StatusCode::GONE,
         Json(serde_json::json!({
-            "error": "このAP配布方式は廃止されました。画面を再読み込みしてAP均等配布をご利用ください。",
+            "error": "このAP配布方式は廃止されました。画面を再読み込みしてAPチャージをご利用ください。",
             "code": "legacy_grant_ap_removed",
         })),
     )
@@ -239,7 +239,7 @@ pub async fn refill_faction_all_ap(
         return (
             StatusCode::GONE,
             Json(serde_json::json!({
-                "error": "このAP配布方式は廃止されました。画面を再読み込みしてAP均等配布をご利用ください。",
+                "error": "このAP配布方式は廃止されました。画面を再読み込みしてAPチャージをご利用ください。",
                 "code": "legacy_refill_all_ap_removed",
             })),
         )
@@ -291,7 +291,7 @@ pub async fn refill_faction_all_ap(
                 (
                     StatusCode::GONE,
                     Json(serde_json::json!({
-                        "error": "このAP配布方式は廃止されました。画面を再読み込みしてAP均等配布をご利用ください。",
+                        "error": "このAP配布方式は廃止されました。画面を再読み込みしてAPチャージをご利用ください。",
                         "code": "legacy_refill_all_ap_removed",
                     })),
                 )
@@ -337,7 +337,7 @@ where
     let op_id = match extract_idempotency_key(&headers) {
         Ok(Some(k)) => k,
         Ok(None) => {
-            return api_err(StatusCode::BAD_REQUEST, "AP均等配布には操作ID（x-idempotency-key）が必要です");
+            return api_err(StatusCode::BAD_REQUEST, "APチャージには操作ID（x-idempotency-key）が必要です");
         }
         Err(r) => return r,
     };
@@ -347,7 +347,7 @@ where
         let action_guard = state.action_mutex.lock().await;
         // 既存操作の結果照会（check_only）は凍結後も許可し、新規購入のみ開催中に限定する
         if !check_only {
-            if let Err(r) = ensure_active_phase(state.current_phase(), "AP均等配布") {
+            if let Err(r) = ensure_active_phase(state.current_phase(), "APチャージ") {
                 return r;
             }
         }
@@ -372,7 +372,7 @@ where
             return response;
         }
         if !check_only {
-            if let Err(r) = ensure_active_phase(state.current_phase(), "AP均等配布") {
+            if let Err(r) = ensure_active_phase(state.current_phase(), "APチャージ") {
                 return r;
             }
         }
@@ -388,7 +388,7 @@ where
             || role.leader_user_id.is_none()
             || (!role.is_leader && !role.is_vice_leader)
         {
-            return api_err(StatusCode::FORBIDDEN, "AP均等配布操作の権限がありません");
+            return api_err(StatusCode::FORBIDDEN, "APチャージ操作の権限がありません");
         }
 
         let opt_str = |v: Option<i64>| v.map_or("none".to_string(), |n| n.to_string());
@@ -452,10 +452,10 @@ where
         }
 
         if cost <= 0 {
-            return api_err(StatusCode::BAD_REQUEST, "AP均等配布の費用設定が不正です");
+            return api_err(StatusCode::BAD_REQUEST, "APチャージの費用設定が不正です");
         }
         if dist_ticks == 0 {
-            return api_err(StatusCode::BAD_REQUEST, "AP均等配布のTick数設定が不正です");
+            return api_err(StatusCode::BAD_REQUEST, "APチャージのTick数設定が不正です");
         }
         let Some(expected_cost) = payload.expected_cost else {
             return api_err(StatusCode::BAD_REQUEST, "確認済みの費用が不足しています");
@@ -490,7 +490,7 @@ where
                 StatusCode::CONFLICT,
                 Json(serde_json::json!({
                     "error": format!(
-                        "AP均等配布の費用が変更されました（確認額: {expected_cost}{point_unit} / 最新費用: {cost}{point_unit}）"
+                        "APチャージの費用が変更されました（確認額: {expected_cost}{point_unit} / 最新費用: {cost}{point_unit}）"
                     ),
                     "code": "point_distribution_cost_changed",
                     "cost": cost,
@@ -506,7 +506,7 @@ where
                 StatusCode::CONFLICT,
                 Json(serde_json::json!({
                     "error": format!(
-                        "AP均等配布の範囲条件が変更されました（最新: {min_total_ap}〜{max_total_ap} AP / {dist_ticks} Tick）"
+                        "APチャージの範囲条件が変更されました（最新: {min_total_ap}〜{max_total_ap} AP / {dist_ticks} Tick）"
                     ),
                     "code": "point_distribution_range_changed",
                     "refill_min": refill_min,
@@ -534,12 +534,12 @@ where
             return api_err(StatusCode::NOT_FOUND, "勢力が見つかりません");
         };
         if is_extinct != 0 {
-            return api_err(StatusCode::CONFLICT, "滅亡した勢力ではAP均等配布を実行できません");
+            return api_err(StatusCode::CONFLICT, "滅亡した勢力ではAPチャージを実行できません");
         }
         if cooldown_ticks > 0 {
             return api_err(
                 StatusCode::CONFLICT,
-                format!("AP均等配布はクールダウン中です（残り {cooldown_ticks} Tick）"),
+                format!("APチャージはクールダウン中です（残り {cooldown_ticks} Tick）"),
             );
         }
 
@@ -674,7 +674,7 @@ where
 
         let member_uids: Vec<i64> = members.iter().map(|&(m_uid, _)| m_uid).collect();
         let log_msg = format!(
-            "AP均等配布 (-{cost}{point_unit} / 抽選{} / {}人 / 各{}・実計{} AP)",
+            "APチャージ (-{cost}{point_unit} / 抽選{} / {}人 / 各{}・実計{} AP)",
             plan.drawn_total_ap, plan.member_count, plan.per_member_ap, plan.actual_total_ap
         );
         if let Err(e) = insert_player_log(
@@ -687,13 +687,13 @@ where
         }
 
         let notif_msg = format!(
-            "勢力「{faction_name}」が {cost}{point_unit} を消費してAP均等配布を実施しました（抽選総AP: {} / 対象: {}人 / 1人あたり: {}AP / 実配布: {}AP）",
+            "勢力「{faction_name}」が {cost}{point_unit} を消費してAPチャージを実施しました（抽選総AP: {} / 対象: {}人 / 1人あたり: {}AP / 実配布: {}AP）",
             plan.drawn_total_ap, plan.member_count, plan.per_member_ap, plan.actual_total_ap
         );
         let notifs = AppState::build_bulk_user_notifications(
             &member_uids,
             "faction",
-            "AP均等配布",
+            "APチャージ",
             &notif_msg,
             None,
             None,
