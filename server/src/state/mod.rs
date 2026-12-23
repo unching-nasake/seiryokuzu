@@ -160,6 +160,7 @@ pub struct AutoPaintVersionTracker {
 
 #[derive(Debug, Clone)]
 pub struct PendingRecolorLog {
+    pub chunk_id: usize,
     pub season_id: i64,
     pub map_generation: u64,
     pub user_id: i64,

@@ -862,3 +862,105 @@ async fn paint_colored_respects_recolor_permissions_and_reinforce_color_rules() 
         52
     );
 }
+
+#[tokio::test]
+async fn normal_paint_commits_same_chunk_recolor_log_only_on_success() {
+    let path = std::env::temp_dir().join(format!("paint-recolor-{}.db", rand::random::<u64>()));
+    // 定期タスクを起動せず、フラッシュ前の同一チャンクを確実に操作する。
+    let state = pending_recolor(crate::db::init_db(&path).await.unwrap()).await;
+    // 別チャンクの初回記録は通常塗りで巻き込まず、次の定期保存に残す。
+    {
+        let mut board = state.board.write();
+        let x = board.idx(10, 11);
+        let remote = board.idx(80, 11);
+        board.cells[remote] = board.cells[x];
+    }
+    state.recolor_log_cooldown.insert(
+        (1, 1),
+        std::time::Instant::now() - std::time::Duration::from_secs(61),
+    );
+    let remote = process_cell_action_for_user(
+        &state,
+        "127.0.0.1",
+        1,
+        ClientActionMsg {
+            x: 80,
+            y: 11,
+            mode: ActionMode::Recolor,
+            color_id: 13,
+            confirm_war: None,
+            expected_faction_id: Some(1),
+            condition: None,
+        },
+    )
+    .await;
+    assert_eq!(remote[1], STATUS_OK);
+    let paint = || {
+        process_cell_action_for_user(
+            &state,
+            "127.0.0.1",
+            1,
+            ClientActionMsg {
+                x: 11,
+                y: 11,
+                mode: ActionMode::Paint,
+                color_id: 9,
+                confirm_war: None,
+                expected_faction_id: Some(1),
+                condition: None,
+            },
+        )
+    };
+    sqlx::query("CREATE TRIGGER fail_recolor BEFORE INSERT ON player_logs WHEN NEW.summary='(10,11) 色変更' BEGIN SELECT RAISE(ABORT,'failed'); END")
+        .execute(&state.pool).await.unwrap();
+    assert_eq!(paint().await[1], STATUS_ERROR);
+    assert_eq!(state.pending_recolor_logs.lock().len(), 2);
+    let reader = crate::db::init_db(&path).await.unwrap();
+    let (b, _) = crate::db::load_or_init_board(&reader, 1, None)
+        .await
+        .unwrap();
+    assert_eq!(b.cells[b.idx(10, 11)].color_id, 9);
+    assert_eq!(b.cells[b.idx(11, 11)].faction_id, 0);
+    sqlx::query("DROP TRIGGER fail_recolor")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(paint().await[1], STATUS_OK);
+    assert_eq!(state.pending_recolor_logs.lock().len(), 1);
+    assert_eq!(
+        state.pending_recolor_logs.lock()[0].summary,
+        "(80,11) 色変更"
+    );
+    let count = "SELECT count(*) FROM player_logs WHERE summary='(10,11) 色変更'";
+    let (b, _) = crate::db::load_or_init_board(&reader, 1, None)
+        .await
+        .unwrap();
+    assert_eq!(b.cells[b.idx(10, 11)].color_id, 12);
+    assert_eq!(b.cells[b.idx(11, 11)].faction_id, 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(count)
+            .fetch_one(&reader)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_ne!(b.cells[b.idx(80, 11)].color_id, 13);
+    reader.close().await;
+    state.flush_dirty_chunks().await.unwrap();
+    state.pool.close().await;
+    let reopened = crate::db::init_db(&path).await.unwrap();
+    let (b, _) = crate::db::load_or_init_board(&reopened, 1, None)
+        .await
+        .unwrap();
+    assert_eq!(b.cells[b.idx(10, 11)].color_id, 12);
+    assert_eq!(b.cells[b.idx(80, 11)].color_id, 13);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(count)
+            .fetch_one(&reopened)
+            .await
+            .unwrap(),
+        1
+    );
+    reopened.close().await;
+    crate::state::remove_test_db(&path).await;
+}

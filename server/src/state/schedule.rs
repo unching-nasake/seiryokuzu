@@ -1022,7 +1022,7 @@ impl AppState {
         self.flush_dirty_chunks_locked().await
     }
 
-    pub(super) async fn save_recolor_logs_in_tx(
+    pub(crate) async fn save_recolor_logs_in_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         logs: &[PendingRecolorLog],
     ) -> Result<(), sqlx::Error> {
