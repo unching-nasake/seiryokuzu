@@ -1047,39 +1047,15 @@ pub(super) fn resolve_startup_season(
 
 const ADMIN_AUTH_FINGERPRINT_KEY: &str = "admin_auth_fingerprint";
 
-/// 初回シーズン確定前の起動メタデータ（game_rules / 管理者認証指紋 / boot_epoch / VAPID鍵）以外の恒久データが存在するか判定する
+/// 初回シーズン確定前の起動メタデータ（game_rules / 管理者認証指紋 / boot_epoch / VAPID鍵 / 初期決算時計0）以外の恒久データが存在するか判定する
 pub(super) async fn has_persistent_db_data(pool: &sqlx::SqlitePool) -> Result<bool, String> {
-    for &table in db::PERSISTENT_DATA_TABLES {
-        let has_rows: bool = sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM {table})"))
-            .fetch_one(pool)
-            .await
-            .map_err(|e| format!("既存DBデータの確認（{table}）に失敗しました: {e}"))?;
-        if has_rows {
-            return Ok(true);
-        }
-    }
-    let has_clock_ticks: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM membership_clock WHERE ticks > 0)")
-            .fetch_one(pool)
-            .await
-            .map_err(|e| format!("既存DBデータの確認（membership_clock）に失敗しました: {e}"))?;
-    if has_clock_ticks {
-        return Ok(true);
-    }
-    let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-        "SELECT EXISTS(SELECT 1 FROM game_settings WHERE key NOT IN (",
-    );
-    let mut sep = qb.separated(", ");
-    for &key in db::STARTUP_METADATA_ONLY_KEYS {
-        sep.push_bind(key);
-    }
-    sep.push_unseparated("))");
-    let has_other_settings: bool = qb
-        .build_query_scalar()
-        .fetch_one(pool)
+    let mut conn = pool
+        .acquire()
         .await
-        .map_err(|e| format!("既存DBデータの確認（game_settings）に失敗しました: {e}"))?;
-    Ok(has_other_settings)
+        .map_err(|e| format!("既存DBデータの確認用接続取得に失敗しました: {e}"))?;
+    db::has_persistent_db_data_readonly(&mut conn)
+        .await
+        .map_err(|e| format!("既存DBデータの確認に失敗しました: {e}"))
 }
 
 /// 起動時の管理者認証情報（dev_mode / admin_id / admin_password）を照合し、変更または無効化があれば既存 admin_sessions を全失効する

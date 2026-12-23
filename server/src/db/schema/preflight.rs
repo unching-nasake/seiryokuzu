@@ -465,7 +465,9 @@ pub(crate) const STARTUP_METADATA_ONLY_KEYS: &[&str] = &[
 ];
 
 /// 読み取り専用接続上で、既存 DB に起動メタデータ以外の実データが存在するか判定する（旧スキーマで未作成のテーブルは安全にスキップする）
-async fn has_persistent_db_data_readonly(conn: &mut SqliteConnection) -> Result<bool, sqlx::Error> {
+pub(crate) async fn has_persistent_db_data_readonly(
+    conn: &mut SqliteConnection,
+) -> Result<bool, sqlx::Error> {
     let existing_tables: std::collections::HashSet<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'table'",
     )
@@ -496,15 +498,29 @@ async fn has_persistent_db_data_readonly(conn: &mut SqliteConnection) -> Result<
         }
     }
 
+    if existing_tables.contains("faction_member_gen_seq") {
+        let has_progressed_gen: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM faction_member_gen_seq WHERE id = 1 AND next_gen != 1)",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if has_progressed_gen {
+            return Ok(true);
+        }
+    }
+
     if existing_tables.contains("game_settings") {
-        let keys: Vec<String> = sqlx::query_scalar("SELECT key FROM game_settings")
+        let rows: Vec<(String, String)> = sqlx::query_as("SELECT key, value FROM game_settings")
             .fetch_all(&mut *conn)
             .await?;
-        if keys
-            .iter()
-            .any(|k| !STARTUP_METADATA_ONLY_KEYS.contains(&k.as_str()))
-        {
-            return Ok(true);
+        for (key, value) in rows {
+            if !STARTUP_METADATA_ONLY_KEYS.contains(&key.as_str()) {
+                return Ok(true);
+            }
+            // 決算時計の初期値は 0。進行済みの値だけが残っている場合は過去の稼働痕跡として扱う。
+            if key == "point_settlement_elapsed_ticks" && value.trim() != "0" {
+                return Ok(true);
+            }
         }
     }
 
