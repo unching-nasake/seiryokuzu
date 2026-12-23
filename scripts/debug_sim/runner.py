@@ -1364,8 +1364,12 @@ def run_simulation(
         raise ValueError("--max-alliances は 0 以上を指定してください。")
     if args.max_alliances is not None and args.min_alliances > args.max_alliances:
         raise ValueError("--min-alliances は --max-alliances 以下にしてください。")
+    if args.min_wars is not None and args.min_wars < 0:
+        raise ValueError("--min-wars は 0 以上を指定してください。")
     if args.max_wars is not None and args.max_wars < 0:
         raise ValueError("--max-wars は 0 以上を指定してください。")
+    if args.min_wars is not None and args.max_wars is not None and args.min_wars > args.max_wars:
+        raise ValueError("--min-wars は --max-wars 以下にしてください。")
     effective_probs = resolve_effective_probs(args)
     bot_mode = getattr(args, "bot_mode", "off")
     if bot_mode != "full":
@@ -1730,6 +1734,7 @@ def run_simulation(
                     attacker_ally_join_prob=args.attacker_ally_join_prob,
                     max_alliances=args.max_alliances,
                     min_alliances=args.min_alliances,
+                    min_wars=args.min_wars,
                     max_wars=args.max_wars,
                 )
                 print(

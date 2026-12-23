@@ -429,6 +429,8 @@ class StartDebugSimWarsAndAlliancesTests(StartDebugSimTestBase):
         self.assertEqual(default_args.ticks, 0)
         self.assertIsNone(default_args.max_factions)
         self.assertIsNone(default_args.max_alliances)
+        self.assertIsNone(default_args.min_wars)
+        self.assertIsNone(default_args.max_wars)
 
         args = sim.parse_args(
             [
@@ -437,6 +439,7 @@ class StartDebugSimWarsAndAlliancesTests(StartDebugSimTestBase):
                 "--max-factions", "8",
                 "--min-alliances", "1",
                 "--max-alliances", "2",
+                "--min-wars", "2",
                 "--max-wars", "3",
                 "--attacker-ally-join-prob", "0.7",
                 "--secession-prob", "0.25",
@@ -453,6 +456,7 @@ class StartDebugSimWarsAndAlliancesTests(StartDebugSimTestBase):
         self.assertEqual(args.max_factions, 8)
         self.assertEqual(args.min_alliances, 1)
         self.assertEqual(args.max_alliances, 2)
+        self.assertEqual(args.min_wars, 2)
         self.assertEqual(args.max_wars, 3)
         self.assertEqual(args.attacker_ally_join_prob, 0.7)
         self.assertEqual(args.secession_prob, 0.25)
@@ -470,7 +474,9 @@ class StartDebugSimWarsAndAlliancesTests(StartDebugSimTestBase):
             ["--min-alliances", "-1"],
             ["--max-alliances", "-1"],
             ["--min-alliances", "3", "--max-alliances", "2"],
+            ["--min-wars", "-1"],
             ["--max-wars", "-1"],
+            ["--min-wars", "4", "--max-wars", "3"],
             ["--attacker-ally-join-prob", "1.5"],
             ["--secession-prob", "-0.1"],
             ["--secession-prob", "1.1"],
@@ -525,10 +531,26 @@ class StartDebugSimWarsAndAlliancesTests(StartDebugSimTestBase):
         rng = sim.random.Random(11)
         fids = [1, 2, 3, 4, 5, 6]
         self.assertEqual(sim.pick_random_war_pairs(rng, fids, [], max_wars=0), [])
+        self.assertEqual(sim.pick_random_war_pairs(rng, fids, [], min_wars=0, max_wars=0), [])
         for _ in range(20):
             pairs = sim.pick_random_war_pairs(rng, fids, [], max_wars=2)
             self.assertGreaterEqual(len(pairs), 1)
             self.assertLessEqual(len(pairs), 2)
+        for _ in range(20):
+            pairs = sim.pick_random_war_pairs(rng, fids, [], min_wars=3, max_wars=5)
+            self.assertGreaterEqual(len(pairs), 3)
+            self.assertLessEqual(len(pairs), 5)
+        for _ in range(20):
+            pairs = sim.pick_random_war_pairs(rng, fids, [], min_wars=6, max_wars=None)
+            self.assertEqual(len(pairs), 6)
+        with self.assertRaises(ValueError):
+            sim.pick_random_war_pairs(rng, fids, [], min_wars=-1)
+        with self.assertRaises(ValueError):
+            sim.pick_random_war_pairs(rng, fids, [], min_wars=4, max_wars=3)
+        with self.assertRaises(ValueError):
+            sim.pick_random_war_pairs(rng, [1, 2], [], min_wars=2)
+        with self.assertRaises(ValueError):
+            sim.pick_random_war_pairs(rng, [1], [], min_wars=1)
 
     # (10) 確率的分離独立の試行ロジック
     def test_10_try_random_secession_uses_non_leader_and_unused_name_color(self) -> None:

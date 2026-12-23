@@ -163,6 +163,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="結成する同盟数の上限（未指定時は min_alliances..=max(1, 勢力数 // 3) でランダム、0 で同盟なし）",
     )
     parser.add_argument(
+        "--min-wars",
+        type=int,
+        default=None,
+        help="初期開戦する戦争数の下限（未指定時は自動: 1、0 以上）",
+    )
+    parser.add_argument(
         "--max-wars",
         type=int,
         default=None,

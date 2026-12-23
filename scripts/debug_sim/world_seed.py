@@ -651,11 +651,24 @@ def pick_random_war_pairs(
     faction_ids: list[int],
     alliance_groups: list[list[int]],
     max_wars: int | None = None,
+    min_wars: int | None = None,
 ) -> list[tuple[int, int]]:
     """同盟内同士を避けつつランダムな戦争ペアを選出する。"""
+    if min_wars is not None and min_wars < 0:
+        raise ValueError(f"min_wars は 0 以上を指定してください: {min_wars}")
+    if max_wars is not None and max_wars < 0:
+        raise ValueError(f"max_wars は 0 以上を指定してください: {max_wars}")
+    if min_wars is not None and max_wars is not None and min_wars > max_wars:
+        raise ValueError(
+            f"min_wars ({min_wars}) は max_wars ({max_wars}) 以下にしてください"
+        )
     if len(faction_ids) < 2:
+        if min_wars is not None and min_wars > 0:
+            raise ValueError(
+                f"最低 {min_wars} 件の初期開戦を選出できません（勢力数: {len(faction_ids)}）"
+            )
         return []
-    if max_wars is not None and max_wars <= 0:
+    if max_wars == 0:
         return []
     alliance_of: dict[int, int] = {}
     for idx, grp in enumerate(alliance_groups):
@@ -669,16 +682,21 @@ def pick_random_war_pairs(
                 continue
             candidates.append((a, b) if rng.random() < 0.5 else (b, a))
 
+    if min_wars is not None and min_wars > len(candidates):
+        raise ValueError(
+            f"最低 {min_wars} 件の初期開戦を選出できません（実現可能な上限: {len(candidates)}）"
+        )
     if not candidates:
         return []
     rng.shuffle(candidates)
+    lower = 1 if min_wars is None else min_wars
     if max_wars is None:
-        upper = min(len(candidates), max(2, len(faction_ids) // 2))
+        upper = min(len(candidates), max(2, len(faction_ids) // 2, lower))
     else:
         upper = min(len(candidates), max_wars)
     if upper < 1:
         return []
-    war_count = rng.randint(1, upper)
+    war_count = rng.randint(lower, upper)
     return candidates[:war_count]
 
 
@@ -697,6 +715,7 @@ def populate_world_in_db(
     attacker_ally_join_prob: float = 0.5,
     max_alliances: int | None = None,
     min_alliances: int = 1,
+    min_wars: int | None = None,
     max_wars: int | None = None,
 ) -> dict[str, Any]:
     """
@@ -831,7 +850,9 @@ def populate_world_in_db(
         war_pairs = (
             forced_war_pairs
             if forced_war_pairs is not None
-            else pick_random_war_pairs(rng, faction_ids, alliance_groups, max_wars=max_wars)
+            else pick_random_war_pairs(
+                rng, faction_ids, alliance_groups, max_wars=max_wars, min_wars=min_wars
+            )
         )
         created_wars: list[tuple[str, str]] = []
         created_war_attacker_allies: list[list[str]] = []
