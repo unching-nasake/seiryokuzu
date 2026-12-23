@@ -429,4 +429,20 @@ describe('TopNavBar 勢力ポイント非表示', () => {
       expect(title).not.toContain('赤字: AP半減');
     }
   });
+
+  it('スマホ版のメニュー閉じるボタンは赤系(btn-exit)を使い、閉じている時は付与しない', () => {
+    const openTree = TopNavBar(makeLoggedInProps());
+    const openQuickBar = findByClass(openTree, 'mobile-quick-bar');
+    const closeBtn = findByClass(openQuickBar, 'btn-exit');
+    expect(closeBtn).not.toBeNull();
+    expect(closeBtn?.props?.['aria-label']).toBe('メニューを閉じる');
+    expect(closeBtn?.props?.class).not.toContain('btn-primary');
+
+    const closedTree = TopNavBar({ ...makeLoggedInProps(), mobileMenuOpen: false });
+    const closedQuickBar = findByClass(closedTree, 'mobile-quick-bar');
+    expect(findByClass(closedQuickBar, 'btn-exit')).toBeNull();
+    const openBtn = findByClass(closedQuickBar, 'btn');
+    expect(openBtn?.props?.['aria-label']).toBe('メニューを開く');
+    expect(openBtn?.props?.class).not.toContain('btn-primary');
+  });
 });

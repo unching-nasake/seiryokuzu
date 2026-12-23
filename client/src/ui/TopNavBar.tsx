@@ -256,7 +256,7 @@ export function TopNavBar(props: TopNavBarProps) {
             </div>
           )}
           <button
-            class={`btn btn-sm ${mobileMenuOpen ? 'btn-primary' : ''}`}
+            class={`btn btn-sm ${mobileMenuOpen ? 'btn-exit' : ''}`}
             aria-label={mobileMenuOpen ? 'メニューを閉じる' : 'メニューを開く'}
             aria-expanded={mobileMenuOpen}
             onClick={onToggleMobileMenu}
