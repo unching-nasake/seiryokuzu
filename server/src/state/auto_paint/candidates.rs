@@ -1200,7 +1200,7 @@ where
             if deferred_set.contains(&(cx, cy)) || !seen_pos.insert((cx, cy)) {
                 continue;
             }
-            if board.has_adjacent_faction(cx, cy, fid) {
+            if board.has_supplied_adjacent_faction(cx, cy, fid, None) {
                 continue;
             }
 

@@ -666,3 +666,106 @@ async fn simulate_auto_paint_respects_allied_sea_supply_and_rechecks_after_leave
         "同盟離脱後は自動塗りの包囲割引が効いて奪取できるべき"
     );
 }
+
+#[tokio::test]
+async fn auto_paint_all_invade_keeps_overseas_candidate_when_only_unsupplied_own_is_adjacent() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let sz = 50usize;
+    let mut terrain = vec![1u8; sz * sz];
+    // y=2 のみ海(0)
+    for x in 0..sz {
+        terrain[2 * sz + x] = 0;
+    }
+    let mut board = Board::from_terrain(sz, sz, &terrain);
+
+    // 敵の唯一の沿岸マス (20, 3)（1層）、内陸側に無補給の自領 (20, 4)
+    let enemy_beach = board.idx(20, 3);
+    board.cells[enemy_beach].faction_id = 2;
+    board.cells[enemy_beach].layers = 1;
+    board.cells[enemy_beach].color_id = 2;
+    let unsupplied_own = board.idx(20, 4);
+    board.cells[unsupplied_own].faction_id = 1;
+    board.cells[unsupplied_own].layers = 1;
+    board.cells[unsupplied_own].color_id = 1;
+    // 敵の別中核（滅亡防止）
+    let enemy_core = board.idx(40, 40);
+    board.cells[enemy_core].faction_id = 2;
+    board.cells[enemy_core].layers = 1;
+    board.cells[enemy_core].color_id = 2;
+    board.cells[enemy_core].set_core(true);
+    // 勢力1の内陸中核 (5, 10)（初期状態: 発進港なし）
+    let f1_inland_core = board.idx(5, 10);
+    board.cells[f1_inland_core].faction_id = 1;
+    board.cells[f1_inland_core].layers = 1;
+    board.cells[f1_inland_core].color_id = 1;
+    board.cells[f1_inland_core].set_core(true);
+
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    state.cost_config.write().core_distance_rate = 0.0;
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, initial_core_used, allow_auto_paint, territory_count, core_count, ever_had_territory, created_at) VALUES (1, 1, 'F1', 1, 1, 10, 1, 2, 1, 1, ?), (2, 1, 'F2', 2, 2, 10, 0, 2, 1, 1, ?)",
+    )
+    .bind(&now)
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_strategy, auto_paint_strategy_faction_id, created_at) VALUES (1, 'inv_ov', 'h', 10, 1, 1, 100, 'all', 1, 'invade', 2, ?)",
+    )
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (1, 1, ?)",
+    )
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, 1, 2, ?)",
+    )
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    // 1. 正規港なし: 無補給隣接のみなので取得不可
+    let (cells_no_port, painters_no_port) = {
+        let b = state.board.read();
+        (b.cells.clone(), b.cell_painters.clone())
+    };
+    let sim_no_port = state
+        .simulate_auto_paint(1, sz, sz, cells_no_port, painters_no_port, &HashMap::new(), None, &HashSet::new())
+        .await
+        .unwrap();
+    assert_eq!(sim_no_port.updated_cells[enemy_beach].faction_id, 2);
+
+    // 2. 離れた自国中核港 (5, 3) を追加: 無補給隣接があっても海越え候補から除外されず奪取できる
+    {
+        let mut b = state.board.write();
+        let port = b.idx(5, 3);
+        b.cells[port].faction_id = 1;
+        b.cells[port].layers = 1;
+        b.cells[port].color_id = 1;
+        b.cells[port].set_core(true);
+        b.mark_chunk_dirty(5, 3);
+    }
+    let (cells_with_port, painters_with_port) = {
+        let b = state.board.read();
+        (b.cells.clone(), b.cell_painters.clone())
+    };
+    let sim_with_port = state
+        .simulate_auto_paint(1, sz, sz, cells_with_port, painters_with_port, &HashMap::new(), None, &HashSet::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        sim_with_port.updated_cells[enemy_beach].faction_id, 1,
+        "無補給自領が隣接していても正規港があれば海越え侵略できるべき"
+    );
+}
