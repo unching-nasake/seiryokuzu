@@ -675,9 +675,6 @@ async fn admin_update_all_config_with_clock_and_preserve_all(
         state_clone
             .endgame_boost_active
             .store(next_boost_active, Ordering::Release);
-        if next_ap.max_ap < prev_ap.max_ap {
-            state_clone.next_global_ap_version();
-        }
         if let Some(cid) = new_cycle_id {
             state_clone.season_cycle_id.store(cid, Ordering::Release);
         }
@@ -707,9 +704,6 @@ async fn admin_update_all_config_with_clock_and_preserve_all(
             None
         };
         // resync_required / rules_config_updated の配信前にメモリ盤面とキャッシュを更新し、古い開発度の再読込を防ぐ
-        if next_ap.max_ap < prev_ap.max_ap {
-            state_clone.next_global_ap_version();
-        }
         if cost_changed || rules_changed {
             state_clone.invalidate_factions_only_cache();
         }

@@ -141,10 +141,6 @@ pub async fn admin_update_ap_config(
     state
         .endgame_boost_active
         .store(boost_active, Ordering::Release);
-    if payload.max_ap < prev_cfg.max_ap {
-        // 一括 AP クランプと同時期の WS 初期同期が旧 AP を返さないよう全体 AP 版を進める
-        state.next_global_ap_version();
-    }
 
     if cfg_changed || boost_changed {
         let mut ap_cfg_event = serde_json::json!({
