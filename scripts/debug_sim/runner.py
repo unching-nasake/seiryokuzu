@@ -8,6 +8,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import math
 import random
 import secrets
 import signal
@@ -256,6 +257,7 @@ def advance_ticks(
     entity_gen: str,
     cur_tick: int,
     max_ticks: int,
+    tick_interval_secs: float = 2.0,
     pending_timeout_secs: float = 30.0,
     pending_poll_secs: float = 0.15,
     rng: random.Random | None = None,
@@ -305,7 +307,10 @@ def advance_ticks(
     run_transfer = transfer_fn or try_random_member_transfer
     run_vice_leader = vice_leader_fn or try_random_vice_leader_promotion
 
-    print(f"[tick] {target_ticks} tick 進めます (上限 max_ticks={max_ticks})...")
+    print(
+        f"[tick] {target_ticks} tick 進めます "
+        f"(間隔 {tick_interval_secs}s, 上限 max_ticks={max_ticks})..."
+    )
     started_at = time.monotonic()
     advanced = 0
     latest_cession_hints: list[dict[str, Any]] = []
@@ -777,10 +782,11 @@ def advance_ticks(
                 f"  tick 進捗: {advanced}/{target_ticks} "
                 f"(現在 tick={cur_tick}/{max_ticks}, 経過 {elapsed:.1f}s{extra_str})"
             )
-        elapsed_step = time.monotonic() - loop_start
-        sleep_time = 0.105 - elapsed_step
-        if sleep_time > 0:
-            time.sleep(sleep_time)
+        if advanced < target_ticks and cur_tick < max_ticks:
+            elapsed_step = time.monotonic() - loop_start
+            sleep_time = tick_interval_secs - elapsed_step
+            if sleep_time > 0:
+                time.sleep(sleep_time)
     if carryover_state is not None:
         carryover_state["season_id"] = season_id
         carryover_state["entity_gen"] = entity_gen
@@ -1416,6 +1422,9 @@ def run_simulation(
         raise ValueError("--bot-budget-ms は 1 以上を指定してください。")
     if args.ticks < 0:
         raise ValueError("--ticks は 0 以上を指定してください。")
+    tick_interval = float(getattr(args, "tick_interval", 2.0))
+    if not math.isfinite(tick_interval) or tick_interval < 0.0:
+        raise ValueError("--tick-interval は 0 以上の有限数値を指定してください。")
 
     static_dir = args.static_dir
     if static_dir is None:
@@ -1502,6 +1511,7 @@ def run_simulation(
                     entity_gen=entity_gen,
                     cur_tick=cur_tick,
                     max_ticks=max_ticks,
+                    tick_interval_secs=tick_interval,
                     rng=rng,
                     secession_prob=effective_probs["secession_prob"],
                     secession_interval=args.secession_interval,
@@ -1793,6 +1803,7 @@ def run_simulation(
                     entity_gen=entity_gen,
                     cur_tick=cur_tick,
                     max_ticks=max_ticks,
+                    tick_interval_secs=tick_interval,
                     rng=rng,
                     secession_prob=effective_probs["secession_prob"],
                     secession_interval=args.secession_interval,

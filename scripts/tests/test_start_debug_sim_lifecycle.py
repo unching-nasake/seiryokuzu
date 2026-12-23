@@ -168,6 +168,7 @@ class StartDebugSimLifecycleTests(StartDebugSimTestBase):
                 "--server-bin", str(self.fake_server),
                 "--bind", f"127.0.0.1:{free_loopback_port()}",
                 "--ticks", "2",
+                "--tick-interval", "0",
                 "--no-reset",
                 "--no-build",
                 "--no-serve",
@@ -342,6 +343,7 @@ class StartDebugSimLifecycleTests(StartDebugSimTestBase):
             entity_gen="gen-1",
             cur_tick=0,
             max_ticks=10,
+            tick_interval_secs=0.0,
             pending_timeout_secs=2.0,
             pending_poll_secs=0.0,
         )
@@ -383,6 +385,7 @@ class StartDebugSimLifecycleTests(StartDebugSimTestBase):
                 entity_gen="gen-1",
                 cur_tick=0,
                 max_ticks=10,
+                tick_interval_secs=0.0,
                 pending_timeout_secs=2.0,
                 pending_poll_secs=0.0,
             )
@@ -405,6 +408,52 @@ class StartDebugSimLifecycleTests(StartDebugSimTestBase):
 
         self.assertEqual(timeouts, [0.2, 0.2])
         self.assertTrue(all(t is not None and t > 0 for t in timeouts))
+
+    def test_tick_interval_default_validation_and_sleep_behavior(self) -> None:
+        default_args = sim.parse_args([])
+        self.assertEqual(default_args.tick_interval, 2.0)
+
+        custom_args = sim.parse_args(["--tick-interval", "0.5"])
+        self.assertEqual(custom_args.tick_interval, 0.5)
+
+        for bad in ("-0.1", "nan", "inf"):
+            bad_args = sim.parse_args(["--tick-interval", bad])
+            with self.assertRaises(ValueError):
+                sim.run_simulation(bad_args)
+
+        class FakeServer:
+            def ensure_alive(self) -> None:
+                return
+
+        class FakeClient:
+            def __init__(self) -> None:
+                self.tick = 0
+
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/tick":
+                    self.tick += 1
+                    return {"tick_number": self.tick, "replayed": False}, {}
+                raise AssertionError(path)
+
+        sleeps: list[float] = []
+        with (
+            mock.patch.object(sim._runner.time, "monotonic", return_value=10.0),
+            mock.patch.object(sim._runner.time, "sleep", side_effect=sleeps.append),
+        ):
+            final_tick = sim.advance_ticks(
+                FakeServer(),
+                FakeClient(),
+                {"seiryokuzu_admin_session": "tok"},
+                target_ticks=3,
+                season_id=1,
+                entity_gen="gen-1",
+                cur_tick=0,
+                max_ticks=10,
+                tick_interval_secs=2.0,
+            )
+        self.assertEqual(final_tick, 3)
+        # 3 tick のうち待機は tick 1->2 と 2->3 の 2 回のみ
+        self.assertEqual(sleeps, [2.0, 2.0])
 
     def test_serve_mode_sigint_stops_child_gracefully(self) -> None:
         target_db = self.tmp / "serve_sigint" / "debug-sim.db"
