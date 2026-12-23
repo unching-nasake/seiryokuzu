@@ -598,7 +598,9 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
       let canClaimNeutral = true;
       const needsCoreScan =
         cfg.core_distance_rate > 0 && !(cfg.core_distance_threshold >= 1 && snap.adjacentCore);
-      if (isEnclave || needsCoreScan) {
+      // 距離加算OFFでも、中核直隣でない隣接空き地は孤立自領起点の可能性があるため必ず補給確認する
+      const needsSupplyCheck = isEnclave || (snap.adjacent && !snap.adjacentCore);
+      if (needsSupplyCheck || needsCoreScan) {
         // 領土0勢力判定・海上補給・中核距離計算は SeqLock 外のローカルスナップショット上で実行する
         let scanCells = acquireReadableCells(cellsRef, expectedBoardBytes, true);
         if (!scanCells) {
@@ -656,13 +658,19 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
           if (!hasOwnSeaSupply) {
             canClaimNeutral = false;
             blockedReason = '自領に隣接または自勢力港からの海上補給が必要です';
+          } else {
+            actionLabel = '空き地を塗る（海上補給）';
           }
         }
-        const coreRes = computeCoreDistancePenalty(scanCells, bw, bh, x, y, myFactionId, cfg, allies);
-        coreDistance = coreRes.distance;
-        const costWithoutCore = computeActionCost(cfg.claim_cost, 0);
-        costAp = computeActionCost(cfg.claim_cost, coreRes.addedAp);
-        coreDistanceAddedAp = Math.max(0, costAp - costWithoutCore);
+        if (cfg.core_distance_rate > 0) {
+          const coreRes = computeCoreDistancePenalty(scanCells, bw, bh, x, y, myFactionId, cfg, allies);
+          coreDistance = coreRes.distance;
+          const costWithoutCore = computeActionCost(cfg.claim_cost, 0);
+          costAp = computeActionCost(cfg.claim_cost, coreRes.addedAp);
+          coreDistanceAddedAp = Math.max(0, costAp - costWithoutCore);
+        } else {
+          costAp = cfg.claim_cost;
+        }
       } else {
         costAp = cfg.claim_cost;
       }

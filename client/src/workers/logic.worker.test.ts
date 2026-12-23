@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_COST_CONFIG } from '../shared/multiPaint';
 import { CELL_BYTES, FALLBACK_PATCH_STRIDE } from '../shared/protocol';
 
 interface MockSelf {
@@ -2117,5 +2118,97 @@ describe('logic.worker patchSabDirty', () => {
     const plan3 = runPlan(937);
     expect(plan3?.plan?.executable?.[0]?.costAp).toBe(6);
     expect(plan3?.plan?.executable?.[0]?.encirclementBonusPct).toBe(45);
+  });
+
+  it('中核距離加算OFFでも孤立自領に隣接する空き地は塗れず、連結路復旧後に塗れる', async () => {
+    vi.resetModules();
+    const mockSelf: MockSelf = {
+      postMessage: vi.fn(),
+      onmessage: null,
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+    };
+    vi.stubGlobal('self', mockSelf);
+    await import('./logic.worker');
+
+    const size = 12;
+    const raw = new Uint8Array(size * size * CELL_BYTES);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        setBoardCell(raw, size, x, y, { terrain: 1, factionId: 0 });
+      }
+    }
+    // 全陸地: 自国中核(0,0)、孤立自領(5,5)、対象の中立(6,5)
+    setBoardCell(raw, size, 0, 0, { terrain: 1, factionId: 1, layers: 1, isCore: true });
+    setBoardCell(raw, size, 5, 5, { terrain: 1, factionId: 1, layers: 1, isCore: false });
+
+    mockSelf.onmessage!({
+      data: {
+        type: 'init',
+        boardWidth: size,
+        boardHeight: size,
+        rawCellsBuffer: raw.buffer,
+        skipInitialLabels: true,
+      },
+    } as MessageEvent);
+
+    const runInspect = (requestId: number) => {
+      mockSelf.postMessage.mockClear();
+      mockSelf.onmessage!({
+        data: {
+          type: 'inspect',
+          requestId,
+          slot: 'hover',
+          x: 6,
+          y: 5,
+          myFactionId: 1,
+          mode: 0,
+          selectedColorId: 2,
+          warFactionIds: [],
+          canDeclareWar: false,
+          canRecolor: false,
+          phase: 'active',
+          costConfig: { ...DEFAULT_COST_CONFIG, core_distance_rate: 0 },
+        },
+      } as MessageEvent);
+      return mockSelf.postMessage.mock.calls.find((c) => c[0]?.type === 'inspectResult')?.[0];
+    };
+
+    // 1. 距離加算0でも孤立自領(5,5)隣接の中立(6,5)は塗り不可
+    const blocked = runInspect(950);
+    expect(blocked?.info?.canExecute).toBe(false);
+    expect(blocked?.info?.blockedReason).toContain('海上補給');
+
+    // 2. (1,1),(2,2),(3,3),(4,4) を自領で繋いで補給復旧すると塗り可（距離加算0のまま costAp=claim_cost）
+    const coords = [
+      [1, 1],
+      [2, 2],
+      [3, 3],
+      [4, 4],
+    ];
+    const patchBuf = new ArrayBuffer(coords.length * FALLBACK_PATCH_STRIDE);
+    const dv = new DataView(patchBuf);
+    coords.forEach(([px, py], i) => {
+      const off = i * FALLBACK_PATCH_STRIDE;
+      dv.setUint16(off, px, true);
+      dv.setUint16(off + 2, py, true);
+      const cell = new Uint8Array(CELL_BYTES);
+      setBoardCell(cell, 1, 0, 0, { terrain: 1, factionId: 1, layers: 1, isCore: false });
+      new Uint8Array(patchBuf, off + 4, CELL_BYTES).set(cell);
+    });
+    mockSelf.onmessage!({
+      data: {
+        type: 'patchFallback',
+        boardWidth: size,
+        boardHeight: size,
+        count: coords.length,
+        patchBytes: patchBuf,
+      },
+    } as MessageEvent);
+
+    const restored = runInspect(951);
+    expect(restored?.info?.canExecute).toBe(true);
+    expect(restored?.info?.costAp).toBe(DEFAULT_COST_CONFIG.claim_cost);
+    expect(restored?.info?.coreDistanceAddedAp).toBe(0);
   });
 });
