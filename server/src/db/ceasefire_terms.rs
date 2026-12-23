@@ -334,12 +334,6 @@ pub fn parse_terms_json_strict(raw: &str) -> Result<Vec<CeasefireTerm>, String> 
         .map_err(|e| format!("停戦条件の解析に失敗しました（未対応の条件または不正なデータ）: {e}"))
 }
 
-/// `terms_json` を安全にデコードする（空文字や不正 JSON は空配列として扱う）
-#[cfg(test)]
-pub fn parse_terms_json(raw: &str) -> Vec<CeasefireTerm> {
-    parse_terms_json_strict(raw).unwrap_or_default()
-}
-
 /// 条件一覧を JSON 文字列へシリアライズする
 pub fn serialize_terms(terms: &[CeasefireTerm]) -> Result<String, serde_json::Error> {
     if terms.is_empty() {
