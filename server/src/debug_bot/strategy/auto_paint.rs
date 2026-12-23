@@ -192,13 +192,35 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
             75i64
         };
 
-        // 交戦中でも空き地に隣接し、中核危機でない黒字勢力は攻撃役のうち 1 人だけ default に残して拡張を並行する
+        // 交戦中でも空き地に隣接し、中核危機でない黒字勢力は空き地拡張を優先・並行する
         let pts = faction_points.get(&fid).copied().unwrap_or(0);
         let net = economy_by_fid
             .and_then(|econ| econ.get(&fid_u16))
             .map_or(0, |s| s.net);
         let is_deficit = pts < 0 || net < 0;
         let has_unclaimed = summary.has_unclaimed_neighbor.contains(&fid_u16);
+        let has_adjacent_enemy = enemy_list.iter().any(|&efid| {
+            u16::try_from(efid)
+                .ok()
+                .is_some_and(|eu16| adj_set.is_some_and(|s| s.contains(&eu16)))
+        });
+        let threatens_any_subject = subj_list.is_some_and(|subs| {
+            subs.iter().any(|&sub| {
+                u16::try_from(sub).ok().is_some_and(|sub_u16| {
+                    summary.core_threatened_by.get(&sub_u16).is_some_and(|s| {
+                        enemy_list.iter().any(|&efid| {
+                            u16::try_from(efid).ok().is_some_and(|eu16| s.contains(&eu16))
+                        })
+                    })
+                })
+            })
+        });
+        // 同盟参戦などで敵地と接していない（かつ保護国危機でもない）場合は、1人勢力でも空き地確保を優先する
+        let prefer_unclaimed_over_remote_war = has_unclaimed
+            && !has_adjacent_enemy
+            && !threatens_any_subject
+            && !under_core_threat
+            && !is_deficit;
         let attacker_count = members.len().saturating_sub(defend_count);
         let allow_parallel_expand =
             has_unclaimed && !under_core_threat && !is_deficit && attacker_count >= 2;
@@ -208,7 +230,9 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
         for (idx, (uid, _ap)) in members.into_iter().enumerate() {
             let (mode, targets, strategy, strategy_fid) = if idx < defend_count {
                 ("all", "{}".to_string(), "defend", 0i64)
-            } else if allow_parallel_expand && !assigned_expand {
+            } else if prefer_unclaimed_over_remote_war
+                || (allow_parallel_expand && !assigned_expand)
+            {
                 assigned_expand = true;
                 ("all", "{}".to_string(), "default", 0i64)
             } else if !assigned_targeted

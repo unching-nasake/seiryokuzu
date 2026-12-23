@@ -2238,3 +2238,112 @@ fn unclaimed_neighbor_reduces_invasion_prep_start_rate() {
         "空き地隣接ありの方が侵攻準備開始率が低くなるべき (with={with_unclaimed}, without={without_unclaimed})"
     );
 }
+
+#[tokio::test]
+async fn remote_war_without_adjacent_enemy_prioritizes_unclaimed_even_solo() {
+    let state = setup_two_faction_with_members(500, 500).await;
+    let mut summary = strategy::BoardSummary::default();
+    summary.width = 100;
+    summary.height = 100;
+    summary.territory.insert(1, 20);
+    summary.territory.insert(2, 20);
+    summary.territory.insert(3, 10);
+    // 敵(2)と隣接せず、空き地のみ隣接している（同盟参戦の後方勢力相当）
+    summary.has_unclaimed_neighbor.insert(1);
+
+    let mut personalities = HashMap::new();
+    personalities.insert(1i64, BotPersonality::Aggressive);
+    personalities.insert(2i64, BotPersonality::Expansionist);
+    let mut active_wars = HashSet::new();
+    active_wars.insert((1i64, 2i64));
+    let mut economy_by_fid = HashMap::new();
+    economy_by_fid.insert(
+        1u16,
+        crate::board::FactionEconomySnapshot {
+            income: 50,
+            upkeep: 10,
+            tribute_delta: 0,
+            net: 40,
+        },
+    );
+    let mut faction_points = HashMap::new();
+    faction_points.insert(1i64, 100);
+    let online = HashSet::new();
+    let mut subjects_of: HashMap<i64, Vec<i64>> = HashMap::new();
+    let ap_plans = HashMap::new();
+
+    let mut conn = state.pool.acquire().await.unwrap();
+    // ケースA: 1人勢力・敵非隣接・空き地あり・黒字 -> default（空き地確保優先）
+    strategy::apply_auto_paint_strategy_updates(
+        &mut conn,
+        1,
+        &summary,
+        &personalities,
+        &active_wars,
+        &subjects_of,
+        &ap_plans,
+        Some(&economy_by_fid),
+        &faction_points,
+        &online,
+        10_000,
+    )
+    .await
+    .unwrap();
+    let strat_a: String =
+        sqlx::query_scalar("SELECT auto_paint_strategy FROM users WHERE id = 1")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(strat_a, "default");
+
+    // ケースB: 保護国(3)の中核が敵(2)に脅かされている場合は invade で援護優先
+    subjects_of.insert(1, vec![3]);
+    summary.core_threatened_by.entry(3).or_default().insert(2);
+    strategy::apply_auto_paint_strategy_updates(
+        &mut conn,
+        2,
+        &summary,
+        &personalities,
+        &active_wars,
+        &subjects_of,
+        &ap_plans,
+        Some(&economy_by_fid),
+        &faction_points,
+        &online,
+        10_000,
+    )
+    .await
+    .unwrap();
+    let strat_b: String =
+        sqlx::query_scalar("SELECT auto_paint_strategy FROM users WHERE id = 1")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(strat_b, "invade");
+
+    // ケースC: 保護国危機を解除して敵(2)と隣接させた場合は 1人勢力なので invade
+    subjects_of.clear();
+    summary.core_threatened_by.clear();
+    summary.adjacent_factions.entry(1).or_default().insert(2);
+    strategy::apply_auto_paint_strategy_updates(
+        &mut conn,
+        3,
+        &summary,
+        &personalities,
+        &active_wars,
+        &subjects_of,
+        &ap_plans,
+        Some(&economy_by_fid),
+        &faction_points,
+        &online,
+        10_000,
+    )
+    .await
+    .unwrap();
+    let strat_c: String =
+        sqlx::query_scalar("SELECT auto_paint_strategy FROM users WHERE id = 1")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(strat_c, "invade");
+}
