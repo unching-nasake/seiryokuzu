@@ -519,7 +519,7 @@ export function AdminTerritorySettings({
             />
           </div>
           <div class="form-field">
-            <label>APチャージの費用（1〜1000000000 / 標準: {DEFAULT_POINT_AP_DISTRIBUTION_COST.toLocaleString()} (10K)）</label>
+            <label>APチャージの費用（1〜1000000000 / 標準: {DEFAULT_POINT_AP_DISTRIBUTION_COST.toLocaleString()} (100K)）</label>
             <input
               {...fieldError('point_ap_distribution_cost')}
               type="number"

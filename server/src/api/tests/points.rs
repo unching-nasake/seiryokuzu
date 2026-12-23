@@ -597,6 +597,7 @@ async fn distribute_faction_ap_zero_actual_skips_charge_cooldown_and_saves_resul
     ap_cfg.refill_min = 10;
     ap_cfg.refill_max = 50;
     *state.ap_config.write() = ap_cfg;
+    state.game_rules.write().point_ap_distribution_cost = 10_000;
 
     // 全員上限到達（100, 120）
     sqlx::query("UPDATE users SET ap = 100 WHERE id = ?").bind(uid_leader_a).execute(&state.pool).await.unwrap();
