@@ -346,22 +346,23 @@ describe('multiPaint (planning & modes)', () => {
     expect(guest.skipped[0].reason).toContain('ログインが必要');
   });
 
-  it('resolveMultiSelectMaxCells が現在のAP上限を優先順位通りに解決し未取得時は既定値へフォールバックする', () => {
+  it('resolveMultiSelectMaxCells がシーズンやユーザーのAP上限にかかわらず固定値 1000 を返す', () => {
+    expect(MAX_MULTI_SELECT_CELLS).toBe(1000);
     expect(
       resolveMultiSelectMaxCells({ effective_max_ap: 250, ap_config: { max_ap: 200 } }, { max_ap: 150 })
-    ).toBe(250);
-    expect(resolveMultiSelectMaxCells({ ap_config: { max_ap: 500 } }, { max_ap: 150 })).toBe(500);
-    expect(resolveMultiSelectMaxCells(undefined, { max_ap: 80 })).toBe(80);
-    expect(resolveMultiSelectMaxCells({ effective_max_ap: 120.9 })).toBe(120);
+    ).toBe(1000);
+    expect(resolveMultiSelectMaxCells({ ap_config: { max_ap: 500 } }, { max_ap: 150 })).toBe(1000);
+    expect(resolveMultiSelectMaxCells(undefined, { max_ap: 80 })).toBe(1000);
+    expect(resolveMultiSelectMaxCells({ effective_max_ap: 120.9 })).toBe(1000);
     expect(
       resolveMultiSelectMaxCells({ effective_max_ap: 0, ap_config: { max_ap: -10 } }, { max_ap: NaN })
-    ).toBe(MAX_MULTI_SELECT_CELLS);
-    expect(resolveMultiSelectMaxCells({ effective_max_ap: 2000 })).toBe(512);
-    expect(resolveMultiSelectMaxCells()).toBe(MAX_MULTI_SELECT_CELLS);
+    ).toBe(1000);
+    expect(resolveMultiSelectMaxCells({ effective_max_ap: 2000 })).toBe(1000);
+    expect(resolveMultiSelectMaxCells()).toBe(1000);
   });
 
   it('レート制御ディレイ・エラー分類ヘルパーが仕様通り動作する', () => {
-    expect(MAX_MULTI_SELECT_CELLS).toBe(100);
+    expect(MAX_MULTI_SELECT_CELLS).toBe(1000);
 
     // デフォルト（20 req/sec, burst 20）: 序盤15ステップは31ms、以降は58ms
     expect(computeBatchStepDelayMs(0, 0)).toBe(31);

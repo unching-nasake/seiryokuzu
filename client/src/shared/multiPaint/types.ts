@@ -7,23 +7,14 @@ import {
   SeasonPhase,
 } from '../protocol';
 
-/** 複数選択のデフォルト上限マス数（AP上限未取得時のフォールバック） */
-export const MAX_MULTI_SELECT_CELLS = 100;
+/** 複数選択の上限マス数（固定値） */
+export const MAX_MULTI_SELECT_CELLS = 1000;
 
-// 非連結マスでは橋頭堡を選ぶたびに残りの候補を再評価するため、計画規模を制限する。
-const MULTI_SELECT_HARD_LIMIT = 512;
-
-/** 現在のシーズン/ユーザー情報から複数選択の上限マス数をAP上限と計画規模の制限から算出する（未取得時は既定値へフォールバック） */
+/** 複数選択の上限マス数（1000固定）を返す */
 export function resolveMultiSelectMaxCells(
-  season?: { effective_max_ap?: number | null; ap_config?: { max_ap?: number | null } | null } | null,
-  user?: { max_ap?: number | null } | null
+  _season?: { effective_max_ap?: number | null; ap_config?: { max_ap?: number | null } | null } | null,
+  _user?: { max_ap?: number | null } | null
 ): number {
-  const candidates = [season?.effective_max_ap, season?.ap_config?.max_ap, user?.max_ap];
-  for (const raw of candidates) {
-    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 1) {
-      return Math.min(MULTI_SELECT_HARD_LIMIT, Math.trunc(raw));
-    }
-  }
   return MAX_MULTI_SELECT_CELLS;
 }
 
