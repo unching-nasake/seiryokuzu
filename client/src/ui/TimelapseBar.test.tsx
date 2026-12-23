@@ -400,6 +400,28 @@ describe('TimelapseBar 折りたたみ操作', () => {
     expect(markers.length).toBe(1);
   });
 
+  it('読み込み中表示の切り替え中も固定幅スロットを維持してレイアウトを安定させる', () => {
+    const props = makeProps({ timelapseLoading: false });
+    render(<TimelapseBar {...props} />, container as unknown as Element);
+
+    const idleSlot = container.findAll((el) => el.className.includes('timelapse-loading-slot'));
+    expect(idleSlot.length).toBe(1);
+    expect(idleSlot[0].textContent).toBe('');
+
+    render(<TimelapseBar {...props} timelapseLoading={true} />, container as unknown as Element);
+    const loadingSlot = container.findAll((el) => el.className.includes('timelapse-loading-slot'));
+    expect(loadingSlot.length).toBe(1);
+    expect(loadingSlot[0].textContent).toContain('読み込み中...');
+
+    render(
+      <TimelapseBar {...props} timelapseLoading={false} timelapseLoadFailed={true} onRetryFrame={vi.fn()} />,
+      container as unknown as Element
+    );
+    const retrySlot = container.findAll((el) => el.className.includes('timelapse-loading-slot'));
+    expect(retrySlot.length).toBe(1);
+    expect(retrySlot[0].textContent).toContain('再読込');
+  });
+
   it('外交データなし（旧録画）では交戦線トグルを表示しない', () => {
     render(
       <TimelapseBar
