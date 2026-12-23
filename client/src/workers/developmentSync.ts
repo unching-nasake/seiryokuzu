@@ -102,6 +102,10 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
     }
 
     const { boardWidth, boardHeight, bufferGen, sabEnabled, devCells } = deps.getContext();
+    const DIRTY_TILE_SHIFT = 6;
+    const MAX_DIRTY_TILE_RECTS = 64;
+    const dirtyTileRects = new Map<number, { minX: number; minY: number; maxX: number; maxY: number }>();
+    let dirtyTilesOverflow = false;
     let minX = boardWidth;
     let minY = boardHeight;
     let maxX = -1;
@@ -125,6 +129,21 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
       if (x > maxX) maxX = x;
       if (y < minY) minY = y;
       if (y > maxY) maxY = y;
+      if (!dirtyTilesOverflow) {
+        const tileKey = ((y >> DIRTY_TILE_SHIFT) << 16) | (x >> DIRTY_TILE_SHIFT);
+        const tileRect = dirtyTileRects.get(tileKey);
+        if (tileRect) {
+          if (x < tileRect.minX) tileRect.minX = x;
+          if (y < tileRect.minY) tileRect.minY = y;
+          if (x > tileRect.maxX) tileRect.maxX = x;
+          if (y > tileRect.maxY) tileRect.maxY = y;
+        } else if (dirtyTileRects.size >= MAX_DIRTY_TILE_RECTS) {
+          dirtyTilesOverflow = true;
+          dirtyTileRects.clear();
+        } else {
+          dirtyTileRects.set(tileKey, { minX: x, minY: y, maxX: x, maxY: y });
+        }
+      }
       if (patchU8 && patchView) {
         const pOff = applied * FALLBACK_DEV_PATCH_STRIDE;
         patchView.setUint16(pOff, x, true);
@@ -134,6 +153,10 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
       applied++;
     }
     if (applied === 0) return;
+    const splitDirtyRects =
+      !dirtyTilesOverflow && dirtyTileRects.size > 1
+        ? Array.from(dirtyTileRects.values())
+        : undefined;
     if (sabEnabled) {
       deps.postMessage({
         type: 'devDiff',
@@ -146,6 +169,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
         minY,
         maxX,
         maxY,
+        ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
       });
     } else if (patchBuf) {
       const transferBuf =
@@ -162,6 +186,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
           minY,
           maxX,
           maxY,
+          ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
           patchBytes: transferBuf,
         },
         [transferBuf]

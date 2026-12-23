@@ -152,17 +152,39 @@ export function resolveTimelapseDiplomacyState(
 }
 
 /** 指定フレーム区間に起きた出来事と、そのフレーム時点までの累積出来事を解決する */
+const EMPTY_TIMELAPSE_EVENTS: TimelapseEvent[] = [];
+const cumulativeEventsCache = new WeakMap<
+  readonly TimelapseEvent[],
+  { lastEventId: number; result: TimelapseEvent[] }
+>();
+
+/** events (id 昇順) のうち id <= maxId を満たす要素数（upper bound）を二分探索で返す */
+function upperBoundEventId(events: readonly TimelapseEvent[], maxId: number): number {
+  let lo = 0;
+  let hi = events.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (events[mid].id <= maxId) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
 export function resolveTimelapseFrameEvents(
   events: readonly TimelapseEvent[] | undefined,
   frames: readonly Pick<TimelapseFrameMeta, 'id' | 'last_event_id'>[],
-  index: number
+  index: number,
+  options?: { includeCumulative?: boolean }
 ): { frameEvents: TimelapseEvent[]; cumulativeEvents: TimelapseEvent[] } {
   if (!events || events.length === 0 || index < 0 || index >= frames.length) {
-    return { frameEvents: [], cumulativeEvents: [] };
+    return { frameEvents: EMPTY_TIMELAPSE_EVENTS, cumulativeEvents: EMPTY_TIMELAPSE_EVENTS };
   }
   const currLast = frames[index]?.last_event_id;
   if (typeof currLast !== 'number' || currLast <= 0) {
-    return { frameEvents: [], cumulativeEvents: [] };
+    return { frameEvents: EMPTY_TIMELAPSE_EVENTS, cumulativeEvents: EMPTY_TIMELAPSE_EVENTS };
   }
   let prevLast = 0;
   for (let i = index - 1; i >= 0; i--) {
@@ -172,16 +194,24 @@ export function resolveTimelapseFrameEvents(
       break;
     }
   }
-  const frameEvents: TimelapseEvent[] = [];
-  const cumulativeEvents: TimelapseEvent[] = [];
-  for (let i = 0; i < events.length; i++) {
-    const ev = events[i];
-    if (ev.id > currLast) break;
-    cumulativeEvents.push(ev);
-    if (ev.id > prevLast) {
-      frameEvents.push(ev);
-    }
+  const endIdx = upperBoundEventId(events, currLast);
+  const startIdx = prevLast > 0 ? upperBoundEventId(events, prevLast) : 0;
+  const frameEvents =
+    endIdx > startIdx ? events.slice(startIdx, endIdx) : EMPTY_TIMELAPSE_EVENTS;
+
+  const includeCumulative = options?.includeCumulative !== false;
+  if (!includeCumulative) {
+    return { frameEvents, cumulativeEvents: EMPTY_TIMELAPSE_EVENTS };
   }
+  if (endIdx === 0) {
+    return { frameEvents, cumulativeEvents: EMPTY_TIMELAPSE_EVENTS };
+  }
+  const cached = cumulativeEventsCache.get(events);
+  if (cached && cached.lastEventId === currLast) {
+    return { frameEvents, cumulativeEvents: cached.result };
+  }
+  const cumulativeEvents = events.slice(0, endIdx);
+  cumulativeEventsCache.set(events, { lastEventId: currLast, result: cumulativeEvents });
   return { frameEvents, cumulativeEvents };
 }
 

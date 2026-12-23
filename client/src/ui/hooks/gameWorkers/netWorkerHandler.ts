@@ -496,7 +496,15 @@ function finalizeDirtyRectUpdate(
     }
   }
   deps.scheduleActiveInspectRefresh();
-  params.scheduleMultiSelectPlanRef.current();
+  const diffRectsForPlan =
+    msg.dirtyRects && msg.dirtyRects.length > 0
+      ? msg.dirtyRects
+      : [{ minX: msg.minX, minY: msg.minY, maxX: msg.maxX, maxY: msg.maxY }];
+  (
+    params.scheduleMultiSelectPlanRef.current as (
+      dirtyRects?: ReadonlyArray<{ minX: number; minY: number; maxX: number; maxY: number }> | null
+    ) => void
+  )(diffRectsForPlan);
   if (params.cessionEditActiveRef.current) {
     params.scheduleAutoPaintSummaryRefreshRef.current();
   } else if (
@@ -1648,23 +1656,36 @@ export function createNetWorkerMessageHandler(
             [msg.patchBytes]
           );
         }
+        const devDirtyRects =
+          msg.dirtyRects && msg.dirtyRects.length > 0
+            ? msg.dirtyRects
+            : [{ minX: msg.minX, minY: msg.minY, maxX: msg.maxX, maxY: msg.maxY }];
         if (curBuf.devCells) {
-          renderer.uploadDevSubRect(
-            curBuf.devCells,
-            bw,
-            bh,
-            msg.minX,
-            msg.minY,
-            msg.maxX,
-            msg.maxY,
-            msg.bufferGen ?? params.bufferGenRef.current
-          );
+          const gen = msg.bufferGen ?? params.bufferGenRef.current;
+          if (msg.dirtyRects && msg.dirtyRects.length > 1) {
+            renderer.uploadDevSubRects(curBuf.devCells, bw, bh, msg.dirtyRects, gen);
+          } else {
+            renderer.uploadDevSubRect(
+              curBuf.devCells,
+              bw,
+              bh,
+              msg.minX,
+              msg.minY,
+              msg.maxX,
+              msg.maxY,
+              gen
+            );
+          }
         }
         params.requestOverlayRedrawRef.current();
         deps.scheduleActiveInspectRefresh();
         state.batchReconciler.reconcile(curBuf, false);
         if (params.stateRef.current.actionMode === 2) {
-          params.scheduleMultiSelectPlanRef.current();
+          (
+            params.scheduleMultiSelectPlanRef.current as (
+              dirtyRects?: ReadonlyArray<{ minX: number; minY: number; maxX: number; maxY: number }> | null
+            ) => void
+          )(devDirtyRects);
         }
         break;
       }

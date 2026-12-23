@@ -4,7 +4,9 @@ import {
   scanOwnedClusterCells,
   type CaptureAutoPaintTargetsFromSnapshotParams,
 } from '../shared/autoPaint';
-import { readCachedRawSnapshot, type SharedBoardBuffers } from '../shared/sab';
+import { readCachedRawSnapshot, type RawSnapshot, type SharedBoardBuffers } from '../shared/sab';
+
+const clusterSnapshotCache: { current: RawSnapshot | null } = { current: null };
 
 export type ClusterSource = Pick<SharedBoardBuffers, 'rawCells' | 'ctrl' | 'boardWidth' | 'boardHeight'> & {
   x: number;
@@ -17,8 +19,8 @@ export type CaptureRequest = CaptureAutoPaintTargetsFromSnapshotParams & { clust
 export function captureAutoPaint(params: CaptureRequest) {
   if (!params.cluster) return captureAutoPaintTargetsFromSnapshot(params);
   const { boardWidth, boardHeight, x, y, factionId } = params.cluster;
-  // 更新との競合で広域探索をやり直さないよう、コピーだけを世代検証する。
-  const read = readCachedRawSnapshot(params.cluster, { current: null });
+  // 更新との競合で広域探索をやり直さないよう、コピーだけを世代検証して同じ盤面では再利用する。
+  const read = readCachedRawSnapshot(params.cluster, clusterSnapshotCache);
   if (!read.ok) return '盤面更新中のためキャプチャできませんでした。もう一度お試しください';
   const scan = scanOwnedClusterCells(
     read.value, boardWidth, factionId, x, y, params.colorMode, undefined, boardHeight

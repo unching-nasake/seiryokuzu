@@ -751,7 +751,7 @@ impl Board {
         seas.iter().any(|&sid| ps.contains(&(faction_id, sid)))
     }
 
-    /// セル操作評価（外部キャッシュ済みの自勢力発進港海域を渡せる高速版）
+    /// セル操作評価（通常版）
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn evaluate_supported_with_condition(
         &self,
@@ -779,6 +779,7 @@ impl Board {
         )
     }
 
+    /// セル操作評価（外部キャッシュ済みの自勢力発進港海域を渡せる高速版）
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn evaluate_supported_with_condition_and_ports(
         &self,

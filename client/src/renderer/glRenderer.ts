@@ -1950,4 +1950,99 @@ export class BoardGLRenderer {
     }
     return true;
   }
+
+  /** 開発度テクスチャの複数小矩形をまとめて部分転送する（疎な差分で全盤面外接矩形転送を回避） */
+  public uploadDevSubRects(
+    devCells: Uint8Array,
+    width: number,
+    height: number,
+    rects: ReadonlyArray<{ minX: number; minY: number; maxX: number; maxY: number }>,
+    bufferGen?: number
+  ): boolean {
+    if (rects.length === 0) return true;
+    if (rects.length === 1) {
+      const r = rects[0];
+      return this.uploadDevSubRect(devCells, width, height, r.minX, r.minY, r.maxX, r.maxY, bufferGen);
+    }
+    this.lastDevCells = devCells;
+    this.lastDevWidth = width;
+    this.lastDevHeight = height;
+    if (bufferGen !== undefined) {
+      this.lastDevBufferGen = bufferGen;
+    }
+    if (this.contextLost || !this.devTex) return false;
+    if (this.devTexWidth !== width || this.devTexHeight !== height) {
+      return this.uploadDevFull(devCells, width, height, bufferGen);
+    }
+    const gl = this.gl;
+    const checkRestoreDev = this.restorePhase !== 'idle';
+    gl.activeTexture(gl.TEXTURE0 + 3);
+    gl.bindTexture(gl.TEXTURE_2D, this.devTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    if (checkRestoreDev) {
+      this.drainGlErrors();
+    }
+    let scratch: Uint8Array | null = null;
+    let updatedAny = false;
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      const x0 = Math.max(0, r.minX);
+      const y0 = Math.max(0, r.minY);
+      const x1 = Math.min(width - 1, r.maxX);
+      const y1 = Math.min(height - 1, r.maxY);
+      if (x0 > x1 || y0 > y1) continue;
+      const rw = x1 - x0 + 1;
+      const rh = y1 - y0 + 1;
+      const need = rw * rh;
+      if (!scratch || scratch.length < need) {
+        scratch = new Uint8Array(need);
+      }
+      const sub = scratch.length === need ? scratch : scratch.subarray(0, need);
+      for (let row = 0; row < rh; row++) {
+        const srcStart = (y0 + row) * width + x0;
+        sub.set(devCells.subarray(srcStart, srcStart + rw), row * rw);
+      }
+      gl.texSubImage2D(
+        gl.TEXTURE_2D,
+        0,
+        x0,
+        y0,
+        rw,
+        rh,
+        gl.RED_INTEGER,
+        gl.UNSIGNED_BYTE,
+        sub
+      );
+      if (this.committedDevCells && this.committedDevCells.byteLength === width * height) {
+        for (let row = 0; row < rh; row++) {
+          const dstStart = (y0 + row) * width + x0;
+          this.committedDevCells.set(sub.subarray(row * rw, (row + 1) * rw), dstStart);
+        }
+      }
+      updatedAny = true;
+    }
+    if (!updatedAny) return true;
+    if (checkRestoreDev) {
+      try {
+        this.assertNoGlError('開発度テクスチャの復旧部分転送に失敗しました');
+      } catch (err) {
+        this.devTexWidth = 0;
+        this.devTexHeight = 0;
+        this.committedDevBufferGen = null;
+        this.failContextRecovery(
+          '[BoardGLRenderer] 開発度テクスチャの復旧部分転送に失敗しました:',
+          err
+        );
+        return false;
+      }
+    }
+    if (bufferGen !== undefined) {
+      this.committedDevBufferGen = bufferGen;
+    }
+    this.devUploadVersion += 1;
+    if (this._overlayMode === 7) {
+      this.requestRender();
+    }
+    return true;
+  }
 }

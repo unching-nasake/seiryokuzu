@@ -395,27 +395,53 @@ pub fn compute_board_economy(
             }
 
             let mut no_port_cells: Vec<(usize, usize, usize)> = Vec::new();
+            let mut sea_landings: HashMap<u32, Vec<(usize, usize, usize)>> = HashMap::new();
+            let mut comp_landing_indices: Vec<Vec<usize>> =
+                Vec::with_capacity(overseas_comps.len());
 
-            for (cid, comp) in overseas_comps.iter().enumerate() {
-                let marker = cid as u32;
-                // 自勢力の出発港と同じ海域に接する上陸地点を海域ごとに収集
-                let mut landings_by_sea: HashMap<u32, Vec<(usize, usize, usize)>> = HashMap::new();
+            // 同一勢力・同一海域の全海外成分の上陸点を集約し、港距離計算を海域ごとに1回へ共有する
+            for comp in &overseas_comps {
+                let mut landing_indices: Vec<usize> = Vec::new();
                 if !port_sources_by_sea.is_empty() {
                     for &idx in &comp.cells {
                         let x = idx % width;
                         let y = idx / width;
                         for_each_adjacent_sea_region(sea_region_id, width, height, x, y, |sid| {
                             if port_sources_by_sea.contains_key(&sid) {
-                                let list = landings_by_sea.entry(sid).or_default();
+                                let list = sea_landings.entry(sid).or_default();
                                 if list.last() != Some(&(idx, x, y)) {
                                     list.push((idx, x, y));
+                                }
+                                if landing_indices.last() != Some(&idx) {
+                                    landing_indices.push(idx);
                                 }
                             }
                         });
                     }
                 }
+                comp_landing_indices.push(landing_indices);
+            }
 
-                if landings_by_sea.is_empty() {
+            // 海域単位で entry_dist(L) = min_{P in own_ports(F, S)} (d_core(P) + cheb(P, L)) を算出し comp_dist へ書き戻す
+            for (sid, landings) in &sea_landings {
+                let sources = &port_sources_by_sea[sid];
+                let targets: Vec<(usize, usize)> =
+                    landings.iter().map(|&(_, x, y)| (x, y)).collect();
+                let entry_dists =
+                    compute_weighted_chebyshev_distances(sources, &targets, &mut sweep_buf);
+                for (&(idx, _, _), ed) in landings.iter().zip(entry_dists.into_iter()) {
+                    let ed_u32 = ed.min(INF_DIST as usize) as u32;
+                    if ed_u32 < comp_dist[idx] {
+                        comp_dist[idx] = ed_u32;
+                    }
+                }
+            }
+
+            for (cid, comp) in overseas_comps.iter().enumerate() {
+                let marker = cid as u32;
+                let landing_indices = &comp_landing_indices[cid];
+
+                if landing_indices.is_empty() {
                     // 自勢力の出発港なし（参戦同盟国港のみ補給・補給切れ猶予中・中核ゼロ）
                     for &idx in &comp.cells {
                         no_port_cells.push((idx, idx % width, idx / width));
@@ -423,27 +449,15 @@ pub fn compute_board_economy(
                     continue;
                 }
 
-                // 成分内マルチソース Dijkstra: entry_dist(L) = min_{S, P in own_ports(F, S)} (d_core(P) + cheb(P, L))
+                // 成分内マルチソース Dijkstra: 事前計算済みの各上陸点 entry_dist を始点に展開
                 touched_indices.clear();
                 for &idx in &comp.cells {
                     comp_local_id[idx] = marker;
-                    comp_dist[idx] = INF_DIST;
                     touched_indices.push(idx);
                 }
                 dijkstra_heap.clear();
-                for (sid, landings) in &landings_by_sea {
-                    let sources = &port_sources_by_sea[sid];
-                    let targets: Vec<(usize, usize)> =
-                        landings.iter().map(|&(_, x, y)| (x, y)).collect();
-                    let entry_dists =
-                        compute_weighted_chebyshev_distances(sources, &targets, &mut sweep_buf);
-                    for (&(idx, _, _), ed) in landings.iter().zip(entry_dists.into_iter()) {
-                        let ed_u32 = ed.min(INF_DIST as usize) as u32;
-                        if ed_u32 < comp_dist[idx] {
-                            comp_dist[idx] = ed_u32;
-                            dijkstra_heap.push(Reverse((ed_u32, idx)));
-                        }
-                    }
+                for &idx in landing_indices {
+                    dijkstra_heap.push(Reverse((comp_dist[idx], idx)));
                 }
                 while let Some(Reverse((d, idx))) = dijkstra_heap.pop() {
                     if d > comp_dist[idx] {

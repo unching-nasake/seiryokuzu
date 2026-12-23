@@ -15,6 +15,10 @@ export interface LogicWorkerHandlerDeps {
     boardWidth: number;
     boardHeight: number;
     selectedCell: { x: number; y: number } | null;
+    diplomacy?: {
+      wars?: ReadonlyArray<unknown>;
+      protectorates?: ReadonlyArray<unknown>;
+    };
   }>;
   unmountedRef: RefBox<boolean>;
   hoverInspectReqIdRef: RefBox<number>;
@@ -60,11 +64,17 @@ export interface LogicWorkerHandlerDeps {
 
 const MAX_INSPECT_FAIL_RETRIES = 3;
 
-/** 勢力名表示またはライブ保護国モード（関係線の端点が必要）のいずれかでアンカー更新が要るか */
+/** 勢力名表示またはライブ保護国モード（表示する関係線の端点が必要）のいずれかでアンカー更新が要るか */
 function needsLiveFactionAnchors(
-  deps: Pick<LogicWorkerHandlerDeps, 'showFactionNamesRef' | 'rendererRef'>
+  deps: Pick<LogicWorkerHandlerDeps, 'showFactionNamesRef' | 'rendererRef' | 'stateRef'>
 ): boolean {
-  return deps.showFactionNamesRef.current || deps.rendererRef?.current?.overlayMode === 6;
+  if (deps.showFactionNamesRef.current) return true;
+  if (deps.rendererRef?.current?.overlayMode === 6) {
+    const prots = deps.stateRef.current.diplomacy?.protectorates;
+    // 未提供時は安全側で計算し、明示的に0件のときのみ全盤面中心計算を省略する
+    return prots === undefined ? true : prots.length > 0;
+  }
+  return false;
 }
 
 /** Logic Worker のメッセージ受信ハンドラを生成する */

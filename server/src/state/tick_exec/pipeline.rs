@@ -873,18 +873,28 @@ impl AppState {
         let (start_ver, dev_ver) = {
             let mut board = self.board.write();
             if dev_changed {
-                for (idx, (&old_d, &new_d)) in board
-                    .cell_development
-                    .iter()
-                    .zip(final_development.iter())
-                    .enumerate()
-                {
-                    if old_d != new_d {
-                        dev_diffs.push((
-                            (idx % board.width) as u16,
-                            (idx / board.width) as u16,
-                            new_d,
-                        ));
+                let width = board.width;
+                let height = board.height;
+                let chunks_x = board.chunks_x;
+                let threshold = crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD;
+                'dev_chunks: for &cid in &saved_dev_chunk_ids {
+                    let cx0 = (cid % chunks_x) * crate::board::CHUNK_SIZE;
+                    let cy0 = (cid / chunks_x) * crate::board::CHUNK_SIZE;
+                    let x_end = (cx0 + crate::board::CHUNK_SIZE).min(width);
+                    let y_end = (cy0 + crate::board::CHUNK_SIZE).min(height);
+                    for y in cy0..y_end {
+                        let row = y * width;
+                        for x in cx0..x_end {
+                            let idx = row + x;
+                            let new_d = final_development[idx];
+                            if board.cell_development[idx] != new_d {
+                                dev_diffs.push((x as u16, y as u16, new_d));
+                                // 配信上限超過時は 12,001 件目で打ち切り、再同期指示へ切り替える
+                                if dev_diffs.len() > threshold {
+                                    break 'dev_chunks;
+                                }
+                            }
+                        }
                     }
                 }
             }
