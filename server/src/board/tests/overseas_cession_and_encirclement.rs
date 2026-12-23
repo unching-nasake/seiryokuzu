@@ -1328,3 +1328,63 @@ fn relieving_corridor_clears_encirclement_immediately_without_affecting_unrelate
         effective_encirclement_discount_pct(30, 9, rules.encirclement_capture_ticks) > 0
     );
 }
+
+#[test]
+fn overseas_port_search_shares_core_connectivity_component_and_skips_isolated_ports() {
+    let w = 1050usize;
+    let h = 50usize;
+    let mut terrain = vec![1u8; w * h];
+    // y=2 のみ海(0)
+    for x in 0..w {
+        terrain[2 * w + x] = 0;
+    }
+    let mut board = Board::from_terrain(w, h, &terrain);
+
+    // 勢力1: 1,000マスの孤立沿岸 (10..1010, 3)（中核なし）
+    for x in 10..1010 {
+        let idx = board.idx(x, 3);
+        board.cells[idx].faction_id = 1;
+        board.cells[idx].layers = 1;
+        board.mark_chunk_dirty(x, 3);
+    }
+    // 勢力1の内陸中核 (5, 10)（海に接していないので発進港なし）
+    let inland_core = board.idx(5, 10);
+    board.cells[inland_core].faction_id = 1;
+    board.cells[inland_core].layers = 1;
+    board.cells[inland_core].set_core(true);
+    board.mark_chunk_dirty(5, 10);
+
+    // 勢力2の対岸沿岸 (10, 1)
+    let enemy = board.idx(10, 1);
+    board.cells[enemy].faction_id = 2;
+    board.cells[enemy].layers = 1;
+    board.mark_chunk_dirty(10, 1);
+
+    // 1. 正規港なし: 1,000マス孤立沿岸でもBFS訪問数は最大1,000回（候補数×成分サイズにならない）
+    let mut visits = 0usize;
+    let none = board.find_nearest_overseas_coastal_cells_within_counted(10, 1, 1, None, &mut visits);
+    assert!(none.is_none());
+    assert!(visits <= 1000, "BFS visits should share component cache, got {visits}");
+    assert_eq!(
+        board.evaluate_action(10, 1, 1, ActionMode::Paint, 0),
+        Err(ActionError::EnemyRequiresAdjacency)
+    );
+
+    // 2. 遠い正規港 (1015, 3)（中核）を追加すると、近い孤立沿岸を飛ばして遠い正規港だけが選ばれる
+    let far_port = board.idx(1015, 3);
+    board.cells[far_port].faction_id = 1;
+    board.cells[far_port].layers = 1;
+    board.cells[far_port].set_core(true);
+    board.mark_chunk_dirty(1015, 3);
+
+    let mut visits2 = 0usize;
+    let found = board
+        .find_nearest_overseas_coastal_cells_within_counted(10, 1, 1, None, &mut visits2)
+        .expect("far valid port must be found");
+    assert_eq!(found.1, vec![(1015, 3)]);
+    assert_eq!(found.0, 1005);
+    assert!(visits2 <= 1000, "BFS visits should remain O(component), got {visits2}");
+    let eval = board.evaluate_action(10, 1, 1, ActionMode::Paint, 0).unwrap();
+    assert!(eval.is_enclave);
+    assert!(eval.cost > 1);
+}

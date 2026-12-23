@@ -269,6 +269,25 @@ impl Board {
         faction_id: u16,
         max_dist: Option<usize>,
     ) -> Option<(usize, Vec<(usize, usize)>)> {
+        let mut visits = 0usize;
+        self.find_nearest_overseas_coastal_cells_within_counted(
+            x,
+            y,
+            faction_id,
+            max_dist,
+            &mut visits,
+        )
+    }
+
+    /// 成分キャッシュを共有し、中核連結判定 BFS の総訪問セル数を計測可能な内部実装
+    pub(crate) fn find_nearest_overseas_coastal_cells_within_counted(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        max_dist: Option<usize>,
+        bfs_visits: &mut usize,
+    ) -> Option<(usize, Vec<(usize, usize)>)> {
         if faction_id == 0
             || self.width == 0
             || self.height == 0
@@ -314,6 +333,10 @@ impl Board {
             }
         };
         let chunk_order = self.sorted_chunks_by_chebyshev_dist(candidate_chunks, x, y);
+        let needs_core_check = self.has_any_core(faction_id);
+        // 単一評価内で中核連結／未連結を連結成分単位でキャッシュし、孤立成分の反復BFSを防ぐ
+        let mut core_conn_cache: std::collections::HashMap<usize, bool> =
+            std::collections::HashMap::new();
 
         let mut best_dist: Option<usize> = None;
         let mut nearest_ports: Vec<(usize, usize)> = Vec::new();
@@ -344,8 +367,14 @@ impl Board {
                             cy,
                             |sid| seas.contains(&sid),
                         )
-                        && (!self.has_any_core(faction_id)
-                            || self.is_cell_core_connected(cx, cy, faction_id))
+                        && (!needs_core_check
+                            || self.is_cell_core_connected_cached(
+                                cx,
+                                cy,
+                                faction_id,
+                                &mut core_conn_cache,
+                                bfs_visits,
+                            ))
                     {
                         let d = cx.abs_diff(x).max(dy);
                         if let Some(limit) = max_dist {
@@ -691,8 +720,15 @@ impl Board {
         self.faction_index.read().core_count(faction_id) > 0
     }
 
-    /// 指定セル（自勢力陸地）が中核マスと8近傍で陸続きかを判定する（早期終了BFS）
-    pub(crate) fn is_cell_core_connected(&self, x: usize, y: usize, faction_id: u16) -> bool {
+    /// 連結成分キャッシュを共有し、中核マスとの8近傍陸続きを判定する
+    pub(crate) fn is_cell_core_connected_cached(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        cache: &mut std::collections::HashMap<usize, bool>,
+        bfs_visits: &mut usize,
+    ) -> bool {
         if faction_id == 0 || x >= self.width || y >= self.height {
             return false;
         }
@@ -702,15 +738,23 @@ impl Board {
             return false;
         }
         if start.is_core() {
+            cache.insert(start_idx, true);
             return true;
         }
-        let mut visited = std::collections::HashSet::new();
+        if let Some(&known) = cache.get(&start_idx) {
+            return known;
+        }
+        let mut visited: Vec<usize> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         let mut queue = VecDeque::new();
-        visited.insert(start_idx);
+        seen.insert(start_idx);
+        visited.push(start_idx);
         queue.push_back(start_idx);
         let w = self.width;
         let h = self.height;
-        while let Some(idx) = queue.pop_front() {
+        let mut found = false;
+        'bfs: while let Some(idx) = queue.pop_front() {
+            *bfs_visits += 1;
             let cx = idx % w;
             let cy = idx / w;
             let min_x = cx.saturating_sub(1);
@@ -721,21 +765,31 @@ impl Board {
                 let row = ny * w;
                 for nx in min_x..=max_x {
                     let nidx = row + nx;
-                    if nidx == idx || visited.contains(&nidx) {
+                    if nidx == idx || seen.contains(&nidx) {
                         continue;
                     }
                     let nc = self.cells[nidx];
                     if nc.is_land() && nc.faction_id == faction_id {
                         if nc.is_core() {
-                            return true;
+                            found = true;
+                            break 'bfs;
                         }
-                        visited.insert(nidx);
+                        if let Some(&known) = cache.get(&nidx) {
+                            found = known;
+                            break 'bfs;
+                        }
+                        seen.insert(nidx);
+                        visited.push(nidx);
                         queue.push_back(nidx);
                     }
                 }
             }
         }
-        false
+        // found=true 時は中核到達を確認した経路上の訪問セル、found=false 時は成分全体が確定
+        for v in visited {
+            cache.insert(v, found);
+        }
+        found
     }
 
     /// 指定の自勢力陸地セル群（1セル以上）から、中核との陸路または発進港海域からの海上補給に到達できるか判定する
