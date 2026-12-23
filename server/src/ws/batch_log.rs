@@ -95,8 +95,10 @@ pub(super) struct ActivePaintBatch {
     total_ap: u32,
     enemy_captures: BTreeMap<i64, EnemyCaptureStat>,
     pub(super) captured_enemy_cells: BTreeMap<u16, Vec<[u16; 2]>>,
+    captured_enemy_cell_sets: BTreeMap<u16, HashSet<[u16; 2]>>,
     /// 防衛勢力ID -> (確定時受信者ID -> (座標一覧, 奪取件数))
     captured_enemy_recipient_captures: BTreeMap<u16, BTreeMap<i64, (Vec<[u16; 2]>, usize)>>,
+    captured_enemy_recipient_cell_sets: BTreeMap<u16, BTreeMap<i64, HashSet<[u16; 2]>>>,
     extinct_defenders: HashSet<u16>,
     pub(super) cells: Vec<[u16; 2]>,
     cell_set: HashSet<(u16, u16)>,
@@ -131,7 +133,9 @@ impl ActivePaintBatch {
             total_ap: 0,
             enemy_captures: BTreeMap::new(),
             captured_enemy_cells: BTreeMap::new(),
+            captured_enemy_cell_sets: BTreeMap::new(),
             captured_enemy_recipient_captures: BTreeMap::new(),
+            captured_enemy_recipient_cell_sets: BTreeMap::new(),
             extinct_defenders: HashSet::new(),
             cells: Vec::new(),
             cell_set: HashSet::new(),
@@ -187,7 +191,8 @@ impl ActivePaintBatch {
         if let Ok(def_fid) = u16::try_from(target_faction_id) {
             if !self.extinct_defenders.contains(&def_fid) {
                 let coords = self.captured_enemy_cells.entry(def_fid).or_default();
-                if coords.len() < MAX_LOG_HIGHLIGHT_CELLS && !coords.contains(&[x, y]) {
+                let coord_set = self.captured_enemy_cell_sets.entry(def_fid).or_default();
+                if coords.len() < MAX_LOG_HIGHLIGHT_CELLS && coord_set.insert([x, y]) {
                     coords.push([x, y]);
                 }
                 if !defender_recipients.is_empty() {
@@ -195,11 +200,15 @@ impl ActivePaintBatch {
                         .captured_enemy_recipient_captures
                         .entry(def_fid)
                         .or_default();
+                    let per_uid_sets = self
+                        .captured_enemy_recipient_cell_sets
+                        .entry(def_fid)
+                        .or_default();
                     for uid in defender_recipients {
                         let (uid_cells, uid_count) = per_uid.entry(uid).or_default();
                         *uid_count += 1;
-                        if uid_cells.len() < MAX_LOG_HIGHLIGHT_CELLS && !uid_cells.contains(&[x, y])
-                        {
+                        let uid_set = per_uid_sets.entry(uid).or_default();
+                        if uid_cells.len() < MAX_LOG_HIGHLIGHT_CELLS && uid_set.insert([x, y]) {
                             uid_cells.push([x, y]);
                         }
                     }
@@ -224,7 +233,9 @@ impl ActivePaintBatch {
             if let Ok(def_fid) = u16::try_from(log.target_faction_id) {
                 self.extinct_defenders.insert(def_fid);
                 self.captured_enemy_cells.remove(&def_fid);
+                self.captured_enemy_cell_sets.remove(&def_fid);
                 self.captured_enemy_recipient_captures.remove(&def_fid);
+                self.captured_enemy_recipient_cell_sets.remove(&def_fid);
             }
         }
         match log.kind {
