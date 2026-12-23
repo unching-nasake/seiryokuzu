@@ -1021,3 +1021,103 @@ async fn online_user_and_human_led_faction_are_skipped_by_bot() {
     assert_eq!(u2_strat, "default");
 }
 
+#[tokio::test]
+async fn unrunnable_human_candidates_do_not_exhaust_tactical_candidate_cap() {
+    let pool = db::init_memory_db().await.unwrap();
+    let mut cfg = Config::from_env();
+    cfg.dev_mode = true;
+    cfg.static_dir = PathBuf::new();
+    let w = 500usize;
+    let h = 50usize;
+    let mut board = Board::from_terrain(w, h, &vec![1u8; w * h]);
+    // 各行左半分 (x=0..250): 人間のみの交戦2勢力 (fid=1, 2) の密な前線
+    for y in 0..h {
+        for x in 0..250 {
+            let fid = if (x + y) % 2 == 0 { 1u16 } else { 2u16 };
+            let c = &mut board.cells[y * w + x];
+            c.faction_id = fid;
+            c.color_id = fid as u8;
+        }
+    }
+    board.cells[0].set_core(true);
+    board.cells[1].set_core(true);
+    // 右側 (x=400..410): 行動可能な Bot 勢力 (fid=3) と敵対 Bot 勢力 (fid=4)
+    for y in 0..h {
+        for x in 400..405 {
+            let c = &mut board.cells[y * w + x];
+            c.faction_id = 3;
+            c.color_id = 3;
+        }
+        for x in 405..410 {
+            let c = &mut board.cells[y * w + x];
+            c.faction_id = 4;
+            c.color_id = 4;
+        }
+    }
+    board.cells[400].set_core(true);
+    board.cells[409].set_core(true);
+
+    let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    let season_id = state.current_season_id();
+    for (fid, name) in [(1i64, "人間A"), (2, "人間B"), (3, "BotC"), (4, "BotD")] {
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+             VALUES (?, ?, ?, ?, ?, 0, '2026')",
+        )
+        .bind(fid).bind(season_id).bind(name).bind(fid).bind(fid)
+        .execute(&state.pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+             VALUES (?, ?, 'h', 100, ?, 1, '2026')",
+        )
+        .bind(fid).bind(format!("u{fid}")).bind(fid)
+        .execute(&state.pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at, joined_tick, joined_gen)
+             VALUES (?, ?, 0, '2026', 0, 0)",
+        )
+        .bind(fid).bind(fid)
+        .execute(&state.pool).await.unwrap();
+    }
+    {
+        let mut db = state.pool.acquire().await.unwrap();
+        crate::db::wars::declare(&mut db, season_id, 1, 2, "2026").await.unwrap();
+        crate::db::wars::declare(&mut db, season_id, 3, 4, "2026").await.unwrap();
+    }
+
+    // 勢力1・2のメンバーは両方オンライン（人間操作中）
+    let mgen = state.map_generation.load(std::sync::atomic::Ordering::Acquire);
+    state.ws_user_counts.insert((mgen, 1), 1);
+    state.ws_user_counts.insert((mgen, 2), 1);
+
+    update_config(
+        &state,
+        DebugBotConfig {
+            mode: DebugBotMode::Full,
+            seed: 77,
+            war_declare_prob: 0.0,
+            ally_join_prob: 0.0,
+            ceasefire_prob: 0.0,
+            alliance_prob: 0.0,
+            alliance_join_prob: 0.0,
+            alliance_leave_prob: 0.0,
+            alliance_manage_prob: 0.0,
+            protectorate_prob: 0.0,
+            protectorate_release_prob: 0.0,
+            diplomacy_interval_steps: 100,
+            max_tactical_actions_per_step: 1,
+            step_budget_ms: 5000,
+            ..Default::default()
+        },
+    );
+
+    let rep = run_step(&state).await.expect("tactical step should succeed");
+    assert_eq!(rep.tactical_actions, 1, "Bot should execute 1 action despite dense human frontline");
+
+    let (u1_ap, u2_ap): (i64, i64) = (
+        sqlx::query_scalar("SELECT ap FROM users WHERE id = 1").fetch_one(&state.pool).await.unwrap(),
+        sqlx::query_scalar("SELECT ap FROM users WHERE id = 2").fetch_one(&state.pool).await.unwrap(),
+    );
+    assert_eq!(u1_ap, 100);
+    assert_eq!(u2_ap, 100);
+}

@@ -164,6 +164,14 @@ pub(crate) fn collect_tactical_candidates_with_economy(
         }
     }
 
+    // 行動主体側にオフラインかつ AP > 0 の実行可能メンバーがいる勢力のみ候補枠を消費させる
+    let can_act = |fid: u16| -> bool {
+        economy_ctx.is_none_or(|e| {
+            e.max_actor_ap_by_fid
+                .is_none_or(|m| m.get(&fid).copied().unwrap_or(0) > 0)
+        })
+    };
+
     let max_dev_candidates = max_candidates.div_ceil(4).max(1);
     let mut combat_candidates: Vec<TacticalCandidate> = Vec::with_capacity(max_candidates.min(256));
     let mut dev_candidates: Vec<TacticalCandidate> = Vec::with_capacity(max_dev_candidates.min(64));
@@ -224,20 +232,30 @@ pub(crate) fn collect_tactical_candidates_with_economy(
             if target_fid == 0 {
                 // 空き沿岸マス（上陸・海岸線確保候補）
                 if touches_sea && adj_len > 0 && rng.next_f64() < 0.08 {
-                    let fid = adj_factions[rng.gen_range(adj_len)];
-                    let p = personalities
-                        .get(&i64::from(fid))
-                        .copied()
-                        .unwrap_or(BotPersonality::Expansionist);
-                    let bonus = if p == BotPersonality::Expansionist { 40 } else { 0 };
-                    combat_candidates.push(TacticalCandidate {
-                        fid,
-                        x,
-                        y,
-                        target_fid: 0,
-                        score: 220 + bonus,
-                        reason: TacticalReason::CoastalLanding,
-                    });
+                    let mut eligible_adj: [u16; 4] = [0; 4];
+                    let mut eligible_len = 0usize;
+                    for &afid in &adj_factions[..adj_len] {
+                        if can_act(afid) {
+                            eligible_adj[eligible_len] = afid;
+                            eligible_len += 1;
+                        }
+                    }
+                    if eligible_len > 0 {
+                        let fid = eligible_adj[rng.gen_range(eligible_len)];
+                        let p = personalities
+                            .get(&i64::from(fid))
+                            .copied()
+                            .unwrap_or(BotPersonality::Expansionist);
+                        let bonus = if p == BotPersonality::Expansionist { 40 } else { 0 };
+                        combat_candidates.push(TacticalCandidate {
+                            fid,
+                            x,
+                            y,
+                            target_fid: 0,
+                            score: 220 + bonus,
+                            reason: TacticalReason::CoastalLanding,
+                        });
+                    }
                 }
                 continue;
             }
@@ -246,7 +264,12 @@ pub(crate) fn collect_tactical_candidates_with_economy(
             let adj_active_enemy = adj_factions[..adj_len].iter().any(|&nfid| {
                 active_wars.contains(&war_pair(i64::from(target_fid), i64::from(nfid)))
             });
-            if cell.layers < 3 && cell.layers < max_layers && (cell.is_core() || touches_sea) && adj_active_enemy {
+            if can_act(target_fid)
+                && cell.layers < 3
+                && cell.layers < max_layers
+                && (cell.is_core() || touches_sea)
+                && adj_active_enemy
+            {
                 let p = personalities
                     .get(&i64::from(target_fid))
                     .copied()
@@ -326,7 +349,7 @@ pub(crate) fn collect_tactical_candidates_with_economy(
             let mut seen_attacker: [u16; 4] = [0; 4];
             let mut seen_len = 0usize;
             for &att_fid in &adj_factions[..adj_len] {
-                if att_fid == 0 || att_fid == target_fid {
+                if att_fid == 0 || att_fid == target_fid || !can_act(att_fid) {
                     continue;
                 }
                 if seen_attacker[..seen_len].contains(&att_fid) {
