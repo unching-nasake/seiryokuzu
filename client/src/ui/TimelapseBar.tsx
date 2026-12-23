@@ -94,7 +94,7 @@ export function TimelapseBar(props: TimelapseBarProps) {
     showFactionNames = true,
     showLeaderboard = false,
     onToggleShowLeaderboard,
-    showWarLines = true,
+    showWarLines = false,
     hasDiplomacyData = false,
     onToggleShowWarLines,
     eventMarkers = [],

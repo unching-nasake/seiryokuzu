@@ -275,7 +275,7 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
       paintColorId: curState.paintColorId,
       pinnedFactionId: curState.pinnedFactionId,
       timelapseMode: deps.timelapseModeRef.current,
-      showTimelapseWarLines: deps.showTimelapseWarLinesRef?.current ?? true,
+      showTimelapseWarLines: deps.showTimelapseWarLinesRef?.current ?? false,
       timelapseWars: deps.timelapseWarsRef?.current,
       protectorates: deps.protectoratesRef?.current,
       showAutoPaintTargets: deps.showAutoPaintTargetsRef.current,

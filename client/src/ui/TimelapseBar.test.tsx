@@ -376,13 +376,12 @@ describe('TimelapseBar 折りたたみ操作', () => {
     expect(onRetryFrame).toHaveBeenCalledTimes(1);
   });
 
-  it('外交データあり時に交戦線トグル（デフォルトON）とシークバーのイベントマーカーを表示する', () => {
+  it('外交データあり時に交戦線トグル（デフォルトOFF）とシークバーのイベントマーカーを表示する', () => {
     const onToggleShowWarLines = vi.fn();
     render(
       <TimelapseBar
         {...makeProps({
           hasDiplomacyData: true,
-          showWarLines: true,
           onToggleShowWarLines,
           eventMarkers: [{ index: 1, kind: 'war' }],
         })}
@@ -392,9 +391,9 @@ describe('TimelapseBar 折りたたみ操作', () => {
 
     const warLineBtn = findButtonByText('交戦線');
     expect(warLineBtn).toBeDefined();
-    expect(warLineBtn!.getAttribute('aria-pressed')).toBe('true');
+    expect(warLineBtn!.getAttribute('aria-pressed')).toBe('false');
     warLineBtn!.click();
-    expect(onToggleShowWarLines).toHaveBeenCalledWith(false);
+    expect(onToggleShowWarLines).toHaveBeenCalledWith(true);
 
     const markers = container.findAll((el) => el.className.includes('kind-war'));
     expect(markers.length).toBe(1);

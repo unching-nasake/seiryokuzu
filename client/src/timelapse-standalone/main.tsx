@@ -128,7 +128,7 @@ function StandaloneTimelapseApp({
       (typeof window !== 'undefined' ? window.innerWidth > 768 : true)
   );
   const [showWarLines, setShowWarLines] = useState<boolean>(
-    meta.initial_settings?.showWarLines ?? true
+    meta.initial_settings?.showWarLines ?? false
   );
   const hasDiplomacyData =
     (meta.diplomacy_snapshots?.length ?? 0) > 0 || (meta.events?.length ?? 0) > 0;
