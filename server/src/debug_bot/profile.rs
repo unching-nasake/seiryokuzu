@@ -46,6 +46,64 @@ impl BotPersonality {
             Self::Aggressive => 0.25,
         }
     }
+
+    /// 侵攻準備で目標とする AP 備蓄量（平均補充 tick 数換算）
+    pub fn invasion_prep_ticks(self) -> i64 {
+        match self {
+            Self::Aggressive => 8,
+            Self::Opportunist => 6,
+            Self::Expansionist => 7,
+            Self::Defensive => 9,
+        }
+    }
+
+    /// 平時に侵攻準備フェーズへ入る基礎確率
+    pub fn invasion_prep_start_prob(self) -> f64 {
+        match self {
+            Self::Aggressive => 0.28,
+            Self::Opportunist => 0.22,
+            Self::Expansionist => 0.12,
+            Self::Defensive => 0.06,
+        }
+    }
+}
+
+/// 勢力ごとの戦略的 AP 運用ステート（メモリ上のみで保持し、DB スキーマを変更しない）
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FactionApPlan {
+    /// 特定隣接勢力への侵攻に向けて AP を備蓄中
+    PreparingInvasion {
+        target_fid: i64,
+        target_ap: i64,
+        started_step: u64,
+        deadline_step: u64,
+    },
+    /// 停戦・不可侵の終了間近に向けて AP を備蓄中
+    TrucePrep {
+        opponent_fid: i64,
+        target_ap: i64,
+        remaining_ticks: i64,
+    },
+    /// 防衛または好機待機のため平時でも一定 AP を温存中
+    DefenseReserve { target_ap: i64 },
+    /// 備蓄後の開戦直後（自動塗り 100% で一気に放出する期間）
+    OffensiveBurst { until_step: u64 },
+}
+
+impl FactionApPlan {
+    pub fn reserve_ap(&self) -> i64 {
+        match self {
+            Self::PreparingInvasion { target_ap, .. }
+            | Self::TrucePrep { target_ap, .. }
+            | Self::DefenseReserve { target_ap } => *target_ap,
+            Self::OffensiveBurst { .. } => 0,
+        }
+    }
+
+    pub fn is_offensive_burst(&self, step: u64) -> bool {
+        matches!(self, Self::OffensiveBurst { until_step } if step <= *until_step)
+    }
 }
 
 /// デバッグ Bot の動作モード
@@ -134,7 +192,7 @@ impl DebugBotConfig {
         self.protectorate_release_prob = self.protectorate_release_prob.clamp(0.0, 1.0);
         self.step_budget_ms = self.step_budget_ms.clamp(1, 5000);
         self.max_tactical_actions_per_step = self.max_tactical_actions_per_step.min(500);
-        self.diplomacy_interval_steps = self.diplomacy_interval_steps.max(1);
+        // 0 は「外交無効」の正式な設定値としてそのまま保持する
         self
     }
 }
@@ -179,12 +237,23 @@ impl BotRng {
     }
 }
 
+/// AP 計画の有効範囲（シーズンID・永続盤面世代・Bot設定世代）
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApPlanScope {
+    pub season_id: i64,
+    pub entity_generation: String,
+    pub config_generation: u64,
+}
+
 /// `AppState` がメモリ上に保持するデバッグ Bot ランタイム状態
 #[derive(Clone, Debug)]
 pub struct DebugBotRuntime {
     pub config: DebugBotConfig,
     pub rng: BotRng,
     pub personalities: HashMap<i64, BotPersonality>,
+    pub ap_plans: HashMap<i64, FactionApPlan>,
+    pub ap_plan_scope: Option<ApPlanScope>,
+    pub config_generation: u64,
     pub step_count: u64,
 }
 
@@ -196,6 +265,9 @@ impl Default for DebugBotRuntime {
             config,
             rng,
             personalities: HashMap::new(),
+            ap_plans: HashMap::new(),
+            ap_plan_scope: None,
+            config_generation: 0,
             step_count: 0,
         }
     }
@@ -207,6 +279,9 @@ impl DebugBotRuntime {
         self.rng = BotRng::new(clean.seed);
         self.config = clean;
         self.personalities.clear();
+        self.ap_plans.clear();
+        self.ap_plan_scope = None;
+        self.config_generation = self.config_generation.saturating_add(1);
         self.step_count = 0;
     }
 

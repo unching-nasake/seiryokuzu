@@ -6,6 +6,7 @@ use crate::map_gen::MapGenParams;
 use std::path::PathBuf;
 
 mod alliance_and_diplomacy;
+mod ap_strategy;
 mod core_and_tactics;
 mod economy_and_dev;
 

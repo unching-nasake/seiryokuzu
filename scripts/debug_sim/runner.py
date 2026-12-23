@@ -193,7 +193,7 @@ def configure_server_bot(
     bot_interval = max(1, int(getattr(args, "bot_interval", 5)))
     diplomacy_interval = int(getattr(args, "diplomacy_interval", 50))
     diplomacy_interval_steps = (
-        max(1, diplomacy_interval // bot_interval) if diplomacy_interval > 0 else 10**9
+        max(1, diplomacy_interval // bot_interval) if diplomacy_interval > 0 else 0
     )
     payload: dict[str, Any] = {
         "mode": bot_mode,

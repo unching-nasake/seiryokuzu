@@ -1,6 +1,6 @@
 //! デバッグ Bot の戦術層（1 パス国境スキャン・局所スコアリング・予算上限付き手動塗り相当アクション）。
 
-use super::profile::{BotPersonality, BotRng, DebugBotConfig};
+use super::profile::{BotPersonality, BotRng, DebugBotConfig, FactionApPlan};
 use super::strategy::BoardSummary;
 use crate::board::{ActionKind, ActionMode, Board, Cell, FactionEconomySnapshot};
 use crate::state::AppState;
@@ -80,6 +80,8 @@ pub(crate) struct TacticalEconomyContext<'a> {
     pub(crate) faction_points: &'a HashMap<u16, i64>,
     /// 勢力ごとのメンバー最大保有 AP（`None` の場合は開発費の事前足切りを行わないテスト互換用）
     pub(crate) max_actor_ap_by_fid: Option<&'a HashMap<u16, i64>>,
+    /// 勢力ごとの AP 温存ライン（非赤字時の通常中核開発で下回らないようにする）
+    pub(crate) reserve_ap_by_fid: Option<&'a HashMap<u16, i64>>,
 }
 
 /// 1 パス O(W*H) 以内で戦術候補セルを抽出し、期限・件数上限を守って局所スコア順に返す。
@@ -268,17 +270,26 @@ pub(crate) fn collect_tactical_candidates_with_economy(
                     let cur_dev = board.development_at(x, y);
                     if cur_dev > 0 && cur_dev < econ_ctx.max_development {
                         let dev_cost = i64::from(econ_ctx.cost_cfg.develop_ap_cost(cur_dev));
+                        let pts = econ_ctx.faction_points.get(&target_fid).copied().unwrap_or(0);
+                        let net = econ_ctx
+                            .economy_by_fid
+                            .get(&target_fid)
+                            .map_or(0, |s| s.net);
+                        let is_deficit = pts < 0 || net < 0;
+                        let reserve_floor = econ_ctx
+                            .reserve_ap_by_fid
+                            .and_then(|m| m.get(&target_fid).copied())
+                            .unwrap_or(0);
+                        let required_ap = if is_deficit {
+                            dev_cost
+                        } else {
+                            dev_cost.saturating_add(reserve_floor)
+                        };
                         let can_afford = dev_cost > 0
                             && econ_ctx
                                 .max_actor_ap_by_fid
-                                .is_none_or(|m| m.get(&target_fid).copied().unwrap_or(0) >= dev_cost);
+                                .is_none_or(|m| m.get(&target_fid).copied().unwrap_or(0) >= required_ap);
                         if can_afford {
-                            let pts = econ_ctx.faction_points.get(&target_fid).copied().unwrap_or(0);
-                            let net = econ_ctx
-                                .economy_by_fid
-                                .get(&target_fid)
-                                .map_or(0, |s| s.net);
-                            let is_deficit = pts < 0 || net < 0;
                             let is_at_war = war_fids.contains(&target_fid);
                             let p = personalities
                                 .get(&i64::from(target_fid))
@@ -486,6 +497,7 @@ pub(crate) async fn run_tactical_step(
     subjects_of: &HashMap<u16, Vec<u16>>,
     economy_by_fid: &HashMap<u16, FactionEconomySnapshot>,
     faction_points: &HashMap<u16, i64>,
+    ap_plans: &HashMap<i64, FactionApPlan>,
     online_user_ids: &HashSet<i64>,
     config: &DebugBotConfig,
     personalities: &HashMap<i64, BotPersonality>,
@@ -551,6 +563,17 @@ pub(crate) async fn run_tactical_step(
         .iter()
         .filter_map(|(&fid, actors)| actors.first().map(|&(_, ap)| (fid, ap)))
         .collect();
+    let reserve_ap_by_fid: HashMap<u16, i64> = ap_plans
+        .iter()
+        .filter_map(|(&fid, plan)| {
+            let reserve = plan.reserve_ap();
+            if reserve > 0 {
+                u16::try_from(fid).ok().map(|fu| (fu, reserve))
+            } else {
+                None
+            }
+        })
+        .collect();
 
     // 候補を read ロック下で上限・期限付き抽出（ロック時間を最小化）
     let max_candidates = config.max_tactical_actions_per_step.saturating_mul(8).clamp(32, 2000);
@@ -560,6 +583,7 @@ pub(crate) async fn run_tactical_step(
         economy_by_fid,
         faction_points,
         max_actor_ap_by_fid: Some(&max_actor_ap_by_fid),
+        reserve_ap_by_fid: Some(&reserve_ap_by_fid),
     };
     let (candidates, collect_stats) = {
         let board = state.board.read();
@@ -637,10 +661,19 @@ pub(crate) async fn run_tactical_step(
                 if cost <= 0 {
                     continue;
                 }
+                let pts = faction_points.get(&cand.fid).copied().unwrap_or(0);
+                let net = economy_by_fid.get(&cand.fid).map_or(0, |s| s.net);
+                let is_deficit = pts < 0 || net < 0;
+                let reserve_floor = if is_deficit {
+                    0
+                } else {
+                    reserve_ap_by_fid.get(&cand.fid).copied().unwrap_or(0)
+                };
+                let required_ap = cost.saturating_add(reserve_floor);
                 let Some(actors) = actors_by_fid.get_mut(&cand.fid) else {
                     continue;
                 };
-                let Some((actor_uid, actor_ap)) = actors.iter_mut().find(|(_, ap)| *ap >= cost) else {
+                let Some((actor_uid, actor_ap)) = actors.iter_mut().find(|(_, ap)| *ap >= required_ap) else {
                     continue;
                 };
                 let uid = *actor_uid;
@@ -709,12 +742,18 @@ pub(crate) async fn run_tactical_step(
             if cost <= 0 {
                 continue;
             }
+            let reserve_floor = if matches!(cand.reason, TacticalReason::CoastalLanding) {
+                reserve_ap_by_fid.get(&cand.fid).copied().unwrap_or(0)
+            } else {
+                0
+            };
+            let required_ap = cost.saturating_add(reserve_floor);
 
-            // 行動可能なメンバー（AP 十分）を選ぶ
+            // 行動可能なメンバー（AP 十分、非緊急の沿岸拡張は温存ライン維持）を選ぶ
             let Some(actors) = actors_by_fid.get_mut(&cand.fid) else {
                 continue;
             };
-            let Some((actor_uid, actor_ap)) = actors.iter_mut().find(|(_, ap)| *ap >= cost) else {
+            let Some((actor_uid, actor_ap)) = actors.iter_mut().find(|(_, ap)| *ap >= required_ap) else {
                 continue;
             };
             let uid = *actor_uid;

@@ -1073,6 +1073,47 @@ class StartDebugSimSecessionAndDiplomacyTests(StartDebugSimTestBase):
         )
         self.assertIsNone(res_vp)
 
+    # (25) --diplomacy-interval 0 は正式な無効値 0 として送信し、正の間隔はステップ換算する
+    def test_25_configure_bot_diplomacy_interval_zero_and_positive(self) -> None:
+        sent_payloads: list[dict] = []
+
+        class ConfigClient:
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if method == "POST" and path == "/api/admin/debug/bot/config":
+                    sent_payloads.append(dict(payload or {}))
+                    return {"ok": True}, {}
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        args_zero = sim.argparse.Namespace(
+            bot_mode="full",
+            bot_preset="balanced",
+            bot_interval=5,
+            diplomacy_interval=0,
+            bot_budget_ms=30,
+            max_alliances=None,
+        )
+        self.assertTrue(
+            sim.configure_server_bot(
+                ConfigClient(), {"seiryokuzu_admin_session": "adm"}, args_zero, used_seed=1
+            )
+        )
+        self.assertEqual(sent_payloads[-1]["diplomacy_interval_steps"], 0)
+
+        args_pos = sim.argparse.Namespace(
+            bot_mode="full",
+            bot_preset="balanced",
+            bot_interval=5,
+            diplomacy_interval=250,
+            bot_budget_ms=30,
+            max_alliances=None,
+        )
+        self.assertTrue(
+            sim.configure_server_bot(
+                ConfigClient(), {"seiryokuzu_admin_session": "adm"}, args_pos, used_seed=1
+            )
+        )
+        self.assertEqual(sent_payloads[-1]["diplomacy_interval_steps"], 50)
+
 
 if __name__ == "__main__":
     unittest.main()
