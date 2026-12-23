@@ -616,6 +616,9 @@ async fn apply_confirmed_rules_change_with_clock_and_preserve(
     // DB コミット成功後にのみインメモリ状態を連続して反映する
     publish_game_rules(&state, payload);
     state.invalidate_timelapse_frames(None);
+    if rules_changed {
+        state.invalidate_factions_only_cache();
+    }
     let encirclement_mode_changed =
         (cur_rules.encirclement_capture_ticks == 0) != (payload.encirclement_capture_ticks == 0)
             || cur_rules.supply_cut_abandon_ticks != payload.supply_cut_abandon_ticks;

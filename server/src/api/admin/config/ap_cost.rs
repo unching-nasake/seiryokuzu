@@ -138,6 +138,10 @@ pub async fn admin_update_ap_config(
     state
         .endgame_boost_active
         .store(boost_active, Ordering::Release);
+    if payload.max_ap < prev_cfg.max_ap {
+        // 一括 AP クランプと同時期の WS 初期同期が旧 AP を返さないよう全体 AP 版を進める
+        state.next_global_ap_version();
+    }
 
     if cfg_changed || boost_changed {
         let mut ap_cfg_event = serde_json::json!({
@@ -294,6 +298,12 @@ async fn admin_update_cost_config_inner(
     *state.cost_config.write() = payload;
     if prev_cfg.encirclement_attack_discount_pct != payload.encirclement_attack_discount_pct {
         state.invalidate_encirclement_cache();
+    }
+    if prev_cfg.core_distance_threshold != payload.core_distance_threshold
+        || prev_cfg.core_distance_step != payload.core_distance_step
+        || (prev_cfg.core_distance_rate - payload.core_distance_rate).abs() > f64::EPSILON
+    {
+        state.invalidate_factions_only_cache();
     }
 
     if cfg_changed {
