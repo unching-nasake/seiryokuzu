@@ -745,3 +745,42 @@ async fn campaign_ceasefire_only_ends_consenting_representatives() {
     assert!(crate::db::wars::has_invitation(&state.pool,1,4,Some(war),Some(3)).await.unwrap());
     assert_eq!(run("tok_z", Propose).await.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn alliance_invite_rechecks_protectorate_before_creating_notice() {
+    let (state, addr, generation) = alliance_fixture().await;
+    let invite = |faction_id| {
+        alliance_op(
+            &state,
+            addr,
+            &generation,
+            "tok_x",
+            AllianceAction::Invite {
+                alliance_id: 1,
+                faction_id,
+            },
+        )
+    };
+    sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,1,2,'2026')")
+        .execute(&state.pool).await.unwrap();
+    assert_eq!(invite(2).await.status(), StatusCode::CONFLICT);
+    for (n, fid) in [(0, 3), (1, 2), (2, 0)] {
+        let counts: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM alliance_invites),
+            (SELECT COUNT(*) FROM user_notifications WHERE title='同盟招待')",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(counts, (n, n));
+        if fid == 2 {
+            sqlx::query("DELETE FROM protectorates")
+                .execute(&state.pool)
+                .await
+                .unwrap();
+        }
+        if fid != 0 {
+            assert_eq!(invite(fid).await.status(), StatusCode::OK);
+        }
+    }
+}

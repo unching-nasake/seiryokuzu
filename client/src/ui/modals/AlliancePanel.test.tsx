@@ -189,3 +189,21 @@ it('交差招待は承諾へ案内し、招待がなくなれば盤面世代付�
   await Promise.resolve();
   await Promise.resolve();
 });
+
+it('保護国を候補から除外し既存招待では辞退だけを許可する', async () => {
+  const protectorates = [{ id: 1, suzerain_faction_id: 1, protectorate_faction_id: 3, created_at: '' }];
+  show(1, true, { protectorates });
+  const options = root.findAll(el => el.tagName === 'OPTION').map(el => el.textContent);
+  expect(options).not.toContain('勢力3');
+  expect(options).toContain('勢力4');
+  const alliance_invites = [{ id: 1, alliance_id: 1, faction_id: 3 }];
+  show(3, true, { protectorates, alliance_invites });
+  expect(root.textContent).toContain('保護国となっている勢力は同盟に加盟・設立できません');
+  expect(root.findButtons().some(b => b.textContent === '加盟する')).toBe(false);
+  expect(root.findButtons().find(b => b.textContent === '設立する')!.disabled).toBe(true);
+  const change = vi.spyOn(api, 'changeAlliance').mockResolvedValue({ ok: true });
+  await act(async () => { root.findButtons().find(b => b.textContent === '辞退')!.click(); });
+  expect(change.mock.calls[0][0]).toEqual({ action: 'respond', invite_id: 1, accept: false });
+  show(3, true, { alliance_invites });
+  expect(root.findButtons().some(b => b.textContent === '加盟する')).toBe(true);
+});

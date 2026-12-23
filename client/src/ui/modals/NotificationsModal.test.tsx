@@ -181,6 +181,18 @@ describe('NotificationsModal', () => {
     vi.unstubAllGlobals();
   });
 
+  it('保護国への旧同盟招待を通知から辞退でき、加盟は提示しない', () => {
+    const user = { faction_id: 2, permissions: { can_ceasefire: true } } as NotificationsModalProps['user'];
+    renderModal({ user, diplomacy: { ...EMPTY_DIPLOMACY,
+      alliances: [{ id: 1, name: 'X', members: [1], color_id: 1 }],
+      alliance_invites: [{ id: 1, alliance_id: 1, faction_id: 2 }],
+      protectorates: [{ id: 1, suzerain_faction_id: 3, protectorate_faction_id: 2, created_at: '' }],
+    } });
+    expect(container.textContent).toContain('保護国となっている勢力は同盟に加盟・設立できません');
+    expect(container.findButtons().some(b => b.textContent === '加盟する')).toBe(false);
+    expect(container.findButtons().find(b => b.textContent === '辞退')!.disabled).toBe(false);
+  });
+
   it('一括停戦提案と任意参戦要請を要対応として表示し、対応後は空表示に戻す', () => {
     const user = { faction_id: 1, permissions: { can_ceasefire: true } } as NotificationsModalProps['user'];
     const started_at = '2026-12-06T00:00:00Z';
