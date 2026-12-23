@@ -1533,8 +1533,6 @@ it('別タブ削除ではローカル専用通知と削除後の新着を維持�
         stateRef: stateRef as never,
         seasonInitializedRef,
         hasWsConnectedOnceRef: { current: true },
-        wsDisconnectTimerRef: { current: null },
-        wsDisconnectToastShownRef: { current: false },
         onlineCountFromWsRef: { current: false },
         rejectAllBatchWaitersRef: { current: vi.fn() },
         sentActionQueueRef: { current: [] },

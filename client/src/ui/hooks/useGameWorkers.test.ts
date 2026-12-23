@@ -330,8 +330,6 @@ function createUseGameWorkersTestParams(overrides: Partial<UseGameWorkersParams>
     receivedInitialTickSyncWsGenRef: { current: null },
     boardSummaryTimerRef: { current: null },
     scheduleAutoPaintSummaryRefreshRef: { current: noop },
-    wsDisconnectTimerRef: { current: null },
-    wsDisconnectToastShownRef: { current: false },
     hasWsConnectedOnceRef: { current: false },
     onlineCountFromWsRef: { current: false },
     sentActionQueueRef: { current: [] },

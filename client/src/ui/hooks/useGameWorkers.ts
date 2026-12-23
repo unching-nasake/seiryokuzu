@@ -106,7 +106,6 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     siegeFxListRef: externalSiegeFxListRef,
     reducedMotionRef,
     boardSummaryTimerRef,
-    wsDisconnectTimerRef,
     pendingUserEventsRef,
     processServerEventRef,
     rejectAllBatchWaitersRef,
@@ -937,10 +936,6 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       cancelPendingMetadataRefresh();
       clearUserInitRetry();
       cleanupMetadataRetryTimer();
-      if (wsDisconnectTimerRef.current !== null) {
-        window.clearTimeout(wsDisconnectTimerRef.current);
-        wsDisconnectTimerRef.current = null;
-      }
       clearNotifReconnectTimer();
       renderer.onContextLost = undefined;
       renderer.onContextRestoreFailed = undefined;

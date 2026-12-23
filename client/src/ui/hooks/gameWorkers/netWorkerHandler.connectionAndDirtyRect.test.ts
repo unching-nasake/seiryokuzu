@@ -162,6 +162,25 @@ describe('netWorkerHandler (connection & dirtyRect)', () => {
     expect(deps.params.sentActionQueueRef.current).toHaveLength(0);
   });
 
+  it('wsStatus の切断・再接続ではトースト通知を出さない', () => {
+    vi.useFakeTimers();
+    try {
+      const addToast = vi.fn();
+      const { deps } = makeDeps({
+        hasWsConnectedOnceRef: { current: true },
+        addToast,
+      });
+      const handler = createNetWorkerMessageHandler(deps, vi.fn());
+
+      handler({ data: { type: 'wsStatus', connected: false, wsGen: 3 } } as MessageEvent);
+      vi.advanceTimersByTime(5000);
+      handler({ data: { type: 'wsStatus', connected: true, wsGen: 3 } } as MessageEvent);
+      expect(addToast).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('同一 wsGen で切断処理前に再同期が完了しても、旧物理接続の失敗通知・遅延応答や空キュー応答で新操作の結果を消費しない', () => {
     const boardSyncedRef = { current: true };
     const boardSyncConnSeqRef = { current: 1 as number | null };

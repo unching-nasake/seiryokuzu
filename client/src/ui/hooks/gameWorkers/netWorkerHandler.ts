@@ -555,14 +555,6 @@ if (typeof msg.wsConnSeq === 'number') {
 params.setWsConnected(msg.connected);
 if (msg.connected) {
   state.lastServerApSyncVersionRef.current = 0;
-  if (params.wsDisconnectTimerRef.current !== null) {
-    window.clearTimeout(params.wsDisconnectTimerRef.current);
-    params.wsDisconnectTimerRef.current = null;
-  }
-  if (params.wsDisconnectToastShownRef.current) {
-    params.wsDisconnectToastShownRef.current = false;
-    params.addToast('サーバーに再接続しました', 'success');
-  }
   const isWsReconnect = params.hasWsConnectedOnceRef.current;
   params.hasWsConnectedOnceRef.current = true;
   // 物理接続が新しくなるたびに本人照合完了まで操作を止め、旧接続の識別子を破棄する
@@ -613,17 +605,6 @@ if (msg.connected) {
     params.resetBatchDiscountDebtRef?.current();
   }
   params.sentActionQueueRef.current = [];
-  if (
-    params.hasWsConnectedOnceRef.current &&
-    !params.wsDisconnectToastShownRef.current &&
-    params.wsDisconnectTimerRef.current === null
-  ) {
-    params.wsDisconnectTimerRef.current = window.setTimeout(() => {
-      params.wsDisconnectTimerRef.current = null;
-      params.wsDisconnectToastShownRef.current = true;
-      params.addToast('サーバーとの接続が切れました。再接続しています…', 'error');
-    }, 3000);
-  }
 }
 return;
 }

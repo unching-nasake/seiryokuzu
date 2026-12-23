@@ -1715,8 +1715,6 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
         userInitializedRef: { current: true },
         seasonInitializedRef: { current: true },
         hasWsConnectedOnceRef: { current: false },
-        wsDisconnectTimerRef: { current: null },
-        wsDisconnectToastShownRef: { current: false },
         onlineCountFromWsRef: { current: false },
         sentActionQueueRef: { current: [] },
         pendingUserEventsRef: { current: [] },

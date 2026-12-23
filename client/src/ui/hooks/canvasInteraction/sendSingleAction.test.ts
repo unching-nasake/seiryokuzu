@@ -514,8 +514,6 @@ describe('sendSingleAction と遅延応答の整合', () => {
           rejectAllBatchWaitersRef: { current: vi.fn() },
           onlineCountFromWsRef: { current: false },
           hasWsConnectedOnceRef: { current: true },
-          wsDisconnectToastShownRef: { current: true },
-          wsDisconnectTimerRef: { current: null },
           setWsConnected: vi.fn(),
           addToast: vi.fn(),
           scheduleNotifReconnectFetch: vi.fn(),

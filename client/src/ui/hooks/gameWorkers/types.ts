@@ -178,8 +178,6 @@ export interface UseGameWorkersParams {
   receivedInitialTickSyncWsGenRef: RefBox<number | null>;
   boardSummaryTimerRef: RefBox<number | null>;
   scheduleAutoPaintSummaryRefreshRef: RefBox<() => void>;
-  wsDisconnectTimerRef: RefBox<number | null>;
-  wsDisconnectToastShownRef: RefBox<boolean>;
   hasWsConnectedOnceRef: RefBox<boolean>;
   onlineCountFromWsRef: RefBox<boolean>;
   onlineCountWsGenRef?: RefBox<number>;

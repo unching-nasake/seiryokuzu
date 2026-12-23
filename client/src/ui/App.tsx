@@ -183,8 +183,6 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   const onlineCountFromWsRef = useRef(false);
   const onlineCountWsGenRef = useRef(0);
   const hasWsConnectedOnceRef = useRef(false);
-  const wsDisconnectToastShownRef = useRef(false);
-  const wsDisconnectTimerRef = useRef<number | null>(null);
   const appliedDiplomacySeqRef = useRef(-1);
   const appliedUserSeqRef = useRef(-1);
   const onNeedActionableListRefreshRef = useRef<
@@ -372,13 +370,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     return `${proto}//${location.host}/ws`;
   }, []);
 
-  // 意図的な再接続・認証切替前に WS 切断警告タイマーと過去接続フラグをリセットする
+  // 意図的な再接続・認証切替前に WS 過去接続フラグをリセットする
   const resetWsDisconnectState = useCallback(() => {
-    if (wsDisconnectTimerRef.current !== null) {
-      window.clearTimeout(wsDisconnectTimerRef.current);
-      wsDisconnectTimerRef.current = null;
-    }
-    wsDisconnectToastShownRef.current = false;
     hasWsConnectedOnceRef.current = false;
     onlineCountFromWsRef.current = false;
   }, []);
@@ -1310,8 +1303,6 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     receivedInitialTickSyncWsGenRef,
     boardSummaryTimerRef,
     scheduleAutoPaintSummaryRefreshRef,
-    wsDisconnectTimerRef,
-    wsDisconnectToastShownRef,
     hasWsConnectedOnceRef,
     onlineCountFromWsRef,
     onlineCountWsGenRef,

@@ -40,8 +40,6 @@ export function makeDeps(overrides?: Partial<NetWorkerHandlerDeps['params']>) {
     rejectAllBatchWaitersRef: { current: rejectAllBatchWaiters },
     onlineCountFromWsRef: { current: true },
     hasWsConnectedOnceRef: { current: false },
-    wsDisconnectToastShownRef: { current: false },
-    wsDisconnectTimerRef: { current: null },
     setWsConnected,
     addToast: vi.fn(),
     scheduleNotifReconnectFetch: vi.fn(),
