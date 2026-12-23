@@ -1318,6 +1318,13 @@ async fn single_declare_war_rejects_changed_war_scope_without_mutation() {
     board.cells[idx_b].color_id = 2;
     board.cells[idx_b].layers = 1;
     board.cells[idx_b].set_core(false);
+    for (x, fid) in [(12,2), (20,3)] {
+        let idx = board.idx(x,10);
+        board.cells[idx].faction_id = fid;
+        board.cells[idx].color_id = fid as u8;
+        board.cells[idx].layers = 1;
+        board.cells[idx].set_core(true);
+    }
     let state = AppState::new(test_config(), pool, board, params, 1);
     *state.phase_override.write() = Some(SeasonPhase::Active);
     let now = crate::db::now_rfc3339();
@@ -1346,7 +1353,7 @@ async fn single_declare_war_rejects_changed_war_scope_without_mutation() {
     sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
         .execute(&state.pool).await.unwrap();
 
-    let rejected = process_cell_action_for_user(
+    let paint = |scope| process_cell_action_for_user(
         &state,
         "127.0.0.1",
         1,
@@ -1355,12 +1362,15 @@ async fn single_declare_war_rejects_changed_war_scope_without_mutation() {
             y: 10,
             mode: ActionMode::Paint,
             color_id: 1,
-            confirm_war: Some(WarConfirm::new(2, 1, 50).with_scope(old_scope)),
+            confirm_war: Some(WarConfirm::new(2, 1, 50).with_scope(scope)),
             expected_faction_id: Some(1),
             condition: None,
         },
-    )
-    .await;
+    );
+    let rejected = paint(old_scope).await;
+    assert_eq!(rejected[1], STATUS_WAR_CONFIRM);
+    // 外交情報の再取得完了前の再確認
+    let rejected = paint(old_scope).await;
     assert_eq!(rejected[1], STATUS_WAR_CONFIRM);
     assert_eq!(state.board.read().cells[idx_b].faction_id, 2);
     assert_eq!(
@@ -1376,4 +1386,10 @@ async fn single_declare_war_rejects_changed_war_scope_without_mutation() {
             .fetch_one(&state.pool).await.unwrap(),
         5
     );
+    let fresh = crate::db::wars::compute_war_scope_version(&[2,3], &[]);
+    let accepted = paint(fresh).await;
+    assert_eq!(accepted[1], STATUS_OK, "{:?}", String::from_utf8_lossy(&accepted));
+    assert_eq!(state.board.read().cells[idx_b].faction_id, 1);
+    assert!(sqlx::query_scalar::<_, i64>("SELECT ap FROM users WHERE id=1").fetch_one(&state.pool).await.unwrap() < 50);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM diplomacy_wars").fetch_one(&state.pool).await.unwrap(), 2);
 }

@@ -139,7 +139,7 @@ export function confirmPendingWarAction(
   user: UserProfile | null
 ):
   | SendSingleActionResult
-  | { ok: false; reason: 'gl_lost' | 'stale_live_view' | 'board_unsynced' | 'insufficient_ap' } {
+  | { ok: false; reason: 'gl_lost' | 'stale_live_view' | 'board_unsynced' | 'insufficient_ap' | 'missing_scope' } {
   if (guardGlContextAction(deps.glContextStatusRef?.current, deps.addToast)) {
     deps.setPendingWar(null);
     return { ok: false, reason: 'gl_lost' };
@@ -167,6 +167,10 @@ export function confirmPendingWarAction(
     return { ok: false, reason: 'insufficient_ap' };
   }
 
+  if (pendingWar.warScopeVersion === undefined) {
+    deps.addToast('開戦対象を確認できません。外交情報を再取得してからお試しください', 'info');
+    return { ok: false, reason: 'missing_scope' };
+  }
   const result = sendSingleAction(deps, {
     disableAllianceSupport: deps.stateRef.current.singleSupport === false,
     x: pendingWar.x,
@@ -179,9 +183,7 @@ export function confirmPendingWarAction(
     warTargetFactionId: pendingWar.targetFactionId,
     warActorFactionId: pendingWar.actorFactionId ?? latestUser?.faction_id ?? 0,
     warMaxCostAp: pendingWar.costAp,
-    ...(pendingWar.warScopeVersion !== undefined
-      ? { warScopeVersion: pendingWar.warScopeVersion }
-      : {}),
+    warScopeVersion: pendingWar.warScopeVersion,
     expectedUserId: latestUser?.id,
     expectedLogoutId: latestUser?.logout_id,
   });

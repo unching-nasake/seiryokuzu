@@ -1,7 +1,6 @@
 import { Dispatch, StateUpdater } from 'preact/hooks';
 import { BoardGLRenderer } from '../../../renderer/glRenderer';
 import { formatAp } from '../../../shared/apFormat';
-import { buildDeclareWarScope, computeWarScopeVersion } from '../../../shared/diplomacy';
 import { ENEMY_REQUIRES_ADJACENCY_REASON } from '../../../shared/multiPaint';
 import {
   ActionMode,
@@ -338,12 +337,6 @@ export function executeSingleCellAction(
     matchedInfo.needsWarConfirm &&
     !isAtWarInDiplomacy(cur.diplomacy, cur.user.faction_id, matchedInfo.factionId)
   ) {
-    const warScope = cur.diplomacy
-      ? buildDeclareWarScope(cur.diplomacy, cur.user.faction_id, [matchedInfo.factionId])
-      : null;
-    const warScopeVersion = warScope
-      ? computeWarScopeVersion(warScope.immediate, warScope.waiting)
-      : undefined;
     deps.setPendingWar({
       x,
       y,
@@ -352,7 +345,6 @@ export function executeSingleCellAction(
       targetFactionId: matchedInfo.factionId,
       actorFactionId: cur.user.faction_id ?? undefined,
       costAp: matchedInfo.costAp,
-      ...(warScopeVersion !== undefined ? { warScopeVersion } : {}),
       ...(deps.liveViewGenRef ? { liveViewGen: deps.liveViewGenRef.current } : {}),
     });
     return;

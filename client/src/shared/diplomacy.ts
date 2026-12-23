@@ -665,6 +665,13 @@ export function buildDeclareWarScope(
   };
 }
 
+/** 初回GET前の空の外交状態では、単独防衛と判断しない。 */
+export function singleWarScopeVersion(d: DiplomacyState, actor: number, target: number) {
+  if (actor <= 0 || !d?.alliances || !d.protectorates) return undefined;
+  const scope = buildDeclareWarScope(d, actor, [target]);
+  return scope.immediate.includes(target) ? computeWarScopeVersion(scope.immediate, scope.waiting) : undefined;
+}
+
 export function warWarning(d: DiplomacyState, fid: number, targets: number[], factions: ReadonlyMap<number, FactionSummary>) {
   if (!targets.length || (!d.alliances?.length && !d.protectorates?.length)) return '';
   const { inTruce, atWar } = campaignOpponents(fid, d);

@@ -702,3 +702,22 @@ describe('protectorate diplomacy helpers', () => {
     });
   });
 });
+
+it('外交GETが完了するまで再確認は旧集合を保持し、取得前・交戦済みは確定対象外', async () => {
+  const { singleWarScopeVersion, computeWarScopeVersion } = await import('./diplomacy');
+  const initial = { wars: [], truces: [], ceasefire_proposals: [] };
+  expect(singleWarScopeVersion(initial, 1, 2)).toBeUndefined();
+  const old = { ...initial, alliances: [], protectorates: [] };
+  const fresh = { ...old, alliances: [{ id: 1, name: 'BC', color_id: 1, members: [2,3,4] }],
+    truces: [{ faction_a: 1, faction_b: 4, remaining_ticks: 1, started_at: '' }] };
+  let resolve!: (value: typeof fresh) => void;
+  const gate = new Promise<typeof fresh>(done => { resolve = done; });
+  let shown: Parameters<typeof singleWarScopeVersion>[0] = old;
+  const refresh = gate.then(d => { shown = d; });
+  const retry = singleWarScopeVersion(shown, 1, 2);
+  resolve(fresh);
+  await refresh;
+  expect(retry).toBe(computeWarScopeVersion([2], []));
+  expect(singleWarScopeVersion(shown, 1, 2)).toBe(computeWarScopeVersion([2,3], [4]));
+  expect(singleWarScopeVersion({ ...fresh, wars: [{ faction_a: 1, faction_b: 2, started_at: '' }] }, 1, 2)).toBeUndefined();
+});
