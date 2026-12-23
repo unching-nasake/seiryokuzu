@@ -274,6 +274,7 @@ def advance_ticks(
     bot_enabled: bool = False,
     bot_interval: int = 5,
     bot_mode: str = "off",
+    carryover_state: dict[str, Any] | None = None,
     secession_fn: Callable[..., dict[str, Any] | None] | None = None,
     ally_join_fn: Callable[..., dict[str, Any] | None] | None = None,
     ceasefire_fn: Callable[..., dict[str, Any] | None] | None = None,
@@ -776,6 +777,13 @@ def advance_ticks(
         sleep_time = 0.105 - elapsed_step
         if sleep_time > 0:
             time.sleep(sleep_time)
+    if carryover_state is not None:
+        carryover_state["season_id"] = season_id
+        carryover_state["entity_gen"] = entity_gen
+        carryover_state["pending_war_grudges"] = list(pending_war_grudges)
+        carryover_state["latest_cession_hints"] = list(latest_cession_hints)
+        carryover_state["latest_adjacent_pairs"] = list(latest_adjacent_pairs)
+        carryover_state["latest_unclaimed_land_hints"] = list(latest_unclaimed_land_hints)
     return cur_tick
 
 
@@ -847,8 +855,12 @@ def run_live_bot_loop(
     bot_enabled: bool = False,
     bot_interval: int = 5,
     bot_mode: str = "off",
+    admin_id: str | None = None,
+    admin_pass: str | None = None,
+    initial_state: dict[str, Any] | None = None,
     poll_interval_secs: float = 0.5,
     max_polls: int | None = None,
+    relogin_fn: Callable[[HttpClient, str, str], dict[str, str]] | None = None,
     secession_fn: Callable[..., dict[str, Any] | None] | None = None,
     ally_join_fn: Callable[..., dict[str, Any] | None] | None = None,
     ceasefire_fn: Callable[..., dict[str, Any] | None] | None = None,
@@ -928,6 +940,24 @@ def run_live_bot_loop(
     latest_adjacent_pairs: list[list[int]] = []
     latest_unclaimed_land_hints: list[list[int]] = []
     pending_war_grudges: list[list[int]] = []
+    if (
+        initial_state is not None
+        and initial_state.get("season_id") == season_id
+        and initial_state.get("entity_gen") == entity_gen
+    ):
+        latest_cession_hints = list(initial_state.get("latest_cession_hints") or [])
+        latest_adjacent_pairs = list(initial_state.get("latest_adjacent_pairs") or [])
+        latest_unclaimed_land_hints = list(initial_state.get("latest_unclaimed_land_hints") or [])
+        pending_war_grudges = list(initial_state.get("pending_war_grudges") or [])
+
+    do_relogin = relogin_fn or admin_login
+
+    def _safe_run_event(label: str, fn: Callable[..., dict[str, Any] | None], *a: Any, **kw: Any) -> dict[str, Any] | None:
+        try:
+            return fn(*a, **kw)
+        except (ApiError, RuntimeError) as e:
+            print(f"  [{label}] 自然進行イベントをスキップしました: {e}")
+            return None
 
     print(
         f"[自然進行] tick 監視ループを開始します "
@@ -938,6 +968,8 @@ def run_live_bot_loop(
     cur_season_id = season_id
     cur_entity_gen = entity_gen
     cur_max_ticks = max_ticks
+    cur_cookies = dict(admin_cookies)
+    auth_failures = 0
     polls = 0
 
     while True:
@@ -950,9 +982,41 @@ def run_live_bot_loop(
 
         try:
             next_sid, next_gen, next_tick, next_max = fetch_admin_board_state(
-                client, admin_cookies
+                client, cur_cookies
             )
-        except (ApiError, RuntimeError) as e:
+            auth_failures = 0
+        except ApiError as e:
+            if e.status == 401:
+                if admin_id is not None and admin_pass is not None:
+                    try:
+                        cur_cookies = do_relogin(client, admin_id, admin_pass)
+                        auth_failures = 0
+                        next_sid, next_gen, next_tick, next_max = fetch_admin_board_state(
+                            client, cur_cookies
+                        )
+                        print("  [自然進行] 管理者セッション期限切れを再認証で回復しました。")
+                    except (ApiError, RuntimeError) as relogin_err:
+                        auth_failures += 1
+                        backoff = min(30.0, max(poll_interval_secs, 0.5) * (2 ** min(auth_failures, 6)))
+                        print(
+                            f"  [自然進行] 管理者再認証に失敗しました (backoff={backoff:.1f}s): {relogin_err}"
+                        )
+                        time.sleep(backoff)
+                        continue
+                else:
+                    auth_failures += 1
+                    backoff = min(30.0, max(poll_interval_secs, 0.5) * (2 ** min(auth_failures, 6)))
+                    print(
+                        f"  [自然進行] 管理者セッション期限切れ (401)、資格情報未指定のため待機 (backoff={backoff:.1f}s)"
+                    )
+                    time.sleep(backoff)
+                    continue
+            else:
+                if verbose:
+                    print(f"  [自然進行デバッグ] 状態取得スキップ: {e}")
+                time.sleep(poll_interval_secs)
+                continue
+        except RuntimeError as e:
             if verbose:
                 print(f"  [自然進行デバッグ] 状態取得スキップ: {e}")
             time.sleep(poll_interval_secs)
@@ -979,12 +1043,14 @@ def run_live_bot_loop(
         if next_tick > last_tick:
             crossed = range(last_tick + 1, next_tick + 1)
             last_tick = next_tick
+            cycle_gen = cur_entity_gen
+            cycle_aborted_for_gen = False
             if next_tick < cur_max_ticks:
                 if bot_enabled and bot_interval > 0 and any(t % bot_interval == 0 for t in crossed):
                     try:
                         step_payload: dict[str, Any] = {
                             "expected_season_id": cur_season_id,
-                            "entity_generation": cur_entity_gen,
+                            "entity_generation": cycle_gen,
                             "expected_tick_number": next_tick,
                         }
                         if pending_war_grudges:
@@ -993,7 +1059,7 @@ def run_live_bot_loop(
                             "POST",
                             "/api/admin/debug/bot/step",
                             payload=step_payload,
-                            cookies=admin_cookies,
+                            cookies=cur_cookies,
                             retry_network_errors=False,
                         )
                         rep = (bot_res or {}).get("report") or {}
@@ -1024,18 +1090,34 @@ def run_live_bot_loop(
                             strat.get("protectorates_released", 0)
                         )
                         stats["protectorate_revolts"] += int(strat.get("protectorate_revolts", 0))
-                    except (ApiError, RuntimeError) as e:
-                        if verbose:
-                            print(f"  [Botデバッグ] 自然進行 step スキップ: {e}")
+                    except ApiError as e:
+                        if e.status == 409:
+                            cycle_aborted_for_gen = True
+                            latest_cession_hints.clear()
+                            latest_adjacent_pairs.clear()
+                            latest_unclaimed_land_hints.clear()
+                            pending_war_grudges.clear()
+                        print(f"  [Bot] 自然進行 step をスキップしました: {e}")
+                    except RuntimeError as e:
+                        print(f"  [Bot] 自然進行 step をスキップしました: {e}")
 
                 if (
-                    rng is not None
+                    not cycle_aborted_for_gen
+                    and rng is not None
                     and secession_prob > 0.0
                     and secession_interval > 0
                     and any(t % secession_interval == 0 for t in crossed)
                     and rng.random() < secession_prob
                 ):
-                    seceded = run_secession(client, admin_cookies, rng, verbose=verbose)
+                    seceded = _safe_run_event(
+                        "分離独立",
+                        run_secession,
+                        client,
+                        cur_cookies,
+                        rng,
+                        expected_entity_gen=cycle_gen,
+                        verbose=verbose,
+                    )
                     if seceded is not None:
                         stats["secessions"] += 1
                         print(
@@ -1044,16 +1126,20 @@ def run_live_bot_loop(
                         )
 
                 if (
-                    rng is not None
+                    not cycle_aborted_for_gen
+                    and rng is not None
                     and diplomacy_interval > 0
                     and any(t % diplomacy_interval == 0 for t in crossed)
                 ):
                     if cession_prob > 0.0 and rng.random() < cession_prob:
-                        ces = run_cession(
+                        ces = _safe_run_event(
+                            "部分割譲",
+                            run_cession,
                             client,
-                            admin_cookies,
+                            cur_cookies,
                             rng,
                             cession_hints=latest_cession_hints,
+                            expected_entity_gen=cycle_gen,
                             verbose=verbose,
                         )
                         if ces is not None:
@@ -1063,13 +1149,16 @@ def run_live_bot_loop(
                                 f"{ces['to_faction_name']} へ {ces['cell_count']} マスを割譲しました"
                             )
                     if annex_prob > 0.0 and rng.random() < annex_prob:
-                        anx = run_annexation(
+                        anx = _safe_run_event(
+                            "併合",
+                            run_annexation,
                             client,
-                            admin_cookies,
+                            cur_cookies,
                             rng,
                             cession_hints=latest_cession_hints,
                             adjacent_pairs=latest_adjacent_pairs,
                             faction_max_members=faction_max_members,
+                            expected_entity_gen=cycle_gen,
                             verbose=verbose,
                         )
                         if anx is not None:
@@ -1079,13 +1168,16 @@ def run_live_bot_loop(
                                 f"{anx['to_faction_name']} へ全領土割譲（併合）されました"
                             )
                     if cession_request_prob > 0.0 and rng.random() < cession_request_prob:
-                        creq = run_cession_request(
+                        creq = _safe_run_event(
+                            "割譲要求",
+                            run_cession_request,
                             client,
-                            admin_cookies,
+                            cur_cookies,
                             rng,
                             cession_hints=latest_cession_hints,
                             adjacent_pairs=latest_adjacent_pairs,
                             faction_max_members=faction_max_members,
+                            expected_entity_gen=cycle_gen,
                             verbose=verbose,
                         )
                         if creq is not None:
@@ -1108,12 +1200,15 @@ def run_live_bot_loop(
                                     f"{creq['requester_name']} の要求を却下しました"
                                 )
                     if unaffiliated_prob > 0.0 and rng.random() < unaffiliated_prob:
-                        uact = run_unaffiliated(
+                        uact = _safe_run_event(
+                            "無所属",
+                            run_unaffiliated,
                             client,
-                            admin_cookies,
+                            cur_cookies,
                             rng,
                             unclaimed_land_hints=latest_unclaimed_land_hints,
                             faction_max_members=faction_max_members,
+                            expected_entity_gen=cycle_gen,
                             verbose=verbose,
                         )
                         if uact is not None:
@@ -1130,11 +1225,14 @@ def run_live_bot_loop(
                                     f"{uact['faction_name']} に参加しました"
                                 )
                     if transfer_prob > 0.0 and rng.random() < transfer_prob:
-                        tr = run_transfer(
+                        tr = _safe_run_event(
+                            "移籍",
+                            run_transfer,
                             client,
-                            admin_cookies,
+                            cur_cookies,
                             rng,
                             faction_max_members=faction_max_members,
+                            expected_entity_gen=cycle_gen,
                             verbose=verbose,
                         )
                         if tr is not None:
@@ -1147,10 +1245,13 @@ def run_live_bot_loop(
                                     f"{tr['old_faction_name']} から {tr['new_faction_name']} へ移籍しました"
                                 )
                     if vice_leader_prob > 0.0 and rng.random() < vice_leader_prob:
-                        vp = run_vice_leader(
+                        vp = _safe_run_event(
+                            "副リーダー任命",
+                            run_vice_leader,
                             client,
-                            admin_cookies,
+                            cur_cookies,
                             rng,
+                            expected_entity_gen=cycle_gen,
                             verbose=verbose,
                         )
                         if vp is not None:
@@ -1162,7 +1263,15 @@ def run_live_bot_loop(
 
                     if not (bot_enabled and bot_mode == "full"):
                         if ally_join_prob > 0.0 and rng.random() < ally_join_prob:
-                            joined = run_ally_join(client, admin_cookies, rng, verbose=verbose)
+                            joined = _safe_run_event(
+                                "途中参戦",
+                                run_ally_join,
+                                client,
+                                cur_cookies,
+                                rng,
+                                expected_entity_gen=cycle_gen,
+                                verbose=verbose,
+                            )
                             if joined is not None:
                                 stats["ally_joins"] += 1
                                 print(
@@ -1170,18 +1279,29 @@ def run_live_bot_loop(
                                     f"戦役#{joined['war_id']} の侵略側に参戦しました"
                                 )
                         if ceasefire_prob > 0.0 and rng.random() < ceasefire_prob:
-                            cf = run_ceasefire(client, admin_cookies, rng, verbose=verbose)
+                            cf = _safe_run_event(
+                                "停戦",
+                                run_ceasefire,
+                                client,
+                                cur_cookies,
+                                rng,
+                                expected_entity_gen=cycle_gen,
+                                verbose=verbose,
+                            )
                             if cf is not None:
                                 stats["ceasefires"] += 1
                                 print(
                                     f"  [停戦] tick={next_tick}: {cf['faction_a']} と {cf['faction_b']} が停戦を受諾しました"
                                 )
                         if alliance_prob > 0.0 and rng.random() < alliance_prob:
-                            al = run_alliance(
+                            al = _safe_run_event(
+                                "同盟結成",
+                                run_alliance,
                                 client,
-                                admin_cookies,
+                                cur_cookies,
                                 rng,
                                 max_alliances=max_alliances,
+                                expected_entity_gen=cycle_gen,
                                 verbose=verbose,
                             )
                             if al is not None:
@@ -1356,6 +1476,7 @@ def run_simulation(
                     bot_seed=bot_seed,
                 )
                 event_stats: dict[str, int] = {}
+                carryover_state: dict[str, Any] = {}
                 cur_tick = run_advance(
                     active_server,
                     client,
@@ -1385,6 +1506,7 @@ def run_simulation(
                     bot_enabled=bot_enabled,
                     bot_interval=getattr(args, "bot_interval", 5),
                     bot_mode=getattr(args, "bot_mode", "off"),
+                    carryover_state=carryover_state,
                 )
                 live_faction_max_members = resume_faction_max_members
                 print("\n=== シミュレーション再開完了 ===")
@@ -1593,6 +1715,7 @@ def run_simulation(
                     bot_seed=bot_seed,
                 )
                 event_stats = {}
+                carryover_state = {}
                 cur_tick = run_advance(
                     active_server,
                     client,
@@ -1622,6 +1745,7 @@ def run_simulation(
                     bot_enabled=bot_enabled,
                     bot_interval=getattr(args, "bot_interval", 5),
                     bot_mode=getattr(args, "bot_mode", "off"),
+                    carryover_state=carryover_state,
                 )
 
                 live_faction_max_members = faction_max_members
@@ -1675,6 +1799,9 @@ def run_simulation(
                 bot_enabled=bot_enabled,
                 bot_interval=getattr(args, "bot_interval", 5),
                 bot_mode=getattr(args, "bot_mode", "off"),
+                admin_id=args.admin_id,
+                admin_pass=args.admin_pass,
+                initial_state=carryover_state,
             )
             active_server.stop_gracefully()
             active_server = None

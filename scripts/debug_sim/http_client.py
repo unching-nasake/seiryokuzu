@@ -92,6 +92,17 @@ def fetch_admin_board_state(
     client: HttpClient, admin_cookies: dict[str, str]
 ) -> tuple[int, str, int, int]:
     """(season_id, entity_generation, tick_number, max_ticks) を返す。"""
+    try:
+        sync_data, _ = client.request("GET", "/api/admin/debug/sync", cookies=admin_cookies)
+        return (
+            int(sync_data["season_id"]),
+            str(sync_data["entity_generation"]),
+            int(sync_data["tick_number"]),
+            int(sync_data["max_ticks"]),
+        )
+    except ApiError as e:
+        if e.status != 404:
+            raise
     accounts_data, _ = client.request("GET", "/api/admin/debug/accounts", cookies=admin_cookies)
     season_status, _ = client.request("GET", "/api/season/status")
     return (
@@ -118,12 +129,18 @@ def impersonate_user(
     admin_cookies: dict[str, str],
     entity_gen: str | None,
     user_id: int,
+    *,
+    for_bot: bool = True,
 ) -> dict[str, str] | None:
     """管理デバッグ API の代理ログインで指定ユーザーのセッション cookie を取得する。"""
     imp_res, imp_cookies = client.request(
         "POST",
         "/api/admin/debug/impersonate",
-        payload={"user_id": user_id, "entity_generation": entity_gen},
+        payload={
+            "user_id": user_id,
+            "entity_generation": entity_gen,
+            "for_bot": bool(for_bot),
+        },
         cookies=admin_cookies,
         retry_network_errors=False,
     )

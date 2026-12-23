@@ -60,6 +60,44 @@ pub async fn admin_reverse_dns(
     }
 }
 
+/// `dev_mode` 限定: 全アカウント・全勢力収支を構築せず、確定 Tick・盤面世代・上限・フェーズのみ返す軽量同期 API
+pub async fn admin_debug_sync(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_read_rate_limit(&state, &ip) {
+        return r;
+    }
+    if !state.config.dev_mode {
+        return api_err(StatusCode::FORBIDDEN, "開発モードが無効です");
+    }
+    if let Err(response) = resolve_admin_session(&state, &headers).await {
+        return response;
+    }
+    let season_id = state.current_season_id();
+    let entity_generation = match state.current_entity_generation().await {
+        Ok(gen) => gen,
+        Err(e) => return api_internal_err("エンティティ世代取得失敗", e),
+    };
+    let tick_number = state.current_tick_number();
+    let max_ticks = state.current_game_rules().max_ticks;
+    let phase = match state.current_phase() {
+        crate::season::SeasonPhase::Active => "active",
+        crate::season::SeasonPhase::Preparation => "preparation",
+        crate::season::SeasonPhase::Frozen => "frozen",
+    };
+    Json(serde_json::json!({
+        "season_id": season_id,
+        "entity_generation": entity_generation,
+        "tick_number": tick_number,
+        "max_ticks": max_ticks,
+        "phase": phase,
+    }))
+    .into_response()
+}
+
 pub async fn admin_debug_list_accounts(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,
@@ -969,6 +1007,8 @@ pub async fn admin_debug_seed_factions(
 pub struct AdminImpersonatePayload {
     pub user_id: i64,
     pub entity_generation: Option<String>,
+    #[serde(default)]
+    pub for_bot: bool,
 }
 
 pub async fn admin_debug_impersonate(
@@ -1012,10 +1052,22 @@ pub async fn admin_debug_impersonate(
             }
             Err(resp) => return resp,
         };
+        if payload.for_bot && state.current_online_user_ids().contains(&target_user_id) {
+            return api_err_with_code(
+                StatusCode::CONFLICT,
+                "human_user_online",
+                "人間がオンライン操作中のため Bot 代理ログインを中止しました",
+            );
+        }
         let (token, cookie) = match rotate_session(&state, tx, SessionOwner::Impersonation(target_user_id), old_cookie_tok).await {
             Ok(session) => session,
             Err(response) => return response,
         };
+        if payload.for_bot {
+            state
+                .debug_bot_session_tokens
+                .insert(hash_session_token(&token), target_user_id);
+        }
 
         tracing::warn!(
             "管理者監査ログ: admin_id={} が user_id={} ({}) への代理ログインを実行",

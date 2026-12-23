@@ -423,6 +423,9 @@ pub struct AppState {
     ws_conn_seq: AtomicU64,
     /// 起動プロセスごとに一意な乱数（再起動やバックアップ復元を跨いだ一覧世代識別に使う）
     pub boot_nonce: u64,
+    /// `dev_mode` 限定: Bot 代理ログインで発行したセッショントークンハッシュ -> user_id
+    /// （通常の本人セッションや管理者の手動代理ログインは含めない）
+    pub debug_bot_session_tokens: DashMap<String, i64>,
 }
 
 /// 既存トランザクション内で game_settings テーブルへ設定値を保存し、文脈付きエラー文字列を返す
@@ -699,6 +702,7 @@ impl AppState {
             web_push_dropped_count: AtomicU64::new(0),
             ws_conn_seq: AtomicU64::new(1),
             boot_nonce: rand::random::<u64>(),
+            debug_bot_session_tokens: DashMap::new(),
         }
     }
 

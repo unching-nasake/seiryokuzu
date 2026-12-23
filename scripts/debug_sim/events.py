@@ -21,6 +21,23 @@ def _is_online(acc: dict[str, Any]) -> bool:
     return bool(acc.get("is_online", False))
 
 
+def _matches_expected_entity_gen(
+    actual_gen: Any,
+    expected_entity_gen: str | None,
+    *,
+    verbose: bool = False,
+) -> bool:
+    """期待する盤面世代が指定されている場合、取得したスナップショットと一致するか照合する。"""
+    if expected_entity_gen is not None and str(actual_gen or "") != expected_entity_gen:
+        if verbose:
+            print(
+                f"  [イベントデバッグ] 盤面世代不一致のため中止 "
+                f"(expected={expected_entity_gen}, actual={actual_gen})"
+            )
+        return False
+    return True
+
+
 def _faction_leader_map(accounts: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
     """各勢力の代表者（リーダー優先、次点で副リーダー）を返す。代表者がオンライン中の勢力は除外する。"""
     leaders: dict[int, dict[str, Any]] = {}
@@ -91,6 +108,7 @@ def try_random_secession(
     rng: random.Random,
     *,
     max_candidates: int = 5,
+    expected_entity_gen: str | None = None,
     verbose: bool = False,
 ) -> dict[str, Any] | None:
     """
@@ -111,6 +129,8 @@ def try_random_secession(
         diplomacy = {}
 
     entity_gen = snapshot.get("entity_generation")
+    if not _matches_expected_entity_gen(entity_gen, expected_entity_gen, verbose=verbose):
+        return None
     accounts = snapshot.get("accounts") or []
     factions = snapshot.get("factions") or []
     used_names = {str(f.get("name", "")) for f in factions if f.get("name")}
@@ -271,6 +291,7 @@ def try_random_ally_join(
     admin_cookies: dict[str, str],
     rng: random.Random,
     *,
+    expected_entity_gen: str | None = None,
     verbose: bool = False,
 ) -> dict[str, Any] | None:
     """未参戦の侵略側同盟国を 1 つランダムに途中参戦させる。"""
@@ -283,6 +304,8 @@ def try_random_ally_join(
         return None
 
     entity_gen = snapshot.get("entity_generation")
+    if not _matches_expected_entity_gen(entity_gen, expected_entity_gen, verbose=verbose):
+        return None
     leaders = _faction_leader_map(snapshot.get("accounts") or [])
     invitees: list[tuple[int, int, str]] = []
     for camp in diplomacy.get("campaigns") or []:
@@ -333,6 +356,7 @@ def try_random_ceasefire(
     admin_cookies: dict[str, str],
     rng: random.Random,
     *,
+    expected_entity_gen: str | None = None,
     verbose: bool = False,
 ) -> dict[str, Any] | None:
     """交戦中のペアを 1 つ選び、停戦提案・受諾を実行する。"""
@@ -345,6 +369,8 @@ def try_random_ceasefire(
         return None
 
     entity_gen = snapshot.get("entity_generation")
+    if not _matches_expected_entity_gen(entity_gen, expected_entity_gen, verbose=verbose):
+        return None
     leaders = _faction_leader_map(snapshot.get("accounts") or [])
     faction_names = {
         int(f["id"]): str(f.get("name", f["id"])) for f in snapshot.get("factions") or []
@@ -416,6 +442,7 @@ def try_random_alliance(
     rng: random.Random,
     *,
     max_alliances: int | None = None,
+    expected_entity_gen: str | None = None,
     verbose: bool = False,
 ) -> dict[str, Any] | None:
     """未加盟勢力 2 つから新規同盟を結成し、招待・受諾を実行する。"""
@@ -443,6 +470,8 @@ def try_random_alliance(
             allied_fids.add(int(m))
 
     entity_gen = snapshot.get("entity_generation")
+    if not _matches_expected_entity_gen(entity_gen, expected_entity_gen, verbose=verbose):
+        return None
     leaders = _faction_leader_map(snapshot.get("accounts") or [])
     faction_names = {
         int(f["id"]): str(f.get("name", f["id"])) for f in snapshot.get("factions") or []
@@ -646,6 +675,7 @@ def try_random_cession(
     rng: random.Random,
     *,
     cession_hints: list[dict[str, Any]] | None = None,
+    expected_entity_gen: str | None = None,
     verbose: bool = False,
 ) -> dict[str, Any] | None:
     """
@@ -663,6 +693,8 @@ def try_random_cession(
         return None
 
     entity_gen = snapshot.get("entity_generation")
+    if not _matches_expected_entity_gen(entity_gen, expected_entity_gen, verbose=verbose):
+        return None
     leaders = _faction_leader_map(snapshot.get("accounts") or [])
     factions = snapshot.get("factions") or []
     faction_stats: dict[int, dict[str, Any]] = {}
@@ -757,6 +789,7 @@ def try_random_annexation(
     cession_hints: list[dict[str, Any]] | None = None,
     adjacent_pairs: list[list[int]] | None = None,
     faction_max_members: int = 0,
+    expected_entity_gen: str | None = None,
     verbose: bool = False,
 ) -> dict[str, Any] | None:
     """
@@ -772,6 +805,8 @@ def try_random_annexation(
         return None
 
     entity_gen = snapshot.get("entity_generation")
+    if not _matches_expected_entity_gen(entity_gen, expected_entity_gen, verbose=verbose):
+        return None
     strict_leaders = _strict_faction_leader_map(snapshot.get("accounts") or [])
     any_leaders = _faction_leader_map(snapshot.get("accounts") or [])
     factions = snapshot.get("factions") or []
@@ -886,6 +921,7 @@ def try_random_cession_request(
     cession_hints: list[dict[str, Any]] | None = None,
     adjacent_pairs: list[list[int]] | None = None,
     faction_max_members: int = 0,
+    expected_entity_gen: str | None = None,
     verbose: bool = False,
 ) -> dict[str, Any] | None:
     """
@@ -903,6 +939,8 @@ def try_random_cession_request(
         return None
 
     entity_gen = snapshot.get("entity_generation")
+    if not _matches_expected_entity_gen(entity_gen, expected_entity_gen, verbose=verbose):
+        return None
     strict_leaders = _strict_faction_leader_map(snapshot.get("accounts") or [])
     any_leaders = _faction_leader_map(snapshot.get("accounts") or [])
     factions = snapshot.get("factions") or []
@@ -1084,6 +1122,7 @@ def try_random_unaffiliated_action(
     *,
     unclaimed_land_hints: list[list[int]] | None = None,
     faction_max_members: int = 0,
+    expected_entity_gen: str | None = None,
     verbose: bool = False,
 ) -> dict[str, Any] | None:
     """
@@ -1098,6 +1137,8 @@ def try_random_unaffiliated_action(
         return None
 
     entity_gen = snapshot.get("entity_generation")
+    if not _matches_expected_entity_gen(entity_gen, expected_entity_gen, verbose=verbose):
+        return None
     accounts = snapshot.get("accounts") or []
     factions = snapshot.get("factions") or []
     unaffiliated = [
@@ -1121,7 +1162,12 @@ def try_random_unaffiliated_action(
         not open_factions or len(factions) <= 4 or rng.random() < 0.30
     )
     actor = rng.choice(unaffiliated)
-    cookies = impersonate_user(client, admin_cookies, entity_gen, int(actor["id"]))
+    try:
+        cookies = impersonate_user(client, admin_cookies, entity_gen, int(actor["id"]))
+    except (ApiError, RuntimeError) as e:
+        if verbose:
+            print(f"  [無所属デバッグ] 代理ログイン失敗 (uid={actor['id']}): {e}")
+        return None
     if cookies is None:
         return None
 
@@ -1192,6 +1238,7 @@ def try_random_member_transfer(
     rng: random.Random,
     *,
     faction_max_members: int = 0,
+    expected_entity_gen: str | None = None,
     verbose: bool = False,
 ) -> dict[str, Any] | None:
     """
@@ -1207,6 +1254,8 @@ def try_random_member_transfer(
         return None
 
     entity_gen = snapshot.get("entity_generation")
+    if not _matches_expected_entity_gen(entity_gen, expected_entity_gen, verbose=verbose):
+        return None
     accounts = snapshot.get("accounts") or []
     factions = snapshot.get("factions") or []
     faction_stats: dict[int, dict[str, Any]] = {}
@@ -1340,6 +1389,7 @@ def try_random_vice_leader_promotion(
     admin_cookies: dict[str, str],
     rng: random.Random,
     *,
+    expected_entity_gen: str | None = None,
     verbose: bool = False,
 ) -> dict[str, Any] | None:
     """
@@ -1354,6 +1404,8 @@ def try_random_vice_leader_promotion(
         return None
 
     entity_gen = snapshot.get("entity_generation")
+    if not _matches_expected_entity_gen(entity_gen, expected_entity_gen, verbose=verbose):
+        return None
     accounts = snapshot.get("accounts") or []
     factions = snapshot.get("factions") or []
     faction_names = {

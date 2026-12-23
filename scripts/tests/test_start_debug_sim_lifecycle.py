@@ -310,6 +310,8 @@ class StartDebugSimLifecycleTests(StartDebugSimTestBase):
         class FakeClient:
             def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
                 calls.append({"method": method, "path": path, "payload": payload, "headers": headers})
+                if path == "/api/admin/debug/sync":
+                    raise sim.ApiError(404, "not found")
                 if path == "/api/admin/debug/accounts":
                     return {"season_id": 1, "entity_generation": "gen-1"}, {}
                 if path == "/api/season/status":
@@ -361,6 +363,8 @@ class StartDebugSimLifecycleTests(StartDebugSimTestBase):
 
         class FakeClient:
             def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/debug/sync":
+                    raise sim.ApiError(404, "not found")
                 if path == "/api/admin/debug/accounts":
                     return {"season_id": 1, "entity_generation": "gen-2"}, {}
                 if path == "/api/season/status":
@@ -491,6 +495,305 @@ class StartDebugSimLifecycleTests(StartDebugSimTestBase):
         self.assertEqual(bot_steps, [10, 15])
         self.assertEqual(len(event_calls), 2)
         self.assertEqual(stats["tactical_actions"], 4)
+
+    def test_fetch_admin_board_state_prefers_lightweight_sync(self) -> None:
+        from debug_sim.http_client import fetch_admin_board_state
+
+        called_paths: list[str] = []
+
+        class SyncClient:
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                called_paths.append(path)
+                if path == "/api/admin/debug/sync":
+                    return {
+                        "season_id": 2,
+                        "entity_generation": "gen-sync",
+                        "tick_number": 42,
+                        "max_ticks": 1000,
+                        "phase": "active",
+                    }, {}
+                raise AssertionError(f"should not call heavy endpoint: {method} {path}")
+
+        res = fetch_admin_board_state(SyncClient(), {"seiryokuzu_admin_session": "adm"})  # type: ignore[arg-type]
+        self.assertEqual(res, (2, "gen-sync", 42, 1000))
+        self.assertEqual(called_paths, ["/api/admin/debug/sync"])
+
+    def test_live_bot_loop_recovers_from_401_and_backs_off_on_relogin_failure(self) -> None:
+        from debug_sim.runner import run_live_bot_loop
+
+        class DummyProc:
+            def poll(self):
+                return None
+
+        class DummyServer:
+            proc = DummyProc()
+
+        bot_steps: list[int] = []
+        relogin_calls: list[tuple[str, str]] = []
+        state_calls = 0
+
+        def fake_board_state(_client, cookies):
+            nonlocal state_calls
+            state_calls += 1
+            if state_calls == 1:
+                raise sim.ApiError(401, "expired")
+            return 1, "gen-1", 10, 20
+
+        class DummyClient:
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/debug/bot/step":
+                    bot_steps.append(int(payload["expected_tick_number"]))
+                    return {"report": {"tactical_actions": 1, "diplomacy_ran": False}}, {}
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        def fake_relogin(_client, aid, apw):
+            relogin_calls.append((aid, apw))
+            return {"seiryokuzu_admin_session": "fresh"}
+
+        with mock.patch.object(sim._runner, "fetch_admin_board_state", side_effect=fake_board_state):
+            rc = run_live_bot_loop(
+                DummyServer(),  # type: ignore[arg-type]
+                DummyClient(),  # type: ignore[arg-type]
+                {"seiryokuzu_admin_session": "stale"},
+                season_id=1,
+                entity_gen="gen-1",
+                cur_tick=9,
+                max_ticks=20,
+                bot_enabled=True,
+                bot_interval=5,
+                bot_mode="full",
+                admin_id="admin",
+                admin_pass="secret",
+                poll_interval_secs=0.0,
+                max_polls=1,
+                relogin_fn=fake_relogin,
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(relogin_calls, [("admin", "secret")])
+        self.assertEqual(bot_steps, [10])
+
+        # 再認証失敗時はバックオフ待機し、無限連続 401 を防ぐ
+        sleeps: list[float] = []
+        with mock.patch.object(
+            sim._runner,
+            "fetch_admin_board_state",
+            side_effect=sim.ApiError(401, "expired"),
+        ):
+            with mock.patch.object(sim._runner.time, "sleep", side_effect=lambda s: sleeps.append(s)):
+                rc2 = run_live_bot_loop(
+                    DummyServer(),  # type: ignore[arg-type]
+                    DummyClient(),  # type: ignore[arg-type]
+                    {"seiryokuzu_admin_session": "stale"},
+                    season_id=1,
+                    entity_gen="gen-1",
+                    cur_tick=9,
+                    max_ticks=20,
+                    bot_enabled=True,
+                    bot_interval=5,
+                    bot_mode="full",
+                    admin_id="admin",
+                    admin_pass="wrong",
+                    poll_interval_secs=0.5,
+                    max_polls=3,
+                    relogin_fn=lambda *_: (_ for _ in ()).throw(sim.ApiError(401, "bad password")),
+                )
+        self.assertEqual(rc2, 0)
+        self.assertEqual(len(sleeps), 3)
+        self.assertTrue(sleeps[0] < sleeps[1] < sleeps[2])
+
+    def test_live_bot_loop_continues_when_optional_event_raises(self) -> None:
+        from debug_sim.runner import run_live_bot_loop
+
+        class DummyProc:
+            def poll(self):
+                return None
+
+        class DummyServer:
+            proc = DummyProc()
+
+        bot_steps: list[int] = []
+        ticks_seq = iter([10, 15])
+
+        class DummyClient:
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/debug/bot/step":
+                    bot_steps.append(int(payload["expected_tick_number"]))
+                    return {"report": {"tactical_actions": 1, "diplomacy_ran": True}}, {}
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        def failing_event(*a, **kw):
+            raise sim.ApiError(404, "user deleted")
+
+        with mock.patch.object(
+            sim._runner,
+            "fetch_admin_board_state",
+            side_effect=lambda *_: (1, "gen-1", next(ticks_seq), 50),
+        ):
+            rc = run_live_bot_loop(
+                DummyServer(),  # type: ignore[arg-type]
+                DummyClient(),  # type: ignore[arg-type]
+                {"seiryokuzu_admin_session": "adm"},
+                season_id=1,
+                entity_gen="gen-1",
+                cur_tick=9,
+                max_ticks=50,
+                rng=sim.random.Random(1),
+                unaffiliated_prob=1.0,
+                diplomacy_interval=5,
+                bot_enabled=True,
+                bot_interval=5,
+                bot_mode="full",
+                poll_interval_secs=0.0,
+                max_polls=2,
+                unaffiliated_fn=failing_event,
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(bot_steps, [10, 15])
+
+    def test_live_bot_loop_aborts_cycle_when_board_generation_changes(self) -> None:
+        from debug_sim.runner import run_live_bot_loop
+
+        class DummyProc:
+            def poll(self):
+                return None
+
+        class DummyServer:
+            proc = DummyProc()
+
+        events_seen: list[str | None] = []
+        bot_calls: list[tuple[str, int]] = []
+        # poll 1: gen-A tick 10 (bot step returns 409) -> same-cycle Python events aborted
+        # poll 2: gen-B tick 5 (generation switch detected)
+        # poll 3: gen-B tick 10 (bot step succeeds) -> Python event runs with gen-B
+        board_seq = iter([
+            (1, "gen-A", 10, 50),
+            (1, "gen-B", 5, 50),
+            (1, "gen-B", 10, 50),
+        ])
+
+        class DummyClient:
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/debug/bot/step":
+                    bot_calls.append((str(payload["entity_generation"]), int(payload["expected_tick_number"])))
+                    if payload["entity_generation"] == "gen-A":
+                        raise sim.ApiError(409, "entity_generation_mismatch", "entity_generation_mismatch")
+                    return {"report": {"tactical_actions": 1, "diplomacy_ran": True}}, {}
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        with mock.patch.object(
+            sim._runner,
+            "fetch_admin_board_state",
+            side_effect=lambda *_: next(board_seq),
+        ):
+            rc = run_live_bot_loop(
+                DummyServer(),  # type: ignore[arg-type]
+                DummyClient(),  # type: ignore[arg-type]
+                {"seiryokuzu_admin_session": "adm"},
+                season_id=1,
+                entity_gen="gen-A",
+                cur_tick=9,
+                max_ticks=50,
+                rng=sim.random.Random(1),
+                unaffiliated_prob=1.0,
+                diplomacy_interval=5,
+                bot_enabled=True,
+                bot_interval=5,
+                bot_mode="full",
+                poll_interval_secs=0.0,
+                max_polls=3,
+                unaffiliated_fn=lambda *a, **kw: (events_seen.append(kw.get("expected_entity_gen")), None)[1],
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(bot_calls, [("gen-A", 10), ("gen-B", 10)])
+        self.assertEqual(events_seen, ["gen-B"])
+
+    def test_carryover_grudges_preserved_until_diplomacy_and_cleared_on_gen_change(self) -> None:
+        from debug_sim.runner import run_live_bot_loop
+
+        class DummyProc:
+            def poll(self):
+                return None
+
+        class DummyServer:
+            proc = DummyProc()
+
+        sent_grudges: list[list[list[int]] | None] = []
+        board_seq = iter([
+            (1, "gen-1", 5, 50),   # 非外交ステップ -> 因縁保持
+            (1, "gen-1", 10, 50),  # 外交ステップ成功 -> 因縁消費
+            (1, "gen-1", 15, 50),  # 消費済み
+        ])
+        diplomacy_seq = iter([False, True, False])
+
+        class DummyClient:
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/debug/bot/step":
+                    sent_grudges.append(payload.get("war_grudges"))
+                    return {"report": {"tactical_actions": 0, "diplomacy_ran": next(diplomacy_seq)}}, {}
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        with mock.patch.object(
+            sim._runner,
+            "fetch_admin_board_state",
+            side_effect=lambda *_: next(board_seq),
+        ):
+            rc = run_live_bot_loop(
+                DummyServer(),  # type: ignore[arg-type]
+                DummyClient(),  # type: ignore[arg-type]
+                {"seiryokuzu_admin_session": "adm"},
+                season_id=1,
+                entity_gen="gen-1",
+                cur_tick=4,
+                max_ticks=50,
+                bot_enabled=True,
+                bot_interval=5,
+                bot_mode="full",
+                initial_state={
+                    "season_id": 1,
+                    "entity_gen": "gen-1",
+                    "pending_war_grudges": [[2, 3]],
+                },
+                poll_interval_secs=0.0,
+                max_polls=3,
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(sent_grudges, [[[2, 3]], [[2, 3]], None])
+
+        # 盤面世代が異なれば持ち越さない
+        sent_after_switch: list[list[list[int]] | None] = []
+
+        class DummyClient2:
+            def request(self, method, path, payload=None, cookies=None, headers=None, **kwargs):
+                if path == "/api/admin/debug/bot/step":
+                    sent_after_switch.append(payload.get("war_grudges"))
+                    return {"report": {"tactical_actions": 0, "diplomacy_ran": True}}, {}
+                raise AssertionError(f"unexpected: {method} {path}")
+
+        with mock.patch.object(
+            sim._runner,
+            "fetch_admin_board_state",
+            side_effect=lambda *_: (1, "gen-2", 5, 50),
+        ):
+            run_live_bot_loop(
+                DummyServer(),  # type: ignore[arg-type]
+                DummyClient2(),  # type: ignore[arg-type]
+                {"seiryokuzu_admin_session": "adm"},
+                season_id=1,
+                entity_gen="gen-2",
+                cur_tick=4,
+                max_ticks=50,
+                bot_enabled=True,
+                bot_interval=5,
+                bot_mode="full",
+                initial_state={
+                    "season_id": 1,
+                    "entity_gen": "gen-1",
+                    "pending_war_grudges": [[2, 3]],
+                },
+                poll_interval_secs=0.0,
+                max_polls=1,
+            )
+        self.assertEqual(sent_after_switch, [None])
 
 
 if __name__ == "__main__":

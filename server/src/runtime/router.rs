@@ -172,10 +172,15 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
     // 開発用デバッグ勢力生成・代理ログイン・Bot制御は dev_mode 有効時のみ登録する
     if state.config.dev_mode {
         api_router = api_router
+            .route("/api/admin/debug/sync", get(api::admin_debug_sync))
             .route("/api/admin/debug/seed_factions", post(api::admin_debug_seed_factions))
             .route("/api/admin/debug/impersonate", post(api::admin_debug_impersonate))
             .route("/api/admin/debug/bot/config", post(api::admin_debug_bot_config))
-            .route("/api/admin/debug/bot/step", post(api::admin_debug_bot_step));
+            .route("/api/admin/debug/bot/step", post(api::admin_debug_bot_step))
+            .layer(from_fn_with_state(
+                Arc::clone(&state),
+                reject_bot_impersonation_if_user_online_middleware,
+            ));
     }
 
     // 未定義の /api/* パスが静的ファイルフォールバック(index.html)に流れないよう 404 JSON を返す
@@ -448,6 +453,56 @@ async fn http_request_timeout_middleware(req: Request, next: Next) -> Response {
         Duration::from_secs(60)
     };
     http_request_timeout_with_duration(req, next, timeout).await
+}
+
+/// `dev_mode` 限定: Bot 代理ログインセッションによる状態変更時に、対象ユーザーが既に WS オンライン中なら 409 で拒否する。
+/// 通常の本人セッション・管理者の手動代理ログイン・通常 Tick の自動塗りには影響しない。
+async fn reject_bot_impersonation_if_user_online_middleware(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if state.config.dev_mode
+        && matches!(
+            *req.method(),
+            Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+        )
+        && !state.debug_bot_session_tokens.is_empty()
+    {
+        let tok_opt = req
+            .headers()
+            .get(header::COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|cookie_hdr| {
+                cookie_hdr.split(';').find_map(|part| {
+                    let (k, val) = part.trim().split_once('=')?;
+                    (k == "seiryokuzu_session").then(|| val.trim().to_string())
+                })
+            })
+            .or_else(|| {
+                req.headers()
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|h| h.strip_prefix("Bearer ").map(|s| s.trim().to_string()))
+            });
+        if let Some(tok) = tok_opt {
+            let tok_hash = crate::auth::hash_session_token(&tok);
+            if let Some(uid_entry) = state.debug_bot_session_tokens.get(&tok_hash) {
+                let uid = *uid_entry.value();
+                if state.current_online_user_ids().contains(&uid) {
+                    return (
+                        StatusCode::CONFLICT,
+                        axum::Json(serde_json::json!({
+                            "error": "人間がオンライン操作中のため Bot 操作を中止しました",
+                            "code": "human_user_online",
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+    }
+    next.run(req).await
 }
 
 /// シャットダウン処理中の新規状態変更系 HTTP リクエストを 503 で拒否するミドルウェア
