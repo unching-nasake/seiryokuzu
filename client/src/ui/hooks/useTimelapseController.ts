@@ -571,7 +571,11 @@ export function useTimelapseController({
         factions: resolveTimelapseFactionsForFrame(timelapseFactionsRef.current, meta.id),
         myFactionId: 0,
         myWarSet: new Set(),
-        alliances: resolveTimelapseAlliancesForFrame(timelapseAllianceHistoryRef.current, meta.id),
+        alliances: resolveTimelapseAlliancesForFrame(
+          timelapseAllianceHistoryRef.current,
+          meta.id,
+          timelapseDiplomacySnapshotsRef.current
+        ),
         myTruceSet: undefined,
         protectorates: frameProtectorates,
         factionNames: buildFactionNamesMap(timelapseFactionsRef.current, meta.id),

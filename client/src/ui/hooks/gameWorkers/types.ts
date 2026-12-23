@@ -20,6 +20,7 @@ import {
   SeasonPhase,
   SeasonStatus,
   TimelapseAllianceHistoryEntry,
+  TimelapseDiplomacySnapshotEntry,
   TimelapseFactionMeta,
   TimelapseWarSnapshotEntry,
   UserProfile,
@@ -208,6 +209,7 @@ export interface UseGameWorkersParams {
   timelapseMode: boolean;
   timelapseFactions: TimelapseFactionMeta[];
   timelapseAllianceHistory?: TimelapseAllianceHistoryEntry[];
+  timelapseDiplomacySnapshots?: TimelapseDiplomacySnapshotEntry[];
   showTimelapseWarLines?: boolean;
   timelapseWars?: readonly TimelapseWarSnapshotEntry[];
   timelapseProtectorates?: ReadonlyArray<{ suzerain_faction_id: number; protectorate_faction_id: number }>;

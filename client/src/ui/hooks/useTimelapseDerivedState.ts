@@ -47,9 +47,19 @@ export function useTimelapseDerivedState({
   const effectiveTopBannerAlliances = useMemo(
     () =>
       timelapseMode
-        ? resolveTimelapseAlliancesForFrame(timelapseAllianceHistory, timelapseDisplayedFrameId)
+        ? resolveTimelapseAlliancesForFrame(
+            timelapseAllianceHistory,
+            timelapseDisplayedFrameId,
+            timelapseDiplomacySnapshots
+          )
         : diplomacyAlliances,
-    [timelapseMode, timelapseAllianceHistory, timelapseDisplayedFrameId, diplomacyAlliances]
+    [
+      timelapseMode,
+      timelapseAllianceHistory,
+      timelapseDiplomacySnapshots,
+      timelapseDisplayedFrameId,
+      diplomacyAlliances,
+    ]
   );
   const hasTimelapseDiplomacyData =
     timelapseDiplomacySnapshots.length > 0 || timelapseEvents.length > 0;

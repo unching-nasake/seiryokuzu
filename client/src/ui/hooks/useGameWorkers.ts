@@ -121,6 +121,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     timelapseMode,
     timelapseFactions,
     timelapseAllianceHistory = [],
+    timelapseDiplomacySnapshots = [],
     showTimelapseWarLines = true,
     timelapseWars,
     timelapseProtectorates,
@@ -581,6 +582,8 @@ export function useGameWorkers(params: UseGameWorkersParams) {
   timelapseFactionsRef.current = timelapseFactions;
   const timelapseAllianceHistoryRef = useRef(timelapseAllianceHistory);
   timelapseAllianceHistoryRef.current = timelapseAllianceHistory;
+  const timelapseDiplomacySnapshotsRef = useRef(timelapseDiplomacySnapshots);
+  timelapseDiplomacySnapshotsRef.current = timelapseDiplomacySnapshots;
   const liveFactionsRef = useRef(factions);
   liveFactionsRef.current = factions;
 
@@ -600,10 +603,18 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       timelapseMode
         ? resolveTimelapseAlliancesForFrame(
             timelapseAllianceHistory,
-            timelapseDisplayedFrameId ?? lastTimelapseFrameIdRef.current
+            timelapseDisplayedFrameId ?? lastTimelapseFrameIdRef.current,
+            timelapseDiplomacySnapshots
           )
         : alliances,
-    [timelapseMode, timelapseAllianceHistory, timelapseDisplayedFrameId, alliances, lastTimelapseFrameIdRef]
+    [
+      timelapseMode,
+      timelapseAllianceHistory,
+      timelapseDiplomacySnapshots,
+      timelapseDisplayedFrameId,
+      alliances,
+      lastTimelapseFrameIdRef,
+    ]
   );
 
   const timelapseFactionMap = useMemo(
@@ -764,7 +775,11 @@ export function useGameWorkers(params: UseGameWorkersParams) {
         myFactionId: isTimelapse ? 0 : (cur.user?.faction_id ?? 0),
         myWarSet: isTimelapse ? EMPTY_WAR_SET : cur.myWarSet,
         alliances: isTimelapse
-          ? resolveTimelapseAlliancesForFrame(timelapseAllianceHistoryRef.current, tlFrameId)
+          ? resolveTimelapseAlliancesForFrame(
+              timelapseAllianceHistoryRef.current,
+              tlFrameId,
+              timelapseDiplomacySnapshotsRef.current
+            )
           : cur.diplomacy.alliances,
         myTruceSet: isTimelapse ? undefined : cur.myTruceSet,
         protectorates: protectoratesRef.current,
