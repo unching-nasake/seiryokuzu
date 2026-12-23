@@ -13,7 +13,6 @@ export type TimelapseKeyAction =
   | { type: 'jumpEnd' }
   | { type: 'stepSpeed'; delta: -1 | 1 }
   | { type: 'toggleLeaderboard' }
-  | { type: 'toggleEventLog' }
   | { type: 'toggleFactionNames' }
   | { type: 'toggleWarLines' }
   | { type: 'toggleShortcuts' }
@@ -94,7 +93,6 @@ export function getTimelapseShortcutGuide(standaloneMode: boolean): TimelapseSho
     { keys: ['Home', 'End'], label: '先頭 / 末尾へ移動' },
     { keys: ['[', ']'], label: '再生速度ダウン / アップ（< / > も可）' },
     { keys: ['L'], label: 'リーダーボード・情勢表示切替' },
-    { keys: ['E'], label: '流れるログ表示切替' },
     { keys: ['N'], label: '勢力名表示切替' },
     { keys: ['W'], label: '交戦線表示切替' },
     {
@@ -164,9 +162,6 @@ export function resolveTimelapseKeyAction(
   const lower = e.key.toLowerCase();
   if (lower === 'l') {
     return { type: 'toggleLeaderboard' };
-  }
-  if (lower === 'e') {
-    return { type: 'toggleEventLog' };
   }
   if (lower === 'n') {
     return { type: 'toggleFactionNames' };

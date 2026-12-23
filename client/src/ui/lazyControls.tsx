@@ -92,14 +92,3 @@ export const TimelapseLeaderboard = createLazyComponent(
   },
   props => <aside class="timelapse-leaderboard"><ControlStatus {...props} /></aside>
 );
-
-export const TimelapseEventFeed = createLazyComponent(
-  () => import('./TimelapseEventFeed').then(m => m.TimelapseEventFeed),
-  {
-    loadingLabel: 'イベントログを読み込み中…',
-    errorLabel: 'イベントログの読み込みエラー',
-    errorMessage: 'イベントログを読み込めませんでした。',
-    getCloseHandler: p => p.onClose,
-  },
-  props => <aside class="timelapse-event-feed"><ControlStatus {...props} /></aside>
-);

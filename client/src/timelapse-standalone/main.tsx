@@ -37,7 +37,6 @@ import {
   loadStandaloneTimelapseFromDocument,
   putTimelapseCacheEntry,
   touchTimelapseCacheEntry,
-  resolveInitialActiveCompactPanel,
   resolveStandaloneOverlayMode,
   resolveTimelapseAlliancesForFrame,
   resolveTimelapseDiplomacyState,
@@ -48,12 +47,10 @@ import {
   resolveTimelapseFrameRenderRules,
   resolveTimelapseKeyAction,
   resolveTimelapseLeaderboardState,
-  resolveTimelapsePanelVisibility,
   STANDALONE_TIMELAPSE_VIEWER_SPLIT_FORMAT_MARKER,
   StandaloneOverlayMode,
   StandaloneTimelapseMeta,
   stepTimelapseSpeed,
-  type TimelapseCompactPanel,
   TimelapseFrameReconstructor,
   TimelapseLeaderboardSnapshot,
   TimelapseLeaderboardState,
@@ -62,9 +59,7 @@ import { computeWheelZoomFactor } from '../shared/wheelZoom';
 import { BoardViewportOverlays, WebGlUnsupportedView } from '../ui/BoardViewportOverlays';
 import { useTimelapseTimer } from '../ui/hooks/useTimelapseTimer';
 import { TimelapseBar } from '../ui/TimelapseBar';
-import { TimelapseEventFeed } from '../ui/TimelapseEventFeed';
 import { TimelapseLeaderboard } from '../ui/TimelapseLeaderboard';
-import { useCompactViewport } from '../ui/useCompactViewport';
 import standaloneCss from './standalone.css?inline';
 
 const MAX_LABEL_ANCHOR_CACHE_ENTRIES = 500;
@@ -128,47 +123,9 @@ function StandaloneTimelapseApp({
   const [showFactionNames, setShowFactionNames] = useState<boolean>(
     meta.initial_settings?.showFactionNames ?? true
   );
-  const { isMobile } = useCompactViewport();
   const [showLeaderboard, setShowLeaderboard] = useState<boolean>(
     meta.initial_settings?.showLeaderboard ??
       (typeof window !== 'undefined' ? window.innerWidth > 768 : true)
-  );
-  const [showEventLog, setShowEventLog] = useState<boolean>(
-    meta.initial_settings?.showEventLog ??
-      (typeof window !== 'undefined' ? window.innerWidth > 768 : true)
-  );
-  const [activeCompactPanel, setActiveCompactPanel] = useState<TimelapseCompactPanel>(() =>
-    resolveInitialActiveCompactPanel(meta.initial_settings?.activeCompactPanel)
-  );
-  const { leaderboardVisible, eventLogVisible } = resolveTimelapsePanelVisibility({
-    isCompact: isMobile,
-    showLeaderboard,
-    showEventLog,
-    activeCompactPanel,
-  });
-  const handleToggleLeaderboard = useCallback(
-    (checked: boolean) => {
-      if (checked) {
-        setActiveCompactPanel('leaderboard');
-        setShowLeaderboard(true);
-      } else {
-        setShowLeaderboard(false);
-        if (isMobile) setActiveCompactPanel(null);
-      }
-    },
-    [isMobile]
-  );
-  const handleToggleEventLog = useCallback(
-    (checked: boolean) => {
-      if (checked) {
-        setActiveCompactPanel('eventLog');
-        setShowEventLog(true);
-      } else {
-        setShowEventLog(false);
-        if (isMobile) setActiveCompactPanel(null);
-      }
-    },
-    [isMobile]
   );
   const [showWarLines, setShowWarLines] = useState<boolean>(
     meta.initial_settings?.showWarLines ?? true
@@ -193,8 +150,8 @@ function StandaloneTimelapseApp({
 
   const frameCacheRef = useRef<Map<number, StandaloneCacheEntry>>(new Map());
   const leaderboardCacheRef = useRef<Map<number, TimelapseLeaderboardSnapshot>>(new Map());
-  const showLeaderboardRef = useRef<boolean>(leaderboardVisible);
-  showLeaderboardRef.current = leaderboardVisible;
+  const showLeaderboardRef = useRef<boolean>(showLeaderboard);
+  showLeaderboardRef.current = showLeaderboard;
   const labels = useMemo(() => createLabelQueue(() => new LabelWorker()), []);
   useLayoutEffect(() => () => labels.dispose(), [labels]);
   const labelAnchorsCacheRef = useRef<Map<number, FactionClusterAnchor[]>>(new Map());
@@ -728,7 +685,7 @@ function StandaloneTimelapseApp({
 
   // リーダーボードを非表示→表示へ切り替えた際、現在表示中フレームの集計を遅延反映する
   useEffect(() => {
-    if (!leaderboardVisible) return;
+    if (!showLeaderboard) return;
     const gpuEntry = currentGpuRef.current;
     const frameId = currentFrameIdRef.current;
     if (!gpuEntry || frameId === null) return;
@@ -744,7 +701,7 @@ function StandaloneTimelapseApp({
         gpuEntry.boardHeight
       )
     );
-  }, [leaderboardVisible, meta.frames]);
+  }, [showLeaderboard, meta.frames]);
 
   useTimelapseTimer(
     playing && glContextStatus === 'ok' && glRenderReady,
@@ -793,11 +750,7 @@ function StandaloneTimelapseApp({
           break;
         case 'toggleLeaderboard':
           e.preventDefault();
-          handleToggleLeaderboard(!leaderboardVisible);
-          break;
-        case 'toggleEventLog':
-          e.preventDefault();
-          handleToggleEventLog(!eventLogVisible);
+          setShowLeaderboard((v) => !v);
           break;
         case 'toggleFactionNames':
           e.preventDefault();
@@ -829,7 +782,7 @@ function StandaloneTimelapseApp({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [controls, shortcutsOpen, hasDiplomacyData, handleToggleLeaderboard, leaderboardVisible, handleToggleEventLog, eventLogVisible]);
+  }, [controls, shortcutsOpen, hasDiplomacyData]);
 
   // ポインタ / ピンチ / ホイールによるカメラ操作
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -978,26 +931,7 @@ function StandaloneTimelapseApp({
         </div>
       )}
 
-      {eventLogVisible && (
-        <TimelapseEventFeed
-          standaloneMode={true}
-          displayedFrameId={displayedFrameId}
-          factionMap={factionMap}
-          frameEvents={frameEvents}
-          cumulativeEvents={cumulativeEvents}
-          eventFrameIdMap={eventFrameIdMap}
-          hasAnyEvents={(meta.events?.length ?? 0) > 0}
-          onSeekToEvent={(eventId) => {
-            const targetIdx = findFrameIndexForEvent(meta.frames, eventId);
-            if (targetIdx !== null) {
-              controls.bar.onSeekIndex(targetIdx);
-            }
-          }}
-          onClose={() => handleToggleEventLog(false)}
-        />
-      )}
-
-      {leaderboardVisible && (
+      {showLeaderboard && (
         <TimelapseLeaderboard
           standaloneMode={true}
           state={leaderboardState}
@@ -1017,7 +951,7 @@ function StandaloneTimelapseApp({
               controls.bar.onSeekIndex(targetIdx);
             }
           }}
-          onClose={() => handleToggleLeaderboard(false)}
+          onClose={() => setShowLeaderboard(false)}
         />
       )}
 
@@ -1034,16 +968,14 @@ function StandaloneTimelapseApp({
         {...controls.bar}
         overlayMode={overlayMode}
         showFactionNames={showFactionNames}
-        showLeaderboard={leaderboardVisible}
-        showEventLog={eventLogVisible}
+        showLeaderboard={showLeaderboard}
         showWarLines={showWarLines}
         hasDiplomacyData={hasDiplomacyData}
         eventMarkers={eventMarkers}
         shortcutsOpen={shortcutsOpen}
         onSelectOverlayMode={(mode) => setOverlayMode(mode)}
         onToggleShowFactionNames={setShowFactionNames}
-        onToggleShowLeaderboard={handleToggleLeaderboard}
-        onToggleShowEventLog={handleToggleEventLog}
+        onToggleShowLeaderboard={setShowLeaderboard}
         onToggleShowWarLines={setShowWarLines}
         onToggleShortcuts={setShortcutsOpen}
         onFitBoard={() => rendererRef.current?.fitBoard()}
