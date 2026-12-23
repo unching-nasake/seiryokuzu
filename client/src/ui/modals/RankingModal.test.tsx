@@ -84,6 +84,7 @@ describe('RankingModal', () => {
       phase?: SeasonPhase;
       seasonId?: number;
       apiSeasonId?: number;
+      pointUnit?: string;
     } = {}
   ) => {
     render(
@@ -92,6 +93,7 @@ describe('RankingModal', () => {
         phase={props.phase ?? 'active'}
         seasonId={props.seasonId ?? 1}
         apiSeasonId={props.apiSeasonId}
+        pointUnit={props.pointUnit}
         onClose={() => {}}
       />,
       container as unknown as Element
@@ -589,5 +591,31 @@ describe('RankingModal', () => {
     expect(container.textContent).toContain('青葉藩');
     expect(container.textContent).toContain('赤城藩');
     expect(getToggle()!.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('勢力ランキングのポイント純増減に /10T 表記を出さず、ツールチップで決算間隔を確認できる', () => {
+    renderModal({
+      factions: [
+        {
+          ...SAMPLE_FACTIONS[0],
+          points: 250,
+          settlement_net: 12,
+        },
+      ],
+    });
+
+    expect(container.textContent).toContain('+12');
+    expect(container.textContent).not.toContain('/10T');
+    const tooltipDiv = container
+      .findAll((el) => el.tagName === 'DIV' && el.getAttribute('title')?.includes('決算純増減') === true)[0];
+    expect(tooltipDiv?.getAttribute('title')).toContain('（10Tごと）');
+  });
+
+  it('勢力ランキングのポイント列ヘッダーに実際の pointUnit 表記を表示する', () => {
+    renderModal({ pointUnit: '💰' });
+
+    const headers = container.findAll((el) => el.tagName === 'TH');
+    expect(headers.map((th) => th.textContent)).toContain('💰');
+    expect(headers.map((th) => th.textContent)).not.toContain('ポイント');
   });
 });

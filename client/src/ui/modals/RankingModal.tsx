@@ -461,7 +461,9 @@ export function RankingModal({
                 <th>順位</th>
                 <th>勢力名</th>
                 <th>領土数</th>
-                <th>ポイント</th>
+                <th aria-label={`ポイント（${pointUnit}）`} title={`ポイント（${pointUnit}）`}>
+                  {pointUnit}
+                </th>
                 <th>メンバー</th>
               </tr>
             </thead>
@@ -543,7 +545,7 @@ export function RankingModal({
                       const isDeficit = Boolean(f.ap_refill_halved) || pts < 0;
                       return (
                         <div
-                          title={`残高 ${pts.toLocaleString()}${pointUnit} / 決算純増減 ${net > 0 ? '+' : ''}${net.toLocaleString()}${pointUnit}`}
+                          title={`残高 ${pts.toLocaleString()}${pointUnit} / 決算純増減 ${net > 0 ? '+' : ''}${net.toLocaleString()}${pointUnit}（${interval}Tごと）`}
                         >
                           <span style={isDeficit ? { color: '#fca5a5', fontWeight: 700 } : undefined}>
                             {pointUnit} {formatPointsShort(pts)}
@@ -561,7 +563,7 @@ export function RankingModal({
                             </span>
                           )}
                           <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                            {formatPointsSigned(net)}/{interval}T
+                            {formatPointsSigned(net)}
                           </div>
                         </div>
                       );
