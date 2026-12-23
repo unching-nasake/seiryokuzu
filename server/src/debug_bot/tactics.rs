@@ -85,6 +85,7 @@ pub(crate) struct TacticalEconomyContext<'a> {
 }
 
 /// 1 パス O(W*H) 以内で戦術候補セルを抽出し、期限・件数上限を守って局所スコア順に返す。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn collect_tactical_candidates_with_budget(
     board: &Board,

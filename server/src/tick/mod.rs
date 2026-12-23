@@ -273,6 +273,7 @@ pub fn run_board_tick_step1(
 }
 
 /// 毎時00分の盤面一括処理（Step1 + 旧中核履歴減算）を実行する
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn run_board_tick_with_supply_rules(
     board: &mut Board,

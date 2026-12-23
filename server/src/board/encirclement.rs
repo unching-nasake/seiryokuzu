@@ -12,16 +12,6 @@ pub struct CellEncirclement {
     pub ticks: u8,
 }
 
-/// 盤面走査で検出された「敵に完全包囲された中核なしクラスタ」
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EncircledCluster {
-    pub owner_faction_id: u16,
-    /// 陥落先となる最多隣接の敵勢力 ID（同数時は勢力 ID 昇順）
-    pub capturing_faction_id: u16,
-    /// クラスタに属する盤面セルインデックス一覧
-    pub cells: Vec<usize>,
-}
-
 /// 単一セルのリアルタイム包囲診断結果（マス情報 API 用）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellEncirclementDiagnosis {
@@ -57,6 +47,7 @@ pub fn war_pair_u16(a: u16, b: u16) -> (u16, u16) {
 }
 
 /// 中核から陸続き（8近傍・距離無制限）で到達可能な沿岸が 4近傍で接する海域 ID を収集する（None なら全勢力対象）
+#[cfg(test)]
 pub fn collect_faction_port_seas(
     cells: &[Cell],
     width: usize,
@@ -752,40 +743,6 @@ pub fn find_unsupplied_clusters_with_abandoned_mask(
     result
 }
 
-/// 盤面全体から「戦争中の敵勢力に 8近傍で完全包囲された中核なしクラスタ」を抽出する（計算済みの発進港海域を再利用可）
-pub fn find_encircled_clusters_with_port_seas(
-    cells: &[Cell],
-    width: usize,
-    height: usize,
-    topology: &TerrainTopology,
-    wars: &HashSet<(u16, u16)>,
-    precomputed_port_seas: Option<&HashSet<(u16, u32)>>,
-    support: Option<&SeaSupplySupport>,
-) -> Vec<EncircledCluster> {
-    find_unsupplied_clusters_with_port_seas(
-        cells,
-        width,
-        height,
-        topology,
-        wars,
-        precomputed_port_seas,
-        support,
-        false,
-    )
-    .into_iter()
-    .filter_map(|c| match c.kind {
-        UnsuppliedClusterKind::Encircled {
-            capturing_faction_id,
-        } => Some(EncircledCluster {
-            owner_faction_id: c.owner_faction_id,
-            capturing_faction_id,
-            cells: c.cells,
-        }),
-        UnsuppliedClusterKind::SupplyCut => None,
-    })
-    .collect()
-}
-
 /// 1セルの8近傍のみを見て、BFS を行わずに「確実に非包囲」と即断できるか O(1) 判定する。
 /// （中核マス・空き地・非交戦勢力の陸地に直接隣接していれば、クラスタ全体も確実に非包囲となる）
 pub fn is_obviously_not_encircled(
@@ -1458,6 +1415,7 @@ fn collect_faction_port_seas_with_overrides(
 }
 
 /// 指定セル1マスのリアルタイム補給状態（通常・補給切れ・完全包囲）を診断する
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn inspect_cell_supply_status<F>(
     board: &Board,

@@ -318,6 +318,7 @@ impl Board {
     }
 
     /// 一時計算専用。塗り履歴の照会に使わないためユーザー集合を構築しない。
+    #[cfg(test)]
     pub(crate) fn for_simulation(
         width: usize,
         height: usize,
@@ -849,47 +850,10 @@ impl Board {
         diffs
     }
 
-    /// 全盤面の開発度を領有状態に応じて `[1, max_dev]`（空き地・海は0）へインプレイスクランプし、変更差分を返す
-    pub fn clamp_all_development(&mut self, max_dev: u8) -> Vec<(u16, u16, u8)> {
-        let mut diffs = Vec::new();
-        let clamped_max = max_dev.max(MIN_OWNED_DEVELOPMENT);
-        for y in 0..self.height {
-            let row = y * self.width;
-            for x in 0..self.width {
-                let idx = row + x;
-                let cell = self.cells[idx];
-                let d = self.cell_development[idx];
-                let target = if cell.is_land() && cell.faction_id != 0 {
-                    d.clamp(MIN_OWNED_DEVELOPMENT, clamped_max)
-                } else {
-                    0
-                };
-                if d != target {
-                    self.cell_development[idx] = target;
-                    self.mark_development_chunk_dirty_internal(x, y);
-                    diffs.push((x as u16, y as u16, target));
-                }
-            }
-        }
-        diffs
-    }
-
     /// 盤面全体の開発度バイト列を返す
     #[inline]
     pub fn development_as_bytes(&self) -> &[u8] {
         &self.cell_development
-    }
-
-    /// 盤面全体から勢力別の Tick 勢力ポイント産出量を集計する
-    pub fn collect_faction_incomes(&self) -> HashMap<u16, u64> {
-        let mut incomes: HashMap<u16, u64> = HashMap::new();
-        for (cell, &dev) in self.cells.iter().zip(self.cell_development.iter()) {
-            if cell.is_land() && cell.faction_id != 0 {
-                *incomes.entry(cell.faction_id).or_insert(0) +=
-                    cell_settlement_income(cell.is_core(), dev, DEFAULT_DEV1_CORE_POINT_INCOME);
-            }
-        }
-        incomes
     }
 
     /// ティック間に解除された包囲経過セルIDを記録する

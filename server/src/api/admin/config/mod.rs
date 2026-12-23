@@ -11,14 +11,18 @@ mod diff_summary;
 mod patch;
 
 use all::parse_confirmed_timelapse_ids;
-pub use all::{
-    admin_update_all_config, admin_update_all_config_http_route, AdminUpdateAllConfigPayload,
-};
+pub use all::admin_update_all_config_http_route;
+#[cfg(test)]
+pub use all::{admin_update_all_config, AdminUpdateAllConfigPayload};
+#[cfg(test)]
 pub(crate) use all::admin_update_all_config_with_clock;
 pub use ap_cost::{
-    admin_update_ap_config, admin_update_cost_config, admin_update_cost_config_http_route,
-    admin_update_game_title,
-    admin_update_point_unit, AdminConfigUpdate, AdminUpdateGameTitlePayload,
+    admin_update_ap_config, admin_update_cost_config_http_route, admin_update_game_title,
+    admin_update_point_unit,
+};
+#[cfg(test)]
+pub use ap_cost::{
+    admin_update_cost_config, AdminConfigUpdate, AdminUpdateGameTitlePayload,
     AdminUpdatePointUnitPayload,
 };
 pub(in crate::api) use diff_summary::*;
@@ -287,6 +291,7 @@ pub(super) fn publish_game_rules(state: &AppState, next: crate::board::GameRules
     *rules = next;
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn apply_confirmed_rules_change_with_clock(
     state: &Arc<AppState>,
@@ -735,6 +740,7 @@ pub async fn admin_update_rules_config_http_route(
     admin_update_rules_config_route_inner(addr, state, headers, request, preserve_dist).await
 }
 
+#[cfg(test)]
 pub async fn admin_update_rules_config_route(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,

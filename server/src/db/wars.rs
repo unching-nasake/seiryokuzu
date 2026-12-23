@@ -558,6 +558,7 @@ async fn join(
     Ok(n)
 }
 
+#[cfg(test)]
 pub async fn resume(
     db: &mut SqliteConnection,
     season: i64,

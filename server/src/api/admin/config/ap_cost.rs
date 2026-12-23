@@ -200,6 +200,7 @@ pub async fn admin_update_cost_config_http_route(
     admin_update_cost_config_inner(addr, state, headers, request, preserve_cost).await
 }
 
+#[cfg(test)]
 pub async fn admin_update_cost_config(
     addr: ConnectInfo<SocketAddr>,
     state: State<Arc<AppState>>,

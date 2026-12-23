@@ -52,6 +52,7 @@ pub struct Notice {
     pub protectorate_changed: bool,
 }
 
+#[cfg(test)]
 pub async fn advance(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season: i64,
@@ -61,6 +62,7 @@ pub async fn advance(
     advance_at_tick(tx, season, rules, ev_tick).await
 }
 
+#[cfg(test)]
 pub async fn advance_at_tick(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season: i64,

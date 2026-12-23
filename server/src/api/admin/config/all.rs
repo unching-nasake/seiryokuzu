@@ -81,6 +81,7 @@ pub async fn admin_update_all_config_http_route(
 }
 
 /// AP・コスト・ルールの3設定を事前検証したうえで単一トランザクションで原子的に確定する
+#[cfg(test)]
 pub async fn admin_update_all_config(
     addr: ConnectInfo<SocketAddr>,
     state: State<Arc<AppState>>,
@@ -90,6 +91,7 @@ pub async fn admin_update_all_config(
     admin_update_all_config_with_clock(addr, state, headers, payload, Utc::now).await
 }
 
+#[cfg(test)]
 pub(crate) async fn admin_update_all_config_with_clock(
     addr: ConnectInfo<SocketAddr>,
     state: State<Arc<AppState>>,
@@ -108,6 +110,7 @@ pub(crate) async fn admin_update_all_config_with_clock(
     .await
 }
 
+#[cfg(test)]
 async fn admin_update_all_config_with_clock_and_preserve(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,

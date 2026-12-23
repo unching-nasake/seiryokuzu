@@ -4,9 +4,11 @@ mod ceasefire_detail;
 mod ceasefire_write;
 
 pub use ceasefire_detail::{get_ceasefire_proposal, get_scheduled_ceasefire};
+pub use ceasefire_write::{cancel_ceasefire, propose_ceasefire, respond_ceasefire};
+#[cfg(test)]
 pub use ceasefire_write::{
-    cancel_ceasefire, propose_ceasefire, respond_ceasefire, CeasefireProposePayload,
-    CeasefireRespondPayload, CEASEFIRE_TERMS_DISPLAY_VERSION_POINT_TRANSFER,
+    CeasefireProposePayload, CeasefireRespondPayload,
+    CEASEFIRE_TERMS_DISPLAY_VERSION_POINT_TRANSFER,
 };
 pub(in crate::api) use ceasefire_write::proposal_window;
 

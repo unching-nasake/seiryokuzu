@@ -124,6 +124,7 @@ pub(crate) async fn run_dynamic_diplomacy_step(
     .await
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_dynamic_diplomacy_step_with_ev_tick<F>(
     state: &AppState,

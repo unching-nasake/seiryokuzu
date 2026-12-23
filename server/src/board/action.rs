@@ -678,31 +678,6 @@ impl Board {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn evaluate_supported(
-        &self,
-        x: usize,
-        y: usize,
-        faction_id: u16,
-        mode: ActionMode,
-        requested_color_id: u8,
-        cfg: &CostConfig,
-        rules: &GameRulesConfig,
-        ids: &[u16],
-    ) -> Result<EvaluatedAction, ActionError> {
-        self.evaluate_supported_with_condition(
-            x,
-            y,
-            faction_id,
-            mode,
-            requested_color_id,
-            cfg,
-            rules,
-            ids,
-            None,
-        )
-    }
-
     /// 空き地塗り可否（自領8近傍隣接、最初の1マス目例外、または自勢力の中核連結港からの海上補給）を判定する
     pub(crate) fn has_neutral_claim_supply(
         &self,

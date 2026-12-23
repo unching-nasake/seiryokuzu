@@ -393,6 +393,7 @@ async fn cleanup_removed_faction_relations_in_tx(
 }
 
 /// 勢力を滅亡・解散させ、所属や外交・自動塗り関連レコードを一括クリーンアップする
+#[cfg(test)]
 pub async fn dissolve_faction_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
@@ -429,6 +430,7 @@ pub struct AnnexFactionResult {
 }
 
 /// 割譲元勢力を受取勢力へ併合し、全メンバーを一般メンバーとして移籍・旧勢力を消滅させる
+#[cfg(test)]
 pub async fn annex_faction_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,

@@ -86,10 +86,11 @@ pub use cleanup::{
 pub use cleanup::{checkpoint_wal_periodic, cleanup_old_data};
 pub(crate) use factions::reconcile_auto_paint_for_factions_in_tx;
 pub use factions::{
-    annex_faction_in_tx, annex_faction_in_tx_at_tick, dissolve_faction_in_tx,
-    dissolve_faction_in_tx_at_tick, increment_war_captures_in_tx,
+    annex_faction_in_tx_at_tick, dissolve_faction_in_tx_at_tick, increment_war_captures_in_tx,
     reconcile_auto_paint_after_war_end_in_tx, upsert_faction_history_tx, war_pair,
 };
+#[cfg(test)]
+pub use factions::{annex_faction_in_tx, dissolve_faction_in_tx};
 #[cfg(test)]
 pub use logs::insert_player_log_logged;
 pub use logs::{
@@ -124,9 +125,7 @@ pub use settings::{
 pub use settings::load_setting;
 
 use chrono::Utc;
-pub(crate) use schema::{
-    has_persistent_db_data_readonly, PERSISTENT_DATA_TABLES, STARTUP_METADATA_ONLY_KEYS,
-};
+pub(crate) use schema::{has_persistent_db_data_readonly, PERSISTENT_DATA_TABLES};
 use schema::create_schema;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous,
