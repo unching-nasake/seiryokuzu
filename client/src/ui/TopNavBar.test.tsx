@@ -254,6 +254,22 @@ describe('TopNavBar 表示モード一覧', () => {
     ]);
   });
 
+  it('タイムラプス再生中は開発度と外交が候補から非表示になる', () => {
+    const tree = TopNavBar({
+      ...baseProps(),
+      timelapseMode: true,
+      myFaction: { id: 1, name: 'テスト勢力', color_id: 1 } as TopNavBarProps['myFaction'],
+    });
+    expect(collectOverlayModeLabels(tree)).toEqual([
+      '標準',
+      '勢力色',
+      '重ね塗り層数',
+      '中核/同化',
+      '同盟',
+      '保護国',
+    ]);
+  });
+
 });
 
 function findAllByClass(node: ComponentChild, className: string, out: VNodeLike[] = []): VNodeLike[] {
