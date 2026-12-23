@@ -16,7 +16,8 @@ pub use all::{
 };
 pub(crate) use all::admin_update_all_config_with_clock;
 pub use ap_cost::{
-    admin_update_ap_config, admin_update_cost_config, admin_update_game_title,
+    admin_update_ap_config, admin_update_cost_config, admin_update_cost_config_http_route,
+    admin_update_game_title,
     admin_update_point_unit, AdminConfigUpdate, AdminUpdateGameTitlePayload,
     AdminUpdatePointUnitPayload,
 };

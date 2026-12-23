@@ -154,7 +154,7 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/db/backup", post(api::admin_create_db_backup))
         .route("/api/admin/db/backup/rotate", post(api::admin_rotate_db_backups))
         .route("/api/admin/ap_config", post(api::admin_update_ap_config))
-        .route("/api/admin/cost_config", post(api::admin_update_cost_config))
+        .route("/api/admin/cost_config", post(api::admin_update_cost_config_http_route))
         .route("/api/admin/rules_config", post(api::admin_update_rules_config_http_route))
         .route("/api/admin/all_config", post(api::admin_update_all_config_http_route))
         .route("/api/admin/game_title", post(api::admin_update_game_title))

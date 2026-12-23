@@ -49,8 +49,13 @@ pub async fn admin_update_all_config_http_route(
     headers: HeaderMap,
     Json(raw): Json<serde_json::Value>,
 ) -> Response {
-    let preserve = raw
+    let preserve_rules = raw
         .get("game_rules")
+        .and_then(|v| v.as_object())
+        .map(PreserveDistributionFields::from_rules_object)
+        .unwrap_or_default();
+    let preserve_cost = raw
+        .get("cost_config")
         .and_then(|v| v.as_object())
         .map(PreserveDistributionFields::from_rules_object)
         .unwrap_or_default();
@@ -63,13 +68,14 @@ pub async fn admin_update_all_config_http_route(
             );
         }
     };
-    admin_update_all_config_with_clock_and_preserve(
+    admin_update_all_config_with_clock_and_preserve_all(
         addr,
         state,
         headers,
         payload,
         Utc::now,
-        preserve,
+        preserve_rules,
+        preserve_cost,
     )
     .await
 }
@@ -109,6 +115,27 @@ async fn admin_update_all_config_with_clock_and_preserve(
     payload: AdminUpdateAllConfigPayload,
     clock: impl Fn() -> chrono::DateTime<Utc> + Send + 'static,
     preserve_dist: PreserveDistributionFields,
+) -> Response {
+    admin_update_all_config_with_clock_and_preserve_all(
+        ConnectInfo(addr),
+        State(state),
+        headers,
+        payload,
+        clock,
+        preserve_dist,
+        PreserveDistributionFields::default(),
+    )
+    .await
+}
+
+async fn admin_update_all_config_with_clock_and_preserve_all(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    payload: AdminUpdateAllConfigPayload,
+    clock: impl Fn() -> chrono::DateTime<Utc> + Send + 'static,
+    preserve_dist: PreserveDistributionFields,
+    preserve_cost: PreserveDistributionFields,
 ) -> Response {
     let ip = extract_client_ip_with_config(addr, &headers, &state.config);
     if let Err(r) = check_rate_limit(&state, &ip) {
@@ -173,7 +200,14 @@ async fn admin_update_all_config_with_clock_and_preserve(
                 Ok(c) => c,
                 Err(resp) => return resp,
             },
-            None => payload.cost_config,
+            None => {
+                let mut full = payload.cost_config;
+                preserve_cost.apply(&mut full, &prev_cost);
+                if let Err(msg) = full.validate() {
+                    return api_err(StatusCode::BAD_REQUEST, msg);
+                }
+                full
+            }
         };
         let mut merged_rules = match payload.game_rules_patch.as_ref() {
             Some(patch) => match merge_rules_patch_with_conflict_check(&cur_rules, patch) {

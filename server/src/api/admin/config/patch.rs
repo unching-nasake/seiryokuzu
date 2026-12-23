@@ -8,30 +8,48 @@ pub struct RulesPatchPayload {
     pub base: serde_json::Map<String, serde_json::Value>,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct PreserveDistributionFields {
-    pub cost: bool,
-    pub ticks: bool,
+    /// 全量保存 JSON に実際に含まれていたキー集合（`None` の場合は保持処理を行わない）
+    pub present_keys: Option<std::collections::HashSet<String>>,
 }
 
 impl PreserveDistributionFields {
     pub(super) fn from_rules_object(obj: &serde_json::Map<String, serde_json::Value>) -> Self {
         Self {
-            cost: !obj.contains_key("point_ap_distribution_cost"),
-            ticks: !obj.contains_key("point_ap_distribution_ticks"),
+            present_keys: Some(obj.keys().cloned().collect()),
         }
     }
 
-    pub(super) fn apply(
-        self,
-        target: &mut crate::board::GameRulesConfig,
-        current: &crate::board::GameRulesConfig,
+    pub(super) fn apply<T: serde::Serialize + serde::de::DeserializeOwned>(
+        &self,
+        target: &mut T,
+        current: &T,
     ) {
-        if self.cost {
-            target.point_ap_distribution_cost = current.point_ap_distribution_cost;
+        let Some(present) = self.present_keys.as_ref() else {
+            return;
+        };
+        let (Ok(mut target_val), Ok(current_val)) =
+            (serde_json::to_value(&*target), serde_json::to_value(current))
+        else {
+            return;
+        };
+        let (Some(target_obj), Some(current_obj)) =
+            (target_val.as_object_mut(), current_val.as_object())
+        else {
+            return;
+        };
+        let mut changed = false;
+        for (k, v) in current_obj {
+            if !present.contains(k) {
+                target_obj.insert(k.clone(), v.clone());
+                changed = true;
+            }
         }
-        if self.ticks {
-            target.point_ap_distribution_ticks = current.point_ap_distribution_ticks;
+        if changed {
+            if let Ok(merged) = serde_json::from_value(target_val) {
+                *target = merged;
+            }
         }
     }
 }
