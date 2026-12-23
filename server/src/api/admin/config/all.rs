@@ -666,6 +666,8 @@ async fn admin_update_all_config_with_clock_and_preserve(
         } else {
             None
         };
+        // resync_required / rules_config_updated の配信前にメモリ盤面とキャッシュを更新し、古い開発度の再読込を防ぐ
+        let dev_clamp_ver = apply_dev_clamp_in_memory(&state_clone, &dev_clamp);
 
         tracing::warn!(
             "管理者監査ログ: admin_id={} が設定一括保存を実行 (max_ap={}, claim_cost={}, tick_interval={}分, max_ticks={})",
@@ -734,9 +736,10 @@ async fn admin_update_all_config_with_clock_and_preserve(
         if !old_core_diffs.is_empty() {
             broadcast_cleared_faction_board(&state_clone, &old_core_diffs, old_core_start_ver);
         }
-        apply_and_broadcast_dev_clamp(
+        broadcast_dev_clamp(
             &state_clone,
             &dev_clamp,
+            dev_clamp_ver,
             old_core_diffs.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD,
         );
 
