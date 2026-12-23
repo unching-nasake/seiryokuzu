@@ -622,4 +622,68 @@ describe('HoverInspectorPanel 所有勢力の同盟名表示', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('占領地では開発度を非表示にし、維持費のみをシンプルに表示する', async () => {
+    vi.useFakeTimers();
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', globalThis);
+    const root = doc.createElement('div') as unknown as HTMLElement;
+    const cell = {
+      x: 3,
+      y: 4,
+      terrain: 1,
+      factionId: 7,
+      isCore: false,
+      development: 1,
+    };
+    const baseProps = {
+      subscribeInspect: () => () => {},
+      getActiveInfo: () => cell,
+      selectedCell: cell,
+      factionMap: new Map([[7, { id: 7, name: '赤帝国', color_id: 1 }]]),
+      alliances: [],
+      season: {
+        season_id: 1,
+        point_unit: 'pt',
+        game_rules: {
+          point_settlement_interval_ticks: 10,
+        },
+      },
+      user: null,
+      onTogglePinFaction: vi.fn(),
+    } as unknown as Parameters<typeof HoverInspectorPanel>[0];
+
+    const fetchMeta = vi.spyOn(api, 'getCellMeta').mockResolvedValue({
+      season_id: 1,
+      x: 3,
+      y: 4,
+      faction_id: 7,
+      is_core: false,
+      painter_user_id: 1,
+      painter_username: 'alice',
+      settlement_upkeep: 1200,
+    });
+
+    try {
+      act(() => render(h(HoverInspectorPanel, baseProps), root));
+      expect(root.textContent).toContain('維持費計算中...');
+      expect(root.textContent).not.toContain('開発度');
+      expect(root.textContent).not.toContain('開発 / 維持費');
+      expect(root.textContent).not.toContain('開発不可');
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(fetchMeta).toHaveBeenCalledTimes(1);
+      expect(root.textContent).toContain('維持費-1.2K pt/10T');
+      expect(root.textContent).not.toContain('維持費 -1.2K');
+      expect(root.textContent).not.toContain('開発度');
+      expect(root.textContent).not.toContain('開発不可');
+    } finally {
+      render(null, root);
+      clearCellMetaCache();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
 });
