@@ -350,7 +350,11 @@ async fn handle_accept_cession(
     } else {
         0
     };
-    if is_annexation && !ctx.is_request && initial_absorbed_debt < 0 {
+    if is_annexation
+        && !ctx.is_request
+        && initial_absorbed_debt < 0
+        && state.board.read().has_any_territory_cell(from_u16)
+    {
         if confirmation_token.is_none() {
             return api_err(
                 StatusCode::CONFLICT,
