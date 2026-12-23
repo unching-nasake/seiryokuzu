@@ -112,6 +112,18 @@ export default defineConfig({
               id.endsWith('/src/ui/siegeEffects.ts') ||
               id.endsWith('/src/ui/hooks/glContextGuard.ts') ||
               id.endsWith('/src/workers/logicChunkIndex.ts')) return 'game-core';
+          // 盤面操作・編集コントローラー層を分離し、初期チャンクの 500 kB 超過を解消する。
+          if (id.includes('/src/ui/hooks/canvasInteraction/') ||
+              id.endsWith('/src/ui/hooks/useCanvasInteraction.ts') ||
+              id.endsWith('/src/ui/hooks/useAutoPaintEditor.ts') ||
+              id.endsWith('/src/ui/hooks/autoPaintGeometry.ts') ||
+              id.endsWith('/src/ui/hooks/useCessionController.ts') ||
+              id.endsWith('/src/ui/hooks/useCessionGeometry.ts') ||
+              id.endsWith('/src/ui/hooks/cessionAnalysis.ts') ||
+              id.endsWith('/src/ui/hooks/useAbandonController.ts') ||
+              id.endsWith('/src/ui/hooks/useBoardNavigation.ts') ||
+              id.endsWith('/src/ui/hooks/useBoardViewState.ts') ||
+              id.endsWith('/src/ui/hooks/useCeasefireTermsController.ts')) return 'game-interaction';
         },
       },
     },
