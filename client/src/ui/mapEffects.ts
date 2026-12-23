@@ -192,7 +192,7 @@ export function boardChanges(
       kind,
       accent: tint(c.oldColor),
       duration: kind === 'core' ? 1100 : 760,
-      text: kind === 'development' ? '開発 +' + c.amount : '',
+      text: kind === 'development' ? '開発 +' + c.amount : kind === 'core' ? '中核化' : '',
     });
   }
 }

@@ -124,8 +124,9 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
       if (x >= boardWidth || y >= boardHeight) continue;
       const idx = y * boardWidth + x;
       if (idx < devCells.length) {
-        if (dev > devCells[idx] && changes.length < 32)
-          changes.push({x,y,kind:'development',amount:dev-devCells[idx]});
+        // 無所属・未初期化(0)から初期値(1)への変化は開発アクションではないため演出から除外する
+        if (devCells[idx] > 0 && dev > devCells[idx] && changes.length < 32)
+          changes.push({ x, y, kind: 'development', amount: dev - devCells[idx] });
         devCells[idx] = dev;
       }
       if (x < minX) minX = x;
