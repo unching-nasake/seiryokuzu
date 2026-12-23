@@ -391,10 +391,10 @@ pub(super) async fn apply_paint_in_tx<'a>(
                     .await
                     .unwrap_or(false);
             if !exists {
-                war_push_recipients.users[1].clear();
-                war_push_recipients.users[2].clear();
-                war_push_recipients.attacker_allies.clear();
-                war_push_recipients.defender_allies.clear();
+                // 当事者の開戦通知だけを残す。宗主国・任意参加国を含む参戦案内は全経路で抑止。
+                let parties = std::mem::take(&mut war_push_recipients.users[0]);
+                war_push_recipients = Default::default();
+                war_push_recipients.users[0] = parties;
             }
             exists
         } else {

@@ -742,3 +742,75 @@ async fn suzerain_support_rejoin_preserves_only_protectorate_seat() {
         assert_eq!(&ap[1..], &[50, 50, 50]);
     }
 }
+
+#[tokio::test]
+async fn first_strike_extinction_filters_suzerain_notifications_by_surviving_war() {
+    for waiting in [true, false] {
+        let state = setup_alliance_paint().await;
+        sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,4,2,'2026')")
+            .execute(&state.pool).await.unwrap();
+        if waiting {
+            sqlx::query("INSERT INTO diplomacy_truces VALUES(1,1,4,3,'2026')")
+                .execute(&state.pool)
+                .await
+                .unwrap();
+        }
+        let mut rx = state.broadcast_tx.subscribe();
+        state.init_vapid_keys().await.unwrap();
+        let mut pushes = state.take_push_receiver().unwrap();
+        let scope = if waiting {
+            crate::db::wars::compute_war_scope_version(&[2], &[4])
+        } else {
+            crate::db::wars::compute_war_scope_version(&[2, 4], &[])
+        };
+        let frame = process_cell_action_for_user(
+            &state,
+            "127.0.0.1",
+            1,
+            ClientActionMsg {
+                x: 11,
+                y: 10,
+                mode: ActionMode::Paint,
+                color_id: 1,
+                confirm_war: Some(WarConfirm::new(2, 1, 100).with_scope(scope)),
+                expected_faction_id: Some(1),
+                condition: None,
+            },
+        )
+        .await;
+        assert_eq!(frame[1], STATUS_OK, "{:?}", String::from_utf8_lossy(&frame));
+        let wars: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM diplomacy_wars WHERE faction_a=1 AND faction_b=4",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(wars, i64::from(!waiting));
+        let users: Vec<i64> = sqlx::query_scalar("SELECT user_id FROM user_notifications WHERE title IN ('参戦要請','保護国の防衛','防衛参戦要請') ORDER BY user_id")
+            .fetch_all(&state.pool).await.unwrap();
+        assert_eq!(users, if waiting { vec![] } else { vec![3, 4, 5] });
+        let mut pushed = Vec::new();
+        while let Ok(job) = pushes.try_recv() {
+            if matches!(job.payload.title.as_str(), "参戦要請" | "保護国の防衛" | "防衛参戦要請") {
+                pushed.extend(job.user_ids);
+            }
+        }
+        pushed.sort_unstable();
+        assert_eq!(pushed, users);
+        let mut seen = false;
+        while let Ok(frame) = rx.try_recv() {
+            if frame.first() == Some(&crate::protocol::OP_SERVER_EVENT_JSON) {
+                let e: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+                if e["type"] == "war_declared" {
+                    assert_eq!(e["defender_suzerain_id"].as_i64(), (!waiting).then_some(4));
+                    assert_eq!(
+                        e["defender_suzerain_allies"].as_array().unwrap().len(),
+                        usize::from(!waiting)
+                    );
+                    seen = true;
+                }
+            }
+        }
+        assert!(seen);
+    }
+}
