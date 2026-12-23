@@ -167,6 +167,10 @@ body,
   border-color: #facc15;
   color: #fff;
 }
+.btn-gold:hover:not(:disabled) {
+  background: rgba(202, 138, 4, 0.98);
+  border-color: #fde047;
+}
 .btn-sm {
   padding: 4px 8px;
   font-size: 11px;
