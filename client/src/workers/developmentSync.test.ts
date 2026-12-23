@@ -194,4 +194,35 @@ describe('developmentSync deferred reconciliation', () => {
     expect(posted[0].reconcileDeferred).toBe(true);
     expect(devCells[0]).toBe(3);
   });
+
+  it('0から1への初期設定は開発エフェクトを出さず、1以上からの増加のみ出す', () => {
+    const devCells = new Uint8Array(16);
+    devCells[2 * 4 + 2] = 1;
+    const posted: Array<Record<string, unknown>> = [];
+    const sync = createDevelopmentSync({
+      getContext: () => ({
+        boardWidth: 4,
+        boardHeight: 4,
+        bufferGen: 1,
+        wsConnSeq: 1,
+        sabEnabled: true,
+        devCells,
+      }),
+      postMessage: (msg) => {
+        posted.push(msg as Record<string, unknown>);
+      },
+    });
+
+    sync.handleDiff(
+      makeDevDiff(1n, [
+        [1, 1, 1],
+        [2, 2, 2],
+      ])
+    );
+
+    expect(posted).toHaveLength(1);
+    expect(posted[0].changes).toEqual([{ x: 2, y: 2, kind: 'development', amount: 1 }]);
+    expect(devCells[1 * 4 + 1]).toBe(1);
+    expect(devCells[2 * 4 + 2]).toBe(2);
+  });
 });

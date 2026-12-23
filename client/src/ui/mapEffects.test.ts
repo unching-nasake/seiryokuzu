@@ -99,4 +99,23 @@ describe('盤面演出', () => {
     diplomacyChanges(list, current, current, factions, 100);
     expect(list.map((f) => f.kind)).toEqual(['peace', 'alliance']);
   });
+  it('中核化と開発で適切な表示テキストを設定する', () => {
+    const list: MapFx[] = [];
+    boardChanges(
+      list,
+      [
+        { kind: 'core', x: 1, y: 1 },
+        { kind: 'development', x: 2, y: 2, amount: 1 },
+      ],
+      0,
+      camera,
+      200,
+      200,
+      0
+    );
+    expect(list).toMatchObject([
+      { kind: 'core', text: '中核化' },
+      { kind: 'development', text: '開発 +1' },
+    ]);
+  });
 });
