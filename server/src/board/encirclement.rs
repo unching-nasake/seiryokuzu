@@ -64,6 +64,18 @@ pub fn collect_faction_port_seas(
     sea_region_id: &[u32],
     target_factions: Option<&HashSet<u16>>,
 ) -> HashSet<(u16, u32)> {
+    collect_faction_port_seas_with_mask(cells, width, height, sea_region_id, target_factions, None)
+}
+
+/// 放棄予定マスク `abandoned_mask` のセルを仮に空き地として扱い、発進港海域を収集する（盤面全コピー回避）
+fn collect_faction_port_seas_with_mask(
+    cells: &[Cell],
+    width: usize,
+    height: usize,
+    sea_region_id: &[u32],
+    target_factions: Option<&HashSet<u16>>,
+    abandoned_mask: Option<&HashSet<usize>>,
+) -> HashSet<(u16, u32)> {
     let mut faction_port_seas = HashSet::new();
     if width == 0
         || height == 0
@@ -79,6 +91,9 @@ pub fn collect_faction_port_seas(
     let mut queue: VecDeque<(usize, u16)> = VecDeque::new();
 
     for (idx, cell) in cells.iter().enumerate() {
+        if abandoned_mask.is_some_and(|m| m.contains(&idx)) {
+            continue;
+        }
         if cell.is_land()
             && cell.is_core()
             && cell.faction_id != 0
@@ -106,7 +121,11 @@ pub fn collect_faction_port_seas(
             let row_start = ny * width;
             for nx in min_x..=max_x {
                 let nidx = row_start + nx;
-                if !visited[nidx] && cells[nidx].is_land() && cells[nidx].faction_id == fid {
+                if !visited[nidx]
+                    && !abandoned_mask.is_some_and(|m| m.contains(&nidx))
+                    && cells[nidx].is_land()
+                    && cells[nidx].faction_id == fid
+                {
                     visited[nidx] = true;
                     queue.push_back((nidx, fid));
                 }
@@ -500,6 +519,32 @@ pub fn find_unsupplied_clusters_with_port_seas(
     support: Option<&SeaSupplySupport>,
     track_supply_cut: bool,
 ) -> Vec<UnsuppliedCluster> {
+    find_unsupplied_clusters_with_abandoned_mask(
+        cells,
+        width,
+        height,
+        topology,
+        wars,
+        precomputed_port_seas,
+        support,
+        track_supply_cut,
+        None,
+    )
+}
+
+/// 放棄予定マスク `abandoned_mask` のセルを仮に空き地として扱い、未補給・包囲クラスタを抽出する（全盤面コピー回避）
+#[allow(clippy::too_many_arguments)]
+pub fn find_unsupplied_clusters_with_abandoned_mask(
+    cells: &[Cell],
+    width: usize,
+    height: usize,
+    topology: &TerrainTopology,
+    wars: &HashSet<(u16, u16)>,
+    precomputed_port_seas: Option<&HashSet<(u16, u32)>>,
+    support: Option<&SeaSupplySupport>,
+    track_supply_cut: bool,
+    abandoned_mask: Option<&HashSet<usize>>,
+) -> Vec<UnsuppliedCluster> {
     if width == 0 || height == 0 || cells.len() != width * height {
         return Vec::new();
     }
@@ -537,6 +582,9 @@ pub fn find_unsupplied_clusters_with_port_seas(
 
     for start in 0..total {
         if visited[start] {
+            continue;
+        }
+        if abandoned_mask.is_some_and(|m| m.contains(&start)) {
             continue;
         }
         let start_cell = cells[start];
@@ -584,7 +632,12 @@ pub fn find_unsupplied_clusters_with_port_seas(
                     if !nc.is_land() {
                         continue;
                     }
-                    if nc.faction_id == owner {
+                    let nf = if abandoned_mask.is_some_and(|m| m.contains(&nidx)) {
+                        0
+                    } else {
+                        nc.faction_id
+                    };
+                    if nf == owner {
                         if !visited[nidx] {
                             visited[nidx] = true;
                             if nc.is_core() {
@@ -593,7 +646,7 @@ pub fn find_unsupplied_clusters_with_port_seas(
                             queue.push_back(nidx);
                         }
                     } else if !has_core {
-                        if nc.faction_id != 0 && wars.contains(&war_pair_u16(owner, nc.faction_id)) {
+                        if nf != 0 && wars.contains(&war_pair_u16(owner, nf)) {
                             enemy_border_cells.insert(nidx);
                         } else {
                             // 空き地または非戦争勢力に隣接しているため完全包囲は不成立
@@ -647,12 +700,13 @@ pub fn find_unsupplied_clusters_with_port_seas(
             if let Some(precomputed) = precomputed_port_seas {
                 Some(precomputed)
             } else {
-                owned_port_seas = collect_faction_port_seas(
+                owned_port_seas = collect_faction_port_seas_with_mask(
                     cells,
                     width,
                     height,
                     sea_region_id,
                     Some(&sea_check_factions),
+                    abandoned_mask,
                 );
                 Some(&owned_port_seas)
             }

@@ -1,6 +1,7 @@
 use super::*;
 use crate::board::{
-    compute_board_economy, find_unsupplied_clusters_with_port_seas, normalize_and_validate_spans,
+    compute_board_economy, find_unsupplied_clusters_with_abandoned_mask,
+    find_unsupplied_clusters_with_port_seas, normalize_and_validate_spans,
     plan_supply_tick_sync_after_cell_changes, war_pair_u16, Board, Cell, CostConfig,
     GameRulesConfig, SeaSupplySupport, UnsuppliedClusterKind,
 };
@@ -185,17 +186,8 @@ fn evaluate_abandonment_on_board(
         .get(&faction_id)
         .map_or(0, |s| s.upkeep);
 
-        let mut after_cells = board.cells.clone();
-        for &idx in &abandonable_indices {
-            let c = &mut after_cells[idx];
-            c.faction_id = 0;
-            c.color_id = 0;
-            c.layers = 0;
-            c.set_core(false);
-            c.set_assimilation_ticks(0);
-        }
-        let after_clusters = find_unsupplied_clusters_with_port_seas(
-            &after_cells,
+        let after_clusters = find_unsupplied_clusters_with_abandoned_mask(
+            &board.cells,
             width,
             height,
             topo.as_ref(),
@@ -203,6 +195,7 @@ fn evaluate_abandonment_on_board(
             None,
             support,
             true,
+            Some(&abandoned_mask),
         );
         let mut newly_isolated = 0usize;
         for cluster in after_clusters {
@@ -244,6 +237,42 @@ fn evaluate_abandonment_on_board(
         },
         abandonable_indices,
     }
+}
+
+async fn load_abandon_wars_and_support_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+) -> Result<(HashSet<(u16, u16)>, Option<SeaSupplySupport>), sqlx::Error> {
+    let extinct_rows: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM factions WHERE season_id = ? AND is_extinct != 0",
+    )
+    .bind(season_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let extinct: HashSet<u16> = extinct_rows
+        .into_iter()
+        .filter_map(|id| u16::try_from(id).ok())
+        .collect();
+    let war_rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT faction_a, faction_b FROM diplomacy_wars WHERE season_id = ?",
+    )
+    .bind(season_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut wars = HashSet::with_capacity(war_rows.len());
+    for (a, b) in war_rows {
+        if let (Ok(ua), Ok(ub)) = (u16::try_from(a), u16::try_from(b)) {
+            if ua != 0 && ub != 0 && ua != ub && !extinct.contains(&ua) && !extinct.contains(&ub) {
+                wars.insert(war_pair_u16(ua, ub));
+            }
+        }
+    }
+    let support = if !wars.is_empty() {
+        Some(crate::db::support::load_in_tx(&mut **tx, season_id, &extinct).await?)
+    } else {
+        None
+    };
+    Ok((wars, support))
 }
 
 async fn load_abandon_wars_and_support(
@@ -400,12 +429,11 @@ pub async fn confirm_abandon_territory(
     }
 
     run_uncancellable_mutation(async move {
-        let action_guard = state.action_mutex.lock().await;
         if let Err(r) = ensure_active_phase(state.current_phase(), "占領地の放棄") {
             return r;
         }
-        let season_id = state.current_season_id();
-        let map_gen = state.map_generation.load(Ordering::Acquire);
+        let snapshot_season = state.current_season_id();
+        let snapshot_map_gen = state.map_generation.load(Ordering::Acquire);
         let (board_width, board_height) = {
             let board = state.board.read();
             (board.width, board.height)
@@ -419,10 +447,92 @@ pub async fn confirm_abandon_territory(
             return api_err(StatusCode::BAD_REQUEST, "放棄する範囲を選択してください");
         }
 
-        let (wars, support) = match load_abandon_wars_and_support(&state.pool, season_id).await {
+        let (snapshot_wars, snapshot_support) =
+            match load_abandon_wars_and_support(&state.pool, snapshot_season).await {
+                Ok(v) => v,
+                Err(e) => return api_internal_err("放棄実行用の戦争・同盟情報取得失敗", e),
+            };
+        let snapshot_cost_cfg = state.current_cost_config();
+        let snapshot_rules = state.current_game_rules();
+
+        // 重い補給クラスタ・維持費前後評価・同期計画は共通操作ロックおよび DB 書込 TX の外で計算する
+        let board_arc = Arc::clone(&state.board);
+        let state_for_eval = Arc::clone(&state);
+        let spans_for_eval = normalized_spans.clone();
+        let wars_for_eval = snapshot_wars.clone();
+        let support_for_eval = snapshot_support.clone();
+        let expected_token = payload.preview_token.clone();
+        let (snapshot_board_ver, eval, precomputed_plan) = match tokio::task::spawn_blocking(
+            move || {
+                let board = board_arc.read();
+                let board_ver = state_for_eval.snapshot_version.load(Ordering::Acquire);
+                let eval = evaluate_abandonment_on_board(
+                    &board,
+                    snapshot_season,
+                    snapshot_map_gen,
+                    fid_u16,
+                    &spans_for_eval,
+                    &wars_for_eval,
+                    support_for_eval.as_ref(),
+                    &snapshot_cost_cfg,
+                    &snapshot_rules,
+                );
+                let plan = if !eval.abandonable_indices.is_empty()
+                    && eval.summary.preview_token == expected_token
+                {
+                    let mut changed_cells: Vec<(u16, u16, Cell)> =
+                        Vec::with_capacity(eval.abandonable_indices.len());
+                    let mut changed_coords: Vec<(u16, u16)> =
+                        Vec::with_capacity(eval.abandonable_indices.len());
+                    let mut painter_diffs: Vec<(u16, u16, u32)> = Vec::new();
+                    let mut dev_diffs: Vec<(u16, u16, u8)> = Vec::new();
+                    for &idx in &eval.abandonable_indices {
+                        let x = (idx % board.width) as u16;
+                        let y = (idx / board.width) as u16;
+                        let mut next = board.cells[idx];
+                        // 旧中核履歴 (old_core_faction / old_core_ttl) は元の期限まで維持する
+                        next.faction_id = 0;
+                        next.color_id = 0;
+                        next.layers = 0;
+                        next.set_core(false);
+                        next.set_assimilation_ticks(0);
+                        changed_cells.push((x, y, next));
+                        changed_coords.push((x, y));
+                        if board.cell_painters[idx] != 0 {
+                            painter_diffs.push((x, y, 0));
+                        }
+                        if board.cell_development[idx] != 0 {
+                            dev_diffs.push((x, y, 0));
+                        }
+                    }
+                    let sync_plan = plan_supply_tick_sync_after_cell_changes(
+                        &board,
+                        &changed_cells,
+                        &wars_for_eval,
+                        support_for_eval.as_ref(),
+                        snapshot_rules.supply_cut_abandon_ticks > 0,
+                    );
+                    Some((changed_cells, changed_coords, painter_diffs, dev_diffs, sync_plan))
+                } else {
+                    None
+                };
+                (board_ver, eval, plan)
+            },
+        )
+        .await
+        {
             Ok(v) => v,
-            Err(e) => return api_internal_err("放棄実行用の戦争・同盟情報取得失敗", e),
+            Err(e) => return api_internal_err("放棄確定の事前評価失敗", e),
         };
+
+        let action_guard = state.action_mutex.lock().await;
+        if let Err(r) = ensure_active_phase(state.current_phase(), "占領地の放棄") {
+            return r;
+        }
+        let season_id = state.current_season_id();
+        let map_gen = state.map_generation.load(Ordering::Acquire);
+        let rules = state.current_game_rules();
+        let cost_cfg = state.current_cost_config();
 
         let mut tx = match crate::db::begin_immediate(&state.pool).await {
             Ok(t) => t,
@@ -467,85 +577,62 @@ pub async fn confirm_abandon_territory(
             Some(_) => {}
         }
 
-        let cost_cfg = state.current_cost_config();
-        let rules = state.current_game_rules();
+        let snapshot_matches = season_id == snapshot_season
+            && map_gen == snapshot_map_gen
+            && state.snapshot_version.load(Ordering::Acquire) == snapshot_board_ver
+            && cost_cfg == snapshot_cost_cfg
+            && rules == snapshot_rules;
+        if !snapshot_matches {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": "盤面または設定が変化したため、内容を再確認してください",
+                    "code": "abandon_preview_changed",
+                })),
+            )
+                .into_response();
+        }
+        let (cur_wars, cur_support) =
+            match load_abandon_wars_and_support_in_tx(&mut tx, season_id).await {
+            Ok(v) => v,
+            Err(e) => return api_internal_err("放棄確定用の外交状態再照合失敗", e),
+        };
+        if cur_wars != snapshot_wars || cur_support != snapshot_support {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": "外交状況が変化したため、内容を再確認してください",
+                    "code": "abandon_preview_changed",
+                })),
+            )
+                .into_response();
+        }
+        if eval.abandonable_indices.is_empty() {
+            return api_err(StatusCode::BAD_REQUEST, "放棄可能な占領地が選択されていません");
+        }
+        if eval.summary.preview_token != payload.preview_token {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": "盤面または補給状況が変化したため、内容を再確認してください",
+                    "code": "abandon_preview_changed",
+                    "preview": eval.summary,
+                })),
+            )
+                .into_response();
+        }
 
-        let (fresh, changed_cells, changed_coords, painter_diffs, dev_diffs, chunk_payloads, painter_payloads, dev_payloads, sync_plan) = {
+        let Some((changed_cells, changed_coords, painter_diffs, dev_diffs, sync_plan)) =
+            precomputed_plan
+        else {
+            return api_err(StatusCode::CONFLICT, "盤面または補給状況が変化したため、内容を再確認してください");
+        };
+        let (fresh, chunk_payloads, painter_payloads, dev_payloads) = {
             let board = state.board.read();
-            let eval = evaluate_abandonment_on_board(
-                &board,
-                season_id,
-                map_gen,
-                fid_u16,
-                &normalized_spans,
-                &wars,
-                support.as_ref(),
-                &cost_cfg,
-                &rules,
-            );
-            if eval.abandonable_indices.is_empty() {
-                return api_err(StatusCode::BAD_REQUEST, "放棄可能な占領地が選択されていません");
-            }
-            if eval.summary.preview_token != payload.preview_token {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(serde_json::json!({
-                        "error": "盤面または補給状況が変化したため、内容を再確認してください",
-                        "code": "abandon_preview_changed",
-                        "preview": eval.summary,
-                    })),
-                )
-                    .into_response();
-            }
-
-            let mut changed_cells: Vec<(u16, u16, Cell)> =
-                Vec::with_capacity(eval.abandonable_indices.len());
-            let mut changed_coords: Vec<(u16, u16)> =
-                Vec::with_capacity(eval.abandonable_indices.len());
-            let mut painter_diffs: Vec<(u16, u16, u32)> = Vec::new();
-            let mut dev_diffs: Vec<(u16, u16, u8)> = Vec::new();
-
-            for &idx in &eval.abandonable_indices {
-                let x = (idx % board.width) as u16;
-                let y = (idx / board.width) as u16;
-                let mut next = board.cells[idx];
-                // 旧中核履歴 (old_core_faction / old_core_ttl) は元の期限まで維持する
-                next.faction_id = 0;
-                next.color_id = 0;
-                next.layers = 0;
-                next.set_core(false);
-                next.set_assimilation_ticks(0);
-                changed_cells.push((x, y, next));
-                changed_coords.push((x, y));
-                if board.cell_painters[idx] != 0 {
-                    painter_diffs.push((x, y, 0));
-                }
-                if board.cell_development[idx] != 0 {
-                    dev_diffs.push((x, y, 0));
-                }
-            }
-
-            let sync_plan = plan_supply_tick_sync_after_cell_changes(
-                &board,
-                &changed_cells,
-                &wars,
-                support.as_ref(),
-                rules.supply_cut_abandon_ticks > 0,
-            );
             let chunk_payloads = board.extract_chunks_bytes_with_diffs(&changed_cells);
             let painter_payloads = board.extract_painter_chunks_bytes_with_diffs(&painter_diffs);
             let dev_payloads = board.extract_development_chunks_bytes_with_diffs(&dev_diffs);
-            (
-                eval.summary,
-                changed_cells,
-                changed_coords,
-                painter_diffs,
-                dev_diffs,
-                chunk_payloads,
-                painter_payloads,
-                dev_payloads,
-                sync_plan,
-            )
+            (eval.summary, chunk_payloads, painter_payloads, dev_payloads)
         };
 
         if let Err(e) = crate::db::save_chunks_in_tx(&mut tx, season_id, &chunk_payloads).await {
