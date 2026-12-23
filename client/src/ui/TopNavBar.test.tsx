@@ -48,82 +48,107 @@ function collectHelpButtons(node: ComponentChild, out: VNodeLike[] = []): VNodeL
   return out;
 }
 
-describe('TopNavBar ヘルプボタン', () => {
-  it('ヘルプボタンが GitHub の右隣に1つだけあり、アクセシブル名に「ヘルプ」と説明が含まれる', () => {
-    const tree = TopNavBar({
-      headerRef: { current: null },
-      mapMenuRef: { current: null },
-      season: {
-        season_id: 1,
-        season_number: 1,
-        phase: 'active',
-        tick_number: 1,
-        max_ticks: 100,
-        next_tick_unix: 0,
-      },
-      tickIntervalMin: 60,
-      wsConnected: true,
-      onlineUserCount: 3,
-      user: null,
-      myFaction: null,
-      diplomacyWarCount: 0,
-      incomingJoinRequestCount: 0,
-      ceasefireOfferCount: 0,
-      allianceActionCount: 0,
-      notificationBadgeCount: 0,
-      isAutoPaintRunning: false,
-      multiSelectRunning: false,
-      timelapseMode: false,
-      soundMuted: false,
-      logoutBusy: false,
-      logoutUnconfirmed: false,
-      mobileMenuOpen: true,
-      mapSettingsOpen: false,
-      overlayMode: 0,
-      showCoreMarker: true,
-      showFactionNames: true,
-      showGrid: true,
-      showMinimap: true,
-      onOpenOnlineModal: vi.fn(),
-      onScheduleJitteredMetadataRefresh: vi.fn(),
-      onOpenAutoPaintModal: vi.fn(),
-      onOpenHelpModal: vi.fn(),
-      onToggleMobileMenu: vi.fn(),
-      onToggleMapSettings: vi.fn(),
-      onSelectOverlayMode: vi.fn(),
-      onToggleShowCoreMarker: vi.fn(),
-      onToggleShowFactionNames: vi.fn(),
-      onToggleShowGrid: vi.fn(),
-      onToggleShowMinimap: vi.fn(),
-      onOpenFactionModal: vi.fn(),
-      onOpenDiplomacyModal: vi.fn(),
-      onOpenRankingModal: vi.fn(),
-      onOpenLogsModal: vi.fn(),
-      onOpenNotificationsModal: vi.fn(),
-      onToggleTimelapse: vi.fn(),
-      onToggleSoundMuted: vi.fn(),
-      onOpenAuthModal: vi.fn(),
-      onLogout: vi.fn(),
-    } as unknown as TopNavBarProps);
+function collectLinks(node: ComponentChild, out: VNodeLike[] = []): VNodeLike[] {
+  const vn = asVNode(node);
+  if (!vn) return out;
+  if (vn.type === 'a') {
+    out.push(vn);
+  }
+  for (const child of childrenOf(vn)) {
+    collectLinks(child, out);
+  }
+  return out;
+}
 
-    // 全体でヘルプボタンは1つだけ（クイックバー側には存在しない）
+describe('TopNavBar ヘルプボタンとGitHubリンク非表示', () => {
+  const baseProps = {
+    headerRef: { current: null },
+    mapMenuRef: { current: null },
+    season: {
+      season_id: 1,
+      season_number: 1,
+      phase: 'active',
+      tick_number: 1,
+      max_ticks: 100,
+      next_tick_unix: 0,
+    },
+    tickIntervalMin: 60,
+    wsConnected: true,
+    onlineUserCount: 3,
+    user: null,
+    myFaction: null,
+    diplomacyWarCount: 0,
+    incomingJoinRequestCount: 0,
+    ceasefireOfferCount: 0,
+    allianceActionCount: 0,
+    notificationBadgeCount: 0,
+    isAutoPaintRunning: false,
+    multiSelectRunning: false,
+    timelapseMode: false,
+    soundMuted: false,
+    logoutBusy: false,
+    logoutUnconfirmed: false,
+    mobileMenuOpen: true,
+    mapSettingsOpen: false,
+    overlayMode: 0,
+    showCoreMarker: true,
+    showFactionNames: true,
+    showGrid: true,
+    showMinimap: true,
+    onOpenOnlineModal: vi.fn(),
+    onScheduleJitteredMetadataRefresh: vi.fn(),
+    onOpenAutoPaintModal: vi.fn(),
+    onOpenHelpModal: vi.fn(),
+    onToggleMobileMenu: vi.fn(),
+    onToggleMapSettings: vi.fn(),
+    onSelectOverlayMode: vi.fn(),
+    onToggleShowCoreMarker: vi.fn(),
+    onToggleShowFactionNames: vi.fn(),
+    onToggleShowGrid: vi.fn(),
+    onToggleShowMinimap: vi.fn(),
+    onOpenFactionModal: vi.fn(),
+    onOpenDiplomacyModal: vi.fn(),
+    onOpenRankingModal: vi.fn(),
+    onOpenLogsModal: vi.fn(),
+    onOpenNotificationsModal: vi.fn(),
+    onToggleTimelapse: vi.fn(),
+    onToggleSoundMuted: vi.fn(),
+    onOpenAuthModal: vi.fn(),
+    onLogout: vi.fn(),
+  } as unknown as TopNavBarProps;
+
+  const loggedInUser = {
+    id: 1,
+    username: 'tester',
+    faction_id: 0,
+    ap: 10,
+    max_ap: 20,
+    last_ap_refill_unix: 0,
+  };
+
+  it.each([
+    { label: 'ゲスト', user: null },
+    { label: 'ログイン中', user: loggedInUser },
+  ])('$label時にヘルプボタンが1つだけあり、ナビ全体のどこにもGitHubリンクがない', ({ user }) => {
+    const tree = TopNavBar({ ...baseProps, user } as unknown as TopNavBarProps);
+
+    // 全体でヘルプボタンは1つだけ（クイックバー側には存在せず、nav-actions 内にある）
     const quickBar = findByClass(tree, 'mobile-quick-bar');
     expect(quickBar).not.toBeNull();
     expect(collectHelpButtons(quickBar)).toHaveLength(0);
 
+    const navActions = findByClass(tree, 'nav-actions');
+    expect(navActions).not.toBeNull();
+
     const allHelpBtns = collectHelpButtons(tree);
     expect(allHelpBtns).toHaveLength(1);
+    expect(collectHelpButtons(navActions)).toEqual(allHelpBtns);
     expect(allHelpBtns[0].props?.['aria-label']).toBe('ヘルプ：遊び方・ゲームルールを開く');
     expect(allHelpBtns[0].props?.title).toContain('(?)');
 
-    // nav-actions 内で GitHub リンクの直後に配置されている
-    const navActions = findByClass(tree, 'nav-actions');
-    expect(navActions).not.toBeNull();
-    const items = childrenOf(navActions).map(asVNode).filter((n): n is VNodeLike => n !== null);
-    const githubIdx = items.findIndex((n) => n.type === 'a' && (n.props?.href ?? '').includes('github.com'));
-    const helpIdx = items.findIndex((n) => n === allHelpBtns[0]);
-    expect(githubIdx).toBeGreaterThanOrEqual(0);
-    expect(helpIdx).toBe(githubIdx + 1);
+    // ナビ全体を再帰走査し、階層や要素順に依存せず GitHub リンクが存在しないことを確認
+    const githubLinks = collectLinks(tree).filter((n) => (n.props?.href ?? '').includes('github.com'));
+    expect(githubLinks).toHaveLength(0);
   });
 });
 
