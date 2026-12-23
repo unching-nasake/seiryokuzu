@@ -470,7 +470,6 @@ impl AppState {
                     // 3. 全条件通過: 盤面セル・塗り記録・包囲状態・作業外交状態へ確定反映
                     let mut applied_cessions = Vec::new();
                     let mut treaty_dirty_idx_cids: Vec<usize> = Vec::new();
-                    let mut treaty_changed_cells: Vec<(u16, u16, crate::board::Cell)> = Vec::new();
                     let w = tmp_board.width;
                     for (from_id, to_id, diff_opt) in pending_diffs {
                         let Some(diff) = diff_opt else {
@@ -489,7 +488,6 @@ impl AppState {
                             if tmp_board.cell_encirclement.remove(&idx).is_some() {
                                 enc_changed = true;
                             }
-                            treaty_changed_cells.push((x, y, next_cell));
                             changed_cells.push((x, y, next_cell));
                         }
                         if let Ok(fu) = u16::try_from(from_id) {
@@ -522,27 +520,7 @@ impl AppState {
                             entry.0 += i64::from(ac.ceded_cell_count);
                         }
                     }
-                    if !treaty_changed_cells.is_empty() && !tmp_board.cell_encirclement.is_empty() {
-                        let wars_u16: HashSet<(u16, u16)> = sim_state
-                            .active_wars
-                            .iter()
-                            .filter_map(|&(a, b)| {
-                                let ua = u16::try_from(a).ok()?;
-                                let ub = u16::try_from(b).ok()?;
-                                Some(crate::board::war_pair_u16(ua, ub))
-                            })
-                            .collect();
-                        let sync_plan = crate::board::plan_supply_tick_sync_after_cell_changes(
-                            &tmp_board,
-                            &treaty_changed_cells,
-                            &wars_u16,
-                            None,
-                            true,
-                        );
-                        if tmp_board.apply_supply_tick_sync_in_place(&sync_plan) {
-                            enc_changed = true;
-                        }
-                    }
+                    // 周辺・遠隔の包囲経過は停戦発効後の確定TXで照合する。
                     sim_state.apply_committed_terms(
                         sender,
                         recipient,

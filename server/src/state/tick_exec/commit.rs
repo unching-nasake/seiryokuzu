@@ -19,14 +19,15 @@ pub(super) struct TickWrite<'a> {
     pub(super) next_settlement_elapsed: u16,
     pub(super) protectorate_transfer_logs: &'a [(u16, u16, i64)],
     pub(super) extinction_loot_logs: &'a [(u16, u16, i64)],
-    pub(super) report: &'a crate::tick::TickBoardReport,
+    pub(super) report: &'a mut crate::tick::TickBoardReport,
     pub(super) auto_sim_for_tx: &'a AutoPaintSimulation,
     pub(super) faction_names: &'a HashMap<u16, String>,
     pub(super) extinct_fid_set: &'a HashSet<i64>,
     pub(super) newly_extinct_logs: &'a [(i64, String, u16, &'static str)],
     pub(super) faction_updates: Vec<(i64, i64, i64, i64, i64)>,
     pub(super) point_updates: Vec<(i64, i64)>,
-    pub(super) payloads: &'a PreparedTickPayloads,
+    pub(super) payloads: &'a mut PreparedTickPayloads,
+    pub(super) tick_encirclement: &'a mut HashMap<usize, crate::board::CellEncirclement>,
     pub(super) board_width: usize,
     pub(super) board_height: usize,
     pub(super) encirclement_diff: &'a crate::db::EncirclementDiff,
@@ -97,6 +98,7 @@ impl AppState {
             faction_updates,
             point_updates,
             payloads,
+            tick_encirclement,
             board_width,
             board_height,
             encirclement_diff,
@@ -123,6 +125,8 @@ impl AppState {
             painter_chunk_payloads,
             dev_chunk_payloads,
             final_cells,
+            final_painters,
+            final_development,
             tl_snapshot_gz,
             ..
         } = payloads;
@@ -431,6 +435,39 @@ impl AppState {
         )
         .await
         .map_err(|e| format!("停戦期限の処理失敗: {e}"))?;
+        // 条約で交戦・支援・港が同時に変わるため、割譲がある時だけ全経過地点から再判定する。
+        // 確定予定の配列を移して使い、盤面の複製やコミット前の公開を避ける。
+        if !tick_encirclement.is_empty() && planned_conditional_ceasefires.iter().any(|p|
+            matches!(p, crate::db::ceasefire_terms::PlannedConditionalCeasefire::Execute { cessions, .. } if !cessions.is_empty()))
+        {
+            let wars: HashSet<(u16,u16)> = sqlx::query_as(
+                "SELECT faction_a,faction_b FROM diplomacy_wars WHERE season_id=?")
+                .bind(season_id).fetch_all(&mut *tx).await
+                .map_err(|e| format!("条約後の交戦取得失敗: {e}"))?.into_iter().collect();
+            let support = crate::db::support::load_in_tx(&mut tx, season_id, &HashSet::new())
+                .await.map_err(|e| format!("条約後の支援取得失敗: {e}"))?;
+            let mut board = Board::for_simulation_with_development(
+                board_width, board_height, std::mem::take(final_cells),
+                std::mem::take(final_painters), std::mem::take(final_development),
+                std::mem::take(tick_encirclement),
+            );
+            board.set_terrain_topology(self.board.read().get_or_build_terrain_topology());
+            let seeds: Vec<_> = board.cell_encirclement.keys().map(|&i|
+                ((i % board_width) as u16, (i / board_width) as u16, board.cells[i])).collect();
+            let sync = crate::board::plan_supply_tick_sync_after_cell_changes(
+                &board, &seeds, &wars, Some(&support), rules.supply_cut_abandon_ticks > 0);
+            if board.apply_supply_tick_sync_in_place(&sync) {
+                report.encirclement_changed = true;
+                crate::db::delete_encirclement_cells_in_tx(&mut tx, season_id, &sync.removed)
+                    .await.map_err(|e| format!("条約後の包囲解除失敗: {e}"))?;
+                crate::db::upsert_encirclement_cells_in_tx(&mut tx, season_id, &sync.upserts)
+                    .await.map_err(|e| format!("条約後の包囲更新失敗: {e}"))?;
+            }
+            *final_cells = board.cells;
+            *final_painters = board.cell_painters;
+            *final_development = board.cell_development;
+            *tick_encirclement = board.cell_encirclement;
+        }
         // 同一Tickで不可侵満了による自動参戦と停戦発効（一括停戦含む）が重なった場合、
         // 停戦発効による不可侵再付与は維持しつつ、確定時点で交戦中でない相手への参戦ログ・交戦開始通知は抑止する。
         for (fa, fb, _name_a, _name_b, _member_uids, resumed) in &mut expired_truce_infos {
@@ -577,7 +614,7 @@ impl AppState {
         .bind(log_tick_num as i64)
         .bind(board_width as i64)
         .bind(board_height as i64)
-        .bind(tl_snapshot_gz)
+        .bind(tl_snapshot_gz.as_slice())
         .bind(&tl_faction_names_json)
         .bind(&tl_faction_colors_json)
         .bind(&tl_alliances_json)

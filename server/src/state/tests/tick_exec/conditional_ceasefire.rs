@@ -790,3 +790,120 @@ async fn unknown_or_corrupt_ceasefire_terms_do_not_execute_unconditional_or_part
             .unwrap();
     assert_eq!(wars_after_uncond, 0);
 }
+
+#[tokio::test]
+async fn conditional_cession_rechecks_third_party_encirclement_at_commit() {
+    use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
+    for cut in [0, 20] {
+        let state = setup_conditional_ceasefire_state().await;
+        state.game_rules.write().supply_cut_abandon_ticks = cut;
+        state.game_rules.write().encirclement_capture_ticks = 10;
+        sqlx::query("DELETE FROM protectorates").execute(&state.pool).await.unwrap();
+        sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,2,3,'2026')")
+            .execute(&state.pool).await.unwrap();
+        let i = {
+            let mut b = state.board.write();
+            let i = b.idx(10, 7);
+            let contact = b.idx(10,5);
+            b.cells[contact].faction_id = 1;
+            b.cells[contact].color_id = 1;
+            b.cells[contact].set_core(true);
+            for y in 6..=8 {
+                for x in 9..=11 {
+                    let idx = b.idx(x,y);
+                    let fid = if idx == i { 3 } else { 2 };
+                    b.cells[idx].faction_id = fid;
+                    b.cells[idx].color_id = fid as u8;
+                    b.cells[idx].layers = 1;
+                }
+            }
+            b.cell_encirclement.insert(i, crate::board::CellEncirclement { owner_faction_id: 3, ticks: 8 });
+            i
+        };
+        sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(1,?,3,8)")
+            .bind(i as i64).execute(&state.pool).await.unwrap();
+        let terms = vec![CeasefireTerm::Cession { from_faction_id: 2, to_faction_id: 1,
+            spans: vec![[6,10,10]], cell_count: 1, core_count: 0, bbox: Some([10,6,10,6]) }];
+        sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick,terms_json) VALUES(1,0,1,2,1,?)")
+            .bind(serialize_terms(&terms).unwrap()).execute(&state.pool).await.unwrap();
+        state.execute_hourly_tick(true).await.unwrap();
+        let expected = (cut > 0).then_some(9);
+        let logs: Vec<String> = sqlx::query_scalar("SELECT summary FROM player_logs").fetch_all(&state.pool).await.unwrap();
+        assert_eq!(state.board.read().cells[i-50].faction_id, 1, "{logs:?}");
+        assert_eq!(state.board.read().cell_encirclement.get(&i).map(|e| e.ticks), expected);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT ticks FROM cell_encirclement WHERE cell_idx=?")
+            .bind(i as i64).fetch_optional(&state.pool).await.unwrap(), expected.map(i64::from));
+        if cut == 0 {
+            state.board.write().cells[i-50].faction_id = 2;
+            state.execute_hourly_tick(true).await.unwrap();
+            let b = state.board.read();
+            assert_eq!(b.cells[i].faction_id, 3);
+            assert_eq!(b.cell_encirclement[&i].ticks, 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn conditional_cession_updates_joint_port_supply_in_another_campaign() {
+    use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
+    for opens in [true,false] {
+        let state = setup_conditional_ceasefire_state().await;
+        state.game_rules.write().supply_cut_abandon_ticks = 20;
+        state.game_rules.write().encirclement_capture_ticks = 10;
+        for sql in [
+            "DELETE FROM protectorates",
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,territory_count,core_count,ever_had_territory,created_at) VALUES(4,1,'E',4,4,7,7,1,'2026')",
+            "INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'AC',1)",
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,1),(1,1,3)",
+        ] { sqlx::query(sql).execute(&state.pool).await.unwrap(); }
+        {
+            let mut db = state.pool.acquire().await.unwrap();
+            crate::db::wars::declare(&mut db,1,4,3,"2026").await.unwrap();
+        }
+        let (x,from,to) = if opens { (9usize,2,1) } else { (8,1,2) };
+        let center = {
+            let mut b = state.board.write();
+            let center = b.idx(x,19);
+            for y in 18..=20 {
+                for nx in x-1..=x+1 {
+                    let idx = b.idx(nx,y);
+                    let fid = if idx == center { 3 } else { 4 };
+                    b.cells[idx].faction_id = fid;
+                    b.cells[idx].color_id = fid as u8;
+                    b.cells[idx].layers = 1;
+                    b.cells[idx].set_core(fid == 4);
+                }
+            }
+            for y in 6..=18 {
+                let idx = b.idx(x,y);
+                b.cells[idx] = Default::default();
+                b.cells[idx].terrain = 0;
+            }
+            b.clear_terrain_topology();
+            b.mark_chunk_dirty(x,19);
+            if opens {
+                b.cell_encirclement.insert(center, crate::board::CellEncirclement {owner_faction_id:3,ticks:5});
+            }
+            center
+        };
+        if opens {
+            sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(1,?,3,5)")
+                .bind(center as i64).execute(&state.pool).await.unwrap();
+        }
+        let x = x as u16;
+        let terms = vec![CeasefireTerm::Cession { from_faction_id:from, to_faction_id:to,
+            spans:vec![[5,x,x]], cell_count:1, core_count:0, bbox:Some([x,5,x,5]) }];
+        sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick,terms_json) VALUES(1,0,1,2,1,?)")
+            .bind(serialize_terms(&terms).unwrap()).execute(&state.pool).await.unwrap();
+        for tick in 1..=2 {
+            state.execute_hourly_tick(true).await.unwrap();
+            let expected = (!opens && tick == 2).then_some(1);
+            let db_ticks: Option<i64> = sqlx::query_scalar("SELECT ticks FROM cell_encirclement WHERE cell_idx=?")
+                .bind(center as i64).fetch_optional(&state.pool).await.unwrap();
+            let b = state.board.read();
+            assert_eq!(b.cells[b.idx(x as usize,5)].faction_id, to as u16);
+            assert_eq!(b.cell_encirclement.get(&center).map(|e| e.ticks), expected, "opens={opens} tick={tick}");
+            assert_eq!(db_ticks, expected.map(i64::from));
+        }
+    }
+}
