@@ -1449,3 +1449,122 @@ fn reinforce_allows_allied_sea_supply_and_blocks_after_support_loss() {
         Err(ActionError::RequiresSupply)
     );
 }
+
+#[test]
+fn neutral_claim_does_not_merge_sea_and_joint_enemy_across_disconnected_components() {
+    let w = 50usize;
+    let h = 50usize;
+    let mut terrain = vec![1u8; w * h];
+    // y=2 のみ海(0)
+    for x in 0..w {
+        terrain[2 * w + x] = 0;
+    }
+    let mut board = Board::from_terrain(w, h, &terrain);
+
+    // 勢力1の内陸中核 (5, 20)（自国港なし）
+    let f1_core = board.idx(5, 20);
+    board.cells[f1_core].faction_id = 1;
+    board.cells[f1_core].layers = 1;
+    board.cells[f1_core].set_core(true);
+    board.mark_chunk_dirty(5, 20);
+
+    // 対象の中立 T=(10, 4)
+    // 左の孤立領 L=(9, 3): 味方B(2)の正規港がある海域S(y=2)に面し、敵なし
+    let left_l = board.idx(9, 3);
+    board.cells[left_l].faction_id = 1;
+    board.cells[left_l].layers = 1;
+    board.mark_chunk_dirty(9, 3);
+
+    // 右の孤立領 R=(11, 5): 内陸で共同交戦中の敵C(3)に接するが海に面しない（Lとは8近傍非連結）
+    let right_r = board.idx(11, 5);
+    board.cells[right_r].faction_id = 1;
+    board.cells[right_r].layers = 1;
+    board.mark_chunk_dirty(11, 5);
+
+    let enemy_c_near_r = board.idx(12, 5);
+    board.cells[enemy_c_near_r].faction_id = 3;
+    board.cells[enemy_c_near_r].layers = 1;
+    board.mark_chunk_dirty(12, 5);
+
+    let enemy_c_core = board.idx(40, 40);
+    board.cells[enemy_c_core].faction_id = 3;
+    board.cells[enemy_c_core].layers = 1;
+    board.cells[enemy_c_core].set_core(true);
+    board.mark_chunk_dirty(40, 40);
+
+    // 味方B(2)の対岸正規港 (9, 1)
+    let ally_b_port = board.idx(9, 1);
+    board.cells[ally_b_port].faction_id = 2;
+    board.cells[ally_b_port].layers = 1;
+    board.cells[ally_b_port].set_core(true);
+    board.mark_chunk_dirty(9, 1);
+
+    let mut sup = crate::board::SeaSupplySupport::new();
+    sup.insert((1, 3), vec![1, 2].into());
+
+    // 1. L/R が非連結: 海域S(L) と共同敵C(R) を合算してはならないため T=(10, 4) 取得不可
+    assert_eq!(
+        board.evaluate_supported_with_condition_and_ports_and_support(
+            10,
+            4,
+            1,
+            ActionMode::Paint,
+            0,
+            &CostConfig::default(),
+            &GameRulesConfig::default(),
+            &[1],
+            None,
+            None,
+            Some(&sup),
+        ),
+        Err(ActionError::NeutralRequiresAdjacencyOrSupply)
+    );
+
+    // 2. 正例A: L(9, 3) に共同敵C(3) を接触させる (8, 3) -> 同一成分内に海域Sと敵Cが揃うので T=(10, 4) 可
+    let enemy_c_near_l = board.idx(8, 3);
+    board.cells[enemy_c_near_l].faction_id = 3;
+    board.cells[enemy_c_near_l].layers = 1;
+    board.mark_chunk_dirty(8, 3);
+    assert!(board
+        .evaluate_supported_with_condition_and_ports_and_support(
+            10,
+            4,
+            1,
+            ActionMode::Paint,
+            0,
+            &CostConfig::default(),
+            &GameRulesConfig::default(),
+            &[1],
+            None,
+            None,
+            Some(&sup),
+        )
+        .is_ok());
+
+    // 3. 正例B: (8, 3) を戻し、L(9,3) と R(11,5) を (10,3)と(10,5)? いや (10,3)と(11,4) で直接連結する -> T=(10, 4) 可
+    let clear_l = board.idx(8, 3);
+    board.cells[clear_l].faction_id = 0;
+    board.cells[clear_l].layers = 0;
+    board.mark_chunk_dirty(8, 3);
+    for (lx, ly) in [(10, 3), (11, 4)] {
+        let idx = board.idx(lx, ly);
+        board.cells[idx].faction_id = 1;
+        board.cells[idx].layers = 1;
+        board.mark_chunk_dirty(lx, ly);
+    }
+    assert!(board
+        .evaluate_supported_with_condition_and_ports_and_support(
+            10,
+            4,
+            1,
+            ActionMode::Paint,
+            0,
+            &CostConfig::default(),
+            &GameRulesConfig::default(),
+            &[1],
+            None,
+            None,
+            Some(&sup),
+        )
+        .is_ok());
+}

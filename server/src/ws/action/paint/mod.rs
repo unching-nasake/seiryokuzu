@@ -202,7 +202,7 @@ async fn prepare_paint_plan(
         }
     }
     let support = ids.as_deref().unwrap_or(std::slice::from_ref(&actor.my_faction_id));
-    let (overseas, neutral_coastal_non_adj) = {
+    let (overseas, neutral_coastal_non_adj, needs_sea_supply_support) = {
         let board = state.board.read();
         let (x, y) = (msg.x as usize, msg.y as usize);
         if x < board.width && y < board.height {
@@ -210,7 +210,9 @@ async fn prepare_paint_plan(
             let target = cell.faction_id;
             let is_overseas = target != 0
                 && target != actor.my_faction_id
-                && !support.iter().any(|&id| board.has_adjacent_faction(x, y, id));
+                && !support.iter().any(|&id| {
+                    board.has_supplied_adjacent_faction(x, y, id, None)
+                });
             let is_neutral_coastal = matches!(msg.mode, ActionMode::Paint | ActionMode::PaintColored)
                 && cell.is_land()
                 && target == 0
@@ -218,10 +220,26 @@ async fn prepare_paint_plan(
                 && !board.has_adjacent_faction(x, y, actor.my_faction_id)
                 && board.has_any_territory_cell(actor.my_faction_id)
                 && crate::board::is_cell_coastal_4(&board.cells, board.width, board.height, x, y);
-            (is_overseas, is_neutral_coastal)
+            let needs_supply_sup = matches!(msg.mode, ActionMode::Paint | ActionMode::PaintColored)
+                && cell.is_land()
+                && actor.my_faction_id != 0
+                && !(target == actor.my_faction_id && cell.is_core());
+            (is_overseas, is_neutral_coastal, needs_supply_sup)
         } else {
-            (false, false)
+            (false, false, false)
         }
+    };
+    let sea_supply_support = if needs_sea_supply_support {
+        let excluded = std::collections::HashSet::new();
+        match crate::db::support::load(&state.pool, season_id, &excluded).await {
+            Ok(s) => Some(s),
+            Err(e) => {
+                tracing::error!("海上補給サポート取得失敗: {e}");
+                return Err(internal_error(actor.current_ap_wire));
+            }
+        }
+    } else {
+        None
     };
     let own_port_seas = if neutral_coastal_non_adj {
         get_or_build_faction_port_seas_blocking(state, season_id, expected_map_gen, actor.my_faction_id).await
@@ -234,7 +252,16 @@ async fn prepare_paint_plan(
         let ap = actor.current_ap_wire;
         let (returned_actor, result) = tokio::task::spawn_blocking(move || {
             let support = ids.as_deref().unwrap_or(std::slice::from_ref(&actor.my_faction_id));
-            let result = evaluate_board_for_paint(&board.read(), &actor, msg, &cost, &rules, support, None);
+            let result = evaluate_board_for_paint(
+                &board.read(),
+                &actor,
+                msg,
+                &cost,
+                &rules,
+                support,
+                None,
+                sea_supply_support.as_ref(),
+            );
             (actor, result)
         }).await.map_err(|e| {
             tracing::error!("海上侵攻評価失敗: {e}");
@@ -251,6 +278,7 @@ async fn prepare_paint_plan(
             rules_cfg,
             support,
             own_port_seas.as_deref(),
+            sea_supply_support.as_ref(),
         )?
     };
     // AP・権限・開戦確認は操作者、旧中核復活と領土更新は経由国に帰属する。
@@ -521,9 +549,10 @@ fn evaluate_board_for_paint(
     rules_cfg: &GameRulesConfig,
     ids: &[u16],
     own_port_seas: Option<&std::collections::HashSet<(u16, u32)>>,
+    sea_supply_support: Option<&crate::board::SeaSupplySupport>,
 ) -> Result<EvaluatedAction, Vec<u8>> {
     board
-        .evaluate_supported_with_condition_and_ports(
+        .evaluate_supported_with_condition_and_ports_and_support(
             msg.x as usize,
             msg.y as usize,
             actor.my_faction_id,
@@ -534,6 +563,7 @@ fn evaluate_board_for_paint(
             ids,
             msg.condition,
             own_port_seas,
+            sea_supply_support,
         )
         .map_err(|err| {
             encode_action_result(
