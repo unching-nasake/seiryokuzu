@@ -639,7 +639,11 @@ impl AppState {
 
         let prev_deferred = self.auto_paint_deferred_user_ids.lock().clone();
         if users.is_empty() {
-            return Ok(AutoPaintSimulation::empty(cells_clone, painters_clone));
+            return Ok(AutoPaintSimulation::empty_with_development(
+                cells_clone,
+                painters_clone,
+                development_clone,
+            ));
         }
         prioritize_deferred_users(&mut users, &prev_deferred, |u| u.uid);
         let scan_round = self.auto_paint_scan_round.fetch_add(1, Ordering::Relaxed) as usize;

@@ -5,7 +5,7 @@ use super::candidates::{
 };
 use super::defense::DefenseBorderTarget;
 use super::sim_context::{
-    maybe_apply_auto_paint_attack_discount, AutoPaintUser, SimCaches, SimConfig, SimWorld,
+    get_or_build_own_port_seas, maybe_apply_auto_paint_attack_discount, AutoPaintUser, SimCaches, SimConfig, SimWorld,
     UserTurnState,
 };
 
@@ -161,6 +161,13 @@ pub(super) fn run_all_mode_for_user(
                 let extinct_rev = caches.extinct_rev;
                 let board_mut_rev = caches.board_mut_rev;
                 let port_seas_cache = &mut caches.port_seas_cache;
+                let own_port_seas = get_or_build_own_port_seas(
+                    board_ref,
+                    user.fid,
+                    faction_port_rev,
+                    extinct_rev,
+                    port_seas_cache,
+                );
                 let sea_coastal_index = &mut caches.sea_coastal_index;
                 let overseas_port_cache = &mut caches.overseas_port_cache;
                 if !overseas_port_cache.prepare_allies(board_ref, user.fid, &world.owned_cells_by_faction, &caches.faction_ownership_rev, cfg.sim_started) { break; }
@@ -186,7 +193,7 @@ pub(super) fn run_all_mode_for_user(
                     discount_state,
                     cfg.sim_started,
                     |cx, cy| {
-                        let Ok(mut ev) = board_ref.evaluate_action_with_all(
+                        let Ok(mut ev) = board_ref.evaluate_action_with_all_and_ports(
                             cx,
                             cy,
                             user.fid,
@@ -194,6 +201,7 @@ pub(super) fn run_all_mode_for_user(
                             user.color_id,
                             &cfg.cost_cfg,
                             &cfg.rules_cfg,
+                            Some(own_port_seas.as_ref()),
                         ) else {
                             return None;
                         };

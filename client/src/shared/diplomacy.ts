@@ -314,12 +314,24 @@ export function resolveSeaSupplySupport(d: DiplomacyState): SeaSupplySupport | u
   seaSupplySupportCache.set(d, finalResult);
   return finalResult;
 }
+function isProtectorateParticipantActive(m: {
+  protectorate_id?: number | null;
+  protectorate_active?: number | boolean;
+}): boolean {
+  return m.protectorate_active != null ? Boolean(m.protectorate_active) : m.protectorate_id != null;
+}
+
 export function hasJoinInvitation(c: Campaign, fid: number, d: DiplomacyState) {
   const me = c.members.find(m => m.id === fid && !m.joined && m.alliance_id);
   const alliance = me && d.alliances?.find(a => a.id === me.alliance_id && a.members.includes(fid));
   if (!alliance || !me) return false;
   const opponents = c.members.filter(
-    m => Boolean(m.attacking) !== Boolean(me.attacking) && m.joined && m.alive && m.leader
+    m =>
+      Boolean(m.attacking) !== Boolean(me.attacking) &&
+      m.joined &&
+      m.alive &&
+      m.leader &&
+      (m.protectorate_id == null || isProtectorateParticipantActive(m))
   );
   return opponents.length > 0 && !opponents.some(m => alliance.members.includes(m.id));
 }
@@ -354,7 +366,15 @@ export function pendingDiplomacy(d: DiplomacyState, fid: number) {
     if (!me) return false;
     const { inTruce, atWar } = opponents ??= campaignOpponents(fid, d);
     return c.members.some(
-      m => Boolean(m.attacking) !== Boolean(me.attacking) && m.joined && m.alive && m.leader && !inTruce.has(m.id) && !atWar.has(m.id)
+      m =>
+        Boolean(m.attacking) !== Boolean(me.attacking) &&
+        m.joined &&
+        m.alive &&
+        m.leader &&
+        (m.protectorate_id == null || isProtectorateParticipantActive(m)) &&
+        !isProtectorateNonAggression(d, fid, m.id) &&
+        !inTruce.has(m.id) &&
+        !atWar.has(m.id)
     );
   });
   return { invites, campaigns };
@@ -436,7 +456,15 @@ export function resolveSupport(d: DiplomacyState, fid: number, enabled = true): 
           const { inTruce, atWar } = campaignOpponents(fid, d);
           const immediateOpps = c.members
             .filter(
-              m => Boolean(m.attacking) !== Boolean(me.attacking) && m.joined && m.alive && m.leader && !inTruce.has(m.id) && !atWar.has(m.id)
+              m =>
+                Boolean(m.attacking) !== Boolean(me.attacking) &&
+                m.joined &&
+                m.alive &&
+                m.leader &&
+                (m.protectorate_id == null || isProtectorateParticipantActive(m)) &&
+                !isProtectorateNonAggression(d, fid, m.id) &&
+                !inTruce.has(m.id) &&
+                !atWar.has(m.id)
             )
             .map(m => m.id);
           if (immediateOpps.length > 0) {

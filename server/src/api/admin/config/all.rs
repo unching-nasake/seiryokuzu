@@ -49,8 +49,13 @@ pub async fn admin_update_all_config_http_route(
     headers: HeaderMap,
     Json(raw): Json<serde_json::Value>,
 ) -> Response {
-    let preserve = raw
+    let preserve_rules = raw
         .get("game_rules")
+        .and_then(|v| v.as_object())
+        .map(PreserveDistributionFields::from_rules_object)
+        .unwrap_or_default();
+    let preserve_cost = raw
+        .get("cost_config")
         .and_then(|v| v.as_object())
         .map(PreserveDistributionFields::from_rules_object)
         .unwrap_or_default();
@@ -63,13 +68,14 @@ pub async fn admin_update_all_config_http_route(
             );
         }
     };
-    admin_update_all_config_with_clock_and_preserve(
+    admin_update_all_config_with_clock_and_preserve_all(
         addr,
         state,
         headers,
         payload,
         Utc::now,
-        preserve,
+        preserve_rules,
+        preserve_cost,
     )
     .await
 }
@@ -109,6 +115,27 @@ async fn admin_update_all_config_with_clock_and_preserve(
     payload: AdminUpdateAllConfigPayload,
     clock: impl Fn() -> chrono::DateTime<Utc> + Send + 'static,
     preserve_dist: PreserveDistributionFields,
+) -> Response {
+    admin_update_all_config_with_clock_and_preserve_all(
+        ConnectInfo(addr),
+        State(state),
+        headers,
+        payload,
+        clock,
+        preserve_dist,
+        PreserveDistributionFields::default(),
+    )
+    .await
+}
+
+async fn admin_update_all_config_with_clock_and_preserve_all(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    payload: AdminUpdateAllConfigPayload,
+    clock: impl Fn() -> chrono::DateTime<Utc> + Send + 'static,
+    preserve_dist: PreserveDistributionFields,
+    preserve_cost: PreserveDistributionFields,
 ) -> Response {
     let ip = extract_client_ip_with_config(addr, &headers, &state.config);
     if let Err(r) = check_rate_limit(&state, &ip) {
@@ -173,7 +200,14 @@ async fn admin_update_all_config_with_clock_and_preserve(
                 Ok(c) => c,
                 Err(resp) => return resp,
             },
-            None => payload.cost_config,
+            None => {
+                let mut full = payload.cost_config;
+                preserve_cost.apply(&mut full, &prev_cost);
+                if let Err(msg) = full.validate() {
+                    return api_err(StatusCode::BAD_REQUEST, msg);
+                }
+                full
+            }
         };
         let mut merged_rules = match payload.game_rules_patch.as_ref() {
             Some(patch) => match merge_rules_patch_with_conflict_check(&cur_rules, patch) {
@@ -672,6 +706,14 @@ async fn admin_update_all_config_with_clock_and_preserve(
         } else {
             None
         };
+        // resync_required / rules_config_updated の配信前にメモリ盤面とキャッシュを更新し、古い開発度の再読込を防ぐ
+        if next_ap.max_ap < prev_ap.max_ap {
+            state_clone.next_global_ap_version();
+        }
+        if cost_changed || rules_changed {
+            state_clone.invalidate_factions_only_cache();
+        }
+        let dev_clamp_ver = apply_dev_clamp_in_memory(&state_clone, &dev_clamp);
 
         tracing::warn!(
             "管理者監査ログ: admin_id={} が設定一括保存を実行 (max_ap={}, claim_cost={}, tick_interval={}分, max_ticks={})",
@@ -743,9 +785,10 @@ async fn admin_update_all_config_with_clock_and_preserve(
         if !old_core_diffs.is_empty() {
             broadcast_cleared_faction_board(&state_clone, &old_core_diffs, old_core_start_ver);
         }
-        apply_and_broadcast_dev_clamp(
+        broadcast_dev_clamp(
             &state_clone,
             &dev_clamp,
+            dev_clamp_ver,
             old_core_diffs.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD,
         );
 

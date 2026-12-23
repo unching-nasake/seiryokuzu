@@ -127,6 +127,7 @@ pub async fn preview_secession(
     let row = match sqlx::query(
         r#"
         SELECT u.faction_id AS user_faction_id, f.id AS faction_exists_id, f.leader_user_id,
+               f.is_extinct AS faction_is_extinct,
                u.ap, CASE WHEN fm.user_id IS NULL THEN 0 ELSE clock.ticks - fm.joined_tick END AS membership_ticks
         FROM users u
         LEFT JOIN factions f ON f.id = ? AND f.season_id = ?
@@ -149,11 +150,15 @@ pub async fn preview_secession(
     let user_fid: i64 = row.get("user_faction_id");
     let faction_exists_id: Option<i64> = row.try_get("faction_exists_id").ok();
     let leader_opt: Option<i64> = row.try_get("leader_user_id").ok();
+    let faction_is_extinct: i64 = row.try_get::<Option<i64>, _>("faction_is_extinct").ok().flatten().unwrap_or(0);
     if faction_exists_id.is_none() {
         return api_err(StatusCode::NOT_FOUND, "指定された勢力が見つかりません");
     }
     if user_fid != faction_id {
         return api_err(StatusCode::FORBIDDEN, "この勢力に所属していません");
+    }
+    if faction_is_extinct != 0 {
+        return api_err(StatusCode::CONFLICT, "滅亡確定済みの勢力からは分離独立できません");
     }
 
     let cooldown_remaining_ticks =
@@ -383,6 +388,7 @@ pub async fn secede_from_faction(
         r#"
         SELECT u.username, u.faction_id AS user_faction_id,
                f.id AS faction_exists_id, f.name AS orig_faction_name, f.leader_user_id,
+               f.is_extinct AS faction_is_extinct,
                u.ap, CASE WHEN fm.user_id IS NULL THEN 0 ELSE clock.ticks - fm.joined_tick END AS membership_ticks
         FROM users u
         LEFT JOIN factions f ON f.id = ? AND f.season_id = ?
@@ -411,12 +417,16 @@ pub async fn secede_from_faction(
         .flatten()
         .unwrap_or_else(|| format!("勢力#{}", faction_id));
     let leader_opt: Option<i64> = auth_row.try_get("leader_user_id").ok();
+    let faction_is_extinct: i64 = auth_row.try_get::<Option<i64>, _>("faction_is_extinct").ok().flatten().unwrap_or(0);
 
     if faction_exists_id.is_none() {
         return api_err(StatusCode::NOT_FOUND, "指定された勢力が見つかりません");
     }
     if user_fid != faction_id {
         return api_err(StatusCode::FORBIDDEN, "この勢力に所属していません");
+    }
+    if faction_is_extinct != 0 {
+        return api_err(StatusCode::CONFLICT, "滅亡確定済みの勢力からは分離独立できません");
     }
     if leader_opt == Some(uid) {
         return api_err(
@@ -623,7 +633,7 @@ pub async fn secede_from_faction(
     }
     let tx_member_row = match sqlx::query(
         r#"
-        SELECT u.faction_id AS user_faction_id, f.id AS faction_exists_id, f.leader_user_id
+        SELECT u.faction_id AS user_faction_id, f.id AS faction_exists_id, f.leader_user_id, f.is_extinct AS faction_is_extinct
         FROM users u
         LEFT JOIN factions f ON f.id = ? AND f.season_id = ?
         WHERE u.id = ?
@@ -642,11 +652,15 @@ pub async fn secede_from_faction(
     let tx_user_fid: i64 = tx_member_row.get("user_faction_id");
     let tx_faction_exists: Option<i64> = tx_member_row.try_get("faction_exists_id").ok();
     let tx_leader: Option<i64> = tx_member_row.try_get("leader_user_id").ok();
+    let tx_is_extinct: i64 = tx_member_row.try_get::<Option<i64>, _>("faction_is_extinct").ok().flatten().unwrap_or(0);
     if tx_faction_exists.is_none() || tx_user_fid != faction_id || tx_leader == Some(uid) {
         return api_err(
             StatusCode::CONFLICT,
             "確認時のアカウント・セッション・所属が一致しないため、分離独立の条件を再確認してから実行してください",
         );
+    }
+    if tx_is_extinct != 0 {
+        return api_err(StatusCode::CONFLICT, "滅亡確定済みの勢力からは分離独立できません");
     }
     let ins_res = sqlx::query(
         r#"
@@ -912,6 +926,110 @@ pub async fn secede_from_faction(
         }
     }
 
+    // 分離独立で所有権・中核が変わるセルおよび周辺成分の包囲・補給切れ経過を同一TX内で同期する
+    let sec_rules = state.current_game_rules();
+    let sec_supply_cut_enabled = sec_rules.supply_cut_abandon_ticks > 0;
+    let sec_enc_enabled = sec_rules.encirclement_capture_ticks > 0;
+    let mut cleared_encirclement_indices: Vec<usize> = {
+        let board = state.board.read();
+        let mut cleared = Vec::new();
+        for &(x, y, cell) in &plan.diffs {
+            let ux = x as usize;
+            let uy = y as usize;
+            if ux < board.width && uy < board.height {
+                let idx = board.idx(ux, uy);
+                let old = board.cells[idx];
+                if (old.faction_id != cell.faction_id || !cell.is_land() || cell.is_core())
+                    && (board.cell_encirclement.contains_key(&idx)
+                        || board.is_encirclement_cleared_pending(idx))
+                {
+                    cleared.push(idx);
+                }
+            }
+        }
+        cleared.sort_unstable();
+        cleared.dedup();
+        cleared
+    };
+    let mut sec_supply_sync_plan: Option<crate::board::SupplyTickSyncPlan> = None;
+    let mut sec_supply_upserts: Vec<(usize, crate::board::CellEncirclement)> = Vec::new();
+    if (sec_supply_cut_enabled || sec_enc_enabled)
+        && !plan.diffs.is_empty()
+        && !state.board.read().cell_encirclement.is_empty()
+    {
+        let target_owners: Vec<u16> = {
+            let board = state.board.read();
+            let mut owners = Vec::new();
+            for enc in board.cell_encirclement.values() {
+                if enc.owner_faction_id != 0 && !owners.contains(&enc.owner_faction_id) {
+                    owners.push(enc.owner_faction_id);
+                }
+            }
+            owners
+        };
+        let enemies_by_owner = match crate::db::wars::load_active_enemies_by_owners(
+            &mut *tx,
+            season_id,
+            &target_owners,
+        )
+        .await
+        {
+            Ok(m) => m,
+            Err(e) => return api_internal_err("分離独立の解囲判定用戦争状態取得失敗", e),
+        };
+        let mut wars_set = std::collections::HashSet::new();
+        for (&owner_fid, enemies) in &enemies_by_owner {
+            for &enemy_fid in enemies {
+                wars_set.insert(crate::board::war_pair_u16(owner_fid, enemy_fid));
+            }
+        }
+        let support_opt = if !wars_set.is_empty() {
+            let excluded = std::collections::HashSet::new();
+            match crate::db::support::load_in_tx(&mut *tx, season_id, &excluded).await {
+                Ok(s) => Some(s),
+                Err(e) => return api_internal_err("分離独立の解囲判定用同盟支援取得失敗", e),
+            }
+        } else {
+            None
+        };
+        let sync_plan = {
+            let board = state.board.read();
+            crate::board::plan_supply_tick_sync_after_cell_changes(
+                &board,
+                &plan.diffs,
+                &wars_set,
+                support_opt.as_ref(),
+                sec_supply_cut_enabled,
+            )
+        };
+        if !sync_plan.removed.is_empty() {
+            cleared_encirclement_indices.extend(sync_plan.removed.iter().copied());
+            cleared_encirclement_indices.sort_unstable();
+            cleared_encirclement_indices.dedup();
+        }
+        if !sync_plan.upserts.is_empty() {
+            sec_supply_upserts = sync_plan.upserts.clone();
+            let upsert_ids: std::collections::HashSet<usize> =
+                sec_supply_upserts.iter().map(|&(idx, _)| idx).collect();
+            cleared_encirclement_indices.retain(|idx| !upsert_ids.contains(idx));
+        }
+        sec_supply_sync_plan = Some(sync_plan);
+    }
+    if let Err(e) = crate::db::delete_encirclement_cells_in_tx(
+        &mut tx,
+        season_id,
+        &cleared_encirclement_indices,
+    )
+    .await
+    {
+        return api_internal_err("分離独立包囲解除保存失敗", e);
+    }
+    if let Err(e) =
+        crate::db::upsert_encirclement_cells_in_tx(&mut tx, season_id, &sec_supply_upserts).await
+    {
+        return api_internal_err("分離独立補給切れ経過Tick同期保存失敗", e);
+    }
+
     // DB確定前からメモリ盤面反映完了までをランキング更新中として扱い、途中状態の混在を防ぐ
     let _rankings_mutation_guard = state.begin_player_rankings_mutation();
     if let Err(e) = tx.commit().await {
@@ -926,6 +1044,15 @@ pub async fn secede_from_faction(
         &plan.cleared_painter_diffs,
         &saved_painter_cids,
     );
+    if sec_supply_sync_plan.is_some() || !cleared_encirclement_indices.is_empty() {
+        let mut board = state.board.write();
+        if let Some(ref sync_plan) = sec_supply_sync_plan {
+            board.apply_supply_tick_sync_in_place(sync_plan);
+        }
+        if !cleared_encirclement_indices.is_empty() {
+            board.remove_encirclement_cleared_cells(&cleared_encirclement_indices);
+        }
+    }
     drop(_rankings_mutation_guard);
 
     // 塗り・Tick と同じ確定順で、独立を実行したタブを含む本人の全接続へ通知する。
@@ -961,6 +1088,9 @@ pub async fn secede_from_faction(
         "type": "war_declared",
         "attacker_allies": recipients.attacker_allies,
         "defender_allies": recipients.defender_allies,
+        "defender_suzerain_id": recipients.defender_suzerain,
+        "defender_suzerain_name": recipients.defender_suzerain_name,
+        "defender_suzerain_allies": recipients.defender_suzerain_allies,
         "attacker_faction_id": new_fid,
         "attacker_name": name,
         "defender_faction_id": faction_id,

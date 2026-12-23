@@ -118,14 +118,6 @@ pub(super) struct AutoPaintSimulation {
 
 impl AutoPaintSimulation {
     /// 変更なしの空シミュレーション結果を生成する
-    pub(super) fn empty(
-        updated_cells: Vec<crate::board::Cell>,
-        updated_painters: Vec<u32>,
-    ) -> Self {
-        let len = updated_cells.len();
-        Self::empty_with_development(updated_cells, updated_painters, vec![0u8; len])
-    }
-
     pub(super) fn empty_with_development(
         updated_cells: Vec<crate::board::Cell>,
         updated_painters: Vec<u32>,

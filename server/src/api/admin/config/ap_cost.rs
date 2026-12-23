@@ -142,6 +142,7 @@ pub async fn admin_update_ap_config(
         .endgame_boost_active
         .store(boost_active, Ordering::Release);
     if payload.max_ap < prev_cfg.max_ap {
+        // 一括 AP クランプと同時期の WS 初期同期が旧 AP を返さないよう全体 AP 版を進める
         state.next_global_ap_version();
     }
 
@@ -179,11 +180,52 @@ pub async fn admin_update_ap_config(
     .await
 }
 
+/// HTTP ルート用: 旧形式のコスト全量保存で省略された項目を現値保持する
+pub async fn admin_update_cost_config_http_route(
+    addr: ConnectInfo<SocketAddr>,
+    state: State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(raw): Json<serde_json::Value>,
+) -> Response {
+    let preserve_cost = raw
+        .as_object()
+        .filter(|obj| obj.get("patch").is_none_or(|v| v.is_null()))
+        .map(super::patch::PreserveDistributionFields::from_rules_object)
+        .unwrap_or_default();
+    let request: AdminConfigUpdate<crate::board::CostConfig> = match serde_json::from_value(raw) {
+        Ok(r) => r,
+        Err(e) => {
+            return api_err(
+                StatusCode::BAD_REQUEST,
+                format!("コスト設定データの形式が不正です: {e}"),
+            );
+        }
+    };
+    admin_update_cost_config_inner(addr, state, headers, request, preserve_cost).await
+}
+
 pub async fn admin_update_cost_config(
+    addr: ConnectInfo<SocketAddr>,
+    state: State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<AdminConfigUpdate<crate::board::CostConfig>>,
+) -> Response {
+    admin_update_cost_config_inner(
+        addr,
+        state,
+        headers,
+        request,
+        super::patch::PreserveDistributionFields::default(),
+    )
+    .await
+}
+
+async fn admin_update_cost_config_inner(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(request): Json<AdminConfigUpdate<crate::board::CostConfig>>,
+    request: AdminConfigUpdate<crate::board::CostConfig>,
+    preserve_cost: super::patch::PreserveDistributionFields,
 ) -> Response {
     let ip = extract_client_ip_with_config(addr, &headers, &state.config);
     if let Err(r) = check_rate_limit(&state, &ip) {
@@ -203,10 +245,12 @@ pub async fn admin_update_cost_config(
             Err(resp) => return resp,
         },
         None => {
-            if let Err(msg) = request.config.validate() {
+            let mut full = request.config;
+            preserve_cost.apply(&mut full, &prev_cfg);
+            if let Err(msg) = full.validate() {
                 return api_err(StatusCode::BAD_REQUEST, msg);
             }
-            request.config
+            full
         }
     };
     let mut tx = match crate::db::begin_immediate(&state.pool).await {
@@ -260,6 +304,12 @@ pub async fn admin_update_cost_config(
     *state.cost_config.write() = payload;
     if prev_cfg.encirclement_attack_discount_pct != payload.encirclement_attack_discount_pct {
         state.invalidate_encirclement_cache();
+    }
+    if prev_cfg.core_distance_threshold != payload.core_distance_threshold
+        || prev_cfg.core_distance_step != payload.core_distance_step
+        || (prev_cfg.core_distance_rate - payload.core_distance_rate).abs() > f64::EPSILON
+    {
+        state.invalidate_factions_only_cache();
     }
 
     if cfg_changed {

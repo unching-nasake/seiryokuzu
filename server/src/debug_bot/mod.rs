@@ -391,8 +391,17 @@ async fn run_step_checked_inner(
         let (start_ver, dev_ver) = {
             let mut board = state.board.write();
             let sv = if !tactical_plan.cell_diffs.is_empty() {
+                let mut dirty_cids: Vec<usize> = tactical_plan
+                    .cell_diffs
+                    .iter()
+                    .map(|&(x, y, _)| board.chunk_id(x as usize, y as usize))
+                    .collect();
+                dirty_cids.sort_unstable();
+                dirty_cids.dedup();
                 board.apply_cell_diffs_in_place(&tactical_plan.cell_diffs);
                 board.apply_painter_diffs_in_place(&tactical_plan.painter_diffs, &[]);
+                board.mark_index_dirty_ids(&dirty_cids);
+                state.bump_encirclement_port_seas_version();
                 Some(state.bump_board_version_n(chunk_count).0)
             } else {
                 None
@@ -406,6 +415,8 @@ async fn run_step_checked_inner(
             (sv, dv)
         };
         if let Some(sv) = start_ver {
+            state.invalidate_encirclement_cache();
+            state.invalidate_factions_only_cache();
             for (i, chunk) in tactical_plan.cell_diffs.chunks(4000).enumerate() {
                 let ver = sv + i as u64;
                 state.broadcast_diff_frame(crate::protocol::encode_cell_diff_batch(ver, chunk));

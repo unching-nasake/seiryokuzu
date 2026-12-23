@@ -119,6 +119,56 @@ async fn protectorate_ap_tribute_splits_30pct_equally_across_suzerain_members_an
 }
 
 #[tokio::test]
+async fn auto_paint_filtered_empty_preserves_cell_development() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let mut board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let core_idx = board.idx(10, 10);
+    board.cells[core_idx].faction_id = 1;
+    board.cells[core_idx].color_id = 1;
+    board.cells[core_idx].layers = 1;
+    board.cells[core_idx].set_core(true);
+    board.cell_development[core_idx] = 4;
+    let state = AppState::new(test_config(), pool, board, params, 1);
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    {
+        let mut ap_cfg = state.ap_config.write();
+        ap_cfg.refill_min = 10;
+        ap_cfg.refill_max = 10;
+        ap_cfg.max_ap = 1000;
+    }
+    let now = crate::db::now_rfc3339();
+    // 自動塗り有効だが reserve_ap=100 で補充後 AP (60) <= reserve_ap となり実行対象から全件除外されるケース
+    sqlx::query(
+        "INSERT INTO users(id,username,password_hash,ap,faction_id,auto_paint_enabled,auto_paint_ap_mode,auto_paint_reserve_ap,created_at)
+         VALUES(1,'reserve_user','x',50,1,1,'reserve',100,?)",
+    )
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,territory_count,core_count,allow_auto_paint,is_extinct,created_at)
+         VALUES(1,1,'F1',1,1,1,1,1,0,?)",
+    )
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO faction_members(faction_id,user_id,is_vice_leader,joined_at) VALUES(1,1,0,?)",
+    )
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    state.execute_hourly_tick(true).await.unwrap();
+
+    assert_eq!(state.board.read().cell_development[core_idx], 4);
+}
+
+#[tokio::test]
 async fn execute_tick_non_allied_protectorate_support_invade_succeeds_for_targeted_and_all() {
     async fn run_case(mode: &str) {
         let pool = init_memory_db().await.unwrap();

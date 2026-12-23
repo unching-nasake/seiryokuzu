@@ -31,11 +31,11 @@ impl AppState {
                 .fetch_one(&self.pool)
                 .await
                 .map_err(|e| format!("Tickカウンタ取得失敗: {e}"))?;
-        // db::ceasefires の発効順 (effective_tick, war_id=0, sender, recipient) と揃えて取得する
+        // db::ceasefires の発効順 (effective_tick, war_id=0, sender, recipient) と揃えて無条件分も取得する
         let due_conditional_rows: Vec<(i64, i64, String)> = sqlx::query_as(
             "SELECT sender, recipient, terms_json
              FROM ceasefire_schedules
-             WHERE season_id = ? AND war_id = 0 AND effective_tick <= ? AND terms_json != '[]'
+             WHERE season_id = ? AND war_id = 0 AND effective_tick <= ?
              ORDER BY effective_tick ASC, sender ASC, recipient ASC",
         )
         .bind(season_id)
@@ -44,10 +44,11 @@ impl AppState {
         .await
         .map_err(|e| format!("条件付き停戦予定の取得失敗: {e}"))?;
 
+        let has_conditional_terms = due_conditional_rows.iter().any(|(_, _, t)| t != "[]");
         let mut planned_conditional_ceasefires: Vec<
             crate::db::ceasefire_terms::PlannedConditionalCeasefire,
         > = Vec::new();
-        if !due_conditional_rows.is_empty() {
+        if has_conditional_terms {
             // Step 1/2/5 反映後の投影残高をそのまま使用する（自動塗り変更分は次回決算）
             let mut projected_points = projected_points.clone();
             projected_points.retain(|fid, _| !extinct_fid_set.contains(fid));
@@ -121,22 +122,40 @@ impl AppState {
                 .filter(|(a, b)| !extinct_fid_set.contains(a) && !extinct_fid_set.contains(b))
                 .map(|(a, b)| (a.min(b), a.max(b)))
                 .collect();
-            // 同一Tickで不可侵満了により再開され得る防衛戦も作業状態へ加味する
-            let resumed_wait_rows: Vec<(i64, i64)> = sqlx::query_as(
-                "SELECT ww.attacker, ww.defender
+            // 同一Tickで不可侵満了により再開され得る防衛戦も wars::resume_at_tick と同じ条件で加味する
+            let resumed_wait_sql = format!(
+                "SELECT ww.attacker, ww.defender, dw.faction_a, dw.faction_b
                  FROM war_wait ww
                  JOIN campaigns c ON c.id = ww.war_id
                  JOIN diplomacy_truces t ON t.season_id = c.season_id
                    AND t.faction_a = min(ww.attacker, ww.defender)
                    AND t.faction_b = max(ww.attacker, ww.defender)
-                 WHERE c.season_id = ? AND t.remaining_ticks <= 1",
-            )
-            .bind(season_id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| format!("条件付き停戦用の再開予定戦争取得失敗: {e}"))?;
-            for (a, b) in resumed_wait_rows {
-                if !extinct_fid_set.contains(&a) && !extinct_fid_set.contains(&b) {
+                 JOIN war_roster d ON d.war_id = ww.war_id AND d.fid = ww.defender
+                 JOIN war_roster x ON x.war_id = ww.war_id AND x.fid = ww.attacker
+                 JOIN diplomacy_wars dw ON dw.war_id = ww.war_id AND dw.attacker_faction_id = ww.attacker
+                 WHERE c.season_id = ?1 AND t.remaining_ticks <= 1
+                   AND d.attacking = 0 AND d.alive
+                   AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
+                   AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=?1 AND ef.id=d.fid AND ef.is_extinct=0)
+                   AND x.alive AND x.joined
+                   AND EXISTS(SELECT 1 FROM factions exf WHERE exf.season_id=?1 AND exf.id=x.fid AND exf.is_extinct=0)
+                   AND NOT EXISTS(SELECT 1 FROM alliance_members am1
+                     JOIN alliance_members am2 ON am2.season_id=am1.season_id AND am2.alliance_id=am1.alliance_id
+                     WHERE am1.season_id=?1 AND am1.faction_id=d.fid AND am2.faction_id=x.fid)
+                   AND NOT {}",
+                crate::db::wars::prot_non_aggression_exists_sql("?1", "ww.attacker", "ww.defender")
+            );
+            let resumed_wait_rows: Vec<(i64, i64, i64, i64)> = sqlx::query_as(&resumed_wait_sql)
+                .bind(season_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| format!("条件付き停戦用の再開予定戦争取得失敗: {e}"))?;
+            for (a, b, dw_a, dw_b) in resumed_wait_rows {
+                if !extinct_fid_set.contains(&a)
+                    && !extinct_fid_set.contains(&b)
+                    && !extinct_fid_set.contains(&dw_a)
+                    && !extinct_fid_set.contains(&dw_b)
+                {
                     active_wars.insert((a.min(b), a.max(b)));
                 }
             }
@@ -243,6 +262,9 @@ impl AppState {
                         }
                     };
                     if parsed.is_empty() {
+                        sim_state
+                            .active_wars
+                            .remove(&(sender.min(recipient), sender.max(recipient)));
                         continue;
                     }
                     let pair = (sender.min(recipient), sender.max(recipient));
@@ -284,27 +306,7 @@ impl AppState {
                         }
                     }
 
-                    // 1. 保護国解除・保護国化条件を検査（地理条件は同一条約の全割譲を仮反映後に最終評価する）
-                    let applied_releases = match sim_state.check_protectorate_terms(
-                        &releases_spec,
-                        formed_spec,
-                        max_subjects,
-                        suzerain_rank_limit,
-                    ) {
-                        Ok(r) => r,
-                        Err(reason) => {
-                            plans_out.push(
-                                crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
-                                    sender,
-                                    recipient,
-                                    reason,
-                                },
-                            );
-                            continue;
-                        }
-                    };
-
-                    // 1.5. ポイント移譲条件を産出加算後の予測残高で検査（発効順）
+                    // 1. ポイント移譲条件を産出加算後の予測残高で検査（発効順）
                     if let Some((pt_from, pt_to, pt_amt)) = point_transfer_spec {
                         if !sim_state.alive_factions.contains(&pt_from)
                             || !sim_state.alive_factions.contains(&pt_to)
@@ -390,8 +392,47 @@ impl AppState {
                         continue;
                     }
 
-                    // 2.5. 同一条約のすべての割譲を仮反映した盤面で保護国化の地理条件を検証する
+                    // 2.5. 同一条約のすべての割譲を仮反映した統計・盤面で保護国解除・保護国化条件（順位・地理）を検証する
                     // （元の tmp_board / projected_points / sim_state にはまだ一切反映しない）
+                    let mut post_cession_stats_backup: Option<HashMap<i64, (i64, i64)>> = None;
+                    let has_cession_diffs = pending_diffs.iter().any(|(_, _, d)| d.is_some());
+                    if has_cession_diffs && formed_spec.is_some() {
+                        let mut adjusted = sim_state.faction_stats.clone();
+                        for (from_id, to_id, diff_opt) in &pending_diffs {
+                            if let Some(diff) = diff_opt {
+                                if let Some(entry) = adjusted.get_mut(from_id) {
+                                    entry.0 = (entry.0 - i64::from(diff.ceded_cell_count)).max(0);
+                                    entry.1 = (entry.1 - i64::from(diff.ceded_core_count)).max(0);
+                                }
+                                let entry = adjusted.entry(*to_id).or_insert((0, 0));
+                                entry.0 += i64::from(diff.ceded_cell_count);
+                            }
+                        }
+                        post_cession_stats_backup =
+                            Some(std::mem::replace(&mut sim_state.faction_stats, adjusted));
+                    }
+                    let check_prot_res = sim_state.check_protectorate_terms(
+                        &releases_spec,
+                        formed_spec,
+                        max_subjects,
+                        suzerain_rank_limit,
+                    );
+                    if let Some(orig_stats) = post_cession_stats_backup {
+                        sim_state.faction_stats = orig_stats;
+                    }
+                    let applied_releases = match check_prot_res {
+                        Ok(r) => r,
+                        Err(reason) => {
+                            plans_out.push(
+                                crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                    sender,
+                                    recipient,
+                                    reason,
+                                },
+                            );
+                            continue;
+                        }
+                    };
                     if let Some((suz, prot)) = formed_spec {
                         if !sim_state.protectorates.contains(&(suz, prot)) {
                             let w = tmp_board.width;
@@ -429,6 +470,7 @@ impl AppState {
                     // 3. 全条件通過: 盤面セル・塗り記録・包囲状態・作業外交状態へ確定反映
                     let mut applied_cessions = Vec::new();
                     let mut treaty_dirty_idx_cids: Vec<usize> = Vec::new();
+                    let mut treaty_changed_cells: Vec<(u16, u16, crate::board::Cell)> = Vec::new();
                     let w = tmp_board.width;
                     for (from_id, to_id, diff_opt) in pending_diffs {
                         let Some(diff) = diff_opt else {
@@ -447,6 +489,7 @@ impl AppState {
                             if tmp_board.cell_encirclement.remove(&idx).is_some() {
                                 enc_changed = true;
                             }
+                            treaty_changed_cells.push((x, y, next_cell));
                             changed_cells.push((x, y, next_cell));
                         }
                         if let Ok(fu) = u16::try_from(from_id) {
@@ -477,6 +520,27 @@ impl AppState {
                             }
                             let entry = sim_state.faction_stats.entry(ac.to_faction_id).or_insert((0, 0));
                             entry.0 += i64::from(ac.ceded_cell_count);
+                        }
+                    }
+                    if !treaty_changed_cells.is_empty() && !tmp_board.cell_encirclement.is_empty() {
+                        let wars_u16: HashSet<(u16, u16)> = sim_state
+                            .active_wars
+                            .iter()
+                            .filter_map(|&(a, b)| {
+                                let ua = u16::try_from(a).ok()?;
+                                let ub = u16::try_from(b).ok()?;
+                                Some(crate::board::war_pair_u16(ua, ub))
+                            })
+                            .collect();
+                        let sync_plan = crate::board::plan_supply_tick_sync_after_cell_changes(
+                            &tmp_board,
+                            &treaty_changed_cells,
+                            &wars_u16,
+                            None,
+                            true,
+                        );
+                        if tmp_board.apply_supply_tick_sync_in_place(&sync_plan) {
+                            enc_changed = true;
                         }
                     }
                     sim_state.apply_committed_terms(

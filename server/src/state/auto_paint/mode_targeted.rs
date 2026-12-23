@@ -4,7 +4,7 @@ use super::candidates::{
     pick_best_overseas_enemy_candidate, FactionCandidates, AdjacentAttempts,
 };
 use super::sim_context::{
-    maybe_apply_auto_paint_attack_discount, AutoPaintUser, SimCaches, SimConfig, SimWorld,
+    get_or_build_own_port_seas, maybe_apply_auto_paint_attack_discount, AutoPaintUser, SimCaches, SimConfig, SimWorld,
     UserTurnState,
 };
 
@@ -563,7 +563,16 @@ fn run_targeted_expand(
             .get(&(tx, ty))
             .copied()
             .unwrap_or(user.color_id);
-        let Ok(mut eval) = world.board.evaluate_action_with_all(
+        let own_port_seas = (expand_source == TargetedExpandSource::Enclave).then(|| {
+            get_or_build_own_port_seas(
+                &world.board,
+                user.fid,
+                &caches.faction_port_rev,
+                caches.extinct_rev,
+                &mut caches.port_seas_cache,
+            )
+        });
+        let Ok(mut eval) = world.board.evaluate_action_with_all_and_ports(
             tx,
             ty,
             user.fid,
@@ -571,6 +580,7 @@ fn run_targeted_expand(
             paint_color,
             &cfg.cost_cfg,
             &cfg.rules_cfg,
+            own_port_seas.as_deref(),
         ) else {
             continue;
         };

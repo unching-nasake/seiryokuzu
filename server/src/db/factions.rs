@@ -52,7 +52,9 @@ async fn mark_dissolved_faction_notifications_read_in_tx(
         r#"
         UPDATE user_notifications
         SET is_read = 1
-        WHERE season_id = ? AND is_read = 0 AND action_kind = 'ceasefire_offer' AND action_target_id = ?
+        WHERE season_id = ? AND is_read = 0
+          AND action_kind IN ('ceasefire_offer', 'point_request')
+          AND action_target_id = ?
         "#,
     )
     .bind(season_id)

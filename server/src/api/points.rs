@@ -1107,6 +1107,20 @@ pub async fn request_faction_points(
                 Err(r) => return r,
             }
         }
+        let op_extinct: Option<i64> = match sqlx::query_scalar(
+            "SELECT is_extinct FROM factions WHERE id = ? AND season_id = ?",
+        )
+        .bind(op_fid)
+        .bind(season_id)
+        .fetch_optional(&mut *tx)
+        .await
+        {
+            Ok(opt) => opt,
+            Err(e) => return api_internal_err("自勢力滅亡状態確認失敗", e),
+        };
+        if op_extinct.unwrap_or(1) != 0 {
+            return api_err(StatusCode::CONFLICT, "滅亡した勢力からは要求できません");
+        }
 
         let target_row: Option<(String, i64)> = match sqlx::query_as(
             "SELECT name, is_extinct FROM factions WHERE id = ? AND season_id = ?",

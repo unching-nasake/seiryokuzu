@@ -16,7 +16,8 @@ pub use all::{
 };
 pub(crate) use all::admin_update_all_config_with_clock;
 pub use ap_cost::{
-    admin_update_ap_config, admin_update_cost_config, admin_update_game_title,
+    admin_update_ap_config, admin_update_cost_config, admin_update_cost_config_http_route,
+    admin_update_game_title,
     admin_update_point_unit, AdminConfigUpdate, AdminUpdateGameTitlePayload,
     AdminUpdatePointUnitPayload,
 };
@@ -110,13 +111,12 @@ pub(super) async fn persist_dev_clamp_in_tx(
     Ok(())
 }
 
-pub(super) fn apply_and_broadcast_dev_clamp(
+pub(super) fn apply_dev_clamp_in_memory(
     state: &AppState,
     clamp: &PreparedDevClamp,
-    resync_already_sent: bool,
-) {
+) -> Option<u64> {
     if clamp.diffs.is_empty() {
-        return;
+        return None;
     }
     let dev_ver = {
         let mut board = state.board.write();
@@ -125,6 +125,18 @@ pub(super) fn apply_and_broadcast_dev_clamp(
     };
     state.clear_dev_snapshot_cache();
     state.invalidate_factions_only_cache();
+    Some(dev_ver)
+}
+
+pub(super) fn broadcast_dev_clamp(
+    state: &AppState,
+    clamp: &PreparedDevClamp,
+    dev_ver: Option<u64>,
+    resync_already_sent: bool,
+) {
+    let Some(dev_ver) = dev_ver else {
+        return;
+    };
     super::entities::broadcast_dev_changes(state, &clamp.diffs, dev_ver, resync_already_sent);
     let ev = serde_json::json!({ "type": "faction_points_updated" });
     state.broadcast_event_frame(encode_event_json(&ev.to_string()));
@@ -604,6 +616,9 @@ async fn apply_confirmed_rules_change_with_clock_and_preserve(
     // DB コミット成功後にのみインメモリ状態を連続して反映する
     publish_game_rules(&state, payload);
     state.invalidate_timelapse_frames(None);
+    if rules_changed {
+        state.invalidate_factions_only_cache();
+    }
     let encirclement_mode_changed =
         (cur_rules.encirclement_capture_ticks == 0) != (payload.encirclement_capture_ticks == 0)
             || cur_rules.supply_cut_abandon_ticks != payload.supply_cut_abandon_ticks;
@@ -649,6 +664,8 @@ async fn apply_confirmed_rules_change_with_clock_and_preserve(
     } else {
         None
     };
+    // resync_required / rules_config_updated の配信前にメモリ盤面とキャッシュを更新し、古い開発度の再読込を防ぐ
+    let dev_clamp_ver = apply_dev_clamp_in_memory(&state, &dev_clamp);
 
     if rules_changed {
         let mut event = serde_json::json!({
@@ -693,9 +710,10 @@ async fn apply_confirmed_rules_change_with_clock_and_preserve(
     if !old_core_diffs.is_empty() {
         broadcast_cleared_faction_board(&state, &old_core_diffs, old_core_start_ver);
     }
-    apply_and_broadcast_dev_clamp(
+    broadcast_dev_clamp(
         &state,
         &dev_clamp,
+        dev_clamp_ver,
         old_core_diffs.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD,
     );
     Ok(payload)

@@ -179,7 +179,7 @@ pub(super) async fn commit_extinction_action(
         }
     };
 
-    let cleared_encirclement_indices: Vec<usize> = {
+    let mut cleared_encirclement_indices: Vec<usize> = {
         let board = ctx.state.board.read();
         let mut cleared = Vec::new();
         for &(x, y, cell) in &all_diffs {
@@ -200,6 +200,90 @@ pub(super) async fn commit_extinction_action(
         cleared.dedup();
         cleared
     };
+    let ext_supply_cut_enabled = ctx.rules_cfg.supply_cut_abandon_ticks > 0;
+    let ext_enc_enabled = ctx.rules_cfg.encirclement_capture_ticks > 0;
+    let mut ext_supply_sync_plan: Option<crate::board::SupplyTickSyncPlan> = None;
+    let mut ext_supply_upserts: Vec<(usize, crate::board::CellEncirclement)> = Vec::new();
+    if (ext_supply_cut_enabled || ext_enc_enabled)
+        && !all_diffs.is_empty()
+        && !ctx.state.board.read().cell_encirclement.is_empty()
+    {
+        let target_owners: Vec<u16> = {
+            let board = ctx.state.board.read();
+            let mut owners = Vec::new();
+            for enc in board.cell_encirclement.values() {
+                if enc.owner_faction_id != 0 && !owners.contains(&enc.owner_faction_id) {
+                    owners.push(enc.owner_faction_id);
+                }
+            }
+            owners
+        };
+        let enemies_by_owner = match crate::db::wars::load_active_enemies_by_owners(
+            &mut *ctx.tx,
+            ctx.season_id,
+            &target_owners,
+        )
+        .await
+        {
+            Ok(m) => m,
+            Err(e) => {
+                tracing::error!("勢力滅亡時の解囲判定用戦争状態取得に失敗しました: {}", e);
+                return encode_action_result(
+                    STATUS_ERROR,
+                    ctx.current_ap_wire,
+                    0,
+                    0,
+                    "サーバー内部エラーが発生しました",
+                );
+            }
+        };
+        let mut wars_set = std::collections::HashSet::new();
+        for (&owner_fid, enemies) in &enemies_by_owner {
+            for &enemy_fid in enemies {
+                wars_set.insert(crate::board::war_pair_u16(owner_fid, enemy_fid));
+            }
+        }
+        let support_opt = if !wars_set.is_empty() {
+            let excluded = std::collections::HashSet::new();
+            match crate::db::support::load_in_tx(&mut *ctx.tx, ctx.season_id, &excluded).await {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    tracing::error!("勢力滅亡時の解囲判定用同盟支援取得に失敗しました: {}", e);
+                    return encode_action_result(
+                        STATUS_ERROR,
+                        ctx.current_ap_wire,
+                        0,
+                        0,
+                        "サーバー内部エラーが発生しました",
+                    );
+                }
+            }
+        } else {
+            None
+        };
+        let sync_plan = {
+            let board = ctx.state.board.read();
+            crate::board::plan_supply_tick_sync_after_cell_changes(
+                &board,
+                &all_diffs,
+                &wars_set,
+                support_opt.as_ref(),
+                ext_supply_cut_enabled,
+            )
+        };
+        if !sync_plan.removed.is_empty() {
+            cleared_encirclement_indices.extend(sync_plan.removed.iter().copied());
+            cleared_encirclement_indices.sort_unstable();
+            cleared_encirclement_indices.dedup();
+        }
+        if !sync_plan.upserts.is_empty() {
+            ext_supply_upserts = sync_plan.upserts.clone();
+            let upsert_ids: std::collections::HashSet<usize> =
+                ext_supply_upserts.iter().map(|&(idx, _)| idx).collect();
+            cleared_encirclement_indices.retain(|idx| !upsert_ids.contains(idx));
+        }
+        ext_supply_sync_plan = Some(sync_plan);
+    }
 
     if let Err(e) = crate::db::save_chunks_in_tx(&mut ctx.tx, ctx.season_id, &chunk_payloads).await {
         tracing::error!("勢力滅亡チャンクDB保存に失敗しました: {}", e);
@@ -254,6 +338,22 @@ pub(super) async fn commit_extinction_action(
             "サーバー内部エラーが発生しました",
         );
     }
+    if let Err(e) = crate::db::upsert_encirclement_cells_in_tx(
+        &mut ctx.tx,
+        ctx.season_id,
+        &ext_supply_upserts,
+    )
+    .await
+    {
+        tracing::error!("勢力滅亡補給切れ経過Tick同期DB保存に失敗しました: {}", e);
+        return encode_action_result(
+            STATUS_ERROR,
+            ctx.current_ap_wire,
+            0,
+            0,
+            "サーバー内部エラーが発生しました",
+        );
+    }
     if let Err(e) = ctx.tx.commit().await {
         tracing::error!("DB保存に失敗しました: {}", e);
         return encode_action_result(
@@ -270,6 +370,9 @@ pub(super) async fn commit_extinction_action(
     let (start_ver, dev_ver) = {
         let mut board = ctx.state.board.write();
         board.apply_cell_diffs_in_place(&all_diffs);
+        if let Some(ref sync_plan) = ext_supply_sync_plan {
+            board.apply_supply_tick_sync_in_place(sync_plan);
+        }
         board.remove_encirclement_cleared_cells(&cleared_encirclement_indices);
         board.apply_painter_diffs_in_place(&painter_diffs, &saved_painter_cids);
         let dev_ver = if dev_changed {
@@ -659,7 +762,8 @@ pub(super) async fn commit_standard_action(
         || (topology_changed_for_support && !ctx.state.board.read().cell_encirclement.is_empty());
     if needs_supply_eval {
         let mut target_owners = adjacent_enc_owners.clone();
-        if target_owners.is_empty() {
+        {
+            // 同盟港を経由して再評価対象に入る共同参戦同盟国の戦争も取りこぼさないよう全包囲所有勢力を集める
             let board = ctx.state.board.read();
             for enc in board.cell_encirclement.values() {
                 if enc.owner_faction_id != 0 && !target_owners.contains(&enc.owner_faction_id) {
@@ -861,7 +965,7 @@ pub(super) async fn commit_standard_action(
         let mut board = ctx.state.board.write();
         let idx = board.idx(ctx.msg.x as usize, ctx.msg.y as usize);
         let had_encirclement = board.cell_encirclement.contains_key(&idx);
-        let res = board.apply_evaluated_action_with_rules(
+        let res = board.apply_evaluated_action_with_rules_without_supply_sync(
             ctx.msg.x as usize,
             ctx.msg.y as usize,
             ctx.my_faction_id,

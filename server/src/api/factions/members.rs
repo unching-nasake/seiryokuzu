@@ -733,7 +733,7 @@ pub async fn join_faction(
 
     // トランザクション内で勢力情報・参加方式・現所属を確認
     let frow = match sqlx::query(
-        "SELECT name, join_policy, leader_user_id FROM factions WHERE id = ? AND season_id = ?",
+        "SELECT name, join_policy, leader_user_id, is_extinct FROM factions WHERE id = ? AND season_id = ?",
     )
     .bind(faction_id)
     .bind(season_id)
@@ -747,6 +747,10 @@ pub async fn join_faction(
     let faction_name: String = frow.get("name");
     let join_policy: i64 = frow.get("join_policy");
     let target_leader_id: i64 = frow.get("leader_user_id");
+    let is_extinct: i64 = frow.get("is_extinct");
+    if is_extinct != 0 {
+        return api_err(StatusCode::CONFLICT, "滅亡した勢力には参加できません");
+    }
     if join_policy == JOIN_POLICY_APPROVAL {
         return api_err(
             StatusCode::FORBIDDEN,
