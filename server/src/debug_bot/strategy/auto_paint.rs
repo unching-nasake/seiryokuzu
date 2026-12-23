@@ -1,11 +1,12 @@
+use super::ap_plan::has_economic_headroom;
 use super::board_summary::BoardSummary;
 use super::context::war_pair;
-use crate::board::MAX_AUTO_PAINT_RESERVE_AP;
+use crate::board::{FactionEconomySnapshot, MAX_AUTO_PAINT_RESERVE_AP};
 use crate::debug_bot::profile::{BotPersonality, FactionApPlan};
 use sqlx::{Row, SqliteConnection};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// 勢力別の自動塗り設定（方針・対象勢力・範囲・AP温存）を戦況・AP 計画・性格に応じて更新する。
+/// 勢力別の自動塗り設定（方針・対象勢力・範囲・AP温存）を戦況・AP 計画・経済余力・性格に応じて更新する。
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn apply_auto_paint_strategy_updates(
     tx: &mut SqliteConnection,
@@ -15,6 +16,8 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
     active_wars: &HashSet<(i64, i64)>,
     subjects_of: &HashMap<i64, Vec<i64>>,
     ap_plans: &HashMap<i64, FactionApPlan>,
+    economy_by_fid: Option<&HashMap<u16, FactionEconomySnapshot>>,
+    faction_points: &HashMap<i64, i64>,
     online_user_ids: &HashSet<i64>,
     eff_max_ap: i64,
 ) -> Result<usize, sqlx::Error> {
@@ -61,15 +64,30 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
         let has_war = enemies.is_some_and(|e| !e.is_empty());
 
         if !has_war {
-            // 平時: AP 計画（侵攻準備・停戦明け備蓄・防衛備蓄）があれば reserve を一貫維持する
+            // 平時: AP 計画（侵攻準備・停戦明け備蓄・防衛備蓄）があれば reserve を維持し、
+            // それ以外は経済余裕・未占領地の有無に応じて積極的に AP を消費する
             let reserve_ap = ap_plans
                 .get(&fid)
                 .map_or(0, FactionApPlan::reserve_ap)
                 .clamp(0, reserve_cap);
             let (ap_mode, ap_pct) = if reserve_ap > 0 {
-                ("reserve", 50i64)
+                ("reserve", 75i64)
             } else {
-                ("ratio", 50i64)
+                let pts = faction_points.get(&fid).copied().unwrap_or(0);
+                let net = economy_by_fid
+                    .and_then(|econ| econ.get(&fid_u16))
+                    .map_or(0, |s| s.net);
+                let is_deficit = pts < 0 || net < 0;
+                let has_unclaimed = summary.has_unclaimed_neighbor.contains(&fid_u16);
+                let econ_headroom = has_economic_headroom(economy_by_fid, faction_points, fid);
+                let pct = if is_deficit {
+                    50i64
+                } else if econ_headroom && has_unclaimed {
+                    100i64
+                } else {
+                    75i64
+                };
+                ("ratio", pct)
             };
             for (uid, _ap) in members {
                 let res = sqlx::query(

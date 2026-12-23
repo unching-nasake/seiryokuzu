@@ -1,7 +1,7 @@
 //! デバッグ Bot の戦術層（1 パス国境スキャン・局所スコアリング・予算上限付き手動塗り相当アクション）。
 
 use super::profile::{BotPersonality, BotRng, DebugBotConfig, FactionApPlan};
-use super::strategy::BoardSummary;
+use super::strategy::{is_economy_snapshot_comfortable, BoardSummary};
 use crate::board::{ActionKind, ActionMode, Board, Cell, FactionEconomySnapshot};
 use crate::state::AppState;
 use serde::Serialize;
@@ -232,15 +232,26 @@ pub(crate) fn collect_tactical_candidates_with_economy(
             }
 
             if target_fid == 0 {
-                // 空き沿岸マス（上陸・海岸線確保候補）
-                if touches_sea && adj_len > 0 && rng.next_f64() < 0.08 {
+                // 空き沿岸マス（上陸・海岸線確保候補）: 経済に余裕がある勢力は積極的に拡張し、赤字勢力は控える
+                if touches_sea && adj_len > 0 && rng.next_f64() < 0.15 {
                     let mut eligible_adj: [u16; 4] = [0; 4];
                     let mut eligible_len = 0usize;
                     for &afid in &adj_factions[..adj_len] {
-                        if can_act(afid) {
-                            eligible_adj[eligible_len] = afid;
-                            eligible_len += 1;
+                        if !can_act(afid) {
+                            continue;
                         }
+                        if let Some(econ_ctx) = economy_ctx {
+                            let pts = econ_ctx.faction_points.get(&afid).copied().unwrap_or(0);
+                            let net = econ_ctx
+                                .economy_by_fid
+                                .get(&afid)
+                                .map_or(0, |s| s.net);
+                            if pts < 0 || net < 0 {
+                                continue;
+                            }
+                        }
+                        eligible_adj[eligible_len] = afid;
+                        eligible_len += 1;
                     }
                     if eligible_len > 0 {
                         let fid = eligible_adj[rng.gen_range(eligible_len)];
@@ -249,12 +260,21 @@ pub(crate) fn collect_tactical_candidates_with_economy(
                             .copied()
                             .unwrap_or(BotPersonality::Expansionist);
                         let bonus = if p == BotPersonality::Expansionist { 40 } else { 0 };
+                        let econ_bonus = economy_ctx.map_or(0, |econ_ctx| {
+                            let pts = econ_ctx.faction_points.get(&fid).copied().unwrap_or(0);
+                            econ_ctx
+                                .economy_by_fid
+                                .get(&fid)
+                                .is_some_and(|snap| is_economy_snapshot_comfortable(snap, pts))
+                                .then_some(60)
+                                .unwrap_or(0)
+                        });
                         combat_candidates.push(TacticalCandidate {
                             fid,
                             x,
                             y,
                             target_fid: 0,
-                            score: 220 + bonus,
+                            score: 220 + bonus + econ_bonus,
                             reason: TacticalReason::CoastalLanding,
                         });
                     }

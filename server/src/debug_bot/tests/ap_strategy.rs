@@ -47,25 +47,25 @@ fn ap_scale_adapts_to_default_and_low_max_ap() {
     // デフォルト: max_ap=10_000, refill=10..50 (avg=30)
     let default_scale = ApScale::from_bounds(10_000, 10, 50);
     assert_eq!(default_scale.avg_refill, 30);
-    assert_eq!(default_scale.min_immediate_war_ap(), 60);
-    assert_eq!(default_scale.invasion_target_ap(BotPersonality::Aggressive), 240);
-    assert_eq!(default_scale.invasion_target_ap(BotPersonality::Opportunist), 180);
-    assert_eq!(default_scale.truce_prep_target_ap(BotPersonality::Aggressive, true), 210);
-    assert_eq!(default_scale.truce_prep_target_ap(BotPersonality::Defensive, false), 180);
-    assert_eq!(default_scale.defense_reserve_target_ap(BotPersonality::Defensive, false), 150);
-    assert_eq!(default_scale.defense_reserve_target_ap(BotPersonality::Expansionist, true), 120);
-    assert_eq!(default_scale.defense_reserve_target_ap(BotPersonality::Aggressive, false), 60);
+    assert_eq!(default_scale.min_immediate_war_ap(), 30);
+    assert_eq!(default_scale.invasion_target_ap(BotPersonality::Aggressive), 120);
+    assert_eq!(default_scale.invasion_target_ap(BotPersonality::Opportunist), 90);
+    assert_eq!(default_scale.truce_prep_target_ap(BotPersonality::Aggressive, true), 120);
+    assert_eq!(default_scale.truce_prep_target_ap(BotPersonality::Defensive, false), 90);
+    assert_eq!(default_scale.defense_reserve_target_ap(BotPersonality::Defensive, false), 60);
+    assert_eq!(default_scale.defense_reserve_target_ap(BotPersonality::Expansionist, true), 60);
+    assert_eq!(default_scale.defense_reserve_target_ap(BotPersonality::Aggressive, false), 30);
 
     // 低上限: max_ap=100, refill=10..30 (avg=20)
     let low_scale = ApScale::from_bounds(100, 10, 30);
     assert_eq!(low_scale.avg_refill, 20);
-    assert_eq!(low_scale.min_immediate_war_ap(), 30);
-    assert_eq!(low_scale.invasion_target_ap(BotPersonality::Aggressive), 80);
-    assert_eq!(low_scale.truce_prep_target_ap(BotPersonality::Aggressive, true), 75);
-    assert_eq!(low_scale.truce_prep_target_ap(BotPersonality::Defensive, false), 65);
-    assert_eq!(low_scale.defense_reserve_target_ap(BotPersonality::Defensive, false), 55);
-    assert_eq!(low_scale.defense_reserve_target_ap(BotPersonality::Expansionist, true), 45);
-    assert_eq!(low_scale.defense_reserve_target_ap(BotPersonality::Aggressive, false), 25);
+    assert_eq!(low_scale.min_immediate_war_ap(), 20);
+    assert_eq!(low_scale.invasion_target_ap(BotPersonality::Aggressive), 50);
+    assert_eq!(low_scale.truce_prep_target_ap(BotPersonality::Aggressive, true), 45);
+    assert_eq!(low_scale.truce_prep_target_ap(BotPersonality::Defensive, false), 40);
+    assert_eq!(low_scale.defense_reserve_target_ap(BotPersonality::Defensive, false), 30);
+    assert_eq!(low_scale.defense_reserve_target_ap(BotPersonality::Expansionist, true), 25);
+    assert_eq!(low_scale.defense_reserve_target_ap(BotPersonality::Aggressive, false), 15);
 }
 
 #[tokio::test]
@@ -1669,10 +1669,10 @@ async fn low_ap_war_fallback_to_prep_respects_concurrent_cap() {
         .filter(|p| matches!(p, FactionApPlan::PreparingInvasion { .. }))
         .count();
     assert_eq!(prep_cnt2, 1, "2勢力での同時侵攻準備は上限1を超えない");
-    assert!(matches!(
-        state2.debug_bot.lock().ap_plans.get(&2),
-        Some(FactionApPlan::DefenseReserve { .. })
-    ));
+    assert!(
+        state2.debug_bot.lock().ap_plans.get(&2).is_none(),
+        "同格隣接かつ中核脅威のない Aggressive 勢力は平時の過剰温存に入らない"
+    );
 
     // 4勢力 (上限2): 2件有効準備中は増えず、1件失効後は枠が空いて登録できる
     let state4 = setup_small_adjacent_factions(&[
@@ -1810,4 +1810,194 @@ async fn peace_tactical_zero_actions_skips_full_board_economy_computation() {
             .await
             .unwrap();
     assert_eq!(econ_count1, 1);
+}
+
+#[tokio::test]
+async fn peace_auto_paint_uses_higher_ap_ratio_when_economy_has_headroom_and_unclaimed() {
+    // 勢力1: 黒字・未占領地あり (Aggressive) -> 過剰温存せず ratio 100% で拡張
+    // 勢力2: 赤字・未占領地あり (Expansionist) -> 維持費悪化を抑えて ratio 50%
+    // 勢力3: 黒字・未占領地なし（周囲を海で囲む）(Opportunist) -> ratio 75%
+    let pool = db::init_memory_db().await.unwrap();
+    let mut cfg = Config::from_env();
+    cfg.dev_mode = true;
+    cfg.static_dir = PathBuf::new();
+
+    let w = 100usize;
+    let h = 100usize;
+    let mut terrain = vec![1u8; w * h];
+    // 勢力3 の島 (x=40..43, y=40..43) の外周を海にする
+    for y in 39..=43 {
+        for x in 39..=43 {
+            if !(40..43).contains(&x) || !(40..43).contains(&y) {
+                terrain[y * w + x] = 0;
+            }
+        }
+    }
+    let mut board = Board::from_terrain(w, h, &terrain);
+    for (fid, x0, y0) in [(1u16, 2usize, 2usize), (2u16, 20usize, 2usize), (3u16, 40usize, 40usize)] {
+        for y in y0..(y0 + 3) {
+            for x in x0..(x0 + 3) {
+                let idx = board.idx(x, y);
+                board.cells[idx].faction_id = fid;
+                board.cells[idx].color_id = fid as u8;
+                board.cell_development[idx] = 1;
+            }
+        }
+        let cidx = board.idx(x0 + 1, y0 + 1);
+        board.cells[cidx].set_core(true);
+    }
+
+    let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    let season_id = state.current_season_id();
+    for (fid, name, pts) in [(1i64, "黒字拡張A", 10_000i64), (2i64, "赤字抑制B", -50i64), (3i64, "孤島黒字C", 10_000i64)] {
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, points, created_at)
+             VALUES (?, ?, ?, ?, ?, 0, ?, '2026')",
+        )
+        .bind(fid)
+        .bind(season_id)
+        .bind(name)
+        .bind(fid)
+        .bind(fid)
+        .bind(pts)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+             VALUES (?, ?, 'h', 100, ?, 1, '2026')",
+        )
+        .bind(fid)
+        .bind(format!("u{fid}"))
+        .bind(fid)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+
+    update_config(
+        &state,
+        DebugBotConfig {
+            mode: DebugBotMode::Tactical,
+            seed: 201,
+            max_tactical_actions_per_step: 1,
+            step_budget_ms: 1000,
+            ..Default::default()
+        },
+    );
+    {
+        let mut rt = state.debug_bot.lock();
+        rt.personalities.insert(1, BotPersonality::Aggressive);
+        rt.personalities.insert(2, BotPersonality::Expansionist);
+        rt.personalities.insert(3, BotPersonality::Opportunist);
+    }
+
+    run_step(&state).await.expect("peace expansion step should succeed");
+
+    let (m1, p1, r1): (String, i64, i64) = sqlx::query_as(
+        "SELECT auto_paint_ap_mode, auto_paint_pct, auto_paint_reserve_ap FROM users WHERE id = 1",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!((m1.as_str(), p1, r1), ("ratio", 100, 0));
+
+    let (m2, p2, r2): (String, i64, i64) = sqlx::query_as(
+        "SELECT auto_paint_ap_mode, auto_paint_pct, auto_paint_reserve_ap FROM users WHERE id = 2",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!((m2.as_str(), p2, r2), ("ratio", 50, 0));
+
+    let (m3, p3, r3): (String, i64, i64) = sqlx::query_as(
+        "SELECT auto_paint_ap_mode, auto_paint_pct, auto_paint_reserve_ap FROM users WHERE id = 3",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!((m3.as_str(), p3, r3), ("ratio", 75, 0));
+}
+
+#[test]
+fn economic_headroom_boosts_coastal_expansion_and_skips_deficit_factions() {
+    // y=0 は海、y=1 に空き沿岸マスを多数配置し、勢力1(黒字余裕)と勢力2(赤字)をそれぞれ隣接させる
+    let w = 100usize;
+    let h = 100usize;
+    let mut terrain = vec![1u8; w * h];
+    for x in 0..w {
+        terrain[x] = 0;
+    }
+    let mut board = Board::from_terrain(w, h, &terrain);
+    for x in 0..45 {
+        let idx = board.idx(x, 2);
+        board.cells[idx].faction_id = 1;
+        board.cells[idx].color_id = 1;
+    }
+    for x in 55..100 {
+        let idx = board.idx(x, 2);
+        board.cells[idx].faction_id = 2;
+        board.cells[idx].color_id = 2;
+    }
+    let summary = strategy::BoardSummary::from_board(&board);
+    let mut economy_by_fid = HashMap::new();
+    economy_by_fid.insert(
+        1u16,
+        crate::board::FactionEconomySnapshot {
+            income: 100,
+            upkeep: 20,
+            tribute_delta: 0,
+            net: 80,
+        },
+    );
+    economy_by_fid.insert(
+        2u16,
+        crate::board::FactionEconomySnapshot {
+            income: 10,
+            upkeep: 50,
+            tribute_delta: 0,
+            net: -40,
+        },
+    );
+    let mut faction_points = HashMap::new();
+    faction_points.insert(1u16, 1000);
+    faction_points.insert(2u16, -20);
+    let cost_cfg = state_cost_cfg_default();
+    let econ_ctx = tactics::TacticalEconomyContext {
+        max_development: 5,
+        cost_cfg: &cost_cfg,
+        economy_by_fid: &economy_by_fid,
+        faction_points: &faction_points,
+        max_actor_ap_by_fid: None,
+        reserve_ap_by_fid: None,
+    };
+    let mut personalities = HashMap::new();
+    personalities.insert(1i64, BotPersonality::Aggressive);
+    personalities.insert(2i64, BotPersonality::Expansionist);
+    let mut rng = profile::BotRng::new(7);
+    let (cands, _) = tactics::collect_tactical_candidates_with_economy(
+        &board,
+        &summary,
+        &HashSet::new(),
+        &HashMap::new(),
+        5,
+        &personalities,
+        Some(&econ_ctx),
+        &mut rng,
+        Instant::now() + std::time::Duration::from_secs(5),
+        200,
+    );
+    let coastal: Vec<_> = cands
+        .iter()
+        .filter(|c| matches!(c.reason, tactics::TacticalReason::CoastalLanding))
+        .collect();
+    assert!(!coastal.is_empty(), "経済余裕勢力の沿岸拡張候補が生成されるべき");
+    assert!(
+        coastal.iter().all(|c| c.fid == 1),
+        "赤字勢力は沿岸拡張候補から除外されるべき"
+    );
+    assert!(
+        coastal.iter().all(|c| c.score == 280),
+        "経済余裕勢力は基礎220+経済ボーナス60=280となるべき"
+    );
 }

@@ -1,5 +1,5 @@
 use super::ap_plan::{
-    can_diplomacy_declare, invasion_prep_deadline, is_protectorate_blocked,
+    can_diplomacy_declare, has_economic_headroom, invasion_prep_deadline, is_protectorate_blocked,
     max_concurrent_invasion_preps, ApScale, FactionApStats,
 };
 use super::board_summary::BoardSummary;
@@ -261,11 +261,14 @@ pub(super) async fn step_war_declarations(
                     score += 0.6;
                 }
 
-                // 経済状態: 自国赤字・収支悪化なら新規開戦を控え、相手赤字なら好機とみなす
+                // 経済状態: 自国赤字・収支悪化なら新規開戦を控え、経済余裕があれば拡張に前向きになる
                 let att_pts = faction_points.get(&att).copied().unwrap_or(0);
                 let att_net = economy_by_fid.get(&att_u16).map_or(0, |s| s.net);
                 if att_pts < 0 || att_net < 0 {
                     score -= 2.5;
+                } else if has_economic_headroom(Some(economy_by_fid), faction_points, att) {
+                    let has_unclaimed = summary.has_unclaimed_neighbor.contains(&att_u16);
+                    score += if !has_unclaimed { 1.5 } else { 0.5 };
                 }
                 let def_pts = faction_points.get(&def).copied().unwrap_or(0);
                 if def_pts < 0 {

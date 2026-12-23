@@ -65,29 +65,29 @@ impl ApScale {
     }
 
     pub(crate) fn invasion_target_ap(&self, p: BotPersonality) -> i64 {
-        self.target_ap_for_ticks(p.invasion_prep_ticks(), 80)
+        self.target_ap_for_ticks(p.invasion_prep_ticks(), 50)
     }
 
     pub(crate) fn truce_prep_target_ap(&self, p: BotPersonality, offensive: bool) -> i64 {
         if offensive {
-            self.target_ap_for_ticks(p.invasion_prep_ticks().min(7), 75)
+            self.target_ap_for_ticks(p.invasion_prep_ticks().min(4), 45)
         } else {
-            self.target_ap_for_ticks(6, 65)
+            self.target_ap_for_ticks(3, 40)
         }
     }
 
     pub(crate) fn defense_reserve_target_ap(&self, p: BotPersonality, strong_threat: bool) -> i64 {
         if p == BotPersonality::Defensive {
-            self.target_ap_for_ticks(5, 55)
+            self.target_ap_for_ticks(2, 30)
         } else if strong_threat {
-            self.target_ap_for_ticks(4, 45)
-        } else {
             self.target_ap_for_ticks(2, 25)
+        } else {
+            self.target_ap_for_ticks(1, 15)
         }
     }
 
     pub(crate) fn min_immediate_war_ap(&self) -> i64 {
-        self.target_ap_for_ticks(2, 30)
+        self.target_ap_for_ticks(1, 20)
     }
 
     pub(crate) fn truce_prep_window_ticks(rules: &GameRulesConfig) -> i64 {
@@ -113,6 +113,32 @@ pub(crate) fn invasion_prep_deadline(step: u64, diplomacy_interval_steps: u64) -
     }
     let span = diplomacy_interval_steps.saturating_mul(3).max(8);
     step.saturating_add(span)
+}
+
+/// 経済に十分な余裕があるかを判定する（黒字かつ非赤字で、純利益比率またはポイント残高に余力がある）。
+pub(crate) fn has_economic_headroom(
+    economy_by_fid: Option<&HashMap<u16, FactionEconomySnapshot>>,
+    faction_points: &HashMap<i64, i64>,
+    fid: i64,
+) -> bool {
+    let Ok(fid_u16) = u16::try_from(fid) else {
+        return false;
+    };
+    let Some(snap) = economy_by_fid.and_then(|econ| econ.get(&fid_u16)) else {
+        return false;
+    };
+    let pts = faction_points.get(&fid).copied().unwrap_or(0);
+    is_economy_snapshot_comfortable(snap, pts)
+}
+
+/// 個別の収支スナップショットと保有ポイントから経済余裕を判定する。
+pub(crate) fn is_economy_snapshot_comfortable(snap: &FactionEconomySnapshot, pts: i64) -> bool {
+    if pts < 0 || snap.net <= 0 {
+        return false;
+    }
+    snap.upkeep == 0
+        || snap.net.saturating_mul(4) >= snap.income.max(1)
+        || pts >= snap.upkeep.saturating_mul(3)
 }
 
 /// Bot 設定上、宣戦布告を伴う侵攻準備が有効かどうかを返す。
@@ -451,6 +477,9 @@ pub(crate) fn refresh_faction_ap_plans(
             .faction_ap_stats
             .get(&fid)
             .is_some_and(|s| s.member_count > 0);
+        let has_unclaimed = input.summary.has_unclaimed_neighbor.contains(&fid_u16);
+        let econ_headroom =
+            has_economic_headroom(input.economy_by_fid, input.faction_points, fid);
         if diplomacy_can_declare
             && !input.protected_fids.contains(&fid)
             && pts >= 0
@@ -459,7 +488,6 @@ pub(crate) fn refresh_faction_ap_plans(
             && active_prep_count < max_concurrent_preps
         {
             let mut best_target: Option<(i64, f64)> = None;
-            let has_unclaimed = input.summary.has_unclaimed_neighbor.contains(&fid_u16);
             for &opp in &hostile_neighbors {
                 if input.human_fids.contains(&opp)
                     || input.protected_fids.contains(&opp)
@@ -502,6 +530,9 @@ pub(crate) fn refresh_faction_ap_plans(
                         BotPersonality::Expansionist | BotPersonality::Defensive => 0.3,
                     };
                 }
+                if econ_headroom {
+                    score += if !has_unclaimed { 1.2 } else { 0.4 };
+                }
                 if p == BotPersonality::Expansionist && has_unclaimed {
                     score -= 1.0;
                 }
@@ -511,7 +542,13 @@ pub(crate) fn refresh_faction_ap_plans(
             }
 
             if let Some((target_fid, best_score)) = best_target {
+                let headroom_mul = if econ_headroom && !has_unclaimed {
+                    1.35
+                } else {
+                    1.0
+                };
                 let start_prob = (p.invasion_prep_start_prob()
+                    * headroom_mul
                     * (input.config.war_declare_prob / 0.04).clamp(0.25, 2.0))
                 .clamp(0.0, 0.95);
                 if best_score >= 1.4 && rng.next_f64() < start_prob {
@@ -537,12 +574,12 @@ pub(crate) fn refresh_faction_ap_plans(
             }
         }
 
-        // 優先 3: 防衛備蓄（防衛性格・強敵隣接・平時の待機備蓄）
+        // 優先 3: 防衛備蓄（防衛性格または明確な強敵・中核近接脅威に限定し、平時の過剰温存を避ける）
         let has_hostile = !hostile_neighbors.is_empty();
         let strong_threat = hostile_neighbors.iter().any(|&opp| {
             let opp_bloc =
                 bloc_territory(input.summary, input.alliance_of, input.alliance_members, opp);
-            let opp_larger = (opp_bloc as u128) * 10 >= (my_bloc.max(1) as u128) * 13;
+            let opp_larger = (opp_bloc as u128) * 10 >= (my_bloc.max(1) as u128) * 16;
             let opp_near_core = u16::try_from(opp).ok().is_some_and(|opp_u16| {
                 input
                     .summary
@@ -550,17 +587,12 @@ pub(crate) fn refresh_faction_ap_plans(
                     .get(&fid_u16)
                     .is_some_and(|s| s.contains(&opp_u16))
             });
-            opp_larger || opp_near_core || war_fids.contains(&opp)
+            opp_larger || opp_near_core
         });
         let reserve_target = if p == BotPersonality::Defensive && has_hostile {
             input.ap_scale.defense_reserve_target_ap(p, strong_threat)
         } else if strong_threat {
             input.ap_scale.defense_reserve_target_ap(p, true)
-        } else if (matches!(p, BotPersonality::Aggressive | BotPersonality::Opportunist)
-            || !input.summary.has_unclaimed_neighbor.contains(&fid_u16))
-            && has_hostile
-        {
-            input.ap_scale.defense_reserve_target_ap(p, false)
         } else {
             0
         };

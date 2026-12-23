@@ -50,10 +50,10 @@ impl BotPersonality {
     /// 侵攻準備で目標とする AP 備蓄量（平均補充 tick 数換算）
     pub fn invasion_prep_ticks(self) -> i64 {
         match self {
-            Self::Aggressive => 8,
-            Self::Opportunist => 6,
-            Self::Expansionist => 7,
-            Self::Defensive => 9,
+            Self::Aggressive => 4,
+            Self::Opportunist => 3,
+            Self::Expansionist => 3,
+            Self::Defensive => 4,
         }
     }
 

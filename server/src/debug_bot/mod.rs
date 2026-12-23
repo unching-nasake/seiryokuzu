@@ -330,6 +330,8 @@ async fn run_step_checked_inner(
         &dip.active_wars,
         &dip.subjects_of_i64,
         &ap_plans,
+        econ_for_plan,
+        &dip.faction_points_i64,
         &online_user_ids,
         ap_scale.eff_max_ap,
     )
