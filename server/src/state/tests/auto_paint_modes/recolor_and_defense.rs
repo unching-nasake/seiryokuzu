@@ -609,6 +609,9 @@ async fn auto_paint_defend_reinforces_outer_shell_first_and_border_priority() {
             b.cells[idx].faction_id = 1;
             b.cells[idx].color_id = 1;
             b.cells[idx].layers = 1;
+            if x == 25 {
+                b.cells[idx].set_core(true);
+            }
         }
         let b_idx = b.idx(28, 25);
         b.cells[b_idx].faction_id = 2;

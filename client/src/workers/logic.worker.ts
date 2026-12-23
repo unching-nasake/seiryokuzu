@@ -12,7 +12,9 @@ import {
   findNearestOverseasCoastalCells,
   getCellEncirclementTicks,
   hasOwnCoreConnectedSeaSupply,
+  hasSuppliedAdjacentFaction,
   isCellEncircled,
+  isCellSupplied,
   pruneEncirclementTicksOnCellBytes,
 } from '../shared/encirclement';
 import {
@@ -596,7 +598,9 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
       let canClaimNeutral = true;
       const needsCoreScan =
         cfg.core_distance_rate > 0 && !(cfg.core_distance_threshold >= 1 && snap.adjacentCore);
-      if (isEnclave || needsCoreScan) {
+      // 距離加算OFFでも、中核直隣でない隣接空き地は孤立自領起点の可能性があるため必ず補給確認する
+      const needsSupplyCheck = isEnclave || (snap.adjacent && !snap.adjacentCore);
+      if (needsSupplyCheck || needsCoreScan) {
         // 領土0勢力判定・海上補給・中核距離計算は SeqLock 外のローカルスナップショット上で実行する
         let scanCells = acquireReadableCells(cellsRef, expectedBoardBytes, true);
         if (!scanCells) {
@@ -633,7 +637,11 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
           }
         }
         snap = snap2;
-        isEnclave = !snap.adjacent && hasAnyFactionCell(scanCells, bw, bh, myFactionId);
+        const encCache = getEncirclementCache(bw, bh);
+        const isSuppliedAdj =
+          snap.adjacent &&
+          hasSuppliedAdjacentFaction(scanCells, bw, x, y, myFactionId, encCache, bh);
+        isEnclave = !isSuppliedAdj && hasAnyFactionCell(scanCells, bw, bh, myFactionId);
         if (!isEnclave) {
           actionLabel = '空き地を塗る';
         } else {
@@ -644,19 +652,25 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
             x,
             y,
             myFactionId,
-            getEncirclementCache(bw, bh),
+            encCache,
             bh
           );
           if (!hasOwnSeaSupply) {
             canClaimNeutral = false;
             blockedReason = '自領に隣接または自勢力港からの海上補給が必要です';
+          } else {
+            actionLabel = '空き地を塗る（海上補給）';
           }
         }
-        const coreRes = computeCoreDistancePenalty(scanCells, bw, bh, x, y, myFactionId, cfg, allies);
-        coreDistance = coreRes.distance;
-        const costWithoutCore = computeActionCost(cfg.claim_cost, 0);
-        costAp = computeActionCost(cfg.claim_cost, coreRes.addedAp);
-        coreDistanceAddedAp = Math.max(0, costAp - costWithoutCore);
+        if (cfg.core_distance_rate > 0) {
+          const coreRes = computeCoreDistancePenalty(scanCells, bw, bh, x, y, myFactionId, cfg, allies);
+          coreDistance = coreRes.distance;
+          const costWithoutCore = computeActionCost(cfg.claim_cost, 0);
+          costAp = computeActionCost(cfg.claim_cost, coreRes.addedAp);
+          coreDistanceAddedAp = Math.max(0, costAp - costWithoutCore);
+        } else {
+          costAp = cfg.claim_cost;
+        }
       } else {
         costAp = cfg.claim_cost;
       }
@@ -667,8 +681,30 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
       if (snap.layers >= maxLayers) {
         blockedReason = `最大${maxLayers}層に到達しています`;
       } else {
-        costAp = cfg.reinforce_cost;
-        canExecute = true;
+        const scanCells = acquireReadableCells(cellsRef, expectedBoardBytes, true);
+        if (
+          scanCells &&
+          !isCellSupplied(
+            scanCells,
+            bw,
+            x,
+            y,
+            myFactionId,
+            getEncirclementCache(bw, bh),
+            bh,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            seaSupplySupport
+          )
+        ) {
+          blockedReason =
+            '補給が届いていないため塗れません（中核からの陸路または発進港からの海上補給が必要です）';
+        } else {
+          costAp = cfg.reinforce_cost;
+          canExecute = true;
+        }
       }
     } else if ((msg.support?.members ?? msg.support?.allies[0])?.includes(snap.factionId)) {
       blockedReason = nonAggressionBlockReason(msg.support, snap.factionId);
@@ -698,6 +734,34 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
       const requireFreshOverseas = slot === 'selected' || slot === 'pendingWar';
       let preloadedScanCells: Uint8Array | null = null;
       let canCaptureEnemy = snap.adjacent;
+      if (canCaptureEnemy) {
+        const adjScanCells = acquireReadableCells(
+          cellsRef,
+          expectedBoardBytes,
+          !requireFreshOverseas
+        );
+        if (adjScanCells) {
+          const encCache = getEncirclementCache(bw, bh);
+          let hasSuppliedAdj = hasSuppliedAdjacentFaction(
+            adjScanCells,
+            bw,
+            x,
+            y,
+            myFactionId,
+            encCache,
+            bh
+          );
+          if (!hasSuppliedAdj && allies?.length) {
+            for (const aid of allies) {
+              if (hasSuppliedAdjacentFaction(adjScanCells, bw, x, y, aid, encCache, bh)) {
+                hasSuppliedAdj = true;
+                break;
+              }
+            }
+          }
+          canCaptureEnemy = hasSuppliedAdj;
+        }
+      }
       let overseasPortsInfo: { dist: number; ports: Array<{ x: number; y: number }> } | null = null;
       if (!canCaptureEnemy) {
         const scanCells = acquireReadableCells(

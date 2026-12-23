@@ -36,6 +36,8 @@ fn alliance_support_shares_attack_adjacency_and_distance_only() {
     board.disable_alliance_support = false;
     let own = board.idx(81,2);
     board.cells[own].faction_id = 1;
+    board.cells[own].set_core(true);
+    board.mark_chunk_dirty(81, 2);
     assert_eq!(board.evaluate_action(81,1,1,ActionMode::Paint,0).unwrap().support_owner, None);
     assert!(board.evaluate_action(80,1,1,ActionMode::Recolor,3).is_err());
 }
@@ -486,6 +488,12 @@ fn initial_core_excludes_enemy_captures_and_keeps_old_core_reclaim() {
     board.cells[idx_enc_b].faction_id = 1;
     board.cells[idx_enc_b].layers = 1;
     board.mark_chunk_dirty(31, 30);
+    // 旧中核復活マス (30,30) を塗るための補給線として (32,30) に中核を置く
+    let idx_supply_b = board.idx(32, 30);
+    board.cells[idx_supply_b].faction_id = 1;
+    board.cells[idx_supply_b].layers = 1;
+    board.cells[idx_supply_b].set_core(true);
+    board.mark_chunk_dirty(32, 30);
 
     let ev_reclaim = board.evaluate_action(30, 30, 1, ActionMode::Paint, 0).unwrap();
     assert!(!board.should_consume_initial_core_for_action(30, 30, 1, ev_reclaim, 1));
@@ -884,13 +892,23 @@ fn enemy_capture_requires_adjacent_own_cell_but_allows_via_enclave_claim() {
         board.evaluate_action(19, 19, 1, ActionMode::Paint, 0),
         Err(ActionError::NeutralRequiresAdjacencyOrSupply)
     );
-    // 既存の孤立した自勢力マス (19, 19) があれば、斜め隣接の (20, 20) は奪取可能
+    // 既存の孤立した自勢力マス (19, 19) だけでは補給がないため奪取不可
     let idx_f1_bridge = board.idx(19, 19);
     board.cells[idx_f1_bridge].faction_id = 1;
     board.cells[idx_f1_bridge].layers = 1;
     board.mark_chunk_dirty(19, 19);
+    assert_eq!(
+        board.evaluate_action(20, 20, 1, ActionMode::Paint, 0),
+        Err(ActionError::EnemyRequiresAdjacency)
+    );
 
-    // 非中核の自勢力マス (19, 19) と斜め隣接になった (20, 20) は奪取可能
+    // 補給の通った自勢力マス (18, 19) を中核にすると、(19, 19) 経由で (20, 20) を奪取可能
+    let idx_f1_core = board.idx(18, 19);
+    board.cells[idx_f1_core].faction_id = 1;
+    board.cells[idx_f1_core].layers = 1;
+    board.cells[idx_f1_core].set_core(true);
+    board.mark_chunk_dirty(18, 19);
+
     let cap_norm = board.evaluate_action(20, 20, 1, ActionMode::Paint, 0).unwrap();
     assert_eq!(cap_norm.kind, ActionKind::CaptureEnemyNormal);
     assert!(!cap_norm.is_enclave);

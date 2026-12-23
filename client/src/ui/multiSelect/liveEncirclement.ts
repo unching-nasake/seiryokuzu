@@ -4,6 +4,7 @@ import {
   clearEncirclementFactionCaches,
   createEncirclementScanCache,
   EncirclementScanCache,
+  ensureFactionCoreConnectedCells,
   findNearestOverseasCoastalCells,
   isCellEncircled,
   VirtualOwnedOverride,
@@ -229,7 +230,8 @@ export function checkLiveOverseasCoastalAccessForBatch(
   state: BatchEncirclementCacheState,
   extraOwnedKeys?: ReadonlySet<number>,
   boardHeight = boardWidth,
-  allies?: number[]
+  allies?: number[],
+  extraCoreKeys?: ReadonlySet<number>
 ):
   | { ok: true; accessible: false }
   | { ok: true; accessible: true; seaDist: number; ports: Array<{ x: number; y: number }> }
@@ -247,19 +249,78 @@ export function checkLiveOverseasCoastalAccessForBatch(
   if (!snap.ok) return { ok: false };
   let extraCoastalCellsBySea: Map<number, number[]> | undefined;
   if (extraOwnedKeys && extraOwnedKeys.size > 0) {
-    extraCoastalCellsBySea = new Map<number, number[]>();
+    // 仮取得した沿岸は「中核」または「中核連結領土と8近傍陸路で繋がるセル」だけを発進港として採用する
+    const baseConnected = ensureFactionCoreConnectedCells(
+      snap.rawCells,
+      boardWidth,
+      boardHeight,
+      myFactionId,
+      snap.cache
+    );
+    const connectedExtra = new Set<number>();
+    const queue: number[] = [];
     for (const key of extraOwnedKeys) {
+      if (extraCoreKeys?.has(key)) {
+        connectedExtra.add(key);
+        queue.push(key);
+        continue;
+      }
       const kx = key % boardWidth;
       const ky = (key - kx) / boardWidth;
-      addCoastalCellBySea(
-        snap.rawCells,
-        boardWidth,
-        kx,
-        ky,
-        snap.cache,
-        extraCoastalCellsBySea,
-        boardHeight
-      );
+      let touchesBase = false;
+      for (let dy = -1; dy <= 1 && !touchesBase; dy++) {
+        const ny = ky + dy;
+        if (ny < 0 || ny >= boardHeight) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = kx + dx;
+          if (nx < 0 || nx >= boardWidth) continue;
+          const nKey = ny * boardWidth + nx;
+          if (baseConnected.has(nKey) || extraCoreKeys?.has(nKey)) {
+            touchesBase = true;
+            break;
+          }
+        }
+      }
+      if (touchesBase) {
+        connectedExtra.add(key);
+        queue.push(key);
+      }
+    }
+    let head = 0;
+    while (head < queue.length) {
+      const k = queue[head++];
+      const kx = k % boardWidth;
+      const ky = (k - kx) / boardWidth;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = ky + dy;
+        if (ny < 0 || ny >= boardHeight) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = kx + dx;
+          if (nx < 0 || nx >= boardWidth) continue;
+          const nKey = ny * boardWidth + nx;
+          if (!extraOwnedKeys.has(nKey) || connectedExtra.has(nKey)) continue;
+          connectedExtra.add(nKey);
+          queue.push(nKey);
+        }
+      }
+    }
+    if (connectedExtra.size > 0) {
+      extraCoastalCellsBySea = new Map<number, number[]>();
+      for (const key of connectedExtra) {
+        const kx = key % boardWidth;
+        const ky = (key - kx) / boardWidth;
+        addCoastalCellBySea(
+          snap.rawCells,
+          boardWidth,
+          kx,
+          ky,
+          snap.cache,
+          extraCoastalCellsBySea,
+          boardHeight
+        );
+      }
     }
   }
   const found = findNearestOverseasCoastalCells(

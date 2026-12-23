@@ -154,11 +154,21 @@ fn overseas_coastal_capture_allows_same_sea_and_rejects_other_sea_or_inland() {
         Err(ActionError::EnemyRequiresAdjacency)
     );
 
-    // 勢力1に外海沿岸マス (4, 2) を追加（非中核でも任意沿岸として有効）
+    // 勢力1に孤立した非中核沿岸マス (4, 2) だけでは海上補給の発進港にならないため奪取不可
     let idx_f1_coast = board.idx(4, 2);
     board.cells[idx_f1_coast].faction_id = 1;
     board.cells[idx_f1_coast].layers = 1;
     board.mark_chunk_dirty(4, 2);
+    assert_eq!(
+        board.evaluate_action(10, 2, 1, ActionMode::Paint, 0),
+        Err(ActionError::EnemyRequiresAdjacency)
+    );
+
+    // 本土中核 (2, 2) と (4, 2) を陸続き (3, 2) で繋ぐと発進港として機能する
+    let idx_f1_link = board.idx(3, 2);
+    board.cells[idx_f1_link].faction_id = 1;
+    board.cells[idx_f1_link].layers = 1;
+    board.mark_chunk_dirty(3, 2);
 
     // 同一海域の沿岸同士: 島Aの沿岸 (10, 2) 通常・(10, 3) 中核を飛び地として奪取可能
     let cap_coast = board.evaluate_action(10, 2, 1, ActionMode::Paint, 0).unwrap();
@@ -1317,4 +1327,244 @@ fn relieving_corridor_clears_encirclement_immediately_without_affecting_unrelate
     assert!(
         effective_encirclement_discount_pct(30, 9, rules.encirclement_capture_ticks) > 0
     );
+}
+
+#[test]
+fn overseas_port_search_shares_core_connectivity_component_and_skips_isolated_ports() {
+    let w = 1050usize;
+    let h = 50usize;
+    let mut terrain = vec![1u8; w * h];
+    // y=2 のみ海(0)
+    for x in 0..w {
+        terrain[2 * w + x] = 0;
+    }
+    let mut board = Board::from_terrain(w, h, &terrain);
+
+    // 勢力1: 1,000マスの孤立沿岸 (10..1010, 3)（中核なし）
+    for x in 10..1010 {
+        let idx = board.idx(x, 3);
+        board.cells[idx].faction_id = 1;
+        board.cells[idx].layers = 1;
+        board.mark_chunk_dirty(x, 3);
+    }
+    // 勢力1の内陸中核 (5, 10)（海に接していないので発進港なし）
+    let inland_core = board.idx(5, 10);
+    board.cells[inland_core].faction_id = 1;
+    board.cells[inland_core].layers = 1;
+    board.cells[inland_core].set_core(true);
+    board.mark_chunk_dirty(5, 10);
+
+    // 勢力2の対岸沿岸 (10, 1)
+    let enemy = board.idx(10, 1);
+    board.cells[enemy].faction_id = 2;
+    board.cells[enemy].layers = 1;
+    board.mark_chunk_dirty(10, 1);
+
+    // 1. 正規港なし: 1,000マス孤立沿岸でもBFS訪問数は最大1,000回（候補数×成分サイズにならない）
+    let mut visits = 0usize;
+    let none = board.find_nearest_overseas_coastal_cells_within_counted(10, 1, 1, None, &mut visits);
+    assert!(none.is_none());
+    assert!(visits <= 1000, "BFS visits should share component cache, got {visits}");
+    assert_eq!(
+        board.evaluate_action(10, 1, 1, ActionMode::Paint, 0),
+        Err(ActionError::EnemyRequiresAdjacency)
+    );
+
+    // 2. 遠い正規港 (1015, 3)（中核）を追加すると、近い孤立沿岸を飛ばして遠い正規港だけが選ばれる
+    let far_port = board.idx(1015, 3);
+    board.cells[far_port].faction_id = 1;
+    board.cells[far_port].layers = 1;
+    board.cells[far_port].set_core(true);
+    board.mark_chunk_dirty(1015, 3);
+
+    let mut visits2 = 0usize;
+    let found = board
+        .find_nearest_overseas_coastal_cells_within_counted(10, 1, 1, None, &mut visits2)
+        .expect("far valid port must be found");
+    assert_eq!(found.1, vec![(1015, 3)]);
+    assert_eq!(found.0, 1005);
+    assert!(visits2 <= 1000, "BFS visits should remain O(component), got {visits2}");
+    let eval = board.evaluate_action(10, 1, 1, ActionMode::Paint, 0).unwrap();
+    assert!(eval.is_enclave);
+    assert!(eval.cost > 1);
+}
+
+#[test]
+fn reinforce_allows_allied_sea_supply_and_blocks_after_support_loss() {
+    let w = 50usize;
+    let h = 50usize;
+    let mut terrain = vec![1u8; w * h];
+    // y=2 のみ海(0)
+    for x in 0..w {
+        terrain[2 * w + x] = 0;
+    }
+    let mut board = Board::from_terrain(w, h, &terrain);
+
+    // 勢力2の内陸中核 (5, 10)（自国港なし）、沿岸橋頭堡 (4, 3)（1層、隣接敵は勢力1）
+    let f2_core = board.idx(5, 10);
+    board.cells[f2_core].faction_id = 2;
+    board.cells[f2_core].layers = 1;
+    board.cells[f2_core].set_core(true);
+    board.mark_chunk_dirty(5, 10);
+
+    let beach = board.idx(4, 3);
+    board.cells[beach].faction_id = 2;
+    board.cells[beach].layers = 1;
+    board.mark_chunk_dirty(4, 3);
+
+    let enemy_adj = board.idx(5, 3);
+    board.cells[enemy_adj].faction_id = 1;
+    board.cells[enemy_adj].layers = 1;
+    board.cells[enemy_adj].set_core(true);
+    board.mark_chunk_dirty(5, 3);
+
+    // 対岸の勢力3（同盟国）中核港 (4, 1)
+    let ally_port = board.idx(4, 1);
+    board.cells[ally_port].faction_id = 3;
+    board.cells[ally_port].layers = 1;
+    board.cells[ally_port].set_core(true);
+    board.mark_chunk_dirty(4, 1);
+
+    // 1. 共同参戦支援なし: 自国港もないため重ね塗り不可
+    assert_eq!(
+        board.evaluate_action(4, 3, 2, ActionMode::Paint, 0),
+        Err(ActionError::RequiresSupply)
+    );
+
+    // 2. 共同参戦支援あり: 隣接敵(1)と交戦中の同盟国(3)の港から海上補給されるため重ね塗り可能
+    board.support.insert((2, 1), vec![2, 3].into());
+    let eval = board.evaluate_action(4, 3, 2, ActionMode::Paint, 0).unwrap();
+    assert_eq!(eval.kind, ActionKind::Reinforce);
+
+    // 3. ただし非隣接空き地 (10, 3) の新規取得は引き続き自国港必須で不可
+    assert_eq!(
+        board.evaluate_action(10, 3, 2, ActionMode::Paint, 0),
+        Err(ActionError::NeutralRequiresAdjacencyOrSupply)
+    );
+
+    // 4. 同盟支援喪失後: 再び重ね塗り不可
+    board.support.clear();
+    assert_eq!(
+        board.evaluate_action(4, 3, 2, ActionMode::Paint, 0),
+        Err(ActionError::RequiresSupply)
+    );
+}
+
+#[test]
+fn neutral_claim_does_not_merge_sea_and_joint_enemy_across_disconnected_components() {
+    let w = 50usize;
+    let h = 50usize;
+    let mut terrain = vec![1u8; w * h];
+    // y=2 のみ海(0)
+    for x in 0..w {
+        terrain[2 * w + x] = 0;
+    }
+    let mut board = Board::from_terrain(w, h, &terrain);
+
+    // 勢力1の内陸中核 (5, 20)（自国港なし）
+    let f1_core = board.idx(5, 20);
+    board.cells[f1_core].faction_id = 1;
+    board.cells[f1_core].layers = 1;
+    board.cells[f1_core].set_core(true);
+    board.mark_chunk_dirty(5, 20);
+
+    // 対象の中立 T=(10, 4)
+    // 左の孤立領 L=(9, 3): 味方B(2)の正規港がある海域S(y=2)に面し、敵なし
+    let left_l = board.idx(9, 3);
+    board.cells[left_l].faction_id = 1;
+    board.cells[left_l].layers = 1;
+    board.mark_chunk_dirty(9, 3);
+
+    // 右の孤立領 R=(11, 5): 内陸で共同交戦中の敵C(3)に接するが海に面しない（Lとは8近傍非連結）
+    let right_r = board.idx(11, 5);
+    board.cells[right_r].faction_id = 1;
+    board.cells[right_r].layers = 1;
+    board.mark_chunk_dirty(11, 5);
+
+    let enemy_c_near_r = board.idx(12, 5);
+    board.cells[enemy_c_near_r].faction_id = 3;
+    board.cells[enemy_c_near_r].layers = 1;
+    board.mark_chunk_dirty(12, 5);
+
+    let enemy_c_core = board.idx(40, 40);
+    board.cells[enemy_c_core].faction_id = 3;
+    board.cells[enemy_c_core].layers = 1;
+    board.cells[enemy_c_core].set_core(true);
+    board.mark_chunk_dirty(40, 40);
+
+    // 味方B(2)の対岸正規港 (9, 1)
+    let ally_b_port = board.idx(9, 1);
+    board.cells[ally_b_port].faction_id = 2;
+    board.cells[ally_b_port].layers = 1;
+    board.cells[ally_b_port].set_core(true);
+    board.mark_chunk_dirty(9, 1);
+
+    let mut sup = crate::board::SeaSupplySupport::new();
+    sup.insert((1, 3), vec![1, 2].into());
+
+    // 1. L/R が非連結: 海域S(L) と共同敵C(R) を合算してはならないため T=(10, 4) 取得不可
+    assert_eq!(
+        board.evaluate_supported_with_condition_and_ports_and_support(
+            10,
+            4,
+            1,
+            ActionMode::Paint,
+            0,
+            &CostConfig::default(),
+            &GameRulesConfig::default(),
+            &[1],
+            None,
+            None,
+            Some(&sup),
+        ),
+        Err(ActionError::NeutralRequiresAdjacencyOrSupply)
+    );
+
+    // 2. 正例A: L(9, 3) に共同敵C(3) を接触させる (8, 3) -> 同一成分内に海域Sと敵Cが揃うので T=(10, 4) 可
+    let enemy_c_near_l = board.idx(8, 3);
+    board.cells[enemy_c_near_l].faction_id = 3;
+    board.cells[enemy_c_near_l].layers = 1;
+    board.mark_chunk_dirty(8, 3);
+    assert!(board
+        .evaluate_supported_with_condition_and_ports_and_support(
+            10,
+            4,
+            1,
+            ActionMode::Paint,
+            0,
+            &CostConfig::default(),
+            &GameRulesConfig::default(),
+            &[1],
+            None,
+            None,
+            Some(&sup),
+        )
+        .is_ok());
+
+    // 3. 正例B: (8, 3) を戻し、L(9,3) と R(11,5) を (10,3)と(10,5)? いや (10,3)と(11,4) で直接連結する -> T=(10, 4) 可
+    let clear_l = board.idx(8, 3);
+    board.cells[clear_l].faction_id = 0;
+    board.cells[clear_l].layers = 0;
+    board.mark_chunk_dirty(8, 3);
+    for (lx, ly) in [(10, 3), (11, 4)] {
+        let idx = board.idx(lx, ly);
+        board.cells[idx].faction_id = 1;
+        board.cells[idx].layers = 1;
+        board.mark_chunk_dirty(lx, ly);
+    }
+    assert!(board
+        .evaluate_supported_with_condition_and_ports_and_support(
+            10,
+            4,
+            1,
+            ActionMode::Paint,
+            0,
+            &CostConfig::default(),
+            &GameRulesConfig::default(),
+            &[1],
+            None,
+            None,
+            Some(&sup),
+        )
+        .is_ok());
 }

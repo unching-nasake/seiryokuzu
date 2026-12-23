@@ -737,6 +737,327 @@ export function addCoastalCellBySea(
 }
 
 /**
+ * 指定勢力が中核マスを1つでも所有しているか判定する（キャッシュ再利用）
+ */
+export function hasAnyFactionCore(
+  rawCells: Uint8Array<ArrayBufferLike>,
+  boardWidth: number,
+  boardHeight: number,
+  factionId: number,
+  cache: EncirclementScanCache
+): boolean {
+  if (factionId <= 0 || boardWidth <= 0 || boardHeight <= 0) return false;
+  const cachedCores = cache.coreIndicesByFaction.get(factionId);
+  if (cachedCores !== undefined) {
+    return cachedCores.length > 0;
+  }
+  const chunkSnap = cache.resolveChunkIndex?.(rawCells, boardWidth, boardHeight) ?? null;
+  if (chunkSnap) {
+    const coreChunks = chunkSnap.factionCoreChunks.get(factionId);
+    if (!coreChunks || coreChunks.size === 0) return false;
+    return true;
+  }
+  const total = boardWidth * boardHeight;
+  for (let idx = 0; idx < total; idx++) {
+    const off = idx * CELL_BYTES;
+    if (
+      (rawCells[off] & 0x01) === 1 &&
+      (rawCells[off + 3] & 0x01) !== 0 &&
+      (rawCells[off + 4] | (rawCells[off + 5] << 8)) === factionId
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 指定セル（自勢力陸地）が中核マスと8近傍で陸続きかを判定する
+ */
+export function isCellCoreConnected(
+  rawCells: Uint8Array<ArrayBufferLike>,
+  boardWidth: number,
+  boardHeight: number,
+  x: number,
+  y: number,
+  factionId: number,
+  cache: EncirclementScanCache
+): boolean {
+  if (
+    factionId <= 0 ||
+    boardWidth <= 0 ||
+    boardHeight <= 0 ||
+    x < 0 ||
+    y < 0 ||
+    x >= boardWidth ||
+    y >= boardHeight
+  ) {
+    return false;
+  }
+  const idx = y * boardWidth + x;
+  const off = idx * CELL_BYTES;
+  if ((rawCells[off] & 0x01) !== 1) return false;
+  if ((rawCells[off + 4] | (rawCells[off + 5] << 8)) !== factionId) return false;
+  if ((rawCells[off + 3] & 0x01) !== 0) return true;
+  const connected = ensureFactionCoreConnectedCells(
+    rawCells as Uint8Array,
+    boardWidth,
+    boardHeight,
+    factionId,
+    cache
+  );
+  return connected.has(idx);
+}
+
+/**
+ * 指定セル群（自勢力陸地）から中核との陸路または発進港海域からの海上補給に到達できるか判定する
+ */
+function isAnyCellSuppliedBfs(
+  rawCells: Uint8Array<ArrayBufferLike>,
+  boardWidth: number,
+  boardHeight: number,
+  seeds: readonly number[],
+  factionId: number,
+  cache: EncirclementScanCache,
+  extraCorePortSeas?: ReadonlySet<number>,
+  extraSuppliedKeys?: ReadonlySet<number>,
+  unsuppliedKeys?: Set<number>,
+  onBfsVisit?: () => void,
+  seaSupplySupport?: SeaSupplySupport
+): boolean {
+  if (seeds.length === 0 || factionId <= 0) return false;
+  let pendingSeedCount = 0;
+  for (let i = 0; i < seeds.length; i++) {
+    const idx = seeds[i];
+    if (extraSuppliedKeys?.has(idx)) return true;
+    const off = idx * CELL_BYTES;
+    if ((rawCells[off + 3] & 0x01) !== 0) return true;
+    if (!unsuppliedKeys?.has(idx)) pendingSeedCount++;
+  }
+  if (pendingSeedCount === 0) return false;
+  // 中核が0マスの特殊状態は詰み防止のため既存領土を補給扱いとする
+  if (!hasAnyFactionCore(rawCells, boardWidth, boardHeight, factionId, cache)) {
+    return true;
+  }
+  const connected = ensureFactionCoreConnectedCells(
+    rawCells as Uint8Array,
+    boardWidth,
+    boardHeight,
+    factionId,
+    cache
+  );
+  for (let i = 0; i < seeds.length; i++) {
+    if (connected.has(seeds[i])) return true;
+  }
+  const { seaRegionId, hasSea } = ensureSeaRegions(rawCells, boardWidth, boardHeight, cache);
+  const portSeas = hasSea
+    ? getFactionPortSeas(rawCells, boardWidth, boardHeight, factionId, seaRegionId, cache)
+    : null;
+  const hasAlliedSupport =
+    hasSea &&
+    Boolean(
+      seaSupplySupport &&
+        Object.keys(seaSupplySupport).some((k) => k.startsWith(`${factionId}:`))
+    );
+  const hasAnyPortSea =
+    hasSea &&
+    ((portSeas !== null && portSeas.size > 0) ||
+      Boolean(extraCorePortSeas && extraCorePortSeas.size > 0) ||
+      hasAlliedSupport);
+  const visitedAll = new Set<number>();
+  // 非連結成分ごとに海域と隣接敵を独立して収集し、別成分の情報を合算しない
+  for (let si = 0; si < seeds.length; si++) {
+    const start = seeds[si];
+    if (visitedAll.has(start) || unsuppliedKeys?.has(start)) continue;
+    const compVisited: number[] = [start];
+    visitedAll.add(start);
+    const queue: number[] = [start];
+    const touchedSeas = hasAlliedSupport ? new Set<number>() : null;
+    const adjacentEnemies = hasAlliedSupport ? new Set<number>() : null;
+    let head = 0;
+    while (head < queue.length) {
+      const idx = queue[head++];
+      onBfsVisit?.();
+      const cx = idx % boardWidth;
+      const cy = (idx - cx) / boardWidth;
+      if (hasAnyPortSea && isCellCoastal4(rawCells, boardWidth, cx, cy, boardHeight)) {
+        const seas = getCellAdjacentSeaRegions(rawCells, boardWidth, cx, cy, cache, boardHeight);
+        for (let i = 0; i < seas.length; i++) {
+          const sid = seas[i];
+          if (portSeas?.has(sid) || Boolean(extraCorePortSeas?.has(sid))) {
+            return true;
+          }
+          if (touchedSeas) touchedSeas.add(sid);
+        }
+      }
+      const minY = Math.max(0, cy - 1);
+      const maxY = Math.min(boardHeight - 1, cy + 1);
+      const minX = Math.max(0, cx - 1);
+      const maxX = Math.min(boardWidth - 1, cx + 1);
+      for (let ny = minY; ny <= maxY; ny++) {
+        const rowBase = ny * boardWidth;
+        for (let nx = minX; nx <= maxX; nx++) {
+          const nidx = rowBase + nx;
+          if (nidx === idx) continue;
+          if (extraSuppliedKeys?.has(nidx) || connected.has(nidx)) {
+            return true;
+          }
+          const noff = nidx * CELL_BYTES;
+          if ((rawCells[noff] & 0x01) !== 1) continue;
+          const nfid = rawCells[noff + 4] | (rawCells[noff + 5] << 8);
+          if (nfid === factionId) {
+            if ((rawCells[noff + 3] & 0x01) !== 0) return true;
+            if (!visitedAll.has(nidx) && !unsuppliedKeys?.has(nidx)) {
+              visitedAll.add(nidx);
+              compVisited.push(nidx);
+              queue.push(nidx);
+            }
+          } else if (adjacentEnemies && nfid !== 0) {
+            adjacentEnemies.add(nfid);
+          }
+        }
+      }
+    }
+    if (touchedSeas && touchedSeas.size > 0 && adjacentEnemies && adjacentEnemies.size > 0 && seaSupplySupport) {
+      const checkedAllies = new Set<number>();
+      for (const efid of adjacentEnemies) {
+        const allies = seaSupplySupport[`${factionId}:${efid}`];
+        if (!allies) continue;
+        for (let ai = 0; ai < allies.length; ai++) {
+          const allyFid = allies[ai];
+          if (allyFid === factionId || checkedAllies.has(allyFid)) continue;
+          checkedAllies.add(allyFid);
+          const allyPortSeas = getFactionPortSeas(
+            rawCells,
+            boardWidth,
+            boardHeight,
+            allyFid,
+            seaRegionId,
+            cache
+          );
+          for (const sid of touchedSeas) {
+            if (allyPortSeas.has(sid)) {
+              return true;
+            }
+          }
+        }
+      }
+    }
+    if (unsuppliedKeys) {
+      for (let i = 0; i < compVisited.length; i++) {
+        unsuppliedKeys.add(compVisited[i]);
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * 指定セル（自勢力陸地）が補給（中核からの陸路または発進港からの海上補給）を受けているか判定する
+ */
+export function isCellSupplied(
+  rawCells: Uint8Array<ArrayBufferLike>,
+  boardWidth: number,
+  x: number,
+  y: number,
+  factionId: number,
+  cache: EncirclementScanCache,
+  boardHeight: number = boardWidth,
+  extraCorePortSeas?: ReadonlySet<number>,
+  extraSuppliedKeys?: ReadonlySet<number>,
+  unsuppliedKeys?: Set<number>,
+  onBfsVisit?: () => void,
+  seaSupplySupport?: SeaSupplySupport
+): boolean {
+  if (
+    factionId <= 0 ||
+    boardWidth <= 0 ||
+    boardHeight <= 0 ||
+    x < 0 ||
+    y < 0 ||
+    x >= boardWidth ||
+    y >= boardHeight
+  ) {
+    return false;
+  }
+  const idx = y * boardWidth + x;
+  const off = idx * CELL_BYTES;
+  if ((rawCells[off] & 0x01) !== 1) return false;
+  if ((rawCells[off + 4] | (rawCells[off + 5] << 8)) !== factionId) return false;
+  return isAnyCellSuppliedBfs(
+    rawCells,
+    boardWidth,
+    boardHeight,
+    [idx],
+    factionId,
+    cache,
+    extraCorePortSeas,
+    extraSuppliedKeys,
+    unsuppliedKeys,
+    onBfsVisit,
+    seaSupplySupport
+  );
+}
+
+/**
+ * 8近傍に補給済みの指定勢力セルが隣接しているか判定する
+ */
+export function hasSuppliedAdjacentFaction(
+  rawCells: Uint8Array<ArrayBufferLike>,
+  boardWidth: number,
+  x: number,
+  y: number,
+  factionId: number,
+  cache: EncirclementScanCache,
+  boardHeight: number = boardWidth,
+  extraCorePortSeas?: ReadonlySet<number>,
+  extraSuppliedKeys?: ReadonlySet<number>
+): boolean {
+  if (
+    factionId <= 0 ||
+    boardWidth <= 0 ||
+    boardHeight <= 0 ||
+    x < 0 ||
+    y < 0 ||
+    x >= boardWidth ||
+    y >= boardHeight
+  ) {
+    return false;
+  }
+  const seeds: number[] = [];
+  const minY = Math.max(0, y - 1);
+  const maxY = Math.min(boardHeight - 1, y + 1);
+  const minX = Math.max(0, x - 1);
+  const maxX = Math.min(boardWidth - 1, x + 1);
+  for (let ny = minY; ny <= maxY; ny++) {
+    const rowBase = ny * boardWidth;
+    for (let nx = minX; nx <= maxX; nx++) {
+      if (nx === x && ny === y) continue;
+      const nidx = rowBase + nx;
+      if (extraSuppliedKeys?.has(nidx)) return true;
+      const noff = nidx * CELL_BYTES;
+      if (
+        (rawCells[noff] & 0x01) === 1 &&
+        (rawCells[noff + 4] | (rawCells[noff + 5] << 8)) === factionId
+      ) {
+        if ((rawCells[noff + 3] & 0x01) !== 0) return true;
+        seeds.push(nidx);
+      }
+    }
+  }
+  return isAnyCellSuppliedBfs(
+    rawCells,
+    boardWidth,
+    boardHeight,
+    seeds,
+    factionId,
+    cache,
+    extraCorePortSeas,
+    extraSuppliedKeys
+  );
+}
+
+/**
  * 指定された空き地（または任意セル）が、自勢力の中核と陸続き（8近傍）で繋がる発進港と同じ海域に4近傍で接するか判定する。
  * `extraCorePortSeas` を渡すと、仮想取得・仮想中核化によって新たに開通した発進港海域も含める。
  */
@@ -834,13 +1155,24 @@ export function findNearestOverseasCoastalCells(
   if (targetSeas.length === 0) return null;
 
   const myBySea = getFactionCoastalCellsBySea(rawCells, boardWidth, myFactionId, cache, boardHeight);
+  const needsCoreCheck = hasAnyFactionCore(rawCells, boardWidth, boardHeight, myFactionId, cache);
+  const coreConnected = needsCoreCheck
+    ? ensureFactionCoreConnectedCells(
+        rawCells as Uint8Array,
+        boardWidth,
+        boardHeight,
+        myFactionId,
+        cache
+      )
+    : null;
   let bestDist = Number.MAX_SAFE_INTEGER;
   const bestKeys = new Set<number>();
 
-  const scanList = (list: readonly number[] | undefined): void => {
+  const scanList = (list: readonly number[] | undefined, filterCoreConnected: boolean): void => {
     if (!list) return;
     for (let i = 0; i < list.length; i++) {
       const pIdx = list[i];
+      if (filterCoreConnected && coreConnected && !coreConnected.has(pIdx)) continue;
       const px = pIdx % boardWidth;
       const py = (pIdx - px) / boardWidth;
       const d = Math.max(Math.abs(px - x), Math.abs(py - y));
@@ -894,7 +1226,7 @@ export function findNearestOverseasCoastalCells(
   // 先行獲得の仮想沿岸は通常少数なので先に走査し、bestDist の上界を縮めてからチャンク枝刈りへ進む
   if (extraCoastalCellsBySea) {
     for (let i = 0; i < targetSeas.length; i++) {
-      scanList(extraCoastalCellsBySea.get(targetSeas[i]));
+      scanList(extraCoastalCellsBySea.get(targetSeas[i]), false);
     }
   }
 
@@ -903,7 +1235,7 @@ export function findNearestOverseasCoastalCells(
     const list = myBySea.get(sid);
     if (!list || list.length === 0) continue;
     if (list.length < COASTAL_BUCKET_MIN_CELLS) {
-      scanList(list);
+      scanList(list, true);
       continue;
     }
     const buckets = getCoastalBuckets(sid, list);
@@ -920,7 +1252,7 @@ export function findNearestOverseasCoastalCells(
     ranked.sort((a, b) => a.dist - b.dist);
     for (let ri = 0; ri < ranked.length; ri++) {
       if (ranked[ri].dist > bestDist) break;
-      scanList(ranked[ri].bucket.cells);
+      scanList(ranked[ri].bucket.cells, true);
     }
   }
 

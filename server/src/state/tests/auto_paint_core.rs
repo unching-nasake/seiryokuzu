@@ -1293,6 +1293,9 @@ async fn auto_paint_zero_ap_step_skips_unaffordable_neutral_candidates() {
                 board.cells[idx].faction_id = 1;
                 board.cells[idx].layers = 1;
                 board.cells[idx].color_id = 1;
+                if x == 85 && y == 85 {
+                    board.cells[idx].set_core(true);
+                }
             }
         }
     }

@@ -828,7 +828,7 @@ pub(super) fn action_error_text(err: &ActionError, max_layers: u8) -> String {
         ActionError::NotOwnedForRecolor => "自勢力のマスのみ色変更できます".to_string(),
         ActionError::SameColor => "現在と同じ色です".to_string(),
         ActionError::EnemyRequiresAdjacency => {
-            "他勢力のマスは自勢力マスに隣接するか、同じ海域の沿岸同士でないと奪取できません"
+            "他勢力のマスは補給の届く自勢力マスに隣接するか、中核とつながった港と同じ海域の沿岸でないと奪取できません"
                 .to_string()
         }
         ActionError::TargetLayersReached(target) => format!("目標{}層に到達済みです", target),
@@ -839,7 +839,11 @@ pub(super) fn action_error_text(err: &ActionError, max_layers: u8) -> String {
         ActionError::TargetDevelopmentReached(target) => format!("目標開発度{}に到達済みです", target),
         ActionError::CoreRequiredForDevelop => "中核マスのみ開発できます".to_string(),
         ActionError::NeutralRequiresAdjacencyOrSupply => {
-            "空き地は自勢力マスに隣接するか、自勢力の中核とつながった港と同じ海域の沿岸のみ塗れます"
+            "空き地は補給の届く自勢力マスに隣接するか、自勢力の中核とつながった港と同じ海域の沿岸のみ塗れます"
+                .to_string()
+        }
+        ActionError::RequiresSupply => {
+            "補給が届いていないため塗れません（中核からの陸路または発進港からの海上補給が必要です）"
                 .to_string()
         }
     }

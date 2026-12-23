@@ -288,7 +288,7 @@ describe('checkLiveCellEncircledForBatch', () => {
     // 敵沿岸 T=(12, 10)
     setBoardCell(raw, size, 12, 10, { terrain: 1, factionId: 2, layers: 1 });
     // 同率最短の自勢力沿岸 P1=(6, 10) と P2=(6, 16)（どちらも T からチェビシェフ距離 6）
-    setBoardCell(raw, size, 6, 10, { terrain: 1, factionId: 1, layers: 1 });
+    setBoardCell(raw, size, 6, 10, { terrain: 1, factionId: 1, layers: 1, isCore: true });
     setBoardCell(raw, size, 6, 16, { terrain: 1, factionId: 1, layers: 1, isCore: true });
     // 遠い自勢力沿岸 P3=(2, 10)（距離 10）
     setBoardCell(raw, size, 2, 10, { terrain: 1, factionId: 1, layers: 1 });
@@ -323,9 +323,9 @@ describe('checkLiveCellEncircledForBatch', () => {
       throw new Error('expected accessible overseas result');
     }
 
-    // extraOwnedKeys に先行獲得沿岸 P4=(9, 10) を渡すと距離 3 の港として採用される
+    // 孤立の先行獲得沿岸 P4=(9, 10)（海上補給のみ）は発進港にならないため既存の距離 6 を維持する
     const extraKeys = new Set<number>([10 * size + 9]);
-    const extraRes = checkLiveOverseasCoastalAccessForBatch(
+    const isolatedRes = checkLiveOverseasCoastalAccessForBatch(
       { rawCells: raw, ctrl: undefined, fallbackRev: 0, terrainRev: 0 },
       size,
       12,
@@ -334,7 +334,30 @@ describe('checkLiveCellEncircledForBatch', () => {
       state,
       extraKeys
     );
-    expect(extraRes).toEqual({
+    expect(isolatedRes).toEqual({
+      ok: true,
+      accessible: true,
+      seaDist: 6,
+      ports: expect.arrayContaining([
+        { x: 6, y: 10 },
+        { x: 6, y: 16 },
+      ]),
+    });
+
+    // 中核化予定 (extraCoreKeys) に含まれる先行獲得沿岸 P4=(9, 10) は距離 3 の港として採用される
+    const coreExtraRes = checkLiveOverseasCoastalAccessForBatch(
+      { rawCells: raw, ctrl: undefined, fallbackRev: 0, terrainRev: 0 },
+      size,
+      12,
+      10,
+      1,
+      state,
+      extraKeys,
+      size,
+      undefined,
+      extraKeys
+    );
+    expect(coreExtraRes).toEqual({
       ok: true,
       accessible: true,
       seaDist: 3,

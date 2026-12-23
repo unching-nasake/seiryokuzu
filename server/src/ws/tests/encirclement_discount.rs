@@ -201,6 +201,9 @@ async fn batch_discount_fixture_with_pool(pool: sqlx::SqlitePool) -> Arc<AppStat
                 board.cells[idx].faction_id = 1;
                 board.cells[idx].layers = 1;
                 board.cells[idx].color_id = 1;
+                if x == 9 && y == 9 {
+                    board.cells[idx].set_core(true);
+                }
             }
         }
     }
@@ -217,6 +220,9 @@ async fn batch_discount_fixture_with_pool(pool: sqlx::SqlitePool) -> Arc<AppStat
                 board.cells[idx].faction_id = 1;
                 board.cells[idx].layers = 1;
                 board.cells[idx].color_id = 1;
+                if x == 9 && y == 14 {
+                    board.cells[idx].set_core(true);
+                }
             }
         }
     }
@@ -467,6 +473,9 @@ async fn batch_encirclement_zero_cost_step_succeeds_at_zero_ap_and_expires_after
                 board.cells[idx].faction_id = 1;
                 board.cells[idx].layers = 1;
                 board.cells[idx].color_id = 1;
+                if x == 9 && y == 9 {
+                    board.cells[idx].set_core(true);
+                }
             }
         }
     }
@@ -642,6 +651,9 @@ async fn ws_batch_end_resets_encirclement_discount_accumulation() {
                 board.cells[idx].faction_id = 1;
                 board.cells[idx].layers = 1;
                 board.cells[idx].color_id = 1;
+                if x == 9 && y == 9 {
+                    board.cells[idx].set_core(true);
+                }
             }
         }
     }
@@ -785,6 +797,9 @@ async fn defender_pays_full_cost_except_for_encirclement() {
             board.cells[idx].faction_id = 1;
             board.cells[idx].color_id = 5;
             board.cells[idx].layers = 1;
+            if dx == -1 && dy == -1 {
+                board.cells[idx].set_core(true);
+            }
         }
     }
     let encircled_idx = board.idx(12, 10);
@@ -797,6 +812,7 @@ async fn defender_pays_full_cost_except_for_encirclement() {
     board.cells[open_adj].faction_id = 1;
     board.cells[open_adj].color_id = 5;
     board.cells[open_adj].layers = 1;
+    board.cells[open_adj].set_core(true);
     let open_enemy = board.idx(12, 15);
     board.cells[open_enemy].faction_id = 2;
     board.cells[open_enemy].color_id = 10;
@@ -807,6 +823,7 @@ async fn defender_pays_full_cost_except_for_encirclement() {
     board.cells[core_adj].faction_id = 1;
     board.cells[core_adj].color_id = 5;
     board.cells[core_adj].layers = 1;
+    board.cells[core_adj].set_core(true);
     let enemy_core = board.idx(12, 18);
     board.cells[enemy_core].faction_id = 2;
     board.cells[enemy_core].color_id = 10;
@@ -1214,6 +1231,9 @@ async fn allied_sea_supply_consistent_across_tick_api_and_manual_attack_and_inva
             board.cells[idx].faction_id = 1;
             board.cells[idx].color_id = 5;
             board.cells[idx].layers = 1;
+            if x == 3 && y == 4 {
+                board.cells[idx].set_core(true);
+            }
         }
     }
     // 勢力2の沿岸10層占領地 (4,3)（通常 10 AP、包囲 -45% なら 6 AP）
@@ -2530,6 +2550,9 @@ async fn paint_action_without_supply_cut_keeps_memory_and_db_encirclement_in_syn
             board.cells[idx].faction_id = 1;
             board.cells[idx].color_id = 5;
             board.cells[idx].layers = 1;
+            if x == 11 && y == 9 {
+                board.cells[idx].set_core(true);
+            }
         }
     }
     // (12, 10) は勢力2の包囲中占領地（ticks=3）。(13, 10) は勢力1の1層占領地で、勢力2が奪っても依然包囲状態。
@@ -2594,8 +2617,8 @@ async fn paint_action_without_supply_cut_keeps_memory_and_db_encirclement_in_syn
         .await
         .unwrap();
 
-    // 勢力2が包囲ポケット内で隣接する勢力1のマス (13, 10) を奪取
-    let reply = process_cell_action_for_user(
+    // 勢力2が包囲ポケット内で補給のない (12, 10) から隣接する勢力1のマス (13, 10) を奪取しようとしても拒否される
+    let blocked = process_cell_action_for_user(
         &state,
         "127.0.0.1",
         2,
@@ -2610,9 +2633,9 @@ async fn paint_action_without_supply_cut_keeps_memory_and_db_encirclement_in_syn
         },
     )
     .await;
-    assert_eq!(reply[1], STATUS_OK);
+    assert_eq!(blocked[1], STATUS_ERROR);
 
-    // 1) 包囲継続中のため (12, 10) と (13, 10) の両方が DB・メモリ双方で ticks=3 として一致すること
+    // 包囲ポケットの (12, 10) は未変更のままメモリ・DB 双方で ticks=3 が維持されること
     let expected = crate::board::CellEncirclement {
         owner_faction_id: 2,
         ticks: 3,
@@ -2624,17 +2647,17 @@ async fn paint_action_without_supply_cut_keeps_memory_and_db_encirclement_in_syn
     .fetch_all(&state.pool)
     .await
     .unwrap();
-    assert_eq!(db_rows, vec![(p1 as i64, 2, 3), (p2 as i64, 2, 3)]);
-    assert_eq!(mem_enc.len(), 2);
+    assert_eq!(db_rows, vec![(p1 as i64, 2, 3)]);
+    assert_eq!(mem_enc.len(), 1);
     assert_eq!(mem_enc.get(&p1), Some(&expected));
-    assert_eq!(mem_enc.get(&p2), Some(&expected));
+    assert_eq!(state.board.read().cells[p2].faction_id, 1);
 
-    // 2) 詳細表示 (GET /api/board/cell) も p2 の経過 3/5 を返すこと
+    // 2) 詳細表示 (GET /api/board/cell) も p1 の経過 3/5 を返すこと
     let detail_resp = crate::api::get_board_cell(
         axum::extract::ConnectInfo("127.0.0.1:12345".parse::<SocketAddr>().unwrap()),
         axum::extract::State(Arc::clone(&state)),
         axum::http::HeaderMap::new(),
-        axum::extract::Query(crate::api::BoardCellQuery { x: 13, y: 10 }),
+        axum::extract::Query(crate::api::BoardCellQuery { x: 12, y: 10 }),
     )
     .await;
     let detail_bytes = axum::body::to_bytes(detail_resp.into_body(), usize::MAX)
@@ -2645,76 +2668,11 @@ async fn paint_action_without_supply_cut_keeps_memory_and_db_encirclement_in_syn
     assert_eq!(detail_json["encirclement"]["ticks"], 3, "detail={detail_json}");
     assert_eq!(detail_json["encirclement"]["required_ticks"], 5, "detail={detail_json}");
 
-    // 3) DB 再読込後も p1 / p2 の双方に ticks=3 が永続化されていること
+    // 3) DB 再読込後も p1 に ticks=3 が永続化されていること
     let (reloaded, _) = crate::db::load_existing_board_only(&state.pool, 1)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(reloaded.cell_encirclement.get(&p1), Some(&expected));
-    assert_eq!(reloaded.cell_encirclement.get(&p2), Some(&expected));
-
-    // 4) p2 を 10層へ強化後、次Tick前に勢力1が p1 だけ奪還しても p2 の経過 3 が継承され、
-    //    さらに勢力1による p2 攻撃時に実際の包囲 AP 割引（10 AP 未満）が適用されること
-    {
-        let mut b = state.board.write();
-        b.cells[p2].layers = 10;
-        b.mark_chunk_dirty(13, 10);
-    }
-    state.flush_dirty_chunks().await.unwrap();
-    sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, created_at) VALUES (1, 'att', 'h', 9, 1, ?)")
-        .bind(&now)
-        .execute(&state.pool)
-        .await
-        .unwrap();
-    let retake_p1 = process_cell_action_for_user(
-        &state,
-        "127.0.0.1",
-        1,
-        ClientActionMsg {
-            x: 12,
-            y: 10,
-            mode: ActionMode::Paint,
-            color_id: 5,
-            confirm_war: None,
-            expected_faction_id: Some(1),
-            condition: None,
-        },
-    )
-    .await;
-    assert_eq!(retake_p1[1], STATUS_OK);
-    // p1 奪還後 (1 AP 消費 → 残り 8 AP)、p2 は DB・メモリとも ticks=3 を維持
-    let db_rows_after_p1: Vec<(i64, i64, i64)> = sqlx::query_as(
-        "SELECT cell_idx, owner_faction_id, ticks FROM cell_encirclement WHERE season_id = 1 ORDER BY cell_idx",
-    )
-    .fetch_all(&state.pool)
-    .await
-    .unwrap();
-    assert_eq!(db_rows_after_p1, vec![(p2 as i64, 2, 3)]);
-    assert_eq!(state.board.read().cell_encirclement.get(&p2), Some(&expected));
-
-    // AP 8（通常 10 AP 未満）でも p2 の経過 3/5 の割引が適用されて奪取成功すること
-    let attack_p2 = process_cell_action_for_user(
-        &state,
-        "127.0.0.1",
-        1,
-        ClientActionMsg {
-            x: 13,
-            y: 10,
-            mode: ActionMode::Paint,
-            color_id: 5,
-            confirm_war: None,
-            expected_faction_id: Some(1),
-            condition: None,
-        },
-    )
-    .await;
-    assert_eq!(attack_p2[1], STATUS_OK, "p2 は継続包囲 ticks=3 の割引で奪取できるべき");
-    let db_rows_final: Vec<(i64, i64, i64)> = sqlx::query_as(
-        "SELECT cell_idx, owner_faction_id, ticks FROM cell_encirclement WHERE season_id = 1 ORDER BY cell_idx",
-    )
-    .fetch_all(&state.pool)
-    .await
-    .unwrap();
-    assert!(db_rows_final.is_empty());
-    assert!(state.board.read().cell_encirclement.is_empty());
+    assert_eq!(reloaded.cell_encirclement.get(&p2), None);
 }

@@ -585,6 +585,12 @@ export async function executeMultiSelectBatch(
           const bufs = ctx.buffersRef.current;
           const expectedBytes = curBoardW * curBoardH * CELL_BYTES;
           if (bufs && curBoardW > 0 && curBoardH > 0 && bufs.rawCells.length >= expectedBytes) {
+            const pendingCoreKeys = new Set<number>();
+            for (const coords of pendingReflectCoresBySource.values()) {
+              for (const c of coords) {
+                pendingCoreKeys.add(c.y * curBoardW + c.x);
+              }
+            }
             const seaRes = checkLiveOverseasCoastalAccessForBatch(
               bufs,
               curBoardW,
@@ -594,7 +600,8 @@ export async function executeMultiSelectBatch(
               batchEncState,
               pendingReflectKeys,
               curBoardH,
-              allies
+              allies,
+              pendingCoreKeys
             );
             if (!seaRes.ok) {
               return null;

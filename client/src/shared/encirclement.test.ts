@@ -9,6 +9,7 @@ import {
   findNearestOverseasCoastalCells,
   getCellEncirclementTicks,
   isCellEncircled,
+  isCellSupplied,
   pruneEncirclementTicksOnCellBytes,
 } from './encirclement';
 import { CELL_BYTES } from './protocol';
@@ -397,5 +398,47 @@ describe('isCellEncircled', () => {
         '3:2': [1, 3],
       })
     ).toBe(false);
+  });
+
+  it('isCellSupplied は負キャッシュで 2 万マス孤立成分の反復 BFS を防ぐ', () => {
+    const bw = 220;
+    const bh = 120;
+    const buf = new Uint8Array(bw * bh * CELL_BYTES);
+    // 全面陸地にして、中核 (2,2) を孤立成分から分断する
+    for (let y = 0; y < bh; y++) {
+      for (let x = 0; x < bw; x++) {
+        setCell(buf, bw, x, y, { terrain: 1, factionId: 0 });
+      }
+    }
+    setCell(buf, bw, 2, 2, { terrain: 1, factionId: 1, layers: 1, isCore: true });
+    // 200x100 = 20,000 マスの孤立領 (10..210, 10..110)
+    for (let y = 10; y < 110; y++) {
+      for (let x = 10; x < 210; x++) {
+        setCell(buf, bw, x, y, { terrain: 1, factionId: 1, layers: 1, isCore: false });
+      }
+    }
+    const cache = createEncirclementScanCache(bw, bh);
+    const unsupplied = new Set<number>();
+    let visits = 0;
+    for (let i = 0; i < 100; i++) {
+      const ok = isCellSupplied(
+        buf,
+        bw,
+        10 + i,
+        50,
+        1,
+        cache,
+        bh,
+        undefined,
+        undefined,
+        unsupplied,
+        () => {
+          visits++;
+        }
+      );
+      expect(ok).toBe(false);
+    }
+    // 1 回目の BFS (20,000) のみ走り、残り 99 回は O(1) で打ち切られる
+    expect(visits).toBe(20000);
   });
 });

@@ -684,10 +684,17 @@ async fn auto_paint_targeted_reevaluates_deferred_cell_after_core_increase_in_sa
         board.cells[idx].color_id = 4;
         board.cells[idx].layers = 1;
     }
+    // (40, 13) に隣接する勢力1の中核 (40, 14) を置かず、中核(10,10)から(40,10)→(41,11)→(41,12)→(40,13)で補給を通す
     let enc_idx = board.idx(40, 13);
     board.cells[enc_idx].faction_id = 1;
     board.cells[enc_idx].color_id = 4;
     board.cells[enc_idx].layers = 1;
+    for (lx, ly) in [(41, 11), (41, 12)] {
+        let lidx = board.idx(lx, ly);
+        board.cells[lidx].faction_id = 1;
+        board.cells[lidx].color_id = 4;
+        board.cells[lidx].layers = 1;
+    }
 
     // (40, 12) は勢力1の旧中核復帰マス（飛び地隣接 Tier 3、初期距離30 -> 2 AP）
     let reclaim_idx = board.idx(40, 12);

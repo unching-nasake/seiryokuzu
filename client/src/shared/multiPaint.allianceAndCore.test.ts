@@ -114,8 +114,14 @@ describe('multiPaint (alliance & core)', () => {
     setCell(buf, size, 7, 1, { factionId: 3, layers: 1 });
     setCell(buf, size, 8, 1, { factionId: 2, layers: 1 });
     setCell(buf, size, 9, 1, { factionId: 2, layers: 1, isCore: true });
+    // y=0 を海にして勢力3の中核(1,1)と(7,1)を海上補給で繋ぐ（余計な非中核マスを作らないので距離期待値・昇格順とも不変）
+    for (let x = 0; x < size; x++) setCell(buf, size, x, 0, { land: false });
     setCell(buf, size, 6, 3, { factionId: 4, layers: 1 });
     setCell(buf, size, 6, 4, { factionId: 1, layers: 1 });
+    // 勢力1の中核(0,1)と(6,4)を y=4 左側経由で陸続きにする
+    for (let x = 1; x <= 5; x++) setCell(buf, size, x, 4, { factionId: 1, layers: 1 });
+    setCell(buf, size, 0, 3, { factionId: 1, layers: 1 });
+    setCell(buf, size, 0, 2, { factionId: 1, layers: 1 });
     const plan = planMultiSelectExecution(
       buf, size, [{ x: 6, y: 1 }, { x: 8, y: 1 }, { x: 6, y: 3 }, { x: 6, y: 2 }],
       baseParams({
@@ -146,6 +152,10 @@ describe('multiPaint (alliance & core)', () => {
     setCell(buf, size, 1, 1, { factionId: 2, layers: 1, isCore: true });
     setCell(buf, size, 5, 1, { factionId: 3, layers: 1, oldCoreFaction: 2, oldCoreTtl: 5 });
     setCell(buf, size, 6, 1, { factionId: 2, layers: 1 });
+    // B(2)の中核 (1,1) から (6,1) へ y=2 経由で補給線を通す（走査順で (6,1) が先に昇格する）
+    for (let x = 2; x <= 6; x++) {
+      setCell(buf, size, x, 2, { factionId: 2, layers: 1 });
+    }
     setCell(buf, size, 7, 1, { factionId: 3, layers: 1 });
     setCell(buf, size, 8, 1, { factionId: 3, layers: 1, isCore: true });
     const runPlan = (bQuota: number) =>
@@ -199,6 +209,9 @@ describe('multiPaint (alliance & core)', () => {
     const buf = createLandBoard(size);
     setCell(buf, size, 4, 3, { factionId: 1, layers: 1 });
     setCell(buf, size, 9, 8, { factionId: 1, layers: 1, isCore: true });
+    // 勢力1の (4,3) を中核 (9,8) と陸続きにして補給を通す
+    for (let x = 5; x <= 9; x++) setCell(buf, size, x, 3, { factionId: 1, layers: 1 });
+    for (let y = 4; y <= 7; y++) setCell(buf, size, 9, y, { factionId: 1, layers: 1 });
     setCell(buf, size, 0, 1, { factionId: 3, layers: 1, isCore: true });
     const cells = Array.from({ length: 7 }, (_, i) => ({ x: i + 1, y: 1 }));
     for (const { x, y } of cells) {
