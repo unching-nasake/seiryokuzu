@@ -691,7 +691,12 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
             y,
             myFactionId,
             getEncirclementCache(bw, bh),
-            bh
+            bh,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            seaSupplySupport
           )
         ) {
           blockedReason =

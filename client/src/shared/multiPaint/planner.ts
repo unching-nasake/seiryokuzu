@@ -9,6 +9,7 @@ import {
   findNearestOverseasCoastalCells,
   getCellAdjacentSeaRegions,
   getCellEncirclementTicks,
+  hasAnyFactionCore,
   hasOwnCoreConnectedSeaSupply,
   isCellCoreConnected,
   isCellEncircled,
@@ -454,6 +455,8 @@ export function planMultiSelectExecution(
   const virtualSupplied = new Set<number>();
   const virtualUnsupplied = new Set<number>();
   const virtualSuppliedByAlly = new Map<number, Set<number>>();
+  const virtualUnsuppliedByAlly = new Map<number, Set<number>>();
+  const virtualCoreConnectedByAlly = new Map<number, Set<number>>();
   const resolveNearestCoreDist =
     findNearestCoreDist ??
     ((x: number, y: number, fid: number) =>
@@ -704,7 +707,9 @@ export function planMultiSelectExecution(
       boardHeight,
       virtualCorePortSeas,
       virtualSupplied,
-      virtualUnsupplied
+      virtualUnsupplied,
+      undefined,
+      virtualSeaSupplySupport ?? params.seaSupplySupport
     );
     if (ok) {
       virtualSupplied.add(key);
@@ -730,18 +735,29 @@ export function planMultiSelectExecution(
           !extinct.has(adjFid) &&
           params.support?.allies[target]?.includes(adjFid)
         ) {
+          let allyUnsupplied = virtualUnsuppliedByAlly.get(adjFid);
+          if (!allyUnsupplied) {
+            allyUnsupplied = new Set<number>();
+            virtualUnsuppliedByAlly.set(adjFid, allyUnsupplied);
+          }
           if (
             virtualAllies.get(key) === adjFid ||
             virtualSuppliedByAlly.get(adjFid)?.has(key) ||
-            isCellSupplied(
-              rawCells,
-              boardWidth,
-              nx,
-              ny,
-              adjFid,
-              encScanCache,
-              boardHeight
-            )
+            (!allyUnsupplied.has(key) &&
+              isCellSupplied(
+                rawCells,
+                boardWidth,
+                nx,
+                ny,
+                adjFid,
+                encScanCache,
+                boardHeight,
+                undefined,
+                virtualSuppliedByAlly.get(adjFid),
+                allyUnsupplied,
+                undefined,
+                virtualSeaSupplySupport ?? params.seaSupplySupport
+              ))
           ) {
             if (!ally || adjFid < ally) ally = adjFid;
           }
@@ -1129,7 +1145,7 @@ export function planMultiSelectExecution(
     if (targetSeas.length === 0) return null;
 
     if (!corePenaltyEnabled && !params.support?.allies[c.targetFactionId]) {
-      // 中核距離ペナルティ無効時は距離・港一覧が不要なため、発進港（中核連結港）の到達可否のみ判定する
+      // 中核距離ペナルティ無効時は距離・港一覧が不要なため、発進港（または中核0例外の既存沿岸）の到達可否のみ判定する
       if (
         hasOwnCoreConnectedSeaSupply(
           rawCells,
@@ -1140,6 +1156,21 @@ export function planMultiSelectExecution(
           encScanCache,
           boardHeight,
           virtualCorePortSeas
+        )
+      ) {
+        return { dist: 0, ports: [], owner: params.myFactionId };
+      }
+      if (
+        !hasAnyFactionCore(rawCells, boardWidth, boardHeight, params.myFactionId, encScanCache) &&
+        findNearestOverseasCoastalCells(
+          rawCells,
+          boardWidth,
+          c.x,
+          c.y,
+          params.myFactionId,
+          encScanCache,
+          undefined,
+          boardHeight
         )
       ) {
         return { dist: 0, ports: [], owner: params.myFactionId };
@@ -1168,13 +1199,19 @@ export function planMultiSelectExecution(
         const suppliedPorts = base.ports.filter((p) => {
           const pk = cellKey(p.x, p.y, boardWidth);
           const owner = ownerAt(pk);
+          if (!hasAnyFactionCore(rawCells, boardWidth, boardHeight, owner, encScanCache)) {
+            return true;
+          }
           if (owner === params.myFactionId) {
             return (
               virtualCoreConnected.has(pk) ||
               isCellCoreConnected(rawCells, boardWidth, boardHeight, p.x, p.y, owner, encScanCache)
             );
           }
-          return isCellCoreConnected(rawCells, boardWidth, boardHeight, p.x, p.y, owner, encScanCache);
+          return (
+            virtualCoreConnectedByAlly.get(owner)?.has(pk) ||
+            isCellCoreConnected(rawCells, boardWidth, boardHeight, p.x, p.y, owner, encScanCache)
+          );
         });
         if (suppliedPorts.length > 0) {
           eff = overseasRoute(c.targetFactionId, base.dist, suppliedPorts);
@@ -1304,7 +1341,79 @@ export function planMultiSelectExecution(
     let addedNewPortSea = false;
     if (ally) {
       virtualAllies.set(chosen.key, ally);
+      virtualUnsuppliedByAlly.delete(ally);
       propagateVirtualAlliedSupplied(chosen.key, ally);
+      // 味方が非中核で仮取得した沿岸も、味方の中核へ8近傍陸路接続していれば正規発進港として登録する
+      let allyCoreConn = virtualCoreConnectedByAlly.get(ally);
+      if (!allyCoreConn) {
+        allyCoreConn = new Set<number>();
+        virtualCoreConnectedByAlly.set(ally, allyCoreConn);
+      }
+      const baseAllyConn = ensureFactionCoreConnectedCells(
+        rawCells,
+        boardWidth,
+        boardHeight,
+        ally,
+        encScanCache
+      );
+      let touchesAllyCore = corePrio > 0;
+      if (!touchesAllyCore) {
+        const minY = Math.max(0, chosen.y - 1);
+        const maxY = Math.min(boardHeight - 1, chosen.y + 1);
+        const minX = Math.max(0, chosen.x - 1);
+        const maxX = Math.min(boardWidth - 1, chosen.x + 1);
+        for (let ny = minY; ny <= maxY && !touchesAllyCore; ny++) {
+          for (let nx = minX; nx <= maxX; nx++) {
+            if (nx === chosen.x && ny === chosen.y) continue;
+            const nk = cellKey(nx, ny, boardWidth);
+            if (
+              allyCoreConn.has(nk) ||
+              baseAllyConn.has(nk) ||
+              (isCoreCell(nk) && ownerAt(nk) === ally)
+            ) {
+              touchesAllyCore = true;
+              break;
+            }
+          }
+        }
+      }
+      if (touchesAllyCore && !allyCoreConn.has(chosen.key)) {
+        const q: number[] = [chosen.key];
+        allyCoreConn.add(chosen.key);
+        let qHead = 0;
+        while (qHead < q.length) {
+          const k = q[qHead++];
+          const kx = k % boardWidth;
+          const ky = (k - kx) / boardWidth;
+          if (
+            addCoastalCellBySea(
+              rawCells,
+              boardWidth,
+              kx,
+              ky,
+              encScanCache,
+              virtualCoastalCellsBySea,
+              boardHeight
+            )
+          ) {
+            virtualCoastalVersion += 1;
+          }
+          const minY = Math.max(0, ky - 1);
+          const maxY = Math.min(boardHeight - 1, ky + 1);
+          const minX = Math.max(0, kx - 1);
+          const maxX = Math.min(boardWidth - 1, kx + 1);
+          for (let ny = minY; ny <= maxY; ny++) {
+            for (let nx = minX; nx <= maxX; nx++) {
+              if (nx === kx && ny === ky) continue;
+              const nk = cellKey(nx, ny, boardWidth);
+              if (allyCoreConn.has(nk) || baseAllyConn.has(nk)) continue;
+              if (ownerAt(nk) !== ally) continue;
+              allyCoreConn.add(nk);
+              q.push(nk);
+            }
+          }
+        }
+      }
     } else {
       virtualOwnedCoords.push({ x: chosen.x, y: chosen.y });
     }

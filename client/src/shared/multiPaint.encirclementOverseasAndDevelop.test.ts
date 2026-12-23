@@ -1719,4 +1719,122 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
     expect(plan.skipped).toHaveLength(1);
     expect(plan.skipped[0]).toMatchObject({ x: 15, y: 15, reason: ENEMY_REQUIRES_ADJACENCY_REASON });
   });
+
+  it('A/B共同交戦で味方Bの内陸中核隣の敵沿岸Pを非中核で仮取得するとPが正規港になり対岸Qも[P,Q]でB領取得できる', () => {
+    const size = 20;
+    const buf = new Uint8Array(size * size * CELL_BYTES);
+    const setLand = (x: number, y: number, factionId = 0, layers = 0, isCore = false) => {
+      const off = (y * size + x) * CELL_BYTES;
+      buf[off] = 1;
+      buf[off + 1] = factionId;
+      buf[off + 2] = layers;
+      buf[off + 3] = isCore ? 1 : 0;
+      buf[off + 4] = factionId & 0xff;
+      buf[off + 5] = (factionId >> 8) & 0xff;
+    };
+    // 本土: (2..=4, 2..=4)、B(2)の内陸中核 (3,3)（周囲は中立陸地と敵沿岸P）
+    for (let y = 2; y <= 4; y++) {
+      for (let x = 2; x <= 4; x++) setLand(x, y);
+    }
+    setLand(3, 3, 2, 1, true);
+    // 敵沿岸 P=(4,3)（Bの中核に隣接）、対岸の敵沿岸 Q=(10,3)、敵C(3)の本拠中核 (15,15)
+    setLand(4, 3, 3, 1, false);
+    setLand(10, 3, 3, 1, false);
+    setLand(15, 15, 3, 1, true);
+    // A(1)は離れた内陸中核 (2,12)（周囲を中立陸地で囲む）
+    for (let y = 11; y <= 13; y++) {
+      for (let x = 1; x <= 3; x++) setLand(x, y);
+    }
+    setLand(2, 12, 1, 1, true);
+
+    const plan = planMultiSelectExecution(
+      buf,
+      size,
+      [
+        { x: 10, y: 3 },
+        { x: 4, y: 3 },
+      ],
+      baseParams({
+        warFactionIds: new Set([3]),
+        support: { allies: { 0: [2], 3: [2] }, invitations: [] },
+        initialCoreRemaining: 0,
+        allyInitialCoreRemaining: { 2: 0 },
+        availableAp: 20,
+      }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+    );
+    expect(plan.executable.map((e) => [e.x, e.y, e.supportOwner])).toEqual([
+      [4, 3, 2],
+      [10, 3, 2],
+    ]);
+
+    // 支援OFFでは不可
+    const noSupport = planMultiSelectExecution(
+      buf,
+      size,
+      [
+        { x: 10, y: 3 },
+        { x: 4, y: 3 },
+      ],
+      baseParams({
+        warFactionIds: new Set([3]),
+        initialCoreRemaining: 0,
+        availableAp: 20,
+      }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+    );
+    expect(noSupport.executable).toHaveLength(0);
+    expect(noSupport.skipped).toHaveLength(2);
+  });
+
+  it('中核0・領土ありの生存勢力は距離加算ON/OFFとも既存沿岸から同一海域の敵沿岸を奪取できる', () => {
+    const size = 20;
+    const buf = new Uint8Array(size * size * CELL_BYTES);
+    const setLand = (x: number, y: number, factionId = 0, layers = 0, isCore = false) => {
+      const off = (y * size + x) * CELL_BYTES;
+      buf[off] = 1;
+      buf[off + 1] = factionId;
+      buf[off + 2] = layers;
+      buf[off + 3] = isCore ? 1 : 0;
+      buf[off + 4] = factionId & 0xff;
+      buf[off + 5] = (factionId >> 8) & 0xff;
+    };
+    // 勢力1: 中核なしの沿岸 P=(3,3) のみ
+    setLand(3, 3, 1, 1, false);
+    // 勢力2: 離れた同一海域の沿岸 Q=(12,3) と中核 (15,15)
+    setLand(12, 3, 2, 1, false);
+    setLand(15, 15, 2, 1, true);
+
+    for (const rate of [0, 1]) {
+      const plan = planMultiSelectExecution(
+        buf,
+        size,
+        [{ x: 12, y: 3 }],
+        baseParams({
+          warFactionIds: new Set([2]),
+          initialCoreRemaining: 0,
+          costConfig: { ...DEFAULT_COST_CONFIG, core_distance_rate: rate },
+          availableAp: 20,
+        }),
+        (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+      );
+      expect(plan.executable).toHaveLength(1);
+      expect(plan.executable[0]).toMatchObject({ x: 12, y: 3, kind: 'capture', isEnclave: true });
+    }
+
+    // 非隣接空き地への例外拡大は不可
+    const neutralPlan = planMultiSelectExecution(
+      buf,
+      size,
+      [{ x: 8, y: 8 }],
+      baseParams({
+        initialCoreRemaining: 0,
+        costConfig: { ...DEFAULT_COST_CONFIG, core_distance_rate: 0 },
+        availableAp: 20,
+      }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+    );
+    expect(neutralPlan.executable).toHaveLength(0);
+    expect(neutralPlan.skipped).toHaveLength(1);
+  });
 });

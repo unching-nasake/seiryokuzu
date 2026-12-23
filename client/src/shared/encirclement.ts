@@ -822,7 +822,8 @@ function isAnyCellSuppliedBfs(
   extraCorePortSeas?: ReadonlySet<number>,
   extraSuppliedKeys?: ReadonlySet<number>,
   unsuppliedKeys?: Set<number>,
-  onBfsVisit?: () => void
+  onBfsVisit?: () => void,
+  seaSupplySupport?: SeaSupplySupport
 ): boolean {
   if (seeds.length === 0 || factionId <= 0) return false;
   let pendingSeedCount = 0;
@@ -852,62 +853,100 @@ function isAnyCellSuppliedBfs(
   const portSeas = hasSea
     ? getFactionPortSeas(rawCells, boardWidth, boardHeight, factionId, seaRegionId, cache)
     : null;
+  const hasAlliedSupport =
+    hasSea &&
+    Boolean(
+      seaSupplySupport &&
+        Object.keys(seaSupplySupport).some((k) => k.startsWith(`${factionId}:`))
+    );
   const hasAnyPortSea =
     hasSea &&
     ((portSeas !== null && portSeas.size > 0) ||
-      Boolean(extraCorePortSeas && extraCorePortSeas.size > 0));
-  const visited = new Set<number>();
-  const queue: number[] = [];
-  for (let i = 0; i < seeds.length; i++) {
-    const s = seeds[i];
-    if (!visited.has(s) && !unsuppliedKeys?.has(s)) {
-      visited.add(s);
-      queue.push(s);
-    }
-  }
-  let head = 0;
-  while (head < queue.length) {
-    const idx = queue[head++];
-    onBfsVisit?.();
-    const cx = idx % boardWidth;
-    const cy = (idx - cx) / boardWidth;
-    if (hasAnyPortSea && isCellCoastal4(rawCells, boardWidth, cx, cy, boardHeight)) {
-      const seas = getCellAdjacentSeaRegions(rawCells, boardWidth, cx, cy, cache, boardHeight);
-      for (let i = 0; i < seas.length; i++) {
-        const sid = seas[i];
-        if (portSeas?.has(sid) || Boolean(extraCorePortSeas?.has(sid))) {
-          return true;
+      Boolean(extraCorePortSeas && extraCorePortSeas.size > 0) ||
+      hasAlliedSupport);
+  const visitedAll = new Set<number>();
+  // 非連結成分ごとに海域と隣接敵を独立して収集し、別成分の情報を合算しない
+  for (let si = 0; si < seeds.length; si++) {
+    const start = seeds[si];
+    if (visitedAll.has(start) || unsuppliedKeys?.has(start)) continue;
+    const compVisited: number[] = [start];
+    visitedAll.add(start);
+    const queue: number[] = [start];
+    const touchedSeas = hasAlliedSupport ? new Set<number>() : null;
+    const adjacentEnemies = hasAlliedSupport ? new Set<number>() : null;
+    let head = 0;
+    while (head < queue.length) {
+      const idx = queue[head++];
+      onBfsVisit?.();
+      const cx = idx % boardWidth;
+      const cy = (idx - cx) / boardWidth;
+      if (hasAnyPortSea && isCellCoastal4(rawCells, boardWidth, cx, cy, boardHeight)) {
+        const seas = getCellAdjacentSeaRegions(rawCells, boardWidth, cx, cy, cache, boardHeight);
+        for (let i = 0; i < seas.length; i++) {
+          const sid = seas[i];
+          if (portSeas?.has(sid) || Boolean(extraCorePortSeas?.has(sid))) {
+            return true;
+          }
+          if (touchedSeas) touchedSeas.add(sid);
+        }
+      }
+      const minY = Math.max(0, cy - 1);
+      const maxY = Math.min(boardHeight - 1, cy + 1);
+      const minX = Math.max(0, cx - 1);
+      const maxX = Math.min(boardWidth - 1, cx + 1);
+      for (let ny = minY; ny <= maxY; ny++) {
+        const rowBase = ny * boardWidth;
+        for (let nx = minX; nx <= maxX; nx++) {
+          const nidx = rowBase + nx;
+          if (nidx === idx) continue;
+          if (extraSuppliedKeys?.has(nidx) || connected.has(nidx)) {
+            return true;
+          }
+          const noff = nidx * CELL_BYTES;
+          if ((rawCells[noff] & 0x01) !== 1) continue;
+          const nfid = rawCells[noff + 4] | (rawCells[noff + 5] << 8);
+          if (nfid === factionId) {
+            if ((rawCells[noff + 3] & 0x01) !== 0) return true;
+            if (!visitedAll.has(nidx) && !unsuppliedKeys?.has(nidx)) {
+              visitedAll.add(nidx);
+              compVisited.push(nidx);
+              queue.push(nidx);
+            }
+          } else if (adjacentEnemies && nfid !== 0) {
+            adjacentEnemies.add(nfid);
+          }
         }
       }
     }
-    const minY = Math.max(0, cy - 1);
-    const maxY = Math.min(boardHeight - 1, cy + 1);
-    const minX = Math.max(0, cx - 1);
-    const maxX = Math.min(boardWidth - 1, cx + 1);
-    for (let ny = minY; ny <= maxY; ny++) {
-      const rowBase = ny * boardWidth;
-      for (let nx = minX; nx <= maxX; nx++) {
-        const nidx = rowBase + nx;
-        if (nidx === idx || visited.has(nidx)) continue;
-        if (unsuppliedKeys?.has(nidx)) continue;
-        if (extraSuppliedKeys?.has(nidx) || connected.has(nidx)) {
-          return true;
-        }
-        const noff = nidx * CELL_BYTES;
-        if (
-          (rawCells[noff] & 0x01) === 1 &&
-          (rawCells[noff + 4] | (rawCells[noff + 5] << 8)) === factionId
-        ) {
-          if ((rawCells[noff + 3] & 0x01) !== 0) return true;
-          visited.add(nidx);
-          queue.push(nidx);
+    if (touchedSeas && touchedSeas.size > 0 && adjacentEnemies && adjacentEnemies.size > 0 && seaSupplySupport) {
+      const checkedAllies = new Set<number>();
+      for (const efid of adjacentEnemies) {
+        const allies = seaSupplySupport[`${factionId}:${efid}`];
+        if (!allies) continue;
+        for (let ai = 0; ai < allies.length; ai++) {
+          const allyFid = allies[ai];
+          if (allyFid === factionId || checkedAllies.has(allyFid)) continue;
+          checkedAllies.add(allyFid);
+          const allyPortSeas = getFactionPortSeas(
+            rawCells,
+            boardWidth,
+            boardHeight,
+            allyFid,
+            seaRegionId,
+            cache
+          );
+          for (const sid of touchedSeas) {
+            if (allyPortSeas.has(sid)) {
+              return true;
+            }
+          }
         }
       }
     }
-  }
-  if (unsuppliedKeys) {
-    for (const v of visited) {
-      unsuppliedKeys.add(v);
+    if (unsuppliedKeys) {
+      for (let i = 0; i < compVisited.length; i++) {
+        unsuppliedKeys.add(compVisited[i]);
+      }
     }
   }
   return false;
@@ -927,7 +966,8 @@ export function isCellSupplied(
   extraCorePortSeas?: ReadonlySet<number>,
   extraSuppliedKeys?: ReadonlySet<number>,
   unsuppliedKeys?: Set<number>,
-  onBfsVisit?: () => void
+  onBfsVisit?: () => void,
+  seaSupplySupport?: SeaSupplySupport
 ): boolean {
   if (
     factionId <= 0 ||
@@ -954,7 +994,8 @@ export function isCellSupplied(
     extraCorePortSeas,
     extraSuppliedKeys,
     unsuppliedKeys,
-    onBfsVisit
+    onBfsVisit,
+    seaSupplySupport
   );
 }
 
