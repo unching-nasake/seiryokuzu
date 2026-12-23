@@ -2067,6 +2067,19 @@ async fn progressed_settlement_clock_or_gen_seq_without_season_id_is_rejected_wi
     .await
     .unwrap();
     pool1.close().await;
+    {
+        use sqlx::{sqlite::SqliteConnectOptions, Connection, SqliteConnection};
+        let mut conn = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new().filename(&cfg1.db_path),
+        )
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA journal_mode = DELETE")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn.close().await.unwrap();
+    }
     let before1 = std::fs::read(&cfg1.db_path).unwrap();
     let err1 = match bootstrap_server(cfg1.clone()).await {
         Ok(_) => panic!("進行済み決算時計の残存 DB は拒否されるべき"),
@@ -2076,7 +2089,10 @@ async fn progressed_settlement_clock_or_gen_seq_without_season_id_is_rejected_wi
         err1.contains("last_active_season_id") || err1.contains("シーズン"),
         "進行済み決算時計の残存 DB は拒否されるべき: {err1}"
     );
-    assert_eq!(std::fs::read(&cfg1.db_path).unwrap(), before1, "拒否時に DB バイトを変更しないべき");
+    assert!(
+        std::fs::read(&cfg1.db_path).unwrap() == before1,
+        "拒否時に DB バイトを変更しないべき"
+    );
 
     // 2) 初期値 1 を超えた faction_member_gen_seq.next_gen=2 のみ残る DB も未変更で拒否
     let (temp_dir2, cfg2) = temp_bootstrap_config("progressed_gen_seq");
@@ -2086,6 +2102,19 @@ async fn progressed_settlement_clock_or_gen_seq_without_season_id_is_rejected_wi
         .await
         .unwrap();
     pool2.close().await;
+    {
+        use sqlx::{sqlite::SqliteConnectOptions, Connection, SqliteConnection};
+        let mut conn = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new().filename(&cfg2.db_path),
+        )
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA journal_mode = DELETE")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn.close().await.unwrap();
+    }
     let before2 = std::fs::read(&cfg2.db_path).unwrap();
     let err2 = match bootstrap_server(cfg2.clone()).await {
         Ok(_) => panic!("進行済み加入採番値の残存 DB は拒否されるべき"),
@@ -2095,7 +2124,10 @@ async fn progressed_settlement_clock_or_gen_seq_without_season_id_is_rejected_wi
         err2.contains("last_active_season_id") || err2.contains("シーズン"),
         "進行済み加入採番値の残存 DB は拒否されるべき: {err2}"
     );
-    assert_eq!(std::fs::read(&cfg2.db_path).unwrap(), before2, "拒否時に DB バイトを変更しないべき");
+    assert!(
+        std::fs::read(&cfg2.db_path).unwrap() == before2,
+        "拒否時に DB バイトを変更しないべき"
+    );
 
     // 3) 対照: 初期値のみ (elapsed='0', next_gen=1) の DB は初回途中失敗の再試行として起動成功
     let (temp_dir3, cfg3) = temp_bootstrap_config("initial_metadata_only");
