@@ -1078,8 +1078,9 @@ describe('logic.worker patchSabDirty', () => {
     }
     setBoardCell(raw, size, 20, 20, { terrain: 1, factionId: 2, layers: 1 });
     setBoardCell(raw, size, 22, 20, { terrain: 1, factionId: 1, layers: 1, isCore: true });
-    setBoardCell(raw, size, 10, 20, { terrain: 1, factionId: 1, layers: 1 });
-    setBoardCell(raw, size, 2, 20, { terrain: 1, factionId: 1, layers: 1, isCore: true });
+    for (let x = 2; x <= 10; x++) {
+      setBoardCell(raw, size, x, 20, { terrain: 1, factionId: 1, layers: 1, isCore: x === 2 });
+    }
 
     mockSelf.onmessage!({
       data: {

@@ -288,7 +288,7 @@ describe('checkLiveCellEncircledForBatch', () => {
     // 敵沿岸 T=(12, 10)
     setBoardCell(raw, size, 12, 10, { terrain: 1, factionId: 2, layers: 1 });
     // 同率最短の自勢力沿岸 P1=(6, 10) と P2=(6, 16)（どちらも T からチェビシェフ距離 6）
-    setBoardCell(raw, size, 6, 10, { terrain: 1, factionId: 1, layers: 1 });
+    setBoardCell(raw, size, 6, 10, { terrain: 1, factionId: 1, layers: 1, isCore: true });
     setBoardCell(raw, size, 6, 16, { terrain: 1, factionId: 1, layers: 1, isCore: true });
     // 遠い自勢力沿岸 P3=(2, 10)（距離 10）
     setBoardCell(raw, size, 2, 10, { terrain: 1, factionId: 1, layers: 1 });
