@@ -547,8 +547,11 @@ pub(crate) fn refresh_faction_ap_plans(
                 } else {
                     1.0
                 };
+                // 空き地に隣接している平時勢力は、まず拡張を優先させるため侵攻準備の開始率を抑える
+                let unclaimed_mul = if has_unclaimed { 0.4 } else { 1.0 };
                 let start_prob = (p.invasion_prep_start_prob()
                     * headroom_mul
+                    * unclaimed_mul
                     * (input.config.war_declare_prob / 0.04).clamp(0.25, 2.0))
                 .clamp(0.0, 0.95);
                 if best_score >= 1.4 && rng.next_f64() < start_prob {

@@ -2001,3 +2001,349 @@ fn economic_headroom_boosts_coastal_expansion_and_skips_deficit_factions() {
         "経済余裕勢力は基礎220+経済ボーナス60=280となるべき"
     );
 }
+
+#[tokio::test]
+async fn wartime_auto_paint_keeps_one_default_expander_when_unclaimed_and_healthy() {
+    let state = setup_two_faction_with_members(500, 500).await;
+    for uid in [10i64, 11i64] {
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+             VALUES (?, ?, 'h', 500, 1, 1, '2026')",
+        )
+        .bind(uid)
+        .bind(format!("u{uid}"))
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at, joined_tick, joined_gen)
+             VALUES (1, ?, 0, '2026', 0, 0)",
+        )
+        .bind(uid)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+
+    let mut summary = strategy::BoardSummary::default();
+    summary.width = 100;
+    summary.height = 100;
+    summary.territory.insert(1, 20);
+    summary.territory.insert(2, 20);
+    summary.adjacent_factions.entry(1).or_default().insert(2);
+    summary.adjacent_factions.entry(2).or_default().insert(1);
+    summary.has_unclaimed_neighbor.insert(1);
+
+    let mut personalities = HashMap::new();
+    personalities.insert(1i64, BotPersonality::Expansionist);
+    personalities.insert(2i64, BotPersonality::Expansionist);
+    let mut active_wars = HashSet::new();
+    active_wars.insert((1i64, 2i64));
+    let mut economy_by_fid = HashMap::new();
+    economy_by_fid.insert(
+        1u16,
+        crate::board::FactionEconomySnapshot {
+            income: 50,
+            upkeep: 10,
+            tribute_delta: 0,
+            net: 40,
+        },
+    );
+    let mut faction_points = HashMap::new();
+    faction_points.insert(1i64, 100);
+    let online = HashSet::new();
+    let subjects_of = HashMap::new();
+    let ap_plans = HashMap::new();
+
+    // ケースA: 空き地隣接あり・非中核危機・黒字・攻撃役3人 -> 1人だけ default、2人は invade
+    let mut conn = state.pool.acquire().await.unwrap();
+    strategy::apply_auto_paint_strategy_updates(
+        &mut conn,
+        1,
+        &summary,
+        &personalities,
+        &active_wars,
+        &subjects_of,
+        &ap_plans,
+        Some(&economy_by_fid),
+        &faction_points,
+        &online,
+        10_000,
+    )
+    .await
+    .unwrap();
+    let rows_a: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT auto_paint_strategy, auto_paint_strategy_faction_id FROM users WHERE faction_id = 1 ORDER BY id ASC",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(rows_a.iter().filter(|(s, _)| s == "default").count(), 1);
+    assert_eq!(
+        rows_a
+            .iter()
+            .filter(|(s, fid)| s == "invade" && *fid == 2)
+            .count(),
+        2
+    );
+
+    // ケースB: 赤字勢力では default 拡張役を残さない
+    faction_points.insert(1i64, -10);
+    strategy::apply_auto_paint_strategy_updates(
+        &mut conn,
+        2,
+        &summary,
+        &personalities,
+        &active_wars,
+        &subjects_of,
+        &ap_plans,
+        Some(&economy_by_fid),
+        &faction_points,
+        &online,
+        10_000,
+    )
+    .await
+    .unwrap();
+    let rows_b: Vec<String> =
+        sqlx::query_scalar("SELECT auto_paint_strategy FROM users WHERE faction_id = 1 ORDER BY id ASC")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(rows_b.iter().filter(|s| s.as_str() == "default").count(), 0);
+    assert!(rows_b.iter().all(|s| s == "invade"));
+
+    // ケースC: 黒字でも自国中核が危機なら default 拡張役を残さない
+    faction_points.insert(1i64, 100);
+    summary.core_threatened_by.entry(1).or_default().insert(2);
+    strategy::apply_auto_paint_strategy_updates(
+        &mut conn,
+        3,
+        &summary,
+        &personalities,
+        &active_wars,
+        &subjects_of,
+        &ap_plans,
+        Some(&economy_by_fid),
+        &faction_points,
+        &online,
+        10_000,
+    )
+    .await
+    .unwrap();
+    let rows_c: Vec<String> =
+        sqlx::query_scalar("SELECT auto_paint_strategy FROM users WHERE faction_id = 1 ORDER BY id ASC")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(rows_c.iter().filter(|s| s.as_str() == "default").count(), 0);
+}
+
+#[test]
+fn unclaimed_neighbor_reduces_invasion_prep_start_rate() {
+    let mut base_summary = strategy::BoardSummary::default();
+    base_summary.territory.insert(1, 20);
+    base_summary.territory.insert(2, 10);
+    base_summary.adjacent_factions.entry(1).or_default().insert(2);
+    base_summary.adjacent_factions.entry(2).or_default().insert(1);
+
+    let mut unclaimed_summary = strategy::BoardSummary::default();
+    unclaimed_summary.territory.insert(1, 20);
+    unclaimed_summary.territory.insert(2, 10);
+    unclaimed_summary.adjacent_factions.entry(1).or_default().insert(2);
+    unclaimed_summary.adjacent_factions.entry(2).or_default().insert(1);
+    unclaimed_summary.has_unclaimed_neighbor.insert(1);
+
+    let active_wars = HashSet::new();
+    let truce_remaining = HashMap::new();
+    let alliance_of = HashMap::new();
+    let alliance_members = BTreeMap::new();
+    let suzerain_of = HashMap::new();
+    let protected_fids = HashSet::new();
+    let human_fids = HashSet::new();
+    let mut economy_by_fid = HashMap::new();
+    economy_by_fid.insert(
+        1u16,
+        crate::board::FactionEconomySnapshot {
+            income: 100,
+            upkeep: 20,
+            tribute_delta: 0,
+            net: 80,
+        },
+    );
+    let mut faction_points = HashMap::new();
+    faction_points.insert(1i64, 500);
+    let mut faction_ap_stats = HashMap::new();
+    faction_ap_stats.insert(
+        1i64,
+        strategy::FactionApStats {
+            member_count: 1,
+            total_ap: 100,
+            avg_ap: 100,
+            max_ap: 100,
+            min_ap: 100,
+        },
+    );
+    let ap_scale = ApScale::from_bounds(10_000, 10, 50);
+    let rules = crate::board::GameRulesConfig::default();
+    let config = profile::DebugBotConfig {
+        mode: profile::DebugBotMode::Full,
+        war_declare_prob: 0.20, // chaos 相当
+        diplomacy_interval_steps: 5,
+        ..Default::default()
+    };
+    let mut personalities = HashMap::new();
+    personalities.insert(1i64, BotPersonality::Expansionist);
+    personalities.insert(2i64, BotPersonality::Defensive);
+
+    let run_trials = |summary: &strategy::BoardSummary| -> usize {
+        let mut started = 0usize;
+        for seed in 0..200u64 {
+            let mut ap_plans = HashMap::new();
+            let mut rng = profile::BotRng::new(seed);
+            let mut report = strategy::StrategyStepReport::default();
+            strategy::refresh_faction_ap_plans(
+                &strategy::ApPlanRefreshInput {
+                    step: 1,
+                    summary,
+                    active_wars: &active_wars,
+                    truce_remaining: &truce_remaining,
+                    alliance_of: &alliance_of,
+                    alliance_members: &alliance_members,
+                    suzerain_of: &suzerain_of,
+                    protected_fids: &protected_fids,
+                    human_fids: &human_fids,
+                    economy_by_fid: Some(&economy_by_fid),
+                    faction_points: &faction_points,
+                    faction_ap_stats: &faction_ap_stats,
+                    ap_scale: &ap_scale,
+                    rules: &rules,
+                    config: &config,
+                    personalities: &personalities,
+                },
+                &mut ap_plans,
+                &mut rng,
+                &mut report,
+            );
+            if matches!(ap_plans.get(&1), Some(FactionApPlan::PreparingInvasion { .. })) {
+                started += 1;
+            }
+        }
+        started
+    };
+
+    let without_unclaimed = run_trials(&base_summary);
+    let with_unclaimed = run_trials(&unclaimed_summary);
+    assert!(
+        with_unclaimed < without_unclaimed,
+        "空き地隣接ありの方が侵攻準備開始率が低くなるべき (with={with_unclaimed}, without={without_unclaimed})"
+    );
+}
+
+#[tokio::test]
+async fn remote_war_without_adjacent_enemy_prioritizes_unclaimed_even_solo() {
+    let state = setup_two_faction_with_members(500, 500).await;
+    let mut summary = strategy::BoardSummary::default();
+    summary.width = 100;
+    summary.height = 100;
+    summary.territory.insert(1, 20);
+    summary.territory.insert(2, 20);
+    summary.territory.insert(3, 10);
+    // 敵(2)と隣接せず、空き地のみ隣接している（同盟参戦の後方勢力相当）
+    summary.has_unclaimed_neighbor.insert(1);
+
+    let mut personalities = HashMap::new();
+    personalities.insert(1i64, BotPersonality::Aggressive);
+    personalities.insert(2i64, BotPersonality::Expansionist);
+    let mut active_wars = HashSet::new();
+    active_wars.insert((1i64, 2i64));
+    let mut economy_by_fid = HashMap::new();
+    economy_by_fid.insert(
+        1u16,
+        crate::board::FactionEconomySnapshot {
+            income: 50,
+            upkeep: 10,
+            tribute_delta: 0,
+            net: 40,
+        },
+    );
+    let mut faction_points = HashMap::new();
+    faction_points.insert(1i64, 100);
+    let online = HashSet::new();
+    let mut subjects_of: HashMap<i64, Vec<i64>> = HashMap::new();
+    let ap_plans = HashMap::new();
+
+    let mut conn = state.pool.acquire().await.unwrap();
+    // ケースA: 1人勢力・敵非隣接・空き地あり・黒字 -> default（空き地確保優先）
+    strategy::apply_auto_paint_strategy_updates(
+        &mut conn,
+        1,
+        &summary,
+        &personalities,
+        &active_wars,
+        &subjects_of,
+        &ap_plans,
+        Some(&economy_by_fid),
+        &faction_points,
+        &online,
+        10_000,
+    )
+    .await
+    .unwrap();
+    let strat_a: String =
+        sqlx::query_scalar("SELECT auto_paint_strategy FROM users WHERE id = 1")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(strat_a, "default");
+
+    // ケースB: 保護国(3)の中核が敵(2)に脅かされている場合は invade で援護優先
+    subjects_of.insert(1, vec![3]);
+    summary.core_threatened_by.entry(3).or_default().insert(2);
+    strategy::apply_auto_paint_strategy_updates(
+        &mut conn,
+        2,
+        &summary,
+        &personalities,
+        &active_wars,
+        &subjects_of,
+        &ap_plans,
+        Some(&economy_by_fid),
+        &faction_points,
+        &online,
+        10_000,
+    )
+    .await
+    .unwrap();
+    let strat_b: String =
+        sqlx::query_scalar("SELECT auto_paint_strategy FROM users WHERE id = 1")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(strat_b, "invade");
+
+    // ケースC: 保護国危機を解除して敵(2)と隣接させた場合は 1人勢力なので invade
+    subjects_of.clear();
+    summary.core_threatened_by.clear();
+    summary.adjacent_factions.entry(1).or_default().insert(2);
+    strategy::apply_auto_paint_strategy_updates(
+        &mut conn,
+        3,
+        &summary,
+        &personalities,
+        &active_wars,
+        &subjects_of,
+        &ap_plans,
+        Some(&economy_by_fid),
+        &faction_points,
+        &online,
+        10_000,
+    )
+    .await
+    .unwrap();
+    let strat_c: String =
+        sqlx::query_scalar("SELECT auto_paint_strategy FROM users WHERE id = 1")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(strat_c, "invade");
+}
