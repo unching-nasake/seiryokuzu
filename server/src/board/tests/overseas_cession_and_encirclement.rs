@@ -1388,3 +1388,64 @@ fn overseas_port_search_shares_core_connectivity_component_and_skips_isolated_po
     assert!(eval.is_enclave);
     assert!(eval.cost > 1);
 }
+
+#[test]
+fn reinforce_allows_allied_sea_supply_and_blocks_after_support_loss() {
+    let w = 50usize;
+    let h = 50usize;
+    let mut terrain = vec![1u8; w * h];
+    // y=2 のみ海(0)
+    for x in 0..w {
+        terrain[2 * w + x] = 0;
+    }
+    let mut board = Board::from_terrain(w, h, &terrain);
+
+    // 勢力2の内陸中核 (5, 10)（自国港なし）、沿岸橋頭堡 (4, 3)（1層、隣接敵は勢力1）
+    let f2_core = board.idx(5, 10);
+    board.cells[f2_core].faction_id = 2;
+    board.cells[f2_core].layers = 1;
+    board.cells[f2_core].set_core(true);
+    board.mark_chunk_dirty(5, 10);
+
+    let beach = board.idx(4, 3);
+    board.cells[beach].faction_id = 2;
+    board.cells[beach].layers = 1;
+    board.mark_chunk_dirty(4, 3);
+
+    let enemy_adj = board.idx(5, 3);
+    board.cells[enemy_adj].faction_id = 1;
+    board.cells[enemy_adj].layers = 1;
+    board.cells[enemy_adj].set_core(true);
+    board.mark_chunk_dirty(5, 3);
+
+    // 対岸の勢力3（同盟国）中核港 (4, 1)
+    let ally_port = board.idx(4, 1);
+    board.cells[ally_port].faction_id = 3;
+    board.cells[ally_port].layers = 1;
+    board.cells[ally_port].set_core(true);
+    board.mark_chunk_dirty(4, 1);
+
+    // 1. 共同参戦支援なし: 自国港もないため重ね塗り不可
+    assert_eq!(
+        board.evaluate_action(4, 3, 2, ActionMode::Paint, 0),
+        Err(ActionError::RequiresSupply)
+    );
+
+    // 2. 共同参戦支援あり: 隣接敵(1)と交戦中の同盟国(3)の港から海上補給されるため重ね塗り可能
+    board.support.insert((2, 1), vec![2, 3].into());
+    let eval = board.evaluate_action(4, 3, 2, ActionMode::Paint, 0).unwrap();
+    assert_eq!(eval.kind, ActionKind::Reinforce);
+
+    // 3. ただし非隣接空き地 (10, 3) の新規取得は引き続き自国港必須で不可
+    assert_eq!(
+        board.evaluate_action(10, 3, 2, ActionMode::Paint, 0),
+        Err(ActionError::NeutralRequiresAdjacencyOrSupply)
+    );
+
+    // 4. 同盟支援喪失後: 再び重ね塗り不可
+    board.support.clear();
+    assert_eq!(
+        board.evaluate_action(4, 3, 2, ActionMode::Paint, 0),
+        Err(ActionError::RequiresSupply)
+    );
+}

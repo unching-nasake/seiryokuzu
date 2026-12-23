@@ -823,6 +823,12 @@ impl Board {
         }
         let mut lazy_topo: Option<std::sync::Arc<super::TerrainTopology>> = None;
         let mut lazy_port_seas: Option<std::collections::HashSet<(u16, u32)>> = None;
+        let mut touched_seas: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        let mut adjacent_enemies: std::collections::HashSet<u16> = std::collections::HashSet::new();
+        let has_allied_support = self
+            .support
+            .keys()
+            .any(|&(owner, _)| owner == faction_id);
 
         while let Some(idx) = queue.pop_front() {
             let cx = idx % w;
@@ -852,6 +858,9 @@ impl Board {
                             if ps.contains(&(faction_id, sid)) {
                                 supplied_by_sea = true;
                             }
+                            if has_allied_support {
+                                touched_seas.insert(sid);
+                            }
                         },
                     );
                     if supplied_by_sea {
@@ -877,6 +886,40 @@ impl Board {
                         }
                         visited.insert(nidx);
                         queue.push_back(nidx);
+                    } else if has_allied_support
+                        && nc.is_land()
+                        && nc.faction_id != 0
+                        && nc.faction_id != faction_id
+                    {
+                        adjacent_enemies.insert(nc.faction_id);
+                    }
+                }
+            }
+        }
+        // 自国中核・自国港がなくても、隣接敵と共同参戦中の同盟国・保護国の発進港から海上補給が届いていれば補給あり
+        if has_allied_support && !touched_seas.is_empty() && !adjacent_enemies.is_empty() {
+            let topo = lazy_topo.get_or_insert_with(|| self.get_or_build_terrain_topology());
+            if topo.has_sea && topo.sea_region_id.len() == self.cells.len() {
+                let mut checked_allies: std::collections::HashSet<u16> =
+                    std::collections::HashSet::new();
+                for efid in adjacent_enemies {
+                    if let Some(allies) = self.support.get(&(faction_id, efid)) {
+                        for &ally_fid in allies.iter() {
+                            if ally_fid == faction_id || !checked_allies.insert(ally_fid) {
+                                continue;
+                            }
+                            let ally_ps = crate::board::collect_faction_port_seas_for_faction(
+                                self,
+                                &topo.sea_region_id,
+                                ally_fid,
+                            );
+                            if touched_seas
+                                .iter()
+                                .any(|&sid| ally_ps.contains(&(ally_fid, sid)))
+                            {
+                                return true;
+                            }
+                        }
                     }
                 }
             }
