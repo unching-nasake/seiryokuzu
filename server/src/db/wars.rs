@@ -646,20 +646,22 @@ pub async fn resume_at_tick(
             .execute(&mut *db)
             .await?;
             let now = super::now_rfc3339();
-            let target = if attacker == a { b } else { a };
+            let defender = if attacker == a { b } else { a };
+            // 既に別の相手と交戦している場合は参戦人数を増やさず、追加の交戦として記録する。
+            let joining = entrants.contains(&defender);
             let payload = serde_json::json!({
-                "faction_id": attacker,
+                "faction_id": defender,
                 "war_id": war,
                 "reason": "truce_expired",
-                "targets": [target],
+                "targets": [attacker],
             });
             super::timelapse_diplomacy::record_timelapse_event_in_tx(
                 &mut *db,
                 season,
                 tick,
-                "war_joined",
+                if joining { "war_joined" } else { "war_pair_started" },
+                Some(defender),
                 Some(attacker),
-                Some(target),
                 &payload,
                 &now,
             )

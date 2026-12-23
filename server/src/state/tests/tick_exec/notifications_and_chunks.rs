@@ -590,3 +590,31 @@ async fn issue10_same_tick_truce_expiry_and_joint_ceasefire_suppresses_war_start
     .unwrap();
     assert_eq!(war_start_notifs, 0, "確定時に交戦していない相手へ交戦開始通知を出してはいけません");
 }
+
+#[tokio::test]
+async fn truce_expiry_records_actual_defender_or_additional_pair() {
+    for already_active in [false, true] {
+        let state = state_with_expiring_alliance_truce().await;
+        if already_active {
+            sqlx::query(
+                "INSERT INTO war_members(war_id,fid,name,attacking,joined) VALUES(1,4,'Other',1,1)",
+            )
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,attacker_faction_id,started_at,war_id) VALUES(1,3,4,4,'2026',1)")
+                .execute(&state.pool).await.unwrap();
+        }
+        state.execute_hourly_tick(true).await.unwrap();
+        let rows: Vec<(String,i64,i64,i64,i64)> = sqlx::query_as(
+            "SELECT kind,faction_a,faction_b,json_extract(payload_json,'$.faction_id'),json_extract(payload_json,'$.targets[0]')
+             FROM timelapse_events WHERE kind IN ('war_joined','war_pair_started')")
+            .fetch_all(&state.pool).await.unwrap();
+        let kind = if already_active {
+            "war_pair_started"
+        } else {
+            "war_joined"
+        };
+        assert_eq!(rows, vec![(kind.to_string(), 3, 1, 3, 1)]);
+    }
+}

@@ -132,11 +132,11 @@ export function TimelapseLeaderboard({
     for (let i = cumulativeEvents.length - 1; i >= 0; i--) {
       const ev = cumulativeEvents[i];
       if (eventFilter === 'war') {
-        if (ev.kind !== 'war_declared' && ev.kind !== 'war_joined' && ev.kind !== 'war_ended') {
+        if (ev.kind !== 'war_declared' && ev.kind !== 'war_joined' && ev.kind !== 'war_pair_started' && ev.kind !== 'war_ended') {
           continue;
         }
       } else if (eventFilter === 'other') {
-        if (ev.kind === 'war_declared' || ev.kind === 'war_joined' || ev.kind === 'war_ended') {
+        if (ev.kind === 'war_declared' || ev.kind === 'war_joined' || ev.kind === 'war_pair_started' || ev.kind === 'war_ended') {
           continue;
         }
       }
