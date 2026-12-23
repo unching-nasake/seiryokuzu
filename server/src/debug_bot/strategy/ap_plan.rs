@@ -363,7 +363,10 @@ pub(crate) fn refresh_faction_ap_plans(
                     && !same_alliance
                     && !is_protectorate_blocked(input.suzerain_of, input.alliance_of, fid, target_fid)
                     && !input.truce_remaining.contains_key(&pair);
+                let core_cluster_closed =
+                    input.summary.can_declare_war_by_core_cluster(fid_u16);
                 if diplomacy_can_declare
+                    && core_cluster_closed
                     && input.step <= deadline_step
                     && !input.protected_fids.contains(&fid)
                     && !severe_deficit
@@ -478,9 +481,11 @@ pub(crate) fn refresh_faction_ap_plans(
             .get(&fid)
             .is_some_and(|s| s.member_count > 0);
         let has_unclaimed = input.summary.has_unclaimed_neighbor.contains(&fid_u16);
+        let core_cluster_closed = input.summary.can_declare_war_by_core_cluster(fid_u16);
         let econ_headroom =
             has_economic_headroom(input.economy_by_fid, input.faction_points, fid);
         if diplomacy_can_declare
+            && core_cluster_closed
             && !input.protected_fids.contains(&fid)
             && pts >= 0
             && net >= 0

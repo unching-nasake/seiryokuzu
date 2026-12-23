@@ -429,8 +429,8 @@ class StartDebugSimWarsAndAlliancesTests(StartDebugSimTestBase):
         self.assertEqual(default_args.ticks, 0)
         self.assertIsNone(default_args.max_factions)
         self.assertIsNone(default_args.max_alliances)
-        self.assertIsNone(default_args.min_wars)
-        self.assertIsNone(default_args.max_wars)
+        self.assertEqual(default_args.min_wars, 0)
+        self.assertEqual(default_args.max_wars, 0)
 
         args = sim.parse_args(
             [
