@@ -401,11 +401,19 @@ export function useTimelapseController({
         }
         return Promise.resolve();
       }
+      const frameDiplomacyForLabels = resolveTimelapseDiplomacyState(
+        timelapseDiplomacySnapshotsRef.current,
+        frameId
+      );
+      const needsWarLabels =
+        Boolean(showTimelapseWarLinesRef?.current) &&
+        (frameDiplomacyForLabels?.wars?.length ?? 0) > 0;
       const needsProtectorateLabels =
-        rendererRef?.current?.overlayMode === 6 && hasTimelapseDiplomacyRef.current;
+        rendererRef?.current?.overlayMode === 6 &&
+        (frameDiplomacyForLabels?.protectorates?.length ?? 0) > 0;
       if (
         !showFactionNamesRef.current &&
-        !(showTimelapseWarLinesRef?.current && hasTimelapseDiplomacyRef.current) &&
+        !needsWarLabels &&
         !needsProtectorateLabels
       ) {
         resolveTimelapseLabelWaiter();
@@ -539,20 +547,22 @@ export function useTimelapseController({
         boardWidth: cachedW,
         boardHeight: cachedH,
       };
+      const frameDiplomacy = resolveTimelapseDiplomacyState(
+        timelapseDiplomacySnapshotsRef.current,
+        meta.id
+      );
+      const frameHasWarLines =
+        Boolean(showTimelapseWarLinesRef?.current) && (frameDiplomacy?.wars?.length ?? 0) > 0;
+      const frameHasProtectorateLines =
+        renderer.overlayMode === 6 && (frameDiplomacy?.protectorates?.length ?? 0) > 0;
       factionLabelsRef.current =
-        showFactionNamesRef.current ||
-        (showTimelapseWarLinesRef?.current && hasTimelapseDiplomacyRef.current) ||
-        (renderer.overlayMode === 6 && hasTimelapseDiplomacyRef.current)
+        showFactionNamesRef.current || frameHasWarLines || frameHasProtectorateLines
           ? (cached.labels ?? [])
           : [];
       labelDirtyRef.current = true;
       const rules = resolveTimelapseFrameRenderRules(meta, selected);
       renderer.maxLayers = rules.maxLayers;
       renderer.assimilationRequiredTicks = rules.assimilationRequiredTicks;
-      const frameDiplomacy = resolveTimelapseDiplomacyState(
-        timelapseDiplomacySnapshotsRef.current,
-        meta.id
-      );
       const frameProtectorates = (frameDiplomacy?.protectorates ?? []).map((p) => ({
         suzerain_faction_id: p.suzerain,
         protectorate_faction_id: p.protectorate,
