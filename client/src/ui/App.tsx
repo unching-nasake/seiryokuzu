@@ -464,7 +464,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   );
 
   const [glPlaybackReady, setGlPlaybackReady] = useState(true);
-  const [showTimelapseWarLines, setShowTimelapseWarLines] = useState(true);
+  const [showTimelapseWarLines, setShowTimelapseWarLines] = useState(false);
   const showTimelapseWarLinesRef = useRef(showTimelapseWarLines);
   showTimelapseWarLinesRef.current = showTimelapseWarLines;
 

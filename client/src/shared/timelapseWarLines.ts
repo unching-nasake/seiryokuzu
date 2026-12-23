@@ -9,6 +9,47 @@ export interface RenderTimelapseWarLinesParams {
   wars: readonly TimelapseWarSnapshotEntry[];
 }
 
+export interface WarLineColor {
+  stroke: string;
+  arrow: string;
+}
+
+/**
+ * 連番の戦争 ID が色相環で隣り合わないよう配色順を調整した高視認性パレット。
+ * 暗色縁取り上で各交戦線を区別しやすくする。
+ */
+const WAR_LINE_PALETTE: readonly WarLineColor[] = [
+  { stroke: '#f87171', arrow: '#fecaca' }, // 赤
+  { stroke: '#22d3ee', arrow: '#a5f3fc' }, // シアン
+  { stroke: '#facc15', arrow: '#fef08a' }, // 黄
+  { stroke: '#c084fc', arrow: '#e9d5ff' }, // 紫
+  { stroke: '#34d399', arrow: '#a7f3d0' }, // エメラルド
+  { stroke: '#fb923c', arrow: '#fed7aa' }, // 橙
+  { stroke: '#38bdf8', arrow: '#bae6fd' }, // スカイブルー
+  { stroke: '#fb7185', arrow: '#fecdd3' }, // ローズ
+  { stroke: '#a3e635', arrow: '#d9f99d' }, // ライム
+  { stroke: '#e879f9', arrow: '#f5d0fe' }, // マゼンタ
+  { stroke: '#818cf8', arrow: '#c7d2fe' }, // インディゴ
+  { stroke: '#2dd4bf', arrow: '#99f6e4' }, // ティール
+];
+
+/**
+ * 交戦線の色を決める。
+ * 同じ戦争 (war_id) の交戦線は同色に揃え、war_id が無い旧データ・単独戦は勢力ペアから決定論的に割り当てる。
+ */
+export function resolveWarLineColor(war: Pick<TimelapseWarSnapshotEntry, 'a' | 'b' | 'war_id'>): WarLineColor {
+  const len = WAR_LINE_PALETTE.length;
+  let key: number;
+  if (typeof war.war_id === 'number' && Number.isFinite(war.war_id)) {
+    key = Math.abs(Math.trunc(war.war_id));
+  } else {
+    const lo = Math.min(war.a, war.b);
+    const hi = Math.max(war.a, war.b);
+    key = Math.abs(Math.imul(lo, 31) + Math.imul(hi, 17));
+  }
+  return WAR_LINE_PALETTE[key % len];
+}
+
 /**
  * タイムラプス再生時の交戦線を 2D オーバーレイ Canvas 上へ描画する（勢力名ラベルの下層に配置）。
  * 既に毎フレーム算出済みの FactionClusterAnchor[]（先頭＝最大連結クラスタ）を再利用するため盤面走査は発生しない。
@@ -86,6 +127,7 @@ export function renderTimelapseWarLines2d(
     const totalCaptures = Math.max(0, (war.a_captures ?? 0) + (war.b_captures ?? 0));
     const intensity = Math.min(1, Math.log10(totalCaptures + 1) / 2.5);
     const baseWidth = Math.max(1.5, Math.min(3.5, 1.6 + intensity * 1.6));
+    const warColor = resolveWarLineColor(war);
 
     // 視認性を確保する暗色縁取り
     ctx.beginPath();
@@ -96,15 +138,17 @@ export function renderTimelapseWarLines2d(
     ctx.setLineDash([]);
     ctx.stroke();
 
-    // 赤〜橙系の交戦線ストローク
+    // 戦争ごとに色分けした交戦線ストローク
     ctx.beginPath();
     ctx.moveTo(x1, y1);
     ctx.quadraticCurveTo(mx, my, x2, y2);
-    ctx.strokeStyle = intensity > 0.4 ? 'rgba(248, 113, 113, 0.92)' : 'rgba(239, 68, 68, 0.84)';
+    ctx.globalAlpha = intensity > 0.4 ? 0.94 : 0.86;
+    ctx.strokeStyle = warColor.stroke;
     ctx.lineWidth = baseWidth;
     ctx.setLineDash([7, 4]);
     ctx.stroke();
     ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
 
     // 攻撃方向が明確な場合は曲線の中点 (t=0.5) に小さな矢尻を描画
     if (war.attacker === war.a || war.attacker === war.b) {
@@ -129,7 +173,7 @@ export function renderTimelapseWarLines2d(
       ctx.lineWidth = baseWidth + 1.8;
       ctx.stroke();
 
-      ctx.strokeStyle = '#fecaca';
+      ctx.strokeStyle = warColor.arrow;
       ctx.lineWidth = Math.max(1.4, baseWidth * 0.85);
       ctx.stroke();
     }

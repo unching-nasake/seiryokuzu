@@ -122,7 +122,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     timelapseFactions,
     timelapseAllianceHistory = [],
     timelapseDiplomacySnapshots = [],
-    showTimelapseWarLines = true,
+    showTimelapseWarLines = false,
     timelapseWars,
     timelapseProtectorates,
     timelapseDisplayedFrameId,
