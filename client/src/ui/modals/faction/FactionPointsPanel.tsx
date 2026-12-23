@@ -179,6 +179,10 @@ export function FactionPointsPanel({
     err.status === 429 ||
     err.status >= 500;
 
+  const isCancelledTransfer = (err: unknown) =>
+    err instanceof ApiError && err.status === 404 && err.code === 'point_op_not_found' &&
+    (err.data as { cancelled?: unknown } | undefined)?.cancelled === true;
+
   const points = detail.points ?? 0;
   const isDeficit = Boolean(detail.ap_refill_halved) || points < 0;
   const settlementIncome = detail.settlement_income ?? 0;
@@ -517,6 +521,7 @@ export function FactionPointsPanel({
           if (mountedRef.current) bumpPendingTick((n) => n + 1);
         },
         onKnownError: (err) => {
+          if (!isCancelledTransfer(err)) return;
           removeStoredPendingSendOp(op.scopeKey, op.opId);
           if (mountedRef.current) bumpPendingTick((n) => n + 1);
           if (err instanceof ApiError && err.status === 404) {
@@ -590,6 +595,7 @@ export function FactionPointsPanel({
           if (mountedRef.current) bumpPendingTick((n) => n + 1);
         },
         onKnownError: (err) => {
+          if (!isCancelledTransfer(err)) return;
           removeStoredPendingRequestOp(op.scopeKey, op.opId);
           if (mountedRef.current) bumpPendingTick((n) => n + 1);
           if (err instanceof ApiError && err.status === 404) {

@@ -137,6 +137,29 @@ async fn lookup_point_op(
     Ok(Some(Json(val).into_response()))
 }
 
+// 照会と取消を同じ書き込みTXで確定し、遅着した元要求を遮断する。
+async fn cancel_missing_transfer(
+    mut tx: sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    faction_id: i64,
+    uid: i64,
+    kind: &str,
+    op_id: &str,
+    hash: &str,
+) -> Response {
+    let body = serde_json::json!({
+        "ok": false, "found": false, "cancelled": true, "code": "point_op_not_found",
+        "error": "前回の操作は未処理でした。遅着した旧操作は無効化済みです。",
+    });
+    if let Err(e) = save_point_op(&mut tx, season_id, faction_id, uid, kind, op_id, hash, &body).await {
+        return api_internal_err("ポイント操作取消結果の保存失敗", e);
+    }
+    if let Err(e) = tx.commit().await {
+        return api_internal_err("ポイント操作取消TXコミット失敗", e);
+    }
+    (StatusCode::NOT_FOUND, Json(body)).into_response()
+}
+
 async fn save_point_op(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
@@ -841,16 +864,7 @@ pub async fn send_faction_points(
                 Ok(Some(replayed)) => return replayed,
                 Ok(None) => {
                     if check_only {
-                        return (
-                            StatusCode::NOT_FOUND,
-                            Json(serde_json::json!({
-                                "ok": false,
-                                "found": false,
-                                "code": "point_op_not_found",
-                                "error": "前回の送金履歴が見つかりませんでした。未処理のため必要に応じて改めて送金してください。",
-                            })),
-                        )
-                            .into_response();
+                        return cancel_missing_transfer(tx, season_id, op_fid, uid, "send", op_id, &req_hash).await;
                     }
                 }
                 Err(r) => return r,
@@ -1092,16 +1106,7 @@ pub async fn request_faction_points(
                 Ok(Some(replayed)) => return replayed,
                 Ok(None) => {
                     if check_only {
-                        return (
-                            StatusCode::NOT_FOUND,
-                            Json(serde_json::json!({
-                                "ok": false,
-                                "found": false,
-                                "code": "point_op_not_found",
-                                "error": "前回の支払要求履歴が見つかりませんでした。未処理のため必要に応じて改めて要求してください。",
-                            })),
-                        )
-                            .into_response();
+                        return cancel_missing_transfer(tx, season_id, op_fid, uid, "request", op_id, &req_hash).await;
                     }
                 }
                 Err(r) => return r,

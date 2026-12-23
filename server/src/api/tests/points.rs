@@ -1796,3 +1796,37 @@ async fn transfer_faction_points_saturates_payee_and_rolls_back_on_credit_failur
         .unwrap();
     assert_eq!(a_pts_after, 450);
 }
+
+#[tokio::test]
+async fn check_before_transfer_blocks_late_original() {
+    for request in [false, true] {
+        let (state, _, _, _, _) = setup_points_api_state().await;
+        let call = |id: &'static str, check: bool| {
+            let state = Arc::clone(&state);
+            async move {
+                let addr = ConnectInfo("127.0.0.9:12360".parse().unwrap());
+                let mut headers = logout_headers("tok_la");
+                headers.insert("x-idempotency-key", HeaderValue::from_static(id));
+                if check {
+                    headers.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+                }
+                let body = Json(PointTransferPayload { target_faction_id: 2, amount: 10 });
+                response_json(if request {
+                    request_faction_points(addr, State(state), headers, body).await
+                } else {
+                    send_faction_points(addr, State(state), headers, body).await
+                }).await
+            }
+        };
+        let late = call("op-original", false);
+        let (status, body) = call("op-original", true).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["cancelled"], true);
+        assert_eq!(call("op-original", true).await.1, body);
+        let result = call("op-replacement", false).await;
+        assert_eq!(result.0, StatusCode::OK);
+        assert_eq!(late.await.1["code"], "point_op_cancelled");
+        assert_eq!(call("op-replacement", true).await, result);
+        assert_eq!(call("op-replacement", false).await, result);
+    }
+}
