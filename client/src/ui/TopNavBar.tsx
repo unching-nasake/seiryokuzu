@@ -1,4 +1,5 @@
-import { level, levels, setLevel } from './mapEffects';
+import { useState } from 'preact/hooks';
+import { level, levels, setEffectsEnabled, setLevel } from './mapEffects';
 import { RefObject } from 'preact';
 import { formatAp } from '../shared/apFormat';
 import {
@@ -78,6 +79,44 @@ export interface TopNavBarProps {
   onToggleSoundMuted: () => void;
   onOpenAuthModal: () => void;
   onLogout: () => void;
+}
+
+function MapEffectSettings() {
+  const [current, setCurrent] = useState(level);
+  const enabled = current > 0;
+  return (
+    <>
+      <button
+        type="button"
+        class={`map-settings-option map-settings-sound-toggle ${enabled ? 'active' : ''}`}
+        aria-pressed={enabled}
+        aria-label="盤面エフェクト"
+        onClick={() => {
+          setEffectsEnabled(!enabled);
+          setCurrent(level);
+        }}
+      >
+        <span>盤面エフェクト</span>
+        <span class="map-settings-toggle-state">{enabled ? 'ON' : 'OFF'}</span>
+      </button>
+      {enabled && (
+        <label class="map-settings-check">
+          演出の強さ
+          <select
+            value={current}
+            onChange={(e) => {
+              setLevel(Number(e.currentTarget.value));
+              setCurrent(level);
+            }}
+          >
+            {levels.slice(1).map((name, i) => (
+              <option key={name} value={i + 1}>{name}</option>
+            ))}
+          </select>
+        </label>
+      )}
+    </>
+  );
 }
 
 /** 画面上部のナビゲーション・ステータスバー */
@@ -323,12 +362,8 @@ export function TopNavBar(props: TopNavBarProps) {
                 </span>
               </label>
               <div class="map-settings-divider" />
-              <label class="map-settings-check">盤面演出
-                <select value={level} onChange={e => setLevel(Number(e.currentTarget.value))}>
-                  {levels.map((name, i) => <option key={i} value={i}>{name}</option>)}
-                </select>
-              </label>
-              <div class="map-settings-title">サウンド</div>
+              <div class="map-settings-title">演出・サウンド</div>
+              <MapEffectSettings />
               <button
                 type="button"
                 class={`map-settings-option map-settings-sound-toggle ${!soundMuted ? 'active' : ''}`}

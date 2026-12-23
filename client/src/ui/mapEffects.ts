@@ -13,10 +13,15 @@ import type { EncirclementTicksMap } from '../shared/encirclement';
 export const MAX_RING_RADIUS = 48;
 export const levels = ['なし', '軽量', '標準', '豪華'];
 const key = 'map-effect-level';
+// 既存の「なし」(0) と互換性を保ち、再開時の強度だけ別に保存する。
+const previousKey = 'map-effect-previous-level';
 export let level = 2;
+let previousLevel = 2;
 try {
   const stored = localStorage.getItem(key);
   if (stored && /^[0-3]$/.test(stored)) level = Number(stored);
+  const previous = localStorage.getItem(previousKey);
+  if (previous && /^[1-3]$/.test(previous)) previousLevel = Number(previous);
 } catch {
   /* 保存できない環境 */
 }
@@ -27,13 +32,19 @@ export function watchLevel(listener: () => void) {
 }
 export function setLevel(value: number) {
   if (!Number.isInteger(value) || !levels[value]) return;
+  if (value === 0 && level > 0) previousLevel = level;
   level = value;
   for (const listener of listeners) listener();
   try {
     localStorage.setItem(key, String(value));
+    if (!value) localStorage.setItem(previousKey, String(previousLevel));
   } catch {
     /* セッションのみ */
   }
+}
+
+export function setEffectsEnabled(enabled: boolean) {
+  if (enabled !== (level > 0)) setLevel(enabled ? previousLevel : 0);
 }
 
 export interface MapFx {

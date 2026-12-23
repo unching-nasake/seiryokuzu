@@ -5,13 +5,24 @@ import {
   boardChanges,
   diplomacyChanges,
   emit,
+  level,
   restoreSupply,
+  setEffectsEnabled,
   setLevel,
   type MapFx,
 } from './mapEffects';
 
 describe('盤面演出', () => {
   afterEach(() => setLevel(2));
+  it.each([1, 2, 3])('エフェクトを再開すると直前の強さ %i に戻る', (value) => {
+    setLevel(value);
+    setEffectsEnabled(false);
+    expect(level).toBe(0);
+    setEffectsEnabled(false);
+    setEffectsEnabled(true);
+    expect(level).toBe(value);
+  });
+
   const camera = { cx: 0, cy: 0, zoom: 10 };
   it('画面外を除き、大量の奪取を集約して激戦の強度を制限する', () => {
     const list: MapFx[] = [];
