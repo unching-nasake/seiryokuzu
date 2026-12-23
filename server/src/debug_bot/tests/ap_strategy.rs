@@ -75,20 +75,24 @@ async fn invasion_prep_reserves_ap_and_launches_war_with_burst_when_ready() {
     let state = setup_two_faction_with_members(20, 20).await;
     {
         let mut board = state.board.write();
+        // 勢力1・2の中核クラスタが空き地に接せず拡張完了した状態（周囲は海）にする
         for cell in &mut board.cells {
             cell.faction_id = 0;
             cell.color_id = 0;
             cell.set_core(false);
+            cell.terrain &= !0x01;
         }
         for y in 49..52 {
             for x in 47..50 {
                 let idx = board.idx(x, y);
+                board.cells[idx].terrain |= 0x01;
                 board.cells[idx].faction_id = 1;
                 board.cells[idx].color_id = 1;
                 board.cell_development[idx] = 1;
             }
             for x in 50..53 {
                 let idx = board.idx(x, y);
+                board.cells[idx].terrain |= 0x01;
                 board.cells[idx].faction_id = 2;
                 board.cells[idx].color_id = 2;
                 board.cell_development[idx] = 1;
@@ -924,13 +928,14 @@ async fn setup_small_adjacent_factions(factions: &[(i64, &str, i64, i64)]) -> Ap
 
     let w = 100usize;
     let h = 100usize;
-    let mut board = Board::from_terrain(w, h, &vec![1u8; w * h]);
-    // 各勢力 3x3 の黒字領土を横一列に隣接配置（dev=1, 中核1マス）
+    let mut board = Board::from_terrain(w, h, &vec![0u8; w * h]);
+    // 各勢力 3x3 の黒字領土を横一列に隣接配置（dev=1, 中核1マス、周囲は海で隣接空き地なし）
     for (i, &(fid, _, _, _)) in factions.iter().enumerate() {
         let x0 = 10 + i * 3;
         for y in 10..13 {
             for x in x0..(x0 + 3) {
                 let idx = board.idx(x, y);
+                board.cells[idx].terrain |= 0x01;
                 board.cells[idx].faction_id = fid as u16;
                 board.cells[idx].color_id = (fid % 250) as u8;
                 board.cell_development[idx] = 1;
@@ -2346,4 +2351,175 @@ async fn remote_war_without_adjacent_enemy_prioritizes_unclaimed_even_solo() {
             .await
             .unwrap();
     assert_eq!(strat_c, "invade");
+}
+
+#[test]
+fn board_summary_detects_core_cluster_unclaimed_neighbor() {
+    // CHUNK_SIZE の倍数である 100x100 盤面を初期状態（海）から構築
+    let mut board = Board::from_terrain(100, 100, &vec![0u8; 10_000]);
+
+    // 勢力1: (1,1) 中核、(2,1) 領土、(3,1) 未占領陸地 -> 中核クラスタが空き地に隣接
+    for (x, y, fid, core) in [
+        (1usize, 1usize, 1u16, true),
+        (2, 1, 1, false),
+        (3, 1, 0, false),
+    ] {
+        let idx = board.idx(x, y);
+        board.cells[idx].terrain |= 0x01;
+        board.cells[idx].faction_id = fid;
+        board.cells[idx].set_core(core);
+    }
+
+    // 勢力2: (1,4) 中核は周囲が海で空き地なし、(6,4)-(7,4) 飛地が未占領陸地 (8,4) に隣接
+    for (x, y, fid, core) in [
+        (1usize, 4usize, 2u16, true),
+        (6, 4, 2, false),
+        (7, 4, 2, false),
+        (8, 4, 0, false),
+    ] {
+        let idx = board.idx(x, y);
+        board.cells[idx].terrain |= 0x01;
+        board.cells[idx].faction_id = fid;
+        board.cells[idx].set_core(core);
+    }
+
+    // 勢力3: 中核2つ。1つめ (1,7) は海で孤立、2つめ (5,7) は未占領陸地 (6,7) に隣接
+    for (x, y, fid, core) in [
+        (1usize, 7usize, 3u16, true),
+        (5, 7, 3, true),
+        (6, 7, 0, false),
+    ] {
+        let idx = board.idx(x, y);
+        board.cells[idx].terrain |= 0x01;
+        board.cells[idx].faction_id = fid;
+        board.cells[idx].set_core(core);
+    }
+
+    let summary = strategy::BoardSummary::from_board(&board);
+    assert!(summary.has_unclaimed_neighbor.contains(&1));
+    assert!(summary.has_core_cluster_unclaimed_neighbor.contains(&1));
+    assert!(!summary.can_declare_war_by_core_cluster(1));
+
+    // 勢力2は飛地のみ空き地に接しているため、中核クラスタ基準では開戦可能
+    assert!(summary.has_unclaimed_neighbor.contains(&2));
+    assert!(!summary.has_core_cluster_unclaimed_neighbor.contains(&2));
+    assert!(summary.can_declare_war_by_core_cluster(2));
+
+    // 勢力3は2つめの中核クラスタが空き地に接しているため開戦不可
+    assert!(summary.has_unclaimed_neighbor.contains(&3));
+    assert!(summary.has_core_cluster_unclaimed_neighbor.contains(&3));
+    assert!(!summary.can_declare_war_by_core_cluster(3));
+}
+
+#[test]
+fn core_cluster_unclaimed_blocks_invasion_prep_for_all_profiles() {
+    let mut blocked_summary = strategy::BoardSummary::default();
+    blocked_summary.territory.insert(1, 30);
+    blocked_summary.territory.insert(2, 10);
+    blocked_summary.adjacent_factions.entry(1).or_default().insert(2);
+    blocked_summary.adjacent_factions.entry(2).or_default().insert(1);
+    blocked_summary.has_unclaimed_neighbor.insert(1);
+    blocked_summary
+        .has_core_cluster_unclaimed_neighbor
+        .insert(1);
+
+    let active_wars = HashSet::new();
+    let truce_remaining = HashMap::new();
+    let alliance_of = HashMap::new();
+    let alliance_members = BTreeMap::new();
+    let suzerain_of = HashMap::new();
+    let protected_fids = HashSet::new();
+    let human_fids = HashSet::new();
+    let mut economy_by_fid = HashMap::new();
+    economy_by_fid.insert(
+        1u16,
+        crate::board::FactionEconomySnapshot {
+            income: 100,
+            upkeep: 20,
+            tribute_delta: 0,
+            net: 80,
+        },
+    );
+    let mut faction_points = HashMap::new();
+    faction_points.insert(1i64, 500);
+    let mut faction_ap_stats = HashMap::new();
+    faction_ap_stats.insert(
+        1i64,
+        strategy::FactionApStats {
+            member_count: 1,
+            total_ap: 100,
+            avg_ap: 100,
+            max_ap: 100,
+            min_ap: 100,
+        },
+    );
+    let ap_scale = ApScale::from_bounds(10_000, 10, 50);
+    let rules = crate::board::GameRulesConfig::default();
+    let config = profile::DebugBotConfig {
+        mode: profile::DebugBotMode::Full,
+        war_declare_prob: 1.0,
+        diplomacy_interval_steps: 5,
+        ..Default::default()
+    };
+
+    for personality in [
+        BotPersonality::Expansionist,
+        BotPersonality::Aggressive,
+        BotPersonality::Defensive,
+        BotPersonality::Opportunist,
+    ] {
+        let mut personalities = HashMap::new();
+        personalities.insert(1i64, personality);
+        personalities.insert(2i64, BotPersonality::Defensive);
+
+        // 既存 PreparingInvasion も解除され、新規開始もしない
+        let mut ap_plans = HashMap::new();
+        ap_plans.insert(
+            1i64,
+            FactionApPlan::PreparingInvasion {
+                target_fid: 2,
+                target_ap: 150,
+                started_step: 0,
+                deadline_step: 20,
+            },
+        );
+        for seed in 0..20u64 {
+            let mut rng = profile::BotRng::new(seed);
+            let mut report = strategy::StrategyStepReport::default();
+            strategy::refresh_faction_ap_plans(
+                &strategy::ApPlanRefreshInput {
+                    step: 1,
+                    summary: &blocked_summary,
+                    active_wars: &active_wars,
+                    truce_remaining: &truce_remaining,
+                    alliance_of: &alliance_of,
+                    alliance_members: &alliance_members,
+                    suzerain_of: &suzerain_of,
+                    protected_fids: &protected_fids,
+                    human_fids: &human_fids,
+                    economy_by_fid: Some(&economy_by_fid),
+                    faction_points: &faction_points,
+                    faction_ap_stats: &faction_ap_stats,
+                    ap_scale: &ap_scale,
+                    rules: &rules,
+                    config: &config,
+                    personalities: &personalities,
+                },
+                &mut ap_plans,
+                &mut rng,
+                &mut report,
+            );
+            assert_eq!(
+                report.invasion_preps_started, 0,
+                "{personality:?} should not start invasion prep while core cluster has unclaimed neighbor"
+            );
+            assert!(
+                !matches!(
+                    ap_plans.get(&1),
+                    Some(FactionApPlan::PreparingInvasion { .. })
+                ),
+                "{personality:?} should drop PreparingInvasion while core cluster has unclaimed neighbor"
+            );
+        }
+    }
 }

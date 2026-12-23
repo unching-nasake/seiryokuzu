@@ -77,6 +77,9 @@ pub(super) async fn step_war_declarations(
             let Some(att_u16) = u16::try_from(att).ok() else {
                 continue;
             };
+            if !summary.can_declare_war_by_core_cluster(att_u16) {
+                continue;
+            }
             let att_enemies_cnt = ctx.enemies_by_fid.get(&att).map_or(0, HashSet::len);
             let att_threatened = summary.core_threatened_by.get(&att_u16).is_some_and(|set| {
                 set.iter()
@@ -161,6 +164,10 @@ pub(super) async fn step_war_declarations(
             let Ok(att_u16) = u16::try_from(att) else {
                 continue;
             };
+            // 中核を含むクラスタの隣接空き地が埋まって拡張できなくなるまでは開戦しない
+            if !summary.can_declare_war_by_core_cluster(att_u16) {
+                continue;
+            }
             let Some(adjs) = summary.adjacent_factions.get(&att_u16) else {
                 continue;
             };
