@@ -20,7 +20,6 @@ import {
   WireActionMode,
 } from '../shared/protocol';
 import { isSoundMuted } from '../shared/sound';
-import { resolveTimelapsePanelVisibility } from '../shared/timelapse';
 import { setPreloadReloadBlocker } from '../shared/preloadRecovery';
 import { LazyAdminPage, LazyDebugPanel } from './HudSubcomponents';
 import type { FactionModalTab } from './FactionModal';
@@ -28,7 +27,7 @@ import { BoardViewportOverlays, WebGlUnsupportedView } from './BoardViewportOver
 import { BottomHudHost } from './BottomHudHost';
 import { GameModalsHost } from './GameModalsHost';
 import { Minimap } from './Minimap';
-import { TimelapseEventFeed, TimelapseLeaderboard } from './lazyControls';
+import { TimelapseLeaderboard } from './lazyControls';
 import { HighlightedLogArea, TopBannerStack } from './TopBannerStack';
 import {
   isAdminPath,
@@ -99,7 +98,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     setPreloadReloadBlocker('game-view', true);
     return () => setPreloadReloadBlocker('game-view', false);
   }, []);
-  const { isMobile, isTouchUi } = useCompactViewport();
+  const { isTouchUi } = useCompactViewport();
   const {
     canvasRef, labelCanvasRef, labelCtxRef, rendererRef, buffersRef,
     encirclementTicksMapRef, encirclementActiveMapRef, encirclementVersionRef, netWorkerRef, logicWorkerRef, nextInspectReqIdRef,
@@ -156,49 +155,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   );
   const {
     confirmTapMode, setConfirmTapMode, showMinimap, handleToggleShowMinimap,
-    showTimelapseLeaderboard, handleToggleTimelapseLeaderboard,
-    showTimelapseEventLog, handleToggleTimelapseEventLog,
-    activeCompactTimelapsePanel, setActiveCompactTimelapsePanel,
+    showTimelapseLeaderboard, handleToggleTimelapseLeaderboard, toggleTimelapseLeaderboard,
   } = useMapPreferences();
-  const {
-    leaderboardVisible: timelapseLeaderboardVisible,
-    eventLogVisible: timelapseEventLogVisible,
-  } = resolveTimelapsePanelVisibility({
-    isCompact: isMobile,
-    showLeaderboard: showTimelapseLeaderboard,
-    showEventLog: showTimelapseEventLog,
-    activeCompactPanel: activeCompactTimelapsePanel,
-  });
-  const handleToggleTimelapseLeaderboardPanel = useCallback(
-    (checked: boolean) => {
-      if (checked) {
-        setActiveCompactTimelapsePanel('leaderboard');
-        handleToggleTimelapseLeaderboard(true);
-      } else {
-        handleToggleTimelapseLeaderboard(false);
-        if (isMobile) setActiveCompactTimelapsePanel(null);
-      }
-    },
-    [handleToggleTimelapseLeaderboard, isMobile, setActiveCompactTimelapsePanel]
-  );
-  const handleToggleTimelapseEventLogPanel = useCallback(
-    (checked: boolean) => {
-      if (checked) {
-        setActiveCompactTimelapsePanel('eventLog');
-        handleToggleTimelapseEventLog(true);
-      } else {
-        handleToggleTimelapseEventLog(false);
-        if (isMobile) setActiveCompactTimelapsePanel(null);
-      }
-    },
-    [handleToggleTimelapseEventLog, isMobile, setActiveCompactTimelapsePanel]
-  );
-  const toggleTimelapseLeaderboardPanel = useCallback(() => {
-    handleToggleTimelapseLeaderboardPanel(!timelapseLeaderboardVisible);
-  }, [handleToggleTimelapseLeaderboardPanel, timelapseLeaderboardVisible]);
-  const toggleTimelapseEventLogPanel = useCallback(() => {
-    handleToggleTimelapseEventLogPanel(!timelapseEventLogVisible);
-  }, [handleToggleTimelapseEventLogPanel, timelapseEventLogVisible]);
   const [timelapseShortcutsOpen, setTimelapseShortcutsOpen] = useState<boolean>(false);
   const [soundMuted, setSoundMutedState] = useState<boolean>(isSoundMuted);
   const iosPwaHint = isIosNonStandaloneBrowser();
@@ -555,7 +513,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     stateRef,
     showFactionNamesRef,
     showTimelapseWarLinesRef,
-    showTimelapseLeaderboard: timelapseLeaderboardVisible,
+    showTimelapseLeaderboard,
     factionLabelsRef,
     labelDirtyRef,
     labelGenRef,
@@ -586,7 +544,6 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     effectiveTopBannerAlliances,
     hasTimelapseDiplomacyData,
     hasTimelapseAllianceData,
-    hasTimelapseEvents,
     currentTimelapseDiplomacySnapshot,
     currentTimelapseRankingAlliances,
     prevTimelapseRankingAlliances,
@@ -1912,8 +1869,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     setPinnedFactionId,
     clearHighlightedLogArea: clearHighlightedLogAreaCallback,
     setTimelapseSpeed,
-    toggleTimelapseLeaderboard: toggleTimelapseLeaderboardPanel,
-    toggleTimelapseEventLog: toggleTimelapseEventLogPanel,
+    toggleTimelapseLeaderboard,
     toggleTimelapseWarLines,
     setTimelapseShortcutsOpen,
     setShowFactionNames,
@@ -2162,22 +2118,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         />
       )}
 
-      {/* タイムラプス用 流れるイベントログ */}
-      {timelapseMode && timelapseEventLogVisible && (
-        <TimelapseEventFeed
-          displayedFrameId={timelapseDisplayedFrameId}
-          factionMap={timelapseFactionMap}
-          frameEvents={timelapseFrameEvents}
-          cumulativeEvents={timelapseCumulativeEvents}
-          eventFrameIdMap={timelapseEventFrameIdMap}
-          hasAnyEvents={hasTimelapseEvents}
-          onSeekToEvent={handleSeekToTimelapseEvent}
-          onClose={() => handleToggleTimelapseEventLogPanel(false)}
-        />
-      )}
-
       {/* タイムラプス用 勢力リーダーボード・情勢 */}
-      {timelapseMode && timelapseLeaderboardVisible && (
+      {timelapseMode && showTimelapseLeaderboard && (
         <TimelapseLeaderboard
           state={timelapseLeaderboard}
           displayedFrameId={timelapseDisplayedFrameId}
@@ -2191,7 +2133,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           cumulativeEvents={timelapseCumulativeEvents}
           eventFrameIdMap={timelapseEventFrameIdMap}
           onSeekToEvent={handleSeekToTimelapseEvent}
-          onClose={() => handleToggleTimelapseLeaderboardPanel(false)}
+          onClose={() => handleToggleTimelapseLeaderboard(false)}
         />
       )}
 
@@ -2244,10 +2186,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           timelapseLoadFailed,
           timelapseDownloading,
           timelapseDownloadProgress,
-          showTimelapseLeaderboard: timelapseLeaderboardVisible,
-          onToggleTimelapseLeaderboard: handleToggleTimelapseLeaderboardPanel,
-          showTimelapseEventLog: timelapseEventLogVisible,
-          onToggleTimelapseEventLog: handleToggleTimelapseEventLogPanel,
+          showTimelapseLeaderboard,
+          onToggleTimelapseLeaderboard: handleToggleTimelapseLeaderboard,
           showTimelapseWarLines,
           hasTimelapseDiplomacyData,
           onToggleTimelapseWarLines: setShowTimelapseWarLines,
@@ -2263,8 +2203,6 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
               showFactionNames,
               showLeaderboard: showTimelapseLeaderboard,
               showWarLines: showTimelapseWarLines,
-              showEventLog: showTimelapseEventLog,
-              activeCompactPanel: activeCompactTimelapsePanel,
             }),
           onCancelTimelapseDownload: cancelTimelapseDownload,
         }}

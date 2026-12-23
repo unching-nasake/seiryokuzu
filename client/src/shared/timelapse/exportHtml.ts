@@ -8,7 +8,6 @@ import {
   STANDALONE_TIMELAPSE_META_ID,
 } from './codec';
 import {
-  resolveInitialActiveCompactPanel,
   ParsedTimelapseBundle,
   StandaloneTimelapseInitialSettings,
   StandaloneTimelapseMeta,
@@ -109,12 +108,6 @@ function buildStandaloneTimelapseHtmlPrefix(
         : {}),
       ...(initialSettings.showWarLines !== undefined
         ? { showWarLines: Boolean(initialSettings.showWarLines) }
-        : {}),
-      ...(initialSettings.showEventLog !== undefined
-        ? { showEventLog: Boolean(initialSettings.showEventLog) }
-        : {}),
-      ...(initialSettings.activeCompactPanel !== undefined
-        ? { activeCompactPanel: resolveInitialActiveCompactPanel(initialSettings.activeCompactPanel) }
         : {}),
     },
   };

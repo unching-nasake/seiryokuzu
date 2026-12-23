@@ -7,7 +7,7 @@ import {
   TimelapseSeekbarEventMarker,
 } from '../shared/timelapse';
 import { OVERLAY_LABELS } from './appHelpers';
-import { IconDownload, IconHelp, IconScroll, IconSliders, IconTrophy } from './Icons';
+import { IconDownload, IconHelp, IconSliders, IconTrophy } from './Icons';
 import { useCompactViewport } from './useCompactViewport';
 
 export interface TimelapseSeasonControls {
@@ -44,9 +44,6 @@ export interface TimelapseBarProps extends Partial<TimelapseSeasonControls> {
   // リーダーボード表示トグル（アプリ内・スタンドアロン共通）
   showLeaderboard?: boolean;
   onToggleShowLeaderboard?: (checked: boolean) => void;
-  // 流れるイベントログ表示トグル（アプリ内・スタンドアロン共通）
-  showEventLog?: boolean;
-  onToggleShowEventLog?: (checked: boolean) => void;
   // 交戦線表示トグル・出来事シークバーマーカー（外交データあり時）
   showWarLines?: boolean;
   hasDiplomacyData?: boolean;
@@ -97,8 +94,6 @@ export function TimelapseBar(props: TimelapseBarProps) {
     showFactionNames = true,
     showLeaderboard = false,
     onToggleShowLeaderboard,
-    showEventLog = false,
-    onToggleShowEventLog,
     showWarLines = true,
     hasDiplomacyData = false,
     onToggleShowWarLines,
@@ -361,28 +356,6 @@ export function TimelapseBar(props: TimelapseBarProps) {
                         </span>
                       </label>
                     )}
-                    {onToggleShowEventLog && (
-                      <label
-                        class="map-settings-check"
-                        title={
-                          isTouchUi
-                            ? '流れるイベントログ表示を切り替え'
-                            : '流れるイベントログ表示を切り替え (E)'
-                        }
-                      >
-                        <input
-                          type="checkbox"
-                          checked={showEventLog}
-                          onChange={(e) =>
-                            onToggleShowEventLog((e.target as HTMLInputElement).checked)
-                          }
-                        />
-                        <span>
-                          流れるログを表示
-                          {!isTouchUi && <span class="desktop-only-inline"> (E)</span>}
-                        </span>
-                      </label>
-                    )}
                     {hasDiplomacyData && onToggleShowWarLines && (
                       <label
                         class="map-settings-check"
@@ -429,22 +402,6 @@ export function TimelapseBar(props: TimelapseBarProps) {
                 >
                   <IconTrophy />
                   <span>{hasDiplomacyData ? '情勢' : 'ランキング'}</span>
-                </button>
-              )}
-              {onToggleShowEventLog && (
-                <button
-                  type="button"
-                  class={`btn btn-sm btn-with-icon ${showEventLog ? 'btn-primary' : ''}`}
-                  aria-pressed={showEventLog}
-                  title={
-                    isTouchUi
-                      ? '左上の流れるイベントログ表示を切り替え'
-                      : '左上の流れるイベントログ表示を切り替え (E)'
-                  }
-                  onClick={() => onToggleShowEventLog(!showEventLog)}
-                >
-                  <IconScroll />
-                  <span>ログ</span>
                 </button>
               )}
               {hasDiplomacyData && onToggleShowWarLines && (

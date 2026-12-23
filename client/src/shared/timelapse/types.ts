@@ -49,42 +49,7 @@ export interface StandaloneTimelapseInitialSettings {
   showFactionNames: boolean;
   showLeaderboard?: boolean;
   showWarLines?: boolean;
-  showEventLog?: boolean;
-  activeCompactPanel?: TimelapseCompactPanel;
   gameTitle?: string;
-}
-
-export type TimelapseCompactPanel = 'leaderboard' | 'eventLog' | null;
-
-/** 永続化・書き出し設定からコンパクト表示時の選択パネルを復元する（旧データ・未設定は leaderboard） */
-export function resolveInitialActiveCompactPanel(value: unknown): TimelapseCompactPanel {
-  if (value === 'leaderboard' || value === 'eventLog' || value === null) {
-    return value;
-  }
-  return 'leaderboard';
-}
-
-/** 画面幅に応じたタイムラプス2パネル（情勢・流れるログ）の同時表示／排他表示を解決する */
-export function resolveTimelapsePanelVisibility(options: {
-  isCompact: boolean;
-  showLeaderboard: boolean;
-  showEventLog: boolean;
-  activeCompactPanel: TimelapseCompactPanel;
-}): { leaderboardVisible: boolean; eventLogVisible: boolean } {
-  const { isCompact, showLeaderboard, showEventLog, activeCompactPanel } = options;
-  if (!isCompact) {
-    return { leaderboardVisible: showLeaderboard, eventLogVisible: showEventLog };
-  }
-  if (showLeaderboard && showEventLog) {
-    if (activeCompactPanel === 'eventLog') {
-      return { leaderboardVisible: false, eventLogVisible: true };
-    }
-    if (activeCompactPanel === 'leaderboard') {
-      return { leaderboardVisible: true, eventLogVisible: false };
-    }
-    return { leaderboardVisible: false, eventLogVisible: false };
-  }
-  return { leaderboardVisible: showLeaderboard, eventLogVisible: showEventLog };
 }
 
 export interface TimelapseFactionCountEntry {

@@ -1,7 +1,5 @@
 export {
   resolveStandaloneOverlayMode,
-  resolveInitialActiveCompactPanel,
-  resolveTimelapsePanelVisibility,
   getTimelapseCacheLimit,
   touchTimelapseCacheEntry,
   putTimelapseCacheEntry,
@@ -14,7 +12,6 @@ export type {
   TimelapseBundleHeader,
   ParsedTimelapseBundle,
   StandaloneTimelapseInitialSettings,
-  TimelapseCompactPanel,
   TimelapseFactionCountEntry,
   TimelapseLeaderboardSnapshot,
   TimelapseLeaderboardState,
