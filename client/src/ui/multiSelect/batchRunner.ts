@@ -31,6 +31,7 @@ import {
   ActionMode,
   CELL_BYTES,
   CostConfig,
+  DEFAULT_MAX_DEVELOPMENT,
   MAX_LAYERS,
   WireActionMode,
 } from '../../shared/protocol';
@@ -765,7 +766,7 @@ export async function executeMultiSelectBatch(
             ? liveDevCells[step.y * curBoardW + step.x]
             : 0;
         const maxDevelopment =
-          ctx.stateRef.current.season.game_rules?.max_development ?? 100;
+          ctx.stateRef.current.season.game_rules?.max_development ?? DEFAULT_MAX_DEVELOPMENT;
         return evaluateLiveBatchStep(
           stepItem,
           { ...liveCell, nearestCoreDist },
@@ -777,6 +778,7 @@ export async function executeMultiSelectBatch(
             maxDevelopment,
             liveDev,
             targetLayers: step.finalTargetLayer,
+            plannedStepCostAp: step.stepCostAp,
             minExpectedLayers,
             costConfig: effCfg,
             warFactionIds: ctx.stateRef.current.myWarSet,

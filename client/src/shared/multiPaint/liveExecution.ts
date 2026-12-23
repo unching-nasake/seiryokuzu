@@ -200,6 +200,7 @@ export function evaluateLiveBatchStep(
     maxDevelopment?: number;
     liveDev?: number;
     targetLayers?: number | null;
+    plannedStepCostAp?: number;
     minExpectedLayers?: number;
     costConfig?: CostConfig;
     warFactionIds: ReadonlySet<number>;
@@ -252,7 +253,12 @@ export function evaluateLiveBatchStep(
         reason: `目標開発度${opts.targetLayers}に到達済みです`,
       };
     }
-    return { action: 'send', confirmWar: false, expectedCostAp: computeDevelopApCost(curDev, cfg) };
+    const liveCost = computeDevelopApCost(curDev, cfg);
+    const maxApprovedCost = opts.plannedStepCostAp ?? item.firstStepCostAp ?? item.costAp;
+    if (liveCost > maxApprovedCost) {
+      return { action: 'skip', reason: '状態変化により必要APが増加したためスキップしました' };
+    }
+    return { action: 'send', confirmWar: false, expectedCostAp: liveCost };
   }
 
   if (item.kind === 'reinforce') {
