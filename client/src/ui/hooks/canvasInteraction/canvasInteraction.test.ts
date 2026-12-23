@@ -1,3 +1,4 @@
+import { computeInspectConditionKey } from './useCanvasInspect';
 import { describe, expect, it, vi } from 'vitest';
 import {
   AutoPaintRect,
@@ -25,6 +26,7 @@ import {
 } from './multiSelectPointer';
 import {
   computeHudClearanceShift,
+  handleNormalBoardClick,
   executeSingleCellAction,
   ExecuteSingleCellActionDeps,
   resolveWireAction,
@@ -195,6 +197,249 @@ describe('computeHudClearanceShift', () => {
         topBarBottom: 50,
       })
     ).toBe(0);
+  });
+
+  it('タッチ選択の遅延HUD避けパンはミニマップ移動・選択解除・盤面再生成・タイムラプス切替後に実行せず、未変更時のみ実行する', () => {
+    const rafQueue: Array<() => void> = [];
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    vi.stubGlobal('window', {
+      requestAnimationFrame: (cb: () => void) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+    });
+    vi.stubGlobal('document', {
+      querySelector: (sel: string) => {
+        if (sel === '.bottom-hud') return { getBoundingClientRect: () => ({ top: 400 }) };
+        if (sel === '.top-bar') return { getBoundingClientRect: () => ({ bottom: 50 }) };
+        return null;
+      },
+    });
+    const flushDoubleRaf = () => {
+      const first = rafQueue.splice(0);
+      for (const cb of first) cb();
+      const second = rafQueue.splice(0);
+      for (const cb of second) cb();
+    };
+    try {
+      const makeCtx = () => {
+        const renderer = {
+          camera: { cx: 10, cy: 10, zoom: 20 },
+          cameraVersion: 1,
+          panBy: vi.fn(),
+          focusOn(cx: number, cy: number) {
+            this.camera.cx = cx;
+            this.camera.cy = cy;
+            this.cameraVersion += 1;
+          },
+        };
+        const stateRef = {
+          current: {
+            user: null,
+            factions: [],
+            season: { season_id: 1, phase: 'active' } as never,
+            actionMode: 0 as const,
+            selectedColorId: 1,
+            paintColorId: null,
+            eyedropperActive: false,
+            selectedCell: null as { x: number; y: number } | null,
+            confirmTapMode: false,
+            timelapseMode: false,
+            boardWidth: 100,
+            boardHeight: 100,
+          },
+        };
+        const liveViewGenRef = { current: 1 };
+        const deps = {
+          canvasRef: { current: { getBoundingClientRect: () => ({ top: 0, height: 600 }) } as never },
+          rendererRef: { current: renderer as never },
+          stateRef,
+          liveViewGenRef,
+          hoverInfoRef: { current: null },
+          selectedInfoRef: { current: null },
+          cessionPreviewRef: { current: null },
+          multiSelectActiveRef: { current: false },
+          multiSelectRunningRef: { current: false },
+          factionSpawnPickActiveRef: { current: false },
+          setFactionSpawnPickActive: vi.fn(),
+          setFactionSpawnCell: vi.fn(),
+          readCellOwnerAndTerrain: vi.fn(),
+          pickColorAt: vi.fn(),
+          notifyInspectListeners: vi.fn(),
+          openFactionModal: vi.fn(),
+          setSelectedCell: vi.fn(
+            (
+              next:
+                | { x: number; y: number }
+                | null
+                | ((prev: { x: number; y: number } | null) => { x: number; y: number } | null)
+            ) => {
+              stateRef.current.selectedCell =
+                typeof next === 'function' ? next(stateRef.current.selectedCell) : next;
+            }
+          ),
+          setPinnedFactionId: vi.fn(),
+          addToast: vi.fn(),
+        };
+        return { renderer, stateRef, liveViewGenRef, deps };
+      };
+
+      // 1) Aを選択 -> RAF保留 -> ミニマップでBへ移動 -> RAF解放でもBを維持し panBy しない
+      const c1 = makeCtx();
+      handleNormalBoardClick(c1.deps, { x: 10, y: 15 }, true, vi.fn());
+      c1.renderer.focusOn(80, 80);
+      flushDoubleRaf();
+      expect(c1.renderer.panBy).not.toHaveBeenCalled();
+      expect(c1.renderer.camera.cx).toBe(80);
+      expect(c1.renderer.camera.cy).toBe(80);
+
+      // 2) 選択解除後・盤面再生成(liveViewGen変化)後・タイムラプス切替後も panBy しない
+      const c2 = makeCtx();
+      handleNormalBoardClick(c2.deps, { x: 10, y: 15 }, true, vi.fn());
+      c2.stateRef.current.selectedCell = null;
+      flushDoubleRaf();
+      expect(c2.renderer.panBy).not.toHaveBeenCalled();
+
+      const c3 = makeCtx();
+      handleNormalBoardClick(c3.deps, { x: 10, y: 15 }, true, vi.fn());
+      c3.liveViewGenRef.current += 1;
+      flushDoubleRaf();
+      expect(c3.renderer.panBy).not.toHaveBeenCalled();
+
+      const c4 = makeCtx();
+      handleNormalBoardClick(c4.deps, { x: 10, y: 15 }, true, vi.fn());
+      c4.stateRef.current.timelapseMode = true;
+      flushDoubleRaf();
+      expect(c4.renderer.panBy).not.toHaveBeenCalled();
+
+      // 3) 通常のタッチ選択（操作・世代不変）では従来どおり HUD 補正パンが実行される
+      const c5 = makeCtx();
+      handleNormalBoardClick(c5.deps, { x: 10, y: 15 }, true, vi.fn());
+      flushDoubleRaf();
+      expect(c5.renderer.panBy).toHaveBeenCalledWith(0, -44);
+    } finally {
+      vi.stubGlobal('window', origWindow);
+      vi.stubGlobal('document', origDocument);
+    }
+  });
+});
+
+describe('executeSingleCellAction: inspect mode and condition matching', () => {
+  it('同一マスでも開発不可inspect→塗り切替時は旧エラーを出さず待機し、最新inspect取得後に1回送信する（逆方向・AP上限変更含む）', () => {
+    const postMessage = vi.fn();
+    const addToast = vi.fn();
+    const stateRef = {
+      current: {
+        user: {
+          id: 1,
+          username: 'u1',
+          ap: 500,
+          max_ap: 1000,
+          faction_id: 2,
+          permissions: { is_leader: true, is_vice_leader: false, can_declare_war: true, can_manage_members: true, can_recolor: true },
+        } as never,
+        factions: [],
+        season: {
+          season_id: 1,
+          phase: 'active' as const,
+          effective_max_ap: 1000,
+          cost_config: { claim_cost: 10, reinforce_cost: 5, enemy_normal_multiplier: 1, enemy_core_multiplier: 1.5, core_distance_threshold: 15, core_distance_step: 10, core_distance_rate: 1, encirclement_attack_discount_pct: 0, dev_ap_base_cost: 100 },
+          game_rules: { max_layers: 10, max_development: 5 },
+        } as never,
+        actionMode: 2 as 0 | 1 | 2,
+        selectedColorId: 1,
+        paintColorId: null,
+        eyedropperActive: false,
+        selectedCell: { x: 4, y: 4 },
+        confirmTapMode: false,
+      },
+    };
+    const deps = {
+      netWorkerRef: { current: { postMessage } as never },
+      boardSyncedRef: { current: true },
+      stateRef,
+      nextActionIdRef: { current: 1 },
+      wsGenRef: { current: 1 },
+      sentActionQueueRef: { current: [] },
+      readCellOwnerAndTerrain: vi.fn(),
+      readLiveCellForBatch: vi.fn(() => ({ terrain: 1, factionId: 2, colorId: 1, layers: 1, adjacent: true })),
+      checkLiveOverseasCoastalAccess: vi.fn(() => true),
+      openAuthModal: vi.fn(),
+      openFactionModal: vi.fn(),
+      setFactionSpawnCell: vi.fn(),
+      setPendingJoinFactionId: vi.fn(),
+      setPendingWar: vi.fn(),
+      setSelectedCell: vi.fn(),
+      addToast,
+    };
+
+    // 1) 非中核セルの開発不可 inspect を保持した状態で塗りモード(0)へ切替
+    const staleDevInfo = {
+      x: 4,
+      y: 4,
+      terrain: 1,
+      colorId: 1,
+      layers: 1,
+      isCore: false,
+      assimilationTicks: 0,
+      oldCoreFaction: 0,
+      oldCoreTtl: 0,
+      factionId: 2,
+      isEnclave: false,
+      coreDistance: 1,
+      coreDistanceAddedAp: 0,
+      canExecute: false,
+      actionLabel: 'マス開発',
+      costAp: 0,
+      needsWarConfirm: false,
+      blockedReason: '中核マスのみ開発できます（先に中核化してください）',
+      inspectMode: 2 as const,
+      inspectConditionKey: computeInspectConditionKey(stateRef.current, 2),
+    };
+    stateRef.current.actionMode = 0;
+
+    // 新 inspect 保留中にクリックしても旧開発エラーは出さず送信もしない
+    executeSingleCellAction(deps, 4, 4, staleDevInfo);
+    expect(postMessage).not.toHaveBeenCalled();
+    expect(addToast).toHaveBeenCalledWith(
+      '操作条件の変更を反映中です。少し待ってから再度お試しください',
+      'info'
+    );
+    expect(addToast).not.toHaveBeenCalledWith(
+      '中核マスのみ開発できます（先に中核化してください）',
+      'error'
+    );
+
+    // 2) 塗りモードの最新 inspect が届いたら適切に1回だけ送信する
+    const freshPaintInfo = {
+      ...staleDevInfo,
+      canExecute: true,
+      actionLabel: '自領地を重ね塗り',
+      costAp: 5,
+      blockedReason: '',
+      inspectMode: 0 as const,
+      inspectConditionKey: computeInspectConditionKey(stateRef.current, 0),
+    };
+    executeSingleCellAction(deps, 4, 4, freshPaintInfo);
+    expect(postMessage).toHaveBeenCalledTimes(1);
+
+    // 3) 逆方向: 塗り可能 inspect を保持したまま開発モード(2)へ切替 -> 未確認費用で送信しない
+    postMessage.mockClear();
+    addToast.mockClear();
+    stateRef.current.actionMode = 2;
+    executeSingleCellAction(deps, 4, 4, freshPaintInfo);
+    expect(postMessage).not.toHaveBeenCalled();
+    expect(addToast).toHaveBeenCalledWith(
+      '操作条件の変更を反映中です。少し待ってから再度お試しください',
+      'info'
+    );
+
+    // 4) AP上限変更後も旧条件の inspect では送信せず待機する
+    stateRef.current.actionMode = 0;
+    (stateRef.current.season as unknown as { effective_max_ap: number }).effective_max_ap = 500;
+    executeSingleCellAction(deps, 4, 4, freshPaintInfo);
+    expect(postMessage).not.toHaveBeenCalled();
   });
 });
 

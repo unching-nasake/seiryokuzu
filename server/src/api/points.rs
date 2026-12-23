@@ -25,6 +25,13 @@ fn extract_idempotency_key(headers: &HeaderMap) -> Result<Option<String>, Respon
     Ok(Some(s.to_string()))
 }
 
+fn is_point_op_check_only(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-point-op-check-only")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
+}
+
 pub(crate) fn canonical_request_hash(raw: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in raw.as_bytes() {
@@ -87,6 +94,7 @@ async fn lookup_point_op(
     op_id: &str,
     actor_uid: i64,
     request_hash: &str,
+    check_only: bool,
 ) -> Result<Option<Response>, Response> {
     let row: Option<(i64, String, String)> = sqlx::query_as(
         "SELECT actor_user_id, request_hash, response_json
@@ -111,6 +119,21 @@ async fn lookup_point_op(
     }
     let val: serde_json::Value = serde_json::from_str(&saved_response)
         .unwrap_or_else(|_| serde_json::json!({ "ok": true }));
+    if val.get("cancelled").and_then(|v| v.as_bool()) == Some(true) {
+        if check_only {
+            return Ok(Some((StatusCode::NOT_FOUND, Json(val)).into_response()));
+        }
+        return Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "ok": false,
+                "cancelled": true,
+                "code": "point_op_cancelled",
+                "error": "この操作IDは結果照会により無効化されています。最新条件を確認して改めて実行してください。",
+            })),
+        )
+            .into_response());
+    }
     Ok(Some(Json(val).into_response()))
 }
 
@@ -207,10 +230,7 @@ pub async fn refill_faction_all_ap(
         Ok(k) => k,
         Err(r) => return r,
     };
-    let check_only = headers
-        .get("x-point-op-check-only")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
+    let check_only = is_point_op_check_only(&headers);
 
     let Some(ref op_id) = op_id_opt else {
         if check_only {
@@ -251,7 +271,7 @@ pub async fn refill_faction_all_ap(
         "refill_all_ap:{faction_id}:{}",
         payload.expected_cost.map_or("none".to_string(), |v| v.to_string())
     ));
-    match lookup_point_op(&mut tx, season_id, faction_id, "refill_all_ap", op_id, uid, &req_hash)
+    match lookup_point_op(&mut tx, season_id, faction_id, "refill_all_ap", op_id, uid, &req_hash, check_only)
         .await
     {
         Ok(Some(replayed)) => replayed,
@@ -321,10 +341,7 @@ where
         }
         Err(r) => return r,
     };
-    let check_only = headers
-        .get("x-point-op-check-only")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
+    let check_only = is_point_op_check_only(&headers);
 
     run_uncancellable_mutation(async move {
         let action_guard = state.action_mutex.lock().await;
@@ -387,22 +404,48 @@ where
         ));
 
         // 認証・権限・スコープ確認後に、現在価格・範囲・人数などの再検査より先に保存済み結果を照会する
-        match lookup_point_op(&mut tx, season_id, faction_id, "distribute_ap", &op_id, uid, &req_hash)
-            .await
+        match lookup_point_op(
+            &mut tx,
+            season_id,
+            faction_id,
+            "distribute_ap",
+            &op_id,
+            uid,
+            &req_hash,
+            check_only,
+        )
+        .await
         {
             Ok(Some(replayed)) => return replayed,
             Ok(None) => {
                 if check_only {
-                    return (
-                        StatusCode::NOT_FOUND,
-                        Json(serde_json::json!({
-                            "ok": false,
-                            "found": false,
-                            "code": "point_op_not_found",
-                            "error": "前回の操作履歴が見つかりませんでした。未処理のため最新条件を確認して再実行してください。",
-                        })),
+                    // 未処理の照会が先着した場合、遅着した元の購入リクエストが後続で二重実行されないよう
+                    // 排他/TX内で取消結果（トゥームストーン）を永続化してから 404 を返す
+                    let cancel_body = serde_json::json!({
+                        "ok": false,
+                        "found": false,
+                        "cancelled": true,
+                        "code": "point_op_not_found",
+                        "error": "前回の操作履歴が見つかりませんでした。遅着した旧操作は無効化済みのため、最新条件を確認して再実行してください。",
+                    });
+                    if let Err(e) = save_point_op(
+                        &mut tx,
+                        season_id,
+                        faction_id,
+                        uid,
+                        "distribute_ap",
+                        &op_id,
+                        &req_hash,
+                        &cancel_body,
                     )
-                        .into_response();
+                    .await
+                    {
+                        return api_internal_err("AP均等配布取消結果の保存失敗", e);
+                    }
+                    if let Err(e) = tx.commit().await {
+                        return api_internal_err("AP均等配布取消TXコミット失敗", e);
+                    }
+                    return (StatusCode::NOT_FOUND, Json(cancel_body)).into_response();
                 }
             }
             Err(r) => return r,
@@ -740,11 +783,21 @@ pub async fn send_faction_points(
         Ok(k) => k,
         Err(r) => return r,
     };
+    let check_only = is_point_op_check_only(&headers);
+    if check_only && op_id_opt.is_none() {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "送金結果の照会には操作ID（x-idempotency-key）が必要です",
+        );
+    }
 
     run_uncancellable_mutation(async move {
         let action_guard = state.action_mutex.lock().await;
-        if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント送金") {
-            return r;
+        // 既存操作の結果照会（check_only）は凍結後も許可し、新規送金のみ開催中に限定する
+        if !check_only {
+            if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント送金") {
+                return r;
+            }
         }
 
         let season_id = state.current_season_id();
@@ -756,8 +809,10 @@ pub async fn send_faction_points(
         if let Err(response) = verify_write_session(&mut tx, &headers, uid).await {
             return response;
         }
-        if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント送金") {
-            return r;
+        if !check_only {
+            if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント送金") {
+                return r;
+            }
         }
 
         let role = match fetch_user_faction_role_ex(&mut *tx, season_id, uid).await {
@@ -782,9 +837,22 @@ pub async fn send_faction_points(
             payload.target_faction_id, payload.amount
         ));
         if let Some(ref op_id) = op_id_opt {
-            match lookup_point_op(&mut tx, season_id, op_fid, "send", op_id, uid, &req_hash).await {
+            match lookup_point_op(&mut tx, season_id, op_fid, "send", op_id, uid, &req_hash, check_only).await {
                 Ok(Some(replayed)) => return replayed,
-                Ok(None) => {}
+                Ok(None) => {
+                    if check_only {
+                        return (
+                            StatusCode::NOT_FOUND,
+                            Json(serde_json::json!({
+                                "ok": false,
+                                "found": false,
+                                "code": "point_op_not_found",
+                                "error": "前回の送金履歴が見つかりませんでした。未処理のため必要に応じて改めて送金してください。",
+                            })),
+                        )
+                            .into_response();
+                    }
+                }
                 Err(r) => return r,
             }
         }
@@ -952,11 +1020,24 @@ pub async fn request_faction_points(
     if payload.amount <= 0 {
         return api_err(StatusCode::BAD_REQUEST, "要求ポイントは1以上で指定してください");
     }
+    let op_id_opt = match extract_idempotency_key(&headers) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let check_only = is_point_op_check_only(&headers);
+    if check_only && op_id_opt.is_none() {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "支払要求結果の照会には操作ID（x-idempotency-key）が必要です",
+        );
+    }
 
     run_uncancellable_mutation(async move {
         let action_guard = state.action_mutex.lock().await;
-        if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント要求") {
-            return r;
+        if !check_only {
+            if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント要求") {
+                return r;
+            }
         }
 
         let season_id = state.current_season_id();
@@ -968,8 +1049,10 @@ pub async fn request_faction_points(
         if let Err(response) = verify_write_session(&mut tx, &headers, uid).await {
             return response;
         }
-        if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント要求") {
-            return r;
+        if !check_only {
+            if let Err(r) = ensure_active_phase(state.current_phase(), "ポイント要求") {
+                return r;
+            }
         }
 
         let role = match fetch_user_faction_role_ex(&mut *tx, season_id, uid).await {
@@ -988,6 +1071,41 @@ pub async fn request_faction_points(
         let op_fid = role.faction_id;
         if op_fid == payload.target_faction_id {
             return api_err(StatusCode::BAD_REQUEST, "自勢力には要求できません");
+        }
+        let req_hash = canonical_request_hash(&format!(
+            "request:{op_fid}:{}:{}",
+            payload.target_faction_id, payload.amount
+        ));
+        if let Some(ref op_id) = op_id_opt {
+            match lookup_point_op(
+                &mut tx,
+                season_id,
+                op_fid,
+                "request",
+                op_id,
+                uid,
+                &req_hash,
+                check_only,
+            )
+            .await
+            {
+                Ok(Some(replayed)) => return replayed,
+                Ok(None) => {
+                    if check_only {
+                        return (
+                            StatusCode::NOT_FOUND,
+                            Json(serde_json::json!({
+                                "ok": false,
+                                "found": false,
+                                "code": "point_op_not_found",
+                                "error": "前回の支払要求履歴が見つかりませんでした。未処理のため必要に応じて改めて要求してください。",
+                            })),
+                        )
+                            .into_response();
+                    }
+                }
+                Err(r) => return r,
+            }
         }
 
         let target_row: Option<(String, i64)> = match sqlx::query_as(
@@ -1088,6 +1206,27 @@ pub async fn request_faction_points(
                 crate::db::insert_user_notifications_in_tx(&mut tx, season_id, &notifs).await
             {
                 return api_internal_err("ポイント要求通知保存失敗", e);
+            }
+        }
+
+        let response_body = serde_json::json!({
+            "ok": true,
+            "id": proposal_id,
+        });
+        if let Some(ref op_id) = op_id_opt {
+            if let Err(e) = save_point_op(
+                &mut tx,
+                season_id,
+                op_fid,
+                uid,
+                "request",
+                op_id,
+                &req_hash,
+                &response_body,
+            )
+            .await
+            {
+                return api_internal_err("ポイント要求操作IDの保存失敗", e);
             }
         }
 

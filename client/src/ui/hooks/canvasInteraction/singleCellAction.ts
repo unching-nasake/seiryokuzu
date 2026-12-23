@@ -23,6 +23,7 @@ import { isAtWarInDiplomacy } from '../serverEvent/helpers';
 import { GlContextStatus, guardGlContextAction } from '../glContextGuard';
 import { AddToastFn, RefBox } from '../useNotificationController';
 import { sendSingleAction } from './sendSingleAction';
+import { computeInspectConditionKey } from './useCanvasInspect';
 
 export interface SingleCellActionStateSnapshot {
   singleSupport?: boolean;
@@ -36,6 +37,9 @@ export interface SingleCellActionStateSnapshot {
   eyedropperActive: boolean;
   selectedCell: { x: number; y: number } | null;
   confirmTapMode: boolean;
+  timelapseMode?: boolean;
+  boardWidth?: number;
+  boardHeight?: number;
 }
 
 export interface ExecuteSingleCellActionDeps {
@@ -81,6 +85,7 @@ export interface NormalBoardClickDeps {
   canvasRef: RefBox<HTMLCanvasElement | null>;
   rendererRef: RefBox<BoardGLRenderer | null>;
   stateRef: RefBox<SingleCellActionStateSnapshot>;
+  liveViewGenRef?: RefBox<number>;
   hoverInfoRef: RefBox<HoverInfo | null>;
   selectedInfoRef: RefBox<HoverInfo | null>;
   cessionPreviewRef: RefBox<CessionProposalDetail | null>;
@@ -128,6 +133,8 @@ export function resolveWireAction(
   const wireColorId = actionMode === 1 ? selectedColorId : (effPaintColor ?? 0);
   return { wireMode, wireColorId };
 }
+
+let latestHudClearancePanSeq = 0;
 
 /** タッチ選択時に下部 HUD と重なるセルを上方向へ逃がす最小シフト量（px）を計算する */
 export function computeHudClearanceShift(input: HudClearanceInput): number {
@@ -239,7 +246,19 @@ export function executeSingleCellAction(
     deps.addToast('所属勢力でマス色変更権限がありません', 'error');
     return;
   }
-  const matchedInfo = info && info.x === x && info.y === y ? info : null;
+  const sameCoordInfo = info && info.x === x && info.y === y ? info : null;
+  const expectedConditionKey = computeInspectConditionKey(cur);
+  if (
+    sameCoordInfo &&
+    ((sameCoordInfo.inspectMode !== undefined && sameCoordInfo.inspectMode !== cur.actionMode) ||
+      (sameCoordInfo.inspectConditionKey !== undefined &&
+        sameCoordInfo.inspectConditionKey !== expectedConditionKey))
+  ) {
+    // モード切替・ルール/AP上限変更直後の旧 inspect 結果は流用せず、現条件の再照合完了を安全に待つ
+    deps.addToast('操作条件の変更を反映中です。少し待ってから再度お試しください', 'info');
+    return;
+  }
+  const matchedInfo = sameCoordInfo;
   if (matchedInfo) {
     if (!matchedInfo.canExecute) {
       if (matchedInfo.blockedReason) {
@@ -427,12 +446,42 @@ export function handleNormalBoardClick(
       playSelectSound();
       // モバイル等で下部HUD展開により選択マスが隠れる場合のみ、最小限上にパンして視認性を確保する
       if (isTouch) {
+        const panSeq = ++latestHudClearancePanSeq;
+        const targetCellX = pos.x;
         const targetCellY = pos.y;
+        const startLiveViewGen = deps.liveViewGenRef?.current;
+        const startBoardW = cur.boardWidth;
+        const startBoardH = cur.boardHeight;
+        const startRenderer = deps.rendererRef.current;
+        const startCameraVersion = startRenderer?.cameraVersion;
+        const startCx = startRenderer?.camera.cx;
+        const startCy = startRenderer?.camera.cy;
+        const startZoom = startRenderer?.camera.zoom;
         window.requestAnimationFrame(() => {
           window.requestAnimationFrame(() => {
+            if (panSeq !== latestHudClearancePanSeq) return;
+            const latest = deps.stateRef.current;
+            if (latest.timelapseMode) return;
+            if (
+              !latest.selectedCell ||
+              latest.selectedCell.x !== targetCellX ||
+              latest.selectedCell.y !== targetCellY
+            ) {
+              return;
+            }
+            if (deps.liveViewGenRef?.current !== startLiveViewGen) return;
+            if (latest.boardWidth !== startBoardW || latest.boardHeight !== startBoardH) return;
             const r = deps.rendererRef.current;
             const canvas = deps.canvasRef.current;
-            if (!r || !canvas) return;
+            if (!r || !canvas || r !== startRenderer) return;
+            if (
+              r.cameraVersion !== startCameraVersion ||
+              r.camera.cx !== startCx ||
+              r.camera.cy !== startCy ||
+              r.camera.zoom !== startZoom
+            ) {
+              return;
+            }
             const hudEl = document.querySelector('.bottom-hud');
             if (!hudEl) return;
             const hudRect = hudEl.getBoundingClientRect();

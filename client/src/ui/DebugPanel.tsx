@@ -59,10 +59,9 @@ export function DebugPanel({
 
   // 非同期操作の同期的な多重実行防止とアンマウント後状態更新・リクエスト世代競合を防止する
   const busyRef = useRef(false);
-  const pendingSeedOpRef = useRef<{ key: string; operationId: string } | null>(null);
   const mountedRef = useRef(true);
   const accountsSeqRef = useRef(0);
-  const { pendingManualTickOpRef, pendingApGrants } = usePendingAdminOperations();
+  const { pendingManualTickOpRef, pendingSeedOps, pendingApGrants } = usePendingAdminOperations();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -284,19 +283,22 @@ export function DebugPanel({
       initial_ap: effectiveMaxAp,
       place_initial_core: true,
     };
+    const adminId = snapshot?.admin_id ?? '';
     const key = JSON.stringify(payloadBase);
-    const prevOp = pendingSeedOpRef.current;
+    const scopeKey = `${adminId}:${key}`;
+    const prevOp = pendingSeedOps.get(scopeKey) ?? null;
     const op =
-      prevOp && prevOp.key === key
+      prevOp && prevOp.adminId === adminId && prevOp.key === key
         ? prevOp
         : {
+            adminId,
             key,
             operationId:
               typeof globalThis.crypto?.randomUUID === 'function'
                 ? globalThis.crypto.randomUUID()
                 : `seed-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`,
           };
-    pendingSeedOpRef.current = op;
+    pendingSeedOps.set(scopeKey, op);
     busyRef.current = true;
     setBusy(true);
     try {
@@ -304,7 +306,7 @@ export function DebugPanel({
         ...payloadBase,
         operation_id: op.operationId,
       });
-      if (pendingSeedOpRef.current === op) pendingSeedOpRef.current = null;
+      if (pendingSeedOps.get(scopeKey) === op) pendingSeedOps.delete(scopeKey);
       if (!isCurrentSession()) return;
       onToast(
         res.replayed
@@ -315,7 +317,7 @@ export function DebugPanel({
       await refreshAndReport('勢力生成');
     } catch (err) {
       if (!isUncertainAdminOperation(err, prevOp !== null && prevOp.key === key)) {
-        if (pendingSeedOpRef.current === op) pendingSeedOpRef.current = null;
+        if (pendingSeedOps.get(scopeKey) === op) pendingSeedOps.delete(scopeKey);
       }
       await handleDebugError(err);
     } finally {

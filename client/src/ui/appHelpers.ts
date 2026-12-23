@@ -360,10 +360,12 @@ export function removeJoinRequestCooldownFaction(prev: UserProfile, targetFid: n
   };
 }
 
-/** Tick進行イベント時にユーザーの勢力設立インターバル残数を楽観的に 1 Tick 減算する */
-export function decrementUserCooldowns(prev: UserProfile): UserProfile {
+/** Tick進行イベント時にユーザーの勢力設立インターバル残数を楽観的に delta Tick 減算する */
+export function decrementUserCooldowns(prev: UserProfile, delta = 1): UserProfile {
+  const step = Math.max(0, Math.floor(delta));
+  if (step === 0) return prev;
   const curCreate = Math.max(0, prev.faction_create_cooldown_ticks ?? 0);
-  const nextCreate = curCreate > 0 ? curCreate - 1 : 0;
+  const nextCreate = Math.max(0, curCreate - step);
 
   if (nextCreate === curCreate) {
     return prev;

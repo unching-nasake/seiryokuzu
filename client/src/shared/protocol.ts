@@ -392,6 +392,12 @@ export interface UserProfile {
   batch_discount_debt_version?: number;
   /** サーバー上の WS 接続でまだ終了処理が完了していない `[conn_id, batch_id]` 一覧 */
   batch_discount_active_batches?: Array<[number, number]>;
+  /** 取得時点のシーズンID（Tick減算の重複・世代ズレ防止用） */
+  season_id?: number;
+  /** 取得時点の盤面世代（Tick減算の重複・世代ズレ防止用） */
+  map_generation?: number;
+  /** 取得時点の確定Tickカウンタ（同一Tickの二重減算防止用） */
+  clock_ticks?: number;
 }
 
 export interface ApConfig {
@@ -804,6 +810,9 @@ export interface FactionSummary {
   settlement_net?: number;
   ap_refill_halved?: boolean;
   ap_grant_cooldown_ticks?: number;
+  season_id?: number;
+  map_generation?: number;
+  clock_ticks?: number;
 }
 
 export type CellSupplyStatus = 'normal' | 'supply_cut' | 'encircled';
@@ -1308,6 +1317,10 @@ export interface HoverInfo {
   development?: number;
   incomePerTick?: number;
   nextDevApCost?: number | null;
+  /** この inspect 結果を算出した操作モード（モード切替直後の旧結果流用防止） */
+  inspectMode?: ActionMode;
+  /** この inspect 結果を算出した操作条件キー（モード・色・費用・上限変更時の照合用） */
+  inspectConditionKey?: string;
 }
 
 /** 生セル 8B バッファから 7bit の自然中核化カウント (0..=127) を読み取る */

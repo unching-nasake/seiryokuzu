@@ -129,6 +129,7 @@ interface InspectMsg {
   costConfig?: CostConfig;
   maxLayers?: number;
   maxDevelopment?: number;
+  conditionKey?: string;
 }
 
 interface RecomputeLabelsMsg {
@@ -1052,6 +1053,8 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
       development: cellDev,
       incomePerTick,
       nextDevApCost,
+      inspectMode: mode,
+      ...(typeof msg.conditionKey === 'string' ? { inspectConditionKey: msg.conditionKey } : {}),
     },
   };
 }

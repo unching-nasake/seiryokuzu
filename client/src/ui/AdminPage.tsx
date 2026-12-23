@@ -150,11 +150,10 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
   // 定期更新で別タブのセッションをログアウト対象に取り込まない。
   const logoutIdRef = useRef<string | null>(null);
   const statusGenRef = useRef(0);
-  const pendingSeedOpRef = useRef<{ key: string; operationId: string } | null>(null);
   const backupsSeqRef = useRef(0);
-  // タイムアウト等で結果不明になった手動Tick・手動撮影の操作IDと対象（管理者・シーズン・盤面世代）を分離保持し、
+  // タイムアウト等で結果不明になった手動Tick・手動撮影・勢力生成の操作IDと対象（管理者・シーズン・盤面世代）を分離保持し、
   // 401再認証やゲーム画面との往復後も同じ管理者・同じ対象と確認できた場合のみ再確認に使う
-  const { pendingManualTickOpRef, pendingCaptureOpRef, pendingApGrants } = usePendingAdminOperations();
+  const { pendingManualTickOpRef, pendingCaptureOpRef, pendingSeedOps, pendingApGrants } = usePendingAdminOperations();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -953,26 +952,29 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
       initial_ap: Math.min(seedInitialAp, savedMaxAp),
       place_initial_core: seedPlaceCore,
     };
+    const adminId = status?.admin_id ?? '';
     const key = JSON.stringify(payloadBase);
-    const prevOp = pendingSeedOpRef.current;
+    const scopeKey = `${adminId}:${key}`;
+    const prevOp = pendingSeedOps.get(scopeKey) ?? null;
     const op =
-      prevOp && prevOp.key === key
+      prevOp && prevOp.adminId === adminId && prevOp.key === key
         ? prevOp
         : {
+            adminId,
             key,
             operationId:
               typeof globalThis.crypto?.randomUUID === 'function'
                 ? globalThis.crypto.randomUUID()
                 : `seed-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`,
           };
-    pendingSeedOpRef.current = op;
+    pendingSeedOps.set(scopeKey, op);
     setNotice(null);
     try {
       const res = await api.adminDebugSeedFactions({
         ...payloadBase,
         operation_id: op.operationId,
       });
-      if (pendingSeedOpRef.current === op) pendingSeedOpRef.current = null;
+      if (pendingSeedOps.get(scopeKey) === op) pendingSeedOps.delete(scopeKey);
       if (!isCurrent(generation)) return;
       // 生成パスワードは汎用通知バナーではなく、明示的に閉じられる専用一時表示へ格納する
       setGeneratedPassword(res.replayed ? null : (res.generated_password ?? null));
@@ -987,7 +989,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
       await drawPreview();
     } catch (err) {
       if (!isUncertainAdminOperation(err, prevOp !== null && prevOp.key === key)) {
-        if (pendingSeedOpRef.current === op) pendingSeedOpRef.current = null;
+        if (pendingSeedOps.get(scopeKey) === op) pendingSeedOps.delete(scopeKey);
       }
       await handleBoardCommitError(err, generation);
     } finally {

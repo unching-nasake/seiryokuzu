@@ -148,32 +148,90 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
       };
       deps.setDiplomacy(applyTruceTick);
     }
+    const applyFactionsTick = (list: FactionSummary[]): FactionSummary[] => {
+      let changed = false;
+      const next = list.map((f) => {
+        const curProt = Math.max(0, f.protection_remaining_ticks ?? 0);
+        if (!incomingClock) {
+          if (curProt <= 0) return f;
+          changed = true;
+          return { ...f, protection_remaining_ticks: Math.max(0, curProt - 1) };
+        }
+        const prevClock = extractDiplomacyClock(f);
+        const cmp = compareDiplomacyClock(prevClock, incomingClock);
+        if (cmp === 'stale') return f;
+        if (cmp === 'accept-switch') {
+          // 別シーズン・別盤面への切替時は既存残Tickを減算せず再同期に委ねる
+          if (prevClock !== null) return f;
+          changed = true;
+          return {
+            ...f,
+            season_id: incomingClock.seasonId,
+            map_generation: incomingClock.mapGeneration,
+            clock_ticks: incomingClock.clockTicks,
+            ...(curProt > 0 ? { protection_remaining_ticks: Math.max(0, curProt - 1) } : {}),
+          };
+        }
+        if (!prevClock || incomingClock.clockTicks <= prevClock.clockTicks) {
+          return f;
+        }
+        const delta = incomingClock.clockTicks - prevClock.clockTicks;
+        changed = true;
+        return {
+          ...f,
+          clock_ticks: incomingClock.clockTicks,
+          ...(curProt > 0 ? { protection_remaining_ticks: Math.max(0, curProt - delta) } : {}),
+        };
+      });
+      return changed ? next : list;
+    };
     const curFactions = deps.stateRef.current.factions;
-    if (curFactions.some((f) => (f.protection_remaining_ticks ?? 0) > 0)) {
+    const nextFactions = applyFactionsTick(curFactions);
+    if (nextFactions !== curFactions) {
       // 受信前に開始された旧勢力一覧応答が減算前の保護残Tickを書き戻さないよう世代を進める
       deps.listFactionsGenRef.current += 1;
-      const decFactions = (list: FactionSummary[]): FactionSummary[] =>
-        list.map((f) =>
-          (f.protection_remaining_ticks ?? 0) > 0
-            ? {
-                ...f,
-                protection_remaining_ticks: Math.max(0, (f.protection_remaining_ticks ?? 0) - 1),
-              }
-            : f
-        );
       deps.stateRef.current = {
         ...deps.stateRef.current,
-        factions: decFactions(curFactions),
+        factions: nextFactions,
       };
-      deps.setFactions(decFactions);
+      deps.setFactions(applyFactionsTick);
     }
+    const applyUserCooldownTick = (
+      prev: NonNullable<typeof deps.stateRef.current.user>
+    ): NonNullable<typeof deps.stateRef.current.user> => {
+      if (!incomingClock) {
+        return decrementUserCooldowns(prev, 1);
+      }
+      const prevClock = extractDiplomacyClock(prev);
+      const cmp = compareDiplomacyClock(prevClock, incomingClock);
+      if (cmp === 'stale') return prev;
+      if (cmp === 'accept-switch') {
+        if (prevClock !== null) return prev;
+        const dec = decrementUserCooldowns(prev, 1);
+        return {
+          ...dec,
+          season_id: incomingClock.seasonId,
+          map_generation: incomingClock.mapGeneration,
+          clock_ticks: incomingClock.clockTicks,
+        };
+      }
+      if (!prevClock || incomingClock.clockTicks <= prevClock.clockTicks) {
+        return prev;
+      }
+      const delta = incomingClock.clockTicks - prevClock.clockTicks;
+      const dec = decrementUserCooldowns(prev, delta);
+      return {
+        ...dec,
+        clock_ticks: incomingClock.clockTicks,
+      };
+    };
     const curUserForCd = deps.stateRef.current.user;
     if (curUserForCd) {
-      const decUser = decrementUserCooldowns(curUserForCd);
+      const decUser = applyUserCooldownTick(curUserForCd);
       if (decUser !== curUserForCd) {
         deps.stateRef.current = { ...deps.stateRef.current, user: decUser };
+        deps.setUser((prev) => (prev ? applyUserCooldownTick(prev) : prev));
       }
-      deps.setUser((prev) => (prev ? decrementUserCooldowns(prev) : prev));
     }
     deps.setFactionRefreshSeq((n) => n + 1);
     deps.scheduleJitteredMetadataRefresh();
@@ -237,6 +295,24 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
         ...(typeof e.endgame_boost === 'boolean' ? { endgame_boost_active: e.endgame_boost } : {}),
       }));
       syncUserMaxAp(deps, nextEffMax);
+      const apVer =
+        typeof e.ap_version === 'number' && Number.isFinite(e.ap_version) && e.ap_version > 0
+          ? e.ap_version
+          : null;
+      if (apVer !== null) {
+        if (deps.lastServerApSyncVersionRef && apVer > deps.lastServerApSyncVersionRef.current) {
+          deps.lastServerApSyncVersionRef.current = apVer;
+        }
+        if (deps.apVersionRef) {
+          deps.apVersionRef.current += 1;
+        }
+        for (const queued of deps.sentActionQueueRef.current) {
+          if (queued && typeof queued === 'object') {
+            (queued as { needsApRefresh?: boolean }).needsApRefresh = true;
+          }
+        }
+        deps.scheduleUserRefresh();
+      }
       if (deps.seasonInitializedRef.current && typeof e.endgame_boost === 'boolean') {
         deps.syncEndgameBoostAndNotify(
           e.endgame_boost,

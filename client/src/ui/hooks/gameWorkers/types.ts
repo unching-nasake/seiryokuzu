@@ -128,6 +128,7 @@ export interface UseGameWorkersParams {
   modal: string | null;
   modalRef: RefBox<string | null>;
   protectorateTabOpenRef?: RefBox<boolean>;
+  ceasefireModalOpenRef?: RefBox<boolean>;
   unmountedRef: RefBox<boolean>;
   seasonInitializedRef: RefBox<boolean>;
   userInitializedRef: RefBox<boolean>;

@@ -932,7 +932,6 @@ impl AppState {
             }
             (start_ver, dev_ver)
         };
-        self.invalidate_factions_cache();
         if dev_ver.is_some() {
             self.clear_dev_snapshot_cache();
         }
@@ -950,6 +949,8 @@ impl AppState {
         }
         self.endgame_boost_active
             .store(next_boost, Ordering::Release);
+        // 決算カウント等のインメモリ状態反映後に勢力キャッシュ世代を進め、新旧混在を確実に検知させる
+        self.invalidate_factions_cache();
 
         let effective_slot_now = slot_now.unwrap_or(target_now);
         let tick_num = self.tick_number_at(effective_slot_now);

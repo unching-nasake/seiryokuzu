@@ -745,6 +745,7 @@ export function useMetadataSync({
         userGen: opts.userGen,
         ...(opts.refreshGen !== undefined ? { refreshGen: opts.refreshGen } : {}),
         apVerAtStart: apVersionRef.current,
+        seasonStatusGenAtStart: seasonStatusGenRef?.current,
         autoPaintVerAtStart: autoPaintVersionRef.current,
         factionRoleVerAtStart: factionRoleVersionRef?.current,
         discountDebtVerAtStart: discountDebtVersionRef?.current,
@@ -764,6 +765,7 @@ export function useMetadataSync({
       factionRoleVersionRef,
       hasWsConnectedOnceRef,
       notifSeqRef,
+      seasonStatusGenRef,
     ]
   );
 
@@ -775,6 +777,8 @@ export function useMetadataSync({
         refreshGen: refreshGenRef.current,
         currentUser: previous,
         apVersion: apVersionRef.current,
+        seasonStatusGen: seasonStatusGenRef?.current,
+        latestEffectiveMaxAp: stateRef.current.season?.effective_max_ap,
         autoPaintVersion: autoPaintVersionRef.current,
         factionRoleVersion: factionRoleVersionRef?.current,
         wsGen: wsGenRef?.current ?? 0,

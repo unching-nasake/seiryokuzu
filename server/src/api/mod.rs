@@ -153,27 +153,42 @@ fn extract_token(headers: &HeaderMap) -> Option<String> {
     extract_bearer_token(headers)
 }
 
-struct FactionReadVersion {
-    season_id: i64,
-    map: u64,
-    board: u64,
+pub(crate) struct FactionReadVersion {
+    pub(crate) season_id: i64,
+    pub(crate) map: u64,
+    pub(crate) board: u64,
+    pub(crate) dev: u64,
+    pub(crate) factions_epoch: u64,
+    pub(crate) diplomacy_epoch: u64,
+    pub(crate) settlement_elapsed: u16,
+    pub(crate) action_idle_gen: Option<u64>,
 }
 
 impl FactionReadVersion {
-    fn capture(state: &AppState) -> Self {
+    pub(crate) fn capture(state: &AppState) -> Self {
         Self {
             season_id: state.current_season_id(),
             map: state.map_generation.load(Ordering::Acquire),
             board: state.snapshot_version.load(Ordering::Acquire),
+            dev: state.dev_snapshot_version.load(Ordering::Acquire),
+            factions_epoch: state.factions_cache_epoch.load(Ordering::Acquire),
+            diplomacy_epoch: state.diplomacy_cache_epoch.load(Ordering::Acquire),
+            settlement_elapsed: state.point_settlement_elapsed_ticks.load(Ordering::Acquire),
+            action_idle_gen: state.action_mutex.idle_generation(),
         }
     }
 
-    fn unchanged(&self, state: &AppState) -> bool {
-        // DB コミットから盤面反映までの途中でも結果を使わない。
-        state.action_mutex.idle_generation().is_some()
+    pub(crate) fn unchanged(&self, state: &AppState) -> bool {
+        // DB コミットから盤面・開発度・決算カウント・キャッシュ反映までの途中および完了後の競合をすべて検知する
+        self.action_idle_gen.is_some()
+            && state.action_mutex.idle_generation() == self.action_idle_gen
             && self.season_id == state.current_season_id()
             && self.map == state.map_generation.load(Ordering::Acquire)
             && self.board == state.snapshot_version.load(Ordering::Acquire)
+            && self.dev == state.dev_snapshot_version.load(Ordering::Acquire)
+            && self.factions_epoch == state.factions_cache_epoch.load(Ordering::Acquire)
+            && self.diplomacy_epoch == state.diplomacy_cache_epoch.load(Ordering::Acquire)
+            && self.settlement_elapsed == state.point_settlement_elapsed_ticks.load(Ordering::Acquire)
     }
 }
 

@@ -630,6 +630,10 @@ it('地図から管理画面を開いて再認証し、戻っても結果不明�
     .mockRejectedValueOnce(new ApiError(0, '応答なし'))
     .mockResolvedValue({ replayed: true, tick_number: 6, promoted_cores: 0, expired_old_cores: 0,
       changed_cell_count: 0, newly_extinct_factions: [] });
+  const seed = vi.spyOn(api, 'adminDebugSeedFactions')
+    .mockRejectedValueOnce(new ApiError(0, '応答なし'))
+    .mockResolvedValueOnce({ ok: true, created_count: 2, placed_cores: 2, factions: [], replayed: true })
+    .mockResolvedValue({ ok: true, created_count: 2, placed_cores: 2, factions: [], replayed: false });
   function Routes({ admin }: { admin: boolean }) {
     const value = usePendingAdminOperations();
     return h(PendingAdminOperationsContext.Provider, { value }, admin
@@ -663,6 +667,19 @@ it('地図から管理画面を開いて再認証し、戻っても結果不明�
     expect(grant.mock.calls[2][0].operation_id).toBe(grant.mock.calls[0][0].operation_id);
     await click('+10 AP');
     expect(grant.mock.calls[3][0].operation_id).not.toBe(grant.mock.calls[0][0].operation_id);
+    // 勢力生成: 応答喪失 -> 管理画面と地図を往復 -> 同じ操作IDで照合再生 -> 明示的な追加生成は新ID
+    await click('+2勢力生成');
+    expect(seed).toHaveBeenCalledTimes(1);
+    const firstSeedOpId = seed.mock.calls[0][0].operation_id;
+    expect(firstSeedOpId).toBeTruthy();
+    await open(true);
+    await open(false);
+    await click('+2勢力生成');
+    expect(seed).toHaveBeenCalledTimes(2);
+    expect(seed.mock.calls[1][0].operation_id).toBe(firstSeedOpId);
+    await click('+2勢力生成');
+    expect(seed).toHaveBeenCalledTimes(3);
+    expect(seed.mock.calls[2][0].operation_id).not.toBe(firstSeedOpId);
     // 確定直後の再取得で失効し、実行結果を表示できなかった場合も再認証後に照合する。
     await open(true);
     forms.login.mockClear();

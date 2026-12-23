@@ -423,6 +423,171 @@ async fn distribute_faction_ap_validates_role_conditions_floor_division_caps_and
 }
 
 #[tokio::test]
+async fn distribute_check_only_cancels_late_original_purchase_preventing_double_charge() {
+    let (state, uid_leader_a, uid_member_a, _, _) = setup_points_api_state().await;
+    let addr: SocketAddr = "127.0.0.1:12359".parse().unwrap();
+
+    // 待機0・AP空き十分・残高2回分（20,000pt）の条件を作る
+    {
+        let mut rules = state.game_rules.write();
+        rules.point_ap_distribution_cost = 10_000;
+        rules.point_ap_distribution_ticks = 100;
+        rules.point_ap_grant_cooldown_ticks = 0;
+    }
+    {
+        let mut ap_cfg = state.ap_config.write();
+        ap_cfg.max_ap = 20_000;
+        ap_cfg.refill_min = 10;
+        ap_cfg.refill_max = 50;
+    }
+    sqlx::query("UPDATE users SET ap = 0 WHERE id IN (?, ?)")
+        .bind(uid_leader_a)
+        .bind(uid_member_a)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE factions SET points = 20000, ap_grant_cooldown_ticks = 0 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let base_payload = || DistributeFactionApPayload {
+        expected_cost: Some(10_000),
+        expected_refill_min: Some(10),
+        expected_refill_max: Some(50),
+        expected_distribution_ticks: Some(100),
+        expected_member_count: Some(2),
+    };
+
+    // 1) 購入Aを排他取得前でゲート保留する
+    let (a_ready_tx, a_ready_rx) = tokio::sync::oneshot::channel::<()>();
+    let (a_release_tx, a_release_rx) = tokio::sync::oneshot::channel::<()>();
+    let draw_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let state_a = Arc::clone(&state);
+    let draw_calls_a = Arc::clone(&draw_calls);
+    let handle_a = tokio::spawn(async move {
+        let mut h_a = logout_headers("tok_la");
+        h_a.insert("x-idempotency-key", HeaderValue::from_static("dist-race-a"));
+        let _ = a_ready_tx.send(());
+        let _ = a_release_rx.await;
+        response_json(
+            distribute_faction_ap_with_sampler(
+                addr,
+                state_a,
+                h_a,
+                1,
+                base_payload(),
+                move |_, _, _| {
+                    draw_calls_a.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    4_000
+                },
+            )
+            .await,
+        )
+        .await
+    });
+    a_ready_rx.await.unwrap();
+
+    // 2) 購入Aより先に照会（check_only）が到達 → 404 かつ取消トゥームストーン永続化
+    let mut h_check = logout_headers("tok_la");
+    h_check.insert("x-idempotency-key", HeaderValue::from_static("dist-race-a"));
+    h_check.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+    let (st_chk, body_chk) = response_json(
+        distribute_faction_ap_with_sampler(
+            addr,
+            Arc::clone(&state),
+            h_check.clone(),
+            1,
+            base_payload(),
+            |_, _, _| 4_000,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_chk, StatusCode::NOT_FOUND, "resp={body_chk}");
+    assert_eq!(body_chk["code"], "point_op_not_found");
+    assert_eq!(body_chk["cancelled"], true);
+
+    // 3) ユーザーが新ID Bで再確認購入 → 1回だけ成功
+    let mut h_b = logout_headers("tok_la");
+    h_b.insert("x-idempotency-key", HeaderValue::from_static("dist-race-b"));
+    let draw_calls_b = Arc::clone(&draw_calls);
+    let (st_b, body_b) = response_json(
+        distribute_faction_ap_with_sampler(
+            addr,
+            Arc::clone(&state),
+            h_b.clone(),
+            1,
+            base_payload(),
+            move |_, _, _| {
+                draw_calls_b.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                4_000
+            },
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_b, StatusCode::OK, "resp={body_b}");
+    assert_eq!(body_b["spent_points"], 10_000);
+    assert_eq!(body_b["remaining_points"], 10_000);
+
+    // 4) 遅着した購入Aを解放 → 取消済みのため 409 で拒否され二重購入は起きない
+    a_release_tx.send(()).unwrap();
+    let (st_a, body_a) = handle_a.await.unwrap();
+    assert_eq!(st_a, StatusCode::CONFLICT, "resp={body_a}");
+    assert_eq!(body_a["code"], "point_op_cancelled");
+    assert_eq!(draw_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let pts_after: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let ap_leader: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = ?")
+        .bind(uid_leader_a)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(pts_after, 10_000);
+    assert_eq!(ap_leader, 2_000);
+
+    // 5) 凍結後の既存確定結果B照会は引き続き再生でき、価格改定後の新規IDは拒否される
+    *state.phase_override.write() = Some(SeasonPhase::Frozen);
+    let mut h_b_check = h_b;
+    h_b_check.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+    let (st_b_rep, body_b_rep) = response_json(
+        distribute_faction_ap_with_sampler(
+            addr,
+            Arc::clone(&state),
+            h_b_check,
+            1,
+            base_payload(),
+            |_, _, _| 9_999,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_b_rep, StatusCode::OK, "resp={body_b_rep}");
+    assert_eq!(body_b_rep, body_b);
+
+    *state.phase_override.write() = None;
+    state.game_rules.write().point_ap_distribution_cost = 15_000;
+    let mut h_c = logout_headers("tok_la");
+    h_c.insert("x-idempotency-key", HeaderValue::from_static("dist-race-c"));
+    let (st_c, _) = response_json(
+        distribute_faction_ap_with_sampler(
+            addr,
+            Arc::clone(&state),
+            h_c,
+            1,
+            base_payload(),
+            |_, _, _| 4_000,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_c, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
 async fn distribute_faction_ap_zero_actual_skips_charge_cooldown_and_saves_result() {
     let (state, uid_leader_a, uid_member_a, _, _) = setup_points_api_state().await;
     let addr: SocketAddr = "127.0.0.1:12349".parse().unwrap();
@@ -1168,6 +1333,398 @@ async fn send_is_idempotent_per_operation_id() {
     .await;
     assert_eq!(ss3, StatusCode::OK);
     assert_eq!(sb3["remaining_points"], 440);
+}
+
+#[tokio::test]
+async fn send_check_only_replays_when_frozen_or_zero_balance_and_isolates_actor() {
+    let (state, _, uid_member_a, _, _) = setup_points_api_state().await;
+    let addr: SocketAddr = "127.0.0.5:12358".parse().unwrap();
+
+    // 1) 全額 500pt を送金して確定させる（残高は 0 になる）
+    let mut h_send = logout_headers("tok_la");
+    h_send.insert("x-idempotency-key", HeaderValue::from_static("op-send-frozen-1"));
+    let (s1, b1) = response_json(
+        send_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_send.clone(),
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 500,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(s1, StatusCode::OK, "resp={b1}");
+    assert_eq!(b1["remaining_points"], 0);
+
+    let logs_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM player_logs WHERE category = 'diplomacy'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let notifs_before: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE title = 'ポイント送金'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+
+    // 2) シーズンを凍結しても check_only なら確定済み結果を再生でき、残高・履歴・通知が増えない
+    *state.phase_override.write() = Some(SeasonPhase::Frozen);
+    let mut h_check = h_send.clone();
+    h_check.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+    let (s2, b2) = response_json(
+        send_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_check.clone(),
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 500,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(s2, StatusCode::OK, "resp={b2}");
+    assert_eq!(b2, b1);
+
+    let (a_pts, b_pts): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT points FROM factions WHERE id = 1), (SELECT points FROM factions WHERE id = 2)",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    let logs_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM player_logs WHERE category = 'diplomacy'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let notifs_after: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE title = 'ポイント送金'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!((a_pts, b_pts), (0, 510));
+    assert_eq!(logs_after, logs_before);
+    assert_eq!(notifs_after, notifs_before);
+
+    // 3) 未処理IDの check_only は 404 (point_op_not_found)
+    let mut h_missing = logout_headers("tok_la");
+    h_missing.insert("x-idempotency-key", HeaderValue::from_static("op-send-missing"));
+    h_missing.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+    let (s3, b3) = response_json(
+        send_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_missing,
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 500,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(s3, StatusCode::NOT_FOUND, "resp={b3}");
+    assert_eq!(b3["code"], "point_op_not_found");
+
+    // 4) 同一勢力の別本人（副主）が旧本人の操作IDを照会しても再利用できない（409）
+    sqlx::query("UPDATE faction_members SET is_vice_leader = 1 WHERE user_id = ?")
+        .bind(uid_member_a)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let mut h_other = logout_headers("tok_ma");
+    h_other.insert("x-idempotency-key", HeaderValue::from_static("op-send-frozen-1"));
+    h_other.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+    let (s4, _) = response_json(
+        send_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_other,
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 500,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(s4, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn faction_detail_and_list_never_mix_pre_and_post_settlement_or_territory_state() {
+    use super::super::factions::get_faction_detail_with_hook;
+    use super::super::public::list_factions_with_hook;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (state, _, _, _, _) = setup_points_api_state().await;
+    {
+        let mut rules = state.game_rules.write();
+        rules.point_settlement_interval_ticks = 2;
+    }
+    state.point_settlement_elapsed_ticks.store(1, Ordering::Release);
+    sqlx::query("UPDATE factions SET points = 100, territory_count = 1, core_count = 1 WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    {
+        let mut board = state.board.write();
+        let idx = 2 * board.width + 2;
+        board.cells[idx] = crate::board::Cell {
+            terrain: 1,
+            color_id: 1,
+            layers: 1,
+            flags: 1,
+            faction_id: 1,
+            old_core_faction: 0,
+        };
+        board.cell_development[idx] = 2;
+    }
+
+    // 1) 勢力詳細: DB読取直後に盤面差分なし決算が確定 -> 旧残高(100)+新決算待ち(2)を返さず再集計して整合200を返す
+    let detail_attempts = Arc::new(AtomicUsize::new(0));
+    let state_hook = Arc::clone(&state);
+    let attempts_hook = Arc::clone(&detail_attempts);
+    let (st_det, body_det) = response_json(
+        get_faction_detail_with_hook(
+            Arc::clone(&state),
+            logout_headers("tok_la"),
+            1,
+            move |attempt| {
+                let st = Arc::clone(&state_hook);
+                let cnt = Arc::clone(&attempts_hook);
+                async move {
+                    cnt.fetch_add(1, Ordering::SeqCst);
+                    if attempt == 0 {
+                        // 盤面差分なし（snapshot_version 不変）の決算確定を模擬
+                        sqlx::query("UPDATE factions SET points = 300 WHERE id = 1")
+                            .execute(&st.pool)
+                            .await
+                            .unwrap();
+                        st.point_settlement_elapsed_ticks.store(0, Ordering::Release);
+                        st.invalidate_factions_cache();
+                    }
+                }
+            },
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_det, StatusCode::OK, "body={body_det}");
+    assert_eq!(detail_attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(body_det["points"], 300);
+    assert_eq!(body_det["next_point_settlement_in_ticks"], 2);
+
+    // 2) 勢力詳細: 競合が継続する場合は矛盾200ではなく 503 を返す
+    let state_hook2 = Arc::clone(&state);
+    let (st_det_503, _) = response_json(
+        get_faction_detail_with_hook(
+            Arc::clone(&state),
+            logout_headers("tok_la"),
+            1,
+            move |_| {
+                let st = Arc::clone(&state_hook2);
+                async move {
+                    st.invalidate_factions_cache();
+                }
+            },
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_det_503, StatusCode::SERVICE_UNAVAILABLE);
+
+    // 3) 公開一覧: SQL読取と盤面コピーの間で領土が変わる -> 再集計してSQLと盤面収支が一致した200を返す
+    state.invalidate_factions_cache();
+    let list_attempts = Arc::new(AtomicUsize::new(0));
+    let state_list_hook = Arc::clone(&state);
+    let list_attempts_hook = Arc::clone(&list_attempts);
+    let (st_list, body_list) = response_json(
+        list_factions_with_hook(
+            Arc::clone(&state),
+            std::time::Duration::from_secs(60),
+            move |attempt| {
+                let st = Arc::clone(&state_list_hook);
+                let cnt = Arc::clone(&list_attempts_hook);
+                async move {
+                    cnt.fetch_add(1, Ordering::SeqCst);
+                    if attempt == 0 {
+                        {
+                            let mut board = st.board.write();
+                            let idx2 = 2 * board.width + 3;
+                            board.cells[idx2] = crate::board::Cell {
+                                terrain: 1,
+                                color_id: 1,
+                                layers: 1,
+                                flags: 1,
+                                faction_id: 1,
+                                old_core_faction: 0,
+                            };
+                            board.cell_development[idx2] = 2;
+                        }
+                        sqlx::query("UPDATE factions SET territory_count = 2, core_count = 2 WHERE id = 1")
+                            .execute(&st.pool)
+                            .await
+                            .unwrap();
+                        st.snapshot_version.fetch_add(1, Ordering::AcqRel);
+                        st.invalidate_factions_cache();
+                    }
+                }
+            },
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_list, StatusCode::OK, "body={body_list}");
+    assert_eq!(list_attempts.load(Ordering::SeqCst), 2);
+    let f1 = body_list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == 1)
+        .unwrap();
+    assert_eq!(f1["territory_count"], 2);
+    assert_eq!(f1["core_count"], 2);
+    assert!(f1["settlement_income"].as_i64().unwrap() > body_det["settlement_income"].as_i64().unwrap());
+
+    // 4) 公開一覧: 競合が継続する場合はキャッシュせず 503 を返す
+    state.invalidate_factions_cache();
+    let state_list_hook2 = Arc::clone(&state);
+    let (st_list_503, _) = response_json(
+        list_factions_with_hook(
+            Arc::clone(&state),
+            std::time::Duration::from_secs(60),
+            move |_| {
+                let st = Arc::clone(&state_list_hook2);
+                async move {
+                    st.invalidate_factions_cache();
+                }
+            },
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_list_503, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(state.read_factions_cache(1, std::time::Duration::from_secs(60)).is_err());
+}
+
+#[tokio::test]
+async fn request_faction_points_replays_after_target_responds_and_does_not_collide_with_send() {
+    let (state, _, _, _, _) = setup_points_api_state().await;
+    let addr: SocketAddr = "127.0.0.7:12360".parse().unwrap();
+
+    // 1) op-req-1 で支払要求を作成
+    let mut h_req1 = logout_headers("tok_la");
+    h_req1.insert("x-idempotency-key", HeaderValue::from_static("op-req-1"));
+    let (s1, b1) = response_json(
+        request_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_req1.clone(),
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 10,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(s1, StatusCode::OK, "resp={b1}");
+    let prop_id = b1["id"].as_i64().unwrap();
+    let notifs_after_create: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE title = 'ポイント要求'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert!(notifs_after_create > 0);
+
+    // 2) 相手勢力が要求を拒否（point_transfer_proposals から削除される）
+    let (sr, br) = response_json(
+        respond_point_proposal(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            logout_headers("tok_lb"),
+            Path(prop_id),
+            Json(PointProposalRespondPayload { accept: false }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(sr, StatusCode::OK, "resp={br}");
+
+    // 3) 応答喪失後の元操作照会（check_only）と再送は、既存提案が消えていても新要求・通知を増やさない
+    let mut h_check = h_req1.clone();
+    h_check.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+    let (sc, bc) = response_json(
+        request_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_check,
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 10,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(sc, StatusCode::OK, "resp={bc}");
+    assert_eq!(bc["id"], prop_id);
+
+    let active_props: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM point_transfer_proposals WHERE season_id = 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    let notifs_after_check: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE title = 'ポイント要求'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(active_props, 0);
+    assert_eq!(notifs_after_check, notifs_after_create);
+
+    // 4) 明示的な別要求（新ID op-req-2）は従来どおり作成できる
+    let mut h_req2 = logout_headers("tok_la");
+    h_req2.insert("x-idempotency-key", HeaderValue::from_static("op-req-2"));
+    let (s2, b2) = response_json(
+        request_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_req2,
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 10,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(s2, StatusCode::OK, "resp={b2}");
+    assert_ne!(b2["id"].as_i64().unwrap(), prop_id);
+
+    // 5) 同じID文字列 op-req-1 でも op_kind が異なる直接送金（send）とは混同しない
+    let (ss, bs) = response_json(
+        send_faction_points(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            h_req1,
+            Json(PointTransferPayload {
+                target_faction_id: 2,
+                amount: 10,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(ss, StatusCode::OK, "resp={bs}");
+    assert_eq!(bs["remaining_points"], 490);
 }
 
 #[tokio::test]

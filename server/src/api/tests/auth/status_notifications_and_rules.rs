@@ -354,7 +354,7 @@ async fn get_faction_detail_requires_auth_and_same_faction_membership() {
     assert!(json["allow_auto_paint"].is_boolean());
     assert_eq!(json["members"].as_array().unwrap().len(), 2);
 
-    // 唯一の接続を占有して認証待ちの間に盤面を進める。
+    // 唯一の接続を占有して認証待ちの間に盤面を進めても、再集計により矛盾のない 200 を返す。
     let conn = state.pool.acquire().await.unwrap();
     let read = get_faction_detail(ConnectInfo(addr), State(state.clone()), auth_headers("tok_det_m1"), Path(fid_a));
     tokio::pin!(read);
@@ -364,7 +364,14 @@ async fn get_faction_detail_requires_auth_and_same_faction_membership() {
         state.bump_board_version_n(1);
     }
     drop(conn);
-    assert_eq!(read.await.status(), StatusCode::CONFLICT);
+    let reagg_resp = read.await;
+    assert_eq!(reagg_resp.status(), StatusCode::OK);
+    let reagg_body = axum::body::to_bytes(reagg_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let reagg_json: serde_json::Value = serde_json::from_slice(&reagg_body).unwrap();
+    assert_eq!(reagg_json["id"], fid_a);
+    assert_eq!(reagg_json["members"].as_array().unwrap().len(), 2);
 
     state.cache_user_session("stale".into(), 1, Utc::now().timestamp() + 3600);
     let stale = get_faction_detail(ConnectInfo(addr), State(state.clone()), auth_headers("stale"), Path(fid_a)).await;

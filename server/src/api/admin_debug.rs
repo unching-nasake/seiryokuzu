@@ -341,6 +341,9 @@ pub(super) async fn build_admin_debug_accounts_snapshot(
                 settlement_net: econ.net,
                 ap_refill_halved: pts < 0,
                 ap_grant_cooldown_ticks: r.get("ap_grant_cooldown_ticks"),
+                season_id,
+                map_generation: state.map_generation.load(Ordering::Acquire),
+                clock_ticks: 0,
             }
         })
         .collect();

@@ -29,8 +29,15 @@ export interface BatchCellReconciler {
     snapshotGen?: number,
     boardVersion?: number,
     wsConnSeq?: number,
-    bufferGen?: number
+    bufferGen?: number,
+    synced?: boolean
   ) => void;
+  /** 保留差分再生完了後に盤面全量同期の照合可能状態を確定する */
+  noteBoardReconcileReady: (
+    bufferGen?: number,
+    wsConnSeq?: number,
+    boardVersion?: number
+  ) => boolean;
   /** 開発度スナップショット到着時に現行の接続・バッファ世代と一致する場合のみ同期済みとして記録する */
   noteDevSnapshot: (bufferGen?: number, wsConnSeq?: number) => boolean;
   /** 差分盤面到着時に boardVersion を記録する */
@@ -118,6 +125,7 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
   let latestBoardVersion: number | null = null;
   let latestWsConnSeq: number | null = null;
   let latestBufferGen: number | null = null;
+  let boardSnapshotSynced = true;
   let devSnapshotSynced = false;
 
   const noteBoardVersion = (boardVersion?: number, wsConnSeq?: number, isSnapshot = false) => {
@@ -138,7 +146,8 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
     snapshotGen?: number,
     boardVersion?: number,
     wsConnSeq?: number,
-    bufferGen?: number
+    bufferGen?: number,
+    synced = true
   ) => {
     if (typeof snapshotGen === 'number' && Number.isFinite(snapshotGen)) {
       if (snapshotGen > latestSnapshotGen) latestSnapshotGen = snapshotGen;
@@ -146,9 +155,36 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
     if (typeof bufferGen === 'number' && Number.isFinite(bufferGen)) {
       latestBufferGen = bufferGen;
     }
+    boardSnapshotSynced = synced;
     // 新しい全量盤面到着後は、対応する正式な開発度スナップショット到着まで isDevelop の照合を保留する
     devSnapshotSynced = false;
     noteBoardVersion(boardVersion, wsConnSeq, true);
+  };
+
+  const noteBoardReconcileReady = (
+    bufferGen?: number,
+    wsConnSeq?: number,
+    boardVersion?: number
+  ): boolean => {
+    if (
+      typeof bufferGen === 'number' &&
+      Number.isFinite(bufferGen) &&
+      latestBufferGen !== null &&
+      bufferGen !== latestBufferGen
+    ) {
+      return false;
+    }
+    if (
+      typeof wsConnSeq === 'number' &&
+      Number.isFinite(wsConnSeq) &&
+      latestWsConnSeq !== null &&
+      wsConnSeq !== latestWsConnSeq
+    ) {
+      return false;
+    }
+    boardSnapshotSynced = true;
+    noteBoardVersion(boardVersion);
+    return true;
   };
 
   const noteDevSnapshot = (bufferGen?: number, wsConnSeq?: number): boolean => {
@@ -206,10 +242,11 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
         pending.delete(key);
         continue;
       }
-      if (full && (!entry.isDevelop || devSnapshotSynced)) {
+      if (full && boardSnapshotSynced && (!entry.isDevelop || devSnapshotSynced)) {
         entry.recheck ??= 'snapshot';
       }
-      if (entry.isDevelop && !devSnapshotSynced) continue;
+      if (!boardSnapshotSynced && entry.recheck === 'snapshot') continue;
+      if (entry.isDevelop && (!boardSnapshotSynced || !devSnapshotSynced)) continue;
       if (!entry.recheck || myFid <= 0) continue;
       const { x, y, colorId, expectedNextLayer, targetLayer } = entry;
       if (x < 0 || y < 0 || x >= buf.boardWidth || y >= buf.boardHeight) continue;
@@ -507,6 +544,7 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
 
   return {
     noteSnapshot,
+    noteBoardReconcileReady,
     noteDevSnapshot,
     noteDiff,
     reconcile,

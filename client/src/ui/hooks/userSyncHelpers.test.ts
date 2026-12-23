@@ -287,4 +287,53 @@ describe('userSyncHelpers', () => {
     expect(mergedNewer.auto_paint_pct).toBe(75);
     expect(mergedNewer.auto_paint_version).toBe(6);
   });
+
+  it('旧 /me（上限10000）を保留→AP設定通知で上限5000→旧応答解放でも max_ap が10000に戻らず、後続の最新 /me や設定変更は適用する', () => {
+    const curUser = makeUser({ id: 1, ap: 4000, max_ap: 5000 });
+    const staleMe = makeUser({ id: 1, ap: 4500, max_ap: 10000 });
+
+    // 1) apVersion は同じでも seasonStatusGen が進んでいるため、実残高は /me の値を受け入れつつ max_ap は 5000 を維持する
+    const mergedStale = mergeFetchedUserProfile(
+      staleMe,
+      { apVerAtStart: 3, seasonStatusGenAtStart: 1, autoPaintVerAtStart: 1 },
+      {
+        currentUser: curUser,
+        apVersion: 3,
+        seasonStatusGen: 2,
+        latestEffectiveMaxAp: 5000,
+        autoPaintVersion: 1,
+      }
+    );
+    expect(mergedStale.max_ap).toBe(5000);
+    expect(mergedStale.ap).toBe(4500);
+
+    // 2) 未ログイン状態から初回 /me 飛行中に設定通知で 5000 に変わった場合も 5000 を採用する
+    const mergedFromGuest = mergeFetchedUserProfile(
+      staleMe,
+      { apVerAtStart: 0, seasonStatusGenAtStart: 1, autoPaintVerAtStart: 0 },
+      {
+        currentUser: null,
+        apVersion: 0,
+        seasonStatusGen: 2,
+        latestEffectiveMaxAp: 5000,
+        autoPaintVersion: 0,
+      }
+    );
+    expect(mergedFromGuest.max_ap).toBe(5000);
+
+    // 3) 以降の正当な /me（開始世代が最新と一致）では新しい上限（終盤倍率 15000 等）をそのまま適用する
+    const freshMe = makeUser({ id: 1, ap: 4500, max_ap: 15000 });
+    const mergedFresh = mergeFetchedUserProfile(
+      freshMe,
+      { apVerAtStart: 3, seasonStatusGenAtStart: 2, autoPaintVerAtStart: 1 },
+      {
+        currentUser: curUser,
+        apVersion: 3,
+        seasonStatusGen: 2,
+        latestEffectiveMaxAp: 15000,
+        autoPaintVersion: 1,
+      }
+    );
+    expect(mergedFresh.max_ap).toBe(15000);
+  });
 });

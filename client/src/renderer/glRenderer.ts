@@ -94,6 +94,8 @@ export class BoardGLRenderer {
   private _maxDevelopment = DEFAULT_MAX_DEVELOPMENT;
   private _assimilationRequiredTicks = 10;
   public camera: CameraState = { cx: DEFAULT_BOARD_SIZE / 2, cy: DEFAULT_BOARD_SIZE / 2, zoom: 2.0 };
+  /** カメラ操作世代（遅延RAFによる旧HUD補正が最新カメラ移動を上書きするのを防ぐ） */
+  public cameraVersion = 0;
   private _overlayMode: OverlayMode = 0;
   private _showCoreMarker = true;
   private _showGrid = true;
@@ -1495,6 +1497,7 @@ export class BoardGLRenderer {
     this.camera.zoom = nextZoom;
     this.camera.cx = beforeX - (sx - halfW) / nextZoom;
     this.camera.cy = beforeY - (sy - halfH) / nextZoom;
+    this.cameraVersion += 1;
     this.clampCamera();
     this.requestRender();
   }
@@ -1504,6 +1507,7 @@ export class BoardGLRenderer {
     this.needsInitialFit = false;
     this.camera.cx -= dxPx / this.camera.zoom;
     this.camera.cy -= dyPx / this.camera.zoom;
+    this.cameraVersion += 1;
     this.clampCamera();
     this.requestRender();
   }
@@ -1518,6 +1522,7 @@ export class BoardGLRenderer {
     }
     this.camera.cx = cx;
     this.camera.cy = cy;
+    this.cameraVersion += 1;
     this.clampCamera();
     this.requestRender();
   }
@@ -1814,6 +1819,9 @@ export class BoardGLRenderer {
     const gl = this.gl;
     const view =
       devCells.byteLength === width * height ? devCells : devCells.subarray(0, width * height);
+    // 共有配列(SAB)の全量転送でも GPU と committedDevCells が必ず同じ不変データになるよう先に退避する
+    const snapshot = new Uint8Array(width * height);
+    snapshot.set(view);
     const checkRestoreDev = this.restorePhase !== 'idle';
     gl.activeTexture(gl.TEXTURE0 + 3);
     gl.bindTexture(gl.TEXTURE_2D, this.devTex);
@@ -1830,7 +1838,7 @@ export class BoardGLRenderer {
       0,
       gl.RED_INTEGER,
       gl.UNSIGNED_BYTE,
-      view
+      snapshot
     );
     if (checkRestoreDev) {
       try {
@@ -1845,11 +1853,8 @@ export class BoardGLRenderer {
     }
     this.devTexWidth = width;
     this.devTexHeight = height;
-    // SAB 競合時でもヒートマップ数字を GPU 転送済み色と一致させるため確定写しを更新する
-    if (!this.committedDevCells || this.committedDevCells.byteLength !== width * height) {
-      this.committedDevCells = new Uint8Array(width * height);
-    }
-    this.committedDevCells.set(view);
+    // GPU 転送に成功した同一の不変スナップショットをそのまま確定写しとして保持する
+    this.committedDevCells = snapshot;
     if (bufferGen !== undefined) {
       this.committedDevBufferGen = bufferGen;
     } else if (this.lastDevBufferGen !== null) {

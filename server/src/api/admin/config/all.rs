@@ -613,6 +613,9 @@ async fn admin_update_all_config_with_clock_and_preserve(
         }
 
         // コミット成功後にインメモリ状態をまとめて反映
+        // 上限引き下げによる DB 実残高調整を操作排他内で版付けし、旧AP通知や初回WS読取競合を失効させる
+        let clamped_ap_version =
+            (next_ap.max_ap < prev_ap.max_ap).then(|| state_clone.next_global_ap_version());
         *state_clone.ap_config.write() = next_ap;
         *state_clone.cost_config.write() = next_cost;
         publish_game_rules(&state_clone, next_rules);
@@ -683,6 +686,9 @@ async fn admin_update_all_config_with_clock_and_preserve(
                 "effective_max_ap": effective_max_ap,
                 "endgame_boost": next_boost_active,
             });
+            if let Some(ap_ver) = clamped_ap_version {
+                ap_cfg_event["ap_version"] = serde_json::json!(ap_ver);
+            }
             if let Some(summary) = ap_diff_summary {
                 ap_cfg_event["summary"] = serde_json::Value::String(summary);
             }

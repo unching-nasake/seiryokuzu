@@ -1,0 +1,197 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  DEV_DIFF_HEADER_BYTES,
+  FALLBACK_DEV_PATCH_STRIDE,
+  OP_SERVER_DEV_DIFF,
+} from '../shared/protocol';
+import { createDevelopmentSync } from './developmentSync';
+
+function makeDevDiff(devVersion: bigint, patches: Array<[number, number, number]>): Uint8Array {
+  const buf = new ArrayBuffer(DEV_DIFF_HEADER_BYTES + patches.length * FALLBACK_DEV_PATCH_STRIDE);
+  const view = new DataView(buf);
+  const u8 = new Uint8Array(buf);
+  u8[0] = OP_SERVER_DEV_DIFF;
+  view.setBigUint64(1, devVersion, true);
+  view.setUint32(9, patches.length, true);
+  patches.forEach(([x, y, dev], i) => {
+    const off = DEV_DIFF_HEADER_BYTES + i * FALLBACK_DEV_PATCH_STRIDE;
+    view.setUint16(off, x, true);
+    view.setUint16(off + 2, y, true);
+    u8[off + 4] = dev;
+  });
+  return u8;
+}
+
+function makeSnapshotResponse(bytes: Uint8Array, version: number, w = 4, h = 4): Response {
+  const buf = bytes.slice().buffer;
+  return {
+    ok: true,
+    status: 200,
+    headers: new Headers({
+      'x-board-width': String(w),
+      'x-board-height': String(h),
+      'x-snapshot-version': String(version),
+    }),
+    arrayBuffer: async () => buf,
+  } as unknown as Response;
+}
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+describe('developmentSync deferred reconciliation', () => {
+  it('全量取得中に保留した開発度差分を再生完了した後に devSnapshotReconcileReady を通知する（SAB/非SAB）', async ({
+    onTestFinished,
+  }) => {
+    for (const sabEnabled of [false, true]) {
+      const fetchGate = deferred<Response>();
+      const fetchMock = vi.fn().mockImplementationOnce(() => fetchGate.promise);
+      vi.stubGlobal('fetch', fetchMock);
+      onTestFinished(() => { vi.unstubAllGlobals(); });
+
+      const devCells = new Uint8Array(16);
+      const posted: Array<Record<string, unknown>> = [];
+      const sync = createDevelopmentSync({
+        getContext: () => ({
+          boardWidth: 4,
+          boardHeight: 4,
+          bufferGen: 2,
+          wsConnSeq: 5,
+          sabEnabled,
+          devCells,
+        }),
+        postMessage: (msg) => {
+          posted.push(msg as Record<string, unknown>);
+        },
+      });
+
+      // 1) +1確定前(ver=10, cell(1,1)=1)の全量取得を開始
+      sync.fetchSnapshot('/api/board/dev-snapshot', 2, 5, false, true);
+      // 2) 全量取得中に +1 確定の差分(ver=11, cell(1,1)=2)が到着して保留される
+      sync.handleDiff(makeDevDiff(11n, [[1, 1, 2]]));
+
+      // 3) 全量応答を解放
+      const snap = new Uint8Array(16);
+      snap[1 * 4 + 1] = 1;
+      fetchGate.resolve(makeSnapshotResponse(snap, 10));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // 順序検証: devSnapshotReady(reconcileDeferred:true) -> devDiff -> devSnapshotReconcileReady
+      expect(posted.map((m) => m.type)).toEqual([
+        'devSnapshotReady',
+        'devDiff',
+        'devSnapshotReconcileReady',
+      ]);
+      expect(posted[0].reconcileDeferred).toBe(true);
+      expect(posted[0].authoritative).toBe(true);
+      expect(posted[2].snapshotVersion).toBe(11);
+      expect(devCells[1 * 4 + 1]).toBe(2);
+    }
+  });
+
+  it('保留差分が上限超過(overflow)したときは初回全量で確定せず再取得完了後にのみ確定する', async ({
+    onTestFinished,
+  }) => {
+    const firstGate = deferred<Response>();
+    const secondGate = deferred<Response>();
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() => firstGate.promise)
+      .mockImplementationOnce(() => secondGate.promise);
+    vi.stubGlobal('fetch', fetchMock);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+
+    const devCells = new Uint8Array(16);
+    const posted: Array<Record<string, unknown>> = [];
+    const sync = createDevelopmentSync({
+      getContext: () => ({
+        boardWidth: 4,
+        boardHeight: 4,
+        bufferGen: 1,
+        wsConnSeq: 1,
+        sabEnabled: false,
+        devCells,
+      }),
+      postMessage: (msg) => {
+        posted.push(msg as Record<string, unknown>);
+      },
+    });
+
+    sync.fetchSnapshot('/api/board/dev-snapshot', 1, 1, false, true);
+    // 上限(512)超過まで差分を積む
+    for (let i = 1; i <= 513; i++) {
+      sync.handleDiff(makeDevDiff(BigInt(10 + i), [[1, 1, 2]]));
+    }
+
+    const oldSnap = new Uint8Array(16);
+    oldSnap[1 * 4 + 1] = 1;
+    firstGate.resolve(makeSnapshotResponse(oldSnap, 10));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // overflow時は devSnapshotReady(reconcileDeferred:true) と devSnapshotOverflow のみで確定しない
+    expect(posted.map((m) => m.type)).toEqual(['devSnapshotReady', 'devSnapshotOverflow']);
+    expect(posted[0].reconcileDeferred).toBe(true);
+
+    // 再取得完了（差分なし）で reconcileDeferred: false の正式完了になる
+    const newSnap = new Uint8Array(16);
+    newSnap[1 * 4 + 1] = 2;
+    secondGate.resolve(makeSnapshotResponse(newSnap, 523));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(posted.map((m) => m.type)).toEqual([
+      'devSnapshotReady',
+      'devSnapshotOverflow',
+      'devSnapshotReady',
+    ]);
+    expect(posted[2].reconcileDeferred).toBe(false);
+    expect(devCells[1 * 4 + 1]).toBe(2);
+  });
+
+  it('閲覧用(authoritative=false)の開発度全量は reconcileDeferred:true かつ devSnapshotReconcileReady を出さない', async ({
+    onTestFinished,
+  }) => {
+    const fetchGate = deferred<Response>();
+    vi.stubGlobal('fetch', vi.fn().mockImplementationOnce(() => fetchGate.promise));
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+
+    const devCells = new Uint8Array(16);
+    const posted: Array<Record<string, unknown>> = [];
+    const sync = createDevelopmentSync({
+      getContext: () => ({
+        boardWidth: 4,
+        boardHeight: 4,
+        bufferGen: 1,
+        wsConnSeq: 1,
+        sabEnabled: true,
+        devCells,
+      }),
+      postMessage: (msg) => {
+        posted.push(msg as Record<string, unknown>);
+      },
+    });
+
+    sync.fetchSnapshot('/api/board/dev-snapshot', 1, 1, false, false);
+    const snap = new Uint8Array(16);
+    snap[0] = 3;
+    fetchGate.resolve(makeSnapshotResponse(snap, 1));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(posted.map((m) => m.type)).toEqual(['devSnapshotReady']);
+    expect(posted[0].authoritative).toBe(false);
+    expect(posted[0].reconcileDeferred).toBe(true);
+    expect(devCells[0]).toBe(3);
+  });
+});

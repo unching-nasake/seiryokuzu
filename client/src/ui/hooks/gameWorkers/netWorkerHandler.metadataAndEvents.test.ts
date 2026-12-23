@@ -229,6 +229,67 @@ describe('netWorkerHandler (metadata & events)', () => {
     expect(scheduleListFactions).toHaveBeenCalledWith();
   });
 
+  it('保護国タブ・停戦条件モーダル表示中は盤面所有者変更や全量同期で boardSyncSeq 更新トリガを起動し、所有者不変時は起動しない', () => {
+    const scheduleAutoPaintSummaryRefresh = vi.fn();
+    const modalRef = { current: 'faction' as string | null };
+    const protectorateTabOpenRef = { current: true };
+    const ceasefireModalOpenRef = { current: false };
+    const { deps } = makeDeps({
+      modalRef,
+      protectorateTabOpenRef,
+      ceasefireModalOpenRef,
+      scheduleAutoPaintSummaryRefreshRef: { current: scheduleAutoPaintSummaryRefresh },
+    });
+    const handler = createNetWorkerMessageHandler(deps, vi.fn());
+
+    // 所有者不変の差分では不要な更新を起こさない
+    handler({
+      data: {
+        type: 'dirtyRect',
+        wsGen: 3,
+        minX: 0,
+        minY: 0,
+        maxX: 0,
+        maxY: 0,
+        hasFactionChange: false,
+      },
+    } as MessageEvent);
+    expect(scheduleAutoPaintSummaryRefresh).not.toHaveBeenCalled();
+
+    // 保護国タブ表示中の所有者変更で起動する
+    handler({
+      data: {
+        type: 'dirtyRect',
+        wsGen: 3,
+        minX: 0,
+        minY: 0,
+        maxX: 0,
+        maxY: 0,
+        hasFactionChange: true,
+        changedFactionIds: [1, 2],
+      },
+    } as MessageEvent);
+    expect(scheduleAutoPaintSummaryRefresh).toHaveBeenCalledTimes(1);
+
+    // 停戦条件モーダル表示中でも所有者変更で起動する
+    protectorateTabOpenRef.current = false;
+    modalRef.current = null;
+    ceasefireModalOpenRef.current = true;
+    handler({
+      data: {
+        type: 'dirtyRect',
+        wsGen: 3,
+        minX: 0,
+        minY: 0,
+        maxX: 0,
+        maxY: 0,
+        hasFactionChange: true,
+        changedFactionIds: [1, 2],
+      },
+    } as MessageEvent);
+    expect(scheduleAutoPaintSummaryRefresh).toHaveBeenCalledTimes(2);
+  });
+
   it('自勢力の初期中核枠が0でも支援先の枠が残っている盤面差分では勢力一覧を再取得し、無関係勢力や枠0同盟国では連発しない', () => {
     const scheduleListFactions = vi.fn();
     const state = {

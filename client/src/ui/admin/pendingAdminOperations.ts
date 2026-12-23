@@ -9,9 +9,16 @@ export interface PendingCaptureOp {
   adminKey: string;
 }
 
+export interface PendingSeedOp {
+  adminId: string;
+  key: string;
+  operationId: string;
+}
+
 interface PendingAdminOperations {
   pendingManualTickOpRef: { current: PendingManualTickOp | null };
   pendingCaptureOpRef: { current: PendingCaptureOp | null };
+  pendingSeedOps: Map<string, PendingSeedOp>;
   pendingApGrants: Map<string, PendingApGrant>;
 }
 
@@ -23,6 +30,7 @@ export function usePendingAdminOperations(): PendingAdminOperations {
   return useMemo(() => shared ?? {
     pendingManualTickOpRef: { current: null },
     pendingCaptureOpRef: { current: null },
+    pendingSeedOps: new Map<string, PendingSeedOp>(),
     pendingApGrants: new Map<string, PendingApGrant>(),
   }, [shared]);
 }

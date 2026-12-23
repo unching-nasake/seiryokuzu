@@ -125,6 +125,9 @@ pub async fn admin_update_ap_config(
     if let Err(e) = tx.commit().await {
         return api_internal_err("AP上限調整TXコミット失敗", e);
     }
+    // 上限引き下げによる DB 実残高調整を操作排他内で版付けし、旧AP通知や初回WS読取競合を失効させる
+    let clamped_ap_version =
+        (payload.max_ap < prev_cfg.max_ap).then(|| state.next_global_ap_version());
     tracing::warn!(
         "管理者監査ログ: admin_id={} がAP設定変更を実行 (initial_ap={}, max_ap={}, refill={}〜{})",
         admin_id,
@@ -146,6 +149,9 @@ pub async fn admin_update_ap_config(
             "effective_max_ap": effective_max_ap,
             "endgame_boost": boost_active,
         });
+        if let Some(ap_ver) = clamped_ap_version {
+            ap_cfg_event["ap_version"] = serde_json::json!(ap_ver);
+        }
         if let Some(summary) = ap_diff_summary {
             ap_cfg_event["summary"] = serde_json::Value::String(summary);
         }

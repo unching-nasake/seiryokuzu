@@ -415,6 +415,8 @@ function applySnapshotBytesAndFlushDiffs(
 
   const snapshotBoardVersion =
     snapshotVersion !== null ? Number(snapshotVersion) : undefined;
+  const hasQueuedDiffs = queued.length > 0;
+  const reconcileDeferred = !authoritative || hasQueuedDiffs;
   if (sabEnabled) {
     self.postMessage({
       type: 'snapshotReady',
@@ -424,6 +426,7 @@ function applySnapshotBytesAndFlushDiffs(
       boardVersion: snapshotBoardVersion,
       wsConnSeq: myConnSeq,
       authoritative,
+      reconcileDeferred,
       snapshotGen: expectedSnapshotGen,
     });
   } else {
@@ -441,6 +444,7 @@ function applySnapshotBytesAndFlushDiffs(
         boardVersion: snapshotBoardVersion,
         wsConnSeq: myConnSeq,
         authoritative,
+        reconcileDeferred,
         snapshotGen: expectedSnapshotGen,
         rawBytes: rawTransfer,
         gpuBytes: gpuCopy.buffer,
@@ -458,7 +462,8 @@ function applySnapshotBytesAndFlushDiffs(
   initialSnapshotFallbackDeadlineAt = null;
 
   snapshotRetryAttempt = 0;
-  if (queued.length > 0) {
+  let abortedQueuedReplay = false;
+  if (hasQueuedDiffs) {
     for (const frame of queued) {
       if (
         myBufGen !== currentBufferGen ||
@@ -466,6 +471,7 @@ function applySnapshotBytesAndFlushDiffs(
         isFetchingSnapshot ||
         !bufferReady
       ) {
+        abortedQueuedReplay = true;
         break;
       }
       if (snapshotVersion !== null && frame.byteLength >= CELL_DIFF_HEADER_BYTES) {
@@ -474,6 +480,26 @@ function applySnapshotBytesAndFlushDiffs(
       }
       handleBinaryMessage(frame, currentWsGen, myConnSeq);
     }
+  }
+  if (
+    authoritative &&
+    hasQueuedDiffs &&
+    !abortedQueuedReplay &&
+    myBufGen === currentBufferGen &&
+    myConnSeq === wsPhysicalConnSeq &&
+    !isFetchingSnapshot &&
+    !resyncPending &&
+    bufferReady
+  ) {
+    const finalBoardVersion =
+      lastDiffVersion !== null ? Number(lastDiffVersion) : snapshotBoardVersion;
+    self.postMessage({
+      type: 'snapshotReconcileReady',
+      bufferGen: myBufGen,
+      boardVersion: finalBoardVersion,
+      wsConnSeq: myConnSeq,
+      snapshotGen: expectedSnapshotGen,
+    });
   }
   syncBoardOperableStatus();
   return true;
@@ -588,7 +614,7 @@ async function fetchSnapshot(url: string, authoritative: boolean): Promise<Fetch
     );
     // 開発度スナップショットを版管理・差分保留付きで並行取得（devSnapshotUrl 明示時のみ）
     if (currentDevSnapshotUrl) {
-      devSync.fetchSnapshot(currentDevSnapshotUrl, myBufGen, myConnSeq);
+      devSync.fetchSnapshot(currentDevSnapshotUrl, myBufGen, myConnSeq, false, isAuthoritative);
     }
     return 'ok';
   } catch (err) {
@@ -1542,7 +1568,13 @@ if (typeof self !== 'undefined') {
           stashed.authoritative
         );
         if (currentDevSnapshotUrl) {
-          devSync.fetchSnapshot(currentDevSnapshotUrl, nextBufGen, stashed.wsConnSeq);
+          devSync.fetchSnapshot(
+            currentDevSnapshotUrl,
+            nextBufGen,
+            stashed.wsConnSeq,
+            false,
+            stashed.authoritative
+          );
         }
       } else if (awaitingInitialTick) {
         // 新規の空バッファでは退避盤面が使えないため、閲覧用 HTTP 取得を再開する（WS 正式同期まで操作禁止は維持）
