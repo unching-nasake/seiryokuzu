@@ -521,3 +521,55 @@ async fn serve_and_shutdown_reports_abnormal_on_shutdown_task_panic_flush_failur
     let abnormal2 = serve_and_shutdown(listener2, app2, state2, bg2).await;
     assert!(abnormal2, "最終盤面保存の失敗は非ゼロ終了として報告されるべきです");
 }
+
+#[tokio::test]
+async fn drive_server_marks_abnormal_when_http_drain_times_out() {
+    let pool = db::init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    let state = Arc::new(AppState::new(
+        test_config_with_origins(vec![]),
+        pool,
+        board,
+        params,
+        1,
+    ));
+    let mut rx_wait = state.subscribe_shutdown();
+    let mut rx1 = state.subscribe_shutdown();
+    let mut rx2 = state.subscribe_shutdown();
+    let mut rx3 = state.subscribe_shutdown();
+    let mut rx4 = state.subscribe_shutdown();
+    let mut rx5 = state.subscribe_shutdown();
+    let mut rx6 = state.subscribe_shutdown();
+    let mut t1 = tokio::spawn(async move { wait_for_shutdown_watch(&mut rx1).await });
+    let mut t2 = tokio::spawn(async move { wait_for_shutdown_watch(&mut rx2).await });
+    let mut t3 = tokio::spawn(async move { wait_for_shutdown_watch(&mut rx3).await });
+    let mut t4 = tokio::spawn(async move { wait_for_shutdown_watch(&mut rx4).await });
+    let mut t5 = tokio::spawn(async move { wait_for_shutdown_watch(&mut rx5).await });
+    let mut t6 = tokio::spawn(async move { wait_for_shutdown_watch(&mut rx6).await });
+
+    state.trigger_shutdown();
+    let exit = super::lifecycle::drive_server_with_bg_tasks(
+        std::future::pending::<std::io::Result<()>>(),
+        &state,
+        &mut rx_wait,
+        &mut t1,
+        &mut t2,
+        &mut t3,
+        &mut t4,
+        &mut t5,
+        &mut t6,
+        Duration::from_millis(30),
+    )
+    .await;
+    assert!(
+        exit.abnormal_bg_exit,
+        "HTTP 接続完了待機がタイムアウトした場合は abnormal_bg_exit=true として異常終了報告すべきです"
+    );
+    if !exit.task1_done { let _ = t1.await; }
+    if !exit.task2_done { let _ = t2.await; }
+    if !exit.task3_done { let _ = t3.await; }
+    if !exit.task4_done { let _ = t4.await; }
+    if !exit.task5_done { let _ = t5.await; }
+    if !exit.task6_done { let _ = t6.await; }
+}

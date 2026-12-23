@@ -441,6 +441,15 @@ pub async fn create_faction(
         &[(x_u16, y_u16, crate::board::MIN_OWNED_DEVELOPMENT)],
     ));
 
+    // 塗り・分離独立と同じ確定順で、設立者の全接続へ AP 同期版を通知する
+    let ap_version = state.next_user_ap_version(uid);
+    let ap_event = serde_json::json!({
+        "type": "ap_synced",
+        "ap": new_ap,
+        "ap_version": ap_version,
+    });
+    state.send_event_to_user(uid, encode_event_json(&ap_event.to_string()));
+
     let _save = (!invalidated_notices.is_empty()).then(|| state.begin_notification_save());
     dispatch_invalidated_join_requests_ws(&state, uid, &founder_name, &name, &invalidated_notices);
 

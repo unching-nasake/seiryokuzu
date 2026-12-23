@@ -283,7 +283,7 @@ pub async fn mark_action_notifications_read_for_targets_in_tx(
     Ok(updated)
 }
 
-/// 指定ユーザーの未読要対応通知（参加申請・停戦提案・割譲提案/要求）をトランザクション内で一括既読化する
+/// 指定ユーザーの未読要対応通知（参加申請・停戦提案・割譲提案/要求・ポイント要求）をトランザクション内で一括既読化する
 pub async fn mark_user_action_notifications_read_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
@@ -296,7 +296,7 @@ pub async fn mark_user_action_notifications_read_in_tx(
         WHERE season_id = ?
           AND user_id = ?
           AND is_read = 0
-          AND action_kind IN ('join_request', 'ceasefire_offer', 'cession_offer')
+          AND action_kind IN ('join_request', 'ceasefire_offer', 'cession_offer', 'point_request')
         "#,
     )
     .bind(season_id)

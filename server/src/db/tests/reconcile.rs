@@ -805,3 +805,148 @@ async fn reconcile_still_repairs_orphan_cell_with_sea_sentinel_faction_id() {
     assert_eq!(board.cells[idx].color_id, 0);
     assert_eq!(board.cells[idx].layers, 0);
 }
+
+#[tokio::test]
+async fn point_request_notifications_and_orphan_proposals_are_cleaned_on_role_loss_dissolve_and_reconcile() {
+    let pool = init_memory_db().await.unwrap();
+    let size = crate::board::CHUNK_SIZE;
+    let mut board = crate::board::Board::from_terrain(size, size, &vec![1u8; size * size]);
+    let params = crate::map_gen::MapGenParams {
+        width: size,
+        height: size,
+        land_ratio_pct: 100,
+        continent_ratio_pct: 80,
+        max_island_count: None,
+        max_lake_count: None,
+        max_lake_area_pct: 5,
+        seed: 1,
+    };
+    {
+        let mut tx = begin_immediate(&pool).await.unwrap();
+        persist_board_in_tx(&mut tx, 1, &params, &board).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let now = now_rfc3339();
+    for (uid, name, fid) in [
+        (1i64, "u1", 1i64),
+        (2, "u2", 2),
+        (3, "u3", 2),
+        (4, "u4", 3),
+    ] {
+        sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, created_at) VALUES (?, ?, 'h', 50, ?, ?)")
+            .bind(uid)
+            .bind(name)
+            .bind(fid)
+            .bind(&now)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    for (fid, name, leader) in [(1i64, "F1", 1i64), (2, "F2", 2), (3, "F3", 4)] {
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, is_extinct, ever_had_territory, created_at)
+             VALUES (?, 1, ?, ?, ?, 1, 1, 0, 1, ?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(fid)
+        .bind(leader)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    for (fid, uid, vice) in [(1i64, 1i64, 0i64), (2, 2, 0), (2, 3, 1), (3, 4, 0)] {
+        sqlx::query("INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at) VALUES (?, ?, ?, ?)")
+            .bind(fid)
+            .bind(uid)
+            .bind(vice)
+            .bind(&now)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    // 1) F1 -> F2 のポイント要求（from=2, to=1）と F3 -> F2 のポイント要求（from=2, to=3）、さらに孤立要求（from=2, to=999）
+    sqlx::query(
+        "INSERT INTO point_transfer_proposals (season_id, from_faction_id, to_faction_id, amount, proposed_by, created_at)
+         VALUES (1, 2, 1, 100, 1, ?), (1, 2, 3, 200, 4, ?), (1, 2, 999, 300, 99, ?)",
+    )
+    .bind(&now)
+    .bind(&now)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // u2(主)・u3(副主) にそれぞれ point_request 通知を登録
+    for (uid, target_fid) in [(2i64, 1i64), (3, 1), (2, 3), (2, 999)] {
+        sqlx::query(
+            "INSERT INTO user_notifications (season_id, user_id, kind, title, message, action_kind, action_target_id, is_read, created_at)
+             VALUES (1, ?, 'diplomacy', 'ポイント要求', 'msg', 'point_request', ?, 0, ?)",
+        )
+        .bind(uid)
+        .bind(target_fid)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    // 2) u3 が権限喪失（mark_user_action_notifications_read_in_tx）→ u3 の point_request が既読化されること
+    {
+        let mut tx = begin_immediate(&pool).await.unwrap();
+        let read_cnt = crate::db::mark_user_action_notifications_read_in_tx(&mut tx, 1, 3)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(read_cnt, 1);
+    }
+
+    // 3) 要求元 F3 が解散（dissolve_faction_in_tx_at_tick）→ 相手勢力主 u2 宛ての F3 要求通知が既読化されること
+    {
+        let mut tx = begin_immediate(&pool).await.unwrap();
+        crate::db::dissolve_faction_in_tx_at_tick(&mut tx, 1, 3, 1)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let f3_unread: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE user_id = 2 AND action_kind = 'point_request' AND action_target_id = 3 AND is_read = 0",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(f3_unread, 0, "解散した要求元勢力の point_request 通知は既読化されるべき");
+
+    // 4) reconcile 実行 → 孤立要求 (to=999) が削除され、対応通知も既読化され、有効な F1->F2 通知は未読維持されること
+    let ap_cfg = crate::state::ApConfig::default();
+    reconcile_board_and_db_on_startup(&pool, 1, &mut board, &ap_cfg)
+        .await
+        .unwrap();
+
+    let orphan_props: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM point_transfer_proposals WHERE season_id = 1 AND to_faction_id = 999",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(orphan_props, 0, "孤立 point_transfer_proposals は削除されるべき");
+
+    let orphan_notif_unread: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE user_id = 2 AND action_kind = 'point_request' AND action_target_id = 999 AND is_read = 0",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(orphan_notif_unread, 0, "孤立 point_request 通知は reconcile で既読化されるべき");
+
+    let valid_notif_unread: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE user_id = 2 AND action_kind = 'point_request' AND action_target_id = 1 AND is_read = 0",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(valid_notif_unread, 1, "有効な point_request 通知は未読のまま維持されるべき");
+}

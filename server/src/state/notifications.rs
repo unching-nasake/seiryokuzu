@@ -69,7 +69,10 @@ impl AppState {
         kind: impl Into<String>,
         tag: impl Into<String>,
     ) -> usize {
-        if user_ids.is_empty() || self.vapid_keys.read().is_none() {
+        if user_ids.is_empty()
+            || self.push_disabled.load(Ordering::Acquire)
+            || self.vapid_keys.read().is_none()
+        {
             return 0;
         }
         let mut unique_ids = Vec::with_capacity(user_ids.len());
@@ -770,5 +773,23 @@ mod tests {
             state.core_attack_db_notify_cooldown.get(&(2, 1)).map(|v| *v),
             Some(res2.reserved_at)
         );
+    }
+
+    #[tokio::test]
+    async fn enqueue_push_is_suppressed_when_push_disabled() {
+        let pool = init_memory_db().await.unwrap();
+        let state = test_state(pool);
+        state.init_vapid_keys().await.unwrap();
+        let mut rx = state.take_push_receiver().unwrap();
+
+        state.push_disabled.store(true, Ordering::Release);
+        let enqueued = state.enqueue_push_to_users(&[1], "title", "body", "war", "tag");
+        assert_eq!(enqueued, 0, "push_disabled=true のときは Web Push を投入しないこと");
+        assert!(rx.try_recv().is_err());
+
+        state.push_disabled.store(false, Ordering::Release);
+        let enqueued2 = state.enqueue_push_to_users(&[1], "title", "body", "war", "tag");
+        assert_eq!(enqueued2, 1);
+        assert!(rx.try_recv().is_ok());
     }
 }

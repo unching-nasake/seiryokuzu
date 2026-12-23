@@ -168,6 +168,11 @@ if mode == "fail_on_second_boot" and boot_count >= 2:
     sys.exit(1)
 
 if mode == "hang_no_ready":
+    partial_db = os.environ.get("SEIRYOKUZU_DB_PATH", "")
+    if os.environ.get("FAKE_WRITE_PARTIAL_DB") == "1" and partial_db:
+        Path(partial_db).parent.mkdir(parents=True, exist_ok=True)
+        Path(partial_db).write_bytes(b"partial-db")
+        Path(f"{partial_db}-wal").write_bytes(b"partial-wal")
     record({"event": "hang_no_ready", "boot": boot_count, "pid": os.getpid()})
     while not stop_event.wait(0.05):
         pass

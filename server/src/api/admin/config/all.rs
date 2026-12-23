@@ -641,6 +641,9 @@ async fn admin_update_all_config_with_clock_and_preserve(
         state_clone
             .endgame_boost_active
             .store(next_boost_active, Ordering::Release);
+        if next_ap.max_ap < prev_ap.max_ap {
+            state_clone.next_global_ap_version();
+        }
         if let Some(cid) = new_cycle_id {
             state_clone.season_cycle_id.store(cid, Ordering::Release);
         }

@@ -172,8 +172,8 @@ async fn faction_settings_and_created_and_admin_ap_notifications() {
         .status(),
         StatusCode::OK
     );
-    // 参加通知を消化
-    let _ = rx_l.try_recv();
+    // 勢力設立時の ap_synced と参加通知を消化
+    while rx_l.try_recv().is_ok() {}
 
     // 2) update_faction_settings で変更あり -> member のみに faction_settings_updated が届く
     assert_eq!(

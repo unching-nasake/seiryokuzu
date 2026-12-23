@@ -40,8 +40,17 @@ pub async fn bootstrap_server(config: Config) -> Result<StartupContext, String> 
 }
 
 pub(super) async fn bootstrap_server_with_clock(
+    config: Config,
+    clock: impl Fn() -> chrono::DateTime<Utc>,
+) -> Result<StartupContext, String> {
+    let push_disabled = crate::config::is_push_disabled_env_strict()?;
+    bootstrap_server_with_clock_and_push_flag(config, clock, push_disabled).await
+}
+
+pub(super) async fn bootstrap_server_with_clock_and_push_flag(
     mut config: Config,
     clock: impl Fn() -> chrono::DateTime<Utc>,
+    push_disabled: bool,
 ) -> Result<StartupContext, String> {
     config.validate_db_path_for_runtime()?;
     // DB実体パスを一度確定し、静的配信・バックアップ先の安全検査・排他ロック・SQLite・一時掃除で同一パスを共有する
@@ -215,6 +224,10 @@ pub(super) async fn bootstrap_server_with_clock(
         .init_vapid_keys()
         .await
         .map_err(|e| format!("Web Push VAPID 鍵の初期化に失敗しました: {}", e))?;
+    if push_disabled {
+        state.push_disabled.store(true, Ordering::Release);
+        warn!("SEIRYOKUZU_DISABLE_PUSH=1 のため Web Push 送信を抑止します");
+    }
     // 初回起動時は盤面・シーズン情報と同一トランザクションで起動エポックを確定し、
     // 途中失敗（設定ミス等）の後に server_boot_epoch だけが残って再試行不能になるのを防ぐ。
     if recorded_season_id.is_some() {
@@ -562,30 +575,7 @@ async fn ensure_fresh_db_without_operational_data(
         ));
     }
     let mut non_empty_tables: Vec<&'static str> = Vec::new();
-    for table in [
-        "season_map_meta",
-        "chunks",
-        "cell_painter_chunks",
-        "cell_development_chunks",
-        "cell_encirclement",
-        "factions",
-        "users",
-        "faction_members",
-        "faction_join_requests",
-        "player_logs",
-        "timelapse_frames",
-        "timelapse_pending_captures",
-        "timelapse_faction_names",
-        "timelapse_faction_colors",
-        "timelapse_diplomacy_snapshots",
-        "timelapse_events",
-        "timelapse_archives",
-        "faction_history",
-        "diplomacy_wars",
-        "campaigns",
-        "alliances",
-        "user_notifications",
-    ] {
+    for &table in db::PERSISTENT_DATA_TABLES {
         let has_rows: bool = sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM {table})"))
             .fetch_one(pool)
             .await
@@ -1057,71 +1047,15 @@ pub(super) fn resolve_startup_season(
 
 const ADMIN_AUTH_FINGERPRINT_KEY: &str = "admin_auth_fingerprint";
 
-/// 初回シーズン確定前の起動メタデータ（game_rules / 管理者認証指紋 / boot_epoch / VAPID鍵）以外の恒久データが存在するか判定する
+/// 初回シーズン確定前の起動メタデータ（game_rules / 管理者認証指紋 / boot_epoch / VAPID鍵 / 初期決算時計0）以外の恒久データが存在するか判定する
 pub(super) async fn has_persistent_db_data(pool: &sqlx::SqlitePool) -> Result<bool, String> {
-    let has_data: bool = sqlx::query_scalar(
-        "SELECT
-            EXISTS(SELECT 1 FROM season_map_meta)
-            OR EXISTS(SELECT 1 FROM chunks)
-            OR EXISTS(SELECT 1 FROM cell_painter_chunks)
-            OR EXISTS(SELECT 1 FROM cell_development_chunks)
-            OR EXISTS(SELECT 1 FROM cell_encirclement)
-            OR EXISTS(SELECT 1 FROM users)
-            OR EXISTS(SELECT 1 FROM sessions)
-            OR EXISTS(SELECT 1 FROM admin_sessions)
-            OR EXISTS(SELECT 1 FROM factions)
-            OR EXISTS(SELECT 1 FROM faction_members)
-            OR EXISTS(SELECT 1 FROM faction_join_requests)
-            OR EXISTS(SELECT 1 FROM faction_create_cooldowns)
-            OR EXISTS(SELECT 1 FROM faction_join_request_cooldowns)
-            OR EXISTS(SELECT 1 FROM faction_history)
-            OR EXISTS(SELECT 1 FROM player_logs)
-            OR EXISTS(SELECT 1 FROM timelapse_frames)
-            OR EXISTS(SELECT 1 FROM timelapse_pending_captures)
-            OR EXISTS(SELECT 1 FROM timelapse_faction_names)
-            OR EXISTS(SELECT 1 FROM timelapse_faction_colors)
-            OR EXISTS(SELECT 1 FROM timelapse_diplomacy_snapshots)
-            OR EXISTS(SELECT 1 FROM timelapse_events)
-            OR EXISTS(SELECT 1 FROM timelapse_archives)
-            OR EXISTS(SELECT 1 FROM diplomacy_wars)
-            OR EXISTS(SELECT 1 FROM ceasefire_proposals)
-            OR EXISTS(SELECT 1 FROM ceasefire_schedules)
-            OR EXISTS(SELECT 1 FROM ceasefire_cooldowns)
-            OR EXISTS(SELECT 1 FROM diplomacy_truces)
-            OR EXISTS(SELECT 1 FROM cession_proposals)
-            OR EXISTS(SELECT 1 FROM point_transfer_proposals)
-            OR EXISTS(SELECT 1 FROM push_subscriptions)
-            OR EXISTS(SELECT 1 FROM user_notifications)
-            OR EXISTS(SELECT 1 FROM alliances)
-            OR EXISTS(SELECT 1 FROM alliance_members)
-            OR EXISTS(SELECT 1 FROM alliance_invites)
-            OR EXISTS(SELECT 1 FROM alliance_requests)
-            OR EXISTS(SELECT 1 FROM alliance_cooldowns)
-            OR EXISTS(SELECT 1 FROM protectorates)
-            OR EXISTS(SELECT 1 FROM protectorate_proposals)
-            OR EXISTS(SELECT 1 FROM protectorate_cooldowns)
-            OR EXISTS(SELECT 1 FROM campaigns)
-            OR EXISTS(SELECT 1 FROM war_members)
-            OR EXISTS(SELECT 1 FROM war_wait)
-            OR EXISTS(SELECT 1 FROM war_offers)
-            OR EXISTS(SELECT 1 FROM account_access_stats)
-            OR EXISTS(SELECT 1 FROM membership_clock WHERE ticks > 0)
-            OR EXISTS(
-                SELECT 1 FROM game_settings
-                WHERE key NOT IN (
-                    'game_rules',
-                    'point_settlement_elapsed_ticks',
-                    'admin_auth_fingerprint',
-                    'server_boot_epoch',
-                    'vapid_public_key',
-                    'vapid_private_key'
-                )
-            )",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(|e| format!("既存DBデータの確認に失敗しました: {}", e))?;
-    Ok(has_data)
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| format!("既存DBデータの確認用接続取得に失敗しました: {e}"))?;
+    db::has_persistent_db_data_readonly(&mut conn)
+        .await
+        .map_err(|e| format!("既存DBデータの確認に失敗しました: {e}"))
 }
 
 /// 起動時の管理者認証情報（dev_mode / admin_id / admin_password）を照合し、変更または無効化があれば既存 admin_sessions を全失効する

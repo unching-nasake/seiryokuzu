@@ -124,6 +124,9 @@ pub use settings::{
 pub use settings::load_setting;
 
 use chrono::Utc;
+pub(crate) use schema::{
+    has_persistent_db_data_readonly, PERSISTENT_DATA_TABLES, STARTUP_METADATA_ONLY_KEYS,
+};
 use schema::create_schema;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous,

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import random
@@ -34,9 +35,12 @@ from .safety import (
     REPO_ROOT,
     InstanceLock,
     SafetyError,
+    existing_db_files,
     load_source_db_config,
     lock_path_for,
     make_default_target_db,
+    marker_path_for,
+    reject_symlink_db_paths,
     remove_db_files_safely,
     validate_db_target,
     validate_loopback_bind,
@@ -1341,8 +1345,10 @@ def run_simulation(
     _, _, normalized_bind = validate_loopback_bind(args.bind)
     expected_base_url = f"http://{normalized_bind}"
 
+    raw_target_db = args.db_path or make_default_target_db()
+    reject_symlink_db_paths(raw_target_db, "--db-path")
     source_db = args.source_db.resolve()
-    target_db = (args.db_path or make_default_target_db()).resolve()
+    target_db = raw_target_db.resolve()
 
     if args.no_reset and args.db_path is None:
         raise SafetyError("--no-reset を使用する場合は再開対象の --db-path を明示指定してください。")
@@ -1415,7 +1421,13 @@ def run_simulation(
     backup_dir = target_db.parent / "debug-sim-backups"
 
     with InstanceLock(lock_path_for(target_db)):
-        validate_db_target(source_db, target_db, reset=args.reset, no_reset=args.no_reset)
+        validate_db_target(
+            source_db,
+            target_db,
+            reset=args.reset,
+            no_reset=args.no_reset,
+            raw_target_db=raw_target_db,
+        )
 
         server_bin = resolve_server_binary(args.server_bin, auto_build=not args.no_build)
         server_cmd = build_server_command(server_bin)
@@ -1565,11 +1577,15 @@ def run_simulation(
                             f"(必要勢力数: {args.min_alliances * 2}) を結成できません。"
                         )
 
+                marker_existed_before = marker_path_for(target_db).exists()
+                backup_dir_existed_before = backup_dir.exists()
                 target_db.parent.mkdir(parents=True, exist_ok=True)
                 backup_dir.mkdir(parents=True, exist_ok=True)
+                backup_dir_created_fresh = not backup_dir_existed_before
                 if args.reset:
                     remove_db_files_safely(target_db)
                 write_managed_marker(target_db)
+                marker_created_fresh = not marker_existed_before
 
                 print(
                     f"[2/6] デバッグモードでサーバーを起動します: {expected_base_url} (db={target_db})"
@@ -1582,7 +1598,54 @@ def run_simulation(
                     stop_timeout_secs=args.stop_timeout,
                     startup_timeout_secs=args.startup_timeout,
                 )
-                active_server.start()
+                try:
+                    active_server.start()
+                except BaseException:
+                    child_stopped = False
+                    try:
+                        stop_outcome = active_server.stop_gracefully()
+                        child_stopped = (
+                            stop_outcome is not None
+                            and (
+                                active_server.proc is None
+                                or (
+                                    stop_outcome.returncode is not None
+                                    and active_server.proc.poll() is not None
+                                )
+                            )
+                        )
+                    except Exception as stop_exc:
+                        print(
+                            f"[警告] 起動失敗後の子サーバー停止確認に失敗したため管理マーカーを保持します: {stop_exc}"
+                        )
+                    if marker_created_fresh:
+                        if not child_stopped:
+                            print(
+                                f"[警告] 子サーバーの停止を確認できなかったため DB・管理マーカーを保持します: {target_db}"
+                            )
+                        else:
+                            db_cleanup_ok = False
+                            try:
+                                remove_db_files_safely(target_db)
+                                remaining = existing_db_files(target_db)
+                                if remaining:
+                                    print(
+                                        "[警告] DB 関連ファイルの削除が完了していないため管理マーカーを保持します: "
+                                        f"{[str(p) for p in remaining]}"
+                                    )
+                                else:
+                                    db_cleanup_ok = True
+                            except OSError as rm_exc:
+                                print(
+                                    f"[警告] DB 関連ファイルの削除に失敗したため管理マーカーを保持します: {rm_exc}"
+                                )
+                            if db_cleanup_ok:
+                                with contextlib.suppress(OSError):
+                                    marker_path_for(target_db).unlink(missing_ok=True)
+                                if backup_dir_created_fresh:
+                                    with contextlib.suppress(OSError):
+                                        backup_dir.rmdir()
+                    raise
                 first_boot_epoch = active_server.boot_epoch
                 client = HttpClient(active_server.actual_base_url or expected_base_url)
                 active_server.ensure_alive()

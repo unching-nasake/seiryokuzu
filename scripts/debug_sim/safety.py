@@ -21,7 +21,7 @@ else:
 
 # リポジトリルート（scripts/debug_sim/ の 2 つ上）
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-DEFAULT_SOURCE_DB = Path(r"D:\Projects\seiryokuzu\server\data\seiryokuzu.db")
+DEFAULT_SOURCE_DB = REPO_ROOT / "server" / "data" / "seiryokuzu.db"
 DEFAULT_SIM_ROOT = REPO_ROOT / "server" / "data" / "debug-sim"
 MARKER_FILENAME = ".seiryokuzu-debug-sim-marker.json"
 LOCK_FILENAME = ".seiryokuzu-debug-sim.lock"
@@ -159,7 +159,7 @@ def db_related_files(db_path: Path) -> list[Path]:
 
 
 def existing_db_files(db_path: Path) -> list[Path]:
-    return [p for p in db_related_files(db_path) if p.exists()]
+    return [p for p in db_related_files(db_path) if p.exists() or p.is_symlink()]
 
 
 def marker_path_for(db_path: Path) -> Path:
@@ -200,14 +200,27 @@ def verify_managed_marker(db_path: Path) -> bool:
     )
 
 
+def reject_symlink_db_paths(db_path: Path, label: str = "--db-path") -> None:
+    """resolve() でリンク情報が失われる前に DB 本体および関連ファイルのシンボリックリンクを拒否する。"""
+    for target_file in db_related_files(db_path):
+        if target_file.is_symlink() or os.path.islink(os.fspath(target_file)):
+            raise SafetyError(
+                f"{label} 関連ファイルにシンボリックリンクは指定できません: {target_file}"
+            )
+
+
 def validate_db_target(
     source_db: Path,
     target_db: Path,
     *,
     reset: bool,
     no_reset: bool,
+    raw_target_db: Path | None = None,
 ) -> None:
     """ロック取得後に、対象 DB パスへの操作 (新規作成 / --reset / --no-reset) が安全か検証する。"""
+    if raw_target_db is not None:
+        reject_symlink_db_paths(raw_target_db, "--db-path")
+    reject_symlink_db_paths(target_db, "--db-path")
     for candidate in db_related_files(source_db):
         if paths_refer_to_same_file(candidate, target_db):
             raise SafetyError(

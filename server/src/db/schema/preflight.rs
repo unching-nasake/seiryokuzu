@@ -101,6 +101,16 @@ async fn validate_existing_db_structure(
             }
         }
     }
+    if version >= 18 {
+        for (kind, name) in [
+            ("table", "faction_member_gen_seq"),
+            ("trigger", "assign_faction_member_gen"),
+        ] {
+            if !existing_objects.contains(&(kind.to_string(), name.to_string())) {
+                missing.push(format!("{kind}:{name}"));
+            }
+        }
+    }
     if version >= 19 && !existing_objects.contains(&("table".to_string(), "campaign_history".to_string())) {
         missing.push("table:campaign_history".to_string());
     }
@@ -189,7 +199,10 @@ async fn validate_existing_db_structure(
     if version >= 10 {
         required_columns.push(("timelapse_frames", "content_hash"));
     }
-    if version >= 19 {
+    if version >= 12 {
+        required_columns.push(("users", "auto_paint_versions"));
+    }
+    if version >= 22 {
         required_columns.push(("timelapse_pending_captures", "alliances_json"));
         for column in ["season_id", "frame_id", "alliances_json"] {
             required_columns.push(("timelapse_alliances", column));
@@ -239,6 +252,10 @@ async fn validate_existing_db_structure(
         ] {
             required_columns.push(("admin_timelapse_capture_ops", column));
         }
+    }
+    if version >= 18 {
+        required_columns.push(("faction_members", "joined_gen"));
+        required_columns.push(("faction_member_gen_seq", "next_gen"));
     }
     if version >= 21 {
         required_columns.push(("campaign_history", "entrants"));
@@ -299,6 +316,9 @@ async fn validate_existing_db_structure(
             required_columns.push(("factions", "points_per_tick"));
         }
     }
+    if version >= 32 {
+        required_columns.push(("cession_proposals", "agreed_debt_floor"));
+    }
     let mut columns_by_table = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (table, column) in required_columns {
         columns_by_table.entry(table).or_default().push(column);
@@ -325,6 +345,24 @@ async fn validate_existing_db_structure(
         if !has_clock_row {
             return Err(sqlx::Error::Protocol(format!(
                 "DBの必須行が不足しています (user_version={version}, missing=membership_clock[id=1])。破損または不完全な復元DBの可能性があります"
+            )));
+        }
+    }
+    if version >= 18 {
+        let next_gen_row: Option<(String, Option<i64>)> = sqlx::query_as(
+            "SELECT typeof(next_gen), CASE WHEN typeof(next_gen) = 'integer' THEN next_gen ELSE NULL END \
+             FROM faction_member_gen_seq WHERE id = 1",
+        )
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some((val_type, next_gen_opt)) = next_gen_row else {
+            return Err(sqlx::Error::Protocol(format!(
+                "DBの必須行が不足しています (user_version={version}, missing=faction_member_gen_seq[id=1])。破損または不完全な復元DBの可能性があります"
+            )));
+        };
+        if val_type != "integer" || !matches!(next_gen_opt, Some(n) if n >= 1) {
+            return Err(sqlx::Error::Protocol(format!(
+                "DBの加入採番器が不正です (user_version={version}, table=faction_member_gen_seq, next_gen_type={val_type}, next_gen={next_gen_opt:?})。破損または不完全な復元DBの可能性があります"
             )));
         }
     }
@@ -362,7 +400,7 @@ pub(in crate::db) async fn is_empty_db(conn: &mut SqliteConnection) -> Result<bo
 }
 
 /// 初回シーズン確定前の起動メタデータ以外の実データを保持するテーブル一覧（旧スキーマ互換のため存在確認後に走査する）
-const PERSISTENT_DATA_TABLES: &[&str] = &[
+pub(crate) const PERSISTENT_DATA_TABLES: &[&str] = &[
     "season_map_meta",
     "chunks",
     "cell_painter_chunks",
@@ -411,10 +449,13 @@ const PERSISTENT_DATA_TABLES: &[&str] = &[
     "war_wait",
     "war_offers",
     "account_access_stats",
+    "admin_ap_grant_ops",
+    "admin_seed_factions_ops",
+    "admin_timelapse_capture_ops",
 ];
 
 /// 初回起動途中で書き込み得る起動メタデータキー（これらのみが残る DB は初回再試行を許可する）
-const STARTUP_METADATA_ONLY_KEYS: &[&str] = &[
+pub(crate) const STARTUP_METADATA_ONLY_KEYS: &[&str] = &[
     "game_rules",
     "point_settlement_elapsed_ticks",
     "admin_auth_fingerprint",
@@ -424,7 +465,9 @@ const STARTUP_METADATA_ONLY_KEYS: &[&str] = &[
 ];
 
 /// 読み取り専用接続上で、既存 DB に起動メタデータ以外の実データが存在するか判定する（旧スキーマで未作成のテーブルは安全にスキップする）
-async fn has_persistent_db_data_readonly(conn: &mut SqliteConnection) -> Result<bool, sqlx::Error> {
+pub(crate) async fn has_persistent_db_data_readonly(
+    conn: &mut SqliteConnection,
+) -> Result<bool, sqlx::Error> {
     let existing_tables: std::collections::HashSet<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'table'",
     )
@@ -455,15 +498,29 @@ async fn has_persistent_db_data_readonly(conn: &mut SqliteConnection) -> Result<
         }
     }
 
+    if existing_tables.contains("faction_member_gen_seq") {
+        let has_progressed_gen: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM faction_member_gen_seq WHERE id = 1 AND next_gen != 1)",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if has_progressed_gen {
+            return Ok(true);
+        }
+    }
+
     if existing_tables.contains("game_settings") {
-        let keys: Vec<String> = sqlx::query_scalar("SELECT key FROM game_settings")
+        let rows: Vec<(String, String)> = sqlx::query_as("SELECT key, value FROM game_settings")
             .fetch_all(&mut *conn)
             .await?;
-        if keys
-            .iter()
-            .any(|k| !STARTUP_METADATA_ONLY_KEYS.contains(&k.as_str()))
-        {
-            return Ok(true);
+        for (key, value) in rows {
+            if !STARTUP_METADATA_ONLY_KEYS.contains(&key.as_str()) {
+                return Ok(true);
+            }
+            // 決算時計の初期値は 0。進行済みの値だけが残っている場合は過去の稼働痕跡として扱う。
+            if key == "point_settlement_elapsed_ticks" && value.trim() != "0" {
+                return Ok(true);
+            }
         }
     }
 

@@ -322,9 +322,14 @@ def build_server_env(
     static_dir: Path | None,
     backup_dir: Path,
 ) -> dict[str, str]:
-    env = os.environ.copy()
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.upper().startswith("SEIRYOKUZU_")
+    }
     env.update(
         {
+            "RUST_LOG": "info,sqlx=warn",
             "SEIRYOKUZU_BIND_ADDR": bind_addr,
             "SEIRYOKUZU_DB_PATH": str(db_path),
             "SEIRYOKUZU_BACKUP_DIR": str(backup_dir),
@@ -337,6 +342,7 @@ def build_server_env(
             "SEIRYOKUZU_REGISTER_DAILY_LIMIT_PER_IP": "0",
             "SEIRYOKUZU_MAX_USERS_PER_SEASON": "0",
             "SEIRYOKUZU_BACKUP_INTERVAL_HOURS": "0",
+            "SEIRYOKUZU_DISABLE_PUSH": "1",
         }
     )
     return env

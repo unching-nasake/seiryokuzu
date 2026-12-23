@@ -141,6 +141,9 @@ pub async fn admin_update_ap_config(
     state
         .endgame_boost_active
         .store(boost_active, Ordering::Release);
+    if payload.max_ap < prev_cfg.max_ap {
+        state.next_global_ap_version();
+    }
 
     if cfg_changed || boost_changed {
         let mut ap_cfg_event = serde_json::json!({

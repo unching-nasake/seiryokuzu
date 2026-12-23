@@ -68,6 +68,8 @@ impl AppState {
         }
         self.pending_last_disconnected.clear();
         self.pending_client_meta.clear();
+        self.user_ap_sync_versions.clear();
+        self.next_global_ap_version();
         self.auto_paint_deferred_user_ids.lock().clear();
         // シーズン切替・マップ再生成で採番リセットされた新エンティティへ旧制限を引き継がないよう ID キーのリミッタを初期化する
         self.account_limiter.clear();
@@ -133,13 +135,52 @@ impl AppState {
             })
             .or_insert((season_id, map_generation, unix_secs));
     }
+}
 
+async fn lock_or_shutdown<T, F: std::future::Future<Output = T>>(
+    fut: F,
+    shutdown_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
+    label: &str,
+) -> Result<T, String> {
+    let Some(rx) = shutdown_rx else {
+        return Ok(fut.await);
+    };
+    if *rx.borrow() {
+        return Err(format!("シャットダウン要求により{label}待機を中断しました"));
+    }
+    tokio::select! {
+        biased;
+        _ = async {
+            while !*rx.borrow() {
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        } => Err(format!("シャットダウン要求により{label}待機を中断しました")),
+        guard = fut => Ok(guard),
+    }
+}
+
+impl AppState {
     /// 未フラッシュの最終切断時刻を単一トランザクションで SQLite へ永続化する
     pub async fn flush_pending_last_disconnected(&self) -> Result<usize, String> {
+        self.flush_pending_last_disconnected_with_shutdown(None).await
+    }
+
+    /// 停止通知を受けて未開始ロック待機を中断しつつ最終切断時刻を保存する
+    pub(crate) async fn flush_pending_last_disconnected_with_shutdown(
+        &self,
+        shutdown_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<usize, String> {
         if self.pending_last_disconnected.is_empty() {
             return Ok(0);
         }
-        let _lifecycle_guard = self.season_lifecycle_lock.read().await;
+        let _lifecycle_guard = lock_or_shutdown(
+            self.season_lifecycle_lock.read(),
+            shutdown_rx,
+            "最終切断時刻保存",
+        )
+        .await?;
         let cur_season_id = self.current_season_id();
         let cur_map_gen = self.map_generation.load(Ordering::Acquire);
         let mut stale_entries: Vec<(i64, i64, u64, i64)> = Vec::new();
@@ -257,16 +298,34 @@ impl AppState {
 
     /// 未フラッシュの最終接続 IP・UA を単一トランザクションで SQLite へ永続化する
     pub async fn flush_pending_client_meta(&self) -> Result<usize, String> {
+        self.flush_pending_client_meta_with_shutdown(None).await
+    }
+
+    /// 停止通知を受けて未開始ロック待機を中断しつつ最終接続 IP・UA を保存する
+    pub(crate) async fn flush_pending_client_meta_with_shutdown(
+        &self,
+        mut shutdown_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<usize, String> {
         if self.pending_client_meta.is_empty() {
             return Ok(0);
         }
         // 定期フラッシュとバックアップ前フラッシュの並列実行による古い値の後勝ち上書き、
         // および管理一覧読み取りとの交差による最新 IP・UA の欠落を防ぐ
-        let _flush_guard = self.client_meta_flush_lock.write().await;
+        let _flush_guard = lock_or_shutdown(
+            self.client_meta_flush_lock.write(),
+            shutdown_rx.as_deref_mut(),
+            "接続メタ保存ロック",
+        )
+        .await?;
         if self.pending_client_meta.is_empty() {
             return Ok(0);
         }
-        let _lifecycle_guard = self.season_lifecycle_lock.read().await;
+        let _lifecycle_guard = lock_or_shutdown(
+            self.season_lifecycle_lock.read(),
+            shutdown_rx,
+            "接続メタ保存",
+        )
+        .await?;
         let cur_season_id = self.current_season_id();
         let cur_map_gen = self.map_generation.load(Ordering::Acquire);
         let mut stale_entries: Vec<(i64, i64, u64)> = Vec::new();

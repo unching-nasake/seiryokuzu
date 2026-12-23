@@ -908,26 +908,65 @@ impl AppState {
     pub(crate) async fn create_db_backup_classified(
         &self,
     ) -> Result<crate::db::BackupCreateOutcome, crate::db::BackupCreateError> {
-        self.flush_dirty_chunks()
-            .await
-            .map_err(|e| crate::db::BackupCreateError::PrePublish(format!("盤面保存失敗: {e}")))?;
-        self.flush_pending_last_disconnected()
+        let mut shutdown_rx = self.subscribe_shutdown();
+        if *shutdown_rx.borrow() {
+            return Err(crate::db::BackupCreateError::PrePublish(
+                "シャットダウン中のためバックアップを中止しました".into(),
+            ));
+        }
+        {
+            let action_guard = tokio::select! {
+                biased;
+                _ = async {
+                    while !*shutdown_rx.borrow() {
+                        if shutdown_rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                } => {
+                    return Err(crate::db::BackupCreateError::PrePublish(
+                        "シャットダウン要求によりバックアップ前フラッシュ待機を中断しました".into(),
+                    ));
+                }
+                guard = self.action_mutex.lock() => guard,
+            };
+            self.flush_dirty_chunks_locked()
+                .await
+                .map_err(|e| crate::db::BackupCreateError::PrePublish(format!("盤面保存失敗: {e}")))?;
+            drop(action_guard);
+        }
+        if *shutdown_rx.borrow() {
+            return Err(crate::db::BackupCreateError::PrePublish(
+                "シャットダウン中のためバックアップを中止しました".into(),
+            ));
+        }
+        self.flush_pending_last_disconnected_with_shutdown(Some(&mut shutdown_rx))
             .await
             .map_err(crate::db::BackupCreateError::PrePublish)?;
-        self.flush_pending_client_meta()
+        self.flush_pending_client_meta_with_shutdown(Some(&mut shutdown_rx))
             .await
             .map_err(crate::db::BackupCreateError::PrePublish)?;
+        if *shutdown_rx.borrow() {
+            return Err(crate::db::BackupCreateError::PrePublish(
+                "シャットダウン中のためバックアップを中止しました".into(),
+            ));
+        }
         self.flush_access_stats()
             .await
             .map_err(|e| {
                 crate::db::BackupCreateError::PrePublish(format!("アクセス統計保存失敗: {e}"))
             })?;
+        if *shutdown_rx.borrow() {
+            return Err(crate::db::BackupCreateError::PrePublish(
+                "シャットダウン中のためバックアップを中止しました".into(),
+            ));
+        }
         let outcome = crate::db::create_timestamped_backup_with_shutdown_classified(
             &self.pool,
             &self.config.backup_dir,
             if cfg!(unix) { self.config.backup_keep_count } else { 0 },
             self.config.backup_instance_id.as_deref(),
-            Some(&self.subscribe_shutdown()),
+            Some(&shutdown_rx),
         )
         .await?;
         // 保護情報は保存先の環境別状態ファイルに確定済み。確定失敗時はメモリキャッシュにも古い値を残さない

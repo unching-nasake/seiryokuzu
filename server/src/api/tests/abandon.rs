@@ -398,3 +398,79 @@ async fn abandon_port_warns_isolation_and_shows_increased_overseas_upkeep() {
     assert_eq!(after_detail["supply_status"], "supply_cut", "after={after_detail}");
     assert_eq!(after_detail["upkeep_no_own_port"], true, "after={after_detail}");
 }
+
+#[tokio::test]
+async fn abandon_persists_auto_cancelled_cession_notifications_in_db() {
+    let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    let core = board.idx(2, 2);
+    board.cells[core].faction_id = 1;
+    board.cells[core].color_id = 1;
+    board.cells[core].layers = 1;
+    board.cells[core].set_core(true);
+
+    // 放棄対象かつ割譲提案対象の占領地 (3, 2)
+    let occ = board.idx(3, 2);
+    board.cells[occ].faction_id = 1;
+    board.cells[occ].color_id = 1;
+    board.cells[occ].layers = 1;
+
+    let state = setup_abandon_state(board).await;
+    // 勢力1 -> 勢力2 へ (3, 2) の部分割譲提案を登録
+    sqlx::query(
+        "INSERT INTO cession_proposals (season_id, from_faction_id, to_faction_id, proposed_by, direction, mode, target_spans, cell_count, core_count, bbox_json, created_at)
+         VALUES (1, 1, 2, 1, 'offer', 'partial', '[[2,3,3]]', 1, 0, '[3,2,3,2]', '2026')",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    let addr: SocketAddr = "127.0.0.1:12347".parse().unwrap();
+    let (st, prev) = response_json(
+        preview_abandon_territory(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            logout_headers("tok_ab_l"),
+            Path(1),
+            Json(AbandonPreviewPayload {
+                spans: vec![[2, 3, 3]],
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "prev={prev}");
+    let token = prev["preview_token"].as_str().unwrap().to_string();
+
+    let (st_ok, body) = response_json(
+        confirm_abandon_territory(
+            ConnectInfo(addr),
+            State(Arc::clone(&state)),
+            logout_headers("tok_ab_l"),
+            Path(1),
+            Json(AbandonConfirmPayload {
+                spans: vec![[2, 3, 3]],
+                preview_token: token,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::OK, "body={body}");
+
+    let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cession_proposals WHERE season_id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0, "対象マスをすべて放棄した割譲提案は自動解消されるべき");
+
+    let notif_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications WHERE season_id = 1 AND kind = 'cession' AND title LIKE '%自動解消%'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert!(
+        notif_count > 0,
+        "占領地放棄による割譲自動解消通知が user_notifications に永続化されるべき"
+    );
+}

@@ -29,7 +29,17 @@ async fn main() {
         )
         .init();
 
-    let config = Config::from_env();
+    let config = match Config::from_env_strict() {
+        Ok(cfg) => cfg,
+        Err(msg) => {
+            error!("{}", msg);
+            std::process::exit(1);
+        }
+    };
+    if let Err(msg) = config::is_push_disabled_env_strict() {
+        error!("{}", msg);
+        std::process::exit(1);
+    }
     if let Err(msg) = config.validate_db_path_for_runtime() {
         error!("{}", msg);
         std::process::exit(1);

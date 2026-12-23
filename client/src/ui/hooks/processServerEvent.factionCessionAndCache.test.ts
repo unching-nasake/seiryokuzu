@@ -1139,4 +1139,45 @@ describe('processServerEvent (faction, cession & cache)', () => {
     expect(deps.scheduleNotifReconnectFetch).toHaveBeenCalledTimes(1);
   });
 
+  it('faction_extinct / faction_deleted で対象勢力のみ point_request 既読化と point_proposals 失効を行う', () => {
+    for (const eventType of ['faction_extinct', 'faction_deleted'] as const) {
+      const proposalFromA = {
+        id: 1,
+        from_faction_id: 2,
+        from_faction_name: '勢力A',
+        to_faction_id: 1,
+        to_faction_name: '自勢力B',
+        amount: 50,
+        created_at: '2026-01-01T00:00:00Z',
+        expires_at: '2026-01-02T00:00:00Z',
+      };
+      const proposalFromC = {
+        id: 2,
+        from_faction_id: 3,
+        from_faction_name: '勢力C',
+        to_faction_id: 1,
+        to_faction_name: '自勢力B',
+        amount: 30,
+        created_at: '2026-01-01T00:00:00Z',
+        expires_at: '2026-01-02T00:00:00Z',
+      };
+      const deps = createMockDeps();
+      deps.stateRef.current.user = createMockUser({ id: 10, faction_id: 1 });
+      deps.stateRef.current.diplomacy = {
+        wars: [],
+        ceasefire_proposals: [],
+        truces: [],
+        cession_proposals: [],
+        point_proposals: [proposalFromA, proposalFromC],
+      };
+
+      processServerEvent({ type: eventType, faction_id: 2, name: '勢力A' }, deps);
+
+      expect(deps.markActionNotificationsRead).toHaveBeenCalledWith('point_request', 2);
+      expect(deps.markActionNotificationsRead).not.toHaveBeenCalledWith('point_request', 3);
+      expect(deps.markActionNotificationsRead).not.toHaveBeenCalledWith('point_request');
+      expect(deps.stateRef.current.diplomacy.point_proposals).toEqual([proposalFromC]);
+    }
+  });
+
 });

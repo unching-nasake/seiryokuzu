@@ -639,20 +639,7 @@ struct DynamicStaticAssets {
 
 /// 確定済み公開ルートの実体配下にある通常ファイルに限定して UTF-8 テキストを読み込む
 fn read_contained_static_text(static_root: &std::path::Path, rel_name: &str) -> Option<String> {
-    let canon_root = std::fs::canonicalize(static_root)
-        .map(crate::config::normalize_verbatim_prefix)
-        .ok()?;
-    let target = canon_root.join(rel_name);
-    let canon_target = std::fs::canonicalize(&target)
-        .map(crate::config::normalize_verbatim_prefix)
-        .ok()?;
-    if !crate::config::path_starts_with_os(&canon_target, &canon_root) {
-        return None;
-    }
-    if !std::fs::metadata(&canon_target).ok()?.is_file() {
-        return None;
-    }
-    std::fs::read_to_string(&canon_target).ok()
+    crate::config::read_contained_static_text(static_root, rel_name).ok()
 }
 
 impl DynamicStaticAssets {

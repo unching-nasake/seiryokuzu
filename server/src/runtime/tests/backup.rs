@@ -1621,3 +1621,90 @@ async fn backup_recolor_log_and_restored_board_color_stay_consistent_without_per
     drop(ctx);
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn backup_pre_flush_aborts_on_shutdown_while_waiting_for_client_meta_lock() {
+    let (temp_dir, cfg) = temp_bootstrap_config("backup_pre_flush_shutdown");
+    let backup_dir = cfg.backup_dir.clone();
+    std::fs::create_dir_all(&backup_dir).unwrap();
+    let ctx = bootstrap_server(cfg).await.unwrap();
+    let season_id = ctx.state.current_season_id();
+    let map_gen = ctx.state.map_generation.load(std::sync::atomic::Ordering::Acquire);
+
+    // 保留中の接続メタを用意し、別タスクで client_meta_flush_lock を保持して待機状態を再現する
+    let uid: i64 = sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash, ap, faction_id, created_at)
+         VALUES ('meta_wait_user', 'hash', 100, 0, ?)
+         RETURNING id",
+    )
+    .bind(crate::db::now_rfc3339())
+    .fetch_one(&ctx.state.pool)
+    .await
+    .unwrap();
+    ctx.state.record_user_client_meta(
+        uid,
+        season_id,
+        map_gen,
+        Some("203.0.113.10".to_string()),
+        Some("test-agent".to_string()),
+    );
+
+    let meta_guard = ctx.state.client_meta_flush_lock.write().await;
+    let state_bg = std::sync::Arc::clone(&ctx.state);
+    let started = std::sync::Arc::new(tokio::sync::Notify::new());
+    let started_bg = std::sync::Arc::clone(&started);
+    let backup_task = tokio::spawn(async move {
+        let _backup_guard = state_bg.db_backup_lock.lock().await;
+        started_bg.notify_one();
+        state_bg.create_db_backup_classified().await
+    });
+
+    started.notified().await;
+    assert!(
+        ctx.state.db_backup_lock.try_lock().is_err(),
+        "バックアップタスクが db_backup_lock を保持すべき"
+    );
+    // dirty chunk がないため flush_dirty_chunks_locked を即通過し、client_meta_flush_lock 待ちで停止する
+    // 停止通知を送る前は meta_guard 保持のため完了しないことを確認する
+    assert!(
+        !backup_task.is_finished(),
+        "client_meta_flush_lock 保持中はバックアップが完了しないべき"
+    );
+
+    // 待機中のまま停止通知を送り、meta_guard を保持したまま PrePublish で終了しロック解放されることを確認
+    ctx.state.trigger_shutdown();
+    let res = tokio::time::timeout(std::time::Duration::from_secs(5), backup_task)
+        .await
+        .expect("停止通知でバックアップ前フラッシュのロック待機が中断されるべき")
+        .expect("バックアップタスクがパニックしないべき");
+    assert!(
+        matches!(res, Err(crate::db::BackupCreateError::PrePublish(_))),
+        "停止中断時は PrePublish エラーを返すべき: {res:?}"
+    );
+    assert!(
+        ctx.state.db_backup_lock.try_lock().is_ok(),
+        "PrePublish 終了直後に db_backup_lock が解放されているべき"
+    );
+    assert!(
+        !ctx.state.pending_client_meta.is_empty(),
+        "中断された接続メタは終了時フラッシュのため未保存キューに残るべき"
+    );
+    let backup_entries = std::fs::read_dir(&backup_dir)
+        .map(|it| it.count())
+        .unwrap_or(0);
+    assert_eq!(backup_entries, 0, "停止中断時はバックアップコピーを作成しないべき");
+
+    // ロック解放後の終了時フラッシュで未保存データが DB へ保存されることを確認
+    drop(meta_guard);
+    assert_eq!(ctx.state.flush_pending_client_meta().await.unwrap(), 1);
+    let saved_ip: Option<String> = sqlx::query_scalar("SELECT last_ip FROM users WHERE id = ?")
+        .bind(uid)
+        .fetch_one(&ctx.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(saved_ip.as_deref(), Some("203.0.113.10"));
+
+    ctx.state.pool.close().await;
+    drop(ctx);
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

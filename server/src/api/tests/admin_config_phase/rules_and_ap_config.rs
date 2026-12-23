@@ -1125,3 +1125,124 @@ async fn legacy_full_saves_preserve_omitted_ap_distribution_fields_and_allow_exp
     assert_eq!(state.current_game_rules().point_ap_distribution_cost, 10_000);
     assert_eq!(state.current_game_rules().point_ap_distribution_ticks, 100);
 }
+
+#[tokio::test]
+async fn create_faction_and_admin_max_ap_clamp_advance_ap_sync_versions() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams::default_with_seed(1);
+    let board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+    {
+        let mut tx = crate::db::begin_immediate(&pool).await.unwrap();
+        crate::db::persist_board_in_tx(&mut tx, 1, &params, &board)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("INSERT INTO admin_sessions (token, admin_id, created_at, expires_at_unix) VALUES (?, 'admin', ?, ?)")
+        .bind(crate::auth::hash_session_token("ap_ver_admin_tok"))
+        .bind(&now)
+        .bind(Utc::now().timestamp() + 3600)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let uid = super::super::helpers::insert_test_user(&state.pool, "founder_apv", "tok_apv").await;
+    sqlx::query("UPDATE users SET ap = 100 WHERE id = ?")
+        .bind(uid)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let (ws_tx, mut ws_rx) = tokio::sync::mpsc::channel(16);
+    state.register_ws_user_sender(uid, "tok_apv".to_string(), ws_tx);
+
+    let addr: SocketAddr = "127.0.0.1:20100".parse().unwrap();
+    let user_ver_before = state.user_ap_sync_versions.get(&uid).map(|v| *v).unwrap_or(0);
+    let create_resp = create_faction(
+        ConnectInfo(addr),
+        State(state.clone()),
+        super::super::helpers::auth_headers("tok_apv"),
+        Json(CreateFactionPayload {
+            name: "版検証勢力".into(),
+            color_id: 1,
+            x: Some(10),
+            y: Some(10),
+            expected_ap_cost: None,
+        }),
+    )
+    .await;
+    let create_status = create_resp.status();
+    let create_body = axum::body::to_bytes(create_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(
+        create_status,
+        StatusCode::CREATED,
+        "body={}",
+        String::from_utf8_lossy(&create_body)
+    );
+    let user_ver_after = state.user_ap_sync_versions.get(&uid).map(|v| *v).unwrap_or(0);
+    assert!(
+        user_ver_after > user_ver_before,
+        "勢力設立で user_ap_sync_versions が進むべき"
+    );
+    let mut saw_ap_synced = false;
+    while let Ok(frame) = ws_rx.try_recv() {
+        if frame.first() == Some(&crate::protocol::OP_SERVER_EVENT_JSON) {
+            let ev: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+            if ev["type"] == "ap_synced" {
+                assert_eq!(ev["ap_version"], user_ver_after);
+                saw_ap_synced = true;
+            }
+        }
+    }
+    assert!(saw_ap_synced, "勢力設立で ap_synced イベントが通知されるべき");
+
+    let mut admin_headers = HeaderMap::new();
+    admin_headers.insert("x-admin-token", HeaderValue::from_static("ap_ver_admin_tok"));
+
+    let global_before = state.global_ap_sync_seq.load(std::sync::atomic::Ordering::Acquire);
+    let mut lower_ap = state.current_ap_config();
+    lower_ap.max_ap = lower_ap.max_ap - 10;
+    let r1 = admin_update_ap_config(
+        ConnectInfo(addr),
+        State(state.clone()),
+        admin_headers.clone(),
+        Json(AdminConfigUpdate {
+            config: lower_ap,
+            patch: None,
+        }),
+    )
+    .await;
+    assert_eq!(r1.status(), StatusCode::OK);
+    let global_after_single = state.global_ap_sync_seq.load(std::sync::atomic::Ordering::Acquire);
+    assert!(
+        global_after_single > global_before,
+        "admin_update_ap_config の max_ap 引き下げで global_ap_sync_seq が進むべき"
+    );
+
+    let mut lower_ap2 = state.current_ap_config();
+    lower_ap2.max_ap = lower_ap2.max_ap - 10;
+    let r2 = admin_update_all_config(
+        ConnectInfo(addr),
+        State(state.clone()),
+        admin_headers,
+        Json(AdminUpdateAllConfigPayload {
+            ap_config: lower_ap2,
+            cost_config: state.current_cost_config(),
+            game_rules: state.current_game_rules(),
+            ap_config_patch: None,
+            cost_config_patch: None,
+            game_rules_patch: None,
+        }),
+    )
+    .await;
+    assert_eq!(r2.status(), StatusCode::OK);
+    let global_after_all = state.global_ap_sync_seq.load(std::sync::atomic::Ordering::Acquire);
+    assert!(
+        global_after_all > global_after_single,
+        "admin_update_all_config の max_ap 引き下げで global_ap_sync_seq が進むべき"
+    );
+}

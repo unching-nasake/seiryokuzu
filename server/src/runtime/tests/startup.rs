@@ -2015,3 +2015,136 @@ async fn bootstrap_server_can_retry_after_first_boot_vapid_config_failure() {
     drop(ctx);
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn bootstrap_push_disabled_flag_suppresses_worker_and_default_enables_it() {
+    let (temp_dir, cfg_disabled) = temp_bootstrap_config("push_disabled_true");
+    let ctx_dis = bootstrap_server_with_clock_and_push_flag(cfg_disabled, Utc::now, true)
+        .await
+        .expect("push_disabled=true で起動できること");
+    assert!(ctx_dis.state.push_disabled.load(std::sync::atomic::Ordering::Acquire));
+    let bg_dis = crate::runtime::tasks::spawn_all(&ctx_dis);
+    assert_eq!(
+        ctx_dis.state.enqueue_push_to_users(&[1], "t", "b", "war", "tag"),
+        0,
+        "抑止時は Web Push ジョブを投入しないこと"
+    );
+    ctx_dis.state.trigger_shutdown();
+    let _ = tokio::join!(bg_dis.task1, bg_dis.task2, bg_dis.task3, bg_dis.task4, bg_dis.task5, bg_dis.task6);
+    ctx_dis.state.pool.close().await;
+    drop(ctx_dis);
+
+    let (temp_dir2, cfg_enabled) = temp_bootstrap_config("push_disabled_false");
+    let ctx_en = bootstrap_server_with_clock_and_push_flag(cfg_enabled, Utc::now, false)
+        .await
+        .expect("既定(push_disabled=false)で起動できること");
+    assert!(!ctx_en.state.push_disabled.load(std::sync::atomic::Ordering::Acquire));
+    let bg_en = crate::runtime::tasks::spawn_all(&ctx_en);
+    // 宛先購読者がない隔離DBのため実通知は送信されないが、キュー投入は通常通り有効
+    assert_eq!(
+        ctx_en.state.enqueue_push_to_users(&[99999], "t", "b", "war", "tag"),
+        1,
+        "既定時は Web Push ジョブを投入できること"
+    );
+    ctx_en.state.trigger_shutdown();
+    let _ = tokio::join!(bg_en.task1, bg_en.task2, bg_en.task3, bg_en.task4, bg_en.task5, bg_en.task6);
+    ctx_en.state.pool.close().await;
+    drop(ctx_en);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    let _ = std::fs::remove_dir_all(&temp_dir2);
+}
+
+#[tokio::test]
+async fn progressed_settlement_clock_or_gen_seq_without_season_id_is_rejected_without_modification() {
+    // 1) 進行済み point_settlement_elapsed_ticks='7' のみ残る DB は初回起動扱いせず未変更で拒否
+    let (temp_dir1, cfg1) = temp_bootstrap_config("progressed_elapsed_ticks");
+    let pool1 = db::init_db(&cfg1.db_path).await.unwrap();
+    sqlx::query(
+        "INSERT OR REPLACE INTO game_settings (key, value, updated_at) VALUES ('point_settlement_elapsed_ticks', '7', '2026-01-01T00:00:00Z')",
+    )
+    .execute(&pool1)
+    .await
+    .unwrap();
+    pool1.close().await;
+    {
+        use sqlx::{sqlite::SqliteConnectOptions, Connection, SqliteConnection};
+        let mut conn = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new().filename(&cfg1.db_path),
+        )
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA journal_mode = DELETE")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn.close().await.unwrap();
+    }
+    let before1 = std::fs::read(&cfg1.db_path).unwrap();
+    let err1 = match bootstrap_server(cfg1.clone()).await {
+        Ok(_) => panic!("進行済み決算時計の残存 DB は拒否されるべき"),
+        Err(e) => e,
+    };
+    assert!(
+        err1.contains("last_active_season_id") || err1.contains("シーズン"),
+        "進行済み決算時計の残存 DB は拒否されるべき: {err1}"
+    );
+    assert!(
+        std::fs::read(&cfg1.db_path).unwrap() == before1,
+        "拒否時に DB バイトを変更しないべき"
+    );
+
+    // 2) 初期値 1 を超えた faction_member_gen_seq.next_gen=2 のみ残る DB も未変更で拒否
+    let (temp_dir2, cfg2) = temp_bootstrap_config("progressed_gen_seq");
+    let pool2 = db::init_db(&cfg2.db_path).await.unwrap();
+    sqlx::query("UPDATE faction_member_gen_seq SET next_gen = 2 WHERE id = 1")
+        .execute(&pool2)
+        .await
+        .unwrap();
+    pool2.close().await;
+    {
+        use sqlx::{sqlite::SqliteConnectOptions, Connection, SqliteConnection};
+        let mut conn = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new().filename(&cfg2.db_path),
+        )
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA journal_mode = DELETE")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn.close().await.unwrap();
+    }
+    let before2 = std::fs::read(&cfg2.db_path).unwrap();
+    let err2 = match bootstrap_server(cfg2.clone()).await {
+        Ok(_) => panic!("進行済み加入採番値の残存 DB は拒否されるべき"),
+        Err(e) => e,
+    };
+    assert!(
+        err2.contains("last_active_season_id") || err2.contains("シーズン"),
+        "進行済み加入採番値の残存 DB は拒否されるべき: {err2}"
+    );
+    assert!(
+        std::fs::read(&cfg2.db_path).unwrap() == before2,
+        "拒否時に DB バイトを変更しないべき"
+    );
+
+    // 3) 対照: 初期値のみ (elapsed='0', next_gen=1) の DB は初回途中失敗の再試行として起動成功
+    let (temp_dir3, cfg3) = temp_bootstrap_config("initial_metadata_only");
+    let pool3 = db::init_db(&cfg3.db_path).await.unwrap();
+    sqlx::query(
+        "INSERT OR REPLACE INTO game_settings (key, value, updated_at) VALUES ('point_settlement_elapsed_ticks', '0', '2026-01-01T00:00:00Z')",
+    )
+    .execute(&pool3)
+    .await
+    .unwrap();
+    pool3.close().await;
+    let ctx3 = bootstrap_server(cfg3).await.expect("初期値のみの DB は初回再試行できるべき");
+    assert_eq!(ctx3.state.current_season_id(), 1);
+    ctx3.state.pool.close().await;
+    drop(ctx3);
+
+    let _ = std::fs::remove_dir_all(&temp_dir1);
+    let _ = std::fs::remove_dir_all(&temp_dir2);
+    let _ = std::fs::remove_dir_all(&temp_dir3);
+}

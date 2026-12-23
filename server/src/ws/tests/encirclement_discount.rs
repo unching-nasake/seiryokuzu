@@ -2501,3 +2501,220 @@ async fn delayed_settlement_of_old_faction_does_not_overwrite_new_faction_debt()
     assert_eq!(next_state.net_cost_x100_sum, 180);
     assert_eq!(next_state.discounted_cost_sum, 2);
 }
+
+#[tokio::test]
+async fn paint_action_without_supply_cut_keeps_memory_and_db_encirclement_in_sync() {
+    let pool = init_memory_db().await.unwrap();
+    let mut params = MapGenParams::default_with_seed(1);
+    params.width = 250;
+    params.height = 250;
+    let mut board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
+
+    // 勢力1の中核 (10, 10)、勢力2の中核 (40, 40)
+    let f1_core = board.idx(10, 10);
+    board.cells[f1_core].faction_id = 1;
+    board.cells[f1_core].color_id = 5;
+    board.cells[f1_core].layers = 1;
+    board.cells[f1_core].set_core(true);
+
+    let f2_core = board.idx(40, 40);
+    board.cells[f2_core].faction_id = 2;
+    board.cells[f2_core].color_id = 10;
+    board.cells[f2_core].layers = 1;
+    board.cells[f2_core].set_core(true);
+
+    // (12, 10) と (13, 10) を完全に囲む勢力1の包囲環（x=11..=14, y=9..=11）
+    for y in 9..=11 {
+        for x in 11..=14 {
+            let idx = board.idx(x, y);
+            board.cells[idx].faction_id = 1;
+            board.cells[idx].color_id = 5;
+            board.cells[idx].layers = 1;
+        }
+    }
+    // (12, 10) は勢力2の包囲中占領地（ticks=3）。(13, 10) は勢力1の1層占領地で、勢力2が奪っても依然包囲状態。
+    let p1 = board.idx(12, 10);
+    board.cells[p1].faction_id = 2;
+    board.cells[p1].color_id = 10;
+    board.cells[p1].layers = 1;
+    let p2 = board.idx(13, 10);
+    board.cell_encirclement.insert(
+        p1,
+        crate::board::CellEncirclement {
+            owner_faction_id: 2,
+            ticks: 3,
+        },
+    );
+
+    board.mark_index_dirty_ids(&(0..board.total_chunks).collect::<Vec<_>>());
+    {
+        let mut tx = begin_immediate(&pool).await.unwrap();
+        crate::db::persist_board_in_tx(&mut tx, 1, &params, &board)
+            .await
+            .unwrap();
+        crate::db::upsert_encirclement_cells_in_tx(
+            &mut tx,
+            1,
+            &[(p1, crate::board::CellEncirclement { owner_faction_id: 2, ticks: 3 })],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    board.clear_chunk_dirty_ids(&(0..board.total_chunks).collect::<Vec<_>>());
+
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    {
+        let mut rules = state.game_rules.write();
+        rules.supply_cut_abandon_ticks = 0;
+        rules.encirclement_capture_ticks = 5;
+    }
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, created_at) VALUES (2, 'def', 'h', 50, 2, ?)")
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, initial_core_used, territory_count, core_count, ever_had_territory, created_at) VALUES (1, 1, '攻撃国', 5, 1, 1, 12, 1, 1, ?), (2, 1, '防御国', 10, 2, 1, 2, 1, 1, ?)",
+    )
+    .bind(&now)
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    let (fa, fb) = crate::db::war_pair(1, 2);
+    sqlx::query("INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, started_at) VALUES (1, ?, ?, ?)")
+        .bind(fa)
+        .bind(fb)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // 勢力2が包囲ポケット内で隣接する勢力1のマス (13, 10) を奪取
+    let reply = process_cell_action_for_user(
+        &state,
+        "127.0.0.1",
+        2,
+        ClientActionMsg {
+            x: 13,
+            y: 10,
+            mode: ActionMode::Paint,
+            color_id: 10,
+            confirm_war: None,
+            expected_faction_id: Some(2),
+            condition: None,
+        },
+    )
+    .await;
+    assert_eq!(reply[1], STATUS_OK);
+
+    // 1) 包囲継続中のため (12, 10) と (13, 10) の両方が DB・メモリ双方で ticks=3 として一致すること
+    let expected = crate::board::CellEncirclement {
+        owner_faction_id: 2,
+        ticks: 3,
+    };
+    let mem_enc = state.board.read().cell_encirclement.clone();
+    let db_rows: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT cell_idx, owner_faction_id, ticks FROM cell_encirclement WHERE season_id = 1 ORDER BY cell_idx",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(db_rows, vec![(p1 as i64, 2, 3), (p2 as i64, 2, 3)]);
+    assert_eq!(mem_enc.len(), 2);
+    assert_eq!(mem_enc.get(&p1), Some(&expected));
+    assert_eq!(mem_enc.get(&p2), Some(&expected));
+
+    // 2) 詳細表示 (GET /api/board/cell) も p2 の経過 3/5 を返すこと
+    let detail_resp = crate::api::get_board_cell(
+        axum::extract::ConnectInfo("127.0.0.1:12345".parse::<SocketAddr>().unwrap()),
+        axum::extract::State(Arc::clone(&state)),
+        axum::http::HeaderMap::new(),
+        axum::extract::Query(crate::api::BoardCellQuery { x: 13, y: 10 }),
+    )
+    .await;
+    let detail_bytes = axum::body::to_bytes(detail_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let detail_json: serde_json::Value = serde_json::from_slice(&detail_bytes).unwrap();
+    assert_eq!(detail_json["supply_status"], "encircled", "detail={detail_json}");
+    assert_eq!(detail_json["encirclement"]["ticks"], 3, "detail={detail_json}");
+    assert_eq!(detail_json["encirclement"]["required_ticks"], 5, "detail={detail_json}");
+
+    // 3) DB 再読込後も p1 / p2 の双方に ticks=3 が永続化されていること
+    let (reloaded, _) = crate::db::load_existing_board_only(&state.pool, 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reloaded.cell_encirclement.get(&p1), Some(&expected));
+    assert_eq!(reloaded.cell_encirclement.get(&p2), Some(&expected));
+
+    // 4) p2 を 10層へ強化後、次Tick前に勢力1が p1 だけ奪還しても p2 の経過 3 が継承され、
+    //    さらに勢力1による p2 攻撃時に実際の包囲 AP 割引（10 AP 未満）が適用されること
+    {
+        let mut b = state.board.write();
+        b.cells[p2].layers = 10;
+        b.mark_chunk_dirty(13, 10);
+    }
+    state.flush_dirty_chunks().await.unwrap();
+    sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, created_at) VALUES (1, 'att', 'h', 9, 1, ?)")
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let retake_p1 = process_cell_action_for_user(
+        &state,
+        "127.0.0.1",
+        1,
+        ClientActionMsg {
+            x: 12,
+            y: 10,
+            mode: ActionMode::Paint,
+            color_id: 5,
+            confirm_war: None,
+            expected_faction_id: Some(1),
+            condition: None,
+        },
+    )
+    .await;
+    assert_eq!(retake_p1[1], STATUS_OK);
+    // p1 奪還後 (1 AP 消費 → 残り 8 AP)、p2 は DB・メモリとも ticks=3 を維持
+    let db_rows_after_p1: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT cell_idx, owner_faction_id, ticks FROM cell_encirclement WHERE season_id = 1 ORDER BY cell_idx",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(db_rows_after_p1, vec![(p2 as i64, 2, 3)]);
+    assert_eq!(state.board.read().cell_encirclement.get(&p2), Some(&expected));
+
+    // AP 8（通常 10 AP 未満）でも p2 の経過 3/5 の割引が適用されて奪取成功すること
+    let attack_p2 = process_cell_action_for_user(
+        &state,
+        "127.0.0.1",
+        1,
+        ClientActionMsg {
+            x: 13,
+            y: 10,
+            mode: ActionMode::Paint,
+            color_id: 5,
+            confirm_war: None,
+            expected_faction_id: Some(1),
+            condition: None,
+        },
+    )
+    .await;
+    assert_eq!(attack_p2[1], STATUS_OK, "p2 は継続包囲 ticks=3 の割引で奪取できるべき");
+    let db_rows_final: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT cell_idx, owner_faction_id, ticks FROM cell_encirclement WHERE season_id = 1 ORDER BY cell_idx",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert!(db_rows_final.is_empty());
+    assert!(state.board.read().cell_encirclement.is_empty());
+}

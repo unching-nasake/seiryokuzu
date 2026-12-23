@@ -12,7 +12,7 @@
 
 game.example.com {
 	request_body {
-		max_size 64KB
+		max_size 64KiB
 	}
 
 	# 管理者画面・管理 API は信頼できる IP / VPN のみに制限する
