@@ -183,7 +183,7 @@ void main() {
           color = base;
         }
       } else if (u_overlayMode == 4) {
-        color = (fmeta.a & 1u) != 0u ? samplePalette(fmeta.b) : samplePalette(factionColorId) * 0.48;
+        color = (fmeta.a & 1u) != 0u ? samplePalette(fmeta.b) : vec3(0.42, 0.48, 0.58);
       } else if (u_overlayMode == 6) {
         bool isSuzerain = (fmeta.a & 2u) != 0u;
         bool isProtectorate = (fmeta.a & 4u) != 0u;

@@ -179,7 +179,7 @@ describe('非標準表示モードでの点滅・ハイライト視認性シェ�
       'float lowZoomWeight = (0.42 + 0.36 * hlPulse) * (1.0 - borderZoomFade);'
     );
     expect(FRAGMENT_SHADER_SRC).toContain('float hlBorderWeight = max(edgeWeight, lowZoomWeight);');
-    expect(FRAGMENT_SHADER_SRC).toContain('(fmeta.a & 1u) != 0u ? samplePalette(fmeta.b)');
+    expect(FRAGMENT_SHADER_SRC).toContain('(fmeta.a & 1u) != 0u ? samplePalette(fmeta.b) : vec3(0.42, 0.48, 0.58)');
     expect(FRAGMENT_SHADER_SRC).toContain('else if (u_overlayMode == 6)');
     expect(FRAGMENT_SHADER_SRC).toContain('else if (relation == 5u)');
     expect(FRAGMENT_SHADER_SRC).toContain('else if (relation == 6u)');

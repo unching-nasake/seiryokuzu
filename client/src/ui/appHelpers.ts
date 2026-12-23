@@ -182,7 +182,7 @@ export const OVERLAY_LABELS: Array<{ mode: OverlayMode; label: string; desc: str
   { mode: 2, label: '重ね塗り層数', desc: '防御力（層数）をヒートマップ表示' },
   { mode: 7, label: '開発度', desc: 'マスの開発度（ポイント産出倍率）をヒートマップ表示' },
   { mode: 3, label: '中核/同化', desc: '中核(金)・同化中(水)・占領地(暗)・旧中核(紫)を表示' },
-  { mode: 4, label: '同盟', desc: '同盟ごとに領土を統一色で表示。未加盟勢力は暗い勢力色' },
+  { mode: 4, label: '同盟', desc: '同盟ごとに領土を統一色で表示。未加盟勢力は灰色' },
   { mode: 6, label: '保護国', desc: '宗主国(実色)と保護国(宗主色の斜線)の関係を接続線・ラベル付きで表示' },
   { mode: 5, label: '外交', desc: '自勢力(緑)・同盟(青)・宗主(紫)・保護(水)・停戦(黄)・交戦(赤)・他(灰)' },
 ];

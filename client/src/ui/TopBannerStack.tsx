@@ -285,7 +285,7 @@ export function TopBannerStack({
             <>
               <span class="legend-title">同盟</span>
               {alliances.map(a => <span key={a.id}><span class="color-dot" style={{background: PALETTE_HEX[a.color_id]}} /> {a.name}（{a.members.length}）</span>)}
-              <span>未加盟は暗い勢力色</span>
+              <span>未加盟は灰色</span>
             </>
           )}
           {overlayMode === 5 && (
