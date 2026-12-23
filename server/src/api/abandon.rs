@@ -332,6 +332,24 @@ pub async fn preview_abandon_territory(
     {
         return api_err(StatusCode::FORBIDDEN, "占領地を放棄する権限がありません");
     }
+    let extinct_row: Option<i64> = match sqlx::query_scalar(
+        "SELECT is_extinct FROM factions WHERE id = ? AND season_id = ?",
+    )
+    .bind(faction_id)
+    .bind(season_id)
+    .fetch_optional(&state.pool)
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return api_internal_err("勢力状態確認失敗", e),
+    };
+    match extinct_row {
+        None => return api_err(StatusCode::NOT_FOUND, "勢力が見つかりません"),
+        Some(v) if v != 0 => {
+            return api_err(StatusCode::CONFLICT, "滅亡した勢力では占領地を放棄できません")
+        }
+        Some(_) => {}
+    }
 
     let (board_width, board_height, map_gen) = {
         let board = state.board.read();
@@ -349,6 +367,12 @@ pub async fn preview_abandon_territory(
         return api_err(StatusCode::BAD_REQUEST, "放棄する範囲を選択してください");
     }
 
+    let Ok(diag_permit) = state.encirclement_diag_sem.clone().try_acquire_owned() else {
+        return api_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "盤面評価処理が混雑しています。少し待ってから再試行してください",
+        );
+    };
     let (wars, support) = match load_abandon_wars_and_support(&state.pool, season_id).await {
         Ok(v) => v,
         Err(e) => return api_internal_err("放棄プレビュー用の戦争・同盟情報取得失敗", e),
@@ -357,6 +381,7 @@ pub async fn preview_abandon_territory(
     let rules = state.current_game_rules();
     let board_arc = Arc::clone(&state.board);
     let eval = match tokio::task::spawn_blocking(move || {
+        let _permit = diag_permit;
         let board = board_arc.read();
         evaluate_abandonment_on_board(
             &board,
@@ -469,9 +494,10 @@ pub async fn confirm_abandon_territory(
 
         let cost_cfg = state.current_cost_config();
         let rules = state.current_game_rules();
-
-        let (fresh, changed_cells, changed_coords, painter_diffs, dev_diffs, chunk_payloads, painter_payloads, dev_payloads, sync_plan) = {
-            let board = state.board.read();
+        let expected_token = payload.preview_token.clone();
+        let board_arc = Arc::clone(&state.board);
+        let eval_result = tokio::task::spawn_blocking(move || {
+            let board = board_arc.read();
             let eval = evaluate_abandonment_on_board(
                 &board,
                 season_id,
@@ -484,18 +510,10 @@ pub async fn confirm_abandon_territory(
                 &rules,
             );
             if eval.abandonable_indices.is_empty() {
-                return api_err(StatusCode::BAD_REQUEST, "放棄可能な占領地が選択されていません");
+                return Err(Err("放棄可能な占領地が選択されていません"));
             }
-            if eval.summary.preview_token != payload.preview_token {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(serde_json::json!({
-                        "error": "盤面または補給状況が変化したため、内容を再確認してください",
-                        "code": "abandon_preview_changed",
-                        "preview": eval.summary,
-                    })),
-                )
-                    .into_response();
+            if eval.summary.preview_token != expected_token {
+                return Err(Ok(eval.summary));
             }
 
             let mut changed_cells: Vec<(u16, u16, Cell)> =
@@ -535,7 +553,7 @@ pub async fn confirm_abandon_territory(
             let chunk_payloads = board.extract_chunks_bytes_with_diffs(&changed_cells);
             let painter_payloads = board.extract_painter_chunks_bytes_with_diffs(&painter_diffs);
             let dev_payloads = board.extract_development_chunks_bytes_with_diffs(&dev_diffs);
-            (
+            Ok((
                 eval.summary,
                 changed_cells,
                 changed_coords,
@@ -545,8 +563,26 @@ pub async fn confirm_abandon_territory(
                 painter_payloads,
                 dev_payloads,
                 sync_plan,
-            )
-        };
+            ))
+        })
+        .await;
+        let (fresh, changed_cells, changed_coords, painter_diffs, dev_diffs, chunk_payloads, painter_payloads, dev_payloads, sync_plan) =
+            match eval_result {
+                Ok(Ok(v)) => v,
+                Ok(Err(Err(msg))) => return api_err(StatusCode::BAD_REQUEST, msg),
+                Ok(Err(Ok(summary))) => {
+                    return (
+                        StatusCode::CONFLICT,
+                        Json(serde_json::json!({
+                            "error": "盤面または補給状況が変化したため、内容を再確認してください",
+                            "code": "abandon_preview_changed",
+                            "preview": summary,
+                        })),
+                    )
+                        .into_response();
+                }
+                Err(e) => return api_internal_err("占領地放棄評価タスク失敗", e),
+            };
 
         if let Err(e) = crate::db::save_chunks_in_tx(&mut tx, season_id, &chunk_payloads).await {
             return api_internal_err("占領地放棄チャンク保存失敗", e);

@@ -154,39 +154,76 @@ pub async fn check_protectorate_connectivity(
         .into_response();
     }
 
-    let term_list: Vec<crate::db::ceasefire_terms::CeasefireTerm> = payload
-        .cessions
-        .into_iter()
-        .filter(|c| !c.spans.is_empty())
-        .map(|c| crate::db::ceasefire_terms::CeasefireTerm::Cession {
+    let (board_width, board_height) = {
+        let board = state.board.read();
+        (board.width, board.height)
+    };
+    if payload.cessions.len() > 2 {
+        return api_err(StatusCode::BAD_REQUEST, "割譲条件は最大2方向までです");
+    }
+    let mut total_spans = 0usize;
+    let mut term_list: Vec<crate::db::ceasefire_terms::CeasefireTerm> =
+        Vec::with_capacity(payload.cessions.len());
+    for c in payload.cessions {
+        let valid_pair = (c.from_faction_id == caller_fid
+            && c.to_faction_id == payload.target_faction_id)
+            || (c.from_faction_id == payload.target_faction_id
+                && c.to_faction_id == caller_fid);
+        if !valid_pair {
+            return api_err(StatusCode::BAD_REQUEST, "割譲条件の当事勢力が不正です");
+        }
+        if c.spans.is_empty() {
+            continue;
+        }
+        let normalized = match crate::board::normalize_and_validate_spans(
+            &c.spans,
+            board_width,
+            board_height,
+        ) {
+            Ok(s) => s,
+            Err(msg) => return api_err(StatusCode::BAD_REQUEST, msg),
+        };
+        total_spans = total_spans.saturating_add(normalized.len());
+        if total_spans > crate::board::MAX_CESSION_SPANS {
+            return api_err(StatusCode::BAD_REQUEST, "割譲スパン数が上限を超えています");
+        }
+        term_list.push(crate::db::ceasefire_terms::CeasefireTerm::Cession {
             from_faction_id: c.from_faction_id,
             to_faction_id: c.to_faction_id,
-            spans: c.spans,
+            spans: normalized,
             cell_count: 0,
             core_count: 0,
             bbox: None,
-        })
-        .collect();
+        });
+    }
 
-    let conn_res = {
-        let board = state.board.read();
+    let Ok(diag_permit) = state.encirclement_diag_sem.clone().try_acquire_owned() else {
+        return api_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "盤面評価処理が混雑しています。少し待ってから再試行してください",
+        );
+    };
+    let board_arc = Arc::clone(&state.board);
+    let target_fid = payload.target_faction_id;
+    let conn_res = match tokio::task::spawn_blocking(move || {
+        let _permit = diag_permit;
+        let board = board_arc.read();
         if term_list.is_empty() {
             crate::db::ceasefire_terms::check_protectorate_connectivity_on_board(
-                &board,
-                caller_fid,
-                payload.target_faction_id,
+                &board, caller_fid, target_fid,
             )
         } else {
-            let overrides = crate::db::ceasefire_terms::build_cession_overrides_from_terms(
-                &board, &term_list,
-            );
+            let overrides =
+                crate::db::ceasefire_terms::build_cession_overrides_from_terms(&board, &term_list);
             crate::db::ceasefire_terms::check_protectorate_connectivity_with_overrides(
-                &board,
-                caller_fid,
-                payload.target_faction_id,
-                &overrides,
+                &board, caller_fid, target_fid, &overrides,
             )
         }
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(e) => return api_internal_err("保護国接続確認タスク失敗", e),
     };
 
     match conn_res {
