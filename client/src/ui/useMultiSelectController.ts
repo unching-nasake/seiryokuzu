@@ -675,7 +675,30 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
   }, []);
   rejectAllBatchWaitersRef.current = rejectAllBatchWaiters;
 
-  const scheduleMultiSelectPlan = useCallback(() => {
+  const scheduleMultiSelectPlan = useCallback((
+    dirtyRects?: ReadonlyArray<{ minX: number; minY: number; maxX: number; maxY: number }> | null
+  ) => {
+    // 色変更(1)・開発(2)モードでは差分矩形と選択マスが交差しない場合、既存の見積・待機中リクエストを保持する
+    const curMode = stateRef.current.actionMode;
+    if (dirtyRects && (curMode === 1 || curMode === 2)) {
+      if (multiSelectCellsRef.current.size === 0) {
+        return;
+      }
+      let intersects = false;
+      for (const cell of multiSelectCellsRef.current.values()) {
+        for (let i = 0; i < dirtyRects.length; i++) {
+          const r = dirtyRects[i];
+          if (cell.x >= r.minX && cell.x <= r.maxX && cell.y >= r.minY && cell.y <= r.maxY) {
+            intersects = true;
+            break;
+          }
+        }
+        if (intersects) break;
+      }
+      if (!intersects) {
+        return;
+      }
+    }
     if (multiSelectPlanTimerRef.current !== null) {
       window.clearTimeout(multiSelectPlanTimerRef.current);
       multiSelectPlanTimerRef.current = null;
