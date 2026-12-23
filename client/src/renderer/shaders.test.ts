@@ -181,6 +181,9 @@ describe('非標準表示モードでの点滅・ハイライト視認性シェ�
     expect(FRAGMENT_SHADER_SRC).toContain('float hlBorderWeight = max(edgeWeight, lowZoomWeight);');
     expect(FRAGMENT_SHADER_SRC).toContain('(fmeta.a & 1u) != 0u ? samplePalette(fmeta.b) : vec3(0.42, 0.48, 0.58)');
     expect(FRAGMENT_SHADER_SRC).toContain('else if (u_overlayMode == 6)');
+    expect(FRAGMENT_SHADER_SRC).toContain(
+      '} else {\n          // 同盟モード・外交モードの「その他」と同じ灰色単色にする\n          color = vec3(0.42, 0.48, 0.58);\n        }'
+    );
     expect(FRAGMENT_SHADER_SRC).toContain('else if (relation == 5u)');
     expect(FRAGMENT_SHADER_SRC).toContain('else if (relation == 6u)');
     expect(FRAGMENT_SHADER_SRC).toContain('else if (relation == 3u)');
