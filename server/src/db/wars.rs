@@ -366,7 +366,7 @@ pub async fn declare_at_tick(
                 "SELECT EXISTS(SELECT 1 FROM campaign_groups WHERE war_id=?)",
             ).bind(war).fetch_one(&mut *db).await?;
             if grouped {
-                // 開戦時点で親に含まれるため、独立した再戦・世界大戦として採番しない。
+                // 開戦時点で親に含まれるため、独立した再戦として採番しない。
                 return Ok(war);
             }
         }
@@ -695,7 +695,7 @@ pub(super) async fn record_expansion(
 
 async fn save_event(
     db: &mut SqliteConnection, season: i64, war: i64, at: Option<&str>, entrants: &[i64],
-    (a,d): (i64,i64), (mut round,peak,mut world): (i64,i64,i64), active: i64,
+    (a,d): (i64,i64), (mut round,peak,_world): (i64,i64,i64), active: i64,
 ) -> Result<(), sqlx::Error> {
     if round == 0 {
         round = sqlx::query_scalar(
@@ -703,19 +703,13 @@ async fn save_event(
              AND min(attack_key,defense_key)=? AND max(attack_key,defense_key)=?",
         ).bind(season).bind(a.min(d)).bind(a.max(d)).fetch_one(&mut *db).await?;
     }
-    if world == 0 && active >= 6 {
-        world = sqlx::query_scalar(
-            "SELECT CASE WHEN 2*?2 >= (SELECT count(*) FROM factions WHERE season_id=?1 AND NOT is_extinct)
-             THEN coalesce(max(world),0)+1 ELSE 0 END FROM campaign_history WHERE season_id=?1",
-        ).bind(season).bind(active).fetch_one(&mut *db).await?;
-    }
     let entrant = entrants.first().copied();
     let entrants_json = (!entrants.is_empty()).then(|| serde_json::json!(entrants).to_string());
     sqlx::query(
         "INSERT INTO campaign_history(season_id,war_id,at,entrant,entrants,attack_key,defense_key,round,peak,world)
-         VALUES(?,?,?,?,?,?,?,?,?,?)",
+         VALUES(?,?,?,?,?,?,?,?,?,0)",
     ).bind(season).bind(war).bind(at).bind(entrant).bind(entrants_json)
-        .bind(a).bind(d).bind(round).bind(peak.max(active)).bind(world).execute(db).await?;
+        .bind(a).bind(d).bind(round).bind(peak.max(active)).execute(db).await?;
     Ok(())
 }
 

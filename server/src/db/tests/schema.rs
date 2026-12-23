@@ -122,7 +122,7 @@ async fn merging_wars_counts_each_faction_once_and_keeps_individual_pairs() {
     let groups = wars::list(&mut *db, 1).await.unwrap();
     let history = &groups.last().unwrap()["group_info"]["history"];
     assert_eq!(history[1]["attack_alliance"], 1);
-    assert_eq!(history[1]["world"], 1);
+    assert_eq!(history[1]["world"], 0);
     assert_eq!(history[1]["peak"], 6);
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM diplomacy_wars WHERE faction_a=2")
         .fetch_one(&mut *db).await.unwrap();
@@ -158,7 +158,7 @@ async fn campaign_history_tracks_real_participants_and_world_wars() {
         assert_eq!(events[1]["attack_alliance"], 1);
         assert_eq!(events[1]["entrant"], 2);
         assert_eq!(events[1]["world"], 0);
-        assert_eq!(events[2]["world"], round);
+        assert_eq!(events[2]["world"], 0);
         assert_eq!(events[2]["round"], round);
         assert_eq!(events[2]["peak"], 6);
         sqlx::query("DELETE FROM diplomacy_wars").execute(&mut *db).await.unwrap();

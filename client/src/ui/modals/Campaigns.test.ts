@@ -18,7 +18,7 @@ it('未参戦の候補だけを折りたたみ、参戦後は通常表示に戻�
   expect(splitCampaignMembers([candidate])).toEqual({ visible: [candidate], candidates: [] });
 });
 
-it('開戦時の名称を使い、実際の同盟参戦と最大規模に応じて改称する', () => {
+it('開戦時の名称を使い、片方が単独から同盟参戦で複数になったときのみ改称する', () => {
   const c: Campaign = {
     id: 1, attacker: 1, defender: 2, attack_name: '甲盟', defense_name: '乙盟', started_at: '',
     members: [1, 2].map(id => ({ id, name: '国' + id, current_name: '改名後', alive: 1,
@@ -26,11 +26,12 @@ it('開戦時の名称を使い、実際の同盟参戦と最大規模に応じ�
     waiting: [], offers: [],
   };
   const e = { at: null, entrant: null, attack_alliance: 0, defense_alliance: 0, round: 2, peak: 2, world: 0 };
-  expect(campaignTitle(c, e).title).toBe('第2次国1・国2局地戦争');
-  expect(campaignTitle(c, { ...e, defense_alliance: 1, peak: 4 }).title).toBe('第2次国1対乙盟地域戦争');
+  expect(campaignTitle(c, e).title).toBe('第2次国1・国2戦争');
+  expect(campaignTitle(c, { ...e, peak: 6, world: 1 }).title).toBe('第2次国1・国2戦争');
+  expect(campaignTitle(c, { ...e, defense_alliance: 1, peak: 4 }).title).toBe('第2次国1対乙盟戦争');
   const big = { ...e, attack_alliance: 1, defense_alliance: 1, peak: 6 };
-  expect(campaignTitle(c, big).title).toBe('第2次甲盟対乙盟大戦');
-  expect(campaignTitle(c, { ...big, world: 1 }).title).toBe('第1次世界大戦');
+  expect(campaignTitle(c, big).title).toBe('第2次甲盟対乙盟戦争');
+  expect(campaignTitle(c, { ...big, world: 1 }).title).toBe('第2次甲盟対乙盟戦争');
 });
 
 it('統合戦争を1件として数え、終了した子戦争の戦績と開戦情報を残す', () => {

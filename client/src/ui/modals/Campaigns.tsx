@@ -93,10 +93,8 @@ export function campaignTitle(c: Campaign, event: CampaignEvent) {
   const left = (event.attack_alliance && c.attack_name) || original(c.attacker);
   const right = (event.defense_alliance && c.defense_name) || original(c.defender);
   const prefix = event.round > 1 ? `第${event.round}次` : '';
-  const scale = event.peak >= 5 ? '大戦' : event.peak >= 3 ? '地域戦争' : '局地戦争';
   const pair = event.attack_alliance || event.defense_alliance ? `${left}対${right}` : `${left}・${right}`;
-  const title = event.world ? `第${event.world}次世界大戦` : `${prefix}${pair}${scale}`;
-  return { left, right, title };
+  return { left, right, title: `${prefix}${pair}戦争` };
 }
 
 // 世界情勢だけで統合する。個別の参戦・停戦操作には元の名簿とIDを渡す。
@@ -143,7 +141,10 @@ function CampaignTimeline({ campaign, sources }: { campaign: Campaign; sources: 
     return c.history.map((event, i) => {
       const { title } = campaignTitle(c, event);
       const previous = c.history?.[i - 1];
-      const promoted = !!previous && event.world > 0 && !previous.world;
+      const promoted = !!previous && (
+        (event.attack_alliance > 0 && !previous.attack_alliance) ||
+        (event.defense_alliance > 0 && !previous.defense_alliance)
+      );
       const entrants = event.entrants?.length ? event.entrants : event.entrant != null ? [event.entrant] : [];
       const label = entrants.length > 0 ? `${entrants.map(name).join('・')}が参戦` : parentEvent ? '戦争統合'
         : event.at == null ? '記録開始時の戦況' : opening;
