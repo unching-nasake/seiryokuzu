@@ -202,14 +202,31 @@ async fn prepare_paint_plan(
         }
     }
     let support = ids.as_deref().unwrap_or(std::slice::from_ref(&actor.my_faction_id));
-    let overseas = {
+    let (overseas, neutral_coastal_non_adj) = {
         let board = state.board.read();
         let (x, y) = (msg.x as usize, msg.y as usize);
-        x < board.width && y < board.height && {
-            let target = board.cells[board.idx(x, y)].faction_id;
-            target != 0 && target != actor.my_faction_id
-                && !support.iter().any(|&id| board.has_adjacent_faction(x, y, id))
+        if x < board.width && y < board.height {
+            let cell = board.cells[board.idx(x, y)];
+            let target = cell.faction_id;
+            let is_overseas = target != 0
+                && target != actor.my_faction_id
+                && !support.iter().any(|&id| board.has_adjacent_faction(x, y, id));
+            let is_neutral_coastal = matches!(msg.mode, ActionMode::Paint | ActionMode::PaintColored)
+                && cell.is_land()
+                && target == 0
+                && actor.my_faction_id != 0
+                && !board.has_adjacent_faction(x, y, actor.my_faction_id)
+                && board.has_any_territory_cell(actor.my_faction_id)
+                && crate::board::is_cell_coastal_4(&board.cells, board.width, board.height, x, y);
+            (is_overseas, is_neutral_coastal)
+        } else {
+            (false, false)
         }
+    };
+    let own_port_seas = if neutral_coastal_non_adj {
+        get_or_build_faction_port_seas_blocking(state, season_id, expected_map_gen, actor.my_faction_id).await
+    } else {
+        None
     };
     let eval = if overseas {
         let board = std::sync::Arc::clone(&state.board);
@@ -217,7 +234,7 @@ async fn prepare_paint_plan(
         let ap = actor.current_ap_wire;
         let (returned_actor, result) = tokio::task::spawn_blocking(move || {
             let support = ids.as_deref().unwrap_or(std::slice::from_ref(&actor.my_faction_id));
-            let result = evaluate_board_for_paint(&board.read(), &actor, msg, &cost, &rules, support);
+            let result = evaluate_board_for_paint(&board.read(), &actor, msg, &cost, &rules, support, None);
             (actor, result)
         }).await.map_err(|e| {
             tracing::error!("海上侵攻評価失敗: {e}");
@@ -226,7 +243,15 @@ async fn prepare_paint_plan(
         actor = returned_actor;
         result?
     } else {
-        evaluate_board_for_paint(&state.board.read(), &actor, msg, cost_cfg, rules_cfg, support)?
+        evaluate_board_for_paint(
+            &state.board.read(),
+            &actor,
+            msg,
+            cost_cfg,
+            rules_cfg,
+            support,
+            own_port_seas.as_deref(),
+        )?
     };
     // AP・権限・開戦確認は操作者、旧中核復活と領土更新は経由国に帰属する。
     let owner = eval.support_owner.unwrap_or(actor.my_faction_id);
@@ -417,6 +442,76 @@ async fn prepare_paint_plan(
     ))
 }
 
+/// 非隣接の沿岸無主地塗り向けに、自勢力の発進港海域キャッシュをロック外またはブロッキング処理で取得・温める
+pub(super) async fn prewarm_neutral_port_seas_if_needed(
+    state: &AppState,
+    uid: i64,
+    msg: ClientActionMsg,
+) {
+    if !matches!(msg.mode, ActionMode::Paint | ActionMode::PaintColored) {
+        return;
+    }
+    let season_id = state.current_season_id();
+    let map_gen = state.map_generation.load(std::sync::atomic::Ordering::Acquire);
+    let Ok(actor) = super::load_actor_faction_context(state, uid, season_id).await else {
+        return;
+    };
+    if actor.my_faction_id == 0 {
+        return;
+    }
+    let needs_port_seas = {
+        let board = state.board.read();
+        let (x, y) = (msg.x as usize, msg.y as usize);
+        x < board.width
+            && y < board.height
+            && board.cells[board.idx(x, y)].is_land()
+            && board.cells[board.idx(x, y)].faction_id == 0
+            && !board.has_adjacent_faction(x, y, actor.my_faction_id)
+            && board.has_any_territory_cell(actor.my_faction_id)
+            && crate::board::is_cell_coastal_4(&board.cells, board.width, board.height, x, y)
+    };
+    if !needs_port_seas {
+        return;
+    }
+    let _ = get_or_build_faction_port_seas_blocking(state, season_id, map_gen, actor.my_faction_id).await;
+}
+
+/// 発進港海域キャッシュを取得する。ミス時のみ spawn_blocking で構築してバージョン一致時に格納する。
+async fn get_or_build_faction_port_seas_blocking(
+    state: &AppState,
+    season_id: i64,
+    map_gen: u64,
+    faction_id: u16,
+) -> Option<std::sync::Arc<std::collections::HashSet<(u16, u32)>>> {
+    let (global_ver, fid_ver, cached) =
+        state.try_get_cached_faction_port_seas(season_id, map_gen, faction_id);
+    if let Some(seas) = cached {
+        return Some(seas);
+    }
+    let board = std::sync::Arc::clone(&state.board);
+    let built = tokio::task::spawn_blocking(move || {
+        let b = board.read();
+        let topo = b.get_or_build_terrain_topology();
+        if !topo.has_sea || topo.sea_region_id.len() != b.cells.len() {
+            return None;
+        }
+        Some(std::sync::Arc::new(
+            crate::board::collect_faction_port_seas_for_faction(&b, &topo.sea_region_id, faction_id),
+        ))
+    })
+    .await
+    .ok()??;
+    state.store_cached_faction_port_seas(
+        season_id,
+        map_gen,
+        faction_id,
+        global_ver,
+        fid_ver,
+        std::sync::Arc::clone(&built),
+    );
+    Some(built)
+}
+
 /// 操作者の権限と利用可能な経路からコストと領有勢力を決める
 fn evaluate_board_for_paint(
     board: &crate::board::Board,
@@ -425,9 +520,10 @@ fn evaluate_board_for_paint(
     cost_cfg: &CostConfig,
     rules_cfg: &GameRulesConfig,
     ids: &[u16],
+    own_port_seas: Option<&std::collections::HashSet<(u16, u32)>>,
 ) -> Result<EvaluatedAction, Vec<u8>> {
     board
-        .evaluate_supported_with_condition(
+        .evaluate_supported_with_condition_and_port_seas(
             msg.x as usize,
             msg.y as usize,
             actor.my_faction_id,
@@ -437,6 +533,7 @@ fn evaluate_board_for_paint(
             rules_cfg,
             ids,
             msg.condition,
+            own_port_seas,
         )
         .map_err(|err| {
             encode_action_result(

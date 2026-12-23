@@ -563,7 +563,46 @@ fn run_targeted_expand(
             .get(&(tx, ty))
             .copied()
             .unwrap_or(user.color_id);
-        let Ok(mut eval) = world.board.evaluate_action_with_all(
+        let own_port_seas = if matches!(expand_source, TargetedExpandSource::Enclave) {
+            let fid = user.fid;
+            let fid_rev = caches.faction_port_rev.get(&fid).copied().unwrap_or(0);
+            let extinct_rev = caches.extinct_rev;
+            let topo = world.board.get_or_build_terrain_topology();
+            if topo.has_sea && topo.sea_region_id.len() == world.board.cells.len() {
+                if let Some((cached_rev, cached_extinct, cached_seas)) =
+                    caches.port_seas_cache.get(&fid)
+                {
+                    if *cached_rev == fid_rev && *cached_extinct == extinct_rev {
+                        Some(Arc::clone(cached_seas))
+                    } else {
+                        let built = Arc::new(crate::board::collect_faction_port_seas_for_faction(
+                            &world.board,
+                            &topo.sea_region_id,
+                            fid,
+                        ));
+                        caches
+                            .port_seas_cache
+                            .insert(fid, (fid_rev, extinct_rev, Arc::clone(&built)));
+                        Some(built)
+                    }
+                } else {
+                    let built = Arc::new(crate::board::collect_faction_port_seas_for_faction(
+                        &world.board,
+                        &topo.sea_region_id,
+                        fid,
+                    ));
+                    caches
+                        .port_seas_cache
+                        .insert(fid, (fid_rev, extinct_rev, Arc::clone(&built)));
+                    Some(built)
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let Ok(mut eval) = world.board.evaluate_action_with_all_and_port_seas(
             tx,
             ty,
             user.fid,
@@ -571,6 +610,7 @@ fn run_targeted_expand(
             paint_color,
             &cfg.cost_cfg,
             &cfg.rules_cfg,
+            own_port_seas.as_deref(),
         ) else {
             continue;
         };
