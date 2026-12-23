@@ -414,11 +414,12 @@ export function DebugPanel({
   if (collapsed) {
     return (
       <aside class="debug-panel debug-panel-collapsed">
-        <span class="debug-badge">デバッグ</span>
-        <span class="debug-player-summary">
-          {currentUser ? `${currentUser.username} (AP:${currentUser.ap})` : '未ログイン'}
-        </span>
-        <button class="btn btn-sm" onClick={() => setCollapsed(false)}>
+        <button
+          type="button"
+          class="btn btn-sm"
+          onClick={() => setCollapsed(false)}
+          aria-label="デバッグパネルを展開"
+        >
           展開
         </button>
       </aside>
