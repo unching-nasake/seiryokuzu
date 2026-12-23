@@ -841,7 +841,7 @@ export function HoverInspectorPanel({
                 class="hover-row"
                 title={`占領地は開発・産出できません。${settlementInterval}Tickごとの決算で中核距離に応じた維持費がかかります`}
               >
-                <span>開発 / 維持費</span>
+                <span>維持費</span>
                 <strong
                   title={
                     upkeepVal !== undefined
@@ -849,9 +849,8 @@ export function HoverInspectorPanel({
                       : undefined
                   }
                 >
-                  開発不可（中核化が必要） ·{' '}
                   {upkeepVal !== undefined
-                    ? `維持費 -${formatPointsShort(upkeepVal)} ${pointUnit}/${settlementInterval}T`
+                    ? `-${formatPointsShort(upkeepVal)} ${pointUnit}/${settlementInterval}T`
                     : '計算中...'}
                 </strong>
               </div>
