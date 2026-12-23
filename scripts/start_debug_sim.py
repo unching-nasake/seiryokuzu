@@ -315,6 +315,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=0,
         help="起動直後に手動で進める tick 数（既定: 0。完了後も待受中はゲームの自然進行に合わせて Bot を継続実行）",
     )
+    parser.add_argument(
+        "--tick-interval",
+        type=float,
+        default=2.0,
+        help="手動 tick 送りの間隔（秒、既定: 2.0、0 以上）",
+    )
     parser.add_argument("--seed", type=int, default=None, help="ランダム構成用のシード値（任意）")
     parser.add_argument("--no-auto-paint", action="store_true", help="生成ユーザーの自動塗りを無効化する")
 
