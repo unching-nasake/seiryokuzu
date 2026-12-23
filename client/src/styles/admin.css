@@ -591,21 +591,12 @@
 
 .debug-panel-collapsed {
   width: auto;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
+  padding: 4px;
 }
 
-.debug-player-summary {
-  font-size: 11px;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.debug-panel-collapsed > :is(.btn, .debug-badge) {
+.debug-panel-collapsed > .btn {
   flex-shrink: 0;
 }
 

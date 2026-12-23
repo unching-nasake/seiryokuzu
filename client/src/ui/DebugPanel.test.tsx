@@ -35,6 +35,13 @@ it('管理者ログイン前もパネルを表示し、認証後は最小化し�
     expect(button('終了')).toBeUndefined();
     act(() => button('最小化').click());
     expect(button('×')).toBeUndefined();
+    const collapsedPanel = doc.body.findAll(el => el.tagName === 'ASIDE')[0];
+    expect(collapsedPanel.className).toContain('debug-panel-collapsed');
+    expect(collapsedPanel.childNodes).toHaveLength(1);
+    expect(button('展開')).toBeDefined();
+    expect(button('展開').getAttribute('aria-label')).toBe('デバッグパネルを展開');
+    expect(doc.body.findAll(el => el.className.includes('debug-badge'))).toHaveLength(0);
+    expect(doc.body.findAll(el => el.className.includes('debug-player-summary'))).toHaveLength(0);
     await act(async () => { button('展開').click(); });
     expect(button('Tick実行')).toBeDefined();
   } finally {
