@@ -1041,21 +1041,11 @@ def record_campaign_opening_history(conn: sqlite3.Connection, war_id: int, now: 
         """,
         (season_id, min(attack_key, defense_key), max(attack_key, defense_key)),
     ).fetchone()[0]
-    world_num = 0
-    if active >= 6:
-        world_num = conn.execute(
-            """
-            SELECT CASE WHEN 2 * ?2 >= (SELECT count(*) FROM factions WHERE season_id=?1 AND NOT is_extinct)
-                   THEN coalesce(max(world), 0) + 1 ELSE 0 END
-            FROM campaign_history WHERE season_id=?1
-            """,
-            (season_id, active),
-        ).fetchone()[0]
     conn.execute(
         """
         INSERT INTO campaign_history(season_id, war_id, at, entrant, attack_key, defense_key, round, peak, world)
-        VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, NULL, ?, ?, ?, ?, 0)
         """,
-        (season_id, war_id, now, attack_key, defense_key, round_num, active, world_num),
+        (season_id, war_id, now, attack_key, defense_key, round_num, active),
     )
     return True
