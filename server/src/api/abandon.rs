@@ -282,20 +282,7 @@ fn verify_abandon_actor(headers: &HeaderMap, uid: i64, faction_id: i64) -> Resul
             ));
         }
     }
-    if let Some(raw) = headers.get("x-expected-faction-id") {
-        let ok = raw
-            .to_str()
-            .ok()
-            .and_then(|s| s.parse::<i64>().ok())
-            .is_some_and(|v| v == faction_id);
-        if !ok {
-            return Err(api_err(
-                StatusCode::CONFLICT,
-                "所属勢力が変更されました。再読み込みしてください",
-            ));
-        }
-    }
-    Ok(())
+    super::verify_faction_update_actor(headers, uid, faction_id)
 }
 
 /// 選択範囲の占領地放棄プレビューを返す（勢力主・副主限定）
@@ -616,17 +603,18 @@ pub async fn confirm_abandon_territory(
         }
 
         let abandoned_count = fresh.abandonable_count as i64;
-        if let Err(e) = sqlx::query(
-            "UPDATE factions SET territory_count = MAX(0, territory_count - ?) WHERE id = ? AND season_id = ?",
+        let remaining_territory: i64 = match sqlx::query_scalar(
+            "UPDATE factions SET territory_count = MAX(0, territory_count - ?) WHERE id = ? AND season_id = ? RETURNING territory_count",
         )
         .bind(abandoned_count)
         .bind(faction_id)
         .bind(season_id)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await
         {
-            return api_internal_err("占領地放棄の領土数更新失敗", e);
-        }
+            Ok(v) => v,
+            Err(e) => return api_internal_err("占領地放棄の領土数更新失敗", e),
+        };
 
         let auto_cancelled_cessions = match crate::api::invalidate_transferred_cessions(
             &mut tx,
@@ -634,7 +622,7 @@ pub async fn confirm_abandon_territory(
             &state,
             fid_u16,
             &changed_coords,
-            false,
+            remaining_territory == 0,
         )
         .await
         {
@@ -689,6 +677,8 @@ pub async fn confirm_abandon_territory(
         }
 
         // DB コミット成功後にメモリ盤面を更新し、同一 board.write() 内で版番号を進めて整合性を保つ
+        let saved_painter_cids: Vec<usize> = painter_payloads.iter().map(|(cid, _)| *cid).collect();
+        let saved_dev_cids: Vec<usize> = dev_payloads.iter().map(|(cid, _)| *cid).collect();
         let chunk_count = changed_cells.len().div_ceil(4000).max(1) as u64;
         let (start_ver, dev_ver) = {
             let mut board = state.board.write();
@@ -703,11 +693,15 @@ pub async fn confirm_abandon_territory(
             for &(x, y, _) in &painter_diffs {
                 board.set_painter_in_place(x as usize, y as usize, 0);
             }
-            let _ = board.take_painter_dirty_chunks();
+            if !saved_painter_cids.is_empty() {
+                board.clear_painter_chunk_dirty_ids(&saved_painter_cids);
+            }
             for &(x, y, _) in &dev_diffs {
                 board.set_development_in_place(x as usize, y as usize, 0);
             }
-            let _ = board.take_development_dirty_chunks();
+            if !saved_dev_cids.is_empty() {
+                board.clear_development_chunk_dirty_ids(&saved_dev_cids);
+            }
             board.apply_supply_tick_sync_in_place(&sync_plan);
             if !removed_enc.is_empty() {
                 board.remove_encirclement_cleared_cells(&removed_enc);
