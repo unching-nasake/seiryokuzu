@@ -469,17 +469,199 @@ it('手動Tickは確認メッセージなしで即時実行する', async () => 
   });
   try {
     act(() => render(
-      <DebugPanel currentUser={null} seasonId={1} currentPhase="active" devMode wsConnected={false}
+      <DebugPanel currentUser={null} seasonId={1} currentPhase="active" tickNumber={5} maxTicks={100} devMode wsConnected={false}
+        onSwitchUser={vi.fn()} onRefresh={vi.fn().mockResolvedValue(undefined)} onOpenAdmin={vi.fn()} onToast={vi.fn()} />,
+      root
+    ));
+    await act(async () => { await Promise.resolve(); });
+    const btn = doc.body.findAll(el => el.tagName === 'BUTTON' && el.textContent === 'Tick実行')[0];
+    expect(btn).toBeDefined();
+    expect(doc.body.textContent).not.toContain('最終Tick');
+    expect(doc.body.textContent).not.toContain('結果不明');
+    await act(async () => {
+      btn.click();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(tick).toHaveBeenCalledOnce();
+    expect(tick.mock.calls[0]?.[1]).toMatchObject({
+      expected_tick_number: 5,
+      expected_max_ticks: 100,
+      lookup_only: false,
+    });
+  } finally {
+    render(null, root);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('最終Tick直前(99/100)はボタン名と補足表示で凍結移行・AP補充/自動塗り省略を示し、確認なしで即時実行する', async () => {
+  const doc = new FakeDocument();
+  const root = doc.body as unknown as Element;
+  vi.stubGlobal('document', doc);
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal('window', { confirm });
+  vi.spyOn(api, 'adminDebugListAccounts').mockResolvedValue(initialList);
+  const tick = vi.spyOn(api, 'adminTriggerTick').mockResolvedValue({
+    tick_number: 100,
+    promoted_cores: 0,
+    expired_old_cores: 0,
+    changed_cell_count: 0,
+    newly_extinct_factions: [],
+  });
+  try {
+    act(() => render(
+      <DebugPanel currentUser={null} seasonId={1} currentPhase="active" tickNumber={99} maxTicks={100} devMode wsConnected={false}
+        onSwitchUser={vi.fn()} onRefresh={vi.fn().mockResolvedValue(undefined)} onOpenAdmin={vi.fn()} onToast={vi.fn()} />,
+      root
+    ));
+    await act(async () => { await Promise.resolve(); });
+    const btn = doc.body.findAll(el => el.tagName === 'BUTTON' && el.textContent === '最終Tick実行')[0];
+    expect(btn).toBeDefined();
+    expect(doc.body.textContent).toContain('凍結移行');
+    expect(doc.body.textContent).toContain('AP補充/自動塗り省略');
+    await act(async () => {
+      btn.click();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(tick).toHaveBeenCalledOnce();
+    expect(tick.mock.calls[0]?.[1]).toMatchObject({
+      expected_tick_number: 99,
+      expected_max_ticks: 100,
+      lookup_only: false,
+    });
+  } finally {
+    render(null, root);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('初回確定後の応答喪失後は開催中で再確認/再試行として識別し、同じ操作IDで二重実行を防ぎ、非開催時は結果照会に切り替える', async () => {
+  const doc = new FakeDocument();
+  const root = doc.body as unknown as Element;
+  vi.stubGlobal('document', doc);
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal('window', { confirm });
+  const list = { ...initialList, admin_id: 'admin-a', logout_id: 'sess-1' };
+  vi.spyOn(api, 'adminDebugListAccounts').mockResolvedValue(list);
+  const tick = vi.spyOn(api, 'adminTriggerTick')
+    .mockRejectedValueOnce(new ApiError(0, '通信がタイムアウトしました'))
+    .mockResolvedValueOnce({
+      tick_number: 10,
+      replayed: true,
+      promoted_cores: 0,
+      expired_old_cores: 0,
+      changed_cell_count: 0,
+      newly_extinct_factions: [],
+    });
+  const onToast = vi.fn();
+  const show = (phase: 'active' | 'frozen', tickNumber = 9) => act(async () => {
+    render(
+      <DebugPanel currentUser={null} seasonId={1} currentPhase={phase} tickNumber={tickNumber} maxTicks={100} devMode wsConnected={false}
+        onSwitchUser={vi.fn()} onRefresh={vi.fn().mockResolvedValue(undefined)} onOpenAdmin={vi.fn()} onToast={onToast} />,
+      root
+    );
+  });
+  const flush = async () => { await new Promise<void>(resolve => setTimeout(resolve, 0)); };
+  try {
+    await show('active', 9);
+    await act(async () => { await Promise.resolve(); });
+    // 初回: 通常実行 → 応答喪失（結果不明）
+    await act(async () => {
+      doc.body.findAll(el => el.tagName === 'BUTTON' && el.textContent === 'Tick実行')[0].click();
+      await flush();
+    });
+    const opId = tick.mock.calls[0]?.[0];
+    expect(opId).toBeTruthy();
+    expect(confirm).not.toHaveBeenCalled();
+
+    // 開催中の再実行表示: 照会のみと誤認させず、再確認・再試行と未実行時は実行され得ることを示す
+    const retryBtn = doc.body.findAll(el => el.tagName === 'BUTTON' && el.textContent === 'Tick再確認/再試行')[0];
+    expect(retryBtn).toBeDefined();
+    expect(doc.body.textContent).toContain('再確認・再試行');
+    expect(doc.body.textContent).toContain('未実行なら実行されます');
+
+    // 非開催へ切替: 結果照会のみに切り替わり、同じ操作IDで lookup_only: true を送る
+    await show('frozen', 10);
+    const lookupBtn = doc.body.findAll(el => el.tagName === 'BUTTON' && el.textContent === 'Tick結果照会')[0];
+    expect(lookupBtn).toBeDefined();
+    expect(lookupBtn.disabled).toBe(false);
+    expect(doc.body.textContent).toContain('新規Tickは実行しません');
+
+    await act(async () => {
+      lookupBtn.click();
+      // 連打しても二重送信されない
+      lookupBtn.click();
+      await flush();
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(tick).toHaveBeenCalledTimes(2);
+    expect(tick.mock.calls[1]?.[0]).toBe(opId);
+    expect(tick.mock.calls[1]?.[1]).toMatchObject({
+      expected_tick_number: 9,
+      expected_max_ticks: 100,
+      lookup_only: true,
+    });
+    expect(onToast).toHaveBeenLastCalledWith(expect.stringContaining('手動Tickの確定結果を確認'), 'success');
+    // 照会確定後は通常ラベルに戻る
+    expect(doc.body.findAll(el => el.tagName === 'BUTTON' && el.textContent === 'Tick実行')[0]).toBeDefined();
+  } finally {
+    render(null, root);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('開催中の結果不明再試行は確認なし・同じ操作ID・lookup_only: false で再実行される', async () => {
+  const doc = new FakeDocument();
+  const root = doc.body as unknown as Element;
+  vi.stubGlobal('document', doc);
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal('window', { confirm });
+  const list = { ...initialList, admin_id: 'admin-a', logout_id: 'sess-1' };
+  vi.spyOn(api, 'adminDebugListAccounts').mockResolvedValue(list);
+  const tick = vi.spyOn(api, 'adminTriggerTick')
+    .mockRejectedValueOnce(new ApiError(0, '通信がタイムアウトしました'))
+    .mockResolvedValueOnce({
+      tick_number: 100,
+      replayed: true,
+      promoted_cores: 0,
+      expired_old_cores: 0,
+      changed_cell_count: 0,
+      newly_extinct_factions: [],
+    });
+  const flush = async () => { await new Promise<void>(resolve => setTimeout(resolve, 0)); };
+  try {
+    act(() => render(
+      <DebugPanel currentUser={null} seasonId={1} currentPhase="active" tickNumber={99} maxTicks={100} devMode wsConnected={false}
         onSwitchUser={vi.fn()} onRefresh={vi.fn().mockResolvedValue(undefined)} onOpenAdmin={vi.fn()} onToast={vi.fn()} />,
       root
     ));
     await act(async () => { await Promise.resolve(); });
     await act(async () => {
-      doc.body.findAll(el => el.tagName === 'BUTTON' && el.textContent === 'Tick実行')[0].click();
-      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      doc.body.findAll(el => el.tagName === 'BUTTON' && el.textContent === '最終Tick実行')[0].click();
+      await flush();
+    });
+    const opId = tick.mock.calls[0]?.[0];
+    const retryFinalBtn = doc.body.findAll(el => el.tagName === 'BUTTON' && el.textContent === '最終Tick再確認/再試行')[0];
+    expect(retryFinalBtn).toBeDefined();
+    expect(doc.body.textContent).toContain('未実行なら最終Tick');
+    await act(async () => {
+      retryFinalBtn.click();
+      retryFinalBtn.click();
+      await flush();
     });
     expect(confirm).not.toHaveBeenCalled();
-    expect(tick).toHaveBeenCalledOnce();
+    expect(tick).toHaveBeenCalledTimes(2);
+    expect(tick.mock.calls[1]?.[0]).toBe(opId);
+    expect(tick.mock.calls[1]?.[1]).toMatchObject({
+      expected_tick_number: 99,
+      expected_max_ticks: 100,
+      lookup_only: false,
+    });
   } finally {
     render(null, root);
     vi.restoreAllMocks();
