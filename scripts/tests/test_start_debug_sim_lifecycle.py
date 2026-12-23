@@ -492,6 +492,81 @@ class StartDebugSimLifecycleTests(StartDebugSimTestBase):
         self.assertEqual(len(event_calls), 2)
         self.assertEqual(stats["tactical_actions"], 4)
 
+    def _prepare_fake_server_repo(self, name: str) -> tuple[Path, Path, Path, Path]:
+        repo = self.tmp / name
+        src_file = repo / "server" / "src" / "main.rs"
+        src_file.parent.mkdir(parents=True, exist_ok=True)
+        src_file.write_text("fn main() {}\n", encoding="utf-8")
+        exe_name = "seiryokuzu-server.exe" if os.name == "nt" else "seiryokuzu-server"
+        debug_bin = repo / "server" / "target" / "debug" / exe_name
+        release_bin = repo / "server" / "target" / "release" / exe_name
+        return repo, src_file, debug_bin, release_bin
+
+    def test_resolve_server_binary_rebuilds_when_existing_binary_is_stale(self) -> None:
+        repo, src_file, debug_bin, _ = self._prepare_fake_server_repo("stale_bin_repo")
+        debug_bin.parent.mkdir(parents=True, exist_ok=True)
+        debug_bin.write_bytes(b"old")
+        os.utime(debug_bin, (1_700_000_000, 1_700_000_000))
+        os.utime(src_file, (1_700_000_100, 1_700_000_100))
+
+        with mock.patch("debug_sim.server_proc.subprocess.run") as run_mock:
+            def fake_build(cmd, cwd, check):
+                debug_bin.write_bytes(b"new")
+                os.utime(debug_bin, (1_700_000_200, 1_700_000_200))
+                return subprocess.CompletedProcess(cmd, 0)
+
+            run_mock.side_effect = fake_build
+            resolved = sim.resolve_server_binary(None, auto_build=True, repo_root=repo)
+
+        self.assertEqual(resolved, debug_bin)
+        run_mock.assert_called_once_with(
+            ["cargo", "build", "--locked"],
+            cwd=repo / "server",
+            check=True,
+        )
+
+    def test_resolve_server_binary_skips_rebuild_when_binary_is_fresh(self) -> None:
+        repo, src_file, debug_bin, _ = self._prepare_fake_server_repo("fresh_bin_repo")
+        debug_bin.parent.mkdir(parents=True, exist_ok=True)
+        debug_bin.write_bytes(b"fresh")
+        os.utime(src_file, (1_700_000_000, 1_700_000_000))
+        os.utime(debug_bin, (1_700_000_100, 1_700_000_100))
+
+        with mock.patch("debug_sim.server_proc.subprocess.run") as run_mock:
+            resolved = sim.resolve_server_binary(None, auto_build=True, repo_root=repo)
+
+        self.assertEqual(resolved, debug_bin)
+        run_mock.assert_not_called()
+
+    def test_resolve_server_binary_prefers_fresh_release_over_stale_debug(self) -> None:
+        repo, src_file, debug_bin, release_bin = self._prepare_fake_server_repo("fresh_release_repo")
+        debug_bin.parent.mkdir(parents=True, exist_ok=True)
+        release_bin.parent.mkdir(parents=True, exist_ok=True)
+        debug_bin.write_bytes(b"old-debug")
+        release_bin.write_bytes(b"fresh-release")
+        os.utime(debug_bin, (1_700_000_000, 1_700_000_000))
+        os.utime(src_file, (1_700_000_100, 1_700_000_100))
+        os.utime(release_bin, (1_700_000_200, 1_700_000_200))
+
+        with mock.patch("debug_sim.server_proc.subprocess.run") as run_mock:
+            resolved = sim.resolve_server_binary(None, auto_build=True, repo_root=repo)
+
+        self.assertEqual(resolved, release_bin)
+        run_mock.assert_not_called()
+
+    def test_resolve_server_binary_no_build_uses_stale_binary_without_building(self) -> None:
+        repo, src_file, debug_bin, _ = self._prepare_fake_server_repo("no_build_stale_repo")
+        debug_bin.parent.mkdir(parents=True, exist_ok=True)
+        debug_bin.write_bytes(b"old")
+        os.utime(debug_bin, (1_700_000_000, 1_700_000_000))
+        os.utime(src_file, (1_700_000_100, 1_700_000_100))
+
+        with mock.patch("debug_sim.server_proc.subprocess.run") as run_mock:
+            resolved = sim.resolve_server_binary(None, auto_build=False, repo_root=repo)
+
+        self.assertEqual(resolved, debug_bin)
+        run_mock.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -328,7 +328,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--no-serve", action="store_true", help="セットアップ＋tick 進行完了後にサーバーを停止して終了する"
     )
     parser.add_argument(
-        "--no-build", action="store_true", help="サーバーバイナリ不在時の自動 cargo build を無効化する"
+        "--no-build", action="store_true", help="サーバーバイナリ不在・ソース更新時の自動 cargo build を無効化する"
     )
     parser.add_argument("--server-bin", type=Path, default=None, help="使用するサーバー実行ファイルのパス")
     parser.add_argument(

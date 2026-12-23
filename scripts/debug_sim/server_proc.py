@@ -247,7 +247,27 @@ class ManagedServer:
             )
 
 
-def resolve_server_binary(explicit_bin: Path | None, auto_build: bool) -> Path:
+def _latest_server_source_mtime(server_dir: Path) -> float:
+    """サーバーのビルド入力（src 配下・Cargo.toml/Cargo.lock/build.rs/.cargo/config.toml）の最新 mtime を返す。"""
+    latest = 0.0
+    for rel in ("Cargo.toml", "Cargo.lock", "build.rs", ".cargo/config.toml"):
+        p = server_dir / rel
+        if p.is_file():
+            latest = max(latest, p.stat().st_mtime)
+    src_dir = server_dir / "src"
+    if src_dir.is_dir():
+        for p in src_dir.rglob("*"):
+            if p.is_file():
+                latest = max(latest, p.stat().st_mtime)
+    return latest
+
+
+def resolve_server_binary(
+    explicit_bin: Path | None,
+    auto_build: bool,
+    *,
+    repo_root: Path | None = None,
+) -> Path:
     if explicit_bin is not None:
         if not explicit_bin.exists():
             raise FileNotFoundError(
@@ -255,27 +275,40 @@ def resolve_server_binary(explicit_bin: Path | None, auto_build: bool) -> Path:
             )
         return explicit_bin.resolve()
 
+    root = repo_root or REPO_ROOT
+    server_dir = root / "server"
     exe_name = "seiryokuzu-server.exe" if os.name == "nt" else "seiryokuzu-server"
     candidates = [
-        REPO_ROOT / "server" / "target" / "debug" / exe_name,
-        REPO_ROOT / "server" / "target" / "release" / exe_name,
+        server_dir / "target" / "debug" / exe_name,
+        server_dir / "target" / "release" / exe_name,
     ]
-    for path in candidates:
-        if path.exists():
+    latest_src_mtime = _latest_server_source_mtime(server_dir)
+    existing = [path for path in candidates if path.exists()]
+    for path in existing:
+        if path.stat().st_mtime >= latest_src_mtime:
             return path
 
     if not auto_build:
+        if existing:
+            print(
+                f"[注意] サーバーバイナリがソースより古いため最新機能と不整合が起きる可能性があります "
+                f"(--no-build 指定により再ビルドをスキップ): {existing[0]}"
+            )
+            return existing[0]
         raise FileNotFoundError(
             "サーバーバイナリが見つかりません。先に `cargo build --locked` を実行するか --server-bin を指定してください"
         )
 
-    print("[setup] サーバーバイナリをビルドしています (cargo build --locked)...")
+    if existing:
+        print("[setup] サーバーソースが更新されているため再ビルドしています (cargo build --locked)...")
+    else:
+        print("[setup] サーバーバイナリをビルドしています (cargo build --locked)...")
     subprocess.run(
         ["cargo", "build", "--locked"],
-        cwd=REPO_ROOT / "server",
+        cwd=server_dir,
         check=True,
     )
-    debug_bin = REPO_ROOT / "server" / "target" / "debug" / exe_name
+    debug_bin = candidates[0]
     if not debug_bin.exists():
         raise FileNotFoundError(f"ビルド後もバイナリが見つかりません: {debug_bin}")
     return debug_bin
