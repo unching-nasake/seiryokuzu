@@ -31,6 +31,7 @@ async fn alliance_paint_assigns_the_cell_to_the_route_owner_and_charges_the_play
             let mut board = state.board.write();
             let idx = board.idx(17, 10);
             board.cells[idx].faction_id = neighbor;
+            board.cells[idx].set_core(neighbor == 1);
             board.mark_chunk_dirty(17, 10);
         }
         msg.condition = Some(PaintCondition { expected_owner: Some(expected), ..Default::default() });

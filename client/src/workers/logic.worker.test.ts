@@ -877,7 +877,12 @@ describe('logic.worker patchSabDirty', () => {
     for (let dy = -1; dy <= 1; dy++) {
       for (let dx = -1; dx <= 1; dx++) {
         if (dx === 0 && dy === 0) continue;
-        setBoardCell(raw, size, 5 + dx, 5 + dy, { terrain: 1, factionId: 1, layers: 1 });
+        setBoardCell(raw, size, 5 + dx, 5 + dy, {
+          terrain: 1,
+          factionId: 1,
+          layers: 1,
+          isCore: dx === -1 && dy === -1,
+        });
       }
     }
     setBoardCell(raw, size, 5, 5, { terrain: 1, factionId: 2, layers: 10 });
@@ -1984,7 +1989,12 @@ describe('logic.worker patchSabDirty', () => {
     setBoardCell(raw, size, 1, 6, { terrain: 1, factionId: 1, layers: 1, isCore: true });
     for (let y = 3; y <= 4; y++) {
       for (let x = 4; x <= 6; x++) {
-        setBoardCell(raw, size, x, y, { terrain: 1, factionId: 1, layers: 1 });
+        setBoardCell(raw, size, x, y, {
+          terrain: 1,
+          factionId: 1,
+          layers: 1,
+          isCore: x === 4 && y === 4,
+        });
       }
     }
     // 勢力2の沿岸10層占領地 (5,3)（通常 10 AP、包囲 -45% で 6 AP）

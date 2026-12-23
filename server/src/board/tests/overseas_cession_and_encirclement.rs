@@ -154,11 +154,21 @@ fn overseas_coastal_capture_allows_same_sea_and_rejects_other_sea_or_inland() {
         Err(ActionError::EnemyRequiresAdjacency)
     );
 
-    // 勢力1に外海沿岸マス (4, 2) を追加（非中核でも任意沿岸として有効）
+    // 勢力1に孤立した非中核沿岸マス (4, 2) だけでは海上補給の発進港にならないため奪取不可
     let idx_f1_coast = board.idx(4, 2);
     board.cells[idx_f1_coast].faction_id = 1;
     board.cells[idx_f1_coast].layers = 1;
     board.mark_chunk_dirty(4, 2);
+    assert_eq!(
+        board.evaluate_action(10, 2, 1, ActionMode::Paint, 0),
+        Err(ActionError::EnemyRequiresAdjacency)
+    );
+
+    // 本土中核 (2, 2) と (4, 2) を陸続き (3, 2) で繋ぐと発進港として機能する
+    let idx_f1_link = board.idx(3, 2);
+    board.cells[idx_f1_link].faction_id = 1;
+    board.cells[idx_f1_link].layers = 1;
+    board.mark_chunk_dirty(3, 2);
 
     // 同一海域の沿岸同士: 島Aの沿岸 (10, 2) 通常・(10, 3) 中核を飛び地として奪取可能
     let cap_coast = board.evaluate_action(10, 2, 1, ActionMode::Paint, 0).unwrap();

@@ -538,6 +538,9 @@ async fn simulate_auto_paint_respects_allied_sea_supply_and_rechecks_after_leave
             board.cells[idx].faction_id = 1;
             board.cells[idx].layers = 1;
             board.cells[idx].color_id = 1;
+            if x == 3 && y == 4 {
+                board.cells[idx].set_core(true);
+            }
         }
     }
     let beach = board.idx(4, 3);

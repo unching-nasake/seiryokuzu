@@ -690,6 +690,9 @@ async fn auto_paint_invade_targets_only_enemies_and_conserves_ap() {
             b.cells[idx].faction_id = fid;
             b.cells[idx].color_id = fid as u8;
             b.cells[idx].layers = 1;
+            if fid == 1 {
+                b.cells[idx].set_core(true);
+            }
         }
     }
     let targets = serde_json::json!({

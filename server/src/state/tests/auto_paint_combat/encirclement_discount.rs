@@ -7,7 +7,7 @@ async fn simulate_auto_paint_applies_encirclement_attack_discount() {
     let sz = 50usize;
     let mut board = Board::from_terrain(sz, sz, &vec![1u8; sz * sz]);
 
-    // 勢力1の中核 (10,10) と、勢力2の孤立占領地 (20,20) を8近傍包囲する勢力1マス群
+    // 勢力1の中核 (10,10) と、勢力2の孤立占領地 (20,20) を8近傍包囲する勢力1マス群（1マス中核にして補給を通す）
     let f1_core = board.idx(10, 10);
     board.cells[f1_core].faction_id = 1;
     board.cells[f1_core].layers = 1;
@@ -23,6 +23,9 @@ async fn simulate_auto_paint_applies_encirclement_attack_discount() {
             board.cells[idx].faction_id = 1;
             board.cells[idx].layers = 1;
             board.cells[idx].color_id = 1;
+            if dx == -1 && dy == -1 {
+                board.cells[idx].set_core(true);
+            }
         }
     }
     let target_idx = board.idx(20, 20);
@@ -117,6 +120,9 @@ async fn simulate_auto_paint_applies_stepped_encirclement_discount_by_elapsed_ti
             board.cells[idx].faction_id = 1;
             board.cells[idx].layers = 1;
             board.cells[idx].color_id = 1;
+            if dx == -1 && dy == -1 {
+                board.cells[idx].set_core(true);
+            }
         }
     }
     let target_idx = board.idx(20, 20);
@@ -842,6 +848,9 @@ async fn encirclement_state_is_pruned_when_auto_paint_captures_encircled_cell_in
             board.cells[idx].faction_id = 1;
             board.cells[idx].color_id = 4;
             board.cells[idx].layers = 1;
+            if x == 19 && y == 19 {
+                board.cells[idx].set_core(true);
+            }
         }
     }
     let isolated = board.idx(20, 20);
@@ -1047,6 +1056,9 @@ async fn auto_paint_capture_and_recapture_in_same_tick_clears_encirclement_progr
             board.cells[idx].faction_id = 1;
             board.cells[idx].color_id = 4;
             board.cells[idx].layers = 1;
+            if x == 9 && y == 9 {
+                board.cells[idx].set_core(true);
+            }
         }
     }
     let contested = board.idx(10, 10);
@@ -1130,9 +1142,10 @@ async fn auto_paint_capture_and_recapture_in_same_tick_clears_encirclement_progr
     state.execute_hourly_tick(true).await.unwrap();
 
     let b = state.board.read();
+    // 勢力2の (11,10) は完全包囲下で補給が届いていないため奪還できず、勢力1が奪取したまま包囲経過がクリアされる
     assert_eq!(
-        b.cells[contested].faction_id, 2,
-        "同一Tick内で勢力1が奪取した直後に勢力2が奪還しているべき"
+        b.cells[contested].faction_id, 1,
+        "補給が届かない孤立ポケット内からは奪還できないため勢力1の所有が維持されるべき"
     );
     assert!(
         !b.cell_encirclement.contains_key(&contested),

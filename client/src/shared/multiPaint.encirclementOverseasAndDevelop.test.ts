@@ -288,10 +288,15 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
     expect(planNormal.insufficientAp).toBe(true);
 
     // 標準の陥落条件（10 Tick）で4 Tick経過すると、最大45%のうち20%を割り引く
+    // 勢力1の包囲リングのうち1マスを中核にして、包囲側からの補給を成立させる
     for (let dy = -1; dy <= 1; dy++) {
       for (let dx = -1; dx <= 1; dx++) {
         if (dx === 0 && dy === 0) continue;
-        setCell(buf, size, 10 + dx, 12 + dy, { factionId: 1, layers: 1, isCore: false });
+        setCell(buf, size, 10 + dx, 12 + dy, {
+          factionId: 1,
+          layers: 1,
+          isCore: dx === -1 && dy === -1,
+        });
       }
     }
     setCell(buf, size, 10, 12, { factionId: 2, layers: 10, isCore: false });
@@ -388,9 +393,10 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
     setLand(20, 20, 2, 1, false);
     // 敵島内陸に勢力1の中核 C1=(22, 20)（非沿岸・T から直線距離 2）
     setLand(22, 20, 1, 1, true);
-    // 本土に勢力1の沿岸 P=(10, 20)（非中核・T から距離 10）と中核 C2=(2, 20)（P から距離 8）
-    setLand(10, 20, 1, 1, false);
-    setLand(2, 20, 1, 1, true);
+    // 本土に勢力1の沿岸 P=(10, 20)（非中核・T から距離 10）と中核 C2=(2, 20)（P から距離 8）を陸続きで配置
+    for (let x = 2; x <= 10; x++) {
+      setLand(x, 20, 1, 1, x === 2);
+    }
 
     const cfg = {
       ...DEFAULT_COST_CONFIG,
@@ -596,13 +602,17 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
   it('encirclementCaptureTicks=0 運用時は同一バッチの先行ステップで成立した包囲を後続敵マスの見積もりへ反映する', () => {
     const size = 12;
     const buf = createLandBoard(size);
-    // 勢力1の中核と包囲の7方向を配置し、(6,5) の空き地だけ空けておく
+    // 勢力1の中核と包囲の7方向を配置し、(6,5) の空き地だけ空けておく（包囲リングの1マスを中核にして補給を通す）
     setCell(buf, size, 1, 1, { factionId: 1, layers: 1, isCore: true });
     setCell(buf, size, 10, 10, { factionId: 2, layers: 1, isCore: true });
     for (let dy = -1; dy <= 1; dy++) {
       for (let dx = -1; dx <= 1; dx++) {
         if ((dx === 0 && dy === 0) || (dx === 1 && dy === 0)) continue;
-        setCell(buf, size, 5 + dx, 5 + dy, { factionId: 1, layers: 1 });
+        setCell(buf, size, 5 + dx, 5 + dy, {
+          factionId: 1,
+          layers: 1,
+          isCore: dx === -1 && dy === -1,
+        });
       }
     }
     // (5,5) は勢力2の10層非中核（通常 10 AP、包囲 -45% で 6 AP）
@@ -782,6 +792,8 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
     // 勢力1の本拠中核 (0,10)（遠い）、勢力1の通常領土 (1,5)、勢力2の中核 (2,5)、
     // 勢力1の旧中核跡空き地 (3,5) を配置
     setCell(buf, size, 0, 10, { factionId: 1, layers: 1, isCore: true });
+    // (0,5) の中核から陸続きに (1,5) を配置し、補給が通った状態で (2,5) 敵中核へ隣接させる
+    setCell(buf, size, 0, 5, { factionId: 1, layers: 1, isCore: true });
     setCell(buf, size, 1, 5, { factionId: 1, layers: 1, isCore: false });
     setCell(buf, size, 2, 5, { factionId: 2, layers: 1, isCore: true });
     // 奪取後も勢力2が存続するため、履歴が残るかどうかは保持期間だけで決まる。
@@ -1451,5 +1463,95 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
       [3, 1, 4, 300],
       [1, 1, 4, 300],
     ]);
+  });
+
+  it('孤立自領への重ね塗り・隣接空き地・隣接敵地は塗れず、繋ぐマスがあれば補給できる順に並べて塗る', () => {
+    const size = 20;
+    const buf = createLandBoard(size);
+    // 勢力1の中核 (2, 5)
+    setCell(buf, size, 2, 5, { factionId: 1, layers: 1, isCore: true });
+    // 孤立自領 (4, 5)（(3, 5) が空き地で分断されている）
+    setCell(buf, size, 4, 5, { factionId: 1, layers: 1, isCore: false });
+    // 孤立自領の隣の敵地 (5, 5)
+    setCell(buf, size, 5, 5, { factionId: 2, layers: 1, isCore: false });
+    setCell(buf, size, 18, 18, { factionId: 2, layers: 1, isCore: true });
+
+    // 1. 繋ぐマス (3, 5) を含まない場合は、孤立自領・その隣の空き地・敵地・遠方空き地がすべて除外される
+    const blockedPlan = planMultiSelectExecution(
+      buf,
+      size,
+      [
+        { x: 4, y: 5 }, // 孤立自領（重ね塗り）
+        { x: 4, y: 6 }, // 孤立自領に隣接する空き地
+        { x: 5, y: 5 }, // 孤立自領に隣接する敵地
+        { x: 10, y: 10 }, // 完全に離れた内陸空き地
+      ],
+      baseParams({ warFactionIds: new Set([2]), availableAp: 20 }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+    );
+    expect(blockedPlan.executable).toHaveLength(0);
+    expect(blockedPlan.skipped).toHaveLength(4);
+
+    // 2. 繋ぐマス (3, 5) を末尾に含めて複数選択した場合、補給できる順に並べ替えてすべて実行可能になる
+    const rescuePlan = planMultiSelectExecution(
+      buf,
+      size,
+      [
+        { x: 5, y: 5 }, // 孤立自領の隣の敵地
+        { x: 4, y: 6 }, // 孤立自領の隣の空き地
+        { x: 4, y: 5 }, // 孤立自領の重ね塗り
+        { x: 3, y: 5 }, // 中核と孤立自領を繋ぐ空き地（これだけ初期状態で補給可能）
+        { x: 15, y: 15 }, // 最後まで補給が届かない空き地
+      ],
+      baseParams({ warFactionIds: new Set([2]), availableAp: 20 }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+    );
+    // まず繋ぐマス (3, 5) が選ばれ、その後は補給が通った残り3マスが元の選択順で塗られる
+    expect(rescuePlan.executable[0]).toMatchObject({ x: 3, y: 5 });
+    expect(rescuePlan.executable.map((e) => [e.x, e.y])).toEqual([
+      [3, 5],
+      [4, 6],
+      [5, 5],
+      [4, 5],
+    ]);
+    expect(rescuePlan.reorderedForAdjacency).toBe(true);
+    expect(rescuePlan.skipped).toHaveLength(1);
+    expect(rescuePlan.skipped[0]).toMatchObject({ x: 15, y: 15 });
+  });
+
+  it('海越えの敵地奪取で孤立沿岸は発進港として使えない', () => {
+    const size = 20;
+    const buf = new Uint8Array(size * size * CELL_BYTES);
+    const setLand = (x: number, y: number, factionId = 0, layers = 0, isCore = false) => {
+      const off = (y * size + x) * CELL_BYTES;
+      buf[off] = 1;
+      buf[off + 1] = factionId;
+      buf[off + 2] = layers;
+      buf[off + 3] = isCore ? 1 : 0;
+      buf[off + 4] = factionId & 0xff;
+      buf[off + 5] = (factionId >> 8) & 0xff;
+    };
+    // 海で隔てた2つの島
+    for (let y = 2; y <= 6; y++) {
+      for (let x = 2; x <= 4; x++) setLand(x, y);
+      for (let x = 8; x <= 10; x++) setLand(x, y);
+    }
+    // 勢力1の中核は内陸の離れた場所 (15, 15) にあり、左島の沿岸 (4, 4) は孤立している
+    setLand(15, 15, 1, 1, true);
+    setLand(4, 4, 1, 1, false);
+    // 右島の敵地沿岸 (8, 4)
+    setLand(8, 4, 2, 1, false);
+    setLand(10, 4, 2, 1, true);
+
+    const plan = planMultiSelectExecution(
+      buf,
+      size,
+      [{ x: 8, y: 4 }],
+      baseParams({ warFactionIds: new Set([2]), availableAp: 20 }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+    );
+    expect(plan.executable).toHaveLength(0);
+    expect(plan.skipped).toHaveLength(1);
+    expect(plan.skipped[0]).toMatchObject({ x: 8, y: 4, reason: ENEMY_REQUIRES_ADJACENCY_REASON });
   });
 });

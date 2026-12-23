@@ -76,6 +76,8 @@ pub enum ActionError {
     CoreRequiredForDevelop,
     /// 自領への隣接も自勢力中核港からの海上補給もない空き地は塗れない
     NeutralRequiresAdjacencyOrSupply,
+    /// 補給（中核からの陸路または発進港からの海上補給）が届いていないマスは塗れない
+    RequiresSupply,
 }
 
 /// 包囲経過 Tick 数に応じた実効包囲攻撃ボーナス割引率（%）を算出する
@@ -342,6 +344,8 @@ impl Board {
                             cy,
                             |sid| seas.contains(&sid),
                         )
+                        && (!self.has_any_core(faction_id)
+                            || self.is_cell_core_connected(cx, cy, faction_id))
                     {
                         let d = cx.abs_diff(x).max(dy);
                         if let Some(limit) = max_dist {
@@ -678,7 +682,210 @@ impl Board {
         )
     }
 
-    /// 空き地塗り可否（自領8近傍隣接、最初の1マス目例外、または自勢力の中核連結港からの海上補給）を判定する
+    /// 指定勢力が中核マスを1つでも所有しているかを返す (O(1))
+    pub fn has_any_core(&self, faction_id: u16) -> bool {
+        if faction_id == 0 {
+            return false;
+        }
+        self.sync_dirty_index_chunks();
+        self.faction_index.read().core_count(faction_id) > 0
+    }
+
+    /// 指定セル（自勢力陸地）が中核マスと8近傍で陸続きかを判定する（早期終了BFS）
+    pub(crate) fn is_cell_core_connected(&self, x: usize, y: usize, faction_id: u16) -> bool {
+        if faction_id == 0 || x >= self.width || y >= self.height {
+            return false;
+        }
+        let start_idx = self.idx(x, y);
+        let start = self.cells[start_idx];
+        if !start.is_land() || start.faction_id != faction_id {
+            return false;
+        }
+        if start.is_core() {
+            return true;
+        }
+        let mut visited = std::collections::HashSet::new();
+        let mut queue = VecDeque::new();
+        visited.insert(start_idx);
+        queue.push_back(start_idx);
+        let w = self.width;
+        let h = self.height;
+        while let Some(idx) = queue.pop_front() {
+            let cx = idx % w;
+            let cy = idx / w;
+            let min_x = cx.saturating_sub(1);
+            let max_x = (cx + 1).min(w - 1);
+            let min_y = cy.saturating_sub(1);
+            let max_y = (cy + 1).min(h - 1);
+            for ny in min_y..=max_y {
+                let row = ny * w;
+                for nx in min_x..=max_x {
+                    let nidx = row + nx;
+                    if nidx == idx || visited.contains(&nidx) {
+                        continue;
+                    }
+                    let nc = self.cells[nidx];
+                    if nc.is_land() && nc.faction_id == faction_id {
+                        if nc.is_core() {
+                            return true;
+                        }
+                        visited.insert(nidx);
+                        queue.push_back(nidx);
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 指定の自勢力陸地セル群（1セル以上）から、中核との陸路または発進港海域からの海上補給に到達できるか判定する
+    fn is_any_cell_supplied_bfs(
+        &self,
+        seeds: &[usize],
+        faction_id: u16,
+        own_port_seas: Option<&std::collections::HashSet<(u16, u32)>>,
+    ) -> bool {
+        if seeds.is_empty() || faction_id == 0 {
+            return false;
+        }
+        // 高速パス: シードに中核セルがあれば即補給あり
+        for &idx in seeds {
+            if self.cells[idx].is_core() {
+                return true;
+            }
+        }
+        // 中核が0マスの特殊状態（割譲受領直後・既存単体テスト等）は詰み防止のため既存領土を補給扱い
+        if !self.has_any_core(faction_id) {
+            return true;
+        }
+        let w = self.width;
+        let h = self.height;
+        let mut visited = std::collections::HashSet::new();
+        let mut queue = VecDeque::new();
+        for &idx in seeds {
+            if visited.insert(idx) {
+                queue.push_back(idx);
+            }
+        }
+        let mut lazy_topo: Option<std::sync::Arc<super::TerrainTopology>> = None;
+        let mut lazy_port_seas: Option<std::collections::HashSet<(u16, u32)>> = None;
+
+        while let Some(idx) = queue.pop_front() {
+            let cx = idx % w;
+            let cy = idx / w;
+            if super::cession::is_cell_coastal_4(&self.cells, w, h, cx, cy) {
+                let topo = lazy_topo.get_or_insert_with(|| self.get_or_build_terrain_topology());
+                if topo.has_sea && topo.sea_region_id.len() == self.cells.len() {
+                    let ps = if let Some(ext) = own_port_seas {
+                        ext
+                    } else {
+                        lazy_port_seas.get_or_insert_with(|| {
+                            crate::board::collect_faction_port_seas_for_faction(
+                                self,
+                                &topo.sea_region_id,
+                                faction_id,
+                            )
+                        })
+                    };
+                    let mut supplied_by_sea = false;
+                    super::cession::for_each_adjacent_sea_region(
+                        &topo.sea_region_id,
+                        w,
+                        h,
+                        cx,
+                        cy,
+                        |sid| {
+                            if ps.contains(&(faction_id, sid)) {
+                                supplied_by_sea = true;
+                            }
+                        },
+                    );
+                    if supplied_by_sea {
+                        return true;
+                    }
+                }
+            }
+            let min_x = cx.saturating_sub(1);
+            let max_x = (cx + 1).min(w - 1);
+            let min_y = cy.saturating_sub(1);
+            let max_y = (cy + 1).min(h - 1);
+            for ny in min_y..=max_y {
+                let row = ny * w;
+                for nx in min_x..=max_x {
+                    let nidx = row + nx;
+                    if nidx == idx || visited.contains(&nidx) {
+                        continue;
+                    }
+                    let nc = self.cells[nidx];
+                    if nc.is_land() && nc.faction_id == faction_id {
+                        if nc.is_core() {
+                            return true;
+                        }
+                        visited.insert(nidx);
+                        queue.push_back(nidx);
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 指定セル（自勢力陸地）が補給（中核からの陸路または発進港からの海上補給）を受けているか判定する
+    pub(crate) fn is_cell_supplied(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        own_port_seas: Option<&std::collections::HashSet<(u16, u32)>>,
+    ) -> bool {
+        if faction_id == 0 || x >= self.width || y >= self.height {
+            return false;
+        }
+        let idx = self.idx(x, y);
+        let cell = self.cells[idx];
+        if !cell.is_land() || cell.faction_id != faction_id {
+            return false;
+        }
+        self.is_any_cell_supplied_bfs(&[idx], faction_id, own_port_seas)
+    }
+
+    /// 8近傍に補給済みの指定勢力セルが隣接しているか判定する
+    pub(crate) fn has_supplied_adjacent_faction(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        own_port_seas: Option<&std::collections::HashSet<(u16, u32)>>,
+    ) -> bool {
+        if faction_id == 0 || x >= self.width || y >= self.height {
+            return false;
+        }
+        let min_x = x.saturating_sub(1);
+        let max_x = (x + 1).min(self.width.saturating_sub(1));
+        let min_y = y.saturating_sub(1);
+        let max_y = (y + 1).min(self.height.saturating_sub(1));
+        let mut seeds = [0usize; 8];
+        let mut seed_len = 0usize;
+        for ny in min_y..=max_y {
+            for nx in min_x..=max_x {
+                if nx == x && ny == y {
+                    continue;
+                }
+                let nidx = self.idx(nx, ny);
+                let nc = self.cells[nidx];
+                if nc.is_land() && nc.faction_id == faction_id {
+                    if nc.is_core() {
+                        return true;
+                    }
+                    seeds[seed_len] = nidx;
+                    seed_len += 1;
+                }
+            }
+        }
+        self.is_any_cell_supplied_bfs(&seeds[..seed_len], faction_id, own_port_seas)
+    }
+
+    /// 空き地塗り可否（補給済み自領への8近傍隣接、最初の1マス目例外、または自勢力の中核連結港からの海上補給）を判定する
     pub(crate) fn has_neutral_claim_supply(
         &self,
         x: usize,
@@ -686,7 +893,9 @@ impl Board {
         faction_id: u16,
         own_port_seas: Option<&std::collections::HashSet<(u16, u32)>>,
     ) -> bool {
-        if self.has_adjacent_faction(x, y, faction_id) || !self.has_any_territory_cell(faction_id) {
+        if self.has_supplied_adjacent_faction(x, y, faction_id, own_port_seas)
+            || !self.has_any_territory_cell(faction_id)
+        {
             return true;
         }
         if !super::cession::is_cell_coastal_4(&self.cells, self.width, self.height, x, y) {
@@ -849,8 +1058,8 @@ impl Board {
                     }
                 }
                 if cell.faction_id == 0 {
-                    // 空き地塗り: 隣接（孤立自領からも可）・設立直後1マス目・自勢力中核連結港からの海上補給のみ許可
-                    let is_adjacent = self.has_adjacent_faction(x, y, faction_id);
+                    // 空き地塗り: 補給済み自領への隣接・設立直後1マス目・自勢力中核連結港からの海上補給のみ許可
+                    let is_adjacent = self.has_supplied_adjacent_faction(x, y, faction_id, own_port_seas);
                     let has_territory = if is_adjacent {
                         true
                     } else {
@@ -870,7 +1079,10 @@ impl Board {
                         custom_color,
                     })
                 } else if cell.faction_id == faction_id {
-                    // 自勢力マスへの重ね塗り
+                    // 自勢力マスへの重ね塗り（補給が届いていない孤立マスは不可）
+                    if !self.is_cell_supplied(x, y, faction_id, own_port_seas) {
+                        return Err(ActionError::RequiresSupply);
+                    }
                     if cell.layers >= rules.max_layers {
                         return Err(ActionError::MaxLayersReached);
                     }
@@ -883,10 +1095,13 @@ impl Board {
                         custom_color,
                     })
                 } else {
-                    // 他勢力マスを奪う（自勢力マスとの8近傍隣接、または同一海域の沿岸同士が必要）
+                    // 他勢力マスを奪う（補給済みの自勢力マスとの8近傍隣接、または発進港と同じ海域の沿岸同士が必要）
                     let priority = |id: &u16| (*id != faction_id, *id);
                     let adjacent = ids.iter().copied()
-                        .filter(|&id| self.has_adjacent_faction(x, y, id))
+                        .filter(|&id| {
+                            let ps = if id == faction_id { own_port_seas } else { None };
+                            self.has_supplied_adjacent_faction(x, y, id, ps)
+                        })
                         .min_by_key(priority);
                     let is_adjacent = adjacent.is_some();
                     let mut owner = adjacent.unwrap_or(faction_id);
