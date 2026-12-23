@@ -635,11 +635,47 @@ impl Board {
         cfg: &CostConfig,
         rules: &GameRulesConfig,
     ) -> Result<EvaluatedAction, ActionError> {
+        self.evaluate_action_with_all_and_ports(
+            x,
+            y,
+            faction_id,
+            mode,
+            requested_color_id,
+            cfg,
+            rules,
+            None,
+        )
+    }
+
+    /// 外部キャッシュ済みの自勢力発進港海域を渡してアクションを評価する高速版
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn evaluate_action_with_all_and_ports(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        mode: ActionMode,
+        requested_color_id: u8,
+        cfg: &CostConfig,
+        rules: &GameRulesConfig,
+        own_port_seas: Option<&std::collections::HashSet<(u16, u32)>>,
+    ) -> Result<EvaluatedAction, ActionError> {
         if x >= self.width || y >= self.height {
             return Err(ActionError::OutOfBounds);
         }
-        let ids = self.support_ids(&faction_id,self.cells[self.idx(x,y)].faction_id);
-        self.evaluate_supported(x,y,faction_id,mode,requested_color_id,cfg,rules,ids)
+        let ids = self.support_ids(&faction_id, self.cells[self.idx(x, y)].faction_id);
+        self.evaluate_supported_with_condition_and_ports(
+            x,
+            y,
+            faction_id,
+            mode,
+            requested_color_id,
+            cfg,
+            rules,
+            ids,
+            None,
+            own_port_seas,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -729,6 +765,34 @@ impl Board {
         ids: &[u16],
         condition: Option<crate::protocol::PaintCondition>,
     ) -> Result<EvaluatedAction, ActionError> {
+        self.evaluate_supported_with_condition_and_ports(
+            x,
+            y,
+            faction_id,
+            mode,
+            requested_color_id,
+            cfg,
+            rules,
+            ids,
+            condition,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn evaluate_supported_with_condition_and_ports(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        mode: ActionMode,
+        requested_color_id: u8,
+        cfg: &CostConfig,
+        rules: &GameRulesConfig,
+        ids: &[u16],
+        condition: Option<crate::protocol::PaintCondition>,
+        own_port_seas: Option<&std::collections::HashSet<(u16, u32)>>,
+    ) -> Result<EvaluatedAction, ActionError> {
         if x>=self.width || y>=self.height {return Err(ActionError::OutOfBounds);}
         let cell = self.cells[self.idx(x, y)];
         if !cell.is_land() {
@@ -816,7 +880,7 @@ impl Board {
                     } else {
                         self.has_any_territory_cell(faction_id)
                     };
-                    if !is_adjacent && has_territory && !self.has_neutral_claim_supply(x, y, faction_id, None) {
+                    if !is_adjacent && has_territory && !self.has_neutral_claim_supply(x, y, faction_id, own_port_seas) {
                         return Err(ActionError::NeutralRequiresAdjacencyOrSupply);
                     }
                     let is_enclave = !is_adjacent && has_territory;

@@ -603,6 +603,30 @@ impl SimWorld {
     }
 }
 
+/// 勢力ごとの発進港海域集合をキャッシュから取得または構築する
+pub(super) fn get_or_build_own_port_seas(
+    board: &Board,
+    fid: u16,
+    faction_port_rev: &HashMap<u16, u64>,
+    extinct_rev: u64,
+    port_seas_cache: &mut HashMap<u16, (u64, u64, Arc<HashSet<(u16, u32)>>)>,
+) -> Arc<HashSet<(u16, u32)>> {
+    let fid_rev = faction_port_rev.get(&fid).copied().unwrap_or(0);
+    if let Some((cached_rev, cached_extinct, cached_seas)) = port_seas_cache.get(&fid) {
+        if *cached_rev == fid_rev && *cached_extinct == extinct_rev {
+            return Arc::clone(cached_seas);
+        }
+    }
+    let topo = board.get_or_build_terrain_topology();
+    let built = Arc::new(collect_faction_port_seas_for_faction(
+        board,
+        &topo.sea_region_id,
+        fid,
+    ));
+    port_seas_cache.insert(fid, (fid_rev, extinct_rev, Arc::clone(&built)));
+    built
+}
+
 /// 自動塗りシミュレーション時に戦争中の敵領土へ包囲攻撃ボーナスを累積合計ベースで適用する
 #[allow(clippy::too_many_arguments)]
 pub(super) fn maybe_apply_auto_paint_attack_discount(
