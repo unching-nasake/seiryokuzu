@@ -196,7 +196,8 @@ void main() {
         } else if (isSuzerain) {
           color = samplePalette(factionColorId);
         } else {
-          color = samplePalette(factionColorId) * 0.34 + vec3(0.06);
+          // 同盟モード・外交モードの「その他」と同じ灰色単色にする
+          color = vec3(0.42, 0.48, 0.58);
         }
       } else if (u_overlayMode == 7) {
         // 領有マスの開発度は仕様上1以上。未受信・遅延時の0も初期値1として描画する
