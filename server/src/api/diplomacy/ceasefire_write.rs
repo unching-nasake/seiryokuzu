@@ -348,7 +348,9 @@ pub async fn propose_ceasefire(
             let rules = state.current_game_rules();
             let max_subjects = rules.protectorate_max_subjects;
             let suzerain_rank_limit = rules.protectorate_suzerain_rank_limit;
-            match crate::db::ceasefire_terms::validate_protectorate_term_in_db(
+            let stat_deltas =
+                crate::db::ceasefire_terms::cession_stat_deltas_from_terms(&final_terms);
+            match crate::db::ceasefire_terms::validate_protectorate_term_in_db_with_deltas(
                 &mut tx,
                 season_id,
                 suz,
@@ -357,6 +359,7 @@ pub async fn propose_ceasefire(
                 max_subjects,
                 suzerain_rank_limit,
                 ticks_until_effective,
+                (!stat_deltas.is_empty()).then_some(&stat_deltas),
             )
             .await
             {

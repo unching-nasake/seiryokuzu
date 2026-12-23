@@ -697,6 +697,30 @@ pub async fn validate_release_terms_in_db(
     Ok(out)
 }
 
+/// 同一条約内の割譲条件から勢力別の `(territory_delta, core_delta)` を算出する
+pub fn cession_stat_deltas_from_terms(terms: &[CeasefireTerm]) -> HashMap<i64, (i64, i64)> {
+    let mut deltas: HashMap<i64, (i64, i64)> = HashMap::new();
+    for term in terms {
+        if let CeasefireTerm::Cession {
+            from_faction_id,
+            to_faction_id,
+            cell_count,
+            core_count,
+            ..
+        } = term
+        {
+            if *cell_count > 0 {
+                let from_e = deltas.entry(*from_faction_id).or_insert((0, 0));
+                from_e.0 -= i64::from(*cell_count);
+                from_e.1 -= i64::from(*core_count);
+                let to_e = deltas.entry(*to_faction_id).or_insert((0, 0));
+                to_e.0 += i64::from(*cell_count);
+            }
+        }
+    }
+    deltas
+}
+
 /// 保護国化条件の DB 検証（同一条約内の保護国解除を先に適用した前提・当事戦争除外・発効時クールダウン判定）
 pub async fn validate_protectorate_term_in_db(
     conn: &mut SqliteConnection,
@@ -707,6 +731,33 @@ pub async fn validate_protectorate_term_in_db(
     max_subjects: u16,
     suzerain_rank_limit: u16,
     ticks_until_effective: i64,
+) -> Result<(), Result<String, sqlx::Error>> {
+    validate_protectorate_term_in_db_with_deltas(
+        conn,
+        season_id,
+        suzerain,
+        protectorate,
+        released_pairs,
+        max_subjects,
+        suzerain_rank_limit,
+        ticks_until_effective,
+        None,
+    )
+    .await
+}
+
+/// 同一条約の割譲による領土・中核差分を仮反映したうえで保護国化条件の DB 検証を行う
+#[allow(clippy::too_many_arguments)]
+pub async fn validate_protectorate_term_in_db_with_deltas(
+    conn: &mut SqliteConnection,
+    season_id: i64,
+    suzerain: i64,
+    protectorate: i64,
+    released_pairs: &HashSet<(i64, i64)>,
+    max_subjects: u16,
+    suzerain_rank_limit: u16,
+    ticks_until_effective: i64,
+    stat_deltas: Option<&HashMap<i64, (i64, i64)>>,
 ) -> Result<(), Result<String, sqlx::Error>> {
     if suzerain <= 0 || protectorate <= 0 || suzerain == protectorate {
         return Err(Ok("保護国化の対象勢力が不正です".into()));
@@ -729,28 +780,66 @@ pub async fn validate_protectorate_term_in_db(
     .fetch_optional(&mut *conn)
     .await
     .map_err(Err)?;
-    let (Some((suz_terr, suz_core)), Some((prot_terr, prot_core))) = (suz_stats, prot_stats) else {
+    let (Some((mut suz_terr, mut suz_core)), Some((mut prot_terr, mut prot_core))) =
+        (suz_stats, prot_stats)
+    else {
         return Err(Ok("保護国化の対象勢力が見つかりません".into()));
     };
+    if let Some(deltas) = stat_deltas {
+        if let Some(&(dt, dc)) = deltas.get(&suzerain) {
+            suz_terr = (suz_terr + dt).max(0);
+            suz_core = (suz_core + dc).max(0);
+        }
+        if let Some(&(dt, dc)) = deltas.get(&protectorate) {
+            prot_terr = (prot_terr + dt).max(0);
+            prot_core = (prot_core + dc).max(0);
+        }
+    }
 
     // 宗主国のリアルタイムランキング順位上限チェック（0 は無制限）
     if suzerain_rank_limit > 0 {
-        let in_top_ranks: bool = sqlx::query_scalar(
-            "SELECT EXISTS(
-                SELECT 1 FROM (
-                    SELECT id FROM factions
-                    WHERE season_id = ?1 AND is_extinct = 0
-                    ORDER BY territory_count DESC, core_count DESC, id ASC
-                    LIMIT ?2
-                ) WHERE id = ?3
-            )",
-        )
-        .bind(season_id)
-        .bind(i64::from(suzerain_rank_limit))
-        .bind(suzerain)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(Err)?;
+        let in_top_ranks: bool = if let Some(deltas) = stat_deltas.filter(|d| !d.is_empty()) {
+            let rows: Vec<(i64, i64, i64)> = sqlx::query_as(
+                "SELECT id, territory_count, core_count FROM factions
+                 WHERE season_id = ?1 AND is_extinct = 0",
+            )
+            .bind(season_id)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(Err)?;
+            let suz_key = (suz_terr, suz_core, std::cmp::Reverse(suzerain));
+            let mut higher_count = 0usize;
+            for (fid, mut t, mut c) in rows {
+                if fid == suzerain {
+                    continue;
+                }
+                if let Some(&(dt, dc)) = deltas.get(&fid) {
+                    t = (t + dt).max(0);
+                    c = (c + dc).max(0);
+                }
+                if (t, c, std::cmp::Reverse(fid)) > suz_key {
+                    higher_count += 1;
+                }
+            }
+            higher_count < usize::from(suzerain_rank_limit)
+        } else {
+            sqlx::query_scalar(
+                "SELECT EXISTS(
+                    SELECT 1 FROM (
+                        SELECT id FROM factions
+                        WHERE season_id = ?1 AND is_extinct = 0
+                        ORDER BY territory_count DESC, core_count DESC, id ASC
+                        LIMIT ?2
+                    ) WHERE id = ?3
+                )",
+            )
+            .bind(season_id)
+            .bind(i64::from(suzerain_rank_limit))
+            .bind(suzerain)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(Err)?
+        };
         if !in_top_ranks {
             return Err(Ok(format!(
                 "保護国を持てるのはランキング上位 {suzerain_rank_limit} 勢力のみです"
@@ -900,7 +989,8 @@ pub async fn validate_protectorate_terms_for_schedule(
         validate_release_terms_in_db(conn, season_id, &release_list).await?;
     }
     if let Some((suz, prot)) = prot_pair {
-        validate_protectorate_term_in_db(
+        let deltas = cession_stat_deltas_from_terms(terms);
+        validate_protectorate_term_in_db_with_deltas(
             conn,
             season_id,
             suz,
@@ -909,6 +999,7 @@ pub async fn validate_protectorate_terms_for_schedule(
             max_subjects,
             suzerain_rank_limit,
             ticks_until_effective,
+            (!deltas.is_empty()).then_some(&deltas),
         )
         .await?;
     }

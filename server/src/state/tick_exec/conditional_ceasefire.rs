@@ -306,27 +306,7 @@ impl AppState {
                         }
                     }
 
-                    // 1. 保護国解除・保護国化条件を検査（地理条件は同一条約の全割譲を仮反映後に最終評価する）
-                    let applied_releases = match sim_state.check_protectorate_terms(
-                        &releases_spec,
-                        formed_spec,
-                        max_subjects,
-                        suzerain_rank_limit,
-                    ) {
-                        Ok(r) => r,
-                        Err(reason) => {
-                            plans_out.push(
-                                crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
-                                    sender,
-                                    recipient,
-                                    reason,
-                                },
-                            );
-                            continue;
-                        }
-                    };
-
-                    // 1.5. ポイント移譲条件を産出加算後の予測残高で検査（発効順）
+                    // 1. ポイント移譲条件を産出加算後の予測残高で検査（発効順）
                     if let Some((pt_from, pt_to, pt_amt)) = point_transfer_spec {
                         if !sim_state.alive_factions.contains(&pt_from)
                             || !sim_state.alive_factions.contains(&pt_to)
@@ -412,8 +392,47 @@ impl AppState {
                         continue;
                     }
 
-                    // 2.5. 同一条約のすべての割譲を仮反映した盤面で保護国化の地理条件を検証する
+                    // 2.5. 同一条約のすべての割譲を仮反映した統計・盤面で保護国解除・保護国化条件（順位・地理）を検証する
                     // （元の tmp_board / projected_points / sim_state にはまだ一切反映しない）
+                    let mut post_cession_stats_backup: Option<HashMap<i64, (i64, i64)>> = None;
+                    let has_cession_diffs = pending_diffs.iter().any(|(_, _, d)| d.is_some());
+                    if has_cession_diffs && formed_spec.is_some() {
+                        let mut adjusted = sim_state.faction_stats.clone();
+                        for (from_id, to_id, diff_opt) in &pending_diffs {
+                            if let Some(diff) = diff_opt {
+                                if let Some(entry) = adjusted.get_mut(from_id) {
+                                    entry.0 = (entry.0 - i64::from(diff.ceded_cell_count)).max(0);
+                                    entry.1 = (entry.1 - i64::from(diff.ceded_core_count)).max(0);
+                                }
+                                let entry = adjusted.entry(*to_id).or_insert((0, 0));
+                                entry.0 += i64::from(diff.ceded_cell_count);
+                            }
+                        }
+                        post_cession_stats_backup =
+                            Some(std::mem::replace(&mut sim_state.faction_stats, adjusted));
+                    }
+                    let check_prot_res = sim_state.check_protectorate_terms(
+                        &releases_spec,
+                        formed_spec,
+                        max_subjects,
+                        suzerain_rank_limit,
+                    );
+                    if let Some(orig_stats) = post_cession_stats_backup {
+                        sim_state.faction_stats = orig_stats;
+                    }
+                    let applied_releases = match check_prot_res {
+                        Ok(r) => r,
+                        Err(reason) => {
+                            plans_out.push(
+                                crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                    sender,
+                                    recipient,
+                                    reason,
+                                },
+                            );
+                            continue;
+                        }
+                    };
                     if let Some((suz, prot)) = formed_spec {
                         if !sim_state.protectorates.contains(&(suz, prot)) {
                             let w = tmp_board.width;
