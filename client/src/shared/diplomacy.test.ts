@@ -671,6 +671,12 @@ describe('protectorate diplomacy helpers', () => {
     const supProt = resolveSupport(diplomacy, 2)!;
     expect(supProt.allies[0]).toEqual([1]);
     expect(supProt.allies[4]).toEqual([1]);
+    campaign.members[3].joined = 1;
+    diplomacy.wars.push({ war_id: 50, faction_a: 3, faction_b: 4, started_at: '' });
+    expect(resolveSupport(diplomacy, 1)!.allies[4].sort()).toEqual([2, 3]);
+    Object.assign(campaign.members[2], { seat_expired: 1, alliance_id: null });
+    expect(resolveSupport({ ...diplomacy }, 1)!.allies[4]).toEqual([2]);
+    expect(resolveSupport({ ...diplomacy, protectorates: [] }, 1)!.allies[4]).toBeUndefined();
   });
 
   it('computeProtectorateApImpact は AP 上納廃止に伴い delta 0 を返し保護国移転率を保持する', () => {

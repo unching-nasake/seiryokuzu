@@ -630,3 +630,115 @@ async fn ally_support_capture_clears_old_painter_and_matches_ranking_and_db() {
     assert_eq!(reloaded.painter_at(11, 10), 0);
     assert_eq!(reloaded.painter_at(2, 1), 1);
 }
+
+#[tokio::test]
+async fn suzerain_support_rejoin_preserves_only_protectorate_seat() {
+    for (rejoin, release, owner) in [
+        (false, false, 2),
+        (false, true, 2),
+        (true, false, 4),
+        (true, true, 3),
+    ] {
+        let pool = init_memory_db().await.unwrap();
+        let mut board = Board::from_terrain(50, 50, &vec![1; 2500]);
+        for (fid, x, y) in [(1, 1, 1), (2, 10, 10), (3, 12, 10), (4, 11, 11)] {
+            let idx = board.idx(x, y);
+            board.cells[idx].faction_id = fid;
+            board.cells[idx].color_id = fid as u8;
+            board.cells[idx].layers = 1;
+            board.cells[idx].set_core(true);
+            sqlx::query("INSERT INTO users(id,username,password_hash,ap,faction_id,created_at) VALUES(?1,?2,'h',50,?1,'2026')")
+                .bind(fid).bind(format!("U{fid}")).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(?1,1,?2,?1,?1,'2026')")
+                .bind(fid).bind(format!("F{fid}")).execute(&pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO faction_members(faction_id,user_id,joined_at) VALUES(?1,?1,'2026')",
+            )
+            .bind(fid)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let idx = board.idx(11, 10);
+        board.cells[idx].faction_id = 3;
+        board.cells[idx].layers = 1;
+        for sql in [
+            "INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'ST',1)",
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,1),(1,1,2)",
+            "INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,1,4,'2026')",
+        ] { sqlx::query(sql).execute(&pool).await.unwrap(); }
+        {
+            let mut db = pool.acquire().await.unwrap();
+            let war = crate::db::wars::declare(&mut db, 1, 3, 4, "2026")
+                .await
+                .unwrap();
+            assert!(crate::db::wars::join_invited(&mut db, 1, war, 2, "2026")
+                .await
+                .unwrap());
+        }
+        if rejoin {
+            sqlx::query("DELETE FROM alliance_members WHERE faction_id=1")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,1)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        if release {
+            sqlx::query("DELETE FROM protectorates")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let ids = crate::db::support::for_action(&pool, 1, 1, 3)
+            .await
+            .unwrap();
+        let all = crate::db::support::load(&pool, 1, &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(ids.as_deref(), all.get(&(1, 3)).map(|v| v.as_ref()));
+        let state = AppState::new(
+            test_config(),
+            pool,
+            board,
+            MapGenParams::default_with_seed(1),
+            1,
+        );
+        *state.phase_override.write() = Some(SeasonPhase::Active);
+        let result = process_cell_action_for_user(
+            &state,
+            "127.0.0.1",
+            1,
+            ClientActionMsg {
+                x: 11,
+                y: 10,
+                mode: ActionMode::Paint,
+                color_id: 1,
+                confirm_war: None,
+                expected_faction_id: Some(1),
+                condition: Some(PaintCondition {
+                    max_cost_ap: Some(50),
+                    ..Default::default()
+                }),
+            },
+        )
+        .await;
+        assert_eq!(
+            result[1] == STATUS_OK,
+            owner != 3,
+            "{:?}",
+            String::from_utf8_lossy(&result)
+        );
+        assert_eq!(state.board.read().cells[idx].faction_id, owner);
+        let ap: Vec<i64> = sqlx::query_scalar("SELECT ap FROM users ORDER BY id")
+            .fetch_all(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(ap[0] < 50, owner != 3);
+        assert_eq!(&ap[1..], &[50, 50, 50]);
+    }
+}

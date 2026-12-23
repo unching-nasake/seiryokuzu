@@ -450,7 +450,7 @@ export function resolveSupport(d: DiplomacyState, fid: number, enabled = true): 
     if (!me) continue;
 
     // 1. 同盟メンバーとしての参戦・任意参戦
-    if (alliance && me.alliance_id === alliance.id) {
+    if (alliance && !me.seat_expired && me.alliance_id === alliance.id) {
       if (!me.joined) {
         if (hasJoinInvitation(c, fid, d)) {
           const { inTruce, atWar } = campaignOpponents(fid, d);
@@ -472,7 +472,7 @@ export function resolveSupport(d: DiplomacyState, fid: number, enabled = true): 
           }
         }
       } else {
-        const sameSide = new Set(c.members.filter(m => m.alive && m.joined && m.alliance_id === alliance.id && m.id !== fid).map(m => m.id));
+        const sameSide = new Set(c.members.filter(m => m.alive && m.joined && !m.seat_expired && m.alliance_id === alliance.id && m.id !== fid).map(m => m.id));
         const enemies = new Set<number>();
         for (const w of pairs) {
           if (w.faction_a === fid) enemies.add(w.faction_b);
