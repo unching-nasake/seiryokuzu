@@ -169,10 +169,12 @@ export function FactionPointsPanel({
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-  // 通信断・401（再ログイン必要）・429（レート制限）・5xx は未処理確定とみなさず照合用に操作IDを保持する
+  // 成功応答の破損・通信断・認証切れ・タイムアウト・レート制限・5xx は未処理確定とみなさず照合用に操作IDを保持する
   const isUnknownMutationError = (err: unknown) =>
     !(err instanceof ApiError) ||
-    err.status === 0 ||
+    err.status < 400 ||
+    err.status === 408 ||
+    err.status === 499 ||
     err.status === 401 ||
     err.status === 429 ||
     err.status >= 500;

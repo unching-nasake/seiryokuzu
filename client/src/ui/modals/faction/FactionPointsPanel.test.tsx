@@ -1016,7 +1016,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(pendingRef.current).toBeNull();
   });
 
-  it('直接送金の結果不明IDはタブ往復・再マウント・別入力で失われず、別本人に再利用せず、残高不足/凍結でも照会できる', async ({
+  for (const status of [408, 499, 200, 500]) it(status + ' 直接送金の結果不明IDはタブ往復・再マウント・別入力で失われず、別本人に再利用せず、残高不足/凍結でも照会できる', async ({
     onTestFinished,
   }) => {
     clearStoredPendingSendOpsForTests();
@@ -1074,8 +1074,8 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       onToast,
     };
 
-    // 1) 初回送金で応答喪失（500）
-    sendSpy.mockRejectedValueOnce(new ApiError(500, 'gateway timeout'));
+    // 1) 初回送金の結果不明
+    sendSpy.mockRejectedValueOnce(new ApiError(status, 'gateway timeout'));
     act(() => render(h(FactionPointsPanel, baseProps), root));
     const sel = findAll(root as unknown as FakeEl, (n) => String(n.tagName ?? '').toUpperCase() === 'SELECT')[0];
     const inp = findAll(root as unknown as FakeEl, (n) => String(n.tagName ?? '').toUpperCase() === 'INPUT')[0];
@@ -1097,6 +1097,8 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     const firstOpId = sendSpy.mock.calls[0][3]?.idempotencyKey;
     expect(firstOpId).toBeTruthy();
 
+    expect(findAll(root as unknown as FakeEl, (el) =>
+      el.tagName === 'BUTTON' && el.textContent === '前回の送金結果を確認')).toHaveLength(1);
     // 2) タブ往復・モーダル再表示を模擬してアンマウント→再マウント、さらに別入力を行っても未確定送金は残る
     act(() => render(null, root));
     act(() => render(h(FactionPointsPanel, baseProps), root));

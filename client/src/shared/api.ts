@@ -827,6 +827,11 @@ export const api = {
         ...(opts?.checkOnly ? { 'x-point-op-check-only': '1' } : {}),
       },
       body: JSON.stringify({ target_faction_id: targetFactionId, amount }),
+    }).then((result) => {
+      if (result?.ok !== true || result.amount !== amount || !Number.isSafeInteger(result.remaining_points)) {
+        throw new ApiError(200, 'ポイント操作の結果を確認できませんでした');
+      }
+      return result;
     }),
   requestFactionPoints: (
     targetFactionId: number,
@@ -842,6 +847,11 @@ export const api = {
         ...(opts?.checkOnly ? { 'x-point-op-check-only': '1' } : {}),
       },
       body: JSON.stringify({ target_faction_id: targetFactionId, amount }),
+    }).then((result) => {
+      if (result?.ok !== true || !Number.isSafeInteger(result.id) || result.id <= 0) {
+        throw new ApiError(200, 'ポイント操作の結果を確認できませんでした');
+      }
+      return result;
     }),
   respondPointProposal: (proposalId: number, accept: boolean, actor: ConfirmedActor) =>
     request<{ ok: boolean; accepted: boolean; amount?: number }>(
