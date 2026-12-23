@@ -5,6 +5,7 @@ import { GameRulesSection } from './adminConfig';
 import { AdminApSettings } from './AdminApSettings';
 import { AdminCostSettings } from './AdminCostSettings';
 import { AdminTerritorySettings } from './AdminTerritorySettings';
+import { AdminPointUnitSettings } from './AdminPointUnitSettings';
 import { AdminTickSettings } from './AdminTickSettings';
 import { AdminDiplomacySettings } from './AdminDiplomacySettings';
 import { AdminRateSettings } from './AdminRateSettings';
@@ -31,6 +32,7 @@ const sections = [
   ['ap', 'AP', AdminApSettings],
   ['cost', 'コスト', AdminCostSettings],
   ['territory', '領土', AdminTerritorySettings],
+  ['point_unit', 'ポイント単位', AdminPointUnitSettings],
   ['tick', 'Tick', AdminTickSettings],
   ['diplomacy', '外交', AdminDiplomacySettings],
   ['recolor', '操作制限', AdminRateSettings],
@@ -38,10 +40,12 @@ const sections = [
 
 export function AdminRulesTab(props: AdminRulesTabProps) {
   const { busy, onSaveAllRules: handleSaveAllRules } = props;
+  const hasPointUnit = Boolean(props.onSavePointUnit && props.setPointUnitInput);
+  const visibleSections = sections.filter(([id]) => id !== 'point_unit' || hasPointUnit);
   return (
       <>
         <nav class="admin-tabs" aria-label="ルール設定の目次">
-          {sections.map(([id, title]) => (
+          {visibleSections.map(([id, title]) => (
             <button
               key={id}
               type="button"
@@ -80,7 +84,7 @@ export function AdminRulesTab(props: AdminRulesTabProps) {
         </div>
 
         <SaveNotice target="all" />
-        {sections.map(([id, title, Settings]) => (
+        {visibleSections.map(([id, title, Settings]) => (
           <div key={id} id={'rules-' + id} tabIndex={-1} style={{ marginBottom: '16px' }} role="group" aria-label={title}>
             <Settings {...props} />
           </div>

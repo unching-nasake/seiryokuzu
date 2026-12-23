@@ -10,7 +10,6 @@ import {
   DEFAULT_SUPPLY_CUT_ABANDON_TICKS,
   MAX_DEVELOPMENT_LIMIT,
   MAX_LAYERS_LIMIT,
-  MAX_POINT_UNIT_LEN,
 } from '../../shared/protocol';
 import { DEFAULT_GAME_RULES, fallbackNum, numVal, parseNumInput } from './adminConfig';
 import type { AdminRulesTabProps } from './AdminRulesTab';
@@ -27,18 +26,9 @@ export function AdminTerritorySettings({
   gameRules,
   setGameRules,
   onSaveRulesConfig: handleSaveRulesConfig,
-  pointUnitInput,
-  setPointUnitInput,
-  onSavePointUnit,
 }: Pick<
   AdminRulesTabProps,
-  | 'busy'
-  | 'gameRules'
-  | 'setGameRules'
-  | 'onSaveRulesConfig'
-  | 'pointUnitInput'
-  | 'setPointUnitInput'
-  | 'onSavePointUnit'
+  'busy' | 'gameRules' | 'setGameRules' | 'onSaveRulesConfig'
 >) {
   const initialTicks = gameRules.encirclement_capture_ticks;
   const lastEncirclementCaptureTicksRef = useRef<number>(
@@ -613,28 +603,6 @@ export function AdminTerritorySettings({
         </button>
         <SaveNotice target="territory" />
       </form>
-      {onSavePointUnit && setPointUnitInput && (
-        <form onSubmit={(e) => void onSavePointUnit(e)} style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid var(--border)' }}>
-          <div class="form-field" style={{ maxWidth: '320px' }}>
-            <label htmlFor="admin-point-unit">勢力ポイント単位（1〜{MAX_POINT_UNIT_LEN}文字 / 標準: 💰️）</label>
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <input
-                {...fieldError('point_unit')}
-                id="admin-point-unit"
-                type="text"
-                class="input"
-                maxLength={16}
-                value={pointUnitInput ?? ''}
-                onInput={(e) => setPointUnitInput((e.target as HTMLInputElement).value)}
-              />
-              <button type="submit" class="btn btn-primary" disabled={busy}>
-                単位を保存
-              </button>
-            </div>
-          </div>
-          <SaveNotice target="point_unit" />
-        </form>
-      )}
     </section>
   );
 }
