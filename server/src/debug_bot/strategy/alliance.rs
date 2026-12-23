@@ -734,6 +734,13 @@ pub(super) async fn step_alliance_joins(
                 .unwrap_or(BotPersonality::Expansionist);
 
             for (&aid, members) in &ctx.alliance_members_map {
+                // 現盟主が人間ログイン中の同盟には Bot が無承認で加入しない
+                if members
+                    .first()
+                    .is_some_and(|leader_fid| ctx.human_fids.contains(leader_fid))
+                {
+                    continue;
+                }
                 if alliance_max_members > 0 && members.len() >= usize::from(alliance_max_members) {
                     continue;
                 }

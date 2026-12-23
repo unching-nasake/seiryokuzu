@@ -1668,3 +1668,105 @@ async fn debug_bot_diplomacy_event_tick_captured_after_ceasefires_not_before() {
         }
     }
 }
+
+#[tokio::test]
+async fn bot_does_not_auto_join_alliance_led_by_online_human() {
+    let state = setup_test_state().await;
+    let season_id = state.current_season_id();
+
+    for (fid, name, leader_uid) in [(1i64, "人間盟主A", 1i64), (2, "未所属BotB", 2), (3, "共通敵C", 3)] {
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, protection_remaining_ticks, created_at)
+             VALUES (?, ?, ?, ?, ?, 0, '2026')",
+        )
+        .bind(fid)
+        .bind(season_id)
+        .bind(name)
+        .bind(fid)
+        .bind(leader_uid)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, created_at)
+             VALUES (?, ?, 'h', 100, ?, 1, '2026')",
+        )
+        .bind(fid)
+        .bind(format!("u{fid}"))
+        .bind(fid)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at, joined_tick, joined_gen)
+             VALUES (?, ?, 0, '2026', 0, 0)",
+        )
+        .bind(fid)
+        .bind(fid)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query("INSERT INTO alliances (id, season_id, name, color_id) VALUES (1, ?, '人間同盟', 1)")
+        .bind(season_id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alliance_members (season_id, alliance_id, faction_id, designated) VALUES (?, 1, 1, 1)")
+        .bind(season_id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    {
+        let mut db = state.pool.acquire().await.unwrap();
+        crate::db::wars::declare(&mut db, season_id, 1, 3, "2026").await.unwrap();
+        crate::db::wars::declare(&mut db, season_id, 2, 3, "2026").await.unwrap();
+    }
+
+    update_config(
+        &state,
+        DebugBotConfig {
+            mode: DebugBotMode::Full,
+            seed: 42,
+            war_declare_prob: 0.0,
+            ally_join_prob: 0.0,
+            ceasefire_prob: 0.0,
+            alliance_prob: 0.0,
+            alliance_join_prob: 1.0,
+            alliance_leave_prob: 0.0,
+            alliance_manage_prob: 0.0,
+            protectorate_prob: 0.0,
+            protectorate_release_prob: 0.0,
+            diplomacy_interval_steps: 1,
+            max_tactical_actions_per_step: 0,
+            ..Default::default()
+        },
+    );
+
+    // 盟主Aのリーダー(uid=1)がオンライン中の場合、Bは自動加入しない
+    let mgen = state.map_generation.load(std::sync::atomic::Ordering::Acquire);
+    state.ws_user_counts.insert((mgen, 1), 1);
+    let rep_online = run_step(&state).await.expect("online leader step");
+    assert_eq!(rep_online.strategy.alliances_joined, 0);
+    let joined_while_online: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM alliance_members WHERE season_id = ? AND alliance_id = 1 AND faction_id = 2",
+    )
+    .bind(season_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(joined_while_online, 0);
+
+    // 盟主Aがオフラインに戻ると既存の加入判断で加入できる
+    state.ws_user_counts.remove(&(mgen, 1));
+    let rep_offline = run_step(&state).await.expect("offline leader step");
+    assert_eq!(rep_offline.strategy.alliances_joined, 1);
+    let joined_after_offline: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM alliance_members WHERE season_id = ? AND alliance_id = 1 AND faction_id = 2",
+    )
+    .bind(season_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(joined_after_offline, 1);
+}

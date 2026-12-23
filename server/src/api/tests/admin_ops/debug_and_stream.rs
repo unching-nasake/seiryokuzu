@@ -18,7 +18,7 @@ async fn admin_impersonate_blocked_in_prod_and_display_name_sanitized() {
         ConnectInfo(addr),
         State(state.clone()),
         HeaderMap::new(),
-        Json(AdminImpersonatePayload { user_id: uid, entity_generation: None }),
+        Json(AdminImpersonatePayload { user_id: uid, entity_generation: None, for_bot: false }),
     )
     .await;
     assert_eq!(imp_resp.status(), StatusCode::FORBIDDEN);
@@ -83,7 +83,7 @@ async fn admin_debug_impersonate_preserves_old_session_when_target_missing() {
         ConnectInfo(addr),
         State(state.clone()),
         headers,
-        Json(AdminImpersonatePayload { user_id: 999_999, entity_generation: None }),
+        Json(AdminImpersonatePayload { user_id: 999_999, entity_generation: None, for_bot: false }),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);

@@ -25,7 +25,7 @@ async fn impersonate_ignores_bearer_admin_token_and_grant_ap_rejects_invalid_mod
         ConnectInfo(addr),
         State(state.clone()),
         adm_headers.clone(),
-        Json(AdminImpersonatePayload { user_id: uid, entity_generation: None }),
+        Json(AdminImpersonatePayload { user_id: uid, entity_generation: None, for_bot: false }),
     )
     .await;
     assert_eq!(imp_resp.status(), StatusCode::OK);

@@ -372,6 +372,15 @@ async fn run_step_checked_inner(
         ));
     }
 
+    // コミット直前に人間プレイヤーの新規接続を再照合し、候補選定後に接続した本人への上書きを防ぐ
+    let online_at_commit: HashSet<i64> = state.current_online_user_ids().into_iter().collect();
+    if online_at_commit.iter().any(|uid| !online_user_ids.contains(uid)) {
+        drop(tx);
+        return Err(DebugBotStepError::Conflict(
+            "ステップ実行中に人間プレイヤーが接続したため Bot 書き込みを中止しました".to_string(),
+        ));
+    }
+
     tx.commit()
         .await
         .map_err(|e| DebugBotStepError::Internal(format!("debug_bot TXコミット失敗: {e}")))?;

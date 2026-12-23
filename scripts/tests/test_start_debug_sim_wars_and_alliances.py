@@ -551,7 +551,7 @@ class StartDebugSimWarsAndAlliancesTests(StartDebugSimTestBase):
                 if path == "/api/diplomacy":
                     return {"wars": [], "alliances": []}, {}
                 if path == "/api/admin/debug/impersonate":
-                    assert payload == {"user_id": 2, "entity_generation": "gen-9"}
+                    assert payload == {"user_id": 2, "entity_generation": "gen-9", "for_bot": True}
                     return {"ok": True}, {"seiryokuzu_session": "user-tok-2"}
                 if path == "/api/factions/1/secede/preview":
                     assert cookies == {"seiryokuzu_session": "user-tok-2"}
@@ -650,7 +650,7 @@ class StartDebugSimWarsAndAlliancesTests(StartDebugSimTestBase):
                         ],
                     }, {}
                 if path == "/api/admin/debug/impersonate":
-                    assert payload == {"user_id": 20, "entity_generation": "gen-1"}
+                    assert payload == {"user_id": 20, "entity_generation": "gen-1", "for_bot": True}
                     return {"ok": True}, {"seiryokuzu_session": "tok-b"}
                 if path == "/api/diplomacy/wars/10":
                     assert payload == {"action": "join"}
