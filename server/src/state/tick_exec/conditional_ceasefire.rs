@@ -31,11 +31,11 @@ impl AppState {
                 .fetch_one(&self.pool)
                 .await
                 .map_err(|e| format!("Tickカウンタ取得失敗: {e}"))?;
-        // db::ceasefires の発効順 (effective_tick, war_id=0, sender, recipient) と揃えて取得する
+        // db::ceasefires の発効順 (effective_tick, war_id=0, sender, recipient) と揃えて無条件分も取得する
         let due_conditional_rows: Vec<(i64, i64, String)> = sqlx::query_as(
             "SELECT sender, recipient, terms_json
              FROM ceasefire_schedules
-             WHERE season_id = ? AND war_id = 0 AND effective_tick <= ? AND terms_json != '[]'
+             WHERE season_id = ? AND war_id = 0 AND effective_tick <= ?
              ORDER BY effective_tick ASC, sender ASC, recipient ASC",
         )
         .bind(season_id)
@@ -44,10 +44,11 @@ impl AppState {
         .await
         .map_err(|e| format!("条件付き停戦予定の取得失敗: {e}"))?;
 
+        let has_conditional_terms = due_conditional_rows.iter().any(|(_, _, t)| t != "[]");
         let mut planned_conditional_ceasefires: Vec<
             crate::db::ceasefire_terms::PlannedConditionalCeasefire,
         > = Vec::new();
-        if !due_conditional_rows.is_empty() {
+        if has_conditional_terms {
             // Step 1/2/5 反映後の投影残高をそのまま使用する（自動塗り変更分は次回決算）
             let mut projected_points = projected_points.clone();
             projected_points.retain(|fid, _| !extinct_fid_set.contains(fid));
@@ -121,22 +122,40 @@ impl AppState {
                 .filter(|(a, b)| !extinct_fid_set.contains(a) && !extinct_fid_set.contains(b))
                 .map(|(a, b)| (a.min(b), a.max(b)))
                 .collect();
-            // 同一Tickで不可侵満了により再開され得る防衛戦も作業状態へ加味する
-            let resumed_wait_rows: Vec<(i64, i64)> = sqlx::query_as(
-                "SELECT ww.attacker, ww.defender
+            // 同一Tickで不可侵満了により再開され得る防衛戦も wars::resume_at_tick と同じ条件で加味する
+            let resumed_wait_sql = format!(
+                "SELECT ww.attacker, ww.defender, dw.faction_a, dw.faction_b
                  FROM war_wait ww
                  JOIN campaigns c ON c.id = ww.war_id
                  JOIN diplomacy_truces t ON t.season_id = c.season_id
                    AND t.faction_a = min(ww.attacker, ww.defender)
                    AND t.faction_b = max(ww.attacker, ww.defender)
-                 WHERE c.season_id = ? AND t.remaining_ticks <= 1",
-            )
-            .bind(season_id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| format!("条件付き停戦用の再開予定戦争取得失敗: {e}"))?;
-            for (a, b) in resumed_wait_rows {
-                if !extinct_fid_set.contains(&a) && !extinct_fid_set.contains(&b) {
+                 JOIN war_roster d ON d.war_id = ww.war_id AND d.fid = ww.defender
+                 JOIN war_roster x ON x.war_id = ww.war_id AND x.fid = ww.attacker
+                 JOIN diplomacy_wars dw ON dw.war_id = ww.war_id AND dw.attacker_faction_id = ww.attacker
+                 WHERE c.season_id = ?1 AND t.remaining_ticks <= 1
+                   AND d.attacking = 0 AND d.alive
+                   AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
+                   AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=?1 AND ef.id=d.fid AND ef.is_extinct=0)
+                   AND x.alive AND x.joined
+                   AND EXISTS(SELECT 1 FROM factions exf WHERE exf.season_id=?1 AND exf.id=x.fid AND exf.is_extinct=0)
+                   AND NOT EXISTS(SELECT 1 FROM alliance_members am1
+                     JOIN alliance_members am2 ON am2.season_id=am1.season_id AND am2.alliance_id=am1.alliance_id
+                     WHERE am1.season_id=?1 AND am1.faction_id=d.fid AND am2.faction_id=x.fid)
+                   AND NOT {}",
+                crate::db::wars::prot_non_aggression_exists_sql("?1", "ww.attacker", "ww.defender")
+            );
+            let resumed_wait_rows: Vec<(i64, i64, i64, i64)> = sqlx::query_as(&resumed_wait_sql)
+                .bind(season_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| format!("条件付き停戦用の再開予定戦争取得失敗: {e}"))?;
+            for (a, b, dw_a, dw_b) in resumed_wait_rows {
+                if !extinct_fid_set.contains(&a)
+                    && !extinct_fid_set.contains(&b)
+                    && !extinct_fid_set.contains(&dw_a)
+                    && !extinct_fid_set.contains(&dw_b)
+                {
                     active_wars.insert((a.min(b), a.max(b)));
                 }
             }
@@ -243,6 +262,9 @@ impl AppState {
                         }
                     };
                     if parsed.is_empty() {
+                        sim_state
+                            .active_wars
+                            .remove(&(sender.min(recipient), sender.max(recipient)));
                         continue;
                     }
                     let pair = (sender.min(recipient), sender.max(recipient));

@@ -85,7 +85,7 @@ pub fn compute_war_scope_version(immediate: &[i64], waiting: &[i64]) -> u64 {
 }
 
 /// 直接の保護関係および「同盟国の保護国⇔宗主国の同盟国」の間接不可侵を判定する SQL 条件式を返す。
-fn prot_non_aggression_exists_sql(season_expr: &str, a_expr: &str, b_expr: &str) -> String {
+pub(crate) fn prot_non_aggression_exists_sql(season_expr: &str, a_expr: &str, b_expr: &str) -> String {
     format!(
         "(EXISTS(SELECT 1 FROM protectorates dp
                  WHERE dp.season_id={season_expr}
