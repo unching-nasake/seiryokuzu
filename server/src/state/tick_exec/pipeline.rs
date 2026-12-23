@@ -507,8 +507,22 @@ impl AppState {
         }
 
         // Step 4 決算後の残高で AP 補充量を決定（赤字勢力メンバーは端数切り捨てで半減）
+        // DB 既滅亡・Step 1 滅亡勢力のメンバーは本 Tick で無所属化されるため赤字半減から除外する
         let ap_gains = if should_refill_ap {
-            self.compute_ap_refill_gains(eff_refill_min, eff_refill_max, &projected_points)
+            let ap_refill_points: HashMap<i64, i64> = if pre_extinct_factions.is_empty() {
+                projected_points.clone()
+            } else {
+                projected_points
+                    .iter()
+                    .filter(|(&fid, _)| {
+                        u16::try_from(fid)
+                            .ok()
+                            .is_none_or(|fu| !pre_extinct_factions.contains(&fu))
+                    })
+                    .map(|(&k, &v)| (k, v))
+                    .collect()
+            };
+            self.compute_ap_refill_gains(eff_refill_min, eff_refill_max, &ap_refill_points)
                 .await?
         } else {
             Vec::new()
