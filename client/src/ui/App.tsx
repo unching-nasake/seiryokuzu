@@ -1309,6 +1309,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     timelapseMode,
     timelapseFactions,
     timelapseAllianceHistory,
+    timelapseDiplomacySnapshots,
     showTimelapseWarLines: hasTimelapseDiplomacyData && showTimelapseWarLines,
     timelapseWars: currentTimelapseWars,
     timelapseProtectorates: currentTimelapseProtectorates,

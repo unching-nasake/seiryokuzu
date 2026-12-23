@@ -362,7 +362,11 @@ function StandaloneTimelapseApp({
       initialFactions,
       0,
       new Set(),
-      resolveTimelapseAlliancesForFrame(meta.alliance_history, initialFrameId),
+      resolveTimelapseAlliancesForFrame(
+        meta.alliance_history,
+        initialFrameId,
+        meta.diplomacy_snapshots
+      ),
       undefined,
       resolveProtectoratesForFrame(initialFrameId),
       initialNames
@@ -389,7 +393,11 @@ function StandaloneTimelapseApp({
       setGlContextStatus('ok');
       const frameId = currentFrameIdRef.current;
       const resolvedFactions = resolveTimelapseFactionsForFrame(meta.factions, frameId);
-      const resolvedAlliances = resolveTimelapseAlliancesForFrame(meta.alliance_history, frameId);
+      const resolvedAlliances = resolveTimelapseAlliancesForFrame(
+        meta.alliance_history,
+        frameId,
+        meta.diplomacy_snapshots
+      );
       const resolvedProtectorates = resolveProtectoratesForFrame(frameId);
       const resolvedNames = buildFrameFactionNames(resolvedFactions, frameId);
       restoreFrame(
@@ -640,7 +648,11 @@ function StandaloneTimelapseApp({
           frameFactions,
           0,
           new Set(),
-          resolveTimelapseAlliancesForFrame(meta.alliance_history, frameMeta.id),
+          resolveTimelapseAlliancesForFrame(
+            meta.alliance_history,
+            frameMeta.id,
+            meta.diplomacy_snapshots
+          ),
           undefined,
           frameProtectorates,
           frameFactionNames
@@ -946,7 +958,8 @@ function StandaloneTimelapseApp({
           <span class="legend-title">同盟</span>
           {resolveTimelapseAlliancesForFrame(
             meta.alliance_history,
-            displayedIndex === null ? null : meta.frames[displayedIndex].id
+            displayedIndex === null ? null : meta.frames[displayedIndex].id,
+            meta.diplomacy_snapshots
           ).map((a) => (
             <span key={a.id}>
               <span class="color-dot" style={{ background: PALETTE_HEX[a.color_id] }} /> {a.name}（{a.members.length}）

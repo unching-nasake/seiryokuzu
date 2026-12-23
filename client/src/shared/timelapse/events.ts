@@ -61,23 +61,14 @@ export function resolveTimelapseFactionsForFrame(
   }));
 }
 
-/** 指定フレーム時点の同盟一覧スナップショットを解決する（履歴がない場合は空配列） */
+/** 指定フレーム時点の同盟一覧スナップショットを解決する（適用可能な履歴がない場合は外交スナップショットへフォールバック） */
 export function resolveTimelapseAlliancesForFrame(
   history: readonly TimelapseAllianceHistoryEntry[] | undefined,
-  frameId: number | null | undefined
+  frameId: number | null | undefined,
+  diplomacySnapshots?: readonly TimelapseDiplomacySnapshotEntry[]
 ): Alliance[] {
-  if (!history || history.length === 0 || frameId == null) {
-    return [];
-  }
-  let resolved: Alliance[] | undefined;
-  for (let i = 0; i < history.length; i++) {
-    if (history[i].from_frame_id <= frameId) {
-      resolved = history[i].alliances;
-    } else {
-      break;
-    }
-  }
-  return resolved ?? [];
+  const resolved = resolveTimelapseRankingAlliances(history, diplomacySnapshots, frameId);
+  return resolved ? (resolved as Alliance[]) : [];
 }
 
 /** ランキング集計用に指定フレームの同盟一覧を解決する。

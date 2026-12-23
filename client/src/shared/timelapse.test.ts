@@ -1955,6 +1955,26 @@ describe('timelapse shared helpers', () => {
     expect(resolveTimelapseAlliancesForFrame(history, 24)).toEqual(history[0].alliances);
     expect(resolveTimelapseAlliancesForFrame(history, 25)).toEqual(history[1].alliances);
     expect(resolveTimelapseAlliancesForFrame(history, 40)).toEqual([]);
+
+    // 履歴がない／適用前のフレームでは外交スナップショットの同盟へフォールバックし、明示的な解散は空配列を保つ
+    const diplomacy = [
+      {
+        from_frame_id: 5,
+        state: { alliances: [{ id: 2, name: '外交盟', color_id: 6, members: [4, 5] }] },
+      },
+      {
+        from_frame_id: 40,
+        state: { alliances: [{ id: 2, name: '外交残存', color_id: 6, members: [4, 5] }] },
+      },
+    ];
+    expect(resolveTimelapseAlliancesForFrame(undefined, 5, diplomacy)).toEqual(
+      diplomacy[0].state.alliances
+    );
+    expect(resolveTimelapseAlliancesForFrame(history, 9, diplomacy)).toEqual(
+      diplomacy[0].state.alliances
+    );
+    expect(resolveTimelapseAlliancesForFrame(history, 10, diplomacy)).toEqual(history[0].alliances);
+    expect(resolveTimelapseAlliancesForFrame(history, 40, diplomacy)).toEqual([]);
   });
 
   it('resolveStandaloneOverlayMode preserves supported modes including alliance and falls back unsupported modes', () => {
