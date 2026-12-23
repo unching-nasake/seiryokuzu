@@ -1,3 +1,4 @@
+import { boardChanges, emit, level, tint, pendingSettlement } from '../../mapEffects';
 import { LAYER_HEATMAP_VALUE_MIN_ZOOM } from '../../../shared/layerHeatmap';
 import { autoPaintTargetsIntersectDirtyRects } from '../../../shared/autoPaint';
 import { resolveSupport } from '../../../shared/diplomacy';
@@ -785,6 +786,23 @@ if (!deps.initialUrlFocusedRef.current) {
 return;
 }
 
+function showChanges(deps: NetWorkerHandlerDeps, msg: NetWorkerMsg) {
+  if (!level || !msg.changes?.length) return;
+  const { renderer, params } = deps;
+  const { width, height } = renderer.getCssSize();
+  boardChanges(
+    params.fxListRef.current,
+    msg.changes,
+    msg.transfers ?? 0,
+    renderer.camera,
+    width,
+    height,
+    performance.now(),
+    params.buffersRef.current ?? undefined,
+    params.stateRef.current.diplomacy
+  );
+  renderer.requestRender();
+}
 function handleDirtyRectMessage(
   deps: NetWorkerHandlerDeps,
   state: NetWorkerHandlerState,
@@ -797,6 +815,7 @@ if (msg.bufferGen !== undefined && msg.bufferGen !== params.bufferGenRef.current
 const msgW = msg.boardWidth;
 const msgH = msg.boardHeight;
 if (msgW && (msgW !== curBuf.boardWidth || msgH !== curBuf.boardHeight)) return;
+showChanges(deps, msg);
 const preserveEncirclementTicks =
   !msg.repackOnly && Boolean(deps.shouldSkipEncirclementPruning?.(msg.boardVersion));
 const prevEncSize = params.encirclementTicksMapRef.current.size;
@@ -1008,6 +1027,7 @@ const activeOnlySiegeMode =
 if (!preserveEncirclementTicks && activeOnlySiegeMode && count > 0) {
   deps.scheduleJitteredEncirclementTicksRefresh();
 }
+showChanges(deps, msg);
 curBuf.fallbackRev = (curBuf.fallbackRev ?? 0) + 1;
 logicWorker.postMessage(
   {
@@ -1170,6 +1190,24 @@ if (msg.status === STATUS_WAR_CONFIRM) {
     ...(curLiveViewGen !== undefined ? { liveViewGen: curLiveViewGen } : {}),
   });
 } else if (msg.status === STATUS_ERROR) {
+  if (
+    sent &&
+    !sent.wasBatch &&
+    !params.timelapseModeRef.current &&
+    (sent.liveViewGen === undefined || sent.liveViewGen === params.liveViewGenRef?.current)
+  ) {
+    emit(params.fxListRef.current, {
+      x: sent.x,
+      y: sent.y,
+      kind: 'error',
+      local: true,
+      startedAt: performance.now(),
+      duration: 320,
+      text: '',
+      color: '#ff4558',
+    });
+    renderer.requestRender();
+  }
   syncApFromActionResult(msg.ap);
   if (batchWaiter) {
     batchWaiter({
@@ -1208,10 +1246,29 @@ if (msg.status === STATUS_WAR_CONFIRM) {
       const fxColorId = sent.mode === 1 || sent.mode === 2 ? sent.colorId : factionColorId;
       const displayCost =
         confirmedCost ?? (sent.costKnown ? sent.costAp : Math.max(0, prevAp - msg.ap));
-      params.fxListRef.current.push({
+      const ally =
+        msg.appliedOwner &&
+        msg.appliedOwner !== prevUser?.faction_id &&
+        params.stateRef.current.diplomacy?.alliances?.some(
+          (a) =>
+            a.members.includes(msg.appliedOwner) && a.members.includes(prevUser?.faction_id ?? 0)
+        );
+      emit(params.fxListRef.current, {
+        local: true,
+        ...(ally
+          ? {
+              kind: 'support' as const,
+              accent: tint(
+                params.stateRef.current.factions.find((f) => f.id === msg.appliedOwner)?.color_id
+              ),
+            }
+          : {}),
         x: sent.x,
         y: sent.y,
-        text: (sent.mode === 0 || sent.mode === 2) && displayCost > 0 ? `-${formatAp(displayCost)} AP` : '',
+        text:
+          (sent.mode === 0 || sent.mode === 2) && displayCost > 0
+            ? `-${formatAp(displayCost)} AP`
+            : '',
         color: PALETTE_HEX[fxColorId & 0xff] ?? '#fde047',
         startedAt: performance.now(),
       });
@@ -1463,6 +1520,44 @@ if (
   }
   return;
 }
+if (e?.type === 'season_reset' || e?.type === 'map_regenerated') {
+  params.fxListRef.current = [];
+  pendingSettlement.delete(params.fxListRef);
+} else if (!params.timelapseModeRef.current && e) {
+  const cur = params.stateRef.current;
+  const now = performance.now();
+  if (e.type === 'war_declared' || e.type === 'faction_extinct') {
+    const war = e.type === 'war_declared';
+    const id = war ? e.attacker_faction_id : e.faction_id;
+    const anchor = params.factionLabelsRef?.current.find((a) => a.factionId === id && a.isPrimary);
+    const last = !war
+      ? params.fxListRef.current.find((f) => f.previous === id && now - f.startedAt < 800)
+      : undefined;
+    emit(params.fxListRef.current, {
+      x: last?.x ?? anchor?.centerX ?? -100000,
+      y: last?.y ?? anchor?.centerY ?? -100000,
+      kind: war ? 'war' : 'extinct',
+      banner: true,
+      startedAt: now,
+      duration: 2300,
+      color: tint(cur.factions.find((f) => f.id === id)?.color_id),
+      accent: war
+        ? tint(cur.factions.find((f) => f.id === e.defender_faction_id)?.color_id)
+        : undefined,
+      text: war
+        ? (e.attacker_name ?? '') + ' ⚔ 宣戦布告 ' + (e.defender_name ?? '')
+        : (e.faction_name ?? '勢力') + ' 滅亡',
+    });
+    deps.renderer.requestRender();
+  }
+  if (e.type === 'hourly_tick' && e.settled === true) {
+    const mine = cur.factions.find((f) => f.id === cur.user?.faction_id);
+    if (mine?.points !== undefined) {
+      pendingSettlement.set(params.fxListRef, { id: mine.id, points: mine.points, at: now });
+      params.scheduleListFactions(true);
+    }
+  }
+}
 processServerEvent(e, msg.wsGen);
 return;
 }
@@ -1633,6 +1728,7 @@ export function createNetWorkerMessageHandler(
         const bw = msg.boardWidth;
         const bh = msg.boardHeight;
         if (bw !== curBuf.boardWidth || bh !== curBuf.boardHeight) break;
+        showChanges(deps, msg);
         if (msg.patchBytes && curBuf.devCells) {
           const view = new DataView(msg.patchBytes);
           const u8 = new Uint8Array(msg.patchBytes);

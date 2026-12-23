@@ -1043,6 +1043,9 @@ function handleBinaryMessage(
         }
       };
 
+      // 上書き前に差分だけを採取。巨大な更新でも転送量を制限する。
+      const changes: import('../shared/visualChange').VisualChange[] = [];
+      let transfers = 0;
       const MAX_SAB_DIRTY_COORDS = 4096; // Tick の 4000 マス分割を収め、最大 48 KiB
       const dirtyCells =
         sabEnabled && count > 0 && count <= MAX_SAB_DIRTY_COORDS
@@ -1077,6 +1080,34 @@ function handleBinaryMessage(
           const newFid = newFacLo | (newFacHi << 8);
           const oldCore = rawCells[rawOff + 3] & 1;
           const newFlagsCore = bytes[cellOffset + 4 + 3] & 1;
+          if (oldFid !== newFid && newFid) transfers++;
+          if (changes.length < 96 && oldLand && newLand) {
+            const layers = bytes[cellOffset + 6] - rawCells[rawOff + 2];
+            const kind =
+              newFid !== oldFid
+                ? !newFid
+                  ? 'loss'
+                  : oldFid
+                    ? 'capture'
+                    : 'claim'
+                : layers < 0
+                  ? 'damage'
+                  : layers > 0
+                    ? 'guard'
+                    : null;
+            if (kind)
+              changes.push({
+                x,
+                y,
+                kind,
+                oldFid,
+                newFid,
+                oldColor: rawCells[rawOff + 1],
+                color: bytes[cellOffset + 5],
+              });
+            if (newFlagsCore && (!oldCore || oldFid !== newFid))
+              changes.push({ x, y, kind: 'core' });
+          }
           if (oldLand !== newLand || oldFid !== newFid || rawCells[rawOff + 2] !== bytes[cellOffset + 6]) {
             if (!layerBounds) layerBounds = [x, y, x, y];
             else {
@@ -1210,7 +1241,7 @@ function handleBinaryMessage(
                 maxY,
                 ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
                 hasTerritoryLogChange,
-                hasFactionChange, layerBounds,
+                hasFactionChange, layerBounds, changes, transfers,
                 changedFactionIds,
                 coreQuotaFactionIds,
                 encirclementInvalidatedCells,
@@ -1233,7 +1264,7 @@ function handleBinaryMessage(
               maxY,
               ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
               hasTerritoryLogChange,
-              hasFactionChange, layerBounds,
+              hasFactionChange, layerBounds, changes, transfers,
               changedFactionIds,
               coreQuotaFactionIds,
               writtenSeq,
@@ -1263,7 +1294,7 @@ function handleBinaryMessage(
               assimilationRequiredTicks,
               maxLayers,
               hasTerritoryLogChange,
-              hasFactionChange, layerBounds,
+              hasFactionChange, layerBounds, changes, transfers,
               changedFactionIds,
               coreQuotaFactionIds,
               encirclementInvalidatedCells,

@@ -1,3 +1,4 @@
+import { level, restoreSupply, watchLevel } from '../mapEffects';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { BoardGLRenderer, subscribeReducedMotion } from '../../renderer/glRenderer';
 import {
@@ -297,6 +298,12 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       logicWorkerRef,
       refreshActiveInspectRef,
       scheduleMultiSelectPlanRef,
+      onSupplyRestored: (prev, next) => {
+        if (!timelapseModeRef.current && buffersRef.current) {
+          restoreSupply(fxListRef.current, prev, next, buffersRef.current, performance.now());
+          rendererRef.current?.requestRender();
+        }
+      },
       onEncirclementUpdated: (prevMap, nextMap, isTransition, prevActiveMap, nextActiveMap) => {
         if (isTransition && !timelapseModeRef.current) {
           const cur = stateRef.current;
@@ -704,9 +711,16 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     }
     rendererRef.current = renderer;
     const unsubscribeReducedMotion = subscribeReducedMotion((reduced) => {
-      renderer.reducedMotion = reduced;
+      renderer.reducedMotion = !level || reduced;
       reducedMotionRef.current = reduced;
       labelDirtyRef.current = true;
+    });
+
+    const unwatchLevel = watchLevel(() => {
+      renderer.reducedMotion = !level || reducedMotionRef.current;
+      if (level < 2) renderer.showTerritoryWave(0, 0);
+      labelDirtyRef.current = true;
+      renderer.requestRender();
     });
 
     let pendingRestoreRender = false;
@@ -949,6 +963,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       logicWorkerRef.current = null;
       rendererRef.current = null;
       buffersRef.current = null;
+      unwatchLevel();
       unsubscribeReducedMotion();
       renderer.dispose();
     };

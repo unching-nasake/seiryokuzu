@@ -132,6 +132,7 @@ export interface EncirclementSyncDeps {
   logicWorkerRef: RefBox<Worker | null>;
   refreshActiveInspectRef: RefBox<() => void>;
   scheduleMultiSelectPlanRef: RefBox<() => void>;
+  onSupplyRestored?: (prev: EncirclementTicksMap, next: EncirclementTicksMap) => void;
   onEncirclementUpdated?: (
     prevMap: EncirclementTicksMap,
     nextMap: EncirclementTicksMap,
@@ -459,6 +460,9 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
           cells,
           ...(respVer !== null ? { boardVersion: respVer } : {}),
         });
+        if (isTransition && prevSupplyCutMap && !supplyCutEqual &&
+            Array.isArray(data?.supply_cut_cells) && supplyCutCells.length === rawSupplyCutCells.length &&
+            !thresholdChanged) deps.onSupplyRestored?.(prevSupplyCutMap, nextSupplyCutMap);
         deps.onEncirclementUpdated?.(
           prevMap,
           deps.encirclementTicksMapRef.current,

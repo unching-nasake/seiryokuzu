@@ -81,6 +81,19 @@ export class BoardGLRenderer {
   private uShowGrid!: WebGLUniformLocation;
   private uHoverCell!: WebGLUniformLocation;
   private uSelectedCell!: WebGLUniformLocation;
+  private uTerritoryWave!: WebGLUniformLocation;
+  private waveA = 0;
+  private waveB = 0;
+  private waveStart = 0;
+
+  /** 停戦した二国間の境界、またはシーズン首位の領土を一度だけ照らす。 */
+  public showTerritoryWave(a: number, b: number) {
+    this.waveA = a;
+    this.waveB = b;
+    this.waveStart = performance.now();
+    this.requestRender();
+  }
+
   private uHighlightFaction!: WebGLUniformLocation;
   private uHoverAccent!: WebGLUniformLocation;
   private uBoardSize!: WebGLUniformLocation;
@@ -588,6 +601,7 @@ export class BoardGLRenderer {
       this.uShowGrid = gl.getUniformLocation(program, 'u_showGrid')!;
       this.uHoverCell = gl.getUniformLocation(program, 'u_hoverCell')!;
       this.uSelectedCell = gl.getUniformLocation(program, 'u_selectedCell')!;
+      this.uTerritoryWave = gl.getUniformLocation(program, 'u_territoryWave')!;
       this.uHighlightFaction = gl.getUniformLocation(program, 'u_highlightFaction')!;
       this.uHoverAccent = gl.getUniformLocation(program, 'u_hoverAccent')!;
       this.uBoardSize = gl.getUniformLocation(program, 'u_boardSize')!;
@@ -1607,6 +1621,7 @@ export class BoardGLRenderer {
     const hasOldCore =
       this.knownHasOldCore !== null ? this.knownHasOldCore : this.oldCoreCells.size > 0;
     return (
+      this.waveA > 0 ||
       (this._overlayMode === 3 && hasOldCore) ||
       (this.hasWarFactions && this._overlayMode !== 4 && this._overlayMode !== 6) ||
       this._highlightFactionId > 0 ||
@@ -1737,6 +1752,9 @@ export class BoardGLRenderer {
     gl.uniform1i(this.uShowGrid, this._showGrid ? 1 : 0);
     gl.uniform2i(this.uHoverCell, this._hoverX, this._hoverY);
     gl.uniform2i(this.uSelectedCell, this._selectedX, this._selectedY);
+    const waveProgress = this.waveA ? (performance.now() - this.waveStart) / 1700 : 0;
+    if (waveProgress >= 1 || this._reducedMotion) this.waveA = 0;
+    gl.uniform3f(this.uTerritoryWave, this.waveA, this.waveB, waveProgress);
     gl.uniform1ui(this.uHighlightFaction, this._highlightFactionId);
     gl.uniform3f(
       this.uHoverAccent,

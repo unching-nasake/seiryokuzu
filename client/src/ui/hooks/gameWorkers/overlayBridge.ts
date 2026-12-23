@@ -1,3 +1,4 @@
+import { level } from '../../mapEffects';
 import { BoardGLRenderer } from '../../../renderer/glRenderer';
 import { AutoPaintEditTool } from '../../../shared/autoPaint';
 import type { EncirclementActiveMap, EncirclementTicksMap } from '../../../shared/encirclement';
@@ -143,7 +144,7 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
     if (deps.fxListRef.current.length > 0 || deps.siegeFxListRef.current.length > 0) {
       return true;
     }
-    if (deps.reducedMotionRef.current) return false;
+    if (!level || deps.reducedMotionRef.current) return false;
     if (
       (deps.highlightedLogAreaRef.current?.cells?.length ?? 0) > 0 ||
       (deps.highlightedLogAreaRef.current?.spans?.length ?? 0) > 0 ||
@@ -295,7 +296,7 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
       highlightedLogSpans: deps.highlightedLogAreaRef.current?.spans ?? null,
       highlightedLogTone: deps.highlightedLogAreaRef.current?.tone,
       cessionOverlay,
-      reducedMotion: deps.reducedMotionRef.current,
+      reducedMotion: !level || deps.reducedMotionRef.current,
       buffers: deps.buffersRef.current,
       currentBufferGen: deps.bufferGenRef?.current ?? null,
       devCommittedBufferGen: renderer.getDevCommittedBufferGen(),

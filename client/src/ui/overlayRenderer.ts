@@ -1,3 +1,5 @@
+import { level, type MapFx } from './mapEffects';
+import { drawMapEffects } from './drawMapEffects';
 import { computeOverlayBackingSize, prepareOverlay } from '../shared/boardViewport';
 import { CameraState } from '../renderer/glRenderer';
 import {
@@ -186,14 +188,7 @@ function getCachedHighlightSpansFromCells(
   return spans;
 }
 
-export interface ClickFxItem {
-  x: number;
-  y: number;
-  text: string;
-  color: string;
-  startedAt: number;
-}
-
+export type ClickFxItem = MapFx;
 export interface AutoPaintRectDragPreview {
   active: boolean;
   kind?: 'rect' | 'capture';
@@ -1017,45 +1012,6 @@ function drawFactionLabels(
   });
 }
 
-function drawClickFx(
-  ctx: CanvasRenderingContext2D,
-  cam: CameraState,
-  cssW: number,
-  cssH: number,
-  activeFx: readonly ClickFxItem[],
-  now: number
-): void {
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.lineJoin = 'round';
-  for (const fx of activeFx) {
-    const t = Math.min(1, Math.max(0, (now - fx.startedAt) / 650));
-    const easeOut = 1 - (1 - t) * (1 - t);
-    const alpha = 1 - t;
-    const sx = (fx.x + 0.5 - cam.cx) * cam.zoom + cssW * 0.5;
-    const sy = (fx.y + 0.5 - cam.cy) * cam.zoom + cssH * 0.5;
-    const radius = Math.max(6, cam.zoom * 0.5) + easeOut * Math.max(18, cam.zoom * 1.4);
-
-    ctx.globalAlpha = alpha;
-    ctx.beginPath();
-    ctx.arc(sx, sy, radius, 0, Math.PI * 2);
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = fx.color;
-    ctx.stroke();
-
-    if (fx.text) {
-      const textY = sy - 10 - easeOut * 28;
-      ctx.font = '800 13px "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif';
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(9, 14, 26, 0.92)';
-      ctx.fillStyle = '#fde047';
-      ctx.strokeText(fx.text, sx, textY);
-      ctx.fillText(fx.text, sx, textY);
-    }
-  }
-  ctx.globalAlpha = 1;
-}
-
 const hatchPatternCache = new WeakMap<
   CanvasRenderingContext2D,
   Map<string, CanvasPattern | null>
@@ -1528,11 +1484,11 @@ export function drawLogHighlightOverlay(
 /** 2D オーバーレイキャンバス（自動塗り範囲・複数選択・層数・勢力名・エフェクト）の1フレーム描画 */
 export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderResult {
   const { canvas, dpr, cssW, cssH, cam, now, cache } = params;
-  const activeFx = params.timelapseMode
+  const activeFx = !level || params.timelapseMode
     ? []
-    : params.fxList.filter((fx) => now - fx.startedAt < 650);
+    : params.fxList.filter((fx) => now - fx.startedAt < (fx.duration ?? 650));
   // タイムラプス再生中はライブ盤面の包囲・陥落一時演出を表示せず破棄する
-  const activeSiegeFx = params.timelapseMode
+  const activeSiegeFx = !level || params.timelapseMode
     ? []
     : (params.siegeFxList ?? []).filter((fx) => now - fx.startedAt < fx.durationMs);
   const hasActiveFx = activeFx.length > 0;
@@ -1868,11 +1824,11 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
   }
 
   if (hasActiveFx) {
-    drawClickFx(ctx, cam, cssW, cssH, activeFx, now);
+    drawMapEffects(ctx, cam, cssW, cssH, activeFx, now, params.reducedMotion);
   }
 
   if (hasActiveSiegeFx) {
-    drawSiegeFx(ctx, cam, cssW, cssH, activeSiegeFx, now, params.reducedMotion);
+    drawSiegeFx(ctx, cam, cssW, cssH, activeSiegeFx, now, params.reducedMotion || level === 1);
   }
 
   return {

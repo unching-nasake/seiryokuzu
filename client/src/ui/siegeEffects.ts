@@ -1,3 +1,4 @@
+import { level } from './mapEffects';
 import type { CameraState } from '../renderer/glRenderer';
 import { compressCellKeysToSpans } from '../shared/cession';
 import type { EncirclementActiveMap, EncirclementTicksMap } from '../shared/encirclement';
@@ -24,6 +25,7 @@ export interface SiegeFxItem {
   accentColor: string;
   label?: string;
   isVictim?: boolean;
+  cellCount?: number;
   seed: number;
 }
 
@@ -1004,6 +1006,7 @@ export function buildCollapseFxItems(
         cellCount: clusterCount,
         item: {
           kind: 'collapse',
+          cellCount: clusterCount,
           startedAt: now,
           durationMs: COLLAPSE_FX_DURATION_MS,
           spans,
@@ -1407,15 +1410,23 @@ export function drawSiegeFx(
 
     // 2. 二重衝撃波リング（重心から外側へ拡大）
     if (!reducedMotion) {
+      const count = fx.cellCount ?? 10;
+      if (count >= 10 && t < .32) {
+        ctx.strokeStyle = fx.accentColor;
+        ctx.globalAlpha = .85 * (1 - t / .32);
+        ctx.beginPath();
+        ctx.arc(sx, sy, baseRadiusPx * (1.6 - 4*t), 0, Math.PI*2);
+        ctx.stroke();
+      }
       const wave1R = baseRadiusPx * 0.45 + easeOutCubic * Math.max(36, baseRadiusPx * 1.9);
       ctx.globalAlpha = (1 - t) * 0.9;
       ctx.lineWidth = Math.max(1.5, 4.2 * (1 - t * 0.65));
       ctx.strokeStyle = fx.color;
       ctx.beginPath();
-      ctx.arc(sx, sy, wave1R, 0, Math.PI * 2);
+      ctx.arc(sx, sy, count < 10 ? wave1R * .5 : count >= 200 ? wave1R * 1.45 : wave1R, 0, Math.PI * 2);
       ctx.stroke();
 
-      if (t > 0.08) {
+      if (count >= 10 && t > 0.08) {
         const t2 = Math.min(1, (t - 0.08) / 0.92);
         const ease2 = 1 - Math.pow(1 - t2, 3);
         const wave2R = baseRadiusPx * 0.3 + ease2 * Math.max(28, baseRadiusPx * 1.45);
@@ -1432,7 +1443,7 @@ export function drawSiegeFx(
         const pt = t / 0.82;
         const pEase = 1 - Math.pow(1 - pt, 2.6);
         const pAlpha = (1 - pt) * 0.92;
-        const particleCount = Math.min(20, Math.max(10, Math.round(fx.radiusCells * 4)));
+        const particleCount = (count < 10 ? 5 : count < 50 ? 14 : count < 200 ? 30 : 48) * (level === 3 ? 2 : 1);
         const maxDist = Math.max(26, baseRadiusPx * 1.55);
 
         ctx.globalAlpha = pAlpha;
@@ -1453,14 +1464,20 @@ export function drawSiegeFx(
     // 4. フローティング陥落テキスト
     if (fx.label) {
       const labelAlpha = t < 0.72 ? 1 : (1 - t) / 0.28;
-      const textY = sy - 14 - (reducedMotion ? 6 : easeOut * 34);
+      const banner = (fx.cellCount ?? 0) >= 200;
+      const textX = banner ? cssW / 2 : sx;
       ctx.globalAlpha = Math.max(0, labelAlpha);
+      const textY = banner ? 48 : sy - 14 - (reducedMotion ? 6 : easeOut * 34);
+      if (banner) {
+        ctx.fillStyle = '#101729ed';
+        ctx.fillRect(textX - 110, textY - 21, 220, 32);
+      }
       ctx.font = '800 14px "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif';
       ctx.lineWidth = 4;
       ctx.strokeStyle = 'rgba(9, 14, 26, 0.95)';
       ctx.fillStyle = fx.isVictim ? '#fca5a5' : '#fde047';
-      ctx.strokeText(fx.label, sx, textY);
-      ctx.fillText(fx.label, sx, textY);
+      ctx.strokeText(fx.label, textX, textY);
+      ctx.fillText(fx.label, textX, textY);
     }
   }
 

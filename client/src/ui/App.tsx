@@ -1,3 +1,4 @@
+import { level, diplomacyChanges, emit, tint, pendingSettlement } from './mapEffects';
 import { buildAutoPaintHud, buildCessionHud } from './editorHud';
 import { useBoardViewState } from './hooks/useBoardViewState';
 import { useMapPreferences } from './hooks/useMapPreferences';
@@ -1144,6 +1145,78 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     requestOverlayRedrawRef.current();
   }, [autoPaintDraftFactionIdRef, autoPaintDraftRef, setAutoPaintDraft]);
 
+  const previousView = useRef<{
+    seasonId: number;
+    phase: string;
+    diplomacy: DiplomacyState | null;
+  } | null>(null);
+  useEffect(() => {
+    const prev = previousView.current;
+    previousView.current = {
+      seasonId: season.season_id,
+      phase: season.phase,
+      diplomacy: diplomacyLoaded && !timelapseMode ? diplomacy : null,
+    };
+    if (timelapseMode || prev?.seasonId !== season.season_id) {
+      pendingSettlement.delete(fxListRef);
+      rendererRef.current?.showTerritoryWave(0, 0);
+      return;
+    }
+    const list = fxListRef.current;
+    const now = performance.now();
+    if (prev.diplomacy && diplomacyLoaded && prev.diplomacy !== diplomacy) {
+      const peace = diplomacyChanges(list, prev.diplomacy, diplomacy, factions, now);
+      if (peace && level >= 2) rendererRef.current?.showTerritoryWave(...peace);
+    }
+    if (
+      prev.phase === 'active' &&
+      season.phase === 'frozen' &&
+      factions[0]?.territory_count &&
+      diplomacyLoaded
+    ) {
+      const first = factions[0];
+      if (level >= 2) rendererRef.current?.showTerritoryWave(first.id, 0);
+      const anchor = factionLabelsRef.current.find((a) => a.isPrimary && a.factionId === first.id);
+      emit(list, {
+        kind: 'victory',
+        banner: true,
+        x: anchor?.centerX ?? -100000,
+        y: anchor?.centerY ?? -100000,
+        startedAt: now,
+        duration: 3500,
+        text: 'シーズン終了　領土首位 ' + first.name,
+        color: tint(first.color_id),
+      });
+    }
+    if (list.length) rendererRef.current?.requestRender();
+  }, [season.phase, season.season_id, diplomacy, diplomacyLoaded, timelapseMode]);
+
+  useEffect(() => {
+    const pending = pendingSettlement.get(fxListRef);
+    if (!pending) return;
+    pendingSettlement.delete(fxListRef);
+    const now = performance.now();
+    const mine = factions.find((f) => f.id === pending.id);
+    if (
+      timelapseModeRef.current ||
+      mine?.points === undefined ||
+      user?.faction_id !== pending.id ||
+      now - pending.at > 15000
+    )
+      return;
+    emit(fxListRef.current, {
+      kind: 'settlement',
+      banner: true,
+      x: 0,
+      y: 0,
+      color: tint(mine.color_id),
+      startedAt: now,
+      duration: 2000,
+      amount: mine.points - pending.points,
+      text: season.point_unit ?? '💰',
+    });
+    rendererRef.current?.requestRender();
+  }, [factions]);
   const {
     effectiveOverlayMode,
     setOverlayMode,
