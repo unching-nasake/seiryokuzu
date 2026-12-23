@@ -235,6 +235,17 @@ pub async fn declare_at_tick(
     now: &str,
     tick: i64,
 ) -> Result<i64, sqlx::Error> {
+    Ok(declare_with_protection_changes(db, season, attacker, defender, now, tick).await?.0)
+}
+
+pub async fn declare_with_protection_changes(
+    db: &mut SqliteConnection,
+    season: i64,
+    attacker: i64,
+    defender: i64,
+    now: &str,
+    tick: i64,
+) -> Result<(i64, Vec<i64>), sqlx::Error> {
     let alive_parties: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM factions
          WHERE season_id = ?1 AND id IN (?2, ?3) AND is_extinct = 0",
@@ -308,7 +319,7 @@ pub async fn declare_at_tick(
             .await?;
         }
     }
-    let joined_count = join(db, war, attacker, now).await?;
+    let (joined_count, broken) = join(db, war, attacker, now).await?;
     let (attack_name, defense_name): (Option<String>, Option<String>) = sqlx::query_as(
         "SELECT attack_name, defense_name FROM campaigns WHERE id = ?",
     )
@@ -367,12 +378,12 @@ pub async fn declare_at_tick(
             ).bind(war).fetch_one(&mut *db).await?;
             if grouped {
                 // 開戦時点で親に含まれるため、独立した再戦として採番しない。
-                return Ok(war);
+                return Ok((war, broken));
             }
         }
         record_expansion(db, war, Some(now), &[]).await?;
     }
-    Ok(war)
+    Ok((war, broken))
 }
 
 async fn active_factions(
@@ -414,7 +425,7 @@ pub async fn join_invited_at_tick(
         return Ok(false);
     }
     let before = active_factions(db, war).await?;
-    let joined_count = join(db, war, fid, now).await?;
+    let (joined_count, _) = join(db, war, fid, now).await?;
     if joined_count == 0 {
         return Ok(false);
     }
@@ -484,7 +495,7 @@ async fn join(
     war: i64,
     joiner: i64,
     now: &str,
-) -> Result<u64, sqlx::Error> {
+) -> Result<(u64, Vec<i64>), sqlx::Error> {
     let joiner_attacking: bool = sqlx::query_scalar(
         "SELECT attacking FROM war_members WHERE war_id=?1 AND fid=?2",
     )
@@ -521,6 +532,7 @@ async fn join(
         .execute(&mut *db)
         .await?
         .rows_affected();
+    let mut broken = Vec::new();
     if n > 0 {
         let insert_wait_sql = format!(
             "INSERT OR IGNORE INTO war_wait(war_id,attacker,defender)
@@ -547,15 +559,16 @@ async fn join(
             .bind(joiner)
             .execute(&mut *db)
             .await?;
-        sqlx::query("UPDATE factions SET protection_remaining_ticks=0 WHERE protection_remaining_ticks>0 AND id IN
-             (SELECT faction_a FROM diplomacy_wars WHERE war_id=?1 UNION SELECT faction_b FROM diplomacy_wars WHERE war_id=?1)")
-            .bind(war).execute(&mut *db).await?;
+        broken = sqlx::query_scalar("UPDATE factions SET protection_remaining_ticks=0 WHERE protection_remaining_ticks>0 AND id IN
+             (SELECT faction_a FROM diplomacy_wars WHERE war_id=?1 UNION SELECT faction_b FROM diplomacy_wars WHERE war_id=?1) RETURNING id")
+            .bind(war).fetch_all(&mut *db).await?;
+        broken.sort_unstable();
         sqlx::query("DELETE FROM war_offers WHERE war_id=?")
             .bind(war)
             .execute(&mut *db)
             .await?;
     }
-    Ok(n)
+    Ok((n, broken))
 }
 
 #[cfg(test)]

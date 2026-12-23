@@ -347,7 +347,11 @@ pub(super) async fn apply_paint_in_tx<'a>(
     }
 
     // 9.4 滅亡勢力・開戦通知の Web Push 送信先を解散前に収集（dissolve_faction_in_tx より前に必須）
-    let declared_war_id = declaration.as_ref().map(|(_, war)| *war);
+    let (declared_war_id, newly_declared_war_defender_name, protection_broken_faction_ids) =
+        match declaration {
+            Some((name, war, broken)) => (Some(war), Some(name), broken),
+            None => (None, None, Vec::new()),
+        };
     let (extinct_member_uids, mut war_push_recipients) =
         collect_pre_dissolution_recipients_in_tx(
             &mut tx,
@@ -479,7 +483,8 @@ pub(super) async fn apply_paint_in_tx<'a>(
         defender_extinct_reason,
         extinction_payloads,
         newly_declared_war,
-        newly_declared_war_defender_name: declaration.map(|(name, _)| name),
+        protection_broken_faction_ids,
+        newly_declared_war_defender_name,
         self_protection_broken,
         extinct_member_uids,
         war_push_recipients,
@@ -499,9 +504,9 @@ async fn record_war_declaration_in_tx(
     target_fid: u16,
     prev_faction_name: Option<&str>,
     tick_number: i64,
-) -> Result<(String, i64), Vec<u8>> {
+) -> Result<(String, i64, Vec<i64>), Vec<u8>> {
     let now = crate::db::now_rfc3339();
-    let war = crate::db::wars::declare_at_tick(tx,season_id,actor.my_faction_i64,i64::from(target_fid),&now,tick_number)
+    let (war, broken) = crate::db::wars::declare_with_protection_changes(tx,season_id,actor.my_faction_i64,i64::from(target_fid),&now,tick_number)
     .await
     .map_err(|e| {
         tracing::error!("戦争状態の登録に失敗しました: {}", e);
@@ -563,7 +568,7 @@ async fn record_war_declaration_in_tx(
         internal_error(actor.current_ap_wire)
     })?;
 
-    Ok((defender_name, war))
+    Ok((defender_name, war, broken))
 }
 
 /// 行動ログを即時保存するか、バッチ時は遅延集約ログを構築して返す
