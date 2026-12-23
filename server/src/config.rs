@@ -279,6 +279,20 @@ pub struct Config {
     pub rayon_threads: Option<usize>,
 }
 
+/// 環境変数読み取り結果について `NotPresent` と `NotUnicode` を区別して厳格に返す
+fn parse_env_var_result_strict(
+    name: &str,
+    raw: Result<String, env::VarError>,
+) -> Result<Option<String>, String> {
+    match raw {
+        Ok(v) => Ok(Some(v)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(format!(
+            "{name} に非 UTF-8 値が指定されています"
+        )),
+    }
+}
+
 /// `SEIRYOKUZU_DISABLE_PUSH` の値を厳格に解釈する（未指定・空は `false`、非Unicode・未対応値はエラー）
 pub(crate) fn parse_disable_push_env(raw: Result<String, env::VarError>) -> Result<bool, String> {
     let val = match raw {
@@ -1063,9 +1077,12 @@ impl Config {
             }
             Some(parsed)
         });
-        let db_synchronous_full = match parse_db_synchronous_env(
-            env::var("SEIRYOKUZU_DB_SYNCHRONOUS").ok().as_deref(),
-        ) {
+        let db_synchronous_full = match parse_env_var_result_strict(
+            "SEIRYOKUZU_DB_SYNCHRONOUS",
+            env::var("SEIRYOKUZU_DB_SYNCHRONOUS"),
+        )
+        .and_then(|v| parse_db_synchronous_env(v.as_deref()))
+        {
             Ok(v) => v,
             Err(msg) if strict => return Err(msg),
             Err(msg) => {
@@ -1160,9 +1177,12 @@ impl Config {
                 }
             });
         let backup_instance_id = env_non_empty("SEIRYOKUZU_BACKUP_INSTANCE_ID");
-        let backup_interval_hours = match parse_backup_interval_hours_env(
-            env::var("SEIRYOKUZU_BACKUP_INTERVAL_HOURS").ok().as_deref(),
-        ) {
+        let backup_interval_hours = match parse_env_var_result_strict(
+            "SEIRYOKUZU_BACKUP_INTERVAL_HOURS",
+            env::var("SEIRYOKUZU_BACKUP_INTERVAL_HOURS"),
+        )
+        .and_then(|v| parse_backup_interval_hours_env(v.as_deref()))
+        {
             Ok(h) => h,
             Err(msg) if strict => return Err(msg),
             Err(msg) => {
@@ -1928,5 +1948,57 @@ mod tests {
         assert!(parse_disable_push_env(Ok("yes".into())).is_err());
         assert!(parse_disable_push_env(Ok("2".into())).is_err());
         assert!(parse_disable_push_env(Err(env::VarError::NotUnicode("x".into()))).is_err());
+    }
+
+    #[test]
+    fn parse_env_var_result_strict_distinguishes_not_present_from_not_unicode() {
+        assert_eq!(
+            parse_env_var_result_strict("SEIRYOKUZU_DB_SYNCHRONOUS", Err(env::VarError::NotPresent))
+                .and_then(|v| parse_db_synchronous_env(v.as_deref()))
+                .unwrap(),
+            false
+        );
+        assert!(
+            parse_env_var_result_strict(
+                "SEIRYOKUZU_DB_SYNCHRONOUS",
+                Err(env::VarError::NotUnicode("bad".into())),
+            )
+            .and_then(|v| parse_db_synchronous_env(v.as_deref()))
+            .is_err()
+        );
+        assert_eq!(
+            parse_env_var_result_strict(
+                "SEIRYOKUZU_BACKUP_INTERVAL_HOURS",
+                Err(env::VarError::NotPresent),
+            )
+            .and_then(|v| parse_backup_interval_hours_env(v.as_deref()))
+            .unwrap(),
+            0
+        );
+        assert!(
+            parse_env_var_result_strict(
+                "SEIRYOKUZU_BACKUP_INTERVAL_HOURS",
+                Err(env::VarError::NotUnicode("bad".into())),
+            )
+            .and_then(|v| parse_backup_interval_hours_env(v.as_deref()))
+            .is_err()
+        );
+        assert_eq!(
+            parse_env_var_result_strict("SEIRYOKUZU_BACKUP_INTERVAL_HOURS", Ok("0".into()))
+                .and_then(|v| parse_backup_interval_hours_env(v.as_deref()))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            parse_env_var_result_strict("SEIRYOKUZU_BACKUP_INTERVAL_HOURS", Ok("8760".into()))
+                .and_then(|v| parse_backup_interval_hours_env(v.as_deref()))
+                .unwrap(),
+            8760
+        );
+        assert!(
+            parse_env_var_result_strict("SEIRYOKUZU_BACKUP_INTERVAL_HOURS", Ok("8761".into()))
+                .and_then(|v| parse_backup_interval_hours_env(v.as_deref()))
+                .is_err()
+        );
     }
 }
