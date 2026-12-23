@@ -217,7 +217,7 @@ export function TimelapseBar(props: TimelapseBarProps) {
       aria-label="タイムラプス操作バー"
     >
       <div class="timelapse-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+        <div class="timelapse-header-info">
           {standaloneMode ? (
             <span class="debug-badge">タイムラプス{seasonId ? ` · Season #${seasonId}` : ''}</span>
           ) : (
@@ -251,19 +251,23 @@ export function TimelapseBar(props: TimelapseBarProps) {
                 minute: '2-digit',
               })}`}
           </span>
-          {timelapseLoading && (
-            <span style={{ fontSize: '11px', color: '#fde047' }}>読み込み中...</span>
-          )}
-          {!timelapseLoading && timelapseLoadFailed && onRetryFrame && (
-            <button
-              type="button"
-              class="btn btn-sm btn-gold"
-              title="読み込みに失敗したフレームを再試行します"
-              onClick={onRetryFrame}
-            >
-              再読込
-            </button>
-          )}
+          <span
+            class="timelapse-loading-slot"
+            aria-live="polite"
+          >
+            {timelapseLoading ? (
+              '読み込み中...'
+            ) : timelapseLoadFailed && onRetryFrame ? (
+              <button
+                type="button"
+                class="btn btn-sm btn-gold"
+                title="読み込みに失敗したフレームを再試行します"
+                onClick={onRetryFrame}
+              >
+                再読込
+              </button>
+            ) : null}
+          </span>
         </div>
         <div class="timelapse-header-actions">
           {collapsed ? (
