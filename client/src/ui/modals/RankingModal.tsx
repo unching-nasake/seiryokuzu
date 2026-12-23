@@ -461,7 +461,9 @@ export function RankingModal({
                 <th>順位</th>
                 <th>勢力名</th>
                 <th>領土数</th>
-                <th>ポイント</th>
+                <th aria-label={`ポイント（${pointUnit}）`} title={`ポイント（${pointUnit}）`}>
+                  {pointUnit}
+                </th>
                 <th>メンバー</th>
               </tr>
             </thead>
