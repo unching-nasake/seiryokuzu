@@ -132,7 +132,6 @@ export function HelpModal({ season, onClose }: HelpModalProps) {
             aria-label="GitHubで勢力図のリポジトリを開く（新しいタブ）"
           >
             <IconGitHub />
-            <span>GitHub（ソースコード・不具合報告）</span>
           </a>
         </footer>
       </div>

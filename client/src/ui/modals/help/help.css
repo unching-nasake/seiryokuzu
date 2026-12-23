@@ -8,6 +8,20 @@
 }
 .guide .help-body { max-height: none; min-height: 0; overscroll-behavior: contain; overflow-wrap: anywhere; }
 .guide .help-section { font-size: 14px; padding: 16px; }
+/* グローバルリセットで padding-left が0になるため、クラス未指定の箇条書き・番号付きリストの見切れを防ぐ */
+.guide .help-section > ol:not(.guide-flow),
+.guide .guide-details ol {
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.guide .help-section > ul:not(.help-list) {
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
 .guide h3 { font-size: 16px; scroll-margin-top: 12px; }
 .guide-index { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0 0 14px; }
 .guide-index button, .guide-link {
@@ -111,24 +125,25 @@
   align-items: center;
   justify-content: flex-start;
   flex-shrink: 0;
-  margin-top: 10px;
-  padding-top: 10px;
+  margin-top: 8px;
+  padding-top: 8px;
   border-top: 1px solid #30425c;
 }
 .guide-footer-link {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  padding: 4px;
+  border-radius: 6px;
   color: #94a3b8;
-  font-size: 13px;
   text-decoration: none;
 }
 .guide-footer-link:hover {
   color: #e2e8f0;
-  text-decoration: underline;
+  background: rgba(148, 163, 184, 0.14);
 }
 .guide-footer-link .ui-icon {
-  width: 15px;
-  height: 15px;
+  width: 18px;
+  height: 18px;
   flex-shrink: 0;
 }

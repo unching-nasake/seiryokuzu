@@ -175,8 +175,11 @@ describe('HelpModal GitHubリンク', () => {
       expect(link.getAttribute('href')).toBe(EXPECTED_URL);
       expect(link.getAttribute('target')).toBe('_blank');
       expect(link.getAttribute('rel')).toBe('noopener noreferrer');
-      expect(link.textContent.trim()).toContain('GitHub');
+      expect(link.textContent.trim()).toBe('');
+      expect(link.findAll((el) => el.tagName.toLowerCase() === 'svg')).toHaveLength(1);
+      expect(link.getAttribute('aria-label')).toContain('GitHub');
       expect(link.getAttribute('aria-label')).toContain('新しいタブ');
+      expect(link.getAttribute('title')).toContain('GitHub');
       expect(link.getAttribute('title')).toContain('新しいタブ');
     };
 
