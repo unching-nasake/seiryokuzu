@@ -748,22 +748,6 @@ pub async fn confirm_abandon_territory(
             return api_internal_err("占領地放棄ログ記録失敗", e);
         }
 
-        let mut auto_cancel_notifs = Vec::new();
-        for item in &auto_cancelled_cessions {
-            item.append_notifications(&mut auto_cancel_notifs);
-        }
-        if !auto_cancel_notifs.is_empty() {
-            if let Err(e) = crate::db::insert_user_notifications_in_tx(
-                &mut tx,
-                season_id,
-                &auto_cancel_notifs,
-            )
-            .await
-            {
-                return api_internal_err("占領地放棄に伴う割譲自動解消通知の保存失敗", e);
-            }
-        }
-
         if let Err(e) = tx.commit().await {
             return api_internal_err("占領地放棄TXコミット失敗", e);
         }
