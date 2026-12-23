@@ -641,6 +641,21 @@ pub async fn confirm_abandon_territory(
             Ok(v) => v,
             Err(e) => return api_internal_err("占領地放棄に伴う割譲自動解消失敗", e),
         };
+        let mut auto_cancel_notifs = Vec::new();
+        for item in &auto_cancelled_cessions {
+            item.append_notifications(&mut auto_cancel_notifs);
+        }
+        if !auto_cancel_notifs.is_empty() {
+            if let Err(e) = crate::db::insert_user_notifications_in_tx(
+                &mut tx,
+                season_id,
+                &auto_cancel_notifs,
+            )
+            .await
+            {
+                return api_internal_err("占領地放棄に伴う自動解消割譲の通知履歴保存失敗", e);
+            }
+        }
 
         let highlight_spans = crate::db::compress_cells_to_spans(&changed_coords);
         let highlight_json = crate::db::serialize_highlight_spans(&highlight_spans);

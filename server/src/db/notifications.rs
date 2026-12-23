@@ -296,7 +296,7 @@ pub async fn mark_user_action_notifications_read_in_tx(
         WHERE season_id = ?
           AND user_id = ?
           AND is_read = 0
-          AND action_kind IN ('join_request', 'ceasefire_offer', 'cession_offer')
+          AND action_kind IN ('join_request', 'ceasefire_offer', 'cession_offer', 'point_request')
         "#,
     )
     .bind(season_id)

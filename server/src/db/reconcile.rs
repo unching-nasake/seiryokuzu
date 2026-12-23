@@ -435,6 +435,9 @@ async fn cleanup_orphaned_diplomacy_records(
             OR EXISTS (SELECT 1 FROM protectorates p WHERE p.season_id = ?1 AND p.protectorate_faction_id = protectorate_proposals.protectorate_faction_id))",
         "DELETE FROM protectorate_cooldowns WHERE season_id = ?1 AND NOT EXISTS (
             SELECT 1 FROM factions WHERE season_id = ?1 AND id = protectorate_cooldowns.faction_id)",
+        "DELETE FROM point_transfer_proposals WHERE season_id = ?1 AND (
+            NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = point_transfer_proposals.from_faction_id)
+            OR NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = point_transfer_proposals.to_faction_id))",
         "DELETE FROM campaigns WHERE season_id = ?1 AND NOT EXISTS (
             SELECT 1 FROM diplomacy_wars WHERE season_id = ?1 AND war_id = campaigns.id)",
     ] {
@@ -658,6 +661,27 @@ async fn cleanup_orphaned_diplomacy_records(
                       JOIN factions f ON f.id = cp.to_faction_id
                       WHERE cp.season_id = user_notifications.season_id
                         AND cp.from_faction_id = user_notifications.action_target_id
+                        AND f.season_id = user_notifications.season_id
+                        AND (
+                            f.leader_user_id = user_notifications.user_id
+                            OR EXISTS (
+                                SELECT 1 FROM faction_members fm
+                                WHERE fm.faction_id = f.id
+                                  AND fm.user_id = user_notifications.user_id
+                                  AND fm.is_vice_leader = 1
+                            )
+                        )
+                  )
+              )
+              OR (
+                  action_kind = 'point_request'
+                  AND action_target_id IS NOT NULL
+                  AND EXISTS (
+                      SELECT 1
+                      FROM point_transfer_proposals ptp
+                      JOIN factions f ON f.id = ptp.from_faction_id
+                      WHERE ptp.season_id = user_notifications.season_id
+                        AND ptp.to_faction_id = user_notifications.action_target_id
                         AND f.season_id = user_notifications.season_id
                         AND (
                             f.leader_user_id = user_notifications.user_id
