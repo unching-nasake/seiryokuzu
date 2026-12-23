@@ -255,32 +255,24 @@ export function TopNavBar(props: TopNavBarProps) {
             <div class="map-settings-menu">
               <div class="map-settings-title">表示モード</div>
               <div class="map-settings-modes">
-                {OVERLAY_LABELS.filter((item) => item.mode !== 5 || Boolean(myFaction)).map((item) => {
-                  const isDisabled = timelapseMode && (item.mode === 5 || item.mode === 7);
-                  return (
-                    <button
-                      key={item.mode}
-                      type="button"
-                      disabled={isDisabled}
-                      class={`map-settings-option ${overlayMode === item.mode ? 'active' : ''}`}
-                      title={
-                        isDisabled
-                          ? `タイムラプス再生中は${item.label}モードを利用できません`
-                          : item.desc
-                      }
-                      onClick={() => {
-                        if (!isDisabled) {
-                          onSelectOverlayMode(item.mode);
-                        }
-                      }}
-                    >
-                      <div>{item.label}</div>
-                      <div class="map-settings-option-desc">
-                        {isDisabled ? 'タイムラプス再生中は利用不可' : item.desc}
-                      </div>
-                    </button>
-                  );
-                })}
+                {OVERLAY_LABELS.filter(
+                  (item) =>
+                    (item.mode !== 5 || Boolean(myFaction)) &&
+                    !(timelapseMode && (item.mode === 5 || item.mode === 7))
+                ).map((item) => (
+                  <button
+                    key={item.mode}
+                    type="button"
+                    class={`map-settings-option ${overlayMode === item.mode ? 'active' : ''}`}
+                    title={item.desc}
+                    onClick={() => {
+                      onSelectOverlayMode(item.mode);
+                    }}
+                  >
+                    <div>{item.label}</div>
+                    <div class="map-settings-option-desc">{item.desc}</div>
+                  </button>
+                ))}
               </div>
               <div class="map-settings-divider" />
               <label class="map-settings-check" title="ズーム時に中核マスの右上へ金色の印を表示します (K)">
