@@ -7,9 +7,8 @@ mod lock;
 mod protected_state;
 
 pub(super) use super::private_dir::{
-    collect_unsynced_ancestors, ensure_durable_private_dir, ensure_durable_private_dir_for_db,
-    normalize_path_for_identity, path_try_exists, paths_refer_to_same_file, sync_dir_durable,
-    DirDurabilityStatus,
+    ensure_durable_private_dir, ensure_durable_private_dir_for_db, normalize_path_for_identity,
+    path_try_exists, paths_refer_to_same_file, sync_dir_durable, DirDurabilityStatus,
 };
 pub(super) use super::{
     begin_immediate, load_setting_strict, restrict_file_permissions_0600_strict,
@@ -18,7 +17,9 @@ pub(super) use super::{
 #[cfg(test)]
 pub(super) use super::private_dir::check_injected_dir_sync_failure;
 #[cfg(windows)]
-pub(super) use super::private_dir::windows_move_file_ex_write_through;
+pub(super) use super::private_dir::{
+    collect_unsynced_ancestors, windows_move_file_ex_write_through,
+};
 
 pub use execute::cleanup_stale_backup_temps_on_startup_for_owner;
 #[cfg(test)]
