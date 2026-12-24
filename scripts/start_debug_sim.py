@@ -141,8 +141,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--min-factions",
         type=int,
-        default=25,
-        help="作成する勢力数の下限（既定: 25、1 以上）",
+        default=20,
+        help="作成する勢力数の下限（既定: 20、1 以上）",
     )
     parser.add_argument(
         "--max-factions",
