@@ -63,6 +63,13 @@ async fn develop_action_requires_core_uses_linear_ap_and_enforces_guards() {
         .await
         .unwrap();
 
+    state.game_rules.write().protectorate_point_tribute_pct = 50;
+    sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,2,1,?)")
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let mut events = state.broadcast_tx.subscribe();
     let mut diff_rx = state.broadcast_diff_tx.subscribe();
 
     // 0) 非中核マス (11,10) は開発不可で AP を消費しない
@@ -106,6 +113,8 @@ async fn develop_action_requires_core_uses_linear_ap_and_enforces_guards() {
     )
     .await;
     assert_eq!(r1[1], STATUS_OK);
+    let event: serde_json::Value = serde_json::from_slice(&events.try_recv().unwrap()[1..]).unwrap();
+    assert_eq!(event["affected_faction_ids"], serde_json::json!([1, 2]));
     assert_eq!(u32::from_le_bytes(r1[2..6].try_into().unwrap()), 900);
     assert_eq!(u16::from_le_bytes(r1[8..10].try_into().unwrap()), 100);
     assert_eq!(state.board.read().development_at(10, 10), 2);

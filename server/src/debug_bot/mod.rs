@@ -431,9 +431,14 @@ async fn run_step_checked_inner(
                 state.broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(dv, chunk));
             }
             for &fid in &tactical_plan.updated_dev_factions {
+                let mut affected = vec![i64::from(fid)];
+                if rules_cfg.protectorate_point_tribute_pct > 0 {
+                    affected.extend(dip.suzerain_of.get(&i64::from(fid)).copied());
+                }
                 let ev = serde_json::json!({
                     "type": "faction_points_updated",
                     "faction_id": fid,
+                    "affected_faction_ids": affected,
                 });
                 state.broadcast_event_frame(crate::protocol::encode_event_json(&ev.to_string()));
             }
@@ -465,6 +470,7 @@ async fn run_step_checked_inner(
             let ev = serde_json::json!({
                 "type": "faction_points_updated",
                 "faction_id": fid,
+                "affected_faction_ids": [fid],
             });
             state.broadcast_event_frame(crate::protocol::encode_event_json(&ev.to_string()));
         }

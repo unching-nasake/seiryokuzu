@@ -1,3 +1,5 @@
+import { handleSeasonRulesServerEvent } from './hooks/serverEvent/seasonRulesEvents';
+import type { ServerEventDeps } from './hooks/serverEvent/types';
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -433,5 +435,50 @@ it('保護国タブを開いたときに最新勢力取得を通知し、他タ�
   } finally {
     act(() => render(null, root));
     expect(protectorateTabOpenRef.current).toBe(false);
+  }
+});
+
+it('開発・送金は当事者だけ詳細を更新し、連続通知を末尾に集約する', async () => {
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  const root = doc.body as unknown as Element;
+  let seq = 0;
+  const list = vi.fn();
+  const draw = () => act(async () => {
+    render(h(FactionModal, {
+      user: { faction_id: 2, permissions: {} }, refreshSeq: 0, pointRefreshSeq: seq, factions: [],
+      diplomacy: { wars: [], ceasefire_proposals: [] }, initialCoreQuota: 1, phase: 'active',
+    } as unknown as FactionModalProps), root);
+  });
+  const notify = async (ids?: number[], fid?: number) => {
+    handleSeasonRulesServerEvent({
+      type: 'faction_points_updated', faction_id: fid, affected_faction_ids: ids,
+    }, {
+      stateRef: { current: { user: { faction_id: 2 } } },
+      setPointRefreshSeq: () => { seq++; }, scheduleListFactions: list,
+    } as unknown as ServerEventDeps);
+    await draw();
+  };
+  const get = vi.spyOn(api, 'getFactionDetail').mockResolvedValue(detail(2, '最新'));
+  try {
+    await draw();
+    get.mockClear();
+    for (let i = 0; i < 15; i++) await notify([1], 1);
+    expect(list).toHaveBeenCalledTimes(15);
+    expect(get).not.toHaveBeenCalled();
+    let finish!: (d: FactionDetail) => void;
+    get.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await notify([1, 2], 1);
+    for (let i = 0; i < 14; i++) await notify([2], 2);
+    expect(get).toHaveBeenCalledTimes(1);
+    await act(async () => { finish(detail(2, '古い')); });
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(doc.body.textContent).not.toContain('古い');
+    await notify();
+    await notify(undefined, 1);
+    await notify([], 1);
+    expect(get).toHaveBeenCalledTimes(5);
+  } finally {
+    act(() => render(null, root));
   }
 });

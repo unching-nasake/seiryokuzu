@@ -112,6 +112,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   } = useBoardViewState();
   const [user, setUser] = useState<UserProfile | null>(null);
   const [factions, setFactions] = useState<FactionSummary[]>([]);
+  const [pointRefreshSeq, setPointRefreshSeq] = useState(0);
   const [factionRefreshSeq, setFactionRefreshSeq] = useState<number>(0);
   const [diplomacy, setDiplomacy] = useState<DiplomacyState>({
     wars: [],
@@ -1488,6 +1489,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     setNotifications,
     setPinnedFactionId,
     setFactionRefreshSeq,
+    setPointRefreshSeq,
     setLogsLiveSignal,
     setLogsResetSignal,
     setOnlineUsersLiveSignal,
@@ -2535,6 +2537,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         onlineCountWsGenRef={onlineCountWsGenRef}
         setOnlineUserCount={setOnlineUserCount}
         factionRefreshSeq={factionRefreshSeq}
+        pointRefreshSeq={pointRefreshSeq}
         boardSyncSeq={boardSummarySeq + cessionActionSeq}
         subscribeLogsLive={subscribeLogsLive}
         logsResetSignal={logsResetSignal}

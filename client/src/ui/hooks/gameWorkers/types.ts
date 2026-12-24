@@ -371,6 +371,7 @@ export interface UseGameWorkersParams {
   setNotifications: Dispatch<StateUpdater<NotificationItem[]>>;
   setPinnedFactionId: Dispatch<StateUpdater<number>>;
   setFactionRefreshSeq: Dispatch<StateUpdater<number>>;
+  setPointRefreshSeq?: Dispatch<StateUpdater<number>>;
   setLogsLiveSignal: Dispatch<StateUpdater<number>>;
   setLogsResetSignal: Dispatch<StateUpdater<number>>;
   setOnlineUsersLiveSignal: Dispatch<StateUpdater<number>>;

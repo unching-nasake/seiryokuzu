@@ -322,6 +322,7 @@ export function createServerEventDispatcher(deps: NetWorkerHandlerDeps) {
       setCessionConfirm: params.setCessionConfirm,
       invalidateCessionProposal: params.invalidateCessionProposal,
       setFactionRefreshSeq: params.setFactionRefreshSeq,
+      setPointRefreshSeq: params.setPointRefreshSeq,
       setLogsLiveSignal: params.setLogsLiveSignal,
       setLogsResetSignal: params.setLogsResetSignal,
       setOnlineUsersLiveSignal: params.setOnlineUsersLiveSignal,
