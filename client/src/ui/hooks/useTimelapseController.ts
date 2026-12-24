@@ -359,6 +359,12 @@ export function useTimelapseController({
   const timelapseModeRef = useRef<boolean>(false);
   timelapseModeRef.current = timelapseMode;
   // 個別フレーム読込とシーズン切替の中断・世代を分離し、旧effectが新シーズン取得を中断しないようにする
+  const prefetchRef = useRef<{
+    meta: TimelapseFrameMeta;
+    season: TimelapseSeason;
+    controller: AbortController;
+    result: ReturnType<typeof loadTimelapseFrame>;
+  } | null>(null);
   const timelapseAbortRef = useRef<AbortController | null>(null);
   const timelapseSwitchAbortRef = useRef<AbortController | null>(null);
   const timelapseDownloadAbortRef = useRef<AbortController | null>(null);
@@ -527,7 +533,12 @@ export function useTimelapseController({
       if (!meta || !renderer || !selected) return false;
 
       timelapseAbortRef.current?.abort();
-      const controller = new AbortController();
+      // 次のコマへの移動なら進行中の通信も引き継ぐ。別のシーク先なら破棄する。
+      const pending = prefetchRef.current;
+      prefetchRef.current = null;
+      const prefetched = pending?.meta === meta && pending.season === selected ? pending : null;
+      if (!prefetched) pending?.controller.abort();
+      const controller = prefetched?.controller ?? new AbortController();
       timelapseAbortRef.current = controller;
       const gen = ++timelapseGenRef.current;
       const isStale = () =>
@@ -563,7 +574,7 @@ export function useTimelapseController({
             // 一覧更新後の描画effectがキャッシュ済みの新版を表示する。
             return true;
           }
-          cached = await loadTimelapseFrame(meta, selected, controller.signal);
+          cached = await (prefetched?.result ?? loadTimelapseFrame(meta, selected, controller.signal));
           if (isStale()) return false;
           // 盤面サイズに応じてキャッシュ上限を調整（1000x1000時のメモリ圧迫防止）
           putTimelapseCacheEntry(cache, meta.id, cached, getTimelapseCacheLimit(cached.boardWidth, cached.boardHeight));
@@ -952,6 +963,28 @@ export function useTimelapseController({
       resolveTimelapseLabelWaiter();
     };
   }, [timelapseMode, switching, timelapseIndex, timelapseFrames, timelapseRetrySeq, showTimelapseFrameAt, resolveTimelapseLabelWaiter]);
+
+  // 現在のコマの要求を優先し、その直後に次の1コマだけ先読みする。取得済みデータは表示時にLRUへ移す。
+  useLayoutEffect(() => {
+    const meta = timelapseFrames[timelapseIndex + 1];
+    if (!timelapseMode || switching || !timelapsePlaying || !glPlaybackReady || !selected ||
+        !meta || timelapseCacheRef.current.has(meta.id)) {
+      prefetchRef.current?.controller.abort();
+      prefetchRef.current = null;
+      return;
+    }
+    const controller = new AbortController();
+    const result = loadTimelapseFrame(meta, selected, controller.signal);
+    // 先読み中は通知せず、表示要求が来たときに元のPromiseからエラーを処理する。
+    void result.catch(() => {});
+    prefetchRef.current = { meta, season: selected, controller, result };
+  }, [timelapseMode, switching, timelapsePlaying, glPlaybackReady, selected, timelapseFrames,
+    timelapseIndex]);
+
+  useLayoutEffect(() => () => {
+    prefetchRef.current?.controller.abort();
+    prefetchRef.current = null;
+  }, []);
 
   // リーダーボードを非表示→表示へ切り替えた際、現在表示中フレームの集計を遅延反映する
   useEffect(() => {

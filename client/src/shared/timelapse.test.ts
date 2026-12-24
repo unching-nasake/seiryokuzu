@@ -146,8 +146,8 @@ describe('timelapse shared helpers', () => {
     expect(getTimelapseIntervalMs(1)).toBe(900);
     expect(getTimelapseIntervalMs(2)).toBe(450);
     expect(getTimelapseIntervalMs(4)).toBe(225);
-    expect(getTimelapseIntervalMs(8)).toBe(120);
-    expect(getTimelapseIntervalMs(10)).toBe(120);
+    expect(getTimelapseIntervalMs(8)).toBe(112.5);
+    expect(getTimelapseIntervalMs(10)).toBe(112.5);
     expect(getTimelapseIntervalMs(0)).toBe(900);
     expect(getTimelapseIntervalMs(Number.NaN)).toBe(900);
   });

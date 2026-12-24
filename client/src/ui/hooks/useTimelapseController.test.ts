@@ -37,6 +37,40 @@ describe('タイムラプスフレーム取得', () => {
     vi.useRealTimers();
   });
 
+  it('8倍速で通信に80msかかる次のコマを重複取得せず表示する', async () => {
+    vi.useFakeTimers();
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc);
+    const season = {
+      season_id: 1, season_number: 1, start_unix: 0, end_unix: 1, max_layers: 10, assimilation_required_ticks: 10,
+    };
+    vi.spyOn(api, 'listTimelapseSeasons').mockResolvedValue({ seasons: [season] });
+    vi.spyOn(api, 'listTimelapseFrames').mockResolvedValue({
+      season, factions: [], frames: [1, 2, 3, 4, 5].map(id => ({
+        id, board_width: 4, board_height: 4, tick_number: id, created_at: '',
+      })),
+    });
+    const fetchFrame = vi.fn(async (url: string) => {
+      if (!url.includes('/1?')) await new Promise(resolve => setTimeout(resolve, 80));
+      return new Response(new Uint8Array(128));
+    });
+    vi.stubGlobal('fetch', fetchFrame);
+    const host = mountTimelapseController(doc);
+    try {
+      act(() => host.read().setTimelapseSpeed(8));
+      await act(() => host.read().openTimelapse());
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      for (let i = 0; i < 1000 && host.read().timelapseDisplayedIndex !== 4; i++) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      }
+      expect(host.read().timelapseDisplayedIndex).toBe(4);
+      expect(fetchFrame).toHaveBeenCalledTimes(5);
+      // 112.5ms × 4回。タイマーの端数とテストの1ms刻みを許容する。
+      expect(performance.now()).toBeGreaterThanOrEqual(448);
+      expect(performance.now()).toBeLessThanOrEqual(454);
+    } finally { host.unmount(); }
+  });
+
   it.each(['success', 'missing', 'repeat', 'other'])('入室と切替の先頭版を一度だけ更新する %s', async mode => {
     const doc = new FakeDocument();
     vi.stubGlobal('document', doc);
@@ -213,6 +247,7 @@ describe('タイムラプスフレーム取得', () => {
       expect(uploadFullBoard).not.toHaveBeenCalled();
 
       // 先頭フレーム成功で入室し、インデックス0の盤面・配色・バーが同期される
+      if (mode === 'timeout') vi.useFakeTimers();
       await act(() => controller.openTimelapse());
       await vi.waitFor(() => expect(controller.lastTimelapseFrameIdRef.current).toBe(10));
       expect(controller.timelapseMode).toBe(true);
@@ -228,7 +263,6 @@ describe('タイムラプスフレーム取得', () => {
       );
 
       // 末尾フレーム (index 1) へシークして失敗しても、確定表示 (displayedIndex)・盤面・配色は index 0 のまま維持される
-      if (mode === 'timeout') vi.useFakeTimers();
       act(() => {
         controller.timelapseControls.bar.onSeekIndex(1);
       });

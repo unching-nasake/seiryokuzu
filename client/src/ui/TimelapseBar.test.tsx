@@ -399,6 +399,27 @@ describe('TimelapseBar 折りたたみ操作', () => {
     expect(markers.length).toBe(1);
   });
 
+  it('連続再生中は短い読込を表示せず、250ms以上待つ場合だけ知らせる', async () => {
+    vi.useFakeTimers();
+    const props = makeProps({ timelapsePlaying: true, timelapseLoading: true });
+    const show = (loading: boolean) =>
+      render(<TimelapseBar {...props} timelapseLoading={loading} />, container as unknown as Element);
+    const slot = () => container.findAll(el => el.className.includes('timelapse-loading-slot'))[0].textContent;
+    try {
+      show(true);
+      await vi.advanceTimersByTimeAsync(120);
+      expect(slot()).toBe('');
+      show(false);
+      show(true);
+      await vi.advanceTimersByTimeAsync(249);
+      expect(slot()).toBe('');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(slot()).toContain('読み込み中');
+      show(false);
+      expect(slot()).toBe('');
+    } finally { vi.useRealTimers(); }
+  });
+
   it('読み込み中表示の切り替え中も固定幅スロットを維持してレイアウトを安定させる', () => {
     const props = makeProps({ timelapseLoading: false });
     render(<TimelapseBar {...props} />, container as unknown as Element);

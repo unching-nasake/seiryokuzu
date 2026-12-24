@@ -209,5 +209,5 @@ export function findNextKeyframeIndex(
 /** 再生倍率に応じたタイムラプスコマ送り間隔 (ms) を返す */
 export function getTimelapseIntervalMs(speed: number): number {
   const safeSpeed = Number.isFinite(speed) && speed > 0 ? speed : 1;
-  return Math.max(120, Math.round(900 / safeSpeed));
+  return 900 / Math.min(safeSpeed, 8);
 }
