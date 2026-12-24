@@ -1016,7 +1016,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(pendingRef.current).toBeNull();
   });
 
-  for (const status of [408, 499, 200, 500]) it(status + ' 直接送金の結果不明IDはタブ往復・再マウント・別入力で失われず、別本人に再利用せず、残高不足/凍結でも照会できる', async ({
+  for (const status of [408, 499, 200, 'invalid', 403, 500] as const) it(status + ' 直接送金の結果不明IDはタブ往復・再マウント・別入力で失われず、別本人に再利用せず、残高不足/凍結でも照会できる', async ({
     onTestFinished,
   }) => {
     clearStoredPendingSendOpsForTests();
@@ -1074,8 +1074,20 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       onToast,
     };
 
-    // 1) 初回送金の結果不明
-    sendSpy.mockRejectedValueOnce(new ApiError(status, 'gateway timeout'));
+    // 初回送金の確定後に応答だけが失われる。照会は同一IDの記録だけを返す。
+    const ledger = new Map<string, number>();
+    const transport = vi.fn(async (_url: string, opts: RequestInit) => {
+      const headers = new Headers(opts.headers);
+      const key = headers.get('x-idempotency-key')!;
+      if (headers.has('x-point-op-check-only')) {
+        return Response.json({ ok: true, amount: ledger.get(key), remaining_points: 0 });
+      }
+      if (status === 403) return Response.json({ error: '権限なし' }, { status });
+      ledger.set(key, 500);
+      if (status === 'invalid') return Response.json({ ok: true });
+      return new Response('{', { status, headers: { 'Content-Type': 'application/json' } });
+    });
+    vi.stubGlobal('fetch', transport);
     act(() => render(h(FactionPointsPanel, baseProps), root));
     const sel = findAll(root as unknown as FakeEl, (n) => String(n.tagName ?? '').toUpperCase() === 'SELECT')[0];
     const inp = findAll(root as unknown as FakeEl, (n) => String(n.tagName ?? '').toUpperCase() === 'INPUT')[0];
@@ -1089,16 +1101,33 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     )[0];
     await act(async () => {
       emit(sendBtn, 'click');
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      await sendSpy.mock.results[0].value.catch(() => {});
     });
     expect(sendSpy).toHaveBeenCalledTimes(1);
     const firstOpId = sendSpy.mock.calls[0][3]?.idempotencyKey;
     expect(firstOpId).toBeTruthy();
 
-    expect(findAll(root as unknown as FakeEl, (el) =>
-      el.tagName === 'BUTTON' && el.textContent === '前回の送金結果を確認')).toHaveLength(1);
+    const checks = () => findAll(root as unknown as FakeEl, (el) =>
+      el.tagName === 'BUTTON' && el.textContent === '前回の送金結果を確認');
+    if (status === 403) {
+      expect(checks()).toHaveLength(0);
+      expect(ledger.size).toBe(0);
+      return;
+    }
+    expect(checks()).toHaveLength(1);
+    if (status !== 500) {
+      await act(async () => {
+        emit(checks()[0], 'click');
+        await sendSpy.mock.results[1].value;
+      });
+      expect(sendSpy.mock.calls[1][3]).toMatchObject({ idempotencyKey: firstOpId, checkOnly: true });
+      expect(transport).toHaveBeenCalledTimes(2);
+      expect([...ledger.keys()]).toEqual([firstOpId]);
+      expect(checks()).toHaveLength(0);
+      return;
+    }
+    act(() => render(h(FactionPointsPanel, { ...baseProps, seasonId: 2 }), root));
+    expect(checks()).toHaveLength(0);
     // 2) タブ往復・モーダル再表示を模擬してアンマウント→再マウント、さらに別入力を行っても未確定送金は残る
     act(() => render(null, root));
     act(() => render(h(FactionPointsPanel, baseProps), root));
