@@ -3,6 +3,12 @@ import {
   collectDevHeatmapCells,
   collectLayerHeatmapCells,
   drawLayerHeatmapValuesFromRaw,
+  evaluateDevHeatmapRgb,
+  evaluateLayerHeatmapRgb,
+  getDevHeatmapLegendItems,
+  getLayerHeatmapLegendItems,
+  HEATMAP_GRAY_RGB,
+  heatmapRgbToHex,
   LAYER_HEATMAP_VALUE_MIN_ZOOM,
   renderDevHeatmapCells,
 } from './layerHeatmap';
@@ -144,5 +150,29 @@ describe('layerHeatmap', () => {
 
     renderDevHeatmapCells(ctx, { cx: 1.5, cy: 1.5, zoom: 20 }, 120, 120, cells);
     expect(fillText.mock.calls.map((c) => c[0])).toEqual(['1', '3']);
+  });
+
+  it('重ね塗り層数・開発度の凡例と実色が一致し、最大層数1/2/3/15/16/100の境界で正しく表示される', () => {
+    const grayHex = heatmapRgbToHex(HEATMAP_GRAY_RGB);
+    expect(getLayerHeatmapLegendItems(1)).toEqual([{ label: '1層', color: grayHex }]);
+    expect(getLayerHeatmapLegendItems(2)).toEqual([
+      { label: '1層', color: grayHex },
+      { label: '2層', color: heatmapRgbToHex(evaluateLayerHeatmapRgb(2, 2)) },
+    ]);
+    expect(getLayerHeatmapLegendItems(3)).toEqual([
+      { label: '1層', color: grayHex },
+      { label: '2層', color: heatmapRgbToHex(evaluateLayerHeatmapRgb(2, 3)) },
+      { label: '最大層', color: heatmapRgbToHex(evaluateLayerHeatmapRgb(3, 3)) },
+    ]);
+    expect(getLayerHeatmapLegendItems(15).map((i) => i.label)).toEqual(['1層', '2層', '中間', '最大層']);
+    expect(getLayerHeatmapLegendItems(16).map((i) => i.label)).toEqual(['1層', '2層', '中間', '最大層']);
+    expect(getLayerHeatmapLegendItems(100)[0].color).toBe(grayHex);
+    expect(evaluateLayerHeatmapRgb(2, 100)).not.toEqual(evaluateLayerHeatmapRgb(1, 100));
+
+    // 開発度0フォールバックは1と同じ灰色、1〜5はすべて異なる離散色
+    expect(evaluateDevHeatmapRgb(0)).toEqual(HEATMAP_GRAY_RGB);
+    const devItems = getDevHeatmapLegendItems();
+    expect(devItems.map((i) => i.label)).toEqual(['1', '2', '3', '4', '5']);
+    expect(new Set(devItems.map((i) => i.color)).size).toBe(5);
   });
 });

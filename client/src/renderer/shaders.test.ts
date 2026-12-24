@@ -227,12 +227,18 @@ describe('非標準表示モードでの点滅・ハイライト視認性シェ�
     }
   });
 
-  it('重ね塗り層数・中核/同化・外交・明色/暗色の全代表色で勢力ハイライトの点滅振幅が十分確保される', () => {
+  it('重ね塗り層数・開発度・中核/同化・外交・明色/暗色の全代表色で勢力ハイライトの点滅振幅が十分確保される', () => {
     const samples: Array<{ name: string; color: Vec3 }> = [
-      { name: '重ね塗り1層(緑)', color: [0.2, 0.72, 0.48] },
+      { name: '重ね塗り1層(灰)', color: [0.42, 0.48, 0.58] },
+      { name: '重ね塗り2層(緑)', color: [0.2, 0.72, 0.48] },
       { name: '重ね塗り中間(黄)', color: [0.96, 0.84, 0.2] },
       { name: '重ね塗り高層(橙)', color: [0.96, 0.4, 0.12] },
       { name: '重ね塗り最大(紅)', color: [0.9, 0.08, 0.36] },
+      { name: '開発度1(灰)', color: [0.42, 0.48, 0.58] },
+      { name: '開発度2(水色)', color: [0.18, 0.68, 0.96] },
+      { name: '開発度3(緑)', color: [0.22, 0.78, 0.46] },
+      { name: '開発度4(黄)', color: [0.98, 0.8, 0.18] },
+      { name: '開発度5(赤橙)', color: [0.98, 0.32, 0.16] },
       { name: '中核(金)', color: [0.95, 0.86, 0.35] },
       { name: '同化中(水)', color: [0.35, 0.9, 1.0] },
       { name: '外交・自勢力(緑)', color: [0.16, 0.78, 0.52] },
@@ -250,6 +256,19 @@ describe('非標準表示モードでの点滅・ハイライト視認性シェ�
       const lumaDiff = Math.abs(luma(high) - luma(low));
       expect(lumaDiff, `${s.name} の点滅輝度振幅`).toBeGreaterThanOrEqual(0.19);
     }
+  });
+
+  it('シェーダーが開発度1〜5の離散色・0フォールバック・1層灰色と2層以上分離の定義を持つ', () => {
+    expect(FRAGMENT_SHADER_SRC).toContain('if (layers <= 1u)');
+    expect(FRAGMENT_SHADER_SRC).toContain('if (dev <= 1u)');
+    expect(FRAGMENT_SHADER_SRC).toContain('if (dev == 2u)');
+    expect(FRAGMENT_SHADER_SRC).toContain('if (dev == 3u)');
+    expect(FRAGMENT_SHADER_SRC).toContain('if (dev == 4u)');
+    expect(FRAGMENT_SHADER_SRC).toContain('return vec3(0.42, 0.48, 0.58);');
+    expect(FRAGMENT_SHADER_SRC).toContain('return vec3(0.18, 0.68, 0.96);');
+    expect(FRAGMENT_SHADER_SRC).toContain('return vec3(0.22, 0.78, 0.46);');
+    expect(FRAGMENT_SHADER_SRC).toContain('return vec3(0.98, 0.80, 0.18);');
+    expect(FRAGMENT_SHADER_SRC).toContain('return vec3(0.98, 0.32, 0.16);');
   });
 
   it('外交モード・通常赤系セルでは戦争点滅の振幅が確保され、重ね塗りモードでは国境線点滅で振幅が確保される', () => {

@@ -132,6 +132,25 @@ describe('protocol binary helpers and converters', () => {
     writeRawCell(raw, 7, { terrain: 1, colorId: 12, layers: 15, factionId: 3 });
     packCellToRgba8ui(raw, 7, gpu, 10, 15);
     expect(gpu[29] & 0x0f).toBe(15);
+
+    // 境界値: maxLayers = 1, 2, 15, 16, 100 で 1層と2層以上が正しく量子化されること
+    for (const [cap, rawLayer, expected] of [
+      [1, 1, 1],
+      [2, 1, 1],
+      [2, 2, 2],
+      [15, 1, 1],
+      [15, 2, 2],
+      [16, 1, 1],
+      [16, 2, 2],
+      [16, 16, 15],
+      [100, 1, 1],
+      [100, 2, 2],
+      [100, 100, 15],
+    ] as const) {
+      writeRawCell(raw, 7, { terrain: 1, colorId: 12, layers: rawLayer, factionId: 3 });
+      packCellToRgba8ui(raw, 7, gpu, 10, cap);
+      expect(gpu[29] & 0x0f, `cap=${cap}, raw=${rawLayer}`).toBe(expected);
+    }
   });
 
   it('7bit の同化カウントと旧中核 TTL (16や100を含む) を独立に読み取る', () => {
