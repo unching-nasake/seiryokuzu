@@ -694,7 +694,6 @@ export function planMultiSelectExecution(
     const y = (key - x) / boardWidth;
     const baseConnected = encScanCache.coreConnectedCellsByFaction.get(params.myFactionId);
     if (virtualCoreConnected.has(key) || baseConnected?.has(key)) {
-      virtualSupplied.add(key);
       return true;
     }
     const ok = isCellSupplied(
@@ -892,7 +891,7 @@ export function planMultiSelectExecution(
       virtualCoreCoords.push({ x, y, owner });
       if (owner === params.myFactionId) {
         cachedHasExistingCore = true;
-        return propagateVirtualCoreConnected(key);
+        return remainingCount > 0 && propagateVirtualCoreConnected(key);
       }
     }
     return false;
@@ -991,7 +990,8 @@ export function planMultiSelectExecution(
   /** 自勢力セルが新たに補給可能になったとき、陸続きの既存孤立クラスタと隣接候補をフロンティアへ解放する */
   const propagateVirtualSupplied = (startKey: number): void => {
     if (virtualSupplied.has(startKey)) return;
-    virtualUnsupplied.delete(startKey);
+    // 実盤面の中核連結成分は初期フロンティアで評価済み。今回開通した成分だけを辿る。
+    const baseConnected = encScanCache.coreConnectedCellsByFaction.get(params.myFactionId);
     const queue: number[] = [startKey];
     virtualSupplied.add(startKey);
     let head = 0;
@@ -1013,7 +1013,7 @@ export function planMultiSelectExecution(
         for (let nx = minX; nx <= maxX; nx++) {
           if (nx === kx && ny === ky) continue;
           const nk = cellKey(nx, ny, boardWidth);
-          if (virtualSupplied.has(nk)) continue;
+          if (virtualSupplied.has(nk) || baseConnected?.has(nk)) continue;
           if (ownerAt(nk) !== params.myFactionId) continue;
           virtualSupplied.add(nk);
           queue.push(nk);
@@ -1030,6 +1030,7 @@ export function planMultiSelectExecution(
       virtualSuppliedByAlly.set(allyFid, set);
     }
     if (set.has(startKey)) return;
+    const baseConnected = encScanCache.coreConnectedCellsByFaction.get(allyFid);
     const queue: number[] = [startKey];
     set.add(startKey);
     let head = 0;
@@ -1046,7 +1047,7 @@ export function planMultiSelectExecution(
         for (let nx = minX; nx <= maxX; nx++) {
           if (nx === kx && ny === ky) continue;
           const nk = cellKey(nx, ny, boardWidth);
-          if (set.has(nk)) continue;
+          if (set.has(nk) || baseConnected?.has(nk)) continue;
           if (ownerAt(nk) !== allyFid) continue;
           set.add(nk);
           queue.push(nk);
@@ -1325,7 +1326,7 @@ export function planMultiSelectExecution(
             promoteVirtualCore(nx, ny, nkey, owner);
             remainingByOwner[owner] -= 1;
             nonCoresByOwner[owner] -= 1;
-            if (owner === params.myFactionId) enqueueAdjacentNeighbors(nx, ny);
+            if (remainingCount > 0 && owner === params.myFactionId) enqueueAdjacentNeighbors(nx, ny);
             if (remainingByOwner[owner] <= 0 || nonCoresByOwner[owner] === 0) return;
           }
         }
@@ -1335,6 +1336,8 @@ export function planMultiSelectExecution(
 
   const updateVirtualStateAfterStep = (chosen: PaintCandidate, ally: number): void => {
     if (chosen.kind === 'reinforce') return;
+    // 最終手でも自国の予測中核座標（連結昇格を含む）は実行時に必要。
+    if (remainingCount === 0 && ally) return;
     const owner = ally || params.myFactionId;
     const corePrio = getCorePriorityIfChosen(chosen, owner);
     virtualAcquired.add(chosen.key);
@@ -1421,7 +1424,7 @@ export function planMultiSelectExecution(
       addedNewPortSea = promoteVirtualCore(chosen.x, chosen.y, chosen.key, owner) || addedNewPortSea;
       if (corePrio === 1) remainingByOwner[owner] -= 1;
       if (owner === params.myFactionId) {
-        propagateVirtualSupplied(chosen.key);
+        if (remainingCount > 0) propagateVirtualSupplied(chosen.key);
       } else if (
         addCoastalCellBySea(
           rawCells,
@@ -1435,7 +1438,7 @@ export function planMultiSelectExecution(
       ) {
         virtualCoastalVersion += 1;
       }
-    } else if (owner === params.myFactionId) {
+    } else if (remainingCount > 0 && owner === params.myFactionId) {
       // 既に中核連結している自勢力マスに隣接して取得した場合は発進港海域を更新する
       // 冷キャッシュ時でも実盤面の中核連結集合を遅延初期化して判定する（候補ごとの全走査なし）
       const baseConnected = ensureFactionCoreConnectedCells(
@@ -1483,6 +1486,7 @@ export function planMultiSelectExecution(
       if (corePrio === 0) nonCoresByOwner[owner] += 1;
       else if (nonCoresByOwner[owner] > 0) promoteConnectedVirtualCores(chosen.x, chosen.y, owner);
     }
+    if (remainingCount === 0) return;
     // 先行手で非戦争勢力を攻撃した場合は、サーバーと同じ自動参戦条件で仮想戦役・交戦関係・海上補給を更新する
     if (
       chosen.needsWarConfirm &&
