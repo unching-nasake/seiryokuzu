@@ -807,6 +807,9 @@ impl AppState {
         self.ensure_timelapse_capture_seq_synced_for_season(season_id)
             .await?;
         let tl_capture_seq = self.next_timelapse_capture_seq();
+        // 滅亡で所属が変わる間は旧盤面の塗り数と確定後の所属を混在させない。
+        let rankings_guard = (!newly_extinct_factions.is_empty())
+            .then(|| self.begin_player_rankings_mutation());
         let db_commit_started = Instant::now();
         let TickEvents {
             extinct_member_uids,
@@ -852,6 +855,14 @@ impl AppState {
                 planned_conditional_ceasefires: &planned_conditional_ceasefires,
             })
             .await?;
+        #[cfg(test)]
+        {
+            let gate = self.tick_extinction_committed_hook.lock().take();
+            if let Some((ready, resume)) = gate {
+                ready.notify_one();
+                resume.notified().await;
+            }
+        }
         let PreparedTickPayloads {
             final_cells,
             final_painters,
@@ -976,6 +987,7 @@ impl AppState {
             .store(next_boost, Ordering::Release);
         // 決算カウント等のインメモリ状態反映後に勢力キャッシュ世代を進め、新旧混在を確実に検知させる
         self.invalidate_factions_cache();
+        drop(rankings_guard);
 
         let effective_slot_now = slot_now.unwrap_or(target_now);
         let tick_num = self.tick_number_at(effective_slot_now);

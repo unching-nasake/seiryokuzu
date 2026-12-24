@@ -938,6 +938,14 @@ pub async fn get_player_rankings(
             Ok(c) => c,
             Err(e) => return api_internal_err("プレイヤーランキング集計タスク失敗", e),
         };
+        #[cfg(test)]
+        {
+            let gate = state.rankings_counted_hook.lock().take();
+            if let Some((ready, resume)) = gate {
+                ready.notify_one();
+                resume.notified().await;
+            }
+        }
         let rows = if counts.is_empty() {
             Vec::new()
         } else {

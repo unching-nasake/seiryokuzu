@@ -313,6 +313,10 @@ pub struct AppState {
     #[cfg(test)]
     pub(crate) player_rankings_before_store_hook: Mutex<Option<Box<dyn FnMut() + Send>>>,
     #[cfg(test)]
+    pub(crate) rankings_counted_hook: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+    #[cfg(test)]
+    pub(crate) tick_extinction_committed_hook: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+    #[cfg(test)]
     pub(crate) annexation_committed_hook: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     #[cfg(test)]
     pub(crate) admin_auth_resolved_count: AtomicUsize,
@@ -615,6 +619,10 @@ impl AppState {
             backup_rotate_test_hook: Mutex::new(None),
             #[cfg(test)]
             player_rankings_before_store_hook: Mutex::new(None),
+            #[cfg(test)]
+            rankings_counted_hook: Mutex::new(None),
+            #[cfg(test)]
+            tick_extinction_committed_hook: Mutex::new(None),
             #[cfg(test)]
             annexation_committed_hook: Mutex::new(None),
             #[cfg(test)]
