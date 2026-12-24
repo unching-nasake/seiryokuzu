@@ -160,6 +160,7 @@ pub struct AutoPaintVersionTracker {
 
 #[derive(Debug, Clone)]
 pub struct PendingRecolorLog {
+    pub chunk_id: usize,
     pub season_id: i64,
     pub map_generation: u64,
     pub user_id: i64,
@@ -249,8 +250,8 @@ pub struct AppState {
     pub ceasefire_reject_cooldown: DashMap<(i64, i64), Instant>,
     pub ceasefire_accept_cooldown: DashMap<(i64, i64), Instant>,
     pub ceasefire_cancel_cooldown: DashMap<(i64, i64), Instant>,
-    pub campaign_ceasefire_reject_cooldown: DashMap<(i64, i64), Instant>,
-    pub campaign_ceasefire_cancel_cooldown: DashMap<(i64, i64), Instant>,
+    pub campaign_ceasefire_reject_cooldown: DashMap<(i64, i64, i64), Instant>,
+    pub campaign_ceasefire_cancel_cooldown: DashMap<(i64, i64, i64), Instant>,
     pub cession_reject_cooldown: DashMap<(i64, i64, bool), Instant>,
     pub cession_accept_cooldown: DashMap<(i64, i64), Instant>,
     pub cession_cancel_cooldown: DashMap<(i64, i64, bool), Instant>,

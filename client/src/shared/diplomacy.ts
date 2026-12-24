@@ -327,7 +327,7 @@ export function hasJoinInvitation(c: Campaign, fid: number, d: DiplomacyState) {
   if (!alliance || !me) return false;
   const opponents = c.members.filter(
     m =>
-      Boolean(m.attacking) !== Boolean(me.attacking) &&
+      !c.closed?.some(([who, opp]) => who === fid && opp === m.id) && Boolean(m.attacking) !== Boolean(me.attacking) &&
       m.joined &&
       m.alive &&
       m.leader &&
@@ -367,7 +367,7 @@ export function pendingDiplomacy(d: DiplomacyState, fid: number) {
     const { inTruce, atWar } = opponents ??= campaignOpponents(fid, d);
     return c.members.some(
       m =>
-        Boolean(m.attacking) !== Boolean(me.attacking) &&
+        !c.closed?.some(([who, opp]) => who === fid && opp === m.id) && Boolean(m.attacking) !== Boolean(me.attacking) &&
         m.joined &&
         m.alive &&
         m.leader &&
@@ -450,14 +450,14 @@ export function resolveSupport(d: DiplomacyState, fid: number, enabled = true): 
     if (!me) continue;
 
     // 1. 同盟メンバーとしての参戦・任意参戦
-    if (alliance && me.alliance_id === alliance.id) {
+    if (alliance && !me.seat_expired && me.alliance_id === alliance.id) {
       if (!me.joined) {
         if (hasJoinInvitation(c, fid, d)) {
           const { inTruce, atWar } = campaignOpponents(fid, d);
           const immediateOpps = c.members
             .filter(
               m =>
-                Boolean(m.attacking) !== Boolean(me.attacking) &&
+                !c.closed?.some(([who, opp]) => who === fid && opp === m.id) && Boolean(m.attacking) !== Boolean(me.attacking) &&
                 m.joined &&
                 m.alive &&
                 m.leader &&
@@ -472,7 +472,7 @@ export function resolveSupport(d: DiplomacyState, fid: number, enabled = true): 
           }
         }
       } else {
-        const sameSide = new Set(c.members.filter(m => m.alive && m.joined && m.alliance_id === alliance.id && m.id !== fid).map(m => m.id));
+        const sameSide = new Set(c.members.filter(m => m.alive && m.joined && !m.seat_expired && m.alliance_id === alliance.id && m.id !== fid).map(m => m.id));
         const enemies = new Set<number>();
         for (const w of pairs) {
           if (w.faction_a === fid) enemies.add(w.faction_b);
@@ -566,6 +566,7 @@ export function groupWarsByCampaignId(wars: ReadonlyArray<WarEntry>): Map<number
 export function campaignStats(c: Campaign, wars: WarEntry[]) {
   const roster = new Map(c.members.map(m => [m.id, { ...m, enemies: [] as number[] }]));
   const joint = new Set<WarEntry>();
+  const representatives = new Map<number, Set<number>>();
   const leaders = new Set<number>();
   for (const w of wars) {
     if (w.war_id !== c.id) continue;
@@ -587,11 +588,15 @@ export function campaignStats(c: Campaign, wars: WarEntry[]) {
       joint.add(w);
       leaders.add(a.leader);
       leaders.add(b.leader);
+      for (const [from, to] of [[a.leader, b.leader], [b.leader, a.leader]]) {
+        if (!representatives.has(from)) representatives.set(from, new Set());
+        representatives.get(from)!.add(to);
+      }
     }
   }
   const members = Array.from(roster.values());
   const sum = (attack: boolean) => members.reduce((n, m) => n + (Boolean(m.attacking) === attack ? m.captured : 0), 0);
-  return { roster, members, leaders, joint, attack: sum(true), defense: sum(false) };
+  return { roster, members, leaders, representatives, joint, attack: sum(true), defense: sum(false) };
 }
 
 export interface WarScope {
@@ -658,6 +663,13 @@ export function buildDeclareWarScope(
     immediate: normalizeWarScopeIds(immediate),
     waiting: normalizeWarScopeIds(waiting),
   };
+}
+
+/** 初回GET前の空の外交状態では、単独防衛と判断しない。 */
+export function singleWarScopeVersion(d: DiplomacyState, actor: number, target: number) {
+  if (actor <= 0 || !d?.alliances || !d.protectorates) return undefined;
+  const scope = buildDeclareWarScope(d, actor, [target]);
+  return scope.immediate.includes(target) ? computeWarScopeVersion(scope.immediate, scope.waiting) : undefined;
 }
 
 export function warWarning(d: DiplomacyState, fid: number, targets: number[], factions: ReadonlyMap<number, FactionSummary>) {

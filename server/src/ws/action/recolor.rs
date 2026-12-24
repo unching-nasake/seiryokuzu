@@ -125,7 +125,7 @@ pub(super) async fn execute_recolor_fast_path(
         return frame;
     }
 
-    let ((applied_cell, _), board_ver) = {
+    let ((applied_cell, _), board_ver, chunk_id) = {
         let mut board = state.board.write();
         let res = board.apply_evaluated_action_with_rules(
             msg.x as usize,
@@ -139,7 +139,7 @@ pub(super) async fn execute_recolor_fast_path(
         );
         // チャンク保存は定期フラッシュ（5秒間隔）およびバックアップ前・シャットダウン時フラッシュへ委譲するため dirty_chunks はクリアしない
         let start_ver = state.bump_recolor_version();
-        (res, start_ver)
+        (res, start_ver, board.chunk_id(msg.x as usize, msg.y as usize))
     };
     drop(session_tx.take());
 
@@ -171,6 +171,7 @@ pub(super) async fn execute_recolor_fast_path(
             pending.remove(0);
         }
         pending.push(crate::state::PendingRecolorLog {
+            chunk_id,
             season_id,
             map_generation: map_gen,
             user_id: uid,

@@ -1162,6 +1162,7 @@ if (msg.status === STATUS_WAR_CONFIRM) {
   playNoticeSound();
   const cur = params.stateRef.current;
   const hi = params.hoverInfoRef.current;
+  params.scheduleDiplomacyRefreshNow?.();
   const serverCost =
     typeof msg.costAp === 'number' && msg.costAp > 0 ? msg.costAp : undefined;
   params.setPendingWar({

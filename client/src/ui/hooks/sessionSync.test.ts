@@ -703,7 +703,7 @@ it('外交・シーズン応答待ちに勢力一覧HTTPだけ完了して別勢
   }
 });
 
-it('実際の一覧取得開始→WS war_declared 受信→旧GET解決→再取得失敗でも解除対象だけが0のまま残る', async () => {
+it.each(['先着','後着','独立'])('WS war_declared と旧GET（%s）後の再取得失敗でも解除対象だけが0のまま残る', async order => {
   vi.useFakeTimers();
   const prevWindow = (globalThis as { window?: unknown }).window;
   (globalThis as { window?: unknown }).window = {
@@ -781,6 +781,10 @@ it('実際の一覧取得開始→WS war_declared 受信→旧GET解決→再取
     sync.refreshFactionsNow();
     expect(factionsSpy).toHaveBeenCalledTimes(1);
 
+    if (order === '先着') {
+      resolveStale(staleList);
+      await vi.runAllTimersAsync();
+    }
     // 2. 実際の war_declared イベントを適用（旧宗主国2・自動参戦同盟国3のみ保護解除）
     handleDiplomacyServerEvent(
       {
@@ -791,7 +795,7 @@ it('実際の一覧取得開始→WS war_declared 受信→旧GET解決→再取
         defender_name: '旧宗主国',
         attacker_protection_broken: false,
         protection_broken_faction_ids: [2, 3],
-        from_independence: true,
+        from_independence: order === '独立',
         actor_user_id: 1,
       },
       {

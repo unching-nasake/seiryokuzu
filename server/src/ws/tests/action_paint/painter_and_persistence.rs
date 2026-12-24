@@ -274,7 +274,7 @@ async fn cell_painter_records_initial_claim_ignores_reinforce_and_recolor_and_up
             y: 10,
             mode: ActionMode::Paint,
             color_id: 10,
-            confirm_war: Some(WarConfirm::new(1, 2, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(1, 2, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[1], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -357,7 +357,7 @@ async fn manual_capture_tracks_war_captures_from_first_strike_and_both_sides() {
             y: 10,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -565,7 +565,7 @@ async fn manual_paint_persists_painter_and_encirclement_clear_without_periodic_f
             y: 10,
             mode: ActionMode::Paint,
             color_id: 10,
-            confirm_war: Some(WarConfirm::new(1, 2, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(1, 2, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[1], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;

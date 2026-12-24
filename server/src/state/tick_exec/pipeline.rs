@@ -724,7 +724,7 @@ impl AppState {
             .await?;
 
 
-        let payloads = self
+        let mut payloads = self
             .prepare_tick_payloads(
                 board_width,
                 board_height,
@@ -759,7 +759,7 @@ impl AppState {
         }
 
         // 差分の抽出とソートは SQLite 書き込み開始前に完了させる。
-        let (tick_encirclement, encirclement_diff) = if report.encirclement_changed {
+        let (mut tick_encirclement, encirclement_diff) = if report.encirclement_changed {
             let board = Arc::clone(&self.board);
             tokio::task::spawn_blocking(move || {
                 let diff = crate::db::prepare_encirclement_diff(
@@ -835,14 +835,15 @@ impl AppState {
                 next_settlement_elapsed,
                 protectorate_transfer_logs: &protectorate_transfer_logs,
                 extinction_loot_logs: &extinction_loot_logs,
-                report: &report,
+                report: &mut report,
                 auto_sim_for_tx: &auto_sim_for_tx,
                 faction_names: &faction_names,
                 extinct_fid_set: &extinct_fid_set,
                 newly_extinct_logs: &newly_extinct_logs,
                 faction_updates,
                 point_updates,
-                payloads: &payloads,
+                payloads: &mut payloads,
+                tick_encirclement: &mut tick_encirclement,
                 board_width,
                 board_height,
                 encirclement_diff: &encirclement_diff,

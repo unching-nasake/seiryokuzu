@@ -1770,3 +1770,59 @@ async fn bot_does_not_auto_join_alliance_led_by_online_human() {
     .unwrap();
     assert_eq!(joined_after_offline, 1);
 }
+
+#[tokio::test]
+async fn bot_campaign_ceasefire_accepts_actual_sender_only() {
+    for both in [false,true] {
+    let state = setup_n_faction_state(4).await;
+    let season_id = state.current_season_id();
+    let mut db=state.pool.acquire().await.unwrap();
+    for sql in ["INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'東',100)",
+        "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,1),(1,1,4)",
+        "INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,3,2,'2026')"] {
+        sqlx::query(sql).execute(&mut *db).await.unwrap();
+    }
+    let war=crate::db::wars::declare(&mut db,season_id,1,2,"2026").await.unwrap();
+    for sender in 2..=3 {
+        if !both && sender==2 {
+            sqlx::query("INSERT INTO ceasefire_cooldowns VALUES(1,?,1,2,100),(1,?,2,1,100)").bind(war).bind(war).execute(&mut *db).await.unwrap();
+        } else {
+            sqlx::query("INSERT INTO war_offers(war_id,sender,recipient,expires_tick,effective_tick) VALUES(?,?,1,10,11)").bind(war).bind(sender).execute(&mut *db).await.unwrap();
+        }
+    }
+    drop(db);
+    update_config(
+        &state,
+        DebugBotConfig {
+            mode: DebugBotMode::Full,
+            seed: 812,
+            war_declare_prob: 0.0,
+            ally_join_prob: 0.0,
+            ceasefire_prob: 1.0,
+            alliance_prob: 0.0,
+            alliance_join_prob: 0.0,
+            alliance_leave_prob: 0.0,
+            alliance_manage_prob: 0.0,
+            protectorate_prob: 0.0,
+            protectorate_release_prob: 0.0,
+            diplomacy_interval_steps: 1,
+            max_tactical_actions_per_step: 0,
+            ..Default::default()
+        },
+    );
+    {
+        let mut rt = state.debug_bot.lock();
+        for fid in 1..=4i64 {
+            rt.personalities.insert(fid, profile::BotPersonality::Defensive);
+        }
+    }
+
+    let rep = run_step(&state).await.expect("joint ceasefire step should succeed");
+
+    assert_eq!(rep.strategy.campaign_ceasefires_scheduled,if both {2} else {1});
+    sqlx::query("UPDATE membership_clock SET ticks=10").execute(&state.pool).await.unwrap();
+    state.execute_hourly_tick(true).await.unwrap();
+    let remaining:Vec<i64>=sqlx::query_scalar("SELECT faction_b FROM diplomacy_wars WHERE war_id=?").bind(war).fetch_all(&state.pool).await.unwrap();
+    assert_eq!(remaining,if both {vec![]} else {vec![2]});
+    }
+}

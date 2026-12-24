@@ -266,7 +266,7 @@ export function buildTimelapseSeekbarEventMarkers(
     const markerKind: 'war' | 'extinct' | 'other' =
       ev.kind === 'faction_extinct' || ev.kind === 'faction_dissolved'
         ? 'extinct'
-        : ev.kind === 'war_declared' || ev.kind === 'war_ended' || ev.kind === 'war_joined'
+        : ev.kind === 'war_declared' || ev.kind === 'war_ended' || ev.kind === 'war_joined' || ev.kind === 'war_pair_started'
           ? 'war'
           : 'other';
     const existing = byIndex.get(frameCursor);
@@ -339,6 +339,8 @@ export function formatTimelapseEventSummary(
       const suffix = defAllies > 0 ? `（防衛同盟 +${defAllies}）` : '';
       return { badge: '開戦', tone: 'war', text: `${att} が ${def} へ宣戦布告${suffix}` };
     }
+    case 'war_pair_started':
+      return { badge: '交戦', tone: 'war', text: `${fname(event.faction_a)} と ${fname(event.faction_b)} が不可侵満了で交戦開始` };
     case 'war_joined': {
       const actor = fname(p.faction_id ?? event.faction_a);
       const reason = p.reason === 'truce_expired' ? '不可侵満了で自動参戦' : '同盟戦に参戦';
@@ -366,8 +368,7 @@ export function formatTimelapseEventSummary(
     case 'truce_expired': {
       const aName = fname(p.a ?? event.faction_a);
       const bName = fname(p.b ?? event.faction_b);
-      const suffix = p.resumed_war ? '（自動参戦）' : '';
-      return { badge: '不可侵満了', tone: 'peace', text: `${aName}・${bName} の不可侵期間が終了${suffix}` };
+      return { badge: '不可侵満了', tone: 'peace', text: `${aName}・${bName} の不可侵期間が終了` };
     }
     case 'alliance_formed': {
       const founder = fname(p.founder_id ?? event.faction_a);

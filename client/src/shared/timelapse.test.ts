@@ -2097,6 +2097,13 @@ describe('timelapse shared helpers', () => {
       [1, { id: 1, name: '赤国', color_id: 1 }],
       [2, { id: 2, name: '青国', color_id: 2 }],
     ]);
+    const resumed = { ...events[0], faction_a: 2, faction_b: 1, kind: 'war_joined',
+      payload: { faction_id: 2, reason: 'truce_expired', targets: [1] } };
+    expect(formatTimelapseEventSummary(resumed, fmap, 2).text).toBe('青国 が不可侵満了で自動参戦');
+    expect(formatTimelapseEventSummary({ ...resumed, kind: 'war_pair_started' }, fmap, 2).text)
+      .toBe('青国 と 赤国 が不可侵満了で交戦開始');
+    expect(formatTimelapseEventSummary({ ...resumed, kind: 'truce_expired',
+      payload: { a:1, b:2, resumed_war:true } }, fmap, 2).text).toBe('赤国・青国 の不可侵期間が終了');
     const endedSummary = formatTimelapseEventSummary(events[1], fmap, 2);
     expect(endedSummary.badge).toBe('停戦');
     expect(endedSummary.text).toContain('戦績 5-2');

@@ -21,6 +21,10 @@ async fn recolor_action_marks_chunk_dirty_and_persists_on_flush() {
 }
 
 async fn pending_recolor(pool: sqlx::SqlitePool) -> AppState {
+    pending_recolor_with_neighbor(pool,false).await
+}
+
+async fn pending_recolor_with_neighbor(pool: sqlx::SqlitePool, owned:bool) -> AppState {
     let params = MapGenParams {
         width: 250, height: 250,
         land_ratio_pct: 50,
@@ -70,6 +74,12 @@ async fn pending_recolor(pool: sqlx::SqlitePool) -> AppState {
     assert_eq!(paint_reply[1], STATUS_OK);
     assert!(state.board.read().dirty_chunk_ids().is_empty());
 
+    if owned {
+        let result=process_cell_action_for_user(&state,"127.0.0.1",1,ClientActionMsg{
+            x:11,y:11,mode:ActionMode::Paint,color_id:9,confirm_war:None,expected_faction_id:Some(1),condition:None,
+        }).await;
+        assert_eq!(result[1],STATUS_OK);
+    }
     // Recolor で色だけ 12 へ変更する（同期書き込みせず dirty_chunks に入るのみ）
     let expected_cid = state.board.read().chunk_id(10, 11);
     let recolor_reply = process_cell_action_for_user(
@@ -861,4 +871,280 @@ async fn paint_colored_respects_recolor_permissions_and_reinforce_color_rules() 
         state.board.read().cells[state.board.read().idx(14, 10)].color_id,
         52
     );
+}
+
+#[tokio::test]
+async fn normal_paint_commits_same_chunk_recolor_log_only_on_success() {
+    check_chunk_commit(0).await;
+}
+
+#[tokio::test]
+async fn abandon_commits_same_chunk_recolor_log_only_on_success() {
+    check_chunk_commit(1).await;
+}
+
+#[tokio::test]
+async fn cession_commits_same_chunk_recolor_log_only_on_success() {
+    check_chunk_commit(2).await;
+}
+
+#[tokio::test]
+async fn founding_commits_same_chunk_recolor_log_only_on_success() {
+    check_chunk_commit(3).await;
+}
+
+async fn check_chunk_commit(op: u8) {
+    use crate::api::*;
+    use axum::{
+        extract::{ConnectInfo, Path, State},
+        Json,
+    };
+    async fn body(res: axum::response::Response) -> serde_json::Value {
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), 65536).await.unwrap();
+        assert!(
+            status.is_success(),
+            "{status} {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        serde_json::from_slice(&bytes).unwrap()
+    }
+    let path = std::env::temp_dir().join(format!("paint-recolor-{}.db", rand::random::<u64>()));
+    // 定期タスクを起動せず、フラッシュ前の同一チャンクを確実に操作する。
+    let state =
+        pending_recolor_with_neighbor(crate::db::init_db(&path).await.unwrap(), op == 1 || op == 2)
+            .await;
+    // 別チャンクの初回記録は通常塗りで巻き込まず、次の定期保存に残す。
+    {
+        let mut board = state.board.write();
+        let x = board.idx(10, 11);
+        let remote = board.idx(80, 11);
+        board.cells[remote] = board.cells[x];
+    }
+    state.recolor_log_cooldown.insert(
+        (1, 1),
+        std::time::Instant::now() - std::time::Duration::from_secs(61),
+    );
+    let remote = process_cell_action_for_user(
+        &state,
+        "127.0.0.1",
+        1,
+        ClientActionMsg {
+            x: 80,
+            y: 11,
+            mode: ActionMode::Recolor,
+            color_id: 13,
+            confirm_war: None,
+            expected_faction_id: Some(1),
+            condition: None,
+        },
+    )
+    .await;
+    assert_eq!(remote[1], STATUS_OK);
+    let state = std::sync::Arc::new(state);
+    let addr = "127.0.0.1:12345".parse().unwrap();
+    let headers = |uid: i64| {
+        let token = format!("chunk{uid}");
+        let mut h = axum::http::HeaderMap::new();
+        h.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        h.insert(
+            "x-logout-id",
+            crate::auth::hash_session_token(&format!("logout:{token}"))
+                .parse()
+                .unwrap(),
+        );
+        h.insert("x-expected-user-id", uid.to_string().parse().unwrap());
+        let fid = if uid == 3 { 0 } else { uid };
+        h.insert("x-expected-faction-id", fid.to_string().parse().unwrap());
+        h
+    };
+    let spans = vec![[11, 11, 11]];
+    for sql in [
+        "INSERT INTO users(id,username,password_hash,ap,faction_id,created_at) VALUES(2,'f2','h',100,2,'2026'),(3,'f3','h',100,0,'2026')",
+        "UPDATE factions SET territory_count=2,core_count=1,ever_had_territory=1 WHERE id=1",
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,territory_count,core_count,ever_had_territory,created_at) VALUES(2,1,'F2',2,2,1,1,1,'2026')",
+        "INSERT OR IGNORE INTO faction_members(faction_id,user_id,joined_at) VALUES(1,1,'2026'),(2,2,'2026')"
+    ] {sqlx::query(sql).execute(&state.pool).await.unwrap();}
+    for uid in 1..=3 {
+        sqlx::query("INSERT INTO sessions(token,user_id,expires_at_unix,created_at) VALUES(?,?,unixepoch()+3600,?)")
+            .bind(crate::auth::hash_session_token(&format!("chunk{uid}"))).bind(uid).bind(crate::db::now_rfc3339()).execute(&state.pool).await.unwrap();
+    }
+    if op == 1 || op == 2 {
+        let mut b = state.board.write();
+        let x = b.idx(10, 11);
+        let y = b.idx(11, 11);
+        let z = b.idx(12, 11);
+        b.cells[x].set_core(true);
+        b.cells[y].faction_id = 1;
+        b.cells[y].set_core(false);
+        b.cells[z] = b.cells[x];
+        b.cells[z].faction_id = 2;
+        b.cells[z].color_id = 2;
+        b.mark_chunk_dirty(11, 11);
+    }
+    let token = if op == 1 {
+        body(
+            preview_abandon_territory(
+                ConnectInfo(addr),
+                State(state.clone()),
+                headers(1),
+                Path(1),
+                Json(AbandonPreviewPayload {
+                    spans: spans.clone(),
+                }),
+            )
+            .await,
+        )
+        .await["preview_token"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    } else {
+        String::new()
+    };
+    let id = if op == 2 {
+        body(
+            propose_cession(
+                ConnectInfo(addr),
+                State(state.clone()),
+                headers(1),
+                Json(CessionProposePayload {
+                    target_faction_id: 2,
+                    mode: "partial".into(),
+                    spans: spans.clone(),
+                    expected_core_count: Some(0),
+                }),
+            )
+            .await,
+        )
+        .await["id"]
+            .as_i64()
+            .unwrap()
+    } else {
+        0
+    };
+    let paint = || async {
+        let res = match op {
+            1 => {
+                confirm_abandon_territory(
+                    ConnectInfo(addr),
+                    State(state.clone()),
+                    headers(1),
+                    Path(1),
+                    Json(AbandonConfirmPayload {
+                        spans: spans.clone(),
+                        preview_token: token.clone(),
+                    }),
+                )
+                .await
+            }
+            2 => {
+                respond_cession(
+                    ConnectInfo(addr),
+                    State(state.clone()),
+                    headers(2),
+                    Path(id),
+                    Json(CessionRespondPayload {
+                        accept: true,
+                        expire_if_empty: false,
+                        confirmation_token: None,
+                        accepted_debt_floor: None,
+                    }),
+                )
+                .await
+            }
+            3 => {
+                create_faction(
+                    ConnectInfo(addr),
+                    State(state.clone()),
+                    headers(3),
+                    Json(CreateFactionPayload {
+                        name: "New".into(),
+                        color_id: 3,
+                        x: Some(11),
+                        y: Some(11),
+                        expected_ap_cost: None,
+                    }),
+                )
+                .await
+            }
+            _ => {
+                return process_cell_action_for_user(
+                    &state,
+                    "127.0.0.1",
+                    1,
+                    ClientActionMsg {
+                        x: 11,
+                        y: 11,
+                        mode: ActionMode::Paint,
+                        color_id: 9,
+                        confirm_war: None,
+                        expected_faction_id: Some(1),
+                        condition: None,
+                    },
+                )
+                .await[1]
+            }
+        };
+        if res.status().is_server_error() {
+            return STATUS_ERROR;
+        }
+        body(res).await;
+        STATUS_OK
+    };
+    sqlx::query("CREATE TRIGGER fail_recolor BEFORE INSERT ON player_logs WHEN NEW.summary='(10,11) 色変更' BEGIN SELECT RAISE(ABORT,'failed'); END")
+        .execute(&state.pool).await.unwrap();
+    assert_eq!(paint().await, STATUS_ERROR);
+    assert_eq!(state.pending_recolor_logs.lock().len(), 2);
+    let reader = crate::db::init_db(&path).await.unwrap();
+    let (b, _) = crate::db::load_or_init_board(&reader, 1, None)
+        .await
+        .unwrap();
+    assert_eq!(b.cells[b.idx(10, 11)].color_id, 9);
+    assert_eq!(
+        b.cells[b.idx(11, 11)].faction_id,
+        u16::from(op == 1 || op == 2)
+    );
+    sqlx::query("DROP TRIGGER fail_recolor")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(paint().await, STATUS_OK);
+    assert_eq!(state.pending_recolor_logs.lock().len(), 1);
+    assert_eq!(
+        state.pending_recolor_logs.lock()[0].summary,
+        "(80,11) 色変更"
+    );
+    let count = "SELECT count(*) FROM player_logs WHERE summary='(10,11) 色変更'";
+    let (b, _) = crate::db::load_or_init_board(&reader, 1, None)
+        .await
+        .unwrap();
+    assert_eq!(b.cells[b.idx(10, 11)].color_id, 12);
+    assert_eq!(b.cells[b.idx(11, 11)].faction_id, [1, 0, 2, 3][op as usize]);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(count)
+            .fetch_one(&reader)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_ne!(b.cells[b.idx(80, 11)].color_id, 13);
+    reader.close().await;
+    state.flush_dirty_chunks().await.unwrap();
+    state.pool.close().await;
+    let reopened = crate::db::init_db(&path).await.unwrap();
+    let (b, _) = crate::db::load_or_init_board(&reopened, 1, None)
+        .await
+        .unwrap();
+    assert_eq!(b.cells[b.idx(10, 11)].color_id, 12);
+    assert_eq!(b.cells[b.idx(80, 11)].color_id, 13);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(count)
+            .fetch_one(&reopened)
+            .await
+            .unwrap(),
+        1
+    );
+    reopened.close().await;
+    crate::state::remove_test_db(&path).await;
 }

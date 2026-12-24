@@ -124,14 +124,14 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
   const incoming = invites.filter(i => i.faction_id === fid).map(i => {
     const a = alliances.find(a => a.id === i.alliance_id);
     if (!a) return null;
-    const reason = remaining > 0 ? `再加盟まであと${remaining} Tick` : full(a) ? '加盟上限に達しています'
+    const reason = suzerainId !== null ? unavailable : remaining > 0 ? `再加盟まであと${remaining} Tick` : full(a) ? '加盟上限に達しています'
       : a.members.some(id => enemies.has(id)) ? '交戦相手が加盟しています' : '';
     return <div class="notif-card" key={i.id}>
       <b><span class="color-dot" style={{background: PALETTE_HEX[a.color_id]}} />{a.name}</b> からの同盟招待
       <p>{a.members.map(factionName).join('・')}</p>
       {reason && <p>{reason}</p>}
-      {manage && <><button class="btn btn-primary" disabled={disabled || !!reason} onClick={() => act({ action:'respond', invite_id:i.id, accept:true },
-        '加盟後、同盟国が侵略されると自動参戦し、設立保護が解除されます。加盟しますか？')}>加盟する</button>{' '}
+      {manage && <>{suzerainId === null && <button class="btn btn-primary" disabled={disabled || !!reason} onClick={() => act({ action:'respond', invite_id:i.id, accept:true },
+        '加盟後、同盟国が侵略されると自動参戦し、設立保護が解除されます。加盟しますか？')}>加盟する</button>}{' '}
       <button class="btn" disabled={disabled} onClick={() => act({action:'respond', invite_id:i.id, accept:false})}>辞退</button></>}
     </div>;
   });
@@ -171,13 +171,14 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
         {remaining > 0 && <p>同盟の設立・加盟まであと{remaining} Tickです。</p>}
         <details>
           <summary class="section-title" tabIndex={0} style={{ cursor: 'pointer', padding: '8px 0' }}>同盟を設立</summary>
-          <AllianceForm alliances={alliances} maxNameLen={maxNameLen} disabled={disabled || remaining > 0} act={act} />
+          <AllianceForm alliances={alliances} maxNameLen={maxNameLen} disabled={disabled || remaining > 0 || suzerainId !== null} act={act} />
         </details>
       </>}
     </>;
   }
   const leader = manage && mine.members[0] === fid;
   const taken = new Set([...alliances.flatMap(a => a.members), ...invites.map(i => i.faction_id)]);
+  for (const p of diplomacy.protectorates ?? []) taken.add(p.protectorate_faction_id);
   const members = new Set(mine.members);
   const opponents = new Set<number>();
   for (const w of diplomacy.wars) {

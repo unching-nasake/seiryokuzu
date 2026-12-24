@@ -151,7 +151,7 @@ async fn first_strike_extinction_suppresses_call_to_arms_only_when_campaign_ends
             y: 10,
             mode: ActionMode::Paint,
             color_id: 1,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -204,7 +204,7 @@ async fn first_strike_extinction_suppresses_call_to_arms_only_when_campaign_ends
             y: 10,
             mode: ActionMode::Paint,
             color_id: 1,
-            confirm_war: Some(WarConfirm::new(4, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(4, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[4,5], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -447,7 +447,7 @@ async fn first_strike_extinction_action_result_carries_extinct_faction_id() {
             y: 10,
             mode: ActionMode::Paint,
             color_id: 1,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)),
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))),
             expected_faction_id: Some(1),
             condition: None,
         },
@@ -632,4 +632,224 @@ async fn ally_support_capture_clears_old_painter_and_matches_ranking_and_db() {
     }
     assert_eq!(reloaded.painter_at(11, 10), 0);
     assert_eq!(reloaded.painter_at(2, 1), 1);
+}
+
+#[tokio::test]
+async fn suzerain_support_rejoin_preserves_only_protectorate_seat() {
+    for (rejoin, release, owner) in [
+        (false, false, 2),
+        (false, true, 2),
+        (true, false, 4),
+        (true, true, 3),
+    ] {
+        let pool = init_memory_db().await.unwrap();
+        let mut board = Board::from_terrain(50, 50, &vec![1; 2500]);
+        for (fid, x, y) in [(1, 1, 1), (2, 10, 10), (3, 12, 10), (4, 11, 11)] {
+            let idx = board.idx(x, y);
+            board.cells[idx].faction_id = fid;
+            board.cells[idx].color_id = fid as u8;
+            board.cells[idx].layers = 1;
+            board.cells[idx].set_core(true);
+            sqlx::query("INSERT INTO users(id,username,password_hash,ap,faction_id,created_at) VALUES(?1,?2,'h',50,?1,'2026')")
+                .bind(fid).bind(format!("U{fid}")).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(?1,1,?2,?1,?1,'2026')")
+                .bind(fid).bind(format!("F{fid}")).execute(&pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO faction_members(faction_id,user_id,joined_at) VALUES(?1,?1,'2026')",
+            )
+            .bind(fid)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let idx = board.idx(11, 10);
+        board.cells[idx].faction_id = 3;
+        board.cells[idx].layers = 1;
+        for sql in [
+            "INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'ST',1)",
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,1),(1,1,2)",
+            "INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,1,4,'2026')",
+        ] { sqlx::query(sql).execute(&pool).await.unwrap(); }
+        {
+            let mut db = pool.acquire().await.unwrap();
+            let war = crate::db::wars::declare(&mut db, 1, 3, 4, "2026")
+                .await
+                .unwrap();
+            assert!(crate::db::wars::join_invited(&mut db, 1, war, 2, "2026")
+                .await
+                .unwrap());
+        }
+        if rejoin {
+            sqlx::query("DELETE FROM alliance_members WHERE faction_id=1")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,1)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        if release {
+            sqlx::query("DELETE FROM protectorates")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let ids = crate::db::support::for_action(&pool, 1, 1, 3)
+            .await
+            .unwrap();
+        let all = crate::db::support::load(&pool, 1, &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(ids.as_deref(), all.get(&(1, 3)).map(|v| v.as_ref()));
+        let state = AppState::new(
+            test_config(),
+            pool,
+            board,
+            MapGenParams::default_with_seed(1),
+            1,
+        );
+        *state.phase_override.write() = Some(SeasonPhase::Active);
+        let result = process_cell_action_for_user(
+            &state,
+            "127.0.0.1",
+            1,
+            ClientActionMsg {
+                x: 11,
+                y: 10,
+                mode: ActionMode::Paint,
+                color_id: 1,
+                confirm_war: None,
+                expected_faction_id: Some(1),
+                condition: Some(PaintCondition {
+                    max_cost_ap: Some(50),
+                    ..Default::default()
+                }),
+            },
+        )
+        .await;
+        assert_eq!(
+            result[1] == STATUS_OK,
+            owner != 3,
+            "{:?}",
+            String::from_utf8_lossy(&result)
+        );
+        assert_eq!(state.board.read().cells[idx].faction_id, owner);
+        let ap: Vec<i64> = sqlx::query_scalar("SELECT ap FROM users ORDER BY id")
+            .fetch_all(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(ap[0] < 50, owner != 3);
+        assert_eq!(&ap[1..], &[50, 50, 50]);
+    }
+}
+
+#[tokio::test]
+async fn first_strike_extinction_filters_suzerain_notifications_by_surviving_war() {
+    for waiting in [true, false] {
+        let state = std::sync::Arc::new(setup_alliance_paint().await);
+        sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,4,2,'2026')")
+            .execute(&state.pool).await.unwrap();
+        if waiting {
+            sqlx::query("INSERT INTO diplomacy_truces VALUES(1,1,4,3,'2026')")
+                .execute(&state.pool)
+                .await
+                .unwrap();
+        }
+        let mut rx = state.broadcast_tx.subscribe();
+        state.init_vapid_keys().await.unwrap();
+        let mut pushes = state.take_push_receiver().unwrap();
+        let scope = if waiting {
+            crate::db::wars::compute_war_scope_version(&[2], &[4])
+        } else {
+            crate::db::wars::compute_war_scope_version(&[2, 4], &[])
+        };
+        let frame = process_cell_action_for_user(
+            &state,
+            "127.0.0.1",
+            1,
+            ClientActionMsg {
+                x: 11,
+                y: 10,
+                mode: ActionMode::Paint,
+                color_id: 1,
+                confirm_war: Some(WarConfirm::new(2, 1, 100).with_scope(scope)),
+                expected_faction_id: Some(1),
+                condition: None,
+            },
+        )
+        .await;
+        assert_eq!(frame[1], STATUS_OK, "{:?}", String::from_utf8_lossy(&frame));
+        let wars: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM diplomacy_wars WHERE faction_a=1 AND faction_b=4",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(wars, i64::from(!waiting));
+        let users: Vec<i64> = sqlx::query_scalar("SELECT user_id FROM user_notifications WHERE title IN ('参戦要請','保護国の防衛','防衛参戦要請') ORDER BY user_id")
+            .fetch_all(&state.pool).await.unwrap();
+        assert_eq!(users, if waiting { vec![] } else { vec![4, 5] });
+        let mut pushed = Vec::new();
+        while let Ok(job) = pushes.try_recv() {
+            if matches!(
+                job.payload.title.as_str(),
+                "参戦要請" | "保護国の防衛" | "防衛参戦要請"
+            ) {
+                pushed.extend(job.user_ids);
+            }
+        }
+        pushed.sort_unstable();
+        assert_eq!(pushed, users);
+        let mut seen = false;
+        while let Ok(frame) = rx.try_recv() {
+            if frame.first() == Some(&crate::protocol::OP_SERVER_EVENT_JSON) {
+                let e: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+                if e["type"] == "war_declared" {
+                    assert_eq!(e["defender_suzerain_id"].as_i64(), (!waiting).then_some(4));
+                    assert_eq!(
+                        e["defender_suzerain_allies"].as_array().unwrap().len(),
+                        usize::from(!waiting)
+                    );
+                    assert_eq!(e["attacker_allies"], serde_json::json!([]));
+                    seen = true;
+                }
+            }
+        }
+        assert!(seen);
+        if !waiting {
+            use axum::{
+                extract::{ConnectInfo, Path, State},
+                Json,
+            };
+            for uid in [3, 5] {
+                let token = format!("join{uid}");
+                sqlx::query("INSERT INTO sessions(token,user_id,expires_at_unix,created_at) VALUES(?,?,unixepoch()+3600,?)")
+                    .bind(crate::auth::hash_session_token(&token)).bind(uid).bind(crate::db::now_rfc3339()).execute(&state.pool).await.unwrap();
+                let mut h = axum::http::HeaderMap::new();
+                h.insert("authorization", format!("Bearer {token}").parse().unwrap());
+                let res = crate::api::change_campaign(
+                    ConnectInfo("127.0.0.1:12121".parse().unwrap()),
+                    State(state.clone()),
+                    h,
+                    Path(1),
+                    Json(crate::api::WarAction::Join {
+                        expected_immediate: None,
+                        expected_waiting: None,
+                    }),
+                )
+                .await;
+                assert_eq!(
+                    res.status(),
+                    if uid == 5 {
+                        axum::http::StatusCode::OK
+                    } else {
+                        axum::http::StatusCode::CONFLICT
+                    }
+                );
+            }
+        }
+    }
 }

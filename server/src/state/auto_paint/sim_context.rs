@@ -446,49 +446,7 @@ impl SimWorld {
                 will_consume_initial_core,
                 &cfg.rules_cfg,
             );
-        // 確定した交戦・共同参戦情報を用いて、手動塗りと同様に包囲・補給切れの経過を同期する
-        let topology_changed = prev_cell.faction_id != next_cell.faction_id
-            || prev_cell.is_land() != next_cell.is_land()
-            || prev_cell.is_core() != next_cell.is_core();
-        if topology_changed && !self.board.cell_encirclement.is_empty() {
-            let supply_cut_enabled = cfg.rules_cfg.supply_cut_abandon_ticks > 0;
-            let wars_u16: HashSet<(u16, u16)> = cfg
-                .wars
-                .iter()
-                .filter_map(|&(a, b)| {
-                    let ua = u16::try_from(a).ok()?;
-                    let ub = u16::try_from(b).ok()?;
-                    if ua == 0
-                        || ub == 0
-                        || ua == ub
-                        || self.extinct_set.contains(&ua)
-                        || self.extinct_set.contains(&ub)
-                    {
-                        return None;
-                    }
-                    Some(crate::board::war_pair_u16(ua, ub))
-                })
-                .collect();
-            let support_opt = (!self.board.support.is_empty()).then_some(&self.board.support);
-            let sync_plan = crate::board::plan_supply_tick_sync_after_cell_changes(
-                &self.board,
-                &[(tx as u16, ty as u16, next_cell)],
-                &wars_u16,
-                support_opt,
-                supply_cut_enabled,
-            );
-            if supply_cut_enabled {
-                self.board.apply_supply_tick_sync_in_place(&sync_plan);
-            } else {
-                // 手動塗り(ws/action/commit.rs)と揃え、補給切れ消滅OFF時は削除分のみ反映して
-                // 同一Tick内で奪取→奪還されたセルへ旧成分の経過Tickを書き戻さない
-                for ridx in sync_plan.removed {
-                    if self.board.cell_encirclement.remove(&ridx).is_some() {
-                        self.board.record_encirclement_cleared(ridx);
-                    }
-                }
-            }
-        }
+        let changes_start = self.changed_cells.len();
         if Board::should_update_painter(eval.kind) {
             if eval.support_owner.is_some() {
                 // 同盟国帰属時は旧領有者側の塗り手を消去し、セル詳細・個人ランキングと整合させる
@@ -590,6 +548,49 @@ impl SimWorld {
         }
         self.factions_with_territory.insert(owner);
         self.changed_cells.push((tx as u16, ty as u16, next_cell));
+        // 確定した交戦・共同参戦情報を用いて、手動塗りと同様に包囲・補給切れの経過を同期する
+        let topology_changed = prev_cell.faction_id != next_cell.faction_id
+            || prev_cell.is_land() != next_cell.is_land()
+            || prev_cell.is_core() != next_cell.is_core();
+        if (topology_changed || self.changed_cells.len() > changes_start + 1) && !self.board.cell_encirclement.is_empty() {
+            let supply_cut_enabled = cfg.rules_cfg.supply_cut_abandon_ticks > 0;
+            let wars_u16: HashSet<(u16, u16)> = cfg
+                .wars
+                .iter()
+                .filter_map(|&(a, b)| {
+                    let ua = u16::try_from(a).ok()?;
+                    let ub = u16::try_from(b).ok()?;
+                    if ua == 0
+                        || ub == 0
+                        || ua == ub
+                        || self.extinct_set.contains(&ua)
+                        || self.extinct_set.contains(&ub)
+                    {
+                        return None;
+                    }
+                    Some(crate::board::war_pair_u16(ua, ub))
+                })
+                .collect();
+            let support_opt = (!self.board.support.is_empty()).then_some(&self.board.support);
+            let sync_plan = crate::board::plan_supply_tick_sync_after_cell_changes(
+                &self.board,
+                &self.changed_cells[changes_start..],
+                &wars_u16,
+                support_opt,
+                supply_cut_enabled,
+            );
+            if supply_cut_enabled {
+                self.board.apply_supply_tick_sync_in_place(&sync_plan);
+            } else {
+                // 手動塗り(ws/action/commit.rs)と揃え、補給切れ消滅OFF時は削除分のみ反映して
+                // 同一Tick内で奪取→奪還されたセルへ旧成分の経過Tickを書き戻さない
+                for ridx in sync_plan.removed {
+                    if self.board.cell_encirclement.remove(&ridx).is_some() {
+                        self.board.record_encirclement_cleared(ridx);
+                    }
+                }
+            }
+        }
         let newly_cored = next_cell.is_core();
         let mut propagate_sources = update_connectivity_after_acquisition(
             &self.board,

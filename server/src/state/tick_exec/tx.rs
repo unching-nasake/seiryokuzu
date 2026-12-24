@@ -397,7 +397,7 @@ impl AppState {
         next_tick_num: u32,
     ) -> Result<
         (
-            Vec<(i64, i64, String, String, Vec<i64>, bool)>,
+            Vec<(i64, i64, String, String, Vec<i64>, Option<crate::db::wars::Resumption>)>,
             Vec<(i64, String, Vec<i64>)>,
             i64,
         ),
@@ -470,13 +470,15 @@ impl AppState {
         .map_err(|e| format!("満了参加申請インターバル削除失敗: {}", e))?;
 
         for (fa, fb) in expired_truce_rows {
-            let resumed=crate::db::wars::resume_at_tick(tx,season_id,fa,fb,i64::from(next_tick_num)).await.map_err(|e|format!("防衛参戦失敗: {e}"))?;
+            let resumed=crate::db::wars::resume_detail(tx,season_id,fa,fb,i64::from(next_tick_num)).await.map_err(|e|format!("防衛参戦失敗: {e}"))?;
             let truce_ev_now = now_rfc3339();
             let truce_ev_tick = i64::from(next_tick_num);
             let truce_payload = serde_json::json!({
                 "a": fa,
                 "b": fb,
-                "resumed_war": resumed,
+                "resumed_war": resumed.is_some(),
+                "defender": resumed.map(|r| r.defender),
+                "joining": resumed.is_some_and(|r|r.joining),
             });
             crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
                 &mut **tx,
@@ -504,11 +506,11 @@ impl AppState {
                     season_id,
                     0,
                     "システム",
-                    fa,
+                    resumed.map_or(fa, |r| r.defender),
                     "diplomacy",
                     &format!("「{}」↔「{}」停戦満了", name_a, name_b),
                 )
-                .with_target(fb),
+                .with_target(resumed.map_or(fb, |r| r.attacker)),
             )
             .await
             .map_err(|e| format!("停戦満了ログ記録失敗: {}", e))?;

@@ -671,6 +671,12 @@ describe('protectorate diplomacy helpers', () => {
     const supProt = resolveSupport(diplomacy, 2)!;
     expect(supProt.allies[0]).toEqual([1]);
     expect(supProt.allies[4]).toEqual([1]);
+    campaign.members[3].joined = 1;
+    diplomacy.wars.push({ war_id: 50, faction_a: 3, faction_b: 4, started_at: '' });
+    expect(resolveSupport(diplomacy, 1)!.allies[4].sort()).toEqual([2, 3]);
+    Object.assign(campaign.members[2], { seat_expired: 1, alliance_id: null });
+    expect(resolveSupport({ ...diplomacy }, 1)!.allies[4]).toEqual([2]);
+    expect(resolveSupport({ ...diplomacy, protectorates: [] }, 1)!.allies[4]).toBeUndefined();
   });
 
   it('computeProtectorateApImpact は AP 上納廃止に伴い delta 0 を返し保護国移転率を保持する', () => {
@@ -701,4 +707,23 @@ describe('protectorate diplomacy helpers', () => {
       maxDelta: 0,
     });
   });
+});
+
+it('外交GETが完了するまで再確認は旧集合を保持し、取得前・交戦済みは確定対象外', async () => {
+  const { singleWarScopeVersion, computeWarScopeVersion } = await import('./diplomacy');
+  const initial = { wars: [], truces: [], ceasefire_proposals: [] };
+  expect(singleWarScopeVersion(initial, 1, 2)).toBeUndefined();
+  const old = { ...initial, alliances: [], protectorates: [] };
+  const fresh = { ...old, alliances: [{ id: 1, name: 'BC', color_id: 1, members: [2,3,4] }],
+    truces: [{ faction_a: 1, faction_b: 4, remaining_ticks: 1, started_at: '' }] };
+  let resolve!: (value: typeof fresh) => void;
+  const gate = new Promise<typeof fresh>(done => { resolve = done; });
+  let shown: Parameters<typeof singleWarScopeVersion>[0] = old;
+  const refresh = gate.then(d => { shown = d; });
+  const retry = singleWarScopeVersion(shown, 1, 2);
+  resolve(fresh);
+  await refresh;
+  expect(retry).toBe(computeWarScopeVersion([2], []));
+  expect(singleWarScopeVersion(shown, 1, 2)).toBe(computeWarScopeVersion([2,3], [4]));
+  expect(singleWarScopeVersion({ ...fresh, wars: [{ faction_a: 1, faction_b: 2, started_at: '' }] }, 1, 2)).toBeUndefined();
 });

@@ -541,10 +541,10 @@ async fn run_step_checked_inner(
             .ceasefire_accept_cooldown
             .insert((from_fid.min(to_fid), from_fid.max(to_fid)), now_inst);
     }
-    for (war_id, sender_rep) in diplomacy_effects.rejected_campaign_cooldowns {
+    for (war_id, sender_rep, recipient_rep) in diplomacy_effects.rejected_campaign_cooldowns {
         state
             .campaign_ceasefire_reject_cooldown
-            .insert((war_id, sender_rep), now_inst);
+            .insert((war_id, sender_rep, recipient_rep), now_inst);
     }
     for (uids, title, body) in diplomacy_effects.alliance_notices {
         let ev = serde_json::json!({

@@ -206,7 +206,7 @@ async fn ws_enclave_connects_simultaneously_with_defender_extinction() {
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -298,7 +298,7 @@ async fn ws_rejects_enclave_enemy_capture_and_allows_after_enclave_claim() {
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -344,7 +344,7 @@ async fn ws_rejects_enclave_enemy_capture_and_allows_after_enclave_claim() {
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -398,7 +398,7 @@ async fn cell_action_rejects_attack_during_truce_and_allows_after_expiry() {
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -428,7 +428,7 @@ async fn cell_action_rejects_attack_during_truce_and_allows_after_expiry() {
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -486,7 +486,7 @@ async fn cell_action_rejects_attack_on_protected_faction_and_breaks_self_protect
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -537,7 +537,7 @@ async fn cell_action_rejects_attack_on_protected_faction_and_breaks_self_protect
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(3, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(3, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[3], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;

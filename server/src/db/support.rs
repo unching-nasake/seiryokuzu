@@ -35,7 +35,9 @@ pub async fn for_action(
              JOIN alliance_members m ON p.seat=m.id
              JOIN diplomacy_wars t ON t.season_id=?1 AND t.faction_a=min(p.fid,?3) AND t.faction_b=max(p.fid,?3) AND t.war_id=w.war_id
              WHERE w.season_id=?1 AND w.faction_a=min(?2,?3) AND w.faction_b=max(?2,?3)
-               AND m.alliance_id=(SELECT alliance_id FROM alliance_members WHERE faction_id=?2 AND season_id=?1)
+               AND EXISTS(SELECT 1 FROM war_members me JOIN alliance_members am ON am.id=me.seat
+                          WHERE me.war_id=w.war_id AND me.fid=?2 AND am.faction_id=?2
+                            AND am.season_id=?1 AND am.alliance_id=m.alliance_id)
              UNION
              SELECT partner_fid FROM (
                  SELECT pr.suzerain_faction_id AS partner_fid, pr.id AS pr_id, pr.protectorate_faction_id AS subj_fid

@@ -415,6 +415,8 @@ async fn abandon_persists_auto_cancelled_cession_notifications_in_db() {
     board.cells[occ].layers = 1;
 
     let state = setup_abandon_state(board).await;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    state.register_ws_user_sender(4, "tok_ab_e".into(), tx);
     // 勢力1 -> 勢力2 へ (3, 2) の部分割譲提案を登録
     sqlx::query(
         "INSERT INTO cession_proposals (season_id, from_faction_id, to_faction_id, proposed_by, direction, mode, target_spans, cell_count, core_count, bbox_json, created_at)
@@ -463,14 +465,30 @@ async fn abandon_persists_auto_cancelled_cession_notifications_in_db() {
         .unwrap();
     assert_eq!(remaining, 0, "対象マスをすべて放棄した割譲提案は自動解消されるべき");
 
-    let notif_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM user_notifications WHERE season_id = 1 AND kind = 'cession' AND title LIKE '%自動解消%'",
-    )
-    .fetch_one(&state.pool)
-    .await
-    .unwrap();
-    assert!(
-        notif_count > 0,
-        "占領地放棄による割譲自動解消通知が user_notifications に永続化されるべき"
-    );
+    for _ in 0..2 {
+        for (token,expected) in [("tok_ab_l",1),("tok_ab_v",1),("tok_ab_m",0),("tok_ab_e",1)] {
+            let (status, json) = response_json(list_notifications(
+                ConnectInfo(addr), State(state.clone()), logout_headers(token),
+                axum::extract::Query(ListNotificationsQuery { limit: None }),
+            ).await).await;
+            assert_eq!(status, StatusCode::OK);
+            let count = json["items"].as_array().unwrap().iter()
+                .filter(|n| n["title"] == "割譲提案自動解消").count();
+            assert_eq!(count, expected);
+        }
+        let counts: Vec<(i64,i64)> = sqlx::query_as(
+            "SELECT user_id,COUNT(*) FROM user_notifications WHERE season_id=1 AND kind='cession'
+             AND title LIKE '%自動解消%' GROUP BY user_id ORDER BY user_id")
+            .fetch_all(&state.pool).await.unwrap();
+        // 両勢力の役職者のみ。一般メンバー(3)には永続通知しない。
+        assert_eq!(counts, vec![(1,1),(2,1),(4,1)]);
+    }
+    let mut events = 0;
+    while let Ok(frame) = rx.try_recv() {
+        if frame.first() == Some(&crate::protocol::OP_SERVER_EVENT_JSON) {
+            let ev: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+            if ev["type"] == "cession_cancelled" && ev["auto_cancelled"] == true { events += 1; }
+        }
+    }
+    assert_eq!(events, 1);
 }

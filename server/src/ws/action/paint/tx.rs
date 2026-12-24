@@ -63,10 +63,13 @@ pub(super) async fn apply_paint_in_tx<'a>(
     }
     // 排他トランザクション内で、開戦確認時に提示した即時交戦先・不可侵満了待ち勢力集合の版を照合する。
     // 不一致なら交戦・待機・AP・盤面・設立保護を変更せず再確認を求める。
-    if let (Some(target_fid), Some(expected_scope)) = (
-        newly_declared_war,
-        msg.confirm_war.and_then(|wc| wc.war_scope_version),
-    ) {
+    if let Some(target_fid) = newly_declared_war {
+        let Some(expected_scope) = msg.confirm_war.and_then(|wc| wc.war_scope_version) else {
+            return Err(encode_action_result(
+                STATUS_ERROR, current_ap_wire, target_fid, eval.cost,
+                "参戦範囲を確認するためページを再読み込みしてください",
+            ));
+        };
         let (imm, wait) = crate::db::wars::preview_declare_opponents(
             &mut tx,
             season_id,
@@ -347,7 +350,11 @@ pub(super) async fn apply_paint_in_tx<'a>(
     }
 
     // 9.4 滅亡勢力・開戦通知の Web Push 送信先を解散前に収集（dissolve_faction_in_tx より前に必須）
-    let declared_war_id = declaration.as_ref().map(|(_, war)| *war);
+    let (declared_war_id, newly_declared_war_defender_name, protection_broken_faction_ids) =
+        match declaration {
+            Some((name, war, broken)) => (Some(war), Some(name), broken),
+            None => (None, None, Vec::new()),
+        };
     let (extinct_member_uids, mut war_push_recipients) =
         collect_pre_dissolution_recipients_in_tx(
             &mut tx,
@@ -386,11 +393,37 @@ pub(super) async fn apply_paint_in_tx<'a>(
                     .fetch_one(&mut *tx)
                     .await
                     .unwrap_or(false);
-            if !exists {
-                war_push_recipients.users[1].clear();
-                war_push_recipients.users[2].clear();
-                war_push_recipients.attacker_allies.clear();
-                war_push_recipients.defender_allies.clear();
+            if exists {
+                // 滅亡で保護関係が消えると、戦役が存続しても任意参戦先がなくなる場合がある。
+                for group in [1, 4] {
+                    let allies = if group == 1 {
+                        &mut war_push_recipients.attacker_allies
+                    } else {
+                        &mut war_push_recipients.defender_suzerain_allies
+                    };
+                    let mut eligible = Vec::new();
+                    for &fid in allies.iter() {
+                        if crate::db::wars::has_invitation(&mut *tx, season_id, fid, Some(war_id), None)
+                            .await.map_err(|_| internal_error(current_ap_wire))?
+                            && !crate::db::wars::preview_join_opponents(&mut tx, season_id, war_id, fid)
+                                .await.map_err(|_| internal_error(current_ap_wire))?.0.is_empty()
+                        {
+                            eligible.push(fid);
+                        }
+                    }
+                    if eligible.len() != allies.len() {
+                        allies.retain(|id| eligible.contains(id));
+                        war_push_recipients.users[group] = sqlx::query_scalar(
+                            "SELECT user_id FROM faction_members WHERE faction_id IN (SELECT value FROM json_each(?))")
+                            .bind(serde_json::json!(eligible).to_string()).fetch_all(&mut *tx)
+                            .await.map_err(|_| internal_error(current_ap_wire))?;
+                    }
+                }
+            } else {
+                // 当事者の開戦通知だけを残す。宗主国・任意参加国を含む参戦案内は全経路で抑止。
+                let parties = std::mem::take(&mut war_push_recipients.users[0]);
+                war_push_recipients = Default::default();
+                war_push_recipients.users[0] = parties;
             }
             exists
         } else {
@@ -479,7 +512,8 @@ pub(super) async fn apply_paint_in_tx<'a>(
         defender_extinct_reason,
         extinction_payloads,
         newly_declared_war,
-        newly_declared_war_defender_name: declaration.map(|(name, _)| name),
+        protection_broken_faction_ids,
+        newly_declared_war_defender_name,
         self_protection_broken,
         extinct_member_uids,
         war_push_recipients,
@@ -499,9 +533,9 @@ async fn record_war_declaration_in_tx(
     target_fid: u16,
     prev_faction_name: Option<&str>,
     tick_number: i64,
-) -> Result<(String, i64), Vec<u8>> {
+) -> Result<(String, i64, Vec<i64>), Vec<u8>> {
     let now = crate::db::now_rfc3339();
-    let war = crate::db::wars::declare_at_tick(tx,season_id,actor.my_faction_i64,i64::from(target_fid),&now,tick_number)
+    let (war, broken) = crate::db::wars::declare_with_protection_changes(tx,season_id,actor.my_faction_i64,i64::from(target_fid),&now,tick_number)
     .await
     .map_err(|e| {
         tracing::error!("戦争状態の登録に失敗しました: {}", e);
@@ -563,7 +597,7 @@ async fn record_war_declaration_in_tx(
         internal_error(actor.current_ap_wire)
     })?;
 
-    Ok((defender_name, war))
+    Ok((defender_name, war, broken))
 }
 
 /// 行動ログを即時保存するか、バッチ時は遅延集約ログを構築して返す

@@ -41,11 +41,11 @@ struct CessionRespondContext {
 }
 
 impl CessionRespondContext {
-    async fn commit_resolution(&self, mut tx: sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), Response> {
+    async fn commit_resolution(&self, state: &AppState, saved: &[usize], mut tx: sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), Response> {
         crate::db::mark_action_notifications_read_in_tx(
             &mut tx, self.season_id, "cession_offer", self.proposal_id, Some(&self.responder_member_uids),
         ).await.map_err(|e| api_internal_err("割譲通知の既読化失敗", e))?;
-        tx.commit().await.map_err(|e| api_internal_err("割譲応答のコミット失敗", e))
+        state.commit_painted_chunks(tx, self.season_id, state.map_generation.load(std::sync::atomic::Ordering::Acquire), saved).await.map_err(|e| api_internal_err("割譲応答のコミット失敗", e))
     }
 }
 /// 割譲提案・要求の却下および失効取消ブランチ
@@ -100,7 +100,7 @@ async fn handle_reject_cession(
             Ok(_) => return api_err(StatusCode::NOT_FOUND, "割譲提案・要求が見つかりません"),
             Err(e) => return api_internal_err("割譲提案削除失敗", e),
         }
-        if let Err(resp) = ctx.commit_resolution(tx).await {
+        if let Err(resp) = ctx.commit_resolution(&state, &[], tx).await {
             return resp;
         }
         if !party_uids.is_empty() {
@@ -227,7 +227,7 @@ async fn handle_reject_cession(
             return api_internal_err("割譲却下通知履歴保存失敗", e);
         }
     }
-    if let Err(resp) = ctx.commit_resolution(tx).await {
+    if let Err(resp) = ctx.commit_resolution(&state, &[], tx).await {
         return resp;
     }
 
@@ -538,7 +538,7 @@ async fn handle_accept_cession(
         {
             return api_internal_err("失効割譲提案削除失敗", e);
         }
-        if let Err(resp) = ctx.commit_resolution(tx).await {
+        if let Err(resp) = ctx.commit_resolution(&state, &[], tx).await {
             return resp;
         }
         if !party_uids.is_empty() {
@@ -1023,7 +1023,7 @@ async fn handle_accept_cession(
 
     // 併合による所属変更と盤面上の塗り記録の消去を同じ世代として公開する。
     let rankings_guard = is_annexation.then(|| state.begin_player_rankings_mutation());
-    if let Err(resp) = ctx.commit_resolution(tx).await {
+    if let Err(resp) = ctx.commit_resolution(&state, &saved_cids, tx).await {
         return resp;
     }
     #[cfg(test)]

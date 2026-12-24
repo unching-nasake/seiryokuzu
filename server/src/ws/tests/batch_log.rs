@@ -244,7 +244,7 @@ async fn batch_paint_keeps_war_and_extinction_logs_independent_and_flushes_on_sw
                 y,
                 mode: ActionMode::Paint,
                 color_id: 5,
-                confirm_war: confirm_war.then_some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+                confirm_war: confirm_war.then_some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
             },
             false,
             None,

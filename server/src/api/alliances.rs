@@ -86,18 +86,10 @@ async fn request_leader(db: &mut sqlx::SqliteConnection, season: i64, aid: i64) 
         .ok_or_else(|| api_err(StatusCode::CONFLICT, "申請先の同盟が見つかりません"))
 }
 
-async fn check_join(
-    tx: &mut sqlx::SqliteConnection, season: i64, id: i64, fid: i64, limit: u16,
+async fn ensure_not_protectorate(
+    tx: &mut sqlx::SqliteConnection, season: i64, fid: i64,
 ) -> Result<(), Response> {
-    let db_err = |e| api_internal_err("加盟条件の確認失敗", e);
-    let valid: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM factions WHERE season_id=?1 AND id=?2 AND is_extinct=0)
-         AND EXISTS(SELECT 1 FROM alliances WHERE season_id=?1 AND id=?3)
-         AND NOT EXISTS(SELECT 1 FROM alliance_members WHERE season_id=?1 AND faction_id=?2)")
-        .bind(season).bind(fid).bind(id).fetch_one(&mut *tx).await.map_err(db_err)?;
-    if !valid {
-        return Err(api_err(StatusCode::CONFLICT, "勢力または同盟の状態が変わりました"));
-    }
+    let db_err = |e| api_internal_err("保護国状態の確認失敗", e);
     let is_protectorate: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM protectorates WHERE season_id=?1 AND protectorate_faction_id=?2)",
     )
@@ -112,6 +104,22 @@ async fn check_join(
             "保護国となっている勢力は同盟に加盟できません",
         ));
     }
+    Ok(())
+}
+
+async fn check_join(
+    tx: &mut sqlx::SqliteConnection, season: i64, id: i64, fid: i64, limit: u16,
+) -> Result<(), Response> {
+    let db_err = |e| api_internal_err("加盟条件の確認失敗", e);
+    let valid: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM factions WHERE season_id=?1 AND id=?2 AND is_extinct=0)
+         AND EXISTS(SELECT 1 FROM alliances WHERE season_id=?1 AND id=?3)
+         AND NOT EXISTS(SELECT 1 FROM alliance_members WHERE season_id=?1 AND faction_id=?2)")
+        .bind(season).bind(fid).bind(id).fetch_one(&mut *tx).await.map_err(db_err)?;
+    if !valid {
+        return Err(api_err(StatusCode::CONFLICT, "勢力または同盟の状態が変わりました"));
+    }
+    ensure_not_protectorate(tx, season, fid).await?;
     let ticks: Option<i64> = sqlx::query_scalar(
         "SELECT remaining_ticks FROM alliance_cooldowns WHERE season_id=? AND faction_id=? AND remaining_ticks>0")
         .bind(season).bind(fid).fetch_optional(&mut *tx).await.map_err(db_err)?;
@@ -548,6 +556,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
         } => {
             validate_faction_id_u16(faction_id)?;
             check_capacity(&mut tx, alliance_id, rules.alliance_max_members).await?;
+            ensure_not_protectorate(&mut tx, season, faction_id).await?;
             let pending_invites: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM alliance_invites WHERE season_id=? AND alliance_id=?",
             )

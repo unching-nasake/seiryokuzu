@@ -138,6 +138,7 @@ pub(super) struct PaintCommitContext<'a> {
     pub(super) newly_declared_war: Option<u16>,
     pub(super) newly_declared_war_defender_name: Option<String>,
     pub(super) self_protection_broken: bool,
+    pub(super) protection_broken_faction_ids: Vec<i64>,
     pub(super) extinct_member_uids: Vec<i64>,
     pub(super) war_push_recipients: crate::db::wars::DeclarationRecipients,
     pub(super) declared_war_campaign_active: bool,
@@ -354,7 +355,7 @@ pub(super) async fn commit_extinction_action(
             "サーバー内部エラーが発生しました",
         );
     }
-    if let Err(e) = ctx.tx.commit().await {
+    if let Err(e) = ctx.state.commit_painted_chunks(ctx.tx, ctx.season_id, ctx.expected_map_gen, &saved_cids).await {
         tracing::error!("DB保存に失敗しました: {}", e);
         return encode_action_result(
             STATUS_ERROR,
@@ -407,6 +408,7 @@ pub(super) async fn commit_extinction_action(
             ctx.my_faction_id,
             &ctx.faction_name,
             ctx.self_protection_broken,
+            &ctx.protection_broken_faction_ids,
             &ctx.username,
             ctx.uid,
             &ctx.war_push_recipients,
@@ -949,7 +951,7 @@ pub(super) async fn commit_standard_action(
         }
     }
 
-    if let Err(e) = ctx.tx.commit().await {
+    if let Err(e) = ctx.state.commit_painted_chunks(ctx.tx, ctx.season_id, ctx.expected_map_gen, &saved_cids).await {
         tracing::error!("DB保存に失敗しました: {}", e);
         return encode_action_result(
             STATUS_ERROR,
@@ -1074,6 +1076,7 @@ pub(super) async fn commit_standard_action(
             ctx.my_faction_id,
             &ctx.faction_name,
             ctx.self_protection_broken,
+            &ctx.protection_broken_faction_ids,
             &ctx.username,
             ctx.uid,
             &ctx.war_push_recipients,
@@ -1149,6 +1152,7 @@ fn emit_war_declared_notifications(
     my_faction_id: u16,
     faction_name: &str,
     self_protection_broken: bool,
+    protection_broken_faction_ids: &[i64],
     username: &str,
     uid: i64,
     war_push_recipients: &crate::db::wars::DeclarationRecipients,
@@ -1175,6 +1179,7 @@ fn emit_war_declared_notifications(
         "defender_faction_id": target_fid,
         "defender_name": defender_name,
         "attacker_protection_broken": self_protection_broken,
+        "protection_broken_faction_ids": protection_broken_faction_ids,
         "by_user": username,
         "actor_user_id": uid,
     });

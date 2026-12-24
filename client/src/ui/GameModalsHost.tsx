@@ -24,7 +24,7 @@ import {
   UserProfile,
 } from '../shared/protocol';
 import { SharedBoardBuffers } from '../shared/sab';
-import { buildDeclareWarScope, computeWarScopeVersion, warWarning } from '../shared/diplomacy';
+import { buildDeclareWarScope, computeWarScopeVersion, singleWarScopeVersion, warWarning } from '../shared/diplomacy';
 import { PendingWarAction } from './appHelpers';
 import { AbandonConfirmModal, BatchWarConfirmModal, CessionConfirmModal } from './lazyControls';
 import type { AbandonPreviewSummary } from '../shared/protocol';
@@ -840,7 +840,11 @@ export function GameModalsHost({
         pendingWar &&
         (pendingWar.liveViewGen === undefined ||
           liveViewGenRef === undefined ||
-          pendingWar.liveViewGen === liveViewGenRef.current) && (
+          pendingWar.liveViewGen === liveViewGenRef.current) && (() => {
+        // 初回・再確認とも警告文と同じ描画時点の外交情報を固定する。
+        const actor = user?.faction_id ?? 0;
+        const warScopeVersion = singleWarScopeVersion(diplomacy, actor, pendingWar.targetFactionId);
+        return (
         <LazyWarConfirmModal
           warning={warWarning(diplomacy, user?.faction_id ?? 0, [pendingWar.targetFactionId], factionMap)}
           targetFactionName={
@@ -855,6 +859,7 @@ export function GameModalsHost({
           myProtectionRemainingTicks={myFaction?.protection_remaining_ticks ?? 0}
           onCancel={() => setPendingWar(null)}
           onConfirm={() => {
+            if (warScopeVersion === undefined) void forceRefreshMetadata();
             confirmPendingWarAction(
               {
                 netWorkerRef,
@@ -871,12 +876,12 @@ export function GameModalsHost({
                 addToast,
                 setPendingWar,
               },
-              pendingWar,
+              { ...pendingWar, warScopeVersion },
               user
             );
           }}
         />
-      )}
+      );})()}
       {modal === null && !timelapseMode && pendingBatchWar && multiSelectPlan && multiSelectPlan.warTargets.length > 0 && (() => {
         if (!sameBatchWarActor(pendingBatchWar, user)) return null;
         if (!sameBatchWarTargets(pendingBatchWar.factionIds, multiSelectPlan.warTargets)) return null;

@@ -73,7 +73,7 @@ pub(super) const BOT_ALLIANCE_NAMES: &[&str] = &[
 pub(crate) struct DiplomacyPostCommitEffects {
     pub rejected_individual_cooldowns: Vec<(i64, i64)>,
     pub accepted_individual_cooldowns: Vec<(i64, i64)>,
-    pub rejected_campaign_cooldowns: Vec<(i64, i64)>,
+    pub rejected_campaign_cooldowns: Vec<(i64, i64, i64)>,
     /// `(recipient_uids, title, body)`
     pub alliance_notices: Vec<(Vec<i64>, &'static str, String)>,
     /// AP均等配布で AP が変化した `(user_id, next_ap)`

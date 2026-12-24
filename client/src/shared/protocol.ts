@@ -1222,11 +1222,14 @@ export interface Campaign {
   members: WarParticipant[];
   waiting: [number, number][];
   effective_in?: number | null;
+  closed?: [number, number][];
+  schedules?: {from:number; to:number; effective_in:number}[];
   offers: (CeasefireTiming & { id: number; from: number; to: number })[];
 }
 export type WarAction =
   | { action: 'join'; expected_immediate?: number[]; expected_waiting?: number[] }
   | { action: 'propose' }
+  | { action: 'propose_to'; recipient: number }
   | { action: 'respond'; offer_id: number; accept: boolean }
   | { action: 'cancel'; offer_id: number };
 export interface ProtectorateRelation {

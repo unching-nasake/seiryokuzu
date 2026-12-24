@@ -176,7 +176,7 @@ pub async fn preview_join_opponents(
          JOIN war_roster d ON d.war_id=me.war_id AND d.attacking!=me.attacking
          JOIN campaigns c ON c.id=d.war_id
          WHERE me.war_id=?1 AND me.fid=?3 AND c.season_id=?2
-           AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
+           AND NOT EXISTS(SELECT 1 FROM closed_opponents x WHERE x.war_id=d.war_id AND x.fid=?3 AND x.opponent=d.fid) AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
            AND (d.protectorate_id IS NULL OR d.protectorate_active)
            AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=?2 AND ef.id=d.fid AND ef.is_extinct=0)
            AND NOT EXISTS(SELECT 1 FROM diplomacy_truces t
@@ -201,7 +201,7 @@ pub async fn preview_join_opponents(
          JOIN diplomacy_truces t ON t.season_id=?2 AND t.faction_a=min(?3,d.fid) AND t.faction_b=max(?3,d.fid)
            AND t.remaining_ticks>0
          WHERE me.war_id=?1 AND me.fid=?3 AND c.season_id=?2
-           AND d.joined=1 AND d.alive
+           AND NOT EXISTS(SELECT 1 FROM closed_opponents x WHERE x.war_id=d.war_id AND x.fid=?3 AND x.opponent=d.fid) AND d.joined=1 AND d.alive
            AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
            AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=?2 AND ef.id=d.fid AND ef.is_extinct=0)
            AND NOT {non_aggression}
@@ -235,6 +235,17 @@ pub async fn declare_at_tick(
     now: &str,
     tick: i64,
 ) -> Result<i64, sqlx::Error> {
+    Ok(declare_with_protection_changes(db, season, attacker, defender, now, tick).await?.0)
+}
+
+pub async fn declare_with_protection_changes(
+    db: &mut SqliteConnection,
+    season: i64,
+    attacker: i64,
+    defender: i64,
+    now: &str,
+    tick: i64,
+) -> Result<(i64, Vec<i64>), sqlx::Error> {
     let alive_parties: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM factions
          WHERE season_id = ?1 AND id IN (?2, ?3) AND is_extinct = 0",
@@ -308,7 +319,7 @@ pub async fn declare_at_tick(
             .await?;
         }
     }
-    let joined_count = join(db, war, attacker, now).await?;
+    let (joined_count, broken) = join(db, war, attacker, now).await?;
     let (attack_name, defense_name): (Option<String>, Option<String>) = sqlx::query_as(
         "SELECT attack_name, defense_name FROM campaigns WHERE id = ?",
     )
@@ -367,12 +378,12 @@ pub async fn declare_at_tick(
             ).bind(war).fetch_one(&mut *db).await?;
             if grouped {
                 // 開戦時点で親に含まれるため、独立した再戦として採番しない。
-                return Ok(war);
+                return Ok((war, broken));
             }
         }
         record_expansion(db, war, Some(now), &[]).await?;
     }
-    Ok(war)
+    Ok((war, broken))
 }
 
 async fn active_factions(
@@ -414,7 +425,7 @@ pub async fn join_invited_at_tick(
         return Ok(false);
     }
     let before = active_factions(db, war).await?;
-    let joined_count = join(db, war, fid, now).await?;
+    let (joined_count, _) = join(db, war, fid, now).await?;
     if joined_count == 0 {
         return Ok(false);
     }
@@ -467,12 +478,12 @@ pub async fn has_invitation<'e>(
            AND NOT a.joined AND a.alliance_id IS NOT NULL
            AND EXISTS(SELECT 1 FROM factions me_f WHERE me_f.season_id=?3 AND me_f.id=?2 AND me_f.is_extinct=0)
            AND EXISTS(SELECT 1 FROM war_roster d WHERE d.war_id=a.war_id AND d.attacking!=a.attacking
-             AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
+             AND NOT EXISTS(SELECT 1 FROM closed_opponents x WHERE x.war_id=d.war_id AND x.fid=?2 AND x.opponent=d.fid) AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
              AND (d.protectorate_id IS NULL OR d.protectorate_active)
              AND (?4 IS NULL OR d.fid=?4))
            AND NOT EXISTS(
              SELECT 1 FROM war_roster d JOIN alliance_members m ON m.faction_id=d.fid AND m.season_id=?3
-             WHERE d.war_id=a.war_id AND d.attacking!=a.attacking AND d.joined=1 AND d.representative IS NOT NULL
+             WHERE d.war_id=a.war_id AND d.attacking!=a.attacking AND NOT EXISTS(SELECT 1 FROM closed_opponents x WHERE x.war_id=d.war_id AND x.fid=?2 AND x.opponent=d.fid) AND d.joined=1 AND d.representative IS NOT NULL
                AND (d.protectorate_id IS NULL OR d.protectorate_active)
                AND m.alliance_id=a.alliance_id))",
     )
@@ -484,7 +495,7 @@ async fn join(
     war: i64,
     joiner: i64,
     now: &str,
-) -> Result<u64, sqlx::Error> {
+) -> Result<(u64, Vec<i64>), sqlx::Error> {
     let joiner_attacking: bool = sqlx::query_scalar(
         "SELECT attacking FROM war_members WHERE war_id=?1 AND fid=?2",
     )
@@ -503,7 +514,7 @@ async fn join(
                 ?3, d.war_id
          FROM war_roster d
          JOIN campaigns c ON c.id=d.war_id
-         WHERE d.war_id=?1 AND d.attacking!=?4 AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
+         WHERE d.war_id=?1 AND d.attacking!=?4 AND NOT EXISTS(SELECT 1 FROM closed_opponents x WHERE x.war_id=d.war_id AND x.fid=?2 AND x.opponent=d.fid) AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
            AND (d.protectorate_id IS NULL OR d.protectorate_active)
            AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=c.season_id AND ef.id=d.fid AND ef.is_extinct=0)
            AND NOT EXISTS(
@@ -521,6 +532,7 @@ async fn join(
         .execute(&mut *db)
         .await?
         .rows_affected();
+    let mut broken = Vec::new();
     if n > 0 {
         let insert_wait_sql = format!(
             "INSERT OR IGNORE INTO war_wait(war_id,attacker,defender)
@@ -531,7 +543,7 @@ async fn join(
              JOIN campaigns c ON c.id=d.war_id
              JOIN diplomacy_truces t ON t.season_id=c.season_id
                AND t.faction_a=min(?2,d.fid) AND t.faction_b=max(?2,d.fid)
-             WHERE d.war_id=?1 AND d.attacking!=?3 AND d.joined=1 AND d.alive
+             WHERE d.war_id=?1 AND d.attacking!=?3 AND NOT EXISTS(SELECT 1 FROM closed_opponents x WHERE x.war_id=d.war_id AND x.fid=?2 AND x.opponent=d.fid) AND d.joined=1 AND d.alive
                AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
                AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=c.season_id AND ef.id=d.fid AND ef.is_extinct=0)
                AND NOT {non_aggression}"
@@ -547,15 +559,18 @@ async fn join(
             .bind(joiner)
             .execute(&mut *db)
             .await?;
-        sqlx::query("UPDATE factions SET protection_remaining_ticks=0 WHERE protection_remaining_ticks>0 AND id IN
-             (SELECT faction_a FROM diplomacy_wars WHERE war_id=?1 UNION SELECT faction_b FROM diplomacy_wars WHERE war_id=?1)")
-            .bind(war).execute(&mut *db).await?;
-        sqlx::query("DELETE FROM war_offers WHERE war_id=?")
-            .bind(war)
+        broken = sqlx::query_scalar("UPDATE factions SET protection_remaining_ticks=0 WHERE protection_remaining_ticks>0 AND id IN
+             (SELECT faction_a FROM diplomacy_wars WHERE war_id=?1 UNION SELECT faction_b FROM diplomacy_wars WHERE war_id=?1) RETURNING id")
+            .bind(war).fetch_all(&mut *db).await?;
+        broken.sort_unstable();
+        sqlx::query("DELETE FROM war_offers WHERE war_id=?1 AND EXISTS(
+          SELECT 1 FROM war_joint WHERE war_id=?1 AND ?2 IN (faction_a,faction_b)
+            AND rep_a IN (sender,recipient) AND rep_b IN (sender,recipient))")
+            .bind(war).bind(joiner)
             .execute(&mut *db)
             .await?;
     }
-    Ok(n)
+    Ok((n, broken))
 }
 
 #[cfg(test)]
@@ -569,6 +584,7 @@ pub async fn resume(
     resume_at_tick(db, season, a, b, tick).await
 }
 
+#[cfg(test)]
 pub async fn resume_at_tick(
     db: &mut SqliteConnection,
     season: i64,
@@ -576,6 +592,23 @@ pub async fn resume_at_tick(
     b: i64,
     tick: i64,
 ) -> Result<bool, sqlx::Error> {
+    Ok(resume_detail(db, season, a, b, tick).await?.is_some())
+}
+
+#[derive(Clone,Copy)]
+pub struct Resumption {
+    pub defender: i64,
+    pub attacker: i64,
+    pub joining: bool,
+}
+
+pub async fn resume_detail(
+    db: &mut SqliteConnection,
+    season: i64,
+    a: i64,
+    b: i64,
+    tick: i64,
+) -> Result<Option<Resumption>, sqlx::Error> {
     let (a, b) = (a.min(b), a.max(b));
     let pending = sqlx::query_as::<_, (i64, i64)>(
         "DELETE FROM war_wait WHERE (attacker,defender) IN ((?1,?2),(?2,?1))
@@ -633,28 +666,30 @@ pub async fn resume_at_tick(
             .execute(&mut *db)
             .await?;
             let now = super::now_rfc3339();
-            let target = if attacker == a { b } else { a };
+            let defender = if attacker == a { b } else { a };
+            // 既に別の相手と交戦している場合は参戦人数を増やさず、追加の交戦として記録する。
+            let joining = entrants.contains(&defender);
             let payload = serde_json::json!({
-                "faction_id": attacker,
+                "faction_id": defender,
                 "war_id": war,
                 "reason": "truce_expired",
-                "targets": [target],
+                "targets": [attacker],
             });
             super::timelapse_diplomacy::record_timelapse_event_in_tx(
                 &mut *db,
                 season,
                 tick,
-                "war_joined",
+                if joining { "war_joined" } else { "war_pair_started" },
+                Some(defender),
                 Some(attacker),
-                Some(target),
                 &payload,
                 &now,
             )
             .await?;
-            return Ok(true);
+            return Ok(Some(Resumption { defender, attacker, joining }));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 // 交戦ペアが増えた時だけ記録する。正のキーは勢力、負のキーは同盟。
@@ -756,8 +791,12 @@ pub async fn list<'e>(
           'captured',captured,'lost',lost))
           FROM war_roster WHERE war_id=c.id),
         'waiting',(SELECT json_group_array(json_array(attacker,defender)) FROM war_wait WHERE war_id=c.id),
-        'effective_in',(SELECT effective_tick-ticks FROM ceasefire_schedules CROSS JOIN membership_clock
-          WHERE war_id=c.id AND EXISTS(SELECT 1 FROM war_joint WHERE war_id=c.id)),
+        'closed',(SELECT json_group_array(json_array(fid,opponent)) FROM closed_opponents WHERE war_id=c.id),
+        'effective_in',(SELECT effective_tick-ticks FROM resolved_schedules CROSS JOIN membership_clock WHERE war_id=c.id AND EXISTS(SELECT 1 FROM war_joint j WHERE j.war_id=c.id AND j.rep_a IN (rep1,rep2) AND j.rep_b IN (rep1,rep2)) AND
+            (SELECT count(*) FROM (SELECT DISTINCT min(rep_a,rep_b),max(rep_a,rep_b) FROM war_joint WHERE war_id=c.id))=1),
+        'schedules',(SELECT json_group_array(json_object('from',rep1,'to',rep2,'effective_in',effective_tick-ticks))
+          FROM resolved_schedules s CROSS JOIN membership_clock WHERE s.war_id=c.id AND EXISTS(
+            SELECT 1 FROM war_joint j WHERE j.war_id=c.id AND j.rep_a IN (rep1,rep2) AND j.rep_b IN (rep1,rep2))),
         'offers',(SELECT json_group_array(json_object('id',war_offers.id,'from',sender,'to',recipient,
           'expires_in',expires_tick-ticks,'effective_in',effective_tick-ticks)) FROM war_offers CROSS JOIN membership_clock WHERE war_id=c.id))
         FROM campaigns c LEFT JOIN campaign_groups g ON g.war_id=c.id

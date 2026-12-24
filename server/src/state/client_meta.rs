@@ -93,9 +93,9 @@ impl AppState {
         self.ceasefire_cancel_cooldown
             .retain(|&(from_fid, to_fid), _| from_fid != faction_id && to_fid != faction_id);
         self.campaign_ceasefire_reject_cooldown
-            .retain(|&(_, fid), _| fid != faction_id);
+            .retain(|&(_, fid, other), _| fid != faction_id && other != faction_id);
         self.campaign_ceasefire_cancel_cooldown
-            .retain(|&(_, fid), _| fid != faction_id);
+            .retain(|&(_, fid, other), _| fid != faction_id && other != faction_id);
         self.cession_reject_cooldown
             .retain(|&(from_fid, to_fid, _), _| from_fid != faction_id && to_fid != faction_id);
         self.cession_accept_cooldown

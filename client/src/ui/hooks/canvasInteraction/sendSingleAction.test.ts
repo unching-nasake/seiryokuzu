@@ -222,7 +222,7 @@ describe('confirmPendingWarAction', () => {
     y: 6,
     mode: 0,
     colorId: 2,
-    targetFactionId: 9,
+    targetFactionId: 9, warScopeVersion: 123n,
     actorFactionId: 3,
     costAp: 4,
   };
@@ -243,6 +243,13 @@ describe('confirmPendingWarAction', () => {
     };
     return { deps, postMessage, addToast, setPendingWar, user };
   }
+
+  it('参戦範囲のない再確認では送信しない', () => {
+    const { deps, postMessage, user } = makeConfirmDeps();
+    expect(confirmPendingWarAction(deps, { ...pendingWar, warScopeVersion: undefined }, user))
+      .toEqual({ ok: false, reason: 'missing_scope' });
+    expect(postMessage).not.toHaveBeenCalled();
+  });
 
   it('開戦確認後に confirmWar=true と本人・世代情報付きで送信し確認モーダルを閉じる', () => {
     const { deps, postMessage, setPendingWar, user } = makeConfirmDeps();
@@ -275,7 +282,7 @@ describe('confirmPendingWarAction', () => {
       confirmWar: true,
       warTargetFactionId: 9,
       warActorFactionId: 3,
-      warMaxCostAp: 4,
+      warMaxCostAp: 4, warScopeVersion: 123n,
       expectedUserId: 42,
       expectedLogoutId: 'logout-abc',
       wsGen: 7,
@@ -725,7 +732,7 @@ describe('sendSingleAction と遅延応答の整合', () => {
       y: 5,
       mode: 0 as const,
       colorId: 1,
-      targetFactionId: 9,
+      targetFactionId: 9, warScopeVersion: 123n,
       actorFactionId: 3,
       costAp: 5,
       liveViewGen: 1,
