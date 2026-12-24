@@ -405,6 +405,23 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('画面外の選択は消去後に停止し、再入場で点滅する', () => {
+    const { canvas } = createMockCanvas(createMockGl().gl);
+    const renderer = new BoardGLRenderer(canvas, 1000, 500);
+    renderer.focusOn(500, 250, 20);
+    renderer.selectedX = 50;
+    renderer.selectedY = 50;
+    flushFrames();
+    expect(rafQueue).toHaveLength(0);
+    renderer.focusOn(50, 50, 20);
+    flushFrames(32);
+    expect(rafQueue).toHaveLength(1);
+    renderer.focusOn(500, 250, 20);
+    flushFrames(48);
+    expect(rafQueue).toHaveLength(0);
+    renderer.dispose();
+  });
+
   it('uploadDirtyRect は同一バッファの矩形を最小包含矩形へマージし無効座標を無視する', () => {
     const mock = createMockGl();
     const { canvas } = createMockCanvas(mock.gl);

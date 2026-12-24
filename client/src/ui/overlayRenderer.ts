@@ -257,6 +257,7 @@ export interface OverlayRenderStateCache {
   hadVisibleSiege?: boolean;
   siegeVisibilityCache?: SiegeClusterVisibilityCache;
   lastEncirclementVersion?: number;
+  visiblePulse?: boolean;
   hadLogHighlight: boolean;
   hadCessionOverlay?: boolean;
   lastPulseAt?: number;
@@ -1079,6 +1080,58 @@ function getDiagonalHatchPattern(
   return pattern;
 }
 
+// スパン配列は編集ごとに差し替わる。最後の視点だけを保持し、点滅中は輪郭も再利用する。
+interface SpanView {
+  key: string;
+  visible: CessionSpan[];
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  outline?: Path2D;
+}
+const spanViews = new WeakMap<ReadonlyArray<CessionSpan>, SpanView>();
+
+export function visibleSpanView(
+  spans: ReadonlyArray<CessionSpan>, cam: CameraState, width: number, height: number
+): SpanView {
+  const key = [cam.cx, cam.cy, cam.zoom, width, height].join('/');
+  const old = spanViews.get(spans);
+  if (old?.key === key) return old;
+  const rows = getSortedSpansByRow(spans);
+  const view: SpanView = {
+    key, visible: [], minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity,
+  };
+  if (old) {
+    view.minX = old.minX;
+    view.maxX = old.maxX;
+    view.minY = old.minY;
+    view.maxY = old.maxY;
+  } else {
+    for (const [y, list] of rows) {
+      view.minY = Math.min(view.minY, y);
+      view.maxY = Math.max(view.maxY, y);
+      for (const [a, b] of list) {
+        view.minX = Math.min(view.minX, a);
+        view.maxX = Math.max(view.maxX, b);
+      }
+    }
+  }
+  const dx = (width / 2 + 4) / cam.zoom;
+  const dy = (height / 2 + 4) / cam.zoom;
+  const last = Math.min(view.maxY, Math.floor(cam.cy + dy));
+  for (let y = Math.max(view.minY, Math.ceil(cam.cy - dy - 1)); y <= last; y++) {
+    const row = rows.get(y);
+    if (!row) continue;
+    for (const [a, b] of row) {
+      if (a > cam.cx + dx) break;
+      if (b + 1 >= cam.cx - dx) view.visible.push([y, a, b]);
+    }
+  }
+  spanViews.set(spans, view);
+  return view;
+}
+
 /** 行単位のソート済み閉区間 [x1, x2] マップを構築し、スパン集合の外周輪郭線を描画する */
 function strokeSpansOutline(
   ctx: CanvasRenderingContext2D,
@@ -1102,82 +1155,89 @@ function strokeSpansOutline(
   const byRow = getSortedSpansByRow(spans);
   if (byRow.size === 0) return;
 
-  // 指定行 y の区間 [x1, x2] から隣接行 neighY の被覆区間を引いた残り（露出境界）を描画する
-  const drawExposedHorizontal = (x1: number, x2: number, edgeY: number, neighY: number, cursor: number) => {
-    const neigh = byRow.get(neighY);
-    const sy = (edgeY - cam.cy) * cam.zoom + cssH * 0.5;
-    if (!neigh || neigh.length === 0) {
-      const sx1 = (x1 - cam.cx) * cam.zoom + cssW * 0.5;
-      const sx2 = (x2 + 1 - cam.cx) * cam.zoom + cssW * 0.5;
-      ctx.moveTo(sx1, sy);
-      ctx.lineTo(sx2, sy);
-      return cursor;
-    }
-    // 次の区間でも重なる長い隣接スパンは読み飛ばさない。
-    while (cursor < neigh.length && neigh[cursor][1] < x1) cursor++;
-    let cur = x1;
-    for (let j = cursor; j < neigh.length; j++) {
-      const [nx1, nx2] = neigh[j];
-      if (nx2 < cur) continue;
-      if (nx1 > x2) break;
-      if (nx1 > cur) {
+  const view = visibleSpanView(spans, cam, cssW, cssH);
+  if (!view.outline) {
+    const path = typeof Path2D === 'undefined' ? ctx : new Path2D();
+    // 指定行 y の区間 [x1, x2] から隣接行 neighY の被覆区間を引いた残り（露出境界）を描画する
+    const drawExposedHorizontal = (x1: number, x2: number, edgeY: number, neighY: number, cursor: number) => {
+      const neigh = byRow.get(neighY);
+      const sy = (edgeY - cam.cy) * cam.zoom + cssH * 0.5;
+      if (!neigh || neigh.length === 0) {
+        const sx1 = (x1 - cam.cx) * cam.zoom + cssW * 0.5;
+        const sx2 = (x2 + 1 - cam.cx) * cam.zoom + cssW * 0.5;
+        path.moveTo(sx1, sy);
+        path.lineTo(sx2, sy);
+        return cursor;
+      }
+      // 次の区間でも重なる長い隣接スパンは読み飛ばさない。
+      while (cursor < neigh.length && neigh[cursor][1] < x1) cursor++;
+      let cur = x1;
+      for (let j = cursor; j < neigh.length; j++) {
+        const [nx1, nx2] = neigh[j];
+        if (nx2 < cur) continue;
+        if (nx1 > x2) break;
+        if (nx1 > cur) {
+          const sx1 = (cur - cam.cx) * cam.zoom + cssW * 0.5;
+          const sx2 = (nx1 - cam.cx) * cam.zoom + cssW * 0.5;
+          path.moveTo(sx1, sy);
+          path.lineTo(sx2, sy);
+        }
+        cur = Math.max(cur, nx2 + 1);
+        if (cur > x2) break;
+      }
+      if (cur <= x2) {
         const sx1 = (cur - cam.cx) * cam.zoom + cssW * 0.5;
-        const sx2 = (nx1 - cam.cx) * cam.zoom + cssW * 0.5;
-        ctx.moveTo(sx1, sy);
-        ctx.lineTo(sx2, sy);
+        const sx2 = (x2 + 1 - cam.cx) * cam.zoom + cssW * 0.5;
+        path.moveTo(sx1, sy);
+        path.lineTo(sx2, sy);
       }
-      cur = Math.max(cur, nx2 + 1);
-      if (cur > x2) break;
-    }
-    if (cur <= x2) {
-      const sx1 = (cur - cam.cx) * cam.zoom + cssW * 0.5;
-      const sx2 = (x2 + 1 - cam.cx) * cam.zoom + cssW * 0.5;
-      ctx.moveTo(sx1, sy);
-      ctx.lineTo(sx2, sy);
-    }
-    return cursor;
-  };
+      return cursor;
+    };
 
-  ctx.beginPath();
-  for (const [y, list] of byRow.entries()) {
-    if (y < minVisY || y > maxVisY) continue;
-    let above = 0, below = 0;
-    const syTop = (y - cam.cy) * cam.zoom + cssH * 0.5;
-    const syBot = (y + 1 - cam.cy) * cam.zoom + cssH * 0.5;
-    for (let i = 0; i < list.length; i++) {
-      const [rawX1, rawX2] = list[i];
-      const cx1 = Math.max(rawX1, minVisX);
-      const cx2 = Math.min(rawX2, maxVisX);
-      if (cx1 > cx2) continue;
+    if (path === ctx) ctx.beginPath();
+    for (let y = minVisY; y <= maxVisY; y++) {
+      const list = byRow.get(y);
+      if (!list) continue;
+      let above = 0, below = 0;
+      const syTop = (y - cam.cy) * cam.zoom + cssH * 0.5;
+      const syBot = (y + 1 - cam.cy) * cam.zoom + cssH * 0.5;
+      for (let i = 0; i < list.length; i++) {
+        const [rawX1, rawX2] = list[i];
+        const cx1 = Math.max(rawX1, minVisX);
+        const cx2 = Math.min(rawX2, maxVisX);
+        if (cx1 > cx2) continue;
 
-      // 左右境界（同一行の前・次スパンと接していなければ描画）
-      const touchesLeft = i > 0 && list[i - 1][1] >= rawX1 - 1;
-      const touchesRight = i + 1 < list.length && list[i + 1][0] <= rawX2 + 1;
-      if (!touchesLeft && rawX1 >= minVisX && rawX1 <= maxVisX) {
-        const sx = (rawX1 - cam.cx) * cam.zoom + cssW * 0.5;
-        ctx.moveTo(sx, syTop);
-        ctx.lineTo(sx, syBot);
+        // 左右境界（同一行の前・次スパンと接していなければ描画）
+        const touchesLeft = i > 0 && list[i - 1][1] >= rawX1 - 1;
+        const touchesRight = i + 1 < list.length && list[i + 1][0] <= rawX2 + 1;
+        if (!touchesLeft && rawX1 >= minVisX && rawX1 <= maxVisX) {
+          const sx = (rawX1 - cam.cx) * cam.zoom + cssW * 0.5;
+          path.moveTo(sx, syTop);
+          path.lineTo(sx, syBot);
+        }
+        if (!touchesRight && rawX2 >= minVisX && rawX2 <= maxVisX) {
+          const sx = (rawX2 + 1 - cam.cx) * cam.zoom + cssW * 0.5;
+          path.moveTo(sx, syTop);
+          path.lineTo(sx, syBot);
+        }
+
+        // 上下境界（隣接行の被覆区間との差分のみ）
+        above = drawExposedHorizontal(cx1, cx2, y, y - 1, above);
+        below = drawExposedHorizontal(cx1, cx2, y + 1, y + 1, below);
       }
-      if (!touchesRight && rawX2 >= minVisX && rawX2 <= maxVisX) {
-        const sx = (rawX2 + 1 - cam.cx) * cam.zoom + cssW * 0.5;
-        ctx.moveTo(sx, syTop);
-        ctx.lineTo(sx, syBot);
-      }
-
-      // 上下境界（隣接行の被覆区間との差分のみ）
-      above = drawExposedHorizontal(cx1, cx2, y, y - 1, above);
-      below = drawExposedHorizontal(cx1, cx2, y + 1, y + 1, below);
     }
+    if (path !== ctx) view.outline = path as Path2D;
   }
+  const stroke = () => view.outline ? ctx.stroke(view.outline) : ctx.stroke();
   ctx.lineCap = 'square';
   if (underlayStyle) {
     ctx.lineWidth = lineWidth + 2;
     ctx.strokeStyle = underlayStyle;
-    ctx.stroke();
+    stroke();
   }
   ctx.lineWidth = lineWidth;
   ctx.strokeStyle = strokeStyle;
-  ctx.stroke();
+  stroke();
 }
 
 /** 水平スパン集合に対して半透明パルス塗り・白斜線ハッチング・外周輪郭線（ズームアウト時は破線枠）を描画する */
@@ -1197,21 +1257,14 @@ function drawHatchedSpansRegion(
 ): void {
   const drawH = Math.max(cam.zoom, 4);
   const minOff = (drawH - cam.zoom) * 0.5;
-  let minX = boardWidth;
-  let maxX = -1;
-  let minY = boardHeight;
-  let maxY = -1;
+  const { minX, maxX, minY, maxY, visible } = visibleSpanView(spans, cam, cssW, cssH);
 
   // 1. ベース色（半透明パルス塗り）
   ctx.globalAlpha = 0.34 + pulse * 0.16;
   ctx.fillStyle = fillColor;
-  for (const [y, rawX1, rawX2] of spans) {
+  for (const [y, rawX1, rawX2] of visible) {
     const x1 = Math.min(rawX1, rawX2);
     const x2 = Math.max(rawX1, rawX2);
-    if (x1 < minX) minX = x1;
-    if (x2 > maxX) maxX = x2;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
     const sx = (x1 - cam.cx) * cam.zoom + cssW * 0.5 - minOff;
     const sy = (y - cam.cy) * cam.zoom + cssH * 0.5 - minOff;
     const sw = Math.max(drawH, (x2 - x1 + 1) * cam.zoom + minOff * 2);
@@ -1225,7 +1278,7 @@ function drawHatchedSpansRegion(
     cam.zoom >= 3 ? getDiagonalHatchPattern(ctx, 'rgba(255, 255, 255, 0.55)', undefined) : null;
   if (hatch) {
     ctx.fillStyle = hatch;
-    for (const [y, rawX1, rawX2] of spans) {
+    for (const [y, rawX1, rawX2] of visible) {
       const x1 = Math.min(rawX1, rawX2);
       const x2 = Math.max(rawX1, rawX2);
       const sx = (x1 - cam.cx) * cam.zoom + cssW * 0.5;
@@ -1295,7 +1348,7 @@ function drawCessionOverlayRegion(
     ctx.fillStyle = lostPattern ?? 'rgba(71, 85, 105, 0.45)';
     const drawH = Math.max(cam.zoom, 3);
     const minOff = (drawH - cam.zoom) * 0.5;
-    for (const [y, rawX1, rawX2] of region.lostSpans) {
+    for (const [y, rawX1, rawX2] of visibleSpanView(region.lostSpans, cam, cssW, cssH).visible) {
       const x1 = Math.min(rawX1, rawX2);
       const x2 = Math.max(rawX1, rawX2);
       const sx = (x1 - cam.cx) * cam.zoom + cssW * 0.5 - minOff;
@@ -1349,7 +1402,7 @@ function drawCessionOverlayRegion(
         buffers.ctrl,
         () => {
           coreCoords.length = 0;
-          for (const [y, rawX1, rawX2] of region.activeSpans) {
+          for (const [y, rawX1, rawX2] of visibleSpanView(region.activeSpans, cam, cssW, cssH).visible) {
             if (y < minVisY || y > maxVisY) continue;
             const x1 = Math.max(minVisX, Math.min(rawX1, rawX2));
             const x2 = Math.min(maxVisX, Math.max(rawX1, rawX2));
@@ -1553,12 +1606,16 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
         (params.cessionOverlay.secondaryRegion?.lostSpans?.length ?? 0) > 0 ||
         params.cessionOverlay.rectDrag?.active)
   );
-  const pulseCession =
-    hasCessionOverlay &&
-    ((params.cessionOverlay?.activeSpans.length ?? 0) > 0 ||
-      (params.cessionOverlay?.secondaryRegion?.activeSpans.length ?? 0) > 0);
-  const animateOverlay =
-    (hasLogHighlight || pulseCession || hasVisibleSiege) && !params.reducedMotion;
+  const visible = (spans?: readonly CessionSpan[] | null) =>
+    !!spans?.length && visibleSpanView(spans, cam, cssW, cssH).visible.length > 0;
+  const logSpans = params.highlightedLogSpans?.length ? params.highlightedLogSpans
+    : hasLogHighlight && params.highlightedLogCells
+      ? getCachedHighlightSpansFromCells(params.highlightedLogCells, params.boardWidth, params.boardHeight)
+      : null;
+  cache.visiblePulse = (hasLogHighlight && visible(logSpans)) ||
+    (hasCessionOverlay && (visible(params.cessionOverlay?.activeSpans) ||
+      visible(params.cessionOverlay?.secondaryRegion?.activeSpans)));
+  const animateOverlay = (cache.visiblePulse || hasVisibleSiege) && !params.reducedMotion;
 
   const { width: targetW, height: targetH } = computeOverlayBackingSize(cssW, cssH, dpr);
   const resized = canvas.width !== targetW || canvas.height !== targetH;

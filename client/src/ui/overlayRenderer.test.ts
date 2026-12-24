@@ -8,6 +8,7 @@ import {
   drawLayerHeatmapValues,
   drawLogHighlightOverlay,
   renderOverlayFrame,
+  visibleSpanView,
   type OverlayRenderParams,
 } from './overlayRenderer';
 import {
@@ -1686,4 +1687,19 @@ describe('drawAutoPaintOverlay', () => {
     );
     expect(versionChanged.clusters).not.toBe(thresholdChanged.clusters);
   });
+});
+
+it('4000区間の画面外・端・再入場で可視区間を再利用する', () => {
+  const spans = Array.from({ length: 4000 }, (_, i): [number, number, number] =>
+    [Math.floor(i / 4), (i % 4) * 100, (i % 4) * 100 + 1]);
+  const cam = { cx: 600, cy: 500, zoom: 10 };
+  const off = visibleSpanView(spans, cam, 100, 100);
+  expect(off.visible).toHaveLength(0);
+  expect(visibleSpanView(spans, cam, 100, 100)).toBe(off);
+  cam.cx = 307;
+  const edge = visibleSpanView(spans, cam, 100, 100);
+  expect(edge.visible).toContainEqual([500, 300, 301]);
+  expect(edge.visible.length).toBeLessThan(20);
+  expect(edge.minX).toBe(0);
+  expect(edge.maxY).toBe(999);
 });

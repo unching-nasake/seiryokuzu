@@ -145,24 +145,8 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
       return true;
     }
     if (!level || deps.reducedMotionRef.current) return false;
-    if (
-      (deps.highlightedLogAreaRef.current?.cells?.length ?? 0) > 0 ||
-      (deps.highlightedLogAreaRef.current?.spans?.length ?? 0) > 0 ||
-      (deps.abandonEditActiveRef?.current
-        ? (deps.abandonSelectedSpansRef?.current.length ?? 0)
-        : deps.cessionEditActiveRef.current
-          ? deps.cessionSelectedSpansRef.current.length
-          : deps.cessionPreviewRef.current
-            ? deps.cessionPreviewRef.current.active_spans.length
-            : deps.ceasefirePreviewRef?.current
-              ? extractCeasefireDetailCessions(deps.ceasefirePreviewRef.current).reduce(
-                  (acc, c) => acc + c.active_spans.length,
-                  0
-                )
-              : 0) > 0
-    ) {
-      return true;
-    }
+    // カメラ・範囲変更時の描画で確定した可視性を次の RAF でも使用する。
+    if (overlayCache.visiblePulse) return true;
     const { width: rawW, height: rawH } = renderer.getCssSize();
     const cssW = Math.max(1, rawW);
     const cssH = Math.max(1, rawH);

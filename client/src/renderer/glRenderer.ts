@@ -1552,6 +1552,13 @@ export class BoardGLRenderer {
   }
 
   /** 点滅や波紋エフェクト等の連続アニメーションが必要か判定 */
+  private selectedCellVisible(): boolean {
+    if (this._selectedX < 0 || this._selectedY < 0) return false;
+    const v = this.getViewportBounds();
+    return this._selectedX + 1 > v.minX && this._selectedX < v.maxX &&
+      this._selectedY + 1 > v.minY && this._selectedY < v.maxY;
+  }
+
   private needsContinuousAnimation(): boolean {
     if (
       this.pendingUpload !== null ||
@@ -1569,7 +1576,7 @@ export class BoardGLRenderer {
       (this._overlayMode === 3 && hasOldCore) ||
       (this.hasWarFactions && this._overlayMode !== 4 && this._overlayMode !== 6) ||
       this._highlightFactionId > 0 ||
-      (this._selectedX >= 0 && this._selectedY >= 0)
+      this.selectedCellVisible()
     );
   }
 
