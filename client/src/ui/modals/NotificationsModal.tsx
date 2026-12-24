@@ -77,7 +77,7 @@ export interface NotificationsModalProps {
   onInspectCession?: (proposalId: number) => void;
   onCancelCessionPreview?: () => void;
   onRequestRespondCession?: (proposal: CessionProposalSummary, accept: boolean) => void;
-  onJoinRequestResolved?: (applicantUserId: number) => void;
+  onJoinRequestResolved?: (applicantUserId: number, requestId: number) => void;
   onHighlightCells?: (
     cells: Array<[number, number]>,
     label: string,
@@ -418,13 +418,13 @@ export function NotificationsModal({
       if (accept) {
         await api.acceptJoinRequest(myFid, reqId, user);
         if (target) {
-          onJoinRequestResolved?.(target.user_id);
+          onJoinRequestResolved?.(target.user_id, reqId);
         }
         onToast('参加申請を承認しました', 'success');
       } else {
         await api.rejectJoinRequest(myFid, reqId, user);
         if (target) {
-          onJoinRequestResolved?.(target.user_id);
+          onJoinRequestResolved?.(target.user_id, reqId);
         }
         onToast('参加申請を拒否しました', 'info');
       }
@@ -434,7 +434,7 @@ export function NotificationsModal({
       if (isActorChangedError(err)) void onRefresh().catch(() => {});
       if (isResolvedJoinRequestError(err)) {
         if (target) {
-          onJoinRequestResolved?.(target.user_id);
+          onJoinRequestResolved?.(target.user_id, reqId);
         }
         void onRefresh().catch(() => {});
       }

@@ -75,7 +75,7 @@ describe('ゲーム画面の通知フック', () => {
     vi.stubGlobal('navigator', { serviceWorker: sw, permissions: { query }, locks: { request } });
     vi.stubGlobal('localStorage', createMemoryStorage());
     vi.stubGlobal('sessionStorage', createMemoryStorage());
-    const user = { id: 1, faction_id: 2, logout_id: 'current', permissions: {} };
+    const user = { id: 1, faction_id: 2, logout_id: 'current', permissions: {}, incoming_join_requests: [{ id: 10, user_id: 9 }] };
     const state = { user, diplomacy: {}, season: { season_id: 1 } };
     const props = {
       user, stateRef: { current: state }, seasonPhase: 'active', seasonId: 1, diplomacy: state.diplomacy,
@@ -109,12 +109,26 @@ describe('ゲーム画面の通知フック', () => {
       await act(() => controller.fetchServerNotifications());
       expect(controller.notifications.map(n => n.message)).toEqual(['所属2']);
       expect(sessionStorage.getItem(NOTIF_STORAGE_KEY) ?? '').not.toContain('所属2');
-      props.user = state.user = { ...user, faction_id: 3 };
+      const oldResponse = controller.handleJoinRequestResolved;
+      props.user = state.user = { ...user, faction_id: 3, incoming_join_requests: [{ id: 11, user_id: 9 }] };
       act(() => render(h(Host, {}), container));
       expect(controller.notifications).toEqual([]);
       expect(list).toHaveBeenCalledTimes(2);
       await act(async () => { respond(); await Promise.resolve(); });
       expect(controller.notifications.map(n => n.message)).toEqual(['所属3']);
+      act(() => controller.setNotifications(prev => prev.map(n => ({
+        ...n, actionKind: 'join_request', actionTargetId: 9, read: false,
+      }))));
+      act(() => oldResponse(9, 10));
+      expect(controller.notifications[0].read).toBe(false);
+      expect(controller.resolvedJoinReqSeqRef.current.has('3:9')).toBe(false);
+      const currentResponse = controller.handleJoinRequestResolved;
+      state.user = { ...props.user, id: 2, logout_id: 'other' };
+      act(() => currentResponse(9, 11));
+      expect(controller.notifications[0].read).toBe(false);
+      state.user = props.user;
+      act(() => currentResponse(9, 11));
+      expect(controller.notifications[0].read).toBe(true);
       expect(sw.getListeners('message')).toHaveLength(1);
       expect(win.getListeners('storage')).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(10_000);

@@ -173,7 +173,7 @@ export interface GameModalsHostProps {
   isAutoPaintSessionCurrent?: (expected: AutoPaintSyncExpectation) => boolean;
   onAutoPaintSaved: (res: AutoPaintConfigResponse, expected?: AutoPaintSyncExpectation) => void;
   forceRefreshMetadata: () => Promise<void>;
-  handleJoinRequestResolved: (applicantUserId: number) => void;
+  handleJoinRequestResolved: (applicantUserId: number, requestId: number) => void;
   startAutoPaintEditFromModal: (
     draft: AutoPaintDraft,
     initialTool?: 'rect' | 'cell' | 'capture'

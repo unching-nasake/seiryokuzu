@@ -85,7 +85,7 @@ export interface FactionModalProps {
   }) => void;
   onClose: () => void;
   onRefresh: () => Promise<void>;
-  onJoinRequestResolved?: (applicantUserId: number) => void;
+  onJoinRequestResolved?: (applicantUserId: number, requestId: number) => void;
   onStartCessionEdit?: (direction: CessionDirection) => void;
   onStartAbandonEdit?: () => void;
   onInspectCession?: (proposalId: number) => void;

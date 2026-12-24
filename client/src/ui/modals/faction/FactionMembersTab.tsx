@@ -17,7 +17,7 @@ export interface FactionMembersTabProps {
   setBusy: (busy: boolean) => void;
   onReloadDetail: (fid: number, silent?: boolean) => Promise<void>;
   onRefresh: () => Promise<void>;
-  onJoinRequestResolved?: (applicantUserId: number) => void;
+  onJoinRequestResolved?: (applicantUserId: number, requestId: number) => void;
   onToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
 }
 
@@ -89,7 +89,7 @@ export function FactionMembersTab({
       try {
         await api.acceptJoinRequest(myFactionId, reqId, user);
         if (target) {
-          onJoinRequestResolved?.(target.user_id);
+          onJoinRequestResolved?.(target.user_id, reqId);
         }
         onToast('参加申請を承認しました', 'success');
       } catch (err) {
@@ -97,7 +97,7 @@ export function FactionMembersTab({
         if (isActorChangedError(err)) void onRefresh().catch(() => {});
         if (isResolvedJoinRequestError(err)) {
           if (target) {
-            onJoinRequestResolved?.(target.user_id);
+            onJoinRequestResolved?.(target.user_id, reqId);
           }
           try {
             if (mountedRef.current) await onReloadDetail(myFactionId, true);
@@ -129,7 +129,7 @@ export function FactionMembersTab({
       try {
         await api.rejectJoinRequest(myFactionId, reqId, user);
         if (target) {
-          onJoinRequestResolved?.(target.user_id);
+          onJoinRequestResolved?.(target.user_id, reqId);
         }
         onToast('参加申請を拒否しました', 'info');
       } catch (err) {
@@ -137,7 +137,7 @@ export function FactionMembersTab({
         if (isActorChangedError(err)) void onRefresh().catch(() => {});
         if (isResolvedJoinRequestError(err)) {
           if (target) {
-            onJoinRequestResolved?.(target.user_id);
+            onJoinRequestResolved?.(target.user_id, reqId);
           }
           try {
             if (mountedRef.current) await onReloadDetail(myFactionId, true);

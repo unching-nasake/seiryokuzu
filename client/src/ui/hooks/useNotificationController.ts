@@ -182,7 +182,7 @@ export interface UseNotificationControllerReturn {
   ) => void;
   pushNotification: PushNotificationFn;
   handleCeasefireResponded: (fromFactionId: number, accept: boolean) => void;
-  handleJoinRequestResolved: (applicantUserId: number) => void;
+  handleJoinRequestResolved: (applicantUserId: number, requestId: number) => void;
   syncWebPushSubscription: (createIfMissing: boolean, force?: boolean) => Promise<boolean>;
   preparePushLogout: (logoutId: string, retry: boolean) => Promise<string[]>;
   toggleBrowserNotif: () => Promise<void>;
@@ -1171,9 +1171,17 @@ export function useNotificationController({
     [markActionNotificationsRead]
   );
 
+  // 操作を開始した画面の本人・盤面・申請をクロージャに残す。
+  const requestMapGeneration = stateRef.current.season?.map_generation;
   const handleJoinRequestResolved = useCallback(
-    (applicantUserId: number) => {
-      const fid = stateRef.current.user?.faction_id ?? 0;
+    (applicantUserId: number, requestId: number) => {
+      const { user: current, season } = stateRef.current;
+      const request = user?.incoming_join_requests?.find(r => r.user_id === applicantUserId);
+      if (!request || request.id !== requestId || !user?.logout_id || !current || current.id !== user.id ||
+          current.logout_id !== user.logout_id || current.faction_id !== user.faction_id ||
+          season.season_id !== seasonId || season.map_generation !== requestMapGeneration ||
+          current.incoming_join_requests?.some(r => r.user_id === applicantUserId && r.id !== request.id)) return;
+      const fid = current.faction_id;
       if (fid > 0) {
         const key = `${fid}:${applicantUserId}`;
         resolvedJoinReqSeqRef.current.set(key, ++notifSeqRef.current);
@@ -1186,7 +1194,7 @@ export function useNotificationController({
       }
       markActionNotificationsRead('join_request', applicantUserId);
     },
-    [markActionNotificationsRead, stateRef]
+    [markActionNotificationsRead, stateRef, user, seasonId, requestMapGeneration]
   );
 
   /** new Notification() コンストラクタが実際に動作するかテスト発火してブラウザ通知を有効化する */
