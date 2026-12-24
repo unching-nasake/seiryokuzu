@@ -695,10 +695,16 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
   if (e.type === 'truce_expired') {
     clearCellMetaCache();
     const curUser = deps.stateRef.current.user;
+    const remaining = typeof e.remaining_ticks === 'number' && Number.isSafeInteger(e.remaining_ticks)
+      && e.remaining_ticks > 0 ? e.remaining_ticks : 0;
     const fa = Number(e.faction_a ?? 0);
     const fb = Number(e.faction_b ?? 0);
     if (curUser && (curUser.faction_id === fa || curUser.faction_id === fb)) {
-      if (e.resumed) {
+      if (remaining > 0) {
+        const pair = e.faction_a_name && e.faction_b_name ? `「${e.faction_a_name}」と「${e.faction_b_name}」の` : '';
+        deps.pushNotification('ceasefire', '停戦期間更新',
+          `${pair}停戦期間が終了し、不可侵期間が再設定されました（残り${remaining}Tick）`, 'info', { pushTarget: true });
+      } else if (e.resumed) {
         const resumedMsg =
           e.faction_a_name && e.faction_b_name
             ? `「${e.faction_a_name}」と「${e.faction_b_name}」の停戦期間が終了し、同盟防衛のため交戦を開始しました`
@@ -718,6 +724,16 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
         const isTargetPair = (t: { faction_a: number; faction_b: number }) =>
           (t.faction_a === fa && t.faction_b === fb) ||
           (t.faction_a === fb && t.faction_b === fa);
+        // 同じ時計のGETが先着した場合は、新しい不可侵の開始日時も保持する。
+        const updatedTruces = () => {
+          const truces = prev.truces ?? [];
+          const current = truces.find(isTargetPair);
+          if (remaining === 0) return current ? truces.filter((t) => !isTargetPair(t)) : truces;
+          if (current?.remaining_ticks === remaining) return truces;
+          return [...truces.filter((t) => !isTargetPair(t)), {
+            faction_a: fa, faction_b: fb, remaining_ticks: remaining, started_at: '',
+          }];
+        };
         if (incomingClock) {
           const prevClock = extractDiplomacyClock(prev);
           const cmp = compareDiplomacyClock(prevClock, incomingClock);
@@ -729,7 +745,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
                   season_id: incomingClock.seasonId,
                   map_generation: incomingClock.mapGeneration,
                   clock_ticks: incomingClock.clockTicks,
-                  truces: (prev.truces ?? []).filter((t) => !isTargetPair(t)),
+                  truces: updatedTruces(),
                 }
               : {
                   ...prev,
@@ -742,9 +758,9 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
             ? Math.max(prevClock.clockTicks, incomingClock.clockTicks)
             : incomingClock.clockTicks;
           const prevTruces = prev.truces ?? [];
-          const nextTruces = prevTruces.filter((t) => !isTargetPair(t));
+          const nextTruces = updatedTruces();
           if (
-            nextTruces.length === prevTruces.length &&
+            nextTruces === prevTruces &&
             prevClock &&
             nextClockTicks === prevClock.clockTicks
           ) {
@@ -757,8 +773,8 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
           };
         }
         const prevTruces = prev.truces ?? [];
-        const nextTruces = prevTruces.filter((t) => !isTargetPair(t));
-        return nextTruces.length === prevTruces.length
+        const nextTruces = updatedTruces();
+        return nextTruces === prevTruces
           ? prev
           : { ...prev, truces: nextTruces };
       };

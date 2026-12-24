@@ -1989,7 +1989,12 @@ describe('timelapse shared helpers', () => {
 
   it('buildStandaloneTimelapseHtml and stream variant preserve alliance overlayMode in initial_settings', async () => {
     const payload = new Uint8Array([0x1f, 0x8b, 0x08, 0x00]);
+    const expiry = {
+      id: 1, tick_number: 0, kind: 'truce_expired', faction_a: 1, faction_b: 3, created_at: 't1',
+      payload: { a: 1, b: 3, remaining_ticks: 20, resumed_war: false, defender: null, joining: false },
+    };
     const header: TimelapseBundleHeader = {
+      events: [expiry],
       version: 2,
       season_id: 7,
       exported_at: '2026-12-20T00:00:00Z',
@@ -2030,6 +2035,11 @@ describe('timelapse shared helpers', () => {
     const meta = JSON.parse(metaMatch![1]);
     expect(meta.initial_settings.overlayMode).toBe(4);
     expect(meta.alliance_history).toEqual(header.alliance_history);
+    expect(meta.events).toEqual([expiry]);
+    const summary = formatTimelapseEventSummary(expiry, new Map(), 1);
+    expect(summary.text).toContain('再設定後の残り20Tick');
+    expect(summary.tone).toBe('peace');
+    expect(formatTimelapseEventSummary(meta.events[0], new Map(), 1)).toEqual(summary);
 
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -2047,6 +2057,7 @@ describe('timelapse shared helpers', () => {
     const streamedMeta = JSON.parse(streamedMatch![1]);
     expect(streamedMeta.initial_settings.overlayMode).toBe(4);
     expect(streamedMeta.alliance_history).toEqual(header.alliance_history);
+    expect(streamedMeta.events).toEqual([expiry]);
   });
 
   it('resolveTimelapseDiplomacyState が二分探索で各フレーム時点の外交状態を解決する', () => {

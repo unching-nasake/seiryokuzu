@@ -46,7 +46,7 @@ impl AppState {
         faction_colors_for_tick: &HashMap<u16, u8>,
         extinct_member_uids: &HashMap<i64, Vec<i64>>,
         extinct_fid_set: &HashSet<i64>,
-        expired_truce_infos: Vec<(i64, i64, String, String, Vec<i64>, bool)>,
+        expired_truce_infos: Vec<super::tx::ExpiredTruce>,
         expired_protection_infos: Vec<(i64, String, Vec<i64>)>,
         ceasefires: Vec<crate::db::ceasefires::Notice>,
         encircled_victim_infos: &[super::tx::EncircledVictimInfo],

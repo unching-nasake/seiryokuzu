@@ -368,7 +368,9 @@ export function formatTimelapseEventSummary(
     case 'truce_expired': {
       const aName = fname(p.a ?? event.faction_a);
       const bName = fname(p.b ?? event.faction_b);
-      return { badge: '不可侵満了', tone: 'peace', text: `${aName}・${bName} の不可侵期間が終了` };
+      const renewal = typeof p.remaining_ticks === 'number' && p.remaining_ticks > 0
+        ? `（再設定後の残り${p.remaining_ticks}Tick）` : '';
+      return { badge: '不可侵満了', tone: 'peace', text: `${aName}・${bName} の不可侵期間が終了${renewal}` };
     }
     case 'alliance_formed': {
       const founder = fname(p.founder_id ?? event.faction_a);
