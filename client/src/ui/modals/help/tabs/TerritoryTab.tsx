@@ -14,6 +14,8 @@ import {
 import { formatHelpTickInterval } from '../helpExamples';
 import oldCoreTimeline from '../images/old-core-timeline.svg';
 import encirclementEdgeCases from '../images/encirclement-edge-cases.svg';
+import abandonButton from '../images/abandon-button.jpg';
+import abandonEditor from '../images/abandon-editor.jpg';
 
 export function TerritoryTab({ season }: { season: SeasonStatus }) {
   const costCfg = season.cost_config;
@@ -172,6 +174,18 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
             </li>
           </ul>
         </Details>
+      </div>
+      <div class="help-section">
+        <h3 id="guide-territory-abandon">占領地の放棄</h3>
+        <p>勢力主・副主は、不要な占領地（非中核マス）をまとめて放棄して空き地に戻せます。維持費を抑えたいときなどに使えます。</p>
+        <ol class="help-list">
+          <li>ヘッダーの自勢力名から「勢力管理」を開き、右上の<strong>「占領地を放棄」</strong>を押します（占領地がないときやタイムラプス再生中は押せません）。</li>
+          <li>マップ上で放棄するマスを選びます。<strong>矩形選択</strong>（PCは <code>Alt+ドラッグ</code> で解除）、<strong>マス選択</strong>、<strong>解除</strong>、<strong>移動</strong>（PCは <code>Space+ドラッグ</code> も可）を使い分けます。</li>
+          <li><strong>「見積もりを確認...」</strong>を押し、放棄対象マス数（中核・完全包囲中は除外）・維持費の変化・孤立警告を確認してから<strong>「放棄を実行する」</strong>を押します。</li>
+        </ol>
+        <img class="guide-diagram" src={abandonButton} alt="勢力管理モーダル右上の「占領地を放棄」ボタン" loading="lazy" />
+        <img class="guide-diagram" src={abandonEditor} alt="マップ下部に表示される占領地放棄の範囲選択ツールバー" loading="lazy" />
+        <p class="help-note">放棄したマスに旧中核履歴が残っている場合は、元の有効期限まで維持されます。</p>
       </div>
       <div class="help-section">
         <h3>勢力の滅亡</h3>
