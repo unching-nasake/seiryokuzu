@@ -69,6 +69,8 @@ export class BoardGLRenderer {
   public boardRevision = 0;
   private plainFactionColors: Map<number, number> | null = null;
   private factionMetaBuf = new Uint8Array(256 * 256 * 4);
+  private metadataIds = new Set<number>();
+  private forceFullMetadata = true;
   private lastUploadedFactionMeta: Uint8Array | null = null;
   private readonly allianceNamesByFaction = new Map<number, string>();
   private readonly protectorateNamesByFaction = new Map<number, string>();
@@ -735,6 +737,8 @@ export class BoardGLRenderer {
 
   /** 盤面再確保・表示対象切替時に、旧対象の保留全量転送・差分と直前の復旧転送完了を破棄する */
   public invalidateRestoreUpload(): void {
+    this.forceFullMetadata = true;
+    this.plainFactionColors = null;
     this.pendingUpload = null;
     this.pendingDirtyRects = [];
     this.invalidateDevTexture();
@@ -1312,13 +1316,17 @@ export class BoardGLRenderer {
       this.plainFactionColors = null;
     }
     this.hasWarFactions = myFactionId > 0 && warFactionIds.size > 0;
-    this.factionMetaBuf.fill(0);
+    const previousIds = this.metadataIds;
+    this.metadataIds = new Set<number>();
+    const words = new Uint32Array(this.factionMetaBuf.buffer);
+    for (const id of previousIds) words[id] = 0;
     this.allianceNamesByFaction.clear();
     this.protectorateNamesByFaction.clear();
 
     const colorById = new Map<number, number>();
     for (const f of factions) {
       if (f.id > 0 && f.id <= MAX_FACTION_ID) {
+        this.metadataIds.add(f.id);
         colorById.set(f.id, f.color_id & 0xff);
       }
     }
@@ -1327,6 +1335,7 @@ export class BoardGLRenderer {
       const friendly = alliance.members.includes(myFactionId);
       for (const id of alliance.members) {
         if (id <= 0 || id > MAX_FACTION_ID) continue;
+        this.metadataIds.add(id);
         this.allianceNamesByFaction.set(id, alliance.name);
         const off = id * 4;
         if (friendly) this.factionMetaBuf[off] = 3;
@@ -1341,6 +1350,8 @@ export class BoardGLRenderer {
       const suz = rel.suzerain_faction_id;
       const sub = rel.protectorate_faction_id;
       if (suz <= 0 || suz > MAX_FACTION_ID || sub <= 0 || sub > MAX_FACTION_ID) continue;
+      this.metadataIds.add(suz);
+      this.metadataIds.add(sub);
       suzerainIds.add(suz);
       suzerainOf.set(sub, suz);
       const suzOff = suz * 4;
@@ -1387,37 +1398,40 @@ export class BoardGLRenderer {
     // コンテキストロスト中は CPU バッファのみ更新し、復元時に initGLResources 側で一括転送する
     if (this.contextLost) return;
 
-    // 描画用の値（関係・色・同盟色）に変更がなければ GPU 転送と再描画をスキップする
-    if (this.lastUploadedFactionMeta) {
-      let unchanged = true;
-      for (let i = 0; i < this.factionMetaBuf.length; i++) {
-        if (this.factionMetaBuf[i] !== this.lastUploadedFactionMeta[i]) {
-          unchanged = false;
-          break;
-        }
+    // 消滅・脱退した ID も比較対象に含め、未使用に戻ったテクセルをゼロ化する。
+    const last = this.lastUploadedFactionMeta;
+    const changed: number[] = [];
+    if (last && !this.forceFullMetadata) {
+      const uploaded = new Uint32Array(last.buffer);
+      for (const id of this.metadataIds) previousIds.add(id);
+      for (const id of previousIds) {
+        if (words[id] !== uploaded[id]) changed.push(id);
       }
-      if (unchanged) return;
+      if (!changed.length) return;
     }
-
     const gl = this.gl;
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.factionTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
-      0,
-      0,
-      0,
-      256,
-      256,
-      gl.RGBA_INTEGER,
-      gl.UNSIGNED_BYTE,
-      this.factionMetaBuf
-    );
-    if (!this.lastUploadedFactionMeta) {
-      this.lastUploadedFactionMeta = new Uint8Array(this.factionMetaBuf);
+    if (!last || this.forceFullMetadata) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 256, gl.RGBA_INTEGER,
+        gl.UNSIGNED_BYTE, this.factionMetaBuf);
+      this.lastUploadedFactionMeta = this.factionMetaBuf.slice();
+      this.forceFullMetadata = false;
     } else {
-      this.lastUploadedFactionMeta.set(this.factionMetaBuf);
+      changed.sort((a, b) => a - b);
+      for (let i = 0; i < changed.length;) {
+        const start = changed[i++];
+        let end = start + 1;
+        while (i < changed.length && changed[i] === end && (end & 255) !== 0) {
+          end++;
+          i++;
+        }
+        const bytes = this.factionMetaBuf.subarray(start * 4, end * 4);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, start & 255, start >>> 8, end - start, 1,
+          gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, bytes);
+        last.set(bytes, start * 4);
+      }
     }
     this.requestRender();
   }

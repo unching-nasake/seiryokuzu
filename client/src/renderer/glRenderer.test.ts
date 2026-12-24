@@ -224,6 +224,23 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('勢力が行境界を跨いで消滅・再利用された場合も関係を消去する', () => {
+    const mock = createMockGl();
+    const renderer = new BoardGLRenderer(createMockCanvas(mock.gl).canvas, 100);
+    const factions = [255, 256, 257].map(id => ({ id, color_id: 3 }));
+    renderer.updateFactionMetadata(factions, 255, new Set(), [], undefined,
+      [{ suzerain_faction_id: 255, protectorate_faction_id: 256 }]);
+    mock.texSubImage2D.mockClear();
+    renderer.updateFactionMetadata([], 0, new Set());
+    expect(mock.texSubImage2D.mock.calls.map(c => c.slice(2, 6))).toEqual([
+      [255, 0, 1, 1], [0, 1, 2, 1],
+    ]);
+    for (const c of mock.texSubImage2D.mock.calls) expect(c[8].every((v: number) => v === 0)).toBe(true);
+    renderer.updateFactionMetadata([factions[1]], 0, new Set());
+    expect([...mock.texSubImage2D.mock.calls[2][8]]).toEqual([0, 3, 0, 0]);
+    renderer.dispose();
+  });
+
   it('同盟モードだけで加盟勢力に同盟名を表示し、改名・脱退を反映する', () => {
     const { canvas } = createMockCanvas(createMockGl().gl);
     const renderer = new BoardGLRenderer(canvas, 100);
@@ -297,13 +314,8 @@ describe('BoardGLRenderer', () => {
       new Set()
     );
     expect(uploads).toHaveLength(2);
-    expect([...uploads[1].slice(4, 24)]).toEqual([
-      1, 1, 0, 1,
-      3, 2, 0, 1,
-      2, 3, 0, 0,
-      0, 4, 0, 0,
-      0, 5, 0, 0,
-    ]);
+    expect(mock.texSubImage2D.mock.calls[1].slice(2, 6)).toEqual([4, 0, 1, 1]);
+    expect([...uploads[1]]).toEqual([0, 4, 0, 0]);
     // 1回目のスナップショットは停戦中のまま汚染されていないこと
     expect([...uploads[0].slice(16, 20)]).toEqual([4, 4, 0, 0]);
     renderer.dispose();
