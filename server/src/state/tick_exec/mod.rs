@@ -78,6 +78,17 @@ pub(super) struct ManualTickIdempotencyEntry {
     pub(super) summary: TickSummary,
 }
 
+pub(crate) const MANUAL_TICK_HISTORY_UNAVAILABLE: &str =
+    "手動ティックの操作履歴を確認できないため処理を中止しました";
+
+/// 初回のキー未作成だけを空履歴とし、一部でも破損していれば上書きを防ぐ。
+fn parse_manual_tick_history(raw: Option<&str>) -> Result<Vec<ManualTickIdempotencyEntry>, String> {
+    match raw {
+        None => Ok(Vec::new()),
+        Some(raw) => serde_json::from_str(raw).map_err(|_| MANUAL_TICK_HISTORY_UNAVAILABLE.into()),
+    }
+}
+
 impl AppState {
     /// 管理者/開発者による手動ティック実行（開催フェーズ以外では拒否）
     #[cfg(test)]
@@ -150,22 +161,17 @@ impl AppState {
                 return Err(MANUAL_TICK_BOARD_MISMATCH_SENTINEL.to_string());
             }
         }
-        if let Some(ref key) = op_id {
-            if let Some(raw) =
-                load_setting_strict(&self.pool, MANUAL_TICK_IDEMPOTENCY_SETTING_KEY)
-                    .await
-                    .map_err(|e| format!("手動ティック操作IDの読み込み失敗: {}", e))?
-            {
-                if let Ok(entries) = serde_json::from_str::<Vec<ManualTickIdempotencyEntry>>(&raw) {
-                    if let Some(existing) = entries.into_iter().find(|entry| {
-                        entry.season_id == season_id
-                            && entry.entity_generation.as_deref()
-                                == Some(current_entity_gen.as_str())
-                            && entry.op_id == *key
-                    }) {
-                        return Ok(ManualTickResult { summary: existing.summary, replayed: true });
-                    }
-                }
+        if op_id.is_some() || board_guard.is_some_and(|guard| guard.lookup_only) {
+            let raw = load_setting_strict(&self.pool, MANUAL_TICK_IDEMPOTENCY_SETTING_KEY)
+                .await
+                .map_err(|e| format!("手動ティック操作IDの読み込み失敗: {}", e))?;
+            let entries = parse_manual_tick_history(raw.as_deref())?;
+            if let Some(existing) = entries.into_iter().find(|entry| {
+                entry.season_id == season_id
+                    && entry.entity_generation.as_deref() == Some(current_entity_gen.as_str())
+                    && Some(&entry.op_id) == op_id.as_ref()
+            }) {
+                return Ok(ManualTickResult { summary: existing.summary, replayed: true });
             }
         }
         let now = clock();

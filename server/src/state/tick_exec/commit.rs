@@ -339,14 +339,12 @@ impl AppState {
                 .current_entity_generation_in_executor(&mut *tx)
                 .await
                 .map_err(|e| format!("手動ティック操作IDの盤面世代取得失敗: {}", e))?;
-            let mut entries: Vec<super::ManualTickIdempotencyEntry> =
-                sqlx::query_scalar::<_, String>("SELECT value FROM game_settings WHERE key = ?")
-                    .bind(super::MANUAL_TICK_IDEMPOTENCY_SETTING_KEY)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(|e| format!("手動ティック操作ID履歴の取得失敗: {}", e))?
-                    .and_then(|raw| serde_json::from_str(&raw).ok())
-                    .unwrap_or_default();
+            let raw = sqlx::query_scalar::<_, String>("SELECT value FROM game_settings WHERE key = ?")
+                .bind(super::MANUAL_TICK_IDEMPOTENCY_SETTING_KEY)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| format!("手動ティック操作ID履歴の取得失敗: {}", e))?;
+            let mut entries = super::parse_manual_tick_history(raw.as_deref())?;
             entries.retain(|entry| {
                 entry.season_id == season_id
                     && entry.entity_generation.as_deref() == Some(current_entity_gen.as_str())
