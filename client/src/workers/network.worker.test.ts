@@ -1444,6 +1444,52 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     expect(secondSnap.wsConnSeq).toBe((firstSnap.wsConnSeq ?? 0) + 1);
   });
 
+  for (const sabEnabled of [false, true]) for (const dev of [false, true]) {
+    it(`切断後の旧bodyは正式同期せず再接続後のみ確定 SAB=${sabEnabled} 開発度=${dev}`, async () => {
+      vi.useFakeTimers();
+      let release!: () => void;
+      let gated = true;
+      const fetchMock = vi.fn(async (url: string) => {
+        const isDev = url === '/dev';
+        const bytes = new Uint8Array(256 * (isDev ? 1 : CELL_BYTES));
+        const res = new Response(bytes, { headers: {
+          'x-board-width': '16', 'x-board-height': '16', 'x-snapshot-version': '1',
+        } });
+        if (gated && isDev === dev) {
+          res.arrayBuffer = () => new Promise((resolve) => {
+            release = () => resolve(bytes.buffer);
+          });
+        }
+        return res;
+      });
+      const { posted, mockSelf, sockets } = await setupWorkerEnv(fetchMock);
+      mockSelf.onmessage!({ data: {
+        type: 'init', wsUrl: 'ws://test/ws', snapshotUrl: '/board', devSnapshotUrl: '/dev',
+        boardWidth: 16, boardHeight: 16, sabEnabled, bufferGen: 1, wsGen: 1,
+        ...(sabEnabled ? {
+          rawCellsBuffer: new SharedArrayBuffer(256 * CELL_BYTES),
+          gpuTexBuffer: new SharedArrayBuffer(256 * 4),
+          devCellsBuffer: new SharedArrayBuffer(256), ctrlBuffer: new SharedArrayBuffer(16),
+        } : {}),
+      } } as MessageEvent);
+      sockets[0].onopen!();
+      sendInitialTick(sockets[0]);
+      await vi.advanceTimersByTimeAsync(0);
+      sockets[0].onclose!();
+      gated = false;
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      const ready = () => posted.filter((m) =>
+        (m as { type: string }).type === (dev ? 'devSnapshotReady' : 'snapshotReady'));
+      expect(ready()).toHaveLength(0);
+      mockSelf.onmessage!({ data: { type: 'resume' } } as MessageEvent);
+      sockets[1].onopen!();
+      sendInitialTick(sockets[1]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ready()).toMatchObject([{ authoritative: true, wsConnSeq: 2 }]);
+    });
+  }
+
   it('旧接続の進行中スナップショットや退避データは接続切り替えで失効し、新接続の初回盤面にならない', async () => {
     vi.useFakeTimers();
     let resolveOldFetch!: (res: Response) => void;

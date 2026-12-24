@@ -761,13 +761,14 @@ function teardownSocketAndScheduleReconnect(
   socket.onerror = null;
   socket.onclose = null;
   ws = null;
+  invalidateSocketSync();
   clearWsTimers();
   try {
     socket.close();
   } catch {
     // 無視
   }
-  self.postMessage({ type: 'wsStatus', connected: false, wsGen });
+  self.postMessage({ type: 'wsStatus', connected: false, wsGen, wsConnSeq: wsPhysicalConnSeq });
   syncBoardOperableStatus();
   if (resetBackoff) {
     reconnectAttempt = 0;
@@ -822,12 +823,10 @@ function scheduleReconnect(): void {
   }, delay) as unknown as number;
 }
 
-function connectWs(url: string, wsGen: number = currentWsGen): void {
-  const connSeq = ++wsPhysicalConnSeq;
-  currentWsUrl = url;
+function invalidateSocketSync(): void {
   awaitingInitialTick = true;
   wsSessionIdentity = null;
-  // 接続切り替え時は旧接続に紐づくスナップショット取得・退避・再試行・未適用差分を即座に失効させる
+  // 切断・接続切り替え時は旧接続に紐づくスナップショット取得・退避・再試行・未適用差分を即座に失効させる
   stashedSnapshot = null;
   snapshotGen++;
   if (snapshotAbort) {
@@ -845,6 +844,12 @@ function connectWs(url: string, wsGen: number = currentWsGen): void {
   lastDiffVersion = null;
   // サーバー再起動で開発度版が 0 から再開しても追従できるよう旧接続の開発度同期を失効させる
   devSync.reset();
+}
+
+function connectWs(url: string, wsGen: number = currentWsGen): void {
+  const connSeq = ++wsPhysicalConnSeq;
+  currentWsUrl = url;
+  invalidateSocketSync();
   clearWsTimers();
 
   if (ws) {
@@ -908,7 +913,7 @@ function connectWs(url: string, wsGen: number = currentWsGen): void {
   socket.onclose = () => {
     if (socket !== ws || wsGen !== currentWsGen) return;
     ws = null;
-    wsSessionIdentity = null;
+    invalidateSocketSync();
     self.postMessage({ type: 'wsStatus', connected: false, wsGen, wsConnSeq: connSeq });
     syncBoardOperableStatus();
     clearWsTimers();
