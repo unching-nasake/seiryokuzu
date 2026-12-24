@@ -53,6 +53,7 @@ export interface TopNavBarProps {
   logoutBusy: boolean;
   logoutUnconfirmed: boolean;
   mobileMenuOpen: boolean;
+  onViewMap?: () => void;
   mapSettingsOpen: boolean;
   overlayMode: OverlayMode;
   showCoreMarker: boolean;
@@ -383,6 +384,7 @@ export function TopNavBar(props: TopNavBarProps) {
         </div>
 
         <div class="nav-actions">
+          {props.onViewMap && <button class="btn nav-btn" onClick={props.onViewMap}>地図のみ</button>}
           {user && (
             <div
               class="ap-pill desktop-only-ap"

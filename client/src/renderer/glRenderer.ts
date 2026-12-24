@@ -897,11 +897,13 @@ export class BoardGLRenderer {
     }
   }
 
+  private fittedZoom = 0.4;
+
   private getMinZoom(): number {
     const effW = Math.max(200, this.cachedCssWidth);
     const effH = Math.max(200, this.cachedCssHeight);
     return Math.min(
-      0.4,
+      this.fittedZoom,
       (effW * 0.85) / Math.max(1, this.boardWidth),
       (effH * 0.85) / Math.max(1, this.boardHeight)
     );
@@ -913,12 +915,22 @@ export class BoardGLRenderer {
     const effH = Math.max(200, this.cachedCssHeight);
     this.camera.cx = this.boardWidth / 2;
     this.camera.cy = this.boardHeight / 2;
-    const fitZoomX = (effW * 0.9) / Math.max(1, this.boardWidth);
-    const fitZoomY = (effH * 0.9) / Math.max(1, this.boardHeight);
+    // 全体表示の時だけ固定パネルの占有域を測る。小さな隅のパネルは地図と交差する時だけ考慮。
+    const host = this.canvas.closest?.('.viewport');
+    const header = host?.querySelector('.top-bar')?.getBoundingClientRect();
+    const tools = host?.querySelector('.tool-panel')?.getBoundingClientRect();
+    const top = Math.min(effH * 0.35, header?.height ? header.bottom + 8 : 0);
+    const width = Math.min(effW * 0.96, (effH - top) * this.boardWidth / this.boardHeight);
+    const bottom = tools?.height && tools.left < (effW + width) / 2
+      ? Math.min(effH * 0.35, effH - tools.top + 8) : 0;
+    const fitZoomX = (effW * (host ? 0.96 : 0.9)) / Math.max(1, this.boardWidth);
+    const fitZoomY = ((effH - top - bottom) * (host ? 0.97 : 0.9)) / Math.max(1, this.boardHeight);
+    this.fittedZoom = Math.min(0.4, fitZoomX, fitZoomY);
     this.camera.zoom = Math.min(
       48,
       Math.max(this.getMinZoom(), Math.min(fitZoomX, fitZoomY))
     );
+    this.camera.cy -= (top - bottom) / (2 * this.camera.zoom);
     this.requestRender();
   }
 

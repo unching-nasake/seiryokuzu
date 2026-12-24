@@ -1147,3 +1147,14 @@
   color: var(--text-muted);
   cursor: pointer;
 }
+
+.map-only > :is(.top-bar, .bottom-hud, .minimap-wrap, .hud-messages) {
+  display: none;
+}
+.restore-hud {
+  position: fixed;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  right: 12px;
+  z-index: 30;
+  min-height: 40px;
+}
