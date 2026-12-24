@@ -12,6 +12,8 @@ import {
   DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS,
 } from '../../../../shared/protocol';
 import { computeCoreDistanceExample, formatHelpTickInterval } from '../helpExamples';
+import developBar from '../images/develop-bar.jpg';
+import pointsTab from '../images/points-tab.jpg';
 
 export function ApTab({ season }: { season: SeasonStatus }) {
   const costCfg = season.cost_config;
@@ -184,6 +186,17 @@ export function ApTab({ season }: { season: SeasonStatus }) {
             </div>
           );
         })()}
+      </div>
+      <div class="help-section">
+        <h3 id="guide-points-develop">勢力ポイント・開発・APチャージ</h3>
+        <p>勢力は定期決算（標準 10 Tick ごと）で、中核マスの産出から占領地の維持費と保護国移転を差し引いた勢力ポイントを得ます。残高がマイナスになると、0 以上に戻るまで AP 補充量が半分（端数切り捨て）になります。</p>
+        <ol class="help-list">
+          <li><strong>開発（産出強化）</strong>: 右下の操作バーで<strong>「開発」</strong>を選び、自勢力の中核マスをクリック/タップすると AP を消費して開発度を +1 できます（上限 5）。開発度が高いほどポイント産出量と次の開発に必要な AP が増えます。</li>
+          <li><strong>ポイント確認・APチャージ</strong>: ヘッダーの自勢力名 →「勢力管理」→<strong>「ポイント」</strong>タブで、保有ポイント・決算内訳（中核産出 / 占領地維持費 / 保護国移転 / 純増減）を確認できます。勢力ポイントを消費して<strong>「APチャージ」</strong>を実行すると、勢力メンバーへ AP を均等に配布できます（クールダウンあり）。</li>
+          <li><strong>他勢力への送金・要求</strong>: 同タブ下部の「他勢力への送金・要求」から、勢力ポイントを送ったり支払いを要求したりできます。</li>
+        </ol>
+        <img class="guide-diagram" src={developBar} alt="右下の操作バーで「開発」モードを選んだ状態" loading="lazy" />
+        <img class="guide-diagram" src={pointsTab} alt="勢力管理モーダルの「ポイント」タブ（決算内訳・APチャージ・送金/要求）" loading="lazy" />
       </div>
     </>
   );
