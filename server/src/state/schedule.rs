@@ -1022,6 +1022,32 @@ impl AppState {
         self.flush_dirty_chunks_locked().await
     }
 
+    /// 操作ロック中は保留列が変わらない。保存対象のチャンクだけログを同時確定し、失敗時は列を維持する。
+    pub(crate) async fn commit_painted_chunks(
+        &self,
+        mut tx: sqlx::Transaction<'_, sqlx::Sqlite>,
+        season: i64,
+        generation: u64,
+        saved: &[usize],
+    ) -> Result<(), sqlx::Error> {
+        if saved.is_empty() || self.pending_recolor_logs.lock().is_empty() {
+            return tx.commit().await;
+        }
+        let many = (saved.len() > 1).then(|| saved.iter().copied().collect::<std::collections::HashSet<_>>());
+        let matches = |log: &crate::state::PendingRecolorLog| {
+            log.season_id == season && log.map_generation == generation
+                && many.as_ref().map_or_else(|| saved.contains(&log.chunk_id), |ids| ids.contains(&log.chunk_id))
+        };
+        let logs: Vec<_> = self.pending_recolor_logs.lock().iter()
+            .filter(|log| matches(log)).cloned().collect();
+        AppState::save_recolor_logs_in_tx(&mut tx, &logs).await?;
+        tx.commit().await?;
+        if !logs.is_empty() {
+            self.pending_recolor_logs.lock().retain(|log| !matches(log));
+        }
+        Ok(())
+    }
+
     pub(crate) async fn save_recolor_logs_in_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         logs: &[PendingRecolorLog],

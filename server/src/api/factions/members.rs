@@ -400,7 +400,7 @@ pub async fn create_faction(
         return api_internal_err("勢力設立開発度チャンクDB保存失敗", e);
     }
 
-    if let Err(e) = tx.commit().await {
+    if let Err(e) = state.commit_painted_chunks(tx, season_id, state.map_generation.load(Ordering::Acquire), &[chunk_id]).await {
         return api_internal_err("勢力設立TXコミット失敗", e);
     }
 

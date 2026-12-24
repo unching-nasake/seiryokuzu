@@ -748,7 +748,8 @@ pub async fn confirm_abandon_territory(
             return api_internal_err("占領地放棄ログ記録失敗", e);
         }
 
-        if let Err(e) = tx.commit().await {
+        let saved: Vec<_> = chunk_payloads.iter().map(|(cid,_)| *cid).collect();
+        if let Err(e) = state.commit_painted_chunks(tx, season_id, map_gen, &saved).await {
             return api_internal_err("占領地放棄TXコミット失敗", e);
         }
 
