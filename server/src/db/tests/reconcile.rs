@@ -494,6 +494,10 @@ async fn reconcile_startup_step_3e_repairs_auto_paint_strategies_and_targets() {
     .await
     .unwrap();
 
+    sqlx::query("UPDATE users SET auto_paint_versions = ?")
+        .bind(r#"{"version":5,"strategy":4,"strategy_faction_id":3,"pct":2,"membership_reset":true}"#)
+        .execute(&pool).await.unwrap();
+
     let _ = reconcile_board_and_db_on_startup(
         &pool,
         1,
@@ -513,6 +517,23 @@ async fn reconcile_startup_step_3e_repairs_auto_paint_strategies_and_targets() {
     assert_eq!(rows[1], (2, "default".to_string(), 0));
     assert_eq!(rows[2], (3, "invade".to_string(), 0));
     assert_eq!(rows[3], (4, "invade".to_string(), 0));
+
+    for repeat in [false, true] {
+        if repeat {
+            reconcile_board_and_db_on_startup(&pool, 1, &mut board, &crate::state::ApConfig::default())
+                .await.unwrap();
+        }
+        let versions: Vec<sqlx::types::Json<crate::state::AutoPaintVersionTracker>> =
+            sqlx::query_scalar("SELECT auto_paint_versions FROM users ORDER BY id")
+                .fetch_all(&pool).await.unwrap();
+        for (index, tracker) in versions.iter().enumerate() {
+            assert_eq!(tracker.version, 6);
+            assert_eq!(tracker.strategy, if index == 1 { 6 } else { 4 });
+            assert_eq!(tracker.strategy_faction_id, 6);
+            assert_eq!(tracker.pct, 2);
+            assert!(tracker.membership_reset);
+        }
+    }
 }
 
 #[tokio::test]

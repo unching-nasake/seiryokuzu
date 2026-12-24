@@ -1692,3 +1692,51 @@ async fn war_end_reconcile_bumps_only_changed_auto_paint_version_fields() {
     let v_c: serde_json::Value = serde_json::from_str(&v_c).unwrap();
     assert_eq!(v_c["version"], 5);
 }
+
+#[tokio::test]
+async fn reconcile_startup_step_3e_rejects_stale_strategy_but_allows_pct() {
+    let pool = init_memory_db().await.unwrap();
+    let uid = insert_test_user(&pool, "startup_strategy", "tok_startup_strategy").await;
+    let now = crate::db::now_rfc3339();
+    sqlx::query("INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at) VALUES (1, 1, 'F1', 1, ?, ?)")
+        .bind(uid).bind(&now).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at) VALUES (1, ?, 0, ?)")
+        .bind(uid).bind(&now).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE users SET faction_id = 1, auto_paint_strategy = 'invade', auto_paint_strategy_faction_id = 0, auto_paint_versions = ? WHERE id = ?")
+        .bind(r#"{"version":5,"strategy":5,"strategy_faction_id":3,"pct":2}"#)
+        .bind(uid).execute(&pool).await.unwrap();
+
+    let mut board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
+    board.cells[0].faction_id = 1;
+    board.cells[0].color_id = 1;
+    board.cells[0].layers = 1;
+    board.cells[0].set_core(true);
+    crate::db::reconcile_board_and_db_on_startup(&pool, 1, &mut board, &crate::state::ApConfig::default())
+        .await.unwrap();
+    let tracker: sqlx::types::Json<crate::state::AutoPaintVersionTracker> =
+        sqlx::query_scalar("SELECT auto_paint_versions FROM users WHERE id = ?")
+            .bind(uid).fetch_one(&pool).await.unwrap();
+    assert_eq!((tracker.version, tracker.strategy, tracker.strategy_faction_id), (6, 6, 3));
+
+    let state = Arc::new(AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let addr = SocketAddr::from(([127, 0, 0, 33], 10001));
+    for (strategy, pct, expected) in [
+        (Some(crate::board::AutoPaintStrategy::Defend), None, StatusCode::CONFLICT),
+        (None, Some(75), StatusCode::OK),
+    ] {
+        let response = update_auto_paint(
+            ConnectInfo(addr),
+            State(state.clone()),
+            auth_headers("tok_startup_strategy"),
+            Json(AutoPaintConfigPayload {
+                expected_faction_id: Some(1),
+                base_version: Some(5),
+                strategy,
+                pct,
+                ..Default::default()
+            }),
+        ).await;
+        assert_eq!(response.status(), expected);
+    }
+}
