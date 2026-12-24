@@ -2,6 +2,7 @@ import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { describe, expect, it, vi } from 'vitest';
 import type { SeasonStatus } from '../../shared/protocol';
+import { DEFAULT_GAME_RULES } from '../admin/adminConfig';
 import { FakeDocument, FakeEventTarget, FakeHTMLElement, FakeNode } from '../testFakeDom';
 import { ACTION_HELP, computeCoreDistanceExample, formatHelpTickInterval, HelpModal, HELP_TABS } from './HelpModal';
 
@@ -129,6 +130,70 @@ class NoopMutationObserver {
 
 describe('HelpModal GitHubリンク', () => {
   const EXPECTED_URL = 'https://github.com/unching-nasake/seiryokuzu';
+
+  it('開いたまま設定が変わっても、日程・費用・図・無効時の案内が追従する', () => {
+    const doc = new HelpFakeDocument();
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', Object.assign(new FakeEventTarget(), { innerWidth: 1024 }));
+    vi.stubGlobal('HTMLElement', FakeHTMLElement);
+    vi.stubGlobal('MutationObserver', NoopMutationObserver);
+    const root = doc.body as unknown as Element;
+    const rules = {
+      ...DEFAULT_GAME_RULES, season_origin_month: 202602, season_start_day: 24, season_start_hour: 13,
+      season_start_minute: 47, timelapse_retention: 8, max_development: 3, dev1_core_point_income: 12,
+      point_settlement_interval_ticks: 17, point_ap_distribution_cost: 5432, point_ap_distribution_ticks: 36,
+      point_ap_grant_cooldown_ticks: 0, ceasefire_proposal_ticks: 9, ceasefire_grace_ticks: 4,
+      ceasefire_duration_ticks: 16, protectorate_point_tribute_pct: 23, old_core_ttl_ticks: 7,
+      assimilation_required_ticks: 12, recolor_penalty_threshold: 88, recolor_penalty_window_minutes: 3,
+    };
+    function show(game_rules = rules) {
+      const season = { phase: 'active', game_rules, point_unit: '金', cost_config: { dev_ap_base_cost: 37 } } as SeasonStatus;
+      act(() => render(h(HelpModal, { season, onClose: vi.fn() }), root));
+    }
+    function select(id: string) {
+      const label = HELP_TABS.find(tab => tab.id === id)!.label;
+      act(() => doc.body.findAll(el => el.getAttribute('role') === 'tab' && el.textContent === label)[0].click());
+    }
+    const text = () => doc.body.textContent.replace(/\s/g, '');
+    try {
+      show();
+      expect(text()).toContain('24日13時47分');
+      expect(text()).toContain('過去8シーズン');
+      select('controls');
+      expect(text()).toContain('3分間に色変更が88回');
+      select('ap');
+      for (const value of ['17Tickごと', '5432金', '36Tick分', '待機期間はありません', '74AP', '60金']) {
+        expect(text()).toContain(value);
+      }
+      select('diplomacy');
+      expect(text()).toContain('発効13Tick');
+      expect(text()).toContain('再宣戦可能29Tick');
+      expect(text()).toContain('黒字の23%');
+      const disabled = { ...rules, max_layers: 1, max_development: 1, old_core_ttl_ticks: 0,
+        encirclement_capture_ticks: 0, supply_cut_abandon_ticks: 0, protectorate_point_tribute_pct: 0,
+        ceasefire_grace_ticks: 0, ceasefire_duration_ticks: 0, faction_protection_ticks: 0 };
+      show(disabled);
+      expect(text()).toContain('期限と同時に発効');
+      expect(text()).toContain('不可侵期間なし');
+      expect(text()).not.toContain('黒字の23%');
+      select('territory');
+      expect(text()).toContain('自動陥落なし');
+      expect(text()).toContain('自動消滅なし');
+      expect(text()).not.toContain('履歴消滅');
+      show();
+      expect(text()).toContain('同化開始8Tick');
+      expect(text()).toContain('新しい中核19Tick');
+      show(disabled);
+      select('ap');
+      expect(text()).toContain('今季は開発が無効');
+      expect(text()).not.toContain('次の開発');
+      select('glossary');
+      expect(text()).toContain('重ね塗りできません');
+    } finally {
+      render(null, root);
+      vi.unstubAllGlobals();
+    }
+  });
 
   it('各操作の解説見出しへ移動し、通常の再表示では先頭に戻る', () => {
     const doc = new HelpFakeDocument();

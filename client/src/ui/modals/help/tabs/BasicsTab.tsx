@@ -8,13 +8,15 @@ import { HelpScreenshot } from '../HelpScreenshot';
 import { Details, Flow } from '../HelpSection';
 import pc from '../images/pc.jpg';
 import phone from '../images/touch.jpg';
-import seasonDiagram from '../images/season.svg';
+import { formatJstShortDateTime } from '../../../appHelpers';
 import type { SeasonStatus } from '../../../../shared/protocol';
 import { formatHelpTickInterval } from '../helpExamples';
 
 export function BasicsTab({ season }: { season: SeasonStatus }) {
   const { isTouchUi } = useCompactViewport();
   const [touch, setTouch] = useState(isTouchUi);
+  const map = season.map_params;
+  const opening = season.phase === 'preparation' ? season.next_season_start_unix : season.season_start_unix;
   const rulesCfg = season.game_rules;
   const tickMin = Math.max(1, rulesCfg?.tick_interval_minutes ?? 5);
   const tickFmt = formatHelpTickInterval(tickMin);
@@ -25,8 +27,10 @@ export function BasicsTab({ season }: { season: SeasonStatus }) {
         <p>
           期間限定シーズン制のドット絵＆オンライン陣取りゲームです。勢力を作って領土を広げたり、256色のカラーで自勢力を彩りながらランキング上位を目指します。シーズン終了時点で領土数が最も多い勢力（ランキング1位）が優勝です。
         </p>
+        {season.invite_required && <p>新規登録には招待コードが必要です。</p>}
+        {season.faction_name_max_len && <p>勢力名は{season.faction_name_max_len}文字までです。</p>}
         <Flow steps={['① ログイン / 登録', '② 勢力を作るか加わる', '③ 「塗る」で隣の空き地を取得']} />
-        <p>設立するには、旧中核履歴のない砂色の空き地を選びます。履歴が残る場合は、消えるまで待つか別の空き地を選んでください。既存の勢力に加わるには、その領土を選んで参加するか、申請して承認を待ちます。</p>
+        <p>{rulesCfg?.old_core_ttl_ticks === 0 ? '設立するには砂色の空き地を選びます。' : '設立するには旧中核履歴のない砂色の空き地を選びます。履歴が残る場合は消えるまで待つか、別の空き地を選んでください。'}既存の勢力に加わるには、その領土を選んで参加するか、申請して承認を待ちます。</p>
         <p>塗る場所は自勢力の領土に接する空き地がおすすめです。消費AP（行動ポイント）を確認して実行しましょう。</p>
         <div class="help-subtabs" role="group" aria-label="画面例の端末">
           <button class="btn btn-sm" aria-pressed={!touch} onClick={() => setTouch(false)}>PC</button>
@@ -45,7 +49,7 @@ export function BasicsTab({ season }: { season: SeasonStatus }) {
         <PaintDemo touch={touch} />
         <Details label="設立時のAP・旧中核履歴・塗り記録">
           <ul class="help-list">
-            <li>設立時は塗り基本コスト（{season.cost_config?.claim_cost ?? 1} AP）で最初の1マスを取得します。初期中核枠があれば、その場で中核になります。</li>
+            <li>設立時は塗り基本コスト（{season.cost_config?.claim_cost ?? 1} AP）で最初の1マスを取得します。{rulesCfg?.initial_core_quota !== 0 && '初期中核枠があれば、その場で中核になります。'}</li>
             <li>空き地の取得や敵地の奪取で、今の勢力で最初に塗った人が記録されます。同じ勢力の人が重ね塗りや色変更をしても記録は変わりません。</li>
           </ul>
         </Details>
@@ -53,12 +57,27 @@ export function BasicsTab({ season }: { season: SeasonStatus }) {
       <div class="help-section">
         <h3 id="guide-season">シーズンとTick</h3>
         <p>準備中と終了後は閲覧のみです。次のシーズンが開幕すると塗れるようになります。</p>
-        <img class="guide-diagram" src={seasonDiagram} alt="シーズン進行の例（12時間準備・開催・12時間凍結）" loading="lazy" />
-        <p>シーズンは{rulesCfg?.season_months ?? 1}か月ごとに開幕します。次の開幕の24時間前に終了し、凍結・結果発表と次期の準備が12時間ずつ続きます。</p>
+        <Flow steps={[
+          '開幕' + (opening ? ' ' + formatJstShortDateTime(opening) : ''),
+          '開催中（' + tickFmt.everyLabel + '）',
+          '凍結' + (season.season_end_unix ? ' ' + formatJstShortDateTime(season.season_end_unix) : ''),
+          ...(season.phase === 'frozen' && season.next_season_start_unix
+            ? ['次の開幕 ' + formatJstShortDateTime(season.next_season_start_unix)] : []),
+        ]} />
+        {rulesCfg && <p>日本時間で{Math.floor(rulesCfg.season_origin_month / 100)}年{rulesCfg.season_origin_month % 100}月を起点に、
+          {rulesCfg.season_months}か月ごとの{rulesCfg.season_start_day}日
+          {String(rulesCfg.season_start_hour).padStart(2, '0')}時{String(rulesCfg.season_start_minute).padStart(2, '0')}分に開幕します（該当日がない月は月末）。
+          終了Tickの上限は{season.max_ticks || rulesCfg.max_ticks}{rulesCfg.max_ticks_auto != null && (rulesCfg.max_ticks_auto ? '（自動算出）' : '（手動設定）')}です。通常の日程では暦上の終了日時が先なら、その時点で凍結します。</p>}
         <p>ゲーム内の定期ターンを<strong>Tick</strong>と呼びます（現在 {tickFmt.everyLabel}）。通常のTickではAPを補充し、その後に自動塗りを実行します。詳しい条件は「AP・コスト」、言葉の意味は「用語集」で確認できます。</p>
       </div>
       <div class="help-section">
         <h3>表示モードとマップ設定（上部「設定 ▾」）</h3>
+        {map && <Details label="盤面サイズと地形の生成設定">
+          <p>盤面は横{season.board_width} × 縦{season.board_height}マスです。地形生成の目標は陸地が全体の{map.land_ratio_pct}%、大陸が陸地の{map.continent_ratio_pct}%です。実際の割合は異なる場合があります。</p>
+          <p>島は{map.continent_ratio_pct >= 100 ? '生成なし' : map.max_island_count == null ? '個数制限なし' : `最大${map.max_island_count}個`}、
+            湖は{map.max_lake_count == null ? '個数制限なし' : `最大${map.max_lake_count}個`}です。
+            {map.max_lake_count !== 0 && map.max_lake_area_pct != null && `生成時の湖1つの最大面積は${map.max_lake_area_pct}%です。`}</p>
+        </Details>}
         <p>同じ領土でも、目的に合わせて見え方を変えられます。</p>
         <HelpComparison>
           <div><strong>標準</strong>　自由に描いた色を表示<HelpBoard rows={['.AYA.','AYYYA','.AYA.']} label="黄色の模様" /></div>
@@ -80,6 +99,7 @@ export function BasicsTab({ season }: { season: SeasonStatus }) {
       </div>
       <div class="help-section">
         <h3>タイムラプス・通知・ログなどの便利画面</h3>
+        {rulesCfg && <p>タイムラプスの保存対象は{rulesCfg.timelapse_retention ? `過去${rulesCfg.timelapse_retention}シーズン` : '全シーズン'}です。</p>}
         <ul class="help-list">
           <li>
             <IconHistory class="ui-icon-sm" /><strong>タイムラプス</strong>: 観戦中でも、今期と保存済みの過去シーズンを選んで各 Tick の勢力図とランキングを再生できます。「HTML保存」で選んだ1シーズンをオフラインで再生できます。
@@ -94,7 +114,7 @@ export function BasicsTab({ season }: { season: SeasonStatus }) {
         <Details label="通知を受け取ってから戦況を振り返るまで">
           <ol>
             <li>ベルを開き、「要対応の通知」で申請や提案を確認します。過去の通知は履歴のカテゴリを切り替えて探せます。</li>
-            <li>「ログ」で攻撃を受けた座標を選びます。地図の「外交」で交戦相手を、「重ね塗り層数」で守りの薄い場所を確認します。</li>
+            <li>「ログ」で攻撃を受けた座標を選びます。地図の「外交」で交戦相手を確認します。{rulesCfg?.max_layers !== 1 && '「重ね塗り層数」で守りの薄い場所を探せます。'}</li>
             <li>「タイムラプス」でシーズンを選び、変化が起きたところで一時停止します。PCでは左右キーで1コマずつ比較できます。</li>
           </ol>
         </Details>

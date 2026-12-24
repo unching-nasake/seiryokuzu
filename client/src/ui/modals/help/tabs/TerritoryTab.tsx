@@ -5,6 +5,8 @@ import { siege } from '../helpExamples';
 import { computeEnemyCaptureCost } from '../../../../shared/multiPaint';
 import {
   DEFAULT_ASSIMILATION_MAX_DISTANCE,
+  DEFAULT_MAX_DEVELOPMENT,
+  DEFAULT_SUPPLY_CUT_ABANDON_TICKS,
   DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT,
   DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS,
   DEFAULT_INITIAL_CORE_QUOTA,
@@ -12,8 +14,6 @@ import {
   type SeasonStatus,
 } from '../../../../shared/protocol';
 import { formatHelpTickInterval } from '../helpExamples';
-import oldCoreTimeline from '../images/old-core-timeline.svg';
-import encirclementEdgeCases from '../images/encirclement-edge-cases.svg';
 import abandonButton from '../images/abandon-button.jpg';
 import abandonEditor from '../images/abandon-editor.jpg';
 
@@ -30,6 +30,8 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
   const seaLimit = rulesCfg?.overseas_assimilation_max_distance ?? 50;
   const ttl = rulesCfg?.old_core_ttl_ticks ?? 10;
   const capture = rulesCfg?.encirclement_capture_ticks ?? DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS;
+  const abandon = rulesCfg?.supply_cut_abandon_ticks ?? DEFAULT_SUPPLY_CUT_ABANDON_TICKS;
+  const maxDev = rulesCfg?.max_development ?? DEFAULT_MAX_DEVELOPMENT;
   const quota = rulesCfg?.initial_core_quota ?? DEFAULT_INITIAL_CORE_QUOTA;
   const cost = (n: number) => computeEnemyCaptureCost(n, costCfg?.claim_cost ?? 1, enemyNormMult);
   return (
@@ -56,7 +58,7 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
               </ul>
             </li>
             <li>
-              <strong>占領地（非中核マス）</strong>: まだ中核になっていない通常の自勢力マスです。中核から孤立して敵に囲まれると包囲陥落の対象になりますが、条件を満たして維持すると自然中核化（同化）で中核マスへ昇格します。
+              <strong>占領地（非中核マス）</strong>: まだ中核になっていない通常の自勢力マスです。{capture > 0 && '中核から孤立して敵に囲まれると包囲陥落の対象になります。'}条件を満たして維持すると自然中核化（同化）で中核マスへ昇格します。
             </li>
           </ul>
         </Details>
@@ -74,14 +76,14 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
       </div>
       <div class="help-section">
         <h3 id="guide-territory-core">初期中核と自然中核化</h3>
-        <p>占領地はまだ開発できません。中核化の条件を満たして待つか、すでに中核になっている自領を選びましょう。</p>
+        <p>{maxDev > 1 ? '占領地はまだ開発できません。中核化の条件を満たして待つか、すでに中核になっている自領を選びましょう。' : '今季は中核化しても開発はできません。'}</p>
         <p>初期中核枠は {quota} マス。{quota ? '枠が残り、旧中核履歴の制限がなければ、中核に接する空き地の取得で即時昇格します。' : '今季は初期中核枠がありません。'}</p>
-        <HelpComparison>
+        {quota > 0 && <HelpComparison>
           <BoardExample rows={['.C+..']} label="＋ は隣接する空き地。枠があれば初期中核の候補。" />
           <BoardExample rows={['.C..A']} label="飛び地を直接塗っても初期中核にはなりません。" />
-        </HelpComparison>
+        </HelpComparison>}
         {ttl > 0 && <p>陸続きでも海越えでも、旧中核履歴が消えた次のTickから条件を満たすと1ずつ数えます。待機中も発進港や補給線として使えます。</p>}
-        <Flow steps={['範囲内で中核と陸続き', assimilationReq + ' Tick 維持', '● が ★ に昇格']} />
+        <Flow steps={[landLimit ? `中核から${landLimit}マス以内で陸続き` : '中核と陸続き（距離制限なし）', assimilationReq + ' Tick 維持', '● が ★ に昇格']} />
         <h4>海越え自然中核化</h4>
         <BoardExample rows={['..~~~..','CP~~~A.','..~~~..']} arrow={[1.5,1,4.5,1]}
           label="★ とつながる発進港から同じ海域を挟んだ飛び地の ● が候補。沿岸は上下左右で海に接する陸地です。" />
@@ -90,7 +92,13 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
         <h4>旧中核の復活</h4>
         {ttl > 0 ? (
           <>
-            <img class="guide-diagram" src={oldCoreTimeline} alt="旧中核履歴と自然中核化のタイムライン（標準設定）" loading="lazy" />
+            <h4>履歴が満了し、その後も同化条件を満たし続ける場合</h4>
+            <Flow steps={[
+              '中核喪失 0 Tick',
+              '履歴消滅 ' + ttl + ' Tick',
+              ...(assimilationReq > 1 ? ['同化開始 ' + (ttl + 1) + ' Tick'] : []),
+              '新しい中核 ' + (ttl + assimilationReq) + ' Tick',
+            ]} />
             <Flow steps={['中核を失う', '履歴が残る間に奪還', '即時復活']} />
             <p>履歴は最長 {ttl} Tick 残ります。元の勢力が滅亡すると期限前でも消えます。</p>
           </>
@@ -145,13 +153,14 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
           <BoardExample rows={siege.supplied} label="不成立　対岸の ★ から海上補給が届く" />
         </HelpComparison>
         <BoardExample rows={siege.core} label="不成立　★ を含む塊は包囲されません。" />
-        <img class="guide-diagram" src={encirclementEdgeCases} alt="包囲成立・補給切れ消滅・共同参戦の境界ケース比較" loading="lazy" />
-        <p>{capture ? `包囲が連続 ${capture} Tick 続くと陥落します。` : '今季の自動陥落は無効です。'}独立した複数の敵が混在して囲んでいる場合（敵に陥落せず包囲割引もなし）や完全包囲されていない補給切れの占領地は、{(rulesCfg?.supply_cut_abandon_ticks ?? 10) > 0 ? `連続 ${rulesCfg?.supply_cut_abandon_ticks ?? 10} Tick 経過で空き地に戻ります（経過Tickは包囲と共有）。` : '今季は補給切れによる自動消滅は無効です。'}</p>
+        <Flow steps={['補給なし', '敵が完全包囲', capture ? capture + ' Tickで敵領へ' : '自動陥落なし']} />
+        <Flow steps={['補給なし', '包囲不成立', abandon ? abandon + ' Tickで空き地へ' : '自動消滅なし']} />
+        <p>独立した複数の敵が混在する場合は包囲不成立です。包囲と補給切れの経過Tickは共有されます。</p>
         <p>宗主国と保護国が同じ戦役で共同参戦している場合、いずれか1勢力の支援集合に周囲の全敵勢力が含まれていれば包囲成立です（宗主国がいない状態で、保護国と宗主国の同盟国のみが囲む場合は不成立）。</p>
         <ul class="help-list" style={{ marginTop: '6px' }}>
           <li><strong>飛び地塗り禁止</strong>: 空き地を塗るには補給の届く自領への8近傍隣接、または自勢力の中核連結港と同じ海域への海上補給が必要です（新規勢力設立時の最初の1マス目のみ例外）。</li>
           <li><strong>孤立地の拡張と合流</strong>: 補給のない自領だけを起点には拡張できません（別途、中核からの陸路または発進港からの海上補給が届けば可）。経過Tickの異なる孤立地がつながると最も長い経過Tickに統一されます。</li>
-          <li><strong>開発度と勢力ポイント</strong>: 開発度は1〜5で、自勢力の中核マスのみ開発・産出できます（敵に奪われると開発度1に戻ります）。占領地は決算ごとに中核距離に応じた維持費がかかり、自国港が使えない場合や戦争相手の旧中核履歴が残る場合は維持費が2倍（重複時は4倍）になります。</li>
+          <li><strong>開発度と勢力ポイント</strong>: {maxDev > 1 ? `開発度は1〜${maxDev}で、自勢力の中核マスのみ開発・産出できます（敵に奪われると開発度1に戻ります）。` : '開発度は1で固定され、中核マスだけが産出します。'}占領地は決算ごとに中核距離に応じた維持費がかかり、自国港が使えない場合や戦争相手の旧中核履歴が残る場合は維持費が2倍（重複時は4倍）になります。</li>
           <li><strong>占領地の放棄</strong>: 勢力主・副主は、中核・完全包囲中を除く占領地を一括放棄して空き地にできます（旧中核履歴は元の有効期限まで維持されます）。</li>
         </ul>
         <Details label="陥落先と攻撃割引の補足">

@@ -17,14 +17,14 @@ export function AutoPaintTab({ season }: { season: SeasonStatus }) {
       <div class="help-section">
         <h3 id="guide-autopaint-settings">自動塗りの仕組みと上限</h3>
         <p>勢力方針で許可されていれば、下の「自動」から設定できます。通常のTickでAPを補充した後、設定した予算内で塗ります。</p>
-        <p><strong>自領の色合わせ</strong>に限り、1人あたり1 Tickで最大200マスです。重ね塗りと同時に色を変えたマスも数えます。色変更に追加APはかからず、残りは次のTick以降に合わせます。</p>
+        <p><strong>自領の色合わせ</strong>に限り、1人あたり1 Tickで最大200マスです。{layers > 1 && '重ね塗りと同時に色を変えたマスも数えます。'}色変更に追加APはかからず、残りは次のTick以降に合わせます。</p>
         <HelpComparison>
           <div><strong>通常</strong><p>拡大・侵攻・防衛の方針を選び、塗る場所を任せます。</p></div>
           <div><strong>範囲</strong><p>指定した範囲やマスだけを塗ります。完成後はAPを温存します。</p></div>
         </HelpComparison>
         <HelpScreenshot src={auto} alt="自動塗り設定の例" width={660} height={720} marks={[
           [78,28,'自動塗りを ON にする'],
-          [47,36,'重ね塗りの上限を決める'],
+          [47,36,layers > 1 ? '重ね塗りの上限を決める' : '今季は1層のみ'],
           [43,43,'APの使い方を選ぶ'],
           [47,66,'対象モードと方針を選ぶ'],
           [81,89,'設定保存を押す'],
@@ -38,7 +38,7 @@ export function AutoPaintTab({ season }: { season: SeasonStatus }) {
         <Details label="消費方式・優先順位・設定が初期化される条件">
           <ul class="help-list">
             <li>
-              <strong>ON/OFFとAP消費方式</strong>: 操作パネル右下の「自動」ボタン（稼働中は AP 表示の「自動」/「自動(範囲)」タグからも開けます）から設定します。4段階の割合消費（25%/50%/75%/100%）または指定APを残して余剰を使う「AP温存」モード、重ね塗り上限（ルール上限まで / 1層のみ / 指定層数まで）を選べます（脱退・追放・解散・滅亡・併合・分離独立時は OFF になり、範囲指定や方針も初期化されます）。
+              <strong>ON/OFFとAP消費方式</strong>: 操作パネル右下の「自動」ボタン（稼働中は AP 表示の「自動」/「自動(範囲)」タグからも開けます）から設定します。4段階の割合消費（25%/50%/75%/100%）または指定APを残して余剰を使う「AP温存」モード{layers > 1 && `、重ね塗り上限（最大${layers}層）`}を選べます（脱退・追放・解散・滅亡・併合・分離独立時は OFF になり、範囲指定や方針も初期化されます）。
             </li>
             <li>
               <strong>拡張の優先順</strong>: 隣接拡張時は「中核の隣 → 中核と繋がる領土の塊の隣 → 飛び地の隣」の順で塗ります（未開戦勢力へ勝手に開戦しません）。
@@ -49,7 +49,7 @@ export function AutoPaintTab({ season }: { season: SeasonStatus }) {
       <div class="help-section">
         <h3>通常モードの方針</h3>
         <ul class="help-list">
-          <li><strong>デフォルト</strong>: 隣の空き地や交戦相手の領土に広げ、自領には重ね塗りします。隣に拡張できないときは、同じ海域の対岸にも飛び地を作ります。</li>
+          <li><strong>デフォルト</strong>: 隣の空き地や交戦相手の領土に広げます。{layers > 1 && '自領には重ね塗りします。'}隣に拡張できないときは、同じ海域の対岸にも飛び地を作ります。</li>
           <li><strong>侵攻</strong>: 交戦相手の領土だけを狙い、同じ海域の対岸にも攻め込みます。複数の相手と交戦中なら相手を指定できます。塗れる敵地がなければAPを温存し、交戦相手がいなくなるとデフォルトに戻ります。</li>
           <li><strong>防衛</strong>: 外周から優先して重ね塗りします。優先する国境を指定できます。上限が1層の場合は動作しません。</li>
         </ul>
@@ -63,7 +63,7 @@ export function AutoPaintTab({ season }: { season: SeasonStatus }) {
           {layers > 1 ? <HelpDemo title="防衛の例" frames={[
             { text: '外周の1層を確認。', rows: ['.111.','.1C1.','.111.'] },
             { text: '外周から重ね塗り。', rows: ['.221.','.1C1.','.111.'] },
-            { text: '上限まで防御を強化。', rows: ['.222.','.2C2.','.222.'] },
+            { text: '外周が2層に強化されました。', rows: ['.222.','.2C2.','.222.'] },
           ]} /> : <p>重ね塗りの上限が1層のため防衛は動作しません。</p>}
         </HelpComparison>
         <BoardExample rows={['..EE.','.CAE.','.....']} label="侵攻　交戦相手の × だけを狙います。交戦相手がいなくなるとデフォルトに戻ります。" />

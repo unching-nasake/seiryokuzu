@@ -7,7 +7,15 @@ import type { SeasonStatus } from '../../../../shared/protocol';
 import { formatAp } from '../../../../shared/apFormat';
 import { computeEnemyCaptureCost } from '../../../../shared/multiPaint';
 import {
+  computeCellTickIncome,
+  computeDevelopApCost,
   DEFAULT_MAX_DEVELOPMENT,
+  DEFAULT_POINT_UNIT,
+  DEFAULT_OCCUPIED_BASE_UPKEEP,
+  DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
+  DEFAULT_POINT_AP_DISTRIBUTION_COST,
+  DEFAULT_POINT_AP_DISTRIBUTION_TICKS,
+  DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
   computeEffectiveApBounds,
   DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT,
   DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS,
@@ -20,6 +28,12 @@ export function ApTab({ season }: { season: SeasonStatus }) {
   const costCfg = season.cost_config;
   const rulesCfg = season.game_rules;
   const maxDev = rulesCfg?.max_development ?? DEFAULT_MAX_DEVELOPMENT;
+  const unit = season.point_unit ?? DEFAULT_POINT_UNIT;
+  const settlement = rulesCfg?.point_settlement_interval_ticks ?? DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS;
+  const chargeCost = rulesCfg?.point_ap_distribution_cost ?? DEFAULT_POINT_AP_DISTRIBUTION_COST;
+  const chargeTicks = rulesCfg?.point_ap_distribution_ticks ?? DEFAULT_POINT_AP_DISTRIBUTION_TICKS;
+  const cooldown = rulesCfg?.point_ap_grant_cooldown_ticks ?? DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS;
+  const layersEnabled = rulesCfg?.max_layers !== 1;
   const tickMin = Math.max(1, rulesCfg?.tick_interval_minutes ?? 5);
   const tickFmt = formatHelpTickInterval(tickMin);
   const apCfg = season.ap_config;
@@ -121,7 +135,7 @@ export function ApTab({ season }: { season: SeasonStatus }) {
                 <thead><tr><th>操作</th><th>消費AP</th></tr></thead>
                 <tbody>
                   <tr><td>空き地</td><td>{formatAp(claimCost)}</td></tr>
-                  <tr><td>重ね塗り</td><td>{formatAp(reinforceCost)}</td></tr>
+                  {layersEnabled && <tr><td>重ね塗り</td><td>{formatAp(reinforceCost)}</td></tr>}
                   <tr><td>占領地を奪取（1層）</td><td>{computeEnemyCaptureCost(1, claimCost, enemyNormMult)}</td></tr>
                   <tr><td>中核を奪取（1層）</td><td>{computeEnemyCaptureCost(1, claimCost, enemyCoreMult)}</td></tr>
                 </tbody>
@@ -146,7 +160,7 @@ export function ApTab({ season }: { season: SeasonStatus }) {
               <Details label="計算式・海越えの経路・割引の併用">
                 <ul class="help-list">
                   <li><strong>塗り基本コスト（空き地・飛び地・勢力設立の1マス目）</strong>: {formatAp(claimCost)} AP</li>
-                  <li><strong>重ね塗り</strong>: {formatAp(reinforceCost)} AP（中核距離ペナルティ対象外）</li>
+                  {layersEnabled && <li><strong>重ね塗り</strong>: {formatAp(reinforceCost)} AP（中核距離ペナルティ対象外）</li>}
                   <li>
                     <strong>相手マスを奪う（上下左右・斜めの隣接、または同じ海域の沿岸同士が必要）</strong>: 占領地 <code>{formatCaptureFormula(enemyNormMult)}</code> ／ 中核 <code>{formatCaptureFormula(enemyCoreMult)}</code>（海越え沿岸奪取は飛び地扱い）
                   </li>
@@ -193,13 +207,22 @@ export function ApTab({ season }: { season: SeasonStatus }) {
       <div class="help-section">
         <h3 id="guide-points-develop">勢力ポイント・開発・APチャージ</h3>
         <p>{maxDev <= 1 ? '今季は開発が無効です。' : `開発できるのは自勢力の中核だけです。開発度が上限（${maxDev}）に達したら、別の中核を選びましょう。`}</p>
-        <p>勢力は定期決算（標準 10 Tick ごと）で、中核マスの産出から占領地の維持費と保護国移転を差し引いた勢力ポイントを得ます。残高がマイナスになると、0 以上に戻るまで AP 補充量が半分（端数切り捨て）になります。</p>
+        <p>勢力は定期決算（{settlement} Tick ごと）で、中核マスの産出から占領地の維持費と保護国移転を差し引いた勢力ポイントを得ます。残高がマイナスになると、0 以上に戻るまで AP 補充量が半分（端数切り捨て）になります。</p>
+        <table>
+          <thead><tr><th>開発度</th><th>中核1マスの決算産出</th>{maxDev > 1 && <th>次の開発</th>}</tr></thead>
+          <tbody>{Array.from({ length: maxDev }, (_, i) => i + 1).map(dev => (
+            <tr key={dev}><td>{dev}</td><td>{computeCellTickIncome(true, dev, rulesCfg?.dev1_core_point_income)} {unit}</td>
+              {maxDev > 1 && <td>{dev === maxDev ? '上限' : computeDevelopApCost(dev, costCfg).toLocaleString('ja-JP') + ' AP'}</td>}
+            </tr>
+          ))}</tbody>
+        </table>
+        <p>占領地1マスの基本維持費は決算ごとに {rulesCfg?.occupied_base_upkeep ?? DEFAULT_OCCUPIED_BASE_UPKEEP} {unit} です。</p>
         <ol class="help-list">
           {maxDev > 1 && <li><strong>開発（産出強化）</strong>: 右下の操作バーで<strong>「開発」</strong>を選び、自勢力の中核マスをクリック/タップすると AP を消費して開発度を +1 できます。開発度が高いほどポイント産出量と次の開発に必要な AP が増えます。</li>}
-          <li><strong>ポイント確認・APチャージ</strong>: ヘッダーの自勢力名 →「勢力管理」→<strong>「ポイント」</strong>タブで、保有ポイント・決算内訳（中核産出 / 占領地維持費 / 保護国移転 / 純増減）を確認できます。勢力ポイントを消費して<strong>「APチャージ」</strong>を実行すると、勢力メンバーへ AP を均等に配布できます（クールダウンあり）。</li>
+          <li><strong>ポイント確認・APチャージ</strong>: ヘッダーの自勢力名 →「勢力管理」→<strong>「ポイント」</strong>タブで、保有ポイント・決算内訳（中核産出 / 占領地維持費 / 保護国移転 / 純増減）を確認できます。勢力主・副主が<strong>「APチャージ」</strong>を実行すると、{chargeCost} {unit} を消費し、{chargeTicks} Tick分の抽選総APを対象メンバーに均等配布します。{cooldown ? `次のチャージまで${cooldown} Tickの待機が必要です。` : '待機期間はありません。'}</li>
           <li><strong>他勢力への送金・要求</strong>: 同タブ下部の「他勢力への送金・要求」から、勢力ポイントを送ったり支払いを要求したりできます。</li>
         </ol>
-        <img class="guide-diagram" src={developBar} alt="右下の操作バーで「開発」モードを選んだ状態" loading="lazy" />
+        {maxDev > 1 && <img class="guide-diagram" src={developBar} alt="右下の操作バーで「開発」モードを選んだ状態" loading="lazy" />}
         <img class="guide-diagram" src={pointsTab} alt="勢力管理モーダルの「ポイント」タブ（決算内訳・APチャージ・送金/要求）" loading="lazy" />
       </div>
     </>
