@@ -10,6 +10,7 @@ import {
   createNetWorkerMessageHandler,
   createServerEventDispatcher,
 } from './netWorkerHandler';
+import { tint } from '../../mapEffects';
 import { makeDeps } from './netWorkerHandler.testHelpers';
 
 describe('netWorkerHandler (ap & batch recovery)', () => {
@@ -709,6 +710,40 @@ describe('netWorkerHandler (ap & batch recovery)', () => {
     expect(unknownBatchCellsRef.current.has('4,5')).toBe(false);
     expect(restoreCells).toHaveBeenCalledTimes(1);
     expect(removeCells).toHaveBeenCalledWith([{ x: 4, y: 5 }]);
+  });
+
+  it.each([
+    ['宗主国から保護国', 2, true],
+    ['保護国から宗主国', 3, true],
+    ['同盟国', 4, true],
+    ['自国', 1, false],
+    ['敵領の減層', 5, false],
+  ] as const)('成功ACKの確定領有者に従い支援色を選ぶ %s', (_, appliedOwner, support) => {
+    const { deps } = makeDeps({
+      sentActionQueueRef: { current: [{ id: 501, x: 2, y: 2, mode: 0, colorId: 1, costAp: 3, costKnown: true }] },
+    });
+    const cur = deps.params.stateRef.current;
+    Object.assign(cur, {
+      factions: [1, 2, 3, 4, 5].map(id => ({ id, color_id: id + 3 })),
+      diplomacy: {
+        alliances: [{ id: 8, members: [1, 4] }],
+        protectorates: appliedOwner === 3
+          ? [{ id: 7, suzerain_faction_id: 3, protectorate_faction_id: 1 }]
+          : [{ id: 7, suzerain_faction_id: 1, protectorate_faction_id: 2 }],
+        wars: [1, 2, 3, 4].map(id => ({ war_id: 9, faction_a: id, faction_b: 5 })),
+        campaigns: [{ id: 9, members: [1, 2, 3, 4, 5].map(id => ({
+          id, joined: true, alive: true, attacking: id === 5,
+          alliance_id: id === 1 || id === 4 ? 8 : null,
+          protectorate_id: id === (appliedOwner === 3 ? 3 : 1) ? 7 : null,
+        })) }],
+      },
+    });
+    const handler = createNetWorkerMessageHandler(deps, vi.fn());
+    handler({ data: { type: 'actionResult', wsGen: 3, status: STATUS_OK, ap: 47, costAp: 3,
+      appliedOwner, appliedLayers: 1 } } as MessageEvent);
+    const fx = deps.params.fxListRef.current[0];
+    if (support) expect(fx).toMatchObject({ kind: 'support', accent: tint(appliedOwner + 3) });
+    else expect(fx.kind).not.toBe('support');
   });
 
   it('開戦と同時に相手が滅亡した成功応答では交戦関係を補完せず、AP同期とキュー順を維持する', () => {

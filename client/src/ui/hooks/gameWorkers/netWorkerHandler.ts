@@ -1231,13 +1231,10 @@ if (msg.status === STATUS_WAR_CONFIRM) {
       const fxColorId = sent.mode === 1 || sent.mode === 2 ? sent.colorId : factionColorId;
       const displayCost =
         confirmedCost ?? (sent.costKnown ? sent.costAp : Math.max(0, prevAp - msg.ap));
-      const ally =
-        msg.appliedOwner &&
-        msg.appliedOwner !== prevUser?.faction_id &&
-        params.stateRef.current.diplomacy?.alliances?.some(
-          (a) =>
-            a.members.includes(msg.appliedOwner) && a.members.includes(prevUser?.faction_id ?? 0)
-        );
+      // ACK の確定領有者を直接の支援対象と照合する。間接不可侵国は含めない。
+      const diplomacy = params.stateRef.current.diplomacy;
+      const ally = msg.appliedOwner && prevUser?.faction_id && msg.appliedOwner !== prevUser.faction_id && diplomacy &&
+        resolveSupport(diplomacy, prevUser.faction_id)?.allies[0]?.includes(msg.appliedOwner);
       emit(params.fxListRef.current, {
         local: true,
         ...(ally
