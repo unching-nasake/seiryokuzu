@@ -552,27 +552,20 @@ async fn cleanup_orphaned_diplomacy_records(
     }
 
     // 3e. 自動塗り方針・対象勢力指定の整合性を修復する
-    let cleared_invalid_target = sqlx::query(
-        r#"
-        UPDATE users
-        SET auto_paint_strategy_faction_id = 0
-        WHERE auto_paint_strategy_faction_id != 0
-          AND (
-              auto_paint_strategy_faction_id = faction_id
-              OR auto_paint_strategy_faction_id NOT IN (SELECT id FROM factions WHERE season_id = ?)
-          )
-        "#,
-    )
-    .bind(season_id)
-    .execute(&mut **tx)
-    .await
-    .map_err(|e| format!("起動時自動塗り方針対象修復失敗: {}", e))?
-    .rows_affected();
-
+    // 非交戦時は無効な標的も方針と同時に解除し、1人の版を二重に進めない。
     let reset_no_war_invade = sqlx::query(
         r#"
         UPDATE users
-        SET auto_paint_strategy = 'default', auto_paint_strategy_faction_id = 0
+        SET auto_paint_strategy = 'default', auto_paint_strategy_faction_id = 0,
+            auto_paint_versions = json_set(
+                CASE WHEN json_valid(auto_paint_versions) THEN auto_paint_versions ELSE '{}' END,
+                '$.version', COALESCE(CASE WHEN json_valid(auto_paint_versions) THEN json_extract(auto_paint_versions, '$.version') END, 0) + 1,
+                '$.strategy', COALESCE(CASE WHEN json_valid(auto_paint_versions) THEN json_extract(auto_paint_versions, '$.version') END, 0) + 1,
+                '$.strategy_faction_id', CASE WHEN auto_paint_strategy_faction_id != 0
+                    THEN COALESCE(CASE WHEN json_valid(auto_paint_versions) THEN json_extract(auto_paint_versions, '$.version') END, 0) + 1
+                    ELSE COALESCE(CASE WHEN json_valid(auto_paint_versions) THEN json_extract(auto_paint_versions, '$.strategy_faction_id') END, 0)
+                END
+            )
         WHERE auto_paint_strategy = 'invade'
           AND (
               faction_id = 0
@@ -590,10 +583,32 @@ async fn cleanup_orphaned_diplomacy_records(
     .map_err(|e| format!("起動時自動塗り侵攻方針修復失敗: {}", e))?
     .rows_affected();
 
-    let cleared_nonwar_invade_target = sqlx::query(
-        r#"
+    // 以下は標的だけを解除する。条件は固定 SQL で、シーズン ID はバインドする。
+    let clear_target = r#"
         UPDATE users
-        SET auto_paint_strategy_faction_id = 0
+        SET auto_paint_strategy_faction_id = 0,
+            auto_paint_versions = json_set(
+                CASE WHEN json_valid(auto_paint_versions) THEN auto_paint_versions ELSE '{}' END,
+                '$.version', COALESCE(CASE WHEN json_valid(auto_paint_versions) THEN json_extract(auto_paint_versions, '$.version') END, 0) + 1,
+                '$.strategy_faction_id', COALESCE(CASE WHEN json_valid(auto_paint_versions) THEN json_extract(auto_paint_versions, '$.version') END, 0) + 1
+            )"#;
+    let cleared_invalid_target = sqlx::query(&format!(
+        r#"{clear_target}
+        WHERE auto_paint_strategy_faction_id != 0
+          AND (
+              auto_paint_strategy_faction_id = faction_id
+              OR auto_paint_strategy_faction_id NOT IN (SELECT id FROM factions WHERE season_id = ?)
+          )
+        "#,
+    ))
+    .bind(season_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| format!("起動時自動塗り方針対象修復失敗: {}", e))?
+    .rows_affected();
+
+    let cleared_nonwar_invade_target = sqlx::query(&format!(
+        r#"{clear_target}
         WHERE auto_paint_strategy = 'invade'
           AND auto_paint_strategy_faction_id != 0
           AND NOT EXISTS (
@@ -605,17 +620,15 @@ async fn cleanup_orphaned_diplomacy_records(
                 )
           )
         "#,
-    )
+    ))
     .bind(season_id)
     .execute(&mut **tx)
     .await
     .map_err(|e| format!("起動時自動塗り侵攻先修復失敗: {}", e))?
     .rows_affected();
 
-    let normalized_single_war_invade_target = sqlx::query(
-        r#"
-        UPDATE users
-        SET auto_paint_strategy_faction_id = 0
+    let normalized_single_war_invade_target = sqlx::query(&format!(
+        r#"{clear_target}
         WHERE auto_paint_strategy = 'invade'
           AND auto_paint_strategy_faction_id != 0
           AND faction_id != 0
@@ -625,7 +638,7 @@ async fn cleanup_orphaned_diplomacy_records(
                 AND (w.faction_a = users.faction_id OR w.faction_b = users.faction_id)
           ) = 1
         "#,
-    )
+    ))
     .bind(season_id)
     .execute(&mut **tx)
     .await
