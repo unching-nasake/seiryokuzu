@@ -767,7 +767,9 @@ export function useGameWorkers(params: UseGameWorkersParams) {
         if (
           curBuf &&
           curBuf.devCells &&
-          curBuf.devCells.byteLength === curBuf.boardWidth * curBuf.boardHeight
+          curBuf.devCells.byteLength === curBuf.boardWidth * curBuf.boardHeight &&
+          (renderer.getDevCommittedBufferGen() !== bufferGenRef.current ||
+            !renderer.isDevTextureReady(curBuf.boardWidth, curBuf.boardHeight))
         ) {
           renderer.uploadDevFull(
             curBuf.devCells,

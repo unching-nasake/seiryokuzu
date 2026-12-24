@@ -1471,10 +1471,54 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('開発度はモード7の初回描画で同期し、未変更の再表示時は転送しない', () => {
+    const mock = createMockGl();
+    const { canvas } = createMockCanvas(mock.gl);
+    const renderer = new BoardGLRenderer(canvas, 16);
+    const cells = new Uint8Array(256);
+    mock.texImage2D.mockClear();
+    mock.texSubImage2D.mockClear();
+    renderer.uploadDevFull(cells, 16, 16, 1);
+    cells[0] = 3;
+    renderer.uploadDevSubRect(cells, 16, 16, 0, 0, 0, 0, 1);
+    flushFrames();
+    expect(mock.texImage2D).not.toHaveBeenCalled();
+    renderer.overlayMode = 7;
+    flushFrames(32);
+    expect(renderer.getCommittedDevCells()?.[0]).toBe(3);
+    renderer.overlayMode = 0;
+    cells[255] = 5;
+    renderer.uploadDevSubRect(cells, 16, 16, 15, 15, 15, 15, 1);
+    flushFrames(48);
+    expect(mock.texSubImage2D).not.toHaveBeenCalled();
+    renderer.overlayMode = 7;
+    flushFrames(64);
+    expect(renderer.getCommittedDevCells()).toEqual(cells);
+    renderer.overlayMode = 0;
+    flushFrames(80);
+    renderer.overlayMode = 7;
+    flushFrames(96);
+    expect(mock.texSubImage2D).toHaveBeenCalledTimes(1);
+    expect(mock.texImage2D).toHaveBeenCalledTimes(1);
+    Object.assign(document, { hidden: true });
+    const next = cells.slice();
+    next[1] = 9;
+    renderer.uploadDevFull(next, 16, 16, 2);
+    expect(mock.texImage2D).toHaveBeenCalledTimes(1);
+    Object.assign(document, { hidden: false });
+    const resume = vi.mocked(document.addEventListener).mock.calls.find(c => c[0] === 'visibilitychange')!;
+    (resume[1] as () => void)();
+    flushFrames(112);
+    expect(renderer.getDevCommittedBufferGen()).toBe(2);
+    expect(renderer.getCommittedDevCells()).toEqual(next);
+    renderer.dispose();
+  });
+
   it('GL喪失中に同寸バッファBへ切り替えて開発度B(Lv1)を受信すると、復旧後に旧世代A(Lv5)ではなくB(Lv1)を全量転送する', () => {
     const mock = createMockGl();
     const { canvas, emit } = createMockCanvas(mock.gl);
     const renderer = new BoardGLRenderer(canvas, 16, 16);
+    renderer.overlayMode = 7;
     flushFrames(16);
 
     // 世代1 (盤面A): 対象セル Lv5 を転送済み
@@ -1512,6 +1556,7 @@ describe('BoardGLRenderer', () => {
     const mock = createMockGl();
     const { canvas, emit } = createMockCanvas(mock.gl);
     const renderer = new BoardGLRenderer(canvas, 16, 16);
+    renderer.overlayMode = 7;
     flushFrames(16);
 
     emit('webglcontextlost');
@@ -1534,6 +1579,7 @@ describe('BoardGLRenderer', () => {
     const mock = createMockGl();
     const { canvas, emit } = createMockCanvas(mock.gl);
     const renderer = new BoardGLRenderer(canvas, 16, 16);
+    renderer.overlayMode = 7;
     const onRestoreFailed = vi.fn();
     const onRestored = vi.fn();
     renderer.onContextRestoreFailed = onRestoreFailed;
@@ -1582,6 +1628,7 @@ describe('BoardGLRenderer', () => {
     const mock = createMockGl();
     const { canvas } = createMockCanvas(mock.gl);
     const renderer = new BoardGLRenderer(canvas, 16, 16);
+    renderer.overlayMode = 7;
     flushFrames(16);
 
     const sab = new SharedArrayBuffer(16 * 16);
@@ -1617,6 +1664,7 @@ describe('BoardGLRenderer', () => {
 
     // 次の差分転送後は GPU・数字ともに 4 になる
     expect(renderer.uploadDevSubRect(dev, 16, 16, 5, 0, 5, 0, 1)).toBe(true);
+    flushFrames(64);
     expect(uploadedSubVal).toBe(4);
     expect(renderer.getCommittedDevCells()?.[5]).toBe(4);
 

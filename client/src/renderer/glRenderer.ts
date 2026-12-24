@@ -1,4 +1,4 @@
-import { planUploads } from '../shared/uploadRects';
+import { planUploads, type UploadRect } from '../shared/uploadRects';
 import {
   DEFAULT_BOARD_SIZE,
   DEFAULT_MAX_DEVELOPMENT,
@@ -56,6 +56,8 @@ export class BoardGLRenderer {
   private devTex!: WebGLTexture;
   private devTexWidth = 1;
   private devTexHeight = 1;
+  private pendingDevFull = false;
+  private pendingDevRects: UploadRect[] = [];
   private lastDevCells: Uint8Array | null = null;
   private lastDevWidth = 0;
   private lastDevHeight = 0;
@@ -704,6 +706,8 @@ export class BoardGLRenderer {
 
   /** 開発度テクスチャの保持バッファと確定世代を無効化する（盤面再確保・世代切替時） */
   public invalidateDevTexture(): void {
+    this.pendingDevFull = false;
+    this.pendingDevRects = [];
     this.lastDevCells = null;
     this.lastDevWidth = 0;
     this.lastDevHeight = 0;
@@ -726,7 +730,7 @@ export class BoardGLRenderer {
 
   /** 開発度テクスチャが有効寸法で転送確定済みか */
   public isDevTextureReady(width: number, height: number): boolean {
-    return this.devTexWidth === width && this.devTexHeight === height && width > 0 && height > 0;
+    return !this.pendingDevFull && this.devTexWidth === width && this.devTexHeight === height && width > 0 && height > 0;
   }
 
   /** 盤面再確保・表示対象切替時に、旧対象の保留全量転送・差分と直前の復旧転送完了を破棄する */
@@ -1660,6 +1664,16 @@ export class BoardGLRenderer {
   };
 
   private render(elapsedSec: number): void {
+    if (this._overlayMode === 7 && this.lastDevCells && !document.hidden) {
+      const gen = this.lastDevBufferGen ?? undefined;
+      if (this.pendingDevFull) {
+        if (!this.uploadDevFull(this.lastDevCells, this.lastDevWidth, this.lastDevHeight, gen)) return;
+      } else if (this.pendingDevRects.length) {
+        const rects = planUploads(this.pendingDevRects, this.lastDevWidth, this.lastDevHeight, 1);
+        this.pendingDevRects = [];
+        if (!this.flushDevRects(this.lastDevCells, this.lastDevWidth, this.lastDevHeight, rects, gen)) return;
+      }
+    }
     if (this.contextLost || this.disposed) return;
     const currentDpr = Math.min(window.devicePixelRatio || 1, 2);
     if (currentDpr !== this.lastDpr) {
@@ -1786,6 +1800,13 @@ export class BoardGLRenderer {
       this.lastDevBufferGen = bufferGen;
     }
     if (this.contextLost || !this.devTex) return false;
+    this.pendingDevRects = [];
+    this.pendingDevFull = this._overlayMode !== 7 || document.hidden;
+    if (this.pendingDevFull) {
+      this.committedDevBufferGen = null;
+      this.committedDevCells = null;
+      return true;
+    }
     const gl = this.gl;
     const view =
       devCells.byteLength === width * height ? devCells : devCells.subarray(0, width * height);
@@ -1831,7 +1852,7 @@ export class BoardGLRenderer {
       this.committedDevBufferGen = this.lastDevBufferGen;
     }
     this.devUploadVersion += 1;
-    if (this._overlayMode === 7) {
+    if (this._overlayMode === 7 && !this.renderingFrame) {
       this.requestRender();
     }
     return true;
@@ -1848,77 +1869,7 @@ export class BoardGLRenderer {
     maxY: number,
     bufferGen?: number
   ): boolean {
-    if (this.disposed) return false;
-    if (width <= 0 || height <= 0 || devCells.byteLength < width * height) return false;
-    this.lastDevCells = devCells;
-    this.lastDevWidth = width;
-    this.lastDevHeight = height;
-    if (bufferGen !== undefined) {
-      this.lastDevBufferGen = bufferGen;
-    }
-    if (this.contextLost || !this.devTex) return false;
-    if (this.devTexWidth !== width || this.devTexHeight !== height) {
-      return this.uploadDevFull(devCells, width, height, bufferGen);
-    }
-    const x0 = Math.max(0, minX);
-    const y0 = Math.max(0, minY);
-    const x1 = Math.min(width - 1, maxX);
-    const y1 = Math.min(height - 1, maxY);
-    if (x0 > x1 || y0 > y1) return true;
-    const rw = x1 - x0 + 1;
-    const rh = y1 - y0 + 1;
-    const sub = new Uint8Array(rw * rh);
-    for (let row = 0; row < rh; row++) {
-      const srcStart = (y0 + row) * width + x0;
-      sub.set(devCells.subarray(srcStart, srcStart + rw), row * rw);
-    }
-    const gl = this.gl;
-    const checkRestoreDev = this.restorePhase !== 'idle';
-    gl.activeTexture(gl.TEXTURE0 + 3);
-    gl.bindTexture(gl.TEXTURE_2D, this.devTex);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    if (checkRestoreDev) {
-      this.drainGlErrors();
-    }
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
-      0,
-      x0,
-      y0,
-      rw,
-      rh,
-      gl.RED_INTEGER,
-      gl.UNSIGNED_BYTE,
-      sub
-    );
-    if (checkRestoreDev) {
-      try {
-        this.assertNoGlError('開発度テクスチャの復旧部分転送に失敗しました');
-      } catch (err) {
-        this.devTexWidth = 0;
-        this.devTexHeight = 0;
-        this.committedDevBufferGen = null;
-        this.failContextRecovery(
-          '[BoardGLRenderer] 開発度テクスチャの復旧部分転送に失敗しました:',
-          err
-        );
-        return false;
-      }
-    }
-    if (this.committedDevCells && this.committedDevCells.byteLength === width * height) {
-      for (let row = 0; row < rh; row++) {
-        const dstStart = (y0 + row) * width + x0;
-        this.committedDevCells.set(sub.subarray(row * rw, (row + 1) * rw), dstStart);
-      }
-    }
-    if (bufferGen !== undefined) {
-      this.committedDevBufferGen = bufferGen;
-    }
-    this.devUploadVersion += 1;
-    if (this._overlayMode === 7) {
-      this.requestRender();
-    }
-    return true;
+    return this.uploadDevSubRects(devCells, width, height, [{ minX, minY, maxX, maxY }], bufferGen);
   }
 
   /** 開発度テクスチャの複数小矩形をまとめて部分転送する（疎な差分で全盤面外接矩形転送を回避） */
@@ -1930,19 +1881,28 @@ export class BoardGLRenderer {
     bufferGen?: number
   ): boolean {
     if (rects.length === 0) return true;
-    rects = planUploads(rects, width, height, 1);
-    if (rects.length === 1) {
-      const r = rects[0];
-      return this.uploadDevSubRect(devCells, width, height, r.minX, r.minY, r.maxX, r.maxY, bufferGen);
+    if (this.disposed || width <= 0 || height <= 0 || devCells.length < width * height) return false;
+    if (this.contextLost || this.lastDevCells !== devCells ||
+        this.lastDevWidth !== width || this.lastDevHeight !== height ||
+        (bufferGen !== undefined && bufferGen !== this.lastDevBufferGen)) {
+      return this.uploadDevFull(devCells, width, height, bufferGen);
     }
-    this.lastDevCells = devCells;
-    this.lastDevWidth = width;
-    this.lastDevHeight = height;
-    if (bufferGen !== undefined) {
-      this.lastDevBufferGen = bufferGen;
+    // 未表示中も CPU 正本には差分が適用済み。転送時に最新値を読む。
+    if (!this.pendingDevFull) {
+      for (const rect of rects) this.pendingDevRects.push(rect);
+      if (this.pendingDevRects.length >= 2048) {
+        this.pendingDevRects = planUploads(this.pendingDevRects, width, height, 1);
+      }
     }
-    if (this.contextLost || !this.devTex) return false;
-    if (this.devTexWidth !== width || this.devTexHeight !== height) {
+    if (this._overlayMode === 7) this.requestRender();
+    return true;
+  }
+
+  private flushDevRects(
+    devCells: Uint8Array, width: number, height: number, rects: UploadRect[], bufferGen?: number
+  ): boolean {
+    if (rects.length === 1 && rects[0].minX === 0 && rects[0].minY === 0 &&
+        rects[0].maxX === width - 1 && rects[0].maxY === height - 1) {
       return this.uploadDevFull(devCells, width, height, bufferGen);
     }
     const gl = this.gl;
@@ -2011,7 +1971,7 @@ export class BoardGLRenderer {
       this.committedDevBufferGen = bufferGen;
     }
     this.devUploadVersion += 1;
-    if (this._overlayMode === 7) {
+    if (this._overlayMode === 7 && !this.renderingFrame) {
       this.requestRender();
     }
     return true;
