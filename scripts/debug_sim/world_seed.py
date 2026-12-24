@@ -228,8 +228,6 @@ FACTION_GOVERNMENT_TYPES: list[str] = [
     "独立国",
     "合衆国",
     "首長国",
-    "主権国",
-    "汗国",
     "専制侯国",
 ]
 

@@ -54,18 +54,32 @@ pub struct StrategyStepReport {
     pub defense_reserves_active: usize,
 }
 
-pub(super) const BOT_ALLIANCE_NAMES: &[&str] = &[
-    "北方防衛同盟",
-    "中央協調機構",
-    "黎明盟約",
-    "黄金商業同盟",
-    "星辰連合",
-    "蒼海条約機構",
-    "鉄壁防衛条約",
-    "翡翠協調同盟",
-    "暁光同盟",
-    "極東安全保障条約",
-];
+const WORLD_SEED_PY: &str = include_str!("../../../../scripts/debug_sim/world_seed.py");
+
+/// `scripts/debug_sim/world_seed.py` の `ALLIANCE_NAMES` を単一ソースとして参照する。
+pub(super) fn bot_alliance_names() -> &'static [&'static str] {
+    static NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let marker = "ALLIANCE_NAMES: list[str] = [";
+        let Some(start_marker) = WORLD_SEED_PY.find(marker) else {
+            return Vec::new();
+        };
+        let rest = &WORLD_SEED_PY[start_marker + marker.len()..];
+        let Some(end_offset) = rest.find(']') else {
+            return Vec::new();
+        };
+        let block = &rest[..end_offset];
+        block
+            .lines()
+            .filter_map(|line| {
+                let trimmed = line.trim();
+                let inner = trimmed.strip_prefix('"')?;
+                let end = inner.find('"')?;
+                Some(&inner[..end])
+            })
+            .collect()
+    })
+}
 
 
 /// `tx.commit()` 成功後にのみメモリ上・WS へ反映する外交・経済副作用（ロールバック時の漏洩防止）
