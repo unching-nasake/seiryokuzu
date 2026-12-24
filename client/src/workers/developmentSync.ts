@@ -29,7 +29,7 @@ export interface DevelopmentSync {
     isRetry?: boolean,
     authoritative?: boolean
   ) => void;
-  retrySnapshot: (devUrl?: string) => boolean;
+  retrySnapshot: (devUrl?: string, authoritative?: boolean) => boolean;
 }
 
 /**
@@ -265,7 +265,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
 
     const isStale = () => {
       const ctx = deps.getContext();
-      return gen !== devSnapshotGen || myBufGen !== ctx.bufferGen || myConnSeq !== ctx.wsConnSeq;
+      return gen !== devSnapshotGen || myBufGen !== ctx.bufferGen || (authoritative && myConnSeq !== ctx.wsConnSeq);
     };
 
     const cleanupAttempt = () => {
@@ -283,7 +283,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
       devRetryTimer = setTimeout(() => {
         devRetryTimer = null;
         const ctx = deps.getContext();
-        if (myBufGen !== ctx.bufferGen || myConnSeq !== ctx.wsConnSeq) return;
+        if (myBufGen !== ctx.bufferGen || (authoritative && myConnSeq !== ctx.wsConnSeq)) return;
         fetchSnapshot(devUrl, myBufGen, myConnSeq, true, authoritative);
       }, DEV_RECONCILE_INTERVAL_MS);
     };
@@ -316,7 +316,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
       devRetryTimer = setTimeout(() => {
         devRetryTimer = null;
         const ctx = deps.getContext();
-        if (myBufGen !== ctx.bufferGen || myConnSeq !== ctx.wsConnSeq) return;
+        if (myBufGen !== ctx.bufferGen || (authoritative && myConnSeq !== ctx.wsConnSeq)) return;
         fetchSnapshot(devUrl, myBufGen, myConnSeq, true, authoritative);
       }, delayMs);
     };
@@ -373,7 +373,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
             deps.postMessage({
               type: 'devSnapshotReconcileReady',
               bufferGen: myBufGen,
-              wsConnSeq: myConnSeq,
+              wsConnSeq: deps.getContext().wsConnSeq,
               snapshotVersion: lastDevDiffVersion ?? devSnapshotVersion,
             });
           }
@@ -397,7 +397,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
             boardWidth,
             boardHeight,
             bufferGen: myBufGen,
-            wsConnSeq: myConnSeq,
+            wsConnSeq: deps.getContext().wsConnSeq,
             snapshotVersion: snapVer,
             authoritative,
             reconcileDeferred,
@@ -410,7 +410,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
               boardWidth,
               boardHeight,
               bufferGen: myBufGen,
-              wsConnSeq: myConnSeq,
+              wsConnSeq: deps.getContext().wsConnSeq,
               snapshotVersion: snapVer,
               authoritative,
               reconcileDeferred,
@@ -443,7 +443,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
           deps.postMessage({
             type: 'devSnapshotReconcileReady',
             bufferGen: myBufGen,
-            wsConnSeq: myConnSeq,
+            wsConnSeq: deps.getContext().wsConnSeq,
             snapshotVersion: lastDevDiffVersion ?? snapVer,
           });
         }
@@ -457,12 +457,12 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
       });
   }
 
-  function retrySnapshot(devUrl?: string): boolean {
+  function retrySnapshot(devUrl?: string, authoritative = true): boolean {
     const url = devUrl || lastDevUrl;
     if (!url) return false;
     const ctx = deps.getContext();
     if (!devSyncUnsynced && isFetchingDevSnapshot) return false;
-    fetchSnapshot(url, ctx.bufferGen, ctx.wsConnSeq, false);
+    fetchSnapshot(url, ctx.bufferGen, ctx.wsConnSeq, false, authoritative);
     return true;
   }
 
