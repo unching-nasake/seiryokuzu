@@ -772,6 +772,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   } = autoPaintEditor;
 
   const cessionController = useCessionController({
+    modal,
     stateRef,
     buffersRef,
     factionMapRef,
