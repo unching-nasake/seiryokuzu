@@ -651,7 +651,7 @@ export function FactionPointsPanel({
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(125px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 118px), 1fr))',
           gap: '8px',
           padding: '10px 12px',
           borderRadius: '10px',
@@ -663,10 +663,24 @@ export function FactionPointsPanel({
         <div>
           <div class="muted-note">保有ポイント</div>
           <div
-            style={{ fontSize: '18px', fontWeight: 700, color: isDeficit ? '#fca5a5' : undefined }}
+            style={{ fontSize: '21px', fontWeight: 700, color: isDeficit ? '#fca5a5' : undefined }}
             title={`${points.toLocaleString()} ${pointUnit}`}
           >
             {formatPointsShort(points)}
+            {pointUnit}
+          </div>
+        </div>
+        <div>
+          <div class="muted-note">純増減</div>
+          <div
+            style={{
+              fontSize: '21px',
+              fontWeight: 700,
+              color: settlementNet < 0 ? '#fca5a5' : settlementNet > 0 ? '#86efac' : undefined,
+            }}
+            title={`${settlementNet > 0 ? '+' : ''}${settlementNet.toLocaleString()} ${pointUnit}`}
+          >
+            {formatPointsSigned(settlementNet)}
             {pointUnit}
           </div>
         </div>
@@ -690,63 +704,41 @@ export function FactionPointsPanel({
         </div>
       </div>
 
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))',
-          gap: '8px',
-          padding: '10px 12px',
-          borderRadius: '10px',
-          background: 'rgba(15,23,42,0.45)',
-          border: '1px solid var(--border-glass)',
-          marginBottom: '12px',
-        }}
-      >
-        <div>
-          <div class="muted-note">中核産出</div>
-          <div
-            style={{ fontSize: '14px', fontWeight: 600, color: '#86efac' }}
-            title={`+${settlementIncome.toLocaleString()} ${pointUnit}`}
-          >
-            +{formatPointsShort(settlementIncome)}
-            {pointUnit}
+      <details class="settlement-details">
+        <summary>決算の内訳</summary>
+        <div class="settlement-grid">
+          <div>
+            <div class="muted-note">中核産出</div>
+            <div
+              style={{ fontSize: '14px', fontWeight: 600, color: '#86efac' }}
+              title={`+${settlementIncome.toLocaleString()} ${pointUnit}`}
+            >
+              +{formatPointsShort(settlementIncome)}
+              {pointUnit}
+            </div>
+          </div>
+          <div>
+            <div class="muted-note">占領地維持費</div>
+            <div
+              style={{ fontSize: '14px', fontWeight: 600, color: '#fca5a5' }}
+              title={`-${settlementUpkeep.toLocaleString()} ${pointUnit}`}
+            >
+              -{formatPointsShort(settlementUpkeep)}
+              {pointUnit}
+            </div>
+          </div>
+          <div>
+            <div class="muted-note">保護国移転</div>
+            <div
+              style={{ fontSize: '14px', fontWeight: 600 }}
+              title={`${settlementTributeDelta > 0 ? '+' : ''}${settlementTributeDelta.toLocaleString()} ${pointUnit}`}
+            >
+              {formatPointsSigned(settlementTributeDelta)}
+              {pointUnit}
+            </div>
           </div>
         </div>
-        <div>
-          <div class="muted-note">占領地維持費</div>
-          <div
-            style={{ fontSize: '14px', fontWeight: 600, color: '#fca5a5' }}
-            title={`-${settlementUpkeep.toLocaleString()} ${pointUnit}`}
-          >
-            -{formatPointsShort(settlementUpkeep)}
-            {pointUnit}
-          </div>
-        </div>
-        <div>
-          <div class="muted-note">保護国移転</div>
-          <div
-            style={{ fontSize: '14px', fontWeight: 600 }}
-            title={`${settlementTributeDelta > 0 ? '+' : ''}${settlementTributeDelta.toLocaleString()} ${pointUnit}`}
-          >
-            {formatPointsSigned(settlementTributeDelta)}
-            {pointUnit}
-          </div>
-        </div>
-        <div>
-          <div class="muted-note">純増減</div>
-          <div
-            style={{
-              fontSize: '14px',
-              fontWeight: 700,
-              color: settlementNet < 0 ? '#fca5a5' : settlementNet > 0 ? '#86efac' : undefined,
-            }}
-            title={`${settlementNet > 0 ? '+' : ''}${settlementNet.toLocaleString()} ${pointUnit}`}
-          >
-            {formatPointsSigned(settlementNet)}
-            {pointUnit}
-          </div>
-        </div>
-      </div>
+      </details>
 
       {!canManage && (
         <p class="muted-note" style={{ marginBottom: '10px' }}>

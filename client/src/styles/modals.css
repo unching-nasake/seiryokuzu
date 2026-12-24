@@ -1171,3 +1171,28 @@ select option:disabled {
   font-size: 12.5px;
   cursor: pointer;
 }
+
+.modal-card :is(.muted-note, .form-field label) {
+  font-size: 13px;
+  line-height: 1.6;
+}
+.modal-card .section-title {
+  font-size: 14px;
+  margin-top: 16px;
+}
+.settlement-details {
+  margin: 0 0 16px;
+  font-variant-numeric: tabular-nums;
+}
+.settlement-details summary {
+  color: #99f6e4;
+  font-size: 14px;
+  cursor: pointer;
+  padding: 8px 2px;
+}
+.settlement-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+  padding: 4px 12px 12px;
+  gap: 12px;
+}
