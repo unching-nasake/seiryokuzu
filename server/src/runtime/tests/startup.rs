@@ -814,7 +814,7 @@ async fn bootstrap_server_resumes_existing_season_preserving_entities_and_board(
     tx.commit().await.unwrap();
 
     // 未保存の領土とアクセス統計を含めてバックアップし、原本と別のパスで復旧する。
-    ctx.state.record_account_presence(true);
+    ctx.state.record_account_presence(ctx.state.map_generation.load(Ordering::Acquire), true);
     let backup = {
         let _guard = ctx.state.db_backup_lock.lock().await;
         ctx.state.create_db_backup().await.unwrap()

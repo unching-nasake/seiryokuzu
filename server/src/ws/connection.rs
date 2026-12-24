@@ -265,7 +265,7 @@ impl WsConnectionGuard {
             }
             Entry::Vacant(entry) => {
                 if is_current_gen {
-                    self.state.record_account_presence(true);
+                    self.state.record_account_presence(self.session_map_gen, true);
                 }
                 entry.insert(1);
                 true
@@ -314,7 +314,7 @@ impl WsConnectionGuard {
         if let Entry::Occupied(mut entry) = self.state.ws_user_counts.entry(key) {
             if *entry.get() <= 1 {
                 if is_current_gen {
-                    self.state.record_account_presence(false);
+                    self.state.record_account_presence(self.session_map_gen, false);
                 }
                 entry.remove();
                 became_offline = true;

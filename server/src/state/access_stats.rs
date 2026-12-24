@@ -7,6 +7,7 @@ const MINUTES: usize = 24 * 60;
 pub(super) struct AccessStats {
     minute: i64,
     online: usize,
+    generation: u64,
     // None はサーバー停止などによる未計測の分。
     peaks: VecDeque<Option<usize>>,
     saved: (i64, Option<usize>),
@@ -17,6 +18,7 @@ impl AccessStats {
         Self {
             minute,
             online: 0,
+            generation: 0,
             peaks: VecDeque::from([Some(0)]),
             saved: (minute, None),
         }
@@ -47,22 +49,43 @@ impl AccessStats {
 }
 
 impl AppState {
-    // 同一アカウントの再接続と順序が逆転しないよう、ユーザー別エントリの保護中に呼ぶ。
-    pub(crate) fn record_account_presence(&self, connected: bool) {
+    fn access_minute(&self) -> i64 {
+        #[cfg(test)]
+        {
+            let minute = self.access_minute_override.load(std::sync::atomic::Ordering::Relaxed);
+            if minute != 0 {
+                return minute;
+            }
+        }
+        Utc::now().timestamp() / 60
+    }
+
+    // セッション失効から盤面公開までの間も旧接続の増減を受け付けない。
+    pub(super) fn reset_account_presence(&self, next_generation: u64) {
         let mut stats = self.access_stats.lock();
-        stats.record(Utc::now().timestamp() / 60, connected);
+        stats.advance(self.access_minute());
+        stats.online = 0;
+        stats.generation = next_generation;
+    }
+
+    // 同一アカウントの再接続と順序が逆転しないよう、ユーザー別エントリの保護中に呼ぶ。
+    pub(crate) fn record_account_presence(&self, generation: u64, connected: bool) {
+        let mut stats = self.access_stats.lock();
+        if stats.generation == generation {
+            stats.record(self.access_minute(), connected);
+        }
     }
 
     pub(crate) fn account_access_stats(&self) -> (i64, Vec<Option<usize>>) {
         let mut stats = self.access_stats.lock();
-        stats.advance(Utc::now().timestamp() / 60);
+        stats.advance(self.access_minute());
         let start = (stats.minute + 1 - stats.peaks.len() as i64) * 60;
         (start, stats.peaks.iter().copied().collect())
     }
 
     // 接続受付前に一度だけ復元。現在の接続人数は引き継がない。
     pub(crate) async fn restore_access_stats(&self) -> Result<(), sqlx::Error> {
-        let now = Utc::now().timestamp() / 60;
+        let now = self.access_minute();
         let rows: Vec<(i64, i64)> = sqlx::query_as(
             "SELECT unix_minute, peak FROM account_access_stats
              WHERE unix_minute BETWEEN ? AND ? ORDER BY unix_minute",
@@ -79,14 +102,17 @@ impl AppState {
                 stats.peaks[(minute - first) as usize] = Some(peak as usize);
             }
         }
-        *self.access_stats.lock() = stats;
+        // 起動時にシーズン切替済みの場合も、接続を受け付ける世代は維持する。
+        let mut current = self.access_stats.lock();
+        stats.generation = current.generation;
+        *current = stats;
         Ok(())
     }
 
     pub(crate) async fn flush_access_stats(&self) -> Result<(), sqlx::Error> {
         let (latest, pending) = {
             let mut stats = self.access_stats.lock();
-            stats.advance(Utc::now().timestamp() / 60);
+            stats.advance(self.access_minute());
             let latest = (stats.minute, stats.peaks.back().copied().flatten());
             if stats.saved == latest {
                 return Ok(());

@@ -97,6 +97,118 @@ async fn failed_ws_reservations_do_not_raise_persisted_peak() {
 }
 
 #[tokio::test]
+async fn regeneration_keeps_only_the_real_peak_and_new_online_accounts() {
+    let path = std::env::temp_dir().join(format!("access-{}.db", rand::random::<u64>()));
+    let minute = 40_000_000;
+    let make_state = |pool, now| {
+        let board = Board::from_terrain(100, 100, &[1; 10000]);
+        let state = Arc::new(AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1));
+        state.access_minute_override.store(now, Ordering::Relaxed);
+        state
+    };
+    let state = make_state(crate::db::init_db(&path).await.unwrap(), minute);
+    state.restore_access_stats().await.unwrap();
+    let connect = |uid| {
+        let mut guard = reserve_connection(&state);
+        assert!(guard.try_reserve_user(uid));
+        guard.mark_connected();
+        guard.mark_user_online();
+        guard
+    };
+    let old = [connect(1), connect(1), connect(2)];
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let delayed = tokio::spawn(async move {
+        wait.await.unwrap();
+        drop(old);
+    });
+    state.regenerate_map(MapGenParams::default_with_seed(2)).await.unwrap();
+    let first = connect(1);
+    let second = connect(1);
+    release.send(()).unwrap();
+    delayed.await.unwrap();
+    drop(first);
+    // 旧世代が世代照合済みで統計ロック待ちだった場合も再確認する。
+    state.record_account_presence(0, false);
+    state.access_minute_override.store(minute + 1, Ordering::Relaxed);
+    state.flush_access_stats().await.unwrap();
+    let rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT unix_minute, peak FROM account_access_stats ORDER BY unix_minute",
+    ).fetch_all(&state.pool).await.unwrap();
+    assert_eq!(rows, [(minute, 2), (minute + 1, 1)]);
+    drop(second);
+    state.access_minute_override.store(minute + 2, Ordering::Relaxed);
+    state.flush_access_stats().await.unwrap();
+    state.pool.close().await;
+
+    let reopened = make_state(crate::db::init_db(&path).await.unwrap(), minute + 2);
+    // 起動時には統計の復元より先にシーズンが切り替わることがある。
+    reopened.regenerate_map(MapGenParams::default_with_seed(3)).await.unwrap();
+    reopened.restore_access_stats().await.unwrap();
+    assert_eq!(reopened.account_access_stats(), (minute * 60, vec![Some(2), Some(1), Some(0)]));
+    let mut active = reserve_connection(&reopened);
+    assert!(active.try_reserve_user(1));
+    active.mark_connected();
+    active.mark_user_online();
+    assert_eq!(reopened.account_access_stats().1.last(), Some(&Some(1)));
+    drop(active);
+    reopened.pool.close().await;
+    crate::state::remove_test_db(&path).await;
+}
+
+#[tokio::test]
+async fn delayed_session_lookup_cannot_replace_new_generation_client_meta() {
+    let pool = init_memory_db().await.unwrap();
+    let board = Board::from_terrain(100, 100, &[1; 10000]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1));
+    let create_user = |token: &'static str| {
+        let state = state.clone();
+        async move {
+            let now = Utc::now().to_rfc3339();
+            sqlx::query("INSERT INTO users (id, username, password_hash, created_at) VALUES (1, 'u1', 'h', ?)")
+                .bind(&now).execute(&state.pool).await.unwrap();
+            sqlx::query("INSERT INTO sessions (token, user_id, created_at, expires_at_unix) VALUES (?, 1, ?, unixepoch() + 3600)")
+                .bind(crate::auth::hash_session_token(token)).bind(now).execute(&state.pool).await.unwrap();
+        }
+    };
+    create_user("old").await;
+    let fetched = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    *state.session_lookup_hook.lock() = Some((fetched.clone(), resume.clone()));
+    let mut old = reserve_connection(&state);
+    let mut delayed = tokio::spawn(async move {
+        let uid = old.state.try_resolve_active_user_session("old").await.unwrap().unwrap();
+        assert!(old.try_reserve_user(uid));
+        old.state.record_user_client_meta(
+            uid, old.session_season_id, old.session_map_gen,
+            "192.0.2.1".to_owned(), Some("Old/1".to_owned()),
+        );
+    });
+    tokio::select! {
+        _ = fetched.notified() => {}
+        result = &mut delayed => panic!("旧照会が停止せず終了: {result:?}"),
+    }
+    state.regenerate_map(MapGenParams::default_with_seed(2)).await.unwrap();
+    create_user("new").await;
+    let mut new = reserve_connection(&state);
+    let uid = state.try_resolve_active_user_session("new").await.unwrap().unwrap();
+    assert!(new.try_reserve_user(uid));
+    state.record_user_client_meta(
+        uid, new.session_season_id, new.session_map_gen,
+        "192.0.2.2".to_owned(), Some("New/2".to_owned()),
+    );
+    // 盤面公開と旧世代の後片付けの間に接続した場合も新しい値を残す。
+    state.clear_all_season_cooldowns();
+    resume.notify_one();
+    delayed.await.unwrap();
+    assert_eq!(state.flush_pending_client_meta().await.unwrap(), 1);
+    assert!(state.pending_client_meta.is_empty());
+    let saved: (String, String) = sqlx::query_as(
+        "SELECT last_ip, last_user_agent FROM users WHERE id = 1",
+    ).fetch_one(&state.pool).await.unwrap();
+    assert_eq!(saved, ("192.0.2.2".to_owned(), "New/2".to_owned()));
+}
+
+#[tokio::test]
 async fn ws_action_rejected_after_logout_session_removal() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);

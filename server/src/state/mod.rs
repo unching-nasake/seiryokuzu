@@ -322,6 +322,8 @@ pub struct AppState {
     #[cfg(test)]
     pub(crate) stop_after_extinction_commit: AtomicBool,
     #[cfg(test)]
+    pub(crate) session_lookup_hook: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+    #[cfg(test)]
     pub(crate) admin_auth_resolved_count: AtomicUsize,
     #[cfg(test)]
     pub(crate) admin_auth_resolved_notify: Notify,
@@ -394,6 +396,8 @@ pub struct AppState {
     /// 盤面再生成を跨ぐ ID 再採番で新旧接続を混線させないよう `(map_generation, user_id)` で管理する
     pub ws_user_counts: DashMap<(u64, i64), usize>,
     access_stats: parking_lot::Mutex<access_stats::AccessStats>,
+    #[cfg(test)]
+    pub(crate) access_minute_override: AtomicI64,
     pub ws_user_senders: DashMap<i64, Vec<WsDirectSender>>,
     /// セッショントークンから該当 WS 接続群 (user_id, conn_id) を O(1) で特定する逆引きインデックス
     pub ws_token_index: DashMap<String, Vec<(i64, u64)>>,
@@ -630,6 +634,8 @@ impl AppState {
             #[cfg(test)]
             stop_after_extinction_commit: AtomicBool::new(false),
             #[cfg(test)]
+            session_lookup_hook: Mutex::new(None),
+            #[cfg(test)]
             admin_auth_resolved_count: AtomicUsize::new(0),
             #[cfg(test)]
             admin_auth_resolved_notify: Notify::new(),
@@ -691,6 +697,8 @@ impl AppState {
             ws_ip_counts: DashMap::new(),
             ws_user_counts: DashMap::new(),
             access_stats: parking_lot::Mutex::new(access_stats::AccessStats::new(Utc::now().timestamp() / 60)),
+            #[cfg(test)]
+            access_minute_override: AtomicI64::new(0),
             ws_user_senders: DashMap::new(),
             ws_token_index: DashMap::new(),
             online_users_notify: Notify::new(),

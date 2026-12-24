@@ -206,15 +206,15 @@ async fn account_peaks_survive_restart_with_gaps_and_expire_after_one_day() {
         .execute(&pool).await.unwrap();
     let state = new_state();
     state.restore_access_stats().await.unwrap();
-    state.record_account_presence(true);
+    state.record_account_presence(state.map_generation.load(Ordering::Acquire), true);
     state.flush_access_stats().await.unwrap();
-    state.record_account_presence(true);
+    state.record_account_presence(state.map_generation.load(Ordering::Acquire), true);
     state.flush_access_stats().await.unwrap();
     drop(state);
 
     let restarted = new_state();
     restarted.restore_access_stats().await.unwrap();
-    restarted.record_account_presence(true);
+    restarted.record_account_presence(restarted.map_generation.load(Ordering::Acquire), true);
     restarted.flush_access_stats().await.unwrap();
     let (start, peaks) = restarted.account_access_stats();
     assert_eq!(start, (now - 4) * 60);

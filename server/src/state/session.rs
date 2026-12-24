@@ -389,6 +389,14 @@ impl AppState {
         else {
             return Ok(None);
         };
+        #[cfg(test)]
+        {
+            let hook = self.session_lookup_hook.lock().take();
+            if let Some((fetched, resume)) = hook {
+                fetched.notify_one();
+                resume.notified().await;
+            }
+        }
         let Ok(uid) = row.try_get::<i64, _>("user_id") else {
             return Ok(None);
         };

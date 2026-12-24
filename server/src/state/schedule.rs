@@ -867,6 +867,7 @@ impl AppState {
     /// マス照会やスナップショットは同じ盤面ロックで世代と内容を取得する。
     fn publish_new_board(&self, board: Board, params: MapGenParams, season_id: i64) -> u64 {
         // 盤面ロック待ちの間も旧ユーザーのセッションは失効させる。管理者セッションは維持する。
+        self.reset_account_presence(self.map_generation.load(Ordering::Acquire) + 1);
         self.invalidate_all_user_sessions();
         let mut current = self.board.write();
         *current = board;
