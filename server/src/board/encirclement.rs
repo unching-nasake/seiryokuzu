@@ -1605,7 +1605,7 @@ where
 
 #[cfg(test)]
 thread_local! {
-    static SYNC_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static SYNC_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[test]
@@ -1642,9 +1642,8 @@ pub fn plan_supply_tick_sync_after_cell_changes(
     support: Option<&SeaSupplySupport>,
     supply_cut_enabled: bool,
 ) -> SupplyTickSyncPlan {
-    let mut plan = SupplyTickSyncPlan::default();
     if board.cell_encirclement.is_empty() || changed_cells.is_empty() {
-        return plan;
+        return SupplyTickSyncPlan::default();
     }
     let width = board.width;
     let height = board.height;
@@ -1717,6 +1716,37 @@ pub fn plan_supply_tick_sync_after_cell_changes(
         }
     }
 
+    plan_supply_from_seeds(board, seeds, overrides, removed_set, wars, support, supply_cut_enabled)
+}
+
+/// 外交確定後は盤面反映済み。対象勢力の経過記録を直接起点にし、変更セルを合成しない。
+pub(crate) fn plan_supply_after_diplomacy(
+    board: &Board,
+    affected: Option<&HashSet<u16>>,
+    wars: &HashSet<(u16, u16)>,
+    support: &SeaSupplySupport,
+    supply_cut_enabled: bool,
+) -> SupplyTickSyncPlan {
+    let seeds = board.cell_encirclement.iter().filter_map(|(&idx, enc)| {
+        affected.is_none_or(|ids| ids.contains(&enc.owner_faction_id))
+            .then_some((idx, enc.owner_faction_id))
+    }).collect();
+    plan_supply_from_seeds(
+        board, seeds, HashMap::new(), HashSet::new(), wars, Some(support), supply_cut_enabled,
+    )
+}
+
+fn plan_supply_from_seeds(
+    board: &Board,
+    seeds: Vec<(usize, u16)>,
+    overrides: HashMap<usize, Cell>,
+    mut removed_set: HashSet<usize>,
+    wars: &HashSet<(u16, u16)>,
+    support: Option<&SeaSupplySupport>,
+    supply_cut_enabled: bool,
+) -> SupplyTickSyncPlan {
+    let (width, height) = (board.width, board.height);
+    let mut plan = SupplyTickSyncPlan::default();
     if seeds.is_empty() {
         plan.removed = removed_set.into_iter().collect();
         plan.removed.sort_unstable();

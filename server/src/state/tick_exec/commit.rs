@@ -2,6 +2,109 @@ use super::super::*;
 use super::broadcast::PreparedTickPayloads;
 use super::pipeline::TickPlan;
 
+// Tick 判定時と確定時の実際の外交を比較する。一括停戦の通知には個別ペアがない。
+// 支援のキーは港利用者と、その敵（複数勢力による包囲判定）の両方に影響する。
+fn ceasefire_owners(
+    board: &Board,
+    before: &HashSet<(u16, u16)>,
+    after: &HashSet<(u16, u16)>,
+    old_support: Option<&crate::db::support::Support>,
+    support: &crate::db::support::Support,
+    plans: &[crate::db::ceasefire_terms::PlannedConditionalCeasefire],
+) -> Option<HashSet<u16>> {
+    let mut owners = HashSet::new();
+    for &(a, b) in before.symmetric_difference(after) {
+        owners.extend([a, b]);
+    }
+    let empty = HashMap::new();
+    let old = old_support.unwrap_or(&empty);
+    for &(a, b) in old.keys().chain(support.keys()) {
+        if old.get(&(a, b)) != support.get(&(a, b)) {
+            owners.extend([a, b]);
+        }
+    }
+
+    let mut ports = HashSet::new();
+    for plan in plans {
+        let crate::db::ceasefire_terms::PlannedConditionalCeasefire::Execute {
+            cessions, releases, formed_protectorate, ..
+        } = plan else { continue };
+        for (a, b) in releases.iter().map(|r| (r.suzerain_faction_id, r.protectorate_faction_id))
+            .chain(formed_protectorate.iter().copied())
+        {
+            owners.extend([u16::try_from(a).ok()?, u16::try_from(b).ok()?]);
+        }
+        for c in cessions {
+            ports.insert(u16::try_from(c.from_faction_id).ok()?);
+            ports.insert(u16::try_from(c.to_faction_id).ok()?);
+            let mut count = 0usize;
+            for &[y, x1, x2] in &c.ceded_spans {
+                let (y, x1, x2) = (y as usize, x1 as usize, x2 as usize);
+                if y >= board.height || x1 > x2 || x2 >= board.width {
+                    return None;
+                }
+                count += x2 - x1 + 1;
+                // 割譲の境界に接する第三国の包囲条件も変わる。
+                for ny in y.saturating_sub(1)..=(y + 1).min(board.height - 1) {
+                    for nx in x1.saturating_sub(1)..=(x2 + 1).min(board.width - 1) {
+                        owners.insert(board.cells[board.idx(nx, ny)].faction_id);
+                    }
+                }
+            }
+            if count != c.ceded_cell_count as usize {
+                return None;
+            }
+        }
+    }
+    if !ports.is_empty() {
+        for (&(beneficiary, _), allies) in old.iter().chain(support) {
+            if allies.iter().any(|id| ports.contains(id)) {
+                owners.insert(beneficiary);
+            }
+        }
+        owners.extend(ports);
+    }
+    Some(owners)
+}
+
+#[test]
+fn ceasefire_skips_unrelated_progress_and_matches_full_sync() {
+    use crate::board::{CellEncirclement, SYNC_VISITS, plan_supply_after_diplomacy};
+    let mut board = Board::from_terrain(1000, 500, &vec![1; 500_000]);
+    for i in (0..40_000).chain([499_999]) {
+        let owner = if i == 499_999 { 1 } else { 3 };
+        board.cells[i].faction_id = owner;
+        board.cells[i].layers = 1;
+        board.cell_encirclement.insert(i, CellEncirclement { owner_faction_id: owner, ticks: 3 });
+    }
+    for cell in &mut board.cells[40_000..41_000] {
+        cell.faction_id = 4;
+        cell.layers = 1;
+    }
+    board.cells[499_998].faction_id = 2;
+    board.cells[498_998].faction_id = 2;
+    board.cells[498_999].faction_id = 2;
+    let before = HashSet::from([(1, 2), (3, 4)]);
+    let after = HashSet::from([(3, 4)]);
+    let support = HashMap::new();
+    let affected = ceasefire_owners(&board, &before, &after, Some(&support), &support, &[]);
+    SYNC_VISITS.set(0);
+    let full = plan_supply_after_diplomacy(&board, None, &after, &support, false);
+    assert_eq!(SYNC_VISITS.get(), 40_001);
+    assert_eq!(full.removed, vec![499_999]);
+    SYNC_VISITS.set(0);
+    let scoped = plan_supply_after_diplomacy(&board, affected.as_ref(), &after, &support, false);
+    assert_eq!(SYNC_VISITS.get(), 1);
+    assert_eq!(scoped, full);
+
+    // 共同参戦の終了で港利用者と包囲される側の両方に影響する。
+    let old = HashMap::from([((3, 4), std::sync::Arc::<[u16]>::from([1, 3]))]);
+    assert_eq!(
+        ceasefire_owners(&board, &before, &after, Some(&old), &support, &[]),
+        Some(HashSet::from([1, 2, 3, 4])),
+    );
+}
+
 pub(super) struct TickWrite<'a> {
     pub(super) season_id: i64,
     pub(super) expected_gen: u64,
@@ -33,6 +136,8 @@ pub(super) struct TickWrite<'a> {
     pub(super) encirclement_diff: &'a crate::db::EncirclementDiff,
     pub(super) cleared_enc_ids: &'a [usize],
     pub(super) changed_ownership: &'a [(u16, u16, u16, u16)],
+    pub(super) wars_for_tick: &'a HashSet<(u16, u16)>,
+    pub(super) support_for_tick: Option<&'a crate::db::support::Support>,
     pub(super) planned_conditional_ceasefires: &'a [crate::db::ceasefire_terms::PlannedConditionalCeasefire],
 }
 
@@ -104,6 +209,8 @@ impl AppState {
             encirclement_diff,
             cleared_enc_ids,
             changed_ownership,
+            wars_for_tick,
+            support_for_tick,
             planned_conditional_ceasefires,
         } = input;
         let TickPlan {
@@ -449,10 +556,12 @@ impl AppState {
                 std::mem::take(tick_encirclement),
             );
             board.set_terrain_topology(self.board.read().get_or_build_terrain_topology());
-            let seeds: Vec<_> = board.cell_encirclement.keys().map(|&i|
-                ((i % board_width) as u16, (i / board_width) as u16, board.cells[i])).collect();
-            let sync = crate::board::plan_supply_tick_sync_after_cell_changes(
-                &board, &seeds, &wars, Some(&support), rules.supply_cut_abandon_ticks > 0);
+            let owners = ceasefire_owners(
+                &board, wars_for_tick, &wars, support_for_tick, &support, planned_conditional_ceasefires,
+            );
+            let sync = crate::board::plan_supply_after_diplomacy(
+                &board, owners.as_ref(), &wars, &support, rules.supply_cut_abandon_ticks > 0,
+            );
             if board.apply_supply_tick_sync_in_place(&sync) {
                 report.encirclement_changed = true;
                 crate::db::delete_encirclement_cells_in_tx(&mut tx, season_id, &sync.removed)
