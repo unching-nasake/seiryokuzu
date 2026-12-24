@@ -109,6 +109,8 @@ export default defineConfig({
           // 盤面描画・複数選択のロジックと共通依存をまとめ、操作パネルは遅延読み込みのままにする。
           if (id.includes('/src/ui/multiSelect/') ||
               id.endsWith('/src/ui/overlayRenderer.ts') ||
+              id.endsWith('/src/ui/mapEffects.ts') ||
+              id.endsWith('/src/ui/drawMapEffects.ts') ||
               id.endsWith('/src/ui/siegeEffects.ts') ||
               id.endsWith('/src/ui/hooks/glContextGuard.ts') ||
               id.endsWith('/src/workers/logicChunkIndex.ts')) return 'game-core';
