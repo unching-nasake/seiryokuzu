@@ -3,7 +3,7 @@ use super::context::{
     collect_faction_member_uids, is_core_threatened, war_pair,
     DynamicDiplomacyContext,
 };
-use super::{DiplomacyPostCommitEffects, StrategyStepReport, BOT_ALLIANCE_NAMES};
+use super::{bot_alliance_names, DiplomacyPostCommitEffects, StrategyStepReport};
 use crate::debug_bot::profile::{BotPersonality, BotRng, DebugBotConfig};
 use crate::state::AppState;
 use std::collections::HashMap;
@@ -569,7 +569,7 @@ pub(super) async fn step_alliance_formations(
                 (fb, fa)
             };
 
-            let aname = BOT_ALLIANCE_NAMES
+            let aname = bot_alliance_names()
                 .iter()
                 .find(|&&n| !ctx.used_alliance_names.contains(n))
                 .map(|&s| s.to_string())
