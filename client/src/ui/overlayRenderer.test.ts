@@ -274,7 +274,12 @@ describe('renderOverlayFrame', () => {
     vi.mocked(ctx.fillText).mockClear();
     renderOverlayFrame({ ...pulse, now: 116 });
     expect(ctx.fillText).not.toHaveBeenCalled();
+    const placed = pulse.cache.placedLabels;
+    expect(placed).toHaveLength(2);
     renderOverlayFrame({ ...pulse, now: 150 });
+    expect(pulse.cache.placedLabels).toBe(placed);
+    renderOverlayFrame({ ...pulse, now: 200, labelDirty: true });
+    expect(pulse.cache.placedLabels).not.toBe(placed);
     expect(ctx.fillText).toHaveBeenCalled();
   });
 

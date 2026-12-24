@@ -823,18 +823,21 @@ function measureFactionLabelWidth(
 }
 
 /** 2D キャンバス上へ勢力名ラベルを衝突回避・ズーム連動フェード付きで描画する（本体・スタンドアロン共通） */
-export function renderFactionLabels2d({
+export function renderFactionLabels2d(params: RenderFactionLabels2dParams): void {
+  drawPlacedLabels(params.ctx, params.cam.zoom, params.overlayMode, placeFactionLabels(params));
+}
+
+export function placeFactionLabels({
   ctx,
   cam,
   cssW,
   cssH,
   anchors,
   resolveFactionName,
-  overlayMode,
   labelWidthCache,
   priorityFactionIds,
-}: RenderFactionLabels2dParams): void {
-  if (anchors.length === 0) return;
+}: RenderFactionLabels2dParams) {
+  if (anchors.length === 0) return [];
 
   const pinnedFid = priorityFactionIds?.pinnedFactionId ?? 0;
   const myFid = priorityFactionIds?.myFactionId ?? 0;
@@ -912,9 +915,16 @@ export function renderFactionLabels2d({
     });
   }
 
+  return acceptedLabels;
+}
+
+export function drawPlacedLabels(
+  ctx: CanvasRenderingContext2D, zoom: number, overlayMode: number,
+  acceptedLabels: ReturnType<typeof placeFactionLabels>
+) {
   if (acceptedLabels.length > 0) {
     ctx.save();
-    ctx.globalAlpha = computeFactionLabelAlpha(cam.zoom, overlayMode);
+    ctx.globalAlpha = computeFactionLabelAlpha(zoom, overlayMode);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';

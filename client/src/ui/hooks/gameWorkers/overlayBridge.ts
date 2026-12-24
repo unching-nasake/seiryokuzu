@@ -307,6 +307,8 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
           )
         : false,
       committedDevCells: renderer.getCommittedDevCells(),
+      boardRevision: renderer.boardRevision,
+      devRevision: renderer.developmentRevision,
       committedSabSeq: renderer.lastCommittedSabSeq,
       hasPendingBoardUpload: renderer.hasPendingBoardUpload,
       showFactionNames: deps.showFactionNamesRef.current,

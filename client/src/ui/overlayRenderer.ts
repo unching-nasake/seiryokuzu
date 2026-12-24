@@ -9,7 +9,7 @@ import {
   countOwnedCellsInRect,
   MAX_AUTO_PAINT_TOTAL_CELLS,
 } from '../shared/autoPaint';
-import { renderFactionLabels2d } from '../shared/factionLabels';
+import { placeFactionLabels, drawPlacedLabels } from '../shared/factionLabels';
 import { renderProtectorateLines2d, renderTimelapseWarLines2d } from '../shared/timelapseWarLines';
 import {
   collectDevHeatmapCells,
@@ -240,6 +240,12 @@ export interface CessionOverlayState {
 }
 
 export interface OverlayRenderStateCache {
+  staticKey?: unknown[];
+  placedLabels?: ReturnType<typeof placeFactionLabels>;
+  heatmap?: HTMLCanvasElement;
+  heatmapValid?: boolean;
+  layerCells?: ReturnType<typeof collectLayerHeatmapCells>;
+  devCells?: ReturnType<typeof collectDevHeatmapCells>;
   lastCx: number;
   lastCy: number;
   lastZoom: number;
@@ -323,6 +329,8 @@ export interface OverlayRenderParams {
   encirclementCaptureTicks?: number;
   encirclementAttackDiscountPct?: number;
   now: number;
+  boardRevision?: number;
+  devRevision?: number;
   labelDirty: boolean;
   cache: OverlayRenderStateCache;
 }
@@ -671,7 +679,8 @@ function drawMultiSelectOverlay(
   cam: CameraState,
   cssW: number,
   cssH: number,
-  params: OverlayRenderParams
+  params: OverlayRenderParams,
+  hiddenKeys?: Set<number>
 ): void {
   const selectedMap = params.multiSelectCells;
   const plan = params.multiSelectPlan;
@@ -703,6 +712,7 @@ function drawMultiSelectOverlay(
       const execInfo = execByKey.get(k);
       const isSatisfied = satisfiedKeys.has(k);
       const isSkipped = skipKeys.has(k);
+      if (!isSkipped && (isSatisfied || execInfo)) hiddenKeys?.add(k);
 
       let fillStyle = 'rgba(56, 189, 248, 0.34)';
       let strokeStyle = 'rgba(125, 211, 252, 0.95)';
@@ -893,7 +903,8 @@ export function drawLayerHeatmapValues(
   buf: SharedBoardBuffers,
   committedSabSeq?: number | null,
   hasPendingBoardUpload = false,
-  hiddenKeys?: ReadonlySet<number>
+  hiddenKeys?: ReadonlySet<number>,
+  cache?: OverlayRenderStateCache
 ): boolean {
   if (buf.ctrl && hasPendingBoardUpload) {
     // WebGL 側の転送が競合で保留中のため、別世代の層数数値を重ねず次フレームで再試行する
@@ -904,6 +915,10 @@ export function drawLayerHeatmapValues(
   const boardHeight = buf.boardHeight;
   // 描画前に可視範囲の層数セルを整合スナップショットとして収集し、競合リトライ時に他オーバーレイを消去しない
   // 16層以上でも正確な実層数を描画するため、4bit量子化済み gpuTex ではなく 8bit 生セル rawCells を参照する
+  if (cache?.layerCells) {
+    renderLayerHeatmapCells(ctx, cam, cssW, cssH, cache.layerCells, hiddenKeys, boardWidth);
+    return false;
+  }
   const snap = sabTrySnapshotReadWithSeq(
     buf.ctrl,
     () => collectLayerHeatmapCells(rawCells, boardWidth, cam, cssW, cssH, boardHeight),
@@ -920,6 +935,7 @@ export function drawLayerHeatmapValues(
   ) {
     return true;
   }
+  if (cache && snap.value.length <= 32768) cache.layerCells = snap.value;
   renderLayerHeatmapCells(ctx, cam, cssW, cssH, snap.value, hiddenKeys, boardWidth);
   return false;
 }
@@ -936,7 +952,8 @@ function drawDevHeatmapValues(
   devCommittedBufferGen?: number | null,
   devTextureReady?: boolean,
   committedDevCells?: Uint8Array | null,
-  hiddenKeys?: ReadonlySet<number>
+  hiddenKeys?: ReadonlySet<number>,
+  cache?: OverlayRenderStateCache
 ): boolean {
   if (buf.ctrl && hasPendingBoardUpload) {
     return true;
@@ -956,6 +973,10 @@ function drawDevHeatmapValues(
   if (!sourceDevCells) return false;
   const boardWidth = buf.boardWidth;
   const boardHeight = buf.boardHeight;
+  if (cache?.devCells) {
+    renderDevHeatmapCells(ctx, cam, cssW, cssH, cache.devCells, hiddenKeys, boardWidth);
+    return false;
+  }
   const snap = sabTrySnapshotReadWithSeq(
     buf.ctrl,
     () =>
@@ -973,6 +994,7 @@ function drawDevHeatmapValues(
   ) {
     return true;
   }
+  if (cache && snap.value.length <= 32768) cache.devCells = snap.value;
   renderDevHeatmapCells(ctx, cam, cssW, cssH, snap.value, hiddenKeys, boardWidth);
   return false;
 }
@@ -984,7 +1006,7 @@ function drawFactionLabels(
   cssH: number,
   params: OverlayRenderParams
 ): void {
-  renderFactionLabels2d({
+  const labels = params.cache.placedLabels ??= placeFactionLabels({
     ctx,
     cam,
     cssW,
@@ -1010,6 +1032,7 @@ function drawFactionLabels(
           myFactionId: params.user?.faction_id ?? 0,
         },
   });
+  drawPlacedLabels(ctx, cam.zoom, params.overlayMode, labels);
 }
 
 const hatchPatternCache = new WeakMap<
@@ -1540,10 +1563,30 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
   const { width: targetW, height: targetH } = computeOverlayBackingSize(cssW, cssH, dpr);
   const resized = canvas.width !== targetW || canvas.height !== targetH;
   const camMoved = cam.cx !== cache.lastCx || cam.cy !== cache.lastCy || cam.zoom !== cache.lastZoom;
+  // 同じ Map を更新する通知（改名・選択など）は labelDirty でも失効させる。
+  const key = [
+    canvas, dpr, cssW, cssH, cam.cx, cam.cy, cam.zoom, params.boardWidth, params.boardHeight,
+    params.buffers, params.currentBufferGen, params.committedSabSeq, params.hasPendingBoardUpload,
+    params.overlayMode === 2 || params.overlayMode === 7 ? params.boardRevision : undefined, params.overlayMode, params.timelapseMode, params.timelapseFrameId,
+    params.timelapseRawCells?.raw, params.factionLabels, params.factionMap, params.allianceLabels,
+    params.timelapseFactionMap, params.showFactionNames, params.pinnedFactionId, params.user?.faction_id,
+    params.multiSelectActive, params.multiSelectCells, params.multiSelectCells.size, params.multiSelectPlan,
+    ...(params.overlayMode === 7 ? [params.devRevision, params.devCommittedBufferGen,
+      params.devTextureReady, params.committedDevCells] : []),
+  ];
+  const changed = resized || params.labelDirty || !cache.staticKey ||
+    key.some((v, i) => cache.staticKey![i] !== v);
+  if (changed) {
+    cache.staticKey = key;
+    cache.placedLabels = undefined;
+    cache.layerCells = undefined;
+    cache.devCells = undefined;
+    cache.heatmapValid = false;
+  }
   if (
     !resized &&
     !camMoved &&
-    !params.labelDirty &&
+    !changed &&
     !hasActiveFx &&
     !cache.hadActiveFx &&
     !hasActiveSiegeFx &&
@@ -1679,8 +1722,13 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
     );
   }
 
+  const heatMode = (params.overlayMode === 2 || params.overlayMode === 7) &&
+    cam.zoom >= LAYER_HEATMAP_VALUE_MIN_ZOOM;
+  const hiddenHeatmapKeys = heatMode && cam.zoom >= 18 &&
+    params.multiSelectActive && !params.timelapseMode && params.multiSelectCells.size
+    ? new Set<number>() : undefined;
   if (params.multiSelectActive && !params.timelapseMode) {
-    drawMultiSelectOverlay(ctx, cam, cssW, cssH, params);
+    drawMultiSelectOverlay(ctx, cam, cssW, cssH, params, hiddenHeatmapKeys);
   }
 
   if (hasCessionOverlay && params.cessionOverlay) {
@@ -1714,63 +1762,76 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
     );
   }
 
-  let hiddenHeatmapKeys: Set<number> | undefined;
-  if (params.multiSelectActive && !params.timelapseMode && cam.zoom >= 18 && params.multiSelectCells.size > 0) {
-    const { execByKey, satisfiedKeys, skipKeys } = getPlanOverlayLookup(params.multiSelectPlan);
-    for (const cell of params.multiSelectCells.values()) {
-      const k = cellKey(cell.x, cell.y, params.boardWidth);
-      if (skipKeys.has(k)) continue;
-      if (satisfiedKeys.has(k) || execByKey.has(k)) {
-        if (!hiddenHeatmapKeys) hiddenHeatmapKeys = new Set<number>();
-        hiddenHeatmapKeys.add(k);
-      }
-    }
-  }
-
   let needsRetryRedraw = false;
-  if (params.overlayMode === 2 && cam.zoom >= LAYER_HEATMAP_VALUE_MIN_ZOOM) {
-    if (!params.timelapseMode && params.buffers) {
-      needsRetryRedraw = drawLayerHeatmapValues(
-        ctx,
+  // 数字の strokeText / fillText が支配的な点滅中だけ、等倍で最大 16 MiB を再利用。
+  const reuse = heatMode && !params.timelapseMode && targetW * targetH <= 4194304 &&
+    (animateOverlay || hasActiveFx || hasActiveSiegeFx) && typeof ctx.drawImage === 'function' &&
+    typeof document !== 'undefined' && !!document.createElement;
+  if (!reuse) {
+    cache.heatmap = undefined;
+    cache.heatmapValid = false;
+  }
+  if (heatMode && !cache.heatmapValid) {
+    let target = ctx;
+    if (reuse) {
+      const layer = cache.heatmap ??= document.createElement('canvas');
+      if (layer.width !== targetW) layer.width = targetW;
+      if (layer.height !== targetH) layer.height = targetH;
+      target = prepareOverlay(layer, null, dpr, cssW, cssH) ?? ctx;
+    }
+    if (params.overlayMode === 2 && cam.zoom >= LAYER_HEATMAP_VALUE_MIN_ZOOM) {
+      if (!params.timelapseMode && params.buffers) {
+        needsRetryRedraw = drawLayerHeatmapValues(
+          target,
+          cam,
+          cssW,
+          cssH,
+          params.buffers,
+          params.committedSabSeq,
+          params.hasPendingBoardUpload,
+          hiddenHeatmapKeys,
+          cache
+        );
+      } else if (params.timelapseMode && params.timelapseRawCells) {
+        drawLayerHeatmapValuesFromRaw(
+          target,
+          cam,
+          cssW,
+          cssH,
+          params.timelapseRawCells.raw,
+          params.timelapseRawCells.boardWidth,
+          params.timelapseRawCells.boardHeight
+        );
+      }
+    } else if (
+      params.overlayMode === 7 &&
+      cam.zoom >= LAYER_HEATMAP_VALUE_MIN_ZOOM &&
+      !params.timelapseMode &&
+      params.buffers?.devCells
+    ) {
+      needsRetryRedraw = drawDevHeatmapValues(
+        target,
         cam,
         cssW,
         cssH,
         params.buffers,
         params.committedSabSeq,
         params.hasPendingBoardUpload,
-        hiddenHeatmapKeys
-      );
-    } else if (params.timelapseMode && params.timelapseRawCells) {
-      drawLayerHeatmapValuesFromRaw(
-        ctx,
-        cam,
-        cssW,
-        cssH,
-        params.timelapseRawCells.raw,
-        params.timelapseRawCells.boardWidth,
-        params.timelapseRawCells.boardHeight
+        params.currentBufferGen,
+        params.devCommittedBufferGen,
+        params.devTextureReady,
+        params.committedDevCells,
+        hiddenHeatmapKeys,
+        cache
       );
     }
-  } else if (
-    params.overlayMode === 7 &&
-    cam.zoom >= LAYER_HEATMAP_VALUE_MIN_ZOOM &&
-    !params.timelapseMode &&
-    params.buffers?.devCells
-  ) {
-    needsRetryRedraw = drawDevHeatmapValues(
-      ctx,
-      cam,
-      cssW,
-      cssH,
-      params.buffers,
-      params.committedSabSeq,
-      params.hasPendingBoardUpload,
-      params.currentBufferGen,
-      params.devCommittedBufferGen,
-      params.devTextureReady,
-      params.committedDevCells,
-      hiddenHeatmapKeys
-    );
+    cache.heatmapValid = target !== ctx && !needsRetryRedraw;
+  }
+  if (cache.heatmapValid && cache.heatmap) {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(cache.heatmap, 0, 0);
+    ctx.restore();
   }
 
   if (

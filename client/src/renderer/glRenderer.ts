@@ -63,6 +63,8 @@ export class BoardGLRenderer {
   private committedDevBufferGen: number | null = null;
   private committedDevCells: Uint8Array | null = null;
   private devUploadVersion = 0;
+  public get developmentRevision() { return this.devUploadVersion; }
+  public boardRevision = 0;
   private plainFactionColors: Map<number, number> | null = null;
   private factionMetaBuf = new Uint8Array(256 * 256 * 4);
   private lastUploadedFactionMeta: Uint8Array | null = null;
@@ -803,6 +805,7 @@ export class BoardGLRenderer {
     this.boardWidth = newWidth;
     this.boardHeight = newHeight;
     if (pixels) {
+      this.boardRevision++;
       this.applyOldCoreState(pixels, knownHasOldCore);
     } else {
       this.knownHasOldCore = null;
@@ -1034,6 +1037,7 @@ export class BoardGLRenderer {
       }
     }
     this._lastCommittedSabSeq = committedSeq;
+    this.boardRevision++;
     this.applyOldCoreState(uploadData, knownHasOldCore);
     this.pendingUpload = null;
     this.pendingDirtyRects = [];
@@ -1670,6 +1674,7 @@ export class BoardGLRenderer {
       const dirties = this.pendingDirtyRects;
       this.pendingDirtyRects = [];
       this.flushDirtyRects(dirties);
+      if (!this.hasPendingBoardUpload) this.boardRevision++;
     }
     if (this.contextLost || this.disposed) return;
     const gl = this.gl;
