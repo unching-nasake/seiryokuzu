@@ -79,6 +79,22 @@ describe('TimelapseBar 折りたたみ操作', () => {
     vi.unstubAllGlobals();
   });
 
+  it('1000目盛りは100回のコマ送りで再生成せず、総数と目盛りの変更で更新する', () => {
+    const markers = Array.from({ length: 1000 }, (_, index) => ({ index, kind: 'war' as const }));
+    const builds = vi.spyOn(markers, 'map');
+    const frames = Array.from({ length: 1000 }, () => SAMPLE_FRAMES[0]);
+    const props = makeProps({ eventMarkers: markers, timelapseFrames: frames });
+    const root = container as unknown as Element;
+    for (let i = 0; i <= 100; i++) {
+      render(<TimelapseBar {...props} timelapseIndex={i} timelapseLoading={!!(i % 2)} />, root);
+    }
+    expect(builds).toHaveBeenCalledTimes(1);
+    render(<TimelapseBar {...props} timelapseFrames={[...frames, frames[0]]} />, root);
+    expect(builds).toHaveBeenCalledTimes(2);
+    render(<TimelapseBar {...props} eventMarkers={[{ index: 10, kind: 'other' }]} />, root);
+    expect(container.findAll((el) => el.className.includes('kind-other'))).toHaveLength(1);
+  });
+
   const findButtonByText = (text: string): FakeHTMLElement | undefined =>
     container.findAll((el) => el.tagName === 'BUTTON' && el.textContent.includes(text))[0];
 
