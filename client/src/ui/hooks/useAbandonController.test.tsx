@@ -3,6 +3,17 @@ import { act } from 'preact/test-utils';
 import { describe, expect, it, vi } from 'vitest';
 import type { AbandonPreviewSummary, SeasonPhase, UserProfile } from '../../shared/protocol';
 import type { SharedBoardBuffers } from '../../shared/sab';
+import type { BoardGLRenderer } from '../../renderer/glRenderer';
+import { CELL_BYTES } from '../../shared/protocol';
+import { compressCellKeysToSpans } from '../../shared/cession';
+import {
+  type AbandonPointerDeps,
+  cancelAbandonPointer,
+  handleAbandonPointerDown,
+  handleAbandonPointerMove,
+  handleAbandonPointerUp,
+  interruptAbandonForPinch,
+} from './canvasInteraction/abandonPointer';
 import { FakeDocument } from '../testFakeDom';
 
 const apiMocks = vi.hoisted(() => ({
@@ -140,6 +151,8 @@ function setupHarness(initialUser: UserProfile = makeUser(), initialPhase: Seaso
       return latest;
     },
     rerender,
+    stateRef,
+    buffersRef,
     addToast,
     cleanup() {
       render(null, root);
@@ -151,6 +164,107 @@ function setupHarness(initialUser: UserProfile = makeUser(), initialPhase: Seaso
 }
 
 describe('useAbandonController', () => {
+  it('10万マスの矩形を1マス編集しても全件のコピーや再ソートをせずピンチで復元する', ({ onTestFinished }) => {
+    const h = setupHarness();
+    onTestFinished(() => h.cleanup());
+    const width = 1000;
+    const height = 500;
+    Object.assign(h.stateRef.current, { boardWidth: width, boardHeight: height });
+    const rawCells = new Uint8Array(width * height * CELL_BYTES);
+    for (let key = 0; key < 101_000; key++) {
+      rawCells[key * CELL_BYTES] = 1;
+      rawCells[key * CELL_BYTES + 4] = 1;
+    }
+    Object.assign(h.buffersRef.current, { boardWidth: width, boardHeight: height, rawCells });
+    act(() => h.ctrl.startAbandonEdit());
+    const deps: AbandonPointerDeps = {
+      ...h.ctrl,
+      stateRef: h.stateRef,
+      buffersRef: h.buffersRef,
+      rendererRef: { current: { screenToBoard: (x: number, y: number) => ({ x, y }) } as BoardGLRenderer },
+      autoPaintEditActiveRef: { current: false },
+      cessionEditActiveRef: { current: false },
+      timelapseModeRef: { current: false },
+      requestOverlayRedraw: vi.fn(),
+    };
+    const event = (clientX: number, clientY: number, pointerType = 'mouse') =>
+      ({ clientX, clientY, pointerType, pointerId: 1 } as PointerEvent);
+    act(() => {
+      handleAbandonPointerDown(deps, event(0, 0), false);
+      handleAbandonPointerUp(deps, event(999, 99));
+    });
+    const keys = h.ctrl.abandonSelectedKeysRef.current;
+    expect(keys.size).toBe(100_000);
+    const spans = () => h.ctrl.abandonSelectedSpansRef.current;
+    expect(spans()).toHaveLength(100);
+    const iter = vi.spyOn(keys, Symbol.iterator);
+    const sort = vi.spyOn(Uint32Array.prototype, 'sort');
+    try {
+      act(() => h.ctrl.setAbandonEditTool('cell'));
+      act(() => {
+        handleAbandonPointerDown(deps, event(123, 40), false);
+        handleAbandonPointerUp(deps, event(123, 40));
+      });
+      expect(spans().slice(40, 42)).toEqual([[40, 0, 122], [40, 124, 999]]);
+      expect(iter).not.toHaveBeenCalled();
+      expect(sort).not.toHaveBeenCalled();
+      act(() => {
+        handleAbandonPointerDown(deps, event(123, 40), false);
+        handleAbandonPointerUp(deps, event(123, 40));
+        handleAbandonPointerDown(deps, event(0, 100, 'touch'), false);
+      });
+      expect(spans()[100]).toEqual([100, 0, 0]);
+      act(() => interruptAbandonForPinch(deps));
+      expect(h.ctrl.abandonSelectedKeysRef.current).toBe(keys);
+      expect(keys.size).toBe(100_000);
+      expect(iter).not.toHaveBeenCalled();
+      expect(sort).not.toHaveBeenCalled();
+    } finally {
+      iter.mockRestore();
+      sort.mockRestore();
+    }
+    expect(spans()).toEqual(compressCellKeysToSpans(keys, width, height));
+    act(() => {
+      handleAbandonPointerDown(deps, event(0, 0, 'touch'), false);
+      interruptAbandonForPinch(deps);
+    });
+    expect(keys.has(0)).toBe(true);
+    act(() => {
+      handleAbandonPointerDown(deps, event(0, 100), false);
+      handleAbandonPointerMove(deps, event(3, 100), deps.rendererRef.current!);
+      handleAbandonPointerMove(deps, event(5, 100), deps.rendererRef.current!);
+      handleAbandonPointerUp(deps, event(5, 100));
+    });
+    expect(spans()[100]).toEqual([100, 0, 5]);
+    act(() => h.ctrl.setAbandonEditTool('rect'));
+    act(() => {
+      handleAbandonPointerDown(deps, event(6, 100), false);
+      cancelAbandonPointer(deps, 1);
+      handleAbandonPointerUp(deps, event(7, 100));
+    });
+    expect(spans()[100]).toEqual([100, 0, 5]);
+    expect(spans()).toEqual(compressCellKeysToSpans(keys, width, height));
+  });
+
+  it('差分更新後に4001スパンなら送信を止め、4000に戻すと行順で送信する', async ({ onTestFinished }) => {
+    const h = setupHarness();
+    onTestFinished(() => h.cleanup());
+    Object.assign(h.stateRef.current, { boardWidth: 1000, boardHeight: 500 });
+    act(() => {
+      h.ctrl.startAbandonEdit();
+      h.ctrl.syncAbandonSelectedKeys({ mode: 'add', keys: Array.from({ length: 4001 }, (_, i) => 8000 - 2 * i) });
+    });
+    await act(async () => { await h.ctrl.requestAbandonPreview(); });
+    expect(apiMocks.previewAbandonTerritory).not.toHaveBeenCalled();
+    expect(h.addToast).toHaveBeenCalledWith(expect.stringContaining('4001/4000'), 'error');
+    act(() => { h.ctrl.syncAbandonSelectedKeys({ mode: 'remove', keys: [8000] }); });
+    apiMocks.previewAbandonTerritory.mockResolvedValueOnce(makePreview('limit', 4000));
+    await act(async () => { await h.ctrl.requestAbandonPreview(); });
+    const sent = apiMocks.previewAbandonTerritory.mock.calls[0][1];
+    expect(sent).toHaveLength(4000);
+    expect(sent).toEqual(compressCellKeysToSpans(h.ctrl.abandonSelectedKeysRef.current, 1000, 500));
+  });
+
   it('放棄成功で busy と ref が解除され、再選択→再プレビューがそのまま通る', async ({ onTestFinished }) => {
     const h = setupHarness();
     onTestFinished(() => h.cleanup());
@@ -349,7 +463,7 @@ describe('useAbandonController', () => {
 
     // 通信待ち中に B (2) を追加
     act(() => {
-      h.ctrl.syncAbandonSelectedKeys(new Set([1, 2]));
+      h.ctrl.syncAbandonSelectedKeys({ mode: 'add', keys: [2] });
     });
     expect(h.ctrl.abandonPreview).toBeNull();
     expect(h.ctrl.abandonPreviewOpen).toBe(false);
