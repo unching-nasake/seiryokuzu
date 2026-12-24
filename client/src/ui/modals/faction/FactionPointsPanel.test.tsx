@@ -1115,6 +1115,9 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       return;
     }
     expect(checks()).toHaveLength(1);
+    expect(sendBtn.disabled).toBe(true);
+    act(() => emit(sendBtn, 'click'));
+    expect(sendSpy).toHaveBeenCalledTimes(1);
     if (status !== 500) {
       await act(async () => {
         emit(checks()[0], 'click');
@@ -1288,6 +1291,9 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     });
     const firstReqOpId = reqSpy.mock.calls[0][3]?.idempotencyKey;
     expect(firstReqOpId).toBeTruthy();
+    expect(reqBtn.disabled).toBe(true);
+    act(() => emit(reqBtn, 'click'));
+    expect(reqSpy).toHaveBeenCalledTimes(1);
 
     // 2) アンマウント→再マウント後も未確定要求の確認ボタンが残る（直接送金と混同しない）
     act(() => render(null, root));

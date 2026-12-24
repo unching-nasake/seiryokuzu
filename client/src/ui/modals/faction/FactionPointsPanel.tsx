@@ -268,15 +268,20 @@ export function FactionPointsPanel({
   const parsedTransferAmount = Number(transferAmountInput.trim());
   const transferAmountValid =
     Number.isSafeInteger(parsedTransferAmount) && parsedTransferAmount > 0;
+  // 未確定の同一操作を新しいIDで再実行しない。保留枠が埋まった場合も古いIDを押し出さない。
+  const canStartTransfer = (pending: readonly (PendingSendOp | PendingRequestOp)[]) =>
+    pending.length < MAX_PENDING_SEND_OPS_PER_SCOPE &&
+    !pending.some(op => op.targetFactionId === selectedTargetId && op.amount === parsedTransferAmount);
   const canSend =
     canManage &&
     !isPhaseLocked &&
     !busy &&
     selectedTargetId > 0 &&
     transferAmountValid &&
-    points >= parsedTransferAmount;
+    points >= parsedTransferAmount && canStartTransfer(activePendingSends);
   const canRequest =
-    canManage && !isPhaseLocked && !busy && selectedTargetId > 0 && transferAmountValid;
+    canManage && !isPhaseLocked && !busy && selectedTargetId > 0 && transferAmountValid &&
+    canStartTransfer(activePendingRequests);
 
   const proposals = diplomacy.point_proposals ?? [];
   const incomingProposals = proposals.filter((p) => p.from_faction_id === myFactionId);
@@ -462,7 +467,7 @@ export function FactionPointsPanel({
   };
 
   const handleSend = () => {
-    if (!canSend) return;
+    if (!canSend || !canStartTransfer(getStoredPendingSendOps(sendScopeKey))) return;
     const targetId = selectedTargetId;
     const amount = parsedTransferAmount;
     const targetName =
@@ -536,7 +541,7 @@ export function FactionPointsPanel({
   };
 
   const handleRequest = () => {
-    if (!canRequest) return;
+    if (!canRequest || !canStartTransfer(getStoredPendingRequestOps(sendScopeKey))) return;
     const targetId = selectedTargetId;
     const amount = parsedTransferAmount;
     const targetName =
@@ -868,7 +873,10 @@ export function FactionPointsPanel({
           }}
         >
           <div class="muted-note" style={{ color: '#fde68a' }}>
-            結果未確定の直接送金があります。新規送金とは別に、確定済み結果を照会できます。
+            結果未確定の直接送金があります。
+            {activePendingSends.length >= MAX_PENDING_SEND_OPS_PER_SCOPE
+              ? '新しい送金の前に保留中の結果を確認してください。'
+              : '同じ相手に同額を送る前に、前回の結果を確認してください。'}
           </div>
           {activePendingSends.map((op) => {
             const labelName =
@@ -920,7 +928,10 @@ export function FactionPointsPanel({
           }}
         >
           <div class="muted-note" style={{ color: '#bfdbfe' }}>
-            結果未確定の支払要求があります。重複作成を避けるため先に結果を確認できます。
+            結果未確定の支払要求があります。
+            {activePendingRequests.length >= MAX_PENDING_SEND_OPS_PER_SCOPE
+              ? '新しい要求の前に保留中の結果を確認してください。'
+              : '同じ相手に同額を要求する前に、前回の結果を確認してください。'}
           </div>
           {activePendingRequests.map((op) => {
             const labelName =
