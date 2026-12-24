@@ -590,7 +590,23 @@ export function useTimelapseController({
       clearLabelFailRetryRef.current();
       labelFailRetryCountRef.current = 0;
       // 初回は旧シーズンの盤面を残さず、ラベルだけ後から反映する。
-      await requestTimelapseLabels(meta.id, cached, lastTimelapseFrameIdRef.current === null ? 0 : 1200, true);
+      const waitMs = lastTimelapseFrameIdRef.current === null ? 0 : 1200;
+      const deadline = performance.now() + waitMs;
+      if (prefetched?.labels && !cached.labels && prefetched.entry === cached) {
+        const cancel = () => prefetch.cancelLabels(prefetched);
+        if (waitMs && needsLabels(meta.id)) {
+          const timer = setTimeout(cancel, waitMs);
+          try {
+            const labels = await prefetched.labels;
+            if (isStale()) return false;
+            if (labels) cached.labels = labels;
+          } finally {
+            clearTimeout(timer);
+          }
+        } else cancel();
+      }
+      // 先行計算が失敗した場合も、通常Workerには残り時間だけを割り当てる。
+      await requestTimelapseLabels(meta.id, cached, Math.max(0, deadline - performance.now()), true);
       if (isStale()) return false;
       // タイムアウトで未完了の場合は、遅れて到着した計算結果をそのまま画面へ反映できるよう deferApply を解除する
       const pendingTl = inFlightTimelapseLabelsRef.current.get(labelGenRef.current);
@@ -674,6 +690,7 @@ export function useTimelapseController({
       labelGenRef,
       rendererRef,
       prefetch,
+      needsLabels,
       requestTimelapseLabels,
       showFactionNamesRef,
       showTimelapseWarLinesRef,
@@ -926,7 +943,7 @@ export function useTimelapseController({
 
   // シークを反映した描画と同時に旧要求を失効させ、古い盤面の転送を防ぐ。
   useLayoutEffect(() => {
-    if (!timelapseMode || switching || switchingRef.current || timelapseFrames.length === 0) {
+    if (!timelapseMode || !glPlaybackReady || switching || switchingRef.current || timelapseFrames.length === 0) {
       setTimelapseLoadedState(null);
       setTimelapseLoadFailed(false);
       return;
@@ -958,7 +975,7 @@ export function useTimelapseController({
       timelapseAbortRef.current?.abort();
       resolveTimelapseLabelWaiter();
     };
-  }, [timelapseMode, switching, timelapseIndex, timelapseFrames, timelapseRetrySeq, showTimelapseFrameAt, resolveTimelapseLabelWaiter]);
+  }, [timelapseMode, glPlaybackReady, switching, timelapseIndex, timelapseFrames, timelapseRetrySeq, showTimelapseFrameAt, resolveTimelapseLabelWaiter]);
 
   // 表示要求が先読み済みのコマを引き取った後で、先読み範囲を更新する。
   useLayoutEffect(() => {

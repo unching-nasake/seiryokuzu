@@ -1,4 +1,4 @@
-import type { TimelapseFrameMeta, TimelapseSeason } from '../../shared/protocol';
+import type { FactionClusterAnchor, TimelapseFrameMeta, TimelapseSeason } from '../../shared/protocol';
 import { CELL_BYTES } from '../../shared/protocol';
 import LabelWorker from '../../timelapse-standalone/labels.worker?worker';
 import { createLabelQueue } from '../../timelapse-standalone/playback';
@@ -11,7 +11,7 @@ type Job = {
   controller: AbortController;
   result: Promise<TimelapseCacheEntry>;
   entry?: TimelapseCacheEntry;
-  labelsStarted?: boolean;
+  labels?: Promise<FactionClusterAnchor[] | null>;
   retryOnDisplay?: boolean;
 };
 
@@ -42,8 +42,18 @@ export class TimelapsePrefetch {
     const job = this.jobs.get(meta);
     this.jobs.delete(meta);
     this.targets = this.targets.filter(frame => frame !== meta);
+    if (job && this.computing === job) {
+      job.controller.signal.addEventListener('abort', () => this.cancelLabels(job), { once: true });
+    }
     // 先読み中に確定した一時障害だけを通常取得へ戻す。進行中の要求はそのまま引き継ぐ。
     return job?.retryOnDisplay ? undefined : job;
+  }
+
+  cancelLabels(job: Job) {
+    if (this.computing !== job) return;
+    this.labels.dispose();
+    this.computing = undefined;
+    if (!job.controller.signal.aborted) this.prepareLabels();
   }
 
   update(frames: readonly TimelapseFrameMeta[], index: number, speed: number,
@@ -70,7 +80,8 @@ export class TimelapsePrefetch {
       }
       this.jobs.delete(meta);
     }
-    if (!targets.length) {
+    // 末尾の表示要求が引き取った計算は、次の先読み対象がなくても完了させる。
+    if (!targets.length && !this.computing) {
       this.reset();
       return;
     }
@@ -105,13 +116,12 @@ export class TimelapsePrefetch {
     for (const meta of this.targets) {
       const job = this.jobs.get(meta);
       const entry = job?.entry;
-      if (!job || !entry?.raw || job.labelsStarted || !this.needsLabels(meta.id)) continue;
-      job.labelsStarted = true;
+      if (!job || !entry?.raw || job.labels || !this.needsLabels(meta.id)) continue;
       this.computing = job;
-      // 表示側の世代や待機中の計算に干渉しない。間に合わなければ通常の計算に任せる。
-      void this.labels.run(entry.raw, entry.boardWidth, entry.boardHeight).then(labels => {
+      // take後の結果反映は、表示側で世代を確認してから行う。
+      job.labels = this.labels.run(entry.raw, entry.boardWidth, entry.boardHeight).catch(() => null);
+      void job.labels.then(labels => {
         if (labels && this.jobs.get(meta) === job) entry.labels = labels;
-      }, () => {}).then(() => {
         if (this.computing !== job) return;
         this.computing = undefined;
         this.prepareLabels();

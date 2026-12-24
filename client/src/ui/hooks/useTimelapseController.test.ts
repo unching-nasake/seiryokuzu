@@ -13,6 +13,8 @@ import { fetchTimelapseFrame, useTimelapseController, type TimelapseCacheEntry, 
 function mountTimelapseController(doc: FakeDocument) {
   const root = doc.body as unknown as Element;
   const params = {
+    glPlaybackReady: true,
+    logicWorkerRef: { current: null as null | { postMessage: ReturnType<typeof vi.fn> } },
     stateRef: { current: { season: { game_title: 'test' } } },
     rendererRef: { current: { invalidateRestoreUpload: vi.fn(), requestRender: vi.fn(), uploadFullBoard: vi.fn(), updateFactionMetadata: vi.fn() } },
     labelGenRef: { current: 0 }, labelDirtyRef: {}, labelFailRetryCountRef: {}, factionLabelsRef: {},
@@ -27,7 +29,7 @@ function mountTimelapseController(doc: FakeDocument) {
     return null;
   }
   act(() => render(h(Host, {}), root));
-  return { params, read: () => controller, unmount: () => act(() => render(null, root)) };
+  return { params, read: () => controller, rerender: () => act(() => render(h(Host, {}), root)), unmount: () => act(() => render(null, root)) };
 }
 
 function gate<T>() {
@@ -118,6 +120,89 @@ describe('タイムラプスフレーム取得', () => {
         expect(host.read().lastTimelapseFrameIdRef.current).toBe(
           mode === 'seek' ? 1 : mode === 'switch' ? 4 : mode === 'repeat' || mode === 'stop' ? 2 : 3
         );
+      } finally { host.unmount(); }
+    }
+  );
+
+  it.each(['success', 'timeout', 'failure', 'stop', 'seek', 'switch', 'gl'])(
+    '進行中の勢力名先行計算を表示要求に引き継ぐ %s', async mode => {
+      const host = setupPlayback();
+      vi.stubGlobal('window', globalThis);
+      vi.stubGlobal('fetch', async () => frameResponse());
+      const posts = vi.fn();
+      const fallback = vi.fn();
+      const terminate = vi.fn();
+      const responses: Array<() => void> = [];
+      const errors: Array<() => void> = [];
+      vi.stubGlobal('Worker', class {
+        onmessage?: (event: { data: unknown[] }) => void;
+        onerror?: (error: Error) => void;
+        terminate = terminate;
+        postMessage() {
+          posts();
+          const respond = this.onmessage!;
+          const fail = this.onerror!;
+          responses.push(() => respond({ data: [] }));
+          errors.push(() => fail(new Error('worker failed')));
+        }
+      });
+      host.params.showFactionNamesRef.current = true;
+      try {
+        await act(() => host.read().openTimelapse());
+        await flushPlayback();
+        expect(posts).toHaveBeenCalledTimes(1);
+        host.params.logicWorkerRef.current = { postMessage: fallback };
+        await nextPlayback();
+        expect(host.read().timelapseIndex).toBe(1);
+        expect(host.read().timelapseDisplayedIndex).toBe(0);
+        expect(fallback).not.toHaveBeenCalled();
+        if (mode === 'success') {
+          responses[0]();
+          await flushPlayback();
+          expect(host.read().timelapseDisplayedIndex).toBe(1);
+          expect(host.read().timelapseCacheRef.current.get(2)?.labels).toEqual([]);
+          expect(fallback).not.toHaveBeenCalled();
+          expect(posts).toHaveBeenCalledTimes(2);
+          await nextPlayback();
+          responses[1]();
+          await flushPlayback();
+          expect(host.read().timelapseDisplayedIndex).toBe(2);
+          expect(fallback).not.toHaveBeenCalled();
+          return;
+        }
+        if (mode === 'timeout' || mode === 'failure') {
+          await act(async () => { await vi.advanceTimersByTimeAsync(1199); });
+          expect(fallback).not.toHaveBeenCalled();
+          if (mode === 'failure') errors[0]();
+          await flushPlayback();
+          expect(fallback).toHaveBeenCalledTimes(mode === 'failure' ? 1 : 0);
+          await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+          expect(fallback).toHaveBeenCalledTimes(1);
+          expect(host.read().timelapseDisplayedIndex).toBe(1);
+        } else {
+          host.params.logicWorkerRef.current = null;
+          if (mode === 'stop') act(() => host.read().timelapseControls.bar.onTogglePlay());
+          if (mode === 'seek') act(() => host.read().timelapseControls.bar.onSeekIndex(2));
+          if (mode === 'switch') await act(() => host.read().openTimelapse(2));
+          if (mode === 'gl') {
+            host.params.glPlaybackReady = false;
+            host.rerender();
+          }
+          await flushPlayback();
+          expect(host.read().lastTimelapseFrameIdRef.current).toBe(
+            mode === 'seek' ? 3 : mode === 'switch' ? 4 : 1
+          );
+        }
+        expect(terminate).toHaveBeenCalled();
+        responses[0]();
+        await flushPlayback();
+        expect(host.read().timelapseCacheRef.current.get(2)?.labels).toBeUndefined();
+        if (mode === 'gl') {
+          host.params.glPlaybackReady = true;
+          host.rerender();
+          await flushPlayback();
+          expect(host.read().timelapseDisplayedIndex).toBe(1);
+        }
       } finally { host.unmount(); }
     }
   );
