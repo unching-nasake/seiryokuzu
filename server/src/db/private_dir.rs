@@ -261,6 +261,8 @@ pub(super) struct UnsyncedAncestorsCheck {
 
 pub(crate) enum DirDurabilityStatus {
     Confirmed,
+    /// Unix では未同期階層を同期またはエラーで終了するため構築されないが、呼び出し元の共通分岐で参照する
+    #[cfg_attr(unix, allow(dead_code))]
     Unconfirmed { reason: String },
 }
 
