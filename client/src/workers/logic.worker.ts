@@ -493,6 +493,20 @@ type InspectCellResult =
   | { status: 'ok'; info: HoverInfo | null }
   | { status: 'busy' };
 
+function inspectUnsuppliedKeys(cache: EncirclementScanCache, factionId: number): Set<number> {
+  if (cache.inspectIsolation?.factionId !== factionId) {
+    // 隣接敵の増減と共同参戦勢力の港の開閉も補給可否を変える。
+    const dependencies = new Set([factionId]);
+    for (const [pair, allies] of Object.entries(seaSupplySupport ?? {})) {
+      if (!pair.startsWith(`${factionId}:`)) continue;
+      dependencies.add(Number(pair.split(':')[1]));
+      for (const ally of allies) dependencies.add(ally);
+    }
+    cache.inspectIsolation = { factionId, dependencies, keys: new Set() };
+  }
+  return cache.inspectIsolation.keys;
+}
+
 function inspectCell(msg: InspectMsg): InspectCellResult {
   if (!rawCells) return { status: 'ok', info: null };
   const { x, y, myFactionId, isLoggedIn, mode, selectedColorId, warFactionIds, canDeclareWar, canRecolor, phase } = msg;
@@ -682,6 +696,7 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
         blockedReason = `最大${maxLayers}層に到達しています`;
       } else {
         const scanCells = acquireReadableCells(cellsRef, expectedBoardBytes, true);
+        const cache = getEncirclementCache(bw, bh);
         if (
           scanCells &&
           !isCellSupplied(
@@ -690,11 +705,11 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
             x,
             y,
             myFactionId,
-            getEncirclementCache(bw, bh),
+            cache,
             bh,
             undefined,
             undefined,
-            undefined,
+            inspectUnsuppliedKeys(cache, myFactionId),
             undefined,
             seaSupplySupport
           )
@@ -1413,6 +1428,7 @@ if (typeof self !== 'undefined') {
     }
     case 'setSeaSupplySupport':
       seaSupplySupport = msg.support;
+      if (encirclementCache) encirclementCache.inspectIsolation = undefined;
       break;
     case 'init': {
       clearLabelRetry();
@@ -1559,6 +1575,7 @@ if (typeof self !== 'undefined') {
         const newLand = patchU8[pOff + 4] & 0x01;
         const newCore = patchU8[pOff + 7] & 0x01;
         const newFid = patchU8[pOff + 8] | (patchU8[pOff + 9] << 8);
+        if (oldLand !== newLand) encirclementCache = null;
         if (oldLand !== newLand || oldCore !== newCore || oldFid !== newFid) {
           if (oldFid > 0) dirtyFactions.add(oldFid);
           if (newFid > 0) dirtyFactions.add(newFid);
@@ -1656,6 +1673,7 @@ if (typeof self !== 'undefined') {
         const newLand = bytes[cellOff] & 0x01;
         const newCore = bytes[cellOff + 3] & 0x01;
         const newFid = bytes[cellOff + 4] | (bytes[cellOff + 5] << 8);
+        if (oldLand !== newLand) encirclementCache = null;
         if (oldLand !== newLand || oldCore !== newCore || oldFid !== newFid) {
           if (oldFid > 0) dirtyFactions.add(oldFid);
           if (newFid > 0) dirtyFactions.add(newFid);
