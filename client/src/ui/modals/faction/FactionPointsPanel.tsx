@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError, api, type ConfirmedActor } from '../../../shared/api';
 import { formatPointsShort, formatPointsSigned } from '../../../shared/pointFormat';
 import {
@@ -28,6 +28,7 @@ export interface PendingSendOp {
   opId: string;
   targetFactionId: number;
   targetFactionName: string;
+  inFlight?: boolean;
   amount: number;
 }
 
@@ -36,8 +37,12 @@ export interface PendingRequestOp {
   opId: string;
   targetFactionId: number;
   targetFactionName: string;
+  inFlight?: boolean;
   amount: number;
 }
+
+const transferListeners = new Set<() => void>();
+const notifyTransfers = () => transferListeners.forEach(listener => listener());
 
 const MAX_PENDING_SEND_OPS_PER_SCOPE = 10;
 const pendingSendOpsByScope = new Map<string, PendingSendOp[]>();
@@ -53,6 +58,7 @@ function addStoredPendingSendOp(op: PendingSendOp): void {
     -MAX_PENDING_SEND_OPS_PER_SCOPE
   );
   pendingSendOpsByScope.set(op.scopeKey, next);
+  notifyTransfers();
 }
 
 function removeStoredPendingSendOp(scopeKey: string, opId: string): void {
@@ -64,6 +70,7 @@ function removeStoredPendingSendOp(scopeKey: string, opId: string): void {
   } else {
     pendingSendOpsByScope.set(scopeKey, next);
   }
+  notifyTransfers();
 }
 
 function getStoredPendingRequestOps(scopeKey: string): PendingRequestOp[] {
@@ -76,6 +83,7 @@ function addStoredPendingRequestOp(op: PendingRequestOp): void {
     -MAX_PENDING_SEND_OPS_PER_SCOPE
   );
   pendingRequestOpsByScope.set(op.scopeKey, next);
+  notifyTransfers();
 }
 
 function removeStoredPendingRequestOp(scopeKey: string, opId: string): void {
@@ -87,6 +95,7 @@ function removeStoredPendingRequestOp(scopeKey: string, opId: string): void {
   } else {
     pendingRequestOpsByScope.set(scopeKey, next);
   }
+  notifyTransfers();
 }
 
 /** テスト用: モジュール保持中の未確定直接送金・支払要求IDを初期化する */
@@ -157,6 +166,11 @@ export function FactionPointsPanel({
   const distScopeKey = `${actor.id}:${myFactionId}:${seasonId ?? 0}`;
   const sendScopeKey = `${actor.id}:${actor.logout_id ?? ''}:${myFactionId}:${seasonId ?? 0}`;
   const [, bumpPendingTick] = useState(0);
+  useLayoutEffect(() => {
+    const update = () => bumpPendingTick(n => n + 1);
+    transferListeners.add(update);
+    return () => { transferListeners.delete(update); };
+  }, []);
   const activePendingDist =
     pendingDistOpRef.current && pendingDistOpRef.current.scopeKey === distScopeKey
       ? pendingDistOpRef.current
@@ -480,10 +494,10 @@ export function FactionPointsPanel({
       amount,
     };
     void runAction(
-      () =>
-        api.sendFactionPoints(targetId, amount, actor, {
-          idempotencyKey: op.opId,
-        }),
+      () => {
+        addStoredPendingSendOp({ ...op, inFlight: true });
+        return api.sendFactionPoints(targetId, amount, actor, { idempotencyKey: op.opId });
+      },
       `「${targetName}」へ ${formatPointsShort(amount)}${pointUnit} を送金しました`,
       {
         onSuccess: () => {
@@ -506,7 +520,7 @@ export function FactionPointsPanel({
   };
 
   const handleCheckPendingSend = (op: PendingSendOp) => {
-    if (!canManage || busy) return;
+    if (op.inFlight || !canManage || busy) return;
     const targetName =
       otherFactions.find((f) => f.id === op.targetFactionId)?.name ?? op.targetFactionName;
     void runAction(
@@ -554,10 +568,10 @@ export function FactionPointsPanel({
       amount,
     };
     void runAction(
-      () =>
-        api.requestFactionPoints(targetId, amount, actor, {
-          idempotencyKey: op.opId,
-        }),
+      () => {
+        addStoredPendingRequestOp({ ...op, inFlight: true });
+        return api.requestFactionPoints(targetId, amount, actor, { idempotencyKey: op.opId });
+      },
       `「${targetName}」へ ${formatPointsShort(amount)}${pointUnit} の支払いを要求しました`,
       {
         onSuccess: () => {
@@ -580,7 +594,7 @@ export function FactionPointsPanel({
   };
 
   const handleCheckPendingRequest = (op: PendingRequestOp) => {
-    if (!canManage || busy) return;
+    if (op.inFlight || !canManage || busy) return;
     const targetName =
       otherFactions.find((f) => f.id === op.targetFactionId)?.name ?? op.targetFactionName;
     void runAction(
@@ -902,10 +916,10 @@ export function FactionPointsPanel({
                 <button
                   type="button"
                   class="btn btn-sm"
-                  disabled={!canManage || busy}
+                  disabled={op.inFlight || !canManage || busy}
                   onClick={() => handleCheckPendingSend(op)}
                 >
-                  前回の送金結果を確認
+                  {op.inFlight ? '応答待ち' : '前回の送金結果を確認'}
                 </button>
               </div>
             );
@@ -958,10 +972,10 @@ export function FactionPointsPanel({
                 <button
                   type="button"
                   class="btn btn-sm"
-                  disabled={!canManage || busy}
+                  disabled={op.inFlight || !canManage || busy}
                   onClick={() => handleCheckPendingRequest(op)}
                 >
-                  前回の要求結果を確認
+                  {op.inFlight ? '応答待ち' : '前回の要求結果を確認'}
                 </button>
               </div>
             );

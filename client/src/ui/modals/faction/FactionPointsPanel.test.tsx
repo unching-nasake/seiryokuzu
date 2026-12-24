@@ -1074,6 +1074,38 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       onToast,
     };
 
+    if (status === 500) {
+      for (const request of [false, true]) {
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const writes = vi.fn(async () => {
+          await gate;
+          return Response.json(request ? { ok: true, id: 42 } : { ok: true, amount: 100, remaining_points: 400 });
+        });
+        vi.stubGlobal('fetch', writes);
+        const open = () => {
+          act(() => render(h(FactionPointsPanel, { ...baseProps, busyRef: { current: false } }), root));
+          const nodes = (tag: string) => findAll(root as unknown as FakeEl, el => el.tagName === tag);
+          act(() => {
+            emit(nodes('SELECT')[0], 'change', '2');
+            emit(nodes('INPUT')[0], 'input', '100');
+          });
+          return nodes('BUTTON').find(b => b.textContent === (request ? '要求する' : '送金する'))!;
+        };
+        const initial = open();
+        act(() => emit(initial, 'click'));
+        expect(writes).toHaveBeenCalledOnce();
+        act(() => render(null, root));
+        const reopened = open();
+        expect(reopened.disabled).toBe(true);
+        act(() => emit(reopened, 'click'));
+        expect(writes).toHaveBeenCalledOnce();
+        await act(async () => { release(); await gate; });
+        await vi.waitFor(() => expect(reopened.disabled).toBe(false));
+        act(() => render(null, root));
+      }
+      sendSpy.mockClear();
+    }
     // 初回送金の確定後に応答だけが失われる。照会は同一IDの記録だけを返す。
     const ledger = new Map<string, number>();
     const transport = vi.fn(async (_url: string, opts: RequestInit) => {
