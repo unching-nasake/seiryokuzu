@@ -206,6 +206,15 @@ describe('HelpModal GitHubリンク', () => {
       expect(text()).toContain('過去8シーズン');
       select('controls');
       expect(text()).toContain('3分間に色変更が88回');
+      for (const [burst, limit] of [[1, 1], [2, 2], [7, 2]]) {
+        show({ ...rules, recolor_burst: burst, recolor_global_max_per_sec: 13 });
+        expect(text()).toContain(`5分間は毎秒1回分、最大${limit}回分`);
+        expect(text()).toContain('毎秒13回分ずつ補充され、最大13回分まで貯まります');
+      }
+      show({ ...rules, recolor_penalty_threshold: 0, recolor_global_max_per_sec: 0 });
+      expect(text()).not.toContain('5分間は毎秒');
+      expect(text()).toContain('合算した上限はありません');
+      show();
       select('ap');
       for (const value of ['17Tickごと', '5432金', '36Tick分', '待機期間はありません', '74AP', '60金']) {
         expect(text()).toContain(value);

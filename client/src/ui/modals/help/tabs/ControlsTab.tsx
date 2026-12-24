@@ -89,10 +89,10 @@ export function ControlsTab({ season }: { season: SeasonStatus }) {
           <p>通常塗りは毎秒{season.game_rules.paint_max_per_sec}回分ずつ、最大{season.game_rules.paint_burst}回分まで回復します。
             マス色変更は毎秒{season.game_rules.recolor_max_per_sec}回分ずつ、最大{season.game_rules.recolor_burst}回分まで回復します。</p>
           <p>{season.game_rules.recolor_penalty_threshold
-            ? `${season.game_rules.recolor_penalty_window_minutes}分間に色変更が${season.game_rules.recolor_penalty_threshold}回に達すると、5分間は毎秒1回分、最大2回分に制限されます。`
+            ? `${season.game_rules.recolor_penalty_window_minutes}分間に色変更が${season.game_rules.recolor_penalty_threshold}回に達すると、5分間は毎秒1回分、最大${Math.min(season.game_rules.recolor_burst, 2)}回分に制限されます。`
             : '色変更の回数による制限強化はありません。'}
             {season.game_rules.recolor_global_max_per_sec
-              ? `全員の色変更を合わせた上限は毎秒${season.game_rules.recolor_global_max_per_sec}回です。`
+              ? `全員で共有する色変更枠は毎秒${season.game_rules.recolor_global_max_per_sec}回分ずつ補充され、最大${season.game_rules.recolor_global_max_per_sec}回分まで貯まります。`
               : '全員の色変更を合算した上限はありません。'}</p>
         </Details>}
         <p>色を変更できるのは自勢力の領土だけです。パレットで今と違う色を選んでください。権限がない場合は勢力主・副主に相談しましょう。</p>
