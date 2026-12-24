@@ -529,8 +529,7 @@ async fn capture_enemy_core_does_not_consume_cooldown_when_defender_channel_full
     assert!(state.core_attack_alert_cooldown.contains_key(&(2, 1)));
 }
 
-#[tokio::test]
-async fn capture_enemy_normal_territory_notifies_defender() {
+async fn setup_normal_invasion() -> AppState {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
     let mut board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
@@ -549,6 +548,11 @@ async fn capture_enemy_normal_territory_notifies_defender() {
     board.cells[idx_norm].set_core(false);
     board.mark_chunk_dirty(20, 20);
 
+    for x in [21, 22] {
+        let idx = board.idx(x, 20);
+        board.cells[idx] = board.cells[idx_norm];
+        board.mark_chunk_dirty(x, 20);
+    }
     let idx_core = board.idx(50, 50);
     board.cells[idx_core].faction_id = 2;
     board.cells[idx_core].color_id = 10;
@@ -566,7 +570,7 @@ async fn capture_enemy_normal_territory_notifies_defender() {
         .execute(&state.pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO factions (id, season_id, name, color_id, leader_user_id, initial_core_used, territory_count, core_count, ever_had_territory, created_at) VALUES (1, 1, '攻撃国', 5, 1, 100, 1, 1, 1, ?), (2, 1, '防衛国', 10, 2, 100, 2, 1, 1, ?)")
+    sqlx::query("INSERT INTO factions (id, season_id, name, color_id, leader_user_id, initial_core_used, territory_count, core_count, ever_had_territory, created_at) VALUES (1, 1, '攻撃国', 5, 1, 100, 1, 1, 1, ?), (2, 1, '防衛国', 10, 2, 100, 4, 1, 1, ?)")
         .bind(&now)
         .bind(&now)
         .execute(&state.pool)
@@ -584,6 +588,56 @@ async fn capture_enemy_normal_territory_notifies_defender() {
         .await
         .unwrap();
 
+    state
+}
+
+#[tokio::test]
+async fn invasion_retries_history_without_repeating_live_alert() {
+    let state = setup_normal_invasion().await;
+    sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, created_at)
+                 VALUES (3, 'offline', 'h', 100, 2, '2026')")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (2, 3, '2026')")
+        .execute(&state.pool).await.unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    state.register_ws_user_sender(2, "online".into(), tx);
+    state.init_vapid_keys().await.unwrap();
+    let mut pushes = state.take_push_receiver().unwrap();
+    let capture = |x| process_cell_action_for_user(
+        &state, "127.0.0.1", 1,
+        ClientActionMsg {
+            x, y: 20, mode: ActionMode::Paint, color_id: 5,
+            confirm_war: None, expected_faction_id: None, condition: None,
+        },
+    );
+    sqlx::query("CREATE TRIGGER fail_invasion BEFORE INSERT ON user_notifications
+                 WHEN NEW.title = '侵略された！' BEGIN SELECT RAISE(ABORT, 'blocked'); END")
+        .execute(&state.pool).await.unwrap();
+    assert_eq!(capture(20).await[1], STATUS_OK);
+    let first = rx.try_recv().unwrap();
+    let event: serde_json::Value = serde_json::from_slice(&first[1..]).unwrap();
+    assert_eq!(event["type"], "core_attacked");
+    assert_eq!(event["cells"], serde_json::json!([[20, 20]]));
+    assert_eq!(pushes.try_recv().unwrap().payload.title, "侵略された！");
+    assert!(state.core_attack_alert_cooldown.contains_key(&(2, 1)));
+    assert!(!state.core_attack_db_notify_cooldown.contains_key(&(2, 1)));
+    sqlx::query("DROP TRIGGER fail_invasion").execute(&state.pool).await.unwrap();
+
+    assert_eq!(capture(21).await[1], STATUS_OK);
+    assert_eq!(capture(22).await[1], STATUS_OK);
+    assert!(rx.try_recv().is_err());
+    assert!(pushes.try_recv().is_err());
+    for uid in [2, 3] {
+        let (history, _) = crate::db::list_user_notifications(&state.pool, 1, uid, 10).await.unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].title, "侵略された！");
+        assert_eq!(history[0].highlight_cells, Some(vec![[21, 20]]));
+    }
+}
+
+#[tokio::test]
+async fn capture_enemy_normal_territory_notifies_defender() {
+    let state = setup_normal_invasion().await;
     let (tx_def, mut rx_def) = tokio::sync::mpsc::channel(16);
     state.register_ws_user_sender(2, "tok_def_n".to_string(), tx_def);
 

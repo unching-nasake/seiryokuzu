@@ -450,7 +450,6 @@ pub async fn create_faction(
     });
     state.send_event_to_user(uid, encode_event_json(&ap_event.to_string()));
 
-    let _save = (!invalidated_notices.is_empty()).then(|| state.begin_notification_save());
     dispatch_invalidated_join_requests_ws(&state, uid, &founder_name, &name, &invalidated_notices);
 
     let event = serde_json::json!({
@@ -464,18 +463,7 @@ pub async fn create_faction(
         "y": y_u16,
     });
     state.broadcast_event_frame(encode_event_json(&event.to_string()));
-    let expected_map_gen = state.map_generation.load(Ordering::Acquire);
     drop(_action_guard);
-
-    dispatch_invalidated_join_requests_db(
-        &state,
-        season_id,
-        Some(expected_map_gen),
-        &founder_name,
-        &name,
-        &invalidated_notices,
-    )
-    .await;
 
     (
         StatusCode::CREATED,
@@ -830,6 +818,43 @@ pub async fn join_faction(
         Err(resp) => return resp,
     };
 
+    let mut pending_notifications: Vec<crate::db::NewUserNotification> = Vec::new();
+    if !suppress_join_notify && !recipient_uids.is_empty() {
+        pending_notifications.extend(AppState::build_bulk_user_notifications(
+            &recipient_uids,
+            "faction",
+            "メンバー参加",
+            &format!("{} が勢力「{}」に参加しました", username, faction_name),
+            None,
+            None,
+            None,
+        ));
+    }
+    if promoted_to_leader {
+        pending_notifications.extend(AppState::build_bulk_user_notifications(
+            &recipient_uids,
+            "faction",
+            "勢力主交代",
+            &format!("{} が勢力「{}」の新しい勢力主になりました", username, faction_name),
+            None,
+            None,
+            None,
+        ));
+        let leader_msg = format!("あなたが勢力「{}」の新しい勢力主になりました", faction_name);
+        pending_notifications.extend(AppState::build_bulk_user_notifications(
+            &[uid],
+            "faction",
+            "勢力主就任",
+            &leader_msg,
+            None,
+            None,
+            None,
+        ));
+    }
+    if let Err(e) = crate::db::insert_user_notifications_in_tx(&mut tx, season_id, &pending_notifications).await {
+        return api_internal_err("通知履歴保存失敗", e);
+    }
+
     if let Err(e) = tx.commit().await {
         return api_internal_err("勢力参加TXコミット失敗", e);
     }
@@ -840,8 +865,6 @@ pub async fn join_faction(
     }
     state.invalidate_factions_cache();
 
-    let _save = state.begin_notification_save();
-    let mut pending_notifications: Vec<crate::db::NewUserNotification> = Vec::new();
     dispatch_invalidated_join_requests_ws(&state, uid, &username, &faction_name, &invalidated_notices);
     if !suppress_join_notify && !recipient_uids.is_empty() {
         let join_event = serde_json::json!({
@@ -852,15 +875,6 @@ pub async fn join_faction(
             "username": username,
         });
         state.send_event_to_users(&recipient_uids, encode_event_json(&join_event.to_string()));
-        pending_notifications.extend(AppState::build_bulk_user_notifications(
-            &recipient_uids,
-            "faction",
-            "メンバー参加",
-            &format!("{} が勢力「{}」に参加しました", username, faction_name),
-            None,
-            None,
-            None,
-        ));
     }
     if promoted_to_leader {
         let transfer_event = serde_json::json!({
@@ -873,15 +887,6 @@ pub async fn join_faction(
         let frame = encode_event_json(&transfer_event.to_string());
         state.send_event_to_user(uid, frame.clone());
         state.send_event_to_users(&recipient_uids, frame);
-        pending_notifications.extend(AppState::build_bulk_user_notifications(
-            &recipient_uids,
-            "faction",
-            "勢力主交代",
-            &format!("{} が勢力「{}」の新しい勢力主になりました", username, faction_name),
-            None,
-            None,
-            None,
-        ));
         let leader_msg = format!("あなたが勢力「{}」の新しい勢力主になりました", faction_name);
         state.enqueue_push_to_users(
             &[uid],
@@ -890,15 +895,6 @@ pub async fn join_faction(
             "faction",
             format!("leader-{}", faction_id),
         );
-        pending_notifications.extend(AppState::build_bulk_user_notifications(
-            &[uid],
-            "faction",
-            "勢力主就任",
-            &leader_msg,
-            None,
-            None,
-            None,
-        ));
     }
     let event = serde_json::json!({
         "type": "faction_updated",
@@ -906,27 +902,7 @@ pub async fn join_faction(
         "joined_user_id": uid,
     });
     state.broadcast_event_frame(encode_event_json(&event.to_string()));
-    let expected_map_gen = state.map_generation.load(Ordering::Acquire);
     drop(action_guard);
-
-    dispatch_invalidated_join_requests_db(
-        &state,
-        season_id,
-        Some(expected_map_gen),
-        &username,
-        &faction_name,
-        &invalidated_notices,
-    )
-    .await;
-    if !pending_notifications.is_empty() {
-        state
-            .persist_user_notifications_for_season_with_gen(
-                season_id,
-                Some(expected_map_gen),
-                &pending_notifications,
-            )
-            .await;
-    }
 
     Json(serde_json::json!({ "ok": true, "faction_id": faction_id })).into_response()
     })
@@ -1134,6 +1110,16 @@ pub async fn leave_faction(
         Err(resp) => return resp,
     };
 
+    if !suppress_leave_notify && !recipient_uids.is_empty() {
+        let pending_notifications = AppState::build_bulk_user_notifications(
+            &recipient_uids, "faction", "メンバー脱退",
+            &format!("{} が勢力「{}」から脱退しました", username, faction_name),
+            None, None, None,
+        );
+        if let Err(e) = crate::db::insert_user_notifications_in_tx(&mut tx, season_id, &pending_notifications).await {
+            return api_internal_err("脱退通知保存失敗", e);
+        }
+    }
     let painters_cleared = match painters.commit(&state, tx, season_id).await {
         Ok(cleared) => cleared,
         Err(resp) => return resp,
@@ -1145,7 +1131,6 @@ pub async fn leave_faction(
     }
     state.invalidate_factions_cache();
 
-    let _save = (!suppress_leave_notify && !recipient_uids.is_empty()).then(|| state.begin_notification_save());
     if !suppress_leave_notify && !recipient_uids.is_empty() {
         let leave_event = serde_json::json!({
             "type": "faction_member_left",
@@ -1163,24 +1148,7 @@ pub async fn leave_faction(
         "painters_cleared": painters_cleared,
     });
     state.broadcast_event_frame(encode_event_json(&event.to_string()));
-    let expected_map_gen = state.map_generation.load(Ordering::Acquire);
     drop(action_guard);
-
-    if !suppress_leave_notify && !recipient_uids.is_empty() {
-        state
-            .persist_user_notifications_bulk_for_season_with_gen(
-                season_id,
-                Some(expected_map_gen),
-                &recipient_uids,
-                "faction",
-                "メンバー脱退",
-                &format!("{} が勢力「{}」から脱退しました", username, faction_name),
-                None,
-                None,
-                None,
-            )
-            .await;
-    }
 
     Json(serde_json::json!({ "ok": true })).into_response()
     })
@@ -1367,35 +1335,7 @@ pub async fn transfer_faction_leader(
         Err(resp) => return resp,
     };
 
-    if let Err(e) = tx.commit().await {
-        return api_internal_err("勢力主移譲TXコミット失敗", e);
-    }
-    state.invalidate_factions_cache();
-
-    let _save = state.begin_notification_save();
-    let transfer_event = serde_json::json!({
-        "type": "faction_leader_transferred",
-        "faction_id": faction_id,
-        "faction_name": faction_name,
-        "new_leader_user_id": payload.target_user_id,
-        "new_leader_username": target_username,
-        "actor_user_id": uid,
-    });
-    if !all_member_uids.is_empty() {
-        state.send_event_to_users(
-            &all_member_uids,
-            encode_event_json(&transfer_event.to_string()),
-        );
-    }
-
     let leader_msg = format!("あなたが勢力「{}」の新しい勢力主になりました", faction_name);
-    state.enqueue_push_to_users(
-        &[payload.target_user_id],
-        "勢力主就任",
-        leader_msg.clone(),
-        "faction",
-        format!("leader-{}", faction_id),
-    );
     let mut pending_notifications = AppState::build_bulk_user_notifications(
         &[payload.target_user_id],
         "faction",
@@ -1407,7 +1347,7 @@ pub async fn transfer_faction_leader(
     );
 
     let other_uids: Vec<i64> = all_member_uids
-        .into_iter()
+        .iter().copied()
         .filter(|&id| id != uid && id != payload.target_user_id)
         .collect();
     if !other_uids.is_empty() {
@@ -1424,22 +1364,44 @@ pub async fn transfer_faction_leader(
             None,
         ));
     }
+    if let Err(e) = crate::db::insert_user_notifications_in_tx(&mut tx, season_id, &pending_notifications).await {
+        return api_internal_err("通知履歴保存失敗", e);
+    }
+
+    if let Err(e) = tx.commit().await {
+        return api_internal_err("勢力主移譲TXコミット失敗", e);
+    }
+    state.invalidate_factions_cache();
+
+    let transfer_event = serde_json::json!({
+        "type": "faction_leader_transferred",
+        "faction_id": faction_id,
+        "faction_name": faction_name,
+        "new_leader_user_id": payload.target_user_id,
+        "new_leader_username": target_username,
+        "actor_user_id": uid,
+    });
+    if !all_member_uids.is_empty() {
+        state.send_event_to_users(
+            &all_member_uids,
+            encode_event_json(&transfer_event.to_string()),
+        );
+    }
+
+    state.enqueue_push_to_users(
+        &[payload.target_user_id],
+        "勢力主就任",
+        leader_msg.clone(),
+        "faction",
+        format!("leader-{}", faction_id),
+    );
 
     let event = serde_json::json!({
         "type": "faction_updated",
         "faction_id": faction_id,
     });
     state.broadcast_event_frame(encode_event_json(&event.to_string()));
-    let expected_map_gen = state.map_generation.load(Ordering::Acquire);
     drop(action_guard);
-
-    state
-        .persist_user_notifications_for_season_with_gen(
-            season_id,
-            Some(expected_map_gen),
-            &pending_notifications,
-        )
-        .await;
 
     Json(serde_json::json!({
         "ok": true,
@@ -1505,11 +1467,6 @@ pub async fn dissolve_faction(
         Err(e) => return api_internal_err("ユーザー名取得失敗", e),
     };
 
-    let member_uids = match collect_faction_member_uids_ex(&state.pool, faction_id).await {
-        Ok(uids) => uids,
-        Err(resp) => return resp,
-    };
-    let _save = state.begin_notification_save();
     let cleared_cells = match dissolve_and_sync(
         &state, season_id, fid_u16, &faction_name, Dissolution::Leader(uid, &username, &headers),
     ).await {
@@ -1517,42 +1474,7 @@ pub async fn dissolve_faction(
         Err(resp) => return resp,
     };
 
-    let other_member_uids: Vec<i64> = member_uids.into_iter().filter(|&id| id != uid).collect();
-    let del_msg = if !other_member_uids.is_empty() {
-        let msg = format!(
-            "所属勢力「{}」が勢力主により解散されました",
-            faction_name
-        );
-        state.enqueue_push_to_users(
-            &other_member_uids,
-            "勢力解散",
-            msg.clone(),
-            "faction",
-            format!("dissolve-{}", faction_id),
-        );
-        Some(msg)
-    } else {
-        None
-    };
-
-    let expected_map_gen = state.map_generation.load(Ordering::Acquire);
     drop(action_guard);
-
-    if let Some(del_msg) = del_msg {
-        state
-            .persist_user_notifications_bulk_for_season_with_gen(
-                season_id,
-                Some(expected_map_gen),
-                &other_member_uids,
-                "faction",
-                "勢力解散",
-                &del_msg,
-                None,
-                None,
-                None,
-            )
-            .await;
-    }
 
     Json(serde_json::json!({ "ok": true, "cleared_cells": cleared_cells })).into_response()
     })
@@ -1807,30 +1729,7 @@ pub async fn kick_member(
     };
     recipient_uids.push(payload.user_id);
 
-    let painters_cleared = match painters.commit(&state, tx, season_id).await {
-        Ok(cleared) => cleared,
-        Err(resp) => return resp,
-    };
-    state.invalidate_factions_cache();
-
-    let _save = state.begin_notification_save();
-    let kick_event = serde_json::json!({
-        "type": "faction_member_kicked",
-        "faction_id": faction_id,
-        "faction_name": faction_name,
-        "user_id": payload.user_id,
-        "username": target_username_str,
-        "actor_user_id": uid,
-    });
-    state.send_event_to_users(&recipient_uids, encode_event_json(&kick_event.to_string()));
     let kicked_msg = format!("勢力「{}」から追放されました", faction_name);
-    state.enqueue_push_to_users(
-        &[payload.user_id],
-        "勢力追放",
-        kicked_msg.clone(),
-        "faction",
-        format!("kick-{}-{}", faction_id, payload.user_id),
-    );
     let mut pending_notifications = AppState::build_bulk_user_notifications(
         &[payload.user_id],
         "faction",
@@ -1841,7 +1740,7 @@ pub async fn kick_member(
         None,
     );
     let other_member_uids: Vec<i64> = recipient_uids
-        .into_iter()
+        .iter().copied()
         .filter(|&id| id != payload.user_id)
         .collect();
     if !other_member_uids.is_empty() {
@@ -1858,6 +1757,32 @@ pub async fn kick_member(
             None,
         ));
     }
+    if let Err(e) = crate::db::insert_user_notifications_in_tx(&mut tx, season_id, &pending_notifications).await {
+        return api_internal_err("通知履歴保存失敗", e);
+    }
+
+    let painters_cleared = match painters.commit(&state, tx, season_id).await {
+        Ok(cleared) => cleared,
+        Err(resp) => return resp,
+    };
+    state.invalidate_factions_cache();
+
+    let kick_event = serde_json::json!({
+        "type": "faction_member_kicked",
+        "faction_id": faction_id,
+        "faction_name": faction_name,
+        "user_id": payload.user_id,
+        "username": target_username_str,
+        "actor_user_id": uid,
+    });
+    state.send_event_to_users(&recipient_uids, encode_event_json(&kick_event.to_string()));
+    state.enqueue_push_to_users(
+        &[payload.user_id],
+        "勢力追放",
+        kicked_msg.clone(),
+        "faction",
+        format!("kick-{}-{}", faction_id, payload.user_id),
+    );
 
     let event = serde_json::json!({
         "type": "faction_updated",
@@ -1865,16 +1790,7 @@ pub async fn kick_member(
         "painters_cleared": painters_cleared,
     });
     state.broadcast_event_frame(encode_event_json(&event.to_string()));
-    let expected_map_gen = state.map_generation.load(Ordering::Acquire);
     drop(action_guard);
-
-    state
-        .persist_user_notifications_for_season_with_gen(
-            season_id,
-            Some(expected_map_gen),
-            &pending_notifications,
-        )
-        .await;
 
     Json(serde_json::json!({ "ok": true })).into_response()
     })

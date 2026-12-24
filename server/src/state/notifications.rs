@@ -213,87 +213,63 @@ impl AppState {
         let season_id = self.current_season_id();
         let map_generation = self.map_generation.load(Ordering::Acquire);
         let now = Instant::now();
-        let prev_cooldown: Option<Instant>;
-        {
+        // 配信と履歴は別々に予約し、一方のクールダウン中でも他方を処理する。
+        let reserve = |slots: &DashMap<(u16, u16), Instant>| {
             use dashmap::mapref::entry::Entry;
-            match self.core_attack_alert_cooldown.entry(cooldown_key) {
-                Entry::Occupied(mut occ) => {
-                    if occ.get().elapsed()
-                        < std::time::Duration::from_secs(CORE_ATTACK_ALERT_COOLDOWN_SECS)
-                    {
-                        return (Vec::new(), None);
+            match slots.entry(cooldown_key) {
+                Entry::Occupied(mut slot) => {
+                    if slot.get().elapsed() < std::time::Duration::from_secs(CORE_ATTACK_ALERT_COOLDOWN_SECS) {
+                        return Err(());
                     }
-                    prev_cooldown = Some(*occ.get());
-                    occ.insert(now);
+                    Ok(Some(slot.insert(now)))
                 }
-                Entry::Vacant(vac) => {
-                    prev_cooldown = None;
-                    vac.insert(now);
-                }
-            }
-        }
-        let [cx, cy] = deduped_cells[0];
-        let effective_count = total_captured_count.max(deduped_cells.len());
-        let alert_msg = Self::format_core_attacked_message(attacker_name, effective_count);
-        let core_event = serde_json::json!({
-            "type": "core_attacked",
-            "defender_faction_id": defender_faction_id,
-            "attacker_faction_id": attacker_faction_id,
-            "attacker_name": attacker_name,
-            "cells": deduped_cells,
-            "captured_count": effective_count,
-        });
-        let delivered = self.send_event_to_users(
-            recipients,
-            crate::protocol::encode_event_json(&core_event.to_string()),
-        );
-        let push_enqueued = self.enqueue_push_to_users(
-            recipients,
-            "侵略された！",
-            alert_msg.clone(),
-            "war",
-            format!("core-{}-{}-{}", defender_faction_id, cx, cy),
-        );
-        // 実際に1接続以上へ配信またはPush投入できた場合のみクールダウン消費を確定する
-        if delivered == 0 && push_enqueued == 0 {
-            if let dashmap::mapref::entry::Entry::Occupied(mut occ) =
-                self.core_attack_alert_cooldown.entry(cooldown_key)
-            {
-                if *occ.get() == now {
-                    if let Some(old) = prev_cooldown {
-                        occ.insert(old);
-                    } else {
-                        occ.remove();
-                    }
-                }
-            }
-        }
-        let prev_db_cooldown: Option<Instant>;
-        let should_persist_db = {
-            use dashmap::mapref::entry::Entry;
-            match self.core_attack_db_notify_cooldown.entry(cooldown_key) {
-                Entry::Occupied(mut occ) => {
-                    if occ.get().elapsed()
-                        < std::time::Duration::from_secs(CORE_ATTACK_ALERT_COOLDOWN_SECS)
-                    {
-                        prev_db_cooldown = None;
-                        false
-                    } else {
-                        prev_db_cooldown = Some(*occ.get());
-                        occ.insert(now);
-                        true
-                    }
-                }
-                Entry::Vacant(vac) => {
-                    prev_db_cooldown = None;
-                    vac.insert(now);
-                    true
+                Entry::Vacant(slot) => {
+                    slot.insert(now);
+                    Ok(None)
                 }
             }
         };
-        if !should_persist_db {
-            return (Vec::new(), None);
+        let effective_count = total_captured_count.max(deduped_cells.len());
+        let alert_msg = Self::format_core_attacked_message(attacker_name, effective_count);
+        if let Ok(prev_cooldown) = reserve(&self.core_attack_alert_cooldown) {
+            let [cx, cy] = deduped_cells[0];
+            let core_event = serde_json::json!({
+                "type": "core_attacked",
+                "defender_faction_id": defender_faction_id,
+                "attacker_faction_id": attacker_faction_id,
+                "attacker_name": attacker_name,
+                "cells": deduped_cells,
+                "captured_count": effective_count,
+            });
+            let delivered = self.send_event_to_users(
+                recipients,
+                crate::protocol::encode_event_json(&core_event.to_string()),
+            );
+            let push_enqueued = self.enqueue_push_to_users(
+                recipients,
+                "侵略された！",
+                alert_msg.clone(),
+                "war",
+                format!("core-{}-{}-{}", defender_faction_id, cx, cy),
+            );
+            // 実際に1接続以上へ配信またはPush投入できた場合のみクールダウン消費を確定する
+            if delivered == 0 && push_enqueued == 0 {
+                if let dashmap::mapref::entry::Entry::Occupied(mut occ) =
+                    self.core_attack_alert_cooldown.entry(cooldown_key)
+                {
+                    if *occ.get() == now {
+                        if let Some(old) = prev_cooldown {
+                            occ.insert(old);
+                        } else {
+                            occ.remove();
+                        }
+                    }
+                }
+            }
         }
+        let Ok(prev_db_cooldown) = reserve(&self.core_attack_db_notify_cooldown) else {
+            return (Vec::new(), None);
+        };
         let reservation = CoreAttackDbNotifyReservation {
             key: cooldown_key,
             reserved_at: now,

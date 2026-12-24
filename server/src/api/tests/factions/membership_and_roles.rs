@@ -1457,6 +1457,19 @@ async fn leader_cannot_leave_must_transfer_or_dissolve() {
         StatusCode::BAD_REQUEST
     );
 
+    // 履歴だけが書けない場合も移譲は未確定で、同じ操作を再試行できる。
+    sqlx::query("CREATE TRIGGER fail_transfer BEFORE INSERT ON user_notifications
+                 WHEN NEW.title = '勢力主就任' BEGIN SELECT RAISE(ABORT, 'blocked'); END")
+        .execute(&state.pool).await.unwrap();
+    let failed = transfer_faction_leader(
+        ConnectInfo(addr), State(state.clone()), auth_headers("tok_tr_leader"), Path(fid),
+        Json(TransferLeaderPayload { target_user_id: u_member }),
+    ).await;
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT leader_user_id FROM factions WHERE id = ?")
+        .bind(fid).fetch_one(&state.pool).await.unwrap(), u_leader);
+    sqlx::query("DROP TRIGGER fail_transfer").execute(&state.pool).await.unwrap();
+
     // 3) メンバーへの移譲成功：新勢力主が全権限を持ち、元勢力主は一般メンバーへ降格して脱退可能
     let res = transfer_faction_leader(
         ConnectInfo(addr),
@@ -1477,6 +1490,8 @@ async fn leader_cannot_leave_must_transfer_or_dissolve() {
             .await
             .unwrap();
     assert_eq!(cur_leader, u_member);
+    let (history, _) = crate::db::list_user_notifications(&state.pool, 1, u_member, 100).await.unwrap();
+    assert_eq!(history.iter().filter(|n| n.title == "勢力主就任").count(), 1);
 
     let new_vice: i64 = sqlx::query_scalar(
         "SELECT is_vice_leader FROM faction_members WHERE faction_id = ? AND user_id = ?",
