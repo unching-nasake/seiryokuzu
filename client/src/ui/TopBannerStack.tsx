@@ -1,8 +1,10 @@
 import { AutoPaintEditTool } from '../shared/autoPaint';
+import { getDevHeatmapLegendItems, getLayerHeatmapLegendItems } from '../shared/layerHeatmap';
 import {
   ActionMode,
   CessionSpan,
   FactionSummary,
+  MAX_LAYERS,
   PALETTE_HEX,
   SeasonStatus,
   UserProfile,
@@ -26,6 +28,7 @@ export interface TopBannerStackProps {
   actionMode: ActionMode;
   canRecolor: boolean;
   overlayMode: number;
+  maxLayers?: number;
   alliances?: import('../shared/protocol').Alliance[];
   eyedropperActive: boolean;
   autoPaintEditActive: boolean;
@@ -57,6 +60,7 @@ export function TopBannerStack({
   actionMode,
   canRecolor,
   overlayMode,
+  maxLayers = MAX_LAYERS,
   alliances = [],
   eyedropperActive,
   autoPaintEditActive,
@@ -258,9 +262,25 @@ export function TopBannerStack({
             <>
               <span class="legend-title">層数:</span>
               <span>
-                <span class="color-dot" style={{ background: '#33b87a' }} /> 1層 →{' '}
-                <span class="color-dot" style={{ background: '#f5d633' }} /> 中間 →{' '}
-                <span class="color-dot" style={{ background: '#e6145c' }} /> 最大層
+                {getLayerHeatmapLegendItems(maxLayers).map((item, idx) => (
+                  <span key={item.label}>
+                    {idx > 0 ? ' → ' : ''}
+                    <span class="color-dot" style={{ background: item.color }} /> {item.label}
+                  </span>
+                ))}
+              </span>
+            </>
+          )}
+          {overlayMode === 7 && (
+            <>
+              <span class="legend-title">開発度:</span>
+              <span>
+                {getDevHeatmapLegendItems().map((item, idx) => (
+                  <span key={item.label}>
+                    {idx > 0 ? ' ' : ''}
+                    <span class="color-dot" style={{ background: item.color }} /> {item.label}
+                  </span>
+                ))}
               </span>
             </>
           )}

@@ -20,6 +20,7 @@ import {
 } from '../shared/factionLabels';
 import {
   drawLayerHeatmapValuesFromRaw,
+  getLayerHeatmapLegendItems,
   LAYER_HEATMAP_VALUE_MIN_ZOOM,
 } from '../shared/layerHeatmap';
 import { renderProtectorateLines2d, renderTimelapseWarLines2d } from '../shared/timelapseWarLines';
@@ -900,9 +901,16 @@ function StandaloneTimelapseApp({
         <div class="standalone-overlay-legend" aria-label="重ね塗り層数凡例">
           <span class="legend-title">層数:</span>
           <span>
-            <span class="color-dot" style={{ background: '#33b87a' }} /> 1層 →{' '}
-            <span class="color-dot" style={{ background: '#f5d633' }} /> 中間 →{' '}
-            <span class="color-dot" style={{ background: '#e6145c' }} /> 最大層
+            {getLayerHeatmapLegendItems(
+              displayedIndex === null
+                ? meta.max_layers
+                : resolveTimelapseFrameRenderRules(meta.frames[displayedIndex], meta).maxLayers
+            ).map((item, idx) => (
+              <span key={item.label}>
+                {idx > 0 ? ' → ' : ''}
+                <span class="color-dot" style={{ background: item.color }} /> {item.label}
+              </span>
+            ))}
           </span>
         </div>
       )}

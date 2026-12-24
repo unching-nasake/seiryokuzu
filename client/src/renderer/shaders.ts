@@ -1,3 +1,14 @@
+import {
+  DEV_HEATMAP_COLORS,
+  HEATMAP_GRAY_RGB,
+  type HeatmapRgb,
+  LAYER_HEATMAP_STOPS,
+} from '../shared/layerHeatmap';
+
+function glslVec3(rgb: HeatmapRgb): string {
+  return `vec3(${rgb[0].toFixed(2)}, ${rgb[1].toFixed(2)}, ${rgb[2].toFixed(2)})`;
+}
+
 // WebGL2 バーテックスシェーダー（フルスクリーンクワッド）
 export const VERTEX_SHADER_SRC = `#version 300 es
 precision highp float;
@@ -76,16 +87,16 @@ uvec4 sampleFactionMeta(uint fid) {
 
 vec3 layerHeatmap(uint layers) {
   if (layers <= 1u) {
-    return vec3(0.42, 0.48, 0.58);
+    return ${glslVec3(HEATMAP_GRAY_RGB)};
   }
   // 16層以上の設定時は packCellToRgba8ui 側で 1層=1, 2層以上=2..15 へ量子化されているため、2..min(15.0, u_maxLayers) で割合を復元する
   float t = clamp(float(layers - 1u) / max(1.0, min(15.0, float(u_maxLayers)) - 1.0), 0.0, 1.0);
   if (t < 0.33) {
-    return mix(vec3(0.20, 0.72, 0.48), vec3(0.96, 0.84, 0.20), t / 0.33);
+    return mix(${glslVec3(LAYER_HEATMAP_STOPS.low)}, ${glslVec3(LAYER_HEATMAP_STOPS.midLow)}, t / 0.33);
   } else if (t < 0.66) {
-    return mix(vec3(0.96, 0.84, 0.20), vec3(0.96, 0.40, 0.12), (t - 0.33) / 0.33);
+    return mix(${glslVec3(LAYER_HEATMAP_STOPS.midLow)}, ${glslVec3(LAYER_HEATMAP_STOPS.midHigh)}, (t - 0.33) / 0.33);
   } else {
-    return mix(vec3(0.96, 0.40, 0.12), vec3(0.90, 0.08, 0.36), (t - 0.66) / 0.34);
+    return mix(${glslVec3(LAYER_HEATMAP_STOPS.midHigh)}, ${glslVec3(LAYER_HEATMAP_STOPS.high)}, (t - 0.66) / 0.34);
   }
 }
 
@@ -102,18 +113,18 @@ uint sampleDev(ivec2 p) {
 
 vec3 devHeatmap(uint dev) {
   if (dev <= 1u) {
-    return vec3(0.42, 0.48, 0.58);
+    return ${glslVec3(DEV_HEATMAP_COLORS[1])};
   }
   if (dev == 2u) {
-    return vec3(0.18, 0.68, 0.96);
+    return ${glslVec3(DEV_HEATMAP_COLORS[2])};
   }
   if (dev == 3u) {
-    return vec3(0.22, 0.78, 0.46);
+    return ${glslVec3(DEV_HEATMAP_COLORS[3])};
   }
   if (dev == 4u) {
-    return vec3(0.98, 0.80, 0.18);
+    return ${glslVec3(DEV_HEATMAP_COLORS[4])};
   }
-  return vec3(0.98, 0.32, 0.16);
+  return ${glslVec3(DEV_HEATMAP_COLORS[5])};
 }
 
 vec2 fragToBoardPos(vec2 fragCoord) {

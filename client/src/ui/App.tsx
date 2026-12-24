@@ -20,6 +20,7 @@ import {
   UserProfile,
   WireActionMode,
 } from '../shared/protocol';
+import { resolveTimelapseFrameRenderRules } from '../shared/timelapse';
 import { isSoundMuted } from '../shared/sound';
 import { setPreloadReloadBlocker } from '../shared/preloadRecovery';
 import { LazyAdminPage, LazyDebugPanel } from './HudSubcomponents';
@@ -2137,6 +2138,15 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           actionMode={actionMode}
           canRecolor={canRecolor}
           overlayMode={effectiveOverlayMode}
+          maxLayers={
+            timelapseMode && timelapseDisplayedIndex !== null && timelapseFrames[timelapseDisplayedIndex]
+              ? resolveTimelapseFrameRenderRules(timelapseFrames[timelapseDisplayedIndex], {
+                  max_layers: maxLayers,
+                  assimilation_required_ticks:
+                    season.game_rules?.assimilation_required_ticks ?? 10,
+                }).maxLayers
+              : maxLayers
+          }
           eyedropperActive={eyedropperActive}
           autoPaintEditActive={autoPaintEditActive}
           autoPaintEditTool={autoPaintEditTool}
