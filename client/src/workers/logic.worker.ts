@@ -25,19 +25,16 @@ import {
 } from '../shared/diplomacy';
 import { computeFactionLabelAnchors } from '../shared/factionLabels';
 
-let cachedInspectWarPairsKey = '';
-let cachedInspectWarAdjMap: Map<number, Set<number>> = new Map();
+// 同一版の要求は同じ交戦ペア配列を参照する。包囲判定が必要なときだけ索引を作る。
+const warIndexes = new WeakMap<Array<[number, number]>, Map<number, Set<number>>>();
 
 function getCachedWarAdjacencyMap(pairs: Array<[number, number]>): Map<number, Set<number>> {
-  let key = `${pairs.length}:`;
-  for (let i = 0; i < pairs.length; i++) {
-    key += `${pairs[i][0]},${pairs[i][1]};`;
+  let index = warIndexes.get(pairs);
+  if (!index) {
+    index = buildWarAdjacencyMap(pairs);
+    warIndexes.set(pairs, index);
   }
-  if (key !== cachedInspectWarPairsKey) {
-    cachedInspectWarPairsKey = key;
-    cachedInspectWarAdjMap = buildWarAdjacencyMap(pairs);
-  }
-  return cachedInspectWarAdjMap;
+  return index;
 }
 import {
   computeActionCost,
@@ -106,7 +103,14 @@ interface PatchSabDirtyMsg {
   preserveEncirclementTicks?: boolean;
 }
 
+type InspectContext = Pick<InspectMsg,
+  'myFactionId' | 'isLoggedIn' | 'support' | 'warFactionIds' | 'allWarPairs' |
+  'truceFactions' | 'protectedFactions' | 'canDeclareWar' | 'canRecolor'
+>;
+let inspectContext: { revision: number; context: InspectContext } | undefined;
+
 interface InspectMsg {
+  revision?: number;
   type: 'inspect';
   requestId: number;
   slot?: 'hover' | 'selected' | 'pendingWar';
@@ -203,6 +207,8 @@ type LogicInbound =
   | PatchSabDirtyMsg
   | InvalidateSabCacheMsg
   | SetEncirclementTicksMsg
+  | { type: 'setInspectContext'; revision: number; context: InspectContext }
+  | (Omit<InspectMsg, keyof InspectContext> & { revision: number })
   | InspectMsg
   | RecomputeLabelsMsg
   | ComputeLabelsFromSnapshotMsg
@@ -1186,13 +1192,13 @@ let labelRetryTimer: number | null = null;
 let pendingLabelGen: number | undefined;
 const pendingInspectRetries = new Map<
   InspectSlot,
-  { msg: Extract<LogicInbound, { type: 'inspect' }>; timer: number }
+  { msg: InspectMsg; timer: number }
 >();
 let multiPlanRetryTimer: number | null = null;
 let pendingMultiPlanMsg: Extract<LogicInbound, { type: 'planMultiSelect' }> | null = null;
 const MAX_SEQLOCK_RETRIES = 6;
 
-function resolveInspectSlot(msg: Extract<LogicInbound, { type: 'inspect' }>): InspectSlot {
+function resolveInspectSlot(msg: InspectMsg): InspectSlot {
   return msg.slot ?? 'hover';
 }
 
@@ -1386,13 +1392,13 @@ function scheduleMultiPlanRetry(
 }
 
 function scheduleInspectRetry(
-  msg: Extract<LogicInbound, { type: 'inspect' }>,
+  msg: InspectMsg,
   attempt = 1
 ): void {
   const slot = resolveInspectSlot(msg);
   clearInspectRetry(slot);
   if (attempt > MAX_SEQLOCK_RETRIES) {
-    self.postMessage({ type: 'inspectFailed', requestId: msg.requestId, slot });
+    self.postMessage({ type: 'inspectFailed', requestId: msg.requestId, revision: msg.revision, slot });
     return;
   }
   const delay = 16 * Math.min(4, attempt);
@@ -1402,6 +1408,7 @@ function scheduleInspectRetry(
     if (res.status === 'ok') {
       self.postMessage({
         type: 'inspectResult',
+        revision: msg.revision,
         requestId: msg.requestId,
         info: res.info,
       });
@@ -1430,7 +1437,12 @@ if (typeof self !== 'undefined') {
       seaSupplySupport = msg.support;
       if (encirclementCache) encirclementCache.inspectIsolation = undefined;
       break;
+    case 'setInspectContext':
+      clearInspectRetry();
+      inspectContext = msg;
+      break;
     case 'init': {
+      inspectContext = undefined;
       clearLabelRetry();
       clearInspectRetry();
       clearMultiPlanRetry();
@@ -1701,6 +1713,8 @@ if (typeof self !== 'undefined') {
       lastSnapshotSeq = -1;
       chunkIndex.invalidate();
       if (msg.resetTerrain) {
+        inspectContext = undefined;
+        clearInspectRetry();
         encirclementCache = null;
         encirclementTicksMap.clear();
         encirclementTicksBoardVersion = null;
@@ -1759,14 +1773,23 @@ if (typeof self !== 'undefined') {
       break;
     }
     case 'inspect': {
-      // 再試行でも要求受信時の交戦ペアと補給情報を組み合わせる。
-      msg.seaSupplySupport = seaSupplySupport;
-      clearInspectRetry(resolveInspectSlot(msg));
-      const res = inspectCell(msg);
-      if (res.status === 'ok') {
-        self.postMessage({ type: 'inspectResult', requestId: msg.requestId, info: res.info });
+      // 旧形式の直接要求も受理する。再試行中は要求時点の条件を保持する。
+      let request: InspectMsg;
+      if ('myFactionId' in msg) {
+        request = msg;
       } else {
-        scheduleInspectRetry(msg);
+        if (!inspectContext || msg.revision !== inspectContext.revision) break;
+        request = { ...inspectContext.context, ...msg };
+      }
+      request.seaSupplySupport = seaSupplySupport;
+      clearInspectRetry(resolveInspectSlot(request));
+      const res = inspectCell(request);
+      if (res.status === 'ok') {
+        self.postMessage({
+          type: 'inspectResult', requestId: request.requestId, revision: request.revision, info: res.info,
+        });
+      } else {
+        scheduleInspectRetry(request);
       }
       break;
     }

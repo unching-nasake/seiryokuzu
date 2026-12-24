@@ -92,6 +92,41 @@ describe('logic.worker inspectCell', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([false, true])('外交版の更新と同サイズ盤面の再同期を反映する SAB=%s', async (sab) => {
+    const size = 8;
+    const len = size * size * CELL_BYTES;
+    const raw = new Uint8Array(sab ? new SharedArrayBuffer(len) : new ArrayBuffer(len));
+    setBoardCell(raw, size, 1, 1, { factionId: 1, isCore: true, layers: 1 });
+    setBoardCell(raw, size, 2, 1, { factionId: 2, layers: 1 });
+    const { mockSelf } = await setupLogicWorker(size, raw);
+    const send = (data: unknown) => mockSelf.onmessage!({ data } as MessageEvent);
+    const init = { type: 'init', boardWidth: size, boardHeight: size, rawCellsBuffer: raw.buffer,
+      ctrlBuffer: sab ? new SharedArrayBuffer(16) : undefined, skipInitialLabels: true };
+    send(init);
+    const sync = (revision: number, war: boolean) => send({
+      type: 'setInspectContext', revision, context: {
+        myFactionId: 1, isLoggedIn: true, canDeclareWar: true, canRecolor: true,
+        warFactionIds: war ? [2] : [], allWarPairs: war ? [[1, 2]] : [],
+        truceFactions: [{ factionId: 2, remainingTicks: 3 }],
+      },
+    });
+    const request = (revision: number) => {
+      mockSelf.postMessage.mockClear();
+      send({ type: 'inspect', revision, requestId: 100 + revision, slot: 'pendingWar',
+        x: 2, y: 1, mode: 0, selectedColorId: 1, phase: 'active' });
+      return mockSelf.postMessage.mock.calls[0]?.[0];
+    };
+    sync(1, false);
+    expect(request(1).info.blockedReason).toContain('停戦');
+    sync(2, true);
+    expect(request(1)).toBeUndefined();
+    expect(request(2)).toMatchObject({ revision: 2, info: { canExecute: true, needsWarConfirm: false } });
+    send(sab ? { type: 'invalidateSabCache', resetTerrain: true } : init);
+    expect(request(2)).toBeUndefined();
+    sync(3, false);
+    expect(request(3).info.blockedReason).toContain('停戦');
+  });
+
   it('1000×500 の孤立2万マスを一度だけ走査し、橋の開通と再初期化を反映する', async () => {
     const width = 1000, height = 500;
     const raw = new Uint8Array(width * height * CELL_BYTES);

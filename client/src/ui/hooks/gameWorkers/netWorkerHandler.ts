@@ -1,3 +1,4 @@
+import { inspectContexts } from './inspectSync';
 import { boardChanges, emit, level, tint, pendingSettlement } from '../../mapEffects';
 import { LAYER_HEATMAP_VALUE_MIN_ZOOM } from '../../../shared/layerHeatmap';
 import { autoPaintTargetsIntersectDirtyRects } from '../../../shared/autoPaint';
@@ -563,6 +564,7 @@ if (typeof msg.wsConnSeq === 'number') {
   if (state.activeWsConnSeq !== null && msg.wsConnSeq < state.activeWsConnSeq) return;
   state.activeWsConnSeq = msg.wsConnSeq;
 }
+inspectContexts.delete(deps.logicWorker);
 params.setWsConnected(msg.connected);
 if (msg.connected) {
   state.lastServerApSyncVersionRef.current = 0;
@@ -710,6 +712,7 @@ if (msg.rawBytes && msg.gpuBytes) {
 } else {
   return;
 }
+inspectContexts.delete(logicWorker);
 params.noteFactionBoard?.(msg.boardGeneration ?? null);
 const isAuthoritativeSnapshot = msg.authoritative !== false;
 const reconcileDeferred = msg.reconcileDeferred === true;

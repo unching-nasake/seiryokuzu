@@ -31,7 +31,8 @@ import {
   ExecuteSingleCellActionDeps,
   resolveWireAction,
 } from './singleCellAction';
-import { buildInspectPayload, CanvasInspectStateSnapshot } from './useCanvasInspect';
+import { inspectContexts } from '../gameWorkers/inspectSync';
+import { postInspect, CanvasInspectStateSnapshot } from './useCanvasInspect';
 
 function makeUser(overrides: Partial<UserProfile> = {}): UserProfile {
   return {
@@ -91,7 +92,7 @@ function makeFaction(id: number, protectionRemainingTicks = 0): FactionSummary {
   } as FactionSummary;
 }
 
-describe('buildInspectPayload', () => {
+describe('postInspect', () => {
   it('期限切れ停戦と自勢力保護を除外し、pendingWar時はmode=0を強制する', () => {
     const diplomacy: DiplomacyState = {
       wars: [
@@ -117,8 +118,11 @@ describe('buildInspectPayload', () => {
       selectedCell: null,
     };
 
-    const hoverPayload = buildInspectPayload(snap, 3, 4, 'hover', 42);
-    expect(hoverPayload.mode).toBe(1);
+    const postMessage = vi.fn();
+    const worker = { postMessage } as unknown as Worker;
+    postInspect(worker, snap, 3, 4, 'hover', 42);
+    const hoverPayload = postMessage.mock.calls[0][0].context;
+    expect(postMessage.mock.calls[1][0].mode).toBe(1);
     expect(hoverPayload.warFactionIds).toEqual([5]);
     expect(hoverPayload.truceFactions).toEqual([{ factionId: 7, remainingTicks: 15 }]);
     expect(hoverPayload.protectedFactions).toEqual([{ factionId: 8, remainingTicks: 12 }]);
@@ -127,10 +131,40 @@ describe('buildInspectPayload', () => {
       [3, 4],
     ]);
 
-    const pendingWarPayload = buildInspectPayload(snap, 3, 4, 'pendingWar', 43);
+    postInspect(worker, snap, 3, 4, 'pendingWar', 43);
+    const pendingWarPayload = postMessage.mock.calls[2][0];
     expect(pendingWarPayload.mode).toBe(0);
     expect(pendingWarPayload.slot).toBe('pendingWar');
     expect(pendingWarPayload.requestId).toBe(43);
+    const wars = vi.spyOn(diplomacy.wars, 'map');
+    for (let i = 0; i < 100; i++) {
+      postInspect(worker, snap, i % 16, i >> 4, i % 2 ? 'hover' : 'selected', 44 + i);
+    }
+    expect(wars).not.toHaveBeenCalled();
+    wars.mockRestore();
+    const contexts = () => postMessage.mock.calls.filter(([m]) => m.type === 'setInspectContext');
+    expect(contexts()).toHaveLength(1);
+    for (const [msg] of postMessage.mock.calls.slice(1)) {
+      expect(msg.revision).toBe(42);
+      expect(msg).not.toHaveProperty('allWarPairs');
+      expect(msg).not.toHaveProperty('protectedFactions');
+      expect(msg).not.toHaveProperty('truceFactions');
+      expect(msg).not.toHaveProperty('support');
+    }
+    snap.diplomacy = { ...diplomacy, wars: [] };
+    postInspect(worker, snap, 1, 1, 'selected', 144);
+    expect(contexts()[1][0].context.warFactionIds).toEqual([]);
+    snap.user = makeUser({ faction_id: 2, id: 88 });
+    postInspect(worker, snap, 1, 1, 'hover', 145);
+    snap.user.permissions.can_declare_war = !snap.user.permissions.can_declare_war;
+    postInspect(worker, snap, 1, 1, 'pendingWar', 146);
+    snap.factions = [];
+    postInspect(worker, snap, 1, 1, 'hover', 147);
+    expect(contexts()[4][0].context.protectedFactions).toEqual([]);
+    inspectContexts.delete(worker);
+    postInspect(worker, snap, 1, 1, 'hover', 148);
+    postInspect({ postMessage } as unknown as Worker, snap, 1, 1, 'hover', 149);
+    expect(contexts().map(([msg]) => msg.revision)).toEqual([42, 144, 145, 146, 147, 148, 149]);
   });
 });
 
