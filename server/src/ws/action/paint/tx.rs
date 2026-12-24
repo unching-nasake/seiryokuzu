@@ -442,13 +442,12 @@ pub(super) async fn apply_paint_in_tx<'a>(
         && prev_cell.faction_id != 0
         && prev_cell.faction_id != actor.my_faction_id
     {
+        // 配信済みでも履歴の保存失敗で DB 枠だけが空いていれば、現時点の名簿で再試行する。
+        let key = (prev_cell.faction_id, actor.my_faction_id);
+        let cooldown = std::time::Duration::from_secs(CORE_ATTACK_ALERT_COOLDOWN_SECS);
         let skip_for_cooldown = !is_batch_deferred_log
-            && state
-                .core_attack_alert_cooldown
-                .get(&(prev_cell.faction_id, actor.my_faction_id))
-                .is_some_and(|t| {
-                    t.elapsed() < std::time::Duration::from_secs(CORE_ATTACK_ALERT_COOLDOWN_SECS)
-                });
+            && state.core_attack_alert_cooldown.get(&key).is_some_and(|t| t.elapsed() < cooldown)
+            && state.core_attack_db_notify_cooldown.get(&key).is_some_and(|t| t.elapsed() < cooldown);
         if skip_for_cooldown {
             Vec::new()
         } else {
