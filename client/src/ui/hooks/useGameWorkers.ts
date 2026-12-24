@@ -1,3 +1,4 @@
+import { inspectContexts } from './gameWorkers/inspectSync';
 import { level, restoreSupply, watchLevel } from '../mapEffects';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { BoardGLRenderer, subscribeReducedMotion } from '../../renderer/glRenderer';
@@ -495,6 +496,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       pendingFocusFactionRef.current = null;
       rendererRef.current?.requestRender();
 
+      if (logicWorkerRef.current) inspectContexts.delete(logicWorkerRef.current);
       // 再確保前に送信された旧 inspect 応答を無効化する
       const invalidatedReqId = ++nextInspectReqIdRef.current;
       hoverInspectReqIdRef.current = invalidatedReqId;

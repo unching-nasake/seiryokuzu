@@ -92,6 +92,126 @@ describe('logic.worker inspectCell', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([false, true])('外交版の更新と同サイズ盤面の再同期を反映する SAB=%s', async (sab) => {
+    const size = 8;
+    const len = size * size * CELL_BYTES;
+    const raw = new Uint8Array(sab ? new SharedArrayBuffer(len) : new ArrayBuffer(len));
+    setBoardCell(raw, size, 1, 1, { factionId: 1, isCore: true, layers: 1 });
+    setBoardCell(raw, size, 2, 1, { factionId: 2, layers: 1 });
+    const { mockSelf } = await setupLogicWorker(size, raw);
+    const send = (data: unknown) => mockSelf.onmessage!({ data } as MessageEvent);
+    const init = { type: 'init', boardWidth: size, boardHeight: size, rawCellsBuffer: raw.buffer,
+      ctrlBuffer: sab ? new SharedArrayBuffer(16) : undefined, skipInitialLabels: true };
+    send(init);
+    const sync = (revision: number, war: boolean) => send({
+      type: 'setInspectContext', revision, context: {
+        myFactionId: 1, isLoggedIn: true, canDeclareWar: true, canRecolor: true,
+        warFactionIds: war ? [2] : [], allWarPairs: war ? [[1, 2]] : [],
+        truceFactions: [{ factionId: 2, remainingTicks: 3 }],
+      },
+    });
+    const request = (revision: number) => {
+      mockSelf.postMessage.mockClear();
+      send({ type: 'inspect', revision, requestId: 100 + revision, slot: 'pendingWar',
+        x: 2, y: 1, mode: 0, selectedColorId: 1, phase: 'active' });
+      return mockSelf.postMessage.mock.calls[0]?.[0];
+    };
+    sync(1, false);
+    expect(request(1).info.blockedReason).toContain('停戦');
+    sync(2, true);
+    expect(request(1)).toBeUndefined();
+    expect(request(2)).toMatchObject({ revision: 2, info: { canExecute: true, needsWarConfirm: false } });
+    send(sab ? { type: 'invalidateSabCache', resetTerrain: true } : init);
+    expect(request(2)).toBeUndefined();
+    sync(3, false);
+    expect(request(3).info.blockedReason).toContain('停戦');
+  });
+
+  it('1000×500 の孤立2万マスを一度だけ走査し、橋の開通と再初期化を反映する', async () => {
+    const width = 1000, height = 500;
+    const raw = new Uint8Array(width * height * CELL_BYTES);
+    for (let i = 0; i < raw.length; i += CELL_BYTES) raw[i] = 1;
+    for (let y = 0; y < 100; y++) {
+      for (let x = 0; x < 200; x++) setBoardCell(raw, width, x, y, { factionId: 1, layers: 1 });
+    }
+    setBoardCell(raw, width, 201, 0, { factionId: 1, isCore: true });
+    const { mockSelf, inspect } = await setupLogicWorker(1, new Uint8Array(CELL_BYTES));
+    const init = () => mockSelf.onmessage!({ data: {
+      type: 'init', boardWidth: width, boardHeight: height,
+      rawCellsBuffer: raw.slice().buffer, skipInitialLabels: true,
+    } } as MessageEvent);
+    init();
+    const enc = await import('../shared/encirclement');
+    const original = enc.isCellSupplied;
+    let visits = 0;
+    const spy = vi.spyOn(enc, 'isCellSupplied').mockImplementation((...args) => {
+      args[10] = () => { visits++; };
+      return original(...args);
+    });
+    try {
+      expect(inspect({}).canExecute).toBe(false);
+      expect(visits).toBe(20000);
+      visits = 0;
+      expect(inspect({ x: 199, y: 99 }).canExecute).toBe(false);
+      expect(visits).toBe(0);
+      const patch = new Uint8Array(FALLBACK_PATCH_STRIDE);
+      new DataView(patch.buffer).setUint16(0, 200, true);
+      setBoardCell(patch.subarray(4), 1, 0, 0, { factionId: 1 });
+      mockSelf.onmessage!({ data: { type: 'patchFallback', boardWidth: width,
+        boardHeight: height, patchBytes: patch.buffer, count: 1 } } as MessageEvent);
+      expect(inspect({}).canExecute).toBe(true);
+      init();
+      expect(inspect({}).canExecute).toBe(false);
+      expect(visits).toBe(20000);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('共同参戦の変更・隣接敵・発進港の中核変更で孤立判定を更新する', async () => {
+    const size = 12;
+    const raw = new Uint8Array(size * size * CELL_BYTES);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) setBoardCell(raw, size, x, y, { terrain: y === 2 ? 0 : 1 });
+    }
+    setBoardCell(raw, size, 1, 9, { factionId: 1, isCore: true });
+    setBoardCell(raw, size, 5, 3, { factionId: 1, layers: 1 });
+    const { mockSelf, inspect } = await setupLogicWorker(size, raw);
+    const allowed = () => inspect({ x: 5, y: 3 }).canExecute;
+    const patch = (y: number, factionId: number, isCore = false) => {
+      const bytes = new Uint8Array(FALLBACK_PATCH_STRIDE);
+      bytes[0] = 5;
+      bytes[2] = y;
+      setBoardCell(bytes.subarray(4), 1, 0, 0, { factionId, isCore });
+      mockSelf.onmessage!({ data: { type: 'patchFallback', boardWidth: size,
+        boardHeight: size, patchBytes: bytes.buffer, count: 1 } } as MessageEvent);
+    };
+    const support = (enabled: boolean) => mockSelf.onmessage!({ data: {
+      type: 'setSeaSupplySupport', support: enabled ? { '1:2': [3] } : undefined,
+    } } as MessageEvent);
+    expect(allowed()).toBe(false);
+    support(true);
+    patch(4, 2);
+    expect(allowed()).toBe(false);
+    patch(1, 3, true);
+    expect(allowed()).toBe(true);
+    patch(1, 3);
+    expect(allowed()).toBe(false);
+    patch(4, 0);
+    patch(1, 3, true);
+    expect(allowed()).toBe(false);
+    patch(4, 2);
+    expect(allowed()).toBe(true);
+    support(false);
+    expect(allowed()).toBe(false);
+    support(true);
+    expect(allowed()).toBe(true);
+    support(false);
+    expect(allowed()).toBe(false);
+    patch(1, 1, true);
+    expect(allowed()).toBe(true);
+  });
+
   it('海域・非activeフェーズ・旧中核跡の不可判定と勢力設立コストを返す', async () => {
     const size = 16;
     const raw = new Uint8Array(size * size * CELL_BYTES);

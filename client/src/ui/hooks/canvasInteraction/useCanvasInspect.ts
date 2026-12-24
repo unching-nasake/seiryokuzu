@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'preact/hooks';
+import { inspectContexts } from '../gameWorkers/inspectSync';
 import { syncSeaSupplySupport } from '../gameWorkers/encirclementSync';
 import { BoardGLRenderer } from '../../../renderer/glRenderer';
 import {
@@ -28,31 +29,6 @@ export interface CanvasInspectStateSnapshot {
   actionMode: ActionMode;
   selectedColorId: number;
   selectedCell: { x: number; y: number } | null;
-}
-
-export interface InspectMessagePayload {
-  type: 'inspect';
-  requestId: number;
-  slot: InspectTarget;
-  x: number;
-  y: number;
-  myFactionId: number;
-  isLoggedIn: boolean;
-  mode: ActionMode;
-  selectedColorId: number;
-  support?: ReturnType<typeof resolveSupport>;
-  warFactionIds: number[];
-  allWarPairs: Array<[number, number]>;
-  encirclementCaptureTicks: number | undefined;
-  truceFactions: Array<{ factionId: number; remainingTicks: number }>;
-  protectedFactions: Array<{ factionId: number; remainingTicks: number }>;
-  canDeclareWar: boolean;
-  canRecolor: boolean;
-  phase: SeasonStatus['phase'];
-  costConfig: SeasonStatus['cost_config'];
-  maxLayers: number | undefined;
-  maxDevelopment: number | undefined;
-  conditionKey: string;
 }
 
 /** 同一マスの inspect 結果が現操作モード・ルール条件と一致するか照合するためのキーを生成する */
@@ -92,14 +68,7 @@ export function computeInspectConditionKey(
   ].join('|');
 }
 
-/** logicWorker へ送信する inspect メッセージのペイロードを組み立てる */
-export function buildInspectPayload(
-  cur: CanvasInspectStateSnapshot,
-  x: number,
-  y: number,
-  target: InspectTarget,
-  requestId: number
-): InspectMessagePayload {
+export function buildInspectContext(cur: CanvasInspectStateSnapshot) {
   const myFid = cur.user?.faction_id ?? 0;
   const warIds: number[] = [];
   const truceFactions: Array<{ factionId: number; remainingTicks: number }> = [];
@@ -126,31 +95,53 @@ export function buildInspectPayload(
       }
     }
   }
-  const effectiveMode: ActionMode = target === 'pendingWar' ? 0 : cur.actionMode;
   return {
-    type: 'inspect',
-    requestId,
-    slot: target,
-    x,
-    y,
     myFactionId: myFid,
     isLoggedIn: Boolean(cur.user),
-    mode: effectiveMode,
-    selectedColorId: cur.selectedColorId,
     support: resolveSupport(cur.diplomacy, myFid, cur.singleSupport),
     warFactionIds: warIds,
     allWarPairs: cur.diplomacy.wars.map((w) => [w.faction_a, w.faction_b] as [number, number]),
-    encirclementCaptureTicks: cur.season.game_rules?.encirclement_capture_ticks,
     truceFactions,
     protectedFactions,
     canDeclareWar: Boolean(cur.user?.permissions.can_declare_war),
     canRecolor: Boolean(cur.user?.permissions.can_recolor),
+  };
+}
+
+export function postInspect(
+  worker: Worker, cur: CanvasInspectStateSnapshot, x: number, y: number,
+  slot: InspectTarget, requestId: number
+) {
+  syncSeaSupplySupport(worker, resolveSeaSupplySupport(cur.diplomacy));
+  let sent = inspectContexts.get(worker);
+  const user = cur.user;
+  // 外交・勢力一覧は不変スナップショット。AP や操作モードの変化では再送しない。
+  if (!sent || sent.diplomacy !== cur.diplomacy || sent.factions !== cur.factions ||
+      sent.userId !== user?.id || sent.factionId !== user?.faction_id ||
+      sent.canDeclareWar !== user?.permissions.can_declare_war ||
+      sent.canRecolor !== user?.permissions.can_recolor || sent.singleSupport !== cur.singleSupport ||
+      sent.width !== cur.boardWidth || sent.height !== cur.boardHeight) {
+    sent = {
+      revision: requestId, diplomacy: cur.diplomacy, factions: cur.factions,
+      userId: user?.id, factionId: user?.faction_id, singleSupport: cur.singleSupport,
+      canDeclareWar: user?.permissions.can_declare_war, canRecolor: user?.permissions.can_recolor,
+      width: cur.boardWidth, height: cur.boardHeight,
+    };
+    worker.postMessage({ type: 'setInspectContext', revision: requestId, context: buildInspectContext(cur) });
+    inspectContexts.set(worker, sent);
+  }
+  const effectiveMode: ActionMode = slot === 'pendingWar' ? 0 : cur.actionMode;
+  worker.postMessage({
+    type: 'inspect', requestId, slot, x, y, revision: sent.revision,
+    mode: effectiveMode,
+    selectedColorId: cur.selectedColorId,
+    encirclementCaptureTicks: cur.season.game_rules?.encirclement_capture_ticks,
     phase: cur.season.phase,
     costConfig: cur.season.cost_config,
     maxLayers: cur.season.game_rules?.max_layers,
     maxDevelopment: cur.season.game_rules?.max_development,
     conditionKey: computeInspectConditionKey(cur, effectiveMode),
-  };
+  });
 }
 
 export interface UseCanvasInspectParams {
@@ -221,8 +212,7 @@ export function useCanvasInspect({
         if (hoverInspectFailedRef) hoverInspectFailedRef.current = false;
       }
       const cur = stateRef.current;
-      syncSeaSupplySupport(worker, resolveSeaSupplySupport(cur.diplomacy));
-      worker.postMessage(buildInspectPayload(cur, x, y, target, reqId));
+      postInspect(worker, cur, x, y, target, reqId);
     },
     [
       hoverInspectFailedRef,
@@ -295,11 +285,9 @@ export function useCanvasInspect({
     season.phase,
     season.game_rules?.max_layers,
     stateRef.current.singleSupport,
-    diplomacy.wars,
-    diplomacy.alliances,
-    diplomacy.campaigns,
-    diplomacy.truces,
+    diplomacy,
     factions,
+    user?.id,
     user?.faction_id,
     user?.permissions.can_declare_war,
     user?.permissions.can_recolor,
@@ -310,7 +298,8 @@ export function useCanvasInspect({
   useEffect(() => {
     if (selectedCell) {
       requestInspect(selectedCell.x, selectedCell.y, 'selected');
-    } else if (rendererRef.current && rendererRef.current.hoverX >= 0 && rendererRef.current.hoverY >= 0) {
+    }
+    if (rendererRef.current && rendererRef.current.hoverX >= 0 && rendererRef.current.hoverY >= 0) {
       requestInspect(rendererRef.current.hoverX, rendererRef.current.hoverY, 'hover');
     }
   }, [
@@ -318,14 +307,12 @@ export function useCanvasInspect({
     actionMode,
     selectedColorId,
     Boolean(user),
+    user?.id,
     user?.faction_id,
     user?.permissions.can_declare_war,
     user?.permissions.can_recolor,
     stateRef.current.singleSupport,
-    diplomacy.wars,
-    diplomacy.alliances,
-    diplomacy.campaigns,
-    diplomacy.truces,
+    diplomacy,
     factions,
     season.phase,
     season.cost_config,
