@@ -166,6 +166,7 @@ describe('logic.worker inspectCell', () => {
     });
     expect(enclave.canExecute).toBe(false);
     expect(enclave.isEnclave).toBe(true);
+    expect(enclave.blockedHelp).toBe('supply');
     expect(enclave.blockedReason).toContain('海上補給');
 
     // 自勢力重ね塗り: 上限未満は許可、上限到達時は拒否
@@ -186,6 +187,7 @@ describe('logic.worker inspectCell', () => {
       maxLayers: 3,
     });
     expect(reinforceBlocked.canExecute).toBe(false);
+    expect(reinforceBlocked.blockedHelp).toBe('layers');
     expect(reinforceBlocked.blockedReason).toContain('最大3層');
   });
 
@@ -238,6 +240,7 @@ describe('logic.worker inspectCell', () => {
       truceFactions: [{ factionId: 2, remainingTicks: 3 }],
     });
     expect(truceRes.canExecute).toBe(false);
+    expect(truceRes.blockedHelp).toBe('war');
     expect(truceRes.blockedReason).toContain('停戦期間中');
 
     const noWarPerm = inspect({

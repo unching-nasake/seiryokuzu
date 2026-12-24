@@ -85,6 +85,7 @@ export function ControlsTab({ season }: { season: SeasonStatus }) {
       </div>
       <div class="help-section">
         <h3 id="guide-controls-colors">マス色変更とスポイト</h3>
+        <p>色を変更できるのは自勢力の領土だけです。パレットで今と違う色を選んでください。権限がない場合は勢力主・副主に相談しましょう。</p>
         <HelpScreenshot src={palette} width={352} height={429} alt="マス色変更のパレット"
           marks={[[50,10,'マス色変更を選択'],[43,54,'使いたい色を選ぶ'],[39,19,'スポイトで既存の色を拾う']]} />
         <p>マス色変更権限があれば、「塗る」でもパレットの256色から選べます。複数選択ではマスごとに指定できます。勢力色以外を指定すると重ね塗りでも色を上書きします。</p>

@@ -1,3 +1,4 @@
+import type { ActionHelpTopic } from '../shared/protocol';
 import { level, diplomacyChanges, emit, tint, pendingSettlement } from './mapEffects';
 import { buildAutoPaintHud, buildCessionHud } from './editorHud';
 import { useBoardViewState } from './hooks/useBoardViewState';
@@ -223,6 +224,10 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   const wsGenRef = useRef(1);
 
   const [modal, setModal] = useState<AppModal>(null);
+  const [helpTopic, setHelpTopic] = useState<ActionHelpTopic>();
+  useLayoutEffect(() => {
+    if (modal !== 'help') setHelpTopic(undefined);
+  }, [modal]);
   const modalRef = useRef(modal);
   modalRef.current = modal;
   const autoPaintModalCloseRef = useRef<(() => void) | null>(null);
@@ -2279,7 +2284,10 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         singleSupport={{ checked: singleSupport, onChange: setSingleSupport }}
         multiSupport={{ checked: multiSupport, onChange: setMultiSupport }}
         onOpenAuthModal={() => setModal('auth')}
-        onOpenHelpModal={() => openModalSafely('help')}
+        onOpenHelpModal={(topic) => {
+          setHelpTopic(topic);
+          openModalSafely('help');
+        }}
         user={user}
         season={season}
         factions={factions}
@@ -2516,6 +2524,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       />
 
       <GameModalsHost
+        helpTopic={helpTopic}
         key={user?.id ?? 0}
         modal={modal}
         setModal={setModal}

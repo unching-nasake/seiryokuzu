@@ -26,7 +26,7 @@ export function BasicsTab({ season }: { season: SeasonStatus }) {
           期間限定シーズン制のドット絵＆オンライン陣取りゲームです。勢力を作って領土を広げたり、256色のカラーで自勢力を彩りながらランキング上位を目指します。シーズン終了時点で領土数が最も多い勢力（ランキング1位）が優勝です。
         </p>
         <Flow steps={['① ログイン / 登録', '② 勢力を作るか加わる', '③ 「塗る」で隣の空き地を取得']} />
-        <p>砂色の空き地を選ぶと勢力を設立できます。既存の勢力に加わるには、その領土を選んで参加するか、申請して承認を待ちます。</p>
+        <p>設立するには、旧中核履歴のない砂色の空き地を選びます。履歴が残る場合は、消えるまで待つか別の空き地を選んでください。既存の勢力に加わるには、その領土を選んで参加するか、申請して承認を待ちます。</p>
         <p>塗る場所は自勢力の領土に接する空き地がおすすめです。消費AP（行動ポイント）を確認して実行しましょう。</p>
         <div class="help-subtabs" role="group" aria-label="画面例の端末">
           <button class="btn btn-sm" aria-pressed={!touch} onClick={() => setTouch(false)}>PC</button>
@@ -46,13 +46,13 @@ export function BasicsTab({ season }: { season: SeasonStatus }) {
         <Details label="設立時のAP・旧中核履歴・塗り記録">
           <ul class="help-list">
             <li>設立時は塗り基本コスト（{season.cost_config?.claim_cost ?? 1} AP）で最初の1マスを取得します。初期中核枠があれば、その場で中核になります。</li>
-            <li>他勢力の旧中核履歴が残る空き地には設立できません。</li>
             <li>空き地の取得や敵地の奪取で、今の勢力で最初に塗った人が記録されます。同じ勢力の人が重ね塗りや色変更をしても記録は変わりません。</li>
           </ul>
         </Details>
       </div>
       <div class="help-section">
-        <h3>シーズンとTick</h3>
+        <h3 id="guide-season">シーズンとTick</h3>
+        <p>準備中と終了後は閲覧のみです。次のシーズンが開幕すると塗れるようになります。</p>
         <img class="guide-diagram" src={seasonDiagram} alt="シーズン進行の例（12時間準備・開催・12時間凍結）" loading="lazy" />
         <p>シーズンは{rulesCfg?.season_months ?? 1}か月ごとに開幕します。次の開幕の24時間前に終了し、凍結・結果発表と次期の準備が12時間ずつ続きます。</p>
         <p>ゲーム内の定期ターンを<strong>Tick</strong>と呼びます（現在 {tickFmt.everyLabel}）。通常のTickではAPを補充し、その後に自動塗りを実行します。詳しい条件は「AP・コスト」、言葉の意味は「用語集」で確認できます。</p>

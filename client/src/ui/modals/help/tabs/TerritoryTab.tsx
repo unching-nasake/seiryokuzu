@@ -63,6 +63,7 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
       </div>
       <div class="help-section">
         <h3 id="guide-territory-layers">重ね塗り（防御強化）</h3>
+        <p>上限に達したマスはそれ以上強化できません。別のマスを選び、色だけを変える場合は「マス色変更」を使います。</p>
         {maxLayers > 1 && <HelpComparison>
           <BoardExample rows={['A1A']} label={`占領地1層の基本奪取コスト　${cost(1)} AP`} />
           <BoardExample rows={['A2A']} label={`占領地2層の基本奪取コスト　${cost(2)} AP`} />
@@ -73,6 +74,7 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
       </div>
       <div class="help-section">
         <h3 id="guide-territory-core">初期中核と自然中核化</h3>
+        <p>占領地はまだ開発できません。中核化の条件を満たして待つか、すでに中核になっている自領を選びましょう。</p>
         <p>初期中核枠は {quota} マス。{quota ? '枠が残り、旧中核履歴の制限がなければ、中核に接する空き地の取得で即時昇格します。' : '今季は初期中核枠がありません。'}</p>
         <HelpComparison>
           <BoardExample rows={['.C+..']} label="＋ は隣接する空き地。枠があれば初期中核の候補。" />
@@ -134,6 +136,7 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
       </div>
       <div class="help-section">
         <h3 id="guide-territory-siege">包囲と海上補給</h3>
+        <p>海は塗れません。陸地を選び、補給の届く自領から縦・横・斜めに1マスずつ広げてください。補給が途切れたら中核まで自領をつなぎ直すか、同じ海域に発進港（中核と陸続きの自領沿岸）を確保しましょう。</p>
         <p>中核を含まない一続きの自領について、周囲の陸地がすべて<strong>同一の敵勢力</strong>または<strong>同じ戦役で共同参戦している敵同盟</strong>（×）に塞がれ、海上補給もなければ包囲成立です。</p>
         <HelpComparison>
           <BoardExample rows={siege.closed} label="成立　● の周囲8マスすべてが敵領" />

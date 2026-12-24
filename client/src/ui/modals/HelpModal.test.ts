@@ -3,7 +3,7 @@ import { act } from 'preact/test-utils';
 import { describe, expect, it, vi } from 'vitest';
 import type { SeasonStatus } from '../../shared/protocol';
 import { FakeDocument, FakeEventTarget, FakeHTMLElement, FakeNode } from '../testFakeDom';
-import { computeCoreDistanceExample, formatHelpTickInterval, HelpModal, HELP_TABS } from './HelpModal';
+import { ACTION_HELP, computeCoreDistanceExample, formatHelpTickInterval, HelpModal, HELP_TABS } from './HelpModal';
 
 describe('HelpModal helpers', () => {
   describe('HELP_TABS', () => {
@@ -83,8 +83,8 @@ class HelpFakeElement extends FakeHTMLElement {
     return [];
   }
 
-  querySelector(): null {
-    return null;
+  querySelector(selector: string): FakeHTMLElement | null {
+    return this.findAll(el => '#' + el.getAttribute('id') === selector)[0] ?? null;
   }
 
   contains(target: unknown): boolean {
@@ -129,6 +129,35 @@ class NoopMutationObserver {
 
 describe('HelpModal GitHubリンク', () => {
   const EXPECTED_URL = 'https://github.com/unching-nasake/seiryokuzu';
+
+  it('各操作の解説見出しへ移動し、通常の再表示では先頭に戻る', () => {
+    const doc = new HelpFakeDocument();
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', Object.assign(new FakeEventTarget(), { innerWidth: 1024 }));
+    vi.stubGlobal('HTMLElement', FakeHTMLElement);
+    vi.stubGlobal('MutationObserver', NoopMutationObserver);
+    const root = doc.body as unknown as Element;
+    const scroll = vi.spyOn(HelpFakeElement.prototype, 'scrollIntoView');
+    const props = { season: { phase: 'active' } as SeasonStatus, onClose: vi.fn() };
+    try {
+      for (const initialTopic of Object.keys(ACTION_HELP) as (keyof typeof ACTION_HELP)[]) {
+        const [, id] = ACTION_HELP[initialTopic];
+        act(() => render(h(HelpModal, { ...props, initialTopic }), root));
+        const target = doc.body.findAll(el => el.getAttribute('data-jump') === 'true');
+        expect(target).toHaveLength(1);
+        expect(target[0].getAttribute('id')).toBe(id);
+        expect(scroll.mock.contexts.at(-1)).toBe(target[0]);
+        act(() => render(null, root));
+      }
+      act(() => render(h(HelpModal, props), root));
+      expect(doc.body.findAll(el => el.getAttribute('aria-selected') === 'true')[0].textContent).toBe('基本の流れ');
+      expect(doc.body.findAll(el => el.getAttribute('data-jump') === 'true')).toHaveLength(0);
+    } finally {
+      render(null, root);
+      scroll.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it('フッターに正しいGitHubリンクが1件だけあり、タブ切替後も維持される', () => {
     const doc = new HelpFakeDocument();

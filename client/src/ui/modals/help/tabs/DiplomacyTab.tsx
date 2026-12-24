@@ -52,7 +52,8 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
         </Details>
       </div>
       <div class="help-section">
-        <h3>同盟と参戦</h3>
+        <h3 id="guide-alliance">同盟と参戦</h3>
+        <p>同盟や保護関係で攻撃できない相手は、別の攻撃先を選んでください。参戦の招待がある場合は、勢力主・副主が「戦争・停戦」から参戦できます。</p>
         <img class="guide-diagram" src={allianceWarDiagram} alt="同盟戦争で攻撃側と防衛側の同盟国が参戦する条件" loading="lazy" />
         <p>未加盟の勢力主・副主は上部の自勢力名→「同盟」を開きます。参加先を選んで「加盟申請」を押すか、「同盟を設立」を開いて同盟名と色を決めます。</p>
         <Details label="同盟・保護国支援で味方の前線を広げる">
@@ -81,6 +82,7 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
           <li>設定メニューの表示モード「保護国」を選ぶと、宗主国（実色）・保護国（宗主国色の斜線＋接続線＋ラベル）の関係をマップ上で一目で確認できます。</li>
         </ul>
         <h3 id="guide-diplomacy-war">開戦・停戦・保護期間</h3>
+        <p>停戦中や相手の設立後保護期間中は攻撃できません。表示された残りTickが過ぎるまで待ちましょう。開戦権限がない場合は勢力主・副主に相談してください。</p>
         <Flow steps={['設立', protection ? protection + ' Tick 保護' : '保護なし', '通常状態']} />
         <Flow steps={['開戦確認', '交戦中', '承認・発効待ち', '停戦発効', ceasefire ? ceasefire + ' Tick 攻撃・再宣戦不可' : '待機期間なし']} />
         <img class="guide-diagram" src={ceasefireTimeline} alt="停戦提案から発効・不可侵期間までのタイムライン（標準設定）" loading="lazy" />

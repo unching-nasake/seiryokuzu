@@ -1,3 +1,4 @@
+import type { ActionHelpTopic } from '../shared/protocol';
 import { BatchWarActor, sameBatchWarActor, sameBatchWarTargets } from './multiSelect/types';
 import { Dispatch, StateUpdater, useRef } from 'preact/hooks';
 import { BoardGLRenderer } from '../renderer/glRenderer';
@@ -63,6 +64,7 @@ export type GameModalKind =
   | 'online';
 
 export interface GameModalsHostProps {
+  helpTopic?: ActionHelpTopic;
   modal: GameModalKind;
   setModal: Dispatch<StateUpdater<GameModalKind>>;
   user: UserProfile | null;
@@ -275,6 +277,7 @@ export function cleanupAfterFactionCreate(params: {
  */
 export function GameModalsHost({
   modal,
+  helpTopic,
   setModal,
   user,
   season,
@@ -798,7 +801,7 @@ export function GameModalsHost({
         />
       )}
       {modal === 'help' && (
-        <LazyHelpModal season={season} onClose={() => setModal(null)} />
+        <LazyHelpModal initialTopic={helpTopic} season={season} onClose={() => setModal(null)} />
       )}
       {modal === 'online' && (
         <LazyOnlineUsersModal

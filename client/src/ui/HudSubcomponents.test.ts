@@ -11,6 +11,38 @@ vi.mock('./useCompactViewport', () => ({
   useCompactViewport: () => ({ isMobile: mockIsMobile, isTouchUi: mockIsTouchUi }),
 }));
 
+it('操作不可とAP不足から対応する解説を開き、対象外のエラーにはリンクを付けない', () => {
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('window', globalThis);
+  const root = doc.body as unknown as HTMLElement;
+  const onOpenHelp = vi.fn();
+  function show(info: object) {
+    const props = {
+      subscribeInspect: () => () => {},
+      getActiveInfo: () => ({ x: 1, y: 2, terrain: 1, factionId: 0, ...info }),
+      selectedCell: { x: 1, y: 2 },
+      factionMap: new Map(), season: { phase: 'active' }, user: null,
+      actionMode: 0, availableAp: 2, onOpenHelp,
+    } as unknown as Parameters<typeof HoverInspectorPanel>[0];
+    act(() => render(h(HoverInspectorPanel, props), root));
+    return doc.body.findAll(el => el.className === 'action-help');
+  }
+  try {
+    show({ blockedReason: '最大3層', blockedHelp: 'layers' })[0].click();
+    expect(onOpenHelp).toHaveBeenLastCalledWith('layers');
+    show({ terrain: 0, blockedReason: '海マス', blockedHelp: 'supply' })[0].click();
+    expect(onOpenHelp).toHaveBeenLastCalledWith('supply');
+    show({ canExecute: true, costAp: 3 })[0].click();
+    expect(onOpenHelp).toHaveBeenLastCalledWith('ap');
+    expect(show({ canExecute: true, costAp: 2 })).toHaveLength(0);
+    expect(show({ blockedReason: '通信エラー' })).toHaveLength(0);
+  } finally {
+    render(null, root);
+    vi.unstubAllGlobals();
+  }
+});
+
 it('同じマスの選択中は表示を維持して期限ごとに一度だけ再取得する', async () => {
   vi.useFakeTimers();
   const doc = new FakeDocument();

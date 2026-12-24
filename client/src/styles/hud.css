@@ -443,6 +443,24 @@
   white-space: nowrap;
 }
 
+.action-help {
+  display: inline-grid;
+  place-items: center;
+  vertical-align: middle;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #93c5fd;
+  cursor: pointer;
+}
+.action-help:hover, .action-help:focus-visible { background: #1e3a5f; }
+@media (pointer: coarse) {
+  .action-help { width: 36px; height: 36px; }
+}
+
 .hover-action-box {
   margin-top: 8px;
   padding: 6px 8px;
