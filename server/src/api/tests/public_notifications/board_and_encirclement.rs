@@ -706,7 +706,7 @@ async fn rectangular_map_regenerate_snapshot_and_status_headers() {
         State(Arc::clone(&state)),
         headers.clone(),
         Json(admin::AdminRegenerateMapPayload {
-            entity_generation: None,
+            entity_generation: Some(state.current_entity_generation().await.unwrap()),
             width: 1000,
             height: 500,
             land_ratio_pct: 40,
