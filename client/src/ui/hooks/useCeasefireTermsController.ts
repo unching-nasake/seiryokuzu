@@ -129,7 +129,18 @@ export function useCeasefireTermsController({
 
   const [ceasefireTermsBusy, setCeasefireTermsBusy] = useState<boolean>(false);
   const ceasefireTermsBusyRef = useRef<boolean>(false);
-  ceasefireTermsBusyRef.current = ceasefireTermsBusy;
+  // 草稿を閉じても、送信の finally まで通信の所有権は維持する。
+  const operationRef = useRef(0);
+  const beginOperation = useCallback(() => {
+    ceasefireTermsBusyRef.current = true;
+    setCeasefireTermsBusy(true);
+    return ++operationRef.current;
+  }, []);
+  const finishOperation = useCallback((operation: number) => {
+    if (operation !== operationRef.current) return;
+    ceasefireTermsBusyRef.current = false;
+    if (!unmountedRef.current) setCeasefireTermsBusy(false);
+  }, [unmountedRef]);
 
   const fetchGenRef = useRef<number>(0);
   const draftGenRef = useRef<number>(0);
@@ -163,6 +174,7 @@ export function useCeasefireTermsController({
   );
 
   const resetCeasefireTermsState = useCallback(() => {
+    finishOperation(++operationRef.current);
     fetchGenRef.current += 1;
     draftGenRef.current += 1;
     previewRefreshKeyRef.current = null;
@@ -387,8 +399,7 @@ export function useCeasefireTermsController({
 
       if (hasCession || !proposal.terms) {
         const gen = ++fetchGenRef.current;
-        ceasefireTermsBusyRef.current = true;
-        setCeasefireTermsBusy(true);
+        const operation = beginOperation();
         try {
           const detail = await api.getCeasefireProposal(proposal.id);
           if (
@@ -432,10 +443,7 @@ export function useCeasefireTermsController({
           }
           return;
         } finally {
-          ceasefireTermsBusyRef.current = false;
-          if (!unmountedRef.current) {
-            setCeasefireTermsBusy(false);
-          }
+          finishOperation(operation);
         }
       } else {
         applySummaryTerms(proposal.terms);
@@ -570,8 +578,7 @@ export function useCeasefireTermsController({
         logout_id: curUser.logout_id,
       };
       const gen = ++fetchGenRef.current;
-      ceasefireTermsBusyRef.current = true;
-      setCeasefireTermsBusy(true);
+      const operation = beginOperation();
       try {
         const detail = await fetcher();
         if (
@@ -610,10 +617,7 @@ export function useCeasefireTermsController({
         addToast(err instanceof Error ? err.message : '停戦詳細の取得に失敗しました', 'error');
         void forceRefreshMetadataRef.current();
       } finally {
-        ceasefireTermsBusyRef.current = false;
-        if (!unmountedRef.current) {
-          setCeasefireTermsBusy(false);
-        }
+        finishOperation(operation);
       }
     },
     [
@@ -720,8 +724,7 @@ export function useCeasefireTermsController({
     const isCounter = draft.counterProposalId != null;
     const targetName = factionMapRef.current.get(targetFid)?.name ?? `勢力 #${targetFid}`;
     const submitGen = draftGenRef.current;
-    ceasefireTermsBusyRef.current = true;
-    setCeasefireTermsBusy(true);
+    const operation = beginOperation();
     try {
       await api.proposeCeasefire(targetFid, curUser, {
         ...(terms.length > 0 ? { terms } : {}),
@@ -751,12 +754,7 @@ export function useCeasefireTermsController({
         void forceRefreshMetadataRef.current();
       }
     } finally {
-      if (submitGen === draftGenRef.current) {
-        ceasefireTermsBusyRef.current = false;
-        if (!unmountedRef.current) {
-          setCeasefireTermsBusy(false);
-        }
-      }
+      finishOperation(operation);
     }
   }, [
     addToast,
