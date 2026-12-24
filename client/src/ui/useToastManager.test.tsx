@@ -1,5 +1,7 @@
 import { options, render } from 'preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setToastDisabled } from '../shared/toast';
+import { playNoticeSound } from '../shared/sound';
 import { useToastManager } from './useToastManager';
 
 vi.mock('../shared/sound', () => ({
@@ -23,6 +25,7 @@ describe('useToastManager', () => {
   });
 
   afterEach(() => {
+    setToastDisabled(false);
     options.requestAnimationFrame = origRaf;
     options.debounceRendering = origDebounce;
     vi.useRealTimers();
@@ -97,5 +100,44 @@ describe('useToastManager', () => {
     expect(vi.getTimerCount()).toBeGreaterThan(0);
     render(null, host);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('トースト通知オフ時は既存トーストを消し新規表示を抑止するが効果音は鳴らす', () => {
+    vi.mocked(playNoticeSound).mockClear();
+    let api!: ReturnType<typeof useToastManager>;
+    function Harness() {
+      api = useToastManager();
+      return null;
+    }
+    const host = {
+      nodeType: 1,
+      childNodes: [] as unknown[],
+      firstChild: null,
+      getAttributeNames: () => [] as string[],
+      insertBefore() {},
+      appendChild() {},
+      removeChild() {},
+    } as unknown as Element;
+
+    render(<Harness />, host);
+
+    api.addToast('表示中', 'info', { sound: false });
+    expect(api.toasts).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    setToastDisabled(true);
+    expect(api.toasts).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+
+    api.addToast('抑止される', 'success');
+    expect(api.toasts).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(playNoticeSound).toHaveBeenCalledOnce();
+
+    setToastDisabled(false);
+    api.addToast('再開後', 'info', { sound: false });
+    expect(api.toasts.map((t) => t.text)).toEqual(['再開後']);
+
+    render(null, host);
   });
 });

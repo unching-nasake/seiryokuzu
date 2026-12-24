@@ -26,6 +26,11 @@ import {
   resolveNotificationHighlight,
   summarizeNotificationCategories,
 } from '../../shared/notifications';
+import {
+  isToastDisabled,
+  setToastDisabled,
+  subscribeToastDisabled,
+} from '../../shared/toast';
 import type { HighlightedLogTone } from '../TopBannerStack';
 import {
   CeasefireProposal,
@@ -122,6 +127,8 @@ export function NotificationsModal({
   useModalFocusTrap(cardRef);
   const [busy, setBusy] = useState(false);
   const [activeCategory, setActiveCategory] = useState<NotificationCategory>('all');
+  const [toastDisabled, setToastDisabledState] = useState<boolean>(isToastDisabled);
+  useEffect(() => subscribeToastDisabled(setToastDisabledState), []);
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
   const onMarkAllReadRef = useRef(onMarkAllRead);
@@ -548,6 +555,29 @@ export function NotificationsModal({
                 iOS でバックグラウンド通知を受け取るには、共有メニューから「ホーム画面に追加」して起動してください。
               </div>
             )}
+            <div
+              class="notif-inline-row"
+              style={{
+                marginTop: '8px',
+                paddingTop: '8px',
+                borderTop: '1px solid rgba(56, 189, 248, 0.2)',
+              }}
+            >
+              <span>💬 トースト通知（画面左上のポップアップ通知）</span>
+              <button
+                type="button"
+                class={`btn btn-sm ${!toastDisabled ? 'btn-primary' : ''}`}
+                aria-pressed={!toastDisabled}
+                aria-label="トースト通知"
+                onClick={() => {
+                  const next = !toastDisabled;
+                  setToastDisabled(next);
+                  setToastDisabledState(next);
+                }}
+              >
+                {toastDisabled ? 'OFF' : 'ON'}
+              </button>
+            </div>
           </div>
           <div class="section-title">要対応の通知</div>
           {requestCount > 0 && <button class="btn" disabled={busy} onClick={onOpenAlliance}>

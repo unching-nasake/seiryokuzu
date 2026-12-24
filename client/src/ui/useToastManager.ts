@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { playErrorSound, playNoticeSound } from '../shared/sound';
+import { isToastDisabled, subscribeToastDisabled } from '../shared/toast';
 import type { AddToastFn } from './hooks/notification/notificationHelpers';
 import { ToastItem } from './appHelpers';
 
@@ -123,6 +124,7 @@ export function useToastManager(unmountedRef?: { current: boolean }) {
           playNoticeSound();
         }
       }
+      if (isToastDisabled()) return;
       const id = ++nextToastIdRef.current;
       scheduleToastDismiss(id, kind === 'error' || kind === 'war' ? 7000 : 5000);
       setToasts((prev) => {
@@ -166,6 +168,12 @@ export function useToastManager(unmountedRef?: { current: boolean }) {
     toastTimersRef.current.clear();
     setToasts([]);
   }, []);
+
+  useEffect(() => {
+    return subscribeToastDisabled((disabled) => {
+      if (disabled) clearToasts();
+    });
+  }, [clearToasts]);
 
   return {
     toasts,

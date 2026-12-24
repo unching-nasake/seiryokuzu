@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiplomacyState, NotificationItem } from '../../shared/protocol';
 import { FakeDocument, FakeHTMLElement } from '../testFakeDom';
 import { NotificationsModal, type NotificationsModalProps } from './NotificationsModal';
+import { isToastDisabled, setToastDisabled } from '../../shared/toast';
 
 vi.mock('../useModalFocusTrap', () => ({
   useModalFocusTrap: () => {},
@@ -328,5 +329,29 @@ describe('NotificationsModal', () => {
     vi.advanceTimersByTime(100);
     await flushEffects();
     expect(markedBatches).toEqual([['d2']]);
+  });
+
+  it('トースト通知の ON/OFF トグルで設定を切り替えられる', async () => {
+    setToastDisabled(false);
+    renderModal();
+    await flushEffects();
+
+    const getToggle = () =>
+      container.findAll(
+        (el) => el.tagName === 'BUTTON' && el.getAttribute('aria-label') === 'トースト通知'
+      )[0];
+
+    expect(getToggle().textContent).toBe('ON');
+    expect(isToastDisabled()).toBe(false);
+
+    getToggle().click();
+    await flushEffects();
+    expect(getToggle().textContent).toBe('OFF');
+    expect(isToastDisabled()).toBe(true);
+
+    getToggle().click();
+    await flushEffects();
+    expect(getToggle().textContent).toBe('ON');
+    expect(isToastDisabled()).toBe(false);
   });
 });
