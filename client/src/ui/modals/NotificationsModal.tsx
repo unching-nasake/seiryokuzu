@@ -130,6 +130,7 @@ export function NotificationsModal({
   const [busy, setBusy] = useState(false);
   const [activeCategory, setActiveCategory] = useState<NotificationCategory>('all');
   const [toastDisabled, setToastDisabledState] = useState<boolean>(isToastDisabled);
+  const [toastSaveFailed, setToastSaveFailed] = useState(false);
   useEffect(() => {
     const unsub = subscribeToastDisabled(setToastDisabledState);
     // 初回描画と購読開始の間に別タブから変更された場合も即座に同期する。
@@ -596,13 +597,19 @@ export function NotificationsModal({
                 aria-label="トースト通知"
                 onClick={() => {
                   const next = !toastDisabled;
-                  setToastDisabled(next);
+                  const saved = setToastDisabled(next);
                   setToastDisabledState(next);
+                  setToastSaveFailed(!saved);
                 }}
               >
                 {toastDisabled ? 'OFF' : 'ON'}
               </button>
             </div>
+            {toastSaveFailed && (
+              <div class="muted-note" role="alert" style={{ marginTop: '6px', fontSize: '12px', color: '#fca5a5' }}>
+                設定を保存できませんでした。このタブのみ適用され、再読み込みすると戻る場合があります。
+              </div>
+            )}
           </div>
           <div class="section-title">要対応の通知</div>
           {requestCount > 0 && <button class="btn" disabled={busy} onClick={onOpenAlliance}>

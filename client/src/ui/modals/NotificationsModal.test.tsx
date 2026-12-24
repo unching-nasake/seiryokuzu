@@ -428,4 +428,43 @@ describe('NotificationsModal', () => {
       Object.assign(fakeWin, { addEventListener: origAdd, removeEventListener: origRemove });
     }
   });
+
+  it('トースト設定の保存失敗時に警告を表示し、保存成功後に解除する', async () => {
+    let shouldFail = true;
+    const map = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (shouldFail) throw new Error('QuotaExceededError');
+        map.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        if (shouldFail) throw new Error('SecurityError');
+        map.delete(k);
+      },
+    });
+    setToastDisabled(false);
+    renderModal();
+    await flushEffects();
+
+    const getToggle = () =>
+      container.findAll(
+        (el) => el.tagName === 'BUTTON' && el.getAttribute('aria-label') === 'トースト通知'
+      )[0];
+    const hasSaveWarning = () =>
+      container
+        .findAll((el) => el.getAttribute('role') === 'alert')
+        .some((el) => el.textContent.includes('このタブのみ適用'));
+
+    getToggle().click();
+    await flushEffects();
+    expect(getToggle().textContent).toBe('OFF');
+    expect(hasSaveWarning()).toBe(true);
+
+    shouldFail = false;
+    getToggle().click();
+    await flushEffects();
+    expect(getToggle().textContent).toBe('ON');
+    expect(hasSaveWarning()).toBe(false);
+  });
 });

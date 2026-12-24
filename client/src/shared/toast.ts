@@ -29,10 +29,11 @@ export function isToastDisabled(): boolean {
   return disabledCache;
 }
 
-/** トースト通知の無効状態を設定し保存する */
-export function setToastDisabled(disabled: boolean): void {
+/** トースト通知の無効状態を設定し保存する。保存成否を返す */
+export function setToastDisabled(disabled: boolean): boolean {
   const changed = disabledCache !== disabled;
   disabledCache = disabled;
+  let saved = true;
   try {
     if (disabled) {
       localStorage.setItem(TOAST_DISABLED_KEY, '1');
@@ -40,13 +41,15 @@ export function setToastDisabled(disabled: boolean): void {
       localStorage.removeItem(TOAST_DISABLED_KEY);
     }
   } catch {
-    // ストレージアクセス不可環境では無視
+    // ストレージアクセス不可環境でもこのタブ内では設定を維持し、失敗を返す
+    saved = false;
   }
   if (changed) {
     for (const cb of disabledListeners) {
       cb(disabled);
     }
   }
+  return saved;
 }
 
 /** 他タブを含むトースト通知の無効状態の変化を購読する */
