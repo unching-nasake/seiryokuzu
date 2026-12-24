@@ -1097,16 +1097,30 @@ async fn get_board_cell_reports_sea_supply_independently_of_mixed_independent_en
     assert_eq!(json_ally["encirclement"]["has_sea_supply"], true);
     assert_eq!(json_ally["supply_status"], "normal");
 
+    // 港を持つ勢力4の利益が勢力3へ上納される。障害中に開発度を変えて復旧後の再集計も確認。
+    sqlx::query("INSERT INTO protectorates(season_id, suzerain_faction_id, protectorate_faction_id, created_at)
+                 VALUES (1, 3, 4, '2026')")
+        .execute(&state.pool).await.unwrap();
+    state.board.write().cell_development[ally_port] = 3;
+    let accounts = || crate::api::admin_debug::build_admin_debug_accounts_snapshot(&state);
+    let (_, _, _, before) = accounts().await.unwrap();
+    assert_eq!(before.iter().find(|f| f.id == 4).unwrap().settlement_tribute_delta, -25);
+    assert_eq!(before.iter().find(|f| f.id == 3).unwrap().settlement_tribute_delta, 25);
+
     // 外交照会だけが失敗した場合、共同参戦港なしと誤診断しない。
     sqlx::query("ALTER TABLE protectorates RENAME TO unavailable_protectorates")
         .execute(&state.pool).await.unwrap();
     let cell = || get_board_cell(ConnectInfo(addr), State(Arc::clone(&state)),
         HeaderMap::new(), Query(BoardCellQuery { x: 10, y: 3 }));
     assert!(cell().await.status().is_server_error());
-    assert!(crate::api::admin_debug::build_admin_debug_accounts(&state).await.is_err());
+    assert!(accounts().await.is_err());
+    state.board.write().cell_development[ally_port] = 4;
     sqlx::query("ALTER TABLE unavailable_protectorates RENAME TO protectorates")
         .execute(&state.pool).await.unwrap();
-    assert!(crate::api::admin_debug::build_admin_debug_accounts(&state).await.is_ok());
+    let (_, _, _, after) = accounts().await.unwrap();
+    let ally = after.iter().find(|f| f.id == 4).unwrap();
+    assert_eq!((ally.settlement_tribute_delta, ally.settlement_net), (-50, 50));
+    assert_eq!(after.iter().find(|f| f.id == 3).unwrap().settlement_tribute_delta, 50);
     let response = cell().await;
     assert_eq!(response.status(), StatusCode::OK);
     let restored: serde_json::Value = serde_json::from_slice(
