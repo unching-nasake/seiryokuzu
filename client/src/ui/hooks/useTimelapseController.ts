@@ -1,3 +1,4 @@
+import { TimelapsePrefetch, TransientFrameError } from './timelapsePrefetch';
 import {
   clearSnapshotLabels, enqueueSnapshotLabels, finishSnapshotLabels, labelOwners,
   LABEL_WORKER_TIMEOUT_MS, type SnapshotLabelJob,
@@ -167,6 +168,12 @@ export async function fetchTimelapseFrame(
     );
     controller.signal.throwIfAborted();
     return { status: res.status, headers: res.headers, raw };
+  } catch (error) {
+    if (!signal.aborted && (error instanceof TypeError ||
+        (error instanceof DOMException && error.name === 'NetworkError'))) {
+      throw new TransientFrameError(error.message, { cause: error });
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', abort);
@@ -226,7 +233,11 @@ async function loadTimelapseFrame(meta: TimelapseFrameMeta, season: TimelapseSea
   if (res.status === 409 && res.headers?.get?.('x-timelapse-version-mismatch') === '1') {
     throw new FrameVersionMismatch('フレームの版が変わりました。再読込で一覧を更新してください');
   }
-  if (!res.raw) throw new Error(`タイムラプスフレームの取得に失敗しました (HTTP ${res.status})`);
+  if (!res.raw) {
+    const message = `タイムラプスフレームの取得に失敗しました (HTTP ${res.status})`;
+    if ([408, 429, 500, 502, 503, 504].includes(res.status)) throw new TransientFrameError(message);
+    throw new Error(message);
+  }
   const raw = new Uint8Array(res.raw);
   signal.throwIfAborted();
   const width = Number(res.headers.get('x-board-width'));
@@ -359,6 +370,13 @@ export function useTimelapseController({
   const timelapseModeRef = useRef<boolean>(false);
   timelapseModeRef.current = timelapseMode;
   // 個別フレーム読込とシーズン切替の中断・世代を分離し、旧effectが新シーズン取得を中断しないようにする
+  const needsLabels = useCallback((id: number) => {
+    if (showFactionNamesRef.current) return true;
+    const diplomacy = resolveTimelapseDiplomacyState(timelapseDiplomacySnapshotsRef.current, id);
+    return (Boolean(showTimelapseWarLinesRef?.current) && (diplomacy?.wars?.length ?? 0) > 0) ||
+      (rendererRef.current?.overlayMode === 6 && (diplomacy?.protectorates?.length ?? 0) > 0);
+  }, [showFactionNamesRef, showTimelapseWarLinesRef, rendererRef]);
+  const prefetch = useMemo(() => new TimelapsePrefetch(loadTimelapseFrame, needsLabels), [needsLabels]);
   const timelapseAbortRef = useRef<AbortController | null>(null);
   const timelapseSwitchAbortRef = useRef<AbortController | null>(null);
   const timelapseDownloadAbortRef = useRef<AbortController | null>(null);
@@ -411,21 +429,7 @@ export function useTimelapseController({
         }
         return Promise.resolve();
       }
-      const frameDiplomacyForLabels = resolveTimelapseDiplomacyState(
-        timelapseDiplomacySnapshotsRef.current,
-        frameId
-      );
-      const needsWarLabels =
-        Boolean(showTimelapseWarLinesRef?.current) &&
-        (frameDiplomacyForLabels?.wars?.length ?? 0) > 0;
-      const needsProtectorateLabels =
-        rendererRef?.current?.overlayMode === 6 &&
-        (frameDiplomacyForLabels?.protectorates?.length ?? 0) > 0;
-      if (
-        !showFactionNamesRef.current &&
-        !needsWarLabels &&
-        !needsProtectorateLabels
-      ) {
+      if (!needsLabels(frameId)) {
         resolveTimelapseLabelWaiter();
         labelGenRef.current++;
         if (!deferApply) {
@@ -483,6 +487,7 @@ export function useTimelapseController({
       });
     },
     [
+      needsLabels,
       factionLabelsRef,
       labelDirtyRef,
       labelGenRef,
@@ -527,7 +532,8 @@ export function useTimelapseController({
       if (!meta || !renderer || !selected) return false;
 
       timelapseAbortRef.current?.abort();
-      const controller = new AbortController();
+      const prefetched = prefetch.take(meta, selected);
+      const controller = prefetched?.controller ?? new AbortController();
       timelapseAbortRef.current = controller;
       const gen = ++timelapseGenRef.current;
       const isStale = () =>
@@ -563,7 +569,7 @@ export function useTimelapseController({
             // 一覧更新後の描画effectがキャッシュ済みの新版を表示する。
             return true;
           }
-          cached = await loadTimelapseFrame(meta, selected, controller.signal);
+          cached = await (prefetched?.result ?? loadTimelapseFrame(meta, selected, controller.signal));
           if (isStale()) return false;
           // 盤面サイズに応じてキャッシュ上限を調整（1000x1000時のメモリ圧迫防止）
           putTimelapseCacheEntry(cache, meta.id, cached, getTimelapseCacheLimit(cached.boardWidth, cached.boardHeight));
@@ -584,7 +590,23 @@ export function useTimelapseController({
       clearLabelFailRetryRef.current();
       labelFailRetryCountRef.current = 0;
       // 初回は旧シーズンの盤面を残さず、ラベルだけ後から反映する。
-      await requestTimelapseLabels(meta.id, cached, lastTimelapseFrameIdRef.current === null ? 0 : 1200, true);
+      const waitMs = lastTimelapseFrameIdRef.current === null ? 0 : 1200;
+      const deadline = performance.now() + waitMs;
+      if (prefetched?.labels && !cached.labels && prefetched.entry === cached) {
+        const cancel = () => prefetch.cancelLabels(prefetched);
+        if (waitMs && needsLabels(meta.id)) {
+          const timer = setTimeout(cancel, waitMs);
+          try {
+            const labels = await prefetched.labels;
+            if (isStale()) return false;
+            if (labels) cached.labels = labels;
+          } finally {
+            clearTimeout(timer);
+          }
+        } else cancel();
+      }
+      // 先行計算が失敗した場合も、通常Workerには残り時間だけを割り当てる。
+      await requestTimelapseLabels(meta.id, cached, Math.max(0, deadline - performance.now()), true);
       if (isStale()) return false;
       // タイムアウトで未完了の場合は、遅れて到着した計算結果をそのまま画面へ反映できるよう deferApply を解除する
       const pendingTl = inFlightTimelapseLabelsRef.current.get(labelGenRef.current);
@@ -667,6 +689,8 @@ export function useTimelapseController({
       labelFailRetryCountRef,
       labelGenRef,
       rendererRef,
+      prefetch,
+      needsLabels,
       requestTimelapseLabels,
       showFactionNamesRef,
       showTimelapseWarLinesRef,
@@ -919,7 +943,7 @@ export function useTimelapseController({
 
   // シークを反映した描画と同時に旧要求を失効させ、古い盤面の転送を防ぐ。
   useLayoutEffect(() => {
-    if (!timelapseMode || switching || switchingRef.current || timelapseFrames.length === 0) {
+    if (!timelapseMode || !glPlaybackReady || switching || switchingRef.current || timelapseFrames.length === 0) {
       setTimelapseLoadedState(null);
       setTimelapseLoadFailed(false);
       return;
@@ -951,7 +975,19 @@ export function useTimelapseController({
       timelapseAbortRef.current?.abort();
       resolveTimelapseLabelWaiter();
     };
-  }, [timelapseMode, switching, timelapseIndex, timelapseFrames, timelapseRetrySeq, showTimelapseFrameAt, resolveTimelapseLabelWaiter]);
+  }, [timelapseMode, glPlaybackReady, switching, timelapseIndex, timelapseFrames, timelapseRetrySeq, showTimelapseFrameAt, resolveTimelapseLabelWaiter]);
+
+  // 表示要求が先読み済みのコマを引き取った後で、先読み範囲を更新する。
+  useLayoutEffect(() => {
+    if (!timelapseMode || switching || !timelapsePlaying || !glPlaybackReady || !selected) {
+      prefetch.reset();
+      return;
+    }
+    prefetch.update(timelapseFrames, timelapseIndex, timelapseSpeed, selected, timelapseCacheRef.current);
+  }, [prefetch, timelapseMode, switching, timelapsePlaying, glPlaybackReady, selected,
+    timelapseFrames, timelapseIndex, timelapseSpeed]);
+
+  useLayoutEffect(() => () => prefetch.reset(), [prefetch]);
 
   // リーダーボードを非表示→表示へ切り替えた際、現在表示中フレームの集計を遅延反映する
   useEffect(() => {
@@ -975,7 +1011,11 @@ export function useTimelapseController({
 
   const invalidateTimelapsePlayback = useCallback(() => {
     timelapsePlaybackGenRef.current += 1;
-  }, []);
+    // 自動送り中の停止は確定表示に戻す。シーク時は続く移動先の指定が優先される。
+    if (timelapsePlaying && timelapseDisplayedIndex !== null && timelapseIndex !== timelapseDisplayedIndex) {
+      setTimelapseIndex(timelapseDisplayedIndex);
+    }
+  }, [timelapsePlaying, timelapseIndex, timelapseDisplayedIndex]);
 
   useEffect(() => {
     if (!glPlaybackReady) {

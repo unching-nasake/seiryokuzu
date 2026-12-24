@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { TimelapseFrameMeta, TimelapseSeason } from '../shared/protocol';
 import {
   getTimelapseShortcutGuide,
@@ -112,6 +112,18 @@ export function TimelapseBar(props: TimelapseBarProps) {
   } = props;
 
   const { isMobile, isTouchUi } = useCompactViewport();
+  // 連続再生中の短い読込では表示と読み上げを繰り返さない。
+  const delayLoading = timelapseLoading && timelapsePlaying && hasDisplayedFrame && !props.switching;
+  const [waiting, setWaiting] = useState(false);
+  useLayoutEffect(() => {
+    if (!delayLoading) {
+      setWaiting(false);
+      return;
+    }
+    const timer = setTimeout(() => setWaiting(true), 250);
+    return () => clearTimeout(timer);
+  }, [delayLoading, timelapseIndex]);
+
   const [collapsed, setCollapsed] = useState<boolean>(isMobile);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsRef = useRef<HTMLDivElement | null>(null);
@@ -256,7 +268,7 @@ export function TimelapseBar(props: TimelapseBarProps) {
             class="timelapse-loading-slot"
             aria-live="polite"
           >
-            {timelapseLoading ? (
+            {timelapseLoading && (!delayLoading || waiting) ? (
               '読み込み中...'
             ) : timelapseLoadFailed && onRetryFrame ? (
               <button

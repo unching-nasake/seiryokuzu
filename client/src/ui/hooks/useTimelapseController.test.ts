@@ -13,6 +13,8 @@ import { fetchTimelapseFrame, useTimelapseController, type TimelapseCacheEntry, 
 function mountTimelapseController(doc: FakeDocument) {
   const root = doc.body as unknown as Element;
   const params = {
+    glPlaybackReady: true,
+    logicWorkerRef: { current: null as null | { postMessage: ReturnType<typeof vi.fn> } },
     stateRef: { current: { season: { game_title: 'test' } } },
     rendererRef: { current: { invalidateRestoreUpload: vi.fn(), requestRender: vi.fn(), uploadFullBoard: vi.fn(), updateFactionMetadata: vi.fn() } },
     labelGenRef: { current: 0 }, labelDirtyRef: {}, labelFailRetryCountRef: {}, factionLabelsRef: {},
@@ -27,7 +29,38 @@ function mountTimelapseController(doc: FakeDocument) {
     return null;
   }
   act(() => render(h(Host, {}), root));
-  return { params, read: () => controller, unmount: () => act(() => render(null, root)) };
+  return { params, read: () => controller, rerender: () => act(() => render(h(Host, {}), root)), unmount: () => act(() => render(null, root)) };
+}
+
+function gate<T>() {
+  let release!: (value: T) => void;
+  const promise = new Promise<T>(resolve => { release = resolve; });
+  return { promise, release };
+}
+
+function setupPlayback() {
+  vi.useFakeTimers();
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  const seasons = [1, 2].map(season_id => ({
+    season_id, season_number: season_id, start_unix: 0, end_unix: 1, max_layers: 10, assimilation_required_ticks: 10,
+  }));
+  vi.spyOn(api, 'listTimelapseSeasons').mockResolvedValue({ seasons });
+  vi.spyOn(api, 'listTimelapseFrames').mockImplementation(async id => ({
+    season: seasons[id - 1], factions: [], frames: (id === 1 ? [1, 2, 3] : [4]).map(frame => ({
+      id: frame, board_width: 4, board_height: 4, tick_number: frame, created_at: '',
+    })),
+  }));
+  const host = mountTimelapseController(doc);
+  act(() => host.read().setTimelapseSpeed(8));
+  return host;
+}
+
+const frameResponse = () => new Response(new Uint8Array(128));
+const flushPlayback = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
+async function nextPlayback() {
+  await act(async () => { await vi.advanceTimersToNextTimerAsync(); });
+  await flushPlayback();
 }
 
 describe('タイムラプスフレーム取得', () => {
@@ -35,6 +68,177 @@ describe('タイムラプスフレーム取得', () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it.each(['network', '429', '404', 'broken', 'pause', 'stop', 'seek', 'switch', 'repeat'])(
+    '8倍速の先読み失敗を表示時だけ再取得し、失効後は反映しない %s', async mode => {
+      const host = setupPlayback();
+      const first = gate<void>();
+      const retry = gate<Response>();
+      const calls = [0, 0, 0, 0, 0];
+      vi.stubGlobal('fetch', async (url: string) => {
+        const id = Number(url.match(/frames\/(\d+)/)![1]);
+        calls[id]++;
+        if (id !== 3) return frameResponse();
+        if (calls[id] > 1) return retry.promise;
+        await first.promise;
+        if (mode === 'network') throw new TypeError('offline');
+        if (mode === 'broken') return new Response(new Uint8Array(1));
+        return new Response(null, { status: mode === '404' ? 404 : 429 });
+      });
+      try {
+        await act(() => host.read().openTimelapse());
+        await flushPlayback();
+        expect(host.read().timelapseDisplayedIndex).toBe(0);
+        expect(calls.slice(1, 4)).toEqual([1, 1, 1]);
+        first.release();
+        await flushPlayback();
+        await nextPlayback();
+        expect(host.read().timelapseDisplayedIndex).toBe(1);
+        expect(calls[3]).toBe(1);
+        if (mode === 'pause') {
+          act(() => host.read().timelapseControls.bar.onTogglePlay());
+          expect(host.read().timelapsePlaying).toBe(false);
+          expect(calls[3]).toBe(1);
+          return;
+        }
+        if (mode === 'network' || mode === '429') retry.release(frameResponse());
+        await nextPlayback();
+        if (mode === '404' || mode === 'broken') {
+          expect(calls[3]).toBe(1);
+          expect(host.read().timelapseLoadFailed).toBe(true);
+          return;
+        }
+        expect(calls.slice(1, 4)).toEqual([1, 1, 2]);
+        if (mode === 'stop') act(() => host.read().timelapseControls.bar.onTogglePlay());
+        if (mode === 'seek') act(() => host.read().timelapseControls.bar.onSeekIndex(0));
+        if (mode === 'switch') await act(() => host.read().openTimelapse(2));
+        retry.release(mode === 'repeat' ? new Response(null, { status: 429 }) : frameResponse());
+        await flushPlayback();
+        expect(calls[3]).toBe(2);
+        expect(host.read().timelapseLoadFailed).toBe(mode === 'repeat');
+        expect(host.read().lastTimelapseFrameIdRef.current).toBe(
+          mode === 'seek' ? 1 : mode === 'switch' ? 4 : mode === 'repeat' || mode === 'stop' ? 2 : 3
+        );
+      } finally { host.unmount(); }
+    }
+  );
+
+  it.each(['success', 'timeout', 'failure', 'stop', 'seek', 'switch', 'gl'])(
+    '進行中の勢力名先行計算を表示要求に引き継ぐ %s', async mode => {
+      const host = setupPlayback();
+      vi.stubGlobal('window', globalThis);
+      vi.stubGlobal('fetch', async () => frameResponse());
+      const posts = vi.fn();
+      const fallback = vi.fn();
+      const terminate = vi.fn();
+      const responses: Array<() => void> = [];
+      const errors: Array<() => void> = [];
+      vi.stubGlobal('Worker', class {
+        onmessage?: (event: { data: unknown[] }) => void;
+        onerror?: (error: Error) => void;
+        terminate = terminate;
+        postMessage() {
+          posts();
+          const respond = this.onmessage!;
+          const fail = this.onerror!;
+          responses.push(() => respond({ data: [] }));
+          errors.push(() => fail(new Error('worker failed')));
+        }
+      });
+      host.params.showFactionNamesRef.current = true;
+      try {
+        await act(() => host.read().openTimelapse());
+        await flushPlayback();
+        expect(posts).toHaveBeenCalledTimes(1);
+        host.params.logicWorkerRef.current = { postMessage: fallback };
+        await nextPlayback();
+        expect(host.read().timelapseIndex).toBe(1);
+        expect(host.read().timelapseDisplayedIndex).toBe(0);
+        expect(fallback).not.toHaveBeenCalled();
+        if (mode === 'success') {
+          responses[0]();
+          await flushPlayback();
+          expect(host.read().timelapseDisplayedIndex).toBe(1);
+          expect(host.read().timelapseCacheRef.current.get(2)?.labels).toEqual([]);
+          expect(fallback).not.toHaveBeenCalled();
+          expect(posts).toHaveBeenCalledTimes(2);
+          await nextPlayback();
+          responses[1]();
+          await flushPlayback();
+          expect(host.read().timelapseDisplayedIndex).toBe(2);
+          expect(fallback).not.toHaveBeenCalled();
+          return;
+        }
+        if (mode === 'timeout' || mode === 'failure') {
+          await act(async () => { await vi.advanceTimersByTimeAsync(1199); });
+          expect(fallback).not.toHaveBeenCalled();
+          if (mode === 'failure') errors[0]();
+          await flushPlayback();
+          expect(fallback).toHaveBeenCalledTimes(mode === 'failure' ? 1 : 0);
+          await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+          expect(fallback).toHaveBeenCalledTimes(1);
+          expect(host.read().timelapseDisplayedIndex).toBe(1);
+        } else {
+          host.params.logicWorkerRef.current = null;
+          if (mode === 'stop') act(() => host.read().timelapseControls.bar.onTogglePlay());
+          if (mode === 'seek') act(() => host.read().timelapseControls.bar.onSeekIndex(2));
+          if (mode === 'switch') await act(() => host.read().openTimelapse(2));
+          if (mode === 'gl') {
+            host.params.glPlaybackReady = false;
+            host.rerender();
+          }
+          await flushPlayback();
+          expect(host.read().lastTimelapseFrameIdRef.current).toBe(
+            mode === 'seek' ? 3 : mode === 'switch' ? 4 : 1
+          );
+        }
+        expect(terminate).toHaveBeenCalled();
+        responses[0]();
+        await flushPlayback();
+        expect(host.read().timelapseCacheRef.current.get(2)?.labels).toBeUndefined();
+        if (mode === 'gl') {
+          host.params.glPlaybackReady = true;
+          host.rerender();
+          await flushPlayback();
+          expect(host.read().timelapseDisplayedIndex).toBe(1);
+        }
+      } finally { host.unmount(); }
+    }
+  );
+
+  it.each([80, 180])('8倍速で通信に%dmsかかる次のコマを重複取得せず表示する', async delay => {
+    vi.useFakeTimers();
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc);
+    const season = {
+      season_id: 1, season_number: 1, start_unix: 0, end_unix: 1, max_layers: 10, assimilation_required_ticks: 10,
+    };
+    vi.spyOn(api, 'listTimelapseSeasons').mockResolvedValue({ seasons: [season] });
+    vi.spyOn(api, 'listTimelapseFrames').mockResolvedValue({
+      season, factions: [], frames: [1, 2, 3, 4, 5].map(id => ({
+        id, board_width: 4, board_height: 4, tick_number: id, created_at: '',
+      })),
+    });
+    const fetchFrame = vi.fn(async (url: string) => {
+      if (!url.includes('/1?')) await new Promise(resolve => setTimeout(resolve, delay));
+      return new Response(new Uint8Array(128));
+    });
+    vi.stubGlobal('fetch', fetchFrame);
+    const host = mountTimelapseController(doc);
+    try {
+      act(() => host.read().setTimelapseSpeed(8));
+      await act(() => host.read().openTimelapse());
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      for (let i = 0; i < 1500 && host.read().timelapseDisplayedIndex !== 4; i++) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      }
+      expect(host.read().timelapseDisplayedIndex).toBe(4);
+      expect(fetchFrame).toHaveBeenCalledTimes(5);
+      // 112.5ms × 4回。タイマーの端数とテストの1ms刻みを許容する。
+      expect(performance.now()).toBeGreaterThanOrEqual(448);
+      expect(performance.now()).toBeLessThanOrEqual(454);
+    } finally { host.unmount(); }
   });
 
   it.each(['success', 'missing', 'repeat', 'other'])('入室と切替の先頭版を一度だけ更新する %s', async mode => {
@@ -213,6 +417,7 @@ describe('タイムラプスフレーム取得', () => {
       expect(uploadFullBoard).not.toHaveBeenCalled();
 
       // 先頭フレーム成功で入室し、インデックス0の盤面・配色・バーが同期される
+      if (mode === 'timeout') vi.useFakeTimers();
       await act(() => controller.openTimelapse());
       await vi.waitFor(() => expect(controller.lastTimelapseFrameIdRef.current).toBe(10));
       expect(controller.timelapseMode).toBe(true);
@@ -228,7 +433,6 @@ describe('タイムラプスフレーム取得', () => {
       );
 
       // 末尾フレーム (index 1) へシークして失敗しても、確定表示 (displayedIndex)・盤面・配色は index 0 のまま維持される
-      if (mode === 'timeout') vi.useFakeTimers();
       act(() => {
         controller.timelapseControls.bar.onSeekIndex(1);
       });
