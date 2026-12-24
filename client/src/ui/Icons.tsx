@@ -204,3 +204,11 @@ export function IconDownload({ class: className }: IconProps) {
     </SvgIcon>
   );
 }
+
+export function IconDevelop(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path d="M3 20h18M5 16v-4m6 4V9m6 7V6M4 8l6-5 4 1 6-2" />
+    </SvgIcon>
+  );
+}

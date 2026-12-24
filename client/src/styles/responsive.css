@@ -239,9 +239,49 @@
     min-height: 42px;
   }
 
+  .bottom-hud .tool-panel:not(.collapsed) {
+    position: relative;
+    inset: auto;
+  }
+
+  .tool-panel-toggle + .mode-switch {
+    margin-right: 38px;
+    gap: 4px;
+  }
+
+  .tool-panel-toggle + .mode-switch .mode-btn {
+    min-width: 0;
+    padding-inline: 2px;
+    white-space: normal;
+    line-height: 1.2;
+  }
+
+  /* 見た目は小さく、タップ領域は隣のモードに重ねず確保する。 */
   .tool-panel:not(.collapsed) .tool-panel-toggle {
-    float: right;
-    margin-left: 6px;
+    position: absolute;
+    top: 4px;
+    right: 3px;
+    width: 42px;
+    height: 42px;
+    padding: 0;
+    border: none;
+    background: transparent;
+  }
+
+  .tool-panel-toggle > span {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    background: #991b1b;
+    color: #fff;
+    border: 1px solid #f87171;
+    border-radius: 50%;
+    font: 600 17px/1 sans-serif;
+  }
+
+  .tool-panel-toggle:active > span {
+    background: #dc2626;
   }
 
   .bottom-hud .hover-panel {

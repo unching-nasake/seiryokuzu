@@ -8,7 +8,7 @@ import {
   UserProfile,
 } from '../shared/protocol';
 import { PaintActionButton } from './HudSubcomponents';
-import { IconAuto, IconHelp, IconPalette, IconPipette, IconSelectBox } from './Icons';
+import { IconDevelop, IconAuto, IconHelp, IconPalette, IconPipette, IconSelectBox } from './Icons';
 import { useCompactViewport } from './useCompactViewport';
 import { ColorPaletteGrid } from './ColorPaletteGrid';
 
@@ -84,7 +84,7 @@ export function ToolPanel(props: ToolPanelProps) {
           aria-label={folded ? '操作パネルを展開' : '操作パネルを折りたたむ'}
           onClick={() => setCollapsed((prev) => !prev)}
         >
-          {folded ? '▲ 操作' : '▼ 畳む'}
+          {folded ? '▲ 操作' : <span aria-hidden="true">×</span>}
         </button>
       )}
       {!folded && <ToolPanelContents {...props} isTouchUi={isTouchUi} />}
@@ -155,6 +155,7 @@ function ToolPanelContents(props: ToolPanelProps & { isTouchUi: boolean }) {
             title="APを消費して自勢力マスの開発度を上げ、毎Tickの勢力ポイント産出を増やします"
             onClick={onSelectDevelopMode}
           >
+            <IconDevelop class="ui-icon-sm" />
             <span>開発</span>
           </button>
         )}
