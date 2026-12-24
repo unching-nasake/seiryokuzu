@@ -789,7 +789,8 @@ export function handleFactionMemberServerEvent(e: any, deps: ServerEventDeps): b
       (e.color_id !== undefined || e.join_policy !== undefined || updatedName !== undefined)
     ) {
       // 取得中の /api/factions（別勢力の新設等を含み得る）を無効化した場合のみ後続取得を一度保証する
-      invalidatedInFlightList = (deps.inFlightListFactionsCountRef?.current ?? 0) > 0;
+      invalidatedInFlightList = (deps.inFlightListFactionsCountRef?.current ?? 0) > 0 ||
+        deps.pendingFactionsRef?.current?.gen === deps.listFactionsGenRef.current;
       // 飛行中の旧 /api/factions 応答で新しい勢力色・参加方針・勢力名が上書きされないよう世代を進める
       deps.listFactionsGenRef.current += 1;
       deps.setFactions((prev) =>

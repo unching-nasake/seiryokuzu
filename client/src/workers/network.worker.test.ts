@@ -227,6 +227,7 @@ describe('network.worker snapshot & cell diff sync', () => {
           'x-snapshot-version': '5',
           'x-board-width': String(actualSize),
           'x-board-height': String(actualSize),
+          'x-board-generation': '9:4',
         }),
         arrayBuffer: async () => snapshotBytes.buffer,
       } as unknown as Response;
@@ -276,6 +277,7 @@ describe('network.worker snapshot & cell diff sync', () => {
       | { type: string; boardWidth: number; boardHeight: number; rawBytes: ArrayBuffer }
       | undefined;
     expect(ready?.boardWidth).toBe(actualSize);
+    expect(ready).toMatchObject({ boardGeneration: '9:4' });
     expect(snapshotBytes.buffer.byteLength).toBe(0);
     expect(new Uint8Array(ready!.rawBytes)[1]).toBe(7);
     const diffs = posted.filter((m) => (m as { type?: string }).type === 'dirtyRectFallback');

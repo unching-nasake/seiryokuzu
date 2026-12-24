@@ -161,7 +161,8 @@ type AdminConfigUpdate<T> = T & { patch?: { changes: Partial<T>; base: Partial<T
 
 async function request<T>(
   path: string,
-  opts: RequestOptions = {}
+  opts: RequestOptions = {},
+  onHeaders?: (headers: Headers) => void
 ): Promise<T> {
   const { timeoutMs = DEFAULT_API_TIMEOUT_MS, signal: externalSignal, ...fetchOpts } = opts;
   const headers = new Headers(fetchOpts.headers);
@@ -260,6 +261,7 @@ async function request<T>(
   if (parseFailed || !isJsonContentType) {
     throw new ApiError(res.status, 'サーバーから不正なレスポンスを受信しました');
   }
+  onHeaders?.(res.headers);
   return data as T;
 }
 
@@ -324,7 +326,13 @@ export const api = {
     body: JSON.stringify({ push_endpoints: pushEndpoints }),
   }),
 
-  listFactions: () => request<FactionSummary[]>('/api/factions'),
+  listFactions: async (): Promise<FactionSummary[] & { boardGeneration?: string }> => {
+    let boardGeneration: string | undefined;
+    const rows = await request<FactionSummary[]>('/api/factions', {}, headers => {
+      boardGeneration = headers.get('x-board-generation') ?? undefined;
+    });
+    return boardGeneration ? Object.assign(rows, { boardGeneration }) : rows;
+  },
   getPlayerRankings: () => request<PlayerRankingEntry[]>('/api/rankings/players'),
   getCellMeta: (x: number, y: number, signal?: AbortSignal) =>
     request<CellMetaResponse>(`/api/board/cell?x=${Math.trunc(x)}&y=${Math.trunc(y)}`, {

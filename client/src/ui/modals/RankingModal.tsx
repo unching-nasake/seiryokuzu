@@ -217,7 +217,12 @@ export function RankingModal({
         api.getDiplomacy({ omitCredentials: true }),
       ]);
       if (!mountedRef.current || gen !== allianceFetchGenRef.current) return;
-      if (diplomacy.season_id != null && diplomacy.season_id !== expectedApiSeasonId) {
+      if (
+        (diplomacy.season_id != null && diplomacy.season_id !== expectedApiSeasonId) ||
+        (factionsList[0]?.season_id != null && factionsList[0].season_id !== expectedApiSeasonId) ||
+        (mapGeneration != null && factionsList[0]?.map_generation != null &&
+          factionsList[0].map_generation !== mapGeneration)
+      ) {
         setAllianceError(
           allianceLoadedRef.current
             ? '別シーズンのデータが返されたため更新できませんでした'
@@ -254,7 +259,7 @@ export function RankingModal({
         setAllianceLoading(false);
       }
     }
-  }, [expectedApiSeasonId]);
+  }, [expectedApiSeasonId, mapGeneration]);
 
   useEffect(() => {
     if (activeTab !== 'players') return;

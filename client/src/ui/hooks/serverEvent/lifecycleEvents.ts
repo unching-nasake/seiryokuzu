@@ -97,6 +97,7 @@ export function handleLifecycleNotificationServerEvent(e: any, deps: ServerEvent
       const resetSeason = (prev: SeasonStatus): SeasonStatus => ({
         ...prev,
         season_id: e.season_id,
+        map_generation: e.map_generation,
         season_number: e.season_number ?? (e.type === 'map_regenerated' ? prev.season_number : e.season_id),
         season_start_unix: e.season_start_unix ?? (e.type === 'map_regenerated' ? prev.season_start_unix : undefined),
         ...(typeof e.max_ticks === 'number' ? {

@@ -206,6 +206,7 @@ interface StashedSnapshot {
   boardHeight: number;
   bytes: Uint8Array;
   snapshotVersion: bigint | null;
+  boardGeneration: string | null;
   wsConnSeq: number;
   authoritative: boolean;
   snapshotGen: number;
@@ -373,6 +374,7 @@ function parseSnapshotVersion(raw: string | null): bigint | null {
 function applySnapshotBytesAndFlushDiffs(
   bytes: Uint8Array,
   snapshotVersion: bigint | null,
+  boardGeneration: string | null,
   myBufGen: number,
   expectedSnapshotGen: number,
   url: string,
@@ -420,6 +422,7 @@ function applySnapshotBytesAndFlushDiffs(
   if (sabEnabled) {
     self.postMessage({
       type: 'snapshotReady',
+      boardGeneration,
       boardWidth,
       boardHeight,
       bufferGen: myBufGen,
@@ -438,6 +441,7 @@ function applySnapshotBytesAndFlushDiffs(
     self.postMessage(
       {
         type: 'snapshotReady',
+        boardGeneration,
         boardWidth,
         boardHeight,
         bufferGen: myBufGen,
@@ -543,6 +547,7 @@ async function fetchSnapshot(url: string, authoritative: boolean): Promise<Fetch
       self.postMessage({ type: 'error', message: `盤面取得失敗: HTTP ${res.status}` });
       return 'error';
     }
+    const boardGeneration = res.headers.get('x-board-generation');
     const snapshotVersion = parseSnapshotVersion(res.headers.get('x-snapshot-version'));
     const parseHeaderDim = (raw: string | null): number | null => {
       const parsed = Number(raw);
@@ -591,6 +596,7 @@ async function fetchSnapshot(url: string, authoritative: boolean): Promise<Fetch
         boardHeight: headerHeight,
         bytes,
         snapshotVersion,
+        boardGeneration,
         wsConnSeq: wsPhysicalConnSeq,
         authoritative: isAuthoritative,
         snapshotGen: gen,
@@ -606,6 +612,7 @@ async function fetchSnapshot(url: string, authoritative: boolean): Promise<Fetch
     applySnapshotBytesAndFlushDiffs(
       bytes,
       snapshotVersion,
+      boardGeneration,
       myBufGen,
       gen,
       url,
@@ -1598,6 +1605,7 @@ if (typeof self !== 'undefined') {
         applySnapshotBytesAndFlushDiffs(
           stashed.bytes,
           stashed.snapshotVersion,
+          stashed.boardGeneration,
           nextBufGen,
           stashed.snapshotGen,
           msg.snapshotUrl,

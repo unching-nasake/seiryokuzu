@@ -45,7 +45,9 @@ export function mergeSeasonAfterSync(
   for (const key of Object.keys(response) as (keyof SeasonStatus)[]) {
     if (key === 'phase' || key === 'tick_number' || key === 'next_tick_unix' || key === 'season_id') continue;
     if (response.phase !== current.phase && (key === 'season_end_unix' || key === 'next_season_start_unix')) continue;
-    if (current[key] === start[key] && response[key] !== undefined) {
+    // 再接続の tickSync でシーズンだけ先に切り替わった場合は新しい盤面世代を補う。
+    if ((current[key] === start[key] || (key === 'map_generation' && current[key] == null)) &&
+      response[key] !== undefined) {
       Object.assign(merged, { [key]: response[key] });
     }
   }
@@ -1104,6 +1106,51 @@ export function useMetadataSync({
     }, delayMs);
   }, [seasonInitializedRef, unmountedRef]);
 
+  // 一覧・シーズン・実際にアップロードした盤面の到着順は一定でない。
+  const boardGenerationRef = useRef<string | null | undefined>(undefined);
+  const pendingFactionsRef = useRef<{
+    gen: number;
+    rows: Awaited<ReturnType<typeof api.listFactions>>;
+  } | null>(null);
+  const applyPendingFactions = useCallback(() => {
+    const pending = pendingFactionsRef.current;
+    if (!pending) return;
+    if (pending.gen !== listFactionsGenRef.current) {
+      pendingFactionsRef.current = null;
+      return;
+    }
+    const { rows } = pending;
+    const first = rows[0];
+    const rowKey = first?.map_generation != null && first.season_id != null
+      ? `${first.season_id}:${first.map_generation}` : null;
+    if (rows.boardGeneration && rowKey && rows.boardGeneration !== rowKey) return;
+    const key = rows.boardGeneration ?? rowKey;
+    const season = stateRef.current.season;
+    if (key !== null) {
+      // 旧サーバーはスナップショットに世代を付けないため、公開外交の世代でも照合する。
+      const legacy = boardGenerationRef.current === null && season.map_generation == null && !rows.boardGeneration;
+      const diplomacy = stateRef.current.diplomacy;
+      if (legacy) {
+        if (season.season_id !== diplomacy.season_id ||
+          key !== `${diplomacy.season_id}:${diplomacy.map_generation}`) return;
+      } else if (key !== boardGenerationRef.current || key !== `${season.season_id}:${season.map_generation}`) {
+        return;
+      }
+    } else if (!rows.length || boardGenerationRef.current != null || season.map_generation != null ||
+      (first.season_id != null && first.season_id !== season.season_id)) {
+      // 世代情報がない旧形式の空配列では表示中の一覧を消さない。
+      return;
+    }
+    pendingFactionsRef.current = null;
+    listFactionsFailedRef.current = false;
+    setFactions(rows);
+  }, [setFactions, stateRef]);
+
+  const noteFactionBoard = useCallback((generation: string | null) => {
+    boardGenerationRef.current = generation;
+    applyPendingFactions();
+  }, [applyPendingFactions]);
+
   const executeRefreshMetadata = useCallback(
     async (forceMe = false) => {
       const gen = ++refreshGenRef.current;
@@ -1140,13 +1187,12 @@ export function useMetadataSync({
       };
       try {
       const onlineGen = onlineCountWsGenRef?.current;
-      const [seasonRes, factionsRes, diplomacyRes] = await Promise.allSettled([
-        api.getSeasonStatus(),
-        // マップの勢力名はシーズン・外交の応答を待たず、最新の一覧が届き次第反映する。
+      const seasonRequest = api.getSeasonStatus();
+      const remaining = Promise.allSettled([
         api.listFactions().then((list) => {
           if (gen === refreshGenRef.current && fGen === listFactionsGenRef.current) {
-            listFactionsFailedRef.current = false;
-            setFactions(list);
+            pendingFactionsRef.current = { gen: fGen, rows: list };
+            applyPendingFactions();
           }
         }, error => {
           if (gen === refreshGenRef.current && fGen === listFactionsGenRef.current) {
@@ -1156,6 +1202,7 @@ export function useMetadataSync({
         }).finally(releaseListFactionsTracking),
         api.getDiplomacy(),
       ]);
+      const [seasonRes] = await Promise.allSettled([seasonRequest]);
       if (gen !== refreshGenRef.current) return;
 
       let anyCriticalFailure = false;
@@ -1216,6 +1263,9 @@ export function useMetadataSync({
         }
       }
 
+      applyPendingFactions();
+      const [factionsRes, diplomacyRes] = await remaining;
+      if (gen !== refreshGenRef.current) return;
       if (factionsRes.status === 'rejected') {
         anyCriticalFailure = true;
       }
@@ -1256,6 +1306,7 @@ export function useMetadataSync({
       }
       if (diplomacyRes.status === 'fulfilled') {
         applyDiplomacyResponse(diplomacyRes.value, dGen, seqAtStart);
+        applyPendingFactions();
       }
       } finally {
         releaseListFactionsTracking();
@@ -1291,7 +1342,7 @@ export function useMetadataSync({
       scheduleUserInitRetry,
       seasonInitializedRef,
       setDiplomacy,
-      setFactions,
+      applyPendingFactions,
       setOnlineUserCount,
       setSeason,
       setUser,
@@ -1417,8 +1468,8 @@ export function useMetadataSync({
       .listFactions()
       .then((list) => {
         if (gen === listFactionsGenRef.current) {
-          listFactionsFailedRef.current = false;
-          setFactions(list);
+          pendingFactionsRef.current = { gen, rows: list };
+          applyPendingFactions();
         }
       })
       .catch(() => {
@@ -1427,7 +1478,7 @@ export function useMetadataSync({
       .finally(() => {
         inFlightListFactionsCountRef.current = Math.max(0, inFlightListFactionsCountRef.current - 1);
       });
-  }, [setFactions]);
+  }, [applyPendingFactions]);
   refreshFactionsNowLocalRef.current = refreshFactionsNow;
 
   const scheduleListFactions = useCallback(
@@ -1569,6 +1620,8 @@ export function useMetadataSync({
     appliedUserGenRef,
     joinCheckGenRef,
     listFactionsGenRef,
+    noteFactionBoard,
+    pendingFactionsRef,
     listFactionsFailedRef,
     inFlightListFactionsCountRef,
     diplomacyGenRef,

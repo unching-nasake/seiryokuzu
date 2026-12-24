@@ -436,11 +436,13 @@ impl AppState {
         &self,
         season_id: i64,
         ttl: std::time::Duration,
-    ) -> Result<Bytes, u64> {
+    ) -> Result<(Bytes, u64), u64> {
         let guard = self.factions_cache.read();
-        if let Some((cached_season, cached_at, ref json_bytes)) = *guard {
-            if cached_season == season_id && cached_at.elapsed() < ttl {
-                return Ok(json_bytes.clone());
+        if let Some((cached_season, map, cached_at, ref json_bytes)) = *guard {
+            if cached_season == season_id && cached_at.elapsed() < ttl
+                && map == self.map_generation.load(Ordering::Acquire)
+            {
+                return Ok((json_bytes.clone(), map));
             }
         }
         Err(self.factions_cache_epoch.load(Ordering::Acquire))
@@ -450,16 +452,18 @@ impl AppState {
     pub fn store_factions_cache_if_fresh(
         &self,
         season_id: i64,
+        map: u64,
         epoch_before: u64,
         json_bytes: Bytes,
     ) -> bool {
         let mut guard = self.factions_cache.write();
         if self.factions_cache_epoch.load(Ordering::Acquire) != epoch_before
+            || self.map_generation.load(Ordering::Acquire) != map
             || self.current_season_id() != season_id
         {
             return false;
         }
-        *guard = Some((season_id, Instant::now(), json_bytes));
+        *guard = Some((season_id, map, Instant::now(), json_bytes));
         true
     }
 }

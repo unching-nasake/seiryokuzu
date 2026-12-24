@@ -161,6 +161,7 @@ export function createServerEventDispatcher(deps: NetWorkerHandlerDeps) {
       appliedUserGenRef: params.appliedUserGenRef,
       joinCheckGenRef: params.joinCheckGenRef,
       listFactionsGenRef: params.listFactionsGenRef,
+      pendingFactionsRef: params.pendingFactionsRef,
       listFactionsFailedRef: params.listFactionsFailedRef,
       inFlightListFactionsCountRef: params.inFlightListFactionsCountRef,
       diplomacyGenRef: params.diplomacyGenRef,
@@ -704,6 +705,7 @@ if (msg.rawBytes && msg.gpuBytes) {
 } else {
   return;
 }
+params.noteFactionBoard?.(msg.boardGeneration ?? null);
 const isAuthoritativeSnapshot = msg.authoritative !== false;
 const reconcileDeferred = msg.reconcileDeferred === true;
 const snapBufferGen = msg.bufferGen ?? params.bufferGenRef.current;
@@ -1323,6 +1325,7 @@ params.updateSeasonState((prev) => ({
   tick_number: msg.tickNumber,
   next_tick_unix: msg.nextTickUnix,
   season_id: msg.seasonId,
+  map_generation: prev.season_id === msg.seasonId ? prev.map_generation : undefined,
   ...(prev.phase !== msg.phase || prev.season_id !== msg.seasonId
     ? { season_end_unix: undefined, next_season_start_unix: undefined }
     : {}),

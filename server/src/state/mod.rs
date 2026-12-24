@@ -341,7 +341,7 @@ pub struct AppState {
     pub preview_bulk_epoch: AtomicU64,
     preview_last_paint: DashMap<u16, u64>,
     pub factions_refresh_lock: tokio::sync::Mutex<()>,
-    pub factions_cache: parking_lot::RwLock<Option<(i64, Instant, Bytes)>>,
+    pub factions_cache: parking_lot::RwLock<Option<(i64, u64, Instant, Bytes)>>,
     pub factions_cache_epoch: AtomicU64,
     pub player_rankings_refresh_lock: tokio::sync::Mutex<()>,
     pub player_rankings_cache: parking_lot::RwLock<Option<(i64, Instant, Bytes)>>,

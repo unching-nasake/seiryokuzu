@@ -320,6 +320,8 @@ export interface UseGameWorkersParams {
   appliedUserGenRef: RefBox<number>;
   joinCheckGenRef: RefBox<number>;
   listFactionsGenRef: RefBox<number>;
+  noteFactionBoard?: (generation: string | null) => void;
+  pendingFactionsRef?: RefBox<{ gen: number } | null>;
   listFactionsFailedRef?: RefBox<boolean>;
   inFlightListFactionsCountRef?: RefBox<number>;
   diplomacyGenRef: RefBox<number>;

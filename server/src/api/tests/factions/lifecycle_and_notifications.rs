@@ -69,8 +69,9 @@ async fn list_factions_cache_rejects_stale_store_after_invalidation() {
     state.invalidate_factions_cache();
 
     // 先行していた古い読み取り結果はキャッシュへ格納されない
+    let map = state.map_generation.load(std::sync::atomic::Ordering::Acquire);
     let stale_stored = state.store_factions_cache_if_fresh(
-        1,
+        1, map,
         epoch_before,
         Bytes::from_static(b"[{\"id\":999}]"),
     );
@@ -80,7 +81,7 @@ async fn list_factions_cache_rejects_stale_store_after_invalidation() {
     // 最新世代で取得した結果は正常に格納される
     let epoch_after = state.read_factions_cache(1, ttl).unwrap_err();
     let fresh_stored =
-        state.store_factions_cache_if_fresh(1, epoch_after, Bytes::from_static(b"[]"));
+        state.store_factions_cache_if_fresh(1, map, epoch_after, Bytes::from_static(b"[]"));
     assert!(fresh_stored);
     assert!(state.factions_cache.read().is_some());
 }

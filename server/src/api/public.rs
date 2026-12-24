@@ -38,6 +38,7 @@ pub async fn season_status(
     );
     Json(serde_json::json!({
         "season_id": state.current_season_id(),
+        "map_generation": state.map_generation.load(Ordering::Acquire),
         "season_number": state.current_cycle_id(),
         "season_start_unix": state.refill_anchor_utc(state.current_schedule()).timestamp(),
         "phase": phase,
@@ -347,6 +348,15 @@ pub async fn list_online_users(
 }
 
 /// 盤面バイナリを gzip 圧縮して高速配信（版別キャッシュ＋spawn_blocking圧縮＋スタンピード防止）
+// 空の勢力一覧でも、配列形式を変えずに対応する盤面を識別できるようにする。
+fn with_board_generation(mut response: Response, season: i64, map: u64) -> Response {
+    response.headers_mut().insert(
+        "x-board-generation",
+        HeaderValue::from_str(&format!("{season}:{map}")).expect("numeric generation"),
+    );
+    response
+}
+
 pub async fn board_snapshot(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,
@@ -370,9 +380,9 @@ pub async fn board_snapshot(
             && c.map_generation == state.map_generation.load(Ordering::Acquire)
             && c.version == state.snapshot_version.load(Ordering::Acquire)
             && (c.board_width, c.board_height) == (board.width, board.height))
-            .then(|| (c.version, c.board_width, c.board_height, c.gz_bytes.clone(), false))
+            .then(|| (c.version, c.board_width, c.board_height, c.gz_bytes.clone(), false, state.current_season_id(), c.map_generation))
     };
-    let (snapshot_version, board_width, board_height, compressed, is_stale) = if let Some(hit) = lookup() {
+    let (snapshot_version, board_width, board_height, compressed, is_stale, season, map) = if let Some(hit) = lookup() {
         hit
     } else {
         let _refresh_guard = state.snapshot_refresh_lock.lock().await;
@@ -443,7 +453,7 @@ pub async fn board_snapshot(
             if !same_version {
                 // 通常塗りで版だけ進んだ場合は現行版専用キャッシュを汚さず、整合済みの圧縮結果だけ返す。
                 // WS 差分キューから連続再生して追いつける呼び出し元だけがこの経路を使う。
-                break (ver, bw, bh, gz_bytes, true);
+                break (ver, bw, bh, gz_bytes, true, state.current_season_id(), map_generation);
             }
             *guard = Some(crate::state::CachedSnapshot {
                 version: ver, cache_epoch, map_generation,
@@ -451,7 +461,7 @@ pub async fn board_snapshot(
                 gz_bytes: gz_bytes.clone(),
                 cached_at: std::time::Instant::now(),
             });
-            break (ver, bw, bh, gz_bytes, false);
+            break (ver, bw, bh, gz_bytes, false, state.current_season_id(), map_generation);
         }
     };
 
@@ -482,7 +492,7 @@ pub async fn board_snapshot(
         resp.headers_mut()
             .insert(HeaderName::from_static("x-snapshot-version"), val);
     }
-    resp
+    with_board_generation(resp, season, map)
 }
 
 /// 開発度盤面配列 (width × height バイト) を gzip 圧縮して高速配信（版別キャッシュ）
@@ -684,6 +694,11 @@ pub struct FactionSummary {
     pub clock_ticks: i64,
 }
 
+fn factions_response(bytes: Bytes, season: i64, map: u64) -> Response {
+    let response = ([(header::CONTENT_TYPE, "application/json")], bytes).into_response();
+    with_board_generation(response, season, map)
+}
+
 pub async fn list_factions(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,
@@ -695,8 +710,8 @@ pub async fn list_factions(
     }
     let season_id = state.current_season_id();
     let ttl = std::time::Duration::from_secs(FACTIONS_CACHE_TTL_SECS);
-    if let Ok(json_bytes) = state.read_factions_cache(season_id, ttl) {
-        return ([(header::CONTENT_TYPE, "application/json")], json_bytes).into_response();
+    if let Ok((json_bytes, map)) = state.read_factions_cache(season_id, ttl) {
+        return factions_response(json_bytes, season_id, map);
     }
 
     list_factions_with_hook(state, ttl, |_| async {}).await
@@ -718,8 +733,8 @@ where
         let version = super::FactionReadVersion::capture(&state);
         let season_id = version.season_id;
         let epoch_before = match state.read_factions_cache(season_id, ttl) {
-            Ok(json_bytes) => {
-                return ([(header::CONTENT_TYPE, "application/json")], json_bytes).into_response();
+            Ok((json_bytes, map)) => {
+                return factions_response(json_bytes, season_id, map);
             }
             Err(epoch) => epoch,
         };
@@ -861,13 +876,9 @@ where
             Err(e) => return api_internal_err("勢力一覧シリアライズ失敗", e),
         };
         let json_bytes = Bytes::from(json_vec);
-        let _ = state.store_factions_cache_if_fresh(season_id, epoch_before, json_bytes.clone());
+        let _ = state.store_factions_cache_if_fresh(season_id, version.map, epoch_before, json_bytes.clone());
 
-        return (
-            [(header::CONTENT_TYPE, "application/json")],
-            json_bytes,
-        )
-            .into_response();
+        return factions_response(json_bytes, season_id, version.map);
     }
     api_err(
         StatusCode::SERVICE_UNAVAILABLE,

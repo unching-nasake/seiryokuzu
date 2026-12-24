@@ -584,32 +584,30 @@ it('旧サーバーの unverifiedLegacy 応答では再接続ループせず、�
   }
 });
 
-it.each(['反映前', '反映後', '取得失敗後'])('外交応答待ちに勢力一覧の%sに改名が届くと未反映時だけ1回再取得する', async timing => {
+it.each(['反映前', '反映後', '取得失敗後', '盤面待ち'])('外交応答待ちに勢力一覧の%sに改名が届くと補完が必要な場合だけ1回再取得する', async timing => {
   let resolveDiplomacy!: (v: unknown) => void;
   const diplomacyPromise = new Promise((r) => { resolveDiplomacy = r; });
   const failed = timing === '取得失敗後';
+  const waiting = timing === '盤面待ち';
   const setFactions = vi.fn();
   const scheduleListFactions = vi.fn();
   const stateRef = {
     current: {
       factions: failed ? [] : [{ id: 1, name: '旧名' }],
       user: null,
-      season: { season_id: 1, phase: 'active', tick_number: 1, next_tick_unix: 0 },
+      season: { season_id: 1, map_generation: 4, phase: 'active', tick_number: 1, next_tick_unix: 0 },
       diplomacy: { wars: [], truces: [], ceasefire_proposals: [] },
     },
   };
 
   const seasonSpy = vi.spyOn(api, 'getSeasonStatus').mockResolvedValue({
-    season_id: 1,
-    phase: 'active',
-    tick_number: 1,
-    next_tick_unix: 0,
+    ...stateRef.current.season,
   } as Awaited<ReturnType<typeof api.getSeasonStatus>>);
   const factionsSpy = vi.spyOn(api, 'listFactions').mockResolvedValue([
-    { id: 1, name: '旧名', color_id: 1 },
-    { id: 2, name: '新設勢力', color_id: 2 },
+    { id: 1, name: '旧名', color_id: 1, season_id: 1, map_generation: 4 },
+    { id: 2, name: '新設勢力', color_id: 2, season_id: 1, map_generation: 4 },
   ] as unknown as Awaited<ReturnType<typeof api.listFactions>>);
-  const latest = [{ id: 1, name: '新名', color_id: 1 }];
+  const latest = [{ id: 1, name: '新名', color_id: 1, season_id: 1, map_generation: 4 }];
   if (failed) factionsSpy.mockRejectedValueOnce(new ApiError(503, 'busy')).mockResolvedValueOnce(latest as never);
   const diplomacySpy = vi
     .spyOn(api, 'getDiplomacy')
@@ -657,12 +655,19 @@ it.each(['反映前', '反映後', '取得失敗後'])('外交応答待ちに勢
       unmountedRef: { current: false },
     } as unknown as Parameters<typeof useMetadataSync>[0]);
 
+    if (failed) {
+      vi.useFakeTimers();
+      vi.stubGlobal('window', globalThis);
+      scheduleListFactions.mockImplementation(sync.scheduleListFactions);
+    }
+    sync.noteFactionBoard(waiting ? '1:3' : '1:4');
     const refreshPromise = sync.refreshMetadata(false);
     const pending = timing === '反映前';
     if (!pending) {
       await Promise.resolve();
       await Promise.resolve();
-      if (failed) expect(sync.listFactionsFailedRef.current).toBe(true);
+      if (waiting) expect(setFactions).not.toHaveBeenCalled();
+      else if (failed) expect(sync.listFactionsFailedRef.current).toBe(true);
       else expect(setFactions).toHaveBeenCalledWith(expect.arrayContaining([
         expect.objectContaining({ id: 2, name: '新設勢力' }),
       ]));
@@ -675,6 +680,7 @@ it.each(['反映前', '反映後', '取得失敗後'])('外交応答待ちに勢
       {
         stateRef: stateRef as never,
         listFactionsGenRef: sync.listFactionsGenRef,
+        pendingFactionsRef: sync.pendingFactionsRef,
         listFactionsFailedRef: sync.listFactionsFailedRef,
         inFlightListFactionsCountRef: sync.inFlightListFactionsCountRef,
         setFactions,
@@ -684,10 +690,11 @@ it.each(['反映前', '反映後', '取得失敗後'])('外交応答待ちに勢
         pushNotification: vi.fn(),
       } as never
     );
-    expect(scheduleListFactions).toHaveBeenCalledTimes(pending || failed ? 1 : 0);
+    expect(scheduleListFactions).toHaveBeenCalledTimes(pending || failed || waiting ? 1 : 0);
 
     // 外交応答が完了しても改名前の一覧で上書きしない。
     const callsAfterRename = setFactions.mock.calls.length;
+    if (waiting) sync.noteFactionBoard('1:4');
     resolveDiplomacy({ wars: [], truces: [], ceasefire_proposals: [] });
     await refreshPromise;
     expect(setFactions).toHaveBeenCalledTimes(callsAfterRename);
@@ -695,7 +702,8 @@ it.each(['反映前', '反映後', '取得失敗後'])('外交応答待ちに勢
 
     if (failed) {
       expect(factionsSpy).toHaveBeenCalledTimes(1);
-      await sync.refreshFactionsNow();
+      // 予約した補完取得だけを実行し、通信の完了まで進める。
+      await vi.runOnlyPendingTimersAsync();
       stateRef.current.factions = latest;
       expect(setFactions).toHaveBeenLastCalledWith(latest);
       expect(factionsSpy).toHaveBeenCalledTimes(2);
@@ -707,6 +715,7 @@ it.each(['反映前', '反映後', '取得失敗後'])('外交応答待ちに勢
       {
         stateRef: stateRef as never,
         listFactionsGenRef: sync.listFactionsGenRef,
+        pendingFactionsRef: sync.pendingFactionsRef,
         listFactionsFailedRef: sync.listFactionsFailedRef,
         inFlightListFactionsCountRef: sync.inFlightListFactionsCountRef,
         setFactions,
@@ -716,8 +725,12 @@ it.each(['反映前', '反映後', '取得失敗後'])('外交応答待ちに勢
         pushNotification: vi.fn(),
       } as never
     );
-    expect(scheduleListFactions).toHaveBeenCalledTimes(pending || failed ? 1 : 0);
+    expect(scheduleListFactions).toHaveBeenCalledTimes(pending || failed || waiting ? 1 : 0);
   } finally {
+    if (failed) {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
     seasonSpy.mockRestore();
     factionsSpy.mockRestore();
     diplomacySpy.mockRestore();

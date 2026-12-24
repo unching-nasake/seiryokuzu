@@ -2,6 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, api, isResolvedJoinRequestError, setActiveAdminSessionId } from './api';
 
 describe('api client', () => {
+  it('空の勢力一覧にも盤面世代を引き継ぐ', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json([], { headers: { 'x-board-generation': '9:4' } })));
+    const rows = await api.listFactions();
+    expect(rows).toHaveLength(0);
+    expect(rows.boardGeneration).toBe('9:4');
+  });
+
   it('管理者ログアウトは画面で確認したセッションを指定する', async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true }));
     vi.stubGlobal('fetch', fetchMock);

@@ -643,6 +643,7 @@ export interface TimelapseAllianceHistoryEntry {
 }
 
 export interface SeasonStatus {
+  map_generation?: number;
   season_id: number;
   season_number?: number;
   season_start_unix?: number;

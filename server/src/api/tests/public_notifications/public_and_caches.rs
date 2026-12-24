@@ -24,7 +24,14 @@ async fn public_refresh_waiters_rebuild_caches_for_the_new_season() {
     assert!(futures_util::poll!(&mut diplomacy).is_pending());
     state.season_id.store(2, std::sync::atomic::Ordering::Release);
     drop(locks);
-    for response in [online.await, factions.await, rankings.await, diplomacy.await] {
+    let factions = factions.await;
+    let map = state.map_generation.load(std::sync::atomic::Ordering::Acquire);
+    let cached = list_factions(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+    let snapshot = board_snapshot(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+    for response in [&factions, &cached, &snapshot] {
+        assert_eq!(response.headers()["x-board-generation"], format!("2:{map}"));
+    }
+    for response in [online.await, factions, rankings.await, diplomacy.await] {
         assert_eq!(response.status(), StatusCode::OK);
     }
     let ttl = std::time::Duration::from_secs(60);

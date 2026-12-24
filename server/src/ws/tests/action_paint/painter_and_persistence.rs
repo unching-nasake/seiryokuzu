@@ -417,7 +417,7 @@ async fn single_paint_invalidates_only_factions_cache_without_clearing_unrelated
         .unwrap();
 
     let now_inst = std::time::Instant::now();
-    *state.factions_cache.write() = Some((1, now_inst, Bytes::from_static(b"[]")));
+    *state.factions_cache.write() = Some((1, state.map_generation.load(std::sync::atomic::Ordering::Acquire), now_inst, Bytes::from_static(b"[]")));
     *state.player_rankings_cache.write() = Some((1, now_inst, Bytes::from_static(b"[]")));
     *state.online_users_cache.write() = Some((1, now_inst, Bytes::from_static(b"{}")));
     *state.diplomacy_cache.write() = Some(Arc::new(crate::state::CachedDiplomacyPublic {
