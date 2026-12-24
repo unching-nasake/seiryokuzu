@@ -17,12 +17,12 @@ export function prepareFrame(
     packCellToRgba8ui(raw, i, gpu, ticks, layers);
     const off = i * 4;
     if (!hasOldCore && isPackedOldCoreCell(gpu, off)) hasOldCore = true;
-    if (owners && (raw[i * CELL_BYTES] & 1)) {
-      owners[i] = raw[i * CELL_BYTES + 4] | (raw[i * CELL_BYTES + 5] << 8);
-    }
-    if (!counts) continue;
+    if (!owners && !counts) continue;
     const fid = gpu[off + 2] | (gpu[off + 3] << 8);
     if (fid === GPU_SEA_FACTION_ID) continue;
+    // 旧録画の予約 ID は従来の labelOwners と同じ値を残す。
+    if (owners) owners[i] = fid || (raw[i * CELL_BYTES + 4] | (raw[i * CELL_BYTES + 5] << 8));
+    if (!counts) continue;
     totalLandCells++;
     if (!fid) continue;
     occupiedCells++;

@@ -22,6 +22,11 @@ it('計算中の次に表示対象を優先し、中止済みの先読みは転�
     return queue.run(signal, false, raw, 10, 10, false, false);
   });
   const done = Promise.allSettled(jobs);
+  // 先読み実行中のシークは先行ジョブ完了前でも表示できる。
+  const direct = await queue.run(new AbortController().signal, true, new Uint8Array(2000000),
+    10, 10, false, false);
+  expect(direct.gpu.length).toBe(1000000);
+  expect(sent).toEqual([0]);
   controllers[2].abort();
   queue.prioritize(controllers[3].signal);
   complete();

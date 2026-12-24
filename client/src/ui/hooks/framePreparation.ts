@@ -26,13 +26,14 @@ export class FramePreparation {
 
   run(signal: AbortSignal, foreground: boolean, ...args: Parameters<typeof prepareFrame>): Promise<Frame> {
     signal.throwIfAborted();
-    if (args[0].length < 250000 * 8 || typeof Worker === 'undefined' || this.failed) {
+    // シーク・初回表示は Worker の起動や先行ジョブを待たない。
+    if (foreground || this.promoted.has(signal) || args[0].length < 250000 * 8 ||
+        typeof Worker === 'undefined' || this.failed) {
       return Promise.resolve({ raw: args[0], ...prepareFrame(...args) });
     }
     return new Promise((resolve, reject) => {
       const job = { args, signal, resolve, reject };
-      if (foreground || this.promoted.has(signal)) this.queue.unshift(job);
-      else this.queue.push(job);
+      this.queue.push(job);
       this.pump();
     });
   }
