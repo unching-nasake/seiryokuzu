@@ -11,6 +11,29 @@ import * as sound from '../../../shared/sound';
 import { makeDeps, SentActionItem } from './netWorkerHandler.testHelpers';
 
 describe('netWorkerHandler (metadata & events)', () => {
+  it.each([40, -8, 0, undefined])('決算通知の確定増減だけを一度表示する %s', delta => {
+    const { deps } = makeDeps({ userInitializedRef: { current: true } });
+    const cur = deps.params.stateRef.current;
+    Object.assign(cur.season, { season_id: 1, map_generation: 3 });
+    cur.factions[0].points = 100;
+    const handler = createNetWorkerMessageHandler(deps, vi.fn());
+    const send = (map: number) => handler({ data: { type: 'serverEvent', wsGen: 3,
+      event: { type: 'hourly_tick', season_id: 1, map_generation: map, tick_number: 10,
+        settled: true, settlement_deltas: delta === undefined ? undefined : { 1: delta } },
+    } } as MessageEvent);
+    send(2);
+    expect(deps.params.fxListRef.current).toHaveLength(0);
+    send(3);
+    expect(cur.factions[0].points).toBe(100);
+    cur.factions = [...cur.factions];
+    cur.factions[0].points = 140;
+    send(3);
+    cur.factions[0].points = 177;
+    expect(deps.params.fxListRef.current).toHaveLength(1);
+    expect(deps.params.fxListRef.current[0].amount).toBe(delta);
+    if (delta === undefined) expect(deps.params.fxListRef.current[0].text).toBe('決算完了');
+  });
+
   it('WS購読前の初期HTTP取得だけでは完了扱いにせず、初回tickSync後に一度同期し購読後発行済みだけ再利用する', () => {
     const wsSubscribedKeyRef = { current: null as string | null };
     const lastRefreshStartedSubscribedKeyRef = { current: null as string | null };

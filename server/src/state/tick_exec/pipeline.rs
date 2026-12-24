@@ -489,6 +489,8 @@ impl AppState {
                 extinction_loot_logs.push((victim_u16, att_u16, loot));
             }
         }
+        // 残高差には滅亡報酬等も含まれるため、決算分だけを確定後の通知に渡す。
+        let mut settlement_deltas = HashMap::new();
         // Step 2 決算反映（生存勢力の純増減を投影残高と差分へ加算）
         if will_settle {
             for (&fid_u16, snap) in &economy_by_faction {
@@ -496,6 +498,8 @@ impl AppState {
                     continue;
                 }
                 let delta = snap.net;
+                let before = projected_points.get(&i64::from(fid_u16)).copied().unwrap_or(0);
+                settlement_deltas.insert(fid_u16, before.saturating_add(delta).saturating_sub(before));
                 if delta != 0 {
                     let fid_i64 = i64::from(fid_u16);
                     let bal = projected_points.entry(fid_i64).or_insert(0);
@@ -989,6 +993,7 @@ impl AppState {
         self.invalidate_factions_cache();
         drop(rankings_guard);
 
+        settlement_deltas.retain(|fid, _| !extinct_fid_set.contains(&i64::from(*fid)));
         let effective_slot_now = slot_now.unwrap_or(target_now);
         let tick_num = self.tick_number_at(effective_slot_now);
         let phase = self.phase_at(target_now);
@@ -1005,6 +1010,7 @@ impl AppState {
             should_auto_freeze,
             is_boundary,
             will_settle,
+            &settlement_deltas,
             should_refill_ap,
             next_settlement_elapsed,
             next_boost,

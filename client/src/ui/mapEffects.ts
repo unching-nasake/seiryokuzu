@@ -280,5 +280,3 @@ export function diplomacyChanges(
   }
   return peace;
 }
-
-export const pendingSettlement = new WeakMap<object, { id: number; points: number; at: number }>();

@@ -1,5 +1,5 @@
 import { isAtWarInDiplomacy } from '../serverEvent/helpers';
-import { boardChanges, emit, level, tint, pendingSettlement } from '../../mapEffects';
+import { boardChanges, emit, level, tint } from '../../mapEffects';
 import { LAYER_HEATMAP_VALUE_MIN_ZOOM } from '../../../shared/layerHeatmap';
 import { autoPaintTargetsIntersectDirtyRects } from '../../../shared/autoPaint';
 import { resolveSupport } from '../../../shared/diplomacy';
@@ -540,6 +540,7 @@ function finalizeDirtyRectUpdate(
 }
 
 interface NetWorkerHandlerState {
+  lastSettlement?: { season: number; map: number; tick: number };
   batchReconciler: ReturnType<typeof createBatchCellReconciler>;
   activeWsConnSeq: number | null;
   legacySessionWarningShown: boolean;
@@ -1527,7 +1528,7 @@ if (
 }
 if (e?.type === 'season_reset' || e?.type === 'map_regenerated') {
   params.fxListRef.current = [];
-  pendingSettlement.delete(params.fxListRef);
+  state.lastSettlement = undefined;
 } else if (!params.timelapseModeRef.current && e) {
   const cur = params.stateRef.current;
   const now = performance.now();
@@ -1557,8 +1558,20 @@ if (e?.type === 'season_reset' || e?.type === 'map_regenerated') {
   }
   if (e.type === 'hourly_tick' && e.settled === true) {
     const mine = cur.factions.find((f) => f.id === cur.user?.faction_id);
-    if (mine?.points !== undefined) {
-      pendingSettlement.set(params.fxListRef, { id: mine.id, points: mine.points, at: now });
+    const { season_id: season, map_generation: map, tick_number: tick } = e;
+    const last = state.lastSettlement;
+    if (mine && season === cur.season.season_id && map === cur.season.map_generation &&
+        Number.isSafeInteger(map) && Number.isSafeInteger(tick) &&
+        !(last && last.season === season && last.map === map && last.tick >= tick)) {
+      state.lastSettlement = { season, map, tick };
+      const delta = e.settlement_deltas?.[mine.id];
+      const amount = Number.isSafeInteger(delta) ? delta : undefined;
+      emit(params.fxListRef.current, {
+        kind: 'settlement', banner: true, x: 0, y: 0, color: tint(mine.color_id),
+        startedAt: now, duration: 2000, amount,
+        text: amount === undefined ? '決算完了' : cur.season.point_unit ?? '💰',
+      });
+      deps.renderer.requestRender();
       params.scheduleListFactions(true);
     }
   }
