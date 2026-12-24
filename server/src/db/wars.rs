@@ -176,7 +176,7 @@ pub async fn preview_join_opponents(
          JOIN war_roster d ON d.war_id=me.war_id AND d.attacking!=me.attacking
          JOIN campaigns c ON c.id=d.war_id
          WHERE me.war_id=?1 AND me.fid=?3 AND c.season_id=?2
-           AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
+           AND NOT EXISTS(SELECT 1 FROM closed_opponents x WHERE x.war_id=d.war_id AND x.fid=?3 AND x.opponent=d.fid) AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
            AND (d.protectorate_id IS NULL OR d.protectorate_active)
            AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=?2 AND ef.id=d.fid AND ef.is_extinct=0)
            AND NOT EXISTS(SELECT 1 FROM diplomacy_truces t
@@ -201,7 +201,7 @@ pub async fn preview_join_opponents(
          JOIN diplomacy_truces t ON t.season_id=?2 AND t.faction_a=min(?3,d.fid) AND t.faction_b=max(?3,d.fid)
            AND t.remaining_ticks>0
          WHERE me.war_id=?1 AND me.fid=?3 AND c.season_id=?2
-           AND d.joined=1 AND d.alive
+           AND NOT EXISTS(SELECT 1 FROM closed_opponents x WHERE x.war_id=d.war_id AND x.fid=?3 AND x.opponent=d.fid) AND d.joined=1 AND d.alive
            AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
            AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=?2 AND ef.id=d.fid AND ef.is_extinct=0)
            AND NOT {non_aggression}
@@ -478,12 +478,12 @@ pub async fn has_invitation<'e>(
            AND NOT a.joined AND a.alliance_id IS NOT NULL
            AND EXISTS(SELECT 1 FROM factions me_f WHERE me_f.season_id=?3 AND me_f.id=?2 AND me_f.is_extinct=0)
            AND EXISTS(SELECT 1 FROM war_roster d WHERE d.war_id=a.war_id AND d.attacking!=a.attacking
-             AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
+             AND NOT EXISTS(SELECT 1 FROM closed_opponents x WHERE x.war_id=d.war_id AND x.fid=?2 AND x.opponent=d.fid) AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
              AND (d.protectorate_id IS NULL OR d.protectorate_active)
              AND (?4 IS NULL OR d.fid=?4))
            AND NOT EXISTS(
              SELECT 1 FROM war_roster d JOIN alliance_members m ON m.faction_id=d.fid AND m.season_id=?3
-             WHERE d.war_id=a.war_id AND d.attacking!=a.attacking AND d.joined=1 AND d.representative IS NOT NULL
+             WHERE d.war_id=a.war_id AND d.attacking!=a.attacking AND NOT EXISTS(SELECT 1 FROM closed_opponents x WHERE x.war_id=d.war_id AND x.fid=?2 AND x.opponent=d.fid) AND d.joined=1 AND d.representative IS NOT NULL
                AND (d.protectorate_id IS NULL OR d.protectorate_active)
                AND m.alliance_id=a.alliance_id))",
     )
@@ -514,7 +514,7 @@ async fn join(
                 ?3, d.war_id
          FROM war_roster d
          JOIN campaigns c ON c.id=d.war_id
-         WHERE d.war_id=?1 AND d.attacking!=?4 AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
+         WHERE d.war_id=?1 AND d.attacking!=?4 AND NOT EXISTS(SELECT 1 FROM closed_opponents x WHERE x.war_id=d.war_id AND x.fid=?2 AND x.opponent=d.fid) AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
            AND (d.protectorate_id IS NULL OR d.protectorate_active)
            AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=c.season_id AND ef.id=d.fid AND ef.is_extinct=0)
            AND NOT EXISTS(
@@ -543,7 +543,7 @@ async fn join(
              JOIN campaigns c ON c.id=d.war_id
              JOIN diplomacy_truces t ON t.season_id=c.season_id
                AND t.faction_a=min(?2,d.fid) AND t.faction_b=max(?2,d.fid)
-             WHERE d.war_id=?1 AND d.attacking!=?3 AND d.joined=1 AND d.alive
+             WHERE d.war_id=?1 AND d.attacking!=?3 AND NOT EXISTS(SELECT 1 FROM closed_opponents x WHERE x.war_id=d.war_id AND x.fid=?2 AND x.opponent=d.fid) AND d.joined=1 AND d.alive
                AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
                AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=c.season_id AND ef.id=d.fid AND ef.is_extinct=0)
                AND NOT {non_aggression}"
@@ -563,8 +563,10 @@ async fn join(
              (SELECT faction_a FROM diplomacy_wars WHERE war_id=?1 UNION SELECT faction_b FROM diplomacy_wars WHERE war_id=?1) RETURNING id")
             .bind(war).fetch_all(&mut *db).await?;
         broken.sort_unstable();
-        sqlx::query("DELETE FROM war_offers WHERE war_id=?")
-            .bind(war)
+        sqlx::query("DELETE FROM war_offers WHERE war_id=?1 AND EXISTS(
+          SELECT 1 FROM war_joint WHERE war_id=?1 AND ?2 IN (faction_a,faction_b)
+            AND rep_a IN (sender,recipient) AND rep_b IN (sender,recipient))")
+            .bind(war).bind(joiner)
             .execute(&mut *db)
             .await?;
     }
@@ -771,8 +773,12 @@ pub async fn list<'e>(
           'captured',captured,'lost',lost))
           FROM war_roster WHERE war_id=c.id),
         'waiting',(SELECT json_group_array(json_array(attacker,defender)) FROM war_wait WHERE war_id=c.id),
-        'effective_in',(SELECT effective_tick-ticks FROM ceasefire_schedules CROSS JOIN membership_clock
-          WHERE war_id=c.id AND EXISTS(SELECT 1 FROM war_joint WHERE war_id=c.id)),
+        'closed',(SELECT json_group_array(json_array(fid,opponent)) FROM closed_opponents WHERE war_id=c.id),
+        'effective_in',(SELECT effective_tick-ticks FROM resolved_schedules CROSS JOIN membership_clock WHERE war_id=c.id AND EXISTS(SELECT 1 FROM war_joint j WHERE j.war_id=c.id AND j.rep_a IN (rep1,rep2) AND j.rep_b IN (rep1,rep2)) AND
+            (SELECT count(*) FROM (SELECT DISTINCT min(rep_a,rep_b),max(rep_a,rep_b) FROM war_joint WHERE war_id=c.id))=1),
+        'schedules',(SELECT json_group_array(json_object('from',rep1,'to',rep2,'effective_in',effective_tick-ticks))
+          FROM resolved_schedules s CROSS JOIN membership_clock WHERE s.war_id=c.id AND EXISTS(
+            SELECT 1 FROM war_joint j WHERE j.war_id=c.id AND j.rep_a IN (rep1,rep2) AND j.rep_b IN (rep1,rep2))),
         'offers',(SELECT json_group_array(json_object('id',war_offers.id,'from',sender,'to',recipient,
           'expires_in',expires_tick-ticks,'effective_in',effective_tick-ticks)) FROM war_offers CROSS JOIN membership_clock WHERE war_id=c.id))
         FROM campaigns c LEFT JOIN campaign_groups g ON g.war_id=c.id

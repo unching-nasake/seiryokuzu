@@ -327,7 +327,7 @@ export function hasJoinInvitation(c: Campaign, fid: number, d: DiplomacyState) {
   if (!alliance || !me) return false;
   const opponents = c.members.filter(
     m =>
-      Boolean(m.attacking) !== Boolean(me.attacking) &&
+      !c.closed?.some(([who, opp]) => who === fid && opp === m.id) && Boolean(m.attacking) !== Boolean(me.attacking) &&
       m.joined &&
       m.alive &&
       m.leader &&
@@ -367,7 +367,7 @@ export function pendingDiplomacy(d: DiplomacyState, fid: number) {
     const { inTruce, atWar } = opponents ??= campaignOpponents(fid, d);
     return c.members.some(
       m =>
-        Boolean(m.attacking) !== Boolean(me.attacking) &&
+        !c.closed?.some(([who, opp]) => who === fid && opp === m.id) && Boolean(m.attacking) !== Boolean(me.attacking) &&
         m.joined &&
         m.alive &&
         m.leader &&
@@ -457,7 +457,7 @@ export function resolveSupport(d: DiplomacyState, fid: number, enabled = true): 
           const immediateOpps = c.members
             .filter(
               m =>
-                Boolean(m.attacking) !== Boolean(me.attacking) &&
+                !c.closed?.some(([who, opp]) => who === fid && opp === m.id) && Boolean(m.attacking) !== Boolean(me.attacking) &&
                 m.joined &&
                 m.alive &&
                 m.leader &&

@@ -743,6 +743,10 @@ async fn campaign_ceasefire_only_ends_consenting_representatives() {
         .bind(war).fetch_all(&state.pool).await.unwrap();
     assert_eq!(rows, vec![(3,7)]);
     assert!(crate::db::wars::has_invitation(&state.pool,1,4,Some(war),Some(3)).await.unwrap());
+    assert!(!crate::db::wars::has_invitation(&state.pool,1,4,Some(war),Some(2)).await.unwrap());
+    assert_eq!(run("ally", Join { expected_immediate: Some(vec![3]), expected_waiting: Some(vec![]) }).await.status(), StatusCode::OK);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT faction_a FROM diplomacy_wars WHERE faction_b=4").fetch_all(&state.pool).await.unwrap(),vec![3]);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM diplomacy_truces WHERE faction_a=1 AND faction_b=2").fetch_one(&state.pool).await.unwrap(),1);
     assert_eq!(run("tok_z", Propose).await.status(), StatusCode::OK);
 }
 
@@ -783,4 +787,46 @@ async fn alliance_invite_rechecks_protectorate_before_creating_notice() {
             assert_eq!(invite(fid).await.status(), StatusCode::OK);
         }
     }
+}
+
+#[tokio::test]
+async fn campaign_ceasefire_independent_offers_and_schedules() {
+    use WarAction::*;
+    let (state,addr,_) = alliance_fixture().await;
+    sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,3,2,'2026')")
+        .execute(&state.pool).await.unwrap();
+    let war=crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+    let run = |token: &str, action| change_campaign(ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action));
+    for token in ["tok_y","tok_z"] {
+        assert_eq!(run(token,Propose).await.status(),StatusCode::OK);
+    }
+    for offer_id in 1..=2 {
+        assert_eq!(run("tok_x",Respond{offer_id,accept:true}).await.status(),StatusCode::OK);
+        let list=crate::db::wars::list(&state.pool,1).await.unwrap();
+        assert_eq!(list[0]["schedules"].as_array().unwrap().len(),offer_id as usize);
+        assert_eq!(list[0]["offers"].as_array().unwrap().len(),2-offer_id as usize);
+    }
+    sqlx::query("UPDATE membership_clock SET ticks=29").execute(&state.pool).await.unwrap();
+    state.execute_hourly_tick(true).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM diplomacy_truces").fetch_one(&state.pool).await.unwrap(),2);
+}
+
+#[tokio::test]
+async fn campaign_ceasefire_new_leader_signature_survives_transfer() {
+    let (state,addr,generation)=alliance_fixture().await;
+    let war=crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+    let op=|t,a| alliance_op(&state,addr,&generation,t,a);
+    for (token,action) in [
+        ("tok_z",AllianceAction::Apply{alliance_id:1}),
+        ("tok_x",AllianceAction::Review{request_id:1,approve:true}),
+        ("tok_x",AllianceAction::Transfer{alliance_id:1,faction_id:3}),
+    ] { assert_eq!(op(token,action).await.status(),StatusCode::OK); }
+    let run=|token:&str,action| change_campaign(ConnectInfo(addr),State(state.clone()),auth_headers(token),Path(war),Json(action));
+    assert_eq!(run("tok_z",WarAction::Propose).await.status(),StatusCode::OK);
+    assert_eq!(run("tok_y",WarAction::Respond{offer_id:1,accept:true}).await.status(),StatusCode::OK);
+    assert_eq!(op("tok_z",AllianceAction::Transfer{alliance_id:1,faction_id:1}).await.status(),StatusCode::OK);
+    assert_eq!(run("tok_x",WarAction::Propose).await.status(),StatusCode::CONFLICT);
+    sqlx::query("UPDATE membership_clock SET ticks=29").execute(&state.pool).await.unwrap();
+    state.execute_hourly_tick(true).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM diplomacy_truces WHERE faction_a=1 AND faction_b=2").fetch_one(&state.pool).await.unwrap(),1);
 }

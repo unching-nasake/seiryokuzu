@@ -18,10 +18,10 @@ pub async fn deadlines(
 ) -> Result<ProposalWindow, sqlx::Error> {
     let (tick, scheduled, remaining): (i64, bool, Option<i64>) = sqlx::query_as(
         "SELECT ticks,
-    EXISTS(SELECT 1 FROM ceasefire_schedules WHERE season_id=?1 AND war_id=?2
-        AND (?2>0 OR (sender=?3 AND recipient=?4) OR (sender=?4 AND recipient=?3))),
+    EXISTS(SELECT 1 FROM resolved_schedules WHERE season_id=?1 AND war_id=?2
+        AND ((rep1=?3 AND rep2=?4) OR (rep1=?4 AND rep2=?3))),
     (SELECT MAX(until_tick-ticks) FROM ceasefire_cooldowns WHERE season_id=?1 AND war_id=?2
-        AND sender=?3 AND (?2>0 OR recipient=?4) AND until_tick>ticks)
+        AND sender=?3 AND recipient=?4 AND until_tick>ticks)
     FROM membership_clock WHERE id=1",
     )
     .bind(season)
@@ -105,13 +105,11 @@ pub async fn advance_at_tick_with_plans(
     .await?;
     expired.extend(joint);
     let mut due: Vec<(i64, i64, i64, i64, String)> = sqlx::query_as(
-        "DELETE FROM ceasefire_schedules WHERE season_id=? AND effective_tick<=?
-         RETURNING effective_tick,war_id,sender,recipient,terms_json",
-    )
-    .bind(season)
-    .bind(tick)
-    .fetch_all(&mut **tx)
-    .await?;
+        "SELECT effective_tick,war_id,rep1,rep2,terms_json FROM resolved_schedules
+         WHERE season_id=? AND effective_tick<=? AND rep1 IS NOT NULL AND rep2 IS NOT NULL",
+    ).bind(season).bind(tick).fetch_all(&mut **tx).await?;
+    sqlx::query("DELETE FROM ceasefire_schedules WHERE season_id=? AND effective_tick<=?")
+        .bind(season).bind(tick).execute(&mut **tx).await?;
     // pipeline.rs の事前計画と同じ発効順 (effective_tick, war_id, sender, recipient) に統一する
     due.sort_by_key(|&(eff, war, sender, recipient, _)| (eff, war, sender, recipient));
     let mut notices = Vec::new();
@@ -126,13 +124,7 @@ pub async fn advance_at_tick_with_plans(
             // 交戦レコード削除前に、実際に一括停戦の対象となる勢力と現代表を確定しログと通知の対象をそろえる
             // 発効前に盟主が替わった場合は同じ陣営の現盟主へ引き継ぐ。
             // 無所属の保護国・宗主国には別勢力の合意を引き継がせない。
-            let current_rep = |id: i64| sqlx::query_scalar::<_, i64>(
-                "SELECT DISTINCT r.representative FROM war_members old
-                 JOIN war_roster r ON r.war_id=old.war_id AND r.attacking=old.attacking
-                 WHERE old.war_id=? AND old.fid=? AND old.seat IS NOT NULL AND r.alliance_id IS NOT NULL")
-                .bind(war).bind(id);
-            let rep1 = current_rep(a).fetch_optional(&mut **tx).await?.unwrap_or(a);
-            let rep2 = current_rep(b).fetch_optional(&mut **tx).await?.unwrap_or(b);
+            let (rep1,rep2) = (a,b);
             let joint_rows: Vec<(i64, i64, i64, i64)> = sqlx::query_as(
                 "SELECT faction_a, faction_b, rep_a, rep_b FROM war_joint WHERE war_id = ?1 AND rep_a IN (?2,?3) AND rep_b IN (?2,?3)",
             )
@@ -958,6 +950,12 @@ async fn end_joint_scope(
         .execute(&mut *db)
         .await?;
     }
+    // 未参戦席を残す場合も、合意済みの相手とはこの戦役で再戦しない。
+    sqlx::query("INSERT OR IGNORE INTO closed_opponents
+        SELECT m.war_id,m.fid,d.fid FROM war_roster m JOIN war_roster d
+        ON d.war_id=m.war_id AND d.attacking!=m.attacking
+        WHERE m.war_id=?1 AND NOT m.joined AND m.representative IN (?2,?3) AND d.representative IN (?2,?3)")
+        .bind(war).bind(a).bind(b).execute(&mut *db).await?;
     // 脱退国の個別戦争が残っても、一括停戦で終了した陣営（攻撃側・防衛側とも）の未参戦招待は閉じる。
     sqlx::query(
         "DELETE FROM war_members

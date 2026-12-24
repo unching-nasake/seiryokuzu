@@ -692,17 +692,17 @@ pub(super) async fn step_ceasefires(
         };
 
         let scheduled_rows = sqlx::query(
-            "SELECT war_id, sender, recipient FROM ceasefire_schedules WHERE season_id = ?",
+            "SELECT war_id, rep1 sender, rep2 recipient FROM resolved_schedules WHERE season_id = ? AND rep1 IS NOT NULL AND rep2 IS NOT NULL",
         )
         .bind(season_id)
         .fetch_all(&mut **tx)
         .await?;
         let mut scheduled_ceasefires: HashSet<(i64, i64)> = HashSet::new();
-        let mut scheduled_war_ids: HashSet<i64> = HashSet::new();
+        let mut scheduled_war_ids: HashSet<(i64,(i64,i64))> = HashSet::new();
         for r in scheduled_rows {
             let wid: i64 = r.get("war_id");
             if wid > 0 {
-                scheduled_war_ids.insert(wid);
+                scheduled_war_ids.insert((wid,war_pair(r.get("sender"),r.get("recipient"))));
             } else {
                 scheduled_ceasefires.insert(war_pair(r.get("sender"), r.get("recipient")));
             }
@@ -719,14 +719,14 @@ pub(super) async fn step_ceasefires(
         .fetch_all(&mut **tx)
         .await?;
         let mut joint_pairs: HashSet<(i64, i64)> = HashSet::new();
-        let mut joint_wars: BTreeMap<i64, (i64, i64, BTreeSet<i64>, BTreeSet<i64>)> =
+        let mut joint_wars: BTreeMap<(i64,(i64,i64)), (i64, i64, BTreeSet<i64>, BTreeSet<i64>)> =
             BTreeMap::new();
         for (wid, fa, fb, rep_a, rep_b) in joint_rows {
             joint_pairs.insert(war_pair(fa, fb));
             let base_a = rep_a.min(rep_b);
             let base_b = rep_a.max(rep_b);
             let entry = joint_wars
-                .entry(wid)
+                .entry((wid,(base_a,base_b)))
                 .or_insert_with(|| (base_a, base_b, BTreeSet::new(), BTreeSet::new()));
             if rep_a == entry.0 {
                 entry.2.insert(fa);
@@ -988,8 +988,8 @@ pub(super) async fn step_ceasefires(
             sum / (camp.len() as f64)
         };
 
-        let mut pending_war_ids: HashSet<i64> = HashSet::new();
-        let mut handled_war_ids: HashSet<i64> = HashSet::new();
+        let mut pending_war_ids: HashSet<(i64,(i64,i64))> = HashSet::new();
+        let mut handled_war_ids: HashSet<(i64,(i64,i64))> = HashSet::new();
         let offer_rows: Vec<(i64, i64, i64, i64, i64)> = sqlx::query_as(
             "SELECT o.id, o.war_id, o.sender, o.recipient, o.effective_tick
              FROM war_offers o
@@ -1002,10 +1002,11 @@ pub(super) async fn step_ceasefires(
         .fetch_all(&mut **tx)
         .await?;
         for (offer_id, wid, sender_rep, recv_rep, effective_tick) in offer_rows {
-            if scheduled_war_ids.contains(&wid) || ctx.human_fids.contains(&recv_rep) {
+            let key=(wid,war_pair(sender_rep,recv_rep));
+            if scheduled_war_ids.contains(&key) || ctx.human_fids.contains(&recv_rep) {
                 continue;
             }
-            let Some((rep_a, rep_b, camp_a, camp_b)) = joint_wars.get(&wid) else {
+            let Some((rep_a, rep_b, camp_a, camp_b)) = joint_wars.get(&key) else {
                 continue;
             };
             let (recv_avg, s_rep) = if recv_rep == *rep_a {
@@ -1016,8 +1017,8 @@ pub(super) async fn step_ceasefires(
             let sender_name = ctx.faction_names.get(&sender_rep).cloned().unwrap_or_default();
             let recv_name = ctx.faction_names.get(&recv_rep).cloned().unwrap_or_default();
             if recv_avg >= 0.5 {
-                sqlx::query("DELETE FROM war_offers WHERE war_id = ?")
-                    .bind(wid)
+                sqlx::query("DELETE FROM war_offers WHERE war_id=?1 AND sender IN (?2,?3) AND recipient IN (?2,?3)")
+                    .bind(wid).bind(s_rep).bind(recv_rep)
                     .execute(&mut **tx)
                     .await?;
                 let res = sqlx::query(
@@ -1043,8 +1044,8 @@ pub(super) async fn step_ceasefires(
                     .bind(&ctx.now)
                     .execute(&mut **tx)
                     .await?;
-                    scheduled_war_ids.insert(wid);
-                    handled_war_ids.insert(wid);
+                    scheduled_war_ids.insert(key);
+                    handled_war_ids.insert(key);
                     report.campaign_ceasefires_scheduled += 1;
                 }
             } else if recv_avg <= -0.5 {
@@ -1064,20 +1065,20 @@ pub(super) async fn step_ceasefires(
                     .bind(&ctx.now)
                     .execute(&mut **tx)
                     .await?;
-                    handled_war_ids.insert(wid);
-                    effects.rejected_campaign_cooldowns.push((wid, s_rep));
+                    handled_war_ids.insert(key);
+                    effects.rejected_campaign_cooldowns.push((wid, s_rep, recv_rep));
                     report.ceasefires_rejected += 1;
                 }
             } else {
-                pending_war_ids.insert(wid);
+                pending_war_ids.insert(key);
             }
         }
 
         let mut joint_candidates: Vec<(i64, i64, i64, f64, f64)> = Vec::new();
-        for (&wid, (rep_a, rep_b, camp_a, camp_b)) in &joint_wars {
-            if scheduled_war_ids.contains(&wid)
-                || pending_war_ids.contains(&wid)
-                || handled_war_ids.contains(&wid)
+        for (&key @ (wid,_), (rep_a, rep_b, camp_a, camp_b)) in &joint_wars {
+            if scheduled_war_ids.contains(&key)
+                || pending_war_ids.contains(&key)
+                || handled_war_ids.contains(&key)
                 || ctx.human_fids.contains(rep_a)
                 || ctx.human_fids.contains(rep_b)
             {
@@ -1101,11 +1102,11 @@ pub(super) async fn step_ceasefires(
         for (wid, s_rep, r_rep, _, r_avg) in joint_candidates.into_iter().take(3) {
             if is_in_cooldown(
                 &state.campaign_ceasefire_reject_cooldown,
-                &(wid, s_rep),
+                &(wid, s_rep, r_rep),
                 crate::state::CEASEFIRE_REJECT_COOLDOWN_SECS,
             ) || is_in_cooldown(
                 &state.campaign_ceasefire_cancel_cooldown,
-                &(wid, s_rep),
+                &(wid, s_rep, r_rep),
                 crate::state::CEASEFIRE_CANCEL_COOLDOWN_SECS,
             ) {
                 continue;
@@ -1133,9 +1134,9 @@ pub(super) async fn step_ceasefires(
                 let s_name = ctx.faction_names.get(&s_rep).cloned().unwrap_or_default();
                 let r_name = ctx.faction_names.get(&r_rep).cloned().unwrap_or_default();
                 if r_avg >= 0.5 {
-                    sqlx::query("DELETE FROM war_offers WHERE war_id = ?")
-                        .bind(wid)
-                        .execute(&mut **tx)
+                    sqlx::query("DELETE FROM war_offers WHERE war_id=?1 AND sender IN (?2,?3) AND recipient IN (?2,?3)")
+                    .bind(wid).bind(s_rep).bind(r_rep)
+                    .execute(&mut **tx)
                         .await?;
                     let res = sqlx::query(
                         "INSERT OR IGNORE INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick)
@@ -1160,7 +1161,7 @@ pub(super) async fn step_ceasefires(
                         .bind(&ctx.now)
                         .execute(&mut **tx)
                         .await?;
-                        scheduled_war_ids.insert(wid);
+                        scheduled_war_ids.insert((wid,war_pair(s_rep,r_rep)));
                         report.campaign_ceasefires_scheduled += 1;
                     }
                 } else if r_avg <= -0.5 {
@@ -1179,7 +1180,7 @@ pub(super) async fn step_ceasefires(
                     .bind(&ctx.now)
                     .execute(&mut **tx)
                     .await?;
-                    effects.rejected_campaign_cooldowns.push((wid, s_rep));
+                    effects.rejected_campaign_cooldowns.push((wid, s_rep, r_rep));
                     report.ceasefires_rejected += 1;
                 }
                 break;

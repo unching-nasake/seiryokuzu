@@ -1222,6 +1222,8 @@ export interface Campaign {
   members: WarParticipant[];
   waiting: [number, number][];
   effective_in?: number | null;
+  closed?: [number, number][];
+  schedules?: {from:number; to:number; effective_in:number}[];
   offers: (CeasefireTiming & { id: number; from: number; to: number })[];
 }
 export type WarAction =

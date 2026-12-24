@@ -2144,3 +2144,15 @@ async fn migrate_schema_v31_to_v32_adds_nullable_agreed_debt_floor_idempotently(
             .unwrap();
     assert!(cols.iter().any(|c| c.1 == "agreed_debt_floor"));
 }
+
+#[tokio::test]
+async fn migrate_schema_v33_preserves_offer_ids_and_parallel_pairs() {
+    let pool=init_memory_db().await.unwrap();
+    for sql in ["DROP TABLE war_offers","CREATE TABLE war_offers(id INTEGER PRIMARY KEY AUTOINCREMENT, war_id INTEGER,sender INTEGER,recipient INTEGER,expires_tick INTEGER,effective_tick INTEGER, UNIQUE(war_id,sender))",
+        "INSERT INTO war_offers VALUES(8,1,1,2,20,30)","PRAGMA user_version=32"] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    sqlx::query("INSERT INTO war_offers VALUES(9,1,1,3,20,30)").execute(&pool).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT id FROM war_offers ORDER BY id").fetch_all(&pool).await.unwrap(),vec![8,9]);
+}

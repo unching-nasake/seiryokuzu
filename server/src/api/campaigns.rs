@@ -142,7 +142,7 @@ async fn change(
             WarAction::Propose | WarAction::ProposeTo { .. } => {
                 if let Some(remain) = remaining_cooldown_secs(
                     &state.campaign_ceasefire_reject_cooldown,
-                    &(war, fid),
+                    &(war, fid, other),
                     crate::state::CEASEFIRE_REJECT_COOLDOWN_SECS,
                 ) {
                     return Err(api_err(
@@ -155,7 +155,7 @@ async fn change(
                 }
                 if let Some(remain) = remaining_cooldown_secs(
                     &state.campaign_ceasefire_cancel_cooldown,
-                    &(war, fid),
+                    &(war, fid, other),
                     crate::state::CEASEFIRE_CANCEL_COOLDOWN_SECS,
                 ) {
                     return Err(api_err(
@@ -204,12 +204,12 @@ async fn change(
                     "DELETE FROM war_offers WHERE id=? AND war_id=? AND sender=? AND recipient=? AND expires_tick>(SELECT ticks FROM membership_clock) RETURNING effective_tick")
                     .bind(offer_id).bind(war).bind(other).bind(fid).fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(stale)?;
                 if accept {
-                    sqlx::query("DELETE FROM war_offers WHERE war_id=?").bind(war).execute(&mut *tx).await.map_err(db)?;
+                    sqlx::query("DELETE FROM war_offers WHERE war_id=? AND sender=? AND recipient=?").bind(war).bind(fid).bind(other).execute(&mut *tx).await.map_err(db)?;
                     sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick) VALUES(?,?,?,?,?)")
                         .bind(season).bind(war).bind(other).bind(fid).bind(effective).execute(&mut *tx).await.map_err(db)?;
                     "一括停戦承認（発効待ち）"
                 } else {
-                    reject_cd_key = Some((war, other));
+                    reject_cd_key = Some((war, other, fid));
                     "一括停戦拒否"
                 }
             }
@@ -222,7 +222,7 @@ async fn change(
         WarAction::Cancel { .. } | WarAction::Respond { accept: false, .. }
     );
     let cancel_cd_key = if matches!(action, WarAction::Cancel { .. }) {
-        Some((war, fid))
+        Some((war, fid, b))
     } else {
         None
     };
