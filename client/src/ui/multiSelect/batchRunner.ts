@@ -196,7 +196,7 @@ export function sendBatchSingleAction(
       colorId,
       costAp,
       costKnown: true,
-      ...(warTargetFactionId && warTargetFactionId > 0 ? { warTargetFactionId } : {}),
+      ...(warTargetFactionId && warTargetFactionId > 0 ? { warTargetFactionId, warActorFactionId, warScopeVersion, warDiplomacy: ctx.stateRef?.current.diplomacy } : {}),
       batchActionId,
       wasBatch: true,
       batchExpectedOwner: condition?.expectedOwner,

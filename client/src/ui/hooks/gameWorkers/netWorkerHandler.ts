@@ -1,3 +1,4 @@
+import { isAtWarInDiplomacy } from '../serverEvent/helpers';
 import { boardChanges, emit, level, tint, pendingSettlement } from '../../mapEffects';
 import { LAYER_HEATMAP_VALUE_MIN_ZOOM } from '../../../shared/layerHeatmap';
 import { autoPaintTargetsIntersectDirtyRects } from '../../../shared/autoPaint';
@@ -1067,13 +1068,18 @@ if (pendingCell && (pendingCell.actionId !== sent?.id || pendingCell.wsGen !== m
 const targetFid = sent?.warTargetFactionId;
 if (msg.status === STATUS_OK && targetFid && msg.targetFaction !== targetFid) {
   const cur = params.stateRef.current;
-  const myFid = cur.user?.faction_id ?? 0;
-  const diplomacy = addWarToDiplomacy(cur.diplomacy, myFid, targetFid);
+  const myFid = sent.warActorFactionId ?? 0;
+  const current = myFid > 0 && myFid === cur.user?.faction_id &&
+    sent.warDiplomacy === cur.diplomacy && sent.warScopeVersion !== undefined;
+  const diplomacy = current ? addWarToDiplomacy(cur.diplomacy, myFid, targetFid) : cur.diplomacy;
+  if (!current && !isAtWarInDiplomacy(cur.diplomacy, myFid, targetFid)) {
+    params.scheduleDiplomacyRefreshNow();
+  }
   // war_declared が先着した場合は進行中の外交同期を維持する
   if (diplomacy !== cur.diplomacy) {
     params.diplomacyGenRef.current += 1;
     params.stateRef.current = { ...cur, diplomacy };
-    params.setDiplomacy((prev) => addWarToDiplomacy(prev, myFid, targetFid));
+    params.setDiplomacy((prev) => prev === cur.diplomacy ? diplomacy : prev);
     params.scheduleDiplomacyRefreshNow();
   }
 }

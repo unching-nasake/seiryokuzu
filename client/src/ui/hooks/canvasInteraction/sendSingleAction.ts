@@ -1,4 +1,4 @@
-import { UserProfile, WireActionMode } from '../../../shared/protocol';
+import { DiplomacyState, UserProfile, WireActionMode } from '../../../shared/protocol';
 import { PendingWarAction } from '../../appHelpers';
 import { SentBatchActionQueueItem } from '../../useMultiSelectController';
 import { GlContextStatus, guardGlContextAction } from '../glContextGuard';
@@ -34,6 +34,7 @@ export interface SendSingleActionInput {
   warActorFactionId?: number;
   warMaxCostAp?: number;
   warScopeVersion?: bigint;
+  warDiplomacy?: DiplomacyState;
   expectedFactionId?: number;
   disableAllianceSupport?: boolean;
   expectedUserId?: number;
@@ -72,7 +73,8 @@ export function sendSingleAction(
     costAp: input.costAp,
     costKnown: input.costKnown,
     ...(input.warTargetFactionId !== undefined
-      ? { warTargetFactionId: input.warTargetFactionId }
+      ? { warTargetFactionId: input.warTargetFactionId, warActorFactionId: input.warActorFactionId,
+          warScopeVersion: input.warScopeVersion, warDiplomacy: input.warDiplomacy }
       : {}),
     glLossSeq,
     ...(liveViewGen !== undefined ? { liveViewGen } : {}),
@@ -124,7 +126,7 @@ export interface ConfirmPendingWarActionDeps extends SendSingleActionDeps {
   glContextStatusRef?: RefBox<GlContextStatus>;
   timelapseModeRef?: RefBox<boolean>;
   boardSyncedRef?: RefBox<boolean>;
-  stateRef: RefBox<{ user: UserProfile | null; singleSupport?: boolean }>;
+  stateRef: RefBox<{ user: UserProfile | null; diplomacy?: DiplomacyState; singleSupport?: boolean }>;
   addToast: AddToastFn;
   setPendingWar: (value: PendingWarAction | null) => void;
 }
@@ -184,6 +186,7 @@ export function confirmPendingWarAction(
     warActorFactionId: pendingWar.actorFactionId ?? latestUser?.faction_id ?? 0,
     warMaxCostAp: pendingWar.costAp,
     warScopeVersion: pendingWar.warScopeVersion,
+    warDiplomacy: deps.stateRef.current.diplomacy,
     expectedUserId: latestUser?.id,
     expectedLogoutId: latestUser?.logout_id,
   });
