@@ -303,7 +303,11 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     inFlightInvalidatedCells.clear();
     try {
       const res = await fetch('/api/board/encirclement', { cache: 'no-store' });
-      if (!res.ok || deps.unmountedRef.current || myGen !== gen) return;
+      if (deps.unmountedRef.current || myGen !== gen) return;
+      if (!res.ok) {
+        if (res.status === 503) scheduleJitteredEncirclementTicksRefresh();
+        return;
+      }
       const data = (await res.json()) as {
         board_version?: number;
         cells?: Array<[number, number, number]>;

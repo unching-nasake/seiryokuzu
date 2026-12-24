@@ -573,8 +573,7 @@ async fn encirclement_port_seas_cache_hits_and_owner_mismatch_guards_toctou() {
     assert!(!Arc::ptr_eq(&cached_arc4, &cached_arc5));
 }
 
-#[tokio::test]
-async fn get_board_encirclement_returns_sparse_cells_and_caches_until_invalidated() {
+async fn encirclement_fixture() -> (Arc<AppState>, SocketAddr, usize, usize) {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
     let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
@@ -627,6 +626,40 @@ async fn get_board_encirclement_returns_sparse_cells_and_caches_until_invalidate
     let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
     let ip: SocketAddr = "198.51.100.77:12345".parse().unwrap();
 
+    (state, ip, idx1, idx_sc)
+}
+
+#[tokio::test]
+async fn get_board_encirclement_rejects_war_read_before_ceasefire() {
+    let (state, ip, idx, _) = encirclement_fixture().await;
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    let request = crate::api::public::ENCIRCLEMENT_READ_GATE.scope(
+        gate.clone(),
+        get_board_encirclement(ConnectInfo(ip), State(state.clone()), HeaderMap::new()),
+    );
+    let ceasefire = async {
+        gate.wait().await;
+        sqlx::query("DELETE FROM diplomacy_wars WHERE season_id = 1")
+            .execute(&state.pool).await.unwrap();
+        state.invalidate_diplomacy_cache();
+        state.board.write().cell_encirclement.get_mut(&idx).unwrap().ticks = 4;
+        state.bump_board_version_n(1);
+        gate.wait().await;
+    };
+    let (resp, ()) = tokio::join!(request, ceasefire);
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(state.encirclement_cache.read().is_none());
+    let retry = get_board_encirclement(ConnectInfo(ip), State(state), HeaderMap::new()).await;
+    assert_eq!(retry.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(retry.into_body(), usize::MAX).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["board_version"], 1);
+    assert_eq!(json["cells"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn get_board_encirclement_returns_sparse_cells_and_caches_until_invalidated() {
+    let (state, ip, idx1, idx_sc) = encirclement_fixture().await;
     let resp1 = get_board_encirclement(
         ConnectInfo(ip),
         State(Arc::clone(&state)),

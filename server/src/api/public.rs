@@ -1588,6 +1588,11 @@ pub async fn get_board_cell(
     .into_response()
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static ENCIRCLEMENT_READ_GATE: Arc<tokio::sync::Barrier>;
+}
+
 /// 盤面上の包囲経過 Tick 疎マップを取得する（クライアントの段階割引計算同期用・版別キャッシュ）
 pub async fn get_board_encirclement(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -1631,6 +1636,9 @@ pub async fn get_board_encirclement(
         active_cells: Vec<[u32; 2]>,
     }
 
+    // 外交・同盟支援変更は包囲キャッシュ世代で、通常の塗りは盤面版で検出する。
+    let version_before = state.snapshot_version.load(Ordering::Acquire);
+    let diplomacy_before = state.diplomacy_cache_epoch.load(Ordering::Acquire);
     let rules_cfg = state.current_game_rules();
     let capture_ticks = rules_cfg.encirclement_capture_ticks;
     let supply_cut_abandon_ticks = rules_cfg.supply_cut_abandon_ticks;
@@ -1639,7 +1647,7 @@ pub async fn get_board_encirclement(
     let need_active_cells = capture_ticks == 0 && attack_discount_pct > 0;
     let mut force_classify = false;
     let mut attempt = 0u8;
-    let json_vec = loop {
+    let (board_version, json_vec) = loop {
         let has_any_encirclement = !state.board.read().cell_encirclement.is_empty();
         let need_classify = force_classify || has_any_encirclement || need_active_cells;
         let (wars_for_active, support_for_active) = if need_classify {
@@ -1677,6 +1685,12 @@ pub async fn get_board_encirclement(
         } else {
             (std::collections::HashSet::new(), None)
         };
+
+        #[cfg(test)]
+        if let Ok(gate) = ENCIRCLEMENT_READ_GATE.try_with(Arc::clone) {
+            gate.wait().await;
+            gate.wait().await;
+        }
 
         let state_bg = Arc::clone(&state);
         let built = match tokio::task::spawn_blocking(move || {
@@ -1771,7 +1785,7 @@ pub async fn get_board_encirclement(
                 supply_cut_abandon_ticks,
                 active_cells,
             })
-            .map(Some)
+            .map(|bytes| Some((board_version, bytes)))
         })
         .await
         {
@@ -1792,17 +1806,27 @@ pub async fn get_board_encirclement(
         force_classify = true;
     };
     let json_bytes = Bytes::from(json_vec);
-    // 計算途中で包囲・補給切れ設定が変わっていた場合は古い設定の集計結果をキャッシュへ格納しない
+    // DB コミットから失効までの隙間を避ける。DB 読取・全域走査中は操作を止めない。
+    let _action = state.action_mutex.lock().await;
+    let _board = state.board.read();
     let after_rules = state.current_game_rules();
     let rules_unchanged = after_rules.encirclement_capture_ticks == capture_ticks
         && after_rules.supply_cut_abandon_ticks == supply_cut_abandon_ticks
         && state.current_cost_config().encirclement_attack_discount_pct == attack_discount_pct;
-    if rules_unchanged {
-        let _ = state.store_encirclement_cache_if_fresh(
+    if !rules_unchanged
+        || version_before != board_version
+        || state.snapshot_version.load(Ordering::Acquire) != board_version
+        || state.diplomacy_cache_epoch.load(Ordering::Acquire) != diplomacy_before
+        || !state.store_encirclement_cache_if_fresh(
             season_id,
             map_gen,
             epoch_before,
             json_bytes.clone(),
+        )
+    {
+        return api_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "包囲状態更新中です。再取得してください",
         );
     }
 
