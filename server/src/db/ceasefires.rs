@@ -44,6 +44,7 @@ pub async fn deadlines(
 }
 
 pub struct Notice {
+    pub war_ended: bool,
     pub users: Vec<i64>,
     pub title: &'static str,
     pub body: String,
@@ -190,6 +191,7 @@ pub async fn advance_at_tick_with_plans(
                     )
                     .await?;
                     notices.push(Notice {
+                        war_ended: false,
                         users,
                         title: "停戦条件不成立",
                         body,
@@ -381,6 +383,7 @@ pub async fn advance_at_tick_with_plans(
                         )
                         .await?;
                         notices.push(Notice {
+                            war_ended: false,
                             users,
                             title: "停戦条件不成立",
                             body,
@@ -570,6 +573,7 @@ pub async fn advance_at_tick_with_plans(
                             .await?;
                             if !prot_users.is_empty() {
                                 notices.push(Notice {
+                                    war_ended: false,
                                     users: prot_users,
                                     title: "保護国関係の解除",
                                     body: rel_log,
@@ -769,6 +773,7 @@ pub async fn advance_at_tick_with_plans(
                         )
                         .await?;
                         notices.push(Notice {
+                            war_ended: true,
                             users,
                             title: "条件付き停戦発効",
                             body,
@@ -884,6 +889,7 @@ pub async fn advance_at_tick_with_plans(
         )
         .await?;
         notices.push(Notice {
+            war_ended: active,
             users,
             title,
             body,

@@ -810,7 +810,9 @@ async fn conditional_cession_rechecks_third_party_encirclement_at_commit() {
         );
         serde_json::from_slice(&body).unwrap()
     }
-    for cut in [0, 20] {
+    for (cut, mode) in [(0, 0), (20, 0), (0, 1), (20, 1), (0, 2)] {
+        let treaty_cession = mode == 0;
+        let receiver = if treaty_cession { 1 } else { 3 };
         let state = std::sync::Arc::new(setup_conditional_ceasefire_state().await);
         state.game_rules.write().supply_cut_abandon_ticks = cut;
         state.game_rules.write().encirclement_capture_ticks = 10;
@@ -820,6 +822,17 @@ async fn conditional_cession_rechecks_third_party_encirclement_at_commit() {
             .unwrap();
         sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,2,3,'2026')")
             .execute(&state.pool).await.unwrap();
+        if !treaty_cession {
+            sqlx::query("DELETE FROM diplomacy_wars WHERE faction_a=1")
+                .execute(&state.pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,3,'2026')").execute(&state.pool).await.unwrap();
+            sqlx::query("UPDATE factions SET points=100")
+                .execute(&state.pool)
+                .await
+                .unwrap();
+        }
         let i = {
             let mut b = state.board.write();
             let i = b.idx(10, 7);
@@ -831,11 +844,36 @@ async fn conditional_cession_rechecks_third_party_encirclement_at_commit() {
                 for x in 9..=11 {
                     let idx = b.idx(x, y);
                     let fid = if idx == i { 3 } else { 2 };
+                    if !treaty_cession && idx != i && idx != i - 50 {
+                        b.cells[idx] = Default::default();
+                        b.cells[idx].terrain = 0;
+                        continue;
+                    }
                     b.cells[idx].faction_id = fid;
                     b.cells[idx].color_id = fid as u8;
                     b.cells[idx].layers = 1;
                 }
             }
+            if !treaty_cession {
+                let other = b.idx(30, 30);
+                for y in 29..=31 {
+                    for x in 29..=31 {
+                        let idx = b.idx(x, y);
+                        let owner = if idx == other { 3 } else { 1 };
+                        b.cells[idx].faction_id = owner;
+                        b.cells[idx].color_id = owner as u8;
+                        b.cells[idx].layers = 1;
+                    }
+                }
+                b.cell_encirclement.insert(
+                    other,
+                    crate::board::CellEncirclement {
+                        owner_faction_id: 3,
+                        ticks: 4,
+                    },
+                );
+            }
+            b.clear_terrain_topology();
             b.cell_encirclement.insert(
                 i,
                 crate::board::CellEncirclement {
@@ -848,12 +886,18 @@ async fn conditional_cession_rechecks_third_party_encirclement_at_commit() {
         sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(1,?,3,8)")
             .bind(i as i64).execute(&state.pool).await.unwrap();
         let addr = "127.0.0.1:12563".parse().unwrap();
-        for (uid, token) in [(1, "cession_a"), (2, "cession_b")] {
+        for (uid, token) in [(1, "cession_a"), (2, "cession_b"), (3, "cession_c")] {
             sqlx::query("INSERT INTO sessions(token,user_id,expires_at_unix,created_at) VALUES(?,?,unixepoch()+3600,?)")
                 .bind(crate::auth::hash_session_token(token)).bind(uid).bind(crate::db::now_rfc3339()).execute(&state.pool).await.unwrap();
         }
         let headers = |uid: i64| {
-            let token = if uid == 1 { "cession_a" } else { "cession_b" };
+            let token = if uid == 1 {
+                "cession_a"
+            } else if uid == 2 {
+                "cession_b"
+            } else {
+                "cession_c"
+            };
             let mut h = axum::http::HeaderMap::new();
             h.insert("authorization", format!("Bearer {token}").parse().unwrap());
             h.insert("x-expected-user-id", uid.to_string().parse().unwrap());
@@ -873,13 +917,25 @@ async fn conditional_cession_rechecks_third_party_encirclement_at_commit() {
             State(state.clone()),
             headers(2),
             Json(api::CeasefireProposePayload {
-                target_faction_id: 1,
+                target_faction_id: receiver,
                 counter_proposal_id: None,
-                terms: vec![crate::db::ceasefire_terms::CeasefireTermInput::Cession {
-                    from_faction_id: 2,
-                    to_faction_id: 1,
-                    spans: vec![[6, 10, 10]],
-                }],
+                terms: if mode == 1 {
+                    vec![]
+                } else if mode == 2 {
+                    vec![
+                        crate::db::ceasefire_terms::CeasefireTermInput::PointTransfer {
+                            from_faction_id: 2,
+                            to_faction_id: 3,
+                            amount: 1,
+                        },
+                    ]
+                } else {
+                    vec![crate::db::ceasefire_terms::CeasefireTermInput::Cession {
+                        from_faction_id: 2,
+                        to_faction_id: 1,
+                        spans: vec![[6, 10, 10]],
+                    }]
+                },
             }),
         )
         .await)
@@ -888,7 +944,7 @@ async fn conditional_cession_rechecks_third_party_encirclement_at_commit() {
         let detail = ok(api::get_ceasefire_proposal(
             ConnectInfo(addr),
             State(state.clone()),
-            headers(1),
+            headers(receiver),
             Path(id),
         )
         .await)
@@ -897,24 +953,32 @@ async fn conditional_cession_rechecks_third_party_encirclement_at_commit() {
         ok(api::respond_ceasefire(
             ConnectInfo(addr),
             State(state.clone()),
-            headers(1),
+            headers(receiver),
             Path(id),
             Json(api::CeasefireRespondPayload {
                 accept: true,
                 expected_proposal_id: Some(id),
-                expected_terms_version: Some(detail["terms_version"].as_str().unwrap().to_owned()),
-                terms_display_version: None,
+                expected_terms_version: detail["terms_version"].as_str().map(str::to_owned),
+                terms_display_version: Some(2),
             }),
         )
         .await)
         .await;
         state.execute_hourly_tick(true).await.unwrap();
+        if !treaty_cession {
+            let b = state.board.read();
+            assert_eq!(b.cell_encirclement[&b.idx(30, 30)].ticks, 5);
+        }
         let expected = (cut > 0).then_some(9);
         let logs: Vec<String> = sqlx::query_scalar("SELECT summary FROM player_logs")
             .fetch_all(&state.pool)
             .await
             .unwrap();
-        assert_eq!(state.board.read().cells[i - 50].faction_id, 1, "{logs:?}");
+        assert_eq!(
+            state.board.read().cells[i - 50].faction_id,
+            if treaty_cession { 1 } else { 2 },
+            "{logs:?}"
+        );
         assert_eq!(
             state
                 .board
@@ -933,12 +997,13 @@ async fn conditional_cession_rechecks_third_party_encirclement_at_commit() {
             expected.map(i64::from)
         );
         if cut == 0 {
+            let (from, to) = if treaty_cession { (1, 2) } else { (2, 1) };
             let offer = ok(api::propose_cession(
                 ConnectInfo(addr),
                 State(state.clone()),
-                headers(1),
+                headers(from),
                 Json(api::CessionProposePayload {
-                    target_faction_id: 2,
+                    target_faction_id: to,
                     mode: "partial".into(),
                     spans: vec![[6, 10, 10]],
                     expected_core_count: Some(0),
@@ -949,7 +1014,7 @@ async fn conditional_cession_rechecks_third_party_encirclement_at_commit() {
             ok(api::respond_cession(
                 ConnectInfo(addr),
                 State(state.clone()),
-                headers(2),
+                headers(to),
                 Path(offer["id"].as_i64().unwrap()),
                 Json(api::CessionRespondPayload {
                     accept: true,
@@ -960,7 +1025,7 @@ async fn conditional_cession_rechecks_third_party_encirclement_at_commit() {
             )
             .await)
             .await;
-            assert_eq!(state.board.read().cells[i - 50].faction_id, 2);
+            assert_eq!(state.board.read().cells[i - 50].faction_id, to as u16);
             assert!(!state.board.read().cell_encirclement.contains_key(&i));
             state.execute_hourly_tick(true).await.unwrap();
             let b = state.board.read();

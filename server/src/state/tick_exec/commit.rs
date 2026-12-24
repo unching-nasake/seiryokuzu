@@ -435,11 +435,8 @@ impl AppState {
         )
         .await
         .map_err(|e| format!("停戦期限の処理失敗: {e}"))?;
-        // 条約で交戦・支援・港が同時に変わるため、割譲がある時だけ全経過地点から再判定する。
-        // 確定予定の配列を移して使い、盤面の複製やコミット前の公開を避ける。
-        if !tick_encirclement.is_empty() && planned_conditional_ceasefires.iter().any(|p|
-            matches!(p, crate::db::ceasefire_terms::PlannedConditionalCeasefire::Execute { cessions, .. } if !cessions.is_empty()))
-        {
+        // 割譲がなくても停戦で敵対・港の支援関係が変わる。最終外交で経過中の成分だけを再判定。
+        if !tick_encirclement.is_empty() && ceasefires.iter().any(|notice| notice.war_ended) {
             let wars: HashSet<(u16,u16)> = sqlx::query_as(
                 "SELECT faction_a,faction_b FROM diplomacy_wars WHERE season_id=?")
                 .bind(season_id).fetch_all(&mut *tx).await
