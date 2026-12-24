@@ -422,6 +422,26 @@ pub(super) async fn invalidate_pending_join_requests_on_join_tx(
 
     crate::db::mark_action_notifications_read_in_tx(tx, season_id, "join_request", uid, None)
         .await.map_err(|e| api_internal_err("参加申請通知の既読化失敗", e))?;
+    let mut pending = Vec::new();
+    for notice in &notices {
+        if !notice.leader_vice_uids.is_empty() {
+            let msg = format!(
+                "{} は別勢力「{}」へ参加したため、勢力「{}」への参加申請は無効になりました",
+                username, joined_faction_name, notice.faction_name
+            );
+            pending.extend(AppState::build_bulk_user_notifications(
+                &notice.leader_vice_uids,
+                "join_request",
+                "参加申請無効",
+                &msg,
+                None,
+                None,
+                None,
+            ));
+        }
+    }
+    crate::db::insert_user_notifications_in_tx(tx, season_id, &pending)
+        .await.map_err(|e| api_internal_err("参加申請無効通知保存失敗", e))?;
     Ok(notices)
 }
 
@@ -459,40 +479,6 @@ pub(super) fn dispatch_invalidated_join_requests_ws(
                 format!("join-req-inv-{}-{}", notice.faction_id, applicant_uid),
             );
         }
-    }
-}
-
-/// 失効した参加申請の既読化と主・副主向け永続通知を DB へ保存する（action_guard 解放後に呼ぶ）
-pub(super) async fn dispatch_invalidated_join_requests_db(
-    state: &Arc<AppState>,
-    season_id: i64,
-    expected_map_gen: Option<u64>,
-    applicant_username: &str,
-    joined_faction_name: &str,
-    notices: &[InvalidatedJoinRequestNotice],
-) {
-    let mut pending = Vec::new();
-    for notice in notices {
-        if !notice.leader_vice_uids.is_empty() {
-            let msg = format!(
-                "{} は別勢力「{}」へ参加したため、勢力「{}」への参加申請は無効になりました",
-                applicant_username, joined_faction_name, notice.faction_name
-            );
-            pending.extend(AppState::build_bulk_user_notifications(
-                &notice.leader_vice_uids,
-                "join_request",
-                "参加申請無効",
-                &msg,
-                None,
-                None,
-                None,
-            ));
-        }
-    }
-    if !pending.is_empty() {
-        state
-            .persist_user_notifications_for_season_with_gen(season_id, expected_map_gen, &pending)
-            .await;
     }
 }
 

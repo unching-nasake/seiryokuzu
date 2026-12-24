@@ -656,38 +656,8 @@ pub async fn accept_join_request(
         }
     }
 
-    if let Err(e) = tx.commit().await {
-        return api_internal_err("参加承認TXコミット失敗", e);
-    }
-    state.invalidate_factions_cache();
-
-    let _save = state.begin_notification_save();
-    dispatch_invalidated_join_requests_ws(
-        &state,
-        target_uid,
-        &target_username,
-        &faction_name,
-        &invalidated_notices,
-    );
-
     let mut pending_notifications: Vec<crate::db::NewUserNotification> = Vec::new();
-    let event = serde_json::json!({
-        "type": "faction_join_request_resolved",
-        "accepted": true,
-        "faction_id": faction_id,
-        "faction_name": faction_name,
-        "user_id": target_uid,
-        "username": target_username,
-    });
-    state.send_event_to_users(&recipient_uids, encode_event_json(&event.to_string()));
     let acc_msg = format!("{} への参加申請が承認されました", faction_name);
-    state.enqueue_push_to_users(
-        &[target_uid],
-        "参加承認",
-        acc_msg.clone(),
-        "join_request",
-        format!("join-acc-{}-{}", faction_id, target_uid),
-    );
     pending_notifications.extend(AppState::build_bulk_user_notifications(
         &[target_uid],
         "join_request",
@@ -697,29 +667,19 @@ pub async fn accept_join_request(
         None,
         None,
     ));
-    // 承認者・加入本人以外の既存メンバーへ新メンバー参加を通知する
-    if !other_member_uids.is_empty() {
-        let join_event = serde_json::json!({
-            "type": "faction_member_joined",
-            "faction_id": faction_id,
-            "faction_name": faction_name,
-            "user_id": target_uid,
-            "username": target_username,
-        });
-        state.send_event_to_users(&other_member_uids, encode_event_json(&join_event.to_string()));
-        pending_notifications.extend(AppState::build_bulk_user_notifications(
-            &other_member_uids,
-            "faction",
-            "メンバー参加",
-            &format!("{} が勢力「{}」に参加しました", target_username, faction_name),
-            None,
-            None,
-            None,
-        ));
-    }
+    pending_notifications.extend(AppState::build_bulk_user_notifications(
+        &other_member_uids,
+        "faction",
+        "メンバー参加",
+        &format!("{} が勢力「{}」に参加しました", target_username, faction_name),
+        None,
+        None,
+        None,
+    ));
+    let mut transfer_uids = Vec::new();
     if promoted_to_leader {
-        let mut transfer_uids = recipient_uids;
-        for id in other_member_uids {
+        transfer_uids.extend_from_slice(&recipient_uids);
+        for &id in &other_member_uids {
             if !transfer_uids.contains(&id) {
                 transfer_uids.push(id);
             }
@@ -727,22 +687,7 @@ pub async fn accept_join_request(
         if !transfer_uids.contains(&uid) {
             transfer_uids.push(uid);
         }
-        let transfer_event = serde_json::json!({
-            "type": "faction_leader_transferred",
-            "faction_id": faction_id,
-            "faction_name": faction_name,
-            "new_leader_user_id": target_uid,
-            "new_leader_username": target_username,
-        });
-        state.send_event_to_users(&transfer_uids, encode_event_json(&transfer_event.to_string()));
         let leader_msg = format!("あなたが勢力「{}」の新しい勢力主になりました", faction_name);
-        state.enqueue_push_to_users(
-            &[target_uid],
-            "勢力主就任",
-            leader_msg.clone(),
-            "faction",
-            format!("leader-{}", faction_id),
-        );
         pending_notifications.extend(AppState::build_bulk_user_notifications(
             &[target_uid],
             "faction",
@@ -753,7 +698,7 @@ pub async fn accept_join_request(
             None,
         ));
         let other_transfer_uids: Vec<i64> = transfer_uids
-            .into_iter()
+            .iter().copied()
             .filter(|&id| id != target_uid)
             .collect();
         if !other_transfer_uids.is_empty() {
@@ -771,35 +716,75 @@ pub async fn accept_join_request(
             ));
         }
     }
+    if let Err(e) = crate::db::insert_user_notifications_in_tx(&mut tx, season_id, &pending_notifications).await {
+        return api_internal_err("通知履歴保存失敗", e);
+    }
+
+    if let Err(e) = tx.commit().await {
+        return api_internal_err("参加承認TXコミット失敗", e);
+    }
+    state.invalidate_factions_cache();
+
+    dispatch_invalidated_join_requests_ws(
+        &state,
+        target_uid,
+        &target_username,
+        &faction_name,
+        &invalidated_notices,
+    );
+
+    let event = serde_json::json!({
+        "type": "faction_join_request_resolved",
+        "accepted": true,
+        "faction_id": faction_id,
+        "faction_name": faction_name,
+        "user_id": target_uid,
+        "username": target_username,
+    });
+    state.send_event_to_users(&recipient_uids, encode_event_json(&event.to_string()));
+    state.enqueue_push_to_users(
+        &[target_uid],
+        "参加承認",
+        acc_msg.clone(),
+        "join_request",
+        format!("join-acc-{}-{}", faction_id, target_uid),
+    );
+    // 承認者・加入本人以外の既存メンバーへ新メンバー参加を通知する
+    if !other_member_uids.is_empty() {
+        let join_event = serde_json::json!({
+            "type": "faction_member_joined",
+            "faction_id": faction_id,
+            "faction_name": faction_name,
+            "user_id": target_uid,
+            "username": target_username,
+        });
+        state.send_event_to_users(&other_member_uids, encode_event_json(&join_event.to_string()));
+    }
+    if promoted_to_leader {
+        let transfer_event = serde_json::json!({
+            "type": "faction_leader_transferred",
+            "faction_id": faction_id,
+            "faction_name": faction_name,
+            "new_leader_user_id": target_uid,
+            "new_leader_username": target_username,
+        });
+        state.send_event_to_users(&transfer_uids, encode_event_json(&transfer_event.to_string()));
+        let leader_msg = format!("あなたが勢力「{}」の新しい勢力主になりました", faction_name);
+        state.enqueue_push_to_users(
+            &[target_uid],
+            "勢力主就任",
+            leader_msg.clone(),
+            "faction",
+            format!("leader-{}", faction_id),
+        );
+    }
     // 非所属クライアントにも勢力メンバー数の変化を同期するため公開イベントをブロードキャストする
     let public_event = serde_json::json!({
         "type": "faction_updated",
         "faction_id": faction_id,
     });
     state.broadcast_event_frame(encode_event_json(&public_event.to_string()));
-    let expected_map_gen = state.map_generation.load(Ordering::Acquire);
     drop(action_guard);
-
-    if !invalidated_notices.is_empty() {
-        dispatch_invalidated_join_requests_db(
-            &state,
-            season_id,
-            Some(expected_map_gen),
-            &target_username,
-            &faction_name,
-            &invalidated_notices,
-        )
-        .await;
-    }
-    if !pending_notifications.is_empty() {
-        state
-            .persist_user_notifications_for_season_with_gen(
-                season_id,
-                Some(expected_map_gen),
-                &pending_notifications,
-            )
-            .await;
-    }
 
     Json(serde_json::json!({ "ok": true })).into_response()
     }).await
@@ -894,11 +879,18 @@ pub async fn reject_join_request(
         }
     }
 
+    let rej_msg = format!("{} への参加申請が拒否されました", faction_name);
+    let pending_notifications = AppState::build_bulk_user_notifications(
+        &[target_uid], "join_request", "参加拒否", &rej_msg, None, None, None,
+    );
+    if let Err(e) = crate::db::insert_user_notifications_in_tx(&mut tx, season_id, &pending_notifications).await {
+        return api_internal_err("通知履歴保存失敗", e);
+    }
+
     if let Err(e) = tx.commit().await {
         return api_internal_err("参加拒否TXコミット失敗", e);
     }
 
-    let _save = state.begin_notification_save();
     let event = serde_json::json!({
         "type": "faction_join_request_resolved",
         "accepted": false,
@@ -908,7 +900,6 @@ pub async fn reject_join_request(
         "username": target_username,
     });
     state.send_event_to_users(&recipient_uids, encode_event_json(&event.to_string()));
-    let rej_msg = format!("{} への参加申請が拒否されました", faction_name);
     state.enqueue_push_to_users(
         &[target_uid],
         "参加拒否",
@@ -916,22 +907,7 @@ pub async fn reject_join_request(
         "join_request",
         format!("join-rej-{}-{}", faction_id, target_uid),
     );
-    let expected_map_gen = state.map_generation.load(Ordering::Acquire);
     drop(action_guard);
-
-    state
-        .persist_user_notifications_bulk_for_season_with_gen(
-            season_id,
-            Some(expected_map_gen),
-            &[target_uid],
-            "join_request",
-            "参加拒否",
-            &rej_msg,
-            None,
-            None,
-            None,
-        )
-        .await;
 
     Json(serde_json::json!({ "ok": true })).into_response()
     }).await

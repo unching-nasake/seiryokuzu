@@ -1,7 +1,7 @@
 use super::*;
 use crate::db::{insert_player_log, PlayerLogInput};
 use factions::{
-    dispatch_invalidated_join_requests_db, dispatch_invalidated_join_requests_ws,
+    dispatch_invalidated_join_requests_ws,
     get_faction_create_cooldown_ticks_ex,
     invalidate_pending_join_requests_on_join_tx, set_faction_create_cooldown_tx,
 };
@@ -848,6 +848,56 @@ pub async fn secede_from_faction(
     let [orig_member_uids, _, defense_ally_uids, defense_suzerain_uids, defense_suzerain_ally_uids] =
         recipients.users;
 
+    let mut pending_notifications = Vec::new();
+    let mut pushes = Vec::new();
+    if !orig_member_uids.is_empty() {
+        let war_msg = format!(
+            "{} が「{}」として分離独立し、「{}」と開戦しました",
+            username, name, orig_faction_name
+        );
+        pending_notifications.extend(AppState::build_bulk_user_notifications(
+            &orig_member_uids, "war", "分離独立・開戦！", &war_msg, None, None, None,
+        ));
+        pushes.push((orig_member_uids, "分離独立・開戦！", war_msg, format!("secede-war-{}-{}", new_fid, faction_id)));
+    }
+    if !defense_ally_uids.is_empty() {
+        let ally_msg = format!(
+            "{} が侵略されました。停戦中の相手を除き自動参戦します。",
+            orig_faction_name
+        );
+        pending_notifications.extend(AppState::build_bulk_user_notifications(
+            &defense_ally_uids, "war", "同盟国の防衛", &ally_msg, None, None, None,
+        ));
+        pushes.push((defense_ally_uids, "同盟国の防衛", ally_msg, format!("secede-ally-def-{}-{}", new_fid, faction_id)));
+    }
+    if !defense_suzerain_uids.is_empty() {
+        let suz_msg = format!(
+            "保護国「{}」から「{}」が分離独立し開戦しました。停戦中の場合を除き宗主国として自動参戦します。",
+            orig_faction_name, name
+        );
+        pending_notifications.extend(AppState::build_bulk_user_notifications(
+            &defense_suzerain_uids, "war", "保護国の防衛", &suz_msg, None, None, None,
+        ));
+        pushes.push((defense_suzerain_uids, "保護国の防衛", suz_msg, format!("secede-suz-def-{}-{}", new_fid, faction_id)));
+    }
+    if !defense_suzerain_ally_uids.is_empty() {
+        let suz_name_label = recipients
+            .defender_suzerain_name
+            .as_deref()
+            .unwrap_or("宗主国");
+        let ally_req_msg = format!(
+            "同盟国「{}」の保護国「{}」が分離独立で開戦しました。勢力主・副主が任意参戦できます。",
+            suz_name_label, orig_faction_name
+        );
+        pending_notifications.extend(AppState::build_bulk_user_notifications(
+            &defense_suzerain_ally_uids, "war", "防衛参戦要請", &ally_req_msg, None, None, None,
+        ));
+        pushes.push((defense_suzerain_ally_uids, "防衛参戦要請", ally_req_msg, format!("secede-suz-ally-{}-{}", new_fid, faction_id)));
+    }
+    if let Err(e) = crate::db::insert_user_notifications_in_tx(&mut tx, season_id, &pending_notifications).await {
+        return api_internal_err("通知履歴保存失敗", e);
+    }
+
     let faction_summary = format!("「{}」から「{}」が独立", orig_faction_name, name);
     if let Err(e) = insert_player_log(
         &mut *tx,
@@ -1062,7 +1112,6 @@ pub async fn secede_from_faction(
     });
     state.send_event_to_user(uid, encode_event_json(&ap_event.to_string()));
 
-    let _save = state.begin_notification_save();
     dispatch_invalidated_join_requests_ws(&state, uid, &username, &name, &invalidated_notices);
 
     let secede_event = serde_json::json!({
@@ -1083,7 +1132,6 @@ pub async fn secede_from_faction(
     });
     state.broadcast_event_frame(encode_event_json(&secede_event.to_string()));
 
-    let mut pending_notifications: Vec<crate::db::NewUserNotification> = Vec::new();
     let war_event = serde_json::json!({
         "type": "war_declared",
         "attacker_allies": recipients.attacker_allies,
@@ -1101,122 +1149,13 @@ pub async fn secede_from_faction(
         "from_secession": true,
     });
     state.broadcast_event_frame(encode_event_json(&war_event.to_string()));
-    if !orig_member_uids.is_empty() {
-        let war_msg = format!(
-            "{} が「{}」として分離独立し、「{}」と開戦しました",
-            username, name, orig_faction_name
-        );
-        state.enqueue_push_to_users(
-            &orig_member_uids,
-            "分離独立・開戦！",
-            war_msg.clone(),
-            "war",
-            format!("secede-war-{}-{}", new_fid, faction_id),
-        );
-        pending_notifications.extend(AppState::build_bulk_user_notifications(
-            &orig_member_uids,
-            "war",
-            "分離独立・開戦！",
-            &war_msg,
-            None,
-            None,
-            None,
-        ));
-    }
-    if !defense_ally_uids.is_empty() {
-        let ally_msg = format!(
-            "{} が侵略されました。停戦中の相手を除き自動参戦します。",
-            orig_faction_name
-        );
-        state.enqueue_push_to_users(
-            &defense_ally_uids,
-            "同盟国の防衛",
-            ally_msg.clone(),
-            "war",
-            format!("secede-ally-def-{}-{}", new_fid, faction_id),
-        );
-        pending_notifications.extend(AppState::build_bulk_user_notifications(
-            &defense_ally_uids,
-            "war",
-            "同盟国の防衛",
-            &ally_msg,
-            None,
-            None,
-            None,
-        ));
-    }
-    if !defense_suzerain_uids.is_empty() {
-        let suz_msg = format!(
-            "保護国「{}」から「{}」が分離独立し開戦しました。停戦中の場合を除き宗主国として自動参戦します。",
-            orig_faction_name, name
-        );
-        state.enqueue_push_to_users(
-            &defense_suzerain_uids,
-            "保護国の防衛",
-            suz_msg.clone(),
-            "war",
-            format!("secede-suz-def-{}-{}", new_fid, faction_id),
-        );
-        pending_notifications.extend(AppState::build_bulk_user_notifications(
-            &defense_suzerain_uids,
-            "war",
-            "保護国の防衛",
-            &suz_msg,
-            None,
-            None,
-            None,
-        ));
-    }
-    if !defense_suzerain_ally_uids.is_empty() {
-        let suz_name_label = recipients
-            .defender_suzerain_name
-            .as_deref()
-            .unwrap_or("宗主国");
-        let ally_req_msg = format!(
-            "同盟国「{}」の保護国「{}」が分離独立で開戦しました。勢力主・副主が任意参戦できます。",
-            suz_name_label, orig_faction_name
-        );
-        state.enqueue_push_to_users(
-            &defense_suzerain_ally_uids,
-            "防衛参戦要請",
-            ally_req_msg.clone(),
-            "war",
-            format!("secede-suz-ally-{}-{}", new_fid, faction_id),
-        );
-        pending_notifications.extend(AppState::build_bulk_user_notifications(
-            &defense_suzerain_ally_uids,
-            "war",
-            "防衛参戦要請",
-            &ally_req_msg,
-            None,
-            None,
-            None,
-        ));
+    for (users, title, message, tag) in pushes {
+        state.enqueue_push_to_users(&users, title, message, "war", tag);
     }
 
     broadcast_cleared_faction_board(&state, &plan.diffs, start_ver);
     crate::api::dispatch_auto_cancelled_cessions_live(&state, &auto_cancelled_cessions);
-    let expected_map_gen = state.map_generation.load(Ordering::Acquire);
     drop(action_guard);
-
-    dispatch_invalidated_join_requests_db(
-        &state,
-        season_id,
-        Some(expected_map_gen),
-        &username,
-        &name,
-        &invalidated_notices,
-    )
-    .await;
-    if !pending_notifications.is_empty() {
-        state
-            .persist_user_notifications_for_season_with_gen(
-                season_id,
-                Some(expected_map_gen),
-                &pending_notifications,
-            )
-            .await;
-    }
 
     (
         StatusCode::CREATED,

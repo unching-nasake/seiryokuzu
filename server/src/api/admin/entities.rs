@@ -489,6 +489,16 @@ pub(in crate::api) async fn dissolve_and_sync(
         .map_err(|e| api_internal_err("解散勢力参加申請者取得失敗", e))?;
     resync.extend(applicants.into_iter().filter(|&uid| Some(uid) != deleted));
     let ev_tick = i64::from(state.current_tick_number());
+    let leader_notice = if let Dissolution::Leader(uid, _, _) = cause {
+        let users = crate::api::factions::collect_faction_member_uids_except_ex(&mut *tx, faction_id, uid).await?;
+        let message = format!("所属勢力「{}」が勢力主により解散されました", name);
+        let rows = AppState::build_bulk_user_notifications(&users, "faction", "勢力解散", &message, None, None, None);
+        crate::db::insert_user_notifications_in_tx(&mut tx, season_id, &rows).await
+            .map_err(|e| api_internal_err("勢力解散通知保存失敗", e))?;
+        Some((users, message))
+    } else {
+        None
+    };
     crate::db::dissolve_faction_in_tx_at_tick(&mut tx, season_id, faction_id, ev_tick).await
         .map_err(|e| api_internal_err("勢力解散処理失敗", e))?;
     let (actor, username, log, dissolve_reason) = match cause {
@@ -564,6 +574,9 @@ pub(in crate::api) async fn dissolve_and_sync(
             dv,
             prepared.diffs.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD,
         );
+    }
+    if let Some((users, message)) = leader_notice {
+        state.enqueue_push_to_users(&users, "勢力解散", message, "faction", format!("dissolve-{faction_id}"));
     }
     Ok(prepared.diffs.len())
 }

@@ -355,6 +355,39 @@ pub(super) async fn commit_extinction_action(
             "サーバー内部エラーが発生しました",
         );
     }
+    let defender_name = ctx
+        .prev_faction_name.clone()
+        .unwrap_or_else(|| format!("勢力#{}", defender_fid));
+    let extinct_reason_str = ctx.defender_extinct_reason.unwrap_or("no_core");
+    let extinct_msg = if !ctx.extinct_member_uids.is_empty() {
+        let reason_text = if extinct_reason_str == "no_territory" {
+            "全領土を失い"
+        } else {
+            "中核マスを全て失い"
+        };
+        let extinct_msg = format!("自勢力「{}」が{}滅亡（解散）しました", defender_name, reason_text);
+        pending_notifications.extend(AppState::build_bulk_user_notifications(
+            &ctx.extinct_member_uids,
+            "faction",
+            "自勢力滅亡",
+            &extinct_msg,
+            None,
+            None,
+            None,
+        ));
+        Some(extinct_msg)
+    } else {
+        None
+    };
+    let war_notice = prepare_war_notice(&ctx, &mut pending_notifications);
+    if !pending_notifications.is_empty() {
+        if let Err(e) = crate::db::insert_user_notifications_in_tx(
+            &mut ctx.tx, ctx.season_id, &pending_notifications,
+        ).await {
+            tracing::error!("開戦・滅亡通知保存失敗: {e}");
+            return super::paint::internal_error(ctx.current_ap_wire);
+        }
+    }
     if let Err(e) = ctx.state.commit_painted_chunks(ctx.tx, ctx.season_id, ctx.expected_map_gen, &saved_cids).await {
         tracing::error!("DB保存に失敗しました: {}", e);
         return encode_action_result(
@@ -366,6 +399,10 @@ pub(super) async fn commit_extinction_action(
         );
     }
 
+    #[cfg(test)]
+    if ctx.state.stop_after_extinction_commit.load(std::sync::atomic::Ordering::Relaxed) {
+        return super::paint::internal_error(ctx.current_ap_wire);
+    }
     settle();
     let dev_changed = !saved_dev_cids.is_empty();
     let (start_ver, dev_ver) = {
@@ -399,28 +436,9 @@ pub(super) async fn commit_extinction_action(
     ctx.state.invalidate_factions_cache();
     ctx.state.clear_faction_cooldowns(defender_fid as i64);
 
-    let _save = ctx.state.begin_notification_save();
-    if let Some(target_fid) = ctx.newly_declared_war {
-        emit_war_declared_notifications(
-            ctx.state,
-            target_fid,
-            ctx.newly_declared_war_defender_name.as_deref(),
-            ctx.my_faction_id,
-            &ctx.faction_name,
-            ctx.self_protection_broken,
-            &ctx.protection_broken_faction_ids,
-            &ctx.username,
-            ctx.uid,
-            &ctx.war_push_recipients,
-            ctx.declared_war_campaign_active,
-            &mut pending_notifications,
-        );
+    if let Some(notice) = war_notice {
+        notice.dispatch(ctx.state, &ctx.war_push_recipients);
     }
-
-    let defender_name = ctx
-        .prev_faction_name
-        .unwrap_or_else(|| format!("勢力#{}", defender_fid));
-    let extinct_reason_str = ctx.defender_extinct_reason.unwrap_or("no_core");
     let extinct_event = serde_json::json!({
         "type": "faction_extinct",
         "faction_id": defender_fid,
@@ -431,29 +449,14 @@ pub(super) async fn commit_extinction_action(
     });
     ctx.state
         .broadcast_event_frame(encode_event_json(&extinct_event.to_string()));
-    if !ctx.extinct_member_uids.is_empty() {
-        let reason_text = if extinct_reason_str == "no_territory" {
-            "全領土を失い"
-        } else {
-            "中核マスを全て失い"
-        };
-        let extinct_msg = format!("自勢力「{}」が{}滅亡（解散）しました", defender_name, reason_text);
+    if let Some(extinct_msg) = extinct_msg {
         ctx.state.enqueue_push_to_users(
             &ctx.extinct_member_uids,
             "自勢力滅亡",
-            extinct_msg.clone(),
+            extinct_msg,
             "faction",
             format!("extinct-{}", defender_fid),
         );
-        pending_notifications.extend(AppState::build_bulk_user_notifications(
-            &ctx.extinct_member_uids,
-            "faction",
-            "自勢力滅亡",
-            &extinct_msg,
-            None,
-            None,
-            None,
-        ));
     }
 
     let mut sent_resync = false;
@@ -506,7 +509,7 @@ pub(super) async fn commit_extinction_action(
         defender_fid,
         ctx.pending_deferred,
         deferred_log,
-        pending_notifications,
+        Vec::new(),
         None,
         confirmed_cell,
         action_guard,
@@ -951,6 +954,15 @@ pub(super) async fn commit_standard_action(
         }
     }
 
+    let war_notice = prepare_war_notice(&ctx, &mut pending_notifications);
+    if !pending_notifications.is_empty() {
+        if let Err(e) = crate::db::insert_user_notifications_in_tx(
+            &mut ctx.tx, ctx.season_id, &pending_notifications,
+        ).await {
+            tracing::error!("開戦・滅亡通知保存失敗: {e}");
+            return super::paint::internal_error(ctx.current_ap_wire);
+        }
+    }
     if let Err(e) = ctx.state.commit_painted_chunks(ctx.tx, ctx.season_id, ctx.expected_map_gen, &saved_cids).await {
         tracing::error!("DB保存に失敗しました: {}", e);
         return encode_action_result(
@@ -1062,27 +1074,11 @@ pub(super) async fn commit_standard_action(
         ctx.state.invalidate_factions_only_cache();
     }
 
-    let _save = (ctx.newly_declared_war.is_some()
-        || !ctx.core_attack_recipients.is_empty()
-        || !auto_cancelled_cessions.is_empty())
-        .then(|| ctx.state.begin_notification_save());
-    if let Some(target_fid) = ctx.newly_declared_war {
+    let _save = (!ctx.core_attack_recipients.is_empty()).then(|| ctx.state.begin_notification_save());
+    if let Some(notice) = war_notice {
         ctx.state.invalidate_diplomacy_cache();
         ctx.state.invalidate_encirclement_cache();
-        emit_war_declared_notifications(
-            ctx.state,
-            target_fid,
-            ctx.newly_declared_war_defender_name.as_deref(),
-            ctx.my_faction_id,
-            &ctx.faction_name,
-            ctx.self_protection_broken,
-            &ctx.protection_broken_faction_ids,
-            &ctx.username,
-            ctx.uid,
-            &ctx.war_push_recipients,
-            ctx.declared_war_campaign_active,
-            &mut pending_notifications,
-        );
+        notice.dispatch(ctx.state, &ctx.war_push_recipients);
     }
 
     let (core_notifs, core_db_reservation) = ctx.state.dispatch_core_attacked_alert(
@@ -1093,7 +1089,6 @@ pub(super) async fn commit_standard_action(
         &[[ctx.msg.x, ctx.msg.y]],
         1,
     );
-    pending_notifications.extend(core_notifs);
 
     // 新バージョン付きの差分を全クライアントへバイナリブロードキャスト
     if ctx.linked_core_promotions.is_empty() {
@@ -1135,7 +1130,7 @@ pub(super) async fn commit_standard_action(
         0,
         ctx.pending_deferred,
         deferred_log,
-        pending_notifications,
+        core_notifs,
         core_db_reservation,
         Some((board_ver, applied_cell.faction_id, applied_cell.layers)),
         action_guard,
@@ -1143,22 +1138,38 @@ pub(super) async fn commit_standard_action(
     .await
 }
 
-/// 宣戦布告イベントのブロードキャストと Web Push / 永続化通知の構築（通常・滅亡の両経路で共通利用）
-#[allow(clippy::too_many_arguments)]
-fn emit_war_declared_notifications(
-    state: &AppState,
-    target_fid: u16,
-    defender_name_opt: Option<&str>,
-    my_faction_id: u16,
-    faction_name: &str,
-    self_protection_broken: bool,
-    protection_broken_faction_ids: &[i64],
-    username: &str,
-    uid: i64,
-    war_push_recipients: &crate::db::wars::DeclarationRecipients,
-    campaign_active: bool,
+struct WarNotice {
+    event: Vec<u8>,
+    messages: [(&'static str, String); 5],
+    tag: String,
+}
+
+impl WarNotice {
+    fn dispatch(self, state: &AppState, recipients: &crate::db::wars::DeclarationRecipients) {
+        state.broadcast_event_frame(self.event);
+        for (users, (title, body)) in recipients.users.iter().zip(self.messages) {
+            if !users.is_empty() {
+                state.enqueue_push_to_users(users, title, body, "war", self.tag.clone());
+            }
+        }
+    }
+}
+
+/// 履歴とライブ配信を同じ開戦時名簿・文面から作り、配信だけを確定後に行う。
+fn prepare_war_notice(
+    ctx: &PaintCommitContext<'_>,
     pending_notifications: &mut Vec<NewUserNotification>,
-) {
+) -> Option<WarNotice> {
+    let target_fid = ctx.newly_declared_war?;
+    let defender_name_opt = ctx.newly_declared_war_defender_name.as_deref();
+    let my_faction_id = ctx.my_faction_id;
+    let faction_name = &ctx.faction_name;
+    let self_protection_broken = ctx.self_protection_broken;
+    let protection_broken_faction_ids = &ctx.protection_broken_faction_ids;
+    let username = &ctx.username;
+    let uid = ctx.uid;
+    let war_push_recipients = &ctx.war_push_recipients;
+    let campaign_active = ctx.declared_war_campaign_active;
     let owned_fallback;
     let defender_name = match defender_name_opt {
         Some(name) => name,
@@ -1186,7 +1197,6 @@ fn emit_war_declared_notifications(
     if !campaign_active {
         war_event["campaign_ended"] = serde_json::json!(true);
     }
-    state.broadcast_event_frame(encode_event_json(&war_event.to_string()));
     let prot_broken_suffix = if self_protection_broken {
         "（保護期間解除）"
     } else {
@@ -1213,12 +1223,10 @@ fn emit_war_declared_notifications(
         ("保護国の防衛", format!("保護国「{defender_name}」が「{faction_name}」から侵略されました。停戦中の場合を除き宗主国として自動参戦します。")),
         ("防衛参戦要請", format!("同盟国「{suz_name_label}」の保護国「{defender_name}」が「{faction_name}」から侵略されました。勢力主・副主が任意参戦できます。")),
     ];
-    for (index, (users, (title, body))) in war_push_recipients.users.iter().zip(messages).enumerate() {
+    for (index, (users, (title, body))) in war_push_recipients.users.iter().zip(&messages).enumerate() {
         if users.is_empty() && index != 0 {
             continue;
         }
-        state.enqueue_push_to_users(users, title, body.clone(), "war",
-            format!("war-{my_faction_id}-{target_fid}"));
         let mut persist = users.clone();
         if index == 0 {
             persist.push(uid);
@@ -1227,6 +1235,11 @@ fn emit_war_declared_notifications(
             &persist, "war", title, &body, None, None, Some(uid),
         ));
     }
+    Some(WarNotice {
+        event: encode_event_json(&war_event.to_string()),
+        messages,
+        tag: format!("war-{my_faction_id}-{target_fid}"),
+    })
 }
 
 /// action_mutex 解放後に遅延バッチログ受け渡し・通知DB永続化・クライアント応答生成を行う

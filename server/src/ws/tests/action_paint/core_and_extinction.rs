@@ -1061,6 +1061,15 @@ async fn old_core_reclaim_logs_omit_core_revival_label() {
 
 #[tokio::test]
 async fn manual_paint_extinction_records_timelapse_event_for_owner_faction_without_duplicates_or_rollback_leak() {
+    check_manual_extinction(false).await;
+}
+
+#[tokio::test]
+async fn offline_extinction_history_survives_stop_before_live_delivery() {
+    check_manual_extinction(true).await;
+}
+
+async fn check_manual_extinction(stop_after_commit: bool) {
     struct TempDbCleanup(std::path::PathBuf);
     impl Drop for TempDbCleanup {
         fn drop(&mut self) {
@@ -1157,6 +1166,17 @@ async fn manual_paint_extinction_records_timelapse_event_for_owner_faction_witho
     *state.phase_override.write() = Some(SeasonPhase::Active);
     state.capture_timelapse_frame(0).await.unwrap();
 
+    state.init_vapid_keys().await.unwrap();
+    let mut pushes = state.take_push_receiver().unwrap();
+    let attack = || process_cell_action_for_user(
+        &state, "127.0.0.1", 1,
+        ClientActionMsg {
+            x: 11, y: 10, mode: ActionMode::Paint, color_id: 1,
+            confirm_war: None, expected_faction_id: Some(1),
+            condition: Some(PaintCondition { disable_alliance_support: false, ..Default::default() }),
+        },
+    );
+
     // 1) AP上限拒否時（max_cost_ap=0）は faction_extinct が記録されないこと
     let fail_reply = process_cell_action_for_user(
         &state,
@@ -1210,24 +1230,7 @@ async fn manual_paint_extinction_records_timelapse_event_for_owner_faction_witho
     .await
     .unwrap();
 
-    let post_insert_fail_reply = process_cell_action_for_user(
-        &state,
-        "127.0.0.1",
-        1,
-        ClientActionMsg {
-            x: 11,
-            y: 10,
-            mode: ActionMode::Paint,
-            color_id: 1,
-            confirm_war: None,
-            expected_faction_id: Some(1),
-            condition: Some(PaintCondition {
-                disable_alliance_support: false,
-                ..Default::default()
-            }),
-        },
-    )
-    .await;
+    let post_insert_fail_reply = attack().await;
     assert_eq!(
         post_insert_fail_reply[1], STATUS_ERROR,
         "イベントINSERT後・コミット前エラーは失敗応答になること"
@@ -1267,6 +1270,13 @@ async fn manual_paint_extinction_records_timelapse_event_for_owner_faction_witho
             .await
             .unwrap();
     assert_eq!(chunk_rows_after_rollback, 0, "ロールバック時は盤面チャンクも確定していないこと");
+    // 通知 INSERT 単独の障害でも盤面・所属・AP は確定しない。
+    sqlx::query("CREATE TRIGGER fail_extinction BEFORE INSERT ON user_notifications
+                 WHEN NEW.title = '自勢力滅亡' BEGIN SELECT RAISE(ABORT, 'blocked'); END")
+        .execute(&pool).await.unwrap();
+    let post_insert_fail_reply = attack().await;
+    assert_eq!(post_insert_fail_reply[1], STATUS_ERROR);
+    sqlx::query("DROP TRIGGER fail_extinction").execute(&pool).await.unwrap();
     let cnt_after_rollback: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM timelapse_events WHERE season_id = 1 AND kind = 'faction_extinct'",
     )
@@ -1277,24 +1287,27 @@ async fn manual_paint_extinction_records_timelapse_event_for_owner_faction_witho
 
     // 3) 同盟支援による手動塗りで勢力3を滅亡させる
     let mut rx = state.broadcast_tx.subscribe();
-    let ok_reply = process_cell_action_for_user(
-        &state,
-        "127.0.0.1",
-        1,
-        ClientActionMsg {
-            x: 11,
-            y: 10,
-            mode: ActionMode::Paint,
-            color_id: 1,
-            confirm_war: None,
-            expected_faction_id: Some(1),
-            condition: Some(PaintCondition {
-                disable_alliance_support: false,
-                ..Default::default()
-            }),
-        },
-    )
-    .await;
+    assert!(pushes.try_recv().is_err());
+    state.stop_after_extinction_commit.store(stop_after_commit, std::sync::atomic::Ordering::Relaxed);
+    let ok_reply = attack().await;
+    if stop_after_commit {
+        assert_eq!(ok_reply[1], STATUS_ERROR);
+        assert!(pushes.try_recv().is_err());
+        drop(rx);
+        drop(state);
+        pool.close().await;
+        let reopened = crate::db::init_db(&db_path).await.unwrap();
+        let (history, _) = crate::db::list_user_notifications(&reopened, 1, 3, 100).await.unwrap();
+        assert_eq!(history.iter().filter(|n| n.title == "自勢力滅亡").count(), 1);
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT faction_id FROM users WHERE id=3")
+            .fetch_one(&reopened).await.unwrap(), 0);
+        reopened.close().await;
+        return;
+    }
+    let push = pushes.try_recv().unwrap();
+    assert_eq!(push.user_ids, vec![3]);
+    assert_eq!(push.payload.title, "自勢力滅亡");
+    assert!(pushes.try_recv().is_err());
     assert_eq!(
         ok_reply[1],
         STATUS_OK,
@@ -1332,6 +1345,8 @@ async fn manual_paint_extinction_records_timelapse_event_for_owner_faction_witho
         MapGenParams::default_with_seed(1),
         1,
     );
+    let (history, _) = crate::db::list_user_notifications(&reopened_pool, 1, 3, 100).await.unwrap();
+    assert_eq!(history.iter().filter(|n| n.title == "自勢力滅亡").count(), 1);
     let (_snaps, events) = {
         let mut conn = restarted_state.pool.acquire().await.unwrap();
         crate::db::timelapse_diplomacy::fetch_timelapse_diplomacy_data(&mut conn, 1)

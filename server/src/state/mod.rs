@@ -314,6 +314,9 @@ pub struct AppState {
     pub(crate) player_rankings_before_store_hook: Mutex<Option<Box<dyn FnMut() + Send>>>,
     #[cfg(test)]
     pub(crate) annexation_committed_hook: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+    /// 滅亡の確定直後、配信前に処理を打ち切って再起動を検証する。
+    #[cfg(test)]
+    pub(crate) stop_after_extinction_commit: AtomicBool,
     #[cfg(test)]
     pub(crate) admin_auth_resolved_count: AtomicUsize,
     #[cfg(test)]
@@ -615,6 +618,8 @@ impl AppState {
             player_rankings_before_store_hook: Mutex::new(None),
             #[cfg(test)]
             annexation_committed_hook: Mutex::new(None),
+            #[cfg(test)]
+            stop_after_extinction_commit: AtomicBool::new(false),
             #[cfg(test)]
             admin_auth_resolved_count: AtomicUsize::new(0),
             #[cfg(test)]

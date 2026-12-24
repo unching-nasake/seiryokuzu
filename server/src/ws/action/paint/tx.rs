@@ -364,7 +364,10 @@ pub(super) async fn apply_paint_in_tx<'a>(
             defender_extinct,
             newly_declared_war.zip(declared_war_id),
         )
-        .await;
+        .await.map_err(|e| {
+            tracing::error!("滅亡・開戦通知先取得失敗: {e}");
+            internal_error(current_ap_wire)
+        })?;
 
     let point_unit = state.current_point_unit();
     let extinction_loot = if prev_cell.faction_id != 0 && prev_cell.faction_id != actor.my_faction_id {
@@ -705,7 +708,7 @@ async fn record_action_log_or_build_deferred(
     Ok(None)
 }
 
-/// 解散前に滅亡勢力・開戦通知の Web Push 宛先を収集する（取得失敗は非致命として空で継続）
+/// 解散後は名簿を復元できないため、宛先取得に失敗した場合も操作を中止する。
 async fn collect_pre_dissolution_recipients_in_tx(
     tx: &mut Transaction<'_, Sqlite>,
     uid: i64,
@@ -713,39 +716,23 @@ async fn collect_pre_dissolution_recipients_in_tx(
     prev_faction_id: u16,
     defender_extinct: bool,
     declaration: Option<(u16, i64)>,
-) -> (Vec<i64>, crate::db::wars::DeclarationRecipients) {
-    let extinct_member_uids: Vec<i64> = if defender_extinct && prev_faction_id != 0 {
-        match sqlx::query_scalar::<_, i64>(
-            "SELECT user_id FROM faction_members WHERE faction_id = ?",
-        )
-        .bind(prev_faction_id as i64)
-        .fetch_all(&mut **tx)
-        .await
-        {
-            Ok(uids) => uids,
-            Err(e) => {
-                tracing::warn!(
-                    "滅亡勢力メンバー取得失敗 (faction_id={}): {}",
-                    prev_faction_id,
-                    e
-                );
-                Vec::new()
-            }
-        }
+) -> Result<(Vec<i64>, crate::db::wars::DeclarationRecipients), sqlx::Error> {
+    let extinct_member_uids = if defender_extinct && prev_faction_id != 0 {
+        sqlx::query_scalar("SELECT user_id FROM faction_members WHERE faction_id = ?")
+            .bind(i64::from(prev_faction_id))
+            .fetch_all(&mut **tx)
+            .await?
     } else {
         Vec::new()
     };
-
-    let mut recipients = crate::db::wars::DeclarationRecipients::default();
-    if let Some((target_fid, war)) = declaration {
-        match crate::db::wars::declaration_recipients(
+    let recipients = if let Some((target_fid, war)) = declaration {
+        crate::db::wars::declaration_recipients(
             tx, war, uid, my_faction_i64, i64::from(target_fid),
-        ).await {
-            Ok(r) => recipients = r,
-            Err(e) => tracing::warn!("開戦通知先取得失敗: {e}"),
-        }
-    }
-    (extinct_member_uids, recipients)
+        ).await?
+    } else {
+        Default::default()
+    };
+    Ok((extinct_member_uids, recipients))
 }
 
 /// 相手勢力の滅亡解散＋システムログ、または領土・中核統計の減算を TX 内で反映する
