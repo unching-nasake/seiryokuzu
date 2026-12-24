@@ -746,7 +746,7 @@ async fn suzerain_support_rejoin_preserves_only_protectorate_seat() {
 #[tokio::test]
 async fn first_strike_extinction_filters_suzerain_notifications_by_surviving_war() {
     for waiting in [true, false] {
-        let state = setup_alliance_paint().await;
+        let state = std::sync::Arc::new(setup_alliance_paint().await);
         sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,4,2,'2026')")
             .execute(&state.pool).await.unwrap();
         if waiting {
@@ -788,10 +788,13 @@ async fn first_strike_extinction_filters_suzerain_notifications_by_surviving_war
         assert_eq!(wars, i64::from(!waiting));
         let users: Vec<i64> = sqlx::query_scalar("SELECT user_id FROM user_notifications WHERE title IN ('参戦要請','保護国の防衛','防衛参戦要請') ORDER BY user_id")
             .fetch_all(&state.pool).await.unwrap();
-        assert_eq!(users, if waiting { vec![] } else { vec![3, 4, 5] });
+        assert_eq!(users, if waiting { vec![] } else { vec![4, 5] });
         let mut pushed = Vec::new();
         while let Ok(job) = pushes.try_recv() {
-            if matches!(job.payload.title.as_str(), "参戦要請" | "保護国の防衛" | "防衛参戦要請") {
+            if matches!(
+                job.payload.title.as_str(),
+                "参戦要請" | "保護国の防衛" | "防衛参戦要請"
+            ) {
                 pushed.extend(job.user_ids);
             }
         }
@@ -807,10 +810,43 @@ async fn first_strike_extinction_filters_suzerain_notifications_by_surviving_war
                         e["defender_suzerain_allies"].as_array().unwrap().len(),
                         usize::from(!waiting)
                     );
+                    assert_eq!(e["attacker_allies"], serde_json::json!([]));
                     seen = true;
                 }
             }
         }
         assert!(seen);
+        if !waiting {
+            use axum::{
+                extract::{ConnectInfo, Path, State},
+                Json,
+            };
+            for uid in [3, 5] {
+                let token = format!("join{uid}");
+                sqlx::query("INSERT INTO sessions(token,user_id,expires_at_unix,created_at) VALUES(?,?,unixepoch()+3600,?)")
+                    .bind(crate::auth::hash_session_token(&token)).bind(uid).bind(crate::db::now_rfc3339()).execute(&state.pool).await.unwrap();
+                let mut h = axum::http::HeaderMap::new();
+                h.insert("authorization", format!("Bearer {token}").parse().unwrap());
+                let res = crate::api::change_campaign(
+                    ConnectInfo("127.0.0.1:12121".parse().unwrap()),
+                    State(state.clone()),
+                    h,
+                    Path(1),
+                    Json(crate::api::WarAction::Join {
+                        expected_immediate: None,
+                        expected_waiting: None,
+                    }),
+                )
+                .await;
+                assert_eq!(
+                    res.status(),
+                    if uid == 5 {
+                        axum::http::StatusCode::OK
+                    } else {
+                        axum::http::StatusCode::CONFLICT
+                    }
+                );
+            }
+        }
     }
 }

@@ -393,7 +393,33 @@ pub(super) async fn apply_paint_in_tx<'a>(
                     .fetch_one(&mut *tx)
                     .await
                     .unwrap_or(false);
-            if !exists {
+            if exists {
+                // 滅亡で保護関係が消えると、戦役が存続しても任意参戦先がなくなる場合がある。
+                for group in [1, 4] {
+                    let allies = if group == 1 {
+                        &mut war_push_recipients.attacker_allies
+                    } else {
+                        &mut war_push_recipients.defender_suzerain_allies
+                    };
+                    let mut eligible = Vec::new();
+                    for &fid in allies.iter() {
+                        if crate::db::wars::has_invitation(&mut *tx, season_id, fid, Some(war_id), None)
+                            .await.map_err(|_| internal_error(current_ap_wire))?
+                            && !crate::db::wars::preview_join_opponents(&mut tx, season_id, war_id, fid)
+                                .await.map_err(|_| internal_error(current_ap_wire))?.0.is_empty()
+                        {
+                            eligible.push(fid);
+                        }
+                    }
+                    if eligible.len() != allies.len() {
+                        allies.retain(|id| eligible.contains(id));
+                        war_push_recipients.users[group] = sqlx::query_scalar(
+                            "SELECT user_id FROM faction_members WHERE faction_id IN (SELECT value FROM json_each(?))")
+                            .bind(serde_json::json!(eligible).to_string()).fetch_all(&mut *tx)
+                            .await.map_err(|_| internal_error(current_ap_wire))?;
+                    }
+                }
+            } else {
                 // 当事者の開戦通知だけを残す。宗主国・任意参加国を含む参戦案内は全経路で抑止。
                 let parties = std::mem::take(&mut war_push_recipients.users[0]);
                 war_push_recipients = Default::default();
