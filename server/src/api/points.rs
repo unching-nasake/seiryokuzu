@@ -1485,16 +1485,11 @@ pub async fn respond_point_proposal(
                 })
                 .to_string(),
             ));
-            if !from_member_uids.is_empty() {
-                state.send_event_to_users(
-                    &from_member_uids,
-                    encode_event_json(POINT_REQUEST_NOTICE_EVENT_JSON),
-                );
-            }
+            // 本文は履歴にのみ保存し、双方に履歴と外交の再取得を一度だけ促す。
             if !party_uids.is_empty() {
                 state.send_event_to_users(
                     &party_uids,
-                    encode_event_json(DIPLOMACY_UPDATED_EVENT_JSON),
+                    encode_event_json(POINT_REQUEST_NOTICE_EVENT_JSON),
                 );
             }
             state.broadcast_event_frame(encode_event_json(PUBLIC_LOG_UPDATED_EVENT_JSON));
@@ -1569,16 +1564,11 @@ pub async fn respond_point_proposal(
                 return api_internal_err("ポイント要求却下TXコミット失敗", e);
             }
             state.invalidate_diplomacy_cache();
-            if !from_member_uids.is_empty() {
-                state.send_event_to_users(
-                    &from_member_uids,
-                    encode_event_json(POINT_REQUEST_NOTICE_EVENT_JSON),
-                );
-            }
+            // 本文は履歴にのみ保存し、双方に履歴と外交の再取得を一度だけ促す。
             if !party_uids.is_empty() {
                 state.send_event_to_users(
                     &party_uids,
-                    encode_event_json(DIPLOMACY_UPDATED_EVENT_JSON),
+                    encode_event_json(POINT_REQUEST_NOTICE_EVENT_JSON),
                 );
             }
             state.broadcast_event_frame(encode_event_json(PUBLIC_LOG_UPDATED_EVENT_JSON));
