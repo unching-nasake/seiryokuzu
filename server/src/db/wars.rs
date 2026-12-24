@@ -770,8 +770,8 @@ pub async fn list<'e>(
         .collect()
 }
 
-pub(crate) async fn load_pairs(
-    pool: &sqlx::SqlitePool, season: i64,
+pub(crate) async fn load_pairs<'e>(
+    pool: impl sqlx::Executor<'e, Database = sqlx::Sqlite>, season: i64,
 ) -> Result<Vec<(i64, i64)>, sqlx::Error> {
     sqlx::query_as("SELECT faction_a, faction_b FROM diplomacy_wars WHERE season_id = ?")
         .bind(season).fetch_all(pool).await

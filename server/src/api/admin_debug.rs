@@ -294,9 +294,10 @@ pub(super) async fn build_admin_debug_accounts_snapshot(
         Err(e) => return Err(api_internal_err("管理者勢力一覧取得失敗", e)),
     };
 
-    let (wars, protectorates) = crate::api::public::load_active_economy_diplomacy(&state.pool, season_id)
+    let (wars, protectorates) = crate::api::public::load_economy_diplomacy_in_tx(&mut read_tx, season_id)
         .await
-        .unwrap_or_default();
+        .map_err(|e| api_internal_err("管理者一覧用外交情報の取得失敗", e))?;
+    read_tx.commit().await.map_err(|e| api_internal_err("管理者一覧読み取りTX終了失敗", e))?;
     let rules_cfg = state.current_game_rules();
     let cost_cfg = state.current_cost_config();
     let board_arc = Arc::clone(&state.board);
@@ -311,7 +312,7 @@ pub(super) async fn build_admin_debug_accounts_snapshot(
         )
     })
     .await
-    .unwrap_or_default();
+    .map_err(|e| api_internal_err("管理者一覧用収支の集計失敗", e))?;
 
     let factions: Vec<FactionSummary> = faction_rows
         .into_iter()

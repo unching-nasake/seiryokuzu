@@ -1097,6 +1097,24 @@ async fn get_board_cell_reports_sea_supply_independently_of_mixed_independent_en
     assert_eq!(json_ally["encirclement"]["has_sea_supply"], true);
     assert_eq!(json_ally["supply_status"], "normal");
 
+    // 外交照会だけが失敗した場合、共同参戦港なしと誤診断しない。
+    sqlx::query("ALTER TABLE protectorates RENAME TO unavailable_protectorates")
+        .execute(&state.pool).await.unwrap();
+    let cell = || get_board_cell(ConnectInfo(addr), State(Arc::clone(&state)),
+        HeaderMap::new(), Query(BoardCellQuery { x: 10, y: 3 }));
+    assert!(cell().await.status().is_server_error());
+    assert!(crate::api::admin_debug::build_admin_debug_accounts(&state).await.is_err());
+    sqlx::query("ALTER TABLE unavailable_protectorates RENAME TO protectorates")
+        .execute(&state.pool).await.unwrap();
+    assert!(crate::api::admin_debug::build_admin_debug_accounts(&state).await.is_ok());
+    let response = cell().await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let restored: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+    ).unwrap();
+    assert_eq!(restored["encirclement"]["has_sea_supply"], true);
+    assert_eq!(restored["supply_status"], "normal");
+
     // 2) 自国港あり＋独立敵混在: 非包囲かつ has_sea_supply=true、補給状態も normal
     {
         let mut b = state.board.write();

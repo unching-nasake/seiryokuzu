@@ -618,8 +618,18 @@ pub(crate) async fn load_active_economy_diplomacy(
     pool: &sqlx::SqlitePool,
     season_id: i64,
 ) -> Result<(std::collections::HashSet<(u16, u16)>, Vec<(u16, u16)>), sqlx::Error> {
-    let extinct = crate::db::wars::load_extinct_faction_ids(pool, season_id).await?;
-    let war_rows = crate::db::wars::load_pairs(pool, season_id).await?;
+    let mut tx = pool.begin().await?;
+    let result = load_economy_diplomacy_in_tx(&mut tx, season_id).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+pub(crate) async fn load_economy_diplomacy_in_tx(
+    conn: &mut sqlx::SqliteConnection,
+    season_id: i64,
+) -> Result<(std::collections::HashSet<(u16, u16)>, Vec<(u16, u16)>), sqlx::Error> {
+    let extinct = crate::db::wars::load_extinct_faction_ids(&mut *conn, season_id).await?;
+    let war_rows = crate::db::wars::load_pairs(&mut *conn, season_id).await?;
     let mut wars = std::collections::HashSet::with_capacity(war_rows.len());
     for (a, b) in war_rows {
         if let (Ok(ua), Ok(ub)) = (u16::try_from(a), u16::try_from(b)) {
@@ -632,7 +642,7 @@ pub(crate) async fn load_active_economy_diplomacy(
         "SELECT suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id = ?",
     )
     .bind(season_id)
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await?;
     let protectorates = prot_rows
         .into_iter()
@@ -1323,15 +1333,32 @@ pub async fn get_board_cell(
     let mut encirclement_json = encirclement_json;
     let (settlement_upkeep, upkeep_no_own_port, upkeep_enemy_old_core, supply_status, supply_elapsed_ticks, supply_limit_ticks) =
         if is_land && faction_id != 0 && !is_core {
-            let (wars, protectorates) = load_active_economy_diplomacy(&state.pool, season_id)
-                .await
-                .unwrap_or_default();
+            let (wars, protectorates) = match load_active_economy_diplomacy(&state.pool, season_id).await {
+                Ok(data) => data,
+                Err(e) => return api_internal_err("マス詳細用外交情報の取得失敗", e),
+            };
             let support_opt = if let Some(s) = cached_support.take() {
                 Some(s)
             } else if !wars.is_empty() {
-                crate::db::support::for_faction_and_enemies(&state.pool, season_id, faction_id)
-                    .await
-                    .ok()
+                // 戦役に属さない旧形式の戦争だけなら共同参戦支援は成立しない。
+                match sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM diplomacy_wars
+                     WHERE season_id = ?1 AND ?2 IN (faction_a, faction_b) AND war_id IS NOT NULL)",
+                )
+                .bind(season_id)
+                .bind(faction_id)
+                .fetch_one(&state.pool)
+                .await
+                {
+                    Ok(false) => None,
+                    Ok(true) => match crate::db::support::for_faction_and_enemies(
+                        &state.pool, season_id, faction_id,
+                    ).await {
+                        Ok(data) => Some(data),
+                        Err(e) => return api_internal_err("マス詳細用支援情報の取得失敗", e),
+                    },
+                    Err(e) => return api_internal_err("マス詳細用戦役情報の取得失敗", e),
+                }
             } else {
                 None
             };
@@ -1519,7 +1546,7 @@ pub async fn get_board_cell(
                         "マスの状態が更新されました。再取得してください",
                     );
                 }
-                Err(_) => (0, false, false, "normal", 0, 0),
+                Err(e) => return api_internal_err("マス詳細の集計失敗", e),
             }
         } else {
             (0, false, false, "normal", 0, 0)
