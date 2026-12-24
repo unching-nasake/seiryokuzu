@@ -1180,3 +1180,35 @@ async fn get_board_cell_reports_sea_supply_independently_of_mixed_independent_en
     assert!(json_none["encirclement"].is_null());
     assert_eq!(json_none["supply_status"], "supply_cut");
 }
+
+#[tokio::test]
+async fn adjacent_core_cell_requires_economy_diplomacy_even_without_encirclement() {
+    let pool = init_memory_db().await.unwrap();
+    let mut board = Board::from_terrain(50, 50, &vec![1; 50 * 50]);
+    // 中核隣接で包囲診断を短絡し、収支計算だけが保護関係を参照する。
+    for x in [10, 11] {
+        let idx = board.idx(x, 10);
+        board.cells[idx].faction_id = 1;
+        board.cells[idx].layers = 1;
+        board.cells[idx].set_core(x == 10);
+        board.cell_development[idx] = 1;
+    }
+    let state = Arc::new(AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1));
+    let cell = || get_board_cell(
+        ConnectInfo("127.0.0.1:41204".parse().unwrap()),
+        State(Arc::clone(&state)), HeaderMap::new(), Query(BoardCellQuery { x: 11, y: 10 }),
+    );
+    sqlx::query("ALTER TABLE protectorates RENAME TO unavailable_protectorates")
+        .execute(&state.pool).await.unwrap();
+    assert_eq!(cell().await.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    sqlx::query("ALTER TABLE unavailable_protectorates RENAME TO protectorates")
+        .execute(&state.pool).await.unwrap();
+    let resp = cell().await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap(),
+    ).unwrap();
+    assert_eq!(body["settlement_upkeep"], 1);
+    assert_eq!(body["settlement_income"], 0);
+    assert_eq!(body["supply_status"], "normal");
+}
