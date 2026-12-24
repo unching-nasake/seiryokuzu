@@ -86,6 +86,80 @@ function setup() {
   return { ...useWebPushController(params as unknown as UseWebPushControllerParams), params, sub, manager };
 }
 
+it.each(['subscribe', 'unsubscribe'] as const)('ネイティブ%sの期限後は別タブにロックを渡し、遅着後は実状態を再照合する', async kind => {
+  vi.useFakeTimers();
+  const values = new Map([[BROWSER_NOTIF_PREF_KEY, '1']]);
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => values.get(k) ?? null,
+    setItem: (k: string, v: string) => values.set(k, v),
+  });
+  const first = setup();
+  const second = setup();
+  let tail = Promise.resolve();
+  vi.stubGlobal('navigator', { serviceWorker: navigator.serviceWorker, locks: {
+    request: (_name: string, _opts: LockOptions, run: () => Promise<unknown>) => {
+      const result = tail.then(run);
+      tail = result.then(() => {}, () => {});
+      return result;
+    },
+  } });
+  const { manager, sub } = second;
+  let actual: typeof sub | null = kind === 'subscribe' ? null : sub;
+  manager.getSubscription.mockImplementation(async () => actual);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  manager.subscribe.mockImplementation(async () => {
+    if (kind === 'subscribe') await gate;
+    actual = sub;
+    return sub;
+  });
+  sub.unsubscribe.mockImplementation(async () => {
+    if (kind === 'unsubscribe') await gate;
+    actual = null;
+    return true;
+  });
+  const pending = kind === 'subscribe' ? first.syncWebPushSubscription(true) : first.unsubscribeWebPush(true);
+  await vi.advanceTimersByTimeAsync(0);
+  const next = kind === 'subscribe' ? second.unsubscribeWebPush(true) : second.syncWebPushSubscription(true, true);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(await pending).toBe(false);
+  expect(await next).toBe(true);
+  expect(loadBrowserNotifPreference(false).enabled).toBe(kind === 'unsubscribe');
+  release();
+  await vi.advanceTimersByTimeAsync(0);
+  if (kind === 'subscribe') {
+    expect(actual).toBeNull();
+    expect(api.subscribePush).not.toHaveBeenCalled();
+    expect(sub.unsubscribe).toHaveBeenCalledOnce();
+  } else {
+    expect(actual).toBe(sub);
+    expect(manager.subscribe).toHaveBeenCalledOnce();
+    expect(api.subscribePush).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: sub.endpoint }), 'old');
+  }
+  expect(loadBrowserNotifPreference(false).enabled).toBe(kind === 'unsubscribe');
+});
+
+it('別セッションへ切替後の遅着購読では旧タブは登録も解除もしない', async () => {
+  vi.useFakeTimers();
+  const { manager, sub, syncWebPushSubscription } = setup();
+  manager.getSubscription.mockResolvedValue(null);
+  let release!: () => void;
+  manager.subscribe.mockImplementation(() => new Promise(resolve => {
+    release = () => resolve(sub);
+  }));
+  const pending = syncWebPushSubscription(true);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(await pending).toBe(false);
+  expect(await syncWebPushSubscription(true, true)).toBe(false);
+  expect(manager.subscribe).toHaveBeenCalledOnce();
+  vi.mocked(api.getMe).mockResolvedValue({ id: 2, logout_id: 'new' } as UserProfile);
+  release();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(api.subscribePush).not.toHaveBeenCalled();
+  expect(api.unsubscribePush).not.toHaveBeenCalled();
+  expect(sub.unsubscribe).not.toHaveBeenCalled();
+});
+
 it.each(['登録', '購読取得', '解除前の取得'])('%sが応答しなくても次の通知操作を妨げない', async mode => {
   vi.useFakeTimers();
   const { syncWebPushSubscription, unsubscribeWebPush, manager } = setup();

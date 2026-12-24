@@ -12,6 +12,7 @@ import { isSoundMuted } from '../../../shared/sound';
 import { requestBrowserNotifPermission } from '../../appHelpers';
 import {
   AddToastFn,
+  PUSH_RECHECK_KEY,
   ensureActiveServiceWorkerRegistration,
   loadBrowserNotifPreference,
   RefBox,
@@ -241,6 +242,49 @@ export function useWebPushController(params: UseWebPushControllerParams) {
     closeActiveBrowserNotifs();
   }, [browserNotifEnabledRef, setBrowserNotifEnabled, closeActiveBrowserNotifs]);
 
+  // ネイティブ処理そのものは中断できない。期限後は元の処理を再開せず、
+  // 現在のタブで同種の処理を重ねないまま、完了時に実状態を再照合する。
+  const syncedEndpoint = useRef<{ id: string; endpoint: string } | null>(null);
+  const nativePending = useRef(new Set<'subscribe' | 'unsubscribe'>());
+  const reconcileRef = useRef<() => Promise<void>>(async () => {});
+  const nativeChange = useCallback(async <T,>(
+    kind: 'subscribe' | 'unsubscribe', start: () => Promise<T>,
+  ): Promise<T> => {
+    if (nativePending.current.has(kind)) throw new Error('購読操作の完了待ちです');
+    nativePending.current.add(kind);
+    const signal = lockSignal();
+    const owner = stateRef.current.user?.logout_id;
+    let settled = false;
+    const task = Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return start();
+    }).finally(() => {
+      settled = true;
+      nativePending.current.delete(kind);
+    });
+    let completed = false;
+    try {
+      const value = await waitForWorker(task);
+      completed = !signal.aborted;
+      signal.throwIfAborted();
+      return value;
+    } finally {
+      if (!completed) {
+        const recheck = () => {
+          // 他タブには再照合の合図だけ渡す。セッションや購読情報を共有しない。
+          try { localStorage.setItem(PUSH_RECHECK_KEY, String(Math.random())); } catch { /* 保存不可 */ }
+          if (!signal.aborted && owner === stateRef.current.user?.logout_id) void reconcileRef.current();
+        };
+        // 解除前にサーバー側を削除済み。解除が終わらない間も、設定が ON なら復旧する。
+        if (!settled && kind === 'unsubscribe' && !signal.aborted &&
+            owner === stateRef.current.user?.logout_id && loadBrowserNotifPreference(true).enabled) {
+          void reconcileRef.current();
+        }
+        void task.then(recheck, () => {});
+      }
+    }
+  }, [stateRef]);
+
   const unsubscribeWebPush = useCallback(async (confirmOff = false): Promise<boolean> => {
     if (removing.current) return removing.current;
     const id = stateRef.current.user?.logout_id;
@@ -288,7 +332,7 @@ export function useWebPushController(params: UseWebPushControllerParams) {
       if (!current() || endpoints.size) return false;
       // サーバーの確認前に共有設定を変えると、拒否された旧タブが他タブまで OFF にしてしまう。
       resetSubscriptionState();
-      if (sub && !(await sub.unsubscribe()) && (!expired(sub) || await waitForWorker(findSubscription()))) return false;
+      if (sub && !(await nativeChange('unsubscribe', () => sub.unsubscribe())) && (!expired(sub) || await waitForWorker(findSubscription()))) return false;
       if (!current()) return false;
       pendingOff.current = null;
       if (confirmOff) {
@@ -306,7 +350,7 @@ export function useWebPushController(params: UseWebPushControllerParams) {
     } finally {
       if (generation === pushGeneration.current) removing.current = null;
     }
-  }, [resetSubscriptionState, stateRef, handlePushError, unmountedRef, resyncSession, stopBrowserNotifications, unsavedOffSessionRef]);
+  }, [nativeChange, resetSubscriptionState, stateRef, handlePushError, unmountedRef, resyncSession, stopBrowserNotifications, unsavedOffSessionRef]);
 
   // Service Worker と Web Push 購読を現在のログインユーザーへ同期・登録する。
   // null は操作の中止。通常の失敗 (false) のときだけデスクトップ通知を試す。
@@ -382,7 +426,8 @@ export function useWebPushController(params: UseWebPushControllerParams) {
           if (!serverRemoved.ok) return false;
           // サーバー側の旧購読は削除済みのため、以降の解除・再購読失敗でも購読済み扱いを残さない。
           clearSubscriptionStatus();
-          const browserRemoved = await sub.unsubscribe();
+          const oldSub = sub;
+          const browserRemoved = await nativeChange('unsubscribe', () => oldSub.unsubscribe());
           if (!current()) return null;
           // 期限切れで既に無効の場合も unsubscribe は false になる。別の購読は上書きしない。
           if (!browserRemoved && (!expired(sub) || await waitForWorker(reg.pushManager.getSubscription()))) return false;
@@ -391,10 +436,10 @@ export function useWebPushController(params: UseWebPushControllerParams) {
         }
         const existing = sub !== null;
         if (!sub) {
-          sub = await reg.pushManager.subscribe({
+          sub = await nativeChange('subscribe', () => reg.pushManager.subscribe({
             userVisibleOnly: true,
             applicationServerKey: applicationServerKey as BufferSource,
-          });
+          }));
           remember(sub);
         }
         if (!current()) return null;
@@ -427,6 +472,7 @@ export function useWebPushController(params: UseWebPushControllerParams) {
         const pending = pendingOff.current;
         if (pending?.id === id) pending.endpoints.delete(keys.endpoint);
         if (pending?.id !== id || !pending.endpoints.size) pendingOff.current = null;
+        syncedEndpoint.current = { id, endpoint: keys.endpoint };
         webPushSubscribedRef.current = true;
         webPushSyncedUserIdRef.current = targetUid;
         webPushExpiresAtRef.current = sub.expirationTime ?? null;
@@ -447,13 +493,60 @@ export function useWebPushController(params: UseWebPushControllerParams) {
         if (generation === pushGeneration.current) webPushSyncInFlightRef.current = null;
       }
     },
-    [browserNotifEnabledRef, logoutBusyRef, stateRef, unmountedRef, handlePushError, resetSubscriptionState, clearSubscriptionStatus, webPushExpiresAtRef]
+    [nativeChange, browserNotifEnabledRef, logoutBusyRef, stateRef, unmountedRef, handlePushError, resetSubscriptionState, clearSubscriptionStatus, webPushExpiresAtRef]
   );
   const syncWebPushSubscription = useCallback(
     async (createIfMissing: boolean, force = false) => (await runPushSync(createIfMissing, force)) === true,
     [runPushSync]
   );
   syncWebPushSubscriptionRef.current = syncWebPushSubscription;
+
+  // 遅着時の再照合は独立した新しい操作。旧 Promise の戻り値では登録・解除しない。
+  const reconcilePush = useCallback(async () => {
+    const id = stateRef.current.user?.logout_id;
+    if (!id || unmountedRef.current || logoutBusyRef.current || !hasPushLock()) return;
+    const signal = lockSignal();
+    const current = () => !signal.aborted && !unmountedRef.current && !logoutBusyRef.current &&
+      stateRef.current.user?.logout_id === id;
+    try {
+      const enable = await withPushLock(async () => {
+        if (!current() || (await api.getMe()).logout_id !== id || !current()) return false;
+        const pref = loadBrowserNotifPreference(browserNotifEnabledRef.current);
+        if (pref.enabled) {
+          // 別タブが再登録した直後に旧 unsubscribe が成功した場合、消えた宛先も整理する。
+          const previous = syncedEndpoint.current;
+          if (previous?.id === id) {
+            const actual = await waitForWorker(findSubscription());
+            if (!current()) return false;
+            if (actual?.endpoint !== previous.endpoint) {
+              clearSubscriptionStatus();
+              await api.unsubscribePush(previous.endpoint, id);
+              syncedEndpoint.current = null;
+            }
+          }
+          return true;
+        }
+        const stillOff = () => {
+          const next = loadBrowserNotifPreference(true);
+          return current() && !next.enabled && next.offVersion === pref.offVersion;
+        };
+        const sub = await waitForWorker(findSubscription());
+        if (!sub || !stillOff()) return false;
+        // 所有者が異なる配信先はサーバーが拒否する。拒否時はブラウザにも触れない。
+        const removed = await api.unsubscribePush(sub.endpoint, id);
+        if (!removed.ok || !stillOff()) return false;
+        const actual = await waitForWorker(findSubscription());
+        if (actual?.endpoint === sub.endpoint && stillOff()) {
+          await nativeChange('unsubscribe', () => actual.unsubscribe());
+        }
+        return false;
+      }, signal, false);
+      if (enable && current()) await runPushSync(true, true);
+    } catch {
+      // 本人・所有者・設定が確認できなければ次の通常同期に委ねる。
+    }
+  }, [browserNotifEnabledRef, clearSubscriptionStatus, logoutBusyRef, nativeChange, runPushSync, stateRef, unmountedRef]);
+  reconcileRef.current = reconcilePush;
 
   /** Web Push 有効化時のテスト通知を Service Worker 経由で表示する */
   const showServiceWorkerTestNotification = useCallback(async (current: () => boolean) => {
@@ -663,6 +756,7 @@ export function useWebPushController(params: UseWebPushControllerParams) {
   ]);
 
   return {
+    reconcilePush,
     cancelPendingPush,
     syncWebPushSubscription,
     preparePushLogout,

@@ -39,6 +39,7 @@ import { isAdminPath } from '../appHelpers';
 import {
   AddToastFn,
   BROWSER_NOTIF_PREF_KEY,
+  PUSH_RECHECK_KEY,
   clearNotificationStorageState,
   ensureActiveServiceWorkerRegistration,
   loadBrowserNotifPreference,
@@ -286,6 +287,7 @@ export function useNotificationController({
   // OFF の保存が拒否されたセッションでは、復帰時に古い共有設定を採用しない。
   const unsavedOffSessionRef = useRef<string | null>(null);
   const cancelBrowserNotifTestRef = useRef<(() => void) | null>(null);
+  const reconcilePushRef = useRef<() => Promise<void>>(async () => {});
   const syncWebPushSubscriptionRef = useRef<
     (createIfMissing: boolean, force?: boolean) => Promise<boolean>
   >(async () => false);
@@ -683,6 +685,10 @@ export function useNotificationController({
       closeActiveBrowserNotifs();
     };
     const onStorage = (ev: StorageEvent) => {
+      if (ev.key === PUSH_RECHECK_KEY) {
+        void reconcilePushRef.current();
+        return;
+      }
       if (ev.key === AUTH_LOGOUT_SYNC_KEY && ev.newValue) {
         const [, logoutId] = ev.newValue.split('|');
         if (!logoutId) return;
@@ -1193,7 +1199,7 @@ export function useNotificationController({
     setBrowserNotifUnsupported,
   });
 
-  const { syncWebPushSubscription, preparePushLogout, cancelPendingPush, toggleBrowserNotif } = useWebPushController({
+  const { reconcilePush, syncWebPushSubscription, preparePushLogout, cancelPendingPush, toggleBrowserNotif } = useWebPushController({
     resyncSession,
     logoutBusyRef,
     stateRef,
@@ -1259,6 +1265,7 @@ export function useNotificationController({
     clearBrowserNotifDedupStorage();
   }, [invalidateNotificationFetch]);
 
+  reconcilePushRef.current = reconcilePush;
   useEffect(() => cancelPendingPush, [cancelPendingPush]);
 
   const resetNotifOnLoggedOut = useCallback(() => {
