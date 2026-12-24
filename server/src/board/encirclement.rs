@@ -1603,6 +1603,33 @@ where
     CellSupplyStatus::Normal
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SYNC_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn remote_progress_skips_untracked_expansion() {
+    let mut board = Board::from_terrain(1000, 500, &vec![1; 500_000]);
+    for cell in &mut board.cells[..100_000] {
+        cell.faction_id = 1;
+        cell.layers = 1;
+    }
+    board.cells[499_999].faction_id = 2;
+    board.cells[499_999].layers = 1;
+    board.cell_encirclement.insert(499_999, CellEncirclement { owner_faction_id: 2, ticks: 3 });
+    SYNC_VISITS.set(0);
+    for x in 0..200 {
+        let cell = board.cells[0];
+        let plan = plan_supply_tick_sync_after_cell_changes(
+            &board, &[(x, 100, cell)], &HashSet::new(), None, true,
+        );
+        assert!(plan.removed.is_empty() && plan.upserts.is_empty());
+        board.cells[100_000 + x as usize] = cell;
+    }
+    assert_eq!(SYNC_VISITS.get(), 0);
+}
+
 /// 盤面変更（`changed_cells` をオーバーライドとして反映）後に、影響を受ける自領成分の
 /// 包囲・補給切れ経過Tickを同期する計画を算出する。
 /// - 補給あり（自中核連結・自勢力港または参戦同盟港からの海上補給）: 成分内の既存記録をすべて削除。
@@ -1615,9 +1642,8 @@ pub fn plan_supply_tick_sync_after_cell_changes(
     support: Option<&SeaSupplySupport>,
     supply_cut_enabled: bool,
 ) -> SupplyTickSyncPlan {
-    let mut plan = SupplyTickSyncPlan::default();
     if board.cell_encirclement.is_empty() || changed_cells.is_empty() {
-        return plan;
+        return SupplyTickSyncPlan::default();
     }
     let width = board.width;
     let height = board.height;
@@ -1651,9 +1677,8 @@ pub fn plan_supply_tick_sync_after_cell_changes(
                 removed_set.insert(idx);
             }
         }
-        if next_cell.is_land() && next_cell.faction_id != 0 && !next_cell.is_core() && seen_seeds.insert(idx) {
-            seeds.push((idx, next_cell.faction_id));
-        }
+        // 経過のない成分からは削除も継承も発生しない。新領土や橋には後段で
+        // 旧・新領有者の全経過記録から変更後の連結をたどって到達する。
         let min_x = cx.saturating_sub(1);
         let max_x = (cx + 1).min(width - 1);
         let min_y = cy.saturating_sub(1);
@@ -1691,6 +1716,37 @@ pub fn plan_supply_tick_sync_after_cell_changes(
         }
     }
 
+    plan_supply_from_seeds(board, seeds, overrides, removed_set, wars, support, supply_cut_enabled)
+}
+
+/// 外交確定後は盤面反映済み。対象勢力の経過記録を直接起点にし、変更セルを合成しない。
+pub(crate) fn plan_supply_after_diplomacy(
+    board: &Board,
+    affected: Option<&HashSet<u16>>,
+    wars: &HashSet<(u16, u16)>,
+    support: &SeaSupplySupport,
+    supply_cut_enabled: bool,
+) -> SupplyTickSyncPlan {
+    let seeds = board.cell_encirclement.iter().filter_map(|(&idx, enc)| {
+        affected.is_none_or(|ids| ids.contains(&enc.owner_faction_id))
+            .then_some((idx, enc.owner_faction_id))
+    }).collect();
+    plan_supply_from_seeds(
+        board, seeds, HashMap::new(), HashSet::new(), wars, Some(support), supply_cut_enabled,
+    )
+}
+
+fn plan_supply_from_seeds(
+    board: &Board,
+    seeds: Vec<(usize, u16)>,
+    overrides: HashMap<usize, Cell>,
+    mut removed_set: HashSet<usize>,
+    wars: &HashSet<(u16, u16)>,
+    support: Option<&SeaSupplySupport>,
+    supply_cut_enabled: bool,
+) -> SupplyTickSyncPlan {
+    let (width, height) = (board.width, board.height);
+    let mut plan = SupplyTickSyncPlan::default();
     if seeds.is_empty() {
         plan.removed = removed_set.into_iter().collect();
         plan.removed.sort_unstable();
@@ -1730,6 +1786,8 @@ pub fn plan_supply_tick_sync_after_cell_changes(
 
         queue.push_back(seed_idx);
         while let Some(idx) = queue.pop_front() {
+            #[cfg(test)]
+            SYNC_VISITS.set(SYNC_VISITS.get() + 1);
             comp_cells.push(idx);
             if let Some(enc) = board.cell_encirclement.get(&idx) {
                 if enc.owner_faction_id == owner {

@@ -314,6 +314,7 @@ impl AppState {
             mut tick_encirclement,
             mut report,
             updated_topology,
+            wars_for_tick,
             support_for_tick,
             faction_colors_for_tick,
             pre_extinct_factions,
@@ -432,6 +433,7 @@ impl AppState {
                     tmp_board.cell_encirclement,
                     report,
                     updated_topo,
+                    wars_for_tick,
                     support_for_tick,
                     faction_colors_for_tick,
                     pre_extinct_factions,
@@ -554,7 +556,7 @@ impl AppState {
                 &pre_extinct_factions,
                 updated_topology.clone(),
                 war_rows,
-                support_for_tick,
+                support_for_tick.clone(),
             )
             .await?
         };
@@ -849,6 +851,8 @@ impl AppState {
                 encirclement_diff: &encirclement_diff,
                 cleared_enc_ids: &cleared_enc_ids,
                 changed_ownership: &changed_ownership,
+                wars_for_tick: &wars_for_tick,
+                support_for_tick: support_for_tick.as_ref(),
                 planned_conditional_ceasefires: &planned_conditional_ceasefires,
             })
             .await?;
