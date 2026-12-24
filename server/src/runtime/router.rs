@@ -252,6 +252,8 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
                     HeaderName::from_static("x-board-width"),
                     HeaderName::from_static("x-board-height"),
                     HeaderName::from_static("x-snapshot-version"),
+                    HeaderName::from_static("x-board-generation"),
+                    HeaderName::from_static("x-board-persistent-generation"),
                 ]);
             api_router = api_router.layer(cors);
         }

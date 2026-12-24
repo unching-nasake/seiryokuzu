@@ -331,6 +331,8 @@ pub struct AppState {
     #[cfg(test)]
     pub(crate) timelapse_save_retry_errors: Mutex<Vec<String>>,
     pub map_generation: Arc<AtomicU64>,
+    /// SQLite の entity_generation。盤面読み取りロック内で応答の内容と同時に取得する。
+    pub persistent_board_generation: AtomicI64,
     pub tick_schedule_reset_gen: AtomicU64,
     pub snapshot_refresh_lock: tokio::sync::Mutex<()>,
     pub snapshot_cache: parking_lot::RwLock<Option<CachedSnapshot>>,
@@ -634,6 +636,7 @@ impl AppState {
             #[cfg(test)]
             timelapse_save_retry_errors: Mutex::new(Vec::new()),
             map_generation: Arc::default(),
+            persistent_board_generation: AtomicI64::new(0),
             tick_schedule_reset_gen: AtomicU64::new(0),
             snapshot_refresh_lock: tokio::sync::Mutex::new(()),
             snapshot_cache: parking_lot::RwLock::new(None),

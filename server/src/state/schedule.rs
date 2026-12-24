@@ -872,6 +872,9 @@ impl AppState {
         *current = board;
         *self.map_params.write() = params;
         self.season_id.store(season_id, Ordering::Release);
+        // 手動再生成・自動切替とも reset_season_entities_in_tx が永続世代を一度進める。
+        let generation = self.persistent_board_generation.load(Ordering::Acquire);
+        self.persistent_board_generation.store(generation.saturating_add(1), Ordering::Release);
         self.bump_encirclement_port_seas_version();
         self.faction_port_seas_cache.clear();
         self.faction_port_seas_versions.clear();

@@ -14,6 +14,33 @@ describe('createEncirclementSyncController', () => {
     vi.unstubAllGlobals();
   });
 
+  it('集計中の503では再取得後にだけ反映する', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal('window', globalThis);
+      vi.stubGlobal('fetch', vi.fn()
+        .mockResolvedValueOnce({ ok: false, status: 503 })
+        .mockResolvedValueOnce(makeJsonResponse({ board_version: 8, cells: [[5, 2, 4]] })));
+      const postMessage = vi.fn();
+      const ctrl = createEncirclementSyncController({
+        encirclementTicksMapRef: { current: new Map() },
+        logicWorkerRef: { current: { postMessage } as unknown as Worker },
+        refreshActiveInspectRef: { current: vi.fn() },
+        scheduleMultiSelectPlanRef: { current: vi.fn() },
+        unmountedRef: { current: false },
+      });
+      await ctrl.refreshEncirclementTicks();
+      expect(postMessage).not.toHaveBeenCalled();
+      await vi.runAllTimersAsync();
+      expect(postMessage).toHaveBeenCalledTimes(1);
+      expect(postMessage).toHaveBeenCalledWith({
+        type: 'setEncirclementTicks', boardVersion: 8, cells: [[5, 2, 4]],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('初回同期・再接続・同一接続の再同期の基準応答では isTransition=false、その後の進行だけ isTransition=true になる', async () => {
     const responses: Array<Record<string, unknown>> = [
       { board_version: 10, cells: [[5, 2, 1]] }, // 初回基準
