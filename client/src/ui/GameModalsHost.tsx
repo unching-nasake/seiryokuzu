@@ -64,6 +64,7 @@ export type GameModalKind =
   | 'online';
 
 export interface GameModalsHostProps {
+  confirmedSettings?: Pick<SeasonStatus, 'season_id' | 'map_generation'> | null;
   helpTopic?: ActionHelpTopic;
   modal: GameModalKind;
   setModal: Dispatch<StateUpdater<GameModalKind>>;
@@ -277,6 +278,7 @@ export function cleanupAfterFactionCreate(params: {
  */
 export function GameModalsHost({
   modal,
+  confirmedSettings,
   helpTopic,
   setModal,
   user,
@@ -801,7 +803,7 @@ export function GameModalsHost({
         />
       )}
       {modal === 'help' && (
-        <LazyHelpModal initialTopic={helpTopic} season={season} onClose={() => setModal(null)} />
+        <LazyHelpModal confirmedSettings={confirmedSettings} initialTopic={helpTopic} season={season} onClose={() => setModal(null)} />
       )}
       {modal === 'online' && (
         <LazyOnlineUsersModal

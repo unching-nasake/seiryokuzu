@@ -12,10 +12,10 @@ import { formatJstShortDateTime } from '../../../appHelpers';
 import type { SeasonStatus } from '../../../../shared/protocol';
 import { formatHelpTickInterval } from '../helpExamples';
 
-export function BasicsTab({ season }: { season: SeasonStatus }) {
+export function BasicsTab({ season, confirmed }: { season: SeasonStatus; confirmed: boolean }) {
   const { isTouchUi } = useCompactViewport();
   const [touch, setTouch] = useState(isTouchUi);
-  const map = season.map_params;
+  const map = confirmed && season.map_params;
   const opening = season.phase === 'preparation' ? season.next_season_start_unix : season.season_start_unix;
   const rulesCfg = season.game_rules;
   const tickMin = Math.max(1, rulesCfg?.tick_interval_minutes ?? 5);
@@ -68,7 +68,7 @@ export function BasicsTab({ season }: { season: SeasonStatus }) {
           {rulesCfg.season_months}か月ごとの{rulesCfg.season_start_day}日
           {String(rulesCfg.season_start_hour).padStart(2, '0')}時{String(rulesCfg.season_start_minute).padStart(2, '0')}分に開幕します（該当日がない月は月末）。
           終了Tickの上限は{season.max_ticks || rulesCfg.max_ticks}{rulesCfg.max_ticks_auto != null && (rulesCfg.max_ticks_auto ? '（自動算出）' : '（手動設定）')}です。通常の日程では暦上の終了日時が先なら、その時点で凍結します。</p>}
-        <p>ゲーム内の定期ターンを<strong>Tick</strong>と呼びます（現在 {tickFmt.everyLabel}）。通常のTickではAPを補充し、その後に自動塗りを実行します。詳しい条件は「AP・コスト」、言葉の意味は「用語集」で確認できます。</p>
+        <p>ゲーム内の定期ターンを<strong>Tick</strong>と呼びます（{rulesCfg ? '現在' : '標準例'} {tickFmt.everyLabel}）。通常のTickではAPを補充し、その後に自動塗りを実行します。詳しい条件は「AP・コスト」、言葉の意味は「用語集」で確認できます。</p>
       </div>
       <div class="help-section">
         <h3>表示モードとマップ設定（上部「設定 ▾」）</h3>

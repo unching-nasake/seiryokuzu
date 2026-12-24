@@ -14,6 +14,7 @@ import { AutoPaintTab } from './help/tabs/AutoPaintTab';
 import { GlossaryTab } from './help/tabs/GlossaryTab';
 
 export interface HelpModalProps {
+  confirmedSettings?: Pick<SeasonStatus, 'season_id' | 'map_generation'> | null;
   initialTopic?: ActionHelpTopic;
   season: SeasonStatus;
   onClose: () => void;
@@ -44,7 +45,25 @@ export const ACTION_HELP = {
   ap: ['ap', 'guide-ap-refill'],
 } satisfies Record<ActionHelpTopic, [HelpTab, string]>;
 
-export function HelpModal({ season, onClose, initialTopic }: HelpModalProps) {
+export function HelpModal({ season: source, onClose, initialTopic, confirmedSettings }: HelpModalProps) {
+  const confirmed = confirmedSettings != null && confirmedSettings.season_id === source.season_id &&
+    confirmedSettings.map_generation === source.map_generation;
+  // シーズン切替直後の前季の値やローカル仮設定は例示にも使わない。
+  const season = confirmed ? source : {
+    ...source, game_rules: undefined, ap_config: undefined, cost_config: undefined,
+    effective_max_ap: undefined, endgame_boost_active: undefined, point_unit: undefined,
+    invite_required: undefined, faction_name_max_len: undefined,
+    season_start_unix: undefined, season_end_unix: undefined, next_season_start_unix: undefined,
+  };
+  const rules = season.game_rules;
+  const hasExamples = !rules || !season.ap_config || !season.cost_config || season.point_unit == null ||
+    season.cost_config.dev_ap_base_cost == null || rules.max_development == null ||
+    rules.point_settlement_interval_ticks == null || rules.dev1_core_point_income == null ||
+    rules.occupied_base_upkeep == null || rules.point_ap_distribution_cost == null ||
+    rules.point_ap_distribution_ticks == null || rules.point_ap_grant_cooldown_ticks == null ||
+    rules.supply_cut_abandon_ticks == null || rules.protectorate_point_tribute_pct == null ||
+    rules.protectorate_rejoin_cooldown_ticks == null || rules.protectorate_max_subjects == null ||
+    rules.protectorate_suzerain_rank_limit == null;
   const target = initialTopic && ACTION_HELP[initialTopic];
   const cardRef = useRef<HTMLDivElement>(null);
   useModalFocusTrap(cardRef);
@@ -102,6 +121,9 @@ export function HelpModal({ season, onClose, initialTopic }: HelpModalProps) {
           </button>
         </div>
 
+        {hasExamples && <small role="status">
+          {confirmed ? '未提供の設定値は標準例です。' : 'シーズン設定は未確認です。数値とルールは標準例です。'}
+        </small>}
         <div class="help-tabs" role="tablist" aria-label="ヘルプカテゴリ">
           {HELP_TABS.map((item) => (
             <button
@@ -125,7 +147,7 @@ export function HelpModal({ season, onClose, initialTopic }: HelpModalProps) {
             ))}
           </nav>
           <DemoGroup key={tab}>
-            {tab === 'basics' && <BasicsTab season={season} />}
+            {tab === 'basics' && <BasicsTab confirmed={confirmed} season={season} />}
             {tab === 'controls' && <ControlsTab season={season} />}
             {tab === 'ap' && <ApTab season={season} />}
             {tab === 'territory' && <TerritoryTab season={season} />}

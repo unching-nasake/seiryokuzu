@@ -131,6 +131,51 @@ class NoopMutationObserver {
 describe('HelpModal GitHubリンク', () => {
   const EXPECTED_URL = 'https://github.com/unching-nasake/seiryokuzu';
 
+  it('ゲストの設定取得待ち・失敗・成功とシーズン切替を同じヘルプに反映する', async () => {
+    const doc = new HelpFakeDocument();
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', Object.assign(new FakeEventTarget(), { innerWidth: 360 }));
+    vi.stubGlobal('HTMLElement', FakeHTMLElement);
+    vi.stubGlobal('MutationObserver', NoopMutationObserver);
+    const root = doc.body as unknown as Element;
+    const season = {
+      season_id: 1, phase: 'active', board_width: 250, board_height: 250,
+      map_params: { land_ratio_pct: 40, continent_ratio_pct: 80 },
+    } as SeasonStatus;
+    const response = { ...season, board_width: 345, map_params: { ...season.map_params, land_ratio_pct: 63 },
+      game_rules: { ...DEFAULT_GAME_RULES, point_settlement_interval_ticks: 19 } };
+    function show(value: SeasonStatus, confirmedSettings: SeasonStatus | null) {
+      act(() => render(h(HelpModal, { season: value, confirmedSettings, onClose: vi.fn() }), root));
+    }
+    const text = () => doc.body.textContent.replace(/\s/g, '');
+    try {
+      let resolve!: (value: SeasonStatus) => void;
+      const pending = new Promise<SeasonStatus>(done => { resolve = done; });
+      show(season, null);
+      expect(text()).toContain('設定は未確認');
+      expect(text()).not.toContain('横250');
+      expect(text()).toContain('最初の1マス');
+      const dialog = doc.body.findAll(el => el.getAttribute('role') === 'dialog')[0];
+      resolve(response);
+      show(await pending, response);
+      expect(doc.body.findAll(el => el.getAttribute('role') === 'dialog')[0]).toBe(dialog);
+      expect(text()).toContain('横345');
+      expect(text()).toContain('全体の63%');
+      expect(text()).toContain('未提供の設定値は標準例');
+      act(() => doc.body.findAll(el => el.textContent === 'AP・コスト')[0].click());
+      expect(text()).toContain('19Tickごと');
+      show({ ...response, season_id: 2 }, response);
+      expect(text()).not.toContain('19Tickごと');
+      expect(text()).toContain('設定は未確認');
+      const failed = await Promise.reject(new Error('取得失敗')).catch(() => null);
+      show(season, failed);
+      expect(text()).toContain('AP設定の標準例');
+    } finally {
+      render(null, root);
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('開いたまま設定が変わっても、日程・費用・図・無効時の案内が追従する', () => {
     const doc = new HelpFakeDocument();
     vi.stubGlobal('document', doc);
@@ -147,8 +192,8 @@ describe('HelpModal GitHubリンク', () => {
       assimilation_required_ticks: 12, recolor_penalty_threshold: 88, recolor_penalty_window_minutes: 3,
     };
     function show(game_rules = rules) {
-      const season = { phase: 'active', game_rules, point_unit: '金', cost_config: { dev_ap_base_cost: 37 } } as SeasonStatus;
-      act(() => render(h(HelpModal, { season, onClose: vi.fn() }), root));
+      const season = { season_id: 1, phase: 'active', game_rules, point_unit: '金', cost_config: { dev_ap_base_cost: 37 } } as SeasonStatus;
+      act(() => render(h(HelpModal, { season, confirmedSettings: season, onClose: vi.fn() }), root));
     }
     function select(id: string) {
       const label = HELP_TABS.find(tab => tab.id === id)!.label;

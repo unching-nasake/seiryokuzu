@@ -991,6 +991,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   }, [user?.faction_id, myWarSet, diplomacy.campaigns, diplomacy.wars]);
 
   const {
+    confirmedSettings,
     metadataError,
     registrationPolicyStatus,
     diplomacyLoaded,
@@ -2530,6 +2531,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         setModal={setModal}
         user={user}
         season={season}
+        confirmedSettings={confirmedSettings}
         registrationPolicyStatus={registrationPolicyStatus}
         factions={factions}
         factionMap={factionMap}

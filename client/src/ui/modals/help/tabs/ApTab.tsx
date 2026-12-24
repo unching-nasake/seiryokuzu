@@ -57,7 +57,7 @@ export function ApTab({ season }: { season: SeasonStatus }) {
   return (
     <>
       <div class="help-section">
-        <h3 id="guide-ap-refill">現在の AP 設定</h3>
+        <h3 id="guide-ap-refill">{apCfg ? '現在の AP 設定' : 'AP 設定の標準例'}</h3>
         <p>必要なAPが手持ちを超えると実行できません。次の補充を待つか、消費APの少ないマスを選びましょう。必要量が所持上限を超える場合は、待っても足りません。</p>
         <HelpDemo title="TickごとのAP回復例" frames={[0, 1, 2].map(tick => {
           const value = Math.min(displayMaxAp, start + effRefillMin * tick);
