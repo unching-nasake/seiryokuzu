@@ -76,8 +76,8 @@ export function BasicsTab({ season, confirmed }: { season: SeasonStatus; confirm
         {map && <Details label="盤面サイズと地形の生成設定">
           <p>盤面は横{season.board_width} × 縦{season.board_height}マスです。地形生成の目標は陸地が全体の{map.land_ratio_pct}%、大陸が陸地の{map.continent_ratio_pct}%です。実際の割合は異なる場合があります。</p>
           <p>島は{map.continent_ratio_pct >= 100 ? '生成なし' : map.max_island_count == null ? '個数制限なし' : `最大${map.max_island_count}個`}、
-            湖は{map.max_lake_count == null ? '個数制限なし' : `最大${map.max_lake_count}個`}です。
-            {map.max_lake_count !== 0 && map.max_lake_area_pct != null && `生成時の湖1つの最大面積は${map.max_lake_area_pct}%です。`}</p>
+            湖は{map.max_lake_count === 0 ? '生成なし' : map.max_lake_count == null ? '個数制限なし' : `最大${map.max_lake_count}個`}です。
+            {map.max_lake_count !== 0 && map.max_lake_area_pct != null && `湖1つの最大面積は、その湖を埋め戻したときの陸塊面積の${map.max_lake_area_pct}%です。例えば埋め戻した陸塊が1,000マスなら最大${map.max_lake_area_pct * 10}マスです。`}</p>
         </Details>}
         <p>同じ領土でも、目的に合わせて見え方を変えられます。</p>
         <HelpComparison>

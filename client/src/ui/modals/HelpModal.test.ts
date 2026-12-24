@@ -163,6 +163,18 @@ describe('HelpModal GitHubリンク', () => {
       expect(text()).toContain('12時間前に準備開始');
       expect(text()).toContain('横345');
       expect(text()).toContain('全体の63%');
+      for (const [count, pct] of [[null, 5], [2, 7], [0, 5]] as const) {
+        show({ ...response, map_params: { ...response.map_params,
+          max_lake_count: count, max_lake_area_pct: pct } }, response);
+        if (count === 0) {
+          expect(text()).toContain('湖は生成なし');
+          expect(text()).not.toContain('湖1つの最大面積');
+        } else {
+          expect(text()).toContain(count === null ? '湖は個数制限なし' : '湖は最大2個');
+          expect(text()).toContain(`埋め戻したときの陸塊面積の${pct}%`);
+          expect(text()).toContain(`1,000マスなら最大${pct * 10}マス`);
+        }
+      }
       expect(text()).toContain('未提供の設定値は標準例');
       const schedule = { ...response, season_start_unix: 4102444800, season_end_unix: 4102531200 };
       show(schedule, response);
