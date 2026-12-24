@@ -245,6 +245,7 @@ export function useWebPushController(params: UseWebPushControllerParams) {
   // ネイティブ処理そのものは中断できない。期限後は元の処理を再開せず、
   // 現在のタブで同種の処理を重ねないまま、完了時に実状態を再照合する。
   const syncedEndpoint = useRef<{ id: string; endpoint: string } | null>(null);
+  const recovering = useRef(false);
   const nativePending = useRef(new Set<'subscribe' | 'unsubscribe'>());
   const reconcileRef = useRef<() => Promise<void>>(async () => {});
   const nativeChange = useCallback(async <T,>(
@@ -253,6 +254,7 @@ export function useWebPushController(params: UseWebPushControllerParams) {
     if (nativePending.current.has(kind)) throw new Error('購読操作の完了待ちです');
     nativePending.current.add(kind);
     const signal = lockSignal();
+    const retryFailure = !recovering.current;
     const owner = stateRef.current.user?.logout_id;
     let settled = false;
     const task = Promise.resolve().then(() => {
@@ -281,7 +283,8 @@ export function useWebPushController(params: UseWebPushControllerParams) {
             owner === stateRef.current.user?.logout_id && loadBrowserNotifPreference(true).enabled) {
           void reconcileRef.current();
         }
-        void task.then(recheck, () => {});
+        // 即時失敗・復旧処理自身の失敗では再帰せず、次回の通常同期に任せる。
+        void task.then(recheck, !settled && retryFailure ? recheck : () => {});
       }
     }
   }, [stateRef]);
@@ -421,7 +424,7 @@ export function useWebPushController(params: UseWebPushControllerParams) {
         const previousKey = sub?.options?.applicationServerKey;
         // 鍵を取得できない旧ブラウザでは既存購読を維持する。
         if (sub && (expired(sub) || (previousKey && arrayBufferToBase64Url(previousKey) !== vapid.public_key))) {
-          if (!createIfMissing) return false;
+          if (!createIfMissing || nativePending.current.has('unsubscribe')) return false;
           const serverRemoved = await api.unsubscribePush(sub.endpoint, id);
           if (!current()) return null;
           if (!serverRemoved.ok) return false;
@@ -542,7 +545,14 @@ export function useWebPushController(params: UseWebPushControllerParams) {
         }
         return false;
       }, signal, false);
-      if (enable && current()) await runPushSync(true, true);
+      if (enable && current()) {
+        recovering.current = true;
+        try {
+          await runPushSync(true, true);
+        } finally {
+          recovering.current = false;
+        }
+      }
     } catch {
       // 本人・所有者・設定が確認できなければ次の通常同期に委ねる。
     }

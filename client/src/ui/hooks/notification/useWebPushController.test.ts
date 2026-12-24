@@ -799,6 +799,29 @@ it.each(['permission', 'show', 'timer'])(
   }
 );
 
+it.each([true, false])('鍵更新の解除が期限後に失敗したら最新設定で一度だけ再照合 ON=%s', async enabled => {
+  vi.useFakeTimers();
+  const { params, syncWebPushSubscription, manager, sub } = setup();
+  const next = { ...sub, options: { applicationServerKey: key.slice().buffer } };
+  new Uint8Array(sub.options.applicationServerKey)[1] = 1;
+  manager.subscribe.mockResolvedValue(next);
+  let reject!: () => void;
+  sub.unsubscribe.mockImplementationOnce(() => new Promise((_, fail) => {
+    reject = () => fail(new Error('late failure'));
+  }));
+  const first = syncWebPushSubscription(true);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(await first).toBe(false);
+  expect(await syncWebPushSubscription(true, true)).toBe(false);
+  expect(sub.unsubscribe).toHaveBeenCalledOnce();
+  params.browserNotifEnabledRef.current = enabled;
+  reject();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(manager.subscribe).toHaveBeenCalledTimes(enabled ? 1 : 0);
+  expect(api.subscribePush).toHaveBeenCalledTimes(enabled ? 1 : 0);
+  if (enabled) expect(sub.unsubscribe).toHaveBeenCalledTimes(2);
+});
+
 it('購読済みの鍵更新でブラウザ解除に失敗しても5分間は自動再試行しない', async () => {
   vi.useFakeTimers();
   const { syncWebPushSubscription, params, sub, manager } = setup();
