@@ -153,6 +153,88 @@ describe('createAdminRuleActions (timelapse_retention polling & conflict)', () =
     expect(rulesBaseRef.current.timelapse_retention).toBe(3);
   });
 
+  it('AP設定保存時にAPチャージ設定が変更されていればadminUpdateAllConfigで原子的に保存し、他セクションの下書きを維持する', async () => {
+    const apBaseRef = { current: { ...DEFAULT_AP_CONFIG, max_ap: 100 } };
+    const costBaseRef = { current: DEFAULT_COST_CONFIG };
+    const rulesBaseRef = {
+      current: makeRules({
+        point_ap_distribution_cost: 300_000,
+        point_ap_distribution_ticks: 100,
+        point_ap_grant_cooldown_ticks: 10,
+        max_layers: 10,
+      }),
+    };
+    const apConfig = { ...apBaseRef.current, initial_ap: 50 };
+    let draftRules = makeRules({
+      point_ap_distribution_cost: 500_000,
+      point_ap_distribution_ticks: 100,
+      point_ap_grant_cooldown_ticks: 10,
+      max_layers: 20, // 別カード（領土設定）の未保存下書き
+    });
+    const savedAp = { ...apConfig, max_ap: 100 };
+    const savedRules = makeRules({
+      point_ap_distribution_cost: 500_000,
+      point_ap_distribution_ticks: 100,
+      point_ap_grant_cooldown_ticks: 10,
+      max_layers: 10,
+    });
+    const updateApSpy = vi.spyOn(api, 'adminUpdateApConfig');
+    const updateAllSpy = vi.spyOn(api, 'adminUpdateAllConfig').mockResolvedValue({
+      ok: true,
+      ap_config: savedAp,
+      effective_max_ap: 100,
+      cost_config: DEFAULT_COST_CONFIG,
+      game_rules: savedRules,
+    });
+    const setNotice = vi.fn();
+    const actions = createAdminRuleActions({
+      apConfig,
+      costConfig: DEFAULT_COST_CONFIG,
+      gameRules: draftRules,
+      apBaseRef,
+      costBaseRef,
+      rulesBaseRef,
+      busyRef: { current: false },
+      statusGenRef: { current: 1 },
+      isCurrent: () => true,
+      clearAdminSession: vi.fn(),
+      matchesSession: () => true,
+      beginBusy: () => true,
+      endBusy: vi.fn(),
+      setApConfig: vi.fn(),
+      setCostConfig: vi.fn(),
+      setGameRules: (u) => {
+        draftRules = typeof u === 'function' ? u(draftRules) : u;
+      },
+      setStatus: vi.fn(),
+      setNotice,
+      setSeedInitialAp: vi.fn(),
+      loadDebugAccounts: vi.fn(async () => {}),
+    });
+
+    await actions.handleSaveApConfig(new Event('submit'));
+
+    expect(updateApSpy).not.toHaveBeenCalled();
+    expect(updateAllSpy).toHaveBeenCalledTimes(1);
+    expect(updateAllSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ap_config_patch: { base: { initial_ap: 100 }, changes: { initial_ap: 50 } },
+        cost_config_patch: { changes: {}, base: {} },
+        game_rules_patch: {
+          base: { point_ap_distribution_cost: 300_000 },
+          changes: { point_ap_distribution_cost: 500_000 },
+        },
+      }),
+      [],
+      false,
+      { preserveTimelapseRetention: true }
+    );
+    expect(draftRules.point_ap_distribution_cost).toBe(500_000);
+    expect(draftRules.max_layers).toBe(20);
+    expect(rulesBaseRef.current.point_ap_distribution_cost).toBe(500_000);
+    expect(setNotice).toHaveBeenCalledWith(expect.objectContaining({ target: 'ap', kind: 'ok' }));
+  });
+
   it('個別保存も編集元からの差分を送り、ゼロや他画面の変更を含む確定値を次の編集元にする', async () => {
     const apBaseRef = { current: { ...DEFAULT_AP_CONFIG, max_ap: 100 } };
     const costBaseRef = { current: DEFAULT_COST_CONFIG };

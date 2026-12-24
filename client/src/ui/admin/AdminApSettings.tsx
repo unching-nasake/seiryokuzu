@@ -1,14 +1,25 @@
 import { SaveNotice, useFieldError } from './SaveNotice';
-import { computeEffectiveApBounds } from '../../shared/protocol';
-import { DEFAULT_AP_CONFIG, fallbackNum, numVal, parseNumInput } from './adminConfig';
+import {
+  computeEffectiveApBounds,
+  DEFAULT_POINT_AP_DISTRIBUTION_COST,
+  DEFAULT_POINT_AP_DISTRIBUTION_TICKS,
+  DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
+} from '../../shared/protocol';
+import { formatPointsShort } from '../../shared/pointFormat';
+import { DEFAULT_AP_CONFIG, DEFAULT_GAME_RULES, fallbackNum, numVal, parseNumInput } from './adminConfig';
 import type { AdminRulesTabProps } from './AdminRulesTab';
 
 export function AdminApSettings({
   busy,
   apConfig,
   setApConfig,
+  gameRules,
+  setGameRules,
   onSaveApConfig: handleSaveApConfig,
-}: Pick<AdminRulesTabProps, 'busy' | 'apConfig' | 'setApConfig' | 'onSaveApConfig'>) {
+}: Pick<
+  AdminRulesTabProps,
+  'busy' | 'apConfig' | 'setApConfig' | 'gameRules' | 'setGameRules' | 'onSaveApConfig'
+>) {
   const fieldError = useFieldError();
   return (
     <section class="admin-card">
@@ -30,6 +41,12 @@ export function AdminApSettings({
             class="btn btn-sm"
             onClick={() => {
               setApConfig({ ...DEFAULT_AP_CONFIG });
+              setGameRules((prev) => ({
+                ...prev,
+                point_ap_distribution_cost: DEFAULT_GAME_RULES.point_ap_distribution_cost,
+                point_ap_distribution_ticks: DEFAULT_GAME_RULES.point_ap_distribution_ticks,
+                point_ap_grant_cooldown_ticks: DEFAULT_GAME_RULES.point_ap_grant_cooldown_ticks,
+              }));
             }}
           >
             標準設定に戻す
@@ -252,6 +269,111 @@ export function AdminApSettings({
                     </div>
                   );
                 })()}
+              </div>
+              <div class="form-field">
+                <label htmlFor="rule-point_ap_distribution_cost">
+                  APチャージの費用（1〜1000000000 / 標準: {DEFAULT_POINT_AP_DISTRIBUTION_COST.toLocaleString()} ({formatPointsShort(DEFAULT_POINT_AP_DISTRIBUTION_COST)})）
+                </label>
+                <input
+                  {...fieldError('point_ap_distribution_cost')}
+                  id="rule-point_ap_distribution_cost"
+                  type="number"
+                  class="input"
+                  min={1}
+                  max={1000000000}
+                  value={numVal(gameRules.point_ap_distribution_cost ?? DEFAULT_POINT_AP_DISTRIBUTION_COST)}
+                  onInput={(e) =>
+                    setGameRules((prev) => ({
+                      ...prev,
+                      point_ap_distribution_cost: parseNumInput((e.target as HTMLInputElement).value),
+                    }))
+                  }
+                  onBlur={() =>
+                    setGameRules((prev) => ({
+                      ...prev,
+                      point_ap_distribution_cost: Math.max(
+                        1,
+                        Math.min(
+                          1000000000,
+                          fallbackNum(
+                            prev.point_ap_distribution_cost ?? DEFAULT_POINT_AP_DISTRIBUTION_COST,
+                            DEFAULT_POINT_AP_DISTRIBUTION_COST
+                          )
+                        )
+                      ),
+                    }))
+                  }
+                />
+              </div>
+              <div class="form-field">
+                <label htmlFor="rule-point_ap_distribution_ticks">
+                  APチャージの配布Tick数（1〜1000 Tick / 標準: {DEFAULT_POINT_AP_DISTRIBUTION_TICKS}）
+                </label>
+                <input
+                  {...fieldError('point_ap_distribution_ticks')}
+                  id="rule-point_ap_distribution_ticks"
+                  type="number"
+                  class="input"
+                  min={1}
+                  max={1000}
+                  value={numVal(gameRules.point_ap_distribution_ticks ?? DEFAULT_POINT_AP_DISTRIBUTION_TICKS)}
+                  onInput={(e) =>
+                    setGameRules((prev) => ({
+                      ...prev,
+                      point_ap_distribution_ticks: parseNumInput((e.target as HTMLInputElement).value),
+                    }))
+                  }
+                  onBlur={() =>
+                    setGameRules((prev) => ({
+                      ...prev,
+                      point_ap_distribution_ticks: Math.max(
+                        1,
+                        Math.min(
+                          1000,
+                          fallbackNum(
+                            prev.point_ap_distribution_ticks ?? DEFAULT_POINT_AP_DISTRIBUTION_TICKS,
+                            DEFAULT_POINT_AP_DISTRIBUTION_TICKS
+                          )
+                        )
+                      ),
+                    }))
+                  }
+                />
+              </div>
+              <div class="form-field">
+                <label htmlFor="rule-point_ap_grant_cooldown_ticks">
+                  APチャージクールダウン（0〜1000 Tick / 標準: {DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS}）
+                </label>
+                <input
+                  {...fieldError('point_ap_grant_cooldown_ticks')}
+                  id="rule-point_ap_grant_cooldown_ticks"
+                  type="number"
+                  class="input"
+                  min={0}
+                  max={1000}
+                  value={numVal(gameRules.point_ap_grant_cooldown_ticks ?? DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS)}
+                  onInput={(e) =>
+                    setGameRules((prev) => ({
+                      ...prev,
+                      point_ap_grant_cooldown_ticks: parseNumInput((e.target as HTMLInputElement).value),
+                    }))
+                  }
+                  onBlur={() =>
+                    setGameRules((prev) => ({
+                      ...prev,
+                      point_ap_grant_cooldown_ticks: Math.max(
+                        0,
+                        Math.min(
+                          1000,
+                          fallbackNum(
+                            prev.point_ap_grant_cooldown_ticks ?? DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
+                            DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS
+                          )
+                        )
+                      ),
+                    }))
+                  }
+                />
               </div>
             </div>
           </div>

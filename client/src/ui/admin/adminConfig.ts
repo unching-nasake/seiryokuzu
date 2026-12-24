@@ -126,7 +126,7 @@ export const DEFAULT_RECOLOR_PENALTY_WINDOW_MINUTES = 10;
 export const DEFAULT_RECOLOR_GLOBAL_MAX_PER_SEC = 100;
 const DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE = 50;
 
-export type GameRulesSection = 'schedule' | 'territory' | 'tick' | 'diplomacy' | 'recolor';
+export type GameRulesSection = 'schedule' | 'ap_charge' | 'territory' | 'tick' | 'diplomacy' | 'recolor';
 
 const DEFAULT_TICK_INTERVAL_MINUTES = 5;
 const jstToday = new Date(Date.now() + 9 * 3600000);
@@ -204,6 +204,16 @@ export function mergeGameRulesSection(
         season_start_hour: source.season_start_hour,
         season_start_minute: source.season_start_minute,
       };
+    case 'ap_charge':
+      return {
+        ...base,
+        point_ap_distribution_cost:
+          source.point_ap_distribution_cost ?? DEFAULT_POINT_AP_DISTRIBUTION_COST,
+        point_ap_distribution_ticks:
+          source.point_ap_distribution_ticks ?? DEFAULT_POINT_AP_DISTRIBUTION_TICKS,
+        point_ap_grant_cooldown_ticks:
+          source.point_ap_grant_cooldown_ticks ?? DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
+      };
     case 'territory':
       return {
         ...base,
@@ -215,12 +225,6 @@ export function mergeGameRulesSection(
           source.occupied_base_upkeep ?? DEFAULT_OCCUPIED_BASE_UPKEEP,
         point_settlement_interval_ticks:
           source.point_settlement_interval_ticks ?? DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
-        point_ap_distribution_cost:
-          source.point_ap_distribution_cost ?? DEFAULT_POINT_AP_DISTRIBUTION_COST,
-        point_ap_distribution_ticks:
-          source.point_ap_distribution_ticks ?? DEFAULT_POINT_AP_DISTRIBUTION_TICKS,
-        point_ap_grant_cooldown_ticks:
-          source.point_ap_grant_cooldown_ticks ?? DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS,
         supply_cut_abandon_ticks:
           source.supply_cut_abandon_ticks ?? DEFAULT_SUPPLY_CUT_ABANDON_TICKS,
         initial_core_quota: source.initial_core_quota,
@@ -282,15 +286,17 @@ export const GAME_RULES_SECTION_KEYS: Record<GameRulesSection, readonly (keyof G
     'season_start_hour',
     'season_start_minute',
   ],
+  ap_charge: [
+    'point_ap_distribution_cost',
+    'point_ap_distribution_ticks',
+    'point_ap_grant_cooldown_ticks',
+  ],
   territory: [
     'max_layers',
     'max_development',
     'dev1_core_point_income',
     'occupied_base_upkeep',
     'point_settlement_interval_ticks',
-    'point_ap_distribution_cost',
-    'point_ap_distribution_ticks',
-    'point_ap_grant_cooldown_ticks',
     'supply_cut_abandon_ticks',
     'initial_core_quota',
     'assimilation_required_ticks',
@@ -743,6 +749,24 @@ export function checkCostConfig(cost: CostConfig): { fields: (keyof CostConfig)[
   return null;
 }
 
+export function checkApChargeRulesConfig(
+  rules: GameRulesConfig
+): { fields: (keyof GameRulesConfig)[]; text: string } | null {
+  const distCost = rules.point_ap_distribution_cost ?? DEFAULT_POINT_AP_DISTRIBUTION_COST;
+  if (!Number.isInteger(distCost) || distCost < 1 || distCost > 1_000_000_000) {
+    return { fields: ['point_ap_distribution_cost'], text: 'APチャージの費用は 1〜1000000000 の整数で指定してください' };
+  }
+  const distTicks = rules.point_ap_distribution_ticks ?? DEFAULT_POINT_AP_DISTRIBUTION_TICKS;
+  if (!Number.isInteger(distTicks) || distTicks < 1 || distTicks > 1000) {
+    return { fields: ['point_ap_distribution_ticks'], text: 'APチャージの配布Tick数は 1〜1000 Tick の整数で指定してください' };
+  }
+  const grantCd = rules.point_ap_grant_cooldown_ticks ?? DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS;
+  if (!Number.isInteger(grantCd) || grantCd < 0 || grantCd > 1000) {
+    return { fields: ['point_ap_grant_cooldown_ticks'], text: 'APチャージクールダウンは 0〜1000 Tick の整数で指定してください' };
+  }
+  return null;
+}
+
 export function validateGameRulesConfig(rules: GameRulesConfig): string | null {
   return checkGameRulesConfig(rules)?.text ?? null;
 }
@@ -771,18 +795,8 @@ export function checkGameRulesConfig(rules: GameRulesConfig): { fields: (keyof G
   if (!Number.isInteger(settlementInterval) || settlementInterval < 1 || settlementInterval > 1000) {
     return { fields: ['point_settlement_interval_ticks'], text: '勢力ポイント決算間隔は 1〜1000 Tick の整数で指定してください' };
   }
-  const distCost = rules.point_ap_distribution_cost ?? DEFAULT_POINT_AP_DISTRIBUTION_COST;
-  if (!Number.isInteger(distCost) || distCost < 1 || distCost > 1_000_000_000) {
-    return { fields: ['point_ap_distribution_cost'], text: 'APチャージの費用は 1〜1000000000 の整数で指定してください' };
-  }
-  const distTicks = rules.point_ap_distribution_ticks ?? DEFAULT_POINT_AP_DISTRIBUTION_TICKS;
-  if (!Number.isInteger(distTicks) || distTicks < 1 || distTicks > 1000) {
-    return { fields: ['point_ap_distribution_ticks'], text: 'APチャージの配布Tick数は 1〜1000 Tick の整数で指定してください' };
-  }
-  const grantCd = rules.point_ap_grant_cooldown_ticks ?? DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS;
-  if (!Number.isInteger(grantCd) || grantCd < 0 || grantCd > 1000) {
-    return { fields: ['point_ap_grant_cooldown_ticks'], text: 'APチャージクールダウンは 0〜1000 Tick の整数で指定してください' };
-  }
+  const apChargeErr = checkApChargeRulesConfig(rules);
+  if (apChargeErr) return apChargeErr;
   const supplyCutTicks = rules.supply_cut_abandon_ticks ?? DEFAULT_SUPPLY_CUT_ABANDON_TICKS;
   if (!Number.isInteger(supplyCutTicks) || supplyCutTicks < 0 || supplyCutTicks > 100) {
     return { fields: ['supply_cut_abandon_ticks'], text: '補給切れ消滅までの必要Tickは 0（無効）または 1〜100 Tick の整数で指定してください' };

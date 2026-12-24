@@ -6,7 +6,7 @@ import { AdminStatus, ApConfig, CostConfig, GameRulesConfig, MAX_POINT_UNIT_LEN 
 import {
   buildObjectConfigPatch, buildRulesConfigPatch, GameRulesSection, mergeGameRulesSection,
   syncRulesAfterSave, syncRulesBaseAfterSave,
-  checkApConfig, checkCostConfig, checkGameRulesConfig,
+  checkApChargeRulesConfig, checkApConfig, checkCostConfig, checkGameRulesConfig,
 } from './adminConfig';
 
 type Setter<T> = Dispatch<StateUpdater<T>>;
@@ -99,10 +99,68 @@ export function createAdminRuleActions({
       setNotice({ target: 'ap', ...validationErr, kind: 'err' });
       return;
     }
+    const editBase = rulesBaseRef.current;
+    const apChargePatch = buildRulesConfigPatch(editBase, gameRules, ['ap_charge']);
+    const apChargeEdited = Object.keys(apChargePatch.changes).length > 0;
+    if (apChargeEdited) {
+      const chargeErr = checkApChargeRulesConfig(gameRules);
+      if (chargeErr) {
+        setNotice({ target: 'ap', ...chargeErr, kind: 'err' });
+        return;
+      }
+    }
     if (!beginBusy()) return;
     const generation = statusGenRef.current;
     setNotice(null);
     try {
+      if (apChargeEdited) {
+        const apChargePayload = mergeGameRulesSection(editBase, gameRules, 'ap_charge');
+        const apPatch = apBaseRef ? buildObjectConfigPatch(apBaseRef.current, apConfig) : undefined;
+        const res = await api.adminUpdateAllConfig(
+          {
+            ap_config: apConfig,
+            cost_config: costConfig,
+            game_rules: apChargePayload,
+            ...(apPatch ? { ap_config_patch: apPatch } : {}),
+            cost_config_patch: { changes: {}, base: {} },
+            game_rules_patch: apChargePatch,
+          },
+          [],
+          false,
+          { preserveTimelapseRetention: true }
+        );
+        if (!isCurrent(generation)) return;
+        applySavedDraft(setApConfig, apBaseRef, apConfig, res.ap_config);
+        applySavedDraft(
+          setGameRules,
+          rulesBaseRef,
+          gameRules,
+          syncRulesBaseAfterSave(editBase, gameRules, res.game_rules, 'ap_charge'),
+          syncRulesAfterSave(gameRules, editBase, res.game_rules, 'ap_charge')
+        );
+        const nextEffMax = res.effective_max_ap ?? res.ap_config.max_ap;
+        setStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                ap_config: res.ap_config,
+                game_rules: res.game_rules,
+                ...(res.effective_max_ap !== undefined ? { effective_max_ap: res.effective_max_ap } : {}),
+                ...(res.endgame_boost_active !== undefined
+                  ? { endgame_boost_active: res.endgame_boost_active }
+                  : {}),
+              }
+            : prev
+        );
+        setSeedInitialAp((prev) => Math.min(prev, nextEffMax));
+        setNotice({
+          target: 'ap',
+          text: `AP設定を保存しました（初期 ${res.ap_config.initial_ap} / 上限 ${res.ap_config.max_ap} / 毎Tick補充 ${res.ap_config.refill_min}〜${res.ap_config.refill_max} / APチャージ費用 ${res.game_rules.point_ap_distribution_cost} / 配布 ${res.game_rules.point_ap_distribution_ticks}Tick / クールダウン ${res.game_rules.point_ap_grant_cooldown_ticks}Tick）`,
+          kind: 'ok',
+        });
+        await loadDebugAccounts();
+        return;
+      }
       const res = await api.adminUpdateApConfig({
         ...apConfig,
         ...(apBaseRef && { patch: buildObjectConfigPatch(apBaseRef.current, apConfig) }),
@@ -275,7 +333,7 @@ export function createAdminRuleActions({
       return;
     }
     const mergeRulesTabSections = (base: GameRulesConfig, source: GameRulesConfig): GameRulesConfig =>
-      (['territory', 'tick', 'diplomacy', 'recolor'] as const).reduce(
+      (['ap_charge', 'territory', 'tick', 'diplomacy', 'recolor'] as const).reduce(
         (acc, section) => mergeGameRulesSection(acc, source, section),
         base
       );
@@ -287,6 +345,7 @@ export function createAdminRuleActions({
       return;
     }
     const rulesPatch = buildRulesConfigPatch(editBase, gameRules, [
+      'ap_charge',
       'territory',
       'tick',
       'diplomacy',

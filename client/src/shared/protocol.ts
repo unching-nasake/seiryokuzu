@@ -23,7 +23,7 @@ export const DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS = 10;
 /** 旧・全メンバーAP満杯の消費ポイントデフォルト値（互換用） */
 export const DEFAULT_POINT_AP_REFILL_ALL_COST = 100_000;
 /** AP均等配布の消費ポイントデフォルト値 */
-export const DEFAULT_POINT_AP_DISTRIBUTION_COST = 100_000;
+export const DEFAULT_POINT_AP_DISTRIBUTION_COST = 300_000;
 /** AP均等配布の配布Tick数デフォルト値 */
 export const DEFAULT_POINT_AP_DISTRIBUTION_TICKS = 100;
 /** 開発 AP コスト（base * current_dev.max(1)）のデフォルト値 */

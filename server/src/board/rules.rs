@@ -67,7 +67,7 @@ pub const DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS: u16 = 10;
 /// 勢力ポイントによる旧・全メンバーAP満杯の標準費用（v31移行互換用）
 pub const DEFAULT_POINT_AP_REFILL_ALL_COST: i64 = 100_000;
 /// 勢力ポイントによるAP均等配布の標準費用
-pub const DEFAULT_POINT_AP_DISTRIBUTION_COST: i64 = 100_000;
+pub const DEFAULT_POINT_AP_DISTRIBUTION_COST: i64 = 300_000;
 /// 勢力ポイントによるAP均等配布の標準配布Tick数
 pub const DEFAULT_POINT_AP_DISTRIBUTION_TICKS: u16 = 100;
 /// 勢力ポイントによるAP均等配布の標準クールダウン（Tick）
