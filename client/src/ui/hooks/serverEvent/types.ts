@@ -58,6 +58,7 @@ export interface ServerEventDeps {
   appliedUserGenRef: RefBox<number>;
   joinCheckGenRef: RefBox<number>;
   listFactionsGenRef: RefBox<number>;
+  listFactionsFailedRef?: RefBox<boolean>;
   inFlightListFactionsCountRef?: RefBox<number>;
   diplomacyGenRef: RefBox<number>;
   replayContextRef: RefBox<ReplayContext | null>;

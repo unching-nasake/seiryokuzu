@@ -320,6 +320,7 @@ export interface UseGameWorkersParams {
   appliedUserGenRef: RefBox<number>;
   joinCheckGenRef: RefBox<number>;
   listFactionsGenRef: RefBox<number>;
+  listFactionsFailedRef?: RefBox<boolean>;
   inFlightListFactionsCountRef?: RefBox<number>;
   diplomacyGenRef: RefBox<number>;
   inFlightRefreshRef: RefBox<Promise<void> | null>;

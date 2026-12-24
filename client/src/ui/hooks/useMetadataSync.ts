@@ -356,6 +356,7 @@ export function useMetadataSync({
   const appliedUserGenRef = useRef(0);
   const joinCheckGenRef = useRef(0);
   const listFactionsGenRef = useRef(0);
+  const listFactionsFailedRef = useRef(false);
   const inFlightListFactionsCountRef = useRef(0);
   const diplomacyGenRef = useRef(0);
   const refreshDiplomacyRef = useRef<() => Promise<void>>(async () => {});
@@ -1144,8 +1145,14 @@ export function useMetadataSync({
         // マップの勢力名はシーズン・外交の応答を待たず、最新の一覧が届き次第反映する。
         api.listFactions().then((list) => {
           if (gen === refreshGenRef.current && fGen === listFactionsGenRef.current) {
+            listFactionsFailedRef.current = false;
             setFactions(list);
           }
+        }, error => {
+          if (gen === refreshGenRef.current && fGen === listFactionsGenRef.current) {
+            listFactionsFailedRef.current = true;
+          }
+          throw error;
         }).finally(releaseListFactionsTracking),
         api.getDiplomacy(),
       ]);
@@ -1406,14 +1413,17 @@ export function useMetadataSync({
     }
     const gen = ++listFactionsGenRef.current;
     inFlightListFactionsCountRef.current += 1;
-    api
+    return api
       .listFactions()
       .then((list) => {
         if (gen === listFactionsGenRef.current) {
+          listFactionsFailedRef.current = false;
           setFactions(list);
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        if (gen === listFactionsGenRef.current) listFactionsFailedRef.current = true;
+      })
       .finally(() => {
         inFlightListFactionsCountRef.current = Math.max(0, inFlightListFactionsCountRef.current - 1);
       });
@@ -1559,6 +1569,7 @@ export function useMetadataSync({
     appliedUserGenRef,
     joinCheckGenRef,
     listFactionsGenRef,
+    listFactionsFailedRef,
     inFlightListFactionsCountRef,
     diplomacyGenRef,
     inFlightRefreshRef,

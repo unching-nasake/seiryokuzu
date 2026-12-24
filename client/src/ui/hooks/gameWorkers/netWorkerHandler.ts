@@ -161,6 +161,7 @@ export function createServerEventDispatcher(deps: NetWorkerHandlerDeps) {
       appliedUserGenRef: params.appliedUserGenRef,
       joinCheckGenRef: params.joinCheckGenRef,
       listFactionsGenRef: params.listFactionsGenRef,
+      listFactionsFailedRef: params.listFactionsFailedRef,
       inFlightListFactionsCountRef: params.inFlightListFactionsCountRef,
       diplomacyGenRef: params.diplomacyGenRef,
       replayContextRef: params.replayContextRef,

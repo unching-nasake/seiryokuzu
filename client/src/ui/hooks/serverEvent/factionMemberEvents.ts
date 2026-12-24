@@ -814,7 +814,10 @@ export function handleFactionMemberServerEvent(e: any, deps: ServerEventDeps): b
     if (e.painters_cleared) {
       clearCellMetaCache();
     }
-    if (invalidatedInFlightList || (e.color_id === undefined && !e.faction_only && !isPureRename)) {
+    // 一覧取得失敗後は部分更新だけでは未知の勢力を追加できない。
+    const missingAfterFailure = isPureRename && targetFid > 0 && deps.listFactionsFailedRef?.current &&
+      !deps.stateRef.current.factions.some(f => f.id === targetFid);
+    if (missingAfterFailure || invalidatedInFlightList || (e.color_id === undefined && !e.faction_only && !isPureRename)) {
       deps.scheduleListFactions();
     }
     return true;
