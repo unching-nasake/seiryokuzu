@@ -3,6 +3,21 @@ use crate::board::OLD_CORE_TTL_TICKS;
 use std::sync::Arc;
 
 #[test]
+fn large_faction_stats_count_owned_land_and_cores() {
+    let mut board = Board::from_terrain(1000, 500, &vec![1; 500_000]);
+    for (i, cell) in board.cells.iter_mut().enumerate() {
+        cell.faction_id = (i % 15 + 1) as u16;
+        cell.set_core(i % 4 == 0);
+    }
+    let stats = collect_faction_stats(&board.cells, board.width);
+    assert_eq!(stats.len(), 15);
+    assert_eq!(stats.values().map(|s| s.0).sum::<u32>(), 500_000);
+    assert_eq!(stats.values().map(|s| s.1).sum::<u32>(), 125_000);
+    assert_eq!(stats[&1], (33_334, 8_334));
+    assert_eq!(stats[&15], (33_333, 8_333));
+}
+
+#[test]
 fn natural_assimilation_takes_10_consecutive_ticks_and_resets_when_isolated() {
     let mut board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
     let core_idx = board.idx(10, 10);

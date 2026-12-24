@@ -746,6 +746,78 @@ async fn execute_tick_adds_faction_points_syncs_income_decrements_cd_and_halves_
 }
 
 #[tokio::test]
+async fn tick_stats_balance_and_notification_with_and_without_auto_paint() {
+    for auto in [false, true] {
+        for settled in [false, true] {
+            let pool = init_memory_db().await.unwrap();
+            let mut board = Board::from_terrain(50, 50, &vec![1; 2500]);
+            let idx = board.idx(10, 10);
+            board.cells[idx].faction_id = 1;
+            board.cells[idx].color_id = 1;
+            board.cells[idx].layers = 1;
+            board.cells[idx].set_core(true);
+            board.set_development_in_place(10, 10, 1);
+            let state = AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1);
+            *state.phase_override.write() = Some(SeasonPhase::Active);
+            {
+                let mut rules = state.game_rules.write();
+                rules.point_settlement_interval_ticks = if settled { 1 } else { 2 };
+                rules.dev1_core_point_income = 17;
+            }
+            let now = now_rfc3339();
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count,
+                  core_count, points, allow_auto_paint, initial_core_used, created_at)
+                 VALUES (1, 1, 'F1', 1, 1, 1, 1, 100, 1, 100, ?)",
+            )
+            .bind(&now)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled,
+                  auto_paint_pct, auto_paint_mode, auto_paint_targets, created_at)
+                 VALUES (1, 'player', 'h', 10, 1, ?, 100, 'targeted', ?, ?)",
+            )
+            .bind(auto)
+            .bind(serde_json::json!({"cells":[{"x":11,"y":10}]}).to_string())
+            .bind(&now)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (1, 1, ?)")
+                .bind(&now)
+                .execute(&state.pool)
+                .await
+                .unwrap();
+            let mut rx = state.broadcast_tx.subscribe();
+            state.execute_hourly_tick(true).await.unwrap();
+            let result: (i64, i64, i64) = sqlx::query_as(
+                "SELECT territory_count, core_count, points FROM factions WHERE id = 1",
+            )
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+            // 決算は自動塗り前の中核1個を対象とし、統計は取得後の領土を含む。
+            assert_eq!(result, (1 + i64::from(auto), 1, if settled { 117 } else { 100 }));
+            let mut events = Vec::new();
+            while let Ok(frame) = rx.try_recv() {
+                if frame.first() == Some(&crate::protocol::OP_SERVER_EVENT_JSON) {
+                    let event: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+                    if event["type"] == "hourly_tick" {
+                        events.push(event);
+                    }
+                }
+            }
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0]["settled"], settled);
+            assert_eq!(events[0]["point_settlement_elapsed_ticks"], u8::from(!settled));
+            assert_eq!(events[0]["next_point_settlement_in_ticks"], 1);
+        }
+    }
+}
+
+#[tokio::test]
 async fn settlement_runs_every_10_ticks_with_step1_core_expiring_old_core_and_excludes_auto_paint() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
