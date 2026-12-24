@@ -1,6 +1,35 @@
 use super::*;
 
 #[tokio::test]
+async fn development_snapshot_tracks_same_size_board_generation_on_build_and_hit() {
+    let state = Arc::new(AppState::new(
+        test_config(), init_memory_db().await.unwrap(),
+        Board::from_terrain(50, 50, &[1; 2500]), MapGenParams::default_with_seed(1), 1,
+    ));
+    let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+    let board = || board_snapshot(ConnectInfo(addr), State(state.clone()), HeaderMap::new());
+    let dev = || board_development_snapshot(ConnectInfo(addr), State(state.clone()), HeaderMap::new());
+    state.persistent_board_generation.store(42, Ordering::Release);
+    let old = board().await;
+    assert_eq!(old.headers()["x-board-persistent-generation"], "42");
+    assert_eq!(dev().await.headers()["x-board-generation"], old.headers()["x-board-generation"]);
+    {
+        let mut board = state.board.write();
+        *board = Board::from_terrain(50, 50, &[1; 2500]);
+        state.map_generation.fetch_add(1, Ordering::AcqRel);
+        state.persistent_board_generation.store(43, Ordering::Release);
+    }
+    let fresh = dev().await;
+    assert_ne!(fresh.headers()["x-board-generation"], old.headers()["x-board-generation"]);
+    let current = board().await;
+    assert_eq!(current.headers()["x-board-persistent-generation"], "43");
+    for response in [fresh, dev().await] {
+        assert_eq!(response.headers()["x-board-persistent-generation"], "43");
+        assert_eq!(response.headers()["x-board-generation"], current.headers()["x-board-generation"]);
+    }
+}
+
+#[tokio::test]
 async fn board_cell_api_and_painter_lifecycle_work() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);

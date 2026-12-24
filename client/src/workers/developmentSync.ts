@@ -10,12 +10,15 @@ export interface DevelopmentSyncContext {
   boardHeight: number;
   bufferGen: number;
   wsConnSeq: number;
+  boardGeneration?: string | null;
+  persistentGeneration?: string | null;
   sabEnabled: boolean;
   devCells: Uint8Array<ArrayBufferLike>;
 }
 
 export interface DevelopmentSyncDeps {
   getContext: () => DevelopmentSyncContext;
+  onBoardMismatch?: () => void;
   postMessage: (message: unknown, transfer?: Transferable[]) => void;
 }
 
@@ -325,6 +328,17 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
           return;
         }
         const ctxBeforeBody = deps.getContext();
+        // 旧サーバーは開発度の世代を返さない。世代付き応答は同寸法でも必ず照合する。
+        const generation = devRes.headers.get('x-board-generation');
+        const persistent = devRes.headers.get('x-board-persistent-generation');
+        if (
+          (generation != null && generation !== ctxBeforeBody.boardGeneration) ||
+          (persistent ?? null) !== (ctxBeforeBody.persistentGeneration ?? null)
+        ) {
+          reset();
+          deps.onBoardMismatch?.();
+          return;
+        }
         const dw = Number(devRes.headers.get('x-board-width'));
         const dh = Number(devRes.headers.get('x-board-height'));
         const verRaw = devRes.headers.get('x-snapshot-version');

@@ -1446,6 +1446,65 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     expect(secondSnap.wsConnSeq).toBe((firstSnap.wsConnSeq ?? 0) + 1);
   });
 
+  for (const sabEnabled of [false, true]) for (const authoritative of [false, true]) {
+    it(`同寸法再生成の開発度を旧盤面へ反映せず再照合する SAB=${sabEnabled} 正式=${authoritative}`, async () => {
+      vi.useFakeTimers();
+      const devCells = new Uint8Array(new SharedArrayBuffer(256));
+      let boardReads = 0;
+      let devReads = 0;
+      const fetchMock = vi.fn(async (url: string) => {
+        const dev = url === '/dev';
+        if (dev) devReads++;
+        else boardReads++;
+        // 閲覧時は再起動でプロセス内世代が同じになった場合も再現する。
+        const old = !dev && boardReads === 1;
+        const generation = old || !authoritative ? '1:7' : '1:8';
+        const bytes = dev ? new Uint8Array(256).fill(9) : new Uint8Array(256 * CELL_BYTES);
+        return new Response(bytes, { headers: {
+          'x-board-width': '16', 'x-board-height': '16',
+          'x-board-generation': generation, 'x-snapshot-version': '1',
+          'x-board-persistent-generation': old ? '42' : '43',
+        } });
+      });
+      const { posted, mockSelf, sockets } = await setupWorkerEnv(fetchMock);
+      mockSelf.onmessage!({ data: {
+        type: 'init', wsUrl: 'ws://test/ws', snapshotUrl: '/board', devSnapshotUrl: '/dev',
+        boardWidth: 16, boardHeight: 16, sabEnabled, bufferGen: 1, wsGen: 1,
+        ...(sabEnabled ? {
+          rawCellsBuffer: new SharedArrayBuffer(256 * CELL_BYTES),
+          gpuTexBuffer: new SharedArrayBuffer(256 * 4),
+          devCellsBuffer: devCells.buffer, ctrlBuffer: new SharedArrayBuffer(16),
+        } : {}),
+      } } as MessageEvent);
+      sockets[0].onopen!();
+      if (authoritative) sendInitialTick(sockets[0]);
+      await vi.advanceTimersByTimeAsync(authoritative ? 0 : 3000);
+      expect(devReads).toBe(1);
+      const devMessages = () => posted.filter(m => (m as { type: string }).type.startsWith('dev'));
+      expect(devMessages()).toEqual([]);
+      expect(devCells[0]).toBe(0);
+      expect(posted).toContainEqual(expect.objectContaining({ type: 'snapshotReady', boardGeneration: '1:7' }));
+
+      // リセット通知が遅れていても通常盤面から再取得し、新世代でのみ開発度を公開する。
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(boardReads).toBe(2);
+      expect(posted).toContainEqual(expect.objectContaining({ type: 'snapshotReady', boardGeneration: authoritative ? '1:8' : '1:7' }));
+      expect(devMessages()).toMatchObject([{ type: 'devSnapshotReady', authoritative }]);
+      if (sabEnabled) expect(devCells[0]).toBe(9);
+      else expect(new Uint8Array((devMessages()[0] as { devBytes: ArrayBuffer }).devBytes)[0]).toBe(9);
+
+      const event = new TextEncoder().encode(JSON.stringify({ type: 'map_regenerated' }));
+      const frame = new Uint8Array(1 + event.length);
+      frame[0] = OP_SERVER_EVENT_JSON;
+      frame.set(event, 1);
+      sockets[0].onmessage!({ data: frame.buffer } as MessageEvent);
+      mockSelf.onmessage!({ data: { type: 'retryDevSnapshot' } } as MessageEvent);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(devReads).toBe(2);
+      expect(devMessages()).toHaveLength(1);
+    });
+  }
+
   for (const sabEnabled of [false, true]) for (const dev of [false, true]) {
     it(`切断後の旧bodyは正式同期せず再接続後のみ確定 SAB=${sabEnabled} 開発度=${dev}`, async () => {
       vi.useFakeTimers();

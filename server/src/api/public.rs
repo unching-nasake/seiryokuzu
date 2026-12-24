@@ -380,9 +380,9 @@ pub async fn board_snapshot(
             && c.map_generation == state.map_generation.load(Ordering::Acquire)
             && c.version == state.snapshot_version.load(Ordering::Acquire)
             && (c.board_width, c.board_height) == (board.width, board.height))
-            .then(|| (c.version, c.board_width, c.board_height, c.gz_bytes.clone(), false, state.current_season_id(), c.map_generation))
+            .then(|| (c.version, c.board_width, c.board_height, c.gz_bytes.clone(), false, state.current_season_id(), c.map_generation, state.persistent_board_generation.load(Ordering::Acquire)))
     };
-    let (snapshot_version, board_width, board_height, compressed, is_stale, season, map) = if let Some(hit) = lookup() {
+    let (snapshot_version, board_width, board_height, compressed, is_stale, season, map, persistent) = if let Some(hit) = lookup() {
         hit
     } else {
         let _refresh_guard = state.snapshot_refresh_lock.lock().await;
@@ -453,7 +453,7 @@ pub async fn board_snapshot(
             if !same_version {
                 // 通常塗りで版だけ進んだ場合は現行版専用キャッシュを汚さず、整合済みの圧縮結果だけ返す。
                 // WS 差分キューから連続再生して追いつける呼び出し元だけがこの経路を使う。
-                break (ver, bw, bh, gz_bytes, true, state.current_season_id(), map_generation);
+                break (ver, bw, bh, gz_bytes, true, state.current_season_id(), map_generation, state.persistent_board_generation.load(Ordering::Acquire));
             }
             *guard = Some(crate::state::CachedSnapshot {
                 version: ver, cache_epoch, map_generation,
@@ -461,7 +461,7 @@ pub async fn board_snapshot(
                 gz_bytes: gz_bytes.clone(),
                 cached_at: std::time::Instant::now(),
             });
-            break (ver, bw, bh, gz_bytes, false, state.current_season_id(), map_generation);
+            break (ver, bw, bh, gz_bytes, false, state.current_season_id(), map_generation, state.persistent_board_generation.load(Ordering::Acquire));
         }
     };
 
@@ -492,6 +492,7 @@ pub async fn board_snapshot(
         resp.headers_mut()
             .insert(HeaderName::from_static("x-snapshot-version"), val);
     }
+    resp.headers_mut().insert("x-board-persistent-generation", HeaderValue::from(persistent));
     with_board_generation(resp, season, map)
 }
 
@@ -514,9 +515,10 @@ pub async fn board_development_snapshot(
             && c.map_generation == state.map_generation.load(Ordering::Acquire)
             && c.version == state.dev_snapshot_version.load(Ordering::Acquire)
             && (c.board_width, c.board_height) == (board.width, board.height))
-            .then(|| (c.version, c.board_width, c.board_height, c.gz_bytes.clone()))
+            .then(|| (c.version, c.board_width, c.board_height, c.gz_bytes.clone(),
+                state.current_season_id(), c.map_generation, state.persistent_board_generation.load(Ordering::Acquire)))
     };
-    let (dev_version, board_width, board_height, compressed) = if let Some(hit) = lookup() {
+    let (dev_version, board_width, board_height, compressed, season, map, persistent) = if let Some(hit) = lookup() {
         hit
     } else {
         let _refresh_guard = state.dev_snapshot_refresh_lock.lock().await;
@@ -596,7 +598,7 @@ pub async fn board_development_snapshot(
                 gz_bytes: gz_bytes.clone(),
                 cached_at: std::time::Instant::now(),
             });
-            break (ver, bw, bh, gz_bytes);
+            break (ver, bw, bh, gz_bytes, state.current_season_id(), map_generation, state.persistent_board_generation.load(Ordering::Acquire));
         }
     };
     let mut resp = (
@@ -620,7 +622,8 @@ pub async fn board_development_snapshot(
         resp.headers_mut()
             .insert(HeaderName::from_static("x-snapshot-version"), val);
     }
-    resp
+    resp.headers_mut().insert("x-board-persistent-generation", HeaderValue::from(persistent));
+    with_board_generation(resp, season, map)
 }
 
 /// 勢力収支計算用の生存勢力間戦争ペア・保護国関係を一括取得する

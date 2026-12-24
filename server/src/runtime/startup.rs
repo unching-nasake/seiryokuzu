@@ -534,6 +534,11 @@ pub(super) async fn bootstrap_server_with_clock_and_push_flag(
         }
     }
 
+    // 初期生成・停止中のシーズン切替を含む全トランザクションの確定後に復元する。
+    let generation = db::load_setting_strict(&state.pool, "entity_generation").await
+        .map_err(|e| format!("盤面の永続世代取得に失敗しました: {e}"))?
+        .and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0);
+    state.persistent_board_generation.store(generation, Ordering::Release);
     state.restore_access_stats().await
         .map_err(|e| format!("アクセス統計の復元に失敗しました: {e}"))?;
 

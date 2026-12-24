@@ -149,12 +149,25 @@ let ws: WebSocket | null = null;
 let currentWsUrl = '';
 let currentSnapshotUrl = '';
 let currentDevSnapshotUrl = '';
+let loadedBoardGeneration: string | null = null;
+let loadedPersistentGeneration: string | null = null;
+let waitingForMatchingBoard = false;
 const devSync = createDevelopmentSync({
+  onBoardMismatch: () => {
+    waitingForMatchingBoard = true;
+    loadedBoardSnapshotBufferGen = null;
+    enterResyncState();
+    if (!isFetchingSnapshot && currentSnapshotUrl) {
+      scheduleSnapshotRetry(currentSnapshotUrl, currentBufferGen, snapshotGen, wsPhysicalConnSeq, !awaitingInitialTick);
+    }
+  },
   getContext: () => ({
     boardWidth,
     boardHeight,
     bufferGen: currentBufferGen,
     wsConnSeq: wsPhysicalConnSeq,
+    boardGeneration: loadedBoardGeneration,
+    persistentGeneration: loadedPersistentGeneration,
     sabEnabled,
     devCells,
   }),
@@ -207,6 +220,7 @@ interface StashedSnapshot {
   bytes: Uint8Array;
   snapshotVersion: bigint | null;
   boardGeneration: string | null;
+  persistentGeneration: string | null;
   wsConnSeq: number;
   authoritative: boolean;
   snapshotGen: number;
@@ -375,6 +389,7 @@ function applySnapshotBytesAndFlushDiffs(
   bytes: Uint8Array,
   snapshotVersion: bigint | null,
   boardGeneration: string | null,
+  persistentGeneration: string | null,
   myBufGen: number,
   expectedSnapshotGen: number,
   url: string,
@@ -459,6 +474,13 @@ function applySnapshotBytesAndFlushDiffs(
     );
   }
 
+  // 新世代では開発度の版・保留差分・進行中の HTTP を引き継がない。
+  if (loadedBoardGeneration !== boardGeneration || loadedPersistentGeneration !== persistentGeneration) {
+    devSync.reset();
+  }
+  loadedPersistentGeneration = persistentGeneration;
+  loadedBoardGeneration = boardGeneration;
+  waitingForMatchingBoard = false;
   snapshotFloorVersion = snapshotVersion;
   lastDiffVersion = null;
   bufferReady = true;
@@ -548,6 +570,7 @@ async function fetchSnapshot(url: string, authoritative: boolean): Promise<Fetch
       return 'error';
     }
     const boardGeneration = res.headers.get('x-board-generation');
+    const persistentGeneration = res.headers.get('x-board-persistent-generation');
     const snapshotVersion = parseSnapshotVersion(res.headers.get('x-snapshot-version'));
     const parseHeaderDim = (raw: string | null): number | null => {
       const parsed = Number(raw);
@@ -597,6 +620,7 @@ async function fetchSnapshot(url: string, authoritative: boolean): Promise<Fetch
         bytes,
         snapshotVersion,
         boardGeneration,
+        persistentGeneration,
         wsConnSeq: wsPhysicalConnSeq,
         authoritative: isAuthoritative,
         snapshotGen: gen,
@@ -609,10 +633,11 @@ async function fetchSnapshot(url: string, authoritative: boolean): Promise<Fetch
       return 'sizeMismatch';
     }
 
-    applySnapshotBytesAndFlushDiffs(
+    const applied = applySnapshotBytesAndFlushDiffs(
       bytes,
       snapshotVersion,
       boardGeneration,
+      persistentGeneration,
       myBufGen,
       gen,
       url,
@@ -620,7 +645,7 @@ async function fetchSnapshot(url: string, authoritative: boolean): Promise<Fetch
       isAuthoritative
     );
     // 開発度スナップショットを版管理・差分保留付きで並行取得（devSnapshotUrl 明示時のみ）
-    if (currentDevSnapshotUrl) {
+    if (applied && gen === snapshotGen && currentDevSnapshotUrl) {
       devSync.fetchSnapshot(currentDevSnapshotUrl, myBufGen, wsPhysicalConnSeq, false, isAuthoritative);
     }
     return 'ok';
@@ -977,7 +1002,7 @@ function handleBinaryMessage(
   switch (op) {
     case OP_SERVER_DEV_DIFF: {
       if (wsGen !== currentWsGen || connSeq !== wsPhysicalConnSeq) return;
-      devSync.handleDiff(bytes);
+      if (!waitingForMatchingBoard) devSync.handleDiff(bytes);
       return;
     }
     case OP_SERVER_CELL_DIFF: {
@@ -1390,6 +1415,9 @@ function handleBinaryMessage(
         const event = JSON.parse(text);
         if (event && (event.type === 'map_regenerated' || event.type === 'season_reset')) {
           // 新盤面の差分が旧サイズバッファへ誤適用されるのを防ぎ、進行中の旧スナップショット取得・退避・再試行も即座に中断する
+          devSync.reset();
+          waitingForMatchingBoard = true;
+          loadedBoardSnapshotBufferGen = null;
           stashedSnapshot = null;
           bufferReady = false;
           isFetchingSnapshot = false;
@@ -1599,17 +1627,18 @@ if (typeof self !== 'undefined') {
         break;
       }
       if (canReuseStash && stashed) {
-        applySnapshotBytesAndFlushDiffs(
+        const applied = applySnapshotBytesAndFlushDiffs(
           stashed.bytes,
           stashed.snapshotVersion,
           stashed.boardGeneration,
+          stashed.persistentGeneration,
           nextBufGen,
           stashed.snapshotGen,
           msg.snapshotUrl,
           stashed.wsConnSeq,
           stashed.authoritative
         );
-        if (currentDevSnapshotUrl) {
+        if (applied && stashed.snapshotGen === snapshotGen && currentDevSnapshotUrl) {
           devSync.fetchSnapshot(
             currentDevSnapshotUrl,
             nextBufGen,
@@ -1642,7 +1671,7 @@ if (typeof self !== 'undefined') {
       break;
     }
     case 'retryDevSnapshot': {
-      if (currentDevSnapshotUrl) {
+      if (bufferReady && currentDevSnapshotUrl) {
         devSync.retrySnapshot(currentDevSnapshotUrl, !awaitingInitialTick);
       }
       break;
