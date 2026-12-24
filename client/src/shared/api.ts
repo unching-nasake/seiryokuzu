@@ -333,7 +333,13 @@ export const api = {
     });
     return boardGeneration ? Object.assign(rows, { boardGeneration }) : rows;
   },
-  getPlayerRankings: () => request<PlayerRankingEntry[]>('/api/rankings/players'),
+  getPlayerRankings: async (): Promise<PlayerRankingEntry[] & { boardGeneration?: string }> => {
+    let boardGeneration: string | undefined;
+    const rows = await request<PlayerRankingEntry[]>('/api/rankings/players', {}, headers => {
+      boardGeneration = headers.get('x-board-generation') ?? undefined;
+    });
+    return boardGeneration ? Object.assign(rows, { boardGeneration }) : rows;
+  },
   getCellMeta: (x: number, y: number, signal?: AbortSignal) =>
     request<CellMetaResponse>(`/api/board/cell?x=${Math.trunc(x)}&y=${Math.trunc(y)}`, {
       signal,
@@ -471,17 +477,17 @@ export const api = {
       method: 'POST',
       headers: confirmedHeaders(actor),
     }),
-  leaveFaction: (id: number, actor: ConfirmedActor, username: string, faction: string) =>
+  leaveFaction: (id: number, actor: ConfirmedActor, username: string, faction: string, joinedGen: number) =>
     request<{ ok: boolean }>(`/api/factions/${id}/leave`, {
       method: 'POST',
-      headers: removalHeaders(actor, username, faction),
+      headers: { ...removalHeaders(actor, username, faction), 'X-Expected-Joined-Gen': String(joinedGen) },
     }),
-  transferLeader: (factionId: number, target_user_id: number, actor: ConfirmedActor) =>
+  transferLeader: (factionId: number, target_user_id: number, actor: ConfirmedActor, joinedGen: number) =>
     request<{ ok: boolean; new_leader_user_id: number }>(
       `/api/factions/${factionId}/transfer-leader`,
       {
         method: 'POST',
-        headers: confirmedHeaders(actor),
+        headers: { ...confirmedHeaders(actor), 'X-Expected-Joined-Gen': String(joinedGen) },
         body: JSON.stringify({ target_user_id }),
       }
     ),
@@ -522,11 +528,12 @@ export const api = {
     perms: {
       is_vice_leader: boolean;
     },
-    actor: ConfirmedActor
+    actor: ConfirmedActor,
+    joinedGen: number
   ) =>
     request<{ ok: boolean }>(`/api/factions/${factionId}/members/${userId}/permissions`, {
       method: 'PATCH',
-      headers: confirmedHeaders(actor),
+      headers: { ...confirmedHeaders(actor), 'X-Expected-Joined-Gen': String(joinedGen) },
       body: JSON.stringify(perms),
     }),
   updateFactionSettings: (
@@ -536,6 +543,7 @@ export const api = {
       allow_member_declare_war?: boolean;
       allow_member_recolor?: boolean;
       join_policy?: number;
+      expected_join_policy?: number;
       color_id?: number;
     },
     actor: ConfirmedActor

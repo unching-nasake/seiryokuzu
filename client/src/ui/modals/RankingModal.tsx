@@ -100,7 +100,7 @@ export function RankingModal({
   phase,
   seasonId,
   apiSeasonId,
-  mapGeneration = 0,
+  mapGeneration,
   resetSignal = 0,
   pointUnit = DEFAULT_POINT_UNIT,
   pointSettlementIntervalTicks = DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS,
@@ -183,6 +183,9 @@ export function RankingModal({
     try {
       const list = await api.getPlayerRankings();
       if (!mountedRef.current || gen !== playersFetchGenRef.current) return;
+      if (mapGeneration != null && list.boardGeneration !== `${expectedApiSeasonId}:${mapGeneration}`) {
+        throw new Error('盤面が異なるためプレイヤーランキングを更新できませんでした');
+      }
       playersLoadedRef.current = true;
       setPlayers(list);
       setPlayersLoaded(true);
@@ -198,7 +201,7 @@ export function RankingModal({
         setPlayersLoading(false);
       }
     }
-  }, []);
+  }, [expectedApiSeasonId, mapGeneration]);
 
   const loadAlliances = useCallback(async (options?: { silent?: boolean; skipIfInFlight?: boolean }) => {
     const silent = options?.silent ?? false;
@@ -218,6 +221,10 @@ export function RankingModal({
       ]);
       if (!mountedRef.current || gen !== allianceFetchGenRef.current) return;
       if (
+        (mapGeneration != null && (
+          diplomacy.season_id !== expectedApiSeasonId || diplomacy.map_generation !== mapGeneration ||
+          factionsList.boardGeneration !== `${expectedApiSeasonId}:${mapGeneration}`
+        )) ||
         (diplomacy.season_id != null && diplomacy.season_id !== expectedApiSeasonId) ||
         (factionsList[0]?.season_id != null && factionsList[0].season_id !== expectedApiSeasonId) ||
         (mapGeneration != null && factionsList[0]?.map_generation != null &&

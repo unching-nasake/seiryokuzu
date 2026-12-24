@@ -60,7 +60,7 @@ export function drawMapEffects(
         }
       }
       let title = f.text;
-      if (k === 'settlement') {
+      if (k === 'settlement' && f.amount !== undefined) {
         const amount = Math.round((f.amount ?? 0) * (quiet ? 1 : p));
         title = '決算  ' + (amount > 0 ? '+' : '') + amount.toLocaleString() + ' ' + title;
       }

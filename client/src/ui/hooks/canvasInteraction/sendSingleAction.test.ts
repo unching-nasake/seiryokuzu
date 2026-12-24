@@ -267,7 +267,7 @@ describe('confirmPendingWarAction', () => {
         colorId: 2,
         costAp: 4,
         costKnown: true,
-        warTargetFactionId: 9,
+        warTargetFactionId: 9, warActorFactionId: 3, warScopeVersion: 123n,
         glLossSeq: 2,
         wsConnSeq: 5,
       },

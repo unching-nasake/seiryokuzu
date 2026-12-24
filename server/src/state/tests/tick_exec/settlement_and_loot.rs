@@ -888,6 +888,7 @@ async fn settlement_runs_every_10_ticks_with_step1_core_expiring_old_core_and_ex
             if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&frame[1..]) {
                 if v["type"] == "hourly_tick" {
                     assert_eq!(v["settled"], true);
+                    assert_eq!(v["settlement_deltas"]["1"], pts10);
                     assert_eq!(v["next_point_settlement_in_ticks"], 10);
                     saw_settled = true;
                 }

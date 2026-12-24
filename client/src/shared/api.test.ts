@@ -51,10 +51,11 @@ describe('api client', () => {
     await api.requestJoinFaction(3, visitor);
     await api.acceptJoinRequest(3, 6, actor);
     await api.rejectJoinRequest(3, 6, actor);
-    await api.transferLeader(3, 4, actor);
+    await api.transferLeader(3, 4, actor, 7);
     await api.dissolveFaction(3, actor);
-    await api.updatePermissions(3, 4, { is_vice_leader: true }, actor);
-    await api.updateFactionSettings(3, { join_policy: 1 }, actor);
+    await api.updatePermissions(3, 4, { is_vice_leader: true }, actor, 7);
+    await api.updateFactionSettings(3, { join_policy: 1, expected_join_policy: 0 }, actor);
+    expect(JSON.parse(String(fetchMock.mock.calls[7][1]?.body))).toEqual({ join_policy: 1, expected_join_policy: 0 });
     await api.renameFaction(3, '新勢力名', actor, '旧勢力名');
     await api.respondCeasefire(7, true, actor);
     await api.cancelCeasefire(7, actor);
@@ -389,7 +390,7 @@ describe('api client', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     await api.createFaction('A', 1, 2, 3, { logout_id: 'lid-a', faction_id: 0 }, 15);
-    await api.leaveFaction(5, { id: 2, logout_id: 'lid-b', faction_id: 5 }, '本人', '勢力');
+    await api.leaveFaction(5, { id: 2, logout_id: 'lid-b', faction_id: 5 }, '本人', '勢力', 7);
     await api.changeAlliance({ action: 'leave', alliance_id: 9 }, { logout_id: 'lid-c', faction_id: 5 });
 
     const hCreate = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
@@ -398,6 +399,7 @@ describe('api client', () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body ?? '{}')).expected_ap_cost).toBe(15);
 
     const hLeave = new Headers(fetchMock.mock.calls[1]?.[1]?.headers);
+    expect(hLeave.get('X-Expected-Joined-Gen')).toBe('7');
     expect(hLeave.get('X-Logout-Id')).toBe('lid-b');
     expect(hLeave.get('X-Expected-Faction-Id')).toBe('5');
 
@@ -408,7 +410,7 @@ describe('api client', () => {
     expect(() => api.createFaction('A', 1, 2, 3, { logout_id: undefined, faction_id: 0 })).toThrow(
       /セッションまたは所属勢力/
     );
-    expect(() => api.leaveFaction(5, { id: 2, logout_id: 'lid-b', faction_id: 0 }, '本人', '勢力')).toThrow(
+    expect(() => api.leaveFaction(5, { id: 2, logout_id: 'lid-b', faction_id: 0 }, '本人', '勢力', 7)).toThrow(
       /セッションまたは所属勢力/
     );
   });

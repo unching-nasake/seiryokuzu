@@ -87,6 +87,10 @@ export interface SentBatchActionQueueItem {
   costAp: number;
   costKnown: boolean;
   warTargetFactionId?: number;
+  warActorFactionId?: number;
+  warScopeVersion?: bigint;
+  // 外交状態は不変更新される。送信後に差し替わった一覧に旧ACKを適用しない。
+  warDiplomacy?: DiplomacyState;
   batchActionId?: number;
   wasBatch?: boolean;
   timedOut?: boolean;

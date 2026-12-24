@@ -826,6 +826,7 @@ impl AppState {
             .map_err(|e| format!("リセットコミット失敗: {}", e))?;
         // timelapse_write_lock 保持中に map_generation を進め、確定済み初期フレームを直前状態へ登録して
         // 旧マップの遅延保存破棄と後続撮影の順序を保証する
+        let presence = self.ws_presence_lock.write();
         let expected_gen = self.publish_new_board(new_board, params, season_id);
         self.startup_timelapse_recovery_pending
             .store(false, Ordering::Release);
@@ -841,6 +842,7 @@ impl AppState {
         drop(tl_guard);
 
         self.clear_all_season_cooldowns();
+        drop(presence);
 
         self.clear_snapshot_cache();
         self.invalidate_factions_cache();
@@ -1328,6 +1330,7 @@ impl AppState {
 
         // timelapse_write_lock 保持中に map_generation を進め、確定済み初期フレームを直前状態へ登録して
         // 旧シーズンの遅延保存破棄と後続撮影の順序を保証する
+        let presence = self.ws_presence_lock.write();
         let expected_gen = self.publish_new_board(new_board, new_params, target_season);
         self.startup_timelapse_recovery_pending
             .store(false, Ordering::Release);
@@ -1343,6 +1346,7 @@ impl AppState {
         drop(tl_guard);
 
         self.clear_all_season_cooldowns();
+        drop(presence);
         self.clear_snapshot_cache();
         self.invalidate_factions_cache();
 

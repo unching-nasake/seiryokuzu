@@ -255,6 +255,7 @@ impl WsConnectionGuard {
             return;
         }
         let Some(uid) = self.user_id else { return };
+        let _presence = self.state.ws_presence_lock.read();
         let key = (self.session_map_gen, uid);
         let is_current_gen = self.state.current_season_id() == self.session_season_id
             && self.state.map_generation.load(Ordering::Acquire) == self.session_map_gen;
@@ -307,6 +308,14 @@ impl WsConnectionGuard {
     }
 
     fn release_online_user(&self, uid: i64, suppress_disconnect: bool) {
+        #[cfg(test)]
+        {
+            let hook = self.state.before_disconnect_hook.lock().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        let _presence = self.state.ws_presence_lock.read();
         let key = (self.session_map_gen, uid);
         let is_current_gen = self.state.current_season_id() == self.session_season_id
             && self.state.map_generation.load(Ordering::Acquire) == self.session_map_gen;
@@ -362,6 +371,21 @@ impl WsConnectionGuard {
         } else {
             false
         }
+    }
+}
+
+struct BatchFinalizer<'a>(&'a AppState);
+
+impl<'a> BatchFinalizer<'a> {
+    fn begin(state: &'a AppState) -> Self {
+        state.ws_finalizing.fetch_add(1, Ordering::AcqRel);
+        Self(state)
+    }
+}
+
+impl Drop for BatchFinalizer<'_> {
+    fn drop(&mut self) {
+        self.0.ws_finalizing.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -1691,8 +1715,15 @@ async fn handle_socket(
     active_batch_end_ctx = None;
     active_batch_tracker.sync(&active_batch_end_ctx, &active_batch_discount);
     drop(active_batch_tracker);
+    finalize_connection_batch(guard, &mut active_batch).await;
+}
+
+pub(super) async fn finalize_connection_batch(guard: WsConnectionGuard, active_batch: &mut Option<ActivePaintBatch>) {
+    let state = guard.state.clone();
+    // 接続枠ゼロを観測した停止処理が、履歴確定を追い越さないよう先に登録する。
+    let _finalizer = active_batch.as_ref().map(|_| BatchFinalizer::begin(&state));
     drop(guard);
-    flush_active_batch(&state, &mut active_batch).await;
+    flush_active_batch(&state, active_batch).await;
 }
 
 /// ログイン中ユーザー数の増減をデバウンス集約して全クライアントへブロードキャスト配信するバックグラウンドタスク

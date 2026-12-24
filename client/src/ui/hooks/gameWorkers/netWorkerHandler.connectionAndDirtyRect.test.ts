@@ -542,7 +542,8 @@ describe('netWorkerHandler (connection & dirtyRect)', () => {
       colorId: 0,
       costAp: 5,
       costKnown: true,
-      warTargetFactionId: 7,
+      warTargetFactionId: 7, warActorFactionId: 1, warScopeVersion: 1n,
+      warDiplomacy: deps.params.stateRef.current.diplomacy,
       timedOut,
       wasBatch: timedOut,
     });
@@ -570,6 +571,24 @@ describe('netWorkerHandler (connection & dirtyRect)', () => {
       }),
     ]);
     expect(setDiplomacy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['所属変更', '外交更新'])('%s後の遅延ACKは交戦を追加せずFIFOとAPを処理する', (change) => {
+    const setDiplomacy = vi.fn();
+    const { deps, syncUserAp } = makeDeps({ setDiplomacy, scheduleDiplomacyRefreshNow: vi.fn() });
+    const cur = deps.params.stateRef.current;
+    deps.params.sentActionQueueRef.current.push({
+      id: 11, x: 2, y: 3, mode: 0, colorId: 0, costAp: 5, costKnown: true,
+      warTargetFactionId: 7, warActorFactionId: 1, warScopeVersion: 1n, warDiplomacy: cur.diplomacy,
+    });
+    cur.user = { ...cur.user!, faction_id: change === '所属変更' ? 2 : 1 };
+    if (change === '外交更新') cur.diplomacy = { ...cur.diplomacy, wars: [] };
+    createNetWorkerMessageHandler(deps, vi.fn())({
+      data: { type: 'actionResult', wsGen: 3, status: STATUS_OK, ap: 45, costAp: 5 },
+    } as MessageEvent);
+    expect(setDiplomacy).not.toHaveBeenCalled();
+    expect(deps.params.sentActionQueueRef.current).toHaveLength(0);
+    expect(syncUserAp).toHaveBeenCalledWith(45);
   });
 
   it('喪失前の単発送信に対する遅延 WAR_CONFIRM ではモーダルを再生成せず FIFO・AP同期・成功反映を維持し、復旧後の新規操作は確認できる', () => {

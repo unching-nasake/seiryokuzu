@@ -917,7 +917,16 @@ async fn stale_ws_disconnect_after_map_regeneration_does_not_overwrite_reused_us
     old_guard.mark_connected();
     old_guard.mark_user_online();
 
-    // マップ再生成を模擬して世代を進め、さらに誤って旧世代エントリが直接積まれていた場合も検証する
+    // 切断開始後、世代と件数の一括照合に入る前で旧Guardを止める。
+    let (ready, arrived) = std::sync::mpsc::channel();
+    let (resume, gate) = std::sync::mpsc::channel();
+    *state.before_disconnect_hook.lock() = Some(Box::new(move || {
+        ready.send(()).unwrap();
+        gate.recv().unwrap();
+    }));
+    let old = std::thread::spawn(move || drop(old_guard));
+    arrived.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    // マップ再生成を模擬して世代を進める
     state.map_generation.fetch_add(1, Ordering::AcqRel);
     // 新世代で同ID=1 のアカウントが2タブで接続し、旧接続が未解放のまま1タブずつ離脱する
     let mut new_tab1 = reserve_connection(&state);
@@ -946,6 +955,13 @@ async fn stale_ws_disconnect_after_map_regeneration_does_not_overwrite_reused_us
         .map(|v| *v.value())
         .expect("新世代ユーザーの最終切断が記録されるべきです");
     assert_eq!(new_disc.1, 1);
+    let epoch = state.online_users_cache_epoch.load(Ordering::Acquire);
+    resume.send(()).unwrap();
+    old.join().unwrap();
+    assert_eq!(state.online_users_cache_epoch.load(Ordering::Acquire), epoch);
+    state.record_user_disconnected(1, 1, 0, new_disc.2 + 100);
+    assert_eq!(*state.pending_last_disconnected.get(&1).unwrap(), new_disc);
+    assert_eq!(state.online_user_count(), 0);
     let flushed_new = state.flush_pending_last_disconnected().await.unwrap();
     assert_eq!(flushed_new, 1);
     let saved_new_ts: Option<i64> =
@@ -955,9 +971,7 @@ async fn stale_ws_disconnect_after_map_regeneration_does_not_overwrite_reused_us
             .unwrap();
     assert_eq!(saved_new_ts, Some(new_disc.2));
 
-    // 後から旧世代の接続を解放しても、現行件数や新アカウントの切断時刻を変更しない
-    old_guard.release_user_slot();
-    drop(old_guard);
+    // フラッシュ後も旧世代の記録は残らない。
     assert_eq!(state.online_user_count(), 0);
     assert!(
         state.pending_last_disconnected.is_empty(),

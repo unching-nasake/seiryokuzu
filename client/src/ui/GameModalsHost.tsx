@@ -173,7 +173,7 @@ export interface GameModalsHostProps {
   isAutoPaintSessionCurrent?: (expected: AutoPaintSyncExpectation) => boolean;
   onAutoPaintSaved: (res: AutoPaintConfigResponse, expected?: AutoPaintSyncExpectation) => void;
   forceRefreshMetadata: () => Promise<void>;
-  handleJoinRequestResolved: (applicantUserId: number) => void;
+  handleJoinRequestResolved: (applicantUserId: number, requestId: number) => void;
   startAutoPaintEditFromModal: (
     draft: AutoPaintDraft,
     initialTool?: 'rect' | 'cell' | 'capture'
@@ -195,6 +195,7 @@ export interface GameModalsHostProps {
   ceasefireTermsBusy?: boolean;
   onOpenCeasefireModal?: (targetFactionId: number, returnModal?: GameModalKind) => void;
   onCounterCeasefire?: (proposal: CeasefireProposal, returnModal?: GameModalKind) => void;
+  cancelPendingDetail?: () => void;
   onInspectCeasefire?: (proposalId: number, fallbackPartnerId?: number) => void;
   onInspectScheduledCeasefire?: (targetFactionId: number) => void;
   onUpdateCeasefireDraft?: (
@@ -388,6 +389,7 @@ export function GameModalsHost({
   ceasefireTermsBusy = false,
   onOpenCeasefireModal,
   onCounterCeasefire,
+  cancelPendingDetail,
   onInspectCeasefire,
   onInspectScheduledCeasefire,
   onUpdateCeasefireDraft,
@@ -572,6 +574,7 @@ export function GameModalsHost({
             onCounterCeasefire={
               onCounterCeasefire ? (p) => onCounterCeasefire(p, 'faction') : undefined
             }
+            cancelPendingDetail={cancelPendingDetail}
             onInspectCeasefire={onInspectCeasefire}
             onInspectScheduledCeasefire={onInspectScheduledCeasefire}
             onCeasefireAcceptStart={beginSelfAcceptCeasefire}

@@ -506,7 +506,33 @@ async fn auto_paint_extinction_preserves_third_faction_old_core_history_on_captu
         .await
         .unwrap();
 
-    let summary = state.execute_hourly_tick(true).await.unwrap();
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+    state.board.write().set_painter_in_place(20, 20, 1);
+    let state = Arc::new(state);
+    let counted = Arc::new(Notify::new());
+    let query = Arc::new(Notify::new());
+    let committed = Arc::new(Notify::new());
+    let publish = Arc::new(Notify::new());
+    *state.rankings_counted_hook.lock() = Some((counted.clone(), query.clone()));
+    *state.tick_extinction_committed_hook.lock() = Some((committed.clone(), publish.clone()));
+    let rankings = || crate::api::get_player_rankings(
+        axum::extract::ConnectInfo("127.0.0.1:10001".parse().unwrap()),
+        axum::extract::State(state.clone()), axum::http::HeaderMap::new(),
+    );
+    let summary = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let read = tokio::spawn(rankings());
+        counted.notified().await;
+        let st = state.clone();
+        let tick = tokio::spawn(async move { st.execute_hourly_tick(true).await.unwrap() });
+        committed.notified().await;
+        query.notify_one();
+        assert_eq!(read.await.unwrap().status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        assert!(state.read_player_rankings_cache(1, std::time::Duration::from_secs(60)).is_err());
+        publish.notify_one();
+        tick.await.unwrap()
+    }).await.unwrap();
+    assert_eq!(rankings().await.status(), axum::http::StatusCode::OK);
     assert_eq!(summary.newly_extinct_factions, vec![2]);
 
     let b = state.board.read();

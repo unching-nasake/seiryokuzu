@@ -268,6 +268,7 @@ export interface UseGameWorkersParams {
   abandonSelectedSpansRef?: RefBox<CessionSpan[]>;
   abandonRectDragRef?: RefBox<AbandonRectDragState | null>;
   closeCeasefirePreview?: () => void;
+  cancelPendingDetail?: (proposalId?: number, from?: number, to?: number) => void;
   resetCessionStateRef: RefBox<() => void>;
   setCessionPreview: Dispatch<StateUpdater<CessionProposalDetail | null>>;
   setCessionConfirm: Dispatch<StateUpdater<CessionConfirmState>>;

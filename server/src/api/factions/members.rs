@@ -1041,6 +1041,9 @@ pub async fn leave_faction(
         );
     }
 
+    if let Err(r) = crate::api::auth_api::verify_joined_generation(&mut tx, &headers, faction_id, uid).await {
+        return r;
+    }
     let del_res = match sqlx::query("DELETE FROM faction_members WHERE faction_id = ? AND user_id = ?")
         .bind(faction_id)
         .bind(uid)
@@ -1219,6 +1222,9 @@ pub async fn transfer_faction_leader(
         );
     }
 
+    if let Err(r) = crate::api::auth_api::verify_joined_generation(&mut tx, &headers, faction_id, payload.target_user_id).await {
+        return r;
+    }
     let target_exists = match sqlx::query_scalar::<_, i64>(
         "SELECT 1 FROM faction_members WHERE faction_id = ? AND user_id = ?",
     )

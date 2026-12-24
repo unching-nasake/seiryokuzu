@@ -1583,3 +1583,22 @@ pub async fn get_me(
         Err(r) => r,
     }
 }
+
+// 本人確認付きの操作では、確認後の再加入を同じ所属として扱わない。
+pub(super) async fn verify_joined_generation(
+    conn: &mut sqlx::SqliteConnection, headers: &HeaderMap, fid: i64, uid: i64,
+) -> Result<(), Response> {
+    let raw = headers.get("x-expected-joined-gen");
+    if raw.is_none() && !headers.contains_key("x-expected-user-id") {
+        return Ok(()); // 従来のセッション確認のみのクライアント
+    }
+    let expected = raw.and_then(|h| h.to_str().ok()?.parse::<i64>().ok()).filter(|g| *g > 0);
+    let current = sqlx::query_scalar::<_, i64>(
+        "SELECT joined_gen FROM faction_members WHERE faction_id = ? AND user_id = ?",
+    ).bind(fid).bind(uid).fetch_optional(conn).await
+        .map_err(|e| api_internal_err("加入世代の確認失敗", e))?;
+    if expected.is_none() || current != expected {
+        return Err(api_err_with_code(StatusCode::CONFLICT, "actor_changed", "所属が変わりました。再確認してください"));
+    }
+    Ok(())
+}

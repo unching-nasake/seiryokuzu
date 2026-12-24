@@ -460,10 +460,10 @@ async fn admin_ops_reauthorize_after_lock_without_mutating_state() {
     let regen_task = tokio::spawn(async move {
         admin_regenerate_map(
             ConnectInfo(addr),
-            State(st_regen),
+            State(st_regen.clone()),
             hdr_regen,
             Json(AdminRegenerateMapPayload {
-                entity_generation: None,
+                entity_generation: Some(st_regen.current_entity_generation().await.unwrap()),
                 width: next_params.width,
                 height: next_params.height,
                 land_ratio_pct: next_params.land_ratio_pct,

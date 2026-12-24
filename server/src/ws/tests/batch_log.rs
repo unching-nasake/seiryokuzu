@@ -35,7 +35,7 @@ async fn batch_paint_aggregates_multiple_cells_into_single_log_with_highlight_ce
     board.cells[idx_enemy_core].set_core(true);
     board.mark_chunk_dirty(25, 25);
 
-    let state = AppState::new(test_config(), pool, board, params, 1);
+    let state = std::sync::Arc::new(AppState::new(test_config(), pool, board, params, 1));
     *state.phase_override.write() = Some(SeasonPhase::Active);
 
     let now = Utc::now().to_rfc3339();
@@ -98,7 +98,25 @@ async fn batch_paint_aggregates_multiple_cells_into_single_log_with_highlight_ce
     .unwrap();
     assert_eq!(pre_cnt, 0);
 
-    flush_active_batch(&state, &mut active_batch).await;
+    use super::super::connection::{finalize_connection_batch, WsConnectionGuard};
+    use std::sync::atomic::Ordering;
+    let guard = WsConnectionGuard::try_reserve(&state, "127.0.0.1".into()).unwrap();
+    let gate = state.season_lifecycle_lock.write().await;
+    let mut finish = Box::pin(finalize_connection_batch(guard, &mut active_batch));
+    tokio::select! {
+        biased;
+        _ = &mut finish => panic!("履歴の確定前に終了"),
+        _ = tokio::task::yield_now() => {}
+    }
+    state.trigger_shutdown();
+    assert_eq!(state.ws_total_slots.load(Ordering::Acquire), 0);
+    assert_eq!(state.ws_finalizing.load(Ordering::Acquire), 1);
+    use crate::runtime::lifecycle::ws_shutdown_timed_out;
+    assert!(ws_shutdown_timed_out(&state, std::time::Duration::ZERO).await);
+    drop(gate);
+    finish.await;
+    assert!(!ws_shutdown_timed_out(&state, std::time::Duration::ZERO).await);
+    assert_eq!(state.ws_finalizing.load(Ordering::Acquire), 0);
     assert!(active_batch.is_none());
 
     let rows = sqlx::query(

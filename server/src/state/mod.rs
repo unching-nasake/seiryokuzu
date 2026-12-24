@@ -317,6 +317,10 @@ pub struct AppState {
     #[cfg(test)]
     pub(crate) abandon_plan_hook: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     #[cfg(test)]
+    pub(crate) rankings_counted_hook: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+    #[cfg(test)]
+    pub(crate) tick_extinction_committed_hook: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+    #[cfg(test)]
     pub(crate) annexation_committed_hook: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     /// 滅亡の確定直後、配信前に処理を打ち切って再起動を検証する。
     #[cfg(test)]
@@ -388,6 +392,8 @@ pub struct AppState {
     pub turnstile_verify_url: String,
     /// 接続上限にはハンドシェイク中の予約も含める。
     pub ws_total_slots: AtomicUsize,
+    /// 接続枠の解放後も、耐久キューから履歴への確定が残る接続数。
+    pub ws_finalizing: AtomicUsize,
     pub ws_anon_slots: AtomicUsize,
     pub ws_user_slots: DashMap<i64, usize>,
     pub online_count: AtomicUsize,
@@ -395,6 +401,10 @@ pub struct AppState {
     pub ws_ip_counts: DashMap<String, usize>,
     /// 盤面再生成を跨ぐ ID 再採番で新旧接続を混線させないよう `(map_generation, user_id)` で管理する
     pub ws_user_counts: DashMap<(u64, i64), usize>,
+    /// 盤面公開と接続統計・切断記録の世代を揃える。非同期処理を跨いで保持しない。
+    pub(crate) ws_presence_lock: parking_lot::RwLock<()>,
+    #[cfg(test)]
+    pub(crate) before_disconnect_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     access_stats: parking_lot::Mutex<access_stats::AccessStats>,
     #[cfg(test)]
     pub(crate) access_minute_override: AtomicI64,
@@ -630,6 +640,10 @@ impl AppState {
             #[cfg(test)]
             abandon_plan_hook: Mutex::new(None),
             #[cfg(test)]
+            rankings_counted_hook: Mutex::new(None),
+            #[cfg(test)]
+            tick_extinction_committed_hook: Mutex::new(None),
+            #[cfg(test)]
             annexation_committed_hook: Mutex::new(None),
             #[cfg(test)]
             stop_after_extinction_commit: AtomicBool::new(false),
@@ -690,12 +704,16 @@ impl AppState {
             turnstile_http_client,
             turnstile_verify_url: crate::turnstile::DEFAULT_SITEVERIFY_URL.to_string(),
             ws_total_slots: AtomicUsize::new(0),
+            ws_finalizing: AtomicUsize::new(0),
             ws_anon_slots: AtomicUsize::new(0),
             ws_user_slots: DashMap::new(),
             online_count: AtomicUsize::new(0),
             anon_online_count: AtomicUsize::new(0),
             ws_ip_counts: DashMap::new(),
             ws_user_counts: DashMap::new(),
+            ws_presence_lock: parking_lot::RwLock::new(()),
+            #[cfg(test)]
+            before_disconnect_hook: Mutex::new(None),
             access_stats: parking_lot::Mutex::new(access_stats::AccessStats::new(Utc::now().timestamp() / 60)),
             #[cfg(test)]
             access_minute_override: AtomicI64::new(0),

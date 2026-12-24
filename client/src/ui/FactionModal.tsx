@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useModalFocusTrap } from './useModalFocusTrap';
 import { campaignStats, groupWarsByCampaignId, incomingAllianceRequests, incomingProtectorateProposals, pendingDiplomacy, warCount } from '../shared/diplomacy';
 import { Campaigns } from './modals/Campaigns';
@@ -85,7 +85,7 @@ export interface FactionModalProps {
   }) => void;
   onClose: () => void;
   onRefresh: () => Promise<void>;
-  onJoinRequestResolved?: (applicantUserId: number) => void;
+  onJoinRequestResolved?: (applicantUserId: number, requestId: number) => void;
   onStartCessionEdit?: (direction: CessionDirection) => void;
   onStartAbandonEdit?: () => void;
   onInspectCession?: (proposalId: number) => void;
@@ -94,6 +94,7 @@ export interface FactionModalProps {
   onCancelCession?: (proposalId: number, direction?: CessionDirection) => void;
   onOpenCeasefireModal?: (targetFactionId: number) => void;
   onCounterCeasefire?: (proposal: CeasefireProposal) => void;
+  cancelPendingDetail?: () => void;
   onInspectCeasefire?: (proposalId: number, fallbackPartnerId?: number) => void;
   onInspectScheduledCeasefire?: (targetFactionId: number) => void;
   onCeasefireAcceptStart?: (fromFactionId: number) => number | null;
@@ -151,6 +152,7 @@ export function FactionModal({
   onCancelCession,
   onOpenCeasefireModal,
   onCounterCeasefire,
+  cancelPendingDetail,
   onInspectCeasefire,
   onInspectScheduledCeasefire,
   onCeasefireAcceptStart,
@@ -205,6 +207,10 @@ export function FactionModal({
   useEffect(() => {
     setConfirmDissolve(false);
   }, [myFactionId, factionTab, user?.id, user?.logout_id, isLeader]);
+
+  useLayoutEffect(() => {
+    if (factionTab === 'war' && canManageWar) return () => cancelPendingDetail?.();
+  }, [factionTab, canManageWar, cancelPendingDetail]);
 
   useEffect(() => {
     const isOpen = !timelapseMode && factionTab === 'protectorate';
@@ -301,11 +307,13 @@ export function FactionModal({
 
   const handleLeave = async () => {
     if (busyRef.current || isPhaseLocked || !user || !detail || detail.id !== myFactionId) return;
+    const member = detail.members.find(m => m.user_id === user.id);
+    if (!member) return;
     if (!window.confirm(`「${user.username}」が勢力「${detail.name}」から脱退しますか？\nこの勢力での塗り記録と自動塗り対象は削除され、再加入しても戻りません。`)) return;
     busyRef.current = true;
     setBusy(true);
     try {
-      await api.leaveFaction(myFactionId, user, user.username, detail.name);
+      await api.leaveFaction(myFactionId, user, user.username, detail.name, member.joined_gen);
       onToast('勢力から脱退しました', 'info');
       await onRefresh();
     } catch (err) {

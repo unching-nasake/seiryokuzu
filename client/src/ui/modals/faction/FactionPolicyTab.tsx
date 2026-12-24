@@ -14,6 +14,7 @@ export interface FactionSettingsUpdate {
   allow_member_declare_war?: boolean;
   allow_member_recolor?: boolean;
   join_policy?: number;
+  expected_join_policy?: number;
   color_id?: number;
 }
 
@@ -329,6 +330,7 @@ export function FactionPolicyTab({
                   // クールダウン等で失敗した場合にDOMの表示値がずれないよう、変更要求の成否後に状態と同期させる
                   void onUpdateFactionSettings({
                     join_policy: nextPolicy,
+                    expected_join_policy: curPolicy,
                   }).then((ok) => {
                     if (!ok && mountedRef.current) {
                       selectEl.value = String(curPolicy);

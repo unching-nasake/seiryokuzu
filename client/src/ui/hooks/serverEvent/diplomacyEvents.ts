@@ -226,6 +226,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
       : `「${e.from_faction_name}」と「${e.to_faction_name}」の停戦が決まりました。発効まであと ${e.effective_in} Tick は交戦が続きます。`;
     const fromFid = Number(e.from_faction_id);
     const toFid = Number(e.to_faction_id);
+    deps.cancelPendingDetail?.(undefined, fromFid, toFid);
     const curCfPreview = deps.ceasefirePreviewRef?.current;
     if (
       curCfPreview &&
@@ -296,6 +297,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     const curUser = deps.stateRef.current.user;
     const fromFid = Number(e.from_faction_id ?? 0);
     const toFid = Number(e.to_faction_id ?? 0);
+    deps.cancelPendingDetail?.(undefined, fromFid, toFid);
     const curCfPreview = deps.ceasefirePreviewRef?.current;
     if (
       curCfPreview &&
@@ -334,6 +336,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
 
   if (e.type === 'ceasefire_proposed') {
     const replacedId = Number(e.replaced_proposal_id ?? 0);
+    if (replacedId > 0) deps.cancelPendingDetail?.(replacedId);
     if (
       replacedId > 0 &&
       deps.ceasefirePreviewRef?.current &&

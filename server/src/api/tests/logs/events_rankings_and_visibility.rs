@@ -97,6 +97,7 @@ async fn request_join_faction_notifies_applicant_with_public_log_updated() {
         auth_headers("tok_req_leader"),
         Path(fid),
         Json(FactionSettingsPayload {
+            expected_join_policy: None,
             allow_auto_paint: Some(true),
             allow_member_declare_war: None,
             allow_member_recolor: None,

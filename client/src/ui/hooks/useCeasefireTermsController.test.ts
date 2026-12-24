@@ -185,6 +185,26 @@ describe('useCeasefireTermsController preview refresh & close', () => {
     return result;
   }
 
+  it('未表示の提案が消えた場合や画面を離れた場合は遅延応答を破棄する', async () => {
+    const user = makeUser();
+    const d = deferred<CeasefireProposalDetail>();
+    apiMock.getCeasefireProposal.mockReturnValueOnce(d.promise);
+    const h = renderHook(user, makeDiplomacy(), 1);
+    const first = h.inspectCeasefireProposal(10, 2);
+    h.cancelPendingDetail(undefined, 2, 1);
+    renderHook(user, makeDiplomacy({ ceasefire_proposals: [] }), 1);
+    d.resolve(makeDetail());
+    await first;
+    expect(h.ceasefirePreviewRef.current).toBeNull();
+    const late = deferred<CeasefireProposalDetail>();
+    apiMock.getCeasefireProposal.mockReturnValueOnce(late.promise);
+    const second = h.inspectCeasefireProposal(10, 2);
+    h.cancelPendingDetail();
+    late.reject(new Error('遅延失敗'));
+    await second;
+    expect(h.ceasefireTermsBusyRef.current).toBe(false);
+  });
+
   it('盤面変化で詳細を再取得し（隣接回復・領土喪失）、古い応答で上書きしない', async () => {
     const user = makeUser();
     const dip = makeDiplomacy();
@@ -241,6 +261,40 @@ describe('useCeasefireTermsController preview refresh & close', () => {
     });
     h = renderHook(user, dipAfterFail, 2);
     expect(h.ceasefirePreviewRef.current).toBeNull();
+  });
+
+  it('送信完了後に再送でき、リセット前の応答は新しい送信を解除しない', async () => {
+    const h = renderHook(makeUser(), makeDiplomacy(), 1);
+    apiMock.proposeCeasefire.mockResolvedValueOnce({ ok: true, id: 1 });
+    h.openProposeModal(2);
+    await h.submitDraft();
+    expect(h.ceasefireTermsBusyRef.current).toBe(false);
+    apiMock.getCeasefireProposal.mockResolvedValueOnce(makeDetail());
+    await h.inspectCeasefireProposal(10, 2);
+    expect(h.ceasefirePreviewRef.current?.id).toBe(10);
+    h.closeCeasefirePreview();
+    await h.openCounterModal({ ...makeDiplomacy().ceasefire_proposals[0], terms: [] });
+    expect(h.ceasefireModalDraftRef.current?.counterProposalId).toBe(10);
+    h.closeCeasefireModal();
+    const old = deferred<{ ok: boolean; id: number }>();
+    const next = deferred<{ ok: boolean; id: number }>();
+    apiMock.proposeCeasefire.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise);
+    h.openProposeModal(2);
+    const first = h.submitDraft();
+    h.resetCeasefireTermsState();
+    h.openProposeModal(3);
+    const second = h.submitDraft();
+    await h.submitDraft();
+    expect(apiMock.proposeCeasefire).toHaveBeenCalledTimes(3);
+    old.resolve({ ok: true, id: 2 });
+    await first;
+    expect(h.ceasefireTermsBusyRef.current).toBe(true);
+    expect(h.ceasefireModalDraftRef.current?.targetFactionId).toBe(3);
+    next.reject(new Error('通信失敗'));
+    await second;
+    expect(h.ceasefireTermsBusyRef.current).toBe(false);
+    h.closeCeasefireModal();
+    expect(h.ceasefireModalDraftRef.current).toBeNull();
   });
 
   it('送信応答は送信した下書きの世代にだけ反映し、別下書きを閉じたり消したりしない（成功・失敗）', async () => {

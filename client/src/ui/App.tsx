@@ -1,4 +1,4 @@
-import { level, diplomacyChanges, emit, tint, pendingSettlement } from './mapEffects';
+import { level, diplomacyChanges, emit, tint } from './mapEffects';
 import { buildAutoPaintHud, buildCessionHud } from './editorHud';
 import { useBoardViewState } from './hooks/useBoardViewState';
 import { useMapPreferences } from './hooks/useMapPreferences';
@@ -772,6 +772,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   } = autoPaintEditor;
 
   const cessionController = useCessionController({
+    modal,
     stateRef,
     buffersRef,
     factionMapRef,
@@ -909,6 +910,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   }, [abandonBusyRef, abandonEditActiveRef, autoPaintEditActive, cessionEditActive, multiSelectActive, resetAbandonState]);
 
   const ceasefireTermsController = useCeasefireTermsController({
+    modal,
     stateRef,
     user,
     diplomacy,
@@ -949,6 +951,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     closeCeasefireModal,
     closeCeasefirePreview,
     resetCeasefireTermsState,
+    cancelPendingDetail,
     inspectCeasefireProposal,
     inspectScheduledCeasefire,
     handleFocusCeasefirePreview,
@@ -1159,7 +1162,6 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       diplomacy: diplomacyLoaded && !timelapseMode ? diplomacy : null,
     };
     if (timelapseMode || prev?.seasonId !== season.season_id) {
-      pendingSettlement.delete(fxListRef);
       rendererRef.current?.showTerritoryWave(0, 0);
       return;
     }
@@ -1192,32 +1194,6 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     if (list.length) rendererRef.current?.requestRender();
   }, [season.phase, season.season_id, diplomacy, diplomacyLoaded, timelapseMode]);
 
-  useEffect(() => {
-    const pending = pendingSettlement.get(fxListRef);
-    if (!pending) return;
-    pendingSettlement.delete(fxListRef);
-    const now = performance.now();
-    const mine = factions.find((f) => f.id === pending.id);
-    if (
-      timelapseModeRef.current ||
-      mine?.points === undefined ||
-      user?.faction_id !== pending.id ||
-      now - pending.at > 15000
-    )
-      return;
-    emit(fxListRef.current, {
-      kind: 'settlement',
-      banner: true,
-      x: 0,
-      y: 0,
-      color: tint(mine.color_id),
-      startedAt: now,
-      duration: 2000,
-      amount: mine.points - pending.points,
-      text: season.point_unit ?? '💰',
-    });
-    rendererRef.current?.requestRender();
-  }, [factions]);
   const {
     effectiveOverlayMode,
     setOverlayMode,
@@ -1388,6 +1364,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     abandonSelectedSpansRef,
     abandonRectDragRef,
     closeCeasefirePreview,
+    cancelPendingDetail,
     resetCessionStateRef,
     setCessionPreview,
     setCessionConfirm,
@@ -2646,6 +2623,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         ceasefireTermsBusy={ceasefireTermsBusy}
         onOpenCeasefireModal={openCeasefireModal}
         onCounterCeasefire={(p, ret) => void openCeasefireCounterModal(p, ret)}
+        cancelPendingDetail={cancelPendingDetail}
         onInspectCeasefire={(proposalId, partnerId) =>
           void inspectCeasefireProposal(proposalId, partnerId)
         }

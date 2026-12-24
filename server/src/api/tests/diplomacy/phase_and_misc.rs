@@ -192,6 +192,7 @@ async fn preparation_phase_blocks_all_faction_and_diplomacy_mutations() {
             auth_headers("tok_prep_l1"),
             Path(fid_a),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(false),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -1202,7 +1203,7 @@ async fn freeze_during_write_lock_wait_rejects_dissolve_secession_settings_and_d
                 State(st),
                 auth_headers("tok_frz_la"),
                 Path(fid_a),
-                Json(FactionSettingsPayload { color_id: Some(9), ..Default::default() }),
+                Json(FactionSettingsPayload { expected_join_policy: None, color_id: Some(9), ..Default::default() }),
             ).await
         });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;

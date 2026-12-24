@@ -184,6 +184,7 @@ async fn faction_settings_and_created_and_admin_ap_notifications() {
             auth_headers("tok_leader_s"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(false),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -218,6 +219,7 @@ async fn faction_settings_and_created_and_admin_ap_notifications() {
             auth_headers("tok_leader_s"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(false),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,

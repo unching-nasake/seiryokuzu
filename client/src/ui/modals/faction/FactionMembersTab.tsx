@@ -17,7 +17,7 @@ export interface FactionMembersTabProps {
   setBusy: (busy: boolean) => void;
   onReloadDetail: (fid: number, silent?: boolean) => Promise<void>;
   onRefresh: () => Promise<void>;
-  onJoinRequestResolved?: (applicantUserId: number) => void;
+  onJoinRequestResolved?: (applicantUserId: number, requestId: number) => void;
   onToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
 }
 
@@ -39,6 +39,7 @@ export function FactionMembersTab({
   onToast,
 }: FactionMembersTabProps) {
   const [confirmTransferTarget, setConfirmTransferTarget] = useState<{
+    joinedGen: number;
     userId: number;
     username: string;
   } | null>(null);
@@ -88,7 +89,7 @@ export function FactionMembersTab({
       try {
         await api.acceptJoinRequest(myFactionId, reqId, user);
         if (target) {
-          onJoinRequestResolved?.(target.user_id);
+          onJoinRequestResolved?.(target.user_id, reqId);
         }
         onToast('参加申請を承認しました', 'success');
       } catch (err) {
@@ -96,7 +97,7 @@ export function FactionMembersTab({
         if (isActorChangedError(err)) void onRefresh().catch(() => {});
         if (isResolvedJoinRequestError(err)) {
           if (target) {
-            onJoinRequestResolved?.(target.user_id);
+            onJoinRequestResolved?.(target.user_id, reqId);
           }
           try {
             if (mountedRef.current) await onReloadDetail(myFactionId, true);
@@ -128,7 +129,7 @@ export function FactionMembersTab({
       try {
         await api.rejectJoinRequest(myFactionId, reqId, user);
         if (target) {
-          onJoinRequestResolved?.(target.user_id);
+          onJoinRequestResolved?.(target.user_id, reqId);
         }
         onToast('参加申請を拒否しました', 'info');
       } catch (err) {
@@ -136,7 +137,7 @@ export function FactionMembersTab({
         if (isActorChangedError(err)) void onRefresh().catch(() => {});
         if (isResolvedJoinRequestError(err)) {
           if (target) {
-            onJoinRequestResolved?.(target.user_id);
+            onJoinRequestResolved?.(target.user_id, reqId);
           }
           try {
             if (mountedRef.current) await onReloadDetail(myFactionId, true);
@@ -159,13 +160,13 @@ export function FactionMembersTab({
     }
   };
 
-  const handleTransferLeader = async (targetUid: number, targetUsername: string) => {
+  const handleTransferLeader = async (targetUid: number, targetUsername: string, joinedGen: number) => {
     if (busyRef.current || isPhaseLocked || !myFactionId) return;
     busyRef.current = true;
     setBusy(true);
     try {
       try {
-        await api.transferLeader(myFactionId, targetUid, user);
+        await api.transferLeader(myFactionId, targetUid, user, joinedGen);
         if (mountedRef.current) {
           setConfirmTransferTarget(null);
         }
@@ -224,13 +225,13 @@ export function FactionMembersTab({
     }
   };
 
-  const toggleViceLeader = async (targetUid: number, nextIsVice: boolean) => {
+  const toggleViceLeader = async (targetUid: number, nextIsVice: boolean, joinedGen: number) => {
     if (busyRef.current || isPhaseLocked || !myFactionId) return;
     busyRef.current = true;
     setBusy(true);
     try {
       try {
-        await api.updatePermissions(myFactionId, targetUid, { is_vice_leader: nextIsVice }, user);
+        await api.updatePermissions(myFactionId, targetUid, { is_vice_leader: nextIsVice }, user, joinedGen);
         onToast(nextIsVice ? '副主に任命しました' : '副主を解任しました', 'success');
       } catch (err) {
         onToast((err as Error).message, 'error');
@@ -385,7 +386,8 @@ export function FactionMembersTab({
               onClick={() =>
                 void handleTransferLeader(
                   confirmTransferTarget.userId,
-                  confirmTransferTarget.username
+                  confirmTransferTarget.username,
+                  confirmTransferTarget.joinedGen
                 )
               }
             >
@@ -435,7 +437,7 @@ export function FactionMembersTab({
                       checked={m.is_leader || m.is_vice_leader}
                       disabled={busy || isPhaseLocked || m.is_leader || !isLeader}
                       title={isLeader ? '' : '副主の任命・解任は勢力主のみ可能です'}
-                      onChange={() => void toggleViceLeader(m.user_id, !m.is_vice_leader)}
+                      onChange={() => void toggleViceLeader(m.user_id, !m.is_vice_leader, m.joined_gen)}
                     />
                   </td>
                   <td>
@@ -448,6 +450,7 @@ export function FactionMembersTab({
                           title={`${m.username} に勢力主を移譲します`}
                           onClick={() =>
                             setConfirmTransferTarget({
+                              joinedGen: m.joined_gen,
                               userId: m.user_id,
                               username: m.username,
                             })

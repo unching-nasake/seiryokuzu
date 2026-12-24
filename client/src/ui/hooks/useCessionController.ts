@@ -117,6 +117,7 @@ export type CessionConfirmState =
   | null;
 
 export interface UseCessionControllerParams {
+  modal?: string | null;
   stateRef: RefBox<{
     user: UserProfile | null;
     boardWidth: number;
@@ -256,6 +257,7 @@ export class CessionProposalFetchGuard {
 }
 
 export function useCessionController({
+  modal,
   stateRef,
   buffersRef,
   factionMapRef,
@@ -333,6 +335,10 @@ export function useCessionController({
 
   const draftOwner = useRef<CessionViewer | null>(null);
   const [cessionConfirm, setCessionConfirm] = useState<CessionConfirmState>(null);
+  const display = useRef({ modal, cessionConfirm });
+  if (display.current.modal !== modal || display.current.cessionConfirm !== cessionConfirm) {
+    display.current = { modal, cessionConfirm };
+  }
   const cessionIsAnnexationRef = useRef<boolean>(false);
   const cessionFetchGuardRef = useRef(new CessionProposalFetchGuard());
   const diplomacyRef = useRef(diplomacy);
@@ -1075,6 +1081,18 @@ export function useCessionController({
       addToast('所属勢力または割譲の操作権限が変更されました', 'error');
       return;
     }
+    // WS先着の取り下げ・成立や画面遷移後も、確定済み操作の再取得だけは行う。
+    const origin = display.current;
+    const id = confirmTarget.kind === 'propose' ? 0 : confirmTarget.proposalId;
+    const generation = cessionFetchGuardRef.current.begin(id, confirmTarget.kind === 'propose'
+      ? [officer.faction_id, confirmTarget.targetFactionId]
+      : [confirmTarget.fromFactionId, confirmTarget.toFactionId]);
+    const canApply = () => {
+      if (unmountedRef.current || !sameCessionViewer(officer, stateRef.current.user)) return false;
+      if (origin === display.current && cessionFetchGuardRef.current.isCurrent(id, generation)) return true;
+      void forceRefreshMetadataRef.current();
+      return false;
+    };
     cessionBusyRef.current = true;
     setCessionBusy(true);
     try {
@@ -1100,7 +1118,7 @@ export function useCessionController({
             spans,
             ...(mode === 'all' ? { agreed_debt_floor: confirmTarget.agreedDebtFloor as number } : {}),
           }, confirmTarget.owner);
-          if (unmountedRef.current || !sameCessionViewer(officer, stateRef.current.user)) return;
+          if (!canApply()) return;
           addToast(
             res.mode === 'all'
               ? `${targetName} に全領土の割譲（併合・${res.cell_count}マス）を要求しました`
@@ -1114,7 +1132,7 @@ export function useCessionController({
             spans,
             ...(mode === 'partial' ? { expected_core_count: confirmTarget.coreCount } : {}),
           }, confirmTarget.owner);
-          if (unmountedRef.current || !sameCessionViewer(officer, stateRef.current.user)) return;
+          if (!canApply()) return;
           addToast(
             res.mode === 'all'
               ? `${targetName} に全領土割譲（併合・${res.cell_count}マス）を提案しました`
@@ -1131,7 +1149,7 @@ export function useCessionController({
           accept: false,
           expire_if_empty: confirmTarget.isExpired,
         }, confirmTarget.owner);
-        if (unmountedRef.current || !sameCessionViewer(officer, stateRef.current.user)) return;
+        if (!canApply()) return;
         const partnerId = isRequest ? confirmTarget.toFactionId : confirmTarget.fromFactionId;
         const partnerName =
           factionMapRef.current.get(partnerId)?.name ?? `勢力 #${partnerId}`;
@@ -1168,7 +1186,7 @@ export function useCessionController({
             ? { accepted_debt_floor: confirmTarget.acceptedDebtFloor }
             : {}),
         }, confirmTarget.owner);
-        if (unmountedRef.current || !sameCessionViewer(officer, stateRef.current.user)) return;
+        if (!canApply()) return;
         if (confirmTarget.direction === 'request') {
           const toName =
             factionMapRef.current.get(confirmTarget.toFactionId)?.name ??
@@ -1198,7 +1216,7 @@ export function useCessionController({
         await forceRefreshMetadataRef.current();
       }
     } catch (err) {
-      if (unmountedRef.current || !sameCessionViewer(officer, stateRef.current.user)) return;
+      if (!canApply()) return;
       const fallbackMsg =
         confirmTarget.kind === 'reject'
           ? confirmTarget.direction === 'request'

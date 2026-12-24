@@ -25,6 +25,12 @@ async fn pending_recolor(pool: sqlx::SqlitePool) -> AppState {
 }
 
 async fn pending_recolor_with_neighbor(pool: sqlx::SqlitePool, owned:bool) -> AppState {
+    let state = painted_board(pool, owned).await;
+    recolor(&state).await;
+    state
+}
+
+async fn painted_board(pool: sqlx::SqlitePool, owned: bool) -> AppState {
     let params = MapGenParams {
         width: 250, height: 250,
         land_ratio_pct: 50,
@@ -80,6 +86,10 @@ async fn pending_recolor_with_neighbor(pool: sqlx::SqlitePool, owned:bool) -> Ap
         }).await;
         assert_eq!(result[1],STATUS_OK);
     }
+    state
+}
+
+async fn recolor(state: &AppState) {
     // Recolor で色だけ 12 へ変更する（同期書き込みせず dirty_chunks に入るのみ）
     let expected_cid = state.board.read().chunk_id(10, 11);
     let recolor_reply = process_cell_action_for_user(
@@ -104,7 +114,44 @@ async fn pending_recolor_with_neighbor(pool: sqlx::SqlitePool, owned:bool) -> Ap
         .unwrap();
     assert_eq!(before_flush.cells[before_flush.idx(10, 11)].color_id, 9);
 
-    state
+}
+
+#[tokio::test]
+async fn shutdown_during_published_tick_recording_keeps_recolor_and_one_log() {
+    let path = std::env::temp_dir().join(format!("published-recolor-{}.db", rand::random::<u64>()));
+    let state = std::sync::Arc::new(painted_board(crate::db::init_db(&path).await.unwrap(), false).await);
+    let gate = state.timelapse_write_lock.lock().await;
+    let st = state.clone();
+    let tick = tokio::spawn(async move { st.execute_hourly_tick(true).await });
+    let deadline = std::time::Duration::from_secs(10);
+    tokio::time::timeout(deadline, async {
+        while *state.manual_tick_offset.read() == 0 {
+            assert!(!tick.is_finished());
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    recolor(&state).await;
+    assert!(!tick.is_finished());
+    state.trigger_shutdown();
+    tokio::time::timeout(deadline, tick).await.unwrap().unwrap().unwrap();
+    state.flush_dirty_chunks().await.unwrap();
+    drop(gate);
+    state.pool.close().await;
+    drop(state);
+
+    let pool = crate::db::init_db(&path).await.unwrap();
+    let (board, params) = crate::db::load_or_init_board(&pool, 1, None).await.unwrap();
+    assert_eq!(board.cells[board.idx(10, 11)].color_id, 12);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM player_logs WHERE summary='(10,11) 色変更'")
+        .fetch_one(&pool).await.unwrap(), 1);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM timelapse_pending_captures")
+        .fetch_one(&pool).await.unwrap(), 1);
+    let restored = AppState::new(test_config(), pool, board, params, 1);
+    restored.recover_pending_timelapse_captures_on_startup().await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM timelapse_frames")
+        .fetch_one(&restored.pool).await.unwrap(), 1);
+    restored.pool.close().await;
+    crate::state::remove_test_db(&path).await;
 }
 
 #[tokio::test]

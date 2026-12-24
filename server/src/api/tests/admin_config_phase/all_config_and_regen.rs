@@ -202,7 +202,7 @@ async fn admin_regenerate_map_validates_island_and_lake_limits() {
             State(state.clone()),
             headers.clone(),
             Json(AdminRegenerateMapPayload {
-                entity_generation: None,
+                entity_generation: Some(state.current_entity_generation().await.unwrap()),
                 width: 250, height: 250,
                 land_ratio_pct: 40,
                 continent_ratio_pct: 75,
@@ -234,7 +234,7 @@ async fn admin_regenerate_map_validates_island_and_lake_limits() {
             State(state.clone()),
             headers.clone(),
             Json(AdminRegenerateMapPayload {
-                entity_generation: None,
+                entity_generation: Some(state.current_entity_generation().await.unwrap()),
                 width: 250, height: 250,
                 land_ratio_pct: 40,
                 continent_ratio_pct: 100,
@@ -265,7 +265,7 @@ async fn admin_regenerate_map_validates_island_and_lake_limits() {
                 State(state.clone()),
                 headers.clone(),
                 Json(AdminRegenerateMapPayload {
-                    entity_generation: None,
+                    entity_generation: Some(state.current_entity_generation().await.unwrap()),
                     width: 250, height: 250,
                     land_ratio_pct: 40,
                     continent_ratio_pct: 80,
@@ -364,7 +364,7 @@ async fn admin_me_returns_user_count_and_regenerate_map_enforces_require_empty_u
             State(state.clone()),
             headers.clone(),
             Json(AdminRegenerateMapPayload {
-                entity_generation: None,
+                entity_generation: Some(state.current_entity_generation().await.unwrap()),
                 width: 250, height: 250,
                 land_ratio_pct: 40,
                 continent_ratio_pct: 80,
@@ -401,6 +401,13 @@ async fn admin_me_returns_user_count_and_regenerate_map_enforces_require_empty_u
         "width": 250, "height": 250, "land_ratio_pct": 40, "continent_ratio_pct": 80,
         "seed": 222, "require_empty_users": false, "entity_generation": me0_body["entity_generation"],
     })).unwrap();
+    let mut missing: AdminRegenerateMapPayload = serde_json::from_value(serde_json::json!({
+        "width": 1000, "height": 500, "land_ratio_pct": 50, "continent_ratio_pct": 50
+    })).unwrap();
+    missing.require_empty_users = false;
+    assert_eq!(admin_regenerate_map(
+        ConnectInfo(addr), State(state.clone()), headers.clone(), Json(missing),
+    ).await.status(), StatusCode::CONFLICT);
     let (stale_status, stale_body) = parse(admin_regenerate_map(
         ConnectInfo(addr), State(state.clone()), headers.clone(), Json(stale_reset),
     ).await).await;
@@ -430,7 +437,7 @@ async fn admin_me_returns_user_count_and_regenerate_map_enforces_require_empty_u
             State(state.clone()),
             headers,
             Json(AdminRegenerateMapPayload {
-                entity_generation: None,
+                entity_generation: Some(state.current_entity_generation().await.unwrap()),
                 width: 250, height: 250,
                 land_ratio_pct: 40,
                 continent_ratio_pct: 80,

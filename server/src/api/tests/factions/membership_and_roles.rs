@@ -45,7 +45,7 @@ async fn stale_faction_actor_cannot_transfer_dissolve_or_change_settings() {
     assert_actor_changed(rename_faction(conn, app(), h.clone(), Path(1),
         Json(RenameFactionPayload { name: "changed".into(), expected_name: Some("A".into()) }))).await;
     assert_actor_changed(update_faction_settings(conn, app(), h.clone(), Path(1),
-        Json(FactionSettingsPayload { join_policy: Some(0), ..Default::default() }))).await;
+        Json(FactionSettingsPayload { expected_join_policy: None, join_policy: Some(0), ..Default::default() }))).await;
     assert_actor_changed(update_auto_paint(conn, app(), h, Json(AutoPaintConfigPayload {
         expected_faction_id: Some(1), enabled: Some(true), ..Default::default()
     }))).await;
@@ -129,6 +129,7 @@ async fn join_faction_rejects_existing_member_and_approval_only_faction() {
             auth_headers("tok_l1_ji"),
             Path(fid1),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(false),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -181,6 +182,7 @@ async fn join_faction_rejects_existing_member_and_approval_only_faction() {
             auth_headers("tok_l1_ji"),
             Path(fid1),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(false),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -394,6 +396,7 @@ async fn kick_and_leader_transfer_and_permissions_notify_targets() {
             auth_headers("tok_leader_k"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: Some(true),
                 allow_member_recolor: None,
@@ -584,6 +587,7 @@ async fn permissions_update_skips_noop_and_normalizes_vice_leader() {
             auth_headers("tok_leader_pn"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: Some(true),
                 allow_member_recolor: None,
@@ -605,6 +609,7 @@ async fn permissions_update_skips_noop_and_normalizes_vice_leader() {
             auth_headers("tok_leader_pn"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: Some(true),
                 allow_member_recolor: None,
@@ -655,6 +660,7 @@ async fn scope_mine_includes_actor_for_accept_and_kick_and_search_validates_max_
             auth_headers("tok_mine_lead"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -1256,6 +1262,7 @@ async fn kick_leave_and_reject_do_not_block_rejoin_and_dissolve_cleans_cooldowns
             auth_headers("tok_cd_l1"),
             Path(fid_a),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -1400,6 +1407,36 @@ async fn leader_cannot_leave_must_transfer_or_dissolve() {
         StatusCode::OK
     );
 
+    let rejoin_addr = "127.0.0.2:12345".parse().unwrap();
+    let joined = member_joined_gen(&state.pool, fid, u_member).await;
+    let mut stale = auth_headers("tok_tr_leader");
+    stale.insert("x-expected-joined-gen", joined.to_string().parse().unwrap());
+    let mut leaving = auth_headers("tok_tr_member");
+    leaving.insert("x-expected-joined-gen", joined.to_string().parse().unwrap());
+    assert_eq!(leave_faction(ConnectInfo(rejoin_addr), State(state.clone()), leaving.clone(), Path(fid)).await.status(), StatusCode::OK);
+    assert_eq!(join_faction(ConnectInfo(rejoin_addr), State(state.clone()), auth_headers("tok_tr_member"), Path(fid)).await.status(), StatusCode::OK);
+    state.board.write().set_painter_in_place(5, 5, u_member as u32);
+    sqlx::query("UPDATE users SET auto_paint_enabled = 1 WHERE id = ?")
+        .bind(u_member).execute(&state.pool).await.unwrap();
+    let notices = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM user_notifications")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(leave_faction(ConnectInfo(rejoin_addr), State(state.clone()), leaving, Path(fid)).await.status(), StatusCode::CONFLICT);
+    assert_eq!(transfer_faction_leader(ConnectInfo(rejoin_addr), State(state.clone()), stale.clone(), Path(fid),
+        Json(TransferLeaderPayload { target_user_id: u_member })).await.status(), StatusCode::CONFLICT);
+    assert_eq!(update_member_permissions(ConnectInfo(rejoin_addr), State(state.clone()), stale, Path((fid, u_member)),
+        Json(UpdatePermissionsPayload { is_vice_leader: true })).await.status(), StatusCode::CONFLICT);
+
+    assert_eq!(state.board.read().painter_at(5, 5), u_member as u32);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT auto_paint_enabled FROM users WHERE id = ?")
+        .bind(u_member).fetch_one(&state.pool).await.unwrap(), 1);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM user_notifications")
+        .fetch_one(&state.pool).await.unwrap(), notices);
+    let mut fresh = auth_headers("tok_tr_leader");
+    fresh.insert("x-expected-joined-gen", member_joined_gen(&state.pool, fid, u_member)
+        .await.to_string().parse().unwrap());
+    assert_eq!(update_member_permissions(ConnectInfo(rejoin_addr), State(state.clone()), fresh.clone(), Path((fid, u_member)),
+        Json(UpdatePermissionsPayload { is_vice_leader: true })).await.status(), StatusCode::OK);
+
     // 1) 勢力主はそのまま脱退できない
     assert_eq!(
         leave_faction(
@@ -1474,7 +1511,7 @@ async fn leader_cannot_leave_must_transfer_or_dissolve() {
     let res = transfer_faction_leader(
         ConnectInfo(addr),
         State(state.clone()),
-        auth_headers("tok_tr_leader"),
+        fresh,
         Path(fid),
         Json(TransferLeaderPayload {
             target_user_id: u_member,

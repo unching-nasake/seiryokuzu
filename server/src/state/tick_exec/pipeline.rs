@@ -489,6 +489,8 @@ impl AppState {
                 extinction_loot_logs.push((victim_u16, att_u16, loot));
             }
         }
+        // 残高差には滅亡報酬等も含まれるため、決算分だけを確定後の通知に渡す。
+        let mut settlement_deltas = HashMap::new();
         // Step 2 決算反映（生存勢力の純増減を投影残高と差分へ加算）
         if will_settle {
             for (&fid_u16, snap) in &economy_by_faction {
@@ -496,6 +498,8 @@ impl AppState {
                     continue;
                 }
                 let delta = snap.net;
+                let before = projected_points.get(&i64::from(fid_u16)).copied().unwrap_or(0);
+                settlement_deltas.insert(fid_u16, before.saturating_add(delta).saturating_sub(before));
                 if delta != 0 {
                     let fid_i64 = i64::from(fid_u16);
                     let bal = projected_points.entry(fid_i64).or_insert(0);
@@ -807,6 +811,9 @@ impl AppState {
         self.ensure_timelapse_capture_seq_synced_for_season(season_id)
             .await?;
         let tl_capture_seq = self.next_timelapse_capture_seq();
+        // 滅亡で所属が変わる間は旧盤面の塗り数と確定後の所属を混在させない。
+        let rankings_guard = (!newly_extinct_factions.is_empty())
+            .then(|| self.begin_player_rankings_mutation());
         let db_commit_started = Instant::now();
         let TickEvents {
             extinct_member_uids,
@@ -852,6 +859,14 @@ impl AppState {
                 planned_conditional_ceasefires: &planned_conditional_ceasefires,
             })
             .await?;
+        #[cfg(test)]
+        {
+            let gate = self.tick_extinction_committed_hook.lock().take();
+            if let Some((ready, resume)) = gate {
+                ready.notify_one();
+                resume.notified().await;
+            }
+        }
         let PreparedTickPayloads {
             final_cells,
             final_painters,
@@ -976,7 +991,9 @@ impl AppState {
             .store(next_boost, Ordering::Release);
         // 決算カウント等のインメモリ状態反映後に勢力キャッシュ世代を進め、新旧混在を確実に検知させる
         self.invalidate_factions_cache();
+        drop(rankings_guard);
 
+        settlement_deltas.retain(|fid, _| !extinct_fid_set.contains(&i64::from(*fid)));
         let effective_slot_now = slot_now.unwrap_or(target_now);
         let tick_num = self.tick_number_at(effective_slot_now);
         let phase = self.phase_at(target_now);
@@ -993,6 +1010,7 @@ impl AppState {
             should_auto_freeze,
             is_boundary,
             will_settle,
+            &settlement_deltas,
             should_refill_ap,
             next_settlement_elapsed,
             next_boost,
@@ -1035,8 +1053,18 @@ impl AppState {
         );
         drop(action_guard);
 
-        if let Err(e) = self.drain_pending_timelapse_captures().await {
-            tracing::error!("ティック後の未確定タイムラプス確定に失敗しました: {}", e);
+        // 公開済みの撮影は耐久キューから起動時に復旧できる。確定・公開区間は中断しない。
+        let mut shutdown = self.subscribe_shutdown();
+        if !self.is_shutting_down() {
+            tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|stop| *stop) => {}
+                result = self.drain_pending_timelapse_captures() => {
+                    if let Err(e) = result {
+                        tracing::error!("ティック後の未確定タイムラプス確定に失敗しました: {}", e);
+                    }
+                }
+            }
         }
 
         Ok(TickSummary {

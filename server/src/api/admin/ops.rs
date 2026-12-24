@@ -64,6 +64,9 @@ pub async fn admin_regenerate_map(
         return api_err(StatusCode::BAD_REQUEST, msg);
     }
 
+    if payload.entity_generation.is_none() {
+        return board_changed_response();
+    }
     let require_empty_users = payload.require_empty_users;
     run_uncancellable_mutation(async move {
         if let Err(resp) = verify_admin_write_session(&state, &admin_session).await {

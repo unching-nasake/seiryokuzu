@@ -192,6 +192,7 @@ async fn timelapse_frames_preserves_extinct_and_deleted_faction_history_and_clea
         auth_headers("tok_tl1"),
         Path(f1_id),
         Json(FactionSettingsPayload {
+            expected_join_policy: None,
             allow_auto_paint: Some(true),
             allow_member_declare_war: None,
             allow_member_recolor: None,
