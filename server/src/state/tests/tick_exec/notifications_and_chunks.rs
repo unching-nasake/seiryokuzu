@@ -1,6 +1,60 @@
 use super::*;
 
 #[tokio::test]
+async fn truce_expiry_shared_port_resets_supply_until_port_loss() {
+    for resumes in [true, false] {
+        let state = state_with_expiring_alliance_truce().await;
+        state.game_rules.write().supply_cut_abandon_ticks = 10;
+        if !resumes {
+            sqlx::query("DELETE FROM war_wait").execute(&state.pool).await.unwrap();
+        }
+        // 1の隣の2の孤立地から3の中核港まで海を通す。2自身の中核は内陸。
+        let island = 1011;
+        let inland = 5050;
+        {
+            let mut board = state.board.write();
+            for y in 11..=15 {
+                board.cells[y * 100 + 11].terrain = 0;
+                board.cells[y * 100 + 30].terrain = 0;
+            }
+            for x in 11..=30 {
+                board.cells[1500 + x].terrain = 0;
+            }
+            board.clear_terrain_topology();
+            for idx in [island, inland] {
+                board.cells[idx] = board.cells[1020];
+                board.cells[idx].set_core(false);
+                board.cell_encirclement.insert(idx, crate::board::CellEncirclement {
+                    owner_faction_id: 2, ticks: 3,
+                });
+            }
+        }
+        sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks)
+                     VALUES (1,1011,2,3),(1,5050,2,3)")
+            .execute(&state.pool).await.unwrap();
+        for step in 1..=2 {
+            if step == 2 {
+                let mut board = state.board.write();
+                board.cells[5030] = board.cells[1030];
+                board.cells[1030] = board.cells[1031];
+            }
+            state.execute_hourly_tick(true).await.unwrap();
+            for (idx, expected) in [
+                (island, if resumes { step - 1 } else { 3 + step }),
+                (inland, 3 + step),
+            ] {
+                let db: Option<u8> = sqlx::query_scalar(
+                    "SELECT ticks FROM cell_encirclement WHERE season_id=1 AND cell_idx=?")
+                    .bind(idx as i64).fetch_optional(&state.pool).await.unwrap();
+                let memory = state.board.read().cell_encirclement.get(&idx).map(|e| e.ticks);
+                assert_eq!(db, memory);
+                assert_eq!(db, (expected > 0).then_some(expected), "{resumes} {idx} {step}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn bump_board_version_n_returns_monotonic_range() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);

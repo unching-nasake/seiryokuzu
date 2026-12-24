@@ -435,8 +435,10 @@ impl AppState {
         )
         .await
         .map_err(|e| format!("停戦期限の処理失敗: {e}"))?;
-        // 割譲がなくても停戦で敵対・港の支援関係が変わる。最終外交で経過中の成分だけを再判定。
-        if !tick_encirclement.is_empty() && ceasefires.iter().any(|notice| notice.war_ended) {
+        // 割譲がなくても終戦・防衛参戦で敵対関係や利用可能な共同港が変わる。
+        let war_ended = ceasefires.iter().any(|notice| notice.war_ended);
+        let resumed = expired_truce_infos.iter().filter_map(|info| info.5);
+        if !tick_encirclement.is_empty() && (war_ended || resumed.clone().next().is_some()) {
             let wars: HashSet<(u16,u16)> = sqlx::query_as(
                 "SELECT faction_a,faction_b FROM diplomacy_wars WHERE season_id=?")
                 .bind(season_id).fetch_all(&mut *tx).await
@@ -449,7 +451,22 @@ impl AppState {
                 std::mem::take(tick_encirclement),
             );
             board.set_terrain_topology(self.board.read().get_or_build_terrain_topology());
-            let seeds: Vec<_> = board.cell_encirclement.keys().map(|&i|
+            // 終戦時は失われた支援関係も対象。参戦のみなら両当事者と共同参戦国に絞る。
+            let mut affected = HashSet::new();
+            if !war_ended {
+                for entry in resumed {
+                    let (a, b) = (entry.attacker as u16, entry.defender as u16);
+                    for pair in [(a, b), (b, a)] {
+                        affected.insert(pair.0);
+                        if let Some(allies) = support.get(&pair) {
+                            affected.extend(allies.iter().copied());
+                        }
+                    }
+                }
+            }
+            let seeds: Vec<_> = board.cell_encirclement.keys()
+                .filter(|&&i| war_ended || affected.contains(&board.cells[i].faction_id))
+                .map(|&i|
                 ((i % board_width) as u16, (i / board_width) as u16, board.cells[i])).collect();
             let sync = crate::board::plan_supply_tick_sync_after_cell_changes(
                 &board, &seeds, &wars, Some(&support), rules.supply_cut_abandon_ticks > 0);
