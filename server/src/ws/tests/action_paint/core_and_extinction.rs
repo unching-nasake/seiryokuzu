@@ -1301,6 +1301,9 @@ async fn manual_paint_extinction_records_timelapse_event_for_owner_faction_witho
         "manual paint extinction failed: {}",
         String::from_utf8_lossy(&ok_reply[10..])
     );
+    let len = u16::from_le_bytes([ok_reply[10], ok_reply[11]]) as usize;
+    assert_eq!(&ok_reply[12..12 + len], b"support:2");
+    assert!(crate::protocol::decode_action_result_ap_version(&ok_reply).is_some());
 
     let mut live_extinct: Option<serde_json::Value> = None;
     while let Ok(bytes) = rx.try_recv() {

@@ -1231,17 +1231,20 @@ if (msg.status === STATUS_WAR_CONFIRM) {
       const fxColorId = sent.mode === 1 || sent.mode === 2 ? sent.colorId : factionColorId;
       const displayCost =
         confirmedCost ?? (sent.costKnown ? sent.costAp : Math.max(0, prevAp - msg.ap));
-      // ACK の確定領有者を直接の支援対象と照合する。間接不可侵国は含めない。
+      // 受益国色は確定時の値を優先。旧サーバーの空メッセージだけ外交一覧で補う。
+      const match = /^support:([0-9]{1,3})$/.exec(msg.message ?? '');
+      const confirmedColor = match && Number(match[1]) <= 255 ? Number(match[1]) : undefined;
       const diplomacy = params.stateRef.current.diplomacy;
-      const ally = msg.appliedOwner && prevUser?.faction_id && msg.appliedOwner !== prevUser.faction_id && diplomacy &&
-        resolveSupport(diplomacy, prevUser.faction_id)?.allies[0]?.includes(msg.appliedOwner);
+      const ally = msg.appliedOwner && prevUser?.faction_id && msg.appliedOwner !== prevUser.faction_id &&
+        (confirmedColor !== undefined || (!msg.message && diplomacy &&
+          resolveSupport(diplomacy, prevUser.faction_id)?.allies[0]?.includes(msg.appliedOwner)));
       emit(params.fxListRef.current, {
         local: true,
         ...(ally
           ? {
               kind: 'support' as const,
               accent: tint(
-                params.stateRef.current.factions.find((f) => f.id === msg.appliedOwner)?.color_id
+                confirmedColor ?? params.stateRef.current.factions.find((f) => f.id === msg.appliedOwner)?.color_id
               ),
             }
           : {}),

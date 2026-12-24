@@ -746,6 +746,33 @@ describe('netWorkerHandler (ap & batch recovery)', () => {
     else expect(fx.kind).not.toBe('support');
   });
 
+  it.each([
+    ['保護解除が先着', true, false, 'support:9', 2],
+    ['支援ACKが先着', true, true, 'support:9', 2],
+    ['保護成立の一覧が未着', false, false, 'support:9', 2],
+    ['古い保護一覧に残る敵領の減層', true, true, 'support:none', 2],
+    ['自国取得', false, false, 'support:none', 1],
+  ] as const)('確定時の受益国色を維持する %s', (_, before, atAck, message, appliedOwner) => {
+    const { deps } = makeDeps({
+      sentActionQueueRef: { current: [{ id: 501, x: 2, y: 2, mode: 0, colorId: 1, costAp: 3, costKnown: true }] },
+    });
+    const cur = deps.params.stateRef.current;
+    const update = (active: boolean) => Object.assign(cur, {
+      factions: [{ id: 1, color_id: 1 }, { id: 2, color_id: 5 }],
+      diplomacy: { alliances: [], wars: [], campaigns: [], protectorates: active
+        ? [{ id: 7, suzerain_faction_id: 1, protectorate_faction_id: 2 }] : [] },
+    });
+    update(before);
+    const handler = createNetWorkerMessageHandler(deps, vi.fn());
+    update(atAck);
+    handler({ data: { type: 'actionResult', wsGen: 3, status: STATUS_OK, ap: 47,
+      costAp: 3, appliedOwner, appliedLayers: 1, message } } as MessageEvent);
+    update(false);
+    const fx = deps.params.fxListRef.current[0];
+    if (message === 'support:9') expect(fx).toMatchObject({ kind: 'support', accent: tint(9) });
+    else expect(fx.kind).not.toBe('support');
+  });
+
   it('開戦と同時に相手が滅亡した成功応答では交戦関係を補完せず、AP同期とキュー順を維持する', () => {
     const syncUserAp = vi.fn();
     const setDiplomacy = vi.fn();
