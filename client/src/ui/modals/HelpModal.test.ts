@@ -166,6 +166,18 @@ describe('HelpModal GitHubリンク', () => {
         expect(text()).toContain(value);
       }
       select('diplomacy');
+      show({ ...rules, faction_protection_ticks: 20, ceasefire_duration_ticks: 20 });
+      expect(text()).toContain('20Tick保護');
+      expect(text()).toContain('再宣戦可能33Tick');
+      show({ ...rules, faction_protection_ticks: 0, ceasefire_duration_ticks: 0 });
+      expect(text()).toContain('新規設立時の保護はありません');
+      expect(text()).toContain('新規の停戦には不可侵期間が付きません');
+      expect(text()).toContain('残り5Tick');
+      expect(text()).toContain('保護が残っていれば即座に解除');
+      select('controls');
+      expect(text()).toContain('保護中・停戦中');
+      select('diplomacy');
+      show();
       expect(text()).toContain('発効13Tick');
       expect(text()).toContain('再宣戦可能29Tick');
       expect(text()).toContain('黒字の23%');

@@ -87,9 +87,9 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
           <li>設定メニューの表示モード「保護国」を選ぶと、宗主国（実色）・保護国（宗主国色の斜線＋接続線＋ラベル）の関係をマップ上で一目で確認できます。</li>
         </ul>
         <h3 id="guide-diplomacy-war">開戦・停戦・保護期間</h3>
-        <p>{(ceasefire > 0 || protection > 0) && `${[ceasefire && '停戦中', protection && '相手の設立後保護期間中'].filter(Boolean).join('や')}は攻撃できません。表示された残りTickが過ぎるまで待ちましょう。`}開戦権限がない場合は勢力主・副主に相談してください。</p>
-        <Flow steps={['設立', protection ? protection + ' Tick 保護' : '保護なし', '通常状態']} />
-        <h4>停戦提案からの経過Tick（期限内に承認された場合）</h4>
+        <p>相手の設立後保護中や双方の停戦中は攻撃できません。設定が0に変わっても、すでに付与された制限は残ります。操作パネルに残り5 Tickとあれば、解除されるまで攻撃できません。開戦権限がない場合は勢力主・副主に相談してください。</p>
+        <Flow steps={['新規設立', protection ? protection + ' Tick 保護' : '保護なし', '通常状態']} />
+        <h4>新規の停戦提案からの経過Tick（期限内に承認された場合）</h4>
         <Flow steps={[
           '提案 0 Tick',
           '回答期限 ' + proposal + ' Tick',
@@ -97,7 +97,7 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
           ceasefire ? '再宣戦可能 ' + (proposal + grace + ceasefire) + ' Tick' : '不可侵期間なし',
         ]} />
 
-        <p class="guide-warning">他勢力のマスを奪う際に開戦を確定すると、勢力全体が交戦状態になります。{protection > 0 && '設立後の保護期間も即座に解除されます。'}</p>
+        <p class="guide-warning">他勢力のマスを奪う際に開戦を確定すると、勢力全体が交戦状態になります。自勢力に設立後の保護が残っていれば即座に解除されます。</p>
         <p>期限内に承認された停戦は、<strong>提案の回答期限{grace ? `から${grace} Tick後` : 'と同時'}</strong>に発効します。早く承認しても発効は早まりません。承認は取り消せず、発効までは交戦が続きます。</p>
         <p><strong>条件付き停戦・交換条件</strong>: 個別停戦（1対1交戦）では、領土の部分割譲（各方向1件まで・両方向指定で領土交換）、相手の保護国化・自勢力の保護国化（1件まで）、当事国が宗主国となっている保護国の保護解除（複数可）を要求・提供できます。届いた提案に対して「条件を変えて逆提案」することもできます。条件の詳細と領土範囲は当事勢力のみに公開されます。発効時点で条件が1つでも不成立になった場合、停戦自体が不成立となり交戦を継続します（既に履行済みの条件はそのまま通過します）。</p>
         <Details label="失効・再提案・保護期間の細則">
@@ -108,13 +108,13 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
               {retry ? `失効から${retry} Tick後に再提案できます。` : '失効後はすぐに再提案できます。'}
               {(rulesCfg?.ceasefire_duration_ticks ?? 20) > 0
                 ? ` 停戦発効後は ${rulesCfg?.ceasefire_duration_ticks ?? 20} Tick の間、双方とも攻撃・再宣戦できません。`
-                : ' 現在は停戦期間なしの設定です。'}
+                : ' 新規の停戦には不可侵期間が付きません。'}
             </li>
             <li>
               <strong>設立後保護期間</strong>:{' '}
               {(rulesCfg?.faction_protection_ticks ?? 20) > 0
                 ? `勢力設立後 ${rulesCfg?.faction_protection_ticks ?? 20} Tick の間は他勢力から攻撃されません。開戦や同盟戦への参戦では、防衛側でも保護期間は即座に解除されます。`
-                : '現在は設立後保護期間なしの設定です。'}
+                : '新規設立時の保護はありません。'}
             </li>
           </ul>
         </Details>

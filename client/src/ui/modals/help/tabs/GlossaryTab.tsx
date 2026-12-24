@@ -109,7 +109,7 @@ export function glossary(season: SeasonStatus): Term[] {
     },
     {
       category: '勢力・外交・見た目', title: '停戦期間 / 設立後保護期間', link: 'guide-diplomacy-war',
-      text: `期限内に承認された停戦は、提案の回答期限${grace ? `から${grace} Tick後に` : 'に'}発効します。早く承認しても早まらず、発効まで交戦が続きます。${rulesCfg?.ceasefire_duration_ticks === 0 ? '現在は停戦期間がありません。' : '停戦期間中は双方とも攻撃・再宣戦できません。'}${rulesCfg?.faction_protection_ticks === 0 ? '現在は設立後の保護がありません。' : '設立後の保護期間中は攻撃されませんが、開戦・参戦で保護は解除されます。'}`,
+      text: `期限内に承認された停戦は、提案の回答期限${grace ? `から${grace} Tick後に` : 'に'}発効します。早く承認しても早まらず、発効まで交戦が続きます。設定変更前の停戦や相手の保護が残っている間は攻撃できません。自勢力の保護は開戦・参戦で解除されます。${rulesCfg?.ceasefire_duration_ticks === 0 ? '新規の停戦には不可侵期間が付きません。' : '停戦期間中は双方とも攻撃・再宣戦できません。'}${rulesCfg?.faction_protection_ticks === 0 ? '新規設立時の保護はありません。' : '設立後の保護期間中は攻撃されませんが、開戦・参戦で保護は解除されます。'}`,
     },
     {
       category: '勢力・外交・見た目', title: '部分割譲 / 併合', link: 'guide-diplomacy-transfer',

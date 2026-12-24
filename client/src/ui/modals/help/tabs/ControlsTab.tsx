@@ -232,7 +232,7 @@ export function ControlsTab({ season }: { season: SeasonStatus }) {
           {layers > 1 && <span><i style={{ background: '#3b82f6' }} aria-hidden="true">2</i>重ね塗り</span>}
           <span><i style={{ background: '#ef4444' }} aria-hidden="true">×</i>戦争中の相手領土を奪う（戦争中勢力は赤く点滅）</span>
           <span><i style={{ background: '#f59e0b' }} aria-hidden="true">？</i>非戦争勢力（要開戦確認）</span>
-          <span><i style={{ background: '#94a3b8' }} aria-hidden="true">－</i>操作不可（海域・AP不足・層数上限・隣接不足{season.game_rules?.faction_protection_ticks !== 0 && '・保護中'}{season.game_rules?.ceasefire_duration_ticks !== 0 && '・停戦中'}）</span>
+          <span><i style={{ background: '#94a3b8' }} aria-hidden="true">－</i>操作不可（海域・AP不足・層数上限・隣接不足・保護中・停戦中）</span>
           <span><i style={{ background: '#e2e8f0' }} aria-hidden="true">●</i>勢力全体点滅（注目中・ピン留め中の勢力）</span>
         </div>
         <p class="help-note">
