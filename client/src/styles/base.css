@@ -137,12 +137,12 @@ body,
   cursor: not-allowed;
 }
 .btn-primary {
-  background: #0d9488;
+  background: #0f766e;
   border-color: #14b8a6;
   color: #fff;
 }
 .btn-primary:hover:not(:disabled) {
-  background: #0f766e;
+  background: #115e59;
 }
 .btn-danger {
   background: rgba(220, 38, 38, 0.85);

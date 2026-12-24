@@ -157,6 +157,19 @@ function createMockCanvas(gl: WebGL2RenderingContext | null) {
 }
 
 describe('BoardGLRenderer', () => {
+  it('全体表示では固定ヘッダーと操作欄の間に盤面が収まる', () => {
+    const { canvas } = createMockCanvas(createMockGl().gl);
+    Object.assign(canvas, { closest: () => ({ querySelector: (selector: string) => ({
+      getBoundingClientRect: () => selector === '.top-bar'
+        ? { bottom: 70, height: 60 } : { top: 255, left: 50, height: 40 },
+    }) }) });
+    const renderer = new BoardGLRenderer(canvas, 1000);
+    const { cy, zoom } = renderer.camera;
+    expect(150 - cy * zoom).toBeGreaterThan(70);
+    expect(150 + (1000 - cy) * zoom).toBeLessThan(255);
+    renderer.dispose();
+  });
+
   let rafQueue: Array<{ id: number; cb: FrameRequestCallback }>;
   let nextRafId: number;
 

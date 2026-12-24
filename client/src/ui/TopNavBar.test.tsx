@@ -139,6 +139,8 @@ describe('TopNavBar ヘルプボタンとGitHubリンク非表示', () => {
 
     const navActions = findByClass(tree, 'nav-actions');
     expect(navActions).not.toBeNull();
+    expect(findByClass(navActions, 'nav-more')).not.toBeNull();
+    expect(findByClass(tree, 'quick-map-mode')).not.toBeNull();
 
     const allHelpBtns = collectHelpButtons(tree);
     expect(allHelpBtns).toHaveLength(1);

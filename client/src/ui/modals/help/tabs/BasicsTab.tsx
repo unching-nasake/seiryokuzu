@@ -34,7 +34,7 @@ export function BasicsTab({ season }: { season: SeasonStatus }) {
         </div>
         {touch
           ? <HelpScreenshot src={phone} width={390} height={800} alt="スマホの開始画面" marks={[
-              [43, 8, '「☰ メニュー」から勢力やランキングを開く'],
+              [43, 8, '「☰ メニュー」から勢力や「その他」を開く'],
               [84, 92, '右下の「ログイン / 登録」から参加する'],
             ]} />
           : <HelpScreenshot src={pc} width={1100} height={760} alt="PCの開始画面" marks={[
@@ -42,6 +42,9 @@ export function BasicsTab({ season }: { season: SeasonStatus }) {
               [94, 91, '右下からもログインできる'],
             ]} />}
         <p>画像はログイン前の画面です。勢力に所属したら、画面下で「塗る」を選びます。「確認操作」がONなら、空き地を一度選んで消費APを確認し、同じマスをもう一度選ぶと確定します。</p>
+        <p>ランキング・ログ・タイムラプス・ヘルプは「その他 ▾」にあります。観戦中は「地図のみ」で操作欄を隠し、右下の「操作を表示」で戻せます。</p>
+        <p>「勢力色へ」で各勢力の領土を確認し、「標準へ」でドット絵に戻ります。金色の旗は自勢力です。省略された勢力名は拡大すると全文を読めます。</p>
+        {touch && <p>操作パネルは右上の赤い「×」で畳み、右下の「▲ 操作」で開き直せます。</p>}
         <PaintDemo touch={touch} />
         <Details label="設立時のAP・旧中核履歴・塗り記録">
           <ul class="help-list">

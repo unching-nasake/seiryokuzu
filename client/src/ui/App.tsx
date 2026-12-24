@@ -1962,12 +1962,22 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     addToast,
   });
 
+  const [mapOnly, setMapOnly] = useState(false);
+  const viewingMap = mapOnly && !user && !timelapseMode;
+  const previousMapOnly = useRef(false);
+  useLayoutEffect(() => {
+    if (previousMapOnly.current !== viewingMap) rendererRef.current?.fitBoard();
+    previousMapOnly.current = viewingMap;
+    if (!viewingMap && mapOnly) setMapOnly(false);
+  }, [viewingMap, mapOnly]);
+
   if (glError) {
     return <WebGlUnsupportedView glError={glError} />;
   }
 
   return (
-    <div class="viewport">
+    <div class={viewingMap ? 'viewport map-only' : 'viewport'}>
+      {viewingMap && <button class="btn restore-hud" onClick={() => setMapOnly(false)}>操作を表示</button>}
       <canvas
         ref={canvasRef}
         class={getBoardCanvasClassName({
@@ -2031,6 +2041,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
 
       {/* トップ HUD バー（PCは1行、スマホはコンパクトヘッダー＋開閉メニュー） */}
       <TopNavBar
+        onViewMap={!user && !timelapseMode ? () => { setMobileMenuOpen(false); setMapOnly(true); } : undefined}
         headerRef={headerRef}
         mapMenuRef={mapMenuRef}
         season={season}

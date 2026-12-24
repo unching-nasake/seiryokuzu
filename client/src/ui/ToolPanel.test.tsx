@@ -54,6 +54,8 @@ it('スマホ幅で操作パネルを開閉でき、畳んだままPC幅にし�
     show({ faction_id: 0 } as UserProfile);
     const toggle = doc.body.findAll((el) => el.className.includes('tool-panel-toggle'))[0];
     expect(doc.body.textContent).toContain('複数選択');
+    expect(toggle.textContent).toBe('×');
+    expect(toggle.getAttribute('aria-label')).toBe('操作パネルを折りたたむ');
     act(() => toggle.click());
     expect(doc.body.textContent).toBe('▲ 操作');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');

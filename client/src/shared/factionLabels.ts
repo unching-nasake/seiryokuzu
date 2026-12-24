@@ -72,6 +72,7 @@ export interface ResolveFactionLabelPlacementParams {
   zoom: number;
   cssW: number;
   cssH: number;
+  minSize?: number;
   allPlacedRects: readonly LabelScreenRect[];
   placedSameFactionRects?: readonly LabelScreenRect[];
   measureWidth: (fontSize: number) => number;
@@ -460,7 +461,8 @@ export function resolveFactionLabelPlacement(
   } = params;
 
   const baseWidth = measureWidth(baseFontSize);
-  const fittedFontSize = fitFactionLabelFontSize(baseFontSize, baseWidth, anchor, zoom);
+  const minSize = params.minSize ?? MIN_COMPACT_FACTION_LABEL_FONT_SIZE;
+  const fittedFontSize = Math.max(minSize, fitFactionLabelFontSize(baseFontSize, baseWidth, anchor, zoom));
   const widthBySize = new Map<number, number>([[baseFontSize, baseWidth]]);
 
   const getWidth = (fs: number): number => {
@@ -527,15 +529,16 @@ export function resolveFactionLabelPlacement(
       MIN_FACTION_LABEL_FONT_SIZE,
     ];
     for (const s of stepCandidates) {
-      if (s < fittedFontSize && !readableSizes.includes(s)) {
+      if (s >= minSize && s < fittedFontSize && !readableSizes.includes(s)) {
         readableSizes.push(s);
       }
     }
   }
+  if (!readableSizes.includes(minSize) && minSize > MIN_FACTION_LABEL_FONT_SIZE) readableSizes.push(minSize);
   const compactSizes: number[] = [];
   for (
     let compactFs = MIN_FACTION_LABEL_FONT_SIZE - 1;
-    compactFs >= MIN_COMPACT_FACTION_LABEL_FONT_SIZE;
+    compactFs >= minSize;
     compactFs--
   ) {
     if (compactFs < fittedFontSize && !readableSizes.includes(compactFs)) {
@@ -825,7 +828,7 @@ function measureFactionLabelWidth(
   const key = `${fontSize}\0${name}`;
   const cached = labelWidthCache.get(key);
   if (cached !== undefined) return cached;
-  ctx.font = `700 ${fontSize}px "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif`;
+  ctx.font = `700 ${fontSize}px "Yu Mincho", "Hiragino Mincho ProN", serif`;
   const width = ctx.measureText(name).width;
   if (labelWidthCache.size > 2000) {
     labelWidthCache.clear();
@@ -880,14 +883,21 @@ export function placeFactionLabels({
   const allPlacedRects: LabelScreenRect[] = [];
   const acceptedLabels: Array<{
     name: string;
+    mine: boolean;
+    originX: number;
+    originY: number;
     screenX: number;
     screenY: number;
     fontSize: number;
   }> = [];
 
   for (const anchor of orderedAnchors) {
-    const name = resolveFactionName(anchor.factionId);
-    if (!name) continue;
+    const full = resolveFactionName(anchor.factionId);
+    if (!full) continue;
+    const mine = anchor.factionId === myFid && myFid > 0;
+    const short = cam.zoom < 2 && anchor.spanW * cam.zoom < 90 && !mine && anchor.factionId !== pinnedFid;
+    const chars = short ? Array.from(full) : [];
+    const name = (mine ? '⚑ ' : '') + (chars.length > 5 ? chars.slice(0, 4).join('') + '…' : full);
 
     const screenX = (anchor.centerX - cam.cx) * cam.zoom + cssW * 0.5;
     const screenY = (anchor.centerY - cam.cy) * cam.zoom + cssH * 0.5;
@@ -903,7 +913,8 @@ export function placeFactionLabels({
       anchor,
       screenX,
       screenY,
-      baseFontSize: metrics.fontSize,
+      baseFontSize: Math.max(11, metrics.fontSize),
+      minSize: 11,
       zoom: cam.zoom,
       cssW,
       cssH,
@@ -920,6 +931,7 @@ export function placeFactionLabels({
       placedByFaction.set(anchor.factionId, [placed.rect]);
     }
     acceptedLabels.push({
+      mine, originX: screenX, originY: screenY,
       name,
       screenX: placed.screenX,
       screenY: placed.screenY,
@@ -943,15 +955,29 @@ export function drawPlacedLabels(
     ctx.strokeStyle = 'rgba(9, 14, 26, 0.88)';
     ctx.fillStyle = '#f8fafc';
 
+    // 配置で領土中心から離れたラベルを細い引き出し線で結ぶ。
+    for (const item of acceptedLabels) {
+      if (Math.hypot(item.screenX - item.originX, item.screenY - item.originY) < item.fontSize) continue;
+      ctx.beginPath();
+      ctx.moveTo(item.originX, item.originY);
+      ctx.lineTo(item.screenX, item.screenY);
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.strokeStyle = '#fff3c4';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(9, 14, 26, 0.88)';
+    }
     let lastFontSize = -1;
     for (let i = acceptedLabels.length - 1; i >= 0; i--) {
       const item = acceptedLabels[i];
       if (item.fontSize !== lastFontSize) {
         lastFontSize = item.fontSize;
-        ctx.font = `700 ${item.fontSize}px "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif`;
+        ctx.font = `700 ${item.fontSize}px "Yu Mincho", "Hiragino Mincho ProN", serif`;
         ctx.lineWidth = computeFactionLabelStrokeWidth(item.fontSize);
       }
       ctx.strokeText(item.name, item.screenX, item.screenY);
+      ctx.fillStyle = item.mine ? '#ffe48a' : '#f8fafc';
       ctx.fillText(item.name, item.screenX, item.screenY);
     }
     ctx.restore();

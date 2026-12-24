@@ -53,6 +53,7 @@ export interface TopNavBarProps {
   logoutBusy: boolean;
   logoutUnconfirmed: boolean;
   mobileMenuOpen: boolean;
+  onViewMap?: () => void;
   mapSettingsOpen: boolean;
   overlayMode: OverlayMode;
   showCoreMarker: boolean;
@@ -279,6 +280,13 @@ export function TopNavBar(props: TopNavBarProps) {
           />
         </div>
 
+        <button
+          class="btn nav-btn quick-map-mode"
+          title="標準表示と勢力色表示を切り替えます"
+          onClick={() => onSelectOverlayMode(overlayMode === 1 ? 0 : 1)}
+        >
+          {overlayMode === 1 ? '標準へ' : '勢力色へ'}
+        </button>
         <div class="map-settings-wrap" ref={mapMenuRef}>
           <button
             type="button"
@@ -383,6 +391,7 @@ export function TopNavBar(props: TopNavBarProps) {
         </div>
 
         <div class="nav-actions">
+          {props.onViewMap && <button class="btn nav-btn" onClick={props.onViewMap}>地図のみ</button>}
           {user && (
             <div
               class="ap-pill desktop-only-ap"
@@ -454,24 +463,6 @@ export function TopNavBar(props: TopNavBarProps) {
             </span>
           </button>
 
-          <button
-            class="btn nav-btn"
-            title="勢力ランキング確認（勢力を選ぶとマップ上でハイライト） (R)"
-            onClick={onOpenRankingModal}
-          >
-            <IconTrophy />
-            <span>ランキング</span>
-          </button>
-
-          <button
-            class="btn nav-btn"
-            title="プレイヤーの領土塗り・外交・AP利用の行動履歴 (L)"
-            onClick={onOpenLogsModal}
-          >
-            <IconScroll />
-            <span>ログ</span>
-          </button>
-
           <span class="nav-divider" aria-hidden="true" />
 
           <button
@@ -487,25 +478,62 @@ export function TopNavBar(props: TopNavBarProps) {
             )}
           </button>
 
-          <button
-            class={`btn nav-btn ${timelapseMode ? 'btn-gold' : 'btn-subtle'}`}
-            disabled={multiSelectRunning}
-            title="各Tickの勢力図をタイムラプス再生します (T)"
-            onClick={onToggleTimelapse}
+          <details
+            class="nav-more"
+            onFocusOut={(e) => {
+              if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) e.currentTarget.open = false;
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && e.currentTarget.open) {
+                e.stopPropagation();
+                e.currentTarget.open = false;
+                e.currentTarget.querySelector('summary')?.focus();
+              }
+            }}
           >
-            <IconHistory />
-            <span>タイムラプス</span>
-          </button>
+            <summary class="btn nav-btn">その他 ▾</summary>
+            <div class="nav-more-links" onClick={(e) => {
+              if ((e.target as Element).closest('button')) e.currentTarget.closest('details')!.open = false;
+            }}>
+              <button
+                class="btn nav-btn"
+                title="勢力ランキング確認（勢力を選ぶとマップ上でハイライト） (R)"
+                onClick={onOpenRankingModal}
+              >
+                <IconTrophy />
+                <span>ランキング</span>
+              </button>
 
-          <button
-            class="btn nav-btn btn-subtle"
-            title="遊び方・操作方法・ルールのマニュアルを開く (?)"
-            aria-label="ヘルプ：遊び方・ゲームルールを開く"
-            onClick={onOpenHelpModal}
-          >
-            <IconHelp />
-            <span class="mobile-only-inline">ヘルプ</span>
-          </button>
+              <button
+                class="btn nav-btn"
+                title="プレイヤーの領土塗り・外交・AP利用の行動履歴 (L)"
+                onClick={onOpenLogsModal}
+              >
+                <IconScroll />
+                <span>ログ</span>
+              </button>
+
+              <button
+                class={`btn nav-btn ${timelapseMode ? 'btn-gold' : 'btn-subtle'}`}
+                disabled={multiSelectRunning}
+                title="各Tickの勢力図をタイムラプス再生します (T)"
+                onClick={onToggleTimelapse}
+              >
+                <IconHistory />
+                <span>タイムラプス</span>
+              </button>
+
+              <button
+                class="btn nav-btn btn-subtle"
+                title="遊び方・操作方法・ルールのマニュアルを開く (?)"
+                aria-label="ヘルプ：遊び方・ゲームルールを開く"
+                onClick={onOpenHelpModal}
+              >
+                <IconHelp />
+                <span>ヘルプ</span>
+              </button>
+            </div>
+          </details>
 
           <span class="nav-divider" aria-hidden="true" />
 
