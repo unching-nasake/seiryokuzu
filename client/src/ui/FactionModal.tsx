@@ -1,3 +1,4 @@
+import type { SubscribeGeography } from './hooks/useProtectorateConnectivity';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useModalFocusTrap } from './useModalFocusTrap';
 import { campaignStats, groupWarsByCampaignId, incomingAllianceRequests, incomingProtectorateProposals, pendingDiplomacy, warCount } from '../shared/diplomacy';
@@ -67,7 +68,9 @@ export interface FactionModalProps {
   protectorateTabOpenRef?: { current: boolean };
   onProtectorateTabOpen?: () => void;
   refreshSeq: number;
+  pointRefreshSeq?: number;
   boardSyncSeq?: number;
+  subscribeGeography?: SubscribeGeography;
   maxNameLen?: number;
   initialCoreQuota: number;
   factionProtectionTicks?: number;
@@ -130,7 +133,9 @@ export function FactionModal({
   protectorateTabOpenRef,
   onProtectorateTabOpen,
   refreshSeq,
+  pointRefreshSeq = 0,
   boardSyncSeq = 0,
+  subscribeGeography,
   maxNameLen: configuredMaxNameLen,
   initialCoreQuota,
   factionProtectionTicks = 5,
@@ -166,6 +171,8 @@ export function FactionModal({
   const [detailLoading, setDetailLoading] = useState<boolean>((user?.faction_id ?? 0) > 0);
   const [detailFailure, setDetailFailure] = useState<{ factionId: number; message: string } | null>(null);
   const detailGenRef = useRef(0);
+  const detailRunning = useRef(false);
+  const pointsPending = useRef(false);
   const myFactionId = user?.faction_id ?? 0;
   // 切替直後は取得開始の effect よりも先に描画される。
   const detailError = detailFailure?.factionId === myFactionId ? detailFailure.message : null;
@@ -229,6 +236,8 @@ export function FactionModal({
   const loadFactionDetail = useCallback(async (fid: number, silent = false) => {
     if (!mountedRef.current || currentFactionRef.current !== fid) return;
     const gen = ++detailGenRef.current;
+    pointsPending.current = false;
+    detailRunning.current = fid > 0;
     const current = () => mountedRef.current && gen === detailGenRef.current && currentFactionRef.current === fid;
     if (fid <= 0) {
       setDetail(null);
@@ -242,15 +251,15 @@ export function FactionModal({
       setDetailFailure(null);
     }
     try {
-      for (let attempt = 0; current(); attempt++) {
+      for (let attempt = 0; current() && !pointsPending.current; attempt++) {
         try {
           const d = await api.getFactionDetail(fid);
-          if (!current()) return;
+          if (!current() || pointsPending.current) return;
           setDetail(d);
           setDetailFailure(null);
           return;
         } catch (err) {
-          if (!current()) return;
+          if (!current() || pointsPending.current) return;
           if (err instanceof ApiError && err.status === 409 && attempt < 2) {
             // 盤面更新と重なった場合だけ、間隔を延ばしながら再取得する。
             await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
@@ -269,6 +278,11 @@ export function FactionModal({
     } finally {
       // 最新世代の完了時は silent 割り込み競合に関わらずローディング表示を確実に解除する
       if (current()) {
+        detailRunning.current = false;
+        if (pointsPending.current) {
+          void loadFactionDetail(fid, true);
+          return;
+        }
         setDetailLoading(false);
       }
     }
@@ -276,7 +290,10 @@ export function FactionModal({
 
   const prevFactionIdRef = useRef<number>(-1);
   const prevRefreshSeqRef = useRef<number>(refreshSeq);
+  const prevPointsRef = useRef(pointRefreshSeq);
   useEffect(() => {
+    const pointsChanged = prevPointsRef.current !== pointRefreshSeq;
+    prevPointsRef.current = pointRefreshSeq;
     if (prevFactionIdRef.current !== myFactionId) {
       prevFactionIdRef.current = myFactionId;
       prevRefreshSeqRef.current = refreshSeq;
@@ -288,8 +305,12 @@ export function FactionModal({
       if (myFactionId > 0) {
         void loadFactionDetail(myFactionId, true);
       }
+    } else if (pointsChanged && myFactionId > 0) {
+      // 再接続や権限変更は即時に世代を進め、ポイント通知だけは処理中の末尾に集約する。
+      if (detailRunning.current) pointsPending.current = true;
+      else void loadFactionDetail(myFactionId, true);
     }
-  }, [loadFactionDetail, myFactionId, refreshSeq]);
+  }, [loadFactionDetail, myFactionId, refreshSeq, pointRefreshSeq]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -660,7 +681,7 @@ export function FactionModal({
                 userId={user?.id}
                 myFactionId={myFactionId}
                 factions={factions}
-                refreshSeq={refreshSeq}
+                refreshSeq={refreshSeq + pointRefreshSeq}
                 maxNameLen={maxNameLen}
                 isPhaseLocked={isPhaseLocked}
                 busy={busy}
@@ -917,6 +938,7 @@ export function FactionModal({
                 locked={busy || isPhaseLocked}
                 actor={{ faction_id: myFactionId, logout_id: user?.logout_id }}
                 boardSyncSeq={boardSyncSeq}
+                subscribeGeography={subscribeGeography}
                 onRefresh={onRefresh}
                 onToast={onToast}
               />

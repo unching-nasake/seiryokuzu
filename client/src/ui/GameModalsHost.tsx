@@ -1,3 +1,4 @@
+import type { SubscribeGeography } from './hooks/useProtectorateConnectivity';
 import { BatchWarActor, sameBatchWarActor, sameBatchWarTargets } from './multiSelect/types';
 import { Dispatch, StateUpdater, useRef } from 'preact/hooks';
 import { BoardGLRenderer } from '../renderer/glRenderer';
@@ -87,7 +88,9 @@ export interface GameModalsHostProps {
   onlineCountWsGenRef?: RefBox<number>;
   setOnlineUserCount: Dispatch<StateUpdater<number | null>>;
   factionRefreshSeq: number;
+  pointRefreshSeq?: number;
   boardSyncSeq?: number;
+  subscribeGeography?: SubscribeGeography;
   subscribeLogsLive: (listener: () => void) => () => void;
   logsResetSignal: number;
   subscribeOnlineUsersLive: (listener: () => void) => () => void;
@@ -298,7 +301,9 @@ export function GameModalsHost({
   onlineCountWsGenRef,
   setOnlineUserCount,
   factionRefreshSeq,
+  pointRefreshSeq,
   boardSyncSeq = 0,
+  subscribeGeography,
   subscribeLogsLive,
   logsResetSignal,
   subscribeOnlineUsersLive,
@@ -509,7 +514,9 @@ export function GameModalsHost({
             protectorateTabOpenRef={protectorateTabOpenRef}
             onProtectorateTabOpen={onProtectorateTabOpen}
             refreshSeq={factionRefreshSeq}
+            pointRefreshSeq={pointRefreshSeq}
             boardSyncSeq={boardSyncSeq}
+            subscribeGeography={subscribeGeography}
             maxNameLen={season.faction_name_max_len}
             initialCoreQuota={season.game_rules?.initial_core_quota ?? DEFAULT_INITIAL_CORE_QUOTA}
             factionProtectionTicks={season.game_rules?.faction_protection_ticks ?? 20}
@@ -1081,6 +1088,7 @@ export function GameModalsHost({
             ceasefireDurationTicks={season.game_rules?.ceasefire_duration_ticks ?? 20}
             pointUnit={season.point_unit}
             boardSyncSeq={boardSyncSeq}
+            subscribeGeography={subscribeGeography}
             busy={ceasefireTermsBusy}
             onUpdateDraft={onUpdateCeasefireDraft}
             onPickCession={onPickCeasefireCession}

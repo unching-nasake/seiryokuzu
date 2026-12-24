@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useProtectorateConnectivity, type SubscribeGeography } from '../hooks/useProtectorateConnectivity';
+import { useEffect, useState } from 'preact/hooks';
 import { api, ApiError, type ActorContext } from '../../shared/api';
 import { incomingProtectorateProposals } from '../../shared/diplomacy';
 import {
@@ -16,6 +17,7 @@ export interface ProtectoratePanelProps {
   locked: boolean;
   actor: ActorContext;
   boardSyncSeq?: number;
+  subscribeGeography?: SubscribeGeography;
   onRefresh: () => Promise<void>;
   onToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
 }
@@ -28,6 +30,7 @@ export function ProtectoratePanel({
   locked,
   actor,
   boardSyncSeq = 0,
+  subscribeGeography,
   onRefresh,
   onToast,
 }: ProtectoratePanelProps) {
@@ -137,49 +140,15 @@ export function ProtectoratePanel({
   const effectiveTargetId = selectedCandidateValid ? targetId : 0;
 
   // 選択中の相手との地理的可否を版付きで事前照会する（領土数が同じでも盤面更新・世代切替時は古い結果を破棄）
-  const myFactionTerr = fMap.get(myFactionId)?.territory_count ?? 0;
-  const targetFactionTerr = fMap.get(effectiveTargetId)?.territory_count ?? 0;
-  const connKey =
-    canSubmitPropose && effectiveTargetId > 0
-      ? `${myFactionId}:${effectiveTargetId}:${myFactionTerr}:${targetFactionTerr}:${boardSyncSeq}:${diplomacy.map_generation ?? 0}:${diplomacy.clock_ticks ?? 0}`
-      : '';
-  const connSeqRef = useRef(0);
-  const [connCheck, setConnCheck] = useState<{
-    key: string;
-    connected: boolean;
-    reason: string | null;
-  } | null>(null);
-
-  useEffect(() => {
-    if (!connKey || effectiveTargetId <= 0) {
-      connSeqRef.current += 1;
-      setConnCheck(null);
-      return;
-    }
-    const seq = ++connSeqRef.current;
-    const ac = new AbortController();
-    setConnCheck(null);
-    api
-      .checkProtectorateConnectivity(effectiveTargetId, [], ac.signal)
-      .then((res) => {
-        if (connSeqRef.current !== seq) return;
-        setConnCheck({
-          key: connKey,
-          connected: res.connected,
-          reason: res.reason,
-        });
-      })
-      .catch(() => {
-        // 事前照会の通信失敗時は古い可否を適用せず、確定時のサーバー再検証に委ねる
-        if (connSeqRef.current !== seq) return;
-        setConnCheck(null);
-      });
-    return () => {
-      ac.abort();
-    };
-  }, [connKey, effectiveTargetId]);
-
-  const activeConnCheck = connCheck && connCheck.key === connKey ? connCheck : null;
+  const connKey = canSubmitPropose && effectiveTargetId > 0
+    ? JSON.stringify([myFactionId, effectiveTargetId, diplomacy.season_id, diplomacy.map_generation,
+        boardSyncSeq, subscribeGeography ? null : [
+          fMap.get(myFactionId)?.territory_count, fMap.get(effectiveTargetId)?.territory_count,
+        ]])
+    : '';
+  const activeConnCheck = useProtectorateConnectivity(
+    myFactionId, effectiveTargetId, connKey, subscribeGeography
+  );
   const connBlocked = Boolean(activeConnCheck && !activeConnCheck.connected);
 
   // 順位逆転・設定変更・立場切替などで選択先が候補外になったら未選択へ戻し、再選択を必須にする

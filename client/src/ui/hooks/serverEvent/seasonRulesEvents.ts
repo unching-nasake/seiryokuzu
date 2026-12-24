@@ -350,7 +350,13 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
   }
 
   if (e.type === 'faction_points_updated') {
-    deps.setFactionRefreshSeq((n) => n + 1);
+    // 旧通知の faction_id は送金先や宗主国を含まないため、完全な対象集合がある場合だけ絞る。
+    const ids = e.affected_faction_ids;
+    const scoped = Array.isArray(ids) && ids.length > 0 && ids.includes(e.faction_id) &&
+      ids.every(id => Number.isInteger(id) && id > 0 && id <= 65535);
+    if (!scoped || ids.includes(deps.stateRef.current.user?.faction_id)) {
+      (deps.setPointRefreshSeq ?? deps.setFactionRefreshSeq)((n) => n + 1);
+    }
     deps.scheduleListFactions?.();
     return true;
   }

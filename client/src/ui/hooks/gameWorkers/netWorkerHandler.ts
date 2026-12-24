@@ -323,6 +323,7 @@ export function createServerEventDispatcher(deps: NetWorkerHandlerDeps) {
       setCessionConfirm: params.setCessionConfirm,
       invalidateCessionProposal: params.invalidateCessionProposal,
       setFactionRefreshSeq: params.setFactionRefreshSeq,
+      setPointRefreshSeq: params.setPointRefreshSeq,
       setLogsLiveSignal: params.setLogsLiveSignal,
       setLogsResetSignal: params.setLogsResetSignal,
       setOnlineUsersLiveSignal: params.setOnlineUsersLiveSignal,
@@ -414,6 +415,8 @@ function finalizeDirtyRectUpdate(
     maxY: number;
     writtenSeq?: number;
     hasFactionChange?: boolean;
+    hasTerrainChange?: boolean;
+    repackOnly?: boolean;
     hasMinimapChange?: boolean;
     layerBounds?: [number, number, number, number] | null;
     changedFactionIds?: number[] | null;
@@ -480,6 +483,17 @@ function finalizeDirtyRectUpdate(
     params.labelDirtyRef.current = true;
   }
   renderer.requestRender();
+  // changedFactionIds は上書き前後の領有者と中核変化を含む。地形変化は海域全体に及ぶ。
+  if (!msg.repackOnly && params.notifyGeography) {
+    const ids = msg.changedFactionIds;
+    if (msg.hasTerrainChange !== false || !Array.isArray(ids) ||
+        ids.some(id => !Number.isInteger(id) || id <= 0 || id > 65535) ||
+        (!ids.length && msg.hasFactionChange !== false)) {
+      params.notifyGeography(null);
+    } else if (ids.length) {
+      params.notifyGeography(ids);
+    }
+  }
   if (msg.hasFactionChange !== false) {
     deps.scheduleLabelRecompute();
     const { myFid, remaining, trackedAllyIds } = getCoreSyncTargets(
@@ -755,6 +769,7 @@ if (isAuthoritativeSnapshot) {
 }
 params.notifyMinimapListeners();
 params.setBoardLoaded(true);
+params.notifyGeography?.(null);
 params.labelDirtyRef.current = true;
 renderer.requestRender();
 params.refreshActiveInspectRef.current();

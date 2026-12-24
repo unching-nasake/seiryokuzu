@@ -157,6 +157,7 @@ export interface ServerEventDeps {
   setCessionConfirm: Dispatch<StateUpdater<CessionConfirmState>>;
   invalidateCessionProposal?: (proposalId: number, extinctFactionId?: number) => void;
   setFactionRefreshSeq: Dispatch<StateUpdater<number>>;
+  setPointRefreshSeq?: Dispatch<StateUpdater<number>>;
   setLogsLiveSignal: Dispatch<StateUpdater<number>>;
   setLogsResetSignal: Dispatch<StateUpdater<number>>;
   setOnlineUsersLiveSignal: Dispatch<StateUpdater<number>>;
