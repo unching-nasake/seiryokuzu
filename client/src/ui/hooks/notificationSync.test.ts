@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { AUTH_LOGOUT_SYNC_KEY, setTabVisiblePresence } from '../../shared/notifications';
 import { api, ApiError } from '../../shared/api';
 import * as sound from '../../shared/sound';
+import { isToastDisabled, setToastDisabled } from '../../shared/toast';
 import { executeRespondCeasefire } from '../modals/ceasefireActions';
 import { useToastManager } from '../useToastManager';
 import { BROWSER_NOTIF_OFF_VER_KEY, BROWSER_NOTIF_PREF_KEY, loadBrowserNotifPreference, saveBrowserNotifPreference } from './notification/notificationHelpers';
@@ -31,6 +32,7 @@ vi.mock('preact/hooks', () => ({
 }));
 
 afterEach(() => {
+  setToastDisabled(false);
   effects.mockClear();
   stateSetters.length = 0;
   vi.restoreAllMocks();
@@ -554,6 +556,53 @@ it('購読済みのPushに裏タブの音を重ねず、音付きの既読定期
   c.pushNotification('info', '定期通知', '', 'info', { read: true, sound: true, localOnly: true });
   await vi.advanceTimersByTimeAsync(0);
   expect(notice).toHaveBeenCalledOnce();
+});
+
+it('トーストOFF時も通知履歴・非表示タブのブラウザ通知は独立して届き、再ON後に過去トーストを再生しない', async () => {
+  // 1) 可視タブ: トースト0・未読履歴1・設定不変・再ONでも再生なし
+  const { notice } = setupHiddenTab();
+  vi.stubGlobal('document', { hidden: false });
+  setToastDisabled(true);
+  const settersBeforeVisible = stateSetters.length;
+  const visibleToast = useToastManager();
+  const visibleToastSetter = stateSetters[settersBeforeVisible];
+  const visibleCtrl = setup({ addToast: visibleToast.addToast, logoutBusyRef: { current: false } });
+  visibleCtrl.pushNotification('info', '新着', '本文', 'info');
+  expect(visibleCtrl.notificationsRef.current).toHaveLength(1);
+  expect(visibleCtrl.notificationsRef.current[0].read).toBe(false);
+  expect(visibleToastSetter).not.toHaveBeenCalled();
+  expect(isToastDisabled()).toBe(true);
+  expect(notice).toHaveBeenCalledOnce();
+  setToastDisabled(false);
+  expect(visibleToastSetter).not.toHaveBeenCalled();
+
+  // 2) 非表示タブ（ブラウザ通知ON・サーバーPush対象外）: ブラウザ通知1・未読履歴1・トースト0・設定不変
+  const { c, stateRef } = setupHiddenTab();
+  const display = vi.fn();
+  vi.stubGlobal('Notification', class {
+    static permission = 'granted';
+    close = vi.fn();
+    constructor(title: string, options: NotificationOptions) { display(title, options); }
+  });
+  setToastDisabled(true);
+  const settersBeforeHidden = stateSetters.length;
+  const hiddenToast = useToastManager();
+  const hiddenToastSetter = stateSetters[settersBeforeHidden];
+  const hiddenCtrl = setup({
+    addToast: hiddenToast.addToast,
+    logoutBusyRef: { current: false },
+    stateRef: stateRef as UseNotificationControllerParams['stateRef'],
+  });
+  hiddenCtrl.browserNotifEnabledRef.current = true;
+  expect(c.browserNotifEnabledRef.current).toBe(true);
+  hiddenCtrl.pushNotification('war', '開戦', '宣戦布告', 'war', { localOnly: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(display).toHaveBeenCalledOnce();
+  expect(hiddenCtrl.notificationsRef.current).toHaveLength(1);
+  expect(hiddenCtrl.notificationsRef.current[0].read).toBe(false);
+  expect(hiddenToastSetter).not.toHaveBeenCalled();
+  expect(isToastDisabled()).toBe(true);
+  expect(hiddenCtrl.browserNotifEnabledRef.current).toBe(true);
 });
 
 it.each(['新規表示', '表示中', '取得中', '対応中', '別のモーダル'])(
