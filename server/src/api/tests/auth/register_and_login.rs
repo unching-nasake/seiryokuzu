@@ -314,7 +314,11 @@ async fn register_turnstile_consumes_limiter_before_outbound_call_and_refunds_on
                 let attempt = calls.fetch_add(1, Ordering::SeqCst);
                 tokio::time::sleep(std::time::Duration::from_millis(80)).await;
                 let tok = body.get("response").and_then(|v| v.as_str()).unwrap_or("");
-                if tok == "upstream-down" {
+                if tok == "internal" {
+                    Json(serde_json::json!({"success": false, "error-codes": ["internal-error"]})).into_response()
+                } else if tok == "recovered" {
+                    Json(serde_json::json!({"success": true})).into_response()
+                } else if tok == "upstream-down" {
                     if attempt == 0 {
                         (StatusCode::ACCEPTED, Json(serde_json::json!({ "success": true }))).into_response()
                     } else {
@@ -366,6 +370,22 @@ async fn register_turnstile_consumes_limiter_before_outbound_call_and_refunds_on
     }
 
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users").fetch_one(&state.pool).await.unwrap(), 0);
+
+    for token in ["internal", "internal", "internal", "recovered"] {
+        let response = register(
+            axum::http::Uri::default(), ConnectInfo(addr_refund), State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Json(AuthPayload {
+                username: "ts_recovered".into(), password: "password123".into(),
+                invite_code: None, turnstile_token: Some(token.into()),
+            }),
+        ).await;
+        assert_eq!(response.status(), if token == "recovered" {
+            StatusCode::CREATED
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        });
+    }
 
     // 2) 同一 IP から 5 並行で送信してもバースト上限 (3) を超える分は外部検証前に 429 で弾かれる
     upstream_calls.store(0, Ordering::SeqCst);
