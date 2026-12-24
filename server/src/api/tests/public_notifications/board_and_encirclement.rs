@@ -254,6 +254,70 @@ async fn board_snapshot_allow_stale_returns_consistent_old_version_without_pollu
 }
 
 #[tokio::test]
+async fn board_snapshot_shares_only_with_waiters_before_capture() {
+    let state = Arc::new(AppState::new(
+        test_config(), init_memory_db().await.unwrap(),
+        Board::from_terrain(1000, 500, &vec![1; 500_000]),
+        MapGenParams::default_with_seed(2), 1,
+    ));
+    let request = |n: u8, stale: bool| {
+        let addr = SocketAddr::from(([127, 0, 0, n], 12347));
+        let mut headers = HeaderMap::new();
+        if stale {
+            headers.insert("x-snapshot-allow-stale", "1".parse().unwrap());
+        }
+        Box::pin(board_snapshot(ConnectInfo(addr), State(state.clone()), headers))
+    };
+    let lock = state.snapshot_refresh_lock.lock().await;
+    let mut batch: Vec<_> = (1..=15).map(|n| request(n, true)).collect();
+    for req in &mut batch {
+        assert!(futures_util::poll!(req.as_mut()).is_pending());
+    }
+    let mut strict = request(16, false);
+    assert!(futures_util::poll!(strict.as_mut()).is_pending());
+    drop(lock);
+    // 撮影直後の yield まで進め、同じ版のうちに後発要求も登録する。
+    assert!(futures_util::poll!(batch[0].as_mut()).is_pending());
+    let input = || state.snapshot_input_bytes.load(Ordering::Relaxed);
+    assert_eq!(input(), 4_000_000);
+    let mut late = request(17, true);
+    assert!(futures_util::poll!(late.as_mut()).is_pending());
+    {
+        let _board = state.board.write();
+        state.bump_board_version_n(1);
+    }
+    let mut total = 0;
+    for req in batch {
+        let resp = req.await;
+        assert_eq!(resp.headers()["x-snapshot-version"], "0");
+        assert_eq!(resp.headers()["x-snapshot-stale"], "1");
+        total += axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().len();
+    }
+    eprintln!("15 snapshots: input={} gzip={total}", input());
+    assert_eq!(input(), 4_000_000);
+    assert!(state.snapshot_cache.read().is_none());
+    for req in [strict, late] {
+        let resp = req.await;
+        assert_eq!(resp.headers()["x-snapshot-version"], "1");
+        assert!(resp.headers().get("x-snapshot-stale").is_none());
+    }
+    assert_eq!(input(), 8_000_000);
+
+    state.clear_snapshot_cache();
+    let mut changed = request(18, true);
+    assert!(futures_util::poll!(changed.as_mut()).is_pending());
+    {
+        let _board = state.board.write();
+        state.map_generation.fetch_add(1, Ordering::AcqRel);
+        state.bump_board_version_n(1);
+    }
+    let resp = changed.await;
+    assert_eq!(resp.headers()["x-snapshot-version"], "2");
+    assert!(resp.headers().get("x-snapshot-stale").is_none());
+    assert_eq!(input(), 16_000_000);
+}
+
+#[tokio::test]
 async fn get_board_cell_reports_encirclement_sea_supply_and_disabled_states() {
     use crate::board::CellEncirclement;
 
