@@ -373,8 +373,8 @@ describe('NotificationsModal', () => {
   it('先行購読者がいる状態で描画から購読開始の間に他タブ変更が起きても表示と操作が一致する', async () => {
     const storageMap = new Map<string, string>();
     const storageHandlers: Array<(ev: StorageEvent) => void> = [];
-    const origAdd = fakeWin.addEventListener;
-    const origRemove = fakeWin.removeEventListener;
+    const origAdd = (fakeWin as Record<string, unknown>).addEventListener;
+    const origRemove = (fakeWin as Record<string, unknown>).removeEventListener;
     vi.stubGlobal('localStorage', {
       getItem: (k: string) => storageMap.get(k) ?? null,
       setItem: (k: string, v: string) => storageMap.set(k, String(v)),
