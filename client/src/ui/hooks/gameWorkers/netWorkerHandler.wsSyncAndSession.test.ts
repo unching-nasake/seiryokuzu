@@ -343,7 +343,7 @@ describe('netWorkerHandler (wsSync & session)', () => {
       data: {
         type: 'serverEvent',
         wsGen: 3,
-        event: { type: 'ap_granted', amount: 10 },
+        wsConnSeq: 1, event: { type: 'ap_granted', amount: 10, ap_version: 100 },
       },
     } as MessageEvent);
     expect(pendingUserEventsRef.current).toHaveLength(2);
@@ -351,8 +351,7 @@ describe('netWorkerHandler (wsSync & session)', () => {
     // 2. サーバー再起動で実切断 → 同一 wsGen=3 で自動再接続
     scheduleUserRefresh.mockClear();
     handler({ data: { type: 'wsStatus', connected: false, wsGen: 3 } } as MessageEvent);
-    // 旧ソケットの残高通知だけ破棄され、他の保留イベントは維持される
-    expect(pendingUserEventsRef.current.map((i) => i.event.type)).toEqual(['ap_granted']);
+    expect(pendingUserEventsRef.current).toHaveLength(0);
 
     handler({ data: { type: 'wsStatus', connected: true, wsGen: 3 } } as MessageEvent);
     expect(scheduleUserRefresh).toHaveBeenCalledTimes(1);

@@ -541,6 +541,10 @@ interface NetWorkerHandlerState {
 type NetWorkerMsg = any;
 type CurBuf = NonNullable<NetWorkerHandlerDeps['params']['buffersRef']['current']>;
 
+function isConnectionBalance(type: unknown): boolean {
+  return type === 'batch_discount_debt_updated' || type === 'ap_synced' || type === 'ap_granted';
+}
+
 function handleWsStatusMessage(
   deps: NetWorkerHandlerDeps,
   state: NetWorkerHandlerState,
@@ -570,7 +574,7 @@ if (msg.connected) {
     // ユーザー初期化前の実切断でも当該接続で確実に再取得する。
     if (params.pendingUserEventsRef?.current.length) {
       params.pendingUserEventsRef.current = params.pendingUserEventsRef.current.filter(
-        (item) => item.event?.type !== 'batch_discount_debt_updated'
+        (item) => !isConnectionBalance(item.event?.type)
       );
     }
     params.resetBatchDiscountDebtRef?.current();
@@ -599,7 +603,7 @@ if (msg.connected) {
     // 初回接続開始時の未接続通知ではなく、確立後の実切断時のみ残高と保留残高通知を失効させる
     if (params.pendingUserEventsRef?.current.length) {
       params.pendingUserEventsRef.current = params.pendingUserEventsRef.current.filter(
-        (item) => item.event?.type !== 'batch_discount_debt_updated'
+        (item) => !isConnectionBalance(item.event?.type)
       );
     }
     params.resetBatchDiscountDebtRef?.current();
@@ -1367,6 +1371,8 @@ function handleServerEventMessage(
   const { params } = deps;
 if (msg.wsGen !== undefined && msg.wsGen !== params.wsGenRef.current) return;
 const e = msg.event;
+if (isConnectionBalance(e?.type) && typeof msg.wsConnSeq === 'number' &&
+    state.activeWsConnSeq !== null && msg.wsConnSeq !== state.activeWsConnSeq) return;
 const privateNotice = PRIVATE_DIPLOMACY_NOTICES.has(e?.type);
 if ((privateNotice || e?.type === 'alliance_request_notice') && state.activeWsConnSeq !== null &&
     msg.wsConnSeq !== state.activeWsConnSeq) return;
@@ -1494,6 +1500,7 @@ if (
     params.pendingUserEventsRef.current.push({
       event: e,
       wsGen: msg.wsGen,
+      ...(isConnectionBalance(e.type) ? { wsConnSeq: msg.wsConnSeq } : {}),
       ...(recipient ? { recipient } : {}),
       queuedAtMs: Date.now(),
       ...(params.notifSeqRef ? { queuedSeq: ++params.notifSeqRef.current } : {}),

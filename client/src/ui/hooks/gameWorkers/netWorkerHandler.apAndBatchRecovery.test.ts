@@ -230,6 +230,18 @@ describe('netWorkerHandler (ap & batch recovery)', () => {
     const dispatchServerEvent = createServerEventDispatcher(deps);
     const handler = createNetWorkerMessageHandler(deps, dispatchServerEvent);
 
+    deps.params.userInitializedRef.current = false;
+    handler({ data: { type: 'wsStatus', connected: true, wsGen: 3, wsConnSeq: 1 } } as MessageEvent);
+    handler({ data: { type: 'serverEvent', wsGen: 3, wsConnSeq: 1,
+      event: { type: 'ap_synced', ap: 99, ap_version: 100 } } } as MessageEvent);
+    expect(deps.params.pendingUserEventsRef.current).toMatchObject([{ wsConnSeq: 1 }]);
+    handler({ data: { type: 'wsStatus', connected: false, wsGen: 3, wsConnSeq: 1 } } as MessageEvent);
+    handler({ data: { type: 'wsStatus', connected: true, wsGen: 3, wsConnSeq: 2 } } as MessageEvent);
+    expect(deps.params.pendingUserEventsRef.current).toHaveLength(0);
+    expect(scheduleUserRefresh).toHaveBeenCalled();
+    deps.params.userInitializedRef.current = true;
+    scheduleUserRefresh.mockClear();
+
     // 1. 自タブに未応答操作がなければ ap_synced で即座に残高と一括見積もりを更新する
     handler({
       data: {

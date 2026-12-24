@@ -66,6 +66,7 @@ export interface PendingUserEventItem {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   event: any;
   wsGen?: number;
+  wsConnSeq?: number;
   queuedAtMs: number;
   queuedSeq?: number;
   recipient?: WsSessionIdentityState;
@@ -86,6 +87,7 @@ export function replayPendingUserEvents(params: {
   preReloadFactionIdRef: RefBox<number>;
   unmountedRef: RefBox<boolean>;
   wsGenRef: RefBox<number>;
+  wsConnSeq?: number | null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   processServerEvent: (event: any, wsGen?: number) => void;
   ctx?: {
@@ -120,6 +122,7 @@ export function replayPendingUserEvents(params: {
     for (const item of queued) {
       if (params.unmountedRef.current) break;
       if (item.wsGen !== undefined && item.wsGen !== params.wsGenRef.current) continue;
+      if (item.wsConnSeq !== undefined && item.wsConnSeq !== params.wsConnSeq) continue;
       // 同じ wsGen でも再接続中にログイン先が変わることがある。
       if (item.recipient && !matchesScreenIdentity(item.recipient, true, params.stateRef?.current.user ?? null)) continue;
       params.replayItemQueuedAtRef.current = item.queuedAtMs;
@@ -453,6 +456,7 @@ export function useMetadataSync({
         preReloadFactionIdRef,
         unmountedRef,
         wsGenRef,
+        wsConnSeq: wsSessionIdentityRef?.current?.wsConnSeq,
         processServerEvent: (event, wsGen) => processServerEventRef.current(event, wsGen),
         ctx,
       });
@@ -466,6 +470,7 @@ export function useMetadataSync({
       unmountedRef,
       userInitializedRef,
       wsGenRef,
+      wsSessionIdentityRef,
     ]
   );
 
