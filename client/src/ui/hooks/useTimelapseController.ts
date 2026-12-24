@@ -1,4 +1,4 @@
-import { TimelapsePrefetch } from './timelapsePrefetch';
+import { TimelapsePrefetch, TransientFrameError } from './timelapsePrefetch';
 import {
   clearSnapshotLabels, enqueueSnapshotLabels, finishSnapshotLabels, labelOwners,
   LABEL_WORKER_TIMEOUT_MS, type SnapshotLabelJob,
@@ -168,6 +168,12 @@ export async function fetchTimelapseFrame(
     );
     controller.signal.throwIfAborted();
     return { status: res.status, headers: res.headers, raw };
+  } catch (error) {
+    if (!signal.aborted && (error instanceof TypeError ||
+        (error instanceof DOMException && error.name === 'NetworkError'))) {
+      throw new TransientFrameError(error.message, { cause: error });
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', abort);
@@ -227,7 +233,11 @@ async function loadTimelapseFrame(meta: TimelapseFrameMeta, season: TimelapseSea
   if (res.status === 409 && res.headers?.get?.('x-timelapse-version-mismatch') === '1') {
     throw new FrameVersionMismatch('フレームの版が変わりました。再読込で一覧を更新してください');
   }
-  if (!res.raw) throw new Error(`タイムラプスフレームの取得に失敗しました (HTTP ${res.status})`);
+  if (!res.raw) {
+    const message = `タイムラプスフレームの取得に失敗しました (HTTP ${res.status})`;
+    if ([408, 429, 500, 502, 503, 504].includes(res.status)) throw new TransientFrameError(message);
+    throw new Error(message);
+  }
   const raw = new Uint8Array(res.raw);
   signal.throwIfAborted();
   const width = Number(res.headers.get('x-board-width'));
@@ -984,7 +994,11 @@ export function useTimelapseController({
 
   const invalidateTimelapsePlayback = useCallback(() => {
     timelapsePlaybackGenRef.current += 1;
-  }, []);
+    // 自動送り中の停止は確定表示に戻す。シーク時は続く移動先の指定が優先される。
+    if (timelapsePlaying && timelapseDisplayedIndex !== null && timelapseIndex !== timelapseDisplayedIndex) {
+      setTimelapseIndex(timelapseDisplayedIndex);
+    }
+  }, [timelapsePlaying, timelapseIndex, timelapseDisplayedIndex]);
 
   useEffect(() => {
     if (!glPlaybackReady) {

@@ -4,12 +4,15 @@ import LabelWorker from '../../timelapse-standalone/labels.worker?worker';
 import { createLabelQueue } from '../../timelapse-standalone/playback';
 import type { TimelapseCacheEntry } from './useTimelapseController';
 
+export class TransientFrameError extends Error {}
+
 type Load = (meta: TimelapseFrameMeta, season: TimelapseSeason, signal: AbortSignal) => Promise<TimelapseCacheEntry>;
 type Job = {
   controller: AbortController;
   result: Promise<TimelapseCacheEntry>;
   entry?: TimelapseCacheEntry;
   labelsStarted?: boolean;
+  retryOnDisplay?: boolean;
 };
 
 // 表示用LRUとは別に、生盤面とGPU用データを合わせて原則24MiBまで保持する。
@@ -39,7 +42,8 @@ export class TimelapsePrefetch {
     const job = this.jobs.get(meta);
     this.jobs.delete(meta);
     this.targets = this.targets.filter(frame => frame !== meta);
-    return job;
+    // 先読み中に確定した一時障害だけを通常取得へ戻す。進行中の要求はそのまま引き継ぐ。
+    return job?.retryOnDisplay ? undefined : job;
   }
 
   update(frames: readonly TimelapseFrameMeta[], index: number, speed: number,
@@ -84,8 +88,11 @@ export class TimelapsePrefetch {
       const job: Job = { controller, result };
       this.jobs.set(meta, job);
       this.active++;
-      // エラーの通知と再試行は表示要求が元のPromiseを受け取った時に行う。
-      void result.then(entry => { job.entry = entry; }, () => {}).then(() => {
+      // 失敗も対象範囲に残し、pump自身では再送しない。
+      void result.then(entry => { job.entry = entry; }, error => {
+        job.retryOnDisplay = error instanceof TransientFrameError ||
+          (error instanceof DOMException && error.name === 'TimeoutError');
+      }).then(() => {
         this.active--;
         this.pump();
       });

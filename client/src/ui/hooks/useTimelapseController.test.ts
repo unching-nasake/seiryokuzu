@@ -30,12 +30,97 @@ function mountTimelapseController(doc: FakeDocument) {
   return { params, read: () => controller, unmount: () => act(() => render(null, root)) };
 }
 
+function gate<T>() {
+  let release!: (value: T) => void;
+  const promise = new Promise<T>(resolve => { release = resolve; });
+  return { promise, release };
+}
+
+function setupPlayback() {
+  vi.useFakeTimers();
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  const seasons = [1, 2].map(season_id => ({
+    season_id, season_number: season_id, start_unix: 0, end_unix: 1, max_layers: 10, assimilation_required_ticks: 10,
+  }));
+  vi.spyOn(api, 'listTimelapseSeasons').mockResolvedValue({ seasons });
+  vi.spyOn(api, 'listTimelapseFrames').mockImplementation(async id => ({
+    season: seasons[id - 1], factions: [], frames: (id === 1 ? [1, 2, 3] : [4]).map(frame => ({
+      id: frame, board_width: 4, board_height: 4, tick_number: frame, created_at: '',
+    })),
+  }));
+  const host = mountTimelapseController(doc);
+  act(() => host.read().setTimelapseSpeed(8));
+  return host;
+}
+
+const frameResponse = () => new Response(new Uint8Array(128));
+const flushPlayback = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
+async function nextPlayback() {
+  await act(async () => { await vi.advanceTimersToNextTimerAsync(); });
+  await flushPlayback();
+}
+
 describe('タイムラプスフレーム取得', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
+
+  it.each(['network', '429', '404', 'broken', 'pause', 'stop', 'seek', 'switch', 'repeat'])(
+    '8倍速の先読み失敗を表示時だけ再取得し、失効後は反映しない %s', async mode => {
+      const host = setupPlayback();
+      const first = gate<void>();
+      const retry = gate<Response>();
+      const calls = [0, 0, 0, 0, 0];
+      vi.stubGlobal('fetch', async (url: string) => {
+        const id = Number(url.match(/frames\/(\d+)/)![1]);
+        calls[id]++;
+        if (id !== 3) return frameResponse();
+        if (calls[id] > 1) return retry.promise;
+        await first.promise;
+        if (mode === 'network') throw new TypeError('offline');
+        if (mode === 'broken') return new Response(new Uint8Array(1));
+        return new Response(null, { status: mode === '404' ? 404 : 429 });
+      });
+      try {
+        await act(() => host.read().openTimelapse());
+        await flushPlayback();
+        expect(host.read().timelapseDisplayedIndex).toBe(0);
+        expect(calls.slice(1, 4)).toEqual([1, 1, 1]);
+        first.release();
+        await flushPlayback();
+        await nextPlayback();
+        expect(host.read().timelapseDisplayedIndex).toBe(1);
+        expect(calls[3]).toBe(1);
+        if (mode === 'pause') {
+          act(() => host.read().timelapseControls.bar.onTogglePlay());
+          expect(host.read().timelapsePlaying).toBe(false);
+          expect(calls[3]).toBe(1);
+          return;
+        }
+        if (mode === 'network' || mode === '429') retry.release(frameResponse());
+        await nextPlayback();
+        if (mode === '404' || mode === 'broken') {
+          expect(calls[3]).toBe(1);
+          expect(host.read().timelapseLoadFailed).toBe(true);
+          return;
+        }
+        expect(calls.slice(1, 4)).toEqual([1, 1, 2]);
+        if (mode === 'stop') act(() => host.read().timelapseControls.bar.onTogglePlay());
+        if (mode === 'seek') act(() => host.read().timelapseControls.bar.onSeekIndex(0));
+        if (mode === 'switch') await act(() => host.read().openTimelapse(2));
+        retry.release(mode === 'repeat' ? new Response(null, { status: 429 }) : frameResponse());
+        await flushPlayback();
+        expect(calls[3]).toBe(2);
+        expect(host.read().timelapseLoadFailed).toBe(mode === 'repeat');
+        expect(host.read().lastTimelapseFrameIdRef.current).toBe(
+          mode === 'seek' ? 1 : mode === 'switch' ? 4 : mode === 'repeat' || mode === 'stop' ? 2 : 3
+        );
+      } finally { host.unmount(); }
+    }
+  );
 
   it.each([80, 180])('8倍速で通信に%dmsかかる次のコマを重複取得せず表示する', async delay => {
     vi.useFakeTimers();
