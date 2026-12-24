@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { api, ApiError } from '../../shared/api';
-import { compressCellKeysToSpans, MAX_CESSION_SPANS } from '../../shared/cession';
+import { compressCellKeysToSpans, MAX_CESSION_SPANS, updateCellSpanRows } from '../../shared/cession';
 import {
   AbandonPreviewSummary,
   CELL_BYTES,
@@ -24,6 +24,11 @@ export interface AbandonRectDragState {
   editEpoch?: number;
 }
 
+export type AbandonSelectionUpdate = Set<number> | {
+  mode: 'add' | 'remove';
+  keys: readonly number[];
+};
+
 export interface AbandonCellStrokeState {
   active: boolean;
   pointerId: number;
@@ -34,7 +39,8 @@ export interface AbandonCellStrokeState {
   isTouch?: boolean;
   startedAt?: number;
   movedCell?: boolean;
-  snapshotBefore?: Set<number>;
+  // 未移動のタッチをピンチへ切り替える場合だけ、最初の1マスを戻す。
+  undoKey?: number;
   editEpoch?: number;
 }
 
@@ -160,7 +166,25 @@ export function useAbandonController({
   }, []);
 
   const syncAbandonSelectedKeys = useCallback(
-    (nextSet: Set<number>) => {
+    (update: AbandonSelectionUpdate): boolean => {
+      const bw = stateRef.current.boardWidth;
+      const bh = stateRef.current.boardHeight;
+      const nextSet = update instanceof Set ? update : abandonSelectedKeysRef.current;
+      let spans: CessionSpan[];
+      if (update instanceof Set) {
+        spans = compressCellKeysToSpans(nextSet, bw, bh);
+      } else {
+        const rows = new Set<number>();
+        for (const key of update.keys) {
+          if (update.mode === 'add') {
+            if (nextSet.has(key)) continue;
+            nextSet.add(key);
+          } else if (!nextSet.delete(key)) continue;
+          rows.add(Math.floor(key / bw));
+        }
+        if (!rows.size) return false;
+        spans = updateCellSpanRows(abandonSelectedSpansRef.current, nextSet, rows, bw, bh);
+      }
       // 選択範囲が変わったら未確定の見積もり・遅延応答・確認状態を即座に失効させる
       previewReqGenRef.current += 1;
       abandonEditEpochRef.current += 1;
@@ -170,13 +194,11 @@ export function useAbandonController({
       abandonPreviewOpenRef.current = false;
       setAbandonPreviewChangedNotice(null);
       abandonSelectedKeysRef.current = nextSet;
-      const bw = stateRef.current.boardWidth;
-      const bh = stateRef.current.boardHeight;
-      const spans = bw > 0 && bh > 0 && nextSet.size > 0 ? compressCellKeysToSpans(nextSet, bw, bh) : [];
       abandonSelectedSpansRef.current = spans;
       setAbandonSelectedCount(nextSet.size);
       setAbandonSpanCount(spans.length);
       requestOverlayRedraw();
+      return true;
     },
     [requestOverlayRedraw, stateRef]
   );
