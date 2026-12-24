@@ -111,6 +111,9 @@ pub async fn update_member_permissions(
         .unwrap_or(0)
         != 0;
 
+    if let Err(r) = crate::api::auth_api::verify_joined_generation(&mut tx, &headers, faction_id, target_uid).await {
+        return r;
+    }
     let target_row = match sqlx::query(
         "SELECT is_vice_leader FROM faction_members WHERE faction_id = ? AND user_id = ?",
     )

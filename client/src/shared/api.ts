@@ -471,17 +471,17 @@ export const api = {
       method: 'POST',
       headers: confirmedHeaders(actor),
     }),
-  leaveFaction: (id: number, actor: ConfirmedActor, username: string, faction: string) =>
+  leaveFaction: (id: number, actor: ConfirmedActor, username: string, faction: string, joinedGen: number) =>
     request<{ ok: boolean }>(`/api/factions/${id}/leave`, {
       method: 'POST',
-      headers: removalHeaders(actor, username, faction),
+      headers: { ...removalHeaders(actor, username, faction), 'X-Expected-Joined-Gen': String(joinedGen) },
     }),
-  transferLeader: (factionId: number, target_user_id: number, actor: ConfirmedActor) =>
+  transferLeader: (factionId: number, target_user_id: number, actor: ConfirmedActor, joinedGen: number) =>
     request<{ ok: boolean; new_leader_user_id: number }>(
       `/api/factions/${factionId}/transfer-leader`,
       {
         method: 'POST',
-        headers: confirmedHeaders(actor),
+        headers: { ...confirmedHeaders(actor), 'X-Expected-Joined-Gen': String(joinedGen) },
         body: JSON.stringify({ target_user_id }),
       }
     ),
@@ -522,11 +522,12 @@ export const api = {
     perms: {
       is_vice_leader: boolean;
     },
-    actor: ConfirmedActor
+    actor: ConfirmedActor,
+    joinedGen: number
   ) =>
     request<{ ok: boolean }>(`/api/factions/${factionId}/members/${userId}/permissions`, {
       method: 'PATCH',
-      headers: confirmedHeaders(actor),
+      headers: { ...confirmedHeaders(actor), 'X-Expected-Joined-Gen': String(joinedGen) },
       body: JSON.stringify(perms),
     }),
   updateFactionSettings: (

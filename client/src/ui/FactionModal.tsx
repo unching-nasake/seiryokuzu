@@ -301,11 +301,13 @@ export function FactionModal({
 
   const handleLeave = async () => {
     if (busyRef.current || isPhaseLocked || !user || !detail || detail.id !== myFactionId) return;
+    const member = detail.members.find(m => m.user_id === user.id);
+    if (!member) return;
     if (!window.confirm(`「${user.username}」が勢力「${detail.name}」から脱退しますか？\nこの勢力での塗り記録と自動塗り対象は削除され、再加入しても戻りません。`)) return;
     busyRef.current = true;
     setBusy(true);
     try {
-      await api.leaveFaction(myFactionId, user, user.username, detail.name);
+      await api.leaveFaction(myFactionId, user, user.username, detail.name, member.joined_gen);
       onToast('勢力から脱退しました', 'info');
       await onRefresh();
     } catch (err) {

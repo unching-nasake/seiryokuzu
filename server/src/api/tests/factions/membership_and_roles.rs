@@ -1400,6 +1400,36 @@ async fn leader_cannot_leave_must_transfer_or_dissolve() {
         StatusCode::OK
     );
 
+    let rejoin_addr = "127.0.0.2:12345".parse().unwrap();
+    let joined = member_joined_gen(&state.pool, fid, u_member).await;
+    let mut stale = auth_headers("tok_tr_leader");
+    stale.insert("x-expected-joined-gen", joined.to_string().parse().unwrap());
+    let mut leaving = auth_headers("tok_tr_member");
+    leaving.insert("x-expected-joined-gen", joined.to_string().parse().unwrap());
+    assert_eq!(leave_faction(ConnectInfo(rejoin_addr), State(state.clone()), leaving.clone(), Path(fid)).await.status(), StatusCode::OK);
+    assert_eq!(join_faction(ConnectInfo(rejoin_addr), State(state.clone()), auth_headers("tok_tr_member"), Path(fid)).await.status(), StatusCode::OK);
+    state.board.write().set_painter_in_place(5, 5, u_member as u32);
+    sqlx::query("UPDATE users SET auto_paint_enabled = 1 WHERE id = ?")
+        .bind(u_member).execute(&state.pool).await.unwrap();
+    let notices = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM user_notifications")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(leave_faction(ConnectInfo(rejoin_addr), State(state.clone()), leaving, Path(fid)).await.status(), StatusCode::CONFLICT);
+    assert_eq!(transfer_faction_leader(ConnectInfo(rejoin_addr), State(state.clone()), stale.clone(), Path(fid),
+        Json(TransferLeaderPayload { target_user_id: u_member })).await.status(), StatusCode::CONFLICT);
+    assert_eq!(update_member_permissions(ConnectInfo(rejoin_addr), State(state.clone()), stale, Path((fid, u_member)),
+        Json(UpdatePermissionsPayload { is_vice_leader: true })).await.status(), StatusCode::CONFLICT);
+
+    assert_eq!(state.board.read().painter_at(5, 5), u_member as u32);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT auto_paint_enabled FROM users WHERE id = ?")
+        .bind(u_member).fetch_one(&state.pool).await.unwrap(), 1);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM user_notifications")
+        .fetch_one(&state.pool).await.unwrap(), notices);
+    let mut fresh = auth_headers("tok_tr_leader");
+    fresh.insert("x-expected-joined-gen", member_joined_gen(&state.pool, fid, u_member)
+        .await.to_string().parse().unwrap());
+    assert_eq!(update_member_permissions(ConnectInfo(rejoin_addr), State(state.clone()), fresh.clone(), Path((fid, u_member)),
+        Json(UpdatePermissionsPayload { is_vice_leader: true })).await.status(), StatusCode::OK);
+
     // 1) 勢力主はそのまま脱退できない
     assert_eq!(
         leave_faction(
@@ -1461,7 +1491,7 @@ async fn leader_cannot_leave_must_transfer_or_dissolve() {
     let res = transfer_faction_leader(
         ConnectInfo(addr),
         State(state.clone()),
-        auth_headers("tok_tr_leader"),
+        fresh,
         Path(fid),
         Json(TransferLeaderPayload {
             target_user_id: u_member,
