@@ -16,7 +16,6 @@ export function BasicsTab({ season, confirmed }: { season: SeasonStatus; confirm
   const { isTouchUi } = useCompactViewport();
   const [touch, setTouch] = useState(isTouchUi);
   const map = confirmed && season.map_params;
-  const opening = season.phase === 'preparation' ? season.next_season_start_unix : season.season_start_unix;
   const rulesCfg = season.game_rules;
   const tickMin = Math.max(1, rulesCfg?.tick_interval_minutes ?? 5);
   const tickFmt = formatHelpTickInterval(tickMin);
@@ -57,16 +56,18 @@ export function BasicsTab({ season, confirmed }: { season: SeasonStatus; confirm
       <div class="help-section">
         <h3 id="guide-season">シーズンとTick</h3>
         <p>準備中と終了後は閲覧のみです。次のシーズンが開幕すると塗れるようになります。</p>
-        <Flow steps={[
-          '開幕' + (opening ? ' ' + formatJstShortDateTime(opening) : ''),
-          '開催中（' + tickFmt.everyLabel + '）',
-          '凍結' + (season.season_end_unix ? ' ' + formatJstShortDateTime(season.season_end_unix) : ''),
-          ...(season.phase === 'frozen' && season.next_season_start_unix
-            ? ['次の開幕 ' + formatJstShortDateTime(season.next_season_start_unix)] : []),
-        ]} />
-        {rulesCfg && <p>日本時間で{Math.floor(rulesCfg.season_origin_month / 100)}年{rulesCfg.season_origin_month % 100}月を起点に、
+        <p>通常の自動開催では、隣り合うシーズンは次の順で切り替わります。</p>
+        <Flow steps={['開幕24時間前に前季終了・凍結', '12時間前に準備開始', '開幕と同時に開催']} />
+        <p>初回の準備、手動での開催・凍結固定、Tick上限による早期凍結では、期間が異なることがあります。</p>
+        <ul class="help-list">
+          {confirmed && <li>現在の状態は{season.phase === 'active' ? '開催中' : season.phase === 'frozen' ? '凍結中' : '準備中'}です。</li>}
+          {!!season.season_start_unix && <li>日程上の開幕（日本時間） {formatJstShortDateTime(season.season_start_unix)}</li>}
+          {season.phase === 'active' && !!season.season_end_unix && <li>終了予定（日本時間） {formatJstShortDateTime(season.season_end_unix)}</li>}
+          {season.phase !== 'active' && !!season.next_season_start_unix && <li>次の開幕予定（日本時間） {formatJstShortDateTime(season.next_season_start_unix)}</li>}
+        </ul>
+        {rulesCfg && <p>通常の開幕日程は、日本時間で{Math.floor(rulesCfg.season_origin_month / 100)}年{rulesCfg.season_origin_month % 100}月を起点に、
           {rulesCfg.season_months}か月ごとの{rulesCfg.season_start_day}日
-          {String(rulesCfg.season_start_hour).padStart(2, '0')}時{String(rulesCfg.season_start_minute).padStart(2, '0')}分に開幕します（該当日がない月は月末）。
+          {String(rulesCfg.season_start_hour).padStart(2, '0')}時{String(rulesCfg.season_start_minute).padStart(2, '0')}分です（該当日がない月は月末）。
           終了Tickの上限は{season.max_ticks || rulesCfg.max_ticks}{rulesCfg.max_ticks_auto != null && (rulesCfg.max_ticks_auto ? '（自動算出）' : '（手動設定）')}です。通常の日程では暦上の終了日時が先なら、その時点で凍結します。</p>}
         <p>ゲーム内の定期ターンを<strong>Tick</strong>と呼びます（{rulesCfg ? '現在' : '標準例'} {tickFmt.everyLabel}）。通常のTickではAPを補充し、その後に自動塗りを実行します。詳しい条件は「AP・コスト」、言葉の意味は「用語集」で確認できます。</p>
       </div>

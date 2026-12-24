@@ -49,7 +49,7 @@ export function glossary(season: SeasonStatus): Term[] {
     },
     {
       category: '基本・時間・行動', title: 'シーズンフェーズ（準備・開催中・凍結）', link: 'guide-basics-start',
-      text: `「準備」は開幕前の待機期間、「開催中」は通常のプレイ期間、「凍結」はシーズン終了後の結果発表・閲覧専用期間です。`,
+      text: `通常の自動開催では次回開幕の24時間前に前季が終了し、12時間前に準備が始まります。初回・手動固定・早期凍結は例外です。「準備」は開幕前の待機期間、「開催中」は通常のプレイ期間、「凍結」はシーズン終了後の結果発表・閲覧専用期間です。`,
     },
     {
       category: '領土・中核', title: '中核マス（中核領土）', link: 'guide-territory-types',

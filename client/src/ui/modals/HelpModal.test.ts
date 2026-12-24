@@ -159,9 +159,27 @@ describe('HelpModal GitHubリンク', () => {
       resolve(response);
       show(await pending, response);
       expect(doc.body.findAll(el => el.getAttribute('role') === 'dialog')[0]).toBe(dialog);
+      expect(text()).toContain('開幕24時間前に前季終了・凍結');
+      expect(text()).toContain('12時間前に準備開始');
       expect(text()).toContain('横345');
       expect(text()).toContain('全体の63%');
       expect(text()).toContain('未提供の設定値は標準例');
+      const schedule = { ...response, season_start_unix: 4102444800, season_end_unix: 4102531200 };
+      show(schedule, response);
+      expect(text()).toContain('現在の状態は開催中');
+      expect(text()).toContain('日程上の開幕');
+      expect(text()).toContain('終了予定');
+      expect(text()).toContain('手動での開催・凍結固定');
+      for (const phase of ['frozen', 'preparation'] as const) {
+        show({ ...schedule, phase, next_season_start_unix: 4102617600 }, response);
+        expect(text()).toContain(phase === 'frozen' ? '現在の状態は凍結中' : '現在の状態は準備中');
+        expect(text()).toContain('次の開幕予定');
+        expect(text()).not.toContain('終了予定');
+      }
+      show({ ...schedule, phase: 'frozen', tick_number: 3, max_ticks: 3 }, response);
+      expect(text()).toContain('Tick上限による早期凍結');
+      expect(text()).not.toContain('次の開幕予定');
+      show(response, response);
       act(() => doc.body.findAll(el => el.textContent === 'AP・コスト')[0].click());
       expect(text()).toContain('19Tickごと');
       show({ ...response, season_id: 2 }, response);
