@@ -182,16 +182,9 @@ pub(super) async fn bootstrap_server_with_clock_and_push_flag(
                     .unwrap_or_else(|| rand::thread_rng().gen_range(1..=(1u64 << 50)));
                 let prev_params = match recorded_season_id {
                     Some(prev_sid) if prev_sid != season_id => {
-                        match db::load_map_meta(&pool, prev_sid).await {
-                            Ok(meta_opt) => meta_opt,
-                            Err(e) => {
-                                warn!(
-                                    "前シーズン ({}) のマップ設定読み込みに失敗したため規定値を使用します: {}",
-                                    prev_sid, e
-                                );
-                                None
-                            }
-                        }
+                        db::load_map_meta(&pool, prev_sid).await.map_err(|e| {
+                            format!("前シーズン ({prev_sid}) のマップ設定を読み込めないためシーズン切替を中止しました: {e}")
+                        })?
                     }
                     _ => None,
                 };

@@ -950,7 +950,16 @@ async fn bootstrap_server_releases_manual_preparation_only_for_the_scheduled_cyc
 
 #[tokio::test]
 async fn bootstrap_server_cross_season_rollover_resets_entities_and_advances_season() {
-    let (temp_dir, cfg) = temp_bootstrap_config("rollover");
+    check_offline_rollover(false).await;
+}
+
+#[tokio::test]
+async fn bootstrap_server_cross_season_rollover_defaults_only_for_missing_meta() {
+    check_offline_rollover(true).await;
+}
+
+async fn check_offline_rollover(missing_meta: bool) {
+    let (temp_dir, cfg) = temp_bootstrap_config(if missing_meta { "rollover_missing" } else { "rollover_invalid" });
     let ctx = bootstrap_server(cfg.clone()).await.expect("初回起動が成功すること");
     let prev_sid = ctx.state.current_season_id();
     let mut rules = ctx.state.current_game_rules();
@@ -984,24 +993,47 @@ async fn bootstrap_server_cross_season_rollover_resets_entities_and_advances_sea
     db::save_setting_in_tx(&mut tx, "last_active_cycle_id", &prev_cycle.to_string())
         .await
         .unwrap();
-    sqlx::query("UPDATE season_map_meta SET season_id = ? WHERE season_id = ?")
-        .bind(prev_sid)
-        .bind(sid)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM chunks WHERE season_id = ?")
-        .bind(sid)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
+    let rollover = season::cycle_start_utc(target_cycle, schedule) + chrono::Duration::days(3);
+    if missing_meta {
+        sqlx::query("DELETE FROM chunks WHERE season_id = ?")
+            .bind(prev_sid).execute(&mut *tx).await.unwrap();
+        sqlx::query("DELETE FROM season_map_meta WHERE season_id = ?")
+            .bind(prev_sid).execute(&mut *tx).await.unwrap();
+    } else {
+        sqlx::query("UPDATE season_map_meta SET max_lake_count = 3, max_lake_area_pct = 0 WHERE season_id = ?")
+            .bind(prev_sid).execute(&mut *tx).await.unwrap();
+    }
     tx.commit().await.unwrap();
-
     ctx.state.pool.close().await;
     drop(ctx);
 
-    let rollover = season::cycle_start_utc(target_cycle, schedule) + chrono::Duration::days(3);
+    if !missing_meta {
+        let err = bootstrap_server_with_clock(cfg.clone(), || rollover)
+            .await.err().expect("前期設定の破損時は切替前に停止すること");
+        assert!(err.contains("前シーズン") && err.contains("湖"), "{err}");
+        let opts = sqlx::sqlite::SqliteConnectOptions::new().filename(&cfg.db_path);
+        let pool = sqlx::SqlitePool::connect_with(opts).await.unwrap();
+        assert!(db::load_existing_board_only(&pool, sid).await.unwrap().is_none());
+        assert_eq!(db::load_setting_strict(&pool, "last_active_season_id").await.unwrap(), Some(prev_sid.to_string()));
+        assert_eq!(db::load_setting_strict(&pool, "last_active_cycle_id").await.unwrap(), Some(prev_cycle.to_string()));
+        assert_eq!(db::load_game_rules(&pool).await.unwrap(), rules);
+        let membership: (i64, i64) = sqlx::query_as(
+            "SELECT u.faction_id, f.season_id FROM users u JOIN factions f ON f.id = u.faction_id WHERE u.id = 1",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(membership, (1, prev_sid));
+        assert_eq!(sqlx::query("UPDATE season_map_meta SET max_lake_area_pct = 7 WHERE season_id = ? AND max_lake_area_pct = 0")
+            .bind(prev_sid).execute(&pool).await.unwrap().rows_affected(), 1);
+        pool.close().await;
+    }
+
     let ctx2 = bootstrap_server_with_clock(cfg, || rollover).await.expect("シーズン跨ぎ起動が成功すること");
+    let params = db::load_map_meta(&ctx2.state.pool, sid).await.unwrap().unwrap();
+    let mut expected_params = MapGenParams::default_with_seed(params.seed);
+    if !missing_meta {
+        expected_params.max_lake_count = Some(3);
+        expected_params.max_lake_area_pct = 7;
+    }
+    assert_eq!(params, expected_params);
     assert_eq!(ctx2.state.tick_number_at(rollover), 0);
     assert!(!ctx2.is_resumed_existing_season);
     let expected = schedule.max_ticks(target_cycle);
