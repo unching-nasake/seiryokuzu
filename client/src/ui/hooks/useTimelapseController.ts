@@ -327,6 +327,11 @@ export function useTimelapseController({
   const [timelapseSpeed, setTimelapseSpeed] = useState<number>(1);
   const [timelapseLoading, setTimelapseLoading] = useState<boolean>(false);
   const [timelapseLoadFailed, setTimelapseLoadFailed] = useState<boolean>(false);
+  const [timelapseOpenError, setTimelapseOpenError] = useState<{
+    message: string;
+    seasonId?: number;
+  } | null>(null);
+  const clearTimelapseOpenError = useCallback(() => setTimelapseOpenError(null), []);
   const [timelapseRetrySeq, setTimelapseRetrySeq] = useState<number>(0);
   const [timelapseLoadedState, setTimelapseLoadedState] = useState<{
     key: string;
@@ -687,11 +692,14 @@ export function useTimelapseController({
     setSwitching(true);
     setTimelapsePlaying(false);
     setTimelapseLoading(true);
+    setTimelapseOpenError(null);
     let keepLoadingForFirstFrame = false;
+    let targetSeasonId: number | undefined = seasonId;
     try {
       const { seasons: choices } = await api.listTimelapseSeasons(controller.signal);
       if (openGen !== timelapseSwitchGenRef.current) return;
       const selected = seasonId ?? choices[0]?.season_id;
+      targetSeasonId = selected;
       if (selected === undefined) {
         addToast('まだタイムラプス履歴がありません', 'info');
         return;
@@ -760,9 +768,12 @@ export function useTimelapseController({
       rendererRef.current?.requestRender();
     } catch (err) {
       if (openGen === timelapseSwitchGenRef.current) {
-        addToast(err instanceof FrameVersionMismatch
-          ? 'フレームの版が変わりました。対象シーズンのタイムラプスを開き直してください'
-          : (err as Error).message, 'error');
+        const message =
+          err instanceof FrameVersionMismatch
+            ? 'フレームの版が変わりました。対象シーズンのタイムラプスを開き直してください'
+            : (err as Error).message || 'タイムラプスの読み込みに失敗しました';
+        setTimelapseOpenError({ message, seasonId: targetSeasonId });
+        addToast(message, 'error');
       }
     } finally {
       if (openGen === timelapseSwitchGenRef.current) {
@@ -810,6 +821,7 @@ export function useTimelapseController({
     setTimelapseLoading(false);
     setTimelapsePlaying(false);
     setTimelapseMode(false);
+    setTimelapseOpenError(null);
     setSelected(null);
     setSwitching(false);
     setTimelapseFrames([]);
@@ -1156,6 +1168,8 @@ export function useTimelapseController({
     setTimelapseSpeed,
     timelapseLoading,
     timelapseLoadFailed,
+    timelapseOpenError,
+    clearTimelapseOpenError,
     timelapseDownloading,
     timelapseDownloadProgress,
     timelapseLeaderboard,

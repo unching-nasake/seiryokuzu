@@ -58,7 +58,7 @@ import {
   ToastKind,
 } from './notification/notificationHelpers';
 import { useSeasonNotices } from './notification/useSeasonNotices';
-import { pushCheckFresh, useExistingPushCheck, useWebPushController } from './notification/useWebPushController';
+import { type BrowserNotifFeedback, pushCheckFresh, useExistingPushCheck, useWebPushController } from './notification/useWebPushController';
 
 export {
   clearNotificationStorageState,
@@ -118,6 +118,7 @@ export interface UseNotificationControllerReturn {
   browserNotifEnabledRef: RefBox<boolean>;
   browserNotifPermission: NotificationPermission;
   browserNotifUnsupported: boolean;
+  browserNotifFeedback: BrowserNotifFeedback | null;
   webPushSubscribed: boolean;
   webPushSyncedUserIdRef: RefBox<number | null>;
   incomingJoinRequestCount: number;
@@ -265,6 +266,7 @@ export function useNotificationController({
       ? Notification.permission
       : 'denied'
   );
+  const [browserNotifFeedback, setBrowserNotifFeedback] = useState<BrowserNotifFeedback | null>(null);
   const [browserNotifUnsupported, setBrowserNotifUnsupported] = useState<boolean>(false);
   const browserNotifUnsupportedRef = useRef<boolean>(false);
 
@@ -1205,6 +1207,7 @@ export function useNotificationController({
     stateRef,
     unmountedRef,
     addToast,
+    setBrowserNotifFeedback,
     browserNotifEnabledRef,
     browserNotifUnsupportedRef,
     browserNotifBusyRef,
@@ -1640,6 +1643,7 @@ export function useNotificationController({
     syncWebPushSubscription,
     preparePushLogout,
     toggleBrowserNotif,
+    browserNotifFeedback,
     syncPhaseAndNotify,
     syncEndgameBoostAndNotify,
     clearSeasonNotificationsState,

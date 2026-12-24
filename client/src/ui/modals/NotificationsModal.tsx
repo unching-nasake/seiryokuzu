@@ -54,6 +54,7 @@ export interface NotificationsModalProps {
   browserNotifEnabled: boolean;
   browserNotifPermission?: NotificationPermission;
   browserNotifUnsupported?: boolean;
+  browserNotifFeedback?: { text: string; tone: 'info' | 'success' | 'error' } | null;
   webPushActive?: boolean;
   iosPwaHint?: boolean;
   onToggleBrowserNotif: () => void;
@@ -99,6 +100,7 @@ export function NotificationsModal({
   browserNotifEnabled,
   browserNotifPermission,
   browserNotifUnsupported = false,
+  browserNotifFeedback = null,
   webPushActive = false,
   iosPwaHint = false,
   onToggleBrowserNotif,
@@ -542,6 +544,24 @@ export function NotificationsModal({
                 {!notifSupported ? '非対応' : isDesktopOn ? 'ON' : 'OFF'}
               </button>
             </div>
+            {browserNotifFeedback && (
+              <div
+                class="muted-note"
+                role={browserNotifFeedback.tone === 'error' ? 'alert' : 'status'}
+                style={{
+                  marginTop: '6px',
+                  fontSize: '12px',
+                  color:
+                    browserNotifFeedback.tone === 'error'
+                      ? '#fca5a5'
+                      : browserNotifFeedback.tone === 'success'
+                        ? '#86efac'
+                        : undefined,
+                }}
+              >
+                {browserNotifFeedback.text}
+              </div>
+            )}
             {user && notifSupported && !hasPushLock() && (
               <div class="muted-note" style={{ marginTop: '6px', fontSize: '12px' }}>
                 このブラウザでは通知設定を他のタブと共有できません。

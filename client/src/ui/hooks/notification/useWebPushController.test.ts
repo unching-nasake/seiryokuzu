@@ -82,6 +82,7 @@ function setup() {
     setWebPushSubscribed: vi.fn(),
     closeActiveBrowserNotifs: vi.fn(),
     addToast: vi.fn(),
+    setBrowserNotifFeedback: vi.fn(),
   };
   return { ...useWebPushController(params as unknown as UseWebPushControllerParams), params, sub, manager };
 }
@@ -1193,4 +1194,35 @@ it.each(['default', 'granted'])('排他非対応でもゲストはタブ内でON
   expect(api.getMe).not.toHaveBeenCalled();
   expect(api.unsubscribePush).not.toHaveBeenCalled();
   expect(api.subscribePush).not.toHaveBeenCalled();
+});
+
+it('トーストOFF中でも権限拒否や共有設定保存失敗・排他不可のインライン案内を更新し成功時に解消する', async () => {
+  const { params, toggleBrowserNotif } = setup();
+
+  // 1) 通知権限が拒否されている場合（排他ロック利用可能時）
+  vi.stubGlobal('navigator', { locks: { request: vi.fn(async (_n: string, cb: () => unknown) => cb()) } });
+  params.browserNotifEnabledRef.current = false;
+  Object.assign(Notification, { permission: 'denied' });
+  await toggleBrowserNotif();
+  expect(params.setBrowserNotifFeedback).toHaveBeenLastCalledWith({
+    text: 'ブラウザの通知権限がブロックされています。ブラウザの設定から許可してください',
+    tone: 'error',
+  });
+
+  // 2) ログイン中かつ排他制御非対応の場合
+  vi.stubGlobal('navigator', {});
+  Object.assign(Notification, { permission: 'granted' });
+  await toggleBrowserNotif();
+  expect(params.setBrowserNotifFeedback).toHaveBeenLastCalledWith({
+    text: 'このブラウザではタブ間の排他制御が使えないため、通知を ON にできません',
+    tone: 'error',
+  });
+
+  // 3) ゲストで権限許可済み -> 代替ON成功時に古いエラー案内を解消する
+  params.stateRef.current.user = null;
+  params.tryEnableBrowserNotifWithTest.mockImplementation(async () => {
+    params.browserNotifEnabledRef.current = true;
+  });
+  await toggleBrowserNotif();
+  expect(params.setBrowserNotifFeedback).toHaveBeenLastCalledWith(null);
 });

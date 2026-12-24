@@ -133,6 +133,7 @@ export interface GameModalsHostProps {
   browserNotifEnabled: boolean;
   browserNotifPermission: NotificationPermission;
   browserNotifUnsupported: boolean;
+  browserNotifFeedback?: { text: string; tone: 'info' | 'success' | 'error' } | null;
   webPushSubscribed: boolean;
   iosPwaHint: boolean;
   notifModalBusyRef: RefBox<boolean>;
@@ -343,6 +344,7 @@ export function GameModalsHost({
   browserNotifEnabled,
   browserNotifPermission,
   browserNotifUnsupported,
+  browserNotifFeedback,
   webPushSubscribed,
   iosPwaHint,
   notifModalBusyRef,
@@ -765,6 +767,7 @@ export function GameModalsHost({
           browserNotifEnabled={browserNotifEnabled}
           browserNotifPermission={browserNotifPermission}
           browserNotifUnsupported={browserNotifUnsupported && !isWebPushSupported()}
+          browserNotifFeedback={browserNotifFeedback}
           webPushActive={webPushSubscribed}
           iosPwaHint={iosPwaHint}
           onToggleBrowserNotif={() => void toggleBrowserNotif()}

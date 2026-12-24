@@ -65,6 +65,9 @@ export interface BottomHudHostProps {
     timelapseSpeed: number;
     timelapseLoading: boolean;
     timelapseLoadFailed: boolean;
+    timelapseOpenError?: { message: string; seasonId?: number } | null;
+    onRetryOpenTimelapse?: (seasonId?: number) => void;
+    onDismissTimelapseOpenError?: () => void;
     timelapseDownloading?: boolean;
     timelapseDownloadProgress?: number | null;
     showTimelapseLeaderboard?: boolean;
@@ -235,6 +238,9 @@ export function BottomHudHost(props: BottomHudHostProps) {
         timelapseSpeed={timelapse.timelapseSpeed}
         timelapseLoading={timelapse.timelapseLoading}
         timelapseLoadFailed={timelapse.timelapseLoadFailed}
+        openError={timelapse.timelapseOpenError}
+        onRetryOpen={timelapse.onRetryOpenTimelapse}
+        onDismissOpenError={timelapse.onDismissTimelapseOpenError}
         {...timelapse.timelapseControls.bar}
         {...timelapse.timelapseSeasonControls}
         downloading={timelapse.timelapseDownloading}

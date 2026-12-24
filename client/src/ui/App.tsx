@@ -384,6 +384,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     browserNotifEnabledRef,
     browserNotifPermission,
     browserNotifUnsupported,
+    browserNotifFeedback,
     webPushSubscribed,
     webPushSyncedUserIdRef,
     incomingJoinRequestCount,
@@ -484,6 +485,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     setTimelapseSpeed,
     timelapseLoading,
     timelapseLoadFailed,
+    timelapseOpenError,
+    clearTimelapseOpenError,
     timelapseDownloading,
     timelapseDownloadProgress,
     timelapseLeaderboard,
@@ -2161,6 +2164,41 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           onOpenFactionModal={() => setModal('faction')}
           onDismissOnboarding={() => setOnboardingDismissed(true)}
         />
+        {!timelapseMode && timelapseOpenError && (
+          <div
+            role="alert"
+            class="hud-banner"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+              flexWrap: 'wrap',
+              background: 'rgba(127, 29, 29, 0.92)',
+              border: '1px solid rgba(248, 113, 113, 0.5)',
+              color: '#fecaca',
+              pointerEvents: 'auto',
+            }}
+          >
+            <span>{timelapseOpenError.message}</span>
+            <span style={{ display: 'inline-flex', gap: '6px' }}>
+              <button
+                type="button"
+                class="btn btn-sm btn-gold"
+                onClick={() => void openTimelapse(timelapseOpenError.seasonId)}
+              >
+                再試行
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                onClick={clearTimelapseOpenError}
+              >
+                閉じる
+              </button>
+            </span>
+          </div>
+        )}
         <ToastStack
           toasts={toasts}
           canOpenNotifications={modal === null && !hasConfirmModal}
@@ -2250,6 +2288,9 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           timelapseSpeed,
           timelapseLoading,
           timelapseLoadFailed,
+          timelapseOpenError,
+          onRetryOpenTimelapse: (seasonId) => void openTimelapse(seasonId),
+          onDismissTimelapseOpenError: clearTimelapseOpenError,
           timelapseDownloading,
           timelapseDownloadProgress,
           showTimelapseLeaderboard,
@@ -2536,6 +2577,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         browserNotifEnabled={browserNotifEnabled}
         browserNotifPermission={browserNotifPermission}
         browserNotifUnsupported={browserNotifUnsupported}
+        browserNotifFeedback={browserNotifFeedback}
         webPushSubscribed={webPushSubscribed}
         iosPwaHint={iosPwaHint}
         notifModalBusyRef={notifModalBusyRef}

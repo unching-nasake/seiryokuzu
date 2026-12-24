@@ -21,12 +21,18 @@ import {
   waitForWorker,
 } from './notificationHelpers';
 
+export interface BrowserNotifFeedback {
+  text: string;
+  tone: 'info' | 'success' | 'error';
+}
+
 export interface UseWebPushControllerParams {
   resyncSession: (err: unknown, id: string) => boolean;
   stateRef: RefBox<{ user: UserProfile | null }>;
   logoutBusyRef: RefBox<boolean>;
   unmountedRef: RefBox<boolean>;
   addToast: AddToastFn;
+  setBrowserNotifFeedback?: Dispatch<StateUpdater<BrowserNotifFeedback | null>>;
   browserNotifEnabledRef: RefBox<boolean>;
   browserNotifUnsupportedRef: RefBox<boolean>;
   browserNotifBusyRef: RefBox<boolean>;
@@ -124,6 +130,7 @@ export function useWebPushController(params: UseWebPushControllerParams) {
     stateRef,
     unmountedRef,
     addToast,
+    setBrowserNotifFeedback,
     browserNotifEnabledRef,
     browserNotifUnsupportedRef,
     browserNotifBusyRef,
@@ -589,12 +596,16 @@ export function useWebPushController(params: UseWebPushControllerParams) {
 
   const toggleBrowserNotif = useCallback(async () => {
     if (browserNotifBusyRef.current || logoutBusyRef.current) return;
+    const reportFeedback = (text: string, tone: 'info' | 'success' | 'error') => {
+      setBrowserNotifFeedback?.({ text, tone });
+      addToast(text, tone);
+    };
     const generation = pushGeneration.current;
     // 未ログインのタブには共有購読や他タブの設定を変更する権限がない。
     if (!stateRef.current.user && browserNotifEnabledRef.current) {
       setGuestNotifOff(true);
       stopBrowserNotifications();
-      addToast('このタブのブラウザ通知を OFF にしました', 'info');
+      reportFeedback('このタブのブラウザ通知を OFF にしました', 'info');
       return;
     }
     if (
@@ -604,7 +615,7 @@ export function useWebPushController(params: UseWebPushControllerParams) {
       typeof Notification !== 'function'
     ) {
       syncBrowserNotifPermission();
-      addToast('このブラウザはデスクトップ通知に対応していません', 'error');
+      reportFeedback('このブラウザはデスクトップ通知に対応していません', 'error');
       return;
     }
     if (browserNotifEnabledRef.current && Notification.permission === 'granted') {
@@ -613,12 +624,12 @@ export function useWebPushController(params: UseWebPushControllerParams) {
         const owner = stateRef.current.user?.logout_id;
         const ok = await unsubscribeWebPush(true);
         if (!unmountedRef.current && generation === pushGeneration.current && stateRef.current.user?.logout_id === owner) {
-          if (!ok) addToast('通知の解除が未完了のため設定は ON のままです。再試行してください', 'error');
+          if (!ok) reportFeedback('通知の解除が未完了のため設定は ON のままです。再試行してください', 'error');
           else if (!hasPushLock()) {
-            addToast('このブラウザのPush購読を解除し、このタブの通知を停止しました。他のタブのブラウザ通知は変わりません', 'info');
+            reportFeedback('このブラウザのPush購読を解除し、このタブの通知を停止しました。他のタブのブラウザ通知は変わりません', 'info');
           } else if (unsavedOffSessionRef.current === owner) {
-            addToast('通知設定を保存できませんでした。このタブでは通知を停止しましたが、再読み込みすると戻る場合があります', 'error');
-          } else addToast('ブラウザ・バックグラウンド通知を OFF にしました', 'info');
+            reportFeedback('通知設定を保存できませんでした。このタブでは通知を停止しましたが、再読み込みすると戻る場合があります', 'error');
+          } else reportFeedback('ブラウザ・バックグラウンド通知を OFF にしました', 'info');
         }
       } finally {
         if (generation === pushGeneration.current) browserNotifBusyRef.current = false;
@@ -630,7 +641,7 @@ export function useWebPushController(params: UseWebPushControllerParams) {
     const id = stateRef.current.user?.logout_id;
     const checkPushLock = () => {
       if (hasPushLock()) return true;
-      addToast('このブラウザではタブ間の排他制御が使えないため、通知を ON にできません', 'error');
+      reportFeedback('このブラウザではタブ間の排他制御が使えないため、通知を ON にできません', 'error');
       return false;
     };
     // ログイン中は共有設定を保存できる場合だけ権限要求・テスト通知へ進む。
@@ -643,7 +654,10 @@ export function useWebPushController(params: UseWebPushControllerParams) {
       if (uid === undefined) {
         const current = () => !cancelled() && Notification.permission === 'granted';
         if (current()) await tryEnableBrowserNotifWithTest(current);
-        if (current()) setGuestNotifOff(!browserNotifEnabledRef.current);
+        if (current()) {
+          setGuestNotifOff(!browserNotifEnabledRef.current);
+          if (browserNotifEnabledRef.current) setBrowserNotifFeedback?.(null);
+        }
         return;
       }
       const valid = (requireEnabled = initial.enabled) => {
@@ -698,13 +712,16 @@ export function useWebPushController(params: UseWebPushControllerParams) {
         if (ok) {
           await showServiceWorkerTestNotification(current);
           if (!current()) return;
-          addToast('バックグラウンド通知を ON にしました', 'success');
+          reportFeedback('バックグラウンド通知を ON にしました', 'success');
           return;
         }
       }
       if (current() && checkPushLock()) {
         // 別タブの通知設定同期などで Push が先に復旧したら、代替テストの遅い結果を採用しない。
         await tryEnableBrowserNotifWithTest(() => current() && !webPushSubscribedRef.current, push ? undefined : confirm);
+        if (current() && browserNotifEnabledRef.current) {
+          setBrowserNotifFeedback?.(null);
+        }
       }
     };
 
@@ -719,7 +736,7 @@ export function useWebPushController(params: UseWebPushControllerParams) {
     }
     if (Notification.permission === 'denied') {
       syncBrowserNotifPermission();
-      addToast(
+      reportFeedback(
         'ブラウザの通知権限がブロックされています。ブラウザの設定から許可してください',
         'error'
       );
@@ -734,17 +751,18 @@ export function useWebPushController(params: UseWebPushControllerParams) {
         await enableAfterPermission();
       } else {
         syncBrowserNotifPermission();
-        addToast('ブラウザ通知の許可が得られませんでした', 'info');
+        reportFeedback('ブラウザ通知の許可が得られませんでした', 'info');
       }
     } catch {
       if (cancelled()) return;
       syncBrowserNotifPermission();
-      addToast('ブラウザ通知の許可リクエストに失敗しました', 'error');
+      reportFeedback('ブラウザ通知の許可リクエストに失敗しました', 'error');
     } finally {
       if (generation === pushGeneration.current) browserNotifBusyRef.current = false;
     }
   }, [
     addToast,
+    setBrowserNotifFeedback,
     browserNotifBusyRef,
     unsavedOffSessionRef,
     browserNotifEnabledRef,

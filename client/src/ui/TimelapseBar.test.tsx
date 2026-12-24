@@ -433,4 +433,28 @@ describe('TimelapseBar 折りたたみ操作', () => {
     );
     expect(findButtonByText('交戦線')).toBeUndefined();
   });
+
+  it('openError があるときはインラインでエラー表示し再試行・閉じるを実行できる', () => {
+    const onRetryOpen = vi.fn();
+    const onDismissOpenError = vi.fn();
+    render(
+      <TimelapseBar
+        {...makeProps({
+          openError: { message: '切替失敗', seasonId: 2 },
+          onRetryOpen,
+          onDismissOpenError,
+        })}
+      />,
+      container as unknown as Element
+    );
+    const alerts = container.findAll((el) => el.getAttribute('role') === 'alert');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].textContent).toContain('切替失敗');
+
+    findButtonByText('再試行')!.click();
+    expect(onRetryOpen).toHaveBeenCalledWith(2);
+
+    findButtonByText('閉じる')!.click();
+    expect(onDismissOpenError).toHaveBeenCalledOnce();
+  });
 });

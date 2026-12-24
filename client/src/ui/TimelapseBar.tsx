@@ -30,6 +30,9 @@ export interface TimelapseBarProps extends Partial<TimelapseSeasonControls> {
   timelapseLoading: boolean;
   timelapseLoadFailed?: boolean;
   onRetryFrame?: () => void;
+  openError?: { message: string; seasonId?: number } | null;
+  onRetryOpen?: (seasonId?: number) => void;
+  onDismissOpenError?: () => void;
   onClose?: () => void;
   onSeekIndex: (idx: number) => void;
   onPrev: () => void;
@@ -78,6 +81,9 @@ export function TimelapseBar(props: TimelapseBarProps) {
     timelapseLoading,
     timelapseLoadFailed = false,
     onRetryFrame,
+    openError = null,
+    onRetryOpen,
+    onDismissOpenError,
     onClose,
     onSeekIndex,
     onPrev,
@@ -529,6 +535,48 @@ export function TimelapseBar(props: TimelapseBarProps) {
       </div>
 
       <div class="timelapse-controls">
+        {openError && (
+          <div
+            role="alert"
+            style={{
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+              flexWrap: 'wrap',
+              fontSize: '12px',
+              color: '#fca5a5',
+              padding: '6px 8px',
+              marginBottom: '6px',
+              borderRadius: '6px',
+              background: 'rgba(239, 68, 68, 0.16)',
+              border: '1px solid rgba(239, 68, 68, 0.35)',
+            }}
+          >
+            <span>{openError.message}</span>
+            <span style={{ display: 'inline-flex', gap: '6px' }}>
+              {onRetryOpen && (
+                <button
+                  type="button"
+                  class="btn btn-sm btn-gold"
+                  onClick={() => onRetryOpen(openError.seasonId)}
+                >
+                  再試行
+                </button>
+              )}
+              {onDismissOpenError && (
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  onClick={onDismissOpenError}
+                >
+                  閉じる
+                </button>
+              )}
+            </span>
+          </div>
+        )}
         <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
           <button
             class="btn btn-sm"

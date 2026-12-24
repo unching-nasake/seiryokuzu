@@ -792,4 +792,81 @@ describe('timelapse LRU cache helpers', () => {
       render(null, container);
     }
   });
+
+  it('初回取得・切替失敗時に旧盤面を温存して timelapseOpenError を保持し、再試行成功後に解消する', async () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc);
+    const seasons = [1, 2].map((season_id) => ({
+      season_id,
+      season_number: season_id,
+      start_unix: 0,
+      end_unix: 1,
+      max_layers: 10,
+      assimilation_required_ticks: 10,
+    }));
+    const frameMeta = (season_id: number) => ({
+      id: season_id * 10,
+      tick_number: 1,
+      created_at: '2026-01-01T00:00:00Z',
+      board_width: 4,
+      board_height: 4,
+      faction_count: 0,
+      cell_bytes: 8,
+    });
+    const listSeasons = vi.spyOn(api, 'listTimelapseSeasons').mockResolvedValue({ seasons });
+    const listFrames = vi.spyOn(api, 'listTimelapseFrames').mockRejectedValueOnce(new Error('取得失敗'));
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(4 * 4 * 8), { status: 200 })));
+
+    const m = mountTimelapseController(doc);
+    try {
+      // 1) 初回入室失敗 -> timelapseOpenError が保持される
+      await act(async () => {
+        await m.read().openTimelapse(1);
+      });
+      expect(m.read().timelapseMode).toBe(false);
+      expect(m.read().timelapseOpenError).toEqual({ message: '取得失敗', seasonId: 1 });
+
+      // 2) 再試行成功 -> エラーが解消されタイムラプスへ入室する
+      listFrames.mockResolvedValueOnce({
+        season: {
+          season_id: 1,
+          season_number: 1,
+          status: 'active',
+          board_width: 4,
+          board_height: 4,
+          start_unix: 0,
+          end_unix: 1,
+          max_layers: 10,
+          assimilation_required_ticks: 10,
+        },
+        frames: [frameMeta(1)],
+        factions: [],
+        alliance_history: [],
+        diplomacy_snapshots: [],
+        events: [],
+      } as never);
+      await act(async () => {
+        await m.read().openTimelapse(m.read().timelapseOpenError?.seasonId);
+      });
+      expect(m.read().timelapseMode).toBe(true);
+      expect(m.read().timelapseOpenError).toBeNull();
+
+      // 3) 別シーズン切替失敗 -> 旧盤面 (season 1) を温存したままエラーを保持する
+      listFrames.mockRejectedValueOnce(new Error('切替失敗'));
+      await act(async () => {
+        await m.read().openTimelapse(2);
+      });
+      expect(m.read().timelapseMode).toBe(true);
+      expect(m.read().timelapseSeasonControls.selectedSeasonId).toBe(1);
+      expect(m.read().timelapseOpenError).toEqual({ message: '切替失敗', seasonId: 2 });
+
+      // 4) 閉じるボタン相当で解消できる
+      act(() => m.read().clearTimelapseOpenError());
+      expect(m.read().timelapseOpenError).toBeNull();
+    } finally {
+      listSeasons.mockRestore();
+      listFrames.mockRestore();
+      m.unmount();
+    }
+  });
 });

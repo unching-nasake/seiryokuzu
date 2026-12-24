@@ -354,4 +354,19 @@ describe('NotificationsModal', () => {
     expect(getToggle().textContent).toBe('ON');
     expect(isToastDisabled()).toBe(false);
   });
+
+  it('browserNotifFeedback をトーストOFF時にもインライン表示する', async () => {
+    setToastDisabled(true);
+    renderModal({
+      browserNotifFeedback: {
+        text: 'ブラウザの通知権限がブロックされています。ブラウザの設定から許可してください',
+        tone: 'error',
+      },
+    });
+    await flushEffects();
+
+    const alerts = container.findAll((el) => el.getAttribute('role') === 'alert');
+    expect(alerts.some((el) => el.textContent.includes('ブラウザの通知権限がブロックされています'))).toBe(true);
+    setToastDisabled(false);
+  });
 });
