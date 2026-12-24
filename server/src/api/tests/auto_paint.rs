@@ -1421,6 +1421,7 @@ async fn rejoin_then_faction_disables_allows_personal_off_with_version() {
         auth_headers("tok_rejoin_off_leader"),
         Path(1),
         Json(FactionSettingsPayload {
+            expected_join_policy: None,
             allow_auto_paint: Some(false),
             ..Default::default()
         }),
@@ -1488,6 +1489,7 @@ async fn rejoin_then_faction_disables_allows_personal_off_with_version() {
         auth_headers("tok_rejoin_off_leader"),
         Path(1),
         Json(FactionSettingsPayload {
+            expected_join_policy: None,
             allow_auto_paint: Some(true),
             ..Default::default()
         }),

@@ -41,6 +41,7 @@ async fn update_faction_settings_emits_update_on_join_policy_change_and_notifies
         auth_headers("tok_ls"),
         Path(fid),
         Json(FactionSettingsPayload {
+            expected_join_policy: None,
             allow_auto_paint: Some(true),
             allow_member_declare_war: None,
             allow_member_recolor: None,
@@ -74,6 +75,7 @@ async fn update_faction_settings_emits_update_on_join_policy_change_and_notifies
         auth_headers("tok_ls"),
         Path(fid),
         Json(FactionSettingsPayload {
+            expected_join_policy: None,
             allow_auto_paint: Some(true),
             allow_member_declare_war: None,
             allow_member_recolor: None,
@@ -137,6 +139,7 @@ async fn update_faction_settings_rejects_invalid_join_policy() {
             auth_headers("tok_jp_l"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(false),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -181,6 +184,7 @@ async fn update_faction_settings_skips_noop_and_dedups_color_plus_policy() {
         auth_headers("tok_set_l"),
         Path(fid),
         Json(FactionSettingsPayload {
+            expected_join_policy: None,
             allow_auto_paint: Some(true),
             allow_member_declare_war: None,
             allow_member_recolor: None,
@@ -202,6 +206,7 @@ async fn update_faction_settings_skips_noop_and_dedups_color_plus_policy() {
         auth_headers("tok_set_l"),
         Path(fid),
         Json(FactionSettingsPayload {
+            expected_join_policy: None,
             allow_auto_paint: Some(true),
             allow_member_declare_war: None,
             allow_member_recolor: None,
@@ -281,6 +286,7 @@ async fn allow_member_recolor_and_can_recolor_permissions_work_and_notify_privat
             auth_headers("tok_rc_api_l"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: Some(true),
                 allow_member_recolor: None,
@@ -313,6 +319,7 @@ async fn allow_member_recolor_and_can_recolor_permissions_work_and_notify_privat
             auth_headers("tok_rc_api_l"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: None,
                 allow_member_recolor: Some(false),
@@ -460,6 +467,7 @@ async fn vice_leader_cannot_change_faction_color_but_can_change_join_policy() {
         auth_headers("tok_vl_set_v"),
         Path(fid),
         Json(FactionSettingsPayload {
+            expected_join_policy: None,
             allow_auto_paint: Some(true),
             allow_member_declare_war: None,
             allow_member_recolor: None,
@@ -476,6 +484,7 @@ async fn vice_leader_cannot_change_faction_color_but_can_change_join_policy() {
         auth_headers("tok_vl_set_v"),
         Path(fid),
         Json(FactionSettingsPayload {
+            expected_join_policy: None,
             allow_auto_paint: Some(true),
             allow_member_declare_war: None,
             allow_member_recolor: None,
@@ -502,6 +511,7 @@ async fn vice_leader_cannot_change_faction_color_but_can_change_join_policy() {
             auth_headers("tok_vl_set_v"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(false),
                 allow_member_declare_war: Some(true),
                 allow_member_recolor: Some(false),
@@ -524,6 +534,7 @@ async fn vice_leader_cannot_change_faction_color_but_can_change_join_policy() {
             auth_headers("tok_vl_set_l"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(false),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -603,6 +614,7 @@ async fn join_policy_closed_blocks_join_and_requests_and_clears_pending() {
             auth_headers("tok_jpc_l"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(false),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -622,6 +634,7 @@ async fn join_policy_closed_blocks_join_and_requests_and_clears_pending() {
             auth_headers("tok_jpc_v"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(false),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -667,6 +680,7 @@ async fn join_policy_closed_blocks_join_and_requests_and_clears_pending() {
             auth_headers("tok_jpc_l"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(false),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -708,11 +722,35 @@ async fn join_policy_closed_blocks_join_and_requests_and_clears_pending() {
     state.faction_settings_cooldown.clear();
     assert_eq!(
         update_faction_settings(
+            ConnectInfo("127.0.0.2:12345".parse().unwrap()),
+            State(state.clone()),
+            auth_headers("tok_jpc_l"),
+            Path(fid),
+            Json(FactionSettingsPayload {
+                expected_join_policy: Some(0),
+                allow_auto_paint: Some(false),
+                allow_member_declare_war: None,
+                allow_member_recolor: None,
+                join_policy: Some(2),
+                color_id: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM faction_join_requests WHERE faction_id = ?")
+        .bind(fid).fetch_one(&state.pool).await.unwrap(), 1);
+    assert_eq!(crate::db::list_user_notifications(&state.pool, 1, leader, 60).await.unwrap().1, unread_before);
+    assert_eq!(
+        update_faction_settings(
             ConnectInfo(addr),
             State(state.clone()),
             auth_headers("tok_jpc_l"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: Some(1),
                 allow_auto_paint: Some(false),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -828,6 +866,7 @@ async fn policy_change_clears_invalidated_rows_cooldowns_and_notifies_applicants
             auth_headers("tok_pol_l"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -886,6 +925,7 @@ async fn policy_change_clears_invalidated_rows_cooldowns_and_notifies_applicants
             auth_headers("tok_pol_l"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -965,6 +1005,7 @@ async fn policy_change_clears_invalidated_rows_cooldowns_and_notifies_applicants
             auth_headers("tok_pol_l"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,

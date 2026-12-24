@@ -246,6 +246,7 @@ async fn admin_delete_and_recolor_faction_persist_chunks_in_same_tx() {
         auth_headers("tok_dl"),
         Path(1),
         Json(FactionSettingsPayload {
+            expected_join_policy: None,
             allow_auto_paint: Some(true),
             allow_member_declare_war: None,
             allow_member_recolor: None,

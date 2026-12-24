@@ -292,6 +292,7 @@ pub struct FactionSettingsPayload {
     pub allow_member_recolor: Option<bool>,
     #[serde(default)]
     pub join_policy: Option<i64>,
+    pub expected_join_policy: Option<i64>,
     #[serde(default)]
     pub color_id: Option<i64>,
 }
@@ -596,6 +597,12 @@ pub async fn update_faction_settings(
         Ok(p) => p,
         Err(e) => return api_internal_err("勢力参加方針取得失敗", e),
     };
+    if join_policy.is_some() && (payload.expected_join_policy.is_some()
+        || headers.contains_key("x-expected-user-id"))
+        && (payload.expected_join_policy.is_none() || payload.expected_join_policy != tx_old_join_policy)
+    {
+        return api_err_with_code(StatusCode::CONFLICT, "actor_changed", "参加方式が変わりました。再確認してください");
+    }
     // 省略された項目は DB の現在値を維持する
     if let Err(e) = sqlx::query(
         "UPDATE factions SET allow_auto_paint = COALESCE(?, allow_auto_paint), allow_member_declare_war = COALESCE(?, allow_member_declare_war), allow_member_recolor = COALESCE(?, allow_member_recolor), join_policy = COALESCE(?, join_policy), color_id = COALESCE(?, color_id) WHERE id = ? AND season_id = ?",

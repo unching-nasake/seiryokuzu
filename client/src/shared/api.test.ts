@@ -54,7 +54,8 @@ describe('api client', () => {
     await api.transferLeader(3, 4, actor, 7);
     await api.dissolveFaction(3, actor);
     await api.updatePermissions(3, 4, { is_vice_leader: true }, actor, 7);
-    await api.updateFactionSettings(3, { join_policy: 1 }, actor);
+    await api.updateFactionSettings(3, { join_policy: 1, expected_join_policy: 0 }, actor);
+    expect(JSON.parse(String(fetchMock.mock.calls[7][1]?.body))).toEqual({ join_policy: 1, expected_join_policy: 0 });
     await api.renameFaction(3, '新勢力名', actor, '旧勢力名');
     await api.respondCeasefire(7, true, actor);
     await api.cancelCeasefire(7, actor);

@@ -247,6 +247,7 @@ async fn faction_create_and_join_request_tick_cooldowns_respect_rules_and_tick_d
                 auth_headers(tok),
                 Path(fid),
                 Json(FactionSettingsPayload {
+                    expected_join_policy: None,
                     allow_auto_paint: Some(true),
                     allow_member_declare_war: None,
                     allow_member_recolor: None,
@@ -509,6 +510,7 @@ async fn join_request_single_cap_cancel_and_joined_other_notifications_and_409_e
                 auth_headers(tok),
                 Path(*fid),
                 Json(FactionSettingsPayload {
+                    expected_join_policy: None,
                     allow_auto_paint: Some(true),
                     allow_member_declare_war: None,
                     allow_member_recolor: None,
@@ -824,6 +826,7 @@ async fn accept_join_request_clears_cooldown_so_reapply_after_leave_succeeds() {
             auth_headers("tok_acc_cd_l"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -968,6 +971,7 @@ async fn cancel_join_request_marks_demoted_manager_notification_read() {
             auth_headers("tok_dem_l"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -1109,6 +1113,7 @@ async fn get_me_reports_faction_create_and_join_request_cooldowns() {
             auth_headers("tok_me_cd_l"),
             Path(fid_l),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -1489,6 +1494,7 @@ async fn update_faction_settings_partial_color_change_preserves_approval_policy_
             auth_headers("tok_pl"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(false),
                 join_policy: Some(JOIN_POLICY_APPROVAL),
                 ..Default::default()
@@ -1521,6 +1527,7 @@ async fn update_faction_settings_partial_color_change_preserves_approval_policy_
             auth_headers("tok_pl"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 color_id: Some(7),
                 ..Default::default()
             }),
@@ -1557,6 +1564,7 @@ async fn update_faction_settings_partial_color_change_preserves_approval_policy_
             auth_headers("tok_pl"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 join_policy: Some(JOIN_POLICY_OPEN),
                 ..Default::default()
             }),

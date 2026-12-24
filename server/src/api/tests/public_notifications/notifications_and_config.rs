@@ -330,6 +330,7 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
                 auth_headers(tok),
                 Path(fid),
                 Json(FactionSettingsPayload {
+                    expected_join_policy: None,
                     allow_auto_paint: Some(true),
                     allow_member_declare_war: None,
                     allow_member_recolor: None,
@@ -568,6 +569,7 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
             auth_headers("tok_cd_a"),
             Path(fid_a),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(false),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -587,6 +589,7 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
             auth_headers("tok_cd_a"),
             Path(fid_a),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,

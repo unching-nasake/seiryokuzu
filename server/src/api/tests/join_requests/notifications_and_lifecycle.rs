@@ -207,6 +207,7 @@ async fn leave_faction_and_admin_delete_user_cleanup_join_requests() {
             auth_headers("tok_il"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(false),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -361,6 +362,7 @@ async fn clearing_join_requests_notifies_target_faction_managers() {
             auth_headers("tok_mgr_jr"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -522,6 +524,7 @@ async fn accept_join_request_stale_cleanup_notifies_other_managers() {
         auth_headers("tok_st_la"),
         Path(fid_a),
         Json(FactionSettingsPayload {
+            expected_join_policy: None,
             allow_auto_paint: Some(false),
             allow_member_declare_war: None,
             allow_member_recolor: None,
@@ -650,6 +653,7 @@ async fn accept_join_request_notifies_other_members() {
             auth_headers("tok_leader_aj"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(false),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -767,6 +771,7 @@ async fn reject_join_request_notifies_only_managers_and_applicant() {
         auth_headers("tok_leader_rj"),
         Path(fid),
         Json(FactionSettingsPayload {
+            expected_join_policy: None,
             allow_auto_paint: Some(false),
             allow_member_declare_war: None,
             allow_member_recolor: None,
@@ -856,6 +861,7 @@ async fn join_request_and_reject_logs_visible_to_applicant_and_managers_only() {
         auth_headers("tok_jr_leader"),
         Path(fid),
         Json(FactionSettingsPayload {
+            expected_join_policy: None,
             allow_auto_paint: Some(true),
             allow_member_declare_war: None,
             allow_member_recolor: None,

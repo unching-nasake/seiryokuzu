@@ -537,6 +537,7 @@ export const api = {
       allow_member_declare_war?: boolean;
       allow_member_recolor?: boolean;
       join_policy?: number;
+      expected_join_policy?: number;
       color_id?: number;
     },
     actor: ConfirmedActor

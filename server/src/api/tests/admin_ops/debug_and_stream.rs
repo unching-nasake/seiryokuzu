@@ -433,6 +433,7 @@ async fn admin_get_logs_cross_season_union_and_allow_auto_paint_private_notifica
             auth_headers("tok_ap_lead"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(false),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,

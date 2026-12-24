@@ -45,7 +45,7 @@ async fn stale_faction_actor_cannot_transfer_dissolve_or_change_settings() {
     assert_actor_changed(rename_faction(conn, app(), h.clone(), Path(1),
         Json(RenameFactionPayload { name: "changed".into(), expected_name: Some("A".into()) }))).await;
     assert_actor_changed(update_faction_settings(conn, app(), h.clone(), Path(1),
-        Json(FactionSettingsPayload { join_policy: Some(0), ..Default::default() }))).await;
+        Json(FactionSettingsPayload { expected_join_policy: None, join_policy: Some(0), ..Default::default() }))).await;
     assert_actor_changed(update_auto_paint(conn, app(), h, Json(AutoPaintConfigPayload {
         expected_faction_id: Some(1), enabled: Some(true), ..Default::default()
     }))).await;
@@ -129,6 +129,7 @@ async fn join_faction_rejects_existing_member_and_approval_only_faction() {
             auth_headers("tok_l1_ji"),
             Path(fid1),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(false),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -181,6 +182,7 @@ async fn join_faction_rejects_existing_member_and_approval_only_faction() {
             auth_headers("tok_l1_ji"),
             Path(fid1),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(false),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -394,6 +396,7 @@ async fn kick_and_leader_transfer_and_permissions_notify_targets() {
             auth_headers("tok_leader_k"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: Some(true),
                 allow_member_recolor: None,
@@ -584,6 +587,7 @@ async fn permissions_update_skips_noop_and_normalizes_vice_leader() {
             auth_headers("tok_leader_pn"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: Some(true),
                 allow_member_recolor: None,
@@ -605,6 +609,7 @@ async fn permissions_update_skips_noop_and_normalizes_vice_leader() {
             auth_headers("tok_leader_pn"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: Some(true),
                 allow_member_recolor: None,
@@ -655,6 +660,7 @@ async fn scope_mine_includes_actor_for_accept_and_kick_and_search_validates_max_
             auth_headers("tok_mine_lead"),
             Path(fid),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
@@ -1256,6 +1262,7 @@ async fn kick_leave_and_reject_do_not_block_rejoin_and_dissolve_cleans_cooldowns
             auth_headers("tok_cd_l1"),
             Path(fid_a),
             Json(FactionSettingsPayload {
+                expected_join_policy: None,
                 allow_auto_paint: Some(true),
                 allow_member_declare_war: None,
                 allow_member_recolor: None,
