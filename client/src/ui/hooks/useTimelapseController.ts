@@ -708,7 +708,23 @@ export function useTimelapseController({
         return;
       }
       // 初回入室・シーズン切替のいずれでも、先頭フレームの取得成功を確認してからタイムラプス表示へ切り替える
-      const first = await loadTimelapseFrame(res.frames[0], res.season, controller.signal);
+      const firstId = res.frames[0].id;
+      let startIndex = 0;
+      let first: TimelapseCacheEntry;
+      try {
+        first = await loadTimelapseFrame(res.frames[0], res.season, controller.signal);
+      } catch (err) {
+        if (!(err instanceof FrameVersionMismatch) || openGen !== timelapseSwitchGenRef.current) throw err;
+        // 入室前は再読込ボタンがないため、同一シーズンの同一IDを一度だけ再取得する。
+        const sid = res.season.season_id;
+        res = await api.listTimelapseFrames(sid, controller.signal);
+        if (openGen !== timelapseSwitchGenRef.current) return;
+        startIndex = res.frames.findIndex(frame => frame.id === firstId);
+        if (res.season.season_id !== sid || startIndex < 0) {
+          throw new Error('対象フレームが見つかりません。タイムラプスを開き直してください');
+        }
+        first = await loadTimelapseFrame(res.frames[startIndex], res.season, controller.signal);
+      }
       if (openGen !== timelapseSwitchGenRef.current) return;
       if (!timelapseModeRef.current && isMultiSelectRunningRef?.current()) {
         addToast('一括操作の実行中はタイムラプス再生へ切り替えできません', 'info');
@@ -716,7 +732,7 @@ export function useTimelapseController({
       }
       setSeasons(choices);
       timelapseCacheRef.current.clear();
-      timelapseCacheRef.current.set(res.frames[0].id, first);
+      timelapseCacheRef.current.set(firstId, first);
       lastTimelapseGpuRef.current = null;
       setTimelapseLoadedState(null);
       setTimelapseLoadFailed(false);
@@ -733,18 +749,20 @@ export function useTimelapseController({
       pendingFocusFactionRef.current = null;
       keepLoadingForFirstFrame = true;
       applyFrameList(res);
-      setTimelapseDisplayedIndex(0);
-      setTimelapseIndex(0);
+      setTimelapseDisplayedIndex(startIndex);
+      setTimelapseIndex(startIndex);
       setTimelapseMode(true);
       setHighlightedLogArea(null);
-      setTimelapsePlaying(res.frames.length > 1);
+      setTimelapsePlaying(startIndex + 1 < res.frames.length);
       timelapseModeRef.current = true;
       labelDirtyRef.current = true;
       rendererRef.current?.invalidateRestoreUpload();
       rendererRef.current?.requestRender();
     } catch (err) {
       if (openGen === timelapseSwitchGenRef.current) {
-        addToast((err as Error).message, 'error');
+        addToast(err instanceof FrameVersionMismatch
+          ? 'フレームの版が変わりました。対象シーズンのタイムラプスを開き直してください'
+          : (err as Error).message, 'error');
       }
     } finally {
       if (openGen === timelapseSwitchGenRef.current) {
