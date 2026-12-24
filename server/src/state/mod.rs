@@ -377,6 +377,8 @@ pub struct AppState {
     pub turnstile_verify_url: String,
     /// 接続上限にはハンドシェイク中の予約も含める。
     pub ws_total_slots: AtomicUsize,
+    /// 接続枠の解放後も、耐久キューから履歴への確定が残る接続数。
+    pub ws_finalizing: AtomicUsize,
     pub ws_anon_slots: AtomicUsize,
     pub ws_user_slots: DashMap<i64, usize>,
     pub online_count: AtomicUsize,
@@ -669,6 +671,7 @@ impl AppState {
             turnstile_http_client,
             turnstile_verify_url: crate::turnstile::DEFAULT_SITEVERIFY_URL.to_string(),
             ws_total_slots: AtomicUsize::new(0),
+            ws_finalizing: AtomicUsize::new(0),
             ws_anon_slots: AtomicUsize::new(0),
             ws_user_slots: DashMap::new(),
             online_count: AtomicUsize::new(0),

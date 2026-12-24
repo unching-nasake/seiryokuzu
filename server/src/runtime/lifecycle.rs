@@ -77,20 +77,7 @@ pub async fn serve_and_shutdown(
     state.trigger_shutdown();
 
     // WebSocket 接続の終了待機と未終了バックグラウンドタスクの完了待機を並列実行する（各最大 8 秒）
-    let ws_wait_fut = async {
-        let ws_wait_deadline = tokio::time::Instant::now() + Duration::from_secs(8);
-        while state.ws_total_slots.load(Ordering::Acquire) > 0 {
-            if tokio::time::Instant::now() >= ws_wait_deadline {
-                warn!(
-                    "WebSocket 接続の終了待機がタイムアウトしました（残存: {} 件）",
-                    state.ws_total_slots.load(Ordering::Acquire)
-                );
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        false
-    };
+    let ws_wait_fut = ws_shutdown_timed_out(&state, Duration::from_secs(8));
     let task1_wait_fut = wait_or_abort_task(
         task1_done,
         &mut bg.task1,
@@ -528,4 +515,22 @@ async fn shutdown_signal() {
     }
 
     info!("シャットダウンシグナルを受信しました。終了処理を開始します...");
+}
+
+pub(crate) async fn ws_shutdown_timed_out(state: &AppState, limit: Duration) -> bool {
+    let ws_wait_deadline = tokio::time::Instant::now() + limit;
+    while state.ws_total_slots.load(Ordering::Acquire) > 0
+        || state.ws_finalizing.load(Ordering::Acquire) > 0
+    {
+        if tokio::time::Instant::now() >= ws_wait_deadline {
+            warn!(
+                "WebSocket 接続の終了待機がタイムアウトしました（残存: {} 件、履歴確定中: {} 件）",
+                state.ws_total_slots.load(Ordering::Acquire),
+                state.ws_finalizing.load(Ordering::Acquire)
+            );
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
 }
