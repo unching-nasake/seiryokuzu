@@ -315,6 +315,8 @@ pub struct AppState {
     #[cfg(test)]
     pub(crate) annexation_committed_hook: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     #[cfg(test)]
+    pub(crate) session_lookup_hook: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+    #[cfg(test)]
     pub(crate) admin_auth_resolved_count: AtomicUsize,
     #[cfg(test)]
     pub(crate) admin_auth_resolved_notify: Notify,
@@ -617,6 +619,8 @@ impl AppState {
             player_rankings_before_store_hook: Mutex::new(None),
             #[cfg(test)]
             annexation_committed_hook: Mutex::new(None),
+            #[cfg(test)]
+            session_lookup_hook: Mutex::new(None),
             #[cfg(test)]
             admin_auth_resolved_count: AtomicUsize::new(0),
             #[cfg(test)]

@@ -67,7 +67,12 @@ impl AppState {
             self.batch_discount_debt_seq.fetch_add(1, Ordering::AcqRel);
         }
         self.pending_last_disconnected.clear();
-        self.pending_client_meta.clear();
+        // 盤面公開後に登録済みの新世代の接続情報は残す。
+        let season = self.current_season_id();
+        let generation = self.map_generation.load(Ordering::Acquire);
+        self.pending_client_meta.retain(|_, v| {
+            v.season_id == season && v.map_generation == generation
+        });
         self.user_ap_sync_versions.clear();
         self.next_global_ap_version();
         self.auto_paint_deferred_user_ids.lock().clear();
@@ -254,14 +259,20 @@ impl AppState {
         if ip.is_none() && user_agent.is_none() {
             return;
         }
+        // 同一 UID の新世代の登録と照合後の書き込みが交差しないよう、先にエントリを確保する。
+        let entry = self.pending_client_meta.entry(user_id);
+        if self.current_season_id() != season_id
+            || self.map_generation.load(Ordering::Acquire) != map_generation
+        {
+            return;
+        }
         let ip_seq = ip
             .is_some()
             .then(|| self.client_meta_seq.fetch_add(1, Ordering::AcqRel));
         let ua_seq = user_agent
             .is_some()
             .then(|| self.client_meta_seq.fetch_add(1, Ordering::AcqRel));
-        self.pending_client_meta
-            .entry(user_id)
+        entry
             .and_modify(|v| {
                 if v.season_id != season_id || v.map_generation != map_generation {
                     *v = PendingClientMeta {

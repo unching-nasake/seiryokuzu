@@ -156,6 +156,59 @@ async fn regeneration_keeps_only_the_real_peak_and_new_online_accounts() {
 }
 
 #[tokio::test]
+async fn delayed_session_lookup_cannot_replace_new_generation_client_meta() {
+    let pool = init_memory_db().await.unwrap();
+    let board = Board::from_terrain(100, 100, &[1; 10000]);
+    let state = Arc::new(AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1));
+    let create_user = |token: &'static str| {
+        let state = state.clone();
+        async move {
+            let now = Utc::now().to_rfc3339();
+            sqlx::query("INSERT INTO users (id, username, password_hash, created_at) VALUES (1, 'u1', 'h', ?)")
+                .bind(&now).execute(&state.pool).await.unwrap();
+            sqlx::query("INSERT INTO sessions (token, user_id, created_at, expires_at_unix) VALUES (?, 1, ?, unixepoch() + 3600)")
+                .bind(crate::auth::hash_session_token(token)).bind(now).execute(&state.pool).await.unwrap();
+        }
+    };
+    create_user("old").await;
+    let fetched = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    *state.session_lookup_hook.lock() = Some((fetched.clone(), resume.clone()));
+    let mut old = reserve_connection(&state);
+    let mut delayed = tokio::spawn(async move {
+        let uid = old.state.try_resolve_active_user_session("old").await.unwrap().unwrap();
+        assert!(old.try_reserve_user(uid));
+        old.state.record_user_client_meta(
+            uid, old.session_season_id, old.session_map_gen,
+            "192.0.2.1".to_owned(), Some("Old/1".to_owned()),
+        );
+    });
+    tokio::select! {
+        _ = fetched.notified() => {}
+        result = &mut delayed => panic!("旧照会が停止せず終了: {result:?}"),
+    }
+    state.regenerate_map(MapGenParams::default_with_seed(2)).await.unwrap();
+    create_user("new").await;
+    let mut new = reserve_connection(&state);
+    let uid = state.try_resolve_active_user_session("new").await.unwrap().unwrap();
+    assert!(new.try_reserve_user(uid));
+    state.record_user_client_meta(
+        uid, new.session_season_id, new.session_map_gen,
+        "192.0.2.2".to_owned(), Some("New/2".to_owned()),
+    );
+    // 盤面公開と旧世代の後片付けの間に接続した場合も新しい値を残す。
+    state.clear_all_season_cooldowns();
+    resume.notify_one();
+    delayed.await.unwrap();
+    assert_eq!(state.flush_pending_client_meta().await.unwrap(), 1);
+    assert!(state.pending_client_meta.is_empty());
+    let saved: (String, String) = sqlx::query_as(
+        "SELECT last_ip, last_user_agent FROM users WHERE id = 1",
+    ).fetch_one(&state.pool).await.unwrap();
+    assert_eq!(saved, ("192.0.2.2".to_owned(), "New/2".to_owned()));
+}
+
+#[tokio::test]
 async fn ws_action_rejected_after_logout_session_removal() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
