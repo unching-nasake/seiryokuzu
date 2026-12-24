@@ -255,6 +255,7 @@ impl WsConnectionGuard {
             return;
         }
         let Some(uid) = self.user_id else { return };
+        let _presence = self.state.ws_presence_lock.read();
         let key = (self.session_map_gen, uid);
         let is_current_gen = self.state.current_season_id() == self.session_season_id
             && self.state.map_generation.load(Ordering::Acquire) == self.session_map_gen;
@@ -307,6 +308,14 @@ impl WsConnectionGuard {
     }
 
     fn release_online_user(&self, uid: i64, suppress_disconnect: bool) {
+        #[cfg(test)]
+        {
+            let hook = self.state.before_disconnect_hook.lock().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        let _presence = self.state.ws_presence_lock.read();
         let key = (self.session_map_gen, uid);
         let is_current_gen = self.state.current_season_id() == self.session_season_id
             && self.state.map_generation.load(Ordering::Acquire) == self.session_map_gen;

@@ -124,9 +124,15 @@ impl AppState {
         map_generation: u64,
         unix_secs: i64,
     ) {
+        if self.current_season_id() != season_id || self.map_generation.load(Ordering::Acquire) != map_generation {
+            return;
+        }
         self.pending_last_disconnected
             .entry(user_id)
             .and_modify(|v| {
+                if v.1 > map_generation {
+                    return;
+                }
                 if v.0 != season_id || v.1 != map_generation {
                     *v = (season_id, map_generation, unix_secs);
                 } else if unix_secs > v.2 {

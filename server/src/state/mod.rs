@@ -390,6 +390,10 @@ pub struct AppState {
     pub ws_ip_counts: DashMap<String, usize>,
     /// 盤面再生成を跨ぐ ID 再採番で新旧接続を混線させないよう `(map_generation, user_id)` で管理する
     pub ws_user_counts: DashMap<(u64, i64), usize>,
+    /// 盤面公開と接続統計・切断記録の世代を揃える。非同期処理を跨いで保持しない。
+    pub(crate) ws_presence_lock: parking_lot::RwLock<()>,
+    #[cfg(test)]
+    pub(crate) before_disconnect_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     access_stats: parking_lot::Mutex<access_stats::AccessStats>,
     pub ws_user_senders: DashMap<i64, Vec<WsDirectSender>>,
     /// セッショントークンから該当 WS 接続群 (user_id, conn_id) を O(1) で特定する逆引きインデックス
@@ -686,6 +690,9 @@ impl AppState {
             anon_online_count: AtomicUsize::new(0),
             ws_ip_counts: DashMap::new(),
             ws_user_counts: DashMap::new(),
+            ws_presence_lock: parking_lot::RwLock::new(()),
+            #[cfg(test)]
+            before_disconnect_hook: Mutex::new(None),
             access_stats: parking_lot::Mutex::new(access_stats::AccessStats::new(Utc::now().timestamp() / 60)),
             ws_user_senders: DashMap::new(),
             ws_token_index: DashMap::new(),

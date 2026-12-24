@@ -53,6 +53,12 @@ impl AppState {
         stats.record(Utc::now().timestamp() / 60, connected);
     }
 
+    pub(super) fn reset_account_presence(&self) {
+        let mut stats = self.access_stats.lock();
+        stats.advance(Utc::now().timestamp() / 60);
+        stats.online = 0;
+    }
+
     pub(crate) fn account_access_stats(&self) -> (i64, Vec<Option<usize>>) {
         let mut stats = self.access_stats.lock();
         stats.advance(Utc::now().timestamp() / 60);
