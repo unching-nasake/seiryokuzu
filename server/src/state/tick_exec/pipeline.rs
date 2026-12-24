@@ -1035,8 +1035,18 @@ impl AppState {
         );
         drop(action_guard);
 
-        if let Err(e) = self.drain_pending_timelapse_captures().await {
-            tracing::error!("ティック後の未確定タイムラプス確定に失敗しました: {}", e);
+        // 公開済みの撮影は耐久キューから起動時に復旧できる。確定・公開区間は中断しない。
+        let mut shutdown = self.subscribe_shutdown();
+        if !self.is_shutting_down() {
+            tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|stop| *stop) => {}
+                result = self.drain_pending_timelapse_captures() => {
+                    if let Err(e) = result {
+                        tracing::error!("ティック後の未確定タイムラプス確定に失敗しました: {}", e);
+                    }
+                }
+            }
         }
 
         Ok(TickSummary {
