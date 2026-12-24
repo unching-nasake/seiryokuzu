@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" lang="ja" width="640" height="456" viewBox="0 0 640 456"
+     font-family="Noto Sans JP, Meiryo, sans-serif" font-size="17" fill="#eef6ff" text-anchor="middle">
+  <title>包囲成立・補給切れ消滅・共同参戦の境界ケース</title>
+  <defs>
+    <g id="E1"><rect x="1" y="1" width="34" height="34" rx="5" fill="#f08a7b"/><text x="18" y="26" font-size="22" font-weight="bold" fill="#0a2438">×</text></g>
+    <g id="E2"><rect x="1" y="1" width="34" height="34" rx="5" fill="#da91bd"/><text x="18" y="25" font-size="20" font-weight="bold" fill="#0a2438">△</text></g>
+    <g id="ES"><rect x="1" y="1" width="34" height="34" rx="5" fill="#c9a4ff"/><text x="18" y="25" font-size="17" font-weight="bold" fill="#0a2438">宗</text></g>
+    <g id="EP"><rect x="1" y="1" width="34" height="34" rx="5" fill="#f7b267"/><text x="18" y="25" font-size="17" font-weight="bold" fill="#0a2438">保</text></g>
+    <g id="EA"><rect x="1" y="1" width="34" height="34" rx="5" fill="#99dcff"/><text x="18" y="25" font-size="17" font-weight="bold" fill="#0a2438">盟</text></g>
+    <g id="A"><rect x="1" y="1" width="34" height="34" rx="5" fill="#45b7ca"/><text x="18" y="26" font-size="22" font-weight="bold" fill="#0a2438">●</text></g>
+  </defs>
+  <rect width="640" height="456" rx="12" fill="#0b1729"/>
+  <path d="M320 18V398M20 208H620M20 398H620" stroke="#29425b" stroke-width="2"/>
+
+  <!-- 左上: 同一の敵による包囲成立 -->
+  <text x="160" y="38" font-size="20" font-weight="bold" fill="#f6a895">包囲成立（同一の敵）</text>
+  <g transform="translate(106,54)">
+    <use href="#E1" x="0" y="0"/><use href="#E1" x="36" y="0"/><use href="#E1" x="72" y="0"/>
+    <use href="#E1" x="0" y="36"/><use href="#A" x="36" y="36"/><use href="#E1" x="72" y="36"/>
+    <use href="#E1" x="0" y="72"/><use href="#E1" x="36" y="72"/><use href="#E1" x="72" y="72"/>
+  </g>
+  <text x="160" y="191" font-size="16">規定 Tick で敵領へ陥落</text>
+
+  <!-- 右上: 独立した複数敵が混在 -->
+  <text x="480" y="38" font-size="20" font-weight="bold" fill="#ffe38a">補給切れ消滅（複数敵が混在）</text>
+  <g transform="translate(426,54)">
+    <use href="#E1" x="0" y="0"/><use href="#E1" x="36" y="0"/><use href="#E2" x="72" y="0"/>
+    <use href="#E1" x="0" y="36"/><use href="#A" x="36" y="36"/><use href="#E2" x="72" y="36"/>
+    <use href="#E1" x="0" y="72"/><use href="#E2" x="36" y="72"/><use href="#E2" x="72" y="72"/>
+  </g>
+  <text x="480" y="191" font-size="16">敵へ陥落せず、規定 Tick で空き地に</text>
+
+  <!-- 左下: 宗主国 + 保護国が共同参戦 -->
+  <text x="160" y="238" font-size="20" font-weight="bold" fill="#f6a895">包囲成立（共同参戦）</text>
+  <g transform="translate(106,254)">
+    <use href="#ES" x="0" y="0"/><use href="#ES" x="36" y="0"/><use href="#EP" x="72" y="0"/>
+    <use href="#ES" x="0" y="36"/><use href="#A" x="36" y="36"/><use href="#EP" x="72" y="36"/>
+    <use href="#ES" x="0" y="72"/><use href="#EP" x="36" y="72"/><use href="#EP" x="72" y="72"/>
+  </g>
+  <text x="160" y="385" font-size="15">同じ戦役で宗主国・保護国が囲む</text>
+
+  <!-- 右下: 宗主国が隣接せず保護国 + 宗主国の同盟国のみ -->
+  <text x="480" y="238" font-size="20" font-weight="bold" fill="#90ebd6">包囲不成立（宗主国が不在）</text>
+  <g transform="translate(426,254)">
+    <use href="#EA" x="0" y="0"/><use href="#EA" x="36" y="0"/><use href="#EP" x="72" y="0"/>
+    <use href="#EA" x="0" y="36"/><use href="#A" x="36" y="36"/><use href="#EP" x="72" y="36"/>
+    <use href="#EA" x="0" y="72"/><use href="#EP" x="36" y="72"/><use href="#EP" x="72" y="72"/>
+  </g>
+  <text x="480" y="385" font-size="15">保護国と宗主国の同盟国だけでは不成立</text>
+
+  <text x="320" y="423" font-size="14" fill="#b1c2d9">× △ 独立した敵勢力　　宗 宗主国　保 保護国　盟 宗主国の同盟国　● 自勢力の占領地</text>
+  <text x="320" y="443" font-size="13" fill="#b1c2d9">※ 補給切れ消滅の経過 Tick は包囲と共有します（包囲不成立でも補給がなければ進行）</text>
+</svg>

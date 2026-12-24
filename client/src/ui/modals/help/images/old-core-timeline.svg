@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" lang="ja" width="640" height="242" viewBox="0 0 640 242"
+     font-family="Noto Sans JP, Meiryo, sans-serif" font-size="16" fill="#eef6ff" text-anchor="middle">
+  <title>旧中核履歴と自然中核化（同化）のタイムライン（標準設定）</title>
+  <rect width="640" height="242" rx="12" fill="#0b1729"/>
+  <text x="320" y="32" font-size="19" font-weight="bold" fill="#90ebd6">旧中核履歴と自然中核化の流れ（標準設定）</text>
+
+  <!-- 区間バー -->
+  <rect x="44" y="64" width="256" height="28" rx="4" fill="#322347" stroke="#8565b8" stroke-width="1"/>
+  <rect x="300" y="64" width="296" height="28" rx="4" fill="#13403f" stroke="#2f7c78" stroke-width="1"/>
+  <text x="172" y="83" font-size="13" font-weight="bold" fill="#d8c0ff">履歴有効（最長 10 Tick）</text>
+  <text x="448" y="83" font-size="13" font-weight="bold" fill="#90ebd6">自然中核化を進行（連続 10 Tick）</text>
+
+  <!-- 軸線 -->
+  <path d="M44 116H596" stroke="#497493" stroke-width="4"/>
+  <g stroke="#0b1729" stroke-width="4">
+    <circle cx="44" cy="116" r="9" fill="#f08a7b"/>
+    <circle cx="300" cy="116" r="9" fill="#c9a4ff"/>
+    <circle cx="332" cy="116" r="7" fill="#99dcff"/>
+    <circle cx="596" cy="116" r="9" fill="#ffe38a"/>
+  </g>
+
+  <!-- ラベル -->
+  <g font-size="14" font-weight="bold">
+    <text x="44" y="146" fill="#f6a895">喪失</text>
+    <text x="292" y="146" fill="#d8c0ff">履歴消滅</text>
+    <text x="358" y="146" fill="#99dcff">進捗 1</text>
+    <text x="596" y="146" fill="#ffe38a">昇格 ★</text>
+  </g>
+  <g font-size="13" fill="#b1c2d9">
+    <text x="44" y="166">0</text>
+    <text x="292" y="166">10 Tick</text>
+    <text x="358" y="166">11 Tick</text>
+    <text x="596" y="166">20 Tick</text>
+  </g>
+
+  <!-- 補足ボックス -->
+  <rect x="44" y="182" width="246" height="44" rx="6" fill="#1d1830" stroke="#4c3a70" stroke-width="1"/>
+  <text x="167" y="201" font-size="12.5" fill="#d8c0ff">奪還すると枠消費なしで即時復活</text>
+  <text x="167" y="218" font-size="12" fill="#b1c2d9">同化進捗は 0（港・補給線には使用可）</text>
+
+  <rect x="306" y="182" width="290" height="44" rx="6" fill="#102935" stroke="#2d5f73" stroke-width="1"/>
+  <text x="451" y="201" font-size="12.5" fill="#90ebd6">消滅の次の Tick から 1 と数え始める</text>
+  <text x="451" y="218" font-size="12" fill="#b1c2d9">元の勢力が滅亡したら期限前でも即消滅</text>
+</svg>

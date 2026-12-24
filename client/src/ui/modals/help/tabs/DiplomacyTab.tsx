@@ -2,6 +2,9 @@ import { BoardExample } from '../HelpBoard';
 import { HelpComparison } from '../HelpComparison';
 import { Details, Flow } from '../HelpSection';
 import type { SeasonStatus } from '../../../../shared/protocol';
+import allianceWarDiagram from '../images/alliance-war.svg';
+import protectorateDiagram from '../images/protectorate.svg';
+import ceasefireTimeline from '../images/ceasefire-timeline.svg';
 
 export function DiplomacyTab({ season }: { season: SeasonStatus }) {
   const rulesCfg = season.game_rules;
@@ -50,6 +53,7 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
       </div>
       <div class="help-section">
         <h3>同盟と参戦</h3>
+        <img class="guide-diagram" src={allianceWarDiagram} alt="同盟戦争で攻撃側と防衛側の同盟国が参戦する条件" loading="lazy" />
         <p>未加盟の勢力主・副主は上部の自勢力名→「同盟」を開きます。参加先を選んで「加盟申請」を押すか、「同盟を設立」を開いて同盟名と色を決めます。</p>
         <Details label="同盟・保護国支援で味方の前線を広げる">
           <p>同盟に加盟する、または保護国関係にあると、通常の塗り・複数選択・自動塗りの各画面に「同盟・保護国支援」が表示されます。設定はそれぞれ独立しています。自動塗りでは変更後に「設定保存」を押します。</p>
@@ -66,6 +70,7 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
           <li>同盟に残る勢力の停戦は盟主がまとめて交渉します。脱退しても交戦は続き、脱退した勢力は相手ごとに停戦できます。</li>
         </ul>
         <h3>保護国システム</h3>
+        <img class="guide-diagram" src={protectorateDiagram} alt="保護国システムの関係・攻撃不可・参戦ルール" loading="lazy" />
         <ul>
           <li>「勢力」→「保護国」から、宗主国としての保護提案・保護国としての保護要請の双方向で締結できます（勢力主・副主が操作）。保護国化できるのは<strong>領土が隣接しているか、同じ海域で発進港（中核と陸続きの沿岸）を通して繋がっている勢力同士のみ</strong>です。保護国は同盟に加盟できませんが、宗主国は同盟加盟・複数保護国の保有が可能です{rulesCfg?.protectorate_max_subjects ? `（最大${rulesCfg.protectorate_max_subjects}勢力）` : '（保護国数の上限なし）'}。多段保護はできません。</li>
           <li>新規締結時は宗主国が保護国よりランキング上位である必要があります{(rulesCfg?.protectorate_suzerain_rank_limit ?? 5) > 0 ? `。また、保護国を持てるのはランキング上位${rulesCfg?.protectorate_suzerain_rank_limit ?? 5}勢力のみです` : '（宗主国の順位上限はありません）'}。締結後に順位が圏外へ落ちたり逆転したりしても、既存の保護国関係は維持されます。</li>
@@ -78,6 +83,7 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
         <h3 id="guide-diplomacy-war">開戦・停戦・保護期間</h3>
         <Flow steps={['設立', protection ? protection + ' Tick 保護' : '保護なし', '通常状態']} />
         <Flow steps={['開戦確認', '交戦中', '承認・発効待ち', '停戦発効', ceasefire ? ceasefire + ' Tick 攻撃・再宣戦不可' : '待機期間なし']} />
+        <img class="guide-diagram" src={ceasefireTimeline} alt="停戦提案から発効・不可侵期間までのタイムライン（標準設定）" loading="lazy" />
         <p class="guide-warning">他勢力のマスを奪う際に開戦を確定すると、勢力全体が交戦状態になり、設立後の保護期間も即座に解除されます。</p>
         <p>期限内に承認された停戦は、<strong>提案の回答期限{grace ? `から${grace} Tick後` : ''}</strong>に発効します。早く承認しても発効は早まりません。承認は取り消せず、発効までは交戦が続きます。</p>
         <p><strong>条件付き停戦・交換条件</strong>: 個別停戦（1対1交戦）では、領土の部分割譲（各方向1件まで・両方向指定で領土交換）、相手の保護国化・自勢力の保護国化（1件まで）、当事国が宗主国となっている保護国の保護解除（複数可）を要求・提供できます。届いた提案に対して「条件を変えて逆提案」することもできます。条件の詳細と領土範囲は当事勢力のみに公開されます。発効時点で条件が1つでも不成立になった場合、停戦自体が不成立となり交戦を継続します（既に履行済みの条件はそのまま通過します）。</p>

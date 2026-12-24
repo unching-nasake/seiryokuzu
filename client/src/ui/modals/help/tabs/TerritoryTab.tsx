@@ -12,6 +12,8 @@ import {
   type SeasonStatus,
 } from '../../../../shared/protocol';
 import { formatHelpTickInterval } from '../helpExamples';
+import oldCoreTimeline from '../images/old-core-timeline.svg';
+import encirclementEdgeCases from '../images/encirclement-edge-cases.svg';
 
 export function TerritoryTab({ season }: { season: SeasonStatus }) {
   const costCfg = season.cost_config;
@@ -84,6 +86,7 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
         <h4>旧中核の復活</h4>
         {ttl > 0 ? (
           <>
+            <img class="guide-diagram" src={oldCoreTimeline} alt="旧中核履歴と自然中核化のタイムライン（標準設定）" loading="lazy" />
             <Flow steps={['中核を失う', '履歴が残る間に奪還', '即時復活']} />
             <p>履歴は最長 {ttl} Tick 残ります。元の勢力が滅亡すると期限前でも消えます。</p>
           </>
@@ -137,6 +140,7 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
           <BoardExample rows={siege.supplied} label="不成立　対岸の ★ から海上補給が届く" />
         </HelpComparison>
         <BoardExample rows={siege.core} label="不成立　★ を含む塊は包囲されません。" />
+        <img class="guide-diagram" src={encirclementEdgeCases} alt="包囲成立・補給切れ消滅・共同参戦の境界ケース比較" loading="lazy" />
         <p>{capture ? `包囲が連続 ${capture} Tick 続くと陥落します。` : '今季の自動陥落は無効です。'}独立した複数の敵が混在して囲んでいる場合（敵に陥落せず包囲割引もなし）や完全包囲されていない補給切れの占領地は、{(rulesCfg?.supply_cut_abandon_ticks ?? 10) > 0 ? `連続 ${rulesCfg?.supply_cut_abandon_ticks ?? 10} Tick 経過で空き地に戻ります（経過Tickは包囲と共有）。` : '今季は補給切れによる自動消滅は無効です。'}</p>
         <p>宗主国と保護国が同じ戦役で共同参戦している場合、いずれか1勢力の支援集合に周囲の全敵勢力が含まれていれば包囲成立です（宗主国がいない状態で、保護国と宗主国の同盟国のみが囲む場合は不成立）。</p>
         <ul class="help-list" style={{ marginTop: '6px' }}>

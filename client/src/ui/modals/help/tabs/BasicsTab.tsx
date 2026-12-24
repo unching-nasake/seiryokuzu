@@ -8,6 +8,7 @@ import { HelpScreenshot } from '../HelpScreenshot';
 import { Details, Flow } from '../HelpSection';
 import pc from '../images/pc.jpg';
 import phone from '../images/touch.jpg';
+import seasonDiagram from '../images/season.svg';
 import type { SeasonStatus } from '../../../../shared/protocol';
 import { formatHelpTickInterval } from '../helpExamples';
 
@@ -52,6 +53,7 @@ export function BasicsTab({ season }: { season: SeasonStatus }) {
       </div>
       <div class="help-section">
         <h3>シーズンとTick</h3>
+        <img class="guide-diagram" src={seasonDiagram} alt="シーズン進行の例（12時間準備・開催・12時間凍結）" loading="lazy" />
         <p>シーズンは{rulesCfg?.season_months ?? 1}か月ごとに開幕します。次の開幕の24時間前に終了し、凍結・結果発表と次期の準備が12時間ずつ続きます。</p>
         <p>ゲーム内の定期ターンを<strong>Tick</strong>と呼びます（現在 {tickFmt.everyLabel}）。通常のTickではAPを補充し、その後に自動塗りを実行します。詳しい条件は「AP・コスト」、言葉の意味は「用語集」で確認できます。</p>
       </div>

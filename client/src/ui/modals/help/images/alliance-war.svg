@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" lang="ja" width="640" height="286" viewBox="0 0 640 286"
+     font-family="Noto Sans JP, Meiryo, sans-serif" font-size="20" fill="#eef6ff" text-anchor="middle">
+  <title>同盟戦争で攻撃側と防衛側の同盟国が参戦する条件</title>
+  <rect width="640" height="286" rx="12" fill="#0b1729"/>
+  <g font-weight="bold" font-size="23">
+    <text x="151" y="38" fill="#f6a895">攻撃側</text>
+    <text x="489" y="38" fill="#90ebd6">防衛側</text>
+    <rect x="49" y="55" width="204" height="48" rx="8" fill="#f08a7b"/>
+    <rect x="387" y="55" width="204" height="48" rx="8" fill="#45b7ca"/>
+    <text x="151" y="87" fill="#0a2438">勢力 A</text>
+    <text x="489" y="87" fill="#0a2438">勢力 B</text>
+  </g>
+  <text x="320" y="73">宣戦布告</text>
+  <path d="M268 88H372l-10 -8m10 8-10 8" stroke="#eef6ff" stroke-width="3" fill="none"/>
+  <path d="M151 103v36 M489 103v36" stroke="#7296b6" stroke-dasharray="6 4" stroke-width="3"/>
+  <rect x="18" y="139" width="266" height="80" rx="8" fill="#392b20"/>
+  <rect x="356" y="139" width="266" height="80" rx="8" fill="#13403f"/>
+  <text x="151" y="166">A の同盟国</text>
+  <text x="489" y="166">B の同盟国</text>
+  <g font-weight="bold" font-size="24">
+    <text x="151" y="201" fill="#ffe38a">任意参戦</text>
+    <text x="489" y="201" fill="#90ebd6">自動参戦</text>
+  </g>
+  <text x="151" y="257">開戦時から所属を継続</text>
+  <text x="489" y="257">停戦中の相手を除く</text>
+</svg>
