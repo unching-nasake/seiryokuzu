@@ -281,6 +281,21 @@ describe('notifications: sessionStorage 永続化と不正値フィルタ', () =
     vi.unstubAllGlobals();
   });
 
+  it('保存済み支払要求は外交先着・履歴再取得後とも要対応1件だけを数える', () => {
+    const history = [{ id: 4, kind: 'diplomacy', title: '支払要求', message: '要求',
+      action_kind: 'point_request' as const, action_target_id: 8, read: false, created_at: '2026-11-28T10:00:00Z' }];
+    saveStoredNotifications({ userId: 1, seasonId: 3, items: mergeServerNotifications([], history).merged });
+    const stored = loadStoredNotifications()!.items;
+    const diplomacy = makeDiplomacy({ point_proposals: [{ id: 8, from_faction_id: 10, to_faction_id: 20,
+      from_faction_name: 'A', to_faction_name: 'B', amount: 50, created_at: history[0].created_at }] });
+    for (const notifications of [stored, mergeServerNotifications(stored, history).merged]) {
+      expect(notifications).toMatchObject([{ actionKind: 'point_request', actionTargetId: 8 }]);
+      expect(computeNotificationBadgeCount({ user: makeUser(), phase: 'active', diplomacy, notifications }))
+        .toMatchObject({ badgeCount: 1, unreadOther: 0 });
+      expect(computeNotificationBadgeCount({ user: null, phase: 'active', diplomacy, notifications }).badgeCount).toBe(0);
+    }
+  });
+
   it('saveStoredNotifications / loadStoredNotifications は serverId を保持し不正値除外とカテゴリ別30件上限を行う', () => {
     const rawMixed = {
       userId: 7,
