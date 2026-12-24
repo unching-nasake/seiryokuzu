@@ -72,6 +72,7 @@ export interface ServerEventDeps {
   cessionPreviewRef: RefBox<CessionProposalDetail | null>;
   ceasefirePreviewRef?: RefBox<CeasefireProposalDetail | null>;
   closeCeasefirePreview?: () => void;
+  cancelPendingDetail?: (proposalId?: number, from?: number, to?: number) => void;
   knownPhaseRef: RefBox<SeasonPhase | null>;
   knownSeasonIdRef: RefBox<number | null>;
   knownEndgameBoostRef: RefBox<boolean | null>;

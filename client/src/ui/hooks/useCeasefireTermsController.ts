@@ -52,6 +52,7 @@ export interface UseCeasefireTermsControllerParams {
   }>;
   user: UserProfile | null;
   diplomacy: DiplomacyState;
+  modal?: GameModalKind;
   boardSyncSeq?: number;
   factionMapRef: RefBox<Map<number, FactionSummary>>;
   seasonPhase: SeasonPhase;
@@ -91,6 +92,7 @@ export function useCeasefireTermsController({
   stateRef,
   user,
   diplomacy,
+  modal,
   boardSyncSeq = 0,
   factionMapRef,
   seasonPhase,
@@ -147,6 +149,38 @@ export function useCeasefireTermsController({
   const draftOwnerRef = useRef<Pick<UserProfile, 'id' | 'faction_id' | 'logout_id'> | null>(null);
   const previewRefreshKeyRef = useRef<string | null>(null);
 
+  const screen = useRef(modal);
+  screen.current = modal;
+  const pendingDetail = useRef<{
+    operation: number;
+    origin: typeof modal;
+    owner: Pick<UserProfile, 'id' | 'faction_id' | 'logout_id'>;
+    proposalId?: number;
+    partner: number;
+  } | null>(null);
+  const cancelPendingDetail = useCallback((proposalId?: number, from?: number, to?: number) => {
+    const p = pendingDetail.current;
+    if (!p || (proposalId && proposalId !== p.proposalId)) return;
+    if (from && to && !((from === p.partner && to === p.owner.faction_id) ||
+        (to === p.partner && from === p.owner.faction_id))) return;
+    pendingDetail.current = null;
+    fetchGenRef.current++;
+    finishOperation(p.operation);
+  }, [finishOperation]);
+
+  const isPendingValid = (d: DiplomacyState, viewer: UserProfile | null) => {
+    const p = pendingDetail.current;
+    if (!p || p.origin !== screen.current || !sameViewer(p.owner, viewer)) return false;
+    const pair = (a: number, b: number) =>
+      (a === p.partner && b === p.owner.faction_id) || (b === p.partner && a === p.owner.faction_id);
+    return p.proposalId !== undefined
+      ? d.ceasefire_proposals.some(q => q.id === p.proposalId && pair(q.from_faction_id, q.to_faction_id))
+      : d.ceasefire_schedules?.some(q => pair(q.sender, q.recipient));
+  };
+  useEffect(() => {
+    if (!isPendingValid(diplomacy, user)) cancelPendingDetail();
+  }, [modal, diplomacy, user, cancelPendingDetail]);
+
   const closeCeasefirePreview = useCallback(() => {
     fetchGenRef.current += 1;
     previewRefreshKeyRef.current = null;
@@ -174,6 +208,7 @@ export function useCeasefireTermsController({
   );
 
   const resetCeasefireTermsState = useCallback(() => {
+    pendingDetail.current = null;
     finishOperation(++operationRef.current);
     fetchGenRef.current += 1;
     draftGenRef.current += 1;
@@ -400,15 +435,13 @@ export function useCeasefireTermsController({
       if (hasCession || !proposal.terms) {
         const gen = ++fetchGenRef.current;
         const operation = beginOperation();
+        pendingDetail.current = { operation, origin: screen.current, owner, partner: targetFactionId, proposalId: proposal.id };
+        const valid = () => !unmountedRef.current && !timelapseModeRef.current &&
+          gen === fetchGenRef.current && pendingDetail.current?.operation === operation &&
+          isPendingValid(stateRef.current.diplomacy, stateRef.current.user);
         try {
           const detail = await api.getCeasefireProposal(proposal.id);
-          if (
-            unmountedRef.current ||
-            gen !== fetchGenRef.current ||
-            !sameViewer(owner, stateRef.current.user)
-          ) {
-            return;
-          }
+          if (!valid() || detail.id !== proposal.id) return;
           for (const t of detail.terms) {
             if (t.kind === 'cession') {
               const draftCes: CeasefireCessionDraft = {
@@ -433,7 +466,7 @@ export function useCeasefireTermsController({
             }
           }
         } catch (err) {
-          if (unmountedRef.current || gen !== fetchGenRef.current) return;
+          if (!valid()) return;
           addToast(
             err instanceof Error ? err.message : '停戦条件の詳細取得に失敗しました',
             'error'
@@ -443,6 +476,7 @@ export function useCeasefireTermsController({
           }
           return;
         } finally {
+          if (pendingDetail.current?.operation === operation) pendingDetail.current = null;
           finishOperation(operation);
         }
       } else {
@@ -564,7 +598,7 @@ export function useCeasefireTermsController({
   );
 
   const inspectDetail = useCallback(
-    async (fetcher: () => Promise<CeasefireProposalDetail>, focusFallbackFactionId: number) => {
+    async (fetcher: () => Promise<CeasefireProposalDetail>, focusFallbackFactionId: number, proposalId?: number) => {
       if (ceasefireTermsBusyRef.current) return;
       const curUser = stateRef.current.user;
       if (timelapseModeRef.current) {
@@ -579,16 +613,19 @@ export function useCeasefireTermsController({
       };
       const gen = ++fetchGenRef.current;
       const operation = beginOperation();
+      const proposal = stateRef.current.diplomacy.ceasefire_proposals.find(p => p.id === proposalId);
+      const partner = proposal
+        ? (proposal.from_faction_id === owner.faction_id ? proposal.to_faction_id : proposal.from_faction_id)
+        : focusFallbackFactionId;
+      pendingDetail.current = { operation, origin: screen.current, owner, partner, proposalId };
+      const valid = () => !unmountedRef.current && !timelapseModeRef.current &&
+        gen === fetchGenRef.current && pendingDetail.current?.operation === operation &&
+        isPendingValid(stateRef.current.diplomacy, stateRef.current.user);
       try {
+        if (!valid()) return;
         const detail = await fetcher();
-        if (
-          unmountedRef.current ||
-          timelapseModeRef.current ||
-          gen !== fetchGenRef.current ||
-          !sameViewer(owner, stateRef.current.user)
-        ) {
-          return;
-        }
+        if (!valid() || (proposalId !== undefined && detail.id !== proposalId) ||
+            (detail.from_faction_id !== partner && detail.to_faction_id !== partner)) return;
         const myFid = stateRef.current.user?.faction_id ?? 0;
         if (myFid <= 0 || (myFid !== detail.from_faction_id && myFid !== detail.to_faction_id)) {
           return;
@@ -613,10 +650,11 @@ export function useCeasefireTermsController({
         }
         requestOverlayRedraw();
       } catch (err) {
-        if (unmountedRef.current || gen !== fetchGenRef.current) return;
+        if (!valid()) return;
         addToast(err instanceof Error ? err.message : '停戦詳細の取得に失敗しました', 'error');
         void forceRefreshMetadataRef.current();
       } finally {
+        if (pendingDetail.current?.operation === operation) pendingDetail.current = null;
         finishOperation(operation);
       }
     },
@@ -643,7 +681,7 @@ export function useCeasefireTermsController({
 
   const inspectCeasefireProposal = useCallback(
     (proposalId: number, fallbackPartnerId = 0) =>
-      inspectDetail(() => api.getCeasefireProposal(proposalId), fallbackPartnerId),
+      inspectDetail(() => api.getCeasefireProposal(proposalId), fallbackPartnerId, proposalId),
     [inspectDetail]
   );
 
@@ -796,6 +834,7 @@ export function useCeasefireTermsController({
     closeCeasefireModal,
     closeCeasefirePreview,
     resetCeasefireTermsState,
+    cancelPendingDetail,
     inspectCeasefireProposal,
     inspectScheduledCeasefire,
     handleFocusCeasefirePreview,

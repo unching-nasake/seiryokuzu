@@ -175,6 +175,7 @@ export function createServerEventDispatcher(deps: NetWorkerHandlerDeps) {
       cessionPreviewRef: params.cessionPreviewRef,
       ceasefirePreviewRef: params.ceasefirePreviewRef,
       closeCeasefirePreview: params.closeCeasefirePreview,
+      cancelPendingDetail: params.cancelPendingDetail,
       knownPhaseRef: params.knownPhaseRef,
       knownSeasonIdRef: params.knownSeasonIdRef,
       knownEndgameBoostRef: params.knownEndgameBoostRef,

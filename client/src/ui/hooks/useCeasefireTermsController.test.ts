@@ -185,6 +185,26 @@ describe('useCeasefireTermsController preview refresh & close', () => {
     return result;
   }
 
+  it('未表示の提案が消えた場合や画面を離れた場合は遅延応答を破棄する', async () => {
+    const user = makeUser();
+    const d = deferred<CeasefireProposalDetail>();
+    apiMock.getCeasefireProposal.mockReturnValueOnce(d.promise);
+    const h = renderHook(user, makeDiplomacy(), 1);
+    const first = h.inspectCeasefireProposal(10, 2);
+    h.cancelPendingDetail(undefined, 2, 1);
+    renderHook(user, makeDiplomacy({ ceasefire_proposals: [] }), 1);
+    d.resolve(makeDetail());
+    await first;
+    expect(h.ceasefirePreviewRef.current).toBeNull();
+    const late = deferred<CeasefireProposalDetail>();
+    apiMock.getCeasefireProposal.mockReturnValueOnce(late.promise);
+    const second = h.inspectCeasefireProposal(10, 2);
+    h.cancelPendingDetail();
+    late.reject(new Error('遅延失敗'));
+    await second;
+    expect(h.ceasefireTermsBusyRef.current).toBe(false);
+  });
+
   it('盤面変化で詳細を再取得し（隣接回復・領土喪失）、古い応答で上書きしない', async () => {
     const user = makeUser();
     const dip = makeDiplomacy();

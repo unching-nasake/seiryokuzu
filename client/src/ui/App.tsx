@@ -909,6 +909,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   }, [abandonBusyRef, abandonEditActiveRef, autoPaintEditActive, cessionEditActive, multiSelectActive, resetAbandonState]);
 
   const ceasefireTermsController = useCeasefireTermsController({
+    modal,
     stateRef,
     user,
     diplomacy,
@@ -949,6 +950,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     closeCeasefireModal,
     closeCeasefirePreview,
     resetCeasefireTermsState,
+    cancelPendingDetail,
     inspectCeasefireProposal,
     inspectScheduledCeasefire,
     handleFocusCeasefirePreview,
@@ -1388,6 +1390,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     abandonSelectedSpansRef,
     abandonRectDragRef,
     closeCeasefirePreview,
+    cancelPendingDetail,
     resetCessionStateRef,
     setCessionPreview,
     setCessionConfirm,
@@ -2646,6 +2649,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         ceasefireTermsBusy={ceasefireTermsBusy}
         onOpenCeasefireModal={openCeasefireModal}
         onCounterCeasefire={(p, ret) => void openCeasefireCounterModal(p, ret)}
+        cancelPendingDetail={cancelPendingDetail}
         onInspectCeasefire={(proposalId, partnerId) =>
           void inspectCeasefireProposal(proposalId, partnerId)
         }

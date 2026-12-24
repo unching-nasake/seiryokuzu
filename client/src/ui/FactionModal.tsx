@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useModalFocusTrap } from './useModalFocusTrap';
 import { campaignStats, groupWarsByCampaignId, incomingAllianceRequests, incomingProtectorateProposals, pendingDiplomacy, warCount } from '../shared/diplomacy';
 import { Campaigns } from './modals/Campaigns';
@@ -94,6 +94,7 @@ export interface FactionModalProps {
   onCancelCession?: (proposalId: number, direction?: CessionDirection) => void;
   onOpenCeasefireModal?: (targetFactionId: number) => void;
   onCounterCeasefire?: (proposal: CeasefireProposal) => void;
+  cancelPendingDetail?: () => void;
   onInspectCeasefire?: (proposalId: number, fallbackPartnerId?: number) => void;
   onInspectScheduledCeasefire?: (targetFactionId: number) => void;
   onCeasefireAcceptStart?: (fromFactionId: number) => number | null;
@@ -151,6 +152,7 @@ export function FactionModal({
   onCancelCession,
   onOpenCeasefireModal,
   onCounterCeasefire,
+  cancelPendingDetail,
   onInspectCeasefire,
   onInspectScheduledCeasefire,
   onCeasefireAcceptStart,
@@ -205,6 +207,10 @@ export function FactionModal({
   useEffect(() => {
     setConfirmDissolve(false);
   }, [myFactionId, factionTab, user?.id, user?.logout_id, isLeader]);
+
+  useLayoutEffect(() => {
+    if (factionTab === 'war' && canManageWar) return () => cancelPendingDetail?.();
+  }, [factionTab, canManageWar, cancelPendingDetail]);
 
   useEffect(() => {
     const isOpen = !timelapseMode && factionTab === 'protectorate';
