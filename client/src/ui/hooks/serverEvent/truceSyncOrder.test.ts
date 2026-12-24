@@ -202,6 +202,36 @@ describe('停戦表示とTick通知・外交HTTP応答の到着順', () => {
     }
   });
 
+  it('再付与後のGET→同時計の満了通知→再取得失敗でも新しい不可侵を保持する', async () => {
+    const initial = {
+      season_id: 1, map_generation: 0, clock_ticks: 9, wars: [], ceasefire_proposals: [],
+      truces: [{ faction_a: 1, faction_b: 2, remaining_ticks: 1, started_at: 'old' }],
+    };
+    const renewed = [{ faction_a: 1, faction_b: 2, remaining_ticks: 20, started_at: 'new' }];
+    const h = createHarness(initial);
+    const spy = vi.spyOn(api, 'getDiplomacy')
+      .mockResolvedValueOnce({ ...initial, viewer_user_id: 1, viewer_faction_id: 1, clock_ticks: 10, truces: renewed })
+      .mockRejectedValueOnce(new Error('offline'));
+    try {
+      await h.sync.refreshDiplomacyNow();
+      expect(h.stateRef.current.diplomacy.truces).toEqual(renewed);
+      const event = {
+        type: 'truce_expired', faction_a: 1, faction_b: 2, resumed: false,
+        season_id: 1, map_generation: 0, clock_ticks: 10, remaining_ticks: 20,
+      };
+      handleDiplomacyServerEvent(event, h.deps);
+      await h.sync.refreshDiplomacyNow();
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(h.stateRef.current.diplomacy.truces).toEqual(renewed);
+      expect(h.getDiplomacyState().truces).toEqual(renewed);
+      const wsFirst = createHarness(initial);
+      handleDiplomacyServerEvent(event, wsFirst.deps);
+      expect(wsFirst.getDiplomacyState().truces[0]?.remaining_ticks).toBe(20);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('満了通知→遅延した満了前HTTPの順では黄色に戻らず、交戦再開の同期後には赤になる', async () => {
     const h = createHarness({
       season_id: 1,

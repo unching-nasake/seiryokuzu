@@ -63,7 +63,7 @@ pub(super) struct TickEvents {
     pub(super) extinct_member_uids: HashMap<i64, Vec<i64>>,
     pub(super) encircled_victim_infos: Vec<super::tx::EncircledVictimInfo>,
     pub(super) ceasefires: Vec<crate::db::ceasefires::Notice>,
-    pub(super) expired_truce_infos: Vec<(i64, i64, String, String, Vec<i64>, bool)>,
+    pub(super) expired_truce_infos: Vec<super::tx::ExpiredTruce>,
     pub(super) expired_protection_infos: Vec<(i64, String, Vec<i64>)>,
     pub(super) clock_ticks: i64,
     pub(super) auto_cancelled_cessions: Vec<crate::api::AutoCancelledCession>,
@@ -497,6 +497,8 @@ impl AppState {
             .await
             .map_err(|e| format!("停戦満了後の交戦状態確認失敗: {}", e))?;
             if still_at_war {
+                outcome.record_event(&mut tx, season_id, i64::from(log_tick_num))
+                    .await.map_err(|e| format!("自動参戦イベント記録失敗: {e}"))?;
                 insert_player_log(
                     &mut *tx,
                     PlayerLogInput::new(
@@ -515,8 +517,27 @@ impl AppState {
                 *resumed = None;
             }
         }
-        let expired_truce_infos: Vec<_> = expired_truce_infos.into_iter()
-            .map(|(a,b,na,nb,users,outcome)| (a,b,na,nb,users,outcome.is_some())).collect();
+        // 満了は必ず記録し、同じ時計で再付与された不可侵も確定状態から通知する。
+        let mut finalized = Vec::with_capacity(expired_truce_infos.len());
+        for (a, b, na, nb, users, outcome) in expired_truce_infos {
+            let remaining: i64 = sqlx::query_scalar(
+                "SELECT remaining_ticks FROM diplomacy_truces WHERE season_id=? AND faction_a=? AND faction_b=?",
+            )
+            .bind(season_id).bind(a).bind(b).fetch_optional(&mut *tx)
+            .await.map_err(|e| format!("再付与された不可侵の取得失敗: {e}"))?.unwrap_or(0);
+            let payload = serde_json::json!({
+                "a": a, "b": b, "remaining_ticks": remaining,
+                "resumed_war": outcome.is_some(),
+                "defender": outcome.map(|r| r.defender),
+                "joining": outcome.is_some_and(|r| r.joining),
+            });
+            crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
+                &mut *tx, season_id, i64::from(log_tick_num), "truce_expired",
+                Some(a), Some(b), &payload, &now_rfc3339(),
+            ).await.map_err(|e| format!("タイムラプス不可侵満了イベント記録失敗: {e}"))?;
+            finalized.push((a, b, na, nb, users, outcome.is_some(), remaining));
+        }
+        let expired_truce_infos = finalized;
         // 自動塗りの侵略通知先は更新確定時点の所属メンバーで固定する（コミット後の移籍・離脱の影響を防ぐ）
         let mut core_attack_defender_members: HashMap<u16, Vec<i64>> = HashMap::new();
         if !auto_sim_for_tx.captured_enemy_cells.is_empty() {
@@ -655,8 +676,8 @@ impl AppState {
                 &notice.users, "ceasefire", notice.title, &notice.body, None, None, None,
             ));
         }
-        for (_, _, a, b, users, resumed) in &expired_truce_infos {
-            let (kind, title, body) = super::notify::truce_message(a, b, *resumed);
+        for (_, _, a, b, users, resumed, remaining) in &expired_truce_infos {
+            let (kind, title, body) = super::notify::truce_message(a, b, *resumed, *remaining);
             history.extend(Self::build_bulk_user_notifications(users, kind, title, &body, None, None, None));
         }
         for (_, name, users) in &expired_protection_infos {

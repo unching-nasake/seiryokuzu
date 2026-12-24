@@ -608,7 +608,33 @@ async fn issue10_same_tick_truce_expiry_and_joint_ceasefire_suppresses_war_start
     sqlx::query("INSERT INTO ceasefire_schedules (season_id, war_id, sender, recipient, effective_tick) VALUES (1, 1, 1, 2, 1)")
         .execute(&state.pool).await.unwrap();
 
+    let (sender, mut rx) = tokio::sync::mpsc::channel(16);
+    state.register_ws_user_sender(3, "truce_test".to_string(), sender);
     state.execute_hourly_tick(true).await.unwrap();
+
+    let mut expiry = None;
+    while let Ok(frame) = rx.try_recv() {
+        if frame.first() == Some(&crate::protocol::OP_SERVER_EVENT_JSON) {
+            let event: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+            if event["type"] == "truce_expired" {
+                expiry = Some(event);
+            }
+        }
+    }
+    let expiry = expiry.unwrap();
+    assert_eq!(expiry["resumed"], false);
+    assert_eq!(expiry["remaining_ticks"], 20);
+    let events: Vec<(String, String)> = sqlx::query_as(
+        "SELECT kind,payload_json FROM timelapse_events
+         WHERE kind IN ('war_joined','war_pair_started','truce_expired')",
+    ).fetch_all(&state.pool).await.unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "truce_expired");
+    let payload: serde_json::Value = serde_json::from_str(&events[0].1).unwrap();
+    assert_eq!(payload["resumed_war"], false);
+    assert!(payload["defender"].is_null());
+    assert_eq!(payload["joining"], false);
+    assert_eq!(payload["remaining_ticks"], 20);
 
     // 確定後は (1, 3) は交戦しておらず、一括停戦による不可侵が再付与されていること
     let war_count: i64 = sqlx::query_scalar(

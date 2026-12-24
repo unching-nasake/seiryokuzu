@@ -592,11 +592,14 @@ pub async fn resume_at_tick(
     b: i64,
     tick: i64,
 ) -> Result<bool, sqlx::Error> {
-    Ok(resume_detail(db, season, a, b, tick).await?.is_some())
+    let Some(outcome) = resume_detail(db, season, a, b).await? else { return Ok(false) };
+    outcome.record_event(db, season, tick).await?;
+    Ok(true)
 }
 
 #[derive(Clone,Copy)]
 pub struct Resumption {
+    war: i64,
     pub defender: i64,
     pub attacker: i64,
     pub joining: bool,
@@ -607,7 +610,6 @@ pub async fn resume_detail(
     season: i64,
     a: i64,
     b: i64,
-    tick: i64,
 ) -> Result<Option<Resumption>, sqlx::Error> {
     let (a, b) = (a.min(b), a.max(b));
     let pending = sqlx::query_as::<_, (i64, i64)>(
@@ -665,31 +667,30 @@ pub async fn resume_detail(
             .bind(b)
             .execute(&mut *db)
             .await?;
-            let now = super::now_rfc3339();
             let defender = if attacker == a { b } else { a };
-            // 既に別の相手と交戦している場合は参戦人数を増やさず、追加の交戦として記録する。
             let joining = entrants.contains(&defender);
-            let payload = serde_json::json!({
-                "faction_id": defender,
-                "war_id": war,
-                "reason": "truce_expired",
-                "targets": [attacker],
-            });
-            super::timelapse_diplomacy::record_timelapse_event_in_tx(
-                &mut *db,
-                season,
-                tick,
-                if joining { "war_joined" } else { "war_pair_started" },
-                Some(defender),
-                Some(attacker),
-                &payload,
-                &now,
-            )
-            .await?;
-            return Ok(Some(Resumption { defender, attacker, joining }));
+            return Ok(Some(Resumption { war, defender, attacker, joining }));
         }
     }
     Ok(None)
+}
+
+impl Resumption {
+    // Tick 内の一括停戦で取り消されなかった交戦だけを録画する。
+    pub async fn record_event(self, db: &mut SqliteConnection, season: i64, tick: i64) -> Result<(), sqlx::Error> {
+        let payload = serde_json::json!({
+            "faction_id": self.defender,
+            "war_id": self.war,
+            "reason": "truce_expired",
+            "targets": [self.attacker],
+        });
+        super::timelapse_diplomacy::record_timelapse_event_in_tx(
+            db, season, tick,
+            if self.joining { "war_joined" } else { "war_pair_started" },
+            Some(self.defender), Some(self.attacker), &payload, &super::now_rfc3339(),
+        ).await?;
+        Ok(())
+    }
 }
 
 // 交戦ペアが増えた時だけ記録する。正のキーは勢力、負のキーは同盟。

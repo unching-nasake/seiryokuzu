@@ -6,8 +6,14 @@ pub(super) fn extinct_message(fname: &str, reason: &str) -> String {
     format!("自勢力「{}」が{}滅亡（解散）しました", fname, loss)
 }
 
-pub(super) fn truce_message(name_a: &str, name_b: &str, resumed: bool) -> (&'static str, &'static str, String) {
-    if resumed {
+pub(super) fn truce_message(name_a: &str, name_b: &str, resumed: bool, remaining: i64) -> (&'static str, &'static str, String) {
+    if remaining > 0 {
+        (
+            "ceasefire",
+            "停戦期間更新",
+            format!("「{}」と「{}」の停戦期間が終了し、不可侵期間が再設定されました（残り{}Tick）", name_a, name_b, remaining),
+        )
+    } else if resumed {
         (
             "war",
             "同盟防衛",
@@ -88,7 +94,7 @@ impl AppState {
         point_settlement_interval_ticks: u16,
         point_settlement_elapsed_ticks: u16,
         newly_extinct_factions: &[i64],
-        expired_truce_infos: Vec<(i64, i64, String, String, Vec<i64>, bool)>,
+        expired_truce_infos: Vec<super::tx::ExpiredTruce>,
         expired_protection_infos: Vec<(i64, String, Vec<i64>)>,
         has_ceasefire_notices: bool,
         should_refill_ap: bool,
@@ -129,7 +135,7 @@ impl AppState {
         if has_ceasefire_notices || expired_truce_infos.iter().any(|entry| entry.5) {
             self.broadcast_event_frame(encode_event_json(r#"{"type":"campaign_changed"}"#));
         }
-        for (fa, fb, name_a, name_b, member_uids, resumed) in expired_truce_infos {
+        for (fa, fb, name_a, name_b, member_uids, resumed, remaining) in expired_truce_infos {
             if member_uids.is_empty() {
                 continue;
             }
@@ -139,13 +145,14 @@ impl AppState {
                 "map_generation": map_generation,
                 "clock_ticks": clock_ticks,
                 "resumed": resumed,
+                "remaining_ticks": remaining,
                 "faction_a": fa,
                 "faction_b": fb,
                 "faction_a_name": name_a,
                 "faction_b_name": name_b,
             });
             self.send_event_to_users(&member_uids, encode_event_json(&truce_event.to_string()));
-            let (kind, title, body) = truce_message(&name_a, &name_b, resumed);
+            let (kind, title, body) = truce_message(&name_a, &name_b, resumed, remaining);
             self.enqueue_push_to_users(
                 &member_uids,
                 title,

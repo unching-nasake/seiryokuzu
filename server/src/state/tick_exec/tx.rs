@@ -1,5 +1,6 @@
 use super::super::*;
 
+pub(super) type ExpiredTruce = (i64, i64, String, String, Vec<i64>, bool, i64);
 pub(super) type EncircledVictimInfo = (u16, u16, String, usize, Vec<[u16; 2]>, Vec<i64>);
 
 impl AppState {
@@ -470,28 +471,8 @@ impl AppState {
         .map_err(|e| format!("満了参加申請インターバル削除失敗: {}", e))?;
 
         for (fa, fb) in expired_truce_rows {
-            let resumed=crate::db::wars::resume_detail(tx,season_id,fa,fb,i64::from(next_tick_num)).await.map_err(|e|format!("防衛参戦失敗: {e}"))?;
-            let truce_ev_now = now_rfc3339();
-            let truce_ev_tick = i64::from(next_tick_num);
-            let truce_payload = serde_json::json!({
-                "a": fa,
-                "b": fb,
-                "resumed_war": resumed.is_some(),
-                "defender": resumed.map(|r| r.defender),
-                "joining": resumed.is_some_and(|r|r.joining),
-            });
-            crate::db::timelapse_diplomacy::record_timelapse_event_in_tx(
-                &mut **tx,
-                season_id,
-                truce_ev_tick,
-                "truce_expired",
-                Some(fa),
-                Some(fb),
-                &truce_payload,
-                &truce_ev_now,
-            )
-            .await
-            .map_err(|e| format!("タイムラプス不可侵満了イベント記録失敗: {e}"))?;
+            let resumed = crate::db::wars::resume_detail(tx, season_id, fa, fb)
+                .await.map_err(|e| format!("防衛参戦失敗: {e}"))?;
             let name_a = u16::try_from(fa)
                 .ok()
                 .and_then(|id| faction_names.get(&id).cloned())
