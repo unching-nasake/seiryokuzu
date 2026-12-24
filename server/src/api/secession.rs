@@ -1032,7 +1032,8 @@ pub async fn secede_from_faction(
 
     // DB確定前からメモリ盤面反映完了までをランキング更新中として扱い、途中状態の混在を防ぐ
     let _rankings_mutation_guard = state.begin_player_rankings_mutation();
-    if let Err(e) = tx.commit().await {
+    let generation = state.map_generation.load(Ordering::Acquire);
+    if let Err(e) = state.commit_painted_chunks(tx, season_id, generation, &saved_cids).await {
         return api_internal_err("分離独立TXコミット失敗", e);
     }
 

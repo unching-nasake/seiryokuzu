@@ -541,7 +541,9 @@ pub(in crate::api) async fn dissolve_and_sync(
             .await.map_err(|e| api_internal_err("解散後の補給経過保存失敗", e))?;
         plan
     };
-    tx.commit().await.map_err(|e| api_internal_err("勢力解散TXコミット失敗", e))?;
+    state.commit_painted_chunks(
+        tx, season_id, state.map_generation.load(Ordering::Acquire), &prepared.saved_cids,
+    ).await.map_err(|e| api_internal_err("勢力解散TXコミット失敗", e))?;
     let (start, dev_ver) = apply_cleared_faction_board_inner(
         state,
         &prepared.diffs,

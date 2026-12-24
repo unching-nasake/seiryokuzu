@@ -1178,3 +1178,85 @@ async fn secession_rejects_stale_estimated_range_and_allows_unrelated_board_chan
     .await;
     assert_eq!(ok_resp.status(), StatusCode::CREATED);
 }
+
+#[tokio::test]
+async fn territory_changes_commit_neighbor_recolor_and_log_together() {
+    use crate::board::ActionMode;
+    use crate::protocol::{ClientActionMsg, STATUS_OK};
+
+    for operation in ["secede", "leader", "admin"] {
+        let path = std::env::temp_dir().join(format!("territory-recolor-{}.db", rand::random::<u64>()));
+        let pool = crate::db::init_db(&path).await.unwrap();
+        // setup_territory_state は勢力主、副主、一般メンバー、敵勢力主の順で登録する。
+        let mut board = Board::from_terrain(250, 250, &vec![1; 250 * 250]);
+        for x in 10..=16 {
+            let idx = board.idx(x, 10);
+            board.cells[idx].faction_id = 1;
+            board.cells[idx].color_id = 1;
+            board.cells[idx].layers = 3;
+            board.cells[idx].set_core(x <= 11);
+            if x > 10 {
+                board.set_painter_in_place(x, 10, 3);
+            }
+        }
+        let neighbor = board.idx(10, 11);
+        board.cells[neighbor].faction_id = 2;
+        board.cells[neighbor].color_id = 2;
+        board.cells[neighbor].layers = 1;
+        board.cells[neighbor].set_core(true);
+        let state = crate::api::tests::abandon::setup_territory_state(board, pool).await;
+        state.game_rules.write().secession_min_cluster = 6;
+        sqlx::raw_sql("UPDATE membership_clock SET ticks=ticks+30;
+            UPDATE users SET ap=600 WHERE id=3;
+            UPDATE factions SET territory_count=7,core_count=2 WHERE id=1;
+            DELETE FROM diplomacy_wars;").execute(&state.pool).await.unwrap();
+        state.cache_admin_session("recolor_admin".into(), "admin".into(), Utc::now().timestamp()+3600).await;
+        let frame = crate::ws::process_cell_action_for_user(&state, "127.0.0.1", 4,
+            ClientActionMsg { x: 10, y: 11, mode: ActionMode::Recolor, color_id: 12,
+                confirm_war: None, expected_faction_id: None, condition: None }).await;
+        assert_eq!(frame[1], STATUS_OK);
+        let addr = "127.0.0.1:12345".parse().unwrap();
+        let execute = || async {
+            match operation {
+                "secede" => {
+                    let preview = preview_secession(ConnectInfo(addr), State(state.clone()),
+                        auth_headers("tok_ab_m"), Path(1)).await;
+                    let body: serde_json::Value = serde_json::from_slice(
+                        &axum::body::to_bytes(preview.into_body(), usize::MAX).await.unwrap()).unwrap();
+                    let token = body["confirmation_token"].as_str().unwrap().to_owned();
+                    secede_from_faction(ConnectInfo(addr), State(state.clone()), auth_headers("tok_ab_m"),
+                        Path(1), Json(SecedePayload { name: "新勢力".into(), color_id: 18,
+                            expected_ap_cost: Some(500), confirmation_token: Some(token) })).await
+                }
+                "leader" => dissolve_faction(ConnectInfo(addr), State(state.clone()),
+                    auth_headers("tok_ab_l"), Path(1)).await,
+                _ => admin_delete_faction(ConnectInfo(addr), State(state.clone()),
+                    auth_headers("recolor_admin"), Path(1), delete_faction_payload(&state, 1).await).await,
+            }
+        };
+        sqlx::query("CREATE TRIGGER reject_recolor BEFORE INSERT ON player_logs WHEN NEW.summary='(10,11) 色変更'
+            BEGIN SELECT RAISE(ABORT,'recolor failure'); END").execute(&state.pool).await.unwrap();
+        let failed = execute().await;
+        assert!(failed.status().is_server_error(), "{operation}: {:?}", failed.status());
+        assert_eq!(state.pending_recolor_logs.lock().len(), 1);
+        assert_eq!(state.board.read().cells[neighbor].color_id, 12);
+        let (before, _) = crate::db::load_or_init_board(&state.pool, 1, None).await.unwrap();
+        assert_eq!(before.cells[neighbor].color_id, 2);
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT faction_id FROM users WHERE id=3")
+            .fetch_one(&state.pool).await.unwrap(), 1);
+        sqlx::query("DROP TRIGGER reject_recolor").execute(&state.pool).await.unwrap();
+        let response = execute().await;
+        assert!(response.status().is_success(), "{operation}: {:?}", response.status());
+        assert!(state.pending_recolor_logs.lock().is_empty());
+        let count = "SELECT count(*) FROM player_logs WHERE summary='(10,11) 色変更'";
+        let reopened = crate::db::init_db(&path).await.unwrap();
+        let (after, _) = crate::db::load_or_init_board(&reopened, 1, None).await.unwrap();
+        assert_eq!(after.cells[neighbor].color_id, 12);
+        assert_eq!(sqlx::query_scalar::<_, i64>(count).fetch_one(&reopened).await.unwrap(), 1);
+        state.flush_dirty_chunks().await.unwrap();
+        assert_eq!(sqlx::query_scalar::<_, i64>(count).fetch_one(&reopened).await.unwrap(), 1);
+        reopened.close().await;
+        state.pool.close().await;
+        crate::state::remove_test_db(&path).await;
+    }
+}

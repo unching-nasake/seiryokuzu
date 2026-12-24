@@ -13,17 +13,20 @@ async fn response_json(resp: Response) -> (StatusCode, serde_json::Value) {
 }
 
 pub(super) async fn setup_abandon_state(board: Board) -> Arc<AppState> {
+    setup_territory_state(board, init_memory_db().await.unwrap()).await
+}
+
+pub(super) async fn setup_territory_state(board: Board, pool: sqlx::SqlitePool) -> Arc<AppState> {
     let params = MapGenParams {
         width: board.width,
         height: board.height,
-        land_ratio_pct: 100,
+        land_ratio_pct: 50,
         continent_ratio_pct: 100,
         max_island_count: None,
         max_lake_count: None,
         max_lake_area_pct: 5,
         seed: 1,
     };
-    let pool = init_memory_db().await.unwrap();
     {
         let mut tx = begin_immediate(&pool).await.unwrap();
         persist_board_in_tx(&mut tx, 1, &params, &board).await.unwrap();
