@@ -17,6 +17,7 @@ mod alliance_and_batch;
 mod core_and_extinction;
 mod enclave_and_protection;
 mod painter_and_persistence;
+mod supply_reads;
 mod war_confirm_and_logs;
 
 async fn setup_alliance_paint() -> AppState {

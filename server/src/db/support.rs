@@ -4,6 +4,11 @@ use std::sync::Arc;
 
 pub type Support = HashMap<(u16, u16), Arc<[u16]>>;
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static SUPPORT_READS: std::cell::Cell<usize>;
+}
+
 // 手動操作では対象との交戦記録を先に絞り、同じ戦争の加盟記録・有効な保護国関係だけを調べる。
 pub async fn for_action(
     pool: &SqlitePool,
@@ -11,6 +16,8 @@ pub async fn for_action(
     actor: u16,
     target: u16,
 ) -> Result<Option<Vec<u16>>, sqlx::Error> {
+    #[cfg(test)]
+    let _ = SUPPORT_READS.try_with(|count| count.set(count.get() + 1));
     let mut ids = if target == 0 {
         sqlx::query_scalar::<_, u16>(
             "SELECT faction_id FROM alliance_members WHERE alliance_id=(
@@ -95,6 +102,8 @@ pub async fn load_in_tx(
     season: i64,
     excluded: &HashSet<u16>,
 ) -> Result<Support, sqlx::Error> {
+    #[cfg(test)]
+    let _ = SUPPORT_READS.try_with(|count| count.set(count.get() + 1));
     let members = sqlx::query_as::<_, (u16, i64)>(
         "SELECT faction_id,alliance_id FROM alliance_members WHERE season_id=?",
     )
@@ -191,6 +200,8 @@ pub async fn for_faction(
     season: i64,
     fid: u16,
 ) -> Result<Support, sqlx::Error> {
+    #[cfg(test)]
+    let _ = SUPPORT_READS.try_with(|count| count.set(count.get() + 1));
     if fid == 0 {
         return Ok(Support::new());
     }
