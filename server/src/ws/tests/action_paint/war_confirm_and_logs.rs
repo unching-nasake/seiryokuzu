@@ -118,7 +118,7 @@ async fn capture_enemy_core_notifies_defender_with_cooldown() {
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -150,7 +150,7 @@ async fn capture_enemy_core_notifies_defender_with_cooldown() {
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -210,7 +210,7 @@ async fn war_declare_and_last_core_capture_records_logs_in_chronological_order()
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -314,7 +314,7 @@ async fn capture_enemy_core_does_not_consume_cooldown_when_defender_offline() {
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -336,7 +336,7 @@ async fn capture_enemy_core_does_not_consume_cooldown_when_defender_offline() {
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -394,7 +394,7 @@ async fn declare_war_broadcasts_actor_user_id() {
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -496,7 +496,7 @@ async fn capture_enemy_core_does_not_consume_cooldown_when_defender_channel_full
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -518,7 +518,7 @@ async fn capture_enemy_core_does_not_consume_cooldown_when_defender_channel_full
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -673,7 +673,7 @@ async fn war_declaration_records_attacker_faction_id_regardless_of_pair_order() 
             y: 10,
             mode: ActionMode::Paint,
             color_id: 10,
-            confirm_war: Some(WarConfirm::new(1, 2, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(1, 2, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[1], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -689,7 +689,7 @@ async fn war_declaration_records_attacker_faction_id_regardless_of_pair_order() 
             y: 30,
             mode: ActionMode::Paint,
             color_id: 15,
-            confirm_war: Some(WarConfirm::new(4, 3, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(4, 3, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[4], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -783,7 +783,7 @@ async fn war_confirm_rejects_after_faction_switch_annexation_or_non_enemy_kind()
             y: 11,
             mode: ActionMode::Paint,
             color_id: 2,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -817,7 +817,7 @@ async fn war_confirm_rejects_after_faction_switch_annexation_or_non_enemy_kind()
             y: 11,
             mode: ActionMode::Paint,
             color_id: 3,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -848,7 +848,7 @@ async fn war_confirm_rejects_after_faction_switch_annexation_or_non_enemy_kind()
             y: 11,
             mode: ActionMode::Paint,
             color_id: 3,
-            confirm_war: Some(WarConfirm::new(3, 3, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(3, 3, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[3], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -986,7 +986,7 @@ async fn war_confirm_rejects_cost_increase_and_legacy_without_mutating_state() {
             y: 10,
             mode: ActionMode::Paint,
             color_id: 1,
-            confirm_war: Some(WarConfirm::new(2, 1, initial_cost)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, initial_cost).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -1024,7 +1024,7 @@ async fn war_confirm_rejects_cost_increase_and_legacy_without_mutating_state() {
             y: 10,
             mode: ActionMode::Paint,
             color_id: 1,
-            confirm_war: Some(WarConfirm::new(2, 1, bumped_cost)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, bumped_cost).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -1057,7 +1057,7 @@ async fn war_confirm_rejects_cost_increase_and_legacy_without_mutating_state() {
             y: 10,
             mode: ActionMode::Paint,
             color_id: 1,
-            confirm_war: Some(WarConfirm::new(2, 1, final_cost)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, final_cost).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -1361,6 +1361,26 @@ async fn check_single_declare_war_scope(with_wait: bool) {
         sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,4)").execute(&state.pool).await.unwrap();
     }
     sqlx::query("INSERT INTO diplomacy_truces VALUES(1,1,4,5,'2026')").execute(&state.pool).await.unwrap();
+    use crate::ws::tests::e2e::TestWsClient;
+    let state=std::sync::Arc::new(state);
+    sqlx::query("INSERT INTO sessions(token,user_id,expires_at_unix,created_at) VALUES(?,1,unixepoch()+3600,?)")
+        .bind(crate::auth::hash_session_token("war_scope_cookie")).bind(&now).execute(&state.pool).await.unwrap();
+    let app=axum::Router::new().route("/ws",axum::routing::get(crate::ws::ws_handler)).with_state(state.clone());
+    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr=listener.local_addr().unwrap();
+    let server=tokio::spawn(async move {
+        axum::serve(listener,app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
+    });
+    let mut client=TestWsClient::connect(addr,Some("seiryokuzu_session=war_scope_cookie")).await;
+    async fn paint(client: &mut TestWsClient,scope:Option<u64>) -> Vec<u8> {
+        let mut msg=vec![crate::protocol::OP_CLIENT_ACTION,11,0,10,0,0,1,1,2,0,1,0,50,0];
+        if let Some(version)=scope {
+            msg.extend_from_slice(&[0,0]);
+            msg.extend_from_slice(&version.to_le_bytes());
+        }
+        client.send_binary(&msg).await;
+        client.recv_binary_matching(std::time::Duration::from_secs(10),|b|b.first()==Some(&crate::protocol::OP_SERVER_ACTION_RESULT)).await
+    }
     let mut rx = state.broadcast_tx.subscribe();
     let old_scope = crate::db::wars::compute_war_scope_version(&[2], waiting);
 
@@ -1368,24 +1388,13 @@ async fn check_single_declare_war_scope(with_wait: bool) {
     sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
         .execute(&state.pool).await.unwrap();
 
-    let paint = |scope| process_cell_action_for_user(
-        &state,
-        "127.0.0.1",
-        1,
-        ClientActionMsg {
-            x: 11,
-            y: 10,
-            mode: ActionMode::Paint,
-            color_id: 1,
-            confirm_war: Some(WarConfirm::new(2, 1, 50).with_scope(scope)),
-            expected_faction_id: Some(1),
-            condition: None,
-        },
-    );
-    let rejected = paint(old_scope).await;
+    let legacy = paint(&mut client,None).await;
+    assert_eq!(legacy[1], STATUS_ERROR);
+    assert!(String::from_utf8_lossy(&legacy).contains("再読み込み"));
+    let rejected = paint(&mut client,Some(old_scope)).await;
     assert_eq!(rejected[1], STATUS_WAR_CONFIRM);
     // 外交情報の再取得完了前の再確認
-    let rejected = paint(old_scope).await;
+    let rejected = paint(&mut client,Some(old_scope)).await;
     assert_eq!(rejected[1], STATUS_WAR_CONFIRM);
     assert_eq!(state.board.read().cells[idx_b].faction_id, 2);
     assert_eq!(
@@ -1402,7 +1411,7 @@ async fn check_single_declare_war_scope(with_wait: bool) {
         5
     );
     let fresh = crate::db::wars::compute_war_scope_version(&[2,3], waiting);
-    let accepted = paint(fresh).await;
+    let accepted = paint(&mut client,Some(fresh)).await;
     assert_eq!(accepted[1], STATUS_OK, "{:?}", String::from_utf8_lossy(&accepted));
     assert_eq!(state.board.read().cells[idx_b].faction_id, 1);
     assert!(sqlx::query_scalar::<_, i64>("SELECT ap FROM users WHERE id=1").fetch_one(&state.pool).await.unwrap() < 50);
@@ -1417,6 +1426,7 @@ async fn check_single_declare_war_scope(with_wait: bool) {
             if ev["type"] == "war_declared" { events.push(ev); }
         }
     }
+    server.abort();
     assert_eq!(events.len(),1);
     assert_eq!(events[0]["protection_broken_faction_ids"], serde_json::json!([1,3]));
 }

@@ -63,10 +63,13 @@ pub(super) async fn apply_paint_in_tx<'a>(
     }
     // 排他トランザクション内で、開戦確認時に提示した即時交戦先・不可侵満了待ち勢力集合の版を照合する。
     // 不一致なら交戦・待機・AP・盤面・設立保護を変更せず再確認を求める。
-    if let (Some(target_fid), Some(expected_scope)) = (
-        newly_declared_war,
-        msg.confirm_war.and_then(|wc| wc.war_scope_version),
-    ) {
+    if let Some(target_fid) = newly_declared_war {
+        let Some(expected_scope) = msg.confirm_war.and_then(|wc| wc.war_scope_version) else {
+            return Err(encode_action_result(
+                STATUS_ERROR, current_ap_wire, target_fid, eval.cost,
+                "参戦範囲を確認するためページを再読み込みしてください",
+            ));
+        };
         let (imm, wait) = crate::db::wars::preview_declare_opponents(
             &mut tx,
             season_id,

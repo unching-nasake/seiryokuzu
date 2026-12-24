@@ -163,7 +163,7 @@ async fn capture_enemy_normal_does_not_consume_initial_core_quota_and_stays_non_
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -321,8 +321,8 @@ async fn capturing_last_core_dissolves_faction_and_clears_remaining_territory_an
     for confirmed in [
         WarConfirm::new(0, 0, u16::MAX),
         WarConfirm::new(2, 0, u16::MAX),
-        WarConfirm::new(3, 1, u16::MAX),
-        WarConfirm::new(2, 3, u16::MAX),
+        WarConfirm::new(3, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[3], &[])),
+        WarConfirm::new(2, 3, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[])),
         WarConfirm { target_faction: 2, actor_faction: 1, max_cost_ap: None, war_scope_version: None },
     ] {
         let rejected = process_cell_action_for_user(
@@ -344,7 +344,7 @@ async fn capturing_last_core_dissolves_faction_and_clears_remaining_territory_an
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -541,7 +541,7 @@ async fn capturing_one_of_two_cores_or_non_core_does_not_dissolve_faction() {
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -557,7 +557,7 @@ async fn capturing_one_of_two_cores_or_non_core_does_not_dissolve_faction() {
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -645,7 +645,7 @@ async fn capturing_last_non_core_territory_dissolves_faction_with_no_territory_r
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -761,7 +761,7 @@ async fn capturing_last_non_core_preserves_third_faction_old_core_history() {
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -875,7 +875,7 @@ async fn direct_capture_with_remaining_quota_preserves_third_faction_old_core_an
             y: 20,
             mode: ActionMode::Paint,
             color_id: 5,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;

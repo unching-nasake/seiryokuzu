@@ -151,7 +151,7 @@ async fn first_strike_extinction_suppresses_call_to_arms_only_when_campaign_ends
             y: 10,
             mode: ActionMode::Paint,
             color_id: 1,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -204,7 +204,7 @@ async fn first_strike_extinction_suppresses_call_to_arms_only_when_campaign_ends
             y: 10,
             mode: ActionMode::Paint,
             color_id: 1,
-            confirm_war: Some(WarConfirm::new(4, 1, u16::MAX)), expected_faction_id: None, condition: None,
+            confirm_war: Some(WarConfirm::new(4, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[4,5], &[]))), expected_faction_id: None, condition: None,
         },
     )
     .await;
@@ -447,7 +447,7 @@ async fn first_strike_extinction_action_result_carries_extinct_faction_id() {
             y: 10,
             mode: ActionMode::Paint,
             color_id: 1,
-            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX)),
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(crate::db::wars::compute_war_scope_version(&[2], &[]))),
             expected_faction_id: Some(1),
             condition: None,
         },
