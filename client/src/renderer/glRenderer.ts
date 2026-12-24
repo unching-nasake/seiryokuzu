@@ -1,3 +1,4 @@
+import { planUploads } from '../shared/uploadRects';
 import {
   DEFAULT_BOARD_SIZE,
   DEFAULT_MAX_DEVELOPMENT,
@@ -145,13 +146,13 @@ export class BoardGLRenderer {
   private dprMediaQuery: MediaQueryList | null = null;
   private resizeObserver?: ResizeObserver;
   private needsInitialFit = false;
-  private static readonly MAX_PENDING_DIRTY_RECTS = 64;
   private pendingUpload: {
     gpuTex: Uint8Array;
     boardWidth: number;
     boardHeight: number;
     ctrl?: Int32Array;
   } | null = null;
+  private nextCompaction = 2048;
   private pendingDirtyRects: Array<{
     gpuTex: Uint8Array;
     minX: number;
@@ -1082,79 +1083,18 @@ export class BoardGLRenderer {
     ) {
       this.pendingDirtyRects = [];
     }
-    let curMinX = minX;
-    let curMinY = minY;
-    let curMaxX = maxX;
-    let curMaxY = maxY;
-    let curWrittenSeq = writtenSeq;
-    // 近接・重複する更新矩形のみ統合し、離れた更新の個別転送を保つ（上限超過時は全体 bbox へ集約）
-    for (let i = this.pendingDirtyRects.length - 1; i >= 0; i--) {
-      const r = this.pendingDirtyRects[i];
-      if (
-        curMaxX + 1 >= r.minX &&
-        curMinX <= r.maxX + 1 &&
-        curMaxY + 1 >= r.minY &&
-        curMinY <= r.maxY + 1
-      ) {
-        curMinX = Math.min(curMinX, r.minX);
-        curMinY = Math.min(curMinY, r.minY);
-        curMaxX = Math.max(curMaxX, r.maxX);
-        curMaxY = Math.max(curMaxY, r.maxY);
-        curWrittenSeq =
-          curWrittenSeq !== undefined && r.writtenSeq !== undefined
-            ? Math.max(curWrittenSeq, r.writtenSeq)
-            : undefined;
-        this.pendingDirtyRects.splice(i, 1);
+    this.pendingDirtyRects.push({ gpuTex, minX, minY, maxX, maxY, ctrl, writtenSeq });
+    // 非表示タブなどで RAF が停止していても予約を無制限に保持しない。
+    // 件数は再圧縮の契機だけに使い、転送範囲は通常フレームと同じ費用で決める。
+    if (this.pendingDirtyRects.length >= this.nextCompaction) {
+      const pending = this.pendingDirtyRects;
+      let seq = writtenSeq;
+      for (const r of pending) {
+        seq = seq === undefined || r.writtenSeq === undefined ? undefined : Math.max(seq, r.writtenSeq);
       }
-    }
-    if (this.pendingDirtyRects.length >= BoardGLRenderer.MAX_PENDING_DIRTY_RECTS) {
-      for (const r of this.pendingDirtyRects) {
-        curMinX = Math.min(curMinX, r.minX);
-        curMinY = Math.min(curMinY, r.minY);
-        curMaxX = Math.max(curMaxX, r.maxX);
-        curMaxY = Math.max(curMaxY, r.maxY);
-        curWrittenSeq =
-          curWrittenSeq !== undefined && r.writtenSeq !== undefined
-            ? Math.max(curWrittenSeq, r.writtenSeq)
-            : undefined;
-      }
-      this.pendingDirtyRects = [
-        {
-          gpuTex,
-          minX: curMinX,
-          minY: curMinY,
-          maxX: curMaxX,
-          maxY: curMaxY,
-          ctrl,
-          writtenSeq: curWrittenSeq,
-        },
-      ];
-    } else {
-      this.pendingDirtyRects.push({
-        gpuTex,
-        minX: curMinX,
-        minY: curMinY,
-        maxX: curMaxX,
-        maxY: curMaxY,
-        ctrl,
-        writtenSeq: curWrittenSeq,
-      });
-    }
-    const boardArea = this.boardWidth * this.boardHeight;
-    if (boardArea > 0) {
-      let dirtyArea = 0;
-      for (const r of this.pendingDirtyRects) {
-        dirtyArea += (r.maxX - r.minX + 1) * (r.maxY - r.minY + 1);
-      }
-      if (dirtyArea > boardArea * 0.5) {
-        this.pendingUpload = {
-          gpuTex,
-          boardWidth: this.boardWidth,
-          boardHeight: this.boardHeight,
-          ctrl,
-        };
-        this.pendingDirtyRects = [];
-      }
+      this.pendingDirtyRects = planUploads(pending, this.boardWidth, this.boardHeight, 4)
+        .map(r => ({ ...r, gpuTex, ctrl, writtenSeq: seq }));
+      this.nextCompaction = Math.max(2048, this.pendingDirtyRects.length * 2);
     }
     this.requestRender();
   }
@@ -1192,7 +1132,7 @@ export class BoardGLRenderer {
       byteLength: number;
     }> = [];
     let totalBytes = 0;
-    for (const d of dirties) {
+    for (const d of planUploads(dirties, this.boardWidth, this.boardHeight, 4)) {
       const width = d.maxX - d.minX + 1;
       const height = d.maxY - d.minY + 1;
       if (width <= 0 || height <= 0) continue;
@@ -1978,6 +1918,7 @@ export class BoardGLRenderer {
     bufferGen?: number
   ): boolean {
     if (rects.length === 0) return true;
+    rects = planUploads(rects, width, height, 1);
     if (rects.length === 1) {
       const r = rects[0];
       return this.uploadDevSubRect(devCells, width, height, r.minX, r.minY, r.maxX, r.maxY, bufferGen);

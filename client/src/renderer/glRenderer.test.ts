@@ -380,6 +380,31 @@ describe('BoardGLRenderer', () => {
     expect(() => new BoardGLRenderer(canvas, 2049)).toThrow(RangeError);
   });
 
+  it.each([false, true])('非正方形盤面で疎な更新の転送範囲を保つ SAB=%s', sab => {
+    const mock = createMockGl();
+    const { canvas } = createMockCanvas(mock.gl);
+    const renderer = new BoardGLRenderer(canvas, 1000, 500);
+    const gpu = new Uint8Array(2000000);
+    const ctrl = sab ? new Int32Array(2) : undefined;
+    renderer.uploadFullBoard(gpu, 1000, ctrl, 500);
+    flushFrames(0);
+    for (const n of [2, 64, 65]) {
+      mock.texSubImage2D.mockClear();
+      for (let j = 0; j < n; j++) {
+        const x = 999 - j % 13 * 80;
+        const y = 499 - Math.floor(j / 13) * 100;
+        gpu[(y * 1000 + x) * 4] = j + 1;
+        renderer.uploadDirtyRect(gpu, x, y, x, y, ctrl);
+      }
+      flushFrames(n);
+      const calls = mock.texSubImage2D.mock.calls;
+      expect(calls).toHaveLength(n);
+      expect(calls.reduce((a, c) => a + c[4] * c[5], 0)).toBe(n);
+      expect(calls.reduce((a, c) => a + c[4] * c[5] * 4, 0)).toBe(n * 4);
+    }
+    renderer.dispose();
+  });
+
   it('uploadDirtyRect は同一バッファの矩形を最小包含矩形へマージし無効座標を無視する', () => {
     const mock = createMockGl();
     const { canvas } = createMockCanvas(mock.gl);
@@ -402,7 +427,7 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
-  it('uploadDirtyRect は離れた複数矩形を個別転送し上限超過時のみ bbox 集約する', () => {
+  it('uploadDirtyRect は離れた複数矩形を個別転送し密度に応じて集約する', () => {
     const mock = createMockGl();
     const { canvas } = createMockCanvas(mock.gl);
     const renderer = new BoardGLRenderer(canvas, 100);
@@ -417,7 +442,7 @@ describe('BoardGLRenderer', () => {
     expect(mock.texSubImage2D.mock.calls[0].slice(2, 6)).toEqual([2, 2, 2, 2]);
     expect(mock.texSubImage2D.mock.calls[1].slice(2, 6)).toEqual([80, 80, 2, 2]);
 
-    // 65個の非隣接矩形を積むと全体 bbox 1回へフォールバックする（17個は個別転送を維持）
+    // 同じ行の近接矩形だけをまとめる
     mock.texSubImage2D.mockClear();
     for (let i = 0; i < 65; i++) {
       const rx = (i % 25) * 4;
@@ -425,12 +450,11 @@ describe('BoardGLRenderer', () => {
       renderer.uploadDirtyRect(gpuTex, rx, ry, rx + 1, ry + 1);
     }
     flushFrames(32);
-    expect(mock.texSubImage2D).toHaveBeenCalledTimes(1);
-    expect(mock.texSubImage2D.mock.calls[0].slice(2, 6)).toEqual([0, 0, 98, 10]);
+    expect(mock.texSubImage2D).toHaveBeenCalledTimes(3);
 
-    // 累積矩形面積が盤面面積の 50% を超えた場合は全盤面1回アップロードへフォールバックする
+    // 累積矩形面積が盤面面積の 75% を超えた場合は全盤面1回アップロードへフォールバックする
     mock.texSubImage2D.mockClear();
-    renderer.uploadDirtyRect(gpuTex, 0, 0, 99, 51);
+    renderer.uploadDirtyRect(gpuTex, 0, 0, 99, 81);
     flushFrames(40);
     expect(mock.texSubImage2D).toHaveBeenCalledTimes(1);
     expect(mock.texSubImage2D.mock.calls[0].slice(2, 6)).toEqual([0, 0, 100, 100]);

@@ -587,7 +587,7 @@ describe('network.worker snapshot & cell diff sync', () => {
     expect(posted).toHaveLength(0);
   });
 
-  it('OP_SERVER_CELL_DIFF は 64x64 タイル単位で dirtyRects を分割送信し、64タイル超時は1矩形へフォールバックする', async () => {
+  it('OP_SERVER_CELL_DIFF は 64タイル超でも疎な差分を維持する', async () => {
     const size = 1024;
     const snapshotBytes = new Uint8Array(size * size * CELL_BYTES);
     const fetchMock = vi.fn(async () => ({
@@ -634,7 +634,7 @@ describe('network.worker snapshot & cell diff sync', () => {
       { minX: 900, minY: 900, maxX: 900, maxY: 900 },
     ]);
 
-    // 2) 65個の異なる64x64タイル更新時は dirtyRects を省略し全体外接矩形1つへフォールバックする
+    // 2) 65個の異なる64x64タイル更新時は dirtyRects を保持する
     posted.length = 0;
     const manyTiles: Array<{ x: number; y: number; colorId: number; factionId: number }> = [];
     for (let i = 0; i < 65; i++) {
@@ -649,7 +649,7 @@ describe('network.worker snapshot & cell diff sync', () => {
     const msgOverflow = posted.find(
       (m) => (m as { type?: string }).type === 'dirtyRectFallback'
     ) as { dirtyRects?: unknown; minX: number; minY: number; maxX: number; maxY: number } | undefined;
-    expect(msgOverflow?.dirtyRects).toBeUndefined();
+    expect(msgOverflow?.dirtyRects).toHaveLength(65);
     expect(msgOverflow?.minX).toBe(1);
     expect(msgOverflow?.maxX).toBe(15 * 64 + 1);
   });
