@@ -1030,6 +1030,7 @@ function handleBinaryMessage(
       >();
       let hasTerritoryLogChange = false;
       let hasFactionChange = false;
+      let hasMinimapChange = false;
       let layerBounds: [number, number, number, number] | null = null;
       const MAX_TRACKED_CHANGED_FACTIONS = 32;
       const changedFactionSet = new Set<number>();
@@ -1126,6 +1127,9 @@ function handleBinaryMessage(
               layerBounds[2] = Math.max(layerBounds[2], x);
               layerBounds[3] = Math.max(layerBounds[3], y);
             }
+          }
+          if (oldLand !== newLand || oldFid !== newFid || rawCells[rawOff + 1] !== bytes[cellOffset + 5]) {
+            hasMinimapChange = true;
           }
           if (!hasFactionChange && (oldLand !== newLand || oldFid !== newFid)) {
             hasFactionChange = true;
@@ -1246,7 +1250,7 @@ function handleBinaryMessage(
                 maxY,
                 ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
                 hasTerritoryLogChange,
-                hasFactionChange, layerBounds, changes, transfers,
+                hasFactionChange, hasMinimapChange, layerBounds, changes, transfers,
                 changedFactionIds,
                 coreQuotaFactionIds,
                 encirclementInvalidatedCells,
@@ -1269,7 +1273,7 @@ function handleBinaryMessage(
               maxY,
               ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
               hasTerritoryLogChange,
-              hasFactionChange, layerBounds, changes, transfers,
+              hasFactionChange, hasMinimapChange, layerBounds, changes, transfers,
               changedFactionIds,
               coreQuotaFactionIds,
               writtenSeq,
@@ -1299,7 +1303,7 @@ function handleBinaryMessage(
               assimilationRequiredTicks,
               maxLayers,
               hasTerritoryLogChange,
-              hasFactionChange, layerBounds, changes, transfers,
+              hasFactionChange, hasMinimapChange, layerBounds, changes, transfers,
               changedFactionIds,
               coreQuotaFactionIds,
               encirclementInvalidatedCells,

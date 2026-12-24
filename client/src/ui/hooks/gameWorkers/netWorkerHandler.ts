@@ -413,6 +413,7 @@ function finalizeDirtyRectUpdate(
     maxY: number;
     writtenSeq?: number;
     hasFactionChange?: boolean;
+    hasMinimapChange?: boolean;
     layerBounds?: [number, number, number, number] | null;
     changedFactionIds?: number[] | null;
     coreQuotaFactionIds?: number[] | null;
@@ -443,7 +444,11 @@ function finalizeDirtyRectUpdate(
       msg.writtenSeq
     );
   }
-  params.notifyMinimapListeners();
+  if (msg.hasMinimapChange !== false) {
+    const { minX, minY, maxX, maxY } = msg;
+    params.notifyMinimapListeners(buf.ctrl && msg.writtenSeq === undefined ? undefined :
+      msg.dirtyRects?.length ? msg.dirtyRects : [{ minX, minY, maxX, maxY }]);
+  }
   const needsLayerRedraw = () => {
     if (renderer.overlayMode !== 2 || renderer.camera.zoom < LAYER_HEATMAP_VALUE_MIN_ZOOM) return false;
     // 旧形式・世代欠落では差分範囲だけで表示の一致を保証できない。

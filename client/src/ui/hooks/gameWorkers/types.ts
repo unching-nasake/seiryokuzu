@@ -350,7 +350,7 @@ export interface UseGameWorkersParams {
   resetWsDisconnectState: () => void;
   clearHoverState: () => void;
   notifyInspectListeners: () => void;
-  notifyMinimapListeners: () => void;
+  notifyMinimapListeners: (change?: import('../../Minimap').MinimapChange) => void;
   recordRecentColor: (colorId: number) => void;
   addToast: AddToastFn;
   clearToasts: () => void;

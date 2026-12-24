@@ -814,6 +814,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
 
     attachOverlayBridge({
       renderer,
+      onViewportChange: () => notifyMinimapListeners('viewport'),
       labelCanvasRef,
       labelCtxRef,
       labelDirtyRef,

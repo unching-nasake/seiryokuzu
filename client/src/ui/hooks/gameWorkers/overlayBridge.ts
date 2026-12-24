@@ -43,6 +43,7 @@ import { RefBox } from '../useNotificationController';
 
 export interface OverlayBridgeDeps {
   renderer: BoardGLRenderer;
+  onViewportChange?: () => void;
   labelCanvasRef: RefBox<HTMLCanvasElement | null>;
   labelCtxRef: RefBox<CanvasRenderingContext2D | null>;
   labelDirtyRef: RefBox<boolean>;
@@ -173,6 +174,11 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
   };
 
   renderer.onAfterRender = () => {
+    const size = renderer.getCssSize();
+    const cam = renderer.camera;
+    if (overlayCache.lastCx !== cam.cx || overlayCache.lastCy !== cam.cy ||
+        overlayCache.lastZoom !== cam.zoom || overlayCache.lastW !== size.width ||
+        overlayCache.lastH !== size.height) deps.onViewportChange?.();
     const overlayCanvas = deps.labelCanvasRef.current;
     if (!overlayCanvas) return;
 
