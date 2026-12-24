@@ -71,6 +71,38 @@ it('勢力ポイントの単位設定を領土設定とは別カードと目次�
   }
 });
 
+it('APチャージ関連設定3項目を領土設定ではなくAP設定カードに表示し標準費用を300,000 (300K)で示す', () => {
+  const doc = new FakeDocument();
+  const root = doc.body as unknown as Element;
+  vi.stubGlobal('document', doc);
+
+  act(() => render(h(AdminRulesTab, createProps()), root));
+  try {
+    const apGroup = doc.body.findAll((el) => el.getAttribute('id') === 'rules-ap')[0];
+    const territoryGroup = doc.body.findAll((el) => el.getAttribute('id') === 'rules-territory')[0];
+    expect(apGroup).toBeDefined();
+    expect(territoryGroup).toBeDefined();
+
+    for (const id of [
+      'rule-point_ap_distribution_cost',
+      'rule-point_ap_distribution_ticks',
+      'rule-point_ap_grant_cooldown_ticks',
+    ]) {
+      expect(apGroup.findAll((el) => el.getAttribute('id') === id)).toHaveLength(1);
+      expect(territoryGroup.findAll((el) => el.getAttribute('id') === id)).toHaveLength(0);
+    }
+
+    const costLabel = apGroup.findAll(
+      (el) => el.tagName === 'LABEL' && el.textContent.includes('APチャージの費用')
+    )[0];
+    expect(costLabel).toBeDefined();
+    expect(costLabel.textContent).toContain('300,000');
+    expect(costLabel.textContent).toContain('300K');
+  } finally {
+    act(() => render(null, root));
+  }
+});
+
 it('onSavePointUnit または setPointUnitInput が未指定なら目次とカードを表示しない', () => {
   const doc = new FakeDocument();
   const root = doc.body as unknown as Element;

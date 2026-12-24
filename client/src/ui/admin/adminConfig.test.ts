@@ -510,6 +510,21 @@ describe('adminConfig', () => {
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_settlement_interval_ticks: 1001 })).toContain('決算間隔');
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_ap_distribution_cost: 0 })).toContain('APチャージ');
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_ap_distribution_cost: 1_000_000_001 })).toContain('APチャージ');
+    expect(DEFAULT_GAME_RULES.point_ap_distribution_cost).toBe(300_000);
+    expect(
+      mergeGameRulesSection(
+        { ...DEFAULT_GAME_RULES, point_ap_distribution_cost: 250_000 },
+        { ...DEFAULT_GAME_RULES, point_ap_distribution_cost: 400_000, max_layers: 12 },
+        'territory'
+      )
+    ).toMatchObject({ point_ap_distribution_cost: 250_000, max_layers: 12 });
+    expect(
+      mergeGameRulesSection(
+        { ...DEFAULT_GAME_RULES, point_ap_distribution_cost: 250_000, max_layers: 5 },
+        { ...DEFAULT_GAME_RULES, point_ap_distribution_cost: 400_000, max_layers: 12 },
+        'ap_charge'
+      )
+    ).toMatchObject({ point_ap_distribution_cost: 400_000, max_layers: 5 });
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_ap_distribution_ticks: 0 })).toContain('配布Tick数');
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_ap_distribution_ticks: 1001 })).toContain('配布Tick数');
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, point_ap_grant_cooldown_ticks: 0 })).toBeNull();
