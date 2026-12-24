@@ -252,6 +252,9 @@ pub async fn admin_trigger_tick(
                     "盤面またはシーズンが変更されているため手動ティックを中止しました。画面を再取得して状態を確認してください",
                 )
             }
+            Err(e) if e == crate::state::tick_exec::MANUAL_TICK_HISTORY_UNAVAILABLE => {
+                api_err_with_code(StatusCode::SERVICE_UNAVAILABLE, "tick_history_unavailable", e)
+            }
             Err(e) if e == crate::state::tick_exec::MANUAL_TICK_PENDING => {
                 api_err_with_code(StatusCode::CONFLICT, "scheduled_tick_pending", e)
             }

@@ -559,8 +559,7 @@ async fn admin_ops_reauthorize_after_lock_without_mutating_state() {
     );
 }
 
-#[tokio::test]
-async fn admin_tick_and_rename_reject_stale_board_generation_and_scope_idempotency() {
+async fn manual_tick_admin_fixture() -> (Arc<AppState>, SocketAddr, HeaderMap) {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(42);
     let board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
@@ -587,6 +586,70 @@ async fn admin_tick_and_rename_reject_stale_board_generation_and_scope_idempoten
     let mut adm_headers = HeaderMap::new();
     adm_headers.insert("x-admin-token", HeaderValue::from_static("adm_guard_tok"));
 
+    (state, addr, adm_headers)
+}
+
+#[tokio::test]
+async fn manual_tick_rejects_corrupt_history_without_advancing_or_overwriting() {
+    let (state, addr, headers) = manual_tick_admin_fixture().await;
+    *state.tick_catchup_min_minute.write() = Some(i64::MAX);
+    sqlx::query("INSERT INTO users (id, username, password_hash, ap, created_at)
+                 VALUES (1, 'tick-user', 'h', 0, ?)")
+        .bind(Utc::now().to_rfc3339())
+        .execute(&state.pool).await.unwrap();
+    let generation = state.current_entity_generation().await.unwrap();
+    let tick = |id: &'static str, lookup_only| {
+        let mut headers = headers.clone();
+        headers.insert("x-idempotency-key", HeaderValue::from_static(id));
+        admin_trigger_tick(
+            ConnectInfo(addr), State(state.clone()), headers,
+            Some(Json(AdminTriggerTickPayload {
+                lookup_only,
+                expected_tick_number: None,
+                expected_max_ticks: None,
+                expected_season_id: 1,
+                entity_generation: generation.clone(),
+            })),
+        )
+    };
+    assert_eq!(tick("first", false).await.status(), StatusCode::OK);
+    let snapshot = || sqlx::query_as::<_, (String, i64, String)>(
+        "SELECT (SELECT value FROM game_settings WHERE key = 'manual_tick_offset'),
+                ap, (SELECT value FROM game_settings WHERE key = 'manual_tick_idempotency')
+         FROM users WHERE id = 1",
+    );
+    let (offset, ap, valid) = snapshot().fetch_one(&state.pool).await.unwrap();
+    let before = state.current_tick_number();
+    let mut entries: Vec<serde_json::Value> = serde_json::from_str(&valid).unwrap();
+    entries.push(serde_json::json!({"op_id": "broken"}));
+    let corrupt = serde_json::to_string_pretty(&entries).unwrap();
+    let replace_history = |value: String| sqlx::query(
+        "UPDATE game_settings SET value = ? WHERE key = 'manual_tick_idempotency'",
+    ).bind(value);
+    replace_history(corrupt.clone()).execute(&state.pool).await.unwrap();
+    let expected = (offset, ap, corrupt);
+    for (id, lookup) in [("first", true), ("first", false), ("second", false)] {
+        assert_eq!(tick(id, lookup).await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(state.current_tick_number(), before);
+        assert_eq!(snapshot().fetch_one(&state.pool).await.unwrap(), expected);
+    }
+    replace_history(valid.clone()).execute(&state.pool).await.unwrap();
+    // 事前照合後に履歴が壊れた場合も、確定 TX 全体がロールバックされる。
+    sqlx::query("CREATE TRIGGER break_tick_history AFTER UPDATE ON game_settings
+                 WHEN NEW.key = 'manual_tick_offset' BEGIN
+                 UPDATE game_settings SET value = '[' WHERE key = 'manual_tick_idempotency';
+                 END")
+        .execute(&state.pool).await.unwrap();
+    assert_eq!(tick("second", false).await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(tick("first", false).await.status(), StatusCode::OK);
+    assert_eq!(snapshot().fetch_one(&state.pool).await.unwrap(), (expected.0, ap, valid));
+    assert_eq!(state.current_tick_number(), before);
+}
+
+#[tokio::test]
+async fn admin_tick_and_rename_reject_stale_board_generation_and_scope_idempotency() {
+    let (state, addr, adm_headers) = manual_tick_admin_fixture().await;
+    let now_str = Utc::now().to_rfc3339();
     // admin_me から初期の season_id と entity_generation を取得
     let me_res = admin_me(ConnectInfo(addr), State(state.clone()), adm_headers.clone()).await;
     assert_eq!(me_res.status(), StatusCode::OK);

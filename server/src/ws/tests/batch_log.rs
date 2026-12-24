@@ -1471,6 +1471,15 @@ async fn startup_recovery_restores_defender_notifications_atomically_without_dup
 
 #[tokio::test]
 async fn flush_active_batch_commits_log_and_notifications_in_same_tx() {
+    check_batch_history(false).await;
+}
+
+#[tokio::test]
+async fn failed_batch_recovers_online_without_publishing_active_segment_or_repeating_alert() {
+    check_batch_history(true).await;
+}
+
+async fn check_batch_history(fail_flush: bool) {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
     let mut board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
@@ -1552,8 +1561,40 @@ async fn flush_active_batch_commits_log_and_notifications_in_same_tx() {
     )
     .await;
     assert_eq!(reply[1], STATUS_OK);
-    let mut active_batch = Some(ActivePaintBatch::from_first(88, deferred.unwrap()));
+    let mut log = deferred.unwrap();
+    let (sender, mut alerts) = tokio::sync::mpsc::channel(16);
+    state.register_ws_user_sender(2, "retry_test".into(), sender);
+    let slots = state.batch_log_retry_slots.available_permits();
+    let mut active_batch = Some(ActivePaintBatch::from_first(88, log.clone()));
+    if fail_flush {
+        log.segment_id = "still_active".into();
+        let mut tx = state.pool.begin().await.unwrap();
+        log.pending_key = Some(crate::ws::batch_log::persist_pending_batch_log_in_tx(&mut tx, &log)
+            .await.unwrap());
+        tx.commit().await.unwrap();
+        sqlx::query("CREATE TRIGGER fail_batch BEFORE INSERT ON user_notifications
+                     BEGIN SELECT RAISE(ABORT, 'offline'); END")
+            .execute(&state.pool).await.unwrap();
+    }
     flush_active_batch(&state, &mut active_batch).await;
+    assert!(alerts.try_recv().is_ok());
+    if fail_flush {
+        assert_eq!(state.batch_log_retry_slots.available_permits(), slots - 1);
+        let count = || sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM player_logs WHERE user_id = 1");
+        assert_eq!(count().fetch_one(&state.pool).await.unwrap(), 0);
+        sqlx::query("DROP TRIGGER fail_batch").execute(&state.pool).await.unwrap();
+        let _finished = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            state.batch_log_retry_slots.acquire_many(slots as u32),
+        ).await.unwrap().unwrap();
+        assert_eq!(count().fetch_one(&state.pool).await.unwrap(), 1);
+        assert_eq!(crate::db::list_user_notifications(&state.pool, 1, 2, 10)
+            .await.unwrap().0.len(), 1);
+        assert!(alerts.try_recv().is_err());
+        // 未終了区間が残っていることを確認し、起動復旧の検証対象から外す。
+        assert_eq!(sqlx::query("DELETE FROM game_settings WHERE key = ?")
+            .bind(log.pending_key.unwrap()).execute(&state.pool).await.unwrap().rows_affected(), 1);
+    }
 
     // ログ確定直後に停止して起動復旧が走っても、履歴・ログとも各1件のまま重複しない
     let recovered = crate::ws::recover_pending_batch_logs_on_startup(&state.pool, 1)

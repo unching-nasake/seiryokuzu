@@ -454,6 +454,62 @@ pub(crate) fn build_core_attack_notifications_for_groups(
     notifs
 }
 
+/// 終了区間のキー消費と履歴保存を同一 TX で行う。再試行ではライブ通知を扱わない。
+async fn save_batch_history(
+    pool: &sqlx::SqlitePool,
+    batch: &ActivePaintBatch,
+    pending_notifs: &[NewUserNotification],
+) -> Result<bool, sqlx::Error> {
+    let Some((summary, target_fid, highlight_cells)) = batch.build_log_record() else {
+        return Ok(false);
+    };
+    let category = if batch.capture_normal_count + batch.capture_core_count > 0 {
+        "war"
+    } else {
+        "territory"
+    };
+    let mut tx = crate::db::begin_immediate(pool).await?;
+    if !batch.pending_keys.is_empty() {
+        let mut deleted = 0u64;
+        for chunk in batch.pending_keys.chunks(200) {
+            let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "DELETE FROM game_settings WHERE key IN (",
+            );
+            let mut sep = qb.separated(", ");
+            for key in chunk {
+                sep.push_bind(key);
+            }
+            sep.push_unseparated(")");
+            deleted += qb.build().execute(&mut *tx).await?.rows_affected();
+        }
+        if deleted == 0 {
+            // 再試行や起動時リカバリで既に公開済みなら重複挿入しない
+            tx.commit().await?;
+            return Ok(false);
+        }
+    }
+    insert_player_log(
+        &mut *tx,
+        PlayerLogInput::new(
+            batch.season_id,
+            batch.user_id,
+            &batch.username,
+            batch.faction_id,
+            category,
+            &summary,
+        )
+        .with_target(target_fid)
+        .with_cells(highlight_cells.as_deref()),
+    )
+    .await?;
+    if !pending_notifs.is_empty() {
+        crate::db::insert_user_notifications_in_tx(&mut tx, batch.season_id, pending_notifs)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
 /// 蓄積中の複数選択バッチログを DB へ 1 行記録し、ログ更新イベントを配信する
 pub(super) async fn flush_active_batch(state: &AppState, active_batch: &mut Option<ActivePaintBatch>) {
     let Some(batch) = active_batch.take() else {
@@ -465,14 +521,6 @@ pub(super) async fn flush_active_batch(state: &AppState, active_batch: &mut Opti
     {
         return;
     }
-    let Some((summary, target_fid, highlight_cells)) = batch.build_log_record() else {
-        return;
-    };
-    let category = if batch.capture_normal_count + batch.capture_core_count > 0 {
-        "war"
-    } else {
-        "territory"
-    };
     let attacker_fid = u16::try_from(batch.faction_id).ok().filter(|&fid| fid > 0);
     let mut pending_notifs: Vec<NewUserNotification> = Vec::new();
     let mut batch_notify_targets: Vec<(
@@ -496,49 +544,7 @@ pub(super) async fn flush_active_batch(state: &AppState, active_batch: &mut Opti
     let mut already_published = false;
     let mut last_err = None;
     for attempt in 0..3 {
-        let save_res: Result<bool, sqlx::Error> = async {
-            let mut tx = crate::db::begin_immediate(&state.pool).await?;
-            if !batch.pending_keys.is_empty() {
-                let mut deleted = 0u64;
-                for chunk in batch.pending_keys.chunks(200) {
-                    let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-                        "DELETE FROM game_settings WHERE key IN (",
-                    );
-                    let mut sep = qb.separated(", ");
-                    for key in chunk {
-                        sep.push_bind(key);
-                    }
-                    sep.push_unseparated(")");
-                    deleted += qb.build().execute(&mut *tx).await?.rows_affected();
-                }
-                if deleted == 0 {
-                    // 再試行や起動時リカバリで既に公開済みなら重複挿入しない
-                    tx.commit().await?;
-                    return Ok(false);
-                }
-            }
-            insert_player_log(
-                &mut *tx,
-                PlayerLogInput::new(
-                    batch.season_id,
-                    batch.user_id,
-                    &batch.username,
-                    batch.faction_id,
-                    category,
-                    &summary,
-                )
-                .with_target(target_fid)
-                .with_cells(highlight_cells.as_deref()),
-            )
-            .await?;
-            if !pending_notifs.is_empty() {
-                crate::db::insert_user_notifications_in_tx(&mut tx, batch.season_id, &pending_notifs)
-                    .await?;
-            }
-            tx.commit().await?;
-            Ok(true)
-        }
-        .await;
+        let save_res = save_batch_history(&state.pool, &batch, &pending_notifs).await;
         match save_res {
             Ok(true) => {
                 log_saved = true;
@@ -575,8 +581,11 @@ pub(super) async fn flush_active_batch(state: &AppState, active_batch: &mut Opti
         return;
     }
     if !log_saved {
-        for (res, _) in &batch_notify_targets {
-            state.rollback_core_attack_batch_db_only(res);
+        // 永続キーがある場合は同じ予約・宛先で履歴だけを再試行する。
+        if batch.pending_keys.is_empty() {
+            for (res, _) in &batch_notify_targets {
+                state.rollback_core_attack_batch_db_only(res);
+            }
         }
         if let Some(e) = last_err {
             // ログ保存が一時エラーで失敗しても、防衛側へのライブ侵略通知は落とさず継続実行する
@@ -593,6 +602,41 @@ pub(super) async fn flush_active_batch(state: &AppState, active_batch: &mut Opti
         );
     }
     drop(lifecycle_guard);
+    if !log_saved && !batch.pending_keys.is_empty() {
+        // 枠が埋まった場合は接続側に待機させ、無制限にタスクを生成しない。
+        let Ok(slot) = state.batch_log_retry_slots.clone().acquire_owned().await else {
+            return;
+        };
+        let pool = state.pool.clone();
+        let lifecycle = state.season_lifecycle_lock.clone();
+        let season = state.season_id.clone();
+        let generation = state.map_generation.clone();
+        let mut shutdown = state.shutdown_tx.subscribe();
+        tokio::spawn(async move {
+            let _slot = slot;
+            let mut delay = 1;
+            while !*shutdown.borrow() && !pool.is_closed() {
+                let jitter = rand::random::<u64>() % 250;
+                tokio::select! {
+                    _ = shutdown.changed() => return,
+                    _ = tokio::time::sleep(Duration::from_millis(delay * 1000 + jitter)) => {}
+                }
+                let _guard = lifecycle.read().await;
+                if season.load(Ordering::Acquire) != batch.season_id
+                    || generation.load(Ordering::Acquire) != batch.map_generation
+                {
+                    return;
+                }
+                match save_batch_history(&pool, &batch, &pending_notifs).await {
+                    Ok(_) => return,
+                    Err(e) => {
+                        delay = (delay * 2).min(60);
+                        tracing::warn!(delay, "一括塗り履歴の再試行に失敗: {}", e);
+                    }
+                }
+            }
+        });
+    }
 }
 
 /// `pending_batch_log:<nanos>_<seq>` 形式のキーから元の記録時刻（Unix ナノ秒）を取り出す
