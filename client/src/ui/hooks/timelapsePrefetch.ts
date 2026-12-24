@@ -66,7 +66,7 @@ export class TimelapsePrefetch {
       const meta = frames[index + step];
       if (!meta) break;
       if (cache.has(meta.id)) continue;
-      bytes += meta.board_width * meta.board_height * (CELL_BYTES + 4);
+      bytes += meta.board_width * meta.board_height * (CELL_BYTES + 4 + (this.needsLabels(meta.id) ? 2 : 0));
       if (targets.length && bytes > MAX_BYTES) break;
       targets.push(meta);
     }
@@ -119,7 +119,8 @@ export class TimelapsePrefetch {
       if (!job || !entry?.raw || job.labels || !this.needsLabels(meta.id)) continue;
       this.computing = job;
       // take後の結果反映は、表示側で世代を確認してから行う。
-      job.labels = this.labels.run(entry.raw, entry.boardWidth, entry.boardHeight).catch(() => null);
+      job.labels = this.labels.run(entry.raw, entry.boardWidth, entry.boardHeight, undefined, entry.owners).catch(() => null);
+      entry.owners = undefined;
       void job.labels.then(labels => {
         if (labels && this.jobs.get(meta) === job) entry.labels = labels;
         if (this.computing !== job) return;

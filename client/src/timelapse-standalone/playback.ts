@@ -84,7 +84,7 @@ export function createLabelQueue(create: () => Worker) {
       worker?.terminate();
       worker = undefined;
     },
-    run(raw: Uint8Array, width: number, height: number, id?: number) {
+    run(raw: Uint8Array, width: number, height: number, id?: number, prepared?: Uint16Array<ArrayBuffer>) {
       if (id !== undefined && latest?.id === id) return latest.result;
       cancel?.();
       const result = new Promise<FactionClusterAnchor[] | null>((resolve, reject) => {
@@ -115,7 +115,7 @@ export function createLabelQueue(create: () => Worker) {
             current.onmessageerror = fail;
             timer = setTimeout(() => fail(new Error('ラベル計算がタイムアウトしました')), LABEL_WORKER_TIMEOUT_MS);
             // 復元用の生盤面は保持し、実行が確定したフレームの ID だけを移譲する。
-            const owners = labelOwners(raw);
+            const owners = prepared ?? labelOwners(raw);
             current.postMessage({ owners, width, height }, [owners.buffer]);
           } catch (error) { fail(error); }
         };
