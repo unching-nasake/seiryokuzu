@@ -139,6 +139,30 @@ it.each(['subscribe', 'unsubscribe'] as const)('ネイティブ%sの期限後は
   expect(loadBrowserNotifPreference(false).enabled).toBe(kind === 'unsubscribe');
 });
 
+it.each([true, false])('同一タブで再ログイン後の遅着購読は現セッションの設定に従う ON=%s', async enabled => {
+  vi.useFakeTimers();
+  const { manager, sub, params, cancelPendingPush, syncWebPushSubscription } = setup();
+  manager.getSubscription.mockResolvedValue(null);
+  let release!: () => void;
+  manager.subscribe.mockImplementation(() => new Promise(resolve => {
+    release = () => { manager.getSubscription.mockResolvedValue(sub); resolve(sub); };
+  }));
+  const first = syncWebPushSubscription(true);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(await first).toBe(false);
+  cancelPendingPush();
+  params.stateRef.current.user = { id: 2, logout_id: 'new' } as UserProfile;
+  vi.mocked(api.getMe).mockResolvedValue(params.stateRef.current.user);
+  params.browserNotifEnabledRef.current = enabled;
+  expect(await syncWebPushSubscription(true, true)).toBe(false);
+  expect(manager.subscribe).toHaveBeenCalledOnce();
+  release();
+  await vi.advanceTimersByTimeAsync(0);
+  if (enabled) expect(api.subscribePush).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'new');
+  else expect(api.subscribePush).not.toHaveBeenCalled();
+  expect(api.unsubscribePush).not.toHaveBeenCalledWith(expect.anything(), 'old');
+});
+
 it('別セッションへ切替後の遅着購読では旧タブは登録も解除もしない', async () => {
   vi.useFakeTimers();
   const { manager, sub, syncWebPushSubscription } = setup();

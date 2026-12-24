@@ -273,7 +273,8 @@ export function useWebPushController(params: UseWebPushControllerParams) {
         const recheck = () => {
           // 他タブには再照合の合図だけ渡す。セッションや購読情報を共有しない。
           try { localStorage.setItem(PUSH_RECHECK_KEY, String(Math.random())); } catch { /* 保存不可 */ }
-          if (!signal.aborted && owner === stateRef.current.user?.logout_id) void reconcileRef.current();
+          // storage は書込元に届かない。旧操作の資格は渡さず、現行の本人を改めて確認する。
+          void reconcileRef.current();
         };
         // 解除前にサーバー側を削除済み。解除が終わらない間も、設定が ON なら復旧する。
         if (!settled && kind === 'unsubscribe' && !signal.aborted &&
