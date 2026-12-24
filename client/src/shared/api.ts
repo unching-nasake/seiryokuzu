@@ -828,7 +828,10 @@ export const api = {
       },
       body: JSON.stringify({ target_faction_id: targetFactionId, amount }),
     }).then((result) => {
-      if (result?.ok !== true || result.amount !== amount || !Number.isSafeInteger(result.remaining_points)) {
+      // 残高は成功確認にのみ使用する。i64::MAX は JSON 変換後に 2^63 に丸められる。
+      const balance = result?.remaining_points;
+      if (result?.ok !== true || result.amount !== amount ||
+          !Number.isInteger(balance) || balance < 0 || balance > 2 ** 63) {
         throw new ApiError(200, 'ポイント操作の結果を確認できませんでした');
       }
       return result;
