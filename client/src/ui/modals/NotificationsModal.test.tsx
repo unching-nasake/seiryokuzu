@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiplomacyState, NotificationItem } from '../../shared/protocol';
 import { FakeDocument, FakeHTMLElement } from '../testFakeDom';
 import { NotificationsModal, type NotificationsModalProps } from './NotificationsModal';
-import { isToastDisabled, setToastDisabled } from '../../shared/toast';
+import { isToastDisabled, setToastDisabled, subscribeToastDisabled } from '../../shared/toast';
 
 vi.mock('../useModalFocusTrap', () => ({
   useModalFocusTrap: () => {},
@@ -368,5 +368,64 @@ describe('NotificationsModal', () => {
     const alerts = container.findAll((el) => el.getAttribute('role') === 'alert');
     expect(alerts.some((el) => el.textContent.includes('ブラウザの通知権限がブロックされています'))).toBe(true);
     setToastDisabled(false);
+  });
+
+  it('先行購読者がいる状態で描画から購読開始の間に他タブ変更が起きても表示と操作が一致する', async () => {
+    const storageMap = new Map<string, string>();
+    const storageHandlers: Array<(ev: StorageEvent) => void> = [];
+    const origAdd = fakeWin.addEventListener;
+    const origRemove = fakeWin.removeEventListener;
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => storageMap.set(k, String(v)),
+      removeItem: (k: string) => storageMap.delete(k),
+    });
+    Object.assign(fakeWin, {
+      addEventListener: (type: string, cb: (ev: StorageEvent) => void) => {
+        if (type === 'storage') storageHandlers.push(cb);
+      },
+      removeEventListener: (type: string, cb: (ev: StorageEvent) => void) => {
+        if (type === 'storage') {
+          const idx = storageHandlers.indexOf(cb);
+          if (idx >= 0) storageHandlers.splice(idx, 1);
+        }
+      },
+    });
+
+    const unsubOther = subscribeToastDisabled(vi.fn());
+    setToastDisabled(false);
+    try {
+      // 1) 初回描画（この時点では ON）
+      renderModal();
+      const getToggle = () =>
+        container.findAll(
+          (el) => el.tagName === 'BUTTON' && el.getAttribute('aria-label') === 'トースト通知'
+        )[0];
+      expect(getToggle().textContent).toBe('ON');
+      expect(getToggle().getAttribute('aria-pressed')).toBe('true');
+
+      // 2) useEffect の購読開始前に別タブが OFF に変更して storage イベントが先行購読者へ届く
+      storageMap.set('seiryokuzu_toast_disabled', '1');
+      for (const h of [...storageHandlers]) {
+        h({ key: 'seiryokuzu_toast_disabled', newValue: '1' } as StorageEvent);
+      }
+      expect(isToastDisabled()).toBe(true);
+
+      // 3) useEffect が実行されて購読開始 -> OFF に同期される
+      await flushEffects();
+      expect(getToggle().textContent).toBe('OFF');
+      expect(getToggle().getAttribute('aria-pressed')).toBe('false');
+
+      // 4) 次のクリックで正しく ON へ反転する
+      getToggle().click();
+      await flushEffects();
+      expect(getToggle().textContent).toBe('ON');
+      expect(getToggle().getAttribute('aria-pressed')).toBe('true');
+      expect(isToastDisabled()).toBe(false);
+    } finally {
+      unsubOther();
+      setToastDisabled(false);
+      Object.assign(fakeWin, { addEventListener: origAdd, removeEventListener: origRemove });
+    }
   });
 });

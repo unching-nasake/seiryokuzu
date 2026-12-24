@@ -130,7 +130,12 @@ export function NotificationsModal({
   const [busy, setBusy] = useState(false);
   const [activeCategory, setActiveCategory] = useState<NotificationCategory>('all');
   const [toastDisabled, setToastDisabledState] = useState<boolean>(isToastDisabled);
-  useEffect(() => subscribeToastDisabled(setToastDisabledState), []);
+  useEffect(() => {
+    const unsub = subscribeToastDisabled(setToastDisabledState);
+    // 初回描画と購読開始の間に別タブから変更された場合も即座に同期する。
+    setToastDisabledState(isToastDisabled());
+    return unsub;
+  }, []);
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
   const onMarkAllReadRef = useRef(onMarkAllRead);

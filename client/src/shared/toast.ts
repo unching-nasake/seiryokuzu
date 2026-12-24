@@ -51,14 +51,27 @@ export function setToastDisabled(disabled: boolean): void {
 
 /** 他タブを含むトースト通知の無効状態の変化を購読する */
 export function subscribeToastDisabled(cb: (disabled: boolean) => void): () => void {
+  const hadListeners = disabledListeners.size > 0;
   if (
-    !disabledListeners.size &&
+    !hadListeners &&
     typeof window !== 'undefined' &&
     typeof window.addEventListener === 'function'
   ) {
     window.addEventListener('storage', onToastStorage);
   }
   disabledListeners.add(cb);
+  // 初回登録時はストレージから最新状態を取り直し、直前の別タブ変更を取りこぼさない。
+  if (!hadListeners) {
+    try {
+      const latest = localStorage.getItem(TOAST_DISABLED_KEY) === '1';
+      if (disabledCache !== latest) {
+        disabledCache = latest;
+        cb(latest);
+      }
+    } catch {
+      // ストレージアクセス不可環境では現行キャッシュを維持
+    }
+  }
   return () => {
     if (!disabledListeners.delete(cb) || disabledListeners.size) return;
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {

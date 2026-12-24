@@ -170,9 +170,11 @@ export function useToastManager(unmountedRef?: { current: boolean }) {
   }, []);
 
   useEffect(() => {
-    return subscribeToastDisabled((disabled) => {
+    const unsub = subscribeToastDisabled((disabled) => {
       if (disabled) clearToasts();
     });
+    if (isToastDisabled()) clearToasts();
+    return unsub;
   }, [clearToasts]);
 
   return {
