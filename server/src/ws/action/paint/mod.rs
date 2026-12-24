@@ -185,68 +185,92 @@ async fn prepare_paint_plan(
     }
 
     // 6. board.read() ロック内でアクションを評価する（write ロックは取らない）
+    let fid = actor.my_faction_id;
+    let (x, y) = (msg.x as usize, msg.y as usize);
+    let target = {
+        let board = state.board.read();
+        (x < board.width && y < board.height).then(|| board.cells[board.idx(x, y)].faction_id)
+    };
+    // 空き地では支援国の中核距離だけが費用に影響する。自国で加算なしなら照会不要。
     let mut ids = None;
     if actor.allied && !msg.condition.is_some_and(|c| c.disable_alliance_support) {
-        let target = {
-            let board=state.board.read();
-            let (x,y)=(msg.x as usize,msg.y as usize);
-            (x<board.width && y<board.height).then(||board.cells[board.idx(x,y)].faction_id)
-        };
-        if let Some(target)=target.filter(|&t|t!=actor.my_faction_id) {
-            ids = crate::db::support::for_action(&state.pool, season_id, actor.my_faction_id, target)
-                .await
-                .map_err(|e| {
-                    tracing::error!("同盟支援取得失敗: {e}");
-                    internal_error(actor.current_ap_wire)
-                })?;
-        }
-    }
-    let support = ids.as_deref().unwrap_or(std::slice::from_ref(&actor.my_faction_id));
-    let (overseas, neutral_coastal_non_adj, needs_sea_supply_support) = {
-        let board = state.board.read();
-        let (x, y) = (msg.x as usize, msg.y as usize);
-        if x < board.width && y < board.height {
-            let cell = board.cells[board.idx(x, y)];
-            let target = cell.faction_id;
-            let is_overseas = target != 0
-                && target != actor.my_faction_id
-                && !support.iter().any(|&id| {
-                    board.has_supplied_adjacent_faction(x, y, id, None)
-                });
-            let is_neutral_coastal = matches!(msg.mode, ActionMode::Paint | ActionMode::PaintColored)
-                && cell.is_land()
-                && target == 0
-                && actor.my_faction_id != 0
-                && !board.has_adjacent_faction(x, y, actor.my_faction_id)
-                && board.has_any_territory_cell(actor.my_faction_id)
-                && crate::board::is_cell_coastal_4(&board.cells, board.width, board.height, x, y);
-            let needs_supply_sup = matches!(msg.mode, ActionMode::Paint | ActionMode::PaintColored)
-                && cell.is_land()
-                && actor.my_faction_id != 0
-                && !(target == actor.my_faction_id && cell.is_core());
-            (is_overseas, is_neutral_coastal, needs_supply_sup)
-        } else {
-            (false, false, false)
-        }
-    };
-    let sea_supply_support = if needs_sea_supply_support {
-        let excluded = std::collections::HashSet::new();
-        match crate::db::support::load(&state.pool, season_id, &excluded).await {
-            Ok(s) => Some(s),
-            Err(e) => {
-                tracing::error!("海上補給サポート取得失敗: {e}");
-                return Err(internal_error(actor.current_ap_wire));
+        if let Some(t) = target.filter(|&t| t != fid) {
+            let threshold = cost_cfg.core_distance_threshold as usize;
+            let needs_ids = t != 0 || (cost_cfg.core_distance_rate.round() >= 1.0
+                && !state.board.read().nearest_core_distance_with_cutoff(x, y, fid, Some(threshold))
+                    .is_some_and(|d| d <= threshold));
+            if needs_ids {
+                ids = crate::db::support::for_action(&state.pool, season_id, fid, t)
+                    .await
+                    .map_err(|e| {
+                        tracing::error!("同盟支援取得失敗: {e}");
+                        internal_error(actor.current_ap_wire)
+                    })?;
             }
         }
-    } else {
-        None
-    };
+    }
+    let support = ids.as_deref().unwrap_or(std::slice::from_ref(&fid));
+    // 操作の支援OFFでも防衛補給は有効。盤面に残る別時点の支援表を参照しない。
+    let mut sea_supply_support = crate::board::SeaSupplySupport::new();
+    let mut supply_owners = Vec::new();
+    let mut overseas = false;
+    let mut neutral_coastal_non_adj = false;
+    let mut domestic_eval = None;
+    if let Some(t) = target {
+        let board = state.board.read();
+        let cell = board.cells[board.idx(x, y)];
+        let paint = matches!(msg.mode, ActionMode::Paint | ActionMode::PaintColored)
+            && cell.is_land() && fid != 0;
+        if t != 0 && t != fid {
+            // 隣接候補だけが共同参戦港によって経由国に変わり得る。
+            overseas = true;
+            for &id in support {
+                if !board.has_adjacent_faction(x, y, id) {
+                    continue;
+                }
+                if board.has_supplied_adjacent_faction_with_support(
+                    x, y, id, None, Some(&sea_supply_support),
+                ) {
+                    overseas = false;
+                    // 自国経由が最優先のため、他国の補給状況は結果を変えない。
+                    if id == fid {
+                        supply_owners.clear();
+                        break;
+                    }
+                } else if paint && actor.allied {
+                    supply_owners.push(id);
+                }
+            }
+        } else if paint && t == 0 && !board.has_adjacent_faction(x, y, fid) {
+            neutral_coastal_non_adj = board.has_any_territory_cell(fid)
+                && crate::board::is_cell_coastal_4(&board.cells, board.width, board.height, x, y);
+        } else if paint && actor.allied && !cell.is_core() {
+            // 自力で補給できれば評価結果を再利用。飛び地は支援で通常取得に変わるため再評価する。
+            match evaluate_board_for_paint(
+                &board, &actor, msg, cost_cfg, rules_cfg, support, None, Some(&sea_supply_support),
+            ) {
+                Ok(eval) if !eval.is_enclave => domestic_eval = Some(eval),
+                _ => supply_owners.push(fid),
+            }
+        }
+    }
+    for owner in supply_owners {
+        let entries = crate::db::support::for_faction(&state.pool, season_id, owner)
+            .await
+            .map_err(|e| {
+                tracing::error!("海上補給サポート取得失敗: {e}");
+                internal_error(actor.current_ap_wire)
+            })?;
+        sea_supply_support.extend(entries);
+    }
     let own_port_seas = if neutral_coastal_non_adj {
         get_or_build_faction_port_seas_blocking(state, season_id, expected_map_gen, actor.my_faction_id).await
     } else {
         None
     };
-    let eval = if overseas {
+    let eval = if let Some(eval) = domestic_eval {
+        eval
+    } else if overseas {
         let board = std::sync::Arc::clone(&state.board);
         let (cost, rules) = (*cost_cfg, *rules_cfg);
         let ap = actor.current_ap_wire;
@@ -260,7 +284,7 @@ async fn prepare_paint_plan(
                 &rules,
                 support,
                 None,
-                sea_supply_support.as_ref(),
+                Some(&sea_supply_support),
             );
             (actor, result)
         }).await.map_err(|e| {
@@ -278,7 +302,7 @@ async fn prepare_paint_plan(
             rules_cfg,
             support,
             own_port_seas.as_deref(),
-            sea_supply_support.as_ref(),
+            Some(&sea_supply_support),
         )?
     };
     // AP・権限・開戦確認は操作者、旧中核復活と領土更新は経由国に帰属する。
