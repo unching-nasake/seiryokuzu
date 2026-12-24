@@ -536,3 +536,16 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+@media (max-width: 768px) {
+  .top-bar .ap-pill-compact { font-size: 13px; }
+  .top-bar-nav .quick-map-mode { min-height: 40px; }
+  .map-settings-menu { max-height: none; overflow: visible; }
+  .nav-more { grid-column: 1 / -1; }
+  .nav-more-links {
+    position: static;
+    grid-template-columns: 1fr 1fr;
+    margin-top: 6px;
+    box-shadow: none;
+  }
+}

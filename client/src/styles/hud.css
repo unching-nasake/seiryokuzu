@@ -4,6 +4,10 @@
 }
 
 .map-settings-menu {
+  max-height: calc(100dvh - var(--hud-top-offset, 96px) - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  width: min(340px, 88vw);
   position: absolute;
   top: calc(100% + 8px);
   left: 0;
@@ -301,8 +305,8 @@
 }
 
 .ap-bar-bg {
-  width: 56px;
-  height: 6px;
+  width: 62px;
+  height: 7px;
   background: rgba(255, 255, 255, 0.15);
   border-radius: 3px;
   overflow: hidden;
@@ -1157,4 +1161,41 @@
   right: 12px;
   z-index: 30;
   min-height: 40px;
+}
+
+.top-bar .ap-pill {
+  font-size: 15px;
+  color: #d1fae5;
+}
+.nav-more {
+  position: relative;
+}
+.nav-more summary {
+  list-style: none;
+}
+.nav-more summary::-webkit-details-marker {
+  display: none;
+}
+.nav-more-links {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 10px);
+  display: grid;
+  gap: 6px;
+  min-width: 164px;
+  padding: 8px;
+  border: 1px solid var(--border-glass);
+  border-radius: 12px;
+  background: #101d30;
+  box-shadow: 0 12px 28px #02061770;
+}
+.nav-more-links .btn {
+  justify-content: flex-start;
+  min-height: 36px;
+}
+.top-bar:has(.nav-more[open], .map-settings-menu) {
+  z-index: 46;
+}
+.top-bar:has(.map-settings-menu, .nav-more[open]) ~ .hud-messages .toast-stack {
+  z-index: 30;
 }
