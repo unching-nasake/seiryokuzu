@@ -1288,16 +1288,16 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
     expect(plan.executable.length).toBe(1);
     expect(plan.executable[0].x).toBe(1);
     expect(plan.executable[0].kind).toBe('develop');
-    // 2 -> 3 (200 AP) + 3 -> 4 (300 AP) = 500 AP
-    expect(plan.totalCostAp).toBe(500);
+    // 2 -> 3 (100 AP) + 3 -> 4 (150 AP) = 250 AP
+    expect(plan.totalCostAp).toBe(250);
     expect(plan.totalActionCount).toBe(2);
     expect(plan.alreadySatisfied?.length).toBe(1);
     expect(plan.skipped.length).toBe(2);
 
     const steps = buildMultiSelectExecutionSteps(plan.executable, 4);
     expect(steps.map((s) => [s.stepTargetLayer, s.stepCostAp])).toEqual([
-      [3, 200],
-      [4, 300],
+      [3, 100],
+      [4, 150],
     ]);
 
     const dSend = evaluateLiveBatchStep(
@@ -1316,7 +1316,7 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
         hasPendingBatchAdjacent: false,
       }
     );
-    expect(dSend).toEqual({ action: 'send', confirmWar: false, expectedCostAp: 200 });
+    expect(dSend).toEqual({ action: 'send', confirmWar: false, expectedCostAp: 100 });
   });
 
   it('一括開発の +1 モードは確認時の実開発度から目標を固定し塗り層と混同しない', () => {
@@ -1366,11 +1366,11 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
     });
 
     // 1→4 の展開で全ステップが目標 4 を保持する
-    const steps1to4 = buildMultiSelectExecutionSteps([{ ...devItem, startLayers: 1, costAp: 600, firstStepCostAp: 100 }], 4);
+    const steps1to4 = buildMultiSelectExecutionSteps([{ ...devItem, startLayers: 1, costAp: 300, firstStepCostAp: 50 }], 4);
     expect(steps1to4.map((s) => [s.stepTargetLayer, s.finalTargetLayer, s.stepCostAp])).toEqual([
-      [2, 4, 100],
-      [3, 4, 200],
-      [4, 4, 300],
+      [2, 4, 50],
+      [3, 4, 100],
+      [4, 4, 150],
     ]);
   });
 
@@ -1439,10 +1439,10 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
       () => 0
     );
     expect(developPlan.executable.map((e) => [e.x, e.y, e.order, e.startLayers, e.targetLayers, e.costAp])).toEqual([
-      [3, 1, 1, 2, 4, 500],
-      [1, 1, 2, 1, 4, 600],
+      [3, 1, 1, 2, 4, 250],
+      [1, 1, 2, 1, 4, 300],
     ]);
-    expect(developPlan.totalCostAp).toBe(1100);
+    expect(developPlan.totalCostAp).toBe(550);
     expect(developPlan.totalActionCount).toBe(5);
     expect(developPlan.insufficientAp).toBe(true);
     expect(developPlan.counts.develop).toBe(2);
@@ -1457,11 +1457,11 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
     ]);
     const steps = buildMultiSelectExecutionSteps(developPlan.executable, developPlan.targetLayers);
     expect(steps.map((s) => [s.x, s.y, s.stepTargetLayer, s.stepCostAp])).toEqual([
-      [1, 1, 2, 100],
-      [3, 1, 3, 200],
-      [1, 1, 3, 200],
-      [3, 1, 4, 300],
-      [1, 1, 4, 300],
+      [1, 1, 2, 50],
+      [3, 1, 3, 100],
+      [1, 1, 3, 100],
+      [3, 1, 4, 150],
+      [1, 1, 4, 150],
     ]);
   });
 

@@ -1754,7 +1754,7 @@ async fn migrate_v30_to_v31_rebuilds_factions_resets_dev_and_points_and_migrates
     )
     .unwrap();
     assert_eq!(new_cost["claim_cost"], 3);
-    assert_eq!(new_cost["dev_ap_base_cost"], 100);
+    assert_eq!(new_cost["dev_ap_base_cost"], 50);
     assert!(new_cost.get("dev_ap_cost_step").is_none());
     assert!(new_cost.get("dev_ap_cost_increment").is_none());
     assert_eq!(

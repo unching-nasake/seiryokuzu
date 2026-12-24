@@ -8,11 +8,11 @@ import ceasefireTimeline from '../images/ceasefire-timeline.svg';
 
 export function DiplomacyTab({ season }: { season: SeasonStatus }) {
   const rulesCfg = season.game_rules;
-  const minTicks = rulesCfg?.secession_min_ticks ?? 30;
+  const minTicks = rulesCfg?.secession_min_ticks ?? 50;
   const minCluster = rulesCfg?.secession_min_cluster ?? 100;
   const apCost = rulesCfg?.secession_ap_cost ?? 500;
   const protection = rulesCfg?.faction_protection_ticks ?? 20;
-  const ceasefire = rulesCfg?.ceasefire_duration_ticks ?? 20;
+  const ceasefire = rulesCfg?.ceasefire_duration_ticks ?? 50;
   const grace = rulesCfg?.ceasefire_grace_ticks ?? 10;
   const retry = rulesCfg?.ceasefire_expiry_cooldown_ticks ?? 0;
   const cooldown = rulesCfg?.faction_create_cooldown_ticks ?? 20;

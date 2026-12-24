@@ -174,7 +174,7 @@ describe('adminConfig', () => {
   });
 
   it('分離独立の条件を外交設定でのみ保存し、0で解除できる', () => {
-    const fields = { secession_min_cluster: 100, secession_ap_cost: 500, secession_min_ticks: 30 };
+    const fields = { secession_min_cluster: 100, secession_ap_cost: 500, secession_min_ticks: 50 };
     expect(DEFAULT_GAME_RULES).toMatchObject(fields);
     const off = { secession_min_cluster: 0, secession_ap_cost: 0, secession_min_ticks: 0 };
     const rules = { ...DEFAULT_GAME_RULES, ...off };

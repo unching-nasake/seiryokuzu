@@ -166,16 +166,16 @@ export const DEFAULT_GAME_RULES: GameRulesConfig = {
   protectorate_point_tribute_pct: DEFAULT_PROTECTORATE_POINT_TRIBUTE_PCT,
   protectorate_max_subjects: 0,
   protectorate_suzerain_rank_limit: 5,
-  protectorate_rejoin_cooldown_ticks: 6,
+  protectorate_rejoin_cooldown_ticks: 50,
   ceasefire_proposal_ticks: 20,
   ceasefire_grace_ticks: 10,
   ceasefire_expiry_cooldown_ticks: 0,
-  ceasefire_duration_ticks: 20,
+  ceasefire_duration_ticks: 50,
   faction_protection_ticks: 20,
   faction_create_cooldown_ticks: 20,
   secession_min_cluster: 100,
   secession_ap_cost: 500,
-  secession_min_ticks: 30,
+  secession_min_ticks: 50,
   secession_territory_min_pct: 25,
   secession_territory_max_pct: 75,
   paint_max_per_sec: DEFAULT_PAINT_MAX_PER_SEC,
@@ -892,7 +892,7 @@ export function checkGameRulesConfig(rules: GameRulesConfig): { fields: (keyof G
   if (!Number.isInteger(protRankLimit) || protRankLimit < 0 || protRankLimit > 1000) {
     return { fields: ['protectorate_suzerain_rank_limit'], text: '保護国を持てる順位上限は0（無制限）〜1000の整数で指定してください' };
   }
-  const protCd = rules.protectorate_rejoin_cooldown_ticks ?? 6;
+  const protCd = rules.protectorate_rejoin_cooldown_ticks ?? 50;
   if (!Number.isInteger(protCd) || protCd < 0 || protCd > 1000) {
     return { fields: ['protectorate_rejoin_cooldown_ticks'], text: '保護国再締結の待機期間は0〜1000 Tickで指定してください' };
   }

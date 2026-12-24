@@ -655,12 +655,12 @@ fn cell_settlement_income_and_develop_ap_cost_behave_as_designed() {
     assert_eq!(cell_settlement_income(true, 5, 10), 200);
 
     let cfg = CostConfig::default();
-    assert_eq!(cfg.develop_ap_cost(1), 100);
-    assert_eq!(cfg.develop_ap_cost(2), 200);
-    assert_eq!(cfg.develop_ap_cost(3), 300);
-    assert_eq!(cfg.develop_ap_cost(4), 400);
+    assert_eq!(cfg.develop_ap_cost(1), 50);
+    assert_eq!(cfg.develop_ap_cost(2), 100);
+    assert_eq!(cfg.develop_ap_cost(3), 150);
+    assert_eq!(cfg.develop_ap_cost(4), 200);
     let total_1_to_5: u32 = (1u8..5u8).map(|d| u32::from(cfg.develop_ap_cost(d))).sum();
-    assert_eq!(total_1_to_5, 1_000);
+    assert_eq!(total_1_to_5, 500);
 
     let custom = CostConfig {
         dev_ap_base_cost: 50,
