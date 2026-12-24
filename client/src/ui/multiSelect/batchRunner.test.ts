@@ -774,7 +774,7 @@ describe('batchRunner helpers', () => {
     );
   });
 
-  it('計画に割引マスがあっても通常マスだけ成功して中止した場合は確定済み包囲割引残高を失効させない', async () => {
+  it.each(['同一', '本人', '所属', '接続', 'セッション'])('通常マス成功後の中断でも同一の操作元だけが割引確定を待つ (%s)', async change => {
     const buf = createBoardBuffers(6, 6);
     for (let i = 0; i < 36; i++) {
       buf.rawCells[i * CELL_BYTES + 0] = 1; // 陸地
@@ -797,6 +797,10 @@ describe('batchRunner helpers', () => {
             // 通常マス 1 件目が成功した直後にユーザー中止（2 マス目の割引マスには未到達）
             multiSelectCancelRef.current = true;
             waiter({ kind: 'ok', ap: 99, costAp: 1 });
+            if (change === '本人') state.user.id++;
+            if (change === '所属') state.user.faction_id++;
+            if (change === '接続') ctx.wsGenRef.current++;
+            if (change === 'セッション') state.user.logout_id = 'new';
           }
         }
       }),
@@ -807,7 +811,7 @@ describe('batchRunner helpers', () => {
       boardHeight: 6,
       user: {
         id: 1,
-        username: 'u',
+        username: 'u', logout_id: 'old',
         faction_id: 1,
         ap: 100,
         max_ap: 100,
@@ -892,7 +896,7 @@ describe('batchRunner helpers', () => {
     expect(sendCalls).toHaveLength(1);
     expect(batchEndCalls).toHaveLength(1);
     // 事前見積もりに頼らずサーバーの OP_BATCH_END 確定残高通知を待つ
-    expect(onEncirclementBatchEnded).toHaveBeenCalledTimes(1);
+    expect(onEncirclementBatchEnded).toHaveBeenCalledTimes(change === '同一' ? 1 : 0);
   });
 
   it('クライアントの事前見積もりと実判定が食い違うケースでも塗り成功時は OP_BATCH_END の確定残高通知を待つ', async () => {

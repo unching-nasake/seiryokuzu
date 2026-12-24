@@ -1285,7 +1285,12 @@ export async function executeMultiSelectBatch(
     if (batchId !== undefined && sentStepCount > 0 && !(abortedUnsupportedProtocol && succeeded === 0)) {
       // クライアント側の事前見積もりを割引適用の確定情報として扱わず、
       // 塗りバッチで1手以上成功したらサーバーの OP_BATCH_END 確定残高通知を待つ。
-      if (opts.mode === 0 && succeeded > 0) {
+      const viewer = ctx.stateRef.current.user;
+      const ownsEstimate = viewer?.id === startUserId && viewer.logout_id === startLogoutId &&
+        viewer.faction_id === startFactionId && ctx.wsGenRef.current === startWsGen &&
+        (ctx.boardSyncConnSeqRef?.current ?? null) === startWsConnSeq &&
+        (ctx.wsConnIdRef?.current ?? null) === startWsConnId;
+      if (opts.mode === 0 && succeeded > 0 && ownsEstimate) {
         ctx.onEncirclementBatchEnded?.(batchId, startWsGen, startWsConnId);
       }
       ctx.netWorkerRef.current?.postMessage({
