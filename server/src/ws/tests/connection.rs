@@ -152,7 +152,7 @@ async fn regeneration_keeps_only_the_real_peak_and_new_online_accounts() {
     assert_eq!(reopened.account_access_stats().1.last(), Some(&Some(1)));
     drop(active);
     reopened.pool.close().await;
-    std::fs::remove_file(path).unwrap();
+    crate::state::remove_test_db(&path).await;
 }
 
 #[tokio::test]
