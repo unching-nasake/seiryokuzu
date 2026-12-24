@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { api } from '../../shared/api';
+import { useProtectorateConnectivity, type SubscribeGeography } from '../hooks/useProtectorateConnectivity';
+import { useMemo, useRef } from 'preact/hooks';
 import {
   evaluateProtectorateTermEligibility,
   MAX_CEASEFIRE_RELEASE_TERMS,
@@ -30,6 +30,7 @@ export interface CeasefireTermsModalProps {
   ceasefireDurationTicks: number;
   pointUnit?: string;
   boardSyncSeq?: number;
+  subscribeGeography?: SubscribeGeography;
   busy: boolean;
   onUpdateDraft: (updater: (prev: CeasefireTermsModalDraft) => CeasefireTermsModalDraft) => void;
   onPickCession: (direction: CessionDirection) => void;
@@ -48,6 +49,7 @@ export function CeasefireTermsModal({
   ceasefireDurationTicks,
   pointUnit = DEFAULT_POINT_UNIT,
   boardSyncSeq = 0,
+  subscribeGeography,
   busy,
   onUpdateDraft,
   onPickCession,
@@ -144,67 +146,17 @@ export function CeasefireTermsModal({
     return out;
   }, [draft.offerCession, draft.requestCession, draft.targetFactionId, myFactionId]);
 
-  const myTerr = factionMap.get(myFactionId)?.territory_count ?? 0;
-  const targetTerr = factionMap.get(draft.targetFactionId)?.territory_count ?? 0;
+  const myTerr = subscribeGeography ? null : factionMap.get(myFactionId)?.territory_count;
+  const targetTerr = subscribeGeography ? null : factionMap.get(draft.targetFactionId)?.territory_count;
   const protConnKey = useMemo(() => {
     if (draft.protectorateChoice === 'none' || draft.targetFactionId <= 0) return '';
-    return JSON.stringify({
-      t: draft.targetFactionId,
-      mt: myTerr,
-      tt: targetTerr,
-      b: boardSyncSeq,
-      mg: diplomacy.map_generation ?? 0,
-      ct: diplomacy.clock_ticks ?? 0,
-      c: protCessions,
-    });
-  }, [
-    draft.protectorateChoice,
-    draft.targetFactionId,
-    myTerr,
-    targetTerr,
-    boardSyncSeq,
-    diplomacy.map_generation,
-    diplomacy.clock_ticks,
-    protCessions,
-  ]);
-
-  const protConnSeqRef = useRef(0);
-  const [protConnCheck, setProtConnCheck] = useState<{
-    key: string;
-    connected: boolean;
-    reason: string | null;
-  } | null>(null);
-
-  useEffect(() => {
-    if (!protConnKey || draft.targetFactionId <= 0) {
-      protConnSeqRef.current += 1;
-      setProtConnCheck(null);
-      return;
-    }
-    const seq = ++protConnSeqRef.current;
-    const ac = new AbortController();
-    setProtConnCheck(null);
-    api
-      .checkProtectorateConnectivity(draft.targetFactionId, protCessions, ac.signal)
-      .then((res) => {
-        if (protConnSeqRef.current !== seq) return;
-        setProtConnCheck({
-          key: protConnKey,
-          connected: res.connected,
-          reason: res.reason,
-        });
-      })
-      .catch(() => {
-        if (protConnSeqRef.current !== seq) return;
-        setProtConnCheck(null);
-      });
-    return () => {
-      ac.abort();
-    };
-  }, [protConnKey, draft.targetFactionId, protCessions]);
-
-  const activeProtConnCheck =
-    protConnCheck && protConnCheck.key === protConnKey ? protConnCheck : null;
+    return JSON.stringify([myFactionId, draft.targetFactionId, diplomacy.season_id,
+      diplomacy.map_generation, boardSyncSeq, myTerr, targetTerr, protCessions]);
+  }, [draft.protectorateChoice, myFactionId, draft.targetFactionId, diplomacy.season_id,
+    diplomacy.map_generation, boardSyncSeq, myTerr, targetTerr, protCessions]);
+  const activeProtConnCheck = useProtectorateConnectivity(
+    myFactionId, draft.targetFactionId, protConnKey, subscribeGeography, protCessions
+  );
   const protConnBlocked = Boolean(activeProtConnCheck && !activeProtConnCheck.connected);
 
   const parsedPointAmount = Number(draft.pointTransferAmount.trim());

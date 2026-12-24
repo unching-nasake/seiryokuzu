@@ -1,3 +1,6 @@
+import { createGeographySignal } from '../hooks/useProtectorateConnectivity';
+import { createNetWorkerMessageHandler } from '../hooks/gameWorkers/netWorkerHandler';
+import { makeDeps } from '../hooks/gameWorkers/netWorkerHandler.testHelpers';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -446,7 +449,14 @@ describe('ProtectoratePanel rank limit and hierarchy filtering', () => {
     expect(getSubmit().disabled).toBe(true);
   });
 
-  it('同一Tick・同領土数のまま boardSyncSeq が進むと地理条件を再照会し、遅延した旧応答で新しい可否を戻さない', async () => {
+  it('第三国の差分を除外し、同領土数の港・境界の変化を末尾にまとめて古い応答を破棄する', async () => {
+    const signal = createGeographySignal();
+    const { deps } = makeDeps({ notifyGeography: signal.notify });
+    const handler = createNetWorkerMessageHandler(deps, vi.fn());
+    const diff = (ids: number[] | null, owner = true, terrain = false) => handler({
+      data: { type: 'dirtyRect', wsGen: 3, minX: 0, minY: 0, maxX: 0, maxY: 0,
+        hasFactionChange: owner, changedFactionIds: ids, hasTerrainChange: terrain },
+    } as MessageEvent);
     let resolveFirst!: (v: { ok: boolean; connected: boolean; reason: string | null }) => void;
     let resolveSecond!: (v: { ok: boolean; connected: boolean; reason: string | null }) => void;
     const firstPromise = new Promise<{ ok: boolean; connected: boolean; reason: string | null }>((r) => {
@@ -475,6 +485,7 @@ describe('ProtectoratePanel rank limit and hierarchy filtering', () => {
               locked={false}
               actor={{ faction_id: 1, logout_id: 'l1' }}
               boardSyncSeq={boardSyncSeq}
+              subscribeGeography={signal.subscribe}
               onRefresh={vi.fn().mockResolvedValue(undefined)}
               onToast={vi.fn()}
             />,
@@ -490,27 +501,38 @@ describe('ProtectoratePanel rank limit and hierarchy filtering', () => {
       });
       expect(checkSpy).toHaveBeenCalledTimes(1);
 
-      // 領土数・Tick不変のまま boardSyncSeq が 1 -> 2 へ進む（国境の隣接が消滅した盤面更新）
-      renderSeq(2);
+      for (let i = 0; i < 15; i++) act(() => diff([3, 4]));
+      expect(checkSpy).toHaveBeenCalledTimes(1);
+      const submit = () =>
+        root.findAll(el => el.tagName.toLowerCase() === 'button').find(b => b.textContent === '提案を送信')!;
+      // 同じ領有者の中核喪失と国境変更が続いても、処理中のリクエストは増やさない。
+      act(() => diff([2], false));
+      for (let i = 0; i < 14; i++) act(() => diff([1, 3]));
+      expect(checkSpy).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        resolveFirst({ ok: true, connected: false, reason: '旧結果' });
+        await firstPromise;
+      });
       expect(checkSpy).toHaveBeenCalledTimes(2);
-
-      // 新応答（非隣接: connected=false）が先に返る
+      expect(submit().disabled).toBe(false);
       await act(async () => {
         resolveSecond({ ok: true, connected: false, reason: '隣接していません' });
-        await Promise.resolve();
-        await Promise.resolve();
+        await secondPromise;
       });
-      const getSubmit = () =>
-        root.findAll((el) => el.tagName.toLowerCase() === 'button').find((b) => b.textContent === '提案を送信')!;
-      expect(getSubmit().disabled).toBe(true);
-
-      // 遅延していた旧応答（隣接あり: connected=true）が後から返っても上書きされない
-      await act(async () => {
-        resolveFirst({ ok: true, connected: true, reason: null });
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-      expect(getSubmit().disabled).toBe(true);
+      expect(submit().disabled).toBe(true);
+      checkSpy.mockResolvedValue({ connected: true, reason: null });
+      for (let i = 0; i < 15; i++) await act(async () => { diff([3, 4]); });
+      expect(checkSpy).toHaveBeenCalledTimes(2);
+      await act(async () => { diff([2], false); });
+      expect(checkSpy).toHaveBeenCalledTimes(3);
+      expect(submit().disabled).toBe(false);
+      await act(async () => { diff([1, 4]); });
+      await act(async () => { diff([3], true, true); });
+      await act(async () => { diff(null); });
+      await act(async () => { signal.notify(null); });
+      expect(checkSpy).toHaveBeenCalledTimes(7);
+      renderSeq(2);
+      expect(checkSpy).toHaveBeenCalledTimes(8);
     } finally {
       checkSpy.mockRestore();
     }

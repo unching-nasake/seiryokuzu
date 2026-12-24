@@ -1,3 +1,4 @@
+import type { SubscribeGeography } from './hooks/useProtectorateConnectivity';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useModalFocusTrap } from './useModalFocusTrap';
 import { campaignStats, groupWarsByCampaignId, incomingAllianceRequests, incomingProtectorateProposals, pendingDiplomacy, warCount } from '../shared/diplomacy';
@@ -69,6 +70,7 @@ export interface FactionModalProps {
   refreshSeq: number;
   pointRefreshSeq?: number;
   boardSyncSeq?: number;
+  subscribeGeography?: SubscribeGeography;
   maxNameLen?: number;
   initialCoreQuota: number;
   factionProtectionTicks?: number;
@@ -133,6 +135,7 @@ export function FactionModal({
   refreshSeq,
   pointRefreshSeq = 0,
   boardSyncSeq = 0,
+  subscribeGeography,
   maxNameLen: configuredMaxNameLen,
   initialCoreQuota,
   factionProtectionTicks = 5,
@@ -935,6 +938,7 @@ export function FactionModal({
                 locked={busy || isPhaseLocked}
                 actor={{ faction_id: myFactionId, logout_id: user?.logout_id }}
                 boardSyncSeq={boardSyncSeq}
+                subscribeGeography={subscribeGeography}
                 onRefresh={onRefresh}
                 onToast={onToast}
               />
