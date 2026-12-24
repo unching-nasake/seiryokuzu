@@ -19,6 +19,7 @@ import {
   LOG_CATEGORY_BADGE_CLASS,
   LOG_CATEGORY_LABELS,
   LOG_TABS,
+  MAX_LIVE_LOGS,
   mergeLiveLogs,
   resolveLogHighlightMeta,
 } from './logFormatters';
@@ -189,6 +190,8 @@ export function LogsModal({
 
   // フィルタ切替・追加読込・差分取得の競合を防ぐ世代番号と最新状態 Ref
   const fetchGenRef = useRef(0);
+  // WS・定期同期の両方から、再描画前でも同一の陽性結果を参照する。
+  const confirmedRef = useRef<{ gen: number; latestId: number | null } | null>(null);
   const logsRef = useRef<PlayerLogEntry[]>(logs);
   logsRef.current = logs;
   const latestLogIdRef = useRef<number | null>(null);
@@ -403,6 +406,8 @@ export function LogsModal({
     const expectedViewer = snapshotExpectedViewer();
     const omitCredentials = expectedViewer.userId === undefined;
     if (paused) {
+      const confirmed = confirmedRef.current;
+      if (confirmed?.gen === gen && confirmed.latestId === latestId) return;
       incrementalInFlightRef.current = true;
       try {
         const res = await api.getPlayerLogs(cat, 1, {
@@ -423,6 +428,7 @@ export function LogsModal({
           return;
         }
         if (res.logs.length > 0 || res.has_more) {
+          confirmedRef.current = { gen, latestId };
           setPendingUpdates(true);
         }
       } catch {
@@ -432,7 +438,8 @@ export function LogsModal({
       }
       return;
     }
-    if (latestId === null) {
+    const resuming = confirmedRef.current?.gen === gen && confirmedRef.current.latestId === latestId;
+    if (latestId === null && !resuming) {
       incrementalInFlightRef.current = true;
       try {
         await fetchLogs(null, true);
@@ -443,38 +450,55 @@ export function LogsModal({
     }
     incrementalInFlightRef.current = true;
     try {
-      const res = await api.getPlayerLogs(cat, 100, {
-        after_id: latestId,
-        scope: sc,
-        faction_id: sc === 'all' && ffid > 0 ? ffid : null,
-        q: sq || undefined,
-        omitCredentials,
-      });
-      if (gen !== fetchGenRef.current || !isViewerUnchanged(expectedViewer)) return;
-      if (!matchesLogViewerResponse(expectedViewer, res)) {
-        logsRef.current = [];
-        latestLogIdRef.current = null;
-        setLogs([]);
-        setHasMore(false);
-        setNextBeforeId(null);
-        await fetchLogs(null, false, 0, false);
-        return;
-      }
-      if (!force && isReadingPaused()) {
-        if (res.logs.length > 0 || res.has_more) {
-          setPendingUpdates(true);
+      const incoming: PlayerLogEntry[] = [];
+      let before: number | undefined;
+      for (;;) {
+        const res = await api.getPlayerLogs(cat, 100, {
+          ...(latestId !== null ? { after_id: latestId } : {}),
+          ...(before !== undefined ? { before_id: before } : {}),
+          scope: sc,
+          faction_id: sc === 'all' && ffid > 0 ? ffid : null,
+          q: sq || undefined,
+          omitCredentials,
+        });
+        if (gen !== fetchGenRef.current || !isViewerUnchanged(expectedViewer)) return;
+        if (!matchesLogViewerResponse(expectedViewer, res)) {
+          logsRef.current = [];
+          latestLogIdRef.current = null;
+          setLogs([]);
+          setHasMore(false);
+          setNextBeforeId(null);
+          await fetchLogs(null, false, 0, false);
+          return;
         }
-        return;
+        incoming.push(...res.logs);
+        if (!force && isReadingPaused()) {
+          if (incoming.length > 0 || res.has_more) {
+            confirmedRef.current = { gen, latestId };
+            setPendingUpdates(true);
+          }
+          return;
+        }
+        if (!res.has_more) break;
+        // 再開時だけ、先頭取得の重複を避けて表示上限まで降順で埋める。
+        const cursor = res.next_before_id;
+        if (!resuming || !cursor || (before !== undefined && cursor >= before)) {
+          await fetchLogs(null, true);
+          return;
+        }
+        if (incoming.length >= MAX_LIVE_LOGS) {
+          setHasMore(true);
+          setNextBeforeId(incoming[MAX_LIVE_LOGS - 1].id);
+          break;
+        }
+        before = cursor;
       }
-      if (res.has_more) {
-        await fetchLogs(null, true);
-        return;
-      }
+      confirmedRef.current = null;
       setPendingUpdates(false);
-      if (res.logs.length === 0) return;
+      if (incoming.length === 0) return;
 
-      const incomingIds = res.logs.map((item) => item.id);
-      const { nextLogs, prependedCount, trimmedTailId } = mergeLiveLogs(logsRef.current, res.logs);
+      const incomingIds = incoming.map((item) => item.id);
+      const { nextLogs, prependedCount, trimmedTailId } = mergeLiveLogs(logsRef.current, incoming);
       if (prependedCount > 0) {
         logsRef.current = nextLogs;
         latestLogIdRef.current = nextLogs[0]?.id ?? null;
