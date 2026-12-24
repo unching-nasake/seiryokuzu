@@ -117,7 +117,8 @@ export function computeFactionLabelAnchors(
   boardWidth: number,
   scratch?: ClusterScanScratch,
   config: EnclaveLabelConfig = DEFAULT_ENCLAVE_LABEL_CONFIG,
-  boardHeight: number = boardWidth
+  boardHeight: number = boardWidth,
+  subset?: { factions: ReadonlySet<number>; ranges: readonly [number, number][] }
 ): FactionClusterAnchor[] {
   if (!Number.isInteger(boardWidth) || boardWidth <= 0 || !Number.isInteger(boardHeight) || boardHeight <= 0) {
     return [];
@@ -134,7 +135,11 @@ export function computeFactionLabelAnchors(
   if (scratch && scratch.visited.length >= total && scratch.queue.length >= total) {
     visited = scratch.visited;
     queue = scratch.queue;
-    visited.fill(0, 0, total);
+    if (subset) {
+      for (const [start, end] of subset.ranges) visited.fill(0, start, end);
+    } else {
+      visited.fill(0, 0, total);
+    }
   } else {
     visited = new Uint8Array(total);
     queue = new Int32Array(total);
@@ -142,118 +147,121 @@ export function computeFactionLabelAnchors(
 
   const clustersByFaction = new Map<number, RawCluster[]>();
 
-  for (let start = 0; start < total; start++) {
-    if (visited[start]) continue;
-    const sOff = start * CELL_BYTES;
-    if (!compact && (cells[sOff] & 1) === 0) continue;
-    const fid = compact ? cells[start] : cells[sOff + 4] | (cells[sOff + 5] << 8);
-    if (fid === 0) continue;
+  const ranges = subset?.ranges ?? [[0, total]];
+  for (const [begin, end] of ranges) {
+    for (let start = begin; start < end; start++) {
+      if (visited[start]) continue;
+      const sOff = start * CELL_BYTES;
+      if (!compact && (cells[sOff] & 1) === 0) continue;
+      const fid = compact ? cells[start] : cells[sOff + 4] | (cells[sOff + 5] << 8);
+      if (fid === 0 || (subset && !subset.factions.has(fid))) continue;
 
-    let head = 0;
-    let tail = 0;
-    queue[tail++] = start;
-    visited[start] = 1;
+      let head = 0;
+      let tail = 0;
+      queue[tail++] = start;
+      visited[start] = 1;
 
-    let count = 0;
-    let sumX = 0;
-    let sumY = 0;
-    let minX = boardWidth;
-    let maxX = 0;
-    let minY = boardHeight;
-    let maxY = 0;
+      let count = 0;
+      let sumX = 0;
+      let sumY = 0;
+      let minX = boardWidth;
+      let maxX = 0;
+      let minY = boardHeight;
+      let maxY = 0;
 
-    const tryEnqueue = (neighborIdx: number): void => {
-      if (visited[neighborIdx]) return;
-      if (isSameFactionCell(cells, neighborIdx, fid)) {
-        visited[neighborIdx] = 1;
-        queue[tail++] = neighborIdx;
-      }
-    };
+      const tryEnqueue = (neighborIdx: number): void => {
+        if (visited[neighborIdx]) return;
+        if (isSameFactionCell(cells, neighborIdx, fid)) {
+          visited[neighborIdx] = 1;
+          queue[tail++] = neighborIdx;
+        }
+      };
 
-    while (head < tail) {
-      const idx = queue[head++];
-      const x = idx % boardWidth;
-      const y = (idx - x) / boardWidth;
-      count++;
-      sumX += x;
-      sumY += y;
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
+      while (head < tail) {
+        const idx = queue[head++];
+        const x = idx % boardWidth;
+        const y = (idx - x) / boardWidth;
+        count++;
+        sumX += x;
+        sumY += y;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
 
-      const hasLeft = x > 0;
-      const hasRight = x + 1 < boardWidth;
-      if (hasLeft) tryEnqueue(idx - 1);
-      if (hasRight) tryEnqueue(idx + 1);
-      if (y > 0) {
-        tryEnqueue(idx - boardWidth);
-        if (hasLeft) tryEnqueue(idx - boardWidth - 1);
-        if (hasRight) tryEnqueue(idx - boardWidth + 1);
-      }
-      if (y + 1 < boardHeight) {
-        tryEnqueue(idx + boardWidth);
-        if (hasLeft) tryEnqueue(idx + boardWidth - 1);
-        if (hasRight) tryEnqueue(idx + boardWidth + 1);
-      }
-    }
-
-    const meanX = sumX / count;
-    const meanY = sumY / count;
-    // 最終描画座標 (meanX + 0.5, meanY + 0.5) が実際に属するセルでクラスタ内判定を行う
-    const centroidCellIdx = Math.floor(meanY + 0.5) * boardWidth + Math.floor(meanX + 0.5);
-    let centroidInside = false;
-    let bestDistSq = Number.POSITIVE_INFINITY;
-    let bestInterior = -1;
-    let bestX = 0;
-    let bestY = 0;
-
-    for (let i = 0; i < tail; i++) {
-      const cIdx = queue[i];
-      if (cIdx === centroidCellIdx) {
-        centroidInside = true;
-        break;
-      }
-      const cx = cIdx % boardWidth;
-      const cy = (cIdx - cx) / boardWidth;
-      const dx = cx - meanX;
-      const dy = cy - meanY;
-      const distSq = dx * dx + dy * dy;
-      if (distSq < bestDistSq - 1e-9 || Math.abs(distSq - bestDistSq) <= 1e-9) {
-        let interior = 0;
-        if (cx > 0 && isSameFactionCell(cells, cIdx - 1, fid)) interior++;
-        if (cx + 1 < boardWidth && isSameFactionCell(cells, cIdx + 1, fid)) interior++;
-        if (cy > 0 && isSameFactionCell(cells, cIdx - boardWidth, fid)) interior++;
-        if (cy + 1 < boardHeight && isSameFactionCell(cells, cIdx + boardWidth, fid)) interior++;
-
-        const isCloser = distSq < bestDistSq - 1e-9;
-        const isTieBetter =
-          Math.abs(distSq - bestDistSq) <= 1e-9 &&
-          (interior > bestInterior ||
-            (interior === bestInterior && (cy < bestY || (cy === bestY && cx < bestX))));
-        if (isCloser || isTieBetter) {
-          bestDistSq = distSq;
-          bestInterior = interior;
-          bestX = cx;
-          bestY = cy;
+        const hasLeft = x > 0;
+        const hasRight = x + 1 < boardWidth;
+        if (hasLeft) tryEnqueue(idx - 1);
+        if (hasRight) tryEnqueue(idx + 1);
+        if (y > 0) {
+          tryEnqueue(idx - boardWidth);
+          if (hasLeft) tryEnqueue(idx - boardWidth - 1);
+          if (hasRight) tryEnqueue(idx - boardWidth + 1);
+        }
+        if (y + 1 < boardHeight) {
+          tryEnqueue(idx + boardWidth);
+          if (hasLeft) tryEnqueue(idx + boardWidth - 1);
+          if (hasRight) tryEnqueue(idx + boardWidth + 1);
         }
       }
-    }
 
-    const cluster: RawCluster = {
-      factionId: fid,
-      centerX: (centroidInside ? meanX : bestX) + 0.5,
-      centerY: (centroidInside ? meanY : bestY) + 0.5,
-      cellCount: count,
-      spanW: maxX - minX + 1,
-      spanH: maxY - minY + 1,
-    };
+      const meanX = sumX / count;
+      const meanY = sumY / count;
+      // 最終描画座標 (meanX + 0.5, meanY + 0.5) が実際に属するセルでクラスタ内判定を行う
+      const centroidCellIdx = Math.floor(meanY + 0.5) * boardWidth + Math.floor(meanX + 0.5);
+      let centroidInside = false;
+      let bestDistSq = Number.POSITIVE_INFINITY;
+      let bestInterior = -1;
+      let bestX = 0;
+      let bestY = 0;
 
-    const list = clustersByFaction.get(fid);
-    if (list) {
-      list.push(cluster);
-    } else {
-      clustersByFaction.set(fid, [cluster]);
+      for (let i = 0; i < tail; i++) {
+        const cIdx = queue[i];
+        if (cIdx === centroidCellIdx) {
+          centroidInside = true;
+          break;
+        }
+        const cx = cIdx % boardWidth;
+        const cy = (cIdx - cx) / boardWidth;
+        const dx = cx - meanX;
+        const dy = cy - meanY;
+        const distSq = dx * dx + dy * dy;
+        if (distSq < bestDistSq - 1e-9 || Math.abs(distSq - bestDistSq) <= 1e-9) {
+          let interior = 0;
+          if (cx > 0 && isSameFactionCell(cells, cIdx - 1, fid)) interior++;
+          if (cx + 1 < boardWidth && isSameFactionCell(cells, cIdx + 1, fid)) interior++;
+          if (cy > 0 && isSameFactionCell(cells, cIdx - boardWidth, fid)) interior++;
+          if (cy + 1 < boardHeight && isSameFactionCell(cells, cIdx + boardWidth, fid)) interior++;
+
+          const isCloser = distSq < bestDistSq - 1e-9;
+          const isTieBetter =
+            Math.abs(distSq - bestDistSq) <= 1e-9 &&
+            (interior > bestInterior ||
+              (interior === bestInterior && (cy < bestY || (cy === bestY && cx < bestX))));
+          if (isCloser || isTieBetter) {
+            bestDistSq = distSq;
+            bestInterior = interior;
+            bestX = cx;
+            bestY = cy;
+          }
+        }
+      }
+
+      const cluster: RawCluster = {
+        factionId: fid,
+        centerX: (centroidInside ? meanX : bestX) + 0.5,
+        centerY: (centroidInside ? meanY : bestY) + 0.5,
+        cellCount: count,
+        spanW: maxX - minX + 1,
+        spanH: maxY - minY + 1,
+      };
+
+      const list = clustersByFaction.get(fid);
+      if (list) {
+        list.push(cluster);
+      } else {
+        clustersByFaction.set(fid, [cluster]);
+      }
     }
   }
 
@@ -288,6 +296,10 @@ export function computeFactionLabelAnchors(
     }
   }
 
+  return sortFactionAnchors(anchors);
+}
+
+export function sortFactionAnchors(anchors: FactionClusterAnchor[]) {
   anchors.sort(
     (a, b) =>
       Number(b.isPrimary) - Number(a.isPrimary) ||

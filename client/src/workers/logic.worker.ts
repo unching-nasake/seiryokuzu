@@ -1150,6 +1150,10 @@ function computeFactionLabels(
     cachedVisited = new Uint8Array(total);
     cachedQueue = new Int32Array(total);
   }
+  if (targetCells === rawCells) {
+    return chunkIndex.computeLabels(cells, targetWidth, targetHeight,
+      { visited: cachedVisited, queue: cachedQueue });
+  }
   return computeFactionLabelAnchors(
     cells,
     targetWidth,
