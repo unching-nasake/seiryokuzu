@@ -203,7 +203,7 @@ impl AppState {
                 sim_dev_dirty,
                 sim_enc_changed,
                 touched_fids,
-                updated_stats_and_incomes,
+                updated_stats,
             ) = tokio::task::spawn_blocking(move || {
                 let mut tmp_board = Board::for_simulation_with_development(
                     board_width,
@@ -550,10 +550,9 @@ impl AppState {
                         },
                     );
                 }
-                let updated_stats_and_incomes = if !touched.is_empty() {
-                    Some(crate::tick::collect_faction_stats_and_income(
+                let updated_stats = if !touched.is_empty() {
+                    Some(crate::tick::collect_faction_stats(
                         &tmp_board.cells,
-                        &tmp_board.cell_development,
                         tmp_board.width,
                     ))
                 } else {
@@ -570,7 +569,7 @@ impl AppState {
                     dev_dirty,
                     enc_changed,
                     touched,
-                    updated_stats_and_incomes,
+                    updated_stats,
                 )
             })
             .await
@@ -587,9 +586,8 @@ impl AppState {
             if sim_enc_changed {
                 report.encirclement_changed = true;
             }
-            if let Some((stats, incomes)) = updated_stats_and_incomes {
+            if let Some(stats) = updated_stats {
                 report.faction_stats = stats;
-                report.faction_incomes = incomes;
                 let mut upd_idx: HashMap<i64, usize> = faction_updates
                     .iter()
                     .enumerate()

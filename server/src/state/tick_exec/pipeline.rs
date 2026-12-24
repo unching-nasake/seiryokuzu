@@ -567,20 +567,14 @@ impl AppState {
         let mut stats_recalc_ms = 0u128;
         if auto_sim.stats_changed {
             let stats_started = Instant::now();
-            let (cells_back, dev_back, updated_stats, updated_incomes) = tokio::task::spawn_blocking(move || {
-                let (stats, incomes) = crate::tick::collect_faction_stats_and_income(
-                    &final_cells,
-                    &final_development,
-                    board_width,
-                );
-                (final_cells, final_development, stats, incomes)
+            let (cells_back, updated_stats) = tokio::task::spawn_blocking(move || {
+                let stats = crate::tick::collect_faction_stats(&final_cells, board_width);
+                (final_cells, stats)
             })
             .await
             .map_err(|e| format!("勢力統計再集計タスク失敗: {}", e))?;
             final_cells = cells_back;
-            final_development = dev_back;
             report.faction_stats = updated_stats;
-            report.faction_incomes = updated_incomes;
             stats_recalc_ms = stats_started.elapsed().as_millis();
         }
 

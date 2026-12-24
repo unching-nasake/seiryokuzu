@@ -39,8 +39,6 @@ pub struct TickBoardReport {
     pub changed_cells: Vec<(u16, u16, Cell)>,
     /// 勢力ID -> (領土数, 中核ドット数)
     pub faction_stats: HashMap<u16, (u32, u32)>,
-    /// 勢力ID -> 1 Tickあたり勢力ポイント産出量
-    pub faction_incomes: HashMap<u16, u64>,
     /// 新たに自然中核化へ昇格したドット数
     pub promoted_cores: usize,
     /// 保持期間の満了で消滅した旧中核履歴数
@@ -319,7 +317,6 @@ fn run_board_tick_internal(
         return TickBoardReport {
             changed_cells: Vec::new(),
             faction_stats: HashMap::new(),
-            faction_incomes: HashMap::new(),
             promoted_cores: 0,
             expired_old_cores: 0,
             encircled_captures: 0,
@@ -604,14 +601,12 @@ fn run_board_tick_internal(
         }
     }
 
-    // 3. 勢力別の領土数・中核ドット数・Tick 勢力ポイント産出量を1パスで集計
-    let (faction_stats, faction_incomes) =
-        collect_faction_stats_and_income(&board.cells, &board.cell_development, width);
+    // 3. 領土数・中核ドット数を集計。決算時の収支は compute_board_economy が計算する。
+    let faction_stats = collect_faction_stats(&board.cells, width);
 
     TickBoardReport {
         changed_cells,
         faction_stats,
-        faction_incomes,
         promoted_cores,
         expired_old_cores,
         encircled_captures,
@@ -622,75 +617,6 @@ fn run_board_tick_internal(
         painter_dirty_cids,
         development_dirty_cids,
     }
-}
-
-/// 盤面セル配列と開発度配列から勢力別の (領土数, 中核ドット数) と Tick ポイント産出量を 1 パスで集計する
-pub fn collect_faction_stats_and_income(
-    cells: &[Cell],
-    development: &[u8],
-    size: usize,
-) -> (HashMap<u16, (u32, u32)>, HashMap<u16, u64>) {
-    if !should_use_parallel_scan(cells.len()) {
-        let mut stats: HashMap<u16, (u32, u32)> = HashMap::new();
-        let mut incomes: HashMap<u16, u64> = HashMap::new();
-        for (cell, &dev) in cells.iter().zip(development.iter()) {
-            if cell.is_land() && cell.faction_id != 0 {
-                let entry = stats.entry(cell.faction_id).or_insert((0, 0));
-                entry.0 += 1;
-                let is_core = cell.is_core();
-                if is_core {
-                    entry.1 += 1;
-                }
-                *incomes.entry(cell.faction_id).or_insert(0) +=
-                    crate::board::cell_settlement_income(
-                        is_core,
-                        dev,
-                        crate::board::DEFAULT_DEV1_CORE_POINT_INCOME,
-                    );
-            }
-        }
-        return (stats, incomes);
-    }
-    let chunk_len = size.max(1) * PARALLEL_SCAN_ROWS_PER_CHUNK;
-    cells
-        .par_chunks(chunk_len)
-        .zip(development.par_chunks(chunk_len))
-        .fold(
-            || (HashMap::<u16, (u32, u32)>::new(), HashMap::<u16, u64>::new()),
-            |(mut stats, mut incomes), (cell_chunk, dev_chunk)| {
-                for (cell, &dev) in cell_chunk.iter().zip(dev_chunk.iter()) {
-                    if cell.is_land() && cell.faction_id != 0 {
-                        let entry = stats.entry(cell.faction_id).or_insert((0, 0));
-                        entry.0 += 1;
-                        let is_core = cell.is_core();
-                        if is_core {
-                            entry.1 += 1;
-                        }
-                        *incomes.entry(cell.faction_id).or_insert(0) +=
-                            crate::board::cell_settlement_income(
-                                is_core,
-                                dev,
-                                crate::board::DEFAULT_DEV1_CORE_POINT_INCOME,
-                            );
-                    }
-                }
-                (stats, incomes)
-            },
-        )
-        .reduce(
-            || (HashMap::new(), HashMap::new()),
-            |(mut sa, mut ia), (sb, ib)| {
-                for (fid, (terr, core)) in sb {
-                    let entry = sa.entry(fid).or_insert((0, 0));
-                    entry.0 += terr;
-                    entry.1 += core;
-                }
-                for (fid, inc) in ib {
-                    *ia.entry(fid).or_insert(0) += inc;
-                }
-                (sa, ia)
-            },
-        )
 }
 
 /// 盤面セル配列から勢力別の (領土数, 中核ドット数) を集計する（閾値以上かつ複数スレッド時は並列リダクション）

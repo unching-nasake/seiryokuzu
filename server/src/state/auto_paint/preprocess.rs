@@ -218,6 +218,7 @@ impl CoreProximityMask {
 }
 
 /// 自動塗りシミュレーション前処理（全盤面スキャン・中核連結BFS・全体モード候補構築）の結果
+#[derive(Default)]
 pub(in crate::state) struct AutoPaintPreprocessResult {
     pub(in crate::state) candidates_by_faction: HashMap<u16, FactionCandidates>,
     pub(in crate::state) owned_cells_by_faction: HashMap<u16, Vec<(usize, usize)>>,
