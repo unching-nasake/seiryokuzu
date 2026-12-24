@@ -1032,7 +1032,11 @@ describe('logic.worker patchSabDirty', () => {
       } as MessageEvent);
     };
     mockSelf.onmessage!({
-      data: { type: 'setEncirclementTicks', cells: [[targetIdx, 2, 4]], boardVersion: 12 },
+      data: { type: 'setEncirclementTicks', cells: [[targetIdx, 2, 4]], boardVersion: 10, contentId: 7 },
+    } as MessageEvent);
+    expect(mockSelf.postMessage).toHaveBeenCalledWith({ type: 'encirclementTicksReady', contentId: 7 });
+    mockSelf.onmessage!({
+      data: { type: 'advanceEncirclementTicks', boardVersion: 12, contentId: 7 },
     } as MessageEvent);
     sendVersionedFallbackPatch(1, 11);
     sendVersionedFallbackPatch(2, 12);
@@ -1052,6 +1056,10 @@ describe('logic.worker patchSabDirty', () => {
     sendVersionedFallbackPatch(1, 13);
     sendVersionedFallbackPatch(2, 14);
     expect(runInspect(424)?.info?.encirclementBonusPct ?? 0).toBe(0);
+    mockSelf.onmessage!({
+      data: { type: 'advanceEncirclementTicks', boardVersion: 15, contentId: 7 },
+    } as MessageEvent);
+    expect(mockSelf.postMessage).toHaveBeenCalledWith({ type: 'encirclementTicksMissing', contentId: 7 });
   });
 
   it('inspect が海越え沿岸奪取の中核距離を最寄り自領土沿岸経由の合計距離で計算する', async () => {

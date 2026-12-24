@@ -14,6 +14,53 @@ describe('createEncirclementSyncController', () => {
     vi.unstubAllGlobals();
   });
 
+  it('保持確認後は補給のみの更新でも版だけ送り、失効・交換・欠落時は全量を戻す', async () => {
+    const postMessage = vi.fn();
+    const worker = Object.assign(new EventTarget(), { postMessage }) as unknown as Worker;
+    const logicWorkerRef = { current: worker };
+    const map = { current: new Map() as EncirclementTicksMap };
+    const supply = { current: new Map() as EncirclementTicksMap };
+    const ctrl = createEncirclementSyncController({
+      encirclementTicksMapRef: map, supplyCutTicksMapRef: supply, logicWorkerRef,
+      refreshActiveInspectRef: { current: vi.fn() }, scheduleMultiSelectPlanRef: { current: vi.fn() },
+      unmountedRef: { current: false },
+    });
+    let version = 0;
+    const cells = Array.from({ length: 40000 }, (_, i) => [i, 2, 3]);
+    vi.stubGlobal('fetch', async () => makeJsonResponse({
+      board_version: ++version, cells, supply_cut_cells: [[40001, 3, Math.max(3, version)]],
+    }));
+    const last = () => postMessage.mock.calls.at(-1)![0];
+    const reply = (type: string, contentId = last().contentId) =>
+      worker.dispatchEvent(new MessageEvent('message', { data: { type, contentId } }));
+    await ctrl.refreshEncirclementTicks();
+    const first = last().contentId;
+    await ctrl.refreshEncirclementTicks();
+    expect(last().cells).toHaveLength(40000);
+    reply('encirclementTicksReady', first);
+    reply('encirclementTicksReady');
+    await ctrl.refreshEncirclementTicks();
+    await ctrl.refreshEncirclementTicks();
+    expect(postMessage.mock.calls.map(([msg]) => msg.cells?.length ?? 0)).toEqual([40000, 40000, 0, 0]);
+    expect(last()).toEqual({ type: 'advanceEncirclementTicks', boardVersion: 4, contentId: expect.any(Number) });
+    expect(supply.current.get(40001)?.ticks).toBe(4);
+    reply('encirclementTicksMissing');
+    expect(last().cells).toEqual(cells);
+    reply('encirclementTicksReady');
+    ctrl.noteDiffBoardVersion(5, [], true);
+    await ctrl.refreshEncirclementTicks();
+    expect(last().cells).toHaveLength(40000);
+    reply('encirclementTicksReady');
+    ctrl.noteSnapshotBoardVersion(6, 2, 3);
+    await ctrl.refreshEncirclementTicks();
+    expect(last().cells).toHaveLength(40000);
+    reply('encirclementTicksReady');
+    logicWorkerRef.current = { postMessage } as unknown as Worker;
+    await ctrl.refreshEncirclementTicks();
+    expect(last().cells).toHaveLength(40000);
+    expect(map.current.size).toBe(40000);
+  });
+
   it('初回同期・再接続・同一接続の再同期の基準応答では isTransition=false、その後の進行だけ isTransition=true になる', async () => {
     const responses: Array<Record<string, unknown>> = [
       { board_version: 10, cells: [[5, 2, 1]] }, // 初回基準

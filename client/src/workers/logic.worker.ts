@@ -188,6 +188,7 @@ interface InvalidateSabCacheMsg {
 
 interface SetEncirclementTicksMsg {
   type: 'setEncirclementTicks';
+  contentId?: number;
   cells: Array<[number, number, number]>;
   boardVersion?: number;
 }
@@ -202,6 +203,7 @@ type LogicInbound =
   | { type: 'repackOnly'; writtenSeq: number }
   | PatchSabDirtyMsg
   | InvalidateSabCacheMsg
+  | { type: 'advanceEncirclementTicks'; contentId: number; boardVersion: number }
   | SetEncirclementTicksMsg
   | InspectMsg
   | RecomputeLabelsMsg
@@ -221,6 +223,8 @@ let lastSnapshotSeq = -1;
 const chunkIndex = new LogicChunkIndex(CHUNK_SIZE);
 let encirclementCache: EncirclementScanCache | null = null;
 let encirclementTicksMap: EncirclementTicksMap = new Map();
+// 全量受信後の Map は枝刈りで縮むだけ。全破棄時には空 Map でも版を失効する。
+let retainedTicks: { contentId: number; size: number } | null = null;
 let encirclementTicksBoardVersion: number | null = null;
 let cachedVisited = new Uint8Array(0);
 let cachedQueue = new Int32Array(0);
@@ -1421,6 +1425,7 @@ if (typeof self !== 'undefined') {
       lastSnapshotSeq = -1;
       chunkIndex.invalidate();
       encirclementCache = null;
+      retainedTicks = null;
       encirclementTicksMap.clear();
       encirclementTicksBoardVersion = null;
       const nextWidth = msg.boardWidth;
@@ -1609,6 +1614,7 @@ if (typeof self !== 'undefined') {
           }
         } else {
           // 4,096 マス超の SAB 大差分（空バッファ通知）時は個別セルの枝刈りができないため古い包囲経過 Tick を破棄する
+          retainedTicks = null;
           encirclementTicksMap.clear();
           encirclementTicksBoardVersion = null;
         }
@@ -1671,8 +1677,22 @@ if (typeof self !== 'undefined') {
       }
       break;
     }
+    case 'advanceEncirclementTicks': {
+      if (retainedTicks?.contentId === msg.contentId && retainedTicks.size === encirclementTicksMap.size) {
+        encirclementTicksBoardVersion = msg.boardVersion;
+      } else {
+        self.postMessage({ type: 'encirclementTicksMissing', contentId: msg.contentId });
+      }
+      break;
+    }
     case 'setEncirclementTicks': {
       encirclementTicksMap = buildEncirclementTicksMap(msg.cells);
+      retainedTicks = msg.contentId === undefined
+        ? null
+        : { contentId: msg.contentId, size: encirclementTicksMap.size };
+      if (retainedTicks) {
+        self.postMessage({ type: 'encirclementTicksReady', contentId: retainedTicks.contentId });
+      }
       encirclementTicksBoardVersion =
         typeof msg.boardVersion === 'number' && Number.isFinite(msg.boardVersion)
           ? msg.boardVersion
@@ -1684,11 +1704,13 @@ if (typeof self !== 'undefined') {
       chunkIndex.invalidate();
       if (msg.resetTerrain) {
         encirclementCache = null;
+        retainedTicks = null;
         encirclementTicksMap.clear();
         encirclementTicksBoardVersion = null;
       } else {
         clearEncirclementFactionCaches(encirclementCache);
         if (msg.clearEncirclementTicks) {
+          retainedTicks = null;
           encirclementTicksMap.clear();
           encirclementTicksBoardVersion = null;
         }
