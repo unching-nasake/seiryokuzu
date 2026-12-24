@@ -1,3 +1,7 @@
+import { computeFactionLabelAnchors } from '../../shared/factionLabels';
+import { FramePreparation } from './framePreparation';
+import { prepareFrame } from '../../shared/timelapse/prepare';
+import { MAX_TIMELAPSE_LEADERBOARD_CACHE } from '../../shared/timelapse/types';
 import { TimelapsePrefetch, TransientFrameError } from './timelapsePrefetch';
 import {
   clearSnapshotLabels, enqueueSnapshotLabels, finishSnapshotLabels, labelOwners,
@@ -13,7 +17,6 @@ import {
   FactionClusterAnchor,
   TimelapseSeason,
   OverlayMode,
-  packAllCellsToRgba8ui,
   SeasonStatus,
   TimelapseAllianceHistoryEntry,
   TimelapseDiplomacySnapshotEntry,
@@ -214,6 +217,8 @@ async function requestFrame(
 export interface TimelapseCacheEntry {
   gpu: Uint8Array;
   raw?: Uint8Array;
+  owners?: Uint16Array<ArrayBuffer>;
+  leaderboard?: TimelapseLeaderboardSnapshot;
   boardWidth: number;
   boardHeight: number;
   hasOldCore?: boolean;
@@ -222,7 +227,9 @@ export interface TimelapseCacheEntry {
 
 class FrameVersionMismatch extends Error {}
 
-async function loadTimelapseFrame(meta: TimelapseFrameMeta, season: TimelapseSeason, signal: AbortSignal) {
+async function readFrame(meta: TimelapseFrameMeta, season: TimelapseSeason, signal: AbortSignal,
+  prepare: FramePreparation, foreground: boolean, labels: boolean, ranking: boolean
+): Promise<TimelapseCacheEntry> {
   if (!isValidTimelapseBoardDim(meta.board_width) || !isValidTimelapseBoardDim(meta.board_height)) {
     throw new Error('タイムラプスフレームの盤面寸法が上限外または不正です');
   }
@@ -252,17 +259,17 @@ async function loadTimelapseFrame(meta: TimelapseFrameMeta, season: TimelapseSea
   ) {
     throw new Error('タイムラプスフレームのデータサイズが不正です');
   }
-  const gpu = new Uint8Array(boardWidth * boardHeight * 4);
   const rules = resolveTimelapseFrameRenderRules(meta, season);
-  const hasOldCore = packAllCellsToRgba8ui(
-    raw,
-    gpu,
-    boardWidth,
-    rules.assimilationRequiredTicks,
-    rules.maxLayers,
-    boardHeight
-  );
-  return { raw, gpu, boardWidth, boardHeight, hasOldCore };
+  const args = [raw, rules.assimilationRequiredTicks, rules.maxLayers, labels, ranking] as const;
+  try {
+    return { ...await prepare.run(signal, foreground, ...args), boardWidth, boardHeight };
+  } catch (err) {
+    signal.throwIfAborted();
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    // 転送済みの正本は Worker 障害時のみ再取得し、同じ内容版を照合する。
+    if (!raw.byteLength) return readFrame(meta, season, signal, prepare, foreground, labels, ranking);
+    return { raw, ...prepareFrame(...args), boardWidth, boardHeight };
+  }
 }
 
 export interface UseTimelapseControllerParams {
@@ -376,7 +383,15 @@ export function useTimelapseController({
     return (Boolean(showTimelapseWarLinesRef?.current) && (diplomacy?.wars?.length ?? 0) > 0) ||
       (rendererRef.current?.overlayMode === 6 && (diplomacy?.protectorates?.length ?? 0) > 0);
   }, [showFactionNamesRef, showTimelapseWarLinesRef, rendererRef]);
-  const prefetch = useMemo(() => new TimelapsePrefetch(loadTimelapseFrame, needsLabels), [needsLabels]);
+  const prepare = useMemo(() => new FramePreparation(), []);
+  const loadTimelapseFrame = useCallback((meta: TimelapseFrameMeta, season: TimelapseSeason,
+    signal: AbortSignal, foreground = true) =>
+    readFrame(meta, season, signal, prepare, foreground, needsLabels(meta.id), showTimelapseLeaderboardRef.current),
+    [prepare, needsLabels]);
+  const prefetch = useMemo(() => new TimelapsePrefetch(
+    (meta, season, signal) => loadTimelapseFrame(meta, season, signal, false), needsLabels
+  ), [loadTimelapseFrame, needsLabels]);
+  useLayoutEffect(() => () => prepare.dispose(), [prepare]);
   const timelapseAbortRef = useRef<AbortController | null>(null);
   const timelapseSwitchAbortRef = useRef<AbortController | null>(null);
   const timelapseDownloadAbortRef = useRef<AbortController | null>(null);
@@ -407,6 +422,7 @@ export function useTimelapseController({
       frameId: number,
       cached: {
         raw?: Uint8Array;
+        owners?: Uint16Array<ArrayBuffer>;
         boardWidth: number;
         boardHeight: number;
         labels?: FactionClusterAnchor[];
@@ -440,6 +456,16 @@ export function useTimelapseController({
         return Promise.resolve();
       }
       if (!logicWorkerRef.current || !cached.raw) {
+        if (cached.raw && typeof Worker === 'undefined') {
+          cached.labels = computeFactionLabelAnchors(cached.owners ?? cached.raw,
+            cached.boardWidth, undefined, undefined, cached.boardHeight);
+          cached.owners = undefined;
+          if (!deferApply) {
+            factionLabelsRef.current = cached.labels;
+            labelDirtyRef.current = true;
+            rendererRef.current?.requestRender();
+          }
+        }
         resolveTimelapseLabelWaiter();
         return Promise.resolve();
       }
@@ -464,7 +490,8 @@ export function useTimelapseController({
             };
             job.timer = setTimeout(fail, LABEL_WORKER_TIMEOUT_MS);
             try {
-              const owners = labelOwners(raw);
+              const owners = cached.owners ?? labelOwners(raw);
+              cached.owners = undefined;
               worker.postMessage({
                 type: 'computeLabelsFromSnapshot', boardWidth: cached.boardWidth,
                 boardHeight: cached.boardHeight, owners, labelGen,
@@ -533,6 +560,7 @@ export function useTimelapseController({
 
       timelapseAbortRef.current?.abort();
       const prefetched = prefetch.take(meta, selected);
+      if (prefetched) prepare.prioritize(prefetched.controller.signal);
       const controller = prefetched?.controller ?? new AbortController();
       timelapseAbortRef.current = controller;
       const gen = ++timelapseGenRef.current;
@@ -666,6 +694,11 @@ export function useTimelapseController({
 
       // 勢力リーダーボード集計（表示中のみフレームID単位LRUキャッシュで集計）
       if (showTimelapseLeaderboardRef.current) {
+        if (cached.leaderboard) {
+          putTimelapseCacheEntry(timelapseLeaderboardCacheRef.current, meta.id,
+            cached.leaderboard, MAX_TIMELAPSE_LEADERBOARD_CACHE);
+          cached.leaderboard = undefined;
+        }
         setTimelapseLeaderboard(
           resolveTimelapseLeaderboardState(
             timelapseLeaderboardCacheRef.current,
@@ -690,6 +723,8 @@ export function useTimelapseController({
       labelGenRef,
       rendererRef,
       prefetch,
+      prepare,
+      loadTimelapseFrame,
       needsLabels,
       requestTimelapseLabels,
       showFactionNamesRef,
@@ -808,6 +843,7 @@ export function useTimelapseController({
     }
   }, [
     addToast,
+    loadTimelapseFrame,
     applyFrameList,
     clearLabelFailRetryRef,
     clearScheduledLabelRecomputeRef,
@@ -844,6 +880,7 @@ export function useTimelapseController({
     labelGenRef.current++;
     setTimelapseLoading(false);
     setTimelapsePlaying(false);
+    prepare.dispose();
     setTimelapseMode(false);
     setTimelapseOpenError(null);
     setSelected(null);
@@ -910,6 +947,7 @@ export function useTimelapseController({
     timelapseLeaderboardCacheRef.current.clear();
     if (timelapseModeRef.current) {
       setTimelapsePlaying(false);
+      prepare.dispose();
       setTimelapseMode(false);
       timelapseModeRef.current = false;
       timelapsePendingBoardSizeRef.current = null;

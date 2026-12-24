@@ -1,3 +1,4 @@
+import type { MinimapChange } from '../Minimap';
 import { useCallback, useRef } from 'preact/hooks';
 import { BoardGLRenderer } from '../../renderer/glRenderer';
 import {
@@ -35,7 +36,7 @@ export function useInspectBridge({
   hoverInspectReqIdRef,
 }: UseInspectBridgeParams) {
   const inspectListenersRef = useRef<Set<() => void>>(new Set());
-  const minimapListenersRef = useRef<Set<() => void>>(new Set());
+  const minimapListenersRef = useRef<Set<(change?: MinimapChange) => void>>(new Set());
 
   const subscribeInspect = useCallback((cb: () => void) => {
     inspectListenersRef.current.add(cb);
@@ -44,16 +45,16 @@ export function useInspectBridge({
     };
   }, []);
 
-  const subscribeBoardChange = useCallback((cb: () => void) => {
+  const subscribeBoardChange = useCallback((cb: (change?: MinimapChange) => void) => {
     minimapListenersRef.current.add(cb);
     return () => {
       minimapListenersRef.current.delete(cb);
     };
   }, []);
 
-  const notifyMinimapListeners = useCallback(() => {
+  const notifyMinimapListeners = useCallback((change?: MinimapChange) => {
     for (const cb of minimapListenersRef.current) {
-      cb();
+      cb(change);
     }
   }, []);
 

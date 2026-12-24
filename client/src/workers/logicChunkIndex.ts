@@ -1,4 +1,5 @@
-import { CELL_BYTES } from '../shared/protocol';
+import { computeFactionLabelAnchors, sortFactionAnchors, type ClusterScanScratch } from '../shared/factionLabels';
+import { CELL_BYTES, type FactionClusterAnchor } from '../shared/protocol';
 
 export const CHUNK_SIZE = 50;
 
@@ -12,10 +13,49 @@ export class LogicChunkIndex {
   public factionChunks = new Map<number, Set<number>>();
   public factionCoreChunks = new Map<number, Set<number>>();
 
+  private labels: FactionClusterAnchor[] | null = null;
+  private readonly changedOwners = new Set<number>();
+
+  /** 所有者が変わった全勢力について、飛地も含め現在の全チャンクを探索する。 */
+  public computeLabels(cells: Uint8Array, width: number, height: number, scratch: ClusterScanScratch) {
+    this.ensure(cells, width, height);
+    if (this.labels && this.changedOwners.size === 0) return this.labels;
+    const chunks = new Set<number>();
+    const columns = Math.ceil(width / this.chunkSize);
+    if (this.labels) {
+      for (const fid of this.changedOwners) {
+        for (const id of this.factionChunks.get(fid) ?? []) chunks.add(id);
+      }
+    }
+    if (!this.labels || chunks.size * 2 >= this.chunkFactions.length) {
+      this.labels = computeFactionLabelAnchors(cells, width, scratch, undefined, height);
+    } else {
+      const ranges: [number, number][] = [];
+      for (const id of chunks) {
+        const x = (id % columns) * this.chunkSize;
+        const top = Math.floor(id / columns) * this.chunkSize;
+        for (let y = top; y < Math.min(height, top + this.chunkSize); y++) {
+          ranges.push([y * width + x, y * width + Math.min(width, x + this.chunkSize)]);
+        }
+      }
+      // 全量と同じ行優先順で BFS を開始し、同点時の選択を保つ。
+      ranges.sort((a, b) => a[0] - b[0]);
+      const next = computeFactionLabelAnchors(cells, width, scratch, undefined, height,
+        { factions: this.changedOwners, ranges });
+      this.labels = sortFactionAnchors([
+        ...this.labels.filter(a => !this.changedOwners.has(a.factionId)), ...next,
+      ]);
+    }
+    this.changedOwners.clear();
+    return this.labels;
+  }
+
   constructor(public readonly chunkSize: number = CHUNK_SIZE) {}
 
   /** インデックスを無効化して内部マップを解放する */
   public invalidate(): void {
+    this.labels = null;
+    this.changedOwners.clear();
     this.valid = false;
     this.boardWidth = 0;
     this.boardHeight = 0;
@@ -94,6 +134,8 @@ export class LogicChunkIndex {
       this.invalidate();
       return;
     }
+    this.labels = null;
+    this.changedOwners.clear();
     const chunksX = Math.ceil(bw / this.chunkSize);
     const chunksY = Math.ceil(bh / this.chunkSize);
     const totalChunks = chunksX * chunksY;
@@ -155,6 +197,8 @@ export class LogicChunkIndex {
     const newFid = newLand ? newBytes[newOff + 4] | (newBytes[newOff + 5] << 8) : 0;
     const newCoreFid = newFid > 0 && (newBytes[newOff + 3] & 1) !== 0 ? newFid : 0;
     if (oldFid !== newFid) {
+      if (oldFid) this.changedOwners.add(oldFid);
+      if (newFid) this.changedOwners.add(newFid);
       if (oldFid > 0) this.adjustFactionCount(chunkId, oldFid, -1);
       if (newFid > 0) this.adjustFactionCount(chunkId, newFid, 1);
     }

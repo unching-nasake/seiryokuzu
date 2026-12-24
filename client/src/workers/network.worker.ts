@@ -1023,15 +1023,14 @@ function handleBinaryMessage(
       let maxX = -1;
       let maxY = -1;
       let appliedCount = 0;
-      const DIRTY_TILE_SHIFT = 6;
-      const MAX_DIRTY_TILE_RECTS = 64;
+      const DIRTY_TILE_SHIFT = 5;
       const dirtyTileRects = new Map<
         number,
         { minX: number; minY: number; maxX: number; maxY: number }
       >();
-      let dirtyTilesOverflow = false;
       let hasTerritoryLogChange = false;
       let hasFactionChange = false;
+      let hasMinimapChange = false;
       let layerBounds: [number, number, number, number] | null = null;
       const MAX_TRACKED_CHANGED_FACTIONS = 32;
       const changedFactionSet = new Set<number>();
@@ -1129,6 +1128,9 @@ function handleBinaryMessage(
               layerBounds[3] = Math.max(layerBounds[3], y);
             }
           }
+          if (oldLand !== newLand || oldFid !== newFid || rawCells[rawOff + 1] !== bytes[cellOffset + 5]) {
+            hasMinimapChange = true;
+          }
           if (!hasFactionChange && (oldLand !== newLand || oldFid !== newFid)) {
             hasFactionChange = true;
           }
@@ -1177,20 +1179,15 @@ function handleBinaryMessage(
           if (y < minY) minY = y;
           if (x > maxX) maxX = x;
           if (y > maxY) maxY = y;
-          if (!dirtyTilesOverflow) {
-            const tileKey = ((y >> DIRTY_TILE_SHIFT) << 16) | (x >> DIRTY_TILE_SHIFT);
-            const tileRect = dirtyTileRects.get(tileKey);
-            if (tileRect) {
-              if (x < tileRect.minX) tileRect.minX = x;
-              if (y < tileRect.minY) tileRect.minY = y;
-              if (x > tileRect.maxX) tileRect.maxX = x;
-              if (y > tileRect.maxY) tileRect.maxY = y;
-            } else if (dirtyTileRects.size >= MAX_DIRTY_TILE_RECTS) {
-              dirtyTilesOverflow = true;
-              dirtyTileRects.clear();
-            } else {
-              dirtyTileRects.set(tileKey, { minX: x, minY: y, maxX: x, maxY: y });
-            }
+          const tileKey = ((y >> DIRTY_TILE_SHIFT) << 16) | (x >> DIRTY_TILE_SHIFT);
+          const tileRect = dirtyTileRects.get(tileKey);
+          if (tileRect) {
+            if (x < tileRect.minX) tileRect.minX = x;
+            if (y < tileRect.minY) tileRect.minY = y;
+            if (x > tileRect.maxX) tileRect.maxX = x;
+            if (y > tileRect.maxY) tileRect.maxY = y;
+          } else {
+            dirtyTileRects.set(tileKey, { minX: x, minY: y, maxX: x, maxY: y });
           }
 
           if (dirtyCellsView && dirtyCellsU8) {
@@ -1230,7 +1227,7 @@ function handleBinaryMessage(
           ? null
           : Array.from(coreQuotaFactionSet);
         const splitDirtyRects =
-          !dirtyTilesOverflow && dirtyTileRects.size > 1
+          dirtyTileRects.size > 1
             ? Array.from(dirtyTileRects.values())
             : undefined;
         const msgBoardVersion = Number(boardVersion);
@@ -1253,7 +1250,7 @@ function handleBinaryMessage(
                 maxY,
                 ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
                 hasTerritoryLogChange,
-                hasFactionChange, layerBounds, changes, transfers,
+                hasFactionChange, hasMinimapChange, layerBounds, changes, transfers,
                 changedFactionIds,
                 coreQuotaFactionIds,
                 encirclementInvalidatedCells,
@@ -1276,7 +1273,7 @@ function handleBinaryMessage(
               maxY,
               ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
               hasTerritoryLogChange,
-              hasFactionChange, layerBounds, changes, transfers,
+              hasFactionChange, hasMinimapChange, layerBounds, changes, transfers,
               changedFactionIds,
               coreQuotaFactionIds,
               writtenSeq,
@@ -1306,7 +1303,7 @@ function handleBinaryMessage(
               assimilationRequiredTicks,
               maxLayers,
               hasTerritoryLogChange,
-              hasFactionChange, layerBounds, changes, transfers,
+              hasFactionChange, hasMinimapChange, layerBounds, changes, transfers,
               changedFactionIds,
               coreQuotaFactionIds,
               encirclementInvalidatedCells,

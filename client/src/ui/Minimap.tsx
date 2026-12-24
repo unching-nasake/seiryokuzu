@@ -1,3 +1,4 @@
+import type { UploadRect } from '../shared/uploadRects';
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { GPU_SEA_FACTION_ID, PALETTE_RGBA_U8 } from '../shared/protocol';
 import { sabTrySnapshotRead } from '../shared/sab';
@@ -26,6 +27,19 @@ function computeMinimapDimensions(boardWidth: number, boardHeight: number): { wi
   };
 }
 
+export type MinimapChange = readonly UploadRect[] | 'viewport';
+
+// 順方向と同じ浮動小数演算で、指定セル以上を参照する最初の画素を求める。
+export function sampleStart(cell: number, size: number, pixels: number) {
+  let lo = 0, hi = pixels;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (Math.floor((mid / pixels) * size) < cell) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 export interface MinimapProps {
   boardWidth: number;
   boardHeight: number;
@@ -33,7 +47,7 @@ export interface MinimapProps {
   getCtrl?: () => Int32Array | undefined;
   getViewport: () => { minX: number; minY: number; maxX: number; maxY: number } | null;
   onJumpTo: (bx: number, by: number) => void;
-  subscribeBoardChange: (cb: () => void) => () => void;
+  subscribeBoardChange: (cb: (change?: MinimapChange) => void) => () => void;
 }
 
 export interface MinimapViewportRect {
@@ -103,6 +117,9 @@ export function Minimap(props: MinimapProps) {
   });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const viewportRef = useRef<HTMLCanvasElement | null>(null);
+  const pendingRef = useRef<UploadRect[] | null>(null);
+  const sourceRef = useRef<Uint8Array | null>(null);
   const baseImageRef = useRef<ImageData | null>(null);
   const scratchImageRef = useRef<ImageData | null>(null);
   const lastVpRef = useRef<{ minX: number; minY: number; maxX: number; maxY: number } | null>(null);
@@ -121,28 +138,32 @@ export function Minimap(props: MinimapProps) {
   getViewportRef.current = getViewport;
 
   /** キャッシュ済みベース画像と現在ビューポート枠線をキャンバスへ描画 */
-  const drawFrame = useCallback(() => {
+  const drawFrame = useCallback((viewportOnly = false) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const base = baseImageRef.current;
-    if (base && base.width === minimapW && base.height === minimapH) {
-      ctx.putImageData(base, 0, 0);
-    } else {
-      ctx.fillStyle = '#122338';
-      ctx.fillRect(0, 0, minimapW, minimapH);
+    if (!viewportOnly) {
+      const base = baseImageRef.current;
+      if (base && base.width === minimapW && base.height === minimapH) {
+        ctx.putImageData(base, 0, 0);
+      } else {
+        ctx.fillStyle = '#122338';
+        ctx.fillRect(0, 0, minimapW, minimapH);
+      }
     }
-
+    const frame = viewportRef.current?.getContext('2d');
+    if (!frame) return;
+    frame.clearRect(0, 0, minimapW, minimapH);
     const vp = getViewportRef.current();
     if (vp) {
       const lineWidth = 1.5;
       const rect = computeMinimapViewportRect(vp, boardW, boardH, minimapW, minimapH, lineWidth);
       if (rect) {
-        ctx.strokeStyle = 'rgba(248, 250, 252, 0.9)';
-        ctx.lineWidth = lineWidth;
-        ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+        frame.strokeStyle = 'rgba(248, 250, 252, 0.9)';
+        frame.lineWidth = lineWidth;
+        frame.strokeRect(rect.x, rect.y, rect.w, rect.h);
       }
     }
   }, [boardW, boardH, minimapW, minimapH]);
@@ -183,44 +204,59 @@ export function Minimap(props: MinimapProps) {
           }
           scratchImageRef.current = img;
           const data = img.data;
+          const base = baseImageRef.current;
+          const dirty = sourceRef.current === gpuTex && base ? pendingRef.current : null;
+          const regions = dirty ?? [{ minX: 0, minY: 0, maxX: boardW - 1, maxY: boardH - 1 }];
+          if (dirty && base) data.set(base.data);
+          let changed = !dirty;
           const ctrl = getCtrlRef.current?.();
 
           // SAB 有効時は非ブロッキングで少数回のみ SeqLock 読み取りを試行し、競合時はスロットル／バックオフ付きで再試行する
           const res = sabTrySnapshotRead(
             ctrl,
             () => {
-              for (let py = 0; py < minimapH; py++) {
-                const by = Math.floor((py / minimapH) * boardH);
-                const rowOffset = by * boardW;
-                for (let px = 0; px < minimapW; px++) {
-                  const bx = Math.floor((px / minimapW) * boardW);
-                  const off = (rowOffset + bx) * 4;
+              for (const r of regions) {
+                const left = sampleStart(r.minX, boardW, minimapW);
+                const right = sampleStart(r.maxX + 1, boardW, minimapW);
+                const top = sampleStart(r.minY, boardH, minimapH);
+                const bottom = sampleStart(r.maxY + 1, boardH, minimapH);
+                for (let py = top; py < bottom; py++) {
+                  const by = Math.floor((py / minimapH) * boardH);
+                  const rowOffset = by * boardW;
+                  for (let px = left; px < right; px++) {
+                    const bx = Math.floor((px / minimapW) * boardW);
+                    const off = (rowOffset + bx) * 4;
 
-                  const colorId = gpuTex[off];
-                  const facLo = gpuTex[off + 2];
-                  const facHi = gpuTex[off + 3];
-                  const fid = facLo | (facHi << 8);
-                  const isSea = fid === GPU_SEA_FACTION_ID;
+                    const colorId = gpuTex[off];
+                    const facLo = gpuTex[off + 2];
+                    const facHi = gpuTex[off + 3];
+                    const fid = facLo | (facHi << 8);
+                    const isSea = fid === GPU_SEA_FACTION_ID;
 
-                  const dst = (py * minimapW + px) * 4;
-                  if (isSea) {
-                    // 海色 #122338
-                    data[dst + 0] = 18;
-                    data[dst + 1] = 35;
-                    data[dst + 2] = 56;
-                  } else if (fid === 0) {
-                    // 空き陸地色
-                    data[dst + 0] = 203;
-                    data[dst + 1] = 184;
-                    data[dst + 2] = 148;
-                  } else {
-                    // 勢力所有マス色
-                    const pOff = colorId * 4;
-                    data[dst + 0] = PALETTE_RGBA_U8[pOff + 0];
-                    data[dst + 1] = PALETTE_RGBA_U8[pOff + 1];
-                    data[dst + 2] = PALETTE_RGBA_U8[pOff + 2];
+                    const dst = (py * minimapW + px) * 4;
+                    if (isSea) {
+                      // 海色 #122338
+                      data[dst + 0] = 18;
+                      data[dst + 1] = 35;
+                      data[dst + 2] = 56;
+                    } else if (fid === 0) {
+                      // 空き陸地色
+                      data[dst + 0] = 203;
+                      data[dst + 1] = 184;
+                      data[dst + 2] = 148;
+                    } else {
+                      // 勢力所有マス色
+                      const pOff = colorId * 4;
+                      data[dst + 0] = PALETTE_RGBA_U8[pOff + 0];
+                      data[dst + 1] = PALETTE_RGBA_U8[pOff + 1];
+                      data[dst + 2] = PALETTE_RGBA_U8[pOff + 2];
+                    }
+                    data[dst + 3] = 255;
+                    if (!changed && base) {
+                      changed = data[dst] !== base.data[dst] || data[dst + 1] !== base.data[dst + 1] ||
+                        data[dst + 2] !== base.data[dst + 2];
+                    }
                   }
-                  data[dst + 3] = 255;
                 }
               }
             },
@@ -228,6 +264,7 @@ export function Minimap(props: MinimapProps) {
           );
 
           if (!res.ok) {
+            pendingRef.current = null;
             // 書き込みと競合したため既存キャッシュを保持し、現在時刻を更新した上でスロットル＋バックオフ再試行
             lastRebuildAtRef.current = performance.now();
             const failures = ++seqConflictCountRef.current;
@@ -242,9 +279,12 @@ export function Minimap(props: MinimapProps) {
           }
 
           seqConflictCountRef.current = 0;
+          sourceRef.current = gpuTex;
+          pendingRef.current = [];
+          lastRebuildAtRef.current = performance.now();
+          if (!changed) return;
           scratchImageRef.current = baseImageRef.current;
           baseImageRef.current = img;
-          lastRebuildAtRef.current = performance.now();
           drawFrame();
         });
       };
@@ -279,6 +319,8 @@ export function Minimap(props: MinimapProps) {
     seqConflictCountRef.current = 0;
     baseImageRef.current = null;
     scratchImageRef.current = null;
+    pendingRef.current = null;
+    sourceRef.current = null;
     if (collapsed) {
       activePointerIdRef.current = null;
       return;
@@ -294,14 +336,17 @@ export function Minimap(props: MinimapProps) {
 
   // 盤面差分通知時は再レンダリングを伴わずスロットル付きでミニマップ再生成を予約
   useEffect(() => {
-    return subscribeBoardChange(() => {
-      if (collapsedRef.current) return;
+    return subscribeBoardChange(change => {
+      if (collapsedRef.current || change === 'viewport') return;
+      const pending = pendingRef.current;
+      if (!change || !pending || pending.length + change.length > 1024) pendingRef.current = null;
+      else pending.push(...change);
       seqConflictCountRef.current = 0;
       scheduleRebuild(false);
     });
   }, [subscribeBoardChange, scheduleRebuild]);
 
-  // 展開中のみ 100ms 間隔でビューポート変化時だけ枠線を再描画する（非表示タブ時はスキップ）
+  // 盤面の描画完了通知でビューポート変化時だけ枠線を再描画する（非表示タブ時はスキップ）
   useEffect(() => {
     if (collapsed) return;
     lastVpRef.current = getViewportRef.current();
@@ -321,9 +366,11 @@ export function Minimap(props: MinimapProps) {
         return;
       }
       lastVpRef.current = vp ? { ...vp } : null;
-      drawFrame();
+      drawFrame(true);
     };
-    const timer = window.setInterval(syncViewportFrame, 100);
+    const unsubscribe = subscribeBoardChange(change => {
+      if (change === 'viewport') syncViewportFrame();
+    });
     const onVisibilityChange = () => {
       if (!document.hidden) {
         syncViewportFrame();
@@ -333,12 +380,12 @@ export function Minimap(props: MinimapProps) {
       document.addEventListener('visibilitychange', onVisibilityChange);
     }
     return () => {
-      window.clearInterval(timer);
+      unsubscribe();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
     };
-  }, [collapsed, drawFrame]);
+  }, [collapsed, drawFrame, subscribeBoardChange]);
 
   const jumpFromPointer = (e: PointerEvent & { currentTarget: HTMLCanvasElement }) => {
     if (boardW <= 0 || boardH <= 0) return;
@@ -412,18 +459,22 @@ export function Minimap(props: MinimapProps) {
         </button>
       </div>
       {!collapsed && (
-        <canvas
-          ref={canvasRef}
-          class="minimap-canvas"
-          width={minimapW}
-          height={minimapH}
-          style={{ width: `${minimapW}px`, height: `${minimapH}px` }}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerEnd}
-          onPointerCancel={handlePointerEnd}
-          onLostPointerCapture={handlePointerEnd}
-        />
+        <div style={{ position: 'relative' }}>
+          <canvas
+            ref={canvasRef}
+            class="minimap-canvas"
+            width={minimapW}
+            height={minimapH}
+            style={{ width: `${minimapW}px`, height: `${minimapH}px` }}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerEnd}
+            onPointerCancel={handlePointerEnd}
+            onLostPointerCapture={handlePointerEnd}
+          />
+          <canvas ref={viewportRef} width={minimapW} height={minimapH} aria-hidden="true"
+            style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }} />
+        </div>
       )}
     </div>
   );

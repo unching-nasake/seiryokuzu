@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeMinimapViewportRect } from './Minimap';
+import { computeMinimapViewportRect, sampleStart } from './Minimap';
 
 describe('computeMinimapViewportRect', () => {
   const cases = [
@@ -59,5 +59,16 @@ describe('computeMinimapViewportRect', () => {
       );
       expect(outside).toBeNull();
     });
+  }
+});
+
+it('ミニマップの逆引きは非正方形・拡大・縮小時も既存サンプルと一致する', () => {
+  for (const [size, pixels] of [[1000, 176], [500, 88], [250, 132], [31, 132]]) {
+    const samples = Array.from({ length: pixels }, (_, p) => Math.floor(p / pixels * size));
+    for (let x = 0; x < size; x++) {
+      const start = sampleStart(x, size, pixels);
+      const end = sampleStart(x + 1, size, pixels);
+      expect(samples.slice(start, end)).toEqual(samples.filter(cell => cell === x));
+    }
   }
 });

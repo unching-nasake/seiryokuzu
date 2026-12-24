@@ -224,6 +224,23 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('勢力が行境界を跨いで消滅・再利用された場合も関係を消去する', () => {
+    const mock = createMockGl();
+    const renderer = new BoardGLRenderer(createMockCanvas(mock.gl).canvas, 100);
+    const factions = [255, 256, 257].map(id => ({ id, color_id: 3 }));
+    renderer.updateFactionMetadata(factions, 255, new Set(), [], undefined,
+      [{ suzerain_faction_id: 255, protectorate_faction_id: 256 }]);
+    mock.texSubImage2D.mockClear();
+    renderer.updateFactionMetadata([], 0, new Set());
+    expect(mock.texSubImage2D.mock.calls.map(c => c.slice(2, 6))).toEqual([
+      [255, 0, 1, 1], [0, 1, 2, 1],
+    ]);
+    for (const c of mock.texSubImage2D.mock.calls) expect(c[8].every((v: number) => v === 0)).toBe(true);
+    renderer.updateFactionMetadata([factions[1]], 0, new Set());
+    expect([...mock.texSubImage2D.mock.calls[2][8]]).toEqual([0, 3, 0, 0]);
+    renderer.dispose();
+  });
+
   it('同盟モードだけで加盟勢力に同盟名を表示し、改名・脱退を反映する', () => {
     const { canvas } = createMockCanvas(createMockGl().gl);
     const renderer = new BoardGLRenderer(canvas, 100);
@@ -297,13 +314,8 @@ describe('BoardGLRenderer', () => {
       new Set()
     );
     expect(uploads).toHaveLength(2);
-    expect([...uploads[1].slice(4, 24)]).toEqual([
-      1, 1, 0, 1,
-      3, 2, 0, 1,
-      2, 3, 0, 0,
-      0, 4, 0, 0,
-      0, 5, 0, 0,
-    ]);
+    expect(mock.texSubImage2D.mock.calls[1].slice(2, 6)).toEqual([4, 0, 1, 1]);
+    expect([...uploads[1]]).toEqual([0, 4, 0, 0]);
     // 1回目のスナップショットは停戦中のまま汚染されていないこと
     expect([...uploads[0].slice(16, 20)]).toEqual([4, 4, 0, 0]);
     renderer.dispose();
@@ -380,6 +392,73 @@ describe('BoardGLRenderer', () => {
     expect(() => new BoardGLRenderer(canvas, 2049)).toThrow(RangeError);
   });
 
+  it.each([false, true])('非正方形盤面で疎な更新の転送範囲を保つ SAB=%s', sab => {
+    const mock = createMockGl();
+    const { canvas, emit } = createMockCanvas(mock.gl);
+    const renderer = new BoardGLRenderer(canvas, 1000, 500);
+    const gpu = new Uint8Array(sab ? new SharedArrayBuffer(2000000) : new ArrayBuffer(2000000));
+    const texture = new Uint8Array(gpu.length);
+    // WebGL の行長・読み出し位置を模擬し、転送引数から最終テクスチャを再構築する。
+    const gl = mock.gl;
+    Object.assign(gl, { UNPACK_ROW_LENGTH: 3314, UNPACK_SKIP_ROWS: 3315, UNPACK_SKIP_PIXELS: 3316 });
+    const store = new Map<number, number>();
+    vi.mocked(gl.pixelStorei).mockImplementation((key, value) => { store.set(key, Number(value)); });
+    mock.texSubImage2D.mockImplementation((...args: unknown[]) => {
+      const [x, y, width, height] = args.slice(2, 6) as number[];
+      const bytes = args[8] as Uint8Array;
+      const stride = store.get(gl.UNPACK_ROW_LENGTH) || width;
+      const left = store.get(gl.UNPACK_SKIP_PIXELS) ?? 0;
+      const top = store.get(gl.UNPACK_SKIP_ROWS) ?? 0;
+      for (let row = 0; row < height; row++) {
+        const start = ((top + row) * stride + left) * 4;
+        texture.set(bytes.subarray(start, start + width * 4), ((y + row) * 1000 + x) * 4);
+      }
+    });
+    const ctrl = sab ? new Int32Array(new SharedArrayBuffer(8)) : undefined;
+    renderer.uploadFullBoard(gpu, 1000, ctrl, 500);
+    flushFrames(0);
+    for (const n of [2, 64, 65]) {
+      mock.texSubImage2D.mockClear();
+      for (let j = 0; j < n; j++) {
+        const x = 999 - j % 13 * 80;
+        const y = 499 - Math.floor(j / 13) * 100;
+        gpu.set([n, j, n - j, 1], (y * 1000 + x) * 4);
+        renderer.uploadDirtyRect(gpu, x, y, x, y, ctrl);
+      }
+      flushFrames(n);
+      const calls = mock.texSubImage2D.mock.calls;
+      expect(calls).toHaveLength(n);
+      expect(calls.reduce((a, c) => a + c[4] * c[5], 0)).toBe(n);
+      expect(calls.reduce((a, c) => a + c[4] * c[5] * 4, 0)).toBe(n * 4);
+      expect(texture.every((byte, i) => byte === gpu[i])).toBe(true);
+    }
+    renderer.onContextRestored = () => renderer.uploadFullBoard(gpu, 1000, ctrl, 500);
+    emit('webglcontextlost');
+    texture.fill(0);
+    gpu[0] = 77;
+    emit('webglcontextrestored');
+    flushFrames(100);
+    expect(texture.every((byte, i) => byte === gpu[i])).toBe(true);
+    renderer.dispose();
+  });
+
+  it('画面外の選択は消去後に停止し、再入場で点滅する', () => {
+    const { canvas } = createMockCanvas(createMockGl().gl);
+    const renderer = new BoardGLRenderer(canvas, 1000, 500);
+    renderer.focusOn(500, 250, 20);
+    renderer.selectedX = 50;
+    renderer.selectedY = 50;
+    flushFrames();
+    expect(rafQueue).toHaveLength(0);
+    renderer.focusOn(50, 50, 20);
+    flushFrames(32);
+    expect(rafQueue).toHaveLength(1);
+    renderer.focusOn(500, 250, 20);
+    flushFrames(48);
+    expect(rafQueue).toHaveLength(0);
+    renderer.dispose();
+  });
+
   it('uploadDirtyRect は同一バッファの矩形を最小包含矩形へマージし無効座標を無視する', () => {
     const mock = createMockGl();
     const { canvas } = createMockCanvas(mock.gl);
@@ -402,7 +481,7 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
-  it('uploadDirtyRect は離れた複数矩形を個別転送し上限超過時のみ bbox 集約する', () => {
+  it('uploadDirtyRect は離れた複数矩形を個別転送し密度に応じて集約する', () => {
     const mock = createMockGl();
     const { canvas } = createMockCanvas(mock.gl);
     const renderer = new BoardGLRenderer(canvas, 100);
@@ -417,7 +496,7 @@ describe('BoardGLRenderer', () => {
     expect(mock.texSubImage2D.mock.calls[0].slice(2, 6)).toEqual([2, 2, 2, 2]);
     expect(mock.texSubImage2D.mock.calls[1].slice(2, 6)).toEqual([80, 80, 2, 2]);
 
-    // 65個の非隣接矩形を積むと全体 bbox 1回へフォールバックする（17個は個別転送を維持）
+    // 同じ行の近接矩形だけをまとめる
     mock.texSubImage2D.mockClear();
     for (let i = 0; i < 65; i++) {
       const rx = (i % 25) * 4;
@@ -425,12 +504,11 @@ describe('BoardGLRenderer', () => {
       renderer.uploadDirtyRect(gpuTex, rx, ry, rx + 1, ry + 1);
     }
     flushFrames(32);
-    expect(mock.texSubImage2D).toHaveBeenCalledTimes(1);
-    expect(mock.texSubImage2D.mock.calls[0].slice(2, 6)).toEqual([0, 0, 98, 10]);
+    expect(mock.texSubImage2D).toHaveBeenCalledTimes(3);
 
-    // 累積矩形面積が盤面面積の 50% を超えた場合は全盤面1回アップロードへフォールバックする
+    // 累積矩形面積が盤面面積の 75% を超えた場合は全盤面1回アップロードへフォールバックする
     mock.texSubImage2D.mockClear();
-    renderer.uploadDirtyRect(gpuTex, 0, 0, 99, 51);
+    renderer.uploadDirtyRect(gpuTex, 0, 0, 99, 81);
     flushFrames(40);
     expect(mock.texSubImage2D).toHaveBeenCalledTimes(1);
     expect(mock.texSubImage2D.mock.calls[0].slice(2, 6)).toEqual([0, 0, 100, 100]);
@@ -1430,10 +1508,54 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('開発度はモード7の初回描画で同期し、未変更の再表示時は転送しない', () => {
+    const mock = createMockGl();
+    const { canvas } = createMockCanvas(mock.gl);
+    const renderer = new BoardGLRenderer(canvas, 16);
+    const cells = new Uint8Array(256);
+    mock.texImage2D.mockClear();
+    mock.texSubImage2D.mockClear();
+    renderer.uploadDevFull(cells, 16, 16, 1);
+    cells[0] = 3;
+    renderer.uploadDevSubRect(cells, 16, 16, 0, 0, 0, 0, 1);
+    flushFrames();
+    expect(mock.texImage2D).not.toHaveBeenCalled();
+    renderer.overlayMode = 7;
+    flushFrames(32);
+    expect(renderer.getCommittedDevCells()?.[0]).toBe(3);
+    renderer.overlayMode = 0;
+    cells[255] = 5;
+    renderer.uploadDevSubRect(cells, 16, 16, 15, 15, 15, 15, 1);
+    flushFrames(48);
+    expect(mock.texSubImage2D).not.toHaveBeenCalled();
+    renderer.overlayMode = 7;
+    flushFrames(64);
+    expect(renderer.getCommittedDevCells()).toEqual(cells);
+    renderer.overlayMode = 0;
+    flushFrames(80);
+    renderer.overlayMode = 7;
+    flushFrames(96);
+    expect(mock.texSubImage2D).toHaveBeenCalledTimes(1);
+    expect(mock.texImage2D).toHaveBeenCalledTimes(1);
+    Object.assign(document, { hidden: true });
+    const next = cells.slice();
+    next[1] = 9;
+    renderer.uploadDevFull(next, 16, 16, 2);
+    expect(mock.texImage2D).toHaveBeenCalledTimes(1);
+    Object.assign(document, { hidden: false });
+    const resume = vi.mocked(document.addEventListener).mock.calls.find(c => c[0] === 'visibilitychange')!;
+    (resume[1] as () => void)();
+    flushFrames(112);
+    expect(renderer.getDevCommittedBufferGen()).toBe(2);
+    expect(renderer.getCommittedDevCells()).toEqual(next);
+    renderer.dispose();
+  });
+
   it('GL喪失中に同寸バッファBへ切り替えて開発度B(Lv1)を受信すると、復旧後に旧世代A(Lv5)ではなくB(Lv1)を全量転送する', () => {
     const mock = createMockGl();
     const { canvas, emit } = createMockCanvas(mock.gl);
     const renderer = new BoardGLRenderer(canvas, 16, 16);
+    renderer.overlayMode = 7;
     flushFrames(16);
 
     // 世代1 (盤面A): 対象セル Lv5 を転送済み
@@ -1471,6 +1593,7 @@ describe('BoardGLRenderer', () => {
     const mock = createMockGl();
     const { canvas, emit } = createMockCanvas(mock.gl);
     const renderer = new BoardGLRenderer(canvas, 16, 16);
+    renderer.overlayMode = 7;
     flushFrames(16);
 
     emit('webglcontextlost');
@@ -1493,6 +1616,7 @@ describe('BoardGLRenderer', () => {
     const mock = createMockGl();
     const { canvas, emit } = createMockCanvas(mock.gl);
     const renderer = new BoardGLRenderer(canvas, 16, 16);
+    renderer.overlayMode = 7;
     const onRestoreFailed = vi.fn();
     const onRestored = vi.fn();
     renderer.onContextRestoreFailed = onRestoreFailed;
@@ -1541,6 +1665,7 @@ describe('BoardGLRenderer', () => {
     const mock = createMockGl();
     const { canvas } = createMockCanvas(mock.gl);
     const renderer = new BoardGLRenderer(canvas, 16, 16);
+    renderer.overlayMode = 7;
     flushFrames(16);
 
     const sab = new SharedArrayBuffer(16 * 16);
@@ -1576,6 +1701,7 @@ describe('BoardGLRenderer', () => {
 
     // 次の差分転送後は GPU・数字ともに 4 になる
     expect(renderer.uploadDevSubRect(dev, 16, 16, 5, 0, 5, 0, 1)).toBe(true);
+    flushFrames(64);
     expect(uploadedSubVal).toBe(4);
     expect(renderer.getCommittedDevCells()?.[5]).toBe(4);
 

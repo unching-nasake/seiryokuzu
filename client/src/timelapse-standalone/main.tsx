@@ -1,3 +1,5 @@
+import { prepareFrame } from '../shared/timelapse/prepare';
+import { MAX_TIMELAPSE_LEADERBOARD_CACHE } from '../shared/timelapse/types';
 import {
   computeOverlayBackingSize,
   computePinchState,
@@ -24,7 +26,6 @@ import { renderProtectorateLines2d, renderTimelapseWarLines2d } from '../shared/
 import {
   DEFAULT_BOARD_SIZE,
   FactionClusterAnchor,
-  packAllCellsToRgba8ui,
   PALETTE_HEX,
 } from '../shared/protocol';
 import {
@@ -164,13 +165,14 @@ function StandaloneTimelapseApp({
     frameId: number,
     raw: Uint8Array,
     boardWidth: number,
-    boardHeight = boardWidth
+    boardHeight = boardWidth,
+    owners?: Uint16Array<ArrayBuffer>
   ): Promise<FactionClusterAnchor[] | null> => {
     const total = boardWidth * boardHeight;
     if (total >= 250_000 && typeof Worker !== 'undefined') {
       const generation = loadGenRef.current;
       try {
-        return await labels.run(raw, boardWidth, boardHeight, frameId);
+        return await labels.run(raw, boardWidth, boardHeight, frameId, owners);
       } catch {
         if (generation !== loadGenRef.current) return null;
         // Worker を使用できない環境では同期計算に戻す。
@@ -569,22 +571,21 @@ function StandaloneTimelapseApp({
           const raw = await reconstructor.reconstructAt(idx, cancelled);
           if (!raw || cancelled()) return false;
 
+          let owners: Uint16Array<ArrayBuffer> | undefined;
           if (!cached) {
             const { board_width: boardWidth, board_height: boardHeight } = frameMeta;
-            const gpu = new Uint8Array(boardWidth * boardHeight * 4);
-            const hasOldCore = packAllCellsToRgba8ui(
-              raw,
-              gpu,
-              boardWidth,
-              rules.assimilationRequiredTicks,
-              rules.maxLayers,
-              boardHeight
-            );
+            const frame = prepareFrame(raw, rules.assimilationRequiredTicks, rules.maxLayers,
+              needRawForLabels && boardWidth * boardHeight >= 250000 && typeof Worker !== 'undefined',
+              showLeaderboardRef.current);
+            const { gpu, hasOldCore, leaderboard } = frame;
+            owners = frame.owners;
+            if (leaderboard) putTimelapseCacheEntry(leaderboardCacheRef.current, frameMeta.id,
+              leaderboard, MAX_TIMELAPSE_LEADERBOARD_CACHE);
             cached = { gpu, boardWidth, boardHeight, hasOldCore };
             putTimelapseCacheEntry(cache, frameMeta.id, cached, getTimelapseCacheLimit(boardWidth, boardHeight));
           }
           if (!anchors && needAnchors) {
-            const result = await computeAnchorsFromRaw(frameMeta.id, raw, cached.boardWidth, cached.boardHeight);
+            const result = await computeAnchorsFromRaw(frameMeta.id, raw, cached.boardWidth, cached.boardHeight, owners);
             if (!result || cancelled()) return false;
             anchors = result;
             setCachedLabelAnchors(frameMeta.id, anchors);
