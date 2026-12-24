@@ -1144,7 +1144,14 @@ export class BoardGLRenderer {
       byteLength: number;
     }> = [];
     let totalBytes = 0;
-    for (const d of planUploads(dirties, this.boardWidth, this.boardHeight, 4)) {
+    const planned = planUploads(dirties, this.boardWidth, this.boardHeight, 4);
+    if (planned.length === 1 && planned[0].minX === 0 && planned[0].minY === 0 &&
+        planned[0].maxX === this.boardWidth - 1 && planned[0].maxY === this.boardHeight - 1) {
+      // 全量時は旧中核集合を一括再構築し、全セル分の Set.delete を避ける。
+      this.uploadFullBoardInternal(gpuTex, this.boardWidth, ctrl, this.boardHeight, false);
+      return;
+    }
+    for (const d of planned) {
       const width = d.maxX - d.minX + 1;
       const height = d.maxY - d.minY + 1;
       if (width <= 0 || height <= 0) continue;
@@ -1237,6 +1244,7 @@ export class BoardGLRenderer {
           return;
         }
       }
+      this.boardRevision++;
       this._lastCommittedSabSeq = seq;
       return;
     }
@@ -1287,6 +1295,7 @@ export class BoardGLRenderer {
         return;
       }
     }
+    this.boardRevision++;
     this._lastCommittedSabSeq = null;
   }
 
@@ -1709,7 +1718,6 @@ export class BoardGLRenderer {
       const dirties = this.pendingDirtyRects;
       this.pendingDirtyRects = [];
       this.flushDirtyRects(dirties);
-      if (!this.hasPendingBoardUpload) this.boardRevision++;
     }
     if (this.contextLost || this.disposed) return;
     const gl = this.gl;

@@ -394,10 +394,27 @@ describe('BoardGLRenderer', () => {
 
   it.each([false, true])('非正方形盤面で疎な更新の転送範囲を保つ SAB=%s', sab => {
     const mock = createMockGl();
-    const { canvas } = createMockCanvas(mock.gl);
+    const { canvas, emit } = createMockCanvas(mock.gl);
     const renderer = new BoardGLRenderer(canvas, 1000, 500);
-    const gpu = new Uint8Array(2000000);
-    const ctrl = sab ? new Int32Array(2) : undefined;
+    const gpu = new Uint8Array(sab ? new SharedArrayBuffer(2000000) : new ArrayBuffer(2000000));
+    const texture = new Uint8Array(gpu.length);
+    // WebGL の行長・読み出し位置を模擬し、転送引数から最終テクスチャを再構築する。
+    const gl = mock.gl;
+    Object.assign(gl, { UNPACK_ROW_LENGTH: 3314, UNPACK_SKIP_ROWS: 3315, UNPACK_SKIP_PIXELS: 3316 });
+    const store = new Map<number, number>();
+    vi.mocked(gl.pixelStorei).mockImplementation((key, value) => { store.set(key, Number(value)); });
+    mock.texSubImage2D.mockImplementation((...args: unknown[]) => {
+      const [x, y, width, height] = args.slice(2, 6) as number[];
+      const bytes = args[8] as Uint8Array;
+      const stride = store.get(gl.UNPACK_ROW_LENGTH) || width;
+      const left = store.get(gl.UNPACK_SKIP_PIXELS) ?? 0;
+      const top = store.get(gl.UNPACK_SKIP_ROWS) ?? 0;
+      for (let row = 0; row < height; row++) {
+        const start = ((top + row) * stride + left) * 4;
+        texture.set(bytes.subarray(start, start + width * 4), ((y + row) * 1000 + x) * 4);
+      }
+    });
+    const ctrl = sab ? new Int32Array(new SharedArrayBuffer(8)) : undefined;
     renderer.uploadFullBoard(gpu, 1000, ctrl, 500);
     flushFrames(0);
     for (const n of [2, 64, 65]) {
@@ -405,7 +422,7 @@ describe('BoardGLRenderer', () => {
       for (let j = 0; j < n; j++) {
         const x = 999 - j % 13 * 80;
         const y = 499 - Math.floor(j / 13) * 100;
-        gpu[(y * 1000 + x) * 4] = j + 1;
+        gpu.set([n, j, n - j, 1], (y * 1000 + x) * 4);
         renderer.uploadDirtyRect(gpu, x, y, x, y, ctrl);
       }
       flushFrames(n);
@@ -413,7 +430,15 @@ describe('BoardGLRenderer', () => {
       expect(calls).toHaveLength(n);
       expect(calls.reduce((a, c) => a + c[4] * c[5], 0)).toBe(n);
       expect(calls.reduce((a, c) => a + c[4] * c[5] * 4, 0)).toBe(n * 4);
+      expect(texture.every((byte, i) => byte === gpu[i])).toBe(true);
     }
+    renderer.onContextRestored = () => renderer.uploadFullBoard(gpu, 1000, ctrl, 500);
+    emit('webglcontextlost');
+    texture.fill(0);
+    gpu[0] = 77;
+    emit('webglcontextrestored');
+    flushFrames(100);
+    expect(texture.every((byte, i) => byte === gpu[i])).toBe(true);
     renderer.dispose();
   });
 
