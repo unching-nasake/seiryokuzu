@@ -239,7 +239,7 @@ fn evaluate_abandonment_on_board(
     }
 }
 
-async fn load_abandon_wars_and_support_in_tx(
+pub(super) async fn load_supply_diplomacy_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
 ) -> Result<(HashSet<(u16, u16)>, Option<SeaSupplySupport>), sqlx::Error> {
@@ -605,7 +605,7 @@ pub async fn confirm_abandon_territory(
                 .into_response();
         }
         let (cur_wars, cur_support) =
-            match load_abandon_wars_and_support_in_tx(&mut tx, season_id).await {
+            match load_supply_diplomacy_in_tx(&mut tx, season_id).await {
             Ok(v) => v,
             Err(e) => return api_internal_err("放棄確定用の外交状態再照合失敗", e),
         };

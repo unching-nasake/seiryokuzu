@@ -12,7 +12,7 @@ async fn response_json(resp: Response) -> (StatusCode, serde_json::Value) {
     (status, val)
 }
 
-async fn setup_abandon_state(board: Board) -> Arc<AppState> {
+pub(super) async fn setup_abandon_state(board: Board) -> Arc<AppState> {
     let params = MapGenParams {
         width: board.width,
         height: board.height,

@@ -332,7 +332,7 @@ pub(in crate::api) fn apply_cleared_faction_board_with_painters_in_memory(
     painter_diffs: &[(u16, u16, u32)],
     saved_painter_cids: &[usize],
 ) -> Option<u64> {
-    apply_cleared_faction_board_inner(state, diffs, saved_cids, painter_diffs, saved_painter_cids, &[]).0
+    apply_cleared_faction_board_inner(state, diffs, saved_cids, painter_diffs, saved_painter_cids, &[], &Default::default()).0
 }
 
 fn apply_cleared_faction_board_inner(
@@ -342,12 +342,12 @@ fn apply_cleared_faction_board_inner(
     painter_diffs: &[(u16, u16, u32)],
     saved_painter_cids: &[usize],
     saved_dev_cids: &[usize],
+    sync: &crate::board::SupplyTickSyncPlan,
 ) -> (Option<u64>, Option<u64>) {
-    if diffs.is_empty() && painter_diffs.is_empty() {
-        return (None, None);
-    }
     let mut board = state.board.write();
     board.apply_cell_diffs_in_place(diffs);
+    board.apply_supply_tick_sync_in_place(sync);
+    board.remove_encirclement_cleared_cells(&sync.removed);
     let mut cleared_dev_cids = Vec::new();
     for &(x, y, cell) in diffs {
         if cell.faction_id == 0 {
@@ -526,6 +526,21 @@ pub(in crate::api) async fn dissolve_and_sync(
     insert_player_log(&mut *tx, PlayerLogInput::new(season_id, actor, username, faction_id, "faction", &log))
         .await.map_err(|e| api_internal_err("行動ログ記録失敗", e))?;
     save_prepared_clear_faction_board_in_tx(&mut tx, season_id, &prepared).await?;
+    let sync = if state.board.read().cell_encirclement.is_empty() {
+        Default::default()
+    } else {
+        let (wars, support) = crate::api::abandon::load_supply_diplomacy_in_tx(&mut tx, season_id)
+            .await.map_err(|e| api_internal_err("解散後の外交取得失敗", e))?;
+        let plan = crate::board::plan_supply_sync(
+            &state.board.read(), &prepared.diffs, &wars, support.as_ref(),
+            state.current_game_rules().supply_cut_abandon_ticks > 0, true,
+        );
+        crate::db::delete_encirclement_cells_in_tx(&mut tx, season_id, &plan.removed)
+            .await.map_err(|e| api_internal_err("解散後の包囲解除失敗", e))?;
+        crate::db::upsert_encirclement_cells_in_tx(&mut tx, season_id, &plan.upserts)
+            .await.map_err(|e| api_internal_err("解散後の補給経過保存失敗", e))?;
+        plan
+    };
     tx.commit().await.map_err(|e| api_internal_err("勢力解散TXコミット失敗", e))?;
     let (start, dev_ver) = apply_cleared_faction_board_inner(
         state,
@@ -534,7 +549,9 @@ pub(in crate::api) async fn dissolve_and_sync(
         &prepared.painter_diffs,
         &prepared.saved_painter_cids,
         &prepared.saved_dev_cids,
+        &sync,
     );
+    state.invalidate_encirclement_cache();
     state.invalidate_factions_cache();
     state.clear_faction_cooldowns(faction_id);
     if let Some(uid) = deleted {

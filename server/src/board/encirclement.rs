@@ -1615,8 +1615,20 @@ pub fn plan_supply_tick_sync_after_cell_changes(
     support: Option<&SeaSupplySupport>,
     supply_cut_enabled: bool,
 ) -> SupplyTickSyncPlan {
+    plan_supply_sync(board, changed_cells, wars, support, supply_cut_enabled, false)
+}
+
+/// 解散では外交関係も消えるため、変更マスに接しない既存経過も照合する。
+pub(crate) fn plan_supply_sync(
+    board: &Board,
+    changed_cells: &[(u16, u16, Cell)],
+    wars: &HashSet<(u16, u16)>,
+    support: Option<&SeaSupplySupport>,
+    supply_cut_enabled: bool,
+    diplomacy_changed: bool,
+) -> SupplyTickSyncPlan {
     let mut plan = SupplyTickSyncPlan::default();
-    if board.cell_encirclement.is_empty() || changed_cells.is_empty() {
+    if board.cell_encirclement.is_empty() || (!diplomacy_changed && changed_cells.is_empty()) {
         return plan;
     }
     let width = board.width;
@@ -1671,7 +1683,13 @@ pub fn plan_supply_tick_sync_after_cell_changes(
         }
     }
 
-    if !sea_refresh_factions.is_empty() {
+    if diplomacy_changed {
+        for (&idx, enc) in &board.cell_encirclement {
+            if seen_seeds.insert(idx) {
+                seeds.push((idx, enc.owner_faction_id));
+            }
+        }
+    } else if !sea_refresh_factions.is_empty() {
         // 参戦同盟国の港へ至る内陸経路が変化した場合も、その同盟港を利用する遠隔の孤立成分を再評価する
         if let Some(sup) = support {
             let mut ally_beneficiaries = Vec::new();

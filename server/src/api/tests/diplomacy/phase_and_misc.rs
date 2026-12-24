@@ -1381,3 +1381,64 @@ async fn extinct_factions_cannot_declare_join_or_grant_suzerain_alliance_invites
         .unwrap();
     assert_eq!(i_wars, 0);
 }
+
+#[tokio::test]
+async fn dissolution_resets_shared_encirclement_before_recapture() {
+    for admin in [false, true] {
+        let mut board = Board::from_terrain(50, 50, &vec![1; 2500]);
+        let center = board.idx(20, 20);
+        let gap = board.idx(19, 20);
+        for y in 19..=21 {
+            for x in 19..=21 {
+                let idx = board.idx(x, y);
+                let fid = if idx == gap { 1 } else if idx == center { 2 } else { 3 };
+                board.cells[idx].faction_id = fid;
+                board.cells[idx].color_id = fid as u8;
+                board.cells[idx].layers = 1;
+                board.cells[idx].set_core(idx != center);
+            }
+        }
+        let home = board.idx(10, 10);
+        board.cells[home].faction_id = 2;
+        board.cells[home].color_id = 2;
+        board.cells[home].layers = 1;
+        board.cells[home].set_core(true);
+        board.cell_encirclement.insert(center, crate::board::CellEncirclement {
+            owner_faction_id: 2, ticks: 9,
+        });
+        let state = crate::api::tests::abandon::setup_abandon_state(board).await;
+        state.game_rules.write().supply_cut_abandon_ticks = 0;
+        sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(1,?,2,9)")
+            .bind(center as i64).execute(&state.pool).await.unwrap();
+        sqlx::raw_sql("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,territory_count,core_count,ever_had_territory,created_at)
+            VALUES(3,1,'Ally',3,0,7,7,1,'2026');
+            INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,2,3,'2026');
+            INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'Team',10);
+            INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,1,1,1),(1,1,3,0);")
+            .execute(&state.pool).await.unwrap();
+        let addr = "127.0.0.1:12345".parse().unwrap();
+        let response = if admin {
+            state.cache_admin_session("del_admin".into(), "admin".into(), Utc::now().timestamp() + 3600).await;
+            admin_delete_faction(ConnectInfo(addr), State(state.clone()), auth_headers("del_admin"),
+                Path(1), crate::api::tests::helpers::delete_faction_payload(&state, 1).await).await
+        } else {
+            dissolve_faction(ConnectInfo(addr), State(state.clone()), auth_headers("tok_ab_l"), Path(1)).await
+        };
+        assert_eq!(response.status(), StatusCode::OK);
+        let query = "SELECT ticks FROM cell_encirclement WHERE season_id=1 AND cell_idx=?";
+        assert_eq!(sqlx::query_scalar::<_, i64>(query).bind(center as i64)
+            .fetch_optional(&state.pool).await.unwrap(), None);
+        assert!(!state.board.read().cell_encirclement.contains_key(&center));
+        {
+            let mut board = state.board.write();
+            let ally = board.cells[gap + 50];
+            board.apply_cell_diffs_in_place(&[(19, 20, ally)]);
+            let cid = board.chunk_id(19, 20);
+            board.mark_index_dirty_ids(&[cid]);
+        }
+        state.execute_hourly_tick(true).await.unwrap();
+        assert_eq!(state.board.read().cell_encirclement[&center].ticks, 1);
+        assert_eq!(sqlx::query_scalar::<_, i64>(query).bind(center as i64)
+            .fetch_one(&state.pool).await.unwrap(), 1);
+    }
+}
