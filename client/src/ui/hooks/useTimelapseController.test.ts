@@ -104,7 +104,7 @@ describe('タイムラプスフレーム取得', () => {
     }
   });
 
-  it.each(['404', 'timeout'] as const)('先頭フレームの %s で切替せず、末尾フレームの %s でも確定表示の盤面・配色・バーが乖離しない', async mode => {
+  it.each(['404', 'timeout', 'version', 'conflict', 'repeat', 'missing', 'switched'] as const)('先頭フレームの %s で切替せず、末尾フレームの %s でも確定表示の盤面・配色・バーが乖離しない', async mode => {
     const doc = new FakeDocument();
     vi.stubGlobal('document', doc);
     const container = doc.body as unknown as Element;
@@ -116,7 +116,7 @@ describe('タイムラプスフレーム取得', () => {
       season,
       frames: [
         { id: 10, board_width: 4, board_height: 4, tick_number: 0, created_at: 't0' },
-        { id: 20, board_width: 4, board_height: 4, tick_number: 5, created_at: 't5' },
+        { id: 20, board_width: 4, board_height: 4, tick_number: 5, created_at: 't5', content_hash: 'h1' },
       ],
       factions: [
         {
@@ -132,7 +132,9 @@ describe('タイムラプスフレーム取得', () => {
     });
     const makeFrame = () => new Response(new Uint8Array(4 * 4 * 8));
     const failResp = () =>
-      mode === '404'
+      mode !== '404' && mode !== 'timeout'
+        ? new Response(null, { status: 409, headers: mode === 'conflict' ? {} : { 'x-timelapse-version-mismatch': '1' } })
+        : mode === '404'
         ? new Response(null, { status: 404 })
         : ({ ok: true, arrayBuffer: () => new Promise(() => {}) } as unknown as Response);
 
@@ -214,6 +216,22 @@ describe('タイムラプスフレーム取得', () => {
         [],
         new Map([[1, '勢力A']])
       );
+      if (mode !== 'timeout' && mode !== '404') {
+        vi.mocked(api.listTimelapseFrames).mockResolvedValueOnce({
+          season: mode === 'switched' ? { ...season, season_id: 2 } : season,
+          frames: mode === 'missing' ? [] : [
+            { id: 20, board_width: 4, board_height: 4, tick_number: 5, created_at: 'new', content_hash: 'h2' },
+          ], factions: [],
+        });
+        fetchMock.mockResolvedValueOnce(mode === 'repeat' ? failResp() : makeFrame());
+        await act(async () => { controller.timelapseControls.bar.onRetryFrame(); });
+        await vi.waitFor(() => expect(controller.timelapseLoading).toBe(false));
+        expect(api.listTimelapseFrames).toHaveBeenCalledTimes(mode === 'conflict' ? 2 : 3);
+        const unavailable = mode === 'missing' || mode === 'switched';
+        expect(fetchMock).toHaveBeenCalledTimes(unavailable ? 3 : 4);
+        if (!unavailable) expect(fetchMock.mock.calls[3][0]).toContain(mode === 'conflict' ? 'v=h1' : 'v=h2');
+        expect(controller.lastTimelapseFrameIdRef.current).toBe(mode === 'repeat' || unavailable ? 10 : 20);
+      }
     } finally {
       render(null, container);
     }

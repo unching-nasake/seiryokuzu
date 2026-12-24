@@ -443,6 +443,7 @@ async fn get_timelapse_frame_returns_404_for_missing_or_other_season_and_headers
     )
     .await;
     assert_eq!(r_mismatch.status(), StatusCode::CONFLICT);
+    assert_eq!(r_mismatch.headers()["x-timelapse-version-mismatch"], "1");
     assert_eq!(
         r_mismatch.headers().get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()),
         Some("no-store")
@@ -632,6 +633,7 @@ async fn delta_frame_content_hash_depends_on_reconstructed_board_and_rejects_sta
     )
     .await;
     assert_eq!(r_stale.status(), StatusCode::CONFLICT);
+    assert_eq!(r_stale.headers()["x-timelapse-version-mismatch"], "1");
     assert_eq!(
         r_stale.headers().get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()),
         Some("no-store")
