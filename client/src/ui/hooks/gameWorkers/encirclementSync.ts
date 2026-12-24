@@ -143,6 +143,7 @@ export interface EncirclementSyncDeps {
   unmountedRef: RefBox<boolean>;
 }
 
+let nextContentId = 0;
 const MAX_TRACKED_INVALIDATED_CELLS = 4096;
 
 /** `/api/board/encirclement` の再取得およびジッター付き統合スケジュール管理を生成する */
@@ -160,6 +161,46 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
   // 初回同期・全量再同期・再接続の基準HTTP応答では既存包囲を新規発生扱いしない
   let awaitingBaseline = true;
 
+  let retained: {
+    worker: Worker;
+    contentId: number;
+    map: EncirclementTicksMap;
+    size: number;
+    ready: boolean;
+  } | null = null;
+
+  const forgetTicks = () => {
+    retained?.worker.removeEventListener?.('message', handleTicksReply);
+    retained = null;
+  };
+
+  function handleTicksReply({ data, currentTarget }: MessageEvent) {
+    if (!retained || currentTarget !== retained.worker || data?.contentId !== retained.contentId ||
+        deps.unmountedRef.current || deps.logicWorkerRef.current !== retained.worker) return;
+    if (data.type === 'encirclementTicksReady') {
+      retained.ready = true;
+    } else if (data.type === 'encirclementTicksMissing') {
+      // 確認後に Worker 独自の破棄が起きた。遅着した応答時にも枝刈り済みの現行値を使う。
+      const map = deps.encirclementTicksMapRef.current;
+      sendFull(retained.worker, map, Array.from(map, ([idx, entry]) =>
+        [idx, entry.ownerFactionId, entry.ticks]), adoptedHttpBoardVersion);
+      deps.refreshActiveInspectRef.current();
+      deps.scheduleMultiSelectPlanRef.current();
+    }
+  }
+
+  function sendFull(worker: Worker, map: EncirclementTicksMap,
+                    cells: Array<[number, number, number]>, version: number | null) {
+    forgetTicks();
+    const contentId = ++nextContentId;
+    retained = { worker, contentId, map, size: map.size, ready: false };
+    worker.addEventListener?.('message', handleTicksReply);
+    worker.postMessage({
+      type: 'setEncirclementTicks', cells, contentId,
+      ...(version !== null ? { boardVersion: version } : {}),
+    });
+  }
+
   const clearScheduledEncirclementRefresh = () => {
     if (timerId !== null) {
       window.clearTimeout(timerId);
@@ -172,6 +213,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     if (typeof bufferGen === 'number' && Number.isFinite(bufferGen)) {
       lastAcceptedBufferGen = bufferGen;
     }
+    forgetTicks();
     adoptedHttpBoardVersion = null;
     awaitingBaseline = true;
     gen += 1;
@@ -190,6 +232,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
 
   /** WS 切断時に採用済み HTTP 基準版を初期化する */
   const resetAdoptedBoardVersion = () => {
+    forgetTicks();
     adoptedHttpBoardVersion = null;
   };
 
@@ -230,6 +273,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     if (hasBufferGen) {
       lastAcceptedBufferGen = bufferGen;
     }
+    forgetTicks();
     adoptedHttpBoardVersion = null;
     // 全量盤面受理後は一時的に空へクリアされるため、次の有効HTTP応答を新しい基準にする
     awaitingBaseline = true;
@@ -260,6 +304,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     overflow = false
   ) => {
     if (overflow) {
+      forgetTicks();
       if (typeof boardVersion === 'number' && Number.isFinite(boardVersion)) {
         if (boardVersion > fullInvalidatedBoardVersion) {
           fullInvalidatedBoardVersion = boardVersion;
@@ -443,6 +488,18 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
         respSupplyCutAbandonTicks !== null &&
         deps.supplyCutAbandonTicksRef.current !== respSupplyCutAbandonTicks;
 
+      const worker = deps.logicWorkerRef.current;
+      if (worker && respVer !== null && ticksEqual && retained?.ready &&
+          retained.worker === worker && retained.map === prevMap && retained.size === prevMap.size) {
+        worker.postMessage({
+          type: 'advanceEncirclementTicks', contentId: retained.contentId, boardVersion: respVer,
+        });
+      } else if (worker) {
+        sendFull(worker, ticksEqual ? prevMap : nextMap, cells, respVer);
+      } else {
+        forgetTicks();
+      }
+
       if (!ticksEqual || !supplyCutEqual || !activeEqual || thresholdChanged) {
         deps.encirclementTicksMapRef.current = ticksEqual ? prevMap : nextMap;
         if (deps.supplyCutTicksMapRef) {
@@ -459,11 +516,6 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
         if (deps.encirclementVersionRef) {
           deps.encirclementVersionRef.current += 1;
         }
-        deps.logicWorkerRef.current?.postMessage({
-          type: 'setEncirclementTicks',
-          cells,
-          ...(respVer !== null ? { boardVersion: respVer } : {}),
-        });
         if (isTransition && prevSupplyCutMap && !supplyCutEqual &&
             Array.isArray(data?.supply_cut_cells) && supplyCutCells.length === rawSupplyCutCells.length &&
             !thresholdChanged) deps.onSupplyRestored?.(prevSupplyCutMap, nextSupplyCutMap);
@@ -476,13 +528,6 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
         );
         deps.refreshActiveInspectRef.current();
         deps.scheduleMultiSelectPlanRef.current();
-      } else if (respVer !== null) {
-        // 同値でも採用済みの版番号だけは Worker 側へ同期しておく
-        deps.logicWorkerRef.current?.postMessage({
-          type: 'setEncirclementTicks',
-          cells,
-          boardVersion: respVer,
-        });
       }
     } catch {
       // ネットワーク一時エラー時は次回リシンクまたは定期Tickで再同期される

@@ -9,6 +9,12 @@ use crate::board::{
     AutoPaintApMode, MAX_AUTO_PAINT_RESERVE_AP,
 };
 
+impl AutoPaintUser {
+    pub(super) fn recolor_only(&self) -> bool {
+        self.mode == AutoPaintMode::Targeted && (self.initial_budget <= 0 || self.cur_ap <= 0)
+    }
+}
+
 /// 同一ティック内の滅亡・戦争状況に応じてユーザーの実効方針と対象勢力を解決する（範囲モードでは方針を適用しない）
 fn resolve_effective_strategy(
     cfg: &SimConfig,
@@ -127,7 +133,7 @@ fn prepare_user_connectivity_and_candidates(
     dirty_shared_candidates: &mut HashSet<u16>,
     candidates_by_faction: &mut HashMap<u16, FactionCandidates>,
 ) -> bool {
-    if is_defend_only {
+    if is_defend_only || user.recolor_only() {
         return false;
     }
 
@@ -527,25 +533,6 @@ impl AppState {
             ));
         }
 
-        let war_rows = match war_rows {
-            Some(rows) => rows,
-            None => crate::db::wars::load_pairs(&self.pool, season_id).await
-                .map_err(|e| format!("自動塗り戦争状態取得失敗: {e}"))?,
-        };
-        let mut wars = HashSet::new();
-        for (a, b) in war_rows {
-            if let (Ok(a), Ok(b)) = (u16::try_from(a), u16::try_from(b)) {
-                // Tick 時点で滅亡確定した勢力との戦争は除外し、消滅予定の残留マスへ自動塗りが AP を浪費しないようにする
-                if a != 0
-                    && b != 0
-                    && !pre_extinct_factions.contains(&a)
-                    && !pre_extinct_factions.contains(&b)
-                {
-                    wars.insert(war_pair(a, b));
-                }
-            }
-        }
-
         let cost_cfg = self.current_cost_config();
         let rules_cfg = self.current_game_rules();
 
@@ -609,16 +596,7 @@ impl AppState {
             if mode == AutoPaintMode::Targeted && targets.is_empty() {
                 continue;
             }
-            if mode == AutoPaintMode::All && strategy != AutoPaintStrategy::Defend {
-                active_all_factions.insert(fid);
-            }
-            if targets.alliance_support != Some(false)
-                && !(mode == AutoPaintMode::All && strategy == AutoPaintStrategy::Defend)
-            {
-                support_consumer_factions.insert(fid);
-            }
-            active_auto_paint_factions.insert(fid);
-            users.push(AutoPaintUser {
+            let user = AutoPaintUser {
                 uid,
                 uname: row.get("username"),
                 cur_ap,
@@ -634,7 +612,20 @@ impl AppState {
                 color_id: row
                     .get::<i64, _>("color_id")
                     .clamp(0, crate::palette::MAX_COLOR_ID as i64) as u8,
-            });
+            };
+            // 色合わせも順番・走査枠には含める。連結追跡は通常手番か支援先に限る。
+            if !user.recolor_only() {
+                active_auto_paint_factions.insert(fid);
+                if mode == AutoPaintMode::All && strategy != AutoPaintStrategy::Defend {
+                    active_all_factions.insert(fid);
+                }
+                if user.targets.alliance_support != Some(false)
+                    && !(mode == AutoPaintMode::All && strategy == AutoPaintStrategy::Defend)
+                {
+                    support_consumer_factions.insert(fid);
+                }
+            }
+            users.push(user);
         }
 
         let prev_deferred = self.auto_paint_deferred_user_ids.lock().clone();
@@ -653,8 +644,29 @@ impl AppState {
             .take_while(|u| deferred_id_set.contains(&u.uid))
             .count();
 
+        let war_rows = match war_rows {
+            _ if active_auto_paint_factions.is_empty() => Vec::new(),
+            Some(rows) => rows,
+            None => crate::db::wars::load_pairs(&self.pool, season_id).await
+                .map_err(|e| format!("自動塗り戦争状態取得失敗: {e}"))?,
+        };
+        let mut wars = HashSet::new();
+        for (a, b) in war_rows {
+            if let (Ok(a), Ok(b)) = (u16::try_from(a), u16::try_from(b)) {
+                // Tick 時点で滅亡確定した勢力との戦争は除外し、消滅予定の残留マスへ自動塗りが AP を浪費しないようにする
+                if a != 0
+                    && b != 0
+                    && !pre_extinct_factions.contains(&a)
+                    && !pre_extinct_factions.contains(&b)
+                {
+                    wars.insert(war_pair(a, b));
+                }
+            }
+        }
+
         // 包囲陥落で滅亡が生じた場合は支援グループを除外条件付きで再構築する。
         let support = match tick_support {
+            _ if active_auto_paint_factions.is_empty() => Default::default(),
             Some(snapshot) if pre_extinct_factions.is_empty() => snapshot,
             _ => crate::db::support::load(&self.pool, season_id, pre_extinct_factions)
                 .await.map_err(|e| format!("自動塗り同盟支援取得失敗: {e}"))?,
@@ -750,14 +762,18 @@ impl AppState {
                 core_counts,
                 is_core_connected,
                 core_proximity_by_faction,
-            } = preprocess_auto_paint_board(
-                &tmp_board,
-                &active_auto_paint_factions,
-                &active_all_factions,
-                &wars,
-                &cost_cfg,
-                true,
-            );
+            } = if active_auto_paint_factions.is_empty() {
+                AutoPaintPreprocessResult::default()
+            } else {
+                preprocess_auto_paint_board(
+                    &tmp_board,
+                    &active_auto_paint_factions,
+                    &active_all_factions,
+                    &wars,
+                    &cost_cfg,
+                    true,
+                )
+            };
 
             let mut war_adj_by_faction: HashMap<u16, HashSet<u16>> = HashMap::new();
             for &(fa, fb) in &wars {
@@ -962,7 +978,9 @@ impl AppState {
                         );
                     }
                     AutoPaintMode::Targeted => {
-                        let shared_candidates = if cfg.active_all_factions.contains(&user.fid) {
+                        let shared_candidates = if !user.recolor_only()
+                            && cfg.active_all_factions.contains(&user.fid)
+                        {
                             Some(candidates_by_faction.entry(user.fid).or_default())
                         } else {
                             None

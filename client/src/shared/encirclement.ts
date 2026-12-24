@@ -210,6 +210,8 @@ export interface FactionChunkIndexSnapshot {
 
 /** 海域ラベリングと勢力別発進港海域の簡易キャッシュ（同一盤面スナップショット内で再利用） */
 export interface EncirclementScanCache {
+  /** 確定盤面の自領 inspect 専用。仮想塗りや補給条件が異なる探索には渡さない。 */
+  inspectIsolation?: { factionId: number; dependencies: Set<number>; keys: Set<number> };
   boardWidth: number;
   boardHeight: number;
   seaRegionId: Int32Array | null;
@@ -274,6 +276,7 @@ export function createEncirclementScanCache(
 /** 盤面所有権の変化時に勢力別の海域キャッシュをまとめて無効化する */
 export function clearEncirclementFactionCaches(cache: EncirclementScanCache | null | undefined): void {
   if (!cache) return;
+  cache.inspectIsolation = undefined;
   cache.portSeasByFaction.clear();
   cache.coreIndicesByFaction.clear();
   cache.coreConnectedCellsByFaction.clear();
@@ -288,6 +291,7 @@ export function clearEncirclementFactionCache(
   factionId: number
 ): void {
   if (!cache || factionId <= 0) return;
+  if (cache.inspectIsolation?.dependencies.has(factionId)) cache.inspectIsolation = undefined;
   cache.portSeasByFaction.delete(factionId);
   cache.coreIndicesByFaction.delete(factionId);
   cache.coreConnectedCellsByFaction.delete(factionId);

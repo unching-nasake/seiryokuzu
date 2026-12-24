@@ -33,7 +33,7 @@ pub(super) fn run_targeted_mode_for_user(
     rng: &mut impl Rng,
 ) {
     // 指定された矩形範囲・個別マスのみを対象に、拡張・重ね塗り・AP0色合わせを行う
-    let zero_ap_recolor_only = turn.budget <= 0 || user.cur_ap <= 0;
+    let zero_ap_recolor_only = user.recolor_only();
     let mut scan = scan_targeted_cells(
         cfg,
         world,
@@ -45,6 +45,10 @@ pub(super) fn run_targeted_mode_for_user(
     );
 
     if cfg.is_tick_budget_exceeded() { return; }
+    if zero_ap_recolor_only {
+        run_targeted_recolor(cfg, world, user, scan.target_recolor, turn);
+        return;
+    }
     run_targeted_expand(
         cfg,
         world,
@@ -95,8 +99,9 @@ fn scan_targeted_cells(
     let mut overseas_enemy_expand: Vec<(usize, usize)> = Vec::new();
     let mut target_reinforce: Vec<(usize, usize)> = Vec::new();
     let mut target_recolor: Vec<(usize, usize, u8)> = Vec::new();
-    let has_sea_in_map = world.board.get_or_build_terrain_topology().has_sea;
-    let has_own_territory = world.board.has_any_territory_cell(user.fid);
+    // 色合わせでは地形トポロジーと領土索引の遅延構築を起こさない。
+    let has_sea_in_map = !zero_ap_recolor_only && world.board.get_or_build_terrain_topology().has_sea;
+    let has_own_territory = !zero_ap_recolor_only && world.board.has_any_territory_cell(user.fid);
 
     let mut seen_target: HashSet<(usize, usize)> = HashSet::new();
     let mut desired_color_map: HashMap<(usize, usize), u8> = HashMap::new();

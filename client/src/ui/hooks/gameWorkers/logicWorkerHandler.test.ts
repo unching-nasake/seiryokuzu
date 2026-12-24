@@ -1,3 +1,4 @@
+import { inspectContexts } from './inspectSync';
 import { expect, it, vi } from 'vitest';
 import {
   createLogicWorkerMessageHandler,
@@ -147,6 +148,34 @@ it('古い hover 応答はより新しい選択照会の結果を上書きしな
   } as MessageEvent);
   expect(hoverInfoRef.current).toEqual({ x: 10, y: 3, canExecute: true, isEnclave: true });
   expect(selectedInfoRef.current).toEqual({ x: 10, y: 3, canExecute: false });
+});
+
+it('外交の旧版を破棄し、同座標の新版ホバーを選択結果と区別する', () => {
+  const worker = {} as Worker;
+  const hoverInfoRef = { current: null };
+  const selectedInfoRef = { current: null };
+  const handle = createLogicWorkerMessageHandler({
+    logicWorkerRef: { current: worker },
+    stateRef: { current: { selectedCell: { x: 1, y: 2 } } },
+    hoverInspectReqIdRef: { current: 12 },
+    selectInspectReqIdRef: { current: 11 },
+    hoverInfoRef, selectedInfoRef, notifyInspectListeners: vi.fn(),
+  } as unknown as LogicWorkerHandlerDeps);
+  inspectContexts.set(worker, {
+    revision: 11, width: 16, height: 16, factions: [],
+    diplomacy: { wars: [], truces: [], ceasefire_proposals: [] },
+  });
+  const reply = (requestId: number, revision: number, canExecute: boolean) =>
+    handle({ data: { type: 'inspectResult', requestId, revision, info: { x: 1, y: 2, canExecute } } } as MessageEvent);
+  reply(12, 10, true);
+  expect(hoverInfoRef.current).toBeNull();
+  reply(11, 11, false);
+  reply(12, 11, true);
+  expect(hoverInfoRef.current).toMatchObject({ canExecute: true });
+  expect(selectedInfoRef.current).toMatchObject({ canExecute: false });
+  inspectContexts.delete(worker);
+  reply(11, 11, true);
+  expect(selectedInfoRef.current).toMatchObject({ canExecute: false });
 });
 
 it('旧世代のラベル応答は現在の待機と表示を更新しない', () => {

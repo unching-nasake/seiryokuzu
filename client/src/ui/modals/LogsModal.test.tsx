@@ -448,6 +448,7 @@ describe('LogsModal reading pause', () => {
     });
     const root = doc.body as unknown as Element;
 
+    let signal!: () => void;
     const initialLog = makeLog(10, '初回ログ');
     const newMatchingLog = makeLog(11, '新着ログ');
 
@@ -469,6 +470,10 @@ describe('LogsModal reading pause', () => {
         render(
           h(LogsModal, {
             factions: [],
+            subscribeLiveSignal: (listener) => {
+              signal = listener;
+              return () => {};
+            },
             currentUserId: 1,
             currentFactionId: 1,
             onClose: vi.fn(),
@@ -525,6 +530,32 @@ describe('LogsModal reading pause', () => {
       expect(getPlayerLogs).toHaveBeenCalledTimes(5);
       expect(doc.body.textContent).toContain('新しい行動ログがあります');
       expect(doc.body.textContent).not.toContain('新着ログ');
+
+      await act(async () => {
+        for (let i = 0; i < 3; i++) {
+          signal();
+          await vi.advanceTimersByTimeAsync(500);
+        }
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(getPlayerLogs).toHaveBeenCalledTimes(5);
+      expect(doc.body.textContent).toContain('新しい行動ログがあります');
+      selectionMock = null;
+      getPlayerLogs.mockResolvedValueOnce({
+        logs: [makeLog(12, '後続ログ')], has_more: true, next_before_id: 12,
+      }).mockResolvedValueOnce({
+        logs: [newMatchingLog], has_more: false, next_before_id: null,
+      });
+      await act(async () => {
+        signal();
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(getPlayerLogs).toHaveBeenCalledTimes(7);
+      expect(getPlayerLogs.mock.calls[5][2]?.after_id).toBe(10);
+      expect(getPlayerLogs.mock.calls[6][2]).toMatchObject({ after_id: 10, before_id: 12 });
+      expect(doc.body.textContent).toContain('新着ログ');
+      expect(doc.body.textContent).toContain('後続ログ');
+      expect(doc.body.textContent).not.toContain('新しい行動ログがあります');
     } finally {
       act(() => render(null, root));
       vi.restoreAllMocks();

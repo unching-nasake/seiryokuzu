@@ -132,6 +132,40 @@ function sendInitialTick(socket: MockSocket) {
 }
 
 describe('network.worker snapshot & cell diff sync', () => {
+  it.each([true, false])('地理判定に旧・新領有者、中核の得失、地形を渡す SAB=%s', async sabEnabled => {
+    const boardWidth = 1000, boardHeight = 500;
+    const count = boardWidth * boardHeight;
+    const bytes = new Uint8Array(count * CELL_BYTES);
+    bytes[0] = 1;
+    bytes[4] = 3;
+    const fetchMock = vi.fn(async () => ({
+      ok: true, status: 200,
+      headers: new Headers({ 'x-snapshot-version': '1', 'x-board-width': '1000', 'x-board-height': '500' }),
+      arrayBuffer: async () => bytes.buffer.slice(0),
+    })) as unknown as ReturnType<typeof vi.fn>;
+    const { posted, mockSelf, getSocket } = await setupWorkerEnv(fetchMock);
+    mockSelf.onmessage!({ data: {
+      type: 'init', snapshotUrl: '/api/board/snapshot', wsUrl: 'ws://localhost/ws',
+      boardWidth, boardHeight, sabEnabled, bufferGen: 1, wsGen: 1,
+      ...(sabEnabled ? {
+        rawCellsBuffer: new SharedArrayBuffer(bytes.length),
+        gpuTexBuffer: new SharedArrayBuffer(count * 4), ctrlBuffer: new SharedArrayBuffer(16),
+      } : {}),
+    } } as MessageEvent);
+    sendInitialTick(getSocket()!);
+    await vi.waitFor(() => expect(posted).toContainEqual(expect.objectContaining({ type: 'snapshotReady' })));
+    const send = (v: bigint, flags: number, x = 0) => {
+      const frame = buildCellDiffFrame(v, [{ x, y: 0, colorId: 4, factionId: 4, flags }]);
+      getSocket()!.onmessage!({ data: frame } as MessageEvent);
+      return posted.at(-1);
+    };
+    expect(send(2n, 0)).toMatchObject({ changedFactionIds: [3, 4], hasTerrainChange: false });
+    for (const msg of [send(3n, 1), send(4n, 0)]) {
+      expect(msg).toMatchObject({ changedFactionIds: [4], hasFactionChange: false, hasTerrainChange: false });
+    }
+    expect(send(5n, 0, 1)).toMatchObject({ hasTerrainChange: true });
+  });
+
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();

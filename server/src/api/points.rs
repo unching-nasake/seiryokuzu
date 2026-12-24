@@ -775,6 +775,7 @@ where
         let pts_ev = serde_json::json!({
             "type": "faction_points_updated",
             "faction_id": faction_id,
+            "affected_faction_ids": [faction_id],
         });
         state.broadcast_event_frame(encode_event_json(&pts_ev.to_string()));
         state.broadcast_event_frame(encode_event_json(PUBLIC_LOG_UPDATED_EVENT_JSON));
@@ -1005,6 +1006,7 @@ pub async fn send_faction_points(
             &serde_json::json!({
                 "type": "faction_points_updated",
                 "faction_id": op_fid,
+                "affected_faction_ids": [op_fid, payload.target_faction_id],
             })
             .to_string(),
         ));
@@ -1482,6 +1484,7 @@ pub async fn respond_point_proposal(
                 &serde_json::json!({
                     "type": "faction_points_updated",
                     "faction_id": from_fid,
+                    "affected_faction_ids": [from_fid, to_fid],
                 })
                 .to_string(),
             ));

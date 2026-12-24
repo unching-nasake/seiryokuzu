@@ -1,3 +1,5 @@
+import { createGeographySignal } from '../hooks/useProtectorateConnectivity';
+import { api } from '../../shared/api';
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { describe, expect, it, vi } from 'vitest';
@@ -11,6 +13,50 @@ vi.mock('../useModalFocusTrap', () => ({
 }));
 
 describe('CeasefireTermsModal', () => {
+  it('第三国・同一割譲案の再描画は照会せず、最新の割譲スパンで再確認する', async () => {
+    const doc = new FakeDocument();
+    const root = doc.body as unknown as Element;
+    vi.stubGlobal('document', doc);
+    const signal = createGeographySignal();
+    let finish!: (value: { connected: boolean; reason: string | null }) => void;
+    const check = vi.spyOn(api, 'checkProtectorateConnectivity')
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue({ connected: true, reason: null });
+    const draw = (x: number) => act(() => {
+      render(h(CeasefireTermsModal, {
+        draft: {
+          targetFactionId: 2, counterProposalId: null, returnModal: 'faction',
+          offerCession: { spans: [[0, x, x]], cellCount: 1, coreCount: 0, bbox: null },
+          requestCession: null, protectorateChoice: 'demand_target', releaseKeys: [],
+          pointTransferChoice: 'none', pointTransferAmount: '', effectiveInTicks: 30,
+        },
+        myFactionId: 1, factionMap: new Map(), subscribeGeography: signal.subscribe,
+        diplomacy: { wars: [], ceasefire_proposals: [], truces: [] },
+        ceasefireProposalTicks: 20, ceasefireGraceTicks: 10, ceasefireDurationTicks: 20,
+        busy: false, onUpdateDraft: vi.fn(), onPickCession: vi.fn(), onSubmit: vi.fn(), onClose: vi.fn(),
+      }), root);
+    });
+    try {
+      draw(1);
+      draw(2);
+      draw(3);
+      expect(check).toHaveBeenCalledTimes(1);
+      await act(async () => { finish({ connected: false, reason: '旧結果' }); });
+      expect(check).toHaveBeenCalledTimes(2);
+      expect(check.mock.calls[1][1]).toEqual([{ from_faction_id: 1, to_faction_id: 2, spans: [[0, 3, 3]] }]);
+      expect(root.textContent).not.toContain('旧結果');
+      draw(3);
+      for (let i = 0; i < 15; i++) signal.notify([3, 4]);
+      expect(check).toHaveBeenCalledTimes(2);
+      await act(async () => { signal.notify([2]); });
+      expect(check).toHaveBeenCalledTimes(3);
+    } finally {
+      render(null, root);
+      check.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('無条件・条件付き・逆提案のボタン文言と保護解除連動の保護国化判定が動く', ({ onTestFinished }) => {
     const doc = new FakeDocument();
     const root = doc.body as unknown as Element;

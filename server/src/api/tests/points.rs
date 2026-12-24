@@ -828,6 +828,7 @@ async fn send_request_respond_cancel_and_diplomacy_point_proposals() {
     assert_eq!(status, StatusCode::CONFLICT);
 
     // 正常送金 Alpha -> Beta (50)
+    let mut events = state.broadcast_tx.subscribe();
     let (status, body) = response_json(
         send_faction_points(
             ConnectInfo(addr),
@@ -843,6 +844,8 @@ async fn send_request_respond_cancel_and_diplomacy_point_proposals() {
     .await;
     assert_eq!(status, StatusCode::OK, "body={body}");
     assert_eq!(body["remaining_points"], 450);
+    let event: serde_json::Value = serde_json::from_slice(&events.try_recv().unwrap()[1..]).unwrap();
+    assert_eq!(event["affected_faction_ids"], serde_json::json!([1, 2]));
     let b_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 2")
         .fetch_one(&state.pool)
         .await
@@ -946,6 +949,7 @@ async fn send_request_respond_cancel_and_diplomacy_point_proposals() {
     };
 
     // 残高を充足させると承認成功＆送金＆提案削除
+    let mut accepted_events = state.broadcast_tx.subscribe();
     sqlx::query("UPDATE factions SET points = 1200 WHERE id = 1")
         .execute(&state.pool)
         .await
@@ -969,6 +973,9 @@ async fn send_request_respond_cancel_and_diplomacy_point_proposals() {
             .unwrap();
     assert_notices([1, 1, 0]);
     assert_eq!((a_pts, b_pts), (200, 1060));
+    let accepted: serde_json::Value =
+        serde_json::from_slice(&accepted_events.try_recv().unwrap()[1..]).unwrap();
+    assert_eq!(accepted["affected_faction_ids"], serde_json::json!([1, 2]));
     let remaining_props: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM point_transfer_proposals")
         .fetch_one(&state.pool)
         .await
@@ -1624,6 +1631,17 @@ async fn faction_detail_and_list_never_mix_pre_and_post_settlement_or_territory_
     assert_eq!(f1["territory_count"], 2);
     assert_eq!(f1["core_count"], 2);
     assert!(f1["settlement_income"].as_i64().unwrap() > body_det["settlement_income"].as_i64().unwrap());
+
+    // 同じ更新後の詳細も公開一覧と同じ版の収支を返す。
+    let (status, detail) = response_json(
+        get_faction_detail_with_hook(Arc::clone(&state), logout_headers("tok_la"), 1, |_| async {})
+            .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for key in ["points", "settlement_income", "settlement_upkeep", "settlement_tribute_delta", "settlement_net"] {
+        assert_eq!(f1[key], detail[key], "{key}");
+    }
 
     // 4) 公開一覧: 競合が継続する場合はキャッシュせず 503 を返す
     state.invalidate_factions_cache();

@@ -110,7 +110,12 @@ pub(super) async fn execute_develop_action(
         return frame;
     }
 
-    let row = match sqlx::query("SELECT ap, faction_id FROM users WHERE id = ?")
+    let row = match sqlx::query(
+        "SELECT ap, faction_id, (SELECT suzerain_faction_id FROM protectorates
+         WHERE season_id = ? AND protectorate_faction_id = users.faction_id) AS suzerain
+         FROM users WHERE id = ?",
+    )
+        .bind(season_id)
         .bind(uid)
         .fetch_optional(&mut *tx)
         .await
@@ -231,9 +236,14 @@ pub(super) async fn execute_develop_action(
     state.invalidate_factions_only_cache();
 
     state.broadcast_diff_frame(encode_dev_diff_batch(dev_ver, &[(msg.x, msg.y, next_dev)]));
+    let mut affected = vec![my_faction_i64];
+    if rules_cfg.protectorate_point_tribute_pct > 0 {
+        affected.extend(row.get::<Option<i64>, _>("suzerain"));
+    }
     let points_ev = serde_json::json!({
         "type": "faction_points_updated",
         "faction_id": my_faction_id,
+        "affected_faction_ids": affected,
     });
     state.broadcast_event_frame(encode_event_json(&points_ev.to_string()));
 

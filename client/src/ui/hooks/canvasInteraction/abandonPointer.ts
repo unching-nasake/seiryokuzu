@@ -8,6 +8,7 @@ import {
   AbandonCellStrokeState,
   AbandonEditTool,
   AbandonRectDragState,
+  AbandonSelectionUpdate,
 } from '../useAbandonController';
 import { RefBox } from '../useNotificationController';
 
@@ -31,7 +32,7 @@ export interface AbandonPointerDeps {
   abandonRectDragRef?: RefBox<AbandonRectDragState | null>;
   abandonCellStrokeRef?: RefBox<AbandonCellStrokeState | null>;
   abandonEditEpochRef?: RefBox<number>;
-  syncAbandonSelectedKeys?: (nextSet: Set<number>) => void;
+  syncAbandonSelectedKeys?: (update: AbandonSelectionUpdate) => boolean;
   requestOverlayRedraw: () => void;
 }
 
@@ -78,13 +79,16 @@ export function interruptAbandonForPinch(deps: AbandonPointerDeps): void {
   if (
     stroke &&
     (curEpoch === undefined || stroke.editEpoch === curEpoch) &&
-    stroke.snapshotBefore &&
+    stroke.undoKey !== undefined &&
     stroke.isTouch &&
     !stroke.movedCell &&
     stroke.startedAt !== undefined &&
     performance.now() - stroke.startedAt < 400
   ) {
-    deps.syncAbandonSelectedKeys?.(stroke.snapshotBefore);
+    deps.syncAbandonSelectedKeys?.({
+      mode: stroke.mode === 'add' ? 'remove' : 'add',
+      keys: [stroke.undoKey],
+    });
   }
 }
 
@@ -157,7 +161,7 @@ export function handleAbandonPointerDown(
   }
 
   if (tool === 'cell' || tool === 'erase') {
-    const snapshotBefore = new Set(deps.abandonSelectedKeysRef.current);
+    let undoKey: number | undefined;
     const key = cellKey(bx, by, bw);
     const strokeMode: 'add' | 'remove' =
       tool === 'erase' || e.altKey
@@ -169,20 +173,9 @@ export function handleAbandonPointerDown(
     if (inBoard) {
       visited.add(key);
       const snap = sabTrySnapshotRead(buf.ctrl, () => isOwnOccupied(buf.rawCells, key, myFid));
-      if (snap.ok && snap.value) {
-        const nextSet = new Set(deps.abandonSelectedKeysRef.current);
-        let changed = false;
-        if (strokeMode === 'add' && !nextSet.has(key)) {
-          nextSet.add(key);
-          changed = true;
-        } else if (strokeMode === 'remove' && nextSet.has(key)) {
-          nextSet.delete(key);
-          changed = true;
-        }
-        if (changed) {
-          deps.syncAbandonSelectedKeys(nextSet);
-          playSelectSound();
-        }
+      if (snap.ok && snap.value && deps.syncAbandonSelectedKeys({ mode: strokeMode, keys: [key] })) {
+        undoKey = key;
+        playSelectSound();
       }
     }
     deps.abandonCellStrokeRef.current = {
@@ -195,7 +188,7 @@ export function handleAbandonPointerDown(
       isTouch: e.pointerType !== 'mouse',
       startedAt: performance.now(),
       movedCell: false,
-      snapshotBefore,
+      undoKey,
       ...(deps.abandonEditEpochRef ? { editEpoch: deps.abandonEditEpochRef.current } : {}),
     };
     return true;
@@ -271,21 +264,10 @@ export function handleAbandonPointerMove(
         );
         if (snap.ok) {
           for (const k of candidateKeys) stroke.visited.add(k);
-          if (snap.value.length > 0) {
-            const nextSet = new Set(deps.abandonSelectedKeysRef.current);
-            let changed = false;
-            for (const k of snap.value) {
-              if (stroke.mode === 'add') {
-                if (!nextSet.has(k)) {
-                  nextSet.add(k);
-                  changed = true;
-                }
-              } else if (nextSet.has(k)) {
-                nextSet.delete(k);
-                changed = true;
-              }
-            }
-            if (changed) deps.syncAbandonSelectedKeys(nextSet);
+          if (deps.syncAbandonSelectedKeys({ mode: stroke.mode, keys: snap.value })) {
+            // 自分の編集で進んだ世代だけを引き継ぐ。外部からの変更時は上の判定で中断する。
+            stroke.editEpoch = deps.abandonEditEpochRef?.current;
+            if (!stroke.movedCell) stroke.undoKey = snap.value[0];
           }
         }
       }
@@ -338,24 +320,8 @@ export function handleAbandonPointerUp(deps: AbandonPointerDeps, e: PointerEvent
           myFid
         )
       );
-      if (snap.ok && snap.value.length > 0) {
-        const nextSet = new Set(deps.abandonSelectedKeysRef.current);
-        let changed = false;
-        for (const k of snap.value) {
-          if (rectDrag.mode === 'add') {
-            if (!nextSet.has(k)) {
-              nextSet.add(k);
-              changed = true;
-            }
-          } else if (nextSet.has(k)) {
-            nextSet.delete(k);
-            changed = true;
-          }
-        }
-        if (changed) {
-          deps.syncAbandonSelectedKeys(nextSet);
-          playSelectSound();
-        }
+      if (snap.ok && deps.syncAbandonSelectedKeys({ mode: rectDrag.mode, keys: snap.value })) {
+        playSelectSound();
       }
     }
     deps.abandonRectDragRef!.current = null;

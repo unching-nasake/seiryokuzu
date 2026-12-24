@@ -1,3 +1,4 @@
+import { memo } from 'preact/compat';
 import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { TimelapseFrameMeta, TimelapseSeason } from '../shared/protocol';
 import {
@@ -9,6 +10,27 @@ import {
 import { OVERLAY_LABELS } from './appHelpers';
 import { IconDownload, IconHelp, IconSliders, IconTrophy } from './Icons';
 import { useCompactViewport } from './useCompactViewport';
+
+// 再生位置・読み込み状態の更新から、目盛りの生成と差分比較を切り離す。
+const EventMarkers = memo(function EventMarkers({
+  eventMarkers,
+  frameCount,
+}: {
+  eventMarkers: readonly TimelapseSeekbarEventMarker[];
+  frameCount: number;
+}) {
+  return (
+    <div class="timelapse-event-markers" aria-hidden="true">
+      {eventMarkers.map((m) => (
+        <span
+          key={`${m.index}-${m.kind}`}
+          class={`timelapse-event-marker kind-${m.kind}`}
+          style={{ left: `${(m.index / (frameCount - 1)) * 100}%` }}
+        />
+      ))}
+    </div>
+  );
+});
 
 export interface TimelapseSeasonControls {
   seasons: TimelapseSeason[];
@@ -526,15 +548,7 @@ export function TimelapseBar(props: TimelapseBarProps) {
         <>
       <div class="timelapse-slider-wrap">
         {eventMarkers.length > 0 && timelapseFrames.length > 1 && (
-          <div class="timelapse-event-markers" aria-hidden="true">
-            {eventMarkers.map((m) => (
-              <span
-                key={`${m.index}-${m.kind}`}
-                class={`timelapse-event-marker kind-${m.kind}`}
-                style={{ left: `${(m.index / (timelapseFrames.length - 1)) * 100}%` }}
-              />
-            ))}
-          </div>
+          <EventMarkers eventMarkers={eventMarkers} frameCount={timelapseFrames.length} />
         )}
         <input
           type="range"

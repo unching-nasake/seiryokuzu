@@ -531,6 +531,7 @@ describe('netWorkerHandler (wsSync & session)', () => {
         });
         expect(logicPostMessage).toHaveBeenLastCalledWith({
           type: 'setEncirclementTicks',
+          contentId: expect.any(Number),
           cells: [[cellIdx, 2, 4]],
           boardVersion: 12,
         });
@@ -789,6 +790,7 @@ describe('netWorkerHandler (wsSync & session)', () => {
         });
         expect(logicPostMessage).toHaveBeenCalledWith({
           type: 'setEncirclementTicks',
+          contentId: expect.any(Number),
           cells: [[otherIdx, 5, 2]],
           boardVersion: 10,
         });
@@ -925,6 +927,7 @@ describe('netWorkerHandler (wsSync & session)', () => {
         });
         expect(logicPostMessage).toHaveBeenCalledWith({
           type: 'setEncirclementTicks',
+          contentId: expect.any(Number),
           cells: [
             [cellIdx, 2, 4],
             [otherIdx, 5, 2],

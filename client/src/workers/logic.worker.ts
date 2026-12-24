@@ -25,19 +25,16 @@ import {
 } from '../shared/diplomacy';
 import { computeFactionLabelAnchors } from '../shared/factionLabels';
 
-let cachedInspectWarPairsKey = '';
-let cachedInspectWarAdjMap: Map<number, Set<number>> = new Map();
+// 同一版の要求は同じ交戦ペア配列を参照する。包囲判定が必要なときだけ索引を作る。
+const warIndexes = new WeakMap<Array<[number, number]>, Map<number, Set<number>>>();
 
 function getCachedWarAdjacencyMap(pairs: Array<[number, number]>): Map<number, Set<number>> {
-  let key = `${pairs.length}:`;
-  for (let i = 0; i < pairs.length; i++) {
-    key += `${pairs[i][0]},${pairs[i][1]};`;
+  let index = warIndexes.get(pairs);
+  if (!index) {
+    index = buildWarAdjacencyMap(pairs);
+    warIndexes.set(pairs, index);
   }
-  if (key !== cachedInspectWarPairsKey) {
-    cachedInspectWarPairsKey = key;
-    cachedInspectWarAdjMap = buildWarAdjacencyMap(pairs);
-  }
-  return cachedInspectWarAdjMap;
+  return index;
 }
 import {
   computeActionCost,
@@ -106,7 +103,14 @@ interface PatchSabDirtyMsg {
   preserveEncirclementTicks?: boolean;
 }
 
+type InspectContext = Pick<InspectMsg,
+  'myFactionId' | 'isLoggedIn' | 'support' | 'warFactionIds' | 'allWarPairs' |
+  'truceFactions' | 'protectedFactions' | 'canDeclareWar' | 'canRecolor'
+>;
+let inspectContext: { revision: number; context: InspectContext } | undefined;
+
 interface InspectMsg {
+  revision?: number;
   type: 'inspect';
   requestId: number;
   slot?: 'hover' | 'selected' | 'pendingWar';
@@ -188,6 +192,7 @@ interface InvalidateSabCacheMsg {
 
 interface SetEncirclementTicksMsg {
   type: 'setEncirclementTicks';
+  contentId?: number;
   cells: Array<[number, number, number]>;
   boardVersion?: number;
 }
@@ -202,7 +207,10 @@ type LogicInbound =
   | { type: 'repackOnly'; writtenSeq: number }
   | PatchSabDirtyMsg
   | InvalidateSabCacheMsg
+  | { type: 'advanceEncirclementTicks'; contentId: number; boardVersion: number }
   | SetEncirclementTicksMsg
+  | { type: 'setInspectContext'; revision: number; context: InspectContext }
+  | (Omit<InspectMsg, keyof InspectContext> & { revision: number })
   | InspectMsg
   | RecomputeLabelsMsg
   | ComputeLabelsFromSnapshotMsg
@@ -221,6 +229,8 @@ let lastSnapshotSeq = -1;
 const chunkIndex = new LogicChunkIndex(CHUNK_SIZE);
 let encirclementCache: EncirclementScanCache | null = null;
 let encirclementTicksMap: EncirclementTicksMap = new Map();
+// 全量受信後の Map は枝刈りで縮むだけ。全破棄時には空 Map でも版を失効する。
+let retainedTicks: { contentId: number; size: number } | null = null;
 let encirclementTicksBoardVersion: number | null = null;
 let cachedVisited = new Uint8Array(0);
 let cachedQueue = new Int32Array(0);
@@ -493,6 +503,20 @@ type InspectCellResult =
   | { status: 'ok'; info: HoverInfo | null }
   | { status: 'busy' };
 
+function inspectUnsuppliedKeys(cache: EncirclementScanCache, factionId: number): Set<number> {
+  if (cache.inspectIsolation?.factionId !== factionId) {
+    // 隣接敵の増減と共同参戦勢力の港の開閉も補給可否を変える。
+    const dependencies = new Set([factionId]);
+    for (const [pair, allies] of Object.entries(seaSupplySupport ?? {})) {
+      if (!pair.startsWith(`${factionId}:`)) continue;
+      dependencies.add(Number(pair.split(':')[1]));
+      for (const ally of allies) dependencies.add(ally);
+    }
+    cache.inspectIsolation = { factionId, dependencies, keys: new Set() };
+  }
+  return cache.inspectIsolation.keys;
+}
+
 function inspectCell(msg: InspectMsg): InspectCellResult {
   if (!rawCells) return { status: 'ok', info: null };
   const { x, y, myFactionId, isLoggedIn, mode, selectedColorId, warFactionIds, canDeclareWar, canRecolor, phase } = msg;
@@ -682,6 +706,7 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
         blockedReason = `最大${maxLayers}層に到達しています`;
       } else {
         const scanCells = acquireReadableCells(cellsRef, expectedBoardBytes, true);
+        const cache = getEncirclementCache(bw, bh);
         if (
           scanCells &&
           !isCellSupplied(
@@ -690,11 +715,11 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
             x,
             y,
             myFactionId,
-            getEncirclementCache(bw, bh),
+            cache,
             bh,
             undefined,
             undefined,
-            undefined,
+            inspectUnsuppliedKeys(cache, myFactionId),
             undefined,
             seaSupplySupport
           )
@@ -1171,13 +1196,13 @@ let labelRetryTimer: number | null = null;
 let pendingLabelGen: number | undefined;
 const pendingInspectRetries = new Map<
   InspectSlot,
-  { msg: Extract<LogicInbound, { type: 'inspect' }>; timer: number }
+  { msg: InspectMsg; timer: number }
 >();
 let multiPlanRetryTimer: number | null = null;
 let pendingMultiPlanMsg: Extract<LogicInbound, { type: 'planMultiSelect' }> | null = null;
 const MAX_SEQLOCK_RETRIES = 6;
 
-function resolveInspectSlot(msg: Extract<LogicInbound, { type: 'inspect' }>): InspectSlot {
+function resolveInspectSlot(msg: InspectMsg): InspectSlot {
   return msg.slot ?? 'hover';
 }
 
@@ -1371,13 +1396,13 @@ function scheduleMultiPlanRetry(
 }
 
 function scheduleInspectRetry(
-  msg: Extract<LogicInbound, { type: 'inspect' }>,
+  msg: InspectMsg,
   attempt = 1
 ): void {
   const slot = resolveInspectSlot(msg);
   clearInspectRetry(slot);
   if (attempt > MAX_SEQLOCK_RETRIES) {
-    self.postMessage({ type: 'inspectFailed', requestId: msg.requestId, slot });
+    self.postMessage({ type: 'inspectFailed', requestId: msg.requestId, revision: msg.revision, slot });
     return;
   }
   const delay = 16 * Math.min(4, attempt);
@@ -1387,6 +1412,7 @@ function scheduleInspectRetry(
     if (res.status === 'ok') {
       self.postMessage({
         type: 'inspectResult',
+        revision: msg.revision,
         requestId: msg.requestId,
         info: res.info,
       });
@@ -1413,14 +1439,21 @@ if (typeof self !== 'undefined') {
     }
     case 'setSeaSupplySupport':
       seaSupplySupport = msg.support;
+      if (encirclementCache) encirclementCache.inspectIsolation = undefined;
+      break;
+    case 'setInspectContext':
+      clearInspectRetry();
+      inspectContext = msg;
       break;
     case 'init': {
+      inspectContext = undefined;
       clearLabelRetry();
       clearInspectRetry();
       clearMultiPlanRetry();
       lastSnapshotSeq = -1;
       chunkIndex.invalidate();
       encirclementCache = null;
+      retainedTicks = null;
       encirclementTicksMap.clear();
       encirclementTicksBoardVersion = null;
       const nextWidth = msg.boardWidth;
@@ -1559,6 +1592,7 @@ if (typeof self !== 'undefined') {
         const newLand = patchU8[pOff + 4] & 0x01;
         const newCore = patchU8[pOff + 7] & 0x01;
         const newFid = patchU8[pOff + 8] | (patchU8[pOff + 9] << 8);
+        if (oldLand !== newLand) encirclementCache = null;
         if (oldLand !== newLand || oldCore !== newCore || oldFid !== newFid) {
           if (oldFid > 0) dirtyFactions.add(oldFid);
           if (newFid > 0) dirtyFactions.add(newFid);
@@ -1609,6 +1643,7 @@ if (typeof self !== 'undefined') {
           }
         } else {
           // 4,096 マス超の SAB 大差分（空バッファ通知）時は個別セルの枝刈りができないため古い包囲経過 Tick を破棄する
+          retainedTicks = null;
           encirclementTicksMap.clear();
           encirclementTicksBoardVersion = null;
         }
@@ -1656,6 +1691,7 @@ if (typeof self !== 'undefined') {
         const newLand = bytes[cellOff] & 0x01;
         const newCore = bytes[cellOff + 3] & 0x01;
         const newFid = bytes[cellOff + 4] | (bytes[cellOff + 5] << 8);
+        if (oldLand !== newLand) encirclementCache = null;
         if (oldLand !== newLand || oldCore !== newCore || oldFid !== newFid) {
           if (oldFid > 0) dirtyFactions.add(oldFid);
           if (newFid > 0) dirtyFactions.add(newFid);
@@ -1671,8 +1707,22 @@ if (typeof self !== 'undefined') {
       }
       break;
     }
+    case 'advanceEncirclementTicks': {
+      if (retainedTicks?.contentId === msg.contentId && retainedTicks.size === encirclementTicksMap.size) {
+        encirclementTicksBoardVersion = msg.boardVersion;
+      } else {
+        self.postMessage({ type: 'encirclementTicksMissing', contentId: msg.contentId });
+      }
+      break;
+    }
     case 'setEncirclementTicks': {
       encirclementTicksMap = buildEncirclementTicksMap(msg.cells);
+      retainedTicks = msg.contentId === undefined
+        ? null
+        : { contentId: msg.contentId, size: encirclementTicksMap.size };
+      if (retainedTicks) {
+        self.postMessage({ type: 'encirclementTicksReady', contentId: retainedTicks.contentId });
+      }
       encirclementTicksBoardVersion =
         typeof msg.boardVersion === 'number' && Number.isFinite(msg.boardVersion)
           ? msg.boardVersion
@@ -1683,12 +1733,16 @@ if (typeof self !== 'undefined') {
       lastSnapshotSeq = -1;
       chunkIndex.invalidate();
       if (msg.resetTerrain) {
+        inspectContext = undefined;
+        clearInspectRetry();
         encirclementCache = null;
+        retainedTicks = null;
         encirclementTicksMap.clear();
         encirclementTicksBoardVersion = null;
       } else {
         clearEncirclementFactionCaches(encirclementCache);
         if (msg.clearEncirclementTicks) {
+          retainedTicks = null;
           encirclementTicksMap.clear();
           encirclementTicksBoardVersion = null;
         }
@@ -1741,14 +1795,23 @@ if (typeof self !== 'undefined') {
       break;
     }
     case 'inspect': {
-      // 再試行でも要求受信時の交戦ペアと補給情報を組み合わせる。
-      msg.seaSupplySupport = seaSupplySupport;
-      clearInspectRetry(resolveInspectSlot(msg));
-      const res = inspectCell(msg);
-      if (res.status === 'ok') {
-        self.postMessage({ type: 'inspectResult', requestId: msg.requestId, info: res.info });
+      // 旧形式の直接要求も受理する。再試行中は要求時点の条件を保持する。
+      let request: InspectMsg;
+      if ('myFactionId' in msg) {
+        request = msg;
       } else {
-        scheduleInspectRetry(msg);
+        if (!inspectContext || msg.revision !== inspectContext.revision) break;
+        request = { ...inspectContext.context, ...msg };
+      }
+      request.seaSupplySupport = seaSupplySupport;
+      clearInspectRetry(resolveInspectSlot(request));
+      const res = inspectCell(request);
+      if (res.status === 'ok') {
+        self.postMessage({
+          type: 'inspectResult', requestId: request.requestId, revision: request.revision, info: res.info,
+        });
+      } else {
+        scheduleInspectRetry(request);
       }
       break;
     }

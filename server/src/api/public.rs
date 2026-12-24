@@ -385,10 +385,35 @@ pub async fn board_snapshot(
     let (snapshot_version, board_width, board_height, compressed, is_stale, season, map, persistent) = if let Some(hit) = lookup() {
         hit
     } else {
-        let _refresh_guard = state.snapshot_refresh_lock.lock().await;
+        // 撮影前から待っていた要求だけに、開始版以上の同一世代の結果を渡す。
+        let start = allow_stale.then(|| {
+            let _board = state.board.read();
+            (
+                state.snapshot_request_id.fetch_add(1, Ordering::Relaxed),
+                state.current_season_id(),
+                state.map_generation.load(Ordering::Acquire),
+                state.snapshot_cache_epoch.load(Ordering::Acquire),
+                state.snapshot_version.load(Ordering::Acquire),
+            )
+        });
+        let mut previous = state.snapshot_refresh_lock.lock().await;
         let mut retries = 0;
         loop {
             if let Some(hit) = lookup() { break hit; }
+            if let (Some((id, season, map, epoch, min)), Some((cutoff, captured_season, c))) =
+                (start, previous.as_ref())
+            {
+                let board = state.board.read();
+                let _cache = state.snapshot_cache.read();
+                if id < *cutoff && season == *captured_season && season == state.current_season_id()
+                    && map == c.map_generation && map == state.map_generation.load(Ordering::Acquire)
+                    && epoch == c.cache_epoch && epoch == state.snapshot_cache_epoch.load(Ordering::Acquire)
+                    && (board.width, board.height) == (c.board_width, c.board_height)
+                    && min <= c.version && c.version < state.snapshot_version.load(Ordering::Acquire)
+                {
+                    break (c.version, c.board_width, c.board_height, c.gz_bytes.clone(), true, season, map, state.persistent_board_generation.load(Ordering::Acquire));
+                }
+            }
             let recheck_cache_epoch = state.snapshot_cache_epoch.load(Ordering::Acquire);
             // 連続塗抹バースト時の再圧縮連発を防ぐため、直近の再構築から最小間隔が未経過なら残時間だけ統合待機する
             let coalesce_wait = {
@@ -408,9 +433,11 @@ pub async fn board_snapshot(
                 }
             }
             // 盤面内容とスナップショットバージョンの不整合を防ぐため同一 board.read() ロック内で一括取得する
-            let (ver, cache_epoch, map_generation, bw, bh, raw_bytes) = {
+            let (cutoff, captured_season, ver, cache_epoch, map_generation, bw, bh, raw_bytes) = {
                 let board = state.board.read();
                 (
+                    state.snapshot_request_id.load(Ordering::Relaxed),
+                    state.current_season_id(),
                     state.snapshot_version.load(Ordering::Acquire),
                     state.snapshot_cache_epoch.load(Ordering::Acquire),
                     state.map_generation.load(Ordering::Acquire),
@@ -419,6 +446,11 @@ pub async fn board_snapshot(
                     board.as_bytes_le().into_owned(),
                 )
             };
+            #[cfg(test)]
+            {
+                state.snapshot_input_bytes.fetch_add(raw_bytes.len() as u64, Ordering::Relaxed);
+                tokio::task::yield_now().await;
+            }
             let compressed =
                 match tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
                     let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
@@ -438,7 +470,8 @@ pub async fn board_snapshot(
 
             let board = state.board.read();
             let mut guard = state.snapshot_cache.write();
-            let same_epoch = state.snapshot_cache_epoch.load(Ordering::Acquire) == cache_epoch
+            let same_epoch = captured_season == state.current_season_id()
+                && state.snapshot_cache_epoch.load(Ordering::Acquire) == cache_epoch
                 && state.map_generation.load(Ordering::Acquire) == map_generation
                 && (board.width, board.height) == (bw, bh);
             let same_version = state.snapshot_version.load(Ordering::Acquire) == ver;
@@ -450,17 +483,19 @@ pub async fn board_snapshot(
                 continue;
             }
             let gz_bytes = Bytes::from(compressed);
-            if !same_version {
-                // 通常塗りで版だけ進んだ場合は現行版専用キャッシュを汚さず、整合済みの圧縮結果だけ返す。
-                // WS 差分キューから連続再生して追いつける呼び出し元だけがこの経路を使う。
-                break (ver, bw, bh, gz_bytes, true, state.current_season_id(), map_generation, state.persistent_board_generation.load(Ordering::Acquire));
-            }
-            *guard = Some(crate::state::CachedSnapshot {
+            let snapshot = crate::state::CachedSnapshot {
                 version: ver, cache_epoch, map_generation,
                 board_width: bw, board_height: bh,
                 gz_bytes: gz_bytes.clone(),
                 cached_at: std::time::Instant::now(),
-            });
+            };
+            if !same_version {
+                // 現行版専用のキャッシュには入れず、WS 差分で追いつける待機者に限る。
+                *previous = Some((cutoff, captured_season, snapshot));
+                break (ver, bw, bh, gz_bytes, true, captured_season, map_generation, state.persistent_board_generation.load(Ordering::Acquire));
+            }
+            *previous = None;
+            *guard = Some(snapshot);
             break (ver, bw, bh, gz_bytes, false, state.current_season_id(), map_generation, state.persistent_board_generation.load(Ordering::Acquire));
         }
     };

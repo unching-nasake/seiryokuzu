@@ -2,6 +2,7 @@ import { level, diplomacyChanges, emit, tint } from './mapEffects';
 import { buildAutoPaintHud, buildCessionHud } from './editorHud';
 import { useBoardViewState } from './hooks/useBoardViewState';
 import { useMapPreferences } from './hooks/useMapPreferences';
+import { createGeographySignal } from './hooks/useProtectorateConnectivity';
 import { useLiveSignal } from './hooks/useLiveSignal';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
@@ -113,6 +114,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   } = useBoardViewState();
   const [user, setUser] = useState<UserProfile | null>(null);
   const [factions, setFactions] = useState<FactionSummary[]>([]);
+  const [pointRefreshSeq, setPointRefreshSeq] = useState(0);
   const [factionRefreshSeq, setFactionRefreshSeq] = useState<number>(0);
   const [diplomacy, setDiplomacy] = useState<DiplomacyState>({
     wars: [],
@@ -163,6 +165,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   const [soundMuted, setSoundMutedState] = useState<boolean>(isSoundMuted);
   const iosPwaHint = isIosNonStandaloneBrowser();
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+  const [geography] = useState(createGeographySignal);
   const [subscribeSummary, notifySummary] = useLiveSignal();
   const [cessionActionSeq, setCessionActionSeq] = useState(0);
   const [boardSummarySeq, setBoardSummarySeq] = useState(0);
@@ -1466,6 +1469,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     setNotifications,
     setPinnedFactionId,
     setFactionRefreshSeq,
+    setPointRefreshSeq,
+    notifyGeography: geography.notify,
     setLogsLiveSignal,
     setLogsResetSignal,
     setOnlineUsersLiveSignal,
@@ -2522,7 +2527,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         onlineCountWsGenRef={onlineCountWsGenRef}
         setOnlineUserCount={setOnlineUserCount}
         factionRefreshSeq={factionRefreshSeq}
-        boardSyncSeq={boardSummarySeq + cessionActionSeq}
+        pointRefreshSeq={pointRefreshSeq}
+        subscribeGeography={geography.subscribe}
         subscribeLogsLive={subscribeLogsLive}
         logsResetSignal={logsResetSignal}
         subscribeOnlineUsersLive={subscribeOnlineUsersLive}

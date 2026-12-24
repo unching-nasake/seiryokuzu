@@ -10,6 +10,46 @@ import { CELL_BYTES } from './protocol';
 import { baseParams, createLandBoard, naiveNearestOwnedDist, setCell } from './multiPaint.testHelpers';
 
 describe('multiPaint (alliance & core)', () => {
+  it.each([1, 2])('中核連結済み10万マスの縁を%dマス取得しても既存領土を再走査しない', (count) => {
+    const width = 1000;
+    const height = 500;
+    const raw = new Uint8Array(width * height * CELL_BYTES);
+    for (let i = 0; i < width * height; i++) raw[i * CELL_BYTES] = 1;
+    for (let i = 0; i < 100_000; i++) {
+      setCell(raw, width, i % width, Math.floor(i / width), { factionId: 1, layers: 1, isCore: i === 0 });
+    }
+    const cache = createEncirclementScanCache(width, height);
+    const connected = ensureFactionCoreConnectedCells(raw, width, height, 1, cache);
+    expect(connected.size).toBe(100_000);
+    let reads = 0;
+    const counted = new Proxy(raw, {
+      get(target, prop) {
+        if (typeof prop === 'string' && Number(prop) >= 0) reads++;
+        return Reflect.get(target, prop, target);
+      },
+    });
+    const cells = Array.from({ length: count }, (_, i) => ({ x: 500, y: 100 + i }));
+    const plan = planMultiSelectExecution(counted, width, cells, baseParams({ encirclementCache: cache }),
+      (_, y) => y - 99, () => 500, height);
+    expect(plan.executable.map(({ x, y }) => ({ x, y }))).toEqual(cells);
+    expect(connected.size).toBe(100_000);
+    expect(reads).toBeLessThan(500);
+  });
+
+  it('橋が開通すると孤立成分の遠端の重ね塗りと隣接取得を解放する', () => {
+    const raw = createLandBoard(12);
+    for (const x of [0, 1, 3, 4, 5, 6, 7, 8]) {
+      setCell(raw, 12, x, 1, { factionId: 1, layers: 1, isCore: x === 0 });
+    }
+    const plan = planMultiSelectExecution(raw, 12, [9, 8, 2].map(x => ({ x, y: 1 })),
+      baseParams(), () => 1, x => x);
+    expect(plan.executable.map(c => [c.x, c.kind, c.costAp])).toEqual([
+      [2, 'claim', DEFAULT_COST_CONFIG.claim_cost],
+      [9, 'claim', DEFAULT_COST_CONFIG.claim_cost],
+      [8, 'reinforce', DEFAULT_COST_CONFIG.reinforce_cost],
+    ]);
+  });
+
   it('先行開戦で自動参戦する場合だけ保護中の同盟員を後続候補に戻す', () => {
     const buf = createLandBoard(6);
     setCell(buf, 6, 1, 1, { factionId: 1, layers: 1, isCore: true });

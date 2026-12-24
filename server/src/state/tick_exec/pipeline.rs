@@ -314,6 +314,7 @@ impl AppState {
             mut tick_encirclement,
             mut report,
             updated_topology,
+            wars_for_tick,
             support_for_tick,
             faction_colors_for_tick,
             pre_extinct_factions,
@@ -432,6 +433,7 @@ impl AppState {
                     tmp_board.cell_encirclement,
                     report,
                     updated_topo,
+                    wars_for_tick,
                     support_for_tick,
                     faction_colors_for_tick,
                     pre_extinct_factions,
@@ -558,7 +560,7 @@ impl AppState {
                 &pre_extinct_factions,
                 updated_topology.clone(),
                 war_rows,
-                support_for_tick,
+                support_for_tick.clone(),
             )
             .await?
         };
@@ -569,20 +571,14 @@ impl AppState {
         let mut stats_recalc_ms = 0u128;
         if auto_sim.stats_changed {
             let stats_started = Instant::now();
-            let (cells_back, dev_back, updated_stats, updated_incomes) = tokio::task::spawn_blocking(move || {
-                let (stats, incomes) = crate::tick::collect_faction_stats_and_income(
-                    &final_cells,
-                    &final_development,
-                    board_width,
-                );
-                (final_cells, final_development, stats, incomes)
+            let (cells_back, updated_stats) = tokio::task::spawn_blocking(move || {
+                let stats = crate::tick::collect_faction_stats(&final_cells, board_width);
+                (final_cells, stats)
             })
             .await
             .map_err(|e| format!("勢力統計再集計タスク失敗: {}", e))?;
             final_cells = cells_back;
-            final_development = dev_back;
             report.faction_stats = updated_stats;
-            report.faction_incomes = updated_incomes;
             stats_recalc_ms = stats_started.elapsed().as_millis();
         }
 
@@ -856,6 +852,8 @@ impl AppState {
                 encirclement_diff: &encirclement_diff,
                 cleared_enc_ids: &cleared_enc_ids,
                 changed_ownership: &changed_ownership,
+                wars_for_tick: &wars_for_tick,
+                support_for_tick: support_for_tick.as_ref(),
                 planned_conditional_ceasefires: &planned_conditional_ceasefires,
             })
             .await?;

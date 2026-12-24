@@ -9,7 +9,7 @@ export {
   type LogVisibilityBadgeMeta,
 } from '../../shared/logExport';
 
-const MAX_LIVE_LOGS = 500;
+export const MAX_LIVE_LOGS = 500;
 
 export const LOG_TABS: Array<{ key: Exclude<PlayerLogCategory, 'ap'>; label: string }> = [
   { key: 'all', label: 'すべて' },

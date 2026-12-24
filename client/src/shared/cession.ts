@@ -205,6 +205,42 @@ export function compressCellKeysToSpans(
   return spans;
 }
 
+/**
+ * 編集した行だけを再圧縮する。未変更行のスパンは読み取り専用で再利用し、
+ * 送信済みのプレビューと同じ配列・タプルを上書きしない。
+ */
+export function updateCellSpanRows(
+  previous: readonly CessionSpan[],
+  cellKeys: ReadonlySet<number>,
+  changedRows: ReadonlySet<number>,
+  boardWidth: number,
+  boardHeight: number
+): CessionSpan[] {
+  if (!cellKeys.size || boardWidth <= 0 || boardHeight <= 0) return [];
+  const spans: CessionSpan[] = [];
+  let i = 0;
+  for (let y = 0; y < boardHeight; y++) {
+    const changed = changedRows.has(y);
+    while (i < previous.length && previous[i][0] === y) {
+      if (!changed) spans.push(previous[i]);
+      i++;
+    }
+    if (!changed) continue;
+    const row = y * boardWidth;
+    let start = -1;
+    for (let x = 0; x < boardWidth; x++) {
+      if (cellKeys.has(row + x)) {
+        if (start < 0) start = x;
+      } else if (start >= 0) {
+        spans.push([y, start, x - 1]);
+        start = -1;
+      }
+    }
+    if (start >= 0) spans.push([y, start, boardWidth - 1]);
+  }
+  return spans;
+}
+
 /** 選択セル集合のうち、盤面上で現在対象勢力が所有する有効陸地マスのみを水平スパンへ圧縮する */
 export function filterActiveFactionSpans(
   rawCells: Uint8Array,

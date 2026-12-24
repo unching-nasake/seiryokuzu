@@ -1,3 +1,4 @@
+import { inspectContexts } from './inspectSync';
 import { finishSnapshotLabels } from '../../../timelapse-standalone/playback';
 import { Dispatch, StateUpdater } from 'preact/hooks';
 import { BoardGLRenderer } from '../../../renderer/glRenderer';
@@ -164,6 +165,10 @@ export function createLogicWorkerMessageHandler(
 
   return (ev: MessageEvent) => {
     const msg = ev.data;
+    if ((msg.type === 'inspectResult' || msg.type === 'inspectFailed') && msg.revision !== undefined) {
+      const worker = deps.logicWorkerRef.current;
+      if (!worker || inspectContexts.get(worker)?.revision !== msg.revision) return;
+    }
     if (msg.type === 'inspectResult') {
       const info = msg.info as HoverInfo | null;
       if (msg.requestId === deps.hoverInspectReqIdRef.current) {
@@ -172,8 +177,10 @@ export function createLogicWorkerMessageHandler(
         retryTargetKeys.hover = null;
         if (deps.hoverInspectFailedRef) deps.hoverInspectFailedRef.current = false;
         deps.hoverInfoRef.current = info;
+        // 版付き要求では選択を独立に再照会するため、軽量なホバー結果で上書きしない。
         const sel = deps.stateRef.current.selectedCell;
         if (
+          msg.revision === undefined &&
           sel &&
           info &&
           info.x === sel.x &&

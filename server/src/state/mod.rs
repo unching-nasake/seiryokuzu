@@ -345,7 +345,11 @@ pub struct AppState {
     /// SQLite の entity_generation。盤面読み取りロック内で応答の内容と同時に取得する。
     pub persistent_board_generation: AtomicI64,
     pub tick_schedule_reset_gen: AtomicU64,
-    pub snapshot_refresh_lock: tokio::sync::Mutex<()>,
+    pub snapshot_request_id: AtomicU64,
+    // 圧縮中に旧版になった結果は撮影前の待機者だけに渡す。
+    pub snapshot_refresh_lock: tokio::sync::Mutex<Option<(u64, i64, CachedSnapshot)>>,
+    #[cfg(test)]
+    pub snapshot_input_bytes: AtomicU64,
     pub snapshot_cache: parking_lot::RwLock<Option<CachedSnapshot>>,
     pub snapshot_cache_epoch: AtomicU64,
     pub snapshot_version: AtomicU64,
@@ -666,7 +670,10 @@ impl AppState {
             map_generation: Arc::default(),
             persistent_board_generation: AtomicI64::new(0),
             tick_schedule_reset_gen: AtomicU64::new(0),
-            snapshot_refresh_lock: tokio::sync::Mutex::new(()),
+            snapshot_request_id: AtomicU64::new(0),
+            snapshot_refresh_lock: tokio::sync::Mutex::new(None),
+            #[cfg(test)]
+            snapshot_input_bytes: AtomicU64::new(0),
             snapshot_cache: parking_lot::RwLock::new(None),
             snapshot_cache_epoch: AtomicU64::new(0),
             snapshot_version: AtomicU64::new(0),

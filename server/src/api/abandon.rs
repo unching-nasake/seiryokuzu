@@ -571,8 +571,10 @@ pub async fn confirm_abandon_territory(
             return api_err(StatusCode::FORBIDDEN, "占領地を放棄する権限がありません");
         }
 
-        let extinct_row: Option<i64> = match sqlx::query_scalar(
-            "SELECT is_extinct FROM factions WHERE id = ? AND season_id = ?",
+        let extinct_row: Option<(i64, Option<i64>)> = match sqlx::query_as(
+            "SELECT is_extinct, (SELECT suzerain_faction_id FROM protectorates
+             WHERE season_id = f.season_id AND protectorate_faction_id = f.id)
+             FROM factions f WHERE id = ? AND season_id = ?",
         )
         .bind(faction_id)
         .bind(season_id)
@@ -582,13 +584,13 @@ pub async fn confirm_abandon_territory(
             Ok(v) => v,
             Err(e) => return api_internal_err("勢力状態確認失敗", e),
         };
-        match extinct_row {
+        let suzerain = match extinct_row {
             None => return api_err(StatusCode::NOT_FOUND, "勢力が見つかりません"),
-            Some(v) if v != 0 => {
+            Some((v, _)) if v != 0 => {
                 return api_err(StatusCode::CONFLICT, "滅亡した勢力では占領地を放棄できません")
             }
-            Some(_) => {}
-        }
+            Some((_, suzerain)) => suzerain,
+        };
 
         let snapshot_matches = season_id == snapshot_season
             && map_gen == snapshot_map_gen
@@ -825,8 +827,13 @@ pub async fn confirm_abandon_territory(
             }
         }
 
+        let mut affected = vec![faction_id];
+        if rules.protectorate_point_tribute_pct > 0 {
+            affected.extend(suzerain);
+        }
         let pts_ev = serde_json::json!({
             "type": "faction_points_updated",
+            "affected_faction_ids": affected,
             "faction_id": faction_id,
         });
         state.broadcast_event_frame(encode_event_json(&pts_ev.to_string()));
