@@ -172,7 +172,10 @@ void main() {
       (extractFaction(sampleBoard(cellCoord + ivec2( 1, 0))) != SEA_FACTION_ID ? 1u : 0u) |
       (extractFaction(sampleBoard(cellCoord + ivec2( 0,-1))) != SEA_FACTION_ID ? 1u : 0u) |
       (extractFaction(sampleBoard(cellCoord + ivec2( 0, 1))) != SEA_FACTION_ID ? 1u : 0u);
+    // 静かな波紋は世界座標に固定し、遠景のちらつきを抑える。
+    float ripple = sin(boardPos.y * 1.3 + sin(boardPos.x * 0.37 + boardPos.y * 0.2));
     color = mix(SEA_COLOR, vec3(0.11, 0.22, 0.34), float(nearLand) * 0.45);
+    color += vec3(0.009, 0.016, 0.020) * smoothstep(0.88, 1.0, ripple) * smoothstep(0.9, 3.0, u_zoom);
   } else {
     uvec4 fmeta = fid > 0u ? sampleFactionMeta(fid) : uvec4(0u);
     uint relation = fmeta.r;
@@ -181,6 +184,9 @@ void main() {
     if (fid == 0u) {
       float checker = float((cellCoord.x + cellCoord.y) & 1);
       color = mix(LAND_BASE, LAND_ALT, checker * 0.45);
+      vec2 grain = floor(boardPos * vec2(2.0, 5.0));
+      float fiber = fract(52.982 * fract(dot(grain, vec2(0.06711, 0.00584))));
+      color += (fiber - 0.5) * 0.026 * smoothstep(3.0, 8.0, u_zoom);
     } else {
       if (u_overlayMode == 0) {
         color = samplePalette(colorId);
@@ -306,6 +312,20 @@ void main() {
           ? vec3(1.0, 0.25, 0.20)
           : (relation == 1u ? vec3(0.98, 0.96, 0.72) : vec3(0.08, 0.10, 0.14));
         color = mix(color, borderCol, 0.78 * borderZoomFade);
+      }
+
+      // セルが画素より小さくても、隣の画面上の点と所有者が異なる場所に輪郭を残す。
+      if (borderZoomFade < 1.0 && u_overlayMode <= 1) {
+        float stepSize = 1.0 / u_zoom;
+        uint east = extractFaction(sampleBoard(ivec2(floor(boardPos + vec2(stepSize, 0.0)))));
+        uint south = extractFaction(sampleBoard(ivec2(floor(boardPos + vec2(0.0, stepSize)))));
+        bool frontier = (east != fid && east != SEA_FACTION_ID) || (south != fid && south != SEA_FACTION_ID);
+        if (frontier) {
+          vec3 ink = relation == 1u ? vec3(1.0, 0.88, 0.45)
+            : relation == 2u ? vec3(1.0, 0.40, 0.20) : vec3(0.05, 0.08, 0.14);
+          float weight = relation == 2u ? 0.62 + 0.25 * warPulse : (relation == 1u ? 0.72 : 0.46);
+          color = mix(color, ink, weight * (1.0 - borderZoomFade));
+        }
       }
 
       // 注目勢力（ホバー・タップ対象）の点滅ハイライト

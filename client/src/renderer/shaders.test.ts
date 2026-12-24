@@ -302,3 +302,10 @@ describe('非標準表示モードでの点滅・ハイライト視認性シェ�
     }
   });
 });
+
+it('標準・勢力色の遠景では画面上の隣接点を比較して国境を補完する', () => {
+  expect(FRAGMENT_SHADER_SRC).toContain('borderZoomFade < 1.0 && u_overlayMode <= 1');
+  expect(FRAGMENT_SHADER_SRC).toContain('float stepSize = 1.0 / u_zoom');
+  expect(FRAGMENT_SHADER_SRC).toContain('east != fid && east != SEA_FACTION_ID');
+  expect(FRAGMENT_SHADER_SRC).toContain('south != fid && south != SEA_FACTION_ID');
+});
