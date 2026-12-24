@@ -1,6 +1,72 @@
 use super::*;
 
 #[tokio::test]
+async fn auto_paint_large_recolor_preserves_reserve_and_mixed_claim() {
+    let pool = init_memory_db().await.unwrap();
+    let mut board = Board::from_terrain(1000, 500, &vec![1; 500_000]);
+    let core = board.idx(999, 499);
+    board.cells[core].faction_id = 1;
+    board.cells[core].color_id = 5;
+    board.cells[core].layers = 1;
+    board.cells[core].set_core(true);
+    let state = AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1);
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, allow_auto_paint, created_at)
+         VALUES (1, 1, 'F1', 2, 1, 1, ?)",
+    )
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled,
+          auto_paint_ap_mode, auto_paint_reserve_ap, auto_paint_mode, created_at)
+         VALUES (1, 'artist', 'h', 10, 1, 1, 'reserve', 10, 'targeted', ?)",
+    )
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    for (color, mixed) in [(5, false), (7, false), (7, true)] {
+        if mixed {
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled,
+                  auto_paint_pct, auto_paint_mode, auto_paint_targets, created_at)
+                 VALUES (2, 'painter', 'h', 1, 1, 1, 100, 'targeted', ?, ?)",
+            )
+            .bind(serde_json::json!({"cells":[{"x":998,"y":499}]}).to_string())
+            .bind(&now)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query("UPDATE users SET auto_paint_targets = ? WHERE id = 1")
+            .bind(serde_json::json!({"cells":[{"x":999,"y":499,"color_id":color}]}).to_string())
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        let cells = state.board.read().cells.clone();
+        let sim = state.simulate_auto_paint(
+            1, 1000, 500, cells, vec![0; 500_000], &Default::default(), None, &Default::default(),
+        ).await.unwrap();
+        assert!(sim.deferred_user_ids.is_empty());
+        assert_eq!(sim.updated_cells[core].color_id, color);
+        assert_eq!(sim.updated_cells[core].layers, 1);
+        assert_eq!(sim.updated_cells[core - 1].faction_id, u16::from(mixed));
+        assert_eq!(sim.stats_changed, mixed);
+        assert_eq!(sim.changed_cells.len(), usize::from(color != 5) + usize::from(mixed));
+        assert_eq!(sim.user_updates.len(), sim.changed_cells.len());
+        if color != 5 {
+            let update = sim.user_updates.iter().find(|u| u.uid == 1).unwrap();
+            assert_eq!((update.used_ap, update.recolored), (0, 1));
+            assert_eq!(update.recolored_cells, vec![[999, 499]]);
+        }
+    }
+}
+
+#[tokio::test]
 async fn auto_paint_targeted_applies_custom_colors_with_cell_over_rect_priority_and_zero_ap_recolor() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
