@@ -584,6 +584,7 @@ pub async fn resume(
     resume_at_tick(db, season, a, b, tick).await
 }
 
+#[cfg(test)]
 pub async fn resume_at_tick(
     db: &mut SqliteConnection,
     season: i64,
@@ -591,6 +592,23 @@ pub async fn resume_at_tick(
     b: i64,
     tick: i64,
 ) -> Result<bool, sqlx::Error> {
+    Ok(resume_detail(db, season, a, b, tick).await?.is_some())
+}
+
+#[derive(Clone,Copy)]
+pub struct Resumption {
+    pub defender: i64,
+    pub attacker: i64,
+    pub joining: bool,
+}
+
+pub async fn resume_detail(
+    db: &mut SqliteConnection,
+    season: i64,
+    a: i64,
+    b: i64,
+    tick: i64,
+) -> Result<Option<Resumption>, sqlx::Error> {
     let (a, b) = (a.min(b), a.max(b));
     let pending = sqlx::query_as::<_, (i64, i64)>(
         "DELETE FROM war_wait WHERE (attacker,defender) IN ((?1,?2),(?2,?1))
@@ -668,10 +686,10 @@ pub async fn resume_at_tick(
                 &now,
             )
             .await?;
-            return Ok(true);
+            return Ok(Some(Resumption { defender, attacker, joining }));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 // 交戦ペアが増えた時だけ記録する。正のキーは勢力、負のキーは同盟。

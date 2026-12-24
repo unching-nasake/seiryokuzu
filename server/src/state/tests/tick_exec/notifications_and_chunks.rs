@@ -593,7 +593,7 @@ async fn issue10_same_tick_truce_expiry_and_joint_ceasefire_suppresses_war_start
 
 #[tokio::test]
 async fn truce_expiry_records_actual_defender_or_additional_pair() {
-    for already_active in [false, true] {
+    for (already_active, skipped) in [(false, false), (true, false), (false, true)] {
         let state = state_with_expiring_alliance_truce().await;
         if already_active {
             sqlx::query(
@@ -605,6 +605,12 @@ async fn truce_expiry_records_actual_defender_or_additional_pair() {
             sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,attacker_faction_id,started_at,war_id) VALUES(1,3,4,4,'2026',1)")
                 .execute(&state.pool).await.unwrap();
         }
+        if skipped {
+            sqlx::query("DELETE FROM war_wait")
+                .execute(&state.pool)
+                .await
+                .unwrap();
+        }
         state.execute_hourly_tick(true).await.unwrap();
         let rows: Vec<(String,i64,i64,i64,i64)> = sqlx::query_as(
             "SELECT kind,faction_a,faction_b,json_extract(payload_json,'$.faction_id'),json_extract(payload_json,'$.targets[0]')
@@ -615,6 +621,33 @@ async fn truce_expiry_records_actual_defender_or_additional_pair() {
         } else {
             "war_joined"
         };
+        let expiry:(bool,Option<i64>,bool)=sqlx::query_as("SELECT json_extract(payload_json,'$.resumed_war'),json_extract(payload_json,'$.defender'),json_extract(payload_json,'$.joining') FROM timelapse_events WHERE kind='truce_expired'").fetch_one(&state.pool).await.unwrap();
+        assert_eq!(
+            expiry,
+            (
+                !skipped,
+                (!skipped).then_some(3),
+                !already_active && !skipped
+            )
+        );
+        let logs:Vec<(i64,i64,String)>=sqlx::query_as("SELECT faction_id,target_faction_id,summary FROM player_logs WHERE category='war' AND summary LIKE '停戦満了：%'").fetch_all(&state.pool).await.unwrap();
+        if skipped {
+            assert!(rows.is_empty() && logs.is_empty());
+            continue;
+        }
+        assert_eq!(
+            logs,
+            vec![(
+                3,
+                1,
+                if already_active {
+                    "停戦満了：追加交戦開始"
+                } else {
+                    "停戦満了：防衛戦争に自動参戦"
+                }
+                .to_string()
+            )]
+        );
         assert_eq!(rows, vec![(kind.to_string(), 3, 1, 3, 1)]);
     }
 }

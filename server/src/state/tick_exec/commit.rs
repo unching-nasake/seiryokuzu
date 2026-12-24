@@ -468,9 +468,7 @@ impl AppState {
         // 同一Tickで不可侵満了による自動参戦と停戦発効（一括停戦含む）が重なった場合、
         // 停戦発効による不可侵再付与は維持しつつ、確定時点で交戦中でない相手への参戦ログ・交戦開始通知は抑止する。
         for (fa, fb, _name_a, _name_b, _member_uids, resumed) in &mut expired_truce_infos {
-            if !*resumed {
-                continue;
-            }
+            let Some(outcome) = *resumed else { continue };
             let (pair_a, pair_b) = ((*fa).min(*fb), (*fa).max(*fb));
             let still_at_war: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM diplomacy_wars WHERE season_id = ? AND faction_a = ? AND faction_b = ?)",
@@ -488,18 +486,20 @@ impl AppState {
                         season_id,
                         0,
                         "システム",
-                        *fa,
+                        outcome.defender,
                         "war",
-                        "停戦満了：防衛戦争に自動参戦",
+                        if outcome.joining { "停戦満了：防衛戦争に自動参戦" } else { "停戦満了：追加交戦開始" },
                     )
-                    .with_target(*fb),
+                    .with_target(outcome.attacker),
                 )
                 .await
                 .map_err(|e| format!("自動参戦記録失敗: {}", e))?;
             } else {
-                *resumed = false;
+                *resumed = None;
             }
         }
+        let expired_truce_infos: Vec<_> = expired_truce_infos.into_iter()
+            .map(|(a,b,na,nb,users,outcome)| (a,b,na,nb,users,outcome.is_some())).collect();
         // 自動塗りの侵略通知先は更新確定時点の所属メンバーで固定する（コミット後の移籍・離脱の影響を防ぐ）
         let mut core_attack_defender_members: HashMap<u16, Vec<i64>> = HashMap::new();
         if !auto_sim_for_tx.captured_enemy_cells.is_empty() {
