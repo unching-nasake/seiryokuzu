@@ -75,8 +75,11 @@ uvec4 sampleFactionMeta(uint fid) {
 }
 
 vec3 layerHeatmap(uint layers) {
-  // 16層以上の設定時は packCellToRgba8ui 側で 1..15 へ量子化されているため、min(15.0, u_maxLayers) で割合を復元する
-  float t = clamp(float(layers) / max(1.0, min(15.0, float(u_maxLayers))), 0.0, 1.0);
+  if (layers <= 1u) {
+    return vec3(0.42, 0.48, 0.58);
+  }
+  // 16層以上の設定時は packCellToRgba8ui 側で 1層=1, 2層以上=2..15 へ量子化されているため、2..min(15.0, u_maxLayers) で割合を復元する
+  float t = clamp(float(layers - 1u) / max(1.0, min(15.0, float(u_maxLayers)) - 1.0), 0.0, 1.0);
   if (t < 0.33) {
     return mix(vec3(0.20, 0.72, 0.48), vec3(0.96, 0.84, 0.20), t / 0.33);
   } else if (t < 0.66) {

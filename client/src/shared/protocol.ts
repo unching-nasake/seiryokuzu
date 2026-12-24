@@ -1350,7 +1350,7 @@ export function readCellOldCoreTtl(
 /**
  * サーバー 8B Cell データを WebGL2 RGBA8UI テクスチャの 4B テクセルへパッキングする（方式 3A）
  * - R: colorId (8bit)
- * - G: 下位4bit layers (16層以上設定時は 1..15 へ線形量子化) / 上位4bit state4
+ * - G: 下位4bit layers (16層以上設定時は 1層=1, 2層以上=2..15 へ線形量子化) / 上位4bit state4
  *   (0:通常, 1..6:同化進行, 7:旧中核, 8..13:旧中核+同化進行, 14:中核, 15:中核+旧中核)
  * - B,A: factionId (u16 LE)。海マスは GPU_SEA_FACTION_ID (0xFFFF)
  */
@@ -1374,12 +1374,14 @@ export function packCellToRgba8ui(
   const rawLayers = rawBytes[rOff + 2];
   let layers = 0;
   if (rawLayers > 0) {
-    // G 下位 4bit (1..15) に収まるよう、16層以上設定時は線形量子化する
+    // G 下位 4bit (1..15) に収まるよう、16層以上設定時は 1層を 1、2層以上を 2..15 へ線形量子化する
     const cap = Math.max(1, maxLayers);
     if (cap <= 15) {
       layers = Math.min(15, rawLayers);
+    } else if (rawLayers === 1) {
+      layers = 1;
     } else {
-      layers = Math.min(15, Math.max(1, Math.round((rawLayers * 15) / cap)));
+      layers = Math.min(15, Math.max(2, 2 + Math.round(((rawLayers - 2) * 13) / (cap - 2))));
     }
   }
   const isCore = (rawBytes[rOff + 3] & 1) !== 0;

@@ -106,10 +106,14 @@ describe('protocol binary helpers and converters', () => {
     expect(gpu[26]).toBe(0);
     expect(gpu[27]).toBe(0);
 
-    // maxLayers > 15 (例: 30) のときは layers を 1..15 へ線形量子化し、maxLayers <= 15 では無劣化維持
+    // maxLayers > 15 (例: 30) のときは 1層を 1、2層以上を 2..15 へ線形量子化し、maxLayers <= 15 では無劣化維持
     writeRawCell(raw, 7, { terrain: 1, colorId: 12, layers: 1, factionId: 3 });
     packCellToRgba8ui(raw, 7, gpu, 10, 30);
     expect(gpu[29] & 0x0f).toBe(1);
+
+    writeRawCell(raw, 7, { terrain: 1, colorId: 12, layers: 2, factionId: 3 });
+    packCellToRgba8ui(raw, 7, gpu, 10, 30);
+    expect(gpu[29] & 0x0f).toBe(2);
 
     writeRawCell(raw, 7, { terrain: 1, colorId: 12, layers: 15, factionId: 3 });
     packCellToRgba8ui(raw, 7, gpu, 10, 30);
@@ -148,9 +152,9 @@ describe('protocol binary helpers and converters', () => {
     writeRawCell(raw, 0, { terrain: 0, colorId: 0, layers: 0 });
     writeRawCell(raw, 3, { terrain: 1, colorId: 255, layers: 10, isCore: true, factionId: 300 });
 
-    // 標準の100層では10層を round(10 * 15 / 100) = 2 に量子化する
+    // 標準の100層では10層を 2 + round((10 - 2) * 13 / (100 - 2)) = 3 に量子化する
     packAllCellsToRgba8ui(raw, gpu, size, 10);
-    expect(gpu[13]).toBe(2 | (14 << 4));
+    expect(gpu[13]).toBe(3 | (14 << 4));
 
     packAllCellsToRgba8ui(raw, gpu, size, 10, 10);
     expect(Array.from(gpu.slice(0, 4))).toEqual([0, 0, 0xff, 0xff]);

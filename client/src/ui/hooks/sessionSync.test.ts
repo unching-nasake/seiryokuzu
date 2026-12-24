@@ -78,7 +78,7 @@ it('非SABの長方形盤面はルール変更時に末尾まで再パックし�
   } as unknown as Parameters<typeof useRendererDisplaySync>[0]);
   const syncRules = effects.at(-1)!;
   syncRules();
-  expect(board.gpuTex[21] & 15).toBe(5);
+  expect(board.gpuTex[21] & 15).toBe(6);
   expect(uploadFullBoard).toHaveBeenCalledWith(board.gpuTex, 2, undefined, 3);
   timelapseModeRef.current = true;
   board.rawCells[42] = 20;
