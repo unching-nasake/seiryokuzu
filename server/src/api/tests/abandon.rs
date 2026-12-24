@@ -492,3 +492,67 @@ async fn abandon_persists_auto_cancelled_cession_notifications_in_db() {
     }
     assert_eq!(events, 1);
 }
+
+#[tokio::test]
+async fn abandon_rechecks_progress_after_cell_stable_tick() {
+    for supply_cut in [false, true] {
+        let mut board = Board::from_terrain(50, 50, &vec![1; 2500]);
+        let center = board.idx(20, 20);
+        let own_home = board.idx(5, 5);
+        for y in 19..=21 {
+            for x in 19..=21 {
+                let idx = board.idx(x, y);
+                let fid = if idx == center { 2 } else { 1 };
+                board.cells[idx].faction_id = fid;
+                board.cells[idx].color_id = fid as u8;
+                board.cells[idx].layers = 1;
+
+            }
+        }
+        let isolated = board.idx(30, 30);
+        let home = board.idx(10, 10);
+        for (idx, fid) in [(isolated, 1), (home, 2), (own_home, 1)] {
+            board.cells[idx].faction_id = fid;
+            board.cells[idx].color_id = fid as u8;
+            board.cells[idx].layers = 1;
+            board.cells[idx].set_core(idx != isolated);
+        }
+        let state = setup_abandon_state(board).await;
+        state.game_rules.write().supply_cut_abandon_ticks = if supply_cut { 10 } else { 0 };
+        let addr = "127.0.0.1:12345".parse().unwrap();
+        let spans = vec![[20, 19, 19], [30, 30, 30]];
+        let (status, prev) = response_json(preview_abandon_territory(
+            ConnectInfo(addr), State(state.clone()), logout_headers("tok_ab_l"), Path(1),
+            Json(AbandonPreviewPayload { spans: spans.clone() }),
+        ).await).await;
+        assert_eq!(status, StatusCode::OK);
+        let ready = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        *state.abandon_plan_hook.lock() = Some((ready.clone(), resume.clone()));
+        let mut request = tokio::spawn(confirm_abandon_territory(
+            ConnectInfo(addr), State(state.clone()), logout_headers("tok_ab_l"), Path(1),
+            Json(AbandonConfirmPayload {
+                spans, preview_token: prev["preview_token"].as_str().unwrap().to_owned(),
+            }),
+        ));
+        tokio::select! {
+            _ = ready.notified() => {},
+            response = &mut request => panic!("放棄の事前計画前に終了 {:?}", response.unwrap().status()),
+        }
+        let version = state.snapshot_version.load(std::sync::atomic::Ordering::Acquire);
+        state.execute_hourly_tick(true).await.unwrap();
+        assert_eq!(version, state.snapshot_version.load(std::sync::atomic::Ordering::Acquire));
+        let target = if supply_cut { isolated } else { center };
+        let query = "SELECT ticks FROM cell_encirclement WHERE season_id=1 AND cell_idx=?";
+        assert_eq!(state.board.read().cell_encirclement[&target].ticks, 1);
+        assert_eq!(sqlx::query_scalar::<_, i64>(query).bind(target as i64)
+            .fetch_one(&state.pool).await.unwrap(), 1);
+        resume.notify_one();
+        let (status, body) = response_json(request.await.unwrap()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(!state.board.read().cell_encirclement.contains_key(&target));
+        assert_eq!(state.board.read().cells[isolated].faction_id, 0);
+        assert_eq!(sqlx::query_scalar::<_, i64>(query).bind(target as i64)
+            .fetch_optional(&state.pool).await.unwrap(), None);
+    }
+}

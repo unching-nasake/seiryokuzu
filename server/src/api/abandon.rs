@@ -467,7 +467,7 @@ pub async fn confirm_abandon_territory(
         let snapshot_cost_cfg = state.current_cost_config();
         let snapshot_rules = state.current_game_rules();
 
-        // 重い補給クラスタ・維持費前後評価・同期計画は共通操作ロックおよび DB 書込 TX の外で計算する
+        // 重い補給クラスタ・維持費前後評価・差分作成は共通操作ロックおよび DB 書込 TX の外で計算する
         let board_arc = Arc::clone(&state.board);
         let state_for_eval = Arc::clone(&state);
         let spans_for_eval = normalized_spans.clone();
@@ -517,14 +517,7 @@ pub async fn confirm_abandon_territory(
                             dev_diffs.push((x, y, 0));
                         }
                     }
-                    let sync_plan = plan_supply_tick_sync_after_cell_changes(
-                        &board,
-                        &changed_cells,
-                        &wars_for_eval,
-                        support_for_eval.as_ref(),
-                        snapshot_rules.supply_cut_abandon_ticks > 0,
-                    );
-                    Some((changed_cells, changed_coords, painter_diffs, dev_diffs, sync_plan))
+                    Some((changed_cells, changed_coords, painter_diffs, dev_diffs))
                 } else {
                     None
                 };
@@ -537,6 +530,14 @@ pub async fn confirm_abandon_territory(
             Err(e) => return api_internal_err("放棄確定の事前評価失敗", e),
         };
 
+        #[cfg(test)]
+        {
+            let hook = state.abandon_plan_hook.lock().take();
+            if let Some((ready, resume)) = hook {
+                ready.notify_one();
+                resume.notified().await;
+            }
+        }
         let action_guard = state.action_mutex.lock().await;
         if let Err(r) = ensure_active_phase(state.current_phase(), "占領地の放棄") {
             return r;
@@ -634,17 +635,22 @@ pub async fn confirm_abandon_territory(
                 .into_response();
         }
 
-        let Some((changed_cells, changed_coords, painter_diffs, dev_diffs, sync_plan)) =
+        let Some((changed_cells, changed_coords, painter_diffs, dev_diffs)) =
             precomputed_plan
         else {
             return api_err(StatusCode::CONFLICT, "盤面または補給状況が変化したため、内容を再確認してください");
         };
-        let (fresh, chunk_payloads, painter_payloads, dev_payloads) = {
+        let (fresh, chunk_payloads, painter_payloads, dev_payloads, sync_plan) = {
             let board = state.board.read();
+            // セル版が不変でも Tick で包囲・補給経過が進む。経過に依存する計画だけ排他内で作る。
+            let sync_plan = plan_supply_tick_sync_after_cell_changes(
+                &board, &changed_cells, &cur_wars, cur_support.as_ref(),
+                rules.supply_cut_abandon_ticks > 0,
+            );
             let chunk_payloads = board.extract_chunks_bytes_with_diffs(&changed_cells);
             let painter_payloads = board.extract_painter_chunks_bytes_with_diffs(&painter_diffs);
             let dev_payloads = board.extract_development_chunks_bytes_with_diffs(&dev_diffs);
-            (eval.summary, chunk_payloads, painter_payloads, dev_payloads)
+            (eval.summary, chunk_payloads, painter_payloads, dev_payloads, sync_plan)
         };
 
         if let Err(e) = crate::db::save_chunks_in_tx(&mut tx, season_id, &chunk_payloads).await {
