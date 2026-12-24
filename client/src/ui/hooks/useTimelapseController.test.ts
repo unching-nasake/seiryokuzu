@@ -37,7 +37,7 @@ describe('タイムラプスフレーム取得', () => {
     vi.useRealTimers();
   });
 
-  it('8倍速で通信に80msかかる次のコマを重複取得せず表示する', async () => {
+  it.each([80, 180])('8倍速で通信に%dmsかかる次のコマを重複取得せず表示する', async delay => {
     vi.useFakeTimers();
     const doc = new FakeDocument();
     vi.stubGlobal('document', doc);
@@ -51,7 +51,7 @@ describe('タイムラプスフレーム取得', () => {
       })),
     });
     const fetchFrame = vi.fn(async (url: string) => {
-      if (!url.includes('/1?')) await new Promise(resolve => setTimeout(resolve, 80));
+      if (!url.includes('/1?')) await new Promise(resolve => setTimeout(resolve, delay));
       return new Response(new Uint8Array(128));
     });
     vi.stubGlobal('fetch', fetchFrame);
@@ -60,7 +60,7 @@ describe('タイムラプスフレーム取得', () => {
       act(() => host.read().setTimelapseSpeed(8));
       await act(() => host.read().openTimelapse());
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-      for (let i = 0; i < 1000 && host.read().timelapseDisplayedIndex !== 4; i++) {
+      for (let i = 0; i < 1500 && host.read().timelapseDisplayedIndex !== 4; i++) {
         await act(async () => { await vi.advanceTimersByTimeAsync(1); });
       }
       expect(host.read().timelapseDisplayedIndex).toBe(4);

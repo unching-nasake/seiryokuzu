@@ -1,3 +1,4 @@
+import { TimelapsePrefetch } from './timelapsePrefetch';
 import {
   clearSnapshotLabels, enqueueSnapshotLabels, finishSnapshotLabels, labelOwners,
   LABEL_WORKER_TIMEOUT_MS, type SnapshotLabelJob,
@@ -359,12 +360,13 @@ export function useTimelapseController({
   const timelapseModeRef = useRef<boolean>(false);
   timelapseModeRef.current = timelapseMode;
   // 個別フレーム読込とシーズン切替の中断・世代を分離し、旧effectが新シーズン取得を中断しないようにする
-  const prefetchRef = useRef<{
-    meta: TimelapseFrameMeta;
-    season: TimelapseSeason;
-    controller: AbortController;
-    result: ReturnType<typeof loadTimelapseFrame>;
-  } | null>(null);
+  const needsLabels = useCallback((id: number) => {
+    if (showFactionNamesRef.current) return true;
+    const diplomacy = resolveTimelapseDiplomacyState(timelapseDiplomacySnapshotsRef.current, id);
+    return (Boolean(showTimelapseWarLinesRef?.current) && (diplomacy?.wars?.length ?? 0) > 0) ||
+      (rendererRef.current?.overlayMode === 6 && (diplomacy?.protectorates?.length ?? 0) > 0);
+  }, [showFactionNamesRef, showTimelapseWarLinesRef, rendererRef]);
+  const prefetch = useMemo(() => new TimelapsePrefetch(loadTimelapseFrame, needsLabels), [needsLabels]);
   const timelapseAbortRef = useRef<AbortController | null>(null);
   const timelapseSwitchAbortRef = useRef<AbortController | null>(null);
   const timelapseDownloadAbortRef = useRef<AbortController | null>(null);
@@ -417,21 +419,7 @@ export function useTimelapseController({
         }
         return Promise.resolve();
       }
-      const frameDiplomacyForLabels = resolveTimelapseDiplomacyState(
-        timelapseDiplomacySnapshotsRef.current,
-        frameId
-      );
-      const needsWarLabels =
-        Boolean(showTimelapseWarLinesRef?.current) &&
-        (frameDiplomacyForLabels?.wars?.length ?? 0) > 0;
-      const needsProtectorateLabels =
-        rendererRef?.current?.overlayMode === 6 &&
-        (frameDiplomacyForLabels?.protectorates?.length ?? 0) > 0;
-      if (
-        !showFactionNamesRef.current &&
-        !needsWarLabels &&
-        !needsProtectorateLabels
-      ) {
+      if (!needsLabels(frameId)) {
         resolveTimelapseLabelWaiter();
         labelGenRef.current++;
         if (!deferApply) {
@@ -489,6 +477,7 @@ export function useTimelapseController({
       });
     },
     [
+      needsLabels,
       factionLabelsRef,
       labelDirtyRef,
       labelGenRef,
@@ -533,11 +522,7 @@ export function useTimelapseController({
       if (!meta || !renderer || !selected) return false;
 
       timelapseAbortRef.current?.abort();
-      // 次のコマへの移動なら進行中の通信も引き継ぐ。別のシーク先なら破棄する。
-      const pending = prefetchRef.current;
-      prefetchRef.current = null;
-      const prefetched = pending?.meta === meta && pending.season === selected ? pending : null;
-      if (!prefetched) pending?.controller.abort();
+      const prefetched = prefetch.take(meta, selected);
       const controller = prefetched?.controller ?? new AbortController();
       timelapseAbortRef.current = controller;
       const gen = ++timelapseGenRef.current;
@@ -678,6 +663,7 @@ export function useTimelapseController({
       labelFailRetryCountRef,
       labelGenRef,
       rendererRef,
+      prefetch,
       requestTimelapseLabels,
       showFactionNamesRef,
       showTimelapseWarLinesRef,
@@ -964,27 +950,17 @@ export function useTimelapseController({
     };
   }, [timelapseMode, switching, timelapseIndex, timelapseFrames, timelapseRetrySeq, showTimelapseFrameAt, resolveTimelapseLabelWaiter]);
 
-  // 現在のコマの要求を優先し、その直後に次の1コマだけ先読みする。取得済みデータは表示時にLRUへ移す。
+  // 表示要求が先読み済みのコマを引き取った後で、先読み範囲を更新する。
   useLayoutEffect(() => {
-    const meta = timelapseFrames[timelapseIndex + 1];
-    if (!timelapseMode || switching || !timelapsePlaying || !glPlaybackReady || !selected ||
-        !meta || timelapseCacheRef.current.has(meta.id)) {
-      prefetchRef.current?.controller.abort();
-      prefetchRef.current = null;
+    if (!timelapseMode || switching || !timelapsePlaying || !glPlaybackReady || !selected) {
+      prefetch.reset();
       return;
     }
-    const controller = new AbortController();
-    const result = loadTimelapseFrame(meta, selected, controller.signal);
-    // 先読み中は通知せず、表示要求が来たときに元のPromiseからエラーを処理する。
-    void result.catch(() => {});
-    prefetchRef.current = { meta, season: selected, controller, result };
-  }, [timelapseMode, switching, timelapsePlaying, glPlaybackReady, selected, timelapseFrames,
-    timelapseIndex]);
+    prefetch.update(timelapseFrames, timelapseIndex, timelapseSpeed, selected, timelapseCacheRef.current);
+  }, [prefetch, timelapseMode, switching, timelapsePlaying, glPlaybackReady, selected,
+    timelapseFrames, timelapseIndex, timelapseSpeed]);
 
-  useLayoutEffect(() => () => {
-    prefetchRef.current?.controller.abort();
-    prefetchRef.current = null;
-  }, []);
+  useLayoutEffect(() => () => prefetch.reset(), [prefetch]);
 
   // リーダーボードを非表示→表示へ切り替えた際、現在表示中フレームの集計を遅延反映する
   useEffect(() => {
