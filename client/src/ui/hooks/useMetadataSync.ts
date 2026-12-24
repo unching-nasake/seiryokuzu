@@ -192,6 +192,7 @@ export interface UseMetadataSyncParams {
   wsSubscribedKeyRef?: RefBox<string | null>;
   lastRefreshStartedSubscribedKeyRef?: RefBox<string | null>;
   onlineCountFromWsRef: RefBox<boolean>;
+  onlineCountWsGenRef?: RefBox<number>;
   preReloadFactionIdRef: RefBox<number>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   processServerEventRef: RefBox<(e: any, wsGen?: number) => void>;
@@ -285,6 +286,7 @@ export function useMetadataSync({
   wsSubscribedKeyRef,
   lastRefreshStartedSubscribedKeyRef,
   onlineCountFromWsRef,
+  onlineCountWsGenRef,
   preReloadFactionIdRef,
   processServerEventRef,
   pendingUserEventsRef,
@@ -1136,6 +1138,7 @@ export function useMetadataSync({
         inFlightListFactionsCountRef.current = Math.max(0, inFlightListFactionsCountRef.current - 1);
       };
       try {
+      const onlineGen = onlineCountWsGenRef?.current;
       const [seasonRes, factionsRes, diplomacyRes] = await Promise.allSettled([
         api.getSeasonStatus(),
         api.listFactions(),
@@ -1149,7 +1152,7 @@ export function useMetadataSync({
         registrationPolicyReadyRef.current = true;
         setRegistrationPolicyStatus('ready');
         if (
-          !onlineCountFromWsRef.current &&
+          !onlineCountFromWsRef.current && onlineGen === onlineCountWsGenRef?.current &&
           typeof s.online_user_count === 'number' &&
           Number.isFinite(s.online_user_count)
         ) {
@@ -1273,6 +1276,7 @@ export function useMetadataSync({
       notifSeqRef,
       notifServerSyncedKeyRef,
       onlineCountFromWsRef,
+      onlineCountWsGenRef,
       reconcileCeasefireNotifications,
       reconcileCessionNotifications,
       reconcileJoinRequestNotifications,

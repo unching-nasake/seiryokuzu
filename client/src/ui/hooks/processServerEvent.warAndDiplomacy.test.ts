@@ -22,6 +22,19 @@ describe('processServerEvent (war & diplomacy)', () => {
     expect(syncUserAp).toHaveBeenCalledExactlyOnceWith(99);
   });
 
+  it('人数の欠落で旧HTTP世代を失効し、次のWS通知で再びHTTPの上書きを止める', () => {
+    const gen = { current: 0 };
+    const deps = createMockDeps({ onlineCountWsGenRef: gen });
+    processServerEvent({ type: 'online_users', count: 3 }, deps);
+    processServerEvent({ type: 'metadata_resync_required' }, deps);
+    expect(deps.onlineCountFromWsRef.current).toBe(false);
+    expect(gen.current).toBe(2);
+    processServerEvent({ type: 'online_users', count: 2 }, deps);
+    expect(deps.onlineCountFromWsRef.current).toBe(true);
+    expect(gen.current).toBe(3);
+    expect(deps.setOnlineUserCount).toHaveBeenLastCalledWith(2);
+  });
+
   it('個別通知の欠落時だけ通知履歴の強制再取得を予約する', () => {
     const deps = createMockDeps();
     processServerEvent({ type: 'resync_required' }, deps);

@@ -1054,6 +1054,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     wsSubscribedKeyRef,
     lastRefreshStartedSubscribedKeyRef,
     onlineCountFromWsRef,
+    onlineCountWsGenRef,
     preReloadFactionIdRef,
     processServerEventRef,
     pendingUserEventsRef,

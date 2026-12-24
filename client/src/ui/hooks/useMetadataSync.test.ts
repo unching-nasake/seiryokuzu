@@ -140,7 +140,9 @@ it('初期化後の /me 503 では本人情報を消さず再試行する', asyn
   }
 });
 
-it('ゲストの初回 /me 401 が先着しても進行中の公開情報取得（勢力・外交・シーズン）を破棄せず反映する', async () => {
+it.each(['refresh', 'ws', 'gap'])('ゲストの初回 /me 401 先着時も公開情報を反映し人数の新旧を守る %s', async mode => {
+  const onlineCountFromWsRef = { current: false };
+  const onlineCountWsGenRef = { current: 2 };
   vi.useFakeTimers();
   vi.stubGlobal('window', globalThis);
   let resolveSeason!: (v: Awaited<ReturnType<typeof api.getSeasonStatus>>) => void;
@@ -198,7 +200,7 @@ it('ゲストの初回 /me 401 が先着しても進行中の公開情報取得�
       hasWsConnectedOnceRef: { current: false },
       authGenRef: { current: 0 },
       wsGenRef: { current: 1 },
-      onlineCountFromWsRef: { current: false },
+      onlineCountFromWsRef, onlineCountWsGenRef,
       preReloadFactionIdRef: { current: 0 },
       processServerEventRef: { current: vi.fn() },
       pendingUserEventsRef: { current: [] },
@@ -251,12 +253,14 @@ it('ゲストの初回 /me 401 が先着しても進行中の公開情報取得�
     await Promise.resolve();
     expect(netWorkerPost.mock.calls.filter(([m]) => m?.type === 'reconnect')).toHaveLength(0);
 
+    if (mode !== 'refresh') onlineCountWsGenRef.current++;
+    if (mode === 'ws') onlineCountFromWsRef.current = true;
     // 3. 遅れて返った公開情報（シーズン・勢力・公開外交）が破棄されずに反映される
     resolveSeason({
       season_id: 9,
       phase: 'active',
       tick_number: 42,
-      online_user_count: 12,
+      online_user_count: 2,
     } as Awaited<ReturnType<typeof api.getSeasonStatus>>);
     resolveFactions([
       { id: 1, name: 'テスト勢力', color_id: 2, core_count: 10 },
@@ -271,6 +275,8 @@ it('ゲストの初回 /me 401 が先着しても進行中の公開情報取得�
       cession_offers: [],
     } as unknown as Awaited<ReturnType<typeof api.getDiplomacy>>);
     await metaPromise;
+    if (mode === 'refresh') expect(setOnlineUserCount).toHaveBeenCalledWith(2);
+    else expect(setOnlineUserCount).not.toHaveBeenCalled();
 
     expect(setSeason).toHaveBeenCalled();
     expect(setFactions).toHaveBeenCalledWith(
