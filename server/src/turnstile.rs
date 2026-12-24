@@ -106,6 +106,9 @@ pub async fn verify_turnstile_token_with_hostname(
         ))
     })?;
 
+    if !parsed.success && parsed.error_codes.iter().any(|code| code == "internal-error") {
+        return Err(TurnstileVerifyError::Unavailable("Siteverify 内部障害".into()));
+    }
     if !parsed.success {
         return Err(TurnstileVerifyError::Rejected(parsed.error_codes));
     }

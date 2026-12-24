@@ -580,6 +580,9 @@ async fn ally_support_capture_clears_old_painter_and_matches_ranking_and_db() {
         "ally support failed: {}",
         String::from_utf8_lossy(&ally_reply[10..])
     );
+    let len = u16::from_le_bytes([ally_reply[10], ally_reply[11]]) as usize;
+    assert_eq!(&ally_reply[12..12 + len], b"support:2");
+    assert!(crate::protocol::decode_action_result_ap_version(&ally_reply).is_some());
     {
         let b = state.board.read();
         assert_eq!(b.cells[b.idx(11, 10)].faction_id, 2);

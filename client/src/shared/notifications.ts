@@ -372,6 +372,11 @@ function notificationOwner(logoutId?: string): string | undefined {
   return logoutId ? hashNotifFingerprint(logoutId) : undefined;
 }
 
+function parseActionKind(kind: unknown): NotificationItem['actionKind'] {
+  return kind === 'join_request' || kind === 'ceasefire_offer' ||
+    kind === 'cession_offer' || kind === 'point_request' ? kind : undefined;
+}
+
 export function loadStoredNotifications(logoutId?: string): StoredNotificationsPayload | null {
   try {
     const raw = sessionStorage.getItem(NOTIF_STORAGE_KEY);
@@ -408,12 +413,7 @@ export function loadStoredNotifications(logoutId?: string): StoredNotificationsP
       ) {
         continue;
       }
-      const actionKind =
-        item.actionKind === 'join_request' ||
-        item.actionKind === 'ceasefire_offer' ||
-        item.actionKind === 'cession_offer'
-          ? item.actionKind
-          : undefined;
+      const actionKind = parseActionKind(item.actionKind);
       const actionTargetId =
         typeof item.actionTargetId === 'number' && Number.isFinite(item.actionTargetId)
           ? item.actionTargetId
@@ -573,13 +573,7 @@ export function mergeServerNotifications(
     const kind = VALID_NOTIF_KINDS.has(item.kind as NotificationItem['kind'])
       ? (item.kind as NotificationItem['kind'])
       : 'info';
-    const actionKind =
-      item.action_kind === 'join_request' ||
-      item.action_kind === 'ceasefire_offer' ||
-      item.action_kind === 'cession_offer' ||
-      item.action_kind === 'point_request'
-        ? item.action_kind
-        : undefined;
+    const actionKind = parseActionKind(item.action_kind);
     const highlightCells = sanitizeHighlightCells(item.highlight_cells);
     return {
       id: `srv:${item.id}`,

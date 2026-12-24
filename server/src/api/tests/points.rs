@@ -747,7 +747,7 @@ fn ap_distribution_range_and_sampler_include_both_endpoints() {
 
 #[tokio::test]
 async fn send_request_respond_cancel_and_diplomacy_point_proposals() {
-    let (state, _, _, _, _) = setup_points_api_state().await;
+    let (state, payer, _, requester, guest) = setup_points_api_state().await;
     let addr: SocketAddr = "127.0.0.1:12346".parse().unwrap();
 
     // 一般メンバーは送金 403
@@ -924,6 +924,27 @@ async fn send_request_respond_cancel_and_diplomacy_point_proposals() {
         .unwrap();
     assert_eq!(kept, 1, "残高不足時は提案を削除せず保持する必要がある");
 
+    let listen = |uid, token: &str| {
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        state.register_ws_user_sender(uid, token.to_string(), tx);
+        rx
+    };
+    let mut listeners = [listen(payer, "tok_la"), listen(requester, "tok_lb"), listen(guest, "tok_gu")];
+    let mut assert_notices = |expected: [usize; 3]| {
+        for (rx, count) in listeners.iter_mut().zip(expected) {
+            let mut actual = 0;
+            while let Ok(frame) = rx.try_recv() {
+                if frame.first() != Some(&OP_SERVER_EVENT_JSON) { continue; }
+                let event: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+                if event["type"] == "point_request_notice" {
+                    assert_eq!(event, serde_json::json!({"type":"point_request_notice"}));
+                    actual += 1;
+                }
+            }
+            assert_eq!(actual, count);
+        }
+    };
+
     // 残高を充足させると承認成功＆送金＆提案削除
     sqlx::query("UPDATE factions SET points = 1200 WHERE id = 1")
         .execute(&state.pool)
@@ -946,6 +967,7 @@ async fn send_request_respond_cancel_and_diplomacy_point_proposals() {
             .fetch_one(&state.pool)
             .await
             .unwrap();
+    assert_notices([1, 1, 0]);
     assert_eq!((a_pts, b_pts), (200, 1060));
     let remaining_props: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM point_transfer_proposals")
         .fetch_one(&state.pool)
@@ -968,6 +990,7 @@ async fn send_request_respond_cancel_and_diplomacy_point_proposals() {
         .await,
     )
     .await;
+    assert_notices([1, 0, 0]);
     let prop2 = req2["id"].as_i64().unwrap();
     let (status, _) = response_json(
         respond_point_proposal(
@@ -981,11 +1004,21 @@ async fn send_request_respond_cancel_and_diplomacy_point_proposals() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    assert_notices([1, 1, 0]);
     let cnt2: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM point_transfer_proposals")
         .fetch_one(&state.pool)
         .await
         .unwrap();
     assert_eq!(cnt2, 0);
+
+    for title in ["ポイント要求承認", "ポイント要求却下"] {
+        for (uid, expected) in [(payer, vec![true]), (requester, vec![false]), (guest, vec![])] {
+            let reads: Vec<bool> = sqlx::query_scalar(
+                "SELECT is_read FROM user_notifications WHERE user_id = ? AND title = ?",
+            ).bind(uid).bind(title).fetch_all(&state.pool).await.unwrap();
+            assert_eq!(reads, expected);
+        }
+    }
 
     // 取消フロー（支払元は 403、要求元は 200）
     let (_, req3) = response_json(
@@ -1795,4 +1828,38 @@ async fn transfer_faction_points_saturates_payee_and_rolls_back_on_credit_failur
         .await
         .unwrap();
     assert_eq!(a_pts_after, 450);
+}
+
+#[tokio::test]
+async fn check_before_transfer_blocks_late_original() {
+    for request in [false, true] {
+        let (state, _, _, _, _) = setup_points_api_state().await;
+        let call = |id: &'static str, check: bool| {
+            let state = Arc::clone(&state);
+            async move {
+                let addr = ConnectInfo("127.0.0.9:12360".parse().unwrap());
+                let mut headers = logout_headers("tok_la");
+                headers.insert("x-idempotency-key", HeaderValue::from_static(id));
+                if check {
+                    headers.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+                }
+                let body = Json(PointTransferPayload { target_faction_id: 2, amount: 10 });
+                response_json(if request {
+                    request_faction_points(addr, State(state), headers, body).await
+                } else {
+                    send_faction_points(addr, State(state), headers, body).await
+                }).await
+            }
+        };
+        let late = call("op-original", false);
+        let (status, body) = call("op-original", true).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["cancelled"], true);
+        assert_eq!(call("op-original", true).await.1, body);
+        let result = call("op-replacement", false).await;
+        assert_eq!(result.0, StatusCode::OK);
+        assert_eq!(late.await.1["code"], "point_op_cancelled");
+        assert_eq!(call("op-replacement", true).await, result);
+        assert_eq!(call("op-replacement", false).await, result);
+    }
 }

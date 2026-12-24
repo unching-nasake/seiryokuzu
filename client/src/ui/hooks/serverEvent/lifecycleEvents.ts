@@ -32,6 +32,11 @@ export function handleLifecycleNotificationServerEvent(e: any, deps: ServerEvent
   }
 
   if (e.type === 'resync_required' || e.type === 'metadata_resync_required') {
+    if (e.type === 'metadata_resync_required') {
+      // 欠落前に始めたHTTP応答を失効し、次の人数通知までは再取得を許可する。
+      deps.onlineCountFromWsRef.current = false;
+      if (deps.onlineCountWsGenRef) deps.onlineCountWsGenRef.current++;
+    }
     deps.scheduleJitteredMetadataRefresh();
     deps.setFactionRefreshSeq((n) => n + 1);
     // 個別通知の欠落は通常のメタデータ更新では復元されない。

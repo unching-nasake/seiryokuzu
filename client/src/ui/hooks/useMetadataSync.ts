@@ -66,6 +66,7 @@ export interface PendingUserEventItem {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   event: any;
   wsGen?: number;
+  wsConnSeq?: number;
   queuedAtMs: number;
   queuedSeq?: number;
   recipient?: WsSessionIdentityState;
@@ -86,6 +87,7 @@ export function replayPendingUserEvents(params: {
   preReloadFactionIdRef: RefBox<number>;
   unmountedRef: RefBox<boolean>;
   wsGenRef: RefBox<number>;
+  wsConnSeq?: number | null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   processServerEvent: (event: any, wsGen?: number) => void;
   ctx?: {
@@ -120,6 +122,7 @@ export function replayPendingUserEvents(params: {
     for (const item of queued) {
       if (params.unmountedRef.current) break;
       if (item.wsGen !== undefined && item.wsGen !== params.wsGenRef.current) continue;
+      if (item.wsConnSeq !== undefined && item.wsConnSeq !== params.wsConnSeq) continue;
       // 同じ wsGen でも再接続中にログイン先が変わることがある。
       if (item.recipient && !matchesScreenIdentity(item.recipient, true, params.stateRef?.current.user ?? null)) continue;
       params.replayItemQueuedAtRef.current = item.queuedAtMs;
@@ -189,6 +192,7 @@ export interface UseMetadataSyncParams {
   wsSubscribedKeyRef?: RefBox<string | null>;
   lastRefreshStartedSubscribedKeyRef?: RefBox<string | null>;
   onlineCountFromWsRef: RefBox<boolean>;
+  onlineCountWsGenRef?: RefBox<number>;
   preReloadFactionIdRef: RefBox<number>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   processServerEventRef: RefBox<(e: any, wsGen?: number) => void>;
@@ -282,6 +286,7 @@ export function useMetadataSync({
   wsSubscribedKeyRef,
   lastRefreshStartedSubscribedKeyRef,
   onlineCountFromWsRef,
+  onlineCountWsGenRef,
   preReloadFactionIdRef,
   processServerEventRef,
   pendingUserEventsRef,
@@ -453,6 +458,7 @@ export function useMetadataSync({
         preReloadFactionIdRef,
         unmountedRef,
         wsGenRef,
+        wsConnSeq: wsSessionIdentityRef?.current?.wsConnSeq,
         processServerEvent: (event, wsGen) => processServerEventRef.current(event, wsGen),
         ctx,
       });
@@ -466,6 +472,7 @@ export function useMetadataSync({
       unmountedRef,
       userInitializedRef,
       wsGenRef,
+      wsSessionIdentityRef,
     ]
   );
 
@@ -1131,6 +1138,7 @@ export function useMetadataSync({
         inFlightListFactionsCountRef.current = Math.max(0, inFlightListFactionsCountRef.current - 1);
       };
       try {
+      const onlineGen = onlineCountWsGenRef?.current;
       const [seasonRes, factionsRes, diplomacyRes] = await Promise.allSettled([
         api.getSeasonStatus(),
         api.listFactions(),
@@ -1144,7 +1152,7 @@ export function useMetadataSync({
         registrationPolicyReadyRef.current = true;
         setRegistrationPolicyStatus('ready');
         if (
-          !onlineCountFromWsRef.current &&
+          !onlineCountFromWsRef.current && onlineGen === onlineCountWsGenRef?.current &&
           typeof s.online_user_count === 'number' &&
           Number.isFinite(s.online_user_count)
         ) {
@@ -1268,6 +1276,7 @@ export function useMetadataSync({
       notifSeqRef,
       notifServerSyncedKeyRef,
       onlineCountFromWsRef,
+      onlineCountWsGenRef,
       reconcileCeasefireNotifications,
       reconcileCessionNotifications,
       reconcileJoinRequestNotifications,

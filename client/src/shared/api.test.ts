@@ -513,3 +513,21 @@ describe('api client', () => {
     expect(new Headers(fetchMock.mock.calls[5]?.[1]?.headers).get('X-Admin-Session-Id')).toBeNull();
   });
 });
+
+it.each([2 ** 53 - 1, 2 ** 53, 2 ** 63, undefined, -1, 1.5, '3', null, 2 ** 64])(
+  '送金と保存済み結果照会で残高 %s の形式を検証する', async balance => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ ok: true, amount: 1, remaining_points: balance }));
+    try {
+      for (const checkOnly of [false, true]) {
+        const result = api.sendFactionPoints(2, 1, { id: 1, faction_id: 1, logout_id: 'actor' },
+          { idempotencyKey: 'same-operation', checkOnly });
+        if (typeof balance === 'number' && balance >= 2 ** 53 - 1 && balance <= 2 ** 63) {
+          await expect(result).resolves.toMatchObject({ ok: true });
+        } else await expect(result).rejects.toMatchObject({ status: 200 });
+      }
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  }
+);

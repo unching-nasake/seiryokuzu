@@ -635,6 +635,10 @@ pub async fn get_timelapse_frame(
 
     let version_mismatch_resp = |msg: &'static str| -> Response {
         let mut resp = api_err(StatusCode::CONFLICT, msg);
+        resp.headers_mut().insert(
+            HeaderName::from_static("x-timelapse-version-mismatch"),
+            HeaderValue::from_static("1"),
+        );
         resp.headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         resp

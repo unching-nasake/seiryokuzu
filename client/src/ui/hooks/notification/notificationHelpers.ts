@@ -11,6 +11,7 @@ import type { NotificationItem, SeasonPhase } from '../../../shared/protocol';
 
 export type RefBox<T> = { current: T };
 
+export const PUSH_RECHECK_KEY = 'seiryokuzu_push_recheck';
 export const BROWSER_NOTIF_PREF_KEY = 'seiryokuzu_browser_notif_enabled';
 export const BROWSER_NOTIF_OFF_VER_KEY = 'seiryokuzu_browser_notif_off_ver';
 

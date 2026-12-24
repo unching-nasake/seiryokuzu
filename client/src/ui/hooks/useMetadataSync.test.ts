@@ -140,7 +140,9 @@ it('初期化後の /me 503 では本人情報を消さず再試行する', asyn
   }
 });
 
-it('ゲストの初回 /me 401 が先着しても進行中の公開情報取得（勢力・外交・シーズン）を破棄せず反映する', async () => {
+it.each(['refresh', 'ws', 'gap'])('ゲストの初回 /me 401 先着時も公開情報を反映し人数の新旧を守る %s', async mode => {
+  const onlineCountFromWsRef = { current: false };
+  const onlineCountWsGenRef = { current: 2 };
   vi.useFakeTimers();
   vi.stubGlobal('window', globalThis);
   let resolveSeason!: (v: Awaited<ReturnType<typeof api.getSeasonStatus>>) => void;
@@ -198,7 +200,7 @@ it('ゲストの初回 /me 401 が先着しても進行中の公開情報取得�
       hasWsConnectedOnceRef: { current: false },
       authGenRef: { current: 0 },
       wsGenRef: { current: 1 },
-      onlineCountFromWsRef: { current: false },
+      onlineCountFromWsRef, onlineCountWsGenRef,
       preReloadFactionIdRef: { current: 0 },
       processServerEventRef: { current: vi.fn() },
       pendingUserEventsRef: { current: [] },
@@ -251,12 +253,14 @@ it('ゲストの初回 /me 401 が先着しても進行中の公開情報取得�
     await Promise.resolve();
     expect(netWorkerPost.mock.calls.filter(([m]) => m?.type === 'reconnect')).toHaveLength(0);
 
+    if (mode !== 'refresh') onlineCountWsGenRef.current++;
+    if (mode === 'ws') onlineCountFromWsRef.current = true;
     // 3. 遅れて返った公開情報（シーズン・勢力・公開外交）が破棄されずに反映される
     resolveSeason({
       season_id: 9,
       phase: 'active',
       tick_number: 42,
-      online_user_count: 12,
+      online_user_count: 2,
     } as Awaited<ReturnType<typeof api.getSeasonStatus>>);
     resolveFactions([
       { id: 1, name: 'テスト勢力', color_id: 2, core_count: 10 },
@@ -271,6 +275,8 @@ it('ゲストの初回 /me 401 が先着しても進行中の公開情報取得�
       cession_offers: [],
     } as unknown as Awaited<ReturnType<typeof api.getDiplomacy>>);
     await metaPromise;
+    if (mode === 'refresh') expect(setOnlineUserCount).toHaveBeenCalledWith(2);
+    else expect(setOnlineUserCount).not.toHaveBeenCalled();
 
     expect(setSeason).toHaveBeenCalled();
     expect(setFactions).toHaveBeenCalledWith(
@@ -1099,5 +1105,68 @@ it('本人未確定時の session_revoked で旧 /me が遅延しても公開情
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  }
+});
+
+it('物理再接続で旧AP版100と旧/meを失効し、新/meの保留再生から版2へ進む', async () => {
+  const { makeDeps } = await import('./gameWorkers/netWorkerHandler.testHelpers');
+  const { createNetWorkerMessageHandler, createServerEventDispatcher } = await import('./gameWorkers/netWorkerHandler');
+  vi.useFakeTimers();
+  vi.stubGlobal('window', globalThis);
+  try {
+    type Me = Awaited<ReturnType<typeof api.getMe>>;
+    const replies: Array<(me: Me) => void> = [];
+    vi.spyOn(api, 'getMe').mockImplementation(() => new Promise(resolve => replies.push(resolve)));
+    const { deps } = makeDeps({
+      userInitializedRef: { current: false }, pendingUserEventsRef: { current: [] },
+      wsSessionIdentityRef: { current: null }, seasonInitializedRef: { current: false },
+      unmountedRef: { current: false }, apVersionRef: { current: 0 }, notifSeqRef: { current: 0 },
+      scheduleUserRefresh: vi.fn(), scheduleMultiSelectPlanRef: { current: vi.fn() },
+    });
+    const p = deps.params;
+    Object.assign(p.stateRef.current, { user: null, diplomacy: { wars: [], truces: [] } });
+    const processServerEventRef = { current: vi.fn() };
+    const sync = useMetadataSync({
+      ...p, processServerEventRef, setUser: vi.fn(), preReloadFactionIdRef: { current: 0 },
+      resetPrivateStateOnAuthLossRef: {}, forceRefreshMetadataRef: {},
+      autoPaintVersionRef: { current: 0 }, restoreBrowserNotifOnAuth: vi.fn(),
+      reconcileJoinRequestNotifications: vi.fn(), reconcileCeasefireNotifications: vi.fn(),
+      reconcileCessionNotifications: vi.fn(), resetCessionStateRef: { current: vi.fn() },
+      setDiplomacy: vi.fn(),
+    } as unknown as Parameters<typeof useMetadataSync>[0]);
+    const apply = vi.fn(sync.syncUserAp);
+    Object.assign(p, { requestOverlayRedrawRef: { current: vi.fn() }, syncUserAp: apply, replayContextRef: sync.replayContextRef,
+      replayItemQueuedAtRef: sync.replayItemQueuedAtRef });
+    const dispatch = createServerEventDispatcher(deps);
+    processServerEventRef.current.mockImplementation(dispatch);
+    const handle = createNetWorkerMessageHandler(deps, dispatch);
+    const status = (wsConnSeq: number, connected: boolean) =>
+      handle({ data: { type: 'wsStatus', wsGen: 3, wsConnSeq, connected } } as MessageEvent);
+    const ap = (wsConnSeq: number, version: number, value: number) =>
+      handle({ data: { type: 'serverEvent', wsGen: 3, wsConnSeq,
+        event: { type: 'ap_synced', ap_version: version, ap: value } } } as MessageEvent);
+    status(1, true);
+    const old = sync.refreshUserOnly();
+    ap(1, 100, 99);
+    expect(p.pendingUserEventsRef.current).toHaveLength(1);
+    status(1, false);
+    status(2, true);
+    p.wsSessionIdentityRef!.current = { wsGen: 3, wsConnSeq: 2, userId: 1, logoutId: 'current' };
+    const fresh = sync.refreshUserOnly();
+    vi.setSystemTime(Date.now() + 1);
+    ap(2, 1, 49);
+    const me = { id: 1, logout_id: 'current', faction_id: 0, ap: 50, permissions: {} } as Me;
+    replies[1](me);
+    expect(await fresh).toBeTruthy();
+    expect(apply).toHaveBeenCalledExactlyOnceWith(49);
+    ap(2, 2, 48);
+    replies[0]({ ...me, ap: 99 });
+    expect(await old).toBeNull();
+    expect(apply.mock.calls).toEqual([[49], [48]]);
+    expect(p.stateRef.current.user?.ap).toBe(48);
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
   }
 });

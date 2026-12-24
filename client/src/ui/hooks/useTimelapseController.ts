@@ -213,6 +213,8 @@ export interface TimelapseCacheEntry {
   labels?: FactionClusterAnchor[];
 }
 
+class FrameVersionMismatch extends Error {}
+
 async function loadTimelapseFrame(meta: TimelapseFrameMeta, season: TimelapseSeason, signal: AbortSignal) {
   if (!isValidTimelapseBoardDim(meta.board_width) || !isValidTimelapseBoardDim(meta.board_height)) {
     throw new Error('タイムラプスフレームの盤面寸法が上限外または不正です');
@@ -221,6 +223,9 @@ async function loadTimelapseFrame(meta: TimelapseFrameMeta, season: TimelapseSea
     boardWidth: meta.board_width,
     boardHeight: meta.board_height,
   });
+  if (res.status === 409 && res.headers?.get?.('x-timelapse-version-mismatch') === '1') {
+    throw new FrameVersionMismatch('フレームの版が変わりました。再読込で一覧を更新してください');
+  }
   if (!res.raw) throw new Error(`タイムラプスフレームの取得に失敗しました (HTTP ${res.status})`);
   const raw = new Uint8Array(res.raw);
   signal.throwIfAborted();
@@ -484,6 +489,25 @@ export function useTimelapseController({
     ]
   );
 
+  const mismatchRef = useRef<TimelapseFrameMeta | null>(null);
+  const retryMismatchRef = useRef<TimelapseFrameMeta | null>(null);
+  const applyFrameList = useCallback((res: Awaited<ReturnType<typeof api.listTimelapseFrames>>) => {
+    setSelected(res.season);
+    setTimelapseFrames(res.frames);
+    setTimelapseFactions(res.factions ?? []);
+    const nextSnaps = res.diplomacy_snapshots ?? [];
+    const nextEvents = res.events ?? [];
+    hasTimelapseDiplomacyRef.current = nextSnaps.length > 0 || nextEvents.length > 0;
+    timelapseDiplomacySnapshotsRef.current = nextSnaps;
+    setTimelapseDiplomacySnapshots(nextSnaps);
+    setTimelapseEvents(nextEvents);
+    timelapseFactionsRef.current = res.factions ?? [];
+    setTimelapseAllianceHistory(res.alliance_history ?? []);
+    timelapseAllianceHistoryRef.current = res.alliance_history ?? [];
+    timelapseLeaderboardCacheRef.current.clear();
+    setTimelapseLeaderboard(null);
+  }, []);
+
   const showTimelapseFrameAt = useCallback(
     async (frames: TimelapseFrameMeta[], idx: number, expectedSwitchGen?: number): Promise<boolean> => {
       // シーズン切替中または旧シーズン世代からの呼び出しは開始前に拒否する
@@ -507,10 +531,33 @@ export function useTimelapseController({
         !timelapseModeRef.current ||
         (expectedSwitchGen !== undefined && expectedSwitchGen !== timelapseSwitchGenRef.current);
 
+      const refreshList = retryMismatchRef.current === meta;
+      retryMismatchRef.current = null;
+      mismatchRef.current = null;
       const cache = timelapseCacheRef.current;
       let cached = touchTimelapseCacheEntry(cache, meta.id);
       if (!cached) {
         try {
+          if (refreshList) {
+            const res = await api.listTimelapseFrames(selected.season_id, controller.signal);
+            if (isStale()) return false;
+            const nextIndex = res.frames.findIndex(frame => frame.id === meta.id);
+            if (res.season.season_id !== selected.season_id || nextIndex < 0) {
+              throw new FrameVersionMismatch('対象フレームが見つかりません。シーズンを選び直してください');
+            }
+            // 新版を取得できるまで旧表示の一覧・配色・盤面を一緒に維持する。
+            const replacement = await loadTimelapseFrame(res.frames[nextIndex], res.season, controller.signal);
+            if (isStale()) return false;
+            cache.clear();
+            cache.set(meta.id, replacement);
+            clearSnapshotLabels(inFlightTimelapseLabelsRef.current);
+            labelGenRef.current++;
+            lastTimelapseFrameIdRef.current = null;
+            applyFrameList(res);
+            setTimelapseIndex(nextIndex);
+            // 一覧更新後の描画effectがキャッシュ済みの新版を表示する。
+            return true;
+          }
           cached = await loadTimelapseFrame(meta, selected, controller.signal);
           if (isStale()) return false;
           // 盤面サイズに応じてキャッシュ上限を調整（1000x1000時のメモリ圧迫防止）
@@ -520,6 +567,7 @@ export function useTimelapseController({
             return false;
           }
           if (!isStale()) {
+            if (refreshList || err instanceof FrameVersionMismatch) mismatchRef.current = meta;
             addToast(err instanceof Error ? err.message : 'タイムラプスフレームの読込に失敗しました', 'error');
           }
           return false;
@@ -606,6 +654,7 @@ export function useTimelapseController({
     },
     [
       addToast,
+      applyFrameList,
       clearLabelFailRetryRef,
       clearScheduledLabelRecomputeRef,
       factionLabelsRef,
@@ -659,7 +708,23 @@ export function useTimelapseController({
         return;
       }
       // 初回入室・シーズン切替のいずれでも、先頭フレームの取得成功を確認してからタイムラプス表示へ切り替える
-      const first = await loadTimelapseFrame(res.frames[0], res.season, controller.signal);
+      const firstId = res.frames[0].id;
+      let startIndex = 0;
+      let first: TimelapseCacheEntry;
+      try {
+        first = await loadTimelapseFrame(res.frames[0], res.season, controller.signal);
+      } catch (err) {
+        if (!(err instanceof FrameVersionMismatch) || openGen !== timelapseSwitchGenRef.current) throw err;
+        // 入室前は再読込ボタンがないため、同一シーズンの同一IDを一度だけ再取得する。
+        const sid = res.season.season_id;
+        res = await api.listTimelapseFrames(sid, controller.signal);
+        if (openGen !== timelapseSwitchGenRef.current) return;
+        startIndex = res.frames.findIndex(frame => frame.id === firstId);
+        if (res.season.season_id !== sid || startIndex < 0) {
+          throw new Error('対象フレームが見つかりません。タイムラプスを開き直してください');
+        }
+        first = await loadTimelapseFrame(res.frames[startIndex], res.season, controller.signal);
+      }
       if (openGen !== timelapseSwitchGenRef.current) return;
       if (!timelapseModeRef.current && isMultiSelectRunningRef?.current()) {
         addToast('一括操作の実行中はタイムラプス再生へ切り替えできません', 'info');
@@ -667,11 +732,10 @@ export function useTimelapseController({
       }
       setSeasons(choices);
       timelapseCacheRef.current.clear();
-      timelapseCacheRef.current.set(res.frames[0].id, first);
+      timelapseCacheRef.current.set(firstId, first);
       lastTimelapseGpuRef.current = null;
       setTimelapseLoadedState(null);
       setTimelapseLoadFailed(false);
-      setSelected(res.season);
       clearScheduledLabelRecomputeRef.current();
       clearLabelFailRetryRef.current();
       labelFailRetryCountRef.current = 0;
@@ -684,31 +748,21 @@ export function useTimelapseController({
       labelRecomputeInFlightRef.current = false;
       pendingFocusFactionRef.current = null;
       keepLoadingForFirstFrame = true;
-      setTimelapseFrames(res.frames);
-      setTimelapseFactions(res.factions ?? []);
-      const nextSnaps = res.diplomacy_snapshots ?? [];
-      const nextEvents = res.events ?? [];
-      hasTimelapseDiplomacyRef.current = nextSnaps.length > 0 || nextEvents.length > 0;
-      timelapseDiplomacySnapshotsRef.current = nextSnaps;
-      setTimelapseDiplomacySnapshots(nextSnaps);
-      setTimelapseEvents(nextEvents);
-      timelapseFactionsRef.current = res.factions ?? [];
-      setTimelapseAllianceHistory(res.alliance_history ?? []);
-      timelapseAllianceHistoryRef.current = res.alliance_history ?? [];
-      timelapseLeaderboardCacheRef.current.clear();
-      setTimelapseLeaderboard(null);
-      setTimelapseDisplayedIndex(0);
-      setTimelapseIndex(0);
+      applyFrameList(res);
+      setTimelapseDisplayedIndex(startIndex);
+      setTimelapseIndex(startIndex);
       setTimelapseMode(true);
       setHighlightedLogArea(null);
-      setTimelapsePlaying(res.frames.length > 1);
+      setTimelapsePlaying(startIndex + 1 < res.frames.length);
       timelapseModeRef.current = true;
       labelDirtyRef.current = true;
       rendererRef.current?.invalidateRestoreUpload();
       rendererRef.current?.requestRender();
     } catch (err) {
       if (openGen === timelapseSwitchGenRef.current) {
-        addToast((err as Error).message, 'error');
+        addToast(err instanceof FrameVersionMismatch
+          ? 'フレームの版が変わりました。対象シーズンのタイムラプスを開き直してください'
+          : (err as Error).message, 'error');
       }
     } finally {
       if (openGen === timelapseSwitchGenRef.current) {
@@ -719,6 +773,7 @@ export function useTimelapseController({
     }
   }, [
     addToast,
+    applyFrameList,
     clearLabelFailRetryRef,
     clearScheduledLabelRecomputeRef,
     factionLabelsRef,
@@ -928,6 +983,7 @@ export function useTimelapseController({
   );
 
   const retryTimelapseFrame = useCallback(() => {
+    retryMismatchRef.current = mismatchRef.current;
     setTimelapseRetrySeq((n) => n + 1);
   }, []);
 

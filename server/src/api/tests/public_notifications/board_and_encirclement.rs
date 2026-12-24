@@ -1097,6 +1097,38 @@ async fn get_board_cell_reports_sea_supply_independently_of_mixed_independent_en
     assert_eq!(json_ally["encirclement"]["has_sea_supply"], true);
     assert_eq!(json_ally["supply_status"], "normal");
 
+    // 港を持つ勢力4の利益が勢力3へ上納される。障害中に開発度を変えて復旧後の再集計も確認。
+    sqlx::query("INSERT INTO protectorates(season_id, suzerain_faction_id, protectorate_faction_id, created_at)
+                 VALUES (1, 3, 4, '2026')")
+        .execute(&state.pool).await.unwrap();
+    state.board.write().cell_development[ally_port] = 3;
+    let accounts = || crate::api::admin_debug::build_admin_debug_accounts_snapshot(&state);
+    let (_, _, _, before) = accounts().await.unwrap();
+    assert_eq!(before.iter().find(|f| f.id == 4).unwrap().settlement_tribute_delta, -25);
+    assert_eq!(before.iter().find(|f| f.id == 3).unwrap().settlement_tribute_delta, 25);
+
+    // 外交照会だけが失敗した場合、共同参戦港なしと誤診断しない。
+    sqlx::query("ALTER TABLE protectorates RENAME TO unavailable_protectorates")
+        .execute(&state.pool).await.unwrap();
+    let cell = || get_board_cell(ConnectInfo(addr), State(Arc::clone(&state)),
+        HeaderMap::new(), Query(BoardCellQuery { x: 10, y: 3 }));
+    assert!(cell().await.status().is_server_error());
+    assert!(accounts().await.is_err());
+    state.board.write().cell_development[ally_port] = 4;
+    sqlx::query("ALTER TABLE unavailable_protectorates RENAME TO protectorates")
+        .execute(&state.pool).await.unwrap();
+    let (_, _, _, after) = accounts().await.unwrap();
+    let ally = after.iter().find(|f| f.id == 4).unwrap();
+    assert_eq!((ally.settlement_tribute_delta, ally.settlement_net), (-50, 50));
+    assert_eq!(after.iter().find(|f| f.id == 3).unwrap().settlement_tribute_delta, 50);
+    let response = cell().await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let restored: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+    ).unwrap();
+    assert_eq!(restored["encirclement"]["has_sea_supply"], true);
+    assert_eq!(restored["supply_status"], "normal");
+
     // 2) 自国港あり＋独立敵混在: 非包囲かつ has_sea_supply=true、補給状態も normal
     {
         let mut b = state.board.write();
@@ -1147,4 +1179,36 @@ async fn get_board_cell_reports_sea_supply_independently_of_mixed_independent_en
     .unwrap();
     assert!(json_none["encirclement"].is_null());
     assert_eq!(json_none["supply_status"], "supply_cut");
+}
+
+#[tokio::test]
+async fn adjacent_core_cell_requires_economy_diplomacy_even_without_encirclement() {
+    let pool = init_memory_db().await.unwrap();
+    let mut board = Board::from_terrain(50, 50, &vec![1; 50 * 50]);
+    // 中核隣接で包囲診断を短絡し、収支計算だけが保護関係を参照する。
+    for x in [10, 11] {
+        let idx = board.idx(x, 10);
+        board.cells[idx].faction_id = 1;
+        board.cells[idx].layers = 1;
+        board.cells[idx].set_core(x == 10);
+        board.cell_development[idx] = 1;
+    }
+    let state = Arc::new(AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1));
+    let cell = || get_board_cell(
+        ConnectInfo("127.0.0.1:41204".parse().unwrap()),
+        State(Arc::clone(&state)), HeaderMap::new(), Query(BoardCellQuery { x: 11, y: 10 }),
+    );
+    sqlx::query("ALTER TABLE protectorates RENAME TO unavailable_protectorates")
+        .execute(&state.pool).await.unwrap();
+    assert_eq!(cell().await.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    sqlx::query("ALTER TABLE unavailable_protectorates RENAME TO protectorates")
+        .execute(&state.pool).await.unwrap();
+    let resp = cell().await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap(),
+    ).unwrap();
+    assert_eq!(body["settlement_upkeep"], 1);
+    assert_eq!(body["settlement_income"], 0);
+    assert_eq!(body["supply_status"], "normal");
 }

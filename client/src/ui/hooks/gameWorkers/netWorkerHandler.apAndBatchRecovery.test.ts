@@ -10,6 +10,7 @@ import {
   createNetWorkerMessageHandler,
   createServerEventDispatcher,
 } from './netWorkerHandler';
+import { tint } from '../../mapEffects';
 import { makeDeps } from './netWorkerHandler.testHelpers';
 
 describe('netWorkerHandler (ap & batch recovery)', () => {
@@ -229,6 +230,18 @@ describe('netWorkerHandler (ap & batch recovery)', () => {
     });
     const dispatchServerEvent = createServerEventDispatcher(deps);
     const handler = createNetWorkerMessageHandler(deps, dispatchServerEvent);
+
+    deps.params.userInitializedRef.current = false;
+    handler({ data: { type: 'wsStatus', connected: true, wsGen: 3, wsConnSeq: 1 } } as MessageEvent);
+    handler({ data: { type: 'serverEvent', wsGen: 3, wsConnSeq: 1,
+      event: { type: 'ap_synced', ap: 99, ap_version: 100 } } } as MessageEvent);
+    expect(deps.params.pendingUserEventsRef.current).toMatchObject([{ wsConnSeq: 1 }]);
+    handler({ data: { type: 'wsStatus', connected: false, wsGen: 3, wsConnSeq: 1 } } as MessageEvent);
+    handler({ data: { type: 'wsStatus', connected: true, wsGen: 3, wsConnSeq: 2 } } as MessageEvent);
+    expect(deps.params.pendingUserEventsRef.current).toHaveLength(0);
+    expect(scheduleUserRefresh).toHaveBeenCalled();
+    deps.params.userInitializedRef.current = true;
+    scheduleUserRefresh.mockClear();
 
     // 1. 自タブに未応答操作がなければ ap_synced で即座に残高と一括見積もりを更新する
     handler({
@@ -697,6 +710,67 @@ describe('netWorkerHandler (ap & batch recovery)', () => {
     expect(unknownBatchCellsRef.current.has('4,5')).toBe(false);
     expect(restoreCells).toHaveBeenCalledTimes(1);
     expect(removeCells).toHaveBeenCalledWith([{ x: 4, y: 5 }]);
+  });
+
+  it.each([
+    ['宗主国から保護国', 2, true],
+    ['保護国から宗主国', 3, true],
+    ['同盟国', 4, true],
+    ['自国', 1, false],
+    ['敵領の減層', 5, false],
+  ] as const)('成功ACKの確定領有者に従い支援色を選ぶ %s', (_, appliedOwner, support) => {
+    const { deps } = makeDeps({
+      sentActionQueueRef: { current: [{ id: 501, x: 2, y: 2, mode: 0, colorId: 1, costAp: 3, costKnown: true }] },
+    });
+    const cur = deps.params.stateRef.current;
+    Object.assign(cur, {
+      factions: [1, 2, 3, 4, 5].map(id => ({ id, color_id: id + 3 })),
+      diplomacy: {
+        alliances: [{ id: 8, members: [1, 4] }],
+        protectorates: appliedOwner === 3
+          ? [{ id: 7, suzerain_faction_id: 3, protectorate_faction_id: 1 }]
+          : [{ id: 7, suzerain_faction_id: 1, protectorate_faction_id: 2 }],
+        wars: [1, 2, 3, 4].map(id => ({ war_id: 9, faction_a: id, faction_b: 5 })),
+        campaigns: [{ id: 9, members: [1, 2, 3, 4, 5].map(id => ({
+          id, joined: true, alive: true, attacking: id === 5,
+          alliance_id: id === 1 || id === 4 ? 8 : null,
+          protectorate_id: id === (appliedOwner === 3 ? 3 : 1) ? 7 : null,
+        })) }],
+      },
+    });
+    const handler = createNetWorkerMessageHandler(deps, vi.fn());
+    handler({ data: { type: 'actionResult', wsGen: 3, status: STATUS_OK, ap: 47, costAp: 3,
+      appliedOwner, appliedLayers: 1 } } as MessageEvent);
+    const fx = deps.params.fxListRef.current[0];
+    if (support) expect(fx).toMatchObject({ kind: 'support', accent: tint(appliedOwner + 3) });
+    else expect(fx.kind).not.toBe('support');
+  });
+
+  it.each([
+    ['保護解除が先着', true, false, 'support:9', 2],
+    ['支援ACKが先着', true, true, 'support:9', 2],
+    ['保護成立の一覧が未着', false, false, 'support:9', 2],
+    ['古い保護一覧に残る敵領の減層', true, true, 'support:none', 2],
+    ['自国取得', false, false, 'support:none', 1],
+  ] as const)('確定時の受益国色を維持する %s', (_, before, atAck, message, appliedOwner) => {
+    const { deps } = makeDeps({
+      sentActionQueueRef: { current: [{ id: 501, x: 2, y: 2, mode: 0, colorId: 1, costAp: 3, costKnown: true }] },
+    });
+    const cur = deps.params.stateRef.current;
+    const update = (active: boolean) => Object.assign(cur, {
+      factions: [{ id: 1, color_id: 1 }, { id: 2, color_id: 5 }],
+      diplomacy: { alliances: [], wars: [], campaigns: [], protectorates: active
+        ? [{ id: 7, suzerain_faction_id: 1, protectorate_faction_id: 2 }] : [] },
+    });
+    update(before);
+    const handler = createNetWorkerMessageHandler(deps, vi.fn());
+    update(atAck);
+    handler({ data: { type: 'actionResult', wsGen: 3, status: STATUS_OK, ap: 47,
+      costAp: 3, appliedOwner, appliedLayers: 1, message } } as MessageEvent);
+    update(false);
+    const fx = deps.params.fxListRef.current[0];
+    if (message === 'support:9') expect(fx).toMatchObject({ kind: 'support', accent: tint(9) });
+    else expect(fx.kind).not.toBe('support');
   });
 
   it('開戦と同時に相手が滅亡した成功応答では交戦関係を補完せず、AP同期とキュー順を維持する', () => {

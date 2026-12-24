@@ -536,7 +536,7 @@ async function fetchSnapshot(url: string, authoritative: boolean): Promise<Fetch
       signal: controller.signal,
       headers: { 'X-Snapshot-Allow-Stale': '1' },
     });
-    if (gen !== snapshotGen || myBufGen !== currentBufferGen || myConnSeq !== wsPhysicalConnSeq) {
+    if (gen !== snapshotGen || myBufGen !== currentBufferGen || (isAuthoritative && myConnSeq !== wsPhysicalConnSeq)) {
       return 'aborted';
     }
     if (!res.ok) {
@@ -564,7 +564,7 @@ async function fetchSnapshot(url: string, authoritative: boolean): Promise<Fetch
     }
 
     const buf = await res.arrayBuffer();
-    if (gen !== snapshotGen || myBufGen !== currentBufferGen || myConnSeq !== wsPhysicalConnSeq) {
+    if (gen !== snapshotGen || myBufGen !== currentBufferGen || (isAuthoritative && myConnSeq !== wsPhysicalConnSeq)) {
       return 'aborted';
     }
     // 取得中に再同期が必要になった盤面は確定せず、通知をまとめて次の取得に引き継ぐ。
@@ -591,7 +591,7 @@ async function fetchSnapshot(url: string, authoritative: boolean): Promise<Fetch
         boardHeight: headerHeight,
         bytes,
         snapshotVersion,
-        wsConnSeq: myConnSeq,
+        wsConnSeq: wsPhysicalConnSeq,
         authoritative: isAuthoritative,
         snapshotGen: gen,
       };
@@ -609,18 +609,18 @@ async function fetchSnapshot(url: string, authoritative: boolean): Promise<Fetch
       myBufGen,
       gen,
       url,
-      myConnSeq,
+      wsPhysicalConnSeq,
       isAuthoritative
     );
     // 開発度スナップショットを版管理・差分保留付きで並行取得（devSnapshotUrl 明示時のみ）
     if (currentDevSnapshotUrl) {
-      devSync.fetchSnapshot(currentDevSnapshotUrl, myBufGen, myConnSeq, false, isAuthoritative);
+      devSync.fetchSnapshot(currentDevSnapshotUrl, myBufGen, wsPhysicalConnSeq, false, isAuthoritative);
     }
     return 'ok';
   } catch (err) {
     if (
       !timedOut &&
-      (controller.signal.aborted || gen !== snapshotGen || myConnSeq !== wsPhysicalConnSeq)
+      (controller.signal.aborted || gen !== snapshotGen || (isAuthoritative && myConnSeq !== wsPhysicalConnSeq))
     ) {
       return 'aborted';
     }
@@ -643,8 +643,7 @@ async function fetchSnapshot(url: string, authoritative: boolean): Promise<Fetch
 
 function waitForInitialSnapshot(
   url: string,
-  generation: number,
-  expectedConnSeq: number = wsPhysicalConnSeq
+  generation: number
 ): void {
   clearSnapshotRetryTimer();
   if (!awaitingInitialTick || hasLoadedBoardSnapshotForBufferGen(generation)) {
@@ -659,13 +658,13 @@ function waitForInitialSnapshot(
     snapshotRetryTimer = null;
     if (
       generation !== currentBufferGen ||
-      expectedConnSeq !== wsPhysicalConnSeq ||
+      isFetchingSnapshot ||
       !awaitingInitialTick ||
       hasLoadedBoardSnapshotForBufferGen(generation)
     ) {
       return;
     }
-    fetchSnapshotWithRetry(url, generation, false, expectedConnSeq);
+    fetchSnapshotWithRetry(url, generation, false);
   }, delay) as unknown as number;
 }
 
@@ -682,14 +681,14 @@ function fetchSnapshotWithRetry(
   authoritative = true,
   expectedConnSeq: number = wsPhysicalConnSeq
 ): void {
-  if (expectedBufGen !== currentBufferGen || expectedConnSeq !== wsPhysicalConnSeq) return;
+  if (expectedBufGen !== currentBufferGen || (authoritative && expectedConnSeq !== wsPhysicalConnSeq)) return;
   const startedGen = snapshotGen + 1;
   void fetchSnapshot(url, authoritative).then((result) => {
     // 進行中の fetchSnapshot が後続の再同期・接続切替に置き換わっていた場合は古いエラーリトライを無視する
     if (
       expectedBufGen !== currentBufferGen ||
       startedGen !== snapshotGen ||
-      expectedConnSeq !== wsPhysicalConnSeq
+      (authoritative && expectedConnSeq !== wsPhysicalConnSeq)
     ) {
       return;
     }
@@ -719,7 +718,7 @@ function scheduleSnapshotRetry(
     if (
       expectedBufGen !== currentBufferGen ||
       expectedSnapshotGen !== snapshotGen ||
-      expectedConnSeq !== wsPhysicalConnSeq
+      (authoritative && expectedConnSeq !== wsPhysicalConnSeq)
     ) {
       return;
     }
@@ -761,13 +760,14 @@ function teardownSocketAndScheduleReconnect(
   socket.onerror = null;
   socket.onclose = null;
   ws = null;
+  invalidateSocketSync();
   clearWsTimers();
   try {
     socket.close();
   } catch {
     // 無視
   }
-  self.postMessage({ type: 'wsStatus', connected: false, wsGen });
+  self.postMessage({ type: 'wsStatus', connected: false, wsGen, wsConnSeq: wsPhysicalConnSeq });
   syncBoardOperableStatus();
   if (resetBackoff) {
     reconnectAttempt = 0;
@@ -822,12 +822,15 @@ function scheduleReconnect(): void {
   }, delay) as unknown as number;
 }
 
-function connectWs(url: string, wsGen: number = currentWsGen): void {
-  const connSeq = ++wsPhysicalConnSeq;
-  currentWsUrl = url;
+function invalidateSocketSync(force = false): void {
+  // 初回Tick前の閲覧用HTTPはバッファ世代に属する。自動再接続では中断しない。
+  if (!force && awaitingInitialTick) {
+    wsSessionIdentity = null;
+    return;
+  }
   awaitingInitialTick = true;
   wsSessionIdentity = null;
-  // 接続切り替え時は旧接続に紐づくスナップショット取得・退避・再試行・未適用差分を即座に失効させる
+  // 切断・接続切り替え時は旧接続に紐づくスナップショット取得・退避・再試行・未適用差分を即座に失効させる
   stashedSnapshot = null;
   snapshotGen++;
   if (snapshotAbort) {
@@ -845,6 +848,13 @@ function connectWs(url: string, wsGen: number = currentWsGen): void {
   lastDiffVersion = null;
   // サーバー再起動で開発度版が 0 から再開しても追従できるよう旧接続の開発度同期を失効させる
   devSync.reset();
+  if (currentSnapshotUrl) waitForInitialSnapshot(currentSnapshotUrl, currentBufferGen);
+}
+
+function connectWs(url: string, wsGen: number = currentWsGen, force = false): void {
+  const connSeq = ++wsPhysicalConnSeq;
+  currentWsUrl = url;
+  invalidateSocketSync(force);
   clearWsTimers();
 
   if (ws) {
@@ -863,11 +873,6 @@ function connectWs(url: string, wsGen: number = currentWsGen): void {
   // 既存ソケットの状態や世代切替に関わらず、新ソケットの接続確立前は必ず未接続状態を通知する
   self.postMessage({ type: 'wsStatus', connected: false, wsGen, wsConnSeq: connSeq });
   syncBoardOperableStatus();
-  // 初回 Tick 待ちかつ現バッファ世代の盤面未取得のまま接続切替を繰り返す場合も、閲覧用 HTTP 取得の期限を失わないよう再予約する
-  if (awaitingInitialTick && currentSnapshotUrl && !hasLoadedBoardSnapshotForBufferGen(currentBufferGen)) {
-    waitForInitialSnapshot(currentSnapshotUrl, currentBufferGen, connSeq);
-  }
-
   wsOpenedAt = null;
   wsConnectStartedAt = Date.now();
   let socket: WebSocket;
@@ -908,7 +913,7 @@ function connectWs(url: string, wsGen: number = currentWsGen): void {
   socket.onclose = () => {
     if (socket !== ws || wsGen !== currentWsGen) return;
     ws = null;
-    wsSessionIdentity = null;
+    invalidateSocketSync();
     self.postMessage({ type: 'wsStatus', connected: false, wsGen, wsConnSeq: connSeq });
     syncBoardOperableStatus();
     clearWsTimers();
@@ -1348,6 +1353,7 @@ function handleBinaryMessage(
       if (bytes.length !== 26) return;
       // サーバーが差分購読を開始した後の初回同期を起点にする。
       if (awaitingInitialTick && currentSnapshotUrl) {
+        devSync.reset();
         awaitingInitialTick = false;
         initialSnapshotFallbackDeadlineAt = null;
         clearSnapshotRetryTimer();
@@ -1546,7 +1552,7 @@ if (typeof self !== 'undefined') {
       }
       loadedBoardSnapshotBufferGen = null;
       initialSnapshotFallbackDeadlineAt = Date.now() + INITIAL_SNAPSHOT_FALLBACK_DELAY_MS;
-      connectWs(msg.wsUrl, initWsGen);
+      connectWs(msg.wsUrl, initWsGen, true);
       // WebSocket が利用できない場合も盤面を閲覧できるようにする。
       waitForInitialSnapshot(msg.snapshotUrl, initBufGen);
       break;
@@ -1612,7 +1618,7 @@ if (typeof self !== 'undefined') {
         if (loadedBoardSnapshotBufferGen === nextBufGen) {
           loadedBoardSnapshotBufferGen = null;
         }
-        waitForInitialSnapshot(msg.snapshotUrl, nextBufGen, wsPhysicalConnSeq);
+        waitForInitialSnapshot(msg.snapshotUrl, nextBufGen);
       } else {
         // WS 接続済みの resizeBuffers で失敗した場合は自動リトライし、bufferReady=false 張り付きを防ぐ
         fetchSnapshotWithRetry(msg.snapshotUrl, nextBufGen, true, wsPhysicalConnSeq);
@@ -1623,7 +1629,7 @@ if (typeof self !== 'undefined') {
       reconnectAttempt = 0;
       const nextWsGen = msg.wsGen ?? currentWsGen + 1;
       currentWsGen = nextWsGen;
-      connectWs(msg.wsUrl, nextWsGen);
+      connectWs(msg.wsUrl, nextWsGen, true);
       break;
     }
     case 'resume': {
@@ -1632,7 +1638,7 @@ if (typeof self !== 'undefined') {
     }
     case 'retryDevSnapshot': {
       if (currentDevSnapshotUrl) {
-        devSync.retrySnapshot(currentDevSnapshotUrl);
+        devSync.retrySnapshot(currentDevSnapshotUrl, !awaitingInitialTick);
       }
       break;
     }

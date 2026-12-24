@@ -1444,6 +1444,52 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     expect(secondSnap.wsConnSeq).toBe((firstSnap.wsConnSeq ?? 0) + 1);
   });
 
+  for (const sabEnabled of [false, true]) for (const dev of [false, true]) {
+    it(`切断後の旧bodyは正式同期せず再接続後のみ確定 SAB=${sabEnabled} 開発度=${dev}`, async () => {
+      vi.useFakeTimers();
+      let release!: () => void;
+      let gated = true;
+      const fetchMock = vi.fn(async (url: string) => {
+        const isDev = url === '/dev';
+        const bytes = new Uint8Array(256 * (isDev ? 1 : CELL_BYTES));
+        const res = new Response(bytes, { headers: {
+          'x-board-width': '16', 'x-board-height': '16', 'x-snapshot-version': '1',
+        } });
+        if (gated && isDev === dev) {
+          res.arrayBuffer = () => new Promise((resolve) => {
+            release = () => resolve(bytes.buffer);
+          });
+        }
+        return res;
+      });
+      const { posted, mockSelf, sockets } = await setupWorkerEnv(fetchMock);
+      mockSelf.onmessage!({ data: {
+        type: 'init', wsUrl: 'ws://test/ws', snapshotUrl: '/board', devSnapshotUrl: '/dev',
+        boardWidth: 16, boardHeight: 16, sabEnabled, bufferGen: 1, wsGen: 1,
+        ...(sabEnabled ? {
+          rawCellsBuffer: new SharedArrayBuffer(256 * CELL_BYTES),
+          gpuTexBuffer: new SharedArrayBuffer(256 * 4),
+          devCellsBuffer: new SharedArrayBuffer(256), ctrlBuffer: new SharedArrayBuffer(16),
+        } : {}),
+      } } as MessageEvent);
+      sockets[0].onopen!();
+      sendInitialTick(sockets[0]);
+      await vi.advanceTimersByTimeAsync(0);
+      sockets[0].onclose!();
+      gated = false;
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      const ready = () => posted.filter((m) =>
+        (m as { type: string }).type === (dev ? 'devSnapshotReady' : 'snapshotReady'));
+      expect(ready()).toHaveLength(0);
+      mockSelf.onmessage!({ data: { type: 'resume' } } as MessageEvent);
+      sockets[1].onopen!();
+      sendInitialTick(sockets[1]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ready()).toMatchObject([{ authoritative: true, wsConnSeq: 2 }]);
+    });
+  }
+
   it('旧接続の進行中スナップショットや退避データは接続切り替えで失効し、新接続の初回盤面にならない', async () => {
     vi.useFakeTimers();
     let resolveOldFetch!: (res: Response) => void;
@@ -1827,7 +1873,7 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     expect(boardSyncConnSeqRef.current).toBeNull();
   });
 
-  it('初回3秒以内の連続切断でも閲覧用HTTP取得の期限を失わず、旧接続応答を破棄して暫定盤面では操作不可を維持し、その後のWS復旧で操作可能になる', async () => {
+  it.each([false, true])('SAB=%s 初回3秒以内の連続切断でも閲覧用HTTP取得の期限を失わず、暫定盤面では操作不可を維持し、その後のWS復旧で操作可能になる', async sabEnabled => {
     vi.useFakeTimers();
     const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
     const pendingFetches: Array<{ resolve: (res: Response) => void; signal?: AbortSignal | null }> = [];
@@ -1839,7 +1885,13 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
 
     try {
       const { mockSelf, sockets, posted } = await setupWorkerEnv(fetchMock);
-      sendInit(mockSelf);
+      mockSelf.onmessage!({ data: {
+        type: 'init', snapshotUrl: '/board', devSnapshotUrl: '/dev', wsUrl: 'ws://localhost/ws',
+        boardWidth: 16, boardHeight: 16, sabEnabled, bufferGen: 1, wsGen: 1,
+        ...(sabEnabled ? { rawCellsBuffer: new SharedArrayBuffer(256 * CELL_BYTES),
+          gpuTexBuffer: new SharedArrayBuffer(1024), ctrlBuffer: new SharedArrayBuffer(16),
+          devCellsBuffer: new SharedArrayBuffer(256) } : {}),
+      } } as MessageEvent);
       mockSelf.onmessage!({
         data: { type: 'syncScreenIdentity', initialized: true, userId: 1, logoutId: 'sess-1' },
       } as MessageEvent);
@@ -1876,20 +1928,16 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
       sockets[2].onclose!();
       await vi.advanceTimersByTimeAsync(3000);
       expect(sockets).toHaveLength(4);
-      expect(staleFetch.signal?.aborted).toBe(true);
-
-      // 期限超過済みのため connSeq=4 で即座に閲覧用 HTTP 取得が再発行される
-      await vi.advanceTimersByTimeAsync(1);
-      expect(fetchMock).toHaveBeenCalledTimes(2);
-
-      // 旧接続 (connSeq=3) の応答が遅れて届いても破棄される
-      staleFetch.resolve(makeSnapshotResponse('10'));
+      sockets[3].onclose!();
+      expect(staleFetch.signal?.aborted).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      staleFetch.resolve(makeSnapshotResponse('11'));
       await vi.advanceTimersByTimeAsync(0);
-      expect(posted.filter((m) => (m as { type?: string }).type === 'snapshotReady')).toHaveLength(0);
-
-      // 現接続 (connSeq=4) の暫定 HTTP 取得が成功 → snapshotReady(authoritative: false) が出るが操作不可を維持
-      pendingFetches[1].resolve(makeSnapshotResponse('11'));
+      pendingFetches[1].resolve(new Response(new Uint8Array(256), {
+        headers: { 'x-board-width': '16', 'x-board-height': '16', 'x-snapshot-version': '11' },
+      }));
       await vi.advanceTimersByTimeAsync(0);
+      expect(posted).toContainEqual(expect.objectContaining({ type: 'devSnapshotReady', authoritative: false }));
       expect(posted).toContainEqual(
         expect.objectContaining({
           type: 'snapshotReady',
@@ -1905,10 +1953,11 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
         )
       ).toBe(false);
 
+      mockSelf.onmessage!({ data: { type: 'resume' } } as MessageEvent);
       // その後の WS 復旧 (open → ws_session_ready → tickSync → 正規 snapshot 成功) で操作可能になる
-      sockets[3].readyState = 1;
-      sockets[3].onopen!();
-      sockets[3].onmessage!({
+      sockets[4].readyState = 1;
+      sockets[4].onopen!();
+      sockets[4].onmessage!({
         data: new Uint8Array([
           OP_SERVER_EVENT_JSON,
           ...new TextEncoder().encode(
@@ -1921,7 +1970,7 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
           ),
         ]).buffer,
       } as MessageEvent);
-      sendInitialTick(sockets[3]);
+      sendInitialTick(sockets[4]);
       expect(fetchMock).toHaveBeenCalledTimes(3);
       pendingFetches[2].resolve(makeSnapshotResponse('12'));
       await vi.advanceTimersByTimeAsync(0);
@@ -1929,14 +1978,14 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
         expect.objectContaining({
           type: 'snapshotReady',
           authoritative: true,
-          wsConnSeq: 4,
+          wsConnSeq: 5,
         })
       );
       expect(posted).toContainEqual({
         type: 'boardSyncStatus',
         synced: true,
         wsGen: 1,
-        wsConnSeq: 4,
+        wsConnSeq: 5,
       });
     } finally {
       randomSpy.mockRestore();

@@ -541,6 +541,10 @@ interface NetWorkerHandlerState {
 type NetWorkerMsg = any;
 type CurBuf = NonNullable<NetWorkerHandlerDeps['params']['buffersRef']['current']>;
 
+function isConnectionBalance(type: unknown): boolean {
+  return type === 'batch_discount_debt_updated' || type === 'ap_synced' || type === 'ap_granted';
+}
+
 function handleWsStatusMessage(
   deps: NetWorkerHandlerDeps,
   state: NetWorkerHandlerState,
@@ -570,7 +574,7 @@ if (msg.connected) {
     // ユーザー初期化前の実切断でも当該接続で確実に再取得する。
     if (params.pendingUserEventsRef?.current.length) {
       params.pendingUserEventsRef.current = params.pendingUserEventsRef.current.filter(
-        (item) => item.event?.type !== 'batch_discount_debt_updated'
+        (item) => !isConnectionBalance(item.event?.type)
       );
     }
     params.resetBatchDiscountDebtRef?.current();
@@ -599,7 +603,7 @@ if (msg.connected) {
     // 初回接続開始時の未接続通知ではなく、確立後の実切断時のみ残高と保留残高通知を失効させる
     if (params.pendingUserEventsRef?.current.length) {
       params.pendingUserEventsRef.current = params.pendingUserEventsRef.current.filter(
-        (item) => item.event?.type !== 'batch_discount_debt_updated'
+        (item) => !isConnectionBalance(item.event?.type)
       );
     }
     params.resetBatchDiscountDebtRef?.current();
@@ -1227,20 +1231,20 @@ if (msg.status === STATUS_WAR_CONFIRM) {
       const fxColorId = sent.mode === 1 || sent.mode === 2 ? sent.colorId : factionColorId;
       const displayCost =
         confirmedCost ?? (sent.costKnown ? sent.costAp : Math.max(0, prevAp - msg.ap));
-      const ally =
-        msg.appliedOwner &&
-        msg.appliedOwner !== prevUser?.faction_id &&
-        params.stateRef.current.diplomacy?.alliances?.some(
-          (a) =>
-            a.members.includes(msg.appliedOwner) && a.members.includes(prevUser?.faction_id ?? 0)
-        );
+      // 受益国色は確定時の値を優先。旧サーバーの空メッセージだけ外交一覧で補う。
+      const match = /^support:([0-9]{1,3})$/.exec(msg.message ?? '');
+      const confirmedColor = match && Number(match[1]) <= 255 ? Number(match[1]) : undefined;
+      const diplomacy = params.stateRef.current.diplomacy;
+      const ally = msg.appliedOwner && prevUser?.faction_id && msg.appliedOwner !== prevUser.faction_id &&
+        (confirmedColor !== undefined || (!msg.message && diplomacy &&
+          resolveSupport(diplomacy, prevUser.faction_id)?.allies[0]?.includes(msg.appliedOwner)));
       emit(params.fxListRef.current, {
         local: true,
         ...(ally
           ? {
               kind: 'support' as const,
               accent: tint(
-                params.stateRef.current.factions.find((f) => f.id === msg.appliedOwner)?.color_id
+                confirmedColor ?? params.stateRef.current.factions.find((f) => f.id === msg.appliedOwner)?.color_id
               ),
             }
           : {}),
@@ -1367,6 +1371,8 @@ function handleServerEventMessage(
   const { params } = deps;
 if (msg.wsGen !== undefined && msg.wsGen !== params.wsGenRef.current) return;
 const e = msg.event;
+if (isConnectionBalance(e?.type) && typeof msg.wsConnSeq === 'number' &&
+    state.activeWsConnSeq !== null && msg.wsConnSeq !== state.activeWsConnSeq) return;
 const privateNotice = PRIVATE_DIPLOMACY_NOTICES.has(e?.type);
 if ((privateNotice || e?.type === 'alliance_request_notice') && state.activeWsConnSeq !== null &&
     msg.wsConnSeq !== state.activeWsConnSeq) return;
@@ -1494,6 +1500,7 @@ if (
     params.pendingUserEventsRef.current.push({
       event: e,
       wsGen: msg.wsGen,
+      ...(isConnectionBalance(e.type) ? { wsConnSeq: msg.wsConnSeq } : {}),
       ...(recipient ? { recipient } : {}),
       queuedAtMs: Date.now(),
       ...(params.notifSeqRef ? { queuedSeq: ++params.notifSeqRef.current } : {}),

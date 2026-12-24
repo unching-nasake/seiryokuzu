@@ -500,6 +500,7 @@ pub(super) async fn commit_extinction_action(
         ctx.expected_map_gen,
         ctx.new_ap,
         ctx.eval.cost,
+        ctx.eval.support_owner.map(|owner| (owner, ctx.faction_color_id)),
         defender_fid,
         ctx.pending_deferred,
         deferred_log,
@@ -1127,6 +1128,7 @@ pub(super) async fn commit_standard_action(
         ctx.expected_map_gen,
         ctx.new_ap,
         ctx.eval.cost,
+        ctx.eval.support_owner.map(|owner| (owner, ctx.faction_color_id)),
         0,
         ctx.pending_deferred,
         deferred_log,
@@ -1231,6 +1233,7 @@ async fn finalize_after_commit(
     expected_map_gen: u64,
     new_ap: i64,
     eval_cost: u16,
+    support: Option<(u16, u8)>,
     extinct_defender_fid: u16,
     pending_deferred: Option<DeferredTerritoryLog>,
     deferred_log: Option<&mut Option<DeferredTerritoryLog>>,
@@ -1264,12 +1267,22 @@ async fn finalize_after_commit(
     // 同じ操作で相手勢力が滅亡した場合は target_faction に滅亡勢力 ID を載せ、
     // クライアントが成功応答から消滅済みの交戦関係を一時復活させないようにする
     if let Some((board_version, applied_owner, applied_layers)) = confirmed_cell {
+        // 成功時の可変長メッセージ欄を使い、旧クライアントが読む末尾19バイトは維持。
+        // 支援経由でも敵領の層を削っただけなら受益国の取得演出を出さない。
+        let marker;
+        let message = match support {
+            Some((owner, color)) if owner == applied_owner => {
+                marker = format!("support:{color}");
+                marker.as_str()
+            }
+            _ => "support:none",
+        };
         crate::protocol::encode_action_result_with_confirmation(
             STATUS_OK,
             encode_wire_ap(new_ap),
             extinct_defender_fid,
             eval_cost,
-            "",
+            message,
             ap_version,
             board_version,
             applied_owner,
