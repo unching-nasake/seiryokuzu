@@ -1141,7 +1141,12 @@ export function useMetadataSync({
       const onlineGen = onlineCountWsGenRef?.current;
       const [seasonRes, factionsRes, diplomacyRes] = await Promise.allSettled([
         api.getSeasonStatus(),
-        api.listFactions(),
+        // マップの勢力名はシーズン・外交の応答を待たず、最新の一覧が届き次第反映する。
+        api.listFactions().then((list) => {
+          if (gen === refreshGenRef.current && fGen === listFactionsGenRef.current) {
+            setFactions(list);
+          }
+        }).finally(releaseListFactionsTracking),
         api.getDiplomacy(),
       ]);
       if (gen !== refreshGenRef.current) return;
@@ -1204,15 +1209,9 @@ export function useMetadataSync({
         }
       }
 
-      if (factionsRes.status === 'fulfilled') {
-        if (fGen === listFactionsGenRef.current) {
-          setFactions(factionsRes.value);
-        }
-      } else {
+      if (factionsRes.status === 'rejected') {
         anyCriticalFailure = true;
       }
-      // 勢力一覧の反映・破棄が確定した時点で未反映追跡を解除する（HTTP単体完了時の空白を防ぐ）
-      releaseListFactionsTracking();
 
       if (anyCriticalFailure && (!seasonInitializedRef.current || !registrationPolicyReadyRef.current)) {
         if (!seasonInitializedRef.current) {

@@ -256,15 +256,20 @@ it.each(['refresh', 'ws', 'gap'])('ゲストの初回 /me 401 先着時も公開
     if (mode !== 'refresh') onlineCountWsGenRef.current++;
     if (mode === 'ws') onlineCountFromWsRef.current = true;
     // 3. 遅れて返った公開情報（シーズン・勢力・公開外交）が破棄されずに反映される
+    const receivedAt = Date.now();
+    const appliedAt: number[] = [];
+    setFactions.mockImplementation(() => appliedAt.push(Date.now()));
+    resolveFactions([
+      { id: 1, name: 'テスト勢力', color_id: 2, core_count: 10 },
+    ] as unknown as Awaited<ReturnType<typeof api.listFactions>>);
+    // マップの勢力名はシーズン・外交の応答を待たずに反映する。
+    await vi.advanceTimersByTimeAsync(2000);
     resolveSeason({
       season_id: 9,
       phase: 'active',
       tick_number: 42,
       online_user_count: 2,
     } as Awaited<ReturnType<typeof api.getSeasonStatus>>);
-    resolveFactions([
-      { id: 1, name: 'テスト勢力', color_id: 2, core_count: 10 },
-    ] as unknown as Awaited<ReturnType<typeof api.listFactions>>);
     resolveDiplomacy({
       wars: [{ faction_a: 1, faction_b: 2, started_at: 100 }],
       alliances: [],
@@ -275,6 +280,7 @@ it.each(['refresh', 'ws', 'gap'])('ゲストの初回 /me 401 先着時も公開
       cession_offers: [],
     } as unknown as Awaited<ReturnType<typeof api.getDiplomacy>>);
     await metaPromise;
+    expect(appliedAt.map(t => t - receivedAt)).toEqual([0]);
     if (mode === 'refresh') expect(setOnlineUserCount).toHaveBeenCalledWith(2);
     else expect(setOnlineUserCount).not.toHaveBeenCalled();
 

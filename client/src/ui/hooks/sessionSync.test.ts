@@ -584,7 +584,7 @@ it('旧サーバーの unverifiedLegacy 応答では再接続ループせず、�
   }
 });
 
-it('外交・シーズン応答待ちに勢力一覧HTTPだけ完了して別勢力改名が届いても未反映を追跡し必要時だけ1回再取得する', async () => {
+it.each(['反映前', '反映後'])('外交応答待ちに勢力一覧の%sに改名が届くと未反映時だけ1回再取得する', async timing => {
   let resolveDiplomacy!: (v: unknown) => void;
   const diplomacyPromise = new Promise((r) => { resolveDiplomacy = r; });
   const setFactions = vi.fn();
@@ -654,12 +654,17 @@ it('外交・シーズン応答待ちに勢力一覧HTTPだけ完了して別勢
     } as unknown as Parameters<typeof useMetadataSync>[0]);
 
     const refreshPromise = sync.refreshMetadata(false);
-    // listFactions HTTP は既に完了しているが、getDiplomacy の完了待ちで未反映の状態
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(sync.inFlightListFactionsCountRef.current).toBe(1);
+    const pending = timing === '反映前';
+    if (!pending) {
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(setFactions).toHaveBeenCalledWith(expect.arrayContaining([
+        expect.objectContaining({ id: 2, name: '新設勢力' }),
+      ]));
+    }
+    expect(sync.inFlightListFactionsCountRef.current).toBe(pending ? 1 : 0);
 
-    // この空白期間に別勢力の純粋改名イベントが到着 -> 未反映一覧を無効化したため1回だけ再取得が予約される
+    // 一覧の反映前だけ改名で旧応答が無効になり、新設勢力を補う再取得が必要になる。
     handleFactionMemberServerEvent(
       { type: 'faction_updated', faction_id: 1, name: '新名', renamed_by_leader: true },
       {
@@ -673,11 +678,13 @@ it('外交・シーズン応答待ちに勢力一覧HTTPだけ完了して別勢
         pushNotification: vi.fn(),
       } as never
     );
-    expect(scheduleListFactions).toHaveBeenCalledTimes(1);
+    expect(scheduleListFactions).toHaveBeenCalledTimes(pending ? 1 : 0);
 
-    // 外交応答が完了すると未反映追跡が解除され、無効化された旧一覧は適用されない
+    // 外交応答が完了しても改名前の一覧で上書きしない。
+    const callsAfterRename = setFactions.mock.calls.length;
     resolveDiplomacy({ wars: [], truces: [], ceasefire_proposals: [] });
     await refreshPromise;
+    expect(setFactions).toHaveBeenCalledTimes(callsAfterRename);
     expect(sync.inFlightListFactionsCountRef.current).toBe(0);
 
     // 反映・破棄完了後の純粋改名では不要な再取得を発火しない
@@ -694,7 +701,7 @@ it('外交・シーズン応答待ちに勢力一覧HTTPだけ完了して別勢
         pushNotification: vi.fn(),
       } as never
     );
-    expect(scheduleListFactions).toHaveBeenCalledTimes(1);
+    expect(scheduleListFactions).toHaveBeenCalledTimes(pending ? 1 : 0);
   } finally {
     seasonSpy.mockRestore();
     factionsSpy.mockRestore();
