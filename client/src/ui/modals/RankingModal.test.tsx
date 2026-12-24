@@ -84,6 +84,7 @@ describe('RankingModal', () => {
       phase?: SeasonPhase;
       seasonId?: number;
       apiSeasonId?: number;
+      mapGeneration?: number;
       pointUnit?: string;
     } = {}
   ) => {
@@ -93,6 +94,7 @@ describe('RankingModal', () => {
         phase={props.phase ?? 'active'}
         seasonId={props.seasonId ?? 1}
         apiSeasonId={props.apiSeasonId}
+        mapGeneration={props.mapGeneration}
         pointUnit={props.pointUnit}
         onClose={() => {}}
       />,
@@ -137,6 +139,29 @@ describe('RankingModal', () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('同一シーズンの再生成をまたいだ個人・同盟一覧を採用しない', async () => {
+    const next = Object.assign([makePlayer(2, 'NewUser', 22)], { boardGeneration: '1:1' });
+    vi.spyOn(api, 'getPlayerRankings')
+      .mockResolvedValueOnce(Object.assign([makePlayer(1, 'OldUser', 11)], { boardGeneration: '1:0' }))
+      .mockResolvedValue(next);
+    vi.spyOn(api, 'listFactions').mockResolvedValue(Object.assign([], { boardGeneration: '1:0' }));
+    vi.spyOn(api, 'getDiplomacy').mockResolvedValue({ ...makeDiplomacy([]), map_generation: 1 });
+    renderModal({ mapGeneration: 0 });
+    await flushEffects();
+    await clickPlayersTab();
+    vi.advanceTimersByTime(5000);
+    await flushEffects();
+    expect(container.textContent).toContain('OldUser');
+    expect(container.textContent).not.toContain('NewUser');
+    await clickAlliancesTab();
+    expect(container.textContent).toContain('同盟ランキングを取得できませんでした');
+    renderModal({ mapGeneration: 1 });
+    await flushEffects();
+    expect(container.textContent).toContain('同盟ランキングを取得できませんでした');
+    await clickPlayersTab();
+    expect(container.textContent).toContain('NewUser');
   });
 
   it('5秒ポーリング・通信中の重複抑止・非表示スキップ・復帰時再取得が正しく動作する', async () => {

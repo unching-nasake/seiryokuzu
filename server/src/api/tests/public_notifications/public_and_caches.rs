@@ -28,10 +28,12 @@ async fn public_refresh_waiters_rebuild_caches_for_the_new_season() {
     let map = state.map_generation.load(std::sync::atomic::Ordering::Acquire);
     let cached = list_factions(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
     let snapshot = board_snapshot(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
-    for response in [&factions, &cached, &snapshot] {
+    let rankings = rankings.await;
+    let cached_rankings = get_player_rankings(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+    for response in [&factions, &cached, &snapshot, &rankings, &cached_rankings] {
         assert_eq!(response.headers()["x-board-generation"], format!("2:{map}"));
     }
-    for response in [online.await, factions, rankings.await, diplomacy.await] {
+    for response in [online.await, factions, rankings, diplomacy.await] {
         assert_eq!(response.status(), StatusCode::OK);
     }
     let ttl = std::time::Duration::from_secs(60);

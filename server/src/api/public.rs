@@ -694,7 +694,7 @@ pub struct FactionSummary {
     pub clock_ticks: i64,
 }
 
-fn factions_response(bytes: Bytes, season: i64, map: u64) -> Response {
+fn board_list_response(bytes: Bytes, season: i64, map: u64) -> Response {
     let response = ([(header::CONTENT_TYPE, "application/json")], bytes).into_response();
     with_board_generation(response, season, map)
 }
@@ -711,7 +711,7 @@ pub async fn list_factions(
     let season_id = state.current_season_id();
     let ttl = std::time::Duration::from_secs(FACTIONS_CACHE_TTL_SECS);
     if let Ok((json_bytes, map)) = state.read_factions_cache(season_id, ttl) {
-        return factions_response(json_bytes, season_id, map);
+        return board_list_response(json_bytes, season_id, map);
     }
 
     list_factions_with_hook(state, ttl, |_| async {}).await
@@ -734,7 +734,7 @@ where
         let season_id = version.season_id;
         let epoch_before = match state.read_factions_cache(season_id, ttl) {
             Ok((json_bytes, map)) => {
-                return factions_response(json_bytes, season_id, map);
+                return board_list_response(json_bytes, season_id, map);
             }
             Err(epoch) => epoch,
         };
@@ -878,7 +878,7 @@ where
         let json_bytes = Bytes::from(json_vec);
         let _ = state.store_factions_cache_if_fresh(season_id, version.map, epoch_before, json_bytes.clone());
 
-        return factions_response(json_bytes, season_id, version.map);
+        return board_list_response(json_bytes, season_id, version.map);
     }
     api_err(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -906,13 +906,17 @@ pub async fn get_player_rankings(
     if let Err(r) = check_read_rate_limit(&state, &ip) {
         return r;
     }
+    // キャッシュと応答ヘッダーの間で同一シーズンの再生成をまたがない。
+    let lifecycle = state.season_lifecycle_lock.read().await;
     let season_id = state.current_season_id();
     let ttl = std::time::Duration::from_secs(FACTIONS_CACHE_TTL_SECS);
     if let Ok(json_bytes) = state.read_player_rankings_cache(season_id, ttl) {
-        return ([(header::CONTENT_TYPE, "application/json")], json_bytes).into_response();
+        return board_list_response(json_bytes, season_id, state.map_generation.load(Ordering::Acquire));
     }
 
+    drop(lifecycle);
     let _refresh_guard = state.player_rankings_refresh_lock.lock().await;
+    let _lifecycle = state.season_lifecycle_lock.read().await;
     const MAX_RANKING_RETRIES: usize = 4;
     for attempt in 0..MAX_RANKING_RETRIES {
         if state.has_inflight_player_rankings_mutation() {
@@ -924,7 +928,7 @@ pub async fn get_player_rankings(
         let season_id = state.current_season_id();
         let epoch_before = match state.read_player_rankings_cache(season_id, ttl) {
             Ok(json_bytes) => {
-                return ([(header::CONTENT_TYPE, "application/json")], json_bytes).into_response();
+                return board_list_response(json_bytes, season_id, state.map_generation.load(Ordering::Acquire));
             }
             Err(epoch) => epoch,
         };
@@ -1010,11 +1014,7 @@ pub async fn get_player_rankings(
             hook();
         }
         if state.store_player_rankings_cache_if_fresh(season_id, epoch_before, json_bytes.clone()) {
-            return (
-                [(header::CONTENT_TYPE, "application/json")],
-                json_bytes,
-            )
-                .into_response();
+            return board_list_response(json_bytes, season_id, state.map_generation.load(Ordering::Acquire));
         }
         if attempt + 1 < MAX_RANKING_RETRIES {
             tokio::task::yield_now().await;

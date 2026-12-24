@@ -333,7 +333,13 @@ export const api = {
     });
     return boardGeneration ? Object.assign(rows, { boardGeneration }) : rows;
   },
-  getPlayerRankings: () => request<PlayerRankingEntry[]>('/api/rankings/players'),
+  getPlayerRankings: async (): Promise<PlayerRankingEntry[] & { boardGeneration?: string }> => {
+    let boardGeneration: string | undefined;
+    const rows = await request<PlayerRankingEntry[]>('/api/rankings/players', {}, headers => {
+      boardGeneration = headers.get('x-board-generation') ?? undefined;
+    });
+    return boardGeneration ? Object.assign(rows, { boardGeneration }) : rows;
+  },
   getCellMeta: (x: number, y: number, signal?: AbortSignal) =>
     request<CellMetaResponse>(`/api/board/cell?x=${Math.trunc(x)}&y=${Math.trunc(y)}`, {
       signal,
