@@ -53,7 +53,7 @@ async fn ceasefire_expiry_cooldown_and_late_acceptance() {
     let active = advance_ceasefires(&state, 11).await;
     assert_eq!(active[0].expired_offer, None);
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT remaining_ticks FROM diplomacy_truces")
-        .fetch_one(&state.pool).await.unwrap(),20);
+        .fetch_one(&state.pool).await.unwrap(),50);
 }
 
 #[tokio::test]
@@ -357,8 +357,8 @@ async fn ceasefire_duration_rules_validation_and_truce_creation() {
     let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
     *state.phase_override.write() = Some(SeasonPhase::Active);
 
-    // デフォルト停戦期間は 20 Tick
-    assert_eq!(state.current_game_rules().ceasefire_duration_ticks, 20);
+    // デフォルト停戦期間は 50 Tick
+    assert_eq!(state.current_game_rules().ceasefire_duration_ticks, 50);
 
     // GameRulesConfig バリデーション確認 (0..=1000)
     let mut valid_zero = crate::board::GameRulesConfig::default();

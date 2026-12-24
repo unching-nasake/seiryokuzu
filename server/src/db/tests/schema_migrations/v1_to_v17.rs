@@ -257,7 +257,7 @@ async fn migrate_membership_clock_and_legacy_rules() {
             rules.secession_ap_cost,
             rules.secession_min_ticks
         ),
-        (100, 500, 30)
+        (100, 500, 50)
     );
     sqlx::query("UPDATE membership_clock SET ticks = 42")
         .execute(&pool)

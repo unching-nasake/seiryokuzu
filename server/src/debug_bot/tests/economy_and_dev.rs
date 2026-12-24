@@ -71,7 +71,7 @@ async fn debug_bot_develops_core_without_cell_diffs_and_updates_dev_version() {
         .fetch_one(&state.pool)
         .await
         .unwrap();
-    assert_eq!(ap, 400, "開発度 1 -> 2 は 100 AP を消費する");
+    assert_eq!(ap, 450, "開発度 1 -> 2 は 50 AP を消費する");
 
     let saved_dev_chunks: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM cell_development_chunks WHERE season_id = ?",
@@ -395,7 +395,7 @@ async fn debug_bot_unaffordable_dev_cores_do_not_starve_eastern_frontline() {
     let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
     let season_id = state.current_season_id();
     for (fid, name, pts, ap) in [
-        (1i64, "西国A", -100i64, 50i64),  // 開発費(100 AP)未満
+        (1i64, "西国A", -100i64, 49i64),  // 開発費(50 AP)未満
         (2i64, "東国B", 0i64, 500i64),
         (3i64, "東国C", 0i64, 500i64),
     ] {
@@ -454,7 +454,7 @@ async fn debug_bot_unaffordable_dev_cores_do_not_starve_eastern_frontline() {
         .fetch_one(&state.pool)
         .await
         .unwrap();
-    assert_eq!(u1_ap, 50, "AP 不足の勢力 1 は開発を実行できない");
+    assert_eq!(u1_ap, 49, "AP 不足の勢力 1 は開発を実行できない");
     {
         let board = state.board.read();
         for y in 0..h {

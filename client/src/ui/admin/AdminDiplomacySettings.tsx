@@ -64,7 +64,7 @@ export function AdminDiplomacySettings({
             ['protectorate_point_tribute_pct', '保護国の純利益移転割合（% / 標準 50）', 90, '決算ごとに保護国の純利益（中核産出 − 占領地維持費）が正のとき指定割合（端数切捨）を宗主国へ移転します。0で移転なし。'],
             ['protectorate_max_subjects', '保護国の最大保有数（勢力数 / 0で制限なし）', 50, '1つの宗主国が同時に持てる保護国の上限数。0で無制限。上限を下げても既存の保護国は維持されます。'],
             ['protectorate_suzerain_rank_limit', '保護国を持てる順位上限（上位勢力数 / 標準 5 / 0で制限なし）', 1000, '新規に保護国関係を締結できる宗主国のランキング上限。0で制限なし。圏外に落ちても既存の保護国は維持されます。'],
-            ['protectorate_rejoin_cooldown_ticks', '保護国解除後の再締結待機期間（Tick / 標準 6）', 1000, '0で待機なし。解除を行った勢力に適用されます。'],
+            ['protectorate_rejoin_cooldown_ticks', '保護国解除後の再締結待機期間（Tick / 標準 50）', 1000, '0で待機なし。解除を行った勢力に適用されます。'],
             ['ceasefire_proposal_ticks', '停戦提案の有効期限（Tick / 標準 20）', 1000, '期限までに承認されなければ自動失効します。', 1],
             ['ceasefire_grace_ticks', '停戦発効猶予（Tick / 標準 10）', 1000, '受付期限から発効までの期間です。早く承認しても発効は早まりません。', 0],
             ['ceasefire_expiry_cooldown_ticks', '自動失効後の再提案制限（Tick / 標準 0）', 1000, '提案元だけに適用されます。0で制限なし。', 0],

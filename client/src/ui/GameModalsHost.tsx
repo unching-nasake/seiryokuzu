@@ -1088,7 +1088,7 @@ export function GameModalsHost({
             diplomacy={diplomacy}
             ceasefireProposalTicks={season.game_rules?.ceasefire_proposal_ticks ?? 20}
             ceasefireGraceTicks={season.game_rules?.ceasefire_grace_ticks ?? 10}
-            ceasefireDurationTicks={season.game_rules?.ceasefire_duration_ticks ?? 20}
+            ceasefireDurationTicks={season.game_rules?.ceasefire_duration_ticks ?? 50}
             pointUnit={season.point_unit}
             boardSyncSeq={boardSyncSeq}
             subscribeGeography={subscribeGeography}

@@ -92,7 +92,7 @@ async fn develop_action_requires_core_uses_linear_ap_and_enforces_guards() {
     assert_eq!(u32::from_le_bytes(r_non_core[2..6].try_into().unwrap()), 1000);
     assert_eq!(state.board.read().development_at(11, 10), 1);
 
-    // 1) 中核 (10,10) 1 -> 2: コスト 100 AP、勢力ポイントは消費しない
+    // 1) 中核 (10,10) 1 -> 2: コスト 50 AP、勢力ポイントは消費しない
     let r1 = process_cell_action_for_user(
         &state,
         "127.0.0.1",
@@ -106,7 +106,7 @@ async fn develop_action_requires_core_uses_linear_ap_and_enforces_guards() {
             expected_faction_id: Some(1),
             condition: Some(PaintCondition {
                 target_layers: 5,
-                max_cost_ap: Some(100),
+                max_cost_ap: Some(50),
                 ..Default::default()
             }),
         },
@@ -115,8 +115,8 @@ async fn develop_action_requires_core_uses_linear_ap_and_enforces_guards() {
     assert_eq!(r1[1], STATUS_OK);
     let event: serde_json::Value = serde_json::from_slice(&events.try_recv().unwrap()[1..]).unwrap();
     assert_eq!(event["affected_faction_ids"], serde_json::json!([1, 2]));
-    assert_eq!(u32::from_le_bytes(r1[2..6].try_into().unwrap()), 900);
-    assert_eq!(u16::from_le_bytes(r1[8..10].try_into().unwrap()), 100);
+    assert_eq!(u32::from_le_bytes(r1[2..6].try_into().unwrap()), 950);
+    assert_eq!(u16::from_le_bytes(r1[8..10].try_into().unwrap()), 50);
     assert_eq!(state.board.read().development_at(10, 10), 2);
 
     let pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
@@ -137,7 +137,7 @@ async fn develop_action_requires_core_uses_linear_ap_and_enforces_guards() {
     }
     assert!(saw_dev_diff, "OP_SERVER_DEV_DIFF がブロードキャストされること");
 
-    // 2) 中核 (10,10) 2 -> 3: コスト 200 AP（max_cost_ap=100 なら拒否）
+    // 2) 中核 (10,10) 2 -> 3: コスト 100 AP（max_cost_ap=50 なら拒否）
     let r_cost_mismatch = process_cell_action_for_user(
         &state,
         "127.0.0.1",
@@ -151,7 +151,7 @@ async fn develop_action_requires_core_uses_linear_ap_and_enforces_guards() {
             expected_faction_id: Some(1),
             condition: Some(PaintCondition {
                 target_layers: 5,
-                max_cost_ap: Some(100),
+                max_cost_ap: Some(50),
                 ..Default::default()
             }),
         },
@@ -159,8 +159,8 @@ async fn develop_action_requires_core_uses_linear_ap_and_enforces_guards() {
     .await;
     assert_eq!(r_cost_mismatch[1], STATUS_ERROR);
 
-    // 3) 2 -> 3 (200), 3 -> 4 (300), 4 -> 5 (400) で合計ちょうど 1000 AP 消費
-    for (expected_after, expected_cost, expected_rem) in [(3u8, 200u16, 700u32), (4, 300, 400), (5, 400, 0)] {
+    // 3) 2 -> 3 (100), 3 -> 4 (150), 4 -> 5 (200) で合計 500 AP 消費
+    for (expected_after, expected_cost, expected_rem) in [(3u8, 100u16, 850u32), (4, 150, 700), (5, 200, 500)] {
         let r = process_cell_action_for_user(
             &state,
             "127.0.0.1",

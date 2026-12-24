@@ -257,7 +257,7 @@ async fn economy_full_lifecycle_e2e() {
 
         let core_idx = b.idx(10, 4);
         let mut spent_dev_ap = 0u64;
-        for expected_cost in [100u16, 200, 300, 400] {
+        for expected_cost in [50u16, 100, 150, 200] {
             let ev = b
                 .evaluate_supported_with_condition(10, 4, f1, ActionMode::Develop, 1, &cost_cfg, &rules_cfg, &[], None)
                 .unwrap();
@@ -265,7 +265,7 @@ async fn economy_full_lifecycle_e2e() {
             spent_dev_ap += ev.cost as u64;
             b.cell_development[core_idx] += 1;
         }
-        assert_eq!(spent_dev_ap, 1_000);
+        assert_eq!(spent_dev_ap, 500);
         assert_eq!(b.cell_development[core_idx], 5);
 
         // 敵が奪うと dev=1 にリセットされることをシミュレート

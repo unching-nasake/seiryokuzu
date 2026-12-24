@@ -1182,9 +1182,9 @@ pub async fn secede_from_faction(
 #[test]
 fn secession_requirement_boundaries() {
     let rules = crate::board::GameRulesConfig::default();
-    assert!(unmet_requirement(&rules, 99, Some(30), 500).is_some());
-    assert!(unmet_requirement(&rules, 100, Some(29), 500).is_some());
-    assert!(unmet_requirement(&rules, 100, Some(30), 499).is_some());
-    assert!(unmet_requirement(&rules, 100, Some(30), 500).is_none());
+    assert!(unmet_requirement(&rules, 99, Some(50), 500).is_some());
+    assert!(unmet_requirement(&rules, 100, Some(49), 500).is_some());
+    assert!(unmet_requirement(&rules, 100, Some(50), 499).is_some());
+    assert!(unmet_requirement(&rules, 100, Some(50), 500).is_none());
     assert!(unmet_requirement(&rules, 100, None, 500).is_none());
 }

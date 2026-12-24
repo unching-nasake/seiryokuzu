@@ -231,7 +231,7 @@ async fn secede_from_faction_creates_new_faction_updates_board_starts_war_and_en
 
     // 地盤・期間を満たしてもAP不足なら直接実行できず、所属と残高は維持される。
     state.game_rules.write().secession_min_cluster = 6;
-    sqlx::query("UPDATE membership_clock SET ticks = ticks + 30")
+    sqlx::query("UPDATE membership_clock SET ticks = ticks + 50")
         .execute(&state.pool).await.unwrap();
     sqlx::query("UPDATE users SET ap = 499 WHERE id = ?")
         .bind(rebel).execute(&state.pool).await.unwrap();
@@ -270,7 +270,7 @@ async fn secede_from_faction_creates_new_faction_updates_board_starts_war_and_en
     )
     .unwrap();
     assert_eq!(prev_r_json["largest_cluster"], 6);
-    assert_eq!(prev_r_json["membership_ticks"], 30);
+    assert_eq!(prev_r_json["membership_ticks"], 50);
     assert_eq!(prev_r_json["can_secede"], true);
     assert_eq!(prev_r_json["secedable_cells"], 6);
     assert_eq!(prev_r_json["secession_min_pct"], 25);
@@ -1206,7 +1206,7 @@ async fn territory_changes_commit_neighbor_recolor_and_log_together() {
         board.cells[neighbor].set_core(true);
         let state = crate::api::tests::abandon::setup_territory_state(board, pool).await;
         state.game_rules.write().secession_min_cluster = 6;
-        sqlx::raw_sql("UPDATE membership_clock SET ticks=ticks+30;
+        sqlx::raw_sql("UPDATE membership_clock SET ticks=ticks+50;
             UPDATE users SET ap=600 WHERE id=3;
             UPDATE factions SET territory_count=7,core_count=2 WHERE id=1;
             DELETE FROM diplomacy_wars;").execute(&state.pool).await.unwrap();

@@ -690,13 +690,13 @@ mod tests {
         let cost = CostConfig::default();
         let rules = GameRulesConfig::default();
 
-        // 開発度1→5のコスト: 100, 200, 300, 400（合計 1,000 AP）
-        assert_eq!(cost.develop_ap_cost(1), 100);
-        assert_eq!(cost.develop_ap_cost(2), 200);
-        assert_eq!(cost.develop_ap_cost(3), 300);
-        assert_eq!(cost.develop_ap_cost(4), 400);
+        // 開発度1→5のコスト: 50, 100, 150, 200（合計 500 AP）
+        assert_eq!(cost.develop_ap_cost(1), 50);
+        assert_eq!(cost.develop_ap_cost(2), 100);
+        assert_eq!(cost.develop_ap_cost(3), 150);
+        assert_eq!(cost.develop_ap_cost(4), 200);
         let total: u32 = (1u8..5u8).map(|d| u32::from(cost.develop_ap_cost(d))).sum();
-        assert_eq!(total, 1_000);
+        assert_eq!(total, 500);
 
         // 産出: 中核のみ 10, 25, 50, 100, 200、占領地は 0
         assert_eq!(cell_settlement_income(true, 1, rules.dev1_core_point_income), 10);

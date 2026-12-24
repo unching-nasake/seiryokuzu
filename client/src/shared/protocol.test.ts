@@ -439,14 +439,14 @@ it('単発非開戦のAP上限と単発・一括開戦確認の warScopeVersion 
 
 describe('computeDevelopApCost & computeCellTickIncome', () => {
   it('線形APコストと中核のみの産出量を計算する', () => {
-    expect(computeDevelopApCost(0)).toBe(100);
-    expect(computeDevelopApCost(1)).toBe(100);
-    expect(computeDevelopApCost(2)).toBe(200);
-    expect(computeDevelopApCost(3)).toBe(300);
-    expect(computeDevelopApCost(4)).toBe(400);
+    expect(computeDevelopApCost(0)).toBe(50);
+    expect(computeDevelopApCost(1)).toBe(50);
+    expect(computeDevelopApCost(2)).toBe(100);
+    expect(computeDevelopApCost(3)).toBe(150);
+    expect(computeDevelopApCost(4)).toBe(200);
     let total = 0;
     for (let d = 1; d < 5; d++) total += computeDevelopApCost(d);
-    expect(total).toBe(1000);
+    expect(total).toBe(500);
 
     expect(
       computeDevelopApCost(3, {

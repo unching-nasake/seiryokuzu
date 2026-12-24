@@ -27,7 +27,7 @@ export const DEFAULT_POINT_AP_DISTRIBUTION_COST = 100_000;
 /** AP均等配布の配布Tick数デフォルト値 */
 export const DEFAULT_POINT_AP_DISTRIBUTION_TICKS = 100;
 /** 開発 AP コスト（base * current_dev.max(1)）のデフォルト値 */
-export const DEFAULT_DEV_AP_BASE_COST = 100;
+export const DEFAULT_DEV_AP_BASE_COST = 50;
 /** AP均等配布クールダウン（Tick）のデフォルト値 */
 export const DEFAULT_POINT_AP_GRANT_COOLDOWN_TICKS = 10;
 /** 保護国純利益の宗主国移転率（%）デフォルト値 */

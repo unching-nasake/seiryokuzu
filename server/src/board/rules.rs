@@ -24,7 +24,7 @@ pub const MAX_TICKS_LIMIT: u32 = 100_000;
 pub const DEFAULT_SEASON_START_HOUR: u8 = 0;
 pub const DEFAULT_SEASON_START_MINUTE: u8 = 0;
 /// 停戦成立後の不可侵期間デフォルト（Tick）
-pub const DEFAULT_CEASEFIRE_DURATION_TICKS: u16 = 20;
+pub const DEFAULT_CEASEFIRE_DURATION_TICKS: u16 = 50;
 /// 勢力設立後の保護期間デフォルト（Tick）
 pub const DEFAULT_FACTION_PROTECTION_TICKS: u16 = 20;
 /// 勢力設立（分離独立含む）のインターバルデフォルト（Tick）
@@ -292,7 +292,7 @@ fn default_secession_ap_cost() -> u32 {
 }
 
 fn default_secession_min_ticks() -> u32 {
-    30
+    50
 }
 
 /// 管理者コンソールから動的に変更可能な領土・中核バランス設定
@@ -378,7 +378,7 @@ fn default_ceasefire_proposal_ticks() -> u16 { 20 }
 fn default_ceasefire_grace_ticks() -> u16 { 10 }
 fn default_ceasefire_expiry_cooldown_ticks() -> u16 { 0 }
 fn default_protectorate_suzerain_rank_limit() -> u16 { 5 }
-fn default_protectorate_rejoin_cooldown_ticks() -> u16 { 6 }
+fn default_protectorate_rejoin_cooldown_ticks() -> u16 { 50 }
 
 impl Default for GameRulesConfig {
     fn default() -> Self {
@@ -637,7 +637,7 @@ pub const DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT: u8 = 45;
 /// 包囲攻撃ボーナス割引率の上限（%）
 pub const MAX_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT: u8 = 90;
 /// マス開発 AP 基本コストの標準値（開発度1→2は1倍、2→3は2倍、3→4は3倍、4→5は4倍）
-pub const DEFAULT_DEV_AP_BASE_COST: u16 = 100;
+pub const DEFAULT_DEV_AP_BASE_COST: u16 = 50;
 
 fn default_dev_ap_base_cost() -> u16 {
     DEFAULT_DEV_AP_BASE_COST
