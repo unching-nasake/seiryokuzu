@@ -98,17 +98,19 @@ uint sampleDev(ivec2 p) {
 }
 
 vec3 devHeatmap(uint dev) {
-  if (dev == 0u) {
-    return vec3(0.16, 0.24, 0.34);
+  if (dev <= 1u) {
+    return vec3(0.42, 0.48, 0.58);
   }
-  float t = clamp(float(dev) / max(1.0, float(u_maxDevelopment)), 0.0, 1.0);
-  if (t < 0.33) {
-    return mix(vec3(0.14, 0.56, 0.72), vec3(0.22, 0.78, 0.46), t / 0.33);
-  } else if (t < 0.66) {
-    return mix(vec3(0.22, 0.78, 0.46), vec3(0.98, 0.80, 0.18), (t - 0.33) / 0.33);
-  } else {
-    return mix(vec3(0.98, 0.80, 0.18), vec3(0.98, 0.32, 0.16), (t - 0.66) / 0.34);
+  if (dev == 2u) {
+    return vec3(0.18, 0.68, 0.96);
   }
+  if (dev == 3u) {
+    return vec3(0.22, 0.78, 0.46);
+  }
+  if (dev == 4u) {
+    return vec3(0.98, 0.80, 0.18);
+  }
+  return vec3(0.98, 0.32, 0.16);
 }
 
 vec2 fragToBoardPos(vec2 fragCoord) {
