@@ -227,3 +227,67 @@ pub(super) async fn migrate_schema_v36(conn: &mut sqlx::SqliteConnection) -> Res
     }
     Ok(())
 }
+
+// v37: 合意時の実交戦ペアと両席を固定する。v36以前の予約は保存済みの資格だけで解決する。
+pub(super) async fn migrate_schema_v37(conn: &mut sqlx::SqliteConnection) -> Result<(), sqlx::Error> {
+    for sql in [
+        "CREATE TABLE IF NOT EXISTS signed_schedule_pairs(
+            schedule_rowid INTEGER NOT NULL, faction_a INTEGER NOT NULL, faction_b INTEGER NOT NULL,
+            seat_a INTEGER, seat_b INTEGER, sender_is_a INTEGER NOT NULL,
+            PRIMARY KEY(schedule_rowid, faction_a, faction_b)
+        )",
+        "DROP TRIGGER IF EXISTS sign_camps",
+        "DROP TRIGGER IF EXISTS clear_signed_schedule",
+        "CREATE TRIGGER clear_signed_schedule AFTER DELETE ON ceasefire_schedules BEGIN
+            DELETE FROM signed_schedule_camps WHERE schedule_rowid=OLD.rowid;
+            DELETE FROM signed_schedule_pairs WHERE schedule_rowid=OLD.rowid;
+         END",
+        "CREATE TRIGGER sign_camps AFTER INSERT ON ceasefire_schedules WHEN NEW.war_id>0 BEGIN
+            INSERT INTO signed_schedule_pairs
+            SELECT NEW.rowid,j.fa,j.fb,a.seat,b.seat,a.representative=NEW.sender
+            FROM (
+                SELECT faction_a fa,faction_b fb FROM war_joint WHERE war_id=NEW.war_id
+                UNION
+                SELECT min(attacker,defender),max(attacker,defender) FROM war_wait WHERE war_id=NEW.war_id
+            ) j
+            JOIN war_roster a ON a.war_id=NEW.war_id AND a.fid=j.fa
+            JOIN war_roster b ON b.war_id=NEW.war_id AND b.fid=j.fb
+            WHERE (a.seat IS NULL OR a.alliance_id IS NOT NULL)
+              AND (b.seat IS NULL OR b.alliance_id IS NOT NULL)
+              AND (a.alliance_id IS NOT NULL OR b.alliance_id IS NOT NULL)
+              AND ((a.representative=NEW.sender AND b.representative=NEW.recipient)
+                OR (b.representative=NEW.sender AND a.representative=NEW.recipient));
+         END",
+        "DROP VIEW IF EXISTS resolved_schedules",
+        "CREATE VIEW resolved_schedules AS
+         SELECT s.*, NULL AS signed_pairs,
+            CASE
+                WHEN s.war_id = 0 THEN s.sender
+                WHEN a.schedule_rowid IS NULL THEN NULL
+                WHEN a.alliance IS NULL THEN s.sender
+                ELSE (SELECT faction_id FROM alliance_members WHERE alliance_id = a.alliance ORDER BY designated DESC, id LIMIT 1)
+            END rep1,
+            CASE
+                WHEN s.war_id = 0 THEN s.recipient
+                WHEN b.schedule_rowid IS NULL THEN NULL
+                WHEN b.alliance IS NULL THEN s.recipient
+                ELSE (SELECT faction_id FROM alliance_members WHERE alliance_id = b.alliance ORDER BY designated DESC, id LIMIT 1)
+            END rep2
+         FROM ceasefire_schedules s
+         LEFT JOIN signed_schedule_camps a ON a.schedule_rowid = s.rowid AND a.side = 0
+         LEFT JOIN signed_schedule_camps b ON b.schedule_rowid = s.rowid AND b.side = 1
+         WHERE NOT EXISTS(SELECT 1 FROM signed_schedule_pairs p WHERE p.schedule_rowid=s.rowid)
+         UNION ALL
+         SELECT s.*,json_group_array(json_array(j.faction_a,j.faction_b)),
+            CASE WHEN p.sender_is_a THEN j.rep_a ELSE j.rep_b END AS rep1,
+            CASE WHEN p.sender_is_a THEN j.rep_b ELSE j.rep_a END AS rep2
+         FROM ceasefire_schedules s JOIN signed_schedule_pairs p ON p.schedule_rowid=s.rowid
+         JOIN war_joint j ON j.war_id=s.war_id AND j.faction_a=p.faction_a AND j.faction_b=p.faction_b
+         JOIN war_members a ON a.war_id=j.war_id AND a.fid=j.faction_a AND a.seat IS p.seat_a
+         JOIN war_members b ON b.war_id=j.war_id AND b.fid=j.faction_b AND b.seat IS p.seat_b
+         GROUP BY s.rowid,rep1,rep2",
+    ] {
+        sqlx::query(sql).execute(&mut *conn).await?;
+    }
+    Ok(())
+}

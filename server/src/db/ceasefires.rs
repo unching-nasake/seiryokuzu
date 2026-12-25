@@ -105,19 +105,19 @@ pub async fn advance_at_tick_with_plans(
     .fetch_all(&mut **tx)
     .await?;
     expired.extend(joint);
-    let mut due: Vec<(i64, i64, i64, i64, String)> = sqlx::query_as(
-        "SELECT effective_tick,war_id,rep1,rep2,terms_json FROM resolved_schedules
+    let mut due: Vec<(i64, i64, i64, i64, String, Option<String>)> = sqlx::query_as(
+        "SELECT effective_tick,war_id,rep1,rep2,terms_json,signed_pairs FROM resolved_schedules
          WHERE season_id=? AND effective_tick<=? AND rep1 IS NOT NULL AND rep2 IS NOT NULL",
     ).bind(season).bind(tick).fetch_all(&mut **tx).await?;
     sqlx::query("DELETE FROM ceasefire_schedules WHERE season_id=? AND effective_tick<=?")
         .bind(season).bind(tick).execute(&mut **tx).await?;
     // pipeline.rs の事前計画と同じ発効順 (effective_tick, war_id, sender, recipient) に統一する
-    due.sort_by_key(|&(eff, war, sender, recipient, _)| (eff, war, sender, recipient));
+    due.sort_by_key(|&(eff, war, sender, recipient, _, _)| (eff, war, sender, recipient));
     let mut notices = Vec::new();
-    for (active, (war, a, b, terms_raw)) in expired
+    for (active, (war, a, b, terms_raw), signed_pairs) in expired
         .into_iter()
-        .map(|x| (false, x))
-        .chain(due.into_iter().map(|(_, war, a, b, raw)| (true, (war, a, b, raw))))
+        .map(|x| (false, x, None))
+        .chain(due.into_iter().map(|(_, war, a, b, raw, pairs)| (true, (war, a, b, raw), pairs)))
     {
         let mut log_a = a;
         let mut log_b = b;
@@ -127,9 +127,9 @@ pub async fn advance_at_tick_with_plans(
             // 無所属の保護国・宗主国には別勢力の合意を引き継がせない。
             let (rep1,rep2) = (a,b);
             let joint_rows: Vec<(i64, i64, i64, i64)> = sqlx::query_as(
-                "SELECT faction_a, faction_b, rep_a, rep_b FROM war_joint WHERE war_id = ?1 AND rep_a IN (?2,?3) AND rep_b IN (?2,?3)",
+                "SELECT faction_a, faction_b, rep_a, rep_b FROM war_joint WHERE war_id = ?1 AND rep_a IN (?2,?3) AND rep_b IN (?2,?3) AND (?4 IS NULL OR (faction_a,faction_b) IN (SELECT value->>0,value->>1 FROM json_each(?4)))",
             )
-            .bind(war).bind(rep1).bind(rep2)
+            .bind(war).bind(rep1).bind(rep2).bind(&signed_pairs)
             .fetch_all(&mut **tx)
             .await?;
             let Some(&(_, _, rep_a, rep_b)) = joint_rows.first() else {
@@ -790,7 +790,7 @@ pub async fn advance_at_tick_with_plans(
             let duration = i64::from(rules.ceasefire_duration_ticks);
             let now = super::now_rfc3339();
             if war > 0 {
-                if !end_joint_scope(tx, season, war, duration, &now, ev_tick, Some((log_a,log_b))).await? {
+                if !end_joint_scope(tx, season, war, duration, &now, ev_tick, Some((log_a,log_b)), signed_pairs.as_deref()).await? {
                     continue;
                 }
                 "一括停戦発効"
@@ -922,7 +922,7 @@ pub(crate) async fn end_joint_at_tick(
     now: &str,
     ev_tick: i64,
 ) -> Result<bool, sqlx::Error> {
-    end_joint_scope(db, season, war, ticks, now, ev_tick, None).await
+    end_joint_scope(db, season, war, ticks, now, ev_tick, None, None).await
 }
 
 async fn end_joint_scope(
@@ -933,18 +933,19 @@ async fn end_joint_scope(
     now: &str,
     ev_tick: i64,
     pair: Option<(i64,i64)>,
+    signed_pairs: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
     let (a,b) = pair.unzip();
     // 脱退済み勢力との交戦を残し、参加者の侵攻指定だけを再評価する。
-    let ids:Vec<i64>=sqlx::query_scalar("SELECT faction_a FROM war_joint WHERE war_id=?1 AND (?2 IS NULL OR (rep_a IN (?2,?3) AND rep_b IN (?2,?3))) UNION SELECT faction_b FROM war_joint WHERE war_id=?1 AND (?2 IS NULL OR (rep_a IN (?2,?3) AND rep_b IN (?2,?3)))")
-        .bind(war).bind(a).bind(b).fetch_all(&mut *db).await?;
+    let ids:Vec<i64>=sqlx::query_scalar("SELECT faction_a FROM war_joint WHERE war_id=?1 AND (?2 IS NULL OR (rep_a IN (?2,?3) AND rep_b IN (?2,?3))) AND (?4 IS NULL OR (faction_a,faction_b) IN (SELECT value->>0,value->>1 FROM json_each(?4))) UNION SELECT faction_b FROM war_joint WHERE war_id=?1 AND (?2 IS NULL OR (rep_a IN (?2,?3) AND rep_b IN (?2,?3))) AND (?4 IS NULL OR (faction_a,faction_b) IN (SELECT value->>0,value->>1 FROM json_each(?4)))")
+        .bind(war).bind(a).bind(b).bind(signed_pairs).fetch_all(&mut *db).await?;
     if ids.is_empty() {
         return Ok(false);
     }
     if ticks > 0 {
         sqlx::query(
             "INSERT INTO diplomacy_truces(season_id,faction_a,faction_b,remaining_ticks,started_at)
-            SELECT ?,faction_a,faction_b,?,? FROM war_joint WHERE war_id=?4 AND (?5 IS NULL OR (rep_a IN (?5,?6) AND rep_b IN (?5,?6)))
+            SELECT ?,faction_a,faction_b,?,? FROM war_joint WHERE war_id=?4 AND (?5 IS NULL OR (rep_a IN (?5,?6) AND rep_b IN (?5,?6))) AND (?7 IS NULL OR (faction_a,faction_b) IN (SELECT value->>0,value->>1 FROM json_each(?7)))
             ON CONFLICT(season_id,faction_a,faction_b) DO UPDATE SET
                 remaining_ticks = MAX(remaining_ticks, excluded.remaining_ticks),
                 started_at = excluded.started_at",
@@ -952,7 +953,7 @@ async fn end_joint_scope(
         .bind(season)
         .bind(ticks)
         .bind(now)
-        .bind(war).bind(a).bind(b)
+        .bind(war).bind(a).bind(b).bind(signed_pairs)
         .execute(&mut *db)
         .await?;
     }
@@ -1003,7 +1004,7 @@ async fn end_joint_scope(
              SELECT 1
              FROM war_roster a
              JOIN war_roster d ON d.war_id = a.war_id AND d.fid = war_wait.defender
-             JOIN war_joint j ON j.war_id = ?1 AND (?2 IS NULL OR (rep_a IN (?2,?3) AND rep_b IN (?2,?3)))
+             JOIN war_joint j ON j.war_id = ?1 AND (?2 IS NULL OR (rep_a IN (?2,?3) AND rep_b IN (?2,?3))) AND (?4 IS NULL OR (faction_a,faction_b) IN (SELECT value->>0,value->>1 FROM json_each(?4)))
              WHERE a.war_id = ?1
                AND a.fid = war_wait.attacker
                AND a.representative IS NOT NULL
@@ -1017,16 +1018,16 @@ async fn end_joint_scope(
                )
            )",
     )
-    .bind(war).bind(a).bind(b)
+    .bind(war).bind(a).bind(b).bind(signed_pairs)
     .execute(&mut *db)
     .await?;
     // 残りの参戦待ちは archive_war が攻撃国ごとに削除し、脱退国との正当な個別待機は残す。
     let ended_rows: Vec<(i64, i64, Option<i64>, i64, i64, Option<i64>)> = sqlx::query_as(
         "DELETE FROM diplomacy_wars WHERE war_id=?1 AND (faction_a,faction_b) IN
-        (SELECT faction_a,faction_b FROM war_joint WHERE war_id=?1 AND (?2 IS NULL OR (rep_a IN (?2,?3) AND rep_b IN (?2,?3))))
+        (SELECT faction_a,faction_b FROM war_joint WHERE war_id=?1 AND (?2 IS NULL OR (rep_a IN (?2,?3) AND rep_b IN (?2,?3))) AND (?4 IS NULL OR (faction_a,faction_b) IN (SELECT value->>0,value->>1 FROM json_each(?4))))
         RETURNING faction_a, faction_b, attacker_faction_id, faction_a_captures, faction_b_captures, war_id",
     )
-    .bind(war).bind(a).bind(b)
+    .bind(war).bind(a).bind(b).bind(signed_pairs)
     .fetch_all(&mut *db)
     .await?;
     if !ended_rows.is_empty() {

@@ -2216,8 +2216,8 @@ async fn v30_preserves_quoted_dependencies() {
         assert!(sql.starts_with("CREATE VIEW war_roster ") && sql.contains("defense_invite_active"), "{sql}");
         let trigger_sql: String = sqlx::query_scalar("SELECT sql FROM sqlite_schema WHERE name='sign_camps'")
             .fetch_one(&pool).await.unwrap();
-        // v31 で引用付き sign_camps を通過した後、v36 で signed_schedule_camps 用の標準定義へ置換される。
-        assert!(trigger_sql.starts_with("CREATE TRIGGER sign_camps ") && trigger_sql.contains("signed_schedule_camps"), "{trigger_sql}");
+        // v31 で引用付き sign_camps を通過した後、v37 で signed_schedule_pairs 用の標準定義へ置換される。
+        assert!(trigger_sql.starts_with("CREATE TRIGGER sign_camps ") && trigger_sql.contains("signed_schedule_pairs"), "{trigger_sql}");
         sqlx::query("SELECT * FROM war_roster LIMIT 1").fetch_optional(&pool).await.unwrap();
     }
 }
@@ -2256,4 +2256,22 @@ async fn migrate_schema_v36_isolates_schedule_camps_and_skips_ambiguous_legacy()
             (20, 3, None, Some(3)),
         ]
     );
+}
+
+#[tokio::test]
+async fn migrate_schema_v37_preserves_v36_signed_schedule() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP TRIGGER sign_camps",
+        "INSERT INTO alliances(id,season_id,name,color_id) VALUES(9,1,'同盟',1)",
+        "INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,9,7,1)",
+        "INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick) VALUES(1,4,6,2,30)",
+        "INSERT INTO signed_schedule_camps SELECT rowid,0,9 FROM ceasefire_schedules",
+        "INSERT INTO signed_schedule_camps SELECT rowid,1,NULL FROM ceasefire_schedules",
+        "PRAGMA user_version=36",
+    ] { sqlx::query(sql).execute(&pool).await.unwrap(); }
+    create_schema(&pool).await.unwrap();
+    let legacy: (i64,i64,i64) = sqlx::query_as("SELECT rep1,rep2,effective_tick FROM resolved_schedules")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(legacy,(7,2,30));
 }

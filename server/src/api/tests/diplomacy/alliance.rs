@@ -1038,3 +1038,45 @@ async fn campaign_ceasefire_fixed_per_schedule_when_signer_switches_alliance() {
         .fetch_all(&state.pool).await.unwrap();
     assert!(pairs_after_t2.is_empty());
 }
+
+#[tokio::test]
+async fn joint_schedule_honors_solo_and_alliance_seats_after_transfer() {
+    let (state, addr, generation) = alliance_fixture().await;
+    insert_test_user(&state.pool, "tok_s", "tok_s").await;
+    let created = create_faction(
+        ConnectInfo(addr), State(state.clone()), auth_headers("tok_s"),
+        Json(CreateFactionPayload { name: "宗主".into(), color_id: 4, x: Some(0), y: Some(4), expected_ap_cost: None }),
+    ).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    state.game_rules.write().protectorate_rejoin_cooldown_ticks = 0;
+    for sql in [
+        "INSERT INTO alliances(id,season_id,name,color_id) VALUES(2,1,'防衛',2)",
+        "INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,2,3,1),(1,2,4,0)",
+        "INSERT INTO protectorates(id,season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,1,4,2,'2026')",
+    ] { sqlx::query(sql).execute(&state.pool).await.unwrap(); }
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+    let release = change_protectorate(ConnectInfo(addr), State(state.clone()), auth_headers("tok_s"),
+        Json(ProtectorateAction::Release { target_faction_id: 2, protectorate_id: 1, role: "suzerain".into() })).await;
+    assert_eq!(release.status(), StatusCode::OK);
+    let op = |t,a| alliance_op(&state,addr,&generation,t,a);
+    let transfer = |faction_id| AllianceAction::Transfer {
+        alliance_id: 2, faction_id, expected_member_id: None, expected_target_member_id: None,
+    };
+    for (token,action) in [
+        ("tok_y",AllianceAction::Apply{alliance_id:2}),
+        ("tok_z",AllianceAction::Review{request_id:1,approve:true}),
+        ("tok_z",transfer(2)),
+    ] { assert_eq!(op(token,action).await.status(),StatusCode::OK, "{token}"); }
+    let run = |token:&str,action| change_campaign(ConnectInfo(addr),State(state.clone()),auth_headers(token),Path(war),Json(action));
+    assert_eq!(run("tok_x",WarAction::ProposeTo{recipient:2}).await.status(),StatusCode::OK);
+    assert_eq!(run("tok_y",WarAction::Respond{offer_id:1,accept:true}).await.status(),StatusCode::OK);
+    assert_eq!(op("tok_y",transfer(3)).await.status(),StatusCode::OK);
+    let reps: Vec<i64> = sqlx::query_scalar("SELECT rep2 FROM resolved_schedules ORDER BY rep2")
+        .fetch_all(&state.pool).await.unwrap();
+    assert_eq!(reps, vec![2,3]);
+    sqlx::query("UPDATE membership_clock SET ticks=29").execute(&state.pool).await.unwrap();
+    state.execute_hourly_tick(true).await.unwrap();
+    let ended: Vec<i64> = sqlx::query_scalar("SELECT faction_b FROM diplomacy_truces WHERE faction_a=1 ORDER BY faction_b")
+        .fetch_all(&state.pool).await.unwrap();
+    assert_eq!(ended, vec![2,4]);
+}
