@@ -33,6 +33,20 @@ async fn ceasefire_snapshot_counts_only_transferable_cells_and_detects_generatio
     let both = evaluate_terms(&state, &terms, true, false).await.unwrap();
     assert_eq!(both.deltas[&1], (-1, 0));
     assert_eq!(both.deltas[&2], (1, 0));
+    let mut lost = terms[0].clone();
+    if let CeasefireTerm::Cession { spans, .. } = &mut lost { *spans = vec![[0, 1, 1]]; }
+    let reverse = CeasefireTerm::Cession {
+        from_faction_id: 2, to_faction_id: 1, spans: (100..200).map(|y| [y, 0, 999]).collect(),
+        cell_count: 100_000, core_count: 0, bbox: None,
+    };
+    let invalid = [lost, reverse, terms[1].clone()];
+    let rejected = evaluate_terms(&state, &invalid, false, false).await.unwrap();
+    assert!(rejected.cessions[&0].block_reason.is_some());
+    assert_eq!(rejected.cessions.len(), 1);
+    assert!(rejected.connectivity.is_empty());
+    let detail = evaluate_terms(&state, &invalid, true, false).await.unwrap();
+    assert_eq!(detail.cessions.len(), 2);
+    assert_eq!(detail.connectivity.len(), 1);
     state.map_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     assert_ne!(both.version, term_version(&state));
 }
@@ -66,6 +80,11 @@ async fn evaluate_terms(
             if let Term::Cession { from_faction_id: from, to_faction_id: to, spans, .. } = term {
                 let (a, b) = (u16::try_from(*from).unwrap_or(0), u16::try_from(*to).unwrap_or(0));
                 let res = ct::evaluate_cession_term_on_board(&board, a, b, spans, detail, scheduled);
+                // 承認では最初の失効理由だけを返す。詳細表示は全条件を評価する。
+                if !detail && !scheduled && res.block_reason.is_some() {
+                    out.cessions.insert(i, res);
+                    return out;
+                }
                 if rank && res.block_reason.is_none() && !res.already_owned_by_target {
                     let cells = i64::from(res.eval.active_cell_count);
                     let donor = out.deltas.entry(*from).or_default();
