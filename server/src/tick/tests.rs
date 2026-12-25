@@ -1003,6 +1003,85 @@ fn assimilation_merges_factions_across_row_groups_and_reuses_topology() {
 }
 
 #[test]
+fn mixed_terrain_assimilation_reuses_and_invalidates_topology_across_pools() {
+    const WIDTH: usize = 500;
+    const HEIGHT: usize = 250;
+    let idx = |x: usize, y: usize| y * WIDTH + x;
+    // 非対称な二つの海を幅1マスの水路で結ぶ。
+    let mut open = vec![1u8; WIDTH * HEIGHT];
+    for y in 51..=75 {
+        open[idx(19, y)..=idx(42, y)].fill(0);
+    }
+    for y in 76..100 {
+        open[idx(37, y)] = 0;
+    }
+    for y in 100..=130 {
+        open[idx(33, y)..=idx(87, y)].fill(0);
+    }
+    let mut closed = open.clone();
+    closed.swap(idx(37, 88), idx(411, 219));
+
+    let serial = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    let parallel = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+    // 毎回同じ初期状態から1 Tickだけ進め、地形キャッシュだけを引き継ぐ。
+    let run = |pool: &rayon::ThreadPool, terrain: &[u8], cached, connected: bool| {
+        pool.install(|| {
+            assert_eq!(should_use_parallel_scan(terrain.len()), pool.current_num_threads() > 1);
+            let mut board = Board::from_terrain(WIDTH, HEIGHT, terrain);
+            // 中核、陸上の同化対象、発進港、対岸を別々の25行グループに置く。
+            for y in 24..=50 {
+                board.cells[idx(37, y)].faction_id = 7;
+            }
+            board.cells[idx(37, 24)].set_core(true);
+            board.cells[idx(68, 131)].faction_id = 7;
+            if let Some(topology) = cached {
+                board.set_terrain_topology(topology);
+            }
+            let report = run_board_tick_with_rules(&mut board, 10, 3, 150);
+            let topology = board.cached_terrain_topology().unwrap();
+            let source = topology.sea_region_id[idx(37, 51)];
+            let target = topology.sea_region_id[idx(68, 130)];
+            assert_ne!(source, 0);
+            assert_ne!(target, 0);
+            assert_eq!(source == target, connected);
+            assert_eq!(board.cells[idx(37, 25)].assimilation_ticks(), 1);
+            assert_eq!(board.cells[idx(68, 131)].assimilation_ticks(), u8::from(connected));
+            (topology, report.changed_cells, board.cells)
+        })
+    };
+
+    let (original, open_changes, open_cells) = run(&serial, &open, None, true);
+    let (fresh, closed_changes, closed_cells) = run(&serial, &closed, None, false);
+    assert_eq!(original.fingerprint.land_count, fresh.fingerprint.land_count);
+    assert_ne!(original.fingerprint, fresh.fingerprint);
+
+    for pool in [&serial, &parallel] {
+        let (initial, changes, cells) = run(pool, &open, None, true);
+        assert_eq!(initial.fingerprint, original.fingerprint);
+        assert_eq!(initial.sea_region_id, original.sea_region_id);
+        assert_eq!(changes, open_changes);
+        assert_eq!(cells, open_cells);
+
+        let (hit, changes, cells) = run(pool, &open, Some(original.clone()), true);
+        assert!(Arc::ptr_eq(&hit, &original));
+        assert_eq!(changes, open_changes);
+        assert_eq!(cells, open_cells);
+
+        let (rebuilt, changes, cells) = run(pool, &closed, Some(hit), false);
+        assert!(!Arc::ptr_eq(&rebuilt, &original));
+        assert_eq!(rebuilt.fingerprint, fresh.fingerprint);
+        assert_eq!(rebuilt.sea_region_id, fresh.sea_region_id);
+        assert_eq!(changes, closed_changes);
+        assert_eq!(cells, closed_cells);
+
+        let (hit, changes, cells) = run(pool, &closed, Some(rebuilt.clone()), false);
+        assert!(Arc::ptr_eq(&hit, &rebuilt));
+        assert_eq!(changes, closed_changes);
+        assert_eq!(cells, closed_cells);
+    }
+}
+
+#[test]
 fn terrain_topology_cache_hits_and_matches_uncached_result() {
     let size = 50;
     let mut terrain = vec![0u8; size * size];
