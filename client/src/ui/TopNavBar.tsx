@@ -326,13 +326,6 @@ export function TopNavBar(props: TopNavBarProps) {
           />
         </div>
 
-        <button
-          class="btn nav-btn quick-map-mode"
-          title="標準表示と勢力色表示を切り替えます"
-          onClick={() => onSelectOverlayMode(overlayMode === 1 ? 0 : 1)}
-        >
-          {overlayMode === 1 ? '標準へ' : '勢力色へ'}
-        </button>
         <div class="map-settings-wrap" ref={mapMenuRef}>
           <button
             type="button"
