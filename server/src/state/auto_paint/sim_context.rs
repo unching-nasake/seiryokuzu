@@ -179,6 +179,7 @@ pub(super) struct SimWorld {
     pub(super) factions_with_territory: HashSet<u16>,
     pub(super) territory_counts: HashMap<u16, usize>,
     pub(super) core_counts: HashMap<u16, usize>,
+    pub(super) supply_wars: HashSet<(u16, u16)>,
     pub(super) extinct_set: HashSet<u16>,
     pub(super) extinct_factions: Vec<(u16, u16, &'static str)>,
     pub(super) changed_cells: Vec<(u16, u16, crate::board::Cell)>,
@@ -190,6 +191,19 @@ pub(super) struct SimWorld {
 }
 
 impl SimWorld {
+    // 取得ごとの全交戦ペア変換を避け、滅亡時だけ失効した交戦・共同参戦資格を取り除く。
+    pub(super) fn remove_supply_participant(&mut self, fid: u16) {
+        self.supply_wars.retain(|&(a, b)| a != fid && b != fid);
+        self.board.support.retain(|&(owner, enemy), group| {
+            if owner == fid || enemy == fid { return false; }
+            if group.contains(&fid) {
+                *group = group.iter().copied().filter(|&id| id != fid).collect();
+                return group.iter().any(|&id| id != owner);
+            }
+            true
+        });
+    }
+
     /// 初期中核クォータが残っている場合に Tier 0 空き地を優先するか判定する
     pub(super) fn prefer_tier0_neutral(&self, cfg: &SimConfig, fid_i64: i64) -> bool {
         cfg.rules_cfg
@@ -546,6 +560,9 @@ impl SimWorld {
                 }
             }
         }
+        if extinct_event.is_some() {
+            self.remove_supply_participant(prev_cell.faction_id);
+        }
         self.factions_with_territory.insert(owner);
         self.changed_cells.push((tx as u16, ty as u16, next_cell));
         // 確定した交戦・共同参戦情報を用いて、手動塗りと同様に包囲・補給切れの経過を同期する
@@ -554,28 +571,11 @@ impl SimWorld {
             || prev_cell.is_core() != next_cell.is_core();
         if (topology_changed || self.changed_cells.len() > changes_start + 1) && !self.board.cell_encirclement.is_empty() {
             let supply_cut_enabled = cfg.rules_cfg.supply_cut_abandon_ticks > 0;
-            let wars_u16: HashSet<(u16, u16)> = cfg
-                .wars
-                .iter()
-                .filter_map(|&(a, b)| {
-                    let ua = u16::try_from(a).ok()?;
-                    let ub = u16::try_from(b).ok()?;
-                    if ua == 0
-                        || ub == 0
-                        || ua == ub
-                        || self.extinct_set.contains(&ua)
-                        || self.extinct_set.contains(&ub)
-                    {
-                        return None;
-                    }
-                    Some(crate::board::war_pair_u16(ua, ub))
-                })
-                .collect();
             let support_opt = (!self.board.support.is_empty()).then_some(&self.board.support);
             let sync_plan = crate::board::plan_supply_tick_sync_after_cell_changes(
                 &self.board,
                 &self.changed_cells[changes_start..],
-                &wars_u16,
+                &self.supply_wars,
                 support_opt,
                 supply_cut_enabled,
             );
