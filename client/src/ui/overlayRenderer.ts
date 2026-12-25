@@ -312,6 +312,8 @@ export interface OverlayRenderParams {
   factionLabels: readonly FactionClusterAnchor[];
   factionMap: ReadonlyMap<number, FactionSummary>;
   allianceLabels: ReadonlyMap<number, string> | undefined;
+  getFactionRelation?: (id: number) => number;
+  relationViewerFactionId?: number;
   timelapseFactionMap: ReadonlyMap<number, TimelapseFactionMeta>;
   timelapseFrameFactions?: ReadonlyArray<{ id: number; color_id: number }>;
   timelapseFrameId?: number | null;
@@ -1033,7 +1035,12 @@ function drawFactionLabels(
           myFactionId: params.user?.faction_id ?? 0,
         },
   });
-  drawPlacedLabels(ctx, cam.zoom, params.overlayMode, labels);
+  // 所属の更新から描画メタデータの同期まで、旧所属の外交色を使わない。
+  const viewer = params.user?.faction_id ?? 0;
+  const showRelations = !params.timelapseMode && viewer > 0 && viewer === params.relationViewerFactionId &&
+    (params.overlayMode === 0 || params.overlayMode === 1);
+  drawPlacedLabels(ctx, cam.zoom, params.overlayMode, labels,
+    showRelations ? params.getFactionRelation : undefined);
 }
 
 const hatchPatternCache = new WeakMap<
@@ -1627,6 +1634,7 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
     params.overlayMode === 2 || params.overlayMode === 7 ? params.boardRevision : undefined, params.overlayMode, params.timelapseMode, params.timelapseFrameId,
     params.timelapseRawCells?.raw, params.factionLabels, params.factionMap, params.allianceLabels,
     params.timelapseFactionMap, params.showFactionNames, params.pinnedFactionId, params.user?.faction_id,
+    params.relationViewerFactionId,
     params.multiSelectActive, params.multiSelectCells, params.multiSelectCells.size, params.multiSelectPlan,
     ...(params.overlayMode === 7 ? [params.devRevision, params.devCommittedBufferGen,
       params.devTextureReady, params.committedDevCells] : []),

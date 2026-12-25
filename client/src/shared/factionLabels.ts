@@ -882,6 +882,7 @@ export function placeFactionLabels({
   const placedByFaction = new Map<number, LabelScreenRect[]>();
   const allPlacedRects: LabelScreenRect[] = [];
   const acceptedLabels: Array<{
+    factionId: number;
     name: string;
     mine: boolean;
     originX: number;
@@ -895,9 +896,7 @@ export function placeFactionLabels({
     const full = resolveFactionName(anchor.factionId);
     if (!full) continue;
     const mine = anchor.factionId === myFid && myFid > 0;
-    const short = cam.zoom < 2 && anchor.spanW * cam.zoom < 90 && !mine && anchor.factionId !== pinnedFid;
-    const chars = short ? Array.from(full) : [];
-    const name = (mine ? '⚑ ' : '') + (chars.length > 5 ? chars.slice(0, 4).join('') + '…' : full);
+    const name = mine ? '⚑ ' + full : full;
 
     const screenX = (anchor.centerX - cam.cx) * cam.zoom + cssW * 0.5;
     const screenY = (anchor.centerY - cam.cy) * cam.zoom + cssH * 0.5;
@@ -931,6 +930,7 @@ export function placeFactionLabels({
       placedByFaction.set(anchor.factionId, [placed.rect]);
     }
     acceptedLabels.push({
+      factionId: anchor.factionId,
       mine, originX: screenX, originY: screenY,
       name,
       screenX: placed.screenX,
@@ -942,9 +942,15 @@ export function placeFactionLabels({
   return acceptedLabels;
 }
 
+// 外交マップの relation 値。自勢力の金色は現在の旗と一致させる。
+const RELATION_COLORS: Partial<Record<number, string>> = {
+  2: '#ff8585', 3: '#80baff', 4: '#ffaf61', 5: '#d0a1ff', 6: '#70e9ff',
+};
+
 export function drawPlacedLabels(
   ctx: CanvasRenderingContext2D, zoom: number, overlayMode: number,
-  acceptedLabels: ReturnType<typeof placeFactionLabels>
+  acceptedLabels: ReturnType<typeof placeFactionLabels>,
+  getFactionRelation?: (id: number) => number
 ) {
   if (acceptedLabels.length > 0) {
     ctx.save();
@@ -953,7 +959,6 @@ export function drawPlacedLabels(
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = 'rgba(9, 14, 26, 0.88)';
-    ctx.fillStyle = '#f8fafc';
 
     // 配置で領土中心から離れたラベルを細い引き出し線で結ぶ。
     for (const item of acceptedLabels) {
@@ -977,7 +982,7 @@ export function drawPlacedLabels(
         ctx.lineWidth = computeFactionLabelStrokeWidth(item.fontSize);
       }
       ctx.strokeText(item.name, item.screenX, item.screenY);
-      ctx.fillStyle = item.mine ? '#ffe48a' : '#f8fafc';
+      ctx.fillStyle = item.mine ? '#ffe48a' : (RELATION_COLORS[getFactionRelation?.(item.factionId) ?? 0] ?? '#f8fafc');
       ctx.fillText(item.name, item.screenX, item.screenY);
     }
     ctx.restore();

@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { h, render } from 'preact';
+import { act } from 'preact/test-utils';
+import { FakeDocument } from './testFakeDom';
+import { attachOverlayBridge, type OverlayBridgeDeps } from './hooks/gameWorkers/overlayBridge';
+import { useRendererDisplaySync, type UseRendererDisplaySyncParams } from './hooks/gameWorkers/useRendererDisplaySync';
 import { BoardGLRenderer } from '../renderer/glRenderer';
 import { CELL_BYTES, GPU_SEA_FACTION_ID, packCellToRgba8ui } from '../shared/protocol';
 import { SharedBoardBuffers } from '../shared/sab';
@@ -176,6 +181,108 @@ function createAllianceRenderer(boardSize: number): BoardGLRenderer {
 }
 
 describe('renderOverlayFrame', () => {
+  it.each([0, 1] as const)('静止中のモード%dで表示同期から描画まで外交色と所属を更新する', mode => {
+    const doc = new FakeDocument();
+    const root = doc.body as unknown as Element;
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('ResizeObserver', undefined);
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    const renderer = createAllianceRenderer(100);
+    try {
+      const requested = vi.spyOn(renderer, 'requestRender');
+      renderer.camera = { cx: 50, cy: 50, zoom: 8 };
+      const { ctx } = createMockCtx();
+      const canvas = { width: 800, height: 600 } as HTMLCanvasElement;
+      Object.assign(ctx, { canvas, setTransform: vi.fn(), measureText: () => ({ width: 40 }) });
+      const colors = new Map<string, typeof ctx.fillStyle>();
+      vi.mocked(ctx.fillText).mockImplementation(name => { colors.set(name, ctx.fillStyle); });
+      const ref = <T>(current: T) => ({ current });
+      const factions = [1, 2, 3].map(id => ({
+        id, name: 'ABC'[id - 1], color_id: id, leader_user_id: id, leader_name: '代表',
+        initial_core_used: 0, territory_count: 400, core_count: 0, member_count: 1,
+      }));
+      const user = (faction_id: number) => ({ faction_id }) as OverlayRenderParams['user'];
+      const bridge: OverlayBridgeDeps = {
+        renderer, labelCanvasRef: ref(canvas), labelCtxRef: ref(ctx), labelDirtyRef: ref(false),
+        stateRef: ref({ boardWidth: 100, boardHeight: 100, user: user(1), actionMode: 0,
+          selectedColorId: 0, paintColorId: null, pinnedFactionId: 0 }),
+        buffersRef: ref(null), timelapseModeRef: ref(false), reducedMotionRef: ref(true),
+        showFactionNamesRef: ref(true), factionMapRef: ref(new Map(factions.map(f => [f.id, f]))),
+        factionLabelsRef: ref(factions.map(({ id }) => ({
+          factionId: id, centerX: id * 25, centerY: 50, cellCount: 400, spanW: 20, spanH: 20, isPrimary: true,
+        }))),
+        timelapseFactionMapRef: ref(new Map()), lastTimelapseFrameIdRef: ref(null), lastTimelapseGpuRef: ref(null),
+        showAutoPaintTargetsRef: ref(false), autoPaintEditActiveRef: ref(false), autoPaintEditToolRef: ref('pan'),
+        autoPaintDraftRef: ref(null), autoPaintBrushColorRef: ref(null), autoPaintSelectedRectIndexRef: ref(null),
+        autoPaintRectTransformRef: ref(null), autoPaintRectDragRef: ref(null), multiSelectActiveRef: ref(false),
+        multiSelectCellsRef: ref(new Map()), multiSelectPlanRef: ref(null), multiSelectCurrentCellRef: ref(null),
+        multiSelectRectDragRef: ref(null), highlightedLogAreaRef: ref(null), cessionEditActiveRef: ref(false),
+        cessionEditDirectionRef: ref('offer'), cessionTargetFactionIdRef: ref(0), cessionSelectedSpansRef: ref([]),
+        cessionIsAnnexationRef: ref(false), cessionRectDragRef: ref(null), cessionPreviewRef: ref(null),
+        fxListRef: ref([]), siegeFxListRef: ref([]), encirclementTicksMapRef: ref(new Map()), encirclementVersionRef: ref(0),
+      };
+      attachOverlayBridge(bridge);
+      // 依存の参照を固定し、外交以外の effect による再描画で失効漏れを隠さない。
+      const base: Omit<UseRendererDisplaySyncParams, 'user' | 'timelapseMode'> = {
+        ...bridge, rendererRef: ref(renderer), netWorkerRef: ref(null), logicWorkerRef: ref(null),
+        boardLabelVersionRef: ref(0), inFlightLabelBoardVersionRef: ref(0), labelRecomputeInFlightRef: ref(false),
+        labelFailRetryCountRef: ref(0), labelGenRef: ref(0), recomputeTimerRef: ref(null), labelFailRetryTimerRef: ref(null),
+        setPinnedFactionId: vi.fn(), modal: null, showCoreMarker: true, showGrid: false,
+        showAutoPaintTargets: false, autoPaintEditActive: false, autoPaintEditTool: 'pan',
+        autoPaintDraft: null, autoPaintSelectedRectIndex: null, highlightedLogArea: null,
+        clearScheduledLabelRecompute: vi.fn(), clearLabelFailRetry: vi.fn(), requestTimelapseLabels: vi.fn(),
+        labelsStaleRef: ref(false), timelapseCacheRef: ref(new Map()), showFactionNames: true,
+        factions, effectiveFactionsForRender: factions, alliances: [], pinnedFactionId: 0,
+        requestOverlayRedraw: vi.fn(), effectiveOverlayMode: mode, myWarSet: new Set<number>(),
+        myTruceSet: new Set<number>(),
+      };
+      function Host(props: Partial<UseRendererDisplaySyncParams>) {
+        useRendererDisplaySync({ ...base, user: bridge.stateRef.current.user,
+          timelapseMode: bridge.timelapseModeRef.current, ...props });
+        return null;
+      }
+      const draw = () => {
+        colors.clear();
+        renderer.onAfterRender!();
+        return Object.fromEntries(colors);
+      };
+      const sync = (props: Partial<UseRendererDisplaySyncParams> = {}) => {
+        requested.mockClear();
+        act(() => render(h(Host, props), root));
+        expect(requested).toHaveBeenCalled();
+        return draw();
+      };
+      const white = '#f8fafc', gold = '#ffe48a', red = '#ff8585';
+      const neutral = { A: white, B: white, C: white };
+      const live = { '⚑ A': gold, B: white, C: white };
+      const war = { myWarSet: new Set([3]) };
+      expect(sync()).toEqual(live);
+      expect(draw()).toEqual({});
+      expect(sync(war)).toEqual({ ...live, C: red });
+      expect(sync({ myTruceSet: new Set([3]) })).toEqual({ ...live, C: '#ffaf61' });
+      expect(sync()).toEqual(live);
+      expect(sync({ ...war, effectiveOverlayMode: 5 })).toEqual(live);
+      expect(sync(war)).toEqual({ ...live, C: red });
+      bridge.stateRef.current.user = user(2);
+      expect(draw()).toEqual({ A: white, '⚑ B': gold, C: white });
+      const nextWar = { myWarSet: new Set([1]) };
+      expect(sync(nextWar)).toEqual({ A: red, '⚑ B': gold, C: white });
+      bridge.timelapseModeRef.current = true;
+      expect(sync(nextWar)).toEqual(neutral);
+      bridge.timelapseModeRef.current = false;
+      expect(sync(nextWar)).toEqual({ A: red, '⚑ B': gold, C: white });
+      bridge.stateRef.current.user = null;
+      expect(draw()).toEqual(neutral);
+      expect(sync()).toEqual(neutral);
+    } finally {
+      act(() => render(null, root));
+      renderer.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('同盟モード(4)では activeAllianceLabels で同盟名を優先し未加盟勢力は勢力名を描画し、外交モード(5)では勢力名、タイムラプスでは当時の勢力名を優先する', () => {
     const { ctx } = createMockCtx();
     const canvas = { width: 800, height: 600 } as HTMLCanvasElement;
@@ -259,6 +366,54 @@ describe('renderOverlayFrame', () => {
         timelapseMode: true,
       });
       expect(fillText.mock.calls.map(([name]) => name).sort()).toEqual(['当時の勢力名', '未加盟勢力']);
+
+      // 同じ配置のまま外交情報が更新されても、ライブの標準・勢力カラー表示だけに反映する。
+      const colors = new Map<string, typeof ctx.fillStyle>();
+      fillText.mockImplementation(name => { colors.set(name, ctx.fillStyle); });
+      const live = {
+        ...params, allianceLabels: undefined, getFactionRelation: renderer.getFactionRelation,
+        relationViewerFactionId: renderer.relationViewerFactionId,
+        user: { faction_id: 1 } as OverlayRenderParams['user'],
+      };
+      const labelColor = (overlayMode: OverlayRenderParams['overlayMode'], timelapseMode = false) => {
+        colors.clear();
+        renderOverlayFrame({ ...live, overlayMode, timelapseMode });
+        return colors.get('未加盟勢力');
+      };
+      const factions = [...params.factionMap.values()];
+      expect(labelColor(0)).toBe('#f8fafc');
+      expect(colors.get('⚑ 加盟勢力')).toBe('#ffe48a');
+      renderer.updateFactionMetadata(factions, 1, new Set([2]));
+      expect(labelColor(0)).toBe('#ff8585');
+      const switched = {
+        ...live, overlayMode: 0 as const, labelDirty: false,
+        user: { faction_id: 3 } as OverlayRenderParams['user'],
+      };
+      colors.clear();
+      renderOverlayFrame(switched);
+      expect(colors.get('加盟勢力')).toBe('#f8fafc');
+      expect(colors.get('未加盟勢力')).toBe('#f8fafc');
+      renderer.updateFactionMetadata(factions, 3, new Set([1]));
+      colors.clear();
+      renderOverlayFrame({ ...switched, relationViewerFactionId: renderer.relationViewerFactionId });
+      expect(colors.get('加盟勢力')).toBe('#ff8585');
+      expect(colors.get('未加盟勢力')).toBe('#f8fafc');
+      renderer.updateFactionMetadata(factions, 1, new Set([2]));
+      expect(labelColor(1)).toBe('#ff8585');
+      expect(labelColor(5)).toBe('#f8fafc');
+      expect(labelColor(0, true)).toBe('#f8fafc');
+      renderer.updateFactionMetadata(factions, 1, new Set(), [], new Set([2]));
+      expect(labelColor(0)).toBe('#ffaf61');
+      renderer.updateFactionMetadata(factions, 1, new Set(), [
+        { id: 1, name: '同盟名', members: [1, 2], color_id: 3 },
+      ]);
+      expect(labelColor(1)).toBe('#80baff');
+      for (const [suzerain, subject, expected] of [[1, 2, '#70e9ff'], [2, 1, '#d0a1ff']] as const) {
+        renderer.updateFactionMetadata(factions, 1, new Set(), [], undefined, [
+          { suzerain_faction_id: suzerain, protectorate_faction_id: subject },
+        ]);
+        expect(labelColor(0)).toBe(expected);
+      }
       pulseBase = params;
     } finally {
       renderer?.dispose();
