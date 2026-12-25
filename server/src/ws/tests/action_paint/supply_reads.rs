@@ -19,7 +19,7 @@ async fn inland_paint_skips_support_reads() {
     sqlx::raw_sql(
         "WITH RECURSIVE ids(n) AS (VALUES(6) UNION ALL SELECT n+1 FROM ids WHERE n<103)
          INSERT INTO alliance_members(alliance_id,season_id,faction_id) SELECT 2,1,n FROM ids;
-         WITH RECURSIVE ids(n) AS (VALUES(10) UNION ALL SELECT n+1 FROM ids WHERE n<24)
+         WITH RECURSIVE ids(n) AS (VALUES(10) UNION ALL SELECT n+1 FROM ids WHERE n<38)
          INSERT INTO users(id,username,password_hash,ap,faction_id,created_at)
          SELECT n,'paint'||n,'h',100,1,datetime('now') FROM ids;
          INSERT INTO faction_members(faction_id,user_id,joined_at)
@@ -56,6 +56,7 @@ async fn inland_paint_skips_support_reads() {
     *state.phase_override.write() = Some(SeasonPhase::Active);
     SUPPORT_READS
         .scope(std::cell::Cell::new(0), async {
+            crate::board::PROGRESS_READS.set(0);
             for i in 0..200u16 {
                 let n = i % 15;
                 let uid = if n == 0 { 1 } else { i64::from(n) + 9 };
@@ -73,6 +74,22 @@ async fn inland_paint_skips_support_reads() {
                     String::from_utf8_lossy(&result)
                 );
             }
+            // 30人が同時に別の空き地を取得。書込の直列化を実入口で通す。
+            let state = &state;
+            let gate = Arc::new(tokio::sync::Barrier::new(30));
+            let requests = (0..30u16).map(|n| {
+                let gate = gate.clone();
+                async move {
+                    gate.wait().await;
+                    let uid = if n == 0 { 1 } else { i64::from(n) + 9 };
+                    let response = process_cell_action_for_user(
+                        state, &format!("127.0.0.{}", n + 1), uid, paint(100 + n, 99),
+                    ).await;
+                    assert_eq!(response[1], STATUS_OK, "{n} {:?}", String::from_utf8_lossy(&response));
+                }
+            });
+            futures_util::future::join_all(requests).await;
+            assert_eq!(crate::board::PROGRESS_READS.get(), 0);
             assert_eq!(state.board.read().cell_encirclement.len(), 100_000);
             assert_eq!(SUPPORT_READS.with(std::cell::Cell::get), 0);
         })
@@ -155,7 +172,7 @@ async fn inland_bridge_opens_remote_joint_port_on_manual_commit() {
     let mut board = Board::from_terrain(100, 100, &terrain);
     for (x, y, fid, core) in [
         (4, 5, 1, true), (4, 3, 1, false), (80, 1, 3, false),
-        (81, 1, 2, true), (90, 9, 3, true),
+        (81, 1, 2, true), (90, 9, 3, true), (5, 4, 2, true),
     ] {
         let i = board.idx(x, y);
         board.cells[i].faction_id = fid;
@@ -170,6 +187,7 @@ async fn inland_bridge_opens_remote_joint_port_on_manual_commit() {
          VALUES (1,1,2,'',1),(1,2,3,'',1);
          INSERT INTO war_members(war_id,fid,name,seat,attacking,joined)
          SELECT 1,faction_id,'ally',id,1,1 FROM alliance_members WHERE alliance_id=1;
+         UPDATE factions SET initial_core_used=100, territory_count=2, core_count=1 WHERE id IN (1,3);
          INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(1,180,3,2);",
     ).execute(&pool).await.unwrap();
     let state = AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1);
@@ -180,6 +198,23 @@ async fn inland_bridge_opens_remote_joint_port_on_manual_commit() {
     let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM cell_encirclement WHERE cell_idx=180")
         .fetch_one(&state.pool).await.unwrap();
     assert_eq!(remaining, 0);
+
+    // 開通中は遠隔領土を補強できる。敵が橋を奪った後は同じ操作が拒否される。
+    let reinforce = || process_cell_action_for_user(&state, "127.0.0.3", 3, ClientActionMsg {
+        expected_faction_id: Some(3), color_id: 3, ..paint(80, 1)
+    });
+    assert_eq!(reinforce().await[1], STATUS_OK);
+    let cut = process_cell_action_for_user(&state, "127.0.0.2", 2, ClientActionMsg {
+        expected_faction_id: Some(2), color_id: 2, ..paint(4, 4)
+    }).await;
+    assert_eq!(cut[1], STATUS_OK, "{:?}", String::from_utf8_lossy(&cut));
+    {
+        let board = state.board.read();
+        assert_eq!(board.cells[404].faction_id, 2);
+        assert!(!board.cells[304].is_core());
+        assert!(!board.cells[180].is_core());
+    }
+    assert_eq!(reinforce().await[1], STATUS_ERROR);
 }
 
 #[tokio::test]

@@ -1121,6 +1121,8 @@ impl EncirclementRecords {
     pub(crate) fn by_owner(&self) -> &HashMap<u16, HashSet<usize>> {
         self.owners.get_or_init(|| {
             let mut owners = HashMap::<u16, HashSet<usize>>::new();
+            #[cfg(test)]
+            PROGRESS_READS.with(|n| n.set(n.get() + self.records.len()));
             for (&i, e) in &self.records {
                 owners.entry(e.owner_faction_id).or_default().insert(i);
             }
@@ -1666,6 +1668,7 @@ where
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static PROGRESS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static SYNC_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -1792,6 +1795,8 @@ pub(crate) fn plan_supply_sync(
         for fid in sea_refresh_factions {
             if let Some(indices) = owners.get(&fid) {
                 for &idx in indices {
+                    #[cfg(test)]
+                    PROGRESS_READS.with(|n| n.set(n.get() + 1));
                     if seen_seeds.insert(idx) { seeds.push((idx, fid)); }
                 }
             }
