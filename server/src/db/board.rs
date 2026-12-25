@@ -758,7 +758,6 @@ pub fn prepare_encirclement_diff(
     let mut surviving_count = 0usize;
     let mut incremented_count = 0usize;
     for (&idx, &old_e) in prev {
-        if !next.contains_key(&idx) { owner_changes.push(idx); }
         match next.get(&idx) {
             Some(&new_e) if new_e.owner_faction_id != 0 && new_e.ticks > 0 => {
                 surviving_count += 1;
@@ -768,7 +767,10 @@ pub fn prepare_encirclement_diff(
                     incremented_count += 1;
                 }
             }
-            _ => removed.push(idx),
+            other => {
+                if other.is_none() { owner_changes.push(idx); }
+                removed.push(idx);
+            }
         }
     }
 
@@ -776,11 +778,14 @@ pub fn prepare_encirclement_diff(
     let use_bulk_increment = incremented_count > 0 && incremented_count * 2 >= surviving_count;
     let mut upserts: Vec<(usize, CellEncirclement)> = Vec::new();
     for (&idx, &new_e) in next {
-        if prev.get(&idx).map(|e| e.owner_faction_id) != Some(new_e.owner_faction_id) { owner_changes.push(idx); }
+        let previous = prev.get(&idx);
+        if previous.map(|e| e.owner_faction_id) != Some(new_e.owner_faction_id) {
+            owner_changes.push(idx);
+        }
         if new_e.owner_faction_id == 0 || new_e.ticks == 0 {
             continue;
         }
-        let needs_upsert = match prev.get(&idx) {
+        let needs_upsert = match previous {
             None => true,
             Some(&old_e) => {
                 if use_bulk_increment {
