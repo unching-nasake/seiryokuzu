@@ -214,7 +214,7 @@ export interface EncirclementScanCache {
   onSupplyVisit?: () => void;
   onInitialSupplyComplete?: () => void;
   /** 確定盤面の自領 inspect 専用。仮想塗りや補給条件が異なる探索には渡さない。 */
-  alliedSupply?: Map<number, { signature: string; dependencies: Set<number>; keys: Set<number> }>;
+  alliedSupply?: Map<number, { group: SupplyGroup; dependencies: Set<number>; keys: Set<number> }>;
   inspectIsolation?: { factionId: number; dependencies: Set<number>; keys: Set<number> };
   boardWidth: number;
   boardHeight: number;
@@ -821,6 +821,40 @@ export function isCellCoreConnected(
   return connected.has(idx);
 }
 
+// Worker の確定外交表は更新ごとに参照が替わる。可変な仮取得用の表は登録しない。
+type SupplyGroup = { dependencies: Set<number>; pairs: Map<string, readonly number[]> };
+const supplyDependencies = new WeakMap<SeaSupplySupport, Map<number, SupplyGroup>>();
+function sameSupplyGroup(a: SupplyGroup, b: SupplyGroup) {
+  if (a.pairs.size !== b.pairs.size) return false;
+  for (const [key, ids] of a.pairs) {
+    const other = b.pairs.get(key);
+    if (!other || ids.length !== other.length || ids.some((id, i) => other[i] !== id)) return false;
+  }
+  return true;
+}
+function supplyGroup(support: SeaSupplySupport | undefined, fid: number) {
+  if (!support) return undefined;
+  let index = supplyDependencies.get(support);
+  if (!index) {
+    index = new Map();
+    for (const [pair, allies] of Object.entries(support)) {
+      const [owner, enemy] = pair.split(':').map(Number);
+      let group = index.get(owner);
+      if (!group) index.set(owner, group = { dependencies: new Set([owner]), pairs: new Map() });
+      group.pairs.set(pair, allies);
+      const ids = group.dependencies;
+      ids.add(enemy);
+      for (const ally of allies) ids.add(ally);
+    }
+    supplyDependencies.set(support, index);
+  }
+  return index.get(fid);
+}
+
+export function supplyDependenciesFor(support: SeaSupplySupport | undefined, fid: number) {
+  return supplyGroup(support, fid)?.dependencies;
+}
+
 /**
  * 指定セル群（自勢力陸地）から中核との陸路または発進港海域からの海上補給に到達できるか判定する
  */
@@ -847,31 +881,24 @@ function isAnyCellSuppliedBfs(
   if (seeds.length === 0 || factionId <= 0) return false;
   // 仮想取得は同じ盤面でも補給経路が異なるため、確定盤面の正判定と分離する。
   let supplied = planSupplied;
-  if (!planSupplied && seaSupplySupport && !extraCorePortSeas && !extraSuppliedKeys && !extraCorePortSeasByFaction) {
-    const pairs = Object.entries(seaSupplySupport).filter(([key]) => key.startsWith(`${factionId}:`));
-    if (pairs.length) {
-      // Worker メッセージごとに複製された同じ外交表も再利用する。
-      const signature = JSON.stringify(pairs);
-      const entries = cache.alliedSupply ??= new Map();
-      let entry = entries.get(factionId);
-      if (entry?.signature !== signature) {
-        const dependencies = new Set([factionId]);
-        for (const [pair, allies] of pairs) {
-          dependencies.add(Number(pair.split(':')[1]));
-          for (const ally of allies) dependencies.add(ally);
-        }
-        entry = { signature, dependencies, keys: new Set<number>() };
-        entries.set(factionId, entry);
-      }
-      supplied = entry.keys;
+  for (const idx of seeds) if ((rawCells[idx * CELL_BYTES + 3] & 1) !== 0) return true;
+  const committed = !planSupplied && !extraCorePortSeas && !extraSuppliedKeys && !extraCorePortSeasByFaction;
+  const group = committed ? supplyGroup(seaSupplySupport, factionId) : undefined;
+  if (group) {
+    const entries = cache.alliedSupply ??= new Map();
+    let entry = entries.get(factionId);
+    if (entry?.group !== group) {
+      // 同じ外交表の構造化複製でも、対象勢力の敵別資格が一致すれば探索済み成分を継承する。
+      const keys = entry && sameSupplyGroup(entry.group, group) ? entry.keys : new Set<number>();
+      entry = { group, dependencies: group.dependencies, keys };
+      entries.set(factionId, entry);
     }
+    supplied = entry.keys;
   }
   let pendingSeedCount = 0;
   for (let i = 0; i < seeds.length; i++) {
     const idx = seeds[i];
     if (supplied?.has(idx) || extraSuppliedKeys?.has(idx)) return true;
-    const off = idx * CELL_BYTES;
-    if ((rawCells[off + 3] & 0x01) !== 0) return true;
     if (!unsuppliedKeys?.has(idx)) pendingSeedCount++;
   }
   if (pendingSeedCount === 0) return false;
@@ -897,7 +924,7 @@ function isAnyCellSuppliedBfs(
     hasSea &&
     Boolean(
       seaSupplySupport &&
-        Object.keys(seaSupplySupport).some((k) => k.startsWith(`${factionId}:`))
+        (committed ? group : Object.keys(seaSupplySupport).some((k) => k.startsWith(`${factionId}:`)))
     );
   const hasAnyPortSea =
     hasSea &&

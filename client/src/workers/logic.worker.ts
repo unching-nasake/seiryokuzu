@@ -12,6 +12,7 @@ import {
   findNearestOverseasCoastalCells,
   getCellEncirclementTicks,
   hasOwnCoreConnectedSeaSupply,
+  supplyDependenciesFor,
   hasSuppliedAdjacentFaction,
   isCellEncircled,
   isCellSupplied,
@@ -509,12 +510,7 @@ type InspectCellResult =
 function inspectUnsuppliedKeys(cache: EncirclementScanCache, factionId: number): Set<number> {
   if (cache.inspectIsolation?.factionId !== factionId) {
     // 隣接敵の増減と共同参戦勢力の港の開閉も補給可否を変える。
-    const dependencies = new Set([factionId]);
-    for (const [pair, allies] of Object.entries(seaSupplySupport ?? {})) {
-      if (!pair.startsWith(`${factionId}:`)) continue;
-      dependencies.add(Number(pair.split(':')[1]));
-      for (const ally of allies) dependencies.add(ally);
-    }
+    const dependencies = supplyDependenciesFor(seaSupplySupport, factionId) ?? new Set([factionId]);
     cache.inspectIsolation = { factionId, dependencies, keys: new Set() };
   }
   return cache.inspectIsolation.keys;
@@ -734,6 +730,9 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
       if (snap.layers >= maxLayers) {
         blockedHelp = 'layers';
         blockedReason = `最大${maxLayers}層に到達しています`;
+      } else if (snap.isCore) {
+        costAp = cfg.reinforce_cost;
+        canExecute = true;
       } else {
         const scanCells = acquireReadableCells(cellsRef, expectedBoardBytes, true);
         const cache = getEncirclementCache(bw, bh);
