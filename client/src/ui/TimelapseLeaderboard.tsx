@@ -117,13 +117,13 @@ export function TimelapseLeaderboard({
 
   const allianceByFaction = useMemo(() => {
     const m = new Map<number, { name: string; colorId: number }>();
-    for (const al of diplomacyAlliances) {
+    for (const al of rankingAlliances ?? []) {
       for (const fid of al.members) {
         m.set(fid, { name: al.name, colorId: al.color_id });
       }
     }
     return m;
-  }, [diplomacyAlliances]);
+  }, [rankingAlliances]);
 
   const frameEventIdSet = useMemo(() => new Set(frameEvents.map((e) => e.id)), [frameEvents]);
 
@@ -300,7 +300,7 @@ export function TimelapseLeaderboard({
                 {factionRows.map((row) => {
                   const color = PALETTE_HEX[row.colorId] ?? '#94a3b8';
                   const inWar = hasDiplomacyData && atWarSet.has(row.factionId);
-                  const ally = hasDiplomacyData ? allianceByFaction.get(row.factionId) : undefined;
+                  const ally = allianceByFaction.get(row.factionId);
                   return (
                     <li key={row.factionId} class="tl-lb-row">
                       <div
