@@ -1,6 +1,5 @@
 import { PaintDemo } from '../HelpDemo';
 import { HelpBoard } from '../HelpBoard';
-import { useState } from 'preact/hooks';
 import { IconBell, IconHistory, IconTrophy } from '../../../Icons';
 import { useCompactViewport } from '../../../useCompactViewport';
 import { HelpComparison } from '../HelpComparison';
@@ -13,8 +12,7 @@ import type { SeasonStatus } from '../../../../shared/protocol';
 import { formatHelpTickInterval } from '../helpExamples';
 
 export function BasicsTab({ season, confirmed }: { season: SeasonStatus; confirmed: boolean }) {
-  const { isTouchUi } = useCompactViewport();
-  const [touch, setTouch] = useState(isTouchUi);
+  const { isMobile, isTouchUi: touch } = useCompactViewport();
   const map = confirmed && season.map_params;
   const rulesCfg = season.game_rules;
   const tickMin = Math.max(1, rulesCfg?.tick_interval_minutes ?? 5);
@@ -31,10 +29,6 @@ export function BasicsTab({ season, confirmed }: { season: SeasonStatus; confirm
         <Flow steps={['① ログイン / 登録', '② 勢力を作るか加わる', '③ 「塗る」で隣の空き地を取得']} />
         <p>{rulesCfg?.old_core_ttl_ticks === 0 ? '設立するには砂色の空き地を選びます。' : '設立するには旧中核履歴のない砂色の空き地を選びます。履歴が残る場合は消えるまで待つか、別の空き地を選んでください。'}既存の勢力に加わるには、その領土を選んで参加するか、申請して承認を待ちます。</p>
         <p>塗る場所は自勢力の領土に接する空き地がおすすめです。消費AP（行動ポイント）を確認して実行しましょう。</p>
-        <div class="help-subtabs" role="group" aria-label="画面例の端末">
-          <button class="btn btn-sm" aria-pressed={!touch} onClick={() => setTouch(false)}>PC</button>
-          <button class="btn btn-sm" aria-pressed={touch} onClick={() => setTouch(true)}>スマホ・タブレット</button>
-        </div>
         {touch
           ? <HelpScreenshot src={phone} width={390} height={800} alt="スマホの開始画面" marks={[
               [43, 8, '「☰ メニュー」から勢力やランキングなどを開く'],
@@ -44,11 +38,13 @@ export function BasicsTab({ season, confirmed }: { season: SeasonStatus; confirm
               [71, 8, '上部の「ログイン / 登録」から参加する'],
               [94, 91, '右下からもログインできる'],
             ]} />}
-        <p>画像はログイン前の画面です。勢力に所属したら、画面下で「塗る」を選びます。「確認操作」がONなら、空き地を一度選んで消費APを確認し、同じマスをもう一度選ぶと確定します。</p>
-        <p>ランキング・ログ・タイムラプス・ヘルプは、PCでは「その他 ▾」、スマホでは「☰ メニュー」内にあります。観戦中は「地図のみ」で操作欄を隠し、右下の「操作を表示」で戻せます。</p>
+        {touch
+          ? <p>画像はログイン前の画面です。勢力に所属したら、画面下で「塗る」を選びます。空き地を一度タップして消費APを確認し、同じマスをもう一度タップ（または下部の実行ボタンをタップ）すると確定します。</p>
+          : <p>画像はログイン前の画面です。勢力に所属したら、画面下で「塗る」を選びます。「確認操作」がONなら、空き地を一度選んで消費APを確認し、同じマスをもう一度選ぶと確定します。</p>}
+        <p>ランキング・ログ・タイムラプス・ヘルプは{isMobile ? '「☰ メニュー」' : '「その他 ▾」'}内にあります。観戦中は「地図のみ」で操作欄を隠し、右下の「操作を表示」で戻せます。</p>
         <p>「設定 ▾」から「勢力色」に切り替えると各勢力の領土を確認でき、「標準」でドット絵に戻ります。金色の旗は自勢力です。</p>
-        <p>標準・勢力カラー表示では、勢力名の色で自勢力との関係がわかります。交戦中は赤、同盟国は青、停戦中はオレンジ、宗主国は紫、保護国は水色、その他は白です。</p>
-        {touch && <p>操作パネルは右上の赤い「×」で畳み、右下の「▲ 操作」で開き直せます。</p>}
+        <p>標準・勢力色表示では、勢力名の色で自勢力との関係がわかります。交戦中は赤、同盟国は青、停戦中はオレンジ、宗主国は紫、保護国は水色、その他は白です。</p>
+        {isMobile && <p>操作パネルは右上の赤い「×」で畳み、右下の「▲ 操作」で開き直せます。</p>}
         <PaintDemo touch={touch} />
         <Details label="設立時のAP・旧中核履歴・塗り記録">
           <ul class="help-list">
@@ -121,7 +117,7 @@ export function BasicsTab({ season, confirmed }: { season: SeasonStatus; confirm
           <ol>
             <li>ベルを開き、「要対応の通知」で申請や提案を確認します。過去の通知は履歴のカテゴリを切り替えて探せます。</li>
             <li>「ログ」で攻撃を受けた座標を選びます。地図の「外交」で交戦相手を確認します。{rulesCfg?.max_layers !== 1 && '「重ね塗り層数」で守りの薄い場所を探せます。'}</li>
-            <li>「タイムラプス」でシーズンを選び、変化が起きたところで一時停止します。PCでは左右キーで1コマずつ比較できます。</li>
+            <li>「タイムラプス」でシーズンを選び、変化が起きたところで一時停止します。{!touch && '左右キーで1コマずつ比較できます。'}</li>
           </ol>
         </Details>
       </div>

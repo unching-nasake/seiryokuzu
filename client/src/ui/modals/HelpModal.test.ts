@@ -394,4 +394,83 @@ describe('HelpModal GitHubリンク', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('PC/スマホの操作説明を手動切替なしで動的に切り替える', () => {
+    const doc = new HelpFakeDocument();
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('HTMLElement', FakeHTMLElement);
+    vi.stubGlobal('MutationObserver', NoopMutationObserver);
+    const root = doc.body as unknown as Element;
+    const season = { season_id: 1, phase: 'active', game_rules: DEFAULT_GAME_RULES } as SeasonStatus;
+    const select = (id: string) => {
+      const label = HELP_TABS.find(tab => tab.id === id)!.label;
+      act(() => doc.body.findAll(el => el.getAttribute('role') === 'tab' && el.textContent === label)[0].click());
+    };
+    const text = () => doc.body.textContent.replace(/\s/g, '');
+    const subtabs = () => doc.body.findAll(el => el.className.includes('help-subtabs'));
+
+    try {
+      // PC環境
+      vi.stubGlobal('window', Object.assign(new FakeEventTarget(), { innerWidth: 1024 }));
+      act(() => render(h(HelpModal, { season, confirmedSettings: season, onClose: vi.fn() }), root));
+      expect(subtabs()).toHaveLength(0);
+      expect(text()).toContain('「その他▾」内にあります');
+      expect(text()).not.toContain('「☰メニュー」内にあります');
+      expect(text()).toContain('標準・勢力色表示');
+      expect(text()).not.toContain('標準・勢力カラー表示');
+      expect(text()).toContain('左右キーで1コマずつ比較');
+
+      select('controls');
+      expect(subtabs()).toHaveLength(0);
+      expect(text()).toContain('PCでの操作');
+      expect(text()).toContain('キーボードショートカット(PC)');
+      expect(text()).not.toContain('スマホ・タブレットでの操作');
+      expect(text()).toContain('一括塗り・一括色変更・一括開発');
+
+      select('ap');
+      expect(text()).toContain('中核マスをクリックすると');
+      expect(text()).not.toContain('クリック/タップ');
+
+      select('territory');
+      expect(text()).toContain('Alt+ドラッグ');
+      expect(text()).toContain('Space+ドラッグ');
+
+      select('autopaint');
+      expect(text()).toContain('「自動ON/OFF」ボタン');
+      expect(text()).toContain('塊をクリックして自領を取り込み');
+
+      render(null, root);
+
+      // スマホ・タッチ環境
+      vi.stubGlobal('window', Object.assign(new FakeEventTarget(), { innerWidth: 360 }));
+      act(() => render(h(HelpModal, { season, confirmedSettings: season, onClose: vi.fn() }), root));
+      expect(subtabs()).toHaveLength(0);
+      expect(text()).toContain('「☰メニュー」内にあります');
+      expect(text()).not.toContain('「その他▾」内にあります');
+      expect(text()).not.toContain('「確認操作」がONなら');
+      expect(text()).not.toContain('左右キーで1コマずつ比較');
+      expect(text()).toContain('操作パネルは右上の赤い「×」で畳み');
+
+      select('controls');
+      expect(subtabs()).toHaveLength(0);
+      expect(text()).toContain('スマホ・タブレットでの操作');
+      expect(text()).not.toContain('PCでの操作');
+      expect(text()).not.toContain('キーボードショートカット(PC)');
+      expect(text()).toContain('「塊」は領土をタップして選択・解除');
+
+      select('ap');
+      expect(text()).toContain('中核マスをタップすると');
+      expect(text()).not.toContain('クリック/タップ');
+
+      select('territory');
+      expect(text()).not.toContain('Alt+ドラッグ');
+      expect(text()).not.toContain('Space+ドラッグ');
+
+      select('autopaint');
+      expect(text()).toContain('塊をタップして自領を取り込み');
+    } finally {
+      render(null, root);
+      vi.unstubAllGlobals();
+    }
+  });
 });

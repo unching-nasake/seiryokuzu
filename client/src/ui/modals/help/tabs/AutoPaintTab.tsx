@@ -6,9 +6,11 @@ import { HelpComparison } from '../HelpComparison';
 import { HelpDemo } from '../HelpDemo';
 import { HelpScreenshot } from '../HelpScreenshot';
 import { Details } from '../HelpSection';
+import { useCompactViewport } from '../../../useCompactViewport';
 import auto from '../images/auto.jpg';
 
 export function AutoPaintTab({ season }: { season: SeasonStatus }) {
+  const { isTouchUi } = useCompactViewport();
   const max = season.effective_max_ap ?? season.ap_config?.max_ap ?? 10000;
   const reserve = Math.floor(max / 4);
   const layers = season.game_rules?.max_layers ?? MAX_LAYERS;
@@ -38,7 +40,7 @@ export function AutoPaintTab({ season }: { season: SeasonStatus }) {
         <Details label="消費方式・優先順位・設定が初期化される条件">
           <ul class="help-list">
             <li>
-              <strong>ON/OFFとAP消費方式</strong>: 操作パネル右下の「自動」ボタン（稼働中は AP 表示の「自動」/「自動(範囲)」タグからも開けます）から設定します。4段階の割合消費（25%/50%/75%/100%）または指定APを残して余剰を使う「AP温存」モード{layers > 1 && `、重ね塗り上限（最大${layers}層）`}を選べます（脱退・追放・解散・滅亡・併合・分離独立時は OFF になり、範囲指定や方針も初期化されます）。
+              <strong>ON/OFFとAP消費方式</strong>: 操作パネル右下の「自動 ON / OFF」ボタン（稼働中は AP 表示の「自動」/「自動(範囲)」タグからも開けます）から設定します。4段階の割合消費（25%/50%/75%/100%）または指定APを残して余剰を使う「AP温存」モード{layers > 1 && `、重ね塗り上限（最大${layers}層）`}を選べます（脱退・追放・解散・滅亡・併合・分離独立時は OFF になり、範囲指定や方針も初期化されます）。
             </li>
             <li>
               <strong>拡張の優先順</strong>: 隣接拡張時は「中核の隣 → 中核と繋がる領土の塊の隣 → 飛び地の隣」の順で塗ります（未開戦勢力へ勝手に開戦しません）。
@@ -95,7 +97,7 @@ export function AutoPaintTab({ season }: { season: SeasonStatus }) {
               <strong>色指定・色合わせ</strong>: 範囲やマスごとにパレットで色を指定できます。色変更権限があれば、指定色で塗り、既存の自領も追加APなしでその色に合わせます。
             </li>
             <li>
-              <strong>キャプチャ</strong>: 矩形をドラッグするか、陸続きの塊をクリックして自領を取り込みます。層数は取り込みません。「現在色を含める / 範囲のみ(勢力色)」と「追加・上書き / 範囲内を置換」を選べます。
+              <strong>キャプチャ</strong>: 矩形をドラッグするか、陸続きの塊を{isTouchUi ? 'タップ' : 'クリック'}して自領を取り込みます。層数は取り込みません。「現在色を含める / 範囲のみ(勢力色)」と「追加・上書き / 範囲内を置換」を選べます。
             </li>
           </ul>
         </Details>

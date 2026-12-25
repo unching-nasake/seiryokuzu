@@ -23,8 +23,10 @@ import {
 import { computeCoreDistanceExample, formatHelpTickInterval } from '../helpExamples';
 import developBar from '../images/develop-bar.jpg';
 import pointsTab from '../images/points-tab.jpg';
+import { useCompactViewport } from '../../../useCompactViewport';
 
 export function ApTab({ season }: { season: SeasonStatus }) {
+  const { isTouchUi } = useCompactViewport();
   const costCfg = season.cost_config;
   const rulesCfg = season.game_rules;
   const maxDev = rulesCfg?.max_development ?? DEFAULT_MAX_DEVELOPMENT;
@@ -218,7 +220,7 @@ export function ApTab({ season }: { season: SeasonStatus }) {
         </table>
         <p>占領地1マスの基本維持費は決算ごとに {rulesCfg?.occupied_base_upkeep ?? DEFAULT_OCCUPIED_BASE_UPKEEP} {unit} です。</p>
         <ol class="help-list">
-          {maxDev > 1 && <li><strong>開発（産出強化）</strong>: 右下の操作バーで<strong>「開発」</strong>を選び、自勢力の中核マスをクリック/タップすると AP を消費して開発度を +1 できます。開発度が高いほどポイント産出量と次の開発に必要な AP が増えます。</li>}
+          {maxDev > 1 && <li><strong>開発（産出強化）</strong>: 右下の操作バーで<strong>「開発」</strong>を選び、自勢力の中核マスを{isTouchUi ? 'タップ' : 'クリック'}すると AP を消費して開発度を +1 できます。開発度が高いほどポイント産出量と次の開発に必要な AP が増えます。</li>}
           <li><strong>ポイント確認・APチャージ</strong>: ヘッダーの自勢力名 →「勢力管理」→<strong>「ポイント」</strong>タブで、保有ポイント・決算内訳（中核産出 / 占領地維持費 / 保護国移転 / 純増減）を確認できます。勢力主・副主が<strong>「APチャージ」</strong>を実行すると、{chargeCost} {unit} を消費し、{chargeTicks} Tick分の抽選総APを対象メンバーに均等配布します。{cooldown ? `次のチャージまで${cooldown} Tickの待機が必要です。` : '待機期間はありません。'}</li>
           <li><strong>他勢力への送金・要求</strong>: 同タブ下部の「他勢力への送金・要求」から、勢力ポイントを送ったり支払いを要求したりできます。</li>
         </ol>

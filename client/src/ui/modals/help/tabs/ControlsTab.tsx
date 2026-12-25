@@ -6,39 +6,16 @@ import { Details } from '../HelpSection';
 import palette from '../images/palette.jpg';
 import map from '../images/pc.jpg';
 import { MAX_LAYERS, type SeasonStatus } from '../../../../shared/protocol';
-import { useState } from 'preact/hooks';
 import { useCompactViewport } from '../../../useCompactViewport';
 import { resolveMultiSelectMaxCells } from '../../../../shared/multiPaint';
 
 export function ControlsTab({ season }: { season: SeasonStatus }) {
-  const [controlPlatform, setControlPlatform] = useState<'pc' | 'touch' | null>(null);
-  const { isTouchUi: isTouchDevice } = useCompactViewport();
-  const activeControlPlatform: 'pc' | 'touch' =
-    controlPlatform ?? (isTouchDevice ? 'touch' : 'pc');
+  const { isMobile, isTouchUi: touch } = useCompactViewport();
+  const activeControlPlatform: 'pc' | 'touch' = touch ? 'touch' : 'pc';
   const maxMultiSelectCells = resolveMultiSelectMaxCells(season);
-  const touch = activeControlPlatform === 'touch';
   const layers = season.game_rules?.max_layers ?? MAX_LAYERS;
   return (
     <>
-      <div class="help-subtabs" role="group" aria-label="操作ガイド表示切替">
-        <button
-          type="button"
-          aria-pressed={activeControlPlatform === 'pc'}
-          class={`btn btn-sm ${activeControlPlatform === 'pc' ? 'btn-primary' : ''}`}
-          onClick={() => setControlPlatform('pc')}
-        >
-          PC
-        </button>
-        <button
-          type="button"
-          aria-pressed={activeControlPlatform === 'touch'}
-          class={`btn btn-sm ${activeControlPlatform === 'touch' ? 'btn-primary' : ''}`}
-          onClick={() => setControlPlatform('touch')}
-        >
-          スマホ・タブレット
-        </button>
-      </div>
-
       <div class="help-section" key={activeControlPlatform}>
         <h3>移動・塗り・複数選択</h3>
         <HelpComparison>
@@ -78,9 +55,9 @@ export function ControlsTab({ season }: { season: SeasonStatus }) {
           <p>塗れないマスを選択から外し、合計APを見直します。APが足りない場合は範囲を小さくしてください。「矩形解除」で矩形を描くと、その範囲をまとめて外せます。</p>
           <p>開戦確認が出たら相手の勢力名を確認します。「非戦争勢力を除いて実行」が選べないときは、除外した領土を通らないと届かないマスも選択から外します。</p>
         </Details>
-        <p>一括塗りや一括色変更を終えたら「閉じる」で戻ります。</p>
+        <p>一括塗り・一括色変更・一括開発を終えたら「閉じる」で戻ります。</p>
         {touch
-          ? <p>「塊」は領土をタップして選択・解除します。</p>
+          ? <p>「{isMobile ? '塊' : '塊選択'}」は領土をタップして選択・解除します。</p>
           : <p><kbd>B</kbd> でも開閉でき、<kbd>Esc</kbd> で閉じます。<kbd>Alt</kbd>＋ドラッグで矩形を解除し、<kbd>Space</kbd> を押している間は一時的に移動できます。</p>}
       </div>
       <div class="help-section">
