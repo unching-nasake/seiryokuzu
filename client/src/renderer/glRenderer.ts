@@ -1094,6 +1094,13 @@ export class BoardGLRenderer {
   }
 
   /** 変更があった最小包含矩形を予約し、次フレーム先頭で 1 回にマージして VRAM へ部分更新 */
+  public coversSabUpdate(gpu: Uint8Array, ctrl?: Int32Array, seq?: number): boolean {
+    if (!ctrl || gpu !== this.committedGpu || ctrl !== this.committedCtrl ||
+        this._lastCommittedSabSeq === null || seq === undefined || (seq & 1)) return false;
+    const delta = (seq - this._lastCommittedSabSeq) | 0;
+    return delta <= 0 && delta !== -2147483648;
+  }
+
   /** 空の表示差分でも連続版を記録する。欠落時は未反映の矩形を推測しない。 */
   public acceptGpuBatch(gpuTex: Uint8Array, ctrl: Int32Array | undefined, seq: number | undefined, empty: boolean): boolean {
     if (!ctrl) return !empty;
@@ -1102,9 +1109,7 @@ export class BoardGLRenderer {
     const previous = last ? last.writtenSeq : this._lastCommittedSabSeq;
     const sameSource = gpuTex === this.committedGpu && ctrl === this.committedCtrl;
     // 同じ確定盤面に追いつくまでの遅着分。符号境界をまたぐ差も32bitで比較する。
-    if (sameSource && this._lastCommittedSabSeq !== null && seq !== undefined &&
-        (seq & 1) === 0 && ((seq - this._lastCommittedSabSeq) | 0) <= 0 &&
-        ((seq - this._lastCommittedSabSeq) | 0) !== -2147483648) return false;
+    if (this.coversSabUpdate(gpuTex, ctrl, seq)) return false;
     if (!sameSource || previous == null || seq === undefined || ((previous + 2) | 0) !== seq ||
         (last && (last.gpuTex !== gpuTex || last.ctrl !== ctrl))) {
       this.uploadFullBoard(gpuTex, this.boardWidth, ctrl, this.boardHeight);

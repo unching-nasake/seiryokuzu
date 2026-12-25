@@ -431,6 +431,8 @@ function finalizeDirtyRectUpdate(
   }
 ): void {
   const { params, renderer } = deps;
+  // 空差分の受理でも確定版が進むため、受理前の同一バッファと比較する。
+  const covered = buf.ctrl && renderer.coversSabUpdate?.(buf.gpuTex, buf.ctrl, msg.writtenSeq);
   const beforeSeq = renderer.lastQueuedSabSeq ?? renderer.lastCommittedSabSeq;
   const rects = msg.gpuDirtyRects ?? msg.dirtyRects;
   if (msg.gpuDirtyRects && !renderer.acceptGpuBatch(buf.gpuTex, buf.ctrl, msg.writtenSeq, !rects?.length)) {
@@ -464,6 +466,7 @@ function finalizeDirtyRectUpdate(
       msg.dirtyRects?.length ? msg.dirtyRects : [{ minX, minY, maxX, maxY }]);
   }
   const needsLayerRedraw = () => {
+    if (covered) return false;
     if ((renderer.overlayMode !== 2 && renderer.overlayMode !== 7) || renderer.camera.zoom < LAYER_HEATMAP_VALUE_MIN_ZOOM) return false;
     // 旧形式・世代欠落では差分範囲だけで表示の一致を保証できない。
     const seq = beforeSeq;
