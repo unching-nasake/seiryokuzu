@@ -655,6 +655,16 @@ async fn auto_paint_refreshes_dirty_ally_connectivity_before_supporter_turn() {
 
 #[tokio::test]
 async fn support_off_member_reclassifies_lost_enclave_enemy_candidate_for_support_on_member() {
+    check_support_order(true, true).await;
+}
+
+#[tokio::test]
+async fn support_off_preserves_unsupplied_candidate_for_next_member() {
+    check_support_order(false, true).await;
+    check_support_order(false, false).await;
+}
+
+async fn check_support_order(lose_enclave: bool, off_first: bool) {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
     let mut board = Board::from_terrain(50, 50, &vec![1u8; 2500]);
@@ -755,7 +765,14 @@ async fn support_off_member_reclassifies_lost_enclave_enemy_candidate_for_suppor
     .await
     .unwrap();
 
-    // Tick内順序を 敵(2) → 支援OFF(10) → 支援ON(11) に固定
+    if !lose_enclave {
+        sqlx::query("UPDATE users SET auto_paint_enabled=0 WHERE id=2")
+            .execute(&state.pool).await.unwrap();
+    }
+    if !off_first {
+        sqlx::query("UPDATE users SET auto_paint_enabled=0 WHERE id=10")
+            .execute(&state.pool).await.unwrap();
+    }
     *state.auto_paint_deferred_user_ids.lock() = vec![2, 10, 11];
 
     let changed = state.run_auto_paint_tick(1).await.unwrap();
@@ -766,11 +783,10 @@ async fn support_off_member_reclassifies_lost_enclave_enemy_candidate_for_suppor
             .fetch_all(&state.pool)
             .await
             .unwrap();
-    assert_eq!(ap_rows, vec![(2, 0), (10, 2), (11, 0)], "支援OFF側は消費せず、支援ON側のみ消費すること");
+    assert_eq!(ap_rows, vec![(2, if lose_enclave { 0 } else { 2 }), (10, 2), (11, 0)], "支援OFF側は消費せず、支援ON側のみ消費すること");
 
     let b = state.board.read();
-    // 奪われた飛び地 (4,5) は敵(2)のもの
-    assert_eq!(b.cells[b.idx(4, 5)].faction_id, 2);
+    assert_eq!(b.cells[b.idx(4, 5)].faction_id, if lose_enclave { 2 } else { 1 });
     // 敵(2)の (5,5) は支援ONメンバーが味方(3)経由で奪取し、経由した同盟国(3)に帰属する
     assert_eq!(b.cells[b.idx(5, 5)].faction_id, 3);
     assert_eq!(b.cells[b.idx(5, 5)].color_id, 3);

@@ -323,6 +323,15 @@ pub(super) fn run_all_mode_for_user(
                 &cfg.cost_cfg,
                 &cfg.rules_cfg,
             ) else {
+                // 無補給の自領が隣接していても支援ONなら合法な場合がある。
+                // 支援専用へ移すと同じOFFユーザーの抽選には戻らない。
+                if !include_support_only && !from_overseas && cur_owner_fid != 0
+                    && world.board.support.contains_key(&(user.fid, cur_owner_fid))
+                {
+                    candidates.upsert_classified(
+                        (tx, ty), cur_owner_fid, popped_tier, popped_adj, true,
+                    );
+                }
                 continue;
             };
             // 既に別メンバーが塗った空き地・他勢力マスで重ね塗りになった場合はスキップ
