@@ -186,7 +186,7 @@ pub async fn advance_at_tick_with_plans(
                     );
                     super::insert_player_log(
                         &mut **tx,
-                        super::PlayerLogInput::new(season, 0, "システム", a, "diplomacy", &body)
+                        super::PlayerLogInput::new(season, 0, "システム", a, "diplomacy", &format!("「{left}」↔「{right}」停戦不成立・交戦継続"))
                             .with_target(b),
                     )
                     .await?;
@@ -378,7 +378,7 @@ pub async fn advance_at_tick_with_plans(
                         );
                         super::insert_player_log(
                             &mut **tx,
-                            super::PlayerLogInput::new(season, 0, "システム", a, "diplomacy", &body)
+                            super::PlayerLogInput::new(season, 0, "システム", a, "diplomacy", &format!("「{left}」↔「{right}」停戦不成立・交戦継続"))
                                 .with_target(b),
                         )
                         .await?;
