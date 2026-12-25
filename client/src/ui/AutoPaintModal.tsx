@@ -759,9 +759,11 @@ export function AutoPaintModal({
       factionId: myFactionId,
       ...(authGenRef ? { authGen: authGenRef.current } : {}),
     };
-    const isSameSaveSession = (): boolean => {
+    const isSameSaveSession = (maxSettingsVersion?: number): boolean => {
       if (isAutoPaintSessionCurrent) {
-        return isAutoPaintSessionCurrent(saveExpectation);
+        return isAutoPaintSessionCurrent(maxSettingsVersion === undefined
+          ? saveExpectation
+          : { ...saveExpectation, maxSettingsVersion });
       }
       if (authGenRef && authGenRef.current !== saveExpectation.authGen) {
         return false;
@@ -827,6 +829,10 @@ export function AutoPaintModal({
       } catch {
         // 設定自体は保存済みのため、メタデータ再取得失敗時は保存成功フローを妨げない
       }
+      // 再取得中の本人切替・後続保存・他端末の新しい確定を通知直前にも照合する。
+      if (!isSameSaveSession(resVer) ||
+          (saveId !== undefined && autoPaintModalSaveIdRef?.current !== saveId) ||
+          (resVer !== undefined && (latestUserVersionRef.current ?? 0) > resVer)) return;
       const modeLabel = res.auto_paint_mode === 'targeted' ? '範囲' : '通常';
       const strategyLabel =
         res.auto_paint_strategy === 'invade'

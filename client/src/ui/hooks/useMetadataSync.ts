@@ -158,6 +158,7 @@ function publicDiplomacy(data: DiplomacyState): DiplomacyState {
 export type RegistrationPolicyStatus = 'loading' | 'ready' | 'error';
 
 export interface AutoPaintSyncExpectation {
+  maxSettingsVersion?: number;
   userId: number;
   logoutId?: string;
   factionId: number;
@@ -682,6 +683,8 @@ export function useMetadataSync({
     (expected: AutoPaintSyncExpectation): boolean => {
       const curUser = stateRef.current.user;
       if (!curUser) return false;
+      if (expected.maxSettingsVersion !== undefined &&
+          (curUser.auto_paint_version ?? 0) > expected.maxSettingsVersion) return false;
       if (curUser.id !== expected.userId || curUser.faction_id !== expected.factionId) {
         return false;
       }

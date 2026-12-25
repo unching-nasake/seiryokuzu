@@ -973,6 +973,37 @@ describe('AutoPaintModal', () => {
     expect(currentDraft).toBe(newerDraft);
   });
 
+  it.each(['本人変更', '新しいOFF', '後続保存', '有効'])('再取得中の%sを通知直前に確認する', async scenario => {
+    const gate = createDeferred<void>();
+    const refresh = vi.fn(() => gate.promise);
+    const toast = vi.fn();
+    const request = { current: 0 };
+    vi.spyOn(api, 'updateAutoPaint').mockResolvedValue({
+      ok: true, auto_paint_enabled: true, auto_paint_pct: 75, auto_paint_ap_mode: 'ratio',
+      auto_paint_reserve_ap: 0, auto_paint_mode: 'all', auto_paint_target_layers: 2,
+      auto_paint_targets: { rects: [], cells: [] }, auto_paint_strategy: 'defend',
+      auto_paint_strategy_faction_id: 0, auto_paint_version: 4,
+    });
+    const show = (user: UserProfile) => render(
+      <AutoPaintModal user={user} myFaction={FACTIONS[0]} factions={FACTIONS}
+        diplomacy={EMPTY_DIPLOMACY} phase="active" boardWidth={50} boardHeight={50}
+        maxLayers={10} showAutoPaintTargets={false} onToggleShowAutoPaintTargets={() => {}}
+        autoPaintModalSaveIdRef={request} onClose={() => {}} onRefresh={refresh} onToast={toast} />,
+      container as unknown as Element);
+    show(makeUser({ id: 1 }));
+    await flushEffects();
+    await click('75%');
+    await click('設定保存');
+    expect(refresh).toHaveBeenCalledOnce();
+    if (scenario === '本人変更') show(makeUser({ id: 2 }));
+    if (scenario === '新しいOFF') show(makeUser({ auto_paint_enabled: false, auto_paint_version: 5 }));
+    if (scenario === '後続保存') request.current += 1;
+    await flushEffects();
+    gate.resolve();
+    await flushEffects();
+    expect(toast.mock.calls.filter(call => call[1] === 'success')).toHaveLength(scenario === '有効' ? 1 : 0);
+  });
+
   it('保存中に別セッション・別ユーザー・別所属へ切り替わったら応答を画面とコールバックへ反映しない', async () => {
     const deferred = createDeferred<AutoPaintConfigResponse>();
     vi.spyOn(api, 'updateAutoPaint').mockReturnValue(deferred.promise);
