@@ -124,6 +124,28 @@ describe('processServerEvent (war & diplomacy)', () => {
     expect(deps.scheduleJitteredDiplomacyRefresh).not.toHaveBeenCalled();
   });
 
+  it.each([1, 2, 99])('独立戦争の確定で当該関係・不可侵だけを解除する (視点 %i)', async (faction_id) => {
+    const deps = createMockDeps();
+    deps.stateRef.current.user = { ...deps.stateRef.current.user!, faction_id };
+    const old = {
+      ...deps.stateRef.current.diplomacy,
+      protectorates: [1, 3].map(id => ({ id, suzerain_faction_id: 2, protectorate_faction_id: id, created_at: '2026' })),
+      truces: [2, 3].map(faction_b => ({ faction_a: 1, faction_b, remaining_ticks: 5, started_at: '2026' })),
+    };
+    deps.stateRef.current.diplomacy = old;
+    const gen = deps.diplomacyGenRef.current;
+    let resolve!: () => void;
+    const pending = new Promise<void>(r => { resolve = r; }).then(() => {
+      if (gen === deps.diplomacyGenRef.current) deps.stateRef.current.diplomacy = old;
+    });
+    processServerEvent({ type: 'war_declared', attacker_faction_id: 1, defender_faction_id: 2, from_independence: true }, deps);
+    resolve();
+    await pending;
+    expect(deps.stateRef.current.diplomacy.protectorates).toEqual([old.protectorates[1]]);
+    expect(deps.stateRef.current.diplomacy.truces).toEqual([old.truces[1]]);
+    expect(deps.stateRef.current.diplomacy.wars).toContainEqual(expect.objectContaining({ faction_a: 1, faction_b: 2 }));
+  });
+
   it('独立戦争の war_declared で旧宗主国だけ保護が解除された場合も第三国の勢力一覧を即時更新し無関係勢力は維持する', () => {
     const deps = createMockDeps();
     deps.stateRef.current.user = { ...deps.stateRef.current.user!, faction_id: 99 };

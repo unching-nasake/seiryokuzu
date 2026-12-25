@@ -157,11 +157,23 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     }
     if (attackerFid > 0 && defenderFid > 0 && attackerFid !== defenderFid) {
       deps.diplomacyGenRef.current += 1;
+      const declare = (prev: DiplomacyState) => {
+        const next = addWarToDiplomacy(prev, attackerFid, defenderFid);
+        if (!e.from_independence) return next;
+        // 独立時にサーバーが解除するのは旧宗主と宣言国の直接の関係のみ。
+        return {
+          ...next,
+          protectorates: next.protectorates?.filter(p =>
+            p.protectorate_faction_id !== attackerFid || p.suzerain_faction_id !== defenderFid),
+          truces: next.truces.filter(t =>
+            t.faction_a !== Math.min(attackerFid, defenderFid) || t.faction_b !== Math.max(attackerFid, defenderFid)),
+        };
+      };
       deps.stateRef.current = {
         ...deps.stateRef.current,
-        diplomacy: addWarToDiplomacy(deps.stateRef.current.diplomacy, attackerFid, defenderFid),
+        diplomacy: declare(deps.stateRef.current.diplomacy),
       };
-      deps.setDiplomacy((prev) => addWarToDiplomacy(prev, attackerFid, defenderFid));
+      deps.setDiplomacy(declare);
     }
     const brokenIds = new Set<number>();
     if (protectionBroken && attackerFid > 0) brokenIds.add(attackerFid);
