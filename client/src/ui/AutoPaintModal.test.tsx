@@ -334,6 +334,22 @@ describe('AutoPaintModal', () => {
     expect(container.textContent).toContain('OFFにして保存');
   });
 
+  it('未編集の範囲へ外部更新を取り込み、先に編集した割合だけ旧版で比較する', async () => {
+    const update = vi.spyOn(api, 'updateAutoPaint').mockRejectedValue(new Error('確認'));
+    await mountTargets({ auto_paint_version: 3 });
+    await click('75%');
+    const targets = { rects: [], cells: [{ x: 2, y: 3 }] };
+    await mountTargets({ auto_paint_version: 4, auto_paint_targets: targets });
+    await input('x', '5');
+    await input('y', '6');
+    await click('設定保存');
+    await click('追加して保存');
+    expect(update.mock.calls[0][0]).toMatchObject({
+      base_version: 3, field_versions: { pct: 3, targets: 4 },
+      targets: { cells: [...targets.cells, { x: 5, y: 6 }] },
+    });
+  });
+
   it('範囲編集を再開しても未編集のAP割合を送らず、編集開始時の版で競合を検知する', async () => {
     const update = vi.spyOn(api, 'updateAutoPaint').mockRejectedValue(new Error('競合'));
     const editBase = buildAutoPaintDraftFromUser(makeUser({ auto_paint_mode: 'targeted' }));

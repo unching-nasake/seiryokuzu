@@ -336,6 +336,7 @@ export interface AutoPaintDraft extends AutoPaintDraftValues {
   // モーダルと範囲編集の往復でも、編集した項目の比較元を差し替えない。
   editBase?: AutoPaintDraftValues;
   baseVersion?: number;
+  fieldVersions?: Partial<Record<keyof AutoPaintDraftValues, number>>;
 }
 
 export interface AutoPaintDraftValues {

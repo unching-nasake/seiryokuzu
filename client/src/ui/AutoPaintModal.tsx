@@ -18,6 +18,7 @@ import {
   AutoPaintTargetsSummary,
   buildAutoPaintDraftFromUser,
   resumeAutoPaintDraft,
+  autoPaintPatchVersions,
   cloneAutoPaintTargets,
   formatAutoPaintApSummary,
   normalizeAutoPaintPct,
@@ -148,7 +149,7 @@ export function AutoPaintModal({
   onToast,
 }: AutoPaintModalProps) {
   const resumed = useMemo(
-    () => draftAutoPaint && resumeAutoPaintDraft(draftAutoPaint, buildAutoPaintDraftFromUser(user)),
+    () => draftAutoPaint && resumeAutoPaintDraft(draftAutoPaint, buildAutoPaintDraftFromUser(user), user?.auto_paint_version),
     [draftAutoPaint, user]
   );
   const [autoPaintEnabled, setAutoPaintEnabled] = useState<boolean>(
@@ -188,6 +189,7 @@ export function AutoPaintModal({
   const latestUserVersionRef = useRef<number | undefined>(user?.auto_paint_version);
   latestUserVersionRef.current = user?.auto_paint_version;
   const editBaseVersionRef = useRef<number | undefined>(resumed?.baseVersion ?? user?.auto_paint_version);
+  const fieldVersionsRef = useRef({ ...resumed?.fieldVersions });
   const dirtyFieldsRef = useRef<Set<AutoPaintFieldKey>>(new Set());
   const cardRef = useRef<HTMLDivElement>(null);
   const latestUserRef = useRef<UserProfile | null>(user);
@@ -266,6 +268,7 @@ export function AutoPaintModal({
   const savedBaseline = useMemo(
     () => buildAutoPaintDraftFromUser(user),
     [
+      user?.auto_paint_version,
       user?.auto_paint_enabled,
       user?.auto_paint_pct,
       user?.auto_paint_ap_mode,
@@ -324,6 +327,7 @@ export function AutoPaintModal({
   useEffect(() => {
     if (resumed && prevDraftAutoPaintRef.current !== draftAutoPaint) {
       editBaseRef.current = resumed.editBase ?? savedBaseline;
+      fieldVersionsRef.current = { ...resumed.fieldVersions };
       editBaseVersionRef.current = resumed.baseVersion ?? user?.auto_paint_version;
       setAutoPaintEnabled(resumed.enabled);
       setAutoPaintPct(normalizeAutoPaintPct(resumed.pct));
@@ -409,12 +413,12 @@ export function AutoPaintModal({
       ) {
         setAutoPaintTargets(cloneAutoPaintTargets(savedBaseline.targets));
       }
-      if (curForm.strategy === prevBase.strategy && !dirtyFieldsRef.current.has('strategy')) {
+      if (curForm.strategy === prevBase.strategy && !editingStrategy) {
         setAutoPaintStrategy(savedBaseline.strategy);
       }
       if (
         curForm.strategy_faction_id === prevBase.strategy_faction_id &&
-        !dirtyFieldsRef.current.has('strategy_faction_id')
+        !editingStrategy
       ) {
         setAutoPaintStrategyFactionId(savedBaseline.strategy_faction_id);
       }
@@ -444,6 +448,11 @@ export function AutoPaintModal({
     for (const k of allKeys) {
       if (isAutoPaintFieldEqual(currentDraft, savedBaseline, k)) {
         dirtyFieldsRef.current.delete(k);
+        const strategyGroup = k === 'strategy' || k === 'strategy_faction_id';
+        if (!strategyGroup || (currentDraft.strategy === savedBaseline.strategy &&
+            currentDraft.strategy_faction_id === savedBaseline.strategy_faction_id)) {
+          fieldVersionsRef.current[k] = latestUserVersionRef.current;
+        }
         Object.assign(editBase, { [k]: savedBaseline[k] });
       } else {
         dirtyFieldsRef.current.add(k);
@@ -562,6 +571,7 @@ export function AutoPaintModal({
     ...currentDraft,
     editBase: editBaseRef.current,
     baseVersion: editBaseVersionRef.current,
+    fieldVersions: { ...fieldVersionsRef.current },
     targets: cloneAutoPaintTargets(targets),
   });
 
@@ -724,10 +734,9 @@ export function AutoPaintModal({
         patchPayload.strategy_faction_id = resolvedStrategyFactionId;
       }
     }
-    const baseVer = editBaseVersionRef.current;
-    if (typeof baseVer === 'number' && Number.isFinite(baseVer)) {
-      patchPayload.base_version = baseVer;
-    }
+    Object.assign(patchPayload, autoPaintPatchVersions(patchPayload, {
+      ...currentDraft, baseVersion: editBaseVersionRef.current, fieldVersions: fieldVersionsRef.current,
+    }));
     if (!user) return;
     const draftAtSaveStart = draftAutoPaint ?? null;
     const draftRevAtSaveStart = autoPaintDraftRevRef?.current;
@@ -791,6 +800,7 @@ export function AutoPaintModal({
         setAutoPaintStrategyFactionId(res.auto_paint_strategy_faction_id ?? 0);
         dirtyFieldsRef.current.clear();
         if (resVer !== undefined) {
+          fieldVersionsRef.current = {};
           editBaseVersionRef.current = resVer;
         }
       }

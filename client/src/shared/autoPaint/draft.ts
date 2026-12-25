@@ -2,6 +2,7 @@ import { formatAp } from '../apFormat';
 import {
   AutoPaintApMode,
   AutoPaintDraft,
+  AutoPaintDraftValues,
   AutoPaintMode,
   AutoPaintPctStep,
   AutoPaintRect,
@@ -373,23 +374,44 @@ export function areAutoPaintTargetsEqual(a: AutoPaintTargets, b: AutoPaintTarget
   return true;
 }
 
+/** 単一版で表せる場合は従来形式。混在時は旧サーバーでも安全な最古の版を既定にする。 */
+export function autoPaintPatchVersions(
+  patch: Partial<AutoPaintDraftValues>, draft: AutoPaintDraft
+): { base_version?: number; field_versions?: Record<string, number> } {
+  const versions: Record<string, number> = {};
+  for (const key of Object.keys(patch) as (keyof AutoPaintDraftValues)[]) {
+    if (!(key in draft)) continue;
+    const v = draft.fieldVersions?.[key] ?? draft.baseVersion;
+    if (v !== undefined && Number.isFinite(v)) versions[key] = v;
+  }
+  const values = Object.values(versions);
+  if (!values.length) return { base_version: draft.baseVersion };
+  const base_version = Math.min(...values);
+  return values.every(v => v === base_version) ? { base_version } : { base_version, field_versions: versions };
+}
+
 /** 編集済みの項目だけ元の比較値を維持し、未編集項目は比較元ごと更新する。 */
-export function resumeAutoPaintDraft(draft: AutoPaintDraft, latest: AutoPaintDraft): AutoPaintDraft {
+export function resumeAutoPaintDraft(draft: AutoPaintDraft, latest: AutoPaintDraft, version?: number): AutoPaintDraft {
   const baseValues = draft.editBase;
   if (!baseValues) return draft;
   const next = { ...draft };
+  const fieldVersions = { ...draft.fieldVersions };
+  const editingStrategy = draft.strategy !== baseValues.strategy ||
+    draft.strategy_faction_id !== baseValues.strategy_faction_id;
   const editBase = { ...baseValues };
   function follow<K extends keyof typeof editBase>(key: K) {
+    if (editingStrategy && (key === 'mode' || key === 'strategy' || key === 'strategy_faction_id')) return;
     const untouched = key === 'targets'
       ? areAutoPaintTargetsEqual(draft.targets, editBase.targets)
       : draft[key] === editBase[key];
     if (untouched) {
+      if (version !== undefined) fieldVersions[key] = version;
       next[key] = latest[key];
       editBase[key] = latest[key];
     }
   }
   for (const key of Object.keys(baseValues) as (keyof typeof editBase)[]) follow(key);
-  return { ...next, editBase };
+  return { ...next, editBase, fieldVersions };
 }
 
 /** 2つの AutoPaintDraft が全フィールド一致するか判定する */

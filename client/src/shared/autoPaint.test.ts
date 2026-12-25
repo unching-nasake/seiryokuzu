@@ -5,6 +5,8 @@ import {
   type CaptureAutoPaintTargetsResult,
   type OwnedColorGridSnapshot,
   applyAutoPaintSyncToUser,
+  autoPaintPatchVersions,
+  resumeAutoPaintDraft,
   autoPaintTargetsIntersectDirtyRects,
   areAutoPaintDraftsEqual,
   buildAutoPaintDraftFromUser,
@@ -1540,4 +1542,22 @@ it('autoPaintTargetsIntersectDirtyRects は範囲外で false、範囲内・個�
   expect(autoPaintTargetsIntersectDirtyRects(targets, [])).toBe(true);
   expect(autoPaintTargetsIntersectDirtyRects(targets, [{ minX: 5, minY: 5, maxX: 2, maxY: 8 }])).toBe(true);
   expect(autoPaintTargetsIntersectDirtyRects({ rects: [], cells: [] }, [{ minX: 0, minY: 0, maxX: 5, maxY: 5 }])).toBe(false);
+});
+
+it('未編集の範囲は値と版だけの変更に追従し、追記後は旧基準を維持する', () => {
+  const base = buildAutoPaintDraftFromUser(null);
+  const a = { ...base, editBase: base, baseVersion: 3 };
+  const b = { ...base, targets: { rects: [], cells: [{ x: 3, y: 2 }] } };
+  const followed = resumeAutoPaintDraft(a, b, 4);
+  const append = (draft: AutoPaintDraft) => ({
+    ...draft, targets: { rects: [], cells: [...draft.targets.cells, { x: 4, y: 2 }] },
+  });
+  const edit = append(followed);
+  expect(edit.targets.cells).toHaveLength(2);
+  expect(autoPaintPatchVersions({ targets: edit.targets }, edit)).toEqual({ base_version: 4 });
+  const unchanged = resumeAutoPaintDraft(followed, b, 5);
+  expect(unchanged.fieldVersions?.targets).toBe(5);
+  const conflict = resumeAutoPaintDraft(edit, base, 5);
+  expect(conflict.fieldVersions?.targets).toBe(4);
+  expect(conflict.targets).toEqual(edit.targets);
 });

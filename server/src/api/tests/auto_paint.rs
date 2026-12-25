@@ -38,6 +38,7 @@ async fn update_auto_paint_targeted_normalizes_and_validates() {
             strategy: None,
             strategy_faction_id: None,
             expected_faction_id: Some(1),
+            field_versions: Default::default(),
             base_version: None,
         }),
     )
@@ -70,6 +71,7 @@ async fn update_auto_paint_targeted_normalizes_and_validates() {
             strategy: None,
             strategy_faction_id: None,
             expected_faction_id: Some(1),
+            field_versions: Default::default(),
             base_version: None,
         }),
     )
@@ -92,6 +94,7 @@ async fn update_auto_paint_targeted_normalizes_and_validates() {
             strategy: None,
             strategy_faction_id: None,
             expected_faction_id: Some(1),
+            field_versions: Default::default(),
             base_version: None,
         }),
     )
@@ -113,6 +116,7 @@ async fn update_auto_paint_targeted_normalizes_and_validates() {
             strategy: None,
             strategy_faction_id: None,
             expected_faction_id: Some(1),
+            field_versions: Default::default(),
             base_version: None,
         }),
     )
@@ -143,6 +147,7 @@ async fn update_auto_paint_targeted_normalizes_and_validates() {
             strategy: None,
             strategy_faction_id: None,
             expected_faction_id: Some(1),
+            field_versions: Default::default(),
             base_version: None,
         }),
     )
@@ -165,6 +170,7 @@ async fn update_auto_paint_targeted_normalizes_and_validates() {
             strategy: None,
             strategy_faction_id: None,
             expected_faction_id: Some(1),
+            field_versions: Default::default(),
             base_version: None,
         }),
     )
@@ -231,6 +237,7 @@ async fn update_auto_paint_targeted_normalizes_and_validates() {
             strategy: None,
             strategy_faction_id: None,
             expected_faction_id: Some(1),
+            field_versions: Default::default(),
             base_version: None,
         }),
     )
@@ -311,6 +318,7 @@ async fn update_auto_paint_targeted_normalizes_and_validates() {
             strategy: None,
             strategy_faction_id: None,
             expected_faction_id: Some(1),
+            field_versions: Default::default(),
             base_version: None,
         }),
     )
@@ -402,6 +410,7 @@ async fn faction_leave_kick_delete_reset_auto_paint_and_unaffiliated_cannot_enab
             strategy: None,
             strategy_faction_id: None,
             expected_faction_id: Some(0),
+            field_versions: Default::default(),
             base_version: None,
         }),
     )
@@ -452,6 +461,7 @@ async fn faction_leave_kick_delete_reset_auto_paint_and_unaffiliated_cannot_enab
         strategy: None,
         strategy_faction_id: None,
             expected_faction_id: Some(1),
+            field_versions: Default::default(),
             base_version: None,
     };
 
@@ -574,6 +584,7 @@ async fn update_auto_paint_ap_mode_pct_steps_and_reserve_validation() {
                 strategy: None,
                 strategy_faction_id: None,
             expected_faction_id: Some(1),
+            field_versions: Default::default(),
             base_version: None,
             }),
         )
@@ -598,6 +609,7 @@ async fn update_auto_paint_ap_mode_pct_steps_and_reserve_validation() {
                 strategy: None,
                 strategy_faction_id: None,
             expected_faction_id: Some(1),
+            field_versions: Default::default(),
             base_version: None,
             }),
         )
@@ -621,6 +633,7 @@ async fn update_auto_paint_ap_mode_pct_steps_and_reserve_validation() {
             strategy: None,
             strategy_faction_id: None,
             expected_faction_id: Some(1),
+            field_versions: Default::default(),
             base_version: None,
         }),
     )
@@ -664,6 +677,7 @@ async fn update_auto_paint_ap_mode_pct_steps_and_reserve_validation() {
             strategy: None,
             strategy_faction_id: None,
             expected_faction_id: Some(1),
+            field_versions: Default::default(),
             base_version: None,
         }),
     )
@@ -749,6 +763,7 @@ async fn update_auto_paint_broadcasts_sync_event_to_all_user_ws_connections() {
             strategy: None,
             strategy_faction_id: None,
             expected_faction_id: Some(1),
+            field_versions: Default::default(),
             base_version: None,
         }),
     )
@@ -793,6 +808,7 @@ async fn update_auto_paint_broadcasts_sync_event_to_all_user_ws_connections() {
                 strategy: None,
                 strategy_faction_id: None,
             expected_faction_id: Some(1),
+            field_versions: Default::default(),
             base_version: None,
             }),
         )
@@ -880,6 +896,7 @@ async fn update_auto_paint_rejects_stale_expected_faction_after_transfer() {
                 }.into()),
                 strategy: None,
                 strategy_faction_id: None,
+                field_versions: Default::default(),
                 base_version: None,
                 expected_faction_id: stale_expected,
             }),
@@ -913,6 +930,7 @@ async fn update_auto_paint_rejects_stale_expected_faction_after_transfer() {
             targets: None,
             strategy: None,
             strategy_faction_id: None,
+            field_versions: Default::default(),
             base_version: Some(current_ver),
             expected_faction_id: Some(fid_b),
         }),
@@ -1169,6 +1187,33 @@ async fn update_auto_paint_partial_merge_and_same_field_version_conflict() {
     }).await).await;
     assert_eq!(latest["auto_paint_mode"], "targeted");
     assert_eq!(latest["auto_paint_pct"], 50);
+
+    // 再起動後にも項目別の版が残ることを確認し、認証レート制限は前半から分離する。
+    let state = Arc::new(AppState::new(test_config(), state.pool.clone(),
+        Board::from_terrain(50, 50, &vec![1u8; 2500]), MapGenParams::default_with_seed(1), 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let save = |patch| update_auto_paint(ConnectInfo(addr), State(state.clone()),
+        auth_headers("tok_ap_ver"), Json(patch));
+    let targets = |x| serde_json::from_value::<AutoPaintTargetsInput>(
+        serde_json::json!({"rects": [], "cells": [[x, 1]]})).unwrap();
+    let update = |version, x| AutoPaintConfigPayload {
+        base_version: Some(version), targets: Some(targets(x)), ..old()
+    };
+    let v = latest["auto_paint_version"].as_u64().unwrap();
+    assert_eq!(save(update(v, 1)).await.status(), StatusCode::OK);
+    assert_eq!(save(update(v, 2)).await.status(), StatusCode::CONFLICT);
+    let profile = body_2000_check(get_me(ConnectInfo(addr), State(state.clone()),
+        auth_headers("tok_ap_ver")).await).await;
+    assert_eq!(profile["auto_paint_version"], v + 1);
+    // 範囲は最新だが割合は編集開始時のまま。割合の真の競合を隠さない。
+    let mixed = |pct| AutoPaintConfigPayload {
+        pct, field_versions: [("targets".into(), v + 1)].into(),
+        ..update(v - 1, 2)
+    };
+    assert_eq!(save(mixed(Some(75))).await.status(), StatusCode::CONFLICT);
+    assert_eq!(save(mixed(None)).await.status(), StatusCode::OK);
+    assert_eq!(save(update(v + 1, 3)).await.status(), StatusCode::CONFLICT);
+    assert_eq!(save(update(v + 2, 3)).await.status(), StatusCode::OK);
 
 }
 

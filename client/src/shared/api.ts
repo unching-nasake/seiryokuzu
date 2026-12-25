@@ -577,6 +577,7 @@ export const api = {
       strategy_faction_id?: number;
       expected_faction_id: number;
       base_version?: number;
+      field_versions?: Record<string, number>;
     },
     opts: { actor: ConfirmedActor; clientId?: string }
   ) => {
