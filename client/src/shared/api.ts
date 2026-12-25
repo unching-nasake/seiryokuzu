@@ -807,6 +807,29 @@ export const api = {
           ? { expected_member_count: opts.expectedMemberCount }
           : {}),
       }),
+    }).then(result => {
+      const invalid = () => new ApiError(200, 'APチャージ結果を確認できませんでした');
+      if (result?.ok !== true || typeof result.distributed !== 'boolean') throw invalid();
+      const { spent_points: spent, remaining_points: balance, drawn_total_ap: drawn,
+        member_count: count, per_member_ap: each, actual_total_ap: total,
+        effective_max_ap: cap, cooldown_ticks: cooldown, min_total_ap: min,
+        max_total_ap: max, distribution_ticks: ticks } = result;
+      if (![spent, drawn, count, each, total, cap, cooldown, min, max, ticks]
+            .every(n => Number.isSafeInteger(n) && n >= 0) ||
+          !Number.isInteger(balance) || balance < 0 || balance > 2 ** 63 ||
+          min > max || !ticks || (count ? drawn < min || drawn > max : drawn !== 0) ||
+          each !== (count ? Math.floor(drawn / count) : 0) || total > count * Math.min(each, cap) ||
+          (opts.expectedMemberCount !== undefined && count !== opts.expectedMemberCount) ||
+          (opts.expectedDistributionTicks !== undefined && ticks !== opts.expectedDistributionTicks) ||
+          (opts.expectedRefillMin !== undefined && min !== opts.expectedRefillMin * ticks) ||
+          (opts.expectedRefillMax !== undefined && max !== opts.expectedRefillMax * ticks) ||
+          (result.distributed
+            ? !total || result.reason !== undefined || (opts.expectedCost !== undefined && spent !== opts.expectedCost)
+            : total !== 0 || spent !== 0 || cooldown !== 0 ||
+              result.reason !== (!count ? 'no_members' : !each ? 'per_member_zero' : 'all_members_full'))) {
+        throw invalid();
+      }
+      return result;
     }),
   previewAbandonTerritory: (
     factionId: number,

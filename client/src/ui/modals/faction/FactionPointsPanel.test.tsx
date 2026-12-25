@@ -1,3 +1,6 @@
+import { onTestFinished } from 'vitest';
+import { FactionModal, type FactionModalProps } from '../../FactionModal';
+vi.mock('../../useModalFocusTrap', () => ({ useModalFocusTrap: () => {} }));
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { reserveOperation } from './pendingPoints';
@@ -355,7 +358,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
         h(FactionPointsPanel, {
           ...baseProps,
           seasonId: 1,
-          pendingDistributionOpRef: sharedPendingRef,
+          pendingDistributionOpRef: { current: null },
           detail: {
             ...detail,
             points: 0,
@@ -382,7 +385,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       emit(checkBtn, 'click');
       await new Promise((r) => setTimeout(r, 0));
     });
-    expect(sharedPendingRef.current?.opId).toBe(firstOpts.idempotencyKey);
+    expect(localStorage.length).toBe(1);
 
     // 2回目の照合で保存済み成功が返り、checkOnly: true・元のID・元の確認条件が使われ、終了後はクリアされる
     await act(async () => {
@@ -401,7 +404,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(checkOpts.expectedDistributionTicks).toBe(100);
     expect(checkOpts.expectedMemberCount).toBe(2);
     expect(checkOpts.checkOnly).toBe(true);
-    expect(sharedPendingRef.current).toBeNull();
+    expect(localStorage.length).toBe(0);
   });
 
   it('見積もり未取得中は購入ボタンを無効化して送信せず、取得後に全条件を送る', async ({ onTestFinished }) => {
@@ -693,6 +696,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       emit(execBtn, 'click');
       await Promise.resolve();
     });
+    await vi.waitFor(() => expect(onToast).toHaveBeenCalled());
     const toastMsg = String(onToast.mock.calls[0]?.[0] ?? '');
     expect(toastMsg).toContain('1人あたり割当（上限適用前）: 500 AP');
     expect(toastMsg).toContain('実付与合計: 100 AP');
@@ -878,7 +882,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
 
     const pendingRef = {
       current: {
-        scopeKey: '10:1:1',
+        scopeKey: '10:1:1:0:',
         opId: 'frozen-op-1',
         expectedCost: 10_000,
         expectedRefillMin: 5,
@@ -929,7 +933,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
 
     // 2) 未処理404の確認
     pendingRef.current = {
-      scopeKey: '10:1:1',
+      scopeKey: '10:1:1:0:',
       opId: 'frozen-op-2',
       expectedCost: 10_000,
       expectedRefillMin: 5,
@@ -937,7 +941,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       expectedDistributionTicks: 100,
       expectedMemberCount: 2,
     };
-    distSpy.mockRejectedValueOnce(new ApiError(404, 'not found'));
+    distSpy.mockRejectedValueOnce(new ApiError(404, 'not found', 'point_op_not_found', { cancelled: true }));
     act(() => render(h(FactionPointsPanel, { ...baseProps, pendingDistributionOpRef: pendingRef }), root));
     const checkBtn2 = findAll(
       root as unknown as FakeEl,
@@ -957,7 +961,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
 
     // 3) 開催中は「同じ条件で再試行」が同じ操作ID・確認条件のまま checkOnly なしで送れる（凍結時は無効）
     pendingRef.current = {
-      scopeKey: '10:1:1',
+      scopeKey: '10:1:1:0:',
       opId: 'retry-op-1',
       expectedCost: 10_000,
       expectedRefillMin: 5,
@@ -1486,4 +1490,60 @@ it('別タブの同じ送金意図を拒否し保存失敗時には送信に進�
   await expect(reserveOperation('send', { ...op, opId: 'second' }, allowed)).rejects.toThrow('照会');
   vi.stubGlobal('localStorage', { length: 0, setItem() { throw new Error('quota'); } });
   await expect(reserveOperation('send', op, allowed)).rejects.toThrow('送信を中止');
+});
+
+it.each(['lost', 'invalid'])('AP確定後の %s から親モーダルを再生成し同一IDだけを照会する', async (failure) => {
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  const root = doc.body as unknown as Element;
+  onTestFinished(() => { render(null, root); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  vi.spyOn(api, 'getFactionDetail').mockResolvedValue({
+    id: 1, name: '自国', color_id: 1, leader_user_id: 10, initial_core_used: 0, territory_count: 1,
+    core_count: 1, allow_auto_paint: true, points: 300, point_ap_distribution_cost: 100,
+    point_ap_distribution_ticks: 1, point_ap_grant_cooldown_ticks: 0, ap_grant_cooldown_ticks: 0,
+    members: [{ user_id: 10, username: 'L', is_leader: true, is_vice_leader: false, joined_gen: 1 }],
+  });
+  let id = '';
+  let writes = 0;
+  let reads = 0;
+  const result = { ok: true, distributed: true, spent_points: 100, remaining_points: 200,
+    drawn_total_ap: 10, member_count: 1, per_member_ap: 10, actual_total_ap: 10, effective_max_ap: 100,
+    cooldown_ticks: 0, min_total_ap: 10, max_total_ap: 10, distribution_ticks: 1 };
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, opts: RequestInit) => {
+    const headers = new Headers(opts.headers);
+    const key = headers.get('x-idempotency-key')!;
+    if (headers.has('x-point-op-check-only')) {
+      if (!id || key !== id) throw new Error('ID不一致');
+      return Response.json(++reads === 1 ? { ...result, actual_total_ap: 11 } : result);
+    }
+    writes++;
+    id = key;
+    if (failure === 'lost') throw new Error('応答喪失');
+    return Response.json({});
+  }));
+  const toast = vi.fn();
+  const open = () => act(async () => render(h(FactionModal, {
+    user: { id: 10, logout_id: 'tok', faction_id: 1, permissions: { is_leader: true } },
+    diplomacy: { wars: [], truces: [], ceasefire_proposals: [], map_generation: 2 },
+    factions: [], initialTab: 'points', seasonId: 1, phase: 'active', initialCoreQuota: 0,
+    apRefillMin: 10, apRefillMax: 10, onToast: toast, onRefresh: async () => {},
+  } as unknown as FactionModalProps), root));
+  const click = async (label: string) => {
+    const button = () => findAll(root as unknown as FakeEl, n => n.tagName === 'BUTTON' && n.textContent === label)[0];
+    await vi.waitFor(() => expect(button()?.disabled, label).toBe(false));
+    await act(async () => { emit(button(), 'click'); });
+  };
+  await open();
+  await click('APチャージ');
+  await click('実行する');
+  await vi.waitFor(() => expect(toast).toHaveBeenCalled());
+  expect(localStorage.length).toBe(1);
+  act(() => render(null, root));
+  await open();
+  await click('前回の結果を確認');
+  await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
+  expect(localStorage.length).toBe(1);
+  await click('前回の結果を確認');
+  await vi.waitFor(() => expect(localStorage.length).toBe(0));
+  expect([writes, reads]).toEqual([1, 2]);
 });
