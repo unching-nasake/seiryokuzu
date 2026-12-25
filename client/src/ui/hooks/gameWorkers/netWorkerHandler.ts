@@ -685,6 +685,7 @@ if (msg.rawBytes && msg.gpuBytes) {
   }
   curBuf.fallbackRev = (curBuf.fallbackRev ?? 0) + 1;
   curBuf.terrainRev = (curBuf.terrainRev ?? 0) + 1;
+  curBuf.geographyRev = (curBuf.geographyRev ?? 0) + 1;
   renderer.uploadFullBoard(curBuf.gpuTex, msgW, curBuf.ctrl, msgH);
   params.labelDirtyRef.current = true;
   deps.clearScheduledLabelRecompute();
@@ -984,7 +985,7 @@ for (let i = 0; i < count; i++) {
   const y = view.getUint16(off + 2, true);
   if (x >= bw || y >= bh) continue;
   const cellIdx = y * bw + x;
-  if (computedInvalidatedCells !== null) {
+  {
     const oldOff = cellIdx * CELL_BYTES;
     const oldLand = curBuf.rawCells[oldOff] & 1;
     const oldCore = curBuf.rawCells[oldOff + 3] & 1;
@@ -992,8 +993,12 @@ for (let i = 0; i < count; i++) {
     const newLand = bytes[off + 4] & 1;
     const newCore = bytes[off + 4 + 3] & 1;
     const newFid = bytes[off + 4 + 4] | (bytes[off + 4 + 5] << 8);
+    if (oldLand !== newLand || oldFid !== newFid || oldCore !== newCore) {
+      if (oldLand !== newLand) curBuf.geographyTerrainRev = (curBuf.geographyTerrainRev ?? 0) + 1;
+      curBuf.geographyRev = (curBuf.geographyRev ?? curBuf.fallbackRev ?? 0) + 1;
+    }
     if (oldLand !== newLand || oldFid !== newFid || (!oldCore && newCore)) {
-      computedInvalidatedCells.push(cellIdx);
+      computedInvalidatedCells?.push(cellIdx);
     }
   }
   for (let j = 0; j < CELL_BYTES; j++) curBuf.rawCells[cellIdx * CELL_BYTES + j] = bytes[off + 4 + j];

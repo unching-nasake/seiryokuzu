@@ -1,6 +1,7 @@
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { FakeDocument } from '../testFakeDom';
+import { bumpGeography } from '../../shared/sab';
 import { useCessionGeometry } from './useCessionGeometry';
 import { expect, it, vi } from 'vitest';
 import { analyzeCession } from './cessionAnalysis';
@@ -204,4 +205,19 @@ it('R1(非隣接)の遅れたWorker応答がR2(隣接回復)後に届いても�
   act(() => w.onmessage({ data: r3 }));
   expect(getSnapshot()?.ids).toEqual([]);
   expect(getSnapshot()?.rev).toBe(r3Rev);
+
+  // Worker がコピーした直後に色だけが更新されても、候補を確定できる。
+  if (buf.ctrl) bumpGeography(buf.ctrl);
+  else buf.geographyRev = r3Rev + 1;
+  setCell(1, 1, 2);
+  update(5);
+  vi.advanceTimersByTime(1000);
+  const last = analyzeCession(w.postMessage.mock.calls.at(-1)![0]);
+  buf.rawCells[1]++;
+  bump();
+  act(() => w.onmessage({ data: last }));
+  expect(getSnapshot()?.ids).toEqual([2]);
+  update(6);
+  vi.advanceTimersByTime(2000);
+  expect(w.postMessage).toHaveBeenCalledTimes(5);
 });

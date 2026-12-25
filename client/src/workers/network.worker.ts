@@ -22,7 +22,7 @@ import {
   phaseFromCode,
   WireActionMode,
 } from '../shared/protocol';
-import { MAX_BOARD_SIZE, sabBeginWrite, sabEndWrite, sabLoadSeq } from '../shared/sab';
+import { bumpGeography, MAX_BOARD_SIZE, sabBeginWrite, sabEndWrite, sabLoadSeq } from '../shared/sab';
 import { createDevelopmentSync } from './developmentSync';
 
 interface InitMsg {
@@ -420,6 +420,7 @@ function applySnapshotBytesAndFlushDiffs(
   sabBeginWrite(ctrl);
   try {
     rawCells.set(bytes);
+    bumpGeography(ctrl, true);
     packAllCellsToRgba8ui(
       rawCells,
       gpuTex,
@@ -1097,6 +1098,7 @@ function handleBinaryMessage(
       const patchView = patchBuf ? new DataView(patchBuf) : null;
       const patchU8 = patchBuf ? new Uint8Array(patchBuf) : null;
 
+      let geographyChanged = false;
       sabBeginWrite(ctrl);
       try {
         let offset = CELL_DIFF_HEADER_BYTES;
@@ -1165,6 +1167,7 @@ function handleBinaryMessage(
             hasFactionChange = true;
           }
           if (oldLand !== newLand || oldFid !== newFid || oldCore !== newFlagsCore) {
+            geographyChanged = true;
             trackChangedFaction(oldFid);
             trackChangedFaction(newFid);
           }
@@ -1243,6 +1246,7 @@ function handleBinaryMessage(
           appliedCount++;
         }
       } finally {
+        if (geographyChanged) bumpGeography(ctrl, hasTerrainChange);
         sabEndWrite(ctrl);
       }
 

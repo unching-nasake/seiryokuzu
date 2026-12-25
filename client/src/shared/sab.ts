@@ -5,6 +5,18 @@ export const MAX_BOARD_SIZE = 2048;
 
 /** SeqLock 制御ワードのオフセット (Int32Array インデックス) */
 export const CTRL_SEQ = 0;
+// 旧形式や未初期化の制御領域は従来の確定seqを使用する。
+export function bumpGeography(ctrl?: Int32Array, terrain = false): void {
+  if (ctrl && ctrl.length >= 3) {
+    if (terrain && ctrl.length >= 4) Atomics.add(ctrl, 3, 1);
+    Atomics.add(ctrl, 1, 1);
+    Atomics.store(ctrl, 2, 1);
+  }
+}
+
+export function geographyRevision(ctrl: Int32Array | undefined, fallback: number): number {
+  return ctrl && ctrl.length >= 3 && Atomics.load(ctrl, 2) === 1 ? Atomics.load(ctrl, 1) : fallback;
+}
 
 export interface SharedBoardBuffers {
   /** 盤面の幅 (X軸セル数) */
@@ -27,6 +39,9 @@ export interface SharedBoardBuffers {
   ctrl?: Int32Array;
   /** 非 SAB 環境で rawCells 更新を検知するための単調増加リビジョン */
   fallbackRev?: number;
+  /** 地形・領有・中核だけを対象にした割譲判定用の版 */
+  geographyRev?: number;
+  geographyTerrainRev?: number;
   /** スナップショット再読込（同サイズ地形再生成を含む）を検知するための単調増加リビジョン */
   terrainRev?: number;
 }
