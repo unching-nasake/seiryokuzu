@@ -242,6 +242,21 @@ describe('AutoPaintModal', () => {
     expect(container.textContent).not.toContain('未追加');
   });
 
+  it('モード変更のWS未着で全域方針が競合しても再取得後に防衛案を保持する', async () => {
+    const update = vi.spyOn(api, 'updateAutoPaint').mockRejectedValue(new ApiError(409, '競合'));
+    const { refresh } = await mountTargets({ auto_paint_mode: 'all', auto_paint_version: 3 });
+    await click('防衛');
+    await click('設定保存');
+    expect(update.mock.calls[0][0]).toMatchObject({ strategy: 'defend', base_version: 3 });
+    expect(update.mock.calls[0][0]).not.toHaveProperty('mode');
+    expect(refresh).toHaveBeenCalledOnce();
+    const { escape, sync } = await mountTargets({ auto_paint_version: 4 });
+    expect(update).toHaveBeenCalledOnce();
+    escape.current!();
+    await flushEffects();
+    expect(sync.mock.calls[0][0]).toMatchObject({ mode: 'all', strategy: 'defend', baseVersion: 3 });
+  });
+
   it('範囲とマスを追加して409になっても再取得後に同じ対象を再送できる', async () => {
     const { refresh } = await mountTargets();
     const update = vi.spyOn(api, 'updateAutoPaint').mockRejectedValue(new ApiError(409, '競合'));

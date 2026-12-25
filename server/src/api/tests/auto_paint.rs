@@ -1148,6 +1148,28 @@ async fn update_auto_paint_partial_merge_and_same_field_version_conflict() {
     let profile = body_2000_check(profile).await;
     let pair = (profile["auto_paint_version"].as_u64(), profile["auto_paint_pct"].as_u64());
     assert!(matches!(pair, (Some(3), Some(75)) | (Some(4), Some(100))), "{pair:?}");
+
+    // 全域方針の編集中に別端末が範囲へ切り替え、WS がまだ届いていない。
+    let save = |patch| update_auto_paint(ConnectInfo(addr), State(state.clone()),
+        auth_headers("tok_ap_ver"), Json(patch));
+    let old = || AutoPaintConfigPayload {
+        expected_faction_id: Some(1), base_version: Some(4), ..Default::default()
+    };
+    assert_eq!(save(AutoPaintConfigPayload {
+        mode: Some(crate::board::AutoPaintMode::Targeted), enabled: Some(false), ..old()
+    }).await.status(), StatusCode::OK);
+    assert_eq!(save(AutoPaintConfigPayload {
+        strategy: Some(crate::board::AutoPaintStrategy::Defend), ..old()
+    }).await.status(), StatusCode::CONFLICT);
+    assert_eq!(save(AutoPaintConfigPayload {
+        strategy_faction_id: Some(0), ..old()
+    }).await.status(), StatusCode::CONFLICT);
+    let latest = body_2000_check(save(AutoPaintConfigPayload {
+        pct: Some(50), ..old()
+    }).await).await;
+    assert_eq!(latest["auto_paint_mode"], "targeted");
+    assert_eq!(latest["auto_paint_pct"], 50);
+
 }
 
 #[tokio::test]

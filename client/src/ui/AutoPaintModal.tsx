@@ -392,7 +392,9 @@ export function AutoPaintModal({
       ) {
         setAutoPaintReserveAp(savedBaseline.reserve_ap);
       }
-      if (!pendingRef.current && curForm.mode === prevBase.mode && !dirtyFieldsRef.current.has('mode')) {
+      // 全域の方針を編集中なら、競合後の再取得でもその解釈に必要なモードを保持する。
+      const editingStrategy = dirtyFieldsRef.current.has('strategy') || dirtyFieldsRef.current.has('strategy_faction_id');
+      if (!pendingRef.current && !editingStrategy && curForm.mode === prevBase.mode && !dirtyFieldsRef.current.has('mode')) {
         setAutoPaintMode(savedBaseline.mode);
       }
       if (
