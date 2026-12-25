@@ -276,7 +276,13 @@ export function useCeasefireTermsController({
 
   // 表示中の詳細を盤面や外交状態に合わせて再取得し、古い応答で上書きしない
   const previewRefreshKey = ceasefirePreview
-    ? `${boardSyncSeq}:${diplomacy.wars.length}:${(diplomacy.protectorates ?? []).length}:${(diplomacy.alliances ?? []).length}:${diplomacy.ceasefire_proposals.length}:${(diplomacy.ceasefire_schedules ?? []).length}:${diplomacy.clock_ticks ?? 0}`
+    ? JSON.stringify([
+        boardSyncSeq, diplomacy.clock_ticks, diplomacy.wars.map(w => [w.faction_a, w.faction_b]),
+        diplomacy.protectorates?.map(p => [p.id, p.suzerain_faction_id, p.protectorate_faction_id]),
+        diplomacy.alliances?.map(a => [a.id, a.members]),
+        diplomacy.ceasefire_proposals, diplomacy.ceasefire_schedules,
+        diplomacy.protectorate_suzerain_rank_limit, diplomacy.protectorate_rejoin_remaining_ticks,
+      ])
     : null;
   useEffect(() => {
     const preview = ceasefirePreviewRef.current;

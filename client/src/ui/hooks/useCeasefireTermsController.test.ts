@@ -242,6 +242,27 @@ describe('useCeasefireTermsController preview refresh & close', () => {
     expect(h.ceasefirePreviewRef.current?.accept_block_reasons).toEqual([]);
   });
 
+  it('同一Tickの同盟員交代で再判定し旧応答を破棄する', async () => {
+    const user = makeUser();
+    const dip = (member: number) => makeDiplomacy({
+      alliances: [{ id: 5, members: [1, member] }] as DiplomacyState['alliances'],
+    });
+    apiMock.getCeasefireProposal.mockResolvedValueOnce(makeDetail({ can_accept: true }));
+    const h = renderHook(user, dip(4), 1);
+    await h.inspectCeasefireProposal(10, 2);
+    renderHook(user, dip(4), 1);
+    const old = deferred<CeasefireProposalDetail>();
+    apiMock.getCeasefireProposal.mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(makeDetail({ can_accept: true }));
+    renderHook(user, dip(3), 1);
+    renderHook(user, dip(4), 1);
+    await flushMicrotasks();
+    old.resolve(makeDetail({ can_accept: false }));
+    await flushMicrotasks();
+    expect(apiMock.getCeasefireProposal).toHaveBeenCalledTimes(3);
+    expect(h.ceasefirePreviewRef.current?.can_accept).toBe(true);
+  });
+
   it('条件不成立で予定が消えた場合、交戦継続中でもプレビューを終了する', async () => {
     const user = makeUser();
     const dipWithSchedule = makeDiplomacy({
