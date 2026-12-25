@@ -352,6 +352,11 @@ fn pick_capturing_faction(cells: &[Cell], enemy_border_cells: &HashSet<usize>) -
         .map(|(fid, _)| fid)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PORT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub type SeaSupplySupport = HashMap<(u16, u16), Arc<[u16]>>;
 
 /// 隣接する交戦相手勢力集合が「同一の敵勢力」または「同じ敵同盟（対 owner 共同参戦支援関係）」
@@ -564,6 +569,7 @@ pub fn find_unsupplied_clusters_with_abandoned_mask(
         owner_faction_id: u16,
         cells: Vec<usize>,
         enemy_border_cells: HashSet<usize>,
+        supply_fids: Vec<u16>,
         touched_seas: HashSet<u32>,
         is_encircled: bool,
     }
@@ -651,31 +657,25 @@ pub fn find_unsupplied_clusters_with_abandoned_mask(
         if has_core {
             continue;
         }
+        // 陥落先には接触セル数が必要だが、外交照合は成分内の敵ごとに一度でよい。
+        let enemies = enemy_border_cells.iter().map(|&i| cells[i].faction_id).collect();
         let is_encircled = !blocked_by_non_enemy
-            && are_enemy_border_cells_same_faction_or_alliance(
-                cells,
-                owner,
-                &enemy_border_cells,
-                support,
-            );
+            && are_enemies_same_faction_or_alliance(owner, &enemies, support);
         if !track_supply_cut && !is_encircled {
             continue;
         }
-        if !touched_seas.is_empty() {
-            sea_check_factions.insert(owner);
-            if let Some(sup) = support {
-                for &eidx in &enemy_border_cells {
-                    let efid = cells[eidx].faction_id;
-                    if let Some(allies) = sup.get(&(owner, efid)) {
-                        sea_check_factions.extend(allies.iter().copied());
-                    }
-                }
-            }
-        }
+        let supply_fids = if touched_seas.is_empty() {
+            Vec::new()
+        } else {
+            let fids = collect_sea_supply_factions(owner, &enemies, support);
+            sea_check_factions.extend(fids.iter().copied());
+            fids
+        };
         candidates.push(CandidateCluster {
             owner_faction_id: owner,
             cells: comp_cells,
             enemy_border_cells,
+            supply_fids,
             touched_seas,
             is_encircled,
         });
@@ -709,14 +709,11 @@ pub fn find_unsupplied_clusters_with_abandoned_mask(
     for cand in candidates {
         // 発進港（自勢力または隣接敵と交戦中の参戦同盟）と同じ海域に接していれば海上補給あり
         if let Some(port_seas) = faction_port_seas {
-            if has_sea_supply_with_allies(
-                cand.owner_faction_id,
-                &cand.touched_seas,
-                &cand.enemy_border_cells,
-                cells,
-                port_seas,
-                support,
-            ) {
+            if cand.supply_fids.iter().any(|&fid| {
+                #[cfg(test)]
+                PORT_CHECKS.with(|n| n.set(n.get() + 1));
+                cand.touched_seas.iter().any(|&sid| port_seas.contains(&(fid, sid)))
+            }) {
                 continue;
             }
         }

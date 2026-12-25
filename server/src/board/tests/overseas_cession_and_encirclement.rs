@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn coastal_border_checks_each_supporter_once() {
+    let mut terrain = vec![0; 500_000];
+    terrain[1000..3000].fill(1);
+    let mut board = Board::from_terrain(1000, 500, &terrain);
+    for x in 0..1000 {
+        for (y, fid) in [(1, 1), (2, if x < 500 { 2 } else { 3 })] {
+            let i = board.idx(x, y);
+
+            board.cells[i].faction_id = fid;
+            board.cells[i].layers = 1;
+            board.cells[i].set_core(y == 2);
+        }
+    }
+    let topo = board.get_or_build_terrain_topology();
+    let wars = HashSet::from([(1, 2), (1, 3)]);
+    let mut support = SeaSupplySupport::new();
+    support.insert((2, 1), vec![2, 3].into());
+    for enemy in [2, 3] {
+        support.insert((1, enemy), vec![1, 4].into());
+    }
+    let scan = |sea| {
+        PORT_CHECKS.with(|n| n.set(0));
+        let result = find_unsupplied_clusters_with_port_seas(
+            &board.cells, 1000, 500, &topo, &wars,
+            Some(&HashSet::from([(4, sea)])), Some(&support), true,
+        );
+        PORT_CHECKS.with(|n| assert_eq!(n.get(), 2));
+        result
+    };
+    // 従来は異海域の味方港を境界の1,000マスそれぞれで照合していた。
+    let cut = scan(topo.sea_region_id[3000]);
+    assert_eq!(cut.len(), 1);
+    assert!(matches!(cut[0].kind, UnsuppliedClusterKind::Encircled { capturing_faction_id: 2 }));
+    assert!(scan(topo.sea_region_id[0]).is_empty());
+}
+
+#[test]
 fn overseas_coastal_capture_uses_port_core_plus_sea_distance_with_min_tiebreak() {
     // 60x60 盤面: 全体を海にし、以下の陸地を配置
     // - 敵島(対象 T=(20, 20)): 勢力2の沿岸 (20, 20) と内陸 (21, 20)
