@@ -418,7 +418,8 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
           prevRules?.faction_create_cooldown_ticks !== e.game_rules.faction_create_cooldown_ticks ||
           prevRules?.point_ap_distribution_cost !== e.game_rules.point_ap_distribution_cost ||
           prevRules?.point_ap_distribution_ticks !== e.game_rules.point_ap_distribution_ticks ||
-          prevRules?.point_ap_grant_cooldown_ticks !== e.game_rules.point_ap_grant_cooldown_ticks;
+          prevRules?.point_ap_grant_cooldown_ticks !== e.game_rules.point_ap_grant_cooldown_ticks ||
+          prevRules?.protectorate_point_tribute_pct !== e.game_rules.protectorate_point_tribute_pct;
         if (factionRulesChanged) {
           deps.setFactionRefreshSeq((n) => n + 1);
         }
