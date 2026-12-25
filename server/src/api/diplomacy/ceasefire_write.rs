@@ -925,13 +925,18 @@ pub async fn respond_ceasefire(
         let rules = state.current_game_rules();
         let max_subjects = rules.protectorate_max_subjects;
         let suzerain_rank_limit = rules.protectorate_suzerain_rank_limit;
-        match crate::db::ceasefire_terms::validate_protectorate_terms_for_schedule(
+        let board_deltas = {
+            let board = state.board.read();
+            crate::db::ceasefire_terms::cession_stat_deltas_on_board(&board, &parsed_terms, false)
+        };
+        match crate::db::ceasefire_terms::validate_protectorate_terms_for_schedule_with_deltas(
             &mut tx,
             season_id,
             &parsed_terms,
             max_subjects,
             suzerain_rank_limit,
             effective_in.max(0),
+            Some(&board_deltas),
         )
         .await
         {

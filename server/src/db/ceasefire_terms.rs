@@ -715,6 +715,45 @@ pub fn cession_stat_deltas_from_terms(terms: &[CeasefireTerm]) -> HashMap<i64, (
     deltas
 }
 
+/// 現盤面で実際に譲渡できるマス数・中核数から、勢力別の `(territory_delta, core_delta)` を算出する
+pub fn cession_stat_deltas_on_board(
+    board: &Board,
+    terms: &[CeasefireTerm],
+    is_scheduled: bool,
+) -> HashMap<i64, (i64, i64)> {
+    let mut deltas: HashMap<i64, (i64, i64)> = HashMap::new();
+    for term in terms {
+        if let CeasefireTerm::Cession {
+            from_faction_id,
+            to_faction_id,
+            spans,
+            ..
+        } = term
+        {
+            let (Ok(from_u16), Ok(to_u16)) =
+                (u16::try_from(*from_faction_id), u16::try_from(*to_faction_id))
+            else {
+                continue;
+            };
+            let eval_res =
+                evaluate_cession_term_on_board(board, from_u16, to_u16, spans, false, is_scheduled);
+            if eval_res.block_reason.is_some() || eval_res.already_owned_by_target {
+                continue;
+            }
+            let cells = i64::from(eval_res.eval.active_cell_count);
+            if cells > 0 {
+                let cores = i64::from(eval_res.eval.active_core_count);
+                let from_e = deltas.entry(*from_faction_id).or_insert((0, 0));
+                from_e.0 -= cells;
+                from_e.1 -= cores;
+                let to_e = deltas.entry(*to_faction_id).or_insert((0, 0));
+                to_e.0 += cells;
+            }
+        }
+    }
+    deltas
+}
+
 /// 保護国化条件の DB 検証（同一条約内の保護国解除を先に適用した前提・当事戦争除外・発効時クールダウン判定）
 pub async fn validate_protectorate_term_in_db(
     conn: &mut SqliteConnection,
@@ -948,14 +987,15 @@ pub async fn validate_protectorate_term_in_db_with_deltas(
     Ok(())
 }
 
-/// 保護国解除・保護国化条件の DB 状態をまとめて検証し、保護国名を埋めた `CeasefireTerm` を構築する
-pub async fn validate_protectorate_terms_for_schedule(
+/// 事前計算済みの現盤面割譲差分を受け取って保護国解除・保護国化条件を検証する
+pub async fn validate_protectorate_terms_for_schedule_with_deltas(
     conn: &mut SqliteConnection,
     season_id: i64,
     terms: &[CeasefireTerm],
     max_subjects: u16,
     suzerain_rank_limit: u16,
     ticks_until_effective: i64,
+    precomputed_deltas: Option<&HashMap<i64, (i64, i64)>>,
 ) -> Result<(), Result<String, sqlx::Error>> {
     let mut released_pairs: HashSet<(i64, i64)> = HashSet::new();
     let mut release_list: Vec<(i64, i64)> = Vec::new();
@@ -983,7 +1023,14 @@ pub async fn validate_protectorate_terms_for_schedule(
         validate_release_terms_in_db(conn, season_id, &release_list).await?;
     }
     if let Some((suz, prot)) = prot_pair {
-        let deltas = cession_stat_deltas_from_terms(terms);
+        let computed;
+        let deltas_ref = match precomputed_deltas {
+            Some(d) => (!d.is_empty()).then_some(d),
+            None => {
+                computed = cession_stat_deltas_from_terms(terms);
+                (!computed.is_empty()).then_some(&computed)
+            }
+        };
         validate_protectorate_term_in_db_with_deltas(
             conn,
             season_id,
@@ -993,7 +1040,7 @@ pub async fn validate_protectorate_terms_for_schedule(
             max_subjects,
             suzerain_rank_limit,
             ticks_until_effective,
-            (!deltas.is_empty()).then_some(&deltas),
+            deltas_ref,
         )
         .await?;
     }
@@ -1155,5 +1202,54 @@ impl ProtectorateSimState {
                     .insert(suz, i64::from(rejoin_cooldown_ticks));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cession_stat_deltas_on_board_uses_live_transferable_cells() {
+        let mut board = Board::from_terrain(100, 100, &vec![1; 10000]);
+        // S(1): (0,0)..(5,0) (6 cells, core at (0,0))
+        // P(2): (6,0) (1 cell, core at (6,0))
+        // Third party C(3): took (2,0) and (3,0) which were originally in the 4-cell cession span (2,0)..(5,0)
+        let set_cell = |b: &mut Board, x: usize, y: usize, fid: u16, core: bool| {
+            let idx = b.idx(x, y);
+            b.cells[idx].faction_id = fid;
+            b.cells[idx].color_id = fid as u8;
+            b.cells[idx].layers = 1;
+            b.cells[idx].set_core(core);
+        };
+        for x in 0..6 {
+            set_cell(&mut board, x, 0, 1, x == 0);
+        }
+        set_cell(&mut board, 6, 0, 2, true);
+
+        // 第三国 C(3) が対象4マスのうち2マス (2,0), (3,0) を奪取
+        for x in [2usize, 3usize] {
+            set_cell(&mut board, x, 0, 3, false);
+        }
+        let board = Board::from_cells(100, 100, board.cells);
+
+        // 提案時には cell_count=4 と記録されていた割譲条件
+        let terms = vec![CeasefireTerm::Cession {
+            from_faction_id: 1,
+            to_faction_id: 2,
+            spans: vec![[0, 2, 5]],
+            cell_count: 4,
+            core_count: 0,
+            bbox: Some([2, 0, 5, 0]),
+        }];
+
+        // 旧計算では -4 / +4 だが、現盤面では譲渡可能な 2 マスのみ (-2 / +2) になる
+        let stale = cession_stat_deltas_from_terms(&terms);
+        assert_eq!(stale.get(&1), Some(&(-4, 0)));
+        assert_eq!(stale.get(&2), Some(&(4, 0)));
+
+        let live = cession_stat_deltas_on_board(&board, &terms, false);
+        assert_eq!(live.get(&1), Some(&(-2, 0)));
+        assert_eq!(live.get(&2), Some(&(2, 0)));
     }
 }

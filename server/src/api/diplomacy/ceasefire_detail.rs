@@ -155,8 +155,14 @@ async fn build_ceasefire_detail_response(
             let (fulfillable, block_reason) = if is_scheduled && already_formed {
                 (true, Some("既に保護国関係が成立済みです".into()))
             } else {
-                let stat_deltas =
-                    crate::db::ceasefire_terms::cession_stat_deltas_from_terms(&parsed_terms);
+                let stat_deltas = {
+                    let board = state.board.read();
+                    crate::db::ceasefire_terms::cession_stat_deltas_on_board(
+                        &board,
+                        &parsed_terms,
+                        is_scheduled,
+                    )
+                };
                 match crate::db::ceasefire_terms::validate_protectorate_term_in_db_with_deltas(
                     &mut tx,
                     season_id,
