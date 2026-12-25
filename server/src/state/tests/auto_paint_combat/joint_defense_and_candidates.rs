@@ -837,3 +837,40 @@ async fn defense_retries_after_joint_port_opens() {
         assert_eq!(ap, vec![1, i64::from(!(open && joint))]);
     }
 }
+
+#[tokio::test]
+async fn invade_retries_inland_enemy_after_remote_port_opens() {
+    for destination in [Some((4,1)), Some((5,0)), None] {
+        let mut terrain = vec![1;2500];
+        terrain[100..150].fill(0);
+        let mut board = Board::from_terrain(50,50,&terrain);
+        for (x,y,fid,core) in [(4,0,1,true),(20,3,1,false),(20,4,2,true),(40,40,2,true)] {
+            let i = board.idx(x,y);
+            board.cells[i].faction_id = fid;
+            board.cells[i].layers = 1;
+            board.cells[i].set_core(core);
+        }
+        let state = overseas_paint_state("all",board).await;
+        {
+            let mut cfg = state.cost_config.write();
+            cfg.claim_cost = 1;
+            cfg.enemy_core_multiplier = 1.0;
+            cfg.core_distance_rate = 0.0;
+        }
+        let (x,y) = destination.unwrap_or((4,1));
+        sqlx::query("INSERT INTO users(id,username,password_hash,ap,faction_id,auto_paint_enabled,auto_paint_pct,
+            auto_paint_mode,auto_paint_strategy,auto_paint_target_layers,auto_paint_targets,created_at) VALUES
+            (3,'port','h',1,1,?,100,'targeted','default',1,?,'2026'),
+            (4,'second','h',1,1,1,100,'all','invade',1,'{}','2026')")
+            .bind(destination.is_some()).bind(serde_json::json!({"cells":[{"x":x,"y":y}],"rects":[]}).to_string())
+            .execute(&state.pool).await.unwrap();
+        *state.auto_paint_deferred_user_ids.lock() = vec![1,3,4];
+        state.run_auto_paint_tick(1).await.unwrap();
+        let ap: Vec<i64> = sqlx::query_scalar("SELECT ap FROM users ORDER BY id")
+            .fetch_all(&state.pool).await.unwrap();
+        let b = state.board.read();
+        let open = destination == Some((4,1));
+        assert_eq!(b.cells[b.idx(20,4)].faction_id == 1, open);
+        assert_eq!(ap, vec![1, i64::from(destination.is_none()), i64::from(!open)]);
+    }
+}

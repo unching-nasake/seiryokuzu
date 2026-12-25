@@ -40,6 +40,35 @@ pub(super) fn run_all_mode_for_user(
         return;
     }
 
+    if let Some((previous, blocked)) = caches.blocked_invasion.get_mut(&user.fid) {
+        let ports = get_or_build_own_port_seas(&world.board, user.fid, &caches.faction_port_rev,
+            caches.extinct_rev, &mut caches.port_seas_cache);
+        if !Arc::ptr_eq(previous, &ports) && !ports.is_subset(previous) {
+            // 遠隔港の開設は取得地点の近傍更新だけでは内陸の敵候補へ伝わらない。
+            blocked.retain(|&(x,y)| {
+                if cfg.is_tick_budget_exceeded() { return true; }
+                let enemy = world.board.cells[world.board.idx(x,y)].faction_id;
+                if enemy == 0 || enemy == user.fid || !cfg.wars.contains(&war_pair(user.fid, enemy)) {
+                    return false;
+                }
+                if !world.board.has_supplied_adjacent_faction(x,y,user.fid,Some(&ports)) {
+                    return true;
+                }
+                if let Some((tier, adj)) = compute_adjacent_tier_and_count(
+                    &world.board, &world.is_core_connected, x,y,user.fid, &cfg.cost_cfg,
+                    &world.core_proximity_by_faction,
+                ) {
+                    candidates.upsert((x,y), enemy, tier, adj);
+                }
+                false
+            });
+        }
+        *previous = ports;
+        if blocked.is_empty() {
+            caches.blocked_invasion.remove(&user.fid);
+        }
+    }
+
     let w = world.board.width;
     let h = world.board.height;
     let mut is_invade = effective_strategy == AutoPaintStrategy::Invade;
@@ -314,7 +343,7 @@ pub(super) fn run_all_mode_for_user(
                 }
             }
 
-            let Ok(mut eval) = world.board.evaluate_action_with_all(
+            let evaluation = world.board.evaluate_action_with_all(
                 tx,
                 ty,
                 user.fid,
@@ -322,7 +351,17 @@ pub(super) fn run_all_mode_for_user(
                 user.color_id,
                 &cfg.cost_cfg,
                 &cfg.rules_cfg,
-            ) else {
+            );
+            let Ok(mut eval) = evaluation else {
+                if is_invade && !from_overseas && cur_owner_fid != 0
+                    && matches!(evaluation, Err(crate::board::ActionError::EnemyRequiresAdjacency))
+                {
+                    caches.blocked_invasion.entry(user.fid).or_insert_with(|| {
+                        let ports = get_or_build_own_port_seas(&world.board, user.fid,
+                            &caches.faction_port_rev, caches.extinct_rev, &mut caches.port_seas_cache);
+                        (ports, Default::default())
+                    }).1.insert((tx,ty));
+                }
                 // 無補給の自領が隣接していても支援ONなら合法な場合がある。
                 // 支援専用へ移すと同じOFFユーザーの抽選には戻らない。
                 if !include_support_only && !from_overseas && cur_owner_fid != 0
