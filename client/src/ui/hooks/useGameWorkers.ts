@@ -218,6 +218,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
   const glContextStatusRef = externalGlContextStatusRef ?? internalGlContextStatusRef;
 
   const labelsStaleRef = useRef(false);
+  const acceptedLabelVersionRef = useRef<number | null>(null);
   const inFlightLabelBoardVersionRef = useRef(0);
   const recomputeTimerRef = useRef<number | null>(null);
   const recomputeFirstPendingAtRef = useRef<number | null>(null);
@@ -1068,6 +1069,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       labelDirtyRef,
       labelGenRef,
       boardLabelVersionRef,
+      acceptedLabelVersionRef,
       inFlightLabelBoardVersionRef,
       labelRecomputeInFlightRef,
       labelsStaleRef,
@@ -1264,6 +1266,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     glError,
     workerStartupError,
     glContextStatus,
+    acceptedLabelVersionRef,
     labelsStaleRef,
     inFlightLabelBoardVersionRef,
     recomputeTimerRef,

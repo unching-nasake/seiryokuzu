@@ -1,3 +1,4 @@
+import { mapAnchorsReady } from '../../liveMapImage';
 import { inspectContexts } from './inspectSync';
 import { expect, it, vi } from 'vitest';
 import {
@@ -426,4 +427,36 @@ it('後続カメラ操作で pendingFocusFactionRef がクリアされた場合�
   pendingFocusFactionRef.current = 5;
   handle({ data: { type: 'factionLabels', labelGen: 3, labels } } as MessageEvent);
   expect(focusFactionAnchorRef.current).toHaveBeenCalledWith(5);
+});
+
+it('GPU更新後に旧応答が届いても新しい領有版のアンカーが届くまで保存しない', () => {
+  const acceptedLabelVersionRef = { current: null as number | null };
+  const boardLabelVersionRef = { current: 1 };
+  const postMessage = vi.fn();
+  const handle = createLogicWorkerMessageHandler({
+    acceptedLabelVersionRef, boardLabelVersionRef, renderer: { requestRender: vi.fn() },
+    factionLabelsRef: { current: [] }, labelGenRef: { current: 3 },
+    inFlightLabelBoardVersionRef: { current: 1 }, labelRecomputeInFlightRef: { current: true },
+    labelsStaleRef: { current: false }, labelDirtyRef: { current: false },
+    showFactionNamesRef: { current: true }, recomputeTimerRef: { current: null },
+    logicWorkerRef: { current: { postMessage } }, pendingFocusFactionRef: { current: null },
+    timelapseModeRef: { current: false }, unmountedRef: { current: false },
+    clearLabelFailRetry: vi.fn(), labelFailRetryCountRef: { current: 0 },
+    inFlightTimelapseLabelsRef: { current: new Map() }, resolveTimelapseLabelWaiter: vi.fn(),
+  } as unknown as LogicWorkerHandlerDeps);
+  const ready = (names: boolean, lines: number) =>
+    mapAnchorsReady(names, 6, lines, boardLabelVersionRef.current, acceptedLabelVersionRef.current);
+  const deliver = (labelGen: number) => handle({
+    data: { type: 'factionLabels', labelGen, labels: [{ factionId: labelGen }] },
+  } as MessageEvent);
+  expect(ready(true, 0)).toBe(false);
+  expect(ready(false, 0)).toBe(true);
+  boardLabelVersionRef.current++;
+  deliver(3);
+  expect(postMessage).toHaveBeenCalledWith({ type: 'recomputeLabels', labelGen: 4 });
+  expect(ready(true, 0)).toBe(false);
+  expect(ready(false, 1)).toBe(false);
+  deliver(4);
+  expect(ready(true, 0)).toBe(true);
+  expect(ready(false, 1)).toBe(true);
 });

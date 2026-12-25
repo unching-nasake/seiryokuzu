@@ -40,7 +40,7 @@ import {
   resolveNextOverlayMode,
 } from './appHelpers';
 import { ToastStack } from './ToastStack';
-import { saveLiveMapImage } from './liveMapImage';
+import { mapAnchorsReady, saveLiveMapImage } from './liveMapImage';
 import { TopNavBar } from './TopNavBar';
 import { useCompactViewport } from './useCompactViewport';
 import { useMultiSelectController } from './useMultiSelectController';
@@ -1217,6 +1217,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     workerStartupError,
     glContextStatus,
     labelsStaleRef,
+    acceptedLabelVersionRef,
     inFlightLabelBoardVersionRef,
     recomputeTimerRef,
     clearScheduledLabelRecompute,
@@ -1978,15 +1979,26 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       addToast('盤面の同期後にもう一度お試しください', 'info');
       return;
     }
+    const version = boardLabelVersionRef.current;
+    const wsGen = wsGenRef.current;
+    const conn = boardSyncConnSeqRef.current;
+    if (!mapAnchorsReady(showFactionNames, effectiveOverlayMode, diplomacy.protectorates?.length ?? 0,
+        version, acceptedLabelVersionRef.current)) {
+      addToast('勢力名・保護国線の位置を計算中です。少し待って再試行してください', 'info');
+      return;
+    }
     const cells = buffersRef.current?.devCells;
     const bufferGen = bufferGenRef.current;
     setSavingMap(true);
     setMapSettingsOpen(false);
     try {
       await saveLiveMapImage(renderer, factionLabelsRef.current, factionMap,
-        diplomacy.protectorates ?? [], showFactionNames, cells ? {
-          cells, bufferGen, wsGen: wsGenRef.current, conn: boardSyncConnSeqRef.current,
-        } : undefined);
+        diplomacy.protectorates ?? [], showFactionNames,
+        () => !unmountedRef.current && !timelapseModeRef.current && boardSyncedRef.current &&
+          rendererRef.current === renderer && bufferGenRef.current === bufferGen &&
+          wsGenRef.current === wsGen && boardSyncConnSeqRef.current === conn &&
+          boardLabelVersionRef.current === version,
+        cells ? { cells, bufferGen, wsGen, conn } : undefined);
     } catch {
       addToast('盤面画像を作成できませんでした。少し待ってからもう一度お試しください', 'error');
     } finally {

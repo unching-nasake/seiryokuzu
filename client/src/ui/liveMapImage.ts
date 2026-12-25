@@ -5,14 +5,26 @@ import { downloadBlob } from '../shared/logExport';
 import type { FactionClusterAnchor, FactionSummary, ProtectorateRelation } from '../shared/protocol';
 import { renderProtectorateLines2d } from '../shared/timelapseWarLines';
 
+// 全量受信（同寸法の世代交代を含む）と領有差分で boardLabelVersion が単調増加する。
+export function mapAnchorsReady(
+  showNames: boolean, mode: number, relationCount: number,
+  boardLabelVersion: number, acceptedVersion: number | null,
+): boolean {
+  return (!showNames && !(mode === 6 && relationCount > 0)) || acceptedVersion === boardLabelVersion;
+}
+
 export async function saveLiveMapImage(
   renderer: BoardGLRenderer,
   anchors: readonly FactionClusterAnchor[],
   factions: ReadonlyMap<number, FactionSummary>,
   protectorates: readonly ProtectorateRelation[],
   showFactionNames: boolean,
+  isCurrent: () => boolean,
   development?: MapDevelopment,
 ): Promise<void> {
+  const revision = renderer.boardRevision;
+  const mode = renderer.overlayMode;
+  const devRevision = renderer.developmentRevision;
   const filename = `seiryokuzu-${new Date().toISOString().replace(/[:.]/g, '-')}.png`;
   const { image, cam, overlayMode } = renderer.captureNeutralMap(development);
   const canvas = document.createElement('canvas');
@@ -38,5 +50,9 @@ export async function saveLiveMapImage(
   }
   const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
   if (!blob) throw new Error('PNGに変換できません');
+  if (!isCurrent() || renderer.boardRevision !== revision || renderer.overlayMode !== mode ||
+      renderer.hasPendingBoardUpload || (mode === 7 && renderer.developmentRevision !== devRevision)) {
+    throw new Error('保存中に盤面が変わりました');
+  }
   downloadBlob(filename, blob);
 }
