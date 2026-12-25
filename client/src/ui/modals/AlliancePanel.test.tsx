@@ -207,3 +207,83 @@ it('保護国を候補から除外し既存招待では辞退だけを許可す�
   show(3, true, { alliance_invites });
   expect(root.findButtons().some(b => b.textContent === '加盟する')).toBe(true);
 });
+
+it('委譲・除名・自主脱退で確認時の加盟席IDを送信する', async () => {
+  const send = vi.spyOn(api, 'changeAlliance').mockResolvedValue({ ok: true });
+  vi.stubGlobal('window', { confirm: () => true });
+  show(1, true, {
+    alliances: [{ ...alliance, members: [1, 2], member_seats: [101, 202] }],
+    alliance_generation: 'g1',
+  });
+  await act(async () => {
+    root.findButtons().find(b => b.textContent === '盟主を委譲')!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(send).toHaveBeenLastCalledWith(
+    { action: 'transfer', alliance_id: 1, faction_id: 2, expected_member_id: 101, expected_target_member_id: 202 },
+    expect.objectContaining({ faction_id: 1 }),
+    'g1'
+  );
+  await act(async () => {
+    root.findButtons().find(b => b.textContent === '除名')!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(send).toHaveBeenLastCalledWith(
+    { action: 'remove', alliance_id: 1, faction_id: 2, expected_member_id: 101, expected_target_member_id: 202 },
+    expect.objectContaining({ faction_id: 1 }),
+    'g1'
+  );
+  await act(async () => {
+    root.findButtons().find(b => b.textContent === '同盟を脱退')!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(send).toHaveBeenLastCalledWith(
+    { action: 'leave', alliance_id: 1, expected_member_id: 101 },
+    expect.objectContaining({ faction_id: 1 }),
+    'g1'
+  );
+});
+
+it('保護国を含む両方向の交戦を招待・申請・承認・受諾で統一判定し、辞退・却下は許可する', () => {
+  // 方向1: 宗主国3 の保護国4 が 同盟員2 と交戦中
+  const dir1 = {
+    alliances: [{ ...alliance, members: [1, 2] }],
+    protectorates: [{ id: 1, suzerain_faction_id: 3, protectorate_faction_id: 4, created_at: '' }],
+    wars: [{ faction_a: 2, faction_b: 4, started_at: '' }],
+    alliance_invites: [{ id: 10, alliance_id: 1, faction_id: 3 }],
+    alliance_requests: [{ id: 20, alliance_id: 1, faction_id: 3 }],
+    alliance_generation: 'g',
+  };
+  show(1, true, dir1);
+  expect(root.findAll(el => el.tagName === 'OPTION').map(el => el.textContent)).not.toContain('勢力3');
+  expect(root.findButtons().find(b => b.textContent === '承認')!.disabled).toBe(true);
+  expect(root.findButtons().find(b => b.textContent === '却下')!.disabled).toBe(false);
+  show(3, true, dir1);
+  expect(root.textContent).toContain('保護国と交戦中の勢力が関係する同盟には参加できません');
+  expect(root.findButtons().find(b => b.textContent === '加盟する')!.disabled).toBe(true);
+  expect(root.findButtons().find(b => b.textContent === '辞退')!.disabled).toBe(false);
+  expect(root.findButtons().find(b => b.textContent === '取り下げ')!.disabled).toBe(false);
+  show(3, true, { ...dir1, alliance_invites: [], alliance_requests: [] });
+  expect(root.findButtons().find(b => b.textContent === '加盟申請')!.disabled).toBe(true);
+
+  // 方向2: 同盟員2 の保護国4 が 申請者3 と交戦中
+  const dir2 = {
+    alliances: [{ ...alliance, members: [1, 2] }],
+    protectorates: [{ id: 2, suzerain_faction_id: 2, protectorate_faction_id: 4, created_at: '' }],
+    wars: [{ faction_a: 3, faction_b: 4, started_at: '' }],
+    alliance_invites: [{ id: 11, alliance_id: 1, faction_id: 3 }],
+    alliance_requests: [{ id: 21, alliance_id: 1, faction_id: 3 }],
+    alliance_generation: 'g',
+  };
+  show(1, true, dir2);
+  expect(root.findAll(el => el.tagName === 'OPTION').map(el => el.textContent)).not.toContain('勢力3');
+  expect(root.findButtons().find(b => b.textContent === '承認')!.disabled).toBe(true);
+  expect(root.findButtons().find(b => b.textContent === '却下')!.disabled).toBe(false);
+  show(3, true, dir2);
+  expect(root.textContent).toContain('保護国と交戦中の勢力が関係する同盟には参加できません');
+  expect(root.findButtons().find(b => b.textContent === '加盟する')!.disabled).toBe(true);
+  expect(root.findButtons().find(b => b.textContent === '辞退')!.disabled).toBe(false);
+});

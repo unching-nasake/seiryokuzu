@@ -178,11 +178,11 @@ async fn alliance_management_preserves_seats_and_checks_capacity() {
     assert_eq!(run("tok_y", Respond { invite_id: 1, accept: true }).await.status(), StatusCode::CONFLICT);
     state.game_rules.write().alliance_max_members = 2;
     assert!(run("tok_y", Respond { invite_id: 1, accept: true }).await.status().is_success());
-    assert!(run("tok_x", Transfer { alliance_id: 1, faction_id: 2 }).await.status().is_success());
+    assert!(run("tok_x", Transfer { alliance_id: 1, faction_id: 2, expected_member_id: None, expected_target_member_id: None }).await.status().is_success());
     assert_eq!(run("tok_x", Update { alliance_id: 1, name: Some("旧".into()), color_id: Some(3), expected_name: None, expected_color_id: None }).await.status(), StatusCode::FORBIDDEN);
     assert!(run("tok_y", Update { alliance_id: 1, name: Some("新".into()), color_id: Some(4), expected_name: None, expected_color_id: None }).await.status().is_success());
     let list = alliances::list(&state.pool, 1).await.unwrap();
-    assert_eq!(list[0], serde_json::json!({"id":1,"name":"新","color_id":4,"members":[2,1]}));
+    assert_eq!(list[0], serde_json::json!({"id":1,"name":"新","color_id":4,"members":[2,1],"member_seats":[2,1]}));
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT id FROM alliance_members WHERE faction_id=2")
         .fetch_one(&state.pool).await.unwrap(), 2);
 }
@@ -196,7 +196,7 @@ async fn voluntary_leave_blocks_immediate_alliance_creation() {
     use AllianceAction::*;
     assert!(run("tok_y", Create { name: "同盟".into(), color_id: 1 }).await.status().is_success());
     state.game_rules.write().alliance_rejoin_cooldown_ticks = 2;
-    assert!(run("tok_y", Leave { alliance_id: 1 }).await.status().is_success());
+    assert!(run("tok_y", Leave { alliance_id: 1, expected_member_id: None }).await.status().is_success());
     assert!(run("tok_x", Create { name: "解散用".into(), color_id: 2 }).await.status().is_success());
     assert!(run("tok_x", Disband { alliance_id: 2 }).await.status().is_success());
     assert_eq!(run("tok_x", Create { name: "待機".into(), color_id: 5 }).await.status(), StatusCode::CONFLICT);
@@ -217,7 +217,7 @@ async fn alliance_invitation_checks_enemies_and_transfers_leadership() {
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM user_notifications WHERE title='同盟招待' AND user_id=2")
         .fetch_one(&state.pool).await.unwrap(), 1);
     assert_eq!(run("tok_y",Disband{alliance_id:1}).await.status(),StatusCode::FORBIDDEN);
-    assert!(run("tok_x",Leave{alliance_id:1}).await.status().is_success());
+    assert!(run("tok_x",Leave{alliance_id:1,expected_member_id:None}).await.status().is_success());
     assert!(run("tok_y",Disband{alliance_id:1}).await.status().is_success());
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM user_notifications WHERE title IN ('盟主交代','同盟解散') AND user_id=2")
         .fetch_one(&state.pool).await.unwrap(), 2);
@@ -265,7 +265,7 @@ async fn alliance_requests_follow_current_leader_and_allow_reapplication() {
         assert_eq!(data["alliance_requests"].as_array().unwrap().len(), count);
         if count == 1 { assert_eq!(data["alliance_generation"], generation); }
     }
-    assert_eq!(run("tok_x", Transfer { alliance_id: 1, faction_id: 3 }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", Transfer { alliance_id: 1, faction_id: 3, expected_member_id: None, expected_target_member_id: None }).await.status(), StatusCode::OK);
     assert_eq!(run("tok_x", Review { request_id: 1, approve: true }).await.status(), StatusCode::FORBIDDEN);
     assert_eq!(run("tok_z", Review { request_id: 1, approve: false }).await.status(), StatusCode::OK);
     assert_eq!(run("tok_y", Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
@@ -620,7 +620,7 @@ async fn legal_alliance_switch_through_api_and_real_tick_truce_expiry() {
             ConnectInfo(addr),
             State(state.clone()),
             auth_headers(&format!("tok_lsw_{join_attackers_alliance}_3")),
-            Json(AllianceAction::Leave { alliance_id: sh_aid }),
+            Json(AllianceAction::Leave { alliance_id: sh_aid, expected_member_id: None }),
         )
         .await;
         assert_eq!(leave_resp.status(), StatusCode::OK);
@@ -819,14 +819,149 @@ async fn campaign_ceasefire_new_leader_signature_survives_transfer() {
     for (token,action) in [
         ("tok_z",AllianceAction::Apply{alliance_id:1}),
         ("tok_x",AllianceAction::Review{request_id:1,approve:true}),
-        ("tok_x",AllianceAction::Transfer{alliance_id:1,faction_id:3}),
+        ("tok_x",AllianceAction::Transfer{alliance_id:1,faction_id:3,expected_member_id:None,expected_target_member_id:None}),
     ] { assert_eq!(op(token,action).await.status(),StatusCode::OK); }
     let run=|token:&str,action| change_campaign(ConnectInfo(addr),State(state.clone()),auth_headers(token),Path(war),Json(action));
     assert_eq!(run("tok_z",WarAction::Propose).await.status(),StatusCode::OK);
     assert_eq!(run("tok_y",WarAction::Respond{offer_id:1,accept:true}).await.status(),StatusCode::OK);
-    assert_eq!(op("tok_z",AllianceAction::Transfer{alliance_id:1,faction_id:1}).await.status(),StatusCode::OK);
+    assert_eq!(op("tok_z",AllianceAction::Transfer{alliance_id:1,faction_id:1,expected_member_id:None,expected_target_member_id:None}).await.status(),StatusCode::OK);
     assert_eq!(run("tok_x",WarAction::Propose).await.status(),StatusCode::CONFLICT);
     sqlx::query("UPDATE membership_clock SET ticks=29").execute(&state.pool).await.unwrap();
     state.execute_hourly_tick(true).await.unwrap();
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM diplomacy_truces WHERE faction_a=1 AND faction_b=2").fetch_one(&state.pool).await.unwrap(),1);
 }
+
+#[tokio::test]
+async fn stale_alliance_seat_ids_reject_remove_transfer_and_leave_with_conflict() {
+    let (state, addr, generation) = alliance_fixture().await;
+    let op = |t, a| alliance_op(&state, addr, &generation, t, a);
+    // Z(3) を同盟1に加盟させる -> 旧席ID取得
+    assert_eq!(op("tok_z", AllianceAction::Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_x", AllianceAction::Review { request_id: 1, approve: true }).await.status(), StatusCode::OK);
+    let old_x_seat: i64 = sqlx::query_scalar("SELECT id FROM alliance_members WHERE alliance_id=1 AND faction_id=1")
+        .fetch_one(&state.pool).await.unwrap();
+    let old_z_seat: i64 = sqlx::query_scalar("SELECT id FROM alliance_members WHERE alliance_id=1 AND faction_id=3")
+        .fetch_one(&state.pool).await.unwrap();
+
+    // Z を除名 -> 再招待 -> 再加盟して新席IDを発行
+    assert_eq!(
+        op("tok_x", AllianceAction::Remove {
+            alliance_id: 1, faction_id: 3,
+            expected_member_id: Some(old_x_seat), expected_target_member_id: Some(old_z_seat),
+        }).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(op("tok_x", AllianceAction::Invite { alliance_id: 1, faction_id: 3 }).await.status(), StatusCode::OK);
+    let invite_id: i64 = sqlx::query_scalar("SELECT id FROM alliance_invites WHERE alliance_id=1 AND faction_id=3")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(op("tok_z", AllianceAction::Respond { invite_id, accept: true }).await.status(), StatusCode::OK);
+    let new_z_seat: i64 = sqlx::query_scalar("SELECT id FROM alliance_members WHERE alliance_id=1 AND faction_id=3")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_ne!(old_z_seat, new_z_seat);
+
+    // 古い席IDでの除名・委譲・自主脱退はすべて 409 で拒否され、新席・通知・ログ・クールダウンを変えない
+    state.alliance_mutation_limiter.clear();
+    let before_notifs: i64 = sqlx::query_scalar("SELECT count(*) FROM user_notifications").fetch_one(&state.pool).await.unwrap();
+    let before_logs: i64 = sqlx::query_scalar("SELECT count(*) FROM player_logs").fetch_one(&state.pool).await.unwrap();
+    assert_eq!(
+        op("tok_x", AllianceAction::Remove {
+            alliance_id: 1, faction_id: 3,
+            expected_member_id: Some(old_x_seat), expected_target_member_id: Some(old_z_seat),
+        }).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        op("tok_x", AllianceAction::Transfer {
+            alliance_id: 1, faction_id: 3,
+            expected_member_id: Some(old_x_seat), expected_target_member_id: Some(old_z_seat),
+        }).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        op("tok_z", AllianceAction::Leave {
+            alliance_id: 1, expected_member_id: Some(old_z_seat),
+        }).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT id FROM alliance_members WHERE alliance_id=1 AND faction_id=3")
+            .fetch_one(&state.pool).await.unwrap(),
+        new_z_seat
+    );
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM user_notifications").fetch_one(&state.pool).await.unwrap(), before_notifs);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM player_logs").fetch_one(&state.pool).await.unwrap(), before_logs);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM alliance_cooldowns WHERE faction_id=3").fetch_one(&state.pool).await.unwrap(), 0);
+
+    // 新しい席IDでの正常操作は成功する
+    state.alliance_mutation_limiter.clear();
+    assert_eq!(
+        op("tok_x", AllianceAction::Transfer {
+            alliance_id: 1, faction_id: 3,
+            expected_member_id: Some(old_x_seat), expected_target_member_id: Some(new_z_seat),
+        }).await.status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn extinct_former_leader_is_excluded_from_leadership_requests_and_capacity() {
+    let (state, addr, generation) = alliance_fixture().await;
+    let op = |t, a| alliance_op(&state, addr, &generation, t, a);
+    // 勢力4(A)を同盟1へ加盟させ、上限2に設定
+    insert_test_user(&state.pool, "tok_a", "tok_a").await;
+    let created = create_faction(
+        ConnectInfo(addr), State(state.clone()), auth_headers("tok_a"),
+        Json(CreateFactionPayload { name: "tok_a".into(), color_id: 4, x: Some(0), y: Some(4), expected_ap_cost: None }),
+    ).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let mut rules = state.current_game_rules();
+    rules.alliance_max_members = 2;
+    *state.game_rules.write() = rules;
+    assert_eq!(op("tok_a", AllianceAction::Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_x", AllianceAction::Review { request_id: 1, approve: true }).await.status(), StatusCode::OK);
+
+    // 復旧を模擬: 旧盟主 X(1) が滅亡確定 (is_extinct = 1)、生存加盟 A(4)、定員 2
+    sqlx::query("UPDATE factions SET is_extinct = 1 WHERE id = 1").execute(&state.pool).await.unwrap();
+
+    // 表示上も A(4) が盟主で、申請 B(3) の初回 Tick 前でも A が申請を受けて承認でき、X には通知されず定員も一致する
+    let list = alliances::list(&state.pool, 1).await.unwrap();
+    assert_eq!(list[0]["members"], serde_json::json!([4]));
+    assert_eq!(op("tok_z", AllianceAction::Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
+    let mut db = state.pool.acquire().await.unwrap();
+    let visible = alliances::visible_requests(&mut db, 1, 4).await.unwrap();
+    drop(db);
+    assert_eq!(visible.len(), 1);
+    let req_id = visible[0]["id"].as_i64().unwrap();
+    let x_notifs_before: i64 = sqlx::query_scalar("SELECT count(*) FROM user_notifications WHERE user_id = 1")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(op("tok_a", AllianceAction::Review { request_id: req_id, approve: true }).await.status(), StatusCode::OK);
+    let x_notifs_after: i64 = sqlx::query_scalar("SELECT count(*) FROM user_notifications WHERE user_id = 1")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(x_notifs_before, x_notifs_after);
+}
+
+#[tokio::test]
+async fn invite_rejects_protectorate_war_conflicts_without_consuming_slot_or_notice() {
+    let (state, addr, generation) = alliance_fixture().await;
+    let op = |t, a| alliance_op(&state, addr, &generation, t, a);
+    // 勢力4 を追加し、Z(3) の保護国にする。同盟1(X=1) と 4 が交戦中（方向1）
+    insert_test_user(&state.pool, "tok_p", "tok_p").await;
+    let created = create_faction(
+        ConnectInfo(addr), State(state.clone()), auth_headers("tok_p"),
+        Json(CreateFactionPayload { name: "tok_p".into(), color_id: 4, x: Some(0), y: Some(4), expected_ap_cost: None }),
+    ).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,3,4,'2026')")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,attacker_faction_id,started_at) VALUES(1,1,4,1,'2026')")
+        .execute(&state.pool).await.unwrap();
+    let notifs_before: i64 = sqlx::query_scalar("SELECT count(*) FROM user_notifications").fetch_one(&state.pool).await.unwrap();
+    assert_eq!(op("tok_x", AllianceAction::Invite { alliance_id: 1, faction_id: 3 }).await.status(), StatusCode::CONFLICT);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM alliance_invites").fetch_one(&state.pool).await.unwrap(), 0);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM user_notifications").fetch_one(&state.pool).await.unwrap(), notifs_before);
+
+    // 停戦で合法になれば招待できる
+    sqlx::query("DELETE FROM diplomacy_wars").execute(&state.pool).await.unwrap();
+    assert_eq!(op("tok_x", AllianceAction::Invite { alliance_id: 1, faction_id: 3 }).await.status(), StatusCode::OK);
+}
+
