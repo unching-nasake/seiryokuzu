@@ -180,6 +180,11 @@ pub async fn load_point_unit(pool: &SqlitePool) -> Result<String, String> {
     else {
         return Ok(crate::state::DEFAULT_POINT_UNIT.to_string());
     };
-    crate::state::normalize_and_validate_point_unit(&raw)
-        .map_err(|e| format!("ポイント単位の値が不正です ({:?}): {}", raw, e))
+    // 旧版で保存可能だった単位は明示的に変更するまで維持する。
+    let unit = crate::state::validate_point_unit_length(&raw, 8)
+        .map_err(|e| format!("ポイント単位の値が不正です ({:?}): {}", raw, e))?;
+    if unit.chars().count() > crate::state::MAX_POINT_UNIT_LEN {
+        tracing::warn!("旧版のポイント単位を維持します。変更時には現行の文字数制限が適用されます");
+    }
+    Ok(unit)
 }

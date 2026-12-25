@@ -734,6 +734,11 @@ describe('createAdminRuleActions (timelapse_retention polling & conflict)', () =
       expect.objectContaining({ target: 'all', fields: ['point_unit'], kind: 'err' })
     );
 
+    pointUnitInput = pointUnitBaseRef.current = 'ポイント';
+    await mk().handleSaveAllRules();
+    expect(updateAllSpy.mock.calls[0][0]).not.toHaveProperty('point_unit');
+    pointUnitBaseRef.current = '💰️';
+
     // 2文字はまとめて保存に含めて送信し、成功後に同期する
     setNotice.mockClear();
     pointUnitInput = 'PT';

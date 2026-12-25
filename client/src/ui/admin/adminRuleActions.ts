@@ -352,7 +352,7 @@ export function createAdminRuleActions({
       'recolor',
     ]);
     let pointUnitPayload: { point_unit: string; expected_point_unit?: string } | null = null;
-    if (pointUnitInput !== undefined) {
+    if (pointUnitInput !== undefined && pointUnitInput.trim() !== pointUnitBaseRef?.current) {
       const trimmedUnit = pointUnitInput.trim();
       if (!trimmedUnit) {
         setNotice({ target: 'all', fields: ['point_unit'], text: '勢力ポイントの単位を入力してください', kind: 'err' });
