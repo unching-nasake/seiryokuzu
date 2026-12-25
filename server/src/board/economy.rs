@@ -199,6 +199,7 @@ fn compute_weighted_chebyshev_distances(
 
 #[cfg(test)]
 thread_local! {
+    static SEA_ALLOCATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PARTNER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -324,8 +325,8 @@ pub fn compute_board_economy(
 
     // 再利用バッファ（勢力ごとに確保を繰り返さない）
     let mut sweep_buf: Vec<u32> = Vec::new();
-    let mut comp_local_id = vec![u32::MAX; total];
-    let mut comp_dist = vec![INF_DIST; total];
+    let mut comp_local_id = Vec::new();
+    let mut comp_dist = Vec::new();
     let mut touched_indices: Vec<usize> = Vec::new();
     let mut dijkstra_heap: BinaryHeap<Reverse<(u32, usize)>> = BinaryHeap::new();
 
@@ -453,6 +454,13 @@ pub fn compute_board_economy(
                 comp_landing_indices.push(landing_indices);
             }
 
+            // 出発港と上陸点が同じ海域にある場合に限り、全勢力で共用する作業領域を確保する。
+            if !sea_landings.is_empty() && comp_dist.is_empty() {
+                comp_local_id.resize(total, u32::MAX);
+                comp_dist.resize(total, INF_DIST);
+                #[cfg(test)]
+                SEA_ALLOCATIONS.with(|n| n.set(n.get() + 1));
+            }
             // 海域単位で entry_dist(L) = min_{P in own_ports(F, S)} (d_core(P) + cheb(P, L)) を算出し comp_dist へ書き戻す
             for (sid, landings) in &sea_landings {
                 let sources = &port_sources_by_sea[sid];
@@ -752,14 +760,28 @@ mod tests {
             &board, 1, &HashSet::new(), &[], &CostConfig::default(),
             &GameRulesConfig::default(), None, details,
         );
+        SEA_ALLOCATIONS.set(0);
         let all = compute(UpkeepDetails::All);
         assert_eq!(all.cell_upkeeps.len(), 100_000);
         let none = compute(UpkeepDetails::None);
         assert_eq!(none.cell_upkeeps.capacity(), 0);
         assert_eq!(none.by_faction, all.by_faction);
         let one = compute(UpkeepDetails::Cell(91234));
+        assert_eq!(SEA_ALLOCATIONS.get(), 0);
         assert_eq!(one.by_faction, all.by_faction);
         assert_eq!(one.cell_upkeeps, HashMap::from([(91234, all.cell_upkeeps[&91234])]));
+
+        let mut terrain = vec![1; 2500];
+        terrain[2] = 0;
+        let mut coast = Board::from_terrain(50, 50, &terrain);
+        set_cell(&mut coast, 0, 0, 1, true, 1);
+        set_cell(&mut coast, 3, 0, 1, false, 1);
+        let no_port = compute_faction_economy_with_upkeep_details(
+            &coast, 1, &HashSet::new(), &[], &CostConfig::default(),
+            &GameRulesConfig::default(), None, UpkeepDetails::Cell(3),
+        );
+        assert!(no_port.cell_upkeeps[&3].no_own_port);
+        assert_eq!(SEA_ALLOCATIONS.get(), 0);
     }
 
     #[test]
@@ -855,9 +877,11 @@ mod tests {
         let wars = HashSet::from([war_pair_u16(1, 2)]);
         let cost = CostConfig::default();
         let rules = GameRulesConfig::default();
+        SEA_ALLOCATIONS.set(0);
         let detail = compute_faction_economy_with_upkeep_details(
             &board, 1, &wars, &[], &cost, &rules, None, UpkeepDetails::All,
         );
+        assert_eq!(SEA_ALLOCATIONS.get(), 1);
         // 出発港 (10,6): d_core = 8, 上陸地点 (20,6): cheb = 10 -> entry_dist = 18
         assert_eq!(detail.cell_upkeeps[&board.idx(20, 6)].distance, 18);
         assert_eq!(detail.cell_upkeeps[&board.idx(20, 6)].upkeep, 2);
