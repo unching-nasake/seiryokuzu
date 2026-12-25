@@ -424,7 +424,7 @@ fn run_board_tick_internal(
     let mut encirclement_capture_details: Vec<EncirclementCaptureBatch> = Vec::new();
     let mut supply_cut_abandons = 0usize;
     let mut supply_cut_abandon_details: Vec<SupplyCutAbandonBatch> = Vec::new();
-    let encirclement_changed;
+    let mut encirclement_changed;
     let mut painter_dirty_cids: Vec<usize> = Vec::new();
     let mut development_dirty_cids: Vec<usize> = Vec::new();
     let track_supply_cut = supply_cut_abandon_ticks > 0;
@@ -575,6 +575,24 @@ fn run_board_tick_internal(
         encirclement_changed = *board.cell_encirclement != next_encirclement;
         board.cell_encirclement = next_encirclement.into();
         if !supply_diffs.is_empty() {
+            // 同時判定をすべて反映してから、港の変化が届く勢力の経過だけを再照合する。
+            if !board.cell_encirclement.is_empty() {
+                let mut affected: HashSet<_> = abandon_by_owner.keys().copied().collect();
+                for &(old, new) in capture_by_pair.keys() {
+                    affected.extend([old, new]);
+                }
+                let empty = SeaSupplySupport::default();
+                let support = support.unwrap_or(&empty);
+                let beneficiaries: Vec<_> = support.iter()
+                    .filter(|(_, allies)| allies.iter().any(|id| affected.contains(id)))
+                    .map(|(&(owner, _), _)| owner)
+                    .collect();
+                affected.extend(beneficiaries);
+                let sync = crate::board::plan_supply_after_diplomacy(
+                    board, Some(&affected), wars, support, track_supply_cut,
+                );
+                encirclement_changed |= board.apply_supply_tick_sync_in_place(&sync);
+            }
             if changed_cells.is_empty() {
                 changed_cells = supply_diffs;
             } else {

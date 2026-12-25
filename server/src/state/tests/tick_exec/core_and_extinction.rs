@@ -1219,3 +1219,129 @@ async fn auto_paint_mixed_independent_enemy_relieves_encirclement_when_supply_cu
     .unwrap();
     assert_eq!(db_ticks_after_t2, Some(1), "DB上のDの包囲経過も 1/10 になるべき");
 }
+
+#[tokio::test]
+async fn natural_capture_restores_remote_supply_before_publish() {
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams {
+        width: 250, height: 250,
+        land_ratio_pct: 40,
+        continent_ratio_pct: 80,
+        max_island_count: None,
+        max_lake_count: None,
+        max_lake_area_pct: 5,
+        seed: 1,
+    };
+    let mut terrain = vec![1; 62500];
+    for x in 21..30 { terrain[20 * 250 + x] = 0; }
+    let mut board = Board::from_terrain(250, 250, &terrain);
+    // 勢力1の本拠中核 (5,5) と 勢力2の本拠中核 (40,40)
+    let f1_core = board.idx(5, 5);
+    board.cells[f1_core].faction_id = 1;
+    board.cells[f1_core].color_id = 4;
+    board.cells[f1_core].layers = 1;
+    board.cells[f1_core].set_core(true);
+
+    let f2_core = board.idx(40, 40);
+    board.cells[f2_core].faction_id = 2;
+    board.cells[f2_core].color_id = 9;
+    board.cells[f2_core].layers = 1;
+    board.cells[f2_core].set_core(true);
+
+    // 勢力2 の孤立非中核マス (20,20) を勢力1 が8近傍で完全包囲
+    for y in 19..=21 {
+        for x in 19..=21 {
+            let idx = board.idx(x, y);
+            if !board.cells[idx].is_land() { continue; }
+            board.cells[idx].faction_id = 1;
+            board.cells[idx].color_id = 4;
+            board.cells[idx].layers = 1;
+        }
+    }
+    let isolated = board.idx(20, 20);
+    board.cells[isolated].faction_id = 2;
+    board.cells[isolated].color_id = 9;
+    board.cells[isolated].layers = 3;
+    board.cells[isolated].old_core_faction = 1;
+    board.cells[isolated].set_old_core_ttl(10);
+    let island = board.idx(30, 20);
+    let unrelated = board.idx(35, 35);
+    for idx in [island, unrelated] {
+        board.cells[idx].faction_id = 1;
+        board.cells[idx].layers = 1;
+        board.cells[idx].color_id = 4;
+    }
+
+    {
+        let mut tx = begin_immediate(&pool).await.unwrap();
+        persist_board_in_tx(&mut tx, 1, &params, &board)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let state = AppState::new(test_config(), pool, board, params, 1);
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    {
+        let mut rules = state.game_rules.write();
+        rules.encirclement_capture_ticks = 9;
+        rules.supply_cut_abandon_ticks = 30;
+    }
+
+    let now = Utc::now().to_rfc3339();
+    for (fid, name, color, uid, uname) in [
+        (1i64, "包囲国", 4i64, 1i64, "u1"),
+        (2i64, "被包囲国", 9i64, 2i64, "u2"),
+    ] {
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, initial_core_used, territory_count, core_count, ever_had_territory, created_at) VALUES (?, 1, ?, ?, ?, 1, 10, 1, 1, ?)",
+        )
+        .bind(fid)
+        .bind(name)
+        .bind(color)
+        .bind(uid)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, ap, faction_id, created_at) VALUES (?, ?, 'h', 10, ?, ?)",
+        )
+        .bind(uid)
+        .bind(uname)
+        .bind(fid)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (?, ?, ?)")
+            .bind(fid)
+            .bind(uid)
+            .bind(&now)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO diplomacy_wars (season_id, faction_a, faction_b, attacker_faction_id, started_at) VALUES (1, 1, 2, 1, ?)",
+    )
+    .bind(&now)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    for _ in 0..8 { state.execute_hourly_tick(true).await.unwrap(); }
+    assert_eq!(state.board.read().cell_encirclement[&island].ticks, 8);
+    assert_eq!(state.execute_hourly_tick(true).await.unwrap().encircled_captures, 1);
+    let (loaded, _) = crate::db::load_existing_board_only(&state.pool, 1).await.unwrap().unwrap();
+    assert!(!loaded.cell_encirclement.contains_key(&island));
+    assert_eq!(loaded.cell_encirclement[&unrelated].ticks, 9);
+    {
+        let mut b = state.board.write();
+        assert!(!b.cell_encirclement.contains_key(&island));
+        b.cells[isolated].set_core(false);
+        b.mark_chunk_dirty(20, 20);
+    }
+    state.execute_hourly_tick(true).await.unwrap();
+    assert_eq!(state.board.read().cell_encirclement[&island].ticks, 1);
+}
