@@ -895,9 +895,7 @@ export function placeFactionLabels({
     const full = resolveFactionName(anchor.factionId);
     if (!full) continue;
     const mine = anchor.factionId === myFid && myFid > 0;
-    const short = cam.zoom < 2 && anchor.spanW * cam.zoom < 90 && !mine && anchor.factionId !== pinnedFid;
-    const chars = short ? Array.from(full) : [];
-    const name = (mine ? '⚑ ' : '') + (chars.length > 5 ? chars.slice(0, 4).join('') + '…' : full);
+    const name = mine ? '⚑ ' + full : full;
 
     const screenX = (anchor.centerX - cam.cx) * cam.zoom + cssW * 0.5;
     const screenY = (anchor.centerY - cam.cy) * cam.zoom + cssH * 0.5;

@@ -826,14 +826,14 @@ describe('resolveFactionLabelPlacement', () => {
   });
 });
 
-it('俯瞰でも自勢力を旗付きで優先し、小国の略称を拡大で戻す', () => {
+it('俯瞰でも自勢力を旗付きで優先し、小国の勢力名も省略せず表示する', () => {
   const layout = (zoom: number) => placeFactionLabels({
     ctx: { measureText: (s: string) => ({ width: s.length * 11 }) } as CanvasRenderingContext2D,
     cam: { cx: 0, cy: 0, zoom }, cssW: 600, cssH: 400, overlayMode: 0,
     anchors: [1, 2].map(factionId => ({ factionId, centerX: 0, centerY: 0, spanW: 3, spanH: 3, cellCount: 9, isPrimary: true })),
     priorityFactionIds: { myFactionId: 2 }, labelWidthCache: new Map(), resolveFactionName: () => 'みどりの共和国',
   });
-  expect(layout(1).map(l => l.name)).toEqual(['⚑ みどりの共和国', 'みどりの…']);
+  expect(layout(1).map(l => l.name)).toEqual(['⚑ みどりの共和国', 'みどりの共和国']);
   expect(layout(1).every(l => l.fontSize >= 11)).toBe(true);
   expect(layout(3)[1].name).toBe('みどりの共和国');
 });
