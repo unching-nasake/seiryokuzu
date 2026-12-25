@@ -22,6 +22,37 @@ export interface ProtectoratePanelProps {
   onToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
 }
 
+/** 通常の保護国提案・要請でクライアント側が既知の不成立理由を返す（サーバー確定時の再検証が最終正） */
+export function getProtectorateProposalBlocker(
+  diplomacy: Pick<DiplomacyState, 'protectorates' | 'alliances' | 'wars' | 'protectorate_max_subjects'>,
+  suzerainFid: number,
+  protectorateFid: number
+): string | null {
+  if (suzerainFid <= 0 || protectorateFid <= 0 || suzerainFid === protectorateFid) {
+    return null;
+  }
+  const maxSubjects = diplomacy.protectorate_max_subjects ?? 0;
+  if (maxSubjects > 0) {
+    const count = (diplomacy.protectorates ?? []).filter(
+      (p) => p.suzerain_faction_id === suzerainFid
+    ).length;
+    if (count >= maxSubjects) {
+      return `相手の保護国保有上限（${maxSubjects}勢力）に達しています`;
+    }
+  }
+  const suzAlliance = diplomacy.alliances?.find((a) => a.members.includes(suzerainFid));
+  const suzCamp = new Set<number>(suzAlliance ? suzAlliance.members : [suzerainFid]);
+  const atWar = (diplomacy.wars ?? []).some(
+    (w) =>
+      (suzCamp.has(w.faction_a) && w.faction_b === protectorateFid) ||
+      (suzCamp.has(w.faction_b) && w.faction_a === protectorateFid)
+  );
+  if (atWar) {
+    return '宗主国またはその同盟国と交戦中のため提案できません';
+  }
+  return null;
+}
+
 export function ProtectoratePanel({
   diplomacy,
   factions,
@@ -138,6 +169,14 @@ export function ProtectoratePanel({
 
   const selectedCandidateValid = targetId > 0 && candidates.some((c) => c.id === targetId);
   const effectiveTargetId = selectedCandidateValid ? targetId : 0;
+  const getCandidateBlocker = (cid: number) =>
+    getProtectorateProposalBlocker(
+      diplomacy,
+      role === 'suzerain' ? myFactionId : cid,
+      role === 'suzerain' ? cid : myFactionId
+    );
+  const targetProposalBlocker =
+    effectiveTargetId > 0 ? getCandidateBlocker(effectiveTargetId) : null;
 
   // 選択中の相手との地理的可否を版付きで事前照会する（領土数が同じでも盤面更新・世代切替時は古い結果を破棄）
   const connKey = canSubmitPropose && effectiveTargetId > 0
@@ -455,20 +494,30 @@ export function ProtectoratePanel({
               ) : (
                 <>
                   <option value={0}>対象勢力を選択してください</option>
-                  {candidates.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}（{rankByFactionId.get(c.id)}位 / {c.member_count}人 / 領土{c.territory_count}）
-                    </option>
-                  ))}
+                  {candidates.map((c) => {
+                    const reason = getCandidateBlocker(c.id);
+                    return (
+                      <option key={c.id} value={c.id} disabled={Boolean(reason)}>
+                        {c.name}（{rankByFactionId.get(c.id)}位 / {c.member_count}人 / 領土{c.territory_count}
+                        {reason ? `・不可: ${reason}` : ''}）
+                      </option>
+                    );
+                  })}
                 </>
               )}
             </select>
             <button
               type="button"
               class="btn btn-sm btn-primary"
-              disabled={busy || !canSubmitPropose || effectiveTargetId <= 0 || connBlocked}
+              disabled={
+                busy ||
+                !canSubmitPropose ||
+                effectiveTargetId <= 0 ||
+                connBlocked ||
+                Boolean(targetProposalBlocker)
+              }
               onClick={() => {
-                if (effectiveTargetId <= 0 || connBlocked) return;
+                if (effectiveTargetId <= 0 || connBlocked || targetProposalBlocker) return;
                 void runAction(
                   { action: 'propose', target_faction_id: effectiveTargetId, role },
                   role === 'suzerain' ? '保護国化を提案しました' : '保護を要請しました'
@@ -478,7 +527,12 @@ export function ProtectoratePanel({
               {role === 'suzerain' ? '提案を送信' : '要請を送信'}
             </button>
           </div>
-          {connBlocked && activeConnCheck?.reason && (
+          {targetProposalBlocker && (
+            <div style={{ fontSize: '0.82rem', color: '#f87171', marginTop: '6px' }}>
+              {targetProposalBlocker}
+            </div>
+          )}
+          {!targetProposalBlocker && connBlocked && activeConnCheck?.reason && (
             <div style={{ fontSize: '0.82rem', color: '#f87171', marginTop: '6px' }}>
               {activeConnCheck.reason}
             </div>
