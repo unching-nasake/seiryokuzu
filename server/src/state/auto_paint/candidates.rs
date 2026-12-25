@@ -1082,6 +1082,7 @@ pub(super) fn pick_best_overseas_candidate<R, F>(
     board: &Board,
     sea_index: &mut SeaCoastalLandIndex,
     port_cache: &mut OverseasPortCache,
+    launch_seas: &HashSet<(u16, u32)>,
     owned_cells: &[(usize, usize)],
     fid: u16,
     fid_rev: u64,
@@ -1128,7 +1129,7 @@ where
     port_cache.get_or_build_ports(board, owned_cells, fid, fid_rev, sim_started)?;
     let mut all_seas = Vec::new();
     let own_seas = &port_cache.ports_by_faction[&fid].1;
-    let own_port_seas: HashSet<(u16, u32)> = own_seas.iter().map(|&sid| (fid, sid)).collect();
+    // 距離索引には孤立沿岸も含む。隣接補給は正式評価と同じ中核連結港で判定する。
     let sea_ids = if use_allied_ports {
         all_seas.extend_from_slice(own_seas);
         for (&(actor, enemy), ids) in &board.support {
@@ -1212,7 +1213,7 @@ where
                     continue;
                 }
             }
-            if board.has_supplied_adjacent_faction(cx, cy, fid, Some(&own_port_seas)) {
+            if board.has_supplied_adjacent_faction(cx, cy, fid, Some(launch_seas)) {
                 continue;
             }
             // 複数海域に接する対岸マスは、自勢力が港を持つ全隣接海域のうち最短の距離を採用する

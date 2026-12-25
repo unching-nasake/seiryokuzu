@@ -176,6 +176,7 @@ pub(super) fn run_all_mode_for_user(
                     board_ref,
                     sea_coastal_index,
                     overseas_port_cache,
+                    own_port_seas.as_ref(),
                     owned_list,
                     user.fid,
                     fid_rev,

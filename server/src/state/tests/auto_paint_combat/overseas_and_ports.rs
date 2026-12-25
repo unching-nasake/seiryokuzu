@@ -669,6 +669,15 @@ async fn simulate_auto_paint_respects_allied_sea_supply_and_rechecks_after_leave
 
 #[tokio::test]
 async fn auto_paint_all_invade_keeps_overseas_candidate_when_only_unsupplied_own_is_adjacent() {
+    check_isolated_coast(false).await;
+}
+
+#[tokio::test]
+async fn auto_paint_all_ignores_isolated_port_on_another_sea() {
+    check_isolated_coast(true).await;
+}
+
+async fn check_isolated_coast(second_sea: bool) {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
     let sz = 50usize;
@@ -677,6 +686,7 @@ async fn auto_paint_all_invade_keeps_overseas_candidate_when_only_unsupplied_own
     for x in 0..sz {
         terrain[2 * sz + x] = 0;
     }
+    if second_sea { terrain[5 * sz + 20] = 0; }
     let mut board = Board::from_terrain(sz, sz, &terrain);
 
     // 敵の唯一の沿岸マス (20, 3)（1層）、内陸側に無補給の自領 (20, 4)
@@ -768,4 +778,28 @@ async fn auto_paint_all_invade_keeps_overseas_candidate_when_only_unsupplied_own
         sim_with_port.updated_cells[enemy_beach].faction_id, 1,
         "無補給自領が隣接していても正規港があれば海越え侵略できるべき"
     );
+    let cost = state.board.read().evaluate_action_with_all(
+        20, 3, 1, crate::board::ActionMode::Paint, 1,
+        &state.cost_config.read(), &state.game_rules.read(),
+    ).unwrap().cost as i64;
+    assert_eq!(sim_with_port.user_updates[0].used_ap, cost);
+    sqlx::query("UPDATE users SET auto_paint_mode='targeted', auto_paint_targets=? WHERE id=1")
+        .bind(serde_json::json!({"rects":[],"cells":[{"x":20,"y":3}]}).to_string())
+        .execute(&state.pool).await.unwrap();
+    let (cells, painters) = {
+        let b = state.board.read();
+        (b.cells.clone(), b.cell_painters.clone())
+    };
+    let targeted = state.simulate_auto_paint(
+        1, sz, sz, cells, painters, &HashMap::new(), None, &HashSet::new(),
+    ).await.unwrap();
+    assert_eq!(targeted.updated_cells[enemy_beach].faction_id, 1);
+    assert_eq!(targeted.user_updates[0].used_ap, cost);
+    sqlx::query("UPDATE users SET auto_paint_mode='all' WHERE id=1")
+        .execute(&state.pool).await.unwrap();
+    state.run_auto_paint_tick(1).await.unwrap();
+    assert_eq!(state.board.read().cells[enemy_beach].faction_id, 1);
+    let ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id=1")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(ap, 10 - cost);
 }

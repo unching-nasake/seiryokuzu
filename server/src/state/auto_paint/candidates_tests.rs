@@ -182,7 +182,7 @@ fn shared_ports_follow_allied_ownership_revision() {
     let mut coast = SeaCoastalLandIndex::default();
     let mut pick = |board: &Board, revision| {
         ports.prepare_allies(board, 1, &HashMap::from([(3, vec![(5, 5)])]), &HashMap::from([(3, revision)]), std::time::Instant::now());
-        pick_best_overseas_candidate(board, &mut coast, &mut ports, &[], 1, 0,
+        pick_best_overseas_candidate(board, &mut coast, &mut ports, &HashSet::new(), &[], 1, 0,
             revision, 0, &HashSet::from([war_pair(1, 2)]), true, true, None,
             &HashSet::new(), 100, 100, &CostConfig::default(), 0,
             AutoPaintAttackDiscountState::default(), std::time::Instant::now(),
@@ -219,6 +219,7 @@ fn pick_best_overseas_candidate_prunes_farther_same_cost_cells_before_eval() {
         &board,
         &mut sea_index,
         &mut port_cache,
+        &HashSet::new(),
         &owned,
         1,
         0,
@@ -290,6 +291,7 @@ fn pick_best_overseas_candidate_uses_shortest_sea_when_target_touches_multiple_s
         &board,
         &mut sea_index,
         &mut port_cache,
+        &HashSet::new(),
         &owned,
         1,
         0,
@@ -437,6 +439,7 @@ fn pick_best_overseas_candidate_short_circuits_unaffordable_cap_until_board_muta
         &board,
         &mut sea_index,
         &mut port_cache,
+        &HashSet::new(),
         &owned,
         1,
         0,
@@ -467,6 +470,7 @@ fn pick_best_overseas_candidate_short_circuits_unaffordable_cap_until_board_muta
         &board,
         &mut sea_index,
         &mut port_cache,
+        &HashSet::new(),
         &owned,
         1,
         0,
@@ -497,6 +501,7 @@ fn pick_best_overseas_candidate_short_circuits_unaffordable_cap_until_board_muta
         &board,
         &mut sea_index,
         &mut port_cache,
+        &HashSet::new(),
         &owned,
         1,
         0,
