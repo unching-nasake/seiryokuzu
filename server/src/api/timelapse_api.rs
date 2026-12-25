@@ -820,9 +820,9 @@ pub async fn get_timelapse_frame(
             let keys = crate::timelapse::frame_chain_keys(
                 season_id, &ids, board_width_usize, board_height_usize, &kf_gz, &delta_gz_chain,
             );
-            (keys[ids.len() - 1], ids, kf_gz, delta_gz_chain)
+            (keys[ids.len() - 1], keys, kf_gz, delta_gz_chain)
         }).await;
-        let (digest, ids, kf_gz, delta_gz_chain) = match prepared {
+        let (digest, keys, kf_gz, delta_gz_chain) = match prepared {
             Ok(data) => data,
             Err(e) => return api_internal_err("タイムラプス差分照合失敗", e),
         };
@@ -831,7 +831,7 @@ pub async fn get_timelapse_frame(
         let mut rx = {
             let mut flights = state.delta_flights.lock();
             if let Some(rx) = flights.get(&key) {
-                drop((reserved, ids, kf_gz, delta_gz_chain));
+                drop((reserved, keys, kf_gz, delta_gz_chain));
                 rx.clone()
             } else {
                 let Some(permit) = reserved.or_else(|| state.timelapse_frame_sem.clone().try_acquire_owned().ok()) else {
@@ -852,8 +852,8 @@ pub async fn get_timelapse_frame(
                     }
                     let result = tokio::task::spawn_blocking(move || {
                         let _permit = permit;
-                        crate::timelapse::reconstruct_frame_response_cached(
-                            &crate::timelapse::FRAME_CACHE, season_id, &ids,
+                        crate::timelapse::restore_prepared_response(
+                            &crate::timelapse::FRAME_CACHE, &keys,
                             board_width_usize, board_height_usize, &kf_gz, &delta_gz_chain,
                         ).map(|(gz, hash, _)| (gz.into(), hash))
                     }).await.unwrap_or_else(|e| Err(e.to_string()));
