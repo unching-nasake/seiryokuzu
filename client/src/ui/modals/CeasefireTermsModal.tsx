@@ -93,31 +93,33 @@ export function CeasefireTermsModal({
     [activeReleaseKeySet, draft.releaseKeys]
   );
 
+  // 割譲後の中核数・順位はサーバーが割譲対象を検証した後に確定する。
+  const ranking = draft.offerCession?.spans.length || draft.requestCession?.spans.length ? undefined : factionMap;
   const demandProtCheck = useMemo(
     () =>
       evaluateProtectorateTermEligibility({
         diplomacy,
-        factionMap,
+        factionMap: ranking,
         viewerFactionId: myFactionId,
         suzerainId: myFactionId,
         protectorateId: draft.targetFactionId,
         releasedPairs: releasedPairSet,
         effectiveInTicks: draft.effectiveInTicks,
       }),
-    [diplomacy, draft.effectiveInTicks, draft.targetFactionId, factionMap, myFactionId, releasedPairSet]
+    [diplomacy, draft.effectiveInTicks, draft.targetFactionId, ranking, myFactionId, releasedPairSet]
   );
   const offerProtCheck = useMemo(
     () =>
       evaluateProtectorateTermEligibility({
         diplomacy,
-        factionMap,
+        factionMap: ranking,
         viewerFactionId: myFactionId,
         suzerainId: draft.targetFactionId,
         protectorateId: myFactionId,
         releasedPairs: releasedPairSet,
         effectiveInTicks: draft.effectiveInTicks,
       }),
-    [diplomacy, draft.effectiveInTicks, draft.targetFactionId, factionMap, myFactionId, releasedPairSet]
+    [diplomacy, draft.effectiveInTicks, draft.targetFactionId, ranking, myFactionId, releasedPairSet]
   );
   const showDemandProtOption = demandProtCheck.eligible || draft.protectorateChoice === 'demand_target';
   const showOfferProtOption = offerProtCheck.eligible || draft.protectorateChoice === 'offer_self';
