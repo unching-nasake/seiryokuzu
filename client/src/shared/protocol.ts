@@ -793,6 +793,7 @@ export interface AdminSeedFactionsResult {
 }
 
 export interface FactionSummary {
+  is_extinct?: boolean;
   id: number;
   name: string;
   color_id: number;

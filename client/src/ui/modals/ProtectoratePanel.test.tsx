@@ -138,6 +138,7 @@ describe('ProtectoratePanel rank limit and hierarchy filtering', () => {
 
   // 未ソート順で渡してもサーバーと同一基準（領土数 DESC -> 中核数 DESC -> ID ASC）で順位付けされる
   const unsortedSeven: FactionSummary[] = [
+    { ...makeFaction(8, '滅亡', 90), is_extinct: true },
     makeFaction(7, '勢力7', 10),
     makeFaction(3, '勢力3', 50),
     makeFaction(1, '勢力1', 70),

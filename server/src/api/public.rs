@@ -715,6 +715,7 @@ pub struct FactionSummary {
     pub leader_user_id: i64,
     pub leader_name: String,
     pub initial_core_used: i64,
+    pub is_extinct: bool,
     pub territory_count: i64,
     pub core_count: i64,
     pub join_policy: i64,
@@ -790,7 +791,7 @@ where
         let rows = match sqlx::query(
             r#"
             SELECT f.id, f.name, f.color_id, f.leader_user_id, COALESCE(u.username, '(不在)') AS leader_name,
-                   f.initial_core_used, f.territory_count, f.core_count, f.join_policy,
+                   f.initial_core_used, f.is_extinct, f.territory_count, f.core_count, f.join_policy,
                    f.protection_remaining_ticks, f.points, f.ap_grant_cooldown_ticks,
                    COALESCE(mc.member_count, 0) AS member_count
             FROM factions f
@@ -890,6 +891,7 @@ where
                     leader_user_id: r.get("leader_user_id"),
                     leader_name: r.get("leader_name"),
                     initial_core_used: r.get("initial_core_used"),
+                    is_extinct: r.get("is_extinct"),
                     territory_count: r.get("territory_count"),
                     core_count: r.get("core_count"),
                     join_policy: r.get("join_policy"),

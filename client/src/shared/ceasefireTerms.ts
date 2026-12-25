@@ -84,7 +84,7 @@ export interface ProtectorateTermEligibilityInput {
     | 'protectorate_rejoin_remaining_ticks'
     | 'wars'
   >;
-  factionMap?: ReadonlyMap<number, Pick<FactionSummary, 'id' | 'territory_count' | 'core_count'>>;
+  factionMap?: ReadonlyMap<number, Pick<FactionSummary, 'id' | 'territory_count' | 'core_count' | 'is_extinct'>>;
   viewerFactionId: number;
   suzerainId: number;
   protectorateId: number;
@@ -113,7 +113,8 @@ export function evaluateProtectorateTermEligibility({
     const suz = factionMap.get(suzerainId);
     const prot = factionMap.get(protectorateId);
     if (suz && prot) {
-      const sorted = Array.from(factionMap.values()).sort((a, b) => {
+      if (suz.is_extinct || prot.is_extinct) return { eligible: false, reason: '滅亡勢力は保護関係を結べません' };
+      const sorted = Array.from(factionMap.values()).filter(f => !f.is_extinct).sort((a, b) => {
         if (b.territory_count !== a.territory_count) return b.territory_count - a.territory_count;
         if (b.core_count !== a.core_count) return b.core_count - a.core_count;
         return a.id - b.id;
