@@ -238,7 +238,7 @@ export function ProtectoratePanel({
                   const suzName = fMap.get(suzerainId)?.name ?? `#${suzerainId}`;
                   if (
                     !window.confirm(
-                      `宗主国「${suzName}」からの保護を解除し、独立戦争を宣言しますか？\n即座に宗主国（およびその同盟国）との戦争が開始され、設立保護期間も解除されます。`
+                      `宗主国「${suzName}」からの保護を解除し、独立戦争を宣言しますか？\n宗主国との戦争は直ちに開始され、設立保護期間も解除されます。宗主国の同盟国は参戦条件と既存の不可侵（停戦中は満了まで待機）に従います。`
                     )
                   ) {
                     return;
