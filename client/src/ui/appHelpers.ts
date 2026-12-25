@@ -208,11 +208,13 @@ export function resolveNextOverlayMode(
   return next;
 }
 
-/** 同盟・戦役の個別通知のうち、WebSocket から受け取った本文を表示するもの。 */
+/** 同盟・戦役・保護国の個別通知のうち、WebSocket から受け取った本文を表示するもの。 */
 export const PRIVATE_DIPLOMACY_NOTICES = new Set([
   'alliance_notice',
   'alliance_invited',
   'campaign_notice',
+  'protectorate_proposed',
+  'protectorate_notice',
 ]);
 
 export const USER_DEPENDENT_EVENT_TYPES = new Set([

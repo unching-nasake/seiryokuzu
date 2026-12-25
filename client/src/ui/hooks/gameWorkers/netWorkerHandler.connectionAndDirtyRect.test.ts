@@ -18,7 +18,13 @@ import {
 import { makeDeps } from './netWorkerHandler.testHelpers';
 
 describe('netWorkerHandler (connection & dirtyRect)', () => {
-  it.each(['alliance_notice', 'alliance_invited', 'campaign_notice'])(
+  it.each([
+    'alliance_notice',
+    'alliance_invited',
+    'campaign_notice',
+    'protectorate_proposed',
+    'protectorate_notice',
+  ])(
     '本人確定前の %s は通知先と同じセッションでのみ再生する',
     type => {
       const { deps } = makeDeps({
