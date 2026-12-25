@@ -42,6 +42,8 @@ pub(in crate::state) struct DefenseDepthCacheEntry {
     pub(in crate::state) grid: DefenseShellGrid,
     pub(in crate::state) last_used: u64,
     pub(in crate::state) first_incomplete_shell: [usize; AUTO_PAINT_LAYER_BUCKETS + 1],
+    // 補給不足で見送った最初の層。港の変化時だけカーソルを戻す。
+    pub(super) blocked_shell: Option<usize>,
     pub(in crate::state) initial_cell_count: usize,
     pub(in crate::state) incremental_adds: usize,
 }
@@ -409,6 +411,7 @@ pub(in crate::state) fn run_defense_reinforce<R: Rng>(
                 rev: cache_rev,
                 grid,
                 last_used: next_seq,
+                blocked_shell: None,
                 first_incomplete_shell: [0; AUTO_PAINT_LAYER_BUCKETS + 1],
                 initial_cell_count: faction_owned_cells.len(),
                 incremental_adds: 0,
@@ -423,6 +426,7 @@ pub(in crate::state) fn run_defense_reinforce<R: Rng>(
         entry.first_incomplete_shell[max_layer_idx]
     };
 
+    let mut blocked = None;
     let mut next_incomplete = start_shell;
     let mut stopped_early = false;
     {
@@ -469,7 +473,7 @@ pub(in crate::state) fn run_defense_reinforce<R: Rng>(
                 };
                 let pick = rng.gen_range(0..layer_buckets[layer_idx].len());
                 let (tx, ty) = layer_buckets[layer_idx].swap_remove(pick);
-                let Ok(eval) = tmp_board.evaluate_action_with_all(
+                let result = tmp_board.evaluate_action_with_all(
                     tx,
                     ty,
                     fid,
@@ -477,7 +481,11 @@ pub(in crate::state) fn run_defense_reinforce<R: Rng>(
                     user_color_id,
                     cost_cfg,
                     rules_cfg,
-                ) else {
+                );
+                let Ok(eval) = result else {
+                    if matches!(result, Err(crate::board::ActionError::RequiresSupply)) {
+                        blocked.get_or_insert(shell_idx);
+                    }
                     continue;
                 };
                 if eval.kind != crate::board::ActionKind::Reinforce {
@@ -520,6 +528,9 @@ pub(in crate::state) fn run_defense_reinforce<R: Rng>(
         }
     }
     if let Some(entry) = defense_depth_cache.get_mut(&cache_key) {
+        if let Some(idx) = blocked {
+            entry.blocked_shell = Some(entry.blocked_shell.map_or(idx, |prev| prev.min(idx)));
+        }
         for k in 0..=max_layer_idx {
             entry.first_incomplete_shell[k] = entry.first_incomplete_shell[k].max(next_incomplete);
         }
@@ -582,6 +593,7 @@ mod tests {
                 rev: (1, 0, 0),
                 grid,
                 last_used: 1,
+                blocked_shell: None,
                 first_incomplete_shell: [last_shell_idx + 1; AUTO_PAINT_LAYER_BUCKETS + 1],
                 initial_cell_count: owned.len(),
                 incremental_adds: 0,
@@ -673,6 +685,7 @@ mod tests {
                 rev: (1, 0, 0),
                 grid,
                 last_used: 1,
+                blocked_shell: None,
                 first_incomplete_shell: [0; AUTO_PAINT_LAYER_BUCKETS + 1],
                 initial_cell_count: owned.len(),
                 incremental_adds: 0,

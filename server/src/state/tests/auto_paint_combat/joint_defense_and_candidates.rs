@@ -791,3 +791,49 @@ async fn check_support_order(lose_enclave: bool, off_first: bool) {
     assert_eq!(b.cells[b.idx(5, 5)].faction_id, 3);
     assert_eq!(b.cells[b.idx(5, 5)].color_id, 3);
 }
+
+#[tokio::test]
+async fn defense_retries_after_joint_port_opens() {
+    for (open, joint) in [(true,true), (false,true), (true,false)] {
+        let mut terrain = vec![1;2500];
+        terrain[100..150].fill(0);
+        let mut board = Board::from_terrain(50,50,&terrain);
+        for (x,y,fid,core) in [(5,10,1,true),(20,3,1,false),(21,3,2,true),(4,0,3,true)] {
+            let idx = board.idx(x,y);
+            board.cells[idx].faction_id = fid;
+            board.cells[idx].layers = if core { 2 } else { 1 };
+            board.cells[idx].set_core(core);
+        }
+        let state = overseas_paint_state("all",board).await;
+        {
+            let mut cfg = state.cost_config.write();
+            cfg.claim_cost = 1;
+            cfg.reinforce_cost = 1;
+            cfg.core_distance_rate = 0.0;
+        }
+        let mut tx = state.pool.begin().await.unwrap();
+        setup_joint_defense(&mut tx).await;
+        if !joint {
+            sqlx::query("DELETE FROM alliance_members WHERE faction_id=3").execute(&mut *tx).await.unwrap();
+        }
+        sqlx::query("UPDATE factions SET allow_auto_paint=1,initial_core_used=10 WHERE id=3")
+            .execute(&mut *tx).await.unwrap();
+        sqlx::query("UPDATE users SET auto_paint_strategy='defend',auto_paint_target_layers=2,auto_paint_targets='{}' WHERE id=1")
+            .execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO users(id,username,password_hash,ap,faction_id,auto_paint_enabled,auto_paint_pct,
+            auto_paint_mode,auto_paint_strategy,auto_paint_target_layers,auto_paint_targets,created_at) VALUES
+            (3,'port','h',1,3,?,100,'targeted','default',1,?,'2026'),
+            (4,'second','h',1,1,1,100,'all','defend',2,'{}','2026')")
+            .bind(open).bind(serde_json::json!({"rects":[],"cells":[{"x":4,"y":1}]}).to_string())
+            .execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        *state.auto_paint_deferred_user_ids.lock() = vec![1,3,4];
+        state.run_auto_paint_tick(1).await.unwrap();
+        let ap: Vec<i64> = sqlx::query_scalar("SELECT ap FROM users WHERE id IN (1,4) ORDER BY id")
+            .fetch_all(&state.pool).await.unwrap();
+        let b = state.board.read();
+        assert_eq!(b.cells[b.idx(4,1)].faction_id == 3, open);
+        assert_eq!(b.cells[b.idx(20,3)].layers, if open && joint { 2 } else { 1 });
+        assert_eq!(ap, vec![1, i64::from(!(open && joint))]);
+    }
+}

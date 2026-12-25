@@ -383,6 +383,16 @@ impl SimWorld {
             &mut caches.faction_ownership_rev,
         );
         *caches.faction_port_rev.entry(owner).or_insert(0) += 1;
+        // 内陸経路の開通でも遠隔港が有効になり得る。防衛地形の再構築は不要。
+        for (&(fid, _), entry) in &mut caches.defense_depth_cache {
+            let Some(shell) = entry.blocked_shell else { continue };
+            if owner == fid || self.board.support.get(&(fid, 0)).is_some_and(|ids| ids.contains(&owner)) {
+                for cursor in &mut entry.first_incomplete_shell {
+                    *cursor = (*cursor).min(shell);
+                }
+                entry.blocked_shell = None;
+            }
+        }
         if prev_fid != 0 && prev_fid != owner && !was_encircled_non_core {
             *caches.faction_port_rev.entry(prev_fid).or_insert(0) += 1;
         }
