@@ -2206,3 +2206,61 @@ async fn bootstrap_from_wal_backup_resumes_saved_season() {
     std::fs::remove_dir_all(restore_dir).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+// 旧版の起動処理で作った DB と盤面・録画の正解データが必須。
+#[tokio::test]
+#[ignore = "python server/compat/verify_legacy.py から実行"]
+async fn restore_legacy_game() {
+    let fixture = PathBuf::from(std::env::var_os("WAL_GAME_FIXTURE").expect("旧版 fixture が必要です"));
+    let season: i64 = std::fs::read_to_string(fixture.join("season")).unwrap().parse().unwrap();
+    let (dir, cfg) = temp_bootstrap_config("legacy_restore");
+    std::fs::copy(fixture.join("game.db"), &cfg.db_path).unwrap();
+    let snapshot = cfg.backup_dir.join("legacy.db");
+    let mut expected_ap = 17;
+    let mut expected_points = 123;
+    for pass in 0..3 {
+        let ctx = bootstrap_server(cfg.clone()).await.unwrap();
+        let state = &ctx.state;
+        assert!(ctx.is_resumed_existing_season);
+        assert_eq!(state.current_season_id(), season);
+        assert_eq!(&*state.game_title.read(), "Legacy Game");
+        {
+            let b = state.board.read();
+            assert_eq!(b.as_bytes_le().as_ref(), std::fs::read(fixture.join("board")).unwrap());
+            assert_eq!(b.development_as_bytes(), std::fs::read(fixture.join("development")).unwrap());
+        }
+        let pool = &state.pool;
+        let read = "SELECT u.username,u.ap,f.name,f.points FROM users u
+            JOIN factions f ON u.faction_id=f.id AND f.leader_user_id=u.id
+            JOIN faction_members m ON m.faction_id=f.id AND m.user_id=u.id
+            WHERE u.id=7 AND f.id=5 AND f.season_id=?";
+        let row: (String,i64,String,i64) = sqlx::query_as(read).bind(season).fetch_one(pool).await.unwrap();
+        assert_eq!(row, ("legacy".into(),expected_ap,"Legacy".into(),expected_points));
+        let gz: Vec<u8> = sqlx::query_scalar("SELECT snapshot_gz FROM timelapse_frames WHERE season_id=? AND tick_number=0 ORDER BY id LIMIT 1")
+            .bind(season).fetch_one(pool).await.unwrap();
+        assert_eq!(crate::timelapse::decompress_gzip_bounded(&gz, 64<<20).unwrap(), std::fs::read(fixture.join("frame")).unwrap());
+        assert_eq!(sqlx::query_scalar::<_,String>("PRAGMA integrity_check").fetch_all(pool).await.unwrap(), ["ok"]);
+        assert!(sqlx::query("PRAGMA foreign_key_check").fetch_all(pool).await.unwrap().is_empty());
+        if pass == 0 {
+            *state.phase_override.write() = Some(SeasonPhase::Active);
+            state.game_rules.write().point_settlement_interval_ticks = 10;
+            assert_eq!(state.point_settlement_elapsed_ticks.load(Ordering::Acquire), 9);
+            state.execute_hourly_tick(false).await.unwrap();
+            assert_eq!(state.point_settlement_elapsed_ticks.load(Ordering::Acquire), 0);
+            let (_,ap,_,points): (String,i64,String,i64) = sqlx::query_as(read).bind(season).fetch_one(pool).await.unwrap();
+            assert!(ap > expected_ap);
+            assert_eq!(points, expected_points + 10);
+            expected_ap = ap;
+            expected_points = points;
+            db::backup_database(pool, &snapshot).await.unwrap();
+        }
+        assert_eq!(db::checkpoint_wal_truncate(pool).await.unwrap().0, 0);
+        pool.close().await;
+        drop(ctx);
+        if pass == 0 {
+            std::fs::rename(&cfg.db_path, dir.join("original.db")).unwrap();
+            std::fs::copy(&snapshot, &cfg.db_path).unwrap();
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
