@@ -83,6 +83,14 @@ export function filterDiplomacyWithoutFaction(prev: DiplomacyState, fid: number)
   const nextPointProposals = prevPointProposals.filter(
     (p) => p.from_faction_id !== fid && p.to_faction_id !== fid
   );
+  const prevProtectorates = prev.protectorates ?? [];
+  const nextProtectorates = prevProtectorates.filter(
+    (p) => p.suzerain_faction_id !== fid && p.protectorate_faction_id !== fid
+  );
+  const prevProtectorateProposals = prev.protectorate_proposals ?? [];
+  const nextProtectorateProposals = prevProtectorateProposals.filter(
+    (p) => p.suzerain_faction_id !== fid && p.protectorate_faction_id !== fid
+  );
   if (
     !prev.alliances?.some(a => a.members.includes(fid)) &&
     !prev.alliance_requests?.some(i => i.faction_id === fid) &&
@@ -92,7 +100,9 @@ export function filterDiplomacyWithoutFaction(prev: DiplomacyState, fid: number)
     nextProposals.length === prev.ceasefire_proposals.length &&
     nextTruces.length === prevTruces.length &&
     nextCessions.length === prevCessions.length &&
-    nextPointProposals.length === prevPointProposals.length
+    nextPointProposals.length === prevPointProposals.length &&
+    nextProtectorates.length === prevProtectorates.length &&
+    nextProtectorateProposals.length === prevProtectorateProposals.length
   ) {
     return prev;
   }
@@ -130,6 +140,10 @@ export function filterDiplomacyWithoutFaction(prev: DiplomacyState, fid: number)
     truces: nextTruces,
     cession_proposals: nextCessions,
     ...(prev.point_proposals !== undefined ? { point_proposals: nextPointProposals } : {}),
+    ...(prev.protectorates !== undefined ? { protectorates: nextProtectorates } : {}),
+    ...(prev.protectorate_proposals !== undefined
+      ? { protectorate_proposals: nextProtectorateProposals }
+      : {}),
   };
 }
 
