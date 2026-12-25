@@ -1706,6 +1706,7 @@ export function createNetWorkerMessageHandler(
       case 'devSnapshotUnsynced':
       case 'devSnapshotOverflow':
         if (curBuf?.devCells) noteMapDevelopment(curBuf.devCells, msg, false);
+        state.batchReconciler.invalidateDev();
         break;
       case 'devSnapshotReady': {
         if (params.timelapseModeRef.current || !curBuf) break;
@@ -1748,7 +1749,7 @@ export function createNetWorkerMessageHandler(
         if (isAuthoritativeDev && !devReconcileDeferred) {
           devAccepted = state.batchReconciler.noteDevSnapshot(
             msg.bufferGen ?? params.bufferGenRef.current,
-            msg.wsConnSeq
+            msg.wsConnSeq, msg.snapshotVersion
           );
           if (devAccepted) {
             state.batchReconciler.reconcile(curBuf, true);
@@ -1775,7 +1776,7 @@ export function createNetWorkerMessageHandler(
         if (curBuf.devCells) noteMapDevelopment(curBuf.devCells, msg, true);
         const devAccepted = state.batchReconciler.noteDevSnapshot(
           msg.bufferGen ?? params.bufferGenRef.current,
-          msg.wsConnSeq
+          msg.wsConnSeq, msg.snapshotVersion
         );
         if (devAccepted) {
           state.batchReconciler.reconcile(curBuf, true);
@@ -1858,6 +1859,7 @@ export function createNetWorkerMessageHandler(
         }
         params.requestOverlayRedrawRef.current();
         deps.scheduleActiveInspectRefresh();
+        state.batchReconciler.noteDevDiff(msg.devVersion);
         state.batchReconciler.reconcile(curBuf, false);
         if (params.stateRef.current.actionMode === 2) {
           (

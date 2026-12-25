@@ -946,9 +946,11 @@ export async function executeMultiSelectBatch(
           decision.confirmWar ? decision.warTargetFactionId : undefined,
           {
             selectionGen: stepSelectionGen,
-            targetLayer: opts.mode === 0 ? step.finalTargetLayer : null,
+            targetLayer: opts.mode === 1 ? null : step.finalTargetLayer,
             expectedNextLayer: nextExpectedLayer,
-            maxLayers: maxLayersLimit,
+            maxLayers: opts.mode === 2
+              ? (ctx.stateRef.current.season.game_rules?.max_development ?? 100)
+              : maxLayersLimit,
           },
           startFactionId,
           expectedCostAp,

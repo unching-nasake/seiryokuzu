@@ -2173,6 +2173,7 @@ describe('batchRunner helpers', () => {
       approvedWarFactionIds: new Set<number>(),
     });
 
+    expect(ctx.sentActionQueueRef.current.at(-1)).toMatchObject({ batchTargetLayer: 3, batchMaxLayers: 5 });
     const removedCoords = removeMultiSelectCells.mock.calls
       .flatMap((c) => c[0] as Array<{ x: number; y: number }>)
       .map((p) => `${p.x},${p.y}`);

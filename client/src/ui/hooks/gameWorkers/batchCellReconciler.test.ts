@@ -795,6 +795,17 @@ describe('重ね塗りの遅延成功応答と確定層数の照合', () => {
     expect(ctx.restoreMultiSelectCells).toHaveBeenCalledWith([{ x: 1, y: 1, colorId: null }]);
     expect(ctx.removeMultiSelectCells).not.toHaveBeenCalled();
 
+    devCells[5] = 2;
+    const sent = makeSentBatch({ id: 5, mode: 3, batchActor: actor,
+      batchTargetLayer: 3, batchExpectedNextLayer: 2, batchMaxLayers: 5 });
+    rec.reconcileDelayedActionResult({ sent, pendingCell: undefined, buf: board.buf, status: STATUS_OK,
+      appliedOwner: 2, appliedLayers: 2, boardVersion: 4, wsConnSeq: 1 });
+    expect(ctx.removeMultiSelectCells).not.toHaveBeenCalled();
+    rec.noteDevDiff(4);
+    rec.reconcileDelayedActionResult({ sent: { ...sent, batchExpectedNextLayer: 3 },
+      pendingCell: undefined, buf: board.buf, status: STATUS_OK, boardVersion: 4, wsConnSeq: 1 });
+    expect(ctx.removeMultiSelectCells).not.toHaveBeenCalled();
+
     // 開発度3到達時は選択から解除する
     ctx.restoreMultiSelectCells.mockClear();
     devCells[1 * 4 + 1] = 3;
