@@ -14,6 +14,91 @@ fn collect_chunks(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum SnapshotMode {
+    Cached,
+    Serial,
+    Parallel,
+}
+
+struct EncodedTick {
+    chunk_payloads: Vec<(usize, Vec<u8>)>,
+    painter_chunk_payloads: Vec<(usize, Vec<u8>)>,
+    dev_chunk_payloads: Vec<(usize, Vec<u8>)>,
+    tl_snapshot_gz: Vec<u8>,
+    mode: SnapshotMode,
+}
+
+/// 確定済みの盤面だけを参照し、呼び出し元の Rayon プールで保存データを生成する。
+fn encode_tick(
+    board_width: usize,
+    board_height: usize,
+    final_cells: &[crate::board::Cell],
+    final_painters: &[u32],
+    final_development: &[u8],
+    (saved_chunk_ids, saved_painter_chunk_ids, saved_dev_chunk_ids): (&[usize], &[usize], &[usize]),
+    cached: Option<&[u8]>,
+) -> Result<EncodedTick, String> {
+    let chunks_x = board_width / CHUNK_SIZE;
+    let chunks_y = board_height / CHUNK_SIZE;
+    let extract_chunks = || {
+        let board_chunks = || collect_chunks(saved_chunk_ids, |cid| {
+            Board::extract_chunk_bytes_from_cells(
+                board_width, chunks_x, chunks_y, final_cells, cid,
+            )
+        });
+        let painters = || collect_chunks(saved_painter_chunk_ids, |cid| {
+            Board::extract_painter_chunk_bytes_from_slice(
+                board_width, chunks_x, chunks_y, final_painters, cid,
+            )
+        });
+        let development = || collect_chunks(saved_dev_chunk_ids, |cid| {
+            Board::extract_development_chunk_bytes_from_slice(
+                board_width, chunks_x, chunks_y, final_development, cid,
+            )
+        });
+        let count = saved_chunk_ids.len() + saved_painter_chunk_ids.len()
+            + saved_dev_chunk_ids.len();
+        if crate::board::should_use_parallel_scan(final_cells.len())
+            && count * crate::board::CHUNK_CELL_COUNT >= crate::board::PARALLEL_SCAN_MIN_CELLS
+        {
+            let (cells, (painter, dev)) = rayon::join(board_chunks, || {
+                rayon::join(painters, development)
+            });
+            (cells, painter, dev)
+        } else {
+            (board_chunks(), painters(), development())
+        }
+    };
+    let compress = || {
+        let raw = Board::cells_to_bytes_le(final_cells);
+        crate::timelapse::compress_gzip_fast(&raw)
+    };
+    // キャッシュ再利用時と抽出対象なしの場合は圧縮と抽出を並行しない。
+    let has_chunks = !saved_chunk_ids.is_empty()
+        || !saved_painter_chunk_ids.is_empty()
+        || !saved_dev_chunk_ids.is_empty();
+    let (chunks, tl_snapshot_gz, mode) = if let Some(gz) = cached {
+        (extract_chunks(), gz.to_vec(), SnapshotMode::Cached)
+    } else if has_chunks && crate::board::should_use_parallel_scan(final_cells.len()) {
+        let (gz, chunks) = rayon::join(compress, extract_chunks);
+        (chunks, gz?, SnapshotMode::Parallel)
+    } else {
+        (extract_chunks(), compress()?, SnapshotMode::Serial)
+    };
+    let (chunk_payloads, painter_chunk_payloads, dev_chunk_payloads) = chunks;
+    Ok(EncodedTick {
+        chunk_payloads,
+        painter_chunk_payloads,
+        dev_chunk_payloads,
+        tl_snapshot_gz,
+        mode,
+    })
+}
+
+#[cfg(test)]
+mod tests;
+
 /// ティック永続化・タイムラプス保存向けに抽出した盤面・チャンク出力一式
 pub(super) struct PreparedTickPayloads {
     pub(super) final_cells: Vec<crate::board::Cell>,
@@ -285,7 +370,6 @@ impl AppState {
                         .collect();
                 }
                 let chunks_x = board_width / CHUNK_SIZE;
-                let chunks_y = board_height / CHUNK_SIZE;
                 let mut changed_cids_set = std::collections::BTreeSet::new();
                 let mut index_cids = std::collections::BTreeSet::new();
                 let original = previous.read();
@@ -309,63 +393,24 @@ impl AppState {
                 let saved_chunk_ids: Vec<usize> = changed_cids_set.into_iter().collect();
                 let saved_painter_chunk_ids: Vec<usize> = painter_dirty_set.into_iter().collect();
                 let saved_dev_chunk_ids: Vec<usize> = dev_dirty_set.into_iter().collect();
-                let extract_chunks = || {
-                    let board_chunks = || collect_chunks(&saved_chunk_ids, |cid| {
-                        Board::extract_chunk_bytes_from_cells(
-                            board_width, chunks_x, chunks_y, &final_cells, cid,
-                        )
-                    });
-                    let painters = || collect_chunks(&saved_painter_chunk_ids, |cid| {
-                        Board::extract_painter_chunk_bytes_from_slice(
-                            board_width, chunks_x, chunks_y, &final_painters, cid,
-                        )
-                    });
-                    let development = || collect_chunks(&saved_dev_chunk_ids, |cid| {
-                        Board::extract_development_chunk_bytes_from_slice(
-                            board_width, chunks_x, chunks_y, &final_development, cid,
-                        )
-                    });
-                    let count = saved_chunk_ids.len() + saved_painter_chunk_ids.len()
-                        + saved_dev_chunk_ids.len();
-                    if crate::board::should_use_parallel_scan(final_cells.len())
-                        && count * crate::board::CHUNK_CELL_COUNT >= crate::board::PARALLEL_SCAN_MIN_CELLS
-                    {
-                        let (cells, (painter, dev)) = rayon::join(board_chunks, || {
-                            rayon::join(painters, development)
-                        });
-                        (cells, painter, dev)
-                    } else {
-                        (board_chunks(), painters(), development())
-                    }
-                };
-                let compress = || {
-                    let raw = Board::cells_to_bytes_le(&final_cells);
-                    crate::timelapse::compress_gzip_fast(&raw)
-                };
-                // 確定済みの盤面を共有し、圧縮と保存用の抽出だけを並行する。
-                // キャッシュ再利用時や抽出対象がない場合はワーカーに渡さない。
-                let cached = reusable_gz.filter(|_| changed_cells.is_empty());
-                let has_chunks = !saved_chunk_ids.is_empty()
-                    || !saved_painter_chunk_ids.is_empty()
-                    || !saved_dev_chunk_ids.is_empty();
-                let (chunks, tl_snapshot_gz, reused_cache_gz) = if let Some(gz) = cached {
-                    (extract_chunks(), gz.to_vec(), true)
-                } else if has_chunks && crate::board::should_use_parallel_scan(final_cells.len()) {
-                    let (gz, chunks) = rayon::join(compress, extract_chunks);
-                    (chunks, gz?, false)
-                } else {
-                    (extract_chunks(), compress()?, false)
-                };
-                let (chunk_payloads, painter_chunk_payloads, dev_chunk_payloads) = chunks;
+                let encoded = encode_tick(
+                    board_width,
+                    board_height,
+                    &final_cells,
+                    &final_painters,
+                    &final_development,
+                    (&saved_chunk_ids, &saved_painter_chunk_ids, &saved_dev_chunk_ids),
+                    reusable_gz.as_deref().filter(|_| changed_cells.is_empty()),
+                )?;
                 Ok((
                     final_cells,
                     final_painters,
                     final_development,
-                    chunk_payloads,
-                    painter_chunk_payloads,
-                    dev_chunk_payloads,
-                    tl_snapshot_gz,
-                    reused_cache_gz,
+                    encoded.chunk_payloads,
+                    encoded.painter_chunk_payloads,
+                    encoded.dev_chunk_payloads,
+                    encoded.tl_snapshot_gz,
+                    encoded.mode == SnapshotMode::Cached,
                     changed_cells, index_chunk_ids, saved_chunk_ids, saved_painter_chunk_ids, saved_dev_chunk_ids,
                 ))
             })
