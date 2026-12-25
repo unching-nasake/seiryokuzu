@@ -516,6 +516,22 @@ async fn full_timelapse_frame_rejects_invalid_gzip_length_and_stale_content() {
     let hash = crate::state::compute_timelapse_content_hash(4, 2, &raw);
     let gzip = |bytes: &[u8]| crate::timelapse::compress_gzip_fast(bytes).unwrap();
     let valid = gzip(&raw);
+    for stored in [Some(&hash), None] {
+        sqlx::query("INSERT OR REPLACE INTO timelapse_frames
+            (id, season_id, tick_number, board_width, board_height, snapshot_gz, content_hash, created_at)
+            VALUES (1,1,0,4,2,?,?,'now')").bind(&valid).bind(stored).execute(&state.pool).await.unwrap();
+        let reads = || crate::api::timelapse_api::FULL_READS.get();
+        let before = reads();
+        let get = |v| get_timelapse_frame(axum::extract::Query(TimelapseQuery { season_id: Some(1), v }),
+            ConnectInfo(addr), State(state.clone()), HeaderMap::new(), Path(1));
+        let held = state.timelapse_full_frame_sem.acquire_many(8).await.unwrap();
+        assert_eq!(get(Some("stale".into())).await.status(), StatusCode::CONFLICT);
+        assert_eq!(get(None).await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(reads(), before);
+        drop(held);
+        assert_eq!(get(None).await.status(), StatusCode::OK);
+        assert_eq!(reads(), before + 1);
+    }
     for (data, expected) in [
         (valid.clone(), StatusCode::OK),
         (gzip(&[1; 64]), StatusCode::CONFLICT),

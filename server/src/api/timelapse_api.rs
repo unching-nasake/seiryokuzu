@@ -420,10 +420,8 @@ pub async fn list_timelapse_frames(
     ([(header::CONTENT_TYPE, "application/json")], body_bytes).into_response()
 }
 
-pub(crate) enum VerifyFullFrameError {
-    Busy,
-    Failed(String),
-}
+#[cfg(test)]
+thread_local! { pub(crate) static FULL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 struct InflightVerifyGuard {
     inflight: Arc<parking_lot::Mutex<crate::timelapse::FullFrameVerifyInflightMap>>,
@@ -457,7 +455,8 @@ pub(crate) async fn verify_full_frame_shared(
     board_height: usize,
     gz: &[u8],
     need_hash: bool,
-) -> Result<Option<String>, VerifyFullFrameError> {
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> Result<Option<String>, String> {
     let key = crate::timelapse::full_frame_verify_key(board_width, board_height, gz);
 
     // 1. 検証済み LRU キャッシュを確認
@@ -468,45 +467,6 @@ pub(crate) async fn verify_full_frame_shared(
         });
     }
 
-    // 2. 既に同一実体・寸法の検証が進行中ならその結果を待つ（ハッシュ不要要求はハッシュ付き進行にも相乗り可）
-    let existing_rx = {
-        let inflight = state.timelapse_full_verify_inflight.lock();
-        inflight
-            .get(&(key, need_hash))
-            .cloned()
-            .or_else(|| {
-                if !need_hash {
-                    inflight.get(&(key, true)).cloned()
-                } else {
-                    None
-                }
-            })
-    };
-    if let Some(mut rx) = existing_rx {
-        loop {
-            if let Some(res) = rx.borrow().clone() {
-                return res.map_err(VerifyFullFrameError::Failed);
-            }
-            if rx.changed().await.is_err() {
-                return Err(VerifyFullFrameError::Failed(
-                    "全量フレーム検証の待機が中断されました".to_string(),
-                ));
-            }
-        }
-    }
-
-    // 3. 差分の復元が混雑していても全量フレームから再開できるよう独立セマフォを取得
-    let Ok(permit) = state.timelapse_full_frame_sem.clone().try_acquire_owned() else {
-        return Err(VerifyFullFrameError::Busy);
-    };
-
-    // セマフォ取得の間に別タスクが開始・完了した可能性を再チェック
-    if let Some(outcome) = state.timelapse_full_verify_cache.lock().get(&key, need_hash) {
-        return Ok(match outcome {
-            crate::timelapse::FullFrameVerifyOutcome::WithHash(h) => Some(h),
-            crate::timelapse::FullFrameVerifyOutcome::SizeOnly => None,
-        });
-    }
     let inflight_key = (key, need_hash);
     let (guard, wait_rx) = {
         let mut inflight = state.timelapse_full_verify_inflight.lock();
@@ -535,12 +495,10 @@ pub(crate) async fn verify_full_frame_shared(
         drop(permit);
         loop {
             if let Some(res) = rx.borrow().clone() {
-                return res.map_err(VerifyFullFrameError::Failed);
+                return res;
             }
             if rx.changed().await.is_err() {
-                return Err(VerifyFullFrameError::Failed(
-                    "全量フレーム検証の待機が中断されました".to_string(),
-                ));
+                return Err("全量フレーム検証の待機が中断されました".to_string());
             }
         }
     }
@@ -569,7 +527,7 @@ pub(crate) async fn verify_full_frame_shared(
         state.timelapse_full_verify_cache.lock().insert(key, outcome);
     }
     guard.finish(res.clone());
-    res.map_err(VerifyFullFrameError::Failed)
+    res
 }
 
 // 準備の失敗・要求キャンセルでも候補を消し、待機者には送信側の切断を通知する。
@@ -609,11 +567,9 @@ pub async fn get_timelapse_frame(
     let season_id = season.season_id;
     let row = match sqlx::query(
         "SELECT board_width, board_height, encoding, keyframe_id, content_hash,
-                hex(substr(snapshot_gz, 1, 16)) || '-' || LENGTH(snapshot_gz) || '-' || created_at AS fallback_hash,
-                CASE WHEN encoding = ? THEN snapshot_gz END AS snapshot_gz
+                COALESCE(content_hash, hex(substr(snapshot_gz, 1, 16)) || '-' || LENGTH(snapshot_gz) || '-' || created_at) AS fallback_hash
          FROM timelapse_frames WHERE id = ? AND season_id = ?",
     )
-    .bind(crate::timelapse::TIMELAPSE_ENCODING_FULL)
     .bind(frame_id)
     .bind(season_id)
     .fetch_optional(&mut *snapshot)
@@ -666,14 +622,6 @@ pub async fn get_timelapse_frame(
 
     let (gz, actual_hash): (axum::body::Bytes, Option<String>) =
         if encoding == crate::timelapse::TIMELAPSE_ENCODING_FULL {
-            drop(snapshot);
-            let data: Vec<u8> = row.get("snapshot_gz");
-            if data.is_empty() {
-                return api_internal_err(
-                    "タイムラプスフレームのデータが空です",
-                    format!("frame_id={}", frame_id),
-                );
-            }
             // 待機中の全量フレーム圧縮データ読み込み総量を制限する
             let Ok(_wait_permit) = state
                 .timelapse_full_verify_wait_sem
@@ -685,23 +633,36 @@ pub async fn get_timelapse_frame(
                     "タイムラプス復元処理が混雑しています。少し待ってから再試行してください",
                 );
             };
+            let Ok(permit) = state.timelapse_full_frame_sem.clone().try_acquire_owned() else {
+                return api_err(StatusCode::SERVICE_UNAVAILABLE, "タイムラプス復元処理が混雑しています。少し待ってから再試行してください");
+            };
+            #[cfg(test)]
+            FULL_READS.set(FULL_READS.get() + 1);
+            let data: Vec<u8> = match sqlx::query_scalar(
+                "SELECT snapshot_gz FROM timelapse_frames WHERE id=? AND season_id=?",
+            ).bind(frame_id).bind(season_id).fetch_one(&mut *snapshot).await {
+                Ok(bytes) => bytes,
+                Err(e) => return api_internal_err("タイムラプスフレーム取得失敗", e),
+            };
+            drop(snapshot);
+            if data.is_empty() {
+                return api_internal_err(
+                    "タイムラプスフレームのデータが空です",
+                    format!("frame_id={}", frame_id),
+                );
+            }
             match verify_full_frame_shared(
                 &state,
                 board_width_usize,
                 board_height_usize,
                 &data,
                 stored_is_strong,
+                permit,
             )
             .await
             {
                 Ok(hash) => (data.into(), hash),
-                Err(VerifyFullFrameError::Busy) => {
-                    return api_err(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "タイムラプス復元処理が混雑しています。少し待ってから再試行してください",
-                    );
-                }
-                Err(VerifyFullFrameError::Failed(e)) => {
+                Err(e) => {
                     return api_internal_err("タイムラプス全量フレーム検証失敗", e);
                 }
             }
