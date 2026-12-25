@@ -161,26 +161,22 @@ export function TimelapseLeaderboard({
   const seek = useRef(onSeekToEvent);
   seek.current = onSeekToEvent;
   const open = effectiveTab === 'events' && !!visible;
-  const filteredEvents = useMemo(() => {
-    if (!open) return [];
-    const list: TimelapseEvent[] = [];
-    const end = lastEventId === undefined ? cumulativeEvents.length : upperBoundEventId(cumulativeEvents, lastEventId);
-    for (let i = end - 1; i >= 0; i--) {
-      const ev = cumulativeEvents[i];
-      if (eventFilter === 'war') {
-        if (ev.kind !== 'war_declared' && ev.kind !== 'war_joined' && ev.kind !== 'war_pair_started' && ev.kind !== 'war_ended') {
-          continue;
-        }
-      } else if (eventFilter === 'other') {
-        if (ev.kind === 'war_declared' || ev.kind === 'war_joined' || ev.kind === 'war_pair_started' || ev.kind === 'war_ended') {
-          continue;
-        }
-      }
-      list.push(ev);
+  // メタデータは両版とも ID 昇順。再生位置を変えても分類結果を使い回す。
+  const index = useMemo(() => {
+    if (!open) return null;
+    const war: TimelapseEvent[] = [];
+    const other: TimelapseEvent[] = [];
+    for (const ev of cumulativeEvents) {
+      const kind = ev.kind;
+      const isWar = kind === 'war_declared' || kind === 'war_joined' ||
+        kind === 'war_pair_started' || kind === 'war_ended';
+      (isWar ? war : other).push(ev);
     }
-    return list;
-  }, [open, cumulativeEvents, lastEventId, eventFilter]);
-  const pages = Math.ceil(filteredEvents.length / PAGE_SIZE);
+    return { all: cumulativeEvents, war, other };
+  }, [open, cumulativeEvents]);
+  const filteredEvents = index?.[eventFilter] ?? [];
+  const end = lastEventId === undefined ? filteredEvents.length : upperBoundEventId(filteredEvents, lastEventId);
+  const pages = Math.ceil(end / PAGE_SIZE);
   const currentPage = Math.max(0, Math.min(page, pages - 1));
 
   if (!visible) return null;
@@ -600,11 +596,11 @@ export function TimelapseLeaderboard({
                 onClick={() => setPage(currentPage + 1)}>古い出来事</button>
             </div>
           )}
-          {filteredEvents.length === 0 ? (
+          {end === 0 ? (
             <div class="tl-lb-empty">この時点までの出来事はありません</div>
           ) : (
             <ul class="tl-events-list">
-              {filteredEvents.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE).map(ev => (
+              {filteredEvents.slice(Math.max(0, end - (currentPage + 1) * PAGE_SIZE), end - currentPage * PAGE_SIZE).reverse().map(ev => (
                 <EventRow key={ev.id} ev={ev} factionMap={factionMap}
                   eventFrameId={eventFrameIdMap?.get(ev.id) ?? frameId}
                   isCurrent={frameEventIdSet.has(ev.id)} seek={seek} />
