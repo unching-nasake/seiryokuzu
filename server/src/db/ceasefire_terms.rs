@@ -577,6 +577,23 @@ pub struct CessionTermEval {
     pub block_reason: Option<String>,
 }
 
+#[cfg(test)]
+thread_local! { static RECHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[test]
+fn expired_cession_skips_already_owned_scan_on_approval() {
+    let mut board = Board::from_terrain(1000, 500, &vec![1; 500_000]);
+    for cell in &mut board.cells[..100_000] { cell.faction_id = 2; cell.layers = 1; }
+    let spans: Vec<_> = (0..100).map(|y| [y, 0, 999]).collect();
+    RECHECKS.set(0);
+    let eval = evaluate_cession_term_on_board(&board, 1, 2, &spans, false, false);
+    assert_eq!(eval.block_reason.as_deref(), Some("割譲対象の領土が残っていません"));
+    assert_eq!(RECHECKS.get(), 0);
+    let scheduled = evaluate_cession_term_on_board(&board, 1, 2, &spans, false, true);
+    assert!(scheduled.already_owned_by_target && scheduled.block_reason.is_none());
+    assert_eq!(RECHECKS.get(), 100_000);
+}
+
 /// 指定スパン内の全陸地マスがすでに受取勢力所有になっているか判定する
 fn is_all_land_in_spans_owned_by(board: &Board, spans: &[[u16; 3]], target_fid: u16) -> bool {
     let w = board.width;
@@ -597,6 +614,8 @@ fn is_all_land_in_spans_owned_by(board: &Board, spans: &[[u16; 3]], target_fid: 
         }
         let row = uy * w;
         for x in x1..=x2 {
+            #[cfg(test)]
+            RECHECKS.set(RECHECKS.get() + 1);
             let c = board.cells[row + x];
             if !c.is_land() {
                 continue;
@@ -625,7 +644,8 @@ pub fn evaluate_cession_term_on_board(
         board.evaluate_cession_proposal_active_only(from_u16, "partial", spans)
     };
     let already_owned_by_target =
-        eval.active_cell_count == 0 && is_all_land_in_spans_owned_by(board, spans, to_u16);
+        (collect_lost || allow_already_owned_noop) && eval.active_cell_count == 0
+            && is_all_land_in_spans_owned_by(board, spans, to_u16);
     if allow_already_owned_noop && already_owned_by_target {
         return CessionTermEval {
             eval,
@@ -641,7 +661,10 @@ pub fn evaluate_cession_term_on_board(
     let would_lose_all_cores_on_partial =
         eval.active_cell_count > 0 && eval.active_core_count >= eval.from_total_cores;
     let not_adjacent_to_target =
-        eval.active_cell_count > 0 && !board.is_spans_adjacent_to_faction(&eval.active_spans, to_u16);
+        eval.active_cell_count > 0
+            && (collect_lost || allow_already_owned_noop
+                || !(would_lose_all_on_partial || would_lose_all_cores_on_partial))
+            && !board.is_spans_adjacent_to_faction(&eval.active_spans, to_u16);
     let block_reason = if eval.from_total_territory == 0 || eval.active_cell_count == 0 {
         Some("割譲対象の領土が残っていません".into())
     } else if would_lose_all_on_partial {
