@@ -912,7 +912,7 @@ async fn checkpoint_wal_escalated_short_timeout(pool: &SqlitePool) {
         }
     }
 
-    if let Err(e) = sqlx::query(&format!("PRAGMA busy_timeout = {timeout}"))
+    if let Err(e) = sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA busy_timeout = {timeout}")))
         .execute(&mut *conn)
         .await
     {

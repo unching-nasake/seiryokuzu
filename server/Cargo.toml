@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
-# 開発環境向けの既定は同梱 SQLite。本番 Linux/Docker 等では `--no-default-features --features sqlite-unbundled` で OS 側 libsqlite3 を動的リンク可能
+# 既定は同梱 SQLite。本番 Linux/Docker 等では `--no-default-features --features sqlite-unbundled` で OS 側 libsqlite3 を動的リンク可能
 default = ["sqlite-bundled"]
 sqlite-bundled = ["sqlx/sqlite"]
 sqlite-unbundled = ["sqlx/sqlite-unbundled"]
@@ -13,7 +13,8 @@ sqlite-unbundled = ["sqlx/sqlite-unbundled"]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal", "fs", "io-util"] }
 axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.6", features = ["fs", "cors", "compression-gzip", "set-header", "trace"] }
-sqlx = { version = "0.8", features = ["runtime-tokio"] }
+sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "derive", "json"] }
+libsqlite3-sys = { version = "=0.40.0", default-features = false }
 rayon = "1.10"
 bytemuck = { version = "1.19", features = ["derive"] }
 argon2 = "0.5"

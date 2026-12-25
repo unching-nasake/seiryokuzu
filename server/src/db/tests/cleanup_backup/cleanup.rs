@@ -79,7 +79,7 @@ async fn cleanup_finds_standalone_ceasefire_schedules_and_cooldowns() {
         sqlx::query(insert_sql).execute(&pool).await.unwrap();
         cleanup_old_data(&pool, 5).await;
         let remaining: Vec<i64> =
-            sqlx::query_scalar(&format!("SELECT season_id FROM {table}"))
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT season_id FROM {table}")))
                 .fetch_all(&pool)
                 .await
                 .unwrap();

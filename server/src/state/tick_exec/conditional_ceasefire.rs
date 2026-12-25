@@ -145,7 +145,7 @@ impl AppState {
                    AND NOT {}",
                 crate::db::wars::prot_non_aggression_exists_sql("?1", "ww.attacker", "ww.defender")
             );
-            let resumed_wait_rows: Vec<(i64, i64, i64, i64)> = sqlx::query_as(&resumed_wait_sql)
+            let resumed_wait_rows: Vec<(i64, i64, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(resumed_wait_sql))
                 .bind(season_id)
                 .fetch_all(&self.pool)
                 .await

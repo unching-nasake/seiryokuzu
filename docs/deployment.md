@@ -29,14 +29,46 @@ npm run build
 
 ```sh
 cd server
-cargo build --release
+cargo build --release --locked
 ```
 
-Linux 本番環境等で OS 側の `libsqlite3` を動的リンクする場合は、フィーチャーを切り替えてビルドします（`libsqlite3` 開発パッケージと `pkg-config` が必要です）。
+Linux 本番環境等で OS 側の `libsqlite3` を動的リンクする場合は、フィーチャーを切り替えてビルドします（`libsqlite3` 開発パッケージ、`pkg-config`、bindgen 用の libclang が必要です）。
 
 ```sh
 cd server
-cargo build --release --no-default-features --features sqlite-unbundled
+cargo build --release --locked --no-default-features --features sqlite-unbundled
+```
+
+#### SQLite の確認
+
+[WAL-reset による破損](https://sqlite.org/wal.html#the_wal_reset_bug) は [3.51.3](https://sqlite.org/releaselog/3_51_3.html) で修正されました。既定は SQLx 0.9.1 と libsqlite3-sys 0.40.0 を完全一致で固定し、[SQLite 3.54.1 の公式ソース ID](https://sqlite.org/releaselog/3_54_1.html) と照合します。更新時は `Cargo.lock`、`server/src/db/sqlite_version.rs`、回帰テストを一緒に確認してください。DB スキーマは v33 のままです。
+
+`server/` でビルドした配布対象そのものに対し、実行先と同じライブラリ検索環境で確認します。診断は設定読込・ポート確保・ファイル DB 接続より前にインメモリ接続だけで終了します。通常起動時にも同じ検査を行い、不一致なら終了コード 1 で停止します。
+
+```sh
+cargo tree --locked -i libsqlite3-sys
+./target/release/seiryokuzu-server --sqlite-version
+# Windows では .\target\release\seiryokuzu-server.exe --sqlite-version
+```
+
+- 既定の期待値は `SQLite 3.54.1 link=bundled source_id=2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76`。Cargo のリンク設定を環境変数で上書きしないでください。
+- `sqlite-unbundled` では `link=dynamic` と 3.51.3 以上を確認します。Linux では `ldd` で解決先を調べ、配布元の修正情報とソース ID を照合してください。OS の sqlite3 CLI の版だけでは判定できません。旧系列のバックポートは現時点で許可していません。採用する場合は修正を明示した出典と版・ソース ID の組を検証してから判定とテストに追加します。
+
+SQLite 3.54.1 ではサブクエリを経た JSON 配列が文字列として扱われることがあります。v33 の既存トリガーが新たに保存する統合戦争の履歴・名簿は、この版で旧形式とともに読み取り、API には配列で返します。保存済み履歴の一括変換は行いません。旧バイナリは文字列形式に未対応のため、切り戻しを検討する際は更新前のバックアップを保全し、隔離環境で履歴表示を確認してください。
+
+GCE 向けは依存変更後に `-SkipBuild` を使わず再ビルドします。以下はデプロイを伴わない検証例です。Windows の PowerShell で出した SHA-256 と隔離 Linux 上の SHA-256 が一致し、診断が上記の同梱版を示し、`ldd` に外部 SQLite がないことを確認してから配布します。
+
+```powershell
+cd server
+cargo zigbuild --release --locked --target x86_64-unknown-linux-gnu.2.36 --bin seiryokuzu-server --target-dir target
+Get-FileHash -Algorithm SHA256 target/x86_64-unknown-linux-gnu/release/seiryokuzu-server
+```
+
+```sh
+# 隔離 Linux 上で同じ成果物のディレクトリから実行
+sha256sum ./seiryokuzu-server
+ldd ./seiryokuzu-server
+./seiryokuzu-server --sqlite-version
 ```
 
 ### 3. 生成バイナリ・成果物の出力先

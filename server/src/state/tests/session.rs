@@ -611,7 +611,7 @@ async fn check_season_rollover_resets_entities_and_sessions_like_regenerate_map(
         "diplomacy_truces",
     ] {
         let sql = format!("SELECT COUNT(*) FROM {}", table);
-        let cnt: i64 = sqlx::query_scalar(&sql)
+        let cnt: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .fetch_one(&state.pool)
             .await
             .unwrap();

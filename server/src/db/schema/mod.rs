@@ -100,7 +100,7 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         migrations::migrate_schema_v33(conn).await?;
     }
     if version < SCHEMA_VERSION {
-        sqlx::query(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {SCHEMA_VERSION}")))
             .execute(conn)
             .await?;
     }

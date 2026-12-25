@@ -574,7 +574,7 @@ async fn ensure_fresh_db_without_operational_data(
     }
     let mut non_empty_tables: Vec<&'static str> = Vec::new();
     for &table in db::PERSISTENT_DATA_TABLES {
-        let has_rows: bool = sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM {table})"))
+        let has_rows: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT EXISTS(SELECT 1 FROM {table})")))
             .fetch_one(pool)
             .await
             .map_err(|e| format!("初回起動検査（{table}）に失敗しました: {e}"))?;

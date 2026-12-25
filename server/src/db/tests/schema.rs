@@ -286,7 +286,7 @@ async fn player_logs_partial_indexes_are_used_in_query_plans() {
 
     let pool_ref = &pool;
     let explain = |sql: &'static str| async move {
-        let rows = sqlx::query(&format!("EXPLAIN QUERY PLAN {}", sql))
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {}", sql)))
             .fetch_all(pool_ref)
             .await
             .unwrap();
@@ -372,7 +372,7 @@ async fn sessions_use_expires_at_unix_index() {
     let pool = init_memory_db().await.unwrap();
     for table in ["sessions", "admin_sessions"] {
         let sql = sessions::expired_session_sql(table);
-        let rows = sqlx::query(&format!("EXPLAIN QUERY PLAN {sql}"))
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
             .bind(100_i64)
             .bind(500)
             .fetch_all(&pool)

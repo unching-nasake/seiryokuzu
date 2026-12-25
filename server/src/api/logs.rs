@@ -183,7 +183,7 @@ pub(super) fn validate_log_search_query(raw: Option<&str>) -> Result<Option<Stri
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn push_player_logs_common_filters<'a>(
-    qb: &mut sqlx::QueryBuilder<'a, sqlx::Sqlite>,
+    qb: &mut sqlx::QueryBuilder<sqlx::Sqlite>,
     season_id: i64,
     caller_uid: Option<i64>,
     caller_fid: i64,
@@ -265,7 +265,7 @@ pub(super) fn push_player_logs_common_filters<'a>(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn push_player_logs_union_branch<'a>(
-    qb: &mut sqlx::QueryBuilder<'a, sqlx::Sqlite>,
+    qb: &mut sqlx::QueryBuilder<sqlx::Sqlite>,
     season_id: i64,
     caller_uid: Option<i64>,
     caller_fid: i64,
@@ -643,7 +643,7 @@ pub struct AdminLogItem {
 }
 
 pub(super) fn push_admin_logs_common_filters<'a>(
-    qb: &mut sqlx::QueryBuilder<'a, sqlx::Sqlite>,
+    qb: &mut sqlx::QueryBuilder<sqlx::Sqlite>,
     target_season_id: i64,
     vis: &str,
     cat: &'a str,
@@ -707,7 +707,7 @@ pub(super) fn push_admin_logs_common_filters<'a>(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn push_admin_logs_branch<'a>(
-    qb: &mut sqlx::QueryBuilder<'a, sqlx::Sqlite>,
+    qb: &mut sqlx::QueryBuilder<sqlx::Sqlite>,
     target_season_id: i64,
     vis: &str,
     cat: &'a str,

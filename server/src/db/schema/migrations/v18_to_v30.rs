@@ -229,14 +229,15 @@ pub(in crate::db::schema) async fn migrate_schema_v18_to_v30(
             ("timelapse_pending_captures", "diplomacy_state_json", "TEXT NOT NULL DEFAULT ''"),
             ("timelapse_pending_captures", "last_event_id", "INTEGER NOT NULL DEFAULT 0"),
         ] {
-            let has_col: bool = sqlx::query_scalar(&format!(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?)"
-            ))
+            let has_col: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name = ?)"
+            )
+            .bind(table)
             .bind(col)
             .fetch_one(&mut *conn)
             .await?;
             if !has_col {
-                sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {col} {col_def}"))
+                sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ADD COLUMN {col} {col_def}")))
                     .execute(&mut *conn)
                     .await?;
             }
@@ -331,9 +332,9 @@ pub(in crate::db::schema) async fn migrate_schema_v18_to_v30(
             .fetch_one(&mut *conn)
             .await?;
             if !exists {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "ALTER TABLE {table} ADD COLUMN terms_json TEXT NOT NULL DEFAULT '[]'"
-                ))
+                )))
                 .execute(&mut *conn)
                 .await?;
             }
@@ -443,7 +444,7 @@ pub(in crate::db::schema) async fn migrate_schema_v18_to_v30(
             .fetch_one(&mut *conn)
             .await?;
             if !exists {
-                sqlx::query(&format!("ALTER TABLE factions ADD COLUMN {col} {def}"))
+                sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE factions ADD COLUMN {col} {def}")))
                     .execute(&mut *conn)
                     .await?;
             }

@@ -584,16 +584,18 @@ async fn cleanup_orphaned_diplomacy_records(
     .rows_affected();
 
     // 以下は標的だけを解除する。条件は固定 SQL で、シーズン ID はバインドする。
-    let clear_target = r#"
+    macro_rules! clear_target {
+        ($condition:literal $(,)?) => { concat!(r#"
         UPDATE users
         SET auto_paint_strategy_faction_id = 0,
             auto_paint_versions = json_set(
                 CASE WHEN json_valid(auto_paint_versions) THEN auto_paint_versions ELSE '{}' END,
                 '$.version', COALESCE(CASE WHEN json_valid(auto_paint_versions) THEN json_extract(auto_paint_versions, '$.version') END, 0) + 1,
                 '$.strategy_faction_id', COALESCE(CASE WHEN json_valid(auto_paint_versions) THEN json_extract(auto_paint_versions, '$.version') END, 0) + 1
-            )"#;
-    let cleared_invalid_target = sqlx::query(&format!(
-        r#"{clear_target}
+            )"#, $condition) };
+    }
+    let cleared_invalid_target = sqlx::query(clear_target!(
+        r#"
         WHERE auto_paint_strategy_faction_id != 0
           AND (
               auto_paint_strategy_faction_id = faction_id
@@ -607,8 +609,8 @@ async fn cleanup_orphaned_diplomacy_records(
     .map_err(|e| format!("起動時自動塗り方針対象修復失敗: {}", e))?
     .rows_affected();
 
-    let cleared_nonwar_invade_target = sqlx::query(&format!(
-        r#"{clear_target}
+    let cleared_nonwar_invade_target = sqlx::query(clear_target!(
+        r#"
         WHERE auto_paint_strategy = 'invade'
           AND auto_paint_strategy_faction_id != 0
           AND NOT EXISTS (
@@ -627,8 +629,8 @@ async fn cleanup_orphaned_diplomacy_records(
     .map_err(|e| format!("起動時自動塗り侵攻先修復失敗: {}", e))?
     .rows_affected();
 
-    let normalized_single_war_invade_target = sqlx::query(&format!(
-        r#"{clear_target}
+    let normalized_single_war_invade_target = sqlx::query(clear_target!(
+        r#"
         WHERE auto_paint_strategy = 'invade'
           AND auto_paint_strategy_faction_id != 0
           AND faction_id != 0

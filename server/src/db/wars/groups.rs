@@ -50,7 +50,7 @@ pub(crate) async fn merge_related(
                  SELECT value FROM json_each(?1) UNION SELECT war_id FROM campaign_groups
                  WHERE parent IN (SELECT value FROM json_each(?1)))
                UNION ALL SELECT json_extract(j.value,'$.id'),json_extract(j.value,'$.attacking')
-               FROM campaign_groups g,json_each(g.archived,'$.members') j
+               FROM campaign_groups g,json_each(json_extract(g.archived,'$.members')) j
                WHERE g.parent IN (SELECT value FROM json_each(?1))
              ) SELECT EXISTS(SELECT 1 FROM roster GROUP BY fid HAVING min(attacking)<>max(attacking))",
         ).bind(&ids).fetch_one(&mut *db).await?;

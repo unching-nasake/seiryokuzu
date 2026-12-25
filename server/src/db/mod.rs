@@ -14,6 +14,7 @@ mod reconcile;
 mod schema;
 mod sessions;
 mod settings;
+pub(crate) mod sqlite_version;
 #[cfg(test)]
 mod tests;
 

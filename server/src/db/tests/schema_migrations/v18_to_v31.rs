@@ -37,6 +37,11 @@ async fn migrate_v19_groups_parallel_wars_without_changing_diplomacy() {
     let archived = &groups[1]["group_info"]["archived"][0];
     assert_eq!(archived["id"], first);
     assert_eq!(archived["members"][0]["captured"], 7);
+    assert!(archived["history"].is_array());
+    // 旧 SQLite が保存した配列形式でも同じ結果を返す。
+    sqlx::query("UPDATE campaign_groups SET archived=? WHERE war_id=?")
+        .bind(archived.to_string()).bind(first).execute(&pool).await.unwrap();
+    assert_eq!(wars::list(&pool, 1).await.unwrap(), groups);
     sqlx::query("DELETE FROM diplomacy_wars").execute(&pool).await.unwrap();
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM campaign_groups").fetch_one(&pool).await.unwrap();
     assert_eq!(n, 0);
@@ -275,7 +280,7 @@ async fn migrate_v19_to_v21_file_db_without_timelapse_alliances_passes_preflight
         .execute(&mut conn)
         .await
         .unwrap();
-        sqlx::query(&format!("PRAGMA user_version = {old_ver}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {old_ver}")))
             .execute(&mut conn)
             .await
             .unwrap();

@@ -322,7 +322,7 @@ async fn reset_season_entities_in_tx_resets_autoincrement_to_prevent_u16_exhaust
     }
     reset_season_entities_in_tx(&mut tx).await.unwrap();
     for table in ["war_wait", "war_members", "war_offers", "ceasefire_schedules", "ceasefire_cooldowns"] {
-        let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
             .fetch_one(&mut *tx).await.unwrap();
         assert_eq!(count, 0);
     }

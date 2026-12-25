@@ -1464,7 +1464,7 @@ async fn timelapse_color_history_alone_blocks_startup_before_wal_and_migration()
     ).await;
 }
 
-async fn assert_timelapse_data_blocks_fresh_start(name: &str, insert: &str) {
+async fn assert_timelapse_data_blocks_fresh_start(name: &str, insert: &'static str) {
     let (dir, cfg) = temp_bootstrap_config(name);
     let pool = db::init_delete_journal_db(&cfg.db_path).await.unwrap();
     assert!(!has_persistent_db_data(&pool).await.unwrap());
@@ -2179,4 +2179,30 @@ async fn progressed_settlement_clock_or_gen_seq_without_season_id_is_rejected_wi
     let _ = std::fs::remove_dir_all(&temp_dir1);
     let _ = std::fs::remove_dir_all(&temp_dir2);
     let _ = std::fs::remove_dir_all(&temp_dir3);
+}
+
+#[tokio::test]
+async fn bootstrap_from_wal_backup_resumes_saved_season() {
+    let (dir, cfg) = temp_bootstrap_config("wal_backup");
+    let ctx = bootstrap_server(cfg.clone()).await.unwrap();
+    let season = ctx.state.current_season_id();
+    let snapshot = cfg.backup_dir.join("restore.db");
+    db::save_setting(&ctx.state.pool, "restore_probe", "saved").await.unwrap();
+    db::backup_database(&ctx.state.pool, &snapshot).await.unwrap();
+    ctx.state.pool.close().await;
+    drop(ctx);
+
+    let (restore_dir, restore) = temp_bootstrap_config("wal_restore");
+    std::fs::copy(snapshot, &restore.db_path).unwrap();
+    let restored = bootstrap_server(restore).await.unwrap();
+    assert!(restored.is_resumed_existing_season);
+    assert_eq!(restored.state.current_season_id(), season);
+    let pool = &restored.state.pool;
+    assert_eq!(db::load_setting(pool, "restore_probe").await.as_deref(), Some("saved"));
+    assert_eq!(sqlx::query_scalar::<_, String>("PRAGMA integrity_check").fetch_all(pool).await.unwrap(), ["ok"]);
+    assert!(sqlx::query("PRAGMA foreign_key_check").fetch_all(pool).await.unwrap().is_empty());
+    pool.close().await;
+    drop(restored);
+    std::fs::remove_dir_all(restore_dir).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }

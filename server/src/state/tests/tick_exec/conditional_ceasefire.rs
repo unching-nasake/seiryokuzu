@@ -966,12 +966,12 @@ async fn conditional_cession_rechecks_third_party_encirclement_at_commit() {
         .await;
         if mode == 1 && cut == 0 {
             // 停戦発効後の解除だけを失敗させ、交戦・経過・メモリが一緒に戻ることを確認。
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "CREATE TRIGGER fail_relief BEFORE DELETE ON cell_encirclement
                  WHEN OLD.cell_idx={i} AND NOT EXISTS(
                      SELECT 1 FROM diplomacy_wars WHERE faction_a=2 AND faction_b=3)
                  BEGIN SELECT RAISE(ABORT, 'rollback relief'); END"
-            )).execute(&state.pool).await.unwrap();
+            ))).execute(&state.pool).await.unwrap();
             let error = state.execute_hourly_tick(true).await.unwrap_err();
             assert!(error.contains("rollback relief"), "{error}");
             let saved: (i64, i64) = sqlx::query_as(

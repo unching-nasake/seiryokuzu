@@ -28,7 +28,7 @@ impl AppState {
                         sql.push('?');
                     }
                     sql.push(')');
-                    let mut q = sqlx::query(&sql).bind(eff_max_ap).bind(eff_refill_min);
+                    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(eff_max_ap).bind(eff_refill_min);
                     for &(uid, _) in chunk {
                         q = q.bind(uid);
                     }
@@ -51,7 +51,7 @@ impl AppState {
                         sql.push('?');
                     }
                     sql.push(')');
-                    let mut q = sqlx::query(&sql);
+                    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
                     for &(uid, gain) in chunk {
                         q = q.bind(uid).bind(eff_max_ap).bind(gain);
                     }
@@ -93,7 +93,7 @@ impl AppState {
                 sql.push('?');
             }
             sql.push(')');
-            let mut q = sqlx::query(&sql);
+            let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
             for &(uid, used_ap) in chunk {
                 q = q.bind(uid).bind(used_ap);
             }

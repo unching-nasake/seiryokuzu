@@ -4,20 +4,21 @@ use sqlx::SqlitePool;
 
 const BATCH_LIMIT: i64 = 500;
 
-pub(super) fn expired_session_sql(table: &str) -> String {
+pub(super) fn expired_session_sql(table: &'static str) -> String {
     format!("SELECT token FROM {table} WHERE expires_at_unix <= ? LIMIT ?")
 }
 
 async fn cleanup_expired_session_table(
     pool: &SqlitePool,
-    table: &str,
+    table: &'static str,
     now: i64,
 ) -> Vec<String> {
     let mut deleted_tokens = Vec::new();
+    // テーブル名は呼び出し元の固定リテラルのみ。期限とトークンはバインドする。
     let select_sql = expired_session_sql(table);
     let delete_prefix = format!("DELETE FROM {} WHERE token IN (", table);
     loop {
-        let tokens: Vec<String> = match sqlx::query_scalar(&select_sql)
+        let tokens: Vec<String> = match sqlx::query_scalar(sqlx::AssertSqlSafe(select_sql.as_str()))
             .bind(now)
             .bind(BATCH_LIMIT)
             .fetch_all(pool)

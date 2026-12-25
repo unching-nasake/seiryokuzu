@@ -41,15 +41,15 @@ pub(in crate::db::schema) async fn migrate_schema_v1_to_v17(
                 .bind(table).fetch_one(&mut *conn).await?;
             if !exists {
                 for column in ["expires_tick", "effective_tick"] {
-                    sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"))
+                    sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")))
                         .execute(&mut *conn).await?;
                 }
                 // 旧提案の作成Tickは復元できないため移行時から通常の受付期間を確保する。
-                sqlx::query(&format!("UPDATE {table} SET expires_tick=(SELECT ticks+20 FROM membership_clock),
-                    effective_tick=(SELECT ticks+30 FROM membership_clock)"))
+                sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {table} SET expires_tick=(SELECT ticks+20 FROM membership_clock),
+                    effective_tick=(SELECT ticks+30 FROM membership_clock)")))
                     .execute(&mut *conn).await?;
             }
-            sqlx::query(&format!("CREATE INDEX IF NOT EXISTS idx_{table}_expiry ON {table}(expires_tick)"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE INDEX IF NOT EXISTS idx_{table}_expiry ON {table}(expires_tick)")))
                 .execute(&mut *conn).await?;
         }
         for sql in [
@@ -130,13 +130,15 @@ pub(in crate::db::schema) async fn migrate_schema_v1_to_v17(
             ("timelapse_pending_captures", "assimilation_required_ticks", "INTEGER NOT NULL DEFAULT 10"),
             ("timelapse_pending_captures", "faction_colors_json", "TEXT NOT NULL DEFAULT '[]'"),
         ] {
-            let exists: bool = sqlx::query_scalar(&format!(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name = '{col}')"
-            ))
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name = ?)"
+            )
+            .bind(table)
+            .bind(col)
             .fetch_one(&mut *conn)
             .await?;
             if !exists {
-                sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {col} {def}"))
+                sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ADD COLUMN {col} {def}")))
                     .execute(&mut *conn)
                     .await?;
             }

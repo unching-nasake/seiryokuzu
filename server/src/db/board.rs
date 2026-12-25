@@ -539,7 +539,7 @@ pub async fn reset_season_entities_in_tx(
         ("users", "ユーザー"),
     ] {
         let sql = format!("DELETE FROM {}", table);
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql))
             .execute(&mut **tx)
             .await
             .map_err(|e| format!("{}リセット失敗: {}", label, e))?;

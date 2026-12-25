@@ -481,7 +481,7 @@ pub(crate) async fn has_persistent_db_data_readonly(
             continue;
         }
         let sql = format!("SELECT EXISTS(SELECT 1 FROM \"{}\")", table);
-        let exists: bool = sqlx::query_scalar(&sql).fetch_one(&mut *conn).await?;
+        let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).fetch_one(&mut *conn).await?;
         if exists {
             return Ok(true);
         }

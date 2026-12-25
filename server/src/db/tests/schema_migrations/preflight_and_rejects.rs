@@ -4,7 +4,7 @@ use super::*;
 async fn reject_newer_schema_without_changing_version() {
     let pool = init_memory_db().await.unwrap();
     let future = SCHEMA_VERSION + 1;
-    sqlx::query(&format!("PRAGMA user_version = {future}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {future}")))
         .execute(&pool).await.unwrap();
     let err = create_schema(&pool).await.unwrap_err();
     assert!(err.to_string().contains("対応上限"));
@@ -25,7 +25,7 @@ async fn reject_newer_schema_file_db_before_wal_changes_the_file() {
     let opts = SqliteConnectOptions::new().filename(&path);
     let mut conn = SqliteConnection::connect_with(&opts).await.unwrap();
     sqlx::query("PRAGMA journal_mode = DELETE").execute(&mut conn).await.unwrap();
-    sqlx::query(&format!("PRAGMA user_version = {future}")).execute(&mut conn).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {future}"))).execute(&mut conn).await.unwrap();
     conn.close().await.unwrap();
 
     let before = std::fs::read(&path).unwrap();
@@ -55,7 +55,7 @@ async fn reject_newer_schema_empty_file_db_before_wal_changes_the_file() {
         .await
         .unwrap();
     assert!(mode.eq_ignore_ascii_case("delete"), "事前状態は DELETE モードであるべきです: {mode}");
-    sqlx::query(&format!("PRAGMA user_version = {future}")).execute(&mut conn).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {future}"))).execute(&mut conn).await.unwrap();
     let object_count: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_master")
         .fetch_one(&mut conn)
         .await
@@ -89,7 +89,7 @@ async fn reject_current_version_empty_file_db_before_wal_changes_the_file() {
         .await
         .unwrap();
     assert!(mode.eq_ignore_ascii_case("delete"));
-    sqlx::query(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {SCHEMA_VERSION}")))
         .execute(&mut conn)
         .await
         .unwrap();
@@ -121,7 +121,7 @@ async fn reject_empty_db_with_nonzero_version_before_wal_or_schema_write() {
         let opts = SqliteConnectOptions::new().filename(&path).create_if_missing(true);
         let mut conn = SqliteConnection::connect_with(&opts).await.unwrap();
         sqlx::query("PRAGMA journal_mode = DELETE").execute(&mut conn).await.unwrap();
-        sqlx::query(&format!("PRAGMA user_version = {bad_version}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {bad_version}")))
             .execute(&mut conn)
             .await
             .unwrap();
@@ -259,7 +259,7 @@ async fn timelapse_preflight_rejects_incomplete_v9_and_v10_before_wal_or_upgrade
             if !damage.is_empty() {
                 sqlx::query(damage).execute(&mut conn).await.unwrap();
             }
-            sqlx::query(&format!("PRAGMA user_version = {version}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {version}")))
                 .execute(&mut conn).await.unwrap();
             conn.close().await.unwrap();
             let before = std::fs::read(&path).unwrap();
@@ -401,10 +401,10 @@ async fn v12_v18_v32_reject_missing_structures_and_rows_before_wal() {
         let opts = SqliteConnectOptions::new().filename(&path);
         let mut conn = SqliteConnection::connect_with(&opts).await.unwrap();
         sqlx::query("PRAGMA journal_mode = DELETE").execute(&mut conn).await.unwrap();
-        for sql in sqls {
+        for &sql in sqls {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
-        sqlx::query(&format!("PRAGMA user_version = {version}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {version}")))
             .execute(&mut conn)
             .await
             .unwrap();
