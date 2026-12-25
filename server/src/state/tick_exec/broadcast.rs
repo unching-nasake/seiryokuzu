@@ -295,62 +295,73 @@ impl AppState {
                 let saved_chunk_ids: Vec<usize> = changed_cids_set.into_iter().collect();
                 let saved_painter_chunk_ids: Vec<usize> = painter_dirty_set.into_iter().collect();
                 let saved_dev_chunk_ids: Vec<usize> = dev_dirty_set.into_iter().collect();
-                let chunk_payloads: Vec<(usize, Vec<u8>)> = saved_chunk_ids
-                    .iter()
-                    .map(|&cid| {
-                        (
-                            cid,
-                            Board::extract_chunk_bytes_from_cells(
-                                board_width,
-                                chunks_x,
-                                chunks_y,
-                                &final_cells,
+                let extract_chunks = || {
+                    let chunk_payloads: Vec<(usize, Vec<u8>)> = saved_chunk_ids
+                        .iter()
+                        .map(|&cid| {
+                            (
                                 cid,
-                            ),
-                        )
-                    })
-                    .collect();
-                let painter_chunk_payloads: Vec<(usize, Vec<u8>)> = saved_painter_chunk_ids
-                    .iter()
-                    .map(|&cid| {
-                        (
-                            cid,
-                            Board::extract_painter_chunk_bytes_from_slice(
-                                board_width,
-                                chunks_x,
-                                chunks_y,
-                                &final_painters,
+                                Board::extract_chunk_bytes_from_cells(
+                                    board_width,
+                                    chunks_x,
+                                    chunks_y,
+                                    &final_cells,
+                                    cid,
+                                ),
+                            )
+                        })
+                        .collect();
+                    let painter_chunk_payloads: Vec<(usize, Vec<u8>)> = saved_painter_chunk_ids
+                        .iter()
+                        .map(|&cid| {
+                            (
                                 cid,
-                            ),
-                        )
-                    })
-                    .collect();
-                let dev_chunk_payloads: Vec<(usize, Vec<u8>)> = saved_dev_chunk_ids
-                    .iter()
-                    .map(|&cid| {
-                        (
-                            cid,
-                            Board::extract_development_chunk_bytes_from_slice(
-                                board_width,
-                                chunks_x,
-                                chunks_y,
-                                &final_development,
+                                Board::extract_painter_chunk_bytes_from_slice(
+                                    board_width,
+                                    chunks_x,
+                                    chunks_y,
+                                    &final_painters,
+                                    cid,
+                                ),
+                            )
+                        })
+                        .collect();
+                    let dev_chunk_payloads: Vec<(usize, Vec<u8>)> = saved_dev_chunk_ids
+                        .iter()
+                        .map(|&cid| {
+                            (
                                 cid,
-                            ),
-                        )
-                    })
-                    .collect();
-                let (tl_snapshot_gz, reused_cache_gz) = if changed_cells.is_empty() {
-                    if let Some(gz) = reusable_gz {
-                        (gz.to_vec(), true)
-                    } else {
-                        let tl_raw_bytes = Board::cells_to_bytes_le(&final_cells);
-                        (crate::timelapse::compress_gzip_fast(&tl_raw_bytes)?, false)
-                    }
-                } else {
-                    let tl_raw_bytes = Board::cells_to_bytes_le(&final_cells);
-                    (crate::timelapse::compress_gzip_fast(&tl_raw_bytes)?, false)
+                                Board::extract_development_chunk_bytes_from_slice(
+                                    board_width,
+                                    chunks_x,
+                                    chunks_y,
+                                    &final_development,
+                                    cid,
+                                ),
+                            )
+                        })
+                        .collect();
+                    (chunk_payloads, painter_chunk_payloads, dev_chunk_payloads)
                 };
+                let compress = || {
+                    let raw = Board::cells_to_bytes_le(&final_cells);
+                    crate::timelapse::compress_gzip_fast(&raw)
+                };
+                // 確定済みの盤面を共有し、圧縮と保存用の抽出だけを並行する。
+                // キャッシュ再利用時や抽出対象がない場合はワーカーに渡さない。
+                let cached = reusable_gz.filter(|_| changed_cells.is_empty());
+                let has_chunks = !saved_chunk_ids.is_empty()
+                    || !saved_painter_chunk_ids.is_empty()
+                    || !saved_dev_chunk_ids.is_empty();
+                let (chunks, tl_snapshot_gz, reused_cache_gz) = if let Some(gz) = cached {
+                    (extract_chunks(), gz.to_vec(), true)
+                } else if has_chunks && crate::board::should_use_parallel_scan(final_cells.len()) {
+                    let (gz, chunks) = rayon::join(compress, extract_chunks);
+                    (chunks, gz?, false)
+                } else {
+                    (extract_chunks(), compress()?, false)
+                };
+                let (chunk_payloads, painter_chunk_payloads, dev_chunk_payloads) = chunks;
                 Ok((
                     final_cells,
                     final_painters,

@@ -184,7 +184,7 @@ async fn tick_sync_and_phase_sync_broadcast_ap_unchanged_sentinel() {
 async fn tick_persists_changed_chunks_in_same_transaction_with_clean_dirty_flags() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams {
-        width: 250, height: 250,
+        width: 500, height: 500,
         land_ratio_pct: 50,
         continent_ratio_pct: 100,
         max_island_count: None,
@@ -192,7 +192,7 @@ async fn tick_persists_changed_chunks_in_same_transaction_with_clean_dirty_flags
         max_lake_area_pct: 5,
         seed: 22,
     };
-    let mut board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
+    let mut board = Board::from_terrain(500, 500, &vec![1u8; 500 * 500]);
     let core_idx = board.idx(20, 20);
     board.cells[core_idx].faction_id = 1;
     board.cells[core_idx].color_id = 4;
@@ -233,6 +233,13 @@ async fn tick_persists_changed_chunks_in_same_transaction_with_clean_dirty_flags
         reloaded.cells[reloaded.idx(21, 20)].assimilation_ticks(),
         1
     );
+    // 保存チャンクと並行して圧縮したスナップショットも同じ確定盤面を表す。
+    let cache = state.snapshot_cache.read();
+    let snapshot = cache.as_ref().unwrap();
+    let raw = crate::timelapse::reconstruct_frame_raw_from_chain(
+        500, 500, &snapshot.gz_bytes, &[],
+    ).unwrap();
+    assert_eq!(raw, reloaded.as_bytes_le().as_ref());
 }
 
 #[tokio::test]
