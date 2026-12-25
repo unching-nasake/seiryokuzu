@@ -68,6 +68,12 @@ export class BoardGLRenderer {
   private devUploadVersion = 0;
   public get developmentRevision() { return this.devUploadVersion; }
   public boardRevision = 0;
+  public fullBoardRevision = 0;
+  public visibleLayerRevision = 0;
+  public visibleDevRevision = 0;
+  public get lastQueuedSabSeq() {
+    return this.pendingDirtyRects.length ? this.pendingDirtyRects.at(-1)?.writtenSeq : this.lastCommittedSabSeq;
+  }
   private plainFactionColors: Map<number, number> | null = null;
   private factionMetaBuf = new Uint8Array(256 * 256 * 4);
   private metadataIds = new Set<number>();
@@ -823,6 +829,7 @@ export class BoardGLRenderer {
     this.boardHeight = newHeight;
     if (pixels) {
       this.boardRevision++;
+      this.fullBoardRevision++;
       this.applyOldCoreState(pixels, knownHasOldCore);
     } else {
       this.knownHasOldCore = null;
@@ -1067,6 +1074,7 @@ export class BoardGLRenderer {
     }
     this._lastCommittedSabSeq = committedSeq;
     this.boardRevision++;
+    this.fullBoardRevision++;
     this.applyOldCoreState(uploadData, knownHasOldCore);
     this.pendingUpload = null;
     this.pendingDirtyRects = [];
@@ -1980,6 +1988,7 @@ export class BoardGLRenderer {
     } else if (this.lastDevBufferGen !== null) {
       this.committedDevBufferGen = this.lastDevBufferGen;
     }
+    this.visibleDevRevision++;
     this.devUploadVersion += 1;
     if (this._overlayMode === 7 && !this.renderingFrame) {
       this.requestRender();
@@ -2100,6 +2109,11 @@ export class BoardGLRenderer {
       this.committedDevBufferGen = bufferGen;
     }
     this.devUploadVersion += 1;
+    const size = this.getCssSize();
+    const { cx, cy, zoom } = this.camera;
+    const dx = size.width / (2 * zoom), dy = size.height / (2 * zoom);
+    if (rects.some(r => r.minX <= Math.floor(cx + dx) && r.maxX >= Math.floor(cx - dx) &&
+        r.minY <= Math.floor(cy + dy) && r.maxY >= Math.floor(cy - dy))) this.visibleDevRevision++;
     if (this._overlayMode === 7 && !this.renderingFrame) {
       this.requestRender();
     }

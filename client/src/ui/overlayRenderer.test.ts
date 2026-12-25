@@ -420,6 +420,23 @@ describe('renderOverlayFrame', () => {
       vi.unstubAllGlobals();
     }
 
+    const liveFrame = { ...pulseBase, fullBoardRevision: 1, visibleLayerRevision: 0, labelDirty: false };
+    renderOverlayFrame(liveFrame);
+    const original = liveFrame.cache.placedLabels;
+    vi.mocked(ctx.fillText).mockClear();
+    for (let seq = 2; seq <= 200; seq += 2) {
+      renderOverlayFrame({ ...liveFrame, committedSabSeq: seq, boardRevision: seq });
+    }
+    expect(ctx.fillText).not.toHaveBeenCalled();
+    renderOverlayFrame({ ...liveFrame, labelDirty: true, relationViewerFactionId: 2 });
+    expect(liveFrame.cache.placedLabels).toBe(original);
+    expect(ctx.fillText).toHaveBeenCalled();
+    renderOverlayFrame({ ...liveFrame, fullBoardRevision: 2 });
+    expect(liveFrame.cache.placedLabels).not.toBe(original);
+    const afterReset = liveFrame.cache.placedLabels;
+    renderOverlayFrame({ ...liveFrame, fullBoardRevision: 2, cam: { ...liveFrame.cam, cx: 60 } });
+    expect(liveFrame.cache.placedLabels).not.toBe(afterReset);
+
     const pulse = {
       ...pulseBase,
       labelDirty: false,
@@ -1664,6 +1681,18 @@ describe('drawAutoPaintOverlay', () => {
     const res3 = renderOverlayFrame(baseParams);
     expect(res3.needsRetryRedraw).toBe(false);
     expect(drawnTexts).toEqual(['5']);
+
+    const stable = { ...baseParams, labelDirty: false, fullBoardRevision: 1, devRevision: 1 };
+    renderOverlayFrame(stable);
+    drawnTexts.length = 0;
+    for (let i = 1; i <= 100; i++) {
+      Atomics.store(ctrl, 0, 2 + i * 2);
+      renderOverlayFrame({ ...stable, committedSabSeq: 2 + i * 2, boardRevision: i });
+    }
+    expect(drawnTexts).toEqual([]);
+    committedDevCells[idx] = 6;
+    renderOverlayFrame({ ...stable, committedSabSeq: 202, devRevision: 2 });
+    expect(drawnTexts).toEqual(['6']);
   });
 
   it('モード7の高倍率表示で一括選択の文字(+3)があるマスだけ開発度数字を省略し非選択マスは保持する', () => {

@@ -429,7 +429,7 @@ function finalizeDirtyRectUpdate(
   }
 ): void {
   const { params, renderer } = deps;
-  const beforeSeq = renderer.lastCommittedSabSeq;
+  const beforeSeq = renderer.lastQueuedSabSeq ?? renderer.lastCommittedSabSeq;
   const rects = msg.gpuDirtyRects ?? msg.dirtyRects;
   if (msg.gpuDirtyRects && !renderer.acceptGpuBatch(buf.gpuTex, buf.ctrl, msg.writtenSeq, !rects?.length)) {
     // 空差分または全量同期済み。生セルの購読者には引き続き通知する。
@@ -462,7 +462,7 @@ function finalizeDirtyRectUpdate(
       msg.dirtyRects?.length ? msg.dirtyRects : [{ minX, minY, maxX, maxY }]);
   }
   const needsLayerRedraw = () => {
-    if (renderer.overlayMode !== 2 || renderer.camera.zoom < LAYER_HEATMAP_VALUE_MIN_ZOOM) return false;
+    if ((renderer.overlayMode !== 2 && renderer.overlayMode !== 7) || renderer.camera.zoom < LAYER_HEATMAP_VALUE_MIN_ZOOM) return false;
     // 旧形式・世代欠落では差分範囲だけで表示の一致を保証できない。
     const seq = beforeSeq;
     if (msg.layerBounds === undefined || (buf.sabEnabled && msg.writtenSeq === undefined) ||
@@ -480,8 +480,13 @@ function finalizeDirtyRectUpdate(
     params.autoPaintEditActiveRef.current &&
     params.autoPaintRectDragRef?.current?.active &&
     params.autoPaintRectDragRef.current.kind === 'capture';
+  const layerDirty = needsLayerRedraw();
+  if (layerDirty) {
+    if (renderer.overlayMode === 7) renderer.visibleDevRevision++;
+    else renderer.visibleLayerRevision++;
+  }
   if (
-    needsLayerRedraw() ||
+    layerDirty ||
     params.cessionEditActiveRef.current ||
     Boolean(params.cessionPreviewRef.current) ||
     Boolean(params.ceasefirePreviewRef?.current) ||
