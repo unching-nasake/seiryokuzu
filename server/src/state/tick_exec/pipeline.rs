@@ -132,6 +132,12 @@ impl AppState {
     ) -> Result<TickSummary, String> {
         // action_mutex 保持時間の内訳を計測する
         let lock_started = Instant::now();
+        // users.id は AUTOINCREMENT。最初の短い読取で登録済みIDの上限のみを固定し、
+        // 盤面計算・決算の間は登録TXを待たせない。
+        let refill_through: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id),0) FROM users")
+            .fetch_one(&self.pool).await.map_err(|e| format!("AP補充境界取得失敗: {e}"))?;
+        #[cfg(test)]
+        self.wait_refill_gate(0).await;
         let season_id = self.current_season_id();
         let expected_gen = self.map_generation.load(Ordering::Acquire);
         let target_now = now.unwrap_or_else(Utc::now);
@@ -528,11 +534,13 @@ impl AppState {
                     .map(|(&k, &v)| (k, v))
                     .collect()
             };
-            self.compute_ap_refill_gains(eff_refill_min, eff_refill_max, &ap_refill_points)
+            self.compute_ap_refill_gains(refill_through, eff_refill_min, eff_refill_max, &ap_refill_points)
                 .await?
         } else {
             Vec::new()
         };
+        #[cfg(test)]
+        self.wait_refill_gate(1).await;
         let ap_bonus_map: HashMap<i64, i64> = ap_gains.iter().copied().collect();
 
         // Step 5 盤面ティック・決算後の状態に対して自動塗りシミュレーションを実行（最終凍結ティック・開幕直後はスキップ）

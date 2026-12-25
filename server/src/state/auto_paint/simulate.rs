@@ -422,12 +422,14 @@ impl AppState {
     /// 全ユーザーの AP 補充量を算出する（DB 書き込みは行わない。赤字勢力メンバーは端数切り捨てで半減）
     pub(in crate::state) async fn compute_ap_refill_gains(
         &self,
+        refill_through: i64,
         refill_min: i64,
         refill_max: i64,
         faction_points: &HashMap<i64, i64>,
     ) -> Result<Vec<(i64, i64)>, String> {
         let user_rows: Vec<(i64, i64)> =
-            sqlx::query_as("SELECT id, COALESCE(faction_id, 0) FROM users")
+            sqlx::query_as("SELECT id, COALESCE(faction_id, 0) FROM users WHERE id <= ?")
+                .bind(refill_through)
                 .fetch_all(&self.pool)
                 .await
                 .map_err(|e| format!("ユーザー取得失敗: {}", e))?;

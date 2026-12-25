@@ -869,3 +869,43 @@ async fn issue9_hourly_tick_event_includes_is_manual_flag() {
     }
     assert_eq!(scheduled_flag, Some(false), "定期Tickイベントは is_manual=false を含むべきです");
 }
+
+#[tokio::test]
+async fn refill_uses_tick_start_registration_boundary() {
+    for max in [10, 15] {
+        let state = AppState::new(test_config(), init_memory_db().await.unwrap(),
+            Board::from_terrain(50,50,&[1;2500]), MapGenParams::default_with_seed(1), 1);
+        *state.phase_override.write() = Some(SeasonPhase::Active);
+        {
+            let mut cfg = state.ap_config.write();
+            cfg.refill_min = 10;
+            cfg.refill_max = max;
+            cfg.max_ap = 100;
+        }
+        let register = |name: &'static str| sqlx::query(
+            "INSERT INTO users(username,password_hash,ap,created_at) VALUES(?,'h',0,'2026')",
+        ).bind(name).execute(&state.pool);
+        register("before").await.unwrap();
+        let gates = state.refill_gates.each_ref().map(|slot| {
+            let pair = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+            *slot.lock() = Some(pair.clone());
+            pair
+        });
+        let registrations = async {
+            for ((arrived,resume), name) in gates.into_iter().zip(["during","after"]) {
+                arrived.notified().await;
+                register(name).await.unwrap();
+                resume.notify_one();
+            }
+        };
+        let (result, ()) = tokio::join!(state.execute_hourly_tick(true), registrations);
+        result.unwrap();
+        let read = || sqlx::query_scalar::<_,i64>("SELECT ap FROM users ORDER BY id").fetch_all(&state.pool);
+        let first = read().await.unwrap();
+        assert!((10..=max).contains(&first[0]));
+        assert_eq!(&first[1..], &[0,0]);
+        state.execute_hourly_tick(true).await.unwrap();
+        let second = read().await.unwrap();
+        assert!(second[1..].iter().all(|v| (10..=max).contains(v)));
+    }
+}

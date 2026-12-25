@@ -325,6 +325,8 @@ pub struct AppState {
     #[cfg(test)]
     pub(crate) rankings_counted_hook: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     #[cfg(test)]
+    refill_gates: [Mutex<Option<(Arc<Notify>, Arc<Notify>)>>; 2],
+    #[cfg(test)]
     pub(crate) tick_extinction_committed_hook: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     #[cfg(test)]
     pub(crate) annexation_committed_hook: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
@@ -475,6 +477,15 @@ async fn save_setting_tx(
 }
 
 impl AppState {
+    #[cfg(test)]
+    async fn wait_refill_gate(&self, phase: usize) {
+        let gate = self.refill_gates[phase].lock().take();
+        if let Some((arrived, resume)) = gate {
+            arrived.notify_one();
+            resume.notified().await;
+        }
+    }
+
     #[cfg(test)]
     pub fn new(
         config: Config,
@@ -659,6 +670,8 @@ impl AppState {
             abandon_plan_hook: Mutex::new(None),
             #[cfg(test)]
             rankings_counted_hook: Mutex::new(None),
+            #[cfg(test)]
+            refill_gates: Default::default(),
             #[cfg(test)]
             tick_extinction_committed_hook: Mutex::new(None),
             #[cfg(test)]
