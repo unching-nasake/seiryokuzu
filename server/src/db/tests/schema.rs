@@ -32,6 +32,17 @@ async fn join_invited_records_all_newly_active_factions_once() {
     assert_eq!(history[1]["entrants"], serde_json::json!([2, 4]));
     assert_eq!(history[1]["peak"], 4);
     assert_eq!(history[1]["round"], 1);
+
+    // 録画イベント war_joined にも初参戦者全員 [2, 4] が記録され、既交戦の D1(3) は含まれない
+    let payload_raw: String = sqlx::query_scalar(
+        "SELECT payload_json FROM timelapse_events WHERE season_id = 1 AND kind = 'war_joined' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&mut *db)
+    .await
+    .unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&payload_raw).unwrap();
+    assert_eq!(payload["entrants"], serde_json::json!([2, 4]));
+    assert_eq!(payload["faction_id"], 2);
 }
 
 #[tokio::test]
