@@ -258,8 +258,17 @@ describe('AutoPaintModal', () => {
   });
 
   it('範囲とマスを追加して409になっても再取得後に同じ対象を再送できる', async () => {
-    const { refresh } = await mountTargets();
-    const update = vi.spyOn(api, 'updateAutoPaint').mockRejectedValue(new ApiError(409, '競合'));
+    const { refresh } = await mountTargets({ auto_paint_version: 3 });
+    let version = 4;
+    const update = vi.spyOn(api, 'updateAutoPaint').mockImplementation(async payload => {
+      if (payload.base_version !== version) throw new ApiError(409, '競合');
+      return {
+        ok: true, auto_paint_enabled: true, auto_paint_target_layers: 2,
+        auto_paint_pct: 50, auto_paint_ap_mode: 'ratio', auto_paint_reserve_ap: 0,
+        auto_paint_mode: 'targeted', auto_paint_strategy: 'default', auto_paint_strategy_faction_id: 0,
+        auto_paint_targets: payload.targets!, auto_paint_version: ++version,
+      };
+    });
     for (const key of ['x1', 'y1', 'x2', 'y2', 'x', 'y']) await input(key, '3');
     await click('設定保存');
     expect(update).not.toHaveBeenCalled();
@@ -269,15 +278,36 @@ describe('AutoPaintModal', () => {
     expect(update.mock.calls[0][0].targets).toEqual({
       rects: [{ x1: 3, y1: 3, x2: 3, y2: 3 }], cells: [{ x: 3, y: 3 }],
     });
-    update.mockResolvedValueOnce({
-      ok: true, auto_paint_enabled: true, auto_paint_target_layers: 2,
-      auto_paint_pct: 50, auto_paint_ap_mode: 'ratio', auto_paint_reserve_ap: 0,
-      auto_paint_mode: 'targeted', auto_paint_strategy: 'default', auto_paint_strategy_faction_id: 0,
-      auto_paint_targets: update.mock.calls[0][0].targets!, auto_paint_version: 4,
-    });
+    const other = { rects: [], cells: [{ x: 7, y: 8 }] };
+    await mountTargets({ auto_paint_version: 4, auto_paint_targets: other });
+    expect(update).toHaveBeenCalledOnce();
+    await click('下書きを最新の版に適用');
+    expect(update).toHaveBeenCalledOnce();
+    version = 5;
     await click('設定保存');
-    expect(update.mock.calls[1][0]).toEqual(update.mock.calls[0][0]);
+    expect(update.mock.calls[1][0]).toEqual({ ...update.mock.calls[0][0], base_version: 4 });
+    await mountTargets({ auto_paint_version: 5, auto_paint_targets: other });
+    await click('下書きを最新の版に適用');
+    await click('設定保存');
+    expect(update.mock.calls[2][0]).toEqual({ ...update.mock.calls[0][0], base_version: 5 });
     expect(container.textContent).toContain('保存しました');
+  });
+
+  it('競合後に最新設定を採用すると別端末の座標を維持して送信しない', async () => {
+    const update = vi.spyOn(api, 'updateAutoPaint').mockRejectedValue(new ApiError(409, '競合'));
+    await mountTargets({ auto_paint_version: 3 });
+    await input('x', '1');
+    await input('y', '2');
+    await click('マス追加');
+    await click('設定保存');
+    const other = { rects: [], cells: [{ x: 7, y: 8 }] };
+    await mountTargets({ auto_paint_version: 4, auto_paint_targets: other });
+    expect(container.textContent).toContain('(7,8)');
+    expect(container.textContent).toContain('(1,2)');
+    await click('最新設定を採用');
+    expect(update).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain('保存済み');
+    expect(container.textContent).not.toContain('下書きを最新の版に適用');
   });
 
   it('色の更新後は未追加扱いせず、一括削除だけを順序ごと戻す', async () => {
@@ -627,7 +657,7 @@ describe('AutoPaintModal', () => {
       .mockReturnValueOnce(deferredNet.promise)
       .mockReturnValueOnce(deferredOk.promise);
 
-    render(
+    const show = (user: UserProfile) => render(
       <AutoPaintModal
         user={user}
         draftAutoPaint={draft}
@@ -648,6 +678,7 @@ describe('AutoPaintModal', () => {
       />,
       container as unknown as Element
     );
+    show(user);
     await flushEffects();
 
     // 1回目: 応答保留中に閉じる操作を試す → 閉じずに通知し、409 失敗後も座標・設定を保持する
@@ -663,6 +694,10 @@ describe('AutoPaintModal', () => {
     expect(findButtonsByText(container, '(4,7)')).toHaveLength(1);
     expect(onClearDraft).not.toHaveBeenCalled();
 
+    expect(findButtonsByText(container, '設定保存')).toHaveLength(0);
+    show({ ...user, auto_paint_version: 4, auto_paint_targets: { rects: [], cells: [{ x: 1, y: 1 }] } });
+    await flushEffects();
+    await click('下書きを最新の版に適用');
     // 2回目: 通信失敗後も座標・設定を保持する
     findButtonsByText(container, '設定保存')[0].click();
     await flushEffects();
@@ -689,10 +724,10 @@ describe('AutoPaintModal', () => {
       auto_paint_targets: targets,
       auto_paint_strategy: 'invade',
       auto_paint_strategy_faction_id: 2,
-      auto_paint_version: 4,
+      auto_paint_version: 5,
     });
     await flushEffects();
-    expect(updateSpy).toHaveBeenCalledTimes(3);
+    expect(updateSpy.mock.calls.map(([p]) => p.base_version)).toEqual([3, 4, 4]);
     expect(onClearDraft).toHaveBeenCalledTimes(1);
   });
 

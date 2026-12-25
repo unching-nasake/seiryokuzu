@@ -64,6 +64,18 @@ function isAutoPaintFieldEqual(a: AutoPaintDraft, b: AutoPaintDraft, key: AutoPa
   return a[key] === b[key];
 }
 
+function describeSettings(draft: AutoPaintDraft) {
+  const strategy = { default: 'デフォルト', invade: '侵攻', defend: '防衛' }[draft.strategy];
+  const mode = draft.mode === 'all' ? `通常 / ${strategy} ${draft.strategy_faction_id ? '#' + draft.strategy_faction_id : ''}` : '範囲';
+  const ap = formatAutoPaintApSummary(draft.ap_mode, draft.pct, draft.reserve_ap);
+  const color = (id?: number | null) => id == null ? '' : ` 色#${id}`;
+  const coords = [
+    ...draft.targets.rects.map(r => `(${r.x1},${r.y1})〜(${r.x2},${r.y2})${color(r.color_id)}`),
+    ...draft.targets.cells.map(c => `(${c.x},${c.y})${color(c.color_id)}`),
+  ].join('、');
+  return `${draft.enabled ? 'ON' : 'OFF'} / ${mode} / ${ap} / ${draft.target_layers || '上限'}層 / 支援${draft.targets.alliance_support === false ? 'OFF' : 'ON'} / ${coords || '対象なし'}`;
+}
+
 export interface AutoPaintModalProps {
   user: UserProfile | null;
   myFaction: FactionSummary | null;
@@ -182,6 +194,7 @@ export function AutoPaintModal({
   );
   // Escape 閉じ優先順位（layerPickerOpen → colorPickerTarget → 下書き保護付きモーダルクローズ）のため親で保持
   const [colorPickerTarget, setColorPickerTarget] = useState<ColorPickerTarget | null>(null);
+  const [conflictVersion, setConflictVersion] = useState(resumed?.conflictVersion);
   const [busy, setBusy] = useState(false);
   // Preact state の非同期反映による連打・重複送信を防ぐための同期排他フラグ
   const busyRef = useRef(false);
@@ -572,6 +585,7 @@ export function AutoPaintModal({
     editBase: editBaseRef.current,
     baseVersion: editBaseVersionRef.current,
     fieldVersions: { ...fieldVersionsRef.current },
+    conflictVersion,
     targets: cloneAutoPaintTargets(targets),
   });
 
@@ -637,8 +651,16 @@ export function AutoPaintModal({
     };
   }, [closeHandlerRef]);
 
-  const handleDiscardChanges = () => {
+  const acceptBaseline = () => {
+    editBaseRef.current = savedBaseline;
+    editBaseVersionRef.current = user?.auto_paint_version;
+    fieldVersionsRef.current = {};
+    setConflictVersion(undefined);
     setResult(null);
+  };
+
+  const handleDiscardChanges = () => {
+    acceptBaseline();
     manual.clear();
     manual.setCellColor(null);
     manual.setRectColor(null);
@@ -670,7 +692,7 @@ export function AutoPaintModal({
     strategyFactionId: number = autoPaintStrategyFactionId,
     saveOptions?: { offOnly?: boolean }
   ) => {
-    if (busyRef.current || isPhaseLocked) return;
+    if (busyRef.current || isPhaseLocked || (conflictVersion !== undefined && !saveOptions?.offOnly)) return;
     const offOnly = Boolean(saveOptions?.offOnly);
     if (
       !offOnly &&
@@ -853,6 +875,7 @@ export function AutoPaintModal({
       }
       if (mountedRef.current) setResult('failure');
       if (err instanceof ApiError && err.status === 409) {
+        if (mountedRef.current) setConflictVersion(patchPayload.base_version ?? 0);
         void onRefresh().catch(() => {});
       }
       onToast((err as Error).message, 'error');
@@ -1174,7 +1197,7 @@ export function AutoPaintModal({
                       subscribeSummary={subscribeSummary}
                       summarizeTargets={summarizeTargets}
                       onRecordRecentColor={onRecordRecentColor}
-                      onStartMapSelectAutoPaint={onStartMapSelectAutoPaint && ((draft, tool) =>
+                      onStartMapSelectAutoPaint={conflictVersion !== undefined ? undefined : onStartMapSelectAutoPaint && ((draft, tool) =>
                         onStartMapSelectAutoPaint({ ...snapshotDraft(), ...draft }, tool)
                       )}
                       timelapseMode={timelapseMode}
@@ -1221,7 +1244,33 @@ export function AutoPaintModal({
           </>
         )}
         </div>
-        {prompt && pending ? (
+        {conflictVersion !== undefined ? (
+          <div class="auto-paint-footer" role="alert">
+            <span>保存失敗。他の端末で設定が変更されました。下書きは保持しています。</span>
+            {user?.auto_paint_version !== undefined && user.auto_paint_version > conflictVersion ? (
+              <>
+                <details style={{ maxHeight: '25vh', overflow: 'auto', width: '100%' }}>
+                  <summary>最新設定（版 {user.auto_paint_version}）と下書きを比較</summary>
+                  <div style={{ overflowWrap: 'anywhere' }}>
+                    <strong>最新設定</strong> {describeSettings(savedBaseline)}
+                    <br /><strong>下書き</strong> {describeSettings(currentDraft)}
+                  </div>
+                </details>
+                <button type="button" class="btn btn-sm" disabled={busy} onClick={handleDiscardChanges}>
+                  最新設定を採用
+                </button>
+                <button type="button" class="btn btn-primary btn-sm" disabled={!editable} onClick={acceptBaseline}>
+                  下書きを最新の版に適用
+                </button>
+                <span>適用後に「設定保存」で確定します。範囲は一覧全体が置き換わります。</span>
+              </>
+            ) : (
+              <button type="button" class="btn btn-sm" onClick={() => void onRefresh().catch(() => {})}>
+                最新設定を再取得
+              </button>
+            )}
+          </div>
+        ) : prompt && pending ? (
           <div class="auto-paint-footer" role="group" aria-label="未追加の座標">
             <span role="alert">未追加の座標があります（{prompt}）</span>
             <button type="button" class="btn btn-primary btn-sm" disabled={!editable}
