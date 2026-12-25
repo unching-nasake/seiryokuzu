@@ -278,7 +278,11 @@ pub(super) async fn migrate_schema_v37(conn: &mut sqlx::SqliteConnection) -> Res
          LEFT JOIN signed_schedule_camps b ON b.schedule_rowid = s.rowid AND b.side = 1
          WHERE NOT EXISTS(SELECT 1 FROM signed_schedule_pairs p WHERE p.schedule_rowid=s.rowid)
          UNION ALL
-         SELECT s.*,json_group_array(json_array(j.faction_a,j.faction_b)),
+         SELECT s.*,(SELECT json_group_array(json_array(sp.faction_a,sp.faction_b))
+            FROM signed_schedule_pairs sp
+            JOIN war_members ma ON ma.war_id=s.war_id AND ma.fid=sp.faction_a AND ma.seat IS sp.seat_a
+            JOIN war_members mb ON mb.war_id=s.war_id AND mb.fid=sp.faction_b AND mb.seat IS sp.seat_b
+            WHERE sp.schedule_rowid=s.rowid),
             CASE WHEN p.sender_is_a THEN j.rep_a ELSE j.rep_b END AS rep1,
             CASE WHEN p.sender_is_a THEN j.rep_b ELSE j.rep_a END AS rep2
          FROM ceasefire_schedules s JOIN signed_schedule_pairs p ON p.schedule_rowid=s.rowid

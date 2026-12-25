@@ -771,6 +771,33 @@ async fn ended_protectorate_creates_no_new_war_or_wait_when_attacker_ally_joins(
 
     let addr: SocketAddr = "127.0.0.1:4205".parse().unwrap();
 
+    // 待機も交戦も署名時点のペアだけを終了する。
+    for (early, truce) in [(false, true), (true, true), (true, false), (false, false)] {
+        let (state, _, war, now) = setup(false, false).await;
+        let mut tx = state.pool.begin().await.unwrap();
+        if truce {
+            sqlx::query("INSERT INTO diplomacy_truces(season_id,faction_a,faction_b,remaining_ticks,started_at) VALUES(1,2,4,5,?)")
+                .bind(&now).execute(&mut *tx).await.unwrap();
+        }
+        for before in [true, false] {
+            if before == early {
+                assert!(crate::db::wars::join_invited_at_tick(&mut tx, 1, war, 2, &now, 2).await.unwrap());
+            }
+            if before {
+                sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick) VALUES(1,?,1,4,1)")
+                    .bind(war).execute(&mut *tx).await.unwrap();
+            }
+        }
+        sqlx::query("UPDATE membership_clock SET ticks=2").execute(&mut *tx).await.unwrap();
+        let rules = *state.game_rules.read();
+        crate::db::ceasefires::advance_at_tick(&mut tx, 1, rules, 2).await.unwrap();
+        sqlx::query("DELETE FROM diplomacy_truces WHERE faction_a=2 AND faction_b=4").execute(&mut *tx).await.unwrap();
+        assert_eq!(crate::db::wars::resume_at_tick(&mut tx, 1, 2, 4, 6).await.unwrap(), truce && !early);
+        let pairs: Vec<(i64,i64)> = sqlx::query_as("SELECT faction_a,faction_b FROM diplomacy_wars ORDER BY 1,2")
+            .fetch_all(&mut *tx).await.unwrap();
+        assert_eq!(pairs, if early { vec![(1,3),(2,3)] } else { vec![(1,3),(2,3),(2,4)] });
+    }
+
     // ケース1: AがPを攻撃(SはAと不可侵) → 保護解除 → Bが参戦
     // 宗主国Sが同盟加盟中でも、終了した旧保護関係だけを理由に新規交戦・待機は作らない。
     for with_suz_alliance in [false, true] {

@@ -1000,6 +1000,8 @@ async fn end_joint_scope(
     sqlx::query(
         "DELETE FROM war_wait
          WHERE war_id = ?1
+           AND (?4 IS NULL OR (min(attacker,defender),max(attacker,defender)) IN
+               (SELECT value->>0,value->>1 FROM json_each(?4)))
            AND EXISTS (
              SELECT 1
              FROM war_roster a
