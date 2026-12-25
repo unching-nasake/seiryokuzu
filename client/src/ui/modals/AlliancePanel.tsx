@@ -90,10 +90,44 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
   const remaining = diplomacy.alliance_rejoin_remaining_ticks ?? 0;
   const full = (a: Alliance) => limit > 0 && a.members.length >= limit;
   const enemies = new Set<number>();
+  const warPairs = new Map<number, Set<number>>();
+  const addWarPair = (a: number, b: number) => {
+    let s = warPairs.get(a);
+    if (!s) { s = new Set<number>(); warPairs.set(a, s); }
+    s.add(b);
+  };
   for (const w of diplomacy.wars) {
+    addWarPair(w.faction_a, w.faction_b);
+    addWarPair(w.faction_b, w.faction_a);
     if (w.faction_a === fid) enemies.add(w.faction_b);
     if (w.faction_b === fid) enemies.add(w.faction_a);
   }
+  const protectoratesBySuzerain = new Map<number, number[]>();
+  for (const p of diplomacy.protectorates ?? []) {
+    const list = protectoratesBySuzerain.get(p.suzerain_faction_id) ?? [];
+    list.push(p.protectorate_faction_id);
+    protectoratesBySuzerain.set(p.suzerain_faction_id, list);
+  }
+  const isAtWar = (a: number, b: number) => warPairs.get(a)?.has(b) ?? false;
+  // 実際の加盟条件（check_join）と同じく、直接交戦および保護国を含む両方向の交戦を判定する。
+  const joinWarReason = (a: Alliance, candidateFid: number, directMsg: string): string => {
+    if (a.members.some(m => isAtWar(candidateFid, m))) return directMsg;
+    const candProts = protectoratesBySuzerain.get(candidateFid) ?? [];
+    for (const m of a.members) {
+      if (candProts.some(p => isAtWar(p, m))) {
+        return '保護国と交戦中の勢力が関係する同盟には参加できません';
+      }
+      const memberProts = protectoratesBySuzerain.get(m) ?? [];
+      if (memberProts.some(p => isAtWar(p, candidateFid))) {
+        return '保護国と交戦中の勢力が関係する同盟には参加できません';
+      }
+    }
+    return '';
+  };
+  const memberSeatOf = (a: Alliance, memberFid: number): number | undefined => {
+    const idx = a.members.indexOf(memberFid);
+    return idx >= 0 ? a.member_seats?.[idx] : undefined;
+  };
   const [target, setTarget] = useState(0);
   const [destination, setDestination] = useState(0);
   const alliances = diplomacy.alliances ?? [];
@@ -125,7 +159,7 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
     const a = alliances.find(a => a.id === i.alliance_id);
     if (!a) return null;
     const reason = suzerainId !== null ? unavailable : remaining > 0 ? `再加盟まであと${remaining} Tick` : full(a) ? '加盟上限に達しています'
-      : a.members.some(id => enemies.has(id)) ? '交戦相手が加盟しています' : '';
+      : joinWarReason(a, fid, '交戦相手が加盟しています');
     return <div class="notif-card" key={i.id}>
       <b><span class="color-dot" style={{background: PALETTE_HEX[a.color_id]}} />{a.name}</b> からの同盟招待
       <p>{a.members.map(factionName).join('・')}</p>
@@ -142,7 +176,7 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
     const reason = unavailable || (!selected ? (alliances.length ? '申請先を選んでください' : '申請できる同盟がありません')
       : invites.some(i => i.faction_id === fid && i.alliance_id === selected.id) ? '招待が届いています。招待から加盟してください'
       : remaining > 0 ? `再加盟まであと${remaining} Tick` : full(selected) ? '加盟上限に達しています'
-      : selected.members.some(id => enemies.has(id)) ? '交戦相手が加盟しています' : '');
+      : joinWarReason(selected, fid, '交戦相手が加盟しています'));
     return <>
       <div class="section-title">同盟未加盟</div>
       {incoming}
@@ -189,12 +223,13 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
   for (const r of received) taken.add(r.faction_id);
   const outgoing = invites.filter(i => i.alliance_id === mine.id);
   const cannotInvite = disabled || full(mine) || outgoing.length >= INVITE_LIMIT;
-  const candidates = factions.filter(f => !taken.has(f.id) && !opponents.has(f.id));
+  const candidates = factions.filter(f => !taken.has(f.id) && !joinWarReason(mine, f.id, '同盟員と交戦中です'));
   const validTarget = candidates.some(f => f.id === target);
   const alliance_id = mine.id;
   const cooldown = diplomacy.alliance_rejoin_cooldown_ticks ?? 0;
   const leaveWarning = cooldown > 0 ? `操作後${cooldown} Tickは同盟を設立・加盟できません。` : '';
   const warning = '交戦中の戦争は継続し、停戦は個別交渉になります。';
+  const mySeatId = memberSeatOf(mine, fid);
   return <>
     <div class="section-title"><span class="color-dot" style={{background: PALETTE_HEX[mine.color_id]}} />{mine.name}（{mine.members.length}{limit > 0 && ` / ${limit}`}勢力）</div>
     <p class="muted-note">防衛は自動参戦、侵略は任意参戦です。参戦時に設立保護が解除されます。</p>
@@ -203,20 +238,27 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
       <AllianceForm key={JSON.stringify([mine.id, fid, logoutId])}
         mine={mine} alliances={alliances} maxNameLen={maxNameLen} disabled={disabled} act={act} />
     </details>}
-    {mine.members.map((id, index) => <div key={id} class="notif-card">
-      <FactionLabel factionId={id} factionMap={map} /> {index === 0 && <b>盟主</b>}
-      {leader && id !== fid && <button class="btn btn-sm" disabled={disabled}
-        onClick={() => act({action:'transfer', alliance_id, faction_id:id},
-          factionName(id) + 'に盟主を委譲しますか？この同盟が交渉中の一括停戦提案は取り消されます。')}>盟主を委譲</button>}
-      {leader && id !== fid && <button class="btn btn-sm" disabled={disabled}
-        onClick={() => act({action:'remove', alliance_id, faction_id:id}, factionName(id) + 'を除名しますか？' + warning)}>除名</button>}
-    </div>)}
+    {mine.members.map((id, index) => {
+      const targetSeatId = mine.member_seats?.[index];
+      const seatFields = {
+        ...(mySeatId != null && { expected_member_id: mySeatId }),
+        ...(targetSeatId != null && { expected_target_member_id: targetSeatId }),
+      };
+      return <div key={id} class="notif-card">
+        <FactionLabel factionId={id} factionMap={map} /> {index === 0 && <b>盟主</b>}
+        {leader && id !== fid && <button class="btn btn-sm" disabled={disabled}
+          onClick={() => act({action:'transfer', alliance_id, faction_id:id, ...seatFields},
+            factionName(id) + 'に盟主を委譲しますか？この同盟が交渉中の一括停戦提案は取り消されます。')}>盟主を委譲</button>}
+        {leader && id !== fid && <button class="btn btn-sm" disabled={disabled}
+          onClick={() => act({action:'remove', alliance_id, faction_id:id, ...seatFields}, factionName(id) + 'を除名しますか？' + warning)}>除名</button>}
+      </div>;
+    })}
     {received.length > 0 && <>
       <div class="section-title">加盟申請（{received.length} / 10件）</div>
       <p>{leader ? '申請中の勢力は招待せず、ここで承認してください。' : '承認・却下は盟主勢力の勢力主・副主が行えます。'}</p>
       {received.map(r => {
         const reason = unavailable || (full(mine) ? '加盟上限に達しています'
-          : opponents.has(r.faction_id) ? '同盟員と交戦中です' : '');
+          : joinWarReason(mine, r.faction_id, '同盟員と交戦中です'));
         return <div key={r.id} class="notif-card">
           <FactionLabel factionId={r.faction_id} factionMap={map} />
           {leader && <>
@@ -245,7 +287,7 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
     {outgoing.map(i => <p key={i.id}>{factionName(i.faction_id)} に招待中{' '}
       {leader && <button class="btn btn-sm" disabled={disabled} onClick={() => act({action:'cancel', invite_id:i.id})}>取消</button>}</p>)}
     <div style={{marginTop:'16px'}}>
-      {manage && <button class="btn" disabled={disabled} onClick={() => act({action:'leave', alliance_id}, '同盟から脱退しますか？' + warning + leaveWarning)}>同盟を脱退</button>}{' '}
+      {manage && <button class="btn" disabled={disabled} onClick={() => act({action:'leave', alliance_id, ...(mySeatId != null && { expected_member_id: mySeatId })}, '同盟から脱退しますか？' + warning + leaveWarning)}>同盟を脱退</button>}{' '}
       {leader && <button class="btn btn-danger" disabled={disabled} onClick={() => act({action:'disband', alliance_id}, '同盟を解散しますか？' + warning + leaveWarning)}>同盟を解散</button>}
     </div>
   </>;

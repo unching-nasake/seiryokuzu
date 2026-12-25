@@ -462,4 +462,108 @@ describe('multiPaint (alliance & core)', () => {
     expect(separateSeaPlan.executable.map((e) => [e.x, e.y])).toEqual([[3, 1]]);
     expect(separateSeaPlan.skipped.map((s) => [s.x, s.y])).toEqual([[9, 5]]);
   });
+
+  it('仮接続で中核連結した同盟国の既存孤立港を、対象敵との共同参戦条件で絞って発進港に使う', () => {
+    const size = 12;
+    const buf = createLandBoard(size);
+    // y=2..3 を海にし、y=1 が沿岸になるようにする
+    for (let x = 0; x < size; x++) {
+      setCell(buf, size, x, 2, { land: false });
+      setCell(buf, size, x, 3, { land: false });
+    }
+    // A(1)は離れた中核(0,0)のみ（当該海域の港なし）。
+    setCell(buf, size, 0, 0, { factionId: 1, layers: 1, isCore: true });
+    // B(2)は中核(2,0)と、孤立した既存沿岸港(4,1)を持つ。間の(3,1)はC(3)の橋。
+    setCell(buf, size, 2, 0, { factionId: 2, layers: 1, isCore: true });
+    setCell(buf, size, 3, 1, { factionId: 3, layers: 1 });
+    setCell(buf, size, 4, 1, { factionId: 2, layers: 1 });
+    // 遠方の D(4) 沿岸 (10,1)
+    setCell(buf, size, 10, 1, { factionId: 4, layers: 1 });
+
+    const runWithAllies = (dAllies: number[]) =>
+      planMultiSelectExecution(
+        buf,
+        size,
+        [
+          { x: 3, y: 1 },
+          { x: 10, y: 1 },
+        ],
+        baseParams({
+          warFactionIds: new Set([3, 4]),
+          support: { allies: { 3: [2], 4: dAllies }, invitations: [] },
+          initialCoreRemaining: 0,
+          costConfig: {
+            ...DEFAULT_COST_CONFIG,
+            core_distance_threshold: 1,
+            core_distance_step: 1,
+            core_distance_rate: 1,
+          },
+        }),
+        (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+      );
+
+    // D(4) には A 単独交戦 -> B の既存孤立港(4,1)が中核連結しても D への発進港にはできない
+    const soloD = runWithAllies([]);
+    expect(soloD.executable.map((e) => [e.x, e.y])).toEqual([[3, 1]]);
+    expect(soloD.skipped.map((s) => [s.x, s.y])).toEqual([[10, 1]]);
+
+    // 対照: B も D(4) と共同参戦中 -> B の港(4,1)から D(10,1) への侵攻が見積もれる
+    const jointD = runWithAllies([2]);
+    expect(jointD.executable.map((e) => [e.x, e.y])).toEqual([
+      [3, 1],
+      [10, 1],
+    ]);
+    expect(jointD.skipped).toHaveLength(0);
+  });
+
+  it('仮同盟港の新設による補給回復を選択順[Q,P]でも[P→Q]として反映し、共同参戦外・異海域・非連結では不可を維持する', () => {
+    const size = 12;
+    const buf = createLandBoard(size);
+    // y=2..3 を海1、y=4 を陸の堤防にして y=5 を海2（異海域）に分ける
+    for (let x = 0; x < size; x++) {
+      setCell(buf, size, x, 2, { land: false });
+      setCell(buf, size, x, 3, { land: false });
+      setCell(buf, size, x, 5, { land: false });
+    }
+    // A(1)の中核は海1に面さない内陸(0,0)。遠隔の非中核島Q(9,1)は敵C(3)(10,1)に隣接し海1に面する
+    setCell(buf, size, 0, 0, { factionId: 1, layers: 1, isCore: true });
+    setCell(buf, size, 9, 1, { factionId: 1, layers: 1 });
+    setCell(buf, size, 10, 1, { factionId: 3, layers: 1 });
+    // B(2)の中核(2,0)に隣接する敵C(3)沿岸P(3,1)は海1に面する
+    setCell(buf, size, 2, 0, { factionId: 2, layers: 1, isCore: true });
+    setCell(buf, size, 3, 1, { factionId: 3, layers: 1 });
+
+    const run = (opts: { jointWithC: boolean; seaSupplySupport?: Record<string, number[]> }) =>
+      planMultiSelectExecution(
+        buf,
+        size,
+        [
+          { x: 9, y: 1 }, // Q: 当初無補給の自領重ね塗り
+          { x: 3, y: 1 }, // P: B領として取得するC沿岸
+        ],
+        baseParams({
+          warFactionIds: new Set([3]),
+          support: { allies: { 3: opts.jointWithC ? [2] : [] }, invitations: [] },
+          seaSupplySupport: opts.seaSupplySupport ?? (opts.jointWithC ? { '1:3': [2] } : {}),
+          initialCoreRemaining: 0,
+        }),
+        (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+      );
+
+    // 共同参戦中: [Q, P] の選択順でも P→Q で両方実行可能
+    const ok = run({ jointWithC: true });
+    expect(ok.executable.map((e) => [e.x, e.y])).toEqual([
+      [3, 1],
+      [9, 1],
+    ]);
+    expect(ok.skipped).toHaveLength(0);
+
+    // 共同参戦外: Q は補給回復せず不可を維持（P も B 隣接を使えないため不可）
+    const noSupport = run({ jointWithC: false });
+    expect(noSupport.executable).toHaveLength(0);
+    expect(noSupport.skipped.map((s) => [s.x, s.y])).toEqual([
+      [9, 1],
+      [3, 1],
+    ]);
+  });
 });

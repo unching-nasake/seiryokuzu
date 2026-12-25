@@ -342,8 +342,17 @@ export function formatTimelapseEventSummary(
     case 'war_pair_started':
       return { badge: '交戦', tone: 'war', text: `${fname(event.faction_a)} と ${fname(event.faction_b)} が不可侵満了で交戦開始` };
     case 'war_joined': {
-      const actor = fname(p.faction_id ?? event.faction_a);
+      const actorId = typeof p.faction_id === 'number' ? p.faction_id : event.faction_a;
+      const actor = fname(actorId);
+      const entrants = Array.isArray(p.entrants)
+        ? Array.from(new Set(p.entrants.filter((id): id is number => typeof id === 'number' && id > 0)))
+        : [];
+      const extraEntrants = entrants.filter((id) => id !== actorId);
       const reason = p.reason === 'truce_expired' ? '不可侵満了で自動参戦' : '同盟戦に参戦';
+      if (extraEntrants.length > 0) {
+        const extraNames = extraEntrants.map((id) => fname(id)).join('・');
+        return { badge: '参戦', tone: 'war', text: `${actor} が${reason}（同時参戦: ${extraNames}）` };
+      }
       return { badge: '参戦', tone: 'war', text: `${actor} が${reason}` };
     }
     case 'war_ended': {

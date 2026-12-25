@@ -307,3 +307,72 @@ it('領土ゼロで交戦中の加盟勢力も含めて加盟数・加盟名・�
     vi.unstubAllGlobals();
   }
 });
+
+it('外交スナップショットのない旧録画でも同盟履歴があれば同盟ドットと名前を表示し、空配列・未記録では捏造しない', () => {
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  const root = doc.body as unknown as Element;
+  const state = {
+    frameId: 3,
+    tickNumber: 12,
+    prev: null,
+    current: {
+      totalLandCells: 20,
+      occupiedCells: 10,
+      entries: [{ factionId: 1, territoryCount: 10 }],
+    },
+  };
+  const factionMap = new Map([[1, { id: 1, name: 'A国', color_id: 1 }]]);
+  const alliances = [{ id: 10, name: '旧連合', color_id: 4, members: [1] }];
+
+  try {
+    // 同盟履歴あり・外交スナップショットなし -> 同盟ドット・名前あり、交戦バッジなし
+    render(
+      <TimelapseLeaderboard
+        displayedFrameId={3}
+        state={state}
+        factionMap={factionMap}
+        hasDiplomacyData={false}
+        hasAllianceData={true}
+        alliances={alliances}
+      />,
+      root
+    );
+    expect(doc.body.findAll((el) => el.className.includes('tl-lb-ally-dot')).length).toBe(1);
+    expect(doc.body.findAll((el) => el.className.includes('tl-lb-name'))[0]?.getAttribute('title')).toContain('旧連合');
+    expect(doc.body.textContent).not.toContain('⚔');
+
+    // 解散後の明示空配列 -> 同盟ドット・交戦バッジなし
+    render(
+      <TimelapseLeaderboard
+        displayedFrameId={3}
+        state={state}
+        factionMap={factionMap}
+        hasDiplomacyData={false}
+        hasAllianceData={true}
+        alliances={[]}
+      />,
+      root
+    );
+    expect(doc.body.findAll((el) => el.className.includes('tl-lb-ally-dot')).length).toBe(0);
+    expect(doc.body.textContent).not.toContain('⚔');
+
+    // 完全未記録（null） -> 同盟ドット・交戦バッジなし
+    render(
+      <TimelapseLeaderboard
+        displayedFrameId={3}
+        state={state}
+        factionMap={factionMap}
+        hasDiplomacyData={false}
+        hasAllianceData={false}
+        alliances={null}
+      />,
+      root
+    );
+    expect(doc.body.findAll((el) => el.className.includes('tl-lb-ally-dot')).length).toBe(0);
+    expect(doc.body.textContent).not.toContain('⚔');
+  } finally {
+    render(null, root);
+    vi.unstubAllGlobals();
+  }
+});

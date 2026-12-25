@@ -1832,13 +1832,13 @@ async fn faction_create_leave_and_alliance_leave_verify_session_and_expected_fac
     let bad_ally_sess = change_alliance(
         ConnectInfo(next_addr()), State(state.clone()),
         actor_headers("tok_actor_a", "tok_actor_c", fid_a),
-        Json(crate::api::alliances::AllianceAction::Leave { alliance_id: aid }),
+        Json(crate::api::alliances::AllianceAction::Leave { alliance_id: aid, expected_member_id: None }),
     ).await;
     assert_eq!(bad_ally_sess.status(), StatusCode::CONFLICT);
     let bad_ally_fid = change_alliance(
         ConnectInfo(next_addr()), State(state.clone()),
         actor_headers("tok_actor_a", "tok_actor_a", fid_c),
-        Json(crate::api::alliances::AllianceAction::Leave { alliance_id: aid }),
+        Json(crate::api::alliances::AllianceAction::Leave { alliance_id: aid, expected_member_id: None }),
     ).await;
     assert_eq!(bad_ally_fid.status(), StatusCode::CONFLICT);
     assert_eq!(
@@ -1849,7 +1849,7 @@ async fn faction_create_leave_and_alliance_leave_verify_session_and_expected_fac
     let ok_ally_leave = change_alliance(
         ConnectInfo(next_addr()), State(state.clone()),
         actor_headers("tok_actor_a", "tok_actor_a", fid_a),
-        Json(crate::api::alliances::AllianceAction::Leave { alliance_id: aid }),
+        Json(crate::api::alliances::AllianceAction::Leave { alliance_id: aid, expected_member_id: None }),
     ).await;
     assert_eq!(ok_ally_leave.status(), StatusCode::OK);
     assert_eq!(

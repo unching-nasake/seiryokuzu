@@ -454,6 +454,7 @@ pub async fn join_invited_at_tick(
         "war_id": war,
         "reason": "invited",
         "targets": targets,
+        "entrants": entrants,
     });
     super::timelapse_diplomacy::record_timelapse_event_in_tx(
         &mut *db,

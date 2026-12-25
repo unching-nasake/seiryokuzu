@@ -2251,4 +2251,35 @@ describe('timelapse shared helpers', () => {
       '新帝国 が 青国 へ宣戦布告'
     );
   });
+
+  it('war_joined の同時参戦 entrants を1回ずつ表示し、旧形式も維持する', () => {
+    const factionMap = new Map([
+      [2, { id: 2, name: '攻撃同盟B', color_id: 2 }],
+      [4, { id: 4, name: '防衛同盟D', color_id: 4 }],
+    ]);
+    const withEntrants = {
+      id: 1,
+      tick_number: 5,
+      kind: 'war_joined' as const,
+      faction_a: 2,
+      faction_b: 3,
+      payload: { faction_id: 2, war_id: 1, reason: 'invited', targets: [3, 4], entrants: [2, 4, 4] },
+      created_at: 't1',
+    };
+    const legacy = {
+      id: 2,
+      tick_number: 6,
+      kind: 'war_joined' as const,
+      faction_a: 2,
+      faction_b: 3,
+      payload: { faction_id: 2, war_id: 1, reason: 'invited', targets: [3] },
+      created_at: 't2',
+    };
+    expect(formatTimelapseEventSummary(withEntrants, factionMap, 10).text).toBe(
+      '攻撃同盟B が同盟戦に参戦（同時参戦: 防衛同盟D）'
+    );
+    expect(formatTimelapseEventSummary(legacy, factionMap, 10).text).toBe(
+      '攻撃同盟B が同盟戦に参戦'
+    );
+  });
 });

@@ -161,3 +161,69 @@ pub(super) async fn migrate_schema_v35(conn: &mut sqlx::SqliteConnection) -> Res
     .await?;
     Ok(())
 }
+
+// 停戦予約(ceasefire_schedules)単位で署名時の両陣営を固定し、同一署名者の別陣営署名が過去予約を上書きしないようにする。
+pub(super) async fn migrate_schema_v36(conn: &mut sqlx::SqliteConnection) -> Result<(), sqlx::Error> {
+    for sql in [
+        "CREATE TABLE IF NOT EXISTS signed_schedule_camps(
+            schedule_rowid INTEGER NOT NULL,
+            side INTEGER NOT NULL,
+            alliance INTEGER,
+            PRIMARY KEY(schedule_rowid, side)
+        )",
+        "DROP TRIGGER IF EXISTS clear_signed_schedule",
+        "CREATE TRIGGER clear_signed_schedule AFTER DELETE ON ceasefire_schedules BEGIN
+            DELETE FROM signed_schedule_camps WHERE schedule_rowid = OLD.rowid;
+        END",
+        "DROP TRIGGER IF EXISTS sign_camps",
+        "CREATE TRIGGER sign_camps AFTER INSERT ON ceasefire_schedules WHEN NEW.war_id > 0 BEGIN
+            INSERT OR REPLACE INTO signed_schedule_camps(schedule_rowid, side, alliance)
+            SELECT NEW.rowid, 0, r.alliance_id
+            FROM war_roster r
+            WHERE r.war_id = NEW.war_id AND r.representative = NEW.sender
+            ORDER BY (r.fid = NEW.sender) DESC, (r.alliance_id IS NULL) ASC, r.alliance_id ASC
+            LIMIT 1;
+            INSERT OR REPLACE INTO signed_schedule_camps(schedule_rowid, side, alliance)
+            SELECT NEW.rowid, 1, r.alliance_id
+            FROM war_roster r
+            WHERE r.war_id = NEW.war_id AND r.representative = NEW.recipient
+            ORDER BY (r.fid = NEW.recipient) DESC, (r.alliance_id IS NULL) ASC, r.alliance_id ASC
+            LIMIT 1;
+        END",
+        // 旧 signed_camps は (war_id, signer) 単位で上書きされるため、同じ戦役内で単一予約にしか現れない署名者だけを安全に移行する。
+        "INSERT OR IGNORE INTO signed_schedule_camps(schedule_rowid, side, alliance)
+         SELECT s.rowid, 0, a.alliance
+         FROM ceasefire_schedules s
+         JOIN signed_camps a ON a.war_id = s.war_id AND a.signer = s.sender
+         WHERE s.war_id > 0
+           AND (SELECT COUNT(*) FROM ceasefire_schedules s2
+                WHERE s2.war_id = s.war_id AND s.sender IN (s2.sender, s2.recipient)) = 1",
+        "INSERT OR IGNORE INTO signed_schedule_camps(schedule_rowid, side, alliance)
+         SELECT s.rowid, 1, b.alliance
+         FROM ceasefire_schedules s
+         JOIN signed_camps b ON b.war_id = s.war_id AND b.signer = s.recipient
+         WHERE s.war_id > 0
+           AND (SELECT COUNT(*) FROM ceasefire_schedules s2
+                WHERE s2.war_id = s.war_id AND s.recipient IN (s2.sender, s2.recipient)) = 1",
+        "DROP VIEW IF EXISTS resolved_schedules",
+        "CREATE VIEW resolved_schedules AS SELECT s.*,
+            CASE
+                WHEN s.war_id = 0 THEN s.sender
+                WHEN a.schedule_rowid IS NULL THEN NULL
+                WHEN a.alliance IS NULL THEN s.sender
+                ELSE (SELECT faction_id FROM alliance_members WHERE alliance_id = a.alliance ORDER BY designated DESC, id LIMIT 1)
+            END rep1,
+            CASE
+                WHEN s.war_id = 0 THEN s.recipient
+                WHEN b.schedule_rowid IS NULL THEN NULL
+                WHEN b.alliance IS NULL THEN s.recipient
+                ELSE (SELECT faction_id FROM alliance_members WHERE alliance_id = b.alliance ORDER BY designated DESC, id LIMIT 1)
+            END rep2
+         FROM ceasefire_schedules s
+         LEFT JOIN signed_schedule_camps a ON a.schedule_rowid = s.rowid AND a.side = 0
+         LEFT JOIN signed_schedule_camps b ON b.schedule_rowid = s.rowid AND b.side = 1",
+    ] {
+        sqlx::query(sql).execute(&mut *conn).await?;
+    }
+    Ok(())
+}

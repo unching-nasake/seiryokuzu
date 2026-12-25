@@ -827,7 +827,8 @@ function isAnyCellSuppliedBfs(
   extraSuppliedKeys?: ReadonlySet<number>,
   unsuppliedKeys?: Set<number>,
   onBfsVisit?: () => void,
-  seaSupplySupport?: SeaSupplySupport
+  seaSupplySupport?: SeaSupplySupport,
+  extraCorePortSeasByFaction?: ReadonlyMap<number, ReadonlySet<number>>
 ): boolean {
   if (seeds.length === 0 || factionId <= 0) return false;
   let pendingSeedCount = 0;
@@ -939,8 +940,9 @@ function isAnyCellSuppliedBfs(
             seaRegionId,
             cache
           );
+          const allyVirtualPortSeas = extraCorePortSeasByFaction?.get(allyFid);
           for (const sid of touchedSeas) {
-            if (allyPortSeas.has(sid)) {
+            if (allyPortSeas.has(sid) || Boolean(allyVirtualPortSeas?.has(sid))) {
               return true;
             }
           }
@@ -971,7 +973,8 @@ export function isCellSupplied(
   extraSuppliedKeys?: ReadonlySet<number>,
   unsuppliedKeys?: Set<number>,
   onBfsVisit?: () => void,
-  seaSupplySupport?: SeaSupplySupport
+  seaSupplySupport?: SeaSupplySupport,
+  extraCorePortSeasByFaction?: ReadonlyMap<number, ReadonlySet<number>>
 ): boolean {
   if (
     factionId <= 0 ||
@@ -999,7 +1002,8 @@ export function isCellSupplied(
     extraSuppliedKeys,
     unsuppliedKeys,
     onBfsVisit,
-    seaSupplySupport
+    seaSupplySupport,
+    extraCorePortSeasByFaction
   );
 }
 

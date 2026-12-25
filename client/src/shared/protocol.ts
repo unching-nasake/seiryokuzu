@@ -1166,6 +1166,7 @@ export interface Alliance {
   name: string;
   color_id: number;
   members: number[]; // 先頭が盟主、以降は加盟順
+  member_seats?: number[]; // members と同じ順の加盟席ID
 }
 
 export type AllianceAction =
@@ -1175,10 +1176,13 @@ export type AllianceAction =
   | { action: 'create'; name: string; color_id: number }
   | { action: 'update'; alliance_id: number; name?: string; expected_name?: string;
       color_id?: number; expected_color_id?: number }
-  | { action: 'invite' | 'remove' | 'transfer'; alliance_id: number; faction_id: number }
+  | { action: 'invite'; alliance_id: number; faction_id: number }
+  | { action: 'remove' | 'transfer'; alliance_id: number; faction_id: number;
+      expected_member_id?: number; expected_target_member_id?: number }
   | { action: 'respond'; invite_id: number; accept: boolean }
   | { action: 'cancel'; invite_id: number }
-  | { action: 'leave' | 'disband'; alliance_id: number };
+  | { action: 'leave'; alliance_id: number; expected_member_id?: number }
+  | { action: 'disband'; alliance_id: number };
 
 export interface WarParticipant {
   id: number;
