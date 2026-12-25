@@ -230,6 +230,7 @@ async fn distribute_faction_ap_validates_role_conditions_floor_division_caps_and
         expected_refill_max: Some(100),
         expected_distribution_ticks: Some(100),
         expected_member_count: Some(3),
+        expected_cooldown_ticks: Some(10),
     };
 
     // 操作ID必須（欠落時は 400）
@@ -291,6 +292,17 @@ async fn distribute_faction_ap_validates_role_conditions_floor_division_caps_and
     .await;
     assert_eq!(st_br, StatusCode::CONFLICT);
     assert_eq!(b_br["code"], "point_distribution_range_changed");
+
+    let mut stale = logout_headers("tok_la");
+    stale.insert("x-idempotency-key", HeaderValue::from_static("dist-old-cooldown"));
+    state.game_rules.write().point_ap_grant_cooldown_ticks = 1000;
+    let rejected = distribute_faction_ap_with_sampler(
+        addr, Arc::clone(&state), stale, 1,
+        DistributeFactionApPayload { expected_cooldown_ticks: Some(0), ..base_payload() },
+        |_, _, _| panic!("待機変更時に抽選しない"),
+    ).await;
+    assert_eq!(rejected.status(), StatusCode::CONFLICT);
+    state.game_rules.write().point_ap_grant_cooldown_ticks = 10;
 
     // 確認後の人数変更 -> 409 point_distribution_members_changed、消費なし
     let mut h_bad_mem = logout_headers("tok_la");
@@ -377,6 +389,7 @@ async fn distribute_faction_ap_validates_role_conditions_floor_division_caps_and
     assert!(saw_pts_ev);
 
     // 価格・人数・CD状態が変わった後に同一操作IDで再送しても再抽選・二重課金せず保存済み結果を返す
+    state.game_rules.write().point_ap_grant_cooldown_ticks = 1000;
     state.game_rules.write().point_ap_distribution_cost = 50_000;
     sqlx::query("UPDATE factions SET ap_grant_cooldown_ticks = 0, points = 100000 WHERE id = 1")
         .execute(&state.pool)
@@ -457,6 +470,7 @@ async fn distribute_check_only_cancels_late_original_purchase_preventing_double_
         expected_refill_max: Some(50),
         expected_distribution_ticks: Some(100),
         expected_member_count: Some(2),
+        expected_cooldown_ticks: None,
     };
 
     // 1) 購入Aを排他取得前でゲート保留する
@@ -613,6 +627,7 @@ async fn distribute_faction_ap_zero_actual_skips_charge_cooldown_and_saves_resul
         expected_refill_max: Some(50),
         expected_distribution_ticks: Some(100),
         expected_member_count: Some(2),
+        expected_cooldown_ticks: None,
     };
     let mut h_op = logout_headers("tok_la");
     h_op.insert("x-idempotency-key", HeaderValue::from_static("dist-zero-1"));
@@ -694,6 +709,7 @@ async fn distribute_faction_ap_rejects_missing_or_invalid_expected_fields() {
         expected_refill_max: Some(50),
         expected_distribution_ticks: Some(100),
         expected_member_count: Some(2),
+        expected_cooldown_ticks: None,
     };
     for (key, bad_payload) in [
         ("dist-miss-min", DistributeFactionApPayload { expected_refill_min: None, ..base_payload() }),
@@ -1880,4 +1896,46 @@ async fn check_before_transfer_blocks_late_original() {
         assert_eq!(call("op-replacement", true).await, result);
         assert_eq!(call("op-replacement", false).await, result);
     }
+}
+
+#[tokio::test]
+async fn distribute_reconfirms_changed_cooldown_before_spending_and_replays_original_terms() {
+    let (state, _, _, _, _) = setup_points_api_state().await;
+    let addr = "127.0.0.1:13260".parse().unwrap();
+    {
+        let mut rules = state.game_rules.write();
+        rules.point_ap_distribution_cost = 100;
+        rules.point_ap_distribution_ticks = 1;
+        rules.point_ap_grant_cooldown_ticks = 0;
+    }
+    sqlx::query("UPDATE users SET ap = 0 WHERE faction_id=1").execute(&state.pool).await.unwrap();
+    let payload = |ticks| DistributeFactionApPayload {
+        expected_cost: Some(100),
+        expected_refill_min: Some(state.current_ap_config().refill_min),
+        expected_refill_max: Some(state.current_ap_config().refill_max),
+        expected_distribution_ticks: Some(1),
+        expected_member_count: Some(2),
+        expected_cooldown_ticks: Some(ticks),
+    };
+    let mut h = logout_headers("tok_la");
+    h.insert("x-idempotency-key", HeaderValue::from_static("dist-confirm-cooldown"));
+    let old = payload(0);
+    state.game_rules.write().point_ap_grant_cooldown_ticks = 1000;
+    let stale = distribute_faction_ap_with_sampler(addr, state.clone(), h.clone(), 1, old,
+        |_, _, _| panic!("再確認前に抽選しない")).await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let read = || sqlx::query_as::<_,(i64,i64,i64,i64)>("SELECT points,ap_grant_cooldown_ticks,
+        (SELECT SUM(ap) FROM users WHERE faction_id=1),
+        (SELECT COUNT(*) FROM user_notifications WHERE title='APチャージ') FROM factions WHERE id=1");
+    assert_eq!(read().fetch_one(&state.pool).await.unwrap(), (500,0,0,0));
+    let (status, result) = response_json(distribute_faction_ap_with_sampler(
+        addr, state.clone(), h.clone(), 1, payload(1000), |_, _, _| 10).await).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(read().fetch_one(&state.pool).await.unwrap(), (400,1000,10,2));
+    state.game_rules.write().point_ap_grant_cooldown_ticks = 0;
+    h.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+    let replay = response_json(distribute_faction_ap_with_sampler(
+        addr, state.clone(), h, 1, payload(1000), |_, _, _| panic!("再抽選")).await).await;
+    assert_eq!(replay, (StatusCode::OK, result));
+    assert_eq!(read().fetch_one(&state.pool).await.unwrap(), (400,1000,10,2));
 }

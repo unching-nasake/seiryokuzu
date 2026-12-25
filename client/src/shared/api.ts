@@ -771,6 +771,7 @@ export const api = {
       expectedRefillMax?: number;
       expectedDistributionTicks?: number;
       expectedMemberCount?: number;
+      expectedCooldownTicks?: number;
       checkOnly?: boolean;
     }
   ) =>
@@ -803,6 +804,7 @@ export const api = {
         ...(opts.expectedDistributionTicks !== undefined
           ? { expected_distribution_ticks: opts.expectedDistributionTicks }
           : {}),
+        ...(opts.expectedCooldownTicks !== undefined ? { expected_cooldown_ticks: opts.expectedCooldownTicks } : {}),
         ...(opts.expectedMemberCount !== undefined
           ? { expected_member_count: opts.expectedMemberCount }
           : {}),
@@ -824,7 +826,7 @@ export const api = {
           (opts.expectedRefillMin !== undefined && min !== opts.expectedRefillMin * ticks) ||
           (opts.expectedRefillMax !== undefined && max !== opts.expectedRefillMax * ticks) ||
           (result.distributed
-            ? !total || result.reason !== undefined || (opts.expectedCost !== undefined && spent !== opts.expectedCost)
+            ? !total || (opts.expectedCooldownTicks !== undefined && cooldown !== opts.expectedCooldownTicks) || result.reason !== undefined || (opts.expectedCost !== undefined && spent !== opts.expectedCost)
             : total !== 0 || spent !== 0 || cooldown !== 0 ||
               result.reason !== (!count ? 'no_members' : !each ? 'per_member_zero' : 'all_members_full'))) {
         throw invalid();

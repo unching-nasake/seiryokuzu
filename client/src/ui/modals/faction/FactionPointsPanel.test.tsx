@@ -237,6 +237,11 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(confirmText).toContain('1,000〜5,000 AP');
     expect(confirmText).toContain('2人');
     expect(confirmText).toContain('個人AP上限');
+    expect(confirmText).toContain('購入後の待機は 10 Tick');
+    act(() => render(h(FactionPointsPanel, { ...baseProps, pointApGrantCooldownTicks: 1000 }), root));
+    expect(root.textContent).not.toContain('実行する');
+    act(() => render(h(FactionPointsPanel, baseProps), root));
+    act(() => emit(openBtn, 'click'));
 
     const execBtn = findAll(
       root as unknown as FakeEl,
@@ -346,6 +351,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       expectedDistributionTicks: number;
       expectedMemberCount: number;
     };
+    expect(firstOpts).toHaveProperty("expectedCooldownTicks", detail.point_ap_grant_cooldown_ticks);
     expect(firstOpts.expectedCost).toBe(10_000);
     expect(firstOpts.expectedDistributionTicks).toBe(100);
     expect(firstOpts.expectedMemberCount).toBe(2);

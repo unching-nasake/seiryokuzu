@@ -22,6 +22,7 @@ export interface PendingDistributionOp {
   expectedRefillMax?: number;
   expectedDistributionTicks: number;
   expectedMemberCount: number;
+  expectedCooldownTicks?: number;
 }
 
 export interface PendingSendOp {
@@ -236,7 +237,7 @@ export function FactionPointsPanel({
 
   useLayoutEffect(() => {
     setConfirmDistOpen(false);
-  }, [myFactionId, distCost, distTicks, apRefillMin, apRefillMax, memberCount]);
+  }, [myFactionId, distCost, distTicks, apRefillMin, apRefillMax, memberCount, cooldownConfig, distScopeKey]);
 
   const otherFactions = useMemo(
     () => factions.filter((f) => f.id !== myFactionId),
@@ -377,6 +378,7 @@ export function FactionPointsPanel({
       expectedRefillMax: apRefillMax,
       expectedDistributionTicks: distTicks,
       expectedMemberCount: memberCount,
+      expectedCooldownTicks: cooldownConfig,
     };
     void runAction(
       async () => {
@@ -390,6 +392,7 @@ export function FactionPointsPanel({
           expectedRefillMax: op.expectedRefillMax,
           expectedDistributionTicks: op.expectedDistributionTicks,
           expectedMemberCount: op.expectedMemberCount,
+          expectedCooldownTicks: op.expectedCooldownTicks,
         });
       },
       (res) => formatDistResultToast(res, res.distributed ? 'APチャージを完了しました' : undefined),
@@ -426,6 +429,7 @@ export function FactionPointsPanel({
           expectedRefillMax: op.expectedRefillMax,
           expectedDistributionTicks: op.expectedDistributionTicks,
           expectedMemberCount: op.expectedMemberCount,
+          expectedCooldownTicks: op.expectedCooldownTicks,
           checkOnly: true,
         }),
       (res) => formatDistResultToast(res, '前回のAPチャージは確定済みでした'),
@@ -463,6 +467,7 @@ export function FactionPointsPanel({
           expectedRefillMax: op.expectedRefillMax,
           expectedDistributionTicks: op.expectedDistributionTicks,
           expectedMemberCount: op.expectedMemberCount,
+          expectedCooldownTicks: op.expectedCooldownTicks,
         }),
       (res) => formatDistResultToast(res, res.distributed ? 'APチャージを完了しました' : undefined),
       {
@@ -821,7 +826,7 @@ export function FactionPointsPanel({
                 {pointUnit}
               </strong>{' '}
               を消費して、総AP抽選範囲 <strong>{rangeLabel}</strong>（{distTicks} Tick分）を対象メンバー{' '}
-              <strong>{memberCount}人</strong> へAPチャージ（均等配布）しますか？
+              <strong>{memberCount}人</strong> へAPチャージ（均等配布）しますか？ 購入後の待機は {cooldownConfig} Tick です。
             </div>
             <div class="muted-note">
               ※ 抽選総量を対象人数で切り捨て等分します。個人AP上限で切り捨てられた分や余りは再配分されないため、実際の付与量は抽選値より少なくなる場合があります。

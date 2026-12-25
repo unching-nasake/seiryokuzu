@@ -208,6 +208,8 @@ pub struct DistributeFactionApPayload {
     pub expected_distribution_ticks: Option<u16>,
     #[serde(default)]
     pub expected_member_count: Option<i64>,
+    #[serde(default)]
+    pub expected_cooldown_ticks: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -415,7 +417,7 @@ where
         }
 
         let opt_str = |v: Option<i64>| v.map_or("none".to_string(), |n| n.to_string());
-        let req_hash = canonical_request_hash(&format!(
+        let mut input = format!(
             "distribute_ap:{faction_id}:{}:{}:{}:{}:{}",
             opt_str(payload.expected_cost),
             opt_str(payload.expected_refill_min),
@@ -424,7 +426,12 @@ where
                 .expected_distribution_ticks
                 .map_or("none".to_string(), |n| n.to_string()),
             opt_str(payload.expected_member_count),
-        ));
+        );
+        // 旧クライアントの保存済み操作は従来のハッシュで照会する。
+        if let Some(ticks) = payload.expected_cooldown_ticks {
+            input.push_str(&format!(":{ticks}"));
+        }
+        let req_hash = canonical_request_hash(&input);
 
         // 認証・権限・スコープ確認後に、現在価格・範囲・人数などの再検査より先に保存済み結果を照会する
         match lookup_point_op(
@@ -508,6 +515,11 @@ where
             return api_err(StatusCode::BAD_REQUEST, "確認人数が不正です");
         }
 
+        if payload.expected_cooldown_ticks.is_some_and(|ticks|
+            ticks != i64::from(rules.point_ap_grant_cooldown_ticks)
+        ) {
+            return api_err(StatusCode::CONFLICT, "APチャージの待機時間が変更されました。再確認してください");
+        }
         if expected_cost != cost {
             return (
                 StatusCode::CONFLICT,
