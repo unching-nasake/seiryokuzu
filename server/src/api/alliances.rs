@@ -244,7 +244,7 @@ pub enum AllianceAction {
         #[serde(default)]
         expected_target_member_id: Option<i64>,
     },
-    Disband { alliance_id: i64 },
+    Disband { alliance_id: i64, expected_member_id: Option<i64> },
 }
 
 pub async fn change_alliance(
@@ -867,8 +867,12 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
                 "同盟除名", "自勢力が同盟から除名されました。".into());
             "同盟除名".into()
         }
-        AllianceAction::Disband { alliance_id } => {
+        AllianceAction::Disband { alliance_id, expected_member_id } => {
             require_leader(alliance_id)?;
+            // 旧端末からの席を特定できない解散も再確認させる。
+            if expected_member_id != own_member_id {
+                return Err(seat_conflict());
+            }
             let alliance_name: String = sqlx::query_scalar("SELECT name FROM alliances WHERE id=?")
                 .bind(alliance_id).fetch_optional(&mut *tx).await.map_err(db_err)?.unwrap_or_default();
             let users = sqlx::query_scalar("SELECT user_id FROM faction_members WHERE faction_id IN

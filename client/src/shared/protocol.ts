@@ -1182,7 +1182,7 @@ export type AllianceAction =
   | { action: 'respond'; invite_id: number; accept: boolean }
   | { action: 'cancel'; invite_id: number }
   | { action: 'leave'; alliance_id: number; expected_member_id?: number }
-  | { action: 'disband'; alliance_id: number };
+  | { action: 'disband'; alliance_id: number; expected_member_id: number };
 
 export interface WarParticipant {
   id: number;

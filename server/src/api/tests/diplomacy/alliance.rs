@@ -198,7 +198,7 @@ async fn voluntary_leave_blocks_immediate_alliance_creation() {
     state.game_rules.write().alliance_rejoin_cooldown_ticks = 2;
     assert!(run("tok_y", Leave { alliance_id: 1, expected_member_id: None }).await.status().is_success());
     assert!(run("tok_x", Create { name: "解散用".into(), color_id: 2 }).await.status().is_success());
-    assert!(run("tok_x", Disband { alliance_id: 2 }).await.status().is_success());
+    assert!(run("tok_x", Disband { alliance_id: 2, expected_member_id: Some(2) }).await.status().is_success());
     assert_eq!(run("tok_x", Create { name: "待機".into(), color_id: 5 }).await.status(), StatusCode::CONFLICT);
     assert_eq!(run("tok_y", Create { name: "待機".into(), color_id: 5 }).await.status(), StatusCode::CONFLICT);
 }
@@ -216,12 +216,43 @@ async fn alliance_invitation_checks_enemies_and_transfers_leadership() {
     assert!(run("tok_y",Respond{invite_id:1,accept:true}).await.status().is_success());
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM user_notifications WHERE title='同盟招待' AND user_id=2")
         .fetch_one(&state.pool).await.unwrap(), 1);
-    assert_eq!(run("tok_y",Disband{alliance_id:1}).await.status(),StatusCode::FORBIDDEN);
+    assert_eq!(run("tok_y",Disband{alliance_id:1,expected_member_id:Some(2)}).await.status(),StatusCode::FORBIDDEN);
     assert!(run("tok_x",Leave{alliance_id:1,expected_member_id:None}).await.status().is_success());
-    assert!(run("tok_y",Disband{alliance_id:1}).await.status().is_success());
+    assert!(run("tok_y",Disband{alliance_id:1,expected_member_id:Some(2)}).await.status().is_success());
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM user_notifications WHERE title IN ('盟主交代','同盟解散') AND user_id=2")
         .fetch_one(&state.pool).await.unwrap(), 2);
     assert!(alliances::list(&state.pool,1).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn disband_requires_the_confirmed_leader_seat_after_rejoining() {
+    use AllianceAction::*;
+    let (state, addr, generation) = alliance_fixture().await;
+    let op = |token, action| alliance_op(&state, addr, &generation, token, action);
+    state.game_rules.write().alliance_max_members = 3;
+    for (token, action) in [
+        ("tok_y", Apply { alliance_id: 1 }),
+        ("tok_x", Review { request_id: 1, approve: true }),
+        ("tok_x", Leave { alliance_id: 1, expected_member_id: Some(1) }),
+        ("tok_z", Apply { alliance_id: 1 }),
+        ("tok_y", Review { request_id: 2, approve: true }),
+    ] { assert_eq!(op(token, action).await.status(), StatusCode::OK); }
+    sqlx::query("DELETE FROM alliance_cooldowns WHERE faction_id=1").execute(&state.pool).await.unwrap();
+    state.alliance_mutation_limiter.clear();
+    for (token, action) in [
+        ("tok_x", Apply { alliance_id: 1 }),
+        ("tok_y", Review { request_id: 3, approve: true }),
+        ("tok_y", Transfer { alliance_id: 1, faction_id: 1, expected_member_id: Some(2), expected_target_member_id: Some(4) }),
+    ] { assert_eq!(op(token, action).await.status(), StatusCode::OK); }
+    let before = alliances::list(&state.pool, 1).await.unwrap();
+    for expected_member_id in [None, Some(1)] {
+        assert_eq!(op("tok_x", Disband { alliance_id: 1, expected_member_id }).await.status(), StatusCode::CONFLICT);
+        assert_eq!(alliances::list(&state.pool, 1).await.unwrap(), before);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM alliance_cooldowns")
+            .fetch_one(&state.pool).await.unwrap(), 0);
+    }
+    assert_eq!(op("tok_x", Disband { alliance_id: 1, expected_member_id: Some(4) }).await.status(), StatusCode::OK);
+    assert!(alliances::list(&state.pool, 1).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -376,7 +407,7 @@ async fn alliance_request_limit_and_disband_cleanup() {
     sqlx::query("DELETE FROM factions WHERE id=3").execute(&state.pool).await.unwrap();
     assert_eq!(pending_alliance_count(&state).await, 9);
     assert_eq!(run("tok_y", Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
-    assert_eq!(run("tok_x", Disband { alliance_id: 1 }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", Disband { alliance_id: 1, expected_member_id: Some(1) }).await.status(), StatusCode::OK);
     assert_eq!(pending_alliance_count(&state).await, 0);
 }
 

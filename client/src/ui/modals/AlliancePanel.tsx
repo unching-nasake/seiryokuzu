@@ -288,7 +288,7 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
       {leader && <button class="btn btn-sm" disabled={disabled} onClick={() => act({action:'cancel', invite_id:i.id})}>取消</button>}</p>)}
     <div style={{marginTop:'16px'}}>
       {manage && <button class="btn" disabled={disabled} onClick={() => act({action:'leave', alliance_id, ...(mySeatId != null && { expected_member_id: mySeatId })}, '同盟から脱退しますか？' + warning + leaveWarning)}>同盟を脱退</button>}{' '}
-      {leader && <button class="btn btn-danger" disabled={disabled} onClick={() => act({action:'disband', alliance_id}, '同盟を解散しますか？' + warning + leaveWarning)}>同盟を解散</button>}
+      {leader && <button class="btn btn-danger" disabled={disabled || !mySeatId} onClick={() => mySeatId && act({action:'disband', alliance_id, expected_member_id:mySeatId}, '同盟を解散しますか？' + warning + leaveWarning)}>同盟を解散</button>}
     </div>
   </>;
 }
