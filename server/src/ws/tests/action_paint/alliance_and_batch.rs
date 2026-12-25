@@ -853,3 +853,41 @@ async fn first_strike_extinction_filters_suzerain_notifications_by_surviving_war
         }
     }
 }
+
+#[tokio::test]
+async fn recovered_suzerain_controls_indirect_first_strike_block() {
+    for survives in [true, false] {
+        let state = setup_alliance_paint().await;
+        sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at)
+                     VALUES(1,3,2,'2026')").execute(&state.pool).await.unwrap();
+        let mut board = Board::from_terrain(100,100,&[1;10000]);
+        for (x,fid) in [(10,1),(11,2),(15,3),(19,1),(20,4),(30,5)] {
+            if fid == 3 && !survives { continue; }
+            let i = board.idx(x,10);
+            board.cells[i].faction_id = fid;
+            board.cells[i].layers = 1;
+            board.cells[i].color_id = fid as u8;
+            board.cells[i].set_core(true);
+            board.mark_chunk_dirty(x,10);
+        }
+        crate::db::reconcile_board_and_db_on_startup(
+            &state.pool,1,&mut board,&state.current_ap_config(),
+        ).await.unwrap();
+        *state.board.write() = board;
+        let relations: i64 = sqlx::query_scalar("SELECT count(*) FROM protectorates WHERE season_id=1")
+            .fetch_one(&state.pool).await.unwrap();
+        assert_eq!(relations, i64::from(survives));
+        let sql = format!("SELECT {}", crate::db::wars::prot_non_aggression_exists_sql("1","1","2"));
+        let blocked: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(blocked, survives);
+        let result = process_cell_action_for_user(&state,"127.0.0.1",1,ClientActionMsg {
+            x:11,y:10,mode:ActionMode::Paint,color_id:1,
+            confirm_war:Some(WarConfirm::new(2,1,u16::MAX)
+                .with_scope(crate::db::wars::compute_war_scope_version(&[2],&[]))),
+            expected_faction_id:None,condition:None,
+        }).await;
+        assert_eq!(result[1], if survives { STATUS_ERROR } else { STATUS_OK }, "{result:?}");
+        let board = state.board.read();
+        assert_eq!(board.cells[board.idx(11,10)].faction_id, if survives { 2 } else { 1 });
+    }
+}

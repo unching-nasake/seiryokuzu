@@ -114,6 +114,10 @@ async fn protectorate_propose_respond_alliance_exclusion_limit_and_independence_
         "SELECT suzerain_faction_id,protectorate_faction_id FROM protectorates WHERE season_id=1",
     ).fetch_all(&state.pool).await.unwrap();
     assert_eq!(relations, vec![(1, 2)]);
+    let notices: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM user_notifications WHERE title='保護国関係の成立' AND user_id=?",
+    ).bind(u2).fetch_one(&state.pool).await.unwrap();
+    assert_eq!(notices, 1);
 
     // 2. 保護国上限(1)に達しているため、宗主国(A)から第三国(C)への提案は拒否される
     let over_limit = change_protectorate(
