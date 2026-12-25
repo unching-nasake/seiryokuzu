@@ -50,7 +50,9 @@ pub(self) const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate
 // v30: 領土開発・勢力ポイント・冪等操作テーブルの追加、および停戦条件 point_transfer タグ非対応の旧バイナリによる無条件停戦化防止のため版を更新。
 // v31: factions の負残高許可・points_per_tick 削除、進行中シーズンの開発度1・全勢力残高0への一回リセット、新経済設定への移行。
 // v32: cession_proposals に agreed_debt_floor（併合要求時に受取側が同意した負債下限額）を追加。
-pub(in crate::db) const SCHEMA_VERSION: i64 = 33;
+// v33: war_offers の複数相手提案・signed_camps・resolved_schedules を追加。
+// v34: 停戦予約(ceasefire_schedules)単位で署名時の両陣営を固定する signed_schedule_camps へ移行。
+pub(in crate::db) const SCHEMA_VERSION: i64 = 34;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 pub(self) async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -98,6 +100,9 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
     }
     if version < 33 {
         migrations::migrate_schema_v33(conn).await?;
+    }
+    if version < 34 {
+        migrations::migrate_schema_v34(conn).await?;
     }
     if version < SCHEMA_VERSION {
         sqlx::query(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))

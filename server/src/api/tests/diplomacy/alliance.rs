@@ -965,3 +965,76 @@ async fn invite_rejects_protectorate_war_conflicts_without_consuming_slot_or_not
     assert_eq!(op("tok_x", AllianceAction::Invite { alliance_id: 1, faction_id: 3 }).await.status(), StatusCode::OK);
 }
 
+#[tokio::test]
+async fn campaign_ceasefire_fixed_per_schedule_when_signer_switches_alliance() {
+    let (state, addr, generation) = alliance_fixture().await;
+    let op = |t, a| alliance_op(&state, addr, &generation, t, a);
+    // 追加勢力: P(4: 保護国), S(5: Yの宗主国盟主), N(6: 後からY→Xへ移る署名者)
+    for (tok, x, y, col) in [("tok_p", 0, 4, 4), ("tok_s", 1, 4, 5), ("tok_n", 2, 4, 6)] {
+        insert_test_user(&state.pool, tok, tok).await;
+        let r = create_faction(
+            ConnectInfo(addr), State(state.clone()), auth_headers(tok),
+            Json(CreateFactionPayload { name: tok.into(), color_id: col, x: Some(x), y: Some(y), expected_ap_cost: None }),
+        ).await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+    }
+    // P(4) を S(5) の保護国にし、Y(同盟2) を S(5) が設立
+    sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,5,4,'2026')")
+        .execute(&state.pool).await.unwrap();
+    assert_eq!(op("tok_s", AllianceAction::Create { name: "Y".into(), color_id: 5 }).await.status(), StatusCode::OK);
+    let y_aid: i64 = sqlx::query_scalar("SELECT id FROM alliances WHERE name='Y'").fetch_one(&state.pool).await.unwrap();
+    // X(1, 同盟1) が保護国 P(4) に宣戦 -> S(5) 自動防衛参戦、war_id 作成
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(), 1, 1, 4, "2026").await.unwrap();
+    // 開戦後に N(6) が Y へ加盟し盟主就任（未交戦）
+    assert_eq!(op("tok_s", AllianceAction::Invite { alliance_id: y_aid, faction_id: 6 }).await.status(), StatusCode::OK);
+    let inv_n_y: i64 = sqlx::query_scalar("SELECT id FROM alliance_invites WHERE alliance_id=? AND faction_id=6")
+        .bind(y_aid).fetch_one(&state.pool).await.unwrap();
+    assert_eq!(op("tok_n", AllianceAction::Respond { invite_id: inv_n_y, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_s", AllianceAction::Transfer { alliance_id: y_aid, faction_id: 6, expected_member_id: None, expected_target_member_id: None }).await.status(), StatusCode::OK);
+
+    // N が Y 盟主として X(1) との T1 停戦を合意（effective_tick = 10）
+    state.ip_limiter.clear();
+    let mut rules = state.current_game_rules();
+    rules.ceasefire_proposal_ticks = 2;
+    rules.ceasefire_grace_ticks = 8;
+    *state.game_rules.write() = rules;
+    let run = |tok: &str, act| change_campaign(ConnectInfo(addr), State(state.clone()), auth_headers(tok), Path(war), Json(act));
+    assert_eq!(run("tok_n", WarAction::Propose).await.status(), StatusCode::OK);
+    let offer_t1: i64 = sqlx::query_scalar("SELECT id FROM war_offers WHERE war_id=? AND sender=6 AND recipient=1")
+        .bind(war).fetch_one(&state.pool).await.unwrap();
+    assert_eq!(run("tok_x", WarAction::Respond { offer_id: offer_t1, accept: true }).await.status(), StatusCode::OK);
+
+    // N が Y の盟主を S(5) へ委譲し、Y から除名されて X(同盟1) へ加盟・盟主就任
+    state.ip_limiter.clear();
+    state.alliance_mutation_limiter.clear();
+    assert_eq!(op("tok_n", AllianceAction::Transfer { alliance_id: y_aid, faction_id: 5, expected_member_id: None, expected_target_member_id: None }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_s", AllianceAction::Remove { alliance_id: y_aid, faction_id: 6, expected_member_id: None, expected_target_member_id: None }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_x", AllianceAction::Invite { alliance_id: 1, faction_id: 6 }).await.status(), StatusCode::OK);
+    let inv_n_x: i64 = sqlx::query_scalar("SELECT id FROM alliance_invites WHERE alliance_id=1 AND faction_id=6")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(op("tok_n", AllianceAction::Respond { invite_id: inv_n_x, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_x", AllianceAction::Transfer { alliance_id: 1, faction_id: 6, expected_member_id: None, expected_target_member_id: None }).await.status(), StatusCode::OK);
+
+    // Tick を少し進め、N が X 代表として P(4) との T2 停戦を合意（T1 未到来、T2 は T1 より後）
+    state.ip_limiter.clear();
+    state.alliance_mutation_limiter.clear();
+    sqlx::query("UPDATE membership_clock SET ticks=3").execute(&state.pool).await.unwrap();
+    assert_eq!(run("tok_n", WarAction::ProposeTo { recipient: 4 }).await.status(), StatusCode::OK);
+    let offer_t2: i64 = sqlx::query_scalar("SELECT id FROM war_offers WHERE war_id=? AND sender=6 AND recipient=4")
+        .bind(war).fetch_one(&state.pool).await.unwrap();
+    assert_eq!(run("tok_p", WarAction::Respond { offer_id: offer_t2, accept: true }).await.status(), StatusCode::OK);
+
+    // T1 発効: (X=1, S=5) のペアだけが終了し、(X=1, P=4) はまだ交戦中
+    sqlx::query("UPDATE membership_clock SET ticks=9").execute(&state.pool).await.unwrap();
+    state.execute_hourly_tick(true).await.unwrap();
+    let pairs_after_t1: Vec<(i64, i64)> = sqlx::query_as("SELECT faction_a, faction_b FROM diplomacy_wars ORDER BY faction_a, faction_b")
+        .fetch_all(&state.pool).await.unwrap();
+    assert_eq!(pairs_after_t1, vec![(1, 4)]);
+
+    // T2 発効: (X=1, P=4) も終了
+    sqlx::query("UPDATE membership_clock SET ticks=12").execute(&state.pool).await.unwrap();
+    state.execute_hourly_tick(true).await.unwrap();
+    let pairs_after_t2: Vec<(i64, i64)> = sqlx::query_as("SELECT faction_a, faction_b FROM diplomacy_wars ORDER BY faction_a, faction_b")
+        .fetch_all(&state.pool).await.unwrap();
+    assert!(pairs_after_t2.is_empty());
+}

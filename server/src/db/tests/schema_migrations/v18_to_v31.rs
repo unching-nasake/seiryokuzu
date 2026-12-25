@@ -2156,3 +2156,39 @@ async fn migrate_schema_v33_preserves_offer_ids_and_parallel_pairs() {
     sqlx::query("INSERT INTO war_offers VALUES(9,1,1,3,20,30)").execute(&pool).await.unwrap();
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT id FROM war_offers ORDER BY id").fetch_all(&pool).await.unwrap(),vec![8,9]);
 }
+
+#[tokio::test]
+async fn migrate_schema_v34_isolates_schedule_camps_and_skips_ambiguous_legacy() {
+    let pool = init_memory_db().await.unwrap();
+    // v33 相当の状態を模擬:
+    // - 予約1 (sender=10, recipient=1) は 10 が 1 回だけ登場する一意な旧予約 -> 移行される
+    // - 予約2 (sender=20, recipient=2) と 予約3 (sender=20, recipient=3) は 20 が 2 回登場する特定不能な旧予約 -> 20 側は NULL のまま残す
+    for sql in [
+        "DROP TRIGGER IF EXISTS sign_camps",
+        "DROP TRIGGER IF EXISTS clear_signed_schedule",
+        "DROP TABLE IF EXISTS signed_schedule_camps",
+        "INSERT INTO alliances(id, season_id, name, color_id) VALUES(1,1,'A1',1),(2,1,'A2',2)",
+        "INSERT INTO alliance_members(season_id, alliance_id, faction_id, designated) VALUES(1,1,1,1),(1,2,2,1)",
+        "INSERT INTO signed_camps(war_id, signer, alliance) VALUES(1,10,1),(1,1,NULL),(1,20,2),(1,2,NULL),(1,3,NULL)",
+        "INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick) VALUES(1,1,10,1,20),(1,1,20,2,25),(1,1,20,3,30)",
+        "PRAGMA user_version=33",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+
+    let rows: Vec<(i64, i64, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT sender, recipient, rep1, rep2 FROM resolved_schedules WHERE war_id = 1 ORDER BY effective_tick",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (10, 1, Some(1), Some(1)),
+            (20, 2, None, Some(2)),
+            (20, 3, None, Some(3)),
+        ]
+    );
+}
