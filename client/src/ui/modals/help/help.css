@@ -22,6 +22,10 @@
   flex-direction: column;
   gap: 5px;
 }
+.guide h3[data-jump] { animation: guide-jump 2.5s ease-out; }
+@keyframes guide-jump {
+  0%, 50% { background-color: #854d0e; color: white; }
+}
 .guide h3 { font-size: 16px; scroll-margin-top: 12px; }
 .guide-index { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0 0 14px; }
 .guide-index button, .guide-link {

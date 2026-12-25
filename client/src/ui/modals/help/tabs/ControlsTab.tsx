@@ -85,9 +85,20 @@ export function ControlsTab({ season }: { season: SeasonStatus }) {
       </div>
       <div class="help-section">
         <h3 id="guide-controls-colors">マス色変更とスポイト</h3>
+        {season.game_rules && <Details label="連続操作の制限">
+          <p>通常塗りは毎秒{season.game_rules.paint_max_per_sec}回分ずつ、最大{season.game_rules.paint_burst}回分まで回復します。
+            マス色変更は毎秒{season.game_rules.recolor_max_per_sec}回分ずつ、最大{season.game_rules.recolor_burst}回分まで回復します。</p>
+          <p>{season.game_rules.recolor_penalty_threshold
+            ? `${season.game_rules.recolor_penalty_window_minutes}分間に色変更が${season.game_rules.recolor_penalty_threshold}回に達すると、5分間は毎秒1回分、最大${Math.min(season.game_rules.recolor_burst, 2)}回分に制限されます。`
+            : '色変更の回数による制限強化はありません。'}
+            {season.game_rules.recolor_global_max_per_sec
+              ? `全員で共有する色変更枠は毎秒${season.game_rules.recolor_global_max_per_sec}回分ずつ補充され、最大${season.game_rules.recolor_global_max_per_sec}回分まで貯まります。`
+              : '全員の色変更を合算した上限はありません。'}</p>
+        </Details>}
+        <p>色を変更できるのは自勢力の領土だけです。パレットで今と違う色を選んでください。権限がない場合は勢力主・副主に相談しましょう。</p>
         <HelpScreenshot src={palette} width={352} height={429} alt="マス色変更のパレット"
           marks={[[50,10,'マス色変更を選択'],[43,54,'使いたい色を選ぶ'],[39,19,'スポイトで既存の色を拾う']]} />
-        <p>マス色変更権限があれば、「塗る」でもパレットの256色から選べます。複数選択ではマスごとに指定できます。勢力色以外を指定すると重ね塗りでも色を上書きします。</p>
+        <p>マス色変更権限があれば、「塗る」でもパレットの256色から選べます。複数選択ではマスごとに指定できます。{layers > 1 && '勢力色以外を指定すると重ね塗りでも色を上書きします。'}</p>
         <p>絵の一部を直すには「マス色変更」で色の系統を絞り、色見本を選びます。「選択中」の番号を確認し、自領のマスに適用します。色だけが変わり、層数はそのままでAPも消費しません。</p>
         <p>スポイトで拾えるのは領土の色です。海や空き地からは拾えません。</p>
         {touch ? <p>パレットの「スポイト」を押してから、領土をタップします。</p> : (
@@ -218,10 +229,10 @@ export function ControlsTab({ season }: { season: SeasonStatus }) {
         <h3>ハイライト色の見方</h3>
         <div class="guide-highlights">
           <span><i style={{ background: '#10b981' }} aria-hidden="true">＋</i>空き地を塗る</span>
-          <span><i style={{ background: '#3b82f6' }} aria-hidden="true">2</i>重ね塗り</span>
+          {layers > 1 && <span><i style={{ background: '#3b82f6' }} aria-hidden="true">2</i>重ね塗り</span>}
           <span><i style={{ background: '#ef4444' }} aria-hidden="true">×</i>戦争中の相手領土を奪う（戦争中勢力は赤く点滅）</span>
           <span><i style={{ background: '#f59e0b' }} aria-hidden="true">？</i>非戦争勢力（要開戦確認）</span>
-          <span><i style={{ background: '#94a3b8' }} aria-hidden="true">－</i>操作不可（海域・AP不足・層数上限・隣接不足・保護/停戦中）</span>
+          <span><i style={{ background: '#94a3b8' }} aria-hidden="true">－</i>操作不可（海域・AP不足・層数上限・隣接不足・保護中・停戦中）</span>
           <span><i style={{ background: '#e2e8f0' }} aria-hidden="true">●</i>勢力全体点滅（注目中・ピン留め中の勢力）</span>
         </div>
         <p class="help-note">

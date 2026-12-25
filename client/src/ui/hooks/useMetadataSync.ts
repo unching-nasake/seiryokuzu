@@ -335,6 +335,9 @@ export function useMetadataSync({
   setPinnedFactionId,
   setOnlineUserCount,
 }: UseMetadataSyncParams) {
+  // tickSync だけでは盤面・経済設定は確定しない。公開 API で確認した世代を記録する。
+  const [confirmedSettings, setConfirmedSettings] =
+    useState<Pick<SeasonStatus, 'season_id' | 'map_generation'> | null>(null);
   const [metadataError, setMetadataError] = useState<string | null>(null);
   const [registrationPolicyStatus, setRegistrationPolicyStatus] =
     useState<RegistrationPolicyStatus>('loading');
@@ -1208,6 +1211,12 @@ export function useMetadataSync({
       let anyCriticalFailure = false;
       if (seasonRes.status === 'fulfilled') {
         const s = seasonRes.value;
+        const currentSeason = stateRef.current.season;
+        if (sGen === seasonStatusGenRef.current ||
+          (s.season_id === currentSeason.season_id &&
+            (currentSeason.map_generation == null || currentSeason.map_generation === s.map_generation))) {
+          setConfirmedSettings({ season_id: s.season_id, map_generation: s.map_generation });
+        }
         registrationPolicyReadyRef.current = true;
         setRegistrationPolicyStatus('ready');
         if (
@@ -1585,6 +1594,7 @@ export function useMetadataSync({
   }, []);
 
   return {
+    confirmedSettings,
     metadataError,
     registrationPolicyStatus,
     diplomacyLoaded,

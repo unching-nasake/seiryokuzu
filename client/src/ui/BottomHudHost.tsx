@@ -1,3 +1,4 @@
+import type { ActionHelpTopic } from '../shared/protocol';
 import {
   AutoPaintCaptureColorMode,
   AutoPaintCaptureMergeMode,
@@ -51,7 +52,7 @@ export interface BottomHudHostProps {
   subscribeInspect: (cb: () => void) => () => void;
   getActiveInfo: () => HoverInfo | null;
   onOpenAuthModal: () => void;
-  onOpenHelpModal: () => void;
+  onOpenHelpModal: (topic?: ActionHelpTopic) => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
 
@@ -518,6 +519,7 @@ export function BottomHudHost(props: BottomHudHostProps) {
     <div class={`bottom-hud ${props.selectedCell ? 'has-selected-cell' : ''}`}>
       {/* 左下パネル: セル情報インスペクタ */}
       <HoverInspectorPanel
+        onOpenHelp={props.onOpenHelpModal}
         alliances={props.diplomacy.alliances}
         subscribeInspect={props.subscribeInspect}
         getActiveInfo={props.getActiveInfo}
@@ -546,7 +548,7 @@ export function BottomHudHost(props: BottomHudHostProps) {
       <ToolPanel
         supportOption={hasSupportRelation(props.diplomacy, props.user?.faction_id ?? 0) ? props.singleSupport : undefined}
         onOpenAuthModal={props.onOpenAuthModal}
-        onOpenHelpModal={props.onOpenHelpModal}
+        onOpenHelpModal={() => props.onOpenHelpModal()}
         actionMode={tools.actionMode}
         availableAp={props.availableAp}
         phase={props.season.phase}

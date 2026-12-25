@@ -3,8 +3,6 @@ import { HelpComparison } from '../HelpComparison';
 import { Details, Flow } from '../HelpSection';
 import type { SeasonStatus } from '../../../../shared/protocol';
 import allianceWarDiagram from '../images/alliance-war.svg';
-import protectorateDiagram from '../images/protectorate.svg';
-import ceasefireTimeline from '../images/ceasefire-timeline.svg';
 
 export function DiplomacyTab({ season }: { season: SeasonStatus }) {
   const rulesCfg = season.game_rules;
@@ -13,6 +11,9 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
   const apCost = rulesCfg?.secession_ap_cost ?? 500;
   const protection = rulesCfg?.faction_protection_ticks ?? 20;
   const ceasefire = rulesCfg?.ceasefire_duration_ticks ?? 50;
+  const proposal = rulesCfg?.ceasefire_proposal_ticks ?? 20;
+  const tribute = rulesCfg?.protectorate_point_tribute_pct ?? 50;
+  const rejoin = rulesCfg?.protectorate_rejoin_cooldown_ticks ?? 50;
   const grace = rulesCfg?.ceasefire_grace_ticks ?? 10;
   const retry = rulesCfg?.ceasefire_expiry_cooldown_ticks ?? 0;
   const cooldown = rulesCfg?.faction_create_cooldown_ticks ?? 20;
@@ -52,7 +53,8 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
         </Details>
       </div>
       <div class="help-section">
-        <h3>同盟と参戦</h3>
+        <h3 id="guide-alliance">同盟と参戦</h3>
+        <p>同盟や保護関係で攻撃できない相手は、別の攻撃先を選んでください。参戦の招待がある場合は、勢力主・副主が「戦争・停戦」から参戦できます。</p>
         <img class="guide-diagram" src={allianceWarDiagram} alt="同盟戦争で攻撃側と防衛側の同盟国が参戦する条件" loading="lazy" />
         <p>未加盟の勢力主・副主は上部の自勢力名→「同盟」を開きます。参加先を選んで「加盟申請」を押すか、「同盟を設立」を開いて同盟名と色を決めます。</p>
         <Details label="同盟・保護国支援で味方の前線を広げる">
@@ -70,38 +72,49 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
           <li>同盟に残る勢力の停戦は盟主がまとめて交渉します。脱退しても交戦は続き、脱退した勢力は相手ごとに停戦できます。</li>
         </ul>
         <h3>保護国システム</h3>
-        <img class="guide-diagram" src={protectorateDiagram} alt="保護国システムの関係・攻撃不可・参戦ルール" loading="lazy" />
+        <Flow steps={['保護国が攻撃を受ける', '宗主国が防衛参戦', '宗主国の同盟国は任意参戦']} />
+        {tribute > 0
+          ? <Flow steps={['保護国の決算', '黒字の' + tribute + '%を上納', '宗主国が受領']} />
+          : <p>今季は保護国からの上納はありません。</p>}
         <ul>
           <li>「勢力」→「保護国」から、宗主国としての保護提案・保護国としての保護要請の双方向で締結できます（勢力主・副主が操作）。保護国化できるのは<strong>領土が隣接しているか、同じ海域で発進港（中核と陸続きの沿岸）を通して繋がっている勢力同士のみ</strong>です。保護国は同盟に加盟できませんが、宗主国は同盟加盟・複数保護国の保有が可能です{rulesCfg?.protectorate_max_subjects ? `（最大${rulesCfg.protectorate_max_subjects}勢力）` : '（保護国数の上限なし）'}。多段保護はできません。</li>
           <li>新規締結時は宗主国が保護国よりランキング上位である必要があります{(rulesCfg?.protectorate_suzerain_rank_limit ?? 5) > 0 ? `。また、保護国を持てるのはランキング上位${rulesCfg?.protectorate_suzerain_rank_limit ?? 5}勢力のみです` : '（宗主国の順位上限はありません）'}。締結後に順位が圏外へ落ちたり逆転したりしても、既存の保護国関係は維持されます。</li>
-          <li>決算ごとに、保護国の純利益（中核産出 − 占領地維持費）が正のとき <strong>{rulesCfg?.protectorate_point_tribute_pct ?? 50}%</strong>（端数切捨）が宗主国へ移転されます（AP上納は廃止済み。赤字・0以下の場合は移転なし）。</li>
+          {tribute > 0 && <li>上納額は保護国の純利益（中核産出 − 占領地維持費）に上納率を掛け、端数を切り捨てます。純利益が0以下なら上納はありません。</li>}
+          <li>{rejoin ? `保護関係を解除した勢力は、再締結まで${rejoin} Tick待つ必要があります。` : '解除後の再締結に待機期間はありません。'}</li>
           <li>保護国が宣戦布告されると、<strong>宗主国は防衛側として自動参戦</strong>します（不可侵中の場合は満了後に自動参戦）。宗主国の同盟国は自動連鎖しませんが、同じ戦役へ防衛側として<strong>任意参戦</strong>できます。</li>
           <li>宗主国⇔保護国間、および宗主国の同盟国⇔保護国間は攻撃できません。また宗主国⇔保護国間では同盟と同等の隣接支援塗り・中核距離利用・海上補給が有効です。</li>
           <li>宗主国側からの解除は平和的に終了しますが、<strong>保護国側からの解除は宗主国への自動開戦（独立戦争）</strong>となります。</li>
           <li>設定メニューの表示モード「保護国」を選ぶと、宗主国（実色）・保護国（宗主国色の斜線＋接続線＋ラベル）の関係をマップ上で一目で確認できます。</li>
         </ul>
         <h3 id="guide-diplomacy-war">開戦・停戦・保護期間</h3>
-        <Flow steps={['設立', protection ? protection + ' Tick 保護' : '保護なし', '通常状態']} />
-        <Flow steps={['開戦確認', '交戦中', '承認・発効待ち', '停戦発効', ceasefire ? ceasefire + ' Tick 攻撃・再宣戦不可' : '待機期間なし']} />
-        <img class="guide-diagram" src={ceasefireTimeline} alt="停戦提案から発効・不可侵期間までのタイムライン（標準設定）" loading="lazy" />
-        <p class="guide-warning">他勢力のマスを奪う際に開戦を確定すると、勢力全体が交戦状態になり、設立後の保護期間も即座に解除されます。</p>
-        <p>期限内に承認された停戦は、<strong>提案の回答期限{grace ? `から${grace} Tick後` : ''}</strong>に発効します。早く承認しても発効は早まりません。承認は取り消せず、発効までは交戦が続きます。</p>
+        <p>相手の設立後保護中や双方の停戦中は攻撃できません。設定が0に変わっても、すでに付与された制限は残ります。操作パネルに残り5 Tickとあれば、解除されるまで攻撃できません。開戦権限がない場合は勢力主・副主に相談してください。</p>
+        <Flow steps={['新規設立', protection ? protection + ' Tick 保護' : '保護なし', '通常状態']} />
+        <h4>新規の停戦提案からの経過Tick（期限内に承認された場合）</h4>
+        <Flow steps={[
+          '提案 0 Tick',
+          '回答期限 ' + proposal + ' Tick',
+          grace ? '発効 ' + (proposal + grace) + ' Tick' : '期限と同時に発効',
+          ceasefire ? '再宣戦可能 ' + (proposal + grace + ceasefire) + ' Tick' : '不可侵期間なし',
+        ]} />
+
+        <p class="guide-warning">他勢力のマスを奪う際に開戦を確定すると、勢力全体が交戦状態になります。自勢力に設立後の保護が残っていれば即座に解除されます。</p>
+        <p>期限内に承認された停戦は、<strong>提案の回答期限{grace ? `から${grace} Tick後` : 'と同時'}</strong>に発効します。早く承認しても発効は早まりません。承認は取り消せず、発効までは交戦が続きます。</p>
         <p><strong>条件付き停戦・交換条件</strong>: 個別停戦（1対1交戦）では、領土の部分割譲（各方向1件まで・両方向指定で領土交換）、相手の保護国化・自勢力の保護国化（1件まで）、当事国が宗主国となっている保護国の保護解除（複数可）を要求・提供できます。届いた提案に対して「条件を変えて逆提案」することもできます。条件の詳細と領土範囲は当事勢力のみに公開されます。発効時点で条件が1つでも不成立になった場合、停戦自体が不成立となり交戦を継続します（既に履行済みの条件はそのまま通過します）。</p>
         <Details label="失効・再提案・保護期間の細則">
           <ul class="help-list">
             <li>
               <strong>開戦・停戦</strong>: 非戦争状態の勢力マスを奪うと開戦確認ダイアログが出て宣戦布告となります（開戦権限が必要）。操作は「勢力」画面、状況の確認は「情勢」画面から行えます。
-              提案から {rulesCfg?.ceasefire_proposal_ticks ?? 20} Tick 以内に承認されないと自動失効します。
+              提案から {proposal} Tick 以内に承認されないと自動失効します。
               {retry ? `失効から${retry} Tick後に再提案できます。` : '失効後はすぐに再提案できます。'}
-              {(rulesCfg?.ceasefire_duration_ticks ?? 20) > 0
-                ? ` 停戦発効後は ${rulesCfg?.ceasefire_duration_ticks ?? 20} Tick の間、双方とも攻撃・再宣戦できません。`
-                : ' 現在は停戦期間なしの設定です。'}
+              {ceasefire > 0
+                ? ` 停戦発効後は ${ceasefire} Tick の間、双方とも攻撃・再宣戦できません。`
+                : ' 新規の停戦には不可侵期間が付きません。'}
             </li>
             <li>
               <strong>設立後保護期間</strong>:{' '}
               {(rulesCfg?.faction_protection_ticks ?? 20) > 0
                 ? `勢力設立後 ${rulesCfg?.faction_protection_ticks ?? 20} Tick の間は他勢力から攻撃されません。開戦や同盟戦への参戦では、防衛側でも保護期間は即座に解除されます。`
-                : '現在は設立後保護期間なしの設定です。'}
+                : '新規設立時の保護はありません。'}
             </li>
           </ul>
         </Details>
@@ -120,7 +133,7 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
               <strong>提案と要求</strong>: 自勢力の領土を譲る「提案」と、相手領土を譲ってもらう「要求」の2通りがあり、未処理の提案・要求は1勢力あたり合算5件まで送信できます（対象範囲は受取勢力と上下左右・斜めで隣接しているか、双方が同じ海域の沿岸を含んでいる必要があります）。
             </li>
             <li>
-              <strong>割譲・併合後のマス状態</strong>: 各マスの重ね塗り数は承認時のまま維持されます。すべて受取勢力の代表色に変わり、非中核マスになります（第三勢力の有効な旧中核履歴のみ保持されます）。
+              <strong>割譲・併合後のマス状態</strong>: 各マスの重ね塗り数は承認時のまま維持されます。すべて受取勢力の代表色に変わり、非中核マスになります{rulesCfg?.old_core_ttl_ticks !== 0 && '（第三勢力の有効な旧中核履歴のみ保持されます）'}。
             </li>
             <li>
               <strong>併合時の勢力ポイント</strong>: 元勢力の勢力ポイントは<strong>負債（マイナス）も含め</strong>、そのまま受取勢力の残高へ加算されます。
@@ -164,7 +177,7 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
         <h4>持ち出せるもの・失うもの</h4>
         <p>自分の塗り記録があるマスのうち、上下左右・斜めにつながるまとまりを優先し、{rulesCfg?.secession_territory_min_pct ?? 25}〜{rulesCfg?.secession_territory_max_pct ?? 75}%をランダムに持ち出します。元勢力には最低1領土・1中核が残ります。</p>
         <p class="guide-warning">持ち出さなかったマスの自分の塗り記録は消えます。持ち出したマスはすべて1層になり、新勢力の色に変わります。</p>
-        <p>持ち出した元勢力の中核は引き継ぎます。残りのうち、第三勢力の旧中核履歴を除いたマスが追加の候補です。候補の20〜50%を目安に、ひとまとまりの中核ができます。引き継ぐ中核と候補マスが離れていると、追加は0マスになることがあります。</p>
+        <p>持ち出した元勢力の中核は引き継ぎます。残りのうち、{rulesCfg?.old_core_ttl_ticks !== 0 && '第三勢力の旧中核履歴を除いた'}マスが追加の候補です。候補の20〜50%を目安に、ひとまとまりの中核ができます。引き継ぐ中核と候補マスが離れていると、追加は0マスになることがあります。</p>
         <h4>独立後</h4>
         <p class="guide-warning">元勢力と自動開戦します。新勢力に保護期間はありません。</p>
         <p>元勢力の同盟国も停戦中を除いて防衛に参戦し、参戦勢力の設立保護は解除されます。初期中核枠は使用済みです。

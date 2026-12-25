@@ -1,4 +1,5 @@
 import type { SubscribeGeography } from './hooks/useProtectorateConnectivity';
+import type { ActionHelpTopic } from '../shared/protocol';
 import { BatchWarActor, sameBatchWarActor, sameBatchWarTargets } from './multiSelect/types';
 import { Dispatch, StateUpdater, useRef } from 'preact/hooks';
 import { BoardGLRenderer } from '../renderer/glRenderer';
@@ -64,6 +65,8 @@ export type GameModalKind =
   | 'online';
 
 export interface GameModalsHostProps {
+  confirmedSettings?: Pick<SeasonStatus, 'season_id' | 'map_generation'> | null;
+  helpTopic?: ActionHelpTopic;
   modal: GameModalKind;
   setModal: Dispatch<StateUpdater<GameModalKind>>;
   user: UserProfile | null;
@@ -279,6 +282,8 @@ export function cleanupAfterFactionCreate(params: {
  */
 export function GameModalsHost({
   modal,
+  confirmedSettings,
+  helpTopic,
   setModal,
   user,
   season,
@@ -808,7 +813,7 @@ export function GameModalsHost({
         />
       )}
       {modal === 'help' && (
-        <LazyHelpModal season={season} onClose={() => setModal(null)} />
+        <LazyHelpModal confirmedSettings={confirmedSettings} initialTopic={helpTopic} season={season} onClose={() => setModal(null)} />
       )}
       {modal === 'online' && (
         <LazyOnlineUsersModal

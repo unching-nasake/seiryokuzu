@@ -34,6 +34,8 @@ export function glossary(season: SeasonStatus): Term[] {
   const coreThreshold = costCfg?.core_distance_threshold ?? 15;
   const distanceEnabled = Math.round(costCfg?.core_distance_rate ?? 1) > 0;
   const grace = rulesCfg?.ceasefire_grace_ticks ?? 10;
+  const capture = rulesCfg?.encirclement_capture_ticks;
+  const abandon = rulesCfg?.supply_cut_abandon_ticks;
   const maxLayers = rulesCfg?.max_layers ?? MAX_LAYERS;
   const initialCoreQuota = rulesCfg?.initial_core_quota ?? DEFAULT_INITIAL_CORE_QUOTA;
   return [
@@ -43,11 +45,11 @@ export function glossary(season: SeasonStatus): Term[] {
     },
     {
       category: '基本・時間・行動', title: 'AP（アクションポイント）', link: 'guide-ap-refill',
-      text: `空き地塗り・重ね塗り・敵地奪取などのアクションに消費する行動ポイントです。通常のTickで自動補充され、上限まで貯められます。マス色変更や外交操作は AP を消費しません。`,
+      text: `空き地塗り・${maxLayers > 1 ? '重ね塗り・' : ''}敵地奪取などのアクションに消費する行動ポイントです。通常のTickで自動補充され、上限まで貯められます。マス色変更や外交操作は AP を消費しません。`,
     },
     {
       category: '基本・時間・行動', title: 'シーズンフェーズ（準備・開催中・凍結）', link: 'guide-basics-start',
-      text: `「準備」は開幕前の待機期間、「開催中」は通常のプレイ期間、「凍結」はシーズン終了後の結果発表・閲覧専用期間です。`,
+      text: `通常の自動開催では次回開幕の24時間前に前季が終了し、12時間前に準備が始まります。初回・手動固定・早期凍結は例外です。「準備」は開幕前の待機期間、「開催中」は通常のプレイ期間、「凍結」はシーズン終了後の結果発表・閲覧専用期間です。`,
     },
     {
       category: '領土・中核', title: '中核マス（中核領土）', link: 'guide-territory-types',
@@ -56,7 +58,7 @@ export function glossary(season: SeasonStatus): Term[] {
     },
     {
       category: '領土・中核', title: '占領地（非中核マス）', link: 'guide-territory-types',
-      text: `まだ中核になっていない通常の自勢力マスです。現在の奪取倍率は${enemyNormMult}倍です。孤立して敵に囲まれると包囲陥落の対象になります。条件を満たして維持すると自然中核化で中核マスへ昇格します。`,
+      text: `まだ中核になっていない通常の自勢力マスです。現在の奪取倍率は${enemyNormMult}倍です。${capture === 0 ? '今季は包囲による自動陥落はありません。' : '孤立して敵に囲まれると包囲陥落の対象になります。'}条件を満たして維持すると自然中核化で中核マスへ昇格します。`,
     },
     {
       category: '領土・中核', title: '初期中核枠', link: 'guide-territory-core',
@@ -77,7 +79,7 @@ export function glossary(season: SeasonStatus): Term[] {
     },
     {
       category: '領土・中核', title: '重ね塗り・層数', link: 'guide-territory-layers',
-      text: `自勢力マスをもう一度塗って防御レベル（層数、現在最大 ${maxLayers} 層）を上げる操作です。敵が奪う際の必要 AP が層数に比例して増えます。`,
+      text: maxLayers === 1 ? '今季は1層が上限のため重ね塗りできません。' : `自勢力マスをもう一度塗って防御レベル（層数、現在最大 ${maxLayers} 層）を上げる操作です。敵が奪う際の必要 AP が層数に比例して増えます。`,
     },
     {
       category: '海・包囲・戦闘', title: 'クラスタ（塊）／ 陸続き（8近傍）', link: 'guide-territory-core',
@@ -90,7 +92,7 @@ export function glossary(season: SeasonStatus): Term[] {
     },
     {
       category: '海・包囲・戦闘', title: '包囲（包囲クラスタ）・補給切れ・海上補給線', link: 'guide-territory-siege',
-      text: `中核を含まない占領地のまとまりが、自勢力や参戦同盟の発進港から補給を受けられない状態です。周囲の陸地がすべて同一の敵勢力または同じ戦役で共同参戦する敵同盟（宗主国・保護国の共同参戦を含み、いずれか1勢力の支援集合に周囲の全敵が含まれる場合）に塞がれていれば「包囲」（期限到達で敵に陥落）、独立した複数の敵の混在や空き地・非交戦勢力への隣接がある場合は「補給切れ」（消滅ルールが有効なら期限到達で空き地化）となり、経過Tickは共有されます。`,
+      text: `中核を含まない占領地のまとまりが、自勢力や参戦同盟の発進港から補給を受けられない状態です。周囲の陸地がすべて同一の敵勢力または同じ戦役で共同参戦する敵同盟（宗主国・保護国の共同参戦を含み、いずれか1勢力の支援集合に周囲の全敵が含まれる場合）に塞がれていれば「包囲」（${capture === 0 ? '自動陥落なし' : '期限到達で敵に陥落'}）、独立した複数の敵の混在や空き地・非交戦勢力への隣接がある場合は「補給切れ」（${abandon === 0 ? '自動消滅なし' : '期限到達で空き地化'}）となり、経過Tickは共有されます。`,
       rows: siege.closed,
     },
     {
@@ -107,7 +109,7 @@ export function glossary(season: SeasonStatus): Term[] {
     },
     {
       category: '勢力・外交・見た目', title: '停戦期間 / 設立後保護期間', link: 'guide-diplomacy-war',
-      text: `期限内に承認された停戦は、提案の回答期限${grace ? `から${grace} Tick後に` : 'に'}発効します。早く承認しても早まらず、発効まで交戦が続きます。${rulesCfg?.ceasefire_duration_ticks === 0 ? '現在は停戦期間がありません。' : '停戦期間中は双方とも攻撃・再宣戦できません。'}${rulesCfg?.faction_protection_ticks === 0 ? '現在は設立後の保護がありません。' : '設立後の保護期間中は攻撃されませんが、開戦・参戦で保護は解除されます。'}`,
+      text: `期限内に承認された停戦は、提案の回答期限${grace ? `から${grace} Tick後に` : 'に'}発効します。早く承認しても早まらず、発効まで交戦が続きます。設定変更前の停戦や相手の保護が残っている間は攻撃できません。自勢力の保護は開戦・参戦で解除されます。${rulesCfg?.ceasefire_duration_ticks === 0 ? '新規の停戦には不可侵期間が付きません。' : '停戦期間中は双方とも攻撃・再宣戦できません。'}${rulesCfg?.faction_protection_ticks === 0 ? '新規設立時の保護はありません。' : '設立後の保護期間中は攻撃されませんが、開戦・参戦で保護は解除されます。'}`,
     },
     {
       category: '勢力・外交・見た目', title: '部分割譲 / 併合', link: 'guide-diplomacy-transfer',
@@ -119,7 +121,7 @@ export function glossary(season: SeasonStatus): Term[] {
     },
     {
       category: '基本・時間・行動', title: '自動塗り', link: 'guide-autopaint-settings',
-      text: '通常のTickでAPを補充した後、設定した予算の範囲で自動的に領土の拡張や重ね塗り、色合わせを行います。',
+      text: '通常のTickでAPを補充した後、設定した予算の範囲で自動的に領土の拡張や色合わせを行います。',
     },
   ];
 }

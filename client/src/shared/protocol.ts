@@ -1293,6 +1293,11 @@ export interface DiplomacyState {
   point_proposals?: PointTransferProposal[];
 }
 
+// クライアント内のマス判定用。表示文や残りTickに依存せず解説を選ぶ。
+export type ActionHelpTopic =
+  | 'start' | 'season' | 'colors' | 'develop' | 'core' | 'layers'
+  | 'supply' | 'alliance' | 'war' | 'ap';
+
 export interface HoverInfo {
   x: number;
   y: number;
@@ -1318,6 +1323,7 @@ export interface HoverInfo {
   costAp: number;
   needsWarConfirm: boolean;
   blockedReason: string;
+  blockedHelp?: ActionHelpTopic;
   development?: number;
   incomePerTick?: number;
   nextDevApCost?: number | null;

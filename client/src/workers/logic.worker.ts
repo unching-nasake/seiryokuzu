@@ -550,6 +550,7 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
   let costBeforeDiscount = 0;
   let needsWarConfirm = false;
   let blockedReason = '';
+  let blockedHelp: HoverInfo['blockedHelp'];
   let supportOwner: number | undefined;
   const maxDev = msg.maxDevelopment ?? DEFAULT_MAX_DEVELOPMENT;
   const cellDev =
@@ -563,17 +564,21 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
 
   if (snap.terrain === 0) {
     actionLabel = '海域';
+    blockedHelp = 'supply';
     blockedReason = '海マスは塗れません';
   } else if (phase !== 'active') {
     actionLabel = phase === 'preparation' ? '準備フェーズ' : '凍結フェーズ';
+    blockedHelp = 'season';
     blockedReason = phase === 'preparation' ? '開催開始まで塗れません' : 'シーズン終了・閲覧専用';
   } else if (myFactionId <= 0) {
     if (isLoggedIn === false) {
       actionLabel = 'ログインが必要です';
+      blockedHelp = 'start';
       blockedReason = 'ログインして勢力を設立または参加してください';
     } else if (snap.factionId === 0) {
       if (snap.oldCoreFaction > 0 && snap.oldCoreTtl > 0) {
         actionLabel = '他勢力の旧中核跡';
+        blockedHelp = 'start';
         blockedReason = '旧中核履歴が残っている空き地には勢力を設立できません';
         isEnclave = false;
         canExecute = false;
@@ -586,17 +591,22 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
       }
     } else {
       actionLabel = '既存勢力の領土';
+      blockedHelp = 'start';
       blockedReason = 'この勢力に参加、または空き地を選んで勢力を設立できます';
     }
   } else if (mode === 1) {
     actionLabel = 'マス色変更';
     if (!canRecolor) {
+      blockedHelp = 'colors';
       blockedReason = '所属勢力でマス色変更権限がありません';
     } else if (!Number.isInteger(selectedColorId) || selectedColorId < 0 || selectedColorId >= PALETTE_SIZE) {
+      blockedHelp = 'colors';
       blockedReason = '無効な色が選択されています';
     } else if (snap.factionId !== myFactionId) {
+      blockedHelp = 'colors';
       blockedReason = '自勢力のマスのみ色変更可能です';
     } else if (snap.colorId === selectedColorId) {
+      blockedHelp = 'colors';
       blockedReason = '現在と同じ色です';
     } else {
       canExecute = true;
@@ -605,12 +615,16 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
   } else if (mode === 2) {
     actionLabel = 'マス開発';
     if (snap.factionId !== myFactionId) {
+      blockedHelp = 'develop';
       blockedReason = '自勢力のマスのみ開発できます';
     } else if (!snap.isCore) {
+      blockedHelp = 'core';
       blockedReason = '中核マスのみ開発できます（先に中核化してください）';
     } else if (maxDev <= 1) {
+      blockedHelp = 'develop';
       blockedReason = '現在マス開発は無効になっています';
     } else if (cellDev >= maxDev) {
+      blockedHelp = 'develop';
       blockedReason = `開発度は上限（${maxDev}）に到達しています`;
     } else {
       costAp = nextDevApCost ?? computeDevelopApCost(Math.max(1, cellDev), cfg);
@@ -681,6 +695,7 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
           );
           if (!hasOwnSeaSupply) {
             canClaimNeutral = false;
+            blockedHelp = 'supply';
             blockedReason = '自領に隣接または自勢力港からの海上補給が必要です';
           } else {
             actionLabel = '空き地を塗る（海上補給）';
@@ -703,6 +718,7 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
       const maxLayers = msg.maxLayers ?? MAX_LAYERS;
       actionLabel = '重ね塗り';
       if (snap.layers >= maxLayers) {
+        blockedHelp = 'layers';
         blockedReason = `最大${maxLayers}層に到達しています`;
       } else {
         const scanCells = acquireReadableCells(cellsRef, expectedBoardBytes, true);
@@ -724,6 +740,7 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
             seaSupplySupport
           )
         ) {
+          blockedHelp = 'supply';
           blockedReason =
             '補給が届いていないため塗れません（中核からの陸路または発進港からの海上補給が必要です）';
         } else {
@@ -732,17 +749,20 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
         }
       }
     } else if ((msg.support?.members ?? msg.support?.allies[0])?.includes(snap.factionId)) {
+      blockedHelp = 'alliance';
       blockedReason = nonAggressionBlockReason(msg.support, snap.factionId);
     } else if (
       !warFactionIds.includes(snap.factionId) &&
       (() => {
         const truce = (msg.truceFactions ?? []).find((t) => t.factionId === snap.factionId);
         if (truce && truce.remainingTicks > 0) {
+          blockedHelp = 'war';
           blockedReason = `停戦期間中（残り ${truce.remainingTicks} Tick）`;
           return true;
         }
         const prot = (msg.protectedFactions ?? []).find((p) => p.factionId === snap.factionId);
         if (prot && prot.remainingTicks > 0) {
+          blockedHelp = 'war';
           blockedReason = `設立後保護期間中（残り ${prot.remainingTicks} Tick）`;
           return true;
         }
@@ -752,6 +772,7 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
       canExecute = false;
       needsWarConfirm = false;
     } else if (msg.support?.invitations.includes(snap.factionId) && !warFactionIds.includes(snap.factionId)) {
+      blockedHelp = 'alliance';
       blockedReason = '勢力主・副主が「戦争・停戦」から参戦できます';
     } else {
       actionLabel = snap.isCore ? '相手の中核を奪う' : '相手の占領地を奪う';
@@ -906,6 +927,7 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
         costAp = 0;
         needsWarConfirm = false;
         canExecute = false;
+        blockedHelp = 'supply';
         blockedReason = ENEMY_REQUIRES_ADJACENCY_REASON;
       } else {
         isEnclave = !snap.adjacent;
@@ -1066,14 +1088,17 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
           const prot = (msg.protectedFactions ?? []).find((p) => p.factionId === snap.factionId);
           const truce = (msg.truceFactions ?? []).find((t) => t.factionId === snap.factionId);
           if (prot && prot.remainingTicks > 0) {
+            blockedHelp = 'war';
             blockedReason = `設立後保護期間中（残り ${prot.remainingTicks} Tick）`;
             canExecute = false;
             needsWarConfirm = false;
           } else if (truce && truce.remainingTicks > 0) {
+            blockedHelp = 'war';
             blockedReason = `停戦期間中（残り ${truce.remainingTicks} Tick）`;
             canExecute = false;
             needsWarConfirm = false;
           } else if (!canDeclareWar) {
+            blockedHelp = 'war';
             blockedReason = '非戦争勢力（開戦権限がありません）';
             canExecute = false;
           } else {
@@ -1139,6 +1164,7 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
       costAp,
       needsWarConfirm,
       blockedReason,
+      blockedHelp,
       development: cellDev,
       incomePerTick,
       nextDevApCost,

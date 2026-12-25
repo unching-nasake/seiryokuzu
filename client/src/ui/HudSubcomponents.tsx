@@ -1,3 +1,4 @@
+import type { ActionHelpTopic } from '../shared/protocol';
 import { InfoBadge } from './InfoBadge';
 import { ComponentType } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -26,7 +27,7 @@ import {
   formatJstShortDateTime,
   formatPhaseBadgeLabel,
 } from './appHelpers';
-import { IconBrush } from './Icons';
+import { IconBrush, IconHelp } from './Icons';
 import { useCompactViewport } from './useCompactViewport';
 
 const MAX_CELL_META_CACHE = 500;
@@ -482,6 +483,7 @@ export function HoverInspectorPanel({
   onCopyCoordLink,
   onClearSelection,
   onTogglePinFaction,
+  onOpenHelp,
   onExecuteSelected,
 }: {
   subscribeInspect: (cb: () => void) => () => void;
@@ -505,6 +507,7 @@ export function HoverInspectorPanel({
   onCopyCoordLink: (x: number, y: number) => void;
   onClearSelection: () => void;
   onTogglePinFaction: (fid: number) => void;
+  onOpenHelp?: (topic: ActionHelpTopic) => void;
   onExecuteSelected: (x: number, y: number, info: HoverInfo | null) => void;
 }) {
   const { isTouchUi } = useCompactViewport();
@@ -514,6 +517,21 @@ export function HoverInspectorPanel({
   }, [subscribeInspect]);
 
   const activeInfo = getActiveInfo();
+  function helpButton(topic: ActionHelpTopic | undefined, label: string) {
+    if (!topic || !onOpenHelp) return null;
+    return (
+      <button type="button" class="action-help" aria-label={label} title={label}
+        aria-haspopup="dialog" onClick={() => onOpenHelp(topic)}>
+        <IconHelp class="ui-icon-sm" />
+      </button>
+    );
+  }
+  const blockedMessage = activeInfo?.blockedReason && (
+    <div style={{ color: '#fca5a5', fontSize: '11px', marginTop: '2px' }}>
+      {activeInfo.blockedReason}
+      {helpButton(activeInfo.blockedHelp, '操作できない理由と対処法を開く')}
+    </div>
+  );
   const activeKey =
     activeInfo && activeInfo.terrain === 1 && activeInfo.factionId > 0
       ? `${season.season_id}:${activeInfo.x}:${activeInfo.y}:${activeInfo.factionId}:${activeInfo.isCore ? 1 : 0}`
@@ -738,6 +756,7 @@ export function HoverInspectorPanel({
         </span>
       </div>
 
+      {activeInfo && activeInfo.terrain !== 1 && blockedMessage}
       {activeInfo && activeInfo.terrain === 1 && (
         <>
           <div class="hover-row">
@@ -1141,14 +1160,11 @@ export function HoverInspectorPanel({
                         {showCostWarning
                           ? `不足 (${formatAp(activeInfo.costAp)} AP)`
                           : `消費 ${formatAp(activeInfo.costAp)} AP`}
+                        {showCostWarning && helpButton('ap', 'AP不足の対処法を開く')}
                       </span>
                     )}
                   </div>
-                  {activeInfo.blockedReason && (
-                    <div style={{ color: '#fca5a5', fontSize: '11px', marginTop: '2px' }}>
-                      {activeInfo.blockedReason}
-                    </div>
-                  )}
+                  {blockedMessage}
                   {activeInfo.needsWarConfirm &&
                     user &&
                     user.faction_id > 0 &&
