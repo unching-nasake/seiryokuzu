@@ -197,6 +197,11 @@ fn compute_weighted_chebyshev_distances(
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    static PARTNER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// 盤面内の特定勢力について、中核連結の自国出発港と海越え成分の維持費計算に使う作業データ
 struct ComponentInfo {
     has_core: bool,
@@ -274,6 +279,8 @@ pub fn compute_board_economy(
         let mut comp_cells = Vec::new();
         let mut has_core = false;
         while let Some(idx) = queue.pop_front() {
+            #[cfg(test)]
+            if fid == 2 { PARTNER_VISITS.with(|n| n.set(n.get() + 1)); }
             comp_cells.push(idx);
             let cell = cells[idx];
             let x = idx % width;
@@ -708,6 +715,29 @@ mod tests {
         board.cells[idx].layers = 1;
         board.cells[idx].set_core(is_core);
         board.cell_development[idx] = dev;
+    }
+
+    #[test]
+    fn cell_upkeep_skips_partner_territory() {
+        let mut board = Board::from_terrain(1000, 500, &vec![1; 500_000]);
+        for (i, cell) in board.cells.iter_mut().take(100_002).enumerate() {
+            cell.faction_id = if i < 2 { 1 } else { 2 };
+            cell.layers = 1;
+            cell.set_core(i == 0 || i == 2);
+        }
+        for relation in [(1, 2), (2, 1)] {
+            PARTNER_VISITS.set(0);
+            let compute = |relations: &[(u16, u16)]| compute_faction_economy_with_upkeep_details(
+                &board, 1, &HashSet::new(), relations, &CostConfig::default(),
+                &GameRulesConfig::default(), None, UpkeepDetails::Cell(1),
+            );
+            let baseline = compute(&[relation]);
+            assert_eq!(PARTNER_VISITS.replace(0), 100_000);
+            let local = compute(&[]);
+            assert_eq!(PARTNER_VISITS.get(), 0);
+            assert_eq!(baseline.cell_upkeeps, local.cell_upkeeps);
+            assert_eq!(local.cell_upkeeps.len(), 1);
+        }
     }
 
     #[test]
