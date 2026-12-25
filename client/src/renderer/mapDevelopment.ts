@@ -30,3 +30,9 @@ export function mapDevelopmentReady({ cells, bufferGen, wsGen, conn }: MapDevelo
   return conn !== null && current?.ready && current.bufferGen === bufferGen &&
     current.wsGen === wsGen && current.wsConnSeq === conn;
 }
+
+/** 同じ配列の再利用時も beginMapDevelopment で旧スナップショットを失効させる。 */
+export function developmentSynced(cells: Uint8Array | undefined, wsGen: number, conn: number | null | undefined) {
+  const current = cells && snapshots.get(cells);
+  return !!current?.ready && current.wsGen === wsGen && current.wsConnSeq === conn;
+}

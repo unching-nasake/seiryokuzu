@@ -1,3 +1,4 @@
+import { developmentSynced } from '../renderer/mapDevelopment';
 import { BatchWarActor, batchWarTargetIds, sameBatchWarActor, sameBatchWarTargets } from './multiSelect/types';
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { syncSeaSupplySupport } from './hooks/gameWorkers/encirclementSync';
@@ -675,6 +676,9 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
   }, []);
   rejectAllBatchWaitersRef.current = rejectAllBatchWaiters;
 
+  const readyForPlan = (mode: ActionMode) => mode !== 2 ||
+    (boardSyncedRef?.current && developmentSynced(buffersRef.current?.devCells, wsGenRef.current, boardSyncConnSeqRef?.current));
+
   const scheduleMultiSelectPlan = useCallback((
     dirtyRects?: ReadonlyArray<{ minX: number; minY: number; maxX: number; maxY: number }> | null
   ) => {
@@ -743,6 +747,12 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     // 直前の見積は表示用に残し、最新の結果が届くまで操作を止める。
     multiSelectPlanPendingRef.current = true;
     setMultiSelectPlanPending(true);
+    if (!readyForPlan(curMode)) {
+      multiSelectPlanRef.current = null;
+      setMultiSelectPlan(null);
+      multiSelectPlanQueuedAtRef.current = null;
+      return;
+    }
     const now = Date.now();
     const delayMs = computeMultiSelectPlanDelayMs(multiSelectPlanQueuedAtRef.current, now);
     if (multiSelectPlanQueuedAtRef.current === null) {
@@ -751,6 +761,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     multiSelectPlanTimerRef.current = window.setTimeout(() => {
       multiSelectPlanTimerRef.current = null;
       multiSelectPlanQueuedAtRef.current = null;
+      if (!readyForPlan(stateRef.current.actionMode)) return;
       const worker = logicWorkerRef.current;
       if (!worker || !multiSelectActiveRef.current || multiSelectRunningRef.current) {
         if (!worker) {
@@ -1265,7 +1276,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       }
     ) => {
       if (guardGlContextAction(glContextStatusRef?.current, addToast)) return Promise.resolve();
-      if (boardSyncedRef && !boardSyncedRef.current) {
+      if ((boardSyncedRef && !boardSyncedRef.current) || !readyForPlan(opts.mode)) {
         addToast('盤面を同期中です。同期完了後に再度お試しください', 'info');
         return Promise.resolve();
       }
@@ -1368,7 +1379,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
 
   const handleRequestExecuteMultiSelect = useCallback(() => {
     if (guardGlContextAction(glContextStatusRef?.current, addToast)) return;
-    if (boardSyncedRef && !boardSyncedRef.current) {
+    if ((boardSyncedRef && !boardSyncedRef.current) || !readyForPlan(stateRef.current.actionMode)) {
       addToast('盤面を同期中です。同期完了後に再度お試しください', 'info');
       return;
     }

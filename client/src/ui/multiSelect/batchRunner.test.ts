@@ -1,3 +1,4 @@
+import { beginMapDevelopment, noteMapDevelopment } from '../../renderer/mapDevelopment';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CELL_BYTES } from '../../shared/protocol';
 import { createBoardBuffers, sabBeginWrite, sabEndWrite } from '../../shared/sab';
@@ -2167,6 +2168,15 @@ describe('batchRunner helpers', () => {
       reorderedForAdjacency: false,
     };
 
+    const source = { snapshotGen: 2, wsGen: 1, wsConnSeq: 2, bufferGen: 1 };
+    beginMapDevelopment(buf.devCells!, source);
+    Object.assign(ctx, { boardSyncConnSeqRef: { current: 2 } });
+    await executeMultiSelectBatch(ctx, plan, {
+      mode: 2, colorId: 0, approvedWarFactionIds: new Set<number>(),
+    });
+    expect(removeMultiSelectCells).not.toHaveBeenCalled();
+    expect(ctx.sentActionQueueRef.current).toHaveLength(0);
+    noteMapDevelopment(buf.devCells!, source, true);
     await executeMultiSelectBatch(ctx, plan, {
       mode: 2,
       colorId: 0,

@@ -1653,6 +1653,14 @@ export function createNetWorkerMessageHandler(
   return (ev: MessageEvent) => {
     const msg = ev.data;
     const curBuf = params.buffersRef.current;
+    if (msg.type === 'devDiff' || msg.type === 'devSnapshotReady' ||
+        msg.type === 'devSnapshotReconcileReady' || msg.type === 'devSnapshotOverflow' ||
+        msg.type === 'devSnapshotUnsynced') {
+      if ((msg.wsGen !== undefined && msg.wsGen !== params.wsGenRef.current) ||
+          (msg.bufferGen !== undefined && msg.bufferGen !== params.bufferGenRef.current) ||
+          (state.activeWsConnSeq !== null && msg.wsConnSeq !== undefined &&
+            msg.wsConnSeq !== state.activeWsConnSeq)) return;
+    }
 
     switch (msg.type) {
       case 'wsStatus':
@@ -1686,6 +1694,7 @@ export function createNetWorkerMessageHandler(
             synced && typeof msg.wsConnSeq === 'number' ? msg.wsConnSeq : null;
         }
         if (!synced) {
+          if (params.stateRef.current.actionMode === 2) params.scheduleMultiSelectPlanRef.current();
           params.rejectAllBatchWaitersRef.current('盤面を再同期中のため一括実行を中断しました');
         } else {
           params.scheduleMultiSelectPlanRef.current();
@@ -1707,6 +1716,7 @@ export function createNetWorkerMessageHandler(
       case 'devSnapshotOverflow':
         if (curBuf?.devCells) noteMapDevelopment(curBuf.devCells, msg, false);
         state.batchReconciler.invalidateDev();
+        if (params.stateRef.current.actionMode === 2) params.scheduleMultiSelectPlanRef.current();
         break;
       case 'devSnapshotReady': {
         if (params.timelapseModeRef.current || !curBuf) break;

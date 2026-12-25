@@ -1,3 +1,4 @@
+import { beginMapDevelopment, developmentSynced, noteMapDevelopment } from '../renderer/mapDevelopment';
 import { describe, expect, it } from 'vitest';
 import { createEncirclementScanCache } from './encirclement';
 import {
@@ -1921,4 +1922,34 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
     expect(neutralPlan.executable).toHaveLength(0);
     expect(neutralPlan.skipped).toHaveLength(1);
   });
+});
+
+it('同寸法再接続で旧Lv5を退け正式同期後は両方のLv1から開発する', () => {
+  const board = createLandBoard(6);
+  for (const x of [1, 2]) setCell(board, 6, x, 1, { factionId: 1, layers: 10, isCore: true });
+  const devCells = new Uint8Array(36);
+  devCells[7] = 5;
+  devCells[8] = 1;
+  const source = { wsGen: 2, wsConnSeq: 3, snapshotGen: 4, bufferGen: 1 };
+  const old = { ...source, wsConnSeq: 2 };
+  beginMapDevelopment(devCells, old);
+  noteMapDevelopment(devCells, old, true);
+  const plan = () => developmentSynced(devCells, 2, 3)
+    ? planMultiSelectExecution(board, 6, [{ x: 1, y: 1 }, { x: 2, y: 1 }], {
+        myFactionId: 1, mode: 2, selectedColorId: 0, warFactionIds: new Set(), canDeclareWar: true,
+        canRecolor: true, phase: 'active', maxDevelopment: 5, devCells, targetLayers: 3, availableAp: 1000,
+      }, () => 0)
+    : null;
+  expect(plan()).toBeNull();
+  beginMapDevelopment(devCells, source);
+  noteMapDevelopment(devCells, old, true);
+  expect(plan()).toBeNull();
+  devCells[7] = 1;
+  noteMapDevelopment(devCells, source, true);
+  expect(plan()?.executable.map(item => item.x)).toEqual([1, 2]);
+  expect(plan()?.totalActionCount).toBe(4);
+  devCells[7] = 3;
+  expect(plan()?.alreadySatisfied?.map(item => item.x)).toEqual([1]);
+  beginMapDevelopment(devCells, { ...source, snapshotGen: 5 });
+  expect(plan()).toBeNull();
 });
