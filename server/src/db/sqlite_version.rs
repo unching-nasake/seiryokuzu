@@ -4,10 +4,18 @@ const BUNDLED_VERSION: &str = "3.54.1";
 const BUNDLED_SOURCE: &str =
     "2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76";
 
-pub(crate) const LINK: &str = if cfg!(feature = "sqlite-bundled") {
-    "bundled"
+// libsqlite3-sys は bundled より環境変数を優先する。意図しない上書きはビルド時に拒否する。
+#[cfg(feature = "sqlite-bundled")]
+const _: () = {
+    if let Some(value) = option_env!("LIBSQLITE3_SYS_USE_PKG_CONFIG") {
+        assert!(matches!(value.as_bytes(), b"0"), "LIBSQLITE3_SYS_USE_PKG_CONFIG overrides bundled SQLite");
+    }
+};
+
+pub(crate) const LINK_FEATURE: &str = if cfg!(feature = "sqlite-bundled") {
+    "sqlite-bundled"
 } else {
-    "dynamic"
+    "sqlite-unbundled"
 };
 
 pub(crate) async fn probe() -> Result<(String, String), sqlx::Error> {

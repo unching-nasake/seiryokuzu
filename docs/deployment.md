@@ -51,8 +51,8 @@ cargo tree --locked -i libsqlite3-sys
 # Windows では .\target\release\seiryokuzu-server.exe --sqlite-version
 ```
 
-- 既定の期待値は `SQLite 3.54.1 link=bundled source_id=2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76`。Cargo のリンク設定を環境変数で上書きしないでください。
-- `sqlite-unbundled` では `link=dynamic` と 3.51.3 以上を確認します。Linux では `ldd` で解決先を調べ、配布元の修正情報とソース ID を照合してください。OS の sqlite3 CLI の版だけでは判定できません。例外は [公式 3.50.7](https://sqlite.org/src/info/c7facf7ac58d2cda) とソース ID `2026-03-05 01:44:06 c7facf7ac58d2cdac619a2da838c5fd5c5270f52b3458c7881b5a4fca1ca4791` の組だけです。公式修正版 3.44.6 は libsqlite3-sys 0.40.0 が pkg-config に要求する最低版 3.45.3 を満たさないので対象外です。
+- 既定の期待値は `SQLite 3.54.1 link_feature=sqlite-bundled source_id=2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76`。`link_feature` は Cargo の選択で、実際の外部依存は Linux の `ldd` で確認します。既定ビルドでは `LIBSQLITE3_SYS_USE_PKG_CONFIG` による外部リンク強制を拒否します。
+- `sqlite-unbundled` では `link_feature=sqlite-unbundled` と 3.51.3 以上を確認します。Linux では `ldd` で解決先を調べ、配布元の修正情報とソース ID を照合してください。OS の sqlite3 CLI の版だけでは判定できません。例外は [公式 3.50.7](https://sqlite.org/src/info/c7facf7ac58d2cda) とソース ID `2026-03-05 01:44:06 c7facf7ac58d2cdac619a2da838c5fd5c5270f52b3458c7881b5a4fca1ca4791` の組だけです。公式修正版 3.44.6 は libsqlite3-sys 0.40.0 が pkg-config に要求する最低版 3.45.3 を満たさないので対象外です。
 
 v34 への移行で統合戦争の保存トリガーを置換し、履歴・名簿を JSON 配列で保存します。既存の配列・文字列形式は変換せずに読み取ります。文字列形式に非対応の旧版は v34 を開けません。更新前にバックアップを保全し、切り戻し時は更新前のコピーを隔離環境で検証してください。user_version の手動引き下げは禁止です。
 
@@ -69,10 +69,8 @@ Get-FileHash -Algorithm SHA256 target/x86_64-unknown-linux-gnu/release/seiryokuz
 ```
 
 ```sh
-# 隔離 Linux 上で同じ成果物のディレクトリから実行
-sha256sum ./seiryokuzu-server
-ldd ./seiryokuzu-server
-./seiryokuzu-server --sqlite-version
+# 配布前に必須。隔離 Linux でリポジトリルートから、ビルド側で記録した SHA-256 を指定
+bash server/compat/check-gce.sh /path/to/seiryokuzu-server "$EXPECTED_SHA256"
 ```
 
 ### 3. 生成バイナリ・成果物の出力先

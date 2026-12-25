@@ -35,11 +35,11 @@ async fn main() {
         eprintln!("SQLite 診断失敗: {e}");
         std::process::exit(1);
     });
-    let link = db::sqlite_version::LINK;
+    let link_feature = db::sqlite_version::LINK_FEATURE;
     if diagnostic {
-        println!("SQLite {version} link={link} source_id={source}");
+        println!("SQLite {version} link_feature={link_feature} source_id={source}");
     } else {
-        info!(%version, %source, %link, "SQLite");
+        info!(%version, %source, %link_feature, "SQLite");
     }
     if !db::sqlite_version::supported(&version, &source) {
         eprintln!("SQLite の WAL-reset 修正を確認できません。リンク先を確認してください。");
