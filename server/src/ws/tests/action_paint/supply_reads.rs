@@ -218,6 +218,51 @@ async fn inland_bridge_opens_remote_joint_port_on_manual_commit() {
 }
 
 #[tokio::test]
+async fn manual_port_checks_follow_factions_instead_of_border_length() {
+    for n in [1, 1000] {
+        for port in [false, true] {
+            let pool = setup_alliance_paint().await.pool.clone();
+            let mut terrain = vec![1; 100_000];
+            terrain[2000..3000].fill(0);
+            let mut board = Board::from_terrain(1000, 100, &terrain);
+            let mut put = |x, y, fid, core| {
+                let i = board.idx(x, y);
+                board.cells[i].faction_id = fid;
+                board.cells[i].layers = 1;
+                board.cells[i].color_id = fid as u8;
+                board.cells[i].set_core(core);
+                board.mark_chunk_dirty(x, y);
+            };
+            for x in 0..n {
+                put(x, 0, 2, true);
+                put(x, 1, 3, false);
+            }
+            put(4, 5, 1, true);
+            if port { put(4, 3, 1, false); }
+            put(90, 9, 3, true);
+            board.cell_encirclement.insert(1000, crate::board::CellEncirclement { owner_faction_id: 3, ticks: 2 });
+            sqlx::raw_sql(
+                "WITH RECURSIVE ids(n) AS (VALUES(6) UNION ALL SELECT n+1 FROM ids WHERE n<14)
+                 INSERT INTO alliance_members(alliance_id,season_id,faction_id) SELECT 1,1,n FROM ids;
+                 INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at,war_id)
+                 SELECT 1,min(2,faction_id),max(2,faction_id),'',1 FROM alliance_members WHERE alliance_id=1;
+                 INSERT INTO war_members(war_id,fid,name,seat,attacking,joined)
+                 SELECT 1,faction_id,'ally',id,1,1 FROM alliance_members WHERE alliance_id=1;
+                 UPDATE factions SET initial_core_used=100, territory_count=2, core_count=1 WHERE id IN (1,3);
+                 INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(1,1000,3,2);",
+            ).execute(&pool).await.unwrap();
+            let state = AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1);
+            *state.phase_override.write() = Some(SeasonPhase::Active);
+            crate::board::MANUAL_PORT_CHECKS.set(0);
+            let response = process_cell_action_for_user(&state, "127.0.0.1", 1, paint(4, 4)).await;
+            assert_eq!(response[1], STATUS_OK);
+            assert_eq!(crate::board::MANUAL_PORT_CHECKS.get(), if port { 2 } else { 11 });
+            assert_eq!(state.board.read().cell_encirclement.is_empty(), port);
+        }
+    }
+}
+
+#[tokio::test]
 async fn hourly_tick_waits_for_prepared_inland_paint() {
     let state = setup_alliance_paint().await;
     let entered = Arc::new(Notify::new());

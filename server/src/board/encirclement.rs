@@ -1685,6 +1685,7 @@ where
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static MANUAL_PORT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static PROGRESS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static SYNC_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -1967,6 +1968,11 @@ fn plan_supply_from_seeds(
         }
 
         let mut supplied = has_core;
+        let border_enemy_fids: HashSet<u16> = enemy_border_cells
+            .iter()
+            .map(|&eidx| cell_at(eidx).faction_id)
+            .filter(|&fid| fid != 0)
+            .collect();
         if !supplied && !sea_adjacent_cells.is_empty() {
             let topo = topo_opt.get_or_insert_with(|| board.get_or_build_terrain_topology());
             if topo.has_sea && topo.sea_region_id.len() == board.cells.len() {
@@ -1984,57 +1990,23 @@ fn plan_supply_from_seeds(
                     );
                 }
                 if !touched_seas.is_empty() {
-                    let check_fids = collect_sea_supply_factions(
-                        owner,
-                        &enemy_border_cells
-                            .iter()
-                            .map(|&eidx| cell_at(eidx).faction_id)
-                            .collect(),
-                        support,
-                    );
-                    let mut combined_ports = HashSet::new();
-                    for fid in check_fids {
-                        let ps = cached_port_seas.entry(fid).or_insert_with(|| {
+                    let check_fids = collect_sea_supply_factions(owner, &border_enemy_fids, support);
+                    supplied = check_fids.into_iter().any(|fid| {
+                        let ports = cached_port_seas.entry(fid).or_insert_with(|| {
                             collect_faction_port_seas_with_overrides(
-                                board,
-                                fid,
-                                &topo.sea_region_id,
-                                &overrides,
+                                board, fid, &topo.sea_region_id, &overrides,
                             )
                         });
-                        combined_ports.extend(ps.iter().copied());
-                    }
-                    // 参戦同盟港チェックはオーバーライド後の隣接敵勢力IDを参照する
-                    if touched_seas
-                        .iter()
-                        .any(|&sid| combined_ports.contains(&(owner, sid)))
-                    {
-                        supplied = true;
-                    } else if let Some(sup) = support {
-                        for &eidx in &enemy_border_cells {
-                            let efid = cell_at(eidx).faction_id;
-                            if let Some(allies) = sup.get(&(owner, efid)) {
-                                if allies.iter().any(|&ally_fid| {
-                                    ally_fid != owner
-                                        && touched_seas
-                                            .iter()
-                                            .any(|&sid| combined_ports.contains(&(ally_fid, sid)))
-                                }) {
-                                    supplied = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
+                        touched_seas.iter().any(|&sid| {
+                            #[cfg(test)]
+                            MANUAL_PORT_CHECKS.with(|n| n.set(n.get() + 1));
+                            ports.contains(&(fid, sid))
+                        })
+                    });
                 }
             }
         }
 
-        let border_enemy_fids: HashSet<u16> = enemy_border_cells
-            .iter()
-            .map(|&eidx| cell_at(eidx).faction_id)
-            .filter(|&fid| fid != 0)
-            .collect();
         let is_encircled = !blocked_by_non_enemy
             && are_enemies_same_faction_or_alliance(owner, &border_enemy_fids, support);
         if supplied || (!supply_cut_enabled && !is_encircled) {
