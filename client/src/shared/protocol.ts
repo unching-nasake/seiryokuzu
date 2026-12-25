@@ -1188,6 +1188,7 @@ export interface WarParticipant {
   seat_expired?: number | boolean;
   protectorate_id?: number | null;
   protectorate_active?: number | boolean;
+  defense_invite_active?: number | boolean;
   leader: number | null;
   attacking: number;
   joined: number;

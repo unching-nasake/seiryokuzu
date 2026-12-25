@@ -949,6 +949,197 @@ async fn ended_protectorate_creates_no_new_war_or_wait_when_attacker_ally_joins(
 }
 
 #[tokio::test]
+async fn defense_invite_revoked_after_protectorate_release_when_suzerain_only_waiting() {
+    let setup = |suzerain_in_truce: bool| async move {
+        let state = Arc::new(AppState::new(
+            test_config(),
+            init_memory_db().await.unwrap(),
+            Board::from_terrain(100, 100, &vec![1; 10000]),
+            MapGenParams::default_with_seed(1),
+            1,
+        ));
+        *state.phase_override.write() = Some(SeasonPhase::Active);
+        let now = crate::db::now_rfc3339();
+        for fid in 1..=4i64 {
+            let uid = insert_test_user(&state.pool, &format!("di_{fid}"), &format!("tok_di_{fid}")).await;
+            let name = format!("勢力{fid}");
+            sqlx::query(
+                "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at)
+                 VALUES (?, 1, ?, ?, ?, ?)",
+            )
+            .bind(fid)
+            .bind(&name)
+            .bind(fid)
+            .bind(uid)
+            .bind(&now)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE users SET faction_id=? WHERE id=?")
+                .bind(fid)
+                .bind(uid)
+                .execute(&state.pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO faction_members (faction_id, user_id, is_vice_leader, joined_at)
+                 VALUES (?, ?, 0, ?)",
+            )
+            .bind(fid)
+            .bind(uid)
+            .bind(&now)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+        // S(4) と C(3) は同盟、P(2) は S(4) の保護国。A(1) が P(2) へ宣戦。
+        sqlx::query("INSERT INTO alliances (id, season_id, name, color_id) VALUES (10, 1, '宗主同盟', 1)")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO alliance_members (alliance_id, season_id, faction_id, designated) VALUES (10, 1, 4, 1), (10, 1, 3, 0)")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        let rel_id: i64 = sqlx::query_scalar(
+            "INSERT INTO protectorates (season_id, suzerain_faction_id, protectorate_faction_id, created_at)
+             VALUES (1, 4, 2, ?) RETURNING id",
+        )
+        .bind(&now)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        if suzerain_in_truce {
+            sqlx::query(
+                "INSERT INTO diplomacy_truces (season_id, faction_a, faction_b, remaining_ticks, started_at)
+                 VALUES (1, 1, 4, 5, ?)",
+            )
+            .bind(&now)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+        let mut conn = state.pool.acquire().await.unwrap();
+        let war_id = crate::db::wars::declare_at_tick(&mut conn, 1, 1, 2, &now, 1)
+            .await
+            .unwrap();
+        drop(conn);
+        (state, rel_id, war_id, now)
+    };
+
+    let addr: SocketAddr = "127.0.0.1:4209".parse().unwrap();
+
+    // ケース1: S が不可侵で待機のみ → 平和解除で C(3) の防衛招待は失効し、再締結(別ID)でも復活しない
+    {
+        let (state, rel_id, war_id, now) = setup(true).await;
+        let mut conn = state.pool.acquire().await.unwrap();
+        assert!(crate::db::wars::has_invitation(&mut *conn, 1, 3, Some(war_id), None)
+            .await
+            .unwrap());
+        let (imm_before, _) = crate::db::wars::preview_join_opponents(&mut conn, 1, war_id, 3)
+            .await
+            .unwrap();
+        assert_eq!(imm_before, vec![1]);
+        drop(conn);
+
+        // 自動防衛用 protectorate_id は NULL のまま defense_* に元関係IDと宗主国が入る
+        let (prot_id, def_pr_id, def_suz_fid): (Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
+            "SELECT protectorate_id, defense_protectorate_id, defense_suzerain_fid
+             FROM war_members WHERE war_id=? AND fid=3",
+        )
+        .bind(war_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(prot_id, None);
+        assert_eq!(def_pr_id, Some(rel_id));
+        assert_eq!(def_suz_fid, Some(4));
+
+        assert_eq!(
+            change_protectorate(
+                ConnectInfo(addr),
+                State(state.clone()),
+                auth_headers("tok_di_4"),
+                Json(ProtectorateAction::Release {
+                    target_faction_id: 2,
+                    protectorate_id: rel_id,
+                    role: "suzerain".into(),
+                }),
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+
+        let mut conn = state.pool.acquire().await.unwrap();
+        assert!(!crate::db::wars::has_invitation(&mut *conn, 1, 3, Some(war_id), None)
+            .await
+            .unwrap());
+        let (imm_after, wait_after) =
+            crate::db::wars::preview_join_opponents(&mut conn, 1, war_id, 3)
+                .await
+                .unwrap();
+        assert!(imm_after.is_empty());
+        assert!(wait_after.is_empty());
+        assert!(!crate::db::wars::join_invited_at_tick(&mut conn, 1, war_id, 3, &now, 2)
+            .await
+            .unwrap());
+        drop(conn);
+
+        let campaigns = crate::db::wars::list(&state.pool, 1).await.unwrap();
+        let c_member = campaigns
+            .iter()
+            .find(|c| c["id"].as_i64() == Some(war_id))
+            .unwrap()["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"].as_i64() == Some(3))
+            .unwrap();
+        assert_eq!(c_member["defense_invite_active"].as_i64(), Some(0));
+
+        // 別IDで再締結しても旧資格は復活しない
+        sqlx::query(
+            "INSERT INTO protectorates (id, season_id, suzerain_faction_id, protectorate_faction_id, created_at)
+             VALUES (?, 1, 4, 2, ?)",
+        )
+        .bind(rel_id + 100)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        let mut conn = state.pool.acquire().await.unwrap();
+        assert!(!crate::db::wars::has_invitation(&mut *conn, 1, 3, Some(war_id), None)
+            .await
+            .unwrap());
+    }
+
+    // 対照: S が既に実交戦に入っていた場合は解除後も C(3) の招待は有効
+    {
+        let (state, rel_id, war_id, _now) = setup(false).await;
+        assert_eq!(
+            change_protectorate(
+                ConnectInfo(addr),
+                State(state.clone()),
+                auth_headers("tok_di_4"),
+                Json(ProtectorateAction::Release {
+                    target_faction_id: 2,
+                    protectorate_id: rel_id,
+                    role: "suzerain".into(),
+                }),
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        let mut conn = state.pool.acquire().await.unwrap();
+        assert!(crate::db::wars::has_invitation(&mut *conn, 1, 3, Some(war_id), None)
+            .await
+            .unwrap());
+    }
+}
+
+#[tokio::test]
 async fn protectorate_rank_limit_and_higher_rank_requirement() {
     let state = Arc::new(AppState::new(
         test_config(),

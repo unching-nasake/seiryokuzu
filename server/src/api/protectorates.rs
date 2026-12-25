@@ -322,9 +322,13 @@ async fn check_protectorate_eligibility(
 
     // 保護国が既に他の保護国、または他国の宗主国でないこと（多段保護禁止）
     let prot_already_bound: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM protectorates
-                       WHERE season_id = ?1
-                         AND (protectorate_faction_id = ?2 OR suzerain_faction_id = ?2))",
+        "SELECT EXISTS(
+            SELECT 1 FROM protectorates p
+            JOIN factions fs ON fs.season_id = p.season_id AND fs.id = p.suzerain_faction_id AND fs.is_extinct = 0
+            JOIN factions fp ON fp.season_id = p.season_id AND fp.id = p.protectorate_faction_id AND fp.is_extinct = 0
+            WHERE p.season_id = ?1
+              AND (p.protectorate_faction_id = ?2 OR p.suzerain_faction_id = ?2)
+        )",
     )
     .bind(season)
     .bind(protectorate)
@@ -340,8 +344,12 @@ async fn check_protectorate_eligibility(
 
     // 宗主国が他国の保護国でないこと（多段保護禁止）
     let suz_is_protectorate: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM protectorates
-                       WHERE season_id = ?1 AND protectorate_faction_id = ?2)",
+        "SELECT EXISTS(
+            SELECT 1 FROM protectorates p
+            JOIN factions fs ON fs.season_id = p.season_id AND fs.id = p.suzerain_faction_id AND fs.is_extinct = 0
+            JOIN factions fp ON fp.season_id = p.season_id AND fp.id = p.protectorate_faction_id AND fp.is_extinct = 0
+            WHERE p.season_id = ?1 AND p.protectorate_faction_id = ?2
+        )",
     )
     .bind(season)
     .bind(suzerain)
@@ -358,7 +366,10 @@ async fn check_protectorate_eligibility(
     // 保護国上限チェック（0 は無制限）
     if max_subjects > 0 {
         let current_subjects: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM protectorates WHERE season_id = ?1 AND suzerain_faction_id = ?2",
+            "SELECT COUNT(*) FROM protectorates p
+             JOIN factions fs ON fs.season_id = p.season_id AND fs.id = p.suzerain_faction_id AND fs.is_extinct = 0
+             JOIN factions fp ON fp.season_id = p.season_id AND fp.id = p.protectorate_faction_id AND fp.is_extinct = 0
+             WHERE p.season_id = ?1 AND p.suzerain_faction_id = ?2",
         )
         .bind(season)
         .bind(suzerain)

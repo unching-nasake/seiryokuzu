@@ -91,7 +91,12 @@ async fn ensure_not_protectorate(
 ) -> Result<(), Response> {
     let db_err = |e| api_internal_err("保護国状態の確認失敗", e);
     let is_protectorate: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM protectorates WHERE season_id=?1 AND protectorate_faction_id=?2)",
+        "SELECT EXISTS(
+            SELECT 1 FROM protectorates p
+            JOIN factions fs ON fs.season_id=p.season_id AND fs.id=p.suzerain_faction_id AND fs.is_extinct=0
+            JOIN factions fp ON fp.season_id=p.season_id AND fp.id=p.protectorate_faction_id AND fp.is_extinct=0
+            WHERE p.season_id=?1 AND p.protectorate_faction_id=?2
+        )",
     )
     .bind(season)
     .bind(fid)
@@ -496,7 +501,12 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
                 return Err(conflict());
             }
             let is_protectorate: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM protectorates WHERE season_id=?1 AND protectorate_faction_id=?2)",
+                "SELECT EXISTS(
+                    SELECT 1 FROM protectorates p
+                    JOIN factions fs ON fs.season_id=p.season_id AND fs.id=p.suzerain_faction_id AND fs.is_extinct=0
+                    JOIN factions fp ON fp.season_id=p.season_id AND fp.id=p.protectorate_faction_id AND fp.is_extinct=0
+                    WHERE p.season_id=?1 AND p.protectorate_faction_id=?2
+                )",
             )
             .bind(season)
             .bind(fid)

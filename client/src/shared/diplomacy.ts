@@ -322,7 +322,13 @@ function isProtectorateParticipantActive(m: {
 }
 
 export function hasJoinInvitation(c: Campaign, fid: number, d: DiplomacyState) {
-  const me = c.members.find(m => m.id === fid && !m.joined && m.alliance_id);
+  const me = c.members.find(
+    m =>
+      m.id === fid &&
+      !m.joined &&
+      m.alliance_id &&
+      (m.defense_invite_active == null || Boolean(m.defense_invite_active))
+  );
   const alliance = me && d.alliances?.find(a => a.id === me.alliance_id && a.members.includes(fid));
   if (!alliance || !me) return false;
   const opponents = c.members.filter(

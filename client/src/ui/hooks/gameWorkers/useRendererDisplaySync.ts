@@ -329,6 +329,7 @@ export function useRendererDisplaySync({
     timelapseModeRef,
   ]);
 
+  const hasProtectorates = (protectorates?.length ?? 0) > 0;
   useEffect(() => {
     if (rendererRef.current) {
       rendererRef.current.overlayMode = effectiveOverlayMode;
@@ -336,6 +337,7 @@ export function useRendererDisplaySync({
       rendererRef.current.requestRender();
       if (
         effectiveOverlayMode === 6 &&
+        hasProtectorates &&
         !timelapseModeRef.current &&
         labelsStaleRef.current &&
         !labelRecomputeInFlightRef.current &&
@@ -353,6 +355,7 @@ export function useRendererDisplaySync({
     }
   }, [
     effectiveOverlayMode,
+    hasProtectorates,
     boardLabelVersionRef,
     clearLabelFailRetry,
     clearScheduledLabelRecompute,

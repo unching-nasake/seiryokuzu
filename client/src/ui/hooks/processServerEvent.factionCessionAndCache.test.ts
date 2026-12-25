@@ -996,6 +996,57 @@ describe('processServerEvent (faction, cession & cache)', () => {
     expect(next.alliance_invites).toEqual([]);
   });
 
+  it('滅亡・削除した勢力が宗主または保護国となる保護関係と未処理提案を即時除去し、無関係な組は維持する', () => {
+    const base = {
+      wars: [],
+      truces: [],
+      ceasefire_proposals: [],
+      protectorates: [
+        { id: 1, suzerain_faction_id: 1, protectorate_faction_id: 2, created_at: '' },
+        { id: 2, suzerain_faction_id: 3, protectorate_faction_id: 1, created_at: '' },
+        { id: 3, suzerain_faction_id: 4, protectorate_faction_id: 5, created_at: '' },
+      ],
+      protectorate_proposals: [
+        { id: 10, suzerain_faction_id: 1, protectorate_faction_id: 6, initiated_by: 'suzerain' as const, created_at: '' },
+        { id: 11, suzerain_faction_id: 7, protectorate_faction_id: 1, initiated_by: 'protectorate' as const, created_at: '' },
+        { id: 12, suzerain_faction_id: 4, protectorate_faction_id: 8, initiated_by: 'suzerain' as const, created_at: '' },
+      ],
+    };
+    const after = filterDiplomacyWithoutFaction(base, 1);
+    expect(after.protectorates?.map((p) => p.id)).toEqual([3]);
+    expect(after.protectorate_proposals?.map((p) => p.id)).toEqual([12]);
+
+    const onlyProposal = filterDiplomacyWithoutFaction(
+      {
+        wars: [],
+        truces: [],
+        ceasefire_proposals: [],
+        protectorates: [{ id: 3, suzerain_faction_id: 4, protectorate_faction_id: 5, created_at: '' }],
+        protectorate_proposals: [
+          { id: 10, suzerain_faction_id: 1, protectorate_faction_id: 6, initiated_by: 'suzerain' as const, created_at: '' },
+        ],
+      },
+      1
+    );
+    expect(onlyProposal.protectorate_proposals).toEqual([]);
+    expect(onlyProposal.protectorates?.map((p) => p.id)).toEqual([3]);
+
+    const onlyRelation = filterDiplomacyWithoutFaction(
+      {
+        wars: [],
+        truces: [],
+        ceasefire_proposals: [],
+        protectorates: [{ id: 1, suzerain_faction_id: 1, protectorate_faction_id: 2, created_at: '' }],
+        protectorate_proposals: [
+          { id: 12, suzerain_faction_id: 4, protectorate_faction_id: 8, initiated_by: 'suzerain' as const, created_at: '' },
+        ],
+      },
+      1
+    );
+    expect(onlyRelation.protectorates).toEqual([]);
+    expect(onlyRelation.protectorate_proposals?.map((p) => p.id)).toEqual([12]);
+  });
+
   it('hourly_tick・開戦・停戦・ルール変更でセルメタキャッシュを無効化し、包囲陥落数をトースト表示する', () => {
     const deps = createMockDeps();
     clearCellMetaCacheSpy.mockClear();

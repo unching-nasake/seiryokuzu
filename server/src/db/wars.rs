@@ -177,6 +177,7 @@ pub async fn preview_join_opponents(
          JOIN war_roster d ON d.war_id=me.war_id AND d.attacking!=me.attacking
          JOIN campaigns c ON c.id=d.war_id
          WHERE me.war_id=?1 AND me.fid=?3 AND c.season_id=?2
+           AND (me.joined OR me.defense_invite_active)
            AND NOT EXISTS(SELECT 1 FROM closed_opponents x WHERE x.war_id=d.war_id AND x.fid=?3 AND x.opponent=d.fid) AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
            AND (d.protectorate_id IS NULL OR d.protectorate_active)
            AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=?2 AND ef.id=d.fid AND ef.is_extinct=0)
@@ -202,6 +203,7 @@ pub async fn preview_join_opponents(
          JOIN diplomacy_truces t ON t.season_id=?2 AND t.faction_a=min(?3,d.fid) AND t.faction_b=max(?3,d.fid)
            AND t.remaining_ticks>0
          WHERE me.war_id=?1 AND me.fid=?3 AND c.season_id=?2
+           AND (me.joined OR me.defense_invite_active)
            AND NOT EXISTS(SELECT 1 FROM closed_opponents x WHERE x.war_id=d.war_id AND x.fid=?3 AND x.opponent=d.fid) AND d.joined=1 AND d.alive
            AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
            AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=?2 AND ef.id=d.fid AND ef.is_extinct=0)
@@ -303,9 +305,10 @@ pub async fn declare_with_protection_changes(
             .execute(&mut *db)
             .await?;
             // 宗主国の同盟国（宗主国自身を除く）を防衛側の未参戦メンバー（任意参戦可）として登録
+            // 自動防衛用の protectorate_id と混同しないよう、招待元は defense_* 列に記録する
             sqlx::query(
-                "INSERT OR IGNORE INTO war_members(war_id,fid,name,seat,attacking,joined,protectorate_id)
-                 SELECT ?1, f.id, f.name, m.id, 0, 0, NULL
+                "INSERT OR IGNORE INTO war_members(war_id,fid,name,seat,attacking,joined,protectorate_id,defense_protectorate_id,defense_suzerain_fid)
+                 SELECT ?1, f.id, f.name, m.id, 0, 0, NULL, ?4, ?3
                  FROM factions f
                  JOIN alliance_members m ON m.season_id=f.season_id AND m.faction_id=f.id
                  WHERE f.season_id=?2
@@ -316,6 +319,7 @@ pub async fn declare_with_protection_changes(
             .bind(war)
             .bind(season)
             .bind(suzerain_fid)
+            .bind(prot_rel_id)
             .execute(&mut *db)
             .await?;
         }
@@ -476,7 +480,7 @@ pub async fn has_invitation<'e>(
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM war_roster a JOIN campaigns c ON c.id=a.war_id
          WHERE (?1 IS NULL OR a.war_id=?1) AND a.fid=?2 AND c.season_id=?3
-           AND NOT a.joined AND a.alliance_id IS NOT NULL
+           AND NOT a.joined AND a.alliance_id IS NOT NULL AND a.defense_invite_active
            AND EXISTS(SELECT 1 FROM factions me_f WHERE me_f.season_id=?3 AND me_f.id=?2 AND me_f.is_extinct=0)
            AND EXISTS(SELECT 1 FROM war_roster d WHERE d.war_id=a.war_id AND d.attacking!=a.attacking
              AND NOT EXISTS(SELECT 1 FROM closed_opponents x WHERE x.war_id=d.war_id AND x.fid=?2 AND x.opponent=d.fid) AND d.joined=1 AND d.alive AND d.representative IS NOT NULL
@@ -792,6 +796,7 @@ pub async fn list<'e>(
           'seat_expired',(seat IS NOT NULL AND alliance_id IS NULL),
           'protectorate_id',protectorate_id,
           'protectorate_active',protectorate_active,
+          'defense_invite_active',defense_invite_active,
           'attacking',attacking,'leader',representative,'joined',joined,
           'alive',(alive AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=c.season_id AND ef.id=war_roster.fid AND ef.is_extinct=0)),
           'captured',captured,'lost',lost))

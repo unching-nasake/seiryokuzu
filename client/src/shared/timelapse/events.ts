@@ -398,13 +398,13 @@ export function formatTimelapseEventSummary(
       return { badge: '同盟改名', tone: 'alliance', text: `同盟「${oldName}」→「${newName}」` };
     }
     case 'protectorate_formed': {
-      const suz = fname(p.suzerain_faction_id ?? event.faction_a);
-      const sub = fname(p.protectorate_faction_id ?? event.faction_b);
+      const suz = savedOrFname(p.suzerain_faction_id ?? event.faction_a, p.suzerain_name);
+      const sub = savedOrFname(p.protectorate_faction_id ?? event.faction_b, p.protectorate_name);
       return { badge: '保護国成立', tone: 'alliance', text: `${sub} が ${suz} の保護国となった` };
     }
     case 'protectorate_ended': {
-      const suz = fname(p.suzerain_faction_id ?? event.faction_a);
-      const sub = fname(p.protectorate_faction_id ?? event.faction_b);
+      const suz = savedOrFname(p.suzerain_faction_id ?? event.faction_a, p.suzerain_name);
+      const sub = savedOrFname(p.protectorate_faction_id ?? event.faction_b, p.protectorate_name);
       const reason =
         p.reason === 'independence'
           ? '独立戦争を宣言'

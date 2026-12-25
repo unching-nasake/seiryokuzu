@@ -666,6 +666,16 @@ describe('protectorate diplomacy helpers', () => {
     };
     expect(hasJoinInvitation(campaign, 3, diplomacy)).toBe(true);
     expect(hasJoinInvitation(campaign, 1, diplomacy)).toBe(false);
+    expect(
+      hasJoinInvitation(
+        {
+          ...campaign,
+          members: campaign.members.map(m => (m.id === 3 ? { ...m, defense_invite_active: 0 } : m)),
+        },
+        3,
+        diplomacy
+      )
+    ).toBe(false);
 
     // 保護国⇔宗主国の支援（空き地・対敵）
     const supProt = resolveSupport(diplomacy, 2)!;

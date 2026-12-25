@@ -678,7 +678,18 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
         const encCache = getEncirclementCache(bw, bh);
         const isSuppliedAdj =
           snap.adjacent &&
-          hasSuppliedAdjacentFaction(scanCells, bw, x, y, myFactionId, encCache, bh);
+          hasSuppliedAdjacentFaction(
+            scanCells,
+            bw,
+            x,
+            y,
+            myFactionId,
+            encCache,
+            bh,
+            undefined,
+            undefined,
+            msg.seaSupplySupport ?? seaSupplySupport
+          );
         isEnclave = !isSuppliedAdj && hasAnyFactionCell(scanCells, bw, bh, myFactionId);
         if (!isEnclave) {
           actionLabel = '空き地を塗る';
@@ -780,6 +791,7 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
       const requireFreshOverseas = slot === 'selected' || slot === 'pendingWar';
       let preloadedScanCells: Uint8Array | null = null;
       let canCaptureEnemy = snap.adjacent;
+      let suppliedAdjacentOwner: number | undefined;
       if (canCaptureEnemy) {
         const adjScanCells = acquireReadableCells(
           cellsRef,
@@ -788,6 +800,7 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
         );
         if (adjScanCells) {
           const encCache = getEncirclementCache(bw, bh);
+          const supportMap = msg.seaSupplySupport ?? seaSupplySupport;
           let hasSuppliedAdj = hasSuppliedAdjacentFaction(
             adjScanCells,
             bw,
@@ -795,14 +808,38 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
             y,
             myFactionId,
             encCache,
-            bh
+            bh,
+            undefined,
+            undefined,
+            supportMap
           );
-          if (!hasSuppliedAdj && allies?.length) {
+          if (hasSuppliedAdj) {
+            suppliedAdjacentOwner = myFactionId;
+          } else if (allies?.length) {
+            let bestAid = 0;
             for (const aid of allies) {
-              if (hasSuppliedAdjacentFaction(adjScanCells, bw, x, y, aid, encCache, bh)) {
-                hasSuppliedAdj = true;
-                break;
+              if (
+                aid > 0 &&
+                (bestAid === 0 || aid < bestAid) &&
+                hasSuppliedAdjacentFaction(
+                  adjScanCells,
+                  bw,
+                  x,
+                  y,
+                  aid,
+                  encCache,
+                  bh,
+                  undefined,
+                  undefined,
+                  supportMap
+                )
+              ) {
+                bestAid = aid;
               }
+            }
+            if (bestAid > 0) {
+              hasSuppliedAdj = true;
+              suppliedAdjacentOwner = bestAid;
             }
           }
           canCaptureEnemy = hasSuppliedAdj;
@@ -1109,8 +1146,9 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
           canExecute = true;
         }
         if (canExecute && allies && allies.length > 0) {
-          if (snap.adjacent) {
-            supportOwner = snap.adjacentSupportOwner;
+          if (suppliedAdjacentOwner !== undefined) {
+            supportOwner =
+              suppliedAdjacentOwner !== myFactionId ? suppliedAdjacentOwner : undefined;
           } else if (overseasPortsInfo && overseasPortsInfo.ports.length > 0 && cellsRef) {
             let hasSelfPort = false;
             let bestAllyPort = 0;

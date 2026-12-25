@@ -294,19 +294,35 @@ export function FactionModal({
     }
   }, []);
 
+  const myProtectorateTributeKey = useMemo(() => {
+    if (myFactionId <= 0) return '';
+    const pct = diplomacy.protectorate_point_tribute_pct ?? 50;
+    const rels = (diplomacy.protectorates ?? [])
+      .filter(
+        (p) => p.suzerain_faction_id === myFactionId || p.protectorate_faction_id === myFactionId
+      )
+      .map((p) => `${p.id}:${p.suzerain_faction_id}:${p.protectorate_faction_id}`)
+      .sort()
+      .join(',');
+    return `${pct}|${rels}`;
+  }, [myFactionId, diplomacy.protectorate_point_tribute_pct, diplomacy.protectorates]);
+
   const prevFactionIdRef = useRef<number>(-1);
   const prevRefreshSeqRef = useRef<number>(refreshSeq);
   const prevPointsRef = useRef(pointRefreshSeq);
+  const prevProtTributeKeyRef = useRef(myProtectorateTributeKey);
   useEffect(() => {
     const pointsChanged = prevPointsRef.current !== pointRefreshSeq;
     prevPointsRef.current = pointRefreshSeq;
+    const protTributeChanged = prevProtTributeKeyRef.current !== myProtectorateTributeKey;
+    prevProtTributeKeyRef.current = myProtectorateTributeKey;
     if (prevFactionIdRef.current !== myFactionId) {
       prevFactionIdRef.current = myFactionId;
       prevRefreshSeqRef.current = refreshSeq;
       void loadFactionDetail(myFactionId, false);
       return;
     }
-    if (prevRefreshSeqRef.current !== refreshSeq) {
+    if (prevRefreshSeqRef.current !== refreshSeq || protTributeChanged) {
       prevRefreshSeqRef.current = refreshSeq;
       if (myFactionId > 0) {
         void loadFactionDetail(myFactionId, true);
@@ -316,7 +332,7 @@ export function FactionModal({
       if (detailRunning.current) pointsPending.current = true;
       else void loadFactionDetail(myFactionId, true);
     }
-  }, [loadFactionDetail, myFactionId, refreshSeq, pointRefreshSeq]);
+  }, [loadFactionDetail, myFactionId, refreshSeq, pointRefreshSeq, myProtectorateTributeKey]);
 
   useEffect(() => {
     mountedRef.current = true;
