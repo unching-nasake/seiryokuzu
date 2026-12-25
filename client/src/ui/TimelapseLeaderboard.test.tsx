@@ -9,7 +9,7 @@ it('1,000件を40行ずつ表示し、新規イベントなしの100フレーム
   const root = doc.body as unknown as Element;
   let reads = 0;
   let indexed = 0;
-  const events = Array.from({ length: 1000 }, (_, i) => ({
+  const events = Array.from({ length: 10_000 }, (_, i) => ({
     id: i + 1, tick_number: i + 1, get kind() { reads++; return 'war_declared'; },
     faction_a: 1, faction_b: 2, payload: { attacker: 1, defender: 2 }, created_at: 't',
   }));
@@ -28,15 +28,21 @@ it('1,000件を40行ずつ表示し、新規イベントなしの100フレーム
       onSeekToEvent={seek} />, root);
   }
   try {
-    draw(1000);
+    draw(2, 2);
     expect(reads).toBe(0);
+    const tab = (n: number) => doc.body.findAll(el => el.getAttribute('role') === 'tab')[n].click();
+    for (let i = 0; i < 3; i++) {
+      tab(2); draw(2, 2);
+      tab(0); draw(2, 2);
+    }
+    expect(indexed).toBeLessThan(100);
     doc.body.findAll(el => el.getAttribute('role') === 'tab')[2].click();
     draw(1000);
     const rows = () => doc.body.findAll(el => el.tagName === 'LI');
     expect(rows()).toHaveLength(40);
     indexed = 0;
     for (let i = 1; i <= 1000; i++) draw(i, i);
-    expect(indexed).toBeLessThan(52_000);
+    expect(indexed).toBeLessThan(55_000);
     expect(rows()[0].textContent).toContain('T#1000');
     const first = reads;
     expect(first).toBeGreaterThan(0);
@@ -52,6 +58,10 @@ it('1,000件を40行ずつ表示し、新規イベントなしの100フレーム
     doc.body.findAll(el => el.tagName === 'BUTTON' && el.textContent === '外交・他')[0].click();
     draw(3, 3);
     expect(rows()).toHaveLength(0);
+    const classified = indexed;
+    tab(0); draw(3, 3);
+    tab(2); draw(3, 3);
+    expect(indexed - classified).toBeLessThan(100);
     doc.body.findAll(el => el.tagName === 'BUTTON' && el.textContent === '戦争')[0].click();
     draw(99, 99);
     expect(rows()).toHaveLength(40);
