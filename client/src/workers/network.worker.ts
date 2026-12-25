@@ -1062,7 +1062,9 @@ function handleBinaryMessage(
       let hasFactionChange = false;
       let hasTerrainChange = false;
       let hasMinimapChange = false;
-      let layerBounds: [number, number, number, number] | null = null;
+      // 所有・地形は両モード、層数だけの変更は重ね塗り表示だけを失効させる。
+      const ownerTiles = new Map<number, [number, number, number, number]>();
+      const layerTiles = new Map<number, [number, number, number, number]>();
       const MAX_TRACKED_CHANGED_FACTIONS = 32;
       const changedFactionSet = new Set<number>();
       let changedFactionsOverflow = false;
@@ -1151,14 +1153,17 @@ function handleBinaryMessage(
             if (newFlagsCore && (!oldCore || oldFid !== newFid))
               changes.push({ x, y, kind: 'core' });
           }
-          if (oldLand !== newLand || oldFid !== newFid || rawCells[rawOff + 2] !== bytes[cellOffset + 6]) {
-            if (!layerBounds) layerBounds = [x, y, x, y];
-            else {
-              layerBounds[0] = Math.min(layerBounds[0], x);
-              layerBounds[1] = Math.min(layerBounds[1], y);
-              layerBounds[2] = Math.max(layerBounds[2], x);
-              layerBounds[3] = Math.max(layerBounds[3], y);
-            }
+          const ownershipChanged = oldLand !== newLand || oldFid !== newFid;
+          if (ownershipChanged || rawCells[rawOff + 2] !== bytes[cellOffset + 6]) {
+            const tiles = ownershipChanged ? ownerTiles : layerTiles;
+            const key = ((y >> DIRTY_TILE_SHIFT) << 16) | (x >> DIRTY_TILE_SHIFT);
+            const bounds = tiles.get(key);
+            if (bounds) {
+              bounds[0] = Math.min(bounds[0], x);
+              bounds[1] = Math.min(bounds[1], y);
+              bounds[2] = Math.max(bounds[2], x);
+              bounds[3] = Math.max(bounds[3], y);
+            } else tiles.set(key, [x, y, x, y]);
           }
           if (oldLand !== newLand || oldFid !== newFid || rawCells[rawOff + 1] !== bytes[cellOffset + 5]) {
             hasMinimapChange = true;
@@ -1298,7 +1303,7 @@ function handleBinaryMessage(
                 gpuDirtyRects: Array.from(gpuTiles.values()),
                 ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
                 hasTerritoryLogChange,
-                hasFactionChange, hasTerrainChange, hasMinimapChange, layerBounds, changes, transfers,
+                hasFactionChange, hasTerrainChange, hasMinimapChange, ownerRects: [...ownerTiles.values()], layerRects: [...layerTiles.values()], changes, transfers,
                 changedFactionIds,
                 coreQuotaFactionIds,
                 encirclementInvalidatedCells,
@@ -1322,7 +1327,7 @@ function handleBinaryMessage(
               gpuDirtyRects: Array.from(gpuTiles.values()),
               ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
               hasTerritoryLogChange,
-              hasFactionChange, hasTerrainChange, hasMinimapChange, layerBounds, changes, transfers,
+              hasFactionChange, hasTerrainChange, hasMinimapChange, ownerRects: [...ownerTiles.values()], layerRects: [...layerTiles.values()], changes, transfers,
               changedFactionIds,
               coreQuotaFactionIds,
               writtenSeq,
@@ -1353,7 +1358,7 @@ function handleBinaryMessage(
               assimilationRequiredTicks,
               maxLayers,
               hasTerritoryLogChange,
-              hasFactionChange, hasTerrainChange, hasMinimapChange, layerBounds, changes, transfers,
+              hasFactionChange, hasTerrainChange, hasMinimapChange, ownerRects: [...ownerTiles.values()], layerRects: [...layerTiles.values()], changes, transfers,
               changedFactionIds,
               coreQuotaFactionIds,
               encirclementInvalidatedCells,

@@ -422,6 +422,8 @@ function finalizeDirtyRectUpdate(
     hasTerrainChange?: boolean;
     repackOnly?: boolean;
     hasMinimapChange?: boolean;
+    ownerRects?: [number, number, number, number][];
+    layerRects?: [number, number, number, number][];
     layerBounds?: [number, number, number, number] | null;
     changedFactionIds?: number[] | null;
     coreQuotaFactionIds?: number[] | null;
@@ -465,16 +467,19 @@ function finalizeDirtyRectUpdate(
     if ((renderer.overlayMode !== 2 && renderer.overlayMode !== 7) || renderer.camera.zoom < LAYER_HEATMAP_VALUE_MIN_ZOOM) return false;
     // 旧形式・世代欠落では差分範囲だけで表示の一致を保証できない。
     const seq = beforeSeq;
-    if (msg.layerBounds === undefined || (buf.sabEnabled && msg.writtenSeq === undefined) ||
+    if ((msg.ownerRects === undefined && msg.layerBounds === undefined) || (buf.sabEnabled && msg.writtenSeq === undefined) ||
         (msg.writtenSeq !== undefined && (seq == null || ((seq + 2) | 0) !== msg.writtenSeq))) return true;
-    if (!msg.layerBounds) return false;
-    const [x1, y1, x2, y2] = msg.layerBounds;
+    if (!msg.ownerRects && !msg.layerBounds) return false;
     const { width, height } = renderer.getCssSize();
     const { cx, cy, zoom } = renderer.camera;
     const dx = Math.max(1, width) / (2 * zoom);
     const dy = Math.max(1, height) / (2 * zoom);
-    return x1 <= Math.floor(cx + dx) && x2 >= Math.floor(cx - dx) &&
+    const intersects = ([x1, y1, x2, y2]: [number, number, number, number]) =>
+      x1 <= Math.floor(cx + dx) && x2 >= Math.floor(cx - dx) &&
       y1 <= Math.floor(cy + dy) && y2 >= Math.floor(cy - dy);
+    if (!msg.ownerRects) return !!msg.layerBounds && intersects(msg.layerBounds);
+    return msg.ownerRects.some(intersects) ||
+      (renderer.overlayMode === 2 && (msg.layerRects?.some(intersects) ?? true));
   };
   const isCaptureRectDragging =
     params.autoPaintEditActiveRef.current &&

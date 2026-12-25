@@ -1,12 +1,50 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { BoardGLRenderer } from '../renderer/glRenderer';
 import { downloadBlob } from '../shared/logExport';
-import { saveLiveMapImage } from './liveMapImage';
+import { renderFactionLabels2d } from '../shared/factionLabels';
+import { mapAnchorsReady, saveLiveMapImage } from './liveMapImage';
 
+vi.mock('../shared/factionLabels', () => ({ renderFactionLabels2d: vi.fn() }));
 vi.mock('../shared/logExport', () => ({ downloadBlob: vi.fn() }));
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+it('遠隔の領有更新後は旧Blobを捨て、アンカー応答後の全景だけを保存する', async () => {
+  let finish!: BlobCallback;
+  const putImageData = vi.fn();
+  vi.stubGlobal('document', { createElement: () => ({
+    getContext: () => ({ putImageData }), toBlob: (cb: BlobCallback) => { finish = cb; },
+  }) });
+  let version = 1;
+  let accepted = 1;
+  const renderer = { boardRevision: 1, overlayMode: 1,
+    captureNeutralMap: () => ({ image: { width: 1000, height: 500, remoteColor: version },
+      overlayMode: 1, cam: { zoom: 1, cx: 500, cy: 250 } }) };
+  const save = () => {
+    const at = version;
+    if (!mapAnchorsReady(true, 1, 0, at, accepted)) return null;
+    return saveLiveMapImage(renderer as unknown as BoardGLRenderer,
+      [{ centerX: 999, factionId: accepted, centerY: 200, cellCount: 1, spanW: 1, spanH: 1, isPrimary: true }],
+      new Map(), [], true, () => at === version);
+  };
+  const old = save();
+  version++;
+  expect(save()).toBeNull();
+  finish(new Blob(['old']));
+  await expect(old).rejects.toThrow('盤面が変わりました');
+  expect(downloadBlob).not.toHaveBeenCalled();
+  accepted = version;
+  const fresh = save();
+  const blob = new Blob(['fresh']);
+  finish(blob);
+  await fresh;
+  expect(putImageData).toHaveBeenLastCalledWith(expect.objectContaining({ remoteColor: 2 }), 0, 0);
+  expect(renderFactionLabels2d).toHaveBeenLastCalledWith(expect.objectContaining({
+    anchors: [expect.objectContaining({ centerX: 999, factionId: 2 })],
+  }));
+  expect(downloadBlob).toHaveBeenCalledExactlyOnceWith(expect.any(String), blob);
 });
 
 it('同期待ち・キャンバス失敗・変換失敗・変換中の変更は保存せず再試行成功時だけ保存する', async () => {
