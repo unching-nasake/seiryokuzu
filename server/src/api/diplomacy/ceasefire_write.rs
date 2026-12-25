@@ -759,7 +759,7 @@ pub async fn respond_ceasefire(
             Ok(opt) => opt,
             Err(e) => return api_internal_err("停戦提案事前確認失敗", e),
         };
-        if let Some((_, to_fid, ref terms_raw)) = pre_prop {
+        if let Some((from_fid, to_fid, ref terms_raw)) = pre_prop {
             if to_fid != pre_role.faction_id {
                 return api_err(StatusCode::FORBIDDEN, "自勢力宛ての停戦提案ではありません");
             }
@@ -784,51 +784,14 @@ pub async fn respond_ceasefire(
                     );
                 }
             }
-            let has_cession = parsed
-                .iter()
-                .any(|t| matches!(t, crate::db::ceasefire_terms::CeasefireTerm::Cession { .. }));
-            if has_cession {
-                let Ok(permit) = state.encirclement_diag_sem.clone().try_acquire_owned() else {
-                    return api_err(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "盤面評価処理が混雑しています。少し待ってから再試行してください",
-                    );
-                };
-                let terms_for_eval = parsed.clone();
-                let eval_state = Arc::clone(&state);
-                match tokio::task::spawn_blocking(move || -> Result<(), String> {
-                    let _permit = permit;
-                    let board = eval_state.board.read();
-                    for term in &terms_for_eval {
-                        if let crate::db::ceasefire_terms::CeasefireTerm::Cession {
-                            from_faction_id,
-                            to_faction_id,
-                            spans,
-                            ..
-                        } = term
-                        {
-                            let from_u16 = u16::try_from(*from_faction_id)
-                                .map_err(|_| "割譲元勢力IDが不正です".to_string())?;
-                            let to_u16 = u16::try_from(*to_faction_id)
-                                .map_err(|_| "受取勢力IDが不正です".to_string())?;
-                            let res = crate::db::ceasefire_terms::evaluate_cession_term_on_board(
-                                &board, from_u16, to_u16, spans, false, false,
-                            );
-                            if let Some(reason) = res.block_reason {
-                                return Err(reason);
-                            }
-                        }
-                    }
-                    Ok(())
-                })
-                .await
-                {
-                    Ok(Ok(())) => {}
-                    Ok(Err(msg)) => return api_err(StatusCode::CONFLICT, msg),
-                    Err(e) => return api_internal_err("停戦承認の割譲評価タスク失敗", e),
-                }
+            let evaluated = match evaluate_terms(&state, &parsed, false, false).await {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            if let Some(reason) = evaluated.cessions.values().find_map(|v| v.block_reason.clone()) {
+                return api_err(StatusCode::CONFLICT, reason);
             }
-            Some(parsed)
+            Some((from_fid, to_fid, terms_raw.clone(), evaluated))
         } else {
             None
         }
@@ -896,6 +859,9 @@ pub async fn respond_ceasefire(
     };
     let has_terms = !parsed_terms.is_empty();
 
+    if payload.accept && !has_terms && pre_terms.as_ref().is_some_and(|(_, _, raw, _)| raw != &terms_json) {
+        return api_err(StatusCode::CONFLICT, "停戦提案の内容が更新されました");
+    }
     if payload.accept && has_terms {
         if let Err(r) = ensure_ceasefire_terms_display_supported(
             &parsed_terms,
@@ -912,23 +878,19 @@ pub async fn respond_ceasefire(
                 "停戦提案の確認情報が不足しているか、条件が更新されています。画面を更新して最新の条件を再確認してください",
             );
         }
-        // 事前評価から TX 開始の間に内容が変わっていれば安全のため再取得を促す
-        if let Some(ref pre) = pre_terms {
-            if pre != &parsed_terms {
-                return api_err(
-                    StatusCode::CONFLICT,
-                    "停戦提案の内容が更新されました。最新の内容を確認してください",
-                );
-            }
+        // action_guard を保持したまま、書込TX内でも提案と盤面の一致を要求する。
+        let Some((from, to, raw, evaluated)) = pre_terms else {
+            return api_err(StatusCode::CONFLICT, "停戦提案を再確認してください");
+        };
+        if (from, to) != (from_fid, to_fid) || raw != terms_json ||
+            state.current_season_id() != season_id || evaluated.version != term_version(&state) {
+            return api_err(StatusCode::CONFLICT, "停戦提案または盤面が更新されました。最新の内容を確認してください");
         }
         let effective_in: i64 = prop.get("effective_in");
         let rules = state.current_game_rules();
         let max_subjects = rules.protectorate_max_subjects;
         let suzerain_rank_limit = rules.protectorate_suzerain_rank_limit;
-        let board_deltas = {
-            let board = state.board.read();
-            crate::db::ceasefire_terms::cession_stat_deltas_on_board(&board, &parsed_terms, false)
-        };
+        let board_deltas = evaluated.deltas;
         match crate::db::ceasefire_terms::validate_protectorate_terms_for_schedule_with_deltas(
             &mut tx,
             season_id,
@@ -944,30 +906,8 @@ pub async fn respond_ceasefire(
             Err(Ok(msg)) => return api_err(StatusCode::CONFLICT, msg),
             Err(Err(e)) => return api_internal_err("停戦条件のDB検証失敗", e),
         }
-        for term in &parsed_terms {
-            if let crate::db::ceasefire_terms::CeasefireTerm::Protectorate {
-                suzerain_faction_id,
-                protectorate_faction_id,
-            } = term
-            {
-                let conn_res = {
-                    let board = state.board.read();
-                    let overrides =
-                        crate::db::ceasefire_terms::build_cession_overrides_from_terms(
-                            &board,
-                            &parsed_terms,
-                        );
-                    crate::db::ceasefire_terms::check_protectorate_connectivity_with_overrides(
-                        &board,
-                        *suzerain_faction_id,
-                        *protectorate_faction_id,
-                        &overrides,
-                    )
-                };
-                if let Err(msg) = conn_res {
-                    return api_err(StatusCode::CONFLICT, msg);
-                }
-            }
+        for result in evaluated.connectivity.into_values() {
+            if let Err(msg) = result { return api_err(StatusCode::CONFLICT, msg); }
         }
     }
 
