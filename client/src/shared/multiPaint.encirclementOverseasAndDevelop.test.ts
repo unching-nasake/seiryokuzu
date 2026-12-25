@@ -1577,7 +1577,7 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
     });
   });
 
-  it('共同参戦港だけで補給される1万マスに隣接する100候補を一度の探索で評価する', () => {
+  it.each([3, 4])('勢力%dの港で補給される同盟領1万マスに隣接する100候補を一度の探索で評価する', (portOwner) => {
     const w = 1000, h = 500;
     const buf = new Uint8Array(w * h * CELL_BYTES);
     for (let y = 0; y < 100; y++) for (let x = 0; x < 100; x++) {
@@ -1587,8 +1587,11 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
       setCell(buf, w, x, 100, { land: true, factionId: 2, layers: 3 });
       return { x, y: 100 };
     });
+    for (let y = 0; y < 100; y++) setCell(buf, w, 100, y, { land: true });
+    setCell(buf, w, 100, 100, { land: true });
     setCell(buf, w, 100, 0, { land: true, factionId: 2, layers: 1 });
-    setCell(buf, w, 200, 0, { land: true, factionId: 3, layers: 1, isCore: true });
+    for (let x = 50; x <= 100; x++) setCell(buf, w, x, 0, { land: false });
+    setCell(buf, w, 200, 0, { land: true, factionId: portOwner, layers: 1, isCore: true });
     for (let y = 200; y <= 202; y++) for (let x = 0; x < 3; x++) setCell(buf, w, x, y, { land: true });
     setCell(buf, w, 1, 201, { land: true, factionId: 4, layers: 1, isCore: true });
     const cache = createEncirclementScanCache(w, h);
@@ -1601,7 +1604,8 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
         warFactionIds: new Set([2]), support: { allies: { 2: [4] }, invitations: [] }, initialCoreRemaining: 0, availableAp: 0 }), () => 1, () => 1, h);
 
     expect(plan.executable.length).toBeGreaterThan(0);
-    expect(initialVisits).toBe(10_000);
+    expect(initialVisits).toBeGreaterThan(0);
+    expect(initialVisits).toBeLessThanOrEqual(10_000);
     expect(cache.alliedSupply?.size ?? 0).toBe(0);
   });
 

@@ -926,6 +926,8 @@ function isAnyCellSuppliedBfs(
         for (let i = 0; i < seas.length; i++) {
           const sid = seas[i];
           if (portSeas?.has(sid) || Boolean(extraCorePortSeas?.has(sid))) {
+            // 仮取得前の同じ探索で到達したマスだけが、この港までの経路を共有する。
+            if (planSupplied) for (const key of compVisited) planSupplied.add(key);
             return true;
           }
           if (touchedSeas) touchedSeas.add(sid);
@@ -940,6 +942,10 @@ function isAnyCellSuppliedBfs(
         for (let nx = minX; nx <= maxX; nx++) {
           const nidx = rowBase + nx;
           if (nidx === idx) continue;
+          if (planSupplied?.has(nidx)) {
+            for (const key of compVisited) planSupplied.add(key);
+            return true;
+          }
           if (extraSuppliedKeys?.has(nidx) || connected.has(nidx)) {
             return true;
           }
