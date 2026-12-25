@@ -531,6 +531,7 @@ async fn change(
         ));
     }
 
+    let mut release_sync = None;
     let rules = state.current_game_rules();
     let ev_tick = i64::from(state.current_tick_number());
     let ev_now = crate::db::now_rfc3339();
@@ -933,6 +934,12 @@ async fn change(
                     .map_err(db_err)?
                     .unwrap_or_default();
 
+            // 解除前の共同参戦資格が変わり得る相手だけを再照合する。
+            let before = if fid == suzerain && !state.board.read().cell_encirclement.is_empty() {
+                Some(crate::db::support::load_in_tx(&mut tx, season, &Default::default()).await.map_err(db_err)?)
+            } else {
+                None
+            };
             sqlx::query("DELETE FROM protectorates WHERE id = ? AND season_id = ?")
                 .bind(rel_id)
                 .bind(season)
@@ -942,6 +949,26 @@ async fn change(
 
             if fid == suzerain {
                 // 宗主国側からの平和的保護解除
+                if let Some(before) = before {
+                    let support = crate::db::support::load_in_tx(&mut tx, season, &Default::default()).await.map_err(db_err)?;
+                    let mut owners = std::collections::HashSet::new();
+                    for (&pair, allies) in &before {
+                        if support.get(&pair) != Some(allies) {
+                            owners.extend([pair.0, pair.1]);
+                        }
+                    }
+                    if !owners.is_empty() {
+                        let wars = sqlx::query_as::<_, (u16, u16)>(
+                            "SELECT faction_a,faction_b FROM diplomacy_wars WHERE season_id=?",
+                        ).bind(season).fetch_all(&mut *tx).await.map_err(db_err)?.into_iter().collect();
+                        let plan = crate::board::plan_supply_after_diplomacy(
+                            &state.board.read(), Some(&owners), &wars, &support, rules.supply_cut_abandon_ticks > 0,
+                        );
+                        crate::db::delete_encirclement_cells_in_tx(&mut tx, season, &plan.removed).await.map_err(db_err)?;
+                        crate::db::upsert_encirclement_cells_in_tx(&mut tx, season, &plan.upserts).await.map_err(db_err)?;
+                        release_sync = Some(plan);
+                    }
+                }
                 if rules.protectorate_rejoin_cooldown_ticks > 0 {
                     sqlx::query(
                         "INSERT OR REPLACE INTO protectorate_cooldowns (season_id, faction_id, remaining_ticks)
@@ -1197,6 +1224,9 @@ async fn change(
     };
 
     tx.commit().await.map_err(db_err)?;
+    if let Some(plan) = release_sync {
+        state.board.write().apply_supply_tick_sync_in_place(&plan);
+    }
 
     if !private {
         state.invalidate_diplomacy_cache();

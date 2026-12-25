@@ -798,6 +798,28 @@ async fn ended_protectorate_creates_no_new_war_or_wait_when_attacker_ally_joins(
         assert_eq!(pairs, if early { vec![(1,3),(2,3)] } else { vec![(1,3),(2,3),(2,4)] });
     }
 
+    for enabled in [false, true] {
+        let (state, rel_id, _, _) = setup(false, false).await;
+        state.game_rules.write().supply_cut_abandon_ticks = if enabled { 10 } else { 0 };
+        {
+            let mut board = state.board.write();
+            for i in [0,1,2,100,101,102,200,201,202] {
+                board.cells[i].faction_id = if i == 101 { 1 } else if i == 102 { 3 } else { 4 };
+            }
+            board.cell_encirclement.insert(101, crate::board::CellEncirclement { owner_faction_id: 1, ticks: 9 });
+        }
+        sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(1,101,1,9)")
+            .execute(&state.pool).await.unwrap();
+        assert_eq!(change_protectorate(
+            ConnectInfo(addr), State(state.clone()), auth_headers("tok_ep_4"),
+            Json(ProtectorateAction::Release { target_faction_id: 3, protectorate_id: rel_id, role: "suzerain".into() }),
+        ).await.status(), StatusCode::OK);
+        let ticks = sqlx::query_scalar::<_, u8>("SELECT ticks FROM cell_encirclement WHERE cell_idx=101")
+            .fetch_optional(&state.pool).await.unwrap();
+        assert_eq!(ticks, enabled.then_some(9));
+        assert_eq!(state.board.read().cell_encirclement.get(&101).map(|e| e.ticks), ticks);
+    }
+
     // ケース1: AがPを攻撃(SはAと不可侵) → 保護解除 → Bが参戦
     // 宗主国Sが同盟加盟中でも、終了した旧保護関係だけを理由に新規交戦・待機は作らない。
     for with_suz_alliance in [false, true] {
