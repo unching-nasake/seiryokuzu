@@ -58,3 +58,25 @@ pub(super) async fn migrate_schema_v33(conn: &mut sqlx::SqliteConnection) -> Res
     }
     Ok(())
 }
+
+// v33 の既存トリガーも置換する。最終ペアの戦績加算後、名簿削除前に配列として保存する。
+pub(super) async fn migrate_schema_v34(conn: &mut sqlx::SqliteConnection) -> Result<(), sqlx::Error> {
+    sqlx::query("DROP TRIGGER IF EXISTS archive_group_member").execute(&mut *conn).await?;
+    sqlx::query("CREATE TRIGGER archive_group_member BEFORE DELETE ON campaigns
+             WHEN EXISTS(SELECT 1 FROM campaign_groups WHERE war_id=OLD.id) BEGIN
+               UPDATE campaign_groups SET archived=json_object(
+                 'id',OLD.id,'attacker',OLD.origin,'defender',OLD.target,'started_at',OLD.started_at,
+                 'attack_name',OLD.attack_name,'defense_name',OLD.defense_name,
+                 'history',json((SELECT json_group_array(json(event)) FROM
+                            (SELECT event FROM campaign_events WHERE war_id=OLD.id ORDER BY id))),
+                 'members',json((SELECT json_group_array(json_object(
+                    'id',fid,'name',name,'attacking',attacking,'joined',joined,'alive',alive,
+                    'leader',fid,'alliance_id',NULL,'captured',captured,'lost',lost))
+                    FROM war_roster WHERE war_id=OLD.id AND joined)),
+                 'waiting',json_array(),'offers',json_array())
+               WHERE war_id=OLD.id;
+               DELETE FROM campaign_groups WHERE parent=(SELECT parent FROM campaign_groups WHERE war_id=OLD.id)
+                 AND NOT EXISTS(SELECT 1 FROM campaign_groups g WHERE g.parent=campaign_groups.parent AND g.archived IS NULL);
+             END").execute(conn).await?;
+    Ok(())
+}

@@ -29,6 +29,13 @@ async fn migrate_v19_groups_parallel_wars_without_changing_diplomacy() {
     assert_eq!(groups[1]["parent_id"], first);
     assert_eq!(groups[2]["group_info"]["history"][0]["peak"], 3);
     assert_eq!(groups[2]["group_info"]["defense_name"], "BC");
+    // 既存 v33 のトリガーが確実に更新されることを確認する。
+    for sql in ["DROP TRIGGER archive_group_member",
+        "CREATE TRIGGER archive_group_member BEFORE DELETE ON campaigns BEGIN SELECT 1; END",
+        "PRAGMA user_version=33"] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
     sqlx::query("DELETE FROM alliance_members").execute(&pool).await.unwrap();
     sqlx::query("DELETE FROM diplomacy_wars WHERE war_id=?").bind(first).execute(&pool).await.unwrap();
     let groups = wars::list(&pool, 1).await.unwrap();
@@ -38,6 +45,24 @@ async fn migrate_v19_groups_parallel_wars_without_changing_diplomacy() {
     assert_eq!(archived["id"], first);
     assert_eq!(archived["members"][0]["captured"], 7);
     assert!(archived["history"].is_array());
+    let raw: String = sqlx::query_scalar("SELECT archived FROM campaign_groups WHERE war_id=?")
+        .bind(first).fetch_one(&pool).await.unwrap();
+    let legacy: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(&legacy, archived);
+    assert!(legacy["members"].is_array() && legacy["history"].is_array());
+    let old_roster: Vec<(i64,i64)> = sqlx::query_as(
+        "SELECT j.value->>'$.id',j.value->>'$.attacking' FROM campaign_groups g,json_each(g.archived,'$.members') j WHERE g.war_id=? ORDER BY 1")
+        .bind(first).fetch_all(&pool).await.unwrap();
+    assert_eq!(old_roster, [(1,1),(2,0)]);
+    // 更新直後の文字列形式でも履歴と旧陣営の判定が変わらない。
+    sqlx::query("UPDATE campaign_groups SET archived=json_set(archived,
+        '$.history',printf('%s',archived->'$.history'),'$.members',printf('%s',archived->'$.members')) WHERE war_id=?")
+        .bind(first).execute(&pool).await.unwrap();
+    let roster: Vec<(i64,i64)> = sqlx::query_as(
+        "SELECT j.value->>'$.id',j.value->>'$.attacking' FROM campaign_groups g,json_each(json_extract(g.archived,'$.members')) j WHERE g.war_id=? ORDER BY 1")
+        .bind(first).fetch_all(&pool).await.unwrap();
+    assert_eq!(roster, old_roster);
+    assert_eq!(wars::list(&pool, 1).await.unwrap(), groups);
     // 旧 SQLite が保存した配列形式でも同じ結果を返す。
     sqlx::query("UPDATE campaign_groups SET archived=? WHERE war_id=?")
         .bind(archived.to_string()).bind(first).execute(&pool).await.unwrap();
