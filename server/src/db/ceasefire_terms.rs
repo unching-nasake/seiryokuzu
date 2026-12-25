@@ -901,10 +901,13 @@ pub async fn validate_protectorate_term_in_db_with_deltas(
         return Err(Ok("同盟に加盟している勢力は保護国にできません".into()));
     }
 
-    // 既存保護国関係をすべて読み、同一条約内の解除分を除外して多段保護・上限を検査する
+    // 既存保護国関係をすべて読み（両端生存の有効関係のみ）、同一条約内の解除分を除外して多段保護・上限を検査する
     let rels: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT suzerain_faction_id, protectorate_faction_id
-         FROM protectorates WHERE season_id = ?1",
+        "SELECT p.suzerain_faction_id, p.protectorate_faction_id
+         FROM protectorates p
+         JOIN factions fs ON fs.season_id = p.season_id AND fs.id = p.suzerain_faction_id AND fs.is_extinct = 0
+         JOIN factions fp ON fp.season_id = p.season_id AND fp.id = p.protectorate_faction_id AND fp.is_extinct = 0
+         WHERE p.season_id = ?1",
     )
     .bind(season_id)
     .fetch_all(&mut *conn)
