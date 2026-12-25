@@ -579,6 +579,28 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('空のGPU差分では転送せず、欠落版では全量を同期する', () => {
+    const mock = createMockGl();
+    const { canvas } = createMockCanvas(mock.gl);
+    const renderer = new BoardGLRenderer(canvas, 16);
+    const gpu = new Uint8Array(16 * 16 * 4);
+    const ctrl = new Int32Array(new SharedArrayBuffer(16));
+    renderer.uploadFullBoard(gpu, 16, ctrl, 16);
+    flushFrames(0);
+    mock.texSubImage2D.mockClear();
+    Atomics.store(ctrl, 0, 2);
+    expect(renderer.acceptGpuBatch(gpu, ctrl, 2, true)).toBe(false);
+    flushFrames(16);
+    expect(renderer.lastCommittedSabSeq).toBe(2);
+    expect(mock.texSubImage2D).not.toHaveBeenCalled();
+    Atomics.store(ctrl, 0, 6);
+    expect(renderer.acceptGpuBatch(gpu, ctrl, 6, true)).toBe(false);
+    flushFrames(32);
+    expect(renderer.lastCommittedSabSeq).toBe(6);
+    expect(mock.texSubImage2D).toHaveBeenCalledTimes(1);
+    renderer.dispose();
+  });
+
   it('uploadDirtyRect は同一バッファの矩形を最小包含矩形へマージし無効座標を無視する', () => {
     const mock = createMockGl();
     const { canvas } = createMockCanvas(mock.gl);

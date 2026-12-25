@@ -411,6 +411,7 @@ function finalizeDirtyRectUpdate(
   deps: NetWorkerHandlerDeps,
   buf: SharedBoardBuffers,
   msg: {
+    gpuDirtyRects?: Array<{ minX: number; minY: number; maxX: number; maxY: number }>;
     dirtyRects?: Array<{ minX: number; minY: number; maxX: number; maxY: number }>;
     minX: number;
     minY: number;
@@ -428,8 +429,12 @@ function finalizeDirtyRectUpdate(
   }
 ): void {
   const { params, renderer } = deps;
-  if (msg.dirtyRects && msg.dirtyRects.length > 0) {
-    for (const r of msg.dirtyRects) {
+  const beforeSeq = renderer.lastCommittedSabSeq;
+  const rects = msg.gpuDirtyRects ?? msg.dirtyRects;
+  if (msg.gpuDirtyRects && !renderer.acceptGpuBatch(buf.gpuTex, buf.ctrl, msg.writtenSeq, !rects?.length)) {
+    // 空差分または全量同期済み。生セルの購読者には引き続き通知する。
+  } else if (rects && rects.length > 0) {
+    for (const r of rects) {
       renderer.uploadDirtyRect(
         buf.gpuTex,
         r.minX,
@@ -459,7 +464,7 @@ function finalizeDirtyRectUpdate(
   const needsLayerRedraw = () => {
     if (renderer.overlayMode !== 2 || renderer.camera.zoom < LAYER_HEATMAP_VALUE_MIN_ZOOM) return false;
     // 旧形式・世代欠落では差分範囲だけで表示の一致を保証できない。
-    const seq = renderer.lastCommittedSabSeq;
+    const seq = beforeSeq;
     if (msg.layerBounds === undefined || (buf.sabEnabled && msg.writtenSeq === undefined) ||
         (msg.writtenSeq !== undefined && (seq == null || ((seq + 2) | 0) !== msg.writtenSeq))) return true;
     if (!msg.layerBounds) return false;
@@ -1069,6 +1074,7 @@ logicWorker.postMessage(
 );
 state.batchReconciler.noteDiff(msg.boardVersion);
 state.batchReconciler.reconcile(curBuf);
+if (needsRepack) msg.gpuDirtyRects = undefined;
 finalizeDirtyRectUpdate(deps, curBuf, msg);
 return;
 }

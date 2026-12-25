@@ -1057,6 +1057,7 @@ function handleBinaryMessage(
         number,
         { minX: number; minY: number; maxX: number; maxY: number }
       >();
+      const gpuTiles = new Map<number, { minX: number; minY: number; maxX: number; maxY: number }>();
       let hasTerritoryLogChange = false;
       let hasFactionChange = false;
       let hasTerrainChange = false;
@@ -1206,6 +1207,8 @@ function handleBinaryMessage(
           for (let b = 0; b < CELL_BYTES; b++) {
             rawCells[rawOff + b] = bytes[cellOffset + 4 + b];
           }
+          const t = cellIdx * 4;
+          const r = gpuTex[t], g = gpuTex[t + 1], b = gpuTex[t + 2], a = gpuTex[t + 3];
           packCellToRgba8ui(rawCells, cellIdx, gpuTex, assimilationRequiredTicks, maxLayers);
 
           if (x < minX) minX = x;
@@ -1213,6 +1216,16 @@ function handleBinaryMessage(
           if (x > maxX) maxX = x;
           if (y > maxY) maxY = y;
           const tileKey = ((y >> DIRTY_TILE_SHIFT) << 16) | (x >> DIRTY_TILE_SHIFT);
+          // 生セル差分（期限、マス詳細、補給等）と表示テクセルの更新範囲を分離する。
+          if (r !== gpuTex[t] || g !== gpuTex[t + 1] || b !== gpuTex[t + 2] || a !== gpuTex[t + 3]) {
+            const rect = gpuTiles.get(tileKey);
+            if (rect) {
+              rect.minX = Math.min(rect.minX, x);
+              rect.maxX = Math.max(rect.maxX, x);
+              rect.minY = Math.min(rect.minY, y);
+              rect.maxY = Math.max(rect.maxY, y);
+            } else gpuTiles.set(tileKey, { minX: x, minY: y, maxX: x, maxY: y });
+          }
           const tileRect = dirtyTileRects.get(tileKey);
           if (tileRect) {
             if (x < tileRect.minX) tileRect.minX = x;
@@ -1282,6 +1295,7 @@ function handleBinaryMessage(
                 minY,
                 maxX,
                 maxY,
+                gpuDirtyRects: Array.from(gpuTiles.values()),
                 ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
                 hasTerritoryLogChange,
                 hasFactionChange, hasTerrainChange, hasMinimapChange, layerBounds, changes, transfers,
@@ -1305,6 +1319,7 @@ function handleBinaryMessage(
               minY,
               maxX,
               maxY,
+              gpuDirtyRects: Array.from(gpuTiles.values()),
               ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
               hasTerritoryLogChange,
               hasFactionChange, hasTerrainChange, hasMinimapChange, layerBounds, changes, transfers,
@@ -1331,6 +1346,7 @@ function handleBinaryMessage(
               minY,
               maxX,
               maxY,
+              gpuDirtyRects: Array.from(gpuTiles.values()),
               ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
               count: appliedCount,
               patchBytes: transferBuf,

@@ -1080,6 +1080,23 @@ export class BoardGLRenderer {
   }
 
   /** 変更があった最小包含矩形を予約し、次フレーム先頭で 1 回にマージして VRAM へ部分更新 */
+  /** 空の表示差分でも連続版を記録する。欠落時は未反映の矩形を推測しない。 */
+  public acceptGpuBatch(gpuTex: Uint8Array, ctrl: Int32Array | undefined, seq: number | undefined, empty: boolean): boolean {
+    if (!ctrl) return !empty;
+    if (this.disposed || this.contextLost || this.pendingUpload) return false;
+    const last = this.pendingDirtyRects.at(-1);
+    const previous = last ? last.writtenSeq : this._lastCommittedSabSeq;
+    if (previous == null || seq === undefined || ((previous + 2) | 0) !== seq ||
+        (last && (last.gpuTex !== gpuTex || last.ctrl !== ctrl))) {
+      this.uploadFullBoard(gpuTex, this.boardWidth, ctrl, this.boardHeight);
+      return false;
+    }
+    if (!empty) return true;
+    if (last) last.writtenSeq = seq;
+    else this._lastCommittedSabSeq = seq;
+    return false;
+  }
+
   public uploadDirtyRect(
     gpuTex: Uint8Array,
     minX: number,

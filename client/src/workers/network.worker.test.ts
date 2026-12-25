@@ -686,6 +686,22 @@ describe('network.worker snapshot & cell diff sync', () => {
     expect(msgOverflow?.dirtyRects).toHaveLength(65);
     expect(msgOverflow?.minX).toBe(1);
     expect(msgOverflow?.maxX).toBe(15 * 64 + 1);
+
+    const ttlDiff = (version: bigint, ttl: number, mixed = false) => {
+      posted.length = 0;
+      const cells = [{ x: 5, y: 5, colorId: 2, factionId: 1, flags: ttl << 4 }];
+      if (mixed) cells.push({ x: 7, y: 5, colorId: 4, factionId: 1, flags: 0 });
+      getSocket()!.onmessage!({ data: buildCellDiffFrame(version, cells) } as MessageEvent);
+      return posted.find(m => (m as { type: string }).type === 'dirtyRectFallback') as {
+        gpuDirtyRects: unknown[]; patchBytes: ArrayBuffer;
+      };
+    };
+    expect(ttlDiff(4n, 10).gpuDirtyRects).toHaveLength(1);
+    const nine = ttlDiff(5n, 9);
+    expect(nine.gpuDirtyRects).toEqual([]);
+    expect(new Uint8Array(nine.patchBytes)[7]).toBe(9 << 4);
+    expect(ttlDiff(6n, 1, true).gpuDirtyRects).toEqual([{ minX: 7, minY: 5, maxX: 7, maxY: 5 }]);
+    expect(ttlDiff(7n, 0).gpuDirtyRects).toHaveLength(1);
   });
 });
 
