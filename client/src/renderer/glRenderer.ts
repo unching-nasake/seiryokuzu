@@ -1,3 +1,4 @@
+import { mapDevelopmentReady, type MapDevelopment } from './mapDevelopment';
 import { planUploads, type UploadRect } from '../shared/uploadRects';
 import {
   DEFAULT_BOARD_SIZE,
@@ -1738,12 +1739,14 @@ export class BoardGLRenderer {
   }
 
   /** 表示中のカメラや描画バッファを変更せず、確定済みのテクスチャから全景を取得する。 */
-  public captureNeutralMap() {
+  public captureNeutralMap(development?: MapDevelopment) {
     const gl = this.gl;
     const { boardWidth, boardHeight } = this;
     if (this.disposed || this.isContextLost() || this.restorePhase !== 'idle' ||
         this.hasPendingBoardUpload || (this.overlayMode === 7 &&
-          (!this.isDevTextureReady(boardWidth, boardHeight) || this.pendingDevRects.length))) {
+          (!development || !mapDevelopmentReady(development) || development.cells !== this.lastDevCells ||
+           development.bufferGen !== this.committedDevBufferGen || !this.committedDevCells ||
+           !this.isDevTextureReady(boardWidth, boardHeight) || this.pendingDevRects.length))) {
       throw new Error('盤面を更新中です');
     }
     // 既定盤面ではグリッドも見える倍率にし、大盤面では一時メモリを制限する。

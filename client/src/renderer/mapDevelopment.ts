@@ -1,0 +1,32 @@
+// 同サイズの再接続でも初期値・前回値の GPU 転送と正本の受理を区別する。
+export interface MapDevelopment {
+  cells: Uint8Array;
+  bufferGen: number;
+  wsGen: number;
+  conn: number | null;
+}
+
+interface Source {
+  snapshotGen: number;
+  bufferGen: number;
+  wsGen: number;
+  wsConnSeq: number;
+}
+const snapshots = new WeakMap<Uint8Array, Source & { ready: boolean }>();
+
+export function beginMapDevelopment(cells: Uint8Array, source: Source) {
+  snapshots.set(cells, { ...source, ready: false });
+}
+
+export function noteMapDevelopment(cells: Uint8Array, source: Source, ready: boolean) {
+  const current = snapshots.get(cells);
+  if (current && current.snapshotGen === source.snapshotGen &&
+      current.bufferGen === source.bufferGen && current.wsGen === source.wsGen &&
+      current.wsConnSeq === source.wsConnSeq) current.ready = ready;
+}
+
+export function mapDevelopmentReady({ cells, bufferGen, wsGen, conn }: MapDevelopment) {
+  const current = snapshots.get(cells);
+  return conn !== null && current?.ready && current.bufferGen === bufferGen &&
+    current.wsGen === wsGen && current.wsConnSeq === conn;
+}

@@ -1,3 +1,4 @@
+import { beginMapDevelopment, noteMapDevelopment } from '../../../renderer/mapDevelopment';
 import { inspectContexts } from './inspectSync';
 import { isAtWarInDiplomacy } from '../serverEvent/helpers';
 import { boardChanges, emit, level, tint } from '../../mapEffects';
@@ -731,6 +732,12 @@ if (msg.rawBytes && msg.gpuBytes) {
 }
 inspectContexts.delete(logicWorker);
 params.noteFactionBoard?.(msg.boardGeneration ?? null);
+if (curBuf.devCells) {
+  beginMapDevelopment(curBuf.devCells, {
+    snapshotGen: msg.snapshotGen, bufferGen: params.bufferGenRef.current,
+    wsGen: params.wsGenRef.current, wsConnSeq: msg.wsConnSeq,
+  });
+}
 const isAuthoritativeSnapshot = msg.authoritative !== false;
 const reconcileDeferred = msg.reconcileDeferred === true;
 const snapBufferGen = msg.bufferGen ?? params.bufferGenRef.current;
@@ -1664,6 +1671,10 @@ export function createNetWorkerMessageHandler(
         }
         break;
       }
+      case 'devSnapshotUnsynced':
+      case 'devSnapshotOverflow':
+        if (curBuf?.devCells) noteMapDevelopment(curBuf.devCells, msg, false);
+        break;
       case 'devSnapshotReady': {
         if (params.timelapseModeRef.current || !curBuf) break;
         if (msg.bufferGen !== undefined && msg.bufferGen !== params.bufferGenRef.current) break;
@@ -1698,6 +1709,9 @@ export function createNetWorkerMessageHandler(
         }
         const isAuthoritativeDev = msg.authoritative !== false;
         const devReconcileDeferred = msg.reconcileDeferred === true;
+        if (curBuf.devCells) {
+          noteMapDevelopment(curBuf.devCells, msg, isAuthoritativeDev && !devReconcileDeferred);
+        }
         let devAccepted = false;
         if (isAuthoritativeDev && !devReconcileDeferred) {
           devAccepted = state.batchReconciler.noteDevSnapshot(
@@ -1726,6 +1740,7 @@ export function createNetWorkerMessageHandler(
         ) {
           break;
         }
+        if (curBuf.devCells) noteMapDevelopment(curBuf.devCells, msg, true);
         const devAccepted = state.batchReconciler.noteDevSnapshot(
           msg.bufferGen ?? params.bufferGenRef.current,
           msg.wsConnSeq

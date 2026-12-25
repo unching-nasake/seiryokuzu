@@ -1,3 +1,5 @@
+import { beginMapDevelopment, noteMapDevelopment } from './mapDevelopment';
+import { createDevelopmentSync } from '../workers/developmentSync';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBoardBuffers } from '../shared/sab';
 import { syncNonSabDisplayRulesToBoard } from '../ui/hooks/gameWorkers/useRendererDisplaySync';
@@ -214,6 +216,54 @@ describe('BoardGLRenderer', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('開発度HTTPだけを保留し同寸法再接続でも正本とGPU反映を待つ', async () => {
+    vi.stubGlobal('ImageData', class { data = new Uint8ClampedArray(4); });
+    const { gl } = createMockGl();
+    const renderer = new BoardGLRenderer(createMockCanvas(gl).canvas, 4);
+    const cells = new Uint8Array(16);
+    for (const conn of [1, 2, 3]) {
+      const source = { snapshotGen: conn, bufferGen: 1, wsGen: 1, wsConnSeq: conn };
+      const ctx = { ...source, cells, conn };
+      beginMapDevelopment(cells, source);
+      renderer.overlayMode = 7;
+      renderer.uploadDevFull(cells, 4, 4, 1);
+      let release!: (res: Response) => void;
+      vi.stubGlobal('fetch', () => new Promise<Response>(resolve => { release = resolve; }));
+      const sync = createDevelopmentSync({
+        getContext: () => ({ ...source, boardWidth: 4, boardHeight: 4, sabEnabled: true, devCells: cells }),
+        postMessage: msg => {
+          if ((msg as { type: string }).type === 'devSnapshotReady') {
+            renderer.uploadDevFull(cells, 4, 4, 1);
+            noteMapDevelopment(cells, source, true);
+          }
+        },
+      });
+      sync.fetchSnapshot('/dev', 1, conn);
+      noteMapDevelopment(cells, { ...source, snapshotGen: conn - 1 }, true);
+      expect(() => renderer.captureNeutralMap(ctx)).toThrow();
+      renderer.overlayMode = 1;
+      expect(renderer.captureNeutralMap().overlayMode).toBe(1);
+      renderer.overlayMode = 7;
+      if (conn === 3) {
+        release(new Response(null, { status: 503 }));
+        await Promise.resolve();
+        expect(() => renderer.captureNeutralMap(ctx)).toThrow();
+      } else {
+        release(new Response(new Uint8Array(16).fill(5), { headers: {
+          'x-board-width': '4', 'x-board-height': '4', 'x-snapshot-version': '1',
+        } }));
+        await vi.waitFor(() => expect(renderer.captureNeutralMap(ctx).overlayMode).toBe(7));
+        expect(renderer.getCommittedDevCells()?.[0]).toBe(5);
+        expect(() => renderer.captureNeutralMap({ ...ctx, conn: conn + 1 })).toThrow();
+        noteMapDevelopment(cells, source, false);
+        expect(() => renderer.captureNeutralMap(ctx)).toThrow();
+        cells.fill(2);
+      }
+      sync.reset();
+    }
+    renderer.dispose();
   });
 
   it('全景保存で外交・操作強調を除き、次のライブ描画に設定を残さない', () => {

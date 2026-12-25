@@ -1978,11 +1978,15 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       addToast('盤面の同期後にもう一度お試しください', 'info');
       return;
     }
+    const cells = buffersRef.current?.devCells;
+    const bufferGen = bufferGenRef.current;
     setSavingMap(true);
     setMapSettingsOpen(false);
     try {
       await saveLiveMapImage(renderer, factionLabelsRef.current, factionMap,
-        diplomacy.protectorates ?? [], showFactionNames);
+        diplomacy.protectorates ?? [], showFactionNames, cells ? {
+          cells, bufferGen, wsGen: wsGenRef.current, conn: boardSyncConnSeqRef.current,
+        } : undefined);
     } catch {
       addToast('盤面画像を作成できませんでした。少し待ってからもう一度お試しください', 'error');
     } finally {

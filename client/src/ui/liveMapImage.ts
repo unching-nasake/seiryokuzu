@@ -1,3 +1,4 @@
+import type { MapDevelopment } from '../renderer/mapDevelopment';
 import type { BoardGLRenderer } from '../renderer/glRenderer';
 import { renderFactionLabels2d } from '../shared/factionLabels';
 import { downloadBlob } from '../shared/logExport';
@@ -10,9 +11,10 @@ export async function saveLiveMapImage(
   factions: ReadonlyMap<number, FactionSummary>,
   protectorates: readonly ProtectorateRelation[],
   showFactionNames: boolean,
+  development?: MapDevelopment,
 ): Promise<void> {
   const filename = `seiryokuzu-${new Date().toISOString().replace(/[:.]/g, '-')}.png`;
-  const { image, cam, overlayMode } = renderer.captureNeutralMap();
+  const { image, cam, overlayMode } = renderer.captureNeutralMap(development);
   const canvas = document.createElement('canvas');
   canvas.width = image.width;
   canvas.height = image.height;
