@@ -1015,7 +1015,8 @@ export function hasSuppliedAdjacentFaction(
   cache: EncirclementScanCache,
   boardHeight: number = boardWidth,
   extraCorePortSeas?: ReadonlySet<number>,
-  extraSuppliedKeys?: ReadonlySet<number>
+  extraSuppliedKeys?: ReadonlySet<number>,
+  seaSupplySupport?: SeaSupplySupport
 ): boolean {
   if (
     factionId <= 0 ||
@@ -1057,7 +1058,8 @@ export function hasSuppliedAdjacentFaction(
     factionId,
     cache,
     extraCorePortSeas,
-    extraSuppliedKeys
+    extraSuppliedKeys,
+    seaSupplySupport
   );
 }
 

@@ -678,7 +678,18 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
         const encCache = getEncirclementCache(bw, bh);
         const isSuppliedAdj =
           snap.adjacent &&
-          hasSuppliedAdjacentFaction(scanCells, bw, x, y, myFactionId, encCache, bh);
+          hasSuppliedAdjacentFaction(
+            scanCells,
+            bw,
+            x,
+            y,
+            myFactionId,
+            encCache,
+            bh,
+            undefined,
+            undefined,
+            msg.seaSupplySupport ?? seaSupplySupport
+          );
         isEnclave = !isSuppliedAdj && hasAnyFactionCell(scanCells, bw, bh, myFactionId);
         if (!isEnclave) {
           actionLabel = '空き地を塗る';
@@ -788,6 +799,7 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
         );
         if (adjScanCells) {
           const encCache = getEncirclementCache(bw, bh);
+          const supportMap = msg.seaSupplySupport ?? seaSupplySupport;
           let hasSuppliedAdj = hasSuppliedAdjacentFaction(
             adjScanCells,
             bw,
@@ -795,11 +807,27 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
             y,
             myFactionId,
             encCache,
-            bh
+            bh,
+            undefined,
+            undefined,
+            supportMap
           );
           if (!hasSuppliedAdj && allies?.length) {
             for (const aid of allies) {
-              if (hasSuppliedAdjacentFaction(adjScanCells, bw, x, y, aid, encCache, bh)) {
+              if (
+                hasSuppliedAdjacentFaction(
+                  adjScanCells,
+                  bw,
+                  x,
+                  y,
+                  aid,
+                  encCache,
+                  bh,
+                  undefined,
+                  undefined,
+                  supportMap
+                )
+              ) {
                 hasSuppliedAdj = true;
                 break;
               }
