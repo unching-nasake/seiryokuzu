@@ -2244,3 +2244,70 @@ async fn third_party_cannot_probe_ceasefire_terms_via_respond() {
     .await;
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn ceasefire_detail_retries_reconquest_between_db_and_board() {
+    use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
+    let path = std::env::temp_dir().join(format!("detail-{}.db", rand::random::<u64>()));
+    let pool = crate::db::init_db(&path).await.unwrap();
+    let mut board = Board::from_terrain(50,50,&[1;2500]);
+    for (x,y,fid,core) in [
+        (1,1,1,true),(2,1,1,true),(3,1,1,false),(4,1,1,false),(4,2,1,false),
+        (5,2,2,true),(6,2,2,false),
+    ] {
+        let idx = board.idx(x,y);
+        board.cells[idx].faction_id = fid;
+        board.cells[idx].layers = 1;
+        board.cells[idx].set_core(core);
+    }
+    let state = Arc::new(AppState::new(test_config(),pool,board,MapGenParams::default_with_seed(1),1));
+    let uid = insert_test_user(&state.pool,"reader","tok_detail").await;
+    sqlx::query("UPDATE users SET faction_id=2 WHERE id=?").bind(uid).execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,territory_count,core_count,created_at)
+        VALUES (1,1,'A',1,10,5,2,'2026'),(2,1,'B',2,1,2,1,'2026')")
+        .execute(&state.pool).await.unwrap();
+    let terms = serialize_terms(&[
+        CeasefireTerm::Cession { from_faction_id:1,to_faction_id:2,spans:vec![[2,3,4]],
+            cell_count:2, core_count:0,bbox:None },
+        CeasefireTerm::Protectorate { suzerain_faction_id:1,protectorate_faction_id:2 },
+    ]).unwrap();
+    sqlx::query("INSERT INTO ceasefire_proposals(id,season_id,from_faction_id,to_faction_id,proposed_by,created_at,expires_tick,effective_tick,terms_json)
+        VALUES(1,1,1,2,10,'2026',10,20,?)").bind(terms).execute(&state.pool).await.unwrap();
+    let read = || get_ceasefire_proposal(ConnectInfo("127.0.0.1:5601".parse().unwrap()),
+        State(state.clone()),auth_headers("tok_detail"),Path(1));
+    async fn body(response: Response) -> serde_json::Value {
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice(&axum::body::to_bytes(response.into_body(),usize::MAX).await.unwrap()).unwrap()
+    }
+    let old = body(read().await).await;
+    assert_eq!(old["can_accept"], true, "{old}");
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    *state.ceasefire_detail_gate.lock() = Some((arrived.clone(),resume.clone()));
+    let recapture = async {
+        arrived.notified().await;
+        let guard = state.action_mutex.lock().await;
+        sqlx::query("UPDATE factions SET territory_count=6 WHERE id=1").execute(&state.pool).await.unwrap();
+        {
+            let mut board = state.board.write();
+            let idx = board.idx(3,2);
+            board.cells[idx].faction_id=1;
+            board.cells[idx].layers=1;
+            board.mark_chunk_dirty(3,2);
+            state.bump_paint_version(1,0,1);
+        }
+        drop(guard);
+        resume.notify_one();
+    };
+    let (response, ()) = tokio::join!(read(), recapture);
+    let new = body(response).await;
+    assert_eq!(new["can_accept"], true, "{new}");
+    assert_eq!(new["terms"][0]["active_cell_count"], 2, "{new}");
+    sqlx::query("UPDATE factions SET territory_count=5 WHERE id=1").execute(&state.pool).await.unwrap();
+    assert_eq!(body(read().await).await["can_accept"], false);
+    let guard = state.action_mutex.lock().await;
+    assert_eq!(read().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    drop(guard);
+    state.pool.close().await;
+    crate::state::remove_test_db(&path).await;
+}

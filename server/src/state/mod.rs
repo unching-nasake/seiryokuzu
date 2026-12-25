@@ -327,6 +327,8 @@ pub struct AppState {
     #[cfg(test)]
     refill_gates: [Mutex<Option<(Arc<Notify>, Arc<Notify>)>>; 2],
     #[cfg(test)]
+    pub(crate) ceasefire_detail_gate: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+    #[cfg(test)]
     pub(crate) tick_extinction_committed_hook: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     #[cfg(test)]
     pub(crate) annexation_committed_hook: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
@@ -672,6 +674,8 @@ impl AppState {
             rankings_counted_hook: Mutex::new(None),
             #[cfg(test)]
             refill_gates: Default::default(),
+            #[cfg(test)]
+            ceasefire_detail_gate: Mutex::new(None),
             #[cfg(test)]
             tick_extinction_committed_hook: Mutex::new(None),
             #[cfg(test)]

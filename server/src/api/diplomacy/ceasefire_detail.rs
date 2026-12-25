@@ -2,6 +2,25 @@
 
 use super::*;
 
+// DB確定から盤面公開までの隙間では読取を開始しない。読取中の操作は世代で検出し、
+// 認証・当事者確認からやり直す。盤面評価中に操作ロックを保持しない。
+async fn consistent_detail<F: std::future::Future<Output = Response> + Send>(
+    state: &Arc<AppState>,
+    read: impl Fn() -> F + Send,
+) -> Response {
+    for _ in 0..3 {
+        if let Some(generation) = state.action_mutex.idle_generation() {
+            let version = term_version(state);
+            let response = read().await;
+            if state.action_mutex.idle_generation() == Some(generation) && term_version(state) == version {
+                return response;
+            }
+        }
+        tokio::task::yield_now().await;
+    }
+    api_err(StatusCode::SERVICE_UNAVAILABLE, "停戦条件を更新中です。再取得してください")
+}
+
 /// 停戦提案または発効待ち停戦の詳細評価レスポンスを構築する共通ヘルパ
 async fn build_ceasefire_detail_response(
     state: Arc<AppState>,
@@ -25,6 +44,14 @@ async fn build_ceasefire_detail_response(
     let max_subjects = rules.protectorate_max_subjects;
     let suzerain_rank_limit = rules.protectorate_suzerain_rank_limit;
 
+    #[cfg(test)]
+    {
+        let gate = state.ceasefire_detail_gate.lock().take();
+        if let Some((arrived, resume)) = gate {
+            arrived.notify_one();
+            resume.notified().await;
+        }
+    }
     let mut evaluated = match evaluate_terms(&state, &parsed_terms, true, is_scheduled).await {
         Ok(v) => v,
         Err(r) => return r,
@@ -301,8 +328,14 @@ pub async fn get_ceasefire_proposal(
         return r;
     }
     let _lifecycle = state.season_lifecycle_lock.read().await;
+    consistent_detail(&state, || {
+        read_ceasefire_proposal(state.clone(), &headers, proposal_id)
+    }).await
+}
+
+async fn read_ceasefire_proposal(state: Arc<AppState>, headers: &HeaderMap, proposal_id: i64) -> Response {
     let season_id = state.current_season_id();
-    let (uid, mut tx) = match faction_read_session(&state, &headers).await {
+    let (uid, mut tx) = match faction_read_session(&state, headers).await {
         Ok(session) => session,
         Err(response) => return response,
     };
@@ -368,8 +401,14 @@ pub async fn get_scheduled_ceasefire(
         return r;
     }
     let _lifecycle = state.season_lifecycle_lock.read().await;
+    consistent_detail(&state, || {
+        read_scheduled_ceasefire(state.clone(), &headers, target_faction_id)
+    }).await
+}
+
+async fn read_scheduled_ceasefire(state: Arc<AppState>, headers: &HeaderMap, target_faction_id: i64) -> Response {
     let season_id = state.current_season_id();
-    let (uid, mut tx) = match faction_read_session(&state, &headers).await {
+    let (uid, mut tx) = match faction_read_session(&state, headers).await {
         Ok(session) => session,
         Err(response) => return response,
     };
