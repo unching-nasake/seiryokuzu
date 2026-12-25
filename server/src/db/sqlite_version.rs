@@ -23,7 +23,15 @@ pub(crate) fn supported(version: &str, source: &str) -> bool {
     if cfg!(feature = "sqlite-bundled") {
         return version == BUNDLED_VERSION && source == BUNDLED_SOURCE;
     }
-    // WAL-reset 修正前の系列は、出典を確認したバックポートを個別に追加するまで許可しない。
+    supported_external(version, source)
+}
+
+// https://sqlite.org/wal.html#the_wal_reset_bug が指す公式チェックインだけを例外とする。
+// 3.44.6 は libsqlite3-sys 0.40.0 の pkg-config 下限 3.45.3 未満。
+pub(crate) fn supported_external(version: &str, source: &str) -> bool {
+    if version == "3.50.7" {
+        return source == "2026-03-05 01:44:06 c7facf7ac58d2cdac619a2da838c5fd5c5270f52b3458c7881b5a4fca1ca4791";
+    }
     let mut parts = version.split('.').map(str::parse::<u32>);
     match (parts.next(), parts.next(), parts.next(), parts.next()) {
         (Some(Ok(a)), Some(Ok(b)), Some(Ok(c)), None) => {

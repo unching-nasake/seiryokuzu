@@ -123,3 +123,16 @@ async fn wal_reopen_and_restore_preserve_game_data() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn only_verified_backport_is_allowed_for_external_sqlite() {
+    use sqlite_version::supported_external;
+    let id = "2026-03-05 01:44:06 c7facf7ac58d2cdac619a2da838c5fd5c5270f52b3458c7881b5a4fca1ca4791";
+    assert!(supported_external("3.50.7", id));
+    assert_eq!(sqlite_version::supported("3.50.7", id), !cfg!(feature = "sqlite-bundled"));
+    for version in ["3.44.6", "3.50.6", "3.51.2"] {
+        assert!(!supported_external(version, id));
+    }
+    assert!(!supported_external("3.50.7", "unknown"));
+    assert!(!supported_external("3.50.7", &format!("{id}alt1")));
+}

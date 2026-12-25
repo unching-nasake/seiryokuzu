@@ -15,7 +15,7 @@
 - **Rust / Cargo（Edition 2021）**（SQLx 0.9.1 は Rust 1.94.0 以上が必要。最新の stable を推奨）
 - **C コンパイラ / リンカ**（デフォルト設定では SQLite をソースから同梱ビルドするため必須）
 - **Node.js（LTS 20 以上推奨）/ npm**（`package.json` 上の `engines` 明示なし）
-- **OS 側 `libsqlite3` 3.51.3 以上の開発パッケージ + `pkg-config` + libclang**（`sqlite-unbundled` で動的リンクする場合のみ必要。詳細は [ビルド・配信・環境変数ガイド](deployment.md#2-バックエンドビルド) を参照。HTTP クライアントは `rustls-tls` を使用しているため OpenSSL 開発パッケージは不要）
+- **OS 側 `libsqlite3` 3.51.3 以上（例外は配布手順の公式 3.50.7）の開発パッケージ + `pkg-config` + libclang**（`sqlite-unbundled` で動的リンクする場合のみ必要。詳細は [ビルド・配信・環境変数ガイド](deployment.md#2-バックエンドビルド) を参照。HTTP クライアントは `rustls-tls` を使用しているため OpenSSL 開発パッケージは不要）
 
 Windows・Linux の既定は SQLite 3.54.1 同梱です。`server/` で `cargo run --locked --bin seiryokuzu-server -- --sqlite-version` を実行すると、サーバーを起動せずインメモリ接続で実バージョンとソース ID を確認できます。動的リンクの場合は同じコマンドの `--bin` の前に `--no-default-features --features sqlite-unbundled` を付けます。OS 付属版が古い場合は同梱ビルドを使用してください。
 
