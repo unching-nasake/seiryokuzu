@@ -651,7 +651,7 @@ pub async fn get_timelapse_frame(
         }
     }
 
-    let (gz, actual_hash): (Vec<u8>, Option<String>) =
+    let (gz, actual_hash): (axum::body::Bytes, Option<String>) =
         if encoding == crate::timelapse::TIMELAPSE_ENCODING_FULL {
             drop(snapshot);
             let data: Vec<u8> = row.get("snapshot_gz");
@@ -681,7 +681,7 @@ pub async fn get_timelapse_frame(
             )
             .await
             {
-                Ok(hash) => (data, hash),
+                Ok(hash) => (data.into(), hash),
                 Err(VerifyFullFrameError::Busy) => {
                     return api_err(
                         StatusCode::SERVICE_UNAVAILABLE,
@@ -700,7 +700,7 @@ pub async fn get_timelapse_frame(
             );
         };
         // 復元用の圧縮データを読み込む前に同時実行数を制限する。
-        let Ok(frame_permit) = state.timelapse_frame_sem.clone().try_acquire_owned() else {
+        let Ok(read_permit) = state.delta_read_slots.clone().try_acquire_owned() else {
             return api_err(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "タイムラプス復元処理が混雑しています。少し待ってから再試行してください",
@@ -803,22 +803,66 @@ pub async fn get_timelapse_frame(
         }
 
         let ids: Vec<i64> = chain_rows.iter().map(|row| row.get("id")).collect();
-        match tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, Option<String>), String> {
-            let _frame_permit = frame_permit;
-            let (gz, actual_strong_hash, _) = crate::timelapse::reconstruct_frame_response_cached(
-                &crate::timelapse::FRAME_CACHE, season_id, &ids,
-                board_width_usize,
-                board_height_usize,
-                &kf_gz,
-                &delta_gz_chain,
-            )?;
-            Ok((gz, Some(actual_strong_hash)))
-        })
-        .await
-        {
-            Ok(Ok(result)) => result,
-            Ok(Err(e)) => return api_internal_err("タイムラプス差分フレーム復元失敗", e),
-            Err(e) => return api_internal_err("タイムラプス差分復元タスク失敗", e),
+        drop(chain_rows);
+        // 復元後に同一IDが再利用されても合流させない。読取TX内の全圧縮列からキーを作る。
+        let prepared = tokio::task::spawn_blocking(move || {
+            let _read = read_permit;
+            let keys = crate::timelapse::frame_chain_keys(
+                season_id, &ids, board_width_usize, board_height_usize, &kf_gz, &delta_gz_chain,
+            );
+            (keys[ids.len() - 1], ids, kf_gz, delta_gz_chain)
+        }).await;
+        let (digest, ids, kf_gz, delta_gz_chain) = match prepared {
+            Ok(data) => data,
+            Err(e) => return api_internal_err("タイムラプス差分照合失敗", e),
+        };
+        let key = (digest, listed_hash.to_owned());
+        let busy = || api_err(StatusCode::SERVICE_UNAVAILABLE, "タイムラプス復元処理が混雑しています。少し待ってから再試行してください");
+        let mut rx = {
+            let mut flights = state.delta_flights.lock();
+            if let Some(rx) = flights.get(&key) {
+                drop((ids, kf_gz, delta_gz_chain));
+                rx.clone()
+            } else {
+                let Ok(permit) = state.timelapse_frame_sem.clone().try_acquire_owned() else {
+                    return busy();
+                };
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                flights.insert(key.clone(), rx.clone());
+                let state = state.clone();
+                // GET の切断後も他の待機者に結果を返し、失敗・panic 時も登録を解除する。
+                tokio::spawn(async move {
+                    #[cfg(test)]
+                    {
+                        let gate = state.delta_gate.lock().clone();
+                        if let Some((id, _, resume)) = gate {
+                            if id == frame_id { resume.notified().await; }
+                        }
+                    }
+                    let result = tokio::task::spawn_blocking(move || {
+                        let _permit = permit;
+                        crate::timelapse::reconstruct_frame_response_cached(
+                            &crate::timelapse::FRAME_CACHE, season_id, &ids,
+                            board_width_usize, board_height_usize, &kf_gz, &delta_gz_chain,
+                        ).map(|(gz, hash, _)| (gz.into(), hash))
+                    }).await.unwrap_or_else(|e| Err(e.to_string()));
+                    state.delta_flights.lock().remove(&key);
+                    tx.send_replace(Some(result));
+                });
+                rx
+            }
+        };
+        #[cfg(test)]
+        if let Some((id, joined, _)) = state.delta_gate.lock().as_ref() {
+            if *id == frame_id { joined.add_permits(1); }
+        }
+        let wait = async {
+            rx.wait_for(Option::is_some).await.ok().and_then(|result| result.clone())
+        };
+        match tokio::time::timeout(std::time::Duration::from_secs(15), wait).await {
+            Ok(Some(Ok((gz, hash)))) => (gz, Some(hash)),
+            Ok(Some(Err(e))) => return api_internal_err("タイムラプス差分フレーム復元失敗", e),
+            _ => return busy(),
         }
     } else {
         return api_internal_err("未対応のタイムラプスエンコード形式です", encoding);

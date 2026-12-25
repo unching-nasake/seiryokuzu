@@ -424,7 +424,12 @@ pub static FRAME_CACHE: FrameCache = parking_lot::Mutex::new(Vec::new());
 const FRAME_CACHE_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 const FRAME_CACHE_MAX_ENTRIES: usize = 16;
 
-fn frame_chain_keys(
+pub(crate) type DeltaResponse = Result<(axum::body::Bytes, String), String>;
+pub(crate) type DeltaFlights = std::collections::HashMap<
+    (FrameKey, String), tokio::sync::watch::Receiver<Option<DeltaResponse>>,
+>;
+
+pub(crate) fn frame_chain_keys(
     season: i64,
     ids: &[i64],
     width: usize,

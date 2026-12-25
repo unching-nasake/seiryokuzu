@@ -738,6 +738,41 @@ async fn get_timelapse_frame_reconstructs_delta_chain_into_full_gzip_snapshot() 
     }
     drop(slots);
 
+    let joined = Arc::new(tokio::sync::Semaphore::new(0));
+    let resume = Arc::new(tokio::sync::Notify::new());
+    *state.delta_gate.lock() = Some((ids_and_enc[1].0, joined.clone(), resume.clone()));
+    let get = |id| {
+        let state = state.clone();
+        tokio::spawn(async move {
+            get_timelapse_frame(axum::extract::Query(TimelapseQuery::default()),
+                ConnectInfo(addr), State(state), HeaderMap::new(), Path(id)).await
+        })
+    };
+    let requests: Vec<_> = (0..8).map(|_| get(ids_and_enc[1].0)).collect();
+    tokio::time::timeout(std::time::Duration::from_secs(10), joined.acquire_many(8))
+        .await.unwrap().unwrap().forget();
+    assert_eq!(state.timelapse_frame_sem.available_permits(), 7);
+    assert_eq!(state.delta_flights.lock().len(), 1);
+    assert_eq!(get(ids_and_enc[2].0).await.unwrap().status(), StatusCode::OK);
+    resume.notify_one();
+    for request in requests {
+        let response = request.await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let gz = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(crate::timelapse::decompress_gzip_bounded(&gz, expected_raw1.len()).unwrap(), expected_raw1);
+    }
+    *state.delta_gate.lock() = None;
+    assert!(state.delta_flights.lock().is_empty());
+    let id = ids_and_enc[1].0;
+    let saved: Vec<u8> = sqlx::query_scalar("SELECT snapshot_gz FROM timelapse_frames WHERE id=?")
+        .bind(id).fetch_one(&state.pool).await.unwrap();
+    sqlx::query("UPDATE timelapse_frames SET snapshot_gz=x'001122' WHERE id=?")
+        .bind(id).execute(&state.pool).await.unwrap();
+    assert_eq!(get(id).await.unwrap().status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(state.delta_flights.lock().is_empty());
+    sqlx::query("UPDATE timelapse_frames SET snapshot_gz=? WHERE id=?")
+        .bind(saved).bind(id).execute(&state.pool).await.unwrap();
+
     // tick 1 と tick 2 を API 経由で取得し、gzip 展開結果が元盤面と完全一致することを確認
     for (frame_id, expected_raw) in [
         (ids_and_enc[1].0, expected_raw1),
