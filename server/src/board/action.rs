@@ -802,6 +802,8 @@ impl Board {
         sea_supply_support: Option<&super::SeaSupplySupport>,
         visited_all: &mut std::collections::HashSet<usize>,
     ) -> bool {
+        #[cfg(test)]
+        SUPPLY_SEARCHES.with(|v| v.borrow_mut().push(faction_id));
         if faction_id == 0 || !visited_all.insert(start_idx) {
             return false;
         }
@@ -1269,8 +1271,8 @@ impl Board {
                 } else {
                     // 他勢力マスを奪う（補給済みの自勢力マスとの8近傍隣接、または発進港と同じ海域の沿岸同士が必要）
                     let priority = |id: &u16| (*id != faction_id, *id);
-                    let adjacent = ids.iter().copied()
-                        .filter(|&id| {
+                    let adjacent = supply_priority(ids, faction_id)
+                        .find(|&id| {
                             let ps = if id == faction_id { own_port_seas } else { None };
                             self.has_supplied_adjacent_faction_with_support(
                                 x,
@@ -1279,8 +1281,7 @@ impl Board {
                                 ps,
                                 sea_supply_support,
                             )
-                        })
-                        .min_by_key(priority);
+                        });
                     let is_adjacent = adjacent.is_some();
                     let mut owner = adjacent.unwrap_or(faction_id);
                     let overseas_ports = if !is_adjacent {
@@ -2096,4 +2097,19 @@ mod tests {
             .find_nearest_overseas_coastal_cells_within(10, 10, 3, Some(d1))
             .is_none());
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SUPPLY_SEARCHES: std::cell::RefCell<Vec<u16>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 自国を先頭にし、DB の昇順候補はそのまま利用する。
+pub(crate) fn supply_priority(ids: &[u16], own: u16) -> impl Iterator<Item = u16> + '_ {
+    let mut ordered = std::borrow::Cow::Borrowed(ids);
+    if !ids.is_sorted() {
+        ordered.to_mut().sort_unstable();
+    }
+    let first = ids.contains(&own).then_some(own);
+    first.into_iter().chain((0..ids.len()).map(move |i| ordered[i]).filter(move |&id| id != own))
 }

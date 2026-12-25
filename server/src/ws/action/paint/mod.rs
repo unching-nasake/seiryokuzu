@@ -224,7 +224,7 @@ async fn prepare_paint_plan(
         if t != 0 && t != fid {
             // 隣接候補だけが共同参戦港によって経由国に変わり得る。
             overseas = true;
-            for &id in support {
+            for id in crate::board::supply_priority(support, fid) {
                 if !board.has_adjacent_faction(x, y, id) {
                     continue;
                 }
@@ -232,11 +232,8 @@ async fn prepare_paint_plan(
                     x, y, id, None, Some(&sea_supply_support),
                 ) {
                     overseas = false;
-                    // 自国経由が最優先のため、他国の補給状況は結果を変えない。
-                    if id == fid {
-                        supply_owners.clear();
-                        break;
-                    }
+                    // これより優先度の高い未確定候補だけ共同参戦港を照合する。
+                    break;
                 } else if paint && actor.allied {
                     supply_owners.push(id);
                 }

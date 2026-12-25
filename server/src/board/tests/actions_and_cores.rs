@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn own_supply_precedes_large_isolated_ally() {
+    let mut board = Board::from_terrain(1000, 500, &vec![1; 500_000]);
+    for y in 0..100 {
+        for x in 0..100 {
+            let i = board.idx(x, y);
+            board.cells[i].faction_id = 1;
+            board.cells[i].layers = 1;
+            board.mark_chunk_dirty(x, y);
+        }
+    }
+    for (x, y, id) in [(400, 400, 1), (450, 450, 2), (101, 50, 2), (100, 50, 3)] {
+        let i = board.idx(x, y);
+        board.cells[i].faction_id = id;
+        board.cells[i].layers = 1;
+        board.cells[i].set_core(id != 3);
+        board.mark_chunk_dirty(x, y);
+    }
+    board.support.insert((2, 3), vec![1, 2].into());
+    SUPPLY_SEARCHES.with(|v| v.borrow_mut().clear());
+    assert_eq!(board.evaluate_action(100, 50, 2, ActionMode::Paint, 0).unwrap().support_owner, None);
+    SUPPLY_SEARCHES.with(|v| assert!(v.borrow().is_empty(), "{:?}", v.borrow()));
+    let own = board.idx(101, 50);
+    let ally = board.idx(99, 50);
+    board.cells[own].set_core(false);
+    board.cells[ally].set_core(true);
+    board.mark_chunk_dirty(101, 50);
+    board.mark_chunk_dirty(99, 50);
+    assert_eq!(board.evaluate_action(100, 50, 2, ActionMode::Paint, 0).unwrap().support_owner, Some(1));
+}
+
+#[test]
 fn alliance_support_shares_attack_adjacency_and_distance_only() {
     let mut board = flat_land_board(100);
     // y=0(x=0..=79) を海にして (1,1) 港と (79,1) の沿岸空き地を結びつつ、(81,1) は内陸のまま保つ
