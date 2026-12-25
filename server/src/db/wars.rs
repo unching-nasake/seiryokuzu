@@ -93,6 +93,7 @@ pub(crate) fn prot_non_aggression_exists_sql(season_expr: &'static str, a_expr: 
                    AND ((dp.suzerain_faction_id={a_expr} AND dp.protectorate_faction_id={b_expr})
                      OR (dp.suzerain_faction_id={b_expr} AND dp.protectorate_faction_id={a_expr})))
           OR EXISTS(SELECT 1 FROM protectorates dp
+                    JOIN factions ds ON ds.season_id=dp.season_id AND ds.id=dp.suzerain_faction_id AND ds.is_extinct=0
                     JOIN alliance_members dm1 ON dm1.season_id=dp.season_id AND dm1.faction_id=dp.suzerain_faction_id
                     JOIN alliance_members dm2 ON dm2.season_id=dp.season_id AND dm2.alliance_id=dm1.alliance_id
                     WHERE dp.season_id={season_expr}

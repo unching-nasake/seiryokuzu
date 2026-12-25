@@ -38,12 +38,12 @@ pub async fn reconcile_board_and_db_on_startup(
     cleanup_orphaned_membership_records(&mut tx, season_id).await?;
     // 3c. 不正 factions.leader_user_id の修復
     repair_invalid_faction_leaders(&mut tx, season_id).await?;
-    // 3d. 孤立した外交レコードを削除
-    cleanup_orphaned_diplomacy_records(&mut tx, season_id).await?;
     // 4. 盤面走査と海マス破損・幽霊領土・無効旧中核履歴の検出・修復
     let scan = scan_and_repair_board_cells(&mut tx, season_id, board, &valid_factions).await?;
     // 5. DB の勢力統計と盤面実集計のズレを修復する
     repair_faction_board_stats(&mut tx, &valid_factions, &scan.real_stats).await?;
+    // 滅亡フラグの復旧確定後に整理し、支援・上納・不可侵・締結に同じ関係を公開する。
+    cleanup_orphaned_diplomacy_records(&mut tx, season_id).await?;
     // 6. 幽霊領土修復・無効勢力削除と矛盾する包囲経過状態を掃除する
     cleanup_stale_encirclement_db(&mut tx, season_id, board, &valid_factions, &scan.ghost_diffs).await?;
 
@@ -427,11 +427,11 @@ async fn cleanup_orphaned_diplomacy_records(
             NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = alliance_invites.faction_id)
             OR NOT EXISTS (SELECT 1 FROM alliances WHERE season_id = ?1 AND id = alliance_invites.alliance_id))",
         "DELETE FROM protectorates WHERE season_id = ?1 AND (
-            NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = protectorates.suzerain_faction_id)
-            OR NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = protectorates.protectorate_faction_id))",
+            NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = protectorates.suzerain_faction_id AND is_extinct = 0)
+            OR NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = protectorates.protectorate_faction_id AND is_extinct = 0))",
         "DELETE FROM protectorate_proposals WHERE season_id = ?1 AND (
-            NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = protectorate_proposals.suzerain_faction_id)
-            OR NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = protectorate_proposals.protectorate_faction_id)
+            NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = protectorate_proposals.suzerain_faction_id AND is_extinct = 0)
+            OR NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = protectorate_proposals.protectorate_faction_id AND is_extinct = 0)
             OR EXISTS (SELECT 1 FROM protectorates p WHERE p.season_id = ?1 AND p.protectorate_faction_id = protectorate_proposals.protectorate_faction_id))",
         "DELETE FROM protectorate_cooldowns WHERE season_id = ?1 AND NOT EXISTS (
             SELECT 1 FROM factions WHERE season_id = ?1 AND id = protectorate_cooldowns.faction_id)",

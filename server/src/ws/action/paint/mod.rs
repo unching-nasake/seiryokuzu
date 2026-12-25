@@ -778,6 +778,7 @@ async fn check_war_declaration_gate(
     let prot_ally_blocked: bool = sqlx::query_scalar(
         "SELECT EXISTS(
             SELECT 1 FROM protectorates p
+            JOIN factions s ON s.season_id=p.season_id AND s.id=p.suzerain_faction_id AND s.is_extinct=0
             JOIN alliance_members m1 ON m1.season_id=p.season_id AND m1.faction_id=p.suzerain_faction_id
             JOIN alliance_members m2 ON m2.alliance_id=m1.alliance_id
             WHERE p.season_id=?1

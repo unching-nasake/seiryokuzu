@@ -61,6 +61,11 @@ async fn protectorate_propose_respond_alliance_exclusion_limit_and_independence_
         board.mark_index_dirty_ids(&(0..board.total_chunks).collect::<Vec<_>>());
     }
 
+    // 初回Tick前、復旧で滅亡確定した旧宗主の行が残っていても新しい承認を妨げない。
+    sqlx::query("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,is_extinct,created_at)
+                 VALUES(4,1,'旧宗主',4,0,1,?)").bind(&now).execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at)
+                 VALUES(1,4,2,?)").bind(&now).execute(&state.pool).await.unwrap();
     // 1. 保護国側(B)から宗主国(A)へ保護を要請 → 宗主国(A)が承諾して成立
     let req_resp = change_protectorate(
         ConnectInfo(addr),
@@ -104,6 +109,11 @@ async fn protectorate_propose_respond_alliance_exclusion_limit_and_independence_
     )
     .await;
     assert_eq!(acc_resp.status(), StatusCode::OK);
+
+    let relations: Vec<(i64,i64)> = sqlx::query_as(
+        "SELECT suzerain_faction_id,protectorate_faction_id FROM protectorates WHERE season_id=1",
+    ).fetch_all(&state.pool).await.unwrap();
+    assert_eq!(relations, vec![(1, 2)]);
 
     // 2. 保護国上限(1)に達しているため、宗主国(A)から第三国(C)への提案は拒否される
     let over_limit = change_protectorate(

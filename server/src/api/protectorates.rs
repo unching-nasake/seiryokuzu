@@ -742,6 +742,11 @@ async fn change(
                     rules.protectorate_suzerain_rank_limit,
                 )
                 .await?;
+                // 復旧済みの旧宗主国の行だけを同じ承認TX内で失効させる。
+                sqlx::query(
+                    "DELETE FROM protectorates WHERE season_id=?1 AND protectorate_faction_id=?2
+                     AND suzerain_faction_id IN (SELECT id FROM factions WHERE season_id=?1 AND is_extinct<>0)",
+                ).bind(season).bind(protectorate).execute(&mut *tx).await.map_err(db_err)?;
                 sqlx::query(
                     "INSERT INTO protectorates
                      (season_id, suzerain_faction_id, protectorate_faction_id, created_at)
