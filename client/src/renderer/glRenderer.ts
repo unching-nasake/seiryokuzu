@@ -1743,11 +1743,14 @@ export class BoardGLRenderer {
     const gl = this.gl;
     const { boardWidth, boardHeight } = this;
     if (this.disposed || this.isContextLost() || this.restorePhase !== 'idle' ||
-        this.hasPendingBoardUpload || (this.overlayMode === 7 &&
+        this.hasPendingBoardUpload) {
+      throw new Error('盤面を更新中です');
+    }
+    if (this.overlayMode === 7 &&
           (!development || !mapDevelopmentReady(development) || development.cells !== this.lastDevCells ||
            development.bufferGen !== this.committedDevBufferGen || !this.committedDevCells ||
-           !this.isDevTextureReady(boardWidth, boardHeight) || this.pendingDevRects.length))) {
-      throw new Error('盤面を更新中です');
+           !this.isDevTextureReady(boardWidth, boardHeight) || this.pendingDevRects.length)) {
+      throw new Error('開発度の同期が完了していません');
     }
     // 既定盤面ではグリッドも見える倍率にし、大盤面では一時メモリを制限する。
     const limit = Math.min(3072, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));

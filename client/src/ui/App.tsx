@@ -1971,12 +1971,14 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   });
 
   const [savingMap, setSavingMap] = useState(false);
+  const [mapSaveError, setMapSaveError] = useState('');
+  const mapSavePending = useRef(false);
   async function handleSaveMap() {
-    if (savingMap || timelapseModeRef.current) return;
+    if (mapSavePending.current || timelapseModeRef.current) return;
     const renderer = rendererRef.current;
     if (!renderer || !boardLoaded || !boardSyncedRef.current || renderer.hasPendingBoardUpload ||
         renderer.overlayMode !== effectiveOverlayMode) {
-      addToast('盤面の同期後にもう一度お試しください', 'info');
+      setMapSaveError('盤面の同期が完了していません。同期後に再試行してください。');
       return;
     }
     const version = boardLabelVersionRef.current;
@@ -1984,13 +1986,14 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     const conn = boardSyncConnSeqRef.current;
     if (!mapAnchorsReady(showFactionNames, effectiveOverlayMode, diplomacy.protectorates?.length ?? 0,
         version, acceptedLabelVersionRef.current)) {
-      addToast('勢力名・保護国線の位置を計算中です。少し待って再試行してください', 'info');
+      setMapSaveError('勢力名・保護国線の位置を計算中です。少し待って再試行してください。');
       return;
     }
     const cells = buffersRef.current?.devCells;
     const bufferGen = bufferGenRef.current;
+    mapSavePending.current = true;
     setSavingMap(true);
-    setMapSettingsOpen(false);
+    setMapSaveError('');
     try {
       await saveLiveMapImage(renderer, factionLabelsRef.current, factionMap,
         diplomacy.protectorates ?? [], showFactionNames,
@@ -1999,9 +2002,12 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           wsGenRef.current === wsGen && boardSyncConnSeqRef.current === conn &&
           boardLabelVersionRef.current === version,
         cells ? { cells, bufferGen, wsGen, conn } : undefined);
-    } catch {
-      addToast('盤面画像を作成できませんでした。少し待ってからもう一度お試しください', 'error');
+      setMapSettingsOpen(false);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : '盤面画像を作成できませんでした';
+      setMapSaveError(reason + '。少し待って再試行してください。');
     } finally {
+      mapSavePending.current = false;
       setSavingMap(false);
     }
   }
@@ -2087,6 +2093,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       <TopNavBar
         onSaveMap={handleSaveMap}
         savingMap={savingMap}
+        mapSaveError={mapSaveError}
         onViewMap={!user && !timelapseMode ? () => { setMobileMenuOpen(false); setMapOnly(true); } : undefined}
         headerRef={headerRef}
         mapMenuRef={mapMenuRef}
@@ -2132,7 +2139,10 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           setMobileMenuOpen(false);
         }}
         onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
-        onToggleMapSettings={() => setMapSettingsOpen((prev) => !prev)}
+        onToggleMapSettings={() => {
+          setMapSaveError('');
+          setMapSettingsOpen((prev) => !prev);
+        }}
         onSelectOverlayMode={(mode) => {
           setOverlayMode((prev) => resolveNextOverlayMode(prev, mode, timelapseMode));
           setMapSettingsOpen(false);

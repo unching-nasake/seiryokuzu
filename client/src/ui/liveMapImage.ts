@@ -31,7 +31,7 @@ export async function saveLiveMapImage(
   canvas.width = image.width;
   canvas.height = image.height;
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('画像を作成できません');
+  if (!ctx) throw new Error('画像用の2Dキャンバスを確保できません');
   ctx.putImageData(image, 0, 0);
 
   // ライブの選択・作戦表示や自勢力への優先配置は持ち込まない。
