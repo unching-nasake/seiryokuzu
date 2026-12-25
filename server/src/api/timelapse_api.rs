@@ -572,6 +572,19 @@ pub(crate) async fn verify_full_frame_shared(
     res.map_err(VerifyFullFrameError::Failed)
 }
 
+// 準備の失敗・要求キャンセルでも候補を消し、待機者には送信側の切断を通知する。
+struct DeltaPreparation<'a> {
+    state: &'a AppState,
+    candidate: crate::timelapse::DeltaCandidate,
+    tx: tokio::sync::watch::Sender<Option<crate::timelapse::PreparedDelta>>,
+}
+
+impl Drop for DeltaPreparation<'_> {
+    fn drop(&mut self) {
+        self.state.delta_preparing.lock().remove(&self.candidate);
+    }
+}
+
 pub async fn get_timelapse_frame(
     axum::extract::Query(query): axum::extract::Query<TimelapseQuery>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -708,12 +721,24 @@ pub async fn get_timelapse_frame(
         };
         // 空き枠を先に予約する。満杯時は合流の可能性がある要求だけに厳密照合を許す。
         // 同じID・表示版でもDB差替えで内容は変わり得るので、この時点では共有しない。
-        let reserved = state.timelapse_frame_sem.clone().try_acquire_owned().ok();
-        if reserved.is_none() && !state.delta_flights.lock().keys().any(|(s, f, k, v, _)| {
-            (*s, *f, *k) == (season_id, frame_id, kf_id) && v == listed_hash
-        }) {
-            return api_err(StatusCode::SERVICE_UNAVAILABLE, "タイムラプス復元処理が混雑しています。少し待ってから再試行してください");
-        }
+        let busy = || api_err(StatusCode::SERVICE_UNAVAILABLE, "タイムラプス復元処理が混雑しています。少し待ってから再試行してください");
+        let candidate = (season_id, frame_id, kf_id, listed_hash.to_owned());
+        let (reserved, leader, pending) = {
+            let mut preparing = state.delta_preparing.lock();
+            if let Some(rx) = preparing.get(&candidate) {
+                (None, None, Some(rx.clone()))
+            } else if let Ok(permit) = state.timelapse_frame_sem.clone().try_acquire_owned() {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                preparing.insert(candidate.clone(), rx);
+                (Some(permit), Some(DeltaPreparation { state: &state, candidate, tx }), None)
+            } else if state.delta_flights.lock().keys().any(|(s, f, k, v, _)| {
+                (*s, *f, *k) == (season_id, frame_id, kf_id) && v == listed_hash
+            }) {
+                (None, None, None)
+            } else {
+                return busy();
+            }
+        };
         #[cfg(test)]
         state.delta_chain_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let chain_limit = (crate::timelapse::MAX_TIMELAPSE_DELTA_CHAIN_LEN as i64) + 2;
@@ -815,20 +840,35 @@ pub async fn get_timelapse_frame(
         let ids: Vec<i64> = chain_rows.iter().map(|row| row.get("id")).collect();
         drop(chain_rows);
         // 復元後に同一IDが再利用されても合流させない。読取TX内の全圧縮列からキーを作る。
+        #[cfg(test)]
+        {
+            let gate = state.prepare_gate.lock().clone();
+            if let Some((ready, resume)) = gate {
+                ready.add_permits(1);
+                if leader.is_some() { resume.notified().await; }
+            }
+        }
         let prepared = tokio::task::spawn_blocking(move || {
-            let _read = read_permit;
+            let read = read_permit;
             let keys = crate::timelapse::frame_chain_keys(
                 season_id, &ids, board_width_usize, board_height_usize, &kf_gz, &delta_gz_chain,
             );
-            (keys[ids.len() - 1], keys, kf_gz, delta_gz_chain)
+            (keys[ids.len() - 1], keys, kf_gz, delta_gz_chain, read)
         }).await;
-        let (digest, keys, kf_gz, delta_gz_chain) = match prepared {
+        let (digest, keys, kf_gz, delta_gz_chain, read) = match prepared {
             Ok(data) => data,
             Err(e) => return api_internal_err("タイムラプス差分照合失敗", e),
         };
         let key = (season_id, frame_id, kf_id, listed_hash.to_owned(), digest);
-        let busy = || api_err(StatusCode::SERVICE_UNAVAILABLE, "タイムラプス復元処理が混雑しています。少し待ってから再試行してください");
-        let mut rx = {
+        // 同一候補でも自分の読み取りTXで算出した実体キーが一致した場合だけ結果を共有する。
+        let shared = if let Some(mut pending) = pending {
+            let ready = pending.wait_for(Option::is_some).await.ok().and_then(|v| v.clone());
+            ready.and_then(|(other, rx)| (other == digest).then_some(rx))
+        } else { None };
+        let mut rx = if let Some(rx) = shared {
+            drop((keys, kf_gz, delta_gz_chain));
+            rx
+        } else {
             let mut flights = state.delta_flights.lock();
             if let Some(rx) = flights.get(&key) {
                 drop((reserved, keys, kf_gz, delta_gz_chain));
@@ -863,6 +903,10 @@ pub async fn get_timelapse_frame(
                 rx
             }
         };
+        drop(read);
+        if let Some(leader) = leader {
+            leader.tx.send_replace(Some((digest, rx.clone())));
+        }
         #[cfg(test)]
         if let Some((id, joined, _)) = state.delta_gate.lock().as_ref() {
             if *id == frame_id { joined.add_permits(1); }
