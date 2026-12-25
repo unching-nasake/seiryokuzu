@@ -149,20 +149,35 @@ pub(crate) async fn load_scoped_in_tx(
         }
     }
     if owners.is_some() || members.len() > 1 {
-        // 交戦ペアから両当事国の加盟記録を引く順番に固定する。
-        let rows = sqlx::query_as::<_, (i64, i64, u16, u16)>(
-            "SELECT m.alliance_id,p.war_id,p.fid,
-            CASE WHEN w.faction_a=p.fid THEN w.faction_b ELSE w.faction_a END enemy
-            FROM diplomacy_wars w CROSS JOIN war_members p ON p.war_id=w.war_id AND p.fid IN(w.faction_a,w.faction_b)
-            JOIN alliance_members m ON p.seat=m.id WHERE w.season_id=?1
-              AND (?2 IS NULL OR w.war_id IN (
-                SELECT war_id FROM diplomacy_wars WHERE season_id=?1 AND
-                (faction_a IN (SELECT value FROM json_each(?2)) OR faction_b IN (SELECT value FROM json_each(?2)))))",
-        )
-        .bind(season)
-        .bind(&scope)
-        .fetch_all(&mut *conn)
-        .await?;
+        // 局地判定は両方向の対象ペアから必要な同盟・敵の組を一度だけ求める。
+        // 同じ戦役でも敵を共有しない加盟国や、脱退後に再加盟した席は含めない。
+        let rows = if let Some(ids) = &scope {
+            sqlx::query_as::<_, (i64, i64, u16, u16)>(
+                "WITH targets(id) AS (SELECT value FROM json_each(?2)),
+                 pairs AS (
+                   SELECT faction_a a, faction_b b, war_id FROM diplomacy_wars
+                   WHERE season_id=?1 AND (faction_a IN targets OR faction_b IN targets)
+                 ), sides(actor,enemy,war) AS (
+                   SELECT a,b,war_id FROM pairs UNION ALL SELECT b,a,war_id FROM pairs
+                 ), needed AS (
+                   SELECT DISTINCT m.alliance_id aid, s.war, s.enemy FROM sides s
+                   JOIN war_members me ON me.war_id=s.war AND me.fid=s.actor
+                   JOIN alliance_members m ON m.id=me.seat
+                 )
+                 SELECT n.aid,n.war,p.fid,n.enemy FROM needed n
+                 CROSS JOIN alliance_members m ON m.alliance_id=n.aid AND m.season_id=?1
+                 CROSS JOIN war_members p ON p.war_id=n.war AND p.fid=m.faction_id AND p.seat=m.id
+                 CROSS JOIN diplomacy_wars w ON w.season_id=?1 AND w.war_id=n.war
+                   AND w.faction_a=min(p.fid,n.enemy) AND w.faction_b=max(p.fid,n.enemy)",
+            ).bind(season).bind(ids).fetch_all(&mut *conn).await?
+        } else {
+            sqlx::query_as::<_, (i64, i64, u16, u16)>(
+                "SELECT m.alliance_id,p.war_id,p.fid,
+                 CASE WHEN w.faction_a=p.fid THEN w.faction_b ELSE w.faction_a END enemy
+                 FROM diplomacy_wars w CROSS JOIN war_members p ON p.war_id=w.war_id AND p.fid IN(w.faction_a,w.faction_b)
+                 JOIN alliance_members m ON p.seat=m.id WHERE w.season_id=?1",
+            ).bind(season).fetch_all(&mut *conn).await?
+        };
         for (a, war, id, enemy) in rows {
             if !excluded.contains(&id) && !excluded.contains(&enemy) {
                 alliance_groups.entry((a, war, enemy)).or_default().push(id);
@@ -217,9 +232,10 @@ pub(crate) async fn load_scoped_in_tx(
              JOIN diplomacy_wars wp ON wp.season_id=pr.season_id AND wp.war_id=wm_suz.war_id
                AND wp.faction_a=min(pr.protectorate_faction_id, CASE WHEN ws.faction_a=pr.suzerain_faction_id THEN ws.faction_b ELSE ws.faction_a END)
                AND wp.faction_b=max(pr.protectorate_faction_id, CASE WHEN ws.faction_a=pr.suzerain_faction_id THEN ws.faction_b ELSE ws.faction_a END)
-             WHERE pr.season_id=?1 AND (?2 IS NULL OR ws.war_id IN (
-                SELECT war_id FROM diplomacy_wars WHERE season_id=?1 AND
-                (faction_a IN (SELECT value FROM json_each(?2)) OR faction_b IN (SELECT value FROM json_each(?2)))))",
+             WHERE pr.season_id=?1 AND (?2 IS NULL OR
+                ws.faction_a IN (SELECT value FROM json_each(?2)) OR
+                ws.faction_b IN (SELECT value FROM json_each(?2)) OR
+                pr.protectorate_faction_id IN (SELECT value FROM json_each(?2)))",
         )
         .bind(season)
         .bind(&scope)

@@ -291,6 +291,40 @@ async fn scoped_campaign_shares_enemy_groups() {
             }
         }
         assert_eq!(SCOPED_COUNTS.with(std::cell::Cell::get), (300, 160));
+        // 同じ戦役の別の交戦を追加しても、対象の組やソート回数は増えない。
+        sqlx::raw_sql(
+            "INSERT INTO alliance_members(alliance_id,season_id,faction_id) VALUES (1,1,31),(2,1,32);
+             INSERT INTO war_members(war_id,fid,name,seat,attacking,joined)
+             SELECT 1,faction_id,'ally',id,alliance_id=1,1 FROM alliance_members WHERE faction_id>=31;
+             INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at,war_id) VALUES(1,31,32,'',1);",
+        ).execute(&mut *tx).await.unwrap();
+        let extended = load_scoped_in_tx(&mut tx, 1, &excluded, Some(&[1])).await.unwrap();
+        assert_eq!(extended.len(), 30);
+        assert_eq!(SCOPED_COUNTS.with(std::cell::Cell::get), (330, 176));
+    }).await;
+    tx.commit().await.unwrap();
+
+    // 同じ戦役を実WSの連続取得からも通す。遠隔の共同参戦国3には港がない。
+    let mut board = Board::from_terrain(100, 100, &vec![1; 10_000]);
+    for (x, y, fid, core) in [(10, 10, 1, true), (80, 80, 3, false), (90, 90, 3, true), (81, 80, 16, true)] {
+        let i = board.idx(x, y);
+        board.cells[i].faction_id = fid;
+        board.cells[i].color_id = fid as u8;
+        board.cells[i].layers = 1;
+        board.cells[i].set_core(core);
+        board.mark_chunk_dirty(x, y);
+    }
+    board.cell_encirclement.insert(8080, crate::board::CellEncirclement { owner_faction_id: 3, ticks: 2 });
+    let state = AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    state.game_rules.write().supply_cut_abandon_ticks = 10;
+    SCOPED_COUNTS.scope(std::cell::Cell::default(), async {
+        for x in 11..=15 {
+            let result = process_cell_action_for_user(&state, "127.0.0.1", 1, paint(x, 10)).await;
+            assert_eq!(result[1], STATUS_OK, "{:?}", String::from_utf8_lossy(&result));
+            assert_eq!(state.board.read().cell_encirclement[&8080].ticks, 2);
+        }
+        assert_eq!(SCOPED_COUNTS.with(std::cell::Cell::get), (150, 80));
     }).await;
 }
 
