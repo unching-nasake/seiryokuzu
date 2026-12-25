@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn auto_paint_logs_split_own_and_allied_captures_against_one_enemy() {
-    for include_own in [false, true] {
+    for (include_own, protectorate) in [(false,false), (true,false), (false,true)] {
         let mut board = Board::from_terrain(50, 50, &vec![1; 50 * 50]);
         for (x, fid) in [(5, 1), (6, 2), (15, 3), (16, 2), (30, 2)] {
             if !include_own && x == 6 { continue; }
@@ -19,7 +19,17 @@ async fn auto_paint_logs_split_own_and_allied_captures_against_one_enemy() {
             cost.core_distance_rate = 0.0;
         }
         let mut tx = state.pool.begin().await.unwrap();
-        setup_joint_defense(&mut tx).await;
+        if protectorate {
+            sqlx::query("INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at)
+                VALUES (3, 1, 'Ally', 3, 3, '2026')").execute(&mut *tx).await.unwrap();
+            sqlx::query("DELETE FROM diplomacy_wars WHERE season_id=1 AND faction_a=1 AND faction_b=2")
+                .execute(&mut *tx).await.unwrap();
+            sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at)
+                VALUES(1,1,3,'2026')").execute(&mut *tx).await.unwrap();
+            crate::db::wars::declare(&mut tx, 1, 2, 3, "2026").await.unwrap();
+        } else {
+            setup_joint_defense(&mut tx).await;
+        }
         sqlx::query("UPDATE users SET ap=2 WHERE id=1").execute(&mut *tx).await.unwrap();
         tx.commit().await.unwrap();
 
@@ -30,6 +40,11 @@ async fn auto_paint_logs_split_own_and_allied_captures_against_one_enemy() {
             "SELECT faction_id, target_faction_id, highlight_cells FROM player_logs
              WHERE user_id=1 AND category='war' ORDER BY faction_id"
         ).fetch_all(&state.pool).await.unwrap();
+        let summary: String = sqlx::query_scalar(
+            "SELECT summary FROM player_logs WHERE user_id=1 AND category='war' AND faction_id=3"
+        ).fetch_one(&state.pool).await.unwrap();
+        assert!(summary.contains("支援元「勢力#1」"), "{summary}");
+        assert!(!summary.contains("同盟支援"));
         assert_eq!(rows.len(), count);
         assert_eq!(rows.last().unwrap(), &(3, 2, "[[16,5]]".into()));
         if include_own {

@@ -128,7 +128,7 @@ pub(in crate::state) async fn record_auto_paint_logs_tx(
                         .and_then(|cells| serialize_highlight_cells(cells));
                     let mut summary = format!("自動塗り 「{}」{}マス奪取", target_name, cap_cnt);
                     if i64::from(owner) != u.faction_id {
-                        summary.push_str(&format!("（同盟支援:「{}」）", resolve_name(u.faction_id)));
+                        summary.push_str(&format!("（支援元「{}」）", resolve_name(u.faction_id)));
                     }
                     log_entries.push(AutoPaintLogEntry {
                         uid: u.uid,
