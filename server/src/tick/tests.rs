@@ -3,6 +3,41 @@ use crate::board::OLD_CORE_TTL_TICKS;
 use std::sync::Arc;
 
 #[test]
+fn old_core_expiry_preserves_order_and_dirty_chunks_across_threads() {
+    let run = |threads| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let mut board = Board::from_terrain(500, 200, &vec![1; 100_000]);
+            let _ = board.take_dirty_chunks();
+            for (x, y, ttl) in [(499, 24, 1), (0, 25, 2), (1, 25, 1), (499, 199, 17)] {
+                let idx = board.idx(x, y);
+                board.cells[idx].old_core_faction = 7;
+                board.cells[idx].set_old_core_ttl(ttl);
+            }
+            board.cells[0].terrain = 0;
+            board.cells[0].set_old_core_ttl(1);
+            let (changes, expired) = run_board_tick_expire_old_cores(&mut board);
+            assert_eq!(expired, 2);
+            assert_eq!(board.cells[0].old_core_ttl(), 1);
+            assert_eq!(board.dirty_chunk_ids(), vec![0, 9, 39]);
+            let actual: Vec<_> = changes
+                .iter()
+                .map(|&(x, y, c)| (x, y, c.old_core_ttl(), c.old_core_faction))
+                .collect();
+            assert_eq!(
+                actual,
+                vec![(499, 24, 0, 0), (0, 25, 1, 7), (1, 25, 0, 0), (499, 199, 16, 7)]
+            );
+            (board.cells, changes)
+        })
+    };
+    assert_eq!(run(1), run(2));
+}
+
+#[test]
 fn large_faction_stats_count_owned_land_and_cores() {
     let mut board = Board::from_terrain(1000, 500, &vec![1; 500_000]);
     for (i, cell) in board.cells.iter_mut().enumerate() {

@@ -142,19 +142,15 @@ fn process_tick_rows_chunk(
     (local_changes, local_promoted, local_expired)
 }
 
-/// 旧中核履歴の残りTickを減算し、期限到達した履歴を消去する（決算後に実行する）
-pub fn run_board_tick_expire_old_cores(board: &mut Board) -> (Vec<(u16, u16, Cell)>, usize) {
-    let width = board.width;
-    let height = board.height;
-    if width == 0 || height == 0 || board.cells.len() != width * height {
-        return (Vec::new(), 0);
-    }
+fn expire_old_core_rows(
+    cells: &mut [Cell],
+    width: usize,
+    start_y: usize,
+) -> (Vec<(u16, u16, Cell)>, usize) {
     let mut changed = Vec::new();
-    let mut expired = 0usize;
-    for y in 0..height {
-        let row = y * width;
-        for x in 0..width {
-            let cell = &mut board.cells[row + x];
+    let mut expired = 0;
+    for (dy, row) in cells.chunks_mut(width).enumerate() {
+        for (x, cell) in row.iter_mut().enumerate() {
             if !cell.is_land() {
                 continue;
             }
@@ -166,10 +162,38 @@ pub fn run_board_tick_expire_old_cores(board: &mut Board) -> (Vec<(u16, u16, Cel
                     cell.old_core_faction = 0;
                     expired += 1;
                 }
-                changed.push((x as u16, y as u16, *cell));
+                changed.push((x as u16, (start_y + dy) as u16, *cell));
             }
         }
     }
+    (changed, expired)
+}
+
+/// 旧中核履歴の残りTickを減算し、期限到達した履歴を消去する（決算後に実行する）
+pub fn run_board_tick_expire_old_cores(board: &mut Board) -> (Vec<(u16, u16, Cell)>, usize) {
+    let width = board.width;
+    let height = board.height;
+    if width == 0 || height == 0 || board.cells.len() != width * height {
+        return (Vec::new(), 0);
+    }
+    let (changed, expired) = if should_use_parallel_scan(board.cells.len()) {
+        // collect で行順を維持し、更新チャンクの登録は全行の処理後にまとめる。
+        let parts: Vec<_> = board
+            .cells
+            .par_chunks_mut(width * PARALLEL_SCAN_ROWS_PER_CHUNK)
+            .enumerate()
+            .map(|(i, rows)| expire_old_core_rows(rows, width, i * PARALLEL_SCAN_ROWS_PER_CHUNK))
+            .collect();
+        let mut changed = Vec::with_capacity(parts.iter().map(|(cells, _)| cells.len()).sum());
+        let mut expired = 0;
+        for (cells, count) in parts {
+            changed.extend(cells);
+            expired += count;
+        }
+        (changed, expired)
+    } else {
+        expire_old_core_rows(&mut board.cells, width, 0)
+    };
     for &(x, y, _) in &changed {
         board.mark_chunk_dirty(x as usize, y as usize);
     }
