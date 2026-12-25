@@ -1684,10 +1684,15 @@ def run_simulation(
                         payload=game_rules,
                         cookies=admin_cookies,
                     )
+                _, entity_gen, _, _ = fetch_admin_board_state(client, admin_cookies)
                 client.request(
                     "POST",
                     "/api/admin/map/regenerate",
-                    payload={**map_params, "require_empty_users": False},
+                    payload={
+                        **map_params,
+                        "entity_generation": entity_gen,
+                        "require_empty_users": False,
+                    },
                     cookies=admin_cookies,
                 )
                 client.request(
