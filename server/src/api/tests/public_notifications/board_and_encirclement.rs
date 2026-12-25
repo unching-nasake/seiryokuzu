@@ -1310,14 +1310,22 @@ async fn get_board_cell_reports_sea_supply_independently_of_mixed_independent_en
 #[tokio::test]
 async fn adjacent_core_cell_requires_wars_but_not_protectorates() {
     let pool = init_memory_db().await.unwrap();
-    let mut board = Board::from_terrain(50, 50, &vec![1; 50 * 50]);
+    let mut board = Board::from_terrain(1000, 500, &vec![1; 500_000]);
+    for i in (100_000..500_000).step_by(2003) {
+        board.cells[i].faction_id = 1;
+        board.cells[i].layers = 1;
+    }
     // 中核隣接でも旧中核割増のため交戦情報は必要。保護関係は不要。
     for x in [10, 11] {
-        let idx = board.idx(x, 10);
+        let idx = board.idx(x, if x == 10 { 9 } else { 10 });
         board.cells[idx].faction_id = 1;
         board.cells[idx].layers = 1;
         board.cells[idx].set_core(x == 10);
         board.cell_development[idx] = 1;
+        if x == 11 {
+            board.cells[idx].old_core_faction = 2;
+            board.cells[idx].set_old_core_ttl(3);
+        }
     }
     let state = Arc::new(AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1));
     let cell = || get_board_cell(
@@ -1343,4 +1351,11 @@ async fn adjacent_core_cell_requires_wars_but_not_protectorates() {
     assert_eq!(body["settlement_upkeep"], 1);
     assert_eq!(body["settlement_income"], 0);
     assert_eq!(body["supply_status"], "normal");
+    sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'now')")
+        .execute(&state.pool).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(cell().await.into_body(), usize::MAX).await.unwrap(),
+    ).unwrap();
+    assert_eq!(body["settlement_upkeep"], 2);
+    assert_eq!(state.detail_snapshots.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
