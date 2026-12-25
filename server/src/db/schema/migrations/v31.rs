@@ -350,12 +350,18 @@ pub(in crate::db::schema) async fn migrate_schema_v31(conn: &mut SqliteConnectio
 fn validate_dependency(sql: &str, kind: &str, name: &str) -> Result<(), sqlx::Error> {
     let invalid = || sqlx::Error::Protocol(format!("不正なスキーマ定義: {name}"));
     let mut tokens = sql.split_whitespace();
-    for expected in ["CREATE", kind, name] {
+    for expected in ["CREATE", kind] {
         if !tokens.next().is_some_and(|t| t.eq_ignore_ascii_case(expected)) {
             return Err(invalid());
         }
     }
-    if sql.contains('\0') {
+    // 対象は dep_objects の固定 ASCII 名だけ。引用符は一組だけ許し、内部は展開しない。
+    let token = tokens.next().ok_or_else(invalid)?;
+    let identifier = match token.as_bytes() {
+        [b'"', .., b'"'] | [b'`', .., b'`'] | [b'[', .., b']'] => &token[1..token.len() - 1],
+        _ => token,
+    };
+    if !identifier.eq_ignore_ascii_case(name) || tokens.nth(1).is_none() || sql.contains('\0') {
         return Err(invalid());
     }
     for (i, _) in sql.match_indices(';') {
@@ -375,5 +381,15 @@ fn dependency_is_one_expected_create_statement() {
     let trigger = "CREATE TRIGGER t AFTER DELETE ON factions BEGIN SELECT 1; SELECT 2; END";
     assert!(validate_dependency(trigger, "trigger", "t").is_ok());
     assert!(validate_dependency(&format!("{trigger}; DROP TABLE users"), "trigger", "t").is_err());
-    assert!(validate_dependency("CREATE VIEW other AS SELECT 1", "view", "v").is_err());
+    for sql in [
+        "CREATE VIEW other AS SELECT 1",
+        "CREATE VIEW [v]x AS SELECT 1",
+        "CREATE VIEW [v AS SELECT 1",
+        "CREATE VIEW v",
+        "CREATE VIEW v AS SELECT 1; DROP TABLE users",
+        "CREATE VIEW v AS SELECT 1\0",
+        "CREATE TABLE v (x)",
+    ] {
+        assert!(validate_dependency(sql, "view", "v").is_err(), "{sql:?}");
+    }
 }

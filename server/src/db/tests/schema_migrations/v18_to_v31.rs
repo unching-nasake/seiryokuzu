@@ -2186,3 +2186,36 @@ async fn migrate_schema_v33_preserves_offer_ids_and_parallel_pairs() {
     sqlx::query("INSERT INTO war_offers VALUES(9,1,1,3,20,30)").execute(&pool).await.unwrap();
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT id FROM war_offers ORDER BY id").fetch_all(&pool).await.unwrap(),vec![8,9]);
 }
+
+#[tokio::test]
+async fn v30_preserves_quoted_dependencies() {
+    for (view, trigger) in [
+        ("war_roster", "sign_camps"),
+        (r#""war_roster""#, "[sign_camps]"),
+        ("`war_roster`", r#""sign_camps""#),
+        ("[war_roster]", "`sign_camps`"),
+    ] {
+        let pool = init_memory_db().await.unwrap();
+        for (kind, name, quoted) in [
+            ("VIEW", "war_roster", view),
+            ("TRIGGER", "sign_camps", trigger),
+        ] {
+            let ddl: String = sqlx::query_scalar("SELECT sql FROM sqlite_schema WHERE name=?")
+                .bind(name).fetch_one(&pool).await.unwrap();
+            // テスト内で生成した既知の定義の名前だけを引用する。
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP {kind} {name}"))).execute(&pool).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(ddl.replacen(name, quoted, 1))).execute(&pool).await.unwrap();
+        }
+        sqlx::query("ALTER TABLE factions ADD COLUMN points_per_tick INTEGER NOT NULL DEFAULT 0")
+            .execute(&pool).await.unwrap();
+        sqlx::query("PRAGMA user_version=30").execute(&pool).await.unwrap();
+        create_schema(&pool).await.unwrap();
+        let sql: String = sqlx::query_scalar("SELECT sql FROM sqlite_schema WHERE name='war_roster'")
+            .fetch_one(&pool).await.unwrap();
+        assert!(sql.starts_with(&format!("CREATE VIEW {view} ")), "{sql}");
+        let trigger_sql: String = sqlx::query_scalar("SELECT sql FROM sqlite_schema WHERE name='sign_camps'")
+            .fetch_one(&pool).await.unwrap();
+        assert!(trigger_sql.starts_with(&format!("CREATE TRIGGER {trigger} ")), "{trigger_sql}");
+        sqlx::query("SELECT * FROM war_roster LIMIT 1").fetch_optional(&pool).await.unwrap();
+    }
+}
