@@ -1705,6 +1705,7 @@ where
 thread_local! {
     pub(crate) static MANUAL_PORT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static PROGRESS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SUPPORT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static SYNC_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -1778,16 +1779,25 @@ fn remote_progress_skips_untracked_expansion() {
     board.cells[499_999].faction_id = 2;
     board.cells[499_999].layers = 1;
     board.cell_encirclement.insert(499_999, CellEncirclement { owner_faction_id: 2, ticks: 3 });
+    let mut support = SeaSupplySupport::new();
+    let group: std::sync::Arc<[u16]> = (2..17).collect();
+    for owner in 2..17 {
+        for enemy in 17..32 { support.insert((owner, enemy), group.clone()); }
+    }
+    let index = port_beneficiaries(&support);
+    assert_eq!(index[&3].len(), 14);
+    SUPPORT_SCANS.set(0);
     SYNC_VISITS.set(0);
     for x in 0..200 {
         let cell = board.cells[0];
-        let plan = plan_supply_tick_sync_after_cell_changes(
-            &board, &[(x, 100, cell)], &HashSet::new(), None, true,
+        let plan = plan_supply_indexed(
+            &board, &[(x, 100, cell)], &HashSet::new(), Some(&support), true, false, Some(&index),
         );
         assert!(plan.removed.is_empty() && plan.upserts.is_empty());
         board.cells[100_000 + x as usize] = cell;
     }
     assert_eq!(SYNC_VISITS.get(), 0);
+    assert_eq!(SUPPORT_SCANS.get(), 0);
 }
 
 /// 盤面変更（`changed_cells` をオーバーライドとして反映）後に、影響を受ける自領成分の
@@ -1813,6 +1823,32 @@ pub(crate) fn plan_supply_sync(
     support: Option<&SeaSupplySupport>,
     supply_cut_enabled: bool,
     diplomacy_changed: bool,
+) -> SupplyTickSyncPlan {
+    plan_supply_indexed(board, changed_cells, wars, support, supply_cut_enabled, diplomacy_changed, None)
+}
+
+pub(crate) type PortBeneficiaries = HashMap<u16, HashSet<u16>>;
+
+pub(crate) fn port_beneficiaries(support: &SeaSupplySupport) -> PortBeneficiaries {
+    let mut result = PortBeneficiaries::new();
+    let mut seen = HashSet::new();
+    for (&(owner, enemy), allies) in support {
+        if enemy == 0 || !seen.insert((owner, allies.as_ptr())) { continue; }
+        for &port in allies.iter() {
+            if port != owner { result.entry(port).or_default().insert(owner); }
+        }
+    }
+    result
+}
+
+pub(crate) fn plan_supply_indexed(
+    board: &Board,
+    changed_cells: &[(u16, u16, Cell)],
+    wars: &HashSet<(u16, u16)>,
+    support: Option<&SeaSupplySupport>,
+    supply_cut_enabled: bool,
+    diplomacy_changed: bool,
+    beneficiaries: Option<&PortBeneficiaries>,
 ) -> SupplyTickSyncPlan {
     if board.cell_encirclement.is_empty() || (!diplomacy_changed && changed_cells.is_empty()) {
         return SupplyTickSyncPlan::default();
@@ -1876,7 +1912,13 @@ pub(crate) fn plan_supply_sync(
         }
     } else if !sea_refresh_factions.is_empty() {
         // 参戦同盟国の港へ至る内陸経路が変化した場合も、その同盟港を利用する遠隔の孤立成分を再評価する
-        if let Some(sup) = support {
+        if let Some(index) = beneficiaries {
+            let affected: Vec<_> = sea_refresh_factions.iter()
+                .filter_map(|id| index.get(id)).collect();
+            for group in affected { sea_refresh_factions.extend(group); }
+        } else if let Some(sup) = support {
+            #[cfg(test)]
+            SUPPORT_SCANS.set(SUPPORT_SCANS.get() + sup.len());
             let mut ally_beneficiaries = Vec::new();
             for (&(beneficiary, _enemy), allies) in sup {
                 if allies.iter().any(|ally| sea_refresh_factions.contains(ally)) {

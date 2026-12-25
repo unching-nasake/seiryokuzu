@@ -179,6 +179,7 @@ pub(super) struct SimWorld {
     pub(super) factions_with_territory: HashSet<u16>,
     pub(super) territory_counts: HashMap<u16, usize>,
     pub(super) core_counts: HashMap<u16, usize>,
+    pub(super) beneficiaries: crate::board::PortBeneficiaries,
     pub(super) supply_wars: HashSet<(u16, u16)>,
     pub(super) extinct_set: HashSet<u16>,
     pub(super) extinct_factions: Vec<(u16, u16, &'static str)>,
@@ -202,6 +203,7 @@ impl SimWorld {
             }
             true
         });
+        self.beneficiaries = crate::board::port_beneficiaries(&self.board.support);
     }
 
     /// 初期中核クォータが残っている場合に Tier 0 空き地を優先するか判定する
@@ -572,12 +574,14 @@ impl SimWorld {
         if (topology_changed || self.changed_cells.len() > changes_start + 1) && !self.board.cell_encirclement.is_empty() {
             let supply_cut_enabled = cfg.rules_cfg.supply_cut_abandon_ticks > 0;
             let support_opt = (!self.board.support.is_empty()).then_some(&self.board.support);
-            let sync_plan = crate::board::plan_supply_tick_sync_after_cell_changes(
+            let sync_plan = crate::board::plan_supply_indexed(
                 &self.board,
                 &self.changed_cells[changes_start..],
                 &self.supply_wars,
                 support_opt,
                 supply_cut_enabled,
+                extinct_event.is_some(),
+                Some(&self.beneficiaries),
             );
             if supply_cut_enabled {
                 self.board.apply_supply_tick_sync_in_place(&sync_plan);

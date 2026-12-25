@@ -803,6 +803,7 @@ impl AppState {
                 min_enclave_cost,
             };
             let mut world = SimWorld {
+                beneficiaries: crate::board::port_beneficiaries(&tmp_board.support),
                 board: tmp_board,
                 is_core_connected,
                 core_proximity_by_faction,
@@ -1287,6 +1288,7 @@ mod connectivity_scheduling_tests {
             min_enclave_cost: 1,
         };
         let world = SimWorld {
+            beneficiaries: crate::board::port_beneficiaries(&board.support),
             board,
             is_core_connected: pre.is_core_connected,
             core_proximity_by_faction: pre.core_proximity_by_faction,
