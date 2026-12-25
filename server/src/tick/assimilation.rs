@@ -1,6 +1,8 @@
 use crate::board::{
-    build_terrain_topology, Cell, TerrainFingerprintBuilder, TerrainTopology, CHUNK_SIZE,
+    build_terrain_topology, should_use_parallel_scan, Cell, TerrainFingerprintBuilder,
+    TerrainTopology, CHUNK_SIZE, PARALLEL_SCAN_ROWS_PER_CHUNK,
 };
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -88,6 +90,30 @@ pub(super) struct AssimilationContext {
     pub(super) cluster_core_chunks: HashMap<u32, HashMap<usize, CoreChunk>>,
 }
 
+#[derive(Default)]
+struct FactionPresence {
+    core: HashSet<u16>,
+    non_core: HashSet<u16>,
+}
+
+impl FactionPresence {
+    fn record(&mut self, cell: &Cell) {
+        if cell.is_land() && cell.faction_id != 0 {
+            if cell.is_core() {
+                self.core.insert(cell.faction_id);
+            } else {
+                self.non_core.insert(cell.faction_id);
+            }
+        }
+    }
+
+    fn merge(mut self, other: Self) -> Self {
+        self.core.extend(other.core);
+        self.non_core.extend(other.non_core);
+        self
+    }
+}
+
 /// 盤面全体の中核連結領土・海域(4近傍)・発進港海域を O(N) で構築する（トポロジーはキャッシュ再利用可）
 pub(super) fn build_assimilation_context(
     cells: &[Cell],
@@ -102,26 +128,38 @@ pub(super) fn build_assimilation_context(
     }
     let total = cells.len();
 
-    // 中核と非中核領土の両方を保有する勢力が存在しない場合は計算を丸ごとスキップする
-    // 同時に cell.is_land()（bit 0 のみ）から地形フィンガープリントを1パスで算出する
+    // 地形のフィンガープリントはセル順に依存するため、勢力集計だけを分割する。
     let mut fp_builder = TerrainFingerprintBuilder::new(width, height, total);
-    let mut factions_with_core: HashSet<u16> = HashSet::new();
-    let mut factions_with_non_core: HashSet<u16> = HashSet::new();
-    for cell in cells {
-        let is_land = cell.is_land();
-        fp_builder.push(is_land);
-        if is_land && cell.faction_id != 0 {
-            if cell.is_core() {
-                factions_with_core.insert(cell.faction_id);
-            } else {
-                factions_with_non_core.insert(cell.faction_id);
-            }
+    let presence = if should_use_parallel_scan(total) {
+        let (_, presence) = rayon::join(
+            || {
+                for cell in cells {
+                    fp_builder.push(cell.is_land());
+                }
+            },
+            || {
+                cells
+                    .par_chunks(width * PARALLEL_SCAN_ROWS_PER_CHUNK)
+                    .fold(FactionPresence::default, |mut local, rows| {
+                        for cell in rows {
+                            local.record(cell);
+                        }
+                        local
+                    })
+                    .reduce(FactionPresence::default, FactionPresence::merge)
+            },
+        );
+        presence
+    } else {
+        let mut presence = FactionPresence::default();
+        for cell in cells {
+            fp_builder.push(cell.is_land());
+            presence.record(cell);
         }
-    }
-    if !factions_with_core
-        .iter()
-        .any(|fid| factions_with_non_core.contains(fid))
-    {
+        presence
+    };
+    // 別の行群に中核と非中核が分かれる場合もあるため、統合後に判定する。
+    if presence.core.is_disjoint(&presence.non_core) {
         return None;
     }
 

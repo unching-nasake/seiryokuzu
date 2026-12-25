@@ -980,6 +980,29 @@ fn bench_1000_tick_and_painter_scan() {
 }
 
 #[test]
+fn assimilation_merges_factions_across_row_groups_and_reuses_topology() {
+    let mut board = Board::from_terrain(500, 200, &vec![1; 100_000]);
+    let core = board.idx(20, 24);
+    let adjacent = board.idx(20, 25);
+    board.cells[core].faction_id = 7;
+    board.cells[core].set_core(true);
+    board.cells[adjacent].faction_id = 8;
+    let topology = board.get_or_build_terrain_topology();
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+    let context = |cells: &[Cell]| {
+        build_assimilation_context(cells, 500, 200, 3, 3, Some(&topology))
+    };
+    assert!(pool.install(|| context(&board.cells)).is_none());
+    board.cells[adjacent].faction_id = 7;
+    let (parallel, rebuilt) = pool.install(|| context(&board.cells)).unwrap();
+    assert!(rebuilt.is_none());
+    assert!(parallel.land_assimilatable[adjacent]);
+    let serial_pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    let (serial, _) = serial_pool.install(|| context(&board.cells)).unwrap();
+    assert_eq!(parallel.land_assimilatable, serial.land_assimilatable);
+}
+
+#[test]
 fn terrain_topology_cache_hits_and_matches_uncached_result() {
     let size = 50;
     let mut terrain = vec![0u8; size * size];
