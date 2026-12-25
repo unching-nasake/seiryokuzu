@@ -310,6 +310,40 @@ describe('AutoPaintModal', () => {
     expect(container.textContent).not.toContain('下書きを最新の版に適用');
   });
 
+  it('矩形パレットは外部並べ替え・削除で閉じ、自タブの移動では同じ矩形を編集する', async () => {
+    const create = fakeDoc.createElement.bind(fakeDoc);
+    vi.spyOn(fakeDoc, 'createElementNS').mockImplementation((_ns, tag) =>
+      Object.assign(create(tag), { focus() {}, scrollIntoView() {} }));
+    const update = vi.spyOn(api, 'updateAutoPaint').mockRejectedValue(new Error());
+    const a = { x1: 1, y1: 1, x2: 2, y2: 2, color_id: 3 };
+    const b = { x1: 4, y1: 4, x2: 5, y2: 5, color_id: 4 };
+    const show = (rects: typeof a[]) => mountTargets({ auto_paint_targets: { rects, cells: [] } });
+    const openB = async () => {
+      const buttons: FakeHTMLElement[] = [];
+      const walk = (n: FakeNode) => {
+        if (n instanceof FakeHTMLElement && n.getAttribute('title') === 'この矩形の色を変更') buttons.push(n);
+        n.childNodes.forEach(walk);
+      };
+      walk(container);
+      buttons[1].click();
+      await flushEffects();
+      expect(container.textContent).toContain('矩形 #2 の色を選択');
+    };
+    for (const next of [[b, a], [a]]) {
+      await show([a, b]);
+      await openB();
+      await show(next);
+      expect(container.textContent).not.toContain('の色を選択');
+    }
+    await show([a, b]);
+    await openB();
+    findButtonsByText(container, '▲')[1].click();
+    await flushEffects();
+    await click('勢力色（未指定）');
+    await click('設定保存');
+    expect(update.mock.calls[0][0].targets?.rects).toEqual([{ x1: 4, y1: 4, x2: 5, y2: 5 }, a]);
+  });
+
   it('色の更新後は未追加扱いせず、一括削除だけを順序ごと戻す', async () => {
     const update = vi.spyOn(api, 'updateAutoPaint').mockRejectedValue(new Error());
     const rects = [{ x1: 0, y1: 0, x2: 2, y2: 2, color_id: 4 }];

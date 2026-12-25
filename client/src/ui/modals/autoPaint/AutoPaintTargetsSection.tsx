@@ -22,7 +22,7 @@ import { ColorPaletteGrid } from '../../ColorPaletteGrid';
 const DEFAULT_VISIBLE_CELLS_LIMIT = 60;
 
 export type ColorPickerTarget =
-  | { kind: 'rect'; index: number }
+  | { kind: 'rect'; index: number; rect: AutoPaintRect }
   | { kind: 'newRect' }
   | { kind: 'cell'; x: number; y: number }
   | { kind: 'newCell' };
@@ -150,6 +150,12 @@ export function AutoPaintTargetsSection({
   const allCellsRef = useRef<HTMLButtonElement>(null);
 
   useLayoutEffect(() => {
+    // 自タブの並べ替えでは矩形オブジェクトが維持される。外部置換時は閉じる。
+    if (colorPickerTarget?.kind === 'rect' &&
+        autoPaintTargets.rects[colorPickerTarget.index] !== colorPickerTarget.rect) {
+      setColorPickerTarget(null);
+      return;
+    }
     if (colorPickerTarget) {
       pickerRef.current?.focus({ preventScroll: true });
       pickerRef.current?.scrollIntoView({ block: 'start' });
@@ -161,7 +167,7 @@ export function AutoPaintTargetsSection({
       destination?.focus({ preventScroll: true });
       destination?.scrollIntoView({ block: 'nearest' });
     }
-  }, [colorPickerTarget]);
+  }, [colorPickerTarget, autoPaintTargets.rects]);
 
   const activePickerColor: number | null = (() => {
     if (!colorPickerTarget) return null;
@@ -201,7 +207,7 @@ export function AutoPaintTargetsSection({
       setAutoPaintTargets((prev) => ({
         ...prev,
         rects: prev.rects.map((item, i) => {
-          if (i !== targetIdx) return item;
+          if (i !== targetIdx || item !== colorPickerTarget.rect) return item;
           if (cid === null) {
             const { color_id: _omit, ...rest } = item;
             return rest;
@@ -497,7 +503,7 @@ export function AutoPaintTargetsSection({
                         setColorPickerTarget((prev) =>
                           prev?.kind === 'rect' && prev.index === idx
                             ? null
-                            : { kind: 'rect', index: idx }
+                            : { kind: 'rect', index: idx, rect: r }
                         ),
                       'この矩形の色を変更'
                     )}
@@ -520,8 +526,8 @@ export function AutoPaintTargetsSection({
                         }));
                         setColorPickerTarget((prev) => {
                           if (prev?.kind !== 'rect') return prev;
-                          if (prev.index === idx) return { kind: 'rect', index: toIdx };
-                          if (prev.index === toIdx) return { kind: 'rect', index: idx };
+                          if (prev.index === idx) return { ...prev, index: toIdx };
+                          if (prev.index === toIdx) return { ...prev, index: idx };
                           return prev;
                         });
                       }}
@@ -543,8 +549,8 @@ export function AutoPaintTargetsSection({
                         }));
                         setColorPickerTarget((prev) => {
                           if (prev?.kind !== 'rect') return prev;
-                          if (prev.index === idx) return { kind: 'rect', index: toIdx };
-                          if (prev.index === toIdx) return { kind: 'rect', index: idx };
+                          if (prev.index === idx) return { ...prev, index: toIdx };
+                          if (prev.index === toIdx) return { ...prev, index: idx };
                           return prev;
                         });
                       }}
@@ -579,7 +585,7 @@ export function AutoPaintTargetsSection({
                           if (prev?.kind !== 'rect') return prev;
                           if (prev.index === idx) return null;
                           if (prev.index > idx) {
-                            return { kind: 'rect', index: prev.index - 1 };
+                            return { ...prev, index: prev.index - 1 };
                           }
                           return prev;
                         });
