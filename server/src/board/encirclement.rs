@@ -1118,21 +1118,39 @@ impl From<HashMap<usize, CellEncirclement>> for EncirclementRecords {
 impl EncirclementRecords {
     pub(crate) fn into_map(self) -> HashMap<usize, CellEncirclement> { self.records }
 
-    // DB 確定後にだけ公開。停戦で同じキーが再変更されても最終値を採用する。
-    pub(crate) fn publish_tick(&mut self, next: HashMap<usize, CellEncirclement>, changes: &[usize]) {
-        if next.is_empty() {
-            self.clear();
-        } else if self.owners.get().is_some() {
-            for i in changes {
-                if let Some(&entry) = next.get(i) {
-                    self.insert(*i, entry);
-                } else {
-                    self.remove(i);
+    // 大差分は最終値から write ロック外で構築する。経過値のみの更新は既存索引を維持。
+    pub(crate) fn prepare_tick(next: HashMap<usize, CellEncirclement>, changes: &[usize]) -> Self {
+        let prepared = Self::from(next);
+        if prepared.is_empty() || (changes.len() >= 1024 && changes.len() >= prepared.len() / 2) {
+            prepared.by_owner();
+        }
+        prepared
+    }
+
+    // DB 確定後にだけ公開。旧 Map は変更せず、ロック解放後に破棄する。
+    pub(crate) fn publish_tick(&mut self, mut next: Self, changes: &[usize]) -> Self {
+        if next.owners.get().is_none() {
+            if let Some(mut owners) = self.owners.take() {
+                for i in changes {
+                    let old = self.records.get(i).map(|e| e.owner_faction_id);
+                    let new = next.records.get(i).map(|e| e.owner_faction_id);
+                    if old == new { continue; }
+                    if let Some(id) = old {
+                        if let Some(keys) = owners.get_mut(&id) {
+                            keys.remove(i);
+                            if keys.is_empty() { owners.remove(&id); }
+                        }
+                    }
+                    if let Some(id) = new {
+                        owners.entry(id).or_default().insert(*i);
+                    }
                 }
+                next.owners = owners.into();
+            } else {
+                next.by_owner();
             }
         }
-        self.records = next;
-        self.by_owner();
+        std::mem::replace(self, next)
     }
 
     pub(crate) fn by_owner(&self) -> &HashMap<u16, HashSet<usize>> {
@@ -1691,23 +1709,60 @@ thread_local! {
 }
 
 #[test]
+fn mass_progress_swaps_unchanged_old_map() {
+    let board = parking_lot::RwLock::new(Board::from_terrain(1000, 500, &vec![1; 500_000]));
+    board.read().cell_encirclement.by_owner();
+    for start in [0, 50_000] {
+        let next: HashMap<_, _> = (start..start+50_000).map(|i| (i, CellEncirclement { owner_faction_id: 1, ticks: 1 })).collect();
+        let previous = board.read().cell_encirclement.records.clone();
+        let diff = crate::db::prepare_encirclement_diff(&previous, &next);
+        let mut baseline = Board::from_terrain(1000, 500, &vec![1; 500_000]);
+        baseline.cell_encirclement = previous.clone().into();
+        baseline.cell_encirclement.by_owner();
+        let baseline = parking_lot::RwLock::new(baseline);
+        let copy = next.clone();
+        let mut guard = baseline.write();
+        let clock = std::time::Instant::now();
+        for i in &diff.owner_changes {
+            if let Some(&entry) = copy.get(i) { guard.cell_encirclement.insert(*i, entry); }
+            else { guard.cell_encirclement.remove(i); }
+        }
+        guard.cell_encirclement.records = copy;
+        let before = clock.elapsed();
+        drop(guard);
+        let prepared = EncirclementRecords::prepare_tick(next, &diff.owner_changes);
+        assert!(prepared.owners.get().is_some());
+        assert_eq!(board.read().cell_encirclement.records, previous);
+        let mut guard = board.write();
+        let clock = std::time::Instant::now();
+        let old = guard.cell_encirclement.publish_tick(prepared, &diff.owner_changes);
+        let after = clock.elapsed();
+        drop(guard);
+        eprintln!("start={start} write {before:?} -> {after:?}");
+        assert_eq!(old.records, previous);
+        assert_eq!(board.read().cell_encirclement.records, baseline.read().cell_encirclement.records);
+        assert_eq!(board.read().cell_encirclement.by_owner(), baseline.read().cell_encirclement.by_owner());
+    }
+}
+
+#[test]
 fn tick_progress_reuses_owner_index() {
     let mut records = EncirclementRecords::default();
     let mut next: HashMap<_, _> = (0..50_000).map(|i| (i, CellEncirclement { owner_faction_id: 1, ticks: 1 })).collect();
     PROGRESS_READS.with(|n| n.set(0));
-    records.publish_tick(next.clone(), &[]);
+    records.publish_tick(next.clone().into(), &[]);
     for _ in 0..10 {
         for e in next.values_mut() { e.ticks += 1; }
         let diff = crate::db::prepare_encirclement_diff(&records, &next);
         assert!(diff.owner_changes.is_empty());
-        records.publish_tick(next.clone(), &diff.owner_changes);
+        records.publish_tick(next.clone().into(), &diff.owner_changes);
     }
     next.remove(&0);
     next.get_mut(&1).unwrap().owner_faction_id = 2;
     next.insert(50000, next[&1]);
     let diff = crate::db::prepare_encirclement_diff(&records, &next);
     assert_eq!(records.by_owner()[&1].len(), 50000);
-    records.publish_tick(next, &diff.owner_changes);
+    records.publish_tick(next.into(), &diff.owner_changes);
     assert_eq!(records.by_owner()[&2], HashSet::from([1, 50000]));
     assert_eq!(records.by_owner()[&1].len(), 49998);
     assert_eq!(PROGRESS_READS.with(|n| n.get()), 50000);
