@@ -673,9 +673,11 @@ impl AppState {
         };
         let mut ally_colors = HashMap::new();
         let mut support_beneficiaries: Vec<i64> = Vec::new();
+        let mut seen_groups = HashSet::new();
         let mut seen_beneficiaries: HashSet<u16> = HashSet::new();
         for (&(fid, target), owners) in &support {
-            if target == 0 || !support_consumer_factions.contains(&fid) {
+            if target == 0 || !support_consumer_factions.contains(&fid)
+                || !seen_groups.insert(owners.as_ptr() as usize) {
                 continue;
             }
             for &owner in owners.iter() {
@@ -1366,8 +1368,15 @@ mod connectivity_scheduling_tests {
         }
 
         assert_eq!(world.supply_wars, original);
-        world.board.support.insert((11, 200), std::sync::Arc::from([10, 11, 12]));
-        world.remove_supply_participant(10);
+        let group: std::sync::Arc<[u16]> = std::sync::Arc::from([10, 11, 12]);
+        for enemy in 200..220 { world.board.support.insert((11, enemy), group.clone()); }
+        let groups = world.board.support.values().map(|ids| ids.as_ptr()).collect::<HashSet<_>>().len();
+        assert_eq!(world.remove_supply_participant(500), groups);
+        assert!(std::sync::Arc::ptr_eq(&group, &world.board.support[&(11, 200)]));
+        assert_eq!(world.remove_supply_participant(10), groups);
+        for enemy in 200..220 {
+            assert!(std::sync::Arc::ptr_eq(&world.board.support[&(11, 200)], &world.board.support[&(11, enemy)]));
+        }
         assert_eq!(world.supply_wars.len(), 99);
         assert!(!world.supply_wars.contains(&(10, 200)));
         assert_eq!(&*world.board.support[&(11, 200)], &[11, 12]);

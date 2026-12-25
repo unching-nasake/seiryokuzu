@@ -193,17 +193,23 @@ pub(super) struct SimWorld {
 
 impl SimWorld {
     // 取得ごとの全交戦ペア変換を避け、滅亡時だけ失効した交戦・共同参戦資格を取り除く。
-    pub(super) fn remove_supply_participant(&mut self, fid: u16) {
+    pub(super) fn remove_supply_participant(&mut self, fid: u16) -> usize {
+        // 同一の参戦者配列を複数の敵・受益国で共有している。変更なしも記録する。
+        let mut filtered = HashMap::<*const u16, Option<Arc<[u16]>>>::new();
         self.supply_wars.retain(|&(a, b)| a != fid && b != fid);
         self.board.support.retain(|&(owner, enemy), group| {
             if owner == fid || enemy == fid { return false; }
-            if group.contains(&fid) {
-                *group = group.iter().copied().filter(|&id| id != fid).collect();
-                return group.iter().any(|&id| id != owner);
+            let replacement = filtered.entry(group.as_ptr()).or_insert_with(|| {
+                group.contains(&fid).then(|| group.iter().copied().filter(|&id| id != fid).collect())
+            });
+            if let Some(ids) = replacement {
+                *group = ids.clone();
+                return ids.len() > 1 || ids.first().is_some_and(|&id| id != owner);
             }
             true
         });
         self.beneficiaries = crate::board::port_beneficiaries(&self.board.support);
+        filtered.len()
     }
 
     /// 初期中核クォータが残っている場合に Tier 0 空き地を優先するか判定する
