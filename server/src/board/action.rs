@@ -356,6 +356,11 @@ impl Board {
                 }
                 let row = cy * w;
                 for cx in x0..x1 {
+                    let d = cx.abs_diff(x).max(dy);
+                    // 同じ行・チャンクでも海域照合と連結探索の前に距離で除外する。
+                    if best_dist.or(max_dist).is_some_and(|limit| d > limit) {
+                        continue;
+                    }
                     let c = self.cells[row + cx];
                     if c.is_land()
                         && c.faction_id == faction_id
@@ -376,12 +381,6 @@ impl Board {
                                 bfs_visits,
                             ))
                     {
-                        let d = cx.abs_diff(x).max(dy);
-                        if let Some(limit) = max_dist {
-                            if d > limit {
-                                continue;
-                            }
-                        }
                         match best_dist {
                             None => {
                                 best_dist = Some(d);
@@ -2052,6 +2051,30 @@ enum CoreDistanceLookup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overseas_skips_distant_isolated_cell_on_same_row() {
+        let mut terrain = vec![0; 500_000];
+        for x in [8, 10, 12, 25] {
+            terrain[10_000 + x] = 1;
+        }
+        let mut board = Board::from_terrain(1000, 500, &terrain);
+        for x in [8, 12, 25] {
+            let cell = &mut board.cells[10_000 + x];
+            cell.faction_id = 1;
+            cell.layers = 1;
+            cell.set_core(x != 25);
+            board.mark_chunk_dirty(x, 10);
+        }
+        for limit in [None, Some(2)] {
+            let mut visits = 0;
+            let found = board.find_nearest_overseas_coastal_cells_within_counted(
+                10, 10, 1, limit, &mut visits,
+            );
+            assert_eq!(found, Some((2, vec![(8, 10), (12, 10)])));
+            assert_eq!(visits, 0);
+        }
+    }
 
     #[test]
     fn find_nearest_overseas_coastal_cells_within_prunes_strictly_farther_and_keeps_ties() {
