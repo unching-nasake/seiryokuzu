@@ -835,7 +835,7 @@ pub async fn secede_from_faction(
         return api_internal_err("タイムラプス独立イベント記録失敗", e);
     }
 
-    let war = match crate::db::wars::declare_at_tick(&mut tx,season_id,new_fid,faction_id,&now,ev_tick).await {
+    let (war, broken) = match crate::db::wars::declare_with_protection_changes(&mut tx,season_id,new_fid,faction_id,&now,ev_tick).await {
         Ok(w)=>w,Err(e)=>return api_internal_err("分離独立自動開戦登録失敗",e),
     };
     let recipients = match crate::db::wars::declaration_recipients(
@@ -1144,7 +1144,8 @@ pub async fn secede_from_faction(
         "attacker_name": name,
         "defender_faction_id": faction_id,
         "defender_name": orig_faction_name,
-        "attacker_protection_broken": false,
+        "attacker_protection_broken": broken.contains(&new_fid),
+        "protection_broken_faction_ids": broken,
         "by_user": username,
         "actor_user_id": uid,
         "from_secession": true,

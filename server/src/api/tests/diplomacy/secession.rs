@@ -348,6 +348,8 @@ async fn secede_from_faction_creates_new_faction_updates_board_starts_war_and_en
         .execute(&state.pool).await.unwrap();
     sqlx::query("INSERT INTO alliance_members (season_id, alliance_id, faction_id) VALUES (1, 7, ?), (1, 7, 42)")
         .bind(orig_fid).execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE factions SET protection_remaining_ticks=5 WHERE id=42")
+        .execute(&state.pool).await.unwrap();
     let mut bcast_rx = state.broadcast_tx.subscribe();
     let sec_resp = secede_from_faction(
         ConnectInfo(addr_r),
@@ -504,6 +506,12 @@ async fn secede_from_faction_creates_new_faction_updates_board_starts_war_and_en
             } else if ev["type"] == "war_declared" && ev["attacker_faction_id"] == new_fid {
                 assert_eq!(ev["attacker_allies"], serde_json::json!([]));
                 assert_eq!(ev["defender_allies"], serde_json::json!([42]));
+                assert!(ev["protection_broken_faction_ids"].as_array().unwrap()
+                    .contains(&serde_json::json!(42)));
+                let remaining: i64 = sqlx::query_scalar(
+                    "SELECT protection_remaining_ticks FROM factions WHERE id=42",
+                ).fetch_one(&state.pool).await.unwrap();
+                assert_eq!(remaining, 0);
                 saw_war = true;
             }
         }

@@ -8,6 +8,8 @@ import { Minimap } from '../Minimap';
 import { useGameSessionActions, type UseGameSessionActionsParams } from './useGameSessionActions';
 import { expect, it, vi } from 'vitest';
 import { createBoardBuffers } from '../../shared/sab';
+import { planMultiSelectExecution } from '../../shared/multiPaint';
+import { baseParams, createLandBoard, setCell } from '../../shared/multiPaint.testHelpers';
 import { useMetadataSync } from './useMetadataSync';
 import { useRendererDisplaySync } from './gameWorkers/useRendererDisplaySync';
 
@@ -738,7 +740,7 @@ it.each(['反映前', '反映後', '取得失敗後', '盤面待ち'])('外交�
   }
 });
 
-it.each(['先着','後着','独立'])('WS war_declared と旧GET（%s）後の再取得失敗でも解除対象だけが0のまま残る', async order => {
+it.each(['先着','後着','独立','分離独立'])('WS war_declared と旧GET（%s）後の再取得失敗でも解除対象だけが0のまま残る', async order => {
   vi.useFakeTimers();
   const prevWindow = (globalThis as { window?: unknown }).window;
   (globalThis as { window?: unknown }).window = {
@@ -769,7 +771,7 @@ it.each(['先着','後着','独立'])('WS war_declared と旧GET（%s）後の�
   const factionsSpy = vi
     .spyOn(api, 'listFactions')
     .mockReturnValueOnce(stalePromise as ReturnType<typeof api.listFactions>)
-    .mockRejectedValueOnce(new Error('network error'));
+    .mockRejectedValueOnce(new ApiError(503, 'busy'));
 
   try {
     const sync = useMetadataSync({
@@ -831,6 +833,7 @@ it.each(['先着','後着','独立'])('WS war_declared と旧GET（%s）後の�
         attacker_protection_broken: false,
         protection_broken_faction_ids: [2, 3],
         from_independence: order === '独立',
+        from_secession: order === '分離独立',
         actor_user_id: 1,
       },
       {
@@ -864,6 +867,13 @@ it.each(['先着','後着','独立'])('WS war_declared と旧GET（%s）後の�
       expect(byId.get(2)).toBe(0);
       expect(byId.get(3)).toBe(0);
       expect(byId.get(4)).toBe(7);
+      const buf = createLandBoard(8);
+      setCell(buf, 8, 2, 2, { factionId: 99, isCore: true, layers: 1 });
+      setCell(buf, 8, 3, 2, { factionId: 3, layers: 1 });
+      setCell(buf, 8, 2, 3, { factionId: 4, layers: 1 });
+      const plan = planMultiSelectExecution(buf, 8, [{ x: 3, y: 2 }, { x: 2, y: 3 }],
+        baseParams({ myFactionId: 99, protectedFactionTicks: byId }), () => 1);
+      expect(plan.executable.map(e => e.targetFactionId)).toEqual([3]);
     }
   } finally {
     factionsSpy.mockRestore();
