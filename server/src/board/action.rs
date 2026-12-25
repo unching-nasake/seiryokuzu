@@ -791,6 +791,23 @@ impl Board {
         found
     }
 
+    pub(crate) fn evaluate_supplied_reinforce(
+        cell: super::Cell, faction_id: u16, custom_color: Option<u8>,
+        cfg: &CostConfig, rules: &GameRulesConfig,
+    ) -> Result<EvaluatedAction, ActionError> {
+        if cell.layers >= rules.max_layers {
+            return Err(ActionError::MaxLayersReached);
+        }
+        Ok(EvaluatedAction {
+            support_owner: None,
+            kind: ActionKind::Reinforce,
+            cost: cfg.reinforce_cost,
+            is_enclave: false,
+            target_faction: faction_id,
+            custom_color,
+        })
+    }
+
     /// 単一の自勢力陸地連結成分について、中核との陸路または発進港（自国／同一成分で隣接する敵と共同参戦中の味方港）からの海上補給を判定する
     /// `visited_all` は同一呼び出し内で複数成分の重複走査を避けるために共有するが、海域と隣接敵は成分ごとに独立して収集する
     fn is_component_supplied_bfs(
@@ -801,17 +818,31 @@ impl Board {
         sea_supply_support: Option<&super::SeaSupplySupport>,
         visited_all: &mut std::collections::HashSet<usize>,
     ) -> bool {
+        self.search_supply(start_idx, faction_id, own_port_seas, sea_supply_support,
+            visited_all, |_| Ok(None)).unwrap()
+    }
+
+    // 防衛では探索済みの成分に到達した時点で終了する。中断した探索結果は保存しない。
+    pub(crate) fn search_supply(
+        &self,
+        start_idx: usize,
+        faction_id: u16,
+        own_port_seas: Option<&std::collections::HashSet<(u16, u32)>>,
+        sea_supply_support: Option<&super::SeaSupplySupport>,
+        visited_all: &mut std::collections::HashSet<usize>,
+        mut probe: impl FnMut(usize) -> Result<Option<bool>, ()>,
+    ) -> Result<bool, ()> {
         #[cfg(test)]
         SUPPLY_SEARCHES.with(|v| v.borrow_mut().push(faction_id));
         if faction_id == 0 || !visited_all.insert(start_idx) {
-            return false;
+            return Ok(false);
         }
         if self.cells[start_idx].is_core() {
-            return true;
+            return Ok(true);
         }
         // 中核が0マスの特殊状態（割譲受領直後・既存単体テスト等）は詰み防止のため既存領土を補給扱い
         if !self.has_any_core(faction_id) {
-            return true;
+            return Ok(true);
         }
         let w = self.width;
         let h = self.height;
@@ -825,6 +856,9 @@ impl Board {
         let has_allied_support = sup.keys().any(|&(owner, _)| owner == faction_id);
 
         while let Some(idx) = queue.pop_front() {
+            if let Some(result) = probe(idx)? {
+                return Ok(result);
+            }
             let cx = idx % w;
             let cy = idx / w;
             if super::cession::is_cell_coastal_4(&self.cells, w, h, cx, cy) {
@@ -858,7 +892,7 @@ impl Board {
                         },
                     );
                     if supplied_by_sea {
-                        return true;
+                        return Ok(true);
                     }
                 }
             }
@@ -876,7 +910,7 @@ impl Board {
                     let nc = self.cells[nidx];
                     if nc.is_land() && nc.faction_id == faction_id {
                         if nc.is_core() {
-                            return true;
+                            return Ok(true);
                         }
                         if visited_all.insert(nidx) {
                             queue.push_back(nidx);
@@ -912,14 +946,14 @@ impl Board {
                                 .iter()
                                 .any(|&sid| ally_ps.contains(&(ally_fid, sid)))
                             {
-                                return true;
+                                return Ok(true);
                             }
                         }
                     }
                 }
             }
         }
-        false
+        Ok(false)
     }
 
     /// 指定セル（自勢力陸地）が補給（中核からの陸路または発進港からの海上補給）を受けているか判定する
@@ -1256,17 +1290,7 @@ impl Board {
                     ) {
                         return Err(ActionError::RequiresSupply);
                     }
-                    if cell.layers >= rules.max_layers {
-                        return Err(ActionError::MaxLayersReached);
-                    }
-                    Ok(EvaluatedAction {
-                        support_owner: None,
-                        kind: ActionKind::Reinforce,
-                        cost: cfg.reinforce_cost,
-                        is_enclave: false,
-                        target_faction: faction_id,
-                        custom_color,
-                    })
+                    Self::evaluate_supplied_reinforce(cell, faction_id, custom_color, cfg, rules)
                 } else {
                     // 他勢力マスを奪う（補給済みの自勢力マスとの8近傍隣接、または発進港と同じ海域の沿岸同士が必要）
                     let priority = |id: &u16| (*id != faction_id, *id);

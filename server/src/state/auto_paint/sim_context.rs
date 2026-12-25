@@ -328,7 +328,7 @@ impl SimWorld {
             &mut turn.reinforced,
             &mut turn.painted_collector,
             &mut self.changed_cells,
-            cfg.sim_started,
+            || cfg.is_tick_budget_exceeded(),
             rng,
         );
     }
