@@ -426,6 +426,44 @@ describe('logic.worker patchSabDirty', () => {
     return buf;
   }
 
+  it('連結取込と1マス差分を繰り返しても確定コピーは初回だけ作る', async () => {
+    vi.resetModules();
+    const worker: MockSelf = { postMessage: vi.fn(), onmessage: null,
+      setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+    vi.stubGlobal('self', worker);
+    await import('./logic.worker');
+    const send = (data: object) => worker.onmessage!({ data } as MessageEvent);
+    const rawCells = new Uint8Array(new SharedArrayBuffer(16 * 16 * CELL_BYTES));
+    const ctrl = new Int32Array(new SharedArrayBuffer(16));
+    const dims = { boardWidth: 16, boardHeight: 16 };
+    setBoardCell(rawCells, 16, 0, 0, { terrain: 1, factionId: 1, isCore: true, layers: 1 });
+    const original = Uint8Array.prototype.set;
+    let copies = 0;
+    const spy = vi.spyOn(Uint8Array.prototype, 'set').mockImplementation(function(this: Uint8Array, src, offset) {
+      if (src.length === rawCells.length) copies++;
+      original.call(this, src, offset);
+    });
+    try {
+      send({ type: 'init', ...dims, rawCellsBuffer: rawCells.buffer, ctrlBuffer: ctrl.buffer,
+        captureId: 5, skipInitialLabels: false, labelGen: 1 });
+      for (let x = 0; x <= 10; x++) {
+        if (x) {
+          const cell = { x, y: 0, terrain: 1, colorId: 1, layers: 1, isCore: false, factionId: 1 };
+          setBoardCell(rawCells, 16, x, 0, cell);
+          ctrl[0] += 2;
+          send({ type: 'patchSabDirty', ...dims, dirtyCells: buildDirtyCellsBuffer([cell]), writtenSeq: ctrl[0] });
+        }
+        const reply = { postMessage: vi.fn(), close: vi.fn() };
+        send({ type: 'captureAutoPaint', reply, params: {
+          existingTargets: { cells: [], rects: [] }, snapshot: null,
+          cluster: { ...dims, rawCells, ctrl, captureId: 5, terrainRev: 0, x: 0, y: 0, factionId: 1 },
+        } });
+        expect(reply.postMessage.mock.calls[0][0]).toMatchObject({ capturedCells: x + 1 });
+      }
+      expect(copies).toBe(1);
+    } finally { spy.mockRestore(); }
+  });
+
   it('SAB 共有メモリが先行更新されても writtenSeq に基づき cachedSnapshot を連続差分更新でき、ギャップ時は無効化する', async () => {
     vi.resetModules();
     const mockSelf: MockSelf = {

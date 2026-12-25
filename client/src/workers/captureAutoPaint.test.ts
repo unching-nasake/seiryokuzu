@@ -43,6 +43,17 @@ function clusterRequest(boardWidth = 2, boardHeight = 3) {
   };
 }
 
+it('非共有盤面ではWorkerの確定コピーを使わず現行の配列から取り込む', () => {
+  const req = clusterRequest();
+  const cluster = { ...req.cluster, ctrl: undefined, rawCells: req.cluster.rawCells.slice() };
+  const read = vi.fn(() => null);
+  const capture = () => captureAutoPaint({ ...req, cluster }, undefined, read);
+  expect(capture()).toMatchObject({ capturedCells: 6 });
+  cluster.rawCells[CELL_BYTES + 4] = 2;
+  expect(capture()).toMatchObject({ capturedCells: 5 });
+  expect(read).not.toHaveBeenCalled();
+});
+
 it('共有盤面の更新中はキャプチャを断り、更新後は確定した領土を取り込む', () => {
   const request = clusterRequest();
   sabBeginWrite(request.cluster.ctrl);

@@ -1498,7 +1498,7 @@ if (typeof self !== 'undefined') {
       try {
         msg.reply.postMessage(captureAutoPaint(msg.params, rawCells && ctrl ? {
           rawCells, ctrl, boardWidth, boardHeight, captureId, terrainRev: captureTerrain,
-        } : undefined));
+        } : undefined, () => rawCells && acquireReadableCells(rawCells, boardWidth * boardHeight * CELL_BYTES)));
       } catch {
         msg.reply.postMessage(null);
       } finally {
