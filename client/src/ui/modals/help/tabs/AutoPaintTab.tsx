@@ -89,7 +89,8 @@ export function AutoPaintTab({ season }: { season: SeasonStatus }) {
         <Details label="対象の上限・色指定・キャプチャの設定">
           <ul class="help-list">
             <li>
-              <strong>範囲モード</strong>: 指定した矩形（最大{MAX_AUTO_PAINT_RECTS}件・合計{MAX_AUTO_PAINT_TOTAL_CELLS.toLocaleString()}マスまで）および個別マス（最大{MAX_AUTO_PAINT_CELLS.toLocaleString()}件まで）のみを対象に隣接優先で塗ります（非隣接時は空き地の飛び地塗りや同一海域の沿岸からの海越え奪取に対応）。対象を塗り終えた後は指定外を塗らず AP を温存します。
+              <strong>範囲モード</strong>: 指定した矩形（最大{MAX_AUTO_PAINT_RECTS}件・合計{MAX_AUTO_PAINT_TOTAL_CELLS.toLocaleString()}マスまで）および個別マス（最大{MAX_AUTO_PAINT_CELLS.toLocaleString()}件まで）のみを対象に隣接優先で塗ります。同一海域の沿岸からの海越え奪取にも対応します。対象を塗り終えた後は指定外を塗らず AP を温存します。
+              <p>拡張・奪取と重ね塗りの表示件数は補給条件を確認する前の候補数です。領土がないときの最初の空き地は補給不要です。領土がある場合、空き地には補給済みの自領が隣接しているか、自国の中核とつながる港と同じ海域の沿岸である必要があります。無補給の内陸空き地は取得できず、無補給の自領には重ね塗りできません。自領の色合わせ（0 AP）は別に行えます。</p>
             </li>
             <li>
               <strong>色指定・色合わせ</strong>: 範囲やマスごとにパレットで色を指定できます。色変更権限があれば、指定色で塗り、既存の自領も追加APなしでその色に合わせます。

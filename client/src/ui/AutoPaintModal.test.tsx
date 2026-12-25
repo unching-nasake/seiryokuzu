@@ -392,6 +392,22 @@ describe('AutoPaintModal', () => {
     expect(container.textContent).not.toContain('元に戻す');
   });
 
+  it('重ね塗りは未判定の候補として表示し、初回取得と色合わせを区別する', async () => {
+    render(<AutoPaintModal user={makeUser({ auto_paint_mode: 'targeted',
+      auto_paint_targets: { rects: [], cells: [{ x: 1, y: 1 }] } })}
+      myFaction={FACTIONS[0]} factions={FACTIONS} diplomacy={EMPTY_DIPLOMACY} phase="active"
+      boardWidth={50} boardHeight={50} maxLayers={10} showAutoPaintTargets={false}
+      summarizeTargets={() => ({ rectAreaTotal: 0, uniqueCells: 1, landCells: 1, seaCells: 0,
+        actionableExpand: 0, actionableReinforce: 1, actionableRecolor: 0, alreadyDoneCells: 0, nonWarEnemyCells: 0 })}
+      onToggleShowAutoPaintTargets={() => {}} onClose={() => {}}
+      onRefresh={async () => {}} onToast={() => {}} />, container as unknown as Element);
+    await flushEffects();
+    expect(container.textContent).toContain('重ね塗り候補（補給条件未確認） 1');
+    expect(container.textContent).toContain('最初の空き地は補給不要');
+    expect(container.textContent).toContain('無補給の内陸空き地');
+    expect(container.textContent).toContain('色合わせ（0 AP）');
+  });
+
   it('上限まで温存しても色合わせが可能なことと停止方法を説明する', async () => {
     await mountTargets({ auto_paint_ap_mode: 'reserve', auto_paint_reserve_ap: 100 });
     expect(container.textContent).toContain('0 APの色合わせ');

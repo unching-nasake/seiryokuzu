@@ -407,14 +407,14 @@ export function AutoPaintEditorBar({
             {summary.actionableExpand > 0 && (
               <span
                 class="multi-select-chip chip-capture"
-                title="空き地および交戦中の敵地を含む候補数です。敵地の到達可否（隣接・海路・同盟支援）は未判定です"
+                title="空き地および交戦中の敵地を含む候補数です。補給・隣接・海路・支援による到達可否は未判定です"
               >
                 拡張・奪取候補（到達可否は未判定） {summary.actionableExpand.toLocaleString()}
               </span>
             )}
             {summary.actionableReinforce > 0 && (
               <span class="multi-select-chip chip-reinforce">
-                重ね塗り {summary.actionableReinforce.toLocaleString()}
+                重ね塗り候補（補給条件未確認） {summary.actionableReinforce.toLocaleString()}
               </span>
             )}
             {summary.actionableRecolor > 0 && (
