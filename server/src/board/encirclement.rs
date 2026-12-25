@@ -446,22 +446,35 @@ fn has_sea_supply_with_allies(
     {
         return true;
     }
-    if let Some(sup) = support {
-        for &eidx in enemy_border_cells {
-            let efid = cells[eidx].faction_id;
-            if let Some(allies) = sup.get(&(owner, efid)) {
-                if allies.iter().any(|&ally_fid| {
-                    ally_fid != owner
-                        && touched_seas
-                            .iter()
-                            .any(|&sid| port_seas.contains(&(ally_fid, sid)))
-                }) {
-                    return true;
-                }
-            }
+    let Some(sup) = support.filter(|s| !s.is_empty()) else { return false; };
+    // 陥落帰属用の境界セルは保持し、港資格だけを敵・参加勢力ごとに集約する。
+    let enemies = enemy_border_cells.iter().map(|&i| cells[i].faction_id).collect();
+    collect_sea_supply_factions(owner, &enemies, Some(sup)).into_iter().skip(1).any(|fid| {
+        touched_seas.iter().any(|&sid| {
+            #[cfg(test)]
+            DIAGNOSTIC_PORT_CHECKS.set(DIAGNOSTIC_PORT_CHECKS.get() + 1);
+            port_seas.contains(&(fid, sid))
+        })
+    })
+}
+
+#[test]
+fn diagnostic_port_checks_are_unique() {
+    let mut board = Board::from_terrain(1000, 500, &vec![1; 500_000]);
+    for cell in &mut board.cells[..1000] { cell.faction_id = 2; }
+    let group: Arc<[u16]> = (3..13).collect();
+    let support = SeaSupplySupport::from([((1, 2), group)]);
+    for n in [1, 1000] {
+        let border = (0..n).collect();
+        for valid in [false, true] {
+            DIAGNOSTIC_PORT_CHECKS.set(0);
+            let ports = HashSet::from([(12, if valid { 1 } else { 2 })]);
+            assert_eq!(has_sea_supply_with_allies(1, &HashSet::from([1]), &border,
+                &board.cells, &ports, Some(&support)), valid);
+            assert_eq!(DIAGNOSTIC_PORT_CHECKS.get(), 10);
+            assert_eq!(pick_capturing_faction(&board.cells, &border), Some(2));
         }
     }
-    false
 }
 
 /// 補給切れクラスタの種別
@@ -1705,6 +1718,7 @@ where
 thread_local! {
     pub(crate) static MANUAL_PORT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static PROGRESS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static DIAGNOSTIC_PORT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SUPPORT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static SYNC_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
