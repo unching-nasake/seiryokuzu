@@ -154,6 +154,7 @@ interface ComputeLabelsFromSnapshotMsg {
 }
 
 interface PlanMultiSelectMsg {
+  supplyCutAbandonTicks?: number;
   type: 'planMultiSelect';
   requestId: number;
   cells: MultiSelectCell[];
@@ -1394,6 +1395,7 @@ function executePlanMultiSelect(
       warFactionIds: warSet,
       allWarPairs: msg.allWarPairs,
       encirclementCaptureTicks: msg.encirclementCaptureTicks,
+      supplyCutAbandonTicks: msg.supplyCutAbandonTicks,
       truceFactionTicks: truceMap,
       protectedFactionTicks: protectedMap,
       canDeclareWar: msg.canDeclareWar,

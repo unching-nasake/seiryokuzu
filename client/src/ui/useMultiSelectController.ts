@@ -823,6 +823,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         warFactionIds: warIds,
         allWarPairs: cur.diplomacy.wars.map((w) => [w.faction_a, w.faction_b] as [number, number]),
         encirclementCaptureTicks: cur.season.game_rules?.encirclement_capture_ticks,
+        supplyCutAbandonTicks: cur.season.game_rules?.supply_cut_abandon_ticks,
         truceFactions,
         protectedFactions,
         canDeclareWar: Boolean(cur.user?.permissions.can_declare_war),

@@ -105,6 +105,7 @@ export interface MultiSelectPlanParams {
   warFactionIds: ReadonlySet<number>;
   allWarPairs?: ReadonlyArray<readonly [number, number]>;
   encirclementCaptureTicks?: number;
+  supplyCutAbandonTicks?: number;
   truceFactionTicks?: ReadonlyMap<number, number>;
   protectedFactionTicks?: ReadonlyMap<number, number>;
   canDeclareWar: boolean;

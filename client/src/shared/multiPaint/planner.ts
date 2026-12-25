@@ -1756,6 +1756,42 @@ export function planMultiSelectExecution(
   let totalActionCount = 0;
   let enclaveCount = 0;
   let coreDistancePenaltyCount = 0;
+  // 補給切れを追跡しない設定では、解囲した時点で同じ成分の経過が消える。
+  // 変更境界に接する経過ありの成分だけを辿り、受け取ったマップは変更しない。
+  const clearedTicks = new Set<number>();
+  const clearRelievedTicks = (step: PaintCandidate) => {
+    const ticks = params.encirclementTicksMap;
+    if (!warAdjMap || !ticks?.size || params.supplyCutAbandonTicks !== 0 ||
+        step.kind === 'reinforce' || !remainingCount) return;
+    const neighbors = (key: number, visit: (k: number) => void) => {
+      const x = key % boardWidth, y = Math.floor(key / boardWidth);
+      for (let ny = Math.max(0, y - 1); ny <= Math.min(boardHeight - 1, y + 1); ny++) {
+        for (let nx = Math.max(0, x - 1); nx <= Math.min(boardWidth - 1, x + 1); nx++) {
+          visit(ny * boardWidth + nx);
+        }
+      }
+    };
+    const seen = new Set<number>();
+    neighbors(step.key, key => {
+      const owner = ticks.get(key)?.ownerFactionId;
+      if (!owner || seen.has(key) || clearedTicks.has(key) || ownerAt(key) !== owner) return;
+      const enclosed = isCellEncircled(rawCells, boardWidth, key % boardWidth,
+        Math.floor(key / boardWidth), warAdjMap, encScanCache, {
+          keys: virtualAcquired, factionId: params.myFactionId, alliedOwners: virtualAllies,
+          extinctFactions: extinct,
+        }, boardHeight, virtualSeaSupplySupport ?? params.seaSupplySupport);
+      const queue = [key];
+      seen.add(key);
+      for (const cell of queue) {
+        if (!enclosed) clearedTicks.add(cell);
+        neighbors(cell, n => {
+          if (seen.has(n) || ticks.get(n)?.ownerFactionId !== owner || ownerAt(n) !== owner) return;
+          seen.add(n);
+          queue.push(n);
+        });
+      }
+    });
+  };
   let encirclementBonusCount = 0;
   let discountRawCostSum = 0;
   const initialDiscountDebtX100 =
@@ -1953,7 +1989,7 @@ export function planMultiSelectExecution(
           ? computeEffectiveEncirclementDiscountPct(
               encirclementDiscountPct,
               getCellEncirclementTicks(
-                params.encirclementTicksMap,
+                clearedTicks.has(chosen.key) ? undefined : params.encirclementTicksMap,
                 chosen.y * boardWidth + chosen.x,
                 chosen.targetFactionId
               ),
@@ -2018,6 +2054,7 @@ export function planMultiSelectExecution(
       if (owner && owner !== params.myFactionId) ally = owner;
     }
     updateVirtualStateAfterStep(chosen, ally);
+    clearRelievedTicks(chosen);
     // 実行時に盤面の反映待ちとして補完するのは自国の中核だけ。
     const expectedNewCoreCoords =
       !ally && virtualCoreCoords.length > prevCoreLen

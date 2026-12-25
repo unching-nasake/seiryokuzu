@@ -14,6 +14,35 @@ import { CELL_BYTES } from './protocol';
 import { baseParams, createLandBoard, naiveNearestOwnedDist, setCell } from './multiPaint.testHelpers';
 
 describe('multiPaint (encirclement, overseas & develop)', () => {
+  it('混在による解囲後、同じ一括操作で再包囲しても経過を再使用しない', () => {
+    for (const mixed of [true, false]) {
+      const size = 12;
+      const buf = createLandBoard(size);
+      setCell(buf, size, 0, 0, { factionId: 2, layers: 10 });
+      setCell(buf, size, 1, 1, { land: false });
+      for (const [x, y] of [[1, 0], [0, 1]]) setCell(buf, size, x, y, { factionId: 3, layers: 1 });
+      for (const [x, y] of [[2, 0], [0, 2]]) setCell(buf, size, x, y, { factionId: 1, layers: 1, isCore: true });
+      setCell(buf, size, 8, 8, { factionId: 3, layers: 1, isCore: true });
+      const plan = planMultiSelectExecution(buf, size, [{ x: 1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: 0 }],
+        baseParams({ warFactionIds: new Set([2, 3]), allWarPairs: [[1, 2], [2, 3], [1, 3]],
+          supplyCutAbandonTicks: mixed ? 0 : 10, encirclementCaptureTicks: 5,
+          encirclementTicksMap: new Map([[0, { ownerFactionId: 2, ticks: 4 }]]) }),
+        (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid));
+      expect(plan.executable.map(e => [e.x, e.y])).toEqual([[1, 0], [0, 1], [0, 0]]);
+      expect(plan.executable[2].costAp).toBe(mixed ? 10 : 6);
+      const live = evaluateLiveBatchStep(plan.executable[2], {
+        terrain: 1, colorId: 2, layers: 10, isCore: false, factionId: 2,
+        adjacent: true, adjacentCore: false,
+      }, {
+        mode: 0, recolorTargetColorId: 1, myFactionId: 1, maxLayers: 10,
+        costConfig: DEFAULT_COST_CONFIG, warFactionIds: new Set([2, 3]),
+        approvedWarFactionIds: new Set(), hasPendingBatchAdjacent: false,
+        isEncircled: true, encirclementCaptureTicks: 5, encirclementElapsedTicks: mixed ? 0 : 4,
+      });
+      expect(live).toMatchObject({ action: 'send', expectedCostAp: mixed ? 10 : 6 });
+    }
+  });
+
   it('包囲中の敵占領地クラスタに対する複数選択見積もりとライブ検証に包囲ボーナス(-45%)が反映される', () => {
     const size = 12;
     const buf = createLandBoard(size);
