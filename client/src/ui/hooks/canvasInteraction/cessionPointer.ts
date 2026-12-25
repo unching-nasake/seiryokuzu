@@ -34,7 +34,7 @@ export interface CessionPointerDeps {
   cessionCellStrokeRef: RefBox<CessionCellStrokeState | null>;
   cessionEditEpochRef?: RefBox<number>;
   readRawCellsSnapshot: (buf: SharedBoardBuffers) => { ok: true; value: Uint8Array } | { ok: false };
-  syncCessionSelectedKeys: (nextSet: Set<number>) => void;
+  syncCessionSelectedKeys: (nextSet: Set<number>, changed?: Iterable<number>) => void;
   onAutoSelectRequestSourceFaction: (factionId: number) => void;
   readCellOwnerAndTerrain: (
     x: number,
@@ -42,6 +42,22 @@ export interface CessionPointerDeps {
   ) => { terrain: number; factionId: number; hasOldCore: boolean } | null;
   requestOverlayRedraw: () => void;
   addToast: AddToastFn;
+}
+
+/** 差分だけを記録する。取消は同じ集合・編集世代に対して逆操作する。 */
+function editSelection(deps: CessionPointerDeps, keys: Iterable<number>, add: boolean, undo?: Set<number>): boolean {
+  const selected = deps.cessionSelectedKeysRef.current;
+  const changed: number[] = [];
+  for (const key of keys) {
+    if (selected.has(key) === add) continue;
+    if (add) selected.add(key);
+    else selected.delete(key);
+    changed.push(key);
+    undo?.add(key);
+  }
+  if (!changed.length) return false;
+  deps.syncCessionSelectedKeys(selected, changed);
+  return true;
 }
 
 /** 矩形内で最も多くの領土マスを持つ隣接勢力と該当セルキーを抽出する（同数時は最小 fid 優先） */
@@ -148,10 +164,10 @@ export function interruptCessionForPinch(deps: CessionPointerDeps): void {
   if (
     stroke &&
     (curEpoch === undefined || stroke.editEpoch === curEpoch) &&
-    stroke.snapshotBefore &&
+    stroke.changedKeys && stroke.selection === deps.cessionSelectedKeysRef.current &&
     shouldRollbackCessionStrokeOnPinch(stroke, performance.now())
   ) {
-    deps.syncCessionSelectedKeys(stroke.snapshotBefore);
+    editSelection(deps, stroke.changedKeys, stroke.mode === 'remove');
     if (
       deps.cessionEditDirectionRef.current === 'request' &&
       stroke.autoSelectedTargetFactionId !== undefined &&
@@ -221,7 +237,7 @@ export function handleCessionPointerDown(
   }
 
   if (tool === 'cell' || tool === 'erase') {
-    const snapshotBefore = new Set(deps.cessionSelectedKeysRef.current);
+    const changedKeys = new Set<number>();
     const prevTargetFactionId = deps.cessionTargetFactionIdRef.current;
     let autoSelectedTargetFactionId: number | undefined;
     const key = cellKey(bx, by, bw);
@@ -246,17 +262,7 @@ export function handleCessionPointerDown(
         }
       }
       if (ownerFid > 0 && meta && meta.terrain === 1 && meta.factionId === ownerFid) {
-        const nextSet = new Set(deps.cessionSelectedKeysRef.current);
-        let changed = false;
-        if (strokeMode === 'add' && !nextSet.has(key)) {
-          nextSet.add(key);
-          changed = true;
-        } else if (strokeMode === 'remove' && nextSet.has(key)) {
-          nextSet.delete(key);
-          changed = true;
-        }
-        if (changed) {
-          deps.syncCessionSelectedKeys(nextSet);
+        if (editSelection(deps, [key], strokeMode === 'add', changedKeys)) {
           playSelectSound();
         }
       }
@@ -271,7 +277,7 @@ export function handleCessionPointerDown(
       isTouch: e.pointerType !== 'mouse',
       startedAt: performance.now(),
       movedCell: false,
-      snapshotBefore,
+      changedKeys, selection: deps.cessionSelectedKeysRef.current,
       ...(autoSelectedTargetFactionId !== undefined
         ? { prevTargetFactionId, autoSelectedTargetFactionId }
         : {}),
@@ -378,22 +384,7 @@ export function handleCessionPointerMove(
             return true;
           }
           if (snap.value.length > 0) {
-            const nextSet = new Set(deps.cessionSelectedKeysRef.current);
-            let changed = false;
-            for (const k of snap.value) {
-              if (cessionStroke.mode === 'add') {
-                if (!nextSet.has(k)) {
-                  nextSet.add(k);
-                  changed = true;
-                }
-              } else if (nextSet.has(k)) {
-                nextSet.delete(k);
-                changed = true;
-              }
-            }
-            if (changed) {
-              deps.syncCessionSelectedKeys(nextSet);
-            }
+            editSelection(deps, snap.value, cessionStroke.mode === 'add', cessionStroke.changedKeys);
           }
         }
       }
@@ -469,21 +460,7 @@ export function handleCessionPointerUp(deps: CessionPointerDeps, e: PointerEvent
         if (snap.value.autoFid > 0 && snap.value.autoFid !== ownerFid) {
           deps.onAutoSelectRequestSourceFaction(snap.value.autoFid);
         }
-        const nextSet = new Set(deps.cessionSelectedKeysRef.current);
-        let changed = false;
-        for (const k of snap.value.keys) {
-          if (cessionRectDrag.mode === 'add') {
-            if (!nextSet.has(k)) {
-              nextSet.add(k);
-              changed = true;
-            }
-          } else if (nextSet.has(k)) {
-            nextSet.delete(k);
-            changed = true;
-          }
-        }
-        if (changed) {
-          deps.syncCessionSelectedKeys(nextSet);
+        if (editSelection(deps, snap.value.keys, cessionRectDrag.mode === 'add')) {
           playSelectSound();
         }
       }
@@ -542,16 +519,7 @@ export function handleCessionClick(
       return true;
     }
     const clickedKey = cellKey(pos.x, pos.y, buf.boardWidth);
-    const nextSet = new Set(deps.cessionSelectedKeysRef.current);
-    const removing = nextSet.has(clickedKey);
-    for (const k of cluster) {
-      if (removing) {
-        nextSet.delete(k);
-      } else {
-        nextSet.add(k);
-      }
-    }
-    deps.syncCessionSelectedKeys(nextSet);
+    editSelection(deps, cluster, !deps.cessionSelectedKeysRef.current.has(clickedKey));
     playSelectSound();
   }
   return true;

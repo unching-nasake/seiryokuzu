@@ -8,10 +8,9 @@ import {
   CessionEditTool,
   CessionSelectionSummary,
   collectAllFactionCellKeys,
-  filterActiveFactionSpans,
+  CessionSelectionIndex,
   formatAnnexationMembers,
   normalizeCessionDirection,
-  summarizeCessionSelection,
 } from '../../shared/cession';
 import {
   CessionDirection,
@@ -51,7 +50,8 @@ export interface CessionCellStrokeState {
   isTouch?: boolean;
   startedAt?: number;
   movedCell?: boolean;
-  snapshotBefore?: Set<number>;
+  changedKeys?: Set<number>;
+  selection?: Set<number>;
   prevTargetFactionId?: number;
   autoSelectedTargetFactionId?: number;
   editEpoch?: number;
@@ -308,7 +308,10 @@ export function useCessionController({
   const cessionSpacePanRef = useRef<boolean>(false);
   cessionSpacePanRef.current = cessionSpacePan;
 
-  const [cessionSelectedKeys, setCessionSelectedKeys] = useState<Set<number>>(() => new Set());
+  const [selection, setSelection] = useState(() => ({ keys: new Set<number>() }));
+  const cessionSelectedKeys = selection.keys;
+  const selectionIndex = useRef<CessionSelectionIndex | null>(null);
+  const dirtyKeys = useRef(new Set<number>());
   const cessionSelectedKeysRef = useRef<Set<number>>(new Set());
   const cessionSelectedSpansRef = useRef<CessionSpan[]>([]);
   const cessionRectDragRef = useRef<CessionRectDragState | null>(null);
@@ -387,11 +390,17 @@ export function useCessionController({
   }, [diplomacy.cession_proposals, requestOverlayRedraw]);
 
   const syncCessionSelectedKeys = useCallback(
-    (nextSet: Set<number>) => {
+    (nextSet: Set<number>, changed?: Iterable<number>) => {
+      if (changed && nextSet === cessionSelectedKeysRef.current) {
+        for (const key of changed) dirtyKeys.current.add(key);
+      } else {
+        selectionIndex.current = null;
+        dirtyKeys.current.clear();
+      }
       cessionSelectedKeysRef.current = nextSet;
       // 有効な領土だけを集計時に一度圧縮し、更新前の選択は送信しない。
       cessionSelectedSpansRef.current = [];
-      setCessionSelectedKeys(nextSet);
+      setSelection({ keys: nextSet });
     },
     []
   );
@@ -416,7 +425,9 @@ export function useCessionController({
     cessionSelectedKeysRef.current = new Set();
     cessionSelectedSpansRef.current = [];
     scratchRawCacheRef.current = null;
-    setCessionSelectedKeys(new Set());
+    selectionIndex.current = null;
+    dirtyKeys.current.clear();
+    setSelection({ keys: cessionSelectedKeysRef.current });
     cessionPreviewRef.current = null;
     setCessionPreview(null);
     setCessionConfirm(null);
@@ -483,19 +494,23 @@ export function useCessionController({
     if (!cessionGeoState) return empty;
     const { cells, totalsByFaction, seaCache } = cessionGeoState;
     const totals = totalsByFaction.get(subjectFactionId) ?? { totalTerritory: 0, totalCores: 0 };
-    const summary = summarizeCessionSelection(
-      cells, buf.boardWidth, cessionSelectedKeys, subjectFactionId, totals, seaCache, buf.boardHeight
-    );
-    cessionSelectedSpansRef.current = filterActiveFactionSpans(
-      cells, buf.boardWidth, cessionSelectedKeys, subjectFactionId, buf.boardHeight
-    );
-    return summary;
+    let index = selectionIndex.current;
+    const rebuild = !index || index.cells !== cells || index.owner !== subjectFactionId ||
+      index.width !== buf.boardWidth || index.height !== buf.boardHeight;
+    if (!index || rebuild) {
+      index = selectionIndex.current = new CessionSelectionIndex(
+        cells, buf.boardWidth, buf.boardHeight, subjectFactionId, seaCache
+      );
+    }
+    cessionSelectedSpansRef.current = index.update(cessionSelectedKeys, rebuild ? cessionSelectedKeys : dirtyKeys.current);
+    dirtyKeys.current.clear();
+    return index.summary(totals);
   }, [
     buffersRef,
     cessionEditActive,
     factionId,
     subjectFactionId,
-    cessionSelectedKeys,
+    selection,
     cessionGeoState ? undefined : subjectFaction?.territory_count,
     cessionGeoState ? undefined : subjectFaction?.core_count,
     cessionGeoState,

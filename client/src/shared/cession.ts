@@ -716,6 +716,96 @@ export function countFactionTerritoryAndCores(
   return { totalTerritory, totalCores };
 }
 
+/**
+ * 同一地理スナップショットでの編集用。所有変更時は新しい索引に交換する。
+ * 各マスが寄与した隣接・接触海域を参照数で管理し、境界の除去にも対応する。
+ */
+export class CessionSelectionIndex {
+  private readonly rows = new Map<number, CessionSpan[]>();
+  private readonly adjacent = new Map<number, number>();
+  private readonly seas = new Map<number, number>();
+  private readonly columns = new Map<number, number>();
+  private readonly active = new Set<number>();
+  private cores = 0;
+  private spans: CessionSpan[] = [];
+
+  constructor(readonly cells: Uint8Array, readonly width: number, readonly height: number,
+    readonly owner: number, private readonly sea: CessionSeaCache) {}
+
+  update(selected: ReadonlySet<number>, changed: Iterable<number>) {
+    const dirty = new Set<number>();
+    const shift = (counts: Map<number, number>, id: number, amount: number) => {
+      const next = (counts.get(id) ?? 0) + amount;
+      if (next) counts.set(id, next);
+      else counts.delete(id);
+    };
+    const ids = new Set<number>();
+    const { cells, width, height, owner } = this;
+    for (const key of changed) {
+      if (!Number.isInteger(key) || key < 0 || key >= width * height) continue;
+      const off = key * CELL_BYTES;
+      if (!(cells[off] & 1) || (cells[off + 4] | (cells[off + 5] << 8)) !== owner) continue;
+      const add = selected.has(key);
+      if (this.active.has(key) === add) continue;
+      if (add) this.active.add(key);
+      else this.active.delete(key);
+      const delta = add ? 1 : -1;
+      if (cells[off + 3] & 1) this.cores += delta;
+      const x = key % width, y = (key - x) / width;
+      shift(this.columns, x, delta);
+      dirty.add(y);
+      ids.clear();
+      addAdjacentFactionsAt(cells, width, height, x, y, owner, ids);
+      for (const id of ids) shift(this.adjacent, id, delta);
+      if (this.sea.seaRegionIds) {
+        ids.clear();
+        collectCellSeaIds(this.sea.seaRegionIds, width, height, x, y, ids);
+        for (const id of ids) shift(this.seas, id, delta);
+      }
+    }
+    for (const y of dirty) {
+      const row: CessionSpan[] = [];
+      for (let x = 0; x < width; x++) {
+        if (!this.active.has(y * width + x)) continue;
+        const start = x;
+        while (x + 1 < width && this.active.has(y * width + x + 1)) x++;
+        row.push([y, start, x]);
+      }
+      if (row.length) this.rows.set(y, row);
+      else this.rows.delete(y);
+    }
+    if (dirty.size) {
+      const spans: CessionSpan[] = [];
+      for (let y = 0; y < height; y++) {
+        const row = this.rows.get(y);
+        if (row) spans.push(...row);
+      }
+      this.spans = spans;
+    }
+    return this.spans;
+  }
+
+  summary(totals: { totalTerritory: number; totalCores: number }): CessionSelectionSummary {
+    const selectedCount = this.active.size;
+    const totalTerritory = Math.max(selectedCount, totals.totalTerritory);
+    const totalCores = Math.max(this.cores, totals.totalCores);
+    const isAnnexation = totalTerritory > 0 && selectedCount >= totalTerritory;
+    const ids = new Set(this.adjacent.keys());
+    for (const sid of this.seas.keys()) {
+      for (const fid of this.sea.coastalFactionsBySea.get(sid) ?? []) {
+        if (fid > 0 && fid !== this.owner) ids.add(fid);
+      }
+    }
+    return {
+      selectedCount, selectedCoreCount: this.cores, totalTerritory, totalCores, isAnnexation,
+      wouldLoseAllCoresOnPartial: !isAnnexation && selectedCount > 0 && this.cores >= totalCores,
+      bbox: selectedCount ? [Math.min(...this.columns.keys()), this.spans[0][0],
+        Math.max(...this.columns.keys()), this.spans[this.spans.length - 1][0]] : null,
+      adjacentFactionIds: Array.from(ids).sort((a, b) => a - b),
+    };
+  }
+}
+
 /** 選択中セル集合と盤面状態から割譲サマリ（選択数・中核数・全領土数・併合判定・bbox・隣接/海越え接続勢力）を集計する */
 export function summarizeCessionSelection(
   rawCells: Uint8Array,
