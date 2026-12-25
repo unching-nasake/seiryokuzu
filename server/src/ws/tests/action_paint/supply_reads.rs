@@ -384,3 +384,49 @@ async fn neutral_claim_keeps_allied_core_distance_discount() {
         .unwrap();
     assert_eq!(ap, 100 - i64::from(state.cost_config.read().claim_cost));
 }
+
+#[tokio::test]
+async fn diagnostic_api_and_ws_port_work_is_independent_of_border_length() {
+    use axum::{extract::{ConnectInfo, Query, State}, http::HeaderMap};
+    use crate::board::REQUEST_PORT_CHECKS;
+    for port in [false, true] {
+        let mut baseline = None;
+        for n in [1, 1000] {
+            let pool = setup_alliance_paint().await.pool.clone();
+            sqlx::raw_sql(
+                "WITH RECURSIVE ids(n) AS (VALUES(6) UNION ALL SELECT n+1 FROM ids WHERE n<14)
+                 INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at,territory_count,core_count,ever_had_territory)
+                 SELECT n,1,'ally'||n,n,n,'',1,1,1 FROM ids UNION ALL SELECT 60003,1,'defender',15,60003,'',2,1,1;
+                 DELETE FROM alliance_members WHERE faction_id=4;
+                 INSERT INTO alliance_members(alliance_id,season_id,faction_id)
+                 SELECT 2,1,id FROM factions WHERE id>=6;
+                 INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at,war_id)
+                 SELECT 1,1,faction_id,'',1 FROM alliance_members WHERE alliance_id=2;
+                 INSERT INTO war_members(war_id,fid,name,seat,attacking,joined)
+                 SELECT 1,faction_id,'ally',id,0,1 FROM alliance_members WHERE alliance_id=2;
+                 INSERT INTO war_members(war_id,fid,name,seat,attacking,joined) VALUES(1,1,'att',NULL,1,1);
+                 UPDATE users SET ap=7 WHERE id=1;",
+            ).execute(&pool).await.unwrap();
+            let board = crate::board::diagnostic_board(n, 60003, port);
+            let state = Arc::new(AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1));
+            *state.phase_override.write() = Some(SeasonPhase::Active);
+            state.game_rules.write().encirclement_capture_ticks = 5;
+            REQUEST_PORT_CHECKS.store(0, Ordering::Relaxed);
+            let resp = crate::api::get_board_cell(
+                ConnectInfo("127.0.0.1:41111".parse().unwrap()), State(state.clone()),
+                HeaderMap::new(), Query(crate::api::BoardCellQuery { x: 0, y: 1 }),
+            ).await;
+            let json: serde_json::Value = serde_json::from_slice(
+                &axum::body::to_bytes(resp.into_body(), 65536).await.unwrap()).unwrap();
+            assert_eq!(json["encirclement"]["has_sea_supply"], port, "{json}");
+            if !port { assert_eq!(json["encirclement"]["capturing_faction_id"], 1); }
+            let api = REQUEST_PORT_CHECKS.swap(0, Ordering::Relaxed);
+            let response = process_cell_action_for_user(&state, "127.0.0.1", 1, paint(0, 1)).await;
+            let ws = REQUEST_PORT_CHECKS.swap(0, Ordering::Relaxed);
+            eprintln!("n={n} port={port} api={api} ws={ws}");
+            assert_eq!(response[1], if port { STATUS_ERROR } else { STATUS_OK }, "{response:?}");
+            assert!(api > 0 && ws > 0);
+            assert_eq!(*baseline.get_or_insert((api, ws)), (api, ws));
+        }
+    }
+}

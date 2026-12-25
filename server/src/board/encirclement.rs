@@ -452,10 +452,44 @@ fn has_sea_supply_with_allies(
     collect_sea_supply_factions(owner, &enemies, Some(sup)).into_iter().skip(1).any(|fid| {
         touched_seas.iter().any(|&sid| {
             #[cfg(test)]
-            DIAGNOSTIC_PORT_CHECKS.set(DIAGNOSTIC_PORT_CHECKS.get() + 1);
+            {
+                DIAGNOSTIC_PORT_CHECKS.set(DIAGNOSTIC_PORT_CHECKS.get() + 1);
+                // GET・WS は別の blocking スレッドで走るため、専用の所有勢力だけを集計。
+                if owner == 60003 {
+                    REQUEST_PORT_CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
             port_seas.contains(&(fid, sid))
         })
     })
+}
+
+#[cfg(test)]
+pub(crate) static REQUEST_PORT_CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn diagnostic_board(n: usize, owner: u16, port: bool) -> Board {
+    let mut terrain = vec![0; 500_000];
+    terrain[..n].fill(1);
+    terrain[1000..1000+n].fill(1);
+    terrain[3000] = 1;
+    terrain[8000..11_000].fill(1);
+    let mut board = Board::from_terrain(1000, 500, &terrain);
+    let mut put = |i: usize, id, core, layers| {
+        board.cells[i].faction_id = id;
+        board.cells[i].layers = layers;
+        board.cells[i].color_id = if id == 60003 { 15 } else { id as u8 };
+        board.cells[i].set_core(core);
+        board.mark_chunk_dirty(i % 1000, i / 1000);
+    };
+    for i in 0..n {
+        put(i, 1, true, 1);
+        put(1000 + i, owner, false, 10);
+    }
+    put(9500, owner, true, 1);
+    if port { put(3000, 14, true, 1); }
+    board.cell_encirclement.insert(1000, CellEncirclement { owner_faction_id: owner, ticks: 4 });
+    board
 }
 
 #[test]
@@ -1718,7 +1752,7 @@ where
 thread_local! {
     pub(crate) static MANUAL_PORT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static PROGRESS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static DIAGNOSTIC_PORT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static DIAGNOSTIC_PORT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SUPPORT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static SYNC_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

@@ -943,3 +943,29 @@ pub(in crate::state) fn is_local_simple_point_for_faction(
     }
     visited_count == len
 }
+
+#[test]
+fn diagnostic_auto_discount_checks_each_port_once() {
+    use crate::board::DIAGNOSTIC_PORT_CHECKS;
+    for n in [1, 1000] {
+        for port in [false, true] {
+            let mut board = crate::board::diagnostic_board(n, 4, port);
+            board.support.insert((4, 1), (4..=14).collect());
+            let mut eval = EvaluatedAction {
+                kind: ActionKind::CaptureEnemyNormal, cost: 10, target_faction: 4,
+                is_enclave: false, custom_color: None, support_owner: None,
+            };
+            let mut rules = GameRulesConfig::default();
+            rules.encirclement_capture_ticks = 5;
+            DIAGNOSTIC_PORT_CHECKS.set(0);
+            let (_, encircled) = maybe_apply_auto_paint_attack_discount(
+                &board, 0, 1, 1, &HashMap::from([(4, HashSet::from([1]))]),
+                &HashMap::new(), 0, &mut HashMap::new(), &CostConfig::default(), &rules,
+                Default::default(), &mut eval,
+            );
+            assert_eq!(DIAGNOSTIC_PORT_CHECKS.get(), 10);
+            assert_eq!(encircled, !port);
+            assert_eq!(eval.cost, if port { 10 } else { 6 });
+        }
+    }
+}
