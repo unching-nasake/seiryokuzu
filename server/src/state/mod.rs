@@ -219,6 +219,8 @@ pub struct AppState {
     pub timelapse_full_verify_inflight:
         Arc<parking_lot::Mutex<crate::timelapse::FullFrameVerifyInflightMap>>,
     pub(crate) delta_flights: parking_lot::Mutex<crate::timelapse::DeltaFlights>,
+    #[cfg(test)]
+    pub(crate) delta_chain_reads: std::sync::atomic::AtomicUsize,
     pub(crate) delta_read_slots: Arc<tokio::sync::Semaphore>,
     #[cfg(test)]
     pub(crate) delta_gate: parking_lot::Mutex<Option<(i64, Arc<tokio::sync::Semaphore>, Arc<tokio::sync::Notify>)>>,
@@ -557,6 +559,8 @@ impl AppState {
                 std::collections::HashMap::new(),
             )),
             delta_flights: Default::default(),
+            #[cfg(test)]
+            delta_chain_reads: Default::default(),
             delta_read_slots: Arc::new(tokio::sync::Semaphore::new(8)),
             #[cfg(test)]
             delta_gate: Default::default(),

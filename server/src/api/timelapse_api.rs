@@ -706,6 +706,16 @@ pub async fn get_timelapse_frame(
                 "タイムラプス復元処理が混雑しています。少し待ってから再試行してください",
             );
         };
+        // 空き枠を先に予約する。満杯時は合流の可能性がある要求だけに厳密照合を許す。
+        // 同じID・表示版でもDB差替えで内容は変わり得るので、この時点では共有しない。
+        let reserved = state.timelapse_frame_sem.clone().try_acquire_owned().ok();
+        if reserved.is_none() && !state.delta_flights.lock().keys().any(|(s, f, k, v, _)| {
+            (*s, *f, *k) == (season_id, frame_id, kf_id) && v == listed_hash
+        }) {
+            return api_err(StatusCode::SERVICE_UNAVAILABLE, "タイムラプス復元処理が混雑しています。少し待ってから再試行してください");
+        }
+        #[cfg(test)]
+        state.delta_chain_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let chain_limit = (crate::timelapse::MAX_TIMELAPSE_DELTA_CHAIN_LEN as i64) + 2;
         let chain_rows = match sqlx::query(
             r#"
@@ -816,25 +826,26 @@ pub async fn get_timelapse_frame(
             Ok(data) => data,
             Err(e) => return api_internal_err("タイムラプス差分照合失敗", e),
         };
-        let key = (digest, listed_hash.to_owned());
+        let key = (season_id, frame_id, kf_id, listed_hash.to_owned(), digest);
         let busy = || api_err(StatusCode::SERVICE_UNAVAILABLE, "タイムラプス復元処理が混雑しています。少し待ってから再試行してください");
         let mut rx = {
             let mut flights = state.delta_flights.lock();
             if let Some(rx) = flights.get(&key) {
-                drop((ids, kf_gz, delta_gz_chain));
+                drop((reserved, ids, kf_gz, delta_gz_chain));
                 rx.clone()
             } else {
-                let Ok(permit) = state.timelapse_frame_sem.clone().try_acquire_owned() else {
+                let Some(permit) = reserved.or_else(|| state.timelapse_frame_sem.clone().try_acquire_owned().ok()) else {
                     return busy();
                 };
                 let (tx, rx) = tokio::sync::watch::channel(None);
                 flights.insert(key.clone(), rx.clone());
                 let state = state.clone();
+                #[cfg(test)]
+                let gate = state.delta_gate.lock().clone();
                 // GET の切断後も他の待機者に結果を返し、失敗・panic 時も登録を解除する。
                 tokio::spawn(async move {
                     #[cfg(test)]
                     {
-                        let gate = state.delta_gate.lock().clone();
                         if let Some((id, _, resume)) = gate {
                             if id == frame_id { resume.notified().await; }
                         }

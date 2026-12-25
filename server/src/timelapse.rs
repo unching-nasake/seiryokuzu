@@ -426,7 +426,7 @@ const FRAME_CACHE_MAX_ENTRIES: usize = 16;
 
 pub(crate) type DeltaResponse = Result<(axum::body::Bytes, String), String>;
 pub(crate) type DeltaFlights = std::collections::HashMap<
-    (FrameKey, String), tokio::sync::watch::Receiver<Option<DeltaResponse>>,
+    (i64, i64, i64, String, FrameKey), tokio::sync::watch::Receiver<Option<DeltaResponse>>,
 >;
 
 pub(crate) fn frame_chain_keys(

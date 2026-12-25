@@ -736,6 +736,7 @@ async fn get_timelapse_frame_reconstructs_delta_chain_into_full_gzip_snapshot() 
         ).await;
         assert_eq!(resp.status(), status);
     }
+    assert_eq!(state.delta_chain_reads.load(std::sync::atomic::Ordering::Relaxed), 0);
     drop(slots);
 
     let joined = Arc::new(tokio::sync::Semaphore::new(0));
@@ -753,6 +754,26 @@ async fn get_timelapse_frame_reconstructs_delta_chain_into_full_gzip_snapshot() 
         .await.unwrap().unwrap().forget();
     assert_eq!(state.timelapse_frame_sem.available_permits(), 7);
     assert_eq!(state.delta_flights.lock().len(), 1);
+    let held = state.timelapse_frame_sem.acquire_many(7).await.unwrap();
+    let reads = || state.delta_chain_reads.load(std::sync::atomic::Ordering::Relaxed);
+    let before = reads();
+    assert_eq!(get(ids_and_enc[2].0).await.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(reads(), before);
+    let cancelled = get(ids_and_enc[1].0);
+    joined.acquire().await.unwrap().forget();
+    assert_eq!(reads(), before + 1);
+    cancelled.abort();
+    let _ = cancelled.await;
+    // 表示版もIDも同じまま圧縮列だけを差し替えた場合は合流できない。
+    let id = ids_and_enc[1].0;
+    let original: Vec<u8> = sqlx::query_scalar("SELECT snapshot_gz FROM timelapse_frames WHERE id=?")
+        .bind(id).fetch_one(&state.pool).await.unwrap();
+    sqlx::query("UPDATE timelapse_frames SET snapshot_gz=x'001122' WHERE id=?")
+        .bind(id).execute(&state.pool).await.unwrap();
+    assert_eq!(get(id).await.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+    sqlx::query("UPDATE timelapse_frames SET snapshot_gz=? WHERE id=?")
+        .bind(original).bind(id).execute(&state.pool).await.unwrap();
+    drop(held);
     assert_eq!(get(ids_and_enc[2].0).await.unwrap().status(), StatusCode::OK);
     resume.notify_one();
     for request in requests {
@@ -803,6 +824,36 @@ async fn get_timelapse_frame_reconstructs_delta_chain_into_full_gzip_snapshot() 
         .unwrap();
         assert_eq!(raw, expected_raw);
     }
+
+    // 異なる8フレームをそれぞれ復元直前で保持する。
+    for tick in 3..=9 {
+        state.board.write().cells[5].layers = tick as u8;
+        state.capture_timelapse_frame(tick).await.unwrap();
+    }
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM timelapse_frames WHERE season_id=10 AND encoding=? ORDER BY id",
+    ).bind(crate::timelapse::TIMELAPSE_ENCODING_DELTA).fetch_all(&state.pool).await.unwrap();
+    assert_eq!(ids.len(), 9);
+    let mut active = Vec::new();
+    for &id in &ids[..8] {
+        let ready = Arc::new(tokio::sync::Semaphore::new(0));
+        let release = Arc::new(tokio::sync::Notify::new());
+        *state.delta_gate.lock() = Some((id, ready.clone(), release.clone()));
+        let request = get(id);
+        tokio::time::timeout(std::time::Duration::from_secs(5), ready.acquire())
+            .await.unwrap().unwrap().forget();
+        active.push((request, release));
+    }
+    assert_eq!(state.timelapse_frame_sem.available_permits(), 0);
+    let before = reads();
+    assert_eq!(get(ids[8]).await.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(reads(), before);
+    *state.delta_gate.lock() = None;
+    for (request, release) in active {
+        release.notify_one();
+        assert_eq!(request.await.unwrap().status(), StatusCode::OK);
+    }
+    assert_eq!(get(ids[8]).await.unwrap().status(), StatusCode::OK);
 }
 
 #[tokio::test]
