@@ -1,6 +1,7 @@
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
-import { describe, expect, it, vi } from 'vitest';
+import { reserveOperation } from './pendingPoints';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiplomacyState, FactionDetail, FactionSummary } from '../../../shared/protocol';
 import { handleDiplomacyServerEvent } from '../../hooks/serverEvent/diplomacyEvents';
 import type { ServerEventDeps } from '../../hooks/serverEvent/types';
@@ -34,6 +35,18 @@ const emit = (el: FakeEl, type: string, value?: string) => {
   const prop = (el as Record<string, unknown>)[`on${type}`];
   if (typeof prop === 'function') (prop as (e: unknown) => void).call(el, ev);
 };
+
+beforeEach(() => {
+  const data = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    get length() { return data.size; },
+    key: (i: number) => [...data.keys()][i],
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => data.set(k, v),
+    removeItem: (k: string) => data.delete(k),
+  });
+  vi.stubGlobal('navigator', { locks: { request: (_: string, fn: () => void) => fn() } });
+});
 
 describe('FactionPointsPanel & diplomacy_updated', () => {
   it('K/M表記・決算内訳・赤字AP半減警告・APチャージボタン・受信/送信要求を表示する', ({
@@ -1093,7 +1106,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
           return nodes('BUTTON').find(b => b.textContent === (request ? '要求する' : '送金する'))!;
         };
         const initial = open();
-        act(() => emit(initial, 'click'));
+        await act(async () => emit(initial, 'click'));
         expect(writes).toHaveBeenCalledOnce();
         act(() => render(null, root));
         const reopened = open();
@@ -1133,6 +1146,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     )[0];
     await act(async () => {
       emit(sendBtn, 'click');
+      await vi.waitFor(() => expect(sendSpy).toHaveBeenCalled());
       await sendSpy.mock.results[0].value.catch(() => {});
     });
     expect(sendSpy).toHaveBeenCalledTimes(1);
@@ -1161,6 +1175,10 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       expect(checks()).toHaveLength(0);
       return;
     }
+    expect(localStorage.getItem(localStorage.key(0)!)).not.toContain('l-10');
+    clearStoredPendingSendOpsForTests();
+    act(() => render(h(FactionPointsPanel, { ...baseProps, diplomacy: { ...baseProps.diplomacy, map_generation: 8 } }), root));
+    expect(checks()).toHaveLength(0);
     act(() => render(h(FactionPointsPanel, { ...baseProps, seasonId: 2 }), root));
     expect(checks()).toHaveLength(0);
     // 2) タブ往復・モーダル再表示を模擬してアンマウント→再マウント、さらに別入力を行っても未確定送金は残る
@@ -1185,6 +1203,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+    await vi.waitFor(() => expect(baseProps.busyRef.current).toBe(false));
     const secondOpId = sendSpy.mock.calls[1][3]?.idempotencyKey;
     expect(secondOpId).toBeTruthy();
     expect(secondOpId).not.toBe(firstOpId);
@@ -1457,4 +1476,14 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     );
     expect(root.textContent ?? '').toContain('12Tごと / 残6T');
   });
+});
+
+it('別タブの同じ送金意図を拒否し保存失敗時には送信に進まない', async ({ onTestFinished }) => {
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const op = { scopeKey: '1:2:3:4', opId: 'first', amount: 100, targetFactionId: 2 };
+  const allowed = (ops: typeof op[]) => !ops.some(x => x.amount === op.amount && x.targetFactionId === 2);
+  await reserveOperation('send', op, allowed);
+  await expect(reserveOperation('send', { ...op, opId: 'second' }, allowed)).rejects.toThrow('照会');
+  vi.stubGlobal('localStorage', { length: 0, setItem() { throw new Error('quota'); } });
+  await expect(reserveOperation('send', op, allowed)).rejects.toThrow('送信を中止');
 });

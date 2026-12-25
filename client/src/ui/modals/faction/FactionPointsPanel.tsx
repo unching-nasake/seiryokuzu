@@ -1,3 +1,4 @@
+import { pendingOperations, reserveOperation, forgetOperation, PendingStorageError } from './pendingPoints';
 import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError, api, type ConfirmedActor } from '../../../shared/api';
 import { formatPointsShort, formatPointsSigned } from '../../../shared/pointFormat';
@@ -45,31 +46,17 @@ const transferListeners = new Set<() => void>();
 const notifyTransfers = () => transferListeners.forEach(listener => listener());
 
 const MAX_PENDING_SEND_OPS_PER_SCOPE = 10;
-const pendingSendOpsByScope = new Map<string, PendingSendOp[]>();
+const sending = new Set<string>();
 const pendingRequestOpsByScope = new Map<string, PendingRequestOp[]>();
 
 function getStoredPendingSendOps(scopeKey: string): PendingSendOp[] {
-  return pendingSendOpsByScope.get(scopeKey) ?? [];
-}
-
-function addStoredPendingSendOp(op: PendingSendOp): void {
-  const existing = pendingSendOpsByScope.get(op.scopeKey) ?? [];
-  const next = [...existing.filter((item) => item.opId !== op.opId), op].slice(
-    -MAX_PENDING_SEND_OPS_PER_SCOPE
-  );
-  pendingSendOpsByScope.set(op.scopeKey, next);
-  notifyTransfers();
+  return pendingOperations<PendingSendOp>('send', scopeKey)
+    .map(op => ({ ...op, inFlight: sending.has(op.opId) }));
 }
 
 function removeStoredPendingSendOp(scopeKey: string, opId: string): void {
-  const existing = pendingSendOpsByScope.get(scopeKey);
-  if (!existing) return;
-  const next = existing.filter((item) => item.opId !== opId);
-  if (next.length === 0) {
-    pendingSendOpsByScope.delete(scopeKey);
-  } else {
-    pendingSendOpsByScope.set(scopeKey, next);
-  }
+  sending.delete(opId);
+  forgetOperation('send', scopeKey, opId);
   notifyTransfers();
 }
 
@@ -100,7 +87,7 @@ function removeStoredPendingRequestOp(scopeKey: string, opId: string): void {
 
 /** テスト用: モジュール保持中の未確定直接送金・支払要求IDを初期化する */
 export function clearStoredPendingSendOpsForTests(): void {
-  pendingSendOpsByScope.clear();
+  sending.clear();
   pendingRequestOpsByScope.clear();
 }
 
@@ -164,12 +151,17 @@ export function FactionPointsPanel({
   const fallbackPendingDistOpRef = useRef<PendingDistributionOp | null>(null);
   const pendingDistOpRef = externalPendingDistributionOpRef ?? fallbackPendingDistOpRef;
   const distScopeKey = `${actor.id}:${myFactionId}:${seasonId ?? 0}`;
-  const sendScopeKey = `${actor.id}:${actor.logout_id ?? ''}:${myFactionId}:${seasonId ?? 0}`;
+  // 外交データの世代はサーバー再起動や同一シーズン内の再生成でも切り替わる。
+  const sendScopeKey = `${distScopeKey}:${diplomacy.map_generation ?? 0}:${diplomacy.alliance_generation ?? ''}`;
   const [, bumpPendingTick] = useState(0);
   useLayoutEffect(() => {
     const update = () => bumpPendingTick(n => n + 1);
     transferListeners.add(update);
-    return () => { transferListeners.delete(update); };
+    globalThis.addEventListener?.('storage', update);
+    return () => {
+      transferListeners.delete(update);
+      globalThis.removeEventListener?.('storage', update);
+    };
   }, []);
   const activePendingDist =
     pendingDistOpRef.current && pendingDistOpRef.current.scopeKey === distScopeKey
@@ -323,6 +315,11 @@ export function FactionPointsPanel({
       }
       await onRefresh().catch(() => {});
     } catch (err) {
+      if (err instanceof PendingStorageError) {
+        notifyTransfers();
+        onToast(err.message, 'error');
+        return;
+      }
       if (isUnknownMutationError(err)) {
         opts?.onUnknownError?.();
         onToast(
@@ -494,8 +491,10 @@ export function FactionPointsPanel({
       amount,
     };
     void runAction(
-      () => {
-        addStoredPendingSendOp({ ...op, inFlight: true });
+      async () => {
+        await reserveOperation('send', op, canStartTransfer);
+        sending.add(op.opId);
+        notifyTransfers();
         return api.sendFactionPoints(targetId, amount, actor, { idempotencyKey: op.opId });
       },
       `「${targetName}」へ ${formatPointsShort(amount)}${pointUnit} を送金しました`,
@@ -508,7 +507,8 @@ export function FactionPointsPanel({
           }
         },
         onUnknownError: () => {
-          addStoredPendingSendOp(op);
+          sending.delete(op.opId);
+          notifyTransfers();
           if (mountedRef.current) bumpPendingTick((n) => n + 1);
         },
         onKnownError: () => {
