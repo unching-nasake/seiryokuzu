@@ -212,6 +212,7 @@ export interface FactionChunkIndexSnapshot {
 export interface EncirclementScanCache {
   /** 探索量の回帰検証用 */
   onSupplyVisit?: () => void;
+  onInitialSupplyComplete?: () => void;
   /** 確定盤面の自領 inspect 専用。仮想塗りや補給条件が異なる探索には渡さない。 */
   alliedSupply?: Map<number, { signature: string; dependencies: Set<number>; keys: Set<number> }>;
   inspectIsolation?: { factionId: number; dependencies: Set<number>; keys: Set<number> };
@@ -840,12 +841,13 @@ function isAnyCellSuppliedBfs(
   onBfsVisit?: () => void,
   seaSupplySupport?: SeaSupplySupport,
   extraCorePortSeasByFaction?: ReadonlyMap<number, ReadonlySet<number>>,
-  onIsolation?: IsolationObserver
+  onIsolation?: IsolationObserver,
+  planSupplied?: Set<number>
 ): boolean {
   if (seeds.length === 0 || factionId <= 0) return false;
   // 仮想取得は同じ盤面でも補給経路が異なるため、確定盤面の正判定と分離する。
-  let supplied: Set<number> | undefined;
-  if (seaSupplySupport && !extraCorePortSeas && !extraSuppliedKeys && !extraCorePortSeasByFaction) {
+  let supplied = planSupplied;
+  if (!planSupplied && seaSupplySupport && !extraCorePortSeas && !extraSuppliedKeys && !extraCorePortSeasByFaction) {
     const pairs = Object.entries(seaSupplySupport).filter(([key]) => key.startsWith(`${factionId}:`));
     if (pairs.length) {
       // Worker メッセージごとに複製された同じ外交表も再利用する。
@@ -1011,7 +1013,8 @@ export function isCellSupplied(
   onBfsVisit?: () => void,
   seaSupplySupport?: SeaSupplySupport,
   extraCorePortSeasByFaction?: ReadonlyMap<number, ReadonlySet<number>>,
-  onIsolation?: IsolationObserver
+  onIsolation?: IsolationObserver,
+  planSupplied?: Set<number>
 ): boolean {
   if (
     factionId <= 0 ||
@@ -1041,7 +1044,8 @@ export function isCellSupplied(
     onBfsVisit,
     seaSupplySupport,
     extraCorePortSeasByFaction,
-    onIsolation
+    onIsolation,
+    planSupplied
   );
 }
 

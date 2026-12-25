@@ -1577,6 +1577,34 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
     });
   });
 
+  it('共同参戦港だけで補給される1万マスに隣接する100候補を一度の探索で評価する', () => {
+    const w = 1000, h = 500;
+    const buf = new Uint8Array(w * h * CELL_BYTES);
+    for (let y = 0; y < 100; y++) for (let x = 0; x < 100; x++) {
+      setCell(buf, w, x, y, { land: true, factionId: 4, layers: 1 });
+    }
+    const targets = Array.from({length: 100}, (_, x) => {
+      setCell(buf, w, x, 100, { land: true, factionId: 2, layers: 3 });
+      return { x, y: 100 };
+    });
+    setCell(buf, w, 100, 0, { land: true, factionId: 2, layers: 1 });
+    setCell(buf, w, 200, 0, { land: true, factionId: 3, layers: 1, isCore: true });
+    for (let y = 200; y <= 202; y++) for (let x = 0; x < 3; x++) setCell(buf, w, x, y, { land: true });
+    setCell(buf, w, 1, 201, { land: true, factionId: 4, layers: 1, isCore: true });
+    const cache = createEncirclementScanCache(w, h);
+    let visits = 0;
+    cache.onSupplyVisit = () => visits++;
+    let initialVisits = 0;
+    cache.onInitialSupplyComplete = () => { initialVisits = visits; };
+    const plan = planMultiSelectExecution(buf, w, targets,
+      baseParams({ encirclementCache: cache, seaSupplySupport: { '4:2': [4, 3] },
+        warFactionIds: new Set([2]), support: { allies: { 2: [4] }, invitations: [] }, initialCoreRemaining: 0, availableAp: 0 }), () => 1, () => 1, h);
+
+    expect(plan.executable.length).toBeGreaterThan(0);
+    expect(initialVisits).toBe(10_000);
+    expect(cache.alliedSupply?.size ?? 0).toBe(0);
+  });
+
   it('無関係な20海域の仮港では孤立2万マスを再探索しない', () => {
     const w = 1000, h = 500;
     const buf = new Uint8Array(w * h * CELL_BYTES);

@@ -729,6 +729,14 @@ export function planMultiSelectExecution(
     }
   };
   virtualCorePortSeasByAlly.set(params.myFactionId, virtualCorePortSeas);
+  // 初期候補を列挙する間だけ同じ外交・所有・港を参照できる。仮取得開始前に破棄する。
+  let initialSupply: Map<number, Set<number>> | undefined = new Map();
+  const componentKeys = (fid: number) => {
+    if (!initialSupply) return undefined;
+    let keys = initialSupply.get(fid);
+    if (!keys) initialSupply.set(fid, keys = new Set());
+    return keys;
+  };
   const isOwnCellSuppliedAt = (key: number): boolean => {
     if (virtualSupplied.has(key)) return true;
     if (virtualUnsupplied.has(key)) return false;
@@ -753,7 +761,8 @@ export function planMultiSelectExecution(
       undefined,
       virtualSeaSupplySupport ?? params.seaSupplySupport,
       virtualCorePortSeasByAlly,
-      indexIsolation
+      indexIsolation,
+      componentKeys(params.myFactionId)
     );
     if (ok) {
       virtualSupplied.add(key);
@@ -802,7 +811,8 @@ export function planMultiSelectExecution(
                 undefined,
                 virtualSeaSupplySupport ?? params.seaSupplySupport,
                 virtualCorePortSeasByAlly,
-                indexIsolation
+                indexIsolation,
+                componentKeys(adjFid)
               ))
           ) {
             if (!ally || adjFid < ally) ally = adjFid;
@@ -1004,6 +1014,8 @@ export function planMultiSelectExecution(
     }
   };
   rebuildFrontier();
+  encScanCache.onInitialSupplyComplete?.();
+  initialSupply = undefined;
 
   const enqueueAdjacentNeighbors = (x: number, y: number): void => {
     for (let dy = -1; dy <= 1; dy++) {
