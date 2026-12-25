@@ -1,4 +1,18 @@
 use super::super::*;
+use rayon::prelude::*;
+
+/// 保存 ID とバイト列の対応順を保ち、単一種類に変更が集中した場合も分割する。
+fn collect_chunks(
+    ids: &[usize],
+    extract: impl Fn(usize) -> Vec<u8> + Sync,
+) -> Vec<(usize, Vec<u8>)> {
+    let encode = |&id: &usize| (id, extract(id));
+    if crate::board::should_use_parallel_scan(ids.len() * crate::board::CHUNK_CELL_COUNT) {
+        ids.par_iter().with_min_len(4).map(encode).collect()
+    } else {
+        ids.iter().map(encode).collect()
+    }
+}
 
 /// ティック永続化・タイムラプス保存向けに抽出した盤面・チャンク出力一式
 pub(super) struct PreparedTickPayloads {
@@ -296,52 +310,33 @@ impl AppState {
                 let saved_painter_chunk_ids: Vec<usize> = painter_dirty_set.into_iter().collect();
                 let saved_dev_chunk_ids: Vec<usize> = dev_dirty_set.into_iter().collect();
                 let extract_chunks = || {
-                    let chunk_payloads: Vec<(usize, Vec<u8>)> = saved_chunk_ids
-                        .iter()
-                        .map(|&cid| {
-                            (
-                                cid,
-                                Board::extract_chunk_bytes_from_cells(
-                                    board_width,
-                                    chunks_x,
-                                    chunks_y,
-                                    &final_cells,
-                                    cid,
-                                ),
-                            )
-                        })
-                        .collect();
-                    let painter_chunk_payloads: Vec<(usize, Vec<u8>)> = saved_painter_chunk_ids
-                        .iter()
-                        .map(|&cid| {
-                            (
-                                cid,
-                                Board::extract_painter_chunk_bytes_from_slice(
-                                    board_width,
-                                    chunks_x,
-                                    chunks_y,
-                                    &final_painters,
-                                    cid,
-                                ),
-                            )
-                        })
-                        .collect();
-                    let dev_chunk_payloads: Vec<(usize, Vec<u8>)> = saved_dev_chunk_ids
-                        .iter()
-                        .map(|&cid| {
-                            (
-                                cid,
-                                Board::extract_development_chunk_bytes_from_slice(
-                                    board_width,
-                                    chunks_x,
-                                    chunks_y,
-                                    &final_development,
-                                    cid,
-                                ),
-                            )
-                        })
-                        .collect();
-                    (chunk_payloads, painter_chunk_payloads, dev_chunk_payloads)
+                    let board_chunks = || collect_chunks(&saved_chunk_ids, |cid| {
+                        Board::extract_chunk_bytes_from_cells(
+                            board_width, chunks_x, chunks_y, &final_cells, cid,
+                        )
+                    });
+                    let painters = || collect_chunks(&saved_painter_chunk_ids, |cid| {
+                        Board::extract_painter_chunk_bytes_from_slice(
+                            board_width, chunks_x, chunks_y, &final_painters, cid,
+                        )
+                    });
+                    let development = || collect_chunks(&saved_dev_chunk_ids, |cid| {
+                        Board::extract_development_chunk_bytes_from_slice(
+                            board_width, chunks_x, chunks_y, &final_development, cid,
+                        )
+                    });
+                    let count = saved_chunk_ids.len() + saved_painter_chunk_ids.len()
+                        + saved_dev_chunk_ids.len();
+                    if crate::board::should_use_parallel_scan(final_cells.len())
+                        && count * crate::board::CHUNK_CELL_COUNT >= crate::board::PARALLEL_SCAN_MIN_CELLS
+                    {
+                        let (cells, (painter, dev)) = rayon::join(board_chunks, || {
+                            rayon::join(painters, development)
+                        });
+                        (cells, painter, dev)
+                    } else {
+                        (board_chunks(), painters(), development())
+                    }
                 };
                 let compress = || {
                     let raw = Board::cells_to_bytes_le(&final_cells);
@@ -406,5 +401,19 @@ impl AppState {
             dev_chunk_payloads,
             tl_snapshot_gz,
         })
+    }
+}
+
+#[test]
+fn collected_chunks_keep_sparse_ids_and_payloads_in_order() {
+    let ids: Vec<_> = (0..100).step_by(2).collect();
+    let expected: Vec<_> = ids.iter().map(|&id| (id, vec![id as u8])).collect();
+    for threads in [1, 4] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let actual = pool.install(|| collect_chunks(&ids, |id| vec![id as u8]));
+        assert_eq!(actual, expected);
     }
 }
