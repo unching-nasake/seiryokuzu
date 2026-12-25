@@ -312,6 +312,7 @@ export interface OverlayRenderParams {
   factionLabels: readonly FactionClusterAnchor[];
   factionMap: ReadonlyMap<number, FactionSummary>;
   allianceLabels: ReadonlyMap<number, string> | undefined;
+  getFactionRelation?: (id: number) => number;
   timelapseFactionMap: ReadonlyMap<number, TimelapseFactionMeta>;
   timelapseFrameFactions?: ReadonlyArray<{ id: number; color_id: number }>;
   timelapseFrameId?: number | null;
@@ -1033,7 +1034,10 @@ function drawFactionLabels(
           myFactionId: params.user?.faction_id ?? 0,
         },
   });
-  drawPlacedLabels(ctx, cam.zoom, params.overlayMode, labels);
+  const showRelations = !params.timelapseMode && (params.user?.faction_id ?? 0) > 0 &&
+    (params.overlayMode === 0 || params.overlayMode === 1);
+  drawPlacedLabels(ctx, cam.zoom, params.overlayMode, labels,
+    showRelations ? params.getFactionRelation : undefined);
 }
 
 const hatchPatternCache = new WeakMap<

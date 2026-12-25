@@ -882,6 +882,7 @@ export function placeFactionLabels({
   const placedByFaction = new Map<number, LabelScreenRect[]>();
   const allPlacedRects: LabelScreenRect[] = [];
   const acceptedLabels: Array<{
+    factionId: number;
     name: string;
     mine: boolean;
     originX: number;
@@ -929,6 +930,7 @@ export function placeFactionLabels({
       placedByFaction.set(anchor.factionId, [placed.rect]);
     }
     acceptedLabels.push({
+      factionId: anchor.factionId,
       mine, originX: screenX, originY: screenY,
       name,
       screenX: placed.screenX,
@@ -940,9 +942,13 @@ export function placeFactionLabels({
   return acceptedLabels;
 }
 
+// 外交マップの relation 値順（その他・自勢力・交戦・同盟・停戦・宗主・保護）。
+const LABEL_COLORS = ['#f8fafc', '#ffe48a', '#ff8585', '#80baff', '#ffaf61', '#d0a1ff', '#70e9ff'];
+
 export function drawPlacedLabels(
   ctx: CanvasRenderingContext2D, zoom: number, overlayMode: number,
-  acceptedLabels: ReturnType<typeof placeFactionLabels>
+  acceptedLabels: ReturnType<typeof placeFactionLabels>,
+  getFactionRelation?: (id: number) => number
 ) {
   if (acceptedLabels.length > 0) {
     ctx.save();
@@ -951,7 +957,6 @@ export function drawPlacedLabels(
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = 'rgba(9, 14, 26, 0.88)';
-    ctx.fillStyle = '#f8fafc';
 
     // 配置で領土中心から離れたラベルを細い引き出し線で結ぶ。
     for (const item of acceptedLabels) {
@@ -975,7 +980,8 @@ export function drawPlacedLabels(
         ctx.lineWidth = computeFactionLabelStrokeWidth(item.fontSize);
       }
       ctx.strokeText(item.name, item.screenX, item.screenY);
-      ctx.fillStyle = item.mine ? '#ffe48a' : '#f8fafc';
+      const relation = item.mine ? 1 : (getFactionRelation?.(item.factionId) ?? 0);
+      ctx.fillStyle = LABEL_COLORS[relation] ?? LABEL_COLORS[0];
       ctx.fillText(item.name, item.screenX, item.screenY);
     }
     ctx.restore();

@@ -259,6 +259,39 @@ describe('renderOverlayFrame', () => {
         timelapseMode: true,
       });
       expect(fillText.mock.calls.map(([name]) => name).sort()).toEqual(['当時の勢力名', '未加盟勢力']);
+
+      // 同じ配置のまま外交情報が更新されても、ライブの標準・勢力カラー表示だけに反映する。
+      const colors = new Map<string, typeof ctx.fillStyle>();
+      fillText.mockImplementation(name => { colors.set(name, ctx.fillStyle); });
+      const live = {
+        ...params, allianceLabels: undefined, getFactionRelation: renderer.getFactionRelation,
+        user: { faction_id: 1 } as OverlayRenderParams['user'],
+      };
+      const labelColor = (overlayMode: OverlayRenderParams['overlayMode'], timelapseMode = false) => {
+        colors.clear();
+        renderOverlayFrame({ ...live, overlayMode, timelapseMode });
+        return colors.get('未加盟勢力');
+      };
+      const factions = [...params.factionMap.values()];
+      expect(labelColor(0)).toBe('#f8fafc');
+      expect(colors.get('⚑ 加盟勢力')).toBe('#ffe48a');
+      renderer.updateFactionMetadata(factions, 1, new Set([2]));
+      expect(labelColor(0)).toBe('#ff8585');
+      expect(labelColor(1)).toBe('#ff8585');
+      expect(labelColor(5)).toBe('#f8fafc');
+      expect(labelColor(0, true)).toBe('#f8fafc');
+      renderer.updateFactionMetadata(factions, 1, new Set(), [], new Set([2]));
+      expect(labelColor(0)).toBe('#ffaf61');
+      renderer.updateFactionMetadata(factions, 1, new Set(), [
+        { id: 1, name: '同盟名', members: [1, 2], color_id: 3 },
+      ]);
+      expect(labelColor(1)).toBe('#80baff');
+      for (const [suzerain, subject, expected] of [[1, 2, '#70e9ff'], [2, 1, '#d0a1ff']] as const) {
+        renderer.updateFactionMetadata(factions, 1, new Set(), [], undefined, [
+          { suzerain_faction_id: suzerain, protectorate_faction_id: subject },
+        ]);
+        expect(labelColor(0)).toBe(expected);
+      }
       pulseBase = params;
     } finally {
       renderer?.dispose();

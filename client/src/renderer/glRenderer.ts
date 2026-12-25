@@ -213,6 +213,9 @@ export class BoardGLRenderer {
     }
   }
 
+  /** 外交モードと同じ判定を勢力名にも使う。メタデータ更新時にラベルも再描画される。 */
+  public readonly getFactionRelation = (id: number): number => this.factionMetaBuf[id * 4] ?? 0;
+
   public get activeAllianceLabels(): ReadonlyMap<number, string> | undefined {
     if (this.overlayMode === 4) return this.allianceNamesByFaction;
     if (this.overlayMode === 6) return this.protectorateNamesByFaction;
